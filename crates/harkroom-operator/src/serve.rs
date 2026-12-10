@@ -291,6 +291,51 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                 }
                 Err(e) => eprintln!("codex 계정을 배선하지 않는다: {e}"),
             }
+            // H11c — 등록부의 나머지 하네스(opencode·kilo·pi·omp) 풀. 옛 꼴이 없으니 옮기기도 없다. 자리를 못 정하면 그 하네스만 뺀다.
+            state.set_harness_pools(
+                harkroom_accounts::AccountHarness::ALL
+                    .into_iter()
+                    .filter(|h| {
+                        !matches!(
+                            h,
+                            harkroom_accounts::AccountHarness::Claude
+                                | harkroom_accounts::AccountHarness::Codex
+                        )
+                    })
+                    .filter_map(|h| {
+                        let get = |k: &str| std::env::var(k).ok();
+                        let root =
+                            harkroom_accounts::accounts_root(h, get, std::path::Path::new(&home));
+                        match harkroom_accounts::pools_file_path(h, &root, get) {
+                            Ok(pools_path) => Some((
+                                h,
+                                crate::claude_accounts::ClaudeAccounts::pooled(
+                                    root,
+                                    pools_path,
+                                    Box::new(move |dir| {
+                                        let logged_in =
+                                            harkroom_accounts::account_logged_in(h, dir);
+                                        // 흔적을 파일로 못 보는 하네스(omp)는 폴더만 있어도 로그인으로 센다(서버 판정 그대로).
+                                        // 화면이 「로그인됨」이라 말하지 않게 「모름」 표지를 같이 싣는다(designer #3122 ①).
+                                        if matches!(
+                                            h.spec().logged_in,
+                                            harkroom_accounts::LoggedInMarker::Unknown
+                                        ) {
+                                            json!({ "loggedIn": logged_in, "marker": "unknown" })
+                                        } else {
+                                            json!({ "loggedIn": logged_in })
+                                        }
+                                    }),
+                                ),
+                            )),
+                            Err(e) => {
+                                eprintln!("{} 계정 풀을 배선하지 않는다: {e}", h.as_str());
+                                None
+                            }
+                        }
+                    })
+                    .collect(),
+            );
             // 공급자 사용률(s21c3d-3) — 화면 요청과 폴러가 claude 캐시 하나를 함께 쓴다(TS `measureUsage`).
             let meters = crate::usage_meter::UsageMeters::system();
             let poller = start_usage_poller(&meters, &home);

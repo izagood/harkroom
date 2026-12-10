@@ -31,6 +31,11 @@ export interface ClaudeAuthStatus {
   accountId?: string;
   subscriptionType?: string;
   authMethod?: string;
+  /**
+   * 로그인 흔적을 파일로 볼 수 없는 하네스(omp, H11c). `loggedIn` 은 폴더 있음만 본 값이라 화면은
+   * 「로그인됨」 대신 「로그인 확인 못 함」으로 보인다. 옛 데몬·다른 하네스는 싣지 않는다.
+   */
+  marker?: 'unknown';
 }
 
 export interface ClaudeAccountView {

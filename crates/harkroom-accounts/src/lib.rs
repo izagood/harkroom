@@ -422,6 +422,16 @@ pub fn load_account_lane(
             let forced = codex_resolve_pools(root, &mut cfg, forced_pool)?;
             lane_from(root, Some(cfg), agent_id, forced.as_deref(), None)
         }
+        // H11c — 옛 꼴이 없는 하네스(opencode·kilo·pi·omp). 풀 설정 파일이 **없으면 빈 축**이다(codex 처럼 닫힌 쪽 —
+        // claude 의 「뿌리 아래 평평한 계정 = 암묵 풀」은 claude 옛 꼴 몫이라 잇지 않는다). 순서 env·예약 풀 이름 없음.
+        _ => match pools_config_of(harness, root, &get)? {
+            Some(cfg) => lane_from(root, Some(cfg), agent_id, forced_pool, None),
+            None => Ok(ClaudeAccountLane {
+                pool: None,
+                accounts: Vec::new(),
+                chain: None,
+            }),
+        },
     }
 }
 
@@ -464,7 +474,16 @@ fn codex_pools_config(
     root: &Path,
     get: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<PoolsConfig>, String> {
-    let path = pools_file_path(AccountHarness::Codex, root, get)?;
+    pools_config_of(AccountHarness::Codex, root, get)
+}
+
+/// 하네스의 풀 설정([`codex_pools_config`] 의 몸통, H11c) — 없으면 `None`, 깨졌으면 빈 설정, 못 읽으면 `Err`.
+fn pools_config_of(
+    harness: AccountHarness,
+    root: &Path,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Option<PoolsConfig>, String> {
+    let path = pools_file_path(harness, root, get)?;
     match fs::read(&path) {
         Ok(b) => Ok(Some(
             serde_json::from_str::<Value>(&String::from_utf8_lossy(&b))
@@ -473,7 +492,7 @@ fn codex_pools_config(
         )),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         // 이름·경로는 싣지 않는다.
-        Err(_) => Err("codex 풀 설정을 읽지 못했다".into()),
+        Err(_) => Err(format!("{} 풀 설정을 읽지 못했다", harness.as_str())),
     }
 }
 
@@ -625,6 +644,10 @@ pub fn claude_named_pool_known(
 pub enum AccountHarness {
     Claude,
     Codex,
+    Opencode,
+    Kilo,
+    Pi,
+    Omp,
 }
 
 /// 하네스 등록부(H11a) — 계정 풀을 가진 하네스마다 **줄 하나**. 하네스마다 다른 것은 여기 꽂음 칸뿐이고, 계정 저장소·
@@ -642,6 +665,7 @@ pub const HARNESS_REGISTRY: &[HarnessSpec] = &[
         logged_in: LoggedInMarker::ClaudeCredentials,
         usage: UsageKind::ClaudeOauth,
         legacy: LegacyLayout::None,
+        pool_turns: true,
     },
     HarnessSpec {
         harness: AccountHarness::Codex,
@@ -655,6 +679,69 @@ pub const HARNESS_REGISTRY: &[HarnessSpec] = &[
         logged_in: LoggedInMarker::File("auth.json"),
         usage: UsageKind::CodexRateLimit,
         legacy: LegacyLayout::FlatActive,
+        pool_turns: true,
+    },
+    // H11c — 아래 넷은 12-10 실측(opencode 1.19.4·kilo 7.8.17·pi 1.4.0·omp 18.12.6)으로 채웠다. 사용량 계측은 없다(K4).
+    HarnessSpec {
+        harness: AccountHarness::Opencode,
+        runner_id: "opencode",
+        id: "opencode",
+        accounts_dir: "opencode-accounts",
+        accounts_dir_env: "HARKROOM_OPENCODE_ACCOUNTS_DIR",
+        community_pools_file: "opencode-pools.json",
+        // 계정 폴더가 XDG 데이터 뿌리다 — 자격은 `<계정>/opencode/auth.json`(로그인 전엔 없다).
+        home: HomeKind::Env("XDG_DATA_HOME"),
+        login: LoginKind::Terminal("opencode auth login"),
+        logged_in: LoggedInMarker::File("opencode/auth.json"),
+        usage: UsageKind::Unknown,
+        legacy: LegacyLayout::None,
+        pool_turns: false,
+    },
+    HarnessSpec {
+        harness: AccountHarness::Kilo,
+        runner_id: "kilo",
+        id: "kilo",
+        accounts_dir: "kilo-accounts",
+        accounts_dir_env: "HARKROOM_KILO_ACCOUNTS_DIR",
+        community_pools_file: "kilo-pools.json",
+        home: HomeKind::Env("XDG_DATA_HOME"),
+        login: LoginKind::Terminal("kilo auth login"),
+        logged_in: LoggedInMarker::File("kilo/auth.json"),
+        usage: UsageKind::Unknown,
+        legacy: LegacyLayout::None,
+        pool_turns: false,
+    },
+    HarnessSpec {
+        harness: AccountHarness::Pi,
+        runner_id: "pi",
+        id: "pi",
+        accounts_dir: "pi-accounts",
+        accounts_dir_env: "HARKROOM_PI_ACCOUNTS_DIR",
+        community_pools_file: "pi-pools.json",
+        home: HomeKind::Env("PI_CODING_AGENT_DIR"),
+        // 터미널 로그인 명령이 없다 — `pi` 를 띄워 `/login`.
+        login: LoginKind::Terminal("pi"),
+        // `auth.json` 은 아무 명령에도 `{}` 로 생긴다 → 키가 하나 이상인 객체여야 로그인됨.
+        logged_in: LoggedInMarker::JsonObjectNonEmpty("auth.json"),
+        usage: UsageKind::Unknown,
+        legacy: LegacyLayout::None,
+        pool_turns: false,
+    },
+    HarnessSpec {
+        harness: AccountHarness::Omp,
+        runner_id: "omp",
+        id: "omp",
+        accounts_dir: "omp-accounts",
+        accounts_dir_env: "HARKROOM_OMP_ACCOUNTS_DIR",
+        community_pools_file: "omp-pools.json",
+        // `PI_CODING_AGENT_DIR` 만으로 자격이 갈린다(HOME 은 그대로 — git·ssh 에 닿지 않는다).
+        home: HomeKind::Env("PI_CODING_AGENT_DIR"),
+        login: LoginKind::Terminal("omp login"),
+        // 자격은 sqlite(`agent.db`)이고 그 파일은 실행만 해도 생긴다 → 파일로는 가릴 수 없다.
+        logged_in: LoggedInMarker::Unknown,
+        usage: UsageKind::Unknown,
+        legacy: LegacyLayout::None,
+        pool_turns: false,
     },
 ];
 
@@ -682,12 +769,15 @@ pub struct HarnessSpec {
     pub usage: UsageKind,
     /// 풀 이전의 옛 디스크 꼴 — 있으면 첫 기동 때 `default` 풀로 옮긴다([`migrate_legacy_layout`]).
     pub legacy: LegacyLayout,
+    /// 러너가 이 하네스의 풀 계정을 **턴마다 바꿔 돌릴 줄 아는가**(hello `poolHarnesses`). 거짓이면 서버가 이 하네스에
+    /// 풀 자격을 정해 보내지 않는다 — 러너 연결이 들어오기 전의 줄은 거짓으로 둔다(H11c).
+    pub pool_turns: bool,
 }
 
 /// 계정 폴더를 하네스 홈으로 넘기는 꼴.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeKind {
-    /// 그 env 에 계정 폴더를 준다(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`).
+    /// 그 env 에 계정 폴더를 준다(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`·`XDG_DATA_HOME`·`PI_CODING_AGENT_DIR`).
     Env(&'static str),
 }
 
@@ -698,8 +788,8 @@ pub enum LoginKind {
     CodePaste,
     /// CLI 가 localhost 콜백을 연다.
     Localhost,
-    /// 터미널에서 CLI 로그인 명령을 돌린다.
-    Terminal,
+    /// 터미널에서 CLI 로그인 명령을 돌린다 — 고정 글자(그 하네스의 홈 env 를 계정 폴더로 준 채 사람에게 연다).
+    Terminal(&'static str),
 }
 
 /// 로그인 흔적.
@@ -709,6 +799,11 @@ pub enum LoggedInMarker {
     File(&'static str),
     /// claude: `.credentials.json` 이 있거나 `.claude.json` 의 `oauthAccount` 가 객체.
     ClaudeCredentials,
+    /// 이 파일이 **키가 하나 이상인 JSON 객체**면 로그인됨(pi — 빈 `{}` 가 저절로 생긴다). 값은 보지 않는다.
+    JsonObjectNonEmpty(&'static str),
+    /// 파일로 가릴 수 없다(omp). 「없다」고 하면 서버가 그 풀을 로그아웃으로 보고 일을 안 주므로, 계정마다 로그인됨으로
+    /// 센다 — 끊긴 로그인은 턴의 인증 실패 표지로 드러난다.
+    Unknown,
 }
 
 /// 사용량 공급자.
@@ -733,7 +828,7 @@ impl LoginKind {
         match self {
             Self::CodePaste => "codePaste",
             Self::Localhost => "localhost",
-            Self::Terminal => "terminal",
+            Self::Terminal(_) => "terminal",
         }
     }
 }
@@ -762,7 +857,14 @@ impl HarnessSpec {
 
 impl AccountHarness {
     /// 등록부 순서 그대로.
-    pub const ALL: [AccountHarness; 2] = [Self::Claude, Self::Codex];
+    pub const ALL: [AccountHarness; 6] = [
+        Self::Claude,
+        Self::Codex,
+        Self::Opencode,
+        Self::Kilo,
+        Self::Pi,
+        Self::Omp,
+    ];
 
     /// 이 하네스의 등록부 줄.
     pub fn spec(self) -> &'static HarnessSpec {
@@ -822,7 +924,7 @@ pub fn accounts_root(
 ) -> PathBuf {
     match harness {
         AccountHarness::Claude => claude_accounts_root(get, home),
-        AccountHarness::Codex => match get(harness.accounts_dir_env()) {
+        _ => match get(harness.accounts_dir_env()) {
             Some(d) => normalize(Path::new(&d)),
             None => home
                 .join(".harkroom-agent")
@@ -953,6 +1055,11 @@ pub struct PoolSize {
 pub fn account_logged_in(harness: AccountHarness, dir: &Path) -> bool {
     match harness.spec().logged_in {
         LoggedInMarker::File(f) => fs::symlink_metadata(dir.join(f)).is_ok(),
+        LoggedInMarker::JsonObjectNonEmpty(f) => fs::read(dir.join(f))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|v| v.as_object().is_some_and(|o| !o.is_empty())),
+        LoggedInMarker::Unknown => dir.is_dir(),
         LoggedInMarker::ClaudeCredentials => {
             fs::symlink_metadata(dir.join(".credentials.json")).is_ok()
                 || fs::read(dir.join(".claude.json"))
@@ -986,7 +1093,7 @@ pub fn named_pool_size(
     // 순서 env 는 claude 에만 있다.
     let order = match harness {
         AccountHarness::Claude => get("HARKROOM_CLAUDE_ACCOUNTS"),
-        AccountHarness::Codex => None,
+        _ => None,
     };
     // 판정은 러너가 그 풀로 턴을 돌릴 때와 **같은 함수**다(F5) — 서버에 「있음」으로 알린 풀 = 러너가 푸는 풀.
     // 배정·기본 풀은 강제 풀 앞에서 보지 않는다 — 에이전트 id 는 결과에 닿지 않는다.
