@@ -441,9 +441,11 @@ static PI: LazyLock<HarnessAdapter> = LazyLock::new(|| HarnessAdapter {
     last_said_record: Some(LastSaidRecord::PiSession),
     turn_end_record: None,
     file_memory_dir_under_config: None,
+    // H11c-2 B3 — 계정 폴더(`PI_CODING_AGENT_DIR` 뿌리)마다 격리 홈(`pi-pool-homes/<풀>/<계정>`)을 지어 시도마다 바꿔 끼운다.
+    // 실제로 풀을 돌리는 것은 등록부 `pool_turns` 까지 켜졌을 때다([`own_pool_axis`], C s144).
     account: Some(AccountAxis {
         config_dir_env: &["PI_CODING_AGENT_DIR"],
-        pooled: false,
+        pooled: true,
     }),
     xdg_app: None,
     readonly_tools: Some(ReadonlyTools {
@@ -575,12 +577,12 @@ pub fn account_pool_harness(h: AgentHarness) -> Option<harkroom_accounts::Accoun
 /// 계정 홈들이 `sessions` 하나를 같이 쓰므로(C1b) 계정을 넘겨도 세션을 잇는다.
 ///
 /// H11c-2 B2 — opencode·kilo 도 계정마다 홈이 따로고 세션(`opencode.db`)이 그 홈 안에 있다(사람 결정 ① 「계정별 세션」) — 계정이
-/// 바뀌면 새 세션이다.
+/// 바뀌면 새 세션이다. B3 — pi 도 같다(세션이 계정 홈의 `sessions/` 안).
 pub fn sessions_per_account(h: AgentHarness) -> bool {
     use harkroom_accounts::AccountHarness as A;
     matches!(
         account_pool_harness(h),
-        Some(A::Claude | A::Opencode | A::Kilo)
+        Some(A::Claude | A::Opencode | A::Kilo | A::Pi)
     )
 }
 

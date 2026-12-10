@@ -216,6 +216,8 @@ pub struct AttemptRecords {
     pub cwd: Option<PathBuf>,
     /// 찾은 이 턴의 rollout — 한 번 찾으면 다시 디렉터리를 훑지 않는다(탐침은 몇 초마다 돈다).
     pub codex_rollout: Option<PathBuf>,
+    /// **이 시도의** pi 홈(H11c-2 B3 — 풀 계정이면 그 계정 홈, 아니면 멘션의 pi 홈). pi 끝말·끝 선언·인증 실패를 그 `sessions/` 에서 읽는다.
+    pub pi_home: Option<PathBuf>,
 }
 
 impl AttemptRecords {
@@ -250,6 +252,21 @@ impl AttemptRecords {
             self.harness,
             self.opencode.as_deref()?.call(),
             self.session_id.as_deref(),
+            self.since_ms,
+        )
+    }
+
+    /// pi 세션 기록의 이 턴 오류(H11c-2 B3) — 계정 축이 pi 것일 때만 묻는다(축이 없으면 표식을 세울 계정도 없다).
+    fn pi_turn_error(&mut self) -> Option<HarnessTurnError> {
+        if !crate::adapter::uses_pi_home(self.harness)
+            || !crate::adapter::rotates_accounts(self.harness)
+        {
+            return None;
+        }
+        crate::harness_records::read_pi_turn_error(
+            self.harness,
+            self.pi_home.as_deref()?,
+            self.session_id.as_deref()?,
             self.since_ms,
         )
     }
@@ -299,6 +316,7 @@ impl ProbeRecords for AttemptRecords {
     fn harness_turn_error(&mut self) -> Option<HarnessTurnError> {
         self.codex_turn_error()
             .or_else(|| self.opencode_turn_error())
+            .or_else(|| self.pi_turn_error())
     }
 }
 
@@ -386,7 +404,13 @@ fn records_of<L: RunnerLink>(c: &ProbeLoopConfig<'_, L>, ctx: &LoopCtx) -> Attem
             .map(crate::codex_home::codex_sessions_dir),
         cwd: c.workspace_dir.clone(),
         codex_rollout: None,
+        pi_home: attempt_pi_home(c, ctx),
     }
+}
+
+/// 이 시도의 pi 홈(H11c-2 B3) — 시도가 풀 계정 홈으로 돌면 그 홈, 아니면 멘션의 pi 홈(lane 이면 스레드 홈).
+fn attempt_pi_home<L: RunnerLink>(c: &ProbeLoopConfig<'_, L>, ctx: &LoopCtx) -> Option<PathBuf> {
+    ctx.pi_home.clone().or_else(|| c.pi_home.clone())
 }
 
 /// 짓개 실물. 돌려준 닫개는 받은 `Watch`·`NoticeSecrets`·`LoopCtx` 와 `c`(멘션 설정)만 쓴다.
@@ -417,7 +441,7 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
             let said_records = records_of(c, ctx);
             let (lane_said, codex_home) = (c.lane_tui, c.codex_home.clone());
             let said_cwd = c.workspace_dir.clone();
-            let said_pi_home = c.pi_home.clone();
+            let said_pi_home = attempt_pi_home(c, ctx);
             let (key, me, ch2, root2, start_seq, turn_id) = (
                 c.key.clone(),
                 c.me_id.clone(),
@@ -527,7 +551,7 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                     let r = records_of(c, ctx);
                     let codex_home = c.codex_home.clone();
                     let cwd = c.workspace_dir.clone();
-                    let pi_home = c.pi_home.clone();
+                    let pi_home = attempt_pi_home(c, ctx);
                     Box::new(move || {
                         lane_harness_said(
                             r.harness,
@@ -542,7 +566,7 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                 },
                 read_harness_done: {
                     let r = records_of(c, ctx);
-                    let pi_home = c.pi_home.clone();
+                    let pi_home = attempt_pi_home(c, ctx);
                     Box::new(move || {
                         crate::harness_records::read_harness_declared_done(
                             r.harness,

@@ -71,6 +71,7 @@ fn fixture(t: &Tmp, lane: bool) -> PiPrep {
         lane,
         mcp_config_path: mcp,
         source_dir: person,
+        login_dir: None,
     }
 }
 
@@ -158,4 +159,57 @@ fn lane_root_rejects_symlink() {
     let state = t.0.join("state");
     symlink(t.0.join("person/.pi/agent"), state.join("pi-provider-lane")).unwrap();
     assert!(pi_lane_root(&state).is_err());
+}
+
+/// H11c-2 B3 — 풀 계정마다 홈이 따로다: 로그인·제공자 링크(`auth.json`·`models.json`)는 **그 계정 폴더**만 가리키고, 세션 자리
+/// (`sessions/`)도 계정마다 다르다(계정별 세션). 설정은 사람 루트에서 기본 제공자·모델만 물려받는다(사람 로그인은 링크하지 않는다).
+/// 이름이 문법 밖이거나 lane 러너면 거절한다. 사람 루트는 건드리지 않는다.
+#[test]
+fn pool_account_homes_are_per_account_and_link_only_that_account_login() {
+    let t = tmpdir();
+    let base = fixture(&t, false);
+    let person = t.0.join("person/.pi/agent");
+    let before = snapshot(&person);
+    let mut sessions = Vec::new();
+    for acc in ["a1", "a2"] {
+        let dir = t.0.join("accounts/team").join(acc);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("auth.json"), r#"{"fake":{"type":"api_key"}}"#).unwrap();
+        fs::write(dir.join("models.json"), r#"{"providers":{}}"#).unwrap();
+        let p = base.for_pool_account("team", acc, &dir).unwrap();
+        assert_eq!(p.home, t.0.join("state/pi-pool-homes/team").join(acc));
+        p.ensure().unwrap();
+        p.ensure().unwrap(); // 멱등
+        for f in ["auth.json", "models.json"] {
+            // Windows 에서는 `\\?\` 접두 유무가 갈린다 — 가리키는 실체로 견준다.
+            assert_eq!(
+                fs::canonicalize(fs::read_link(p.home.join(f)).unwrap()).unwrap(),
+                fs::canonicalize(dir.join(f)).unwrap(),
+                "{acc} {f}"
+            );
+        }
+        let settings: Value =
+            serde_json::from_str(&fs::read_to_string(p.home.join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            settings,
+            serde_json::json!({"defaultProvider":"p","defaultModel":"m"})
+        );
+        sessions.push(crate::pi_home::pi_sessions_dir(&p.home));
+    }
+    assert_ne!(sessions[0], sessions[1], "세션 자리는 계정마다 다르다");
+    assert!(sessions.iter().all(|d| d.is_dir()));
+    // 로그인이 없는 계정 폴더는 링크도 없다(사람 로그인으로 대신하지 않는다).
+    let empty = t.0.join("accounts/team/a3");
+    fs::create_dir_all(&empty).unwrap();
+    let p3 = base.for_pool_account("team", "a3", &empty).unwrap();
+    p3.ensure().unwrap();
+    assert!(fs::symlink_metadata(p3.home.join("auth.json")).is_err());
+    assert_eq!(snapshot(&person), before, "사람 루트는 그대로");
+    for bad in ["../x", "", "a/b"] {
+        assert!(base.for_pool_account("team", bad, &t.0).is_err(), "{bad:?}");
+        assert!(base.for_pool_account(bad, "a1", &t.0).is_err(), "{bad:?}");
+    }
+    let lane = fixture(&t, true);
+    assert!(lane.for_pool_account("team", "a1", &t.0).is_err());
 }

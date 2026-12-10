@@ -798,7 +798,72 @@ pub fn read_harness_turn_end(
     }
 }
 
-/// 정본 `readOpencodeTurnState` — 세션 id 를 모르면(첫 턴) 워크스페이스로 찾는다. 명령 실패·형식 불일치는 `None`(모른다).
+/// H11c-2 B3 — pi 세션 기록(`sessions/…/<id>.jsonl`)의 이 턴 마지막 assistant 메시지에 남은 오류를 갈래로(정본 없음, 12-10 실측
+/// pi 1.4.0, 가짜 자격). pi 는 실패한 응답도 `stopReason: "error"` + `errorMessage` 로 남긴다:
+/// - 죽은 API 키: `401 {"type":"error","error":{"type":"authentication_error",…}}` — 상태 숫자로 시작한다
+/// - 만료·회수된 OAuth: `OAuth refresh failed for <제공자>: … (401): …` (갱신 거절 400·403 도 같다. 숫자 없는 망 오류는 아니다)
+/// - 로그인이 아예 없음: `No API key found for <제공자>.` — 실측에서는 기록을 남기기 전에 끝났지만 남으면 같은 갈래다
+///   (오퍼레이터 흔적 `auth.json` 비지 않은 객체가 그 계정을 미리 뺀다)
+///
+/// 이 셋은 `Credential`, 그 밖은 `Other`(계정을 넘기지 않는다). 이 턴 앞 기록·오류 없는 끝·assistant 아닌 끝은 `None`.
+pub fn pi_turn_error_from_session(
+    harness: AgentHarness,
+    text: &str,
+    since_ms: i64,
+) -> Option<HarnessTurnError> {
+    for rec in records_backward(text) {
+        if rec.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        if record_at(&rec).is_none_or(|at| at < since_ms) {
+            return None;
+        }
+        let msg = rec.get("message")?;
+        if msg.get("role").and_then(Value::as_str) != Some("assistant")
+            || msg.get("stopReason").and_then(Value::as_str) != Some("error")
+        {
+            return None;
+        }
+        let message = msg
+            .get("errorMessage")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let kind = if pi_credential_error(&message) {
+            HarnessErrorKind::Credential
+        } else {
+            HarnessErrorKind::Other
+        };
+        return Some(HarnessTurnError {
+            harness,
+            kind,
+            info: "error".to_string(),
+            message,
+        });
+    }
+    None
+}
+
+/// pi `errorMessage` 가 로그인 풀림인가 — 실측 문구 셋([`pi_turn_error_from_session`]). 사람 글이 섞일 수 없는 구조값 칸만 본다.
+fn pi_credential_error(message: &str) -> bool {
+    let m = message.trim_start();
+    m.starts_with("401 ")
+        || m.starts_with("No API key found for ")
+        || (m.starts_with("OAuth refresh failed for ")
+            && ["(400)", "(401)", "(403)"].iter().any(|c| m.contains(c)))
+}
+
+/// pi 의 이 턴 오류 — 이 시도 홈의 세션 기록에서만 읽는다(끝말 읽개와 같은 자리). 홈·세션 id 를 모르면 `None`.
+pub fn read_pi_turn_error(
+    harness: AgentHarness,
+    pi_home: &Path,
+    session_id: &str,
+    since_ms: i64,
+) -> Option<HarnessTurnError> {
+    let file = crate::pi_home::pi_session_file(pi_home, session_id)?;
+    pi_turn_error_from_session(harness, &read_tail(&file)?, since_ms)
+}
+
 /// H11c-2 B2 — opencode·kilo `export` 의 이 턴 마지막 assistant 메시지에 남은 오류를 갈래로(정본 없음, 12-10 실측
 /// opencode 1.19.4·kilo 7.8.17). 로그인이 죽은 계정(만료·회수된 자격)은 `info.error` 에
 /// `{"name":"APIError","data":{"message":"invalid x-api-key","statusCode":401,…}}` 를 남긴다 — 401 이면 `Credential`.
@@ -863,6 +928,7 @@ pub fn read_opencode_turn_error(
     opencode_turn_error_from_export(harness, &opencode_export(call, &id)?, since_ms)
 }
 
+/// 정본 `readOpencodeTurnState` — 세션 id 를 모르면(첫 턴) 워크스페이스로 찾는다. 명령 실패·형식 불일치는 `None`(모른다).
 pub fn read_opencode_turn_state(
     call: OpencodeCall<'_>,
     session_id: Option<&str>,

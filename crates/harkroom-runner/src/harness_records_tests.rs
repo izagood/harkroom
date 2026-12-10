@@ -878,3 +878,55 @@ fn opencode_export_401_is_credential_and_old_or_clean_messages_are_none() {
     );
     assert!(opencode_turn_error_from_export(Opencode, "not json", 1_000).is_none());
 }
+
+/// H11c-2 B3 — 12-10 실측(pi 1.4.0, 가짜 자격): pi 는 실패한 응답도 세션 기록에 `stopReason: "error"` + `errorMessage` 로 남긴다.
+/// 죽은 API 키(`401 …authentication_error…`)·만료된 OAuth(`OAuth refresh failed for … (401)`)·로그인 없음(`No API key found for`)은
+/// `Credential`, 그 밖(과부하·망 오류)은 `Other`. 이 턴 앞 기록·오류 없는 끝·사용자 끝은 `None`.
+#[test]
+fn pi_session_auth_errors_are_credential_and_others_are_not() {
+    use crate::adapter::AgentHarness::Pi;
+    let err = |at: i64, m: &str| {
+        pi_msg(
+            at,
+            json!({"role":"assistant","content":[],"provider":"anthropic","stopReason":"error","errorMessage":m}),
+        )
+    };
+    let user = pi_msg(
+        T0 + 1000,
+        json!({"role":"user","content":[{"type":"text","text":"hi"}]}),
+    );
+    for m in [
+        r#"401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_x"}"#,
+        "OAuth refresh failed for openai-codex: OpenAI Codex token refresh failed (401): {\n  \"error\": {\"code\": \"token_expired\"}\n}",
+        "No API key found for anthropic.",
+    ] {
+        let e = pi_turn_error_from_session(Pi, &jl(&[user.clone(), err(T0 + 2000, m)]), T0)
+            .expect("이 턴 오류");
+        assert_eq!(e.kind, HarnessErrorKind::Credential, "{m}");
+        assert_eq!(e.harness, Pi);
+        assert_eq!(e.message, m);
+    }
+    for m in [
+        r#"529 {"type":"error","error":{"type":"overloaded_error"}}"#,
+        "OAuth refresh failed for openai-codex: fetch failed",
+        "Request was aborted",
+    ] {
+        assert_eq!(
+            pi_turn_error_from_session(Pi, &jl(&[user.clone(), err(T0 + 2000, m)]), T0)
+                .unwrap()
+                .kind,
+            HarnessErrorKind::Other,
+            "{m}"
+        );
+    }
+    // 지난 턴 오류·오류 없는 끝·사용자 끝은 이 시도 사실이 아니다.
+    let dead = r#"401 {"type":"error"}"#;
+    assert!(pi_turn_error_from_session(Pi, &jl(&[err(T0 + 1000, dead)]), T0 + 5000).is_none());
+    let ok = pi_msg(
+        T0 + 2000,
+        json!({"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}),
+    );
+    assert!(pi_turn_error_from_session(Pi, &jl(&[user.clone(), ok]), T0).is_none());
+    assert!(pi_turn_error_from_session(Pi, &jl(&[err(T0 + 1000, dead), user]), T0).is_none());
+    assert!(pi_turn_error_from_session(Pi, "not json", T0).is_none());
+}
