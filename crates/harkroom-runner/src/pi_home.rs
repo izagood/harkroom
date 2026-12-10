@@ -458,6 +458,18 @@ pub fn ensure_pi_home(
     source_dir: &Path,
     lane: bool,
 ) -> Result<PathBuf, PiHomeError> {
+    ensure_pi_home_with(pi_home, mcp_servers, source_dir, source_dir, lane)
+}
+
+/// [`ensure_pi_home`] 에서 로그인·제공자 링크(`auth.json`·`models.json`)를 설정(`settings.json`)과 **다른 폴더**에서 거는 꼴(H11c-2 B3).
+/// 풀 계정 홈은 설정은 사람 pi 상태 루트에서 `defaultProvider`·`defaultModel` 만 물려받고, 로그인은 **그 계정 폴더**에서만 링크한다.
+pub fn ensure_pi_home_with(
+    pi_home: &Path,
+    mcp_servers: &Map<String, Value>,
+    source_dir: &Path,
+    login_dir: &Path,
+    lane: bool,
+) -> Result<PathBuf, PiHomeError> {
     ensure_private_dir(pi_home)?;
     ensure_private_dir(&pi_sessions_dir(pi_home))?;
 
@@ -489,7 +501,7 @@ pub fn ensure_pi_home(
             }
             continue;
         }
-        let from = source_dir.join(file);
+        let from = login_dir.join(file);
         if fs::symlink_metadata(&from).is_err() {
             continue;
         }

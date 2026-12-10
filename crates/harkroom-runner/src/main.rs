@@ -406,6 +406,7 @@ fn main() {
             lane: provider_lane,
             mcp_config_path: maker.config().mcp_config_path.clone(),
             source_dir: harkroom_runner::pi_home::source_pi_dir(&env),
+            login_dir: None,
         };
         if let Err(e) = pi.ensure() {
             eprintln!("pi 홈을 마련하지 못했다 — 뜨지 않는다: {e}");

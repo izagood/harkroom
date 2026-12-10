@@ -21,6 +21,7 @@ fn ctx(tag: &str, seq: i64, at: i64) -> LoopCtx {
         turn_start_seq: seq,
         claude_config_dir: None,
         opencode_home: None,
+        pi_home: None,
         ended: Arc::new(AtomicBool::new(false)),
     }
 }
@@ -146,6 +147,7 @@ fn readers_use_the_attempts_account_folder() {
         session_id: Some("sess-x".into()),
         claude_config_dir: Some(dir.to_path_buf()),
         opencode_home: None,
+        pi_home: None,
         ..ctx("a", 1, 0)
     };
     let _p1 = make(&Watch::default(), &notice("a1"), &at(&d1));
@@ -386,6 +388,7 @@ fn attempt_records(harness: AgentHarness, q: Option<OpencodeQuery>, since: i64) 
         codex_sessions_dir: None,
         cwd: None,
         codex_rollout: None,
+        pi_home: None,
     }
 }
 

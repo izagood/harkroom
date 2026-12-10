@@ -600,6 +600,7 @@ fn each_attempt_notes_its_own_account_folder_transcript() {
             session_id: Some("sess".into()),
             claude_config_dir: Some(dir.to_path_buf()),
             opencode_home: None,
+            pi_home: None,
             ..LoopCtx::default()
         },
         ..OutcomeCtx::default()

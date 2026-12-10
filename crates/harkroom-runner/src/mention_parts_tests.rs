@@ -1171,6 +1171,7 @@ fn pi_lane_prepare_builds_thread_home_and_carries_it() {
             lane,
             mcp_config_path: mcp,
             source_dir: person,
+            login_dir: None,
         });
         let prep = p.prepare(&target(), None, true, "t-1").unwrap();
         let thread = crate::pi_lane::pi_lane_thread_home(&root, &p.key);
@@ -1339,6 +1340,7 @@ fn turn_pi_home_is_thread_home_on_lane_runner() {
         lane,
         mcp_config_path: PathBuf::from("/state/mcp.json"),
         source_dir: PathBuf::from("/h/.pi/agent"),
+        login_dir: None,
     };
     let lane = prep(true);
     assert_eq!(

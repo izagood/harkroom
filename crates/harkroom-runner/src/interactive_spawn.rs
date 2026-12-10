@@ -437,7 +437,29 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             }
             _ => c.opencode.as_ref().map(|x| x.home.clone()),
         };
-        let pi_home = c.pi.as_ref().map(|x| x.home.clone());
+        // H11c-2 B3 — pi 도 계정 축이 pi 것이고 풀 계정을 골랐으면 그 계정 홈(`pi-pool-homes/<풀>/<계정>`)으로만 돈다(멘션 턴의
+        // `bind_pi_attempt` 와 같다). 홈은 여기서 지금 MCP 표로 짓는다. 못 맞추면 띄우지 않는다 — 사람 로그인 홈으로 대신 돌지 않는다.
+        let pi_home = match account
+            .as_ref()
+            .filter(|_| {
+                crate::adapter::uses_pi_home(harness) && crate::adapter::rotates_accounts(harness)
+            })
+            .and_then(|a| Some((a.pool.clone()?, a)))
+        {
+            Some((pool, a)) => {
+                let p =
+                    c.pi.as_ref()
+                        .ok_or_else(|| "pi 홈이 없다".to_string())?
+                        .for_pool_account(&pool, &a.name, &a.config_dir)
+                        .and_then(|p| p.ensure().map(|_| p))
+                        .map_err(|_| {
+                            eprintln!("[interactive] pi 풀 계정 홈을 맞추지 못했다");
+                            "pi 풀 계정 홈을 맞추지 못했다".to_string()
+                        })?;
+                Some(p.home)
+            }
+            None => c.pi.as_ref().map(|x| x.home.clone()),
+        };
         // codex 는 MCP 설정 파일을 못 받는다 — harkroom·avcs 밖 항목을 턴마다 다시 읽어 `-c` 로 싣는다(정본 `readTurnMcp`).
         let extra_mcp = extra_mcp_for(harness, Path::new(&self.mcp_config), &|l| eprintln!("{l}"));
         let plan = {
