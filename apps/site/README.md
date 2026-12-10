@@ -5,7 +5,7 @@ dependencies, no external requests (no web fonts, no analytics) — the nginx CS
 
 ```
 build.mjs      one template + the English/Korean copy → dist/
-src/           site.css · site.js (first-visit language redirect, copy button) · favicon · robots.txt
+src/           site.css · site.js (first-visit language redirect, copy button, download button per OS) · favicon · robots.txt
 nginx.conf     port 8080, /healthz, CSP and cache headers
 Dockerfile     node (build) → nginx-unprivileged (serve)
 ```

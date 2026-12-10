@@ -799,6 +799,70 @@ pub fn read_harness_turn_end(
 }
 
 /// 정본 `readOpencodeTurnState` — 세션 id 를 모르면(첫 턴) 워크스페이스로 찾는다. 명령 실패·형식 불일치는 `None`(모른다).
+/// H11c-2 B2 — opencode·kilo `export` 의 이 턴 마지막 assistant 메시지에 남은 오류를 갈래로(정본 없음, 12-10 실측
+/// opencode 1.19.4·kilo 7.8.17). 로그인이 죽은 계정(만료·회수된 자격)은 `info.error` 에
+/// `{"name":"APIError","data":{"message":"invalid x-api-key","statusCode":401,…}}` 를 남긴다 — 401 이면 `Credential`.
+/// `ProviderAuthError`(opencode 가 제공자 인증을 못 할 때 쓰는 이름)도 `Credential`. 그 밖의 이름은 `Other`(계정을 넘기지 않는다).
+/// 로그인이 아예 없는 계정은 제공자가 안 실려 메시지 자체가 없다(「Model not found」) — 오퍼레이터 흔적(`<app>/auth.json`)이
+/// 그 계정을 후보에서 뺀다. 이 턴 앞 메시지면 `None`(지난 턴 오류를 이 시도 사실로 집지 않는다).
+pub fn opencode_turn_error_from_export(
+    harness: AgentHarness,
+    json: &str,
+    since_ms: i64,
+) -> Option<HarnessTurnError> {
+    let last = opencode_last_message(json)?;
+    let info = last.get("info").filter(|i| i.is_object())?;
+    if info.get("role").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let created = info
+        .get("time")
+        .and_then(|t| t.get("created"))
+        .and_then(Value::as_f64)?;
+    if created < since_ms as f64 {
+        return None;
+    }
+    let err = info.get("error").filter(|e| e.is_object())?;
+    let name = err
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let data = err.get("data");
+    let status = data
+        .and_then(|d| d.get("statusCode"))
+        .and_then(Value::as_i64);
+    let message = data
+        .and_then(|d| d.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let kind = match (name.as_str(), status) {
+        ("ProviderAuthError", _) | ("APIError", Some(401)) => HarnessErrorKind::Credential,
+        _ => HarnessErrorKind::Other,
+    };
+    Some(HarnessTurnError {
+        harness,
+        kind,
+        info: name,
+        message,
+    })
+}
+
+/// opencode·kilo 의 이 턴 오류 — 세션을 모르면(첫 턴) 작업 폴더·이 턴 시각으로 찾는다(차례 끝 읽개와 같은 길).
+pub fn read_opencode_turn_error(
+    harness: AgentHarness,
+    call: OpencodeCall<'_>,
+    session_id: Option<&str>,
+    since_ms: i64,
+) -> Option<HarnessTurnError> {
+    let id = match session_id {
+        Some(id) => id.to_string(),
+        None => find_opencode_session_id(call, since_ms)?,
+    };
+    opencode_turn_error_from_export(harness, &opencode_export(call, &id)?, since_ms)
+}
+
 pub fn read_opencode_turn_state(
     call: OpencodeCall<'_>,
     session_id: Option<&str>,

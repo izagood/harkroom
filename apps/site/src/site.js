@@ -17,6 +17,15 @@
 })();
 
 document.addEventListener('DOMContentLoaded', function () {
+  // 0) 받기 버튼을 방문자 OS 에 맞춘다. JS 가 없거나 모르는 OS 면 마크업 그대로(macOS).
+  //    Linux(ChromeOS·Android 제외) → AppImage. Windows → 아직 설치본이 없으니 버튼을 숨기고 플랫폼 줄만 남긴다.
+  var ua = navigator.userAgent;
+  var os = /Android|CrOS/.test(ua) ? '' : /Windows/.test(ua) ? 'win' : /Linux|X11/.test(ua) ? 'linux' : '';
+  document.querySelectorAll('[data-dl]').forEach(function (a) {
+    if (os === 'linux') { a.href = a.getAttribute('data-linux-href'); a.textContent = a.getAttribute('data-linux-label'); }
+    else if (os === 'win') a.hidden = true;
+  });
+
   // 2) 언어 링크를 누르면 그 선택을 기억한다(다음 방문에 자동으로 옮겨지지 않게).
   document.querySelectorAll('[data-lang]').forEach(function (a) {
     a.addEventListener('click', function () {

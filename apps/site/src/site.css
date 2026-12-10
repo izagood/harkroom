@@ -59,6 +59,13 @@ a { color: inherit; text-decoration: none; }
 .hero-side .invite, .install-t .invite { font-size: 13.5px; color: var(--subtle); }
 .invite a { color: var(--fg); border-bottom: 1px solid var(--border); }
 .only-m { display: none !important; }
+/* 받기 플랫폼 줄(히어로). 지원 정책을 한 줄로 */
+.hero-side .plats { font-size: 13.5px; color: var(--subtle); margin-top: -12px; max-width: none; }
+.plats a { color: var(--fg); border-bottom: 1px solid var(--border); white-space: nowrap; }
+/* 줄이 꺾이면 「·」가 줄 끝에 홀로 남지 않게 링크와 함께 넘긴다 */
+.plats .more { white-space: nowrap; }
+/* .btn 이 inline-flex 라 hidden 속성만으로는 안 숨는다 — Windows 방문자에게 받기 버튼을 숨길 때 쓴다(site.js). */
+[data-dl][hidden] { display: none !important; }
 /* App Store 줄 — 출시 승인 전에는 마크업에 없다(build.mjs APP_STORE_URL). 배지는 Apple 공식 그림 그대로. */
 .store-line { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 13.5px; color: var(--subtle); }
 .store { display: inline-flex; line-height: 0; }
@@ -170,6 +177,17 @@ a { color: inherit; text-decoration: none; }
 .copy { position: absolute; top: 12px; right: 12px; font-family: var(--font-sans); font-size: 12px; background: transparent; color: var(--term-dim); border: 1px solid #3a3a40; border-radius: 7px; padding: 4px 10px; cursor: pointer; }
 .copy:hover { color: var(--term-fg); }
 
+.dl { grid-column: 1 / -1; border-top: 1px solid var(--border); padding-top: 28px; display: grid; gap: 0; scroll-margin-top: 24px; }
+.dl h3 { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+.dl-row { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; padding-block: 12px; border-bottom: 1px solid var(--border); align-items: start; }
+.dl-os { display: grid; gap: 2px; } .dl-os b { font-weight: 600; } .dl-os span { font-size: 13px; color: var(--subtle); }
+.dl-files { display: grid; gap: 8px; }
+.dl-f { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.dl-f .btn { min-width: 116px; font-family: var(--font-mono); font-weight: 500; }
+.dl-note, .dl-soon { font-size: 14px; color: var(--muted); }
+.dl-n { font-family: var(--font-mono); font-size: 13.5px; }
+.dl-foot { padding-top: 14px; font-size: 13.5px; color: var(--subtle); }
+.dl-foot a { color: var(--fg); border-bottom: 1px solid var(--border); }
 .foot { border-top: 1px solid var(--border); }
 .foot .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding-block: 28px; font-size: 13.5px; color: var(--subtle); }
 .foot .logo { font-size: 15px; color: var(--fg); }
@@ -217,5 +235,7 @@ a { color: inherit; text-decoration: none; }
   .install-in { grid-template-columns: minmax(0, 1fr); padding: 24px; gap: 24px; border-radius: 18px; }
   .code { font-size: 12.5px; padding: 44px 16px 18px; }
   .foot .r { margin-left: 0; }
+  .dl-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .dl-f { gap: 4px 10px; }
   .foot .legal .c { margin-left: 0; flex-basis: 100%; }
 }

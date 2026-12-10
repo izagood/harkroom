@@ -213,15 +213,17 @@ impl<L: AgentLink> RunnerMaker<L> {
         self.pool_accounts.insert(harness, Arc::new(hub));
     }
 
-    /// 그 하네스의 계정 축(C1b → H11c-2 B1) — 자기 축으로 풀을 돌리는 하네스([`crate::adapter::own_pool_axis`])면 그 하네스의
-    /// 축, 아니면 claude 축(옛 동작). 자기 축이 붙지 않았으면(lane 러너·기동 때 못 읽음) `None` — 부르는 쪽은 기본 축(`[None]`)으로 돈다.
+    /// 그 하네스의 계정 축(C1b → H11c-2 B1·B2) — claude 면 claude 축, 자기 축으로 풀을 돌리는 하네스([`crate::adapter::own_pool_axis`])면
+    /// 그 하네스의 축, 그 밖(축 없는 하네스)은 `None`. 자기 축이 붙지 않았으면(lane 러너·기동 때 못 읽음) `None` — 부르는 쪽은 기본 축(`[None]`)으로 돈다.
     pub fn hub_for(
         &self,
         harness: AgentHarness,
     ) -> Option<&Arc<crate::account_lane::AccountLaneHub>> {
-        match crate::adapter::own_pool_axis(harness) {
-            Some(own) => self.pool_accounts.get(&own),
-            None => self.accounts.as_ref(),
+        match crate::adapter::axis_of(harness) {
+            crate::adapter::AxisOf::Own(own) => self.pool_accounts.get(&own),
+            crate::adapter::AxisOf::Claude => self.accounts.as_ref(),
+            // H11c-2 B2 — 축 없는 하네스는 claude 축을 빌리지 않는다(security s146: claude 계정 표식·세션 회전).
+            crate::adapter::AxisOf::None => None,
         }
     }
 

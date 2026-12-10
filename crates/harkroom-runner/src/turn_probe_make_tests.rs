@@ -20,6 +20,7 @@ fn ctx(tag: &str, seq: i64, at: i64) -> LoopCtx {
         turn_started_at_ms: at,
         turn_start_seq: seq,
         claude_config_dir: None,
+        opencode_home: None,
         ended: Arc::new(AtomicBool::new(false)),
     }
 }
@@ -144,6 +145,7 @@ fn readers_use_the_attempts_account_folder() {
     let at = |dir: &std::path::Path| LoopCtx {
         session_id: Some("sess-x".into()),
         claude_config_dir: Some(dir.to_path_buf()),
+        opencode_home: None,
         ..ctx("a", 1, 0)
     };
     let _p1 = make(&Watch::default(), &notice("a1"), &at(&d1));

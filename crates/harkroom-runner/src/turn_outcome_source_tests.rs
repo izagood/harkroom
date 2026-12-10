@@ -37,6 +37,7 @@ fn octx(dir: &std::path::Path, session: &str) -> OutcomeCtx {
         ctx: LoopCtx {
             session_id: Some(session.into()),
             claude_config_dir: Some(dir.to_path_buf()),
+            opencode_home: None,
             ..LoopCtx::default()
         },
         ..OutcomeCtx::default()
