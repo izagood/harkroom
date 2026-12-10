@@ -45,13 +45,74 @@ describe('AgentExecCredentials', () => {
     expect(screen.queryByTestId('exec-credentials-blocked')).toBeNull();
     // 빈 묶음(구독 풀 0)은 그리지 않는다(designer s415 B).
     expect(screen.queryByTestId('exec-credentials-group-pool')).toBeNull();
-    expect(screen.getByText('배정 기기 로컬')).toBeTruthy();
+    // P3 — 종류별 탭(API 키·기기 로그인), 기기 로그인 탭 안 옛 로컬은 「배정 기기」 묶음이다.
+    expect(screen.getByTestId('exec-credentials-tab-key').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('exec-credentials-group-local').hidden).toBe(true);
+    fireEvent.click(screen.getByTestId('exec-credentials-tab-local'));
+    expect(screen.getByTestId('exec-credentials-group-local').hidden).toBe(false);
+    expect(screen.getByTestId('exec-credentials-device-group-assigned').textContent).toContain('배정 기기');
+    fireEvent.click(screen.getByTestId('exec-credentials-tab-key'));
+    // P3 — 하네스가 안 맞는 줄은 기본으로 숨고 「1개 숨김 — 보이기」로 연다.
+    expect(screen.getByTestId('exec-credential-router key').hidden).toBe(true);
+    expect(screen.getByTestId('exec-credentials-tab-key').textContent).toContain('1');
+    const toggle = screen.getByTestId('exec-credentials-hidden-key');
+    expect(toggle.textContent).toBe('1개 숨김 — 보이기');
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('exec-credential-router key').hidden).toBe(false);
+    expect(screen.getByTestId('exec-credentials-hidden-key').textContent).toBe('하네스가 다른 1개 숨기기');
     // 하네스가 안 맞는 줄은 흐리게 + 까닭, 더하지 못한다.
     expect(screen.getByTestId('exec-credential-router key').getAttribute('data-dim')).toBe('true');
     expect(screen.getByTestId('exec-credential-reason-router key').textContent).toContain('claude-code');
     expect((screen.getByTestId('exec-credential-add-router key') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByTestId('exec-credential-add-team key'));
     await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'team key'));
+  });
+
+  it('P3 — 맨 위 띠가 에이전트가 도는 기기·하네스를 말하고, 배정이 없으면 그렇게 적는다', async () => {
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
+      operators: vi.fn(async () => [{ id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: true }] as unknown as OperatorView[]),
+    });
+    setController(new Controller(api));
+    const { unmount } = render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit runsOnOperatorId="op-1" />);
+    await screen.findByTestId('exec-credentials-unset');
+    expect(screen.getByTestId('exec-run-band').textContent).toBe('이 에이전트는 mac-a에서 Claude Code로 돈다');
+    unmount();
+    render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);
+    await screen.findByTestId('exec-credentials-unset');
+    expect(screen.getByTestId('exec-run-band').textContent).toBe('이 에이전트는 Codex로 돈다 — 배정된 기기가 없다');
+  });
+
+  it('P3 — 기기 상태를 싣는 서버면 풀 줄을 접힌 풀 카드로 그리고, 「이 기기」는 에이전트가 도는 기기, 로그아웃 까닭은 한 줄로 보인다', async () => {
+    const pool = cred('pool a', 'pool', { operatorId: 'op-1', position: 0, presenceDevices: 1 });
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [pool]),
+      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [pool] })),
+      operators: vi.fn(async () => [
+        { id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: true },
+        { id: 'op-2', name: 'linux-b', label: null, ownerAccountId: 'u1', online: true },
+      ] as unknown as OperatorView[]),
+      agentExecLines: vi.fn(async (): Promise<ExecLinesView> => ({
+        configured: true, harness: 'claude-code', deviceGate: false,
+        lines: [{ id: 'pool a', kind: 'pool', position: 0, isDefault: true, humanPins: 0,
+          devices: [{ operatorId: 'op-1', usable: true, state: 'present' }, { operatorId: 'op-2', usable: false, why: 'logged_out', state: 'loggedOut' }] }],
+        devices: [],
+      })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit runsOnOperatorId="op-2" />);
+    const card = await screen.findByTestId('pool-card');
+    expect(card.getAttribute('data-collapsed')).toBe('true');
+    // 계정 목록은 이 탭이 읽지 않는다 — 「계정 0개」로 읽히지 않게 수를 그리지 않는다.
+    expect(card.querySelector('[data-testid="pool-card-summary"]')).toBeNull();
+    const chips = [...card.querySelectorAll('[data-testid="device-chip"]')];
+    expect(chips.map((c) => c.getAttribute('data-state'))).toEqual(['present', 'loggedOut']);
+    expect(chips[1]!.getAttribute('data-this-device')).toBe('true');
+    expect(card.querySelector('[data-testid="device-chip-why"]')!.textContent).toBe('linux-b: 풀은 있지만 로그인된 계정이 없다');
+    // 옛 ✓/✕ 줄은 서지 않는다.
+    expect(screen.queryByTestId('exec-credential-devices-pool a')).toBeNull();
+    expect(card.textContent).toContain('쓸 수 있음');
   });
 
   it('H7 — 줄 하네스 서버면 다른 하네스 줄도 흐리지 않고, 줄마다 하네스 칩을 달고, 깔린 기기가 없으면 그렇게 적는다', async () => {

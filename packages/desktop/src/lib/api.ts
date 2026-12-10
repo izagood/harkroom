@@ -1864,7 +1864,11 @@ export function poolMaybeOn(row: ExecCredentialRow, operatorId: string): boolean
 /** 줄 상태 답의 한 줄(AG1). `why` 는 서버의 까닭 코드다 — 모르는 코드는 화면이 뭉뚱그려 적는다. */
 export interface ExecLineStatus {
   id: string; kind: string; position: number; isDefault: boolean;
-  devices: { operatorId: string; usable: boolean; why?: string }[];
+  /**
+   * 기기별 판정. `state` 는 풀 줄 기기 상태(present·absent·loggedOut·error) — presence 기준 판정 서버(#3104~)만 싣는다.
+   * 없으면 옛 서버라 화면은 ✓/✕ 칩으로 그린다.
+   */
+  devices: { operatorId: string; usable: boolean; why?: string; state?: 'present' | 'absent' | 'loggedOut' | 'error' }[];
   /** 사람이 이 줄로 고정해 둔 스레드 수. */
   humanPins: number;
   /** 키 줄만 — 부여 요약. */
