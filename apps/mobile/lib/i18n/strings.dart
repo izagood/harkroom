@@ -200,6 +200,45 @@ abstract class Strings {
   /// 글 링크 칩의 화면 읽기 라벨. `{author}`·`{excerpt}` 자리.
   String get msgRefSemantics;
 
+  /// 시트 주 버튼 — 그 글로 간다.
+  String get msgRefOpen;
+
+  /// 시트 — 그 글이 든 스레드를 연다.
+  String get msgRefOpenThread;
+
+  /// 시트 — 글 링크를 복사.
+  String get msgRefCopyLink;
+
+  /// 시트 머리 — 작성자가 에이전트.
+  String get msgRefAgent;
+
+  /// 시트 머리 — 작성자가 사람.
+  String get msgRefPerson;
+
+  /// 시트·카드 경로 「# 채널 › 스레드」.
+  String get msgRefThread;
+
+  /// 시트·카드 — 그 글의 첨부 수.
+  String get msgRefAttachments;
+
+  /// 🔒 시트 머리 아래 줄.
+  String get msgRefLockedSub;
+
+  /// 🔒 시트 안내.
+  String get msgRefLockedBody;
+
+  /// 🗑 시트 머리 아래 줄.
+  String get msgRefDeletedSub;
+
+  /// ⛓ 시트 머리 아래 줄.
+  String get msgRefMissingSub;
+
+  /// 불러오지 못함 시트 머리 아래 줄.
+  String get msgRefFailedSub;
+
+  /// 칩 접근성 힌트(시안 규칙 10).
+  String get msgRefHint;
+
   /// 링크 확인: 열기.
   String get linkConfirmOpen;
 
@@ -1802,6 +1841,19 @@ Map<String, String> stringsToMap(Strings s) => {
       'msgRefFailed': s.msgRefFailed,
       'msgRefAbove': s.msgRefAbove,
       'msgRefSemantics': s.msgRefSemantics,
+      'msgRefOpen': s.msgRefOpen,
+      'msgRefOpenThread': s.msgRefOpenThread,
+      'msgRefCopyLink': s.msgRefCopyLink,
+      'msgRefAgent': s.msgRefAgent,
+      'msgRefPerson': s.msgRefPerson,
+      'msgRefThread': s.msgRefThread,
+      'msgRefAttachments': s.msgRefAttachments,
+      'msgRefLockedSub': s.msgRefLockedSub,
+      'msgRefLockedBody': s.msgRefLockedBody,
+      'msgRefDeletedSub': s.msgRefDeletedSub,
+      'msgRefMissingSub': s.msgRefMissingSub,
+      'msgRefFailedSub': s.msgRefFailedSub,
+      'msgRefHint': s.msgRefHint,
       'linkConfirmOpen': s.linkConfirmOpen,
       'linkConfirmCancel': s.linkConfirmCancel,
       'markdownTableMoreRows': s.markdownTableMoreRows,

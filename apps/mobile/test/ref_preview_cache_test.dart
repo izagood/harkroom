@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_error.dart';
 import 'package:harkroom/screens/message_ref_chip.dart';
@@ -89,5 +91,27 @@ void main() {
     expect(refExcerptLine('**hi** @bob see [doc](https://x.io) `code`\nsecond'), 'hi see doc code');
     expect(refExcerptLine('a' * 30), '${'a' * 24}…');
     expect(formatRefBytes(42 * 1024), '42KB');
+  });
+
+  test('답이 timeout 안에 안 오면 failed — retryFailed 뒤 다시 묻는다(n3)', () async {
+    var calls = 0;
+    final slow = Completer<List<Map<String, Object?>>>();
+    final cache = RefPreviewCache((ids) {
+      calls++;
+      if (calls == 1) return slow.future;
+      return Future.value([for (final id in ids) {'id': id, 'state': 'deleted'}]);
+    }, timeout: const Duration(milliseconds: 20));
+    cache.request('a');
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(cache.failed('a'), isTrue);
+    cache.request('a');
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, 1, reason: '실패한 id 는 retryFailed 전에는 다시 묻지 않는다');
+    cache.retryFailed();
+    expect(cache.failed('a'), isFalse);
+    cache.request('a');
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    expect(calls, 2);
+    expect(cache['a']?.state, 'deleted');
   });
 }

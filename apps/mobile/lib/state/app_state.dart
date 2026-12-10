@@ -759,6 +759,9 @@ class AppState extends ChangeNotifier {
     return api.messagePreviews(ids);
   });
 
+  /// 미리보기 캐시를 채운 계정. 다른 계정으로 로그인하면 비운다([_signInWith]).
+  String? _previewsAccountId;
+
   /// 본문 속 첨부 id 의 `📎 파일명` 칩 요약.
   late final RefPreviewCache attachmentPreviews = RefPreviewCache((ids) {
     final api = _api;
@@ -860,6 +863,13 @@ class AppState extends ChangeNotifier {
     final api = _api!;
     api.token = token;
     final who = await api.me();
+    // 토큰이 끊겨 로그인 화면으로 온 길은 [_resetSession] 을 거치지 않는다 — 같은 서버에 **다른 계정**으로
+    // 들어오면 앞 계정이 보던 미리보기가 남는다(security r1). 계정이 바뀌면 비운다.
+    if (_previewsAccountId != who.id) {
+      messagePreviews.clear();
+      attachmentPreviews.clear();
+    }
+    _previewsAccountId = who.id;
 
     final c = await _remember(StoredCommunity(
       accountId: who.id,
@@ -1153,6 +1163,9 @@ class AppState extends ChangeNotifier {
     // 열 개면 다시 붙은 뒤 화면이 맞기까지 1.5~3초였다. 각 조회는 서로 다른 자리(채널·스레드·
     // reads)에 쓰므로 어느 것이 먼저 끝나도 결과가 같다. 동시 요청 수는 [catchUpConcurrency] 로 묶는다.
     _missedEvents = false;
+    // 끊긴 사이 못 받은 미리보기는 다시 묻는다(designer n3 — 한 번 실패하면 세션 내내 「불러오지 못함」이던 것).
+    messagePreviews.retryFailed();
+    attachmentPreviews.retryFailed();
     // 못 읽은 채널·스레드. 한 번 더 묻고, 그래도 안 되면 다음에 다시 붙을 때 읽게 표시를 남긴다 —
     // 소켓은 붙어 있어 그 뒤로는 아무도 이 틈을 메우지 않는다.
     final failed = <Future<void> Function()>[];

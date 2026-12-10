@@ -1699,6 +1699,32 @@ class StringsEn implements Strings {
   String get msgRefAbove => '↑ above';
   @override
   String get msgRefSemantics => '{author}’s message: {excerpt}';
+  @override
+  String get msgRefOpen => 'Go to message';
+  @override
+  String get msgRefOpenThread => 'Open thread';
+  @override
+  String get msgRefCopyLink => 'Copy link';
+  @override
+  String get msgRefAgent => 'Agent';
+  @override
+  String get msgRefPerson => 'Person';
+  @override
+  String get msgRefThread => 'Thread';
+  @override
+  String get msgRefAttachments => '📎 {n} attachment(s)';
+  @override
+  String get msgRefLockedSub => 'A message in a channel you’re not in';
+  @override
+  String get msgRefLockedBody => 'Author, channel and content stay hidden. Ask someone in that channel, or get invited to it, to open it.';
+  @override
+  String get msgRefDeletedSub => 'This message was deleted, so its content isn’t shown';
+  @override
+  String get msgRefMissingSub => 'This message isn’t on this server — the link may be from another community';
+  @override
+  String get msgRefFailedSub => 'Couldn’t load it right now. It will retry when reconnected';
+  @override
+  String get msgRefHint => 'Open preview';
 
   @override
   String get linkConfirmOpen => 'Open';
