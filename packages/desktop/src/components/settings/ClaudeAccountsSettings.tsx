@@ -138,9 +138,13 @@ interface LoginState {
 /** 하네스마다 상태 칸이 조금 다르다 — claude 는 팀·구독, codex 는 플랜. 화면은 있는 칸만 잇는다. */
 type AnyAuthStatus = ClaudeAuthStatus & { plan?: string };
 
-function statusLine(status: AnyAuthStatus, t: Translate): string {
+/**
+ * 로그인된 줄의 한 줄 이름. 메일·조직·플랜이 없는 하네스(opencode·kilo·pi)는 빈 글자가 되므로 계정 id(`name`)로
+ * 채운다 — 삭제 확인 문구·`title` 이 비지 않게(designer #3122 n2).
+ */
+function statusLine(status: AnyAuthStatus, t: Translate, name: string): string {
   if (!status.loggedIn) return t('claudeAccounts.notSignedIn');
-  return [status.email, status.orgName, status.subscriptionType ?? status.plan].filter(Boolean).join(' · ');
+  return [status.email, status.orgName, status.subscriptionType ?? status.plan].filter(Boolean).join(' · ') || name;
 }
 
 /** 줄 첫 칸. 계정을 가리키는 것은 **로그인한 팀**이다 — 디렉터리 이름은 id 일 뿐이다. */
@@ -192,7 +196,7 @@ function terminalNoteKey(spec: HarnessSpec, acct: ClaudeAccountView | undefined)
 
 /** 확인 문구·메뉴에 쓰는 한 줄 이름. */
 function accountLabel(a: ClaudeAccountView, t: Translate): string {
-  return a.status.loggedIn ? statusLine(a.status, t) : t('claudeAccounts.accountNotSignedIn', { name: a.name });
+  return a.status.loggedIn ? statusLine(a.status, t, a.name) : t('claudeAccounts.accountNotSignedIn', { name: a.name });
 }
 
 /**
@@ -645,7 +649,7 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
                   후자가 팔레트에서 "시각·타임스탬프·설명" 용으로 정의된 값이다.
                   좁아질 수 있는 열이라 잘리는 대신 `title` 로 전문을 남긴다.
                 */}
-                <span className="flex min-w-0 items-baseline gap-2 text-meta" title={statusLine(a.status, t)}>
+                <span className="flex min-w-0 items-baseline gap-2 text-meta" title={statusLine(a.status, t, a.name)}>
                   {/*
                     풀린 계정은 「로그인됨」으로 보이면 안 된다(designer 시안 ③). 메일은 지우지 않고 흐리게 둔다 —
                     어느 로그인으로 다시 들어가야 하는지가 그 메일이다. 칩이 글자로 같은 말을 한다(색만으로 말하지 않는다).
@@ -706,7 +710,14 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
                       label: t('claudeAccounts.account.signInAgainTo', { account: a.name }),
                       onSelect: () => setReauthAsk({ pool: pool.name, account: a.name, label: accountLabel(a, t) }),
                     }] : []), ...(spec.login === 'terminal' ? [{
-                      label: t('harnessAccounts.terminalLogin.signInTo', { account: a.name }),
+                      // 로그인이 보이는 줄은 claude 처럼 「다시 로그인」 결이다(designer #3122 n3). 흔적 「모름」(omp)은
+                      // 로그인됐는지 모르니 「로그인」으로 둔다.
+                      label: t(
+                        a.status.loggedIn && a.status.marker !== 'unknown'
+                          ? 'harnessAccounts.terminalLogin.signInAgainTo'
+                          : 'harnessAccounts.terminalLogin.signInTo',
+                        { account: a.name },
+                      ),
                       onSelect: () => { void openLoginTerminal(pool.name, a.name); },
                     }] : []), ...(api.openTerminal ? [{
                       label: t('claudeAccounts.attention.openAria', { account: a.name }),

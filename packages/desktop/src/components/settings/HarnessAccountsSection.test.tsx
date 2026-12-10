@@ -236,4 +236,20 @@ describe('HarnessAccountsSection — 터미널 로그인 줄(designer #3122)', (
     expect(label.textContent).toBe('Signed in');
     expect(screen.queryByTestId('opencode-account-terminal-login')).toBeNull();
   });
+
+  it('정체 없는 로그인 줄도 이름 칸이 비지 않고(title=id), 메뉴는 「다시 로그인」이다(designer #3122 n2·n3)', async () => {
+    stubWith({ loggedIn: true });
+    render(<HarnessAccountsSection spec={spec('pi')} embedded />);
+    await screen.findByTestId('pi-account-label-team-b2');
+    expect(document.querySelector('[title="b2"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /actions for account b2/i }));
+    expect(await screen.findByText('Sign in again to b2 in Terminal')).toBeTruthy();
+    expect(screen.queryByText('Sign in b2 in Terminal')).toBeNull();
+    // 같은 계정으로 다시 로그인한다.
+    fireEvent.click(screen.getByText('Sign in again to b2 in Terminal'));
+    await waitFor(() => expect(generic().some((c) => c.args?.verb === 'LoginStart')).toBe(true));
+    expect(generic().find((c) => c.args?.verb === 'LoginStart')!.args).toMatchObject({
+      harness: 'pi', payload: { pool: 'team', account: 'b2' },
+    });
+  });
 });

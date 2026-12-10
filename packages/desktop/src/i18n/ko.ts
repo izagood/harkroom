@@ -2549,6 +2549,7 @@ export const ko = {
   'harnessAccounts.terminalLogin.close': '닫기',
   'harnessAccounts.terminalLogin.signIn': '터미널에서 로그인',
   'harnessAccounts.terminalLogin.signInTo': '{account} 터미널에서 로그인',
+  'harnessAccounts.terminalLogin.signInAgainTo': '{account} 터미널에서 다시 로그인',
   'harnessAccounts.loginUnknown': '로그인 확인 못 함',
   'harnessAccounts.signedIn': '로그인됨',
   'claudeAccounts.newPool': '새 풀',

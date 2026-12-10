@@ -705,6 +705,7 @@ pub fn spawn_server_link(
                 &|k| std::env::var(k).ok(),
                 Path::new(&home),
                 &|p| p.exists(),
+                &|p| std::fs::read(p).ok(),
             );
             let models = caps_models.read().map(|m| m.clone()).unwrap_or_default();
             capabilities(
@@ -725,6 +726,7 @@ pub fn spawn_server_link(
                 &|k| std::env::var(k).ok(),
                 Path::new(&models_home),
                 &|p| p.exists(),
+                &|p| std::fs::read(p).ok(),
             );
             let measured = crate::harness_models::measure(
                 &detected,

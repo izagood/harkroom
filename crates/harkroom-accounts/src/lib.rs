@@ -1051,14 +1051,21 @@ pub struct PoolSize {
     pub usable: u32,
 }
 
+/// [`LoggedInMarker::JsonObjectNonEmpty`] 판정 — 키가 하나 이상인 JSON 객체일 때만 참.
+/// pi 는 로그인 전에도 `auth.json` 을 `{}` 로 만들어 둔다. 오퍼레이터 hello 의 `loggedIn` 도 이것을 쓴다.
+pub fn json_object_nonempty(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .is_some_and(|v| v.as_object().is_some_and(|o| !o.is_empty()))
+}
+
 /// 계정 디렉터리 하나에 로그인 흔적이 있나([`PoolSize::usable`]).
 pub fn account_logged_in(harness: AccountHarness, dir: &Path) -> bool {
     match harness.spec().logged_in {
         LoggedInMarker::File(f) => fs::symlink_metadata(dir.join(f)).is_ok(),
         LoggedInMarker::JsonObjectNonEmpty(f) => fs::read(dir.join(f))
             .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .is_some_and(|v| v.as_object().is_some_and(|o| !o.is_empty())),
+            .is_some_and(|b| json_object_nonempty(&b)),
         LoggedInMarker::Unknown => dir.is_dir(),
         LoggedInMarker::ClaudeCredentials => {
             fs::symlink_metadata(dir.join(".credentials.json")).is_ok()
