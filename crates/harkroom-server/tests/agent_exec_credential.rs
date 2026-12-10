@@ -939,3 +939,114 @@ async fn failure_credential_id_is_the_thread_pin_of_that_agent() {
     assert_eq!(pinned(&pool, &root, &bot).await.map(|p| p.0), Some(None));
     assert_eq!(pinned_credential(&pool, &root, &bot).await, None);
 }
+
+/// C3 — 자격 계열 실패의 「고칠 자격 id」는 그 턴의 임대가 **실제로 고른** 줄이 먼저다. 스레드에 옛 고정(local 등)이 남아
+/// 있어도 임대 값을 싣고, 원인 글이 있으면 그 임대를, 임대 값이 없을 때만 고정 줄로 물러선다.
+#[tokio::test]
+async fn failure_credential_prefers_the_turn_lease_pick_over_the_thread_pin() {
+    use harkroom_server::core::mcp::msg_post::failure_credential;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let owner = one(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('fl-owner', 'fl-owner', 'human', 'fl-owner', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    let bot = agent(&pool, "fl-bot", &owner).await;
+    let ch = one(
+        &pool,
+        "insert into channel(name, kind) values ('fl-one', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let root = message(&pool, &ch, &owner).await;
+    let op = one(
+        &pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'fl', 'fl-op-hash') returning id::text",
+        &[&owner],
+    )
+    .await;
+    let local = one(
+        &pool,
+        "select id::text from exec_credential where kind = 'local'",
+        &[],
+    )
+    .await;
+    let codex_pool = one(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('fl-codex', 'pool', array['codex'], $1::uuid, 'codex', 'default') returning id::text",
+        &[&op],
+    )
+    .await;
+    let other_pool = one(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('fl-work', 'pool', array['codex'], $1::uuid, 'codex', 'work') returning id::text",
+        &[&op],
+    )
+    .await;
+    // 옛 고정은 local 이다(이번 사고와 같은 꼴).
+    run(
+        &pool,
+        "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by_kind) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'turn')",
+        &[&root, &bot, &local],
+    )
+    .await;
+    // 임대 값이 없으면 고정으로 물러선다(지금까지와 같다).
+    assert_eq!(
+        failure_credential(&pool, &root, &bot, None).await,
+        Some(local.clone())
+    );
+    // 기동 답이 codex 풀을 골랐다 → 그 줄을 싣는다.
+    let l1 = lease(&pool, "fl-tok-1", &bot, &op, &owner, &ch, &root).await;
+    run(
+        &pool,
+        "update secret_turn_lease set credential_id = $2::uuid where id = $1::uuid",
+        &[&l1, &codex_pool],
+    )
+    .await;
+    assert_eq!(
+        failure_credential(&pool, &root, &bot, None).await,
+        Some(codex_pool.clone())
+    );
+    // 뒤에 다른 턴이 다른 줄을 골랐어도, 원인 글을 주면 그 턴의 임대를 고른다.
+    let l2 = lease(&pool, "fl-tok-2", &bot, &op, &owner, &ch, &root).await;
+    run(
+        &pool,
+        "update secret_turn_lease set credential_id = $2::uuid, created_at = now() + interval '1 second' where id = $1::uuid",
+        &[&l2, &other_pool],
+    )
+    .await;
+    assert_eq!(
+        failure_credential(&pool, &root, &bot, None).await,
+        Some(other_pool.clone())
+    );
+    let cause1 = one(
+        &pool,
+        "select cause_message_id::text from secret_turn_lease where id = $1::uuid",
+        &[&l1],
+    )
+    .await;
+    assert_eq!(
+        failure_credential(&pool, &root, &bot, Some(&cause1)).await,
+        Some(codex_pool.clone())
+    );
+    // 오래된 임대(15분 넘음)는 그 실패와 상관없다 → 고정으로 물러선다.
+    run(
+        &pool,
+        "update secret_turn_lease set created_at = now() - interval '1 hour' where id = any(array[$1::uuid, $2::uuid])",
+        &[&l1, &l2],
+    )
+    .await;
+    assert_eq!(
+        failure_credential(&pool, &root, &bot, None).await,
+        Some(local.clone())
+    );
+}
