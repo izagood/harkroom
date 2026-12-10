@@ -456,11 +456,20 @@ fn hook_trust_block_replaces_between_markers() {
 fn version_line() {
     assert!(codex_rules_version_ok(Some("codex-cli 0.154.0\n")));
     assert!(codex_rules_version_ok(Some("codex-cli 0.153.2")));
+    assert!(codex_rules_version_ok(Some("codex-cli 0.169.0")));
+    assert!(!codex_rules_version_ok(Some("codex-cli 0.169.1")));
+    assert!(!codex_rules_version_ok(Some("codex-cli 0.168.0")));
     assert!(!codex_rules_version_ok(Some("codex-cli 0.154.1")));
     assert!(!codex_rules_version_ok(Some("codex-cli 0.153.1")));
     assert!(!codex_rules_version_ok(Some("codex-cli 0.153.3")));
     assert!(!codex_rules_version_ok(Some("codex 0.154.0")));
     assert!(!codex_rules_version_ok(None));
+    assert_eq!(
+        codex_version_of(Some("codex-cli 0.169.0\n")).as_deref(),
+        Some("0.169.0")
+    );
+    assert_eq!(codex_version_of(Some("codex 0.169.0")), None);
+    assert_eq!(codex_version_of(None), None);
 }
 
 #[test]

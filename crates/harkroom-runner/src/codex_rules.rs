@@ -37,8 +37,10 @@ use crate::workspace_trust::edit_codex_config;
 /// 규칙 파일·hook 을 쓰는 codex 판(정확 일치, security W5). 대화 기록·hook 입력·신뢰 기록 꼴을 이 판에서 쟀다.
 /// 0.153.2 는 0.154.0 과 나란히 쟀다(2026-12-10): `hooks/list` 칸 꼴·사건 이름·신뢰 hash 같음, 신뢰 절 뒤 둘 다 trusted,
 /// `prefix_rule` 판정 같음, TUI 승인 요청 때 `PermissionRequest` 입력(`tool_input.command` 문자열) 같고 deny 를 받아들인다.
-/// 판 범위로 넓히지 않는다 — 0.153.x 중 잰 판은 0.153.2 하나다.
-pub const CODEX_RULES_VERSIONS: &[&str] = &["0.153.2", "0.154.0"];
+/// 0.169.0 도 0.154.0 과 나란히 쟀다(2026-12-10, 한 기기 러너가 실제로 띄운 판): `hooks/list` 에 `environmentId` 칸이 하나 늘었을
+/// 뿐(러너는 안 읽는다) 신뢰 hash·trusted·`prefix_rule` 판정·TUI `PermissionRequest` 입력·deny 받아들임 모두 같다.
+/// 판 범위로 넓히지 않는다 — 잰 판만 낱개로 넣는다.
+pub const CODEX_RULES_VERSIONS: &[&str] = &["0.153.2", "0.154.0", "0.169.0"];
 
 /// codex 턴 hook 이 읽는 턴 env 이름(shared `CODEX_HOOK_SPEC_ENV`, 오퍼레이터 `codex_hook.rs` 와 같은 값).
 pub const CODEX_HOOK_SPEC_ENV: &str = "HARKROOM_CODEX_HOOK";
@@ -55,9 +57,14 @@ static LANE_HOOK_RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)^[A-Za-z_][A-Za-z0-9_]*(\(.*\))?$").expect("고정 정규식"));
 
 pub fn codex_rules_version_ok(raw: Option<&str>) -> bool {
+    codex_version_of(raw).is_some_and(|v| CODEX_RULES_VERSIONS.contains(&v.as_str()))
+}
+
+/// `codex --version` 출력에서 판 숫자만 꺼낸다(`codex-cli X.Y.Z` 꼴이 아니면 `None`). 로그에는 이 값만 싣는다 — 원문은 싣지 않는다.
+pub fn codex_version_of(raw: Option<&str>) -> Option<String> {
     VERSION_LINE
         .captures(raw.unwrap_or("").trim())
-        .is_some_and(|c| CODEX_RULES_VERSIONS.contains(&&c[1]))
+        .map(|c| c[1].to_string())
 }
 
 pub fn codex_rules_path(codex_home: &Path) -> PathBuf {
@@ -526,8 +533,12 @@ pub fn prepare_codex_rules(
     let Some(reach) = opts.reach else {
         return off("서버가 규칙 합을 주지 않음");
     };
-    if !codex_rules_version_ok(deps.version().as_deref()) {
-        return off("잰 판 밖의 codex");
+    let raw_version = deps.version();
+    if !codex_rules_version_ok(raw_version.as_deref()) {
+        // 어느 판을 읽었는지 같이 남긴다 — 셸의 `codex` 와 러너 PATH 의 `codex` 가 다를 수 있다(로그인 셸 PATH 를 쓴다).
+        let seen = codex_version_of(raw_version.as_deref())
+            .unwrap_or_else(|| "판을 읽지 못함".to_string());
+        return off(&format!("잰 판 밖의 codex: {seen}"));
     }
     if !codex_home_outside_writable(opts.codex_home, &deps.writable_roots(opts.workspace_dir)) {
         return off("codex 홈이 샌드박스 쓰기 자리 안");
