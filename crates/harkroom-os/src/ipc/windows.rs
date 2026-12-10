@@ -186,6 +186,18 @@ impl Stream {
         Ok(Self::new(h, false))
     }
 
+    /// 서로 붙은 한 쌍(유닉스 `UnixStream::pair` 대응) — 시험·같은 프로세스 안 관에 쓴다.
+    /// 이름은 매번 OS 난수로 새로 뽑고 첫 인스턴스로만 만들므로(`Listener::bind`) 남이 미리 쥔 이름에는 붙지 않는다.
+    /// DACL·양쪽 신원 확인은 보통 접속과 같다.
+    pub fn pair() -> io::Result<(Self, Self)> {
+        let name = format!("harkroom-pair-{}", crate::rand::hex(16)?);
+        let listener = Listener::bind(&name)?;
+        // 첫 인스턴스가 이미 떠 있어 connect 는 곧바로 붙고, accept 는 ERROR_PIPE_CONNECTED 로 바로 돌아온다.
+        let client = Self::connect(&name)?;
+        let server = listener.accept()?;
+        Ok((client, server))
+    }
+
     pub fn try_clone(&self) -> io::Result<Self> {
         Ok(Self(Arc::clone(&self.0)))
     }

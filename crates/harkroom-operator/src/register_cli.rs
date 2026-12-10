@@ -589,6 +589,7 @@ pub fn register_main(
 mod tests {
     use super::*;
     use crate::forward::HttpReply;
+    #[cfg(unix)]
     use harkroom_os::ipc::Listener;
     use std::sync::Mutex;
 
@@ -916,6 +917,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     /// 가짜 도는 오퍼레이터 — 받은 줄을 돌려주고 `replies` 를 차례로 쓴다.
     fn fake_operator(
         root: &str,
@@ -943,6 +945,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     #[test]
     fn running_operator_claims_and_no_file_is_written() {
         let d = Dir::new();
@@ -1012,6 +1015,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn hello_refused_falls_back_to_file() {
         let d = Dir::new();
@@ -1038,6 +1042,7 @@ mod tests {
         srv.join().unwrap();
     }
 
+    #[cfg(unix)]
     /// 도는 오퍼레이터가 요청을 거절하면 그 사유로 끝낸다 — 1회용 코드를 파일 길에서 다시 쓰지 않는다.
     #[test]
     fn running_operator_refusal_is_final() {
@@ -1069,6 +1074,7 @@ mod tests {
         srv.join().unwrap();
     }
 
+    #[cfg(unix)]
     /// s337 — 한 기기에 같은 커뮤니티의 오퍼레이터 둘. 둘째는 `--app-data` 로 준 폴더 안에 뿌리를 잡고, 첫째의 토큰·설정을 건드리지 않는다.
     #[test]
     fn a_second_instance_registers_beside_the_first() {

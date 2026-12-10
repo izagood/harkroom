@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -94,6 +95,7 @@ fn paths_match_ts() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn write_round_trips_with_0600_and_no_tmp_left() {
     let d = tmp_dir("write");
@@ -203,6 +205,7 @@ fn debug_hides_link_secret() {
     assert!(s.contains("<redacted>") && s.contains("a1"), "{s}");
 }
 
+#[cfg(unix)]
 #[test]
 fn new_operator_dir_is_0700() {
     let d = tmp_dir("dir");

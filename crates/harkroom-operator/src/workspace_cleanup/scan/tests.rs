@@ -143,6 +143,7 @@ fn pr_list_open_wins_else_highest() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn candidate_path_narrowing() {
     let (_d, root) = real_tmp();
@@ -202,6 +203,7 @@ fn candidate_refuses_protected_roots_and_their_ancestors() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn scan_repo_filters_and_attaches() {
     let (_d, root) = real_tmp();
@@ -278,6 +280,7 @@ fn pr_head_checks() {
     assert_eq!(calls.lock().unwrap().len(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn repo_of_worktree_rules() {
     let (_d, root) = real_tmp();

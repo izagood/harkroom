@@ -490,6 +490,7 @@ mod tests {
         assert!(raw.contains("filename=\"shot.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_symlink_out_and_missing_cwd() {
         let (b, ws) = workspace("sym");

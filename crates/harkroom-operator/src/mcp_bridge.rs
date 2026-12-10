@@ -584,6 +584,7 @@ pub fn mcp_bridge_main() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use harkroom_os::ipc::Listener;
     use std::sync::{Arc, Mutex};
 
@@ -681,6 +682,7 @@ mod tests {
         assert_eq!(h["kind"], "bridge");
     }
 
+    #[cfg(unix)]
     #[test]
     fn relays_request_and_response_and_marks_tools_list() {
         let path = tmp_sock("ok");
@@ -734,6 +736,7 @@ mod tests {
         let _ = std::fs::remove_file(&ready);
     }
 
+    #[cfg(unix)]
     /// 오퍼레이터가 붙어 있지만 답하지 않는다 — 다른 사건이 하나도 없어도 요청 시한이 지나면 오류로 답한다
     /// (고리가 「가장 가까운 시한」에 스스로 깨어나는지 본다).
     #[test]
@@ -783,6 +786,7 @@ mod tests {
         let _ = hold_tx.send(());
     }
 
+    #[cfg(unix)]
     #[test]
     fn mcp_error_becomes_jsonrpc_error_and_notifications_get_no_answer() {
         let path = tmp_sock("err");
@@ -841,6 +845,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn rejected_first_frame_requeues_and_next_link_delivers_once() {
         let path = tmp_sock("rej");
@@ -895,6 +900,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn sent_request_on_dropped_link_fails_with_unknown_and_is_not_resent() {
         let path = tmp_sock("drop");

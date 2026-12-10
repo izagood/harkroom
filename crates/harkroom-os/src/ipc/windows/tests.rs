@@ -33,6 +33,22 @@ fn echo_roundtrip_and_both_sides_verify() {
 }
 
 #[test]
+fn pair_is_connected_both_ways() {
+    let (a, b) = Stream::pair().unwrap();
+    (&a).write_all(b"ping\n").unwrap();
+    let mut got = String::new();
+    BufReader::new(&b).read_line(&mut got).unwrap();
+    assert_eq!(got, "ping\n");
+    (&b).write_all(b"pong\n").unwrap();
+    got.clear();
+    BufReader::new(&a).read_line(&mut got).unwrap();
+    assert_eq!(got, "pong\n");
+    drop(b);
+    let mut buf = [0u8; 1];
+    assert_eq!((&a).read(&mut buf).unwrap(), 0);
+}
+
+#[test]
 fn second_bind_of_same_name_fails() {
     let n = name("dup");
     let _l = Listener::bind(&n).unwrap();

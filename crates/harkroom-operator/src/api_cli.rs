@@ -231,6 +231,7 @@ pub fn api_main(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     #[test]
     fn read_body_file_stays_inside_the_working_folder() {
         let root = std::env::temp_dir().join(format!("hk-apibody-{}", std::process::id()));

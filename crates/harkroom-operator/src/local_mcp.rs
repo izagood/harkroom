@@ -1034,6 +1034,7 @@ mod tests {
         assert!(e.message.contains("32개까지"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn list_merges_and_hides_values() {
         let root = tmp_root();

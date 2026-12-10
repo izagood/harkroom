@@ -85,6 +85,7 @@ fn submit_sends_first_line_only() {
     assert_eq!(first_line("abc"), "abc");
 }
 
+#[cfg(unix)]
 #[test]
 fn gates_keep_other_keys_and_skip_broken() {
     let mut m = Map::new();

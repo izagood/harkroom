@@ -74,6 +74,7 @@ fn url_needs_openai_prefix_and_terminator() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn success_emits_url_once_then_done_and_signed_in() {
     let root = tmpdir("ok");
@@ -181,6 +182,7 @@ fn shutdown_reaps_live_logins() {
     assert_eq!(l.live(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_bad_name_and_symlink_slot() {
     let root = tmpdir("bad");

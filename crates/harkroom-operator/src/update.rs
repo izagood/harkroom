@@ -15,7 +15,9 @@
 //!   거절한다 — 오퍼레이터만 올리면 두 바이너리의 판이 어긋난다.
 //!
 //! `serve` 안의 자동 루프(`auto_update`)가 같은 길(`probe` → `apply`)을 쓴다.
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(unix)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -810,6 +812,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("hk-update-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);

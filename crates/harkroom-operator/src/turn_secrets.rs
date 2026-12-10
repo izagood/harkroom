@@ -807,6 +807,7 @@ pub fn maybe_handle(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     const AGENT: &str = "11111111-2222-4333-8444-555555555555";
@@ -854,6 +855,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn ensure_dir_refuses_symlinked_lease_dir_and_makes_0700() {
         use std::os::unix::fs::PermissionsExt;
@@ -882,6 +884,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&b);
     }
 
+    #[cfg(unix)]
     #[test]
     fn mount_writes_0600_file_named_by_id_and_returns_path_only() {
         let b = base("mount");
@@ -1210,6 +1213,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn combo_mount_sends_lease_only_and_writes_key_into_lease_dir() {
         let b = base("combo-ok");

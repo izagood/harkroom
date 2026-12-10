@@ -1,5 +1,7 @@
 //! `golden/merge.json`(옛 Node 오퍼레이터의 `mergeCliGolden` 시험이 TS 출력으로 썼다 — Node 판은 P3 에서 지웠다)의 경우마다 같은 가짜 오퍼레이터
 //! 소켓을 세우고 Rust 바이너리를 띄워, 찍힌 한 줄·종료 코드·소켓으로 보낸 줄이 골든과 같은지 본다.
+// 유닉스 소켓·권한 비트를 실제 바이너리로 재는 시험이다. Windows named pipe 경로는 harkroom-os ipc 시험이 잰다.
+#![cfg(unix)]
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;

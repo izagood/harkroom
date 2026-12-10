@@ -730,6 +730,7 @@ pub fn node_on_path(path: Option<&std::ffi::OsStr>) -> bool {
     std::env::split_paths(path).any(|dir| harkroom_os::exe::is_executable_file(&dir.join("node")))
 }
 
+#[cfg(unix)]
 #[cfg(test)]
 mod node_on_path_tests {
     use super::node_on_path;

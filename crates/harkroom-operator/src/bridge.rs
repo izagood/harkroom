@@ -1614,6 +1614,7 @@ mod tests {
     }
 
     /// 비밀 꺼내기(`/agent/secrets/reveal`)에 값을 주는 가짜 서버.
+    #[cfg_attr(windows, allow(dead_code))]
     #[derive(Default)]
     struct RevealTransport(Mutex<Vec<String>>);
     impl Transport for RevealTransport {
@@ -1645,6 +1646,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     struct TestLane {
         mismatch: std::sync::atomic::AtomicBool,
         noted: Mutex<Vec<(String, bool)>>,
@@ -1664,6 +1666,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// op-lane: 사슬 순서(막기 → 자리 → 마운트)·값은 임대 폴더 0600 파일로만·턴 끝에 폴더째 지움(security 67974 a·c).
     #[test]
     fn lane_gate_and_mount_run_locally_and_turn_end_drops_the_key_file() {

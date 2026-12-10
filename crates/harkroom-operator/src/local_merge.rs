@@ -832,6 +832,7 @@ mod tests {
         d
     }
 
+    #[cfg(unix)]
     fn file(root: &std::path::Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(root.join("operator/operator.json")).unwrap())
             .unwrap()
@@ -913,6 +914,7 @@ mod tests {
         assert_eq!(iso_from_ms(951_782_400_000), "2000-02-29T00:00:00.000Z");
     }
 
+    #[cfg(unix)]
     #[test]
     fn get_set_migrate_roundtrip() {
         let root = tmp();

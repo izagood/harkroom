@@ -285,6 +285,7 @@ pub fn rewrite_mcp_config_tokens(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn defs(v: Value) -> Map<String, Value> {
@@ -318,6 +319,7 @@ mod tests {
         assert!(b.missing.is_empty());
     }
 
+    #[cfg(unix)]
     /// 리눅스 실측: avcs 가 PATH 에 없는 기기에서 avcs MCP 만 턴마다 연결에 실패했다. 없으면 빼고, harkroom 은 그대로 둔다.
     #[test]
     fn avcs_is_dropped_only_when_not_on_the_runner_path() {
@@ -422,6 +424,7 @@ mod tests {
         assert!(read_local_mcp_definitions(&reg, Some(&claude)).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_is_0600_in_0700_dir_and_refuses_bad_id_and_symlink_dir() {
         let base = tmp("write");
@@ -449,6 +452,7 @@ mod tests {
         assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn existing_loose_dir_is_tightened_to_0700() {
         let dir = tmp("loose").join("mcp");
@@ -480,6 +484,7 @@ mod tests {
         assert!(s.contains("remote"), "{s}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rewrite_tokens_puts_new_bearer_only_where_name_and_url_match() {
         let base = tmp("rewrite");

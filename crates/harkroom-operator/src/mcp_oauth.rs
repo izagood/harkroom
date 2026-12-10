@@ -1342,6 +1342,7 @@ mod tests {
         (r.status().as_u16(), r.body_mut().read_to_string().unwrap())
     }
 
+    #[cfg(unix)]
     #[test]
     fn full_flow_dcr_callback_exchange_status_forget() {
         let (port, seen) = mock_server();
