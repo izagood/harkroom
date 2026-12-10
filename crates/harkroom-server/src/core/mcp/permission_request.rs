@@ -688,6 +688,28 @@ const COMMAND_LIVE_SQL: &str = "select (extract(epoch from expires_at) * 1000)::
 const COMMAND_DIGESTS_SQL: &str =
     "update permission_request set file_digests = $2::jsonb where id = $1::uuid";
 
+/// codex PermissionRequest hook 이 세운 카드(`bindTurn: true`, 오퍼레이터를 거친 부름만)를 **같은 tx 에서** 그 원인의 살아 있는
+/// 턴 임대에 묶는다(mig 252 `origin_lease_id`). 첫 상태 읽기보다 승인이 먼저 커밋돼도 grant 가 스레드 범위로 생기지 않는다
+/// (#3113 security 지적 「차지 창」). 임대를 못 찾으면 칸은 비고 상태 읽기의 차지(CLAIM)가 보조로 남는다. 모델이 MCP 로
+/// `bindTurn` 을 실어도 자기 카드를 자기 턴으로 좁힐 뿐이다.
+const BIND_TURN_SQL: &str = "update permission_request set origin_lease_id = \
+       (select l.id from secret_turn_lease l \
+         where l.agent_id = $2::uuid and l.cause_message_id = $3::uuid and l.ended_at is null and l.expires_at > $4::timestamptz \
+         order by l.created_at desc limit 1) \
+     where id = $1::uuid and origin_lease_id is null";
+
+/// `bindTurn` 에 더 쓰는 칸.
+const BIND_TURN_PRIVILEGES: &[(&str, &str)] = &[
+    ("permission_request.origin_lease_id", "SELECT"),
+    ("permission_request.origin_lease_id", "UPDATE"),
+    ("secret_turn_lease.id", "SELECT"),
+    ("secret_turn_lease.agent_id", "SELECT"),
+    ("secret_turn_lease.cause_message_id", "SELECT"),
+    ("secret_turn_lease.ended_at", "SELECT"),
+    ("secret_turn_lease.expires_at", "SELECT"),
+    ("secret_turn_lease.created_at", "SELECT"),
+];
+
 /// kind=command 에 더 읽는 칸.
 const COMMAND_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("command_grant.agent_id", "SELECT"),
@@ -881,6 +903,16 @@ pub async fn accept(
     if files.is_some() {
         privs.extend_from_slice(COMMAND_WRITE_PRIVILEGES);
     }
+    // 묶기는 kind=command·오퍼레이터를 거친 원인 있는 부름만. 칸이 없으면 이 도구를 끈다(fail-closed — hook 은 deny 한다).
+    let bind_turn = match cause {
+        Some(c)
+            if files.is_some() && operator && args.get("bindTurn") == Some(&Value::Bool(true)) =>
+        {
+            privs.extend_from_slice(BIND_TURN_PRIVILEGES);
+            Some(c)
+        }
+        _ => None,
+    };
     privs.extend_from_slice(pc::LINK_PUSH_PRIVILEGES);
     privs.extend_from_slice(super::message_ask::DENIAL_CARD_PATCH_PRIVILEGES);
     // P6-2b: 대체될 옛 카드가 있는지는 tx 안에서야 알므로 닫기 칸도 미리 본다.
@@ -1058,6 +1090,7 @@ pub async fn accept(
         },
         owner: owner.as_deref(),
         file_digests: files.as_deref().map(pcmd::canonical_digests_json),
+        bind_turn: bind_turn.map(|c| (me.id.as_str(), c, now_iso.as_str())),
         request_id: std::sync::OnceLock::new(),
         closes_old: std::sync::OnceLock::new(),
     };
@@ -1094,6 +1127,8 @@ struct RequestHook<'a> {
     owner: Option<&'a str>,
     /// kind=command 면 요청 줄 `file_digests` 에 둘 꼴(TS `canonicalDigests`, 파일이 없어도 `[]`).
     file_digests: Option<String>,
+    /// `(에이전트, 원인 글, 지금)` — 있으면 같은 tx 에서 요청을 그 턴 임대에 묶는다([`BIND_TURN_SQL`]).
+    bind_turn: Option<(&'a str, &'a str, &'a str)>,
     request_id: std::sync::OnceLock<String>,
     /// 이 tx 에서 대체한 옛 요청에 카드가 붙어 있었나 — 커밋 뒤 [`close_superseded_cards`] 를 부를지.
     closes_old: std::sync::OnceLock<bool>,
@@ -1114,6 +1149,15 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
                 sqlx::query(COMMAND_DIGESTS_SQL)
                     .bind(&request_id)
                     .bind(d)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            if let Some((agent, cause, now)) = self.bind_turn {
+                sqlx::query(BIND_TURN_SQL)
+                    .bind(&request_id)
+                    .bind(agent)
+                    .bind(cause)
+                    .bind(now)
                     .execute(&mut **tx)
                     .await?;
             }
