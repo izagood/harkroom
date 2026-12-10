@@ -118,7 +118,10 @@ fn pi_session_dir_pinned_and_lane_no_context_files() {
     o.session_id = Some("sid");
     o.pi_home = Some(Path::new("/pi"));
     let a = build(&o).unwrap().args;
-    assert_eq!(a[pos(&a, "--session-dir") + 1], "/pi/sessions");
+    assert_eq!(
+        a[pos(&a, "--session-dir") + 1],
+        Path::new("/pi").join("sessions").to_string_lossy()
+    );
     assert!(!a.iter().any(|x| x == "--no-context-files"));
     o.provider_env = Some(&lane);
     assert!(
@@ -147,7 +150,10 @@ fn omp_pins_dirs_and_refuses_cwd_inside_workspace() {
     o.workspace_dir = Some(Path::new("/ws"));
     let p = build(&o).unwrap();
     let a = &p.args;
-    assert_eq!(a[pos(a, "--config") + 1], "/omp/overlay.yml");
+    assert_eq!(
+        a[pos(a, "--config") + 1],
+        Path::new("/omp").join("overlay.yml").to_string_lossy()
+    );
     assert_eq!(a[pos(a, "--add-dir") + 1], "/ws");
     assert_eq!(p.cwd.as_deref(), Some(Path::new("/omp/cwd/t")));
     for cwd in ["/ws", "/ws/sub"] {

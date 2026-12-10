@@ -461,6 +461,12 @@ fn person_bypass_is_strict() {
 /// T1 — 집이나 작업 폴더가 상대 경로면 아무것도 적지 않는다(실행 폴더 아래 장부를 만들지 않는다).
 #[test]
 fn prepare_gates_skip_relative_paths() {
+    // 이 OS 에서 절대 경로인 작업 폴더 — `/abs/ws` 는 Windows 에서 드라이브가 없어 상대다.
+    let abs_ws = if cfg!(windows) {
+        r"C:\abs\ws"
+    } else {
+        "/abs/ws"
+    };
     let d = std::env::temp_dir().join(format!("hk-wt-rel-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -474,7 +480,7 @@ fn prepare_gates_skip_relative_paths() {
     assert!(!d.join(".claude").exists());
     prepare_harness_gates(
         crate::adapter::AgentHarness::ClaudeCode,
-        "/abs/ws",
+        abs_ws,
         None,
         None,
         Path::new(""),
@@ -482,7 +488,7 @@ fn prepare_gates_skip_relative_paths() {
     assert!(!Path::new(".claude").exists());
     prepare_harness_gates(
         crate::adapter::AgentHarness::ClaudeCode,
-        "/abs/ws",
+        abs_ws,
         None,
         None,
         &d,

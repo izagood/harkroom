@@ -126,6 +126,8 @@ fn ensure_thread_git_inits_and_copies_shared_files_0600() {
     );
 }
 
+// Windows 의 `Command` 는 자식 PATH 에 없어도 부모 PATH·System32 에서 `git` 을 찾는다 — 이 시험의 전제가 없다.
+#[cfg(unix)]
 #[test]
 fn ensure_thread_without_git_on_path_fails_without_path_in_display() {
     let root = tmpdir();

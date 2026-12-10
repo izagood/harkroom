@@ -470,9 +470,7 @@ jobs:
         working-directory: crates/harkroom-os
         run: cargo test --locked
 
-      # 러너 시험(W3 완료 조건). 첫 측정 동안은 실패해도 잡을 막지 않는다 — 통과·실패 수를 보고
-      # 고친 뒤 continue-on-error 를 뗀다.
-      - name: harkroom-runner cargo test (windows, 측정)
+      # 러너 시험(W3 완료 조건) — 하나라도 실패하면 잡이 실패한다.
+      - name: harkroom-runner cargo test (windows)
         working-directory: crates/harkroom-runner
-        continue-on-error: true
         run: cargo test --locked --no-fail-fast

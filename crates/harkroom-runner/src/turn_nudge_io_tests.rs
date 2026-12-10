@@ -88,6 +88,8 @@ fn nothing_is_written_before_spawn_or_after_exit() {
     assert!(!n.write_pty(b"x"));
 }
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn paste_and_enter_reach_the_pty_through_the_watch_handle() {
     let watch = Watch::default();
@@ -100,6 +102,8 @@ fn paste_and_enter_reach_the_pty_through_the_watch_handle() {
     assert!(out.text().contains("GOT[hi]"), "{}", out.text());
 }
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn pending_enter_dies_with_the_io() {
     let watch = Watch::default();
@@ -116,6 +120,8 @@ fn pending_enter_dies_with_the_io() {
     assert!(!sent, "값이 떨어진 뒤 Enter 가 갔다: {}", out.text());
 }
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn nudge_or_expire_pastes_only_through_write_on_watch() {
     use crate::turn_end::EndState;

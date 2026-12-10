@@ -185,10 +185,25 @@ fn strip_heading(l: &str) -> &str {
 fn rm_rf(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
+        Ok(_) => remove_link_or_file(path),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+/// 파일·링크를 지운다(링크 너머는 건드리지 않는다). Windows 의 폴더 링크(`symlink_dir`)는 `remove_file` 이
+/// 「Access is denied」로 거절하므로 `remove_dir` 로 링크만 지운다.
+fn remove_link_or_file(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if let Ok(m) = fs::symlink_metadata(path) {
+            if m.file_type().is_symlink_dir() {
+                return fs::remove_dir(path);
+            }
+        }
+    }
+    fs::remove_file(path)
 }
 
 /// 정본 `scrubWorkspaceSettings` — 턴을 띄우기 전에 작업 폴더의 Claude Code 설정 파일을 지운다(security R2).
@@ -201,7 +216,7 @@ pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
     let dir = workspace_dir.join(".claude");
     match fs::symlink_metadata(&dir) {
         Ok(m) if m.file_type().is_symlink() => {
-            let _ = fs::remove_file(&dir);
+            let _ = remove_link_or_file(&dir);
             eprintln!(
                 "[mentionTurn] 작업 폴더의 .claude 가 링크였다 — 링크만 지웠다: {}",
                 dir.display()
@@ -371,7 +386,7 @@ fn remove_stale_links(
     let Ok(entries) = fs::read_dir(harness_dir) else {
         return Ok(());
     };
-    let prefix = skills_dir.to_string_lossy();
+    let prefix = without_verbatim(skills_dir);
     for e in entries.flatten() {
         let name = e.file_name();
         if wanted.contains(name.to_string_lossy().as_ref()) {
@@ -387,11 +402,27 @@ fn remove_stale_links(
         let Ok(target) = fs::read_link(&link_path) else {
             continue;
         };
-        if target.to_string_lossy().starts_with(prefix.as_ref()) {
+        if without_verbatim(&target).starts_with(prefix.as_str()) {
             rm_rf(&link_path)?;
         }
     }
     Ok(())
+}
+
+/// 앞머리 비교용 글자 — Windows 는 같은 자리를 `\\?\C:\…`(verbatim)와 `C:\…` 두 꼴로 돌려줄 수 있어(canonicalize·
+/// read_link) 그 접두를 떼고 견준다. 유닉스는 그대로다.
+fn without_verbatim(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return rest.to_owned();
+        }
+    }
+    s.into_owned()
 }
 
 /// 정본 `linkSkill` — 링크가 이미 올바르면 그대로 두고, 아니면(없거나·파일이거나·다른 곳을 가리키면) 다시 건다.

@@ -34,7 +34,7 @@ use std::fs;
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -122,8 +122,10 @@ pub fn platform_key() -> String {
 
 /// 정본 `findOmpBinary` — PATH 에서 `omp` 정규 파일을 찾는다(앞의 것이 이긴다). 실제 경로로 돌려준다.
 pub fn find_omp_binary(path: Option<&str>) -> Option<PathBuf> {
-    for dir in path.unwrap_or("").split(':').filter(|s| !s.is_empty()) {
-        let candidate = Path::new(dir).join("omp");
+    // PATH 구분자는 OS 마다 다르다(유닉스 `:`, Windows `;`) — `split_paths` 가 가른다.
+    let name = if cfg!(windows) { "omp.exe" } else { "omp" };
+    for dir in std::env::split_paths(path.unwrap_or("")).filter(|d| !d.as_os_str().is_empty()) {
+        let candidate = dir.join(name);
         if fs::metadata(&candidate).is_ok_and(|m| m.is_file()) {
             return fs::canonicalize(&candidate).ok();
         }
@@ -517,14 +519,17 @@ fn resolve_abs(p: &Path) -> PathBuf {
     } else {
         std::env::current_dir().unwrap_or_default().join(p)
     };
-    let mut out = PathBuf::from("/");
+    // 드라이브(Prefix)·루트를 지킨다 — Windows 에서 `C:\` 를 버리면 다른 자리를 본다. 유닉스는 예전과 같다.
+    let mut out = PathBuf::new();
     for c in joined.components() {
         match c {
-            Component::ParentDir => {
-                out.pop();
+            std::path::Component::ParentDir => {
+                if out.parent().is_some() {
+                    out.pop();
+                }
             }
-            Component::Normal(s) => out.push(s),
-            _ => {}
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
         }
     }
     out

@@ -194,6 +194,9 @@ pub fn harness_fallback_bin_dirs(h: AgentHarness) -> &'static [&'static str] {
 }
 
 /// 정본 `harnessPath` — 주어진 PATH **뒤에** 설치 관례 자리를 붙인다(사람이 둔 것이 이긴다).
+/// PATH 목록 구분자 — 유닉스 `:`, Windows `;`.
+pub const PATH_LIST_SEP: &str = if cfg!(windows) { ";" } else { ":" };
+
 pub fn harness_path(h: AgentHarness, base_path: Option<&str>, home: &Path) -> String {
     let fallback: Vec<String> = harness_fallback_bin_dirs(h)
         .iter()
@@ -207,7 +210,7 @@ pub fn harness_path(h: AgentHarness, base_path: Option<&str>, home: &Path) -> St
         parts.push(p.to_owned());
     }
     parts.extend(fallback);
-    parts.join(":")
+    parts.join(PATH_LIST_SEP)
 }
 
 /// 정본 `laneGhConfigDir` — API 키 연결 opencode 턴에 `gh` 승인 규칙이 있을 때만 gh 설정 자리.

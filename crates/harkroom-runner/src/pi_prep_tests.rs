@@ -89,9 +89,10 @@ fn ensure_writes_only_inside_runner_root() {
     );
     assert_eq!(prep.home, t.0.join("state/pi-home"));
     for f in ["auth.json", "models.json"] {
+        // Windows 에서는 `\\?\` 접두 유무가 갈린다 — 가리키는 실체로 견준다.
         assert_eq!(
-            fs::read_link(prep.home.join(f)).unwrap(),
-            prep.source_dir.join(f)
+            fs::canonicalize(fs::read_link(prep.home.join(f)).unwrap()).unwrap(),
+            fs::canonicalize(prep.source_dir.join(f)).unwrap()
         );
     }
     let settings = fs::read_to_string(prep.home.join("settings.json")).unwrap();

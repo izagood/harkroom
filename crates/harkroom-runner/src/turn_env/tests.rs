@@ -1,6 +1,11 @@
 use super::*;
 use AgentHarness::*;
 
+/// `Path::join` 과 같은 꼴의 기대값 — Windows 는 붙이는 자리에 `\\` 가 들어간다.
+fn jp(base: &str, rel: &str) -> String {
+    Path::new(base).join(rel).to_string_lossy().into_owned()
+}
+
 fn parent(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
@@ -155,13 +160,13 @@ fn opencode_lane_sets_xdg_test_home_and_gh() {
     i.opencode_home = Some(Path::new("/oc"));
     i.gh_config_dir = Some(Path::new("/h/.config/gh"));
     let env = child_env(&i, &BTreeMap::new(), Path::new(HOME)).unwrap();
-    assert_eq!(env["XDG_CONFIG_HOME"], "/oc/config");
-    assert_eq!(env["XDG_DATA_HOME"], "/oc/data");
-    assert_eq!(env["XDG_STATE_HOME"], "/oc/state");
-    assert_eq!(env["OPENCODE_TEST_HOME"], "/oc/lane-home");
+    assert_eq!(env["XDG_CONFIG_HOME"], jp("/oc", "config"));
+    assert_eq!(env["XDG_DATA_HOME"], jp("/oc", "data"));
+    assert_eq!(env["XDG_STATE_HOME"], jp("/oc", "state"));
+    assert_eq!(env["OPENCODE_TEST_HOME"], jp("/oc", "lane-home"));
     assert_eq!(env["OPENCODE_DISABLE_PROJECT_CONFIG"], "1");
     assert_eq!(env[GH_CONFIG_DIR_ENV], "/h/.config/gh");
-    assert_eq!(env["PATH"], "/h/.opencode/bin");
+    assert_eq!(env["PATH"], jp("/h", ".opencode/bin"));
 }
 
 #[test]
@@ -177,16 +182,22 @@ fn pi_and_omp_homes() {
     let env = child_env(&i, &p, Path::new(HOME)).unwrap();
     assert_eq!(env["PI_CODING_AGENT_DIR"], "/pi");
     assert!(!env.contains_key("PI_CODING_AGENT_SESSION_DIR"));
-    assert_eq!(env["PATH"], "/usr/bin:/h/.pi/agent/bin");
+    assert_eq!(
+        env["PATH"],
+        format!("/usr/bin{PATH_LIST_SEP}{}", jp("/h", ".pi/agent/bin"))
+    );
 
     let mut o = ChildEnvInput::new(Omp);
     o.omp_home = Some(Path::new("/omp"));
     let env = child_env(&o, &p, Path::new(HOME)).unwrap();
-    assert_eq!(env["HOME"], "/omp/home");
-    assert_eq!(env["PI_CODING_AGENT_DIR"], "/omp/agent");
+    assert_eq!(env["HOME"], jp("/omp", "home"));
+    assert_eq!(env["PI_CODING_AGENT_DIR"], jp("/omp", "agent"));
     assert!(!env.contains_key("OMP_PROFILE"));
     // PATH 뒤 자리는 러너의 홈 기준이다(omp 가 옮긴 HOME 이 아니다).
-    assert_eq!(env["PATH"], "/usr/bin:/h/.local/bin");
+    assert_eq!(
+        env["PATH"],
+        format!("/usr/bin{PATH_LIST_SEP}{}", jp("/h", ".local/bin"))
+    );
     o.omp_agent_dir = Some(Path::new("/omp/thread/agent"));
     assert_eq!(
         child_env(&o, &p, Path::new(HOME)).unwrap()["PI_CODING_AGENT_DIR"],
@@ -322,8 +333,12 @@ fn harness_path_appends_after() {
     let h = Path::new(HOME);
     assert_eq!(harness_path(ClaudeCode, Some("/a"), h), "/a");
     assert_eq!(harness_path(ClaudeCode, None, h), "");
-    assert_eq!(harness_path(Kilo, Some("/a"), h), "/a:/h/.kilo/bin");
-    assert_eq!(harness_path(Kilo, None, h), "/h/.kilo/bin");
+    let kilo = jp("/h", ".kilo/bin");
+    assert_eq!(
+        harness_path(Kilo, Some("/a"), h),
+        format!("/a{PATH_LIST_SEP}{kilo}")
+    );
+    assert_eq!(harness_path(Kilo, None, h), kilo);
 }
 
 #[test]
@@ -421,11 +436,20 @@ fn opencode_child_uses_only_isolated_xdg_home() {
         i.opencode_home = Some(Path::new("/state/opencode-home"));
         let env = child_env(&i, &p, Path::new(HOME)).unwrap();
         assert_eq!(
-            env["XDG_CONFIG_HOME"], "/state/opencode-home/config",
+            env["XDG_CONFIG_HOME"],
+            jp("/state/opencode-home", "config"),
             "{h:?}"
         );
-        assert_eq!(env["XDG_DATA_HOME"], "/state/opencode-home/data", "{h:?}");
-        assert_eq!(env["XDG_STATE_HOME"], "/state/opencode-home/state", "{h:?}");
+        assert_eq!(
+            env["XDG_DATA_HOME"],
+            jp("/state/opencode-home", "data"),
+            "{h:?}"
+        );
+        assert_eq!(
+            env["XDG_STATE_HOME"],
+            jp("/state/opencode-home", "state"),
+            "{h:?}"
+        );
         let e = child_env(&ChildEnvInput::new(h), &p, Path::new(HOME)).unwrap_err();
         assert!(matches!(e, ChildEnvError::OpencodeHomeMissing), "{h:?}");
     }

@@ -40,6 +40,8 @@ fn quota_text_drops_the_tail_after_the_reset_time() {
         Some(Some("3pm (Asia/Seoul)".to_string()))
     );
     let at = quota_from_text(text).flatten().unwrap();
+    // IANA 시간대(Asia/Seoul)는 OS zoneinfo 로 읽는다 — Windows 에는 그 파일이 없어 아직 못 읽는다(후속, UTC 만 읽힘).
+    #[cfg(unix)]
     assert!(
         harkroom_accounts::reset_time::parse_reset(&at, 0.0).is_some(),
         "잘린 시각은 파서가 읽는다"

@@ -95,6 +95,9 @@ fn non_lane_inherits_only_provider_and_model_and_links_login() {
 }
 
 /// 로그인 링크가 엉뚱한 곳을 가리키면 실패한다. 러너 전용 로그인(일반 파일)은 보존한다.
+// Windows: 시험이 만든 파일의 상속 DACL 을 privfs 가 거절한다 — Windows lane 턴은 막혀 있고(소유자 결정, 2026-12-10),
+// 링크·DACL 동작은 W4 실측에서 본다.
+#[cfg(unix)]
 #[test]
 fn unexpected_auth_link_fails_and_own_login_is_kept() {
     let r = root("auth");
@@ -123,6 +126,9 @@ fn unexpected_auth_link_fails_and_own_login_is_kept() {
 }
 
 /// lane 러너: 사람 provider·로그인을 물리지 않는다(남은 링크는 뗀다). lane 블록·채널 칸을 쓰고 잠금 파일을 남기지 않는다.
+// Windows: 시험이 만든 파일의 상속 DACL 을 privfs 가 거절한다 — Windows lane 턴은 막혀 있고(소유자 결정, 2026-12-10),
+// 링크·DACL 동작은 W4 실측에서 본다.
+#[cfg(unix)]
 #[test]
 fn lane_uses_no_person_config_or_login() {
     let r = root("lane");
@@ -215,6 +221,9 @@ fn config_lock_takes_dead_owner_and_times_out_on_live() {
 }
 
 /// security o1 조건 2: lane 러너의 data 폴더에 링크가 아닌 로그인 파일이 있으면 떼지 않고 거절한다(파일은 그대로 둔다).
+// Windows: 시험이 만든 파일의 상속 DACL 을 privfs 가 거절한다 — Windows lane 턴은 막혀 있고(소유자 결정, 2026-12-10),
+// 링크·DACL 동작은 W4 실측에서 본다.
+#[cfg(unix)]
 #[test]
 fn lane_refuses_plain_login_file() {
     let r = root("lanefile");
