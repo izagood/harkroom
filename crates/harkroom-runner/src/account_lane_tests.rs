@@ -588,21 +588,35 @@ fn codex_terminal_turn_follows_the_thread_pool() {
 
 /// C2 — 서버가 정한 풀을 턴마다 풀 수 있는 하네스는 claude·codex 뿐이다. 나머지는 풀이 정해져 오면 턴을 실패로 닫는다.
 #[test]
-fn turn_pool_capable_harnesses_are_claude_and_codex_only() {
+fn turn_pool_capable_harnesses_are_claude_codex_opencode_kilo_pi() {
+    // H11c-2 C — opencode·kilo·pi 를 켰다. omp 는 D(s148)까지 꺼져 있다.
     for h in AgentHarness::ALL {
-        let want = matches!(h, AgentHarness::ClaudeCode | AgentHarness::Codex);
+        let want = matches!(
+            h,
+            AgentHarness::ClaudeCode
+                | AgentHarness::Codex
+                | AgentHarness::Opencode
+                | AgentHarness::Kilo
+                | AgentHarness::Pi
+        );
         assert_eq!(crate::adapter::turn_pool_capable(h), want, "{h:?}");
     }
 }
 
-/// H11c-2 B1 — 자기 계정 축(`hub_for` 가 고르는 claude 밖 축)은 등록부 `pool_turns` ∧ 어댑터 `pooled` 일 때만이다. 지금은
-/// codex 하나 — opencode·kilo·pi·omp 는 `None` 이라 `hub_for` 가 옛 동작대로 claude 축을 준다(동작 그대로).
+/// H11c-2 B1·C — 자기 계정 축(`hub_for` 가 고르는 claude 밖 축)은 등록부 `pool_turns` ∧ 어댑터 `pooled` 일 때만이다. C 부터
+/// codex·opencode·kilo·pi — omp 는 등록부도 어댑터도 거짓이라 `None`(D s148 몫).
 #[test]
-fn own_pool_axis_is_codex_only_and_follows_registry_and_adapter() {
+fn own_pool_axis_follows_registry_and_adapter() {
     use harkroom_accounts::AccountHarness as A;
     for h in AgentHarness::ALL {
         let got = crate::adapter::own_pool_axis(h);
-        let want = (h == AgentHarness::Codex).then_some(A::Codex);
+        let want = match h {
+            AgentHarness::Codex => Some(A::Codex),
+            AgentHarness::Opencode => Some(A::Opencode),
+            AgentHarness::Kilo => Some(A::Kilo),
+            AgentHarness::Pi => Some(A::Pi),
+            _ => None,
+        };
         assert_eq!(got, want, "{h:?}");
         // 조건 자체가 등록부·어댑터 칸에서 온다 — 하네스 이름 match 가 아니다.
         if let Some(ah) = crate::adapter::account_pool_harness(h) {
@@ -616,26 +630,10 @@ fn own_pool_axis_is_codex_only_and_follows_registry_and_adapter() {
             }
         }
     }
-    // 4개는 등록부도 어댑터도 아직 거짓이다 — C(켜기)에서 둘 다 켜야 축이 선다.
-    for h in [
-        AgentHarness::Opencode,
-        AgentHarness::Kilo,
-        AgentHarness::Pi,
-        AgentHarness::Omp,
-    ] {
-        let ah = crate::adapter::account_pool_harness(h).expect("등록부 줄이 있다");
-        assert!(!ah.spec().pool_turns, "{h:?}");
-        // B2·B3 — opencode·kilo·pi 는 어댑터가 계정 홈을 바꿔 끼울 줄 안다(pooled). 등록부가 꺼져 있어 축은 아직 없다.
-        let pooled = matches!(
-            h,
-            AgentHarness::Opencode | AgentHarness::Kilo | AgentHarness::Pi
-        );
-        assert_eq!(
-            crate::adapter::has_account_pool(h).unwrap(),
-            pooled,
-            "{h:?}"
-        );
-    }
+    // omp 는 등록부도 어댑터도 아직 거짓이다 — D 에서 둘 다 켜야 축이 선다.
+    let ah = crate::adapter::account_pool_harness(AgentHarness::Omp).expect("등록부 줄이 있다");
+    assert!(!ah.spec().pool_turns);
+    assert!(!crate::adapter::has_account_pool(AgentHarness::Omp).unwrap());
 }
 
 /// H11c-2 B2 (security s146) — 축 없는 하네스는 claude 축을 빌리지 않는다: `hub_for` 가 `None` 이라 시도 계정이 없고, 인증 실패가
@@ -648,6 +646,9 @@ fn harnesses_without_axis_never_borrow_the_claude_axis() {
         let want = match h {
             AgentHarness::ClaudeCode => AxisOf::Claude,
             AgentHarness::Codex => AxisOf::Own(A::Codex),
+            AgentHarness::Opencode => AxisOf::Own(A::Opencode),
+            AgentHarness::Kilo => AxisOf::Own(A::Kilo),
+            AgentHarness::Pi => AxisOf::Own(A::Pi),
             _ => AxisOf::None,
         };
         assert_eq!(axis_of(h), want, "{h:?}");
@@ -658,7 +659,8 @@ fn harnesses_without_axis_never_borrow_the_claude_axis() {
     }
 }
 
-/// H11c-2 B1 — 러너가 기동 때 세우는 claude 밖 축은 등록부 `pool_turns` 줄마다다. 지금은 codex 하나(옛 `codex_from_env` 와 같은 값).
+/// H11c-2 B1·C — 러너가 기동 때 세우는 claude 밖 축은 등록부 `pool_turns` 줄마다다. C 부터 codex·opencode·kilo·pi(등록부 순서).
+/// codex 줄은 옛 `codex_from_env` 와 같은 값이다.
 #[test]
 fn pool_axis_sources_are_registry_pool_turns_rows_without_claude() {
     let env = BTreeMap::from([(
@@ -668,7 +670,10 @@ fn pool_axis_sources_are_registry_pool_turns_rows_without_claude() {
     let home = Path::new("/nonexistent-home");
     let got = LaneSource::pool_axis_sources(&env, home, "agent-1");
     let harnesses: Vec<_> = got.iter().map(|s| s.harness).collect();
-    assert_eq!(harnesses, vec![harkroom_accounts::AccountHarness::Codex]);
+    {
+        use harkroom_accounts::AccountHarness as A;
+        assert_eq!(harnesses, vec![A::Codex, A::Opencode, A::Kilo, A::Pi]);
+    }
     let old = LaneSource::codex_from_env(&env, home, "agent-1");
     assert_eq!(got[0].root, old.root);
     assert_eq!(got[0].agent_id, old.agent_id);

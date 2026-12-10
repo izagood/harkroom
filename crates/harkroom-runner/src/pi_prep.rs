@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::pi_home::ensure_pi_home_with;
+use crate::pi_home::{LINKED_FILES, ensure_pi_home_with};
+use crate::pool_login::PoolPrepError;
 
 /// 한 러너의 pi 홈 자리.
 #[derive(Clone, Debug)]
@@ -57,13 +58,15 @@ impl PiPrep {
     /// `defaultProvider`·`defaultModel` 만 물려받고, 로그인·제공자(`auth.json`·`models.json`)는 **그 계정 폴더**(등록부
     /// `PI_CODING_AGENT_DIR` 뿌리)에서만 링크한다. 세션(`sessions/`)도 그 홈 안이라 계정마다 따로다(사람 결정 ① 「계정별 세션」).
     /// lane 러너는 풀 계정으로 돌지 않는다. 풀·계정 이름은 경로 칸이 된다 — 계정 이름 문법 밖이면 거절(턴을 띄우지 않는다).
-    /// 홈은 [`Self::ensure`] 가 짓는다.
+    /// 계정 폴더와 그 로그인·제공자 원본은 [`crate::pool_login::verify_pool_login`](H11c-2 C k1)을 지나야 한다 — 원본이 링크거나
+    /// 계정 폴더가 계정 뿌리 밖이면 [`PoolPrepError::Login`](그 계정 표지). `models.json` 의 `apiKey`·`headers` 값이 리터럴이
+    /// 아니어도(`$VAR`·`!명령`, k2-pi) 같다. 홈은 [`Self::ensure`] 가 짓는다.
     pub fn for_pool_account(
         &self,
         pool: &str,
         account: &str,
         account_dir: &Path,
-    ) -> Result<PiPrep, String> {
+    ) -> Result<PiPrep, PoolPrepError> {
         if self.lane {
             return Err("lane 러너는 pi 풀 계정으로 돌지 않는다".into());
         }
@@ -71,9 +74,13 @@ impl PiPrep {
         {
             return Err("풀·계정 이름이 계정 이름 문법 밖이다".into());
         }
+        crate::pool_login::verify_pool_login(account_dir, pool, account, &LINKED_FILES)?;
+        // k2-pi — 계정 models.json 의 키 칸이 env 치환·명령 꼴이면 띄우지 않는다(pi 1.4.0 실측으로 풀린다).
+        crate::pool_login::verify_models_json_literal(&account_dir.join("models.json"))?;
         let root = pi_pool_homes_root(&self.home);
-        harkroom_os::privfs::create_dir_all_private(&root.join(pool))
-            .map_err(|e| format!("pi 풀 홈 뿌리를 만들지 못했다: {}", e.kind()))?;
+        harkroom_os::privfs::create_dir_all_private(&root.join(pool)).map_err(|e| {
+            PoolPrepError::Other(format!("pi 풀 홈 뿌리를 만들지 못했다: {}", e.kind()))
+        })?;
         Ok(PiPrep {
             home: root.join(pool).join(account),
             login_dir: Some(account_dir.to_path_buf()),

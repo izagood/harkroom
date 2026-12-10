@@ -352,14 +352,14 @@ mod tests {
         // 하네스 칸은 서버 하네스 이름이고, 풀이 없는 하네스는 빈 목록이다. 계정 이름은 실리지 않는다.
         assert_eq!(
             serde_json::to_value(&pools).unwrap(),
-            json!({"claude-code": ["team"], "codex": []})
+            json!({"claude-code": ["team"], "codex": [], "opencode": [], "kilo": [], "pi": []})
         );
         // 크기(X2): 계정 하나, 로그인 흔적이 없으니 쓸 수 있는 계정 0 — 흔적을 두면 1.
         let (names, sizes) = pool_report(&get, &home);
         assert_eq!(names, pools);
         assert_eq!(
             serde_json::to_value(&sizes).unwrap(),
-            json!({"claude-code": {"team": {"accounts": 1, "usable": 0}}, "codex": {}})
+            json!({"claude-code": {"team": {"accounts": 1, "usable": 0}}, "codex": {}, "opencode": {}, "kilo": {}, "pi": {}})
         );
         std::fs::write(
             root.join("team/acct-a/.claude.json"),
@@ -398,9 +398,12 @@ mod tests {
 
     #[test]
     fn hello_says_which_harnesses_rotate_pool_accounts() {
-        // C1b — 서버(C2)가 codex 풀 줄을 이 기기에 「있음」으로 칠지 가르는 칸.
+        // C1b — 서버(C2)가 codex 풀 줄을 이 기기에 「있음」으로 칠지 가르는 칸. H11c-2 C — opencode·kilo·pi 도 싣는다(omp 는 D 까지 안 싣는다).
         let v = serde_json::to_value(build_hello(json!({}), vec![], vec![], None)).unwrap();
-        assert_eq!(v["poolHarnesses"], json!(["claude-code", "codex"]));
+        assert_eq!(
+            v["poolHarnesses"],
+            json!(["claude-code", "codex", "opencode", "kilo", "pi"])
+        );
     }
 
     #[test]
@@ -539,8 +542,8 @@ mod tests {
                 "wakeFrames": true,
                 "workClaim": true,
                 "workNudge": true,
-                // C1b — 턴마다 풀 계정을 바꿔 돌리는 하네스.
-                "poolHarnesses": ["claude-code", "codex"]
+                // C1b·H11c-2 C — 턴마다 풀 계정을 바꿔 돌리는 하네스.
+                "poolHarnesses": ["claude-code", "codex", "opencode", "kilo", "pi"]
             })
         );
         let no_ver =

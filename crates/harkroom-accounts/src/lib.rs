@@ -697,7 +697,7 @@ pub const HARNESS_REGISTRY: &[HarnessSpec] = &[
         logged_in: LoggedInMarker::File("opencode/auth.json"),
         usage: UsageKind::Unknown,
         legacy: LegacyLayout::None,
-        pool_turns: false,
+        pool_turns: true,
     },
     HarnessSpec {
         harness: AccountHarness::Kilo,
@@ -711,7 +711,7 @@ pub const HARNESS_REGISTRY: &[HarnessSpec] = &[
         logged_in: LoggedInMarker::File("kilo/auth.json"),
         usage: UsageKind::Unknown,
         legacy: LegacyLayout::None,
-        pool_turns: false,
+        pool_turns: true,
     },
     HarnessSpec {
         harness: AccountHarness::Pi,
@@ -727,7 +727,7 @@ pub const HARNESS_REGISTRY: &[HarnessSpec] = &[
         logged_in: LoggedInMarker::JsonObjectNonEmpty("auth.json"),
         usage: UsageKind::Unknown,
         legacy: LegacyLayout::None,
-        pool_turns: false,
+        pool_turns: true,
     },
     HarnessSpec {
         harness: AccountHarness::Omp,

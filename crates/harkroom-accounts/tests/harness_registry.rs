@@ -290,7 +290,8 @@ fn h11c_rows_markers_and_closed_lane() {
         let s = h.spec();
         assert_eq!(s.usage, UsageKind::Unknown, "K4: {}", s.id);
         assert_eq!(s.legacy, LegacyLayout::None, "{}", s.id);
-        assert!(!s.pool_turns, "러너 연결 전: {}", s.id);
+        // H11c-2 C — opencode·kilo·pi 는 러너 연결을 켰다. omp 는 D(s148)까지 꺼져 있다.
+        assert_eq!(s.pool_turns, h != AccountHarness::Omp, "{}", s.id);
         assert_eq!(s.runner_id, s.id);
     }
     assert_eq!(

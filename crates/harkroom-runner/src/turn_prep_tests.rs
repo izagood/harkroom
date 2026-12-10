@@ -98,14 +98,22 @@ fn account_or_pool_change_drops_only_for_pooled_harness() {
         &mut ids(),
     ));
     assert_eq!(r.turns_run, 0, "같은 이름이 다른 풀에 있을 수 있다");
-    // 풀이 없는 하네스(opencode)는 계정 축이 바뀌어도 세션을 잇는다(2026-09-25 실측).
+    // 풀이 없는 하네스(omp — 등록부 `pool_turns` 거짓)는 계정 축이 바뀌어도 세션을 잇는다(2026-09-25 실측).
     let r = used(reconcile_record(
-        Some(rec(AgentHarness::Opencode)),
-        AgentHarness::Opencode,
+        Some(rec(AgentHarness::Omp)),
+        AgentHarness::Omp,
         other,
         &mut ids(),
     ));
     assert_eq!(r.turns_run, 3);
+    // H11c-2 C — opencode·kilo·pi 는 이제 자기 축으로 돌고 세션이 계정 홈 안이다(계정별 세션) → 계정·풀이 바뀌면 새 세션.
+    // 켜기 전 기록(claude 축을 빌리던 때의 계정 칸)도 첫 풀 턴에 계정이 달라 새 세션이 된다(C 뒤 실물 확인 몫).
+    for h in [AgentHarness::Opencode, AgentHarness::Kilo, AgentHarness::Pi] {
+        let r = used(reconcile_record(Some(rec(h)), h, other, &mut ids()));
+        assert_eq!(r.turns_run, 0, "{h:?}");
+        assert_eq!(r.claude_account.as_deref(), Some("a2"), "{h:?}");
+        assert_eq!(r.claude_pool, Some(Some("p1".into())), "{h:?}");
+    }
 }
 
 #[test]
@@ -126,14 +134,14 @@ fn old_record_without_pool_is_filled_not_dropped() {
     ));
     assert_eq!(r.turns_run, 3);
     assert_eq!(r.claude_pool, Some(Some("p9".into())));
-    // 풀이 없는 하네스는 채우지도 않는다.
+    // 풀이 없는 하네스(omp)는 채우지도 않는다.
     let old = SessionRecord {
         claude_pool: None,
-        ..rec(AgentHarness::Opencode)
+        ..rec(AgentHarness::Omp)
     };
     let r = used(reconcile_record(
         Some(old),
-        AgentHarness::Opencode,
+        AgentHarness::Omp,
         AX,
         &mut ids(),
     ));

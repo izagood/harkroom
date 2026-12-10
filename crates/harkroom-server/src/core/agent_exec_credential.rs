@@ -71,7 +71,7 @@ pub const AGENT_EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
 /// 오퍼레이터가 풀 답(`kind: "pool"` + 이름)을 읽을 줄 아는 하네스. 그 밖의 하네스의 풀 줄은 막는다(낮춰 보내지 않는다).
 /// codex 는 C2 부터 — 러너가 codex 풀 계정을 턴마다 바꿔 돌린다(C1b). 그 줄의 「있음」은 hello `poolHarnesses` 에 codex 를 실은
 /// 기기에만 선다([`super::operator_pools::turn_pool_harnesses`]). 옛 러너는 codex 턴에 풀이 정해져 오면 턴을 실패로 닫는다.
-pub const POOL_ANSWER_HARNESSES: &[&str] = &["claude-code", "codex"];
+pub const POOL_ANSWER_HARNESSES: &[&str] = &["claude-code", "codex", "opencode", "kilo", "pi"];
 
 /// 그 (에이전트, 스레드)의 자격 줄과 판정 재료를 한 문장으로 읽는다. **언제나 한 줄**이 나온다.
 /// `$1` 에이전트 · `$2` 스레드 뿌리(없으면 null — 고정 줄을 보지 않는다) · `$3` 이 물음을 보낸 오퍼레이터.
@@ -1175,13 +1175,25 @@ mod tests {
         assert!(
             matches!(judge(&codex, OP, None), Ok(Chosen::Pool { ref name, .. }) if name == "main")
         );
-        // 오퍼레이터가 읽지 못하는 하네스의 풀 — 로컬로 낮추지 않고 막는다.
-        let opencode = Row {
-            harness: "opencode".into(),
-            pool_harness: Some("opencode".into()),
+        // H11c-2 C — opencode·kilo·pi 풀도 풀 답을 낸다(러너가 그 하네스 풀 계정으로 돈다).
+        for h in ["opencode", "kilo", "pi"] {
+            let r = Row {
+                harness: h.into(),
+                pool_harness: Some(h.into()),
+                ..pool()
+            };
+            assert!(
+                matches!(judge(&r, OP, None), Ok(Chosen::Pool { ref name, .. }) if name == "main"),
+                "{h}"
+            );
+        }
+        // 오퍼레이터가 읽지 못하는 하네스의 풀(omp — D 까지) — 로컬로 낮추지 않고 막는다.
+        let omp = Row {
+            harness: "omp".into(),
+            pool_harness: Some("omp".into()),
             ..pool()
         };
-        assert_eq!(judge(&opencode, OP, None), Err(Denial::Unsupported));
+        assert_eq!(judge(&omp, OP, None), Err(Denial::Unsupported));
         for bad in ["../x", "a b", "", "UPPER"] {
             let r = Row {
                 pool_name: Some(bad.into()),

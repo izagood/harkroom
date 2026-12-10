@@ -559,6 +559,28 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     pi_turn_base: Option<PiTurnBase>,
 }
 
+/// 풀 계정 홈을 못 맞춘 시도의 오류(H11c-2 C k1). 로그인 원본 검사 거절이면 그 시도를 띄우지 않고 **그 계정에 「로그인 풀림」
+/// 표지**를 세워 다음 계정으로 넘긴다(구조값 오류 `Credential` — 표식은 그 하네스 축의 그 계정 폴더에 선다, `turn_policy`).
+/// 그 밖의 준비 실패는 지금처럼 그 시도를 실패로 닫는다. 로그 문장엔 경로·이름이 없다([`crate::pool_login::PoolLoginError`]).
+pub(crate) fn pool_prep_failure(
+    harness: crate::adapter::AgentHarness,
+    e: &crate::pool_login::PoolPrepError,
+) -> AttemptError {
+    let mut err = AttemptError {
+        message: PREPARE_FAILED.to_string(),
+        ..AttemptError::default()
+    };
+    if let crate::pool_login::PoolPrepError::Login(_) = e {
+        err.marks.harness_turn_error = Some(crate::harness_records::HarnessTurnError {
+            harness,
+            kind: crate::harness_records::HarnessErrorKind::Credential,
+            info: "pool_login_rejected".to_string(),
+            message: String::new(),
+        });
+    }
+    err
+}
+
 type PiTurnBase = (Option<PathBuf>, Option<crate::pi_prep::PiPrep>);
 
 type OpencodeTurnBase = (Option<PathBuf>, Option<crate::opencode_prep::OpencodePrep>);
@@ -632,15 +654,12 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             (Some((pool, a)), Some(oc)) => {
                 let p = oc
                     .for_pool_account(pool, &a.name, &a.config_dir)
-                    .map_err(|_| {
+                    .map_err(|e| {
                         eprintln!(
-                            "[mentionTurn] {}: opencode 풀 계정 홈을 맞추지 못했다",
+                            "[mentionTurn] {}: opencode 풀 계정 홈을 맞추지 못했다: {e}",
                             self.key
                         );
-                        AttemptError {
-                            message: PREPARE_FAILED.to_string(),
-                            ..AttemptError::default()
-                        }
+                        pool_prep_failure(self.harness, &e)
                     })?;
                 self.opencode_home = Some(p.home.clone());
                 self.opencode = Some(p);
@@ -687,9 +706,12 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             (Some((pool, a)), Some(pi)) => {
                 let p = pi
                     .for_pool_account(pool, &a.name, &a.config_dir)
-                    .map_err(|_| {
-                        eprintln!("[mentionTurn] {}: pi 풀 계정 홈을 맞추지 못했다", self.key);
-                        failed()
+                    .map_err(|e| {
+                        eprintln!(
+                            "[mentionTurn] {}: pi 풀 계정 홈을 맞추지 못했다: {e}",
+                            self.key
+                        );
+                        pool_prep_failure(self.harness, &e)
                     })?;
                 self.pi_home = Some(p.home.clone());
                 self.pi = Some(p);

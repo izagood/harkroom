@@ -1412,3 +1412,25 @@ fn attempt_command_attaches_post_tool_hook_when_prompt_promises_it() {
         }
     }
 }
+
+/// H11c-2 C k1 — 풀 계정 로그인 원본 검사 거절은 그 시도를 띄우지 않고 **그 하네스 축의 그 계정**에 「로그인 풀림」 표지를 세워
+/// 다음 계정으로 넘긴다(Credential). 그 밖의 준비 실패(이름 문법 등)는 표지 없이 그 시도만 닫는다.
+#[test]
+fn pool_login_rejection_marks_the_account_as_credential() {
+    use crate::account_failover::{AccountFailureClass, AccountFailureKind, AttemptEnd};
+    use crate::mention_run::TurnError;
+    use crate::pool_login::{PoolLoginError, PoolPrepError};
+    for h in [AgentHarness::Opencode, AgentHarness::Kilo, AgentHarness::Pi] {
+        let e = pool_prep_failure(h, &PoolPrepError::Login(PoolLoginError::LoginIsLink));
+        assert_eq!(e.message, PREPARE_FAILED);
+        assert_eq!(e.attempt_end(), AttemptEnd::Credential, "{h:?}");
+        assert_eq!(
+            e.account_failure().map(|f| f.kind),
+            Some(AccountFailureKind::Credential),
+            "{h:?}"
+        );
+        let other = pool_prep_failure(h, &PoolPrepError::Other("x".into()));
+        assert_eq!(other.attempt_end(), AttemptEnd::OtherErr, "{h:?}");
+        assert!(other.account_failure().is_none(), "{h:?}");
+    }
+}

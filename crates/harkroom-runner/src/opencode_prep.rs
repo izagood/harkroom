@@ -8,6 +8,7 @@ use serde_json::Map;
 use crate::adapter::{XdgApp, all_xdg_apps};
 use crate::opencode_ensure::{EnsureOpencodeHome, LaneHome, ensure_opencode_home};
 use crate::opencode_home::{source_opencode_config, source_opencode_data};
+use crate::pool_login::PoolPrepError;
 
 /// 한 러너의 opencode 홈 자리.
 #[derive(Clone, Debug)]
@@ -24,6 +25,9 @@ pub struct OpencodePrep {
     pub user_home: PathBuf,
     /// lane 턴의 스킬 자리(정본 `runnerSkillsDir(agentStateDir)`).
     pub skills_dir: Option<PathBuf>,
+    /// 풀 계정 홈인가(H11c-2 C k2) — 참이면 사람 설정에서 물려받는 `provider` 블록의 키 칸(`apiKey`·`{env:}`·`{file:}`)을 뺀다.
+    /// [`Self::for_pool_account`] 만 켠다.
+    pub pool_account: bool,
 }
 
 impl OpencodePrep {
@@ -45,6 +49,7 @@ impl OpencodePrep {
             user_config_dir: &user_config_dir,
             user_data_dir: &user_data_dir,
             provider_lane: lane,
+            strip_provider_secrets: self.pool_account,
         })
         .map_err(|e| e.to_string())
     }
@@ -52,13 +57,16 @@ impl OpencodePrep {
     /// 풀 계정 하나의 홈(H11c-2 B2) — `<opencode-home 형제>/opencode-pool-homes/<풀>/<계정>`. 설정은 지금처럼 사람 설정에서
     /// `provider`·`model` 만 물려받고, 로그인(`auth.json`)만 **그 계정 폴더**(XDG 데이터 뿌리, 등록부 `opencode/auth.json`)에서
     /// 링크한다. 세션(`opencode.db`)도 그 홈 안이라 계정마다 따로다(사람 결정 ① 「계정별 세션」). lane 러너는 풀 계정으로 돌지 않는다.
-    /// 풀·계정 이름은 경로 칸이 된다 — 계정 이름 문법 밖이면 거절(턴을 띄우지 않는다). 홈은 [`Self::before_turn`] 이 짓는다.
+    /// 풀·계정 이름은 경로 칸이 된다 — 계정 이름 문법 밖이면 거절(턴을 띄우지 않는다). 계정 폴더와 그 로그인 원본
+    /// (`<앱>/auth.json`, opencode·kilo 둘 다)은 [`crate::pool_login::verify_pool_login`](H11c-2 C k1)을 지나야 한다 — 원본이 링크거나
+    /// 계정 폴더가 계정 뿌리 밖이면 [`PoolPrepError::Login`](그 계정 표지). 사람 설정에서 물려받는 `provider` 블록의 키 칸은
+    /// 풀 홈에서 뺀다(k2, [`crate::opencode_ensure`]). 홈은 [`Self::before_turn`] 이 짓는다.
     pub fn for_pool_account(
         &self,
         pool: &str,
         account: &str,
         account_dir: &Path,
-    ) -> Result<OpencodePrep, String> {
+    ) -> Result<OpencodePrep, PoolPrepError> {
         if self.lane {
             return Err("lane 러너는 opencode 풀 계정으로 돌지 않는다".into());
         }
@@ -66,12 +74,20 @@ impl OpencodePrep {
         {
             return Err("풀·계정 이름이 계정 이름 문법 밖이다".into());
         }
+        let logins: Vec<String> = all_xdg_apps()
+            .iter()
+            .map(|a| format!("{}/auth.json", a.dir))
+            .collect();
+        let logins: Vec<&str> = logins.iter().map(String::as_str).collect();
+        crate::pool_login::verify_pool_login(account_dir, pool, account, &logins)?;
         let root = opencode_pool_homes_root(&self.home);
-        harkroom_os::privfs::create_dir_all_private(&root.join(pool))
-            .map_err(|e| format!("opencode 풀 홈 뿌리를 만들지 못했다: {}", e.kind()))?;
+        harkroom_os::privfs::create_dir_all_private(&root.join(pool)).map_err(|e| {
+            PoolPrepError::Other(format!("opencode 풀 홈 뿌리를 만들지 못했다: {}", e.kind()))
+        })?;
         Ok(OpencodePrep {
             home: root.join(pool).join(account),
             user_xdg_data: Some(account_dir.to_string_lossy().into_owned()),
+            pool_account: true,
             ..self.clone()
         })
     }

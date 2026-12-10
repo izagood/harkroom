@@ -382,6 +382,7 @@ fn main() {
             user_xdg_data: env.get("XDG_DATA_HOME").cloned(),
             user_home: maker.config().home.clone(),
             skills_dir: Some(harkroom_runner::skills_sync::runner_skills_dir(&state_dir)),
+            pool_account: false,
         };
         if let Err(e) = opencode.boot() {
             eprintln!("opencode 홈을 마련하지 못했다 — 뜨지 않는다: {e}");

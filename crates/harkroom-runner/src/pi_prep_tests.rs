@@ -213,3 +213,89 @@ fn pool_account_homes_are_per_account_and_link_only_that_account_login() {
     let lane = fixture(&t, true);
     assert!(lane.for_pool_account("team", "a1", &t.0).is_err());
 }
+
+/// H11c-2 C k1 — 풀 계정 원본(`auth.json`·`models.json`)이 사람 pi 파일 링크면 홈을 짓지 않고 `Login` 으로 거절한다(그 계정 표지).
+#[cfg(unix)]
+#[test]
+fn pool_account_rejects_login_or_models_linked_to_person() {
+    let t = tmpdir();
+    let base = fixture(&t, false);
+    let person = t.0.join("person/.pi/agent");
+    for f in ["auth.json", "models.json"] {
+        let acc = format!("k1{}", f.len());
+        let dir = t.0.join("accounts/team").join(&acc);
+        fs::create_dir_all(&dir).unwrap();
+        // 다른 하나는 정규 파일, 이 하나만 사람 파일 링크.
+        for g in ["auth.json", "models.json"] {
+            if g != f {
+                fs::write(dir.join(g), "{}").unwrap();
+            }
+        }
+        if !person.join(f).exists() {
+            fs::write(person.join(f), "{\"person\":1}").unwrap();
+        }
+        symlink(person.join(f), dir.join(f)).unwrap();
+        let e = base.for_pool_account("team", &acc, &dir).unwrap_err();
+        assert_eq!(
+            e,
+            crate::pool_login::PoolPrepError::Login(crate::pool_login::PoolLoginError::LoginIsLink),
+            "{f}"
+        );
+        assert!(
+            !t.0.join("state/pi-pool-homes/team").join(&acc).exists(),
+            "{f}: 홈을 짓지 않는다"
+        );
+    }
+}
+
+/// H11c-2 C nit — 계정 원본이 사라지면(로그아웃) 전에 걸어 둔 링크가 끊긴 채 남지 않는다. 다른 곳 링크·러너 전용 파일은 그대로.
+#[test]
+fn pool_home_drops_dangling_login_link_when_source_disappears() {
+    let t = tmpdir();
+    let base = fixture(&t, false);
+    let dir = t.0.join("accounts/team/a1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("auth.json"), r#"{"fake":{"type":"api_key"}}"#).unwrap();
+    fs::write(dir.join("models.json"), r#"{"providers":{}}"#).unwrap();
+    let p = base.for_pool_account("team", "a1", &dir).unwrap();
+    p.ensure().unwrap();
+    assert!(fs::read_link(p.home.join("auth.json")).is_ok());
+    fs::remove_file(dir.join("auth.json")).unwrap();
+    let p = base.for_pool_account("team", "a1", &dir).unwrap();
+    p.ensure().unwrap();
+    assert!(
+        fs::symlink_metadata(p.home.join("auth.json")).is_err(),
+        "끊긴 링크는 뗐다"
+    );
+    assert!(
+        fs::read_link(p.home.join("models.json")).is_ok(),
+        "남은 원본 링크는 그대로"
+    );
+}
+
+/// H11c-2 C k2-pi — 계정 models.json 의 키가 env 치환·명령 꼴이면 홈을 짓지 않고 `Login` 으로 거절한다(그 계정 표지).
+#[test]
+fn pool_account_rejects_models_json_with_resolvable_key() {
+    let t = tmpdir();
+    let base = fixture(&t, false);
+    let dir = t.0.join("accounts/team/m1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("auth.json"), r#"{"fake":{"type":"api_key"}}"#).unwrap();
+    fs::write(
+        dir.join("models.json"),
+        r#"{"providers":{"p":{"apiKey":"$PERSON_KEY"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        base.for_pool_account("team", "m1", &dir).unwrap_err(),
+        crate::pool_login::PoolPrepError::Login(
+            crate::pool_login::PoolLoginError::ModelsKeyNotLiteral
+        )
+    );
+    fs::write(
+        dir.join("models.json"),
+        r#"{"providers":{"p":{"apiKey":"sk-literal"}}}"#,
+    )
+    .unwrap();
+    base.for_pool_account("team", "m1", &dir).unwrap();
+}

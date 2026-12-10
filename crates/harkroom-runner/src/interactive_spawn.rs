@@ -428,6 +428,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                     .as_ref()
                     .ok_or_else(|| "opencode 홈이 없다".to_string())?
                     .for_pool_account(&pool, &a.name, &a.config_dir)
+                    .map_err(|e| e.to_string())
                     .and_then(|p| p.before_turn(&app, None, None).map(|()| p))
                     .map_err(|_| {
                         eprintln!("[interactive] opencode 풀 계정 홈을 맞추지 못했다");
@@ -451,6 +452,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                     c.pi.as_ref()
                         .ok_or_else(|| "pi 홈이 없다".to_string())?
                         .for_pool_account(&pool, &a.name, &a.config_dir)
+                        .map_err(|e| e.to_string())
                         .and_then(|p| p.ensure().map(|_| p))
                         .map_err(|_| {
                             eprintln!("[interactive] pi 풀 계정 홈을 맞추지 못했다");
