@@ -106,6 +106,42 @@ describe('hover popover', () => {
     expect(screen.queryByTestId('ref-popover')).toBeNull();
   });
 
+  it('Tab out of the popover returns to the chip and closes; focus leaving both closes', async () => {
+    setup({ messagePreviews: vi.fn(async (ids: string[]) => ({ previews: ids.map((id) => ok(id, { threadRootId: ROOT })) })) });
+    render(<><MessageBody body={`see harkroom://message/${A}`} messageId="m1" /><button type="button" data-testid="outside">x</button></>);
+    await flush();
+    const chip = screen.getByTestId('ref-chip');
+    chip.focus();
+    // 첫 버튼에서 Shift+Tab → 닫고 칩으로.
+    fireEvent.keyDown(chip, { key: ' ' });
+    const first = screen.getByTestId('ref-pop-open');
+    expect(document.activeElement).toBe(first);
+    // 팝오버 버튼의 Space 는 칩 핸들러가 막지 않는다.
+    expect(fireEvent.keyDown(first, { key: ' ' })).toBe(true);
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false);
+    expect(screen.queryByTestId('ref-popover')).toBeNull();
+    expect(document.activeElement).toBe(chip);
+    // 마지막 버튼에서 Tab → 닫고 칩으로, 기본 동작은 막지 않는다(브라우저가 칩 다음으로 옮긴다).
+    fireEvent.keyDown(chip, { key: ' ' });
+    const last = screen.getByTestId('ref-pop-copy');
+    last.focus();
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(true);
+    expect(screen.queryByTestId('ref-popover')).toBeNull();
+    expect(document.activeElement).toBe(chip);
+    // 가운데 버튼의 Tab 은 그대로 둔다.
+    fireEvent.keyDown(chip, { key: ' ' });
+    fireEvent.keyDown(screen.getByTestId('ref-pop-thread'), { key: 'Tab' });
+    expect(screen.getByTestId('ref-popover')).toBeTruthy();
+    // 초점이 칩·팝오버 둘 다 밖으로 나가면 0.2초 뒤 닫힌다. 안에서 옮기는 것은 닫지 않는다.
+    vi.useFakeTimers();
+    fireEvent.blur(screen.getByTestId('ref-pop-open'), { relatedTarget: screen.getByTestId('ref-pop-copy') });
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(screen.getByTestId('ref-popover')).toBeTruthy();
+    fireEvent.blur(screen.getByTestId('ref-pop-copy'), { relatedTarget: screen.getByTestId('outside') });
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(screen.queryByTestId('ref-popover')).toBeNull();
+  });
+
   it('locked popover shows no author and only copy', async () => {
     setup({ messagePreviews: vi.fn(async (ids: string[]) => ({ previews: ids.map((id) => ({ id, state: 'locked' })) })) });
     render(<MessageBody body={`see harkroom://message/${A}`} messageId="m1" />);

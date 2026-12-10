@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { MessagePreviewOk } from '@harkroom/shared';
 import { useLocale, useT } from '../i18n/useT';
@@ -78,11 +78,12 @@ export function MessageRefChip({ messageId, href, fallback, onActivate, busy }: 
       onMouseEnter={pop.openSoon}
       onMouseLeave={pop.closeSoon}
       onKeyDown={pop.onAnchorKey}
+      onBlur={pop.onFocusOut}
     >
       {children}
       {pop.open && entry && (
-        <RefPopover entry={entry} href={href} anchor={pop.anchorRef.current} viaKeyboard={pop.viaKeyboard}
-          onEnter={pop.cancel} onLeave={pop.closeSoon} onClose={pop.closeNow} onActivate={() => { pop.close(); onActivate(); }} />
+        <RefPopover entry={entry} href={href} anchor={pop.anchorRef.current} boxRef={pop.boxRef} viaKeyboard={pop.viaKeyboard}
+          onExit={pop.exitToAnchor} onEnter={pop.cancel} onLeave={pop.closeSoon} onClose={pop.closeNow} onActivate={() => { pop.close(); onActivate(); }} />
       )}
     </a>
   );
@@ -132,18 +133,30 @@ function usePopover() {
   const [open, setOpen] = useState(false);
   const [viaKeyboard, setViaKeyboard] = useState(false);
   const anchorRef = useRef<HTMLAnchorElement | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancel = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
   useEffect(() => cancel, []);
   const close = () => { cancel(); setOpen(false); };
   return {
-    open, viaKeyboard, anchorRef, cancel, close,
+    open, viaKeyboard, anchorRef, boxRef, cancel, close,
     openSoon: () => { cancel(); timer.current = setTimeout(() => { setViaKeyboard(false); setOpen(true); }, REF_POPOVER_OPEN_MS); },
     closeSoon: () => { cancel(); timer.current = setTimeout(() => setOpen(false), REF_POPOVER_CLOSE_MS); },
     /** Esc — 닫고 칩으로 초점을 돌린다. */
     closeNow: () => { close(); anchorRef.current?.focus(); },
+    /** 팝오버 첫 버튼에서 Shift+Tab·마지막 버튼에서 Tab — 닫고 칩으로 돌아간다(비모달이라도 나가는 길은 칩으로 잇는다). */
+    exitToAnchor: () => { close(); anchorRef.current?.focus(); },
+    /** 초점이 칩과 팝오버 둘 다에서 나가면 닫는다. 팝오버는 portal 이지만 React 트리로는 칩 아래라 여기로 올라온다. */
+    onFocusOut: (e: FocusEvent) => {
+      if (!open) return;
+      const to = e.relatedTarget as Node | null;
+      if (to && (anchorRef.current?.contains(to) || boxRef.current?.contains(to))) return;
+      cancel(); timer.current = setTimeout(() => setOpen(false), REF_POPOVER_CLOSE_MS);
+    },
     /** 초점이 칩에 있을 때 Space → 팝오버(Enter 는 지금처럼 원문으로 간다). */
     onAnchorKey: (e: KeyboardEvent) => {
+      // 팝오버 안 버튼의 키도 React 트리로 올라온다 — 칩 자신의 키만 다룬다(버튼의 Space 를 막지 않게).
+      if (e.target !== e.currentTarget) return;
       if (e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); cancel(); setViaKeyboard(true); setOpen(true); }
       else if (e.key === 'Escape' && open) { e.preventDefault(); close(); }
     },
@@ -173,9 +186,9 @@ function useExcerptLines(raw: string): string {
     .join('\n');
 }
 
-function RefPopover({ entry, href, anchor, viaKeyboard, onEnter, onLeave, onClose, onActivate }: {
-  entry: MessageRefEntry; href: string; anchor: HTMLElement | null; viaKeyboard: boolean;
-  onEnter: () => void; onLeave: () => void; onClose: () => void; onActivate: () => void;
+function RefPopover({ entry, href, anchor, boxRef, viaKeyboard, onExit, onEnter, onLeave, onClose, onActivate }: {
+  entry: MessageRefEntry; href: string; anchor: HTMLElement | null; boxRef: { current: HTMLDivElement | null }; viaKeyboard: boolean;
+  onExit: () => void; onEnter: () => void; onLeave: () => void; onClose: () => void; onActivate: () => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -185,7 +198,6 @@ function RefPopover({ entry, href, anchor, viaKeyboard, onEnter, onLeave, onClos
   const author = useActiveStore((s) => (ok ? s.accounts[ok.authorId] : undefined));
   const crumb = useCrumb(ok);
   const text = useExcerptLines(ok?.excerpt ?? '');
-  const boxRef = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   useEffect(() => { if (viaKeyboard) boxRef.current?.querySelector<HTMLElement>('button')?.focus(); }, [viaKeyboard]);
   // 볼 수 없는 칸은 아무것도 펼치지 않는다 — 불러오는 중은 칩이 아니라 막대라 여기 오지 않는다.
@@ -261,7 +273,14 @@ function RefPopover({ entry, href, anchor, viaKeyboard, onEnter, onLeave, onClos
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
       onClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); } }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); return; }
+        if (e.key !== 'Tab') return;
+        const btns = Array.from(boxRef.current?.querySelectorAll<HTMLElement>('button') ?? []);
+        if (e.shiftKey && e.target === btns[0]) { e.preventDefault(); onExit(); }
+        // 마지막 버튼에서 Tab — 칩에 초점을 준 뒤 기본 동작은 그대로 둬 브라우저가 칩 **다음**으로 옮기게 한다.
+        else if (!e.shiftKey && e.target === btns[btns.length - 1]) onExit();
+      }}
       className="z-50 overflow-hidden rounded-card bg-surface-raised p-3 text-body shadow-float"
     >
       {body}
