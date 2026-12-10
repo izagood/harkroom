@@ -4676,6 +4676,25 @@ async fn main() {
             core_routes.http.extend(m.http);
             core_routes.sockets.extend(m.sockets);
         }
+        // codex PermissionRequest hook — 자기가 세운 정확한 명령 카드의 답 읽기(`POST /agent/command-requests/state`).
+        // 쓰기 풀에 `STATE_PRIVILEGES` 가 다 있을 때만(fail-closed). 처음 묻는 임대가 요청을 차지한다(그 턴만, mig 252).
+        if let Some(w) = &state.write {
+            use harkroom_server::core::command_request_state as crs;
+            match write::missing_in(w, crs::STATE_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    let st = crs::StateState {
+                        read: state.pool.clone(),
+                        write: w.clone(),
+                    };
+                    let r = crs::routes(st, auth.clone(), state.cors.clone());
+                    core_routes.router = core_routes.router.merge(r.router);
+                    core_routes.http.extend(r.http);
+                    core_routes.sockets.extend(r.sockets);
+                }
+                Ok(m) => eprintln!("front: command request state off — missing privileges {m:?}"),
+                Err(e) => eprintln!("front: command request state off — {e}"),
+            }
+        }
         // C1b-1b — 채널·스레드 목록(`GET /channels/{id}/messages`). 같은 경로의 `POST` 는 fallback 으로 TS.
         let lists = harkroom_server::core::msg_list::routes(
             state.pool.clone(),
