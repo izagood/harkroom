@@ -298,4 +298,16 @@ fn pool_account_rejects_models_json_with_resolvable_key() {
     )
     .unwrap();
     base.for_pool_account("team", "m1", &dir).unwrap();
+    // security s155 막음 1 — auth.json 의 api_key 자격 key 도 같다.
+    fs::write(
+        dir.join("auth.json"),
+        r#"{"fake":{"type":"api_key","key":"!echo sk-x"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        base.for_pool_account("team", "m1", &dir).unwrap_err(),
+        crate::pool_login::PoolPrepError::Login(
+            crate::pool_login::PoolLoginError::AuthKeyNotLiteral
+        )
+    );
 }

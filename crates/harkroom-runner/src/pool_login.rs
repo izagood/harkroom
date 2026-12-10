@@ -29,6 +29,9 @@ pub enum PoolLoginError {
     /// pi 계열 `models.json` 의 키 칸(`apiKey`·`headers` 값)이 리터럴이 아니다(`$VAR`·`${VAR}` env 치환 또는 `!명령` 셸 실행 —
     /// pi 1.4.0 실측) 또는 JSON 으로 읽히지 않는다.
     ModelsKeyNotLiteral,
+    /// pi 계열 `auth.json` 의 `type:"api_key"` 자격 `key` 가 리터럴이 아니다(`$VAR`·`${VAR}`·`!명령` — pi 1.4.0
+    /// `auth-storage.js` 가 `resolveConfigValue` 로 푼다) 또는 JSON 객체로 읽히지 않는다.
+    AuthKeyNotLiteral,
     /// 읽다가 IO 오류가 났다(없음 말고).
     Io(io::ErrorKind),
 }
@@ -43,6 +46,9 @@ impl std::fmt::Display for PoolLoginError {
             Self::LoginNotFile => "풀 계정의 로그인 원본이 정규 파일이 아니다",
             Self::ModelsKeyNotLiteral => {
                 "풀 계정 models.json 의 키 칸이 리터럴이 아니다(env 치환·명령 실행 꼴)"
+            }
+            Self::AuthKeyNotLiteral => {
+                "풀 계정 auth.json 의 api_key 자격 key 가 리터럴이 아니다(env 치환·명령 실행 꼴)"
             }
             Self::Io(_) => "풀 계정 로그인 원본을 읽지 못했다",
         };
@@ -175,6 +181,38 @@ pub fn verify_models_json_literal(path: &Path) -> Result<(), PoolLoginError> {
     } else {
         Err(PoolLoginError::ModelsKeyNotLiteral)
     }
+}
+
+/// pi 계열(pi·omp) `auth.json` 의 `type:"api_key"` 자격 `key` 가 **리터럴**인지 본다(H11c-2 C k2-pi, security s155 막음 1).
+/// pi 1.4.0 `auth-storage.js`(`read`·`list`)는 그 `key` 를 `resolveConfigValue(key, credential.env)` 로 푼다 — `$VAR`·`${VAR}` 는
+/// 자격의 `env` 칸 다음 러너 env 값으로, `!명령` 은 셸 실행 출력으로. models.json 과 같은 까닭으로 `$` 를 품거나 `!` 로 시작하면
+/// 거절한다. OAuth 자격(`type:"oauth"`)은 풀지 않으므로 보지 않는다. 파일이 없으면 통과, JSON 객체가 아니면 거절(닫힌 쪽).
+pub fn verify_auth_json_literal(path: &Path) -> Result<(), PoolLoginError> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(PoolLoginError::Io(e.kind())),
+    };
+    let Ok(serde_json::Value::Object(creds)) = serde_json::from_str::<serde_json::Value>(&text)
+    else {
+        return Err(PoolLoginError::AuthKeyNotLiteral);
+    };
+    let bad = creds.values().any(|c| {
+        c.get("type").and_then(|t| t.as_str()) == Some("api_key")
+            && matches!(c.get("key"), Some(serde_json::Value::String(k)) if resolvable(k))
+    });
+    if bad {
+        Err(PoolLoginError::AuthKeyNotLiteral)
+    } else {
+        Ok(())
+    }
+}
+
+/// pi 계열(pi·omp) 계정 폴더의 로그인·제공자 파일(`auth.json`·`models.json`) 키 칸이 모두 리터럴인지 한 번에 본다 —
+/// [`verify_auth_json_literal`] + [`verify_models_json_literal`]. omp(D)도 이 함수를 쓴다.
+pub fn verify_pi_login_literal(account_dir: &Path) -> Result<(), PoolLoginError> {
+    verify_auth_json_literal(&account_dir.join("auth.json"))?;
+    verify_models_json_literal(&account_dir.join("models.json"))
 }
 
 fn resolvable(s: &str) -> bool {

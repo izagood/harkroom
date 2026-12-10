@@ -185,3 +185,49 @@ fn models_json_keys_must_be_literal() {
     fs::remove_file(&f).unwrap();
     assert_eq!(verify_models_json_literal(&f), Ok(()), "없으면 통과");
 }
+
+/// H11c-2 C k2-pi(security s155 막음 1) — pi 1.4.0 은 `auth.json` 의 `type:"api_key"` 자격 `key` 도 `$VAR`·`${VAR}`·`!명령` 으로 푼다.
+/// 그런 key 는 거절, 리터럴 key·OAuth 자격(같은 꼴 글자가 있어도 풀지 않는다)은 통과.
+#[test]
+fn auth_json_api_keys_must_be_literal() {
+    let t = tmp("authlit");
+    let f = t.0.join("auth.json");
+    let check = |body: &str| {
+        fs::write(&f, body).unwrap();
+        verify_auth_json_literal(&f)
+    };
+    let ok = r#"{"a":{"type":"api_key","key":"sk-lit","env":{"X":"$Y"}},
+        "o":{"type":"oauth","access":"$A","refresh":"!r","expires":1},
+        "n":{"type":"api_key"}}"#;
+    assert_eq!(check(ok), Ok(()), "리터럴 key·OAuth·key 없음은 통과");
+    for bad in [
+        r#"{"a":{"type":"api_key","key":"$X"}}"#,
+        r#"{"a":{"type":"api_key","key":"${X}"}}"#,
+        r#"{"a":{"type":"api_key","key":"!echo sk-x"}}"#,
+        r#"{"o":{"type":"oauth","access":"a","refresh":"r","expires":1},"a":{"type":"api_key","key":"pre$X"}}"#,
+        "[]",
+        "not json",
+    ] {
+        assert_eq!(check(bad), Err(PoolLoginError::AuthKeyNotLiteral), "{bad}");
+    }
+    fs::remove_file(&f).unwrap();
+    assert_eq!(verify_auth_json_literal(&f), Ok(()), "없으면 통과");
+    // 한 번에 보는 함수(omp D 도 쓴다)는 models.json 도 본다.
+    fs::write(&f, r#"{"a":{"type":"api_key","key":"sk-lit"}}"#).unwrap();
+    fs::write(
+        t.0.join("models.json"),
+        r#"{"providers":{"p":{"apiKey":"$K"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_pi_login_literal(&t.0),
+        Err(PoolLoginError::ModelsKeyNotLiteral)
+    );
+    fs::write(t.0.join("models.json"), "{}").unwrap();
+    assert_eq!(verify_pi_login_literal(&t.0), Ok(()));
+    fs::write(&f, r#"{"a":{"type":"api_key","key":"!cat ~/.k"}}"#).unwrap();
+    assert_eq!(
+        verify_pi_login_literal(&t.0),
+        Err(PoolLoginError::AuthKeyNotLiteral)
+    );
+}
