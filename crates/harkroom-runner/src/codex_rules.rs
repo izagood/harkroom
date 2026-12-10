@@ -35,7 +35,10 @@ use serde_json::{Value, json};
 use crate::workspace_trust::edit_codex_config;
 
 /// 규칙 파일·hook 을 쓰는 codex 판(정확 일치, security W5). 대화 기록·hook 입력·신뢰 기록 꼴을 이 판에서 쟀다.
-pub const CODEX_RULES_VERSIONS: &[&str] = &["0.154.0"];
+/// 0.153.2 는 0.154.0 과 나란히 쟀다(2026-12-10): `hooks/list` 칸 꼴·사건 이름·신뢰 hash 같음, 신뢰 절 뒤 둘 다 trusted,
+/// `prefix_rule` 판정 같음, TUI 승인 요청 때 `PermissionRequest` 입력(`tool_input.command` 문자열) 같고 deny 를 받아들인다.
+/// 판 범위로 넓히지 않는다 — 0.153.x 중 잰 판은 0.153.2 하나다.
+pub const CODEX_RULES_VERSIONS: &[&str] = &["0.153.2", "0.154.0"];
 
 /// codex 턴 hook 이 읽는 턴 env 이름(shared `CODEX_HOOK_SPEC_ENV`, 오퍼레이터 `codex_hook.rs` 와 같은 값).
 pub const CODEX_HOOK_SPEC_ENV: &str = "HARKROOM_CODEX_HOOK";

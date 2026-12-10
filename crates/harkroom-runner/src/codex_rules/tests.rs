@@ -455,7 +455,10 @@ fn hook_trust_block_replaces_between_markers() {
 #[test]
 fn version_line() {
     assert!(codex_rules_version_ok(Some("codex-cli 0.154.0\n")));
+    assert!(codex_rules_version_ok(Some("codex-cli 0.153.2")));
     assert!(!codex_rules_version_ok(Some("codex-cli 0.154.1")));
+    assert!(!codex_rules_version_ok(Some("codex-cli 0.153.1")));
+    assert!(!codex_rules_version_ok(Some("codex-cli 0.153.3")));
     assert!(!codex_rules_version_ok(Some("codex 0.154.0")));
     assert!(!codex_rules_version_ok(None));
 }
