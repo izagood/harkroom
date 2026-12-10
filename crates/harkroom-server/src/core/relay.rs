@@ -151,7 +151,18 @@ const CANCEL_ACK_CAP: usize = 1024;
 struct CancelAckSlot {
     agent: String,
     reached: Option<bool>,
+    /// 그 주인 러너가 이 세션이 끝났다고 알렸다(`session.ended`·그 세션이 빠진 announce). 남의 러너 frame·러너 끊김으로는 서지 않는다.
+    ended: bool,
     opened: Instant,
+}
+
+/// cancel 확인 판정 재료(F3). 칸이 없거나 만료됐으면 [`RelayHub::cancel_check`] 가 `None` 이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelCheck {
+    /// 러너 확인응답(`None` = 아직 없음).
+    pub ack: Option<bool>,
+    /// cancel 시점 주인 러너가 끝을 알렸다.
+    pub ended: bool,
 }
 
 #[derive(Default)]
@@ -168,6 +179,8 @@ struct State {
     /// 서버가 보낸 `session.cancel` 마다 하나씩 여는 확인응답 칸(F1). 칸이 있고 그 cancel 때의 주인 러너가 보낸
     /// `session.cancel.ack` 만 채운다 — 칸 없는 sid·남의 러너 ack 는 버린다. 만료([`CANCEL_ACK_TTL`])·상한([`CANCEL_ACK_CAP`])으로 줄어든다.
     cancel_acks: HashMap<String, CancelAckSlot>,
+    /// 확인되지 않은 cancel 을 뒤에서 지켜보는 sid → 닫을 범위의 기준 시각(F3). sid 당 지켜보기 하나 — 다시 누르면 시각만 늦춘다.
+    late_watch: HashMap<String, String>,
     /// 러너가 끊긴 에이전트의 관문 정리 세대. 다시 붙으면 올라가 앞 타이머를 무효로 만든다.
     orphan_epoch: HashMap<String, u64>,
     next_gen: u64,
@@ -402,6 +415,10 @@ impl State {
         else {
             return;
         };
+        // 남의 세션 id 는 덮어쓰지 않는다 — 주인은 그 sid 를 처음 알린 에이전트다(security, F3 「끝남」 위조 막기).
+        if self.owner_of.get(&sid).is_some_and(|a| a != agent) {
+            return;
+        }
         // 계정·풀 **이름**은 받자마자 버린다(#1039) — 순번만 남긴다.
         session.remove("claudeAccount");
         session.remove("claudePool");
@@ -413,6 +430,11 @@ impl State {
         if let Some(r) = self.runners.get_mut(agent) {
             r.sessions.remove(sid);
         }
+        // 주인만 끝낼 수 있다(security, F3) — 남의 러너가 보낸 session.ended 는 소유·상태를 건드리지 않는다.
+        if self.owner_of.get(sid).map(String::as_str) != Some(agent) {
+            return;
+        }
+        self.mark_cancel_ended(agent, sid);
         // 소유를 먼저 본다(security n2).
         if self
             .attention_raised
@@ -448,9 +470,21 @@ impl State {
             .map(|r| r.sessions.keys().cloned().collect())
             .unwrap_or_default();
         for sid in sids {
+            if self.owner_of.get(&sid).map(String::as_str) != Some(agent) {
+                continue;
+            }
             self.broadcast_status(&sid, "runner-offline");
             self.owner_of.remove(&sid);
             self.forget_size_if_unseen(&sid);
+        }
+    }
+
+    /// 주인 러너가 세션 끝을 알렸다 — 그 주인이 연 확인응답 칸에만 적는다(러너 끊김은 끝이 아니다).
+    fn mark_cancel_ended(&mut self, agent: &str, sid: &str) {
+        if let Some(slot) = self.cancel_acks.get_mut(sid)
+            && slot.agent == agent
+        {
+            slot.ended = true;
         }
     }
 
@@ -475,6 +509,7 @@ impl State {
             CancelAckSlot {
                 agent,
                 reached: None,
+                ended: false,
                 opened: now,
             },
         );
@@ -579,8 +614,11 @@ impl RelayHub {
                     };
                     let old: Vec<String> = runner.sessions.drain().map(|(k, _)| k).collect();
                     for sid in old {
-                        s.owner_of.remove(&sid);
-                        s.forget_size_if_unseen(&sid);
+                        // 주인 것만 지운다(security, F3).
+                        if s.owner_of.get(&sid).map(String::as_str) == Some(agent) {
+                            s.owner_of.remove(&sid);
+                            s.forget_size_if_unseen(&sid);
+                        }
                     }
                     for sess in list {
                         if let Value::Object(m) = sess {
@@ -588,6 +626,17 @@ impl RelayHub {
                         }
                     }
                     let keep: HashSet<String> = s.runners[agent].sessions.keys().cloned().collect();
+                    // 「끝남」은 이 러너가 **실어 보낸 목록 원본**으로 판정한다 — 등록 결과(`keep`)는 남의 등록에 밀려 빠질 수 있다(security, F3).
+                    let announced: HashSet<&str> = list
+                        .iter()
+                        .filter_map(|v| v.get("sessionId").and_then(Value::as_str))
+                        .collect();
+                    // 이 러너가 cancel 시점 주인인 칸 가운데 새 목록에 없는 세션은 끝났다(다시 붙은 러너의 첫 announce 포함).
+                    for slot in s.cancel_acks.iter_mut() {
+                        if slot.1.agent == agent && !announced.contains(slot.0.as_str()) {
+                            slot.1.ended = true;
+                        }
+                    }
                     s.clear_attention_of(&mut out, agent, &keep);
                     let caps: HashSet<String> = frame
                         .get("caps")
@@ -644,6 +693,9 @@ impl RelayHub {
                         return;
                     };
                     s.register_session(agent, sess.clone());
+                    if s.owner_of.get(&sid).map(String::as_str) != Some(agent) {
+                        return; // 남의 sid — 등록하지 않았다.
+                    }
                     s.broadcast_status(&sid, "running");
                     s.notify_viewer_count(&sid);
                     s.reconcile_local_writer(&sid);
@@ -932,6 +984,37 @@ impl RelayHub {
     /// 확인응답 칸을 닫는다 — 읽은 쪽(F3 `turn.cancel`)이 판정을 끝내면 부른다.
     pub fn forget_cancel_ack(&self, sid: &str) {
         self.lock().cancel_acks.remove(sid);
+    }
+
+    /// 마지막 cancel 의 확인 재료 — 러너 ack 와 「cancel 시점 주인이 끝을 알렸나」. 칸이 없거나 만료됐으면 `None`(확인 못 함).
+    pub fn cancel_check(&self, sid: &str) -> Option<CancelCheck> {
+        let s = self.lock();
+        s.cancel_acks
+            .get(sid)
+            .filter(|slot| slot.opened.elapsed() < CANCEL_ACK_TTL)
+            .map(|slot| CancelCheck {
+                ack: slot.reached,
+                ended: slot.ended,
+            })
+    }
+
+    /// 뒤에서 지켜볼 sid 를 건다. 새로 걸었으면 `true`(부른 쪽이 지켜보기를 띄운다). 이미 지켜보는 중이면 닫을 범위 시각만
+    /// 새 것으로 늦추고 `false` — sid 당 지켜보기는 하나다.
+    pub fn watch_late(&self, sid: &str, cutoff: &str) -> bool {
+        let mut s = self.lock();
+        let new = !s.late_watch.contains_key(sid);
+        s.late_watch.insert(sid.to_owned(), cutoff.to_owned());
+        new
+    }
+
+    /// 지켜보는 중이면 그 닫을 범위 시각.
+    pub fn late_cutoff(&self, sid: &str) -> Option<String> {
+        self.lock().late_watch.get(sid).cloned()
+    }
+
+    /// 지켜보기를 내린다 — 내려졌으면 그 닫을 범위 시각.
+    pub fn unwatch_late(&self, sid: &str) -> Option<String> {
+        self.lock().late_watch.remove(sid)
     }
 
     /// 이 세션을 가진 러너가 cancel 확인응답을 할 줄 아는가(caps `cancel_ack`). 세션·러너를 모르면 false.
@@ -1366,6 +1449,110 @@ mod tests {
             &frame(json!({ "type": "session.cancel.ack", "sessionId": "s1", "reached": true })),
         );
         assert_eq!(hub.cancel_ack("s1"), Some(true));
+    }
+
+    /// 남의 러너 frame 은 세션 소유를 지우거나 빼앗지 못하고 「끝남」을 세우지 못한다(F3).
+    #[test]
+    fn foreign_runner_cannot_end_or_take_over_session() {
+        let hub = RelayHub::new(None);
+        let (_r1, _) = runner(&hub, "a1");
+        let (_r2, _) = runner(&hub, "a2");
+        announce(&hub, "a1", &["cancel", "cancel_ack"]);
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        let live = |hub: &RelayHub| hub.lock().owner_of.get("s1").cloned();
+        // 남의 session.ended
+        hub.on_runner_frame(
+            "a2",
+            &frame(json!({ "type": "session.ended", "sessionId": "s1" })),
+        );
+        // 남의 announce 가 같은 sid 를 싣고, 다음 announce 에서 빼기
+        announce(&hub, "a2", &["cancel", "cancel_ack"]);
+        hub.on_runner_frame(
+            "a2",
+            &frame(json!({ "type": "announce", "caps": [], "sessions": [] })),
+        );
+        // 남의 session.started
+        hub.on_runner_frame(
+            "a2",
+            &frame(json!({ "type": "session.started", "session": { "sessionId": "s1", "agentAccountId": "a2" } })),
+        );
+        assert_eq!(live(&hub).as_deref(), Some("a1"));
+        assert!(!hub.lock().runners["a2"].sessions.contains_key("s1"));
+        assert_eq!(
+            hub.cancel_check("s1"),
+            Some(CancelCheck {
+                ack: None,
+                ended: false
+            })
+        );
+        // 주인의 session.ended 만 끝을 세운다.
+        hub.on_runner_frame(
+            "a1",
+            &frame(json!({ "type": "session.ended", "sessionId": "s1" })),
+        );
+        assert_eq!(live(&hub), None);
+        assert_eq!(
+            hub.cancel_check("s1"),
+            Some(CancelCheck {
+                ack: None,
+                ended: true
+            })
+        );
+    }
+
+    /// 주인 러너가 끊긴 것은 끝이 아니다. 다시 붙어 그 세션 없이 announce 하면 끝이다(F3).
+    #[tokio::test]
+    async fn runner_drop_is_not_ended_but_reannounce_without_session_is() {
+        let hub = RelayHub::new(None);
+        let (r1, _) = runner(&hub, "a1");
+        announce(&hub, "a1", &["cancel", "cancel_ack"]);
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        hub.detach_runner(&r1);
+        assert_eq!(hub.cancel_check("s1").map(|c| c.ended), Some(false));
+        let (_r1b, _) = runner(&hub, "a1");
+        hub.on_runner_frame(
+            "a1",
+            &frame(json!({ "type": "announce", "caps": ["cancel", "cancel_ack"], "sessions": [] })),
+        );
+        assert_eq!(hub.cancel_check("s1").map(|c| c.ended), Some(true));
+        // 다시 cancel 하면 칸이 새로 열려 끝 표시도 지워진다(세션이 살아 있어야 cancel 이 간다).
+        announce(&hub, "a1", &["cancel", "cancel_ack"]);
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        assert_eq!(hub.cancel_check("s1").map(|c| c.ended), Some(false));
+    }
+
+    /// 주인이 끊긴 틈에 남이 같은 sid 를 등록해도, 주인이 그 sid 를 싣고 다시 announce 하면 끝이 아니다(F3).
+    #[tokio::test]
+    async fn reannounce_with_session_taken_meanwhile_is_not_ended() {
+        let hub = RelayHub::new(None);
+        let (r1, _) = runner(&hub, "a1");
+        let (_r2, _) = runner(&hub, "a2");
+        announce(&hub, "a1", &["cancel", "cancel_ack"]);
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        hub.detach_runner(&r1);
+        hub.on_runner_frame(
+            "a2",
+            &frame(json!({ "type": "session.started", "session": { "sessionId": "s1", "agentAccountId": "a2" } })),
+        );
+        assert_eq!(
+            hub.lock().owner_of.get("s1").map(String::as_str),
+            Some("a2")
+        );
+        let (_r1b, _) = runner(&hub, "a1");
+        announce(&hub, "a1", &["cancel", "cancel_ack"]);
+        assert_eq!(hub.cancel_check("s1").map(|c| c.ended), Some(false));
+    }
+
+    /// 뒤에서 지켜보기는 sid 당 하나 — 다시 걸면 기준 시각만 바뀐다.
+    #[test]
+    fn late_watch_is_one_per_session() {
+        let hub = RelayHub::new(None);
+        assert!(hub.watch_late("s1", "t1"));
+        assert!(!hub.watch_late("s1", "t2"));
+        assert_eq!(hub.late_cutoff("s1").as_deref(), Some("t2"));
+        assert_eq!(hub.unwatch_late("s1").as_deref(), Some("t2"));
+        assert_eq!(hub.late_cutoff("s1"), None);
+        assert!(hub.watch_late("s1", "t3"));
     }
 
     /// 칸은 만료로 치워지고 상한을 넘지 않는다.

@@ -5,15 +5,100 @@
 //! 채널 멤버 확인 → 이 스레드에 내가 넘긴 열린 의무의 팀원(`openDelegatesOf`) → 그 채널·스레드(·sessionId)의 세션만
 //! → 허브에 멈춤 신호 → `not_found`(누르는 사이 스스로 끝남)는 건너뜀 → 의무·예약 정리 → 감사 `via: 'delegator'`
 //! → `{ canceled, failed, note? }`.
+//!
+//! F3: 멈춤 신호를 보냈다고 턴이 끊긴 것은 아니다. 신호를 보낸 뒤 [`CONFIRM_WAIT`] 동안 러너의 확인응답(F1
+//! `session.cancel.ack{reached:true}`)이나 **cancel 시점 주인 러너**가 세션 끝을 알리는 것을 기다린다(남의 러너 frame·러너 끊김은 끝이 아니다). 확인되면 그 자리에서 의무를 닫고
+//! (`confirmed: true`), 확인되지 않으면 결과에 `confirmed: false` 와 까닭을 싣고 **의무는 아직 닫지 않는다** — 뒤에서
+//! [`LATE_WAIT`] 까지 더 지켜보다 턴이 끝나면(또는 그 시간이 다 되면) 닫는다 — 이때는 **cancel 을 부른 시각까지 만든**
+//! 위임·예약만 닫는다(기다리는 사이 새로 생긴 일은 산다). 지켜보기는 sid 당 하나다. 판정이 끝나면 확인응답 칸을 닫는다.
+//! 확인응답을 모르는 옛 러너는 기다리지 않고 예전처럼 바로 닫되 `confirmed: false`(`runner_cannot_ack`)로 적는다.
+
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::tools::{err, uuid_arg};
 use crate::auth::Account;
-use crate::core::relay::CancelOutcome;
+use crate::core::relay::{CancelOutcome, RelayHub};
 use crate::core::relay_routes::RelayCore;
+use crate::core::turn_settle::settle_canceled_turn_before;
 use crate::write::{AuditEntry, record_audit};
+
+/// 답하기 전에 확인을 기다리는 시간과 그 사이 들여다보는 간격.
+const CONFIRM_WAIT: Duration = Duration::from_secs(5);
+const CONFIRM_POLL: Duration = Duration::from_millis(100);
+/// 확인되지 않은 멈춤을 뒤에서 더 지켜보는 시간(확인응답 칸 만료 15분 안)과 간격.
+const LATE_WAIT: Duration = Duration::from_secs(10 * 60);
+const LATE_POLL: Duration = Duration::from_secs(1);
+
+/// 멈춤이 확인됐는가. `Some(까닭)` = 확인됨 — `ack`(러너가 끊었다고 답함) · `ended`(cancel 시점 주인 러너가 끝을 알림).
+/// 러너가 「모르는 세션」(`reached:false`)이라 답해도 주인이 끝을 알리지 않았으면 확인이 아니다.
+fn confirmed_by(ack: Option<bool>, ended: bool) -> Option<&'static str> {
+    if ack == Some(true) {
+        Some("ack")
+    } else if ended {
+        Some("ended")
+    } else {
+        None
+    }
+}
+
+/// 기다려도 확인되지 않은 까닭.
+fn unconfirmed_code(ack: Option<bool>) -> &'static str {
+    if ack == Some(false) {
+        "runner_unknown_session"
+    } else {
+        "no_ack"
+    }
+}
+
+/// 확인 판정. 칸이 없거나 만료됐으면 확인 못 함(닫힌 쪽).
+fn check(hub: &RelayHub, sid: &str) -> Option<&'static str> {
+    hub.cancel_check(sid)
+        .and_then(|c| confirmed_by(c.ack, c.ended))
+}
+
+/// 확인되지 않은 멈춤을 뒤에서 지켜보다 턴이 끝나거나 [`LATE_WAIT`] 가 다 되면 의무를 닫는다 — `cutoff`(cancel 을 부른
+/// DB 시각)까지 만든 것만. 그 sid 를 이미 지켜보는 중이면 새로 띄우지 않고 기준 시각만 늦춘다(sid 당 하나).
+fn settle_later(
+    hub: RelayHub,
+    write: PgPool,
+    sid: String,
+    cutoff: String,
+    thread: String,
+    agent: String,
+    work: String,
+) {
+    if !hub.watch_late(&sid, &cutoff) {
+        return;
+    }
+    tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + LATE_WAIT;
+        let how = loop {
+            // 바로 닫는 길(다시 눌러 확인됨)이 지켜보기를 내렸으면 그쪽이 이미 닫았다.
+            if hub.late_cutoff(&sid).is_none() {
+                return;
+            }
+            if let Some(how) = check(&hub, &sid) {
+                break how;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break "timeout";
+            }
+            tokio::time::sleep(LATE_POLL).await;
+        };
+        let Some(cutoff) = hub.unwatch_late(&sid) else {
+            return;
+        };
+        hub.forget_cancel_ack(&sid);
+        eprintln!("[turn.cancel] late settle session={sid} agent={agent} how={how}");
+        settle_canceled_turn_before(&write, &thread, &agent, &work, Some(&cutoff)).await;
+    });
+}
+
+/// 뒤늦은 정리의 기준 시각 — DB 시계로 잡는다(위임·예약의 `created_at` 과 같은 시계).
+const NOW_TEXT: &str = "select clock_timestamp()::text";
 
 /// TS `openDelegatesOf` — 이 스레드에서 `lead` 가 넘긴 **아직 열린** 의무의 팀원들.
 const OPEN_DELEGATES: &str = "select distinct i.delegate_account_id::text \
@@ -98,21 +183,70 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
         })
         .map(|x| (s(x, "sessionId"), s(x, "agentAccountId"), s(x, "workId")))
         .collect();
-    let mut canceled = Vec::new();
+    let hub = rc.link.relay();
+    // 신호를 보내기 **전에** 기준 시각을 잡는다 — 뒤늦은 정리는 이 시각까지 만든 것만 닫는다.
+    let Ok(cutoff) = sqlx::query_scalar::<_, String>(NOW_TEXT)
+        .fetch_one(&rc.write)
+        .await
+    else {
+        return Some(read_failed());
+    };
     let mut failed = Vec::new();
+    // 1) 멈춤 신호를 한꺼번에 보낸다(기다림이 팀원 수만큼 늘지 않게).
+    let mut sent = Vec::new();
     for (sid, agent, work) in &targets {
-        let outcome = rc.link.relay().cancel_session(sid, &me.handle);
-        match outcome {
+        match hub.cancel_session(sid, &me.handle) {
             // 누르는 사이에 스스로 끝났다 — 원한 결과와 같다(사람의 문과 같은 판단).
-            CancelOutcome::NotFound => continue,
-            CancelOutcome::Ok => {}
-            other => {
-                failed.push(json!({ "sessionId": sid, "agentAccountId": agent, "code": outcome_code(&other) }));
-                continue;
-            }
+            CancelOutcome::NotFound => {}
+            CancelOutcome::Ok => sent.push((sid, agent, work, hub.runner_acks_cancel(sid))),
+            other => failed.push(
+                json!({ "sessionId": sid, "agentAccountId": agent, "code": outcome_code(&other) }),
+            ),
         }
-        canceled.push(json!({ "sessionId": sid, "agentAccountId": agent }));
-        (rc.settle)(a.thread.to_owned(), agent.clone(), work.clone()).await;
+    }
+    // 2) 확인응답을 할 줄 아는 러너의 것만 기다린다 — 모두 확인되면 일찍 끝낸다.
+    let deadline = tokio::time::Instant::now() + CONFIRM_WAIT;
+    while sent
+        .iter()
+        .any(|(sid, _, _, acks)| *acks && check(hub, sid).is_none())
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(CONFIRM_POLL).await;
+    }
+    // 3) 판정·정리·감사.
+    let mut canceled = Vec::new();
+    let mut unconfirmed = false;
+    for (sid, agent, work, acks) in sent {
+        let (confirmed, confirm) = if acks {
+            match check(hub, sid) {
+                Some(how) => (true, how),
+                None => (
+                    false,
+                    unconfirmed_code(hub.cancel_check(sid).and_then(|c| c.ack)),
+                ),
+            }
+        } else {
+            (false, "runner_cannot_ack")
+        };
+        canceled.push(json!({ "sessionId": sid, "agentAccountId": agent, "confirmed": confirmed, "confirm": confirm }));
+        if confirmed || !acks {
+            hub.unwatch_late(sid);
+            hub.forget_cancel_ack(sid);
+            (rc.settle)(a.thread.to_owned(), agent.clone(), work.clone()).await;
+        } else {
+            settle_later(
+                hub.clone(),
+                rc.write.clone(),
+                sid.clone(),
+                cutoff.clone(),
+                a.thread.to_owned(),
+                agent.clone(),
+                work.clone(),
+            );
+        }
+        if !confirmed {
+            unconfirmed = true;
+        }
         // 감사는 사람의 문과 **같은 액션**이다. `via` 로 문을 가른다(TS 는 MCP 문에서 ip 를 싣지 않는다).
         record_audit(
             &rc.write,
@@ -122,7 +256,8 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
                 actor_handle: Some(&me.handle),
                 target: Some(agent),
                 ip: None,
-                detail: json!({ "sessionId": sid, "channelId": a.channel, "threadRootId": a.thread, "via": "delegator" }),
+                detail: json!({ "sessionId": sid, "channelId": a.channel, "threadRootId": a.thread, "via": "delegator",
+                                "confirmed": confirmed, "confirm": confirm }),
             },
         )
         .await;
@@ -131,6 +266,11 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
     if targets.is_empty() {
         out["note"] =
             Value::from("그 스레드에서 도는 팀원 턴이 없다 — 이미 끝났거나 아직 시작하지 않았다");
+    } else if unconfirmed {
+        out["note"] = Value::from(
+            "confirmed:false 인 턴은 멈춤 신호만 보냈고 끊긴 것을 확인하지 못했다 — 사람에게 「끊었다」고 쓰지 마라. \
+             확인응답이 있는 러너의 의무는 그 턴이 끝나거나 10분 뒤에 닫힌다",
+        );
     }
     Some(super::respond::text_result(&out.to_string()))
 }
@@ -155,6 +295,26 @@ mod tests {
         assert!(parse(&json!({ "channelId": U, "threadRootId": U, "sessionId": null })).is_none());
         assert!(parse(&json!({ "channelId": "x", "threadRootId": U })).is_none());
         assert!(parse(&json!({ "channelId": U })).is_none());
+    }
+
+    #[test]
+    fn confirm_needs_ack_true_or_session_gone() {
+        assert_eq!(confirmed_by(Some(true), false), Some("ack"));
+        assert_eq!(confirmed_by(Some(true), true), Some("ack"));
+        assert_eq!(confirmed_by(None, true), Some("ended"));
+        assert_eq!(confirmed_by(Some(false), true), Some("ended"));
+        // 러너가 모른다고 답해도 주인이 끝을 알리지 않았으면 확인이 아니다.
+        assert_eq!(confirmed_by(Some(false), false), None);
+        assert_eq!(confirmed_by(None, false), None);
+        assert_eq!(unconfirmed_code(Some(false)), "runner_unknown_session");
+        assert_eq!(unconfirmed_code(None), "no_ack");
+    }
+
+    #[test]
+    fn late_wait_fits_inside_ack_slot_ttl() {
+        // 칸이 먼저 만료되면 뒤늦은 ack 를 못 읽는다.
+        const { assert!(LATE_WAIT.as_secs() < 15 * 60) };
+        const { assert!(CONFIRM_WAIT.as_secs() < LATE_WAIT.as_secs()) };
     }
 
     #[test]

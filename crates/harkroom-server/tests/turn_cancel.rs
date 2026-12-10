@@ -313,7 +313,8 @@ async fn turn_cancel_answers_like_ts() {
     let v = parse(answer(&admin, &rc, &lead_me, &args(json!({}))).await);
     assert_eq!(
         v["canceled"],
-        json!([{ "sessionId": sa1, "agentAccountId": a }]),
+        // a 는 확인응답을 모르는 러너(caps 에 cancel_ack 없음) — 기다리지 않고 닫되 확인됐다고 쓰지 않는다.
+        json!([{ "sessionId": sa1, "agentAccountId": a, "confirmed": false, "confirm": "runner_cannot_ack" }]),
         "{v}"
     );
     assert_eq!(
@@ -321,7 +322,7 @@ async fn turn_cancel_answers_like_ts() {
         json!([{ "sessionId": sb1, "agentAccountId": b, "code": "runner_outdated" }]),
         "{v}"
     );
-    assert!(v.get("note").is_none(), "{v}");
+    assert!(v["note"].is_string(), "unconfirmed must carry a note: {v}");
     assert_eq!(
         cancels(&a_got),
         vec![json!({ "type": "session.cancel", "sessionId": sa1, "byHandle": lead_h })]
@@ -343,7 +344,8 @@ async fn turn_cancel_answers_like_ts() {
     assert_eq!(au[0].1.as_deref(), Some(a.as_str()));
     assert_eq!(
         au[0].2,
-        json!({ "sessionId": sa1, "channelId": ch, "threadRootId": root, "via": "delegator" })
+        json!({ "sessionId": sa1, "channelId": ch, "threadRootId": root, "via": "delegator",
+                "confirmed": false, "confirm": "runner_cannot_ack" })
     );
 
     // ── a 의 의무가 닫혔으니 남은 팀원은 b 뿐 — 다시 눌러도 a 는 대상이 아니다 ──
@@ -351,4 +353,128 @@ async fn turn_cancel_answers_like_ts() {
     assert_eq!(v["canceled"], json!([]), "{v}");
     assert_eq!(v["failed"].as_array().map(Vec::len), Some(1), "{v}");
     assert_eq!(cancels(&a_got).len(), 1);
+
+    // ── F3: 확인응답을 하는 러너 — c 는 cancel 을 받으면 ack(reached:true), d 는 답하지 않는다 ──
+    let (c_h, d_h) = (format!("{tag}-c"), format!("{tag}-d"));
+    let c = account(&admin, &c_h).await;
+    let dd = account(&admin, &d_h).await;
+    for m in [&c, &dd] {
+        sqlx::query(
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        )
+        .bind(&ch)
+        .bind(m)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+    let root2 = message(&admin, &ch, &lead, None, json!({})).await;
+    let d2 = delegation(&admin, &ch, &root2, &lead, &[&c, &dd]).await;
+    let (sc1, sd1) = (sid(5), sid(6));
+    let c_got = runner(
+        &hub,
+        &c,
+        &["cancel", "cancel_ack"],
+        vec![sess(&sc1, &c, &ch, &root2, "2026-11-18T00:00:05.000Z")],
+    );
+    let _d_got = runner(
+        &hub,
+        &dd,
+        &["cancel", "cancel_ack"],
+        vec![sess(&sd1, &dd, &ch, &root2, "2026-11-18T00:00:06.000Z")],
+    );
+    // c 의 러너: cancel 을 보면 확인응답을 보낸다(허브 잠금 밖에서).
+    let acker = {
+        let (hub, c, sc1, g) = (hub.clone(), c.clone(), sc1.clone(), c_got.clone());
+        tokio::spawn(async move {
+            loop {
+                let seen = g
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["type"] == "session.cancel");
+                if seen {
+                    let Value::Object(f) =
+                        json!({ "type": "session.cancel.ack", "sessionId": sc1, "reached": true })
+                    else {
+                        unreachable!()
+                    };
+                    hub.on_runner_frame(&c, &f);
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+    };
+    let mut args2 = args(json!({}));
+    args2["threadRootId"] = json!(root2);
+    let v = parse(answer(&admin, &rc, &lead_me, &args2).await);
+    acker.await.unwrap();
+    let mut got = v["canceled"].as_array().cloned().unwrap_or_default();
+    got.sort_by_key(|x| x["sessionId"].as_str().unwrap_or("").to_owned());
+    assert_eq!(
+        got,
+        vec![
+            json!({ "sessionId": sc1, "agentAccountId": c, "confirmed": true, "confirm": "ack" }),
+            json!({ "sessionId": sd1, "agentAccountId": dd, "confirmed": false, "confirm": "no_ack" }),
+        ],
+        "{v}"
+    );
+    assert!(v["note"].is_string(), "{v}");
+    // 확인된 c 는 바로 닫히고, 확인 못 한 d 는 아직 열려 있다(뒤에서 지켜본다).
+    assert!(outcome(&admin, &d2, &c).await.is_some(), "c settled");
+    assert_eq!(
+        outcome(&admin, &d2, &dd).await,
+        None,
+        "d must stay open until confirmed"
+    );
+    // 판정을 끝낸 c 의 칸은 닫혔다.
+    assert_eq!(hub.cancel_ack(&sc1), None);
+    // 남의 러너(c)가 d 의 세션이 끝났다고 보내도 「끝남」이 아니다 — d 는 계속 열려 있다.
+    let Value::Object(f) = json!({ "type": "session.ended", "sessionId": sd1 }) else {
+        unreachable!()
+    };
+    hub.on_runner_frame(&c, &f);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(
+        outcome(&admin, &d2, &dd).await,
+        None,
+        "a foreign runner's session.ended must not confirm"
+    );
+    // cancel 뒤에 새로 생긴 일 — 같은 스레드의 새 위임(d 에게)과 d 의 새 예약. 뒤늦은 정리가 닫으면 안 된다.
+    let d3 = delegation(&admin, &ch, &root2, &lead, &[&dd]).await;
+    let wake_msg = message(&admin, &ch, &dd, Some(&root2), json!({ "kind": "wake" })).await;
+    let wake: String = sqlx::query_scalar(
+        "insert into agent_wake(account_id, channel_id, message_id, wake_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, now() + interval '1 hour') returning id::text",
+    )
+    .bind(&dd)
+    .bind(&ch)
+    .bind(&wake_msg)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    // d 의 세션이 끝나면(주인 러너가 끝을 알림) 뒤에서 닫힌다.
+    hub.on_runner_frame(&dd, &f);
+    let mut closed = false;
+    for _ in 0..50 {
+        if outcome(&admin, &d2, &dd).await.is_some() {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(closed, "d must settle once its session ends");
+    assert_eq!(
+        outcome(&admin, &d3, &dd).await,
+        None,
+        "a delegation made after the cancel must stay open"
+    );
+    let wake_canceled: bool =
+        sqlx::query_scalar("select canceled_at is not null from agent_wake where id = $1::uuid")
+            .bind(&wake)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert!(!wake_canceled, "a wake made after the cancel must stay");
 }

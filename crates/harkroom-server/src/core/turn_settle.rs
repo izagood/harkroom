@@ -41,6 +41,19 @@ struct Sql {
     /// P2a D1 — 작업 범위 중단: 그 작업과 작업 없는(`''`) 예약만 닫는다(`$3` 작업 id). 다른 작업의 예약은 산다.
     wakes_work: String,
     stamp: String,
+    /// F3 뒤늦은 정리 — 위 넷과 같되 기준 시각(마지막 자리 인자, timestamptz 글자)까지 만든 것만 고른다.
+    as_delegate_before: String,
+    as_lead_before: String,
+    wakes_before: String,
+    wakes_work_before: String,
+}
+
+/// 글 조각의 `anchor` 앞에 조건을 끼운다.
+fn insert_before(g: &str, anchor: &str, cond: &str) -> String {
+    let i = g
+        .find(anchor)
+        .unwrap_or_else(|| panic!("golden anchor {anchor:?}"));
+    format!("{}{cond}{}", &g[..i], &g[i..])
 }
 
 fn sql() -> &'static Sql {
@@ -72,6 +85,26 @@ fn sql() -> &'static Sql {
                 format!("{} and w.work_key in ('', $3){}", &g[..i], &g[i..])
             },
             stamp: frag("stamp_wake_closed"),
+            as_delegate_before: insert_before(
+                &frag("cancel_as_delegate"),
+                "\n      order by",
+                " and d.created_at <= $3::timestamptz",
+            ),
+            as_lead_before: insert_before(
+                &frag("cancel_as_lead"),
+                "\n      for update",
+                " and created_at <= $3::timestamptz",
+            ),
+            wakes_before: insert_before(
+                &frag("cancel_wakes_for_turn"),
+                "\n      returning",
+                " and w.created_at <= $3::timestamptz",
+            ),
+            wakes_work_before: insert_before(
+                &frag("cancel_wakes_for_turn"),
+                "\n      returning",
+                " and w.work_key in ('', $3) and w.created_at <= $4::timestamptz",
+            ),
         }
     })
 }
@@ -223,20 +256,34 @@ pub(crate) async fn fold_wakes_for_delegation(
 }
 
 /// 트랜잭션 안의 본체 — TS `cancelDelegationsFor` 다음 `cancelWakesForTurn`.
+/// `before` 가 있으면(F3 뒤늦은 정리) 그 시각까지 만든 위임·예약만 닫는다 — 기다리는 사이 새로 생긴 일은 산다.
 async fn settle_in(
     conn: &mut sqlx::PgConnection,
     thread_root: &str,
     agent: &str,
     work: &str,
+    before: Option<&str>,
 ) -> Result<Preempted, sqlx::Error> {
     let s = sql();
     let mut out = Preempted::default();
     // ① 팀원인 미결 의무 — 닫고, 마지막이었으면 팀장을 깨운다.
-    let as_delegate: Vec<String> = sqlx::query_scalar(s.as_delegate.as_str())
-        .bind(agent)
-        .bind(thread_root)
-        .fetch_all(&mut *conn)
-        .await?;
+    let as_delegate: Vec<String> = match before {
+        None => {
+            sqlx::query_scalar(s.as_delegate.as_str())
+                .bind(agent)
+                .bind(thread_root)
+                .fetch_all(&mut *conn)
+                .await?
+        }
+        Some(b) => {
+            sqlx::query_scalar(s.as_delegate_before.as_str())
+                .bind(agent)
+                .bind(thread_root)
+                .bind(b)
+                .fetch_all(&mut *conn)
+                .await?
+        }
+    };
     for d in as_delegate {
         let closed = sqlx::query(s.delegate_item.as_str())
             .bind(&d)
@@ -251,11 +298,23 @@ async fn settle_in(
         }
     }
     // ② 팀장인 미결 위임 — 전부 닫고 깨우지 않는다(깨우면 사람이 멈춘 턴이 되살아난다).
-    let as_lead: Vec<String> = sqlx::query_scalar(s.as_lead.as_str())
-        .bind(agent)
-        .bind(thread_root)
-        .fetch_all(&mut *conn)
-        .await?;
+    let as_lead: Vec<String> = match before {
+        None => {
+            sqlx::query_scalar(s.as_lead.as_str())
+                .bind(agent)
+                .bind(thread_root)
+                .fetch_all(&mut *conn)
+                .await?
+        }
+        Some(b) => {
+            sqlx::query_scalar(s.as_lead_before.as_str())
+                .bind(agent)
+                .bind(thread_root)
+                .bind(b)
+                .fetch_all(&mut *conn)
+                .await?
+        }
+    };
     for d in as_lead {
         sqlx::query(s.lead_items.as_str())
             .bind(&d)
@@ -277,19 +336,39 @@ async fn settle_in(
     } else {
         ""
     };
-    let wakes: Vec<(Option<Value>, String)> = if work.is_empty() {
-        sqlx::query_as(s.wakes.as_str())
-            .bind(thread_root)
-            .bind(agent)
-            .fetch_all(&mut *conn)
-            .await?
-    } else {
-        sqlx::query_as(s.wakes_work.as_str())
-            .bind(thread_root)
-            .bind(agent)
-            .bind(work)
-            .fetch_all(&mut *conn)
-            .await?
+    let wakes: Vec<(Option<Value>, String)> = match (work.is_empty(), before) {
+        (true, None) => {
+            sqlx::query_as(s.wakes.as_str())
+                .bind(thread_root)
+                .bind(agent)
+                .fetch_all(&mut *conn)
+                .await?
+        }
+        (false, None) => {
+            sqlx::query_as(s.wakes_work.as_str())
+                .bind(thread_root)
+                .bind(agent)
+                .bind(work)
+                .fetch_all(&mut *conn)
+                .await?
+        }
+        (true, Some(b)) => {
+            sqlx::query_as(s.wakes_before.as_str())
+                .bind(thread_root)
+                .bind(agent)
+                .bind(b)
+                .fetch_all(&mut *conn)
+                .await?
+        }
+        (false, Some(b)) => {
+            sqlx::query_as(s.wakes_work_before.as_str())
+                .bind(thread_root)
+                .bind(agent)
+                .bind(work)
+                .bind(b)
+                .fetch_all(&mut *conn)
+                .await?
+        }
     };
     closed_wakes(conn, wakes, &mut out).await?;
     Ok(out)
@@ -321,6 +400,18 @@ pub async fn settle_canceled_turn(
     agent: &str,
     work: &str,
 ) -> Preempted {
+    settle_canceled_turn_before(write, thread_root, agent, work, None).await
+}
+
+/// [`settle_canceled_turn`] 에 기준 시각(`before`, timestamptz 글자)을 더한 꼴 — F3 `turn.cancel` 의 뒤늦은 정리가 쓴다.
+/// 그 시각까지 만든 위임(팀원·팀장 둘 다)과 예약만 닫는다. `None` 이면 [`settle_canceled_turn`] 과 같다.
+pub async fn settle_canceled_turn_before(
+    write: &PgPool,
+    thread_root: &str,
+    agent: &str,
+    work: &str,
+    before: Option<&str>,
+) -> Preempted {
     let work = if crate::core::channels::is_uuid(work) {
         work
     } else {
@@ -328,7 +419,7 @@ pub async fn settle_canceled_turn(
     };
     let run = async {
         let mut tx = write.begin().await?;
-        let out = settle_in(&mut tx, thread_root, agent, work).await?;
+        let out = settle_in(&mut tx, thread_root, agent, work, before).await?;
         announce(&mut tx, &out).await?;
         tx.commit().await?;
         Ok::<_, sqlx::Error>(out)
@@ -358,6 +449,36 @@ pub fn settle_hook(write: PgPool) -> super::relay_routes::SettleCancel {
 
 #[cfg(test)]
 mod tests {
+
+    /// F3 뒤늦은 정리 꼴은 골든 문장에 기준 시각 조건 하나만 더한다.
+    #[test]
+    fn before_variants_only_add_the_cutoff() {
+        let s = super::sql();
+        let strip = |q: &str, c: &str| {
+            assert!(q.contains(c), "{q}");
+            q.replace(c, "")
+        };
+        assert_eq!(
+            strip(
+                &s.as_delegate_before,
+                " and d.created_at <= $3::timestamptz"
+            ),
+            s.as_delegate
+        );
+        assert_eq!(
+            strip(&s.as_lead_before, " and created_at <= $3::timestamptz"),
+            s.as_lead
+        );
+        assert_eq!(
+            strip(&s.wakes_before, " and w.created_at <= $3::timestamptz"),
+            s.wakes
+        );
+        assert_eq!(
+            strip(&s.wakes_work_before, " and w.created_at <= $4::timestamptz"),
+            s.wakes_work
+        );
+        assert!(s.as_lead_before.find("created_at") < s.as_lead_before.find("for update"));
+    }
 
     #[test]
     fn work_wakes_only_add_the_work_filter() {
