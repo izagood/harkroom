@@ -219,9 +219,13 @@ pub mod codex {
     /// (`require_escalated`)을 물으면 아무도 답하지 않아 턴이 끝없이 선다(2026-12-10 실측: 두 턴이 승인 대기로 멈춤).
     /// `never` 면 막힌 명령은 곧바로 실패 결과로 모델에 돌아가고, 모델은 `permission.request` 카드나 `message.fail` 로 사람에게 넘긴다.
     pub const MENTION_APPROVAL_POLICY: &str = "approval_policy=\"never\"";
+    /// 승인 요청 hook(`PermissionRequest`) 신뢰를 확인한 auto 턴의 정책 — codex 가 샌드박스에 막힌 명령의 승인을 묻고, 그 물음은
+    /// hook 이 harkroom 「이번 한 번」 카드로 넘긴다(사람이 터미널을 안 봐도 카드로 닿는다). hook 은 어떤 실패에도 deny 를 낸다.
+    pub const HOOKED_APPROVAL_POLICY: &str = "approval_policy=\"on-request\"";
 
     /// `-s` 가 아니라 `-c sandbox_mode=` — `-s` 는 `exec resume` 에서 파싱 오류(codex-cli 0.148 실측).
-    pub fn permission(p: MentionPermission) -> Vec<String> {
+    /// `approval_hook` 은 auto 턴에서만 본다(읽기 전용 턴은 늘 never).
+    pub fn permission(p: MentionPermission, approval_hook: bool) -> Vec<String> {
         let mut out = match p {
             MentionPermission::Auto => v(&[
                 "-c",
@@ -231,7 +235,12 @@ pub mod codex {
             ]),
             MentionPermission::Readonly => v(&["-c", "sandbox_mode=\"read-only\""]),
         };
-        out.extend(v(&["-c", MENTION_APPROVAL_POLICY]));
+        let policy = if approval_hook && p == MentionPermission::Auto {
+            HOOKED_APPROVAL_POLICY
+        } else {
+            MENTION_APPROVAL_POLICY
+        };
+        out.extend(v(&["-c", policy]));
         out
     }
 
@@ -893,11 +902,11 @@ mod tests {
 
     #[test]
     fn codex_permission_uses_c_not_s() {
-        let a = codex::permission(MentionPermission::Auto);
+        let a = codex::permission(MentionPermission::Auto, false);
         assert!(!a.iter().any(|x| x == "-s"));
         assert_eq!(a[1], "sandbox_mode=\"workspace-write\"");
         assert_eq!(
-            codex::permission(MentionPermission::Readonly),
+            codex::permission(MentionPermission::Readonly, false),
             [
                 "-c",
                 "sandbox_mode=\"read-only\"",
@@ -907,11 +916,28 @@ mod tests {
         );
     }
 
-    /// 멘션 턴은 사람이 안 본다 — 어떤 권한이든 승인 요청(escalation)을 못 내게 `approval_policy="never"` 를 싣는다.
+    /// 승인 요청 hook 신뢰를 확인한 auto 턴만 on-request — 읽기 전용 턴은 hook 이 있어도 never.
+    #[test]
+    fn codex_on_request_only_with_trusted_hook_and_auto() {
+        let a = codex::permission(MentionPermission::Auto, true);
+        assert!(
+            a.windows(2)
+                .any(|w| w == ["-c", "approval_policy=\"on-request\""]),
+            "{a:?}"
+        );
+        assert!(!a.iter().any(|x| x.contains("\"never\"")));
+        let r = codex::permission(MentionPermission::Readonly, true);
+        assert!(
+            r.windows(2)
+                .any(|w| w == ["-c", "approval_policy=\"never\""])
+        );
+    }
+
+    /// 멘션 턴은 사람이 안 본다 — hook 이 없으면 어떤 권한이든 승인 요청(escalation)을 못 내게 `approval_policy="never"` 를 싣는다.
     #[test]
     fn codex_mention_never_asks_for_approval() {
         for p in [MentionPermission::Auto, MentionPermission::Readonly] {
-            let a = codex::permission(p);
+            let a = codex::permission(p, false);
             assert!(
                 a.windows(2)
                     .any(|w| w == ["-c", "approval_policy=\"never\""]),

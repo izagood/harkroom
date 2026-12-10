@@ -138,8 +138,46 @@ pub fn codex_hook_command(operator_bin: &str) -> String {
     )
 }
 
+/// codex `PermissionRequest` hook 의 시한(초) — 오퍼레이터 `codex_permission::WAIT_MS`(1790초)보다 조금 길게 둔다. 그래야 hook 이
+/// 시한 전에 deny JSON 을 스스로 낸다.
+pub const CODEX_PERMISSION_HOOK_TIMEOUT_SEC: u64 = 1800;
+
+/// 승인 요청 hook 이 쓰는 턴 env 이름(오퍼레이터 `codex_permission`·`merge::LinkEnv`·`hook_run` 과 같은 값). 링크 소켓·러너 id·턴 열쇠
+/// (셸)·원인·턴 id·채널·스레드 — 카드를 세우고 답을 묻는 데 필요한 것만 이름으로 다시 싣는다. 다리 열쇠·API 키는 넘기지 않는다.
+pub const CODEX_PERMISSION_HOOK_ENV: [&str; 9] = [
+    "PATH",
+    "CODEX_HOME",
+    "HARKROOM_OPERATOR_SOCKET",
+    "HARKROOM_RUNNER_ID",
+    "HARKROOM_TURN_GRANT",
+    "HARKROOM_TURN_CAUSE",
+    "HARKROOM_TURN_ID",
+    TURN_CHANNEL_ENV,
+    TURN_THREAD_ENV,
+];
+
+/// 그 턴의 채널·스레드 id(오퍼레이터 `codex_permission::ENV_TURN_CHANNEL`·`ENV_TURN_THREAD`). codex hook 입력에는 없다.
+pub const TURN_CHANNEL_ENV: &str = "HARKROOM_TURN_CHANNEL";
+pub const TURN_THREAD_ENV: &str = "HARKROOM_TURN_THREAD";
+
+/// 승인 요청 hook 명령. 판정은 오퍼레이터가 stdout JSON(allow/deny)으로 낸다 — 시한·패닉에도 deny JSON 이다.
+pub fn codex_permission_hook_command(operator_bin: &str) -> String {
+    let names: Vec<String> = CODEX_PERMISSION_HOOK_ENV
+        .iter()
+        .map(|k| format!("{k}=\"${k}\""))
+        .collect();
+    format!(
+        "/usr/bin/env -i {} {} hook permission-request --codex",
+        names.join(" "),
+        json_str(operator_bin)
+    )
+}
+
 pub fn codex_hooks_json(operator_bin: &str) -> String {
-    let doc = json!({ "hooks": { "PreToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": codex_hook_command(operator_bin) }] }] } });
+    let doc = json!({ "hooks": {
+        "PreToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": codex_hook_command(operator_bin) }] }],
+        "PermissionRequest": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": codex_permission_hook_command(operator_bin), "timeout": CODEX_PERMISSION_HOOK_TIMEOUT_SEC }] }],
+    } });
     format!(
         "{}\n",
         serde_json::to_string_pretty(&doc).expect("JSON 직렬화")
@@ -229,11 +267,22 @@ const STATE_END: &str = "# harkroom:hook-trust end";
 
 /// config.toml 에서 러너의 hook 신뢰 절을 바꿔 넣는다. 같은 값이면 `None`(쓰지 않음).
 pub fn with_hook_trust(text: &str, key: &str, hash: &str) -> Option<String> {
-    let block = format!(
-        "{STATE_BEGIN}\n[hooks.state.{}]\nenabled = true\ntrusted_hash = {}\n{STATE_END}\n",
-        json_str(key),
-        json_str(hash)
-    );
+    with_hook_trusts(text, &[(key.to_string(), hash.to_string())])
+}
+
+/// 여러 hook(PreToolUse·PermissionRequest)의 신뢰를 한 절에 적는다 — 절은 하나라 통째로 바꿔 넣는다.
+pub fn with_hook_trusts(text: &str, entries: &[(String, String)]) -> Option<String> {
+    let body: String = entries
+        .iter()
+        .map(|(key, hash)| {
+            format!(
+                "[hooks.state.{}]\nenabled = true\ntrusted_hash = {}\n",
+                json_str(key),
+                json_str(hash)
+            )
+        })
+        .collect();
+    let block = format!("{STATE_BEGIN}\n{body}{STATE_END}\n");
     if let Some(start) = text.find(STATE_BEGIN)
         && let Some(rel) = text[start..].find(STATE_END)
     {
@@ -449,17 +498,27 @@ pub struct PrepareCodexRules<'a> {
 
 /// 이 턴의 codex 규칙 파일·hook·hook 신뢰를 갖춘다. 돌려주는 env 를 그 턴의 codex env 에 얹는다(규칙을 쓰지 않으면 빈 표).
 /// hook 신뢰를 확인하지 못하면 `HookUntrusted` — 부르는 쪽은 턴을 띄우지 않는다.
+/// `prepare_codex_rules` 의 결과.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodexRulesReady {
+    /// 그 턴의 codex env 에 얹을 값(규칙을 쓰지 않으면 빈 표).
+    pub env: BTreeMap<String, String>,
+    /// codex 가 러너의 `PermissionRequest` hook 을 신뢰한다고 확인했다 — 이때만 그 턴을 `approval_policy="on-request"` 로 띄운다.
+    /// 거짓이면 `never`(승인 창을 아무도 못 보는 턴이 멈추지 않게, #3110).
+    pub approval_hook: bool,
+}
+
 pub fn prepare_codex_rules(
     opts: &PrepareCodexRules,
     deps: &dyn CodexRulesDeps,
-) -> Result<BTreeMap<String, String>, CodexRulesError> {
+) -> Result<CodexRulesReady, CodexRulesError> {
     let rules_path = codex_rules_path(opts.codex_home);
-    let off = |why: &str| -> Result<BTreeMap<String, String>, CodexRulesError> {
+    let off = |why: &str| -> Result<CodexRulesReady, CodexRulesError> {
         deps.log(&format!(
             "[codexRules] 규칙 파일을 쓰지 않는다({why}) — 승인 명령도 샌드박스 안에서 돈다"
         ));
         remove_if_exists(&rules_path)?;
-        Ok(BTreeMap::new())
+        Ok(CodexRulesReady::default())
     };
     let Some(reach) = opts.reach else {
         return off("서버가 규칙 합을 주지 않음");
@@ -475,33 +534,57 @@ pub fn prepare_codex_rules(
     let hooks_path = codex_hooks_path(opts.codex_home);
     write_if_changed(&hooks_path, &codex_hooks_json(opts.operator_bin))?;
     let hooks_str = hooks_path.to_string_lossy().into_owned();
-    let ours = || -> Vec<CodexHookListEntry> {
-        deps.list_hooks(opts.codex_home, opts.workspace_dir)
+    let ours = || -> (Vec<CodexHookListEntry>, Vec<CodexHookListEntry>) {
+        let all: Vec<CodexHookListEntry> = deps
+            .list_hooks(opts.codex_home, opts.workspace_dir)
             .unwrap_or_default()
             .into_iter()
-            .filter(|h| h.source_path == hooks_str && h.event_name == "preToolUse")
-            .collect()
+            .filter(|h| h.source_path == hooks_str)
+            .collect();
+        let of = |ev: &str| -> Vec<CodexHookListEntry> {
+            all.iter().filter(|h| h.event_name == ev).cloned().collect()
+        };
+        (of(PRE_TOOL_USE_EVENT), of(PERMISSION_REQUEST_EVENT))
     };
-    let mut mine = ours();
-    if let [only] = mine.as_slice()
-        && only.trust_status != "trusted"
-    {
-        let (key, hash) = (only.key.clone(), only.current_hash.clone());
-        edit_codex_config(&opts.codex_home.join("config.toml"), |text| {
-            with_hook_trust(text, &key, &hash)
-        })?;
-        mine = ours();
+    let (mut pre, mut perm) = ours();
+    // 한 줄씩만 있을 때만 신뢰를 적는다 — 여럿이면 어느 것이 러너 것인지 모른다. 신뢰 절은 하나라 둘을 같이 적는다.
+    let pick = |v: &[CodexHookListEntry]| -> Option<(String, String)> {
+        match v {
+            [only] => Some((only.key.clone(), only.current_hash.clone())),
+            _ => None,
+        }
+    };
+    let trusted = |v: &[CodexHookListEntry]| matches!(v, [only] if only.trust_status == "trusted");
+    if !trusted(&pre) || !trusted(&perm) {
+        let entries: Vec<(String, String)> = pick(&pre).into_iter().chain(pick(&perm)).collect();
+        if !entries.is_empty() {
+            edit_codex_config(&opts.codex_home.join("config.toml"), |text| {
+                with_hook_trusts(text, &entries)
+            })?;
+            (pre, perm) = ours();
+        }
     }
-    if !matches!(mine.as_slice(), [only] if only.trust_status == "trusted") {
+    if !trusted(&pre) {
         remove_if_exists(&rules_path)?;
         return Err(CodexRulesError::HookUntrusted);
     }
+    let approval_hook = trusted(&perm);
+    if !approval_hook {
+        deps.log("[codexRules] 승인 요청 hook 신뢰를 확인하지 못했다 — 이 턴은 approval_policy=never 로 띄운다");
+    }
     write_if_changed(&rules_path, &codex_rules_file(reach))?;
-    Ok(BTreeMap::from([(
-        CODEX_HOOK_SPEC_ENV.to_string(),
-        encode_codex_hook_spec(opts.rules, reach, opts.codex_home),
-    )]))
+    Ok(CodexRulesReady {
+        env: BTreeMap::from([(
+            CODEX_HOOK_SPEC_ENV.to_string(),
+            encode_codex_hook_spec(opts.rules, reach, opts.codex_home),
+        )]),
+        approval_hook,
+    })
 }
+
+/// codex `hooks/list` 의 사건 이름(0.154.0 실측).
+pub const PRE_TOOL_USE_EVENT: &str = "preToolUse";
+pub const PERMISSION_REQUEST_EVENT: &str = "permissionRequest";
 
 #[cfg(test)]
 mod tests;
