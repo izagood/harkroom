@@ -588,6 +588,7 @@ fn codex_permission_request_answers_json_with_exit_zero() {
 }
 
 /// 12-10 homelab — codex 실행 위치 거절은 갈래·입력 요약을 기록 파일에 한 줄 남긴다(경로 원문 없이). 판정은 그대로 막기(2).
+#[cfg(unix)]
 #[test]
 fn codex_workdir_denial_is_logged_with_its_code() {
     let tmp = tmpdir("codexlog");

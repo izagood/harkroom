@@ -527,6 +527,7 @@ fn denial_log_fields_carry_no_raw_paths() {
 
 /// 12-10 homelab(C③) — 계정 홈의 `sessions` 가 계정 없는 홈의 `sessions` 를 가리키는 링크면, 그 안의 기록은 통과한다.
 /// 링크 밖(홈 밖 다른 폴더)·링크된 `sessions` 안의 파일 링크가 밖을 가리키는 것·이름이 `sessions` 가 아닌 곳을 가리키는 링크는 여전히 막는다.
+#[cfg(unix)]
 #[test]
 fn symlinked_sessions_dir_is_home() {
     let f = fx("c3");
