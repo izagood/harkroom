@@ -561,61 +561,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               )}
             </>
           );
-          const onDragStart = (e: DragEvent<HTMLLIElement>) => {
-            e.dataTransfer.setData(DRAG_TYPE, row.id);
-            e.dataTransfer.effectAllowed = 'move';
-          };
-          return (
-            <li key={row.id} ref={fresh ? freshRef : undefined} data-testid={`exec-credential-${row.id}`} data-fresh={fresh ? 'true' : undefined}
-              draggable={canDrag || undefined} onDragStart={canDrag ? onDragStart : undefined}
-              className={poolDevices
-                ? `flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row ${fresh ? 'ring-2 ring-accent' : ''}`
-                : `flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${fresh ? 'ring-2 ring-accent ' : ''}${state === 'unusable' && (!row.usable || allOff) ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
-              {n !== null
-                ? <span aria-hidden className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-meta font-semibold text-fg-muted">{n}</span>
-                // 저장하는 동안(busy)에도 손잡이 자리는 둔다 — 지우면 줄 글자가 왼쪽으로 밀린다. 흐리게만 한다.
-                : canEdit && !!groups && <span aria-hidden className={`mt-0.5 shrink-0 select-none text-meta text-fg-subtle ${canDrag ? 'cursor-grab' : 'opacity-30'}`}>⋮⋮</span>}
-              {poolDevices ? (
-                <div className="min-w-0 flex-1 basis-64 space-y-1">
-                  <PoolCard harness={rowHarness(row) ?? harness} name={name} devices={poolDevices} thisDeviceId={runsOnOperatorId}
-                    accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now}
-                    actions={<>{canRenamePool(row, data.myOperators) && <PoolRowName row={row} onSaved={load} pencilOnly />}{stateBadge}</>} />
-                  {extraLines}
-                </div>
-              ) : (
-              <div className="min-w-0 flex-1 basis-48">
-                <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
-                  {canRenamePool(row, data.myOperators)
-                    ? <PoolRowName row={row} onSaved={load} />
-                    : name}
-                  <span className={tag}>{kindLabel(row.kind)}</span>
-                  {harnessChip(row)}
-                  {isLegacyLocal(row) && hasDeviceLogins && (
-                    <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
-                  )}
-                  {stateBadge}
-                </div>
-                <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
-                {/* 줄 상태(AG1) — 이 줄을 어느 기기에서 쓸 수 있나. 판정·까닭은 서버 답 그대로다. 기기 이름은 글자로만 그린다. */}
-                {status && status.devices.length > 0 && (
-                  <div data-testid={`exec-credential-devices-${row.id}`} className="flex flex-wrap items-baseline gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
-                    <span>{t('execCred.devices')}</span>
-                    {status.devices.map((d) => {
-                      const device = data.opNames.get(d.operatorId) ?? t('execCred.device.unknown');
-                      const say = d.usable ? t('execCred.device.ok', { name: device }) : t('execCred.device.no', { name: device, why: whyText(d.why) });
-                      return (
-                        <span key={d.operatorId} data-usable={d.usable ? 'true' : 'false'} title={say} className={d.usable ? 'text-fg' : 'text-fg-subtle'}>
-                          <span aria-hidden>{d.usable ? '✓' : '✕'} {device}</span>
-                          <span className="sr-only">{say}</span>
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
-                {extraLines}
-              </div>
-              )}
-              {canEdit && (
+          /** 줄 동작(단계 옮기기·↑↓·맨 위로·키 바꾸기·빼기). 풀 카드 줄은 카드 머리줄 안에 넣어 다른 줄과 폭·열을 맞춘다. */
+          const rowActions = canEdit && (
                 <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap">
                   {tierIdx !== null && (
                     // 끌어다 놓기를 못 쓰는 사람(키보드·화면 읽기)도 같은 일을 한다 — 고르면 바로 저장된다.
@@ -655,7 +602,62 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     {t('execCred.remove')}
                   </button>
                 </div>
+          );
+          const onDragStart = (e: DragEvent<HTMLLIElement>) => {
+            e.dataTransfer.setData(DRAG_TYPE, row.id);
+            e.dataTransfer.effectAllowed = 'move';
+          };
+          return (
+            <li key={row.id} ref={fresh ? freshRef : undefined} data-testid={`exec-credential-${row.id}`} data-fresh={fresh ? 'true' : undefined}
+              draggable={canDrag || undefined} onDragStart={canDrag ? onDragStart : undefined}
+              className={poolDevices
+                ? `flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row ${fresh ? 'ring-2 ring-accent' : ''}`
+                : `flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${fresh ? 'ring-2 ring-accent ' : ''}${state === 'unusable' && (!row.usable || allOff) ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
+              {n !== null
+                ? <span aria-hidden className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-meta font-semibold text-fg-muted">{n}</span>
+                // 저장하는 동안(busy)에도 손잡이 자리는 둔다 — 지우면 줄 글자가 왼쪽으로 밀린다. 흐리게만 한다.
+                : canEdit && !!groups && <span aria-hidden className={`mt-0.5 shrink-0 select-none text-meta text-fg-subtle ${canDrag ? 'cursor-grab' : 'opacity-30'}`}>⋮⋮</span>}
+              {poolDevices ? (
+                <div className="min-w-0 flex-1 basis-64 space-y-1">
+                  <PoolCard harness={rowHarness(row) ?? harness} name={name} devices={poolDevices} thisDeviceId={runsOnOperatorId}
+                    accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now}
+                    actions={<>{canRenamePool(row, data.myOperators) && <PoolRowName row={row} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</>} />
+                  {extraLines}
+                </div>
+              ) : (
+              <div className="min-w-0 flex-1 basis-48">
+                <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
+                  {canRenamePool(row, data.myOperators)
+                    ? <PoolRowName row={row} onSaved={load} />
+                    : name}
+                  <span className={tag}>{kindLabel(row.kind)}</span>
+                  {harnessChip(row)}
+                  {isLegacyLocal(row) && hasDeviceLogins && (
+                    <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
+                  )}
+                  {stateBadge}
+                </div>
+                <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
+                {/* 줄 상태(AG1) — 이 줄을 어느 기기에서 쓸 수 있나. 판정·까닭은 서버 답 그대로다. 기기 이름은 글자로만 그린다. */}
+                {status && status.devices.length > 0 && (
+                  <div data-testid={`exec-credential-devices-${row.id}`} className="flex flex-wrap items-baseline gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
+                    <span>{t('execCred.devices')}</span>
+                    {status.devices.map((d) => {
+                      const device = data.opNames.get(d.operatorId) ?? t('execCred.device.unknown');
+                      const say = d.usable ? t('execCred.device.ok', { name: device }) : t('execCred.device.no', { name: device, why: whyText(d.why) });
+                      return (
+                        <span key={d.operatorId} data-usable={d.usable ? 'true' : 'false'} title={say} className={d.usable ? 'text-fg' : 'text-fg-subtle'}>
+                          <span aria-hidden>{d.usable ? '✓' : '✕'} {device}</span>
+                          <span className="sr-only">{say}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+                {extraLines}
+              </div>
               )}
+              {!poolDevices && rowActions}
               {isLegacyLocal(row) && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
               {replacing === row.id && (
                 <ReplaceExecKeyForm agentId={agentId} credentialId={row.id} lineNumber={ordered.indexOf(row) + 1}

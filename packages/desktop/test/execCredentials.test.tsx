@@ -130,6 +130,8 @@ describe('AgentExecCredentials', () => {
     // 옛 ✓/✕ 줄은 서지 않는다.
     expect(screen.queryByTestId('exec-credential-devices-pool a')).toBeNull();
     expect(card.textContent).toContain('쓸 수 있음');
+    // 줄 동작(빼기 등)은 다른 줄처럼 카드 안 머리줄에 선다 — 카드 밖에 뜨면 폭·열이 어긋난다(designer 캡처 지적 1).
+    expect(card.querySelector('[data-testid="pool-card-head"] [data-testid="exec-credential-remove-pool a"]')).not.toBeNull();
   });
 
   it('H7 — 줄 하네스 서버면 다른 하네스 줄도 흐리지 않고, 줄마다 하네스 칩을 달고, 깔린 기기가 없으면 그렇게 적는다', async () => {
