@@ -187,6 +187,19 @@ abstract class Strings {
   /// 그 밖의 실패(연결 등).
   String get messageLinkFailed;
 
+  /// 본문 속 글 링크 칩 — 볼 수 없는 글(작성자·채널·시각을 싣지 않는다).
+  String get msgRefLocked;
+  /// 글 링크 칩 — 지워진 글.
+  String get msgRefDeleted;
+  /// 글 링크 칩 — 이 서버에 없는 글(깨진 링크).
+  String get msgRefMissing;
+  /// 글 링크 칩 — 미리보기를 못 받았다.
+  String get msgRefFailed;
+  /// 글 링크 칩 — 지금 보는 스레드 안의 글.
+  String get msgRefAbove;
+  /// 글 링크 칩의 화면 읽기 라벨. `{author}`·`{excerpt}` 자리.
+  String get msgRefSemantics;
+
   /// 링크 확인: 열기.
   String get linkConfirmOpen;
 
@@ -1783,6 +1796,12 @@ Map<String, String> stringsToMap(Strings s) => {
       'messageLinkGone': s.messageLinkGone,
       'messageLinkForbidden': s.messageLinkForbidden,
       'messageLinkFailed': s.messageLinkFailed,
+      'msgRefLocked': s.msgRefLocked,
+      'msgRefDeleted': s.msgRefDeleted,
+      'msgRefMissing': s.msgRefMissing,
+      'msgRefFailed': s.msgRefFailed,
+      'msgRefAbove': s.msgRefAbove,
+      'msgRefSemantics': s.msgRefSemantics,
       'linkConfirmOpen': s.linkConfirmOpen,
       'linkConfirmCancel': s.linkConfirmCancel,
       'markdownTableMoreRows': s.markdownTableMoreRows,
