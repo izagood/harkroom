@@ -2,7 +2,8 @@
 //!
 //! 오퍼레이터(한도 사용률 읽기)와 러너(한도가 풀리는 때)가 같이 쓴다 — 원래 오퍼레이터의 `provider_usage/tz.rs` 였다.
 //!
-//! 새 의존(chrono-tz 등)을 들이지 않고 OS 의 zoneinfo(TZif, RFC 8536)를 직접 읽는다. 명시 전이 뒤의
+//! 유닉스는 새 의존 없이 OS 의 zoneinfo(TZif, RFC 8536)를 직접 읽는다. Windows 에는 그 파일이 없어 같은 TZif
+//! 바이트를 내장한 표(`tzdb_data`, Windows 빌드에만 들어감)에서 꺼내 같은 파서로 읽는다. 명시 전이 뒤의
 //! 시각은 파일 끝 POSIX TZ 규칙(`PST8PDT,M3.2.0,M11.1.0` 꼴, `M` 규칙만)으로 잰다. 못 읽으면 `None`
 //! — TS 가 모르는 시간대에서 `null` 을 내는 것과 같다.
 
@@ -88,8 +89,23 @@ pub fn load(name: &str) -> Option<Zone> {
     if let Some(z) = fixed_utc(name) {
         return Some(z);
     }
-    let bytes = std::fs::read(zone_path(name)?).ok()?;
-    parse_tzif(&bytes)
+    let path = zone_path(name)?;
+    match std::fs::read(path) {
+        Ok(bytes) => parse_tzif(&bytes),
+        // 이름 검사(`zone_path`)를 지난 이름만 여기 온다. 유닉스는 내장 표가 없어 지금처럼 `None`.
+        Err(_) => parse_tzif(embedded_tzif(name)?),
+    }
+}
+
+/// 내장 시간대 표 — Windows 만(OS zoneinfo 가 없다). `TZDIR` 에 파일이 있으면 그쪽이 먼저다.
+#[cfg(windows)]
+fn embedded_tzif(name: &str) -> Option<&'static [u8]> {
+    tzdb_data::find_raw(name.as_bytes())
+}
+
+#[cfg(not(windows))]
+fn embedded_tzif(_name: &str) -> Option<&'static [u8]> {
+    None
 }
 
 /// UTC 별칭은 zoneinfo 파일 없이 오프셋 0 으로 읽는다 — Windows 에는 `/usr/share/zoneinfo` 가 없어서
@@ -314,5 +330,58 @@ mod fixed_utc_tests {
         }
         assert!(fixed_utc("Asia/Seoul").is_none());
         assert!(fixed_utc("UTC/../x").is_none());
+    }
+}
+
+/// Windows 는 OS zoneinfo 가 없다 — 내장 표로 IANA 이름을 읽는지 본다(W3f). 유닉스는 OS 파일로 같은 값을 낸다.
+#[cfg(test)]
+mod iana_zone_tests {
+    use super::*;
+
+    fn at(y: i64, m: i64, d: i64, h: i64) -> i64 {
+        days_from_civil(y, m, d) * 86_400 + h * 3_600
+    }
+
+    #[test]
+    fn reads_iana_zones() {
+        let seoul = load("Asia/Seoul").expect("Asia/Seoul");
+        assert_eq!(seoul.offset_at(at(2026, 12, 10, 0)), 9 * 3_600);
+        let ny = load("America/New_York").expect("America/New_York");
+        assert_eq!(ny.offset_at(at(2026, 1, 15, 12)), -5 * 3_600);
+        assert_eq!(ny.offset_at(at(2026, 7, 15, 12)), -4 * 3_600);
+        // 명시 전이 뒤(파일 끝 POSIX 규칙)도 읽힌다.
+        assert_eq!(ny.offset_at(at(2060, 7, 15, 12)), -4 * 3_600);
+        assert_eq!(ny.offset_at(at(2060, 1, 15, 12)), -5 * 3_600);
+        let kolkata = load("Asia/Kolkata").expect("Asia/Kolkata");
+        assert_eq!(kolkata.offset_at(at(2026, 6, 1, 0)), 19_800);
+    }
+
+    #[test]
+    fn rejects_path_like_names_before_lookup() {
+        for bad in [
+            "",
+            "../etc/passwd",
+            "/Asia/Seoul",
+            "Asia//Seoul",
+            "Asia/./Seoul",
+            "Asia\\Seoul",
+            "No/Such_Zone",
+        ] {
+            assert!(load(bad).is_none(), "{bad}");
+        }
+    }
+}
+
+/// 한도 풀림 글자 → 시각이 Windows 에서도 비지 않는다(W3f 의 본래 증상).
+#[cfg(test)]
+mod reset_on_this_os_tests {
+    #[test]
+    fn claude_reset_with_iana_zone_parses() {
+        let now = super::days_from_civil(2026, 9, 28) as f64 * 86_400_000.0;
+        let t = crate::reset_time::parse_claude_reset("Sep 29 at 5:29am (Asia/Seoul)", now);
+        // 05:29 KST = 전날 20:29 UTC.
+        let want =
+            (super::days_from_civil(2026, 9, 28) * 86_400 + 20 * 3_600 + 29 * 60) as f64 * 1_000.0;
+        assert_eq!(t, Some(want));
     }
 }
