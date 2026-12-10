@@ -496,6 +496,7 @@ mod tests {
             grants: Vec::new(),
             human_pins: 0,
             cred_owner: None,
+            cred_owner_added: false,
             presence: None,
         }
     }

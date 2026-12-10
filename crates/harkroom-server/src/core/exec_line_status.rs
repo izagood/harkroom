@@ -213,6 +213,9 @@ pub struct LineRow {
     /// 있음 판([`presence_sql`])만 — 줄의 주인(`exec_credential.owner_account_id`).
     #[serde(default)]
     pub cred_owner: Option<String>,
+    /// 있음 판만 — 이 에이전트에 그 줄을 넣은 사람 = 줄 주인(고르기 `cred_tier` 의 `allowed` 와 같은 동의 조건).
+    #[serde(default)]
+    pub cred_owner_added: bool,
     /// 있음 판만 — 그 줄이 「있다」고 보고한, 폐기 안 된 기기들(`credential_presence`). 있음 판이 아니면 `None`.
     #[serde(default)]
     pub presence: Option<Vec<PresenceRow>>,
@@ -352,6 +355,7 @@ pub fn presence_sql(base: &str) -> String {
             op,
             &format!(
                 "{op}'credOwner', c.owner_account_id, \
+          'credOwnerAdded', coalesce(c.owner_account_id is not null and a.added_by = c.owner_account_id, false), \
           'presence', case when c.kind = 'pool' then coalesce((select json_agg(json_build_object(\
                'operatorId', p.operator_id, 'usable', p.usable) order by p.operator_id) \
              from credential_presence p join operator po on po.id = p.operator_id and po.revoked_at is null \
@@ -450,7 +454,8 @@ pub fn usable_on(
             else {
                 return Err(Why::NoPool);
             };
-            if line.cred_owner.is_none() || d.owner != line.cred_owner {
+            // 동의 — 줄 주인이 이 에이전트에 넣은 줄이어야 하고(고르기의 `allowed`), 그 기기도 줄 주인 것이어야 한다.
+            if !line.cred_owner_added || line.cred_owner.is_none() || d.owner != line.cred_owner {
                 return Err(Why::NotOwnerAdded);
             }
             if p.usable == Some(0) {
@@ -783,6 +788,7 @@ mod tests {
             grants: vec![],
             human_pins: 0,
             cred_owner: None,
+            cred_owner_added: false,
             presence: None,
         }
     }
@@ -947,6 +953,7 @@ mod tests {
             pool_harness: Some("claude-code".into()),
             pool_name: Some("main".into()),
             cred_owner: Some(OWNER.into()),
+            cred_owner_added: true,
             presence: Some(vec![PresenceRow {
                 operator_id: D1.into(),
                 usable: Some(2),
@@ -983,6 +990,16 @@ mod tests {
         };
         assert_eq!(usable_on(&m, &p, &foreign, true), Err(Why::NotOwnerAdded));
         assert_eq!(state_of(usable_on(&m, &p, &foreign, true)), "error");
+        // 줄 주인이 아닌 사람이 이 에이전트에 넣은 줄은 있음 보고가 있어도 못 쓴다(고르기의 `allowed`).
+        let not_added = LineRow {
+            cred_owner_added: false,
+            ..p.clone()
+        };
+        assert_eq!(
+            usable_on(&m, &not_added, &mine, true),
+            Err(Why::NotOwnerAdded)
+        );
+        assert_eq!(state_of(usable_on(&m, &not_added, &mine, true)), "error");
         // 회수된 기기는 오류.
         let gone = DeviceRow {
             usable: false,
@@ -1006,6 +1023,7 @@ mod tests {
             pool_harness: Some("claude-code".into()),
             pool_name: Some("main".into()),
             cred_owner: Some(OWNER.into()),
+            cred_owner_added: true,
             presence: Some(vec![PresenceRow {
                 operator_id: D1.into(),
                 usable: Some(1),
@@ -1031,6 +1049,7 @@ mod tests {
         ] {
             assert!(sql.contains("'presence', true"), "{sql}");
             assert!(sql.contains("'credOwner', c.owner_account_id"));
+            assert!(sql.contains("a.added_by = c.owner_account_id"), "{sql}");
             assert!(sql.contains("from credential_presence p join operator po on po.id = p.operator_id and po.revoked_at is null"));
             assert_eq!(sql.contains("'multi', true"), multi);
             // 보는 사람 조건은 그대로다.

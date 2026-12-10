@@ -526,6 +526,38 @@ async fn presence_status_judges_pool_by_reporting_devices() {
     assert_eq!(state(&third), "absent");
     assert_eq!(on(&v, &pool_line, &third), "no_pool");
 
+    // 줄 주인이 아닌 사람이 넣은 줄은 있음 보고가 있어도 못 쓴다(고르기 `cred_tier` 의 `allowed` 와 같다).
+    let other = human(&pool, "lp-other").await;
+    run(
+        &pool,
+        "update agent_exec_credential set added_by = $3::uuid where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &pool_line, &other],
+    )
+    .await;
+    let text = one(
+        &pool,
+        ls::status_sql_of(false, true),
+        &[&bot, &owner, "false"],
+    )
+    .await;
+    let m: ls::Material = serde_json::from_str(&text).unwrap();
+    let v2 = ls::answer(&m, true);
+    let second_state = line(&v2, &pool_line)["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["operatorId"] == second.as_str())
+        .unwrap()["state"]
+        .clone();
+    assert_eq!(second_state, "error");
+    assert_eq!(on(&v2, &pool_line, &second), "not_owner_added");
+    run(
+        &pool,
+        "update agent_exec_credential set added_by = $3::uuid where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &pool_line, &owner],
+    )
+    .await;
+
     // 옛 판(단계 고르기 꺼짐)은 지금 그대로 — 첫 기기만.
     let text = one(
         &pool,
