@@ -34,6 +34,23 @@ afterEach(() => {
 });
 
 describe('AgentExecCredentials', () => {
+  it('기기 로그인 탭: 줄이 모두 다른 하네스인 기기 묶음은 숨김이 켜져 있으면 머리·테째 숨긴다(designer 3)', async () => {
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [
+        cred('dev-a', 'local', { harnesses: ['claude-code'], operatorId: 'op-a' }),
+        cred('dev-b', 'local', { harnesses: ['codex'], operatorId: 'op-b' }),
+      ]),
+      agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+    await screen.findByTestId('exec-credentials-tab-local');
+    expect(screen.getByTestId('exec-credentials-device-group-op-a').hidden).toBe(false);
+    expect(screen.getByTestId('exec-credentials-device-group-op-b').hidden).toBe(true);
+    fireEvent.click(screen.getByTestId('exec-credentials-hidden-local'));
+    expect(screen.getByTestId('exec-credentials-device-group-op-b').hidden).toBe(false);
+  });
+
   it('한 번도 설정 안 했으면 로컬로 돈다고 설명하고, 풀이 없으면 지어내지 않고 빈 줄을 쓴다', async () => {
     const api = fakeApi({
       execCredentials: vi.fn(async () => [cred('team key', 'key'), cred('router key', 'key', { harnesses: ['opencode'] }), LOCAL]),

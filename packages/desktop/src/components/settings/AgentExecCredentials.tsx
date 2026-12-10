@@ -860,7 +860,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     return (
                       <button key={kind} type="button" role="tab" id={`exec-add-tab-${kind}`} aria-selected={on} aria-controls={`exec-add-panel-${kind}`}
                         data-testid={`exec-credentials-tab-${kind}`}
-                        className={`-mb-px inline-flex min-h-7 items-center gap-1.5 border-b-2 px-2 py-1 text-meta ${on ? 'border-link font-semibold text-fg' : 'border-transparent text-fg-muted hover:text-fg'}`}
+                        className={`-mb-px inline-flex min-h-7 items-center gap-1.5 border-b-2 px-2 py-1 text-meta ${on ? 'border-fg font-semibold text-fg' : 'border-transparent text-fg-muted hover:text-fg'}`}
                         onClick={() => setAddTab(kind)}>
                         <CredentialKindBadge kind={kind} />
                         <span className="text-fg-subtle">{n}</span>
@@ -896,8 +896,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                           </button>
                         </div>
                       )}
+                      {/* 숨김이 켜져 있으면 보이는 줄이 0인 묶음은 머리·테째 숨긴다(designer 3, 탭 숫자와 같은 기준). 줄처럼 DOM 에는 남는다(hidden). */}
                       {buckets.map((b) => (
                         <div key={b.key} data-testid={b.label !== null ? `exec-credentials-device-group-${b.key || 'assigned'}` : undefined}
+                          hidden={(!showHidden && b.rows.every(hiddenRow)) || undefined}
                           className="overflow-hidden rounded-row border border-border bg-surface-raised">
                           {b.label !== null && (
                             <div className="border-b border-border bg-surface-sunken px-4 py-1 text-meta font-semibold text-fg-muted">{b.label}</div>
