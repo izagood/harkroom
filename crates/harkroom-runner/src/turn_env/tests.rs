@@ -194,7 +194,10 @@ fn pi_and_omp_homes() {
     assert_eq!(env["PI_CODING_AGENT_DIR"], jp("/omp", "agent"));
     assert!(!env.contains_key("OMP_PROFILE"));
     // PATH 뒤 자리는 러너의 홈 기준이다(omp 가 옮긴 HOME 이 아니다).
-    assert_eq!(env["PATH"], "/usr/bin:/h/.local/bin");
+    assert_eq!(
+        env["PATH"],
+        format!("/usr/bin{PATH_LIST_SEP}{}", jp("/h", ".local/bin"))
+    );
     o.omp_agent_dir = Some(Path::new("/omp/thread/agent"));
     assert_eq!(
         child_env(&o, &p, Path::new(HOME)).unwrap()["PI_CODING_AGENT_DIR"],

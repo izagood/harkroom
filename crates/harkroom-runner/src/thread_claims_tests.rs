@@ -202,9 +202,13 @@ fn transient_heartbeat_error_does_not_fence() {
     ]);
     let tc = claims(&f);
     let c = held(tc.hold("c", "t", None));
-    std::thread::sleep(Duration::from_millis(40));
+    // 고정 40ms 를 자지 않고 박동이 4번 넘게 갈 때까지 기다린다 — Windows 의 잠 단위(약 15ms)에서는 40ms 에 몇 번 못 간다.
+    let t = std::time::Instant::now();
+    while f.claims.load(Ordering::SeqCst) <= 3 {
+        assert!(t.elapsed() < Duration::from_secs(5), "박동은 계속 민다");
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert!(!c.fenced());
-    assert!(f.claims.load(Ordering::SeqCst) > 3, "박동은 계속 민다");
 }
 
 /// 손잡이가 떨어지면(패닉 풀림 포함) 놓는다 — 박동도 멈춘다.
