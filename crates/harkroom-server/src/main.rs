@@ -4410,6 +4410,15 @@ async fn main() {
         core_routes.router = core_routes.router.merge(reads.router);
         core_routes.http.extend(reads.http);
         core_routes.sockets.extend(reads.sockets);
+        // 링크 미리보기 요약(`POST /messages/previews`·`POST /attachments/meta`). 읽기 풀만 쓴다.
+        let previews = harkroom_server::core::ref_previews::routes(
+            state.pool.clone(),
+            auth.clone(),
+            state.cors.clone(),
+        );
+        core_routes.router = core_routes.router.merge(previews.router);
+        core_routes.http.extend(previews.http);
+        core_routes.sockets.extend(previews.sockets);
         // C1e-1 — 채널 읽기(GET 9줄). 읽기 풀만 쓴다.
         let channels = harkroom_server::core::channels::routes(
             state.pool.clone(),
