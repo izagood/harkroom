@@ -1450,7 +1450,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             Some((cx.clone(), spec))
         } else {
             // codex 턴인데 규칙 준비를 부르지 않은 까닭을 남긴다 — 이 자리에서 빠지면 `[codexRules]` 줄이 없어 승인 hook 이
-            // 왜 꺼졌는지(`never`) 로그로 가릴 수 없었다(2026-12-10 homelab 0.5.484).
+            // 왜 꺼졌는지(`never`) 로그로 가릴 수 없었다(2026-12-10 한 기기 0.5.484 실측).
             if self.harness == crate::adapter::AgentHarness::Codex {
                 eprintln!(
                     "[mentionTurn] {}: codex 승인 명령 규칙을 준비하지 않는다(tui={} keys={} auto={} codexHome={}) — 승인 요청은 never",
