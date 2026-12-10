@@ -378,14 +378,20 @@ fn gather(args: &DoctorArgs, env: &dyn Fn(&str) -> Option<String>, home: &str) -
     let shell = env("SHELL").filter(|s| !s.is_empty());
     let login_path = crate::hello::read_login_path(shell.as_deref(), LOGIN_PATH_TIMEOUT);
     let home_path = Path::new(home);
-    let harnesses = detect_harnesses(login_path.as_deref(), env, home_path, &|p| p.exists())
-        .into_iter()
-        .map(|(name, v)| HarnessFact {
-            name,
-            installed: v["installed"].as_bool().unwrap_or(false),
-            logged_in: v["loggedIn"].as_bool().unwrap_or(false),
-        })
-        .collect();
+    let harnesses = detect_harnesses(
+        login_path.as_deref(),
+        env,
+        home_path,
+        &|p| p.exists(),
+        &|p| std::fs::read(p).ok(),
+    )
+    .into_iter()
+    .map(|(name, v)| HarnessFact {
+        name,
+        installed: v["installed"].as_bool().unwrap_or(false),
+        logged_in: v["loggedIn"].as_bool().unwrap_or(false),
+    })
+    .collect();
     let gh_fixed = GH_CANDIDATES
         .into_iter()
         .find(|p| executable(Path::new(p)))
