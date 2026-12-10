@@ -104,7 +104,10 @@ pub struct RunnerMaker<L: AgentLink> {
     /// 계정 축(L3c-3b). 없으면 기본 로그인 하나(`[None]`) — API 키 lane 러너는 L3c-3d 가 채운다.
     accounts: Option<Arc<crate::account_lane::AccountLaneHub>>,
     /// codex 계정 축(C1b). codex 풀 설정이 없으면 빈 축(`[None]`)이라 codex 턴은 지금 길(`active.json` 계정)로 돈다.
-    codex_accounts: Option<Arc<crate::account_lane::AccountLaneHub>>,
+    pool_accounts: std::collections::HashMap<
+        harkroom_accounts::AccountHarness,
+        Arc<crate::account_lane::AccountLaneHub>,
+    >,
     /// API 키 연결(lane, 정본 `createProviderLane`) — lane 러너만 있다(L3c-3d2).
     provider_lane: Option<Arc<crate::provider_lane::ProviderLane>>,
     names: RwLock<Names>,
@@ -174,7 +177,7 @@ impl<L: AgentLink> RunnerMaker<L> {
             mcp_config: cfg.mcp_config_path.to_string_lossy().into_owned(),
             store: Arc::new(SessionStore::new(cfg.state_dir.join("sessions.json"))),
             accounts: None,
-            codex_accounts: None,
+            pool_accounts: std::collections::HashMap::new(),
             provider_lane: None,
             memory: MemoryCache::new(&cfg.state_dir),
             names: RwLock::new(Names::default()),
@@ -201,24 +204,24 @@ impl<L: AgentLink> RunnerMaker<L> {
         self.accounts = Some(Arc::new(hub));
     }
 
-    /// codex 계정 축을 붙인다(C1b, 기동 때 한 번).
-    pub fn set_codex_accounts(&mut self, hub: crate::account_lane::AccountLaneHub) {
-        self.codex_accounts = Some(Arc::new(hub));
+    /// claude 밖 하네스 하나의 계정 축을 붙인다(C1b codex → H11c-2 B1 하네스별, 기동 때 한 번). 같은 하네스를 다시 주면 덮는다.
+    pub fn set_pool_accounts(
+        &mut self,
+        harness: harkroom_accounts::AccountHarness,
+        hub: crate::account_lane::AccountLaneHub,
+    ) {
+        self.pool_accounts.insert(harness, Arc::new(hub));
     }
 
-    /// 그 하네스의 계정 축(C1b) — 계정 풀이 codex 것이고 풀을 돌리는 하네스면 codex 축, 아니면 claude 축(옛 동작).
-    /// codex 축이 없으면(lane 러너·기동 때 못 읽음) `None` — 부르는 쪽은 기본 축(`[None]`)으로 돈다.
+    /// 그 하네스의 계정 축(C1b → H11c-2 B1) — 자기 축으로 풀을 돌리는 하네스([`crate::adapter::own_pool_axis`])면 그 하네스의
+    /// 축, 아니면 claude 축(옛 동작). 자기 축이 붙지 않았으면(lane 러너·기동 때 못 읽음) `None` — 부르는 쪽은 기본 축(`[None]`)으로 돈다.
     pub fn hub_for(
         &self,
         harness: AgentHarness,
     ) -> Option<&Arc<crate::account_lane::AccountLaneHub>> {
-        let codex = crate::adapter::account_pool_harness(harness)
-            == Some(harkroom_accounts::AccountHarness::Codex)
-            && crate::adapter::has_account_pool(harness).unwrap_or(false);
-        if codex {
-            self.codex_accounts.as_ref()
-        } else {
-            self.accounts.as_ref()
+        match crate::adapter::own_pool_axis(harness) {
+            Some(own) => self.pool_accounts.get(&own),
+            None => self.accounts.as_ref(),
         }
     }
 
