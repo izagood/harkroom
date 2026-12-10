@@ -224,7 +224,12 @@ pub struct WorkdirDenial {
     pub id: String,
     pub transcript: Option<String>,
     pub transcript_in_home: Option<bool>,
+    pub cwd_present: bool,
     pub cwd_absolute: bool,
+    /// 홈의 `sessions` 가 링크인가(홈을 읽었을 때만).
+    pub sessions_linked: Option<bool>,
+    /// 기록이 믿을 만한 `sessions` 뿌리(`trusted_sessions_root`) 아래인가(기록 실경로를 얻었을 때만).
+    pub in_sessions_root: Option<bool>,
     /// `none`(없음)·`same`·`other` — 셀을 찾아 읽었을 때만.
     pub workdir: Option<&'static str>,
 }
@@ -238,7 +243,10 @@ impl WorkdirDenial {
             "id": self.id,
             "transcript": self.transcript,
             "transcriptInHome": self.transcript_in_home,
+            "cwdPresent": self.cwd_present,
             "cwdAbsolute": self.cwd_absolute,
+            "sessionsLinked": self.sessions_linked,
+            "inSessionsRoot": self.in_sessions_root,
             "workdir": self.workdir,
         })
     }
@@ -293,6 +301,29 @@ fn deny_reason(d: &WorkdirDenial, command: &str) -> String {
     }
 }
 
+/// 홈 바로 아래 `sessions` 의 실제 폴더를 두 번째 뿌리로 믿어도 되나(security H1~H3). 그 자리 하나만 보고, 실제 폴더가
+/// 이름이 `sessions` 인 디렉터리이며 오퍼레이터와 같은 uid 소유이고 그룹·남 쓰기가 없을 때만 믿는다 — 링크가 남이 쓸 수
+/// 있는 곳(`/tmp` 등)이나 넓은 곳을 가리키면 가짜 기록을 심어 실행 위치 대조를 지나갈 수 있다.
+fn trusted_sessions_root(codex_home: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(codex_home.join("sessions")).ok()?;
+    if real.file_name().is_none_or(|n| n != "sessions") {
+        return None;
+    }
+    let meta = std::fs::metadata(&real).ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: 인자 없는 조회다.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return None;
+        }
+    }
+    Some(real)
+}
+
 /// 실행 위치 확인의 갈래 판정. 기록은 codex 홈 아래, 또는 홈의 `sessions` 가 가리키는 실제 폴더 아래여야 한다 — 러너는
 /// 계정 홈의 `sessions` 를 계정 없는 홈의 것으로 링크해 같이 쓴다(`codex_home.rs`, 계정을 넘겨도 스레드가 이어지게).
 pub fn codex_workdir_verdict(
@@ -302,13 +333,17 @@ pub fn codex_workdir_verdict(
     tail_bytes: u64,
 ) -> Result<(), WorkdirDenial> {
     let id = str_of(input, "tool_use_id").unwrap_or("");
-    let cwd = str_of(input, "cwd").filter(|c| Path::new(c).is_absolute());
+    let cwd_raw = str_of(input, "cwd");
+    let cwd = cwd_raw.filter(|c| Path::new(c).is_absolute());
     let mut d = WorkdirDenial {
         deny: WorkdirDeny::NoTranscript,
         id: safe_id(id),
         transcript: None,
         transcript_in_home: None,
+        cwd_present: cwd_raw.is_some(),
         cwd_absolute: cwd.is_some(),
+        sessions_linked: None,
+        in_sessions_root: None,
         workdir: None,
     };
     let fail = |mut d: WorkdirDenial, deny: WorkdirDeny| {
@@ -324,21 +359,22 @@ pub fn codex_workdir_verdict(
     let Some(cwd) = cwd.filter(|_| !id.is_empty()) else {
         return Err(d);
     };
+    d.sessions_linked = Some(
+        std::fs::symlink_metadata(Path::new(codex_home).join("sessions"))
+            .is_ok_and(|m| m.file_type().is_symlink()),
+    );
     let (Ok(home), Ok(transcript)) = (
         std::fs::canonicalize(codex_home),
         std::fs::canonicalize(transcript_path),
     ) else {
         return fail(d, WorkdirDeny::RealpathFailed);
     };
-    // 홈의 `sessions` 가 링크면 그 실제 폴더도 홈으로 친다 — 이름이 `sessions` 인 폴더만(링크가 엉뚱한 곳을 가리켜 넓어지지 않게).
-    let sessions = std::fs::canonicalize(Path::new(codex_home).join("sessions"))
-        .ok()
-        .filter(|s| s.file_name().is_some_and(|n| n == "sessions") && s.is_dir());
-    let inside = under(&transcript, &home, "").or_else(|| {
-        sessions
-            .as_ref()
-            .and_then(|s| under(&transcript, s, "sessions/"))
-    });
+    let sessions = trusted_sessions_root(Path::new(codex_home));
+    let in_sessions = sessions
+        .as_ref()
+        .and_then(|s| under(&transcript, s, "sessions/"));
+    d.in_sessions_root = Some(in_sessions.is_some());
+    let inside = under(&transcript, &home, "").or(in_sessions);
     d.transcript_in_home = Some(inside.is_some());
     let Some(rel) = inside else {
         return fail(d, WorkdirDeny::OutsideHome);

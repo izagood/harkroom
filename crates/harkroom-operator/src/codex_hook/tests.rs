@@ -579,7 +579,84 @@ fn symlinked_sessions_dir_is_home() {
     // sessions 폴더 그 자체도 거절.
     assert_eq!(check(&acct.join("sessions")), Some("outside_home"));
 
-    // sessions 링크가 이름이 sessions 가 아닌 곳(예: 루트에 가까운 폴더)을 가리키면 넓히지 않는다.
+    let rec = codex_workdir_verdict(
+        &f.with("transcript_path", json!(elsewhere)),
+        CMD,
+        home,
+        1 << 20,
+    )
+    .unwrap_err()
+    .log_fields();
+    assert_eq!(rec["sessionsLinked"], true);
+    assert_eq!(rec["inSessionsRoot"], false);
+    assert_eq!(rec["cwdPresent"], true);
+
+    // security H2 ① — 링크가 그룹 쓰기가 되는 sessions 를 가리키면 믿지 않는다.
+    use std::os::unix::fs::PermissionsExt;
+    let loose = f.root.join("loose").join("sessions");
+    std::fs::create_dir_all(&loose).unwrap();
+    std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let lr = loose.join("rollout-g.jsonl");
+    std::fs::write(
+        &lr,
+        format!("{}\n", call_line("call_7", json!({ "cmd": CMD }))),
+    )
+    .unwrap();
+    let acct3 = f.root.join("pool").join("acct-3");
+    std::fs::create_dir_all(&acct3).unwrap();
+    symlink(&loose, acct3.join("sessions")).unwrap();
+    let r = codex_workdir_verdict(
+        &f.with(
+            "transcript_path",
+            json!(acct3.join("sessions/rollout-g.jsonl")),
+        ),
+        CMD,
+        acct3.to_str().unwrap(),
+        1 << 20,
+    );
+    assert_eq!(r.err().map(|d| d.deny.code()), Some("outside_home"));
+    // 0700 으로 좁히면 같은 모양이 통과한다(러너가 만드는 모양).
+    std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let r = codex_workdir_verdict(
+        &f.with(
+            "transcript_path",
+            json!(acct3.join("sessions/rollout-g.jsonl")),
+        ),
+        CMD,
+        acct3.to_str().unwrap(),
+        1 << 20,
+    );
+    assert!(r.is_ok());
+
+    // security H1 ② — 홈 안의 sessions 말고 다른 링크 밑의 기록은 믿지 않는다.
+    let acct4 = f.root.join("pool").join("acct-4");
+    std::fs::create_dir_all(acct4.join("sessions")).unwrap();
+    symlink(&shared, acct4.join("archived")).unwrap();
+    let r = codex_workdir_verdict(
+        &f.with(
+            "transcript_path",
+            json!(acct4.join("archived/2026/12/10/rollout-a.jsonl")),
+        ),
+        CMD,
+        acct4.to_str().unwrap(),
+        1 << 20,
+    );
+    assert_eq!(r.err().map(|d| d.deny.code()), Some("outside_home"));
+
+    // security H3 — sessions 가 `/` 를 가리키면(root 소유·이름 아님) 믿지 않는다.
+    let acct5 = f.root.join("pool").join("acct-5");
+    std::fs::create_dir_all(&acct5).unwrap();
+    symlink("/", acct5.join("sessions")).unwrap();
+    assert!(trusted_sessions_root(&acct5).is_none());
+    let r = codex_workdir_verdict(
+        &f.with("transcript_path", json!(elsewhere)),
+        CMD,
+        acct5.to_str().unwrap(),
+        1 << 20,
+    );
+    assert_eq!(r.err().map(|d| d.deny.code()), Some("outside_home"));
+
+    // sessions 링크가 이름이 sessions 가 아닌 넓은 곳(사용자 폴더처럼 내 소유·0755)을 가리키면 넓히지 않는다.
     let acct2 = f.root.join("pool").join("acct-2");
     std::fs::create_dir_all(&acct2).unwrap();
     symlink(&f.other, acct2.join("sessions")).unwrap();
