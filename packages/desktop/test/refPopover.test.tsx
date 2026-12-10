@@ -218,3 +218,62 @@ describe('#3102 deferred nits', () => {
     expect(el?.getAttribute('data-copy')).toBe(`harkroom://plan/${ROOT}/s3 「x」`);
   });
 });
+
+describe('s10 desktop follow-ups', () => {
+  it('r1: refreshMe clears previews before /auth/me answers', async () => {
+    let answer!: (v: unknown) => void;
+    const { controller } = setup({
+      messagePreviews: vi.fn(async (ids: string[]) => ({ previews: ids.map((id) => ok(id)) })),
+      me: vi.fn(() => new Promise((r) => { answer = r; })),
+    });
+    requestRefPreview('message', A);
+    await flush();
+    expect(peekRefPreview('message', A)?.state).toBe('ok');
+    const pending = (controller as unknown as { refreshMe(): Promise<void> }).refreshMe();
+    // 응답 전 — 앞 권한으로 받은 발췌가 남아 있으면 안 된다.
+    expect(peekRefPreview('message', A)).toBeUndefined();
+    answer(acc('me', 'me'));
+    await pending;
+  });
+
+  it('n4: the popover box is focusable so clicks inside keep it open', async () => {
+    setup({ messagePreviews: vi.fn(async (ids: string[]) => ({ previews: ids.map((id) => ok(id)) })) });
+    render(<MessageBody body={`see harkroom://message/${A}`} messageId="m1" />);
+    await flush();
+    fireEvent.keyDown(screen.getByTestId('ref-chip'), { key: ' ' });
+    const box = screen.getByTestId('ref-popover');
+    expect(box.getAttribute('tabindex')).toBe('-1');
+    vi.useFakeTimers();
+    fireEvent.blur(screen.getByTestId('ref-pop-open'), { relatedTarget: box });
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(screen.getByTestId('ref-popover')).toBeTruthy();
+  });
+
+  it('n2: scrolling or resizing closes it and returns focus to the chip', async () => {
+    setup({ messagePreviews: vi.fn(async (ids: string[]) => ({ previews: ids.map((id) => ok(id)) })) });
+    render(<div data-testid="list" style={{ overflow: 'auto' }}><MessageBody body={`see harkroom://message/${A}`} messageId="m1" /></div>);
+    await flush();
+    const chip = screen.getByTestId('ref-chip');
+    chip.focus();
+    fireEvent.keyDown(chip, { key: ' ' });
+    expect(document.activeElement).toBe(screen.getByTestId('ref-pop-open'));
+    // 팝오버 안의 스크롤은 닫지 않는다.
+    fireEvent.scroll(screen.getByTestId('ref-popover'));
+    expect(screen.getByTestId('ref-popover')).toBeTruthy();
+    fireEvent.scroll(screen.getByTestId('list'));
+    expect(screen.queryByTestId('ref-popover')).toBeNull();
+    expect(document.activeElement).toBe(chip);
+    fireEvent.keyDown(chip, { key: ' ' });
+    act(() => { window.dispatchEvent(new Event('resize')); });
+    expect(screen.queryByTestId('ref-popover')).toBeNull();
+  });
+
+  it('n1: message and plan chips start with the same invisible baseline glyph', async () => {
+    setup({ messagePreviews: vi.fn(async (ids: string[]) => ({ previews: ids.map((id) => ok(id)) })) });
+    render(<MessageBody body={`see harkroom://message/${A}`} messageId="m1" />);
+    await flush();
+    const first = screen.getByTestId('ref-chip').firstElementChild!;
+    expect(first.textContent).toBe('​');
+    expect(first.getAttribute('aria-hidden')).toBe('true');
+  });
+});

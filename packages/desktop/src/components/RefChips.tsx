@@ -26,6 +26,13 @@ const BASE = 'mx-0.5 inline-flex max-w-[320px] items-center gap-1 rounded-row bo
 const SOLID = `${BASE} border-border bg-surface-sunken`;
 const DASHED = `${BASE} border-dashed border-border bg-transparent text-fg-subtle`;
 
+/**
+ * 칩 맨 앞의 보이지 않는 글자 — inline-flex 의 기준선은 첫 자식에서 잡는다. 첫 자식이 아바타(img)·PlanMark(svg)면
+ * 기준선이 그림 바닥이 돼 칩마다 높이가 어긋난다(실측 약 3pt, s9 n1). 글자로 잡아 두 칩을 글자 기준선에 맞춘다.
+ * `-mr-1` 은 gap-1 을 지워 폭을 더하지 않는다.
+ */
+export const BaselineProbe = () => <span aria-hidden="true" className="invisible -mr-1 w-0">{'\u200b'}</span>;
+
 /** 첫 줄만, 마크다운·멘션 토큰·링크를 걷어 ~24자. */
 export function excerptLine(raw: string, max = 24): string {
   const first = raw.split('\n').map((l) => l.trim()).find((l) => l.length > 0) ?? '';
@@ -91,7 +98,7 @@ export function MessageRefChip({ messageId, href, fallback, onActivate, busy }: 
     return (
       <span data-testid="ref-chip" data-ref-state="loading" data-copy={href} aria-label={t('chat.refChip.loading')} className={`${SOLID} w-28`}>
         {/* 글자가 없으면 기준선이 바닥으로 내려가 줄이 출렁인다 — 보이지 않는 글자로 기준선을 잡는다. */}
-        <span aria-hidden="true" className="invisible -mr-1 w-0">{'\u200b'}</span>
+        <BaselineProbe />
         <span className="h-2 w-full rounded-row bg-surface-hover" />
       </span>
     );
@@ -110,6 +117,7 @@ export function MessageRefChip({ messageId, href, fallback, onActivate, busy }: 
   return link(
     SOLID,
     <>
+      <BaselineProbe />
       <Identity account={author} variant="avatar" className="!h-4 !w-4 shrink-0" />
       <span className="shrink-0 font-semibold text-fg">{name}</span>
       {excerpt && <span className="min-w-0 truncate text-fg-muted">· {excerpt}</span>}
@@ -135,9 +143,25 @@ function usePopover() {
   const anchorRef = useRef<HTMLAnchorElement | null>(null);
   const boxRef = useRef<HTMLDivElement | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const view = useHostView();
   const cancel = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
   useEffect(() => cancel, []);
   const close = () => { cancel(); setOpen(false); };
+  // 팝오버는 열 때의 칩 자리에 고정(fixed)돼 있다 — 열린 채 목록이 구르거나 창 크기가 바뀌면 칩과 떨어져 남는다(s9 n2).
+  // 그때는 닫는다. 초점이 팝오버 안에 있었으면(키보드로 엶) 사라지는 버튼 대신 칩으로 돌린다 — 다시 굴리지 않게 preventScroll.
+  useEffect(() => {
+    if (!open) return;
+    const onMove = (e: Event) => {
+      const box = boxRef.current;
+      if (box && e.target instanceof Node && box.contains(e.target)) return;
+      const hadFocus = !!box && box.contains(box.ownerDocument.activeElement);
+      cancel(); setOpen(false);
+      if (hadFocus) anchorRef.current?.focus({ preventScroll: true });
+    };
+    view.addEventListener('scroll', onMove, true);
+    view.addEventListener('resize', onMove);
+    return () => { view.removeEventListener('scroll', onMove, true); view.removeEventListener('resize', onMove); };
+  }, [open, view]);
   return {
     open, viaKeyboard, anchorRef, boxRef, cancel, close,
     openSoon: () => { cancel(); timer.current = setTimeout(() => { setViaKeyboard(false); setOpen(true); }, REF_POPOVER_OPEN_MS); },
@@ -265,6 +289,9 @@ function RefPopover({ entry, href, anchor, boxRef, viaKeyboard, onExit, onEnter,
   return createPortal(
     <div
       ref={boxRef}
+      // 상자가 초점을 받을 수 있어야(Tab 순서에는 안 듦) 버튼 밖 글자를 눌렀을 때 focusout 의 relatedTarget 이
+      // 상자가 된다 — 없으면 WebKit 은 null 을 줘 0.2초 뒤 닫힌다(s9 n4, WebKit·Chromium 확인).
+      tabIndex={-1}
       role="dialog"
       aria-label={t('chat.refChip.preview')}
       data-testid="ref-popover"
@@ -281,7 +308,7 @@ function RefPopover({ entry, href, anchor, boxRef, viaKeyboard, onExit, onEnter,
         // 마지막 버튼에서 Tab — 칩에 초점을 준 뒤 기본 동작은 그대로 둬 브라우저가 칩 **다음**으로 옮기게 한다.
         else if (!e.shiftKey && e.target === btns[btns.length - 1]) onExit();
       }}
-      className="z-50 overflow-hidden rounded-card bg-surface-raised p-3 text-body shadow-float"
+      className="z-50 overflow-hidden rounded-card bg-surface-raised p-3 text-body shadow-float outline-none"
     >
       {body}
     </div>,
@@ -317,8 +344,9 @@ export function MessageRefCard({ messageId, onActivate }: { messageId: string; o
       onClick={onActivate}
       className="mt-2 block w-full max-w-[520px] rounded-row border border-l-[3px] border-border border-l-border-strong bg-surface-raised px-2.5 py-2 text-left hover:bg-surface-hover"
     >
-      <span className="flex min-w-0 items-center gap-1.5 text-meta text-fg-muted">
-        <Identity account={author} variant="avatar" className="!h-4 !w-4 shrink-0" />
+      {/* 이름 뒤 「·」 간격을 다른 「·」(글자 사이 공백)와 같게 gap-1 — 아바타와 이름 사이만 mr-0.5 로 지금 폭(6px)을 지킨다(s9 n3). */}
+      <span className="flex min-w-0 items-center gap-1 text-meta text-fg-muted">
+        <Identity account={author} variant="avatar" className="!h-4 !w-4 mr-0.5 shrink-0" />
         <span className="shrink-0 font-semibold text-fg">{name}</span>
         {meta && <span className="min-w-0 truncate">· {meta}</span>}
       </span>
