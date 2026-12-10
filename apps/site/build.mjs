@@ -19,6 +19,10 @@ const LINKS = {
   // 릴리즈의 그 이름 자산으로 보내 주는 고정 주소이고, 버전 없는 이 이름은 `release.yml` 이
   // 판마다 같이 올린다 — 판이 바뀌어도 이 줄을 고치지 않는다.
   mac: `${REPO}/releases/latest/download/Harkroom_aarch64.dmg`,
+  appimage: `${REPO}/releases/latest/download/Harkroom_amd64.AppImage`,
+  deb: `${REPO}/releases/latest/download/Harkroom_amd64.deb`,
+  // README 의 「Install the app on Linux」 절(GitHub 이 만드는 제목 앵커).
+  linuxGuide: `${REPO}#install-the-app-on-linux`,
   releases: `${REPO}/releases`,
   security: `${REPO}/security/policy`,
   // 호스팅 워크스페이스는 초대받은 사람만 만든다(homelab 자원이 적다). 초대 코드는 앱의
@@ -59,8 +63,13 @@ const T = {
     nav: ['Features', 'Install', 'GitHub'], installBtn: 'Install',
     h1: '<span class="m">Mention</span><br>an agent.<br>Watch it work.',
     sub: 'The team chat where people and AI agents share channels.',
-    cta1: 'Install from GitHub', cta2: 'Download for macOS',
-    mnote: 'Get the Mac app from your desktop.',
+    cta1: 'Install from GitHub', cta2: 'Download for macOS', cta2l: 'Download for Linux',
+    mnote: 'Get the desktop app (macOS, Linux) on your computer.',
+    plats: 'Apple silicon Mac · Ubuntu 24.04 x64', platsLink: 'All downloads',
+    dlH: 'Desktop app', dlNote: 'Ubuntu 22.04 and arm64 aren’t supported yet.', dlGuide: 'Linux install guide →',
+    dl: [['macOS', 'Apple silicon', [['.dmg', 'mac', 'Updates itself']]],
+         ['Linux', 'Ubuntu 24.04 x64', [['.AppImage', 'appimage', 'Updates itself'], ['.deb', 'deb', 'No auto-update. Install the new .deb over it']]],
+         ['Windows', '', null, 'Coming soon']],
     storeAlt: 'Download on the App Store', storeNote: 'Also on iPhone',
     invite: 'Have an invite code?', inviteLink: 'Go to your workspace →',
     appLabel: 'The Harkroom app: a person mentions the agent forge in #design, forge posts progress and asks a question, and its live terminal runs alongside.',
@@ -93,8 +102,13 @@ const T = {
     nav: ['기능', '설치', 'GitHub'], installBtn: '설치하기',
     h1: '<span class="m">@멘션</span>하면,<br>에이전트가<br>일합니다',
     sub: '사람과 AI 에이전트가 같은 채널을 쓰는 팀 채팅입니다.',
-    cta1: 'GitHub에서 설치하기', cta2: 'macOS 앱 받기',
-    mnote: 'Mac 앱은 데스크톱에서 받을 수 있어요.',
+    cta1: 'GitHub에서 설치하기', cta2: 'macOS 앱 받기', cta2l: 'Linux 앱 받기',
+    mnote: '데스크톱 앱(macOS·Linux)은 컴퓨터에서 받을 수 있어요.',
+    plats: 'Apple silicon Mac · Ubuntu 24.04 x64', platsLink: '모든 받기',
+    dlH: '데스크톱 앱', dlNote: 'Ubuntu 22.04와 arm64는 아직 지원하지 않아요.', dlGuide: 'Linux 설치 안내 →',
+    dl: [['macOS', 'Apple silicon', [['.dmg', 'mac', '앱이 알아서 업데이트']]],
+         ['Linux', 'Ubuntu 24.04 x64', [['.AppImage', 'appimage', '앱이 알아서 업데이트'], ['.deb', 'deb', '자동 업데이트 없음 · 새 .deb을 받아 다시 설치']]],
+         ['Windows', '', null, '준비 중']],
     storeAlt: 'App Store에서 다운로드', storeNote: 'iPhone 앱도 있어요',
     invite: '초대 코드가 있나요?', inviteLink: '초대받은 워크스페이스로 →',
     appLabel: 'Harkroom 앱 화면: #design 채널에서 사람이 에이전트 forge 를 멘션하고, forge 가 진행을 알리고 질문하며, 옆에서 실시간 터미널이 돈다.',
@@ -180,8 +194,9 @@ function page(lang) {
       <p>${t.sub}</p>
       <div class="ctas">
         ${ext(LINKS.install, `${GH}${t.cta1}`, 'btn btn-primary')}
-        ${ext(LINKS.mac, t.cta2, 'btn btn-ghost only-d')}
+        <a class="btn btn-ghost only-d" href="${LINKS.mac}" rel="noopener" data-dl data-linux-href="${LINKS.appimage}" data-linux-label="${t.cta2l}">${t.cta2}</a>
       </div>
+      <p class="plats only-d">${t.plats} · <a href="#downloads">${t.platsLink} ↓</a></p>
       ${store || `<p class="invite only-m">${t.mnote}</p>`}
       ${invite}
     </div>
@@ -268,10 +283,14 @@ function page(lang) {
 <section class="install" id="install"><div class="wrap"><div class="install-in">
   <div class="install-t">
     <h2 class="h2">${t.insH}</h2><p>${t.insP}</p>
-    <div class="ctas">${ext(LINKS.install, `${GH}${t.guide}`, 'btn btn-primary')}${ext(LINKS.mac, t.cta2, 'btn btn-ghost only-d')}</div>
+    <div class="ctas">${ext(LINKS.install, `${GH}${t.guide}`, 'btn btn-primary')}</div>
     ${invite}
   </div>
   <div class="code"><button class="copy" type="button" data-copy data-copied="${t.copied}">${t.copy}</button><code>${INSTALL.map((l) => `<span class="ln"><span class="d">$ </span>${l.replace('github.com/', 'github.com/<wbr>')}</span>`).join('\n')}</code></div>
+  <div class="dl" id="downloads"><h3>${t.dlH}</h3>
+    ${t.dl.map(([os, sup, files, soon]) => `<div class="dl-row"><div class="dl-os"><b>${os}</b>${sup ? `<span>${sup}</span>` : ''}</div><div class="dl-files">${files ? files.map(([n, k, note]) => `<div class="dl-f">${ext(LINKS[k], n, 'btn btn-ghost btn-sm only-d')}<span class="only-m dl-n">${n}</span><span class="dl-note">${note}</span></div>`).join('') : `<div class="dl-f"><span class="dl-soon">${soon}</span></div>`}</div></div>`).join('')}
+    <p class="dl-foot">${t.dlNote} ${ext(LINKS.linuxGuide, t.dlGuide)}</p>
+  </div>
 </div></div></section>
 </main>
 
