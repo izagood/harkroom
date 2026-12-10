@@ -144,13 +144,10 @@ fn resp_id(res: &RunnerLinkResponse) -> &str {
     }
 }
 
-/// 랜덤 UUID v4(`/dev/urandom`). 요청 id·세션 id 용 — 비밀이 아니라 충돌만 피하면 된다.
+/// 랜덤 UUID v4(OS 난수). 요청 id·세션 id 용 — 비밀이 아니라 충돌만 피하면 된다.
 pub fn random_uuid() -> String {
-    use std::io::Read;
     let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .expect("/dev/urandom");
+    harkroom_os::rand::fill(&mut b).expect("OS 난수");
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
