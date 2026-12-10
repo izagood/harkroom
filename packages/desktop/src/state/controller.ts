@@ -36,6 +36,7 @@ import { detectLocale, isLocale, translator, type MessageKey, type Translate } f
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
+import { evictRefPreview } from '../lib/refPreviewCache';
 
 /**
  * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
@@ -1083,6 +1084,7 @@ export class Controller {
         // 같은 id 로 덮어쓰면 upsert 가 제자리 교체한다. 이 이벤트에는 `uiState` 가 없어 앞 행의 ✓ 상태를 지킨다.
         const prev = (store.messages[e.message.channelId] ?? []).find((m) => m.id === e.message.id);
         store.upsertMessages(e.message.channelId, [keepUiState(prev, e.message)]);
+        evictRefPreview(e.message.id);
         break;
       }
       case 'message.deleted': {
@@ -1098,6 +1100,7 @@ export class Controller {
          */
         const gone = (store.messages[e.channelId] ?? []).find((m) => m.id === e.messageId);
         store.removeMessage(e.channelId, e.messageId);
+        evictRefPreview(e.messageId);
         if (gone?.threadRootId) {
           store.bumpThreadCounts(e.channelId, gone.threadRootId, -1, countsAsReply(gone.kind));
         }
