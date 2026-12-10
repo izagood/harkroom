@@ -314,6 +314,8 @@ pub(crate) async fn create(
         }
         // 넣었든 바꿔 적었든 깨움 행을 맞춘다(없으면 넣고, 사유가 바뀌었으면 고친다).
         super::wake_write::along_one(conn, message_id, d).await?;
+        // W1 — 이 깨움을 낳은 위임 id 를 깨움 행에 찍는다(찍기만, 읽는 곳은 W2).
+        super::delegation_thread::stamp_wake(conn, message_id, d, &id).await;
     }
     Ok(id)
 }

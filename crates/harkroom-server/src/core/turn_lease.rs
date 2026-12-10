@@ -405,6 +405,8 @@ pub async fn issue(
         .bind(reissue.as_ref().map(|r| r.old_lease_id.as_str()))
         .fetch_one(&mut *tx)
         .await?;
+    // W1 — 원인 글 깨움 행에 찍힌 위임 id 가 하나뿐이면 임대로 옮긴다(찍기만, 읽는 곳은 W2). 실패해도 임대는 나간다(저장점).
+    super::delegation_thread::copy_to_lease(&mut tx, &lease_id, agent_id, cause_message_id).await;
     // X3a(D10) — 이 턴의 자격 줄을 여기서 한 번 고르고 같은 tx 에서 임대에 적는다. 고르기가 실패해도 임대는 나간다(저장점).
     let pick = if super::cred_failover::lease_pick_enabled() {
         Some(Box::new(

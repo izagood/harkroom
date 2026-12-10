@@ -3980,6 +3980,18 @@ async fn main() {
             ),
         }
     }
+    // W1 — 깨움 행·임대에 위임 id 를 찍는다(253). 칸·권한이 없으면 꺼진 채 찍지 않는다(읽는 곳은 아직 없다).
+    if let Some(w) = &post_write {
+        use harkroom_server::core::delegation_thread;
+        match write::missing_in(w, delegation_thread::STAMP_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => delegation_thread::enable(),
+            Ok(m) => eprintln!("front: delegation thread stamp off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: delegation thread stamp off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // F1c-pw2 — `agent.call` 의 부모 위임은 위임 행에 부모 칸(232)이 있을 때만 적는다. 없으면 비운 채 지금처럼 돈다.
     if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
         use harkroom_server::core::call_parent;

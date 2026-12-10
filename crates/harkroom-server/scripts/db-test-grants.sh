@@ -302,6 +302,7 @@ TESTS=(
   call_report_to
   call_parent
   delegation_queue
+  delegation_thread
   self_serve
   piece_verdict
   exec_combo

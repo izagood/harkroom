@@ -105,6 +105,7 @@ pub mod delegate_write;
 pub mod delegation_paths;
 pub mod delegation_queue;
 pub mod delegation_recall;
+pub mod delegation_thread;
 pub mod device_allow;
 pub mod dm_open;
 pub mod events;
