@@ -255,6 +255,10 @@ fn codex_per_community_files() {
     assert!(!named_pool_known(h, "team", get, &root));
     fs::write(op.join("codex-pools.json"), "{}").unwrap();
     assert!(named_pool_known(h, "team", get, &root));
+    // 풀이 `team` 하나뿐이라 기본 풀이 되고, `default` 디렉터리가 없으니 예약 이름은 그 풀로 풀린다(C1 ①②).
+    // 평평하게 남은 로그인 계정 `work` 는 풀로 세지 않는다.
+    assert!(named_pool_known(h, CODEX_DEFAULT_POOL, get, &root));
+    fs::create_dir_all(root.join("other/acct-b")).unwrap();
     assert!(!named_pool_known(h, CODEX_DEFAULT_POOL, get, &root));
     // 커뮤니티 뿌리가 틀리면 닫힌 쪽.
     let bad = |k: &str| match k {
