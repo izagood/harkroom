@@ -12,7 +12,7 @@
 //! 접속마다 스레드 하나다. 앱 하나가 붙는 로컬 소켓이라 async 런타임을 들이지 않는다(의존이 늘지 않는다).
 use crate::claude_accounts::{self, ClaudeAccounts};
 use crate::claude_login::{self, ClaudeLogins};
-use crate::codex_accounts::{self, CodexAccounts};
+use crate::codex_accounts::CodexAccounts;
 use crate::codex_login::{self, CodexLogins};
 use crate::local_agents::{self, LocalAgents};
 use crate::local_mcp::{self, LocalMcp};
@@ -1148,43 +1148,11 @@ impl ServerState {
             "claudeAccountsProviderUsage" | "codexAccountsProviderUsage" => {
                 Ok(self.usage_job(ty, payload)?())
             }
-            // ── codex 계정(s21c3c) — 로그에는 계정 이름만 적는다(이메일은 사람의 로컬 사실이다).
-            "codexAccountsList" => Ok(self.codex()?.list()),
-            "codexAccountLoginStart" => {
-                let port = self.codex_logins()?;
-                let account = codex_accounts::read_account_ref(payload).map_err(bad)?;
-                let login_id = port.start(&account).map_err(bad)?;
-                // URL 은 로그에 적지 않는다 — 계정 이름만.
-                eprintln!("codex 계정 로그인 시작: {account}");
-                Ok(json!({ "loginId": login_id }))
-            }
+            // ── codex 로그인 취소(s21c3c) — `accountsLoginCancel{codex}` 의 몸통. 옛 `codexAccount*` 목록·시작·지우기·활성은 H11d 에서 걷었다.
             "codexAccountLoginCancel" => {
                 let port = self.codex_logins()?;
                 let login_id = codex_login::read_login_ref(payload).map_err(bad)?;
                 port.cancel(&login_id);
-                Ok(json!({}))
-            }
-            "codexAccountRemove" => {
-                let port = self.codex()?;
-                let account = codex_accounts::read_account_ref(payload).map_err(bad)?;
-                port.remove_account(&account).map_err(bad)?;
-                if let (Some(m), Ok(dir)) = (
-                    self.usage_meters.get(),
-                    codex_accounts::under(port.root(), &account),
-                ) {
-                    m.codex_cache.forget(&dir.to_string_lossy());
-                }
-                eprintln!("codex 계정 삭제: {account}");
-                Ok(json!({}))
-            }
-            "codexAccountActivate" => {
-                let port = self.codex()?;
-                let account = codex_accounts::read_activate(payload).map_err(bad)?;
-                port.activate(account.as_deref()).map_err(bad)?;
-                eprintln!(
-                    "codex 활성 계정: {}",
-                    account.as_deref().unwrap_or("(시스템 기본)")
-                );
                 Ok(json!({}))
             }
             // ── codex 계정 풀(H11b) — claude 풀과 같은 꼴(`<뿌리>/<풀>/<계정>/` + 풀 설정). 화면은 `accounts*{harness:codex}` 로 온다.
@@ -1595,7 +1563,7 @@ fn account_request_alias_any(ty: &str) -> bool {
 }
 
 /// H11a — 하네스 공통 계정 요청(`accounts<동사>` + payload `harness` = 등록부 저장 이름)을 지금의 하네스별 요청 이름으로
-/// 옮긴다. 옛 `claude*`·`codex*` 요청이 아직 몸통이고(H11b 가 화면을 공통 요청으로 옮긴 뒤 H11d 에서 옛 이름을 걷는다),
+/// 옮긴다. 하네스별 `claude*`·`codexPool*` 요청이 몸통이고(옛 `codexAccount*` 화면 요청은 H11d 에서 걷었다),
 /// 그 하네스에 없는 동사·등록부에 없는 하네스는 `None` 이다.
 pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'static str> {
     use harkroom_accounts::AccountHarness::{Claude, Codex};
@@ -1612,7 +1580,7 @@ pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'stat
         (Claude, "Remove") => "claudeAccountRemove",
         (Claude, "PoolRemove") => "claudePoolRemove",
         (Claude, "Usage") => "claudeAccountsProviderUsage",
-        // H11b — codex 도 풀 단위(claude 와 같은 꼴). 옛 `codexAccount*` 는 H11d 까지 옛 화면 몫으로 남는다.
+        // H11b — codex 도 풀 단위(claude 와 같은 꼴). 옛 `codexAccount*` 화면 요청은 H11d 에서 걷었다.
         (Codex, "List") => "codexPoolsList",
         (Codex, "Configure") => "codexPoolsConfigure",
         (Codex, "LoginStart") => "codexPoolLoginStart",
@@ -2708,6 +2676,36 @@ mod account_alias_tests {
                         "{} accounts{v} → {to} 가 REQUEST_TYPES 에 없다",
                         r.id
                     );
+                }
+            }
+        }
+    }
+
+    /// H11d — 옛 「활성 계정 하나」 codex 화면 요청은 걷었다. 입구에서 `unknown-request` 로 거절되고, 어떤 공통
+    /// 요청도 그 이름으로 옮겨 가지 않는다(옮겨 가면 입구는 지나도 몸통이 없다).
+    #[test]
+    fn legacy_codex_account_requests_are_gone() {
+        const GONE: [&str; 4] = [
+            "codexAccountsList",
+            "codexAccountLoginStart",
+            "codexAccountRemove",
+            "codexAccountActivate",
+        ];
+        for ty in GONE {
+            assert!(!REQUEST_TYPES.contains(&ty), "{ty}");
+            assert_eq!(
+                parse_request(&json!({"id":"1","type":ty,"payload":{"account":"a"}}))
+                    .unwrap_err()
+                    .code,
+                DaemonErrorCode::UnknownRequest,
+                "{ty}"
+            );
+        }
+        for r in harkroom_accounts::HARNESS_REGISTRY {
+            let p = json!({ "harness": r.id });
+            for v in ACCOUNT_VERBS {
+                if let Some(to) = account_request_alias(&format!("accounts{v}"), Some(&p)) {
+                    assert!(!GONE.contains(&to), "{} accounts{v} → {to}", r.id);
                 }
             }
         }

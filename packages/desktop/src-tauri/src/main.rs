@@ -687,70 +687,6 @@ async fn harness_accounts_request(
     .await
 }
 
-#[tauri::command]
-async fn codex_accounts_list(
-    app: tauri::AppHandle,
-    community: Option<String>,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
-        conn.codex_accounts_list()
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_login_start(
-    app: tauri::AppHandle,
-    account: String,
-    community: Option<String>,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
-        conn.codex_account_login_start(&account)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_login_cancel(
-    app: tauri::AppHandle,
-    login_id: String,
-    community: Option<String>,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
-        conn.codex_account_login_cancel(&login_id)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_remove(
-    app: tauri::AppHandle,
-    account: String,
-    community: Option<String>,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
-        conn.codex_account_remove(&account)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_activate(
-    app: tauri::AppHandle,
-    account: Option<String>,
-    community: Option<String>,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
-        conn.codex_account_activate(account.as_deref())
-    })
-    .await
-}
-
 // 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력). 웹뷰가 넘기는 것은 서버 URL·에이전트 id·
 // 작업 디렉터리 문자열뿐이고 파일은 데몬이 쓴다 — `runnerShellScope.test.ts` 의 경계 그대로.
 #[tauri::command]
@@ -1339,12 +1275,7 @@ fn main() {
             claude_account_move,
             claude_accounts_provider_usage,
             codex_accounts_provider_usage,
-            codex_accounts_list,
             harness_accounts_request,
-            codex_account_login_start,
-            codex_account_login_cancel,
-            codex_account_remove,
-            codex_account_activate,
             operator_register,
             operator_agents_list,
             operator_agent_set,

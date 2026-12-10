@@ -7,7 +7,7 @@
 //! 정체(이메일·플랜)는 `auth.json` 의 `id_token` 페이로드에서 읽는다(서명 검증 없음 — 화면 이름표로만 쓴다).
 //! 토큰 자체는 이 모듈 밖으로 나가지 않는다. 이메일은 로그에 적지 않는다(계정 이름만).
 //!
-//! 로그인(`codexAccountLoginStart`·`Cancel`)은 `codex_login`(c3c-2), 사용량은 뒤 PR(c3d).
+//! 로그인(`codexPoolLoginStart`·`codexAccountLoginCancel`)은 `codex_login`(c3c-2), 사용량은 뒤 PR(c3d). 옛 화면 요청(목록·시작·지우기·활성)은 H11d 에서 걷었다.
 use base64::Engine;
 use serde_json::{Map, Value, json};
 use std::fs;

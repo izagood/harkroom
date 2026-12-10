@@ -96,13 +96,9 @@ export const REQUEST_TYPES = [
   'claudeAccountMove',
   // 사람이 지나야 하는 관문을 그 계정의 터미널에서 고르게 한다(2026-10-01). 이름만 받는다.
   'claudeAccountOpenTerminal',
-  // codex 계정(2026-09-28). claude 와 달리 풀이 없고 `active.json` 이 한 계정을 가리킨다
-  // (`codexAccounts.ts` 머리 주석). 로그인은 브라우저가 localhost 로 돌아오므로 코드 제출이 없다.
-  'codexAccountsList',
-  'codexAccountLoginStart',
+  // codex 로그인 취소(2026-09-28) — 공통 `accountsLoginCancel{codex}` 의 몸통. 로그인은 브라우저가 localhost 로
+  // 돌아오므로 코드 제출이 없다. 옛 `codexAccount{sList,LoginStart,Remove,Activate}`(활성 계정 하나)는 H11d 에서 걷었다.
   'codexAccountLoginCancel',
-  'codexAccountRemove',
-  'codexAccountActivate',
   // 한도 사용률(2026-09-28, 2단계). CLI 먼저, 실패하면 API — 출처는 같다(`operator/src/usageChain.ts`).
   // payload 가 없다 — 어느 계정을 셀지는 디스크가 정한다.
   'claudeAccountsProviderUsage',
@@ -1188,29 +1184,6 @@ export interface CodexAuthStatus {
   plan?: string;
   /** `auth.json` 의 mtime — 마지막 로그인·토큰 갱신 시각. */
   signedInAtMs?: number;
-}
-
-export interface CodexAccountView {
-  name: string;
-  status: CodexAuthStatus;
-}
-
-export interface CodexAccountsSnapshot {
-  root: string;
-  /** 지금 러너가 쓰는 계정. `null` = 시스템 기본 로그인(`~/.codex`). */
-  active: string | null;
-  /** 시스템 기본 로그인의 상태. 관리 계정이 없을 때 화면의 "시스템 기본값" 줄이 이것이다. */
-  system: CodexAuthStatus;
-  accounts: CodexAccountView[];
-}
-
-export interface CodexAccountRef {
-  account: string;
-}
-
-/** `account: null` 이면 시스템 기본으로 돌린다. */
-export interface CodexAccountActivateParams {
-  account: string | null;
 }
 
 export interface CodexLoginEvent {

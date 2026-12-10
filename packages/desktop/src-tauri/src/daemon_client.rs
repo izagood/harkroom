@@ -2540,27 +2540,6 @@ impl DaemonConnection {
         self.request(ty, body)
     }
 
-    pub fn codex_accounts_list(&self) -> Result<Value, String> {
-        self.request("codexAccountsList", json!({}))
-    }
-
-    pub fn codex_account_login_start(&self, account: &str) -> Result<Value, String> {
-        self.request("codexAccountLoginStart", json!({ "account": account }))
-    }
-
-    pub fn codex_account_login_cancel(&self, login_id: &str) -> Result<Value, String> {
-        self.request("codexAccountLoginCancel", json!({ "loginId": login_id }))
-    }
-
-    pub fn codex_account_remove(&self, account: &str) -> Result<Value, String> {
-        self.request("codexAccountRemove", json!({ "account": account }))
-    }
-
-    /// `None` 이면 시스템 기본 로그인으로 돌린다.
-    pub fn codex_account_activate(&self, account: Option<&str>) -> Result<Value, String> {
-        self.request("codexAccountActivate", json!({ "account": account }))
-    }
-
     // ── 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력) ─────────────────────────
     //
     // "이 머신이 어떤 에이전트를 돌릴 수 있나"는 오퍼레이터의 `operator.json` 이고 그 writer 는
