@@ -199,6 +199,7 @@ pub mod pr_watch_due;
 pub mod pr_watch_status;
 pub mod quota_wait;
 pub mod raster_probe;
+pub mod ref_previews;
 pub mod relay;
 pub mod relay_attention;
 pub mod relay_link;

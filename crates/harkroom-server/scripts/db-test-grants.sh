@@ -282,6 +282,7 @@ TESTS=(
   thread_note_work
   thread_decision_db
   thread_results_db
+  ref_previews_db
   disposal_db
   thread_title_db
   db_retry
