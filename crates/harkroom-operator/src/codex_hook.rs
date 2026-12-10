@@ -180,99 +180,246 @@ fn str_of<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k)?.as_str()
 }
 
-/// TS `checkCodexWorkdir` — 통과면 `None`, 아니면 거절(security W1~W3).
+/// 실행 위치 확인이 거절한 갈래 — 모델 문구와 오퍼레이터 기록에 같은 코드로 싣는다(12-10 homelab: 다섯 갈래가 한 문구로 나가 원인을 못 갈랐다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkdirDeny {
+    /// hook 입력에 `transcript_path`·`tool_use_id`·절대 `cwd` 가 없다.
+    NoTranscript,
+    /// codex 홈·기록·workdir 의 실제 경로를 얻지 못했다.
+    RealpathFailed,
+    /// 기록의 실제 경로가 codex 홈(또는 그 `sessions`) 아래가 아니다.
+    OutsideHome,
+    /// 기록 꼬리를 읽지 못했다.
+    ReadFailed,
+    /// 그 id 의 아직 결과 없는 호출이 꼬리에 정확히 하나 있지 않다.
+    IdNotFound,
+    /// 기록의 `cmd` 가 hook 이 받은 명령과 다르다.
+    CmdMismatch,
+    /// 실행 위치(`workdir`)가 턴 작업 폴더가 아니다.
+    WorkdirMismatch,
+    /// code mode 셀이 표준 꼴에서 떨어졌다(문구는 표준 꼴을 알려 준다).
+    CellForm,
+}
+
+impl WorkdirDeny {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NoTranscript => "no_transcript",
+            Self::RealpathFailed => "realpath_failed",
+            Self::OutsideHome => "outside_home",
+            Self::ReadFailed => "read_failed",
+            Self::IdNotFound => "id_not_found",
+            Self::CmdMismatch => "cmd_mismatch",
+            Self::WorkdirMismatch => "workdir_mismatch",
+            Self::CellForm => "cell_form",
+        }
+    }
+}
+
+/// 거절 하나와 오퍼레이터 기록에 남길 입력 요약. 경로 원문은 담지 않는다 — 기록 파일은 codex 홈 아래면 그 안의 상대 경로,
+/// 아니면 파일 이름만, cwd·workdir 는 있음/같음 여부만(security 와 맞춘 범위).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkdirDenial {
+    pub deny: WorkdirDeny,
+    pub id: String,
+    pub transcript: Option<String>,
+    pub transcript_in_home: Option<bool>,
+    pub cwd_absolute: bool,
+    /// `none`(없음)·`same`·`other` — 셀을 찾아 읽었을 때만.
+    pub workdir: Option<&'static str>,
+}
+
+impl WorkdirDenial {
+    /// 오퍼레이터 기록 한 줄의 갈래 칸(at·turn 은 부르는 쪽이 붙인다).
+    pub fn log_fields(&self) -> Value {
+        serde_json::json!({
+            "event": "codex_pretool_deny",
+            "code": self.deny.code(),
+            "id": self.id,
+            "transcript": self.transcript,
+            "transcriptInHome": self.transcript_in_home,
+            "cwdAbsolute": self.cwd_absolute,
+            "workdir": self.workdir,
+        })
+    }
+}
+
+/// 모델에게 가는 거절 문구 — 갈래 코드만 붙이고 경로는 싣지 않는다. workdir 가 정말 달랐을 때만 workdir 를 빼라고 한다.
+pub fn codex_workdir_reason(deny: WorkdirDeny) -> String {
+    match deny {
+        WorkdirDeny::WorkdirMismatch => {
+            format!("{CODEX_HOOK_WORKDIR_REASON} (code: workdir_mismatch)")
+        }
+        d => format!(
+            "harkroom: could not confirm that this owner-approved command runs in this turn's working folder (code: {}). Do not retry it; report with message.fail which command was blocked and this code.",
+            d.code()
+        ),
+    }
+}
+
+/// 기록 id 는 로그에 짧게만(꼴 밖 글자는 버린다).
+fn safe_id(id: &str) -> String {
+    id.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(80)
+        .collect()
+}
+
+/// `root` 아래(그 자체 말고)면 `prefix/상대 경로`.
+fn under(path: &Path, root: &Path, prefix: &str) -> Option<String> {
+    if path == root {
+        return None;
+    }
+    let rel = path.strip_prefix(root).ok()?;
+    Some(format!("{prefix}{}", rel.to_string_lossy()))
+}
+
+/// TS `checkCodexWorkdir` — 통과면 `None`, 아니면 거절(security W1~W3). 갈래는 `codex_workdir_verdict`.
 pub fn check_codex_workdir(
     input: &Value,
     command: &str,
     codex_home: &str,
     tail_bytes: u64,
 ) -> Option<Value> {
-    let deny = || Some(lane_deny(CODEX_HOOK_WORKDIR_REASON));
-    let (Some(transcript_path), Some(id)) = (
-        str_of(input, "transcript_path"),
-        str_of(input, "tool_use_id"),
-    ) else {
-        return deny();
-    };
-    if id.is_empty() {
-        return deny();
+    codex_workdir_verdict(input, command, codex_home, tail_bytes)
+        .err()
+        .map(|d| lane_deny(&deny_reason(&d, command)))
+}
+
+fn deny_reason(d: &WorkdirDenial, command: &str) -> String {
+    match d.deny {
+        WorkdirDeny::CellForm => codex_code_mode_reason(command),
+        other => codex_workdir_reason(other),
     }
-    let Some(cwd) = str_of(input, "cwd").filter(|c| Path::new(c).is_absolute()) else {
-        return deny();
+}
+
+/// 실행 위치 확인의 갈래 판정. 기록은 codex 홈 아래, 또는 홈의 `sessions` 가 가리키는 실제 폴더 아래여야 한다 — 러너는
+/// 계정 홈의 `sessions` 를 계정 없는 홈의 것으로 링크해 같이 쓴다(`codex_home.rs`, 계정을 넘겨도 스레드가 이어지게).
+pub fn codex_workdir_verdict(
+    input: &Value,
+    command: &str,
+    codex_home: &str,
+    tail_bytes: u64,
+) -> Result<(), WorkdirDenial> {
+    let id = str_of(input, "tool_use_id").unwrap_or("");
+    let cwd = str_of(input, "cwd").filter(|c| Path::new(c).is_absolute());
+    let mut d = WorkdirDenial {
+        deny: WorkdirDeny::NoTranscript,
+        id: safe_id(id),
+        transcript: None,
+        transcript_in_home: None,
+        cwd_absolute: cwd.is_some(),
+        workdir: None,
     };
-    // code mode 셀 꼴에서 떨어졌나 — 그때는 workdir 문구가 아니라 표준 꼴을 알려 주는 문구로 거절한다(security 01:51 조건 1).
-    let form_failed = std::cell::Cell::new(false);
-    let inner = || -> Option<bool> {
-        let home = std::fs::canonicalize(codex_home).ok()?;
-        let transcript = std::fs::canonicalize(transcript_path).ok()?;
-        if transcript == home || !transcript.starts_with(&home) {
-            return Some(false);
-        }
-        let tail = read_tail(&transcript, tail_bytes).ok()?;
-        // code mode(`exec-…` id) — 이 턴의 출력 없는 exec 셀 하나를 정확한 꼴로 읽어 대조한다(`codex_code_mode`).
-        if id.starts_with("exec-") {
-            return Some(match code_mode_verdict(input, command, cwd, id, &tail) {
-                CodeModeVerdict::Pass => true,
-                CodeModeVerdict::Form => {
-                    form_failed.set(true);
-                    false
-                }
-                CodeModeVerdict::Workdir => false,
-            });
-        }
-        let mut matches: Vec<serde_json::Map<String, Value>> = Vec::new();
-        for line in tail.split('\n') {
-            if !line.contains(id) {
-                continue;
+    let fail = |mut d: WorkdirDenial, deny: WorkdirDeny| {
+        d.deny = deny;
+        Err(d)
+    };
+    let Some(transcript_path) = str_of(input, "transcript_path") else {
+        return Err(d);
+    };
+    d.transcript = Path::new(transcript_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned());
+    let Some(cwd) = cwd.filter(|_| !id.is_empty()) else {
+        return Err(d);
+    };
+    let (Ok(home), Ok(transcript)) = (
+        std::fs::canonicalize(codex_home),
+        std::fs::canonicalize(transcript_path),
+    ) else {
+        return fail(d, WorkdirDeny::RealpathFailed);
+    };
+    // 홈의 `sessions` 가 링크면 그 실제 폴더도 홈으로 친다 — 이름이 `sessions` 인 폴더만(링크가 엉뚱한 곳을 가리켜 넓어지지 않게).
+    let sessions = std::fs::canonicalize(Path::new(codex_home).join("sessions"))
+        .ok()
+        .filter(|s| s.file_name().is_some_and(|n| n == "sessions") && s.is_dir());
+    let inside = under(&transcript, &home, "").or_else(|| {
+        sessions
+            .as_ref()
+            .and_then(|s| under(&transcript, s, "sessions/"))
+    });
+    d.transcript_in_home = Some(inside.is_some());
+    let Some(rel) = inside else {
+        return fail(d, WorkdirDeny::OutsideHome);
+    };
+    d.transcript = Some(rel);
+    let Ok(tail) = read_tail(&transcript, tail_bytes) else {
+        return fail(d, WorkdirDeny::ReadFailed);
+    };
+    // code mode(`exec-…` id) — 이 턴의 출력 없는 exec 셀 하나를 정확한 꼴로 읽어 대조한다(`codex_code_mode`).
+    if id.starts_with("exec-") {
+        return match code_mode_verdict(input, command, cwd, id, &tail) {
+            CodeModeVerdict::Pass => Ok(()),
+            CodeModeVerdict::Form => fail(d, WorkdirDeny::CellForm),
+            CodeModeVerdict::Workdir => {
+                d.workdir = Some("other");
+                fail(d, WorkdirDeny::WorkdirMismatch)
             }
-            let Ok(rec) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let payload = rec.get("payload");
-            if rec.get("type").and_then(Value::as_str) != Some("response_item")
-                || payload
-                    .and_then(|p| p.get("call_id"))
-                    .and_then(Value::as_str)
-                    != Some(id)
-            {
-                continue;
-            }
-            let payload = payload?;
-            let ty = payload.get("type").and_then(Value::as_str);
-            // 이미 결과가 적힌 호출 id 는 지금 호출이 아니다.
-            if ty == Some("function_call_output") {
-                return Some(false);
-            }
-            if ty != Some("function_call") {
-                continue;
-            }
-            let args = payload.get("arguments").and_then(Value::as_str)?;
-            let Ok(Value::Object(args)) = serde_json::from_str::<Value>(args) else {
-                return Some(false);
-            };
-            matches.push(args);
-        }
-        if matches.len() != 1 {
-            return Some(false);
-        }
-        let args = &matches[0];
-        match args.get("cmd").and_then(Value::as_str) {
-            Some(c) if js_trim(c) == js_trim(command) => {}
-            _ => return Some(false),
-        }
-        let wd = match args.get("workdir") {
-            None | Some(Value::Null) => return Some(true),
-            Some(Value::String(s)) if !s.is_empty() => s.as_str(),
-            _ => return Some(false),
         };
-        workdir_is_cwd(cwd, wd)
+    }
+    let mut matches: Vec<serde_json::Map<String, Value>> = Vec::new();
+    for line in tail.split('\n') {
+        if !line.contains(id) {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let payload = rec.get("payload");
+        if rec.get("type").and_then(Value::as_str) != Some("response_item")
+            || payload
+                .and_then(|p| p.get("call_id"))
+                .and_then(Value::as_str)
+                != Some(id)
+        {
+            continue;
+        }
+        let Some(payload) = payload else {
+            return fail(d, WorkdirDeny::IdNotFound);
+        };
+        let ty = payload.get("type").and_then(Value::as_str);
+        // 이미 결과가 적힌 호출 id 는 지금 호출이 아니다.
+        if ty == Some("function_call_output") {
+            return fail(d, WorkdirDeny::IdNotFound);
+        }
+        if ty != Some("function_call") {
+            continue;
+        }
+        let Some(args) = payload.get("arguments").and_then(Value::as_str) else {
+            return fail(d, WorkdirDeny::IdNotFound);
+        };
+        let Ok(Value::Object(args)) = serde_json::from_str::<Value>(args) else {
+            return fail(d, WorkdirDeny::IdNotFound);
+        };
+        matches.push(args);
+    }
+    if matches.len() != 1 {
+        return fail(d, WorkdirDeny::IdNotFound);
+    }
+    let args = &matches[0];
+    match args.get("cmd").and_then(Value::as_str) {
+        Some(c) if js_trim(c) == js_trim(command) => {}
+        _ => return fail(d, WorkdirDeny::CmdMismatch),
+    }
+    let wd = match args.get("workdir") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::String(s)) if !s.is_empty() => s.as_str(),
+        _ => {
+            d.workdir = Some("other");
+            return fail(d, WorkdirDeny::WorkdirMismatch);
+        }
     };
-    if inner() == Some(true) {
-        None
-    } else if form_failed.get() {
-        Some(lane_deny(&codex_code_mode_reason(command)))
-    } else {
-        deny()
+    match workdir_is_cwd(cwd, wd) {
+        Some(true) => Ok(()),
+        Some(false) => {
+            d.workdir = Some("other");
+            fail(d, WorkdirDeny::WorkdirMismatch)
+        }
+        None => {
+            d.workdir = Some("other");
+            fail(d, WorkdirDeny::RealpathFailed)
+        }
     }
 }
 
@@ -350,14 +497,23 @@ pub fn decide_codex_hook(raw: &str, spec: &CodexHookSpec) -> Option<Value> {
 }
 
 pub fn decide_codex_hook_with(raw: &str, spec: &CodexHookSpec, tail_bytes: u64) -> Option<Value> {
+    decide_codex_hook_logged(raw, spec, tail_bytes).0
+}
+
+/// `decide_codex_hook_with` 에 실행 위치 거절의 갈래(오퍼레이터 기록용)를 더한다.
+pub fn decide_codex_hook_logged(
+    raw: &str,
+    spec: &CodexHookSpec,
+    tail_bytes: u64,
+) -> (Option<Value>, Option<WorkdirDenial>) {
     let Ok(input) = serde_json::from_str::<Value>(raw) else {
-        return Some(lane_deny(LANE_HOOK_DENY_REASON));
+        return (Some(lane_deny(LANE_HOOK_DENY_REASON)), None);
     };
     let is_bash = str_of(&input, "tool_name") == Some("Bash");
     let file_rules = if is_bash {
         match rules_file_now(&spec.codex_home) {
             Some(r) => r,
-            None => return Some(lane_deny(LANE_HOOK_DENY_REASON)),
+            None => return (Some(lane_deny(LANE_HOOK_DENY_REASON)), None),
         }
     } else {
         vec![]
@@ -369,15 +525,18 @@ pub fn decide_codex_hook_with(raw: &str, spec: &CodexHookSpec, tail_bytes: u64) 
         .cloned()
         .collect();
     if let Some(d) = decide_tail_hook(raw, &spec.rules, &reach) {
-        return Some(d);
+        return (Some(d), None);
     }
     // 여기까지 온 셸 명령 가운데 그 턴 규칙에 맞는 것만 밖으로 나간다(W4) — 그것만 실행 위치를 본다.
     let command = input.get("tool_input").and_then(|t| str_of(t, "command"));
     match command {
         Some(c) if is_bash && lane_bash_allowed(&spec.rules, Some(c)) => {
-            check_codex_workdir(&input, c, &spec.codex_home, tail_bytes)
+            match codex_workdir_verdict(&input, c, &spec.codex_home, tail_bytes) {
+                Ok(()) => (None, None),
+                Err(d) => (Some(lane_deny(&deny_reason(&d, c))), Some(d)),
+            }
         }
-        _ => None,
+        _ => (None, None),
     }
 }
 

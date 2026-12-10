@@ -18,7 +18,9 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::codex_hook::{codex_spec_from_env, decide_codex_hook};
+use crate::codex_hook::{
+    CODEX_TRANSCRIPT_TAIL_BYTES, codex_spec_from_env, decide_codex_hook_logged,
+};
 use crate::hook_cli::{
     HOOK_STDIN_MAX, LANE_HOOK_DENY_REASON, count_turn_denials, decide_hook, decide_lane_hook,
     decide_permission_hook, decide_tail_hook, lane_deny, notify_gate_line, post_tool_output,
@@ -441,8 +443,25 @@ pub fn run_hook(args: &HookArgs, io: &mut HookIo) -> HookOutcome {
             if args.codex {
                 // 값이 있는데 못 풀면 막는다. 값이 없으면 `CODEX_HOME` 의 규칙 파일만으로 판정한다(TS `hookMain`).
                 let spec = codex_spec_from_env(io.env);
+                let log = permission_log_path(
+                    env_nonempty(io, ENV_SOCKET).as_deref(),
+                    &io.temp_dir,
+                    io.now_ms,
+                );
+                let (at, turn) = (iso_from_ms(io.now_ms), permission_turn(io));
                 return blocking_main(io, |raw| match &spec {
-                    Some(s) => decide_codex_hook(raw, s),
+                    Some(s) => {
+                        let (d, why) =
+                            decide_codex_hook_logged(raw, s, CODEX_TRANSCRIPT_TAIL_BYTES);
+                        // 실행 위치 거절은 갈래·입력 요약을 한 줄 남긴다(경로 원문 없이 — `WorkdirDenial`).
+                        if let Some(why) = why {
+                            let mut rec = why.log_fields();
+                            rec["at"] = json!(at);
+                            rec["turn"] = json!(turn);
+                            append_record(&log, &rec);
+                        }
+                        d
+                    }
                     None => Some(lane_deny(LANE_HOOK_DENY_REASON)),
                 });
             }
