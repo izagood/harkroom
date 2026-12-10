@@ -104,6 +104,8 @@ impl Scheduler for NamingScheduler {
 }
 
 fn main() {
+    // Windows: HOME 이 없으면 USERPROFILE 로(스레드를 띄우기 전에). 유닉스는 그대로.
+    harkroom_os::home::fill_home_from_profile();
     // 판만 묻는 호출 — 설정(오퍼레이터가 심는 env)을 읽기 전에 답한다. 로그 머리 없이 stdout 한 줄.
     if std::env::args()
         .nth(1)

@@ -474,3 +474,8 @@ jobs:
       - name: harkroom-runner cargo test (windows)
         working-directory: crates/harkroom-runner
         run: cargo test --locked --no-fail-fast
+
+      # 오퍼레이터 시험(W4) — 유닉스 소켓·권한 비트를 재는 시험은 cfg(unix) 로 빠지고, 나머지는 Windows 에서 돈다.
+      - name: harkroom-operator cargo test (windows)
+        working-directory: crates/harkroom-operator
+        run: cargo test --locked --no-fail-fast

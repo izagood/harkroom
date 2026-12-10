@@ -9,14 +9,15 @@
 //!   번호가 재사용돼도 다른 프로세스에 닿지 않는다(security #3091 W3b 조건).
 //! - `ClosePseudoConsole` 은 conhost 가 남은 출력을 다 쓸 때까지 막힐 수 있다. 출력 관을 읽는 스레드가 도는 동안에만 부른다
 //!   (러너 `pty_turn` 은 읽기 스레드를 `wait` 보다 먼저 세운다).
-//! - .cmd·.bat 은 띄우지 않는다 — `CreateProcessW` 가 cmd.exe 로 넘겨 인자를 다시 해석한다. npm shim 해석은 W4 몫이다.
+//! - .cmd·.bat 은 cmd.exe 로 띄우지 않는다 — `CreateProcessW` 가 cmd.exe 로 넘겨 인자를 다시 해석한다. npm `.cmd` shim 은
+//!   그 대상(`node.exe <스크립트>`)을 직접 띄운다(W4, `exe::resolve_launch_win`).
 
 use std::ffi::{OsStr, c_void};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -40,44 +41,19 @@ use crate::proctree::tree::win::{Job, KILLED_EXIT};
 /// 러너의 「정상 회수」 판정(`turn_run::SIGTERM_EXIT`)이 이 수를 본다.
 const TERMINATED_EXIT: u32 = 143;
 
-fn has_runnable_ext(p: &Path) -> bool {
-    p.extension()
-        .and_then(OsStr::to_str)
-        .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("com"))
+/// `command` 를 `path` 로 풀어 띄울 자리를 돌려준다. 유닉스 execvp 규칙 대신 [`crate::exe::resolve_launch_win`] 규칙이다
+/// (W1 설계 §3.3 + W4): 이름에 `\\`·`/` 가 있으면 절대 경로만, PATH 는 `;` 로 나누고 빈·상대 항목은 버린다, `PATHEXT` 는
+/// 믿지 않고 `.exe`·`.com` 과 npm `.cmd` shim 만 본다. shim 은 cmd.exe 로 띄우지 않고 그 대상(`node.exe <스크립트>`)을 띄운다.
+pub fn resolve_launch(command: &str, path: Option<&str>) -> Option<crate::exe::Launch> {
+    crate::exe::resolve_launch(command, path)
 }
 
-fn is_runnable(p: &Path) -> bool {
-    has_runnable_ext(p) && std::fs::metadata(p).is_ok_and(|m| m.is_file())
-}
-
-/// `command` 를 `path` 로 풀어 띄울 수 있는 절대 경로를 돌려준다. 유닉스 execvp 규칙 대신(W1 설계 §3.3):
-/// - 이름에 `\`·`/` 가 있으면 **절대 경로**만 받는다(확장자가 없으면 `.exe` 를 붙여 본다).
-/// - PATH 는 `;` 로 나누고 빈 항목·상대 항목은 버린다(작업 폴더를 찾지 않는다).
-/// - 확장자는 `PATHEXT` 를 믿지 않고 `.exe`(이미 붙었으면 `.exe`·`.com`)만 본다. .cmd·.bat 은 찾지 않는다.
+/// 바로 띄울 수 있는 `.exe`·`.com` 자리만 돌려준다(유닉스 `resolve_executable` 과 같은 겉). npm shim 처럼 앞붙임 인자가
+/// 필요한 것은 `None` 이다 — 그런 하네스를 `std::process::Command` 로 부르는 곳(버전 묻기 등)은 [`resolve_launch`] 를 써야 한다.
 pub fn resolve_executable(command: &str, path: Option<&str>) -> Option<PathBuf> {
-    let with_exe = |p: PathBuf| -> Option<PathBuf> {
-        if p.extension().is_some() {
-            return is_runnable(&p).then_some(p);
-        }
-        let mut s = p.into_os_string();
-        s.push(".exe");
-        let p = PathBuf::from(s);
-        is_runnable(&p).then_some(p)
-    };
-    if command.contains(['\\', '/']) {
-        let p = PathBuf::from(command);
-        return if p.is_absolute() { with_exe(p) } else { None };
-    }
-    if command.is_empty() {
-        return None;
-    }
-    path.unwrap_or("")
-        .split(';')
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-        .map(Path::new)
-        .filter(|d| d.is_absolute())
-        .find_map(|d| with_exe(d.join(command)))
+    resolve_launch(command, path)
+        .filter(|l| l.args.is_empty())
+        .map(|l| l.program)
 }
 
 /// 유닉스와 같은 이름의 잠금. Windows PTY spawn 은 물려줄 핸들이 없어 줄 세울 필요가 없지만, 「fd 를 막 열고 띄우는」
@@ -384,14 +360,21 @@ pub fn spawn_pty(spec: &SpawnSpec<'_>, kill_grace: Duration) -> Result<PtyProces
             path: path.map(str::to_string),
         })
     };
-    if resolve_executable(spec.harness, path).is_none() {
+    if resolve_launch(spec.harness, path).is_none() {
         return Err(not_found());
     }
-    let program = resolve_executable(spec.command, path).ok_or_else(not_found)?;
+    let launch = resolve_launch(spec.command, path).ok_or_else(not_found)?;
     let io_err = SpawnError::Io;
 
-    let app = wide(program.as_os_str()).map_err(io_err)?;
-    let mut cmdline = command_line(spec.command, spec.args).map_err(io_err)?;
+    let app = wide(launch.program.as_os_str()).map_err(io_err)?;
+    // shim 을 풀었으면 argv[0] 은 실제로 띄우는 node.exe 이고, 스크립트가 첫 인자로 앞에 붙는다.
+    let mut cmdline = if launch.args.is_empty() {
+        command_line(spec.command, spec.args)
+    } else {
+        let args: Vec<String> = launch.args.iter().chain(spec.args).cloned().collect();
+        command_line(&launch.program.to_string_lossy(), &args)
+    }
+    .map_err(io_err)?;
     let env = env_block(
         spec.env,
         &pty_env_defaults(spec.env, std::env::var("LANG").ok().as_deref()),
@@ -614,11 +597,12 @@ mod tests {
     fn resolve_skips_relative_and_cmd() {
         let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         let sys32 = format!(r"{sys}\System32");
-        let found = resolve_executable("cmd", Some(&format!(".;;relative;{sys32}"))).unwrap();
-        assert!(found.is_absolute());
-        assert!(resolve_executable("cmd", Some(".;relative")).is_none());
-        assert!(resolve_executable(r"relative\cmd.exe", Some(&sys32)).is_none());
-        assert!(resolve_executable(&format!(r"{sys32}\cmd"), None).is_some());
+        let found = resolve_launch("cmd", Some(&format!(".;;relative;{sys32}"))).unwrap();
+        assert!(found.program.is_absolute());
+        assert!(found.args.is_empty());
+        assert!(resolve_launch("cmd", Some(".;relative")).is_none());
+        assert!(resolve_launch(r"relative\cmd.exe", Some(&sys32)).is_none());
+        assert!(resolve_launch(&format!(r"{sys32}\cmd"), None).is_some());
     }
 
     /// ConPTY 로 `cmd /c echo` 왕복 — 출력이 오고 EOF 로 끝나며 종료 코드가 보인다(W1 W3 완료 조건).

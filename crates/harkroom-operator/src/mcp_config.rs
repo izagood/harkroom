@@ -107,9 +107,12 @@ pub fn without_missing_avcs(
     is_exec: &dyn Fn(&Path) -> bool,
 ) -> bool {
     let found = path.is_some_and(|p| {
-        p.split(':')
-            .filter(|d| !d.is_empty())
-            .any(|d| is_exec(&Path::new(d).join("avcs")))
+        let dirs = harkroom_os::exe::path_dirs(p);
+        if cfg!(windows) {
+            harkroom_os::exe::resolve_launch_win("avcs", &dirs).is_some()
+        } else {
+            dirs.iter().any(|d| is_exec(&d.join("avcs")))
+        }
     });
     !found && mcp_servers.shift_remove("avcs").is_some()
 }

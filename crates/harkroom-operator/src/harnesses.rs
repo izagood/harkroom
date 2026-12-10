@@ -54,6 +54,17 @@ fn credential_file(harness: &str, env: &dyn Fn(&str) -> Option<String>, home: &P
     }
 }
 
+/// `dirs` 중 하나에 `bin` 이 있는가. 유닉스는 그 이름의 파일(`exists`), Windows 는 러너가 실제로 띄울 수 있는 것만 친다 —
+/// `<bin>.exe` 또는 npm `<bin>.cmd` shim(`harkroom_os::exe::resolve_launch_win`, 띄우는 규칙과 같음). `.bat`·모양이 다른
+/// `.cmd` 는 installed 가 아니다(있다고 올렸다가 턴에서 「못 찾음」이 나는 것보다 없다고 하는 쪽).
+fn bin_in(dirs: &[PathBuf], bin: &str, exists: &dyn Fn(&Path) -> bool) -> bool {
+    if cfg!(windows) {
+        harkroom_os::exe::resolve_launch_win(bin, dirs).is_some()
+    } else {
+        dirs.iter().any(|d| exists(&d.join(bin)))
+    }
+}
+
 /// TS `detectHarnesses` — `{ "<harness>": { installed, loggedIn } }`.
 /// `path` 는 로그인 셸 PATH — `None` 이면 PATH 로는 아무것도 installed 가 아니다.
 pub fn detect_harnesses(
@@ -62,14 +73,12 @@ pub fn detect_harnesses(
     home: &Path,
     exists: &dyn Fn(&Path) -> bool,
 ) -> Map<String, Value> {
-    let dirs: Vec<&str> = path
-        .map(|p| p.split(':').filter(|d| !d.is_empty()).collect())
-        .unwrap_or_default();
+    let dirs: Vec<PathBuf> = path.map(harkroom_os::exe::path_dirs).unwrap_or_default();
     let mut out = Map::new();
     for (harness, bin) in HARNESS_BINARIES {
-        let mut installed = dirs.iter().any(|d| exists(&Path::new(d).join(bin)));
+        let mut installed = bin_in(&dirs, bin, exists);
         if !installed && let Some(rel) = fallback_bin_dir(harness) {
-            installed = exists(&home.join(rel).join(bin));
+            installed = bin_in(&[home.join(rel)], bin, exists);
         }
         let logged_in = exists(&credential_file(harness, env, home))
             || (harness == "pi"
@@ -111,6 +120,8 @@ mod tests {
         }
     }
 
+    /// 유닉스 경로 꼴의 가짜 파일 표 — Windows 는 실제 파일로 재는 `windows_bin_rules` 가 맡는다.
+    #[cfg(not(windows))]
     #[test]
     fn path_fallback_and_credentials_match_ts_table() {
         let v = run(
@@ -149,5 +160,37 @@ mod tests {
         assert_eq!(v["claude-code"]["loggedIn"], json!(true));
         assert_eq!(v["pi"]["loggedIn"], json!(true));
         assert_eq!(v["omp"]["loggedIn"], json!(true));
+    }
+
+    /// Windows 규칙: `.exe`·npm shim 은 installed, `.bat`·확장자 없는 파일은 아니다. 자격증명 판정은 OS 와 같다.
+    #[cfg(windows)]
+    #[test]
+    fn windows_bin_rules() {
+        let root = std::env::temp_dir().join(format!(
+            "harkroom-harness-{}-{}",
+            std::process::id(),
+            harkroom_os::rand::hex(8).unwrap()
+        ));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(bin.join("node_modules").join("c")).unwrap();
+        std::fs::write(bin.join("claude.exe"), "").unwrap();
+        std::fs::write(bin.join("node.exe"), "").unwrap();
+        std::fs::write(bin.join("node_modules").join("c").join("x.js"), "").unwrap();
+        std::fs::write(
+            bin.join("codex.cmd"),
+            "@ECHO off\r\nSET \"_prog=node\"\r\n\"%_prog%\"  \"%dp0%\\node_modules\\c\\x.js\" %*\r\n",
+        )
+        .unwrap();
+        std::fs::write(bin.join("opencode.bat"), "").unwrap();
+        std::fs::write(bin.join("kilo"), "").unwrap();
+        let path = format!("relative;{}", bin.display());
+        let v = Value::Object(detect_harnesses(Some(&path), &|_| None, &root, &|p| {
+            p.exists()
+        }));
+        assert_eq!(v["claude-code"]["installed"], json!(true));
+        assert_eq!(v["codex"]["installed"], json!(true));
+        assert_eq!(v["opencode"]["installed"], json!(false));
+        assert_eq!(v["kilo"]["installed"], json!(false));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

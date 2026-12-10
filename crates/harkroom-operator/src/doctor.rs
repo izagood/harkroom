@@ -151,7 +151,7 @@ pub fn judge(f: &Facts) -> Vec<Check> {
         Some(p) => check(
             "로그인 PATH",
             Level::Ok,
-            format!("{shell} — {}곳", p.split(':').filter(|d| !d.is_empty()).count()),
+            format!("{shell} — {}곳", harkroom_os::exe::path_dirs(p).len()),
         ),
         None => check(
             "로그인 PATH",
@@ -364,11 +364,15 @@ fn executable(p: &Path) -> bool {
     harkroom_os::exe::is_executable_file(p)
 }
 
-/// PATH 에서 실행 가능한 `bin` 의 첫 자리.
+/// PATH 에서 실행 가능한 `bin` 의 첫 자리. Windows 는 `<bin>.exe`(·npm shim)를 띄우는 규칙으로 찾는다.
 pub fn find_on_path(path: &str, bin: &str, is_exec: &dyn Fn(&Path) -> bool) -> Option<String> {
-    path.split(':')
-        .filter(|d| !d.is_empty())
-        .map(|d| Path::new(d).join(bin))
+    let dirs = harkroom_os::exe::path_dirs(path);
+    if cfg!(windows) {
+        return harkroom_os::exe::resolve_launch_win(bin, &dirs)
+            .map(|l| l.program.to_string_lossy().into_owned());
+    }
+    dirs.iter()
+        .map(|d| d.join(bin))
         .find(|p| is_exec(p))
         .map(|p| p.to_string_lossy().into_owned())
 }

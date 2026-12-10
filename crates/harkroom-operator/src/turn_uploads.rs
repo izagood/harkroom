@@ -199,8 +199,8 @@ pub fn read_workspace_file(
     // Windows 는 재분석 지점(링크·정션)을 열지 않는다. 일반 파일이 아니어도 여기서 거절돼 `read_failed` 가 된다.
     #[cfg(windows)]
     let opened = harkroom_os::privfs::open_read_nofollow(&resolved);
-    let mut f: File = opened
-        .map_err(|_| refuse("read_failed", format!("could not open {path}")))?;
+    let mut f: File =
+        opened.map_err(|_| refuse("read_failed", format!("could not open {path}")))?;
     let meta = f
         .metadata()
         .map_err(|_| refuse("read_failed", format!("could not read {path}")))?;

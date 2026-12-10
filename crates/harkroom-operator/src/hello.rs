@@ -6,9 +6,13 @@
 //! **아직 옮기지 않은 것**: 회수 중 세대(retiring) 러너의 announce(러너 표에 그 개념이 아직 없다 — s21c adoptRunner 와 함께),
 //! `sessions`(러너 링크 다중화기 — s21b 전까지 빈 배열). harness 별 `models` 는 G5 에서 옮겼다 — `harness_models.rs` 가 재고 serve.rs 가 싣는다.
 
+#[cfg(not(windows))]
 use std::io::Read;
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(windows))]
+use std::time::Instant;
 
 use harkroom_proto::p2::{OperatorToServerFrame, ProtocolOne, RunnerAnnounce};
 use serde_json::{Map, Value, json};
@@ -243,8 +247,16 @@ pub fn parse_login_path(stdout: &str) -> Option<String> {
     line.contains('/').then(|| line.to_string())
 }
 
+/// Windows 에는 로그인 셸이 없다 — 이 프로세스의 PATH(로그온 때 사용자·시스템 PATH 를 합친 값)를 그대로 쓴다.
+/// 앱을 띄운 뒤 설치한 하네스는 오퍼레이터를 다시 띄워야 보인다(Explorer 가 물려준 PATH 가 그때 것이다).
+#[cfg(windows)]
+pub fn read_login_path(_shell: Option<&str>, _timeout: Duration) -> Option<String> {
+    std::env::var("PATH").ok().filter(|p| !p.trim().is_empty())
+}
+
 /// TS `readLoginPath` — `$SHELL -lc 'echo "$PATH"'`(없으면 /bin/sh), 시간 넘기면 죽이고 `None`.
 /// launchd 아래서 뜬 오퍼레이터는 로그인 셸 PATH 를 물려받지 않는다 — 이것이 없으면 러너가 `claude` 를 못 찾는다.
+#[cfg(not(windows))]
 pub fn read_login_path(shell: Option<&str>, timeout: Duration) -> Option<String> {
     let shell = shell.filter(|s| !s.is_empty()).unwrap_or("/bin/sh");
     let mut child = Command::new(shell)
@@ -471,6 +483,7 @@ mod tests {
         assert_eq!(parse_login_path(""), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn login_path_reads_real_shell_and_times_out() {
         let p = read_login_path(Some("/bin/sh"), Duration::from_secs(5)).expect("sh 의 PATH");

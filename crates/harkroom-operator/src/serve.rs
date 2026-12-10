@@ -842,8 +842,9 @@ pub fn spawn_server_link(
             claude_config: mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf)),
             oauth,
             mcp_dir: operator_dir.join("mcp"),
+            // 셸 글(hook 명령·허용 규칙·지시문)에 들어간다 — Windows 드라이브 경로는 `/` 로(Git Bash 가 `\` 를 푼다).
             operator_bin: std::env::current_exe()
-                .map(|p| p.to_string_lossy().into_owned())
+                .map(|p| harkroom_os::exe::shell_path(&p.to_string_lossy()))
                 .unwrap_or_default(),
             // 러너 env 의 PATH 와 같은 규칙(`assignments`): 로그인 PATH 가 있으면 그것, 없으면 물려받는 이 프로세스의 PATH.
             harness_path: assign_login_path

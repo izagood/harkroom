@@ -100,6 +100,8 @@ fn hook_entry(argv: &[String]) -> ! {
 }
 
 fn main() {
+    // Windows: HOME 이 없으면 USERPROFILE 로(스레드를 띄우기 전에). 유닉스는 그대로.
+    harkroom_os::home::fill_home_from_profile();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some(a) if harkroom_proto::version_line::is_version_arg(a) => {
