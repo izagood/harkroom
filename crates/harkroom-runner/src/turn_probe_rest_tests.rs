@@ -294,6 +294,7 @@ struct CountIo {
 }
 
 impl ProbeIo for CountIo {
+    fn apply_silence(&mut self, _kill: bool) {}
     fn now_ms(&self) -> i64 {
         0
     }
@@ -433,6 +434,7 @@ fn tick_stops_when_ended_and_probes_otherwise() {
 fn probe_loop_runs_until_fenced() {
     struct Shared(Arc<Mutex<usize>>);
     impl ProbeIo for Shared {
+        fn apply_silence(&mut self, _kill: bool) {}
         fn now_ms(&self) -> i64 {
             0
         }

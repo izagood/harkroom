@@ -14,6 +14,7 @@ struct Fake {
     calls: Vec<String>,
     actions: Vec<EndAction>,
     stalls: Vec<StallVerdict>,
+    silences: Vec<bool>,
     recorded_since: Option<i64>,
 }
 
@@ -94,6 +95,10 @@ impl ProbeIo for Fake {
     fn apply_stall(&mut self, verdict: StallVerdict) {
         self.hit("apply_stall");
         self.stalls.push(verdict);
+    }
+    fn apply_silence(&mut self, kill: bool) {
+        self.hit("apply_silence");
+        self.silences.push(kill);
     }
 }
 
@@ -379,4 +384,30 @@ fn probe_state_debug_hides_screen_text() {
     let dbg = format!("{probe:?}");
     assert!(!dbg.contains("sk-비밀값"), "{dbg}");
     assert!(dbg.contains("<가림 10자>"), "{dbg}");
+}
+
+/// 무발화 시계 — 사람을 기다리는 턴(확인 창)도 예산이 차면 거둔다. 정지 판정은 그때 쉬므로 이 시계가 유일한 끝이다.
+#[test]
+fn silence_clock_cuts_gate_waiting_turn_after_budget() {
+    let mut end = live();
+    end.awaiting_human = true;
+    let mut probe = ProbeState {
+        turn_started_at_ms: 1_000,
+        ..ProbeState::default()
+    };
+    let mut io = Fake {
+        now: 1_000 + 30 * 60_000 - 1,
+        ..Fake::default()
+    };
+    assert_eq!(run(&mut end, &mut probe, &mut io), CycleOutcome::Again);
+    assert!(io.silences.is_empty());
+    let mut io = Fake {
+        now: 1_000 + 30 * 60_000,
+        ..Fake::default()
+    };
+    assert_eq!(run(&mut end, &mut probe, &mut io), CycleOutcome::Stop);
+    assert_eq!(io.silences, [true]);
+    assert!(end.silenced);
+    // 정지 판정까지 가지 않는다(실패 문장은 「무발화」 하나).
+    assert!(!io.called("apply_stall"));
 }

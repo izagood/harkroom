@@ -177,7 +177,7 @@ fn silent_turn_delegated_only_reacts() {
         &mut io,
     )
     .unwrap();
-    assert_eq!(io.calls[2], "react c men ✅");
+    assert_eq!(io.calls[2], "react c men ⏳");
     assert!(!io.calls.iter().any(|c| c.starts_with("fail")));
 }
 

@@ -215,9 +215,14 @@ pub mod codex {
         }
     }
 
+    /// 멘션 턴의 승인 정책 — 늘 `never`. 멘션 턴은 사람이 터미널을 보지 않으므로 codex 가 샌드박스 밖 실행 승인
+    /// (`require_escalated`)을 물으면 아무도 답하지 않아 턴이 끝없이 선다(2026-12-10 실측: 두 턴이 승인 대기로 멈춤).
+    /// `never` 면 막힌 명령은 곧바로 실패 결과로 모델에 돌아가고, 모델은 `permission.request` 카드나 `message.fail` 로 사람에게 넘긴다.
+    pub const MENTION_APPROVAL_POLICY: &str = "approval_policy=\"never\"";
+
     /// `-s` 가 아니라 `-c sandbox_mode=` — `-s` 는 `exec resume` 에서 파싱 오류(codex-cli 0.148 실측).
     pub fn permission(p: MentionPermission) -> Vec<String> {
-        match p {
+        let mut out = match p {
             MentionPermission::Auto => v(&[
                 "-c",
                 "sandbox_mode=\"workspace-write\"",
@@ -225,7 +230,9 @@ pub mod codex {
                 "mcp_servers.harkroom.default_tools_approval_mode=\"approve\"",
             ]),
             MentionPermission::Readonly => v(&["-c", "sandbox_mode=\"read-only\""]),
-        }
+        };
+        out.extend(v(&["-c", MENTION_APPROVAL_POLICY]));
+        out
     }
 
     fn json<T: serde::Serialize + ?Sized>(x: &T) -> String {
@@ -891,8 +898,26 @@ mod tests {
         assert_eq!(a[1], "sandbox_mode=\"workspace-write\"");
         assert_eq!(
             codex::permission(MentionPermission::Readonly),
-            ["-c", "sandbox_mode=\"read-only\""]
+            [
+                "-c",
+                "sandbox_mode=\"read-only\"",
+                "-c",
+                "approval_policy=\"never\""
+            ]
         );
+    }
+
+    /// 멘션 턴은 사람이 안 본다 — 어떤 권한이든 승인 요청(escalation)을 못 내게 `approval_policy="never"` 를 싣는다.
+    #[test]
+    fn codex_mention_never_asks_for_approval() {
+        for p in [MentionPermission::Auto, MentionPermission::Readonly] {
+            let a = codex::permission(p);
+            assert!(
+                a.windows(2)
+                    .any(|w| w == ["-c", "approval_policy=\"never\""]),
+                "{p:?}: {a:?}"
+            );
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ struct Io {
 }
 
 impl ProbeIo for Io {
+    fn apply_silence(&mut self, _kill: bool) {}
     fn now_ms(&self) -> i64 {
         1_000
     }
@@ -189,6 +190,7 @@ struct BusyIo {
 }
 
 impl ProbeIo for BusyIo {
+    fn apply_silence(&mut self, _kill: bool) {}
     fn now_ms(&self) -> i64 {
         1_000
     }
@@ -290,6 +292,7 @@ struct ClockFiresIo {
 }
 
 impl ProbeIo for ClockFiresIo {
+    fn apply_silence(&mut self, _kill: bool) {}
     fn now_ms(&self) -> i64 {
         1_000
     }
