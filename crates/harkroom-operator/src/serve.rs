@@ -252,13 +252,23 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                         &codex_root,
                         |k| std::env::var(k).ok(),
                     ) {
-                        Ok(pools_path) => {
-                            state.set_codex_pools(crate::claude_accounts::ClaudeAccounts::pooled(
+                        Ok(pools_path) => state.set_codex_pools(
+                            crate::claude_accounts::ClaudeAccounts::pooled(
                                 codex_root.clone(),
                                 pools_path,
                                 Box::new(crate::codex_accounts::status_from_disk),
-                            ))
-                        }
+                            )
+                            .with_first_write_seed({
+                                let home = home.clone();
+                                Box::new(move || {
+                                    harkroom_accounts::legacy_default_pool_seed(
+                                        harkroom_accounts::AccountHarness::Codex,
+                                        |k| std::env::var(k).ok(),
+                                        std::path::Path::new(&home),
+                                    )
+                                })
+                            }),
+                        ),
                         Err(e) => eprintln!("codex 계정 풀을 배선하지 않는다: {e}"),
                     }
                     // 옮긴 뒤면 옛 codex 요청(목록·로그인·삭제)은 `default` 풀 폴더를 다룬다. `active.json` 은 뿌리에 그대로 둔다.

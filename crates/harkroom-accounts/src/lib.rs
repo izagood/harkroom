@@ -903,6 +903,28 @@ fn codex_default_pool_account(
     })
 }
 
+/// 풀 설정 파일을 **처음** 쓸 때 예약 풀 [`CODEX_DEFAULT_POOL`] 로 먼저 세울 계정(C1) — 옛 꼴(`legacy` 가
+/// [`LegacyLayout::FlatActive`])인 하네스에서 풀 설정이 없을 때 「계정 하나짜리 기본 풀」로 대신 풀리던 그 계정 이름이다.
+///
+/// 화면에서 첫 풀을 만들면 풀 설정 파일이 생기고, 파일이 있으면 대신 풀기는 없어진다 — 그 전에 이 계정을
+/// `<뿌리>/default/<계정>` + `order.default` 로 진짜 풀에 세워야 서버의 `default` 풀 자격이 계속 풀린다.
+/// 풀 설정 파일이 이미 있거나, 대신 풀 계정이 없거나(로그인 흔적 없음 포함), 옛 꼴이 없는 하네스면 `None`.
+pub fn legacy_default_pool_seed(
+    harness: AccountHarness,
+    get: impl Fn(&str) -> Option<String>,
+    home: &Path,
+) -> Option<String> {
+    if harness.spec().legacy != LegacyLayout::FlatActive {
+        return None;
+    }
+    let root = accounts_root(harness, &get, home);
+    let pools = pools_file_path(harness, &root, &get).ok()?;
+    if fs::symlink_metadata(&pools).is_ok() {
+        return None;
+    }
+    codex_default_pool_account(&root, &get).map(|a| a.name)
+}
+
 /// [`claude_named_pool_known`] 의 하네스판 — 어느 하네스든 **같은 넷**이 다 맞을 때만 참이다: 풀 설정 파일이 있고
 /// 해석된다 · 그 이름이 풀 목록(뿌리 아래 디렉터리)에 있다 · 해석한 lane 의 풀이 그 이름이다 · 계정이 하나 이상이다.
 ///
