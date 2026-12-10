@@ -386,7 +386,7 @@ fn remove_stale_links(
     let Ok(entries) = fs::read_dir(harness_dir) else {
         return Ok(());
     };
-    let prefix = skills_dir.to_string_lossy();
+    let prefix = without_verbatim(skills_dir);
     for e in entries.flatten() {
         let name = e.file_name();
         if wanted.contains(name.to_string_lossy().as_ref()) {
@@ -402,11 +402,27 @@ fn remove_stale_links(
         let Ok(target) = fs::read_link(&link_path) else {
             continue;
         };
-        if target.to_string_lossy().starts_with(prefix.as_ref()) {
+        if without_verbatim(&target).starts_with(prefix.as_str()) {
             rm_rf(&link_path)?;
         }
     }
     Ok(())
+}
+
+/// 앞머리 비교용 글자 — Windows 는 같은 자리를 `\\?\C:\…`(verbatim)와 `C:\…` 두 꼴로 돌려줄 수 있어(canonicalize·
+/// read_link) 그 접두를 떼고 견준다. 유닉스는 그대로다.
+fn without_verbatim(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return rest.to_owned();
+        }
+    }
+    s.into_owned()
 }
 
 /// 정본 `linkSkill` — 링크가 이미 올바르면 그대로 두고, 아니면(없거나·파일이거나·다른 곳을 가리키면) 다시 건다.

@@ -162,11 +162,11 @@ fn opencode_lane_sets_xdg_test_home_and_gh() {
     let env = child_env(&i, &BTreeMap::new(), Path::new(HOME)).unwrap();
     assert_eq!(env["XDG_CONFIG_HOME"], jp("/oc", "config"));
     assert_eq!(env["XDG_DATA_HOME"], jp("/oc", "data"));
-    assert_eq!(env["XDG_STATE_HOME"], "/oc/state");
-    assert_eq!(env["OPENCODE_TEST_HOME"], "/oc/lane-home");
+    assert_eq!(env["XDG_STATE_HOME"], jp("/oc", "state"));
+    assert_eq!(env["OPENCODE_TEST_HOME"], jp("/oc", "lane-home"));
     assert_eq!(env["OPENCODE_DISABLE_PROJECT_CONFIG"], "1");
     assert_eq!(env[GH_CONFIG_DIR_ENV], "/h/.config/gh");
-    assert_eq!(env["PATH"], "/h/.opencode/bin");
+    assert_eq!(env["PATH"], jp("/h", ".opencode/bin"));
 }
 
 #[test]
@@ -190,8 +190,8 @@ fn pi_and_omp_homes() {
     let mut o = ChildEnvInput::new(Omp);
     o.omp_home = Some(Path::new("/omp"));
     let env = child_env(&o, &p, Path::new(HOME)).unwrap();
-    assert_eq!(env["HOME"], "/omp/home");
-    assert_eq!(env["PI_CODING_AGENT_DIR"], "/omp/agent");
+    assert_eq!(env["HOME"], jp("/omp", "home"));
+    assert_eq!(env["PI_CODING_AGENT_DIR"], jp("/omp", "agent"));
     assert!(!env.contains_key("OMP_PROFILE"));
     // PATH 뒤 자리는 러너의 홈 기준이다(omp 가 옮긴 HOME 이 아니다).
     assert_eq!(env["PATH"], "/usr/bin:/h/.local/bin");

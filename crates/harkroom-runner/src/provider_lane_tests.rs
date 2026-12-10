@@ -599,6 +599,13 @@ fn only_env_scrubbing_harness_takes_this_path() {
 
 // ── writeOpencodeLaneTurnConfig ──
 
+/// 이 OS 에서 절대 경로인 키 자리 — `/secrets/k` 는 Windows 에서 절대가 아니다(드라이브 없음).
+const ABS_KEY: &str = if cfg!(windows) {
+    r"C:\secrets\k"
+} else {
+    "/secrets/k"
+};
+
 /// provider 주소·키 파일 참조 말고는 아무 칸도 쓰지 않는다(권한 칸 없음)
 #[test]
 fn opencode_lane_turn_config_writes_only_provider_fields() {
@@ -609,7 +616,7 @@ fn opencode_lane_turn_config_writes_only_provider_fields() {
         "m1",
         OpencodeLaneTarget {
             base_url: "https://gateway.example",
-            key_path: "/secrets/k",
+            key_path: ABS_KEY,
         },
     )
     .unwrap();
@@ -620,7 +627,7 @@ fn opencode_lane_turn_config_writes_only_provider_fields() {
     assert_eq!(obj_keys(&doc["provider"]["harkroom-lane"]), ["options"]);
     assert_eq!(
         doc["provider"]["harkroom-lane"]["options"],
-        json!({ "baseURL": "https://gateway.example/v1", "apiKey": "{file:/secrets/k}" })
+        json!({ "baseURL": "https://gateway.example/v1", "apiKey": format!("{{file:{ABS_KEY}}}") })
     );
     // 받는 칸이 주소·키 경로 둘뿐이다 — 다른 것을 넣을 길이 없다(정본 `length === 3`).
     let _: fn(&Path, &str, OpencodeLaneTarget<'_>) -> Result<PathBuf, LaneFileError> =
@@ -659,7 +666,7 @@ fn sweep_removes_leftover_turn_files() {
         "old",
         OpencodeLaneTarget {
             base_url: "https://g.example",
-            key_path: "/k",
+            key_path: ABS_KEY,
         },
     )
     .unwrap();

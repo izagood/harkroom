@@ -85,8 +85,35 @@ fn be(b: &[u8], at: usize, n: usize) -> Option<i64> {
 }
 
 pub fn load(name: &str) -> Option<Zone> {
+    if let Some(z) = fixed_utc(name) {
+        return Some(z);
+    }
     let bytes = std::fs::read(zone_path(name)?).ok()?;
     parse_tzif(&bytes)
+}
+
+/// UTC 별칭은 zoneinfo 파일 없이 오프셋 0 으로 읽는다 — Windows 에는 `/usr/share/zoneinfo` 가 없어서
+/// `7pm (UTC)` 같은 한도 시각도 못 읽던 것을 막는다. 유닉스에서도 그 파일 내용과 같은 값이다.
+fn fixed_utc(name: &str) -> Option<Zone> {
+    const ALIASES: [&str; 8] = [
+        "UTC",
+        "Etc/UTC",
+        "GMT",
+        "Etc/GMT",
+        "UCT",
+        "Etc/UCT",
+        "Universal",
+        "Zulu",
+    ];
+    ALIASES
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case(name))
+        .then(|| Zone {
+            trans: Vec::new(),
+            idx: Vec::new(),
+            offs: vec![0],
+            rule: None,
+        })
 }
 
 pub fn parse_tzif(b: &[u8]) -> Option<Zone> {
@@ -273,5 +300,19 @@ impl Zone {
             },
             Some(i) => self.offs[usize::from(self.idx[i])],
         }
+    }
+}
+
+#[cfg(test)]
+mod fixed_utc_tests {
+    use super::*;
+
+    #[test]
+    fn utc_aliases_need_no_zoneinfo_file() {
+        for name in ["UTC", "utc", "Etc/UTC", "GMT", "Zulu"] {
+            assert_eq!(fixed_utc(name).expect(name).offset_at(1_790_617_500), 0);
+        }
+        assert!(fixed_utc("Asia/Seoul").is_none());
+        assert!(fixed_utc("UTC/../x").is_none());
     }
 }

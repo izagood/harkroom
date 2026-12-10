@@ -433,14 +433,17 @@ fn resolve_from(base: &Path, p: &Path) -> PathBuf {
     } else {
         base.join(p)
     };
-    let mut out = PathBuf::from("/");
+    // 드라이브(Prefix)·루트를 지킨다 — Windows 에서 `C:\` 를 버리면 다른 자리를 본다. 유닉스는 예전과 같다.
+    let mut out = PathBuf::new();
     for c in joined.components() {
         match c {
             std::path::Component::ParentDir => {
-                out.pop();
+                if out.parent().is_some() {
+                    out.pop();
+                }
             }
-            std::path::Component::Normal(s) => out.push(s),
-            _ => {}
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
         }
     }
     out

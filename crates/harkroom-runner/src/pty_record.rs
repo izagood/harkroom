@@ -262,7 +262,10 @@ mod tests {
         }
         // Windows: 파일·폴더가 나·SYSTEM 에게만 열린 DACL 인지 본다(유닉스 0600·0700 자리).
         #[cfg(windows)]
-        harkroom_os::privfs::check_owned_private_dir(&d).unwrap();
+        {
+            harkroom_os::privfs::check_owned_private_dir(&d).unwrap();
+            harkroom_os::privfs::open_read_owned_private(&f).unwrap();
+        }
         let body = fs::read_to_string(&f).unwrap();
         let lines: Vec<Value> = body
             .lines()
@@ -297,7 +300,8 @@ mod tests {
     #[test]
     fn prunes_to_keep_newest_casts_only() {
         let d = tmp("prune");
-        fs::create_dir_all(&d).unwrap();
+        // 녹화는 나만 열린 폴더에서만 켜진다(Windows DACL) — 시험 폴더도 그렇게 만든다.
+        harkroom_os::privfs::create_dir_all_private(&d).unwrap();
         for i in 0..PTY_RECORD_KEEP + 5 {
             fs::write(d.join(format!("2000-01-01T00-00-{i:02}-000Z-x-1.cast")), "").unwrap();
         }

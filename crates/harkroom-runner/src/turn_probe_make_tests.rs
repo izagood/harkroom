@@ -312,10 +312,20 @@ fn opencode_query_env_is_the_allow_list_plus_isolated_xdg() {
         env["XDG_DATA_HOME"],
         Path::new("/oc").join("data").to_string_lossy()
     );
-    assert_eq!(env["XDG_STATE_HOME"], "/oc/state");
+    assert_eq!(
+        env["XDG_STATE_HOME"],
+        Path::new("/oc").join("state").to_string_lossy()
+    );
     // 프로젝트 설정 끄기 스위치와 하네스 PATH(설치 관례 자리 덧붙임).
     assert_eq!(env["OPENCODE_DISABLE_PROJECT_CONFIG"], "1");
-    assert_eq!(env["PATH"], "/usr/bin:/bin:/h/.opencode/bin");
+    assert_eq!(
+        env["PATH"],
+        format!(
+            "/usr/bin:/bin{}{}",
+            crate::turn_env::PATH_LIST_SEP,
+            Path::new("/h").join(".opencode/bin").to_string_lossy()
+        )
+    );
     assert_eq!(env["LANG"], "C.UTF-8");
 }
 
