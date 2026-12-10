@@ -196,7 +196,7 @@ function page(lang) {
         ${ext(LINKS.install, `${GH}${t.cta1}`, 'btn btn-primary')}
         <a class="btn btn-ghost only-d" href="${LINKS.mac}" rel="noopener" data-dl data-linux-href="${LINKS.appimage}" data-linux-label="${t.cta2l}">${t.cta2}</a>
       </div>
-      <p class="plats only-d">${t.plats} · <a href="#downloads">${t.platsLink} ↓</a></p>
+      <p class="plats only-d">${t.plats} <span class="more">· <a href="#downloads">${t.platsLink} ↓</a></span></p>
       ${store || `<p class="invite only-m">${t.mnote}</p>`}
       ${invite}
     </div>
