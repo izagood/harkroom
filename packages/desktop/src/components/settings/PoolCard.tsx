@@ -1,0 +1,160 @@
+/**
+ * 구독 풀 카드와 자격 종류 배지(실행 자격 화면 개선 P2, 2026-12-10).
+ *
+ * **하네스가 달라도 같은 카드 하나다.** 머리줄(종류 배지 · 하네스 칩 · 풀 이름 · 계정 수) → 기기 칩 줄 → 계정 줄
+ * (5시간·주간 사용량). Claude Code·Codex·Kilo 가 같은 컴포넌트를 지나므로 모양이 갈릴 자리가 없다 — 하네스마다
+ * 다른 것은 데이터뿐이다(사용량 출처가 없는 하네스는 계정 줄에 「사용량 모름」을 같은 칸에 쓴다).
+ *
+ * 제목은 풀 이름이다 — 「<하네스> pool <해시 6자>」 같은 자동 이름은 편집 화면 몫이라 여기엔 없다.
+ * Run 탭은 `collapsed` 로 계정 줄만 접는다(머리줄의 계정 수·로그아웃 수는 남는다).
+ * 이 PR 은 컴포넌트만 둔다 — Run 탭·Provider accounts 에 끼우는 것은 뒤 PR 이다.
+ */
+import type { ReactNode } from 'react';
+
+import { useT } from '../../i18n/useT';
+import type { MessageKey } from '../../i18n/en';
+import type { ProviderAccountUsage } from '../../lib/providerUsage';
+import { DeviceChipRow, type PoolDevice } from './DeviceChip';
+import { harnessName } from './ExecKeyForms';
+import { ProviderUsageBars, ProviderUsageSkeleton } from './ProviderUsageBars';
+
+export type CredentialKind = 'pool' | 'key' | 'local';
+
+const KIND_KEY: Record<CredentialKind, MessageKey> = {
+  pool: 'credKind.pool',
+  key: 'credKind.key',
+  local: 'credKind.local',
+};
+
+/** 종류 배지의 글자·면. 상태색(초록·경고·위험)과 강조색(주황)은 쓰지 않는다 — 종류는 상태가 아니다. */
+const KIND_BADGE: Record<CredentialKind, string> = {
+  pool: 'bg-saved-surface text-saved',
+  key: 'bg-surface-lane text-fg-lane',
+  local: 'bg-surface-agent text-fg-agent',
+};
+
+/** 카드·줄 왼쪽의 색 띠 — 배지와 같은 색이다. */
+export const KIND_STRIPE: Record<CredentialKind, string> = {
+  pool: 'border-l-saved',
+  key: 'border-l-fg-lane',
+  local: 'border-l-fg-agent',
+};
+
+const KIND_MARK: Record<CredentialKind, string> = { pool: '▦', key: '⚿', local: '▭' };
+
+export function CredentialKindBadge({ kind }: { kind: CredentialKind }) {
+  const t = useT();
+  return (
+    <span
+      data-testid="cred-kind-badge"
+      data-kind={kind}
+      className={`inline-flex items-center gap-1 whitespace-nowrap rounded-row px-1.5 py-px text-meta font-semibold ${KIND_BADGE[kind]}`}
+    >
+      <span aria-hidden="true">{KIND_MARK[kind]}</span>
+      {t(KIND_KEY[kind])}
+    </span>
+  );
+}
+
+export function HarnessChip({ harness }: { harness: string }) {
+  return (
+    <span data-testid="harness-chip" className="whitespace-nowrap rounded-row border border-border px-1.5 text-meta text-fg">
+      {harnessName(harness)}
+    </span>
+  );
+}
+
+/** 풀 안의 계정 하나. */
+export interface PoolAccount {
+  /** 계정 이름(사람이 붙인 이름). 메일은 화면이 넣지 않는다. */
+  name: string;
+  /** 요금제·팀 같은 부제(있으면). */
+  plan?: string;
+  /** 로그인이 풀렸는가 — 그러면 사용량 대신 로그아웃 칩을 그린다. */
+  loggedOut?: boolean;
+  /** 사용량 스냅숏. `null` = 아직 답이 없다(자리표시) — `usageKnown` 이 거짓이면 보지 않는다. */
+  usage: ProviderAccountUsage | null;
+}
+
+export interface PoolCardProps {
+  harness: string;
+  /** 풀 이름 — 카드 제목. */
+  name: string;
+  /** 기본 풀인가(이름 옆 「기본 풀」). */
+  isDefault?: boolean;
+  devices: readonly PoolDevice[];
+  /** 파란 테로 짚을 「이 기기」. 화면이 정한다 — Run 탭은 에이전트가 도는 기기, Provider accounts 는 이 앱이 도는 기기. */
+  thisDeviceId?: string | null;
+  accounts: readonly PoolAccount[];
+  /** 이 하네스가 사용량 창을 주는가. 거짓이면(예: Kilo) 계정 줄의 막대 자리에 「사용량 모름」. */
+  usageKnown: boolean;
+  /** 사용량 첫 답을 기다리는 중인가 — 막대 자리에 자리표시. */
+  usageLoading?: boolean;
+  /** 계정 줄을 접는다(Run 탭). */
+  collapsed?: boolean;
+  /** 사용량 막대의 복귀 시각 계산 기준. */
+  nowMs: number;
+  /** 머리줄 오른쪽 동작(편집·더하기·이동 등) — 화면마다 다르다. */
+  actions?: ReactNode;
+  /** 기기 줄 뒤에 붙일 것(쓰는 에이전트 수 등). */
+  deviceExtra?: ReactNode;
+}
+
+export function PoolCard({
+  harness, name, isDefault = false, devices, thisDeviceId, accounts, usageKnown, usageLoading = false,
+  collapsed = false, nowMs, actions, deviceExtra,
+}: PoolCardProps) {
+  const t = useT();
+  const loggedOut = accounts.filter((a) => a.loggedOut).length;
+  return (
+    <section
+      data-testid="pool-card"
+      data-harness={harness}
+      data-collapsed={collapsed ? 'true' : undefined}
+      aria-label={name}
+      className={`overflow-hidden rounded-row border border-l-4 border-border bg-surface-raised ${KIND_STRIPE.pool}`}
+    >
+      <div data-testid="pool-card-head" className="flex flex-wrap items-center gap-2 px-3 pt-2.5 pb-2">
+        <CredentialKindBadge kind="pool" />
+        <HarnessChip harness={harness} />
+        <span data-testid="pool-card-name" className="min-w-0 truncate text-body font-semibold text-fg">{name}</span>
+        {isDefault && <span className="text-meta text-fg-subtle">{t('poolCard.default')}</span>}
+        <span data-testid="pool-card-summary" className="text-meta text-fg-subtle">
+          {t('poolCard.accounts', { count: accounts.length })}
+          {loggedOut > 0 && <span className="text-warning"> · {t('poolCard.loggedOutCount', { count: loggedOut })}</span>}
+        </span>
+        <span className="flex-1" />
+        {actions}
+      </div>
+      <div className="flex flex-wrap items-start gap-2 px-3 pb-2.5">
+        <div className="min-w-0 flex-1"><DeviceChipRow devices={devices} thisDeviceId={thisDeviceId} /></div>
+        {deviceExtra}
+      </div>
+      {!collapsed && accounts.length > 0 && (
+        <ul data-testid="pool-card-accounts" className="divide-y divide-border border-t border-border">
+          {accounts.map((a) => (
+            <li key={a.name} data-testid="pool-card-account" className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2">
+              <div className="w-40 min-w-0 shrink-0">
+                <div className="truncate text-body font-medium text-fg">{a.name}</div>
+                {a.plan && <div className="truncate text-meta text-fg-subtle">{a.plan}</div>}
+              </div>
+              <div className="min-w-[12rem] flex-1">
+                {a.loggedOut
+                  ? (
+                    <span data-testid="pool-card-logged-out" className="inline-flex items-center gap-1 rounded-full border border-warning-border bg-warning-surface px-2 py-px text-meta text-warning">
+                      <span aria-hidden="true">⏻</span>{t('deviceChip.state.loggedOut')}
+                    </span>
+                  )
+                  : !usageKnown
+                    ? <span data-testid="pool-card-usage-unknown" className="text-meta text-fg-subtle">{t('poolCard.usageUnknown')}</span>
+                    : a.usage
+                      ? <ProviderUsageBars usage={a.usage} nowMs={nowMs} />
+                      : usageLoading ? <ProviderUsageSkeleton /> : <span className="text-meta text-fg-subtle">{t('poolCard.usageNone')}</span>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
