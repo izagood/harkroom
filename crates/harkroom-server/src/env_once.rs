@@ -68,7 +68,8 @@ env_once! {
     CRED_TIER = "HARKROOM_CRED_TIER";
     /// 고르기 새 규칙 그림자(`run_resolve::parse_switch`) — `shadow` 만 뜻이 있다(견준 결과를 적기만 한다).
     RUN_RESOLVE = "HARKROOM_RUN_RESOLVE";
-    /// 같은 담당 다시 부르기 줄 세우기 그림자(`delegation_queue::parse_switch`) — `shadow`·`on` 모두 기록만 한다.
+    /// 같은 담당 다시 부르기 줄 세우기(`delegation_queue::parse_switch`) — `shadow`·`on` 모두 기록한다. `on` 이면 같은 계획 단계일 때만
+    /// 대체한다(F3′, `delegation_queue::parse_same_step`).
     DELEGATION_QUEUE = "HARKROOM_DELEGATION_QUEUE";
     /// 범위 허락 머지 스위치(`review_verdict::mode`) — `shadow`·`on` 일 때만 검토 판정을 적는 길이 붙는다.
     MERGE_SCOPE = "HARKROOM_MERGE_SCOPE";

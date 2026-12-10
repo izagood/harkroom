@@ -6470,7 +6470,10 @@ async fn enable_delegation_queue(pool: &sqlx::PgPool) {
     }
     match write::missing_in(pool, delegation_queue::DELEGATION_QUEUE_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: delegation queue shadow on (records only)");
+            eprintln!(
+                "front: delegation queue shadow on (same-step supersede: {})",
+                delegation_queue::same_step_only()
+            );
             delegation_queue::enable(pool.clone());
         }
         Ok(m) => eprintln!("front: delegation queue shadow off — missing privileges {m:?}"),
