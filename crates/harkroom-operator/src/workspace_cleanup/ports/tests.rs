@@ -1,4 +1,6 @@
 //! 진짜 git 으로 지우기 직전 검사(security c5 조건 1~3)를 본다.
+//! 유닉스만 — 지우기 판정이 `/` 경로만 받아(safe_target) Windows 에서는 후보가 생기지 않는다.
+#![cfg(unix)]
 use super::*;
 use crate::local_merge::{Exec, ExecResult};
 use crate::workspace_cleanup::{CleanupPr, PrState, ThreadRef};

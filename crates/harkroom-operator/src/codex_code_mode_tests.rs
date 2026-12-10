@@ -18,15 +18,38 @@ fn shared_fixture_cases() {
     let other_s = other.canonicalize().unwrap().to_string_lossy().into_owned();
     let transcript = home.join("sessions/rollout.jsonl");
     let tr_s = transcript.to_string_lossy().into_owned();
-    let fill = |v: &Value| {
-        serde_json::from_str::<Value>(
-            &v.to_string()
-                .replace("{CWD}", &cwd_s)
-                .replace("{OTHER}", &other_s)
-                .replace("{TRANSCRIPT}", &tr_s),
-        )
-        .unwrap()
-    };
+    // 자리표시는 글자 값 안에서 바꾼다. code mode 의 `input` 처럼 값이 JS 소스이고 자리표시가 그 안의 따옴표 문자열이면
+    // 한 번 더 JSON 이스케이프한다 — codex 가 Windows 경로(`\\`)를 그렇게 적는다.
+    fn fill_str(s: &str, subs: &[(&str, &str)]) -> String {
+        let mut out = s.to_string();
+        for (k, v) in subs {
+            let quoted = format!("\"{k}\"");
+            if out.contains(&quoted) {
+                let j = serde_json::to_string(v).unwrap();
+                out = out.replace(&quoted, &j);
+            }
+            out = out.replace(k, v);
+        }
+        out
+    }
+    fn fill_value(v: &Value, subs: &[(&str, &str)]) -> Value {
+        match v {
+            Value::String(s) => Value::String(fill_str(s, subs)),
+            Value::Array(a) => Value::Array(a.iter().map(|x| fill_value(x, subs)).collect()),
+            Value::Object(o) => Value::Object(
+                o.iter()
+                    .map(|(k, x)| (k.clone(), fill_value(x, subs)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    let subs = [
+        ("{CWD}", cwd_s.as_str()),
+        ("{OTHER}", other_s.as_str()),
+        ("{TRANSCRIPT}", tr_s.as_str()),
+    ];
+    let fill = |v: &Value| fill_value(v, &subs);
     let mut seen = 0;
     for c in doc["cases"].as_array().unwrap() {
         let name = c["name"].as_str().unwrap();

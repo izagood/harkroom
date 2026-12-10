@@ -113,7 +113,14 @@ fn opencode_and_codex_use_runner_path() {
             (
                 "opencode".into(),
                 vec!["models".into()],
-                "/usr/bin:/h/.opencode/bin".into()
+                // PATH 는 OS 구분자(`:`/`;`)로, 덧붙인 폴더는 OS 구분자로 이은 경로다.
+                std::env::join_paths([
+                    std::path::PathBuf::from("/usr/bin"),
+                    Path::new("/h").join(".opencode/bin"),
+                ])
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
             ),
             (
                 "codex".into(),
@@ -203,6 +210,8 @@ fn not_installed_is_not_measured() {
     assert!(measure(&detected, None, Path::new("/h"), &never).is_empty());
 }
 
+// sh 스크립트로 큰 출력·시간 초과를 낸다 — 유닉스 셸 시험.
+#[cfg(unix)]
 #[test]
 fn system_exec_reads_large_output_and_times_out() {
     // 파이프 버퍼(64KiB)보다 큰 출력도 막히지 않는다.

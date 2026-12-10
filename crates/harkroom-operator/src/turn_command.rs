@@ -358,6 +358,9 @@ mod tests {
         panic!("서버에 묻지 않아야 한다")
     }
 
+    // 명령 파일은 `/` 절대 경로만 받는다(proto `is_clean_absolute_path`) — Windows 경로는 `relative_path` 로 거절돼
+    // 해시 없이 서버로 가고 서버가 같은 판정으로 거절한다(닫힌 쪽). Windows 는 아래 `windows_command_file_paths_fail_closed`.
+    #[cfg(unix)]
     #[test]
     fn link_command_files_are_stripped_and_only_measured_digests_go_out() {
         let d = tmp();
@@ -459,6 +462,9 @@ mod tests {
         }
     }
 
+    // 명령 파일은 `/` 절대 경로만 받는다(proto `is_clean_absolute_path`) — Windows 경로는 `relative_path` 로 거절돼
+    // 해시 없이 서버로 가고 서버가 같은 판정으로 거절한다(닫힌 쪽). Windows 는 아래 `windows_command_file_paths_fail_closed`.
+    #[cfg(unix)]
     #[test]
     fn command_check_uses_held_lease_measured_hash_and_cwd_and_returns_only_allow() {
         let d = tmp();
@@ -590,6 +596,9 @@ mod tests {
         }
     }
 
+    // 명령 파일은 `/` 절대 경로만 받는다(proto `is_clean_absolute_path`) — Windows 경로는 `relative_path` 로 거절돼
+    // 해시 없이 서버로 가고 서버가 같은 판정으로 거절한다(닫힌 쪽). Windows 는 아래 `windows_command_file_paths_fail_closed`.
+    #[cfg(unix)]
     #[test]
     fn tool_use_id_is_cut_at_200_utf16_units_without_splitting_pairs() {
         let d = tmp();
@@ -737,5 +746,61 @@ mod tests {
             run(json!({"requestId": "R1"}), RunnerLinkKind::Hook, Some(&l))
                 .contains(r#"\"unknown\""#)
         );
+    }
+
+    /// Windows 경로(드라이브·`\\?\` verbatim·`C:/`)의 명령 파일은 판정에서 거절된다 — 확인은 서버에 묻지 않고 막고,
+    /// 요청은 해시 없이 넘겨 서버가 같은 판정(`relative_path`)으로 거절한다. Windows 명령 파일 승인은 아직 없다(닫힌 쪽).
+    #[test]
+    fn windows_command_file_paths_fail_closed() {
+        for k in [r"C:\Users\x\k", r"\\?\C:\Users\x\k", "C:/Users/x/k"] {
+            let cmd = format!("kubectl --kubeconfig {k} --context rc get pods");
+            assert!(
+                !matches!(validate_exact_command(&cmd), ExactCommandVerdict::Ok { .. }),
+                "{cmd}"
+            );
+            let posted = RefCell::new(0);
+            let post = |_: &str, _: &str, _: String| {
+                *posted.borrow_mut() += 1;
+                Ok((200, json!({"allow": true, "grantId": "g1"}).to_string()))
+            };
+            let l = lease();
+            let res = maybe_handle(
+                call(COMMAND_CHECK_TOOL, json!({"command": cmd}), "cause-1", None),
+                RunnerLinkKind::Hook,
+                "agent-1",
+                Some(&l),
+                &post,
+                &|_| {},
+            );
+            assert!(
+                text(&res).contains(r#"{\"allow\":false}"#),
+                "{}",
+                text(&res)
+            );
+            assert_eq!(*posted.borrow(), 0);
+            let res = maybe_handle(
+                call(
+                    "permission.request",
+                    json!({"kind": "command", "command": cmd}),
+                    "cause-1",
+                    None,
+                ),
+                RunnerLinkKind::Bridge,
+                "agent-1",
+                None,
+                &no_post,
+                &|_| {},
+            );
+            assert!(
+                matches!(
+                    &res,
+                    CommandStep::Forward(RunnerLinkRequest::McpRequest {
+                        command_files: None,
+                        ..
+                    })
+                ),
+                "{res:?}"
+            );
+        }
     }
 }

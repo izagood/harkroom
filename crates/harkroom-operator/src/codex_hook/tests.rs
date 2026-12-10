@@ -400,10 +400,18 @@ fn hook_spec_decode() {
         ])),
         None
     );
+    // 절대 경로만 받는다 — Windows 는 드라이브가 있어야 절대다.
+    let abs = if cfg!(windows) { r"C:\c" } else { "/c" };
     assert_eq!(
-        codex_spec_from_env(&env_of(vec![("CODEX_HOME", "/c".into())])).map(|s| s.codex_home),
-        Some("/c".into())
+        codex_spec_from_env(&env_of(vec![("CODEX_HOME", abs.into())])).map(|s| s.codex_home),
+        Some(abs.into())
     );
+    if cfg!(windows) {
+        assert_eq!(
+            codex_spec_from_env(&env_of(vec![("CODEX_HOME", "/c".into())])),
+            None
+        );
+    }
     assert_eq!(
         codex_spec_from_env(&env_of(vec![("CODEX_HOME", "c".into())])),
         None
@@ -519,7 +527,13 @@ fn denial_log_fields_carry_no_raw_paths() {
     )]);
     let d = codex_workdir_verdict(&f.input(), CMD, f.home.to_str().unwrap(), 1 << 20).unwrap_err();
     let rec = d.log_fields();
-    assert_eq!(rec["transcript"], "sessions/rollout-x.jsonl");
+    assert_eq!(
+        rec["transcript"],
+        Path::new("sessions")
+            .join("rollout-x.jsonl")
+            .to_string_lossy()
+            .as_ref()
+    );
     assert_eq!(rec["transcriptInHome"], true);
     assert_eq!(rec["workdir"], "other");
     assert!(!rec.to_string().contains(f.root.to_str().unwrap()));

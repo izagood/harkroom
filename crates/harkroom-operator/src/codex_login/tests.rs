@@ -153,6 +153,8 @@ fn only_one_login_at_a_time_even_across_accounts() {
     next(&rx);
 }
 
+// TERM 무시 자식은 유닉스 신호 시험이다 — Windows 는 TerminateProcess 하나뿐이라 유예 갈래가 없다.
+#[cfg(unix)]
 #[test]
 fn cancel_kills_term_ignoring_child_after_grace() {
     let root = tmpdir("kill");

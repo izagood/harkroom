@@ -1243,6 +1243,8 @@ mod tests {
         );
     }
 
+    // 뒤쪽 command.check 는 `/` 경로 파일을 잰다 — Windows 경로는 판정에서 거절된다(turn_command 의 windows 시험).
+    #[cfg(unix)]
     #[test]
     fn forged_command_files_are_stripped_and_command_check_goes_to_match_with_lease() {
         let (_srv, tr, b) = bridge();

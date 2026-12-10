@@ -168,6 +168,8 @@ fn candidate_path_narrowing() {
 }
 
 /// security c5 조건 2 — 홈·계정 뿌리·앱 데이터 폴더와 같거나 그 조상인 경로는 후보가 아니다. 그 안쪽은 막지 않는다.
+// 후보 판정은 `/` 경로만 받는다(safe_target) — Windows 에서는 아무 worktree 도 후보가 아니다(아래 windows 시험).
+#[cfg(unix)]
 #[test]
 fn candidate_refuses_protected_roots_and_their_ancestors() {
     let (_d, root) = real_tmp();

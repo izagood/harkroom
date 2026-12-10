@@ -122,7 +122,8 @@ pub fn codex_spec_from_env(env: &dyn Fn(&str) -> Option<String>) -> Option<Codex
     match env(CODEX_HOOK_SPEC_ENV).filter(|v| !v.is_empty()) {
         Some(raw) => decode_codex_hook_spec(&raw),
         None => env("CODEX_HOME")
-            .filter(|h| h.starts_with('/'))
+            // 절대 경로만 — 유닉스 `/…`, Windows `C:\\…`(드라이브 없는 `\\…` 는 절대가 아니다).
+            .filter(|h| Path::new(h).is_absolute())
             .map(|h| CodexHookSpec {
                 rules: vec![],
                 reach: vec![],
