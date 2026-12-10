@@ -222,6 +222,9 @@ arm64 and Windows are not supported yet. There are two packages; pick one.
 | Install | no `sudo`; keep the file where you want it | `sudo apt install`, pulls in its dependencies |
 | Updates | **updates itself**, like the Mac app | **no automatic updates** — install the newer `.deb` yourself |
 
+To check the download, get [`SHA256SUMS`](https://github.com/izagood/harkroom/releases/latest/download/SHA256SUMS)
+from the same release into the same folder and run `sha256sum -c --ignore-missing SHA256SUMS` — it checks only the files you have.
+
 AppImage:
 
 ```sh
