@@ -590,6 +590,8 @@ mod tests {
             .level
     }
 
+    // 로그인 셸(/bin/bash)·실행 비트를 가정한 기기 그림 — 유닉스 시험.
+    #[cfg(unix)]
     #[test]
     fn healthy_device_is_all_ok_in_fixed_order() {
         let c = judge(&healthy());
@@ -760,6 +762,8 @@ mod tests {
         assert_eq!(code, 2);
     }
 
+    // Windows 는 `resolve_launch_win`(harkroom-os 시험)이 실제 파일로 찾는다 — 이 가짜 is_exec 갈래는 유닉스만.
+    #[cfg(unix)]
     #[test]
     fn find_on_path_takes_first_executable_and_skips_empty_dirs() {
         let exec = |p: &Path| p == Path::new("/b/git") || p == Path::new("/c/git");

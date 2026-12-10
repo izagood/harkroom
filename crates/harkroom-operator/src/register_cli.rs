@@ -779,10 +779,16 @@ mod tests {
         );
         assert_eq!(cmd, format!("/b/op serve --base-url {URL}"));
         let lines = success_lines(&r, &cmd, &Standing::App);
-        assert!(lines.starts_with(&format!(
-            "등록됐다: mac (op-1) @ {URL} — 설정: {}/operator/operator.json",
-            r.root
-        )));
+        assert!(
+            lines.starts_with(&format!(
+                "등록됐다: mac (op-1) @ {URL} — 설정: {}",
+                Path::new(&r.root)
+                    .join("operator")
+                    .join("operator.json")
+                    .display()
+            )),
+            "{lines}"
+        );
         // 도는 오퍼레이터가 없었다 — `run` 이 아니라 이 커뮤니티의 `serve` 명령을 보인다(P1b 안 A).
         assert!(lines.contains(&format!("\n  /b/op serve --base-url {URL}\n")));
         assert!(lines.contains("옆의 harkroom-runner 로 뜬다"));

@@ -605,3 +605,11 @@ fn clamp_grace_like_ts() {
     assert_eq!(clamp_grace_days(&json!(99)), 30);
     assert_eq!(clamp_grace_days(&json!(2.5)), 3);
 }
+
+/// Windows 경로는 지우기 대상이 아니다 — 이식 전까지 닫힌 쪽(아무것도 지우지 않는다).
+#[test]
+fn windows_paths_are_never_targets() {
+    for p in [r"C:\Users\x\wt", r"\\?\C:\Users\x\wt", "C:/Users/x/wt"] {
+        assert!(!safe_target(p), "{p}");
+    }
+}

@@ -18,12 +18,18 @@ fn shared_fixture_cases() {
     let other_s = other.canonicalize().unwrap().to_string_lossy().into_owned();
     let transcript = home.join("sessions/rollout.jsonl");
     let tr_s = transcript.to_string_lossy().into_owned();
+    // JSON 글자 안에 끼우므로 JSON 이스케이프한다(Windows 경로의 `\\`).
+    let esc = |s: &str| {
+        let j = serde_json::to_string(s).unwrap();
+        j[1..j.len() - 1].to_string()
+    };
+    let (cwd_j, other_j, tr_j) = (esc(&cwd_s), esc(&other_s), esc(&tr_s));
     let fill = |v: &Value| {
         serde_json::from_str::<Value>(
             &v.to_string()
-                .replace("{CWD}", &cwd_s)
-                .replace("{OTHER}", &other_s)
-                .replace("{TRANSCRIPT}", &tr_s),
+                .replace("{CWD}", &cwd_j)
+                .replace("{OTHER}", &other_j)
+                .replace("{TRANSCRIPT}", &tr_j),
         )
         .unwrap()
     };
