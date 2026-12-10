@@ -181,9 +181,10 @@ fn pool_account_homes_are_per_account_and_link_only_that_account_login() {
         p.ensure().unwrap();
         p.ensure().unwrap(); // 멱등
         for f in ["auth.json", "models.json"] {
+            // Windows 에서는 `\\?\` 접두 유무가 갈린다 — 가리키는 실체로 견준다.
             assert_eq!(
-                fs::read_link(p.home.join(f)).unwrap(),
-                dir.join(f),
+                fs::canonicalize(fs::read_link(p.home.join(f)).unwrap()).unwrap(),
+                fs::canonicalize(dir.join(f)).unwrap(),
                 "{acc} {f}"
             );
         }
