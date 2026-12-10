@@ -368,9 +368,11 @@ fn opencode_like(
         last_said_record,
         turn_end_record: None,
         file_memory_dir_under_config: None,
+        // H11c-2 B2 — 계정 폴더(XDG 데이터 뿌리)마다 격리 홈(`opencode-pool-homes/<풀>/<계정>`)을 지어 시도마다 바꿔 끼운다.
+        // 실제로 풀을 돌리는 것은 등록부 `pool_turns` 까지 켜졌을 때다([`own_pool_axis`], C s144).
         account: Some(AccountAxis {
             config_dir_env: XDG_ENV,
-            pooled: false,
+            pooled: true,
         }),
         xdg_app: Some(xdg_app),
         readonly_tools: None,
@@ -571,8 +573,41 @@ pub fn account_pool_harness(h: AgentHarness) -> Option<harkroom_accounts::Accoun
 
 /// 세션 기록이 **계정 폴더 안에** 있는가 — claude 는 계정마다 기록 폴더가 따로라 계정을 바꾸면 세션을 이을 수 없다. codex 는
 /// 계정 홈들이 `sessions` 하나를 같이 쓰므로(C1b) 계정을 넘겨도 세션을 잇는다.
+///
+/// H11c-2 B2 — opencode·kilo 도 계정마다 홈이 따로고 세션(`opencode.db`)이 그 홈 안에 있다(사람 결정 ① 「계정별 세션」) — 계정이
+/// 바뀌면 새 세션이다.
 pub fn sessions_per_account(h: AgentHarness) -> bool {
-    account_pool_harness(h) == Some(harkroom_accounts::AccountHarness::Claude)
+    use harkroom_accounts::AccountHarness as A;
+    matches!(
+        account_pool_harness(h),
+        Some(A::Claude | A::Opencode | A::Kilo)
+    )
+}
+
+/// 이 하네스의 턴이 어느 계정 축으로 도는가(H11c-2 B2) — [`crate::call_maker::CallMaker::hub_for`]·기록 고르기·실패 표식이
+/// 같은 판정을 쓴다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AxisOf {
+    /// claude 계정 축.
+    Claude,
+    /// 그 하네스 자기 축([`own_pool_axis`]).
+    Own(harkroom_accounts::AccountHarness),
+    /// 계정 축 없음 — 기본 축(`[None]`·lane 폴더)으로 돈다. claude 축을 빌리지 않는다: 빌리면 이 하네스의 인증 실패 문구가
+    /// claude 계정 폴더에 표식을 세우고(security s146), claude 계정 회전이 이 하네스의 세션을 끊는다.
+    None,
+}
+
+pub fn axis_of(h: AgentHarness) -> AxisOf {
+    match account_pool_harness(h) {
+        Some(harkroom_accounts::AccountHarness::Claude) => AxisOf::Claude,
+        _ => own_pool_axis(h).map_or(AxisOf::None, AxisOf::Own),
+    }
+}
+
+/// 이 하네스의 턴이 계정을 **실제로 돌리는가** — 계정 축(claude 또는 자기 축)이 있을 때만. 기록의 계정 칸·세션 버리기·계정 칩은
+/// 이것이 참일 때만 뜻이 있다(어댑터 `pooled` 만으로는 아니다 — 등록부 `pool_turns` 가 꺼진 하네스는 축이 없다).
+pub fn rotates_accounts(h: AgentHarness) -> bool {
+    axis_of(h) != AxisOf::None
 }
 
 pub fn has_account_pool(h: AgentHarness) -> Result<bool, Unsupported> {

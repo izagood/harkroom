@@ -406,3 +406,28 @@ fn structured_errors_drive_the_axis_for_a_pooled_harness() {
     );
     assert_eq!(c.attempt_end(), AttemptEnd::Credential);
 }
+
+/// H11c-2 B2 — opencode·kilo 의 로그인 죽음(export `APIError` 401)은 그 시도 계정의 「로그인 풀림」이다: 시도가 `Credential` 로
+/// 끝나 `mention_run` 이 그 계정 폴더에 표식을 세우고 다음 계정으로 넘어간다(`failover_moves_to_next_account_and_logs_kind_only`).
+/// 계정 축이 없는 하네스(pi·omp, B3·D 전)의 구조값 오류는 축을 넘기지도 표식을 세우지도 않는다.
+#[test]
+fn opencode_and_kilo_credential_errors_drive_their_own_axis() {
+    use crate::adapter::AgentHarness;
+    for h in [AgentHarness::Opencode, AgentHarness::Kilo] {
+        assert!(crate::adapter::has_account_pool(h).unwrap(), "{h:?}");
+        let c = turn_err(h, HarnessErrorKind::Credential);
+        assert_eq!(c.attempt_end(), AttemptEnd::Credential, "{h:?}");
+        assert_eq!(
+            c.account_failure().unwrap().kind,
+            AccountFailureKind::Credential,
+            "{h:?}"
+        );
+        let o = turn_err(h, HarnessErrorKind::Other);
+        assert_eq!(o.attempt_end(), AttemptEnd::OtherErr, "{h:?}");
+    }
+    for h in [AgentHarness::Pi, AgentHarness::Omp] {
+        let c = turn_err(h, HarnessErrorKind::Credential);
+        assert_eq!(c.attempt_end(), AttemptEnd::OtherErr, "{h:?}");
+        assert!(c.account_failure().is_none(), "{h:?}");
+    }
+}

@@ -819,3 +819,62 @@ fn codex_turn_error_is_read_from_this_turns_rollout_file() {
         AgentHarness::Codex
     );
 }
+
+/// H11c-2 B2 — 12-10 실측(opencode 1.19.4·kilo 7.8.17, 가짜 키): 죽은 자격은 마지막 assistant 메시지 `info.error` 에
+/// `APIError` + `statusCode` 401 로 남는다 → `Credential`. `ProviderAuthError` 도 `Credential`. 그 밖 이름·상태는 `Other`,
+/// 이 턴 앞 메시지·오류 없는 메시지·사용자 메시지는 `None`.
+#[test]
+fn opencode_export_401_is_credential_and_old_or_clean_messages_are_none() {
+    use crate::adapter::AgentHarness::{Kilo, Opencode};
+    let export = |role: &str, created: i64, error: serde_json::Value| {
+        json!({"info": {}, "messages": [
+            {"info": {"role": "user", "time": {"created": 1}}, "parts": []},
+            {"info": {"role": role, "time": {"created": created, "completed": created + 5},
+                      "finish": "stop", "error": error}, "parts": []}
+        ]})
+        .to_string()
+    };
+    let api401 = json!({"name": "APIError", "data": {
+        "message": "invalid x-api-key", "statusCode": 401, "isRetryable": false,
+        "responseHeaders": {"content-type": "application/json"}}});
+    for h in [Opencode, Kilo] {
+        let e =
+            opencode_turn_error_from_export(h, &export("assistant", 2_000, api401.clone()), 1_000)
+                .expect("이 턴 오류");
+        assert_eq!(e.kind, HarnessErrorKind::Credential);
+        assert_eq!(e.harness, h);
+        assert_eq!(e.info, "APIError");
+        assert_eq!(e.message, "invalid x-api-key");
+    }
+    let auth = json!({"name": "ProviderAuthError", "data": {"providerID": "x", "message": "m"}});
+    assert_eq!(
+        opencode_turn_error_from_export(Opencode, &export("assistant", 2_000, auth), 1_000)
+            .unwrap()
+            .kind,
+        HarnessErrorKind::Credential
+    );
+    for other in [
+        json!({"name": "APIError", "data": {"message": "overloaded", "statusCode": 529}}),
+        json!({"name": "UnknownError", "data": {"message": "x"}}),
+    ] {
+        assert_eq!(
+            opencode_turn_error_from_export(Opencode, &export("assistant", 2_000, other), 1_000)
+                .unwrap()
+                .kind,
+            HarnessErrorKind::Other
+        );
+    }
+    // 지난 턴의 오류·오류 없는 끝·assistant 아닌 끝은 이 시도 사실이 아니다.
+    assert!(
+        opencode_turn_error_from_export(Opencode, &export("assistant", 500, api401.clone()), 1_000)
+            .is_none()
+    );
+    assert!(
+        opencode_turn_error_from_export(Opencode, &export("assistant", 2_000, json!(null)), 1_000)
+            .is_none()
+    );
+    assert!(
+        opencode_turn_error_from_export(Opencode, &export("user", 2_000, api401), 1_000).is_none()
+    );
+    assert!(opencode_turn_error_from_export(Opencode, "not json", 1_000).is_none());
+}

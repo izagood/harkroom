@@ -413,7 +413,30 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             other => other.cloned(),
         };
         let codex_home = codex_turn.as_ref().map(|x| x.home.clone());
-        let opencode_home = c.opencode.as_ref().map(|x| x.home.clone());
+        // H11c-2 B2 — opencode·kilo 도 계정 축이 그 하네스 것이고 풀 계정을 골랐으면 그 계정 홈(`opencode-pool-homes/<풀>/<계정>`)
+        // 으로만 돈다(멘션 턴의 `bind_opencode_attempt` 와 같다). 못 맞추면 띄우지 않는다 — 사람 로그인 홈으로 대신 돌지 않는다.
+        let opencode_home = match (
+            crate::adapter::xdg_app_for(harness),
+            account
+                .as_ref()
+                .filter(|_| crate::adapter::rotates_accounts(harness))
+                .and_then(|a| Some((a.pool.clone()?, a))),
+        ) {
+            (Some(app), Some((pool, a))) => {
+                let p = c
+                    .opencode
+                    .as_ref()
+                    .ok_or_else(|| "opencode 홈이 없다".to_string())?
+                    .for_pool_account(&pool, &a.name, &a.config_dir)
+                    .and_then(|p| p.before_turn(&app, None, None).map(|()| p))
+                    .map_err(|_| {
+                        eprintln!("[interactive] opencode 풀 계정 홈을 맞추지 못했다");
+                        "opencode 풀 계정 홈을 맞추지 못했다".to_string()
+                    })?;
+                Some(p.home)
+            }
+            _ => c.opencode.as_ref().map(|x| x.home.clone()),
+        };
         let pi_home = c.pi.as_ref().map(|x| x.home.clone());
         // codex 는 MCP 설정 파일을 못 받는다 — harkroom·avcs 밖 항목을 턴마다 다시 읽어 `-c` 로 싣는다(정본 `readTurnMcp`).
         let extra_mcp = extra_mcp_for(harness, Path::new(&self.mcp_config), &|l| eprintln!("{l}"));
@@ -445,7 +468,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         let accepts_input = crate::pty::accepts_pty_input(plan.stdin_file.as_deref());
 
         // 계정 칩 — 풀 표면이 있는 하네스에만, 이름 없이 순번만(계정 칩 A, #1039). 기록 계정을 따르면 그 계정의 풀로 센다.
-        let ranks = if crate::adapter::has_account_pool(harness).unwrap_or(false) {
+        let ranks = if crate::adapter::rotates_accounts(harness) {
             let snap = self
                 .hub_for(harness)
                 .map(|h| h.snapshot())

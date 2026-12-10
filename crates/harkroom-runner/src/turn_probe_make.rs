@@ -65,6 +65,25 @@ pub struct OpencodeQuery {
 }
 
 impl OpencodeQuery {
+    /// 같은 조회를 다른 격리 홈(H11c-2 B2 — 풀 계정 홈)에 묻는다. env 의 XDG 세 자리만 그 홈으로 바꾼다 — 허용 목록 밖 값은
+    /// 처음부터 없다(#2147). 시도가 풀 계정 홈으로 돌면 차례 끝·끝말·인증 실패를 그 홈의 기록에서 읽어야 한다.
+    pub fn with_home(&self, opencode_home: &Path) -> OpencodeQuery {
+        let d = opencode_dirs(opencode_home);
+        let mut env = self.env.clone();
+        for (k, v) in [
+            ("XDG_CONFIG_HOME", &d.xdg_config_home),
+            ("XDG_DATA_HOME", &d.xdg_data_home),
+            ("XDG_STATE_HOME", &d.xdg_state_home),
+        ] {
+            env.insert(k.to_string(), v.to_string_lossy().into_owned());
+        }
+        OpencodeQuery {
+            command: self.command.clone(),
+            env,
+            cwd: self.cwd.clone(),
+        }
+    }
+
     pub fn call(&self) -> OpencodeCall<'_> {
         OpencodeCall {
             command: &self.command,
@@ -219,6 +238,22 @@ impl AttemptRecords {
             .map(|e| e.into_harness(self.harness))
     }
 
+    /// opencode·kilo `export` 의 이 턴 오류(H11c-2 B2) — 계정 축이 그 하네스 것일 때만 묻는다(축이 없으면 표식을 세울 계정도
+    /// 없고, 탐침마다 `export` 를 한 번 더 부를 까닭도 없다).
+    fn opencode_turn_error(&mut self) -> Option<HarnessTurnError> {
+        if crate::adapter::xdg_app_for(self.harness).is_none()
+            || !crate::adapter::rotates_accounts(self.harness)
+        {
+            return None;
+        }
+        crate::harness_records::read_opencode_turn_error(
+            self.harness,
+            self.opencode.as_deref()?.call(),
+            self.session_id.as_deref(),
+            self.since_ms,
+        )
+    }
+
     fn dirs(&self) -> TranscriptDirs<'_> {
         TranscriptDirs {
             config_dir: self.config_dir.as_deref(),
@@ -263,6 +298,7 @@ impl ProbeRecords for AttemptRecords {
     }
     fn harness_turn_error(&mut self) -> Option<HarnessTurnError> {
         self.codex_turn_error()
+            .or_else(|| self.opencode_turn_error())
     }
 }
 
@@ -339,7 +375,11 @@ fn records_of<L: RunnerLink>(c: &ProbeLoopConfig<'_, L>, ctx: &LoopCtx) -> Attem
         omp_home: c.omp_home.clone(),
         since_ms: ctx.turn_started_at_ms,
         now: c.clock,
-        opencode: c.opencode.clone(),
+        // H11c-2 B2 — 이 시도가 풀 계정 홈으로 돌면 조회도 그 홈에 묻는다(멘션의 기본 홈이 아니라).
+        opencode: match (c.opencode.as_ref(), ctx.opencode_home.as_deref()) {
+            (Some(q), Some(h)) => Some(Arc::new(q.with_home(h))),
+            (q, _) => q.cloned(),
+        },
         codex_sessions_dir: c
             .codex_home
             .as_deref()

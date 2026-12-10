@@ -625,7 +625,33 @@ fn own_pool_axis_is_codex_only_and_follows_registry_and_adapter() {
     ] {
         let ah = crate::adapter::account_pool_harness(h).expect("등록부 줄이 있다");
         assert!(!ah.spec().pool_turns, "{h:?}");
-        assert!(!crate::adapter::has_account_pool(h).unwrap(), "{h:?}");
+        // B2 — opencode·kilo 는 어댑터가 계정 홈을 바꿔 끼울 줄 안다(pooled). 등록부가 꺼져 있어 축은 아직 없다.
+        let pooled = matches!(h, AgentHarness::Opencode | AgentHarness::Kilo);
+        assert_eq!(
+            crate::adapter::has_account_pool(h).unwrap(),
+            pooled,
+            "{h:?}"
+        );
+    }
+}
+
+/// H11c-2 B2 (security s146) — 축 없는 하네스는 claude 축을 빌리지 않는다: `hub_for` 가 `None` 이라 시도 계정이 없고, 인증 실패가
+/// claude 계정 폴더에 표식을 세울 자리가 없다. 계정을 돌리는 것(기록 계정 칸·세션 버리기)도 claude·codex 뿐이다.
+#[test]
+fn harnesses_without_axis_never_borrow_the_claude_axis() {
+    use crate::adapter::{AxisOf, axis_of, rotates_accounts};
+    use harkroom_accounts::AccountHarness as A;
+    for h in AgentHarness::ALL {
+        let want = match h {
+            AgentHarness::ClaudeCode => AxisOf::Claude,
+            AgentHarness::Codex => AxisOf::Own(A::Codex),
+            _ => AxisOf::None,
+        };
+        assert_eq!(axis_of(h), want, "{h:?}");
+        assert_eq!(rotates_accounts(h), want != AxisOf::None, "{h:?}");
+        if h != AgentHarness::ClaudeCode {
+            assert_ne!(axis_of(h), AxisOf::Claude, "{h:?}");
+        }
     }
 }
 
