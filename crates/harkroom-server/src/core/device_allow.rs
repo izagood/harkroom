@@ -865,10 +865,13 @@ mod tests {
             has_value: false,
             grants: vec![],
             human_pins: 0,
+            cred_owner: None,
+            presence: None,
         };
         let m = |lines: Vec<LineRow>| Material {
             harness: "claude-code".into(),
             multi: false,
+            presence: false,
             configured: true,
             agent_owner: Some("owner".into()),
             devices: vec![dev("base", true), dev("extra", false)],

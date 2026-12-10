@@ -447,3 +447,105 @@ async fn line_status_reads_the_real_schema_and_judges_like_the_turn_does() {
     .await;
     assert!(ls::limits(&pool, &bot).await.unwrap().is_empty());
 }
+
+/// 있음 판(단계 고르기 `on`) — 풀 줄의 기기 판정이 첫 기기가 아니라 `credential_presence` 를 따른다.
+#[tokio::test]
+async fn presence_status_judges_pool_by_reporting_devices() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let owner = human(&pool, "lp-owner").await;
+    let bot = one(
+        &pool,
+        "insert into account(handle, display_name, kind, role, is_admin) \
+         values ('lp-bot', 'lp-bot', 'agent', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&bot, &owner],
+    )
+    .await;
+    // 기기 셋(모두 주인 것): first = 풀 줄이 처음 생긴 기기 · second = 나중에 같은 풀을 보고한 기기 · third = 보고 없음.
+    let first = operator(&pool, &owner, "lp-op-first").await;
+    let second = operator(&pool, &owner, "lp-op-second").await;
+    let third = operator(&pool, &owner, "lp-op-third").await;
+    for d in [&first, &second, &third] {
+        run(
+            &pool,
+            "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
+            &[&bot, d],
+        )
+        .await;
+    }
+    let pool_line = one(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('lp-pool-line', 'pool', array['claude-code'], $1::uuid, 'claude-code', 'lp-pool-name') returning id::text",
+        &[&first],
+    )
+    .await;
+    allow(&pool, &bot, &pool_line, "0", true, &owner).await;
+    run(
+        &pool,
+        "insert into credential_presence (credential_id, operator_id, usable) values \
+         ($1::uuid, $2::uuid, 0), ($1::uuid, $3::uuid, 2)",
+        &[&pool_line, &first, &second],
+    )
+    .await;
+
+    let text = one(
+        &pool,
+        ls::status_sql_of(false, true),
+        &[&bot, &owner, "false"],
+    )
+    .await;
+    let m: ls::Material = serde_json::from_str(&text).unwrap();
+    assert!(m.presence);
+    let v = ls::answer(&m, true);
+    let state = |d: &str| {
+        line(&v, &pool_line)["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["operatorId"] == d)
+            .unwrap()["state"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // 처음 생긴 기기라도 계정이 0 이면 로그아웃 · 나중에 보고한 기기는 쓸 수 있음 · 보고 없는 기기는 없음.
+    assert_eq!(state(&first), "loggedOut");
+    assert_eq!(on(&v, &pool_line, &first), "logged_out");
+    assert_eq!(state(&second), "present");
+    assert_eq!(on(&v, &pool_line, &second), "ok");
+    assert_eq!(state(&third), "absent");
+    assert_eq!(on(&v, &pool_line, &third), "no_pool");
+
+    // 옛 판(단계 고르기 꺼짐)은 지금 그대로 — 첫 기기만.
+    let text = one(
+        &pool,
+        ls::status_sql_of(false, false),
+        &[&bot, &owner, "false"],
+    )
+    .await;
+    let m: ls::Material = serde_json::from_str(&text).unwrap();
+    assert!(!m.presence);
+    let v = ls::answer(&m, true);
+    assert_eq!(on(&v, &pool_line, &first), "ok");
+    assert_eq!(on(&v, &pool_line, &second), "other_device");
+
+    // 줄 하네스 판 위의 있음 판도 실제 스키마에서 풀린다.
+    let text = one(
+        &pool,
+        ls::status_sql_of(true, true),
+        &[&bot, &owner, "false"],
+    )
+    .await;
+    let m: ls::Material = serde_json::from_str(&text).unwrap();
+    assert!(m.presence && m.multi);
+}

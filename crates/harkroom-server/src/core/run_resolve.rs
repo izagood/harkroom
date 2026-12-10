@@ -495,6 +495,8 @@ mod tests {
             has_value: false,
             grants: Vec::new(),
             human_pins: 0,
+            cred_owner: None,
+            presence: None,
         }
     }
 
@@ -533,6 +535,7 @@ mod tests {
         Material {
             harness: "claude-code".into(),
             multi: false,
+            presence: false,
             configured,
             agent_owner: Some(OWNER.into()),
             devices: vec![dev("op-1"), dev("op-2")],
