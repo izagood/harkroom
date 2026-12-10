@@ -17,7 +17,7 @@ void main() {
     final app = (await tester.runAsync(bootApp))!;
     await pumpTiles(tester, app, [row('m1', 1, autoBody, replies: 1)]);
     expect(find.byKey(const Key('automation-chip-m1')), findsOneWidget);
-    expect(find.text('Rebelro 일일 요약 → Slack'), findsOneWidget);
+    expect(find.text('주간 보고'), findsOneWidget);
     expect(find.byKey(const Key('automation-pill-body')), findsNothing);
     expect(find.textContaining('절차', findRichText: true), findsNothing);
     expect(find.text('답글 1개'), findsOneWidget);

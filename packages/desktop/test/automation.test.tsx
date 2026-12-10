@@ -53,13 +53,13 @@ describe('자동화 메시지 칩', () => {
 
 describe('자동화 글 알약(시안 v2)', () => {
   const autoMsg = () => msg('m4', 'c1', 4, '오늘 회차 요약을 정리해 줘\n절차 1. 찾는다', 'u1', {
-    meta: { automation: { id: 'a1', name: 'Rebelro 일일 요약', trigger: 'schedule', runId: 'r1' } },
+    meta: { automation: { id: 'a1', name: '주간 보고', trigger: 'schedule', runId: 'r1' } },
   });
 
   it('기본은 접힘 — 「⚡ 이름 ›」 한 줄만 서고 본문은 안 보인다(상태 글자 없음)', () => {
     render(<MessageItem message={autoMsg()} />);
     const toggle = screen.getByTestId('automation-pill-toggle');
-    expect(toggle.textContent).toBe('⚡Rebelro 일일 요약›');
+    expect(toggle.textContent).toBe('⚡주간 보고›');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByTestId('automation-pill-body')).toBeNull();
     expect(screen.queryByText(/오늘 회차 요약/)).toBeNull();
