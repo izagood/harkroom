@@ -3992,6 +3992,18 @@ async fn main() {
             ),
         }
     }
+    // W2 — 찍힌 위임 id 를 읽어 지금 추론과 견준다(그림자, 스위치 `HARKROOM_DELEGATION_THREAD=shadow`). 권한이 없으면 꺼진다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::delegation_shadow;
+        match write::missing_in(w, delegation_shadow::READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => delegation_shadow::enable(),
+            Ok(m) => eprintln!("front: delegation thread shadow off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: delegation thread shadow off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // F1c-pw2 — `agent.call` 의 부모 위임은 위임 행에 부모 칸(232)이 있을 때만 적는다. 없으면 비운 채 지금처럼 돈다.
     if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
         use harkroom_server::core::call_parent;
@@ -6458,7 +6470,10 @@ async fn enable_delegation_queue(pool: &sqlx::PgPool) {
     }
     match write::missing_in(pool, delegation_queue::DELEGATION_QUEUE_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: delegation queue shadow on (records only)");
+            eprintln!(
+                "front: delegation queue shadow on (same-step supersede: {})",
+                delegation_queue::same_step_only()
+            );
             delegation_queue::enable(pool.clone());
         }
         Ok(m) => eprintln!("front: delegation queue shadow off — missing privileges {m:?}"),

@@ -66,7 +66,7 @@ import { AccountRowsSkeleton, ProviderUsageBars, ProviderUsageSkeleton, UsageRef
 import { ClaudeAssignThresholdsRow } from './ClaudeAssignThresholds';
 import { refreshKey, usageFor, usageUpdatedAt, useProviderUsage } from '../../lib/providerUsage';
 import { useLocale, useT } from '../../i18n/useT';
-import type { Translate } from '../../i18n';
+import type { MessageKey, Translate } from '../../i18n';
 import { errorText } from '../../lib/errorText';
 import { useLocalLanes } from '../../lib/localLanes';
 import { useActiveStore } from '../../state/communities';
@@ -138,15 +138,28 @@ interface LoginState {
 /** 하네스마다 상태 칸이 조금 다르다 — claude 는 팀·구독, codex 는 플랜. 화면은 있는 칸만 잇는다. */
 type AnyAuthStatus = ClaudeAuthStatus & { plan?: string };
 
-function statusLine(status: AnyAuthStatus, t: Translate): string {
+/**
+ * 로그인된 줄의 한 줄 이름. 메일·조직·플랜이 없는 하네스(opencode·kilo·pi)는 빈 글자가 되므로 계정 id(`name`)로
+ * 채운다 — 삭제 확인 문구·`title` 이 비지 않게(designer #3122 n2).
+ */
+function statusLine(status: AnyAuthStatus, t: Translate, name: string): string {
   if (!status.loggedIn) return t('claudeAccounts.notSignedIn');
-  return [status.email, status.orgName, status.subscriptionType ?? status.plan].filter(Boolean).join(' · ');
+  return [status.email, status.orgName, status.subscriptionType ?? status.plan].filter(Boolean).join(' · ') || name;
 }
 
 /** 줄 첫 칸. 계정을 가리키는 것은 **로그인한 팀**이다 — 디렉터리 이름은 id 일 뿐이다. */
 function teamLabel(a: ClaudeAccountView, t: Translate): string {
+  // 흔적을 파일로 못 보는 하네스(omp) — 폴더만 있어도 loggedIn 이라 「로그인됨」이라 말하지 않는다(designer #3122 ①).
+  if (a.status.marker === 'unknown') return t('harnessAccounts.loginUnknown');
   if (!a.status.loggedIn) return t('claudeAccounts.notSignedIn');
-  return a.status.orgName ?? a.status.email ?? a.name;
+  // 메일·조직이 없는 하네스(opencode 등)는 id 를 되풀이하지 않는다 — id 는 둘째 칸에만 선다(designer #3122 n1).
+  return a.status.orgName ?? a.status.email ?? t('harnessAccounts.signedIn');
+}
+
+/** 첫 칸 색 — 모름은 경고가 아니라 흐린 글자다. */
+function teamTone(a: ClaudeAccountView): string {
+  if (a.status.marker === 'unknown') return 'text-fg-muted';
+  return a.status.loggedIn ? 'text-fg' : 'text-warning';
 }
 
 /** 둘째 칸의 글자. 팀은 첫 칸이 이미 말했으니 여기서 되풀이하지 않는다. */
@@ -173,9 +186,17 @@ function isSignedOut(a: ClaudeAccountView, usageError: string | undefined): bool
   return !!a.authFailure || usageError === 'unauthorized';
 }
 
+/** 「터미널을 열었다」 안내 문구 — pi 는 로그인 명령이 없어 `/login` 을 말해 주고, 흔적 「모름」은 닫기를 말한다. */
+function terminalNoteKey(spec: HarnessSpec, acct: ClaudeAccountView | undefined): MessageKey {
+  if (spec.login !== 'terminal') return 'claudeAccounts.terminal.opened';
+  if (spec.harness === 'pi') return 'harnessAccounts.terminalLogin.openedPi';
+  if (acct?.status.marker === 'unknown') return 'harnessAccounts.terminalLogin.openedUnknown';
+  return 'harnessAccounts.terminalLogin.opened';
+}
+
 /** 확인 문구·메뉴에 쓰는 한 줄 이름. */
 function accountLabel(a: ClaudeAccountView, t: Translate): string {
-  return a.status.loggedIn ? statusLine(a.status, t) : t('claudeAccounts.accountNotSignedIn', { name: a.name });
+  return a.status.loggedIn ? statusLine(a.status, t, a.name) : t('claudeAccounts.accountNotSignedIn', { name: a.name });
 }
 
 /**
@@ -277,11 +298,16 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
     if (!terminalOpened || !snap) return;
     const [poolName, accountName] = terminalOpened.split('/');
     const acct = snap.pools.find((p) => p.name === poolName)?.accounts.find((a) => a.name === accountName);
-    if (acct && !acct.attention) {
+    // 터미널 로그인 하네스(H11c)는 표식이 아니라 로그인 흔적이 생기면 끝이다.
+    // 흔적 「모름」(omp)은 저절로 끝내지 않는다 — 폴더는 터미널을 열기 전에 생겨서 곧바로 「로그인됨」이 된다. 사람이 [닫기].
+    const done = spec.login === 'terminal'
+      ? acct?.status.loggedIn === true && acct.status.marker !== 'unknown'
+      : acct !== undefined && !acct.attention;
+    if (done) {
       setTerminalOpened(null);
       setTerminalBack(terminalOpened);
     }
-  }, [snap, terminalOpened]);
+  }, [snap, terminalOpened, spec.login]);
 
   useEffect(() => {
     if (!terminalOpened) return;
@@ -369,8 +395,28 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
    * 이유는 URL 통지가 `loginStart` 응답보다 먼저 올 수 있어서다: 그때 `loginId` 가 아직 `null`
    * 이면 리스너가 통지를 받아 준다(위 `listenClaudeLogin`).
    */
+  /**
+   * 터미널 로그인 하네스(H11c) — 로그인은 데몬이 연 터미널에서 사람이 끝낸다. 따라갈 진행 통지가 없으니
+   * 「터미널을 열었다」 안내로 둔다. 있는 계정에도 같은 길이다(데몬은 있는 폴더도 받는다, designer #3122 ②).
+   */
+  const openLoginTerminal = async (pool: string, account: string): Promise<void> => {
+    try {
+      await api.loginStart(pool, account);
+      setTerminalOpened(`${pool}/${account}`);
+      setTerminalBack(null);
+      setError(null);
+      void refresh();
+    } catch (err) {
+      setError(errorText(err, t));
+    }
+  };
+
   const beginLogin = async (pool: string, taken: string[]): Promise<void> => {
     const account = newClaudeAccountId(taken);
+    if (spec.login === 'terminal') {
+      await openLoginTerminal(pool, account);
+      return;
+    }
     setLogin({ pool, account, loginId: null, url: null, error: null, done: false });
     try {
       const { loginId } = await api.loginStart(pool, account);
@@ -591,8 +637,9 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
                 data-testid={`${tid}-account-${pool.name}-${a.name}`}
               >
                 <span
-                  className={`truncate ${a.status.loggedIn ? 'text-fg' : 'text-warning'}`}
+                  className={`truncate ${teamTone(a)}`}
                   title={teamLabel(a, t)}
+                  data-testid={`${tid}-account-label-${pool.name}-${a.name}`}
                 >
                   {teamLabel(a, t)}
                 </span>
@@ -602,7 +649,7 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
                   후자가 팔레트에서 "시각·타임스탬프·설명" 용으로 정의된 값이다.
                   좁아질 수 있는 열이라 잘리는 대신 `title` 로 전문을 남긴다.
                 */}
-                <span className="flex min-w-0 items-baseline gap-2 text-meta" title={statusLine(a.status, t)}>
+                <span className="flex min-w-0 items-baseline gap-2 text-meta" title={statusLine(a.status, t, a.name)}>
                   {/*
                     풀린 계정은 「로그인됨」으로 보이면 안 된다(designer 시안 ③). 메일은 지우지 않고 흐리게 둔다 —
                     어느 로그인으로 다시 들어가야 하는지가 그 메일이다. 칩이 글자로 같은 말을 한다(색만으로 말하지 않는다).
@@ -621,6 +668,18 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
                   )}
                   {/* 디렉터리 이름은 id 로만 선다 — `HARKROOM_CLAUDE_ACCOUNTS`·로그가 이것을 쓴다. */}
                   <span className="shrink-0 font-mono text-fg-subtle">{a.name}</span>
+                  {/* 로그인 안 된 터미널 로그인 계정은 메뉴를 열지 않아도 다시 할 길이 보인다(designer #3122 ②). */}
+                  {spec.login === 'terminal' && !a.status.loggedIn && (
+                    <button
+                      type="button"
+                      className="shrink-0 text-accent underline hover:text-fg"
+                      aria-label={t('harnessAccounts.terminalLogin.signInTo', { account: a.name })}
+                      data-testid={`${tid}-account-terminal-login`}
+                      onClick={() => { void openLoginTerminal(pool.name, a.name); }}
+                    >
+                      {t('harnessAccounts.terminalLogin.signIn')}
+                    </button>
+                  )}
                   {dup && (
                     <span className="shrink-0 text-warning" data-testid={`${tid}-account-duplicate`}>
                       {t('claudeAccounts.account.duplicate', { name: dup.name })}
@@ -650,6 +709,16 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
                     }] : []), ...(api.reauth ? [{
                       label: t('claudeAccounts.account.signInAgainTo', { account: a.name }),
                       onSelect: () => setReauthAsk({ pool: pool.name, account: a.name, label: accountLabel(a, t) }),
+                    }] : []), ...(spec.login === 'terminal' ? [{
+                      // 로그인이 보이는 줄은 claude 처럼 「다시 로그인」 결이다(designer #3122 n3). 흔적 「모름」(omp)은
+                      // 로그인됐는지 모르니 「로그인」으로 둔다.
+                      label: t(
+                        a.status.loggedIn && a.status.marker !== 'unknown'
+                          ? 'harnessAccounts.terminalLogin.signInAgainTo'
+                          : 'harnessAccounts.terminalLogin.signInTo',
+                        { account: a.name },
+                      ),
+                      onSelect: () => { void openLoginTerminal(pool.name, a.name); },
                     }] : []), ...(api.openTerminal ? [{
                       label: t('claudeAccounts.attention.openAria', { account: a.name }),
                       onSelect: () => { void openTerminal(pool.name, a.name); },
@@ -757,13 +826,24 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
             );
           })}
           {terminalOpened && pool.accounts.some((a) => `${pool.name}/${a.name}` === terminalOpened) && (
-            <div className="px-4 py-3 text-meta text-fg" data-testid={`${tid}-account-terminal-note`}>
-              {t('claudeAccounts.terminal.opened', { account: terminalOpened })}
+            <div className="flex flex-wrap items-baseline gap-x-2 px-4 py-3 text-meta text-fg" data-testid={`${tid}-account-terminal-note`}>
+              <span>{t(terminalNoteKey(spec, pool.accounts.find((a) => `${pool.name}/${a.name}` === terminalOpened)), { account: terminalOpened })}</span>
+              {/* 흔적 「모름」은 목록이 바뀌지 않는다 — 사람이 마쳤다고 닫는다(designer #3122 ①). */}
+              {spec.login === 'terminal' && pool.accounts.find((a) => `${pool.name}/${a.name}` === terminalOpened)?.status.marker === 'unknown' && (
+                <button
+                  type="button"
+                  className="shrink-0 text-accent underline hover:text-fg"
+                  data-testid={`${tid}-account-terminal-close`}
+                  onClick={() => setTerminalOpened(null)}
+                >
+                  {t('harnessAccounts.terminalLogin.close')}
+                </button>
+              )}
             </div>
           )}
           {terminalBack && pool.accounts.some((a) => `${pool.name}/${a.name}` === terminalBack) && (
             <div className="px-4 py-3 text-meta text-fg" data-testid={`${tid}-account-terminal-back`}>
-              {t('claudeAccounts.terminal.back', { account: terminalBack })}
+              {t(spec.login === 'terminal' ? 'harnessAccounts.terminalLogin.back' : 'claudeAccounts.terminal.back', { account: terminalBack })}
             </div>
           )}
         </PoolCard>

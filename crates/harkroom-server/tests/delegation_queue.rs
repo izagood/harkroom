@@ -1,5 +1,5 @@
-//! 줄 세우기 그림자(`core::delegation_queue`, DQ1)를 실제 스키마에서 본다: 직전 읽기가 대체 문장(`delegate_supersede`)이 닫는
-//! 행과 **같은 행**을 고르는지, 열림·보고됨과 「턴이 돌고 있었다」 표지가 맞는지, 아무것도 고치지 않는지.
+//! 줄 세우기 그림자(`core::delegation_queue`, DQ1)를 실제 스키마에서 본다: 직전 읽기가 대체 문장(`delegate_supersede`)이 닫을 수
+//! 있는 행의 윗집합을 고르고 실제로 닫힌 것만 세는지, 열림·보고됨과 「턴이 돌고 있었다」 표지가 맞는지, 아무것도 고치지 않는지.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 use harkroom_server::core::delegation_queue::{
     DELEGATION_QUEUE_PRIVILEGES, KIND_DELEGATION_QUEUE, event, peek_with, replaced,
@@ -167,7 +167,7 @@ async fn peek_matches_what_the_supersede_closes_and_changes_nothing() {
     assert_eq!(e.outcome(&open).await, None);
     assert_eq!(e.outcome(&reported).await.as_deref(), Some("reported"));
 
-    // 진짜 대체 문장(골든)이 닫는 행 = 직전에 읽은 행. 새 위임은 대체에서 빠진다.
+    // 진짜 대체 문장(골든)은 직전에 읽은 행 가운데 **열린 것만** 닫는다(r1 — 보고된 것은 덮지 않는다). 새 위임은 대체에서 빠진다.
     let golden: serde_json::Value =
         serde_json::from_str(include_str!("../golden/sql_fragments.json")).unwrap();
     let supersede: &'static str = Box::leak(
@@ -183,13 +183,16 @@ async fn peek_matches_what_the_supersede_closes_and_changes_nothing() {
         .bind(&agent)
         .bind(&fresh)
         .bind(&lead)
+        .bind(false)
+        .bind(None::<&str>)
         .fetch_all(&e.pool)
         .await
         .unwrap();
     closed_now.sort_unstable();
-    assert_eq!(closed_now, want);
+    assert_eq!(closed_now, vec![open.clone()]);
     let counted = replaced(&peeked, &closed_now);
-    assert_eq!(counted.len(), 2);
+    assert_eq!(counted.len(), 1);
+    assert_eq!(e.outcome(&reported).await.as_deref(), Some("reported"));
     let ev = event(p_open, &agent, &root);
     assert_eq!(ev.kind, KIND_DELEGATION_QUEUE);
     assert_eq!(ev.detail.unwrap()["prev"], "open");
@@ -199,8 +202,11 @@ async fn peek_matches_what_the_supersede_closes_and_changes_nothing() {
     assert_eq!(e.outcome(&elsewhere).await, None);
     assert_eq!(e.outcome(&fresh).await, None);
     assert_eq!(e.outcome(&closed).await.as_deref(), Some("closed"));
-    // 대체 뒤에는 읽힐 앞 의무가 새 위임 하나뿐이다.
+    // 대체 뒤에 읽히는 것은 보고된 앞 의무와 새 위임 둘이다.
     let after = peek_with(&e.pool, &root, &agent, &lead).await.unwrap();
-    assert_eq!(after.len(), 1);
-    assert_eq!(after[0].delegation_id, fresh);
+    let mut left: Vec<&str> = after.iter().map(|p| p.delegation_id.as_str()).collect();
+    left.sort_unstable();
+    let mut want_left = [reported.as_str(), fresh.as_str()];
+    want_left.sort_unstable();
+    assert_eq!(left, want_left);
 }

@@ -111,8 +111,9 @@ mod tests {
         for s in [
             "claude",
             "Claude-Code",
-            "opencode",
-            "pi",
+            "OpenCode",
+            "pi ",
+            "gemini",
             "",
             "../codex",
             "codex ",

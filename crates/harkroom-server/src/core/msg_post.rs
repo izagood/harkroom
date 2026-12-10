@@ -943,7 +943,25 @@ pub(crate) async fn post_tx(
     {
         (Some(o), Some(_), Some(r)) if super::call_report_to::write_ready() => match &o.report_to {
             Some(rt) => Some(rt.clone()),
-            None => super::call_report_to::decide(&mut tx, author, origin.chain_cause, r).await?,
+            None => {
+                let (got, chained) =
+                    super::call_report_to::decide_traced(&mut tx, author, origin.chain_cause, r)
+                        .await?;
+                // W2 그림자 — 물려받는 길로 정한 것만 찍힌 위임과 견준다. 동작은 위 값 그대로.
+                if chained {
+                    super::delegation_shadow::observe(
+                        &mut tx,
+                        super::delegation_shadow::Point::ReportTo,
+                        author,
+                        origin.chain_cause,
+                        channel,
+                        r,
+                        super::delegation_shadow::Inferred::ReportTo(got.clone()),
+                    )
+                    .await;
+                }
+                got
+            }
         },
         _ => None,
     };
@@ -952,7 +970,21 @@ pub(crate) async fn post_tx(
         origin.delegation.is_some() || (origin.call_obligation.is_some() && call_open.is_some());
     let call_parent: Option<String> = match root {
         Some(r) if author_is_agent && makes_duty => {
-            super::call_parent::decide(&mut tx, author, origin.chain_cause, r).await?
+            let got = super::call_parent::decide(&mut tx, author, origin.chain_cause, r).await?;
+            // W2 그림자 — 칸(232)이 있어 정한 때만 견준다. 동작은 위 값 그대로.
+            if super::call_parent::write_ready() {
+                super::delegation_shadow::observe(
+                    &mut tx,
+                    super::delegation_shadow::Point::Parent,
+                    author,
+                    origin.chain_cause,
+                    channel,
+                    r,
+                    super::delegation_shadow::Inferred::Parent(got.clone()),
+                )
+                .await;
+            }
+            got
         }
         _ => None,
     };
@@ -1303,12 +1335,26 @@ pub(crate) async fn post_tx(
                     }
                     None => None,
                 };
-                if waits_for_pieces(closed_cause, &duties) {
+                let picked = if waits_for_pieces(closed_cause, &duties) {
                     Vec::new()
                 } else {
                     let cause_other_duty = cause_blocks_only(closed_cause, failure);
                     pick_closing(&duties, woke_by, origin.result_step, cause_other_duty)
+                };
+                // W2 그림자 — 고른 의무를 찍힌 위임과 견준다. 동작은 위 고르기 그대로.
+                if author_is_agent {
+                    super::delegation_shadow::observe(
+                        &mut tx,
+                        super::delegation_shadow::Point::Close,
+                        author,
+                        woke_by,
+                        channel,
+                        r,
+                        super::delegation_shadow::Inferred::Duties(picked.clone()),
+                    )
+                    .await;
                 }
+                picked
             };
             had_open = !open.is_empty();
             for d in open {
@@ -1382,8 +1428,27 @@ pub(crate) async fn post_tx(
                 .await?;
             // N4-6 — 결과 글인데 열린 의무도 보고된 의무도 없었다: 위임자가 이미 닫은 위임에 늦게 온 보고일 수 있다. 같은 update
             // 길에 싣는다(스위치 `HARKROOM_LATE_REPORT_NOTIFY`, 기본 꺼짐 — 꺼져 있으면 아무것도 읽지 않는다). 실패는 그 안에서 삼킨다.
+            // W2 그림자 — update 로 표시된 의무를 찍힌 위임과 견준다(에이전트 글만). 동작은 그대로.
+            if author_is_agent && pending.rows_affected() > 0 && super::delegation_shadow::active()
+            {
+                let marked = super::delegation_shadow::marked_updates(&mut tx, author, &id).await;
+                if let Some(marked) = marked {
+                    super::delegation_shadow::observe(
+                        &mut tx,
+                        super::delegation_shadow::Point::Update,
+                        author,
+                        origin
+                            .chain_cause
+                            .filter(|c| crate::core::msg_read::is_uuid(c)),
+                        channel,
+                        r,
+                        super::delegation_shadow::Inferred::Duties(marked),
+                    )
+                    .await;
+                }
+            }
             if closing && author_is_agent && pending.rows_affected() == 0 {
-                super::late_report::note(
+                let late = super::late_report::note(
                     &mut tx,
                     super::late_report::mode(),
                     author,
@@ -1397,6 +1462,24 @@ pub(crate) async fn post_tx(
                         .filter(|c| crate::core::msg_read::is_uuid(c)),
                 )
                 .await;
+                // W2 그림자 — 늦은 보고가 고른 위임의 위임자를 찍힌 위임의 위임자와 견준다. 동작은 그대로.
+                if let Some(d) = late
+                    && super::delegation_shadow::active()
+                {
+                    let lead = super::delegation_shadow::lead_of(&mut tx, &d).await;
+                    super::delegation_shadow::observe(
+                        &mut tx,
+                        super::delegation_shadow::Point::Late,
+                        author,
+                        origin
+                            .chain_cause
+                            .filter(|c| crate::core::msg_read::is_uuid(c)),
+                        channel,
+                        r,
+                        super::delegation_shadow::Inferred::Lead(lead),
+                    )
+                    .await;
+                }
             }
         }
     }

@@ -50,6 +50,8 @@ env_once! {
     PLAN_CALL_ACTIVE = "HARKROOM_PLAN_CALL_ACTIVE";
     /// 닫힌 위임에 늦게 온 결과 글 알림(`late_report::mode`) — `on`·`shadow` 만 뜻이 있다.
     LATE_REPORT_NOTIFY = "HARKROOM_LATE_REPORT_NOTIFY";
+    /// 찍힌 위임 id 읽기 그림자(`delegation_shadow::active`) — `shadow` 만 뜻이 있다(견주어 세기만 한다).
+    DELEGATION_THREAD = "HARKROOM_DELEGATION_THREAD";
     /// 목적 닫기 연쇄 그림자 셈(`root_cascade::mode`) — `shadow`·`on` 모두 셈만 한다.
     ROOT_CASCADE = "HARKROOM_ROOT_CASCADE";
     /// 사람 신호 뒤 뿌리 나무의 턴 수 상한(`root_budget::parse_turn_cap`) — 그림자 판정에만 쓴다. 없으면 수만 적는다.
@@ -66,7 +68,8 @@ env_once! {
     CRED_TIER = "HARKROOM_CRED_TIER";
     /// 고르기 새 규칙 그림자(`run_resolve::parse_switch`) — `shadow` 만 뜻이 있다(견준 결과를 적기만 한다).
     RUN_RESOLVE = "HARKROOM_RUN_RESOLVE";
-    /// 같은 담당 다시 부르기 줄 세우기 그림자(`delegation_queue::parse_switch`) — `shadow`·`on` 모두 기록만 한다.
+    /// 같은 담당 다시 부르기 줄 세우기(`delegation_queue::parse_switch`) — `shadow`·`on` 모두 기록한다. `on` 이면 같은 계획 단계일 때만
+    /// 대체한다(F3′, `delegation_queue::parse_same_step`).
     DELEGATION_QUEUE = "HARKROOM_DELEGATION_QUEUE";
     /// 범위 허락 머지 스위치(`review_verdict::mode`) — `shadow`·`on` 일 때만 검토 판정을 적는 길이 붙는다.
     MERGE_SCOPE = "HARKROOM_MERGE_SCOPE";

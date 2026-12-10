@@ -137,7 +137,13 @@ pub fn compose_ec6(
     if let Some(l) = ec6.decisions.as_ref().and_then(decisions_layer) {
         blocks.push(("thread-decisions", l.join("\n")));
     }
-    let window = HumanWordsWindow::ec6_rooted(ec6.undisposed.as_ref(), child_root);
+    let mut window = HumanWordsWindow::ec6_rooted(ec6.undisposed.as_ref(), child_root);
+    // s137(결정 6) — 장부 읽기에 성공했고 보이는 줄이 0이면 「장부가 비었다」. 읽기 실패(None)는 모름이라 힌트를 달지 않는다.
+    window.ledger_empty = ec6.decisions.as_ref().is_some_and(|d| {
+        d.get("decisions")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows.is_empty())
+    });
     if let Some(l) = human_words_lines_with(&human_rows, &card_rows, &window) {
         blocks.push(("human-words", l.join("\n")));
     }

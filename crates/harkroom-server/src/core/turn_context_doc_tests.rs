@@ -449,7 +449,8 @@ fn ec10a_decisions_layer_ids_once_in_header_and_eleven_rows_fit() {
         .sum();
     assert!(!out.contains("오래된 장부 줄"), "{out}");
     assert_eq!(lines.iter().filter(|l| l.starts_with("- ")).count(), 11);
-    assert!(body <= 2_400, "여유가 모자람: {body}");
+    // s137(결정 7) — 구간 상한 120자에서도 11줄이 층 상한(3,000) 안에 든다.
+    assert!(body <= DECISIONS_MAX_CHARS, "여유가 모자람: {body}");
     // 계정 id 는 층 전체에 한 번씩만.
     assert_eq!(out.matches(human).count(), 1, "{out}");
     for a in agents {
@@ -630,8 +631,8 @@ fn s131_dropped_words_leave_index_lines() {
 }
 
 #[test]
-fn s131_index_folds_oldest_into_count() {
-    // 뺀 말이 색인 자리보다 많으면 가장 옛 것부터 「N개 더」로 접는다.
+fn s137_index_keeps_oldest_three_and_folds_middle() {
+    // s137(결정 1) — 뺀 말이 색인 자리보다 많으면 가장 옛 말 3개는 지키고, 새 것부터 남겨 가운데를 「N개 더」로 접는다.
     let mut rows = vec![ec6_human(1, &s131_id(1), "루트")];
     for k in 0..300 {
         rows.push(ec6_human(
@@ -651,20 +652,35 @@ fn s131_index_folds_oldest_into_count() {
     let out = human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6_rooted(None, &root))
         .unwrap()
         .join("\n");
-    assert!(
-        out.contains("개 더 — 색인 자리가 없어 수만 적는다"),
-        "{out}"
-    );
-    assert!(!out.contains("- seq 2 · 옛 말 0 "), "{out}");
-    // 새 쪽 색인은 남는다(색인 줄 마지막 seq 가 옛 말 끝 근처).
-    let last_index = out.lines().rfind(|l| l.starts_with("- seq ")).unwrap();
-    assert!(last_index.starts_with("- seq 2"), "{last_index}");
-    let index_chars: usize = out
+    let idx: Vec<&str> = out
         .lines()
+        .filter(|l| l.starts_with("- seq ") || l.starts_with("- (가운데"))
+        .collect();
+    // 맨 앞 옛 말 3개 → 가운데 접힘 줄 → 새 쪽 색인.
+    assert!(idx[0].starts_with("- seq 2 · 옛 말 0 "), "{out}");
+    assert!(idx[1].starts_with("- seq 3 · 옛 말 1 "), "{out}");
+    assert!(idx[2].starts_with("- seq 4 · 옛 말 2 "), "{out}");
+    assert!(idx[3].starts_with("- (가운데 사람 말 "), "{out}");
+    assert!(!out.contains("- seq 5 · "), "{out}");
+    // 새 쪽 색인이 남는다(마지막 색인 줄이 옛 말 끝 근처).
+    let last_seq: i64 = idx.last().unwrap()["- seq ".len()..]
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(last_seq > 250, "{out}");
+    // 한 줄 첫 말은 48자 하한까지 남는다.
+    assert!(idx[0].contains(&"가".repeat(30)), "{}", idx[0]);
+    let index_chars: usize = idx
+        .iter()
         .filter(|l| l.starts_with("- seq "))
         .map(|l| l.encode_utf16().count())
         .sum();
-    assert!(index_chars <= HUMAN_WORDS_INDEX_MAX_CHARS, "{index_chars}");
+    assert!(
+        index_chars <= HUMAN_WORDS_INDEX_WIDE_MAX_CHARS,
+        "{index_chars}"
+    );
 }
 
 #[test]
@@ -757,9 +773,148 @@ fn s131_folded_card_keeps_human_answer() {
         .unwrap()
         .join("\n");
     let block = out.split("[seq 5 · 카드 답").nth(1).expect(&out);
-    assert!(block.contains("(접음 — 원문 약"), "{block}");
+    // s137(결정 2) — 카드 물음은 접기 전부터 80자로 잘려 실린다.
+    let q = block
+        .lines()
+        .find(|l| l.starts_with("물음: "))
+        .expect(block);
+    assert!(q.ends_with('…'), "{q}");
+    assert!(q.encode_utf16().count() <= 4 + 80 + 1, "{q}");
     assert!(
         block.contains("\n답: s379 때 KEY_BUDGET 도 on (상한 20M)"),
         "{block}"
     );
+}
+
+#[test]
+fn s137_status_only_rule_is_narrow() {
+    let t = |b: &str| is_status_only(&format!("[seq 1 · head]\n{b}"));
+    for yes in [
+        "@task_manager 진행상황 알려줘",
+        "&lt;@00000000-0000-4000-8000-000000000001> 진행 상황 알려줘",
+        "진행상황 정리해줘",
+        "행 상황 알려줘",
+        "계속 진행해",
+        "계속 진행해.",
+        "진행상황 확인",
+    ] {
+        assert!(t(yes), "{yes}");
+    }
+    // 숫자·PR·화살표·링크·다른 말이 붙으면 묶지 않는다(s138 오탐 꼴).
+    for no in [
+        "16, 32로 진행해",
+        "325 머지함 진행해",
+        "#3020 진행해",
+        "A → B 계속 진행해",
+        "CI 디스크 고쳤대 계속 진행해",
+        "0.5.389로 업데이트했어 계속 진행해",
+        "harkroom://message/abc 진행상황 알려줘",
+        "진행상황 알려주고 PR 올려",
+    ] {
+        assert!(!t(no), "{no}");
+    }
+}
+
+#[test]
+fn s137_status_words_are_bundled_but_not_newest_or_root() {
+    let mut rows = vec![ec6_human(1, &s131_id(1), "계속 진행해")];
+    rows.push(ec6_human(2, &s131_id(2), "@x 진행상황 알려줘"));
+    rows.push(ec6_human(3, &s131_id(3), "16, 32로 진행해"));
+    rows.push(ec6_human(4, &s131_id(4), "계속 진행해"));
+    rows.push(ec6_human(5, &s131_id(5), "진행상황 알려줘"));
+    let root = s131_id(1);
+    let out = human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6_rooted(None, &root))
+        .unwrap()
+        .join("\n");
+    assert!(
+        out.contains("짧은 사람 말 2개는 한 줄로 묶었다 — seq 2·4)"),
+        "{out}"
+    );
+    assert!(!out.contains("[seq 2 ·"), "{out}");
+    assert!(out.contains("[seq 1 ·"), "루트는 남는다 {out}");
+    assert!(out.contains("16, 32로 진행해"), "{out}");
+    assert!(out.contains("[seq 5 ·"), "가장 새 말은 남는다 {out}");
+    // 옛 꼴(ec6)은 묶지 않는다.
+    let old = human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6(None))
+        .unwrap()
+        .join("\n");
+    assert!(!old.contains("묶었다"), "{old}");
+}
+
+#[test]
+fn s137_long_paste_is_capped_per_entry() {
+    let mut rows = vec![ec6_human(1, &s131_id(1), "루트")];
+    rows.push(ec6_human(
+        2,
+        &s131_id(2),
+        &format!("지시 앞말 {}", "로그 ".repeat(2_000)),
+    ));
+    rows.push(ec6_human(3, &s131_id(3), "중간 지시"));
+    rows.push(ec6_human(4, &s131_id(4), &"새 로그 ".repeat(2_000)));
+    let root = s131_id(1);
+    let lines =
+        human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6_rooted(None, &root)).unwrap();
+    let out = lines.join("\n");
+    assert_eq!(
+        out.matches("…(긴 글 — 앞부분만, 원문 약").count(),
+        2,
+        "{out}"
+    );
+    let b2 = out
+        .split("[seq 2 ·")
+        .nth(1)
+        .unwrap()
+        .split("\n\n")
+        .next()
+        .unwrap();
+    assert!(
+        b2.encode_utf16().count() <= HUMAN_WORDS_ENTRY_MAX_CHARS + 10,
+        "{}",
+        b2.len()
+    );
+    let b4 = out
+        .split("[seq 4 ·")
+        .nth(1)
+        .unwrap()
+        .split("\n\n")
+        .next()
+        .unwrap();
+    assert!(
+        b4.encode_utf16().count() > HUMAN_WORDS_ENTRY_MAX_CHARS,
+        "가장 새 글은 더 넓다"
+    );
+    assert!(b4.encode_utf16().count() <= HUMAN_WORDS_NEWEST_MAX_CHARS + 10);
+    // 붙여넣기에 밀리지 않고 모두 실린다.
+    assert!(out.contains("지시 앞말"), "{out}");
+    assert!(out.contains("중간 지시"), "{out}");
+}
+
+#[test]
+fn s137_empty_ledger_hint_only_when_words_dropped() {
+    let rows = s131_rows(40);
+    let root = s131_id(1);
+    let mut win = HumanWordsWindow::ec6_rooted(None, &root);
+    win.ledger_empty = true;
+    let out = human_words_lines_with(&rows, &[], &win).unwrap().join("\n");
+    assert!(out.contains("결정 장부가 비어 있는데"), "{out}");
+    win.ledger_empty = false;
+    let out = human_words_lines_with(&rows, &[], &win).unwrap().join("\n");
+    assert!(!out.contains("결정 장부가 비어 있는데"), "{out}");
+    // 다 들면(밀린 말 없음) 장부가 비어도 힌트 없음.
+    let rows = s131_rows(0);
+    let mut win = HumanWordsWindow::ec6_rooted(None, &root);
+    win.ledger_empty = true;
+    let out = human_words_lines_with(&rows, &[], &win).unwrap().join("\n");
+    assert!(!out.contains("결정 장부가 비어 있는데"), "{out}");
+}
+
+#[test]
+fn s137_decisions_header_asks_for_whole_condition() {
+    let v = serde_json::json!({"decisions": [{"kind": "directive",
+        "sourceMessageId": "00000000-0000-4000-8000-000000000001",
+        "span": {"start": 0, "end": 130}, "label": "l",
+        "text": "가".repeat(130)}]});
+    let out = decisions_layer(&v).unwrap().join("\n");
+    assert!(out.contains("조건 전체"), "{out}");
+    assert!(out.contains(&format!("「{}…」", "가".repeat(120))), "{out}");
 }

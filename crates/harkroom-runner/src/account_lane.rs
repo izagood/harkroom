@@ -102,6 +102,20 @@ impl LaneSource {
         )
     }
 
+    /// claude 밖에서 러너가 자기 계정 축을 세울 하네스들(H11c-2 B1) — 등록부 `pool_turns` 줄 가운데 claude 를 뺀 것.
+    /// 지금은 codex 하나다(opencode·kilo·pi·omp 는 러너 연결 전이라 `pool_turns` 거짓). lane 러너는 부르지 않는다.
+    pub fn pool_axis_sources(
+        env: &BTreeMap<String, String>,
+        home: &Path,
+        agent_id: &str,
+    ) -> Vec<Self> {
+        harkroom_accounts::AccountHarness::ALL
+            .into_iter()
+            .filter(|h| *h != harkroom_accounts::AccountHarness::Claude && h.spec().pool_turns)
+            .map(|h| Self::harness_from_env(h, env, home, agent_id))
+            .collect()
+    }
+
     /// 등록부 하네스 하나의 계정 축(H11a) — claude 는 [`LaneSource::from_env`](강제 풀·순서 env 가 claude 것이다),
     /// 나머지는 등록부의 계정 뿌리·풀 설정 파일만 읽는 축이다.
     pub fn harness_from_env(

@@ -165,10 +165,12 @@ pub fn build_hello_labeled(
 }
 
 /// 러너가 턴마다 풀 계정을 바꿔 돌릴 줄 아는 하네스 — **서버 하네스 이름**(C1b). hello `poolHarnesses` 로 싣는다.
-/// H11a — 하네스 등록부(`harkroom_accounts::HARNESS_REGISTRY`)의 러너 id 그대로다.
+/// H11a — 하네스 등록부(`harkroom_accounts::HARNESS_REGISTRY`)의 러너 id 가운데 `pool_turns` 인 줄만(H11c — 러너 연결 전의
+/// 줄은 싣지 않는다. 서버는 여기 없는 하네스의 풀 보고·풀 자격을 세우지 않는다).
 pub fn pool_turn_harnesses() -> impl Iterator<Item = &'static str> {
     harkroom_accounts::HARNESS_REGISTRY
         .iter()
+        .filter(|r| r.pool_turns)
         .map(|r| r.runner_id)
 }
 

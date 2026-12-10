@@ -26,6 +26,32 @@ const POLLS: u64 = (WAIT_MS - 20_000) / POLL_MS;
 const REASON_MAX: usize = 300;
 
 pub const DENY_SHELL: &str = "harkroom: this command has shell characters (> | & ; $ ` ( ) { } \\ or a line break), so it cannot be sent to the owner for a one-time approval. Run the plain command without redirection, pipes, chaining or substitution.";
+pub const DENY_HEAD: &str = "harkroom: only kubectl and helm commands (with --kubeconfig <absolute file> and --context, or --kube-context for helm) can be sent to the owner for a one-time approval. Do not retry it outside the sandbox; report with message.fail which command was blocked and why it is needed.";
+pub const DENY_KUBECONFIG: &str = "harkroom: a kubectl or helm command needs --kubeconfig <absolute file path> and --context <name> (helm: --kube-context <name>) before it can be sent to the owner for a one-time approval. Run it again with both flags.";
+pub const DENY_FILE_ARG: &str = "harkroom: file arguments must be clean absolute paths given as a separate flag and value (for example --kubeconfig /abs/path). Run it again in that form.";
+pub const DENY_ENV_PREFIX: &str = "harkroom: put no VAR=value before the command; pass settings as flags (for example --kubeconfig <file>). Run it again in that form.";
+pub const DENY_PATH_HEAD: &str = "harkroom: start the command with the program name (kubectl or helm), not a path. Run it again in that form.";
+pub const DENY_INTERPRETER: &str = "harkroom: interpreters, shells and the harkroom operator itself cannot be sent to the owner for a one-time approval. Do not retry; report with message.fail which command was blocked and why it is needed.";
+pub const DENY_SUBCOMMAND: &str = "harkroom: this kubectl/helm subcommand or flag cannot be sent to the owner for a one-time approval (helm install/upgrade needs an oci:// chart with --version). Do not retry; report with message.fail which command was blocked and why it is needed.";
+pub const DENY_OTHER: &str = "harkroom: this command cannot be sent to the owner for a one-time approval. Do not retry; report with message.fail which command was blocked and why it is needed.";
+
+/// `validate_exact_command` 의 거절 코드마다 맞는 문구(12-10: 사유가 무엇이든 「셸 문자」로 나가 모델이 엉뚱하게 고쳐 다시 쳤다).
+/// 끝에 그 코드를 붙인다 — 문구 묶음이 넓어도 어느 갈래였는지 남는다.
+pub fn refused_reason(code: &str) -> String {
+    let text = match code {
+        "shell_syntax" | "bad_chars" => DENY_SHELL,
+        "unsupported_head" | "unsupported_tool" => DENY_HEAD,
+        "needs_kubeconfig" => DENY_KUBECONFIG,
+        "relative_path" | "glued_flag" => DENY_FILE_ARG,
+        "env_prefix" => DENY_ENV_PREFIX,
+        "path_head" => DENY_PATH_HEAD,
+        "interpreter" | "operator_wrapper" => DENY_INTERPRETER,
+        "unsupported_subcommand" | "unsupported_flag" | "chart_not_pinned" => DENY_SUBCOMMAND,
+        _ => DENY_OTHER,
+    };
+    format!("{text} (code: {code})")
+}
+
 pub const DENY_NO_TURN: &str = "harkroom: could not ask the owner for approval from this turn (no harkroom turn link). Do not retry; report with message.fail which command was blocked by the sandbox.";
 pub const DENY_ASK_FAILED: &str = "harkroom: could not raise an approval card for this command. Do not retry; report with message.fail which command was blocked and why it is needed.";
 pub const DENY_DENIED: &str = "harkroom: the owner declined this command. Do not retry it; report with message.fail what you could not do.";
@@ -80,8 +106,9 @@ pub fn decide(
     let input: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     let ti = &input["tool_input"];
     let command = ti["command"].as_str().unwrap_or("");
-    let ExactCommandVerdict::Ok { command, .. } = validate_exact_command(command) else {
-        return deny(DENY_SHELL);
+    let command = match validate_exact_command(command) {
+        ExactCommandVerdict::Ok { command, .. } => command,
+        ExactCommandVerdict::Refused(code) => return deny(&refused_reason(code)),
     };
     let nonempty = |k: &str| env(k).filter(|v| !v.is_empty());
     let (Some(channel), Some(thread)) = (nonempty(ENV_TURN_CHANNEL), nonempty(ENV_TURN_THREAD))
@@ -255,13 +282,70 @@ mod tests {
     #[test]
     fn shell_characters_and_missing_turn_deny_without_asking() {
         let (d, asked, _) = run(&input(&format!("{K} | head")), &env_ok, vec![]);
-        assert_eq!(message(&d), DENY_SHELL);
+        assert_eq!(message(&d), format!("{DENY_SHELL} (code: shell_syntax)"));
         assert!(asked.is_empty());
         let (d, asked, _) = run(&input(K), &|_| None, vec![]);
         assert_eq!(message(&d), DENY_NO_TURN);
         assert!(asked.is_empty());
         let (d, _, _) = run("not json", &env_ok, vec![]);
         assert_eq!(behavior(&d), "deny");
+    }
+
+    /// 12-10 homelab 실측 꼴 — 셸 문자가 없는 명령이 「셸 문자」로 거절되지 않고 제 사유로 거절된다. 카드는 세우지 않는다.
+    #[test]
+    fn refusals_name_their_own_reason() {
+        for (cmd, code, text) in [
+            (
+                "kubectl --context homelab -n x get pods",
+                "needs_kubeconfig",
+                DENY_KUBECONFIG,
+            ),
+            (
+                "curl -sS https://h.example.com/healthz",
+                "unsupported_head",
+                DENY_HEAD,
+            ),
+            ("ls -la", "unsupported_head", DENY_HEAD),
+            ("python3 x.py", "interpreter", DENY_INTERPRETER),
+            (
+                "/usr/local/bin/kubectl --kubeconfig /x --context c get pods",
+                "path_head",
+                DENY_PATH_HEAD,
+            ),
+            (
+                "KUBECONFIG=/x kubectl --context c get pods",
+                "env_prefix",
+                DENY_ENV_PREFIX,
+            ),
+            (
+                "kubectl --kubeconfig x --context c get pods",
+                "relative_path",
+                DENY_FILE_ARG,
+            ),
+            (
+                "kubectl --kubeconfig /x --context c frobnicate pods",
+                "unsupported_subcommand",
+                DENY_SUBCOMMAND,
+            ),
+            ("kubectl get pods > out", "shell_syntax", DENY_SHELL),
+            ("kubectl:*", "wildcard", DENY_OTHER),
+        ] {
+            let (d, asked, _) = run(&input(cmd), &env_ok, vec![]);
+            assert_eq!(behavior(&d), "deny", "{cmd}");
+            assert_eq!(message(&d), format!("{text} (code: {code})"), "{cmd}");
+            assert!(asked.is_empty(), "{cmd}");
+        }
+        // 「셸 문자」 문구는 셸 문법·글자 거절에만 쓴다.
+        for code in [
+            "needs_kubeconfig",
+            "unsupported_head",
+            "interpreter",
+            "path_head",
+            "empty",
+        ] {
+            assert!(!refused_reason(code).contains("shell characters"), "{code}");
+        }
+        assert!(refused_reason("bad_chars").starts_with(DENY_SHELL));
     }
 
     #[test]

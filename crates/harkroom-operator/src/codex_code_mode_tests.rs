@@ -46,7 +46,9 @@ fn shared_fixture_cases() {
             let want = if kind == "form" {
                 crate::codex_hook::codex_code_mode_reason(&cmd)
             } else {
-                crate::codex_hook::CODEX_HOOK_WORKDIR_REASON.to_string()
+                crate::codex_hook::codex_workdir_reason(
+                    crate::codex_hook::WorkdirDeny::WorkdirMismatch,
+                )
             };
             let reason = got
                 .as_ref()
