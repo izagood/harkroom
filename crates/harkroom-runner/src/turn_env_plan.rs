@@ -43,7 +43,7 @@ pub struct LanePreflight<'a> {
     pub home: &'a Path,
     /// pi lane 턴의 스레드 홈(`ensure_pi_lane_thread`). pi 가 아니거나 lane 이 아니면 None.
     pub turn_pi_home: Option<&'a Path>,
-    /// 이 기기에 lane 턴 격리 도구(linux bwrap)가 없다 — 부르는 쪽이 [`crate::lane_sandbox::lane_sandbox_missing`] 으로 잰다.
+    /// 이 기기에 lane 턴 격리 도구(linux bwrap)가 없거나 격리를 믿을 수 없는 OS(Windows)다 — 부르는 쪽이 [`crate::lane_sandbox::lane_sandbox_missing`] 으로 잰다.
     pub sandbox_missing: bool,
 }
 
@@ -77,11 +77,19 @@ pub fn lane_preflight(p: &LanePreflight<'_>) -> Result<(), ProviderLaneError> {
         return Err(ProviderLaneError::new("harness_login_present"));
     }
     if p.sandbox_missing {
-        eprintln!(
-            "[mentionTurn] {}: API 키 연결 턴 — 이 기기에 bubblewrap(bwrap)이 없어 하위 프로세스를 격리할 수 없다. 띄우지 않는다 \
-             (sudo apt-get install -y bubblewrap)",
-            p.key
-        );
+        if crate::lane_sandbox::lane_blocked_on_os(std::env::consts::OS) {
+            eprintln!(
+                "[mentionTurn] {}: API 키 연결 턴 — 이 OS 에서는 하위 프로세스 격리를 아직 확인하지 않아 띄우지 않는다 \
+                 (구독 계정 턴만 돈다)",
+                p.key
+            );
+        } else {
+            eprintln!(
+                "[mentionTurn] {}: API 키 연결 턴 — 이 기기에 bubblewrap(bwrap)이 없어 하위 프로세스를 격리할 수 없다. 띄우지 않는다 \
+                 (sudo apt-get install -y bubblewrap)",
+                p.key
+            );
+        }
         return Err(ProviderLaneError::new(
             crate::lane_sandbox::SANDBOX_MISSING_CODE,
         ));

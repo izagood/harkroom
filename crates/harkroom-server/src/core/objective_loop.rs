@@ -1032,6 +1032,17 @@ pub async fn run_opts(
             if posted {
                 plan_dispose::note_woken(&st.write, &j.thread_root_id, &undisposed).await;
             }
+            // 넘겨받은 일을 글 없이 끝낸 첫 턴 — 다시 부르면서 위임자에게도 바로 알린다(작업 하나에 한 번).
+            if notice
+                && stall::silent_notice_due(t.root, j.facts.posted_any)
+                && let Err(e) =
+                    stall::notify_lead_silent(&st.write, &t.work_id, agent_id, lease_id).await
+            {
+                eprintln!(
+                    "objective loop: silent lead notice failed ({})",
+                    kind_of(&e)
+                );
+            }
             noted(step, Some(r), Some(posted))
         }
         Some((_, Err(Step::Stall(why @ ("delegated" | "cap_delegated"))))) if notice => {

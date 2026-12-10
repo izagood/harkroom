@@ -168,6 +168,29 @@ pub async fn notify_lead(
     .await
 }
 
+/// 넘겨받은 일을 글 없이 끝낸 **첫** 턴에 위임자에게 알릴 것인가(순수, 2026-12-10). 위임 작업(뿌리가 아님)이고 이 턴이 아무
+/// 글도 남기지 않았을 때다. 헛돎 멈춤(진전 없음 [`STALL_IDLE`] 회)까지 기다리면 회차 간격(2·10·30분…)만큼 위임자가 모른다.
+/// 작업 하나에 한 번은 [`notify_lead`] 와 같은 사건([`EVENT_LEAD_NOTIFIED`])으로 가린다.
+pub fn silent_notice_due(root: bool, posted_any: bool) -> bool {
+    !root && !posted_any
+}
+
+/// [`silent_notice_due`] 가 참일 때 — [`notify_lead`] 와 같은 줄·같은 사건, 사건에 `silent: true`.
+pub async fn notify_lead_silent(
+    pool: &sqlx::PgPool,
+    work_id: &str,
+    agent_id: &str,
+    lease_id: &str,
+) -> sqlx::Result<bool> {
+    notify(
+        pool,
+        work_id,
+        agent_id,
+        json!({ "silent": true, "leaseId": lease_id }),
+    )
+    .await
+}
+
 /// 그 위임에서 그 담당이 맡은 열린 하위 작업 — `$1` 위임, `$2` 담당. (위임, 담당) 유일 색인이라 많아야 한 줄이다.
 pub const NO_TURN_WORK_SQL: &str = "select w.id::text from work w \
       where w.delegation_id = $1::uuid and w.assignee_account_id = $2::uuid and w.closed_at is null limit 1";
@@ -283,6 +306,15 @@ pub async fn on_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 첫 무발화 턴 알림은 위임 작업이고 글이 없을 때만 — 뿌리(사람이 맡긴 목적)·글을 남긴 턴은 알리지 않는다.
+    #[test]
+    fn silent_notice_only_for_delegated_work_without_posts() {
+        assert!(silent_notice_due(false, false));
+        assert!(!silent_notice_due(true, false));
+        assert!(!silent_notice_due(false, true));
+        assert!(!silent_notice_due(true, true));
+    }
 
     #[test]
     fn card_is_a_plain_human_ask_with_the_mark() {

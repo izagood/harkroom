@@ -7,11 +7,14 @@
 //!
 //! macOS 는 OS 의 격리 장치를 써서 bwrap 이 필요 없다 — 확인하지 않는다.
 //!
+//! Windows 는 claude 가 하위 프로세스를 격리하는지 아직 실측하지 않았다. 격리하지 않으면 키 env 가 하위 프로세스로 샌다.
+//! 그래서 실측(W4) 전까지 Windows 의 lane 턴은 **하네스와 상관없이** 늘 `sandbox_missing` 으로 접는다(닫힌 쪽,
+//! 소유자 결정 2026-12-10). 구독 계정 턴은 lane 이 아니라 이 관문에 닿지 않는다.
+//!
 //! 찾는 자리(claude 가 보는 것과 같게): ① 러너 `PATH` 의 `bwrap` ② claude 관리 설정의 `sandbox.bwrapPath`.
 //! 실행 가능한 보통 파일이어야 있다고 본다. 경로는 로그·서버 어디에도 싣지 않는다(코드 하나만 나간다).
 
 use std::ffi::OsStr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::adapter::AgentHarness;
@@ -27,8 +30,23 @@ pub fn lane_needs_bwrap(harness: AgentHarness, os: &str) -> bool {
     os == "linux" && lane_scrubs_subprocess_env(harness)
 }
 
+/// 이 OS 에서는 lane 턴의 하위 프로세스 격리를 믿을 수 없어 lane 턴을 늘 막는가(하네스 무관). `os` 는
+/// `std::env::consts::OS` 꼴. 허용 목록이다: 격리를 확인한 linux·macos 밖은 모두 막는다(닫힌 쪽).
+/// Windows 는 실측 전까지 여기서 막힌다(소유자 결정 2026-12-10).
+pub fn lane_blocked_on_os(os: &str) -> bool {
+    !matches!(os, "linux" | "macos")
+}
+
+#[cfg(unix)]
 fn executable_file(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+// bwrap 은 linux 에서만 찾는다(`lane_needs_bwrap`). 다른 OS 에서는 실행 비트가 없으니 보통 파일인지만 본다.
+#[cfg(not(unix))]
+fn executable_file(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file())
 }
 
 /// 관리 설정의 `sandbox.bwrapPath`(절대 경로만). 파일이 없거나 못 읽으면 `None`.
@@ -52,11 +70,13 @@ pub fn bwrap_found(path_var: Option<&OsStr>, managed_settings: &Path) -> bool {
 
 /// 이 기기에서 이 하네스의 lane 턴이 격리 도구가 없어 뜨지 못하는가(실제 OS·`PATH`·관리 설정을 본다).
 pub fn lane_sandbox_missing(harness: AgentHarness) -> bool {
-    lane_needs_bwrap(harness, std::env::consts::OS)
-        && !bwrap_found(
-            std::env::var_os("PATH").as_deref(),
-            Path::new(CLAUDE_MANAGED_SETTINGS_LINUX),
-        )
+    let os = std::env::consts::OS;
+    lane_blocked_on_os(os)
+        || lane_needs_bwrap(harness, os)
+            && !bwrap_found(
+                std::env::var_os("PATH").as_deref(),
+                Path::new(CLAUDE_MANAGED_SETTINGS_LINUX),
+            )
 }
 
 #[cfg(test)]

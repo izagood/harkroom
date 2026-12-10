@@ -10,7 +10,6 @@
 
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::UNIX_EPOCH;
@@ -83,10 +82,7 @@ fn read_entry(dir: &Path, name: &str) -> Option<HarnessMemoryFile> {
     // 앞 8KB만 읽는다 — 머리 2000자(UTF-16 단위 최대 6000바이트)는 그 안에 다 든다.
     let mut raw = Vec::with_capacity(READ_HEAD_BYTES);
     // 검사와 열기 사이에 링크로 바뀌어도 따라가지 않는다(턴 연결 nit ①) — `O_NOFOLLOW` 로 연다.
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)
+    harkroom_os::privfs::open_read_nofollow(&path)
         .ok()?
         .take(READ_HEAD_BYTES as u64)
         .read_to_end(&mut raw)
@@ -132,17 +128,13 @@ pub struct HarnessMemoryNotice {
 impl HarnessMemoryNotice {
     /// 본 목록을 적는다. 실패는 삼키고 로그 한 줄 — 다음 턴이 다시 알린다.
     pub fn commit(&self) {
-        let res = fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)
-            .and_then(|()| {
-                let mut root = Map::new();
-                root.insert("files".into(), Value::Object(self.next.clone()));
-                let body =
-                    serde_json::to_string(&Value::Object(root)).map_err(std::io::Error::other)?;
-                write_private(&self.file, &body)
-            });
+        let res = harkroom_os::privfs::create_dir_all_private(&self.dir).and_then(|()| {
+            let mut root = Map::new();
+            root.insert("files".into(), Value::Object(self.next.clone()));
+            let body =
+                serde_json::to_string(&Value::Object(root)).map_err(std::io::Error::other)?;
+            write_private(&self.file, &body)
+        });
         if let Err(e) = res {
             eprintln!("[harnessMemory] 본 목록 저장 실패 — 다음 턴이 다시 알린다: {e}");
         }

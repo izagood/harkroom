@@ -1,6 +1,7 @@
 //! 정본 `mentionTurn.ts` 1607~1687·1755~1787 의 순서·코드를 붙잡는다.
 use super::*;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -275,6 +276,7 @@ fn markers_follow_tui_and_hooks() {
     assert!(!TurnMarker::GateSignal.wanted(AgentHarness::ClaudeCode, false, p, false));
 }
 
+#[cfg(unix)]
 #[test]
 fn marker_file_lives_in_private_state_dir() {
     let state = tmp("state");
@@ -296,6 +298,7 @@ fn marker_file_lives_in_private_state_dir() {
     assert_eq!(mode, 0o700);
 }
 
+#[cfg(unix)]
 #[test]
 fn marker_file_refuses_open_or_linked_dir() {
     let state = tmp("state-open");

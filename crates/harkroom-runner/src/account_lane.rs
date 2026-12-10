@@ -221,6 +221,7 @@ struct LiveState {
 
 /// lane 폴더를 0700 으로 만들고(없으면) **링크가 아닌 진짜 폴더이며 내 소유**인지 본다. 아니면 `Err` — 그 자리에 링크가 놓이면
 /// `CLAUDE_CONFIG_DIR` 가 링크 너머(예: 사람의 `~/.claude`)를 가리킬 수 있다(#2129 security 조건). 닫힌 쪽: 호출자는 띄우지 않는다.
+#[cfg(unix)]
 pub fn ensure_lane_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     std::fs::DirBuilder::new()
@@ -237,6 +238,13 @@ pub fn ensure_lane_dir(dir: &Path) -> std::io::Result<()> {
         return bad("lane dir is not owned by this user");
     }
     Ok(())
+}
+
+/// Windows: 비공개 DACL 로 만들고(없으면) reparse point 아닌 폴더이며 소유자가 나이고 DACL 이 나·SYSTEM 에게만 열렸는지 본다.
+/// 닫힌 쪽은 유닉스와 같다 — 아니면 `Err`, 호출자는 띄우지 않는다.
+#[cfg(windows)]
+pub fn ensure_lane_dir(dir: &Path) -> std::io::Result<()> {
+    harkroom_os::privfs::ensure_owned_private_dir(dir)
 }
 
 /// 정본 `createLiveAccountLane` — 턴마다 다시 읽는 축.

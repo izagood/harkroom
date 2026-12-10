@@ -532,3 +532,73 @@ fn local_mcp_set_list_remove_over_socket() {
         json!({"fs":{"type":"stdio","command":"npx","args":["-y","p"],"env":{"TOKEN":"s3cret"}}})
     );
 }
+
+/// H11b 고침 — 화면의 하네스 공통 계정 요청(`accounts*` + payload `harness`)이 **소켓 입구**(`parse_request`)를 지나
+/// 옮기기(`account_request_alias`) → 몸통까지 가는지. 전에는 입구의 요청 목록에 이 이름들이 없어 `unknown-request` 로
+/// 막혔다(v0.5.463 제공업체 계정 › Codex 칸). `dispatch` 를 직접 부르는 시험은 입구를 안 지나 못 잡았다.
+#[test]
+fn generic_account_requests_pass_socket_gate_for_codex_pools() {
+    let home = short_home();
+    // 계정 뿌리가 바깥 env 로 새지 않게 지운다 — `--home` 아래 `.harkroom-agent/{claude,codex}-accounts` 만 쓴다.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harkroom-operator"))
+        .args([
+            "serve",
+            "--base-url",
+            "https://a.example.com",
+            "--home",
+            &home,
+        ])
+        .env_remove("HARKROOM_CODEX_ACCOUNTS_DIR")
+        .env_remove("HARKROOM_CLAUDE_ACCOUNTS_DIR")
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let a = Op {
+        child,
+        first: serde_json::from_str(line.trim()).unwrap(),
+    };
+    assert_eq!(a.first["ok"], true, "{}", a.first);
+    let sock = a.first["listening"].as_str().unwrap();
+    let mut c = Client::connect(sock);
+    c.send(&hello(&Client::token_for(sock)));
+    assert_eq!(c.recv().unwrap()["type"], "hello");
+    let reqs = [
+        json!({"id":"1","type":"accountsHarnesses","payload":{}}),
+        json!({"id":"2","type":"accountsList","payload":{"harness":"codex"}}),
+        json!({"id":"3","type":"accountsConfigure","payload":{"harness":"codex","defaultPool":"work","order":{"work":[]},"agents":{}}}),
+        json!({"id":"4","type":"accountsList","payload":{"harness":"codex"}}),
+        json!({"id":"5","type":"accountsList","payload":{"harness":"claude"}}),
+        // 등록부에 없는 하네스는 입구는 지나도 몸통에서 bad-payload 다(unknown-request 가 아니다).
+        json!({"id":"6","type":"accountsList","payload":{"harness":"gemini"}}),
+    ];
+    let mut out = Vec::new();
+    for r in &reqs {
+        c.send(r);
+        out.push(c.recv().unwrap());
+    }
+    for (i, o) in out.iter().enumerate().take(5) {
+        assert_eq!(o["ok"], true, "요청 {}: {o}", i + 1);
+    }
+    assert!(
+        out[0]["payload"]["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["harness"] == "codex"),
+        "{}",
+        out[0]
+    );
+    let codex_root = format!("{home}/.harkroom-agent/codex-accounts");
+    let pools = std::fs::read_to_string(format!("{codex_root}/pools.json"))
+        .expect("accountsConfigure{codex} 가 codex 풀 설정을 써야 한다");
+    let pools: Value = serde_json::from_str(&pools).unwrap();
+    assert_eq!(pools["defaultPool"], "work", "{pools}");
+    assert_eq!(out[5]["ok"], false);
+    assert_eq!(out[5]["error"]["code"], "bad-payload", "{}", out[5]);
+}

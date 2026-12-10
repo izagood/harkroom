@@ -259,6 +259,15 @@ class StringsEn implements Strings {
   String get agentBadge => 'agent';
 
   @override
+  String get automationChip => 'Automatic';
+
+  @override
+  String automationPillExpand(String name) => 'Show the body of the automation “$name”';
+
+  @override
+  String automationPillCollapse(String name) => 'Hide the body of the automation “$name”';
+
+  @override
   String get askAnswered => 'Decided';
 
   @override
@@ -1678,6 +1687,46 @@ class StringsEn implements Strings {
 
   @override
   String get messageLinkFailed => 'Could not open that message. Check your connection and try again.';
+  @override
+  String get msgRefLocked => 'Message you can’t see';
+  @override
+  String get msgRefDeleted => 'Deleted message';
+  @override
+  String get msgRefMissing => 'Broken link';
+  @override
+  String get msgRefFailed => 'Message · couldn’t load';
+  @override
+  String get attRefFailed => 'Attachment · couldn’t load';
+  @override
+  String get msgRefAbove => '↑ above';
+  @override
+  String get msgRefSemantics => '{author}’s message: {excerpt}';
+  @override
+  String get msgRefOpen => 'Go to message';
+  @override
+  String get msgRefOpenThread => 'Open thread';
+  @override
+  String get msgRefCopyLink => 'Copy link';
+  @override
+  String get msgRefAgent => 'Agent';
+  @override
+  String get msgRefPerson => 'Person';
+  @override
+  String get msgRefThread => 'Thread';
+  @override
+  String get msgRefAttachments => '📎 {n} attachment(s)';
+  @override
+  String get msgRefLockedSub => 'A message in a channel you’re not in';
+  @override
+  String get msgRefLockedBody => 'Author, channel and content stay hidden. Ask someone in that channel, or get invited to it, to open it.';
+  @override
+  String get msgRefDeletedSub => 'This message was deleted, so its content isn’t shown';
+  @override
+  String get msgRefMissingSub => 'This message isn’t on this server — the link may be from another community';
+  @override
+  String get msgRefFailedSub => 'Couldn’t load it right now. It will retry when reconnected';
+  @override
+  String get msgRefHint => 'Open preview';
 
   @override
   String get linkConfirmOpen => 'Open';

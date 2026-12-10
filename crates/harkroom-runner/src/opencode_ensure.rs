@@ -10,7 +10,11 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+// Windows 파일 링크는 개발자 모드·관리자 권한이 없으면 실패한다 — 그때는 오류로 닫힌다(W4 실측에서 본다).
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -133,11 +137,7 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
         std::process::id()
     ));
     let res = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = harkroom_os::privfs::create_new_private(&tmp)?;
         f.write_all(text.as_bytes())?;
         fs::rename(&tmp, path)
     })();
@@ -149,7 +149,7 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
 
 fn ensure_unlocked(o: &EnsureOpencodeHome<'_>) -> Result<PathBuf, EnsureError> {
     let home = o.opencode_home;
-    fs::set_permissions(home, fs::Permissions::from_mode(0o700))?;
+    harkroom_os::privfs::set_dir_private(home)?;
     let dirs = opencode_dirs(home);
     for d in [
         &dirs.xdg_config_home,
@@ -290,9 +290,7 @@ fn ensure_unlocked(o: &EnsureOpencodeHome<'_>) -> Result<PathBuf, EnsureError> {
 }
 
 fn process_alive(pid: i32) -> bool {
-    // SAFETY: 신호 0 은 존재·권한만 본다.
-    let rc = unsafe { libc::kill(pid, 0) };
-    rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    harkroom_os::proctree::process_alive(pid)
 }
 
 /// 정본 `withConfigLock` — `O_EXCL` 잠금 파일. 주인 프로세스가 죽었거나 `stale` 이 지난 잠금은 같은 내용일 때만 걷는다.
@@ -304,12 +302,7 @@ pub fn with_config_lock<T>(
 ) -> Result<T, EnsureError> {
     let deadline = Instant::now() + timeout;
     loop {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(lock)
-        {
+        match harkroom_os::privfs::create_new_private(lock) {
             Ok(mut fh) => {
                 let ms = SystemTime::now()
                     .duration_since(UNIX_EPOCH)

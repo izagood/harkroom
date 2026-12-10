@@ -2,6 +2,7 @@
 //! 턴 argv(`buildTurnCommand` codex 갈래)는 B3d 몫이다.
 use super::*;
 use std::cell::RefCell;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -56,6 +57,8 @@ struct Fake {
     calls: RefCell<u32>,
     broken: bool,
     status: Option<&'static str>,
+    /// 승인 요청 hook 줄을 `hooks/list` 에 싣는가(옛 판·신뢰 실패 흉내는 거짓).
+    perm: bool,
 }
 fn fake() -> Fake {
     Fake {
@@ -65,6 +68,7 @@ fn fake() -> Fake {
         calls: RefCell::new(0),
         broken: false,
         status: None,
+        perm: true,
     }
 }
 impl CodexRulesDeps for Fake {
@@ -81,20 +85,27 @@ impl CodexRulesDeps for Fake {
         }
         let config = fs::read_to_string(h.join("config.toml")).unwrap_or_default();
         let src = codex_hooks_path(h).to_string_lossy().into_owned();
-        let key = format!("{src}:pre_tool_use:0:0");
-        let trusted = config.contains(&format!("[hooks.state.{}]", json_str(&key)))
-            && config.contains(&format!("trusted_hash = {}", json_str(self.hash)));
-        let status = self
-            .status
-            .unwrap_or(if trusted { "trusted" } else { "untrusted" });
-        Ok(vec![CodexHookListEntry {
-            key,
-            source_path: src,
-            event_name: "preToolUse".into(),
-            command: None,
-            current_hash: self.hash.into(),
-            trust_status: status.into(),
-        }])
+        let entry = |slot: &str, event: &str| {
+            let key = format!("{src}:{slot}:0:0");
+            let trusted = config.contains(&format!("[hooks.state.{}]", json_str(&key)))
+                && config.contains(&format!("trusted_hash = {}", json_str(self.hash)));
+            let status = self
+                .status
+                .unwrap_or(if trusted { "trusted" } else { "untrusted" });
+            CodexHookListEntry {
+                key,
+                source_path: src.clone(),
+                event_name: event.into(),
+                command: None,
+                current_hash: self.hash.into(),
+                trust_status: status.into(),
+            }
+        };
+        let mut out = vec![entry("pre_tool_use", "preToolUse")];
+        if self.perm {
+            out.push(entry("permission_request", "permissionRequest"));
+        }
+        Ok(out)
     }
     fn writable_roots(&self, ws: &Path) -> Vec<PathBuf> {
         self.roots.clone().unwrap_or_else(|| vec![ws.to_path_buf()])
@@ -111,6 +122,15 @@ fn prepare(
     reach: Option<&[String]>,
     rules: &[String],
 ) -> Result<BTreeMap<String, String>, CodexRulesError> {
+    prepare_full(f, deps, reach, rules).map(|r| r.env)
+}
+
+fn prepare_full(
+    f: &Fx,
+    deps: &Fake,
+    reach: Option<&[String]>,
+    rules: &[String],
+) -> Result<CodexRulesReady, CodexRulesError> {
     prepare_codex_rules(
         &PrepareCodexRules {
             codex_home: &f.home,
@@ -133,6 +153,7 @@ fn prefix_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
+#[cfg(unix)]
 #[test]
 fn prepare_writes_hook_trust_then_rules_and_env() {
     let f = fx();
@@ -273,6 +294,7 @@ fn sweep_always_removes_and_fails_when_it_cannot() {
     assert!(sweep_codex_rules(&f.home).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn home_outside_writable_checks_above_below_same() {
     let f = fx();
@@ -328,7 +350,71 @@ fn hook_command_clears_env_and_reloads_only_spec_values() {
     let v: Value = serde_json::from_str(&j).unwrap();
     assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], ".*");
     assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], cmd);
-    assert!(j.starts_with("{\n  \"hooks\": {\n    \"PreToolUse\": [\n"));
+    assert!(j.starts_with("{\n  \"hooks\": {\n"));
+    let p = &v["hooks"]["PermissionRequest"][0];
+    assert_eq!(p["matcher"], ".*");
+    assert_eq!(p["hooks"][0]["timeout"], CODEX_PERMISSION_HOOK_TIMEOUT_SEC);
+    assert_eq!(p["hooks"][0]["command"], codex_permission_hook_command(BIN));
+}
+
+#[test]
+fn permission_hook_command_reloads_only_link_and_turn_names() {
+    let cmd = codex_permission_hook_command(BIN);
+    assert!(cmd.starts_with("/usr/bin/env -i "));
+    for k in CODEX_PERMISSION_HOOK_ENV {
+        assert!(cmd.contains(&format!("{k}=\"${k}\"")), "{k}");
+    }
+    // 다리 열쇠·링크 열쇠·API 키·hook 판정 값은 싣지 않는다.
+    for bad in [
+        "BRIDGE",
+        "LANE_API_KEY",
+        "RUNNER_SECRET",
+        CODEX_HOOK_SPEC_ENV,
+    ] {
+        assert!(!cmd.contains(bad), "{bad}");
+    }
+    // 판정은 stdout JSON 이다 — `|| exit 2` 를 붙이지 않는다.
+    assert!(cmd.ends_with(r#""/opt/harkroom/harkroom-operator" hook permission-request --codex"#));
+}
+
+#[test]
+fn approval_hook_only_when_permission_hook_trusted() {
+    let f = fx();
+    let reach = s(&[RULE]);
+    let r = prepare_full(&f, &fake(), Some(&reach), &s(&[RULE])).unwrap();
+    assert!(r.approval_hook);
+    let config = fs::read_to_string(f.home.join("config.toml")).unwrap();
+    assert!(config.contains(":pre_tool_use:0:0"));
+    assert!(config.contains(":permission_request:0:0"));
+    assert_eq!(config.matches("# harkroom:hook-trust begin").count(), 1);
+    // 승인 요청 hook 이 목록에 없으면(옛 판 등) 턴은 띄우되 승인 정책은 never 다.
+    let f2 = fx();
+    let no_perm = Fake {
+        perm: false,
+        ..fake()
+    };
+    let r = prepare_full(&f2, &no_perm, Some(&reach), &s(&[RULE])).unwrap();
+    assert!(!r.approval_hook);
+    assert!(codex_rules_path(&f2.home).exists());
+    // 규칙을 쓰지 않는 길도 never 다.
+    assert!(
+        !prepare_full(&f2, &fake(), None, &s(&[RULE]))
+            .unwrap()
+            .approval_hook
+    );
+}
+
+#[test]
+fn hook_trusts_writes_one_block_for_many() {
+    let e = vec![
+        ("a".to_string(), "h1".to_string()),
+        ("b".to_string(), "h2".to_string()),
+    ];
+    let t = with_hook_trusts("", &e).unwrap();
+    assert!(t.contains("[hooks.state.\"a\"]") && t.contains("[hooks.state.\"b\"]"));
+    assert_eq!(with_hook_trusts(&t, &e), None);
+    let one = with_hook_trusts(&t, &e[..1]).unwrap();
+    assert!(!one.contains("[hooks.state.\"b\"]"));
 }
 
 #[test]
@@ -369,9 +455,21 @@ fn hook_trust_block_replaces_between_markers() {
 #[test]
 fn version_line() {
     assert!(codex_rules_version_ok(Some("codex-cli 0.154.0\n")));
+    assert!(codex_rules_version_ok(Some("codex-cli 0.153.2")));
+    assert!(codex_rules_version_ok(Some("codex-cli 0.169.0")));
+    assert!(!codex_rules_version_ok(Some("codex-cli 0.169.1")));
+    assert!(!codex_rules_version_ok(Some("codex-cli 0.168.0")));
     assert!(!codex_rules_version_ok(Some("codex-cli 0.154.1")));
+    assert!(!codex_rules_version_ok(Some("codex-cli 0.153.1")));
+    assert!(!codex_rules_version_ok(Some("codex-cli 0.153.3")));
     assert!(!codex_rules_version_ok(Some("codex 0.154.0")));
     assert!(!codex_rules_version_ok(None));
+    assert_eq!(
+        codex_version_of(Some("codex-cli 0.169.0\n")).as_deref(),
+        Some("0.169.0")
+    );
+    assert_eq!(codex_version_of(Some("codex 0.169.0")), None);
+    assert_eq!(codex_version_of(None), None);
 }
 
 #[test]
@@ -451,6 +549,7 @@ fn list_hooks_spawn_failure_has_no_path_in_display() {
     assert!(!e.to_string().contains(&*t.0.to_string_lossy()));
 }
 
+#[cfg(unix)]
 /// 가짜 app-server(셸 스크립트)로 JSON-RPC 순서와 시한을 본다.
 #[test]
 fn list_hooks_talks_jsonrpc_and_times_out() {

@@ -258,6 +258,15 @@ class StringsKo implements Strings {
   String get agentBadge => '에이전트';
 
   @override
+  String get automationChip => '자동';
+
+  @override
+  String automationPillExpand(String name) => '자동화 ‹$name› 본문 펼치기';
+
+  @override
+  String automationPillCollapse(String name) => '자동화 ‹$name› 본문 접기';
+
+  @override
   String get askAnswered => '정해졌다';
 
   @override
@@ -1678,6 +1687,46 @@ class StringsKo implements Strings {
 
   @override
   String get messageLinkFailed => '메시지를 열지 못했다. 연결을 확인하고 다시 시도해라.';
+  @override
+  String get msgRefLocked => '볼 수 없는 글';
+  @override
+  String get msgRefDeleted => '지워진 글';
+  @override
+  String get msgRefMissing => '깨진 링크';
+  @override
+  String get msgRefFailed => '글 · 불러오지 못함';
+  @override
+  String get attRefFailed => '첨부 · 불러오지 못함';
+  @override
+  String get msgRefAbove => '↑ 위 글';
+  @override
+  String get msgRefSemantics => '{author}의 글: {excerpt}';
+  @override
+  String get msgRefOpen => '원문으로 이동';
+  @override
+  String get msgRefOpenThread => '스레드 열기';
+  @override
+  String get msgRefCopyLink => '링크 복사';
+  @override
+  String get msgRefAgent => '에이전트';
+  @override
+  String get msgRefPerson => '사람';
+  @override
+  String get msgRefThread => '스레드';
+  @override
+  String get msgRefAttachments => '📎 첨부 {n}개';
+  @override
+  String get msgRefLockedSub => '내가 들어가지 않은 채널의 글';
+  @override
+  String get msgRefLockedBody => '작성자·채널·내용은 보여 주지 않는다. 그 채널에 들어가 있는 사람에게 물어보거나 채널 초대를 받으면 열린다.';
+  @override
+  String get msgRefDeletedSub => '지운 글이라 내용은 보여 주지 않는다';
+  @override
+  String get msgRefMissingSub => '이 서버에 없는 글이다 — 다른 커뮤니티의 링크일 수 있다';
+  @override
+  String get msgRefFailedSub => '지금 불러오지 못했다. 연결되면 다시 묻는다';
+  @override
+  String get msgRefHint => '미리보기 열기';
 
   @override
   String get linkConfirmOpen => '열기';

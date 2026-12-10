@@ -6,6 +6,8 @@ export * from './memoryCleanup.js';
 export * from './operatorLabel.js';
 // 권한 카드 계약(W4b) — 위임장·줄 칸과 선택지 id.
 export * from './permissionCard.js';
+// 앱 안 링크(글·첨부) 미리보기 요약 계약.
+export * from './refPreview.js';
 
 /**
  * 사람이 **직접 고르는** 상태(#186). 소켓 연결에서 파생되는 presence 와 나란히 산다 —

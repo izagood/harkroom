@@ -744,7 +744,8 @@ const THREAD_AGENT_MODEL_STALE_SQL: &str = "select (t.harness is distinct from c
      from thread_agent_model t left join agent_config c on c.account_id = t.agent_id \
      where t.thread_root_id = $1::uuid and t.agent_id = $2::uuid";
 
-/// `provider_lane` 실패 중 **자격 줄 때문에** 막힌 까닭(s307 ③) — 이때만 그 스레드에 고정된 자격 id 를 `credentialId` 로 싣는다.
+/// `provider_lane` 실패 중 **자격 줄 때문에** 막힌 까닭(s307 ③) — 이때만 그 턴이 고른 자격 id 를 `credentialId` 로 싣는다
+/// ([`failure_credential`]).
 /// 서버 자격 판정(`agent_exec_credential::Denial::code`)의 코드·풀 조합 길의 `combo_*`·키 줄 값 사슬의 `wrong_channel`.
 /// 그 밖의 까닭(주소 꼴·하네스 판·로그인 파일 등)은 자격 줄을 바꿔도 풀리지 않으므로 싣지 않는다.
 const CREDENTIAL_LANE_CODES: &[&str] = &[
@@ -773,6 +774,38 @@ pub async fn pinned_credential(pool: &sqlx::PgPool, root: &str, agent: &str) -> 
         .await
         .ok()
         .flatten()
+}
+
+/// 그 턴의 기동 답이 **실제로 고른** 자격 줄(C3) — 그 (에이전트, 스레드)의 최근 임대에 적힌 `credential_id`.
+/// 임대는 발급 때(X3a) 또는 기동 답 때 고른 줄을 적는다. 고정→선호로 바뀐 뒤에는 고정 줄이 비었거나 옛 줄이라
+/// 실제 쓴 줄과 다를 수 있다 — 실패 줄이 엉뚱한 자격을 가리키지 않게 이것을 먼저 본다.
+/// 원인 글(`mentionId`·원인 헤더)이 있으면 그 임대를, 없으면 가장 최근 임대를 고른다. 15분보다 오래된 임대는 보지 않는다
+/// (그 실패와 상관없는 지난 턴).
+const TURN_LEASE_CREDENTIAL_SQL: &str = "select credential_id::text from secret_turn_lease \
+     where agent_id = $1::uuid and thread_root_id = $2::uuid and credential_id is not null \
+       and created_at > now() - interval '15 minutes' \
+     order by (cause_message_id::text = $3) desc nulls last, created_at desc limit 1";
+
+/// 자격 계열 실패에 실을 자격 id — 그 턴 임대가 고른 줄([`TURN_LEASE_CREDENTIAL_SQL`])이 먼저, 없으면 스레드 고정 줄.
+/// 못 읽으면(권한 없음·DB 오류) 다음 것으로 넘어가고, 둘 다 없으면 싣지 않는다.
+pub async fn failure_credential(
+    pool: &sqlx::PgPool,
+    root: &str,
+    agent: &str,
+    cause: Option<&str>,
+) -> Option<String> {
+    let leased: Option<String> = sqlx::query_scalar(TURN_LEASE_CREDENTIAL_SQL)
+        .bind(agent)
+        .bind(root)
+        .bind(cause)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    match leased {
+        Some(c) => Some(c),
+        None => pinned_credential(pool, root, agent).await,
+    }
 }
 
 /// 이 실패에 고칠 자격 id 를 찾아야 하나 — 표지가 살아 있는 `provider_lane` 이고 까닭이 자격 계열일 때만.
@@ -964,11 +997,12 @@ pub async fn answer_fail(
         _ => None,
     };
     let mut meta = failure_meta(&f, keep_code, awaiting.as_deref());
-    // s307 ③: 자격 때문에 막힌 실패면 화면이 [자격 고치기]로 바로 갈 수 있게 그 스레드의 고정 줄 id 를 싣는다.
-    // 못 읽으면(권한 없음·DB 오류) 싣지 않고 실패 글은 그대로 올린다 — 이 칸 때문에 실패 보고가 막히면 안 된다.
+    // s307 ③: 자격 때문에 막힌 실패면 화면이 [자격 고치기]로 바로 갈 수 있게 그 턴이 고른 자격 줄 id 를 싣는다(C3 — 임대
+    // 값이 먼저, 없으면 스레드 고정). 못 읽으면 싣지 않고 실패 글은 그대로 올린다 — 이 칸 때문에 실패 보고가 막히면 안 된다.
     if wants_credential(&f, keep_code)
         && let Some(root) = &f.args.post.thread_root
-        && let Some(c) = pinned_credential(&st.write, root, &me.id).await
+        && let Some(c) =
+            failure_credential(&st.write, root, &me.id, f.mention_id.as_deref().or(cause)).await
     {
         put_credential(&mut meta, &c);
     }

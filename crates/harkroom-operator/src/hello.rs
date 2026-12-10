@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use harkroom_proto::p2::{OperatorToServerFrame, ProtocolOne, RunnerAnnounce};
 use serde_json::{Map, Value, json};
 
-use crate::runners::{RunnerTable, signal_sent};
+use crate::runners::{RunnerTable, pid_alive};
 
 /// TS `announceOf` — 살아 있는 표의 러너(`kill(pid,0)`, 시작 순) 뒤에 회수 중이고 살아 있는 앞 세대(`retiringRunners`).
 /// 회수 중 러너도 우리 러너로 알려야 서버가 그 러너의 프레임을 받아 진행 중 턴을 끝내게 한다(TS #838).
@@ -21,7 +21,7 @@ pub fn announce_of(table: &RunnerTable) -> Vec<RunnerAnnounce> {
     let mut out: Vec<RunnerAnnounce> = table
         .records()
         .into_iter()
-        .filter(|r| signal_sent(r.pid, 0))
+        .filter(|r| pid_alive(r.pid))
         .map(|r| RunnerAnnounce {
             agent_id: r.agent_id,
             runner_id: r.incarnation_id,

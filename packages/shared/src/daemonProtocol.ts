@@ -107,6 +107,25 @@ export const REQUEST_TYPES = [
   // payload 가 없다 — 어느 계정을 셀지는 디스크가 정한다.
   'claudeAccountsProviderUsage',
   'codexAccountsProviderUsage',
+  // codex 풀(H11b, 2026-12-09). claude 와 같은 풀 꼴 — 아래 하네스 공통 요청이 codex 일 때 여기로 옮겨 간다.
+  'codexPoolsList',
+  'codexPoolsConfigure',
+  'codexPoolLoginStart',
+  'codexPoolMove',
+  'codexPoolAccountRemove',
+  'codexPoolRemove',
+  // 하네스 공통 계정 요청(H11a·H11b). payload `harness`(등록부 저장 이름)를 보고 오퍼레이터가 위 하네스별 요청으로
+  // 옮긴다(`socket.rs` `account_request_alias`). 소켓 입구(`parse_request`)는 옮기기 **전** 이름으로 재므로 여기 있어야 한다.
+  'accountsHarnesses',
+  'accountsList',
+  'accountsConfigure',
+  'accountsLoginStart',
+  'accountsLoginSubmit',
+  'accountsLoginCancel',
+  'accountsMove',
+  'accountsRemove',
+  'accountsPoolRemove',
+  'accountsUsage',
   // ── 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력) ─────────────────────────────
   //
   // "이 머신이 어떤 에이전트를 돌릴 수 있나"는 `operator.json` 에 있고 그 파일은 오퍼레이터의

@@ -579,3 +579,152 @@ fn pooled_port_lists_codex_pools_with_injected_status() {
     assert!(!root.join("team/b2").exists());
     let _ = fs::remove_dir_all(&root);
 }
+
+/// C1 — 운영 앱 꼴(커뮤니티마다 모드: 풀 설정·활성 파일은 커뮤니티 뿌리, 계정은 codex 뿌리)을 그대로 세운다.
+struct CodexSeedFixture {
+    base: PathBuf,
+    root: PathBuf,
+    pools: PathBuf,
+}
+
+impl CodexSeedFixture {
+    fn new(tag: &str, active_account: Option<&str>) -> Self {
+        let base = tmpdir(tag);
+        let root = base.join("codex-accounts");
+        let app = base.join("app");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&app).unwrap();
+        if let Some(a) = active_account {
+            fs::create_dir_all(root.join(a)).unwrap();
+            fs::write(root.join(a).join("auth.json"), b"{}").unwrap();
+            fs::write(
+                app.join("codex-active.json"),
+                format!("{{\"active\":\"{a}\"}}"),
+            )
+            .unwrap();
+        }
+        let pools = app.join("codex-pools.json");
+        Self { base, root, pools }
+    }
+
+    fn get(&self) -> impl Fn(&str) -> Option<String> + Clone + Send + Sync + 'static {
+        let root = self.root.to_string_lossy().into_owned();
+        let app = self.base.join("app").to_string_lossy().into_owned();
+        move |k: &str| match k {
+            "HARKROOM_OPERATOR_PER_COMMUNITY" => Some("1".into()),
+            "HARKROOM_OPERATOR_ROOT" => Some(app.clone()),
+            "HARKROOM_CODEX_ACCOUNTS_DIR" => Some(root.clone()),
+            _ => None,
+        }
+    }
+
+    fn port(&self) -> ClaudeAccounts {
+        let get = self.get();
+        let home = self.base.clone();
+        ClaudeAccounts::pooled(
+            self.root.clone(),
+            self.pools.clone(),
+            Box::new(|d: &Path| json!({ "loggedIn": d.join("auth.json").is_file() })),
+        )
+        .with_first_write_seed(Box::new(move || {
+            harkroom_accounts::legacy_default_pool_seed(
+                harkroom_accounts::AccountHarness::Codex,
+                &get,
+                &home,
+            )
+        }))
+    }
+}
+
+impl Drop for CodexSeedFixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+/// 풀 설정이 없고 대신 풀리던 계정이 있을 때 화면이 첫 풀을 만들면 `default` 풀과 새 풀이 같이 남는다.
+#[test]
+fn first_codex_pool_write_seeds_default_pool_with_legacy_account() {
+    use harkroom_accounts::{AccountHarness, named_pool_size};
+    let fx = CodexSeedFixture::new("seed", Some("a1"));
+    let get = fx.get();
+    // 앞: 파일 없음 → 대신 풀기로 `default` 가 풀린다(서버 d9d513 자격이 가리키는 풀).
+    assert!(named_pool_size(AccountHarness::Codex, "default", &get, &fx.base).is_some());
+
+    fx.port()
+        .configure(&json!({ "defaultPool": null, "order": { "work": [] }, "agents": {} }))
+        .unwrap();
+
+    assert!(fx.root.join("default/a1/auth.json").is_file());
+    assert!(!fx.root.join("a1").exists());
+    assert!(fx.root.join("work").is_dir());
+    let cfg: Value = serde_json::from_slice(&fs::read(&fx.pools).unwrap()).unwrap();
+    assert_eq!(cfg["order"]["default"], json!(["a1"]));
+    assert_eq!(cfg["order"]["work"], json!([]));
+    // 뒤: 파일이 생겨 대신 풀기는 끝났지만 `default` 는 진짜 풀로 그 계정을 찾는다.
+    let size = named_pool_size(AccountHarness::Codex, "default", &get, &fx.base).unwrap();
+    assert_eq!((size.accounts, size.usable), (1, 1));
+    let snap = fx.port().list();
+    assert_eq!(snap["mode"], "pools");
+    assert_eq!(snap["strays"], json!([]));
+}
+
+/// 두 번째 쓰기(파일이 이미 있음)는 아무것도 다시 세우지 않는다 — 사람이 `default` 를 빼면 빠진 채로 둔다.
+#[test]
+fn later_codex_pool_writes_do_not_reseed_default() {
+    let fx = CodexSeedFixture::new("reseed", Some("a1"));
+    let port = fx.port();
+    port.configure(&json!({ "defaultPool": null, "order": { "work": [] }, "agents": {} }))
+        .unwrap();
+    port.configure(&json!({ "defaultPool": "work", "order": { "work": [] }, "agents": {} }))
+        .unwrap();
+    let cfg: Value = serde_json::from_slice(&fs::read(&fx.pools).unwrap()).unwrap();
+    assert_eq!(cfg["order"].get("default"), None);
+    assert_eq!(cfg["defaultPool"], "work");
+}
+
+/// 화면이 `default` 를 이미 보내면 그 목록 맨 앞에 계정을 더하기만 한다(겹쳐 넣지 않는다).
+#[test]
+fn first_codex_pool_write_merges_into_sent_default_order() {
+    let fx = CodexSeedFixture::new("merge", Some("a1"));
+    fx.port()
+        .configure(
+            &json!({ "defaultPool": "default", "order": { "default": ["b2"] }, "agents": {} }),
+        )
+        .unwrap();
+    let cfg: Value = serde_json::from_slice(&fs::read(&fx.pools).unwrap()).unwrap();
+    assert_eq!(cfg["order"]["default"], json!(["a1", "b2"]));
+}
+
+/// 대신 풀리던 계정이 없으면(활성 파일 없음) `default` 를 세우지 않는다.
+#[test]
+fn first_codex_pool_write_without_legacy_account_does_not_seed() {
+    let fx = CodexSeedFixture::new("noseed", None);
+    fx.port()
+        .configure(&json!({ "defaultPool": null, "order": { "work": [] }, "agents": {} }))
+        .unwrap();
+    assert!(!fx.root.join("default").exists());
+    let cfg: Value = serde_json::from_slice(&fs::read(&fx.pools).unwrap()).unwrap();
+    assert_eq!(cfg["order"].get("default"), None);
+    assert!(
+        harkroom_accounts::named_pool_size(
+            harkroom_accounts::AccountHarness::Codex,
+            "default",
+            fx.get(),
+            &fx.base
+        )
+        .is_none()
+    );
+}
+
+/// 활성 계정에 로그인 흔적이 없으면 대신 풀기도 없었다 — 세우지 않는다.
+#[test]
+fn first_codex_pool_write_skips_logged_out_legacy_account() {
+    let fx = CodexSeedFixture::new("loggedout", Some("a1"));
+    fs::remove_file(fx.root.join("a1/auth.json")).unwrap();
+    fx.port()
+        .configure(&json!({ "defaultPool": null, "order": { "work": [] }, "agents": {} }))
+        .unwrap();
+    assert!(fx.root.join("a1").is_dir());
+    assert!(!fx.root.join("default").exists());
+}

@@ -131,6 +131,7 @@ fn unavailable_neither_carries_nor_touches_pin() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn pin_file_is_0600_under_hashed_name_and_reads_ts_shape() {
     use std::os::unix::fs::PermissionsExt;

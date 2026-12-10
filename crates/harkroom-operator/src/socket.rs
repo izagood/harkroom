@@ -2679,4 +2679,37 @@ mod account_alias_tests {
             }
         }
     }
+
+    /// H11b 고침 — 소켓 입구(`parse_request`)는 옮기기 **전** 이름으로 잰다. 그래서 공통 요청 이름(`accounts*`)과
+    /// 옮겨 갈 하네스별 이름이 둘 다 `REQUEST_TYPES` 에 있어야 한다(없으면 v0.5.463 처럼 `unknown-request`).
+    #[test]
+    fn every_account_request_name_and_alias_target_is_a_request_type() {
+        let mut generic: Vec<String> = ACCOUNT_VERBS
+            .iter()
+            .map(|v| format!("accounts{v}"))
+            .collect();
+        generic.push("accountsHarnesses".into());
+        for ty in &generic {
+            assert!(
+                REQUEST_TYPES.contains(&ty.as_str()),
+                "REQUEST_TYPES 에 {ty} 가 없다"
+            );
+            assert!(
+                parse_request(&json!({"id":"1","type":ty,"payload":{"harness":"codex"}})).is_ok(),
+                "{ty}"
+            );
+        }
+        for r in harkroom_accounts::HARNESS_REGISTRY {
+            let p = json!({ "harness": r.id });
+            for v in ACCOUNT_VERBS {
+                if let Some(to) = account_request_alias(&format!("accounts{v}"), Some(&p)) {
+                    assert!(
+                        REQUEST_TYPES.contains(&to),
+                        "{} accounts{v} → {to} 가 REQUEST_TYPES 에 없다",
+                        r.id
+                    );
+                }
+            }
+        }
+    }
 }

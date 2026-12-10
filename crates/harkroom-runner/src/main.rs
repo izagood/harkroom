@@ -64,6 +64,7 @@ fn exit_with(plan: ExitPlan) -> ! {
 /// 시그널 표지 — 처리기는 표지만 세우고, 지키는 스레드가 폴 루프를 멈춘다(처리기 안에서 잠금을 잡지 않는다).
 static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
 
+#[cfg(unix)]
 extern "C" fn on_signal(_sig: libc::c_int) {
     STOP_SIGNAL.store(true, Ordering::SeqCst);
 }
@@ -143,6 +144,11 @@ fn main() {
     let provider_lane = env.get("HARKROOM_PROVIDER_LANE").map(String::as_str) == Some("1");
     let mut opts = LinkOptions::new(config.operator_link.clone());
     opts.provider_lane = Some(provider_lane);
+    // 오퍼레이터의 「물러나라」(Windows 의 SIGTERM 자리) — 시그널과 같은 표지를 세운다. 유닉스 오퍼레이터는 보내지 않는다.
+    opts.on_shutdown = Box::new(|| {
+        eprintln!("[main] 오퍼레이터가 물러나라고 했다(runner.shutdown)");
+        STOP_SIGNAL.store(true, Ordering::SeqCst);
+    });
     // 깨움 신호(E2b, 스위치 `HARKROOM_WAKE_TURN=on`) — 꺼져 있으면 프레임은 그림자다. 폴 루프가 선 뒤 `bind` 한다.
     let wake_signal = Arc::new(harkroom_runner::wake_signal::WakeSignal::new(
         harkroom_runner::wake_signal::wake_turn_enabled(
@@ -593,9 +599,18 @@ fn main() {
 
     // SIGTERM·SIGINT → 폴 멈춤(도는 턴은 끝까지).
     // SAFETY: 처리기는 원자 표지 하나만 세운다(비동기 시그널 안전).
+    #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+    }
+    // Windows: 콘솔 Ctrl-C·Ctrl-Break·창 닫기 → 같은 표지. 오퍼레이터가 보내는 길은 링크의 `runner.shutdown` 이다.
+    // 창 닫기는 처리기가 돌아간 뒤 OS 가 몇 초 안에 프로세스를 끝낸다 — 도는 턴을 마칠 시간은 없다(턴 자식은 Job 이 거둔다, W3b).
+    #[cfg(windows)]
+    if let Err(e) = harkroom_os::proctree::on_console_interrupt(Box::new(|| {
+        STOP_SIGNAL.store(true, Ordering::SeqCst);
+    })) {
+        eprintln!("콘솔 종료 신호 처리를 걸지 못했다: {e}");
     }
     let watch_poll = Arc::clone(&poll);
     let _ = std::thread::Builder::new()

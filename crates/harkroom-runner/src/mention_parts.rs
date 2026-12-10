@@ -410,6 +410,9 @@ struct Current {
     extra_mcp: Vec<(String, crate::turn_files::McpServerEntry)>,
     /// 이 시도의 codex 프리셋이 avcs 를 싣는가 — 설정 파일을 따른다(`turn_files::codex_preset_avcs`).
     preset_avcs: bool,
+    /// 이 턴의 채널·스레드 id — codex 승인 요청 hook 이 카드를 세울 자리(`HARKROOM_TURN_CHANNEL`·`HARKROOM_TURN_THREAD`).
+    channel_id: String,
+    thread_root_id: String,
 }
 
 impl Current {
@@ -1358,6 +1361,13 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             omp_thread,
             extra_mcp: self.turn_extra_mcp(),
             preset_avcs: self.turn_preset_avcs(),
+            channel_id: target.channel_id.clone(),
+            // 채널 최상위 글로 부른 턴은 그 글이 스레드 머리다.
+            thread_root_id: if target.thread_root_id.is_empty() {
+                target.mention_id.clone()
+            } else {
+                target.thread_root_id.clone()
+            },
         });
         Ok(AttemptPrep {
             key: self.key.clone(),
@@ -1439,6 +1449,18 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 })?;
             Some((cx.clone(), spec))
         } else {
+            // codex 턴인데 규칙 준비를 부르지 않은 까닭을 남긴다 — 이 자리에서 빠지면 `[codexRules]` 줄이 없어 승인 hook 이
+            // 왜 꺼졌는지(`never`) 로그로 가릴 수 없었다(2026-12-10 한 기기 0.5.484 실측).
+            if self.harness == crate::adapter::AgentHarness::Codex {
+                eprintln!(
+                    "[mentionTurn] {}: codex 승인 명령 규칙을 준비하지 않는다(tui={} keys={} auto={} codexHome={}) — 승인 요청은 never",
+                    self.key,
+                    crate::adapter::uses_tui_for_mention(self.harness) == Ok(true),
+                    args.keys.is_some(),
+                    self.base.mention_permission == crate::adapter::MentionPermission::Auto,
+                    self.codex.is_some(),
+                );
+            }
             None
         };
         // pi API 키 연결 턴(p2-2, 정본 `mentionTurn.ts` 1678) — 그 스레드 홈의 `models.json` 에 주소와 키 파일 경로만 쓰고
@@ -1480,7 +1502,9 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         }
         cmd.gate_file = markers.gate.as_deref();
         cmd.mcp_ready_file = markers.mcp_ready.as_deref();
-        cmd.codex_hook_spec = codex_rules.as_ref().and_then(|(_, s)| s.as_deref());
+        cmd.codex_hook_spec = codex_rules.as_ref().and_then(|(_, (s, _))| s.as_deref());
+        // 승인 요청 hook 신뢰를 확인한 턴만 codex 가 승인을 묻는다(on-request) — 그 물음은 hook 이 harkroom 카드로 넘긴다.
+        cmd.codex_approval_hook = codex_rules.as_ref().is_some_and(|(_, (_, a))| *a);
         // PTY 옵션은 **이 시도의 값으로** 채운다(정본 `mentionTurn.ts` 의 `deps.runTurn(plan, {...})`) — 기본값(`/`·주입 없음)으로
         // 하네스가 뜨는 길을 남기지 않는다. 작업 폴더가 비었거나 상대 경로면 띄우지 않는다.
         let mut opts = attempt_pty_options(
@@ -1934,6 +1958,8 @@ fn attempt_cmd<'s>(
     cmd.opencode_turn_config = homes.opencode_turn_config;
     cmd.extra_mcp_servers = &c.extra_mcp;
     cmd.preset_avcs = c.preset_avcs;
+    cmd.turn_channel = Some(c.channel_id.as_str()).filter(|s| !s.is_empty());
+    cmd.turn_thread = Some(c.thread_root_id.as_str()).filter(|s| !s.is_empty());
     // 턴 도중 새 글 hook(PostToolUse, 정본 `mentionTurn.ts` `postToolSinceSeq: turnStartSeq`) — 지시문이 「hook 이 붙는다」고
     // 적는 바로 그 판정(`new_posts_hook`)일 때만 이 시도가 먹인 스레드의 마지막 seq 부터 묻게 싣는다. 빠지면 지시문은 hook 을
     // 약속하는데 argv 에는 없어 사람의 「멈춰」 글이 도는 턴에 닿지 않는다(Rust 러너 이전 때 빠졌던 줄).

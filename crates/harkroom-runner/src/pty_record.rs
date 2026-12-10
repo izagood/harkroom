@@ -8,9 +8,10 @@
 //! - 정본은 node-pty 가 디코드한 문자열을 적는다. 여기는 바이트를 받으므로 청크 경계에서 잘린 UTF-8 은 다음 청크로
 //!   넘겨 이어 디코드한다 — 같은 화면 판정 입력이 되게.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -64,6 +65,7 @@ pub(crate) fn iso_utc(ms: u128) -> String {
     )
 }
 
+#[cfg(unix)]
 fn dir_is_safe(dir: &Path) -> bool {
     match fs::symlink_metadata(dir) {
         // SAFETY: geteuid 는 실패하지 않는다.
@@ -102,18 +104,23 @@ impl PtyRecorder {
     /// `dir` 아래에 녹화 파일 하나를 연다(정본 `openPtyRecorder`). 꺼짐·안전하지 않은 폴더·열기 실패면 None.
     pub fn open(dir: Option<&Path>, label: &str, cols: u16, rows: u16) -> Option<Self> {
         let dir = dir.filter(|d| d.is_absolute())?;
-        let mut b = fs::DirBuilder::new();
-        b.recursive(true);
-        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        b.create(dir).ok()?;
-        if !dir_is_safe(dir) {
-            return None;
-        }
-        // 0700 보다 넓게 열린 폴더면 좁힌다(다른 사용자가 목록을 보지 못하게).
-        if let Ok(m) = fs::metadata(dir)
-            && m.permissions().mode() & 0o077 != 0
+        harkroom_os::privfs::create_dir_all_private(dir).ok()?;
+        #[cfg(unix)]
         {
-            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+            if !dir_is_safe(dir) {
+                return None;
+            }
+            // 0700 보다 넓게 열린 폴더면 좁힌다(다른 사용자가 목록을 보지 못하게).
+            if let Ok(m) = fs::metadata(dir)
+                && m.permissions().mode() & 0o077 != 0
+            {
+                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+            }
+        }
+        // Windows: reparse point 아닌 내 폴더이고 DACL 이 나·SYSTEM 에게만 열렸을 때만 녹화한다(아니면 끈다 — 닫힌 쪽).
+        #[cfg(windows)]
+        if harkroom_os::privfs::check_owned_private_dir(dir).is_err() {
+            return None;
         }
         prune(dir, PTY_RECORD_KEEP.saturating_sub(1));
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
@@ -123,13 +130,7 @@ impl PtyRecorder {
             safe_label(label),
             std::process::id()
         );
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(dir.join(name))
-            .ok()?;
+        let file = harkroom_os::privfs::create_new_private_nofollow(&dir.join(name)).ok()?;
         let mut r = Self {
             file: Some(file),
             written: 0,
@@ -248,14 +249,20 @@ mod tests {
         r.close();
         r.output(b"after-close");
         let f = only_cast(&d);
-        assert_eq!(
-            fs::metadata(&f).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(
-            fs::metadata(&d).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                fs::metadata(&d).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        // Windows: 파일·폴더가 나·SYSTEM 에게만 열린 DACL 인지 본다(유닉스 0600·0700 자리).
+        #[cfg(windows)]
+        harkroom_os::privfs::check_owned_private_dir(&d).unwrap();
         let body = fs::read_to_string(&f).unwrap();
         let lines: Vec<Value> = body
             .lines()
@@ -278,8 +285,12 @@ mod tests {
         assert!(PtyRecorder::open(None, "x", 1, 1).is_none());
         let base = tmp("link");
         fs::create_dir_all(base.join("real")).unwrap();
-        std::os::unix::fs::symlink(base.join("real"), base.join("ln")).unwrap();
-        assert!(PtyRecorder::open(Some(&base.join("ln")), "x", 1, 1).is_none());
+        // 링크 만들기는 Windows 에서 개발자 모드·권한이 있어야 해서 유닉스에서만 본다(Windows 는 reparse 거절이 privfs 시험에 있다).
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("real"), base.join("ln")).unwrap();
+            assert!(PtyRecorder::open(Some(&base.join("ln")), "x", 1, 1).is_none());
+        }
         let _ = fs::remove_dir_all(&base);
     }
 

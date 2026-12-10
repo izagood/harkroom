@@ -2,6 +2,7 @@
 //! 턴 조립(`buildTurnCommand`)·판 관문(`ompLaneVersionOk`)·준비 화면은 이 모듈 몫이 아니다(B3d·adapter).
 use super::*;
 use crate::adapter::{AgentHarness, adapter};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,6 +23,7 @@ fn tmpdir() -> Tmp {
     fs::create_dir_all(&d).unwrap();
     Tmp(fs::canonicalize(&d).unwrap())
 }
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
@@ -89,6 +91,7 @@ fn thread_dirs_are_stable_and_distinct() {
     assert!(!t.leftovers.to_string_lossy().contains("/cwd/"));
 }
 
+#[cfg(unix)]
 #[test]
 fn ensure_thread_git_inits_and_copies_shared_files_0600() {
     let root = tmpdir();
@@ -160,6 +163,7 @@ fn cwd_violations_catch_cwd_files_and_parent_config_names() {
     assert!(omp_cwd_violations(&sibling, &root.0).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn sweep_moves_everything_but_git_and_keeps_content() {
     let root = tmpdir();
@@ -221,6 +225,7 @@ fn sweep_twice_does_not_overwrite_and_unmovable_is_caught() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn session_header_written_0600_once() {
     let dir = tmpdir();
@@ -445,6 +450,7 @@ fn lane_models_yml_points_key_by_path_and_rejects_odd_input() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn write_lane_models_is_0600_and_replaces_links() {
     let dir = tmpdir();
@@ -465,6 +471,7 @@ fn write_lane_models_is_0600_and_replaces_links() {
     assert!(fs::read_to_string(&p).unwrap().contains("https://g/v1"));
 }
 
+#[cfg(unix)]
 #[test]
 fn binary_check_rejects_unpinned_hash_and_unknown_platform() {
     let dir = tmpdir();

@@ -303,6 +303,7 @@ fn notice_masks_values_mounted_after_spawn() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[cfg(unix)]
 /// T3a(security 막음 1): 임대 폴더를 못 읽으면(권한 0000) 통지·화면 인용을 올리지 않는다. 폴더가 없으면(마운트 없음) 그대로 간다.
 #[test]
 fn notice_withheld_when_lease_unreadable() {

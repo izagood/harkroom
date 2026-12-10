@@ -204,14 +204,15 @@ impl CodexTurn {
 
     /// 승인 명령 규칙·hook(c2, 정본 `prepareCodexRules`) — 열쇠 있는 auto 턴에만 부른다. `rules`·`reach` 는 **서버 승인 목록**
     /// (`tool_rule_sets` → `safe_tool_allows`)이다. 규칙을 쓰면 그 턴의 hook 판정 값(`HARKROOM_CODEX_HOOK_SPEC`)을 돌려준다.
+    /// 둘째 값은 codex 가 승인 요청 hook(`PermissionRequest`)을 신뢰하는가 — 참일 때만 그 턴을 `on-request` 로 띄운다.
     pub fn rules(
         &self,
         workspace_dir: &Path,
         rules: &[String],
         reach: Option<&[String]>,
         operator_bin: &str,
-    ) -> Result<Option<String>, CodexRulesError> {
-        let env = prepare_codex_rules(
+    ) -> Result<(Option<String>, bool), CodexRulesError> {
+        let ready = prepare_codex_rules(
             &PrepareCodexRules {
                 codex_home: &self.prep.home,
                 workspace_dir,
@@ -221,7 +222,10 @@ impl CodexTurn {
             },
             self.deps.as_ref(),
         )?;
-        Ok(env.get(crate::turn_env::CODEX_HOOK_SPEC_ENV).cloned())
+        Ok((
+            ready.env.get(crate::turn_env::CODEX_HOOK_SPEC_ENV).cloned(),
+            ready.approval_hook,
+        ))
     }
 
     /// 시도가 끝나면 규칙 파일을 지운다(c2) — 다음 턴은 그 턴의 서버 목록으로 다시 쓴다. hook(`hooks.json`)은 고정 명령이라 둔다

@@ -53,6 +53,7 @@ fn reads_ts_written_file_including_old_records() {
     assert_eq!(s.entries().len(), 2);
 }
 
+#[cfg(unix)]
 #[test]
 fn missing_file_is_empty_and_put_writes_private_file() {
     use std::os::unix::fs::PermissionsExt;
@@ -128,6 +129,7 @@ fn delete_removes_and_ignores_unknown() {
     assert!(again.get("b").is_some());
 }
 
+#[cfg(unix)]
 /// security(턴 준비 파일): 세션 파일 자리의 링크는 따라가지 않는다 — 읽기는 빈 상태로 시작하고 대상을 건드리지 않으며,
 /// 쓰기는 링크째 0600 새 파일로 바꾼다(대상은 그대로). FIFO 자리에서도 막히지 않는다.
 #[test]

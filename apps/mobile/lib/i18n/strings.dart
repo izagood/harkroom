@@ -187,6 +187,60 @@ abstract class Strings {
   /// 그 밖의 실패(연결 등).
   String get messageLinkFailed;
 
+  /// 본문 속 글 링크 칩 — 볼 수 없는 글(작성자·채널·시각을 싣지 않는다).
+  String get msgRefLocked;
+  /// 글 링크 칩 — 지워진 글.
+  String get msgRefDeleted;
+  /// 글 링크 칩 — 이 서버에 없는 글(깨진 링크).
+  String get msgRefMissing;
+  /// 글 링크 칩 — 미리보기를 못 받았다.
+  String get msgRefFailed;
+  /// 첨부 칩 — 첨부 요약을 못 받았다.
+  String get attRefFailed;
+  /// 글 링크 칩 — 지금 보는 스레드 안의 글.
+  String get msgRefAbove;
+  /// 글 링크 칩의 화면 읽기 라벨. `{author}`·`{excerpt}` 자리.
+  String get msgRefSemantics;
+
+  /// 시트 주 버튼 — 그 글로 간다.
+  String get msgRefOpen;
+
+  /// 시트 — 그 글이 든 스레드를 연다.
+  String get msgRefOpenThread;
+
+  /// 시트 — 글 링크를 복사.
+  String get msgRefCopyLink;
+
+  /// 시트 머리 — 작성자가 에이전트.
+  String get msgRefAgent;
+
+  /// 시트 머리 — 작성자가 사람.
+  String get msgRefPerson;
+
+  /// 시트·카드 경로 「# 채널 › 스레드」.
+  String get msgRefThread;
+
+  /// 시트·카드 — 그 글의 첨부 수.
+  String get msgRefAttachments;
+
+  /// 🔒 시트 머리 아래 줄.
+  String get msgRefLockedSub;
+
+  /// 🔒 시트 안내.
+  String get msgRefLockedBody;
+
+  /// 🗑 시트 머리 아래 줄.
+  String get msgRefDeletedSub;
+
+  /// ⛓ 시트 머리 아래 줄.
+  String get msgRefMissingSub;
+
+  /// 불러오지 못함 시트 머리 아래 줄.
+  String get msgRefFailedSub;
+
+  /// 칩 접근성 힌트(시안 규칙 10).
+  String get msgRefHint;
+
   /// 링크 확인: 열기.
   String get linkConfirmOpen;
 
@@ -1559,6 +1613,15 @@ abstract class Strings {
   /// 에이전트 계정임을 나타내는 짧은 표. 사람과 갈라 보여야 누구를 부르는지 안다.
   String get agentBadge;
 
+  /// 자동화가 올린 글의 이름줄 칩(데스크톱 `message.automation.chip` 과 같은 말). 사람이 친 글과 가른다.
+  String get automationChip;
+
+  /// 자동화 글 알약(접힘)을 펼치는 버튼의 읽기 이름. 화면에는 「⚡ 이름 ›」만 보인다.
+  String automationPillExpand(String name);
+
+  /// 펼친 자동화 글 알약을 접는 버튼의 읽기 이름.
+  String automationPillCollapse(String name);
+
   // ── 푸시 알림 ──────────────────────────────────────────────────────────
   /// 첫 로그인 뒤 한 번 뜨는 안내 시트의 제목. OS 권한 창보다 먼저 이유를 말한다.
   String get pushPromptTitle;
@@ -1774,6 +1837,26 @@ Map<String, String> stringsToMap(Strings s) => {
       'messageLinkGone': s.messageLinkGone,
       'messageLinkForbidden': s.messageLinkForbidden,
       'messageLinkFailed': s.messageLinkFailed,
+      'msgRefLocked': s.msgRefLocked,
+      'msgRefDeleted': s.msgRefDeleted,
+      'msgRefMissing': s.msgRefMissing,
+      'msgRefFailed': s.msgRefFailed,
+      'attRefFailed': s.attRefFailed,
+      'msgRefAbove': s.msgRefAbove,
+      'msgRefSemantics': s.msgRefSemantics,
+      'msgRefOpen': s.msgRefOpen,
+      'msgRefOpenThread': s.msgRefOpenThread,
+      'msgRefCopyLink': s.msgRefCopyLink,
+      'msgRefAgent': s.msgRefAgent,
+      'msgRefPerson': s.msgRefPerson,
+      'msgRefThread': s.msgRefThread,
+      'msgRefAttachments': s.msgRefAttachments,
+      'msgRefLockedSub': s.msgRefLockedSub,
+      'msgRefLockedBody': s.msgRefLockedBody,
+      'msgRefDeletedSub': s.msgRefDeletedSub,
+      'msgRefMissingSub': s.msgRefMissingSub,
+      'msgRefFailedSub': s.msgRefFailedSub,
+      'msgRefHint': s.msgRefHint,
       'linkConfirmOpen': s.linkConfirmOpen,
       'linkConfirmCancel': s.linkConfirmCancel,
       'markdownTableMoreRows': s.markdownTableMoreRows,
@@ -2184,6 +2267,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'connectionDead': s.connectionDead,
       'noticeSessionNotSaved': s.noticeSessionNotSaved,
       'agentBadge': s.agentBadge,
+      'automationChip': s.automationChip,
+      'automationPillExpand': s.automationPillExpand('{name}'),
+      'automationPillCollapse': s.automationPillCollapse('{name}'),
       'pushPromptTitle': s.pushPromptTitle,
       'pushPromptBody': s.pushPromptBody,
       'pushPromptEnable': s.pushPromptEnable,

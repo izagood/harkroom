@@ -467,6 +467,7 @@ fn uncommitted_turn_is_reannounced_and_unavailable_carries_nothing() {
     assert!(!pin_file(&d, "k").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn pin_file_is_private_under_private_dir() {
     use std::os::unix::fs::PermissionsExt;

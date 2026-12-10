@@ -9,7 +9,11 @@
 use std::fmt;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+// Windows 파일 링크는 개발자 모드·관리자 권한이 없으면 실패한다 — 그때는 오류로 닫힌다(W4 실측에서 본다).
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -200,11 +204,8 @@ pub fn ensure_codex_home(
     source_home: &Path,
     known: &KnownHomes,
 ) -> Result<PathBuf, CodexHomeError> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(codex_home)?;
-    fs::set_permissions(codex_home, fs::Permissions::from_mode(0o700))?;
+    harkroom_os::privfs::create_dir_all_private(codex_home)?;
+    harkroom_os::privfs::set_dir_private(codex_home)?;
 
     let source_auth = source_home.join("auth.json");
     let target_auth = codex_home.join("auth.json");
@@ -314,8 +315,6 @@ fn auth_account_id(bytes: &[u8]) -> Option<String> {
 /// 쓰기는 원본 폴더의 임시 파일(0600) + rename 으로 원자적이다 — 도는 codex 가 반쯤 쓰인 로그인을 읽지 않는다.
 fn write_back_auth(file: &Path, source: &Path) -> bool {
     use std::io::{Read, Write};
-    use std::os::unix::fs::OpenOptionsExt;
-
     let Ok(src_meta) = fs::symlink_metadata(source) else {
         return false;
     };
@@ -323,11 +322,7 @@ fn write_back_auth(file: &Path, source: &Path) -> bool {
         return false;
     }
     // 링크를 따라가지 않고 연다 — 그새 링크로 바뀌었으면(다른 턴이 먼저 고쳤으면) 할 일이 없다.
-    let Ok(mut f) = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(file)
-    else {
+    let Ok(mut f) = harkroom_os::privfs::open_read_nofollow(file) else {
         return false;
     };
     let Ok(meta) = f.metadata() else {
@@ -357,11 +352,7 @@ fn write_back_auth(file: &Path, source: &Path) -> bool {
         _ => return false,
     }
     let tmp = PathBuf::from(format!("{}.tmp-{}", source.to_string_lossy(), tmp_suffix()));
-    let wrote = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
+    let wrote = harkroom_os::privfs::create_new_private(&tmp)
         .and_then(|mut t| {
             t.write_all(&bytes)?;
             t.sync_all()

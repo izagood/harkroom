@@ -11,7 +11,7 @@ describe('카드형 화면이 꼴을 쓴다', () => {
     ['UpdatesSettings.tsx', 'layout="cards"', 'updates-columns'],
     ['AgentDefaultsSettings.tsx', 'layout="form"', 'layout="form"'],
     ['ThisOperatorSettings.tsx', 'layout="form"', 'layout="form"'],
-    ['ProviderAccountsSettings.tsx', 'layout="list"', 'provider-accounts-grid'],
+    ['ProviderAccountsSettings.tsx', 'layout="list"', 'provider-tab-panel'],
     ['HandleGroupsSettings.tsx', '@container/settings', 'group-detail-columns'],
   ])('%s', (file, layout, marker) => {
     const s = read(file);

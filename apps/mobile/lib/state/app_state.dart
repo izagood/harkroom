@@ -30,6 +30,7 @@ import '../session/lane_view_store.dart';
 import '../session/plan_fold_store.dart';
 import '../session/recent_search_store.dart';
 import '../session/session_store.dart';
+import 'ref_preview_cache.dart';
 
 /// 앱이 지금 어느 단계에 있나. 화면 하나가 이것만 보고 무엇을 그릴지 정한다.
 enum AppPhase {
@@ -751,6 +752,25 @@ class AppState extends ChangeNotifier {
 
   ApiClient? get api => _api;
 
+  /// 본문 속 `harkroom://message/<id>` 칩의 미리보기. 세션(서버·로그인)마다 비운다([_resetSession]).
+  late final RefPreviewCache messagePreviews = RefPreviewCache((ids) {
+    final api = _api;
+    if (api == null) return Future.error(StateError('서버 주소가 없다'));
+    return api.messagePreviews(ids);
+  });
+
+  /// 미리보기 캐시를 채운 계정. 다른 계정으로 로그인하면 비운다([_signInWith]). 캐시를 비우는
+  /// [_resetSession] 이 함께 내린다 — `switchTo`·`boot` 로 들어간 계정은 여기 남지 않으므로, 표지만 남으면
+  /// 그 뒤 앞 계정으로 다시 로그인할 때 캐시를 안 비운다(security r2).
+  String? _previewsAccountId;
+
+  /// 본문 속 첨부 id 의 `📎 파일명` 칩 요약.
+  late final RefPreviewCache attachmentPreviews = RefPreviewCache((ids) {
+    final api = _api;
+    if (api == null) return Future.error(StateError('서버 주소가 없다'));
+    return api.attachmentsMeta(ids);
+  });
+
   /// 작성자 id 를 이름으로 푼다. **모르는 id 는 id 를 그대로 보여 준다** — 빈칸을 두면
   /// 말풍선에 작성자가 없어지고, 사람은 누가 말했는지 알 수 없다.
   String displayNameOf(String accountId) =>
@@ -787,6 +807,8 @@ class AppState extends ChangeNotifier {
   void setServer(String url) {
     baseUrl = url;
     _api = _apiFactory(url, null);
+    messagePreviews.clear();
+    attachmentPreviews.clear();
     phase = AppPhase.needsLogin;
     notifyListeners();
   }
@@ -843,6 +865,13 @@ class AppState extends ChangeNotifier {
     final api = _api!;
     api.token = token;
     final who = await api.me();
+    // 토큰이 끊겨 로그인 화면으로 온 길은 [_resetSession] 을 거치지 않는다 — 같은 서버에 **다른 계정**으로
+    // 들어오면 앞 계정이 보던 미리보기가 남는다(security r1). 계정이 바뀌면 비운다.
+    if (_previewsAccountId != who.id) {
+      messagePreviews.clear();
+      attachmentPreviews.clear();
+    }
+    _previewsAccountId = who.id;
 
     final c = await _remember(StoredCommunity(
       accountId: who.id,
@@ -1136,6 +1165,9 @@ class AppState extends ChangeNotifier {
     // 열 개면 다시 붙은 뒤 화면이 맞기까지 1.5~3초였다. 각 조회는 서로 다른 자리(채널·스레드·
     // reads)에 쓰므로 어느 것이 먼저 끝나도 결과가 같다. 동시 요청 수는 [catchUpConcurrency] 로 묶는다.
     _missedEvents = false;
+    // 끊긴 사이 못 받은 미리보기는 다시 묻는다(designer n3 — 한 번 실패하면 세션 내내 「불러오지 못함」이던 것).
+    messagePreviews.retryFailed();
+    attachmentPreviews.retryFailed();
     // 못 읽은 채널·스레드. 한 번 더 묻고, 그래도 안 되면 다음에 다시 붙을 때 읽게 표시를 남긴다 —
     // 소켓은 붙어 있어 그 뒤로는 아무도 이 틈을 메우지 않는다.
     final failed = <Future<void> Function()>[];
@@ -1267,11 +1299,13 @@ class AppState extends ChangeNotifier {
           if (prev?.uiState != null) row = row.withUiState(prev!.uiState);
         }
         _upsertMessage(row);
+        messagePreviews.evict(row.id);
       case 'message.deleted':
         final channelId = event['channelId'];
         final messageId = event['messageId'];
         if (channelId is! String || messageId is! String) return;
         _removeMessage(channelId, messageId);
+        messagePreviews.evict(messageId);
       case 'saved.changed':
         _applySavedChanged(event);
       case 'inbox.updated':
@@ -3083,6 +3117,9 @@ class AppState extends ChangeNotifier {
   /// 한 커뮤니티 세션의 화면 상태를 비운다(로그아웃·전환이 함께 쓴다). 단계·주소는 부르는 쪽이 정한다.
   void _resetSession() {
     me = null;
+    messagePreviews.clear();
+    attachmentPreviews.clear();
+    _previewsAccountId = null;
     inbox.clear();
     _inboxReadAt.clear();
     threadPlans.clear();

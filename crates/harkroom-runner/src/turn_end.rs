@@ -30,6 +30,10 @@ pub struct EndConfig {
     pub background_wait_ms: u64,
     /// 기록도 화면도 그대로인 시간 상한. 0 이하면 정지 판정을 끈다. 정본 기본 10분.
     pub stall_ms: i64,
+    /// 무발화 시계(정본 `turnTimeoutMs` 를 `schedule(onSilence, …)` 로 걸던 것) — 턴 시작 뒤 이만큼 발화가 없고 관찰자도
+    /// 없으면 거둔다. **사람을 기다리는 중(`awaiting_human`)이어도 잰다** — 사람이 안 보는 턴의 승인 물음은 아무도 답하지
+    /// 않는다(2026-12-10: codex 승인 대기 턴이 97분 넘게 섰다). 0 이면 끈다.
+    pub silence_ms: u64,
 }
 
 impl EndConfig {
@@ -39,6 +43,7 @@ impl EndConfig {
             finished_reclaim_ms: 0,
             background_wait_ms: turn_timeout_ms,
             stall_ms: 10 * 60_000,
+            silence_ms: turn_timeout_ms,
         }
     }
 }
@@ -53,6 +58,8 @@ pub struct EndState {
     pub spoke: bool,
     pub viewers: u32,
     pub silenced: bool,
+    /// 무발화 시계가 찼을 때 발화를 확인할 수 없어 한 번 미뤘다(정본 `silenceDeferred`).
+    pub silence_deferred: bool,
     /// 러너가 이 턴을 죽였다 — 종료 코드(143)로는 회수·무발화·스스로 죽음을 못 가른다.
     pub reclaimed: bool,
     /// 하네스가 낸 API 오류 줄 원문(정본 `end.apiError`). **판정(한도·자격증명)용이고 글에 그대로 싣지 않는다** —
@@ -102,6 +109,7 @@ impl std::fmt::Debug for EndState {
             .field("spoke", &self.spoke)
             .field("viewers", &self.viewers)
             .field("silenced", &self.silenced)
+            .field("silence_deferred", &self.silence_deferred)
             .field("reclaimed", &self.reclaimed)
             .field("api_error", &len(&self.api_error))
             .field("recorded_api_error", &len(&self.recorded_api_error))
@@ -276,6 +284,53 @@ pub fn reconsider_end(end: &mut EndState, now_ms: i64, cfg: &EndConfig) -> EndAc
     }
     end.reclaim_armed = true;
     EndAction::Arm { grace_ms: grace }
+}
+
+/// [`probe_silence`] 의 판정.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SilenceVerdict {
+    /// 아직이다(시계 전·발화함·관찰자 있음·하위 에이전트 대기·시계 꺼짐).
+    Alive,
+    /// 시계가 찼지만 발화를 확인할 수 없어 한 번 미뤘다(같은 길이만큼 더 본다).
+    Deferred,
+    /// 답 없이 시계가 찼다 — `silenced` 를 세웠다. `kill` 이 참이면 SIGTERM.
+    Silenced { kill: bool },
+}
+
+/// 정본 `onSilence` — TUI 는 답하고도 죽지 않으므로 `turnTimeoutMs` 는 프로세스 수명이 아니라 「답 없이 흐른 시간」을 잰다.
+/// Rust 이식 때 `TurnIo::silence` 자리만 두고 시계를 걸지 않아, TUI 턴(PTY `timeout_ms` 0)은 확인 창 앞에서 끝없이 섰다
+/// (`awaiting_human` 이면 정지 판정도 쉰다). 탐침 주기가 이 판정을 부른다 — 주기 오차(수 초)만큼 늦을 수 있다.
+/// `started_ms` 가 0 이면(모름) 재지 않는다. `thread_unreadable` 은 이번 주기에 발화를 확인하지 못했다는 뜻이다.
+pub fn probe_silence(
+    end: &mut EndState,
+    started_ms: i64,
+    thread_unreadable: bool,
+    now_ms: i64,
+    cfg: &EndConfig,
+) -> SilenceVerdict {
+    if cfg.silence_ms == 0 || started_ms <= 0 || end.silenced {
+        return SilenceVerdict::Alive;
+    }
+    if end.exited || end.spoke || end.viewers > 0 {
+        return SilenceVerdict::Alive;
+    }
+    // 차례를 끝내고 하위 에이전트를 기다리는 중이면 그 상한(`background_wait_ms`)이 정한다.
+    if end.background_since_ms.is_some() && end.finished && end.pending.unwrap_or(0) > 0 {
+        return SilenceVerdict::Alive;
+    }
+    let limit = i64::try_from(cfg.silence_ms).unwrap_or(i64::MAX);
+    let rounds = if end.silence_deferred { 2 } else { 1 };
+    if now_ms.saturating_sub(started_ms) < limit.saturating_mul(rounds) {
+        return SilenceVerdict::Alive;
+    }
+    if thread_unreadable && !end.silence_deferred {
+        end.silence_deferred = true;
+        return SilenceVerdict::Deferred;
+    }
+    end.silenced = true;
+    SilenceVerdict::Silenced {
+        kill: end.reclaim(),
+    }
 }
 
 /// [`probe_stall`] 의 판정.

@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -127,6 +128,7 @@ fn ensure_fails_without_mcp_table() {
     assert!(prep.ensure().is_err());
 }
 
+#[cfg(unix)]
 /// lane 러너: lane 루트에 사람 로그인·제공자·설정을 하나도 들이지 않는다. 전에 걸린 링크도 뗀다.
 #[test]
 fn lane_root_inherits_nothing() {
@@ -147,6 +149,7 @@ fn lane_root_inherits_nothing() {
     assert!(!settings.contains("defaultModel"));
 }
 
+#[cfg(unix)]
 /// lane 루트 자리가 링크면 거절한다(링크 너머 사람 루트에 쓰지 않게, security #2141 조건과 같은 검사).
 #[test]
 fn lane_root_rejects_symlink() {
