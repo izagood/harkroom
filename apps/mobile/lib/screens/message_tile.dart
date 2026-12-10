@@ -170,6 +170,13 @@ class MessageTile extends StatelessWidget {
                       // 마크다운·링크를 지나지 않는다(security C4, i18n P5 ③).
                       if (body.isNotEmpty && (systemText(message, app.accounts, t) != null || LoopStall.read(message.meta) != null))
                         Text(body, key: Key('system-i18n-${message.id}'))
+                      else if (body.isNotEmpty && automationName(message.meta) != null)
+                        // 자동화 글(시안 v2) — 「⚡ 이름 ›」 알약 한 줄로 접는다. 누르면 같은 본문이 그 자리에 펼쳐진다.
+                        AutomationPill(
+                          key: Key('automation-pill-${message.id}'),
+                          name: automationName(message.meta)!,
+                          child: MarkdownBody(body, openMessage: (id) => openMessageLink(context, id), planRefChip: (ref) => PlanRefChip(planRef: ref)),
+                        )
                       else if (body.isNotEmpty)
                         MarkdownBody(body, openMessage: (id) => openMessageLink(context, id), planRefChip: (ref) => PlanRefChip(planRef: ref)),
                       if (denied.isNotEmpty) _MentionDenied(handles: denied),
@@ -957,6 +964,19 @@ class _Header extends StatelessWidget {
                   style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: k.accent)),
             ),
           ],
+          // 자동화가 올린 글 — 작성자는 만든 사람이고, 자동이라는 사실은 이 칩이 말한다(데스크톱 `automation-chip`).
+          if (automationName(message.meta) != null) ...[
+            const SizedBox(width: 5),
+            Container(
+              key: Key('automation-chip-${message.id}'),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              decoration: BoxDecoration(
+                border: Border.all(color: k.border),
+                borderRadius: BorderRadius.circular(HarkroomRadius.sm),
+              ),
+              child: Text('⚡ ${t.automationChip}', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: k.fgSubtle)),
+            ),
+          ],
           const SizedBox(width: 6),
           // **상대 시각**이다. 서버는 ISO 시각만 주고, 글자는 여기서 폰 시간대로 짓는다.
           Text(
@@ -1203,6 +1223,126 @@ class _SystemChip extends StatelessWidget {
                 child: chip,
               ),
             ),
+    );
+  }
+}
+
+/// 자동화(064)가 쓴 글이면 `meta.automation.name`, 아니면 null. 모양이 어긋나면 null —
+/// 사람이 친 글에 ⚡ 가 붙으면 그 표시가 거짓말이 된다(데스크톱 `readAutomationMeta` 와 같은 판정).
+String? automationName(Map<String, Object?> meta) {
+  final a = meta['automation'];
+  if (a is! Map) return null;
+  final id = a['id'];
+  final name = a['name'];
+  return id is String && name is String ? name : null;
+}
+
+/// 자동화 글 알약(시안 v2). 기본은 접힌 「⚡ 이름 ›」 한 줄이고, 누르면 본문(child)이 그 자리에 펼쳐진다.
+/// 상태(완료·실행 중·실패)는 싣지 않는다 — 완료는 담당의 ✅ 반응이, 진행은 답글 줄이 말한다.
+class AutomationPill extends StatefulWidget {
+  const AutomationPill({super.key, required this.name, required this.child});
+
+  final String name;
+  final Widget child;
+
+  @override
+  State<AutomationPill> createState() => _AutomationPillState();
+}
+
+class _AutomationPillState extends State<AutomationPill> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final k = context.tokens;
+    final side = BorderSide(color: k.border);
+    final head = Semantics(
+      button: true,
+      expanded: _open,
+      label: _open
+          ? t.automationPillCollapse(widget.name)
+          : t.automationPillExpand(widget.name),
+      excludeSemantics: true,
+      child: Material(
+        color: k.surfaceRaised,
+        shape: _open
+            ? RoundedRectangleBorder(
+                side: side,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(14),
+                ),
+              )
+            : StadiumBorder(side: side),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const Key('automation-pill-toggle'),
+          onTap: () => setState(() => _open = !_open),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 34),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              child: Row(
+                mainAxisSize: _open ? MainAxisSize.max : MainAxisSize.min,
+                children: [
+                  const Text('⚡', style: TextStyle(fontSize: 13)),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    fit: _open ? FlexFit.tight : FlexFit.loose,
+                    child: Text(
+                      widget.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: k.fg,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Text(
+                    _open ? '⌄' : '›',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: k.fgSubtle,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 3),
+      child: Column(
+        crossAxisAlignment: _open
+            ? CrossAxisAlignment.stretch
+            : CrossAxisAlignment.start,
+        children: [
+          head,
+          if (_open)
+            // 머리와 한 상자로 읽히도록 1px 겹친다(테두리 색을 고르게 둬야 둥근 모서리를 그린다).
+            Transform.translate(
+              offset: const Offset(0, -1),
+              child: Container(
+                key: const Key('automation-pill-body'),
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                decoration: BoxDecoration(
+                  color: k.surfaceRaised,
+                  border: Border.fromBorderSide(side),
+                  borderRadius: const BorderRadius.vertical(
+                    bottom: Radius.circular(14),
+                  ),
+                ),
+                child: widget.child,
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

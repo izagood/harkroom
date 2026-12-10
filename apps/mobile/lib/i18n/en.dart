@@ -259,6 +259,15 @@ class StringsEn implements Strings {
   String get agentBadge => 'agent';
 
   @override
+  String get automationChip => 'Automatic';
+
+  @override
+  String automationPillExpand(String name) => 'Show the body of the automation “$name”';
+
+  @override
+  String automationPillCollapse(String name) => 'Hide the body of the automation “$name”';
+
+  @override
   String get askAnswered => 'Decided';
 
   @override

@@ -981,6 +981,8 @@ export const en = {
   'message.automation.chip': 'Automatic',
   'message.automation.tooltip': 'Posted automatically by the automation “{name}” ({trigger})',
   'message.automation.tooltipByAgent': 'Posted when @{agent} ran the automation “{name}” once',
+  'message.automation.pillExpand': 'Show the body of the automation “{name}”',
+  'message.automation.pillCollapse': 'Hide the body of the automation “{name}”',
   'skills.row.approve': 'Approve',
   'skills.row.approveFailed': 'The skill was not approved',
   'skills.row.confirmDisable': 'Confirm disable',

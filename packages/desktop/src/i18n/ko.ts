@@ -618,6 +618,8 @@ export const ko = {
   'message.automation.chip': '자동',
   'message.automation.tooltip': '자동화 ‹{name}› 가 자동으로 올린 글이다 ({trigger})',
   'message.automation.tooltipByAgent': '자동화 ‹{name}› 를 @{agent} 가 지금 한 번 돌려 올린 글이다',
+  'message.automation.pillExpand': '자동화 ‹{name}› 본문 펼치기',
+  'message.automation.pillCollapse': '자동화 ‹{name}› 본문 접기',
   'skills.row.approve': '승인',
   'skills.row.approveFailed': '승인하지 못했다',
   'skills.row.confirmDisable': '비활성화 확인',
