@@ -199,8 +199,14 @@ pub fn read_workspace_file(
     // Windows 는 재분석 지점(링크·정션)을 열지 않는다. 일반 파일이 아니어도 여기서 거절돼 `read_failed` 가 된다.
     #[cfg(windows)]
     let opened = harkroom_os::privfs::open_read_nofollow(&resolved);
-    let mut f: File =
-        opened.map_err(|_| refuse("read_failed", format!("could not open {path}")))?;
+    let mut f: File = opened.map_err(|_| {
+        // Windows 는 폴더를 열지 못해 여기서 실패한다 — 폴더면 유닉스와 같은 `not_a_file` 로 답한다.
+        if std::fs::symlink_metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+            refuse("not_a_file", format!("not a regular file: {path}"))
+        } else {
+            refuse("read_failed", format!("could not open {path}"))
+        }
+    })?;
     let meta = f
         .metadata()
         .map_err(|_| refuse("read_failed", format!("could not read {path}")))?;
@@ -321,7 +327,12 @@ pub fn maybe_handle(
         Ok(r) => r,
         Err(r) => return Some(fail(r.code, &r.message)),
     };
-    let filename = safe_filename(filename_arg.unwrap_or(&real.to_string_lossy()));
+    // 이름을 안 주면 파일 이름만 쓴다 — 전체 경로를 넘기면 Windows 에서는 `/` 가 없어 로컬 경로가 이름으로 샌다.
+    let fallback = real
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let filename = safe_filename(filename_arg.unwrap_or(&fallback));
     let content_type = content_type_for(&filename);
     let (body, form_type) = multipart(&filename, content_type, &bytes, &new_id());
     let (status, text) = match post("/uploads", &form_type, body) {

@@ -177,22 +177,35 @@ fn forget_under_drops_dir_and_children_only() {
     let (_t, now) = clock();
     let c = UsageCache::new(60_000.0, now);
     let n = Arc::new(AtomicUsize::new(0));
-    for k in ["/p/pool", "/p/pool/a", "/p/pool2/a"] {
+    // 키는 실제처럼 OS 구분자로 이은 경로다(Windows `\\`).
+    let key = |parts: &[&str]| {
+        parts
+            .iter()
+            .collect::<std::path::PathBuf>()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let (pool, a, other) = (
+        key(&["/p", "pool"]),
+        key(&["/p", "pool", "a"]),
+        key(&["/p", "pool2", "a"]),
+    );
+    for k in [&pool, &a, &other] {
         c.get(k, counting(&n, 1.0), CacheOpts::default());
     }
-    c.forget_under(Path::new("/p/pool"));
+    c.forget_under(Path::new(&pool));
     assert_eq!(
-        c.get("/p/pool", counting(&n, 2.0), CacheOpts::default())
+        c.get(&pool, counting(&n, 2.0), CacheOpts::default())
             .fetched_at_ms,
         2.0
     );
     assert_eq!(
-        c.get("/p/pool/a", counting(&n, 2.0), CacheOpts::default())
+        c.get(&a, counting(&n, 2.0), CacheOpts::default())
             .fetched_at_ms,
         2.0
     );
     assert_eq!(
-        c.get("/p/pool2/a", counting(&n, 2.0), CacheOpts::default())
+        c.get(&other, counting(&n, 2.0), CacheOpts::default())
             .fetched_at_ms,
         1.0
     );

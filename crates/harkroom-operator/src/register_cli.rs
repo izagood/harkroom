@@ -127,6 +127,12 @@ pub fn default_app_data(env: &dyn Fn(&str) -> Option<String>, home: &str) -> Str
     let home = Path::new(home);
     let dir = if cfg!(target_os = "macos") {
         home.join("Library").join("Application Support")
+    } else if cfg!(windows) {
+        // Tauri `app_data_dir` 는 Windows 에서 Roaming AppData(`%APPDATA%`) 아래다.
+        env("APPDATA")
+            .filter(|d| !d.is_empty())
+            .map(Into::into)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
     } else {
         env("XDG_DATA_HOME")
             .filter(|d| !d.is_empty())
@@ -697,10 +703,19 @@ mod tests {
         let none = |_: &str| None;
         let want = if cfg!(target_os = "macos") {
             "/h/Library/Application Support/app.harkroom.desktop"
+        } else if cfg!(windows) {
+            "/h\\AppData\\Roaming\\app.harkroom.desktop"
         } else {
             "/h/.local/share/app.harkroom.desktop"
         };
         assert_eq!(default_app_data(&none, "/h"), want);
+        if cfg!(windows) {
+            let roaming = |k: &str| (k == "APPDATA").then(|| r"C:\U\AppData\Roaming".to_string());
+            assert_eq!(
+                default_app_data(&roaming, "/h"),
+                r"C:\U\AppData\Roaming\app.harkroom.desktop"
+            );
+        }
     }
 
     #[test]

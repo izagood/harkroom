@@ -113,7 +113,14 @@ fn opencode_and_codex_use_runner_path() {
             (
                 "opencode".into(),
                 vec!["models".into()],
-                "/usr/bin:/h/.opencode/bin".into()
+                // PATH 는 OS 구분자(`:`/`;`)로, 덧붙인 폴더는 OS 구분자로 이은 경로다.
+                std::env::join_paths([
+                    std::path::PathBuf::from("/usr/bin"),
+                    Path::new("/h").join(".opencode").join("bin"),
+                ])
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
             ),
             (
                 "codex".into(),

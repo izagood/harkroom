@@ -519,7 +519,13 @@ fn denial_log_fields_carry_no_raw_paths() {
     )]);
     let d = codex_workdir_verdict(&f.input(), CMD, f.home.to_str().unwrap(), 1 << 20).unwrap_err();
     let rec = d.log_fields();
-    assert_eq!(rec["transcript"], "sessions/rollout-x.jsonl");
+    assert_eq!(
+        rec["transcript"],
+        Path::new("sessions")
+            .join("rollout-x.jsonl")
+            .to_string_lossy()
+            .as_ref()
+    );
     assert_eq!(rec["transcriptInHome"], true);
     assert_eq!(rec["workdir"], "other");
     assert!(!rec.to_string().contains(f.root.to_str().unwrap()));
