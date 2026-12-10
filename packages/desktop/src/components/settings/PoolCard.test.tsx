@@ -39,7 +39,7 @@ describe('DeviceChip — 네 상태', () => {
     expect(chips[2]!.textContent).toContain('Logged out');
     expect(chips[3]!.textContent).toContain('Error');
     // 상태는 aria 로도 말한다 — 색·모양만으로 가르지 않는다.
-    expect(chips[1]!.getAttribute('aria-label')).toBe('laptop-b — Not on this device');
+    expect(chips[1]!.getAttribute('aria-label')).toBe('laptop-b — Not present');
   });
 
   it('「이 기기」 테는 isThisDevice 인 칩에만 선다', () => {
@@ -57,7 +57,7 @@ describe('DeviceChip — 네 상태', () => {
     render(<DeviceChipRow devices={DEVICES} />);
     const lines = screen.getAllByTestId('device-chip-why').map((l) => l.textContent);
     expect(lines).toEqual([
-      'linux-c: The pool is on this device but no account is signed in',
+      'linux-c: Pool is present but no account is signed in',
       'mac-d: The device was revoked or cannot run this agent',
     ]);
   });
