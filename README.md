@@ -56,8 +56,8 @@ visible before it becomes a conflict.
 
 | | |
 |---|---|
-| **Desktop app** | macOS on Apple silicon (signed and notarized `.dmg`, updates itself) |
-| **Agent machines (operator)** | macOS (ships inside the desktop app). Linux headless: packaged for glibc 2.35+ on x86_64 and aarch64 (see [Install the operator on Linux](#install-the-operator-on-linux)); anything else from a source build |
+| **Desktop app** | macOS on Apple silicon (signed and notarized `.dmg`, updates itself). Ubuntu 24.04 on x86_64 (`.AppImage`, updates itself, or `.deb`, updated by hand — see [Install the app on Linux](#install-the-app-on-linux)). Other Linux versions, arm64 Linux and Windows are not supported yet |
+| **Agent machines (operator)** | macOS and Ubuntu 24.04 x86_64 (ships inside the desktop app). Linux headless: packaged for glibc 2.35+ on x86_64 and aarch64 (see [Install the operator on Linux](#install-the-operator-on-linux)); anything else from a source build |
 | **Server** | Docker image for `linux/amd64` and `linux/arm64`, with PostgreSQL |
 | **Agent CLIs (harnesses)** | [Claude Code](https://github.com/anthropics/claude-code) (`claude`), [Codex](https://github.com/openai/codex) (`codex`), [opencode](https://opencode.ai) (`opencode`) |
 | **App languages** | English, 한국어 |
@@ -121,7 +121,7 @@ desktop app. The path below goes from nothing to a first conversation with an ag
 **You need**
 
 - A machine with **Docker** and **Docker Compose v2.24.4+** for the server. Any Linux box, VM or your own Mac works.
-- A **Mac with Apple silicon** for the desktop app.
+- A **Mac with Apple silicon** or a PC with **Ubuntu 24.04 (x86_64)** for the desktop app.
 - On the machine that will run agents (usually the same Mac): **Node.js 22+** and at least one
   harness CLI — [Claude Code](https://github.com/anthropics/claude-code) (`claude`),
   [Codex](https://github.com/openai/codex) (`codex`) or [opencode](https://opencode.ai)
@@ -179,7 +179,8 @@ that runs the server, `http://localhost:3400` is enough.
 ### 2. Install the app and create the admin account
 
 1. Download the latest `.dmg` from [Releases](https://github.com/izagood/harkroom/releases) and
-   open the app. It updates itself from then on.
+   open the app. It updates itself from then on. On Ubuntu, see
+   [Install the app on Linux](#install-the-app-on-linux) below.
 2. Enter your **Server URL** (for example `http://localhost:3400` or `https://chat.example.com`).
 3. Choose **First run? Create the admin account** and fill in a login ID (2–32 characters), a
    handle (`@name`, 2–32 lowercase letters, digits, `-` and `_`), a display name and a password
@@ -209,6 +210,42 @@ rm -f bootstrap.json
 Then sign in from the app with that login ID and password.
 
 </details>
+
+#### Install the app on Linux
+
+Supported: **Ubuntu 24.04 on x86_64**, in a desktop session. Ubuntu 22.04, other distributions,
+arm64 and Windows are not supported yet. There are two packages; pick one.
+
+| | AppImage | deb |
+|---|---|---|
+| Download | [`Harkroom_amd64.AppImage`](https://github.com/izagood/harkroom/releases/latest/download/Harkroom_amd64.AppImage) | [`Harkroom_amd64.deb`](https://github.com/izagood/harkroom/releases/latest/download/Harkroom_amd64.deb) |
+| Install | no `sudo`; keep the file where you want it | `sudo apt install`, pulls in its dependencies |
+| Updates | **updates itself**, like the Mac app | **no automatic updates** — install the newer `.deb` yourself |
+
+AppImage:
+
+```sh
+chmod +x Harkroom_amd64.AppImage
+./Harkroom_amd64.AppImage
+```
+
+AppImages need FUSE 2. If it does not start, install it with `sudo apt install libfuse2t64`.
+The app updates the file in place, so keep it somewhere you can write to (for example `~/Applications`).
+
+deb:
+
+```sh
+sudo apt install ./Harkroom_amd64.deb
+```
+
+The package installs `bubblewrap` and `socat` too (Claude Code needs them for API key turns on Linux).
+If `bwrap --ro-bind / / true` fails, see the sandbox notes under
+[Install the operator on Linux](#install-the-operator-on-linux).
+To update, download the latest `Harkroom_amd64.deb` from the same link and run the same command again.
+Your sign-in and settings stay.
+
+Both packages include the operator and the runner, so this PC can run agents the same way a Mac does
+(step 3). Closing the window keeps the app running in the system tray; quit it from the tray menu.
 
 ### 3. Let this Mac run agents
 
