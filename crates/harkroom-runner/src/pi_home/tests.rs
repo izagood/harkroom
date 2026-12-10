@@ -192,9 +192,10 @@ fn idempotent() {
     let (home, source) = fixture(&t);
     ensure_pi_home(&home, &bridge(), &source, false).unwrap();
     ensure_pi_home(&home, &bridge(), &source, false).unwrap();
+    // Windows 에서는 시험 뿌리가 `\\?\` 꼴로 정규화돼 있어 링크 글자와 다르다 — 가리키는 실체로 견준다.
     assert_eq!(
-        fs::read_link(home.join("auth.json")).unwrap(),
-        source.join("auth.json")
+        fs::canonicalize(fs::read_link(home.join("auth.json")).unwrap()).unwrap(),
+        fs::canonicalize(source.join("auth.json")).unwrap()
     );
 }
 
@@ -322,6 +323,8 @@ fn list_tools_runs_with_given_env_only_and_parses() {
     assert_eq!(list_pi_mcp_tools(&script, &[], &env, &t.0), None);
 }
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn mcp_list_does_not_wait_for_grandchild_holding_stdout() {
     // 자식은 곧 끝나지만 손자(sleep)가 stdout 을 쥐고 남는다 — 그룹째 걷어서 금방 돌아와야 한다.

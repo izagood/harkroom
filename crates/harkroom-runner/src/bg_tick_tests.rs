@@ -400,6 +400,8 @@ fn summary_hides_state_dir_and_home_paths() {
     );
 }
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn default_spawn_clears_env() {
     let dir = state_dir();

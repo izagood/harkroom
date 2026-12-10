@@ -185,10 +185,25 @@ fn strip_heading(l: &str) -> &str {
 fn rm_rf(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
+        Ok(_) => remove_link_or_file(path),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+/// 파일·링크를 지운다(링크 너머는 건드리지 않는다). Windows 의 폴더 링크(`symlink_dir`)는 `remove_file` 이
+/// 「Access is denied」로 거절하므로 `remove_dir` 로 링크만 지운다.
+fn remove_link_or_file(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if let Ok(m) = fs::symlink_metadata(path) {
+            if m.file_type().is_symlink_dir() {
+                return fs::remove_dir(path);
+            }
+        }
+    }
+    fs::remove_file(path)
 }
 
 /// 정본 `scrubWorkspaceSettings` — 턴을 띄우기 전에 작업 폴더의 Claude Code 설정 파일을 지운다(security R2).
@@ -201,7 +216,7 @@ pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
     let dir = workspace_dir.join(".claude");
     match fs::symlink_metadata(&dir) {
         Ok(m) if m.file_type().is_symlink() => {
-            let _ = fs::remove_file(&dir);
+            let _ = remove_link_or_file(&dir);
             eprintln!(
                 "[mentionTurn] 작업 폴더의 .claude 가 링크였다 — 링크만 지웠다: {}",
                 dir.display()

@@ -535,6 +535,8 @@ fn write_on_watch_needs_a_live_pty() {
 
 /// security ②-2 nit: 띄우는 중(손잡이 없음) 임대를 잃으면 감시 루프의 펜스 확인은 거두지 못하고 끝난다(`reclaim()` 이 false) —
 /// 그 신호는 다시 오지 않으므로 띄운 **바로 그 순간**(`on_spawn`) 접어야 한다(정본 `onSpawn` 의 `canceledBy || fencedOut`).
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn fence_lost_while_spawning_folds_right_after_spawn() {
     use crate::pty_turn::{PtyPlan, PtyTurnOptions, run_pty_turn};

@@ -28,6 +28,33 @@ pub fn is_account_name(s: &str) -> bool {
 }
 
 /// node `path.resolve(p)` — 상대 경로는 현재 디렉터리에 붙인다.
+#[cfg(windows)]
+fn resolve(p: &str) -> String {
+    // Windows 절대 경로(`C:\…`)를 유닉스 규칙으로 풀면 `/<cwd>/C:\…` 로 망가진다 — 오퍼레이터
+    // `codex_accounts::normalize` 와 같은 꼴(성분 단위로 `.`·`..` 만 접기)로 맞춘다.
+    use std::path::Component;
+    let p = Path::new(p);
+    // 드라이브 없는 `\\x`·`/x` 도 뿌리가 있으면 그대로 둔다(현재 디렉터리를 붙이지 않는다).
+    let joined = if p.is_absolute() || p.has_root() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
+    let mut out = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out.to_string_lossy().into_owned()
+}
+
+/// node `path.resolve(p)` — 상대 경로는 현재 디렉터리에 붙인다.
+#[cfg(not(windows))]
 fn resolve(p: &str) -> String {
     if p.starts_with('/') {
         return resolve_abs(p);

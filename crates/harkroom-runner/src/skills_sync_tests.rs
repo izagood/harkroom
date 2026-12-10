@@ -147,13 +147,14 @@ fn sync_writes_skills_and_links_both_harness_dirs() {
         "---\nname: harkroom-x\n---\nB"
     );
     for h in [".claude/skills", ".agents/skills"] {
+        // Windows 에서는 `\\?\` 접두 유무가 갈린다 — 가리키는 실체로 견준다.
         assert_eq!(
-            link_target(&ws.join(h).join("alpha")),
-            Some(sd.join("alpha"))
+            link_target(&ws.join(h).join("alpha")).map(|p| fs::canonicalize(p).unwrap()),
+            Some(fs::canonicalize(sd.join("alpha")).unwrap())
         );
         assert_eq!(
-            link_target(&ws.join(h).join("harkroom-x")),
-            Some(sd.join("harkroom-x"))
+            link_target(&ws.join(h).join("harkroom-x")).map(|p| fs::canonicalize(p).unwrap()),
+            Some(fs::canonicalize(sd.join("harkroom-x")).unwrap())
         );
     }
 }

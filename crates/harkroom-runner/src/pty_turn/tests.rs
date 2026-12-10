@@ -454,6 +454,8 @@ fn sh(script: &str) -> PtyPlan {
     }
 }
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn loop_injects_into_fake_tui_and_returns_last_frame() {
     // 입력창을 그리고 한 줄을 받아 되돌려 쓴 뒤 끝나는 TUI.
@@ -483,6 +485,8 @@ fn loop_injects_into_fake_tui_and_returns_last_frame() {
     assert!(String::from_utf8_lossy(&sink.out).contains("DONE"));
 }
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn loop_timeout_terminates_and_reports_timed_out() {
     let plan = sh("trap '' TERM; printf up; sleep 30");
@@ -503,6 +507,8 @@ fn loop_timeout_terminates_and_reports_timed_out() {
     assert!(r.tail.contains("up"));
 }
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn loop_fails_undelivered_when_ready_never_shows() {
     let plan = sh("printf 'booting'; sleep 30");

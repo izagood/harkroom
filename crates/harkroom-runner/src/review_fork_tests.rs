@@ -735,6 +735,8 @@ fn transcript_tail_drops_partial_first_line() {
 
 // ── 실제 자식(OsChild) ──
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn os_child_feeds_stdin_reads_stdout_and_clears_env() {
     let mut c = default_spawn(
@@ -762,6 +764,8 @@ fn os_child_feeds_stdin_reads_stdout_and_clears_env() {
     assert_eq!(code, Some(0));
 }
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn os_child_kill_reaps() {
     let mut c = default_spawn("/bin/sleep", &s(&["30"]), Path::new("/"), &[]).unwrap();
