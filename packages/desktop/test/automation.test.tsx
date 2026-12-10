@@ -51,6 +51,46 @@ describe('자동화 메시지 칩', () => {
   });
 });
 
+describe('자동화 글 알약(시안 v2)', () => {
+  const autoMsg = () => msg('m4', 'c1', 4, '오늘 회차 요약을 정리해 줘\n절차 1. 찾는다', 'u1', {
+    meta: { automation: { id: 'a1', name: '주간 보고', trigger: 'schedule', runId: 'r1' } },
+  });
+
+  it('기본은 접힘 — 「⚡ 이름 ›」 한 줄만 서고 본문은 안 보인다(상태 글자 없음)', () => {
+    render(<MessageItem message={autoMsg()} />);
+    const toggle = screen.getByTestId('automation-pill-toggle');
+    expect(toggle.textContent).toBe('⚡주간 보고›');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('automation-pill-body')).toBeNull();
+    expect(screen.queryByText(/오늘 회차 요약/)).toBeNull();
+    expect(screen.getByTestId('automation-chip')).toBeTruthy();
+  });
+
+  it('누르면 같은 본문이 그 자리에 펼쳐지고, 다시 누르면 접힌다', () => {
+    render(<MessageItem message={autoMsg()} />);
+    fireEvent.click(screen.getByTestId('automation-pill-toggle'));
+    expect(screen.getByTestId('automation-pill-body').textContent).toContain('오늘 회차 요약을 정리해 줘');
+    expect(screen.getByTestId('automation-pill-toggle').getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(screen.getByTestId('automation-pill-toggle'));
+    expect(screen.queryByTestId('automation-pill-body')).toBeNull();
+  });
+
+  it('본문이 비면 알약을 그리지 않는다(칩은 남는다)', () => {
+    render(<MessageItem message={msg('m6', 'c1', 6, '', 'u1', {
+      meta: { automation: { id: 'a1', name: '주간 보고', trigger: 'schedule', runId: 'r1' } },
+    })} />);
+    expect(screen.queryByTestId('automation-pill')).toBeNull();
+    expect(screen.queryByTestId('automation-pill-toggle')).toBeNull();
+    expect(screen.getByTestId('automation-chip')).toBeTruthy();
+  });
+
+  it('사람이 친 글은 알약 없이 본문 그대로', () => {
+    render(<MessageItem message={msg('m5', 'c1', 5, '그냥 말', 'u1', { meta: {} })} />);
+    expect(screen.queryByTestId('automation-pill')).toBeNull();
+    expect(screen.getByText('그냥 말')).toBeTruthy();
+  });
+});
+
 describe('lib/automation', () => {
   it('readAutomationMeta — 모양이 어긋나면 null', () => {
     expect(readAutomationMeta({ automation: { id: 1 } })).toBeNull();

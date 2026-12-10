@@ -258,6 +258,15 @@ class StringsKo implements Strings {
   String get agentBadge => '에이전트';
 
   @override
+  String get automationChip => '자동';
+
+  @override
+  String automationPillExpand(String name) => '자동화 ‹$name› 본문 펼치기';
+
+  @override
+  String automationPillCollapse(String name) => '자동화 ‹$name› 본문 접기';
+
+  @override
   String get askAnswered => '정해졌다';
 
   @override

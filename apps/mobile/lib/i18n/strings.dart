@@ -1559,6 +1559,15 @@ abstract class Strings {
   /// 에이전트 계정임을 나타내는 짧은 표. 사람과 갈라 보여야 누구를 부르는지 안다.
   String get agentBadge;
 
+  /// 자동화가 올린 글의 이름줄 칩(데스크톱 `message.automation.chip` 과 같은 말). 사람이 친 글과 가른다.
+  String get automationChip;
+
+  /// 자동화 글 알약(접힘)을 펼치는 버튼의 읽기 이름. 화면에는 「⚡ 이름 ›」만 보인다.
+  String automationPillExpand(String name);
+
+  /// 펼친 자동화 글 알약을 접는 버튼의 읽기 이름.
+  String automationPillCollapse(String name);
+
   // ── 푸시 알림 ──────────────────────────────────────────────────────────
   /// 첫 로그인 뒤 한 번 뜨는 안내 시트의 제목. OS 권한 창보다 먼저 이유를 말한다.
   String get pushPromptTitle;
@@ -2184,6 +2193,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'connectionDead': s.connectionDead,
       'noticeSessionNotSaved': s.noticeSessionNotSaved,
       'agentBadge': s.agentBadge,
+      'automationChip': s.automationChip,
+      'automationPillExpand': s.automationPillExpand('{name}'),
+      'automationPillCollapse': s.automationPillCollapse('{name}'),
       'pushPromptTitle': s.pushPromptTitle,
       'pushPromptBody': s.pushPromptBody,
       'pushPromptEnable': s.pushPromptEnable,
