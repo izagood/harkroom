@@ -594,3 +594,54 @@ fn turn_pool_capable_harnesses_are_claude_and_codex_only() {
         assert_eq!(crate::adapter::turn_pool_capable(h), want, "{h:?}");
     }
 }
+
+/// H11c-2 B1 — 자기 계정 축(`hub_for` 가 고르는 claude 밖 축)은 등록부 `pool_turns` ∧ 어댑터 `pooled` 일 때만이다. 지금은
+/// codex 하나 — opencode·kilo·pi·omp 는 `None` 이라 `hub_for` 가 옛 동작대로 claude 축을 준다(동작 그대로).
+#[test]
+fn own_pool_axis_is_codex_only_and_follows_registry_and_adapter() {
+    use harkroom_accounts::AccountHarness as A;
+    for h in AgentHarness::ALL {
+        let got = crate::adapter::own_pool_axis(h);
+        let want = (h == AgentHarness::Codex).then_some(A::Codex);
+        assert_eq!(got, want, "{h:?}");
+        // 조건 자체가 등록부·어댑터 칸에서 온다 — 하네스 이름 match 가 아니다.
+        if let Some(ah) = crate::adapter::account_pool_harness(h) {
+            let by_table = ah != A::Claude
+                && ah.spec().pool_turns
+                && crate::adapter::has_account_pool(h).unwrap_or(false);
+            assert_eq!(got.is_some(), by_table, "{h:?}");
+            // turn_pool_capable 과 hub_for 는 같은 판정을 쓴다 — claude 밖에서는 자기 축이 있을 때만 풀을 받는다.
+            if ah != A::Claude {
+                assert_eq!(crate::adapter::turn_pool_capable(h), got.is_some(), "{h:?}");
+            }
+        }
+    }
+    // 4개는 등록부도 어댑터도 아직 거짓이다 — C(켜기)에서 둘 다 켜야 축이 선다.
+    for h in [
+        AgentHarness::Opencode,
+        AgentHarness::Kilo,
+        AgentHarness::Pi,
+        AgentHarness::Omp,
+    ] {
+        let ah = crate::adapter::account_pool_harness(h).expect("등록부 줄이 있다");
+        assert!(!ah.spec().pool_turns, "{h:?}");
+        assert!(!crate::adapter::has_account_pool(h).unwrap(), "{h:?}");
+    }
+}
+
+/// H11c-2 B1 — 러너가 기동 때 세우는 claude 밖 축은 등록부 `pool_turns` 줄마다다. 지금은 codex 하나(옛 `codex_from_env` 와 같은 값).
+#[test]
+fn pool_axis_sources_are_registry_pool_turns_rows_without_claude() {
+    let env = BTreeMap::from([(
+        "HARKROOM_CODEX_ACCOUNTS_DIR".to_string(),
+        "/acc-codex".to_string(),
+    )]);
+    let home = Path::new("/nonexistent-home");
+    let got = LaneSource::pool_axis_sources(&env, home, "agent-1");
+    let harnesses: Vec<_> = got.iter().map(|s| s.harness).collect();
+    assert_eq!(harnesses, vec![harkroom_accounts::AccountHarness::Codex]);
+    let old = LaneSource::codex_from_env(&env, home, "agent-1");
+    assert_eq!(got[0].root, old.root);
+    assert_eq!(got[0].agent_id, old.agent_id);
+    assert!(got[0].forced_pool.is_none() && got[0].order.is_none());
+}
