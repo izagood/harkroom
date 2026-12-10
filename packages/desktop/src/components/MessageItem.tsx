@@ -905,9 +905,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
               /* 자동화 글(시안 v2) — 본문을 「⚡ 이름 ›」 알약으로 접는다. 누르면 같은 본문이 그 자리에 펼쳐진다.
                  본문이 비면 알약을 그리지 않는다(펼쳐도 빈 상자뿐 — 모바일 body.isNotEmpty 와 같은 조건). */
               ? <AutomationPill name={automation.name}>
-                  <MessageBody body={shownBody} messageId={message.id} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+                  <MessageBody body={shownBody} messageId={message.id} createdAt={message.createdAt} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
                 </AutomationPill>
-              : shownBody.trim() && <MessageBody body={shownBody} messageId={message.id} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
+              : shownBody.trim() && <MessageBody body={shownBody} messageId={message.id} createdAt={message.createdAt} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
             {/* 선언형 그림(A2UI 카탈로그 v1) — 본문 → 그림 → 첨부 → 리액션 순. 시스템 줄에는 그리지 않는다. */}
             {/* 에이전트 그림은 언제나 A2uiView 입구 하나(agent 층) — 플래그 분기 없음(카드 통합 P1). */}
             {!isSystem && <A2uiView tier="agent" message={message} />}

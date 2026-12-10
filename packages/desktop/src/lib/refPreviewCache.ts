@@ -12,14 +12,20 @@ import { onSessionEnd } from './sessionEnd';
  * - **비움**: 실시간 `message.updated`·`message.deleted` 가 오면 그 id 하나만 비운다(`evictRefPreview`). 세션이 끝나면 그 세션 것을 다 비운다.
  * - **옛 서버(404)**: 그 세션은 `unsupported` 로 적고 다시 묻지 않는다 — 칩은 지금처럼 맨 링크로 그린다.
  * - **그 밖의 실패**: `failed` 로 적는다(칩이 「불러오지 못함」을 그린다). 그 id 가 비워지면 다시 묻는다.
+ * - **3초**: 답이 `REF_PREVIEW_TIMEOUT_MS` 안에 안 오면 그 묶음을 `failed` 로 적는다(시안 규칙 8). 늦게 온 답은 버린다.
+ *   다시 연결되면(`retryFailedRefPreviews`) `failed` 만 비워 보고 있는 칩이 다시 묻는다.
+ * - **늦은 답**: 묶음마다 표(`ticket`)를 쥐고 보낸다. 답이 왔을 때 그 키의 표가 바뀌었으면(세션 끝·계정 바뀜·3초 지남) 버린다.
+ *   그래야 끝난 세션의 키로 `entries` 에 다시 들어가 앱을 끌 때까지 남는 일이 없다(#3102 security r1).
  */
+export const REF_PREVIEW_TIMEOUT_MS = 3000;
 export type RefKind = 'message' | 'attachment';
 export type RefEntry<T> = T | { id: string; state: 'unsupported' } | { id: string; state: 'failed' };
 export type MessageRefEntry = RefEntry<MessagePreview>;
 export type AttachmentRefEntry = RefEntry<AttachmentMeta>;
 
 const entries = new Map<string, MessageRefEntry | AttachmentRefEntry>();
-const inFlight = new Set<string>();
+/** 묻는 중인 키 → 그 묶음의 표. 표가 같을 때만 답을 적는다. */
+const inFlight = new Map<string, object>();
 const unsupported = new Set<string>();
 const queues: Record<RefKind, Map<string, string>> = { message: new Map(), attachment: new Map() };
 let scheduled: Record<RefKind, boolean> = { message: false, attachment: false };
@@ -33,12 +39,37 @@ function notify(): void {
 
 const keyOf = (kind: RefKind, id: string) => sessionScopedKey(`${kind}:${id}`);
 
-onSessionEnd((n) => {
-  const prefix = sessionPrefix(n);
+function dropPrefix(prefix: string): void {
   for (const key of [...entries.keys()]) if (key.startsWith(prefix)) entries.delete(key);
   for (const key of [...unsupported]) if (key.startsWith(prefix)) unsupported.delete(key);
+  // 묻는 중인 표를 거둔다 — 늦게 온 답이 비운 자리에 다시 들어가지 않는다.
+  for (const key of [...inFlight.keys()]) if (key.startsWith(prefix)) inFlight.delete(key);
+  for (const q of Object.values(queues)) for (const key of [...q.keys()]) if (key.startsWith(prefix)) q.delete(key);
+}
+
+onSessionEnd((n) => {
+  dropPrefix(sessionPrefix(n));
   notify();
 });
+
+/** 지금 세션의 것을 다 비운다 — 같은 세션에서 내 계정이 바뀌었을 때(`Controller.refreshMe`). 앞 계정이 보던 발췌를 남기지 않는다. */
+export function clearRefPreviewsForSession(): void {
+  const probe = sessionScopedKey('');
+  if (probe === null) return;
+  dropPrefix(probe);
+  notify();
+}
+
+/** 다시 연결됐다 — 지금 세션의 `failed` 만 비운다. 보고 있는 칩은 다시 묻는다(n1). */
+export function retryFailedRefPreviews(): void {
+  const prefix = sessionScopedKey('');
+  if (prefix === null) return;
+  let hit = false;
+  for (const [key, entry] of [...entries]) {
+    if (key.startsWith(prefix) && entry.state === 'failed') { entries.delete(key); hit = true; }
+  }
+  if (hit) notify();
+}
 
 export function peekRefPreview(kind: 'message', id: string): MessageRefEntry | undefined;
 export function peekRefPreview(kind: 'attachment', id: string): AttachmentRefEntry | undefined;
@@ -78,28 +109,42 @@ async function flush(kind: RefKind): Promise<void> {
   }
   for (let i = 0; i < batch.length; i += REF_PREVIEW_MAX_IDS) {
     const chunk = batch.slice(i, i + REF_PREVIEW_MAX_IDS);
-    for (const [key] of chunk) inFlight.add(key);
+    const ticket = {};
+    for (const [key] of chunk) inFlight.set(key, ticket);
+    /** 이 묶음의 표를 아직 쥔 키만 — 세션이 끝났거나 3초가 지났으면 빠진다. */
+    const mine = () => chunk.filter(([key]) => inFlight.get(key) === ticket);
     const ids = chunk.map(([, id]) => id);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), REF_PREVIEW_TIMEOUT_MS); });
     try {
-      const rows: (MessagePreview | AttachmentMeta)[] = kind === 'message'
-        ? (await api.messagePreviews!(ids)).previews
-        : (await api.attachmentMeta!(ids)).attachments;
-      const byId = new Map(rows.map((r) => [r.id, r]));
-      for (const [key, id] of chunk) {
-        const row = byId.get(id);
-        entries.set(key, (row ?? { id, state: 'missing' }) as MessageRefEntry);
+      const call: Promise<(MessagePreview | AttachmentMeta)[]> = kind === 'message'
+        ? api.messagePreviews!(ids).then((r) => r.previews)
+        : api.attachmentMeta!(ids).then((r) => r.attachments);
+      // 3초가 지나면 이 묶음은 실패로 적고 표를 거둔다. 늦게 온 답은 표가 없어 버려진다.
+      call.catch(() => {});
+      const rows = await Promise.race([call, timeout]);
+      if (rows === 'timeout') {
+        for (const [key, id] of mine()) entries.set(key, { id, state: 'failed' });
+      } else {
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        for (const [key, id] of mine()) {
+          const row = byId.get(id);
+          entries.set(key, (row ?? { id, state: 'missing' }) as MessageRefEntry);
+        }
       }
     } catch (e) {
+      const live = mine();
       if ((e as { status?: unknown }).status === 404) {
-        if (unsupportedKey) unsupported.add(unsupportedKey);
+        if (unsupportedKey && live.length > 0) unsupported.add(unsupportedKey);
       } else {
-        for (const [key, id] of chunk) entries.set(key, { id, state: 'failed' });
+        for (const [key, id] of live) entries.set(key, { id, state: 'failed' });
       }
     } finally {
-      for (const [key] of chunk) inFlight.delete(key);
+      clearTimeout(timer);
+      for (const [key] of mine()) inFlight.delete(key);
     }
+    notify();
   }
-  notify();
 }
 
 /** 실시간으로 바뀌거나 지워진 글 — 그 id 하나만 비운다. 보고 있는 칩은 다시 묻는다. */

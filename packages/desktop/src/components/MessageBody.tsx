@@ -8,7 +8,7 @@ import { splitMentions } from '../lib/mention';
 import { splitLinks, type LinkTarget, type BodyPart } from '../lib/link';
 import { planRefRoots } from '../lib/planRef';
 import { PlanRefChip } from './PlanRefChip';
-import { MessageRefChip, withAttachmentUuids } from './RefChips';
+import { MessageRefCard, MessageRefChip, RefHostContext, singleMessageLinkId, withAttachmentUuids } from './RefChips';
 import { extractPreviewUrls, mentionTargetKey, renderMentions } from '@harkroom/shared';
 import { splitCode } from '../lib/code';
 import { parseBlocks, type Align, type Block, type Emphasis, type Inline } from '../lib/markdown';
@@ -200,6 +200,22 @@ function BodyLink({ label, href, target, t, chip = true }: { label: string; href
   return plain;
 }
 
+/** 글 아래 카드 — 누르면 칩과 같은 곳(원문)으로 간다. 이동은 `followLink` 하나로. */
+function RefCardLink({ messageId, t }: { messageId: string; t: Translate }) {
+  const view = useWindowView();
+  const busy = useRef(false);
+  return (
+    <MessageRefCard
+      messageId={messageId}
+      onActivate={() => {
+        if (busy.current) return;
+        busy.current = true;
+        void followLink({ kind: 'message', messageId }, t, view.openMessage).finally(() => { busy.current = false; });
+      }}
+    />
+  );
+}
+
 /**
  * 멘션을 눌렀을 때 갈 곳(#279). 두 신호를 **옵셔널**로 두는 이유와 그 위험을 함께 적는다:
  * 이 컴포넌트는 채널 문서 패널처럼 이동이 없는 자리에서도 쓰이고, 단위 테스트가 본문만
@@ -217,12 +233,15 @@ interface MentionOpeners {
 export function MessageBody({
   body,
   messageId,
+  createdAt,
   refIds,
   onOpenProfile,
   onOpenSettings,
 }: {
   body: string;
   messageId: string;
+  /** 이 글의 시각 — 링크 칩의 「↑ 위 글」은 링크한 글이 이보다 앞일 때만 붙는다. 모르면 붙이지 않는다. */
+  createdAt?: string;
   /**
    * 본문이 이름으로 **지칭만 한** 계정 id 들(`meta.mentionRefs`). 서버가 알림을 만들면서
    * 함께 적어 준 값이고, 화면은 그것을 **다시 판정하지 않는다** — `mentionChainCapped` 와
@@ -319,7 +338,7 @@ export function MessageBody({
   const renderPart = (p: BodyPart, key: string) => {
     if (p.kind === 'text') return <span key={key}>{withAttachmentUuids(p.text)}</span>;
     if (p.kind === 'link') return anchor(p.text, p.text, p.target, key);
-    if (p.kind === 'planRef') return planRoots.has(p.ref.rootId) ? <PlanRefChip key={key} planRef={p.ref} /> : <span key={key}>{p.text}</span>;
+    if (p.kind === 'planRef') return planRoots.has(p.ref.rootId) ? <PlanRefChip key={key} planRef={p.ref} copyText={p.text} /> : <span key={key}>{p.text}</span>;
     const isGroup = (p as { isGroup?: boolean }).isGroup === true;
     // 지칭은 **자기 멘션보다 먼저 본다.** 나를 지칭했을 뿐인 이름에 주의색을 칠하면 내
     // 차례가 아닌데 내 차례처럼 보인다 — 이 변경이 없애려는 바로 그 거짓말이다.
@@ -592,11 +611,15 @@ export function MessageBody({
   );
 
   const linkPreviews = urls.map((url) => <LinkPreview key={url} url={url} />);
+  // 글 링크가 정확히 한 글이면 글 아래 카드(B, 시안 규칙 6). 🔒·🗑·⛓ 이면 카드가 스스로 그리지 않는다.
+  const cardId = useMemo(() => singleMessageLinkId(body), [body]);
+  const host = useMemo(() => ({ createdAt: createdAt ?? null }), [createdAt]);
 
   return (
-    <>
+    <RefHostContext.Provider value={host}>
       {bodyContent}
+      {cardId && cardId !== messageId.toLowerCase() && <RefCardLink messageId={cardId} t={t} />}
       {linkPreviews}
-    </>
+    </RefHostContext.Provider>
   );
 }
