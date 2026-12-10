@@ -75,6 +75,15 @@ describe('자동화 글 알약(시안 v2)', () => {
     expect(screen.queryByTestId('automation-pill-body')).toBeNull();
   });
 
+  it('본문이 비면 알약을 그리지 않는다(칩은 남는다)', () => {
+    render(<MessageItem message={msg('m6', 'c1', 6, '', 'u1', {
+      meta: { automation: { id: 'a1', name: '주간 보고', trigger: 'schedule', runId: 'r1' } },
+    })} />);
+    expect(screen.queryByTestId('automation-pill')).toBeNull();
+    expect(screen.queryByTestId('automation-pill-toggle')).toBeNull();
+    expect(screen.getByTestId('automation-chip')).toBeTruthy();
+  });
+
   it('사람이 친 글은 알약 없이 본문 그대로', () => {
     render(<MessageItem message={msg('m5', 'c1', 5, '그냥 말', 'u1', { meta: {} })} />);
     expect(screen.queryByTestId('automation-pill')).toBeNull();
