@@ -377,8 +377,9 @@ pub(super) const READ_LOCKED_TARGET: &str = "select target, channel_id::text, th
 
 /// TS 와 같은 INSERT(`file_digests` 는 요청 줄에서 옮긴다). $5 single_use, $6 기한, $9 결정 시각.
 pub const INSERT_COMMAND_GRANT: &str = "insert into command_grant (agent_id, channel_id, thread_root_id, command, single_use, \
-     expires_at, granted_by, request_id, created_at, file_digests) \
-     select $1::uuid, $2::uuid, $3::uuid, $4, $5, $6::timestamptz, $7::uuid, $8::uuid, $9::timestamptz, r.file_digests \
+     expires_at, granted_by, request_id, created_at, file_digests, lease_id) \
+     select $1::uuid, $2::uuid, $3::uuid, $4, $5, $6::timestamptz, $7::uuid, $8::uuid, $9::timestamptz, r.file_digests, \
+     r.origin_lease_id \
      from permission_request r where r.id = $8::uuid returning id::text";
 
 /// TS 의 account_grant upsert — 소유자 승인(`byUser = false`)이라 늘 덮는다(`allow_agent_cause` 는 끈다).

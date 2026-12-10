@@ -27,7 +27,7 @@ use sqlx::PgPool;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-const FORBIDDEN: &str = "only an agent through its operator can do this";
+pub(crate) const FORBIDDEN: &str = "only an agent through its operator can do this";
 const BAD: &str = "leaseId, token and command are required";
 
 /// 쓰기 풀에 있어야 하는 권한 — grant 의 세 칸 UPDATE 와 감사 INSERT. 하나라도 없으면 라우트를 붙이지 않는다(TS 가 받음).
@@ -35,6 +35,7 @@ pub const MATCH_PRIVILEGES: &[(&str, &str)] = &[
     ("command_grant.use_count", "UPDATE"),
     ("command_grant.used_at", "UPDATE"),
     ("command_grant.bound_cwd", "UPDATE"),
+    ("command_grant.lease_id", "SELECT"),
     ("audit_log", "INSERT"),
 ];
 
@@ -67,13 +68,18 @@ fn sql() -> &'static Sql {
     })
 }
 
+/// 임대 읽기 문장(`command_request_state` 와 같이 쓴다).
+pub(crate) fn lease_sql() -> &'static str {
+    sql().lease.as_str()
+}
+
 /// TS `sha256(token)`.
-fn sha256_hex(s: &str) -> String {
+pub(crate) fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
 /// zod `.string().min(a).max(b)` — 길이는 UTF-16 코드 단위.
-fn str_len_ok(v: &Value, min: usize, max: usize) -> Option<&str> {
+pub(crate) fn str_len_ok(v: &Value, min: usize, max: usize) -> Option<&str> {
     let s = v.as_str()?;
     let n = s.encode_utf16().count();
     (min..=max).contains(&n).then_some(s)
@@ -185,7 +191,7 @@ pub struct MatchState {
     pub write: PgPool,
 }
 
-type LeaseRow = (
+pub(crate) type LeaseRow = (
     String,
     Option<String>,
     Option<String>,
@@ -194,7 +200,7 @@ type LeaseRow = (
     bool,
 );
 
-async fn db_now(pool: &PgPool) -> sqlx::Result<String> {
+pub(crate) async fn db_now(pool: &PgPool) -> sqlx::Result<String> {
     sqlx::query_scalar(
         "select to_char(date_trunc('milliseconds', clock_timestamp()) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
     )
@@ -229,6 +235,7 @@ async fn match_grant(
         .bind(now)
         .bind(&digests)
         .bind(cwd)
+        .bind(&b.lease_id)
         .fetch_optional(&mut *tx)
         .await?;
     let Some((grant_id, single_use)) = hit else {

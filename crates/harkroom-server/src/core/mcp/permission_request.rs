@@ -681,7 +681,7 @@ fn accepted_target(a: &Args<'_>) -> Result<Option<Target>, &'static str> {
 /// TS `openCommandRequest` 의 「이미 있는 grant」 — 같은 스레드의 같은 명령, 쓰지 않은 1회짜리이거나 기한 안의 1시간짜리.
 const COMMAND_LIVE_SQL: &str = "select (extract(epoch from expires_at) * 1000)::bigint from command_grant \
      where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and command = $4 \
-       and expires_at > $5::timestamptz and (not single_use or used_at is null) \
+       and expires_at > $5::timestamptz and (not single_use or used_at is null) and lease_id is null \
      order by expires_at desc limit 1";
 
 /// TS `openCommandRequest` 의 `file_digests` 적기.
@@ -697,6 +697,7 @@ const COMMAND_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("command_grant.expires_at", "SELECT"),
     ("command_grant.single_use", "SELECT"),
     ("command_grant.used_at", "SELECT"),
+    ("command_grant.lease_id", "SELECT"),
 ];
 
 /// kind=command 에 더 쓰는 칸.
