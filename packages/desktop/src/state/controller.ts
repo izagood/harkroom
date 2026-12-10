@@ -36,7 +36,7 @@ import { detectLocale, isLocale, translator, type MessageKey, type Translate } f
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
-import { evictRefPreview } from '../lib/refPreviewCache';
+import { clearRefPreviewsForSession, evictRefPreview, retryFailedRefPreviews } from '../lib/refPreviewCache';
 
 /**
  * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
@@ -906,6 +906,9 @@ export class Controller {
   private async refreshMe(): Promise<void> {
     const me = await this.api.me();
     if (this.stopped) return;
+    const prevId = this.store.getState().me?.id ?? null;
+    // 같은 세션에서 계정이 바뀌었다 — 앞 계정이 보던 링크 미리보기를 남기지 않는다(#3102 security r1).
+    if (prevId !== null && prevId !== me.id) clearRefPreviewsForSession();
     this.store.getState().set({ me });
   }
 
@@ -982,6 +985,8 @@ export class Controller {
     // 이 세션의 첫 연결이면 끊긴 사이가 없다 — 방금 받은 첫 페이지를 다시 묻지 않는다(`reconcile`).
     const again = this.everConnected;
     this.everConnected = true;
+    // 다시 붙었다 — 끊긴 사이 「불러오지 못함」이 된 링크 칩을 다시 묻는다(n1).
+    if (again) retryFailedRefPreviews();
     if (!shown) { this.swallow(this.reconcile(again)); return; }
     this.runResync();
   }

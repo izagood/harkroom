@@ -33,3 +33,12 @@ export function copyWithChipHrefs(e: { clipboardData: DataTransfer | null; preve
   e.clipboardData.setData('text/plain', text);
   e.preventDefault();
 }
+
+/**
+ * 메시지 목록 바깥 틀(채널·스레드 스크롤 상자)에 건다(n7) — 선택이 본문 밖(작성자 이름·앞 글)에서 시작해도 칩 자리를 링크로 바꾼다.
+ * 본문(`MessageBody`)이 이미 처리했으면(`defaultPrevented`) 다시 하지 않는다.
+ */
+export function copyWithChipHrefsInList(e: { clipboardData: DataTransfer | null; preventDefault: () => void; defaultPrevented: boolean; currentTarget: { ownerDocument: Document } }): void {
+  if (e.defaultPrevented) return;
+  copyWithChipHrefs(e);
+}
