@@ -170,3 +170,70 @@ describe('HarnessAccountsSection — 터미널 로그인 하네스(H11c)', () =>
     expect(screen.queryByLabelText(/code/i)).toBeNull();
   });
 });
+
+describe('HarnessAccountsSection — 터미널 로그인 줄(designer #3122)', () => {
+  /** team 풀의 b2 상태만 바꾼 목록을 돌려준다. */
+  function stubWith(status: Record<string, unknown>): void {
+    stub();
+    const inner = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
+    vi.stubGlobal('__TAURI_INTERNALS__', {
+      transformCallback: () => 1,
+      invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'harness_accounts_request' && args?.verb === 'List') {
+          calls.push({ cmd, args });
+          return {
+            ...CODEX_SNAPSHOT,
+            pools: CODEX_SNAPSHOT.pools.map((p) => (p.name === 'team' ? { ...p, accounts: [{ name: 'b2', status }] } : p)),
+          };
+        }
+        return inner(cmd, args);
+      }),
+    });
+  }
+  const spec = (harness: string) => ({ harness, runnerHarness: harness, login: 'terminal', usage: 'unknown' });
+
+  it('흔적 「모름」(omp)은 「로그인됨」이 아니라 「확인 못 함」이고, 안내는 저절로 닫히지 않고 [닫기]가 있다', async () => {
+    stubWith({ loggedIn: true, marker: 'unknown' });
+    render(<HarnessAccountsSection spec={spec('omp')} embedded />);
+    const label = await screen.findByTestId('omp-account-label-team-b2');
+    expect(label.textContent).toMatch(/not confirmed/i);
+    expect(label.className).toMatch(/text-fg-muted/);
+    // 있는 계정에 다시 로그인 → 안내가 서고, 목록은 loggedIn 이어도 「로그인됨」으로 바뀌지 않는다.
+    fireEvent.click(screen.getByRole('button', { name: /actions for account b2/i }));
+    fireEvent.click(await screen.findByText(/sign in b2 in terminal/i));
+    const note = await screen.findByTestId('omp-account-terminal-note');
+    expect(note.textContent).toMatch(/can’t confirm/);
+    await waitFor(() => expect(generic().filter((c) => c.args?.verb === 'List').length).toBeGreaterThan(1));
+    expect(screen.queryByTestId('omp-account-terminal-back')).toBeNull();
+    fireEvent.click(screen.getByTestId('omp-account-terminal-close'));
+    expect(screen.queryByTestId('omp-account-terminal-note')).toBeNull();
+  });
+
+  it('로그인 안 된 계정 줄에 [터미널에서 로그인]이 있고 같은 계정으로 LoginStart 를 부른다', async () => {
+    stubWith({ loggedIn: false });
+    render(<HarnessAccountsSection spec={spec('kilo')} embedded />);
+    fireEvent.click(await screen.findByTestId('kilo-account-terminal-login'));
+    await waitFor(() => expect(generic().some((c) => c.args?.verb === 'LoginStart')).toBe(true));
+    expect(generic().find((c) => c.args?.verb === 'LoginStart')!.args).toMatchObject({
+      harness: 'kilo', payload: { pool: 'team', account: 'b2' },
+    });
+    expect(await screen.findByTestId('kilo-account-terminal-note')).toBeTruthy();
+  });
+
+  it('pi 안내는 /login 과 /exit 를 말한다', async () => {
+    stubWith({ loggedIn: false });
+    render(<HarnessAccountsSection spec={spec('pi')} embedded />);
+    fireEvent.click(await screen.findByTestId('pi-account-terminal-login'));
+    const note = await screen.findByTestId('pi-account-terminal-note');
+    expect(note.textContent).toMatch(/\/login/);
+    expect(note.textContent).toMatch(/\/exit/);
+  });
+
+  it('메일·조직이 없는 로그인 계정은 첫 칸이 id 가 아니라 「로그인됨」이다', async () => {
+    stubWith({ loggedIn: true });
+    render(<HarnessAccountsSection spec={spec('opencode')} embedded />);
+    const label = await screen.findByTestId('opencode-account-label-team-b2');
+    expect(label.textContent).toBe('Signed in');
+    expect(screen.queryByTestId('opencode-account-terminal-login')).toBeNull();
+  });
+});

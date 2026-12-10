@@ -313,7 +313,18 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                                     root,
                                     pools_path,
                                     Box::new(move |dir| {
-                                        json!({ "loggedIn": harkroom_accounts::account_logged_in(h, dir) })
+                                        let logged_in =
+                                            harkroom_accounts::account_logged_in(h, dir);
+                                        // 흔적을 파일로 못 보는 하네스(omp)는 폴더만 있어도 로그인으로 센다(서버 판정 그대로).
+                                        // 화면이 「로그인됨」이라 말하지 않게 「모름」 표지를 같이 싣는다(designer #3122 ①).
+                                        if matches!(
+                                            h.spec().logged_in,
+                                            harkroom_accounts::LoggedInMarker::Unknown
+                                        ) {
+                                            json!({ "loggedIn": logged_in, "marker": "unknown" })
+                                        } else {
+                                            json!({ "loggedIn": logged_in })
+                                        }
                                     }),
                                 ),
                             )),
