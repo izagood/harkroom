@@ -27,6 +27,25 @@ fn quota_text_with_reset_stops_at_line_end_or_esc() {
     assert_eq!(quota_from_text("hit a wall"), None);
 }
 
+/// 시각 뒤에 덧붙은 말(`· out of usage credits`)은 시각이 아니다 — 잘라야 풀림 시각을 읽는다(2026-12-09 실측 문구).
+#[test]
+fn quota_text_drops_the_tail_after_the_reset_time() {
+    let text = "You've hit your limit · resets 3pm (Asia/Seoul) · out of usage credits";
+    assert_eq!(
+        quota_from_text(text),
+        Some(Some("3pm (Asia/Seoul)".to_string()))
+    );
+    assert_eq!(
+        quota_from_text("You've hit your limit · resets 3pm (Asia/Seoul) • out of usage credits"),
+        Some(Some("3pm (Asia/Seoul)".to_string()))
+    );
+    let at = quota_from_text(text).flatten().unwrap();
+    assert!(
+        harkroom_accounts::reset_time::parse_reset(&at, 0.0).is_some(),
+        "잘린 시각은 파서가 읽는다"
+    );
+}
+
 /// 모델별 한도 문구도 한도 소진이다(2026-11-30 실측: Fable 을 다 쓴 계정에서 「그 밖의 실패」로 6번 되풀이).
 #[test]
 fn quota_text_names_a_model_limit() {

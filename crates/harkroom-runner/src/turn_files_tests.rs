@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 
 fn tmp(tag: &str) -> PathBuf {
@@ -257,6 +258,7 @@ fn lane_args_match_canon() {
     assert_eq!(flags.len(), 12);
 }
 
+#[cfg(unix)]
 #[test]
 fn prompt_files_are_0600_even_when_preexisting() {
     let d = tmp("prompt");
@@ -312,6 +314,7 @@ fn mcp_name_grammar_is_enforced() {
     assert!(!e.to_string().contains("x.transport"));
 }
 
+#[cfg(unix)]
 #[test]
 fn prompt_file_does_not_follow_symlink() {
     let d = tmp("link");
@@ -458,6 +461,7 @@ fn stdio_env_plan_keeps_names_that_clash_with_child_env_in_argv() {
     assert!(plain.argv_servers.is_empty());
 }
 
+#[cfg(unix)]
 /// 스레드 사이 지시문 섞임 방지: 같은 에이전트가 두 스레드에서 동시에 돌아도 파일이 다르고 서로 덮지 않는다. 이름에 스레드 열쇠
 /// 원문이 없다. 지우면 없다.
 #[test]

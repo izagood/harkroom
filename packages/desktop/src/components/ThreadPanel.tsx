@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { copyWithChipHrefsInList } from '../lib/chipCopy';
 import { GalleryScopeContext } from './Attachments';
 import { hideMyPressLinesUnderCards } from '../lib/cardPressLine';
 import type { GalleryScope } from '../lib/imageGallery';
@@ -665,6 +666,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
            jsdom 은 레이아웃을 재지 않아 `scrollHeight` 가 늘 0 이다(채널의 `channel-scroll`
            과 같은 이유). */
         data-testid="thread-scroll"
+        onCopy={copyWithChipHrefsInList}
         className="flex-1 overflow-y-auto py-2"
       >
         {/* 채널과 **같은 함수**로 접는다 — 두 곳이 다른 판정을 쓰면 같은 대화가 자리마다

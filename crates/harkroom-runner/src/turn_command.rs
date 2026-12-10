@@ -81,6 +81,11 @@ pub struct TurnCommandOptions<'a> {
     pub mcp_ready_file: Option<&'a Path>,
     /// codex 턴 hook 판정 값(c2, `HARKROOM_CODEX_HOOK_SPEC`) — 규칙 파일을 쓴 auto 턴에만. 서버 승인 목록에서만 나온다.
     pub codex_hook_spec: Option<&'a str>,
+    /// codex 가 승인 요청 hook(`PermissionRequest`)을 신뢰한다고 확인한 턴 — 이때만 `approval_policy="on-request"`.
+    pub codex_approval_hook: bool,
+    /// 이 턴의 채널·스레드 id(`HARKROOM_TURN_CHANNEL`·`HARKROOM_TURN_THREAD`) — codex 턴에만 싣는다.
+    pub turn_channel: Option<&'a str>,
+    pub turn_thread: Option<&'a str>,
 }
 
 impl<'a> TurnCommandOptions<'a> {
@@ -131,6 +136,9 @@ impl<'a> TurnCommandOptions<'a> {
             gate_file: None,
             mcp_ready_file: None,
             codex_hook_spec: None,
+            codex_approval_hook: false,
+            turn_channel: None,
+            turn_thread: None,
         }
     }
 }
@@ -403,6 +411,10 @@ pub fn build_turn_command(
     } else {
         None
     };
+    if h == AgentHarness::Codex {
+        input.turn_channel = o.turn_channel;
+        input.turn_thread = o.turn_thread;
+    }
     input.mcp_ready_file = o.mcp_ready_file;
     // 하네스 자식 env 의 바탕 — 추가 MCP env 를 옮길지 판정할 때도 본다(같은 이름·다른 값이면 argv, security #1952 낮음 1).
     let mut env = child_env(&input, parent_env, home)?;
@@ -454,7 +466,7 @@ pub fn build_turn_command(
                 session: codex::session(o.session_id, o.mode),
                 always: codex::always_args(o.mode),
                 permission: if mention {
-                    codex::permission(p)
+                    codex::permission(p, o.codex_approval_hook)
                 } else {
                     Vec::new()
                 },

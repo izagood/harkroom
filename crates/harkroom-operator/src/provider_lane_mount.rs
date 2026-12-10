@@ -91,14 +91,17 @@ pub const COMBO_KIND_PATH: &str = "/agent/exec-combo";
 /// 대화형 터미널 턴이 띄우기 전에 그 스레드의 계정 풀을 묻는 길(CR5) — 오퍼레이터가 직접 답한다([`turn_pool_reply`]).
 pub const TURN_POOL_PATH: &str = "/agent/turn-pool";
 
-/// 턴 칸 열쇠(`<채널 id>/<스레드 뿌리 id | _root>`, 러너 `thread_key`)에서 스레드 id 를 꺼낸다 — **uuid 꼴일 때만**.
+/// 턴 칸 열쇠(`<채널 id>/<스레드 뿌리 id | _root>[#<작업 id>]`, 러너 `thread_key`·`work_turn_key`)에서 스레드 id 를 꺼낸다 — **uuid 꼴일 때만**.
 /// 이 값은 러너가 적은 것이라 서버 물음의 질의로만 쓴다(비밀을 고르지 않는다 — 답은 그 에이전트의 조합 종류뿐이다).
 pub fn thread_of_slot(req: &RunnerLinkRequest) -> Option<String> {
     let RunnerLinkRequest::HttpForward { body, .. } = req else {
         return None;
     };
     let v: Value = serde_json::from_str(body.as_deref()?).ok()?;
-    let id = v.get("key")?.as_str()?.rsplit('/').next()?;
+    let key = v.get("key")?.as_str()?;
+    // P2a C: 작업 턴 키 `<채널>/<뿌리>#<작업>` — 작업을 먼저 떼야 스레드 고정 자격(pin)으로 묻는다.
+    let key = key.split_once('#').map_or(key, |(t, _)| t);
+    let id = key.rsplit('/').next()?;
     let b = id.as_bytes();
     let ok = b.len() == 36
         && b.iter().enumerate().all(|(i, c)| match i {
@@ -914,7 +917,12 @@ mod tests {
             thread_of_slot(&slot(&format!("ch/{THREAD}"))).as_deref(),
             Some(THREAD)
         );
+        assert_eq!(
+            thread_of_slot(&slot(&format!("ch/{THREAD}#w1"))).as_deref(),
+            Some(THREAD)
+        );
         for key in [
+            "ch/_root#w1",
             "ch/_root",
             "k1",
             "",

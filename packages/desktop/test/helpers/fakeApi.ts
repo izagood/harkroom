@@ -206,6 +206,9 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     search: vi.fn(async () => ({ messages: [], hasMore: false })),
     // #215: 링크 미리보기 카드. 베이스가 덮어야 "부르지 않았다" 를 단언할 수 있고, 본문에
     // URL 이 있는 다른 테스트가 없는 표면을 부르지 않는다.
+    // 앱 안 링크 칩(P2) — 기본은 옛 서버(404): 본문은 지금처럼 맨 링크다. 칩을 보는 시험이 덮어쓴다.
+    messagePreviews: vi.fn(async () => { throw Object.assign(new Error('not found'), { status: 404 }); }),
+    attachmentMeta: vi.fn(async () => { throw Object.assign(new Error('not found'), { status: 404 }); }),
     getLinkPreview: vi.fn(async () => { throw Object.assign(new Error('not found'), { status: 404 }); }),
     // #232: 채널 파일 색인. 베이스가 덮어야 "부르지 않았다" 를 단언할 수 있다.
     channelFiles: vi.fn(async () => ({ files: [], hasMore: false })),

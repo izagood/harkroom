@@ -1,6 +1,7 @@
 //! 정본 `packages/agent/test/piHome.test.ts` 의 경우를 옮긴 것 + Rust 쪽에서 좁힌 자리.
 use super::*;
 use crate::adapter::{AgentHarness, adapter};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 struct Tmp(PathBuf);
@@ -152,10 +153,12 @@ fn fixture(t: &Tmp) -> (PathBuf, PathBuf) {
     (t.0.join("runner-pi"), source)
 }
 
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
+#[cfg(unix)]
 #[test]
 fn links_login_inherits_only_provider_model_and_writes_our_mcp() {
     let t = tmpdir();
@@ -262,6 +265,7 @@ fn lane_inherits_nothing_and_only_unlinks() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn settings_slot_symlink_is_replaced_not_followed() {
     let t = tmpdir();
@@ -293,6 +297,7 @@ fn lane_login_present_rules() {
     assert!(pi_lane_login_present(&home));
 }
 
+#[cfg(unix)]
 #[test]
 fn list_tools_runs_with_given_env_only_and_parses() {
     let t = tmpdir();
@@ -332,29 +337,6 @@ fn mcp_list_does_not_wait_for_grandchild_holding_stdout() {
     .unwrap();
     assert_eq!(out.trim(), "{}");
     assert!(started.elapsed() < Duration::from_secs(5));
-}
-
-#[test]
-fn exited_unreaped_surfaces_non_eintr_errors() {
-    // 내 자식이 아닌 번호(1번)는 ECHILD — 오류로 돌려주어 run_capped 가 걷기→회수 길로 가게 한다.
-    let e = exited_unreaped(1).unwrap_err();
-    assert_eq!(e.raw_os_error(), Some(libc::ECHILD));
-}
-
-#[test]
-fn exited_unreaped_sees_exit_without_reaping() {
-    let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", "exit 3"])
-        .spawn()
-        .unwrap();
-    let pid = child.id() as libc::pid_t;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !exited_unreaped(pid).unwrap() {
-        assert!(Instant::now() < deadline, "끝남을 못 봤다");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    // 회수하지 않았으므로 wait 가 종료 코드를 받는다.
-    assert_eq!(child.wait().unwrap().code(), Some(3));
 }
 
 /// security p2-2b ① — `mcp list` env 는 #2151 조건 2 꼴: 허용 목록 + 소켓·runnerId + **그 턴의 다리 열쇠** + 이 턴의 pi 홈.

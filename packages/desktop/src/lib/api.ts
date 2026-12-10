@@ -3,7 +3,7 @@ import type {
   AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
   AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage,
-  AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
+  AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, MessagePreviewsResponse, AttachmentMetaResponse, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
 import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen } from '@harkroom/shared';
 import type { MemoryAudit, MemoryBatchResult, MemoryEdit, MemoryEntry, MemoryRevision } from './memoryList';
 import { readNotifiedHeaders, type NotifiedResult } from './notified';
@@ -1595,6 +1595,16 @@ export class ApiClient {
    * 삼키면 "아직 안 왔다"와 "요청이 실패했다"가 한 값이 되고, 그러면 호출부가 다시 읽을
    * 이유를 판단할 수 없다. 카드가 장식이라 조용히 넘어가는 판단은 호출부(`LinkPreview`)가 한다.
    */
+  /** 앱 안 글 링크 칩의 요약(`POST /messages/previews`). 옛 서버는 404 — 부르는 쪽이 맨 링크로 돌아간다. */
+  messagePreviews(ids: string[]): Promise<MessagePreviewsResponse> {
+    return this.req<MessagePreviewsResponse>('POST', '/messages/previews', { ids });
+  }
+
+  /** 본문 속 첨부 id 의 파일 정보(`POST /attachments/meta`). */
+  attachmentMeta(ids: string[]): Promise<AttachmentMetaResponse> {
+    return this.req<AttachmentMetaResponse>('POST', '/attachments/meta', { ids });
+  }
+
   getLinkPreview(url: string): Promise<LinkPreviewView> {
     return this.req<LinkPreviewView>('GET', `/link-previews?url=${encodeURIComponent(url)}`);
   }
@@ -1834,6 +1844,9 @@ export interface ExecCredentialRow {
   mine?: boolean;
   /** X6a — 풀 줄이 「있다」고 보고한 살아 있는 기기 수(`on` 서버만, 풀 아니면 null). 있으면 풀 줄의 기기는 `operatorId` 하나가 아니다. */
   presenceDevices?: number | null;
+  /** 실행 자격 화면 개선 P1 — 그 풀이 있는 살아 있는 기기마다 `{operatorId, usable}`(usable = 쓸 수 있는 계정 수, 보고 전 null ·
+   *  0 = 로그아웃). `presenceDevices` 와 같은 가림 — 주인·관리자가 아니면 null, 옛 서버는 없다. */
+  presence?: { operatorId: string; usable: number | null }[] | null;
   /** H7 — 그 줄로 돌 하네스(`agent_exec_credential.harness`). 줄 하네스 판(하네스 고르기 켜짐) 서버가 허용 목록에만 싣는다. */
   harness?: string;
 }
@@ -1854,7 +1867,11 @@ export function poolMaybeOn(row: ExecCredentialRow, operatorId: string): boolean
 /** 줄 상태 답의 한 줄(AG1). `why` 는 서버의 까닭 코드다 — 모르는 코드는 화면이 뭉뚱그려 적는다. */
 export interface ExecLineStatus {
   id: string; kind: string; position: number; isDefault: boolean;
-  devices: { operatorId: string; usable: boolean; why?: string }[];
+  /**
+   * 기기별 판정. `state` 는 풀 줄 기기 상태(present·absent·loggedOut·error) — presence 기준 판정 서버(#3104~)만 싣는다.
+   * 없으면 옛 서버라 화면은 ✓/✕ 칩으로 그린다.
+   */
+  devices: { operatorId: string; usable: boolean; why?: string; state?: 'present' | 'absent' | 'loggedOut' | 'error' }[];
   /** 사람이 이 줄로 고정해 둔 스레드 수. */
   humanPins: number;
   /** 키 줄만 — 부여 요약. */

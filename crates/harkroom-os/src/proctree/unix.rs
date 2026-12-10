@@ -122,6 +122,16 @@ pub fn signal_sent(pid: i32, sig: i32) -> bool {
     unsafe { libc::kill(pid, sig) == 0 }
 }
 
+/// 그 pid 가 살아 있는가 — 신호 0 으로 존재·권한만 본다. EPERM(남의 것)도 산 것으로 본다.
+pub fn process_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: 신호 0 은 보내지 않고 존재·권한만 본다. pid > 0 이라 한 프로세스만 대상이다.
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 /// 프로세스 그룹 SIGKILL 결과.
 #[derive(Debug, PartialEq, Eq)]
 pub enum KillGroup {
@@ -157,3 +167,11 @@ pub fn kill_process_group(pid: u32) -> KillGroup {
 
 #[cfg(test)]
 mod tests;
+
+/// 아직 거두지 않은 내 자식을 끝낸다(로그인 자식 등). `force` 가 아니면 SIGTERM, 맞으면 SIGKILL.
+/// 부르는 쪽이 자식을 거두기 전에만 부른다 — 거둔 뒤라면 번호가 남의 것일 수 있다.
+pub fn stop_child(child: &std::process::Child, force: bool) {
+    if let Ok(pid) = i32::try_from(child.id()) {
+        signal_sent(pid, if force { libc::SIGKILL } else { libc::SIGTERM });
+    }
+}

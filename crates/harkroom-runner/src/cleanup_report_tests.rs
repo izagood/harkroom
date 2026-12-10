@@ -169,6 +169,7 @@ fn turn_end_reports_not_running_and_closes() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn delete_thread_refuses_outside_root_and_symlink() {
     let root = std::env::temp_dir().join(format!("cr-del-{}", std::process::id()));
@@ -222,4 +223,10 @@ fn delete_thread_refuses_outside_root_and_symlink() {
     assert!(pdir.join("memory").exists());
     assert!(!pdir.join("s.jsonl").exists());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ref_of_strips_work_suffix() {
+    assert_eq!(ref_of("c/r#w1"), Some(("c".to_string(), "r".to_string())));
+    assert_eq!(ref_of("c/r"), Some(("c".to_string(), "r".to_string())));
 }

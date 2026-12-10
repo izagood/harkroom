@@ -788,6 +788,11 @@ impl PtyControls {
     pub fn kill(&self, sigkill: bool) {
         self.handle.kill(sigkill);
     }
+    /// 물러나기 유예 뒤의 강제 종료 — 유닉스는 그 PTY 의 프로세스 그룹에 SIGKILL(러너 자신의 그룹이면 안 보냄),
+    /// Windows 는 그 턴의 Job 을 끝낸다. pid 로 다시 열지 않는다. 보냈으면 `true`.
+    pub fn kill_group(&self) -> bool {
+        self.handle.kill_group()
+    }
     pub fn mark(&self, data: Value) {
         let _ = self.tx.send(Event::Mark(data));
     }

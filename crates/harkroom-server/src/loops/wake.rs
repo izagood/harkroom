@@ -61,6 +61,8 @@ pub async fn fire_one_due(pool: &PgPool, skip: &mut Vec<String>) -> Result<bool,
                 .execute(&mut *tx)
                 .await?;
             crate::core::wake_write::along_one(&mut tx, &message_id, &account_id).await?;
+            // W1 — 예약 줄이 가리키는 위임(인자 `delegationId`, 목적 루프 줄이면 그 작업의 위임)을 깨움 행에 찍는다(찍기만).
+            crate::core::delegation_thread::stamp_wake_line(&mut tx, &message_id, &account_id).await;
             sqlx::query("update agent_wake set fired_at = now() where id = $1::uuid")
                 .bind(&id)
                 .execute(&mut *tx)

@@ -28,8 +28,9 @@ use std::collections::HashMap;
 /// 장부 손잡이 — 서버 링크 쪽(serve)과 러너 링크 쪽(bridge)이 같은 것을 쓴다.
 pub type WorkClaimsHandle = std::sync::Arc<std::sync::Mutex<WorkClaims>>;
 
-/// 턴 칸 키(`<채널>/<스레드 뿌리>`)에서 스레드 뿌리. 뿌리가 없는 키(`_root`)·모양이 다른 키는 `None`.
+/// 턴 칸 키(`<채널>/<스레드 뿌리>`, 러너 턴 키면 `#<작업>` 이 붙는다)에서 스레드 뿌리. 뿌리가 없는 키(`_root`)·모양이 다른 키는 `None`.
 fn thread_of_key(key: &str) -> Option<&str> {
+    let key = key.split_once('#').map_or(key, |(t, _)| t);
     let (_, thread) = key.rsplit_once('/')?;
     (!thread.is_empty() && thread != "_root").then_some(thread)
 }
@@ -760,6 +761,14 @@ impl WorkClaims {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_of_key_strips_work_suffix() {
+        assert_eq!(thread_of_key("c/r"), Some("r"));
+        assert_eq!(thread_of_key("c/r#w1"), Some("r"));
+        assert_eq!(thread_of_key("c/_root#w1"), None);
+        assert_eq!(thread_of_key("c/_root"), None);
+    }
 
     fn opened() -> WorkClaims {
         let mut w = WorkClaims::default();

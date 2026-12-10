@@ -132,8 +132,8 @@ impl LiveSlot {
         self.lock().stopping
     }
 
-    fn pty_pid(&self) -> Option<u32> {
-        self.lock().pty.as_ref().map(|c| c.pid())
+    fn pty(&self) -> Option<crate::pty_turn::PtyControls> {
+        self.lock().pty.clone()
     }
     fn lock(&self) -> MutexGuard<'_, SlotState> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -317,12 +317,13 @@ impl MentionSlots {
     }
 
     /// 물러나기 유예가 지난 뒤 — 아직 PTY 가 있는 슬롯마다 그 **프로세스 그룹**에 SIGKILL 한다(러너 자신의 그룹이면 안 보낸다).
+    /// Windows 는 그 턴의 Job 을 끝낸다 — PTY 손잡이를 쥔 채 끝내고 pid 로 다시 열지 않는다(security #3091 W3b 조건).
     /// 보낸 수를 돌려준다.
     pub fn kill_all(&self) -> usize {
         let open: Vec<LiveSlot> = self.lock().values().cloned().collect();
         open.iter()
-            .filter_map(LiveSlot::pty_pid)
-            .filter(|pid| kill_process_group(*pid) == KillGroup::Sent)
+            .filter_map(LiveSlot::pty)
+            .filter(|c| c.kill_group())
             .count()
     }
 

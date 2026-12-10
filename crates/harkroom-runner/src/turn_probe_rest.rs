@@ -206,6 +206,12 @@ impl<N: NudgeIo> ProbeRest for TurnProbeRest<N> {
         }
     }
 
+    fn apply_silence(&mut self, kill: bool) {
+        if kill && self.live() {
+            (self.terminate)();
+        }
+    }
+
     fn apply_stall(&mut self, verdict: StallVerdict) {
         match verdict {
             StallVerdict::Alive => {}

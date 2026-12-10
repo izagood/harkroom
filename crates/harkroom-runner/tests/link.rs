@@ -1,4 +1,6 @@
 //! 링크 클라이언트를 가짜 오퍼레이터(진짜 unix 소켓)에 붙여 본다 — 정본 `relay.test.ts` 의 순서 약속.
+//! 유닉스 소켓 전용이다. Windows 링크(named pipe)는 W7 실물 E2E 에서 본다.
+#![cfg(unix)]
 
 use harkroom_proto::p1::RunnerLinkResponse;
 use harkroom_runner::config::OperatorLink;
@@ -444,4 +446,28 @@ fn runner_main_wires_turn_key_relink() {
         main.contains("opts.on_link_open = harkroom_runner::mention_clients::turn_keys_relink(")
     );
     assert!(main.contains("clients_cell.set("));
+}
+
+/// W3a-2: 오퍼레이터의 `runner.shutdown` 은 `on_shutdown` 으로만 간다(일반 프레임으로 새지 않는다).
+#[test]
+fn runner_shutdown_frame_calls_on_shutdown() {
+    let path = sock_path("sd");
+    let listener = UnixListener::bind(&path).unwrap();
+    let mut o = opts(&path);
+    let (tx, rx) = mpsc::channel::<&'static str>();
+    let tx2 = tx.clone();
+    o.on_shutdown = Box::new(move || {
+        let _ = tx.send("shutdown");
+    });
+    o.on_frame = Box::new(move |_| {
+        let _ = tx2.send("frame");
+    });
+    let link = LinkClient::new(o);
+    link.start();
+    let (mut s, _) = listener.accept().unwrap();
+    assert!(link.when_connected(Duration::from_secs(2)));
+    s.write_all(b"{\"type\":\"runner.shutdown\"}\n").unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "shutdown");
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    let _ = std::fs::remove_file(&path);
 }

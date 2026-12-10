@@ -282,6 +282,7 @@ TESTS=(
   thread_note_work
   thread_decision_db
   thread_results_db
+  ref_previews_db
   disposal_db
   thread_title_db
   db_retry
@@ -300,7 +301,9 @@ TESTS=(
   delegation_paths
   call_report_to
   call_parent
+  report_to_superseded
   delegation_queue
+  delegation_thread
   self_serve
   piece_verdict
   exec_combo

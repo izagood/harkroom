@@ -9,6 +9,7 @@ import { planRefView } from '../lib/planRef';
 import { savePlanOpen } from '../lib/threadPlan';
 import { useT } from '../i18n/useT';
 import { MARK_LABEL, PlanMark } from './PlanBody';
+import { BaselineProbe } from './RefChips';
 
 /**
  * 칩이 가리키는 단계로 간다 — 계획 창이 있으면 그 창, 아니면 스레드의 패널을 연다.
@@ -53,7 +54,9 @@ export async function openPlanStep(ref: PlanRef, view: Pick<WindowView, 'kind' |
  * 글 안의 단계 칩. 바탕은 중립이고 색은 앞 표지와 막힘 글자에만 쓴다.
  * 제목은 남이 쓴 글이라 **글자로만** 그린다. 볼 수 없는 스레드면 글에 적힌 제목까지 감춘다.
  */
-export function PlanRefChip({ planRef, interactive = true }: { planRef: PlanRef; interactive?: boolean }) {
+export function PlanRefChip({ planRef, interactive = true, copyText }: { planRef: PlanRef; interactive?: boolean; copyText?: string }) {
+  // 본문을 끌어서 복사하면 칩 글자 대신 원래 링크 글자가 들어간다(시안 규칙 11, `lib/chipCopy`).
+  const copy = copyText ?? `harkroom://plan/${planRef.rootId}${planRef.stepId ? `/${planRef.stepId}` : ''}`;
   const t = useT();
   const plan = useActiveStore((s) => s.threadPlans[planRef.rootId]);
   const denied = useActiveStore((s) => !!s.threadPlanDenied[planRef.rootId]);
@@ -70,21 +73,23 @@ export function PlanRefChip({ planRef, interactive = true }: { planRef: PlanRef;
   const view = planRefView(planRef, plan, denied, me);
   const base = 'mx-0.5 inline-flex max-w-full items-center gap-1 rounded-row border px-1.5 align-[1px] text-meta leading-5';
   if (view.kind === 'hidden') {
-    return <span data-testid="plan-ref-hidden" className={`${base} border-dashed border-border text-fg-subtle`}>🔒 {t('plan.ref.hidden')}</span>;
+    return <span data-testid="plan-ref-hidden" data-copy={copy} className={`${base} border-dashed border-border text-fg-subtle`}>🔒 {t('plan.ref.hidden')}</span>;
   }
   if (view.kind === 'gone') {
     return (
-      <span data-testid="plan-ref-gone" className={`${base} border-dashed border-border text-fg-subtle`}>
+      <span data-testid="plan-ref-gone" data-copy={copy} className={`${base} border-dashed border-border text-fg-subtle`}>
         <span className="min-w-0 truncate line-through">{view.text}</span>
         <span className="shrink-0">· {t(view.noPlan ? 'plan.ref.noPlan' : 'plan.ref.deleted')}</span>
       </span>
     );
   }
   if (view.kind === 'pending') {
-    return <span data-testid="plan-ref-pending" className={`${base} border-border bg-surface-sunken text-fg-muted`}><span className="min-w-0 truncate">{view.text}</span></span>;
+    return <span data-testid="plan-ref-pending" data-copy={copy} className={`${base} border-border bg-surface-sunken text-fg-muted`}><span className="min-w-0 truncate">{view.text}</span></span>;
   }
   const inner = (
     <>
+      {/* 기준선을 글자에서 잡는다 — 글 칩과 같은 줄에 서도 어긋나지 않게(s9 n1, `RefChips.BaselineProbe`). */}
+      <BaselineProbe />
       <PlanMark kind={view.row} size={14} />
       <span className="min-w-0 truncate text-fg">{view.text}</span>
       <span className={`shrink-0 ${view.row === 'blocked' ? 'font-semibold text-state-stuck' : 'text-fg-muted'}`}>· {t(MARK_LABEL[view.row])}</span>
@@ -92,11 +97,12 @@ export function PlanRefChip({ planRef, interactive = true }: { planRef: PlanRef;
       {view.titleChanged && <span data-testid="plan-ref-changed" className="shrink-0 font-semibold text-warning">· {t('plan.ref.titleChanged')}</span>}
     </>
   );
-  if (!interactive) return <span data-testid="plan-ref-chip" className={`${base} border-border bg-surface-sunken`}>{inner}</span>;
+  if (!interactive) return <span data-testid="plan-ref-chip" data-copy={copy} className={`${base} border-border bg-surface-sunken`}>{inner}</span>;
   return (
     <button
       type="button"
       data-testid="plan-ref-chip"
+      data-copy={copy}
       aria-busy={busy || undefined}
       onClick={() => {
         if (busy) return;

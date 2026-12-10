@@ -53,6 +53,7 @@ fn run(
         now_ms: 1_762_840_000_000, // 2025-11-11T05:46:40Z
         temp_dir: env.tmp.clone(),
         ask: &ask,
+        sleep: &|_| {},
     };
     run_hook(&parse_hook_args(&a(args)), &mut io)
 }
@@ -533,4 +534,51 @@ fn records_and_gate_do_not_follow_symlinks() {
     assert!(harkroom_os::privfs::open_append_private_nofollow(&gate_link).is_err());
     assert_eq!(std::fs::read(&elsewhere).unwrap(), b"");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn codex_permission_request_answers_json_with_exit_zero() {
+    let env = Env {
+        vars: vec![
+            ("HARKROOM_TURN_CHANNEL".into(), "C1".into()),
+            ("HARKROOM_TURN_THREAD".into(), "T1".into()),
+        ],
+        tmp: tmpdir("codexperm"),
+    };
+    let asked = RefCell::new(Vec::new());
+    // 같은 답이 만들기(requestId)·상태(state) 둘 다로 읽힌다.
+    let reply = Some(ToolReply {
+        ok: true,
+        text: json!({"requestId": "R1", "state": "granted"}).to_string(),
+    });
+    let o = run(
+        &["permission-request", "--codex"],
+        &bash(K),
+        &env,
+        reply,
+        &asked,
+    );
+    assert_eq!(o.exit, 0);
+    let out: Value = serde_json::from_str(o.stdout.as_deref().unwrap().trim()).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["decision"]["behavior"], "allow");
+    let names: Vec<_> = asked.borrow().iter().map(|(n, _)| n.clone()).collect();
+    assert_eq!(names, ["permission.request", "command.state"]);
+    // --codex 없는 같은 이름은 아무것도 하지 않는다. 시한·패닉은 deny JSON.
+    let o = run(
+        &["permission-request"],
+        &bash(K),
+        &env,
+        None,
+        &RefCell::new(Vec::new()),
+    );
+    assert_eq!((o.stdout, o.exit), (None, 0));
+    let f = hook_fallback(
+        &parse_hook_args(&a(&["permission-request", "--codex"])),
+        &|_| None,
+        &env.tmp,
+        0,
+        "timeout",
+    );
+    assert!(f.stdout.unwrap().contains(r#""behavior":"deny""#));
+    assert_eq!(f.exit, 0);
 }

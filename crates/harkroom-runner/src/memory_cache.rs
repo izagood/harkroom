@@ -12,7 +12,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -205,14 +204,10 @@ impl MemoryCache {
 
     /// 원자적으로 쓴다(0600 임시 파일 → rename). 실패는 삼킨다 — 이번 턴은 방금 받은 값으로 돈다.
     fn persist(&self, next: &MemorySnapshot) {
-        let res = fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.state_dir)
-            .and_then(|()| {
-                let body = serde_json::to_string(next).map_err(std::io::Error::other)?;
-                write_private(&self.file, &body)
-            });
+        let res = harkroom_os::privfs::create_dir_all_private(&self.state_dir).and_then(|()| {
+            let body = serde_json::to_string(next).map_err(std::io::Error::other)?;
+            write_private(&self.file, &body)
+        });
         if let Err(e) = res {
             (self.log)(&format!(
                 "[memoryCache] 사본 저장 실패 — 이번 턴은 받아 온 값으로 돈다: {e}"

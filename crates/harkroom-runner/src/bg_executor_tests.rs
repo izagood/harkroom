@@ -241,6 +241,7 @@ fn args_drop_eq_forms_and_bare_flags() {
     assert!(args.iter().any(|a| a == "--no-chrome"));
 }
 
+#[cfg(unix)]
 #[test]
 fn mcp_config_holds_only_harkroom_and_is_private() {
     use std::os::unix::fs::PermissionsExt;

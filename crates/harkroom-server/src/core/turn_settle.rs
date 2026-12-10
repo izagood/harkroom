@@ -231,6 +231,8 @@ pub(crate) async fn notify_if_settled(
         .execute(&mut *conn)
         .await?;
     super::wake_write::along_one(conn, &message, &lead).await?;
+    // W1 — 결말로 위임자를 깨운 행에 그 위임 id 를 찍는다(찍기만).
+    super::delegation_thread::stamp_wake(conn, &message, &lead, delegation).await;
     Ok(Some(lead))
 }
 

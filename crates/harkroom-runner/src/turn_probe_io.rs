@@ -39,6 +39,8 @@ pub trait ProbeRest {
     fn apply_end_action(&mut self, action: EndAction);
     fn stall_probe(&mut self, end: &EndState, now_ms: i64) -> StallProbe;
     fn apply_stall(&mut self, verdict: StallVerdict);
+    /// 무발화 시계가 찼다 — `kill` 이면 SIGTERM.
+    fn apply_silence(&mut self, kill: bool);
 }
 
 /// 「내 발화가 있는가」를 셀 기준(정본 `countOwnPostsSince(me.id, startSeq, turnId)`).
@@ -205,6 +207,9 @@ impl<R: ProbeRecords, S: ProbeSink, T: TurnStateRecords, X: ProbeRest> ProbeIo
     }
     fn apply_stall(&mut self, verdict: StallVerdict) {
         self.rest.apply_stall(verdict);
+    }
+    fn apply_silence(&mut self, kill: bool) {
+        self.rest.apply_silence(kill);
     }
 }
 

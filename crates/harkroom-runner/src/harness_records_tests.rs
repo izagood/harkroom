@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -317,6 +318,7 @@ fn opencode_pick_session_by_directory_and_time() {
     assert_eq!(pick_opencode_session("[]", &ws, T0), None);
 }
 
+#[cfg(unix)]
 #[test]
 fn opencode_commands_run_in_workspace() {
     let tmp = TempDir::new();

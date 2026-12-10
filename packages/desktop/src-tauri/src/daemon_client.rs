@@ -46,7 +46,6 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -54,6 +53,58 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+/// 앱 ↔ 오퍼레이터 연결 하나. 유닉스는 유닉스 소켓, Windows 는 named pipe(`harkroom_os::ipc::Stream`) —
+/// 둘 다 `Read`·`Write`·`try_clone`·`set_read_timeout` 을 같은 꼴로 준다. Windows 쪽은 접속할 때 서버가
+/// 나(같은 사용자·medium 이상 무결성)인지를 hello 전에 확인한다(설계: internal#8 §2).
+#[cfg(unix)]
+type OperatorStream = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type OperatorStream = harkroom_os::ipc::Stream;
+
+/// 엔드포인트에 붙는다. 유닉스는 소켓 경로 그대로다.
+#[cfg(unix)]
+fn connect_stream(paths: &EndpointPaths) -> Result<OperatorStream, String> {
+    OperatorStream::connect(&paths.socket)
+        .map_err(|e| format!("daemon 소켓에 붙지 못했다: `{}`: {e}", paths.socket.display()))
+}
+
+/// 엔드포인트에 붙는다. Windows 는 pipe 이름 끝의 무작위 16hex 가 오퍼레이터가 뜰 때마다 바뀌므로 이름을 쥐지 않고,
+/// **접속할 때마다** 커뮤니티 뿌리(`paths.dir` 의 부모) 아래 이름 파일을 다시 읽는다(`harkroom_os::ipc::connect_operator`).
+/// 러너·CLI 와 같은 풀이를 쓴다 — 이름 파일은 길잡이일 뿐이고 신원은 `Stream::connect` 가 확인한다.
+#[cfg(windows)]
+fn connect_stream(paths: &EndpointPaths) -> Result<OperatorStream, String> {
+    let root = operator_root(paths)?;
+    harkroom_os::ipc::connect_operator(&root)
+        .map_err(|e| format!("오퍼레이터 pipe 에 붙지 못했다(뿌리 `{root}`): {e}"))
+}
+
+/// 엔드포인트 디렉터리(`<뿌리>/operator`)의 부모 = 커뮤니티 뿌리. 오퍼레이터 `--app-data` 가 짓는 뿌리와 같은 자리다.
+#[cfg(windows)]
+fn operator_root(paths: &EndpointPaths) -> Result<String, String> {
+    paths
+        .dir
+        .parent()
+        .and_then(|p| p.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("오퍼레이터 뿌리를 읽지 못했다: `{}`", paths.dir.display()))
+}
+
+/// 토큰 파일을 읽는다. Windows 는 연 그 핸들에서 reparse·소유자·DACL 을 확인한다(오퍼레이터 CLI 와 같은 읽기).
+#[cfg(unix)]
+fn read_token(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
+#[cfg(windows)]
+fn read_token(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let f = harkroom_os::privfs::open_read_owned_private(path)?;
+    let mut s = String::new();
+    // 토큰은 64hex 한 줄이다 — 그보다 훨씬 큰 파일은 읽지 않는다.
+    f.take(4096).read_to_string(&mut s)?;
+    Ok(s)
+}
 
 /// 오퍼레이터 사이드카의 이름 — Rust 오퍼레이터(`crates/harkroom-operator` 의 `harkroom-operator`)다.
 /// **`tauri.conf.json` 의 `bundle.externalBin` 항목과 같아야 한다** — 이름이 갈리면 번들에서 못 찾는다.
@@ -125,6 +176,10 @@ pub const SOCKET_PATH_MAX: usize = 104;
 /// 문자열에는 "길이"라는 말이 한 글자도 없다. 사유를 지어내는 것이 아니라 **잰 사실을
 /// 그대로** 말하는 것이 요점이다(`#368`).
 pub fn check_socket_path_length(socket_path: &Path) -> Result<(), String> {
+    // Windows 는 소켓 파일을 쓰지 않는다(named pipe) — `sun_path` 상한이 없다.
+    if cfg!(windows) {
+        return Ok(());
+    }
     let bytes = socket_path.as_os_str().as_encoded_bytes().len();
     if bytes > SOCKET_PATH_MAX {
         return Err(format!(
@@ -617,6 +672,34 @@ pub struct EndpointPaths {
     pub log: PathBuf,
 }
 
+/// 오퍼레이터가 「여기서 받는다」를 알리는 파일. 유닉스는 소켓 파일 자체이고, **Windows 는 `.pipe` 이름 파일**이다 —
+/// Windows 오퍼레이터의 claim 은 `.sock` 을 만들지 않는다(lock·pid·token·이름 파일만). 붙기·띄운 뒤 기다리기·회수가
+/// 모두 이 판정 하나를 쓴다 — 갈리면 Windows 앱이 떠 있는 오퍼레이터를 「없음」으로 읽는다.
+fn rendezvous_path(paths: &EndpointPaths, windows: bool) -> PathBuf {
+    if windows {
+        paths.dir.join(format!("operator-v{DAEMON_PROTOCOL_VERSION}.pipe"))
+    } else {
+        paths.socket.clone()
+    }
+}
+
+impl EndpointPaths {
+    /// 이 OS 에서 오퍼레이터가 접속 자리를 알리는 파일(`rendezvous_path`).
+    pub fn rendezvous(&self) -> PathBuf {
+        rendezvous_path(self, cfg!(windows))
+    }
+
+    /// 붙기를 시도할 만한가 — 접속 자리 파일과 토큰이 **둘 다** 있다. 누가 쥐었는지는 그 뒤 pid 기록·hello 가 가린다.
+    pub fn endpoint_present(&self) -> bool {
+        self.rendezvous().exists() && self.token.exists()
+    }
+
+    /// 엔드포인트가 아직 다 비지 않았다 — 접속 자리 파일이나 토큰 중 하나라도 남았다.
+    pub fn endpoint_any(&self) -> bool {
+        self.rendezvous().exists() || self.token.exists()
+    }
+}
+
 pub fn endpoint_paths(app_data_dir: &Path) -> EndpointPaths {
     let paths = endpoint_files(app_data_dir);
     // 앱 클라이언트 로그도 **같은 디렉터리**에 둔다 — 사람이 daemon 로그와 한자리에서
@@ -722,7 +805,7 @@ type Pending = Arc<Mutex<HashMap<String, mpsc::Sender<ResponseBody>>>>;
 
 /// 붙어 있는 daemon 연결 하나. **읽기 스레드 하나 + 쓰기 뮤텍스 하나**다.
 pub struct DaemonConnection {
-    write: Mutex<UnixStream>,
+    write: Mutex<OperatorStream>,
     pending: Pending,
     next_id: Mutex<u64>,
     /// 이 연결이 붙은 daemon 의 pid. 실물 검증이 "붙었나 새로 띄웠나"를 이 값으로 가른다.
@@ -733,16 +816,11 @@ impl DaemonConnection {
     /// 소켓에 붙고 `hello` 로 인증한다. **토큰은 파일에서 읽는다** — 웹뷰가 고르지 않는다.
     fn connect(paths: &EndpointPaths) -> Result<Self, String> {
         check_socket_path_length(&paths.socket)?;
-        let token = std::fs::read_to_string(&paths.token)
+        let token = read_token(&paths.token)
             .map_err(|e| format!("토큰 파일을 읽지 못했다: `{}`: {e}", paths.token.display()))?;
         let token = token.trim().to_string();
 
-        let stream = UnixStream::connect(&paths.socket).map_err(|e| {
-            format!(
-                "daemon 소켓에 붙지 못했다: `{}`: {e}",
-                paths.socket.display()
-            )
-        })?;
+        let stream = connect_stream(paths)?;
         // 답이 영영 안 오면 앱이 멈춘다 — 읽기 스레드는 무한이지만 hello 왕복만은 잰다.
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -813,7 +891,7 @@ impl DaemonConnection {
     /// 읽기 스레드를 띄운다. 응답은 `pending` 으로, 이벤트는 `on_event` 로 흐른다.
     fn start_reader(
         &self,
-        mut reader: BufReader<UnixStream>,
+        mut reader: BufReader<OperatorStream>,
         on_event: impl Fn(&str, Value) + Send + 'static,
     ) {
         let pending = self.pending.clone();
@@ -1321,6 +1399,7 @@ fn parse_version(text: &str) -> Option<Vec<u64>> {
 /// `claimDaemonEndpoint` 의 3중 증거가 "점유 중"을 보고 `EXIT_OCCUPIED` 로 물러나고,
 /// 앱은 `occupied_reason` 으로 사람에게 누가 쥐고 있는지 말한다. 즉 실패도 **이미 있는
 /// 경로**로 흐른다.
+#[cfg(unix)]
 fn retire_daemon(paths: &EndpointPaths, pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -1339,7 +1418,7 @@ fn retire_daemon(paths: &EndpointPaths, pid: u32) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         // 세 파일 중 소켓·토큰이 사라지면 엔드포인트가 빈 것이다 — 그 둘이 붙기의 조건이다.
-        if !paths.socket.exists() && !paths.token.exists() {
+        if !paths.endpoint_any() {
             log_line(&format!("낡은 daemon 이 물러났다: pid {pid}"));
             return true;
         }
@@ -1355,6 +1434,55 @@ fn retire_daemon(paths: &EndpointPaths, pid: u32) -> bool {
         "낡은 daemon 이 30초 안에 물러나지 않았다: pid {pid} — 그대로 띄워 본다"
     ));
     false
+}
+
+/// Windows 판 `retire_daemon` — SIGTERM 이 없어서 **`operatorShutdown` 요청**으로 내린다(W2a-3 이 연 길).
+///
+/// 이 요청은 토큰으로 인증한 app role 접속만 닿는다(러너 role 은 hello 에서 링크로 넘어간다). 오퍼레이터는 답을 먼저 쓰고,
+/// 진행 중인 로그인 자식을 거둔 뒤 엔드포인트(토큰·pid·이름 파일)를 걷고 끝난다 — 유닉스 SIGTERM 핸들러와 같은 퇴장 경로다.
+/// 러너에게는 아무것도 가지 않는다(유닉스와 같은 계약). 기다리는 값·실패 처리도 유닉스판과 같다.
+#[cfg(windows)]
+fn retire_daemon(paths: &EndpointPaths, pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    match request_operator_shutdown(paths) {
+        Ok(()) => {}
+        Err(e) => {
+            log_line(&format!("낡은 오퍼레이터에 종료 요청을 못 보냈다: pid {pid}: {e}"));
+            return false;
+        }
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        // 토큰과 이름 파일이 사라지면 엔드포인트가 빈 것이다 — 그 둘이 붙기의 조건이다.
+        if !paths.endpoint_any() {
+            log_line(&format!("낡은 오퍼레이터가 물러났다: pid {pid}"));
+            return true;
+        }
+        // 파일이 남았어도 pipe 자체가 없으면(접속이 NotFound) 프로세스는 끝났고 파일은 잔해다 — 새 오퍼레이터의 claim 이
+        // 회수한다(유닉스판의 `kill(pid, 0)` 자리). 붙어 버리면 아직 살아 있는 것이니 그 연결은 바로 버린다.
+        if let Ok(root) = operator_root(paths) {
+            if let Err(e) = harkroom_os::ipc::connect_operator(&root) {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    log_line(&format!("낡은 오퍼레이터의 pipe 가 사라졌다(파일은 잔해): pid {pid}"));
+                    return true;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    log_line(&format!(
+        "낡은 오퍼레이터가 30초 안에 물러나지 않았다: pid {pid} — 그대로 띄워 본다"
+    ));
+    false
+}
+
+/// app role 로 붙어 `operatorShutdown` 을 보내고 답(ok)을 기다린다.
+#[cfg(windows)]
+fn request_operator_shutdown(paths: &EndpointPaths) -> Result<(), String> {
+    let conn = open_connection(paths, |_, _| {})?;
+    conn.request("operatorShutdown", json!({})).map(|_| ())
 }
 
 /// pid 의 실행 파일 경로와 argv(macOS `sysctl KERN_PROCARGS2`). 못 읽으면 None.
@@ -1404,7 +1532,33 @@ fn parse_procargs2(buf: &[u8]) -> Option<Vec<PathBuf>> {
     Some(out)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows: 실행 파일 경로만(`QueryFullProcessImageNameW`). 남의 argv(PEB)는 읽지 않는다 — Windows 오퍼레이터는
+/// Rust 사이드카(`harkroom-operator.exe`)라 실행 파일이 곧 `entryPath` 다(node 스크립트 오퍼레이터는 Windows 에 없다).
+/// 열 권한은 `PROCESS_QUERY_LIMITED_INFORMATION` 하나 — 같은 사용자 프로세스면 열린다. 못 열면 None(내리지 않는다).
+#[cfg(windows)]
+fn process_image(pid: u32) -> Option<Vec<PathBuf>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: 핸들 상속 없음. 실패하면 null.
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() {
+        return None;
+    }
+    let mut buf = vec![0u16; 32_768];
+    let mut len = buf.len() as u32;
+    // SAFETY: buf 는 len 칸이다. 성공하면 len 에 NUL 뺀 길이가 온다.
+    let ok = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) };
+    // SAFETY: 위에서 연 핸들이다.
+    unsafe { CloseHandle(h) };
+    if ok == 0 || len == 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(vec![PathBuf::from(std::ffi::OsString::from_wide(&buf))])
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn process_image(pid: u32) -> Option<Vec<PathBuf>> {
     let mut out = vec![std::fs::read_link(format!("/proc/{pid}/exe")).ok()?];
     if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
@@ -1442,11 +1596,11 @@ pub fn retire_operators_at(roots: &[PathBuf], mine: &[PathBuf]) -> Vec<String> {
 
 fn retire_operator_at(paths: &EndpointPaths, mine: &[PathBuf], lines: &mut Vec<String>) {
     {
-        if !paths.socket.exists() {
+        if !paths.rendezvous().exists() {
             return;
         }
         let Some(rec) = read_pid_record(&paths.pid) else {
-            lines.push(format!("스위치 바뀜: `{}` 에 소켓은 있는데 pid 기록이 없어 건너뛴다", paths.dir.display()));
+            lines.push(format!("스위치 바뀜: `{}` 에 접속 자리 파일은 있는데 pid 기록이 없어 건너뛴다", paths.dir.display()));
             return;
         };
         if rec.pid == 0 || rec.entry_path.is_empty() {
@@ -1482,7 +1636,7 @@ fn ensure_at(
     // 물러나게 한 daemon 이 있었는가 — 그때만 "점유 중" 종료를 재시도로 읽는다(아래 2번).
     let mut retired_one = false;
     // ── 1. 붙어 본다 — 다만 **내 빌드의 daemon 에만** ──────────────────────────
-    if paths.socket.exists() && paths.token.exists() {
+    if paths.endpoint_present() {
         // **붙기 전에 pid 레코드를 읽는다.** 소켓·토큰은 워크트리를 가로질러 공유되므로
         // (`same_entry_path` 주석의 실측) 파일이 있다는 것만으로는 "내 daemon" 이 아니다.
         //
@@ -1581,7 +1735,7 @@ fn ensure_at(
                 ));
                 let free_by = std::time::Instant::now() + Duration::from_secs(20);
                 while std::time::Instant::now() < free_by
-                    && (paths.socket.exists() || paths.token.exists())
+                    && paths.endpoint_any()
                 {
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -1589,7 +1743,7 @@ fn ensure_at(
             }
             return Err(reason);
         }
-        if paths.socket.exists() && paths.token.exists() {
+        if paths.endpoint_present() {
             // **여기서도 같은 관문을 지난다.** 우리가 띄운 daemon 이 소켓을 잡기 전에
             // 남의 daemon 이 아직 쥐고 있을 수 있고(우리 것이 `EXIT_OCCUPIED` 로 물러났다면
             // 계속 그렇다), 그때 붙으면 1번 관문을 통과한 것과 같은 상태가 된다.
@@ -2597,6 +2751,45 @@ fn usage_payload(force: bool, pool: Option<&str>, account: Option<&str>) -> Valu
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// **F1 회귀선 — Windows 앱은 `.pipe` 이름 파일+토큰으로 「오퍼레이터 있음」을 읽는다.** Windows 오퍼레이터는 `.sock` 을
+    /// 만들지 않아서, 소켓 파일로 판정하던 앞 판은 떠 있는 오퍼레이터에 붙지도, 띄운 뒤 기다리지도, 회수하지도 못했다.
+    #[test]
+    fn 접속_자리_파일은_유닉스는_소켓_windows_는_pipe_이름_파일() {
+        let dir = std::env::temp_dir().join(format!("hk-rendezvous-{}", std::process::id()));
+        let paths = endpoint_files(&dir);
+        assert_eq!(rendezvous_path(&paths, false), paths.socket);
+        let win = rendezvous_path(&paths, true);
+        assert_eq!(win.parent(), Some(paths.dir.as_path()));
+        assert_eq!(
+            win.file_name().and_then(|n| n.to_str()),
+            Some(format!("operator-v{DAEMON_PROTOCOL_VERSION}.pipe").as_str())
+        );
+        assert_eq!(paths.rendezvous(), rendezvous_path(&paths, cfg!(windows)));
+    }
+
+    /// 이 OS 의 접속 자리 파일+토큰이 있으면 붙기를 시도하고(`endpoint_present`), 하나만 남아도 「아직 안 빔」이다.
+    /// Windows CI 에서는 `.sock` 없이 이름 파일+토큰만으로 present 가 서는 것을 고정한다.
+    #[test]
+    fn 접속_자리_파일과_토큰이_둘_다_있어야_붙기를_시도한다() {
+        let dir = std::env::temp_dir().join(format!("hk-present-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let paths = endpoint_files(&dir);
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        assert!(!paths.endpoint_present());
+        assert!(!paths.endpoint_any());
+        std::fs::write(&paths.token, "t").unwrap();
+        assert!(!paths.endpoint_present());
+        assert!(paths.endpoint_any());
+        std::fs::write(paths.rendezvous(), "x").unwrap();
+        assert!(paths.endpoint_present());
+        if cfg!(windows) {
+            assert!(!paths.socket.exists(), "Windows 는 .sock 없이 붙기를 시도해야 한다");
+        }
+        std::fs::remove_file(&paths.token).unwrap();
+        assert!(!paths.endpoint_present());
+        assert!(paths.endpoint_any());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// **회귀선 — 낡은 번들이 띄운 daemon 은 물러나게 한다** (2026-09-07).
     ///

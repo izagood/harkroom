@@ -136,6 +136,7 @@ fn notice_escapes_names_and_descriptions() {
     fs::remove_dir_all(&st).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn scan_skips_symlinks_and_reads_only_head() {
     let d = tmp("link");

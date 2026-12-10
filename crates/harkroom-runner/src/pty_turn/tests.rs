@@ -558,6 +558,7 @@ fn run_pty_turn_refuses_root_or_bad_cwd() {
     }
 }
 
+#[cfg(unix)]
 /// T4b(security T3 후속): 루트를 가리키는 링크도 루트로 잡는다 — 실제 경로로 풀어 검사한다.
 #[test]
 fn run_pty_turn_refuses_link_to_root() {

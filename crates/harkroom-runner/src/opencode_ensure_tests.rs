@@ -1,5 +1,7 @@
 use super::*;
 use crate::opencode_home::OPENCODE_APP;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 
 struct Root(PathBuf);
 impl Drop for Root {
@@ -44,10 +46,12 @@ fn read(p: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
 }
 
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
+#[cfg(unix)]
 /// 사람 설정에서는 provider·model 만 오고, MCP 는 오퍼레이터 표뿐이다(사람 개인 MCP 가 턴에 붙지 않는다). 로그인은 링크로 빌린다.
 #[test]
 fn non_lane_inherits_only_provider_and_model_and_links_login() {

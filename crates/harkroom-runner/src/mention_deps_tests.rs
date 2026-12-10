@@ -425,6 +425,21 @@ fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
     };
     assert!(!deps(&mut io, &mut h).pool_exhausted(&[], Some(&unknown), "m1"));
     assert!(io.limits.is_empty());
+    assert_eq!(logs(&h), 1, "못 읽은 사실은 로그 한 줄");
+    assert!(
+        h.events.iter().any(|e| e.contains("풀림 시각 못 읽음")),
+        "{:?}",
+        h.events
+    );
+
+    // 한도가 아닌 결말 — 알리지도, 로그를 남기지도 않는다.
+    let (mut io, mut h) = (Io::default(), Hooks::default());
+    let other = FailureOf {
+        kind: AccountFailureKind::Credential,
+        resets_at: None,
+    };
+    assert!(!deps(&mut io, &mut h).pool_exhausted(&[], Some(&other), "m1"));
+    assert!(io.limits.is_empty());
     assert_eq!(logs(&h), 0);
 }
 

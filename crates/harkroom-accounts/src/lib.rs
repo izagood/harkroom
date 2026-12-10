@@ -386,6 +386,7 @@ pub fn load_claude_account_lane(
 ///
 /// codex 는 풀 설정 파일이 **없으면** 풀 모드가 아니다 — 빈 축(`accounts` 비고 `pool` 없음)을 돌려 부르는 쪽이 지금 길
 /// (`active.json` 계정 하나)로 돌게 한다. 뿌리 아래 평평한 계정을 축으로 삼지 않는다(그 자리는 `active.json` 이 고른다).
+/// 예외 하나: 강제 풀이 예약된 [`CODEX_DEFAULT_POOL`] 이면 `active.json` 계정 하나짜리 축을 그 풀로 돌려준다(옮기기 전·중간).
 /// 순서 env(`HARKROOM_CLAUDE_ACCOUNTS`)는 claude 에만 있다 — codex 에서는 `order` 를 보지 않는다.
 pub fn load_account_lane(
     harness: AccountHarness,
@@ -400,15 +401,62 @@ pub fn load_account_lane(
         AccountHarness::Codex => {
             let cfg = codex_pools_config(root, &get)?;
             let Some(cfg) = cfg else {
+                // 강제 풀이 예약된 기본 풀이면 오퍼레이터가 서버에 「있음」으로 알린 것과 **같은 조건**으로
+                // `active.json` 의 계정 하나를 그 풀로 푼다(F4). 판정은 [`named_pool_size`] 도 이 함수를 거친다(F5).
+                if forced_pool == Some(CODEX_DEFAULT_POOL)
+                    && let Some(account) = codex_default_pool_account(root, &get)
+                {
+                    return Ok(ClaudeAccountLane {
+                        pool: Some(CODEX_DEFAULT_POOL.to_string()),
+                        accounts: vec![account],
+                        chain: None,
+                    });
+                }
                 return Ok(ClaudeAccountLane {
                     pool: None,
                     accounts: Vec::new(),
                     chain: None,
                 });
             };
-            lane_from(root, Some(cfg), agent_id, forced_pool, None)
+            let mut cfg = cfg;
+            let forced = codex_resolve_pools(root, &mut cfg, forced_pool)?;
+            lane_from(root, Some(cfg), agent_id, forced.as_deref(), None)
         }
     }
+}
+
+/// codex 풀 설정이 있을 때 두 가지를 손 지정 없이 맞춘다(C1 덧붙임) — 오퍼레이터 [`named_pool_size`] 와 러너가 이
+/// 함수를 같이 거친다(F5).
+///
+/// ① 기본 풀이 비었고 풀이 **하나뿐**이면 그 풀이 기본 풀이다. 풀은 뿌리 아래 디렉터리 가운데 그 자체가 로그인된
+///    계정(`auth.json` 이 바로 있음)이 아닌 것이다 — 남은 평평한 계정(stray)은 세지 않는다.
+/// ② 강제 풀이 예약된 [`CODEX_DEFAULT_POOL`] 인데 그 이름의 디렉터리가 없으면 기본 풀로 푼다. 서버의 옛 `default`
+///    풀 자격(풀 설정 파일이 없던 때 세운 것)이 화면에서 풀을 만든 뒤에도 그대로 풀리게 하려는 것이다. 축의 풀
+///    이름은 **진짜 풀 이름**이다 — 같은 계정에 격리 홈(`codex-pool-homes/<풀>/<계정>`)이 둘 생기지 않게.
+///
+/// 돌려주는 값이 lane 을 풀 강제 풀이다(바뀌지 않았으면 받은 그대로).
+fn codex_resolve_pools(
+    root: &Path,
+    cfg: &mut PoolsConfig,
+    forced_pool: Option<&str>,
+) -> Result<Option<String>, String> {
+    let pools: Vec<String> = load_claude_accounts(root, None)?
+        .into_iter()
+        .filter(|a| !account_logged_in(AccountHarness::Codex, &a.config_dir))
+        .map(|a| a.name)
+        .collect();
+    if cfg.default_pool.is_none()
+        && let [only] = pools.as_slice()
+    {
+        cfg.default_pool = Some(only.clone());
+    }
+    if forced_pool == Some(CODEX_DEFAULT_POOL)
+        && !root.join(CODEX_DEFAULT_POOL).is_dir()
+        && let Some(d) = cfg.default_pool.as_ref().filter(|d| pools.contains(d))
+    {
+        return Ok(Some(d.clone()));
+    }
+    Ok(forced_pool.map(str::to_string))
 }
 
 /// codex 풀 설정 — 파일이 없으면 `None`(풀 모드 아님), 깨졌으면 빈 설정(claude 와 같다), 자리를 못 정하면 `Err`.
@@ -829,19 +877,52 @@ pub(crate) fn codex_active_file_path(
 }
 
 /// 풀 설정이 없는 codex 의 기본 풀 — `active.json` 이 문법에 맞는 계정을 가리키고 그 계정에 로그인(`auth.json`)이
-/// 있을 때만 계정 하나다(러너 `codex_auth_source` 가 그 계정을 쓰는 조건과 같다). 그 밖에는 빈 풀.
-fn codex_default_pool_has_account(root: &Path, get: impl Fn(&str) -> Option<String>) -> bool {
+/// 있을 때만 계정 하나다(러너 `codex_auth_source` 가 그 계정을 쓰는 조건과 같다). 그 밖에는 빈 풀(`None`).
+///
+/// 옮기는 중(H11a)에는 활성 계정이 이미 `default/<active>` 로 갔고 풀 설정은 아직 없을 수 있다 — 두 자리를 다 보고,
+/// 평평한 자리를 먼저 본다.
+fn codex_default_pool_account(
+    root: &Path,
+    get: impl Fn(&str) -> Option<String>,
+) -> Option<ClaudeAccount> {
     let active = codex_active_file_path(root, get)
         .ok()
         .and_then(|p| fs::read(p).ok())
         .and_then(|b| serde_json::from_str::<Value>(&String::from_utf8_lossy(&b)).ok())
-        .and_then(|v| v.get("active").and_then(name_of));
-    // 옮기는 중(H11a)에는 활성 계정이 이미 `default/<active>` 로 갔고 풀 설정은 아직 없을 수 있다 — 두 자리를 다 본다.
-    active.is_some_and(|a| {
-        fs::symlink_metadata(root.join(&a).join("auth.json")).is_ok()
-            || fs::symlink_metadata(root.join(CODEX_DEFAULT_POOL).join(&a).join("auth.json"))
-                .is_ok()
+        .and_then(|v| v.get("active").and_then(name_of))?;
+    [
+        root.join(&active),
+        root.join(CODEX_DEFAULT_POOL).join(&active),
+    ]
+    .into_iter()
+    .find(|dir| fs::symlink_metadata(dir.join("auth.json")).is_ok())
+    .map(|config_dir| ClaudeAccount {
+        name: active,
+        config_dir,
+        pool: Some(CODEX_DEFAULT_POOL.to_string()),
     })
+}
+
+/// 풀 설정 파일을 **처음** 쓸 때 예약 풀 [`CODEX_DEFAULT_POOL`] 로 먼저 세울 계정(C1) — 옛 꼴(`legacy` 가
+/// [`LegacyLayout::FlatActive`])인 하네스에서 풀 설정이 없을 때 「계정 하나짜리 기본 풀」로 대신 풀리던 그 계정 이름이다.
+///
+/// 화면에서 첫 풀을 만들면 풀 설정 파일이 생기고, 파일이 있으면 대신 풀기는 없어진다 — 그 전에 이 계정을
+/// `<뿌리>/default/<계정>` + `order.default` 로 진짜 풀에 세워야 서버의 `default` 풀 자격이 계속 풀린다.
+/// 풀 설정 파일이 이미 있거나, 대신 풀 계정이 없거나(로그인 흔적 없음 포함), 옛 꼴이 없는 하네스면 `None`.
+pub fn legacy_default_pool_seed(
+    harness: AccountHarness,
+    get: impl Fn(&str) -> Option<String>,
+    home: &Path,
+) -> Option<String> {
+    if harness.spec().legacy != LegacyLayout::FlatActive {
+        return None;
+    }
+    let root = accounts_root(harness, &get, home);
+    let pools = pools_file_path(harness, &root, &get).ok()?;
+    if fs::symlink_metadata(&pools).is_ok() {
+        return None;
+    }
+    codex_default_pool_account(&root, &get).map(|a| a.name)
 }
 
 /// [`claude_named_pool_known`] 의 하네스판 — 어느 하네스든 **같은 넷**이 다 맞을 때만 참이다: 풀 설정 파일이 있고
@@ -893,31 +974,27 @@ pub fn named_pool_size(
         return None;
     }
     let root = accounts_root(harness, &get, home);
+    // 풀 설정 파일이 있는데 읽거나 해석하지 못하면 닫힌 쪽이다(러너는 깨진 설정을 빈 설정으로 읽지만, 서버에는 알리지 않는다).
     let path = pools_file_path(harness, &root, &get).ok()?;
-    let bytes = match fs::read(&path) {
-        Ok(b) => b,
-        Err(e)
-            if harness.spec().legacy == LegacyLayout::FlatActive
-                && e.kind() == ErrorKind::NotFound =>
-        {
-            return (name == CODEX_DEFAULT_POOL && codex_default_pool_has_account(&root, &get))
-                .then_some(PoolSize {
-                    accounts: 1,
-                    usable: 1,
-                });
+    match fs::read(&path) {
+        Ok(b) => {
+            serde_json::from_str::<Value>(&String::from_utf8_lossy(&b)).ok()?;
         }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(_) => return None,
-    };
-    let raw = serde_json::from_str::<Value>(&String::from_utf8_lossy(&bytes)).ok()?;
+    }
     // 순서 env 는 claude 에만 있다.
     let order = match harness {
         AccountHarness::Claude => get("HARKROOM_CLAUDE_ACCOUNTS"),
         AccountHarness::Codex => None,
     };
+    // 판정은 러너가 그 풀로 턴을 돌릴 때와 **같은 함수**다(F5) — 서버에 「있음」으로 알린 풀 = 러너가 푸는 풀.
     // 배정·기본 풀은 강제 풀 앞에서 보지 않는다 — 에이전트 id 는 결과에 닿지 않는다.
-    let cfg = Some(parse_pools_config(&raw));
-    let lane = lane_from(&root, cfg, "", Some(name), order.as_deref()).ok()?;
-    if lane.pool.as_deref() != Some(name) || lane.accounts.is_empty() {
+    let lane = load_account_lane(harness, &root, "", Some(name), order.as_deref(), &get).ok()?;
+    // codex 의 예약 이름 `default` 는 기본 풀로 풀릴 수 있다(C1 ②) — 그때 축의 풀 이름은 진짜 풀 이름이다.
+    let alias =
+        harness == AccountHarness::Codex && name == CODEX_DEFAULT_POOL && lane.pool.is_some();
+    if (lane.pool.as_deref() != Some(name) && !alias) || lane.accounts.is_empty() {
         return None;
     }
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);

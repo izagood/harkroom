@@ -680,7 +680,8 @@ describe('앱 언어를 따른다', () => {
     render(<ClaudeAccountsSettings />);
     await screen.findByText('work');
     expect(screen.getByText('기본 풀')).toBeTruthy();
-    expect(screen.getByText('계정 1개')).toBeTruthy();
+    // 풀 머리는 하네스 공용 풀 카드(P4)의 셈이다.
+    expect(screen.getAllByTestId('pool-card-summary').map((x) => x.textContent)).toContain('계정 1');
     expect(screen.getAllByText('팀').length).toBeGreaterThan(0);
     expect(screen.getAllByText('계정 추가').length).toBe(2);
     expect(screen.getByRole('button', { name: 'work 에 계정 추가' })).toBeTruthy();
@@ -729,7 +730,8 @@ describe('로그인이 풀린 계정 (2026-10-15, 로그인 끊김 경고 ③-2)
     // 메일은 지우지 않는다 — 어느 로그인으로 다시 들어갈지가 그 메일이다.
     expect(within(row).getByText('me@corp.example')).toBeTruthy();
     expect(within(screen.getByTestId('claude-account-work-cedar')).queryByTestId('claude-account-signed-out-chip')).toBeNull();
-    expect(screen.getByTestId('claude-pool-signed-out-work').textContent).toBe('1 of 3 signed out');
+    // 풀 머리(하네스 공용 풀 카드, P4)가 계정 수와 로그아웃 수를 센다 — 러너 표식이 있는 계정만.
+    expect(screen.getByTestId('pool-card-summary').textContent).toBe('3 accounts · 1 logged out');
   });
 
   it('[Sign in again] 은 기존 확인창을 거친다 — 누르기만으로 로그인을 띄우지 않는다', async () => {

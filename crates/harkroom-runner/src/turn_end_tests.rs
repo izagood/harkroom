@@ -330,3 +330,99 @@ fn api_error_raw_kept_for_judging_but_notice_is_quoted() {
     assert!(n.contains("rate limit"));
     assert_eq!(live().api_error_notice(PAT, &[]), None);
 }
+
+// 무발화 시계(정본 `onSilence`) — 2026-12-10: codex 가 승인 물음 앞에서 97분 섰다(사람을 기다린다고 정지 판정도 쉬었다).
+const T0: i64 = 1_000_000;
+const MIN30: i64 = 30 * 60_000;
+
+#[test]
+fn silence_cuts_after_budget_even_when_awaiting_human() {
+    let c = cfg();
+    let mut e = live();
+    e.awaiting_human = true;
+    assert_eq!(
+        probe_silence(&mut e, T0, false, T0 + MIN30 - 1, &c),
+        SilenceVerdict::Alive
+    );
+    assert!(!e.silenced);
+    assert_eq!(
+        probe_silence(&mut e, T0, false, T0 + MIN30, &c),
+        SilenceVerdict::Silenced { kill: true }
+    );
+    assert!(e.silenced && e.reclaimed);
+    // 한 번만 — 다시 불러도 다시 죽이지 않는다.
+    assert_eq!(
+        probe_silence(&mut e, T0, false, T0 + 2 * MIN30, &c),
+        SilenceVerdict::Alive
+    );
+}
+
+#[test]
+fn silence_spares_spoke_viewers_background_and_unknown_start() {
+    let c = cfg();
+    let late = T0 + 3 * MIN30;
+    let mut e = live();
+    e.spoke = true;
+    assert_eq!(
+        probe_silence(&mut e, T0, false, late, &c),
+        SilenceVerdict::Alive
+    );
+    let mut e = live();
+    e.viewers = 1;
+    assert_eq!(
+        probe_silence(&mut e, T0, false, late, &c),
+        SilenceVerdict::Alive
+    );
+    let mut e = live();
+    e.finished = true;
+    e.pending = Some(2);
+    e.background_since_ms = Some(T0);
+    assert_eq!(
+        probe_silence(&mut e, T0, false, late, &c),
+        SilenceVerdict::Alive
+    );
+    let mut e = live();
+    assert_eq!(
+        probe_silence(&mut e, 0, false, late, &c),
+        SilenceVerdict::Alive
+    );
+    let off = EndConfig {
+        silence_ms: 0,
+        ..cfg()
+    };
+    assert_eq!(
+        probe_silence(&mut e, T0, false, late, &off),
+        SilenceVerdict::Alive
+    );
+    assert!(!e.silenced);
+}
+
+#[test]
+fn silence_defers_once_when_thread_unreadable() {
+    let c = cfg();
+    let mut e = live();
+    assert_eq!(
+        probe_silence(&mut e, T0, true, T0 + MIN30, &c),
+        SilenceVerdict::Deferred
+    );
+    assert!(e.silence_deferred && !e.silenced);
+    assert_eq!(
+        probe_silence(&mut e, T0, true, T0 + 2 * MIN30 - 1, &c),
+        SilenceVerdict::Alive
+    );
+    assert_eq!(
+        probe_silence(&mut e, T0, true, T0 + 2 * MIN30, &c),
+        SilenceVerdict::Silenced { kill: true }
+    );
+}
+
+#[test]
+fn silence_without_pty_handle_marks_but_does_not_kill() {
+    let c = cfg();
+    let mut e = EndState::default();
+    assert_eq!(
+        probe_silence(&mut e, T0, false, T0 + MIN30, &c),
+        SilenceVerdict::Silenced { kill: false }
+    );
+    assert!(e.silenced);
+}

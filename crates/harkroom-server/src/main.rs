@@ -3980,6 +3980,18 @@ async fn main() {
             ),
         }
     }
+    // W1 — 깨움 행·임대에 위임 id 를 찍는다(253). 칸·권한이 없으면 꺼진 채 찍지 않는다(읽는 곳은 아직 없다).
+    if let Some(w) = &post_write {
+        use harkroom_server::core::delegation_thread;
+        match write::missing_in(w, delegation_thread::STAMP_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => delegation_thread::enable(),
+            Ok(m) => eprintln!("front: delegation thread stamp off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: delegation thread stamp off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // F1c-pw2 — `agent.call` 의 부모 위임은 위임 행에 부모 칸(232)이 있을 때만 적는다. 없으면 비운 채 지금처럼 돈다.
     if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
         use harkroom_server::core::call_parent;
@@ -4410,6 +4422,15 @@ async fn main() {
         core_routes.router = core_routes.router.merge(reads.router);
         core_routes.http.extend(reads.http);
         core_routes.sockets.extend(reads.sockets);
+        // 링크 미리보기 요약(`POST /messages/previews`·`POST /attachments/meta`). 읽기 풀만 쓴다.
+        let previews = harkroom_server::core::ref_previews::routes(
+            state.pool.clone(),
+            auth.clone(),
+            state.cors.clone(),
+        );
+        core_routes.router = core_routes.router.merge(previews.router);
+        core_routes.http.extend(previews.http);
+        core_routes.sockets.extend(previews.sockets);
         // C1e-1 — 채널 읽기(GET 9줄). 읽기 풀만 쓴다.
         let channels = harkroom_server::core::channels::routes(
             state.pool.clone(),
@@ -4666,6 +4687,25 @@ async fn main() {
             core_routes.router = core_routes.router.merge(m.router);
             core_routes.http.extend(m.http);
             core_routes.sockets.extend(m.sockets);
+        }
+        // codex PermissionRequest hook — 자기가 세운 정확한 명령 카드의 답 읽기(`POST /agent/command-requests/state`).
+        // 쓰기 풀에 `STATE_PRIVILEGES` 가 다 있을 때만(fail-closed). 처음 묻는 임대가 요청을 차지한다(그 턴만, mig 252).
+        if let Some(w) = &state.write {
+            use harkroom_server::core::command_request_state as crs;
+            match write::missing_in(w, crs::STATE_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    let st = crs::StateState {
+                        read: state.pool.clone(),
+                        write: w.clone(),
+                    };
+                    let r = crs::routes(st, auth.clone(), state.cors.clone());
+                    core_routes.router = core_routes.router.merge(r.router);
+                    core_routes.http.extend(r.http);
+                    core_routes.sockets.extend(r.sockets);
+                }
+                Ok(m) => eprintln!("front: command request state off — missing privileges {m:?}"),
+                Err(e) => eprintln!("front: command request state off — {e}"),
+            }
         }
         // C1b-1b — 채널·스레드 목록(`GET /channels/{id}/messages`). 같은 경로의 `POST` 는 fallback 으로 TS.
         let lists = harkroom_server::core::msg_list::routes(

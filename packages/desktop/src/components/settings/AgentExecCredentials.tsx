@@ -27,6 +27,10 @@
  *   이름 바꾸기와 같은 인라인 꼴이다 — Enter·칸 밖 = 저장, Esc = 취소, 비우면 그대로. 이름은 글자로만 그린다.
  * - 한도 표지(RT9, 서버 `limit`): 한도에 걸린 줄의 상태 배지는 「구독 한도 — hh:mm까지」다. 풀 줄은 그 기기 주인이 넣은
  *   줄일 때만 그린다(`limitMark`).
+ * - 실행 자격 화면 개선 P3(2026-12-10): 맨 위 띠가 「이 에이전트는 <기기>에서 <하네스>로 돈다」를 말한다. 풀 줄은 기기 상태(`state`)를
+ *   싣는 서버면 공용 `PoolCard`(접힘)로 그리고, 「이 기기」 파란 테 = **에이전트가 도는 기기**(배정 기기)다. 로그아웃·오류 기기의
+ *   까닭은 칩 아래 한 줄로 늘 보인다. 「더할 수 있는 자격」은 종류별 탭(API 키·구독 풀·기기 로그인)이고 기기 로그인은 기기별로
+ *   묶는다. 에이전트 하네스로 못 쓰는 줄은 기본으로 숨기고 「n개 숨김 — 보이기」로 연다.
  */
 import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import type { OperatorView } from '@harkroom/shared';
@@ -34,6 +38,8 @@ import { ExtraDevicesSection } from './ExtraDevicesSection';
 import { AddExecKeyForm, ReplaceExecKeyForm, harnessName } from './ExecKeyForms';
 import { clock } from './AgentPoolChain';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { CredentialKindBadge, KIND_STRIPE, PoolCard } from './PoolCard';
+import type { PoolDevice } from './DeviceChip';
 import { Menu } from '../Menu';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
@@ -246,8 +252,19 @@ export function execLaneUse(configured: boolean, allowed: readonly ExecCredentia
   return allowed.some((r) => r.kind === 'local') ? 'pinned' : 'idle';
 }
 
-export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions, localExtra, devices }: {
+/**
+ * 줄 상태 답의 기기 판정 → 기기 칩. 서버가 `state` 를 실은 때만(presence 기준 판정 서버) 쓴다 — 옛 서버의 ✓/✕ 로 상태 네 가지를
+ * 지어내지 않는다. 기기 이름을 모르면 빈 문자열(칩이 「알 수 없는 기기」로 적는다).
+ */
+export function poolDevicesOf(status: ExecLineStatus | undefined, opNames: ReadonlyMap<string, string>): PoolDevice[] | null {
+  if (!status || status.devices.length === 0 || !status.devices.every((d) => d.state !== undefined)) return null;
+  return status.devices.map((d) => ({ operatorId: d.operatorId, name: opNames.get(d.operatorId) ?? '', state: d.state!, reason: d.why }));
+}
+
+export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions, localExtra, devices, runsOnOperatorId = null }: {
   agentId: string; harness: string; canEdit: boolean;
+  /** 이 에이전트가 도는 기기(배정 기기) — 맨 위 띠와 풀 카드의 「이 기기」 테가 이것이다. 없으면 띠는 「배정된 기기가 없다」. */
+  runsOnOperatorId?: string | null;
   /**
    * 목록을 읽거나 고칠 때마다 지금 쓰이는 줄의 종류(`execHeadKind`)와 기기 설정이 쓰이는 정도(`execLaneUse`)를 알린다.
    * 못 읽으면 둘 다 null — 부모는 모르는 것으로 다룬다.
@@ -288,6 +305,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const [emptyTiers, setEmptyTiers] = useState(0);
   /** ⋯ 메뉴가 열린 단계(0부터) · 끌어다 놓기가 지나는 단계. */
   const [dropOn, setDropOn] = useState<number | null>(null);
+  /** 「더할 수 있는 자격」의 열린 종류 탭(null = 첫 종류) · 하네스가 다른 줄을 보이나. */
+  const [addTab, setAddTab] = useState<Kind | null>(null);
+  const [showHidden, setShowHidden] = useState(false);
 
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const load = useCallback(async () => {
@@ -360,7 +380,6 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       default: return t('execCred.why.other');
     }
   };
-  const groupLabel = (k: Kind) => (k === 'key' ? t('execCred.group.key') : k === 'pool' ? t('execCred.group.pool') : t('execCred.group.local'));
 
   return (
     <section data-testid="exec-credentials" className="space-y-2">
@@ -371,6 +390,15 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             {t('execKey.add.open')}
           </button>
         )}
+      </div>
+      {/* 맨 위 띠(P3) — 「어느 기기에서 무엇으로 도나」를 목록보다 먼저 말한다. 「이 기기」 테가 가리키는 기기가 이것이다. */}
+      <div data-testid="exec-run-band" className="rounded-row border border-border bg-surface-sunken px-3 py-2 text-body text-fg [overflow-wrap:anywhere]">
+        {runsOnOperatorId
+          ? t('execCred.runBand', {
+            device: (data !== null && data !== 'error' ? data.opNames.get(runsOnOperatorId) : undefined) ?? t('execCred.device.unknown'),
+            harness: harnessName(harness),
+          })
+          : t('execCred.runBand.noDevice', { harness: harnessName(harness) })}
       </div>
       <p className="text-meta text-fg-subtle">{t(data !== null && data !== 'error' && data.groups ? 'execCred.tier.desc' : 'execCred.desc')}</p>
       {!canEdit && <p className="text-meta text-fg-subtle">{t('execCred.readOnly')}</p>}
@@ -503,69 +531,38 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             : state === 'unusable' || state === 'noGrant' ? 'border-danger-border bg-danger-surface text-danger'
               : 'border-warning-border bg-warning-surface text-warning';
           const dot = state === 'ok' ? 'bg-success' : state === 'unusable' || state === 'noGrant' ? 'bg-danger' : 'bg-warning';
-          const onDragStart = (e: DragEvent<HTMLLIElement>) => {
-            e.dataTransfer.setData(DRAG_TYPE, row.id);
-            e.dataTransfer.effectAllowed = 'move';
-          };
-          return (
-            <li key={row.id} ref={fresh ? freshRef : undefined} data-testid={`exec-credential-${row.id}`} data-fresh={fresh ? 'true' : undefined}
-              draggable={canDrag || undefined} onDragStart={canDrag ? onDragStart : undefined}
-              className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${fresh ? 'ring-2 ring-accent ' : ''}${state === 'unusable' && (!row.usable || allOff) ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
-              {n !== null
-                ? <span aria-hidden className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-meta font-semibold text-fg-muted">{n}</span>
-                // 저장하는 동안(busy)에도 손잡이 자리는 둔다 — 지우면 줄 글자가 왼쪽으로 밀린다. 흐리게만 한다.
-                : canEdit && !!groups && <span aria-hidden className={`mt-0.5 shrink-0 select-none text-meta text-fg-subtle ${canDrag ? 'cursor-grab' : 'opacity-30'}`}>⋮⋮</span>}
-              <div className="min-w-0 flex-1 basis-48">
-                <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
-                  {canRenamePool(row, data.myOperators)
-                    ? <PoolRowName row={row} onSaved={load} />
-                    : name}
-                  <span className={tag}>{kindLabel(row.kind)}</span>
-                  {harnessChip(row)}
-                  {isLegacyLocal(row) && hasDeviceLogins && (
-                    <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
-                  )}
-                  <span data-testid={`exec-credential-state-${row.id}`} data-state={state}
-                    className={`inline-flex items-center gap-1 rounded-row border px-1.5 text-meta font-normal ${stateTone}`}>
-                    <span aria-hidden className={`inline-block h-1.5 w-1.5 rounded-full ${dot}`} />
-                    {stateText}
-                  </span>
+          const stateBadge = (
+            <span data-testid={`exec-credential-state-${row.id}`} data-state={state}
+              className={`inline-flex items-center gap-1 rounded-row border px-1.5 text-meta font-normal ${stateTone}`}>
+              <span aria-hidden className={`inline-block h-1.5 w-1.5 rounded-full ${dot}`} />
+              {stateText}
+            </span>
+          );
+          // P3 — 풀 줄은 기기 상태를 싣는 서버면 공용 풀 카드(접힘)로 그린다. 「이 기기」 = 에이전트가 도는 기기.
+          const poolDevices = row.kind === 'pool' ? poolDevicesOf(status, data.opNames) : null;
+          /** 줄 아래 늘 보이는 줄들 — 하네스 불일치·못 쓰는 까닭·고정 스레드 수. 풀 카드로 그려도 접힘과 상관없이 남는다. */
+          const extraLines = (
+            <>
+              {!fits && (
+                <div data-testid={`exec-credential-reason-${row.id}`} className="text-meta text-fg-muted">
+                  {t('execCred.harnessMismatch', { harness })}
                 </div>
-                <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
-                {!fits && (
-                  <div data-testid={`exec-credential-reason-${row.id}`} className="text-meta text-fg-muted">
-                    {t('execCred.harnessMismatch', { harness })}
-                  </div>
-                )}
-                {/* 줄 상태(AG1) — 이 줄을 어느 기기에서 쓸 수 있나. 판정·까닭은 서버 답 그대로다. 기기 이름은 글자로만 그린다. */}
-                {status && status.devices.length > 0 && (
-                  <div data-testid={`exec-credential-devices-${row.id}`} className="flex flex-wrap items-baseline gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
-                    <span>{t('execCred.devices')}</span>
-                    {status.devices.map((d) => {
-                      const device = data.opNames.get(d.operatorId) ?? t('execCred.device.unknown');
-                      const say = d.usable ? t('execCred.device.ok', { name: device }) : t('execCred.device.no', { name: device, why: whyText(d.why) });
-                      return (
-                        <span key={d.operatorId} data-usable={d.usable ? 'true' : 'false'} title={say} className={d.usable ? 'text-fg' : 'text-fg-subtle'}>
-                          <span aria-hidden>{d.usable ? '✓' : '✕'} {device}</span>
-                          <span className="sr-only">{say}</span>
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
-                {/* 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다 — 칩의 title 만으로는 왜 막혔는지 읽히지 않는다. */}
-                {showWhy && (
-                  <div data-testid={`exec-credential-why-${row.id}`} className={`text-meta ${state === 'notInstalled' ? 'text-warning' : 'text-danger'}`}>
-                    {whyText(offWhy)}
-                  </div>
-                )}
-                {status && status.humanPins > 0 && (
-                  <div data-testid={`exec-credential-pins-${row.id}`} className="text-meta text-fg-muted">
-                    {t('execCred.humanPins', { n: status.humanPins })}
-                  </div>
-                )}
-              </div>
-              {canEdit && (
+              )}
+              {/* 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다 — 칩의 title 만으로는 왜 막혔는지 읽히지 않는다. */}
+              {showWhy && (
+                <div data-testid={`exec-credential-why-${row.id}`} className={`text-meta ${state === 'notInstalled' ? 'text-warning' : 'text-danger'}`}>
+                  {whyText(offWhy)}
+                </div>
+              )}
+              {status && status.humanPins > 0 && (
+                <div data-testid={`exec-credential-pins-${row.id}`} className="text-meta text-fg-muted">
+                  {t('execCred.humanPins', { n: status.humanPins })}
+                </div>
+              )}
+            </>
+          );
+          /** 줄 동작(단계 옮기기·↑↓·맨 위로·키 바꾸기·빼기). 풀 카드 줄은 카드 머리줄 안에 넣어 다른 줄과 폭·열을 맞춘다. */
+          const rowActions = canEdit && (
                 <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap">
                   {tierIdx !== null && (
                     // 끌어다 놓기를 못 쓰는 사람(키보드·화면 읽기)도 같은 일을 한다 — 고르면 바로 저장된다.
@@ -605,7 +602,62 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     {t('execCred.remove')}
                   </button>
                 </div>
+          );
+          const onDragStart = (e: DragEvent<HTMLLIElement>) => {
+            e.dataTransfer.setData(DRAG_TYPE, row.id);
+            e.dataTransfer.effectAllowed = 'move';
+          };
+          return (
+            <li key={row.id} ref={fresh ? freshRef : undefined} data-testid={`exec-credential-${row.id}`} data-fresh={fresh ? 'true' : undefined}
+              draggable={canDrag || undefined} onDragStart={canDrag ? onDragStart : undefined}
+              className={poolDevices
+                ? `flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row ${fresh ? 'ring-2 ring-accent' : ''}`
+                : `flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${fresh ? 'ring-2 ring-accent ' : ''}${state === 'unusable' && (!row.usable || allOff) ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
+              {n !== null
+                ? <span aria-hidden className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-meta font-semibold text-fg-muted">{n}</span>
+                // 저장하는 동안(busy)에도 손잡이 자리는 둔다 — 지우면 줄 글자가 왼쪽으로 밀린다. 흐리게만 한다.
+                : canEdit && !!groups && <span aria-hidden className={`mt-0.5 shrink-0 select-none text-meta text-fg-subtle ${canDrag ? 'cursor-grab' : 'opacity-30'}`}>⋮⋮</span>}
+              {poolDevices ? (
+                <div className="min-w-0 flex-1 basis-64 space-y-1">
+                  <PoolCard harness={rowHarness(row) ?? harness} name={name} devices={poolDevices} thisDeviceId={runsOnOperatorId}
+                    accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now}
+                    actions={<>{canRenamePool(row, data.myOperators) && <PoolRowName row={row} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</>} />
+                  {extraLines}
+                </div>
+              ) : (
+              <div className="min-w-0 flex-1 basis-48">
+                <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
+                  {canRenamePool(row, data.myOperators)
+                    ? <PoolRowName row={row} onSaved={load} />
+                    : name}
+                  <span className={tag}>{kindLabel(row.kind)}</span>
+                  {harnessChip(row)}
+                  {isLegacyLocal(row) && hasDeviceLogins && (
+                    <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
+                  )}
+                  {stateBadge}
+                </div>
+                <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
+                {/* 줄 상태(AG1) — 이 줄을 어느 기기에서 쓸 수 있나. 판정·까닭은 서버 답 그대로다. 기기 이름은 글자로만 그린다. */}
+                {status && status.devices.length > 0 && (
+                  <div data-testid={`exec-credential-devices-${row.id}`} className="flex flex-wrap items-baseline gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
+                    <span>{t('execCred.devices')}</span>
+                    {status.devices.map((d) => {
+                      const device = data.opNames.get(d.operatorId) ?? t('execCred.device.unknown');
+                      const say = d.usable ? t('execCred.device.ok', { name: device }) : t('execCred.device.no', { name: device, why: whyText(d.why) });
+                      return (
+                        <span key={d.operatorId} data-usable={d.usable ? 'true' : 'false'} title={say} className={d.usable ? 'text-fg' : 'text-fg-subtle'}>
+                          <span aria-hidden>{d.usable ? '✓' : '✕'} {device}</span>
+                          <span className="sr-only">{say}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+                {extraLines}
+              </div>
               )}
+              {!poolDevices && rowActions}
               {isLegacyLocal(row) && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
               {replacing === row.id && (
                 <ReplaceExecKeyForm agentId={agentId} credentialId={row.id} lineNumber={ordered.indexOf(row) + 1}
@@ -754,62 +806,114 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             {!hasLocalRow && localExtra}
             {/* 빈 묶음은 그리지 않는다(designer s415 B) — 「0 · 모두 넣었다」·「키 줄이 없다」 같은 줄은 할 일이 없는 개발 낱말이다.
                 묶음이 다 비면 제목째 숨긴다. */}
-            {addableKinds.length > 0 && (<>
-            <div className="pt-1 text-meta font-semibold text-fg-muted">{t('execCred.others')}</div>
-            <div className="rounded-row border border-border bg-surface-raised">
-              {addableKinds.map((kind) => {
-                const rows = data.all.filter((r) => r.kind === kind && !allowedById.has(r.id));
+            {addableKinds.length > 0 && (() => {
+              const openTab: Kind = addTab && addableKinds.includes(addTab) ? addTab : addableKinds[0]!;
+              // 에이전트 하네스로 못 쓰는 줄은 기본으로 숨긴다(P3) — 줄 하네스 서버에서도 그 줄은 다른 하네스로 돌 뿐 더할 수는 있다.
+              const hiddenRow = (row: ExecCredentialRow) => !credentialFitsHarness(row, harness);
+              const addRow = (row: ExecCredentialRow) => {
+                const fits = fitsRow(row);
+                const name = rowName(row);
+                const dim = !fits;
+                const hide = hiddenRow(row) && !showHidden;
                 return (
-                  <div key={kind} data-testid={`exec-credentials-group-${kind}`} className="border-t border-border first:border-t-0">
-                    <div className="flex items-center gap-2 px-4 pb-1 pt-2 text-meta font-semibold text-fg-muted">
-                      {groupLabel(kind)} <span className="font-normal text-fg-subtle">{rows.length}</span>
+                  <div key={row.id} data-testid={`exec-credential-${row.id}`} data-dim={dim ? 'true' : 'false'} data-hidden={hiddenRow(row) ? 'true' : undefined}
+                    hidden={hide || undefined}
+                    className={`flex flex-wrap items-start gap-x-3 gap-y-1 border-l-4 border-t border-border px-4 py-2 first:border-t-0 ${KIND_STRIPE[row.kind]}`}>
+                    <div className={`min-w-0 flex-1 basis-48 ${dim ? 'opacity-50' : ''}`}>
+                      <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
+                        {canRenamePool(row, data.myOperators)
+                          ? <PoolRowName row={row} onSaved={load} />
+                          : name}
+                        {harnessChip(row)}
+                        {isLegacyLocal(row) && hasDeviceLogins && (
+                          <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
+                        )}
+                        {!row.usable && (
+                          <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
+                        )}
+                        {isLegacyLocal(row) && !data.configured && (
+                          <span className="rounded-row border border-dashed border-border px-1.5 text-meta font-normal text-fg-subtle">{t('execCred.runsNow')}</span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
                     </div>
-                    {rows.map((row) => {
-                      const fits = fitsRow(row);
-                      const name = rowName(row);
-                      const dim = !fits;
-                      return (
-                        <div key={row.id} data-testid={`exec-credential-${row.id}`} data-dim={dim ? 'true' : 'false'}
-                          className="flex flex-wrap items-start gap-x-3 gap-y-1 border-t border-border px-4 py-2 first:border-t-0">
-                          <div className={`min-w-0 flex-1 basis-48 ${dim ? 'opacity-50' : ''}`}>
-                            <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
-                              {canRenamePool(row, data.myOperators)
-                                ? <PoolRowName row={row} onSaved={load} />
-                                : name}
-                              <span className={tag}>{kindLabel(row.kind)}</span>
-                              {harnessChip(row)}
-                              {isLegacyLocal(row) && hasDeviceLogins && (
-                                <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
-                              )}
-                              {!row.usable && (
-                                <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
-                              )}
-                              {isLegacyLocal(row) && !data.configured && (
-                                <span className="rounded-row border border-dashed border-border px-1.5 text-meta font-normal text-fg-subtle">{t('execCred.runsNow')}</span>
-                              )}
-                            </div>
-                            <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
-                          </div>
-                          {canEdit && (
-                            <button type="button" data-testid={`exec-credential-add-${row.id}`} disabled={busy || !fits || !row.usable}
-                              aria-label={t('execCred.addAria', { name })} className="shrink-0 px-1.5 text-meta text-link hover:underline disabled:opacity-40 disabled:no-underline"
-                              onClick={() => void run((api) => api.allowAgentExecCredential(agentId, row.id))}>
-                              {t('execCred.add')}
-                            </button>
-                          )}
-                          {!fits && (
-                            <div data-testid={`exec-credential-reason-${row.id}`} className="basis-full text-meta text-fg-muted">
-                              {t('execCred.harnessMismatch', { harness })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                    {canEdit && (
+                      <button type="button" data-testid={`exec-credential-add-${row.id}`} disabled={busy || !fits || !row.usable}
+                        aria-label={t('execCred.addAria', { name })} className="shrink-0 px-1.5 text-meta text-link hover:underline disabled:opacity-40 disabled:no-underline"
+                        onClick={() => void run((api) => api.allowAgentExecCredential(agentId, row.id))}>
+                        {t('execCred.add')}
+                      </button>
+                    )}
+                    {!fits && (
+                      <div data-testid={`exec-credential-reason-${row.id}`} className="basis-full text-meta text-fg-muted">
+                        {t('execCred.harnessMismatch', { harness })}
+                      </div>
+                    )}
                   </div>
                 );
-              })}
-            </div>
-            </>)}
+              };
+              return (<>
+                <div className="pt-1 text-meta font-semibold text-fg-muted">{t('execCred.others')}</div>
+                {/* 종류별 탭(P3) — 풀·API 키·기기 로그인이 한 목록에 섞여 읽히지 않게. 닫힌 탭의 줄도 DOM 에는 남는다(hidden). */}
+                <div role="tablist" aria-label={t('execCred.addTabs')} data-testid="exec-credentials-add-tabs" className="flex flex-wrap gap-1 border-b border-border">
+                  {addableKinds.map((kind) => {
+                    const n = data.all.filter((r) => r.kind === kind && !allowedById.has(r.id) && (showHidden || !hiddenRow(r))).length;
+                    const on = kind === openTab;
+                    return (
+                      <button key={kind} type="button" role="tab" id={`exec-add-tab-${kind}`} aria-selected={on} aria-controls={`exec-add-panel-${kind}`}
+                        data-testid={`exec-credentials-tab-${kind}`}
+                        className={`-mb-px inline-flex min-h-7 items-center gap-1.5 border-b-2 px-2 py-1 text-meta ${on ? 'border-fg font-semibold text-fg' : 'border-transparent text-fg-muted hover:text-fg'}`}
+                        onClick={() => setAddTab(kind)}>
+                        <CredentialKindBadge kind={kind} />
+                        <span className="text-fg-subtle">{n}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {addableKinds.map((kind) => {
+                  const rows = data.all.filter((r) => r.kind === kind && !allowedById.has(r.id));
+                  const hiddenN = rows.filter(hiddenRow).length;
+                  // 기기 로그인은 기기별로 묶는다 — 옛 로컬(배정 기기 로그인)은 「배정 기기」 묶음이다.
+                  const buckets: { key: string; label: string | null; rows: ExecCredentialRow[] }[] = [];
+                  if (kind === 'local') {
+                    for (const r of rows) {
+                      const key = isLegacyLocal(r) ? '' : (r.operatorId ?? '?');
+                      let b = buckets.find((x) => x.key === key);
+                      if (!b) {
+                        b = { key, label: key === '' ? t('execCred.deviceGroup.assigned') : (r.operatorId && data.opNames.get(r.operatorId)) || t('execCred.device.unknown'), rows: [] };
+                        buckets.push(b);
+                      }
+                      b.rows.push(r);
+                    }
+                  } else buckets.push({ key: kind, label: null, rows });
+                  return (
+                    <div key={kind} role="tabpanel" id={`exec-add-panel-${kind}`} aria-labelledby={`exec-add-tab-${kind}`} hidden={kind !== openTab || undefined}
+                      data-testid={`exec-credentials-group-${kind}`} className="space-y-1">
+                      {hiddenN > 0 && (
+                        <div className="flex flex-wrap items-baseline gap-2 text-meta text-fg-subtle">
+                          <span>{t('execCred.hidden.hint', { harness: harnessName(harness) })}</span>
+                          <button type="button" data-testid={`exec-credentials-hidden-${kind}`} aria-expanded={showHidden}
+                            className="min-h-7 px-1 text-link hover:underline" onClick={() => setShowHidden((v) => !v)}>
+                            {t(showHidden ? 'execCred.hidden.hide' : 'execCred.hidden.show', { n: hiddenN })}
+                          </button>
+                        </div>
+                      )}
+                      {/* 숨김이 켜져 있으면 보이는 줄이 0인 묶음은 머리·테째 숨긴다(designer 3, 탭 숫자와 같은 기준). 줄처럼 DOM 에는 남는다(hidden). */}
+                      {buckets.map((b) => (
+                        <div key={b.key} data-testid={b.label !== null ? `exec-credentials-device-group-${b.key || 'assigned'}` : undefined}
+                          hidden={(!showHidden && b.rows.every(hiddenRow)) || undefined}
+                          className="overflow-hidden rounded-row border border-border bg-surface-raised">
+                          {b.label !== null && (
+                            <div className="border-b border-border bg-surface-sunken px-4 py-1 text-meta font-semibold text-fg-muted">{b.label}</div>
+                          )}
+                          {b.rows.map(addRow)}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+              </>);
+            })()}
             {/* 목록 → 더할 자격 → 도는 기기: 순서 정하기와 줄 더하기는 한 동선이라 기기 칸이 그 사이를 가르지 않는다(designer). */}
             {devices && (
               <ExtraDevicesSection
@@ -858,7 +962,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
  * 편집 칸은 줄 안에서 늘어나기만 한다(`flex-1`·`max-w-sm`) — `w-full` 이면 뒤의 「풀」 태그가 아랫줄로 밀린다.
  * 실패해도 친 글자는 그대로 둔다(테두리는 danger). 409 는 「같은 이름이 있다」, 그 밖(403·405·네트워크)은 한 줄로 알린다.
  */
-function PoolRowName({ row, onSaved }: { row: ExecCredentialRow; onSaved: () => Promise<void> }) {
+function PoolRowName({ row, onSaved, pencilOnly = false }: { row: ExecCredentialRow; onSaved: () => Promise<void>; pencilOnly?: boolean }) {
   const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -884,7 +988,7 @@ function PoolRowName({ row, onSaved }: { row: ExecCredentialRow; onSaved: () => 
   if (draft === null) {
     return (
       <span className="group inline-flex min-w-0 items-center gap-1">
-        <span className="min-w-0 truncate">{row.name}</span>
+        {!pencilOnly && <span className="min-w-0 truncate">{row.name}</span>}
         <button
           type="button"
           data-testid={`exec-credential-rename-${row.id}`}

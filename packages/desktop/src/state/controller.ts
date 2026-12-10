@@ -36,6 +36,7 @@ import { detectLocale, isLocale, translator, type MessageKey, type Translate } f
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
+import { clearRefPreviewsForSession, evictRefPreview, retryFailedRefPreviews } from '../lib/refPreviewCache';
 
 /**
  * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
@@ -903,8 +904,15 @@ export class Controller {
 
   /** 내 계정(`/auth/me`)을 다시 읽는다 — 역할·`capabilities` 가 바뀐 뒤(`grant.changed`). */
   private async refreshMe(): Promise<void> {
+    // 응답을 **기다리기 전에** 링크 미리보기를 비운다(s10 r1). 권한이 바뀌었다는 신호 자체가 「지금 캐시가 본 범위가
+    // 낡았다」는 뜻이다 — 응답 뒤에 비우면 그 왕복 동안 앞 권한(또는 앞 계정)으로 받은 발췌가 칩·팝오버에 남는다.
+    // 보고 있는 칩은 비워지면 다시 묻는다(드문 신호라 왕복 하나는 싸다).
+    clearRefPreviewsForSession();
     const me = await this.api.me();
     if (this.stopped) return;
+    const prevId = this.store.getState().me?.id ?? null;
+    // 같은 세션에서 계정이 바뀌었다 — 기다리는 사이 앞 계정으로 다시 채워졌을 수 있어 한 번 더 비운다(#3102 security r1).
+    if (prevId !== null && prevId !== me.id) clearRefPreviewsForSession();
     this.store.getState().set({ me });
   }
 
@@ -981,6 +989,8 @@ export class Controller {
     // 이 세션의 첫 연결이면 끊긴 사이가 없다 — 방금 받은 첫 페이지를 다시 묻지 않는다(`reconcile`).
     const again = this.everConnected;
     this.everConnected = true;
+    // 다시 붙었다 — 끊긴 사이 「불러오지 못함」이 된 링크 칩을 다시 묻는다(n1).
+    if (again) retryFailedRefPreviews();
     if (!shown) { this.swallow(this.reconcile(again)); return; }
     this.runResync();
   }
@@ -1083,6 +1093,7 @@ export class Controller {
         // 같은 id 로 덮어쓰면 upsert 가 제자리 교체한다. 이 이벤트에는 `uiState` 가 없어 앞 행의 ✓ 상태를 지킨다.
         const prev = (store.messages[e.message.channelId] ?? []).find((m) => m.id === e.message.id);
         store.upsertMessages(e.message.channelId, [keepUiState(prev, e.message)]);
+        evictRefPreview(e.message.id);
         break;
       }
       case 'message.deleted': {
@@ -1098,6 +1109,7 @@ export class Controller {
          */
         const gone = (store.messages[e.channelId] ?? []).find((m) => m.id === e.messageId);
         store.removeMessage(e.channelId, e.messageId);
+        evictRefPreview(e.messageId);
         if (gone?.threadRootId) {
           store.bumpThreadCounts(e.channelId, gone.threadRootId, -1, countsAsReply(gone.kind));
         }

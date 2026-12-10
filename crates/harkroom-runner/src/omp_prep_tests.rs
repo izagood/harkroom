@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -36,6 +37,7 @@ fn prep(t: &Tmp) -> OmpPrep {
     }
 }
 
+#[cfg(unix)]
 /// 루트는 상태 폴더 안 `omp-home` 이고, 링크면 거절한다(사람 폴더로 새지 않게).
 #[test]
 fn root_is_under_state_and_refuses_symlink() {

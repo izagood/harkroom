@@ -36,13 +36,14 @@ impl IdentityProbe for PsProbe {
         ps_boot_time_sec(pid)
     }
     fn alive(&self, pid: i32) -> bool {
-        crate::runners::signal_sent(pid, 0)
+        crate::runners::pid_alive(pid)
     }
 }
 
+pub use harkroom_os::proctree::{BOOT_TIME_SOURCE, ps_boot_time_sec};
+#[cfg(unix)]
 pub use harkroom_os::proctree::{
-    BOOT_TIME_SOURCE, parse_lstart, parse_proc_btime, parse_proc_stat_start_ticks, proc_start_sec,
-    ps_boot_time_sec,
+    parse_lstart, parse_proc_btime, parse_proc_stat_start_ticks, proc_start_sec,
 };
 
 /// 후보 하나에 대한 판정(TS `AdoptionVerdict`).

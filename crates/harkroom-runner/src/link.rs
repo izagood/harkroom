@@ -56,6 +56,8 @@ pub struct LinkOptions {
     /// 응답·거절·이관 통지가 아닌 서버 프레임(replay.request·input·resize·viewer.count·session.cancel·interactive.open).
     pub on_frame: Box<dyn Fn(Value) + Send + Sync>,
     pub on_handover_released: Hook,
+    /// 오퍼레이터가 「물러나라」(`runner.shutdown`)를 보냈다 — Windows 의 SIGTERM 자리(W3a-2). 폴을 멈추고 도는 턴은 마친다.
+    pub on_shutdown: Hook,
     /// 오퍼레이터가 넘긴 `wake` 프레임(E2b). 기본은 버린다.
     pub on_wake: Box<dyn Fn(Value) + Send + Sync>,
     pub on_link_open: Hook,
@@ -74,6 +76,7 @@ impl LinkOptions {
             announce_sessions: Box::new(Vec::new),
             on_frame: Box::new(|_| {}),
             on_handover_released: Box::new(|| {}),
+            on_shutdown: Box::new(|| {}),
             on_wake: Box::new(|_| {}),
             on_link_open: Box::new(|| {}),
             on_link_down: Box::new(|| {}),
@@ -149,13 +152,10 @@ fn resp_id(res: &RunnerLinkResponse) -> &str {
     }
 }
 
-/// 랜덤 UUID v4(`/dev/urandom`). 요청 id·세션 id 용 — 비밀이 아니라 충돌만 피하면 된다.
+/// 랜덤 UUID v4(OS 난수). 요청 id·세션 id 용 — 비밀이 아니라 충돌만 피하면 된다.
 pub fn random_uuid() -> String {
-    use std::io::Read;
     let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .expect("/dev/urandom");
+    harkroom_os::rand::fill(&mut b).expect("OS 난수");
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -464,6 +464,7 @@ impl LinkClient {
                     }
                 }
                 "handover.released" => (self.opts.on_handover_released)(),
+                "runner.shutdown" => (self.opts.on_shutdown)(),
                 "wake" => (self.opts.on_wake)(v),
                 _ => (self.opts.on_frame)(v),
             }
