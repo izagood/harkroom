@@ -76,6 +76,7 @@ struct Rest {
     actions: Vec<EndAction>,
 }
 impl ProbeRest for Rest {
+    fn apply_silence(&mut self, _kill: bool) {}
     fn nudge_or_expire(&mut self, _end: &mut EndState, probe: &mut ProbeState) {
         if self.nudged_to != 0 {
             probe.lane_nudged_at_ms = self.nudged_to;
