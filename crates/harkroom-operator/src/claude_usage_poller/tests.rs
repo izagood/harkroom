@@ -117,6 +117,7 @@ fn account<'a>(f: &'a Value, name: &str) -> &'a Value {
         .unwrap()
 }
 
+#[cfg(unix)]
 #[test]
 fn first_tick_measures_all_and_writes_ts_shape() {
     let root = tmp_root("first", &["aria", "bex"]);

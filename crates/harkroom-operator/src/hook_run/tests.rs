@@ -1,5 +1,6 @@
 use super::*;
 use std::cell::RefCell;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 fn a(v: &[&str]) -> Vec<String> {
@@ -320,6 +321,7 @@ fn lane_and_tail_block_with_exit_2() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn permission_logs_0600_and_stops_on_third_denial() {
     let tmp = tmpdir("perm");
@@ -414,6 +416,7 @@ fn permission_logs_0600_and_stops_on_third_denial() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[cfg(unix)]
 #[test]
 fn notify_appends_only_to_absolute_gate_file() {
     let tmp = tmpdir("notify");
@@ -492,6 +495,7 @@ fn fallback_per_mode() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[cfg(unix)]
 #[test]
 fn records_and_gate_do_not_follow_symlinks() {
     let root = std::env::temp_dir().join(format!("hk-hooknf-{}", std::process::id()));
@@ -584,6 +588,7 @@ fn codex_permission_request_answers_json_with_exit_zero() {
 }
 
 /// 12-10 homelab — codex 실행 위치 거절은 갈래·입력 요약을 기록 파일에 한 줄 남긴다(경로 원문 없이). 판정은 그대로 막기(2).
+#[cfg(unix)]
 #[test]
 fn codex_workdir_denial_is_logged_with_its_code() {
     let tmp = tmpdir("codexlog");

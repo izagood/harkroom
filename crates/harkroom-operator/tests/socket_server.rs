@@ -1,5 +1,7 @@
 //! A2 소켓 서버를 실제 바이너리로 띄워 본다 — 커뮤니티 둘이면 오퍼레이터 둘이 각자 뿌리에서 함께 뜨고,
 //! 같은 커뮤니티로 하나 더 띄우면 점유를 보고 물러나며, 죽은 오퍼레이터의 잔해 소켓은 치우고 잡는다.
+// 유닉스 소켓·권한 비트를 실제 바이너리로 재는 시험이다. Windows named pipe 경로는 harkroom-os ipc 시험이 잰다.
+#![cfg(unix)]
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;

@@ -253,6 +253,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn claims_saves_token_first_and_keeps_agents() {
         let (d, l) = root();

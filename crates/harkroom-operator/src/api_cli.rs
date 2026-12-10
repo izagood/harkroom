@@ -164,13 +164,8 @@ pub fn read_body_file(base: &std::path::Path, p: &str) -> std::io::Result<Vec<u8
     if !std::fs::symlink_metadata(&real)?.is_file() {
         return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
     }
-    let f = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&real)?
-    };
+    // O_NOFOLLOW·O_NONBLOCK 로 연 뒤 핸들이 일반 파일인지 본다(Windows 는 재분석 지점을 열지 않는다).
+    let f = harkroom_os::privfs::open_read_nofollow(&real)?;
     if !f.metadata()?.is_file() {
         return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
     }
@@ -236,6 +231,7 @@ pub fn api_main(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     #[test]
     fn read_body_file_stays_inside_the_working_folder() {
         let root = std::env::temp_dir().join(format!("hk-apibody-{}", std::process::id()));

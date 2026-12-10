@@ -3,6 +3,7 @@
 use super::*;
 use crate::hook_cli::LANE_HOOK_TAIL_REASON;
 use serde_json::json;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 const APPROVED: &str = "Bash(gh pr list -R cli/cli --limit 3)";
@@ -120,6 +121,7 @@ fn workdir_absent_or_same_passes() {
     assert!(f.check(&f.input()).is_some());
 }
 
+#[cfg(unix)]
 #[test]
 fn workdir_relative_and_symlink_use_real_path() {
     let f = fx("w3");
@@ -153,6 +155,7 @@ fn workdir_relative_and_symlink_use_real_path() {
     assert!(f.check(&f.input()).is_none());
 }
 
+#[cfg(unix)]
 /// TS 보다 좁은 곳 — `link/..` 는 글자로 접으면 작업 폴더지만 실제로 따라가면 `link` 가 가리키는 곳의 부모다. 둘 다 맞아야 통과.
 #[test]
 fn workdir_lexical_and_physical_must_agree() {
@@ -233,6 +236,7 @@ fn bad_arguments_denied() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn transcript_missing_or_outside_home_denied() {
     let f = fx("w8");
@@ -523,6 +527,7 @@ fn denial_log_fields_carry_no_raw_paths() {
 
 /// 12-10 homelab(C③) — 계정 홈의 `sessions` 가 계정 없는 홈의 `sessions` 를 가리키는 링크면, 그 안의 기록은 통과한다.
 /// 링크 밖(홈 밖 다른 폴더)·링크된 `sessions` 안의 파일 링크가 밖을 가리키는 것·이름이 `sessions` 가 아닌 곳을 가리키는 링크는 여전히 막는다.
+#[cfg(unix)]
 #[test]
 fn symlinked_sessions_dir_is_home() {
     let f = fx("c3");

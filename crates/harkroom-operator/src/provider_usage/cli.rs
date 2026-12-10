@@ -222,12 +222,8 @@ pub struct StdSpawnRpc;
 
 /// SIGTERM 을 보내고, 뒤에서 거둔다 — 5초 안에 안 끝나면 SIGKILL.
 fn terminate_child(mut child: Child) {
-    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: 우리가 띄운 자식의 pid 에 신호만 보낸다.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
-    }
+    // 유닉스는 SIGTERM, Windows 는 TerminateProcess(그만두기 신호가 없다). 거두기 전이라 번호가 아직 내 자식 것이다.
+    harkroom_os::proctree::stop_child(&child, false);
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

@@ -109,6 +109,7 @@ pub struct Facts {
 }
 
 /// journald 가 journal 파일을 두는 자리(영속 → 휘발).
+#[cfg(target_os = "linux")]
 const JOURNAL_DIRS: [&str; 2] = ["/var/log/journal", "/run/log/journal"];
 
 /// `<dir>/<machine-id>/user-<uid>.journal` 이 하나라도 있는가. 없으면 이 사용자의 유닛 로그는 시스템 journal 에만 있어
@@ -150,7 +151,7 @@ pub fn judge(f: &Facts) -> Vec<Check> {
         Some(p) => check(
             "로그인 PATH",
             Level::Ok,
-            format!("{shell} — {}곳", p.split(':').filter(|d| !d.is_empty()).count()),
+            format!("{shell} — {}곳", harkroom_os::exe::path_dirs(p).len()),
         ),
         None => check(
             "로그인 PATH",
@@ -360,15 +361,18 @@ pub fn parse_doctor_args(argv: &[String]) -> Result<DoctorArgs, String> {
 }
 
 fn executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    harkroom_os::exe::is_executable_file(p)
 }
 
-/// PATH 에서 실행 가능한 `bin` 의 첫 자리.
+/// PATH 에서 실행 가능한 `bin` 의 첫 자리. Windows 는 `<bin>.exe`(·npm shim)를 띄우는 규칙으로 찾는다.
 pub fn find_on_path(path: &str, bin: &str, is_exec: &dyn Fn(&Path) -> bool) -> Option<String> {
-    path.split(':')
-        .filter(|d| !d.is_empty())
-        .map(|d| Path::new(d).join(bin))
+    let dirs = harkroom_os::exe::path_dirs(path);
+    if cfg!(windows) {
+        return harkroom_os::exe::resolve_launch_win(bin, &dirs)
+            .map(|l| l.program.to_string_lossy().into_owned());
+    }
+    dirs.iter()
+        .map(|d| d.join(bin))
         .find(|p| is_exec(p))
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -455,12 +459,21 @@ fn gather(args: &DoctorArgs, env: &dyn Fn(&str) -> Option<String>, home: &str) -
         capacity: crate::device_capacity::describe(&decision, &cap, 0),
         memory_readable: cap.mem_total.is_some(),
         root,
-        user_journal: cfg!(target_os = "linux").then(|| {
-            // SAFETY: 인자도 실패도 없는 호출이다.
-            let uid = unsafe { libc::getuid() };
-            user_journal_present(&JOURNAL_DIRS.map(Path::new), uid)
-        }),
+        user_journal: user_journal_here(),
     }
+}
+
+/// 리눅스에서만 사용자 저널을 본다(다른 OS 는 `None`).
+#[cfg(target_os = "linux")]
+fn user_journal_here() -> Option<bool> {
+    // SAFETY: 인자도 실패도 없는 호출이다.
+    let uid = unsafe { libc::getuid() };
+    Some(user_journal_present(&JOURNAL_DIRS.map(Path::new), uid))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn user_journal_here() -> Option<bool> {
+    None
 }
 
 /// `doctor` 진입점. (stdout 글, stderr 글, 종료 코드).

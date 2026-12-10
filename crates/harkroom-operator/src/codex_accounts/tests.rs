@@ -158,6 +158,7 @@ fn list_shows_active_only_when_logged_in() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn activate_refuses_logged_out_and_writes_atomically() {
     let root = tmpdir("activate");
@@ -194,6 +195,7 @@ fn activate_refuses_logged_out_and_writes_atomically() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn remove_resets_active_first_and_refuses_symlink() {
     let root = tmpdir("remove");

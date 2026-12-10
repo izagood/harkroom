@@ -1,3 +1,5 @@
+// 유닉스 전용 시험만 쓰는 도우미가 Windows 에서 안 쓰인다고 경고하지 않게.
+#![cfg_attr(windows, allow(dead_code))]
 use super::*;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -447,6 +449,7 @@ fn tmp(tag: &str) -> PathBuf {
     d
 }
 
+#[cfg(unix)]
 #[test]
 fn remove_rebuildable_unlinks_symlink_only_and_respects_safe() {
     let d = tmp("rr");
@@ -468,6 +471,7 @@ fn remove_rebuildable_unlinks_symlink_only_and_respects_safe() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[cfg(unix)]
 /// TS 보다 좁게: 뿌리 자체가 심링크면 그 대상 안을 지우지 않는다.
 #[test]
 fn remove_rebuildable_refuses_symlinked_root() {
@@ -480,6 +484,7 @@ fn remove_rebuildable_refuses_symlinked_root() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[cfg(unix)]
 #[test]
 fn ledger_roundtrip_0600_and_broken_is_moved_aside() {
     use std::os::unix::fs::PermissionsExt;
@@ -537,6 +542,7 @@ fn ledger_roundtrip_0600_and_broken_is_moved_aside() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[cfg(unix)]
 #[test]
 fn write_ledger_refuses_symlinked_dir() {
     let d = tmp("ledgerdir");

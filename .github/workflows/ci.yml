@@ -414,7 +414,7 @@ jobs:
       CARGO_TERM_COLOR: never
       # 이식을 마쳐 오류 0 을 지켜야 하는 크레이트(쉼표로 잇는다). 첫 측정(2026-12)에서 이미 깨끗했던 셋으로 시작했고,
       # W5 에서 데스크톱 앱(harkroom-desktop)을, W3c 에서 러너(harkroom-runner, 시험 포함)를 더했다.
-      WINDOWS_STRICT_CRATES: "harkroom-proto,harkroom-roots,harkroom-screen,harkroom-os,harkroom-desktop,harkroom-runner"
+      WINDOWS_STRICT_CRATES: "harkroom-proto,harkroom-roots,harkroom-screen,harkroom-os,harkroom-desktop,harkroom-runner,harkroom-operator"
     defaults:
       run:
         shell: bash
@@ -478,4 +478,12 @@ jobs:
       # 러너 시험(W3 완료 조건) — 하나라도 실패하면 잡이 실패한다.
       - name: harkroom-runner cargo test (windows)
         working-directory: crates/harkroom-runner
+        run: cargo test --locked --no-fail-fast
+
+      # 오퍼레이터 시험(W4) — 유닉스 소켓·권한 비트를 재는 시험은 cfg(unix) 로 빠지고, 나머지는 Windows 에서 돈다.
+      # 처음 Windows 에서 돈 런에서 main 에 원래 있던 시험 24개가 실패했다(유닉스 가정·CRLF 픽스처·제품 의심).
+      # 고칠 때까지만 막지 않고 결과만 남긴다 — W4b 에서 고친 뒤 continue-on-error 를 뗀다.
+      - name: harkroom-operator cargo test (windows)
+        continue-on-error: true
+        working-directory: crates/harkroom-operator
         run: cargo test --locked --no-fail-fast

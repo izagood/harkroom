@@ -73,6 +73,7 @@ fn pools_path_follows_community_mode() {
     assert!(pools_file_path(acc, bad).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn write_is_atomic_0600_and_omits_empty_assign() {
     let d = tmpdir("w");
@@ -105,6 +106,7 @@ fn write_is_atomic_0600_and_omits_empty_assign() {
     fs::remove_dir_all(d).ok();
 }
 
+#[cfg(unix)]
 #[test]
 fn layout_flat_vs_pools_with_strays_and_symlinks() {
     let d = tmpdir("l");
@@ -420,6 +422,7 @@ fn refs_like_ts() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn remove_and_move_refuse_symlinked_components() {
     let base = std::env::temp_dir().join(format!("hk-acct-sym-{}", std::process::id()));

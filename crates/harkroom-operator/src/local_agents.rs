@@ -775,6 +775,7 @@ mod tests {
         assert!(la.agent_ids().is_empty(), "깨진 설정은 빈 목록");
     }
 
+    #[cfg(unix)]
     #[test]
     fn set_creates_section_and_keeps_lane_and_other_fields() {
         let r = root();

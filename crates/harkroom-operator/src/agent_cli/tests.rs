@@ -1,7 +1,13 @@
+// 유닉스 전용 시험만 쓰는 도우미가 Windows 에서 안 쓰인다고 경고하지 않게.
+#![cfg_attr(windows, allow(dead_code))]
 use super::*;
+#[cfg(unix)]
 use harkroom_os::ipc::{Listener, Stream};
+#[cfg(unix)]
 use harkroom_roots::daemon_endpoint_paths;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 const URL: &str = "http://c.example.com";
@@ -36,10 +42,12 @@ impl Dir {
     }
 }
 
+#[cfg(unix)]
 fn chmod(path: &str, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
+#[cfg(unix)]
 /// 가짜 도는 오퍼레이터 — 요청마다 `answer(type, payload)` 의 답을 돌려주고, 받은 요청을 모아 돌려준다.
 fn fake_operator<F>(root: &str, answer: F) -> std::thread::JoinHandle<Vec<Value>>
 where
@@ -163,6 +171,7 @@ fn parses_verbs_and_rejects_bad_shapes() {
     assert!(e.contains("uuid"), "{e}");
 }
 
+#[cfg(unix)]
 #[test]
 fn list_shows_only_this_community_and_hides_lane_details() {
     let home = Dir::new();
@@ -184,6 +193,7 @@ fn list_shows_only_this_community_and_hides_lane_details() {
     assert!(render_list(&Map::new()).contains("agent add"));
 }
 
+#[cfg(unix)]
 #[test]
 fn add_sends_set_and_keeps_values_not_given() {
     // 새 에이전트 — 준 값만 싣는다.
@@ -225,6 +235,7 @@ fn add_sends_set_and_keeps_values_not_given() {
     assert_eq!(merged_config(None, None, None), json!({}));
 }
 
+#[cfg(unix)]
 #[test]
 fn remove_checks_the_list_first_and_refusals_are_errors() {
     let home = Dir::new();

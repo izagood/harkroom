@@ -703,6 +703,7 @@ mod tests {
         d
     }
 
+    #[cfg(unix)]
     fn sh_git(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
         let o = std::process::Command::new("git")
             .current_dir(dir)
@@ -721,6 +722,7 @@ mod tests {
         o
     }
 
+    #[cfg(unix)]
     /// 작업 저장소(origin=github.com/home-me/notes, 브랜치 feat/x 커밋 하나)와 받는 쪽 빈 bare 저장소.
     fn repos() -> (std::path::PathBuf, std::path::PathBuf) {
         let root = tmpdir("r");
@@ -757,6 +759,7 @@ mod tests {
         (work, bare)
     }
 
+    #[cfg(unix)]
     /// 훅마다 표지 파일을 남기는 훅을 심는다.
     fn plant_hooks(hooks: &std::path::Path, marker: &std::path::Path) {
         use std::os::unix::fs::PermissionsExt;
@@ -777,6 +780,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// 진짜 git 으로 run_push — ls-remote 만 가짜(기본 브랜치 main), 올리는 곳만 로컬 bare 로 바꾼다. 나머지 인자는 그대로 간다.
     fn real_run(
         work: &std::path::Path,
@@ -815,6 +819,7 @@ mod tests {
         (serde_json::from_str(&line).unwrap(), exit, asks)
     }
 
+    #[cfg(unix)]
     #[test]
     fn hooks_in_the_repo_do_not_run() {
         let (work, bare) = repos();
@@ -850,6 +855,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(work.parent().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn repo_config_outside_allowlist_is_refused_before_anything() {
         for (k, val) in [

@@ -1,4 +1,6 @@
 //! TS 옛 Node 오퍼레이터(P3 에서 지움)의 `test/cliUsage.test.ts` 대조.
+// 유닉스 전용 시험만 쓰는 도우미가 Windows 에서 안 쓰인다고 경고하지 않게.
+#![cfg_attr(windows, allow(dead_code))]
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
@@ -186,6 +188,7 @@ impl RunCommand for FakeRun {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn claude_cli_runs_in_account_dir_without_session_or_tools() {
     let probe = std::env::temp_dir().join(format!("hk-probe-{}", std::process::id()));
