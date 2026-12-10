@@ -904,10 +904,14 @@ export class Controller {
 
   /** 내 계정(`/auth/me`)을 다시 읽는다 — 역할·`capabilities` 가 바뀐 뒤(`grant.changed`). */
   private async refreshMe(): Promise<void> {
+    // 응답을 **기다리기 전에** 링크 미리보기를 비운다(s10 r1). 권한이 바뀌었다는 신호 자체가 「지금 캐시가 본 범위가
+    // 낡았다」는 뜻이다 — 응답 뒤에 비우면 그 왕복 동안 앞 권한(또는 앞 계정)으로 받은 발췌가 칩·팝오버에 남는다.
+    // 보고 있는 칩은 비워지면 다시 묻는다(드문 신호라 왕복 하나는 싸다).
+    clearRefPreviewsForSession();
     const me = await this.api.me();
     if (this.stopped) return;
     const prevId = this.store.getState().me?.id ?? null;
-    // 같은 세션에서 계정이 바뀌었다 — 앞 계정이 보던 링크 미리보기를 남기지 않는다(#3102 security r1).
+    // 같은 세션에서 계정이 바뀌었다 — 기다리는 사이 앞 계정으로 다시 채워졌을 수 있어 한 번 더 비운다(#3102 security r1).
     if (prevId !== null && prevId !== me.id) clearRefPreviewsForSession();
     this.store.getState().set({ me });
   }

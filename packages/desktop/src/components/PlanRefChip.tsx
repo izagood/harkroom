@@ -9,6 +9,7 @@ import { planRefView } from '../lib/planRef';
 import { savePlanOpen } from '../lib/threadPlan';
 import { useT } from '../i18n/useT';
 import { MARK_LABEL, PlanMark } from './PlanBody';
+import { BaselineProbe } from './RefChips';
 
 /**
  * 칩이 가리키는 단계로 간다 — 계획 창이 있으면 그 창, 아니면 스레드의 패널을 연다.
@@ -87,6 +88,8 @@ export function PlanRefChip({ planRef, interactive = true, copyText }: { planRef
   }
   const inner = (
     <>
+      {/* 기준선을 글자에서 잡는다 — 글 칩과 같은 줄에 서도 어긋나지 않게(s9 n1, `RefChips.BaselineProbe`). */}
+      <BaselineProbe />
       <PlanMark kind={view.row} size={14} />
       <span className="min-w-0 truncate text-fg">{view.text}</span>
       <span className={`shrink-0 ${view.row === 'blocked' ? 'font-semibold text-state-stuck' : 'text-fg-muted'}`}>· {t(MARK_LABEL[view.row])}</span>
