@@ -41,6 +41,7 @@ pub mod codex_accounts;
 pub mod codex_code_mode;
 pub mod codex_hook;
 pub mod codex_login;
+pub mod codex_permission;
 pub mod community;
 pub mod connect_addr;
 pub mod device_capacity;

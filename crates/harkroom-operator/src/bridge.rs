@@ -559,8 +559,7 @@ impl RunnerLinkHandler for LinkHandler {
             return Some(r);
         }
         // 「정확한 명령」(TS turnCommand) — hook 소켓 가드·`command.check`·`permission.request`(kind=command) 파일 재기.
-        let post =
-            |a: &str, body: String| self.server_post(a, crate::turn_command::MATCH_PATH, body);
+        let post = |a: &str, p: &str, body: String| self.server_post(a, p, body);
         let req = match crate::turn_command::maybe_handle(
             req,
             kind,

@@ -244,6 +244,8 @@ pub struct HookIo<'a> {
     pub temp_dir: PathBuf,
     /// 오퍼레이터 도구 한 번(hook 소켓). 턴 밖·연결 실패는 `None`.
     pub ask: &'a dyn Fn(&str, Value) -> Option<ToolReply>,
+    /// 폴링 사이 쉬기(ms) — `permission-request --codex` 만 쓴다.
+    pub sleep: &'a dyn Fn(u64),
 }
 
 fn env_nonempty(io: &HookIo, k: &str) -> Option<String> {
@@ -382,6 +384,15 @@ fn blocking_main(io: &mut HookIo, decide: impl FnOnce(&str) -> Option<Value>) ->
     }
 }
 
+/// codex `PermissionRequest` 답은 stdout JSON 한 줄·종료 0 이다(막기도 JSON 의 deny 로 한다).
+fn codex_permission_out(d: Value) -> HookOutcome {
+    HookOutcome {
+        stdout: Some(format!("{d}\n")),
+        stderr: None,
+        exit: 0,
+    }
+}
+
 /// 이 hook 이 시간 초과·패닉으로 끝날 때의 결과(TS 의 타이머·`uncaughtException` 갈래).
 pub fn hook_fallback(
     args: &HookArgs,
@@ -394,6 +405,9 @@ pub fn hook_fallback(
         "posttool" | "notify" => quiet(),
         "permission" => permission_incident(env, temp_dir, now_ms, error),
         "pretool" if args.codex || args.lane.is_some() => block(None),
+        crate::codex_permission::EVENT if args.codex => codex_permission_out(
+            crate::codex_permission::decision(false, Some(crate::codex_permission::DENY_TIMEOUT)),
+        ),
         _ => quiet(),
     }
 }
@@ -413,6 +427,16 @@ pub fn run_hook(args: &HookArgs, io: &mut HookIo) -> HookOutcome {
         }
         "permission" => permission_main(io),
         "notify" => notify_main(io),
+        crate::codex_permission::EVENT if args.codex => {
+            let d = match read_capped(io.stdin, HOOK_STDIN_MAX) {
+                Some(raw) => crate::codex_permission::decide(&raw, io.env, io.ask, io.sleep),
+                None => crate::codex_permission::decision(
+                    false,
+                    Some(crate::codex_permission::DENY_ASK_FAILED),
+                ),
+            };
+            codex_permission_out(d)
+        }
         "pretool" => {
             if args.codex {
                 // 값이 있는데 못 풀면 막는다. 값이 없으면 `CODEX_HOME` 의 규칙 파일만으로 판정한다(TS `hookMain`).

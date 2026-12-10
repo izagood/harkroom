@@ -17,8 +17,93 @@ use harkroom_proto::p1::{RunnerLinkKind, RunnerLinkRequest, RunnerLinkResponse};
 use serde_json::{Map, Value, json};
 
 pub const COMMAND_CHECK_TOOL: &str = "command.check";
+/// codex PermissionRequest hook 이 자기가 세운 카드의 답을 묻는 도구 — 오퍼레이터가 그 턴 임대로 서버 `STATE_PATH` 에 묻는다.
+pub const COMMAND_STATE_TOOL: &str = "command.state";
 pub const MATCH_PATH: &str = "/agent/command-grants/match";
-const HOOK_ONLY_BODY: &str = "the hook link only answers command.check";
+pub const STATE_PATH: &str = "/agent/command-requests/state";
+const HOOK_ONLY_BODY: &str =
+    "the hook link only answers command.check, command.state and permission.request(kind=command)";
+
+/// hook 링크가 부를 수 있는 것: `command.check`·`command.state`·`permission.request`(kind=command 만).
+fn hook_allowed(name: Option<&str>, args: Option<&Map<String, Value>>) -> bool {
+    match name {
+        Some(COMMAND_CHECK_TOOL) | Some(COMMAND_STATE_TOOL) => true,
+        Some("permission.request") => {
+            args.and_then(|a| a.get("kind")).and_then(Value::as_str) == Some("command")
+        }
+        _ => false,
+    }
+}
+
+/// `command.state` — 그 턴 임대로 `{leaseId, token, requestId}` 를 서버에 묻고 `{state}` 만 돌려준다. 어느 단계든 실패면 `unknown`.
+fn state(
+    args: &Map<String, Value>,
+    agent_id: &str,
+    lease: Option<&TurnLease>,
+    post: MatchPost<'_>,
+    log: &dyn Fn(&str),
+) -> Value {
+    let unknown = json!({"state": "unknown"});
+    let Some(req) = args
+        .get("requestId")
+        .and_then(Value::as_str)
+        .filter(|r| !r.is_empty() && r.len() <= 64)
+    else {
+        return unknown;
+    };
+    let Some(lease) = lease.filter(|l| l.agent_id == agent_id) else {
+        return unknown;
+    };
+    let body = json!({"leaseId": lease.lease_id, "token": lease.token, "requestId": req});
+    let (status, text) = match post(agent_id, STATE_PATH, body.to_string()) {
+        Ok(r) => r,
+        Err(e) => {
+            log(&format!("command.state: 상태 읽기 실패 — {e}"));
+            return unknown;
+        }
+    };
+    if status != 200 {
+        return unknown;
+    }
+    let r: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    match r.get("state").and_then(Value::as_str) {
+        Some(s @ ("pending" | "granted" | "used" | "denied" | "expired" | "unknown")) => {
+            json!({"state": s})
+        }
+        _ => unknown,
+    }
+}
+
+/// hook 링크의 `permission.request` 인자에 `bindTurn: true` 를 넣는다(hook_allowed 가 kind=command 만 들인다).
+fn bind_turn(req: RunnerLinkRequest) -> RunnerLinkRequest {
+    match req {
+        RunnerLinkRequest::McpRequest {
+            id,
+            mut payload,
+            cause,
+            cwd,
+            turn_id,
+            command_files,
+        } => {
+            if let Some(a) = payload
+                .get_mut("params")
+                .and_then(|p| p.get_mut("arguments"))
+                .and_then(Value::as_object_mut)
+            {
+                a.insert("bindTurn".into(), Value::Bool(true));
+            }
+            RunnerLinkRequest::McpRequest {
+                id,
+                payload,
+                cause,
+                cwd,
+                turn_id,
+                command_files,
+            }
+        }
+        other => other,
+    }
+}
 
 /// 처리 결과 — 바로 답하거나, (파일 해시를 실어) 서버로 넘기거나, 다음 처리기로.
 #[derive(Debug)]
@@ -28,8 +113,8 @@ pub enum CommandStep {
     Pass(RunnerLinkRequest),
 }
 
-/// `POST MATCH_PATH` — 에이전트 자격의 오퍼레이터 자체 요청. `(status, body)` 또는 닿지 못함.
-pub type MatchPost<'a> = &'a dyn Fn(&str, String) -> Result<(u16, String), String>;
+/// `POST <path>`(`MATCH_PATH`·`STATE_PATH`) — 에이전트 자격의 오퍼레이터 자체 요청 `(agent, path, body)`. `(status, body)` 또는 닿지 못함.
+pub type MatchPost<'a> = &'a dyn Fn(&str, &str, String) -> Result<(u16, String), String>;
 
 fn tool_reply(id: &str, rpc: Value, value: &Value, is_error: bool) -> RunnerLinkResponse {
     let mut m = tool_result(rpc, value);
@@ -87,7 +172,7 @@ fn check(
             body["toolUseId"] = json!(cut);
         }
     }
-    let (status, text) = match post(agent_id, body.to_string()) {
+    let (status, text) = match post(agent_id, MATCH_PATH, body.to_string()) {
         Ok(r) => r,
         Err(e) => {
             log(&format!("command.check: match 실패 — {e}"));
@@ -119,7 +204,15 @@ pub fn maybe_handle(
             .map(str::to_string),
         _ => None,
     };
-    if kind == RunnerLinkKind::Hook && name.as_deref() != Some(COMMAND_CHECK_TOOL) {
+    let hook_args = match &req {
+        RunnerLinkRequest::McpRequest { payload, .. } => payload
+            .get("params")
+            .and_then(|p| p.get("arguments"))
+            .and_then(Value::as_object)
+            .cloned(),
+        _ => None,
+    };
+    if kind == RunnerLinkKind::Hook && !hook_allowed(name.as_deref(), hook_args.as_ref()) {
         return CommandStep::Reply(match req {
             RunnerLinkRequest::McpRequest { id, .. } => RunnerLinkResponse::McpError {
                 id,
@@ -133,6 +226,12 @@ pub fn maybe_handle(
             },
         });
     }
+    // hook 링크가 세우는 카드는 그 턴 임대에 묶는다(서버 `bindTurn`) — 승인이 첫 상태 읽기보다 먼저 와도 grant 가 스레드 범위로 새지 않게.
+    let req = if kind == RunnerLinkKind::Hook && name.as_deref() == Some("permission.request") {
+        bind_turn(req)
+    } else {
+        req
+    };
     let RunnerLinkRequest::McpRequest { id, payload, .. } = &req else {
         return CommandStep::Pass(req);
     };
@@ -154,6 +253,16 @@ pub fn maybe_handle(
             return CommandStep::Reply(tool_reply(id, rpc, &v, true));
         }
         let v = check(&args, agent_id, lease, post, log);
+        return CommandStep::Reply(tool_reply(id, rpc, &v, false));
+    }
+
+    if name == COMMAND_STATE_TOOL {
+        // command.check 와 같은 까닭으로 hook 소켓에서만 — 상태 읽기가 허락된 1회 grant 를 쓰므로 모델이 MCP 로 먼저 쓰지 못하게.
+        if kind != RunnerLinkKind::Hook {
+            let v = json!({"state": "unknown", "error": {"code": "hook_only", "message": "command.state is answered only on the hook link"}});
+            return CommandStep::Reply(tool_reply(id, rpc, &v, true));
+        }
+        let v = state(&args, agent_id, lease, post, log);
         return CommandStep::Reply(tool_reply(id, rpc, &v, false));
     }
 
@@ -245,7 +354,7 @@ mod tests {
         }
     }
 
-    fn no_post(_: &str, _: String) -> Result<(u16, String), String> {
+    fn no_post(_: &str, _: &str, _: String) -> Result<(u16, String), String> {
         panic!("서버에 묻지 않아야 한다")
     }
 
@@ -358,7 +467,8 @@ mod tests {
         let k = k.to_str().unwrap();
         let cmd = format!("kubectl --kubeconfig {k} --context rc get pods");
         let bodies = RefCell::new(Vec::<(String, Value)>::new());
-        let post = |agent: &str, b: String| {
+        let post = |agent: &str, p: &str, b: String| {
+            assert_eq!(p, MATCH_PATH);
             bodies
                 .borrow_mut()
                 .push((agent.to_string(), serde_json::from_str(&b).unwrap()));
@@ -467,7 +577,7 @@ mod tests {
             Ok((200, json!({"allow": true, "grantId": 3}).to_string())),
         ];
         for c in cases {
-            let post = |_: &str, _: String| c.clone();
+            let post = |_: &str, _: &str, _: String| c.clone();
             let r = maybe_handle(
                 call(COMMAND_CHECK_TOOL, json!({"command": cmd}), "c", None),
                 RunnerLinkKind::Hook,
@@ -490,7 +600,7 @@ mod tests {
             k.to_str().unwrap()
         );
         let got = RefCell::new(String::new());
-        let post = |_: &str, b: String| {
+        let post = |_: &str, _: &str, b: String| {
             let v: Value = serde_json::from_str(&b).unwrap();
             *got.borrow_mut() = v["toolUseId"].as_str().unwrap().to_string();
             Ok((200, "{}".into()))
@@ -510,5 +620,122 @@ mod tests {
             &|_| {},
         );
         assert_eq!(*got.borrow(), "a".repeat(199));
+    }
+
+    #[test]
+    fn hook_link_allows_state_and_command_requests_only() {
+        let hook = |name: &str, args: Value| {
+            maybe_handle(
+                call(name, args, "c", None),
+                RunnerLinkKind::Hook,
+                "agent-1",
+                None,
+                &no_post,
+                &|_| {},
+            )
+        };
+        // kind=command 가 아닌 permission.request·다른 도구는 hook 링크에서 403.
+        for (n, a) in [
+            (
+                "permission.request",
+                json!({"kind": "tool", "rule": "Bash(ls:*)"}),
+            ),
+            ("permission.request", json!({})),
+            ("message.post", json!({})),
+        ] {
+            assert!(
+                matches!(
+                    hook(n, a),
+                    CommandStep::Reply(RunnerLinkResponse::McpError { status: 403, .. })
+                ),
+                "{n}"
+            );
+        }
+        // kind=command 는 서버로 넘기되 bindTurn:true 를 싣는다(모델이 false 를 실어도 덮는다).
+        match hook(
+            "permission.request",
+            json!({"kind": "command", "command": "kubectl get pods", "reason": "r", "bindTurn": false}),
+        ) {
+            CommandStep::Forward(RunnerLinkRequest::McpRequest { payload, cause, .. }) => {
+                assert_eq!(payload["params"]["arguments"]["bindTurn"], json!(true));
+                assert_eq!(cause.as_deref(), Some("c"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // 브릿지(모델) 링크의 permission.request 에는 넣지 않는다.
+        match maybe_handle(
+            call(
+                "permission.request",
+                json!({"kind": "command", "command": "kubectl get pods"}),
+                "c",
+                None,
+            ),
+            RunnerLinkKind::Bridge,
+            "agent-1",
+            None,
+            &no_post,
+            &|_| {},
+        ) {
+            CommandStep::Forward(RunnerLinkRequest::McpRequest { payload, .. }) => {
+                assert!(payload["params"]["arguments"].get("bindTurn").is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_state_is_hook_only_and_returns_only_the_state_word() {
+        let l = lease();
+        let bodies = RefCell::new(Vec::<(String, String, Value)>::new());
+        let answer = RefCell::new(
+            json!({"state": "granted", "grantId": "g1", "decidedBy": "x"}).to_string(),
+        );
+        let post = |agent: &str, p: &str, b: String| {
+            bodies.borrow_mut().push((
+                agent.to_string(),
+                p.to_string(),
+                serde_json::from_str(&b).unwrap(),
+            ));
+            Ok((200, answer.borrow().clone()))
+        };
+        let run = |args: Value, kind: RunnerLinkKind, lease: Option<&TurnLease>| {
+            text(&maybe_handle(
+                call(COMMAND_STATE_TOOL, args, "c", None),
+                kind,
+                "agent-1",
+                lease,
+                &post,
+                &|_| {},
+            ))
+        };
+        let t = run(
+            json!({"requestId": "R1", "leaseId": "FORGED"}),
+            RunnerLinkKind::Hook,
+            Some(&l),
+        );
+        assert!(t.contains(r#"{\"state\":\"granted\"}"#), "{t}");
+        assert!(!t.contains("g1") && !t.contains("decidedBy"), "{t}");
+        let b = bodies.borrow()[0].clone();
+        assert_eq!((b.0.as_str(), b.1.as_str()), ("agent-1", STATE_PATH));
+        assert_eq!(
+            b.2,
+            json!({"leaseId": "L1", "token": "T1", "requestId": "R1"})
+        );
+        // 브릿지에서는 hook_only, 서버로 안 나간다.
+        let n = bodies.borrow().len();
+        assert!(
+            run(json!({"requestId": "R1"}), RunnerLinkKind::Bridge, Some(&l)).contains("hook_only")
+        );
+        // 임대 없음·requestId 없음·모르는 낱말 → unknown(서버로 안 나가거나 낱말을 거른다).
+        assert!(
+            run(json!({"requestId": "R1"}), RunnerLinkKind::Hook, None).contains(r#"\"unknown\""#)
+        );
+        assert!(run(json!({}), RunnerLinkKind::Hook, Some(&l)).contains(r#"\"unknown\""#));
+        assert_eq!(bodies.borrow().len(), n);
+        *answer.borrow_mut() = json!({"state": "allow-everything"}).to_string();
+        assert!(
+            run(json!({"requestId": "R1"}), RunnerLinkKind::Hook, Some(&l))
+                .contains(r#"\"unknown\""#)
+        );
     }
 }

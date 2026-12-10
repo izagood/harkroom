@@ -63,7 +63,13 @@ fn hook_entry(argv: &[String]) -> ! {
         let args = args.clone();
         let temp = temp.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(HOOK_TIMEOUT_MS));
+            // codex 승인 요청은 사람의 카드 답을 기다린다 — codex hook timeout(1800초)보다 조금 짧은 시한.
+            let limit = if args.codex && args.event == harkroom_operator::codex_permission::EVENT {
+                harkroom_operator::codex_permission::WAIT_MS
+            } else {
+                HOOK_TIMEOUT_MS
+            };
+            std::thread::sleep(Duration::from_millis(limit));
             finish(hook_fallback(
                 &args,
                 &|k| std::env::var(k).ok(),
@@ -88,6 +94,7 @@ fn hook_entry(argv: &[String]) -> ! {
         now_ms: now_ms(),
         temp_dir: temp,
         ask: &ask,
+        sleep: &|ms| std::thread::sleep(Duration::from_millis(ms)),
     };
     finish(run_hook(&args, &mut io))
 }
