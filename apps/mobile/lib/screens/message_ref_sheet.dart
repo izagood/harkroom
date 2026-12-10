@@ -273,7 +273,8 @@ class _Action extends StatelessWidget {
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Text(icon, style: TextStyle(color: fg, fontSize: 16)),
             const SizedBox(height: 2),
-            Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: fg, fontSize: 12)),
+            // 본문 14.5 옆에서 작아 보이지 않게 13(designer n2).
+            Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: fg, fontSize: 13)),
           ]),
         ),
       ),

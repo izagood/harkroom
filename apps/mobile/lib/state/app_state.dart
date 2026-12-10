@@ -759,7 +759,9 @@ class AppState extends ChangeNotifier {
     return api.messagePreviews(ids);
   });
 
-  /// 미리보기 캐시를 채운 계정. 다른 계정으로 로그인하면 비운다([_signInWith]).
+  /// 미리보기 캐시를 채운 계정. 다른 계정으로 로그인하면 비운다([_signInWith]). 캐시를 비우는
+  /// [_resetSession] 이 함께 내린다 — `switchTo`·`boot` 로 들어간 계정은 여기 남지 않으므로, 표지만 남으면
+  /// 그 뒤 앞 계정으로 다시 로그인할 때 캐시를 안 비운다(security r2).
   String? _previewsAccountId;
 
   /// 본문 속 첨부 id 의 `📎 파일명` 칩 요약.
@@ -3117,6 +3119,7 @@ class AppState extends ChangeNotifier {
     me = null;
     messagePreviews.clear();
     attachmentPreviews.clear();
+    _previewsAccountId = null;
     inbox.clear();
     _inboxReadAt.clear();
     threadPlans.clear();
