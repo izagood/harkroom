@@ -197,15 +197,9 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
     claude_account_open_terminal: ['account: String', 'community: Option<String>', 'pool: String'],
     claude_pool_remove: ['community: Option<String>', 'pool: String'],
     claude_account_move: ['account: String', 'community: Option<String>', 'to_pool: String'],
-    // codex 계정(2026-09-28): 이름·로그인 id 뿐이다.
-    codex_accounts_list: ['community: Option<String>'],
     // 한도 사용률(2026-09-28): 이름과 새로고침 여부(2026-10-09)뿐이다. CLI·토큰은 데몬이 다룬다.
     claude_accounts_provider_usage: ['account: Option<String>', 'community: Option<String>', 'force: Option<bool>', 'pool: Option<String>'],
     codex_accounts_provider_usage: ['account: Option<String>', 'community: Option<String>', 'force: Option<bool>'],
-    codex_account_login_start: ['account: String', 'community: Option<String>'],
-    codex_account_login_cancel: ['community: Option<String>', 'login_id: String'],
-    codex_account_remove: ['account: String', 'community: Option<String>'],
-    codex_account_activate: ['account: Option<String>', 'community: Option<String>'],
     // H11b(2026-12-09): 하네스 공통 계정 요청 — 동사(고정 목록)·하네스 이름·이름들의 표뿐이다.
     harness_accounts_request: ['community: Option<String>', 'harness: String', 'payload: Option<serde_json::Value>', 'verb: String'],
   };
@@ -692,8 +686,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
           'claude_account_login_cancel', 'claude_account_login_start',
           'claude_account_login_submit', 'claude_account_move', 'claude_account_open_terminal',
           'claude_account_remove', 'claude_accounts_configure', 'claude_accounts_provider_usage', 'claude_pool_remove',
-          'codex_account_activate', 'codex_account_login_cancel', 'codex_account_login_start',
-          'codex_account_remove', 'codex_accounts_provider_usage',
+          'codex_accounts_provider_usage',
           'daemon_kill_runner', 'daemon_spawn_runner',
           'harness_accounts_request',
           'login_item_set',
