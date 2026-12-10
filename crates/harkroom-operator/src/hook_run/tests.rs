@@ -582,3 +582,58 @@ fn codex_permission_request_answers_json_with_exit_zero() {
     assert!(f.stdout.unwrap().contains(r#""behavior":"deny""#));
     assert_eq!(f.exit, 0);
 }
+
+/// 12-10 homelab — codex 실행 위치 거절은 갈래·입력 요약을 기록 파일에 한 줄 남긴다(경로 원문 없이). 판정은 그대로 막기(2).
+#[test]
+fn codex_workdir_denial_is_logged_with_its_code() {
+    let tmp = tmpdir("codexlog");
+    let home = tmp.join("codex-home");
+    let outside = tmp.join("elsewhere");
+    std::fs::create_dir_all(home.join("sessions")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let cmd = "gh pr list -R cli/cli --limit 3";
+    let rule = format!("Bash({cmd})");
+    let rollout = outside.join("rollout-z.jsonl");
+    std::fs::write(&rollout, "\n").unwrap();
+    let spec = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(json!({"rules": [rule], "reach": [rule], "codexHome": home}).to_string());
+    let sock = tmp.join("link").join("op.sock");
+    std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+    let env = Env {
+        vars: vec![
+            ("HARKROOM_CODEX_HOOK".into(), spec),
+            (
+                "HARKROOM_OPERATOR_SOCKET".into(),
+                sock.to_string_lossy().into_owned(),
+            ),
+            ("HARKROOM_TURN_ID".into(), "turn-1".into()),
+        ],
+        tmp: tmp.clone(),
+    };
+    let input = json!({"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "call_9",
+        "cwd": tmp, "transcript_path": rollout});
+    let asked = RefCell::new(Vec::new());
+    let o = run(
+        &["pretool", "--codex"],
+        &input.to_string(),
+        &env,
+        None,
+        &asked,
+    );
+    assert_eq!(o.exit, 2);
+    assert!(o.stdout.unwrap().contains("(code: outside_home)"));
+    let log = permission_log_path(Some(sock.to_str().unwrap()), &tmp, 1_762_840_000_000);
+    let text = std::fs::read_to_string(&log).unwrap();
+    let rec: Value = serde_json::from_str(text.trim()).unwrap();
+    assert_eq!(rec["event"], "codex_pretool_deny");
+    assert_eq!(rec["code"], "outside_home");
+    assert_eq!(rec["turn"], "turn-1");
+    assert_eq!(rec["id"], "call_9");
+    assert_eq!(rec["transcript"], "rollout-z.jsonl");
+    assert!(!text.contains(tmp.to_str().unwrap()), "{text}");
+    assert_eq!(
+        std::fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

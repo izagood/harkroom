@@ -96,7 +96,10 @@ fn workdir_other_folder_denied() {
         "call_7",
         json!({ "cmd": CMD, "workdir": f.other }),
     )]);
-    assert_eq!(reason(&f.check(&f.input())), CODEX_HOOK_WORKDIR_REASON);
+    assert_eq!(
+        reason(&f.check(&f.input())),
+        format!("{CODEX_HOOK_WORKDIR_REASON} (code: workdir_mismatch)")
+    );
 }
 
 #[test]
@@ -402,4 +405,269 @@ fn hook_spec_decode() {
         None
     );
     assert_eq!(codex_spec_from_env(&env_of(vec![])), None);
+}
+
+fn code_of(f: &Fx, input: &Value) -> Option<&'static str> {
+    codex_workdir_verdict(
+        input,
+        CMD,
+        f.home.to_str().unwrap(),
+        CODEX_TRANSCRIPT_TAIL_BYTES,
+    )
+    .err()
+    .map(|d| d.deny.code())
+}
+
+/// 12-10 homelab — 갈래마다 다른 코드가 문구와 기록에 실린다. workdir 를 빼라는 말은 workdir 가 정말 달랐을 때만.
+#[test]
+fn each_branch_has_its_own_code() {
+    let f = fx("codes");
+    f.write(&[call_line("call_7", json!({ "cmd": CMD }))]);
+    assert_eq!(code_of(&f, &f.input()), None);
+    assert_eq!(
+        code_of(&f, &f.with("transcript_path", Value::Null)),
+        Some("no_transcript")
+    );
+    assert_eq!(
+        code_of(&f, &f.with("tool_use_id", json!(""))),
+        Some("no_transcript")
+    );
+    assert_eq!(
+        code_of(&f, &f.with("cwd", json!("rel"))),
+        Some("no_transcript")
+    );
+    assert_eq!(
+        code_of(
+            &f,
+            &f.with("transcript_path", json!(f.home.join("sessions/none.jsonl")))
+        ),
+        Some("realpath_failed")
+    );
+    let outside = f.other.join("rollout-o.jsonl");
+    std::fs::write(
+        &outside,
+        format!("{}\n", call_line("call_7", json!({ "cmd": CMD }))),
+    )
+    .unwrap();
+    assert_eq!(
+        code_of(&f, &f.with("transcript_path", json!(outside))),
+        Some("outside_home")
+    );
+    assert_eq!(
+        code_of(&f, &f.with("tool_use_id", json!("call_8"))),
+        Some("id_not_found")
+    );
+    f.write(&[call_line("call_7", json!({ "cmd": "gh pr list" }))]);
+    assert_eq!(code_of(&f, &f.input()), Some("cmd_mismatch"));
+    f.write(&[call_line(
+        "call_7",
+        json!({ "cmd": CMD, "workdir": f.other }),
+    )]);
+    assert_eq!(code_of(&f, &f.input()), Some("workdir_mismatch"));
+    f.write(&[call_line(
+        "call_7",
+        json!({ "cmd": CMD, "workdir": f.root.join("gone") }),
+    )]);
+    assert_eq!(code_of(&f, &f.input()), Some("realpath_failed"));
+
+    // 문구: 코드만 싣고 경로는 싣지 않는다. workdir 문구는 workdir_mismatch 에만.
+    for (deny, code) in [
+        (WorkdirDeny::OutsideHome, "outside_home"),
+        (WorkdirDeny::IdNotFound, "id_not_found"),
+        (WorkdirDeny::NoTranscript, "no_transcript"),
+    ] {
+        let r = codex_workdir_reason(deny);
+        assert!(r.contains(&format!("(code: {code})")), "{r}");
+        assert!(!r.contains("without a different working directory"), "{r}");
+    }
+    let d = f.check(&f.with("transcript_path", json!(outside)));
+    let r = reason(&d);
+    assert!(r.ends_with("(code: outside_home). Do not retry it; report with message.fail which command was blocked and this code."), "{r}");
+    assert!(!r.contains(f.root.to_str().unwrap()));
+}
+
+/// 기록 한 줄의 입력 요약 — 홈 밖 경로·cwd·workdir 원문은 남기지 않는다.
+#[test]
+fn denial_log_fields_carry_no_raw_paths() {
+    let f = fx("logf");
+    let outside = f.other.join("rollout-o.jsonl");
+    std::fs::write(&outside, "\n").unwrap();
+    let d = codex_workdir_verdict(
+        &f.with("transcript_path", json!(outside)),
+        CMD,
+        f.home.to_str().unwrap(),
+        1024,
+    )
+    .unwrap_err();
+    let rec = d.log_fields();
+    assert_eq!(rec["event"], "codex_pretool_deny");
+    assert_eq!(rec["code"], "outside_home");
+    assert_eq!(rec["id"], "call_7");
+    assert_eq!(rec["transcript"], "rollout-o.jsonl");
+    assert_eq!(rec["transcriptInHome"], false);
+    assert_eq!(rec["cwdAbsolute"], true);
+    let text = rec.to_string();
+    assert!(!text.contains(f.root.to_str().unwrap()), "{text}");
+    // 홈 안이면 홈 기준 상대 경로, workdir 는 같음/다름만.
+    f.write(&[call_line(
+        "call_7",
+        json!({ "cmd": CMD, "workdir": f.other }),
+    )]);
+    let d = codex_workdir_verdict(&f.input(), CMD, f.home.to_str().unwrap(), 1 << 20).unwrap_err();
+    let rec = d.log_fields();
+    assert_eq!(rec["transcript"], "sessions/rollout-x.jsonl");
+    assert_eq!(rec["transcriptInHome"], true);
+    assert_eq!(rec["workdir"], "other");
+    assert!(!rec.to_string().contains(f.root.to_str().unwrap()));
+}
+
+/// 12-10 homelab(C③) — 계정 홈의 `sessions` 가 계정 없는 홈의 `sessions` 를 가리키는 링크면, 그 안의 기록은 통과한다.
+/// 링크 밖(홈 밖 다른 폴더)·링크된 `sessions` 안의 파일 링크가 밖을 가리키는 것·이름이 `sessions` 가 아닌 곳을 가리키는 링크는 여전히 막는다.
+#[test]
+fn symlinked_sessions_dir_is_home() {
+    let f = fx("c3");
+    let shared = f.root.join("codex-home-shared").join("sessions");
+    std::fs::create_dir_all(shared.join("2026/12/10")).unwrap();
+    let acct = f.root.join("pool").join("acct-1");
+    std::fs::create_dir_all(acct.join("rules")).unwrap();
+    symlink(&shared, acct.join("sessions")).unwrap();
+    let rollout = shared.join("2026/12/10/rollout-a.jsonl");
+    std::fs::write(
+        &rollout,
+        format!("{}\n", call_line("call_7", json!({ "cmd": CMD }))),
+    )
+    .unwrap();
+    let via_link = acct.join("sessions/2026/12/10/rollout-a.jsonl");
+    let home = acct.to_str().unwrap();
+    let check = |tp: &Path| {
+        codex_workdir_verdict(&f.with("transcript_path", json!(tp)), CMD, home, 1 << 20)
+            .err()
+            .map(|d| d.deny.code())
+    };
+    assert_eq!(check(&via_link), None, "링크된 sessions 안의 기록은 통과");
+    assert_eq!(check(&rollout), None, "실경로로 줘도 같다");
+    let ok = codex_workdir_verdict(
+        &f.with("transcript_path", json!(via_link)),
+        CMD,
+        home,
+        1 << 20,
+    );
+    assert!(ok.is_ok());
+
+    // 홈 밖 다른 경로는 여전히 거절.
+    let elsewhere = f.other.join("rollout-b.jsonl");
+    std::fs::write(
+        &elsewhere,
+        format!("{}\n", call_line("call_7", json!({ "cmd": CMD }))),
+    )
+    .unwrap();
+    assert_eq!(check(&elsewhere), Some("outside_home"));
+    // 공유 sessions 의 형제(같은 공유 홈의 다른 폴더)도 거절.
+    let sibling = f.root.join("codex-home-shared").join("rollout-c.jsonl");
+    std::fs::write(
+        &sibling,
+        format!("{}\n", call_line("call_7", json!({ "cmd": CMD }))),
+    )
+    .unwrap();
+    assert_eq!(check(&sibling), Some("outside_home"));
+    // 링크된 sessions 안의 파일 링크가 밖을 가리키면 거절.
+    symlink(&elsewhere, shared.join("2026/12/10/rollout-l.jsonl")).unwrap();
+    assert_eq!(
+        check(&acct.join("sessions/2026/12/10/rollout-l.jsonl")),
+        Some("outside_home")
+    );
+    // sessions 폴더 그 자체도 거절.
+    assert_eq!(check(&acct.join("sessions")), Some("outside_home"));
+
+    let rec = codex_workdir_verdict(
+        &f.with("transcript_path", json!(elsewhere)),
+        CMD,
+        home,
+        1 << 20,
+    )
+    .unwrap_err()
+    .log_fields();
+    assert_eq!(rec["sessionsLinked"], true);
+    assert_eq!(rec["inSessionsRoot"], false);
+    assert_eq!(rec["cwdPresent"], true);
+
+    // security H2 ① — 링크가 그룹 쓰기가 되는 sessions 를 가리키면 믿지 않는다.
+    use std::os::unix::fs::PermissionsExt;
+    let loose = f.root.join("loose").join("sessions");
+    std::fs::create_dir_all(&loose).unwrap();
+    std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let lr = loose.join("rollout-g.jsonl");
+    std::fs::write(
+        &lr,
+        format!("{}\n", call_line("call_7", json!({ "cmd": CMD }))),
+    )
+    .unwrap();
+    let acct3 = f.root.join("pool").join("acct-3");
+    std::fs::create_dir_all(&acct3).unwrap();
+    symlink(&loose, acct3.join("sessions")).unwrap();
+    let r = codex_workdir_verdict(
+        &f.with(
+            "transcript_path",
+            json!(acct3.join("sessions/rollout-g.jsonl")),
+        ),
+        CMD,
+        acct3.to_str().unwrap(),
+        1 << 20,
+    );
+    assert_eq!(r.err().map(|d| d.deny.code()), Some("outside_home"));
+    // 0700 으로 좁히면 같은 모양이 통과한다(러너가 만드는 모양).
+    std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let r = codex_workdir_verdict(
+        &f.with(
+            "transcript_path",
+            json!(acct3.join("sessions/rollout-g.jsonl")),
+        ),
+        CMD,
+        acct3.to_str().unwrap(),
+        1 << 20,
+    );
+    assert!(r.is_ok());
+
+    // security H1 ② — 홈 안의 sessions 말고 다른 링크 밑의 기록은 믿지 않는다.
+    let acct4 = f.root.join("pool").join("acct-4");
+    std::fs::create_dir_all(acct4.join("sessions")).unwrap();
+    symlink(&shared, acct4.join("archived")).unwrap();
+    let r = codex_workdir_verdict(
+        &f.with(
+            "transcript_path",
+            json!(acct4.join("archived/2026/12/10/rollout-a.jsonl")),
+        ),
+        CMD,
+        acct4.to_str().unwrap(),
+        1 << 20,
+    );
+    assert_eq!(r.err().map(|d| d.deny.code()), Some("outside_home"));
+
+    // security H3 — sessions 가 `/` 를 가리키면(root 소유·이름 아님) 믿지 않는다.
+    let acct5 = f.root.join("pool").join("acct-5");
+    std::fs::create_dir_all(&acct5).unwrap();
+    symlink("/", acct5.join("sessions")).unwrap();
+    assert!(trusted_sessions_root(&acct5).is_none());
+    let r = codex_workdir_verdict(
+        &f.with("transcript_path", json!(elsewhere)),
+        CMD,
+        acct5.to_str().unwrap(),
+        1 << 20,
+    );
+    assert_eq!(r.err().map(|d| d.deny.code()), Some("outside_home"));
+
+    // sessions 링크가 이름이 sessions 가 아닌 넓은 곳(사용자 폴더처럼 내 소유·0755)을 가리키면 넓히지 않는다.
+    let acct2 = f.root.join("pool").join("acct-2");
+    std::fs::create_dir_all(&acct2).unwrap();
+    symlink(&f.other, acct2.join("sessions")).unwrap();
+    let r = codex_workdir_verdict(
+        &f.with(
+            "transcript_path",
+            json!(acct2.join("sessions/rollout-b.jsonl")),
+        ),
+        CMD,
+        acct2.to_str().unwrap(),
+        1 << 20,
+    );
+    assert_eq!(r.err().map(|d| d.deny.code()), Some("outside_home"));
 }
