@@ -545,6 +545,12 @@
     "message": "busy"
    },
    {
+    "type": "session.cancel.ack",
+    "runnerId": "r-00000000-0000-4000-8000-000000000002",
+    "sessionId": "ses-1",
+    "reached": true
+   },
+   {
     "type": "attention.required",
     "runnerId": "r-00000000-0000-4000-8000-000000000002",
     "sessionId": "ses-1",

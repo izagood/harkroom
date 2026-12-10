@@ -37,6 +37,7 @@ const OPERATOR_TYPES: &[&str] = &[
     "pty.replay",
     "interactive.opened",
     "interactive.error",
+    "session.cancel.ack",
     "attention.required",
     "status",
     "upgrade.progress",
