@@ -274,3 +274,99 @@ fn legacy_store_dir_uses_root_in_per_community_mode() {
     };
     assert_eq!(harkroom_accounts::legacy_store_dir(h, &root, per), root);
 }
+
+/// H11c — opencode·kilo·pi·omp 줄. 12-10 실측의 흔적 규칙과 「풀 설정 없으면 빈 축」, 러너 연결 전 `pool_turns` 거짓.
+#[test]
+fn h11c_rows_markers_and_closed_lane() {
+    use harkroom_accounts::{
+        HomeKind, LoggedInMarker, UsageKind, account_logged_in, load_account_lane,
+    };
+    for h in [
+        AccountHarness::Opencode,
+        AccountHarness::Kilo,
+        AccountHarness::Pi,
+        AccountHarness::Omp,
+    ] {
+        let s = h.spec();
+        assert_eq!(s.usage, UsageKind::Unknown, "K4: {}", s.id);
+        assert_eq!(s.legacy, LegacyLayout::None, "{}", s.id);
+        assert!(!s.pool_turns, "러너 연결 전: {}", s.id);
+        assert_eq!(s.runner_id, s.id);
+    }
+    assert_eq!(
+        AccountHarness::Opencode.spec().home,
+        HomeKind::Env("XDG_DATA_HOME")
+    );
+    assert_eq!(
+        AccountHarness::Omp.spec().home,
+        HomeKind::Env("PI_CODING_AGENT_DIR")
+    );
+    assert_eq!(
+        AccountHarness::Omp.spec().logged_in,
+        LoggedInMarker::Unknown
+    );
+    assert!(AccountHarness::Claude.spec().pool_turns && AccountHarness::Codex.spec().pool_turns);
+
+    let d = tmp("h11c-markers");
+    // opencode·kilo: `<계정>/<app>/auth.json`.
+    let oc = d.join("oc");
+    fs::create_dir_all(oc.join("opencode")).unwrap();
+    assert!(!account_logged_in(AccountHarness::Opencode, &oc));
+    fs::write(oc.join("opencode/auth.json"), b"{\"x\":{}}").unwrap();
+    assert!(account_logged_in(AccountHarness::Opencode, &oc));
+    assert!(!account_logged_in(AccountHarness::Kilo, &oc));
+    // pi: 저절로 생기는 `{}` 는 로그인이 아니다.
+    let pi = d.join("pi");
+    fs::create_dir_all(&pi).unwrap();
+    assert!(!account_logged_in(AccountHarness::Pi, &pi));
+    fs::write(pi.join("auth.json"), b"{}").unwrap();
+    assert!(!account_logged_in(AccountHarness::Pi, &pi));
+    fs::write(pi.join("auth.json"), b"[1]").unwrap();
+    assert!(!account_logged_in(AccountHarness::Pi, &pi));
+    fs::write(pi.join("auth.json"), b"{\"anthropic\":{}}").unwrap();
+    assert!(account_logged_in(AccountHarness::Pi, &pi));
+    // omp: 가릴 수 없다 — 계정 폴더가 있으면 센다.
+    assert!(account_logged_in(AccountHarness::Omp, &pi));
+    assert!(!account_logged_in(AccountHarness::Omp, &d.join("nope")));
+
+    // 풀 설정 파일이 없으면 평평한 계정이 있어도 빈 축(닫힌 쪽) — 있으면 claude 와 같은 풀 해석.
+    let root = d.join("opencode-accounts");
+    fs::create_dir_all(root.join("team").join("a1")).unwrap();
+    let none = |_: &str| None;
+    let lane = load_account_lane(
+        AccountHarness::Opencode,
+        &root,
+        "",
+        Some("team"),
+        None,
+        none,
+    )
+    .unwrap();
+    assert!(lane.pool.is_none() && lane.accounts.is_empty());
+    fs::write(root.join("pools.json"), b"{\"defaultPool\":\"team\"}").unwrap();
+    let lane = load_account_lane(
+        AccountHarness::Opencode,
+        &root,
+        "",
+        Some("team"),
+        None,
+        none,
+    )
+    .unwrap();
+    assert_eq!(lane.pool.as_deref(), Some("team"));
+    assert_eq!(lane.accounts.len(), 1);
+    assert_eq!(lane.accounts[0].config_dir, root.join("team").join("a1"));
+    let env = |k: &str| {
+        (k == "HARKROOM_OPENCODE_ACCOUNTS_DIR").then(|| root.to_string_lossy().into_owned())
+    };
+    assert!(named_pool_known(
+        AccountHarness::Opencode,
+        "team",
+        env,
+        Path::new("/nonexistent")
+    ));
+    let sizes = known_pool_sizes(AccountHarness::Opencode, env, Path::new("/nonexistent"));
+    assert_eq!(sizes.len(), 1);
+    assert_eq!((sizes[0].1.accounts, sizes[0].1.usable), (1, 0));
+    let _ = fs::remove_dir_all(&d);
+}

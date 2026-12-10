@@ -114,6 +114,14 @@ export const REQUEST_TYPES = [
   'codexPoolMove',
   'codexPoolAccountRemove',
   'codexPoolRemove',
+  // 등록부의 나머지 하네스 풀(H11c, 2026-12-10) — opencode·kilo·pi·omp. 하네스는 payload `harness` 로 고른다.
+  'harnessPoolsList',
+  'harnessPoolsConfigure',
+  'harnessPoolLoginStart',
+  'harnessPoolLoginCancel',
+  'harnessPoolMove',
+  'harnessPoolAccountRemove',
+  'harnessPoolRemove',
   // 하네스 공통 계정 요청(H11a·H11b). payload `harness`(등록부 저장 이름)를 보고 오퍼레이터가 위 하네스별 요청으로
   // 옮긴다(`socket.rs` `account_request_alias`). 소켓 입구(`parse_request`)는 옮기기 **전** 이름으로 재므로 여기 있어야 한다.
   'accountsHarnesses',

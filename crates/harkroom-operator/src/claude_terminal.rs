@@ -167,3 +167,116 @@ pub fn os_open_in_terminal(script: &Path) -> Result<(), String> {
 #[cfg(test)]
 #[path = "claude_terminal_tests.rs"]
 mod tests;
+
+/// 등록부의 터미널 로그인 하네스(H11c — opencode·kilo·pi·omp) 계정에 로그인 창을 연다. 계정 폴더가 없으면 만든다(0700).
+///
+/// [`open_terminal`] 과 같은 규율이다 — 경로는 `under` 로 잰 계정 디렉터리, 명령은 등록부의 고정 글자, 작업 폴더는
+/// 열 때마다 새로 만든 빈 폴더다(pi 는 작업 폴더의 파일을 읽는 에이전트 화면이다). 하네스 홈 env 하나만 계정 폴더로 준다 —
+/// `HOME` 은 바꾸지 않는다.
+pub fn open_login_terminal(
+    root: &Path,
+    pool: &str,
+    account: &str,
+    harness: harkroom_accounts::AccountHarness,
+    open: &OpenInTerminal<'_>,
+) -> Result<(), String> {
+    let spec = harness.spec();
+    let harkroom_accounts::LoginKind::Terminal(command) = spec.login else {
+        return Err(format!("{} 은 터미널 로그인 하네스가 아니다", spec.id));
+    };
+    let harkroom_accounts::HomeKind::Env(home_env) = spec.home;
+    let dir = under(root, &[pool, account])?;
+    harkroom_os::privfs::create_dir_all_private(&dir).map_err(|e| e.to_string())?;
+    let base = root.join(".terminal");
+    harkroom_os::privfs::create_dir_all_private(&base).map_err(|e| e.to_string())?;
+    let work_dir = make_session_dir(&base)?;
+    let script = base.join(format!("{pool}-{account}.command"));
+    let body = login_script(
+        &dir,
+        &work_dir,
+        home_env,
+        command,
+        &format!("{pool}/{account}"),
+    );
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o700)
+        .open(&script)
+        .map_err(|e| e.to_string())?;
+    f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+    drop(f);
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    open(&script)
+}
+
+/// [`open_login_terminal`] 의 스크립트 — 하네스 홈 env 만 계정 폴더로 주고 등록부의 로그인 명령을 돌린다.
+pub fn login_script(
+    account_dir: &Path,
+    work_dir: &Path,
+    home_env: &str,
+    command: &str,
+    label: &str,
+) -> String {
+    let work = work_dir.to_string_lossy();
+    [
+        "#!/bin/zsh -l".to_string(),
+        format!("cd {} || exit 1", sh_quote(&work)),
+        format!("export {home_env}={}", sh_quote(&account_dir.to_string_lossy())),
+        format!(
+            "echo {}",
+            sh_quote(&format!(
+                "harkroom: {label} 계정 로그인이다. 화면을 따라 로그인하고 끝나면 나온다(에이전트 화면이면 /login 뒤 /exit)."
+            ))
+        ),
+        command.to_string(),
+        format!("cd / && rmdir {} 2>/dev/null", sh_quote(&work)),
+        format!(
+            "echo {}",
+            sh_quote("harkroom: 끝났다. 이 창은 닫아도 된다 — 계정 목록을 새로 고치면 로그인 상태가 보인다.")
+        ),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+#[cfg(test)]
+mod h11c_login_tests {
+    use super::*;
+
+    #[test]
+    fn login_script_sets_only_the_harness_home_and_runs_the_registry_command() {
+        let s = login_script(
+            Path::new("/r/team/a'1"),
+            Path::new("/r/.terminal/s"),
+            "XDG_DATA_HOME",
+            "opencode auth login",
+            "team/a1",
+        );
+        assert!(s.starts_with("#!/bin/zsh -l\n"));
+        assert!(s.contains("export XDG_DATA_HOME='/r/team/a'\\''1'\n"));
+        assert!(s.contains("\nopencode auth login\n"));
+        assert!(!s.contains("export HOME"), "HOME 은 바꾸지 않는다");
+    }
+
+    #[test]
+    fn opens_login_terminal_for_terminal_harness_only() {
+        let root = std::env::temp_dir().join(format!("hk-h11c-term-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let opened = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        let open = |p: &Path| {
+            opened.borrow_mut().push(p.to_path_buf());
+            Ok(())
+        };
+        use harkroom_accounts::AccountHarness as H;
+        open_login_terminal(&root, "team", "a1", H::Pi, &open).unwrap();
+        assert!(root.join("team/a1").is_dir(), "계정 폴더를 만든다");
+        let body = fs::read_to_string(&opened.borrow()[0]).unwrap();
+        assert!(body.contains("export PI_CODING_AGENT_DIR=") && body.contains("\npi\n"));
+        assert!(open_login_terminal(&root, "team", "a1", H::Codex, &open).is_err());
+        assert!(open_login_terminal(&root, "..", "a1", H::Kilo, &open).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+}

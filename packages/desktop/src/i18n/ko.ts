@@ -2542,6 +2542,8 @@ export const ko = {
   'claudeAccounts.account.actionsAria': '계정 {account} 동작',
   'claudeAccounts.terminal.opened': '{account} 의 터미널을 열었다. 거기서 고른 뒤 /exit 를 입력하면 새 스레드가 이 계정을 다시 쓴다.',
   'claudeAccounts.terminal.back': '{account:이가} 돌아왔다 — 새 스레드가 다시 쓸 수 있다.',
+  'harnessAccounts.terminalLogin.opened': '{account} 로그인 터미널을 열었다. 거기서 로그인을 마치고 돌아오면 이 목록이 바뀐다.',
+  'harnessAccounts.terminalLogin.back': '{account} 로그인됨.',
   'claudeAccounts.newPool': '새 풀',
   'claudeAccounts.poolName': '풀 이름',
   'claudeAccounts.create': '만들기',

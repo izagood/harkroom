@@ -315,6 +315,8 @@ pub struct ServerState {
     codex_logins: OnceLock<CodexLogins>,
     /// codex 계정 풀(H11b) — claude 와 같은 풀 포트를 codex 뿌리에 씌운 것. 없으면 `codexPool*` 요청은 거절된다.
     codex_pools: OnceLock<ClaudeAccounts>,
+    /// 등록부의 나머지 하네스 풀(H11c — opencode·kilo·pi·omp). 같은 풀 포트를 그 하네스 뿌리에 씌운 것. 없으면 `harnessPool*` 은 거절된다.
+    harness_pools: OnceLock<Vec<(harkroom_accounts::AccountHarness, ClaudeAccounts)>>,
     /// 공급자 사용률 측정기(s21c3d-3). 없으면 `*ProviderUsage` 요청은 거절된다. 폴러와 캐시를 함께 쓴다.
     usage_meters: OnceLock<crate::usage_meter::UsageMeters>,
     /// 지금 도는 사용률 요청(종류+payload) → 그 결과를 기다리는 (요청 id, 접속 writer)들. 같은 요청이 이미 돌면 스레드를 새로 띄우지 않고
@@ -391,6 +393,7 @@ impl ServerState {
                 usage_inflight: Arc::new(Mutex::new(HashMap::new())),
                 codex_logins: OnceLock::new(),
                 codex_pools: OnceLock::new(),
+                harness_pools: OnceLock::new(),
                 on_agents_changed: OnceLock::new(),
                 runner_link: OnceLock::new(),
                 workspace_cleanup: OnceLock::new(),
@@ -633,6 +636,41 @@ impl ServerState {
     /// codex 계정 풀을 배선한다(한 번만, H11b).
     pub fn set_codex_pools(&self, pools: ClaudeAccounts) {
         let _ = self.codex_pools.set(pools);
+    }
+
+    /// 등록부의 나머지 하네스 풀을 배선한다(한 번만, H11c).
+    pub fn set_harness_pools(
+        &self,
+        pools: Vec<(harkroom_accounts::AccountHarness, ClaudeAccounts)>,
+    ) {
+        let _ = self.harness_pools.set(pools);
+    }
+
+    /// payload `harness`(등록부 저장 이름)의 풀 포트 — claude·codex 는 여기로 오지 않는다(각자 길이 있다).
+    fn harness_pools(
+        &self,
+        payload: Option<&Value>,
+    ) -> Result<(harkroom_accounts::AccountHarness, &ClaudeAccounts), DaemonError> {
+        let h = payload
+            .and_then(|p| p.get("harness"))
+            .and_then(Value::as_str)
+            .and_then(harkroom_accounts::AccountHarness::parse)
+            .ok_or_else(|| {
+                err(
+                    DaemonErrorCode::BadPayload,
+                    "harness 가 없거나 등록부에 없다",
+                )
+            })?;
+        self.harness_pools
+            .get()
+            .and_then(|v| v.iter().find(|(x, _)| *x == h))
+            .map(|(x, p)| (*x, p))
+            .ok_or_else(|| {
+                err(
+                    DaemonErrorCode::NoSuchRunner,
+                    format!("이 daemon 에는 {} 계정 풀이 배선되지 않았다", h.as_str()),
+                )
+            })
     }
 
     fn codex_pools(&self) -> Result<&ClaudeAccounts, DaemonError> {
@@ -1229,6 +1267,57 @@ impl ServerState {
                 eprintln!("codex 풀 삭제: {pool}");
                 Ok(json!({}))
             }
+            // ── 등록부의 나머지 하네스 풀(H11c) — codex 풀과 같은 포트, 하네스는 payload `harness` 로 고른다.
+            "harnessPoolsList" => Ok(self.harness_pools(payload)?.1.list()),
+            "harnessPoolsConfigure" => {
+                let (h, port) = self.harness_pools(payload)?;
+                let cfg = claude_accounts::read_configure_payload(payload).map_err(bad)?;
+                port.configure(&cfg).map_err(bad)?;
+                eprintln!("{} 계정 설정 갱신", h.as_str());
+                Ok(json!({}))
+            }
+            "harnessPoolLoginStart" => {
+                let (h, port) = self.harness_pools(payload)?;
+                let (pool, account) = claude_accounts::read_account_ref(payload).map_err(bad)?;
+                crate::claude_terminal::open_login_terminal(
+                    port.root(),
+                    &pool,
+                    &account,
+                    h,
+                    &crate::claude_terminal::os_open_in_terminal,
+                )
+                .map_err(bad)?;
+                eprintln!("{} 계정 로그인 터미널 열기: {pool}/{account}", h.as_str());
+                // 로그인은 사람이 터미널에서 끝낸다 — 따라갈 진행이 없으니 취소할 것도 없는 표지 id 다.
+                Ok(json!({ "loginId": format!("terminal-{pool}-{account}") }))
+            }
+            // 터미널 로그인은 데몬이 붙든 프로세스가 없다 — 취소는 할 일이 없다(창은 사람이 닫는다).
+            "harnessPoolLoginCancel" => {
+                self.harness_pools(payload)?;
+                Ok(json!({}))
+            }
+            "harnessPoolAccountRemove" => {
+                let (h, port) = self.harness_pools(payload)?;
+                let (pool, account) = claude_accounts::read_account_ref(payload).map_err(bad)?;
+                port.remove_account(&pool, &account).map_err(bad)?;
+                eprintln!("{} 계정 삭제: {pool}/{account}", h.as_str());
+                Ok(json!({}))
+            }
+            "harnessPoolRemove" => {
+                let (h, port) = self.harness_pools(payload)?;
+                let pool = claude_accounts::read_pool_ref(payload).map_err(bad)?;
+                port.remove_pool(&pool).map_err(bad)?;
+                eprintln!("{} 풀 삭제: {pool}", h.as_str());
+                Ok(json!({}))
+            }
+            "harnessPoolMove" => {
+                let (h, port) = self.harness_pools(payload)?;
+                let (account, to_pool) =
+                    claude_accounts::read_account_move(payload).map_err(bad)?;
+                let result = port.move_account(&account, &to_pool).map_err(bad)?;
+                eprintln!("{} 계정 이전: {account} → {to_pool}/{account}", h.as_str());
+                Ok(result)
+            }
             "codexPoolMove" => {
                 let port = self.codex_pools()?;
                 let (account, to_pool) =
@@ -1598,7 +1687,7 @@ fn account_request_alias_any(ty: &str) -> bool {
 /// 옮긴다. 옛 `claude*`·`codex*` 요청이 아직 몸통이고(H11b 가 화면을 공통 요청으로 옮긴 뒤 H11d 에서 옛 이름을 걷는다),
 /// 그 하네스에 없는 동사·등록부에 없는 하네스는 `None` 이다.
 pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'static str> {
-    use harkroom_accounts::AccountHarness::{Claude, Codex};
+    use harkroom_accounts::AccountHarness::{Claude, Codex, Kilo, Omp, Opencode, Pi};
     let verb = ty.strip_prefix("accounts")?;
     let harness = payload?.get("harness")?.as_str()?;
     let harness = harkroom_accounts::AccountHarness::parse(harness)?;
@@ -1621,6 +1710,14 @@ pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'stat
         (Codex, "Remove") => "codexPoolAccountRemove",
         (Codex, "PoolRemove") => "codexPoolRemove",
         (Codex, "Usage") => "codexAccountsProviderUsage",
+        // H11c — 등록부의 나머지(터미널 로그인·사용량 모름). 사용량(`Usage`)·코드 붙여넣기는 없다.
+        (Opencode | Kilo | Pi | Omp, "List") => "harnessPoolsList",
+        (Opencode | Kilo | Pi | Omp, "Configure") => "harnessPoolsConfigure",
+        (Opencode | Kilo | Pi | Omp, "LoginStart") => "harnessPoolLoginStart",
+        (Opencode | Kilo | Pi | Omp, "LoginCancel") => "harnessPoolLoginCancel",
+        (Opencode | Kilo | Pi | Omp, "Move") => "harnessPoolMove",
+        (Opencode | Kilo | Pi | Omp, "Remove") => "harnessPoolAccountRemove",
+        (Opencode | Kilo | Pi | Omp, "PoolRemove") => "harnessPoolRemove",
         _ => return None,
     })
 }
@@ -2659,14 +2756,19 @@ mod account_alias_tests {
         );
         assert!(account_request_alias_any("accountsMove"));
         assert!(!account_request_alias_any("accountsHarnesses"));
-        // 모든 등록부 하네스가 목록·사용량을 갖는다.
+        // 모든 등록부 하네스가 목록·로그인을 갖는다. 사용량은 계측이 있는 하네스만(K4 — 없으면 화면이 「모름」).
         for r in harkroom_accounts::HARNESS_REGISTRY {
+            assert_eq!(
+                account_request_alias("accountsUsage", Some(&p(r.id))).is_some(),
+                r.usage != harkroom_accounts::UsageKind::Unknown,
+                "{} accountsUsage",
+                r.id
+            );
             for v in [
                 "accountsList",
                 "accountsConfigure",
                 "accountsMove",
                 "accountsPoolRemove",
-                "accountsUsage",
                 "accountsRemove",
                 "accountsLoginStart",
                 "accountsLoginCancel",

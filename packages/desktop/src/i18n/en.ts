@@ -4260,6 +4260,8 @@ export const en = {
   'claudeAccounts.account.actionsAria': 'Actions for account {account}',
   'claudeAccounts.terminal.opened': 'Opened Terminal for {account}. Make your choice there, then type /exit — new threads use this account again after that.',
   'claudeAccounts.terminal.back': '{account} is back — new threads can use it again.',
+  'harnessAccounts.terminalLogin.opened': 'Opened Terminal to sign in {account}. Finish signing in there — this list updates when you come back.',
+  'harnessAccounts.terminalLogin.back': '{account} is signed in.',
   'claudeAccounts.newPool': 'New pool',
   'claudeAccounts.poolName': 'Pool name',
   'claudeAccounts.create': 'Create',

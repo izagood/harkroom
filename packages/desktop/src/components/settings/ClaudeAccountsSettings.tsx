@@ -277,11 +277,13 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
     if (!terminalOpened || !snap) return;
     const [poolName, accountName] = terminalOpened.split('/');
     const acct = snap.pools.find((p) => p.name === poolName)?.accounts.find((a) => a.name === accountName);
-    if (acct && !acct.attention) {
+    // 터미널 로그인 하네스(H11c)는 표식이 아니라 로그인 흔적이 생기면 끝이다.
+    const done = spec.login === 'terminal' ? acct?.status.loggedIn === true : acct !== undefined && !acct.attention;
+    if (done) {
       setTerminalOpened(null);
       setTerminalBack(terminalOpened);
     }
-  }, [snap, terminalOpened]);
+  }, [snap, terminalOpened, spec.login]);
 
   useEffect(() => {
     if (!terminalOpened) return;
@@ -371,6 +373,19 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
    */
   const beginLogin = async (pool: string, taken: string[]): Promise<void> => {
     const account = newClaudeAccountId(taken);
+    if (spec.login === 'terminal') {
+      // H11c — 로그인은 데몬이 연 터미널에서 사람이 끝낸다. 따라갈 진행 통지가 없으니 「터미널을 열었다」 안내로 둔다.
+      try {
+        await api.loginStart(pool, account);
+        setTerminalOpened(`${pool}/${account}`);
+        setTerminalBack(null);
+        setError(null);
+        void refresh();
+      } catch (err) {
+        setError(errorText(err, t));
+      }
+      return;
+    }
     setLogin({ pool, account, loginId: null, url: null, error: null, done: false });
     try {
       const { loginId } = await api.loginStart(pool, account);
@@ -758,12 +773,12 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
           })}
           {terminalOpened && pool.accounts.some((a) => `${pool.name}/${a.name}` === terminalOpened) && (
             <div className="px-4 py-3 text-meta text-fg" data-testid={`${tid}-account-terminal-note`}>
-              {t('claudeAccounts.terminal.opened', { account: terminalOpened })}
+              {t(spec.login === 'terminal' ? 'harnessAccounts.terminalLogin.opened' : 'claudeAccounts.terminal.opened', { account: terminalOpened })}
             </div>
           )}
           {terminalBack && pool.accounts.some((a) => `${pool.name}/${a.name}` === terminalBack) && (
             <div className="px-4 py-3 text-meta text-fg" data-testid={`${tid}-account-terminal-back`}>
-              {t('claudeAccounts.terminal.back', { account: terminalBack })}
+              {t(spec.login === 'terminal' ? 'harnessAccounts.terminalLogin.back' : 'claudeAccounts.terminal.back', { account: terminalBack })}
             </div>
           )}
         </PoolCard>
