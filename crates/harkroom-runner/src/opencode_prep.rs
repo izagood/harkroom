@@ -49,6 +49,33 @@ impl OpencodePrep {
         .map_err(|e| e.to_string())
     }
 
+    /// 풀 계정 하나의 홈(H11c-2 B2) — `<opencode-home 형제>/opencode-pool-homes/<풀>/<계정>`. 설정은 지금처럼 사람 설정에서
+    /// `provider`·`model` 만 물려받고, 로그인(`auth.json`)만 **그 계정 폴더**(XDG 데이터 뿌리, 등록부 `opencode/auth.json`)에서
+    /// 링크한다. 세션(`opencode.db`)도 그 홈 안이라 계정마다 따로다(사람 결정 ① 「계정별 세션」). lane 러너는 풀 계정으로 돌지 않는다.
+    /// 풀·계정 이름은 경로 칸이 된다 — 계정 이름 문법 밖이면 거절(턴을 띄우지 않는다). 홈은 [`Self::before_turn`] 이 짓는다.
+    pub fn for_pool_account(
+        &self,
+        pool: &str,
+        account: &str,
+        account_dir: &Path,
+    ) -> Result<OpencodePrep, String> {
+        if self.lane {
+            return Err("lane 러너는 opencode 풀 계정으로 돌지 않는다".into());
+        }
+        if !harkroom_accounts::is_account_name(pool) || !harkroom_accounts::is_account_name(account)
+        {
+            return Err("풀·계정 이름이 계정 이름 문법 밖이다".into());
+        }
+        let root = opencode_pool_homes_root(&self.home);
+        harkroom_os::privfs::create_dir_all_private(&root.join(pool))
+            .map_err(|e| format!("opencode 풀 홈 뿌리를 만들지 못했다: {}", e.kind()))?;
+        Ok(OpencodePrep {
+            home: root.join(pool).join(account),
+            user_xdg_data: Some(account_dir.to_string_lossy().into_owned()),
+            ..self.clone()
+        })
+    }
+
     /// 기동 때 — 모든 XDG 앱(opencode·kilo)의 설정을 쓴다. lane 러너는 모델 없이 lane 블록만.
     pub fn boot(&self) -> Result<(), String> {
         for app in all_xdg_apps() {
@@ -85,6 +112,14 @@ impl OpencodePrep {
         });
         self.ensure_app(app, lane).map(|_| ())
     }
+}
+
+/// 풀 계정 홈의 뿌리(H11c-2 B2) — 계정 없는 홈(`<state>/opencode-home`)의 형제. 계정 없는 홈과 이름이 겹치지 않게 따로 둔다.
+pub fn opencode_pool_homes_root(base_home: &Path) -> PathBuf {
+    base_home
+        .parent()
+        .unwrap_or(Path::new("/"))
+        .join("opencode-pool-homes")
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::adapter::{AgentHarness, has_account_pool};
+use crate::adapter::AgentHarness;
 use crate::session_store::SessionRecord;
 
 /// 이 턴의 계정 축(배정기가 고른 claude 계정과 그 풀).
@@ -30,8 +30,10 @@ fn preassigns(harness: AgentHarness) -> bool {
     crate::turn_preset::preassigns_session_id(harness).unwrap_or(false)
 }
 
+/// 계정 축이 실제로 도는 하네스인가(H11c-2 B2) — 어댑터 `pooled` 만 켜지고 등록부 `pool_turns` 가 꺼진 하네스(opencode·kilo, C 전)는
+/// 축이 없다. 그 하네스의 옛 기록에 남은 claude 계정 이름으로 세션을 버리지 않는다.
 fn pooled(harness: AgentHarness) -> bool {
-    has_account_pool(harness).unwrap_or(false)
+    crate::adapter::rotates_accounts(harness)
 }
 
 /// 새 기록. claude 처럼 id 를 미리 정하는 하네스면 `new_id()` 로 받는다.

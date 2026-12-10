@@ -142,6 +142,8 @@ pub struct LoopCtx {
     pub turn_start_seq: i64,
     /// **이 시도의** 계정 폴더(`AttemptAccount::config_dir`) — 기록 읽개는 이 폴더만 본다(#2039 와 같은 경계).
     pub claude_config_dir: Option<PathBuf>,
+    /// **이 시도의** opencode·kilo 격리 홈(H11c-2 B2 — 풀 계정이면 그 계정 홈). 기록 조회는 이 홈에 묻는다. 그 밖은 `None`.
+    pub opencode_home: Option<PathBuf>,
     /// **이 시도의** 「턴이 끝났다」 신호 — 시도마다 새로 짓는다. [`run_beside`] 가 PTY 턴이 끝날 때(정상·패닉 모두) 세운다.
     pub ended: Arc<AtomicBool>,
 }
@@ -549,7 +551,11 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     last_gate: Option<crate::mention_turn_parts::GateSignal>,
     /// 멘션이 받은 codex 홈·준비 묶음(첫 시도 전 값, C1b) — 시도마다 풀 계정 홈으로 바꿀 때 바탕으로 쓴다.
     codex_turn_base: Option<CodexTurnBase>,
+    /// 멘션이 받은 opencode·kilo 홈·준비 묶음(첫 시도 전 값, H11c-2 B2) — 시도마다 풀 계정 홈으로 바꿀 때 바탕으로 쓴다.
+    opencode_turn_base: Option<OpencodeTurnBase>,
 }
+
+type OpencodeTurnBase = (Option<PathBuf>, Option<crate::opencode_prep::OpencodePrep>);
 
 type CodexTurnBase = (Option<PathBuf>, Option<crate::codex_prep::CodexTurn>);
 
@@ -592,6 +598,57 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             _ => {
                 self.codex_home = home0;
                 self.codex = turn0;
+            }
+        }
+        Ok(())
+    }
+
+    /// opencode·kilo 풀 계정 축(H11c-2 B2) — 이 시도의 홈을 그 시도의 계정 홈(`opencode-pool-homes/<풀>/<계정>`)으로 묶는다. 계정
+    /// 축이 그 하네스 것일 때([`crate::adapter::rotates_accounts`] — 등록부 `pool_turns` 까지 켜졌을 때) 풀 계정을 받았을 때만 바꾸고,
+    /// 아니면 멘션이 받은 홈 그대로다. 못 맞추면 그 시도를 띄우지 않는다 — 다른 계정·사람 로그인으로 대신 돌지 않는다.
+    /// 풀·계정 이름은 로그에 싣지 않는다.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn bind_opencode_attempt(
+        &mut self,
+        account: Option<&ClaudeAccount>,
+    ) -> Result<(), AttemptError> {
+        if crate::adapter::xdg_app_for(self.harness).is_none()
+            || !crate::adapter::rotates_accounts(self.harness)
+        {
+            return Ok(());
+        }
+        let (home0, prep0) = self
+            .opencode_turn_base
+            .get_or_insert_with(|| (self.opencode_home.clone(), self.opencode.clone()))
+            .clone();
+        let pooled = account.and_then(|a| Some((a.pool.as_deref()?, a)));
+        match (pooled, prep0.as_ref()) {
+            (Some((pool, a)), Some(oc)) => {
+                let p = oc
+                    .for_pool_account(pool, &a.name, &a.config_dir)
+                    .map_err(|_| {
+                        eprintln!(
+                            "[mentionTurn] {}: opencode 풀 계정 홈을 맞추지 못했다",
+                            self.key
+                        );
+                        AttemptError {
+                            message: PREPARE_FAILED.to_string(),
+                            ..AttemptError::default()
+                        }
+                    })?;
+                self.opencode_home = Some(p.home.clone());
+                self.opencode = Some(p);
+            }
+            // 풀 계정을 받았는데 준비 묶음이 없다 — 사람 로그인 홈으로 대신 돌지 않는다.
+            (Some(_), None) => {
+                return Err(AttemptError {
+                    message: PREPARE_FAILED.to_string(),
+                    ..AttemptError::default()
+                });
+            }
+            (None, _) => {
+                self.opencode_home = home0;
+                self.opencode = prep0;
             }
         }
         Ok(())
@@ -664,6 +721,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             last_ctx: None,
             last_gate: None,
             codex_turn_base: None,
+            opencode_turn_base: None,
         }
     }
 
@@ -1059,6 +1117,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
     ) -> Result<AttemptPrep, AttemptError> {
         let acc = AttemptAccount::of(account, is_last_account);
         self.bind_codex_attempt(account)?;
+        self.bind_opencode_attempt(account)?;
         // 디스크가 가득 차서 실패했으면 그렇게 적는다 — 실패한 그때 상태 폴더 자리의 여유를 잰다(`disk_full`).
         let disk_dir = self.state_dir.clone();
         let fail_with = move |storage_full: bool| AttemptError {
@@ -1538,6 +1597,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             turn_start_seq: i64::try_from(crate::turn_prep::turn_start_seq(&c.prepared.fed.thread))
                 .unwrap_or(i64::MAX),
             claude_config_dir: c.account.config_dir.clone(),
+            opencode_home: self.opencode_home.clone(),
             ended: Arc::new(AtomicBool::new(false)),
         };
         self.last_ctx = Some(ctx.clone());
