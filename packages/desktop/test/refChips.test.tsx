@@ -70,6 +70,34 @@ describe('MessageBody link chips', () => {
     return screen.getByTestId('ref-chip');
   };
 
+  it('chip lines up with the plan chip and the loading chip keeps a baseline', async () => {
+    setup({ messagePreviews: vi.fn(() => new Promise(() => {})) });
+    render(<MessageBody body={`see harkroom://message/${A}`} messageId="m1" />);
+    const loading = screen.getByTestId('ref-chip');
+    expect(loading.className).toContain('align-[1px]');
+    expect(loading.className).not.toContain('h-[22px]');
+    expect(loading.textContent).toContain('\u200b');
+  });
+
+  it('drag-copy keeps the original link in place of the chip', async () => {
+    const chip = await show('ok');
+    expect(chip.getAttribute('data-copy')).toBe(`harkroom://message/${A}`);
+    const body = screen.getByTestId('message-body');
+    const range = document.createRange();
+    range.selectNodeContents(body);
+    const sel = document.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const data = new Map<string, string>();
+    const ev = new Event('copy', { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+    ev.clipboardData = { setData: (k: string, v: string) => data.set(k, v) };
+    body.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(data.get('text/plain')).toContain(`see harkroom://message/${A}`);
+    expect(data.get('text/plain')).not.toContain('alice');
+    sel.removeAllRanges();
+  });
+
   it('ok shows author and stripped first line', async () => {
     const chip = await show('ok');
     expect(chip.textContent).toContain('alice');

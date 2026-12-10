@@ -14,6 +14,7 @@ import { splitCode } from '../lib/code';
 import { parseBlocks, type Align, type Block, type Emphasis, type Inline } from '../lib/markdown';
 import { getExternalOpener } from '../lib/openExternal';
 import { copyText } from '../lib/clipboard';
+import { copyWithChipHrefs } from '../lib/chipCopy';
 import { accountOpen } from '../lib/accountOpen';
 import { getController } from '../state/controller';
 import { LinkPreview } from './LinkPreview';
@@ -585,7 +586,7 @@ export function MessageBody({
     // `whitespace-pre-wrap` 은 여기 그대로 둔다 — 문단 안의 한 줄바꿈은 마크다운에서는
     // 사라지는 것이 표준이지만, 채팅에서 줄을 나눠 쓴 사람은 **그렇게 보이기를 기대한다.**
     // 문법을 따르느라 사람이 쓴 줄바꿈을 지우면 렌더링이 내용을 바꾼 것이 된다.
-    <div className="whitespace-pre-wrap break-words" data-testid="message-body">
+    <div className="whitespace-pre-wrap break-words" data-testid="message-body" onCopy={copyWithChipHrefs}>
       {blocks.map((b, i) => renderBlock(b, String(i)))}
     </div>
   );

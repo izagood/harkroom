@@ -10,7 +10,8 @@ import { Identity } from './Identity';
  * 칩은 지금의 링크와 **같은 곳으로 간다**(`fallback` 이 그리던 링크의 클릭을 그대로 받는다) — 여기서는 모양만 바꾼다.
  * 볼 수 없는 글(`locked`)은 작성자·채널·시각을 하나도 그리지 않는다.
  */
-const BASE = 'mx-0.5 inline-flex h-[22px] max-w-[320px] items-center gap-1 rounded-row border px-1.5 align-[-5px] text-meta leading-5';
+// 줄맞춤은 계획 칩과 같다(`align-[1px]`, 높이는 leading-5 + 테두리 = 22) — 한 줄에 같이 서도 어긋나지 않는다.
+const BASE = 'mx-0.5 inline-flex max-w-[320px] items-center gap-1 rounded-row border px-1.5 align-[1px] text-meta leading-5';
 const SOLID = `${BASE} border-border bg-surface-sunken`;
 const DASHED = `${BASE} border-dashed border-border bg-transparent text-fg-subtle`;
 
@@ -53,6 +54,7 @@ export function MessageRefChip({ messageId, href, fallback, onActivate, busy }: 
       data-testid="ref-chip"
       data-ref-state={state}
       data-link-kind="message"
+      data-copy={href}
       aria-label={aria}
       aria-busy={busy || undefined}
       className={`${className} no-underline hover:bg-surface-hover ${busy ? 'cursor-progress opacity-70' : ''}`}
@@ -64,6 +66,8 @@ export function MessageRefChip({ messageId, href, fallback, onActivate, busy }: 
   if (entry === undefined) {
     return (
       <span data-testid="ref-chip" data-ref-state="loading" aria-label={t('chat.refChip.loading')} className={`${SOLID} w-28`}>
+        {/* 글자가 없으면 기준선이 바닥으로 내려가 줄이 출렁인다 — 보이지 않는 글자로 기준선을 잡는다. */}
+        <span aria-hidden="true" className="invisible -mr-1 w-0">{'\u200b'}</span>
         <span className="h-2 w-full rounded-row bg-surface-hover" />
       </span>
     );
@@ -103,7 +107,7 @@ export function AttachmentUuid({ id }: { id: string }) {
   const entry = useRefPreview('attachment', id.toLowerCase());
   if (!entry || entry.state !== 'ok') return <>{id}</>;
   return (
-    <span data-testid="attachment-ref-chip" data-attachment-id={id} title={id} aria-label={t('chat.refChip.attachmentAria', { name: entry.filename })} className={`${SOLID} text-fg`}>
+    <span data-testid="attachment-ref-chip" data-attachment-id={id} data-copy={id} title={id} aria-label={t('chat.refChip.attachmentAria', { name: entry.filename })} className={`${SOLID} text-fg`}>
       <span className="min-w-0 truncate">📎 {entry.filename}</span>
       <span className="shrink-0 text-fg-muted">· {sizeText(entry.sizeBytes)}</span>
     </span>
