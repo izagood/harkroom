@@ -597,6 +597,19 @@ mod tests {
         assert!(env_block(&[("a=b".to_string(), "1".to_string())], &[]).is_err());
     }
 
+    /// 사람이 `Lang`·`term` 처럼 대소문자 섞인 키로 준 값을 기본값이 덮지 않는다(#3093 security nit 2).
+    #[test]
+    fn env_defaults_keep_mixed_case_keys() {
+        let env = vec![
+            ("Lang".to_string(), "ko_KR.UTF-8".to_string()),
+            ("term".to_string(), "dumb".to_string()),
+        ];
+        let defaults = pty_env_defaults(&env, Some("en_US.UTF-8"));
+        assert_eq!(defaults, vec![("COLORTERM", "truecolor".to_string())]);
+        let s = String::from_utf16(&env_block(&env, &defaults).unwrap()).unwrap();
+        assert_eq!(s, "COLORTERM=truecolor\0Lang=ko_KR.UTF-8\0term=dumb\0\0");
+    }
+
     #[test]
     fn resolve_skips_relative_and_cmd() {
         let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());

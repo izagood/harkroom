@@ -249,14 +249,20 @@ mod tests {
         r.close();
         r.output(b"after-close");
         let f = only_cast(&d);
-        assert_eq!(
-            fs::metadata(&f).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(
-            fs::metadata(&d).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                fs::metadata(&d).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        // Windows: 파일·폴더가 나·SYSTEM 에게만 열린 DACL 인지 본다(유닉스 0600·0700 자리).
+        #[cfg(windows)]
+        harkroom_os::privfs::check_owned_private_dir(&d).unwrap();
         let body = fs::read_to_string(&f).unwrap();
         let lines: Vec<Value> = body
             .lines()
@@ -279,8 +285,12 @@ mod tests {
         assert!(PtyRecorder::open(None, "x", 1, 1).is_none());
         let base = tmp("link");
         fs::create_dir_all(base.join("real")).unwrap();
-        std::os::unix::fs::symlink(base.join("real"), base.join("ln")).unwrap();
-        assert!(PtyRecorder::open(Some(&base.join("ln")), "x", 1, 1).is_none());
+        // 링크 만들기는 Windows 에서 개발자 모드·권한이 있어야 해서 유닉스에서만 본다(Windows 는 reparse 거절이 privfs 시험에 있다).
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("real"), base.join("ln")).unwrap();
+            assert!(PtyRecorder::open(Some(&base.join("ln")), "x", 1, 1).is_none());
+        }
         let _ = fs::remove_dir_all(&base);
     }
 

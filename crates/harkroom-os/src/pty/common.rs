@@ -82,7 +82,17 @@ pub fn pty_env_defaults(
     env: &[(String, String)],
     parent_lang: Option<&str>,
 ) -> Vec<(&'static str, String)> {
-    let has = |key: &str| env.iter().any(|(k, _)| k == key);
+    // Windows env 키는 대소문자를 가리지 않는다 — `env_block` 이 대소문자 없이 합치므로 여기서도 같게 본다.
+    // 안 그러면 `Lang` 처럼 섞인 키로 준 값이 뒤에 붙는 기본값에 덮인다.
+    let has = |key: &str| {
+        env.iter().any(|(k, _)| {
+            if cfg!(windows) {
+                k.eq_ignore_ascii_case(key)
+            } else {
+                k == key
+            }
+        })
+    };
     let lang = parent_lang
         .filter(|v| !v.is_empty())
         .unwrap_or("en_US.UTF-8");
