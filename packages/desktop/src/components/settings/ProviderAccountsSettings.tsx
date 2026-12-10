@@ -60,7 +60,7 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
             data-testid={`provider-tab-${x.id}`}
             onClick={() => setPicked(x.id)}
             onKeyDown={(e) => onKey(e, i)}
-            className={`border-b-2 px-3 py-2 ${tab === x.id ? 'border-accent font-semibold text-fg' : 'border-transparent text-fg-muted hover:text-fg'}`}
+            className={`border-b-2 px-3 py-2 ${tab === x.id ? 'border-fg font-semibold text-fg' : 'border-transparent text-fg-muted hover:text-fg'}`}
           >
             {x.label}
           </button>

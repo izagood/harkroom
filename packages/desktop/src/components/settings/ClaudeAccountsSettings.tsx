@@ -84,6 +84,7 @@ function harnessSection(harness: string) {
       <ProviderSection
         icon={HARNESS_ICON[harness] ?? 'opencode'}
         title={HARNESS_TITLE[harness] ?? harness}
+        titleHidden
         description={description ?? ''}
         testId={`provider-${harness}`}
         actions={actions}
@@ -492,7 +493,7 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
           harness={spec.runnerHarness}
           name={poolName}
           isDefault={!!pool.name && snap.defaultPool === pool.name}
-          devices={pool.name ? poolDevices.devicesOf(spec.runnerHarness, pool.name) : []}
+          devices={pool.name ? poolDevices.devicesOf(spec.runnerHarness, pool.name) : null}
           thisDeviceId={poolDevices.thisDeviceId}
           // 머리줄의 로그아웃 수는 러너 표식이 있는 계정만 센다 — 사용량 401 만으로는 「풀렸을 수 있다」일 뿐이다(designer q1).
           accounts={pool.accounts.map((a) => ({ name: a.name, loggedOut: !!a.authFailure, usage: null }))}

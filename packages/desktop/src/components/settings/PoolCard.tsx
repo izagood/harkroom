@@ -82,7 +82,8 @@ export interface PoolCardProps {
   name: string;
   /** 기본 풀인가(이름 옆 「기본 풀」). */
   isDefault?: boolean;
-  devices: readonly PoolDevice[];
+  /** 기기 칩. `null` = 모름(옛 서버·주인 아님·읽는 중) — 기기 줄을 그리지 않는다. 빈 배열 = 보고한 기기가 없다. */
+  devices: readonly PoolDevice[] | null;
   /** 파란 테로 짚을 「이 기기」. 화면이 정한다 — Run 탭은 에이전트가 도는 기기, Provider accounts 는 이 앱이 도는 기기. */
   thisDeviceId?: string | null;
   accounts: readonly PoolAccount[];
@@ -128,10 +129,12 @@ export function PoolCard({
         <span className="flex-1" />
         {actions}
       </div>
-      <div className="flex flex-wrap items-start gap-2 px-3 pb-2.5">
-        <div className="min-w-0 flex-1"><DeviceChipRow devices={devices} thisDeviceId={thisDeviceId} /></div>
-        {deviceExtra}
-      </div>
+      {(devices !== null || deviceExtra) && (
+        <div className="flex flex-wrap items-start gap-2 px-3 pb-2.5">
+          <div className="min-w-0 flex-1">{devices !== null && <DeviceChipRow devices={devices} thisDeviceId={thisDeviceId} />}</div>
+          {deviceExtra}
+        </div>
+      )}
       {!collapsed && children !== undefined && (
         <div data-testid="pool-card-body" className="divide-y divide-border border-t border-border">{children}</div>
       )}

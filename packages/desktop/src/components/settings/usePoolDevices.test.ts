@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ExecCredentialRow } from '../../lib/api';
-import { poolDevicesOf } from './usePoolDevices';
+import { findPoolDevices, poolDevicesOf } from './usePoolDevices';
 
 const ROW: ExecCredentialRow = {
   id: 'c1', name: 'main', kind: 'pool', harnesses: ['claude-code'], keyLinkId: null, operatorId: 'op-a', poolName: 'main', usable: true,
@@ -18,8 +18,36 @@ describe('poolDevicesOf — 풀 카드 기기 칩(P4)', () => {
     ]);
   });
 
-  it('presence 가 없으면(옛 서버·주인 아님) 칩이 없다 — 첫 기기로 짐작하지 않는다', () => {
-    expect(poolDevicesOf({ ...ROW, presence: null }, new Map())).toEqual([]);
-    expect(poolDevicesOf({ ...ROW, presence: undefined }, new Map())).toEqual([]);
+  it('presence 가 없으면(옛 서버·주인 아님) 모름(null) — 첫 기기로 짐작하지 않고 「없다」고도 하지 않는다', () => {
+    expect(poolDevicesOf({ ...ROW, presence: null }, new Map())).toBeNull();
+    expect(poolDevicesOf({ ...ROW, presence: undefined }, new Map())).toBeNull();
+  });
+
+  it('presence: [] 를 실제로 받았을 때만 「보고한 기기가 없다」(빈 배열)', () => {
+    expect(poolDevicesOf({ ...ROW, presence: [] }, new Map())).toEqual([]);
+  });
+});
+
+describe('findPoolDevices — 내 풀 줄만 맞춘다(보안 막음 1)', () => {
+  const MINE: ExecCredentialRow = { ...ROW, id: 'mine', mine: true, presence: [{ operatorId: 'op-a', usable: 1 }] };
+  const OTHERS: ExecCredentialRow = { ...ROW, id: 'theirs', mine: false, presence: [{ operatorId: 'op-x', usable: 3 }] };
+
+  it('같은 이름의 남의 줄이 앞에 있어도 내 줄의 칩이 나온다', () => {
+    expect(findPoolDevices([OTHERS, MINE], new Map(), 'claude-code', 'main')).toEqual([
+      { operatorId: 'op-a', name: '', state: 'present' },
+    ]);
+  });
+
+  it('내 줄이 없거나(남의 줄뿐) mine 이 없는 옛 서버 줄이면 모름(null)', () => {
+    expect(findPoolDevices([OTHERS], new Map(), 'claude-code', 'main')).toBeNull();
+    expect(findPoolDevices([{ ...MINE, mine: undefined }], new Map(), 'claude-code', 'main')).toBeNull();
+  });
+
+  it('아직 못 읽었으면(null) 모름', () => {
+    expect(findPoolDevices(null, new Map(), 'claude-code', 'main')).toBeNull();
+  });
+
+  it('하네스가 다르면 맞추지 않는다', () => {
+    expect(findPoolDevices([MINE], new Map(), 'codex', 'main')).toBeNull();
   });
 });
