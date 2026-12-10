@@ -236,7 +236,9 @@ pub fn claude_pools_file_path(
         return Ok(accounts_root.join("pools.json"));
     }
     match get("HARKROOM_OPERATOR_ROOT") {
-        Some(r) if r.starts_with('/') => Ok(normalize(Path::new(&r)).join("claude-pools.json")),
+        Some(r) if Path::new(&r).is_absolute() => {
+            Ok(normalize(Path::new(&r)).join("claude-pools.json"))
+        }
         _ => Err(
             "HARKROOM_OPERATOR_PER_COMMUNITY=1 인데 HARKROOM_OPERATOR_ROOT 가 절대 경로가 아니다"
                 .into(),
@@ -944,7 +946,7 @@ pub fn pools_file_path(
         return Ok(accounts_root.join("pools.json"));
     }
     match get("HARKROOM_OPERATOR_ROOT") {
-        Some(r) if r.starts_with('/') => {
+        Some(r) if Path::new(&r).is_absolute() => {
             Ok(normalize(Path::new(&r)).join(harness.community_pools_file()))
         }
         _ => Err(
@@ -970,7 +972,9 @@ pub(crate) fn codex_active_file_path(
         return Ok(root.join("active.json"));
     }
     match get("HARKROOM_OPERATOR_ROOT") {
-        Some(r) if r.starts_with('/') => Ok(normalize(Path::new(&r)).join("codex-active.json")),
+        Some(r) if Path::new(&r).is_absolute() => {
+            Ok(normalize(Path::new(&r)).join("codex-active.json"))
+        }
         _ => Err(
             "HARKROOM_OPERATOR_PER_COMMUNITY=1 인데 HARKROOM_OPERATOR_ROOT 가 절대 경로가 아니다"
                 .into(),

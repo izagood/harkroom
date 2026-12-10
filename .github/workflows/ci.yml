@@ -470,6 +470,11 @@ jobs:
         working-directory: crates/harkroom-os
         run: cargo test --locked
 
+      # 계정·한도 풀림 시각(W3f) — Windows 는 내장 시간대 표로 IANA 이름(Asia/Seoul 등)을 읽는다.
+      - name: harkroom-accounts cargo test (windows)
+        working-directory: crates/harkroom-accounts
+        run: cargo test --locked --no-fail-fast
+
       # 러너 시험(W3 완료 조건) — 하나라도 실패하면 잡이 실패한다.
       - name: harkroom-runner cargo test (windows)
         working-directory: crates/harkroom-runner
