@@ -22,6 +22,7 @@ import '../a2ui/card_ui_view.dart';
 import 'attachments.dart';
 import 'message_link.dart';
 import 'message_ref_chip.dart';
+import 'message_ref_sheet.dart';
 import 'saved_screen.dart';
 import '../i18n/system_text.dart';
 import 'system_line.dart';
@@ -176,10 +177,10 @@ class MessageTile extends StatelessWidget {
                         AutomationPill(
                           key: Key('automation-pill-${message.id}'),
                           name: automationName(message.meta)!,
-                          child: messageMarkdownBody(context, body, message),
+                          child: messageMarkdownBody(context, body, message, inThread: onOpenThread == null),
                         )
                       else if (body.isNotEmpty)
-                        messageMarkdownBody(context, body, message),
+                        messageMarkdownBody(context, body, message, inThread: onOpenThread == null),
                       if (denied.isNotEmpty) _MentionDenied(handles: denied),
                       if (attachmentsInGlow) AttachmentStrip(attachments: message.attachments, message: message),
                     ],
@@ -378,9 +379,13 @@ class _Reactions extends StatelessWidget {
 /// 메시지 링크. 데스크톱 `messagePermalink`(shared)와 같은 모양이어야 한다 — 어느 쪽에서
 /// 복사했든 붙여넣은 곳에서 그 메시지로 이동된다.
 /// 메시지 본문의 마크다운 — 글 링크·첨부 id·계획 단계를 칩으로 그린다.
-Widget messageMarkdownBody(BuildContext context, String body, MessageRow message) {
+///
+/// 글 링크가 정확히 한 글을 가리키면 본문 아래에 카드(B)를 하나 붙인다([MessageRefCard] — `ok` 일 때만 보인다).
+/// [inThread] 는 스레드 화면 안인지 — 「↑ 위 글」은 거기서만 붙는다(designer n4).
+Widget messageMarkdownBody(BuildContext context, String body, MessageRow message, {bool inThread = false}) {
   final app = AppScope.read(context);
-  return ListenableBuilder(
+  final cardId = singleMessageLinkId(body);
+  final md = ListenableBuilder(
     listenable: app.attachmentPreviews,
     builder: (context, _) => MarkdownBody(
       body,
@@ -388,7 +393,13 @@ Widget messageMarkdownBody(BuildContext context, String body, MessageRow message
       planRefChip: (ref) => PlanRefChip(planRef: ref),
       messageRefChip: (id, text, onTap) => app.messagePreviews.unsupported
           ? null
-          : MessageRefChip(messageId: id, text: text, onTap: onTap, currentRootId: message.threadRootId ?? message.id),
+          : MessageRefChip(
+              messageId: id,
+              text: text,
+              onOpen: onTap,
+              currentRootId: inThread ? message.threadRootId ?? message.id : null,
+              before: inThread ? message.createdAt : null,
+            ),
       attachmentRefChip: (id, text) {
         final cache = app.attachmentPreviews;
         final p = cache[id];
@@ -398,6 +409,11 @@ Widget messageMarkdownBody(BuildContext context, String body, MessageRow message
       },
     ),
   );
+  if (cardId == null || cardId == message.id) return md;
+  return Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+    md,
+    MessageRefCard(messageId: cardId, onOpen: () => unawaited(openMessageLink(context, cardId))),
+  ]);
 }
 
 String messagePermalink(String messageId) => 'harkroom://message/$messageId';

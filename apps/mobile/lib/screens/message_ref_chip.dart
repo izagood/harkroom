@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
 import '../ui/parts.dart';
 import '../ui/tokens.dart';
+import 'message_ref_sheet.dart';
 
 /// 칩에 보일 본문 첫 줄 — 마크다운·멘션 토큰·링크를 걷고 [max] 자에서 「…」.
 String refExcerptLine(String raw, {int max = 24}) {
@@ -26,18 +28,25 @@ String refExcerptLine(String raw, {int max = 24}) {
 ///
 /// 미리보기는 [AppState.messagePreviews] 에서 묻는다. 서버가 그 길을 모르면(404) **지금처럼 맨 링크**를
 /// 그린다. 볼 수 없는 글(`locked`)은 작성자·채널·시각을 **싣지 않는다**(서버도 안 보낸다).
-/// 누르면 지금처럼 그 글로 간다([onTap]).
+/// 탭하면 미리보기 시트([showMessageRefSheet]), 길게 누르면 원문으로 간다([onOpen], 햅틱) — 시안 규칙 4.
+/// 🔒·🗑·⛓ 칩도 탭하면 「링크 복사」만 있는 시트다(designer n2 — 원문으로 가려다 실패 토스트가 뜨던 것).
 class MessageRefChip extends StatelessWidget {
-  const MessageRefChip({super.key, required this.messageId, required this.text, this.onTap, this.currentRootId});
+  const MessageRefChip({super.key, required this.messageId, required this.text, this.onOpen, this.currentRootId, this.before});
 
   final String messageId;
 
   /// 본문에 적힌 링크 글자(맨 링크로 돌아갈 때 쓴다).
   final String text;
-  final VoidCallback? onTap;
 
-  /// 지금 보는 스레드의 뿌리 id. 같은 스레드의 글이면 꼬리에 「↑ 위 글」.
+  /// 원문으로 가는 길(길게 누름·시트의 「원문으로 이동」). 없으면 칩은 눌리지 않는다.
+  final VoidCallback? onOpen;
+
+  /// **스레드 화면에서만** 준다 — 그 스레드의 뿌리 id.
   final String? currentRootId;
+
+  /// **스레드 화면에서만** 준다 — 이 칩이 든 글의 시각. 링크한 글이 이보다 앞이고 같은 스레드일 때만
+  /// 꼬리에 「↑ 위 글」(designer n4 — 아래 글·채널 목록에서도 붙던 것).
+  final DateTime? before;
 
   @override
   Widget build(BuildContext context) {
@@ -50,14 +59,15 @@ class MessageRefChip extends StatelessWidget {
         final k = context.tokens;
         if (cache.unsupported) {
           return GestureDetector(
-            onTap: onTap,
+            onTap: onOpen,
             child: Text(text, key: Key('msg-ref-plain-$messageId'), style: TextStyle(color: k.link, decoration: TextDecoration.underline)),
           );
         }
         final p = cache[messageId];
         final failed = cache.failed(messageId);
         if (p == null && !failed) cache.request(messageId);
-        const size = 12.5;
+        // 계획 단계 칩(PlanRefChip)과 같은 13pt — 한 줄에 나란히 서면 어긋나지 않게(designer n1).
+        const size = 13.0;
         final subtle = TextStyle(color: k.fgSubtle, fontSize: size);
         var dashed = false;
         String? semantics;
@@ -76,9 +86,13 @@ class MessageRefChip extends StatelessWidget {
           body = Text('🔒 ${t.msgRefLocked}', key: Key('msg-ref-locked-$messageId'), style: subtle, maxLines: 1);
         } else if (p.state == 'deleted') {
           dashed = true;
-          body = Text('🗑 ${t.msgRefDeleted}',
+          // 줄 긋기는 글자에만 — 🗑 까지 그으면 아이콘이 지워진 것처럼 보인다(designer n5).
+          body = Text.rich(
+              TextSpan(children: [
+                TextSpan(text: '🗑 ', style: subtle),
+                TextSpan(text: t.msgRefDeleted, style: subtle.copyWith(decoration: TextDecoration.lineThrough, decorationThickness: 1.5)),
+              ]),
               key: Key('msg-ref-deleted-$messageId'),
-              style: subtle.copyWith(decoration: TextDecoration.lineThrough, decorationThickness: 1.5),
               maxLines: 1);
         } else if (!p.ok) {
           dashed = true;
@@ -88,7 +102,8 @@ class MessageRefChip extends StatelessWidget {
           final author = app.displayNameOf(authorId);
           final excerpt = refExcerptLine(p.str('excerpt') ?? '');
           final root = p.str('threadRootId') ?? p.id;
-          final same = currentRootId != null && root == currentRootId;
+          final at = DateTime.tryParse(p.str('createdAt') ?? '');
+          final same = currentRootId != null && root == currentRootId && before != null && at != null && at.isBefore(before!);
           semantics = t.msgRefSemantics.replaceAll('{author}', author).replaceAll('{excerpt}', excerpt);
           body = Row(mainAxisSize: MainAxisSize.min, children: [
             HarkroomAvatar(id: authorId, name: author, size: 16),
@@ -116,7 +131,7 @@ class MessageRefChip extends StatelessWidget {
               decoration: BoxDecoration(
                 color: dashed ? Colors.transparent : k.surfaceSunken,
                 border: Border.all(color: k.border, strokeAlign: BorderSide.strokeAlignInside, width: dashed ? 0.5 : 1),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(7),
               ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -125,12 +140,22 @@ class MessageRefChip extends StatelessWidget {
             ),
           );
         });
-        if (onTap != null) {
-          chip = InkWell(borderRadius: BorderRadius.circular(8), onTap: onTap, child: chip);
+        final open = onOpen;
+        if (open != null) {
+          chip = InkWell(
+            borderRadius: BorderRadius.circular(7),
+            onTap: () => showMessageRefSheet(context, messageId: messageId, onOpen: open),
+            onLongPress: () {
+              HapticFeedback.mediumImpact().ignore();
+              open();
+            },
+            child: chip,
+          );
         }
         return Semantics(
           label: semantics,
-          button: onTap != null,
+          hint: open != null ? t.msgRefHint : null,
+          button: open != null,
           excludeSemantics: semantics != null,
           child: chip,
         );
@@ -164,12 +189,12 @@ class AttachmentRefChip extends StatelessWidget {
           decoration: BoxDecoration(
             color: k.surfaceSunken,
             border: Border.all(color: k.border, strokeAlign: BorderSide.strokeAlignInside),
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(7),
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
             child: Text('📎 $name · $size',
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: k.fg, fontSize: 12.5)),
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: k.fg, fontSize: 13)),
           ),
         );
       },

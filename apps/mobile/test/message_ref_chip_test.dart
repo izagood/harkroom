@@ -6,6 +6,7 @@ import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/markdown/markdown_view.dart';
 import 'package:harkroom/screens/message_ref_chip.dart';
+import 'package:harkroom/screens/message_ref_sheet.dart';
 import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_scope.dart';
 import 'package:harkroom/state/app_state.dart';
@@ -102,8 +103,8 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
 }
 
-Widget _chip(String id, {String? root}) =>
-    MessageRefChip(messageId: id, text: 'harkroom://message/$id', onTap: () {}, currentRootId: root);
+Widget _chip(String id, {String? root, DateTime? before, VoidCallback? onOpen}) =>
+    MessageRefChip(messageId: id, text: 'harkroom://message/$id', onOpen: onOpen ?? () {}, currentRootId: root, before: before);
 
 void main() {
   setUp(() => _previewStatus = 200);
@@ -111,7 +112,7 @@ void main() {
   testWidgets('ok·locked·deleted·missing 칩 — 잠긴 칩에는 작성자가 없다', (tester) async {
     final app = (await tester.runAsync(_boot))!;
     addTearDown(app.dispose);
-    await _pump(tester, app, Column(children: [_chip(_ok, root: 'root-1'), _chip(_locked), _chip(_deleted), _chip(_missing)]));
+    await _pump(tester, app, Column(children: [_chip(_ok, root: 'root-1', before: DateTime.utc(2026, 12, 2)), _chip(_locked), _chip(_deleted), _chip(_missing)]));
     expect(find.byKey(const Key('msg-ref-loading-$_ok')), findsOneWidget);
     await _settle(tester);
 
@@ -127,8 +128,12 @@ void main() {
     expect(find.byKey(const Key('msg-ref-locked-$_locked')), findsOneWidget);
     expect(find.descendant(of: find.byKey(const Key('msg-ref-chip-$_locked')), matching: find.textContaining('alice')), findsNothing);
     expect(find.text('🔒 볼 수 없는 글'), findsOneWidget);
-    final del = tester.widget<Text>(find.byKey(const Key('msg-ref-deleted-$_deleted')));
-    expect(del.style?.decoration, TextDecoration.lineThrough);
+    // 줄 긋기는 글자에만 — 🗑 은 긋지 않는다(designer n5).
+    final del = tester.widget<Text>(find.byKey(const Key('msg-ref-deleted-$_deleted'))).textSpan! as TextSpan;
+    final parts = del.children!.cast<TextSpan>();
+    expect(parts.first.text, '🗑 ');
+    expect(parts.first.style?.decoration, isNot(TextDecoration.lineThrough));
+    expect(parts.last.style?.decoration, TextDecoration.lineThrough);
     expect(find.byKey(const Key('msg-ref-missing-$_missing')), findsOneWidget);
   });
 
@@ -158,7 +163,7 @@ void main() {
         builder: (context, _) => MarkdownBody(
           'see harkroom://message/$_ok and $_att and $_missing and https://example.com',
           openMessage: (_) async {},
-          messageRefChip: (id, text, onTap) => MessageRefChip(messageId: id, text: text, onTap: onTap),
+          messageRefChip: (id, text, onTap) => MessageRefChip(messageId: id, text: text, onOpen: onTap),
           attachmentRefChip: (id, text) {
             final p = app.attachmentPreviews[id];
             if (p != null && p.ok) return AttachmentRefChip(attachmentId: id, text: text);
@@ -173,5 +178,95 @@ void main() {
     expect(find.byKey(const Key('msg-ref-chip-$_ok')), findsOneWidget);
     expect(find.text('📎 report.pdf · 42KB'), findsOneWidget);
     expect(find.byKey(const Key('att-ref-chip-$_missing')), findsNothing);
+  });
+
+  testWidgets('「↑ 위 글」은 스레드 화면에서 링크한 글이 앞일 때만(n4)', (tester) async {
+    final app = (await tester.runAsync(_boot))!;
+    addTearDown(app.dispose);
+    // 링크한 글(12-01 09:00)이 지금 글(11-30)보다 뒤 · 채널 화면(root 없음) — 둘 다 안 붙는다.
+    await _pump(tester, app, Column(children: [_chip(_ok, root: 'root-1', before: DateTime.utc(2026, 11, 30)), _chip(_ok)]));
+    await _settle(tester);
+    for (final e in find.byKey(const Key('msg-ref-ok-$_ok')).evaluate()) {
+      expect((e.widget as Text).textSpan!.toPlainText(), isNot(contains('↑ 위 글')));
+    }
+  });
+
+  testWidgets('칩 크기는 계획 칩과 같은 13pt·반지름 7(n1)', (tester) async {
+    final app = (await tester.runAsync(_boot))!;
+    addTearDown(app.dispose);
+    await _pump(tester, app, _chip(_ok));
+    await _settle(tester);
+    final box = tester.widget<DecoratedBox>(find.byKey(const Key('msg-ref-chip-$_ok')));
+    expect((box.decoration as BoxDecoration).borderRadius, BorderRadius.circular(7));
+    final span = tester.widget<Text>(find.byKey(const Key('msg-ref-ok-$_ok'))).textSpan! as TextSpan;
+    expect((span.children!.first as TextSpan).style?.fontSize, 13);
+  });
+
+  testWidgets('칩을 탭하면 시트(원문·스레드·복사), 길게 누르면 원문', (tester) async {
+    final app = (await tester.runAsync(_boot))!;
+    addTearDown(app.dispose);
+    var opened = 0;
+    await _pump(tester, app, _chip(_ok, onOpen: () => opened++));
+    await _settle(tester);
+    await tester.longPress(find.byKey(const Key('msg-ref-chip-$_ok')));
+    await tester.pump();
+    expect(opened, 1);
+
+    await tester.tap(find.byKey(const Key('msg-ref-chip-$_ok')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('msg-ref-sheet-ok-$_ok')), findsOneWidget);
+    expect(find.byKey(const Key('msg-ref-sheet-thread')), findsOneWidget);
+    expect(find.byKey(const Key('msg-ref-sheet-copy')), findsOneWidget);
+    expect(find.text('사람 · 12/01 ${DateTime.utc(2026, 12, 1, 9).toLocal().hour.toString().padLeft(2, '0')}:00'), findsOneWidget);
+    expect(find.text('Deploy notes for today'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('msg-ref-sheet-open')));
+    await tester.pumpAndSettle();
+    expect(opened, 2);
+    expect(find.byKey(const Key('msg-ref-sheet-ok-$_ok')), findsNothing);
+  });
+
+  testWidgets('🔒·🗑·⛓ 칩을 탭하면 「링크 복사」만 있는 시트 — 작성자·채널 없음(n2)', (tester) async {
+    final app = (await tester.runAsync(_boot))!;
+    addTearDown(app.dispose);
+    var opened = 0;
+    await _pump(tester, app, Column(children: [for (final id in [_locked, _deleted, _missing]) _chip(id, onOpen: () => opened++)]));
+    await _settle(tester);
+    for (final id in [_locked, _deleted, _missing]) {
+      await tester.tap(find.byKey(Key('msg-ref-chip-$id')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(Key('msg-ref-sheet-hidden-$id')), findsOneWidget);
+      expect(find.byKey(const Key('msg-ref-sheet-open')), findsNothing);
+      expect(find.byKey(const Key('msg-ref-sheet-thread')), findsNothing);
+      expect(find.descendant(of: find.byKey(Key('msg-ref-sheet-hidden-$id')), matching: find.textContaining('alice')), findsNothing);
+      await tester.tap(find.byKey(const Key('msg-ref-sheet-copy')));
+      await tester.pumpAndSettle();
+    }
+    expect(opened, 0);
+  });
+
+  test('카드는 글 링크가 정확히 한 글일 때만 — 계획·첨부는 세지 않는다', () {
+    expect(singleMessageLinkId('see harkroom://message/$_ok'), _ok);
+    expect(singleMessageLinkId('[a](harkroom://message/$_ok) and harkroom://message/$_ok'), _ok);
+    expect(singleMessageLinkId('harkroom://message/$_ok harkroom://message/$_locked'), isNull);
+    expect(singleMessageLinkId('harkroom://message/$_ok harkroom://plan/r1/s1 $_att'), _ok);
+    expect(singleMessageLinkId('nothing here $_att'), isNull);
+  });
+
+  testWidgets('카드는 ok 일 때만 — 🔒·🗑 이면 그리지 않는다', (tester) async {
+    final app = (await tester.runAsync(_boot))!;
+    addTearDown(app.dispose);
+    await _pump(tester, app, Column(children: [
+      for (final id in [_ok, _locked, _deleted]) ...[
+        MessageRefChip(messageId: id, text: id, onOpen: () {}),
+        MessageRefCard(messageId: id, onOpen: () {}),
+      ],
+    ]));
+    await _settle(tester);
+    expect(find.byKey(const Key('msg-ref-card-$_ok')), findsOneWidget);
+    expect(find.byKey(const Key('msg-ref-card-$_locked')), findsNothing);
+    expect(find.byKey(const Key('msg-ref-card-$_deleted')), findsNothing);
+    await tester.tap(find.byKey(const Key('msg-ref-card-$_ok')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('msg-ref-sheet-ok-$_ok')), findsOneWidget);
   });
 }

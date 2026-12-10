@@ -34,8 +34,13 @@ class RefPreview {
 /// - 그 밖의 실패는 그 id 들을 [failed] 로 둔다(칩이 「불러오지 못함」).
 /// - [evict] 는 그 id 를 잊는다(고친 글·지운 글 이벤트). [clear] 는 전부 잊는다(로그아웃·서버 전환) — 그 전에
 ///   떠난 요청의 답은 세대가 바뀌었으므로 버린다.
+/// - 답이 [timeout](시안 규칙 8 — 3초) 안에 안 오면 그 id 들도 [failed] 다. 막대가 오래 남지 않게 한다.
+///   [retryFailed] 는 실패한 id 를 잊어 다음에 그릴 때 다시 묻게 한다(다시 연결·따라잡기).
 class RefPreviewCache extends ChangeNotifier {
-  RefPreviewCache(this._fetch);
+  RefPreviewCache(this._fetch, {this.timeout = const Duration(seconds: 3)});
+
+  /// 이만큼 지나도 답이 없으면 실패로 본다.
+  final Duration timeout;
 
   /// id 들을 묻는다. 부르는 쪽(AppState)이 지금 세션의 api 로 묶는다.
   final Future<List<Map<String, Object?>>> Function(List<String> ids) _fetch;
@@ -75,7 +80,7 @@ class RefPreviewCache extends ChangeNotifier {
 
   Future<void> _send(List<String> ids, int gen) async {
     try {
-      final rows = await _fetch(ids);
+      final rows = await _fetch(ids).timeout(timeout);
       if (gen != _gen) return;
       final seen = <String>{};
       for (final j in rows) {
@@ -108,6 +113,13 @@ class RefPreviewCache extends ChangeNotifier {
   void evict(String id) {
     final had = (_rows.remove(id) != null) | _failed.remove(id);
     if (had) notifyListeners();
+  }
+
+  /// 실패한 id 를 잊는다 — 칩이 다시 그려지면 다시 묻는다(다시 연결·따라잡기 뒤).
+  void retryFailed() {
+    if (_failed.isEmpty) return;
+    _failed.clear();
+    notifyListeners();
   }
 
   /// 전부 잊는다(로그아웃·서버 전환). 새 서버는 이 길을 알 수도 있으니 [unsupported] 도 내린다.
