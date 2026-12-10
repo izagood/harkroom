@@ -164,8 +164,9 @@ class MessageRefChip extends StatelessWidget {
   }
 }
 
-/// 본문 속 첨부 id 를 `📎 파일명 · 42KB` 칩으로. 요약이 `ok` 일 때만 칩이고, 그 밖(묻는 중·없음·옛 서버)은
-/// **글자 그대로** 둔다.
+/// 본문 속 첨부 id 를 `📎 파일명 · 42KB` 칩으로. 묻는 중이면 회색 막대 칩, 못 받았으면 「📎 첨부 · 불러오지 못함」
+/// (글 칩과 같은 규칙 8 — designer n1). 답이 `ok` 가 아니거나(없음 등) 옛 서버면 **글자 그대로** 둔다 — 첨부가 아닌
+/// uuid 일 수 있다.
 class AttachmentRefChip extends StatelessWidget {
   const AttachmentRefChip({super.key, required this.attachmentId, required this.text});
 
@@ -180,21 +181,41 @@ class AttachmentRefChip extends StatelessWidget {
       builder: (context, _) {
         final k = context.tokens;
         final p = cache[attachmentId];
-        if (p == null && !cache.unsupported) cache.request(attachmentId);
-        if (p == null || !p.ok) return Text(text, key: Key('att-ref-plain-$attachmentId'));
-        final name = p.str('filename') ?? '';
-        final size = formatRefBytes(p.integer('sizeBytes') ?? 0);
-        return DecoratedBox(
-          key: Key('att-ref-chip-$attachmentId'),
-          decoration: BoxDecoration(
-            color: k.surfaceSunken,
-            border: Border.all(color: k.border, strokeAlign: BorderSide.strokeAlignInside),
-            borderRadius: BorderRadius.circular(7),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-            child: Text('📎 $name · $size',
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: k.fg, fontSize: 13)),
+        final failed = cache.failed(attachmentId);
+        if (p == null && !failed && !cache.unsupported) cache.request(attachmentId);
+        if (cache.unsupported || (p != null && !p.ok)) return Text(text, key: Key('att-ref-plain-$attachmentId'));
+        final Widget body;
+        if (failed) {
+          body = Text('📎 ${context.t.attRefFailed}',
+              key: Key('att-ref-failed-$attachmentId'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: k.fgSubtle, fontSize: 13));
+        } else if (p == null) {
+          body = Container(
+            key: Key('att-ref-loading-$attachmentId'),
+            width: 96,
+            height: 8,
+            decoration: BoxDecoration(color: k.border, borderRadius: BorderRadius.circular(4)),
+          );
+        } else {
+          final name = p.str('filename') ?? '';
+          final size = formatRefBytes(p.integer('sizeBytes') ?? 0);
+          body = Text('📎 $name · $size', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: k.fg, fontSize: 13));
+        }
+        return ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 22),
+          child: DecoratedBox(
+            key: Key('att-ref-chip-$attachmentId'),
+            decoration: BoxDecoration(
+              color: k.surfaceSunken,
+              border: Border.all(color: k.border, strokeAlign: BorderSide.strokeAlignInside),
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [Flexible(child: body)]),
+            ),
           ),
         );
       },

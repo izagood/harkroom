@@ -1696,6 +1696,8 @@ class StringsKo implements Strings {
   @override
   String get msgRefFailed => '글 · 불러오지 못함';
   @override
+  String get attRefFailed => '첨부 · 불러오지 못함';
+  @override
   String get msgRefAbove => '↑ 위 글';
   @override
   String get msgRefSemantics => '{author}의 글: {excerpt}';

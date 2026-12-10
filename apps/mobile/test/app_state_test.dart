@@ -188,6 +188,46 @@ void main() {
       await app.login('me-2', 'pw');
       expect(app.messagePreviews['m1'], isNull);
     });
+
+    test('전환(switchTo)으로 들어간 계정의 미리보기도 앞 계정으로 다시 로그인하면 비운다(security r2)', () async {
+      // A 로그인 → B 로그인 → A 로 전환(표지는 B 로 남던 길) → A 가 미리보기를 받음 → 토큰이 끊겨 B 로 다시 로그인.
+      // 표지가 B 그대로면 「같은 계정」으로 읽혀 A 가 받은 요약이 B 화면에 남는다.
+      final client = MockClient((req) async {
+        final path = req.url.path;
+        if (path == '/auth/login') {
+          final who = (jsonDecode(req.body) as Map)['loginId'];
+          return _json({'token': 'tok-$who'}, 200);
+        }
+        final token = (req.headers['authorization'] ?? '').replaceFirst('Bearer tok-', '');
+        if (path == '/auth/me') return _json({'id': token, 'handle': token, 'displayName': token, 'isAdmin': false}, 200);
+        if (path == '/messages/previews') {
+          return _json({
+            'previews': [
+              {'id': 'm1', 'state': 'ok', 'authorId': 'a1', 'excerpt': '$token 만 보는 글'},
+            ],
+          }, 200);
+        }
+        if (path == '/channels') return _json({'channels': const []}, 200);
+        if (path == '/accounts') return _json({'accounts': const []}, 200);
+        if (path == '/reads') return _json({'reads': const []}, 200);
+        if (path.startsWith('/inbox')) return _json({'entries': const []}, 200);
+        return _json({'error': {'code': 'not_found', 'message': path}}, 404);
+      });
+      final app = _app(client: client);
+      app.setServer('https://h.example.com');
+      await app.login('me-1', 'pw');
+      await app.login('me-2', 'pw');
+      final a = app.communities.firstWhere((c) => c.accountId == 'me-1');
+      expect(await app.switchTo(a.key), isTrue);
+      expect(app.me?.id, 'me-1');
+
+      app.messagePreviews.request('m1');
+      await pumpEventQueue();
+      expect(app.messagePreviews['m1']?.str('excerpt'), 'me-1 만 보는 글');
+
+      await app.login('me-2', 'pw');
+      expect(app.messagePreviews['m1'], isNull);
+    });
   });
 
   group('소켓 이벤트', () {

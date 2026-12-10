@@ -402,9 +402,11 @@ Widget messageMarkdownBody(BuildContext context, String body, MessageRow message
             ),
       attachmentRefChip: (id, text) {
         final cache = app.attachmentPreviews;
+        if (cache.unsupported) return null;
         final p = cache[id];
-        if (p != null && p.ok) return AttachmentRefChip(attachmentId: id, text: text);
-        cache.request(id);
+        // 묻는 중·실패도 칩 자리를 잡는다 — 맨 uuid 가 두 줄로 섰다가 칩 한 줄로 줄며 줄이 출렁이던 것(designer n1).
+        // 답이 ok 가 아니면(없음 등) 첨부가 아닌 uuid 일 수 있으니 글자 그대로 둔다.
+        if (p == null || p.ok) return AttachmentRefChip(attachmentId: id, text: text);
         return null;
       },
     ),
