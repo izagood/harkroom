@@ -451,6 +451,14 @@ pub fn find_quote(body: &str, quote: &str) -> Result<(usize, usize), &'static st
     Ok(found)
 }
 
+/// C2 — 구간의 끝이 저장된 멘션 토큰(`<@uuid>`) **가운데**에 걸렸는가. 좌표를 표시 글(`@이름`)에서 세어 올린 옛 줄의 흔적이다.
+/// 읽을 때마다 모든 줄에 같은 검사를 한다(스레드를 가리지 않는다) — 걸리면 읽기가 `broken: true` 로 알린다.
+pub fn cuts_mention(body: &str, start: usize, end: usize) -> bool {
+    norm(body).iter().any(|(ch, a, b)| {
+        *ch == MENTION && b - a > 36 && ((*a < start && start < *b) || (*a < end && end < *b))
+    })
+}
+
 /// 구간을 정한다 — 없으면 글 전체(상한 안일 때만). 공백뿐인 구간은 받지 않는다.
 fn resolve_span(body: &str, span: Option<(usize, usize)>) -> Result<(usize, usize), &'static str> {
     let n = body.chars().count();
@@ -767,6 +775,9 @@ pub fn render(
             }
             if r.stale {
                 o.insert("stale".into(), json!(true));
+            }
+            if cuts_mention(&r.source_body, r.span.0 as usize, r.span.1 as usize) {
+                o.insert("broken".into(), json!(true));
             }
         } else {
             // security n1 — 근거 채널을 못 보면 이름표·작성자도 싣지 않는다.

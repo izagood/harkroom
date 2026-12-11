@@ -279,3 +279,17 @@ fn parse_takes_quote_or_span_but_not_both() {
         "bad_request"
     );
 }
+
+#[test]
+fn cuts_mention_flags_spans_that_end_inside_a_stored_token() {
+    let body = format!("{TOKEN} 원인 파악해 @literal");
+    // 표시 글(「@task_manager 」 14자)에서 센 좌표 14–30 은 저장 글에서 토큰 가운데다.
+    assert!(cuts_mention(&body, 14, 30));
+    assert!(cuts_mention(&body, 0, 20));
+    // 토큰 경계·토큰 밖은 멀쩡하다. 글자 그대로의 `@이름` 은 토큰이 아니라 보지 않는다.
+    assert!(!cuts_mention(&body, 0, 39));
+    assert!(!cuts_mention(&body, 40, 46));
+    assert!(!cuts_mention(&body, 48, 51));
+    let (s, e) = find_quote(&body, "@x 원인 파악해").unwrap();
+    assert!(!cuts_mention(&body, s, e));
+}

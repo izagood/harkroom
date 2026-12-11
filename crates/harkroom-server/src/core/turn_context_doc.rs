@@ -2050,6 +2050,9 @@ pub fn decisions_layer(read: &Value) -> Option<Vec<String>> {
         if r.get("stale").and_then(Value::as_bool) == Some(true) {
             tail.push_str(" · ⚠ 근거 글이 올린 뒤 고쳐짐");
         }
+        if r.get("broken").and_then(Value::as_bool) == Some(true) {
+            tail.push_str(" · ⚠ 구간이 멘션 가운데를 자른다(좌표 어긋남) — 원문을 읽고 quote 로 다시 올려 이 줄을 뒤집어라(supersedes)");
+        }
         items.push((
             head,
             hw_str(r, "sourceAuthorId").map(hw_one),
