@@ -337,3 +337,37 @@ async fn continued_thread_reads_live_facts_of_the_thread_before_it() {
         ]
     );
 }
+
+/// C7b — `thread_chain::link` 는 한 번만 적는다: 같은 앞 스레드면 Already, 다른 스레드면 Other(지금 값) — 바꾸지 않는다.
+#[tokio::test]
+async fn continuation_is_written_once() {
+    use harkroom_server::core::mcp::thread_chain::{self, Linked};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let read = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => read.clone(),
+    };
+    let h = mk(&read, "tl_h", "human").await;
+    let a = mk(&read, "tl_a", "agent").await;
+    let ch = channel(&read, "tl-pub", false, &[]).await;
+    let old = say(&read, &ch, None, &h.id, "old", json!({})).await;
+    let other = say(&read, &ch, None, &h.id, "other", json!({})).await;
+    let new = say(&read, &ch, None, &h.id, "new", json!({})).await;
+    assert_eq!(
+        thread_chain::link(&w, &a.id, &new, &old).await.unwrap(),
+        Linked::New
+    );
+    assert_eq!(
+        thread_chain::link(&w, &a.id, &new, &old).await.unwrap(),
+        Linked::Already
+    );
+    assert_eq!(
+        thread_chain::link(&w, &a.id, &new, &other).await.unwrap(),
+        Linked::Other(old.clone())
+    );
+    assert_eq!(thread_chain::ancestors(&read, &new).await, vec![old]);
+}

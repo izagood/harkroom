@@ -171,6 +171,8 @@ pub const TOOLS: &[ToolSpec] = &[
     t("thread.decision", S, false),
     // 스레드 자동 제목 2단계 — 첫 답 에이전트가 제목 한 줄을 한 번 적는다.
     t("thread.title", W, false),
+    // C7b — 스레드 이어 가기: 이 스레드의 앞 스레드를 한 번 적는다.
+    t("thread.continue", W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
