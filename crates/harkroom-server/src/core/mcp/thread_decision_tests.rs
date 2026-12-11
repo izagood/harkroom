@@ -110,6 +110,8 @@ fn row(id: &str) -> Row {
         source_body: "가나다".into(),
         source_deleted: false,
         stale: false,
+        until: "standing".into(),
+        answered: false,
     }
 }
 
@@ -138,7 +140,7 @@ fn render_drops_superseded_closed_and_hides_unseen_channels() {
     assert_eq!(ds[2]["stale"], true);
     assert_eq!(
         v["omitted"],
-        json!({ "superseded": 1, "stepDone": 1, "sourceDeleted": 1 })
+        json!({ "superseded": 1, "stepDone": 1, "sourceDeleted": 1, "answered": 0 })
     );
     let all = render(&rows, Some(&doc), true, &|_| true);
     assert_eq!(all["decisions"].as_array().unwrap().len(), 5);
@@ -292,4 +294,51 @@ fn cuts_mention_flags_spans_that_end_inside_a_stored_token() {
     assert!(!cuts_mention(&body, 48, 51));
     let (s, e) = find_quote(&body, "@x 원인 파악해").unwrap();
     assert!(!cuts_mention(&body, s, e));
+}
+
+/// C3 — 수명 칸: 기본은 standing, 모르는 값은 거절.
+#[test]
+fn parse_reads_until_with_standing_default() {
+    let base = |extra: Value| {
+        let mut o = json!({"kind": "directive", "sourceMessageId": "00000000-0000-4000-8000-000000000001", "label": "이름표"});
+        o.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        parse_add(o.as_object().unwrap(), "add")
+    };
+    assert_eq!(base(json!({})).unwrap().until, "standing");
+    assert_eq!(
+        base(json!({"until": "answered"})).unwrap().until,
+        "answered"
+    );
+    assert_eq!(
+        base(json!({"until": "forever"})).unwrap_err().0,
+        "bad_request"
+    );
+    assert_eq!(base(json!({"until": 1})).unwrap_err().0, "bad_request");
+}
+
+/// C3 — 답이 선 한 번짜리 줄은 읽기에서 빠지고 수를 센다. 답이 아직 없으면 수명 표지와 함께 실린다. standing 줄은 그대로.
+#[test]
+fn render_drops_answered_one_off_lines() {
+    let standing = row("1");
+    let mut open = row("2");
+    open.until = "answered".into();
+    let mut closed = row("3");
+    closed.until = "answered".into();
+    closed.answered = true;
+    let rows = [standing, open, closed];
+    let v = render(&rows, None, false, &|_| true);
+    let ds = v["decisions"].as_array().unwrap();
+    let ids: Vec<&str> = ds.iter().map(|d| d["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["1", "2"]);
+    assert!(ds[0].get("until").is_none());
+    assert_eq!(ds[1]["until"], "answered");
+    assert!(ds[1].get("answered").is_none());
+    assert_eq!(v["omitted"]["answered"], 1);
+    let all = render(&rows, None, true, &|_| true);
+    let ds = all["decisions"].as_array().unwrap();
+    assert_eq!(ds.len(), 3);
+    assert_eq!(ds[2]["answered"], true);
+    assert_eq!(all["omitted"]["answered"], 0);
 }

@@ -2047,6 +2047,9 @@ pub fn decisions_layer(read: &Value) -> Option<Vec<String>> {
         if let Some(st) = hw_str(r, "stepId") {
             tail.push_str(&format!(" · 단계 {}", hw_one(st)));
         }
+        if hw_str(r, "until") == Some("answered") {
+            tail.push_str(" · 한 번짜리(올린 이의 완료 보고가 서면 닫힘)");
+        }
         if r.get("stale").and_then(Value::as_bool) == Some(true) {
             tail.push_str(" · ⚠ 근거 글이 올린 뒤 고쳐짐");
         }
