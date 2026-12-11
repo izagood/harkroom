@@ -230,3 +230,144 @@ async fn facts_are_written_after_a_report_and_read_back() {
     let r = thread_fact::write(&w, &a, &root, &r1, &fact("measure", "x", None, &[])).await;
     assert!(r.is_err());
 }
+
+/// C7 — 이어 온 스레드는 앞 스레드의 살아 있는 줄을 참조로 읽는다: 줄마다 `fromThread`, 앞 스레드에서 뒤집히면 여기서도 빠진다.
+/// 다른 채널의 앞 스레드는 따르지 않고, 사슬이 돌아와도 끝난다.
+#[tokio::test]
+async fn continued_thread_reads_live_facts_of_the_thread_before_it() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let read = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => read.clone(),
+    };
+    let h = mk(&read, "tc_h", "human").await;
+    let a = mk(&read, "tc_a", "agent").await;
+    let ch = channel(&read, "tc-pub", false, &[]).await;
+    let ch2 = channel(&read, "tc-pub2", false, &[]).await;
+    let old = say(&read, &ch, None, &h.id, "old", json!({})).await;
+    let new = say(&read, &ch, None, &h.id, "new", json!({})).await;
+    let far = say(&read, &ch2, None, &h.id, "elsewhere", json!({})).await;
+    let link = |root: String, from: String| {
+        let read = read.clone();
+        let by = h.id.clone();
+        async move {
+            sqlx::query(
+                "insert into thread_continuation(root_id, from_root_id, created_by) \
+                 values ($1::uuid, $2::uuid, $3::uuid)",
+            )
+            .bind(root)
+            .bind(from)
+            .bind(by)
+            .execute(&read)
+            .await
+            .unwrap();
+        }
+    };
+    let ids = |v: &Value| -> Vec<(String, Option<String>)> {
+        v["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["text"].as_str().unwrap().to_owned(),
+                    r["fromThread"].as_str().map(str::to_owned),
+                )
+            })
+            .collect()
+    };
+    let r_old = say(&read, &ch, Some(&old), &a.id, "보고", json!({})).await;
+    let kept = thread_fact::write(&w, &a, &old, &r_old, &fact("state", "앞 1", None, &[]))
+        .await
+        .unwrap()
+        .unwrap();
+    let r_far = say(&read, &ch2, Some(&far), &a.id, "보고", json!({})).await;
+    thread_fact::write(&w, &a, &far, &r_far, &fact("state", "딴 채널", None, &[]))
+        .await
+        .unwrap()
+        .unwrap();
+    let r_new = say(&read, &ch, Some(&new), &a.id, "보고", json!({})).await;
+    thread_fact::write(&w, &a, &new, &r_new, &fact("state", "지금 1", None, &[]))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // 잇기 전 — 이 스레드의 줄만.
+    let v = thread_fact::read_for(&read, &new, false).await.unwrap();
+    assert_eq!(ids(&v), vec![("지금 1".to_owned(), None)]);
+    assert!(v.get("inherited").is_none(), "{v}");
+
+    // 이으면 앞 스레드의 줄이 앞에 온다. 사슬이 돌아와도(old → new) 끝나고, 다른 채널의 앞 스레드(far)는 따르지 않는다.
+    link(new.clone(), old.clone()).await;
+    link(old.clone(), far.clone()).await;
+    link(far.clone(), new.clone()).await;
+    let v = thread_fact::read_for(&read, &new, false).await.unwrap();
+    assert_eq!(
+        ids(&v),
+        vec![
+            ("앞 1".to_owned(), Some(old.clone())),
+            ("지금 1".to_owned(), None)
+        ],
+        "{v}"
+    );
+    assert_eq!(v["inherited"], json!({"threads": [old], "lines": 1}));
+
+    // 앞 스레드에서 뒤집히면 여기서도 빠진다(복사가 아니라 참조).
+    let r_old2 = say(&read, &ch, Some(&old), &a.id, "보고 2", json!({})).await;
+    thread_fact::write(
+        &w,
+        &a,
+        &old,
+        &r_old2,
+        &fact("state", "앞 2", None, &[kept.id.as_str()]),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let v = thread_fact::read_for(&read, &new, false).await.unwrap();
+    assert_eq!(
+        ids(&v),
+        vec![
+            ("앞 2".to_owned(), Some(old.clone())),
+            ("지금 1".to_owned(), None)
+        ]
+    );
+}
+
+/// C7b — `thread_chain::link` 는 한 번만 적는다: 같은 앞 스레드면 Already, 다른 스레드면 Other(지금 값) — 바꾸지 않는다.
+#[tokio::test]
+async fn continuation_is_written_once() {
+    use harkroom_server::core::mcp::thread_chain::{self, Linked};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let read = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => read.clone(),
+    };
+    let h = mk(&read, "tl_h", "human").await;
+    let a = mk(&read, "tl_a", "agent").await;
+    let ch = channel(&read, "tl-pub", false, &[]).await;
+    let old = say(&read, &ch, None, &h.id, "old", json!({})).await;
+    let other = say(&read, &ch, None, &h.id, "other", json!({})).await;
+    let new = say(&read, &ch, None, &h.id, "new", json!({})).await;
+    assert_eq!(
+        thread_chain::link(&w, &a.id, &new, &old).await.unwrap(),
+        Linked::New
+    );
+    assert_eq!(
+        thread_chain::link(&w, &a.id, &new, &old).await.unwrap(),
+        Linked::Already
+    );
+    assert_eq!(
+        thread_chain::link(&w, &a.id, &new, &other).await.unwrap(),
+        Linked::Other(old.clone())
+    );
+    assert_eq!(thread_chain::ancestors(&read, &new).await, vec![old]);
+}

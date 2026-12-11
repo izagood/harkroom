@@ -39,7 +39,7 @@ MEASURE_GRANTS=('insert on measure_event')
 # EC5 결정 장부 — `thread_decision::THREAD_DECISION_PRIVILEGES`.
 THREAD_DECISION_GRANTS=('select, insert, update on thread_decision')
 # 요지판 — `thread_fact::THREAD_FACT_PRIVILEGES`.
-THREAD_FACT_GRANTS=('select, insert, update on thread_fact')
+THREAD_FACT_GRANTS=('select, insert, update on thread_fact' 'select, insert on thread_continuation')
 # 스레드 자동 제목 — `thread_title::THREAD_TITLE_PRIVILEGES`(+ 이벤트 수열).
 THREAD_TITLE_GRANTS=('select, insert, update on thread_title' 'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
 # X5a 하네스 집합 쓰기 — `for update of c` 가 agent_config UPDATE 칸 하나를 요구한다(시험 끝의 첫 하네스 바꾸기도 이 칸).

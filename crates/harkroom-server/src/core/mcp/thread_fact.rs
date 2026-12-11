@@ -359,6 +359,19 @@ pub fn render(rows: &[Row], include_superseded: bool) -> Value {
 
 /// 읽기. 스레드 가시성 검사는 부르는 쪽 몫이다. DB 오류면 `None`.
 pub async fn read_for(read: &PgPool, root: &str, include_superseded: bool) -> Option<Value> {
+    let own = read_one(read, root, include_superseded).await?;
+    // C7 — 이어 온 스레드면 앞 스레드의 살아 있는 줄을 참조로 합친다(같은 채널의 사슬만 — `thread_chain`).
+    let mut parents = Vec::new();
+    for p in super::thread_chain::ancestors(read, root).await {
+        if let Some(v) = read_one(read, &p, false).await {
+            parents.push((p, v));
+        }
+    }
+    Some(super::thread_chain::merge(own, "facts", &parents))
+}
+
+/// 한 스레드의 읽기(상속 없이).
+async fn read_one(read: &PgPool, root: &str, include_superseded: bool) -> Option<Value> {
     let rows: Vec<ListRow> = sqlx::query_as(LIST_SQL)
         .bind(root)
         .fetch_all(read)

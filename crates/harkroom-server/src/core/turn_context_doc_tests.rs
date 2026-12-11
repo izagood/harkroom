@@ -1001,3 +1001,40 @@ fn c3_decisions_layer_marks_one_off_lines() {
         .join("\n");
     assert!(!std.contains("한 번짜리"), "{std}");
 }
+
+/// C7 — 앞 스레드에서 이어 온 줄(`fromThread`)은 장부·요지판 두 층 모두 그 스레드 링크를 꼬리로 단다. 이 스레드의 줄에는 없다.
+#[test]
+fn inherited_lines_name_the_thread_they_live_in() {
+    let prev = "00000000-0000-4000-8000-0000000000f0";
+    let d = serde_json::json!({"decisions": [
+        {"kind": "scope", "label": "앞", "text": "a", "span": {"start": 0, "end": 1},
+         "sourceMessageId": "00000000-0000-4000-8000-000000000001", "fromThread": prev},
+        {"kind": "decision", "label": "지금", "text": "b", "span": {"start": 0, "end": 1},
+         "sourceMessageId": "00000000-0000-4000-8000-000000000002"}]});
+    let out = decisions_layer(&d).unwrap();
+    let tail = format!(" · 앞 스레드에서 이어 옴(harkroom://message/{prev})");
+    assert!(
+        out.iter()
+            .any(|l| l.contains("] 앞 —") && l.contains(&tail)),
+        "{out:?}"
+    );
+    assert!(
+        out.iter()
+            .any(|l| l.contains("] 지금 —") && !l.contains("이어 옴")),
+        "{out:?}"
+    );
+    let f = serde_json::json!({"facts": [
+        {"kind": "state", "text": "앞 사실", "sourceMessageId": "00000000-0000-4000-8000-000000000003", "fromThread": prev},
+        {"kind": "state", "text": "지금 사실", "sourceMessageId": "00000000-0000-4000-8000-000000000004"}]});
+    let out = facts_layer(&f).unwrap();
+    assert!(
+        out.iter()
+            .any(|l| l.contains("앞 사실") && l.ends_with(&tail)),
+        "{out:?}"
+    );
+    assert!(
+        out.iter()
+            .any(|l| l.contains("지금 사실") && !l.contains("이어 옴")),
+        "{out:?}"
+    );
+}
