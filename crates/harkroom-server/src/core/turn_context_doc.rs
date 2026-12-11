@@ -2001,6 +2001,14 @@ fn fact_kind(kind: &str) -> &str {
     }
 }
 
+/// C7 — 앞 스레드에서 이어 온 줄(`fromThread`)의 꼬리. 그 줄은 앞 스레드에 살고, 뒤집는 것도 거기서 한다.
+fn from_thread_tail(r: &Value) -> String {
+    match hw_str(r, "fromThread") {
+        Some(t) => format!(" · 앞 스레드에서 이어 옴(harkroom://message/{})", hw_one(t)),
+        None => String::new(),
+    }
+}
+
 /// 요지판 층(`<thread-facts>`). 입력은 [`crate::core::mcp::thread_fact::render`] 의 `{facts, omitted}` 그대로 — 뒤집힌 줄·출처가 지워진 줄은
 /// 이미 빠져 있다. 한 줄 = 종류 · 글 · 조건 · 출처 보고 글 링크. 사람 말이 아니라 **에이전트 주장**임을 머리줄에 적는다.
 /// 넘치면 새 줄부터 남기고 오래된 줄을 빼고 그 수를 적는다. 실을 줄이 없으면 `None`.
@@ -2020,6 +2028,7 @@ pub fn facts_layer(read: &Value) -> Option<Vec<String>> {
             line.push_str(&format!(" — 조건: {}", hw_one(&mask(c))));
         }
         line.push_str(&format!(" · harkroom://message/{}", hw_one(src)));
+        line.push_str(&from_thread_tail(r));
         rendered.push(line);
     }
     if rendered.is_empty() {
@@ -2111,6 +2120,7 @@ pub fn decisions_layer(read: &Value) -> Option<Vec<String>> {
         if hw_str(r, "until") == Some("answered") {
             tail.push_str(" · 한 번짜리(올린 이의 완료 보고가 서면 닫힘)");
         }
+        tail.push_str(&from_thread_tail(r));
         if r.get("stale").and_then(Value::as_bool) == Some(true) {
             tail.push_str(" · ⚠ 근거 글이 올린 뒤 고쳐짐");
         }

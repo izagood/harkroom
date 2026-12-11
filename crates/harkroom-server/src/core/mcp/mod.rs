@@ -50,6 +50,7 @@ pub mod respond;
 pub mod route;
 pub mod search;
 pub mod skill_propose;
+pub mod thread_chain;
 pub mod thread_decision;
 pub mod thread_fact;
 pub mod thread_title;

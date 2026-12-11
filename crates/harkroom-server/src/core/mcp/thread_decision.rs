@@ -910,6 +910,24 @@ pub async fn read_for(
     root: &str,
     include_superseded: bool,
 ) -> Option<Value> {
+    let own = read_one(read, me_id, root, include_superseded).await?;
+    // C7 — 이어 온 스레드면 앞 스레드의 **살아 있는** 줄을 참조로 합친다(뒤집힌 줄은 그 스레드에서 읽는다).
+    let mut parents = Vec::new();
+    for p in super::thread_chain::ancestors(read, root).await {
+        if let Some(v) = read_one(read, me_id, &p, false).await {
+            parents.push((p, v));
+        }
+    }
+    Some(super::thread_chain::merge(own, "decisions", &parents))
+}
+
+/// 한 스레드의 읽기(상속 없이).
+async fn read_one(
+    read: &PgPool,
+    me_id: &str,
+    root: &str,
+    include_superseded: bool,
+) -> Option<Value> {
     let rows = read_rows(read, root).await.ok()?;
     let doc = plan_doc(read, root).await.ok()?;
     let mut seen: std::collections::HashMap<String, bool> = Default::default();
