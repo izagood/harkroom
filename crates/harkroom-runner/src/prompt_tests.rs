@@ -300,6 +300,25 @@ fn line_note_anchor_root_and_delegation() {
 }
 
 #[test]
+fn line_note_marks_wake_rows_as_not_a_turn() {
+    // r9: 남의 예약 줄 「턴2 — 감시 끝」 이 표시 없이 실려 모델이 자기 턴 2로 읽었다.
+    let ctx = LineNoteCtx {
+        mention_id: Some("m9"),
+        thread_root_id: Some("m1"),
+        me_handle: Some("forge"),
+    };
+    let mut wake = msg(5, "p1", "r9 턴2 — 감시 끝");
+    wake["kind"] = json!(MESSAGE_KIND_WAKE);
+    assert_eq!(line_note(&wake, &ctx).as_deref(), Some(WAKE_LINE_NOTE));
+    assert_eq!(
+        render_line(&wake, &handles(), line_note(&wake, &ctx).as_deref()),
+        format!("peer ({WAKE_LINE_NOTE}): r9 턴2 — 감시 끝")
+    );
+    // 보통 글은 그대로다.
+    assert_eq!(line_note(&msg(5, "p1", "r9 턴2 — 감시 끝"), &ctx), None);
+}
+
+#[test]
 fn fit_delta_newest_first_and_mention_always() {
     let r = fit_delta(
         &many(1, 50),

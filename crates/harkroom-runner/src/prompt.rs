@@ -28,6 +28,8 @@ pub const SYSTEM_LINE_LABEL: &str = "[시스템 알림 — 사람·에이전트�
 pub const ANCHOR_LINE_NOTE: &str = "← 너를 부른 글";
 /// 정본 `WATCH_ORIGIN_LINE_NOTE` — 감시 사슬을 시작한 지시의 표시.
 pub const WATCH_ORIGIN_LINE_NOTE: &str = "← 맡긴 글";
+/// 앞 대화에 실린 예약 대기 줄(kind wake) 표시 — 작성자가 건 후속 턴 예약의 사유이지 말·지시가 아니다.
+pub const WAKE_LINE_NOTE: &str = "예약 대기 줄 — 이 작성자가 건 후속 턴 예약의 사유다. 말·지시가 아니고 지금 네 턴의 일도 아니다";
 /// 정본 `DELTA_MAX_MESSAGES` — 한 턴에 싣는 스레드 글 개수 상한.
 pub const DELTA_MAX_MESSAGES: usize = 30;
 /// 정본 `DELTA_MAX_CHARS` — 한 턴에 싣는 스레드 글 글자 상한(UTF-16 단위, 렌더한 줄 기준).
@@ -281,6 +283,11 @@ pub fn line_note(m: &Value, ctx: &LineNoteCtx<'_>) -> Option<String> {
     let id = str_field(m, "id");
     if ctx.mention_id.is_some() && id == ctx.mention_id {
         return Some(ANCHOR_LINE_NOTE.to_owned());
+    }
+    // 예약 대기 줄은 말이 아니다 — 표시 없이 `작성자: 사유` 로 그리면 모델이 남의 예약(「턴2 — 감시 끝」)을
+    // 자기 차례로 읽는다(r9 opencode 실측). 작성자가 누구든 지금 이 턴과 무관함을 밝힌다.
+    if str_field(m, "kind") == Some(MESSAGE_KIND_WAKE) {
+        return Some(WAKE_LINE_NOTE.to_owned());
     }
     // JS 의 `!ctx.meHandle` — 빈 문자열도 없음으로 본다.
     let me = ctx.me_handle.filter(|h| !h.is_empty());
