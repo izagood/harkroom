@@ -242,6 +242,31 @@ pub fn choose_turn_session(
     }
 }
 
+/// s141 ② — 「첫 턴」으로 보이는 기록인데 그 세션 id 의 파일이 하네스 디스크에 **이미 있으면** 이어받기로 고친다.
+///
+/// 실물(12-11): 터미널 턴이 세션 id 를 미리 정해 기록에 `turnsRun 0` 으로 적고(사람이 말하지 않아 파일 없음) 끝났다 →
+/// 다음 멘션 턴이 그 id 로 `--session-id`(새로 만들기) 를 띄워 파일을 만들었다 → 멘션 턴은 기록을 고치지 않으므로 그다음
+/// 멘션 턴이 같은 id 로 또 새로 만들려다 `Session ID … is already in use` 로 3초 만에 죽었다(재시도 없음, 4회).
+/// 파일이 있으면 그 대화는 실재한다 — 새로 만들 수 없고 이어받는 것만 된다. 깨움 새 세션(`fresh_wake`)은 새 id 라 건드리지 않는다.
+/// 돌려주는 bool 은 고쳤는가(로그용).
+pub fn heal_materialized(
+    mut session: TurnSession,
+    materialized: impl FnOnce(&str) -> bool,
+) -> (TurnSession, bool) {
+    if session.fresh_wake || !session.is_first_turn || session.rec.turns_run != 0 {
+        return (session, false);
+    }
+    let Some(id) = session.rec.session_id.as_deref() else {
+        return (session, false);
+    };
+    if !materialized(id) {
+        return (session, false);
+    }
+    session.rec.turns_run = 1;
+    session.is_first_turn = false;
+    (session, true)
+}
+
 /// 정본 `persist` 의 저장 꼴. 깨움 세션이면 옛 기록을 지키고 경계(`unseen_own_after_seq`)만 적는다 —
 /// 커서도 전진시키지 않는다. 평범한 턴은 커서가 전진했으면 경계·중단 표식을 지운다(이미 보여 줬다).
 pub fn record_to_persist(

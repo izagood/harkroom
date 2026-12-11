@@ -7,6 +7,7 @@ use super::*;
 use crate::adapter::{AgentHarness, MentionPermission};
 use crate::mention_target::build_mention_target;
 use crate::pty_turn::{PromptHooks, TurnResult};
+use crate::session_store::SessionRecord;
 use crate::turn_preset::TurnMode;
 
 struct Pages {
@@ -1433,4 +1434,53 @@ fn pool_login_rejection_marks_the_account_as_credential() {
         assert_eq!(other.attempt_end(), AttemptEnd::OtherErr, "{h:?}");
         assert!(other.account_failure().is_none(), "{h:?}");
     }
+}
+
+/// s141 ② 실물 재현(12-11): 터미널 턴이 세션 id 를 미리 정해 `turnsRun 0` 으로 적고 끝났다 → 다음 멘션 턴이 그 id 로 파일을
+/// 만들었다(멘션 턴은 기록을 고치지 않는다) → 그다음 멘션 턴이 같은 id 로 **새로 만들기**를 띄워 `already in use` 로 죽었다.
+/// 세션 파일이 계정 폴더에 있으면 명령은 이어받기여야 한다. 파일이 없으면 지금처럼 새로 만든다.
+#[test]
+fn stale_first_turn_record_with_session_file_resumes() {
+    let w = world("heal");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let acct_dir = w.root.join("acct-a1");
+    let rec = SessionRecord {
+        workspace_dir: w.root.join("ws").to_string_lossy().into_owned(),
+        session_id: Some("S-PRESET".into()),
+        harness: AgentHarness::ClaudeCode,
+        last_fed_seq: 0,
+        turns_run: 0,
+        claude_account: Some("a1".into()),
+        claude_pool: Some(None),
+        unseen_own_after_seq: None,
+        canceled_by: None,
+        parked: Default::default(),
+    };
+    store.put("c1:root", rec).unwrap();
+    let stale = PathBuf::from("/x");
+    let a = ClaudeAccount {
+        name: "a1".into(),
+        config_dir: acct_dir.clone(),
+        pool: None,
+    };
+
+    // 파일 없음 — 첫 턴 그대로(같은 id 로 새로 만든다).
+    let mut p = parts(&w, &store, &stale, false);
+    p.prepare(&target(), Some(&a), true, "t-0").unwrap();
+    let cmd = p.command_for("t-0").unwrap();
+    assert!(cmd.is_first_turn, "파일이 없으면 새로 만든다");
+    assert_eq!(cmd.session_id, Some("S-PRESET"));
+    drop(p);
+
+    // 앞 멘션 턴이 그 id 로 파일을 만들었다 — 이제 새로 만들기는 반드시 충돌한다.
+    let proj = acct_dir.join("projects").join("-ws");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("S-PRESET.jsonl"), "{}\n").unwrap();
+    let mut p = parts(&w, &store, &stale, false);
+    p.prepare(&target(), Some(&a), true, "t-1").unwrap();
+    let cmd = p.command_for("t-1").unwrap();
+    assert!(!cmd.is_first_turn, "세션 파일이 있으면 이어받기여야 한다");
+    assert_eq!(cmd.session_id, Some("S-PRESET"));
+    // 프롬프트는 첫 턴 꼴(스레드 전문) 그대로다.
+    assert!(p.prompt().unwrap().contains("THREAD_BODY_TEXT"));
 }
