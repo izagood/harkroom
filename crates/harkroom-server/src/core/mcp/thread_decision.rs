@@ -174,6 +174,8 @@ pub struct Add {
     pub kind: String,
     pub source: String,
     pub span: Option<(usize, usize)>,
+    /// C2 — 구간을 좌표 대신 **원문에서 옮긴 글자**로 준다. 서버가 원문에서 찾아 구간으로 바꾼다([`find_quote`]).
+    pub quote: Option<String>,
     pub label: String,
     pub step: Option<String>,
     pub supersedes: Vec<String>,
@@ -281,6 +283,23 @@ pub(super) fn parse_add(a: &Map<String, Value>, at: &str) -> Result<Add, (&'stat
             Some((start, end))
         }
     };
+    let quote = match a.get("quote") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(q)) if !q.trim().is_empty() && q.chars().count() <= SPAN_MAX => {
+            Some(q.clone())
+        }
+        Some(_) => {
+            return Err((
+                "bad_quote",
+                format!(
+                    "{at}.quote must be 1..{SPAN_MAX} characters copied from the source message"
+                ),
+            ));
+        }
+    };
+    if quote.is_some() && span.is_some() {
+        return Err(bad("give quote or span, not both"));
+    }
     let step = match a.get("stepId") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if is_step_id(s) => Some(s.clone()),
@@ -308,6 +327,7 @@ pub(super) fn parse_add(a: &Map<String, Value>, at: &str) -> Result<Add, (&'stat
         kind,
         source,
         span,
+        quote,
         label: label.to_owned(),
         step,
         supersedes,
@@ -324,6 +344,111 @@ pub fn cut(body: &str, start: usize, end: usize) -> Option<String> {
         return None;
     }
     Some(body.chars().skip(start).take(end - start).collect())
+}
+
+/// 견주기 꼴에서 멘션 하나를 나타내는 자리표.
+const MENTION: char = '\u{FFFC}';
+
+fn is_uuid_at(c: &[char], i: usize) -> bool {
+    c.len() >= i + 37
+        && c[i..i + 36]
+            .iter()
+            .all(|ch| ch.is_ascii_hexdigit() || *ch == '-')
+        && c[i + 36] == '>'
+}
+
+/// 견주기 꼴 — (글자, 원문 글자 위치 [시작, 끝)) 열. 에이전트가 보는 글과 저장된 원문이 달라지는 두 가지를 같은 꼴로 편다:
+/// - 멘션: 저장 토큰 `<@uuid>`(프롬프트에 이스케이프돼 실린 `&lt;@uuid>` 포함)과 표시 꼴 `@이름` 은 모두 자리표 하나.
+///   이름·길이를 보지 않으므로 이름이 바뀌었거나 어떤 계정이든 같다.
+/// - 빈칸: 줄바꿈을 포함한 빈칸 뭉치는 빈칸 하나(층이 글을 한 줄로 접어 싣는다). 앞뒤 빈칸은 뺀다.
+fn norm(text: &str) -> Vec<(char, usize, usize)> {
+    let c: Vec<char> = text.chars().collect();
+    let mut out: Vec<(char, usize, usize)> = Vec::with_capacity(c.len());
+    let mut i = 0;
+    while i < c.len() {
+        let lt = if c[i] == '<' {
+            1
+        } else if c[i..].starts_with(&['&', 'l', 't', ';']) {
+            4
+        } else {
+            0
+        };
+        if lt > 0 && c.get(i + lt) == Some(&'@') && is_uuid_at(&c, i + lt + 1) {
+            let end = i + lt + 1 + 37;
+            out.push((MENTION, i, end));
+            i = end;
+        } else if c[i] == '@'
+            && c.get(i + 1)
+                .is_some_and(|n| n.is_alphanumeric() || *n == '_')
+        {
+            let mut end = i + 1;
+            while end < c.len() && (c[end].is_alphanumeric() || matches!(c[end], '_' | '-' | '.')) {
+                end += 1;
+            }
+            // 이름 끝의 문장부호(「@이름.」)는 이름이 아니다.
+            while end > i + 2 && matches!(c[end - 1], '-' | '.') {
+                end -= 1;
+            }
+            out.push((MENTION, i, end));
+            i = end;
+        } else if c[i].is_whitespace() {
+            let start = i;
+            while i < c.len() && c[i].is_whitespace() {
+                i += 1;
+            }
+            if !out.is_empty() && i < c.len() {
+                out.push((' ', start, i));
+            }
+        } else {
+            out.push((c[i], i, i + 1));
+            i += 1;
+        }
+    }
+    out
+}
+
+fn find_norm(body: &[(char, usize, usize)], quote: &str) -> Result<(usize, usize), &'static str> {
+    let q: Vec<char> = norm(quote).into_iter().map(|(ch, _, _)| ch).collect();
+    if q.is_empty() || q.len() > body.len() {
+        return Err("quote_not_found");
+    }
+    let mut hit: Option<usize> = None;
+    for b in 0..=body.len() - q.len() {
+        if body[b..b + q.len()]
+            .iter()
+            .map(|(ch, _, _)| ch)
+            .eq(q.iter())
+        {
+            if hit.is_some() {
+                return Err("quote_ambiguous");
+            }
+            hit = Some(b);
+        }
+    }
+    hit.map(|b| (body[b].1, body[b + q.len() - 1].2))
+        .ok_or("quote_not_found")
+}
+
+/// C2 — 옮긴 글자(`quote`)를 원문에서 찾아 글자 구간 [start, end) 으로 바꾼다. 견주기는 [`norm`] 꼴로 한다.
+/// 한 곳에서만 찾혀야 한다 — 없으면 `quote_not_found`, 여러 곳이면 `quote_ambiguous`(더 길게 옮기라는 뜻), 구간이 상한을 넘으면 `bad_span`.
+/// 옮긴 글자가 프롬프트 이스케이프(`&lt;`·`&amp;`)를 달고 왔을 수 있어, 그대로 못 찾으면 한 번 풀어서 다시 찾는다.
+pub fn find_quote(body: &str, quote: &str) -> Result<(usize, usize), &'static str> {
+    let nb = norm(body);
+    let found = match find_norm(&nb, quote) {
+        Err("quote_not_found") => {
+            let plain = quote.replace("&lt;", "<").replace("&amp;", "&");
+            if plain == quote {
+                Err("quote_not_found")
+            } else {
+                find_norm(&nb, &plain)
+            }
+        }
+        other => other,
+    }?;
+    if found.1 - found.0 > SPAN_MAX {
+        return Err("bad_span");
+    }
+    Ok(found)
 }
 
 /// 구간을 정한다 — 없으면 글 전체(상한 안일 때만). 공백뿐인 구간은 받지 않는다.
@@ -375,7 +500,15 @@ pub(super) fn refused(code: &str) -> String {
         }
         "source_hidden" => "the source author can no longer see that channel",
         "source_forbidden" => "you cannot see the channel of that source message",
-        "span_required" => "the source is long — give add.span {start, end}",
+        "span_required" => {
+            "the source is long — give add.quote (characters copied from the source)"
+        }
+        "quote_not_found" => {
+            "add.quote was not found in the source message — copy the characters exactly as written there"
+        }
+        "quote_ambiguous" => {
+            "add.quote matches more than one place in the source message — copy a longer piece"
+        }
         "bad_span" => "add.span is out of the source text or covers only whitespace",
         "unknown_step" => "add.stepId is not a step of this thread's plan",
         "unknown_supersedes" => "add.supersedes has an id that is not a decision of this thread",
@@ -461,7 +594,14 @@ pub(super) async fn write(
     if !sees(&mut tx, &me.id, &channel).await? {
         return Ok(Err("source_forbidden"));
     }
-    let (s, e) = match resolve_span(&body, add.span) {
+    let span = match &add.quote {
+        Some(q) => match find_quote(&body, q) {
+            Ok(v) => Some(v),
+            Err(c) => return Ok(Err(c)),
+        },
+        None => add.span,
+    };
+    let (s, e) = match resolve_span(&body, span) {
         Ok(v) => v,
         Err(c) => return Ok(Err(c)),
     };

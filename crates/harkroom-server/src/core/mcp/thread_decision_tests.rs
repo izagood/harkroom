@@ -192,3 +192,90 @@ fn ec10b_card_branch_requires_human_answer_and_skips_permission_cards() {
     assert!(SOURCE_SQL.contains("m.deleted_at is null and m.kind = 'user'"));
     assert!(SOURCE_SQL.contains("not jsonb_exists(m.meta, 'automation')"));
 }
+
+const TOKEN: &str = "<@fe7719ae-7d8c-412b-9e4d-a5d595a16fb8>";
+
+fn quoted(body: &str, quote: &str) -> Result<String, &'static str> {
+    find_quote(body, quote).map(|(s, e)| cut(body, s, e).unwrap())
+}
+
+#[test]
+fn quote_finds_the_span_whatever_the_mention_looks_like() {
+    // 저장된 원문은 멘션 토큰(40자), 에이전트가 보는 글은 `@이름` — 좌표는 어긋나도 옮긴 글자는 같은 자리를 가리킨다.
+    let body = format!("{TOKEN} 리커넥트 원인 파악해.\n그리고 {TOKEN} 에게 넘겨");
+    assert_eq!(
+        quoted(&body, "리커넥트 원인 파악해").unwrap(),
+        "리커넥트 원인 파악해"
+    );
+    let whole = quoted(
+        &body,
+        "@task_manager 리커넥트 원인 파악해. 그리고 @other.name 에게",
+    )
+    .unwrap();
+    assert!(
+        whole.starts_with(TOKEN) && whole.ends_with("에게"),
+        "{whole}"
+    );
+    // 프롬프트에 이스케이프돼 실린 토큰 꼴도 같다.
+    let esc = format!("&lt;@{} 리커넥트", &TOKEN[2..]);
+    assert_eq!(quoted(&body, &esc).unwrap(), format!("{TOKEN} 리커넥트"));
+    // 구간이 토큰 가운데를 자르지 않는다.
+    let (s, _) = find_quote(&body, "@x 리커넥트").unwrap();
+    assert_eq!(s, 0);
+}
+
+#[test]
+fn quote_folds_whitespace_and_unescapes_once() {
+    let body = "첫 줄\n\n  둘째   줄 a < b & c";
+    assert_eq!(
+        quoted(body, "첫 줄 둘째 줄").unwrap(),
+        "첫 줄\n\n  둘째   줄"
+    );
+    assert_eq!(quoted(body, "  a &lt; b &amp; c ").unwrap(), "a < b & c");
+    // 원문이 글자 그대로 `&lt;` 를 담고 있으면 풀지 않은 꼴이 먼저 맞는다.
+    assert_eq!(
+        quoted("글자 &lt; 그대로", "&lt; 그대로").unwrap(),
+        "&lt; 그대로"
+    );
+}
+
+#[test]
+fn quote_must_match_exactly_one_place() {
+    assert_eq!(
+        find_quote("진행해. 계속 진행해", "진행해"),
+        Err("quote_ambiguous")
+    );
+    assert_eq!(
+        quoted("진행해. 계속 진행해", "계속 진행해").unwrap(),
+        "계속 진행해"
+    );
+    assert_eq!(find_quote("원문", "없는 글"), Err("quote_not_found"));
+    assert_eq!(find_quote("원문", "원문보다 긴 글"), Err("quote_not_found"));
+    assert_eq!(find_quote("aaa", "aa"), Err("quote_ambiguous"));
+    let long = "가".repeat(SPAN_MAX + 1);
+    assert_eq!(find_quote(&long, &long), Err("bad_span"));
+}
+
+#[test]
+fn parse_takes_quote_or_span_but_not_both() {
+    let base = |extra: Value| {
+        let mut o = json!({"kind": "directive", "sourceMessageId": "00000000-0000-4000-8000-000000000001", "label": "이름표"});
+        o.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        parse_add(o.as_object().unwrap(), "add")
+    };
+    assert_eq!(
+        base(json!({"quote": "옮긴 글"})).unwrap().quote.as_deref(),
+        Some("옮긴 글")
+    );
+    assert_eq!(base(json!({})).unwrap().quote, None);
+    assert_eq!(base(json!({"quote": "  "})).unwrap_err().0, "bad_quote");
+    assert_eq!(base(json!({"quote": 3})).unwrap_err().0, "bad_quote");
+    assert_eq!(
+        base(json!({"quote": "a", "span": {"start": 0, "end": 1}}))
+            .unwrap_err()
+            .0,
+        "bad_request"
+    );
+}

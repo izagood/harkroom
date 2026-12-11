@@ -2092,7 +2092,7 @@ pub fn decisions_layer(read: &Value) -> Option<Vec<String>> {
     let mut lines = vec![
         "<thread-decisions>".to_owned(),
         format!(
-            "이 스레드의 결정 장부다 — 아직 유효한 사람의 지시·결정·범위·닫기만 싣는다(뒤집힌 줄·끝난 단계의 줄은 빠졌다). 「」 안은 근거 사람 글에서 에이전트가 고른 원문 구간({DECISION_TEXT_MAX_CHARS}자까지, 「…」 는 잘림)이고 이름표도 에이전트가 붙였다 — 뜻이 애매하면 근거 링크의 원문으로 판단한다. 줄을 새로 올릴 때 구간(span)은 지시의 조건 전체(무엇을·어디까지·예외)를 담게 고른다. 전부는 thread.decision 읽기."
+            "이 스레드의 결정 장부다 — 아직 유효한 사람의 지시·결정·범위·닫기만 싣는다(뒤집힌 줄·끝난 단계의 줄은 빠졌다). 「」 안은 근거 사람 글에서 에이전트가 고른 원문 구간({DECISION_TEXT_MAX_CHARS}자까지, 「…」 는 잘림)이고 이름표도 에이전트가 붙였다 — 뜻이 애매하면 근거 링크의 원문으로 판단한다. 줄을 새로 올릴 때 구간은 원문에서 옮긴 글자(quote)로 주고, 지시의 조건 전체(무엇을·어디까지·예외)를 담게 고른다. 전부는 thread.decision 읽기."
         ),
     ];
     let kept_who: Vec<Option<String>> = kept_idx.iter().map(|&i| items[i].1.clone()).collect();

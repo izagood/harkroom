@@ -184,6 +184,11 @@ async fn ledger_validates_sources_and_reads_spans() {
         code(&call(&a, add(&m1, json!({ "span": { "start": 0, "end": 999 } }))).await),
         "bad_span"
     );
+    // C2 — 옮긴 글자가 원문에 없으면 줄을 쓰지 않는다.
+    assert_eq!(
+        code(&call(&a, add(&m1, json!({ "quote": "원문에 없는 글자 zzqx" }))).await),
+        "quote_not_found"
+    );
     assert_eq!(
         code(&call(&a, add(&m1, json!({ "stepId": "s9" }))).await),
         "unknown_step"
