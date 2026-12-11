@@ -109,6 +109,14 @@ pub fn dump(b: &DumpBundle, harness: AgentHarness) -> Dumped {
         }
         human.extend(words);
     }
+    // 요지판 층은 사람 말 층 바로 뒤(턴 준비와 같은 묶음).
+    let board = crate::mcp::thread_facts_lines(&layers);
+    if !board.is_empty() {
+        if !human.is_empty() {
+            human.push(String::new());
+        }
+        human.extend(board);
+    }
     let plan = layer("thread-plan");
     let parent = crate::mcp::parent_plan_lines(&layers);
     let note = layer("thread-note");

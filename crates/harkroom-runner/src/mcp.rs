@@ -92,6 +92,11 @@ pub fn thread_decisions_lines(layers: &[TurnContextLayer]) -> Vec<String> {
     server_only_layer_lines(layers, "thread-decisions")
 }
 
+/// 요지판 층(`thread-facts` — 에이전트가 완료 보고로 남긴 사실·조건·출처). 로컬 조립 없음 — 옛 서버·줄 없음이면 빈 목록.
+pub fn thread_facts_lines(layers: &[TurnContextLayer]) -> Vec<String> {
+    server_only_layer_lines(layers, "thread-facts")
+}
+
 /// 서버에만 있는 층을 줄로 — `<name>` 으로 열고 `</name>` 으로 닫힌 블록일 때만.
 fn server_only_layer_lines(layers: &[TurnContextLayer], name: &str) -> Vec<String> {
     let (open, close) = (format!("<{name}>\n"), format!("\n</{name}>"));

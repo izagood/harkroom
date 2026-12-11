@@ -972,6 +972,16 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
                 }
                 human = Some(both);
             }
+            // 요지판 층도 서버 층만 — 사람 말 층 바로 뒤에 싣는다(같은 스레드 공통 층).
+            let board = crate::mcp::thread_facts_lines(layers);
+            if !board.is_empty() {
+                let mut both = human.take().unwrap_or_default();
+                if !both.is_empty() {
+                    both.push(String::new());
+                }
+                both.extend(board);
+                human = Some(both);
+            }
         }
         if let (true, Some(served)) = (full_note || full_plan, served) {
             match served {
