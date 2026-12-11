@@ -621,6 +621,7 @@ fn main() {
         eprintln!("콘솔 종료 신호 처리를 걸지 못했다: {e}");
     }
     let watch_poll = Arc::clone(&poll);
+    let drain_slots = shutdown_slots.clone();
     let _ = std::thread::Builder::new()
         .name("signal-watch".into())
         .spawn(move || {
@@ -628,6 +629,8 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(200));
             }
             eprintln!("[main] 종료 시그널 — 폴을 멈추고 도는 턴을 마친 뒤 물러난다");
+            // 도는 턴은 끝까지 두지만, 사람을 기다리는(관문) 턴은 접는다 — 새 러너가 화면·중계를 가져가 아무도 답할 수 없다.
+            drain_slots.begin_drain();
             watch_poll.stop();
         });
 

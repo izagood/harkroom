@@ -671,3 +671,28 @@ fn codex_said_finds_first_turn_rollout_by_workspace() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// s1(앱 업데이트 고아 턴): 물러나기 전부터 관문에서 사람을 기다리던 턴은 물러나기(`begin_drain`)가 서면 감시 루프의
+/// 거둠 확인이 열린다 — 관문이 아닌 턴은 열리지 않는다(끝까지 돈다).
+#[test]
+fn drain_opens_the_reclaim_check_only_for_a_turn_awaiting_a_human() {
+    use crate::turn_attempt_account::MentionSlots;
+    use crate::turn_attempt_live::LiveTurn;
+    let slots = MentionSlots::default();
+    let opened = slots.open("m1");
+    let slot = opened.slot();
+    let link = NoLink;
+    let client = HarkroomMcpClient::new(&link, "t");
+    let make = probe_make(config(&client, slot.clone()));
+    let watch = Watch::default();
+    let mut p = make(&watch, &notice("a"), &ctx("a", 1, 1));
+    let live = Arc::new(LiveTurn::default());
+    slot.bind(Some(live.clone()));
+    let f = p.fence.as_mut().unwrap();
+    slots.begin_drain();
+    assert!(!(f.lost)(), "관문이 아닌 턴은 물러나기에도 끝까지 돈다");
+    crate::turn_watch::lock_watch(&watch).end.awaiting_human = true;
+    assert!((f.lost)(), "사람을 기다리는 턴은 접는다");
+    assert!(slot.stopping());
+    assert!(!live.fenced_out());
+}

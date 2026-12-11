@@ -564,3 +564,31 @@ fn kill_all_skips_slots_without_a_running_pty() {
     let _opened = slots.open("m1");
     assert_eq!(slots.kill_all(), 0);
 }
+
+/// s1(앱 업데이트 고아 턴): 물러나기(drain)에 들어간 러너에서 사람을 기다리는 턴만 물러남으로 접는다 — 표지는 `begin_drain`
+/// 하나로 서고, 그 뒤에 연 슬롯도 같은 표지를 본다. 물러남은 `operator` [중단]이고 임대 잃음이 아니다.
+#[test]
+fn fold_if_draining_folds_only_gated_turns_after_begin_drain() {
+    let slots = MentionSlots::default();
+    let opened = slots.open("m1");
+    let s = opened.slot();
+    let live = Arc::new(crate::turn_attempt_live::LiveTurn::default());
+    s.bind(Some(Arc::clone(&live)));
+    assert!(!s.fold_if_draining(true), "물러나기 전에는 사람을 부른다");
+    assert!(!s.stopping());
+    slots.begin_drain();
+    assert!(s.draining());
+    assert!(!s.fold_if_draining(false), "관문이 아닌 턴은 끝까지 돈다");
+    assert!(!s.stopping());
+    assert!(s.fold_if_draining(true));
+    assert!(s.stopping());
+    assert_eq!(live.canceled_by().as_deref(), Some(SHUTDOWN_CANCELED_BY));
+    assert!(!live.fenced_out());
+    assert!(s.fold_if_draining(true), "두 번 불러도 접힌 그대로");
+    let later = slots.open("m2");
+    assert!(later.slot().draining(), "물러나기 뒤에 연 슬롯도 같은 표지");
+    assert!(
+        !LiveSlot::default().draining(),
+        "따로 만든 슬롯은 물러나기와 무관"
+    );
+}
