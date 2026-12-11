@@ -61,6 +61,8 @@ pub enum GateRequeueKind {
     Queued,
     /// 계정 관문 표식이 지워졌다(사람이 다른 터미널에서 지났다).
     Passed,
+    /// 러너가 물러나는 중이라 사람을 기다리지 않고 넘겼다(s141 ①) — 넘겨받는 러너가 같은 멘션을 다시 돌린다.
+    Handover,
 }
 
 /// 정본 `end` 중 관문 몫(`gateNoticed`·`gateHeld`·`gateRequeue`·`cancelGateWatch`).
@@ -142,6 +144,16 @@ pub trait GateIo {
     fn needs_attention(&mut self, screen: &str, ranks: GateRanks);
     /// 정본 `console.error` 몫.
     fn log(&mut self, line: &str);
+    /// 러너가 물러나는 중인가(s141 ①, 실구현은 [`crate::drain_state::draining`]). 기본은 아니다.
+    fn draining(&self) -> bool {
+        false
+    }
+    /// 사람 손을 기다리기 시작했다 — 물러나기가 **나중에** 시작돼도 감시 루프가 이 턴을 넘길 수 있게 적는다. 기본은 아무것도 안 한다.
+    fn note_awaiting_human(&mut self) {}
+    /// 이 턴을 넘긴다(접고 다음 러너가 다시 돌린다). 기본은 [`GateIo::reclaim`].
+    fn hand_over(&mut self, end: &mut EndState) {
+        self.reclaim(end);
+    }
 }
 
 /// 정본 `callHuman` — 사람 손을 부른다. 이 턴은 여기서 끝나지 않는다(PTY 는 살아 있다).
@@ -153,8 +165,18 @@ pub fn call_human(
     kind: AttentionKind,
     io: &mut impl GateIo,
 ) {
-    end.awaiting_human = true;
     let quiet = kind == AttentionKind::StartupQuiet;
+    // s141 ① — 물러나는 러너에서는 사람을 부르지 않는다: 이 러너의 터미널 중계는 새 러너가 붙으면 서버가 지워서 사람이 물음에
+    // 닿지 못한다. 통지·터미널 열기 없이 접고 넘긴다(느린 시작은 사람 할 일이 없으니 그대로 기다린다).
+    if !quiet && io.draining() {
+        gate.requeue = Some(GateRequeueKind::Handover);
+        io.log(
+            "러너가 물러나는 중이라 사람을 기다리지 않는다 — 턴을 접고 넘겨받는 러너에게 맡긴다",
+        );
+        io.hand_over(end);
+        return;
+    }
+    end.awaiting_human = true;
     let startup = kind == AttentionKind::Startup;
     // 폴더 신뢰 물음은 계정 관문이 아니다 — 통지 코드만 가르고, 표식·원장(PTY 를 하나만 기다리게 하는 장치)은 시작 관문과 같이 쓴다.
     let trust = startup && looks_like_folder_trust(screen);
@@ -201,6 +223,7 @@ pub fn call_human(
             }
         }
     }
+    io.note_awaiting_human();
     io.needs_attention(screen, ctx.ranks);
     io.log(&format!(
         "사람 손이 필요하다({}, 계정={}) — 앱이 이 세션의 터미널을 연다",

@@ -627,6 +627,8 @@ fn main() {
             while !STOP_SIGNAL.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(200));
             }
+            // s141 ① — 사람 손을 기다리는 턴은 마칠 수 없다(새 러너가 붙으면 터미널 중계가 지워진다) → 넘기게 표지를 세운다.
+            harkroom_runner::drain_state::begin();
             eprintln!("[main] 종료 시그널 — 폴을 멈추고 도는 턴을 마친 뒤 물러난다");
             watch_poll.stop();
         });

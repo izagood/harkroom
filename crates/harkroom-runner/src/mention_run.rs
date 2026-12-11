@@ -53,6 +53,11 @@ pub trait TurnAttempt {
         is_last_account: bool,
         delivered: &mut bool,
     ) -> Result<TurnOk, Self::Err>;
+    /// 물러나는 러너가 이 멘션의 턴을 넘겼다(s141 ①) — 결말은 펜스 잃음처럼 접는다: 시도로 세지 않고, 읽음·실패 글 없이 임대만
+    /// 놓는다. 넘겨받는 러너가 같은 멘션을 다시 돌린다. 기본은 아니다.
+    fn handed_over(&self) -> bool {
+        false
+    }
 }
 
 /// runOne 이 결말 밖에서 하는 일.
@@ -196,7 +201,11 @@ fn run_body<T, D>(
                 .log(&switch_log_line(&mention_id, from, to, why));
         },
     );
-    let fenced = launch.claim.as_ref().is_some_and(|c| c.fenced());
+    let handed_over = turn.handed_over();
+    if handed_over {
+        deps.log("러너가 물러나는 중이라 사람을 기다리던 턴을 넘겼다 — 읽음 처리하지 않고 넘겨받는 러너가 다시 돌린다");
+    }
+    let fenced = handed_over || launch.claim.as_ref().is_some_and(|c| c.fenced());
 
     let (end, api_error) = match result {
         Err(_empty) => {

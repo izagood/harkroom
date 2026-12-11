@@ -301,6 +301,10 @@ struct HumanIo<'x> {
     post: Option<&'x PostGateFailFn<'x>>,
     relay: Option<&'x crate::turn_attempt_relay::RelayAttempt<'x>>,
     key: &'x str,
+    /// 이 멘션의 신호 자리 — 사람 기다림·넘김 표지를 적는다(s141 ①).
+    slot: &'x LiveSlot,
+    /// 러너가 물러나는 중인가(실물은 [`crate::drain_state::draining`]).
+    draining: bool,
 }
 
 impl crate::turn_gate::GateIo for HumanIo<'_> {
@@ -333,6 +337,16 @@ impl crate::turn_gate::GateIo for HumanIo<'_> {
     }
     fn log(&mut self, line: &str) {
         eprintln!("[mentionTurn] {}: {line}", self.key);
+    }
+    fn draining(&self) -> bool {
+        self.draining
+    }
+    fn note_awaiting_human(&mut self) {
+        self.slot.note_awaiting_human();
+    }
+    /// 넘김 표지를 세우고 물러남과 같은 거둠 길을 탄다 — 감시 루프의 펜스 확인(`stopping`)이 SIGTERM 한다.
+    fn hand_over(&mut self, _end: &mut crate::turn_end::EndState) {
+        self.slot.hand_over();
     }
 }
 
@@ -1168,6 +1182,10 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         }
     }
 
+    fn handed_over(&self) -> bool {
+        self.slot.handed_over()
+    }
+
     fn bind_live(&mut self, live: Option<Arc<LiveTurn>>) {
         if live.is_some() {
             // 시도마다 새 감시 자리 — 앞 시도의 끝 상태(API 오류·종료·발화·정지 표지)와 화면 꼬리가 이 시도 판정에
@@ -1744,11 +1762,12 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             mention_id: c.cause.clone(),
             session_key: ctx.session_id.clone().unwrap_or_else(|| self.key.clone()),
         };
-        let (human_watch, human_post, human_relay, human_key) = (
+        let (human_watch, human_post, human_relay, human_key, human_slot) = (
             watch.clone(),
             self.post_gate_fail.as_ref(),
             args.relay,
             self.key.clone(),
+            self.slot.clone(),
         );
         // 관문 해소 표시(2-c) — 프롬프트가 들어가면 이 시도가 세운 시작 관문 통지 줄에 ✅ 를 단다(실패는 로그만).
         let (gate_ref, react_gate, react_key) =
@@ -1767,6 +1786,8 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 post: human_post,
                 relay: human_relay,
                 key: &human_key,
+                slot: &human_slot,
+                draining: crate::drain_state::draining(),
             };
             crate::turn_gate::call_human(
                 &mut w.end,

@@ -122,6 +122,10 @@ pub struct SpawnArgs<'x> {
 pub trait AttemptParts {
     /// 이 시도의 [`LiveTurn`] 을 펜스 잃음·[중단] 듣기에 건다. `None` 이면 놓는다(앞 시도의 것이 다음 시도를 막지 않게).
     fn bind_live(&mut self, live: Option<Arc<LiveTurn>>);
+    /// 물러나는 러너가 이 멘션의 턴을 넘겼는가(s141 ①). 기본은 아니다.
+    fn handed_over(&self) -> bool {
+        false
+    }
     /// lane 판 경고 한 줄을 스레드 진행 줄로 올린다(정본 `deps.harkroom.progress(channelId, notice, anchor)`). 실패해도 턴은
     /// 간다 — 구현은 로그만 남긴다.
     fn lane_notice(&mut self, _target: &MentionTarget, _body: &str) {}
@@ -515,6 +519,10 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
 
 impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> TurnAttempt for PtyTurnAttempt<'_, L, N, P> {
     type Err = AttemptError;
+
+    fn handed_over(&self) -> bool {
+        self.parts.borrow().handed_over()
+    }
 
     fn run(
         &mut self,
