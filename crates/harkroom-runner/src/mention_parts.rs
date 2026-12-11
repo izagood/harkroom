@@ -1204,6 +1204,28 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         };
         let fail = || fail_with(false);
         let mut new_id = crate::link::random_uuid;
+        let mut record = self.store.get(&self.key);
+        if let Some(r) = record.as_mut()
+            && crate::turn_prep::adopt_materialized_session(r, |h, id| {
+                // 판정할 길이 있는 하네스만(claude) — 대화형 턴 settle 과 같은 판정.
+                h == crate::adapter::AgentHarness::ClaudeCode
+                    && acc.config_dir.as_deref().is_some_and(|d| {
+                        crate::account_assign::shared::claude_session_file_exists(id, d)
+                    })
+            })
+        {
+            eprintln!(
+                "[mentionTurn] {}: 「첫 턴」 기록인데 세션 파일이 이미 있다 — 이어받기(-r)로 고친다",
+                self.key
+            );
+            if let Err(e) = self.store.put(&self.key, r.clone()) {
+                eprintln!(
+                    "[mentionTurn] {}: 세션 기록을 저장하지 못했다(이번 턴은 이어받는다): {}",
+                    self.key,
+                    e.kind()
+                );
+            }
+        }
         let prepared = prepare_turn(
             &mut self.io,
             PrepareInput {
@@ -1213,7 +1235,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                     account: acc.name.as_deref(),
                     pool: acc.pool.as_deref(),
                 },
-                record: self.store.get(&self.key),
+                record,
                 new_workspace_dir: &self.new_workspace_dir,
                 me_id: &self.me_id,
                 handles: &self.handles,

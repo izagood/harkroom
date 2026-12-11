@@ -393,3 +393,51 @@ fn codex_without_pools_keeps_old_record() {
     assert_eq!(r.claude_account, None);
     assert_eq!(r.claude_pool, Some(None));
 }
+
+#[test]
+fn adopt_materialized_session_resumes_first_turn_record_with_file() {
+    // 대화형 턴이 남긴 「첫 턴」 기록 + 멘션 턴이 만든 세션 파일 → 이어받기로 고친다(충돌 재현: 12-11).
+    let mut r = SessionRecord {
+        turns_run: 0,
+        ..rec(AgentHarness::ClaudeCode)
+    };
+    assert!(!resumable(&r));
+    let mut asked = None;
+    assert!(adopt_materialized_session(&mut r, |h, id| {
+        asked = Some((h, id.to_string()));
+        true
+    }));
+    assert_eq!(asked, Some((AgentHarness::ClaudeCode, "old".to_string())));
+    assert_eq!(r.turns_run, 1);
+    assert!(resumable(&r));
+    // 다음 턴은 새 세션이 아니라 이어받기다.
+    let s = choose_turn_session(r, false, &mut ids());
+    assert!(!s.is_first_turn);
+    assert_eq!(s.rec.session_id.as_deref(), Some("old"));
+}
+
+#[test]
+fn adopt_materialized_session_leaves_other_records() {
+    // 파일이 없으면 그대로(같은 id 로 첫 턴을 다시 시도한다).
+    let mut r = SessionRecord {
+        turns_run: 0,
+        ..rec(AgentHarness::ClaudeCode)
+    };
+    assert!(!adopt_materialized_session(&mut r, |_, _| false));
+    assert_eq!(r.turns_run, 0);
+    // 이미 이어받는 기록은 묻지도 않는다.
+    let mut r = rec(AgentHarness::ClaudeCode);
+    assert!(!adopt_materialized_session(&mut r, |_, _| panic!(
+        "묻지 않는다"
+    )));
+    assert_eq!(r.turns_run, 3);
+    // id 가 없으면(codex 발견 전) 묻지 않는다.
+    let mut r = SessionRecord {
+        turns_run: 0,
+        session_id: None,
+        ..rec(AgentHarness::Codex)
+    };
+    assert!(!adopt_materialized_session(&mut r, |_, _| panic!(
+        "묻지 않는다"
+    )));
+}
