@@ -1466,6 +1466,23 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             self.omp_home.as_deref(),
             self.codex_home.as_deref(),
         );
+        // s141 ② — 기록은 「첫 턴」인데 그 세션 파일이 이미 있으면 새로 만들기(`--session-id`)는 반드시 충돌한다 → 이어받기로.
+        // 프롬프트·기억·계획판은 위에서 첫 턴 꼴(전문)로 이미 지었다 — 여기서는 명령(이어받기 플래그)만 바뀐다.
+        let harness = self.harness;
+        let config_dir = acc.config_dir.clone();
+        let (healed, did) = crate::turn_prep::heal_materialized(prepared.session, |id| {
+            harness == crate::adapter::AgentHarness::ClaudeCode
+                && config_dir.as_deref().is_some_and(|d| {
+                    crate::account_assign::shared::claude_session_file_exists(id, d)
+                })
+        });
+        prepared.session = healed;
+        if did {
+            eprintln!(
+                "[mentionTurn] {}: 기록은 첫 턴인데 세션 파일이 이미 있다 — 새로 만들지 않고 이어받는다",
+                self.key
+            );
+        }
         let session_id = prepared.session.rec.session_id.clone();
         // lane 턴의 키 받기 전 판정 재료 — 시도 경로가 lane 일 때만 쓴다. pi 스레드 홈은 위에서 지은 것(lane 러너의 pi 만).
         let lane_pre = Some(crate::turn_attempt_run::LanePre {

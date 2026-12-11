@@ -393,3 +393,35 @@ fn codex_without_pools_keeps_old_record() {
     assert_eq!(r.claude_account, None);
     assert_eq!(r.claude_pool, Some(None));
 }
+
+/// s141 ② — 첫 턴 기록 + 세션 파일 있음 → 이어받기. 깨움 새 세션·이미 이어받는 턴·id 없음·파일 없음은 그대로.
+#[test]
+fn heal_materialized_only_for_stale_first_turn_with_file() {
+    let first = |turns_run: u64, id: Option<&str>| TurnSession {
+        rec: SessionRecord {
+            session_id: id.map(str::to_string),
+            turns_run,
+            ..rec(AgentHarness::ClaudeCode)
+        },
+        stored: rec(AgentHarness::ClaudeCode),
+        fresh_wake: false,
+        is_first_turn: turns_run == 0 || id.is_none(),
+    };
+    let (s, did) = heal_materialized(first(0, Some("S")), |id| id == "S");
+    assert!(did && !s.is_first_turn && s.rec.turns_run == 1);
+    assert_eq!(s.rec.session_id.as_deref(), Some("S"));
+
+    let (s, did) = heal_materialized(first(0, Some("S")), |_| false);
+    assert!(!did && s.is_first_turn && s.rec.turns_run == 0);
+    let (s, did) = heal_materialized(first(0, None), |_| true);
+    assert!(!did && s.is_first_turn);
+    let (s, did) = heal_materialized(first(2, Some("S")), |_| panic!("이어받는 턴은 묻지 않는다"));
+    assert!(!did && !s.is_first_turn && s.rec.turns_run == 2);
+    let mut wake = first(0, Some("NEW"));
+    wake.fresh_wake = true;
+    let (s, did) = heal_materialized(wake, |_| true);
+    assert!(
+        !did && s.is_first_turn,
+        "깨움 새 세션은 새 id 라 건드리지 않는다"
+    );
+}
