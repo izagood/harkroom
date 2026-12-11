@@ -105,7 +105,9 @@ pub const POST_TOOLS: &[&str] = &[
 ];
 
 /// `MENTION_DENY_TOOLS` — auto 멘션 턴에서 빼는 내장 도구(답할 사람이 없는 선택 화면).
-pub const MENTION_DENY_TOOLS: &[&str] = &["AskUserQuestion"];
+/// `Workflow` 는 auto 모드에서도 매번 권한 확인창을 띄운다 — 사람이 없는 턴이 그 창에서 30분 무발화로 멈췄다(s141 ③).
+/// 여러 하위 에이전트는 `Agent` 를 한 응답에 여럿 부르는 것으로 같은 일을 한다.
+pub const MENTION_DENY_TOOLS: &[&str] = &["AskUserQuestion", "Workflow"];
 
 pub const MERGE_DENY_RULES: &[&str] = &[
     "Bash(gh pr merge:*)",

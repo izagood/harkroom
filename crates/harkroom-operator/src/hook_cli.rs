@@ -5,7 +5,7 @@
 //! - `pretool`(구독형): 승인된 정확한 명령이면 allow, 그 밖은 결정 없음(무출력). 오퍼레이터에 묻기 전에 `validate_exact_command` 로 거른다.
 //! - `lane`(API 키): allow 를 **내지 않는다** — 결정 없음 또는 deny. 입력을 못 읽으면 deny(fail-closed).
 //! - `tail`(codex 꼬리 막기): 이 채널 규칙에 좁게 맞으면 결정 없음, 승인 낱말을 건드리면 deny, 그 밖 결정 없음. 못 읽으면 deny.
-//! - `permission`: allow 를 내지 않는다 — 변수 경로 rm·AskUserQuestion 만 deny, 세 번째 거절부터 멈추라는 문구.
+//! - `permission`: allow 를 내지 않는다 — 변수 경로 rm·AskUserQuestion·Workflow 만 deny, 세 번째 거절부터 멈추라는 문구.
 //! - `notify`: `permission_prompt` 일 때만 시각 한 줄.
 use std::sync::LazyLock;
 
@@ -31,6 +31,7 @@ pub const LANE_HOOK_TAIL_REASON: &str = "harkroom: this command contains an owne
 pub const PERMISSION_STOP_AFTER: u32 = 3;
 pub const PERMISSION_RM_REASON: &str = "harkroom: this rm targets a path built from shell variables, which needs interactive approval — and no human is at this terminal. Rewrite it so the path is checked or literal: use ${VAR:?} for every variable in the path (e.g. rm -rf \"${P:?}/sub\"), or write the absolute path literally. Then run it again.";
 pub const PERMISSION_ASK_REASON: &str = "harkroom: no human is at this terminal, so AskUserQuestion cannot be answered. Choose yourself and continue. If the decision truly belongs to a person, ask with the harkroom message.ask tool (a card in the thread) instead.";
+pub const PERMISSION_WORKFLOW_REASON: &str = "harkroom: no human is at this terminal, so the Workflow tool's confirmation cannot be answered. Do not use Workflow in this turn. To run several sub-agents in parallel, call the Agent tool several times in one response instead, and wait for their results before you finish.";
 pub const PERMISSION_STOP_REASON: &str = "harkroom: this turn has hit repeated permission denials. Stop retrying: report what you were trying to do and what was blocked with the harkroom message.fail tool, then end the turn.";
 
 /// JS 의 `\s`·`trim` 공백(WhiteSpace + LineTerminator). Rust `char::is_whitespace` 와 달리 U+0085 는 빼고 U+FEFF 는 넣는다.
@@ -306,6 +307,8 @@ pub fn notify_gate_line(raw: &str, now_ms: f64) -> Option<String> {
 pub enum PermissionKind {
     RmVariablePath,
     AskUserQuestion,
+    /// 무인 턴에서 확인창을 띄우는 `Workflow`(s141 ③) — 러너는 `--disallowedTools` 로도 빼지만 그 칸이 새도 여기서 막는다.
+    Workflow,
     Other,
 }
 
@@ -314,6 +317,7 @@ impl PermissionKind {
         match self {
             PermissionKind::RmVariablePath => "rm_variable_path",
             PermissionKind::AskUserQuestion => "ask_user_question",
+            PermissionKind::Workflow => "workflow",
             PermissionKind::Other => "other",
         }
     }
@@ -339,6 +343,13 @@ pub fn classify_permission_request(raw: &str) -> Option<PermissionClass> {
         return Some(PermissionClass {
             tool,
             kind: PermissionKind::AskUserQuestion,
+            program: None,
+        });
+    }
+    if tool == "Workflow" {
+        return Some(PermissionClass {
+            tool,
+            kind: PermissionKind::Workflow,
             program: None,
         });
     }
@@ -384,6 +395,7 @@ pub fn decide_permission_hook(
         }
         PermissionKind::RmVariablePath => Some(permission_deny(PERMISSION_RM_REASON)),
         PermissionKind::AskUserQuestion => Some(permission_deny(PERMISSION_ASK_REASON)),
+        PermissionKind::Workflow => Some(permission_deny(PERMISSION_WORKFLOW_REASON)),
     };
     Some((c, decision))
 }
@@ -705,6 +717,11 @@ mod tests {
         };
         let (_, d) = decide_permission_hook(&ask, 0).unwrap();
         assert_eq!(msg(&d.unwrap()), PERMISSION_ASK_REASON);
+        // s141 ③ — 무인 턴의 Workflow 확인창(실물: decision none → 확인창 → 30분 무발화).
+        let wf = json!({ "tool_name": "Workflow", "tool_input": { "script": "x" } }).to_string();
+        let (c, d) = decide_permission_hook(&wf, 0).unwrap();
+        assert_eq!(c.kind.as_str(), "workflow");
+        assert_eq!(msg(&d.unwrap()), PERMISSION_WORKFLOW_REASON);
         let (_, d) = decide_permission_hook(&bash("rm $X"), 1).unwrap();
         assert_eq!(msg(&d.unwrap()), PERMISSION_RM_REASON);
         let (_, d) = decide_permission_hook(&bash("rm $X"), 2).unwrap();
