@@ -146,6 +146,8 @@ pub struct McpWrites {
     pub note: Option<PgPool>,
     /// `thread.decision`(EC5) 쓰기 — `thread_decision::THREAD_DECISION_PRIVILEGES`.
     pub decision: Option<PgPool>,
+    /// 요지판(`message.report` 의 `facts` 칸) 쓰기 — `thread_fact::THREAD_FACT_PRIVILEGES`.
+    pub fact: Option<PgPool>,
     /// `thread.title` 쓰기 — `thread_title::THREAD_TITLE_PRIVILEGES`.
     pub title: Option<PgPool>,
     /// `thread.plan` 읽기(S5.4 A4a) — 읽기 풀에 `thread_plan_read::THREAD_PLAN_READ_PRIVILEGES` 가 다 있을 때만 참. 쓰기 풀은 쓰지 않는다.
