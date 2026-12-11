@@ -3361,6 +3361,28 @@ async fn main() {
         }
         _ => None,
     };
+    // 요지판 — `message.report` 의 `facts` 칸 쓰기. 잠금: 쓰기 풀에 `THREAD_FACT_PRIVILEGES` 가 다 있을 때만(없으면 그 줄만 `unavailable`).
+    let fact_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::mcp::thread_fact as f;
+            match write::missing_in(w, f::THREAD_FACT_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: thread fact writes off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: thread fact writes off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // 스레드 자동 제목 2단계 — MCP `thread.title`·사람 `PUT/DELETE /threads/{rootId}/title`. 잠금: 쓰기 풀에 `THREAD_TITLE_PRIVILEGES` 가 다 있을 때만.
     let title_write = match &state.write {
         Some(w) => {
@@ -6086,6 +6108,7 @@ async fn main() {
                 grant: grant_write,
                 note: note_write,
                 decision: decision_write,
+                fact: fact_write,
                 title: title_write.clone(),
                 plan_read: thread_plan_read_on,
                 plan_write,
