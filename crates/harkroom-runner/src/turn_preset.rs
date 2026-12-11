@@ -836,6 +836,29 @@ mod tests {
     }
 
     #[test]
+    fn claude_rules_auto_denies_unanswerable_tools() {
+        // 무인 멘션 턴에서 확인 화면을 띄우는 내장 도구는 거부 목록(`--allowedTools` 앞)에 있어야 한다 —
+        // 구독형·API 키 lane 둘 다.
+        for lane in [false, true] {
+            let a = RuleArgs {
+                operator_bin: "/op",
+                provider_lane: lane,
+                ..Default::default()
+            };
+            let r =
+                claude::permission_rules(TurnMode::Mention, MentionPermission::Auto, &a).unwrap();
+            let allow_at = r.iter().position(|x| x == "--allowedTools").unwrap();
+            for t in ["AskUserQuestion", "Workflow"] {
+                let i = r
+                    .iter()
+                    .position(|x| x == t)
+                    .unwrap_or_else(|| panic!("{t} 없음"));
+                assert!(i < allow_at, "{t} 가 거부 목록 밖");
+            }
+        }
+    }
+
+    #[test]
     fn claude_rules_lane_adds_deny_and_base_allow() {
         let a = RuleArgs {
             operator_bin: "/op",
