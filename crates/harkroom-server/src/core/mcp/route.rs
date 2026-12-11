@@ -680,21 +680,57 @@ fn admit_refused(tool: &str, pre: &Pre<'_>, headers: &axum::http::HeaderMap) -> 
     !runner_complete
 }
 
-/// 앞부분 판정 — `Some(답)` 이면 그 거절을 도구 답으로 싣는다. `Err(())` 은 확인을 못 했다(→ TS).
+/// [`pre_admit`] 이 확인을 끝내지 못한 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreErr {
+    /// Rust 가 판정할 수 없는 꼴(키링 없는 가드에 비밀이 걸린 에이전트) — 예전처럼 넘긴다(→ `unsupported_call`).
+    Defer,
+    /// 아직 아무것도 쓰기 전에 DB 를 읽지 못했다(풀 타임아웃 등) — 쉬었다가 다시 볼 수 있다.
+    DbRead,
+    /// 쓰기(유출 기록) 도중 DB 오류 — 다시 돌면 기록이 겹칠 수 있어 다시 돌지 않는다.
+    DbWrite,
+}
+
+/// [`pre_admit`] 이 [`PreErr::DbRead`] 로 끝날 때 쉬는 시간(밀리초) — [`super::db_retry::GAPS_MS`] 와 같다.
+const PRE_DB_GAPS_MS: [u64; 2] = super::db_retry::GAPS_MS;
+
+/// [`pre_admit`] 을 부르고, DB 읽기가 실패하면 [`PRE_DB_GAPS_MS`] 만큼 쉬며 다시 본다. 끝내 DB 에 닿지 못하면 `Err(DbRead|DbWrite)`.
+async fn pre_admit_retry(
+    pre: &Pre<'_>,
+    headers: &axum::http::HeaderMap,
+    tool: &str,
+    args: &serde_json::Value,
+) -> Result<Option<String>, PreErr> {
+    let mut gaps = PRE_DB_GAPS_MS.iter();
+    loop {
+        match pre_admit(pre, headers, tool, args).await {
+            Err(PreErr::DbRead) => match gaps.next() {
+                Some(ms) => tokio::time::sleep(std::time::Duration::from_millis(*ms)).await,
+                None => return Err(PreErr::DbRead),
+            },
+            other => return other,
+        }
+    }
+}
+
+/// 앞부분 판정 — `Some(답)` 이면 그 거절을 도구 답으로 싣는다. `Err` 은 확인을 못 했다 — [`PreErr`] 로 까닭을 가른다.
+/// DB 오류를 `Defer` 로 돌려주면 「인자를 고쳐라」는 `unsupported_call` 이 되므로(r9 실측: 쓰기 풀 고갈 때 몰려 났다) 반드시 `Db*` 로 돌려준다.
 async fn pre_admit(
     pre: &Pre<'_>,
     headers: &axum::http::HeaderMap,
     tool: &str,
     args: &serde_json::Value,
-) -> Result<Option<String>, ()> {
+) -> Result<Option<String>, PreErr> {
     if admit_refused(tool, pre, headers) {
         return Ok(None);
     }
     // 키링이 없는 가드: 이 에이전트에게 걸린 비밀이 없으면 검사할 것이 없다(TS 가드도 찾지 못한다). 있으면 키링이 있는 쪽(TS)에 묻는다.
     if let Some(g) = pre.leak.filter(|g| !g.is_on())
-        && g.has_needles(pre.agent_id).await.map_err(|_| ())?
+        && g.has_needles(pre.agent_id)
+            .await
+            .map_err(|_| PreErr::DbRead)?
     {
-        return Err(());
+        return Err(PreErr::Defer);
     }
     if let Some(g) = pre.leak.filter(|g| g.is_on()) {
         // TS 는 `arguments ?? {}` 를 본다 — null 이면 글이 없다.
@@ -702,7 +738,7 @@ async fn pre_admit(
         let hits = g
             .find_in_texts(pre.agent_id, &texts)
             .await
-            .map_err(|_| ())?;
+            .map_err(|_| PreErr::DbRead)?;
         if !hits.is_empty() {
             let who = crate::core::leak_guard::LeakActor {
                 agent_id: pre.agent_id,
@@ -712,7 +748,7 @@ async fn pre_admit(
             };
             g.record(&who, &hits, &format!("mcp:{tool}"))
                 .await
-                .map_err(|_| ())?;
+                .map_err(|_| PreErr::DbWrite)?;
             let err = serde_json::json!({ "error": {
                 "code": crate::core::leak_guard::SECRET_IN_BODY_CODE,
                 "message": crate::core::leak_guard::SECRET_IN_BODY_MESSAGE,
@@ -744,7 +780,7 @@ async fn pre_admit(
             .bind(&job_id)
             .fetch_optional(pool)
             .await
-            .map_err(|_| ())?;
+            .map_err(|_| PreErr::DbRead)?;
         return Ok(bg_gate_rest(pre.agent_id, row, tool, args).map(|e| e.to_string()));
     }
     Ok(None)
@@ -845,7 +881,8 @@ pub async fn serve_pre(
         .cloned()
         .unwrap_or(serde_json::Value::Null);
     // 앞부분(leakGuard·회차 허용 목록)은 Rust 가 한다. 거절이면 TS 에 묻지 않고 답한다(TS 가 다시 기록하지 않게).
-    match pre_admit(pre, headers, name, &args).await {
+    // DB 에 닿지 못한 것은 「다시 불러라」(`temporarily_unavailable`)로 답한다 — 넘기면 「인자를 고쳐라」(`unsupported_call`)가 된다.
+    match pre_admit_retry(pre, headers, name, &args).await {
         Ok(Some(text)) => {
             return Some(super::respond::sse(
                 &id,
@@ -853,7 +890,10 @@ pub async fn serve_pre(
             ));
         }
         Ok(None) => {}
-        Err(()) => return None,
+        Err(PreErr::DbRead | PreErr::DbWrite) => {
+            return Some(super::respond::sse(&id, &super::db_retry::pre_failed(name)));
+        }
+        Err(PreErr::Defer) => return None,
     }
     let admitted = match local_admit(pre, headers, name) {
         Some(a) => {
@@ -1278,6 +1318,82 @@ mod tests {
                 })
             );
         }
+    }
+
+    fn dead_pool() -> sqlx::PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(100))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .unwrap()
+    }
+
+    /// 비밀 값 검사의 DB 읽기가 실패하면 「넘김」(→ `unsupported_call`)이 아니라 DB 읽기 실패다(r9: 쓰기 풀 고갈 때 몰림).
+    #[tokio::test]
+    async fn pre_admit_db_error_is_not_defer() {
+        let g = crate::core::leak_guard::LeakGuard::without_keyring(dead_pool());
+        let pre = Pre {
+            leak: Some(&g),
+            agent_id: "00000000-0000-0000-0000-000000000001",
+            ..Pre::NONE
+        };
+        let r = pre_admit(
+            &pre,
+            &axum::http::HeaderMap::new(),
+            "inbox.poll",
+            &serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(r, Err(PreErr::DbRead));
+    }
+
+    /// 앞부분이 DB 에 끝내 닿지 못하면 도구를 부르지 않고 `temporarily_unavailable` 로 답한다 — 넘기지 않는다.
+    #[tokio::test]
+    async fn serve_pre_answers_temporarily_unavailable_on_pre_admit_db_error() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let g = crate::core::leak_guard::LeakGuard::without_keyring(dead_pool());
+        let pre = Pre {
+            leak: Some(&g),
+            agent_id: "00000000-0000-0000-0000-000000000001",
+            ..Pre::NONE
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let answer = move |_: &'static str, _: serde_json::Value| -> AnswerFut {
+            c.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Some("{\"ok\":true}".to_owned()) })
+        };
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(
+            axum::http::header::ACCEPT,
+            "application/json, text/event-stream".parse().unwrap(),
+        );
+        h.insert(
+            axum::http::header::CONTENT_TYPE,
+            "application/json".parse().unwrap(),
+        );
+        let body = br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"channel.list","arguments":{}}}"#;
+        let ci = axum::extract::ConnectInfo("127.0.0.1:1".parse().unwrap());
+        let t = tokio::time::Instant::now();
+        let res = serve_pre(ci, &h, body, &["channel.list"], &answer, &pre)
+            .await
+            .expect("DB 실패는 넘기지 않고 답한다");
+        let text = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(text.contains("temporarily_unavailable"), "{text}");
+        assert!(!text.contains("unsupported_call"), "{text}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "도구는 부르지 않는다");
+        // 쉬는 시간(250+750ms)만큼 다시 봤다.
+        assert!(
+            t.elapsed() >= std::time::Duration::from_millis(1000),
+            "{:?}",
+            t.elapsed()
+        );
     }
 
     #[test]
