@@ -21,7 +21,7 @@
 //! 답 모양: `{doc, layers:[{name, chars}]}` — `chars` 는 UTF-16 길이(프롬프트 예산 단위).
 use crate::auth::Account;
 use crate::core::turn_context_doc::{
-    HumanWordsWindow, decisions_layer, human_words_lines_with, parent_plan_layer,
+    HumanWordsWindow, decisions_layer, facts_layer, human_words_lines_with, parent_plan_layer,
     thread_note_layer, thread_plan_layer,
 };
 use serde_json::{Value, json};
@@ -105,6 +105,8 @@ pub struct Ec6 {
     pub undisposed: Option<std::collections::HashSet<String>>,
     /// EC9 — 최근 창 두 질의(채팅 최근 N · 내 일 로그 최근 M). 보조라 못 읽으면 `None`(층 없음).
     pub recent: Option<crate::core::turn_context_recent::RecentWindow>,
+    /// 요지판 읽기 답(`{facts, omitted}`). 보조라 못 읽으면 `None`(층 없음).
+    pub board: Option<Value>,
 }
 
 /// [`compose_with`] + EC6 — 사람 말 층은 원문 창(6,000자 · 처분 안 된 말 먼저 · 권한·머지 카드 답 한 줄)으로, 그 앞에 결정 장부 층.
@@ -146,6 +148,9 @@ pub fn compose_ec6(
     });
     if let Some(l) = human_words_lines_with(&human_rows, &card_rows, &window) {
         blocks.push(("human-words", l.join("\n")));
+    }
+    if let Some(l) = ec6.board.as_ref().and_then(facts_layer) {
+        blocks.push(("thread-facts", l.join("\n")));
     }
     let note_v = note.get("note").filter(|n| n.is_object()).map(|n| {
         let mut n = n.clone();
@@ -247,6 +252,7 @@ pub async fn answer(
             decisions: super::thread_decision::read_for(read, &me.id, &root, false).await,
             undisposed: super::disposal::undisposed_ids(read, &root).await,
             recent: crate::core::turn_context_recent::read_window(read, &me.id, &root).await,
+            board: super::thread_fact::read_for(read, &root, false).await,
         }
     } else {
         Ec6::default()
