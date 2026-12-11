@@ -38,6 +38,8 @@ MEMORY_REDUP_GRANTS=('select, insert, delete on agent_memory_chunk' 'insert, del
 MEASURE_GRANTS=('insert on measure_event')
 # EC5 결정 장부 — `thread_decision::THREAD_DECISION_PRIVILEGES`.
 THREAD_DECISION_GRANTS=('select, insert, update on thread_decision')
+# 요지판 — `thread_fact::THREAD_FACT_PRIVILEGES`.
+THREAD_FACT_GRANTS=('select, insert, update on thread_fact')
 # 스레드 자동 제목 — `thread_title::THREAD_TITLE_PRIVILEGES`(+ 이벤트 수열).
 THREAD_TITLE_GRANTS=('select, insert, update on thread_title' 'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
 # X5a 하네스 집합 쓰기 — `for update of c` 가 agent_config UPDATE 칸 하나를 요구한다(시험 끝의 첫 하네스 바꾸기도 이 칸).
@@ -204,6 +206,7 @@ grants_for() {
     measure) echo MEASURE_GRANTS ;;
     thread_decision_db) echo THREAD_DECISION_GRANTS ;;
     disposal_db) echo THREAD_DECISION_GRANTS ;;
+    thread_fact_db) echo THREAD_FACT_GRANTS ;;
     thread_title_db) echo THREAD_TITLE_GRANTS ;;
     agent_harness) echo AGENT_HARNESS_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
@@ -284,6 +287,7 @@ TESTS=(
   thread_results_db
   ref_previews_db
   disposal_db
+  thread_fact_db
   thread_title_db
   db_retry
   deny_accounts
