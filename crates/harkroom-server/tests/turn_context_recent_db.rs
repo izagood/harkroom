@@ -94,4 +94,32 @@ async fn window_counts_plain_posts_per_stream() {
     let ids: Vec<&str> = w.work.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, vec![w1.as_str(), w2.as_str()]);
     assert_eq!(w.work[0].handle, "ec9_me");
+    assert_eq!((w.fail_total, w.chat_dups), (0, 0));
+    assert!(w.fail_last.is_none());
+
+    // C1 — 실패 줄은 채팅 칸·생략 수를 차지하지 않고, 되풀이된 같은 글은 가장 새 것만 남는다.
+    const FAIL: &str = "insert into message(channel_id, author_id, body, kind, thread_root_id, lane, meta) \
+         values ($1::uuid, $2::uuid, $3, 'user', $4::uuid, 'human', '{\"kind\":\"failure\"}'::jsonb) returning id::text";
+    one(&pool, FAIL, &[&ch, &other, "막힘 1", &root]).await;
+    for _ in 0..3 {
+        one(
+            &pool,
+            POST,
+            &[&ch, &other, "같은 보고", "user", &root, "human"],
+        )
+        .await;
+    }
+    let w = read_window(&pool, &me, &root).await.unwrap();
+    assert_eq!(w.chat_total, RECENT_CHAT_N + extra + 3);
+    assert_eq!(w.chat.len() as i64, RECENT_CHAT_N);
+    assert_eq!(w.chat_dups, 2);
+    assert_eq!(w.chat.iter().filter(|r| r.body == "같은 보고").count(), 1);
+    assert!(w.chat.iter().all(|r| !r.body.starts_with("막힘")));
+    assert_eq!(w.fail_total, 1);
+    // 실패 뒤에 답이 섰으니 실패 줄은 싣지 않는다.
+    assert!(w.fail_last.is_none());
+    let last = one(&pool, FAIL, &[&ch, &me, "막힘 2", &root]).await;
+    let w = read_window(&pool, &me, &root).await.unwrap();
+    assert_eq!(w.fail_total, 2);
+    assert_eq!(w.fail_last.map(|r| r.id), Some(last));
 }
