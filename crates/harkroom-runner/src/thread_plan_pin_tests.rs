@@ -91,7 +91,9 @@ fn indents_steps_folds_done_groups_and_escapes_one_line() {
     // EC2: 자유 글 next 는 턴에 싣지 않고, 단계 상태에서 뽑은 줄만 싣는다.
     assert!(!text.contains("러너 붙이기"));
     assert!(
-        text.contains("\n다음(단계 상태에서 뽑음): 시작 가능 s5 · 막힘 s2\n"),
+        text.contains(
+            "\n다음(단계 상태에서 뽑음): 시작 가능 s5 「혼자 ready」 · 막힘 s2 「P2 도구」\n"
+        ),
         "{text}"
     );
 }
@@ -265,7 +267,16 @@ fn member_without_own_steps_gets_groups_only() {
         json!({ "derived": d }),
     );
     let lines = render_plan_body(&s, ME);
-    assert!(!lines.join("\n").contains("ttt"), "{lines:?}");
+    // 「다음」 줄은 앞 3개의 제목 머리(24자)만 싣는다 — 단계 줄(전문)은 여전히 없다.
+    let body: Vec<&String> = lines.iter().filter(|l| !l.starts_with("다음(")).collect();
+    assert!(!body.iter().any(|l| l.contains("ttt")), "{lines:?}");
+    assert!(
+        lines.iter().any(
+            |l| l.contains("진행 s1 「s1 ttttttttttttttttttttt…」 s2 「")
+                && l.contains("」 s4 s5 s6 s7 s8 외 52")
+        ),
+        "{lines:?}"
+    );
     assert!(
         lines.last().unwrap().starts_with("▶ g1 묶음")
             || lines.last().unwrap().contains("g1 묶음 — 단계 60개(▶60)"),
@@ -764,7 +775,7 @@ fn next_line_is_derived_from_step_states() {
     let text = render_plan_body(&s, ME).join("\n");
     assert!(!text.contains("옛 지시"), "{text}");
     assert!(
-        text.contains("다음(단계 상태에서 뽑음): 진행 s1 s2 s3 s4 s5 s6 s7 s8 외 2 · 막힘 s11\n"),
+        text.contains("다음(단계 상태에서 뽑음): 진행 s1 「s1 ttttttttttttttttttttt…」 s2 「s2 ttttttttttttttttttttt…」 s3 「s3 ttttttttttttttttttttt…」 s4 s5 s6 s7 s8 외 2 · 막힘 s11 「s11 tttttttttttttttttttt…」\n"),
         "{text}"
     );
     // 진행·시작 가능·막힘이 하나도 없으면 줄을 싣지 않는다.
