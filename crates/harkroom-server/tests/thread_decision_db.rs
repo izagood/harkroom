@@ -254,7 +254,7 @@ async fn ledger_validates_sources_and_reads_spans() {
     assert!(!ids.contains(&first_id.as_str()));
     assert_eq!(
         r["omitted"],
-        json!({ "superseded": 1, "stepDone": 1, "sourceDeleted": 0 })
+        json!({ "superseded": 1, "stepDone": 1, "sourceDeleted": 0, "answered": 0 })
     );
     let all = call(
         &a,
@@ -632,4 +632,92 @@ async fn ledger_returns_existing_row_for_duplicate() {
     assert_eq!(dup["duplicate"], true, "{dup}");
     assert_eq!(dup["id"], next["id"]);
     assert_eq!(count().await, 5);
+}
+
+/// C3 — 한 번짜리(`until: answered`) 줄은 근거 글 뒤에 **그 줄을 올린 에이전트**의 완료 보고가 이 스레드에 서면 읽기에서 빠진다.
+/// 다른 에이전트의 보고·근거 글보다 앞선 보고·다른 스레드의 보고·보고가 아닌 답은 닫지 않는다. standing 줄은 보고가 서도 남는다.
+#[tokio::test]
+async fn ledger_drops_answered_lines_once_the_raiser_reports() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let read = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => read.clone(),
+    };
+    let h = mk(&read, "c3_h", "human").await;
+    let a = mk(&read, "c3_a", "agent").await;
+    let b = mk(&read, "c3_b", "agent").await;
+    let ch = channel(&read, "c3-pub", false, &[]).await;
+    let root = say(&read, &ch, None, &h.id, "root", json!({})).await;
+    let report = json!({ "kind": "report", "report": { "checks": ["c"] } });
+    // 근거 글보다 앞선 a 의 보고 — 답이 아니다.
+    say(&read, &ch, Some(&root), &a.id, "앞선 보고", report.clone()).await;
+    let once = say(
+        &read,
+        &ch,
+        Some(&root),
+        &h.id,
+        "그림으로 그려 줘",
+        json!({}),
+    )
+    .await;
+    let keep = say(&read, &ch, Some(&root), &h.id, "push 는 하지 마", json!({})).await;
+
+    let call = |who: &Account, args: Value| {
+        let (read, w, who) = (read.clone(), w.clone(), who.clone());
+        async move { inner(&answer(&read, Some(&w), &who, &args).await.unwrap()) }
+    };
+    let add = |src: &str, until: Option<&str>| {
+        let mut a = json!({ "kind": "directive", "sourceMessageId": src, "label": "라벨" });
+        if let Some(u) = until {
+            a["until"] = json!(u);
+        }
+        json!({ "threadRootId": root, "add": a })
+    };
+    let one_off = call(&a, add(&once, Some("answered"))).await;
+    assert_eq!(one_off["ok"], true, "{one_off}");
+    let standing = call(&a, add(&keep, None)).await;
+    assert_eq!(standing["ok"], true, "{standing}");
+    let ids = |v: &Value| -> Vec<String> {
+        v["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // 닫지 않는 것들: 다른 에이전트의 보고 · a 의 보통 답 · 다른 스레드에 선 a 의 보고.
+    say(&read, &ch, Some(&root), &b.id, "b 보고", report.clone()).await;
+    say(&read, &ch, Some(&root), &a.id, "보통 답", json!({})).await;
+    say(&read, &ch, None, &a.id, "다른 스레드 보고", report.clone()).await;
+    let r = call(&a, json!({ "threadRootId": root })).await;
+    assert_eq!(ids(&r).len(), 2, "{r}");
+    assert_eq!(r["decisions"][0]["until"], "answered", "{r}");
+    assert_eq!(r["omitted"]["answered"], 0, "{r}");
+
+    // a 의 완료 보고가 서면 한 번짜리 줄만 빠진다.
+    let done = say(&read, &ch, Some(&root), &a.id, "끝", report.clone()).await;
+    let r = call(&a, json!({ "threadRootId": root })).await;
+    assert_eq!(ids(&r), [standing["id"].as_str().unwrap()], "{r}");
+    assert_eq!(r["omitted"]["answered"], 1, "{r}");
+    let all = call(
+        &a,
+        json!({ "threadRootId": root, "includeSuperseded": true }),
+    )
+    .await;
+    assert_eq!(ids(&all).len(), 2, "{all}");
+    assert_eq!(all["decisions"][0]["answered"], true, "{all}");
+
+    // 보고 글이 지워지면 줄은 다시 보인다(행을 고치지 않고 읽을 때 판정한다).
+    sqlx::query("update message set deleted_at = now() where id = $1::uuid")
+        .bind(&done)
+        .execute(&read)
+        .await
+        .unwrap();
+    let r = call(&a, json!({ "threadRootId": root })).await;
+    assert_eq!(ids(&r).len(), 2, "{r}");
 }

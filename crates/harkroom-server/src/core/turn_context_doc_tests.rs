@@ -918,3 +918,25 @@ fn s137_decisions_header_asks_for_whole_condition() {
     assert!(out.contains("조건 전체"), "{out}");
     assert!(out.contains(&format!("「{}…」", "가".repeat(120))), "{out}");
 }
+
+/// C3 — 답이 서면 닫히는 한 번짜리 줄은 그 수명을 꼬리에 적는다. standing 줄에는 붙지 않는다.
+#[test]
+fn c3_decisions_layer_marks_one_off_lines() {
+    let row = |until: Option<&str>| {
+        let mut r = serde_json::json!({
+            "kind": "directive", "label": "이름표", "text": "원문",
+            "span": {"start": 0, "end": 2}, "sourceMessageId": "00000000-0000-4000-8000-000000000001"});
+        if let Some(u) = until {
+            r["until"] = serde_json::json!(u);
+        }
+        r
+    };
+    let one = decisions_layer(&serde_json::json!({"decisions": [row(Some("answered"))]}))
+        .unwrap()
+        .join("\n");
+    assert!(one.contains("한 번짜리"), "{one}");
+    let std = decisions_layer(&serde_json::json!({"decisions": [row(None)]}))
+        .unwrap()
+        .join("\n");
+    assert!(!std.contains("한 번짜리"), "{std}");
+}

@@ -10,6 +10,8 @@
 //! - 중복(s119 P1): 같은 근거 글·같은 종류에 구간이 겹치는 살아 있는 줄이 있으면 새로 넣지 않고 그 줄 id 를 `duplicate: true` 로 돌려준다.
 //! - 뒤집기: `supersedes` 의 옛 줄(같은 스레드, 아직 안 뒤집힘)에 새 줄 id 를 찍는다. 뒤집힌 줄은 읽기에서 빠진다(`includeSuperseded` 로 볼 수 있다).
 //! - 단계 범위: `stepId` 가 있는 줄은 그 단계가 계획판에서 끝(done)이거나 지워졌으면 읽기에서 빠진다(행은 남는다).
+//! - 수명(C3, 마이그 255 `lifespan`, 도구 칸 `until`): `answered` 줄은 근거 글 뒤에 **그 줄을 올린 에이전트의 완료 보고**(`meta.kind = 'report'`)가
+//!   이 스레드에 서면 읽기에서 빠진다(행은 남는다). 문구는 보지 않는다 — 줄을 올리는 쪽이 수명을 적고 서버는 보고 글이 섰는지만 본다.
 //! - 쓰기 풀은 [`THREAD_DECISION_PRIVILEGES`] 가 다 있을 때만 붙는다(`main.rs`). 읽기는 읽기 풀로 한다.
 use super::respond::text_result;
 use super::tools::err;
@@ -34,6 +36,8 @@ pub const ACTIVE_MAX: i64 = 200;
 pub const SUPERSEDES_MAX: usize = 16;
 
 const KINDS: &[&str] = &["directive", "decision", "scope", "close"];
+/// C3 — 줄의 수명. 마이그 255 의 check 와 같다.
+const UNTILS: &[&str] = &["standing", "answered"];
 
 /// EC10b — 카드 답 꼴인가(SQL 조건, 별칭 `m`): 답(`meta.ask.answeredWith`)이 적혔고 글쓴이가 사람이 아니다(카드는 에이전트가 세운다 —
 /// 사람 글이 `meta.ask` 를 실어도 이 갈래로 읽지 않는다).
@@ -130,8 +134,8 @@ const LOCK_OLD_SQL: &str = "select d.id::text, d.superseded_by is not null, \
 
 const INSERT_SQL: &str = concat!(
     "insert into thread_decision (thread_root_id, kind, source_message_id, span_start, span_end, source_edited_at, \
-       label, step_id, author_id, supersedes) \
-     values ($1::uuid, $2, $3::uuid, $4, $5, $6::timestamptz, $7, $8, $9::uuid, $10::uuid[]) \
+       label, step_id, author_id, supersedes, lifespan) \
+     values ($1::uuid, $2, $3::uuid, $4, $5, $6::timestamptz, $7, $8, $9::uuid, $10::uuid[], $11) \
      returning id::text, ",
     crate::iso!("created_at")
 );
@@ -152,6 +156,7 @@ const SUPERSEDE_SQL: &str = "update thread_decision set superseded_by = $2::uuid
      where id = any($1::uuid[]) and superseded_by is null";
 
 /// 읽기 — 한 스레드의 줄 전부(오래된 것부터). 근거 글 본문·채널은 같이 읽는다.
+/// 끝 두 칸(C3): 수명, 그리고 `answered` 줄에 답이 섰는가 — 근거 글 뒤에 그 줄을 올린 에이전트의 완료 보고가 이 스레드에 있다.
 const LIST_SQL: &str = concat!(
     "select d.id::text, d.kind, d.source_message_id::text, d.span_start, d.span_end, d.label, d.step_id, \
        d.author_id::text, d.supersedes::text[], d.superseded_by::text, ",
@@ -161,7 +166,10 @@ const LIST_SQL: &str = concat!(
     ", ",
     source_body!(),
     ", \
-       (m.deleted_at is not null), (m.edited_at is distinct from d.source_edited_at) \
+       (m.deleted_at is not null), (m.edited_at is distinct from d.source_edited_at), d.lifespan, \
+       (d.lifespan = 'answered' and exists(select 1 from message r \
+          where coalesce(r.thread_root_id, r.id) = d.thread_root_id and r.author_id = d.author_id \
+            and r.deleted_at is null and r.meta->>'kind' = 'report' and r.created_at > m.created_at)) \
      from thread_decision d join message m on m.id = d.source_message_id \
      where d.thread_root_id = $1::uuid order by d.created_at, d.id"
 );
@@ -179,6 +187,8 @@ pub struct Add {
     pub label: String,
     pub step: Option<String>,
     pub supersedes: Vec<String>,
+    /// C3 — 수명(`standing` 기본 · `answered` = 답이 서면 닫힘).
+    pub until: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -323,6 +333,11 @@ pub(super) fn parse_add(a: &Map<String, Value>, at: &str) -> Result<Add, (&'stat
             "supersedes takes at most {SUPERSEDES_MAX} ids"
         )));
     }
+    let until = match a.get("until") {
+        None | Some(Value::Null) => "standing".to_owned(),
+        Some(Value::String(u)) if UNTILS.contains(&u.as_str()) => u.clone(),
+        Some(_) => return Err(bad("until must be standing|answered")),
+    };
     Ok(Add {
         kind,
         source,
@@ -331,6 +346,7 @@ pub(super) fn parse_add(a: &Map<String, Value>, at: &str) -> Result<Add, (&'stat
         label: label.to_owned(),
         step,
         supersedes,
+        until,
     })
 }
 
@@ -672,6 +688,7 @@ pub(super) async fn write(
         .bind(add.step.as_deref())
         .bind(&me.id)
         .bind(&add.supersedes)
+        .bind(&add.until)
         .fetch_one(&mut *tx)
         .await?;
     if !add.supersedes.is_empty() {
@@ -708,26 +725,11 @@ pub struct Row {
     pub source_body: String,
     pub source_deleted: bool,
     pub stale: bool,
+    /// C3 — 수명.
+    pub until: String,
+    /// C3 — `answered` 줄에 답(올린 에이전트의 완료 보고)이 섰다.
+    pub answered: bool,
 }
-
-type ListRow = (
-    String,
-    String,
-    String,
-    i32,
-    i32,
-    String,
-    Option<String>,
-    String,
-    Vec<String>,
-    Option<String>,
-    String,
-    String,
-    String,
-    String,
-    bool,
-    bool,
-);
 
 /// 읽기 결과 — 실을 줄과 빠진 수. `visible` 은 읽는 계정이 근거 채널을 보는지(채널 id → 참/거짓).
 pub fn render(
@@ -736,7 +738,7 @@ pub fn render(
     include_superseded: bool,
     visible: &dyn Fn(&str) -> bool,
 ) -> Value {
-    let (mut superseded, mut step_done, mut gone) = (0, 0, 0);
+    let (mut superseded, mut step_done, mut gone, mut answered) = (0, 0, 0, 0);
     let mut out = Vec::new();
     for r in rows {
         if r.superseded_by.is_some() && !include_superseded {
@@ -749,6 +751,10 @@ pub fn render(
         }
         if r.source_deleted {
             gone += 1;
+            continue;
+        }
+        if r.answered && !include_superseded {
+            answered += 1;
             continue;
         }
         let mut o = Map::new();
@@ -787,6 +793,12 @@ pub fn render(
         if let Some(s) = &r.step {
             o.insert("stepId".into(), json!(s));
         }
+        if r.until != "standing" {
+            o.insert("until".into(), json!(r.until));
+            if r.answered {
+                o.insert("answered".into(), json!(true));
+            }
+        }
         if !r.supersedes.is_empty() {
             o.insert("supersedes".into(), json!(r.supersedes));
         }
@@ -799,32 +811,37 @@ pub fn render(
     }
     json!({
         "decisions": out,
-        "omitted": { "superseded": superseded, "stepDone": step_done, "sourceDeleted": gone },
+        "omitted": { "superseded": superseded, "stepDone": step_done, "sourceDeleted": gone, "answered": answered },
     })
 }
 
 async fn read_rows(read: &PgPool, root: &str) -> sqlx::Result<Vec<Row>> {
-    let rows: Vec<ListRow> = sqlx::query_as(LIST_SQL).bind(root).fetch_all(read).await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| Row {
-            id: r.0,
-            kind: r.1,
-            source: r.2,
-            span: (r.3, r.4),
-            label: r.5,
-            step: r.6,
-            by: r.7,
-            supersedes: r.8,
-            superseded_by: r.9,
-            at: r.10,
-            source_channel: r.11,
-            source_author: r.12,
-            source_body: r.13,
-            source_deleted: r.14,
-            stale: r.15,
+    use sqlx::Row as _;
+    // 칸이 튜플 상한(16)을 넘어 자리 번호로 읽는다 — 순서는 [`LIST_SQL`] 의 select 와 같다.
+    let rows = sqlx::query(LIST_SQL).bind(root).fetch_all(read).await?;
+    rows.iter()
+        .map(|r| {
+            Ok(Row {
+                id: r.try_get(0)?,
+                kind: r.try_get(1)?,
+                source: r.try_get(2)?,
+                span: (r.try_get(3)?, r.try_get(4)?),
+                label: r.try_get(5)?,
+                step: r.try_get(6)?,
+                by: r.try_get(7)?,
+                supersedes: r.try_get(8)?,
+                superseded_by: r.try_get(9)?,
+                at: r.try_get(10)?,
+                source_channel: r.try_get(11)?,
+                source_author: r.try_get(12)?,
+                source_body: r.try_get(13)?,
+                source_deleted: r.try_get(14)?,
+                stale: r.try_get(15)?,
+                until: r.try_get(16)?,
+                answered: r.try_get(17)?,
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// `thread.decision` 답. `write` 가 없으면 쓰기는 `unavailable`(쓰기 역할 GRANT 가 없다).
