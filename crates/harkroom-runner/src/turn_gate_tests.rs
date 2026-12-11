@@ -14,6 +14,10 @@ struct FakeIo {
     logs: Vec<String>,
     /// 관문 통지가 세운 글의 id(서버 응답) — `None` 이면 id 를 모르거나 통지 실패.
     notice_id: Option<String>,
+    /// 러너가 물러나는 중(s141 ①).
+    draining: bool,
+    awaiting_notes: u32,
+    handovers: u32,
 }
 
 impl GateIo for FakeIo {
@@ -45,6 +49,16 @@ impl GateIo for FakeIo {
     }
     fn log(&mut self, line: &str) {
         self.logs.push(line.to_owned());
+    }
+    fn draining(&self) -> bool {
+        self.draining
+    }
+    fn note_awaiting_human(&mut self) {
+        self.awaiting_notes += 1;
+    }
+    fn hand_over(&mut self, end: &mut EndState) {
+        self.handovers += 1;
+        self.reclaim(end);
     }
 }
 
@@ -593,4 +607,87 @@ fn slow_start_then_question_upgrades_notice() {
     t.apply(m.on_data(5_100, READY, &mut NoHooks));
     tick(&mut m, &mut t, 5_101, 8_000);
     assert_eq!(t.reacts, vec![("n-2".to_string(), "✅".to_string())]);
+}
+
+// s141 ① — 물러나는 러너(앱 업데이트로 새 러너가 붙은 옛 러너)의 턴이 확인 물음에 걸리면: 통지·터미널 열기·원장 없이 넘긴다.
+// 실물(12-11 10:10~10:39 KST): 새 러너가 붙자 옛 러너의 터미널 중계가 지워져 아무도 물음에 닿지 못했고 30분 무발화로 끝났다.
+#[test]
+fn draining_runner_hands_over_instead_of_calling_human() {
+    for kind in [
+        AttentionKind::Startup,
+        AttentionKind::Gate,
+        AttentionKind::Unconfirmed,
+    ] {
+        let mut io = FakeIo {
+            ledger: Some(AttentionLedger::default()),
+            can_watch: true,
+            draining: true,
+            ..FakeIo::default()
+        };
+        let (mut end, mut gate) = (live(), GateState::default());
+        call_human(
+            &mut end,
+            &mut gate,
+            &ctx(),
+            "Do you want to proceed?",
+            kind,
+            &mut io,
+        );
+        assert_eq!(gate.requeue, Some(GateRequeueKind::Handover), "{kind:?}");
+        assert_eq!(io.handovers, 1, "{kind:?}");
+        assert_eq!(io.reclaims, 1, "{kind:?}");
+        assert!(end.reclaimed && !end.awaiting_human, "{kind:?}");
+        // 사람에게는 아무것도 가지 않는다 — 닿을 수 없는 터미널을 열라고 하지 않는다.
+        assert!(io.fails.is_empty() && io.attention.is_empty(), "{kind:?}");
+        assert_eq!(
+            (io.marks, io.arms, io.awaiting_notes),
+            (0, 0, 0),
+            "{kind:?}"
+        );
+        assert!(gate.held.is_none(), "{kind:?}");
+        assert!(
+            io.logs.iter().any(|l| l.contains("넘겨받는 러너")),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn draining_runner_still_waits_on_slow_start() {
+    let mut io = FakeIo {
+        draining: true,
+        ..FakeIo::default()
+    };
+    let (mut end, mut gate) = (live(), GateState::default());
+    call_human(
+        &mut end,
+        &mut gate,
+        &ctx(),
+        "",
+        AttentionKind::StartupQuiet,
+        &mut io,
+    );
+    // 느린 시작은 사람 할 일이 없다 — 넘기지 않고 지금처럼 통지만 남긴다.
+    assert_eq!(io.handovers, 0);
+    assert!(gate.requeue.is_none() && !end.reclaimed);
+    assert_eq!(io.fails.len(), 1);
+}
+
+#[test]
+fn live_runner_notes_awaiting_human_for_later_drain() {
+    let mut io = FakeIo::default();
+    let (mut end, mut gate) = (live(), GateState::default());
+    call_human(
+        &mut end,
+        &mut gate,
+        &ctx(),
+        "Allow?",
+        AttentionKind::Gate,
+        &mut io,
+    );
+    // 물러나기 전이면 지금처럼 사람을 부르고, 나중에 물러나기가 시작되면 감시 루프가 넘길 수 있게 적어 둔다.
+    assert_eq!(io.handovers, 0);
+    assert_eq!(io.awaiting_notes, 1);
+    assert_eq!(io.attention.len(), 1);
+    assert!(end.awaiting_human && gate.requeue.is_none());
 }

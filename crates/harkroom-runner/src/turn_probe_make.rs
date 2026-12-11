@@ -595,7 +595,12 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                 fence: Some(FenceCheck {
                     listening: Arc::new(AtomicBool::new(true)),
                     // 임대 잃음 또는 러너 물러남(P2) — 둘 다 같은 거둠·SIGTERM 길이다. 물러남은 임대 잃음 표지를 세우지 않는다.
-                    lost: Box::new(move || slot.fenced_out() || slot.stopping()),
+                    // s141 ① — 물러나는 러너에서 사람을 기다리는 턴도 같은 거둠 길로 넘긴다.
+                    lost: Box::new(move || {
+                        slot.fenced_out()
+                            || slot.stopping()
+                            || slot.hand_over_if_draining(crate::drain_state::draining())
+                    }),
                     on_lost: crate::turn_watch::fence_reclaim(),
                 }),
             }

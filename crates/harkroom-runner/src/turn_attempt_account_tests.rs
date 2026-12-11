@@ -564,3 +564,31 @@ fn kill_all_skips_slots_without_a_running_pty() {
     let _opened = slots.open("m1");
     assert_eq!(slots.kill_all(), 0);
 }
+
+// s141 ① — 감시 루프가 부르는 넘김 판정: 물러나는 중 **이고** 사람을 기다릴 때만 넘긴다. 한 번 넘기면 그대로다.
+#[test]
+fn live_slot_hands_over_only_when_draining_and_awaiting_human() {
+    let slot = LiveSlot::default();
+    assert!(
+        !slot.hand_over_if_draining(true),
+        "사람을 기다리지 않으면 물러나도 끝까지 돈다"
+    );
+    assert!(!slot.stopping() && !slot.handed_over());
+    slot.note_awaiting_human();
+    assert!(
+        !slot.hand_over_if_draining(false),
+        "물러나지 않으면 사람을 기다린다"
+    );
+    assert!(!slot.stopping() && !slot.handed_over());
+    assert!(slot.hand_over_if_draining(true));
+    assert!(slot.stopping() && slot.handed_over());
+    // 다음 시도도 막힌다 — operator 중단이라 사람 [중단] 통지는 없다.
+    let live = Arc::new(LiveTurn::default());
+    slot.bind(Some(Arc::clone(&live)));
+    assert_eq!(live.canceled_by().as_deref(), Some(SHUTDOWN_CANCELED_BY));
+    assert!(live.gate().is_err());
+    assert!(
+        slot.hand_over_if_draining(false),
+        "넘긴 표지는 내려가지 않는다"
+    );
+}

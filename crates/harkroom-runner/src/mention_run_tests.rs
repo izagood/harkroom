@@ -75,6 +75,8 @@ struct Turn {
     script: Vec<(Result<TurnOk, Err>, bool)>,
     seen: Vec<(Option<String>, bool)>,
     targets: Vec<String>,
+    /// 물러나는 러너가 이 턴을 넘겼다(s141 ①).
+    handed_over: bool,
 }
 
 impl TurnAttempt for Turn {
@@ -93,6 +95,9 @@ impl TurnAttempt for Turn {
         *delivered = d;
         out
     }
+    fn handed_over(&self) -> bool {
+        self.handed_over
+    }
 }
 
 fn turn(script: Vec<(Result<TurnOk, Err>, bool)>) -> Turn {
@@ -100,6 +105,7 @@ fn turn(script: Vec<(Result<TurnOk, Err>, bool)>) -> Turn {
         script,
         seen: vec![],
         targets: vec![],
+        handed_over: false,
     }
 }
 
@@ -901,4 +907,26 @@ fn relay_cancel_between_attempts_blocks_next() {
     assert!(relay.is_empty(), "정리 뒤 세션이 닫혔다");
     assert!(!slots.is_open("m7"));
     assert_eq!(d.fails.len(), 1);
+}
+
+// s141 ① — 물러나는 러너가 넘긴 턴(SIGTERM 143 으로 끝남)은 실패가 아니다: 실패 글·읽음 처리 없이 임대만 놓고 시도로 세지 않는다.
+// 읽음으로 두지 않아야 넘겨받는 러너가 같은 멘션을 다시 돌린다.
+#[test]
+fn handed_over_turn_folds_like_fence_without_read_or_failure() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a"), acc("b")],
+        ..Fake::default()
+    };
+    let mut t = turn(vec![(Err(Err::Other("sigterm")), true)]);
+    t.handed_over = true;
+    run_one(&s.ledger, &mut d, &mut t, s.launch);
+    assert!(d.before_fail.is_empty() && d.fails.is_empty() && d.read.is_empty());
+    assert_eq!(d.fenced_notices, 1);
+    assert!(
+        d.logs
+            .iter()
+            .any(|l| l.contains("넘겨받는 러너가 다시 돌린다"))
+    );
+    assert_eq!(s.released.load(Ordering::SeqCst), 1);
 }

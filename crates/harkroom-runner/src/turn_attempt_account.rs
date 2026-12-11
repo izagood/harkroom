@@ -113,6 +113,11 @@ struct SlotState {
     stopping: bool,
     /// 지금 도는 시도의 PTY 손잡이 — 물러날 때 유예가 지나면 그 프로세스 그룹에 SIGKILL 한다. 시도가 끝나면 비운다.
     pty: Option<crate::pty_turn::PtyControls>,
+    /// 이 멘션의 턴이 사람 손(확인 물음·관문)을 기다린다 — 관문 길([`crate::turn_gate::call_human`])이 세운다.
+    awaiting_human: bool,
+    /// 물러나는 러너가 사람을 기다리던 턴을 접고 넘겼다(s141 ①) — 결말은 펜스 잃음처럼 접는다(읽음·실패 글 없음).
+    /// 넘겨받는 러너가 같은 멘션을 처음부터 돌린다. 한 번 서면 내려가지 않는다.
+    handed_over: bool,
 }
 
 impl LiveSlot {
@@ -130,6 +135,45 @@ impl LiveSlot {
     /// 러너가 물러나는 중인가(감시 루프의 거둠 확인).
     pub fn stopping(&self) -> bool {
         self.lock().stopping
+    }
+
+    /// 이 턴이 사람 손을 기다리기 시작했다(관문 길이 부른다).
+    pub fn note_awaiting_human(&self) {
+        self.lock().awaiting_human = true;
+    }
+
+    /// s141 ① — 물러나는 러너의 턴을 넘긴다: 넘김 표지를 세우고 물러남과 같은 거둠 길(`stopping` → SIGTERM)을 탄다.
+    /// 다음 시도도 막힌다(`operator` 중단 — 사람 [중단] 통지는 나가지 않는다).
+    pub fn hand_over(&self) {
+        {
+            let mut st = self.lock();
+            st.handed_over = true;
+            st.stopping = true;
+        }
+        self.cancel(crate::turn_attempt_account::SHUTDOWN_CANCELED_BY);
+    }
+
+    /// 감시 루프 몫 — 러너가 물러나는 중(`draining`)인데 이 턴이 사람을 기다리면 넘긴다. 넘겼으면(이미 넘긴 것 포함) `true`.
+    ///
+    /// 왜: 물러나는 러너의 터미널 중계는 새 러너가 붙으면 서버가 지운다(에이전트당 러너 하나) — 사람이 그 물음에 닿을 길이 없다.
+    /// 기다려 봐야 drain 시한(35분)·무발화 한도까지 그 스레드가 막힌다(12-11 실물).
+    pub fn hand_over_if_draining(&self, draining: bool) -> bool {
+        let due = {
+            let st = self.lock();
+            if st.handed_over {
+                return true;
+            }
+            draining && st.awaiting_human
+        };
+        if due {
+            self.hand_over();
+        }
+        due
+    }
+
+    /// 이 멘션의 턴을 넘겼는가(결말 접기 몫).
+    pub fn handed_over(&self) -> bool {
+        self.lock().handed_over
     }
 
     fn pty(&self) -> Option<crate::pty_turn::PtyControls> {
