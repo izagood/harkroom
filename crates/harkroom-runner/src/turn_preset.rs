@@ -833,6 +833,14 @@ mod tests {
         assert!(r.iter().any(|x| x == PERMISSION_REQUEST_TOOL));
         // 구독형 auto 는 하네스 물음 hook 이 붙는다.
         assert!(r.iter().any(|x| x == "--settings"));
+        // s141 ③ — 사람이 없는 턴에서 확인창을 띄우는 내장 도구는 deny 칸(--allowedTools 앞)에 든다.
+        let deny = &r[1..allow_at];
+        for t in ["AskUserQuestion", "Workflow"] {
+            assert!(
+                deny.iter().any(|x| x == t),
+                "{t} 가 deny 칸에 없다: {deny:?}"
+            );
+        }
     }
 
     #[test]
