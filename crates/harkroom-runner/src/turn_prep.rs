@@ -204,6 +204,30 @@ pub fn resumable(rec: &SessionRecord) -> bool {
     !(rec.turns_run == 0 || rec.session_id.is_none())
 }
 
+/// 「첫 턴」으로 남은 기록인데 그 세션 파일이 이미 디스크에 있으면 이어받기로 고친다(`turns_run` 0 → 1).
+/// 고쳤으면 `true` — 부른 쪽이 기록을 저장한다.
+///
+/// 그대로 두면 `--session-id <같은 id>` 로 새 세션을 만들려다 하네스가 `Session ID … is already in use` 로
+/// 3초 만에 끝나고, 그 충돌은 재시도하지 않으므로 스레드가 같은 실패를 되풀이한다. 그런 기록은 대화형 턴이 세션을
+/// 띄우고 사람이 말하기 전에 끝나 `turns_run` 0 으로 저장한 뒤, 멘션 턴이 그 id 로 세션 파일을 만들었지만 멘션 턴은
+/// 세션 기록을 저장하지 않아서 생긴다. `exists` 는 그 하네스의 세션 파일이 있는가를 답한다(판정할 길이 없으면 `false`).
+pub fn adopt_materialized_session(
+    rec: &mut SessionRecord,
+    exists: impl FnOnce(AgentHarness, &str) -> bool,
+) -> bool {
+    if rec.turns_run != 0 {
+        return false;
+    }
+    let Some(id) = rec.session_id.as_deref() else {
+        return false;
+    };
+    if !exists(rec.harness, id) {
+        return false;
+    }
+    rec.turns_run = 1;
+    true
+}
+
 /// 이 턴의 세션 고르기 결과.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnSession {
