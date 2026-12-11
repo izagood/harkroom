@@ -214,6 +214,15 @@ pub async fn handle(
             } else {
                 super::disposal::Disposal::default()
             };
+            // 요지판 — 완료 보고의 `facts` 칸. 틀린 꼴이면 글을 올리지 않고 거절한다([`super::thread_fact::parse`]).
+            let facts = if tool == "message.report" {
+                match super::thread_fact::parse(&args) {
+                    Ok(f) => f,
+                    Err(refused) => return Some(refused),
+                }
+            } else {
+                Vec::new()
+            };
             let disposal_root = args
                 .get("threadRootId")
                 .and_then(serde_json::Value::as_str)
@@ -328,6 +337,15 @@ pub async fn handle(
                 if !matches!(tool, "message.post" | "message.report") {
                     return Some(r);
                 }
+                // 요지판 — 보고 글이 선 뒤 그 글을 출처로 줄마다 쓴다(거절 답이면 아무것도 안 쓴다).
+                let r = super::thread_fact::after(
+                    writes.fact.as_ref(),
+                    &me,
+                    disposal_root.as_deref(),
+                    &facts,
+                    r,
+                )
+                .await;
                 return Some(
                     super::disposal::after(
                         &pool,

@@ -9,6 +9,10 @@ fn bundle() -> DumpBundle {
             "<thread-decisions>\n- [지시] 예시\n</thread-decisions>",
         ),
         ("human-words", "<human-words>\n사람 말 예시\n</human-words>"),
+        (
+            "thread-facts",
+            "<thread-facts>\n- [결론] 예시\n</thread-facts>",
+        ),
         ("thread-plan", "<thread-plan>\n계획 예시\n</thread-plan>"),
         ("thread-note", "<thread-note>\n메모 예시\n</thread-note>"),
         ("work-facts", "<work-facts>\n- 사실 예시\n</work-facts>"),
@@ -53,6 +57,7 @@ fn layers_go_in_turn_order_before_the_thread() {
         [
             "thread-decisions",
             "human-words",
+            "thread-facts",
             "thread-plan",
             "thread-note",
             "work-facts"
@@ -60,7 +65,8 @@ fn layers_go_in_turn_order_before_the_thread() {
     );
     let at = |s: &str| d.turn.find(s).unwrap_or_else(|| panic!("{s} 없음"));
     assert!(at("<thread-decisions>") < at("<human-words>"));
-    assert!(at("<human-words>") < at("<thread-plan>"));
+    assert!(at("<human-words>") < at("<thread-facts>"));
+    assert!(at("<thread-facts>") < at("<thread-plan>"));
     assert!(at("<thread-plan>") < at("<thread-note>"));
     assert!(at("<thread-note>") < at("<work-facts>"));
     // 스레드 글·부른 글은 층 뒤의 턴 본문에 있다.
