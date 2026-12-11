@@ -21,6 +21,7 @@ fn merges_streams_by_seq_and_counts_real_omissions() {
         chat_total: 40,
         work: vec![row(20, "me", "로그 a")],
         work_total: 1,
+        ..Default::default()
     };
     let l = recent_window_layer(&w).unwrap();
     assert_eq!(l.first().unwrap(), "<recent-window>");
@@ -46,6 +47,7 @@ fn no_omission_line_when_everything_shown() {
         chat_total: 1,
         work: vec![],
         work_total: 0,
+        ..Default::default()
     };
     let l = recent_window_layer(&w).unwrap();
     assert!(!l.iter().any(|x| x.starts_with("(생략")), "{l:?}");
@@ -62,6 +64,7 @@ fn bodies_are_escaped_folded_and_cannot_close_the_tag() {
         chat_total: 2,
         work: vec![],
         work_total: 0,
+        ..Default::default()
     };
     let body = recent_window_layer(&w).unwrap().join("\n");
     assert_eq!(body.matches("</recent-window>").count(), 1, "{body}");
@@ -83,6 +86,7 @@ fn over_budget_drops_oldest_and_adds_to_omitted() {
         work_total: work.len() as i64,
         chat,
         work,
+        ..Default::default()
     };
     let l = recent_window_layer(&w).unwrap();
     let shown = l.iter().filter(|x| x.starts_with("[seq ")).count();
@@ -117,6 +121,7 @@ fn secret_shapes_are_masked() {
         chat_total: 1,
         work: vec![],
         work_total: 0,
+        ..Default::default()
     };
     let body = recent_window_layer(&w).unwrap().join("\n");
     assert!(
@@ -135,4 +140,95 @@ fn queries_count_only_plain_posts_in_their_lane() {
     assert!(WORK_WHERE.contains("m.author_id = $2::uuid"));
     assert!(CHAT_ROWS_SQL.contains("order by m.seq desc limit $3"));
     assert!(WORK_COUNT_SQL.contains(WORK_WHERE));
+}
+
+#[test]
+fn fold_dups_keeps_newest_of_same_author_and_head_and_refills() {
+    let rows = vec![
+        row(1, "lead", "옛 답"),
+        row(2, "lead", "같은   보고\n본문"),
+        row(3, "qa", "같은 보고 본문"),
+        row(4, "lead", "같은 보고 본문"),
+        row(5, "lead", "같은 보고 본문"),
+    ];
+    let (kept, dups) = fold_dups(rows, 3);
+    // 같은 작성자·같은 머리(빈칸 접은 뒤)는 가장 새 seq 5 만 — 다른 작성자의 같은 글은 남고, 빈 자리는 옛 답이 채운다.
+    assert_eq!(
+        kept.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        vec![1, 3, 5]
+    );
+    assert_eq!(dups, 2);
+}
+
+#[test]
+fn fold_dups_does_not_count_old_rows_outside_window() {
+    let rows = (1..=5)
+        .map(|i| row(i, "lead", &format!("답 {i}")))
+        .collect();
+    let (kept, dups) = fold_dups(rows, 2);
+    assert_eq!(kept.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![4, 5]);
+    assert_eq!(dups, 0);
+}
+
+#[test]
+fn long_bodies_differing_after_key_are_folded_but_differing_inside_are_not() {
+    let head = "가".repeat(DUP_KEY_CHARS);
+    let rows = vec![
+        row(1, "lead", &format!("{head}꼬리 a")),
+        row(2, "lead", &format!("{head}꼬리 b")),
+        row(3, "lead", &format!("다{}", "가".repeat(DUP_KEY_CHARS))),
+    ];
+    let (kept, dups) = fold_dups(rows, 5);
+    assert_eq!(kept.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![2, 3]);
+    assert_eq!(dups, 1);
+}
+
+#[test]
+fn failures_take_no_slot_and_only_a_trailing_one_is_shown() {
+    let w = RecentWindow {
+        chat: vec![row(10, "lead", "답")],
+        chat_total: 1,
+        fail_total: 7,
+        chat_dups: 2,
+        fail_last: Some(row(12, "lead", "막힘 <x>")),
+        ..Default::default()
+    };
+    let l = recent_window_layer(&w).unwrap();
+    assert!(l[1].contains("에이전트 답 1/1개"), "{}", l[1]);
+    assert!(
+        l.iter()
+            .any(|x| x.starts_with("(접음: 실패 줄 7개 · 되풀이된 같은 글 2개")),
+        "{l:?}"
+    );
+    assert!(!l.iter().any(|x| x.starts_with("(생략")), "{l:?}");
+    let body = l.join("\n");
+    assert!(
+        body.contains("[seq 12 · 실패(아직 마지막 말) · lead"),
+        "{body}"
+    );
+    assert!(body.contains("막힘 &lt;x>"));
+    // 실패가 마지막 말이 아니면(read_window 가 None 으로 준다) 수만 남는다.
+    let quiet = RecentWindow {
+        fail_last: None,
+        ..w
+    };
+    let l = recent_window_layer(&quiet).unwrap();
+    assert!(!l.join("\n").contains("· 실패("));
+    assert!(l.iter().any(|x| x.starts_with("(접음: 실패 줄 7개")));
+}
+
+#[test]
+fn a_thread_with_only_a_failure_still_has_a_layer() {
+    let w = RecentWindow {
+        fail_total: 1,
+        fail_last: Some(row(3, "lead", "막힘")),
+        ..Default::default()
+    };
+    assert!(recent_window_layer(&w).is_some());
+}
+
+#[test]
+fn failure_stream_is_split_from_chat_stream() {
+    assert!(CHAT_WHERE.contains("<> 'failure'"));
+    assert!(FAIL_ROWS_SQL.contains("m.meta->>'kind' = 'failure'"));
 }
