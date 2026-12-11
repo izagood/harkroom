@@ -593,7 +593,28 @@ fn push_steps(
 /// 「다음:」 한 칸에 실을 단계 id 수 — 넘치면 「외 N」.
 const NEXT_IDS_MAX: usize = 8;
 
-/// 「다음:」 줄 — 단계 상태(파생 포함)에서 진행·시작 가능·막힘 단계 id 를 계획판 차례대로 뽑는다. 셋 다 없으면 줄을 싣지 않는다.
+/// 「다음:」 줄에서 제목을 붙이는 단계 수(상태마다 앞에서부터) — 본문이 길어 단계 줄이 잘려도 다음 일이 **무엇인지**는 남게 한다.
+const NEXT_TITLES_MAX: usize = 3;
+/// 그 제목을 접는 길이(글자).
+const NEXT_TITLE_CHARS: usize = 24;
+
+/// 「다음:」 줄의 단계 한 칸 — `titled` 면 `s3 「제목 앞 24자…」`, 아니면 id 만. 자른 뒤에 이스케이프한다(엔티티를 가르지 않게).
+fn next_cell(s: &PlanStep, titled: bool) -> String {
+    let flat = s.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !titled || flat.is_empty() {
+        return s.id.clone();
+    }
+    let cut: String = flat.chars().take(NEXT_TITLE_CHARS).collect();
+    let more = if flat.chars().count() > NEXT_TITLE_CHARS {
+        "…"
+    } else {
+        ""
+    };
+    format!("{} 「{}{more}」", s.id, escape_for_prompt(&cut))
+}
+
+/// 「다음:」 줄 — 단계 상태(파생 포함)에서 진행·시작 가능·막힘 단계를 계획판 차례대로 뽑는다. 상태마다 앞 [`NEXT_TITLES_MAX`]개는
+/// 제목도 싣는다. 셋 다 없으면 줄을 싣지 않는다.
 fn derived_next_line(
     steps: &[PlanStep],
     derived: &BTreeMap<String, PlanDerivedNode>,
@@ -605,15 +626,19 @@ fn derived_next_line(
     ]
     .iter()
     .filter_map(|(st, label)| {
-        let ids: Vec<&str> = steps
+        let ids: Vec<&PlanStep> = steps
             .iter()
             .filter(|s| state_of(s, derived) == *st)
-            .map(|s| s.id.as_str())
             .collect();
         if ids.is_empty() {
             return None;
         }
-        let shown = ids[..ids.len().min(NEXT_IDS_MAX)].join(" ");
+        let shown = ids[..ids.len().min(NEXT_IDS_MAX)]
+            .iter()
+            .enumerate()
+            .map(|(i, s)| next_cell(s, i < NEXT_TITLES_MAX))
+            .collect::<Vec<_>>()
+            .join(" ");
         Some(if ids.len() > NEXT_IDS_MAX {
             format!("{label} {shown} 외 {}", ids.len() - NEXT_IDS_MAX)
         } else {
@@ -2111,6 +2136,9 @@ pub fn decisions_layer(read: &Value) -> Option<Vec<String>> {
         if r.get("stale").and_then(Value::as_bool) == Some(true) {
             tail.push_str(" · ⚠ 근거 글이 올린 뒤 고쳐짐");
         }
+        if r.get("broken").and_then(Value::as_bool) == Some(true) {
+            tail.push_str(" · ⚠ 구간이 멘션 가운데를 자른다(좌표 어긋남) — 원문을 읽고 quote 로 다시 올려 이 줄을 뒤집어라(supersedes)");
+        }
         items.push((
             head,
             hw_str(r, "sourceAuthorId").map(hw_one),
@@ -2153,7 +2181,7 @@ pub fn decisions_layer(read: &Value) -> Option<Vec<String>> {
     let mut lines = vec![
         "<thread-decisions>".to_owned(),
         format!(
-            "이 스레드의 결정 장부다 — 아직 유효한 사람의 지시·결정·범위·닫기만 싣는다(뒤집힌 줄·끝난 단계의 줄은 빠졌다). 「」 안은 근거 사람 글에서 에이전트가 고른 원문 구간({DECISION_TEXT_MAX_CHARS}자까지, 「…」 는 잘림)이고 이름표도 에이전트가 붙였다 — 뜻이 애매하면 근거 링크의 원문으로 판단한다. 줄을 새로 올릴 때 구간(span)은 지시의 조건 전체(무엇을·어디까지·예외)를 담게 고른다. 전부는 thread.decision 읽기."
+            "이 스레드의 결정 장부다 — 아직 유효한 사람의 지시·결정·범위·닫기만 싣는다(뒤집힌 줄·끝난 단계의 줄은 빠졌다). 「」 안은 근거 사람 글에서 에이전트가 고른 원문 구간({DECISION_TEXT_MAX_CHARS}자까지, 「…」 는 잘림)이고 이름표도 에이전트가 붙였다 — 뜻이 애매하면 근거 링크의 원문으로 판단한다. 줄을 새로 올릴 때 구간은 원문에서 옮긴 글자(quote)로 주고, 지시의 조건 전체(무엇을·어디까지·예외)를 담게 고른다. 전부는 thread.decision 읽기."
         ),
     ];
     let kept_who: Vec<Option<String>> = kept_idx.iter().map(|&i| items[i].1.clone()).collect();
