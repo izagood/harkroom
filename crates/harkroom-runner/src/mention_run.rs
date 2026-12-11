@@ -91,14 +91,29 @@ fn lock(ledger: &Mutex<Ledger>) -> MutexGuard<'_, Ledger> {
 }
 
 /// 정본 `runOne`. 어느 길로 끝나든 장부 `finally` 와 [`Launch::release_holds`] 를 지난다.
-pub fn run_one<T, D>(ledger: &Mutex<Ledger>, deps: &mut D, turn: &mut T, mut launch: Launch)
+pub fn run_one<T, D>(ledger: &Mutex<Ledger>, deps: &mut D, turn: &mut T, launch: Launch)
 where
+    T: TurnAttempt,
+    D: RunDeps<T::Err>,
+{
+    run_one_with(ledger, deps, turn, launch, &|| false);
+}
+
+/// [`run_one`] 에 「러너 물러나기로 접혔나」(`stopped`, 실물은 멘션 슬롯의 [`LiveSlot::stopping`])를 더한 것.
+/// 물러나기로 접힌 턴은 실패가 아니다 — 통지·읽음·회계 없이 접어 두면, 이관 보류가 풀린 뒤 새 러너가 같은 멘션을 다시 띄운다.
+pub fn run_one_with<T, D>(
+    ledger: &Mutex<Ledger>,
+    deps: &mut D,
+    turn: &mut T,
+    mut launch: Launch,
+    stopped: &dyn Fn() -> bool,
+) where
     T: TurnAttempt,
     D: RunDeps<T::Err>,
 {
     let lead = launch.lead_id();
     let tried = launch.tried;
-    run_body(ledger, deps, turn, &launch, lead, tried);
+    run_body(ledger, deps, turn, &launch, lead, tried, stopped);
     lock(ledger).release(lead, &launch.thread_key);
     let mut release_slot = |key: &str| deps.release_slot(key);
     // 두 클로저가 같은 deps 를 빌리지 않게 감시 끝은 따로 모은다.
@@ -137,7 +152,8 @@ pub fn run_mention<T, D, R>(
     let relay = open_relay(&held.slot());
     {
         let mut turn = make_turn(held.slot(), &relay);
-        run_one(ledger, deps, &mut turn, launch);
+        let slot = held.slot();
+        run_one_with(ledger, deps, &mut turn, launch, &|| slot.stopping());
     }
     drop(relay);
     drop(held);
@@ -150,6 +166,7 @@ fn run_body<T, D>(
     launch: &Launch,
     lead: i64,
     tried: u32,
+    stopped: &dyn Fn() -> bool,
 ) where
     T: TurnAttempt,
     D: RunDeps<T::Err>,
@@ -197,6 +214,16 @@ fn run_body<T, D>(
         },
     );
     let fenced = launch.claim.as_ref().is_some_and(|c| c.fenced());
+    // 러너 물러나기로 접힌 턴(답을 내지 못한 것만) — 실패 통지·물러남 판정·읽음·회계 없이 접는다. 읽지 않은 멘션은
+    // 이관 보류가 풀리면 새 러너가 다시 띄운다(앱 업데이트 때 회수 중 러너의 관문 턴, s1).
+    if !matches!(result, Ok(Ok(_))) && stopped() {
+        let mut l = lock(ledger);
+        l.uncount(lead, tried);
+        drop(l);
+        deps.release_lease();
+        deps.log("러너가 물러나며 턴을 접었다 — 읽음 처리하지 않는다(새 러너가 다시 띄운다)");
+        return;
+    }
 
     let (end, api_error) = match result {
         Err(_empty) => {

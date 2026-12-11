@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::account_assign::{ClaudeAccount, ClaudePoolLane};
@@ -97,8 +98,10 @@ pub fn account_ranks(
 /// [중단] 은 멘션 단위로도 남는다: 시도 **사이**(앞 시도 놓기 ~ 다음 시도 걸기)에 온 [중단] 도 버리지 않고 적어 두었다가,
 /// 다음 시도를 걸 때 그 시도의 `LiveTurn` 에 먼저 싣는다 → 그 시도의 띄우기 관문(`spawn_gate`)이 막는다.
 /// 펜스 잃음은 시도 단위다(멘션 단위 펜스는 장부의 임대 판정이 따로 본다).
+///
+/// 둘째 칸은 러너의 물러나기 표지(drain)다 — [`MentionSlots`] 가 연 슬롯은 모두 같은 표지를 나눠 쥔다.
 #[derive(Clone, Default)]
-pub struct LiveSlot(Arc<Mutex<SlotState>>);
+pub struct LiveSlot(Arc<Mutex<SlotState>>, Arc<AtomicBool>);
 
 #[derive(Default)]
 struct SlotState {
@@ -130,6 +133,25 @@ impl LiveSlot {
     /// 러너가 물러나는 중인가(감시 루프의 거둠 확인).
     pub fn stopping(&self) -> bool {
         self.lock().stopping
+    }
+
+    /// 러너가 물러나기(drain)에 들어갔는가 — [`MentionSlots::begin_drain`] 이 세운다. 도는 턴은 끝까지 두지만,
+    /// 사람을 기다리는 턴은 [`Self::fold_if_draining`] 이 접는다.
+    pub fn draining(&self) -> bool {
+        self.1.load(Ordering::SeqCst)
+    }
+
+    /// 물러나는 러너의 턴이 사람을 기다린다(관문) — 사람을 부르지 않고 물러나기 길([`Self::stop_for_shutdown`])로 접는다.
+    /// 물러나는 러너의 화면·중계는 이미 새 러너로 넘어가 아무도 답할 수 없다(앱 업데이트 고아 턴). 접은 멘션은 읽음 처리하지
+    /// 않으므로 이관 보류가 풀리면 새 러너가 다시 띄운다. 접었으면(이미 접혀 있었어도) `true`.
+    pub fn fold_if_draining(&self, awaiting_human: bool) -> bool {
+        if !awaiting_human || !self.draining() {
+            return false;
+        }
+        if !self.stopping() {
+            self.stop_for_shutdown();
+        }
+        true
     }
 
     fn pty(&self) -> Option<crate::pty_turn::PtyControls> {
@@ -221,6 +243,8 @@ impl LiveSlot {
 #[derive(Clone, Default)]
 pub struct MentionSlots {
     map: Arc<Mutex<HashMap<String, LiveSlot>>>,
+    /// 러너 물러나기 표지 — 열린 슬롯·앞으로 열 슬롯이 모두 나눠 쥔다([`Self::begin_drain`]).
+    draining: Arc<AtomicBool>,
     /// 슬롯이 열리기 **전에** 임대를 잃은 멘션 — 열 때 펜스 표지를 함께 세운다(틈 없음).
     pending_fence: Arc<Mutex<std::collections::HashSet<String>>>,
 }
@@ -268,7 +292,7 @@ impl MentionSlots {
     ///
     /// 열기 전에 임대를 잃었으면([`Self::fence_lost_or_hold`]) 지도에 넣기 **전에** 표지를 세운다.
     pub fn open(&self, mention_id: &str) -> MentionSlot {
-        let slot = LiveSlot::default();
+        let slot = LiveSlot(Arc::default(), Arc::clone(&self.draining));
         {
             let mut pending = self.pending();
             if pending.remove(mention_id) {
@@ -314,6 +338,12 @@ impl MentionSlots {
             s.stop_for_shutdown();
         }
         open.len()
+    }
+
+    /// 러너가 물러나기에 들어갔다 — 도는 턴은 끝까지 두되, 사람을 기다리는(관문) 턴은 접게 한다
+    /// ([`LiveSlot::fold_if_draining`]). **`main.rs` 의 물러나기 차례(종료 신호를 본 뒤)만 부른다**(security P2-1 과 같은 결).
+    pub fn begin_drain(&self) {
+        self.draining.store(true, Ordering::SeqCst);
     }
 
     /// 물러나기 유예가 지난 뒤 — 아직 PTY 가 있는 슬롯마다 그 **프로세스 그룹**에 SIGKILL 한다(러너 자신의 그룹이면 안 보낸다).

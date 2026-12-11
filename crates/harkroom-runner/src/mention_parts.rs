@@ -1761,7 +1761,17 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 |line| eprintln!("[mentionTurn] {react_key}: {line}"),
             );
         };
+        let human_slot = self.slot.clone();
         let human = move |screen: &str, kind: crate::pty::AttentionKind| {
+            // 물러나는(drain) 러너의 관문에는 아무도 답할 수 없다 — 화면·중계가 이미 새 러너로 넘어갔다(앱 업데이트 고아 턴).
+            // 사람을 부르지 않고(통지·터미널 열기 없음) 물러나기 길로 접는다. 감시 루프가 다음 주기에 거둔다.
+            if human_slot.fold_if_draining(true) {
+                eprintln!(
+                    "[mentionTurn] {}: 물러나는 중에 관문이 떴다 — 사람을 부르지 않고 접는다(새 러너가 다시 띄운다)",
+                    human_ctx.mention_id
+                );
+                return;
+            }
             let mut w = human_watch.lock().unwrap_or_else(|e| e.into_inner());
             let mut io = HumanIo {
                 post: human_post,
