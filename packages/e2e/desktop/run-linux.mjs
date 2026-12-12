@@ -71,13 +71,24 @@ async function capture(name) {
   } catch (e) { log('캡처 실패', name, e.message); }
 }
 
-/** React 제어 입력은 value 만 바꾸면 상태가 안 바뀐다 — 원래 setter 로 넣고 input 이벤트를 쏜다. */
-const SET_INPUT = `
-  const [el, v] = arguments;
+/**
+ * 로그인 칸 셋(서버·아이디·비밀번호)을 페이지 안에서 찾아 채운다.
+ * React 제어 입력은 value 만 바꾸면 상태가 안 바뀐다 — 원래 setter 로 넣고 input 이벤트를 쏜다.
+ * 원소 참조를 인자로 넘기지 않는다: WebKitWebDriver 는 execute 가 돌려준 원소를 다음 execute 인자로
+ * 되살리지 못해(HTMLInputElement setter 오류) 첫 CI 가 여기서 멈췄다.
+ */
+const FILL_LOGIN = `
+  const [serverUrl, loginId, password] = arguments;
+  const visible = Array.from(document.querySelectorAll('form input')).filter((i) => i.offsetParent !== null);
+  const texts = visible.filter((i) => i.type !== 'password');
+  const pw = visible.find((i) => i.type === 'password');
+  if (texts.length < 2 || !pw) return { ok: false, texts: texts.length, pw: !!pw };
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-  setter.call(el, v);
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-  return el.value;`;
+  const put = (el, v) => { setter.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); };
+  put(texts[0], serverUrl);
+  put(texts[1], loginId);
+  put(pw, password);
+  return { ok: true, server: texts[0].value, login: texts[1].value, pwLen: pw.value.length };`;
 
 function collectOperatorLogs() {
   const root = join(homedir(), '.harkroom-agent', 'c');
@@ -104,15 +115,12 @@ async function main() {
 
   // 2. 설치된 앱으로 로그인
   await wd.start(app);
-  const pw = await wd.waitFor('input[type=password]', 60_000);
+  await wd.waitFor('input[type=password]', 60_000);
   await capture('connect');
-  const texts = await wd.exec(
-    `return Array.from(document.querySelectorAll('form input')).filter((i) => i.type !== 'password' && i.offsetParent !== null);`,
-  );
-  if (!Array.isArray(texts) || texts.length < 2) throw new Error(`로그인 칸(서버·아이디)을 못 찾음: ${JSON.stringify(texts)}`);
-  await wd.exec(SET_INPUT, [texts[0], server]);
-  await wd.exec(SET_INPUT, [texts[1], loginId]);
-  await wd.exec(SET_INPUT, [{ 'element-6066-11e4-a52e-4f735466cecc': pw }, password]);
+  const filled = await wd.exec(FILL_LOGIN, [server, loginId, password]);
+  if (!filled?.ok || filled.server !== server || filled.login !== loginId || filled.pwLen !== password.length) {
+    throw new Error(`로그인 칸을 못 채움: ${JSON.stringify({ ...filled, pwLen: undefined })}`);
+  }
   await capture('connect-filled');
   await wd.click(await wd.find('form button[type=submit]'));
   await until('로그인 화면 벗어남', async () => {
