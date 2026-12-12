@@ -266,6 +266,9 @@ jobs:
       - name: 설치본과 시험 도구를 깐다
         run: |
           set -euo pipefail
+          # 러너 이미지에 딸린 packages.microsoft.com 저장소는 이 잡에 쓰지 않는다. 그 저장소가 403 을 내면
+          # apt-get update 가 통째로 실패하므로(12-12 런 48920075544) 미리 뺀다.
+          { sudo grep -rlZ 'packages\.microsoft\.com' /etc/apt/sources.list.d || true; } | sudo xargs -0 -r rm -f
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ./bundle/deb/*.deb \
             webkit2gtk-driver xvfb xauth dbus-x11 gnome-keyring
