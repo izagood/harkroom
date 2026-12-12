@@ -371,8 +371,18 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let srv = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
+            // 요청(머리+본문)을 끝까지 읽고 답한다 — 덜 읽은 채 닫으면 Windows 는 RST 를 보내
+            // 클라이언트가 307 을 읽기 전에 10054(연결 끊김)로 실패한다.
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut req = Vec::new();
             let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf);
+            while !req.ends_with(b"{\"code\":\"c\"}") {
+                match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req.extend_from_slice(&buf[..n]),
+                }
+            }
             let _ = s.write_all(
                 format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{port}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     .as_bytes(),

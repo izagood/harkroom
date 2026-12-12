@@ -213,6 +213,100 @@ jobs:
           packages/desktop/src-tauri/target/release/bundle
           packages/desktop/scripts/launch-smoke.sh
 
+      # 다음 잡(linux-desktop-e2e)이 같은 설치본을 깔아 로그인·턴까지 본다 — 다시 굽지 않는다.
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: linux-desktop-bundle
+          path: |
+            packages/desktop/src-tauri/target/release/bundle/deb/*.deb
+            packages/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+          retention-days: 3
+          if-no-files-found: error
+
+  # ## Ubuntu 데스크톱 E2E(L3, s8) — 설치본 기동 → 로그인 → 러너 턴 하나
+  #
+  # 위 잡이 만든 deb 을 이 러너에 **apt 로 설치**하고, 이 커밋으로 구운 시험 서버(e2e-web 과 같은 compose)에
+  # 설치된 앱이 로그인 화면으로 로그인한 뒤, 이 기기의 오퍼레이터·러너가 에이전트 턴 하나를 돌려 답글이 채널에
+  # 서는 것까지 본다. 앱 조작은 tauri-driver(WebKitWebDriver)다 — Windows(s17)는 같은 스펙을 msedgedriver 로 쓴다.
+  #
+  # **비밀을 쓰지 않는다.** 시드 비밀번호는 회차 난수이고, claude 는 시험 전용 가짜
+  # (packages/e2e/desktop/fake-claude — 설치본에 없음)를 PATH 에 둔다. 실제 Claude 응답·GNOME 트레이·OS 알림·
+  # Wayland·자동 갱신 재시작은 이 잡이 보지 않는다(xvfb). 단계별 화면 캡처와 로그를 아티팩트로 올린다.
+  linux-desktop-e2e:
+    needs: linux-desktop-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: linux-desktop-bundle
+          path: bundle
+
+      - name: 시험 서버를 이 커밋으로 굽고 띄운다
+        run: docker compose -p e2e up -d --build --wait
+        env:
+          HARKROOM_COMMIT: ${{ github.sha }}
+
+      # 앱은 deb 으로 설치한다(Depends 를 apt 가 끌어온다). WebKitWebDriver·Secret Service(gnome-keyring)·xvfb 는 시험 도구다.
+      - name: 설치본과 시험 도구를 깐다
+        run: |
+          set -euo pipefail
+          # 러너 이미지에 딸린 packages.microsoft.com 저장소는 이 잡에 쓰지 않는다. 그 저장소가 403 을 내면
+          # apt-get update 가 통째로 실패하므로(12-12 런 48920075544) 미리 뺀다.
+          { sudo grep -rlZ 'packages\.microsoft\.com' /etc/apt/sources.list.d || true; } | sudo xargs -0 -r rm -f
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ./bundle/deb/*.deb \
+            webkit2gtk-driver xvfb xauth dbus-x11 gnome-keyring
+          dpkg -L "$(dpkg-deb -f bundle/deb/*.deb Package)" | grep '^/usr/bin/'
+
+      # 판을 고정해 깐다 — 공급망 표면을 좁히고 회차마다 같은 것을 쓴다.
+      - run: cargo install tauri-driver --locked --version 2.1.0
+
+      - name: 가짜 claude 를 로그인 PATH 에 깐다(시험 전용)
+        # sudo 는 PATH 를 secure_path 로 바꾼다 — setup-node 의 node 를 심에 박으려고 PATH 를 넘긴다.
+        run: sudo env "PATH=$PATH" packages/e2e/desktop/fake-claude/install.sh /usr/local/bin
+
+      - name: 설치된 앱으로 로그인 → 러너 턴 하나
+        run: >
+          xvfb-run -a dbus-run-session --
+          packages/e2e/desktop/run-linux.sh
+        env:
+          E2E_SERVER: http://127.0.0.1:3400
+          E2E_APP: /usr/bin/harkroom-desktop
+          E2E_OUT: ${{ runner.temp }}/desktop-e2e
+
+      - name: 캡처·로그를 올린다
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: linux-desktop-e2e
+          path: ${{ runner.temp }}/desktop-e2e
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: 실패하면 서버 로그
+        if: failure()
+        run: docker compose -p e2e logs --no-color server | tail -200
+
+      - name: 시험 서버를 지운다
+        if: always()
+        run: docker compose -p e2e down -v
+
   macos-build:
     # ## 왜 이 잡이 있는가 — `cargo check` 도 `pnpm test` 도 못 잡는 것이 있다
     #
