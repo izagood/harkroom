@@ -49,7 +49,11 @@ export class WebDriver {
 
   async find(css) {
     const v = await this.#call('POST', this.#s('/element'), { using: 'css selector', value: css });
-    return v[ELEMENT];
+    // W3C 키가 표준이지만 옛 JSONWire 키(ELEMENT)로 답하는 드라이버도 있다. 둘 다 없으면 조용히
+    // undefined 를 돌려주지 말고 던진다 — 363c5cab CI 가 `/element/undefined/click` 404 로 멈췄다.
+    const id = v?.[ELEMENT] ?? v?.ELEMENT;
+    if (typeof id !== 'string' || !id) throw new Error(`find ${css}: 원소 id 없음 ${JSON.stringify(v)}`);
+    return id;
   }
 
   /** css 가 보일 때까지 기다린다. 못 찾으면 마지막 오류와 함께 던진다. */

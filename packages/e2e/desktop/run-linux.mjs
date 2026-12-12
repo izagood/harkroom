@@ -90,6 +90,15 @@ const FILL_LOGIN = `
   put(pw, password);
   return { ok: true, server: texts[0].value, login: texts[1].value, pwLen: pw.value.length };`;
 
+const SUBMIT_LOGIN = `
+  const btn = Array.from(document.querySelectorAll('form button[type=submit]')).find((b) => b.offsetParent !== null);
+  if (!btn) return { ok: false, reason: 'no submit button' };
+  if (btn.disabled) return { ok: false, reason: 'submit disabled' };
+  btn.click();
+  return { ok: true };`;
+
+const HAS_PASSWORD_INPUT = `return !!Array.from(document.querySelectorAll('input[type=password]')).find((i) => i.offsetParent !== null);`;
+
 function collectOperatorLogs() {
   const root = join(homedir(), '.harkroom-agent', 'c');
   if (!existsSync(root)) return;
@@ -115,17 +124,18 @@ async function main() {
 
   // 2. 설치된 앱으로 로그인
   await wd.start(app);
-  await wd.waitFor('input[type=password]', 60_000);
+  // 기다림도 원소 id 없이 본다 — 이 드라이버의 find 응답 모양을 믿지 않는다.
+  await until('로그인 화면', async () => !!(await wd.exec(HAS_PASSWORD_INPUT)), 60_000, 500);
   await capture('connect');
   const filled = await wd.exec(FILL_LOGIN, [server, loginId, password]);
   if (!filled?.ok || filled.server !== server || filled.login !== loginId || filled.pwLen !== password.length) {
     throw new Error(`로그인 칸을 못 채움: ${JSON.stringify({ ...filled, pwLen: undefined })}`);
   }
   await capture('connect-filled');
-  await wd.click(await wd.find('form button[type=submit]'));
-  await until('로그인 화면 벗어남', async () => {
-    try { await wd.find('input[type=password]'); return false; } catch { return true; }
-  }, 60_000, 500);
+  // 제출도 원소 참조 없이 페이지 안에서 한다(FILL_LOGIN 과 같은 까닭).
+  const submitted = await wd.exec(SUBMIT_LOGIN);
+  if (!submitted?.ok) throw new Error(`로그인 제출 실패: ${JSON.stringify(submitted)}`);
+  await until('로그인 화면 벗어남', async () => !(await wd.exec(HAS_PASSWORD_INPUT)), 60_000, 500);
   await sleep(2000);
   await capture('signed-in');
   log('앱 로그인 끝');
