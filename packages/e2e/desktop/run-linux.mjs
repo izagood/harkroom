@@ -9,7 +9,7 @@
 //   단계마다 화면을 E2E_OUT/NN-이름.png 로 남긴다(CI 아티팩트). 실패해도 마지막 화면·오퍼레이터 로그를 남긴다.
 import { execFileSync } from 'node:child_process';
 import { randomBytes, createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { REPLY_MARK } from './fake-claude/fake-claude.mjs';
@@ -111,6 +111,26 @@ function collectOperatorLogs() {
       if (/\.(log|jsonl)$/.test(f)) copyFileSync(join(dir, f), join(dest, `${c}-${f}`));
     }
   }
+  // 가짜 claude 의 진단 기록(fake-claude.mjs 머리말 약속)도 함께 올린다.
+  const fake = join(homedir(), '.claude', 'fake-claude.log');
+  if (existsSync(fake)) copyFileSync(fake, join(dest, 'fake-claude.log'));
+}
+
+/** 러너 기록에서 이 턴(채널/뿌리)의 「턴 종료」 줄을 찾는다. 없으면 null, 있으면 exitCode 문자열. */
+function turnExit(channelId, rootId) {
+  const root = join(homedir(), '.harkroom-agent', 'c');
+  if (!existsSync(root)) return null;
+  const re = new RegExp(`${channelId}/${rootId}: 턴 종료 \\(경과=\\d+ms, exitCode=([^)]*\\)?)\\)`);
+  for (const c of readdirSync(root)) {
+    const dir = join(root, c, 'operator');
+    if (!existsSync(dir)) continue;
+    for (const f of readdirSync(dir)) {
+      if (!/^runner-.*\.log$/.test(f)) continue;
+      const m = readFileSync(join(dir, f), 'utf8').match(re);
+      if (m) return m[1];
+    }
+  }
+  return null;
 }
 
 async function main() {
@@ -143,7 +163,8 @@ async function main() {
   // 3. 오퍼레이터 자동 등록
   const operator = await until('오퍼레이터 등록·온라인', async () => {
     const operators = listOf(await call('GET', '/operators', undefined, token), 'operators');
-    return operators.find((o) => o.online);
+    // 앱이 띄운 오퍼만 본다 — s17 재사용 때 다른 오퍼가 섞여도 안 헷갈리게.
+    return operators.find((o) => o.online && o.name === 'Harkroom desktop');
   }, 120_000, 2000);
   log('오퍼레이터 온라인', operator.id);
 
@@ -179,6 +200,10 @@ async function main() {
     return list.find((m) => m.authorId === agentId && String(m.body).includes(REPLY_MARK));
   }, 180_000, 2000);
   log('답글', reply.id);
+  // 답글만으로는 모자란다 — 러너가 그 턴을 정상 종료(exitCode=0)로 거뒀는지도 본다.
+  const exit = await until('러너 턴 종료 줄', async () => turnExit(general.id, root), 60_000, 1000);
+  if (exit !== '0') throw new Error(`러너 턴이 정상 종료가 아니다: exitCode=${exit}`);
+  log('턴 종료 exitCode=0');
   await sleep(1500);
   await capture('replied');
   writeFileSync(join(out, 'result.json'), JSON.stringify({
