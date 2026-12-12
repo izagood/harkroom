@@ -275,7 +275,8 @@ jobs:
       - run: cargo install tauri-driver --locked --version 2.1.0
 
       - name: 가짜 claude 를 로그인 PATH 에 깐다(시험 전용)
-        run: sudo packages/e2e/desktop/fake-claude/install.sh /usr/local/bin
+        # sudo 는 PATH 를 secure_path 로 바꾼다 — setup-node 의 node 를 심에 박으려고 PATH 를 넘긴다.
+        run: sudo env "PATH=$PATH" packages/e2e/desktop/fake-claude/install.sh /usr/local/bin
 
       - name: 설치된 앱으로 로그인 → 러너 턴 하나
         run: >

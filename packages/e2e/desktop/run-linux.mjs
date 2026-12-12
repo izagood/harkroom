@@ -1,0 +1,189 @@
+// Ubuntu 데스크톱 E2E(s8) 시나리오 — run-linux.sh 가 keyring·tauri-driver 를 띄운 뒤 부른다.
+//
+//   1. 새 서버에 owner 를 /bootstrap 으로 만든다(비밀번호는 회차 난수 — 비밀 없음).
+//   2. **설치된 앱**을 tauri-driver 로 띄워 로그인 화면에 서버·아이디·비밀번호를 넣고 로그인한다.
+//   3. 앱이 오퍼레이터를 띄워 자동 등록할 때까지(GET /operators online) 기다린다.
+//   4. claude-code 에이전트를 만들고, 이 기기 오퍼레이터의 로컬 목록에 넣고(`harkroom-operator agent add` —
+//      HTTP 길이 없다), 그 오퍼레이터에 배정한다.
+//   5. general 채널에 @에이전트 글을 올리고, 가짜 claude 가 그 스레드에 세운 답글(REPLY_MARK)을 기다린다.
+//   단계마다 화면을 E2E_OUT/NN-이름.png 로 남긴다(CI 아티팩트). 실패해도 마지막 화면·오퍼레이터 로그를 남긴다.
+import { execFileSync } from 'node:child_process';
+import { randomBytes, createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { REPLY_MARK } from './fake-claude/fake-claude.mjs';
+import { WebDriver } from './webdriver.mjs';
+
+const server = process.env.E2E_SERVER.replace(/\/$/, '');
+const app = process.env.E2E_APP;
+const out = process.env.E2E_OUT;
+const operatorBin = process.env.E2E_OPERATOR ?? '/usr/bin/harkroom-operator';
+const driverUrl = process.env.E2E_WEBDRIVER ?? 'http://127.0.0.1:4444';
+mkdirSync(out, { recursive: true });
+
+/** 목록 응답은 배열이거나 `{<key>: [...]}` 다 — 둘 다 받는다. */
+const listOf = (r, key) => (Array.isArray(r) ? r : (r?.[key] ?? []));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const log = (...a) => console.log(new Date().toISOString(), ...a);
+
+async function call(method, path, body, token) {
+  const res = await fetch(`${server}${path}`, {
+    method,
+    headers: {
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    const err = new Error(`${method} ${path} → ${res.status} ${text.slice(0, 300)}`);
+    err.status = res.status;
+    err.body = text;
+    throw err;
+  }
+  return text ? JSON.parse(text) : null;
+}
+
+async function until(what, fn, timeoutMs, everyMs = 1000) {
+  const end = Date.now() + timeoutMs;
+  let last;
+  for (;;) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch (e) { last = e; }
+    if (Date.now() > end) throw new Error(`${timeoutMs}ms 안에 ${what} 못 함${last ? `: ${last.message}` : ''}`);
+    await sleep(everyMs);
+  }
+}
+
+const wd = new WebDriver(driverUrl);
+let shot = 0;
+async function capture(name) {
+  if (!wd.sessionId) return;
+  try {
+    shot += 1;
+    const file = join(out, `${String(shot).padStart(2, '0')}-${name}.png`);
+    writeFileSync(file, await wd.screenshot());
+    log('캡처', file);
+  } catch (e) { log('캡처 실패', name, e.message); }
+}
+
+/** React 제어 입력은 value 만 바꾸면 상태가 안 바뀐다 — 원래 setter 로 넣고 input 이벤트를 쏜다. */
+const SET_INPUT = `
+  const [el, v] = arguments;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  setter.call(el, v);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  return el.value;`;
+
+function collectOperatorLogs() {
+  const root = join(homedir(), '.harkroom-agent', 'c');
+  if (!existsSync(root)) return;
+  const dest = join(out, 'operator');
+  mkdirSync(dest, { recursive: true });
+  for (const c of readdirSync(root)) {
+    const dir = join(root, c, 'operator');
+    if (!existsSync(dir)) continue;
+    for (const f of readdirSync(dir)) {
+      if (/\.(log|jsonl)$/.test(f)) copyFileSync(join(dir, f), join(dest, `${c}-${f}`));
+    }
+  }
+}
+
+async function main() {
+  // 1. 서버·owner
+  await until('서버 /healthz', async () => (await fetch(`${server}/healthz`)).ok, 120_000);
+  const password = randomBytes(18).toString('base64url');
+  const loginId = 'e2e-owner';
+  await call('POST', '/bootstrap', { handle: loginId, loginId, displayName: 'E2E Owner', password });
+  const { token } = await call('POST', '/auth/login', { loginId, password });
+  log('owner 시드 끝');
+
+  // 2. 설치된 앱으로 로그인
+  await wd.start(app);
+  const pw = await wd.waitFor('input[type=password]', 60_000);
+  await capture('connect');
+  const texts = await wd.exec(
+    `return Array.from(document.querySelectorAll('form input')).filter((i) => i.type !== 'password' && i.offsetParent !== null);`,
+  );
+  if (!Array.isArray(texts) || texts.length < 2) throw new Error(`로그인 칸(서버·아이디)을 못 찾음: ${JSON.stringify(texts)}`);
+  await wd.exec(SET_INPUT, [texts[0], server]);
+  await wd.exec(SET_INPUT, [texts[1], loginId]);
+  await wd.exec(SET_INPUT, [{ 'element-6066-11e4-a52e-4f735466cecc': pw }, password]);
+  await capture('connect-filled');
+  await wd.click(await wd.find('form button[type=submit]'));
+  await until('로그인 화면 벗어남', async () => {
+    try { await wd.find('input[type=password]'); return false; } catch { return true; }
+  }, 60_000, 500);
+  await sleep(2000);
+  await capture('signed-in');
+  log('앱 로그인 끝');
+
+  // 3. 오퍼레이터 자동 등록
+  const operator = await until('오퍼레이터 등록·온라인', async () => {
+    const operators = listOf(await call('GET', '/operators', undefined, token), 'operators');
+    return operators.find((o) => o.online);
+  }, 120_000, 2000);
+  log('오퍼레이터 온라인', operator.id);
+
+  // 4. 에이전트 만들기 → 로컬 목록 → 배정
+  const handle = 'e2e-bot';
+  const agent = await call('POST', '/accounts/agents', { handle, displayName: 'E2E bot', harness: 'claude-code' }, token);
+  const agentId = agent.id ?? agent.account?.id;
+  if (!agentId) throw new Error(`에이전트 id 없음: ${JSON.stringify(agent).slice(0, 300)}`);
+  log('에이전트', agentId);
+  execFileSync(operatorBin, ['agent', 'add', agentId, '--base-url', server], { stdio: 'inherit' });
+  await until('에이전트 배정', async () => {
+    try {
+      await call('PUT', `/accounts/agents/${agentId}/assignment`, { operatorId: operator.id }, token);
+      return true;
+    } catch (e) {
+      if (e.status === 409 && /not_capable/.test(e.body ?? '')) return false;
+      throw e;
+    }
+  }, 30_000, 500);
+  log('배정 끝');
+
+  // 5. 부르고 답 기다리기
+  const channels = listOf(await call('GET', '/channels', undefined, token), 'channels');
+  const general = channels.find((c) => c.name === 'general') ?? channels[0];
+  if (!general) throw new Error('채널이 없다');
+  const posted = await call('POST', `/channels/${general.id}/messages`, { body: `@${handle} e2e ping` }, token);
+  const root = posted.id ?? posted.message?.id;
+  log('부름', general.id, root);
+  await capture('mentioned');
+  const reply = await until('가짜 claude 답글', async () => {
+    const r = await call('GET', `/channels/${general.id}/messages?thread=${root}`, undefined, token);
+    const list = listOf(r, 'messages');
+    return list.find((m) => m.authorId === agentId && String(m.body).includes(REPLY_MARK));
+  }, 180_000, 2000);
+  log('답글', reply.id);
+  await sleep(1500);
+  await capture('replied');
+  writeFileSync(join(out, 'result.json'), JSON.stringify({
+    ok: true,
+    operatorId: operator.id,
+    agentId,
+    channelId: general.id,
+    rootId: root,
+    replyId: reply.id,
+    serverHash: createHash('sha256').update(server).digest('hex').slice(0, 8),
+  }, null, 2));
+}
+
+let code = 0;
+try {
+  await main();
+  log('E2E 통과');
+} catch (e) {
+  code = 1;
+  console.error('::error::', e.message);
+  await capture('failed');
+} finally {
+  collectOperatorLogs();
+  await wd.quit().catch(() => {});
+}
+process.exit(code);
