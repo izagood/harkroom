@@ -322,3 +322,37 @@ async fn queue_watch_without_member_row_or_grant() {
         Err("not_granted")
     );
 }
+
+/// 계정당 열린 감시 수 상한(옛 20)은 없다 — 한 에이전트가 PR 25개를 동시에 지켜볼 수 있다.
+#[tokio::test]
+async fn many_open_watches_per_account() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let human = one(&admin, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", &["qwm_human"]).await;
+    let watcher = agent(&admin, "qwm_watcher").await;
+    let open = one(
+        &admin,
+        "insert into channel(name, kind) values ($1, 'standard') returning id::text",
+        &["qwm-open"],
+    )
+    .await;
+    let thread = root(&admin, &open, &human).await;
+    for n in 1..=25_i64 {
+        let r = auto_watch_on_queued(&admin, &watcher, "o/many", n, HEAD, &open, &thread)
+            .await
+            .unwrap();
+        assert!(r.is_ok(), "watch #{n}: {r:?}");
+    }
+    let open_watches: i64 = sqlx::query_scalar(
+        "select count(distinct w.id) from pr_watch_subscriber s join pr_watch w on w.id = s.watch_id \
+          where s.account_id = $1::uuid and w.state = 'open'",
+    )
+    .bind(&watcher)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(open_watches, 25);
+}
