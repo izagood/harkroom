@@ -550,14 +550,6 @@ async fn notify_once(
     if already {
         return Ok(());
     }
-    // 누름 연쇄 상한을 같이 센다 — 누름·알림으로 깬 턴이 그린 목록이 또 깨우는 고리.
-    let chain: i64 = sqlx::query_scalar(super::ui_action::CHAIN_SQL)
-        .bind(id)
-        .fetch_one(&st.pool)
-        .await?;
-    if chain >= super::ui_action::CHAIN_MAX {
-        return Ok(());
-    }
     let total = list.items.len();
     let mut meta = Map::new();
     meta.insert(
