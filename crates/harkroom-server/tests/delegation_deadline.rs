@@ -159,9 +159,9 @@ async fn delegation_deadline_like_ts() {
     assert_eq!(woke(&events_since(&admin, before).await, &lead), 0);
 
     // ── v2 ──
-    // 기한이 지난 위임 하나 더 — 자동 닫힘·update 가 도는 스윕에서도 그대로 열려 있다.
+    // 기한이 지난 위임 하나 더 — update 가 도는 스윕에서도 그대로 열려 있다.
     let (_, stalled, stalled_msg) = due(&admin, &ch, &lead, &carol).await;
-    // 자동 닫힘(idle): 결과가 온 뒤 7시간 조용 → closed/idle, 위임은 조용히 알린 것으로.
+    // 자동 닫힘은 없다: 결과가 온 뒤 7시간 조용해도 `reported` 그대로다(옛 idle 6시간 닫힘을 걷었다).
     let (_, idle, idle_msg) = due(&admin, &ch, &lead, &bob).await;
     sqlx::query(
         "update team_delegation set deadline_at = now() + interval '1 hour' where id = $1::uuid",
@@ -198,7 +198,7 @@ async fn delegation_deadline_like_ts() {
     .await
     .unwrap();
 
-    // 자동 닫힘(max_age): 만든 지 25시간, 답 없음 → closed/max_age. 위임 글의 열린 목록도 비운다.
+    // 자동 닫힘은 없다: 만든 지 25시간, 답 없음 → 열린 그대로다(옛 max_age 24시간 닫힘을 걷었다). 위임 글의 열린 목록도 그대로다.
     let (_, aged, aged_msg) = due(&admin, &ch, &lead, &bob).await;
     sqlx::query(
         "update team_delegation set created_at = now() - interval '25 hours', deadline_at = now() + interval '1 hour' \
@@ -215,44 +215,40 @@ async fn delegation_deadline_like_ts() {
         assert_eq!(state(&admin, d).await, (None, false, false, false));
         assert!(inbox(&admin, &lead, msg).await.is_empty());
     }
+    // 보고된 의무는 7시간이 지나도 닫히지 않고, 위임도 조용히 알린 것으로 찍히지 않는다.
     assert_eq!(
         state(&admin, &idle).await,
-        (Some("closed".into()), false, true, true)
+        (Some("reported".into()), false, false, true)
     );
-    let reason: Option<String> = sqlx::query_scalar(
-        "select closed_reason from team_delegation_item where delegation_id = $1::uuid",
-    )
-    .bind(&idle)
-    .fetch_one(&admin)
-    .await
-    .unwrap();
-    assert_eq!(reason.as_deref(), Some("idle"));
-    // 자동 닫힘은 깨우지 않는다.
-    assert!(inbox(&admin, &lead, &idle_msg).await.is_empty());
-    let aged_reason: Option<String> = sqlx::query_scalar(
-        "select closed_reason from team_delegation_item where delegation_id = $1::uuid",
-    )
-    .bind(&aged)
-    .fetch_one(&admin)
-    .await
-    .unwrap();
-    assert_eq!(aged_reason.as_deref(), Some("max_age"));
-    // 조용히 닫힌 위임 글의 열린 목록이 비고, 그 글마다 `message.updated` 가 한 번 나간다. 안 닫힌 위임 글은 그대로다.
-    let quiet = events_since(&admin, before).await;
-    for msg in [&aged_msg, &idle_msg] {
-        let open: Value = sqlx::query_scalar(
-            "select meta->'delegation'->'open' from message where id = $1::uuid",
+    // 25시간 된 미결 의무도 그대로 열려 있다.
+    assert_eq!(state(&admin, &aged).await, (None, false, false, true));
+    for d in [&idle, &aged] {
+        let reason: Option<String> = sqlx::query_scalar(
+            "select closed_reason from team_delegation_item where delegation_id = $1::uuid",
         )
-        .bind(msg)
+        .bind(d)
         .fetch_one(&admin)
         .await
         .unwrap();
-        assert_eq!(open, json!([]));
+        assert_eq!(reason, None);
+    }
+    assert!(inbox(&admin, &lead, &idle_msg).await.is_empty());
+    assert!(inbox(&admin, &lead, &aged_msg).await.is_empty());
+    // 위임 글의 열린 목록도 비지 않고, 그 글에 `message.updated` 도 나가지 않는다.
+    let quiet = events_since(&admin, before).await;
+    let aged_open: Value =
+        sqlx::query_scalar("select meta->'delegation'->'open' from message where id = $1::uuid")
+            .bind(&aged_msg)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(aged_open, json!([bob]));
+    for msg in [&aged_msg, &idle_msg] {
         let updated = quiet
             .iter()
             .filter(|e| e["type"] == "message.updated" && e["message"]["id"] == msg.as_str())
             .count();
-        assert_eq!(updated, 1, "{quiet:?}");
+        assert_eq!(updated, 0, "{quiet:?}");
     }
     let still_open: Value =
         sqlx::query_scalar("select meta->'delegation'->'open' from message where id = $1::uuid")

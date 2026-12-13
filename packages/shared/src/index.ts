@@ -2380,7 +2380,7 @@ export interface InboxEntry {
  */
 export type DelegationItemState = 'open' | 'reported' | 'failed' | 'closed' | 'done' | 'timeout' | 'canceled';
 
-/** `closed` 의 까닭(164). 위임자가 닫았다·같은 담당에게 새로 넘겼다·결과 뒤 6시간 활동 없음·최대 수명 24시간. */
+/** `closed` 의 까닭(164). 위임자가 닫았다·같은 담당에게 새로 넘겼다·결과 뒤 6시간 활동 없음·최대 수명 24시간(뒤 둘은 옛 자동 닫힘 — 걷어서 옛 행에만 남는다). */
 export type DelegationClosedReason = 'delegator_close' | 'superseded' | 'idle' | 'max_age';
 
 /** 위임이 어떻게 생겼나(164). `delegate` 는 도구로 넘긴 일(`agent.call` 의 의무 있는 부름), `mention` 은 에이전트가 에이전트를 맨 앞 멘션으로 부른 암묵 위임. */

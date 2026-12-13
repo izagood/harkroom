@@ -1,5 +1,5 @@
-//! F1b 하위 결과 모으기 — 자기 조각 둘이 **기한으로** 닫힐 때 넘긴 쪽이 조각마다가 아니라 마지막에 한 번만 깨어나는지
-//! 실제 스키마에서 본다(기한 스윕이 결과 글과 같은 판정을 지나는지 고정). `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+//! F1b 하위 결과 모으기 — 자기 조각 둘이 **넘긴 쪽의 닫기로** 닫힐 때 조각마다가 아니라 마지막에 한 번만 깨어나는지
+//! 실제 스키마에서 본다(깨우지 않고 닫는 길이 결과 글과 같은 판정을 지나는지 고정). 시간으로 닫던 자동 닫힘은 걷었다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 //! 스위치 꺼짐·판정 표는 단위 시험이 본다(env 는 프로세스에서 한 번만 읽힌다).
 use harkroom_server::auth::Account;
 use harkroom_server::core::mcp::delegate_gate::answer;
@@ -61,7 +61,7 @@ async fn done_wakes(pool: &PgPool, who: &str) -> i64 {
 }
 
 #[tokio::test]
-async fn deadline_closed_pieces_wake_the_parent_once() {
+async fn quietly_closed_pieces_wake_the_parent_once() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
@@ -111,40 +111,68 @@ async fn deadline_closed_pieces_wake_the_parent_once() {
     assert_eq!(ids.len(), 2);
     let before = done_wakes(&pool, &me.id).await;
 
-    // 첫 조각만 최대 수명을 넘겼다 — 자동으로 닫히지만 형제가 열려 있어 깨우지 않는다(옛 침묵 기한은 없다, D3).
-    let expire =
-        "update team_delegation set created_at = now() - interval '25 hours' where id = $1::uuid";
-    sqlx::query(expire)
-        .bind(&ids[0].0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    // 자동 닫힘은 없다 — 만든 지 25시간이 지나도 기한 스윕은 조각을 닫지 않고 깨우지도 않는다.
+    sqlx::query(
+        "update team_delegation set created_at = now() - interval '25 hours' where thread_root_id = $1::uuid",
+    )
+    .bind(&root)
+    .execute(&pool)
+    .await
+    .unwrap();
     harkroom_server::loops::delegation_deadline::sweep(&pool, true)
         .await
         .unwrap();
-    let first: Option<String> = sqlx::query_scalar(
-        "select outcome from team_delegation_item where delegation_id = $1::uuid",
-    )
-    .bind(&ids[0].0)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(first.as_deref(), Some("closed"));
+    let outcome = |d: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "select outcome from team_delegation_item where delegation_id = $1::uuid",
+            )
+            .bind(d)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(outcome(ids[0].0.clone()).await, None);
+    assert_eq!(outcome(ids[1].0.clone()).await, None);
+    assert_eq!(done_wakes(&pool, &me.id).await, before);
+
+    // 깨우지 않고 닫는 길은 넘긴 쪽이 스스로 닫기(`delegation.close`)다. 첫 조각만 닫으면 형제가 열려 있어 깨우지 않는다.
+    let writes = harkroom_server::core::mcp::writes::McpWrites {
+        delegation: Some(pool.clone()),
+        ..Default::default()
+    };
+    let close = |d: String| {
+        let (pool, writes, me, root) = (pool.clone(), &writes, me.clone(), root.clone());
+        async move {
+            let args = json!({ "threadRootId": root, "delegationId": d });
+            harkroom_server::core::mcp::writes::answer(
+                &pool,
+                writes,
+                &me,
+                "delegation.close",
+                &args,
+                false,
+                None,
+            )
+            .await
+            .flatten()
+            .expect("closed")
+        }
+    };
+    let r = close(ids[0].0.clone()).await;
+    assert!(r.contains("\"closed\":1"), "{r}");
+    assert_eq!(outcome(ids[0].0.clone()).await.as_deref(), Some("closed"));
     assert_eq!(
         done_wakes(&pool, &me.id).await,
         before,
         "형제가 열려 있으면 깨우지 않는다"
     );
 
-    // 마지막 조각도 최대 수명으로 닫힌다 — 이때 한 번 깨우고, 그 위임 글에 두 조각의 표가 실린다.
-    sqlx::query(expire)
-        .bind(&ids[1].0)
-        .execute(&pool)
-        .await
-        .unwrap();
-    harkroom_server::loops::delegation_deadline::sweep(&pool, true)
-        .await
-        .unwrap();
+    // 마지막 조각도 닫는다 — 이때 한 번 깨우고, 그 위임 글에 두 조각의 표가 실린다.
+    let r = close(ids[1].0.clone()).await;
+    assert!(r.contains("\"closed\":1"), "{r}");
     assert_eq!(
         done_wakes(&pool, &me.id).await,
         before + 1,
@@ -163,9 +191,9 @@ async fn deadline_closed_pieces_wake_the_parent_once() {
         body.contains(&format!("harkroom://message/{}", ids[0].1)),
         "{body}"
     );
-    assert!(body.contains("기한"), "{body}");
+    assert!(body.contains("닫힘(delegator_close)"), "{body}");
 
-    // 다시 쓸어도 더 깨우지 않는다.
+    // 기한 스윕을 다시 돌려도 더 깨우지 않는다.
     harkroom_server::loops::delegation_deadline::sweep(&pool, true)
         .await
         .unwrap();

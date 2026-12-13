@@ -2088,7 +2088,7 @@ fn call_key(raw: &str) -> String {
 enum Expect {
     /// 알리기 — 의무 없음. 적어야만 고른다(`expect: "none"`).
     None,
-    /// 담당의 `message.report`·`message.fail`·중단·24시간 자동 닫힘으로 닫히는 의무. `expect` 를 비우면 이것이다.
+    /// 담당의 `message.report`·`message.fail`·중단·위임자의 닫기로 닫히는 의무(시간으로 닫는 자동 닫힘은 없다). `expect` 를 비우면 이것이다.
     Report,
     /// 담당의 첫 답글로 닫히는 의무(묻기).
     Reply,
