@@ -3405,6 +3405,27 @@ async fn main() {
         }
         _ => None,
     };
+    // C8 — 사람의 이음 풀기(`DELETE /threads/{rootId}/continuation`). **선택 권한**: 없으면 풀기만 `unavailable`(기동은 막지 않는다).
+    let continuation_unlink = match (&state.write, &continuation_write) {
+        (Some(w), Some(_)) => {
+            use harkroom_server::core::thread_continuation as tcn;
+            match write::missing_in(w, tcn::THREAD_CONTINUATION_UNLINK_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: thread continuation unlink off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: thread continuation unlink off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // 스레드 자동 제목 2단계 — MCP `thread.title`·사람 `PUT/DELETE /threads/{rootId}/title`. 잠금: 쓰기 풀에 `THREAD_TITLE_PRIVILEGES` 가 다 있을 때만.
     let title_write = match &state.write {
         Some(w) => {
@@ -5439,6 +5460,20 @@ async fn main() {
             core_routes.router = core_routes.router.merge(pa.router);
             core_routes.http.extend(pa.http);
             core_routes.sockets.extend(pa.sockets);
+        }
+        // C8 — 스레드 이어 가기 사람 길(읽기·잇기·풀기). 잇기 쓰기 권한이 있을 때만.
+        if let Some(write) = continuation_write.clone() {
+            let cr = harkroom_server::core::thread_continuation::routes(
+                harkroom_server::core::thread_continuation::ContinuationState {
+                    write,
+                    unlink: continuation_unlink.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(cr.router);
+            core_routes.http.extend(cr.http);
+            core_routes.sockets.extend(cr.sockets);
         }
         // 스레드 제목 — 사람이 고치기·비우기. 쓰기 권한이 있을 때만(없으면 라우트가 없다 → 앱은 연필을 숨기지 않고 실패를 알린다).
         if let Some(write) = title_write.clone() {

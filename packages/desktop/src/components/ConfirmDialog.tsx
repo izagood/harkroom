@@ -101,7 +101,11 @@ export function ConfirmDialog({
             <button
               data-testid="confirm-extra"
               disabled={busy}
-              className="rounded-row bg-accent px-3 py-1 font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50"
+              /* 확인 버튼이 danger 면 셋째 버튼이 주 동작(주황)이고, 아니면 확인 버튼이 이미 주 동작이라
+                 셋째는 보조 모양으로 선다 — 한 창에 주황 주 버튼이 둘 서지 않게. */
+              className={danger
+                ? 'rounded-row bg-accent px-3 py-1 font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50'
+                : 'rounded-row border border-border px-3 py-1 text-fg hover:bg-surface-sunken disabled:opacity-50'}
               onClick={onExtra}
             >
               {extraLabel}

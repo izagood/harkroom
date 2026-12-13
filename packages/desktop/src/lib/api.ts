@@ -113,6 +113,13 @@ export interface PlanStartDone {
   plan: ThreadPlanView;
 }
 
+/** `GET /threads/{rootId}/continuation`. */
+export interface ThreadContinuationView {
+  threadRootId: string;
+  from: string | null;
+  to: string[];
+}
+
 export class ApiError extends Error {
   /**
    * 서버가 오류와 **함께 보낸 것**. 응답 본문을 그대로 들고 온다.
@@ -1408,6 +1415,21 @@ export class ApiClient {
     if (opts.limit != null) q.set('limit', String(opts.limit));
     const qs = q.size > 0 ? `?${q.toString()}` : '';
     return this.req<ThreadResultsPage>('GET', `/channels/${channelId}/threads/${rootId}/results${qs}`);
+  }
+  /**
+   * 스레드 이어 가기(C8) — 이 스레드의 앞 스레드(`from`)와 여기서 이어 간 스레드들(`to`). 같은 채널의 살아 있는 스레드 머리만.
+   * 옛 서버는 404 — 부르는 쪽이 띠·버튼을 그리지 않는다.
+   */
+  async threadContinuation(rootId: string): Promise<ThreadContinuationView> {
+    return this.req<ThreadContinuationView>('GET', `/threads/${rootId}/continuation`);
+  }
+  /** 사람이 잇는다 — `rootId` 가 `fromRootId` 에서 이어 간다(같은 채널만·한 번만). 다른 앞 스레드가 이미 있으면 409 `already_continued`. */
+  async continueThread(rootId: string, fromRootId: string): Promise<{ ok: true; already: boolean }> {
+    return this.req('POST', `/threads/${rootId}/continuation`, { fromRootId });
+  }
+  /** 사람이 이음을 푼다(두 스레드 모두 보는 사람만). 서버에 풀기 권한이 없으면 503 `unavailable`. */
+  async unlinkThread(rootId: string): Promise<{ ok: true; removed: boolean }> {
+    return this.req('DELETE', `/threads/${rootId}/continuation`);
   }
   /** 스레드 × 에이전트 모델 지정(079). 채널을 볼 수 있으면 누구나 읽는다. */
   async threadAgentModels(channelId: string, rootId: string): Promise<ThreadAgentModelView[]> {
