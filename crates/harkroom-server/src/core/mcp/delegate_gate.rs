@@ -5,10 +5,11 @@
 //! - 차례: 채널 가시성 → 계획판 칸(`bad_request`·`self_link`) → 자기 조각 판정 → 호출 게이트(꺼진 계정만 막는다)
 //!   → 접속 확인 → 위임 글(`meta.kind = 'delegation'`) → 같은 tx 의 의무([`crate::core::delegate_write`]) → 이벤트.
 //! - 거절(`forbidden` · `self_delegation` · `not_invokable` · `self_piece_cap`)은 **아무것도 쓰지 않는다**.
-//! - **조각 수 상한**(F1c): 그 스레드에서 내가 나에게 세운 **열린** 조각 의무가 상한에 닿았으면 `self_piece_cap` 으로 거절한다. 조각이
-//!   닫히면 자리가 돌아온다(깊이·횟수는 세지 않는다). 스위치 `HARKROOM_SELF_PIECE_CAP` — 없으면 [`PIECE_CAP_DEFAULT`], `0`·`off` 면 상한
-//!   없음, 1..=[`PIECE_CAP_MAX`] 면 그 값, 잘못 적은 값은 기본값(상한을 조용히 끄지 않는다). 세기와 쓰기는 같은 트랜잭션이 아니다 —
-//!   같은 턴이 조각을 동시에 여럿 세우면 그 수만큼 넘을 수 있다(폭주를 막는 값이지 정확한 정원이 아니다). 못 세면 답하지 않는다.
+//! - **조각 수 상한**(F1c)은 **기본으로 없다**(고정 기본값 16 은 소유자 결정으로 지웠다). 소유자가 에이전트 설정 칸
+//!   (`agent_config.self_piece_cap`)이나 스위치 `HARKROOM_SELF_PIECE_CAP` 에 숫자를 적었을 때만, 그 스레드에서 내가 나에게 세운
+//!   **열린** 조각 의무가 그 값에 닿으면 `self_piece_cap` 으로 거절한다. 스위치는 비었거나 `0`·`off`·잘못 적은 값이면 상한 없음,
+//!   1..=[`PIECE_CAP_MAX`] 면 그 값이다. 세기와 쓰기는 같은 트랜잭션이 아니다 — 같은 턴이 조각을 동시에 여럿 세우면 그 수만큼 넘을 수 있다.
+//!   못 세면 답하지 않는다.
 //! - 조각은 `team_id` 를 적지 않고, 같은 스레드의 다른 의무를 대체하지 않는다([`crate::core::delegate_write`]).
 //! - 비지 않은 `agentModels` 는 접속 확인 뒤 [`super::msg_post::check_picks`], 글 tx 의 고르기, 커밋 뒤 시스템 줄·이벤트. 하네스 목록·고르기
 //!   쓰기 권한이 없으면 답하지 않는다.
@@ -39,9 +40,7 @@ pub(super) const DEADLINE_MAX: i64 = 6 * 60 * 60;
 /// TS `presence.online()` 의 DB 판 — 이 계정들 중 지금 접속한 것.
 pub(super) const ONLINE_SQL: &str = "select account_id::text from agent_presence where account_id = any($1::uuid[]) and expires_at > now()";
 
-/// 조각 수 상한의 기본값 — 폭주(스스로를 끝없이 쪼개기)만 막는 값이다.
-pub const PIECE_CAP_DEFAULT: i64 = 16;
-/// 받는 가장 큰 값.
+/// 스위치·설정 칸으로 받는 가장 큰 값. 기본값은 없다(상한 없음).
 pub const PIECE_CAP_MAX: i64 = 256;
 
 /// 그 스레드에서 `$2` 가 자기 자신에게 세운 **열린** 조각 의무 수 — `$1` 스레드 뿌리.
@@ -55,7 +54,7 @@ pub fn env_piece_cap() -> Option<i64> {
     piece_cap(crate::env_once::get(&crate::env_once::SELF_PIECE_CAP))
 }
 
-/// 그 에이전트의 조각 수 상한 — DB(`agent_config.self_piece_cap`, ⑤-a, 0 = 상한 없음) → env → 기본.
+/// 그 에이전트의 조각 수 상한 — DB(`agent_config.self_piece_cap`, ⑤-a, 0 = 상한 없음) → env. 둘 다 없으면 상한 없음.
 pub fn piece_cap_for(agent: &str) -> Option<i64> {
     let snap = crate::core::workspace_limits::snapshot();
     let db = snap
@@ -69,15 +68,13 @@ pub fn piece_cap_for(agent: &str) -> Option<i64> {
 pub(crate) fn piece_cap(raw: Option<&str>) -> Option<i64> {
     let v = raw.map(|v| v.trim().to_ascii_lowercase());
     match v.as_deref() {
-        None | Some("") => Some(PIECE_CAP_DEFAULT),
-        Some("0" | "off") => None,
         Some(s) if s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit()) => {
             match s.parse::<i64>() {
                 Ok(n) if (1..=PIECE_CAP_MAX).contains(&n) => Some(n),
-                _ => Some(PIECE_CAP_DEFAULT),
+                _ => None,
             }
         }
-        Some(_) => Some(PIECE_CAP_DEFAULT),
+        _ => None,
     }
 }
 
@@ -810,19 +807,22 @@ mod tests {
     }
 
     #[test]
-    fn piece_cap_reads_default_off_and_numbers() {
+    fn piece_cap_is_uncapped_by_default_and_reads_numbers() {
+        // 기본값은 없다 — 스위치가 비면 상한 없음(옛 기본 16 을 넘어도 막지 않는다).
         for unset in [None, Some(""), Some("  ")] {
-            assert_eq!(piece_cap(unset), Some(PIECE_CAP_DEFAULT), "{unset:?}");
+            assert_eq!(piece_cap(unset), None, "{unset:?}");
         }
+        assert!(!piece_cap_hit(16, piece_cap(None)));
+        assert!(!piece_cap_hit(10_000, piece_cap(None)));
         for off in ["0", "off", " OFF "] {
             assert_eq!(piece_cap(Some(off)), None, "{off}");
         }
         assert_eq!(piece_cap(Some("1")), Some(1));
         assert_eq!(piece_cap(Some(" 32 ")), Some(32));
         assert_eq!(piece_cap(Some("256")), Some(PIECE_CAP_MAX));
-        // 잘못 적은 값은 상한을 끄지 않는다 — 기본값이다.
+        // 잘못 적은 값은 기본과 같다 — 상한 없음.
         for bad in ["257", "9999", "-1", "on", "true", "1.5", "none"] {
-            assert_eq!(piece_cap(Some(bad)), Some(PIECE_CAP_DEFAULT), "{bad}");
+            assert_eq!(piece_cap(Some(bad)), None, "{bad}");
         }
     }
 

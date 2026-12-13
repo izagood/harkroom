@@ -122,7 +122,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 
 | 스위치 | 기본 | 하는 일 |
 |---|---|---|
-| `HARKROOM_SELF_PIECE_CAP` | `16` | 한 스레드에서 한 에이전트가 열어 둘 수 있는 조각 수 |
+| `HARKROOM_SELF_PIECE_CAP` | 없음(상한 없음) | 적으면 한 스레드에서 한 에이전트가 열어 둘 수 있는 조각 수 |
 | `HARKROOM_SPLIT_COLLECT` | 꺼짐 | 열린 조각이 0 이 되는 순간 쪼갠 쪽을 깨운다 |
 | `HARKROOM_PIECE_VERDICT` | 꺼짐 | 닫힌 조각에 받아들임·다시·버림을 적는 도구 `piece.verdict` |
 | `HARKROOM_ROOT_BUDGET` · `HARKROOM_ROOT_CASCADE` · `HARKROOM_PATH_WAIT` | 꺼짐 | 뿌리 작업의 예산, 목적이 닫힐 때의 연쇄, 경로가 겹치는 일의 순서 — 지금은 기록만 한다 |
