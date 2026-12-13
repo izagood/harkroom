@@ -1922,9 +1922,6 @@ pub async fn activate_called_step(
     }
 }
 
-/// zod `to.max(8)`.
-const MAX_CALL_TARGETS: usize = 8;
-
 /// C1 `agent.call` 의 대상 — `to` 인자에서 풀어낸 에이전트와, 풀지 못한 이름.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct CallTargets {
@@ -2141,7 +2138,8 @@ fn parse_call(args: &Value) -> Option<CallArgs> {
     let Value::Array(list) = o.get("to")? else {
         return None;
     };
-    if list.is_empty() || list.len() > MAX_CALL_TARGETS {
+    // `to` 의 개수 상한은 없다(소유자 결정 2026-12-13 — 단순 숫자 상한 삭제). 비면 거절.
+    if list.is_empty() {
         return None;
     }
     let mut to = Vec::with_capacity(list.len());
@@ -2474,18 +2472,7 @@ pub async fn answer_call(
             Value::from(handles)
         ))
     };
-    // 팀을 펼친 뒤에도 한 부름의 대상은 `to` 상한과 같다 — 넘으면 아무것도 쓰지 않고 거절한다(잘라서 일부만 부르지 않는다).
-    if targets.agents.len() > MAX_CALL_TARGETS {
-        let names: Vec<String> = targets.agents.iter().map(|(_, h)| h.clone()).collect();
-        return Some(refuse(
-            "too_many_targets",
-            format!(
-                "a call reaches at most {MAX_CALL_TARGETS} agents after teams are expanded ({} here) — name the members you need",
-                names.len()
-            ),
-            names,
-        ));
-    }
+    // 팀을 펼친 뒤의 대상 수에도 상한이 없다 — 팀 전체를 한 번에 부를 수 있다.
     if targets.agents.is_empty() {
         let names: Vec<String> = targets.not_called.iter().map(|(h, _)| h.clone()).collect();
         // s362 ③ — 대상이 나 하나뿐이면 까닭을 말한다: 자기 조각은 `expect: "report"` 로만 선다(reply·none 은 자기에게 못 건다).
@@ -3290,8 +3277,15 @@ mod tests {
         }
         let v = json!({"channelId": ch, "to": ["a"], "body": "x", "planStepId": 1});
         assert!(parse_call(&v).is_none());
+        // `to` 개수 상한은 없다 — 9명 이상도 받고, 등록된 스키마(zod 관문)도 통과시킨다.
+        let many: Vec<String> = (0..20).map(|i| format!("a{i}")).collect();
+        let wide = json!({"channelId": ch, "to": many, "body": "x"});
+        assert_eq!(parse_call(&wide).unwrap().to.len(), 20);
+        // 비면 여전히 거절한다.
+        assert!(parse_call(&json!({"channelId": ch, "to": [], "body": "x"})).is_none());
         // 등록된 스키마(zod 관문)도 같은 꼴을 받고 거른다.
         use crate::core::mcp::zod_gate::{Verdict, check};
+        assert_eq!(check("agent.call", &wide), Verdict::Pass);
         assert_eq!(check("agent.call", &step), Verdict::Pass);
         // F1e-1 경로 칸 — 꼴(배열·16개·1~200자)만 여기서 거른다. 글자·마디는 정규화가 거절 글과 함께 본다.
         assert!(c.paths.is_empty());
@@ -3337,7 +3331,6 @@ mod tests {
         for bad in [
             json!({"channelId": ch, "body": "x"}),
             json!({"channelId": ch, "to": [], "body": "x"}),
-            json!({"channelId": ch, "to": vec!["a"; 9], "body": "x"}),
             json!({"channelId": ch, "to": [1], "body": "x"}),
             json!({"channelId": ch, "to": ["@"], "body": "x"}),
             json!({"channelId": ch, "to": ["a"], "body": ""}),

@@ -206,7 +206,7 @@ fn parse(args: &Value) -> Option<Args> {
     let Value::Array(a) = o.get("to")? else {
         return None;
     };
-    if a.is_empty() || a.len() > 8 {
+    if a.is_empty() {
         return None;
     }
     let mut to = Vec::with_capacity(a.len());
@@ -740,6 +740,10 @@ mod tests {
     fn parse_like_zod() {
         let ok = json!({ "channelId": C, "threadRootId": R, "body": "해 줘", "to": ["Bot"], "deadlineSec": 600, "model": "m" });
         assert_eq!(parse(&ok).unwrap().to, vec!["Bot".to_owned()]);
+        // `to` 개수 상한은 없다 — 9명 이상도 받는다.
+        let many: Vec<String> = (0..20).map(|i| format!("a{i}")).collect();
+        let wide = json!({ "channelId": C, "threadRootId": R, "body": "x", "to": many });
+        assert_eq!(parse(&wide).unwrap().to.len(), 20);
         let empty = json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": [] });
         assert!(parse(&empty).unwrap().picks.is_empty());
         let picked = json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": [{ "agentId": C, "model": "opus" }] });
@@ -759,7 +763,6 @@ mod tests {
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "planRootId": C, "planGroupId": "g0" }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "planRootId": C, "planGroupId": "g10000" }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "planRootId": null, "planGroupId": "g1" }),
-            json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a","a","a","a","a","a","a","a","a"] }),
         ] {
             assert_eq!(parse(&bad), None, "{bad}");
         }
