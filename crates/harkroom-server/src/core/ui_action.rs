@@ -8,7 +8,7 @@
 //! - 6 누를 때마다 채널 가시성과 「이 사람이 그 에이전트를 부를 수 있나」(`invoke_gate::may_invoke`, 글 멘션과 같은 판정)를 다시 잰다.
 //!   `allowedClickers = requester` 면 그 글의 principal(그 턴을 일으킨 사람)만 누른다.
 //! - 8 같은 (글, 컴포넌트, 사람, 세대) 는 한 번. 세대 = 글의 `edited_at` 밀리초(안 고쳤으면 0) — 글을 고치면 옛 누름은 무효다.
-//! - 9 상한: 사람×스레드 분당 6 · 사람 시간당 60(프로세스 리미터), 누름 연쇄 3(누름으로 깬 턴이 그린 버튼을 또 누르는 고리).
+//! - 9 상한: 사람×스레드 분당 6 · 사람 시간당 60(프로세스 리미터).
 //! - 2′·13 누름 줄은 서버가 만드는 시스템 줄(`kind = 'system'`, `meta.uiAction`, 글쓴이 = 누른 사람, 부름 없음)이다. 위임 키를
 //!   찍지 않고(`mandate_id` null, 자동 진행 도장 없음) principal 만 누른 사람으로 적는다. 깨움은 inbox 사유 `ui_action` 한 줄이다.
 //! - v10 입력: Button 의 `context` 가 묶은 입력 값을 클라이언트가 `values` 로 보낸다. 키는 저장된 Button 의 context 키 안이어야
@@ -75,9 +75,6 @@ pub const ACCOUNT_RULE: crate::rate_limit::Rule = crate::rate_limit::Rule {
     window_ms: 60 * 60_000,
     max: 60,
 };
-/// 누름 연쇄 상한 — 누른 버튼의 글이 이미 누름 줄 이만큼을 거쳐 왔으면 더 받지 않는다.
-pub const CHAIN_MAX: i64 = 3;
-
 fn limiter() -> &'static crate::rate_limit::RateLimiter {
     static L: std::sync::OnceLock<crate::rate_limit::RateLimiter> = std::sync::OnceLock::new();
     L.get_or_init(crate::rate_limit::RateLimiter::default)
@@ -298,16 +295,6 @@ pub(crate) const MESSAGE_SQL: &str = "select m.channel_id::text, coalesce(m.thre
    from message m join account a on a.id = m.author_id join channel ch on ch.id = m.channel_id \
   where m.id = $1::uuid and m.deleted_at is null";
 
-/// 누른 버튼의 글이 누름 줄을 몇 번 거쳐 왔나 — 글 → 그 글을 쓴 턴의 원인(`cause_message_id`) 이 누름 줄이면 그 줄이 가리킨 버튼 글로.
-pub(crate) const CHAIN_SQL: &str = "with recursive w (mid, hop, n) as ( \
-        select m.cause_message_id, 0, 0 from message m where m.id = $1::uuid \
-        union all \
-        select b.cause_message_id, w.hop + 1, w.n + 1 \
-          from w join message l on l.id = w.mid and l.kind = 'system' and l.meta ?| array['uiAction', 'uiCheck'] \
-          join message b on b.id = nullif(coalesce(l.meta->'uiAction'->>'messageId', l.meta->'uiCheck'->>'messageId'), '')::uuid \
-         where w.hop < 10) \
-     select coalesce(max(n), 0)::int8 from w";
-
 const CLICK_INSERT_SQL: &str = "insert into message_ui_action (message_id, component_id, actor_id, ui_rev, label, value, line_message_id, values) \
      values ($1::uuid, $2, $3::uuid, $4, $5, $6, $7::uuid, $8::jsonb) \
      on conflict (message_id, component_id, actor_id, ui_rev) do nothing returning id::text";
@@ -482,18 +469,7 @@ pub async fn press(State(st): State<AppState>, Path(id): Path<String>, req: Requ
             "you cannot call this agent here",
         );
     }
-    // 조건 9 — 연쇄 → 상한(스레드 분당 → 사람 시간당).
-    let chain: i64 = db!(sqlx::query_scalar(CHAIN_SQL)
-        .bind(&id)
-        .fetch_one(&st.pool)
-        .await);
-    if chain >= CHAIN_MAX {
-        return reject(
-            StatusCode::TOO_MANY_REQUESTS,
-            "ui_chain_limit",
-            "too many button presses in a row",
-        );
-    }
+    // 조건 9 — 상한(스레드 분당 → 사람 시간당).
     for (key, rule) in [
         (format!("uiAction:{}:{root}", me.id), THREAD_RULE),
         (format!("uiAction:{}", me.id), ACCOUNT_RULE),
