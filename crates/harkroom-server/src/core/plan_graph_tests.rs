@@ -324,12 +324,13 @@ fn validate_limits() {
         err(&goal),
         r#"{"code":"limit_exceeded","what":"goal","limit":200}"#
     );
-    let links: Vec<Value> = (1..=11)
+    // 단계 링크 수에는 상한이 없다 — 문서 크기(`DOC_BYTES`)만 묶는다.
+    let links: Vec<Value> = (1..=50)
         .map(|i| json!({"kind":"pr","repo":"o/r","number":i}))
         .collect();
     assert_eq!(
         err(&plan(vec![], vec![step("s1", json!({ "links": links }))])),
-        r#"{"code":"limit_exceeded","what":"links","limit":10,"id":"s1"}"#
+        "ok"
     );
     // 상한이 id 보다 먼저다.
     assert_eq!(

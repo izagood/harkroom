@@ -25,7 +25,6 @@ mod outer {
     pub const GROUPS: usize = crate::core::plan_graph::limits::GROUPS;
     pub const STEPS: usize = crate::core::plan_graph::limits::STEPS;
     pub const DEPENDS_ON: usize = 16;
-    pub const LINKS: usize = 20;
 }
 
 const STATES: &[&str] = &["pending", "active", "blocked", "done"];
@@ -170,11 +169,7 @@ fn link(v: &Value) -> Option<Value> {
 }
 
 fn links(v: &Value) -> Option<Vec<Value>> {
-    let a = v.as_array()?;
-    if a.len() > outer::LINKS {
-        return None;
-    }
-    a.iter().map(link).collect()
+    v.as_array()?.iter().map(link).collect()
 }
 
 /// `put` 이 `Some(Some(v))` 일 때만 칸을 넣는다.
