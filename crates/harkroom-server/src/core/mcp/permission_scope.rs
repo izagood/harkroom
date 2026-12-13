@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(m["target"], json!("acme/web"));
         let l = &m["line"]["limits"][APPROVE];
         assert_eq!(l["thread"], json!("t"));
-        assert_eq!(l["uses"], json!(40));
+        assert_eq!(l["uses"], json!(60));
         assert_eq!(l["base"], json!(DEFAULT_BASE));
         assert!(l.get("ciOverride").is_none());
         assert!(m.get("mandateId").is_none());
@@ -360,6 +360,6 @@ mod tests {
                 .iter()
                 .all(|o| o.get("recommended").is_none())
         );
-        assert!(card_body("@a", &r, "r").contains("최대 40회"));
+        assert!(card_body("@a", &r, "r").contains("최대 60회"));
     }
 }
