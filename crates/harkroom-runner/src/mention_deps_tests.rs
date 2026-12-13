@@ -121,7 +121,7 @@ fn fail_posts_fixed_text_with_trail_without_names() {
             resets_at: None,
         }]);
         d.fail(&FailNotice {
-            body: FailBody::GaveUp,
+            body: FailBody::SessionConflict,
             retryable: false,
             what: "w".into(),
             reason: None,

@@ -14,7 +14,6 @@ fn fail(
 
 #[test]
 fn fixed_notices_match_canon() {
-    assert_eq!(fail_body_text(&FailBody::GaveUp), FAILURE_NOTICE);
     assert_eq!(fail_body_text(&FailBody::LeaseLost), LEASE_LOST_NOTICE);
     assert_eq!(
         fail_body_text(&FailBody::SessionConflict),
@@ -75,17 +74,17 @@ fn thread_model_rejected_joins_value_and_folds_reason() {
 }
 
 #[test]
-fn retry_notice_uses_max_attempts() {
+fn retry_notice_counts_without_cap() {
     assert_eq!(
         fail_body_text(&FailBody::Retry {
             tried: 1,
             reason: Some("harness 정지".into())
         }),
-        "(답하지 못하고 끝나 다시 시도합니다 — 1/3회째, 원인: harness 정지)"
+        "(답하지 못하고 끝나 다시 시도합니다 — 1회째, 원인: harness 정지)"
     );
     assert_eq!(
-        retry_notice(2, 3, None),
-        "(답하지 못하고 끝나 다시 시도합니다 — 2/3회째)"
+        retry_notice(2, None),
+        "(답하지 못하고 끝나 다시 시도합니다 — 2회째)"
     );
 }
 

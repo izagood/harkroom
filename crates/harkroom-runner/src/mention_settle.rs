@@ -9,7 +9,7 @@
 //! - 펜싱(스레드 임대 잃음): 읽음·통지·회계 없이 이번 시도를 세지 않고 표지만 남긴다 — 넘겨받은 러너가 잇는다.
 //! - 계정 관문: 재기동(상한 5회·2시간). 상한이면 읽음 처리로 흘려보낸다.
 //! - 재시도로 낫지 않는 실패(한도·세션 충돌·API 키 연결·모델 거절·정지): 실패 통지 → 읽음 → 회계 지움 → 임대 놓기.
-//! - 그 밖: 시도가 남았으면 재시도 통지(entry 당 1회)와 백오프, 다 썼으면 포기 통지 → 읽음.
+//! - 그 밖: 재시도 통지(entry 당 1회)와 백오프. 횟수로 포기하지 않는다 — 백오프 간격으로 계속 다시 띄운다.
 //!
 //! 통지 실패는 관측의 실패라 판정을 바꾸지 않는다(로그 한 줄). 읽음 처리 실패는 장부의 「읽음 남음」으로 간다
 //! ([`Ledger::mark_read_result`]) — 턴을 다시 띄우지 않고 다음 폴에 읽음 처리만 다시 한다.
@@ -17,9 +17,6 @@
 
 use crate::mention_ledger::{GateRequeueOutcome, Ledger};
 use crate::turn_notice::retry_reason;
-
-/// 정본 `policy.ts::MAX_ATTEMPTS`.
-pub const MAX_ATTEMPTS: u32 = 3;
 
 /// 정본 `secretLeases.acquire` 의 결과.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,13 +111,11 @@ pub enum FailBody {
         screen: Option<String>,
         screen_line: Option<String>,
     },
-    /// 정본 `retryNotice(tried, MAX_ATTEMPTS, reason)`.
+    /// 정본 `retryNotice(tried, reason)`.
     Retry {
         tried: u32,
         reason: Option<String>,
     },
-    /// 정본 `FAILURE_NOTICE`.
-    GaveUp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -491,22 +486,9 @@ pub fn settle(
             fail_and_finish(ledger, deps, lead, &notice, "정지");
         }
         TurnEnd::Other { err_text } => {
-            deps.log(&format!("답변 실패 ({tried}/{MAX_ATTEMPTS}): {err_text}"));
+            deps.log(&format!("답변 실패 ({tried}회째): {err_text}"));
             let reason = retry_reason(&err_text);
-            if tried >= MAX_ATTEMPTS {
-                deps.log("포기하고 읽음 처리한다");
-                let notice = FailNotice {
-                    body: FailBody::GaveUp,
-                    retryable: false,
-                    what: format!("{MAX_ATTEMPTS}회 시도 끝에 답하지 못했다"),
-                    reason,
-                    code: None,
-                    lane_code: None,
-                };
-                fail_and_finish(ledger, deps, lead, &notice, "실패");
-                return;
-            }
-            // 시도가 남았다 — 재시도 통지는 entry 당 1회. 통지가 실패해도 재시도 회계는 그대로 간다.
+            // 횟수 상한 없이 백오프 뒤 다시 띄운다 — 재시도 통지는 entry 당 1회. 통지가 실패해도 재시도 회계는 그대로 간다.
             let now = deps.now();
             if ledger.retry_later(lead, tried, now) {
                 let notice = FailNotice {

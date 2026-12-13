@@ -143,7 +143,7 @@ fn fenced_failure_is_not_counted_read_or_noticed() {
 }
 
 #[test]
-fn retry_notice_once_then_give_up_at_max() {
+fn retry_notice_once_and_never_give_up_by_count() {
     let (mut l, _) = started(&[9]);
     let mut d = Fake {
         now: 1_000,
@@ -165,13 +165,15 @@ fn retry_notice_once_then_give_up_at_max() {
     // 두 번째 실패 — 통지는 다시 하지 않는다.
     settle(&mut l, &mut d, 9, 2, other("x"), false, false);
     assert_eq!(d.fails.len(), 1);
-    // 세 번째 — 포기 통지와 읽음.
-    settle(&mut l, &mut d, 9, MAX_ATTEMPTS, other("x"), false, false);
-    assert_eq!(d.fails.len(), 2);
-    assert_eq!(d.fails[1].body, FailBody::GaveUp);
-    assert!(!d.fails[1].retryable);
-    assert_eq!(d.read, vec![vec![9]]);
-    assert!(l.attempt(9).is_none());
+    // 옛 상한(3회)을 한참 넘어도 포기 통지·읽음 없이 백오프 뒤 다시 띄운다.
+    for tried in 3..=50 {
+        settle(&mut l, &mut d, 9, tried, other("x"), false, false);
+    }
+    assert_eq!(d.fails.len(), 1);
+    assert!(d.read.is_empty());
+    let a = l.attempt(9).unwrap();
+    assert_eq!(a.tried, 50);
+    assert!(a.not_before > 1_000);
 }
 
 #[test]

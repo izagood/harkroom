@@ -1,14 +1,12 @@
-//! 실패 통지 본문 조립(정본 `prompt.ts` 의 `FAILURE_NOTICE`·`LEASE_LOST_NOTICE`·`quotaNotice`·`sessionConflictNotice`·
+//! 실패 통지 본문 조립(정본 `prompt.ts` 의 `LEASE_LOST_NOTICE`·`quotaNotice`·`sessionConflictNotice`·
 //! `providerLaneNotice`·`threadModelRejectedNotice`·`retryNotice`·`stallNotice`·`withAccountTrail`·`accountTrailReason`, B4-2).
 //!
 //! [`FailBody`] 는 결말 갈래(`mention_settle`)가 고른 **사실**이고, 사람이 읽는 문장은 여기서만 만든다. 계정 축 흔적에는
 //! 실패 **종류**와 `계정 N`(시도 순서)만 싣는다 — 화면 원문·이메일·계정 이름(풀 폴더 이름)은 싣지 않는다.
 
 use crate::account_failover::{AccountFailure, AccountFailureKind};
-use crate::mention_settle::{FailBody, MAX_ATTEMPTS};
+use crate::mention_settle::FailBody;
 
-/// 정본 `FAILURE_NOTICE` — `MAX_ATTEMPTS` 를 다 태웠을 때.
-pub const FAILURE_NOTICE: &str = "(답변에 실패했습니다 — 운영자 확인이 필요합니다)";
 /// 정본 `LEASE_LOST_NOTICE`.
 pub const LEASE_LOST_NOTICE: &str = "(이 부름의 턴 임대를 다시 받지 못했습니다 — 비밀·API·머지를 쓸 수 없어 시작하지 않았습니다. 다시 불러 주세요)";
 
@@ -104,9 +102,9 @@ pub fn thread_model_rejected_notice(
     )
 }
 
-pub fn retry_notice(tried: u32, max: u32, reason: Option<&str>) -> String {
+pub fn retry_notice(tried: u32, reason: Option<&str>) -> String {
     let tail = reason.map(|r| format!(", 원인: {r}")).unwrap_or_default();
-    format!("(답하지 못하고 끝나 다시 시도합니다 — {tried}/{max}회째{tail})")
+    format!("(답하지 못하고 끝나 다시 시도합니다 — {tried}회째{tail})")
 }
 
 /// 정본 `stallNotice`. `screen` 은 `gate`·`idle`·`stuck`, 그 밖(모름)은 옛 문장.
@@ -153,8 +151,7 @@ pub fn fail_body_text(body: &FailBody) -> String {
             screen,
             screen_line,
         } => stall_notice(*stall_ms, screen_line.as_deref(), screen.as_deref()),
-        FailBody::Retry { tried, reason } => retry_notice(*tried, MAX_ATTEMPTS, reason.as_deref()),
-        FailBody::GaveUp => FAILURE_NOTICE.into(),
+        FailBody::Retry { tried, reason } => retry_notice(*tried, reason.as_deref()),
     }
 }
 
