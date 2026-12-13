@@ -154,7 +154,10 @@ async fn bg_produce_like_ts() {
     );
     // 스위치 꺼짐도 넣지 않는다.
     assert_eq!(
-        produce_distill(&w, &tick, false, None).await.unwrap().queued,
+        produce_distill(&w, &tick, false, None)
+            .await
+            .unwrap()
+            .queued,
         0
     );
     assert!(jobs(&admin, &b).await.is_empty());
