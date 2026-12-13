@@ -26,8 +26,8 @@ use crate::turn_files::write_private;
 use crate::turn_rules::READONLY_RULES;
 
 /// 하드 시한(설계 3절). 넘으면 죽이고 failed(timeout).
+/// 턴 수 상한(`--max-turns`)은 두지 않는다 — 이 시한만이 일을 끊는다.
 pub const BG_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-pub const BG_MAX_TURNS: u32 = 40;
 /// 일감을 물어보는 간격. 줄 때인지는 서버가 정한다(`bg.claim`).
 pub const BG_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// 러너당 백그라운드 자리 키 — 한 번에 하나.
@@ -231,8 +231,6 @@ pub fn bg_executor_args(
         session_id.into(),
         "--output-format".into(),
         "json".into(),
-        "--max-turns".into(),
-        BG_MAX_TURNS.to_string(),
     ];
     out.extend(kept);
     // 내장 도구는 ToolSearch 하나로 못박는다(security F1) — dontAsk 는 「미리 허락된 것」을 돌리는데, 거기에는 계정 config
