@@ -3,7 +3,7 @@
 //!
 //! 판정 순서(TS 와 같다, 고른 것마다): `self_pick`(403) → `not_called`(403) → `bad_model_value`(400) → 허용 목록
 //! `not_pickable`(403, 풀기는 건너뛴다) → 사람이 정한 행 `human_pinned`(409). 모두 지나면 실제로 바뀌는 것만 세어
-//! 스레드 상한(`model_change_limit`, 429)을 본다.
+//! 스레드별 횟수(`thread_agent_pick_count`)에 더한다 — 횟수로 막지는 않는다.
 use super::msg_post::Rejection;
 use super::pickable_models::Entry;
 use super::thread_model_set::axis_valid;
@@ -27,9 +27,6 @@ pub const AGENT_MODEL_PICKS_PRIVILEGES: &[(&str, &str)] = &[
     ("thread_agent_pick_count", "INSERT"),
     ("thread_agent_pick_count", "UPDATE"),
 ];
-
-/// TS `AGENT_PICK_LIMIT_PER_THREAD`.
-pub const AGENT_PICK_LIMIT_PER_THREAD: i32 = 3;
 
 /// 다듬은 한 줄(TS `cleanPicks` 뒤). 두 축이 다 `None` 이면 풀기다.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,27 +221,10 @@ pub fn is_effective(p: &Pick, row: Option<&Existing>) -> bool {
     }
 }
 
-/// 스레드 상한(결정 5).
-pub fn limit_verdict(used: i32, effective: usize) -> Option<Rejection> {
-    let n = i32::try_from(effective).unwrap_or(i32::MAX);
-    if used.saturating_add(n) > AGENT_PICK_LIMIT_PER_THREAD {
-        return Some(reject(
-            429,
-            "model_change_limit",
-            format!(
-                "이 스레드에서 에이전트가 모델을 바꾼 것이 이미 {used}번이다(상한 {AGENT_PICK_LIMIT_PER_THREAD}) — 사람에게 넘겨라"
-            ),
-        ));
-    }
-    None
-}
-
 const PICKABLE_SQL: &str =
     "select agent_pickable_models from agent_config where account_id = $1::uuid";
 const EXISTING_SQL: &str = "select set_by_kind, model, effort, harness from thread_agent_model \
      where thread_root_id = $1::uuid and agent_id = $2::uuid";
-const COUNT_SQL: &str =
-    "select n from thread_agent_pick_count where thread_root_id = $1::uuid for update";
 const COUNT_UP_SQL: &str = "insert into thread_agent_pick_count (thread_root_id, n) values ($1::uuid, $2) \
      on conflict (thread_root_id) do update set n = thread_agent_pick_count.n + excluded.n";
 const CLEAR_AGENT_SQL: &str = "delete from thread_agent_model where thread_root_id = $1::uuid \
@@ -356,13 +336,6 @@ pub async fn apply(
     }
     if effective.is_empty() {
         return Ok(Ok(Vec::new()));
-    }
-    let used: Option<i32> = sqlx::query_scalar(COUNT_SQL)
-        .bind(root)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if let Some(r) = limit_verdict(used.unwrap_or(0), effective.len()) {
-        return Ok(Err(r));
     }
     sqlx::query(COUNT_UP_SQL)
         .bind(root)
@@ -606,12 +579,6 @@ mod tests {
             Some(&agent)
         ));
         assert!(is_effective(&pick(Some("opus"), None), None));
-        assert!(limit_verdict(0, 3).is_none());
-        assert!(limit_verdict(2, 1).is_none());
-        assert_eq!(
-            code(limit_verdict(2, 2)),
-            Some((429, "model_change_limit".into()))
-        );
     }
 
     #[test]
