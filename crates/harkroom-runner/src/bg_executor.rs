@@ -326,7 +326,7 @@ fn str_array<'a>(job: &'a BgJob, key: &str) -> Vec<&'a str> {
 
 const HEAD_TAIL: &[&str] = &[
     "쓸 수 있는 것은 기억 도구(memory.get/list/search/audit/lease/set/archive/merge)와 아래 입력 스레드의 읽기(message.read·thread.note)뿐이다.",
-    "core 는 쓰지 못하고, 기억을 지우지 않는다(안 쓰는 것은 memory.archive). 기억 쓰기는 이 회차에 20건까지다.",
+    "core 는 쓰지 못하고, 기억을 지우지 않는다(안 쓰는 것은 memory.archive).",
     "",
 ];
 
@@ -346,7 +346,7 @@ const DISTILL_BODY: &[&str] = &[
 const ORGANIZE_BODY: &[&str] = &[
     "할 일 — 구조 정리: memory.list 로 네 기억 전체를 보고 아래 셋을 한다. 확실하지 않은 것은 손대지 않는다.",
     "1. **분야 접두**: 접두 없는 `mem/<이름>` 을 `mem/<분야>/<이름>` 으로 옮긴다 — 새 이름으로 memory.merge(into: 새 slug,",
-    "   from: [옛 slug], value: 본문, kind). 분야는 5~12개로, 이미 쓰는 분야를 먼저 쓴다. 한 번에 다 옮기지 않아도 된다(쓰기 20건).",
+    "   from: [옛 slug], value: 본문, kind). 분야는 5~12개로, 이미 쓰는 분야를 먼저 쓴다. 한 번에 다 옮기지 않아도 된다.",
     // security n1: 옮기면 그 이름을 가리키던 core 포인터·`[[이름]]` 이 낡는다 — 회차는 core 를 못 고친다.
     "   **core 나 다른 기억이 가리키는 slug(본문에 그 이름이 있거나 `[[이름]]`)는 옮기지 않는다.** 그래도 옮겼으면",
     // security nit: 러너는 마지막 답의 첫 줄만 회차 요약으로 남긴다 — 줄을 나누면 옛 → 새 가 히스토리에서 사라진다.

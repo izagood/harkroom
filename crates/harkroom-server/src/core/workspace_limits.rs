@@ -52,9 +52,6 @@ pub const BACKGROUND_RANGE: std::ops::RangeInclusive<i64> = 0..=1000;
 /// 에이전트 칸 — 0 은 상한 없음.
 pub const AGENT_CAP_RANGE: std::ops::RangeInclusive<i64> = 0..=256;
 
-/// 백그라운드 하루 합의 기본값 — `bg_produce::daily_max(None)` 과 같다.
-pub const BACKGROUND_DAILY_DEFAULT: i64 = 50;
-
 /// `workspace_profile` 의 새 칸 원문(null 은 None).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Row {
@@ -175,7 +172,7 @@ pub fn agent_cap(db: Option<i64>, fallback: impl FnOnce() -> Option<i64>) -> Opt
 }
 
 /// 백그라운드 하루 합 — 지금 사본과 env 로(회차마다 부른다).
-pub fn background_daily_max_now() -> i64 {
+pub fn background_daily_max_now() -> Option<i64> {
     let env = std::env::var("HARKROOM_BACKGROUND_DAILY_MAX").ok();
     background_daily_max(snapshot().ws.background_daily_max, env.as_deref())
 }
@@ -198,13 +195,12 @@ pub fn num_or_env(
     }
 }
 
-/// 백그라운드 하루 합: DB(0..=1000, 0 은 끔) → env(`bg_produce::daily_max` 규칙 — 빈 글자 = 0) → 기본 50(순수).
-/// DB 칸의 null 은 「기본」이다 — env 빈 글자의 0(끔)과 다르다.
-pub fn background_daily_max(db: Option<i64>, env: Option<&str>) -> i64 {
+/// 백그라운드 하루 합: DB(0..=1000, 0 은 끔) → env(`bg_produce::daily_max` 규칙 — 빈 글자 = 0)(순수).
+/// 둘 다 없으면 `None` — 하루 상한이 없다. DB 칸의 null 은 「설정 안 함」이다 — env 빈 글자의 0(끔)과 다르다.
+pub fn background_daily_max(db: Option<i64>, env: Option<&str>) -> Option<i64> {
     match db {
-        Some(n) if (0..=1000).contains(&n) => n,
-        _ if env.is_some() => crate::loops::bg_produce::daily_max(env),
-        _ => BACKGROUND_DAILY_DEFAULT,
+        Some(n) if (0..=1000).contains(&n) => Some(n),
+        _ => crate::loops::bg_produce::daily_max(env),
     }
 }
 
@@ -654,12 +650,12 @@ mod tests {
     }
 
     #[test]
-    fn background_null_is_default_not_off() {
-        assert_eq!(background_daily_max(None, None), 50);
-        assert_eq!(background_daily_max(Some(0), Some("80")), 0);
-        assert_eq!(background_daily_max(Some(7), None), 7);
-        assert_eq!(background_daily_max(None, Some("80")), 80);
-        assert_eq!(background_daily_max(Some(5000), None), 50);
+    fn background_null_is_no_cap_not_off() {
+        assert_eq!(background_daily_max(None, None), None);
+        assert_eq!(background_daily_max(Some(0), Some("80")), Some(0));
+        assert_eq!(background_daily_max(Some(7), None), Some(7));
+        assert_eq!(background_daily_max(None, Some("80")), Some(80));
+        assert_eq!(background_daily_max(Some(5000), None), None);
     }
 
     #[test]
