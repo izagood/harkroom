@@ -409,19 +409,19 @@ async fn turn_lease_like_ts() {
         Issue::LeaseUsed,
         "남의 깨움 행"
     );
-    // 한 글의 임대 상한(8) — 깨움 행이 아무리 서도 그 위로는 안 준다.
-    for _ in 0..6 {
+    // 한 글에 주는 임대 수에는 상한이 없다 — 새 깨움 행마다 새 임대(예전 상한 8 을 넘어도 준다).
+    for _ in 0..10 {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         rewake(&admin, &agent, &m_live, "pending").await;
         let x = ok(issue(&w, &agent, &op, &m_live, None).await.unwrap());
+        assert!(x.reissue.is_none());
         assert!(end(&w, &x.lease_id, &x.token, &agent).await.unwrap());
     }
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    rewake(&admin, &agent, &m_live, "pending").await;
+    // 깨움 행 없이는 여전히 못 받는다(깨움 하나에 새 임대 하나).
     assert_eq!(
         issue(&w, &agent, &op, &m_live, None).await.unwrap(),
         Issue::LeaseUsed,
-        "한 글의 임대 상한"
+        "깨움 없이는 새 임대 없음"
     );
     // 운영 모양 — 에이전트가 쓴 위임 글(principal = 사람). 첫 깨움은 읽혀 닫히고, 그 뒤에 선 결말 깨움이 새 임대의 원인 줄이 된다.
     let m_piece: String = sqlx::query_scalar(

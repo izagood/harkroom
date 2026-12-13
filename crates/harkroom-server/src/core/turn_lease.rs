@@ -174,9 +174,6 @@ fn quota_rewake_enabled() -> bool {
         && super::cred_failover::mode() == Some(super::cred_failover::Mode::On)
 }
 
-/// 한 (에이전트, 글)에 주는 임대의 상한(다시 주기 포함) — 새 부름 길이 깨움 행 수만큼만 열리지만, 그 수가 비정상으로 커져도 여기서 멈춘다.
-const MAX_LEASES_PER_CAUSE: i64 = 8;
-
 /// TS `sha256` — 토큰은 해시만 저장한다.
 fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
@@ -332,18 +329,16 @@ pub async fn issue(
         if prior_ended {
             // 끝난 임대 뒤에 **새로 선** 열린 깨움 행이 있으면 새 부름이다(같은 글로 다시 깨운 것 — 예: 자기 조각의 결말 깨움).
             // 다시 주기가 아니라 새 임대다: 오퍼레이터가 달라도 되고 `reissue_of` 는 비운다.
-            let rewoken = total < MAX_LEASES_PER_CAUSE
-                && sqlx::query(REWAKE_SQL)
-                    .bind(agent_id)
-                    .bind(cause_message_id)
-                    .bind(&min_inbox)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .is_some();
+            let rewoken = sqlx::query(REWAKE_SQL)
+                .bind(agent_id)
+                .bind(cause_message_id)
+                .bind(&min_inbox)
+                .fetch_optional(&mut *tx)
+                .await?
+                .is_some();
             // H12-B″ — 새 깨움 행이 없어도, 끝난 앞 임대가 살아 있는 동안 한도 표지가 적혔으면 같은 부름을 한 번 더 돌린다
             // (러너가 한도로 끝난 턴을 실패 글 대신 다시 줄 세운 것). 새 임대의 자격은 아래 고르기가 표지를 보고 다시 고른다.
             let quota_rewoken = !rewoken
-                && total < MAX_LEASES_PER_CAUSE
                 && quota_rewake_enabled()
                 && sqlx::query(QUOTA_REWAKE_SQL)
                     .bind(&prior_id)
