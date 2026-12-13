@@ -243,6 +243,11 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     titleOf: (row) => threadTitle(row, accounts, groups, teams ?? undefined),
     now,
   }), [thread, me, turns, wakesSnapshot.kind, wakesHere, workRows, planProgress, accounts, groups, teams]);
+  // 이어 가기 띠의 상대 스레드 제목 — 이 채널에 받아 둔 머리 글이 있을 때만(없으면 띠가 제목 칸을 뺀다).
+  const continuationTitleOf = useCallback((id: string): string | null => {
+    const row = (channelMessages ?? []).find((m) => m.id === id);
+    return row ? threadTitle(row, accounts, groups, teams ?? undefined) : null;
+  }, [channelMessages, accounts, groups, teams]);
   /*
     에이전트가 낀 적 없는 스레드에는 띠를 세우지 않는다 — 사람끼리의 대화에 「진행 중인 일 없음」을 세우면
     없는 일을 말하는 셈이다. 그때는 머리에 옛 배지가 그대로 선다.
@@ -631,6 +636,10 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           ×
         </button>
       </header>
+      {/* 이어 가기 띠(C8) — 머리 바로 아래, 진행 띠보다 위: 「어디서 왔나」는 상태보다 먼저 읽힌다.
+          앞 스레드가 있으면 「이어 옴」(+ 이음 풀기), 이어 간 스레드가 있으면 「다음 스레드로 이어짐」. 제목은 받아 둔 머리 글에서만 뽑는다. */}
+      <ThreadContinuationBands rootId={threadRootId} view={continuation.view} titleOf={continuationTitleOf}
+        onChanged={() => { void continuation.reload(); }} />
       {stripShown && (
         <ThreadProgressStrip
           progress={progress}
@@ -639,8 +648,6 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           drawer={{ open: drawerShown, onToggle: () => setDrawerOpen(!drawerShown) }}
         />
       )}
-      {/* 이어 가기 띠(C8) — 머리 바로 아래. 앞 스레드가 있으면 「이어 옴」(+ 이음 풀기), 이어 간 스레드가 있으면 「이어짐」. */}
-      <ThreadContinuationBands rootId={threadRootId} view={continuation.view} onChanged={() => { void continuation.reload(); }} />
       {/* 「맡긴 일」 칩 줄(위임 재설계 v1 P6) — 머리 바로 아래. 위임이 없으면 줄이 없다. */}
       <DelegationChips
         rootId={threadRootId}

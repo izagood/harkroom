@@ -11,6 +11,7 @@ const api = {
 };
 vi.mock('../src/state/controller', () => ({ getController: () => ({ openThread, api }) }));
 
+import { ApiError } from '../src/lib/api';
 import { ThreadContinueButton, ThreadContinuationBands, useThreadContinuation } from '../src/components/ThreadContinuation';
 
 function Probe({ rootId }: { rootId: string }) {
@@ -19,6 +20,8 @@ function Probe({ rootId }: { rootId: string }) {
 }
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+const confirmBtn = () => screen.getByRole('button', { name: /새 스레드 열기|Open new thread/ });
 
 describe('스레드 이어 가기(C8)', () => {
   it('버튼: 같은 채널에 새 최상위 글을 올리고 그 글을 머리로 잇고 연다', async () => {
@@ -60,5 +63,77 @@ describe('스레드 이어 가기(C8)', () => {
     api.threadContinuation.mockResolvedValueOnce({ threadRootId: 'r', from: 'a', to: [] });
     render(<Probe rootId="r" />);
     await waitFor(() => expect(screen.getByTestId('probe').textContent).toBe('on:a'));
+  });
+  it('잇기가 실패하면 올린 글을 기억해 다시 누를 때 잇기만 다시 부른다 — 새 글을 또 올리지 않는다', async () => {
+    api.continueThread.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'x'));
+    const onDone = vi.fn();
+    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={onDone} />);
+    fireEvent.click(screen.getByTestId('thread-continue'));
+    fireEvent.click(confirmBtn());
+    await waitFor(() => expect(screen.getByRole('button', { name: /다시 잇기|Try linking again/ })).toBeTruthy());
+    expect(api.postMessage).toHaveBeenCalledTimes(1);
+    expect(openThread).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /다시 잇기|Try linking again/ }));
+    await waitFor(() => expect(openThread).toHaveBeenCalledWith('new-root'));
+    expect(api.postMessage).toHaveBeenCalledTimes(1);
+    expect(api.continueThread).toHaveBeenCalledTimes(2);
+    expect(api.continueThread).toHaveBeenLastCalledWith('new-root', 'old-root');
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('잇기가 실패해도 [새 스레드 열기]로 이미 올린 스레드를 연다(잇지 않고)', async () => {
+    api.continueThread.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'x'));
+    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={() => {}} />);
+    fireEvent.click(screen.getByTestId('thread-continue'));
+    fireEvent.click(confirmBtn());
+    await waitFor(() => expect(screen.getByRole('button', { name: /다시 잇기|Try linking again/ })).toBeTruthy());
+    fireEvent.click(confirmBtn());
+    expect(openThread).toHaveBeenCalledWith('new-root');
+    expect(api.continueThread).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['already_continued', /이미 다른 스레드에서 이어 왔다|already continues from a different thread/],
+    ['other_channel', /다른 채널의 스레드와는|different channels cannot/],
+    ['cycle', /서로를 앞 스레드로|point back to each other/],
+  ])('잇기 거절 %s 는 코드가 아니라 문장으로 보인다', async (code, text) => {
+    api.continueThread.mockRejectedValueOnce(new ApiError(409, code, 'x'));
+    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={() => {}} />);
+    fireEvent.click(screen.getByTestId('thread-continue'));
+    fireEvent.click(confirmBtn());
+    await waitFor(() => expect(screen.getByText(text)).toBeTruthy());
+    expect(screen.queryByText(new RegExp(`: ${code}$`))).toBeNull();
+  });
+
+  it('모르는 실패 코드는 일반 문장에 코드를 싣는다', async () => {
+    api.continueThread.mockRejectedValueOnce(new ApiError(500, 'boom', 'x'));
+    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={() => {}} />);
+    fireEvent.click(screen.getByTestId('thread-continue'));
+    fireEvent.click(confirmBtn());
+    await waitFor(() => expect(screen.getByText(/boom/)).toBeTruthy());
+  });
+
+  it('버튼의 ↪ 는 글자 표시(U+FE0E)이고 접근성 이름이 있다', () => {
+    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={() => {}} />);
+    const b = screen.getByTestId('thread-continue');
+    expect(b.textContent).toContain('\u21AA\uFE0E');
+    expect(b.getAttribute('aria-label')).toMatch(/이어 가기|Continue/);
+  });
+
+  it('띠: 상대 스레드 제목을 싣고, 모르면 뺀다', () => {
+    render(<ThreadContinuationBands rootId="r" view={{ threadRootId: 'r', from: 'a', to: ['b'] }}
+      titleOf={(id) => (id === 'a' ? '앞 스레드 제목' : null)} onChanged={() => {}} />);
+    expect(screen.getByTestId('continuation-from').textContent).toContain('앞 스레드 제목');
+    expect(screen.getAllByTestId('continuation-title')).toHaveLength(1);
+  });
+
+  it('띠: 이어 간 스레드가 여럿이면 한 줄 — 가장 최근 것 + 외 n개', () => {
+    render(<ThreadContinuationBands rootId="r" view={{ threadRootId: 'r', from: null, to: ['b1', 'b2', 'b3'] }}
+      titleOf={(id) => `제목 ${id}`} onChanged={() => {}} />);
+    expect(screen.getAllByTestId('continuation-to')).toHaveLength(1);
+    expect(screen.getByTestId('continuation-to').textContent).toContain('제목 b3');
+    expect(screen.getByTestId('continuation-more').textContent).toMatch(/외 2개|\+2 more/);
+    fireEvent.click(screen.getByRole('button', { name: /열기|Open/ }));
+    expect(openThread).toHaveBeenCalledWith('b3');
   });
 });
