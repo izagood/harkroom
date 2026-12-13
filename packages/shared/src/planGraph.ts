@@ -91,7 +91,6 @@ export const PLAN_LIMITS = {
   groups: 200,
   steps: 1000,
   dependsOn: 8,
-  links: 10,
   goal: 200,
   title: 120,
   next: 300,
@@ -163,7 +162,6 @@ export function validatePlan(doc: PlanDoc): PlanValidation {
     }
   }
   for (const s of doc.steps) {
-    if (s.links.length > L.links) return fail({ code: 'limit_exceeded', what: 'links', limit: L.links, id: s.id });
     if (len(s.blockedReason) > L.blockedReason) {
       return fail({ code: 'limit_exceeded', what: 'blockedReason', limit: L.blockedReason, id: s.id });
     }

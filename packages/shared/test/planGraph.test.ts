@@ -93,6 +93,11 @@ describe('validatePlan — 거절 코드', () => {
       expect(errorOf(plan([], steps(PLAN_LIMITS.steps + 1)))).toEqual({ code: 'limit_exceeded', what: 'steps', limit: 1000 });
     });
 
+    it('단계 링크 수에는 상한이 없다', () => {
+      const links = Array.from({ length: 50 }, (_, i) => ({ kind: 'pr' as const, repo: 'o/r', number: i + 1 }));
+      expect(validatePlan(plan([], [step('s1', { links })]))).toEqual({ ok: true });
+    });
+
     it('인계 칸은 600자까지다', () => {
       const ok = { ...step('s1'), handoff: '가'.repeat(PLAN_LIMITS.handoff) };
       expect(validatePlan(plan([], [ok]))).toEqual({ ok: true });

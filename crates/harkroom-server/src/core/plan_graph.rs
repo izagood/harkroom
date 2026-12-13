@@ -18,7 +18,6 @@ pub mod limits {
     pub const GROUPS: usize = 200;
     pub const STEPS: usize = 1000;
     pub const DEPENDS_ON: usize = 8;
-    pub const LINKS: usize = 10;
     pub const GOAL: usize = 200;
     pub const TITLE: usize = 120;
     pub const NEXT: usize = 300;
@@ -347,9 +346,6 @@ pub(crate) fn validate_plan_uncounted(doc: &Value) -> Result<(), PlanError> {
         }
     }
     for s in steps {
-        if arr(&s["links"]).len() > L::LINKS {
-            return lim("links", L::LINKS, Some(id_of(s)));
-        }
         if len(&s["blockedReason"]) > L::BLOCKED_REASON {
             return lim("blockedReason", L::BLOCKED_REASON, Some(id_of(s)));
         }
