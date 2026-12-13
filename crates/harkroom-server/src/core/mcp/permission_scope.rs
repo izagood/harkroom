@@ -332,7 +332,7 @@ mod tests {
         let on = plan(&doc, Some("s3"), Some(0), 30);
         let r = decide(ms::Mode::Shadow, &owners, " Acme/Web ", ME, Some(&on), DAY).unwrap();
         assert_eq!(r.scope, "repo:acme/web");
-        assert_eq!(r.uses, ms::MAX_USES);
+        assert_eq!(r.uses, 60);
         assert_eq!(r.auto_at, "1970-01-01T00:00:00.000Z");
         assert_eq!(r.until, "1970-01-08T00:00:00.000Z");
         assert_eq!(r.auto_until, "s3");

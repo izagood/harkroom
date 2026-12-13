@@ -6,8 +6,8 @@
 //! 이 판에서 줄은 **머지를 열지 않는다** — 머지 판정의 후보에서 `via = 'scope'` 를 뺀다([`super::mandate_line_match`]).
 //! 켬 갈래(게이트·횟수 예약·포크 PR 과 base 확인)는 뒤 PR 몫이다.
 //!
-//! 줄에 고정하는 것([`Limits`]): 스레드 · 에이전트(줄의 `agent_ids`) · 기한(길어도 [`MAX_DAYS`]일) · 횟수(단계 수 × 2, 상한
-//! [`MAX_USES`]) · 필요한 게이트 · 자동 진행 회차(켠 시각) · base 브랜치. `ciOverride` 는 싣지 않는다.
+//! 줄에 고정하는 것([`Limits`]): 스레드 · 에이전트(줄의 `agent_ids`) · 기한(길어도 [`MAX_DAYS`]일) · 횟수(단계 수 × 2 — 숫자 상한 없음)
+//! · 필요한 게이트 · 자동 진행 회차(켠 시각) · base 브랜치. `ciOverride` 는 싣지 않는다.
 use serde_json::{Value, json};
 
 // 스위치는 검토 판정 기록과 같은 값이다(`review_verdict::SWITCH_ENV`). `off`(기본)면 카드가 서지 않고 회수도 돌지 않는다.
@@ -18,8 +18,6 @@ pub const OWNERS_ENV: &str = "HARKROOM_MERGE_SCOPE_OWNERS";
 pub const VIA: &str = "scope";
 /// 기한 상한(일).
 pub const MAX_DAYS: i64 = 7;
-/// 횟수 상한.
-pub const MAX_USES: i64 = 40;
 /// 기본 게이트 — 서버 검토 기록의 게이트 이름.
 pub const DEFAULT_GATES: &[&str] = &["security"];
 
@@ -86,12 +84,12 @@ pub fn exact_scope(repo: &str) -> Option<String> {
     super::merge_approval_peek::repo_scope(repo)
 }
 
-/// 횟수 = 범위 단계 수 × 2, 1 이상 [`MAX_USES`] 이하. 범위가 비었으면 줄을 세우지 않는다(`None`).
+/// 횟수 = 범위 단계 수 × 2(숫자 상한 없음, 소유자 결정 2026-12-14). 범위가 비었으면 줄을 세우지 않는다(`None`).
 pub fn uses_for(steps: usize) -> Option<i64> {
     if steps == 0 {
         return None;
     }
-    Some((steps as i64).saturating_mul(2).min(MAX_USES))
+    Some((steps as i64).saturating_mul(2))
 }
 
 /// 줄의 `limits` 에 고정하는 값.
@@ -226,12 +224,12 @@ mod tests {
     }
 
     #[test]
-    fn uses_are_capped() {
+    fn uses_follow_the_range() {
         assert_eq!(uses_for(0), None);
         assert_eq!(uses_for(1), Some(2));
         assert_eq!(uses_for(19), Some(38));
         assert_eq!(uses_for(20), Some(40));
-        assert_eq!(uses_for(1000), Some(40));
+        assert_eq!(uses_for(1000), Some(2000));
     }
 
     #[test]

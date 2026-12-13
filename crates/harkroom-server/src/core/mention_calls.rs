@@ -4,9 +4,9 @@
 //! - **사슬 상한은 없다**(O1): 홉 수(`mention_policy.chain_limit`)·사슬 나이(24시간)로 에이전트 부름을 막던 검사를 걷었다.
 //!   부름을 막는 것은 호출 게이트뿐이다. TS `resolveMentionCalls` 와 여기서 갈린다.
 //! - **principal**(이번 턴을 깨운 사람): 에이전트 글의 막힌 계정 부름을 그 사람 권한으로 다시 잰다(`mayInvoke(대상, principal)`).
-//!   언제나 켬(옛 스위치 `HARKROOM_PRINCIPAL_INVOKE` 는 걷었다)이고 하루 상한 200(최근 24시간 `invokedAsPrincipal` 글 수).
+//!   언제나 켬(옛 스위치 `HARKROOM_PRINCIPAL_INVOKE` 는 걷었다)이고 하루 횟수 상한은 없다(소유자 결정 2026-12-14).
 //! - 읽기만 한다(inbox 넣기는 C3a-3b-3). 모든 조회는 받은 연결 하나로 — 글 쓰기 트랜잭션 안에서 부른다.
-//! - **오류는 그대로 돌려준다**(`?`). DB 오류를 「부를 수 있음」·「상한 아래」로 읽지 않는다 — TS 처럼 글 쓰기 전체를 실패시키는 것은
+//! - **오류는 그대로 돌려준다**(`?`). DB 오류를 「부를 수 있음」으로 읽지 않는다 — TS 처럼 글 쓰기 전체를 실패시키는 것은
 //!   호출부 몫이다(security #2182 조건).
 use super::invoke_gate::{self, Ctx, TeamFacts, Via};
 use super::mention_parse::{
@@ -38,7 +38,6 @@ struct Sql {
     team_by_id: String,
     team_by_name: String,
     team_members: String,
-    principal_invokes: String,
 }
 
 fn sql() -> &'static Sql {
@@ -62,16 +61,10 @@ fn sql() -> &'static Sql {
                 "select m.\"accountId\"::text, m.handle, m.disabled from ({}) m order by m.handle",
                 golden("mc_team_members")
             ),
-            principal_invokes: format!(
-                "select q.n::int8 from ({}) q",
-                golden("mc_principal_invokes")
-            ),
         }
     })
 }
 
-/// TS `PRINCIPAL_INVOKE_DAILY_CAP`(invokePrincipal.ts).
-pub const PRINCIPAL_INVOKE_DAILY_CAP: i64 = 200;
 /// shared `CHANNEL_MENTION_HANDLE`.
 pub const CHANNEL_MENTION_HANDLE: &str = "channel";
 
@@ -242,27 +235,6 @@ pub(crate) async fn team_for_call(
     }))
 }
 
-/// TS `principalInvokesToday`.
-async fn principal_invokes_today(
-    conn: &mut PgConnection,
-    principal: &str,
-    now_ms: i64,
-) -> Result<i64, sqlx::Error> {
-    // TS 는 `now - 24h` 를 Date 로 넘긴다 — 같은 순간을 ISO 글자로 넘긴다(문장이 `$2::timestamptz`).
-    let since = now_ms - 24 * 60 * 60_000;
-    let iso: String = sqlx::query_scalar(
-        "select to_char(to_timestamp($1::float8 / 1000) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
-    )
-    .bind(since as f64)
-    .fetch_one(&mut *conn)
-    .await?;
-    sqlx::query_scalar(sql().principal_invokes.as_str())
-        .bind(principal)
-        .bind(iso)
-        .fetch_one(&mut *conn)
-        .await
-}
-
 /// (id, 이름, 팀장, 범위, 소유자).
 type TeamRow = (String, String, Option<String>, String, Option<String>);
 
@@ -425,21 +397,16 @@ pub async fn resolve(conn: &mut PgConnection, input: &Input<'_>) -> Result<Resol
                         "ids": opened,
                     })
                 });
+                // 하루 횟수 상한은 없다(소유자 결정 2026-12-14) — 권한은 위 `may_invoke` 가 대상마다 판정한다.
                 if let Some(rec) = record {
-                    if principal_invokes_today(conn, p.id, input.now_ms).await?
-                        < PRINCIPAL_INVOKE_DAILY_CAP
-                    {
-                        let ids: Vec<String> = rec["ids"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .collect();
-                        denied_order.retain(|d| !ids.contains(d));
-                        invoked_as_principal = Some(rec);
-                    } else {
-                        denied_principal = Some("capped");
-                    }
+                    let ids: Vec<String> = rec["ids"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect();
+                    denied_order.retain(|d| !ids.contains(d));
+                    invoked_as_principal = Some(rec);
                 }
                 if !denied_order.is_empty() && denied_principal.is_none() {
                     denied_principal = Some("denied");
@@ -592,14 +559,4 @@ pub async fn resolve(conn: &mut PgConnection, input: &Input<'_>) -> Result<Resol
         missed,
         missed_handles,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn constants_like_ts() {
-        assert_eq!(PRINCIPAL_INVOKE_DAILY_CAP, 200);
-    }
 }
