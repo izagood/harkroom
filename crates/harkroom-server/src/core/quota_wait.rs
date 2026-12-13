@@ -4,7 +4,7 @@
 //!
 //! 스위치 `HARKROOM_QUOTA_WAIT=on`(기본 꺼짐). 꺼져 있으면 실패 글은 지금처럼 의무를 닫는다.
 //! `shadow` 면 같은 판정을 하되 측정 한 줄([`KIND_QUOTA_WAIT_SHADOW`])만 남긴다 — 실패 글은 꺼졌을 때처럼 의무를 닫고 대기 줄·예약은 없다.
-//! 사람의 새 발화 없이 이어진 대기가 `turn.wake` 의 연속 상한(20)에 닿으면 더 기다리지 않고 지금처럼 닫는다([`capped`]).
+//! 사람의 새 발화 없이 이어진 대기 수에는 상한이 없다 — `turn.wake` 와 같다.
 //! 풀리는 때는 서버가 정한다 — 러너가 실은 값은 [`MIN_WAIT_MS`]~[`MAX_WAIT_MS`] 안으로 자른다(턴이 스스로 건 예약의 상한과 같다).
 
 use super::audience::audience_for;
@@ -19,8 +19,8 @@ pub const MIN_WAIT_MS: i64 = 60_000;
 pub const MAX_WAIT_MS: i64 = 86_400_000;
 
 /// 측정 종류 — 스위치가 `shadow` 일 때, 켜져 있었다면 기다림이 됐을 실패 글 한 건.
-/// `detail.wait` 는 갈래(`key_cap` | `quota`), `detail.verdict` 는 `would_wait`(대기 줄을 세웠을 것) | `capped`(연속 상한에 닿아
-/// 켜져 있어도 닫았을 것), `detail.wakeAt` 은 깨웠을 시각. 켜졌을 때는 한 스레드에 대기 줄이 하나지만 이 줄은 실패 글마다 선다.
+/// `detail.wait` 는 갈래(`key_cap` | `quota`), `detail.verdict` 는 `would_wait`(대기 줄을 세웠을 것),
+/// `detail.wakeAt` 은 깨웠을 시각. 켜졌을 때는 한 스레드에 대기 줄이 하나지만 이 줄은 실패 글마다 선다.
 pub const KIND_QUOTA_WAIT_SHADOW: &str = "quota.wait_shadow";
 
 /// 스위치의 방식.
@@ -58,7 +58,6 @@ pub fn shadow_event(
     channel: &str,
     thread: &str,
     w: Wait,
-    capped: bool,
     now: i64,
 ) -> super::measure::Event {
     super::measure::Event {
@@ -70,7 +69,7 @@ pub fn shadow_event(
         value: None,
         detail: Some(json!({
             "wait": w.tag(),
-            "verdict": if capped { "capped" } else { "would_wait" },
+            "verdict": "would_wait",
             "wakeAt": iso_ms(wake_at_ms(w, now)),
         })),
     }
@@ -144,24 +143,6 @@ pub fn line_meta(w: Wait, wake_at: &str) -> Map<String, Value> {
 pub const PENDING_SQL: &str = "select exists (select 1 from agent_wake k join message m on m.id = k.message_id \
      where k.account_id = $1::uuid and k.fired_at is null and k.canceled_at is null \
        and coalesce(m.thread_root_id, m.id) = $2::uuid and m.meta->'wake' ? 'quotaWait')";
-
-/// 이 스레드에서 사람의 새 발화 없이 이미 연속 상한만큼 기다렸는가 — `turn.wake` 와 같은 셈·같은 상한이다
-/// (한도 대기 줄도 kind `wake` 라 같은 수에 든다). 닿았으면 더 기다리지 않고 실패로 닫아 사람에게 보인다.
-/// 못 읽으면 닿은 것으로 본다 — 상한 없는 되풀이 깨움보다 닫는 쪽이 안전하다.
-pub async fn capped(pool: &sqlx::PgPool, thread: &str, agent: &str) -> bool {
-    let n: sqlx::Result<i32> = sqlx::query_scalar(super::mcp::turn_wake::consecutive_sql())
-        .bind(thread)
-        .bind(agent)
-        .fetch_one(pool)
-        .await;
-    match n {
-        Ok(n) => n >= super::mcp::turn_wake::MAX_CONSECUTIVE_WAKES,
-        Err(e) => {
-            eprintln!("quota wait: consecutive wake count for {thread} failed: {e}");
-            true
-        }
-    }
-}
 
 /// 예약 행 — `$1` 담당, `$2` 채널, `$3` 대기 줄, `$4` 깨울 시각(대기 줄 meta 의 `wakeAt` 과 같은 값).
 const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at) \
@@ -254,7 +235,7 @@ mod tests {
     #[test]
     fn shadow_line_carries_the_verdict_and_no_text() {
         let now = 1_796_358_008_000;
-        let e = shadow_event("a", "c", "t", Wait::KeyCap, false, now);
+        let e = shadow_event("a", "c", "t", Wait::KeyCap, now);
         assert_eq!(e.kind, KIND_QUOTA_WAIT_SHADOW);
         assert_eq!(e.account_id.as_deref(), Some("a"));
         assert_eq!(e.channel_id.as_deref(), Some("c"));
@@ -263,11 +244,11 @@ mod tests {
         assert_eq!(d["wait"], "key_cap");
         assert_eq!(d["verdict"], "would_wait");
         assert_eq!(d["wakeAt"], iso_ms(1_796_396_400_000));
-        let d = shadow_event("a", "c", "t", Wait::Until(now + 120_000), true, now)
+        let d = shadow_event("a", "c", "t", Wait::Until(now + 120_000), now)
             .detail
             .unwrap();
         assert_eq!(d["wait"], "quota");
-        assert_eq!(d["verdict"], "capped");
+        assert_eq!(d["verdict"], "would_wait");
         assert_eq!(d.as_object().unwrap().len(), 3);
     }
 
