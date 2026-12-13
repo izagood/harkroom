@@ -267,7 +267,7 @@ async fn team_in_to_expands_and_gates_each_member() {
         "{by_id}"
     );
 
-    // 펼친 대상이 상한(8)을 넘으면 아무것도 쓰지 않고 거절한다.
+    // 펼친 대상 수에 상한이 없다 — 9명짜리 팀도 한 번에 부른다.
     let mut many: Vec<Account> = Vec::new();
     for i in 0..9 {
         many.push(agent(&pool, &format!("ct-m{i}"), &alice, true).await);
@@ -276,8 +276,9 @@ async fn team_in_to_expands_and_gates_each_member() {
     team(&pool, "ct-big", "community", &alice, None, &refs).await;
     let before = posted(&pool, &root).await;
     let big = call(json!({ "to": ["ct-big"], "expect": "none" })).await;
-    assert!(big.contains("too_many_targets"), "{big}");
-    assert_eq!(posted(&pool, &root).await, before);
+    assert!(!big.contains("too_many_targets"), "{big}");
+    assert_eq!(inner(&big)["called"].as_array().unwrap().len(), 9, "{big}");
+    assert!(posted(&pool, &root).await > before);
 
     // 볼 수 없는 채널 — 부른 쪽이 구성원이 아닌 비공개 채널의 스레드. 계획이 있는 스레드와 없는 스레드, 있는 단계와 없는 단계,
     // 한 명을 적은 부름과 팀을 적은 부름이 **모두 같은 거절**이어야 한다(답으로 계획·단계가 있는지 가릴 수 없다).
