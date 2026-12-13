@@ -358,12 +358,10 @@ async fn mandate_valid_owner_runs_with_column_grants_only() {
     );
 }
 
-/// MCP `automation.run` 이 1시간 회차 상한에 닿으면 **같은 tx 에서 자동화를 끄고 위임장을 끝낸다**(`enqueue_tx` → `Enq::RateLimited`).
-/// 권한은 `AUTOMATION_RUN_PRIVILEGES` + `AUTOMATION_RUN_NOW_PAUSE_PRIVILEGES` 의 칸 단위 GRANT 만으로 돌아야 하고,
-/// 끄기 칸이 없으면 `permission denied` 다(바닥). 회차는 늘지 않는다.
+/// MCP `automation.run` 에는 1시간 회차 상한이 없다(소유자 결정 2026-12-14). 한 시간에 20회가 넘게 들어간 자동화도
+/// `AUTOMATION_RUN_PRIVILEGES` 칸 단위 GRANT 만으로(끄기 칸 없이) 회차가 들어가고, 자동화는 켜진 채·위임장은 열린 채다.
 #[tokio::test]
-async fn run_pauses_at_hourly_cap_with_column_grants_only() {
-    use harkroom_server::core::automation_run_now::AUTOMATION_RUN_NOW_PAUSE_PRIVILEGES;
+async fn run_has_no_hourly_cap_with_column_grants_only() {
     use harkroom_server::core::mcp::automation_run::{AUTOMATION_RUN_PRIVILEGES, Enq, enqueue_tx};
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
@@ -408,7 +406,7 @@ async fn run_pauses_at_hourly_cap_with_column_grants_only() {
     .fetch_one(&admin)
     .await
     .unwrap();
-    // 상한(20)만큼 — 사람·일정이 넣은 회차(`initiated_by` null)라 에이전트 쿼터(1시간 3회)에는 안 걸린다.
+    // 옛 상한(20)만큼 — 사람·일정이 넣은 회차(`initiated_by` null)라 에이전트 쿼터(1시간 3회)에는 안 걸린다.
     sqlx::query(
         "insert into automation_run(automation_id, event_key, trigger_kind, payload) \
          select $1::uuid, 'cap:' || g, 'manual', '{}'::jsonb from generate_series(1, 20) g",
@@ -475,23 +473,8 @@ async fn run_pauses_at_hourly_cap_with_column_grants_only() {
     };
     let payload = serde_json::json!({ "vars": {}, "events": [{ "key": "manual:cap", "summary": "manual:cap" }] });
 
-    // 바닥: 회차 칸만 있고 끄기 칸이 없으면 상한 갈래의 UPDATE 가 막힌다 — 아무것도 바뀌지 않는다.
+    // 회차 칸만 준다 — 끄기·위임장 끝내기 칸은 필요 없다.
     grant(AUTOMATION_RUN_PRIVILEGES).await;
-    let mut tx = admin.begin().await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!("set local role {role}")))
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    let e = enqueue_tx(&mut tx, &auto, &cause, &agent, "manual:cap", &payload)
-        .await
-        .err()
-        .expect("끄기 칸 없이는 상한 갈래가 막혀야 한다");
-    assert!(e.to_string().contains("permission denied"), "{e}");
-    tx.rollback().await.unwrap();
-    assert_eq!(state().await, (true, None, false, None, 20));
-
-    // 끄기 칸까지 주면 같은 tx 에서 끄고 위임장을 끝낸다. 커밋해야 남는다(부른 쪽 `enqueue` 가 커밋한다).
-    grant(AUTOMATION_RUN_NOW_PAUSE_PRIVILEGES).await;
     for secret in ["ingress_token_hash", "ingress_secret_enc"] {
         let can: bool =
             sqlx::query_scalar("select has_column_privilege($1, 'automation', $2, 'SELECT')")
@@ -509,19 +492,16 @@ async fn run_pauses_at_hourly_cap_with_column_grants_only() {
         .unwrap();
     let out = enqueue_tx(&mut tx, &auto, &cause, &agent, "manual:cap", &payload)
         .await
-        .expect("칸 단위 GRANT 만으로 끄기·위임장 끝내기가 돈다");
-    assert!(matches!(out, Enq::RateLimited), "상한에 닿으면 넣지 않는다");
+        .expect("칸 단위 GRANT 만으로 회차가 들어간다");
+    assert!(
+        matches!(out, Enq::Queued(_)),
+        "한 시간에 20회를 넘어도 넣는다"
+    );
     tx.commit().await.unwrap();
     assert_eq!(
         state().await,
-        (
-            false,
-            Some("rate_limited".to_owned()),
-            true,
-            Some("automation_off".to_owned()),
-            20
-        ),
-        "자동화가 꺼지고 위임장이 끝났으며 회차는 늘지 않았다"
+        (true, None, false, None, 21),
+        "자동화는 켜진 채, 위임장은 열린 채, 회차는 하나 늘었다"
     );
-    println!("automation.run: 시간당 상한 → 끄기·위임장 끝내기, 끄기 칸 없으면 permission denied");
+    println!("automation.run: 시간당 상한 없음 — 21번째 회차도 들어간다");
 }
