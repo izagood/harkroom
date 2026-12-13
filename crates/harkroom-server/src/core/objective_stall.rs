@@ -1,4 +1,5 @@
-//! 목적 루프의 헛돎 멈춤(LP3) — 진전 없는 회차가 [`STALL_IDLE`] 번 이어지면 다시 부르기를 멈추고 사람에게 카드 한 장을 세운다.
+//! 목적 루프의 옛 헛돎 멈춤(LP3) 카드 — 진전 없는 회차 수로 멈추던 트리거는 걷었다(숫자 상한으로 폭주를 막지 않는다).
+//! 이미 선 멈춤 카드의 답·위임자 알림 길은 그대로 남는다.
 //!
 //! - 멈춤 판정은 루프([`super::objective_loop`])가 한다 — 여기는 카드의 꼴과, 그 카드에 답이 왔을 때 작업 행에 닿는 두 문장이다.
 //! - 카드는 담당 에이전트 이름으로 서는 사람 앞 선택 카드다(`meta.loopStall.workId` 표지). 열려 있는 동안에는 턴 끝 판정의
@@ -19,8 +20,6 @@
 use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 
-/// 진전 없는 회차가 이만큼 이어지면 멈춘다.
-pub const STALL_IDLE: i32 = 3;
 /// 카드 글 meta 의 표지 칸.
 pub const META_KEY: &str = "loopStall";
 /// 선택지 — 계속.
@@ -78,10 +77,10 @@ pub fn card_body(goal: &str, idle: i32) -> String {
     )
 }
 
-/// 회차 상한 카드 본문(FX2c) — 사람의 새 글 없이 `max` 번을 다시 불러 멈췄을 때. 진전이 있었어도 멈춘다 — 그래서 문장이 다르다.
-pub fn cap_card_body(goal: &str, max: i32) -> String {
+/// 회차 상한 카드 본문(FX2c, 옛 길) — 회차 상한은 걷었다. 옛 표지(`cap: true`)의 카드 꼴만 남는다.
+pub fn cap_card_body(goal: &str) -> String {
     format!(
-        "⏸ 사람의 새 글 없이 {max}번 다시 불러 서버가 다시 부르기를 멈췄다 — 목적: {goal} · \
+        "⏸ 사람의 새 글 없이 여러 번 다시 불러 서버가 다시 부르기를 멈췄다 — 목적: {goal} · \
          [계속]을 고르면 회차를 처음부터 다시 세어 부르고, [목적 닫기]를 고르면 이 목적을 닫는다"
     )
 }
@@ -169,7 +168,7 @@ pub async fn notify_lead(
 }
 
 /// 넘겨받은 일을 글 없이 끝낸 **첫** 턴에 위임자에게 알릴 것인가(순수, 2026-12-10). 위임 작업(뿌리가 아님)이고 이 턴이 아무
-/// 글도 남기지 않았을 때다. 헛돎 멈춤(진전 없음 [`STALL_IDLE`] 회)까지 기다리면 회차 간격(2·10·30분…)만큼 위임자가 모른다.
+/// 글도 남기지 않았을 때다. 헛돎 멈춤까지 기다리면 회차 간격(2·10·30분…)만큼 위임자가 모른다.
 /// 작업 하나에 한 번은 [`notify_lead`] 와 같은 사건([`EVENT_LEAD_NOTIFIED`])으로 가린다.
 pub fn silent_notice_due(root: bool, posted_any: bool) -> bool {
     !root && !posted_any
@@ -372,8 +371,13 @@ mod tests {
         assert_eq!(cap[META_KEY]["round"], 20);
         assert_eq!(cap[META_KEY]["cap"], true);
         assert!(plain[META_KEY].get("cap").is_none());
-        let body = cap_card_body("harkroom://message/x 「배포 확인」", 20);
-        assert!(body.contains("20번") && body.contains("harkroom://message/x"));
+        let body = cap_card_body("harkroom://message/x 「배포 확인」");
+        assert!(body.contains("여러 번") && body.contains("harkroom://message/x"));
+        assert!(
+            !body
+                .chars()
+                .any(|c| c.is_ascii_digit() && !"harkroom://message/x".contains(c))
+        );
         assert!(!body.contains("진전 없는") && !body.contains('@') && !body.contains('\n'));
     }
 

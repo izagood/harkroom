@@ -6631,7 +6631,7 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
             }
         }
     }
-    // LP3 헛돎 멈춤 — `on` 이고 멈춤 권한(작업 닫기·사건·카드 푸시·카드 답)이 있을 때만. 없으면 회차 상한까지 그대로 돈다.
+    // LP3 헛돎 멈춤 — `on` 이고 멈춤 권한(작업 닫기·사건·카드 푸시·카드 답)이 있을 때만. (회차 수·진전 없는 회차 수로 멈추는 트리거는 걷었다 — 옛 카드의 답 길만 쓴다.)
     let mut stall = false;
     if post.is_some() {
         let needed = [
