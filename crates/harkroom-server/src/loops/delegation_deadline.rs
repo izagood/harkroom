@@ -1,5 +1,5 @@
-//! 위임 기한 스윕(S5.4 L1) — TS `services/delegations.ts` 의 `sweepV2` 와 그것이 부르는 `autoCloseDelegations`·
-//! `flushDelegationUpdates`·`markSettledQuietly` 를 옮긴다. 문지기 이름 `delegation.deadline`.
+//! 위임 기한 스윕(S5.4 L1) — TS `services/delegations.ts` 의 `sweepV2` 와 그것이 부르는 `flushDelegationUpdates` 를 옮긴다
+//! (`autoCloseDelegations`·`markSettledQuietly` 는 자동 닫힘과 함께 걷었다). 문지기 이름 `delegation.deadline`.
 //!
 //! - **옛 침묵 기한은 없다(D3).** 기한(`deadline_at`)이 지난 위임을 훑어 밀거나·위임자에게 멈춤을 알리거나(v1)·무응답으로 닫던(v0)
 //!   갈래(TS `expireOne`)를 걷었다. 말없이 끝난 담당은 목적 루프(`core::objective_loop`)가 다시 부르고, 멈추면 위임자에게
@@ -7,7 +7,8 @@
 //!   이 루프는 읽지 않는다.
 //! - 15초마다: 못 잡힌 위임 감시(스위치) → 닫힘 훅을 놓친 하위 작업 맞춤 → 늦은 판정(스위치) → 닫힌 부름의 보고처 목적 다시 부르기
 //!   (P4, 목적 루프 `on`).
-//! - v1(언제나 — 옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다)이면 이어서 `sweepV2`: 자동 닫힘(idle·max_age) + 턴 끝 update 를 한 트랜잭션으로.
+//! - v1(언제나 — 옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다)이면 이어서 `sweepV2`: 턴 끝 update 를 한 트랜잭션으로. 시간으로 닫던
+//!   자동 닫힘(idle 6시간·max_age 24시간)은 걷었다 — 의무는 보고·실패·중단·위임자 닫기·대체로만 닫힌다.
 //! - 신호(`inbox.updated`·`thread.reportWakes.changed`·대기 줄 `message.updated`)는 같은 트랜잭션의 outbox 로 — 커밋 뒤에만 나간다
 //!   ([`announce`]). TS 는 커밋 뒤에 직접 친다. 순서는 같다.
 //! - 권한 표가 모자라면 `main.rs` 가 띄우지 않는다.
@@ -21,10 +22,6 @@ use std::time::Duration;
 pub const DELEGATION_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 /// TS `DELEGATION_SWEEP_BATCH`.
 pub const DELEGATION_SWEEP_BATCH: i64 = 20;
-/// TS `DELEGATION_IDLE_SEC`.
-pub const DELEGATION_IDLE_SEC: i32 = 6 * 60 * 60;
-/// TS `DELEGATION_MAX_AGE_SEC`.
-pub const DELEGATION_MAX_AGE_SEC: i32 = 24 * 60 * 60;
 /// TS `DELEGATION_UPDATE_QUIET_SEC`.
 pub const DELEGATION_UPDATE_QUIET_SEC: i32 = 60;
 
@@ -53,58 +50,6 @@ pub const DELEGATION_DEADLINE_PRIVILEGES: &[(&str, &str)] = &[
 ];
 pub const DELEGATION_DEADLINE_SEQUENCE_PRIVILEGES: &[(&str, &str)] =
     &[("event_outbox_id_seq", "USAGE")];
-
-/// TS `MARK_SETTLED_QUIETLY_SQL`.
-const MARK_SETTLED_QUIETLY_SQL: &str = "update team_delegation d set notified_at = now() \
-     where d.id = any($1::uuid[]) and d.notified_at is null \
-       and not exists (select 1 from team_delegation_item i where i.delegation_id = d.id and i.outcome is null)";
-
-/// TS `autoCloseDelegations` — 보고 뒤 idle, 만든 지 max_age 면 `closed`. 깨우지 않는다. 닫은 의무 수.
-pub async fn auto_close(conn: &mut sqlx::PgConnection) -> Result<u64, sqlx::Error> {
-    Ok(auto_close_ids(conn).await?.0)
-}
-
-/// [`auto_close`] 의 몸통 — 닫은 의무 수와 그 위임 id 들(F1b 가 마지막 자기 조각인지 본다).
-async fn auto_close_ids(conn: &mut sqlx::PgConnection) -> Result<(u64, Vec<String>), sqlx::Error> {
-    let idle: Vec<String> = sqlx::query_scalar(
-        "update team_delegation_item \
-            set outcome = 'closed', closed_reason = 'idle', update_pending_message_id = null, update_pending_at = null \
-          where outcome = 'reported' and coalesce(last_activity_at, closed_at) < now() - make_interval(secs => $1) \
-          returning delegation_id::text",
-    )
-    .bind(DELEGATION_IDLE_SEC)
-    .fetch_all(&mut *conn)
-    .await?;
-    let aged: Vec<String> = sqlx::query_scalar(
-        "update team_delegation_item i \
-            set outcome = 'closed', closed_reason = 'max_age', closed_at = coalesce(i.closed_at, now()), \
-                update_pending_message_id = null, update_pending_at = null \
-           from team_delegation d \
-          where d.id = i.delegation_id and (i.outcome is null or i.outcome = 'reported') \
-            and d.created_at < now() - make_interval(secs => $1) \
-          returning i.delegation_id::text",
-    )
-    .bind(DELEGATION_MAX_AGE_SEC)
-    .fetch_all(&mut *conn)
-    .await?;
-    // A1 측정 — 위임 결말(자동 닫힘). 기록만. 롤백되면 한 번 더 적힐 수 있다(근삿값).
-    crate::core::measure::delegation_outcomes(&idle, "closed", Some("idle"));
-    crate::core::measure::delegation_outcomes(&aged, "closed", Some("max_age"));
-    // D1 그림자 — 자동으로 닫힌 의무의 하위 작업(이미 끝난 작업은 그대로). 이 tx 밖(다른 연결)에서 돈다. 기록만.
-    crate::core::work_shadow::delegation_closed(&idle, None, "closed", Some("idle"));
-    crate::core::work_shadow::delegation_closed(&aged, None, "closed", Some("max_age"));
-    let n = (idle.len() + aged.len()) as u64;
-    let ids: Vec<String> = idle.into_iter().chain(aged).collect();
-    if !ids.is_empty() {
-        sqlx::query(MARK_SETTLED_QUIETLY_SQL)
-            .bind(&ids)
-            .execute(&mut *conn)
-            .await?;
-        // 나이로 닫힌 미결 담당을 위임 글의 열린 목록에서 뺀다(idle 은 이미 보고한 담당이라 목록이 그대로다).
-        crate::core::turn_settle::sync_open_announce(conn, &ids).await?;
-    }
-    Ok((n, ids))
-}
 
 /// TS `flushDelegationUpdates` — 턴이 끝난 담당의 대기 중 update 를 위임자 inbox 로. 깨운 위임자는 `out.woke` 에.
 pub async fn flush_updates(
@@ -199,14 +144,12 @@ pub async fn flush_updates(
     Ok(())
 }
 
-/// TS `sweepV2` — 자동 닫힘과 턴 끝 update 를 한 트랜잭션으로.
+/// TS `sweepV2` — 턴 끝 update 를 한 트랜잭션으로. 시간으로 의무를 닫던 자동 닫힘(보고 뒤 6시간 idle·만든 지 24시간 max_age)은
+/// 걷었다 — 의무는 담당의 보고·실패·중단, 위임자의 닫기, 같은 담당에게 새로 넘김(superseded)으로만 닫힌다. 옛 행의 `idle`·`max_age`
+/// 까닭은 그대로 읽힌다.
 async fn sweep_v2(pool: &PgPool) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let (_, closed) = auto_close_ids(&mut tx).await?;
     let mut out = Preempted::default();
-    // F1b — 자동 닫힘이 마지막 자기 조각을 닫았으면 보류해 둔 형제와 함께 한 번 깨운다. 스위치가 꺼져 있으면 아무것도 하지 않는다.
-    out.woke
-        .extend(crate::core::split_collect::after_quiet_close(&mut tx, &closed).await?);
     flush_updates(&mut tx, &mut out).await?;
     // TS 는 깨운 위임자를 `new Set` 으로 한 번씩만 친다.
     let mut seen = std::collections::HashSet::new();
@@ -224,8 +167,8 @@ pub async fn sweep(pool: &PgPool, v2: bool) -> Result<(), sqlx::Error> {
     // FX2b — 판정을 놓친 턴 끝을 늦게 판정한다(60초에 한 번, 스위치 `HARKROOM_LATE_JUDGE` 가 꺼져 있으면 아무것도 하지 않는다).
     // 맞춤 뒤에 돈다 — 방금 뒤늦게 닫힌 아래 작업의 윗 작업을 다음 훑기에서 줍는다. 실패는 그 안에서 삼킨다.
     crate::core::turn_end_judge::late_sweep().await;
-    // P4 — 닫힌 부름의 보고처 목적을 다시 부른다(닫힌 지 3분이 지나도록 위임자가 보고처에 쓰지 않았을 때 한 번). 기한이 조용히 닫은
-    // 부름(idle·max_age)도 `notified_at` 을 찍으므로 여기서 보고처의 위임자가 깬다. 목적 루프가 `on` 이 아니면 아무것도 하지 않는다.
+    // P4 — 닫힌 부름의 보고처 목적을 다시 부른다(닫힌 지 3분이 지나도록 위임자가 보고처에 쓰지 않았을 때 한 번).
+    // 목적 루프가 `on` 이 아니면 아무것도 하지 않는다.
     crate::core::objective_loop::sweep_report_to().await;
     if v2 {
         sweep_v2(pool).await?;

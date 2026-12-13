@@ -23,7 +23,7 @@
 
 | `expect` | 뜻 | 닫히는 때 |
 |---|---|---|
-| `report`(기본) | 일을 넘긴다 | 담당의 `message.report`·`message.fail`, 취소, 또는 자동 닫힘. 닫히면 넘긴 쪽이 다시 깨어난다 |
+| `report`(기본) | 일을 넘긴다 | 담당의 `message.report`·`message.fail`, 취소, 또는 넘긴 쪽의 닫기(`delegation.close`). 시간으로 닫는 자동 닫힘은 없다. 닫히면 넘긴 쪽이 다시 깨어난다 |
 | `reply` | 묻는다 | 담당의 첫 답글 |
 | `none` | 알린다 | 의무가 없다 — 결말이 돌아오지 않는다 |
 
