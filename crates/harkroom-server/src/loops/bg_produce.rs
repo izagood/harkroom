@@ -21,7 +21,6 @@ pub const DISTILL_MAX_THREADS: i64 = 10;
 pub const BG_HARNESS: &str = "claude-code";
 /// TS `DISTILL_PRODUCE_INTERVAL_MS`(초).
 pub const PRODUCE_INTERVAL_SECS: f64 = 60.0 * 60.0;
-const DEFAULT_DAILY_MAX: i64 = 50;
 /// TS `MEMORY_CORE_WARN_CHARS`(shared) — core 가 이 글자 수 이상이면 정리 신호.
 pub const MEMORY_CORE_WARN_CHARS: i32 = 2600;
 /// TS `MEMORY_ITEMS_WARN_COUNT`(shared) — 살아 있는 항목이 이 수 이상이면 정리 신호.
@@ -47,14 +46,13 @@ pub const BG_PRODUCE_PRIVILEGES: &[(&str, &str)] = &[
     ("bg_job.input", "INSERT"),
 ];
 
-/// TS `backgroundDailyMax` — JS `Number(v)` 가 0 이상 정수일 때 그 값, 아니면 50. 비어 있으면(빈 글자·공백) JS 처럼 0.
-pub fn daily_max(v: Option<&str>) -> i64 {
-    let Some(raw) = v else {
-        return DEFAULT_DAILY_MAX;
-    };
+/// TS `backgroundDailyMax` — JS `Number(v)` 가 0 이상 정수일 때 그 값. 비어 있으면(빈 글자·공백) JS 처럼 0(끔).
+/// 없거나 읽을 수 없으면 `None` — 하루 상한이 없다(기본 상한은 두지 않는다).
+pub fn daily_max(v: Option<&str>) -> Option<i64> {
+    let raw = v?;
     let t = raw.trim();
     if t.is_empty() {
-        return 0;
+        return Some(0);
     }
     let lower = t.to_ascii_lowercase();
     let n: Option<f64> = if let Some(h) = lower.strip_prefix("0x") {
@@ -69,8 +67,10 @@ pub fn daily_max(v: Option<&str>) -> i64 {
         t.parse::<f64>().ok()
     };
     match n {
-        Some(x) if x.is_finite() && x.fract() == 0.0 && x >= 0.0 => x.min(i64::MAX as f64) as i64,
-        _ => DEFAULT_DAILY_MAX,
+        Some(x) if x.is_finite() && x.fract() == 0.0 && x >= 0.0 => {
+            Some(x.min(i64::MAX as f64) as i64)
+        }
+        _ => None,
     }
 }
 
@@ -132,7 +132,7 @@ pub async fn enqueue(
     kind: &str,
     input: &Value,
     day: &str,
-    daily_max: i64,
+    daily_max: Option<i64>,
 ) -> Result<Enqueue, sqlx::Error> {
     let recent: Vec<String> = sqlx::query_scalar(frag("bg_paused"))
         .bind(account_id)
@@ -204,7 +204,7 @@ pub async fn produce_distill(
     pool: &PgPool,
     tick: &Tick,
     enabled: bool,
-    daily_max: i64,
+    daily_max: Option<i64>,
 ) -> Result<Produced, sqlx::Error> {
     let mut out = Produced::default();
     if !enabled || tick.kst_hour >= BG_WINDOW_END_KST {
@@ -262,7 +262,7 @@ pub async fn produce_cleanup(
     pool: &PgPool,
     tick: &Tick,
     enabled: bool,
-    daily_max: i64,
+    daily_max: Option<i64>,
 ) -> Result<Produced, sqlx::Error> {
     let mut out = Produced::default();
     if !enabled || tick.kst_hour >= BG_WINDOW_END_KST {
@@ -306,7 +306,7 @@ pub async fn produce_organize(
     pool: &PgPool,
     tick: &Tick,
     enabled: bool,
-    daily_max: i64,
+    daily_max: Option<i64>,
 ) -> Result<Produced, sqlx::Error> {
     let mut out = Produced::default();
     if !enabled || tick.kst_hour >= BG_WINDOW_END_KST {
@@ -343,7 +343,7 @@ pub async fn produce_all(
     pool: &PgPool,
     tick: &Tick,
     enabled: bool,
-    daily_max: i64,
+    daily_max: Option<i64>,
 ) -> Result<(), sqlx::Error> {
     let d = produce_distill(pool, tick, enabled, daily_max).await?;
     log_produced("distill", &d);
@@ -418,23 +418,23 @@ mod tests {
 
     #[test]
     fn daily_max_like_js_number() {
-        assert_eq!(daily_max(None), 50);
+        assert_eq!(daily_max(None), None);
         for (v, want) in [
-            ("", 0),
-            ("  ", 0),
-            ("0", 0),
-            ("-0", 0),
-            ("7", 7),
-            (" 7 ", 7),
-            ("+7", 7),
-            ("7.", 7),
-            ("1e2", 100),
-            ("0x10", 16),
-            ("7.5", 50),
-            ("-1", 50),
-            ("abc", 50),
-            ("Infinity", 50),
-            ("NaN", 50),
+            ("", Some(0)),
+            ("  ", Some(0)),
+            ("0", Some(0)),
+            ("-0", Some(0)),
+            ("7", Some(7)),
+            (" 7 ", Some(7)),
+            ("+7", Some(7)),
+            ("7.", Some(7)),
+            ("1e2", Some(100)),
+            ("0x10", Some(16)),
+            ("7.5", None),
+            ("-1", None),
+            ("abc", None),
+            ("Infinity", None),
+            ("NaN", None),
         ] {
             assert_eq!(daily_max(Some(v)), want, "{v:?}");
         }
