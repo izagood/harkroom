@@ -27,8 +27,6 @@ pub const DELEGATION_IDLE_SEC: i32 = 6 * 60 * 60;
 pub const DELEGATION_MAX_AGE_SEC: i32 = 24 * 60 * 60;
 /// TS `DELEGATION_UPDATE_QUIET_SEC`.
 pub const DELEGATION_UPDATE_QUIET_SEC: i32 = 60;
-/// TS `DELEGATION_UPDATE_LIMIT`.
-pub const DELEGATION_UPDATE_LIMIT: i32 = 40;
 
 /// 이 루프가 쓰는 권한 — homelab GRANT 와 같아야 한다. 없으면 `main.rs` 가 루프를 띄우지 않는다(TS 에 남는다).
 pub const DELEGATION_DEADLINE_PRIVILEGES: &[(&str, &str)] = &[
@@ -113,9 +111,9 @@ pub async fn flush_updates(
     conn: &mut sqlx::PgConnection,
     out: &mut Preempted,
 ) -> Result<(), sqlx::Error> {
-    let due: Vec<(String, String, String, String, String, i32)> = sqlx::query_as(
+    let due: Vec<(String, String, String, String, String)> = sqlx::query_as(
         "select i.delegation_id::text, i.delegate_account_id::text, i.update_pending_message_id::text, \
-                d.lead_account_id::text, d.thread_root_id::text, i.update_count \
+                d.lead_account_id::text, d.thread_root_id::text \
            from team_delegation_item i \
            join team_delegation d on d.id = i.delegation_id \
           where i.update_pending_message_id is not null \
@@ -134,7 +132,7 @@ pub async fn flush_updates(
     .bind(DELEGATION_SWEEP_BATCH)
     .fetch_all(&mut *conn)
     .await?;
-    for (delegation, delegate, message, lead, root, count) in due {
+    for (delegation, delegate, message, lead, root) in due {
         sqlx::query(
             "update team_delegation_item set update_pending_message_id = null, update_pending_at = null \
               where delegation_id = $1::uuid and delegate_account_id = $2::uuid",
@@ -143,17 +141,7 @@ pub async fn flush_updates(
         .bind(&delegate)
         .execute(&mut *conn)
         .await?;
-        if count >= DELEGATION_UPDATE_LIMIT {
-            sqlx::query(
-                "update message set meta = coalesce(meta, '{}'::jsonb) || jsonb_build_object('delegationUpdateSkipped', 'limit') \
-                  where id = $1::uuid",
-            )
-            .bind(&message)
-            .execute(&mut *conn)
-            .await?;
-            continue;
-        }
-        // 읽지 않은 update 는 (위임자, 위임) 당 하나.
+        // 읽지 않은 update 는 (위임자, 위임) 당 하나 — 의무 하나의 update 횟수 상한은 두지 않는다(갈음이 묶음을 맡는다).
         let dropped: Vec<i64> = sqlx::query_scalar(
             "delete from inbox x using message m \
               where x.account_id = $1::uuid and x.reason = 'delegation_update' and x.read_at is null \
