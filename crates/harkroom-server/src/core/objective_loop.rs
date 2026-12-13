@@ -1701,7 +1701,7 @@ mod tests {
             changed: false,
         };
         let body = recall_body(&s, r);
-        assert!(body.starts_with("서버가 목적을 다시 알림(회차 3/20)"));
+        assert!(body.starts_with("서버가 목적을 다시 알림(회차 3)"));
         assert!(body.contains("harkroom://message/00000000-0000-4000-8000-000000000001"));
         assert!(body.contains("「배포 확인 someone 에게」"));
         assert!(body.contains("바뀐 것 없음"));

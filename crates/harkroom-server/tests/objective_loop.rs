@@ -1,8 +1,7 @@
 //! 목적 루프 본체(`core::objective_loop`, LP2)를 실제 Postgres 로 본다 — 끝 선언이 그 턴의 것일 때만 읽히는지, 보통 글로는 닫지 않고
-//! 다시 부르는지(대기 줄 + 예약 행, inbox 는 쓰지 않는다), 회차 칸이 오르고 상한·사람 글에 따라 움직이는지, `shadow` 는 아무것도 적지
-//! 않는지. 헛돎 멈춤(LP3) — 진전 없는 회차 3번 뒤 사람 앞 카드가 서고, 그 답이 작업을 닫거나 회차를 처음으로 돌리는지도 본다.
+//! 다시 부르는지(대기 줄 + 예약 행, inbox 는 쓰지 않는다), 회차 칸이 오르고 사람 글에 따라 움직이는지, `shadow` 는 아무것도 적지
+//! 않는지. 회차 상한·헛돎 멈춤은 걷었다 — 회차가 쌓이고 진전이 없어도 카드 없이 계속 다시 부르는지도 본다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
-use harkroom_server::core::ask::answer_with_option;
 use harkroom_server::core::mcp::objective::{Objective, declare};
 use harkroom_server::core::msg_post::PostState;
 use harkroom_server::core::objective_loop::{
