@@ -26,10 +26,9 @@ pub const TURN_WAKE_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_wake.canceled_at", "UPDATE"),
 ];
 
-/// TS `WAKE_MIN_SEC`·`WAKE_MAX_SEC`·`MAX_CONSECUTIVE_WAKES`.
+/// TS `WAKE_MIN_SEC`·`WAKE_MAX_SEC`. 사람의 새 발화 없이 이어진 예약 수에는 상한이 없다.
 const WAKE_MIN_SEC: i64 = 60;
 const WAKE_MAX_SEC: i64 = 6 * 60 * 60;
-pub(crate) const MAX_CONSECUTIVE_WAKES: i32 = 20;
 /// zod `reason.max(200)`(UTF-16).
 const REASON_MAX: usize = 200;
 
@@ -40,17 +39,11 @@ const BAD_THREAD: &str = "threadRootId must be a top-level message in this chann
 struct Sql {
     report_head: String,
     delegation_held: String,
-    consecutive: String,
     open_watch_report_to: String,
     origin_cause: String,
     origin_ok: String,
     insert: String,
     replace_watch: String,
-}
-
-/// 사람의 새 발화 없이 이어진 대기 줄 수를 세는 문장 — `$1` 스레드 뿌리, `$2` 에이전트. 한도 대기 길도 같은 상한을 본다.
-pub(crate) fn consecutive_sql() -> &'static str {
-    sql().consecutive.as_str()
 }
 
 fn sql() -> &'static Sql {
@@ -66,7 +59,6 @@ fn sql() -> &'static Sql {
         Sql {
             report_head: frag("wake_report_head"),
             delegation_held: frag("wake_delegation_held"),
-            consecutive: frag("wake_consecutive"),
             open_watch_report_to: frag("wake_open_watch_report_to"),
             origin_cause: frag("watch_origin_cause"),
             origin_ok: frag("watch_origin_ok"),
@@ -314,19 +306,6 @@ async fn pre_checks(
                 "내가 넘겼고 아직 결말이 안 난 위임만 적을 수 있다 — 결말이 났으면 예약이 필요 없다",
             )));
         }
-    }
-    let already: i32 = sqlx::query_scalar(sql().consecutive.as_str())
-        .bind(&a.thread)
-        .bind(me)
-        .fetch_one(&st.read)
-        .await?;
-    if already >= MAX_CONSECUTIVE_WAKES {
-        return Ok(Err(err(
-            "wake_limit",
-            &format!(
-                "이 스레드에서 사람의 새 발화 없이 이미 {already}번 기다렸다 — 사람에게 알려라(message.fail)"
-            ),
-        )));
     }
     Ok(Ok(report))
 }

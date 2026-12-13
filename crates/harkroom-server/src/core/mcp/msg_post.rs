@@ -1024,22 +1024,20 @@ pub async fn answer_fail(
         .flatten()
         .zip(f.args.post.thread_root.clone())
         .filter(|_| me.kind == "agent");
-    // 연속 상한(`turn.wake` 와 같은 20회)에 닿았으면 더 기다리지 않는다 — 지금처럼 닫는 실패로 사람에게 보인다.
+    // 연속 대기 수에는 상한이 없다(`turn.wake` 와 같다).
     let wait = match wait {
         Some((w, root)) => {
-            let capped = crate::core::quota_wait::capped(&st.write, &root, &me.id).await;
             if wait_mode == crate::core::quota_wait::Switch::Shadow {
                 crate::core::measure::record(crate::core::quota_wait::shadow_event(
                     &me.id,
                     &f.args.channel,
                     &root,
                     w,
-                    capped,
                     msg_post::now_ms(),
                 ));
                 None
             } else {
-                (!capped).then_some((w, root))
+                Some((w, root))
             }
         }
         None => None,

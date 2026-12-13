@@ -230,10 +230,10 @@ async fn a_quota_failure_waits_instead_of_closing() {
         assert_eq!(waits(&pool, &r, m).await, (0, 0), "{extra}");
     }
 
-    // ④ 사람의 새 발화 없이 대기 줄이 연속 상한(`turn.wake` 와 같은 20)에 닿았으면 더 기다리지 않고 닫는다.
+    // ④ 사람의 새 발화 없이 이어진 대기에는 상한이 없다 — 25번을 넘겨도 닫지 않고 기다린다.
     let r4 = thread(&pool, ch, &alice.id).await;
     let d4 = deleg(&pool, ch, &r4, l, m, None).await;
-    for _ in 0..19 {
+    for _ in 0..25 {
         sqlx::query(
             "insert into message(channel_id, author_id, thread_root_id, body, kind) \
              values ($1::uuid, $2::uuid, $3::uuid, '기다린다', 'wake')",
@@ -245,12 +245,12 @@ async fn a_quota_failure_waits_instead_of_closing() {
         .await
         .unwrap();
     }
-    // 19번 — 아직 상한 아래라 기다린다(이 대기 줄이 20번째다).
+    // 25번 뒤에도 기다린다(이 대기 줄이 26번째다).
     let until = |root: &str| json!({ "channelId": channel, "threadRootId": root, "body": "한도", "retryable": true, "waitUntil": "2020-01-01T00:00:00+09:00" });
     fail(until(&r4)).await;
     assert_eq!(item(&pool, &d4).await.0, None);
     assert_eq!(waits(&pool, &r4, m).await, (1, 1));
-    // 그 예약이 터진 뒤 또 실패하면 — 20번에 닿아 닫히고 새 줄은 서지 않는다.
+    // 그 예약이 터진 뒤 또 실패해도 — 의무는 열린 채 새 대기 줄이 선다.
     sqlx::query(
         "update agent_wake k set fired_at = now() from message m \
           where m.id = k.message_id and m.thread_root_id = $1::uuid",
@@ -260,6 +260,6 @@ async fn a_quota_failure_waits_instead_of_closing() {
     .await
     .unwrap();
     fail(until(&r4)).await;
-    assert_eq!(item(&pool, &d4).await.0.as_deref(), Some("failed"));
-    assert_eq!(waits(&pool, &r4, m).await, (0, 1));
+    assert_eq!(item(&pool, &d4).await.0, None);
+    assert_eq!(waits(&pool, &r4, m).await, (1, 2));
 }
