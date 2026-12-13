@@ -32,6 +32,7 @@ import { ThreadParticipants } from './ThreadParticipants';
 import { DelegationChips } from './DelegationChips';
 import { threadDelegations } from '../lib/delegationDisplay';
 import { ThreadModelCollapsed, ThreadModelRow } from './ThreadModelRow';
+import { ThreadContinueButton, ThreadContinuationBands, useThreadContinuation } from './ThreadContinuation';
 import { useThreadCredentialRows } from './ThreadCredentialChips';
 import { Composer } from './Composer';
 import { PaneResizer } from './PaneResizer';
@@ -81,6 +82,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   // 보는 자리는 **이 창의 것**이다(새 창 — `state/windowView`). 메인이면 스토어 그대로다.
   const view = useWindowView();
   const { channelId: activeChannelId, threadRootId } = view;
+  const continuation = useThreadContinuation(threadRootId);
   // 이 스레드가 사는 채널의 메시지 배열만 구독한다 — 다른 채널에 온 말로는 다시 그리지 않는다.
   const channelMessages = useActiveStore((s) => (activeChannelId ? s.messages[activeChannelId] : undefined));
   const planAsk = useActiveStore((s) => (threadRootId ? s.planAsks[threadRootId] : undefined));
@@ -604,6 +606,10 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
             credentialPinned={(credentials.rows ?? []).length > 0} />
           <ThreadParticipants messages={thread} live={live} onMore={() => { setModelsOpen(true); setAgentsPanelOpen(true); }} />
         </div>
+        {/* 이어 가기(C8) — 어느 스레드에나 같은 규칙. 옛 서버(라우트 없음)면 그리지 않는다. 이미 앞 스레드가 있어도 이 스레드에서 다시 이어 갈 수 있다. */}
+        {continuation.supported && activeChannelId && (
+          <ThreadContinueButton channelId={activeChannelId} rootId={threadRootId} onDone={() => { void continuation.reload(); }} />
+        )}
         {/* ⧉ 새 창으로 떼어 낸다(판 3 주 진입점, × 왼쪽). **옮긴다**(W1): 창이 열리면 이 패널은 닫는다 —
             그래야 패널에서 바로 다른 스레드를 연다. 초안은 키가 `thread:<뿌리>` 라 창으로 따라간다(③). */}
         {!fill && activeChannelId && (
@@ -633,6 +639,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           drawer={{ open: drawerShown, onToggle: () => setDrawerOpen(!drawerShown) }}
         />
       )}
+      {/* 이어 가기 띠(C8) — 머리 바로 아래. 앞 스레드가 있으면 「이어 옴」(+ 이음 풀기), 이어 간 스레드가 있으면 「이어짐」. */}
+      <ThreadContinuationBands rootId={threadRootId} view={continuation.view} onChanged={() => { void continuation.reload(); }} />
       {/* 「맡긴 일」 칩 줄(위임 재설계 v1 P6) — 머리 바로 아래. 위임이 없으면 줄이 없다. */}
       <DelegationChips
         rootId={threadRootId}

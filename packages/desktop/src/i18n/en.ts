@@ -574,6 +574,23 @@ export const en = {
   'thread.alsoPostFallback': 'Also post to the channel',
   'thread.resizeHandle': 'Resize the thread panel',
   'thread.title': 'Thread',
+  'thread.continue.button': 'Continue',
+  'thread.continue.hint': 'Open a new thread that carries over this thread’s decisions and facts',
+  'thread.continue.confirmTitle': 'Continue in a new thread?',
+  'thread.continue.confirmDetail': 'Opens a new thread in this channel and links it to this one. Agents in the new thread read this thread’s decision ledger and fact board as inherited context.',
+  'thread.continue.confirm': 'Open new thread',
+  'thread.continue.cancel': 'Cancel',
+  'thread.continue.body': 'Continued from {link}',
+  'thread.continue.failed': 'Could not continue: {code}',
+  'thread.continue.fromBand': 'Continued from an earlier thread',
+  'thread.continue.toBand': 'This thread continues here',
+  'thread.continue.open': 'Open',
+  'thread.continue.unlink': 'Unlink',
+  'thread.continue.unlinkTitle': 'Unlink from the earlier thread?',
+  'thread.continue.unlinkDetail': 'Agents in this thread will no longer inherit the earlier thread’s decision ledger and fact board. No messages are deleted.',
+  'thread.continue.unlinkConfirm': 'Unlink',
+  'thread.continue.unlinkFailed': 'Could not unlink: {code}',
+  'thread.continue.unlinkUnavailable': 'This server cannot unlink threads yet (server grants needed)',
   // 답글이 하나도 없는 스레드를 열었을 때. 이 줄이 없으면 패널에 머리말 하나만 서서
   // **눌린 것이 맞는지** 화면이 말하지 않는다(툴바의 스레드 칸이 상시 노출이 된 뒤로
   // 이 상태가 흔해졌다 — 전에는 답글이 있는 스레드만 열 수 있었다).

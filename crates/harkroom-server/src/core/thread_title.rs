@@ -190,7 +190,7 @@ fn code_err(status: StatusCode, code: &str) -> Response {
 
 /// 사람·세션·루트·보관 안 됨·보임을 확인하고 채널 id 를 돌려준다.
 #[allow(clippy::result_large_err)] // 거절이 곧 axum 응답이다(CI clippy 1.99).
-async fn human_gate(
+pub(crate) async fn human_gate(
     w: &PgPool,
     me: &crate::auth::Account,
     via: Option<Via>,
