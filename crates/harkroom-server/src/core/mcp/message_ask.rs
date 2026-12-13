@@ -200,13 +200,8 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
         // 거울도 TS 처럼 이어서 대신하기 검사를 한다.
     }
     let o = args.as_object()?;
+    // 대신할 카드 수에 상한은 없다(소유자 결정 2026-12-13 — 숫자로만 막는 상한을 없앤다). 카드마다 아래 검사를 지나야 한다.
     let olds = supersedes_list(o);
-    if olds.len() > ASK_SUPERSEDES_MAX {
-        return Some(err(
-            "supersedes_too_many",
-            "list at most 4 cards in supersedes",
-        ));
-    }
     let thread = o.get("threadRootId").and_then(Value::as_str);
     for old in olds {
         let row: Option<(Value, String, Option<String>, Option<String>)> =
@@ -269,9 +264,6 @@ fn mirror_message(code: &str) -> &'static str {
         _ => "the original card is already answered or closed",
     }
 }
-
-/// TS `ASK_SUPERSEDES_MAX`.
-const ASK_SUPERSEDES_MAX: usize = 4;
 
 /// TS `checkAskSupersede` 의 옛 카드 읽기(읽기 풀의 `message` SELECT).
 const SUPERSEDE_SQL: &str = "select meta, channel_id::text, thread_root_id::text, author_id::text
@@ -350,11 +342,10 @@ fn supersede_message(code: &str) -> &'static str {
         "supersedes_other_thread" => {
             "the new card must go in the same thread as the card it replaces"
         }
-        "supersedes_resolved" => "that card is already answered, declined, or replaced",
         "supersedes_permission_card" => {
             "a permission-request card ends only by the owner approving or denying it"
         }
-        _ => "list at most 4 cards in supersedes",
+        _ => "that card is already answered, declined, or replaced",
     }
 }
 
@@ -1842,6 +1833,19 @@ mod tests {
             );
         }
         assert!(DENIAL_AGENT_SQL.contains("owner_account_id"));
+    }
+
+    /// `supersedes` 에 카드 수 상한이 없다 — 겹침만 빼고 적은 차례 그대로 모두 검사로 넘긴다.
+    #[test]
+    fn supersedes_list_has_no_count_cap() {
+        let ids: Vec<String> = (0..6)
+            .map(|i| format!("0b7f3f92-3fa6-494a-8ab3-76d0d2a6a1c{i}"))
+            .collect();
+        let mut raw = ids.clone();
+        raw.push(ids[0].clone());
+        let args = json!({ "supersedes": raw });
+        let got = supersedes_list(args.as_object().unwrap());
+        assert_eq!(got, ids.iter().map(String::as_str).collect::<Vec<_>>());
     }
 
     #[test]
