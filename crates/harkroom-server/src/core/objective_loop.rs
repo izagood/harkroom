@@ -17,14 +17,15 @@
 //! - 다시 부르기: 작업 행 잠금 아래 회차 칸([`next_round`])을 올리고, 간격([`delay_sec`]) 뒤로 **예약 깨움 한 줄**(대기 줄 +
 //!   `agent_wake` 행)을 담당 이름으로 세운다. 전달은 기존 예약 루프가 한다. 그 줄에는 원인 사슬이 없다 — 다시 부른 턴은 사람의
 //!   권한(머지 등)을 물려받지 않는다. 에이전트가 건 `turn.wake` 가 있으면 그것이 먼저다(걸린 예약 = 기다림).
-//! - 회차: 사람의 새 글 없이 [`ROUND_MAX`] 번까지. 사람이 그 스레드에 글을 쓰면 1 부터 다시 센다. 간격은 진전 없는 회차 수에 따라
+//! - 회차: 상한 없이 센다. 사람이 그 스레드에 글을 쓰면 1 부터 다시 센다. 간격은 진전 없는 회차 수에 따라
 //!   2 → 10 → 30 → 60분, 진전(상태 지문이 바뀜·사람 글)이 있으면 2분으로 돌아간다. 담당이 그 스레드에 새 글을 쓴 것도
-//!   진전이다(N8a — 글·커밋만 하는 일이 약 42분 만에 멈춤 카드로 가던 것). 진전 없이 글만 되풀이하는 일은 회차 상한이 막는다.
-//! - 헛돎 멈춤(LP3, [`super::objective_stall`]): 진전 없는 회차가 [`STALL_IDLE`] 번 이어지면 다시 부르지 않는다. 뿌리 작업이면 담당
+//!   진전이다(N8a). 회차 수·진전 없는 회차 수로 멈추지 않는다 — 목적이 열려 있는 동안 계속 다시 부른다.
+//! - 헛돎 멈춤(LP3, [`super::objective_stall`])·회차 상한 멈춤(FX2c)은 걷었다(숫자로 막지 않는다). 아래는 옛 멈춤 카드의 길이다 —
+//!   이미 선 카드의 답과 표시를 위해 남는다. 예전에는 진전 없는 회차가 몇 번 이어지면 다시 부르지 않았다. 뿌리 작업이면 담당
 //!   이름으로 사람 앞 카드 한 장([계속]/[목적 닫기])을 세우고 — 열린 카드가 기다릴 근거가 되어 루프가 쉰다 — 위임받은 작업이면 카드
 //!   없이 멈추고 위임자에게 알림 한 줄을 넣는다(FX1b, [`stall::notify_lead`] — 작업 하나에 한 번, 위임은 닫지 않는다). 알림 권한이
 //!   없으면 알림 없이 멈춘다(위임은 기한이 닫고 위임자를 깨운다). 작업의 상태 칸은 고치지 않는다(지문에 들어 있어 고치면 진전으로 읽힌다).
-//! - 회차 상한 멈춤(FX2c): 사람의 새 글 없이 [`ROUND_MAX`] 번을 채운 뒤의 턴 끝도 같은 멈춤으로 닫는다 — 뿌리 작업이면 사람 카드
+//! - 옛 회차 상한 멈춤(FX2c): 사람의 새 글 없이 정해진 회차를 채운 뒤의 턴 끝도 같은 멈춤으로 닫는다 — 뿌리 작업이면 사람 카드
 //!   (`cap_card`, 본문만 다르다), 위임받은 작업이면 카드 없이(`cap_delegated`) 같은 위임자 알림을 넣는다. 예전에는 조용히 건너뛰어(`round_cap`) 하루 뒤 정리가
 //!   접었다. 멈춤 권한이 없으면 예전대로 건너뛴다.
 //! - 여기서 하지 않는 것: 화면 표시, 옛 장치(위임 다시 부르기 등) 걷기.
@@ -34,7 +35,7 @@ use super::measure;
 use super::msg_post::{
     Origin, Outcome, PostBody, PostState, channel_is_dm, iso_ms, now_ms, post_in_tx,
 };
-use super::objective_stall::{self as stall, STALL_IDLE};
+use super::objective_stall as stall;
 use super::plan_dispose::Shape;
 use super::turn_end_judge::{Close, Judged, Skip, would_close};
 use super::work_shadow::{Facts, Verdict};
@@ -46,8 +47,6 @@ use std::sync::OnceLock;
 
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_OBJECTIVE_LOOP";
-/// 사람의 새 글 없이 이어서 다시 부르는 횟수 상한.
-pub const ROUND_MAX: i32 = 20;
 /// 다시 부르는 간격(초) — 진전 없는 회차 수(0·1·2·3 이상)로 고른다.
 pub const DELAYS_SEC: [i64; 4] = [2 * 60, 10 * 60, 30 * 60, 60 * 60];
 /// 측정 종류 — `detail.step`(`close`·`wait`·`skip`·`recall`)·`detail.why`·`detail.round`·`detail.idle`·`detail.delaySec`·
@@ -301,7 +300,7 @@ pub struct Round {
     pub changed: bool,
 }
 
-/// 회차 칸 → 다음 회차(순수). 사람 글 없이 [`ROUND_MAX`] 번을 채웠으면 `None`(더 부르지 않는다).
+/// 회차 칸 → 다음 회차(순수). 회차 수에 상한은 없다 — 목적이 열려 있는 동안 계속 다시 부른다.
 /// 사람이 글을 썼으면 1 부터 다시 세고 진전으로 친다. 지문이 지난 회차와 같으면 진전 없는 회차로 센다.
 pub fn next_round(
     round: i32,
@@ -309,28 +308,20 @@ pub fn next_round(
     prev_mark: Option<&str>,
     mark: &str,
     human_since: bool,
-) -> Option<Round> {
+) -> Round {
     if human_since {
-        return Some(Round {
+        return Round {
             round: 1,
             idle: 0,
             changed: true,
-        });
-    }
-    if round >= ROUND_MAX {
-        return None;
+        };
     }
     let changed = prev_mark.is_none_or(|p| p != mark);
-    Some(Round {
-        round: round + 1,
+    Round {
+        round: round.saturating_add(1),
         idle: if changed { 0 } else { idle.saturating_add(1) },
         changed,
-    })
-}
-
-/// 이 회차에서 멈출 것인가(순수) — 진전 없는 회차가 [`STALL_IDLE`] 번 이어졌다.
-pub fn stalled(r: Round) -> bool {
-    r.idle >= STALL_IDLE
+    }
 }
 
 /// 멈춤의 갈래 — 뿌리 작업이면 사람 카드, 위임받은 작업이면 카드 없이.
@@ -444,14 +435,14 @@ fn state(r: StateRow) -> State {
     }
 }
 
-/// 회차 상태 → 부를 것인가(순수). 닫혔으면 `closed`, 그 사이 예약이 걸렸으면 `wake`(기다림), 상한이면 `round_cap`.
+/// 회차 상태 → 부를 것인가(순수). 닫혔으면 `closed`, 그 사이 예약이 걸렸으면 `wake`(기다림). 회차 상한은 없다.
 pub fn plan(s: &State) -> Result<Round, Step> {
     plan_with(s, false)
 }
 
 /// 계획판이 닫힌 스레드(EC8)는 `plan_closed` 로 건너뛴다 — 미처분 회차여도 그렇다(닫힌 계획에는 미처분이 없다).
 /// [`plan`] 에 미처분 회차인가(`undisposed`, HD2′)를 더한 것 — 미처분 때문에 부르는 회차는 걸린 예약을 보고 물러나지 않는다
-/// (상관없는 예약으로 빠져나가는 길을 막는다). 닫힘·회차 상한은 그대로다.
+/// (상관없는 예약으로 빠져나가는 길을 막는다). 닫힘은 그대로다.
 pub fn plan_with(s: &State, undisposed: bool) -> Result<Round, Step> {
     if s.closed {
         Err(Step::Skip("closed"))
@@ -460,14 +451,13 @@ pub fn plan_with(s: &State, undisposed: bool) -> Result<Round, Step> {
     } else if s.pending_wake && !undisposed {
         Err(Step::Wait("wake"))
     } else {
-        next_round(
+        Ok(next_round(
             s.round,
             s.idle,
             s.prev_mark.as_deref(),
             &s.mark,
             s.human_since,
-        )
-        .ok_or(Step::Skip("round_cap"))
+        ))
     }
 }
 
@@ -504,7 +494,7 @@ pub fn goal_text(s: &State) -> String {
 pub fn recall_body(s: &State, r: Round) -> String {
     let goal = goal_text(s);
     format!(
-        "서버가 목적을 다시 알림(회차 {}/{ROUND_MAX}) — 목적: {goal} · 지난 회차 뒤 바뀐 것 {} · \
+        "서버가 목적을 다시 알림(회차 {}) — 목적: {goal} · 지난 회차 뒤 바뀐 것 {} · \
          끝났으면 message.report 나 objective \"done\", 기다리는 중이면 turn.wake·message.ask·objective \"waiting\", \
          막혔으면 message.fail 로 남긴다",
         r.round,
@@ -536,7 +526,8 @@ pub fn recall_meta(work_id: &str, r: Round, body: &str, wake_at: &str) -> Map<St
         json!({
             "wakeAt": wake_at,
             "reason": body,
-            "loop": { "workId": work_id, "round": r.round, "max": ROUND_MAX, "changed": r.changed },
+            // 회차 상한은 없다. `max` 는 옛 앱(`round <= max` 를 요구) 호환으로 이번 회차를 싣는다.
+            "loop": { "workId": work_id, "round": r.round, "max": r.round, "changed": r.changed },
         }),
     );
     meta
@@ -619,14 +610,14 @@ pub async fn peek(pool: &PgPool, work_id: &str, agent_id: &str) -> sqlx::Result<
 
 /// 잠금 아래 다시 읽고, 부를 것이면 회차 칸을 올리고 `loop.recalled` 사건을 남긴다. 서버가 둘이어도 한 번의 턴 끝에 한 번만 오른다
 /// (늦은 쪽은 앞 쪽이 건 예약을 보고 물러난다 — 예약 줄은 이 트랜잭션 뒤에 서므로 그 틈의 겹침은 대기 줄 두 개로 남을 수 있다).
-/// `stall` 이 `Some(뿌리인가)` 이고 멈출 회차면([`stalled`]) 회차를 올리지 않고 멈춤만 적는다(`loop.stalled`) — `Err(Step::Stall(_))`.
-/// 회차 상한에 닿았을 때도 같다(FX2c) — `stall` 이 있으면 멈춤을 적고(`cap: true`) [`cap_step`] 을, 없으면 `Skip("round_cap")` 을 돌려준다.
+/// 회차 수·진전 없는 회차 수로 멈추지 않는다 — 헛돎 멈춤(LP3)과 회차 상한 멈춤(FX2c)은 걷었다(숫자 상한으로 폭주를 막지 않는다).
+/// `_stall` 은 부르는 쪽의 꼴을 지키려고 남긴 칸이고 쓰지 않는다.
 pub async fn claim(
     pool: &PgPool,
     work_id: &str,
     agent_id: &str,
     lease_id: &str,
-    stall: Option<bool>,
+    _stall: Option<bool>,
     undisposed: bool,
 ) -> sqlx::Result<Option<(State, Result<Round, Step>)>> {
     let mut tx = pool.begin().await?;
@@ -639,51 +630,6 @@ pub async fn claim(
         return Ok(None);
     };
     let planned = plan_with(&s, undisposed);
-    if let (Err(Step::Skip("round_cap")), Some(root)) = (planned, stall) {
-        // 진전 칸·지문은 그대로 다시 적는다 — 닫힌 작업을 거르고(0줄) 멈춤 사건과 같은 트랜잭션에 묶는 데 쓴다.
-        let done = sqlx::query(STALL_SQL)
-            .bind(work_id)
-            .bind(agent_id)
-            .bind(s.idle)
-            .bind(&s.mark)
-            .execute(&mut *tx)
-            .await?;
-        if done.rows_affected() == 0 {
-            return Ok(Some((s, Err(Step::Skip("closed")))));
-        }
-        let p = json!({ "round": s.round, "idle": s.idle, "card": root, "cap": true, "leaseId": lease_id });
-        sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
-            .bind(work_id)
-            .bind(stall::EVENT_STALLED)
-            .bind(p.to_string())
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        return Ok(Some((s, Err(cap_step(root)))));
-    }
-    if let (Ok(r), Some(root)) = (planned, stall)
-        && stalled(r)
-    {
-        let done = sqlx::query(STALL_SQL)
-            .bind(work_id)
-            .bind(agent_id)
-            .bind(r.idle)
-            .bind(&s.mark)
-            .execute(&mut *tx)
-            .await?;
-        if done.rows_affected() == 0 {
-            return Ok(Some((s, Err(Step::Skip("closed")))));
-        }
-        let p = json!({ "round": s.round, "idle": r.idle, "card": root, "leaseId": lease_id });
-        sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
-            .bind(work_id)
-            .bind(stall::EVENT_STALLED)
-            .bind(p.to_string())
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        return Ok(Some((s, Err(stall_step(root)))));
-    }
     if let Ok(r) = planned {
         let done = sqlx::query(CLAIM_SQL)
             .bind(work_id)
@@ -816,7 +762,7 @@ pub async fn post_card(
     let is_dm = channel_is_dm(&st.write, &s.channel_id).await?;
     let input = PostBody {
         body: if cap {
-            stall::cap_card_body(&goal_text(s), ROUND_MAX)
+            stall::cap_card_body(&goal_text(s))
         } else {
             stall::card_body(&goal_text(s), idle)
         },
@@ -975,9 +921,7 @@ pub async fn run_opts(
     let Some(st) = post else {
         return match peek(pool, &t.work_id, agent_id).await? {
             Some(s) => match plan_with(&s, !undisposed.is_empty()) {
-                Ok(r) if stalled(r) => noted(stall_step(t.root), Some(r), None),
                 Ok(r) => noted(step, Some(r), None),
-                Err(Step::Skip("round_cap")) => noted(cap_step(t.root), None, None),
                 Err(other) => noted(other, None, None),
             },
             None => Ok(None),
@@ -1552,69 +1496,62 @@ mod tests {
         // 첫 회차 — 지난 지문이 없다.
         assert_eq!(
             next_round(0, 0, None, "a", false),
-            Some(Round {
+            Round {
                 round: 1,
                 idle: 0,
                 changed: true
-            })
+            }
         );
         // 지문이 같으면 진전 없는 회차가 쌓이고, 바뀌면 0 으로.
         assert_eq!(
             next_round(1, 0, Some("a"), "a", false),
-            Some(Round {
+            Round {
                 round: 2,
                 idle: 1,
                 changed: false
-            })
+            }
         );
-        assert_eq!(
-            next_round(2, 1, Some("a"), "a", false).map(|r| r.idle),
-            Some(2)
-        );
+        assert_eq!(next_round(2, 1, Some("a"), "a", false).idle, 2);
         assert_eq!(
             next_round(5, 3, Some("a"), "b", false),
-            Some(Round {
+            Round {
                 round: 6,
                 idle: 0,
                 changed: true
-            })
+            }
         );
-        // 상한 — 사람 글이 있으면 1 부터 다시.
-        assert_eq!(next_round(ROUND_MAX, 4, Some("a"), "b", false), None);
+        // 상한 없음 — 회차가 아무리 쌓여도 다시 부른다. 사람 글이 있으면 1 부터 다시.
+        assert_eq!(next_round(1_000, 4, Some("a"), "a", false).round, 1_001);
         assert_eq!(
-            next_round(ROUND_MAX - 1, 4, Some("a"), "a", false).map(|r| r.round),
-            Some(ROUND_MAX)
+            next_round(i32::MAX, 4, Some("a"), "a", false).round,
+            i32::MAX
         );
         assert_eq!(
-            next_round(ROUND_MAX, 4, Some("a"), "a", true),
-            Some(Round {
+            next_round(1_000, 4, Some("a"), "a", true),
+            Round {
                 round: 1,
                 idle: 0,
                 changed: true
-            })
+            }
         );
     }
 
     #[test]
-    fn stalls_after_three_idle_rounds_and_not_before() {
-        // 첫 턴 끝 → 회차 1(진전). 그 뒤 진전 없는 턴 끝이 이어진다.
-        let mut r = next_round(0, 0, None, "a", false).unwrap();
-        assert!(!stalled(r));
-        for idle in [1, 2] {
-            r = next_round(r.round, r.idle, Some("a"), "a", false).unwrap();
-            assert_eq!(r.idle, idle);
-            assert!(!stalled(r));
+    fn idle_rounds_keep_recalling_without_a_stall_cap() {
+        // 첫 턴 끝 → 회차 1(진전). 그 뒤 진전 없는 턴 끝이 아무리 이어져도 다시 부른다(멈춤 상한 없음).
+        let mut r = next_round(0, 0, None, "a", false);
+        for idle in 1..=50 {
+            r = next_round(r.round, r.idle, Some("a"), "a", false);
+            assert_eq!((r.round, r.idle, r.changed), (idle + 1, idle, false));
         }
-        let third = next_round(r.round, r.idle, Some("a"), "a", false).unwrap();
-        assert_eq!((third.idle, STALL_IDLE), (3, 3));
-        assert!(stalled(third));
-        // 진전(지문이 바뀜)·사람 글이면 멈추지 않는다.
-        assert!(!stalled(
-            next_round(r.round, r.idle, Some("a"), "b", false).unwrap()
-        ));
-        assert!(!stalled(
-            next_round(r.round, 9, Some("a"), "a", true).unwrap()
-        ));
+        let mut s = st();
+        s.round = 1_000;
+        s.idle = 1_000;
+        s.prev_mark = Some(s.mark.clone());
+        assert_eq!(plan(&s).map(|r| (r.round, r.idle)), Ok((1_001, 1_001)));
+        // 진전(지문이 바뀜)·사람 글이면 진전 칸이 0 으로.
+        assert_eq!(next_round(r.round, r.idle, Some("a"), "b", false).idle, 0);
+        assert_eq!(next_round(r.round, 9, Some("a"), "a", true).idle, 0);
         assert_eq!(cap_step(true), Step::Stall("cap_card"));
         assert_eq!(cap_step(false), Step::Stall("cap_delegated"));
         assert_eq!(
@@ -1717,7 +1654,7 @@ mod tests {
     }
 
     #[test]
-    fn undisposed_round_ignores_a_pending_wake_but_not_close_or_cap() {
+    fn undisposed_round_ignores_a_pending_wake_but_not_close() {
         let mut s = st();
         s.pending_wake = true;
         assert_eq!(plan_with(&s, false), Err(Step::Wait("wake")));
@@ -1725,8 +1662,8 @@ mod tests {
         s.closed = true;
         assert_eq!(plan_with(&s, true), Err(Step::Skip("closed")));
         let mut s = st();
-        s.round = ROUND_MAX;
-        assert_eq!(plan_with(&s, true), Err(Step::Skip("round_cap")));
+        s.round = 20;
+        assert_eq!(plan_with(&s, true).map(|r| r.round), Ok(21));
     }
 
     #[test]
@@ -1743,7 +1680,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_steps_aside_for_closed_work_a_pending_wake_and_the_cap() {
+    fn plan_steps_aside_for_closed_work_and_a_pending_wake_only() {
         assert_eq!(plan(&st()).map(|r| r.round), Ok(2));
         let mut s = st();
         s.pending_wake = true;
@@ -1751,8 +1688,8 @@ mod tests {
         s.closed = true;
         assert_eq!(plan(&s), Err(Step::Skip("closed")));
         let mut s = st();
-        s.round = ROUND_MAX;
-        assert_eq!(plan(&s), Err(Step::Skip("round_cap")));
+        s.round = 20;
+        assert_eq!(plan(&s).map(|r| r.round), Ok(21));
     }
 
     #[test]
