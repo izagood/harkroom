@@ -162,7 +162,7 @@ async fn quietly_closed_pieces_wake_the_parent_once() {
         }
     };
     let r = close(ids[0].0.clone()).await;
-    assert!(r.contains("\"closed\":1"), "{r}");
+    assert_eq!(closed_count(&r), Some(1), "{r}");
     assert_eq!(outcome(ids[0].0.clone()).await.as_deref(), Some("closed"));
     assert_eq!(
         done_wakes(&pool, &me.id).await,
@@ -172,7 +172,7 @@ async fn quietly_closed_pieces_wake_the_parent_once() {
 
     // 마지막 조각도 닫는다 — 이때 한 번 깨우고, 그 위임 글에 두 조각의 표가 실린다.
     let r = close(ids[1].0.clone()).await;
-    assert!(r.contains("\"closed\":1"), "{r}");
+    assert_eq!(closed_count(&r), Some(1), "{r}");
     assert_eq!(
         done_wakes(&pool, &me.id).await,
         before + 1,
@@ -324,4 +324,12 @@ async fn reported_pieces_wake_once_with_the_table_in_the_inbox() {
         "{body}"
     );
     assert_eq!(body.matches("| report |").count(), 2, "{body}");
+}
+
+/// MCP 답(`{"content":[{"type":"text","text":"{\"closed\":1}"}]}`)에서 안쪽 `closed` 수를 꺼낸다.
+fn closed_count(r: &str) -> Option<i64> {
+    let outer: Value = serde_json::from_str(r).ok()?;
+    let text = outer["content"][0]["text"].as_str()?;
+    let inner: Value = serde_json::from_str(text).ok()?;
+    inner["closed"].as_i64()
 }
