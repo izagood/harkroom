@@ -585,6 +585,8 @@ export const en = {
   'thread.continue.fromBand': 'Continued from an earlier thread',
   'thread.continue.toBand': 'Continued in a later thread',
   'thread.continue.more': '+{n} more',
+  'thread.continue.openedAt': 'Thread opened {time}',
+  'thread.continue.failedTitle': 'Couldn’t link the new thread',
   'thread.continue.retry': 'Try linking again',
   'thread.continue.retryDetail': 'The new thread’s first message is already posted. Trying again only retries the link — it does not post another message.',
   'thread.continue.openPosted': 'Open new thread',

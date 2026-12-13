@@ -296,6 +296,8 @@ export const ko = {
   'thread.continue.fromBand': '앞 스레드에서 이어 옴',
   'thread.continue.toBand': '다음 스레드로 이어짐',
   'thread.continue.more': '외 {n}개',
+  'thread.continue.openedAt': '{time}에 연 스레드',
+  'thread.continue.failedTitle': '새 스레드와 잇지 못했다',
   'thread.continue.retry': '다시 잇기',
   'thread.continue.retryDetail': '새 스레드 글은 이미 올라갔다. 다시 잇기는 그 스레드와 잇기만 다시 시도한다 — 글을 또 올리지 않는다.',
   'thread.continue.openPosted': '새 스레드 열기',

@@ -12,6 +12,8 @@ const api = {
 vi.mock('../src/state/controller', () => ({ getController: () => ({ openThread, api }) }));
 
 import { ApiError } from '../src/lib/api';
+import { stampLabel } from '../src/lib/day';
+import { ConfirmDialog } from '../src/components/ConfirmDialog';
 import { ThreadContinueButton, ThreadContinuationBands, useThreadContinuation } from '../src/components/ThreadContinuation';
 
 function Probe({ rootId }: { rootId: string }) {
@@ -128,12 +130,60 @@ describe('스레드 이어 가기(C8)', () => {
   });
 
   it('띠: 이어 간 스레드가 여럿이면 한 줄 — 가장 최근 것 + 외 n개', () => {
+    const at: Record<string, string> = { b1: '2026-01-01T00:00:00Z', b2: '2026-01-02T00:00:00Z', b3: '2026-01-03T05:07:00Z' };
     render(<ThreadContinuationBands rootId="r" view={{ threadRootId: 'r', from: null, to: ['b1', 'b2', 'b3'] }}
-      titleOf={(id) => `제목 ${id}`} onChanged={() => {}} />);
+      openedAtOf={(id) => at[id] ?? null} onChanged={() => {}} />);
     expect(screen.getAllByTestId('continuation-to')).toHaveLength(1);
-    expect(screen.getByTestId('continuation-to').textContent).toContain('제목 b3');
+    expect(screen.getByTestId('continuation-opened').textContent).toBe(
+      `Thread opened ${stampLabel(at.b3!, 'en')}`);
     expect(screen.getByTestId('continuation-more').textContent).toMatch(/외 2개|\+2 more/);
     fireEvent.click(screen.getByRole('button', { name: /열기|Open/ }));
     expect(openThread).toHaveBeenCalledWith('b3');
+  });
+
+  it('다음 스레드 띠는 제목이 아니라 연 시각을 보인다 — 머리 글이 「…에서 이어 간다」여도 같은 규칙', () => {
+    // titleOf 가 무엇을 주든 다음 스레드 띠에는 제목 칸이 서지 않는다(앞 스레드 띠만 제목).
+    render(<ThreadContinuationBands rootId="r" view={{ threadRootId: 'r', from: 'a', to: ['b'] }}
+      titleOf={(id) => (id === 'a' ? '앞 제목' : '에서 이어 간다')} openedAtOf={(id) => (id === 'b' ? '2026-12-13T17:31:00Z' : null)}
+      onChanged={() => {}} />);
+    const to = screen.getByTestId('continuation-to');
+    expect(to.textContent).not.toContain('에서 이어 간다');
+    expect(to.textContent).toContain(`Thread opened ${stampLabel('2026-12-13T17:31:00Z', 'en')}`);
+    expect(screen.getByTestId('continuation-from').textContent).toContain('앞 제목');
+  });
+
+  it('다음 스레드 머리 글을 모르면(또는 시각이 깨졌으면) 시각 칸을 뺀다', () => {
+    render(<ThreadContinuationBands rootId="r" view={{ threadRootId: 'r', from: null, to: ['b', 'c'] }}
+      openedAtOf={(id) => (id === 'c' ? 'not-a-date' : null)} onChanged={() => {}} />);
+    expect(screen.getByTestId('continuation-to')).toBeTruthy();
+    expect(screen.queryByTestId('continuation-opened')).toBeNull();
+    expect(screen.queryByTestId('continuation-title')).toBeNull();
+  });
+
+  it('잇기 실패 뒤 확인창: 제목이 실패를 말하고, [새 스레드 열기]는 보조 모양(주 버튼은 [다시 잇기] 하나)', async () => {
+    api.continueThread.mockRejectedValueOnce(new ApiError(409, 'cycle', 'x'));
+    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={() => {}} />);
+    fireEvent.click(screen.getByTestId('thread-continue'));
+    expect(screen.getByText(/새 스레드에서 이어 갈까\?|Continue in a new thread\?/)).toBeTruthy();
+    fireEvent.click(confirmBtn());
+    await waitFor(() => expect(screen.getByText(/새 스레드와 잇지 못했다|Couldn’t link the new thread/)).toBeTruthy());
+    expect(screen.queryByText(/새 스레드에서 이어 갈까\?|Continue in a new thread\?/)).toBeNull();
+    const extra = screen.getByTestId('confirm-extra');
+    expect(extra.className).toContain('border-border');
+    expect(extra.className).not.toContain('bg-accent');
+    expect(screen.getByTestId('confirm-ok').className).toContain('bg-accent');
+  });
+});
+
+describe('ConfirmDialog 셋째 버튼', () => {
+  it('danger 가 아니면 보조 모양, danger 면 주 모양(주황)', () => {
+    const { unmount } = render(<ConfirmDialog title="t" confirmLabel="ok" onConfirm={() => {}} onCancel={() => {}}
+      extraLabel="x" onExtra={() => {}} />);
+    expect(screen.getByTestId('confirm-extra').className).toBe(
+      'rounded-row border border-border px-3 py-1 text-fg hover:bg-surface-sunken disabled:opacity-50');
+    unmount();
+    render(<ConfirmDialog title="t" confirmLabel="ok" danger onConfirm={() => {}} onCancel={() => {}}
+      extraLabel="x" onExtra={() => {}} />);
+    expect(screen.getByTestId('confirm-extra').className).toContain('bg-accent');
   });
 });

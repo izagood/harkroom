@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { ApiError, type ThreadContinuationView } from '../lib/api';
 import { getController } from '../state/controller';
 import { useWindowView } from '../state/windowView';
-import { useT } from '../i18n/useT';
+import { useLocale, useT } from '../i18n/useT';
+import { stampLabel } from '../lib/day';
 import { ConfirmDialog } from './ConfirmDialog';
 
 /**
@@ -105,7 +106,8 @@ export function ThreadContinueButton({ channelId, rootId, onDone }: {
       </button>
       {confirm && (
         <ConfirmDialog
-          title={t('thread.continue.confirmTitle')}
+          // 글은 올라갔는데 잇지 못한 상태면 제목도 그 상황을 말한다 — 「이어 갈까?」를 다시 묻지 않는다.
+          title={posted ? t('thread.continue.failedTitle') : t('thread.continue.confirmTitle')}
           detail={posted ? t('thread.continue.retryDetail') : t('thread.continue.confirmDetail')}
           detailKind="note"
           confirmLabel={posted ? t('thread.continue.retry') : t('thread.continue.confirm')}
@@ -123,13 +125,20 @@ export function ThreadContinueButton({ channelId, rootId, onDone }: {
   );
 }
 
-export function ThreadContinuationBands({ rootId, view, titleOf, onChanged }: {
+export function ThreadContinuationBands({ rootId, view, titleOf, openedAtOf, onChanged }: {
   rootId: string; view: ThreadContinuationView | null;
-  /** 스레드 머리 id → 제목. 모르면 `null` — 그때는 제목 칸을 뺀다. */
+  /** 앞 스레드 띠: 스레드 머리 id → 제목. 모르면 `null` — 그때는 제목 칸을 뺀다. */
   titleOf?: (rootId: string) => string | null;
+  /**
+   * 다음 스레드 띠: 스레드 머리 id → 머리 글 `createdAt`(ISO). 모르면 `null` — 그때는 시각 칸을 뺀다.
+   * 다음 스레드에 제목을 쓰지 않는 까닭: 이어 가기로 연 스레드의 머리 글은 늘 「{링크} 에서 이어 간다」라서
+   * 링크를 걷은 제목은 어느 스레드나 같은 뜻 없는 말이 된다. 연 시각은 스레드마다 다르다.
+   */
+  openedAtOf?: (rootId: string) => string | null;
   onChanged: () => void;
 }) {
   const t = useT();
+  const locale = useLocale();
   const win = useWindowView();
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -156,6 +165,15 @@ export function ThreadContinuationBands({ rootId, view, titleOf, onChanged }: {
     const s = titleOf?.(id) ?? null;
     return s ? <span data-testid="continuation-title" className="min-w-0 truncate text-fg">{s}</span> : null;
   };
+  const openedAt = (id: string) => {
+    const iso = openedAtOf?.(id) ?? null;
+    if (!iso || Number.isNaN(new Date(iso).getTime())) return null;
+    return (
+      <span data-testid="continuation-opened" className="min-w-0 truncate text-fg">
+        {t('thread.continue.openedAt', { time: stampLabel(iso, locale) })}
+      </span>
+    );
+  };
   // 서버는 `to` 를 이은 시각 순으로 준다 — 가장 최근 것 하나만 보이고 나머지는 「외 n개」로 센다(띠는 한 줄).
   const latestTo = view.to.length > 0 ? view.to[view.to.length - 1]! : null;
   const moreTo = view.to.length - 1;
@@ -177,7 +195,7 @@ export function ThreadContinuationBands({ rootId, view, titleOf, onChanged }: {
         <div data-testid="continuation-to" className={band}>
           <span aria-hidden className="shrink-0">↘</span>
           <span className="shrink-0">{t('thread.continue.toBand')}</span>
-          {title(latestTo)}
+          {openedAt(latestTo)}
           {moreTo > 0 && <span data-testid="continuation-more" className="shrink-0">{t('thread.continue.more', { n: moreTo })}</span>}
           <button className={link} onClick={() => open(latestTo)}>{t('thread.continue.open')}</button>
         </div>

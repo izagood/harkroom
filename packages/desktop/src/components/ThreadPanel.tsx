@@ -248,6 +248,9 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     const row = (channelMessages ?? []).find((m) => m.id === id);
     return row ? threadTitle(row, accounts, groups, teams ?? undefined) : null;
   }, [channelMessages, accounts, groups, teams]);
+  // 다음 스레드 띠는 제목 대신 연 시각(머리 글 createdAt) — 받아 둔 머리 글이 없으면 `null`.
+  const continuationOpenedAtOf = useCallback((id: string): string | null =>
+    (channelMessages ?? []).find((m) => m.id === id)?.createdAt ?? null, [channelMessages]);
   /*
     에이전트가 낀 적 없는 스레드에는 띠를 세우지 않는다 — 사람끼리의 대화에 「진행 중인 일 없음」을 세우면
     없는 일을 말하는 셈이다. 그때는 머리에 옛 배지가 그대로 선다.
@@ -638,7 +641,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       </header>
       {/* 이어 가기 띠(C8) — 머리 바로 아래, 진행 띠보다 위: 「어디서 왔나」는 상태보다 먼저 읽힌다.
           앞 스레드가 있으면 「이어 옴」(+ 이음 풀기), 이어 간 스레드가 있으면 「다음 스레드로 이어짐」. 제목은 받아 둔 머리 글에서만 뽑는다. */}
-      <ThreadContinuationBands rootId={threadRootId} view={continuation.view} titleOf={continuationTitleOf}
+      <ThreadContinuationBands rootId={threadRootId} view={continuation.view} titleOf={continuationTitleOf} openedAtOf={continuationOpenedAtOf}
         onChanged={() => { void continuation.reload(); }} />
       {stripShown && (
         <ThreadProgressStrip
