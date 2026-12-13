@@ -8,13 +8,13 @@
 //!   (`automation_ingress_verify::safe_equal`). 본문 상한은 전역 `bodyLimit` 과 같은 1MiB.
 //! - github 의 `matchGithub` 거절 중 변수 없이 확정되는 것(`repo`·`event`·`not_a_branch`·push `branch`)은 여기서
 //!   `200 {status:'ignored', reason}` 으로 답한다([`github_ignored`]) — 트리거는 이미 읽던 `automation.trigger` 에서(새 GRANT 없음).
-//! - github 이 맞으면(쓰기 풀이 있을 때) 회차도 여기서 만든다(`github:<delivery>`, 상한은 200 `rate_limited`).
+//! - github 이 맞으면(쓰기 풀이 있을 때) 회차도 여기서 만든다(`github:<delivery>`, 시간당 회차 상한은 없다).
 //!   paths/change 글롭 필터도 여기서(`globToRegExp` 이식, UTF-16 매처 [`Glob`] — ASCII 아닌 경로·글롭 포함).
 //! - 헤더는 Node 처럼 latin1 로 읽고 같은 이름은 `, ` 로 잇는다([`node_header`]). push 의 path 는 문자열이 아니어도
 //!   TS 처럼 읽는다([`PushPath`]). `commits` 안 null 은 TS 가 던지지만(500) Rust 는 400 `bad_json` 이 정답이다(jaebin 11-19).
 //! - **TS 로 넘기는 것**: 위에서 장담하지 못한 꼴(문자열·숫자 아닌 변수 값 등)과 쓰기 풀이 없을 때다.
 //!   원문 바이트를 그대로 넘기므로 TS 가 같은 판정을 다시 한다. 디바운스 모으기는 P5-3 부터 Rust([`merge_into_gathering`]).
-//!   generic 은 쓰기 풀이 있으면 `genericVars`·`enqueueRun`(디바운스 모으기·시간당 상한 일시정지·429)을 여기서 한다 —
+//!   generic 은 쓰기 풀이 있으면 `genericVars`·`enqueueRun`(디바운스 모으기)을 여기서 한다 —
 //!   P5 PR3b 부터 50 칸 넘는 본문(JS `Object.entries` 순서, [`js_entries`])·숫자(`String(number)`, [`js_number`])도 여기서.
 //! - content-type 은 fastify 5.12.1 실측대로([`hook_raw`]): json 은 원문, `text/plain` 은 본문을 버리고 `{}`,
 //!   그 밖은 빈 본문만 통과하고 내용이 있으면 415. 골든 `golden/hook_ingress.json`(TS 정본이 만든 것)과 대조한다.
@@ -890,26 +890,6 @@ pub async fn enqueue_vars(
             Merged::Merged => status(StatusCode::ACCEPTED, "merged"),
             Merged::Duplicate => status(StatusCode::OK, "duplicate"),
         }));
-    }
-    let recent: i32 = sqlx::query_scalar(ar::RECENT_SQL)
-        .bind(id)
-        .fetch_one(w)
-        .await?;
-    if recent >= ar::RATE_LIMIT_PER_HOUR {
-        let mut tx = w.begin().await?;
-        sqlx::query(la::RATE_LIMIT_SQL)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        la::end_automation_mandates_tx(&mut tx, id, "automation_off").await?;
-        tx.commit().await?;
-        // TS: generic 은 429, github 은 200.
-        let code = if prefix == "github" {
-            StatusCode::OK
-        } else {
-            StatusCode::TOO_MANY_REQUESTS
-        };
-        return Ok(Some(status(code, "rate_limited")));
     }
     let summary = la::event_summary(&vars, &event_key);
     let body =
