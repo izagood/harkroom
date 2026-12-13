@@ -45,17 +45,11 @@ fn args_strip_session_and_permission_and_pin_bg_lists() {
     )
     .unwrap();
     assert_eq!(
-        args[..7],
-        s(&[
-            "-p",
-            "--session-id",
-            "new",
-            "--output-format",
-            "json",
-            "--max-turns",
-            "40"
-        ])[..]
+        args[..5],
+        s(&["-p", "--session-id", "new", "--output-format", "json"])[..]
     );
+    // 턴 수 상한은 넘기지 않는다 — 10분 시한만 일을 끊는다.
+    assert!(!args.iter().any(|a| a == "--max-turns"));
     assert!(!args.iter().any(|a| a == "old"));
     for want in [
         "--mcp-config",
