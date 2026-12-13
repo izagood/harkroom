@@ -178,7 +178,8 @@ async fn delegation_deadline_like_ts() {
     .execute(&admin)
     .await
     .unwrap();
-    // 턴 끝 update: 팀원 글이 대기 중 2분 → 위임자에게 delegation_update, 횟수 1.
+    // 턴 끝 update: 팀원 글이 대기 중 2분 → 위임자에게 delegation_update, 횟수 +1.
+    // 이미 40번 나간 의무여도 건너뛰지 않는다 — 옛 횟수 상한(40)은 걷었다.
     let (up_root, upd, _) = due(&admin, &ch, &lead, &dave).await;
     sqlx::query(
         "update team_delegation set deadline_at = now() + interval '1 hour' where id = $1::uuid",
@@ -189,7 +190,8 @@ async fn delegation_deadline_like_ts() {
     .unwrap();
     let up_msg = message(&admin, &ch, &dave, Some(&up_root), "user", json!({})).await;
     sqlx::query(
-        "update team_delegation_item set update_pending_message_id = $2::uuid, update_pending_at = now() - interval '2 minutes' \
+        "update team_delegation_item set update_pending_message_id = $2::uuid, update_pending_at = now() - interval '2 minutes', \
+                update_count = 40 \
           where delegation_id = $1::uuid",
     )
     .bind(&upd)
@@ -272,7 +274,7 @@ async fn delegation_deadline_like_ts() {
     .fetch_one(&admin)
     .await
     .unwrap();
-    assert_eq!((pending, count), (None, 1));
+    assert_eq!((pending, count), (None, 41));
     let ev = events_since(&admin, before).await;
     // update 한 번 — 옛 멈춤 알림은 없다.
     assert_eq!(woke(&ev, &lead), 1, "{ev:?}");
