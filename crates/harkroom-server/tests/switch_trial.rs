@@ -306,6 +306,13 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
     );
 
     // ⑦ 실패 — 기한까지 조건을 못 채우면 시험 범위만 걷는다.
+    // 아래에서 기한을 지나게 하려고 연 시각을 뒤로 당기므로, 앞 경우들이 남긴 측정 줄은 먼저 지운다(당긴 창에 들어와 세어진다).
+    sqlx::query("delete from measure_event where kind = $1 and account_id = $2::uuid")
+        .bind(KIND)
+        .bind(&trial_acc)
+        .execute(&admin)
+        .await
+        .unwrap();
     let failing = open(
         &admin,
         &PROGRESS_SCOPE,
