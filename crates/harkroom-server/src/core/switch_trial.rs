@@ -75,6 +75,9 @@ pub struct Spec {
     pub criteria: &'static [Criterion],
     /// 시험 기한(초) — 이때까지 조건을 못 채우면 실패다.
     pub deadline_secs: i64,
+    /// 각본 — 시험을 연 에이전트가 시험 계정에게 시킬 일과 미리 볼 것. `switch.trial` 답에 실린다. 절차 글뿐이다
+    /// (이름·주소·값은 적지 않는다).
+    pub script: &'static str,
 }
 
 /// 기한의 기본값과 상·하한.
@@ -103,15 +106,94 @@ const WAIT_BASIS_ON: &[Criterion] = &[
     },
 ];
 
+const WAIT_BASIS_SCRIPT: &str = "Before opening: the objective loop is on, and the server's read role can read turn leases \
+(without it a waiting declaration is never checked against its basis and no line is recorded). \
+1) In the test thread call the test agent and have it end a turn declaring `waiting` with nothing to wait on \
+(no open card, no wake, no delegation) - the declaration must be refused. \
+2) Call it again and have it open a question card for a person, then declare `waiting` - it must be accepted. \
+Both lines must come from the test agent's own turns after the trial opened.";
+
+/// N1(`HARKROOM_PROGRESS_SCOPE=work`)의 통과 조건 — 일 단위 범위로 센 다시 부름 회차에서 ① 스레드는 움직였는데 이 일은
+/// 그대로라 진전으로 치지 않은 회차(`n1 = held`)와 ② 이 일이 움직여 진전으로 친 회차(`n1 = moved`)가 각각 있다.
+/// 사람 글 회차·견줄 일 단위 지문이 없던 첫 회차는 칸이 붙지 않아 세지 않는다([`objective_loop::n1_verdict`]).
+const PROGRESS_SCOPE_WORK: &[Criterion] = &[
+    Criterion {
+        name: "other_work_noise_held",
+        kind: crate::core::objective_loop::KIND_OBJECTIVE_LOOP,
+        detail: Some(("n1", "held")),
+        min: 1,
+    },
+    Criterion {
+        name: "own_work_progress_counted",
+        kind: crate::core::objective_loop::KIND_OBJECTIVE_LOOP,
+        detail: Some(("n1", "moved")),
+        min: 1,
+    },
+];
+
+const PROGRESS_SCOPE_SCRIPT: &str = "Before opening: the objective loop is on. \
+In one test thread call the test agent twice. \
+Call A: a task it cannot finish; tell it to end each turn without a report, a card or a wake. \
+Call B: a multi-step task where it posts a new message every turn. \
+Let the loop recall both at least twice with no person posting in the thread in between \
+(the first recall of each call and any recall after a person's post are not counted). \
+A must show a recall where the thread moved but its own work did not; B must show a recall where its own work moved.";
+
+/// N2(`HARKROOM_WORKDIR_PROGRESS=on`)의 통과 조건 — ① 지문은 그대로인데 작업 폴더가 달라져 진전으로 친 회차(`n2 = counted`)와
+/// ② 작업 폴더가 그대로라고 실려 온 회차(`n2 = flat`)가 각각 있다. 칸은 러너 → 오퍼레이터 → 서버로 실려 와야 생긴다 —
+/// 끝까지 닿지 않으면 둘 다 0 이다([`objective_loop::n2_verdict`]).
+const WORKDIR_PROGRESS_ON: &[Criterion] = &[
+    Criterion {
+        name: "workdir_change_counted",
+        kind: crate::core::objective_loop::KIND_OBJECTIVE_LOOP,
+        detail: Some(("n2", "counted")),
+        min: 1,
+    },
+    Criterion {
+        name: "untouched_workdir_flat",
+        kind: crate::core::objective_loop::KIND_OBJECTIVE_LOOP,
+        detail: Some(("n2", "flat")),
+        min: 1,
+    },
+];
+
+const WORKDIR_PROGRESS_SCRIPT: &str = "Before opening: the objective loop is on, and the test agent's runner and operator \
+are on a build that reports the work-folder mark. \
+In the test thread give the test agent a task it cannot finish and tell it to end each turn without a report, a card or a wake. \
+1) In one turn have it change a file in its work folder and post nothing new. \
+2) In another turn have it touch nothing and post nothing new. \
+Let the loop recall it after each. The first must be counted as progress by the work folder alone; \
+the second must arrive with the work folder reported unchanged.";
+
+/// 다시 부름 간격을 타는 시험의 기한 — 회차가 두 번 넘게 돌아야 한다(진전 없는 회차는 간격이 길어진다).
+pub const LOOP_DEADLINE_SECS: i64 = 2 * 3600;
+
 /// 시험할 수 있는 (스위치, 값)의 통과 조건.
 /// 줄을 더할 때는 `key` 가 등록부에 있고 `target` 이 받는 값이고 조건이 하나 이상이어야 한다(시험이 본다) — 그리고 그 스위치를
 /// 읽는 자리가 [`switches::read_traced`] 로 읽어 측정 줄에 [`TRIAL_MARK`] 를 붙여야 한다(안 붙이면 조건이 영영 안 찬다).
-pub const SPECS: &[Spec] = &[Spec {
-    key: switches::WAIT_BASIS.key,
-    target: "on",
-    criteria: WAIT_BASIS_ON,
-    deadline_secs: DEFAULT_DEADLINE_SECS,
-}];
+pub const SPECS: &[Spec] = &[
+    Spec {
+        key: switches::WAIT_BASIS.key,
+        target: "on",
+        criteria: WAIT_BASIS_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: WAIT_BASIS_SCRIPT,
+    },
+    Spec {
+        key: switches::PROGRESS_SCOPE.key,
+        target: "work",
+        criteria: PROGRESS_SCOPE_WORK,
+        deadline_secs: LOOP_DEADLINE_SECS,
+        script: PROGRESS_SCOPE_SCRIPT,
+    },
+    Spec {
+        key: switches::WORKDIR_PROGRESS.key,
+        target: "on",
+        criteria: WORKDIR_PROGRESS_ON,
+        deadline_secs: LOOP_DEADLINE_SECS,
+        script: WORKDIR_PROGRESS_SCRIPT,
+    },
+];
 
 /// 그 (키, 값)의 통과 조건.
 pub fn spec_for(key: &str, target: &str) -> Option<&'static Spec> {
@@ -131,6 +213,7 @@ pub fn spec_well_formed(s: &Spec) -> bool {
                     && c.kind != KIND_SWITCH_TRIAL
                     && !c.name.is_empty()
             })
+        && !s.script.trim().is_empty()
         && (MIN_DEADLINE_SECS..=MAX_DEADLINE_SECS).contains(&s.deadline_secs)
 }
 
@@ -753,6 +836,7 @@ mod tests {
         target: "on",
         criteria: CRIT,
         deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: "do the thing",
     };
 
     fn dev() -> Device {
@@ -784,6 +868,10 @@ mod tests {
         }));
         assert!(!spec_well_formed(&Spec {
             deadline_secs: 5,
+            ..SPEC
+        }));
+        assert!(!spec_well_formed(&Spec {
+            script: " ",
             ..SPEC
         }));
         // 판정 자신이 남기는 줄은 조건이 될 수 없다.

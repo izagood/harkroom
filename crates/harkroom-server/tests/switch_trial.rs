@@ -25,24 +25,28 @@ const SPECS: &[Spec] = &[
         target: "on",
         criteria: CRIT,
         deadline_secs: 600,
+        script: "test",
     },
     Spec {
         key: "HARKROOM_CRED_NO_BUSY",
         target: "on",
         criteria: CRIT,
         deadline_secs: 600,
+        script: "test",
     },
     Spec {
         key: "HARKROOM_PROGRESS_SCOPE",
         target: "work",
         criteria: CRIT,
         deadline_secs: 600,
+        script: "test",
     },
     Spec {
         key: "HARKROOM_WORKDIR_PROGRESS",
         target: "on",
         criteria: CRIT,
         deadline_secs: 600,
+        script: "test",
     },
 ];
 

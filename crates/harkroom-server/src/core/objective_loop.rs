@@ -564,16 +564,25 @@ pub fn scope_for(agent: &str) -> (Scope, bool) {
     (parse_scope(Some(r.value)), r.trial)
 }
 
-/// 측정 줄에 그 턴에 적용된 두 스위치 값을 더한다(순수) — `detail.scope`·`detail.workdirOn`. 둘 중 하나라도 시험 범위 값이면
+/// 측정 줄에 그 턴에 적용된 두 스위치 값을 더한다(순수) — `detail.scope`·`detail.workdirOn`, 그리고 그 회차의 갈래
+/// `detail.n1`([`n1_verdict`])·`detail.n2`([`n2_verdict`]). 둘 중 하나라도 시험 범위 값이면
 /// 시험 표지([`super::switch_trial::TRIAL_MARK`])를 붙인다 — 시험 판정은 그 표지가 있는 줄만 센다.
 pub fn traced(
     mut e: measure::Event,
     scope: (Scope, bool),
     workdir: (bool, bool),
+    seen: Option<Seen>,
 ) -> measure::Event {
     if let Some(Value::Object(d)) = e.detail.as_mut() {
         d.insert("scope".to_owned(), json!(scope.0.as_str()));
         d.insert("workdirOn".to_owned(), json!(workdir.0));
+        // 시험 판정이 세는 두 칸 — 「돌았다」가 아니라 그 스위치가 가른 회차에만 붙는다.
+        if let Some(v) = seen.and_then(|s| n1_verdict(scope.0, s)) {
+            d.insert("n1".to_owned(), json!(v));
+        }
+        if let Some(v) = seen.and_then(|s| n2_verdict(workdir.0, s)) {
+            d.insert("n2".to_owned(), json!(v));
+        }
         if scope.1 || workdir.1 {
             d.insert(super::switch_trial::TRIAL_MARK.to_owned(), json!(true));
         }
@@ -996,6 +1005,59 @@ pub struct Noted {
     pub round: Option<Round>,
     /// `on` 에서 대기 줄(멈춤이면 카드, 위임받은 작업의 멈춤이면 위임자 알림)이 올라갔는가.
     pub posted: Option<bool>,
+    /// 다시 부르는 회차에서 본 진전(두 범위·작업 폴더) — 측정 줄의 `n1`·`n2` 칸의 재료다([`traced`]). 회차가 없으면 `None`.
+    pub seen: Option<Seen>,
+}
+
+/// 한 회차에서 본 진전(순수 값) — 범위 스위치와 무관하게 둘 다 잰 것([`changed_both`])과 작업 폴더 칸.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    pub changed_thread: bool,
+    pub changed_work: bool,
+    pub human_since: bool,
+    pub had_work_mark: bool,
+    /// 그 턴의 작업 폴더 변화(러너가 뜬 값) — 모르면 `None`.
+    pub workdir: Option<bool>,
+    /// 지문만으로 본 「바뀜」(작업 폴더를 치기 전).
+    pub changed_mark: bool,
+}
+
+/// [`Seen`] 을 상태에서 뽑는다(순수) — `scope` 는 그 턴에 적용된 범위다.
+pub fn seen_of(s: &State, scope: Scope, workdir: Option<bool>) -> Seen {
+    let (changed_thread, changed_work) = changed_both(s);
+    Seen {
+        changed_thread,
+        changed_work,
+        human_since: s.human_since,
+        had_work_mark: had_work_mark(s),
+        workdir,
+        changed_mark: round_in(s, scope).changed,
+    }
+}
+
+/// N1 시험의 갈래(순수) — 일 단위 범위(`work`)로 센 회차에서만 뜻이 있다. 사람 글 회차와 견줄 일 단위 지문이 없던 회차는
+/// 거른다(둘 다 무조건 「바뀜」이라 가르지 못한다). `held` = 스레드는 움직였는데 이 일은 그대로(옛 범위였다면 진전으로 셌을 회차),
+/// `moved` = 이 일이 움직였다.
+pub fn n1_verdict(scope: Scope, seen: Seen) -> Option<&'static str> {
+    if scope != Scope::Work || seen.human_since || !seen.had_work_mark {
+        None
+    } else if seen.changed_work {
+        Some("moved")
+    } else if seen.changed_thread {
+        Some("held")
+    } else {
+        None
+    }
+}
+
+/// N2 시험의 갈래(순수) — 작업 폴더를 진전에 칠 때(`on`)만 뜻이 있다. `counted` = 지문은 그대로인데 작업 폴더가 달라져 진전으로
+/// 친 회차, `flat` = 작업 폴더가 그대로라고 실려 온 회차(칸이 러너에서 서버까지 닿았다는 증거이기도 하다). 칸이 없으면 없음.
+pub fn n2_verdict(workdir_on: bool, seen: Seen) -> Option<&'static str> {
+    match (workdir_on, seen.workdir) {
+        (true, Some(true)) if !seen.changed_mark => Some("counted"),
+        (true, Some(false)) => Some("flat"),
+        _ => None,
+    }
 }
 
 /// 측정 한 줄(순수) — id·갈래·수뿐이다(본문·제목은 싣지 않는다).
@@ -1092,15 +1154,27 @@ pub async fn run_opts(
             step,
             round,
             posted,
+            seen: None,
         }))
+    };
+    // 회차가 선 갈래에만 그 회차에서 본 진전을 붙인다(측정 줄의 `n1`·`n2`).
+    let scope_now = scope_for(agent_id).0;
+    let workdir_now = super::workdir_note::get(lease_id);
+    let seeing = |n: sqlx::Result<Option<Noted>>, s: &State| {
+        n.map(|o| {
+            o.map(|n| Noted {
+                seen: Some(seen_of(s, scope_now, workdir_now)),
+                ..n
+            })
+        })
     };
     if !matches!(step, Step::Recall(_)) {
         return noted(step, None, None);
     }
     let Some(st) = post else {
         return match peek(pool, &t.work_id, agent_id).await? {
-            Some(s) => match plan_scoped(&s, !undisposed.is_empty(), scope_for(agent_id).0) {
-                Ok(r) => noted(step, Some(r), None),
+            Some(s) => match plan_scoped(&s, !undisposed.is_empty(), scope_now) {
+                Ok(r) => seeing(noted(step, Some(r), None), &s),
                 Err(other) => noted(other, None, None),
             },
             None => Ok(None),
@@ -1166,7 +1240,7 @@ pub async fn run_opts(
                     kind_of(&e)
                 );
             }
-            noted(step, Some(r), Some(posted))
+            seeing(noted(step, Some(r), Some(posted)), &s)
         }
         Some((_, Err(Step::Stall(why @ ("delegated" | "cap_delegated"))))) if notice => {
             let cap = why == "cap_delegated";
@@ -1203,6 +1277,7 @@ pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
             event(agent_id, lease_id, j, n, cfg.post.is_some()),
             scope_for(agent_id),
             super::workdir_note::on_for(agent_id),
+            n.seen,
         )),
         Ok(None) => {}
         Err(e) => eprintln!("objective loop: skipped ({})", kind_of(&e)),
@@ -2132,6 +2207,7 @@ mod tests {
                 changed: false,
             }),
             posted: Some(true),
+            seen: None,
         };
         let e = event("a", "l", &j, n, true);
         assert_eq!((e.kind, e.value), (KIND_OBJECTIVE_LOOP, Some(1)));
@@ -2150,11 +2226,79 @@ mod tests {
                 step: Step::Wait("ask"),
                 round: None,
                 posted: None,
+                seen: None,
             },
             false,
         );
         assert_eq!(w.value, Some(0));
         assert_eq!(w.detail.unwrap()["mode"], "shadow");
+    }
+
+    /// SW4 — N1·N2 갈래는 그 스위치가 가른 회차에만 붙는다(「돌았다」만으로는 붙지 않는다).
+    #[test]
+    fn trial_verdicts_mark_only_the_rounds_the_switch_decided() {
+        let seen = |t, w, human, had, workdir, mark| Seen {
+            changed_thread: t,
+            changed_work: w,
+            human_since: human,
+            had_work_mark: had,
+            workdir,
+            changed_mark: mark,
+        };
+        // N1 — 일 단위 범위에서만, 사람 글 회차·견줄 지문 없던 회차는 거른다.
+        let held = seen(true, false, false, true, None, false);
+        let moved = seen(true, true, false, true, None, true);
+        assert_eq!(n1_verdict(Scope::Work, held), Some("held"));
+        assert_eq!(n1_verdict(Scope::Work, moved), Some("moved"));
+        assert_eq!(n1_verdict(Scope::Thread, held), None);
+        assert_eq!(n1_verdict(Scope::Thread, moved), None);
+        assert_eq!(
+            n1_verdict(Scope::Work, seen(true, true, true, true, None, true)),
+            None
+        );
+        assert_eq!(
+            n1_verdict(Scope::Work, seen(true, true, false, false, None, true)),
+            None
+        );
+        assert_eq!(
+            n1_verdict(Scope::Work, seen(false, false, false, true, None, false)),
+            None
+        );
+        // N2 — 켜져 있을 때만, 지문이 이미 바뀐 회차는 작업 폴더가 가른 것이 아니다.
+        let touched = seen(false, false, false, true, Some(true), false);
+        let flat = seen(false, false, false, true, Some(false), false);
+        assert_eq!(n2_verdict(true, touched), Some("counted"));
+        assert_eq!(n2_verdict(true, flat), Some("flat"));
+        assert_eq!(n2_verdict(false, touched), None);
+        assert_eq!(n2_verdict(false, flat), None);
+        assert_eq!(
+            n2_verdict(true, seen(true, true, false, true, Some(true), true)),
+            None
+        );
+        assert_eq!(
+            n2_verdict(true, seen(false, false, false, true, None, false)),
+            None
+        );
+        // 측정 줄 — 갈래가 있을 때만 칸이 생긴다.
+        let base = || measure::Event {
+            kind: KIND_OBJECTIVE_LOOP,
+            detail: Some(json!({ "step": "recall" })),
+            ..Default::default()
+        };
+        let e = traced(base(), (Scope::Work, true), (true, true), Some(held));
+        let d = e.detail.as_ref().unwrap();
+        assert_eq!((&d["n1"], d.get("n2")), (&json!("held"), None));
+        let e = traced(base(), (Scope::Thread, false), (true, true), Some(touched));
+        let d = e.detail.as_ref().unwrap();
+        assert_eq!((d.get("n1"), &d["n2"]), (None, &json!("counted")));
+        let e = traced(
+            base(),
+            (Scope::Thread, false),
+            (false, false),
+            Some(touched),
+        );
+        let d = e.detail.as_ref().unwrap();
+        assert!(d.get("n1").is_none() && d.get("n2").is_none());
     }
 
     /// SW4 — 측정 줄은 그 턴에 적용된 두 스위치 값을 싣고, 시험 범위 값이었을 때만 시험 표지가 붙는다.
@@ -2165,17 +2309,17 @@ mod tests {
             detail: Some(json!({ "step": "recall" })),
             ..Default::default()
         };
-        let plain = traced(base(), (Scope::Thread, false), (false, false));
+        let plain = traced(base(), (Scope::Thread, false), (false, false), None);
         let d = plain.detail.as_ref().unwrap();
         assert_eq!(
             (&d["scope"], &d["workdirOn"]),
             (&json!("thread"), &json!(false))
         );
         assert!(d.get("trial").is_none());
-        let by_scope = traced(base(), (Scope::Work, true), (false, false));
+        let by_scope = traced(base(), (Scope::Work, true), (false, false), None);
         let d = by_scope.detail.as_ref().unwrap();
         assert_eq!((&d["scope"], &d["trial"]), (&json!("work"), &json!(true)));
-        let by_workdir = traced(base(), (Scope::Thread, false), (true, true));
+        let by_workdir = traced(base(), (Scope::Thread, false), (true, true), None);
         let d = by_workdir.detail.as_ref().unwrap();
         assert_eq!((&d["workdirOn"], &d["trial"]), (&json!(true), &json!(true)));
     }
