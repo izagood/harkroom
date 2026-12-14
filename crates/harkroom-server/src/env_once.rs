@@ -66,8 +66,6 @@ env_once! {
     CRED_FAILOVER = "HARKROOM_CRED_FAILOVER";
     /// 단계 거름·점수로 자격 고르기(`cred_tier::parse_mode`) — `shadow` 는 적기만, `on` 은 임대 발급 때 이 고르기로 답한다. 기본 꺼짐.
     CRED_TIER = "HARKROOM_CRED_TIER";
-    /// 단계 고르기의 「바쁨」 규칙 걷기(`cred_tier::parse_no_busy`) — `on` 이면 임대 수 ≥ 용량을 바쁨으로 보지 않는다. 기본 꺼짐.
-    CRED_NO_BUSY = "HARKROOM_CRED_NO_BUSY";
     /// 고르기 새 규칙 그림자(`run_resolve::parse_switch`) — `shadow` 만 뜻이 있다(견준 결과를 적기만 한다).
     RUN_RESOLVE = "HARKROOM_RUN_RESOLVE";
     /// 같은 담당 다시 부르기 줄 세우기(`delegation_queue::parse_switch`) — `shadow`·`on` 모두 기록한다. `on` 이면 같은 계획 단계일 때만
