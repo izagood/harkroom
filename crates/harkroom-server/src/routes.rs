@@ -368,6 +368,7 @@ pub fn router(state: AppState, table: &[Moved]) -> Router {
     let mut open_paths: HashSet<&str> = HashSet::new();
     LazyLock::force(&crate::health::STARTED_AT);
     crate::env_once::force_all();
+    crate::core::switches::force_all();
     let writes = writes_for(&state);
     for m in table.iter().chain(writes) {
         let r = (m.route)();
