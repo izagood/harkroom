@@ -371,8 +371,29 @@ macro_rules! state_sql {
              and coalesce(am.meta->>'kind', '') <> 'failure'), \
          w.state)), \
        w.channel_id::text, w.source_message_id::text, w.title, \
-       coalesce((select jsonb_typeof(p.doc->'closed') = 'object' from thread_plan p where p.root_id = w.thread_root_id), false) \
-     from work w where w.id = $1::uuid and w.assignee_account_id = $2::uuid"
+       coalesce((select jsonb_typeof(p.doc->'closed') = 'object' from thread_plan p where p.root_id = w.thread_root_id), false), \
+       md5(concat_ws('|', \
+         coalesce((select string_agg(st::text, ',' order by st->>'id') from thread_plan p \
+                     cross join lateral jsonb_array_elements( \
+                       case when jsonb_typeof(p.doc->'steps') = 'array' then p.doc->'steps' else '[]'::jsonb end) st \
+                    where p.root_id = w.thread_root_id \
+                      and case when wd.plan_step_id is not null then st->>'id' = wd.plan_step_id \
+                               else st->>'assigneeId' = w.assignee_account_id::text end), ''), \
+         coalesce((select string_agg(c.id::text || ':' || c.state, ',' order by c.id) from work c \
+                    where (c.parent_id = w.id or c.root_id = w.id) and c.id <> w.id), ''), \
+         coalesce((select string_agg(pw.id::text || '@' || pw.head || ':' || pw.state, ',' order by pw.id) \
+                     from pr_watch_subscriber s join pr_watch pw on pw.id = s.watch_id \
+                    where s.account_id = w.assignee_account_id and s.thread_root_id = w.thread_root_id \
+                      and s.delegation_id is not distinct from w.delegation_id), ''), \
+         (select count(distinct md5(am.body))::text from message am \
+           where am.thread_root_id = w.thread_root_id and am.author_id = w.assignee_account_id \
+             and am.kind = 'user' and am.deleted_at is null \
+             and not (am.meta ? 'wake') and not (am.meta ? 'loopStall') \
+             and coalesce(am.meta->>'kind', '') <> 'failure' \
+             and exists (select 1 from work_event te where te.work_id = w.id and te.kind = 'turn.judged' \
+                           and te.payload->>'causeMessageId' = am.cause_message_id::text)), \
+         w.state)) \
+     from work w left join team_delegation wd on wd.id = w.delegation_id where w.id = $1::uuid and w.assignee_account_id = $2::uuid"
     };
 }
 
@@ -381,6 +402,16 @@ macro_rules! state_sql {
 /// 채널, 목적 글, 제목, 그 스레드 계획판이 닫혔는가(EC8). 지문은 계획 판 번호·아래 작업 상태·PR 감시 head·담당이 그 스레드에 쓴 글(수·마지막 시각)·작업 상태를
 /// 접은 md5 다(본문은 들어가지 않는다). 담당 이름으로 서버가 세운 줄(예약 대기 줄 `wake`·멈춤 카드 `loopStall`)은 세지 않는다 —
 /// 루프가 스스로 세운 줄이 진전으로 읽히면 멈추지 않는다. 커밋은 PR 감시 head 로만 보인다(서버에 커밋 원본이 없다).
+///
+/// 마지막 칸은 **일 단위 지문**(N1, [`State::mark_work`])이다 — 같은 스레드의 옆 일(같은 담당의 다른 부름·다른 담당)이 움직여도
+/// 바뀌지 않게 네 재료를 이 작업으로 좁힌다:
+/// - 글: 이 작업의 턴이 쓴 것만. 글에는 그 글을 낸 턴의 원인 글(`message.cause_message_id`, 오퍼레이터를 거친 요청에만 실린다)이
+///   있고, 턴 끝 판정은 턴마다 `turn.judged` 사건을 **그 턴이 맡은 작업**에 원인 글과 함께 남긴다 — 둘이 같은 글만 센다.
+///   수는 **서로 다른 본문**의 수다(같은 본문을 다시 올린 것은 진전이 아니다). 글 시각은 넣지 않는다.
+/// - 계획판: 판 번호 대신 단계 내용. 위임이 계획 단계에 걸렸으면(`team_delegation.plan_step_id`) 그 단계만, 아니면 담당이
+///   이 담당인 단계만 — 남이 고친 다른 단계는 들어가지 않는다.
+/// - PR 감시: 이 작업의 위임에 붙은 감시만(뿌리 작업이면 위임 없이 건 감시만).
+/// - 아래 작업 상태·작업 상태는 스레드 지문과 같다(원래 일 단위다).
 pub const STATE_SQL: &str = state_sql!();
 /// [`STATE_SQL`] 에 작업 행 잠금을 붙인 것 — 회차를 올리는 트랜잭션에서 쓴다.
 pub const STATE_LOCKED_SQL: &str = concat!(state_sql!(), " for update of w");
@@ -416,6 +447,8 @@ pub struct State {
     pub title: String,
     /// 그 스레드 계획판이 닫혔다(EC8 `closed`) — 사람이 「끝」이라 한 스레드라 목적 다시 알림을 건너뛴다.
     pub plan_closed: bool,
+    /// 일 단위 지문(N1) — 이 작업의 턴이 남긴 것만 접은 md5. [`Scope::Work`] 일 때 진전 판정에 쓴다.
+    pub mark_work: String,
 }
 
 type StateRow = (
@@ -430,6 +463,7 @@ type StateRow = (
     Option<String>,
     String,
     bool,
+    String,
 );
 
 fn state(r: StateRow) -> State {
@@ -445,6 +479,7 @@ fn state(r: StateRow) -> State {
         source_message_id: r.8,
         title: r.9,
         plan_closed: r.10,
+        mark_work: r.11,
     }
 }
 
@@ -464,14 +499,78 @@ pub fn plan_with(s: &State, undisposed: bool) -> Result<Round, Step> {
     } else if s.pending_wake && !undisposed {
         Err(Step::Wait("wake"))
     } else {
-        Ok(next_round(
-            s.round,
-            s.idle,
-            s.prev_mark.as_deref(),
-            &s.mark,
-            s.human_since,
-        ))
+        Ok(round_in(s, scope()))
     }
+}
+
+/// 진전 지문의 범위 스위치(N1) — `work` 면 일 단위 지문으로 진전을 가린다. 그 밖(기본)은 스레드 지문이다.
+pub const SCOPE_ENV: &str = "HARKROOM_PROGRESS_SCOPE";
+
+/// 진전을 가리는 지문의 범위.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// 스레드 지문 — 그 스레드에서 그 담당이 남긴 것 전부(옛 동작).
+    Thread,
+    /// 일 단위 지문 — 이 작업의 턴이 남긴 것만.
+    Work,
+}
+
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::Thread => "thread",
+            Scope::Work => "work",
+        }
+    }
+}
+
+/// 범위 글자를 읽는다 — `work` 만 일 단위, 없거나 모르는 값은 스레드(기본). 앞뒤 공백·대소문자는 가리지 않는다.
+pub fn parse_scope(raw: Option<&str>) -> Scope {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("work") => Scope::Work,
+        _ => Scope::Thread,
+    }
+}
+
+/// 환경에서 읽은 범위(처음 한 번).
+pub fn scope() -> Scope {
+    static SCOPE: OnceLock<Scope> = OnceLock::new();
+    *SCOPE.get_or_init(|| parse_scope(std::env::var(SCOPE_ENV).ok().as_deref()))
+}
+
+/// 저장된 지문(`work.loop_mark`) → (스레드 지문, 일 단위 지문). 옛 값은 스레드 지문 하나뿐이다 — 일 단위 쪽은 없다(첫 회차는 진전).
+pub fn split_mark(stored: Option<&str>) -> (Option<&str>, Option<&str>) {
+    match stored {
+        None => (None, None),
+        Some(v) => match v.split_once('/') {
+            Some((t, w)) => (Some(t), Some(w)),
+            None => (Some(v), None),
+        },
+    }
+}
+
+/// 저장할 지문 — 두 범위를 함께 적는다(`스레드/일`). 범위 스위치를 바꿔도 지난 회차와 견줄 값이 남는다.
+pub fn stored_mark(s: &State) -> String {
+    format!("{}/{}", s.mark, s.mark_work)
+}
+
+/// 두 범위에서 각각 「지난 회차 뒤 바뀌었는가」 — (스레드, 일 단위). 측정에만 쓴다(범위 스위치와 무관하게 둘 다 잰다).
+pub fn changed_both(s: &State) -> (bool, bool) {
+    let (t, w) = split_mark(s.prev_mark.as_deref());
+    (
+        s.human_since || t.is_none_or(|p| p != s.mark),
+        s.human_since || w.is_none_or(|p| p != s.mark_work),
+    )
+}
+
+/// 그 범위의 지문으로 센 다음 회차(순수).
+pub fn round_in(s: &State, scope: Scope) -> Round {
+    let (t, w) = split_mark(s.prev_mark.as_deref());
+    let (prev, mark) = match scope {
+        Scope::Thread => (t, s.mark.as_str()),
+        Scope::Work => (w, s.mark_work.as_str()),
+    };
+    next_round(s.round, s.idle, prev, mark, s.human_since)
 }
 
 /// 제목을 대기 줄에 넣을 꼴로 — 줄바꿈·제어 글자·`@` 를 빼고 80자까지.
@@ -649,15 +748,18 @@ pub async fn claim(
             .bind(agent_id)
             .bind(r.round)
             .bind(r.idle)
-            .bind(&s.mark)
+            .bind(stored_mark(&s))
             .execute(&mut *tx)
             .await?;
         if done.rows_affected() == 0 {
             return Ok(Some((s, Err(Step::Skip("closed")))));
         }
+        // N1 — 두 범위의 진전을 함께 적는다(전/후 수치의 재료). 판정에 쓴 것은 `scope` 쪽이다.
+        let (changed_thread, changed_work) = changed_both(&s);
         let p = json!({
             "round": r.round, "idle": r.idle, "changed": r.changed,
             "delaySec": delay_sec(r.idle), "leaseId": lease_id,
+            "scope": scope().as_str(), "changedThread": changed_thread, "changedWork": changed_work,
         });
         sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
             .bind(work_id)
@@ -1625,6 +1727,7 @@ mod tests {
             source_message_id: Some("00000000-0000-4000-8000-000000000001".into()),
             title: "배포  확인\n@someone 에게".into(),
             plan_closed: false,
+            mark_work: "a".into(),
         }
     }
 
@@ -1780,7 +1883,79 @@ mod tests {
         ] {
             assert!(STATE_SQL.contains(needle), "{needle}");
         }
-        assert!(!STATE_SQL.contains("am.body"));
+        // 본문은 지문에 그대로 들어가지 않는다 — 일 단위 지문이 「서로 다른 본문 수」를 세려고 접은 값(md5)만 본다.
+        assert_eq!(STATE_SQL.matches("am.body").count(), 1);
+        assert!(STATE_SQL.contains("count(distinct md5(am.body))"));
+    }
+
+    #[test]
+    fn work_scoped_mark_is_narrowed_to_this_works_turns() {
+        for needle in [
+            // 글: 이 작업에 남은 턴 끝 판정의 원인 글과 같은 원인 글을 가진 것만.
+            "te.work_id = w.id and te.kind = 'turn.judged'",
+            "te.payload->>'causeMessageId' = am.cause_message_id::text",
+            // 계획판: 위임이 걸린 단계, 없으면 담당이 이 담당인 단계.
+            "st->>'id' = wd.plan_step_id",
+            "st->>'assigneeId' = w.assignee_account_id::text",
+            // PR 감시: 이 작업의 위임에 붙은 것만.
+            "s.delegation_id is not distinct from w.delegation_id",
+        ] {
+            assert!(STATE_SQL.contains(needle), "{needle}");
+        }
+        // 잠금은 작업 행에만 건다(왼쪽 이음의 위임 행은 잠그지 않는다).
+        assert!(STATE_LOCKED_SQL.ends_with(" for update of w"));
+    }
+
+    #[test]
+    fn scope_is_thread_unless_work() {
+        assert_eq!(parse_scope(None), Scope::Thread);
+        assert_eq!(parse_scope(Some("on")), Scope::Thread);
+        assert_eq!(parse_scope(Some(" Work ")), Scope::Work);
+        assert_eq!(
+            (Scope::Thread.as_str(), Scope::Work.as_str()),
+            ("thread", "work")
+        );
+    }
+
+    #[test]
+    fn stored_mark_keeps_both_scopes_and_reads_the_old_shape() {
+        assert_eq!(split_mark(None), (None, None));
+        // 옛 값(스레드 지문 하나) — 일 단위 쪽은 없어 첫 회차는 진전이다.
+        assert_eq!(split_mark(Some("abc")), (Some("abc"), None));
+        assert_eq!(split_mark(Some("abc/def")), (Some("abc"), Some("def")));
+        let mut s = st();
+        s.mark_work = "w".into();
+        assert_eq!(stored_mark(&s), "a/w");
+
+        // 옆 일이 움직였다: 스레드 지문은 바뀌고 일 단위 지문은 그대로 — 범위에 따라 진전이 갈린다.
+        s.prev_mark = Some("old/w".into());
+        assert_eq!(changed_both(&s), (true, false));
+        assert_eq!(
+            (
+                round_in(&s, Scope::Thread).idle,
+                round_in(&s, Scope::Work).idle
+            ),
+            (0, 1)
+        );
+        // 이 일이 움직였다.
+        s.prev_mark = Some("a/old".into());
+        assert_eq!(changed_both(&s), (false, true));
+        assert_eq!(
+            (
+                round_in(&s, Scope::Thread).idle,
+                round_in(&s, Scope::Work).idle
+            ),
+            (1, 0)
+        );
+        // 사람 글은 두 범위 모두 진전이고 1 부터 다시 센다.
+        s.prev_mark = Some("a/w".into());
+        s.human_since = true;
+        assert_eq!(changed_both(&s), (true, true));
+        assert_eq!(round_in(&s, Scope::Work).round, 1);
+        // 옛 값에서 넘어온 첫 회차 — 스레드 범위는 예전 판정 그대로, 일 단위는 진전.
+        s.human_since = false;
+        s.prev_mark = Some("a".into());
+        assert_eq!(changed_both(&s), (false, true));
     }
 
     #[test]
