@@ -37,6 +37,35 @@ pub const PLAN_WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("thread_plan_link", "DELETE"),
     ("event_outbox", "INSERT"),
 ];
+/// 단계 고침 기록(N1, 마이그레이션 258 `thread_plan_step_edit`)에 드는 권한 — **따로 본다**. 없으면 계획 쓰기는 그대로 되고 기록만
+/// 남기지 않는다(`main.rs` 가 [`set_step_edits`] 로 켠다). 계획 쓰기를 이 권한에 묶으면 GRANT 가 늦을 때 쓰기 전체가 TS 로 물러난다.
+pub const PLAN_STEP_EDIT_PRIVILEGES: &[(&str, &str)] = &[("thread_plan_step_edit", "INSERT")];
+static STEP_EDITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 단계 고침 기록을 켠다 — 쓰기 풀에 [`PLAN_STEP_EDIT_PRIVILEGES`] 가 있을 때만 부른다.
+pub fn set_step_edits(on: bool) {
+    STEP_EDITS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+fn step_edits_on() -> bool {
+    STEP_EDITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// 이 쓰기가 고친 단계 한 줄씩 — `$1` 루트, `$2` 단계 id 들, `$3` 고친 계정, `$4` 그 턴의 원인 글, `$5` 새 판 번호.
+pub const STEP_EDIT_SQL: &str = "insert into thread_plan_step_edit (root_id, step_id, account_id, cause_message_id, rev) \
+     select $1::uuid, s, $3::uuid, $4::uuid, $5 from unnest($2::text[]) s";
+
+/// 앞 판과 견줘 내용이 달라졌거나 새로 생긴 단계의 id(지운 단계는 없다). 앞 판이 없으면 새 판의 단계 전부.
+pub(crate) fn edited_steps(before: Option<&Value>, doc: &Value) -> Vec<String> {
+    let steps = |d: &Value| d["steps"].as_array().cloned().unwrap_or_default();
+    let old = before.map(steps).unwrap_or_default();
+    steps(doc)
+        .iter()
+        .filter_map(|st| {
+            let id = st["id"].as_str()?;
+            let same = old.iter().any(|o| o["id"].as_str() == Some(id) && o == st);
+            (!same).then(|| id.to_owned())
+        })
+        .collect()
+}
+
 /// 시퀀스 권한 — `event_outbox.id` 는 bigserial.
 pub const PLAN_WRITE_SEQUENCE_PRIVILEGES: &[(&str, &str)] = &[("event_outbox_id_seq", "USAGE")];
 
@@ -676,6 +705,7 @@ async fn write_plan(
     channel: &str,
     build: Build,
     clear_auto: bool,
+    cause: Option<&str>,
 ) -> sqlx::Result<Outcome> {
     let mut tx = write.begin().await?;
     let cur: Option<(String, i64, String, Option<String>, bool)> = sqlx::query_as(LOCK_SQL)
@@ -835,6 +865,20 @@ async fn write_plan(
         .bind(me)
         .fetch_one(&mut *tx)
         .await?;
+    // 단계 고침 기록(N1) — 이 턴(원인 글)이 고친 단계만. 원인 글이 없는 쓰기(사람 세션·서버 훅)는 어느 일에도 이을 수 없어 적지 않는다.
+    if let Some(c) = cause.filter(|c| step_edits_on() && crate::lists::is_zod_uuid(c)) {
+        let edited = edited_steps(before, &doc);
+        if !edited.is_empty() {
+            sqlx::query(STEP_EDIT_SQL)
+                .bind(root)
+                .bind(&edited)
+                .bind(me)
+                .bind(c)
+                .bind(rev)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
     // 역참조는 doc 에서 다시 만든다 — 정본은 doc 하나다.
     sqlx::query("delete from thread_plan_link where parent_root = $1::uuid")
         .bind(root)
@@ -1069,6 +1113,7 @@ async fn run(
     root: &str,
     build: Build,
     item_removed: Option<bool>,
+    cause: Option<&str>,
 ) -> Option<String> {
     if me.kind != "agent" {
         return Some(err("agents_only", AGENTS_ONLY));
@@ -1078,7 +1123,7 @@ async fn run(
         Err(t) => return Some(t),
     };
     Some(
-        match write_plan(write, &me.id, root, &channel, build, post.is_some()).await {
+        match write_plan(write, &me.id, root, &channel, build, post.is_some(), cause).await {
             Err(_) => internal(),
             Ok(Outcome::ToTs) => return None,
             Ok(Outcome::Written {
@@ -1146,6 +1191,18 @@ pub async fn answer_set(
     me: &Account,
     args: &Value,
 ) -> Option<String> {
+    answer_set_caused(read, write, post, me, args, None).await
+}
+
+/// [`answer_set`] 에 그 턴의 원인 글(`cause`, 오퍼레이터가 실은 헤더)을 더한 것 — 고친 단계를 그 턴에 잇는다(N1).
+pub async fn answer_set_caused(
+    read: &PgPool,
+    write: &PgPool,
+    post: Option<&crate::core::msg_post::PostState>,
+    me: &Account,
+    args: &Value,
+    cause: Option<&str>,
+) -> Option<String> {
     let PlanSet { root, doc, guard } = parse_plan_set(args)?;
     run(
         read,
@@ -1155,6 +1212,7 @@ pub async fn answer_set(
         &root,
         Build::Set { doc, guard },
         None,
+        cause,
     )
     .await
 }
@@ -1167,6 +1225,18 @@ pub async fn answer_item(
     me: &Account,
     args: &Value,
 ) -> Option<String> {
+    answer_item_caused(read, write, post, me, args, None).await
+}
+
+/// [`answer_item`] 에 그 턴의 원인 글을 더한 것(N1, [`answer_set_caused`] 와 같다).
+pub async fn answer_item_caused(
+    read: &PgPool,
+    write: &PgPool,
+    post: Option<&crate::core::msg_post::PostState>,
+    me: &Account,
+    args: &Value,
+    cause: Option<&str>,
+) -> Option<String> {
     let (root, patch) = parse_item(args)?;
     let removed = patch.remove == Some(true);
     run(
@@ -1177,6 +1247,7 @@ pub async fn answer_item(
         &root,
         Build::Item(Box::new(patch)),
         Some(removed),
+        cause,
     )
     .await
 }
@@ -1217,6 +1288,7 @@ pub(crate) async fn write_manager(
             channel,
             Build::Item(Box::new(patch)),
             clear_auto,
+            None,
         )
         .await?
         {
@@ -1241,7 +1313,7 @@ pub(crate) async fn write_custom(
     f: StartBuild,
 ) -> sqlx::Result<(ManagerWrite, Option<i64>)> {
     Ok(
-        match write_plan(write, me, root, channel, Build::Custom(f), false).await? {
+        match write_plan(write, me, root, channel, Build::Custom(f), false, None).await? {
             Outcome::Refused(r) => (
                 ManagerWrite::Refused {
                     code: r.code,
@@ -1283,6 +1355,7 @@ pub(crate) async fn link_plan_card(
         channel,
         Build::Item(Box::new(patch)),
         false,
+        None,
     )
     .await?;
     Ok(plan_hook_out(match out {
@@ -1310,7 +1383,7 @@ pub(crate) async fn complete_plan_step(
         handoff,
         result,
     };
-    let out = write_plan(write, me, root, channel, build, false).await?;
+    let out = write_plan(write, me, root, channel, build, false, None).await?;
     Ok(plan_hook_out(match out {
         Outcome::Refused(r) => Err(r),
         Outcome::Written { rev, .. } => Ok(rev),
@@ -1333,7 +1406,7 @@ pub(crate) async fn activate_plan_step(
         step: step.to_owned(),
     };
     Ok(
-        match write_plan(write, me, root, channel, build, false).await? {
+        match write_plan(write, me, root, channel, build, false, None).await? {
             Outcome::Written { rev, .. } => Some(rev),
             Outcome::Refused(r) => {
                 if r.code != "unchanged" {
@@ -1373,7 +1446,7 @@ pub(crate) async fn link_plan_group(
         group: group.to_owned(),
         child: child.to_owned(),
     };
-    let out = write_plan(write, me, parent, &channel, build, false).await?;
+    let out = write_plan(write, me, parent, &channel, build, false, None).await?;
     Ok(plan_hook_out(match out {
         Outcome::Refused(r) => Err(r),
         Outcome::Written { rev, .. } => Ok(rev),

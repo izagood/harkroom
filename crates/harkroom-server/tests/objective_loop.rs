@@ -700,7 +700,8 @@ async fn work_scoped_mark_moves_only_with_what_this_works_turns_left() {
     assert_ne!(thread3, thread2);
     assert_eq!(work3, work2, "a repeated body is not progress");
 
-    // ④ 계획판 — 이 담당의 단계가 생기면 바뀌고, 남의 단계만 고치면(판 번호는 오른다) 그대로, 내 단계를 고치면 바뀐다.
+    // ④ 계획판 — 단계 고침 기록(258)에서 담당이 이 작업의 턴(원인 글)으로 적은 줄만 센다. 판 내용·판 번호만 바뀌는 것
+    //    (남이 고침·기록 없는 옛 고침)은 일 단위 지문을 바꾸지 않는다.
     exec(
         &admin,
         "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, jsonb_build_object('goal', 'g', 'steps', \
@@ -710,24 +711,17 @@ async fn work_scoped_mark_moves_only_with_what_this_works_turns_left() {
     )
     .await;
     let (thread4, work4) = marks().await;
-    assert_ne!(work4, work3);
-    exec(
-        &admin,
-        "update thread_plan set rev = rev + 1, doc = jsonb_set(doc, '{steps,1,state}', '\"active\"') where root_id = $1::uuid",
-        &[&t.cause],
-    )
-    .await;
-    let (thread5, work5) = marks().await;
-    assert_ne!(thread5, thread4);
-    assert_eq!(
-        work5, work4,
-        "someone else's step is not this work's progress"
-    );
-    exec(
-        &admin,
-        "update thread_plan set rev = rev + 1, doc = jsonb_set(doc, '{steps,0,state}', '\"active\"') where root_id = $1::uuid",
-        &[&t.cause],
-    )
-    .await;
-    assert_ne!(marks().await.1, work5);
+    assert_ne!(thread4, thread3);
+    assert_eq!(work4, work3, "a plan with no edit rows starts at zero");
+    const EDIT: &str = "insert into thread_plan_step_edit (root_id, step_id, account_id, cause_message_id, rev) \
+         values ($1::uuid, 's1', $2::uuid, $3::uuid, $4::int8)";
+    // 관리자(다른 계정)가 내 단계를 고침 — 그대로.
+    exec(&admin, EDIT, &[&t.cause, &other, &t.cause, &"2"]).await;
+    assert_eq!(marks().await.1, work4, "someone else's edit of my step");
+    // 같은 담당의 옆 일(다른 원인 글)이 고침 — 그대로.
+    exec(&admin, EDIT, &[&t.cause, &e.agent, &elsewhere, &"3"]).await;
+    assert_eq!(marks().await.1, work4, "a neighbour turn's edit");
+    // 이 작업의 턴이 고침 — 바뀐다.
+    exec(&admin, EDIT, &[&t.cause, &e.agent, &t.cause, &"4"]).await;
+    assert_ne!(marks().await.1, work4);
 }

@@ -338,8 +338,15 @@ pub async fn answer(
                 return Some(None);
             };
             return Some(
-                super::plan_write::answer_set(read, w, writes.plan_auto_off.as_deref(), me, args)
-                    .await,
+                super::plan_write::answer_set_caused(
+                    read,
+                    w,
+                    writes.plan_auto_off.as_deref(),
+                    me,
+                    args,
+                    cause,
+                )
+                .await,
             );
         }
         return Some(super::plan_read::answer(read, me, args).await);
@@ -362,8 +369,15 @@ pub async fn answer(
             return Some(None);
         };
         return Some(
-            super::plan_write::answer_item(read, w, writes.plan_auto_off.as_deref(), me, args)
-                .await,
+            super::plan_write::answer_item_caused(
+                read,
+                w,
+                writes.plan_auto_off.as_deref(),
+                me,
+                args,
+                cause,
+            )
+            .await,
         );
     }
     if tool == "objective.set" {
