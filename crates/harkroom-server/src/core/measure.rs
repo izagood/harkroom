@@ -72,6 +72,147 @@ pub const KIND_LEASE_CREDENTIAL_GAP: &str = "lease.credential_gap";
 /// `detail.pick` 는 `local`·`line`·막힘 코드. 같은 (에이전트, 기기, 스레드)의 가까운 임대 `credential_id` 와 견줘 불일치를 센다.
 pub const KIND_STARTUP_PICK: &str = "startup.credential_pick";
 
+/// 다른 기기라서 거절한 턴 임대 요청(V10a) — 앞 임대가 아직 안 끝났고 묻는 오퍼레이터가 앞 임대의 오퍼레이터와 다르다.
+/// `value` 는 앞 임대의 마지막 박동 뒤 지난 초, `detail.stale` 은 그 박동이 다시 주기 문턱을 넘었는가(같은 기기였다면 다시 줬을 것),
+/// `detail.claimMoved` 는 스레드 임대가 넘어왔는가, `detail.total` 은 이 부름의 임대 수. `ref_id` 는 원인 글 id.
+/// 답은 바꾸지 않는다(`lease_used` 그대로). (에이전트, 원인 글)마다 1분에 한 번. `turn_lease::issue`.
+pub const KIND_LEASE_OTHER_DEVICE: &str = "lease.other_device";
+/// 턴 임대를 낼 때 그 에이전트의 살아 있는 임대 수(V10a, 방금 낸 것 포함) — `value` 는 임대 수, `detail.threads`·`detail.devices` 는
+/// 그 임대들이 걸친 스레드·오퍼레이터 수. `ref_id` 는 임대 id. `turn_lease::issue`(커밋 뒤, 요청 밖).
+pub const KIND_TURN_PARALLEL: &str = "turn.parallel";
+/// 단계 문지기가 「이 기기엔 없음·바쁨」(기다림)을 내서 건너뛴 잡기 후보(V10a) — `ref_id` 는 작업 id, `detail.operatorId` 는 묻는 기기.
+/// 후보는 판에 그대로 남는다. (기기, 작업)마다 1분에 한 번. `work_claim::claim_tiered`.
+pub const KIND_WORK_TIER_SKIP: &str = "work.tier_skip";
+
+/// 되풀이되는 사건을 간격에 한 번만 적게 하는 문지기 — `key` 가 `every` 안에 이미 지나갔으면 `false`.
+/// 프로세스 안 기억이다(재기동하면 비고, 서버가 여럿이면 서버마다 따로 센다) — 수치의 상한을 누를 뿐 정확한 셈이 아니다.
+pub fn due(key: String, every: std::time::Duration) -> bool {
+    due_at(key, every, std::time::Instant::now())
+}
+
+/// [`due`] 의 시각을 받는 판(시험용).
+pub fn due_at(key: String, every: std::time::Duration, now: std::time::Instant) -> bool {
+    static SEEN: OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+        OnceLock::new();
+    let mut seen = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if seen.len() >= DUE_MAX_KEYS {
+        seen.retain(|_, at| now.saturating_duration_since(*at) < every);
+        if seen.len() >= DUE_MAX_KEYS {
+            seen.clear();
+        }
+    }
+    match seen.get(&key) {
+        Some(at) if now.saturating_duration_since(*at) < every => false,
+        _ => {
+            seen.insert(key, now);
+            true
+        }
+    }
+}
+
+/// [`due`] 가 기억하는 열쇠 수 상한 — 넘으면 지난 것을 걷고, 그래도 넘으면 비운다(그 간격에 한 줄 더 적힐 뿐이다).
+const DUE_MAX_KEYS: usize = 4096;
+/// V10a 세 줄의 되풀이 간격.
+pub const V10_NOTE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 다른 기기라 거절한 임대 요청 한 줄(순수).
+#[allow(clippy::too_many_arguments)]
+pub fn lease_other_device_event(
+    agent_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    cause_message_id: &str,
+    since_last_beat_sec: i64,
+    stale: bool,
+    claim_moved: bool,
+    total: i64,
+) -> Event {
+    Event {
+        kind: KIND_LEASE_OTHER_DEVICE,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(channel_id.to_owned()),
+        thread_root_id: Some(thread_root_id.to_owned()),
+        ref_id: Some(cause_message_id.to_owned()),
+        value: Some(since_last_beat_sec.max(0)),
+        detail: Some(json!({ "stale": stale, "claimMoved": claim_moved, "total": total })),
+    }
+}
+
+/// 건너뛴 잡기 후보 한 줄(순수).
+pub fn work_tier_skip_event(
+    operator_id: &str,
+    agent_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    work_id: &str,
+) -> Event {
+    Event {
+        kind: KIND_WORK_TIER_SKIP,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(channel_id.to_owned()),
+        thread_root_id: Some(thread_root_id.to_owned()),
+        ref_id: Some(work_id.to_owned()),
+        value: Some(1),
+        detail: Some(json!({ "operatorId": operator_id })),
+    }
+}
+
+/// 그 에이전트의 살아 있는 임대 — (임대 수, 스레드 수, 오퍼레이터 수). 읽는 칸은 발급 문장이 이미 읽는 칸뿐이다.
+pub const LIVE_LEASES_SQL: &str = "select count(*)::int8, count(distinct thread_root_id)::int8, count(distinct operator_id)::int8        from secret_turn_lease where agent_id = $1::uuid and ended_at is null and expires_at > now()";
+
+/// best-effort — 방금 낸 임대(`lease_id`)를 기준으로 [`KIND_TURN_PARALLEL`] 한 줄. 요청 밖에서 읽고 적는다. 실패는 삼킨다.
+pub fn turn_parallel(agent_id: &str, channel_id: &str, thread_root_id: &str, lease_id: &str) {
+    let Some(pool) = POOL.get() else { return };
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let pool = pool.clone();
+    let (agent, channel, thread, lease) = (
+        agent_id.to_owned(),
+        channel_id.to_owned(),
+        thread_root_id.to_owned(),
+        lease_id.to_owned(),
+    );
+    rt.spawn(async move {
+        let row: Result<(i64, i64, i64), _> = sqlx::query_as(LIVE_LEASES_SQL)
+            .bind(&agent)
+            .fetch_one(&pool)
+            .await;
+        let Ok((live, threads, devices)) = row else {
+            return;
+        };
+        record_with(
+            &pool,
+            turn_parallel_event(&agent, &channel, &thread, &lease, live, threads, devices),
+        )
+        .await;
+    });
+}
+
+/// [`turn_parallel`] 의 한 줄(순수).
+pub fn turn_parallel_event(
+    agent_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    lease_id: &str,
+    live: i64,
+    threads: i64,
+    devices: i64,
+) -> Event {
+    Event {
+        kind: KIND_TURN_PARALLEL,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(channel_id.to_owned()),
+        thread_root_id: Some(thread_root_id.to_owned()),
+        ref_id: Some(lease_id.to_owned()),
+        value: Some(live),
+        detail: Some(json!({ "threads": threads, "devices": devices })),
+    }
+}
+
 /// 자격 칸이 비는 길(X0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseGap {
@@ -768,6 +909,43 @@ mod tests {
         assert_eq!(denial_branch("cause_not_human"), "cause_chain");
         assert_eq!(denial_branch("no_mandate_line"), "mandate_line");
         assert_eq!(denial_branch("something_new"), "other");
+    }
+
+    #[test]
+    fn due_passes_once_per_interval_and_per_key() {
+        let every = std::time::Duration::from_secs(60);
+        let t0 = std::time::Instant::now();
+        assert!(due_at("v10-test:a".into(), every, t0));
+        assert!(!due_at(
+            "v10-test:a".into(),
+            every,
+            t0 + std::time::Duration::from_secs(59)
+        ));
+        assert!(due_at("v10-test:b".into(), every, t0));
+        assert!(due_at(
+            "v10-test:a".into(),
+            every,
+            t0 + std::time::Duration::from_secs(60)
+        ));
+    }
+
+    #[test]
+    fn v10a_events_carry_ids_and_counts_only() {
+        let e = lease_other_device_event("a", "c", "t", "m", -3, true, false, 1);
+        assert_eq!(e.kind, "lease.other_device");
+        assert_eq!(e.ref_id.as_deref(), Some("m"));
+        assert_eq!(e.value, Some(0));
+        assert_eq!(
+            e.detail,
+            Some(json!({ "stale": true, "claimMoved": false, "total": 1 }))
+        );
+        let e = turn_parallel_event("a", "c", "t", "l", 3, 2, 2);
+        assert_eq!((e.kind, e.value), ("turn.parallel", Some(3)));
+        assert_eq!(e.detail, Some(json!({ "threads": 2, "devices": 2 })));
+        let e = work_tier_skip_event("o", "a", "c", "t", "w");
+        assert_eq!((e.kind, e.ref_id.as_deref()), ("work.tier_skip", Some("w")));
+        assert_eq!(e.detail, Some(json!({ "operatorId": "o" })));
+        assert!(LIVE_LEASES_SQL.contains("ended_at is null and expires_at > now()"));
     }
 
     #[test]

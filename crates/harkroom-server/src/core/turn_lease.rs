@@ -352,6 +352,24 @@ pub async fn issue(
             rewake = true;
         } else {
             if prior_op != operator_id || !(stale || claim_moved) || total > s.max_reissues {
+                // V10a 측정 — 다른 기기라 거절한 요청(답은 그대로). 러너가 되묻는 동안 (에이전트, 글)마다 간격에 한 번.
+                if prior_op != operator_id
+                    && super::measure::due(
+                        format!("lease.other_device:{agent_id}:{cause_message_id}"),
+                        super::measure::V10_NOTE_EVERY,
+                    )
+                {
+                    super::measure::record(super::measure::lease_other_device_event(
+                        agent_id,
+                        &channel_id,
+                        &thread_root_id,
+                        cause_message_id,
+                        round_div(now_ms - last_beat_ms, 1000),
+                        stale,
+                        claim_moved,
+                        total,
+                    ));
+                }
                 tx.rollback().await?;
                 return Ok(Issue::LeaseUsed);
             }
@@ -452,6 +470,8 @@ pub async fn issue(
         value: Some(round_div(now_ms - inbox_ms, 1000).max(0)),
         detail: Some(serde_json::json!({ "reissue": reissue.is_some(), "rewake": rewake })),
     });
+    // V10a 측정 — 이 에이전트의 살아 있는 임대 수(병렬). 커밋 뒤 요청 밖에서 읽고 적는다.
+    super::measure::turn_parallel(agent_id, &channel_id, &thread_root_id, &lease_id);
     Ok(Issue::Ok(Issued {
         lease_id,
         token,
