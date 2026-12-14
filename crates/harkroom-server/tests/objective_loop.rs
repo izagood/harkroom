@@ -665,19 +665,37 @@ async fn work_scoped_mark_moves_only_with_what_this_works_turns_left() {
         &[&e.ch, &e.human],
     )
     .await;
-    exec(&admin, POST, &[&e.ch, &e.agent, "from another call", &elsewhere, &t.cause]).await;
+    exec(
+        &admin,
+        POST,
+        &[&e.ch, &e.agent, "from another call", &elsewhere, &t.cause],
+    )
+    .await;
     let (thread1, work1) = marks().await;
     assert_ne!(thread1, thread0);
-    assert_eq!(work1, work0, "a neighbour turn's post is not this work's progress");
+    assert_eq!(
+        work1, work0,
+        "a neighbour turn's post is not this work's progress"
+    );
 
     // ② 이 작업의 턴이 쓴 새 글 — 일 단위 지문이 바뀐다.
-    exec(&admin, POST, &[&e.ch, &e.agent, "step done", &t.cause, &t.cause]).await;
+    exec(
+        &admin,
+        POST,
+        &[&e.ch, &e.agent, "step done", &t.cause, &t.cause],
+    )
+    .await;
     let (_, work2) = marks().await;
     assert_ne!(work2, work1);
 
     // ③ 같은 본문을 다시 올림 — 스레드 지문은 바뀌고 일 단위 지문은 그대로다.
     let (thread2, _) = marks().await;
-    exec(&admin, POST, &[&e.ch, &e.agent, "step done", &t.cause, &t.cause]).await;
+    exec(
+        &admin,
+        POST,
+        &[&e.ch, &e.agent, "step done", &t.cause, &t.cause],
+    )
+    .await;
     let (thread3, work3) = marks().await;
     assert_ne!(thread3, thread2);
     assert_eq!(work3, work2, "a repeated body is not progress");
@@ -701,7 +719,10 @@ async fn work_scoped_mark_moves_only_with_what_this_works_turns_left() {
     .await;
     let (thread5, work5) = marks().await;
     assert_ne!(thread5, thread4);
-    assert_eq!(work5, work4, "someone else's step is not this work's progress");
+    assert_eq!(
+        work5, work4,
+        "someone else's step is not this work's progress"
+    );
     exec(
         &admin,
         "update thread_plan set rev = rev + 1, doc = jsonb_set(doc, '{steps,0,state}', '\"active\"') where root_id = $1::uuid",

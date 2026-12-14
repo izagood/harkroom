@@ -1871,7 +1871,10 @@ mod tests {
         assert_eq!(parse_scope(None), Scope::Thread);
         assert_eq!(parse_scope(Some("on")), Scope::Thread);
         assert_eq!(parse_scope(Some(" Work ")), Scope::Work);
-        assert_eq!((Scope::Thread.as_str(), Scope::Work.as_str()), ("thread", "work"));
+        assert_eq!(
+            (Scope::Thread.as_str(), Scope::Work.as_str()),
+            ("thread", "work")
+        );
     }
 
     #[test]
@@ -1887,11 +1890,23 @@ mod tests {
         // 옆 일이 움직였다: 스레드 지문은 바뀌고 일 단위 지문은 그대로 — 범위에 따라 진전이 갈린다.
         s.prev_mark = Some("old/w".into());
         assert_eq!(changed_both(&s), (true, false));
-        assert_eq!((round_in(&s, Scope::Thread).idle, round_in(&s, Scope::Work).idle), (0, 1));
+        assert_eq!(
+            (
+                round_in(&s, Scope::Thread).idle,
+                round_in(&s, Scope::Work).idle
+            ),
+            (0, 1)
+        );
         // 이 일이 움직였다.
         s.prev_mark = Some("a/old".into());
         assert_eq!(changed_both(&s), (false, true));
-        assert_eq!((round_in(&s, Scope::Thread).idle, round_in(&s, Scope::Work).idle), (1, 0));
+        assert_eq!(
+            (
+                round_in(&s, Scope::Thread).idle,
+                round_in(&s, Scope::Work).idle
+            ),
+            (1, 0)
+        );
         // 사람 글은 두 범위 모두 진전이고 1 부터 다시 센다.
         s.prev_mark = Some("a/w".into());
         s.human_since = true;
