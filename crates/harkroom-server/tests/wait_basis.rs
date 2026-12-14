@@ -57,6 +57,8 @@ async fn waiting_needs_something_to_wait_on() {
     const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
     let agent = one(&admin, AGENT, &["wb_rs_agent"]).await;
     let other = one(&admin, AGENT, &["wb_rs_other"]).await;
+    // 아무 근거도 가진 적 없는 계정 — `other` 는 ② 에서 열린 카드를 세워 둔다.
+    let third = one(&admin, AGENT, &["wb_rs_third"]).await;
     let ch = one(
         &admin,
         "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
@@ -217,11 +219,11 @@ async fn waiting_needs_something_to_wait_on() {
     };
     let mine = mk(None, agent.clone()).await;
     assert!(refused(&admin, &root, &agent).await);
-    let child = mk(Some(mine), other.clone()).await;
+    let child = mk(Some(mine), third.clone()).await;
     assert!(wait_basis(&admin, &root, &agent).await.unwrap().child_work);
     assert!(!refused(&admin, &root, &agent).await);
     // 아래 작업의 담당에게는 위 작업이 근거가 아니다.
-    assert!(refused(&admin, &root, &other).await);
+    assert!(refused(&admin, &root, &third).await);
     run(
         &admin,
         "update work set state = 'done', closed_at = now() where id = $1::uuid",
