@@ -313,6 +313,18 @@ mod tests {
         )));
     }
 
+    /// 단계 담당(B)의 깨움 원인은 남(A)의 카드다 — 사람이 그 카드에 답했어도 그 턴은 사람 원인이 아니다.
+    /// 자기 카드(A 의 턴)일 때만 사람 원인이다.
+    #[test]
+    fn the_step_assignee_turn_is_not_a_human_cause() {
+        use crate::core::lease_read::cause_by_human;
+        let by = |agent: &str| {
+            cause_by_human(agent, Some("agent"), Some(A), Some(H), Some("human"), true)
+        };
+        assert!(by(A));
+        assert!(!by(B));
+    }
+
     #[test]
     fn early_skips_done_empty_and_known_accounts() {
         assert_eq!(early("done", B, Some(A), H, &[]), Some(Outcome::Done));
