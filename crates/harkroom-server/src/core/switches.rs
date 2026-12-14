@@ -78,6 +78,14 @@ pub const CRED_NO_BUSY: Switch = Switch {
     grade: Grade::Card,
 };
 
+/// V3 — `on` 이면 위임 담당의 「진행 소식」(결과 글이 아닌 턴 끝 update)으로는 위임자를 깨우지 않는다. 결말·막힘·물음은 그대로 깨운다.
+pub const NO_PROGRESS_WAKE: Switch = Switch {
+    key: "HARKROOM_NO_PROGRESS_WAKE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// V4 — `on` 이면 계획 단계에 이어진 카드에 답이 달릴 때 그 단계의 담당(카드 쓴 이와 다른 에이전트)도 깨운다.
 /// 깨움 문(채널 보임·답한 사람이 부를 수 있음)은 그대로 탄다 — 권한·비밀·머지 범위는 넓히지 않는다.
 pub const ASK_STEP_WAKE: Switch = Switch {
@@ -93,6 +101,7 @@ pub const REGISTRY: &[Switch] = &[
     PROGRESS_SCOPE,
     WORKDIR_PROGRESS,
     CRED_NO_BUSY,
+    NO_PROGRESS_WAKE,
     ASK_STEP_WAKE,
 ];
 
@@ -261,7 +270,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.key, "HARKROOM_CRED_NO_BUSY");
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 5);
+        assert_eq!(REGISTRY.len(), 6);
         assert_eq!(ASK_STEP_WAKE.key, "HARKROOM_ASK_STEP_WAKE");
         assert_eq!(ASK_STEP_WAKE.default, "off");
     }
@@ -312,6 +321,16 @@ mod tests {
         let m = accepted_rows(&rows);
         assert_eq!(m.len(), 1);
         assert_eq!(m.get("HARKROOM_WAIT_BASIS"), Some(&"on"));
+    }
+
+    #[test]
+    fn the_progress_wake_switch_is_off_by_default() {
+        assert_eq!(NO_PROGRESS_WAKE.key, "HARKROOM_NO_PROGRESS_WAKE");
+        assert_eq!(NO_PROGRESS_WAKE.default, "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some("1")), "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some("true")), "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some(" On ")), "on");
+        assert_eq!(find("HARKROOM_NO_PROGRESS_WAKE"), Some(&NO_PROGRESS_WAKE));
     }
 
     #[test]
