@@ -4423,6 +4423,18 @@ async fn main() {
         }
         _ => None,
     };
+    // V10b — 턴 임대의 기기 넘김(스위치 `HARKROOM_LEASE_HANDOVER`, 기본 꺼짐). 발급 길이 잡은 줄·스레드 임대를 읽을 수 있을 때만 연다.
+    if let Some(w) = &lease_write {
+        use harkroom_server::core::turn_lease as l;
+        match write::missing_in(w, l::LEASE_HANDOVER_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => l::enable_handover(),
+            Ok(m) => eprintln!("front: lease handover off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: lease handover off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // C6a-2 — 스레드 처리 상태(`PUT /inbox/threads/{rootId}`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 에 남는다.
     let inbox_thread_write = match &state.write {
         Some(w) => {

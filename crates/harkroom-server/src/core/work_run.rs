@@ -16,6 +16,7 @@
 //!   행일 수 있다. 넘긴 것으로 `running` 을 세우면 판정이 보는 행과 어긋나 그 뿌리가 `running` 으로 남는다. 둘이 다르면
 //!   측정 한 줄([`super::measure::KIND_WORK_CLAIM_MISMATCH`])만 남긴다.
 //! - **이 상태를 권한·순서·머지 판정의 근거로 읽는 코드를 두지 않는다.** 누가 무엇을 할 수 있는지는 허용 표와 각 길의 문지기가 정한다.
+//!   잡은 줄(`work_claim`)도 권한의 근거가 아니다 — 턴 임대의 기기 넘김(V10b)이 좁히는 조건으로만 읽는다([`super::work_claim`] 머리말).
 //! - 요청 밖(`tokio::spawn`)에서 돈다 — 임대 발급의 답을 늦추지 않고, 실패는 로그 한 줄(오류 갈래만)로 삼킨다.
 use super::work_claim::{self, Held};
 use sqlx::PgPool;

@@ -130,6 +130,16 @@ pub const WORK_COST: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// V10b — `on` 이면 박동이 끊긴 턴 임대를 **다른 오퍼레이터**에게 다시 줄 수 있다. 조건 셋이 모두 참일 때만이다
+/// (`turn_lease::handover_ok` — 앞 임대 박동 끊김 · 묻는 오퍼레이터의 살아 있는 잡은 줄 · 묻는 러너만 스레드 임대를 쥠).
+/// 턴 임대는 비밀·머지 권한의 근거라 등급은 카드다. 쓰기 역할에 `turn_lease::LEASE_HANDOVER_PRIVILEGES` 가 없으면 켜도 넘기지 않는다.
+pub const LEASE_HANDOVER: Switch = Switch {
+    key: "HARKROOM_LEASE_HANDOVER",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -141,6 +151,7 @@ pub const REGISTRY: &[Switch] = &[
     ASK_STEP_WAKE,
     REPORT_ACK,
     WORK_COST,
+    LEASE_HANDOVER,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -393,10 +404,11 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 9);
+        assert_eq!(REGISTRY.len(), 10);
         assert_eq!(DELEGATION_THREAD.default, "off");
         assert_eq!(resolve(&DELEGATION_THREAD, Some(" Shadow ")), "shadow");
         assert_eq!(DELEGATION_THREAD.grade, Grade::Auto);
+        assert_eq!(LEASE_HANDOVER.grade, Grade::Card);
         assert_eq!(ASK_STEP_WAKE.key, "HARKROOM_ASK_STEP_WAKE");
         assert_eq!(ASK_STEP_WAKE.default, "off");
     }
