@@ -58,8 +58,17 @@ pub const WORKDIR_PROGRESS: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// V4 — `on` 이면 계획 단계에 이어진 카드에 답이 달릴 때 그 단계의 담당(카드 쓴 이와 다른 에이전트)도 깨운다.
+/// 깨움 문(채널 보임·답한 사람이 부를 수 있음)은 그대로 탄다 — 권한·비밀·머지 범위는 넓히지 않는다.
+pub const ASK_STEP_WAKE: Switch = Switch {
+    key: "HARKROOM_ASK_STEP_WAKE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
-pub const REGISTRY: &[Switch] = &[WAIT_BASIS, PROGRESS_SCOPE, WORKDIR_PROGRESS];
+pub const REGISTRY: &[Switch] = &[WAIT_BASIS, PROGRESS_SCOPE, WORKDIR_PROGRESS, ASK_STEP_WAKE];
 
 /// 키로 등록부 줄을 찾는다.
 pub fn find(key: &str) -> Option<&'static Switch> {
@@ -129,7 +138,9 @@ mod tests {
         assert_eq!(PROGRESS_SCOPE.default, "thread");
         assert_eq!(WORKDIR_PROGRESS.key, "HARKROOM_WORKDIR_PROGRESS");
         assert_eq!(WORKDIR_PROGRESS.default, "off");
-        assert_eq!(REGISTRY.len(), 3);
+        assert_eq!(REGISTRY.len(), 4);
+        assert_eq!(ASK_STEP_WAKE.key, "HARKROOM_ASK_STEP_WAKE");
+        assert_eq!(ASK_STEP_WAKE.default, "off");
     }
 
     #[test]

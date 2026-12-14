@@ -331,6 +331,18 @@ async fn answer_ask_row(
     if !woken && !quiet {
         wake_asker(conn, LABEL, author.as_deref(), actor, id, "ask_answered").await;
     }
+    // V4 — 카드가 계획 단계에 이어져 있으면 그 단계의 담당도(스위치). 「목적 닫기」 답이면 건너뛴다.
+    if !quiet {
+        super::ask_step_wake::after_answer(
+            conn,
+            LABEL,
+            id,
+            author.as_deref(),
+            actor,
+            skip_wake_if_inbox_for,
+        )
+        .await;
+    }
     message_by_id(&mut *conn, id).await
 }
 
