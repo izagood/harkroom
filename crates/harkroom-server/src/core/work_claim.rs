@@ -638,6 +638,19 @@ async fn claim_tiered(
             )
             .await?;
             if let super::cred_tier::Gate::Wait { .. } = gate {
+                // V10a 측정 — 이 기기에서 기다림이라 건너뛴 후보. (기기, 작업)마다 간격에 한 번.
+                if super::measure::due(
+                    format!("work.tier_skip:{operator_id}:{cand_id}"),
+                    super::measure::V10_NOTE_EVERY,
+                ) {
+                    super::measure::record(super::measure::work_tier_skip_event(
+                        operator_id,
+                        &agent,
+                        &channel,
+                        &thread,
+                        &cand_id,
+                    ));
+                }
                 continue;
             }
         }
