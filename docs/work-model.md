@@ -77,11 +77,12 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_WORKDIR_PROGRESS` | 꺼짐 | 값은 `off`·`mark`·`on`. `mark` 는 러너가 지문을 뜨게만 한다 — 사건·측정의 칸은 채워지지만 진전에는 치지 않는다(켜기 전 값을 쌓는 데 쓴다). `on` 이면 목적 루프가 「그 턴 동안 작업 폴더가 달라졌다」(러너가 턴 시작·끝에 뜬 지문을 견줘 임대 끝내기에 싣는 한 칸)를 진전으로 친다. 꺼져 있으면(`off`) 서버가 임대 답에 `workdirMark` 를 싣지 않아 러너가 지문을 뜨지 않고(작업 폴더에서 git 을 부르지 않는다), `loop.recalled` 사건과 `turn.judged` 측정의 그 칸은 비어 있다 |
 | `HARKROOM_WAIT_BASIS` | 꺼짐 | `on` 이면 기다릴 대상(열린 카드·예약·넘긴 일·PR 감시)이 없는 `waiting` 선언을 그 자리에서 거절하고(`objective_no_basis`), 목적 루프가 그런 선언만으로는 쉬지 않고 다시 부른다. 꺼져 있어도 선언마다 근거가 있었는지 측정(`objective.wait_basis`)은 남긴다 |
 | `HARKROOM_PROGRESS_SCOPE` | `thread` | 목적 루프가 진전을 가리는 지문의 범위. `work` 면 그 작업의 턴이 남긴 것만 센다(옆 일의 움직임·같은 본문 되풀이·남이 고친 계획판 단계는 진전이 아니다. 계획판 칸은 단계 고침 기록 `thread_plan_step_edit` 에서 읽는다) |
+| `HARKROOM_NO_PROGRESS_WAKE` | 꺼짐 | `on` 이면 넘겨받은 쪽의 「진행 소식」(결과 글이 아닌 글이 턴 끝·60초 조용 뒤 넘긴 쪽에 가던 update)으로는 넘긴 쪽을 깨우지 않는다. 결말(보고·실패·늦은 보고)·멈춤 알림·물음(`expect: "reply"` 의 첫 답·카드·`agent.call`)은 그대로 깨운다. 글은 스레드에 남고 넘긴 쪽은 다음에 깨어날 때 작업 사실 줄에서 본다. 꺼져 있어도 update 마다 측정(`delegation.update` — 진행 소식인가·깨웠는가)은 남긴다 |
 | `HARKROOM_WORK_PULL` · `HARKROOM_WORK_RUN` | 꺼짐 | 오퍼레이터가 작업판에서 좁히지 않고 일을 잡아 가는 길과 그 상태 적기 |
 
 모두 서버가 읽는다(`HARKROOM_WORK_PULL` 은 오퍼레이터도 같은 이름으로 읽고, 양쪽이 다 켜져야 돈다).
 
-`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY` 넷은 스위치 등록부(`core/switches.rs`)의
+`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY`·`HARKROOM_NO_PROGRESS_WAKE` 다섯은 스위치 등록부(`core/switches.rs`)의
 읽기 함수 하나로 읽는다. 등록부는 키·받는 값·기본값·등급(시험을 통과하면 사람 카드 없이 켜도 되는가 — `HARKROOM_CRED_NO_BUSY` 만 카드)을 적는다.
 
 값의 출처는 둘이고 차례는 **스위치 표(`switch_value`) → env → 기본값**이다.

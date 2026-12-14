@@ -51,10 +51,67 @@ pub const DELEGATION_DEADLINE_PRIVILEGES: &[(&str, &str)] = &[
 pub const DELEGATION_DEADLINE_SEQUENCE_PRIVILEGES: &[(&str, &str)] =
     &[("event_outbox_id_seq", "USAGE")];
 
+/// V3 — 진행 소식 깨움을 걷는 스위치의 이름(`HARKROOM_NO_PROGRESS_WAKE`, 기본 꺼짐).
+pub const NO_PROGRESS_WAKE_ENV: &str = crate::core::switches::NO_PROGRESS_WAKE.key;
+
+/// 스위치 글자 → 걷는가(순수). `on` 만 켬이다.
+pub fn parse_no_progress_wake(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
+}
+
+/// 지금의 스위치 — 값은 스위치 등록부가 읽는다(`switches::read`).
+pub fn no_progress_wake() -> bool {
+    parse_no_progress_wake(Some(crate::core::switches::read(
+        &crate::core::switches::NO_PROGRESS_WAKE,
+    )))
+}
+
+/// update 로 실린 글이 「진행 소식」인가(순수) — 결과 글(`message.report`·`message.fail`, `meta.kind` 가 `report`·`failure`)이 아닌 것 전부.
+/// 결과 글은 결말이다(보고된 의무에 온 다음 보고·닫힌 위임에 늦게 온 보고) — 스위치와 상관없이 위임자를 깨운다.
+/// 물음은 이 길로 오지 않는다: `expect: "reply"` 의 첫 답은 의무를 닫으며 깨우고, 카드·`agent.call` 은 제 inbox 줄로 깨운다.
+pub fn is_progress_news(meta_kind: Option<&str>) -> bool {
+    !matches!(meta_kind, Some("report" | "failure"))
+}
+
+/// update 한 건의 측정 줄(순수) — 글 본문·핸들은 싣지 않는다.
+pub fn update_event(
+    delegation: &str,
+    lead: &str,
+    root: &str,
+    progress: bool,
+    woke: bool,
+    no_progress_wake: bool,
+) -> crate::core::measure::Event {
+    crate::core::measure::Event {
+        kind: crate::core::measure::KIND_DELEGATION_UPDATE,
+        account_id: Some(lead.to_owned()),
+        thread_root_id: Some(root.to_owned()),
+        ref_id: Some(delegation.to_owned()),
+        detail: Some(serde_json::json!({
+            "news": if progress { "progress" } else { "result" },
+            "woke": woke,
+            "noProgressWake": no_progress_wake,
+        })),
+        ..Default::default()
+    }
+}
+
 /// TS `flushDelegationUpdates` — 턴이 끝난 담당의 대기 중 update 를 위임자 inbox 로. 깨운 위임자는 `out.woke` 에.
+/// 스위치 [`NO_PROGRESS_WAKE_ENV`] 가 켜져 있으면 진행 소식은 깨우지 않는다([`flush_updates_with`]).
 pub async fn flush_updates(
     conn: &mut sqlx::PgConnection,
     out: &mut Preempted,
+) -> Result<(), sqlx::Error> {
+    flush_updates_with(conn, out, no_progress_wake()).await
+}
+
+/// [`flush_updates`] 의 몸 — `no_progress_wake` 가 참이면 진행 소식([`is_progress_news`])은 대기 표시만 비우고 위임자의 inbox·깨움·
+/// update 횟수를 건드리지 않는다(V3). 그 글은 스레드에 그대로 있고 의무의 `last_activity_at` 도 글 쓸 때 이미 찍혔다 — 위임자는 다음에
+/// 깨어날 때 작업 사실 줄에서 본다. 거짓이면 옛 동작 그대로다. 어느 쪽이든 측정 줄 하나를 남긴다.
+pub async fn flush_updates_with(
+    conn: &mut sqlx::PgConnection,
+    out: &mut Preempted,
+    no_progress_wake: bool,
 ) -> Result<(), sqlx::Error> {
     let due: Vec<(String, String, String, String, String)> = sqlx::query_as(
         "select i.delegation_id::text, i.delegate_account_id::text, i.update_pending_message_id::text, \
@@ -86,6 +143,27 @@ pub async fn flush_updates(
         .bind(&delegate)
         .execute(&mut *conn)
         .await?;
+        // V3 — 결과 글이 아니면 진행 소식이다. 글이 지워졌으면(줄 없음) 옛 동작대로 둔다.
+        let meta_kind: Option<Option<String>> =
+            sqlx::query_scalar("select meta->>'kind' from message where id = $1::uuid")
+                .bind(&message)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let progress = meta_kind
+            .as_ref()
+            .is_some_and(|k| is_progress_news(k.as_deref()));
+        let skip = no_progress_wake && progress;
+        crate::core::measure::record(update_event(
+            &delegation,
+            &lead,
+            &root,
+            progress,
+            !skip,
+            no_progress_wake,
+        ));
+        if skip {
+            continue;
+        }
         // 읽지 않은 update 는 (위임자, 위임) 당 하나 — 의무 하나의 update 횟수 상한은 두지 않는다(갈음이 묶음을 맡는다).
         let dropped: Vec<i64> = sqlx::query_scalar(
             "delete from inbox x using message m \
@@ -190,4 +268,52 @@ pub fn spawn(gate: PgPool, pool: PgPool, v2: bool) -> tokio::task::JoinHandle<()
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_on_drops_the_progress_wake() {
+        for raw in [
+            None,
+            Some(""),
+            Some("off"),
+            Some("1"),
+            Some("true"),
+            Some("shadow"),
+        ] {
+            assert!(!parse_no_progress_wake(raw), "{raw:?}");
+        }
+        for raw in [Some("on"), Some(" ON\n")] {
+            assert!(parse_no_progress_wake(raw), "{raw:?}");
+        }
+        assert_eq!(NO_PROGRESS_WAKE_ENV, "HARKROOM_NO_PROGRESS_WAKE");
+    }
+
+    #[test]
+    fn result_posts_are_not_progress_news() {
+        assert!(!is_progress_news(Some("report")));
+        assert!(!is_progress_news(Some("failure")));
+        assert!(is_progress_news(None));
+        assert!(is_progress_news(Some("ask")));
+        assert!(is_progress_news(Some("delegation")));
+        assert!(is_progress_news(Some("")));
+    }
+
+    #[test]
+    fn the_update_event_carries_ids_and_branches_only() {
+        let e = update_event("d", "l", "r", true, false, true);
+        assert_eq!(e.kind, "delegation.update");
+        assert_eq!(e.ref_id.as_deref(), Some("d"));
+        assert_eq!(e.account_id.as_deref(), Some("l"));
+        assert_eq!(e.thread_root_id.as_deref(), Some("r"));
+        assert_eq!(
+            e.detail,
+            Some(serde_json::json!({ "news": "progress", "woke": false, "noProgressWake": true }))
+        );
+        let e = update_event("d", "l", "r", false, true, false);
+        assert_eq!(e.detail.unwrap()["news"], "result");
+    }
 }
