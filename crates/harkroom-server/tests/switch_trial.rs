@@ -123,6 +123,10 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
     };
+    // 시험 범위 줄은 장치가 켜져 있을 때만 읽힌다. 장치 설정은 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 이것 하나다.
+    unsafe {
+        std::env::set_var("HARKROOM_SWITCH_TRIAL", "on");
+    }
     let admin = PgPool::connect(&url).await.unwrap();
     for sql in [
         "delete from switch_trial",
