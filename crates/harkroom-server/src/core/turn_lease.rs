@@ -167,6 +167,57 @@ pub const QUOTA_REWAKE_SQL: &str = "select 1 from secret_turn_lease l \
         and lm.noted_at >= l.created_at and lm.noted_at <= l.ended_at \
       limit 1";
 
+/// V10b 기기 넘김 — 발급 길이 더 읽는 표(쓰기 역할). 하나라도 없으면 기동 때 켜지 않는다([`enable_handover`]) — 지금 동작 그대로다.
+pub const LEASE_HANDOVER_PRIVILEGES: &[(&str, &str)] = &[
+    ("work_claim", "SELECT"),
+    ("work", "SELECT"),
+    ("agent_thread_claim", "SELECT"),
+];
+
+/// V10b ㉡ — 묻는 오퍼레이터(`$1`)가 그 에이전트(`$2`)·채널(`$3`)·스레드(`$4`)의 **살아 있는** 잡은 줄을 쥐었나.
+///
+/// - 열쇠는 `work_claim::NOTE_LEASE_SQL` 과 같은 (오퍼레이터, 에이전트, 스레드, 살아 있음)이다. 러너가 넘긴 작업 id 로 좁히지 않는다 —
+///   잡은 작업과 턴이 맡은 작업이 다를 수 있다([`super::work_run`] 머리말).
+/// - 이 줄은 **좁히는 조건**일 뿐이다: 줄이 있다고 열리는 길은 없고, 없거나 못 읽으면 지금처럼 `lease_used` 다.
+pub const HANDOVER_CLAIM_SQL: &str = "select 1 from work_claim c join work w on w.id = c.work_id       where c.operator_id = $1::uuid and c.agent_id = $2::uuid         and w.channel_id = $3::uuid and w.thread_root_id = $4::uuid         and c.released_at is null and c.lease_expires_at > now()       limit 1";
+
+/// V10b ㉢ — 그 (에이전트, 채널, 스레드)에 묻는 holder(`$4`)가 살아 있는 스레드 임대 줄을 쥐었고, **다른 holder 의 살아 있는 줄이
+/// 하나도 없나**. 같은 기기 길의 `turn_lease_claim_moved` 는 작업 열쇠를 안 봐서 작업이 다른 두 러너가 같이 살아 있어도 참이다 —
+/// 기기를 넘길 때는 옛 러너의 스레드 박동이 끊겼다는 것까지 본다.
+pub const HANDOVER_THREAD_SQL: &str = "select        exists(select 1 from agent_thread_claim                where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid                  and holder = $4 and expires_at > now())        and not exists(select 1 from agent_thread_claim                where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid                  and holder <> $4 and expires_at > now())";
+
+/// V10b — 끝난 임대(`$1`, 토큰 해시 `$2`, 에이전트 `$3`, 오퍼레이터 `$4`)가 **다른 오퍼레이터에게 다시 주기로** 끝났나.
+/// 뒤 임대는 같은 (에이전트, 원인 글)의 행이고 `reissue_of` 로 이 임대를 가리킨다. 늘리기가 빈손일 때만 묻는다.
+pub const SUPERSEDED_SQL: &str = "select 1 from secret_turn_lease l        join secret_turn_lease n on n.agent_id = l.agent_id and n.cause_message_id = l.cause_message_id         and n.reissue_of = l.id       where l.id = $1::uuid and l.token_hash = $2 and l.agent_id = $3::uuid and l.operator_id = $4::uuid         and l.ended_at is not null and n.operator_id <> l.operator_id       limit 1";
+
+/// 기동 때 [`LEASE_HANDOVER_PRIVILEGES`] 가 다 있었나(`main.rs`).
+static HANDOVER_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 기기 넘김 길을 연다 — 권한을 확인한 `main.rs` 만 부른다. 스위치가 꺼져 있으면 열어도 달라지는 것이 없다.
+pub fn enable_handover() {
+    HANDOVER_OK.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 스위치 글자 → 켬인가(순수). `on` 만 켬이다.
+pub fn parse_handover(raw: &str) -> bool {
+    raw == "on"
+}
+
+/// 이 에이전트의 임대에 기기 넘김이 켜져 있나 — 권한이 있고 스위치(`HARKROOM_LEASE_HANDOVER`, 시험 범위는 에이전트 계정)가 `on`.
+fn handover_on(agent_id: &str) -> bool {
+    HANDOVER_OK.load(std::sync::atomic::Ordering::Relaxed)
+        && parse_handover(super::switches::read_for(
+            &super::switches::LEASE_HANDOVER,
+            Some(agent_id),
+        ))
+}
+
+/// V10b 판정(순수) — 다른 오퍼레이터에게 다시 줘도 되나. 셋이 **모두** 참이어야 한다: ㉠ 앞 임대 박동 끊김 ㉡ 묻는 오퍼레이터의
+/// 살아 있는 잡은 줄 ㉢ 묻는 holder 만 스레드 임대를 쥠. 스레드 임대가 넘어온 것(`claim_moved`)만으로는 넘기지 않는다.
+pub fn handover_ok(on: bool, stale: bool, holds_claim: bool, holds_thread_alone: bool) -> bool {
+    on && stale && holds_claim && holds_thread_alone
+}
+
 /// 한도 표지 길을 물을 수 있나 — 표지가 적히는 때(넘김 `on` + 한도 알림 켜짐)와 같다. 꺼져 있으면 표지가 없으니 묻지 않는다
 /// (그 칸의 GRANT 가 없을 수도 있다).
 fn quota_rewake_enabled() -> bool {
@@ -191,7 +242,7 @@ fn new_token() -> String {
 pub struct Reissue {
     pub old_lease_id: String,
     pub since_last_beat_sec: i64,
-    /// `"thread_claim"` | `"stale_beat"`.
+    /// `"thread_claim"` | `"stale_beat"` | `"device_handover"`(V10b — 다른 오퍼레이터에게 넘김).
     pub via: &'static str,
 }
 
@@ -276,6 +327,26 @@ pub async fn issue(
     cause_message_id: &str,
     claim_holder: Option<&str>,
 ) -> Result<Issue, sqlx::Error> {
+    issue_with(
+        pool,
+        agent_id,
+        operator_id,
+        cause_message_id,
+        claim_holder,
+        handover_on(agent_id),
+    )
+    .await
+}
+
+/// [`issue`] 의 몸 — `handover` 는 기기 넘김(V10b)이 켜졌는가다. 거짓이면 문장·판정이 넘김 전과 한 글자도 다르지 않다.
+pub async fn issue_with(
+    pool: &PgPool,
+    agent_id: &str,
+    operator_id: &str,
+    cause_message_id: &str,
+    claim_holder: Option<&str>,
+    handover: bool,
+) -> Result<Issue, sqlx::Error> {
     let s = sql();
     let mut tx = pool.begin().await?;
     let (now, now_ms) = tx_now(&mut tx).await?;
@@ -351,7 +422,33 @@ pub async fn issue(
             }
             rewake = true;
         } else {
-            if prior_op != operator_id || !(stale || claim_moved) || total > s.max_reissues {
+            // V10b — 다른 오퍼레이터: 켜져 있고 ㉠㉡㉢ 이 모두 참일 때만 넘긴다. 하나라도 빠지거나 못 읽으면 아래에서 거절한다.
+            let other = prior_op != operator_id;
+            let handed = match claim_holder {
+                Some(h) if other && handover && stale && total <= s.max_reissues => {
+                    // 못 읽으면 거짓이다(닫힌 쪽으로) — 그러면 아래에서 거절하고 tx 를 되돌리므로 깨진 tx 로 더 가지 않는다.
+                    let holds_claim = sqlx::query(HANDOVER_CLAIM_SQL)
+                        .bind(operator_id)
+                        .bind(agent_id)
+                        .bind(&channel_id)
+                        .bind(&thread_root_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .is_ok_and(|r| r.is_some());
+                    let holds_thread_alone = holds_claim
+                        && sqlx::query_scalar::<_, bool>(HANDOVER_THREAD_SQL)
+                            .bind(agent_id)
+                            .bind(&channel_id)
+                            .bind(&thread_root_id)
+                            .bind(h)
+                            .fetch_one(&mut *tx)
+                            .await
+                            .unwrap_or(false);
+                    handover_ok(handover, stale, holds_claim, holds_thread_alone)
+                }
+                _ => false,
+            };
+            if (other && !handed) || !(stale || claim_moved) || total > s.max_reissues {
                 // V10a 측정 — 다른 기기라 거절한 요청(답은 그대로). 러너가 되묻는 동안 (에이전트, 글)마다 간격에 한 번.
                 if prior_op != operator_id
                     && super::measure::due(
@@ -381,7 +478,13 @@ pub async fn issue(
             reissue = Some(Reissue {
                 old_lease_id: prior_id,
                 since_last_beat_sec: round_div(now_ms - last_beat_ms, 1000),
-                via: if stale { "stale_beat" } else { "thread_claim" },
+                via: if handed {
+                    "device_handover"
+                } else if stale {
+                    "stale_beat"
+                } else {
+                    "thread_claim"
+                },
             });
         }
     }
@@ -621,6 +724,25 @@ pub async fn renew(
     Ok(out)
 }
 
+/// V10b — 늘리기가 빈손일 때: 그 임대가 다른 오퍼레이터에게 다시 주기로 끝났나([`SUPERSEDED_SQL`]). 참이면 라우트가
+/// `lease_superseded` 로 답한다 — 옛 기기가 「만료」와 「밀려남」을 가를 수 있게. 토큰·에이전트·오퍼레이터가 맞는 자기 임대만 본다.
+pub async fn superseded(
+    pool: &PgPool,
+    lease_id: &str,
+    token: &str,
+    agent_id: &str,
+    operator_id: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(SUPERSEDED_SQL)
+        .bind(lease_id)
+        .bind(sha256_hex(token))
+        .bind(agent_id)
+        .bind(operator_id)
+        .fetch_optional(pool)
+        .await?
+        .is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,6 +773,38 @@ mod tests {
         // 러너 박동 4분의 1.5배.
         assert_eq!(s.reissue_stale_ms, 6 * 60_000);
         assert_eq!(s.max_reissues, 2);
+    }
+
+    /// V10b — 꺼져 있으면 무엇이 참이어도 안 넘기고, 켜져 있어도 셋 중 하나라도 빠지면 안 넘긴다.
+    #[test]
+    fn handover_needs_the_switch_and_all_three_signals() {
+        for bits in 0..16u8 {
+            let (on, stale, claim, thread) =
+                (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+            assert_eq!(handover_ok(on, stale, claim, thread), bits == 15, "{bits}");
+        }
+        assert!(parse_handover("on") && !parse_handover("off") && !parse_handover("shadow"));
+        assert_eq!(super::super::switches::LEASE_HANDOVER.default, "off");
+        assert_eq!(
+            super::super::switches::LEASE_HANDOVER.grade,
+            super::super::switches::Grade::Card
+        );
+    }
+
+    /// V10b — 넘김 문장은 러너가 넘긴 작업 id 를 받지 않고, 살아 있는 줄만 본다.
+    #[test]
+    fn handover_sql_reads_live_rows_keyed_by_the_server() {
+        assert!(HANDOVER_CLAIM_SQL.contains("c.operator_id = $1::uuid and c.agent_id = $2::uuid"));
+        assert!(
+            HANDOVER_CLAIM_SQL.contains("c.released_at is null and c.lease_expires_at > now()")
+        );
+        assert!(!HANDOVER_CLAIM_SQL.contains("$5"));
+        assert!(HANDOVER_THREAD_SQL.contains("holder = $4 and expires_at > now()"));
+        assert!(HANDOVER_THREAD_SQL.contains("holder <> $4 and expires_at > now()"));
+        assert!(!HANDOVER_THREAD_SQL.contains("work_key"));
+        assert!(SUPERSEDED_SQL.contains("n.reissue_of = l.id"));
+        assert!(SUPERSEDED_SQL.contains("n.operator_id <> l.operator_id"));
+        assert!(SUPERSEDED_SQL.contains("l.token_hash = $2"));
     }
 
     #[test]

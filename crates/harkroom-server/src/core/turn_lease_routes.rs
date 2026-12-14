@@ -127,6 +127,9 @@ fn not_found() -> Response {
     json_err(StatusCode::NOT_FOUND, "not_found", "no such live lease")
 }
 
+/// 다른 오퍼레이터에게 다시 주기로 끝난 임대의 늘리기 답(V10b) — 오퍼레이터·러너가 이 글자로 「밀려남」을 가른다(V10c).
+pub const SUPERSEDED_CODE: &str = "lease_superseded";
+
 /// 단계 기다림의 오류 코드 — 러너 `rest.rs` 가 같은 글자로 읽는다.
 pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
 
@@ -383,7 +386,17 @@ pub async fn renew(
     };
     match lease::renew(&st.write, &id, &token, &agent_id, &operator_id).await {
         Ok(Some(at)) => no_store(ok_json(&json!({ "expiresAt": at }))),
-        Ok(None) => no_store(not_found()),
+        Ok(None) => {
+            // V10b — 다른 오퍼레이터에게 넘어가 끝난 임대면 코드로 알린다(상태는 그대로 404). 확인이 실패하면 예전 답이다.
+            match lease::superseded(&st.write, &id, &token, &agent_id, &operator_id).await {
+                Ok(true) => no_store(json_err(
+                    StatusCode::NOT_FOUND,
+                    SUPERSEDED_CODE,
+                    "this lease was reissued to another operator",
+                )),
+                _ => no_store(not_found()),
+            }
+        }
         Err(e) => internal(e),
     }
 }
