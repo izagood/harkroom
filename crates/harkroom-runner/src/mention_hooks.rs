@@ -35,6 +35,11 @@ pub trait SchedulerHooks {
 pub trait LeaseHandoff {
     fn lease(&self, cause: &str, lease_id: &str, token: &str, expires_at: &str, bg_round: bool);
     fn lease_ended(&self, cause: &str);
+    /// N2 — 끝 알림에 작업 폴더가 달라졌는지(`None` = 모름)를 같이 싣는다. 기본은 칸 없이 [`LeaseHandoff::lease_ended`].
+    fn lease_ended_marked(&self, cause: &str, workdir_changed: Option<bool>) {
+        let _ = workdir_changed;
+        self.lease_ended(cause);
+    }
     /// 임대 늘리기 박동(정본 `notifyHeartbeat` → `relay.notifySecretLeaseHeartbeat`).
     fn heartbeat(&self, cause: &str);
 }
@@ -44,7 +49,10 @@ impl LeaseHandoff for LinkClient {
         self.notify_secret_lease(cause, lease_id, token, expires_at, bg_round);
     }
     fn lease_ended(&self, cause: &str) {
-        self.notify_secret_lease_ended(cause);
+        self.notify_secret_lease_ended(cause, None);
+    }
+    fn lease_ended_marked(&self, cause: &str, workdir_changed: Option<bool>) {
+        self.notify_secret_lease_ended(cause, workdir_changed);
     }
     fn heartbeat(&self, cause: &str) {
         self.notify_secret_lease_heartbeat(cause);
@@ -82,6 +90,8 @@ struct Entry {
     transcripts: BTreeSet<PathBuf>,
     /// X5c·H6 — 서버가 이 임대에 고른 하네스·모델·effort(`lease.harness`·`lease.model`·`lease.effort`). 옛 서버·off 면 없다.
     pick: LeasePick,
+    /// N2 — 턴 시작에 뜬 작업 폴더 지문. 놓을 때 다시 떠 견준다.
+    workdir: Option<crate::workdir_mark::Started>,
 }
 
 /// X5c·H6 — 받은 임대가 실은 「이 턴은 이것으로 지어라」(하네스·모델·effort). 칸마다 없으면 지금 길(정의·스레드 지정)이다.
@@ -144,8 +154,17 @@ impl LeaseBook {
                 lease_id: lease_id.map(str::to_string),
                 transcripts: BTreeSet::new(),
                 pick: LeasePick::default(),
+                workdir: None,
             },
         );
+    }
+    /// N2 — 이 멘션의 턴 시작 지문을 적는다. 받은 임대(`Held`)에만 선다.
+    pub fn set_workdir(&self, cause: &str, started: Option<crate::workdir_mark::Started>) {
+        if let Some(e) = self.map().get_mut(cause)
+            && e.booked == Booked::Held
+        {
+            e.workdir = started;
+        }
     }
     /// X5c — 이 멘션의 임대가 실은 하네스. 다음 준비가 정의 하네스 대신 이것으로 명령을 짓는다.
     pub fn harness(&self, cause: &str) -> Option<crate::adapter::AgentHarness> {
@@ -202,15 +221,24 @@ impl LeaseBook {
     /// 칸을 빼고(박동은 여기서 멈춘다) 받은 임대였으면 기록을 가린다. 끝 알림을 보낼지(`Held` 였나) 돌려준다.
     /// 부르는 쪽(`LinkHooks` 결말, 패닉 뒤 정리)이 `true` 면 끝을 알린다.
     pub fn release(&self, cause: &str) -> bool {
+        self.release_marked(cause).0
+    }
+    /// [`LeaseBook::release`] 에 작업 폴더가 달라졌는지(N2, `None` = 모름·안 떴음)를 더한 것. 지문은 기록을 가리기 **전에** 다시
+    /// 뜬다(그 턴이 만든 worktree 를 기록에서 읽는다). 경로·지문은 돌려주지 않는다 — 한 칸만.
+    pub fn release_marked(&self, cause: &str) -> (bool, Option<bool>) {
         let Some(mut e) = self.map().remove(cause) else {
-            return false;
+            return (false, None);
         };
         drop(e.beat.take());
         if e.booked != Booked::Held {
-            return false;
+            return (false, None);
         }
+        let changed = e.workdir.take().and_then(|w| {
+            let t: Vec<PathBuf> = e.transcripts.iter().cloned().collect();
+            w.finish(&t)
+        });
         self.scrub(&e);
-        true
+        (true, changed)
     }
     /// 정본 `scrub` — 임대 폴더의 값으로 바늘을 짓고 적어 둔 기록을 가린다. 실패는 로컬 로그(경로·건수만)이고 끝 알림을 막지 않는다.
     fn scrub(&self, e: &Entry) {
@@ -298,6 +326,8 @@ pub struct LinkHooks<'a, O: LeaseHandoff, S: SchedulerHooks> {
     pub now: fn() -> u64,
     /// 이 호출이 장부에서 다룬 cause(멘션 id) — 놓을 때 쓴다. 토큰은 쥐지 않는다.
     cause: Option<String>,
+    /// N2 — 이 멘션의 스레드 열쇠(`채널/앵커`). 있으면 임대를 받을 때 작업 폴더 지문을 뜬다.
+    thread_key: Option<String>,
 }
 
 impl<'a, O: LeaseHandoff, S: SchedulerHooks> LinkHooks<'a, O, S> {
@@ -315,16 +345,24 @@ impl<'a, O: LeaseHandoff, S: SchedulerHooks> LinkHooks<'a, O, S> {
             key,
             now,
             cause: None,
+            thread_key: None,
         }
+    }
+
+    /// N2 — 작업 폴더 지문을 뜰 스레드 열쇠를 건다.
+    pub fn with_thread(mut self, thread_key: &str) -> Self {
+        self.thread_key = Some(thread_key.to_string());
+        self
     }
 
     /// 장부에서 지우고, 받은 임대였으면 끝을 알린다(정본 `release` — 거절이었으면 알릴 것이 없다).
     fn end(&mut self) {
         // 박동 멈춤 → 기록 가리기 → 끝 알림(정본 차례).
-        if let Some(cause) = self.cause.take()
-            && self.book.release(&cause)
-        {
-            self.operator.lease_ended(&cause);
+        if let Some(cause) = self.cause.take() {
+            let (held, changed) = self.book.release_marked(&cause);
+            if held {
+                self.operator.lease_ended_marked(&cause, changed);
+            }
         }
     }
 }
@@ -351,6 +389,10 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
         );
         self.book.put(cause, Booked::Held, Some(&lease.id));
         self.book.set_pick(cause, LeasePick::of(&lease));
+        if let Some(k) = self.thread_key.as_deref() {
+            self.book
+                .set_workdir(cause, crate::workdir_mark::start_for(k));
+        }
         self.cause = Some(cause.to_string());
         self.log("턴 임대를 받아 오퍼레이터에 맡겼다");
     }

@@ -174,5 +174,6 @@ pub mod turn_watch;
 pub mod turn_watch_loop;
 pub mod wake_signal;
 pub mod work_key;
+pub mod workdir_mark;
 pub mod workspace;
 pub mod workspace_trust;

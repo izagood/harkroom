@@ -74,6 +74,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_LATE_REPORT_NOTIFY` | `off` | 위임이 닫힌 뒤에 온 결과 글을 넘긴 쪽에 이어 준다 |
 | `HARKROOM_DELEGATION_THREAD` | 꺼짐 | `shadow` 면 깨움·임대에 찍힌 위임 id 를 읽어 지금의 추론(닫기·update·늦은 보고·보고처·부모)과 견주고 측정만 남긴다. 동작은 바꾸지 않는다 |
 | `HARKROOM_OBJECTIVE_LOOP` | `off` | 목적 루프. 턴 끝 판정이 꺼져 있으면 돌지 않는다 |
+| `HARKROOM_WORKDIR_PROGRESS` | 꺼짐 | `on` 이면 목적 루프가 「그 턴 동안 작업 폴더가 달라졌다」(러너가 턴 시작·끝에 뜬 지문을 견줘 임대 끝내기에 싣는 한 칸)를 진전으로 친다. 꺼져 있어도 `loop.recalled` 사건과 `turn.judged` 측정에 그 칸을 남긴다 |
 | `HARKROOM_WORK_PULL` · `HARKROOM_WORK_RUN` | 꺼짐 | 오퍼레이터가 작업판에서 좁히지 않고 일을 잡아 가는 길과 그 상태 적기 |
 
 모두 서버가 읽는다(`HARKROOM_WORK_PULL` 은 오퍼레이터도 같은 이름으로 읽고, 양쪽이 다 켜져야 돈다).

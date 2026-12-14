@@ -60,6 +60,7 @@ const p1Notice = [
   { type: 'mcp.authRejected', servers: ['example'], turnStartedAtMs: 1_700_000_000_000 },
   { type: 'secret.lease', cause: ID, leaseId: 'lease-1', token: 'example-token', expiresAt: '2026-01-01T00:00:00.000Z' },
   { type: 'secret.leaseEnded', cause: ID },
+  { type: 'secret.leaseEnded', cause: ID, workdirChanged: true },
   { type: 'secret.leaseHeartbeat', cause: ID },
   { type: 'providerLane.result', ok: true },
   { type: 'providerLane.result', ok: false, code: 'lane_unset' },
