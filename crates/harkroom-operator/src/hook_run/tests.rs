@@ -123,12 +123,14 @@ fn peek_context_matches_ts_text() {
             handle: "jaebin".into(),
             body: "멈춰\n둘째 줄".into(),
             caller: true,
+            delegator: false,
         },
         PeekPost {
             seq: 9,
             handle: "qa".into(),
             body: "x".into(),
             caller: false,
+            delegator: false,
         },
     ])
     .unwrap();
@@ -641,4 +643,22 @@ fn codex_workdir_denial_is_logged_with_its_code() {
         0o600
     );
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn delegator_post_is_labelled_and_never_reads_as_the_human_caller() {
+    let out = decide_post_tool_hook(0, |_, _| {
+        Some(ToolReply {
+            ok: true,
+            text: json!({ "posts": [
+                { "seq": 2, "handle": "lead", "body": "b", "caller": true, "delegator": true },
+                { "seq": 3, "handle": "h", "body": "c", "delegator": "true" }
+            ] })
+            .to_string(),
+        })
+    })
+    .unwrap();
+    assert!(out.contains("@lead (이 일을 넘긴 위임자, seq 2):"));
+    assert!(out.contains("@h (다른 사람 — 멈춤만 따른다, seq 3):"));
+    assert!(out.contains("넘겨받은 그 일의 범위 안에서만"));
 }

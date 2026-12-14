@@ -27,6 +27,8 @@ pub struct PeekPost {
     pub handle: String,
     pub body: String,
     pub caller: bool,
+    /// 이 턴의 일을 넘긴 위임자(에이전트)의 부름인가(V6) — 사람 글이면 늘 `false`.
+    pub delegator: bool,
 }
 
 #[derive(Clone)]
@@ -35,6 +37,8 @@ struct Cursor {
     anchor: String,
     seq: i64,
     caller_id: Option<String>,
+    /// 원인 글이 나에게 건 위임 글일 때 그 글을 쓴 계정(V6). 사람인지는 실을 때 계정 표로 가른다.
+    delegator_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -50,8 +54,30 @@ struct State {
     accounts: HashMap<String, (u64, HashMap<String, Who>)>,
 }
 
+/// 도는 턴에 위임자의 부름도 끼울지(V6) — `on` 일 때만 켠다. 기본 꺼짐.
+pub const PEEK_DELEGATOR_ENV: &str = "HARKROOM_PEEK_DELEGATOR";
+
+pub fn delegator_enabled(v: Option<&str>) -> bool {
+    v.map(str::trim) == Some("on")
+}
+
+/// 위임 글(`meta.kind = "delegation"`)이고 열린 담당(`meta.delegation.open`)에 `agent_id` 가 있는가.
+/// 두 칸 모두 서버가 `agent.call` 을 받아 적는다 — 본문 글자로는 만들 수 없다.
+fn delegates_to(row: &Value, agent_id: &str) -> bool {
+    let Some(meta) = row.get("meta") else {
+        return false;
+    };
+    meta.get("kind").and_then(Value::as_str) == Some("delegation")
+        && meta
+            .get("delegation")
+            .and_then(|d| d.get("open"))
+            .and_then(Value::as_array)
+            .is_some_and(|open| open.iter().any(|v| v.as_str() == Some(agent_id)))
+}
+
 pub struct TurnPeek {
     state: Mutex<State>,
+    delegator: bool,
     now: Box<dyn Fn() -> u64 + Send + Sync>,
 }
 
@@ -79,8 +105,15 @@ impl TurnPeek {
     pub fn new(now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         TurnPeek {
             state: Mutex::new(State::default()),
+            delegator: false,
             now: Box::new(now),
         }
+    }
+
+    /// 위임자의 부름도 싣는다(V6).
+    pub fn with_delegator(mut self, on: bool) -> Self {
+        self.delegator = on;
+        self
     }
 
     pub fn system() -> Self {
@@ -90,6 +123,9 @@ impl TurnPeek {
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0)
         })
+        .with_delegator(delegator_enabled(
+            std::env::var(PEEK_DELEGATOR_ENV).ok().as_deref(),
+        ))
     }
 
     fn accounts_of(&self, agent_id: &str, get: Get) -> Result<HashMap<String, Who>, String> {
@@ -159,11 +195,16 @@ impl TurnPeek {
                     .and_then(Value::as_str)
                     .filter(|a| *a != agent_id)
                     .map(str::to_string);
+                // 위임자는 원인 글에서만 정한다 — 이 턴이 그 위임 글로 떴을 때만 「이 일을 넘긴 이」가 분명하다.
+                let delegator_id = caller_id
+                    .clone()
+                    .filter(|_| self.delegator && delegates_to(&m, agent_id));
                 let c = Cursor {
                     channel_id: ch.to_string(),
                     anchor: anchor.to_string(),
                     seq: since_seq.max(0),
                     caller_id,
+                    delegator_id,
                 };
                 let mut st = lock(&self.state);
                 if !st.cursors.contains_key(&key) {
@@ -219,9 +260,16 @@ impl TurnPeek {
             let Some(author) = author.filter(|a| *a != agent_id) else {
                 continue;
             };
-            let Some(who) = by.get(author).filter(|w| w.human) else {
+            let Some(who) = by.get(author) else {
                 continue;
             };
+            // 사람 글은 전처럼 모두. 에이전트 글은 이 턴의 일을 넘긴 위임자가 나에게 건 위임 글만(V6).
+            let delegator = !who.human
+                && cur.delegator_id.as_deref() == Some(author)
+                && delegates_to(r, agent_id);
+            if !who.human && !delegator {
+                continue;
+            }
             let body = clip(
                 r.get("body").and_then(Value::as_str).unwrap_or(""),
                 PEEK_POST_CHARS,
@@ -235,7 +283,8 @@ impl TurnPeek {
                 seq,
                 handle: who.handle.clone(),
                 body,
-                caller: cur.caller_id.as_deref() == Some(author),
+                caller: who.human && cur.caller_id.as_deref() == Some(author),
+                delegator,
             });
         }
         Ok(out)
@@ -289,7 +338,13 @@ impl TurnPeek {
             Ok(posts) => {
                 let posts: Vec<Value> = posts
                     .into_iter()
-                    .map(|p| json!({"seq": p.seq, "handle": p.handle, "body": p.body, "caller": p.caller}))
+                    .map(|p| {
+                        let mut v = json!({"seq": p.seq, "handle": p.handle, "body": p.body, "caller": p.caller});
+                        if p.delegator {
+                            v["delegator"] = Value::Bool(true);
+                        }
+                        v
+                    })
                     .collect();
                 Some(reply(json!({ "posts": posts })))
             }
@@ -385,13 +440,15 @@ mod tests {
                     seq: 3,
                     handle: "jaebin".into(),
                     body: "a\nb".into(),
-                    caller: true
+                    caller: true,
+                    delegator: false,
                 },
                 PeekPost {
                     seq: 5,
                     handle: "other".into(),
                     body: "멈춰".into(),
-                    caller: false
+                    caller: false,
+                    delegator: false,
                 },
             ]
         );
@@ -505,5 +562,81 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    fn delegation_world(cause_meta: Value) -> impl Fn(&str, &str) -> Result<Value, String> {
+        move |_a: &str, path: &str| {
+            if path.starts_with("/messages/") {
+                Ok(
+                    json!({"id": "c1", "channelId": "ch", "threadRootId": "root",
+                          "authorId": "lead", "meta": cause_meta.clone()}),
+                )
+            } else if path == "/accounts" {
+                Ok(json!({"accounts": [
+                    {"id": "h1", "kind": "human", "handle": "jaebin"},
+                    {"id": "lead", "kind": "agent", "handle": "lead"},
+                    {"id": "peer", "kind": "agent", "handle": "peer"},
+                    {"id": "ag", "kind": "agent", "handle": "bot"}
+                ]}))
+            } else {
+                let d = |to: &str| json!({"kind": "delegation", "delegation": {"open": [to]}});
+                Ok(json!({"messages": [
+                    {"seq": 1, "kind": "user", "authorId": "lead", "body": "call", "meta": d("ag")},
+                    {"seq": 2, "kind": "user", "authorId": "lead", "body": "plain"},
+                    {"seq": 3, "kind": "user", "authorId": "lead", "body": "to peer", "meta": d("peer")},
+                    {"seq": 4, "kind": "user", "authorId": "peer", "body": "other lead", "meta": d("ag")},
+                    {"seq": 5, "kind": "user", "authorId": "h1", "body": "human"}
+                ]}))
+            }
+        }
+    }
+
+    fn open_to(agent: &str) -> Value {
+        json!({"kind": "delegation", "delegation": {"open": [agent]}})
+    }
+
+    #[test]
+    fn delegator_call_is_carried_only_when_on_and_only_from_the_turns_delegator() {
+        let l = lease("ag");
+        // 꺼짐(기본): 전과 같다 — 사람 글만.
+        let off = TurnPeek::new(|| 0);
+        let g = delegation_world(open_to("ag"));
+        let out = off.peek("r", "ag", Some("c1"), Some(&l), 0, &g).unwrap();
+        assert_eq!(out.iter().map(|p| p.seq).collect::<Vec<_>>(), vec![5]);
+        assert!(!out[0].delegator && !out[0].caller);
+
+        // 켬: 원인 글을 쓴 위임자가 나에게 건 위임 글(1)만 더 실린다 — 보통 글(2)·남에게 건 것(3)·다른 에이전트(4)는 빠진다.
+        let on = TurnPeek::new(|| 0).with_delegator(true);
+        let out = on.peek("r", "ag", Some("c1"), Some(&l), 0, &g).unwrap();
+        assert_eq!(out.iter().map(|p| p.seq).collect::<Vec<_>>(), vec![1, 5]);
+        assert!(out[0].delegator && !out[0].caller);
+        assert!(!out[1].delegator);
+    }
+
+    #[test]
+    fn no_delegator_when_cause_is_not_a_delegation_to_me() {
+        let l = lease("ag");
+        for meta in [json!({}), open_to("peer"), json!({"kind": "report"})] {
+            let on = TurnPeek::new(|| 0).with_delegator(true);
+            let g = delegation_world(meta);
+            let out = on.peek("r", "ag", Some("c1"), Some(&l), 0, &g).unwrap();
+            assert_eq!(out.iter().map(|p| p.seq).collect::<Vec<_>>(), vec![5]);
+        }
+    }
+
+    #[test]
+    fn delegator_switch_is_on_only() {
+        assert!(delegator_enabled(Some("on")));
+        assert!(delegator_enabled(Some(" on ")));
+        for v in [
+            None,
+            Some(""),
+            Some("1"),
+            Some("true"),
+            Some("ON"),
+            Some("off"),
+        ] {
+            assert!(!delegator_enabled(v));
+        }
     }
 }
