@@ -275,6 +275,7 @@ TESTS=(
   stale
   migrate
   delegation_deadline
+  report_ack
   ui_action
   automation_grant
   claim_seed
