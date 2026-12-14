@@ -75,6 +75,8 @@ pub const SERVED: &[&str] = &[
     "thread.title",
     // C7b — 스레드 이어 가기. 쓰기는 [`McpWrites::continuation`] 이 있을 때만(없으면 `unavailable`).
     "thread.continue",
+    // SW3 — 스위치 시험 열기. 쓰기는 [`McpWrites::switch_trial`] 이 있을 때만(장치가 꺼져 있으면 `trial_off`, 권한이 없으면 `unavailable`).
+    "switch.trial",
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
@@ -154,6 +156,8 @@ pub struct McpWrites {
     pub title: Option<PgPool>,
     /// `thread.continue` 쓰기 — `thread_chain::THREAD_CONTINUATION_PRIVILEGES`.
     pub continuation: Option<PgPool>,
+    /// `switch.trial`(SW3) 쓰기 — `switch_trial::SWITCH_TRIAL_PRIVILEGES` + 글 경로, 장치 스위치가 켜져 있을 때만.
+    pub switch_trial: Option<PgPool>,
     /// `thread.plan` 읽기(S5.4 A4a) — 읽기 풀에 `thread_plan_read::THREAD_PLAN_READ_PRIVILEGES` 가 다 있을 때만 참. 쓰기 풀은 쓰지 않는다.
     pub plan_read: bool,
     /// `thread.plan` 쓰기·`thread.plan.item`(S5.4 A4b2) — `plan_read` 에 더해 `plan_write::PLAN_WRITE_PRIVILEGES`.
@@ -323,6 +327,11 @@ pub async fn answer(
     }
     if tool == "thread.title" {
         return Some(super::thread_title::answer(read, writes.title.as_ref(), me, args).await);
+    }
+    if tool == "switch.trial" {
+        return Some(
+            super::switch_trial::answer(read, writes.switch_trial.as_ref(), me, args).await,
+        );
     }
     if tool == "thread.continue" {
         return Some(

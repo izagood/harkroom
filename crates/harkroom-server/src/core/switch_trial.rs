@@ -1,0 +1,858 @@
+//! SW3 — 스위치 시험: 시험 행, 시험 범위 줄, 서버 판정.
+//!
+//! 「시험 요청으로 재고 저절로 켬」 장치(안 A)의 세 번째 조각이다. 스위치 표([`super::switches`])에 **쓰는 길은 여기 하나**다.
+//!
+//! 흐름:
+//! 1. 에이전트가 `switch.trial`(키·값·시험 계정·스레드)로 시험을 연다([`open`]). 서버는 시험 행(`switch_trial`)과 **시험 범위 줄**
+//!    (`switch_value` 의 `account:<시험 계정>`)을 쓴다 — 그 값은 시험 계정이 한 일에만 보인다([`super::switches::read_for`]).
+//!    전체 값은 바뀌지 않는다.
+//! 2. 판정 루프([`tick`], 30초)가 열린 시험마다 통과 조건([`Spec`])을 센다 — **시험 계정이 시험이 열린 뒤 남긴 측정 줄**
+//!    (`measure_event`)만. 조건을 다 채우면 통과, 기한까지 못 채우면 실패다([`judge`]).
+//! 3. 닫기([`close`]): 시험 범위 줄을 걷고, 통과이고 등급이 [`Grade::Auto`] 일 때만 전체 줄을 쓴다. 등급이 카드면 쓰지 않고
+//!    `needs_card` 로 닫는다(사람 카드로 켜는 길은 이 판에 없다). 실패는 아무것도 켜지 않는다.
+//! 4. 결과는 시험을 연 스레드에 서버 줄로 남고(조건마다 필요 값·잰 값) 시험을 연 에이전트를 깨운다([`notify`]).
+//!
+//! 경계(권한):
+//! - 장치 자체가 기동 스위치 뒤에 있다([`DEVICE_ENV`] `on`, 기본 꺼짐). 꺼져 있으면 도구는 거절하고 루프는 뜨지 않는다.
+//! - 시험 계정은 배포가 정한 목록([`ACCOUNTS_ENV`], 쉼표로 가른 계정 id)에 있는 **에이전트**만 된다 — 에이전트가 아무 계정에나
+//!   시험 범위 값을 걸 수 없다.
+//! - 값은 등록부가 받는 값만, 키는 등록부에 있고 **통과 조건이 코드에 적힌**([`SPECS`]) 것만. 조건이 없는 스위치는 시험을 열 수 없다.
+//!   이 판의 [`SPECS`] 는 비어 있다 — 스위치별 조건·각본은 SW4 가 더한다.
+//! - 전체 줄을 쓰는 것은 판정 루프뿐이다. 도구는 시험 범위 줄만 쓴다. 에이전트는 자기 시험을 스스로 통과시킬 수 없다 —
+//!   세는 것은 서버가 적은 측정 줄이고, 목록의 시험 계정이 남긴 것만 센다.
+//! - 한 스위치에 열린 시험은 하나, 다시 열기는 스위치마다 24시간에 [`MAX_OPENS_PER_DAY`] 번.
+use super::audience::audience_for;
+use super::msg_post::{
+    Origin, Outcome, PostBody, PostState, channel_is_dm, iso_ms, now_ms, post_in_tx,
+};
+use super::switches::{self, Grade, Switch};
+use serde_json::{Map, Value, json};
+use sqlx::PgPool;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+/// 장치의 기동 스위치 — `on` 만 켬이다. 프로세스에서 한 번 읽는다(루프를 세울지 정한다).
+pub const DEVICE_ENV: &str = "HARKROOM_SWITCH_TRIAL";
+/// 시험 계정 목록 — 쉼표로 가른 계정 id. 비어 있으면 어떤 시험도 열 수 없다.
+pub const ACCOUNTS_ENV: &str = "HARKROOM_SWITCH_TRIAL_ACCOUNTS";
+/// 스위치 하나를 24시간에 열 수 있는 횟수.
+pub const MAX_OPENS_PER_DAY: i64 = 3;
+/// 시험 계정 목록의 상한.
+pub const MAX_TRIAL_ACCOUNTS: usize = 16;
+/// 판정 루프의 간격과 이름(advisory lock 키).
+pub const TICK: Duration = Duration::from_secs(30);
+pub const LOOP_NAME: &str = "switch.trial";
+/// 한 tick 에 보는 열린 시험 수(스위치마다 하나라 등록부 크기를 넘지 않는다).
+pub const MAX_OPEN_PER_TICK: i64 = 64;
+/// 판정 한 건 — `detail.key`·`detail.target`·`detail.verdict`(`passed`·`needs_card`·`failed`·`withdrawn`), `ref_id` 는 시험 id,
+/// `account_id` 는 시험 계정, `value` 는 통과 1·아니면 0.
+pub const KIND_SWITCH_TRIAL: &str = "switch.trial";
+
+/// 통과 조건 하나 — 시험 계정이 시험이 열린 뒤 남긴 측정 줄 가운데 `kind`(와 `detail` 의 한 칸)가 맞는 것이 `min` 개 이상.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Criterion {
+    /// 조건 이름(결과 줄에 실린다).
+    pub name: &'static str,
+    /// `measure_event.kind`.
+    pub kind: &'static str,
+    /// `detail->>칸 = 값` 이어야 세는가.
+    pub detail: Option<(&'static str, &'static str)>,
+    pub min: i64,
+}
+
+/// 스위치 하나를 한 값으로 켜는 시험의 통과 조건과 기한.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spec {
+    pub key: &'static str,
+    /// 이 조건으로 켜는 값.
+    pub target: &'static str,
+    pub criteria: &'static [Criterion],
+    /// 시험 기한(초) — 이때까지 조건을 못 채우면 실패다.
+    pub deadline_secs: i64,
+}
+
+/// 기한의 기본값과 상·하한.
+pub const DEFAULT_DEADLINE_SECS: i64 = 1800;
+pub const MIN_DEADLINE_SECS: i64 = 60;
+pub const MAX_DEADLINE_SECS: i64 = 6 * 3600;
+
+/// 시험할 수 있는 (스위치, 값)의 통과 조건. **이 판은 비어 있다** — 스위치별 조건은 SW4 가 각 스위치의 각본과 함께 더한다.
+/// 줄을 더할 때는 `key` 가 등록부에 있고 `target` 이 받는 값이고 조건이 하나 이상이어야 한다(시험이 본다).
+pub const SPECS: &[Spec] = &[];
+
+/// 그 (키, 값)의 통과 조건.
+pub fn spec_for(key: &str, target: &str) -> Option<&'static Spec> {
+    SPECS.iter().find(|s| s.key == key && s.target == target)
+}
+
+/// 조건 표가 등록부와 맞는가(순수) — 시험과 기동이 본다.
+pub fn spec_well_formed(s: &Spec) -> bool {
+    switches::find(s.key).is_some_and(|sw| sw.values.contains(&s.target) && sw.default != s.target)
+        && !s.criteria.is_empty()
+        && s.criteria
+            .iter()
+            .all(|c| c.min >= 1 && !c.kind.is_empty() && !c.name.is_empty())
+        && (MIN_DEADLINE_SECS..=MAX_DEADLINE_SECS).contains(&s.deadline_secs)
+}
+
+/// 기동 스위치 글자 → 켬(순수). `on` 만 켬이다.
+pub fn parse_device(raw: Option<&str>) -> bool {
+    raw.is_some_and(|r| r.trim().eq_ignore_ascii_case("on"))
+}
+
+/// 시험 계정 목록(순수) — uuid 꼴만, 소문자로, 겹침 없이, [`MAX_TRIAL_ACCOUNTS`] 개까지.
+pub fn parse_accounts(raw: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in raw.unwrap_or("").split(',') {
+        let p = part.trim().to_ascii_lowercase();
+        if super::channels::is_uuid(&p) && !out.contains(&p) && out.len() < MAX_TRIAL_ACCOUNTS {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// 장치 설정 — 기동 때 한 번.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Device {
+    pub on: bool,
+    pub accounts: Vec<String>,
+}
+
+pub fn device() -> &'static Device {
+    static D: OnceLock<Device> = OnceLock::new();
+    D.get_or_init(|| Device {
+        on: parse_device(std::env::var(DEVICE_ENV).ok().as_deref()),
+        accounts: parse_accounts(std::env::var(ACCOUNTS_ENV).ok().as_deref()),
+    })
+}
+
+/// 시험 장치가 쓰는 권한(쓰기 역할). 다 있을 때만 도구와 루프가 켜진다.
+pub const SWITCH_TRIAL_PRIVILEGES: &[(&str, &str)] = &[
+    ("switch_trial", "SELECT"),
+    ("switch_trial", "INSERT"),
+    ("switch_trial", "UPDATE"),
+    ("switch_value", "SELECT"),
+    ("switch_value", "INSERT"),
+    ("switch_value", "UPDATE"),
+    ("switch_value", "DELETE"),
+    // 판정이 세는 칸.
+    ("measure_event.kind", "SELECT"),
+    ("measure_event.account_id", "SELECT"),
+    ("measure_event.created_at", "SELECT"),
+    ("measure_event.detail", "SELECT"),
+    // 결과 줄 뒤의 깨움 행.
+    ("agent_wake", "INSERT"),
+    // 시험 계정이 에이전트인가.
+    ("account.id", "SELECT"),
+    ("account.kind", "SELECT"),
+];
+
+/// 시험을 열 수 없는 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// 장치가 꺼져 있다.
+    TrialOff,
+    /// 등록부에 없는 키.
+    UnknownSwitch,
+    /// 그 스위치가 받는 값이 아니다.
+    BadValue,
+    /// 그 (키, 값)의 통과 조건이 코드에 없다.
+    NoSpec,
+    /// 전체 값이 이미 그 값이다.
+    AlreadySet,
+    /// 시험 계정 목록에 없다.
+    NotTrialAccount,
+    /// 시험 계정이 에이전트가 아니다(또는 없다).
+    NotAgent,
+    /// 그 스위치의 시험이 이미 열려 있다.
+    TrialOpen,
+    /// 24시간 안에 [`MAX_OPENS_PER_DAY`] 번 열었다.
+    TooManyTrials,
+}
+
+impl Refusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Refusal::TrialOff => "trial_off",
+            Refusal::UnknownSwitch => "unknown_switch",
+            Refusal::BadValue => "bad_value",
+            Refusal::NoSpec => "no_spec",
+            Refusal::AlreadySet => "already_set",
+            Refusal::NotTrialAccount => "not_trial_account",
+            Refusal::NotAgent => "not_agent",
+            Refusal::TrialOpen => "trial_open",
+            Refusal::TooManyTrials => "too_many_trials",
+        }
+    }
+}
+
+/// DB 를 보기 전의 판정(순수) — 지난 것은 (등록부 줄, 받는 값 글자, 통과 조건).
+pub fn precheck<'a>(
+    dev: &Device,
+    specs: &'a [Spec],
+    key: &str,
+    value: &str,
+    account: &str,
+    current: impl Fn(&Switch) -> &'static str,
+) -> Result<(&'static Switch, &'static str, &'a Spec), Refusal> {
+    if !dev.on {
+        return Err(Refusal::TrialOff);
+    }
+    let sw = switches::find(key).ok_or(Refusal::UnknownSwitch)?;
+    let target = switches::accept(sw, value).ok_or(Refusal::BadValue)?;
+    let spec = specs
+        .iter()
+        .find(|s| s.key == sw.key && s.target == target && spec_well_formed(s))
+        .ok_or(Refusal::NoSpec)?;
+    if current(sw) == target {
+        return Err(Refusal::AlreadySet);
+    }
+    let account = account.trim().to_ascii_lowercase();
+    if !dev.accounts.contains(&account) {
+        return Err(Refusal::NotTrialAccount);
+    }
+    Ok((sw, target, spec))
+}
+
+/// 판정.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// 아직 조건을 못 채웠고 기한 전이다.
+    Pending,
+    Pass,
+    Fail,
+}
+
+/// 조건마다 잰 값 → 판정(순수). `counts` 는 조건 차례다 — 길이가 다르면 못 잰 조건이 있는 것이라 통과가 아니다.
+pub fn judge(criteria: &[Criterion], counts: &[i64], expired: bool) -> Verdict {
+    let met = !criteria.is_empty()
+        && criteria.len() == counts.len()
+        && criteria.iter().zip(counts).all(|(c, n)| *n >= c.min);
+    if met {
+        Verdict::Pass
+    } else if expired {
+        Verdict::Fail
+    } else {
+        Verdict::Pending
+    }
+}
+
+/// 닫힌 시험의 상태.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    /// 통과 — 전체 줄을 썼다.
+    Passed,
+    /// 통과했지만 등급이 카드라 쓰지 않았다.
+    NeedsCard,
+    Failed,
+    /// 판정 전에 걷었다(조건·등록부에서 빠진 키).
+    Withdrawn,
+}
+
+impl Closed {
+    pub fn status(self) -> &'static str {
+        match self {
+            Closed::Passed => "passed",
+            Closed::NeedsCard => "needs_card",
+            Closed::Failed => "failed",
+            Closed::Withdrawn => "withdrawn",
+        }
+    }
+}
+
+/// 판정과 등급 → 닫는 상태(순수). `Pending` 은 닫지 않는다.
+pub fn closing(v: Verdict, grade: Grade) -> Option<Closed> {
+    match (v, grade) {
+        (Verdict::Pending, _) => None,
+        (Verdict::Fail, _) => Some(Closed::Failed),
+        (Verdict::Pass, Grade::Auto) => Some(Closed::Passed),
+        (Verdict::Pass, Grade::Card) => Some(Closed::NeedsCard),
+    }
+}
+
+/// 판정 근거(순수) — 조건마다 이름·필요 값·잰 값·채웠는가. 글·핸들은 없다.
+pub fn result_json(criteria: &[Criterion], counts: &[i64]) -> Value {
+    Value::Array(
+        criteria
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let got = counts.get(i).copied();
+                json!({ "name": c.name, "kind": c.kind, "need": c.min, "got": got,
+                        "met": got.is_some_and(|g| g >= c.min) })
+            })
+            .collect(),
+    )
+}
+
+/// 결과 줄 본문(순수) — 시험을 연 에이전트가 깨어나 읽는 사유다. 조건마다 필요 값·잰 값을 싣는다.
+pub fn line_body(key: &str, target: &str, closed: Closed, result: &Value) -> String {
+    let head = match closed {
+        Closed::Passed => format!("스위치 시험 통과 — `{key}` 를 `{target}` 로 켰다(전체)"),
+        Closed::NeedsCard => format!(
+            "스위치 시험 통과 — `{key}` = `{target}` 은 등급이 카드라 켜지 않았다. 사람의 확인이 필요하다"
+        ),
+        Closed::Failed => {
+            format!("스위치 시험 실패 — `{key}` = `{target}` 을 켜지 않았다. 시험 범위는 걷었다")
+        }
+        Closed::Withdrawn => {
+            format!("스위치 시험을 걷었다 — `{key}` = `{target}` 의 통과 조건이 이 서버에 없다")
+        }
+    };
+    let rows: Vec<String> = result
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|r| {
+                    format!(
+                        "{} {}: 필요 {} · 잰 값 {}",
+                        if r["met"].as_bool() == Some(true) {
+                            "✓"
+                        } else {
+                            "✗"
+                        },
+                        r["name"].as_str().unwrap_or("?"),
+                        r["need"],
+                        r["got"]
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if rows.is_empty() {
+        head
+    } else {
+        format!("{head}\n{}", rows.join("\n"))
+    }
+}
+
+/// 결과 줄 meta(순수) — `turn.wake` 의 `wake` 꼴에 `switchTrial` 을 더한 것.
+pub fn line_meta(
+    trial: &str,
+    key: &str,
+    target: &str,
+    closed: Closed,
+    result: &Value,
+    wake_at: &str,
+) -> Map<String, Value> {
+    let mut meta = Map::new();
+    meta.insert("kind".into(), Value::from("wake"));
+    meta.insert(
+        "wake".into(),
+        json!({ "wakeAt": wake_at, "reason": format!("switch trial {} — {key}", closed.status()) }),
+    );
+    meta.insert(
+        "switchTrial".into(),
+        json!({ "id": trial, "key": key, "target": target, "status": closed.status(), "criteria": result }),
+    );
+    meta
+}
+
+/// 24시간 안에 그 스위치로 연 시험 수 — `$1` 키.
+pub const RECENT_OPENS_SQL: &str = "select count(*)::int8 from switch_trial \
+      where key = $1 and opened_at > now() - interval '24 hours'";
+/// 그 계정이 에이전트인가 — `$1` 계정.
+pub const IS_AGENT_SQL: &str =
+    "select exists (select 1 from account where id = $1::uuid and kind = 'agent')";
+/// 시험 행 — `$1` 키, `$2` 값, `$3` 시험 계정, `$4` 연 이, `$5` 채널, `$6` 스레드 뿌리, `$7` 기한(초).
+pub const INSERT_TRIAL_SQL: &str = "insert into switch_trial \
+        (key, target, account_id, opened_by, channel_id, thread_root_id, deadline_at) \
+      values ($1, $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, now() + make_interval(secs => $7::int8)) \
+      returning id::text, to_char(deadline_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')";
+/// 시험 범위 줄 — `$1` 키, `$2` 범위(`account:<id>`), `$3` 값, `$4` 적은 이.
+pub const PUT_SCOPED_SQL: &str = "insert into switch_value (key, scope, value, updated_by) \
+      values ($1, $2, $3, $4::uuid) \
+      on conflict (key, scope) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by";
+/// 열린 시험 — 오래된 것부터. 칸: id · 키 · 값 · 시험 계정 · 연 이 · 채널 · 스레드 뿌리 · 기한이 지났는가.
+pub const OPEN_TRIALS_SQL: &str = "select id::text, key, target, account_id::text, opened_by::text, channel_id::text, \
+            thread_root_id::text, deadline_at <= now() \
+       from switch_trial where status = 'open' order by opened_at limit $1";
+/// 조건 하나의 잰 값 — `$1` 시험 id, `$2` kind, `$3` detail 칸(없으면 null), `$4` 그 값.
+/// 시험 계정이 시험이 열린 뒤 남긴 줄만 센다.
+pub const COUNT_SQL: &str = "select count(*)::int8 from measure_event e join switch_trial t on t.id = $1::uuid \
+      where e.kind = $2 and e.account_id = t.account_id and e.created_at >= t.opened_at \
+        and ($3::text is null or e.detail->>$3 = $4)";
+/// 시험 닫기 — `$1` 시험 id, `$2` 상태, `$3` 근거. 열려 있을 때만 닫는다(두 번 닫지 않는다).
+pub const CLOSE_SQL: &str = "update switch_trial set status = $2, closed_at = now(), result = $3::jsonb \
+      where id = $1::uuid and status = 'open' returning id::text";
+/// 시험 범위 줄 걷기 — `$1` 키, `$2` 범위.
+pub const DROP_SCOPED_SQL: &str = "delete from switch_value where key = $1 and scope = $2";
+/// 전체 줄 쓰기 — `$1` 키, `$2` 값. 적은 이는 비운다(서버 판정기).
+pub const PUT_ALL_SQL: &str = "insert into switch_value (key, scope, value, updated_by) values ($1, 'all', $2, null) \
+      on conflict (key, scope) do update set value = excluded.value, updated_at = now(), updated_by = null";
+
+/// 연 시험.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    pub id: String,
+    pub deadline_at: String,
+}
+
+/// 시험 열기의 DB 쪽 — [`precheck`] 를 지난 뒤에 부른다. 한 거래에서 시험 행과 시험 범위 줄을 쓴다.
+#[allow(clippy::too_many_arguments)]
+pub async fn open(
+    write: &PgPool,
+    sw: &Switch,
+    target: &str,
+    spec: &Spec,
+    account: &str,
+    opener: &str,
+    channel: &str,
+    root: &str,
+) -> sqlx::Result<Result<Opened, Refusal>> {
+    let account = account.trim().to_ascii_lowercase();
+    let mut tx = write.begin().await?;
+    let is_agent: bool = sqlx::query_scalar(IS_AGENT_SQL)
+        .bind(&account)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !is_agent {
+        return Ok(Err(Refusal::NotAgent));
+    }
+    let recent: i64 = sqlx::query_scalar(RECENT_OPENS_SQL)
+        .bind(sw.key)
+        .fetch_one(&mut *tx)
+        .await?;
+    if recent >= MAX_OPENS_PER_DAY {
+        return Ok(Err(Refusal::TooManyTrials));
+    }
+    let row: (String, String) = match sqlx::query_as(INSERT_TRIAL_SQL)
+        .bind(sw.key)
+        .bind(target)
+        .bind(&account)
+        .bind(opener)
+        .bind(channel)
+        .bind(root)
+        .bind(spec.deadline_secs)
+        .fetch_one(&mut *tx)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("23505") => {
+            return Ok(Err(Refusal::TrialOpen));
+        }
+        Err(e) => return Err(e),
+    };
+    sqlx::query(PUT_SCOPED_SQL)
+        .bind(sw.key)
+        .bind(switches::account_scope(&account))
+        .bind(target)
+        .bind(opener)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Ok(Opened {
+        id: row.0,
+        deadline_at: row.1,
+    }))
+}
+
+/// 열린 시험 한 줄.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenTrial {
+    pub id: String,
+    pub key: String,
+    pub target: String,
+    pub account_id: String,
+    pub opened_by: Option<String>,
+    pub channel_id: String,
+    pub thread_root_id: String,
+    pub expired: bool,
+}
+
+/// 닫힌 시험 — 결과 줄을 세우는 데 쓴다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settled {
+    pub trial: OpenTrial,
+    pub closed: Closed,
+    pub result: Value,
+}
+
+/// 시험 하나 닫기 — 한 거래에서 상태·시험 범위 줄·(통과이고 저절로일 때만) 전체 줄. 이미 닫혔으면 `false`.
+pub async fn close(
+    write: &PgPool,
+    t: &OpenTrial,
+    closed: Closed,
+    result: &Value,
+) -> sqlx::Result<bool> {
+    let mut tx = write.begin().await?;
+    let hit: Option<String> = sqlx::query_scalar(CLOSE_SQL)
+        .bind(&t.id)
+        .bind(closed.status())
+        .bind(result.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+    if hit.is_none() {
+        return Ok(false);
+    }
+    sqlx::query(DROP_SCOPED_SQL)
+        .bind(&t.key)
+        .bind(switches::account_scope(&t.account_id))
+        .execute(&mut *tx)
+        .await?;
+    if closed == Closed::Passed {
+        sqlx::query(PUT_ALL_SQL)
+            .bind(&t.key)
+            .bind(&t.target)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// 판정 한 바퀴 — 열린 시험마다 세고, 닫을 것은 닫는다. 닫은 시험들을 돌려준다(결과 줄은 부른 쪽이 세운다).
+/// `specs` 는 통과 조건 표다(운영은 [`SPECS`], 시험은 제 표를 준다).
+pub async fn judge_open(write: &PgPool, specs: &[Spec]) -> sqlx::Result<Vec<Settled>> {
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+        bool,
+    );
+    let rows: Vec<Row> = sqlx::query_as(OPEN_TRIALS_SQL)
+        .bind(MAX_OPEN_PER_TICK)
+        .fetch_all(write)
+        .await?;
+    let open = rows.into_iter().map(|r| OpenTrial {
+        id: r.0,
+        key: r.1,
+        target: r.2,
+        account_id: r.3,
+        opened_by: r.4,
+        channel_id: r.5,
+        thread_root_id: r.6,
+        expired: r.7,
+    });
+    let mut out = Vec::new();
+    for t in open {
+        let sw = switches::find(&t.key);
+        let spec = specs
+            .iter()
+            .find(|s| s.key == t.key && s.target == t.target && spec_well_formed(s));
+        let (closed, result) = match (sw, spec) {
+            (Some(sw), Some(spec)) if switches::accept(sw, &t.target).is_some() => {
+                let mut counts = Vec::with_capacity(spec.criteria.len());
+                for c in spec.criteria {
+                    let n: i64 = sqlx::query_scalar(COUNT_SQL)
+                        .bind(&t.id)
+                        .bind(c.kind)
+                        .bind(c.detail.map(|d| d.0))
+                        .bind(c.detail.map(|d| d.1))
+                        .fetch_one(write)
+                        .await?;
+                    counts.push(n);
+                }
+                let Some(closed) = closing(judge(spec.criteria, &counts, t.expired), sw.grade)
+                else {
+                    continue;
+                };
+                (closed, result_json(spec.criteria, &counts))
+            }
+            _ => (Closed::Withdrawn, Value::Array(Vec::new())),
+        };
+        if close(write, &t, closed, &result).await? {
+            super::measure::record(super::measure::Event {
+                kind: KIND_SWITCH_TRIAL,
+                account_id: Some(t.account_id.clone()),
+                channel_id: Some(t.channel_id.clone()),
+                thread_root_id: Some(t.thread_root_id.clone()),
+                ref_id: Some(t.id.clone()),
+                value: Some(i64::from(matches!(
+                    closed,
+                    Closed::Passed | Closed::NeedsCard
+                ))),
+                detail: Some(
+                    json!({ "key": t.key, "target": t.target, "verdict": closed.status() }),
+                ),
+            });
+            out.push(Settled {
+                trial: t,
+                closed,
+                result,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// 예약 행 — `$1` 담당, `$2` 채널, `$3` 결과 줄, `$4` 깨울 시각.
+const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at) \
+     values ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz)";
+
+/// 결과 줄 + 시험을 연 에이전트 깨움. 작성자는 시험을 연 에이전트다(한도 대기 줄과 같은 꼴 — 사람 글 갈래를 타지 않고,
+/// 깨어난 턴은 사람 턴으로 읽히지 않는다). 연 이가 지워졌으면 줄을 세우지 않는다(`false`).
+pub async fn notify(st: &PostState, s: &Settled) -> sqlx::Result<bool> {
+    let Some(opener) = s.trial.opened_by.as_deref() else {
+        return Ok(false);
+    };
+    let channel = s.trial.channel_id.as_str();
+    let wake_at = iso_ms(now_ms());
+    let audience = audience_for(&st.write, channel).await?.to_json();
+    let is_dm = channel_is_dm(&st.write, channel).await?;
+    let input = PostBody {
+        body: line_body(&s.trial.key, &s.trial.target, s.closed, &s.result),
+        attachment_ids: Vec::new(),
+        thread_root: Some(s.trial.thread_root_id.clone()),
+        also_in_channel: false,
+    };
+    let origin = Origin {
+        ui: None,
+        meta: line_meta(
+            &s.trial.id,
+            &s.trial.key,
+            &s.trial.target,
+            s.closed,
+            &s.result,
+            &wake_at,
+        ),
+        wake: true,
+        server_notice: true,
+        no_mentions: true,
+        ..Origin::default()
+    };
+    let posted = post_in_tx(
+        st, channel, opener, true, &input, None, &audience, is_dm, &origin,
+    )
+    .await?;
+    let Outcome::Posted { row, .. } = posted else {
+        return Ok(false);
+    };
+    let Some(message) = serde_json::from_str::<Value>(&row)
+        .ok()
+        .and_then(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+    else {
+        return Ok(false);
+    };
+    sqlx::query(WAKE_SQL)
+        .bind(opener)
+        .bind(channel)
+        .bind(&message)
+        .bind(&wake_at)
+        .execute(&st.write)
+        .await?;
+    Ok(true)
+}
+
+/// 루프의 tick 하나 — 판정하고, 닫은 시험마다 결과 줄을 세운다. 줄을 못 세워도 닫힘은 남는다(로그 한 줄).
+pub async fn tick(st: &PostState, specs: &[Spec]) -> sqlx::Result<usize> {
+    let settled = judge_open(&st.write, specs).await?;
+    for s in &settled {
+        match notify(st, s).await {
+            Ok(true) => {}
+            Ok(false) => eprintln!(
+                "front: switch trial {} closed — no line (opener gone or post refused)",
+                s.closed.status()
+            ),
+            Err(e) => eprintln!(
+                "front: switch trial {} closed — line failed ({})",
+                s.closed.status(),
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
+    Ok(settled.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::switches::{CRED_NO_BUSY, WAIT_BASIS};
+
+    const ACC: &str = "11111111-1111-4111-8111-111111111111";
+    const CRIT: &[Criterion] = &[
+        Criterion {
+            name: "refused",
+            kind: "objective.wait_basis",
+            detail: Some(("verdict", "refused")),
+            min: 1,
+        },
+        Criterion {
+            name: "seen",
+            kind: "objective.wait_basis",
+            detail: None,
+            min: 2,
+        },
+    ];
+    const SPEC: Spec = Spec {
+        key: "HARKROOM_WAIT_BASIS",
+        target: "on",
+        criteria: CRIT,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+    };
+
+    fn dev() -> Device {
+        Device {
+            on: true,
+            accounts: vec![ACC.to_owned()],
+        }
+    }
+
+    #[test]
+    fn the_shipped_spec_table_is_well_formed() {
+        for s in SPECS {
+            assert!(spec_well_formed(s), "{}", s.key);
+        }
+        assert!(spec_well_formed(&SPEC));
+        // 기본값으로 「켜는」 시험·조건 없는 시험·등록부 밖 키는 꼴이 아니다.
+        assert!(!spec_well_formed(&Spec {
+            target: "off",
+            ..SPEC
+        }));
+        assert!(!spec_well_formed(&Spec {
+            criteria: &[],
+            ..SPEC
+        }));
+        assert!(!spec_well_formed(&Spec {
+            key: "HARKROOM_OBJECTIVE_LOOP",
+            ..SPEC
+        }));
+        assert!(!spec_well_formed(&Spec {
+            deadline_secs: 5,
+            ..SPEC
+        }));
+    }
+
+    #[test]
+    fn the_device_is_on_only_with_on_and_accounts_are_uuids() {
+        assert!(parse_device(Some(" ON ")));
+        for off in [None, Some(""), Some("1"), Some("true"), Some("shadow")] {
+            assert!(!parse_device(off), "{off:?}");
+        }
+        assert_eq!(
+            parse_accounts(Some(&format!(" {ACC}, nope ,{},{ACC}", ACC.to_uppercase()))),
+            vec![ACC.to_owned()]
+        );
+        assert!(parse_accounts(None).is_empty());
+    }
+
+    #[test]
+    fn precheck_refuses_in_order() {
+        let specs = [SPEC];
+        let off = |_: &Switch| "off";
+        let chk = |d: &Device, s: &[Spec], k: &str, v: &str, a: &str| {
+            precheck(d, s, k, v, a, off)
+                .map(|(sw, t, _)| (sw.key, t))
+                .map_err(Refusal::code)
+        };
+        assert_eq!(
+            chk(&Device::default(), &specs, WAIT_BASIS.key, "on", ACC),
+            Err("trial_off")
+        );
+        assert_eq!(
+            chk(&dev(), &specs, "HARKROOM_OBJECTIVE_LOOP", "on", ACC),
+            Err("unknown_switch")
+        );
+        assert_eq!(
+            chk(&dev(), &specs, WAIT_BASIS.key, "shadow", ACC),
+            Err("bad_value")
+        );
+        // 조건이 코드에 없는 스위치·값은 열 수 없다 — 운영 표(비어 있다)로는 아무것도 못 연다.
+        assert_eq!(
+            chk(&dev(), SPECS, WAIT_BASIS.key, "on", ACC),
+            Err("no_spec")
+        );
+        assert_eq!(
+            chk(&dev(), &specs, CRED_NO_BUSY.key, "on", ACC),
+            Err("no_spec")
+        );
+        assert_eq!(
+            chk(&dev(), &specs, WAIT_BASIS.key, "off", ACC),
+            Err("no_spec")
+        );
+        assert_eq!(
+            chk(
+                &dev(),
+                &specs,
+                WAIT_BASIS.key,
+                "on",
+                "22222222-2222-4222-8222-222222222222"
+            ),
+            Err("not_trial_account")
+        );
+        assert_eq!(
+            chk(&dev(), &specs, WAIT_BASIS.key, " On ", &ACC.to_uppercase()),
+            Ok((WAIT_BASIS.key, "on"))
+        );
+        let on = |_: &Switch| "on";
+        assert_eq!(
+            precheck(&dev(), &specs, WAIT_BASIS.key, "on", ACC, on)
+                .map(|_| ())
+                .map_err(Refusal::code),
+            Err("already_set")
+        );
+    }
+
+    #[test]
+    fn judge_passes_only_when_every_criterion_is_met() {
+        assert_eq!(judge(CRIT, &[1, 2], false), Verdict::Pass);
+        assert_eq!(judge(CRIT, &[5, 9], true), Verdict::Pass);
+        assert_eq!(judge(CRIT, &[0, 2], false), Verdict::Pending);
+        assert_eq!(judge(CRIT, &[1, 1], true), Verdict::Fail);
+        // 못 잰 조건이 있으면 통과가 아니다.
+        assert_eq!(judge(CRIT, &[1], false), Verdict::Pending);
+        assert_eq!(judge(CRIT, &[1], true), Verdict::Fail);
+        assert_eq!(judge(&[], &[], false), Verdict::Pending);
+        assert_eq!(judge(&[], &[], true), Verdict::Fail);
+    }
+
+    #[test]
+    fn only_auto_grade_is_written_on_pass() {
+        assert_eq!(closing(Verdict::Pass, Grade::Auto), Some(Closed::Passed));
+        assert_eq!(closing(Verdict::Pass, Grade::Card), Some(Closed::NeedsCard));
+        assert_eq!(closing(Verdict::Fail, Grade::Auto), Some(Closed::Failed));
+        assert_eq!(closing(Verdict::Fail, Grade::Card), Some(Closed::Failed));
+        assert_eq!(closing(Verdict::Pending, Grade::Auto), None);
+    }
+
+    #[test]
+    fn the_result_line_names_need_and_got() {
+        let r = result_json(CRIT, &[1, 0]);
+        assert_eq!(r[0]["met"], true);
+        assert_eq!(r[1]["met"], false);
+        let body = line_body("HARKROOM_WAIT_BASIS", "on", Closed::Failed, &r);
+        assert!(body.contains("실패") && body.contains("✓ refused: 필요 1 · 잰 값 1"));
+        assert!(body.contains("✗ seen: 필요 2 · 잰 값 0"));
+        let meta = line_meta(
+            "t1",
+            "HARKROOM_WAIT_BASIS",
+            "on",
+            Closed::Failed,
+            &r,
+            "2026-01-01T00:00:00.000Z",
+        );
+        assert_eq!(meta["kind"], "wake");
+        assert_eq!(meta["switchTrial"]["status"], "failed");
+        assert!(line_body("K", "on", Closed::Passed, &r).contains("켰다"));
+        assert!(line_body("K", "on", Closed::NeedsCard, &r).contains("카드"));
+    }
+
+    /// 쓰는 문장이 닿는 표·칸은 권한 목록에 있다.
+    #[test]
+    fn privileges_cover_the_tables_the_sql_touches() {
+        let has = |t: &str, p: &str| {
+            SWITCH_TRIAL_PRIVILEGES
+                .iter()
+                .any(|(a, b)| *a == t && *b == p)
+        };
+        for p in ["SELECT", "INSERT", "UPDATE"] {
+            assert!(has("switch_trial", p));
+        }
+        for p in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
+            assert!(has("switch_value", p));
+        }
+        for c in ["kind", "account_id", "created_at", "detail"] {
+            assert!(
+                COUNT_SQL.contains(&format!("e.{c}"))
+                    && has(&format!("measure_event.{c}"), "SELECT")
+            );
+        }
+        // 전체 줄을 쓰는 문장은 닫기에서만 쓴다 — 도구가 쓰는 줄은 시험 범위다.
+        assert!(PUT_ALL_SQL.contains("'all'") && !PUT_SCOPED_SQL.contains("'all'"));
+    }
+}

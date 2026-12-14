@@ -1,18 +1,21 @@
-//! SW1·SW2 — 스위치 등록부, 스위치 표의 메모리 사본, 읽기 함수 하나.
+//! SW1~SW3 — 스위치 등록부, 스위치 표의 메모리 사본, 읽기 함수.
 //!
 //! 「시험 요청으로 재고 저절로 켬」 장치(안 A: 실행 중 스위치 표 + 서버 판정기)의 앞 두 조각이다. 값의 출처는 둘이고 차례는
-//! **스위치 표(`switch_value`) → env → 기본값**이다. 표가 비어 있으면(이 판은 표에 쓰는 길이 없다) 동작은 env 만 읽던 때와 같다.
+//! **스위치 표(`switch_value`) → env → 기본값**이다. 표가 비어 있으면 동작은 env 만 읽던 때와 같다. 표에 쓰는 길은 시험 장치
+//! ([`super::switch_trial`]) 하나다.
 //!
 //! - 등록부([`REGISTRY`]): 이 길로 읽는 스위치의 키·받는 값·기본값·등급. 등록부에 없는 키는 이 길로 읽지 못한다([`find`]) —
 //!   표에 그런 키의 줄이 있어도 사본에 싣지 않는다.
 //! - 읽기([`read`]): 지금 유효한 값 — 받는 값 가운데 하나를 돌려준다([`effective`]). 표의 글자가 받는 값이 아니면 그 줄은 없는
 //!   것으로 보고 env 로 넘어간다. env 가 없거나 모르는 글자면 기본값이다([`resolve`]).
 //!   env 는 프로세스에서 한 번만 읽는다(파드가 뜬 뒤 바뀌지 않는다, `env_once` 와 같은 약속).
-//! - 사본([`reload`]): 표의 전체 범위 줄(`scope = 'all'`)을 읽어 프로세스 안에 쥔다. 기동 때 한 번, 그 뒤 30초마다
+//! - 시험 범위([`read_for`]): 표의 `account:<계정 id>` 줄은 그 계정이 한 일에만 그 값을 준다 — 시험이 열린 동안만 있다.
+//!   계정을 아는 자리에서 [`read_for`] 로 읽어야 그 줄이 보인다. [`read`] 는 전체 범위만 본다.
+//! - 사본([`reload`]): 표의 전체 범위 줄(`scope = 'all'`)과 시험 범위 줄을 읽어 프로세스 안에 쥔다. 기동 때 한 번, 그 뒤 30초마다
 //!   ([`spawn_refresh`]), 그리고 표가 바뀌었다는 알림([`SWITCH_CHANNEL`], 표의 트리거가 보낸다)이 오면 다시 읽는다. 읽기가
 //!   실패하면 쥐고 있던 사본을 그대로 둔다(표가 아직 없으면 빈 사본 = env 만). 요청 길은 DB 를 읽지 않는다.
-//! - 등급([`Grade`]): 시험을 통과했을 때 사람 카드 없이 켜도 되는가. 이 판에서는 아무도 읽지 않는다 — 켜는 장치가 아직 없다.
-//!   등급을 코드에 두는 까닭은 PR 에서 검토받기 위해서다.
+//! - 등급([`Grade`]): 시험을 통과했을 때 사람 카드 없이 켜도 되는가. 판정 루프([`super::switch_trial`])가 읽는다 — `Auto` 만
+//!   전체 줄을 쓴다. 등급을 코드에 두는 까닭은 PR 에서 검토받기 위해서다.
 //!
 //! 값의 뜻(무엇이 켬인가)은 스위치를 쓰는 모듈의 판정 함수가 그대로 가진다(`parse_wait_switch`·`parse_scope`·
 //! `workdir_note::parse_switch`). 여기는 「어느 글자가 지금 값인가」만 답한다.
@@ -166,15 +169,51 @@ pub fn effective(sw: &Switch, table: Option<&str>, env: Option<&str>) -> &'stati
 pub const SWITCH_CHANNEL: &str = "harkroom_switch";
 /// 알림이 없어도 이 간격으로 다시 읽는다(알림을 놓쳤거나 듣는 연결이 끊겼을 때의 상한).
 pub const REFRESH_EVERY: Duration = Duration::from_secs(30);
-/// 사본을 읽는 데 필요한 권한(읽기 역할). 서버는 이 표에 쓰지 않는다.
+/// 사본을 읽는 데 필요한 권한(읽기 역할). 쓰는 길은 시험 장치([`super::switch_trial`])뿐이다.
 pub const SWITCH_READ_PRIVILEGES: &[(&str, &str)] = &[("switch_value", "SELECT")];
-/// 사본이 읽는 줄 — 전체 범위만. 줄 수는 등록부 크기를 넘을 일이 없지만 상한을 둔다.
-const LOAD_SQL: &str = "select key, value from switch_value where scope = 'all' limit 1000";
+/// 사본이 읽는 줄 — 전체 범위와 시험 범위. 전체 줄은 등록부 크기를, 시험 줄은 열린 시험 수(스위치마다 하나)를 넘을 일이 없지만
+/// 상한을 둔다.
+const LOAD_SQL: &str = "select key, scope, value from switch_value order by key, scope limit 2000";
+/// 시험 범위 줄의 `scope` 앞머리 — 뒤는 계정 id(소문자 uuid)다.
+pub const ACCOUNT_SCOPE_PREFIX: &str = "account:";
+
+/// 한 계정의 시험 범위 글자(순수) — 계정 id 는 소문자로 맞춘다.
+pub fn account_scope(account_id: &str) -> String {
+    format!(
+        "{ACCOUNT_SCOPE_PREFIX}{}",
+        account_id.trim().to_ascii_lowercase()
+    )
+}
 
 /// 표의 사본 — 등록부에 있는 키이고 받는 값인 줄만 쥔다(키·값 모두 등록부의 글자다).
-fn copy() -> &'static RwLock<HashMap<&'static str, &'static str>> {
-    static COPY: OnceLock<RwLock<HashMap<&'static str, &'static str>>> = OnceLock::new();
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TableCopy {
+    /// 전체 범위 줄.
+    pub all: HashMap<&'static str, &'static str>,
+    /// 시험 범위 줄 — (키, 계정 id 소문자) → 값.
+    pub scoped: HashMap<(&'static str, String), &'static str>,
+}
+
+fn copy() -> &'static RwLock<TableCopy> {
+    static COPY: OnceLock<RwLock<TableCopy>> = OnceLock::new();
     COPY.get_or_init(RwLock::default)
+}
+
+/// 표에서 읽은 줄들(키·범위·값) → 사본(순수). 등록부에 없는 키, 받는 값이 아닌 글자, 모르는 범위는 버린다.
+pub fn accepted_copy(rows: &[(String, String, String)]) -> TableCopy {
+    let mut out = TableCopy::default();
+    for (k, scope, v) in rows {
+        let Some(sw) = find(k) else { continue };
+        let Some(val) = accept(sw, v) else { continue };
+        if scope == "all" {
+            out.all.insert(sw.key, val);
+        } else if let Some(acc) = scope.strip_prefix(ACCOUNT_SCOPE_PREFIX)
+            && super::channels::is_uuid(acc)
+        {
+            out.scoped.insert((sw.key, acc.to_ascii_lowercase()), val);
+        }
+    }
+    out
 }
 
 /// 표에서 읽은 줄들 → 사본에 실을 것(순수). 등록부에 없는 키와 받는 값이 아닌 글자는 버린다.
@@ -187,11 +226,11 @@ pub fn accepted_rows(rows: &[(String, String)]) -> HashMap<&'static str, &'stati
         .collect()
 }
 
-/// 표를 다시 읽어 사본을 갈아 끼운다. 실패하면 쥐고 있던 사본을 그대로 둔다. 돌려주는 값은 사본에 실린 줄 수다.
+/// 표를 다시 읽어 사본을 갈아 끼운다. 실패하면 쥐고 있던 사본을 그대로 둔다. 돌려주는 값은 사본에 실린 **전체 범위** 줄 수다.
 pub async fn reload(pool: &PgPool) -> Result<usize, sqlx::Error> {
-    let rows: Vec<(String, String)> = sqlx::query_as(LOAD_SQL).fetch_all(pool).await?;
-    let next = accepted_rows(&rows);
-    let n = next.len();
+    let rows: Vec<(String, String, String)> = sqlx::query_as(LOAD_SQL).fetch_all(pool).await?;
+    let next = accepted_copy(&rows);
+    let n = next.all.len();
     *copy().write().unwrap_or_else(|p| p.into_inner()) = next;
     Ok(n)
 }
@@ -239,12 +278,34 @@ pub fn read(sw: &Switch) -> &'static str {
     let from_table = copy()
         .read()
         .unwrap_or_else(|p| p.into_inner())
+        .all
         .get(sw.key)
         .copied();
     if let Some(v) = from_table {
         return v;
     }
     from_env()[i]
+}
+
+/// 그 계정이 한 일에 유효한 값 — 그 계정의 시험 범위 줄 → 전체([`read`]). 계정을 모르면 [`read`] 와 같다.
+/// 시험 범위 줄은 시험이 열린 동안만 있으므로, 시험이 없으면 어느 계정에게나 [`read`] 와 같은 답이다.
+pub fn read_for(sw: &Switch, account_id: Option<&str>) -> &'static str {
+    if let Some(acc) = account_id {
+        let Some(key) = find(sw.key).map(|s| s.key) else {
+            return sw.default;
+        };
+        let acc = acc.trim().to_ascii_lowercase();
+        let scoped = copy()
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .scoped
+            .get(&(key, acc))
+            .copied();
+        if let Some(v) = scoped {
+            return v;
+        }
+    }
+    read(sw)
 }
 
 /// 기동 때 한 번 읽어 둔다(`routes::router`).
@@ -335,6 +396,32 @@ mod tests {
         let m = accepted_rows(&rows);
         assert_eq!(m.len(), 1);
         assert_eq!(m.get("HARKROOM_WAIT_BASIS"), Some(&"on"));
+    }
+
+    /// SW3 — 시험 범위 줄은 전체 줄과 따로 쥔다. 모르는 범위·계정 꼴이 아닌 것·등록부 밖 키는 버린다.
+    #[test]
+    fn the_copy_splits_all_and_account_scopes() {
+        let acc = "11111111-1111-4111-8111-111111111111";
+        let row = |k: &str, s: &str, v: &str| (k.to_owned(), s.to_owned(), v.to_owned());
+        let c = accepted_copy(&[
+            row("HARKROOM_WAIT_BASIS", "all", "off"),
+            row("HARKROOM_WAIT_BASIS", &account_scope(acc), " ON "),
+            row("HARKROOM_PROGRESS_SCOPE", &account_scope(acc), "everything"),
+            row("HARKROOM_PROGRESS_SCOPE", "account:someone", "work"),
+            row("HARKROOM_PROGRESS_SCOPE", "trial", "work"),
+            row("HARKROOM_OBJECTIVE_LOOP", &account_scope(acc), "on"),
+        ]);
+        assert_eq!(c.all.len(), 1);
+        assert_eq!(c.all.get("HARKROOM_WAIT_BASIS"), Some(&"off"));
+        assert_eq!(c.scoped.len(), 1);
+        assert_eq!(
+            c.scoped.get(&("HARKROOM_WAIT_BASIS", acc.to_owned())),
+            Some(&"on")
+        );
+        assert_eq!(
+            account_scope(" 11111111-1111-4111-8111-11111111AAAA "),
+            "account:11111111-1111-4111-8111-11111111aaaa"
+        );
     }
 
     #[test]

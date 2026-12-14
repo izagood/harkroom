@@ -229,6 +229,7 @@ pub mod settings_rest;
 pub mod split_collect;
 pub mod step_up_end;
 pub mod step_up_open;
+pub mod switch_trial;
 pub mod switches;
 pub mod text_mention_wake;
 pub mod thread_continuation;
