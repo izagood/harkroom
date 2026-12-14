@@ -599,3 +599,135 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
     );
     assert_eq!(count(&admin, CARDS, &[&root]).await, 0);
 }
+
+/// N1 — 일 단위 지문(`State::mark_work`)은 이 작업의 턴이 남긴 것만 본다: 옆 일의 글·같은 본문 되풀이·남의 계획 단계로는
+/// 바뀌지 않고, 스레드 지문(`State::mark`)은 예전처럼 그 스레드의 움직임 전부로 바뀐다.
+#[tokio::test]
+async fn work_scoped_mark_moves_only_with_what_this_works_turns_left() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let human = one(
+        &admin,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &["ol_n1_human"],
+    )
+    .await;
+    const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
+    let agent = one(&admin, AGENT, &["ol_n1_agent"]).await;
+    let other = one(&admin, AGENT, &["ol_n1_other"]).await;
+    let op = one(
+        &admin,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5(random()::text)) returning id::text",
+        &[&human, "ol-n1-op"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["ol-n1", &human],
+    )
+    .await;
+    for member in [&human, &agent, &other] {
+        exec(
+            &admin,
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+            &[&ch, member],
+        )
+        .await;
+    }
+    let e = Env {
+        admin: admin.clone(),
+        human,
+        agent,
+        op,
+        ch,
+    };
+    let t = e.turn(true).await;
+    e.says(&t, "{}").await;
+    // 켠 루프의 턴 끝 판정이 이 작업에 `turn.judged`(원인 글 포함)를 남긴다 — 그것이 「이 작업의 턴」이다.
+    e.finish(&t, Switch::On).await;
+    let marks = || async {
+        let s = peek(&admin, &t.work, &e.agent).await.unwrap().unwrap();
+        (s.mark, s.mark_work)
+    };
+    // 그 스레드에 담당이 쓴 글 — `$3` 본문, `$4` 그 글을 낸 턴의 원인 글.
+    const POST: &str = "insert into message(channel_id, author_id, body, kind, thread_root_id, cause_message_id) \
+         values ($1::uuid, $2::uuid, $3, 'user', $5::uuid, $4::uuid)";
+    let (thread0, work0) = marks().await;
+
+    // ① 옆 일의 턴(다른 원인 글)이 쓴 글 — 스레드 지문만 바뀐다.
+    let elsewhere = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'other call', 'user') returning id::text",
+        &[&e.ch, &e.human],
+    )
+    .await;
+    exec(
+        &admin,
+        POST,
+        &[&e.ch, &e.agent, "from another call", &elsewhere, &t.cause],
+    )
+    .await;
+    let (thread1, work1) = marks().await;
+    assert_ne!(thread1, thread0);
+    assert_eq!(
+        work1, work0,
+        "a neighbour turn's post is not this work's progress"
+    );
+
+    // ② 이 작업의 턴이 쓴 새 글 — 일 단위 지문이 바뀐다.
+    exec(
+        &admin,
+        POST,
+        &[&e.ch, &e.agent, "step done", &t.cause, &t.cause],
+    )
+    .await;
+    let (_, work2) = marks().await;
+    assert_ne!(work2, work1);
+
+    // ③ 같은 본문을 다시 올림 — 스레드 지문은 바뀌고 일 단위 지문은 그대로다.
+    let (thread2, _) = marks().await;
+    exec(
+        &admin,
+        POST,
+        &[&e.ch, &e.agent, "step done", &t.cause, &t.cause],
+    )
+    .await;
+    let (thread3, work3) = marks().await;
+    assert_ne!(thread3, thread2);
+    assert_eq!(work3, work2, "a repeated body is not progress");
+
+    // ④ 계획판 — 이 담당의 단계가 생기면 바뀌고, 남의 단계만 고치면(판 번호는 오른다) 그대로, 내 단계를 고치면 바뀐다.
+    exec(
+        &admin,
+        "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, jsonb_build_object('goal', 'g', 'steps', \
+           jsonb_build_array(jsonb_build_object('id', 's1', 'title', 'mine', 'state', 'pending', 'assigneeId', $3::text), \
+                             jsonb_build_object('id', 's2', 'title', 'theirs', 'state', 'pending', 'assigneeId', $4::text))))",
+        &[&t.cause, &e.ch, &e.agent, &other],
+    )
+    .await;
+    let (thread4, work4) = marks().await;
+    assert_ne!(work4, work3);
+    exec(
+        &admin,
+        "update thread_plan set rev = rev + 1, doc = jsonb_set(doc, '{steps,1,state}', '\"active\"') where root_id = $1::uuid",
+        &[&t.cause],
+    )
+    .await;
+    let (thread5, work5) = marks().await;
+    assert_ne!(thread5, thread4);
+    assert_eq!(
+        work5, work4,
+        "someone else's step is not this work's progress"
+    );
+    exec(
+        &admin,
+        "update thread_plan set rev = rev + 1, doc = jsonb_set(doc, '{steps,0,state}', '\"active\"') where root_id = $1::uuid",
+        &[&t.cause],
+    )
+    .await;
+    assert_ne!(marks().await.1, work5);
+}
