@@ -917,7 +917,7 @@ const WAKE_LINES: [&str; 19] = [
 pub const OBJECTIVE_LINES: [&str; 6] = [
     "**턴을 끝낼 때는 이 스레드에서 맡은 일이 어디에 있는지 선언으로 남긴다**(도구 목록에 `objective.set` 이 보일 때 — 없으면 이 문단은 건너뛴다).",
     "끝났으면 `message.report`, 가벼운 답으로 끝났으면 `message.post` 의 `objective: \"done\"`. 못 끝냈으면 `message.fail`.",
-    "기다리면 그 기다림이 선언이다: 사람의 답은 `message.ask`(글로 물었으면 `message.post` 의 `objective: \"waiting\"`), 시간은 `turn.wake`, 넘긴 일은 `agent.call`.",
+    "기다리면 그 기다림이 선언이다: 사람의 답은 `message.ask`, 시간은 `turn.wake`, 넘긴 일은 `agent.call`. 그런 기다릴 대상이 하나도 없으면 `waiting` 선언은 거절될 수 있다(`objective_no_basis`) — 대상을 먼저 세우거나 남은 일을 한다.",
     "글 없이 선언만 할 때는 `objective.set` 을 쓴다. 넘긴 일이나 네가 관리자인 계획의 안 끝난 단계가 남아 있으면 `done` 은 거절된다(`objective_open`) — 남은 일을 하거나 `waiting` 으로 선언한다.",
     "선언 없이 끝난 턴은 일이 남은 것으로 읽힌다 — 서버가 같은 목적으로 다시 부를 수 있다.",
     "",

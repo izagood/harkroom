@@ -6,12 +6,16 @@
 //!   ([`crate::core::objective_loop`], `HARKROOM_OBJECTIVE_LOOP`)가 읽는다 — `waiting` 은 기다릴 근거, 뿌리 작업의 `done` 은 닫음이고,
 //!   루프가 `on` 일 때 선언 없이 끝난 턴은 「끝나지 않음」으로 읽혀 다시 불릴 수 있다.
 //! - 불변식 하나: `done` 은 목적 아래 열린 것이 있으면 받지 않는다([`refusal`]) — 내가 맡은 열린 작업 아래 안 끝난 작업 ·
-//!   내가 넘긴 열린 위임(자기 조각 제외) · 내가 관리자인 이 스레드 계획의 안 끝난 단계. `waiting` 은 검사 없이 받는다.
+//!   내가 넘긴 열린 위임(자기 조각 제외) · 내가 관리자인 이 스레드 계획의 안 끝난 단계.
+//! - 불변식 둘(V1, [`WAIT_SWITCH_ENV`] 가 `on` 일 때): `waiting` 은 기다릴 근거가 하나도 없으면 받지 않는다([`wait_refusal_text`]) —
+//!   근거는 열린 카드 · 걸린 예약 · 넘긴 열린 위임 · 아래 안 끝난 작업 · 열린 PR 감시([`WaitBasis`]). 스위치가 꺼져 있으면 받되
+//!   「근거가 있었는가」를 측정 한 줄([`KIND_WAIT_BASIS`])로 남긴다. 근거를 못 읽으면 받는다(막지 않는다).
 //! - 읽는 것은 전부 `(스레드, 나)` 로 묶인다 — 남의 작업·남의 계획은 보지 않는다. 사건은 본문 없이 선언 값과 글 id 만 싣는다.
 //! - 쓰기(`objective.set` 의 사건 한 줄)는 [`enable`] 로 받은 풀로만 한다 — [`OBJECTIVE_PRIVILEGES`] 가 다 있을 때 `main.rs` 가 켠다.
 //!   안 켜졌으면 `objective.set` 은 `objective_unavailable` 로 답한다(글의 `objective` 칸은 글 쓰기 풀만 쓰므로 그대로 된다).
 use super::tools::{err, uuid_arg};
 use crate::auth::Account;
+use crate::core::measure;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::OnceLock;
@@ -190,17 +194,124 @@ pub async fn open_under(pool: &PgPool, thread: &str, agent: &str) -> sqlx::Resul
     })
 }
 
-/// `done` 이면 불변식을 본다 — 막히면 거절 답. `waiting` 은 늘 `None`.
+/// V1 스위치 — `on` 이면 근거 없는 `waiting` 선언을 거절하고, 목적 루프가 그런 선언을 기다림으로 읽지 않는다. 기본 꺼짐.
+pub const WAIT_SWITCH_ENV: &str = "HARKROOM_WAIT_BASIS";
+/// `waiting` 선언 한 건의 측정 — `value` 는 근거가 하나도 없으면 1, `detail.enforced`(거절했는가)·`detail.basis`(근거 다섯 칸).
+pub const KIND_WAIT_BASIS: &str = "objective.wait_basis";
+/// 근거 없는 `waiting` 거절 코드.
+pub const CODE_NO_BASIS: &str = "objective_no_basis";
+
+/// 스위치 글자 → 켜졌는가(순수). `on` 만 켬이다 — 없거나 모르는 값은 꺼짐. 앞뒤 공백·대소문자는 가리지 않는다.
+pub fn parse_wait_switch(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
+}
+
+/// 환경에서 읽은 V1 스위치(프로세스에 한 번 읽는다).
+pub fn wait_enforced() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| parse_wait_switch(std::env::var(WAIT_SWITCH_ENV).ok().as_deref()))
+}
+
+/// 기다릴 근거 — 하나라도 있으면 `waiting` 은 근거 있는 기다림이다.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WaitBasis {
+    /// 사람에게 건 열린 카드.
+    pub ask: bool,
+    /// 걸린 예약(`turn.wake`).
+    pub wake: bool,
+    /// 내가 넘긴 열린 위임.
+    pub sub_delegation: bool,
+    /// 내 열린 작업 아래 안 끝난 작업.
+    pub child_work: bool,
+    /// 열린 PR 감시.
+    pub pr_watch: bool,
+}
+
+impl WaitBasis {
+    pub fn any(self) -> bool {
+        self.ask || self.wake || self.sub_delegation || self.child_work || self.pr_watch
+    }
+}
+
+/// 근거 없는 `waiting` 의 거절 답(순수) — 까닭과 다음에 할 수 있는 일을 적는다.
+pub fn wait_refusal_text() -> String {
+    let v = json!({ "error": {
+        "code": CODE_NO_BASIS,
+        "message": "objective \"waiting\" 을 받지 않았다 — 이 스레드에 네가 기다릴 대상이 없다(열린 카드 · 걸린 예약 · 넘긴 일 · PR 감시가 \
+    하나도 없다). 사람의 답을 기다리면 message.ask 카드를 세우고, 시간을 기다리면 turn.wake, 넘긴 일을 기다리면 agent.call, PR 을 \
+    기다리면 pr.watch 를 먼저 건다. 기다릴 것이 없으면 남은 일을 하거나 message.report · message.fail 로 매듭짓는다. \
+    이대로 턴을 끝내면 같은 목적으로 다시 불린다",
+    }});
+    super::respond::text_result(&v.to_string())
+}
+
+/// 기다릴 근거를 읽는다.
+pub async fn wait_basis(pool: &PgPool, thread: &str, agent: &str) -> sqlx::Result<WaitBasis> {
+    let (ask, wake, sub_delegation, child_work, pr_watch): (bool, bool, bool, bool, bool) =
+        sqlx::query_as(crate::core::turn_end_judge::WAIT_BASIS_SQL)
+            .bind(thread)
+            .bind(agent)
+            .fetch_one(pool)
+            .await?;
+    Ok(WaitBasis {
+        ask,
+        wake,
+        sub_delegation,
+        child_work,
+        pr_watch,
+    })
+}
+
+/// `waiting` 선언 한 건의 측정 줄(순수) — id·갈래뿐이다(본문은 싣지 않는다).
+pub fn wait_event(thread: &str, agent: &str, b: WaitBasis, enforce: bool) -> measure::Event {
+    measure::Event {
+        kind: KIND_WAIT_BASIS,
+        account_id: Some(agent.to_owned()),
+        thread_root_id: Some(thread.to_owned()),
+        value: Some(i64::from(!b.any())),
+        detail: Some(json!({
+            "enforced": enforce && !b.any(),
+            "basis": { "ask": b.ask, "wake": b.wake, "subDelegation": b.sub_delegation,
+                       "childWork": b.child_work, "prWatch": b.pr_watch },
+        })),
+        ..Default::default()
+    }
+}
+
+/// 선언의 불변식을 본다 — 막히면 거절 답. `done` 은 목적 아래 열린 것, `waiting` 은 기다릴 근거([`wait_enforced`] 일 때만 막는다).
 pub async fn refusal(
     pool: &PgPool,
     thread: &str,
     agent: &str,
     o: Objective,
 ) -> sqlx::Result<Option<String>> {
-    if o != Objective::Done {
-        return Ok(None);
+    refusal_with(pool, thread, agent, o, wait_enforced()).await
+}
+
+/// [`refusal`] 에 V1 스위치 값을 넘긴 것 — 시험이 환경 없이 두 갈래를 본다. `waiting` 의 근거 읽기가 실패하면 받는다(오류 갈래만
+/// 로그에 남긴다) — 선언은 기록이고, 근거 없는 기다림은 턴 끝에 목적 루프가 다시 본다.
+pub async fn refusal_with(
+    pool: &PgPool,
+    thread: &str,
+    agent: &str,
+    o: Objective,
+    enforce: bool,
+) -> sqlx::Result<Option<String>> {
+    if o == Objective::Done {
+        return Ok(refusal_text(open_under(pool, thread, agent).await?));
     }
-    Ok(refusal_text(open_under(pool, thread, agent).await?))
+    let b = match wait_basis(pool, thread, agent).await {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!(
+                "objective: wait basis read skipped ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            );
+            return Ok(None);
+        }
+    };
+    measure::record(wait_event(thread, agent, b, enforce));
+    Ok((enforce && !b.any()).then(wait_refusal_text))
 }
 
 static POOL: OnceLock<PgPool> = OnceLock::new();
@@ -344,6 +455,75 @@ mod tests {
     }
 
     #[test]
+    fn wait_switch_is_on_only_for_on() {
+        for (raw, want) in [
+            (None, false),
+            (Some(""), false),
+            (Some("off"), false),
+            (Some("shadow"), false),
+            (Some("1"), false),
+            (Some("on"), true),
+            (Some(" ON "), true),
+        ] {
+            assert_eq!(parse_wait_switch(raw), want, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn wait_basis_any_and_event_and_refusal() {
+        assert!(!WaitBasis::default().any());
+        let each = [
+            WaitBasis {
+                ask: true,
+                ..Default::default()
+            },
+            WaitBasis {
+                wake: true,
+                ..Default::default()
+            },
+            WaitBasis {
+                sub_delegation: true,
+                ..Default::default()
+            },
+            WaitBasis {
+                child_work: true,
+                ..Default::default()
+            },
+            WaitBasis {
+                pr_watch: true,
+                ..Default::default()
+            },
+        ];
+        for b in each {
+            assert!(b.any(), "{b:?}");
+            // 근거가 있으면 스위치와 무관하게 0 · 거절 아님.
+            for enforce in [false, true] {
+                let e = wait_event(U, U, b, enforce);
+                assert_eq!(e.value, Some(0));
+                assert_eq!(e.detail.as_ref().unwrap()["enforced"], false);
+            }
+        }
+        // 근거가 없으면 값 1 — 거절은 스위치가 켜졌을 때만.
+        let off = wait_event(U, U, WaitBasis::default(), false);
+        let on = wait_event(U, U, WaitBasis::default(), true);
+        assert_eq!((off.kind, off.value), (KIND_WAIT_BASIS, Some(1)));
+        assert_eq!(off.detail.as_ref().unwrap()["enforced"], false);
+        assert_eq!(on.detail.as_ref().unwrap()["enforced"], true);
+        assert_eq!(on.detail.as_ref().unwrap()["basis"]["prWatch"], false);
+        assert_eq!(on.thread_root_id.as_deref(), Some(U));
+        // 거절 답은 코드와 다음에 할 수 있는 일을 싣는다.
+        let v: Value = serde_json::from_str(&wait_refusal_text()).unwrap();
+        let inner: Value = serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(inner["error"]["code"], CODE_NO_BASIS);
+        let msg = inner["error"]["message"].as_str().unwrap();
+        for word in ["message.ask", "turn.wake", "agent.call", "다시 불린다"] {
+            assert!(msg.contains(word), "{word}");
+        }
+    }
+
+    const U: &str = "00000000-0000-4000-8000-000000000001";
+
+    #[test]
     fn parse_needs_channel_thread_and_value() {
         const U: &str = "00000000-0000-4000-8000-000000000001";
         assert!(parse(&json!({"channelId": U, "threadRootId": U, "objective": "done"})).is_some());
@@ -357,7 +537,11 @@ mod tests {
 
     #[test]
     fn statements_are_scoped_to_thread_and_agent() {
-        for sql in [OPEN_UNDER_SQL, MY_OPEN_WORK_SQL] {
+        for sql in [
+            OPEN_UNDER_SQL,
+            MY_OPEN_WORK_SQL,
+            crate::core::turn_end_judge::WAIT_BASIS_SQL,
+        ] {
             assert!(sql.contains("$1::uuid") && sql.contains("$2::uuid"));
             let low = sql.to_lowercase();
             assert!(!low.contains("update ") && !low.contains("delete "));
