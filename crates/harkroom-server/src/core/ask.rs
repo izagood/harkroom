@@ -331,6 +331,18 @@ async fn answer_ask_row(
     if !woken && !quiet {
         wake_asker(conn, LABEL, author.as_deref(), actor, id, "ask_answered").await;
     }
+    // V4 — 카드가 계획 단계에 이어져 있으면 그 단계의 담당도(스위치). 「목적 닫기」 답이면 건너뛴다.
+    if !quiet {
+        super::ask_step_wake::after_answer(
+            conn,
+            LABEL,
+            id,
+            author.as_deref(),
+            actor,
+            skip_wake_if_inbox_for,
+        )
+        .await;
+    }
     message_by_id(&mut *conn, id).await
 }
 
@@ -1024,7 +1036,7 @@ pub const WOKEN_SQL: &str =
     "select exists(select 1 from inbox where account_id = $1::uuid and message_id = $2::uuid)";
 
 /// 돌릴 문장 — 에이전트는 깨움 행, 사람은 inbox 줄에서 본다([`super::wake_only::INBOX_SHAPE`]).
-fn woken_sql() -> &'static str {
+pub(crate) fn woken_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
         super::wake_only::alone(WOKEN_SQL, super::wake_source::BARE_FROM, " ei where ", 1)

@@ -78,12 +78,13 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_WAIT_BASIS` | 꺼짐 | `on` 이면 기다릴 대상(열린 카드·예약·넘긴 일·PR 감시)이 없는 `waiting` 선언을 그 자리에서 거절하고(`objective_no_basis`), 목적 루프가 그런 선언만으로는 쉬지 않고 다시 부른다. 꺼져 있어도 선언마다 근거가 있었는지 측정(`objective.wait_basis`)은 남긴다 |
 | `HARKROOM_PROGRESS_SCOPE` | `thread` | 목적 루프가 진전을 가리는 지문의 범위. `work` 면 그 작업의 턴이 남긴 것만 센다(옆 일의 움직임·같은 본문 되풀이·남이 고친 계획판 단계는 진전이 아니다. 계획판 칸은 단계 고침 기록 `thread_plan_step_edit` 에서 읽는다) |
 | `HARKROOM_NO_PROGRESS_WAKE` | 꺼짐 | `on` 이면 넘겨받은 쪽의 「진행 소식」(결과 글이 아닌 글이 턴 끝·60초 조용 뒤 넘긴 쪽에 가던 update)으로는 넘긴 쪽을 깨우지 않는다. 결말(보고·실패·늦은 보고)·멈춤 알림·물음(`expect: "reply"` 의 첫 답·카드·`agent.call`)은 그대로 깨운다. 글은 스레드에 남고 넘긴 쪽은 다음에 깨어날 때 작업 사실 줄에서 본다. 꺼져 있어도 update 마다 측정(`delegation.update` — 진행 소식인가·깨웠는가)은 남긴다 |
+| `HARKROOM_ASK_STEP_WAKE` | 꺼짐 | `on` 이면 계획 단계에 이어진 선택 카드(`message.ask` 의 `planStepId`)에 답이 달릴 때, 카드를 세운 에이전트뿐 아니라 그 단계의 담당(끝나지 않은 단계 · 카드 쓴 이와 다른 에이전트)도 같은 사유(`ask_answered`)로 깨운다. 그 채널이 담당에게 보이고 답한 사람이 그 채널에서 담당을 부를 수 있을 때만이다. 꺼져 있어도 단계마다 판정을 측정(`ask.step_wake`)에 남긴다 — `outcome = off` 가 「담당이 따로 있었는데 안 깨운」 건수다 |
 | `HARKROOM_REPORT_ACK` | 꺼짐 | `on` 이면 담당의 보고로 「보고됨」이 된 위임 의무를, 그 보고가 선 뒤에 시작한 위임자의 턴이 끝날 때 「받음」으로 닫는다(취소·실패 글로 끝난 턴, 그 턴이 같은 담당에게 새 위임을 낸 의무는 그대로). 닫힌 까닭은 위임자 닫기와 같은 `delegator_close` 이고 측정 `delegation.report_ack` 로 가른다. 꺼져 있어도 닫혔을 건수는 그 측정에 남는다(`detail.mode`). **켜기 전에 `HARKROOM_LATE_REPORT_NOTIFY=on` 을 먼저 켠다** — 닫힌 뒤 담당의 후속 보고는 늦은 보고 길로만 위임자에게 닿아서, 그 스위치가 꺼져 있으면 조용히 닿지 않는다. 켜져 있어도 닫힌 지 6시간(`LATE_REPORT_WINDOW_SEC`)을 넘은 후속은 닿지 않는다. 등록부(`core/switches.rs`)로 읽고 등급은 카드다 |
 | `HARKROOM_WORK_PULL` · `HARKROOM_WORK_RUN` | 꺼짐 | 오퍼레이터가 작업판에서 좁히지 않고 일을 잡아 가는 길과 그 상태 적기 |
 
 모두 서버가 읽는다(`HARKROOM_WORK_PULL` 은 오퍼레이터도 같은 이름으로 읽고, 양쪽이 다 켜져야 돈다).
 
-`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY`·`HARKROOM_NO_PROGRESS_WAKE`·`HARKROOM_REPORT_ACK` 여섯은 스위치 등록부(`core/switches.rs`)의
+`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY`·`HARKROOM_NO_PROGRESS_WAKE`·`HARKROOM_ASK_STEP_WAKE`·`HARKROOM_REPORT_ACK` 일곱은 스위치 등록부(`core/switches.rs`)의
 읽기 함수 하나로 읽는다. 등록부는 키·받는 값·기본값·등급(시험을 통과하면 사람 카드 없이 켜도 되는가 — `HARKROOM_CRED_NO_BUSY`·`HARKROOM_REPORT_ACK` 둘이 카드)을 적는다.
 
 값의 출처는 둘이고 차례는 **스위치 표(`switch_value`) → env → 기본값**이다.

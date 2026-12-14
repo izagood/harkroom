@@ -86,6 +86,15 @@ pub const NO_PROGRESS_WAKE: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// V4 — `on` 이면 계획 단계에 이어진 카드에 답이 달릴 때 그 단계의 담당(카드 쓴 이와 다른 에이전트)도 깨운다.
+/// 깨움 문(채널 보임·답한 사람이 부를 수 있음)은 그대로 탄다 — 권한·비밀·머지 범위는 넓히지 않는다.
+pub const ASK_STEP_WAKE: Switch = Switch {
+    key: "HARKROOM_ASK_STEP_WAKE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// V5 — `on` 이면 보고된 의무를 그 보고를 받은 위임자의 턴이 끝날 때 「받음」으로 닫는다(`report_ack`).
 /// **켜기 전에 `HARKROOM_LATE_REPORT_NOTIFY=on` 이 먼저다** — 닫힌 뒤 담당이 올리는 후속 보고는 늦은 보고 길
 /// (`late_report`)로만 위임자에게 닿는데, 그 스위치가 꺼져 있으면 조용히 닿지 않고, 켜져 있어도 닫힌 지
@@ -105,6 +114,7 @@ pub const REGISTRY: &[Switch] = &[
     WORKDIR_PROGRESS,
     CRED_NO_BUSY,
     NO_PROGRESS_WAKE,
+    ASK_STEP_WAKE,
     REPORT_ACK,
 ];
 
@@ -274,7 +284,9 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 6);
+        assert_eq!(REGISTRY.len(), 7);
+        assert_eq!(ASK_STEP_WAKE.key, "HARKROOM_ASK_STEP_WAKE");
+        assert_eq!(ASK_STEP_WAKE.default, "off");
     }
 
     /// N2 — `mark` 는 받는 값이지만 진전에 치는 값은 아니다.

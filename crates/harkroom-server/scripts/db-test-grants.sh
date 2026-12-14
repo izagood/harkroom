@@ -349,6 +349,7 @@ TESTS=(
   delegation_no_turn_notice
   review_verdict
   ask_late_answer
+  ask_step_wake
   path_wait
   merge_scope
   text_mention_fanout
