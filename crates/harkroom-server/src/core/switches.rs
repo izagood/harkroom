@@ -79,11 +79,15 @@ pub const CRED_NO_BUSY: Switch = Switch {
 };
 
 /// V5 — `on` 이면 보고된 의무를 그 보고를 받은 위임자의 턴이 끝날 때 「받음」으로 닫는다(`report_ack`).
+/// **켜기 전에 `HARKROOM_LATE_REPORT_NOTIFY=on` 이 먼저다** — 닫힌 뒤 담당이 올리는 후속 보고는 늦은 보고 길
+/// (`late_report`)로만 위임자에게 닿는데, 그 스위치가 꺼져 있으면 조용히 닿지 않고, 켜져 있어도 닫힌 지
+/// `LATE_REPORT_WINDOW_SEC`(6시간)를 넘으면 닿지 않는다. 그 스위치는 등록부 밖이라 판정기가 이 앞 조건을 보지 못한다 —
+/// 그래서 등급은 카드다.
 pub const REPORT_ACK: Switch = Switch {
     key: "HARKROOM_REPORT_ACK",
     values: &["off", "on"],
     default: "off",
-    grade: Grade::Auto,
+    grade: Grade::Card,
 };
 
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
@@ -260,6 +264,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.key, "HARKROOM_CRED_NO_BUSY");
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
+        assert_eq!(REPORT_ACK.grade, Grade::Card);
         assert_eq!(REGISTRY.len(), 5);
     }
 
