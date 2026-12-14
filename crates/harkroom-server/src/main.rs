@@ -6880,6 +6880,12 @@ async fn enable_cred_tier(pool: &sqlx::PgPool) {
                 if mode == ct::Mode::On { "on" } else { "shadow" }
             );
             ct::enable(mode);
+            // N3 — 「바쁨」 규칙(임대 수 ≥ 풀의 계정 수면 기다림)을 걷었는지 한 줄(운영에서 로그로 확인한다).
+            eprintln!(
+                "front: credential busy rule {} ({})",
+                if ct::no_busy() { "dropped" } else { "kept" },
+                ct::NO_BUSY_ENV
+            );
             // X5b — 하네스 집합으로 고르기(`on` 일 때만 쓰인다). 권한이 없으면 첫 하네스 하나로 고른다(지금 그대로) — 기동은 막지 않는다.
             match write::missing_in(pool, ct::HARNESS_PICK_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => {

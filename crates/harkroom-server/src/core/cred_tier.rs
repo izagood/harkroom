@@ -17,6 +17,8 @@
 //! 3. `T*` = 「어디서든 쓸 수 있는」 줄이 있는 가장 앞 단계. 없으면 [`Tier::Exhausted`] — 지금 고르기로 돌아가 한도 대기 길이 받는다.
 //! 4. `T*` 안에서 이 기기에서 쓸 수 있고 바쁘지 않은(살아 있는 임대 수 < 용량) 줄 중 점수가 가장 높은 줄. 점수 =
 //!    `usable − 임대 수 / 용량`(같으면 목록 순서). 하나도 없으면 [`Tier::Wait`] — **다음 단계로 넘기지 않는다**(바쁨은 기다림, D1 카드 답).
+//!    N3 — [`NO_BUSY_ENV`] 가 `on` 이면 「바쁨」을 보지 않는다(임대 수는 점수에만 남는다): 남는 기다림은 「`T*` 줄이 이 기기에
+//!    없음」 하나다. 선호 ⓪ 의 `busy` 빗나감도 나지 않는다. 기본은 꺼짐(지금 그대로).
 //! 5. `T*` 가 목록의 가장 앞 단계보다 뒤면 넘김이다 — 가장 앞 단계 첫 줄에서 넘어온 것으로 [`super::cred_failover::Over`] 를 단다
 //!    (부르는 쪽이 스레드 시스템 줄·감사를 남긴다).
 //!
@@ -205,11 +207,44 @@ fn fits_anywhere(r: &TierRow, operator_id: &str, lease_channel: Option<&str>) ->
     }
 }
 
-fn busy(r: &TierRow) -> bool {
+/// N3 — 「바쁨」 규칙을 걷는 스위치. `on` 이면 「그 풀로 도는 턴 수 ≥ 그 풀의 계정 수」를 바쁨으로 보지 않는다
+/// (구독 풀은 한도가 막힌 것이 아니면 바쁨이 없다). 없음·그 밖의 값은 꺼짐 — 지금 그대로다.
+pub const NO_BUSY_ENV: &str = "HARKROOM_CRED_NO_BUSY";
+
+/// 스위치 글자(순수) — `on` 만 켠다.
+pub fn parse_no_busy(raw: Option<&str>) -> bool {
+    raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() == Some("on")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 시험이 스위치를 그 스레드에서만 바꾼다(프로세스 값은 한 번 읽으면 굳는다).
+    static NO_BUSY_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// 「바쁨」 규칙을 걷었나(프로세스에 한 번 읽는다).
+pub fn no_busy() -> bool {
+    #[cfg(test)]
+    if let Some(v) = NO_BUSY_TEST.with(|c| c.get()) {
+        return v;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| parse_no_busy(crate::env_once::get(&crate::env_once::CRED_NO_BUSY)))
+}
+
+/// 바쁨 판정(순수) — 살아 있는 임대 수 ≥ 용량. 규칙을 걷었으면(`no_busy`) 늘 거짓이다. 용량을 모르면 바쁘지 않다.
+pub fn busy_with(r: &TierRow, no_busy: bool) -> bool {
+    if no_busy {
+        return false;
+    }
     match r.capacity {
         Some(c) => r.leases >= i64::from(c.max(0)),
         None => false,
     }
+}
+
+fn busy(r: &TierRow) -> bool {
+    busy_with(r, no_busy())
 }
 
 /// 점수 — 높을수록 먼저. 용량을 모르면 1 로 본다.
@@ -377,6 +412,9 @@ pub fn event(
             "lines": rows.len(),
             "here": rows.iter().filter(|r| r.here).count(),
             "limited": rows.iter().filter(|r| r.limited_here.is_some()).count(),
+            // N3 — 옛 규칙으로 바쁜(임대 수 ≥ 용량) 이 기기 줄 수와, 그 규칙을 걷었는지. 걷기 전·후를 이 두 칸으로 견준다.
+            "busy": rows.iter().filter(|r| r.here && busy_with(r, false)).count(),
+            "noBusy": no_busy(),
         })),
     }
 }
@@ -1292,6 +1330,124 @@ mod tests {
         a.leases = 2;
         let z = row("z", "pool", 2);
         assert_eq!(pick(&[a, z], OP, None), Tier::Wait { t_star: 1 });
+    }
+
+    /// N3 — 스위치를 그 시험 스레드에서만 바꾸고 끝나면 되돌린다.
+    fn with_no_busy<T>(on: bool, f: impl FnOnce() -> T) -> T {
+        NO_BUSY_TEST.with(|c| c.set(Some(on)));
+        let out = f();
+        NO_BUSY_TEST.with(|c| c.set(None));
+        out
+    }
+
+    #[test]
+    fn no_busy_switch_reads_only_on() {
+        assert!(parse_no_busy(Some("on")));
+        assert!(parse_no_busy(Some(" ON ")));
+        for off in [
+            None,
+            Some(""),
+            Some("off"),
+            Some("shadow"),
+            Some("1"),
+            Some("true"),
+        ] {
+            assert!(!parse_no_busy(off), "{off:?}");
+        }
+        assert_eq!(NO_BUSY_ENV, "HARKROOM_CRED_NO_BUSY");
+    }
+
+    #[test]
+    fn no_busy_lets_a_full_first_tier_line_take_the_turn() {
+        let mut a = row("a", "pool", 1);
+        a.leases = 2; // 용량 2 — 옛 규칙으로는 바쁨
+        let z = row("z", "pool", 2);
+        let rows = [a, z];
+        // 꺼짐: 지금 그대로 기다린다.
+        assert_eq!(
+            with_no_busy(false, || pick(&rows, OP, None)),
+            Tier::Wait { t_star: 1 }
+        );
+        // 켬: 그 줄로 돈다 — 다음 단계로 넘기지도 않는다.
+        let t = with_no_busy(true, || pick(&rows, OP, None));
+        assert_eq!(picked(&t).as_deref(), Some("a"));
+        assert!(matches!(
+            t,
+            Tier::Use {
+                t_star: 1,
+                over: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn no_busy_keeps_leases_in_the_score_only() {
+        let mut a = row("a", "pool", 1);
+        a.leases = 3; // 2 − 3/2 = 0.5
+        let mut b = row("b", "pool", 1);
+        b.leases = 2; // 2 − 2/2 = 1.0
+        let t = with_no_busy(true, || pick(&[a, b], OP, None));
+        assert_eq!(picked(&t).as_deref(), Some("b"), "덜 쓰인 줄이 먼저다");
+    }
+
+    #[test]
+    fn no_busy_still_waits_when_the_line_is_not_on_this_device() {
+        let mut a = row("a", "pool", 1);
+        a.here = false;
+        a.leases = 2;
+        let z = row("z", "pool", 2);
+        assert_eq!(
+            with_no_busy(true, || pick(&[a, z], OP, None)),
+            Tier::Wait { t_star: 1 },
+            "남는 기다림은 「이 기기에 없음」 하나다"
+        );
+    }
+
+    #[test]
+    fn no_busy_still_skips_a_limited_line() {
+        let mut a = row("a", "pool", 1);
+        a.leases = 2;
+        a.limited_here = Some(Limit::Quota);
+        let mut b = row("b", "pool", 1);
+        b.leases = 2;
+        let t = with_no_busy(true, || pick(&[a, b], OP, None));
+        assert_eq!(
+            picked(&t).as_deref(),
+            Some("b"),
+            "한도 표지는 그대로 거른다"
+        );
+    }
+
+    #[test]
+    fn no_busy_preference_hits_a_full_line() {
+        let mut p = row("p", "pool", 1);
+        p.leases = 2;
+        let rows = [row("a", "pool", 1), p];
+        let pref = Pref {
+            credential_id: Some("p".into()),
+            harness: None,
+        };
+        assert_eq!(
+            with_no_busy(false, || prefer(&rows, &pref, OP, None)),
+            Err(Miss::Busy)
+        );
+        assert_eq!(with_no_busy(true, || prefer(&rows, &pref, OP, None)), Ok(1));
+    }
+
+    #[test]
+    fn event_counts_old_rule_busy_lines_either_way() {
+        let mut a = row("a", "pool", 1);
+        a.leases = 2;
+        let rows = [a, row("b", "pool", 1)];
+        for on in [false, true] {
+            let d = with_no_busy(on, || {
+                let t = pick(&rows, OP, None);
+                event("ag", None, None, Mode::On, &rows, &t).detail.unwrap()
+            });
+            assert_eq!(d["busy"], 1);
+            assert_eq!(d["noBusy"], on);
+        }
     }
 
     #[test]
