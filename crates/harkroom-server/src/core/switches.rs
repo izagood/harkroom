@@ -78,6 +78,14 @@ pub const CRED_NO_BUSY: Switch = Switch {
     grade: Grade::Card,
 };
 
+/// V3 — `on` 이면 위임 담당의 「진행 소식」(결과 글이 아닌 턴 끝 update)으로는 위임자를 깨우지 않는다. 결말·막힘·물음은 그대로 깨운다.
+pub const NO_PROGRESS_WAKE: Switch = Switch {
+    key: "HARKROOM_NO_PROGRESS_WAKE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// V5 — `on` 이면 보고된 의무를 그 보고를 받은 위임자의 턴이 끝날 때 「받음」으로 닫는다(`report_ack`).
 /// **켜기 전에 `HARKROOM_LATE_REPORT_NOTIFY=on` 이 먼저다** — 닫힌 뒤 담당이 올리는 후속 보고는 늦은 보고 길
 /// (`late_report`)로만 위임자에게 닿는데, 그 스위치가 꺼져 있으면 조용히 닿지 않고, 켜져 있어도 닫힌 지
@@ -96,6 +104,7 @@ pub const REGISTRY: &[Switch] = &[
     PROGRESS_SCOPE,
     WORKDIR_PROGRESS,
     CRED_NO_BUSY,
+    NO_PROGRESS_WAKE,
     REPORT_ACK,
 ];
 
@@ -265,7 +274,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 5);
+        assert_eq!(REGISTRY.len(), 6);
     }
 
     /// N2 — `mark` 는 받는 값이지만 진전에 치는 값은 아니다.
@@ -314,6 +323,16 @@ mod tests {
         let m = accepted_rows(&rows);
         assert_eq!(m.len(), 1);
         assert_eq!(m.get("HARKROOM_WAIT_BASIS"), Some(&"on"));
+    }
+
+    #[test]
+    fn the_progress_wake_switch_is_off_by_default() {
+        assert_eq!(NO_PROGRESS_WAKE.key, "HARKROOM_NO_PROGRESS_WAKE");
+        assert_eq!(NO_PROGRESS_WAKE.default, "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some("1")), "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some("true")), "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some(" On ")), "on");
+        assert_eq!(find("HARKROOM_NO_PROGRESS_WAKE"), Some(&NO_PROGRESS_WAKE));
     }
 
     #[test]
