@@ -159,6 +159,8 @@ struct Sql {
     root_of: String,
     root_author: String,
     deleg_pending: String,
+    /// V8 `on` — 같은 문장을 찍힌 의무 하나(`$4`)로 좁힌 것.
+    deleg_pending_one: String,
     close_open: String,
     close_open_on_reply: String,
     close_item_v0: String,
@@ -326,6 +328,11 @@ fn sql() -> &'static Sql {
                 .expect("chat_approval_guard_words"),
             root_of: frag("post_thread_root_of"),
             deleg_pending: frag("delegation_v2_update_pending"),
+            deleg_pending_one: format!(
+                "{}{}",
+                frag("delegation_v2_update_pending"),
+                super::delegation_shadow::NARROW_SUFFIX
+            ),
             close_open: frag("close_reply_open"),
             close_open_on_reply: frag("close_reply_open_on_reply"),
             close_item_v0: frag("close_reply_item_v0"),
@@ -1420,32 +1427,64 @@ pub(crate) async fn post_tx(
             }
         }
         if on && !had_open {
-            let pending = sqlx::query(s.deleg_pending.as_str())
-                .bind(author)
-                .bind(r)
-                .bind(&id)
-                .execute(&mut *tx)
-                .await?;
+            // V8 — 찍힌 위임 id 읽기(스위치 `HARKROOM_DELEGATION_THREAD`, 에이전트 글만). `on` 이고 찍힌 값이 이 턴의 의무 하나를 주면
+            // 그 의무에만 표시한다. 좁힌 표시가 0줄이면 같은 tx 에서 옛 문장을 그대로 실행한다 — 그래서 아래 `pending` 의 줄 수가 0 이라는
+            // 것은 언제나 「옛 집합이 비었다」는 뜻이다(늦은 보고 길의 조건). `shadow` 는 읽고 세기만 한다.
+            let stamped_cause = origin
+                .chain_cause
+                .filter(|c| crate::core::msg_read::is_uuid(c));
+            let plan = if author_is_agent {
+                super::delegation_shadow::plan_update(
+                    &mut tx,
+                    author,
+                    stamped_cause,
+                    closing,
+                    origin.result_step,
+                )
+                .await
+            } else {
+                None
+            };
+            let mut narrowed = None;
+            if let Some(duty) = plan.as_ref().and_then(|p| p.narrow_to()) {
+                let one = sqlx::query(s.deleg_pending_one.as_str())
+                    .bind(author)
+                    .bind(r)
+                    .bind(&id)
+                    .bind(duty)
+                    .execute(&mut *tx)
+                    .await?;
+                if one.rows_affected() > 0 {
+                    narrowed = Some(one);
+                }
+            }
+            let was_narrowed = narrowed.is_some();
+            let pending = match narrowed {
+                Some(one) => one,
+                None => {
+                    sqlx::query(s.deleg_pending.as_str())
+                        .bind(author)
+                        .bind(r)
+                        .bind(&id)
+                        .execute(&mut *tx)
+                        .await?
+                }
+            };
             // N4-6 — 결과 글인데 열린 의무도 보고된 의무도 없었다: 위임자가 이미 닫은 위임에 늦게 온 보고일 수 있다. 같은 update
             // 길에 싣는다(스위치 `HARKROOM_LATE_REPORT_NOTIFY`, 기본 꺼짐 — 꺼져 있으면 아무것도 읽지 않는다). 실패는 그 안에서 삼킨다.
-            // W2 그림자 — update 로 표시된 의무를 찍힌 위임과 견준다(에이전트 글만). 동작은 그대로.
-            if author_is_agent && pending.rows_affected() > 0 && super::delegation_shadow::active()
-            {
-                let marked = super::delegation_shadow::marked_updates(&mut tx, author, &id).await;
-                if let Some(marked) = marked {
-                    super::delegation_shadow::observe(
-                        &mut tx,
-                        super::delegation_shadow::Point::Update,
-                        author,
-                        origin
-                            .chain_cause
-                            .filter(|c| crate::core::msg_read::is_uuid(c)),
-                        channel,
-                        r,
-                        super::delegation_shadow::Inferred::Duties(marked),
-                    )
-                    .await;
-                }
+            // W2·V8 측정 — update 로 표시된 의무를 찍힌 위임과 견주고 옛 수·찍힌 값이 고른 수·돌아간 까닭을 적는다. 기록만.
+            if let (Some(plan), true) = (&plan, pending.rows_affected() > 0) {
+                super::delegation_shadow::record_update(
+                    &mut tx,
+                    plan,
+                    author,
+                    stamped_cause,
+                    channel,
+                    r,
+                    was_narrowed,
+                    closing,
+                )
+                .await;
             }
             if closing && author_is_agent && pending.rows_affected() == 0 {
                 let late = super::late_report::note(
@@ -1464,7 +1503,7 @@ pub(crate) async fn post_tx(
                 .await;
                 // W2 그림자 — 늦은 보고가 고른 위임의 위임자를 찍힌 위임의 위임자와 견준다. 동작은 그대로.
                 if let Some(d) = late
-                    && super::delegation_shadow::active()
+                    && super::delegation_shadow::active_for(author)
                 {
                     let lead = super::delegation_shadow::lead_of(&mut tx, &d).await;
                     super::delegation_shadow::observe(
