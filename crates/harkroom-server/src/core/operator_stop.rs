@@ -42,6 +42,7 @@ macro_rules! agent_view_json {
        'userDecide', coalesce(c.user_decide, true), \
        'requiresMacos', coalesce(c.requires_macos, false), \
        'chromeEnabled', coalesce(c.chrome_enabled, false), \
+       'codexSandbox', c.codex_sandbox, \
        'mcpServers', coalesce((select json_agg(m.name order by m.name) from agent_mcp_server m where m.agent_id = a.id), '[]'::json), \
        'disabled', a.disabled_at is not null, \
        'deleted', a.deleted_at is not null, \

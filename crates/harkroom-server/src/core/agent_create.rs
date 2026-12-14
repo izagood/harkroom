@@ -82,6 +82,73 @@ pub const AGENT_DISABLE_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_grant.suspend_reason", "UPDATE"),
 ];
 
+/// PATCH 본문에 `codexSandbox` 가 있을 때 더 필요한 권한(migration 257). 없으면 그 칸을 담은 PATCH 만 503 이고
+/// 나머지 PATCH 는 그대로 Rust 가 한다 — 새 칸 하나 때문에 PATCH 전체가 꺼지지 않게 따로 둔다.
+pub const AGENT_CODEX_SANDBOX_PRIVILEGES: &[(&str, &str)] = &[
+    ("agent_config.codex_sandbox", "INSERT"),
+    ("agent_config.codex_sandbox", "UPDATE"),
+];
+
+/// 쓰기 폴더 상한 — 러너 `turn_preset::CODEX_WRITABLE_ROOTS_MAX`·`CODEX_WRITABLE_ROOT_LEN_MAX` 와 같다.
+pub const CODEX_WRITABLE_ROOTS_MAX: usize = 16;
+pub const CODEX_WRITABLE_ROOT_LEN_MAX: usize = 1024;
+
+/// 쓰기 폴더 한 줄 — 러너 `turn_preset::safe_writable_root` 와 같은 규칙(절대 경로, 바이트 길이 상한, 제어 문자 없음,
+/// 루트(`/`) 아님, 조각마다 비어 있지 않고 `.`·`..` 아님 — 끝의 `/` 하나만 허용). 실제 경로 풀기·홈 비교는 실행 기기의 러너가 한다.
+fn safe_writable_root(r: &str) -> bool {
+    let Some(body) = r.strip_prefix('/') else {
+        return false;
+    };
+    let body = body.strip_suffix('/').unwrap_or(body);
+    !body.is_empty()
+        && r.len() <= CODEX_WRITABLE_ROOT_LEN_MAX
+        && !r.chars().any(char::is_control)
+        && body
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+/// PATCH `codexSandbox` 를 검사해 저장할 꼴로 접는다. `null` 이나 아무것도 열지 않는 값(끔·빈 목록)은 `None`(= 기본,
+/// 칸을 비운다). 모르는 키·틀린 형·규칙에 안 맞는 경로·겹친 경로·16개 넘음은 `Err` — 러너처럼 조용히 버리지 않고
+/// 거절해 소유자가 넣은 값과 저장된 값이 늘 같게 한다.
+fn normalize_codex_sandbox(v: &Value) -> Result<Option<Value>, ()> {
+    let o = match v {
+        Value::Null => return Ok(None),
+        Value::Object(o) => o,
+        _ => return Err(()),
+    };
+    if o.keys()
+        .any(|k| k != "networkAccess" && k != "writableRoots")
+    {
+        return Err(());
+    }
+    let network = match o.get("networkAccess") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(()),
+    };
+    let mut roots: Vec<&str> = Vec::new();
+    match o.get("writableRoots") {
+        None => {}
+        Some(Value::Array(a)) if a.len() <= CODEX_WRITABLE_ROOTS_MAX => {
+            for r in a {
+                let r = r.as_str().ok_or(())?;
+                if !safe_writable_root(r) || roots.contains(&r) {
+                    return Err(());
+                }
+                roots.push(r);
+            }
+        }
+        Some(_) => return Err(()),
+    }
+    if !network && roots.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        serde_json::json!({ "networkAccess": network, "writableRoots": roots }),
+    ))
+}
+
 pub const AGENT_PATCH_PRIVILEGES: &[(&str, &str)] = &[
     ("account.id", "SELECT"),
     ("account.display_name", "UPDATE"),
@@ -179,6 +246,8 @@ pub struct AgentCreateState {
     pub patch_rename: bool,
     /// `disabled` 까지 Rust 가 할 수 있나 — [`AGENT_DISABLE_PRIVILEGES`] 가 다 있을 때만. 아니면 TS.
     pub patch_disable: bool,
+    /// `codexSandbox` 까지 쓸 수 있나 — [`AGENT_CODEX_SANDBOX_PRIVILEGES`] 가 다 있을 때만. 아니면 그 칸을 담은 PATCH 는 503.
+    pub patch_codex_sandbox: bool,
     pub trust: Arc<crate::trust_proxy::TrustProxy>,
 }
 
@@ -461,6 +530,11 @@ fn check_patch(m: &Map<String, Value>) -> Result<(), &'static str> {
                 }) => {}
         _ => return Err("mcpServers"),
     }
+    if let Some(v) = m.get("codexSandbox")
+        && normalize_codex_sandbox(v).is_err()
+    {
+        return Err("codexSandbox");
+    }
     for k in [
         "disabled",
         "trustSiblings",
@@ -491,6 +565,7 @@ const AUDITED_FIELDS: &[(&str, bool)] = &[
     ("trustSiblings", false),
     ("chromeEnabled", false),
     ("userDecide", false),
+    ("codexSandbox", false),
 ];
 
 /// TS `diffAudited(before, after)` — 값이 바뀐 감사 칸만. `changed` 칸은 원문을 남기지 않는다.
@@ -703,6 +778,21 @@ async fn patch_native(
             if let Some(on) = m.get(key).and_then(Value::as_bool) {
                 sqlx::query(sql).bind(id).bind(on).execute(write).await?;
             }
+        }
+        if let Some(v) = m.get("codexSandbox") {
+            // check_patch 가 이미 걸렀다 — 여기서 Err 는 없다.
+            let stored = normalize_codex_sandbox(v)
+                .ok()
+                .flatten()
+                .map(|v| v.to_string());
+            sqlx::query(
+                "insert into agent_config (account_id, codex_sandbox) values ($1::uuid, $2::jsonb) \
+                 on conflict (account_id) do update set codex_sandbox = excluded.codex_sandbox, updated_at = now()",
+            )
+            .bind(id)
+            .bind(stored)
+            .execute(write)
+            .await?;
         }
         Ok(())
     }
@@ -1014,6 +1104,25 @@ pub async fn patch(
                 "only a signed-in human can enable Chrome control",
             );
         }
+        // 샌드박스를 여는 값(네트워크·추가 쓰기 폴더)은 사람만 넣는다 — 에이전트 토큰으로는 자기·형제의 샌드박스를
+        // 넓히지 못한다. 닫기(null·끔)는 막지 않는다. 소유자·admin 판정은 아래 성공 길이 한다.
+        if m.get("codexSandbox")
+            .is_some_and(|v| matches!(normalize_codex_sandbox(v), Ok(Some(_))))
+            && me.kind != "human"
+        {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "human_required",
+                "only a human owner can open the codex sandbox",
+            );
+        }
+        if m.contains_key("codexSandbox") && !(st.patch_write.is_some() && st.patch_codex_sandbox) {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "codex_sandbox_unavailable",
+                "codexSandbox cannot be written on this server yet",
+            );
+        }
         if !me.is_admin && ADMIN_ONLY_FIELDS.iter().any(|f| m.contains_key(*f)) {
             return json_err(
                 StatusCode::FORBIDDEN,
@@ -1134,7 +1243,80 @@ mod tests {
             }
         }
         assert!(AGENT_PATCH_PRIVILEGES.contains(&("account.display_name", "UPDATE")));
+        // codex_sandbox 는 따로 판정한다 — PATCH 전체 권한 목록에 넣지 않는다.
+        assert!(
+            !AGENT_PATCH_PRIVILEGES
+                .iter()
+                .any(|(t, _)| *t == "agent_config.codex_sandbox")
+        );
         assert!(AGENT_PATCH_PRIVILEGES.contains(&("audit_log.detail", "INSERT")));
+    }
+
+    #[test]
+    fn codex_sandbox_normalize_matches_runner_rules() {
+        assert_eq!(normalize_codex_sandbox(&Value::Null), Ok(None));
+        // 아무것도 열지 않으면 기본(칸 비움)으로 접는다.
+        assert_eq!(normalize_codex_sandbox(&json!({})), Ok(None));
+        assert_eq!(
+            normalize_codex_sandbox(&json!({ "networkAccess": false, "writableRoots": [] })),
+            Ok(None)
+        );
+        assert_eq!(
+            normalize_codex_sandbox(&json!({ "networkAccess": true })),
+            Ok(Some(json!({ "networkAccess": true, "writableRoots": [] })))
+        );
+        assert_eq!(
+            normalize_codex_sandbox(&json!({ "writableRoots": ["/srv/repo", "/var/cache/x/"] })),
+            Ok(Some(
+                json!({ "networkAccess": false, "writableRoots": ["/srv/repo", "/var/cache/x/"] })
+            ))
+        );
+        // 따옴표·대괄호는 경로 글자로 받는다 — 러너가 TOML 문자열로 적어 넘긴다(러너와 같은 규칙).
+        assert!(normalize_codex_sandbox(&json!({ "writableRoots": ["/a\"]b"] })).is_ok());
+        let long_ok = format!("/{}", "a".repeat(CODEX_WRITABLE_ROOT_LEN_MAX - 1));
+        assert!(normalize_codex_sandbox(&json!({ "writableRoots": [long_ok] })).is_ok());
+        let long_bad = format!("/{}", "a".repeat(CODEX_WRITABLE_ROOT_LEN_MAX));
+        let sixteen: Vec<String> = (0..CODEX_WRITABLE_ROOTS_MAX)
+            .map(|i| format!("/r{i}"))
+            .collect();
+        assert!(normalize_codex_sandbox(&json!({ "writableRoots": sixteen })).is_ok());
+        let seventeen: Vec<String> = (0..=CODEX_WRITABLE_ROOTS_MAX)
+            .map(|i| format!("/r{i}"))
+            .collect();
+        for bad in [
+            json!(true),
+            json!("on"),
+            json!([]),
+            json!({ "networkAccess": "yes" }),
+            json!({ "networkAccess": null }),
+            json!({ "sandboxMode": "danger-full-access" }),
+            json!({ "writableRoots": "/srv" }),
+            json!({ "writableRoots": [1] }),
+            json!({ "writableRoots": ["relative/x"] }),
+            json!({ "writableRoots": ["~/x"] }),
+            json!({ "writableRoots": ["/"] }),
+            json!({ "writableRoots": ["//"] }),
+            json!({ "writableRoots": ["/."] }),
+            json!({ "writableRoots": ["/./"] }),
+            json!({ "writableRoots": ["///"] }),
+            json!({ "writableRoots": ["//srv"] }),
+            json!({ "writableRoots": ["/srv//x"] }),
+            json!({ "writableRoots": ["/srv/./x"] }),
+            json!({ "writableRoots": ["/srv/."] }),
+            json!({ "writableRoots": ["/a/../etc"] }),
+            json!({ "writableRoots": ["/a\nb"] }),
+            json!({ "writableRoots": ["/srv", "/srv"] }),
+            json!({ "writableRoots": [long_bad] }),
+            json!({ "writableRoots": seventeen }),
+        ] {
+            assert_eq!(normalize_codex_sandbox(&bad), Err(()), "{bad}");
+            assert_eq!(
+                check_patch(&m(json!({ "codexSandbox": bad }))),
+                Err("codexSandbox")
+            );
+        }
+        assert_eq!(check_patch(&m(json!({ "codexSandbox": null }))), Ok(()));
+        assert!(AUDITED_FIELDS.contains(&("codexSandbox", false)));
     }
 
     #[test]

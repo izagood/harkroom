@@ -249,6 +249,13 @@ export interface AgentView extends AccountView, AgentConfig {
    * claude 가 아닌 하네스는 무시한다. 옛 서버는 싣지 않는다 — 화면은 없으면 토글을 그리지 않는다.
    */
   chromeEnabled?: boolean;
+  /**
+   * codex 샌드박스 열 칸(마이그레이션 257, 기본 null = 지금 그대로). 켜져 있으면 러너가 codex 멘션 auto 턴에
+   * `sandbox_workspace_write.network_access`·`writable_roots` 를 덧붙인다. 읽기 전용 턴·codex 가 아닌 하네스는 무시한다.
+   * 쓰기 폴더는 절대 경로·16개·1024바이트까지이고 `.`·빈 조각은 받지 않는다. 옛 서버는 싣지 않는다(없음 = null).
+   * 주의: `networkAccess` 를 켜면 그 턴의 명령이 같은 OS 계정이 읽을 수 있는 파일(토큰 포함)을 밖으로 보낼 수 있다.
+   */
+  codexSandbox?: { networkAccess: boolean; writableRoots: string[] } | null;
   /** 이 에이전트에 붙는 MCP 서버 **이름**들 — `mcp_server` 레지스트리의 부분집합(스펙 §6). 정의는 오퍼레이터 머신에 있다. */
   mcpServers: string[];
   /**
