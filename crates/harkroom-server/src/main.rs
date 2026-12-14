@@ -3822,6 +3822,51 @@ async fn main() {
             ),
         }
     }
+    // SW3 — 스위치 시험(`switch.trial` + 판정 루프). 장치 스위치(`HARKROOM_SWITCH_TRIAL=on`, 기본 꺼짐)가 켜져 있고 글 경로와
+    // 시험 장치의 권한이 다 있을 때만. 없으면 도구는 거절만 하고 루프는 뜨지 않는다 — 스위치 읽기는 그대로다.
+    let switch_trial_write = {
+        use harkroom_server::core::switch_trial as trial;
+        let dev = trial::device();
+        match (&post_write, dev.on) {
+            (_, false) => None,
+            (None, true) => {
+                eprintln!("front: switch trial off — no message post path");
+                None
+            }
+            (Some(w), true) => {
+                match write::missing_in(w, trial::SWITCH_TRIAL_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => {
+                        eprintln!(
+                            "front: switch trial on ({} trial accounts, {} openers, {} specs)",
+                            dev.accounts.len(),
+                            dev.openers.len(),
+                            trial::SPECS.len()
+                        );
+                        harkroom_server::loops::switch_trial::spawn(
+                            w.clone(),
+                            std::sync::Arc::new(harkroom_server::core::msg_post::PostState {
+                                read: state.pool.clone(),
+                                write: w.clone(),
+                                implicit_ok,
+                            }),
+                        );
+                        Some(w.clone())
+                    }
+                    Ok(m) => {
+                        eprintln!("front: switch trial off — missing privileges {m:?}");
+                        None
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "front: switch trial off — privilege check failed ({})",
+                            e.as_database_error().map_or("io", |_| "db")
+                        );
+                        None
+                    }
+                }
+            }
+        }
+    };
     // 실행 자격 넘김의 스레드 줄(넘긴 턴마다 한 줄) — 넘김이 `on` 이고 글 경로·이름 읽기 칸이 있을 때만.
     // 없으면 넘김은 줄 없이 돈다(그때마다 로그 한 줄) — 켜기 전에 이 줄이 「on」 으로 찍히는지 본다.
     {
@@ -6212,6 +6257,7 @@ async fn main() {
                 fact: fact_write,
                 title: title_write.clone(),
                 continuation: continuation_write,
+                switch_trial: switch_trial_write,
                 plan_read: thread_plan_read_on,
                 plan_write,
                 plan_auto_off: plan_manager_post.clone().map(std::sync::Arc::new),

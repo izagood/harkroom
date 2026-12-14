@@ -50,6 +50,7 @@ pub mod respond;
 pub mod route;
 pub mod search;
 pub mod skill_propose;
+pub mod switch_trial;
 pub mod thread_chain;
 pub mod thread_decision;
 pub mod thread_fact;
@@ -173,6 +174,7 @@ pub const TOOLS: &[ToolSpec] = &[
     t("thread.title", W, false),
     // C7b — 스레드 이어 가기: 이 스레드의 앞 스레드를 한 번 적는다.
     t("thread.continue", W, false),
+    t("switch.trial", W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {

@@ -23,6 +23,7 @@ pub mod push;
 pub mod retention;
 pub mod scheduled;
 pub mod stale;
+pub mod switch_trial;
 pub mod thread_plan;
 pub mod thread_plan_auto;
 pub mod thread_status;
@@ -35,7 +36,7 @@ use std::future::Future;
 pub const LOOP_LOCK_CLASS: i32 = 0x4c4f_4f50;
 
 /// 루프 이름 — advisory lock 의 키(`hashtext(name)`).
-pub const LOOP_NAMES: [&str; 17] = [
+pub const LOOP_NAMES: [&str; 18] = [
     "wake",
     "delegation.deadline",
     "automation",
@@ -57,6 +58,8 @@ pub const LOOP_NAMES: [&str; 17] = [
     "plan.progress",
     // 기억 조각 채우기(기억 벡터 V3, `loops::memory_embed`) — 임베딩 설정과 조각 표가 있을 때만 뜬다.
     "memory.embed",
+    // 스위치 시험 판정(SW3, `loops::switch_trial`) — 장치 스위치가 켜져 있을 때만 뜬다.
+    "switch.trial",
 ];
 
 #[derive(Debug)]
