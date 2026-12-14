@@ -2763,6 +2763,27 @@ async fn main() {
         },
         None => false,
     };
+    // 에이전트 PATCH 의 `codexSandbox`(migration 257). 칸 권한이 없으면 그 칸을 담은 PATCH 만 503.
+    let agent_patch_codex_sandbox = match &agent_patch_write {
+        Some(w) => match write::missing_in(
+            w,
+            harkroom_server::core::agent_create::AGENT_CODEX_SANDBOX_PRIVILEGES,
+            &[],
+        )
+        .await
+        {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: agent codexSandbox write off — missing privileges {m:?}");
+                false
+            }
+            Err(e) => {
+                eprintln!("front: agent codexSandbox write off — privilege check failed ({e})");
+                false
+            }
+        },
+        None => false,
+    };
     // S5.4 — 에이전트 만들기 성공 길. 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 판정만 Rust, 생성은 TS.
     let agent_create_write = match &state.write {
         Some(w) => match write::missing_in(
@@ -5763,6 +5784,7 @@ async fn main() {
                     patch_write: agent_patch_write.clone(),
                     patch_rename: agent_patch_rename,
                     patch_disable: agent_patch_disable,
+                    patch_codex_sandbox: agent_patch_codex_sandbox,
                     trust: state.trust.clone(),
                 },
                 auth.clone(),

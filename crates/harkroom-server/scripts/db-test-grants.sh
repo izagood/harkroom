@@ -291,6 +291,7 @@ TESTS=(
   thread_title_db
   db_retry
   deny_accounts
+  agent_codex_sandbox
   invoke_gate
   deny_channels
   deny_reset
