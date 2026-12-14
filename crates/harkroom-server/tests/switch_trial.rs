@@ -84,7 +84,7 @@ async fn agent(admin: &PgPool, handle: &str) -> String {
 async fn event(admin: &PgPool, account: &str, verdict: &str, ago_secs: i64) {
     sqlx::query(
         "insert into measure_event (kind, account_id, detail, created_at) \
-         values ($1, $2::uuid, jsonb_build_object('verdict', $3::text), now() - make_interval(secs => $4::int8))",
+         values ($1, $2::uuid, jsonb_build_object('verdict', $3::text, 'trial', true), now() - make_interval(secs => $4::int8))",
     )
     .bind(KIND)
     .bind(account)
@@ -226,6 +226,16 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
     event(&admin, &opener, "refused", 0).await; // 시험을 연 이
     event(&admin, &trial_acc, "accepted", 0).await; // 다른 갈래
     event(&admin, &trial_acc, "refused", 3600).await; // 시험이 열리기 전
+    // 시험 값이 적용됐다는 표지가 없는 줄 — 시험 계정이 남겼어도 세지 않는다.
+    sqlx::query(
+        "insert into measure_event (kind, account_id, detail) \
+         values ($1, $2::uuid, jsonb_build_object('verdict', 'refused'))",
+    )
+    .bind(KIND)
+    .bind(&trial_acc)
+    .execute(&admin)
+    .await
+    .unwrap();
     assert!(judge_open(&admin, SPECS).await.unwrap().is_empty());
     assert_eq!(status(&admin, &opened.id).await, "open");
     assert_eq!(value_rows(&admin, WAIT_BASIS.key, "all").await, 0);

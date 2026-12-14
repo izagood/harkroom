@@ -19,7 +19,7 @@
 //! - 시험을 여는 이도 배포가 정한 목록([`OPENERS_ENV`])의 에이전트만 된다 — 스위치 표는 서버 전체의 값이라, 스레드가 보이는
 //!   아무 에이전트나 열 수 있어서는 안 된다. 목록이 비어 있으면 아무도 못 연다. 연 이와 시험 계정은 달라야 한다.
 //! - 값은 등록부가 받는 값만, 키는 등록부에 있고 **통과 조건이 코드에 적힌**([`SPECS`]) 것만. 조건이 없는 스위치는 시험을 열 수 없다.
-//!   이 판의 [`SPECS`] 는 비어 있다 — 스위치별 조건·각본은 SW4 가 더한다.
+//!   조건이 적힌 스위치만 [`SPECS`] 에 있다 — 스위치마다 각본과 함께 더한다.
 //! - 전체 줄을 쓰는 것은 판정 루프뿐이다. 도구는 시험 범위 줄만 쓴다. 에이전트는 자기 시험을 스스로 통과시킬 수 없다 —
 //!   세는 것은 서버가 적은 측정 줄이고, 목록의 시험 계정이 남긴 것만 센다(연 이의 줄은 세지 않는다).
 //! - 열린 시험이 없는 시험 범위 줄은 판정 루프가 걷는다([`SWEEP_ORPHANS_SQL`]) — 채널·계정이 지워져 시험 행이 따라 지워져도
@@ -82,9 +82,36 @@ pub const DEFAULT_DEADLINE_SECS: i64 = 1800;
 pub const MIN_DEADLINE_SECS: i64 = 60;
 pub const MAX_DEADLINE_SECS: i64 = 6 * 3600;
 
-/// 시험할 수 있는 (스위치, 값)의 통과 조건. **이 판은 비어 있다** — 스위치별 조건은 SW4 가 각 스위치의 각본과 함께 더한다.
-/// 줄을 더할 때는 `key` 가 등록부에 있고 `target` 이 받는 값이고 조건이 하나 이상이어야 한다(시험이 본다).
-pub const SPECS: &[Spec] = &[];
+/// 시험 값이 적용된 측정 줄의 표지 — `detail.trial = true`. 스위치를 읽는 자리가 값이 시험 범위 줄에서 왔을 때만 붙인다
+/// ([`switches::read_traced`]). 판정은 이 표지가 있는 줄만 센다 — 시험 값과 상관없이 남은 줄로는 통과하지 못한다.
+pub const TRIAL_MARK: &str = "trial";
+
+/// V1(`HARKROOM_WAIT_BASIS=on`)의 통과 조건 — 시험 계정이 ① 근거 없는 `waiting` 을 선언해 거절되고(`enforced = true`)
+/// ② 근거(열린 카드 등)를 세운 `waiting` 이 받아들여진다(`enforced = false`). 둘 다 시험 값이 적용된 줄이어야 한다.
+const WAIT_BASIS_ON: &[Criterion] = &[
+    Criterion {
+        name: "ungrounded_refused",
+        kind: crate::core::mcp::objective::KIND_WAIT_BASIS,
+        detail: Some(("enforced", "true")),
+        min: 1,
+    },
+    Criterion {
+        name: "grounded_accepted",
+        kind: crate::core::mcp::objective::KIND_WAIT_BASIS,
+        detail: Some(("enforced", "false")),
+        min: 1,
+    },
+];
+
+/// 시험할 수 있는 (스위치, 값)의 통과 조건.
+/// 줄을 더할 때는 `key` 가 등록부에 있고 `target` 이 받는 값이고 조건이 하나 이상이어야 한다(시험이 본다) — 그리고 그 스위치를
+/// 읽는 자리가 [`switches::read_traced`] 로 읽어 측정 줄에 [`TRIAL_MARK`] 를 붙여야 한다(안 붙이면 조건이 영영 안 찬다).
+pub const SPECS: &[Spec] = &[Spec {
+    key: switches::WAIT_BASIS.key,
+    target: "on",
+    criteria: WAIT_BASIS_ON,
+    deadline_secs: DEFAULT_DEADLINE_SECS,
+}];
 
 /// 그 (키, 값)의 통과 조건.
 pub fn spec_for(key: &str, target: &str) -> Option<&'static Spec> {
@@ -398,10 +425,11 @@ pub const OPEN_TRIALS_SQL: &str = "select id::text, key, target, account_id::tex
             thread_root_id::text, deadline_at <= now() \
        from switch_trial where status = 'open' order by opened_at limit $1";
 /// 조건 하나의 잰 값 — `$1` 시험 id, `$2` kind, `$3` detail 칸(없으면 null), `$4` 그 값.
-/// 시험 계정이 시험이 열린 뒤 남긴 줄만 센다. 시험을 연 이의 줄은 세지 않는다(연 이 = 시험 계정은 열 때도 막는다).
+/// 시험 계정이 시험이 열린 뒤 남긴, 시험 값이 적용된 표지([`TRIAL_MARK`])가 있는 줄만 센다. 시험을 연 이의 줄은 세지 않는다(연 이 = 시험 계정은 열 때도 막는다).
 pub const COUNT_SQL: &str = "select count(*)::int8 from measure_event e join switch_trial t on t.id = $1::uuid \
       where e.kind = $2 and e.account_id = t.account_id and e.account_id is distinct from t.opened_by \
         and e.created_at >= t.opened_at \
+        and e.detail->>'trial' = 'true' \
         and ($3::text is null or e.detail->>$3 = $4)";
 /// 시험 닫기 — `$1` 시험 id, `$2` 상태, `$3` 근거. 열려 있을 때만 닫는다(두 번 닫지 않는다).
 pub const CLOSE_SQL: &str = "update switch_trial set status = $2, closed_at = now(), result = $3::jsonb \
@@ -804,11 +832,12 @@ mod tests {
             chk(&dev(), &specs, WAIT_BASIS.key, "shadow", ACC),
             Err("bad_value")
         );
-        // 조건이 코드에 없는 스위치·값은 열 수 없다 — 운영 표(비어 있다)로는 아무것도 못 연다.
+        // 조건이 코드에 없는 스위치·값은 열 수 없다 — 운영 표에 조건이 적힌 것만 열린다.
         assert_eq!(
-            chk(&dev(), SPECS, WAIT_BASIS.key, "on", ACC),
+            chk(&dev(), SPECS, CRED_NO_BUSY.key, "on", ACC),
             Err("no_spec")
         );
+        assert!(chk(&dev(), SPECS, WAIT_BASIS.key, "on", ACC).is_ok());
         assert_eq!(
             chk(&dev(), &specs, CRED_NO_BUSY.key, "on", ACC),
             Err("no_spec")

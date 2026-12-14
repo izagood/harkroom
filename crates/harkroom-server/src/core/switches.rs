@@ -297,25 +297,51 @@ pub fn read(sw: &Switch) -> &'static str {
     from_env()[i]
 }
 
-/// 그 계정이 한 일에 유효한 값 — 그 계정의 시험 범위 줄 → 전체([`read`]). 계정을 모르면 [`read`] 와 같다.
-/// 시험 범위 줄은 시험이 열린 동안만 있으므로, 시험이 없으면 어느 계정에게나 [`read`] 와 같은 답이다.
-pub fn read_for(sw: &Switch, account_id: Option<&str>) -> &'static str {
-    if let Some(acc) = account_id {
-        let Some(key) = find(sw.key).map(|s| s.key) else {
-            return sw.default;
-        };
-        let acc = acc.trim().to_ascii_lowercase();
-        let scoped = copy()
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .scoped
-            .get(&(key, acc))
-            .copied();
-        if let Some(v) = scoped {
-            return v;
-        }
+/// 읽은 값과 그 출처.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Traced {
+    pub value: &'static str,
+    /// 시험 범위 줄에서 온 값인가 — 참이면 그 값은 시험 중인 계정에게만 적용된 것이다.
+    pub trial: bool,
+}
+
+/// 사본에서 그 계정의 시험 범위 값(순수). 시험 장치가 꺼져 있으면 시험 범위 줄은 없는 것으로 읽는다 —
+/// 줄을 걷는 판정 루프는 장치가 켜져 있을 때만 돌아서, 꺼진 뒤 남은 줄이 값을 바꾸면 안 된다.
+pub fn scoped_in(
+    copy: &TableCopy,
+    sw: &Switch,
+    account_id: Option<&str>,
+    device_on: bool,
+) -> Option<&'static str> {
+    if !device_on {
+        return None;
     }
-    read(sw)
+    let key = find(sw.key)?.key;
+    let acc = account_id?.trim().to_ascii_lowercase();
+    copy.scoped.get(&(key, acc)).copied()
+}
+
+/// 그 계정이 한 일에 유효한 값과 출처 — 그 계정의 시험 범위 줄 → 전체([`read`]). 계정을 모르면 [`read`] 와 같다.
+/// **`account_id` 는 서버가 아는 주체(인증된 계정·임대의 에이전트)에서만 준다** — 요청 인자나 본문에서 꺼낸 id 를 주지 않는다.
+pub fn read_traced(sw: &Switch, account_id: Option<&str>) -> Traced {
+    let scoped = scoped_in(
+        &copy().read().unwrap_or_else(|p| p.into_inner()),
+        sw,
+        account_id,
+        super::switch_trial::device().on,
+    );
+    match scoped {
+        Some(value) => Traced { value, trial: true },
+        None => Traced {
+            value: read(sw),
+            trial: false,
+        },
+    }
+}
+
+/// [`read_traced`] 의 값만. 시험 범위 줄은 시험이 열린 동안만 있으므로, 시험이 없으면 어느 계정에게나 [`read`] 와 같은 답이다.
+pub fn read_for(sw: &Switch, account_id: Option<&str>) -> &'static str {
+    read_traced(sw, account_id).value
 }
 
 /// 기동 때 한 번 읽어 둔다(`routes::router`).
@@ -516,5 +542,34 @@ mod tests {
             grade: Grade::Card,
         };
         assert_eq!(read(&stray), "off");
+    }
+
+    /// SW4 — 시험 범위 줄은 장치가 켜져 있고 그 계정일 때만 값을 준다.
+    #[test]
+    fn scoped_value_needs_the_device_and_the_same_account() {
+        let acc = "11111111-1111-4111-8111-111111111111";
+        let c = accepted_copy(&[(
+            WAIT_BASIS.key.to_owned(),
+            account_scope(acc),
+            "on".to_owned(),
+        )]);
+        assert_eq!(scoped_in(&c, &WAIT_BASIS, Some(acc), true), Some("on"));
+        // 대소문자·공백은 가리지 않는다.
+        assert_eq!(
+            scoped_in(
+                &c,
+                &WAIT_BASIS,
+                Some(&format!(" {} ", acc.to_uppercase())),
+                true
+            ),
+            Some("on")
+        );
+        // 장치가 꺼져 있으면 남은 줄은 없는 것이다.
+        assert_eq!(scoped_in(&c, &WAIT_BASIS, Some(acc), false), None);
+        // 다른 계정·계정 모름·다른 스위치.
+        let other = "22222222-2222-4222-8222-222222222222";
+        assert_eq!(scoped_in(&c, &WAIT_BASIS, Some(other), true), None);
+        assert_eq!(scoped_in(&c, &WAIT_BASIS, None, true), None);
+        assert_eq!(scoped_in(&c, &PROGRESS_SCOPE, Some(acc), true), None);
     }
 }

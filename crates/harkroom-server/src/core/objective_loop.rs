@@ -1045,7 +1045,12 @@ pub async fn run_opts(
         vec![]
     };
     let step = decide_disposing(j, h, !undisposed.is_empty());
-    let step = ungrounded(step, j.capable, super::mcp::objective::wait_enforced());
+    // 시험 범위 값은 그 임대의 에이전트에게만 적용된다(계정은 임대에서 온다).
+    let step = ungrounded(
+        step,
+        j.capable,
+        super::mcp::objective::wait_enforced_for(agent_id).0,
+    );
     let undisposed = if step == Step::Recall("undisposed") {
         undisposed
     } else {
