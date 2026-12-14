@@ -87,6 +87,35 @@ pub fn maker_config(cfg: &RunnerConfig, env: &Env, f: BootFacts<'_>) -> MakerCon
         opencode: None,
         pi: None,
         omp: None,
+        writable_guard: writable_guard(cfg, env),
+    }
+}
+
+/// codex 쓰기 폴더 관문 — 사람 홈과, 에이전트 데이터가 있는 폴더들(에이전트 상태 뿌리·codex 계정 로그인·사람 codex 홈·
+/// 기본 `~/.harkroom-agent`·커뮤니티별 오퍼레이터 뿌리).
+pub fn writable_guard(cfg: &RunnerConfig, env: &Env) -> crate::turn_preset::WritableRootGuard {
+    let home = env.get("HOME").cloned().unwrap_or_default();
+    let mut data_dirs = vec![
+        PathBuf::from(&cfg.state_dir),
+        crate::codex_home::codex_accounts_root(env),
+        crate::codex_home::source_codex_home(env),
+    ];
+    if home.starts_with('/') {
+        data_dirs.push(PathBuf::from(&home).join(".harkroom-agent"));
+    }
+    if let Some(root) = env
+        .get(crate::config::OPERATOR_ROOT_ENV)
+        .filter(|r| r.starts_with('/'))
+    {
+        data_dirs.push(PathBuf::from(root));
+    }
+    crate::turn_preset::WritableRootGuard {
+        home: if home.starts_with('/') {
+            PathBuf::from(home)
+        } else {
+            PathBuf::new()
+        },
+        data_dirs,
     }
 }
 

@@ -22,8 +22,8 @@ use crate::turn_files::{
     plan_codex_mcp_env,
 };
 use crate::turn_preset::{
-    PresetCheckError, RuleArgs, TurnMode, TurnPresetError, assert_valid_session, claude, codex,
-    omp, opencode, pi, preset_of,
+    CodexSandbox, PresetCheckError, RuleArgs, TurnMode, TurnPresetError, assert_valid_session,
+    claude, codex, omp, opencode, pi, preset_of,
 };
 
 /// omp 스레드 자리(TS `ompThread`).
@@ -83,6 +83,8 @@ pub struct TurnCommandOptions<'a> {
     pub codex_hook_spec: Option<&'a str>,
     /// codex 가 승인 요청 hook(`PermissionRequest`)을 신뢰한다고 확인한 턴 — 이때만 `approval_policy="on-request"`.
     pub codex_approval_hook: bool,
+    /// 에이전트별 codex 샌드박스 열 칸(정의 `codexSandbox`) — 멘션 auto 턴의 codex 에만 붙는다. 기본은 지금 그대로.
+    pub codex_sandbox: CodexSandbox,
     /// 이 턴의 채널·스레드 id(`HARKROOM_TURN_CHANNEL`·`HARKROOM_TURN_THREAD`) — codex 턴에만 싣는다.
     pub turn_channel: Option<&'a str>,
     pub turn_thread: Option<&'a str>,
@@ -137,6 +139,7 @@ impl<'a> TurnCommandOptions<'a> {
             mcp_ready_file: None,
             codex_hook_spec: None,
             codex_approval_hook: false,
+            codex_sandbox: CodexSandbox::default(),
             turn_channel: None,
             turn_thread: None,
         }
@@ -466,7 +469,9 @@ pub fn build_turn_command(
                 session: codex::session(o.session_id, o.mode),
                 always: codex::always_args(o.mode),
                 permission: if mention {
-                    codex::permission(p, o.codex_approval_hook)
+                    let mut a = codex::permission(p, o.codex_approval_hook);
+                    a.extend(codex::sandbox_args(p, &o.codex_sandbox));
+                    a
                 } else {
                     Vec::new()
                 },

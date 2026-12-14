@@ -5,6 +5,8 @@
 //!
 //! 진행: claude·codex·opencode/kilo·pi·omp 조각(codex lane 덮어쓰기·추가 MCP 조각은 B3d-4). 세션 판정·hook 붙음 판정·계약 검사·chrome 헬퍼는 표 아래 「판정 헬퍼」 절.
 
+use std::path::{Path, PathBuf};
+
 use crate::adapter::{AgentHarness, MentionPermission};
 use crate::turn_rules::{
     self, GRANT_DELEGATE_TOOL, LANE_BASE_ALLOW, LANE_DENY, MENTION_DENY_TOOLS, MERGE_DENY_RULES,
@@ -183,6 +185,179 @@ pub mod claude {
     }
 }
 
+/// 에이전트별 codex 샌드박스 설정(에이전트 정의 `codexSandbox`: `{ networkAccess, writableRoots }`). 칸이 없거나 모양이 틀리면
+/// 기본(네트워크 끔·추가 쓰기 폴더 없음) — 지금 동작 그대로다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodexSandbox {
+    /// `sandbox_workspace_write.network_access` — 켜면 그 턴의 모든 명령이 외부로 나갈 수 있다.
+    pub network_access: bool,
+    /// `sandbox_workspace_write.writable_roots` — 작업 폴더 밖에 더 쓸 수 있는 폴더(절대 경로만).
+    pub writable_roots: Vec<String>,
+}
+
+/// 쓰기 폴더 목록 상한 — 정의가 커도 argv 가 끝없이 늘지 않게.
+pub const CODEX_WRITABLE_ROOTS_MAX: usize = 16;
+/// 쓰기 폴더 한 줄 상한(바이트).
+pub const CODEX_WRITABLE_ROOT_LEN_MAX: usize = 1024;
+
+impl CodexSandbox {
+    /// 에이전트 정의에서 읽는다. 쓰기 폴더는 절대 경로(`/` 시작)이고 `..` 조각·제어 문자가 없는 것만 받고, 같은 경로는 한 번만,
+    /// 앞에서부터 [`CODEX_WRITABLE_ROOTS_MAX`] 개까지다. `/` 하나(디스크 전체)는 받지 않는다. 틀린 줄은 버린다(argv 로 가지 않는다).
+    pub fn from_def(def: &serde_json::Value) -> Self {
+        let Some(c) = def.get("codexSandbox").filter(|c| c.is_object()) else {
+            return Self::default();
+        };
+        let network_access = c
+            .get("networkAccess")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let mut writable_roots: Vec<String> = Vec::new();
+        for r in c
+            .get("writableRoots")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+        {
+            if writable_roots.len() >= CODEX_WRITABLE_ROOTS_MAX {
+                break;
+            }
+            if safe_writable_root(r) && !writable_roots.iter().any(|x| x == r) {
+                writable_roots.push(r.to_string());
+            }
+        }
+        Self {
+            network_access,
+            writable_roots,
+        }
+    }
+}
+
+/// 쓰기 폴더 한 줄의 모양 검사 — 절대 경로, 길이 상한, 제어 문자 없음, 루트(`/`) 아님, 조각마다 비어 있지 않고 `.`·`..` 아님
+/// (끝의 `/` 하나만 허용). 서버 검사(`agent_codex_sandbox`)와 같은 규칙이다.
+pub fn safe_writable_root(r: &str) -> bool {
+    let Some(body) = r.strip_prefix('/') else {
+        return false;
+    };
+    let body = body.strip_suffix('/').unwrap_or(body);
+    !body.is_empty()
+        && r.len() <= CODEX_WRITABLE_ROOT_LEN_MAX
+        && !r.chars().any(char::is_control)
+        && body
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+/// 쓰기 폴더를 실행 기기의 실제 경로로 확인하는 관문 — 모양 검사([`safe_writable_root`]) 뒤 러너가 마지막으로 본다.
+/// `home` 은 사람 홈, `data_dirs` 는 러너·오퍼레이터가 에이전트 데이터(격리 codex 홈·계정 로그인·다른 에이전트 상태)를 두는 폴더들이다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WritableRootGuard {
+    pub home: PathBuf,
+    pub data_dirs: Vec<PathBuf>,
+}
+
+/// 쓰기 폴더를 버린 까닭 — 로그에는 이것만 남긴다(경로 값은 남기지 않는다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WritableRootRejection {
+    /// 실제 경로로 풀리지 않음(없는 폴더·권한 없음).
+    Unresolved,
+    /// 풀어 보니 루트(`/`).
+    Root,
+    /// 사람 홈과 같거나 그 조상.
+    HomeOrAncestor,
+    /// 에이전트 데이터 폴더와 같거나 그 안·조상.
+    AgentData,
+    /// 홈을 알 수 없어 판단 못 함(닫는 쪽).
+    NoHome,
+}
+
+impl WritableRootRejection {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Unresolved => "실제 경로로 풀리지 않음",
+            Self::Root => "루트",
+            Self::HomeOrAncestor => "홈과 같거나 홈의 조상",
+            Self::AgentData => "에이전트 데이터 폴더와 겹침",
+            Self::NoHome => "홈을 알 수 없음",
+        }
+    }
+}
+
+/// 있는 가장 긴 앞부분을 실제 경로로 풀고 나머지를 붙인다 — 아직 없는 데이터 폴더도 비교할 수 있게.
+fn real_or_lexical(p: &Path) -> PathBuf {
+    if let Ok(r) = std::fs::canonicalize(p) {
+        return r;
+    }
+    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut cur = p;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            rest.push(name);
+        }
+        if let Ok(mut r) = std::fs::canonicalize(parent) {
+            for n in rest.iter().rev() {
+                r.push(n);
+            }
+            return r;
+        }
+        cur = parent;
+    }
+    p.to_path_buf()
+}
+
+impl WritableRootGuard {
+    /// 한 줄을 실제 경로로 풀어 확인한다. 받으면 풀린 경로(링크를 따라간 뒤)를 돌려준다.
+    pub fn check(&self, root: &str) -> Result<PathBuf, WritableRootRejection> {
+        let real = std::fs::canonicalize(root).map_err(|_| WritableRootRejection::Unresolved)?;
+        if real.parent().is_none() {
+            return Err(WritableRootRejection::Root);
+        }
+        if self.home.as_os_str().is_empty() {
+            return Err(WritableRootRejection::NoHome);
+        }
+        let home = real_or_lexical(&self.home);
+        if home.starts_with(&real) {
+            return Err(WritableRootRejection::HomeOrAncestor);
+        }
+        for d in &self.data_dirs {
+            if d.as_os_str().is_empty() {
+                continue;
+            }
+            let d = real_or_lexical(d);
+            if d.starts_with(&real) || real.starts_with(&d) {
+                return Err(WritableRootRejection::AgentData);
+            }
+        }
+        Ok(real)
+    }
+}
+
+impl CodexSandbox {
+    /// 쓰기 폴더를 관문에 통과시킨 사본 — 버린 줄은 `log` 에 까닭만 남기고, 받은 줄은 실제 경로로 바꾼다(겹치면 하나만).
+    pub fn confined(&self, guard: &WritableRootGuard, log: &dyn Fn(&str)) -> Self {
+        let mut writable_roots: Vec<String> = Vec::new();
+        for (i, r) in self.writable_roots.iter().enumerate() {
+            match guard.check(r) {
+                Ok(real) => {
+                    let s = real.to_string_lossy().into_owned();
+                    if safe_writable_root(&s) && !writable_roots.contains(&s) {
+                        writable_roots.push(s);
+                    }
+                }
+                Err(why) => log(&format!(
+                    "[codexSandbox] 쓰기 폴더 {}번째 줄을 버렸다: {}",
+                    i + 1,
+                    why.reason()
+                )),
+            }
+        }
+        Self {
+            network_access: self.network_access,
+            writable_roots,
+        }
+    }
+}
+
 /// codex 프리셋(TS `CODEX_PRESET`). 세션·항상 붙는 플래그는 **실행 방식**(exec/tui)으로 갈린다 — 모드가 아니다.
 pub mod codex {
     use super::*;
@@ -246,6 +421,30 @@ pub mod codex {
 
     fn json<T: serde::Serialize + ?Sized>(x: &T) -> String {
         serde_json::to_string(x).expect("문자열·문자열 배열 직렬화는 실패하지 않는다")
+    }
+
+    /// 에이전트별 codex 샌드박스 열 칸(s134 시안 「열 칸」 중 네트워크 허용·추가 쓰기 폴더) — `sandbox_mode="workspace-write"` 뒤에
+    /// 붙는다. **auto 턴에서만** 본다: 읽기 전용 턴은 덮어쓰기를 무시하고 read-only 그대로다(s134 결정 6 추천). 기본(끔·빈 목록)이면
+    /// 아무것도 붙이지 않아 argv 가 지금과 같다.
+    /// codex-cli 0.154 실측: 같은 `-c` 키를 두 번 주면 **뒤 값이 이긴다**(배열은 합치지 않고 통째로 바뀐다). 그래서 이 조각은
+    /// 프리셋 고정값 뒤에 와도 되고, 앞으로 사람이 더한 인자가 이 키를 다시 주면 그것이 이긴다 — 잠금은 그때 러너가 다시 검사한다.
+    pub fn sandbox_args(p: MentionPermission, sandbox: &CodexSandbox) -> Vec<String> {
+        if p != MentionPermission::Auto {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if sandbox.network_access {
+            out.extend(v(&["-c", "sandbox_workspace_write.network_access=true"]));
+        }
+        if !sandbox.writable_roots.is_empty() {
+            out.push("-c".into());
+            // TOML 문자열 배열 — JSON 문자열과 이스케이프가 같다(`effort` 와 같은 까닭).
+            out.push(format!(
+                "sandbox_workspace_write.writable_roots={}",
+                json(&sandbox.writable_roots)
+            ));
+        }
+        out
     }
 
     /// harkroom 브릿지는 늘, avcs 는 `avcs` 가 참일 때만(오퍼레이터가 이 기기에서 avcs 를 뺐으면 거짓). `transport` 를 반드시 적는다(빠지면 MCP 설정 전체가 로드 실패, 0.154 실측).
@@ -937,6 +1136,161 @@ mod tests {
                 "approval_policy=\"never\""
             ]
         );
+    }
+
+    /// 에이전트별 샌드박스 열 칸 — 기본은 아무것도 안 붙고(지금 argv 그대로), auto 턴에서만 붙고, 읽기 전용은 무시한다.
+    #[test]
+    fn codex_sandbox_args_default_off_and_auto_only() {
+        let none = CodexSandbox::default();
+        assert!(codex::sandbox_args(MentionPermission::Auto, &none).is_empty());
+        let on = CodexSandbox {
+            network_access: true,
+            writable_roots: vec!["/srv/repo".into(), "/srv/a \"b\"".into()],
+        };
+        assert_eq!(
+            codex::sandbox_args(MentionPermission::Auto, &on),
+            [
+                "-c",
+                "sandbox_workspace_write.network_access=true",
+                "-c",
+                "sandbox_workspace_write.writable_roots=[\"/srv/repo\",\"/srv/a \\\"b\\\"\"]",
+            ]
+        );
+        assert!(codex::sandbox_args(MentionPermission::Readonly, &on).is_empty());
+    }
+
+    #[test]
+    fn codex_sandbox_from_def_reads_and_filters() {
+        use serde_json::json;
+        assert_eq!(CodexSandbox::from_def(&json!({})), CodexSandbox::default());
+        assert_eq!(
+            CodexSandbox::from_def(&json!({ "codexSandbox": null })),
+            CodexSandbox::default()
+        );
+        assert_eq!(
+            CodexSandbox::from_def(&json!({ "codexSandbox": { "networkAccess": "yes" } })),
+            CodexSandbox::default()
+        );
+        let d = json!({ "codexSandbox": {
+            "networkAccess": true,
+            "writableRoots": ["/srv/repo", "relative/x", "~/x", "/", "//", "/a/../etc", "/a\nb",
+                              "/srv/repo", "-c", 7, "/.", "/./", "/./.", "///", "//srv", "/srv//x",
+                              "/srv/./x", "/srv/.", "/srv/cache/"]
+        }});
+        assert_eq!(
+            CodexSandbox::from_def(&d),
+            CodexSandbox {
+                network_access: true,
+                writable_roots: vec!["/srv/repo".into(), "/srv/cache/".into()],
+            }
+        );
+        let many: Vec<String> = (0..40).map(|i| format!("/r/{i}")).collect();
+        let d = json!({ "codexSandbox": { "writableRoots": many } });
+        let got = CodexSandbox::from_def(&d);
+        assert!(!got.network_access);
+        assert_eq!(got.writable_roots.len(), CODEX_WRITABLE_ROOTS_MAX);
+        assert!(!safe_writable_root(&format!(
+            "/{}",
+            "a".repeat(CODEX_WRITABLE_ROOT_LEN_MAX)
+        )));
+    }
+
+    /// 모양 검사: `.`·빈 조각은 어디에 있든 버리고, 끝의 `/` 하나만 허용한다.
+    #[test]
+    fn safe_writable_root_rejects_dot_and_empty_segments() {
+        for bad in [
+            "/", "//", "///", "/.", "/./", "/./.", "/..", "//srv", "/srv//x", "/srv/./x", "/srv/.",
+            "/srv/x//", "srv", "",
+        ] {
+            assert!(!safe_writable_root(bad), "{bad:?}");
+        }
+        for ok in ["/srv", "/srv/", "/srv/x", "/srv/.hidden", "/srv/a..b"] {
+            assert!(safe_writable_root(ok), "{ok:?}");
+        }
+    }
+
+    /// 시험용 폴더(실제 경로로 푼 것) — 끝나면 지운다.
+    struct Tmp(PathBuf);
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn guard_fixture(tag: &str) -> (Tmp, WritableRootGuard) {
+        let base = std::env::temp_dir().join(format!("hk-wrg-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for d in ["home/proj", "agents/a1/codex-home", "other/repo"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let base = std::fs::canonicalize(&base).unwrap();
+        let g = WritableRootGuard {
+            home: base.join("home"),
+            // 아직 없는 데이터 폴더도 비교한다.
+            data_dirs: vec![base.join("agents"), base.join("home/not-yet")],
+        };
+        (Tmp(base), g)
+    }
+
+    #[test]
+    fn writable_root_guard_rejects_root_home_and_agent_data() {
+        use WritableRootRejection as R;
+        let (t, g) = guard_fixture("rej");
+        let b = |p: &str| t.0.join(p).to_string_lossy().into_owned();
+        assert_eq!(g.check("/"), Err(R::Root));
+        assert_eq!(g.check("/."), Err(R::Root));
+        assert_eq!(g.check(&b("home")), Err(R::HomeOrAncestor));
+        assert_eq!(g.check(&b("")), Err(R::HomeOrAncestor));
+        assert_eq!(g.check(&b("agents")), Err(R::AgentData));
+        assert_eq!(g.check(&b("agents/a1/codex-home")), Err(R::AgentData));
+        assert_eq!(g.check(&b("missing")), Err(R::Unresolved));
+        // 링크로 돌아가도 실제 경로로 본다.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/", t.0.join("other/to-root")).unwrap();
+            std::os::unix::fs::symlink(t.0.join("agents/a1"), t.0.join("other/to-agent")).unwrap();
+            assert_eq!(g.check(&b("other/to-root")), Err(R::Root));
+            assert_eq!(g.check(&b("other/to-agent")), Err(R::AgentData));
+        }
+        // 홈 안·관계없는 폴더는 받고, 실제 경로로 돌려준다.
+        assert_eq!(g.check(&b("home/proj")), Ok(t.0.join("home/proj")));
+        assert_eq!(g.check(&b("other/repo/")), Ok(t.0.join("other/repo")));
+        // 아직 없는 데이터 폴더의 조상도 버린다.
+        std::fs::create_dir_all(t.0.join("home/x")).unwrap();
+        let g2 = WritableRootGuard {
+            home: g.home.clone(),
+            data_dirs: vec![t.0.join("home/x/not-yet/deeper")],
+        };
+        assert_eq!(g2.check(&b("home/x")), Err(R::AgentData));
+        // 홈을 모르면 닫는다.
+        let none = WritableRootGuard::default();
+        assert_eq!(none.check(&b("other/repo")), Err(R::NoHome));
+    }
+
+    /// 유닉스만 — 쓰기 폴더 모양 검사가 `/` 로 시작하는 경로만 받으므로 Windows 에서는 어느 줄도 남지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn codex_sandbox_confined_logs_reason_without_path() {
+        let (t, g) = guard_fixture("conf");
+        let b = |p: &str| t.0.join(p).to_string_lossy().into_owned();
+        let sb = CodexSandbox {
+            network_access: true,
+            writable_roots: vec![b("home/proj"), b("agents/a1"), b("home/proj/"), b("home")],
+        };
+        let logs = std::cell::RefCell::new(Vec::<String>::new());
+        let got = sb.confined(&g, &|l| logs.borrow_mut().push(l.to_string()));
+        assert_eq!(
+            got,
+            CodexSandbox {
+                network_access: true,
+                writable_roots: vec![b("home/proj")],
+            }
+        );
+        let logs = logs.into_inner();
+        assert_eq!(logs.len(), 2, "{logs:?}");
+        assert!(logs[0].contains("2번째") && logs[0].contains("에이전트 데이터"));
+        assert!(logs[1].contains("4번째") && logs[1].contains("홈"));
+        let base = t.0.to_string_lossy().into_owned();
+        assert!(logs.iter().all(|l| !l.contains(&base)), "{logs:?}");
     }
 
     /// 승인 요청 hook 신뢰를 확인한 auto 턴만 on-request — 읽기 전용 턴은 hook 이 있어도 never.
