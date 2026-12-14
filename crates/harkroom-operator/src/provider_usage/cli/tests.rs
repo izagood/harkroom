@@ -160,6 +160,75 @@ fn ansi_is_stripped() {
     assert_eq!(r.weekly, None);
 }
 
+// claude 2.1.346 `claude -p /usage` 줄 꼴(12-14 Linux 실측, 숫자만 채움): `% used` 와
+// `resets` 사이에 덧칸이 끼고, 날짜 뒤가 ` at ` 가 아니라 `, ` 다.
+const CLAUDE_OUT_346: &str =
+    "You are currently using your subscription to power your Claude Code usage
+
+Current session: 12% used · 27m of 5h · resets Sep 29, 5:29am (Asia/Seoul)
+Current week (all models): 21% used · day 3 of 7 · resets Sep 30, 7pm (Asia/Seoul)
+Current week (Fable): 0% used · resets Sep 30, 7pm (Asia/Seoul)
+";
+
+#[test]
+fn claude_text_with_extra_fields_before_resets() {
+    let r = parse_claude_usage_text(CLAUDE_OUT_346, NOW).unwrap();
+    assert_eq!(
+        r.session,
+        Some(win(12.0, Some(utc_ms(2026, 9, 28, 20, 29))))
+    );
+    assert_eq!(r.weekly, Some(win(21.0, Some(utc_ms(2026, 9, 30, 10, 0)))));
+    assert_eq!(
+        r.extra,
+        Some(vec![ExtraWindow {
+            label: "Fable weekly".into(),
+            window: win(0.0, Some(utc_ms(2026, 9, 30, 10, 0))),
+        }])
+    );
+}
+
+#[test]
+fn unknown_fields_after_used_keep_the_percent() {
+    // 덧칸만 있고 `resets` 가 없어도 퍼센트는 읽는다(시각만 모름).
+    let r = parse_claude_usage_text("Current session: 7% used · 27m of 5h\n", NOW).unwrap();
+    assert_eq!(r.session, Some(win(7.0, None)));
+    // 옛 `-` 구분자와 시간대 이름 안의 `-` 가 섞여도 시각이 잘리지 않는다.
+    let r = parse_claude_usage_text(
+        "Current session: 7% used - 1m of 5h - resets 7pm (Etc/GMT-9)\n",
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        r.session.unwrap().resets_at_ms,
+        parse_claude_reset("7pm (Etc/GMT-9)", NOW)
+    );
+    assert!(parse_claude_reset("7pm (Etc/GMT-9)", NOW).is_some());
+    // 세션이 1시간을 넘기면 덧칸이 `2h 13m of 5h` 꼴이다(2.1.337 실측) — 공백이 여럿이어도 넘긴다.
+    let r = parse_claude_usage_text(
+        "Current session: 44% used · 2h 13m of 5h · resets Sep 29, 5:29am (Asia/Seoul)\n",
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        r.session,
+        Some(win(44.0, Some(utc_ms(2026, 9, 28, 20, 29))))
+    );
+    // 구분자 없이 붙은 글자는 여전히 사용량 줄이 아니다.
+    assert_eq!(
+        parse_claude_usage_text("Current session: 7% used today\n", NOW),
+        None
+    );
+}
+
+#[test]
+fn reset_date_with_comma_and_no_at() {
+    assert_eq!(
+        parse_claude_reset("Sep 30, 7pm (Asia/Seoul)", NOW),
+        parse_claude_reset("Sep 30 at 7pm (Asia/Seoul)", NOW)
+    );
+    assert!(parse_claude_reset("Sep 30, 7pm (Asia/Seoul)", NOW).is_some());
+}
+
 type Seen = Option<(Vec<String>, Vec<(String, String)>)>;
 
 struct FakeRun {
