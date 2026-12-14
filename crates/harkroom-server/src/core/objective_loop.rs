@@ -66,6 +66,7 @@ pub const LOOP_PRIVILEGES: &[(&str, &str)] = &[
     ("work.loop_mark", "SELECT"),
     ("work.loop_recalled_at", "SELECT"),
     ("thread_plan", "SELECT"),
+    ("thread_plan_step_edit", "SELECT"),
     ("account", "SELECT"),
     ("pr_watch", "SELECT"),
     ("pr_watch_subscriber", "SELECT"),
@@ -387,12 +388,10 @@ macro_rules! state_sql {
        w.channel_id::text, w.source_message_id::text, w.title, \
        coalesce((select jsonb_typeof(p.doc->'closed') = 'object' from thread_plan p where p.root_id = w.thread_root_id), false), \
        md5(concat_ws('|', \
-         coalesce((select string_agg(st::text, ',' order by st->>'id') from thread_plan p \
-                     cross join lateral jsonb_array_elements( \
-                       case when jsonb_typeof(p.doc->'steps') = 'array' then p.doc->'steps' else '[]'::jsonb end) st \
-                    where p.root_id = w.thread_root_id \
-                      and case when wd.plan_step_id is not null then st->>'id' = wd.plan_step_id \
-                               else st->>'assigneeId' = w.assignee_account_id::text end), ''), \
+         (select count(*)::text || '@' || coalesce(max(pe.rev)::text, '') from thread_plan_step_edit pe \
+           where pe.root_id = w.thread_root_id and pe.account_id = w.assignee_account_id \
+             and exists (select 1 from work_event te where te.work_id = w.id and te.kind = 'turn.judged' \
+                           and te.payload->>'causeMessageId' = pe.cause_message_id::text)), \
          coalesce((select string_agg(c.id::text || ':' || c.state, ',' order by c.id) from work c \
                     where (c.parent_id = w.id or c.root_id = w.id) and c.id <> w.id), ''), \
          coalesce((select string_agg(pw.id::text || '@' || pw.head || ':' || pw.state, ',' order by pw.id) \
@@ -407,7 +406,7 @@ macro_rules! state_sql {
              and exists (select 1 from work_event te where te.work_id = w.id and te.kind = 'turn.judged' \
                            and te.payload->>'causeMessageId' = am.cause_message_id::text)), \
          w.state)) \
-     from work w left join team_delegation wd on wd.id = w.delegation_id where w.id = $1::uuid and w.assignee_account_id = $2::uuid"
+     from work w where w.id = $1::uuid and w.assignee_account_id = $2::uuid"
     };
 }
 
@@ -422,8 +421,9 @@ macro_rules! state_sql {
 /// - 글: 이 작업의 턴이 쓴 것만. 글에는 그 글을 낸 턴의 원인 글(`message.cause_message_id`, 오퍼레이터를 거친 요청에만 실린다)이
 ///   있고, 턴 끝 판정은 턴마다 `turn.judged` 사건을 **그 턴이 맡은 작업**에 원인 글과 함께 남긴다 — 둘이 같은 글만 센다.
 ///   수는 **서로 다른 본문**의 수다(같은 본문을 다시 올린 것은 진전이 아니다). 글 시각은 넣지 않는다.
-/// - 계획판: 판 번호 대신 단계 내용. 위임이 계획 단계에 걸렸으면(`team_delegation.plan_step_id`) 그 단계만, 아니면 담당이
-///   이 담당인 단계만 — 남이 고친 다른 단계는 들어가지 않는다.
+/// - 계획판: **이 작업의 턴이 고친 단계**만 — 단계 고침 기록(`thread_plan_step_edit`, 마이그레이션 258)에서 담당이 적었고 원인 글이
+///   이 작업의 `turn.judged` 와 같은 줄의 수와 마지막 판 번호. 관리자·다른 에이전트가 그 단계를 고친 것, 같은 담당의 옆 일이 고친 것은
+///   들어가지 않는다. 기록이 깔리기 전에 고친 단계는 줄이 없어 0에서 시작한다.
 /// - PR 감시: 이 작업의 위임에 붙은 감시만(뿌리 작업이면 위임 없이 건 감시만).
 /// - 아래 작업 상태·작업 상태는 스레드 지문과 같다(원래 일 단위다).
 pub const STATE_SQL: &str = state_sql!();
@@ -575,6 +575,11 @@ pub fn changed_both(s: &State) -> (bool, bool) {
         s.human_since || t.is_none_or(|p| p != s.mark),
         s.human_since || w.is_none_or(|p| p != s.mark_work),
     )
+}
+
+/// 지난 회차에 일 단위 지문이 적혀 있었는가 — 없으면(첫 회차, N1 앞 서버가 적은 옛 꼴) 일 단위 「바뀜」은 견줄 값 없이 참이다.
+pub fn had_work_mark(s: &State) -> bool {
+    split_mark(s.prev_mark.as_deref()).1.is_some()
 }
 
 /// 그 범위의 지문으로 센 다음 회차(순수).
@@ -778,6 +783,9 @@ pub async fn claim(
             "delaySec": delay_sec(r.idle), "leaseId": lease_id,
             "workdir": workdir, "changedMark": by_mark.map(|m| m.changed).ok(),
             "scope": scope().as_str(), "changedThread": changed_thread, "changedWork": changed_work,
+            // 전/후 비교에서 거를 두 칸: 사람 글 회차(두 범위가 함께 참이 된다)와, 견줄 일 단위 지문이 없던 회차
+            // (첫 회차·옛 꼴 지문 — `changedWork` 가 무조건 참이다).
+            "humanSince": s.human_since, "hadWorkMark": had_work_mark(&s),
         });
         sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
             .bind(work_id)
@@ -1944,15 +1952,16 @@ mod tests {
             // 글: 이 작업에 남은 턴 끝 판정의 원인 글과 같은 원인 글을 가진 것만.
             "te.work_id = w.id and te.kind = 'turn.judged'",
             "te.payload->>'causeMessageId' = am.cause_message_id::text",
-            // 계획판: 위임이 걸린 단계, 없으면 담당이 이 담당인 단계.
-            "st->>'id' = wd.plan_step_id",
-            "st->>'assigneeId' = w.assignee_account_id::text",
+            // 계획판: 담당이 이 작업의 턴(원인 글)에서 고친 단계 기록만.
+            "pe.root_id = w.thread_root_id and pe.account_id = w.assignee_account_id",
+            "te.payload->>'causeMessageId' = pe.cause_message_id::text",
             // PR 감시: 이 작업의 위임에 붙은 것만.
             "s.delegation_id is not distinct from w.delegation_id",
         ] {
             assert!(STATE_SQL.contains(needle), "{needle}");
         }
-        // 잠금은 작업 행에만 건다(왼쪽 이음의 위임 행은 잠그지 않는다).
+        // 단계 내용·담당 칸으로는 거르지 않는다(남이 고친 것이 섞인다).
+        assert!(!STATE_SQL.contains("st->>'assigneeId'"));
         assert!(STATE_LOCKED_SQL.ends_with(" for update of w"));
     }
 
@@ -2006,6 +2015,12 @@ mod tests {
         s.human_since = false;
         s.prev_mark = Some("a".into());
         assert_eq!(changed_both(&s), (false, true));
+        // 그 회차는 견줄 일 단위 지문이 없던 회차다 — 전/후 수치에서 뺀다.
+        assert!(!had_work_mark(&s));
+        s.prev_mark = Some("a/w".into());
+        assert!(had_work_mark(&s));
+        s.prev_mark = None;
+        assert!(!had_work_mark(&s));
     }
 
     #[test]

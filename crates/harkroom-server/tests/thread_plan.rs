@@ -1659,3 +1659,71 @@ async fn turn_context_parent_plan_same_channel_only() {
     .unwrap();
     assert!(!out.contains("parent-plan"), "{out}");
 }
+
+/// N1 — 원인 글을 실은 계획판 쓰기는 **내용이 바뀐 단계마다** 고침 기록(마이그레이션 258) 한 줄을 남긴다(계정·원인 글·새 판 번호).
+/// 원인 글 없는 쓰기와 안 바뀐 단계는 줄이 없다.
+#[tokio::test]
+async fn caused_writes_log_the_steps_they_changed() {
+    use harkroom_server::core::mcp::plan_write::{answer_item, answer_item_caused, set_step_edits};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    set_step_edits(true);
+    let fx = fixture(&admin, "edit").await;
+    let me = agent_account(&fx.manager, "tp_m_edit");
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'plan', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    sqlx::query("insert into thread_plan (root_id, channel_id, doc, updated_by) values ($1::uuid, $2::uuid, $3::jsonb, $4::uuid)")
+        .bind(&root)
+        .bind(&fx.ch)
+        .bind(big_plan(&fx.manager, 3).to_string())
+        .bind(&fx.manager)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let rows = || async {
+        sqlx::query_as::<_, (String, String, String, i64)>(
+            "select step_id, account_id::text, cause_message_id::text, rev from thread_plan_step_edit \
+              where root_id = $1::uuid order by rev, step_id",
+        )
+        .bind(&root)
+        .fetch_all(&admin)
+        .await
+        .unwrap()
+    };
+    // 원인 글 없는 쓰기 — 줄 없음.
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "id": "s1", "title": "no cause" }),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains(r#"\"ok\":true"#), "{out}");
+    assert!(rows().await.is_empty());
+    // 원인 글을 실은 쓰기 — 고친 단계(s2) 한 줄만.
+    let out = answer_item_caused(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "id": "s2", "title": "caused" }),
+        Some(&root),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains(r#"\"ok\":true"#), "{out}");
+    let (rev, _, _) = plan_row(&admin, &root).await;
+    assert_eq!(
+        rows().await,
+        vec![("s2".to_owned(), fx.manager.clone(), root.clone(), rev)]
+    );
+}

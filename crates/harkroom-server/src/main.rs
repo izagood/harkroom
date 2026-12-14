@@ -3504,6 +3504,21 @@ async fn main() {
         }
         _ => None,
     };
+    // N1 — 단계 고침 기록. 권한이 따로라 없으면 기록만 끈다(계획 쓰기는 그대로).
+    if let Some(w) = &plan_write {
+        use harkroom_server::core::mcp::plan_write as p;
+        match write::missing_in(w, p::PLAN_STEP_EDIT_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => p::set_step_edits(true),
+            Ok(m) => {
+                eprintln!("front: plan step edit log off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+            }
+            Err(e) => eprintln!(
+                "front: plan step edit log off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     let ask_write = match &state.write {
         Some(w) => {
             use harkroom_server::core::ask as a;
