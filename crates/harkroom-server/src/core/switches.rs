@@ -58,8 +58,21 @@ pub const WORKDIR_PROGRESS: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// V3 — `on` 이면 위임 담당의 「진행 소식」(결과 글이 아닌 턴 끝 update)으로는 위임자를 깨우지 않는다. 결말·막힘·물음은 그대로 깨운다.
+pub const NO_PROGRESS_WAKE: Switch = Switch {
+    key: "HARKROOM_NO_PROGRESS_WAKE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
-pub const REGISTRY: &[Switch] = &[WAIT_BASIS, PROGRESS_SCOPE, WORKDIR_PROGRESS];
+pub const REGISTRY: &[Switch] = &[
+    WAIT_BASIS,
+    PROGRESS_SCOPE,
+    WORKDIR_PROGRESS,
+    NO_PROGRESS_WAKE,
+];
 
 /// 키로 등록부 줄을 찾는다.
 pub fn find(key: &str) -> Option<&'static Switch> {
@@ -129,7 +142,17 @@ mod tests {
         assert_eq!(PROGRESS_SCOPE.default, "thread");
         assert_eq!(WORKDIR_PROGRESS.key, "HARKROOM_WORKDIR_PROGRESS");
         assert_eq!(WORKDIR_PROGRESS.default, "off");
-        assert_eq!(REGISTRY.len(), 3);
+        assert_eq!(REGISTRY.len(), 4);
+    }
+
+    #[test]
+    fn the_progress_wake_switch_is_off_by_default() {
+        assert_eq!(NO_PROGRESS_WAKE.key, "HARKROOM_NO_PROGRESS_WAKE");
+        assert_eq!(NO_PROGRESS_WAKE.default, "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some("1")), "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some("true")), "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some(" On ")), "on");
+        assert_eq!(find("HARKROOM_NO_PROGRESS_WAKE"), Some(&NO_PROGRESS_WAKE));
     }
 
     #[test]

@@ -13,6 +13,10 @@ use std::sync::OnceLock;
 pub const KIND_QUEUE_WAIT: &str = "queue.wait";
 /// 머지 권한 거절 한 건 — `detail.code`·`detail.branch`. `merge_checks` 의 거절 세 곳.
 pub const KIND_MERGE_DENIED: &str = "merge.denied";
+/// 위임 담당의 턴 끝 update 한 건(V3) — `ref_id` 는 위임 id, `detail.news` 는 `progress`(결과 글이 아닌 진행 소식)·`result`(늦은 보고 등
+/// 결과 글), `detail.woke` 는 그 줄로 위임자를 깨웠는가, `detail.noProgressWake` 는 그때의 스위치. 스위치가 꺼져 있어도 적힌다 —
+/// 켜기 전 값이다. `loops::delegation_deadline::flush_updates`.
+pub const KIND_DELEGATION_UPDATE: &str = "delegation.update";
 /// 위임 의무 하나가 닫힌 결말 — `detail.outcome`·`detail.reason`. 기한 스윕·위임자 닫기.
 pub const KIND_DELEGATION_OUTCOME: &str = "delegation.outcome";
 /// 에이전트 글이 `@핸들` 을 적었지만 깨우지 못한 호출 — `detail.reason`. `mention_calls::resolve`.

@@ -1,12 +1,17 @@
 //! 위임 기한 스윕(S5.4 L1, `loops/delegation_deadline.rs` — TS `createDelegationDeadlineSweeper`)을 실제 Postgres 로 본다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 //! 쓰기 풀은 `HARKROOM_TEST_WRITE_DATABASE_URL`(있으면 `DELEGATION_DEADLINE_PRIVILEGES` 만 가진 역할) — 권한이 모자라면 여기서 빨개진다.
+use harkroom_server::core::wake_preempt::Preempted;
 use harkroom_server::loops::delegation_deadline::{
-    DELEGATION_DEADLINE_PRIVILEGES, DELEGATION_DEADLINE_SEQUENCE_PRIVILEGES, sweep,
+    DELEGATION_DEADLINE_PRIVILEGES, DELEGATION_DEADLINE_SEQUENCE_PRIVILEGES, flush_updates_with,
+    sweep,
 };
 use harkroom_server::loops::{GateResult, run_gated};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+
+/// 이 파일의 시험은 같은 DB 의 「대기 중 update」를 통째로 훑는다 — 서로의 줄을 가져가지 않게 하나씩 돈다.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn account(admin: &PgPool, handle: &str) -> String {
     sqlx::query_scalar(
@@ -127,6 +132,7 @@ async fn delegation_deadline_like_ts() {
     };
     let write_url =
         std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let _one = ONE_AT_A_TIME.lock().await;
     let admin = PgPool::connect(&url).await.unwrap();
     let w = PgPool::connect(&write_url).await.unwrap();
     let missing = harkroom_server::write::missing_in(
@@ -286,4 +292,92 @@ async fn delegation_deadline_like_ts() {
     let r = run_gated(&gate1, "delegation.deadline", || sweep(&work1, true)).await;
     assert!(matches!(r, GateResult::Ran), "{r:?}");
     assert_eq!(state(&admin, &silent).await.0, None);
+}
+
+/// 2분 전에 실린 대기 중 update 하나 — 열린 위임에 담당 글(`meta`)을 건다. (위임 id, 그 글 id).
+async fn pending_update(
+    admin: &PgPool,
+    ch: &str,
+    lead: &str,
+    member: &str,
+    meta: Value,
+) -> (String, String) {
+    let (root, d, _) = due(admin, ch, lead, member).await;
+    let msg = message(admin, ch, member, Some(&root), "user", meta).await;
+    sqlx::query(
+        "update team_delegation_item set update_pending_message_id = $2::uuid, update_pending_at = now() - interval '2 minutes' \
+          where delegation_id = $1::uuid",
+    )
+    .bind(&d)
+    .bind(&msg)
+    .execute(admin)
+    .await
+    .unwrap();
+    (d, msg)
+}
+
+async fn pending_and_count(admin: &PgPool, d: &str) -> (Option<String>, i32) {
+    sqlx::query_as(
+        "select update_pending_message_id::text, update_count from team_delegation_item where delegation_id = $1::uuid",
+    )
+    .bind(d)
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
+/// V3 — 스위치가 켜지면 진행 소식(결과 글이 아닌 update)은 위임자를 깨우지 않고, 결과 글은 그대로 깨운다. 꺼지면 둘 다 깨운다.
+#[tokio::test]
+async fn progress_news_does_not_wake_the_lead_when_switched_on() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let _one = ONE_AT_A_TIME.lock().await;
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = PgPool::connect(&write_url).await.unwrap();
+    let lead = account(&admin, "v3-lead").await;
+    let m1 = account(&admin, "v3-m1").await;
+    let m2 = account(&admin, "v3-m2").await;
+    let m3 = account(&admin, "v3-m3").await;
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind) values ('dd-v3', 'standard') returning id::text",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+
+    // 켬: 진행 소식 하나, 결과 글 하나.
+    let (news, news_msg) = pending_update(&admin, &ch, &lead, &m1, json!({})).await;
+    let (late, late_msg) =
+        pending_update(&admin, &ch, &lead, &m2, json!({ "kind": "report" })).await;
+    let mut tx = w.begin().await.unwrap();
+    let mut out = Preempted::default();
+    flush_updates_with(&mut tx, &mut out, true).await.unwrap();
+    tx.commit().await.unwrap();
+    // 진행 소식: 대기 표시는 비고, inbox·깨움·횟수는 그대로.
+    assert_eq!(pending_and_count(&admin, &news).await, (None, 0));
+    assert!(inbox(&admin, &lead, &news_msg).await.is_empty());
+    // 결과 글: 옛 동작 그대로 위임자를 깨운다.
+    assert_eq!(pending_and_count(&admin, &late).await, (None, 1));
+    assert_eq!(
+        inbox(&admin, &lead, &late_msg).await,
+        vec!["delegation_update".to_string()]
+    );
+    assert_eq!(out.woke.iter().filter(|a| **a == lead).count(), 1);
+
+    // 꺼짐: 진행 소식도 옛 동작 그대로 깨운다.
+    let (old, old_msg) = pending_update(&admin, &ch, &lead, &m3, json!({})).await;
+    let mut tx = w.begin().await.unwrap();
+    let mut out = Preempted::default();
+    flush_updates_with(&mut tx, &mut out, false).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(pending_and_count(&admin, &old).await, (None, 1));
+    assert_eq!(
+        inbox(&admin, &lead, &old_msg).await,
+        vec!["delegation_update".to_string()]
+    );
+    assert_eq!(out.woke, vec![lead.clone()]);
 }
