@@ -3837,8 +3837,9 @@ async fn main() {
                 match write::missing_in(w, trial::SWITCH_TRIAL_PRIVILEGES, &[]).await {
                     Ok(m) if m.is_empty() => {
                         eprintln!(
-                            "front: switch trial on ({} trial accounts, {} specs)",
+                            "front: switch trial on ({} trial accounts, {} openers, {} specs)",
                             dev.accounts.len(),
+                            dev.openers.len(),
                             trial::SPECS.len()
                         );
                         harkroom_server::loops::switch_trial::spawn(

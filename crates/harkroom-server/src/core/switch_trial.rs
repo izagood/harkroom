@@ -16,10 +16,14 @@
 //! - 장치 자체가 기동 스위치 뒤에 있다([`DEVICE_ENV`] `on`, 기본 꺼짐). 꺼져 있으면 도구는 거절하고 루프는 뜨지 않는다.
 //! - 시험 계정은 배포가 정한 목록([`ACCOUNTS_ENV`], 쉼표로 가른 계정 id)에 있는 **에이전트**만 된다 — 에이전트가 아무 계정에나
 //!   시험 범위 값을 걸 수 없다.
+//! - 시험을 여는 이도 배포가 정한 목록([`OPENERS_ENV`])의 에이전트만 된다 — 스위치 표는 서버 전체의 값이라, 스레드가 보이는
+//!   아무 에이전트나 열 수 있어서는 안 된다. 목록이 비어 있으면 아무도 못 연다. 연 이와 시험 계정은 달라야 한다.
 //! - 값은 등록부가 받는 값만, 키는 등록부에 있고 **통과 조건이 코드에 적힌**([`SPECS`]) 것만. 조건이 없는 스위치는 시험을 열 수 없다.
 //!   이 판의 [`SPECS`] 는 비어 있다 — 스위치별 조건·각본은 SW4 가 더한다.
 //! - 전체 줄을 쓰는 것은 판정 루프뿐이다. 도구는 시험 범위 줄만 쓴다. 에이전트는 자기 시험을 스스로 통과시킬 수 없다 —
-//!   세는 것은 서버가 적은 측정 줄이고, 목록의 시험 계정이 남긴 것만 센다.
+//!   세는 것은 서버가 적은 측정 줄이고, 목록의 시험 계정이 남긴 것만 센다(연 이의 줄은 세지 않는다).
+//! - 열린 시험이 없는 시험 범위 줄은 판정 루프가 걷는다([`SWEEP_ORPHANS_SQL`]) — 채널·계정이 지워져 시험 행이 따라 지워져도
+//!   시험 값이 남지 않는다.
 //! - 한 스위치에 열린 시험은 하나, 다시 열기는 스위치마다 24시간에 [`MAX_OPENS_PER_DAY`] 번.
 use super::audience::audience_for;
 use super::msg_post::{
@@ -35,6 +39,8 @@ use std::time::Duration;
 pub const DEVICE_ENV: &str = "HARKROOM_SWITCH_TRIAL";
 /// 시험 계정 목록 — 쉼표로 가른 계정 id. 비어 있으면 어떤 시험도 열 수 없다.
 pub const ACCOUNTS_ENV: &str = "HARKROOM_SWITCH_TRIAL_ACCOUNTS";
+/// 시험을 열 수 있는 에이전트 목록 — 쉼표로 가른 계정 id. 비어 있으면 아무도 시험을 열 수 없다.
+pub const OPENERS_ENV: &str = "HARKROOM_SWITCH_TRIAL_OPENERS";
 /// 스위치 하나를 24시간에 열 수 있는 횟수.
 pub const MAX_OPENS_PER_DAY: i64 = 3;
 /// 시험 계정 목록의 상한.
@@ -91,7 +97,13 @@ pub fn spec_well_formed(s: &Spec) -> bool {
         && !s.criteria.is_empty()
         && s.criteria
             .iter()
-            .all(|c| c.min >= 1 && !c.kind.is_empty() && !c.name.is_empty())
+            // 판정 자신이 남기는 줄([`KIND_SWITCH_TRIAL`])은 조건이 될 수 없다 — 시험을 닫는 것만으로 다음 시험이 채워진다.
+            .all(|c| {
+                c.min >= 1
+                    && !c.kind.is_empty()
+                    && c.kind != KIND_SWITCH_TRIAL
+                    && !c.name.is_empty()
+            })
         && (MIN_DEADLINE_SECS..=MAX_DEADLINE_SECS).contains(&s.deadline_secs)
 }
 
@@ -117,6 +129,8 @@ pub fn parse_accounts(raw: Option<&str>) -> Vec<String> {
 pub struct Device {
     pub on: bool,
     pub accounts: Vec<String>,
+    /// 시험을 열 수 있는 에이전트.
+    pub openers: Vec<String>,
 }
 
 pub fn device() -> &'static Device {
@@ -124,6 +138,7 @@ pub fn device() -> &'static Device {
     D.get_or_init(|| Device {
         on: parse_device(std::env::var(DEVICE_ENV).ok().as_deref()),
         accounts: parse_accounts(std::env::var(ACCOUNTS_ENV).ok().as_deref()),
+        openers: parse_accounts(std::env::var(OPENERS_ENV).ok().as_deref()),
     })
 }
 
@@ -161,8 +176,12 @@ pub enum Refusal {
     NoSpec,
     /// 전체 값이 이미 그 값이다.
     AlreadySet,
+    /// 부른 이가 시험을 열 수 있는 목록에 없다.
+    NotOpener,
     /// 시험 계정 목록에 없다.
     NotTrialAccount,
+    /// 연 이와 시험 계정이 같다 — 제 시험을 제 행동으로 채울 수 없다.
+    SelfTrial,
     /// 시험 계정이 에이전트가 아니다(또는 없다).
     NotAgent,
     /// 그 스위치의 시험이 이미 열려 있다.
@@ -179,7 +198,9 @@ impl Refusal {
             Refusal::BadValue => "bad_value",
             Refusal::NoSpec => "no_spec",
             Refusal::AlreadySet => "already_set",
+            Refusal::NotOpener => "not_opener",
             Refusal::NotTrialAccount => "not_trial_account",
+            Refusal::SelfTrial => "self_trial",
             Refusal::NotAgent => "not_agent",
             Refusal::TrialOpen => "trial_open",
             Refusal::TooManyTrials => "too_many_trials",
@@ -194,10 +215,15 @@ pub fn precheck<'a>(
     key: &str,
     value: &str,
     account: &str,
+    opener: &str,
     current: impl Fn(&Switch) -> &'static str,
 ) -> Result<(&'static Switch, &'static str, &'a Spec), Refusal> {
     if !dev.on {
         return Err(Refusal::TrialOff);
+    }
+    let opener = opener.trim().to_ascii_lowercase();
+    if !dev.openers.contains(&opener) {
+        return Err(Refusal::NotOpener);
     }
     let sw = switches::find(key).ok_or(Refusal::UnknownSwitch)?;
     let target = switches::accept(sw, value).ok_or(Refusal::BadValue)?;
@@ -211,6 +237,9 @@ pub fn precheck<'a>(
     let account = account.trim().to_ascii_lowercase();
     if !dev.accounts.contains(&account) {
         return Err(Refusal::NotTrialAccount);
+    }
+    if account == opener {
+        return Err(Refusal::SelfTrial);
     }
     Ok((sw, target, spec))
 }
@@ -369,15 +398,21 @@ pub const OPEN_TRIALS_SQL: &str = "select id::text, key, target, account_id::tex
             thread_root_id::text, deadline_at <= now() \
        from switch_trial where status = 'open' order by opened_at limit $1";
 /// 조건 하나의 잰 값 — `$1` 시험 id, `$2` kind, `$3` detail 칸(없으면 null), `$4` 그 값.
-/// 시험 계정이 시험이 열린 뒤 남긴 줄만 센다.
+/// 시험 계정이 시험이 열린 뒤 남긴 줄만 센다. 시험을 연 이의 줄은 세지 않는다(연 이 = 시험 계정은 열 때도 막는다).
 pub const COUNT_SQL: &str = "select count(*)::int8 from measure_event e join switch_trial t on t.id = $1::uuid \
-      where e.kind = $2 and e.account_id = t.account_id and e.created_at >= t.opened_at \
+      where e.kind = $2 and e.account_id = t.account_id and e.account_id is distinct from t.opened_by \
+        and e.created_at >= t.opened_at \
         and ($3::text is null or e.detail->>$3 = $4)";
 /// 시험 닫기 — `$1` 시험 id, `$2` 상태, `$3` 근거. 열려 있을 때만 닫는다(두 번 닫지 않는다).
 pub const CLOSE_SQL: &str = "update switch_trial set status = $2, closed_at = now(), result = $3::jsonb \
       where id = $1::uuid and status = 'open' returning id::text";
 /// 시험 범위 줄 걷기 — `$1` 키, `$2` 범위.
 pub const DROP_SCOPED_SQL: &str = "delete from switch_value where key = $1 and scope = $2";
+/// 열린 시험이 없는 시험 범위 줄 걷기 — 시험 행이 닫기를 거치지 않고 사라졌을 때(채널·계정 삭제의 cascade) 남는 줄이다.
+/// 전체 줄(`all`)은 건드리지 않는다.
+pub const SWEEP_ORPHANS_SQL: &str = "delete from switch_value v where v.scope like 'account:%' \
+        and not exists (select 1 from switch_trial t \
+                         where t.status = 'open' and t.key = v.key and 'account:' || t.account_id::text = v.scope)";
 /// 전체 줄 쓰기 — `$1` 키, `$2` 값. 적은 이는 비운다(서버 판정기).
 pub const PUT_ALL_SQL: &str = "insert into switch_value (key, scope, value, updated_by) values ($1, 'all', $2, null) \
       on conflict (key, scope) do update set value = excluded.value, updated_at = now(), updated_by = null";
@@ -402,6 +437,9 @@ pub async fn open(
     root: &str,
 ) -> sqlx::Result<Result<Opened, Refusal>> {
     let account = account.trim().to_ascii_lowercase();
+    if account == opener.trim().to_ascii_lowercase() {
+        return Ok(Err(Refusal::SelfTrial));
+    }
     let mut tx = write.begin().await?;
     let is_agent: bool = sqlx::query_scalar(IS_AGENT_SQL)
         .bind(&account)
@@ -515,6 +553,8 @@ pub async fn judge_open(write: &PgPool, specs: &[Spec]) -> sqlx::Result<Vec<Sett
         String,
         bool,
     );
+    // 시험 행 없이 남은 시험 범위 줄부터 걷는다(시험 행과 그 줄은 한 거래에서 서므로 열리는 중인 시험의 줄은 안 걸린다).
+    sqlx::query(SWEEP_ORPHANS_SQL).execute(write).await?;
     let rows: Vec<Row> = sqlx::query_as(OPEN_TRIALS_SQL)
         .bind(MAX_OPEN_PER_TICK)
         .fetch_all(write)
@@ -665,6 +705,7 @@ mod tests {
     use crate::core::switches::{CRED_NO_BUSY, WAIT_BASIS};
 
     const ACC: &str = "11111111-1111-4111-8111-111111111111";
+    const OPN: &str = "33333333-3333-4333-8333-333333333333";
     const CRIT: &[Criterion] = &[
         Criterion {
             name: "refused",
@@ -690,6 +731,7 @@ mod tests {
         Device {
             on: true,
             accounts: vec![ACC.to_owned()],
+            openers: vec![OPN.to_owned()],
         }
     }
 
@@ -716,6 +758,16 @@ mod tests {
             deadline_secs: 5,
             ..SPEC
         }));
+        // 판정 자신이 남기는 줄은 조건이 될 수 없다.
+        assert!(!spec_well_formed(&Spec {
+            criteria: &[Criterion {
+                name: "self",
+                kind: KIND_SWITCH_TRIAL,
+                detail: None,
+                min: 1,
+            }],
+            ..SPEC
+        }));
     }
 
     #[test]
@@ -736,7 +788,7 @@ mod tests {
         let specs = [SPEC];
         let off = |_: &Switch| "off";
         let chk = |d: &Device, s: &[Spec], k: &str, v: &str, a: &str| {
-            precheck(d, s, k, v, a, off)
+            precheck(d, s, k, v, a, OPN, off)
                 .map(|(sw, t, _)| (sw.key, t))
                 .map_err(Refusal::code)
         };
@@ -779,9 +831,39 @@ mod tests {
             chk(&dev(), &specs, WAIT_BASIS.key, " On ", &ACC.to_uppercase()),
             Ok((WAIT_BASIS.key, "on"))
         );
+        // 연 이는 배포 목록의 에이전트만 — 목록이 비면 아무도 못 연다. 연 이 = 시험 계정도 안 된다.
+        let by = |d: &Device, a: &str, o: &str| {
+            precheck(d, &specs, WAIT_BASIS.key, "on", a, o, off)
+                .map(|_| ())
+                .map_err(Refusal::code)
+        };
+        assert_eq!(by(&dev(), ACC, ACC), Err("not_opener"));
+        assert_eq!(
+            by(
+                &Device {
+                    openers: Vec::new(),
+                    ..dev()
+                },
+                ACC,
+                OPN
+            ),
+            Err("not_opener")
+        );
+        assert_eq!(
+            by(
+                &Device {
+                    openers: vec![OPN.to_owned(), ACC.to_owned()],
+                    ..dev()
+                },
+                ACC,
+                &ACC.to_uppercase()
+            ),
+            Err("self_trial")
+        );
+        assert_eq!(by(&dev(), ACC, &OPN.to_uppercase()), Ok(()));
         let on = |_: &Switch| "on";
         assert_eq!(
-            precheck(&dev(), &specs, WAIT_BASIS.key, "on", ACC, on)
+            precheck(&dev(), &specs, WAIT_BASIS.key, "on", ACC, OPN, on)
                 .map(|_| ())
                 .map_err(Refusal::code),
             Err("already_set")
@@ -854,5 +936,8 @@ mod tests {
         }
         // 전체 줄을 쓰는 문장은 닫기에서만 쓴다 — 도구가 쓰는 줄은 시험 범위다.
         assert!(PUT_ALL_SQL.contains("'all'") && !PUT_SCOPED_SQL.contains("'all'"));
+        // 걷기는 시험 범위 줄만, 연 이의 줄은 세지 않는다.
+        assert!(SWEEP_ORPHANS_SQL.contains("v.scope like 'account:%'"));
+        assert!(COUNT_SQL.contains("e.account_id is distinct from t.opened_by"));
     }
 }

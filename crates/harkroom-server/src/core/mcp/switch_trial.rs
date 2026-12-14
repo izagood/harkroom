@@ -1,7 +1,8 @@
 //! MCP `switch.trial` — 스위치 시험을 연다(SW3, [`crate::core::switch_trial`]).
 //!
 //! - 인자: `key`(스위치 이름), `value`(시험할 값), `accountId`(시험 계정), `threadRootId`(결과 줄이 설 스레드).
-//! - 에이전트만. 루트·가시성은 계획판 도구와 같은 관문([`super::plan_write::gate`]).
+//! - 에이전트만, 그 가운데 배포가 정한 여는 이 목록([`crate::core::switch_trial::OPENERS_ENV`])에 있는 계정만. 루트·가시성은
+//!   계획판 도구와 같은 관문([`super::plan_write::gate`]).
 //! - 이 도구가 쓰는 것은 시험 행과 **시험 범위 줄**뿐이다 — 전체 값은 서버 판정 루프만 쓴다. 장치가 꺼져 있거나
 //!   ([`crate::core::switch_trial::DEVICE_ENV`]) 그 (키, 값)의 통과 조건이 코드에 없거나 시험 계정이 배포의 목록에 없으면 거절한다.
 use super::respond::text_result;
@@ -46,7 +47,9 @@ pub fn refusal_text(r: Refusal) -> &'static str {
         Refusal::BadValue => "that switch does not take this value",
         Refusal::NoSpec => "no pass criteria are registered for this switch and value",
         Refusal::AlreadySet => "the switch already has this value",
+        Refusal::NotOpener => "this account may not open switch trials on this server",
         Refusal::NotTrialAccount => "that account is not one of this server's trial accounts",
+        Refusal::SelfTrial => "the trial account must differ from the account that opens the trial",
         Refusal::NotAgent => "the trial account is not an agent",
         Refusal::TrialOpen => "a trial for this switch is already open",
         Refusal::TooManyTrials => "this switch was tried too many times in the last 24 hours",
@@ -77,6 +80,7 @@ pub async fn answer(
         &key,
         &value,
         &account,
+        &me.id,
         switches::read,
     ) {
         Ok(p) => p,
@@ -140,7 +144,9 @@ mod tests {
             Refusal::BadValue,
             Refusal::NoSpec,
             Refusal::AlreadySet,
+            Refusal::NotOpener,
             Refusal::NotTrialAccount,
+            Refusal::SelfTrial,
             Refusal::NotAgent,
             Refusal::TrialOpen,
             Refusal::TooManyTrials,

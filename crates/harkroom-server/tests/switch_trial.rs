@@ -403,6 +403,40 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
         Err(Refusal::TooManyTrials)
     );
 
+    // 연 이 = 시험 계정은 열 수 없다(제 시험을 제 행동으로 채우지 못한다).
+    assert_eq!(
+        open(
+            &admin,
+            &WORKDIR_PROGRESS,
+            "on",
+            spec(WORKDIR_PROGRESS.key),
+            &trial_acc,
+            &trial_acc,
+            &ch,
+            &root
+        )
+        .await
+        .unwrap(),
+        Err(Refusal::SelfTrial)
+    );
+
+    // 시험 행 없이 남은 시험 범위 줄(채널·계정 삭제로 시험 행만 사라진 경우)은 판정이 걷는다 — 전체 줄은 그대로.
+    sqlx::query(
+        "insert into switch_value (key, scope, value) values ($1, $2, 'on'), ($1, 'all', 'on') \
+         on conflict (key, scope) do nothing",
+    )
+    .bind(WORKDIR_PROGRESS.key)
+    .bind(account_scope(&other))
+    .execute(&admin)
+    .await
+    .unwrap();
+    judge_open(&admin, SPECS).await.unwrap();
+    assert_eq!(
+        value_rows(&admin, WORKDIR_PROGRESS.key, &account_scope(&other)).await,
+        0
+    );
+    assert_eq!(value_rows(&admin, WORKDIR_PROGRESS.key, "all").await, 1);
+
     // 표가 받지 않는 꼴 — 계정 꼴이 아닌 시험 범위.
     assert!(
         sqlx::query("insert into switch_value (key, scope, value) values ('HARKROOM_WAIT_BASIS', 'account:me', 'on')")
