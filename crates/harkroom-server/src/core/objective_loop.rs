@@ -550,6 +550,11 @@ pub fn changed_both(s: &State) -> (bool, bool) {
     )
 }
 
+/// 지난 회차에 일 단위 지문이 적혀 있었는가 — 없으면(첫 회차, N1 앞 서버가 적은 옛 꼴) 일 단위 「바뀜」은 견줄 값 없이 참이다.
+pub fn had_work_mark(s: &State) -> bool {
+    split_mark(s.prev_mark.as_deref()).1.is_some()
+}
+
 /// 그 범위의 지문으로 센 다음 회차(순수).
 pub fn round_in(s: &State, scope: Scope) -> Round {
     let (t, w) = split_mark(s.prev_mark.as_deref());
@@ -747,6 +752,9 @@ pub async fn claim(
             "round": r.round, "idle": r.idle, "changed": r.changed,
             "delaySec": delay_sec(r.idle), "leaseId": lease_id,
             "scope": scope().as_str(), "changedThread": changed_thread, "changedWork": changed_work,
+            // 전/후 비교에서 거를 두 칸: 사람 글 회차(두 범위가 함께 참이 된다)와, 견줄 일 단위 지문이 없던 회차
+            // (첫 회차·옛 꼴 지문 — `changedWork` 가 무조건 참이다).
+            "humanSince": s.human_since, "hadWorkMark": had_work_mark(&s),
         });
         sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
             .bind(work_id)
@@ -1916,6 +1924,12 @@ mod tests {
         s.human_since = false;
         s.prev_mark = Some("a".into());
         assert_eq!(changed_both(&s), (false, true));
+        // 그 회차는 견줄 일 단위 지문이 없던 회차다 — 전/후 수치에서 뺀다.
+        assert!(!had_work_mark(&s));
+        s.prev_mark = Some("a/w".into());
+        assert!(had_work_mark(&s));
+        s.prev_mark = None;
+        assert!(!had_work_mark(&s));
     }
 
     #[test]
