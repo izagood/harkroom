@@ -209,7 +209,7 @@ fn fits_anywhere(r: &TierRow, operator_id: &str, lease_channel: Option<&str>) ->
 
 /// N3 — 「바쁨」 규칙을 걷는 스위치. `on` 이면 「그 풀로 도는 턴 수 ≥ 그 풀의 계정 수」를 바쁨으로 보지 않는다
 /// (구독 풀은 한도가 막힌 것이 아니면 바쁨이 없다). 없음·그 밖의 값은 꺼짐 — 지금 그대로다.
-pub const NO_BUSY_ENV: &str = "HARKROOM_CRED_NO_BUSY";
+pub const NO_BUSY_ENV: &str = super::switches::CRED_NO_BUSY.key;
 
 /// 스위치 글자(순수) — `on` 만 켠다.
 pub fn parse_no_busy(raw: Option<&str>) -> bool {
@@ -218,18 +218,18 @@ pub fn parse_no_busy(raw: Option<&str>) -> bool {
 
 #[cfg(test)]
 thread_local! {
-    /// 시험이 스위치를 그 스레드에서만 바꾼다(프로세스 값은 한 번 읽으면 굳는다).
+    /// 시험이 스위치를 그 스레드에서만 바꾼다.
     static NO_BUSY_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// 「바쁨」 규칙을 걷었나(프로세스에 한 번 읽는다).
+/// 「바쁨」 규칙을 걷었나 — 값은 스위치 등록부가 읽는다(`switches::read`: 스위치 표 → env). 단계 고르기
+/// (`HARKROOM_CRED_TIER` 가 `shadow`·`on`)가 돌 때만 불린다.
 pub fn no_busy() -> bool {
     #[cfg(test)]
     if let Some(v) = NO_BUSY_TEST.with(|c| c.get()) {
         return v;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| parse_no_busy(crate::env_once::get(&crate::env_once::CRED_NO_BUSY)))
+    parse_no_busy(Some(super::switches::read(&super::switches::CRED_NO_BUSY)))
 }
 
 /// 바쁨 판정(순수) — 살아 있는 임대 수 ≥ 용량. 규칙을 걷었으면(`no_busy`) 늘 거짓이다. 용량을 모르면 바쁘지 않다.

@@ -180,11 +180,19 @@ pub fn spawn_outbox_listener(pool: PgPool, listen_url: String, hub: Hub) {
                 continue;
             }
             eprintln!("core: listening on {EVENT_OUTBOX_CHANNEL}");
+            // SW2 — 스위치 표가 바뀌었다는 알림도 같은 연결로 듣는다(연결을 하나 더 쥐지 않는다). 못 들어도 30초마다 다시 읽는다.
+            let _ = listener.listen(super::switches::SWITCH_CHANNEL).await;
+            // 다시 붙은 사이에 놓친 알림이 있을 수 있다.
+            let _ = super::switches::reload(&pool).await;
             loop {
                 let n = match listener.recv().await {
                     Ok(n) => n,
                     Err(_) => break,
                 };
+                if n.channel() == super::switches::SWITCH_CHANNEL {
+                    let _ = super::switches::reload(&pool).await;
+                    continue;
+                }
                 let id = n.payload();
                 // TS 와 같은 꼴만(1~19자리 양수).
                 if id.is_empty()

@@ -77,6 +77,8 @@ async fn main() {
     let applied = schema::applied_migrations(&pool)
         .await
         .expect("schema_migrations");
+    // SW2 — 스위치 표의 사본. 읽기 풀로 한 번 읽고 30초마다 다시 읽는다(표·권한이 없으면 env 만으로 돈다).
+    harkroom_server::core::switches::spawn_refresh(pool.clone()).await;
     let check = schema::compare(schema::KNOWN_MIGRATIONS, &applied);
     if !check.unknown.is_empty() {
         eprintln!(
@@ -6880,7 +6882,7 @@ async fn enable_cred_tier(pool: &sqlx::PgPool) {
                 if mode == ct::Mode::On { "on" } else { "shadow" }
             );
             ct::enable(mode);
-            // N3 — 「바쁨」 규칙(임대 수 ≥ 풀의 계정 수면 기다림)을 걷었는지 한 줄(운영에서 로그로 확인한다).
+            // N3 — 「바쁨」 규칙(임대 수 ≥ 풀의 계정 수면 기다림)을 걷었는지 한 줄(기동 때의 값이다 — 스위치 표로 뒤에 바뀔 수 있다).
             eprintln!(
                 "front: credential busy rule {} ({})",
                 if ct::no_busy() { "dropped" } else { "kept" },
