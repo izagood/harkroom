@@ -110,6 +110,15 @@ pub const REPORT_ACK: Switch = Switch {
     grade: Grade::Card,
 };
 
+/// V9a — `on` 이면 작업 나무 읽기(`GET /threads/{rootId}/work`)가 작업별 토큰·턴 시간 합(`cost`)과 뿌리의 나무 합(`treeCost`)을
+/// 싣는다(`work::cost_on`). 읽기 답에 칸을 더할 뿐이다 — 이 수로 멈추거나 거절하는 곳이 없고, 끄면 칸이 빠진다.
+pub const WORK_COST: Switch = Switch {
+    key: "HARKROOM_WORK_COST",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -119,6 +128,7 @@ pub const REGISTRY: &[Switch] = &[
     NO_PROGRESS_WAKE,
     ASK_STEP_WAKE,
     REPORT_ACK,
+    WORK_COST,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -345,7 +355,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 7);
+        assert_eq!(REGISTRY.len(), 8);
         assert_eq!(ASK_STEP_WAKE.key, "HARKROOM_ASK_STEP_WAKE");
         assert_eq!(ASK_STEP_WAKE.default, "off");
     }

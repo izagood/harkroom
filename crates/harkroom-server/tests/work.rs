@@ -219,6 +219,81 @@ async fn work_rows_events_and_tree() {
         Tree::Forbidden
     ));
 
+    // V9a — 작업별 비용. 턴 끝 판정 사건의 임대 id 로 토큰 줄을 잇고, 임대 하나에 한 줄만 센다.
+    let lease_a = "11111111-1111-4111-8111-111111111111";
+    let lease_b = "22222222-2222-4222-8222-222222222222";
+    for l in [lease_a, lease_b, lease_a] {
+        // 같은 임대의 사건이 두 번 적혀도 한 번만 센다.
+        append_event(
+            &w,
+            &root,
+            "turn.judged",
+            Some(&agent),
+            &json!({ "leaseId": l }),
+        )
+        .await
+        .unwrap();
+    }
+    let token_line = "insert into measure_event (kind, account_id, thread_root_id, value, detail) \
+                      values ('turn.tokens', $1::uuid, $2::uuid, 0, $3::jsonb)";
+    for (thread, detail) in [
+        // 임대 a 의 첫 줄 — 센다.
+        (
+            Some(&root_msg),
+            json!({ "turnLeaseId": lease_a, "input": 100, "output": 20, "cacheRead": 1000, "cacheWrite": 8, "durationMs": 1200 }),
+        ),
+        // 임대 b — 수가 아닌 칸은 0 으로.
+        (
+            Some(&root_msg),
+            json!({ "turnLeaseId": lease_b, "input": 10, "output": "x", "durationMs": 300 }),
+        ),
+        // 스레드 꼬리표가 없는 줄(임대가 그 계정 것이 아니었다) — 세지 않는다.
+        (None, json!({ "turnLeaseId": lease_b, "input": 999_999 })),
+        // 이 스레드의 어느 작업과도 이어지지 않은 임대 — 세지 않는다.
+        (
+            Some(&root_msg),
+            json!({ "turnLeaseId": "33333333-3333-4333-8333-333333333333", "input": 999_999 }),
+        ),
+    ] {
+        sqlx::query(token_line)
+            .bind(&agent)
+            .bind(thread)
+            .bind(detail.to_string())
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    // 임대 a 의 둘째 줄(나중에 적힘) — 세지 않는다.
+    sqlx::query(
+        "insert into measure_event (kind, account_id, thread_root_id, value, detail, created_at) \
+         values ('turn.tokens', $1::uuid, $2::uuid, 0, $3::jsonb, now() + interval '1 second')",
+    )
+    .bind(&agent)
+    .bind(&root_msg)
+    .bind(json!({ "turnLeaseId": lease_a, "input": 999_999 }).to_string())
+    .execute(&admin)
+    .await
+    .unwrap();
+    let costs = harkroom_server::core::work::costs(&admin, &root_msg).await;
+    assert_eq!(costs.len(), 1);
+    let c = costs[&root];
+    assert_eq!(
+        (
+            c.turns,
+            c.input,
+            c.output,
+            c.cache_read,
+            c.cache_write,
+            c.duration_ms
+        ),
+        (2, 110, 20, 1000, 8, 1500)
+    );
+    sqlx::query("delete from measure_event where kind = 'turn.tokens' and account_id = $1::uuid")
+        .bind(&agent)
+        .execute(&admin)
+        .await
+        .unwrap();
+
     // 채널을 지우면 작업·사건도 같이 지워진다(FK cascade). `channel_member`·`message` 는 cascade 가 아니라 먼저 지운다
     // (운영의 채널 삭제와 같은 순서) — 글을 지울 때 `work.thread_root_id` cascade 로 작업·사건이 따라 지워진다.
     for sql in [
