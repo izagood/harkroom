@@ -11,6 +11,7 @@
 //!   새 위임도 위임 쪽이 새 뿌리를 세워 그 밑에 하위 작업을 둔다. 한 스레드에 뿌리가 차례로 여럿 생긴다 — 뿌리 하나는 「한 번의
 //!   부름에서 끝맺음까지」다. 작업을 못 찾은 판정(`work=none`)은 닫을 것이 없고, 사건도 작업 행도 만들지 않는다.
 //! - 임대·위임·예약은 고치지 않는다. 쓰는 것은 `work_event` 줄, 측정 줄, 그리고 `on` 일 때 `work` 의 상태 칸뿐이다.
+//!   (판정 뒤에 이어 도는 [`super::report_ack`] 는 따로다 — 스위치가 켜지면 자기 쓰기 풀로 보고된 위임 의무를 닫는다.)
 //! - 사실은 「그 에이전트 × 그 스레드 × 임대가 선 뒤」 창으로 읽는다 — 턴마다 가르는 열쇠가 글에 없어, 같은 스레드에서 같은
 //!   에이전트의 턴이 겹치면 서로의 글을 같이 본다(근삿값). 겹쳤는지는 판정마다 적는다(`overlap`) — 오판 비율의 윗값이다.
 //! - 취소는 감사 줄(`agent.turn.canceled`)로 읽는다. 스레드가 적힌 줄은 그 스레드의 턴만 취소로 읽고, 스레드가 없는 옛 줄은
@@ -719,6 +720,9 @@ async fn follow(pool: &PgPool, lease: String, agent: String, late: Option<&'stat
             super::objective_loop::after_judged(&agent, &lease, &j).await;
             // LP0 — 「루프였다면」 무엇을 했을지와 보통 글만으로 닫힌 수를 측정에 적는다(기록만).
             super::loop_shadow::after_judged(&agent, &lease, &j).await;
+            // V5 — 이 턴이 받은 보고(턴이 서기 전에 `reported` 가 된 의무)를 「받음」으로 닫는다(스위치 `HARKROOM_REPORT_ACK`, 기본
+            // 꺼짐 — 꺼져 있으면 닫혔을 건수만 측정에 적는다). 늦은 판정·취소·실패로 끝난 턴은 건드리지 않는다.
+            super::report_ack::after_judged(pool, &agent, &lease, &j, late).await;
             super::measure::record(super::measure::Event {
                 kind: super::measure::KIND_TURN_JUDGED,
                 account_id: Some(agent),

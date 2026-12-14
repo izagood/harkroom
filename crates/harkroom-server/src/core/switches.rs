@@ -58,8 +58,16 @@ pub const WORKDIR_PROGRESS: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// V5 — `on` 이면 보고된 의무를 그 보고를 받은 위임자의 턴이 끝날 때 「받음」으로 닫는다(`report_ack`).
+pub const REPORT_ACK: Switch = Switch {
+    key: "HARKROOM_REPORT_ACK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
-pub const REGISTRY: &[Switch] = &[WAIT_BASIS, PROGRESS_SCOPE, WORKDIR_PROGRESS];
+pub const REGISTRY: &[Switch] = &[WAIT_BASIS, PROGRESS_SCOPE, WORKDIR_PROGRESS, REPORT_ACK];
 
 /// 키로 등록부 줄을 찾는다.
 pub fn find(key: &str) -> Option<&'static Switch> {
@@ -129,7 +137,7 @@ mod tests {
         assert_eq!(PROGRESS_SCOPE.default, "thread");
         assert_eq!(WORKDIR_PROGRESS.key, "HARKROOM_WORKDIR_PROGRESS");
         assert_eq!(WORKDIR_PROGRESS.default, "off");
-        assert_eq!(REGISTRY.len(), 3);
+        assert_eq!(REGISTRY.len(), 4);
     }
 
     #[test]

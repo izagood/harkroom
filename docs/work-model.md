@@ -77,6 +77,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_WORKDIR_PROGRESS` | 꺼짐 | `on` 이면 목적 루프가 「그 턴 동안 작업 폴더가 달라졌다」(러너가 턴 시작·끝에 뜬 지문을 견줘 임대 끝내기에 싣는 한 칸)를 진전으로 친다. 꺼져 있으면 서버가 임대 답에 `workdirMark` 를 싣지 않아 러너가 지문을 뜨지 않고(작업 폴더에서 git 을 부르지 않는다), `loop.recalled` 사건과 `turn.judged` 측정의 그 칸은 비어 있다 |
 | `HARKROOM_WAIT_BASIS` | 꺼짐 | `on` 이면 기다릴 대상(열린 카드·예약·넘긴 일·PR 감시)이 없는 `waiting` 선언을 그 자리에서 거절하고(`objective_no_basis`), 목적 루프가 그런 선언만으로는 쉬지 않고 다시 부른다. 꺼져 있어도 선언마다 근거가 있었는지 측정(`objective.wait_basis`)은 남긴다 |
 | `HARKROOM_PROGRESS_SCOPE` | `thread` | 목적 루프가 진전을 가리는 지문의 범위. `work` 면 그 작업의 턴이 남긴 것만 센다(옆 일의 움직임·같은 본문 되풀이·남이 고친 계획판 단계는 진전이 아니다. 계획판 칸은 단계 고침 기록 `thread_plan_step_edit` 에서 읽는다) |
+| `HARKROOM_REPORT_ACK` | 꺼짐 | `on` 이면 담당의 보고로 「보고됨」이 된 위임 의무를, 그 보고가 선 뒤에 시작한 위임자의 턴이 끝날 때 「받음」으로 닫는다(취소·실패 글로 끝난 턴, 그 턴이 같은 담당에게 새 위임을 낸 의무는 그대로). 닫힌 까닭은 위임자 닫기와 같은 `delegator_close` 이고 측정 `delegation.report_ack` 로 가른다. 꺼져 있어도 닫혔을 건수는 그 측정에 남는다(`detail.mode`). 등록부(`core/switches.rs`)로 읽는다 |
 | `HARKROOM_WORK_PULL` · `HARKROOM_WORK_RUN` | 꺼짐 | 오퍼레이터가 작업판에서 좁히지 않고 일을 잡아 가는 길과 그 상태 적기 |
 
 모두 서버가 읽는다(`HARKROOM_WORK_PULL` 은 오퍼레이터도 같은 이름으로 읽고, 양쪽이 다 켜져야 돈다).

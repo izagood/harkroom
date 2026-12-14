@@ -209,6 +209,7 @@ pub mod relay_link;
 pub mod relay_live;
 pub mod relay_routes;
 pub mod release_nudge;
+pub mod report_ack;
 pub mod review_verdict;
 pub mod root_budget;
 pub mod root_cascade;
