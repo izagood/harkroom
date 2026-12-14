@@ -74,6 +74,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_LATE_REPORT_NOTIFY` | `off` | 위임이 닫힌 뒤에 온 결과 글을 넘긴 쪽에 이어 준다 |
 | `HARKROOM_DELEGATION_THREAD` | 꺼짐 | `shadow` 면 깨움·임대에 찍힌 위임 id 를 읽어 지금의 추론(닫기·update·늦은 보고·보고처·부모)과 견주고 측정만 남긴다. 동작은 바꾸지 않는다 |
 | `HARKROOM_OBJECTIVE_LOOP` | `off` | 목적 루프. 턴 끝 판정이 꺼져 있으면 돌지 않는다 |
+| `HARKROOM_WAIT_BASIS` | 꺼짐 | `on` 이면 기다릴 대상(열린 카드·예약·넘긴 일·PR 감시)이 없는 `waiting` 선언을 그 자리에서 거절하고(`objective_no_basis`), 목적 루프가 그런 선언만으로는 쉬지 않고 다시 부른다. 꺼져 있어도 선언마다 근거가 있었는지 측정(`objective.wait_basis`)은 남긴다 |
 | `HARKROOM_PROGRESS_SCOPE` | `thread` | 목적 루프가 진전을 가리는 지문의 범위. `work` 면 그 작업의 턴이 남긴 것만 센다(옆 일의 움직임·같은 본문 되풀이는 진전이 아니다) |
 | `HARKROOM_WORK_PULL` · `HARKROOM_WORK_RUN` | 꺼짐 | 오퍼레이터가 작업판에서 좁히지 않고 일을 잡아 가는 길과 그 상태 적기 |
 

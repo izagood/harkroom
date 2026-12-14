@@ -6,6 +6,8 @@
 //!   않는다). `on` 은 실제로 다시 부르고, 턴 끝 판정의 닫기 규칙을 바꾼다([`close_for`]) — 보통 글만으로는 닫지 않는다.
 //! - 판정([`decide`]): 매듭지었다(보고·실패·취소) → 끝 · 기다릴 근거(열린 카드·걸린 예약·열린 하위 위임·아래 안 끝난 작업·PR 감시·
 //!   도는 턴·안 읽힌 글·`waiting` 선언) → 기다림 · 뿌리 작업의 `done` 선언 → 닫음 · 그 밖 → 다시 부름.
+//! - 근거 없는 기다림(V1, [`ungrounded`]): `HARKROOM_WAIT_BASIS=on` 이면 `waiting` 선언 하나만으로는 쉬지 않는다 — 다른 근거가
+//!   하나도 없으면 다시 부른다(`no_basis`). 선언 도구도 같은 스위치로 그런 선언을 그 자리에서 거절한다(`mcp::objective`).
 //! - **끝 선언은 그 턴의 것만 읽는다**([`DECLARED_SQL`]). 선언에는 오퍼레이터가 지은 헤더의 원인 글 id 가 실리고, 그 값이 끝난 임대의
 //!   원인 글과 같을 때만 그 턴의 선언으로 본다 — 같은 에이전트의 다른 스레드 턴이 스레드 id 만 넣어 남긴 선언은 읽히지 않는다.
 //!   선언이 없는 턴(옛 러너·다른 구현으로 넘어간 턴)은 「끝나지 않음」이다.
@@ -278,6 +280,17 @@ pub fn decide_disposing(j: &Judged, h: Holds, undisposed: bool) -> Step {
         Step::Recall("undisposed")
     } else {
         decide(j, h)
+    }
+}
+
+/// 근거 없는 기다림(V1, 순수) — `waiting` 선언만으로 쉬려던 턴 끝을 다시 부름(`no_basis`)으로 바꾼다. [`decide`] 가
+/// `Wait("declared")` 까지 왔다면 판정·근거 읽기가 기다릴 대상(카드·예약·하위 위임·아래 작업·PR 감시·도는 턴·안 읽힌 글)을 하나도
+/// 못 찾은 것이다 — 선언 말고는 근거가 없다. 스위치(`mcp::objective::WAIT_SWITCH_ENV`)가 꺼져 있거나 끝 선언을 모르는 러너의 턴이면 그대로 둔다.
+pub fn ungrounded(step: Step, capable: bool, enforce: bool) -> Step {
+    if enforce && capable && step == Step::Wait("declared") {
+        Step::Recall("no_basis")
+    } else {
+        step
     }
 }
 
@@ -1005,6 +1018,7 @@ pub async fn run_opts(
         vec![]
     };
     let step = decide_disposing(j, h, !undisposed.is_empty());
+    let step = ungrounded(step, j.capable, super::mcp::objective::wait_enforced());
     let undisposed = if step == Step::Recall("undisposed") {
         undisposed
     } else {
@@ -1359,6 +1373,32 @@ mod tests {
             skip: None,
             declared,
             capable,
+        }
+    }
+
+    #[test]
+    fn ungrounded_recalls_only_a_declared_wait_when_enforced() {
+        let w = Step::Wait("declared");
+        assert_eq!(ungrounded(w, true, true), Step::Recall("no_basis"));
+        // 스위치가 꺼져 있거나 끝 선언을 모르는 러너의 턴이면 그대로.
+        assert_eq!(ungrounded(w, true, false), w);
+        assert_eq!(ungrounded(w, false, true), w);
+        // 근거가 있는 기다림·끝·건너뜀·다른 다시 부름은 건드리지 않는다.
+        for s in [
+            Step::Wait("ask"),
+            Step::Wait("wake"),
+            Step::Wait("sub_delegation"),
+            Step::Wait("open_child"),
+            Step::Wait("pr_watch"),
+            Step::Wait("live_turn"),
+            Step::Wait("pending_message"),
+            Step::Wait("open_under"),
+            Step::Close("declared"),
+            Step::Skip("no_caps"),
+            Step::Recall("silent"),
+            Step::Recall("undisposed"),
+        ] {
+            assert_eq!(ungrounded(s, true, true), s, "{s:?}");
         }
     }
 

@@ -150,6 +150,23 @@ macro_rules! open_sub_delegation {
     };
 }
 
+/// 기다릴 근거(V1) — `$1` 스레드, `$2` 에이전트. 한 줄, 다섯 칸: 열린 카드 · 걸린 예약 · 넘긴 열린 위임 · 내 열린 작업 아래 안 끝난 작업 ·
+/// 열린 PR 감시. 앞 셋은 턴 끝 판정([`FACTS_SQL`])과, 뒤 둘은 목적 루프의 근거(`loop_shadow::HOLDS_SQL`)와 같은 규칙이다 —
+/// 선언 도구가 받는 근거와 루프가 쉬는 근거가 갈리지 않게 여기서 같은 조각으로 짓는다.
+pub const WAIT_BASIS_SQL: &str = concat!(
+    "select ",
+    open_ask!("$2::uuid", "$1::uuid"),
+    ", ",
+    pending_wake!("$2::uuid", "$1::uuid"),
+    ", ",
+    open_sub_delegation!("$2::uuid", "$1::uuid"),
+    ", exists (select 1 from work w join work c on (c.parent_id = w.id or c.root_id = w.id) and c.id <> w.id \
+                where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid \
+                  and w.closed_at is null and c.closed_at is null), \
+       exists (select 1 from pr_watch_subscriber s join pr_watch pw on pw.id = s.watch_id \
+                where pw.state = 'open' and s.account_id = $2::uuid and s.thread_root_id = $1::uuid)"
+);
+
 /// 사실 문장을 짓는다 — `$end` 는 임대의 끝 칸을 고르는 식, `$cond` 는 읽을 임대의 조건.
 macro_rules! facts_sql {
     ($end:literal, $cond:literal) => {
