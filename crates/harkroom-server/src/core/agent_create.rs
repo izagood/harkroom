@@ -93,14 +93,19 @@ pub const AGENT_CODEX_SANDBOX_PRIVILEGES: &[(&str, &str)] = &[
 pub const CODEX_WRITABLE_ROOTS_MAX: usize = 16;
 pub const CODEX_WRITABLE_ROOT_LEN_MAX: usize = 1024;
 
-/// 쓰기 폴더 한 줄 — 러너 `turn_preset::safe_writable_root` 와 같은 규칙(절대 경로, `..` 조각·제어 문자 없음,
-/// 바이트 길이 상한, 루트(`/`) 아님).
+/// 쓰기 폴더 한 줄 — 러너 `turn_preset::safe_writable_root` 와 같은 규칙(절대 경로, 바이트 길이 상한, 제어 문자 없음,
+/// 루트(`/`) 아님, 조각마다 비어 있지 않고 `.`·`..` 아님 — 끝의 `/` 하나만 허용). 실제 경로 풀기·홈 비교는 실행 기기의 러너가 한다.
 fn safe_writable_root(r: &str) -> bool {
-    r.starts_with('/')
-        && !r.trim_end_matches('/').is_empty()
+    let Some(body) = r.strip_prefix('/') else {
+        return false;
+    };
+    let body = body.strip_suffix('/').unwrap_or(body);
+    !body.is_empty()
         && r.len() <= CODEX_WRITABLE_ROOT_LEN_MAX
         && !r.chars().any(char::is_control)
-        && !r.split('/').any(|seg| seg == "..")
+        && body
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 /// PATCH `codexSandbox` 를 검사해 저장할 꼴로 접는다. `null` 이나 아무것도 열지 않는 값(끔·빈 목록)은 `None`(= 기본,
@@ -1291,6 +1296,13 @@ mod tests {
             json!({ "writableRoots": ["~/x"] }),
             json!({ "writableRoots": ["/"] }),
             json!({ "writableRoots": ["//"] }),
+            json!({ "writableRoots": ["/."] }),
+            json!({ "writableRoots": ["/./"] }),
+            json!({ "writableRoots": ["///"] }),
+            json!({ "writableRoots": ["//srv"] }),
+            json!({ "writableRoots": ["/srv//x"] }),
+            json!({ "writableRoots": ["/srv/./x"] }),
+            json!({ "writableRoots": ["/srv/."] }),
             json!({ "writableRoots": ["/a/../etc"] }),
             json!({ "writableRoots": ["/a\nb"] }),
             json!({ "writableRoots": ["/srv", "/srv"] }),
