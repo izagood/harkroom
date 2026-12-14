@@ -205,6 +205,43 @@ fn codex_exec_first_turn_and_home_required() {
     assert_eq!(build(&o), Err(TurnCommandError::CodexLaneNoBaseUrl));
 }
 
+/// 에이전트별 codex 샌드박스 열 칸 — 기본은 argv 에 칸 키가 없고, 켠 에이전트는 `sandbox_mode` 뒤에 붙고, 읽기 전용 턴은 무시한다.
+#[test]
+fn codex_mention_carries_agent_sandbox_after_sandbox_mode() {
+    let mut o = TurnCommandOptions::new(Codex, TurnMode::Mention, Auto, "/op");
+    o.codex_home = Some(Path::new("/cx"));
+    let p = build(&o).unwrap();
+    assert!(
+        !p.args
+            .iter()
+            .any(|x| x.starts_with("sandbox_workspace_write."))
+    );
+    o.codex_sandbox = CodexSandbox {
+        network_access: true,
+        writable_roots: vec!["/srv/repo".into()],
+    };
+    let p = build(&o).unwrap();
+    let mode = pos(&p.args, "sandbox_mode=\"workspace-write\"");
+    let net = pos(&p.args, "sandbox_workspace_write.network_access=true");
+    let roots = pos(
+        &p.args,
+        "sandbox_workspace_write.writable_roots=[\"/srv/repo\"]",
+    );
+    assert!(mode < net && net < roots, "{:?}", p.args);
+    assert_eq!(p.args[net - 1], "-c");
+    assert_eq!(p.args[roots - 1], "-c");
+    let mut r = TurnCommandOptions::new(Codex, TurnMode::Mention, Readonly, "/op");
+    r.codex_home = Some(Path::new("/cx"));
+    r.codex_sandbox = o.codex_sandbox.clone();
+    let p = build(&r).unwrap();
+    assert!(p.args.iter().any(|x| x == "sandbox_mode=\"read-only\""));
+    assert!(
+        !p.args
+            .iter()
+            .any(|x| x.starts_with("sandbox_workspace_write."))
+    );
+}
+
 #[test]
 fn codex_lane_and_extra_mcp() {
     use crate::turn_files::McpServerEntry;

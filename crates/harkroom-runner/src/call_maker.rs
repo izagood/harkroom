@@ -491,6 +491,8 @@ where
             .def
             .get("chromeEnabled")
             .and_then(serde_json::Value::as_bool);
+        // 에이전트별 codex 샌드박스 열 칸(네트워크 허용·추가 쓰기 폴더) — 칸이 없으면 기본(지금 그대로).
+        let codex_sandbox = crate::turn_preset::CodexSandbox::from_def(&reads.def);
         let build_parts = Box::new(move |b: BundleParts<'a, L>| {
             let perm = if system.read_only {
                 MentionPermission::Readonly
@@ -502,6 +504,7 @@ where
             base.mcp_config_path = &self.mcp_config;
             base.command_hook = system.permissions.as_ref().is_some_and(|p| p.command_hook);
             base.chrome = chrome_turn_for(chrome_enabled, Some(perm), Some(c.chrome_host));
+            base.codex_sandbox = codex_sandbox.clone();
             let mut p = MentionParts::with_parts(
                 b.io,
                 &self.store,

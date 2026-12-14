@@ -183,6 +183,63 @@ pub mod claude {
     }
 }
 
+/// 에이전트별 codex 샌드박스 설정(에이전트 정의 `codexSandbox`: `{ networkAccess, writableRoots }`). 칸이 없거나 모양이 틀리면
+/// 기본(네트워크 끔·추가 쓰기 폴더 없음) — 지금 동작 그대로다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodexSandbox {
+    /// `sandbox_workspace_write.network_access` — 켜면 그 턴의 모든 명령이 외부로 나갈 수 있다.
+    pub network_access: bool,
+    /// `sandbox_workspace_write.writable_roots` — 작업 폴더 밖에 더 쓸 수 있는 폴더(절대 경로만).
+    pub writable_roots: Vec<String>,
+}
+
+/// 쓰기 폴더 목록 상한 — 정의가 커도 argv 가 끝없이 늘지 않게.
+pub const CODEX_WRITABLE_ROOTS_MAX: usize = 16;
+/// 쓰기 폴더 한 줄 상한(바이트).
+pub const CODEX_WRITABLE_ROOT_LEN_MAX: usize = 1024;
+
+impl CodexSandbox {
+    /// 에이전트 정의에서 읽는다. 쓰기 폴더는 절대 경로(`/` 시작)이고 `..` 조각·제어 문자가 없는 것만 받고, 같은 경로는 한 번만,
+    /// 앞에서부터 [`CODEX_WRITABLE_ROOTS_MAX`] 개까지다. `/` 하나(디스크 전체)는 받지 않는다. 틀린 줄은 버린다(argv 로 가지 않는다).
+    pub fn from_def(def: &serde_json::Value) -> Self {
+        let Some(c) = def.get("codexSandbox").filter(|c| c.is_object()) else {
+            return Self::default();
+        };
+        let network_access = c
+            .get("networkAccess")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let mut writable_roots: Vec<String> = Vec::new();
+        for r in c
+            .get("writableRoots")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+        {
+            if writable_roots.len() >= CODEX_WRITABLE_ROOTS_MAX {
+                break;
+            }
+            if safe_writable_root(r) && !writable_roots.iter().any(|x| x == r) {
+                writable_roots.push(r.to_string());
+            }
+        }
+        Self {
+            network_access,
+            writable_roots,
+        }
+    }
+}
+
+/// 쓰기 폴더 한 줄의 모양 검사 — 절대 경로, `..` 조각·제어 문자 없음, 길이 상한, 루트(`/`) 아님.
+pub fn safe_writable_root(r: &str) -> bool {
+    r.starts_with('/')
+        && !r.trim_end_matches('/').is_empty()
+        && r.len() <= CODEX_WRITABLE_ROOT_LEN_MAX
+        && !r.chars().any(char::is_control)
+        && !r.split('/').any(|seg| seg == "..")
+}
+
 /// codex 프리셋(TS `CODEX_PRESET`). 세션·항상 붙는 플래그는 **실행 방식**(exec/tui)으로 갈린다 — 모드가 아니다.
 pub mod codex {
     use super::*;
@@ -246,6 +303,30 @@ pub mod codex {
 
     fn json<T: serde::Serialize + ?Sized>(x: &T) -> String {
         serde_json::to_string(x).expect("문자열·문자열 배열 직렬화는 실패하지 않는다")
+    }
+
+    /// 에이전트별 codex 샌드박스 열 칸(s134 시안 「열 칸」 중 네트워크 허용·추가 쓰기 폴더) — `sandbox_mode="workspace-write"` 뒤에
+    /// 붙는다. **auto 턴에서만** 본다: 읽기 전용 턴은 덮어쓰기를 무시하고 read-only 그대로다(s134 결정 6 추천). 기본(끔·빈 목록)이면
+    /// 아무것도 붙이지 않아 argv 가 지금과 같다.
+    /// codex-cli 0.154 실측: 같은 `-c` 키를 두 번 주면 **뒤 값이 이긴다**(배열은 합치지 않고 통째로 바뀐다). 그래서 이 조각은
+    /// 프리셋 고정값 뒤에 와도 되고, 앞으로 사람이 더한 인자가 이 키를 다시 주면 그것이 이긴다 — 잠금은 그때 러너가 다시 검사한다.
+    pub fn sandbox_args(p: MentionPermission, sandbox: &CodexSandbox) -> Vec<String> {
+        if p != MentionPermission::Auto {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if sandbox.network_access {
+            out.extend(v(&["-c", "sandbox_workspace_write.network_access=true"]));
+        }
+        if !sandbox.writable_roots.is_empty() {
+            out.push("-c".into());
+            // TOML 문자열 배열 — JSON 문자열과 이스케이프가 같다(`effort` 와 같은 까닭).
+            out.push(format!(
+                "sandbox_workspace_write.writable_roots={}",
+                json(&sandbox.writable_roots)
+            ));
+        }
+        out
     }
 
     /// harkroom 브릿지는 늘, avcs 는 `avcs` 가 참일 때만(오퍼레이터가 이 기기에서 avcs 를 뺐으면 거짓). `transport` 를 반드시 적는다(빠지면 MCP 설정 전체가 로드 실패, 0.154 실측).
@@ -937,6 +1018,62 @@ mod tests {
                 "approval_policy=\"never\""
             ]
         );
+    }
+
+    /// 에이전트별 샌드박스 열 칸 — 기본은 아무것도 안 붙고(지금 argv 그대로), auto 턴에서만 붙고, 읽기 전용은 무시한다.
+    #[test]
+    fn codex_sandbox_args_default_off_and_auto_only() {
+        let none = CodexSandbox::default();
+        assert!(codex::sandbox_args(MentionPermission::Auto, &none).is_empty());
+        let on = CodexSandbox {
+            network_access: true,
+            writable_roots: vec!["/srv/repo".into(), "/srv/a \"b\"".into()],
+        };
+        assert_eq!(
+            codex::sandbox_args(MentionPermission::Auto, &on),
+            [
+                "-c",
+                "sandbox_workspace_write.network_access=true",
+                "-c",
+                "sandbox_workspace_write.writable_roots=[\"/srv/repo\",\"/srv/a \\\"b\\\"\"]",
+            ]
+        );
+        assert!(codex::sandbox_args(MentionPermission::Readonly, &on).is_empty());
+    }
+
+    #[test]
+    fn codex_sandbox_from_def_reads_and_filters() {
+        use serde_json::json;
+        assert_eq!(CodexSandbox::from_def(&json!({})), CodexSandbox::default());
+        assert_eq!(
+            CodexSandbox::from_def(&json!({ "codexSandbox": null })),
+            CodexSandbox::default()
+        );
+        assert_eq!(
+            CodexSandbox::from_def(&json!({ "codexSandbox": { "networkAccess": "yes" } })),
+            CodexSandbox::default()
+        );
+        let d = json!({ "codexSandbox": {
+            "networkAccess": true,
+            "writableRoots": ["/srv/repo", "relative/x", "~/x", "/", "//", "/a/../etc", "/a\nb",
+                              "/srv/repo", "-c", 7, "/srv/cache/"]
+        }});
+        assert_eq!(
+            CodexSandbox::from_def(&d),
+            CodexSandbox {
+                network_access: true,
+                writable_roots: vec!["/srv/repo".into(), "/srv/cache/".into()],
+            }
+        );
+        let many: Vec<String> = (0..40).map(|i| format!("/r/{i}")).collect();
+        let d = json!({ "codexSandbox": { "writableRoots": many } });
+        let got = CodexSandbox::from_def(&d);
+        assert!(!got.network_access);
+        assert_eq!(got.writable_roots.len(), CODEX_WRITABLE_ROOTS_MAX);
+        assert!(!safe_writable_root(&format!(
+            "/{}",
+            "a".repeat(CODEX_WRITABLE_ROOT_LEN_MAX)
+        )));
     }
 
     /// 승인 요청 hook 신뢰를 확인한 auto 턴만 on-request — 읽기 전용 턴은 hook 이 있어도 never.
