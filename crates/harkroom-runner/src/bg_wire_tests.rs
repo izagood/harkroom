@@ -37,6 +37,7 @@ fn cfg(dir: &Path) -> MakerConfig {
         opencode: None,
         pi: None,
         omp: None,
+        writable_guard: Default::default(),
     }
 }
 

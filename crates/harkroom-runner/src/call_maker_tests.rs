@@ -147,6 +147,7 @@ fn cfg(tag: &str) -> (MakerConfig, Root) {
         opencode: None,
         pi: None,
         omp: None,
+        writable_guard: Default::default(),
     };
     (c, Root(root))
 }

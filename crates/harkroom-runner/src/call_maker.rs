@@ -78,6 +78,8 @@ pub struct MakerConfig {
     pub pi: Option<crate::pi_prep::PiPrep>,
     /// omp 러너 전용 홈(o2, 정본 `ompHome`) — main.rs 가 기동 때 정한다. 없으면 omp 턴은 준비에서 안 뜬다.
     pub omp: Option<crate::omp_prep::OmpPrep>,
+    /// 에이전트별 codex 쓰기 폴더를 실제 경로로 확인하는 관문(홈·에이전트 데이터 폴더) — 기본값이면 홈을 몰라 모든 쓰기 폴더를 버린다.
+    pub writable_guard: crate::turn_preset::WritableRootGuard,
 }
 
 /// 배치마다 갱신하는 이름 표 — 이름은 바뀔 수 있어 멘션을 지을 때 꺼낸 **사본**을 쓴다.
@@ -492,7 +494,9 @@ where
             .get("chromeEnabled")
             .and_then(serde_json::Value::as_bool);
         // 에이전트별 codex 샌드박스 열 칸(네트워크 허용·추가 쓰기 폴더) — 칸이 없으면 기본(지금 그대로).
-        let codex_sandbox = crate::turn_preset::CodexSandbox::from_def(&reads.def);
+        // 쓰기 폴더는 이 기기의 실제 경로로 한 번 더 확인한다(루트·홈·에이전트 데이터 폴더와 겹치면 버림).
+        let codex_sandbox = crate::turn_preset::CodexSandbox::from_def(&reads.def)
+            .confined(&c.writable_guard, &|l| eprintln!("{l}"));
         let build_parts = Box::new(move |b: BundleParts<'a, L>| {
             let perm = if system.read_only {
                 MentionPermission::Readonly
