@@ -81,6 +81,10 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 
 모두 서버가 읽는다(`HARKROOM_WORK_PULL` 은 오퍼레이터도 같은 이름으로 읽고, 양쪽이 다 켜져야 돈다).
 
+`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE` 셋은 스위치 등록부(`core/switches.rs`)의 읽기 함수 하나로 읽는다.
+등록부는 키·받는 값·기본값·등급(시험을 통과하면 사람 카드 없이 켜도 되는가)을 적는다. 지금 값의 출처는 env 하나이고
+프로세스에서 한 번 읽는다 — 받는 값이 아닌 글자는 기본값이다.
+
 ## 4. 계획판 — 스레드마다 공개 계획 한 장
 
 여러 단계·여러 담당으로 갈리는 일은 스레드 계획판(`thread.plan` · `thread.plan.item`)에 적는다. 그룹·단계·담당·

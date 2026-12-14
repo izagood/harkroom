@@ -518,7 +518,7 @@ pub fn plan_with(s: &State, undisposed: bool) -> Result<Round, Step> {
 }
 
 /// 진전 지문의 범위 스위치(N1) — `work` 면 일 단위 지문으로 진전을 가린다. 그 밖(기본)은 스레드 지문이다.
-pub const SCOPE_ENV: &str = "HARKROOM_PROGRESS_SCOPE";
+pub const SCOPE_ENV: &str = super::switches::PROGRESS_SCOPE.key;
 
 /// 진전을 가리는 지문의 범위.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -546,10 +546,11 @@ pub fn parse_scope(raw: Option<&str>) -> Scope {
     }
 }
 
-/// 환경에서 읽은 범위(처음 한 번).
+/// 지금의 범위 — 값은 스위치 등록부가 읽는다(`switches::read`, 이 판은 env 를 프로세스에 한 번).
 pub fn scope() -> Scope {
-    static SCOPE: OnceLock<Scope> = OnceLock::new();
-    *SCOPE.get_or_init(|| parse_scope(std::env::var(SCOPE_ENV).ok().as_deref()))
+    parse_scope(Some(super::switches::read(
+        &super::switches::PROGRESS_SCOPE,
+    )))
 }
 
 /// 저장된 지문(`work.loop_mark`) → (스레드 지문, 일 단위 지문). 옛 값은 스레드 지문 하나뿐이다 — 일 단위 쪽은 없다(첫 회차는 진전).

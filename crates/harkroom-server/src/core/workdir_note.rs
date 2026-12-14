@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// 스위치 환경 변수 — `on` 일 때만 작업 폴더 변화를 진전으로 친다. 기본 꺼짐(기록만).
-pub const SWITCH_ENV: &str = "HARKROOM_WORKDIR_PROGRESS";
+pub const SWITCH_ENV: &str = super::switches::WORKDIR_PROGRESS.key;
 /// 임대 발급 답의 칸 이름 — 스위치가 켜졌을 때만 `true` 로 싣는다. 러너는 이 칸이 참일 때만 지문을 뜬다.
 pub const LEASE_FIELD: &str = "workdirMark";
 /// 끝내기 본문의 칸 이름.
@@ -35,10 +35,11 @@ pub fn parse_switch(raw: Option<&str>) -> bool {
     raw.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
 }
 
-/// 환경에서 읽은 스위치(프로세스에서 한 번).
+/// 지금의 스위치 — 값은 스위치 등록부가 읽는다(`switches::read`, 이 판은 env 를 프로세스에 한 번).
 pub fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse_switch(std::env::var(SWITCH_ENV).ok().as_deref()))
+    parse_switch(Some(super::switches::read(
+        &super::switches::WORKDIR_PROGRESS,
+    )))
 }
 
 fn notes() -> std::sync::MutexGuard<'static, HashMap<String, (bool, Instant)>> {

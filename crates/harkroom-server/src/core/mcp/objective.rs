@@ -195,7 +195,7 @@ pub async fn open_under(pool: &PgPool, thread: &str, agent: &str) -> sqlx::Resul
 }
 
 /// V1 스위치 — `on` 이면 근거 없는 `waiting` 선언을 거절하고, 목적 루프가 그런 선언을 기다림으로 읽지 않는다. 기본 꺼짐.
-pub const WAIT_SWITCH_ENV: &str = "HARKROOM_WAIT_BASIS";
+pub const WAIT_SWITCH_ENV: &str = crate::core::switches::WAIT_BASIS.key;
 /// `waiting` 선언 한 건의 측정 — `value` 는 근거가 하나도 없으면 1, `detail.enforced`(거절했는가)·`detail.basis`(근거 다섯 칸).
 pub const KIND_WAIT_BASIS: &str = "objective.wait_basis";
 /// 근거 없는 `waiting` 거절 코드.
@@ -206,10 +206,10 @@ pub fn parse_wait_switch(raw: Option<&str>) -> bool {
     raw.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
 }
 
-/// 환경에서 읽은 V1 스위치(프로세스에 한 번 읽는다).
+/// 지금의 V1 스위치 — 값은 스위치 등록부가 읽는다(`core::switches::read`, 이 판은 env 를 프로세스에 한 번).
 pub fn wait_enforced() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse_wait_switch(std::env::var(WAIT_SWITCH_ENV).ok().as_deref()))
+    use crate::core::switches;
+    parse_wait_switch(Some(switches::read(&switches::WAIT_BASIS)))
 }
 
 /// 기다릴 근거 — 하나라도 있으면 `waiting` 은 근거 있는 기다림이다.
