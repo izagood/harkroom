@@ -151,23 +151,6 @@ macro_rules! open_sub_delegation {
     };
 }
 
-/// 기다릴 근거(V1) — `$1` 스레드, `$2` 에이전트. 한 줄, 다섯 칸: 열린 카드 · 걸린 예약 · 넘긴 열린 위임 · 내 열린 작업 아래 안 끝난 작업 ·
-/// 열린 PR 감시. 앞 셋은 턴 끝 판정([`FACTS_SQL`])과, 뒤 둘은 목적 루프의 근거(`loop_shadow::HOLDS_SQL`)와 같은 규칙이다 —
-/// 선언 도구가 받는 근거와 루프가 쉬는 근거가 갈리지 않게 여기서 같은 조각으로 짓는다.
-pub const WAIT_BASIS_SQL: &str = concat!(
-    "select ",
-    open_ask!("$2::uuid", "$1::uuid"),
-    ", ",
-    pending_wake!("$2::uuid", "$1::uuid"),
-    ", ",
-    open_sub_delegation!("$2::uuid", "$1::uuid"),
-    ", exists (select 1 from work w join work c on (c.parent_id = w.id or c.root_id = w.id) and c.id <> w.id \
-                where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid \
-                  and w.closed_at is null and c.closed_at is null), \
-       exists (select 1 from pr_watch_subscriber s join pr_watch pw on pw.id = s.watch_id \
-                where pw.state = 'open' and s.account_id = $2::uuid and s.thread_root_id = $1::uuid)"
-);
-
 /// 사실 문장을 짓는다 — `$end` 는 임대의 끝 칸을 고르는 식, `$cond` 는 읽을 임대의 조건.
 macro_rules! facts_sql {
     ($end:literal, $cond:literal) => {
@@ -328,23 +311,82 @@ pub const OPEN_ROOTS_SQL: &str = concat!(
 
 /// 그 작업(`w`)으로 라우팅됐는데 담당이 아직 안 읽은 글이 있는가 — 닫기([`CLOSE_CHECK_SQL`])와 옛 뿌리 정리([`SWEEP_SQL`])가 같이 쓴다.
 /// `join inbox i on` 은 돌릴 때 [`super::wake_only::alone`] 이 깨움 행을 읽게 바꾼다(문장마다 정확히 한 번 나와야 한다).
+/// `$extra` 는 줄을 더 거르는 조건이다(없으면 빈 글자) — 선언 도구는 선언하는 턴을 부른 글을 뺀다([`WAIT_BASIS_SQL`]).
 macro_rules! routed_unread {
-    () => {
-        "exists (select 1 from work_event e join inbox i on i.message_id::text = e.payload->>'messageId' \
+    ($extra:literal) => {
+        concat!(
+            "exists (select 1 from work_event e join inbox i on i.message_id::text = e.payload->>'messageId' \
                 where e.work_id = w.id and e.kind = 'message.routed' \
-                  and i.account_id = w.assignee_account_id and i.read_at is null)"
+                  and i.account_id = w.assignee_account_id and i.read_at is null",
+            $extra,
+            ")"
+        )
     };
+}
+
+/// 그 스레드에서 그 에이전트의 살아 있는 임대(도는 턴)가 있는가 — 닫기([`CLOSE_CHECK_SQL`])·목적 루프의 근거
+/// (`loop_shadow::HOLDS_SQL`)·선언 도구([`WAIT_BASIS_SQL`])가 같은 조건으로 본다. `$extra` 는 줄을 더 거르는 조건이다.
+macro_rules! live_lease {
+    ($agent:literal, $thread:literal, $extra:literal) => {
+        concat!(
+            "exists (select 1 from secret_turn_lease tl \
+                where tl.agent_id = ",
+            $agent,
+            " and tl.thread_root_id = ",
+            $thread,
+            " and tl.ended_at is null and tl.expires_at > now()",
+            $extra,
+            ")"
+        )
+    };
+}
+
+/// 기다릴 근거(V1) — `$1` 스레드, `$2` 에이전트, `$3` 선언하는 턴을 부른 글(오퍼레이터가 지은 헤더, 없으면 null). 한 줄, 일곱 칸:
+/// 열린 카드 · 걸린 예약 · 넘긴 열린 위임 · 내 열린 작업 아래 안 끝난 작업 · 열린 PR 감시 · 그 스레드에서 도는 내 다른 턴 ·
+/// 내 열린 작업으로 라우팅됐는데 아직 안 읽힌 글. 앞 셋은 턴 끝 판정([`FACTS_SQL`])과, 그다음 둘은 목적 루프의 근거
+/// (`loop_shadow::HOLDS_SQL`)와, 뒤 둘은 닫기 전 확인([`CLOSE_CHECK_SQL`] — 목적 루프의 `live_turn`·`pending_message`)과 같은
+/// 조각이다 — 선언 도구가 받는 근거와 루프가 쉬는 근거가 갈리지 않게 여기서 같은 조각으로 짓는다.
+/// - **사람의 답을 기다리는 근거는 열린 카드뿐이다.** 글로 물은 것은 근거가 아니다(서버는 그 글이 물음인지 모른다).
+/// - 뒤 둘은 선언하는 턴 자신을 뺀다: 그 턴의 임대(원인 글이 `$3`)와 그 턴을 부른 글(`$3`)은 「다른 턴」·「안 읽힌 글」이 아니다.
+///   `$3` 이 없으면(오퍼레이터를 거치지 않은 선언 — 임대도 깨움도 없다) 빼지 않는다.
+/// - `join inbox i on` 은 돌릴 때 깨움 행을 읽게 바뀐다([`wait_basis_sql`]).
+pub const WAIT_BASIS_SQL: &str = concat!(
+    "select ",
+    open_ask!("$2::uuid", "$1::uuid"),
+    ", ",
+    pending_wake!("$2::uuid", "$1::uuid"),
+    ", ",
+    open_sub_delegation!("$2::uuid", "$1::uuid"),
+    ", exists (select 1 from work w join work c on (c.parent_id = w.id or c.root_id = w.id) and c.id <> w.id \
+                where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid \
+                  and w.closed_at is null and c.closed_at is null), \
+       exists (select 1 from pr_watch_subscriber s join pr_watch pw on pw.id = s.watch_id \
+                where pw.state = 'open' and s.account_id = $2::uuid and s.thread_root_id = $1::uuid), ",
+    live_lease!(
+        "$2::uuid",
+        "$1::uuid",
+        " and ($3::text is null or tl.cause_message_id::text is distinct from lower($3::text))"
+    ),
+    ", exists (select 1 from work w where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid \
+                 and w.closed_at is null and ",
+    routed_unread!(" and ($3::text is null or i.message_id::text <> lower($3::text))"),
+    ")"
+);
+
+/// [`WAIT_BASIS_SQL`] 의 돌릴 문장 — 닫기 전 문장([`close_check_sql`])처럼 에이전트의 안 읽힌 글을 깨움 행에서 본다.
+pub fn wait_basis_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| super::wake_only::alone(WAIT_BASIS_SQL, "join inbox i on", " i on", 1))
 }
 
 /// 닫기 전에 보는 것 — `$1` 작업, `$2` 에이전트. 뿌리이고 그 에이전트가 맡은 작업일 때만 한 줄(그 행을 잠근다).
 /// 돌려주는 칸: 지금 상태, 닫혔는가, 아래에 안 끝난 작업이 있는가, 살아 있는 임대가 있는가, 라우팅됐는데 안 읽힌 글이 있는가.
 pub const CLOSE_CHECK_SQL: &str = concat!(
     "select w.state, w.closed_at is not null, \
-       exists (select 1 from work c where c.root_id = w.id and c.id <> w.id and c.closed_at is null), \
-       exists (select 1 from secret_turn_lease tl \
-                where tl.agent_id = w.assignee_account_id and tl.thread_root_id = w.thread_root_id \
-                  and tl.ended_at is null and tl.expires_at > now()), ",
-    routed_unread!(),
+       exists (select 1 from work c where c.root_id = w.id and c.id <> w.id and c.closed_at is null), ",
+    live_lease!("w.assignee_account_id", "w.thread_root_id", ""),
+    ", ",
+    routed_unread!(""),
     " from work w \
     where w.id = $1::uuid and w.assignee_account_id = $2::uuid and w.parent_id is null and w.delegation_id is null \
       for update of w"
@@ -383,7 +425,7 @@ macro_rules! sweep_sql {
               select e.payload->>'declared' = 'waiting' from work_event e \
                where e.work_id = w.id and e.kind = 'turn.judged' order by e.id desc limit 1), false) as waiting) j \
         cross join lateral (select ",
-            routed_unread!(),
+            routed_unread!(""),
             " as unread) u \
         where w.parent_id is null and w.delegation_id is null and w.closed_at is null \
           and w.updated_at < now() - make_interval(secs => case when j.waiting or u.unread then $3::int else $1::int end) \
@@ -1152,6 +1194,31 @@ pub async fn open_roots(pool: &PgPool) -> sqlx::Result<(i64, i64, i64)> {
 mod tests {
     use super::*;
 
+    /// V1 — 선언 도구의 근거는 닫기·목적 루프와 같은 조각이고, 선언하는 턴 자신(그 임대·그 턴을 부른 글)은 뺀다.
+    #[test]
+    fn the_wait_basis_reads_the_same_pieces_as_the_close_check_and_the_loop() {
+        let live = live_lease!("w.assignee_account_id", "w.thread_root_id", "");
+        assert!(CLOSE_CHECK_SQL.contains(live));
+        assert!(crate::core::loop_shadow::HOLDS_SQL.contains(live));
+        assert!(WAIT_BASIS_SQL.contains(
+            "tl.agent_id = $2::uuid and tl.thread_root_id = $1::uuid and tl.ended_at is null and tl.expires_at > now() \
+             and ($3::text is null or tl.cause_message_id::text is distinct from lower($3::text))"
+        ));
+        // 안 읽힌 글 — 닫기와 같은 줄에 「이 턴을 부른 글은 뺀다」만 더한다.
+        let unread = routed_unread!("");
+        let head = &unread[..unread.len() - 1];
+        assert!(WAIT_BASIS_SQL.contains(head) && CLOSE_CHECK_SQL.contains(head));
+        assert!(WAIT_BASIS_SQL.contains("i.message_id::text <> lower($3::text)"));
+        // 사람의 답을 기다리는 근거는 카드 한 가지다 — 글의 선언 칸(`meta.objective`)은 읽지 않는다.
+        assert_eq!(WAIT_BASIS_SQL.matches("q.meta ? 'ask'").count(), 1);
+        assert!(!WAIT_BASIS_SQL.contains("objective"));
+        // 돌릴 문장은 깨움 행을 읽는다(낱말이 정확히 한 번).
+        assert_eq!(WAIT_BASIS_SQL.matches("join inbox i on").count(), 1);
+        assert!(wait_basis_sql().contains(crate::core::wake_only::INBOX_SHAPE));
+        let low = WAIT_BASIS_SQL.to_lowercase();
+        assert!(!low.contains("update ") && !low.contains("insert "));
+    }
+
     #[test]
     fn close_check_reads_agent_rows_from_wakes() {
         let sql = close_check_sql();
@@ -1421,7 +1488,9 @@ mod tests {
                 "make_interval(secs => case when j.waiting or u.unread then $3::int else $1::int end)"
             ));
             // 안 읽힌 글 확인은 닫기와 같은 글자다 — 돌릴 때 깨움 행을 읽게 바뀐다(낱말이 정확히 한 번).
-            assert!(sql.contains(routed_unread!()) && CLOSE_CHECK_SQL.contains(routed_unread!()));
+            assert!(
+                sql.contains(routed_unread!("")) && CLOSE_CHECK_SQL.contains(routed_unread!(""))
+            );
             assert_eq!(sql.matches("join inbox i on").count(), 1);
             assert!(sql.contains(
                 "e.work_id = w.id and e.kind = 'turn.judged' order by e.id desc limit 1"

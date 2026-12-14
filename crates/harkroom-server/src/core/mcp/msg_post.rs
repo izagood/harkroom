@@ -253,7 +253,7 @@ async fn objective_meta(
             "objective 는 스레드 안의 글에만 붙인다 — threadRootId 를 준다",
         )));
     };
-    if let Some(refused) = super::objective::refusal(&st.read, thread, &me.id, o)
+    if let Some(refused) = super::objective::refusal(&st.read, thread, &me.id, o, cause)
         .await
         .ok()?
     {

@@ -8,7 +8,9 @@
 //! - 불변식 하나: `done` 은 목적 아래 열린 것이 있으면 받지 않는다([`refusal`]) — 내가 맡은 열린 작업 아래 안 끝난 작업 ·
 //!   내가 넘긴 열린 위임(자기 조각 제외) · 내가 관리자인 이 스레드 계획의 안 끝난 단계.
 //! - 불변식 둘(V1, [`WAIT_SWITCH_ENV`] 가 `on` 일 때): `waiting` 은 기다릴 근거가 하나도 없으면 받지 않는다([`wait_refusal_text`]) —
-//!   근거는 열린 카드 · 걸린 예약 · 넘긴 열린 위임 · 아래 안 끝난 작업 · 열린 PR 감시([`WaitBasis`]). 스위치가 꺼져 있으면 받되
+//!   근거는 열린 카드 · 걸린 예약 · 넘긴 열린 위임 · 아래 안 끝난 작업 · 열린 PR 감시 · 그 스레드에서 도는 내 다른 턴 · 아직 안 읽힌
+//!   글([`WaitBasis`]) — 목적 루프가 턴 끝에 쉬는 근거와 같다. **사람의 답을 기다리는 근거는 열린 카드뿐이다** — 글로 물은 것은
+//!   근거가 아니다(소유자 결정 2026-12-14). 스위치가 꺼져 있으면 받되
 //!   「근거가 있었는가」를 측정 한 줄([`KIND_WAIT_BASIS`])로 남긴다. 근거를 못 읽으면 받는다(막지 않는다).
 //! - 읽는 것은 전부 `(스레드, 나)` 로 묶인다 — 남의 작업·남의 계획은 보지 않는다. 사건은 본문 없이 선언 값과 글 id 만 싣는다.
 //! - 쓰기(`objective.set` 의 사건 한 줄)는 [`enable`] 로 받은 풀로만 한다 — [`OBJECTIVE_PRIVILEGES`] 가 다 있을 때 `main.rs` 가 켠다.
@@ -196,7 +198,7 @@ pub async fn open_under(pool: &PgPool, thread: &str, agent: &str) -> sqlx::Resul
 
 /// V1 스위치 — `on` 이면 근거 없는 `waiting` 선언을 거절하고, 목적 루프가 그런 선언을 기다림으로 읽지 않는다. 기본 꺼짐.
 pub const WAIT_SWITCH_ENV: &str = crate::core::switches::WAIT_BASIS.key;
-/// `waiting` 선언 한 건의 측정 — `value` 는 근거가 하나도 없으면 1, `detail.enforced`(거절했는가)·`detail.basis`(근거 다섯 칸).
+/// `waiting` 선언 한 건의 측정 — `value` 는 근거가 하나도 없으면 1, `detail.enforced`(거절했는가)·`detail.basis`(근거 일곱 칸).
 pub const KIND_WAIT_BASIS: &str = "objective.wait_basis";
 /// 근거 없는 `waiting` 거절 코드.
 pub const CODE_NO_BASIS: &str = "objective_no_basis";
@@ -215,7 +217,7 @@ pub fn wait_enforced() -> bool {
 /// 기다릴 근거 — 하나라도 있으면 `waiting` 은 근거 있는 기다림이다.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WaitBasis {
-    /// 사람에게 건 열린 카드.
+    /// 사람에게 건 열린 카드 — 사람의 답을 기다리는 근거는 이것 하나다(글로 물은 것은 근거가 아니다).
     pub ask: bool,
     /// 걸린 예약(`turn.wake`).
     pub wake: bool,
@@ -225,11 +227,21 @@ pub struct WaitBasis {
     pub child_work: bool,
     /// 열린 PR 감시.
     pub pr_watch: bool,
+    /// 그 스레드에서 도는 내 다른 턴(선언하는 턴은 뺀다) — 목적 루프의 `live_turn`.
+    pub live_turn: bool,
+    /// 내 열린 작업으로 라우팅됐는데 아직 안 읽힌 글(선언하는 턴을 부른 글은 뺀다) — 목적 루프의 `pending_message`.
+    pub unread: bool,
 }
 
 impl WaitBasis {
     pub fn any(self) -> bool {
-        self.ask || self.wake || self.sub_delegation || self.child_work || self.pr_watch
+        self.ask
+            || self.wake
+            || self.sub_delegation
+            || self.child_work
+            || self.pr_watch
+            || self.live_turn
+            || self.unread
     }
 }
 
@@ -238,19 +250,27 @@ pub fn wait_refusal_text() -> String {
     let v = json!({ "error": {
         "code": CODE_NO_BASIS,
         "message": "objective \"waiting\" 을 받지 않았다 — 이 스레드에 네가 기다릴 대상이 없다(열린 카드 · 걸린 예약 · 넘긴 일 · PR 감시가 \
-    하나도 없다). 사람의 답을 기다리면 message.ask 카드를 세우고, 시간을 기다리면 turn.wake, 넘긴 일을 기다리면 agent.call, PR 을 \
+    하나도 없다). 사람의 답을 기다리려면 message.ask 카드로 묻는다 — 글로 물은 것은 기다릴 근거가 아니다. 시간을 기다리면 turn.wake, 넘긴 일을 기다리면 agent.call, PR 을 \
     기다리면 pr.watch 를 먼저 건다. 기다릴 것이 없으면 남은 일을 하거나 message.report · message.fail 로 매듭짓는다. \
     이대로 턴을 끝내면 같은 목적으로 다시 불린다",
     }});
     super::respond::text_result(&v.to_string())
 }
 
-/// 기다릴 근거를 읽는다.
-pub async fn wait_basis(pool: &PgPool, thread: &str, agent: &str) -> sqlx::Result<WaitBasis> {
-    let (ask, wake, sub_delegation, child_work, pr_watch): (bool, bool, bool, bool, bool) =
-        sqlx::query_as(crate::core::turn_end_judge::WAIT_BASIS_SQL)
+/// 기다릴 근거를 읽는다. `cause` 는 선언하는 턴을 부른 글(오퍼레이터가 지은 헤더, 아니면 `None`) — 그 턴 자신의 임대와 그 글은
+/// 「도는 다른 턴」·「안 읽힌 글」로 치지 않는다.
+pub async fn wait_basis(
+    pool: &PgPool,
+    thread: &str,
+    agent: &str,
+    cause: Option<&str>,
+) -> sqlx::Result<WaitBasis> {
+    type Row = (bool, bool, bool, bool, bool, bool, bool);
+    let (ask, wake, sub_delegation, child_work, pr_watch, live_turn, unread): Row =
+        sqlx::query_as(crate::core::turn_end_judge::wait_basis_sql())
             .bind(thread)
             .bind(agent)
+            .bind(cause)
             .fetch_one(pool)
             .await?;
     Ok(WaitBasis {
@@ -259,6 +279,8 @@ pub async fn wait_basis(pool: &PgPool, thread: &str, agent: &str) -> sqlx::Resul
         sub_delegation,
         child_work,
         pr_watch,
+        live_turn,
+        unread,
     })
 }
 
@@ -272,7 +294,8 @@ pub fn wait_event(thread: &str, agent: &str, b: WaitBasis, enforce: bool) -> mea
         detail: Some(json!({
             "enforced": enforce && !b.any(),
             "basis": { "ask": b.ask, "wake": b.wake, "subDelegation": b.sub_delegation,
-                       "childWork": b.child_work, "prWatch": b.pr_watch },
+                       "childWork": b.child_work, "prWatch": b.pr_watch,
+                       "liveTurn": b.live_turn, "unread": b.unread },
         })),
         ..Default::default()
     }
@@ -284,8 +307,9 @@ pub async fn refusal(
     thread: &str,
     agent: &str,
     o: Objective,
+    cause: Option<&str>,
 ) -> sqlx::Result<Option<String>> {
-    refusal_with(pool, thread, agent, o, wait_enforced()).await
+    refusal_with(pool, thread, agent, o, cause, wait_enforced()).await
 }
 
 /// [`refusal`] 에 V1 스위치 값을 넘긴 것 — 시험이 환경 없이 두 갈래를 본다. `waiting` 의 근거 읽기가 실패하면 받는다(오류 갈래만
@@ -295,12 +319,13 @@ pub async fn refusal_with(
     thread: &str,
     agent: &str,
     o: Objective,
+    cause: Option<&str>,
     enforce: bool,
 ) -> sqlx::Result<Option<String>> {
     if o == Objective::Done {
         return Ok(refusal_text(open_under(pool, thread, agent).await?));
     }
-    let b = match wait_basis(pool, thread, agent).await {
+    let b = match wait_basis(pool, thread, agent, cause).await {
         Ok(b) => b,
         Err(e) => {
             eprintln!(
@@ -375,7 +400,7 @@ pub async fn answer(
             "objective.set is for agents — people have no assigned work",
         ));
     }
-    match refusal(read, a.thread, &me.id, a.objective).await {
+    match refusal(read, a.thread, &me.id, a.objective, cause).await {
         Ok(Some(text)) => return Some(text),
         Ok(None) => {}
         Err(_) => return Some(super::db_retry::unavailable("objective.set")),
@@ -493,6 +518,14 @@ mod tests {
                 pr_watch: true,
                 ..Default::default()
             },
+            WaitBasis {
+                live_turn: true,
+                ..Default::default()
+            },
+            WaitBasis {
+                unread: true,
+                ..Default::default()
+            },
         ];
         for b in each {
             assert!(b.any(), "{b:?}");
@@ -510,6 +543,12 @@ mod tests {
         assert_eq!(off.detail.as_ref().unwrap()["enforced"], false);
         assert_eq!(on.detail.as_ref().unwrap()["enforced"], true);
         assert_eq!(on.detail.as_ref().unwrap()["basis"]["prWatch"], false);
+        let basis = on.detail.as_ref().unwrap()["basis"].as_object().unwrap();
+        assert_eq!(basis.len(), 7, "근거 일곱 칸");
+        assert_eq!(
+            (&basis["liveTurn"], &basis["unread"]),
+            (&json!(false), &json!(false))
+        );
         assert_eq!(on.thread_root_id.as_deref(), Some(U));
         // 거절 답은 코드와 다음에 할 수 있는 일을 싣는다.
         let v: Value = serde_json::from_str(&wait_refusal_text()).unwrap();
