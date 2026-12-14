@@ -262,10 +262,26 @@ impl TurnLeases {
 
     /// `secret.leaseEnded`(TS `leaseEnded`) — 장부에서 빼고 서버에 끝내기를 보내라고 돌려준다.
     pub fn ended(&mut self, runner_id: &str, cause: &str) -> Option<LeaseCall> {
+        self.ended_marked(runner_id, cause, None)
+    }
+
+    /// [`TurnLeases::ended`] 에 러너가 실은 「작업 폴더가 달라졌는가」(N2)를 끝내기 본문에 옮긴 것. `None` 이면 칸을 싣지 않는다
+    /// (옛 러너·모름 — 본문은 지금 그대로다). 오퍼레이터는 값을 지어내지 않고 옮기기만 한다.
+    pub fn ended_marked(
+        &mut self,
+        runner_id: &str,
+        cause: &str,
+        workdir_changed: Option<bool>,
+    ) -> Option<LeaseCall> {
         let e = self
             .leases
             .remove(&(runner_id.to_string(), cause.to_string()))?;
-        Some(call(&e.lease, "end"))
+        let mut c = call(&e.lease, "end");
+        if let Some(changed) = workdir_changed {
+            c.body = serde_json::json!({ "token": e.lease.token, "workdirChanged": changed })
+                .to_string();
+        }
+        Some(c)
     }
 
     /// `secret.leaseHeartbeat`(TS `leaseHeartbeat`) — 살아 있는 임대면 늘리기 요청을 돌려준다.
@@ -370,6 +386,31 @@ mod tests {
     }
 
     #[test]
+    fn end_body_carries_the_work_folder_mark_only_when_the_runner_sent_one() {
+        let clock = Arc::new(AtomicU64::new(0));
+        let mut l = at(&clock);
+        for (cause, mark, body) in [
+            ("c1", Some(true), r#"{"token":"tok","workdirChanged":true}"#),
+            (
+                "c2",
+                Some(false),
+                r#"{"token":"tok","workdirChanged":false}"#,
+            ),
+            ("c3", None, r#"{"token":"tok"}"#),
+        ] {
+            l.note("r1", "a1", cause, "L1", "tok", T0);
+            let end = l.ended_marked("r1", cause, mark).expect("끝내기");
+            assert_eq!(end.body, body);
+            assert_eq!(end.path, "/agent/turn-leases/L1/end");
+            assert!(!format!("{end:?}").contains("tok\""), "본문은 찍지 않는다");
+        }
+        assert!(
+            l.ended_marked("r1", "c1", Some(true)).is_none(),
+            "두 번 끝내지 않는다"
+        );
+    }
+
+    #[test]
     fn bad_expiry_is_dropped_and_old_lease_of_same_call_is_replaced() {
         let clock = Arc::new(AtomicU64::new(0));
         let mut l = at(&clock);
@@ -404,6 +445,10 @@ mod tests {
         l.renewed("r1", "c1", "OTHER", "2099-01-01T00:00:00Z");
         let end = l.ended("r1", "c1").expect("끝내기");
         assert_eq!(end.path, "/agent/turn-leases/L%2F1/end");
+        assert_eq!(
+            end.body, r#"{"token":"secret-tok"}"#,
+            "칸이 없으면 본문은 그대로"
+        );
         assert!(l.lookup("r1", "c1").is_none());
         assert!(l.ended("r1", "c1").is_none(), "두 번 끝내지 않는다");
         l.renewed("r1", "c1", "L/1", "2099-01-01T00:00:00Z");

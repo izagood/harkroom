@@ -337,6 +337,20 @@ pub fn next_round(
     }
 }
 
+/// 작업 폴더 변화(N2)를 회차에 더한다(순수). `on` 이고 그 턴 동안 작업 폴더가 달라졌으면(`Some(true)`) 지문이 그대로여도
+/// 진전으로 친다 — 진전 없는 회차 수가 0 으로 돌아가 간격이 다시 짧아진다. 그 밖(꺼짐·`Some(false)`·모름)은 그대로다.
+pub fn with_workdir(r: Round, workdir: Option<bool>, on: bool) -> Round {
+    if on && workdir == Some(true) && !r.changed {
+        Round {
+            idle: 0,
+            changed: true,
+            ..r
+        }
+    } else {
+        r
+    }
+}
+
 /// 멈춤의 갈래 — 뿌리 작업이면 사람 카드, 위임받은 작업이면 카드 없이.
 pub fn stall_step(root: bool) -> Step {
     Step::Stall(if root { "card" } else { "delegated" })
@@ -741,7 +755,10 @@ pub async fn claim(
     let Some(s) = row.map(state) else {
         return Ok(None);
     };
-    let planned = plan_with(&s, undisposed);
+    // N2 — 그 턴의 임대 끝내기에 실려 온 작업 폴더 변화. 스위치가 켜져 있으면 진전으로 치고 사건에 남긴다(꺼져 있으면 러너가 뜨지 않아 칸이 비어 있다).
+    let workdir = super::workdir_note::get(lease_id);
+    let by_mark = plan_with(&s, undisposed);
+    let planned = by_mark.map(|r| with_workdir(r, workdir, super::workdir_note::on()));
     if let Ok(r) = planned {
         let done = sqlx::query(CLAIM_SQL)
             .bind(work_id)
@@ -759,6 +776,7 @@ pub async fn claim(
         let p = json!({
             "round": r.round, "idle": r.idle, "changed": r.changed,
             "delaySec": delay_sec(r.idle), "leaseId": lease_id,
+            "workdir": workdir, "changedMark": by_mark.map(|m| m.changed).ok(),
             "scope": scope().as_str(), "changedThread": changed_thread, "changedWork": changed_work,
         });
         sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
@@ -1627,6 +1645,38 @@ mod tests {
         let mut j = judged(failed, true, None, true);
         j.skip = Some(Skip::OpenUnder);
         assert_eq!(decide(&j, h), Step::Close("fail"));
+    }
+
+    #[test]
+    fn work_folder_change_counts_as_progress_only_when_switched_on() {
+        let idle = Round {
+            round: 4,
+            idle: 3,
+            changed: false,
+        };
+        let moved = Round {
+            round: 4,
+            idle: 0,
+            changed: true,
+        };
+        // 켜짐 + 그 턴 동안 작업 폴더가 달라졌다 → 진전(간격이 2분으로 돌아간다). 회차 수는 그대로다.
+        assert_eq!(with_workdir(idle, Some(true), true), moved);
+        assert_eq!(
+            delay_sec(with_workdir(idle, Some(true), true).idle),
+            DELAYS_SEC[0]
+        );
+        // 꺼짐·달라지지 않음·모름 → 그대로.
+        for (workdir, on) in [
+            (Some(true), false),
+            (Some(false), true),
+            (None, true),
+            (None, false),
+        ] {
+            assert_eq!(with_workdir(idle, workdir, on), idle, "{workdir:?} {on}");
+        }
+        // 이미 진전인 회차는 건드리지 않는다.
+        assert_eq!(with_workdir(moved, Some(true), true), moved);
+        assert_eq!(with_workdir(moved, Some(false), true), moved);
     }
 
     #[test]

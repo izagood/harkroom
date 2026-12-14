@@ -31,7 +31,7 @@ pub trait LeaseNotice {
 
 impl LeaseNotice for LinkClient {
     fn lease_ended(&self, cause: &str) {
-        self.notify_secret_lease_ended(cause);
+        self.notify_secret_lease_ended(cause, None);
     }
 }
 

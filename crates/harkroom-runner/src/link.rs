@@ -377,9 +377,11 @@ impl LinkClient {
         });
     }
 
-    pub fn notify_secret_lease_ended(&self, cause: &str) {
+    /// `workdir_changed`(N2) — 그 턴 동안 작업 폴더가 달라졌는가. 모르면 `None`(칸을 싣지 않는다).
+    pub fn notify_secret_lease_ended(&self, cause: &str, workdir_changed: Option<bool>) {
         self.send_notice(&RunnerLinkNotice::SecretLeaseEnded {
             cause: cause.into(),
+            workdir_changed,
         });
     }
 

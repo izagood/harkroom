@@ -696,10 +696,24 @@ pub fn turn_ended(lease_id: &str, agent_id: &str) {
     });
 }
 
+/// 판정이 끝나면(어느 갈래로든) 그 임대의 작업 폴더 칸을 지운다(N2).
+struct WorkdirNote(String);
+
+impl Drop for WorkdirNote {
+    fn drop(&mut self) {
+        super::workdir_note::take(&self.0);
+    }
+}
+
 /// 판정 한 건과 그 뒷일 — [`GATE`] 를 쥔 채 부른다. `late` 는 늦은 판정이 주운 까닭(보통의 턴 끝이면 `None`).
 async fn follow(pool: &PgPool, lease: String, agent: String, late: Option<&'static str>) {
     let looping = super::objective_loop::switch();
-    match judge_late(pool, &lease, &agent, mode(), looping, late).await {
+    let judged = judge_late(pool, &lease, &agent, mode(), looping, late).await;
+    // N2 — 끝내기에 실려 온 「작업 폴더가 달라졌는가」. 목적 루프가 아래에서 읽는다([`super::workdir_note::get`]). 판정을 못 했어도
+    // 여기서 지운다.
+    let workdir = super::workdir_note::get(&lease);
+    let _noted = WorkdirNote(lease.clone());
+    match judged {
         Ok(Some(j)) => {
             // LP2 — 목적 루프: 기다릴 근거가 없으면 목적을 다시 넣어 다시 부른다(스위치 `HARKROOM_OBJECTIVE_LOOP`, 기본 꺼짐).
             super::objective_loop::after_judged(&agent, &lease, &j).await;
@@ -721,6 +735,7 @@ async fn follow(pool: &PgPool, lease: String, agent: String, late: Option<&'stat
                     "closed": j.closed,
                     "closeSkipped": j.skip.map(Skip::as_str),
                     "late": late,
+                    "workdir": workdir,
                 })),
             })
         }

@@ -306,18 +306,30 @@ pub async fn issue(
             if bg_round {
                 lease[BG_ROUND_FIELD] = json!(true);
             }
+            // N2 — 스위치가 켜졌을 때만 러너에게 작업 폴더 지문을 바란다고 알린다. 꺼져 있으면 칸이 없고 러너는 뜨지 않는다.
+            if super::workdir_note::on() {
+                lease[super::workdir_note::LEASE_FIELD] = json!(true);
+            }
             no_store(ok_json(&json!({ "lease": lease })))
         }
     }
 }
 
-/// `/end`·`/renew` 공통 — 거르기와 (lease id, token).
+/// `/end`·`/renew` 공통 — 거르기와 (lease id, token, 작업 폴더가 달라졌는가). 셋째 칸(N2)은 끝내기만 읽는다 — 없거나 참·거짓이
+/// 아니면 `None`(모름)이고 거절하지 않는다(옛 오퍼레이터는 싣지 않는다).
 #[allow(clippy::result_large_err)] // 거절이 곧 axum 응답이다(CI clippy).
-async fn lease_and_token(id: &str, req: Request) -> Result<(String, String), Response> {
+async fn lease_and_token(
+    id: &str,
+    req: Request,
+) -> Result<(String, String, Option<bool>), Response> {
     let (parts, body) = req.into_parts();
     let (_, v) = read_body(&parts.headers, body).await?;
     match (is_uuid(id), v.as_ref().and_then(parse_token)) {
-        (true, Some(t)) => Ok((id.to_string(), t)),
+        (true, Some(t)) => Ok((
+            id.to_string(),
+            t,
+            v.as_ref().and_then(super::workdir_note::parse),
+        )),
         _ => Err(bad_request("leaseId and token are required")),
     }
 }
@@ -333,12 +345,16 @@ pub async fn end(
         Ok(w) => w,
         Err(r) => return r,
     };
-    let (id, token) = match lease_and_token(&id, req).await {
+    let (id, token, workdir) = match lease_and_token(&id, req).await {
         Ok(x) => x,
         Err(r) => return r,
     };
     match lease::end(&st.write, &id, &token, &agent_id).await {
         Ok(true) => {
+            // N2 — 작업 폴더가 달라졌는가를 적어 둔다(토큰이 맞아 끝난 임대만). 아래 판정과 목적 루프가 읽고 지운다.
+            if let Some(changed) = workdir {
+                super::workdir_note::put(&id, changed);
+            }
             // 턴 끝 판정(그림자) — 요청 밖에서 기록만 한다. 응답은 그대로다.
             super::turn_end_judge::turn_ended(&id, &agent_id);
             // X4b — 풀린 자격 줄을 가진 기기에 반납 알림(단계 `on` 일 때만, 요청 밖).
@@ -361,7 +377,7 @@ pub async fn renew(
         Ok(w) => w,
         Err(r) => return r,
     };
-    let (id, token) = match lease_and_token(&id, req).await {
+    let (id, token, _) = match lease_and_token(&id, req).await {
         Ok(x) => x,
         Err(r) => return r,
     };
