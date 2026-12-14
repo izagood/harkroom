@@ -331,6 +331,7 @@ TESTS=(
   wake_orphan_close
   wake_redeliver
   objective
+  wait_basis
   objective_loop
   late_judge
   memory_hybrid
