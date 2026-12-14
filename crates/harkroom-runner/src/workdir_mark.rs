@@ -9,6 +9,10 @@
 //! - git 저장소가 아닌 폴더·없는 폴더는 지문에 「없음」으로 들어간다(생기면 달라진 것). 뜰 폴더가 하나도 없고 새 worktree 도
 //!   없으면 `None`(모름)이고 알림에 칸을 싣지 않는다 — 서버는 칸이 없으면 지금 판정 그대로다.
 //! - 배선: 러너가 뜰 때 [`install`] 로 「스레드 열쇠 → 범위」를 한 번 건다. 안 걸렸으면(시험·옛 길) 아무것도 뜨지 않는다.
+//! - 켬: 서버가 임대 발급 답에 `workdirMark` 를 실어 줄 때만(서버 스위치 켬) 뜬다. 꺼져 있으면 이 모듈은 git 을 부르지 않는다.
+//! - 안전선: 작업 폴더는 에이전트가 쓸 수 있는 자리다. git 호출은 오퍼레이터 청소기(`workspace_cleanup/scan.rs`)와 같은 인자·
+//!   환경([`SAFE_GIT_ARGS`]·[`git_env`])으로만 하고, 저장소 설정에 실행 칸이 있으면([`has_runnable_git_config`]) 그 폴더에서
+//!   더 부르지 않고 지문 전체를 「모름」(`None`)으로 둔다.
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -38,21 +42,58 @@ pub struct Scope {
 pub struct Started {
     scope: Scope,
     dirs: Vec<PathBuf>,
-    mark: String,
+    /// `None` = 뜨지 못했다(실행 칸이 있는 저장소) — 끝에도 견주지 않는다.
+    mark: Option<String>,
 }
 
-fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new("git")
+/// 작업 폴더의 git 호출 앞에 붙이는 인자 — 오퍼레이터 청소기의 `SAFE_GIT_ARGS` 와 같은 줄이다(선택적 잠금을 잡지 않고,
+/// 저장소 설정의 fsmonitor·hooks 를 덮는다). 이 모듈의 git 호출은 모두 [`git_cmd`] 를 거친다.
+pub const SAFE_GIT_ARGS: [&str; 7] = [
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "log.showSignature=false",
+];
+
+/// git 호출의 환경 — 시스템·전역 설정을 읽지 않는다(청소기의 `git_env` 와 같은 칸).
+pub fn git_env() -> [(&'static str, &'static str); 4] {
+    [
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_OPTIONAL_LOCKS", "0"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ]
+}
+
+fn git_cmd(dir: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new("git");
+    c.args(SAFE_GIT_ARGS)
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
+        .envs(git_env())
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(Stdio::null());
+    c
+}
+
+fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let out = git_cmd(dir, args).output().ok()?;
     out.status.success().then_some(out.stdout)
+}
+
+/// 저장소 설정에 인자로 끌 수 없는 실행 칸(`filter.<드라이버>.*`)이 있는가. 있거나 못 읽으면 true — 그 폴더에서는 git 을 더
+/// 부르지 않는다. 설정 읽기는 그 칸을 부르지 않는다(청소기의 `has_runnable_git_config` 와 같은 판정: 「없음」= 종료 코드 1).
+pub fn has_runnable_git_config(dir: &Path) -> bool {
+    let code = git_cmd(dir, &["config", "--get-regexp", "^filter\\."])
+        .stdout(Stdio::null())
+        .status()
+        .ok()
+        .and_then(|s| s.code());
+    code != Some(1)
 }
 
 /// `git status --porcelain -z` 출력에서 경로들(이름 바꿈의 옛 이름 포함). 상태 두 글자 + 공백 뒤가 경로다.
@@ -74,19 +115,28 @@ pub fn status_paths(z: &[u8]) -> Vec<String> {
     out
 }
 
-/// 폴더 하나의 지문 재료를 해시에 넣는다. git 저장소가 아니면 「없음」 한 줄.
-fn feed(h: &mut Sha256, dir: &Path) {
+/// 폴더 하나의 지문 재료를 해시에 넣는다. git 저장소가 아니면 「없음」 한 줄. 저장소 설정에 실행 칸이 있으면 아무것도 넣지
+/// 않고 `false` — 부르는 쪽이 지문 전체를 버린다.
+fn feed(h: &mut Sha256, dir: &Path) -> bool {
     h.update(dir.to_string_lossy().as_bytes());
     h.update([0]);
     let Some(top) = git(dir, &["rev-parse", "--show-toplevel"]) else {
         h.update(b"-\0");
-        return;
+        return true;
     };
+    if has_runnable_git_config(dir) {
+        return false;
+    }
     let top = PathBuf::from(String::from_utf8_lossy(&top).trim_end().to_string());
     // 커밋이 하나도 없는 저장소는 head 가 없다 — 빈 값으로 둔다.
     h.update(git(dir, &["rev-parse", "HEAD"]).unwrap_or_default());
     h.update([0]);
-    let status = git(dir, &["status", "--porcelain", "-z"]).unwrap_or_default();
+    // 하위 모듈 안은 보지 않는다 — 그 안의 git 은 그 모듈의 설정으로 돈다.
+    let status = git(
+        dir,
+        &["status", "--porcelain", "-z", "--ignore-submodules=all"],
+    )
+    .unwrap_or_default();
     h.update(&status);
     h.update([0]);
     for p in status_paths(&status).into_iter().take(MAX_STAT_FILES) {
@@ -102,15 +152,19 @@ fn feed(h: &mut Sha256, dir: &Path) {
             h.update(b"x");
         }
     }
+    true
 }
 
-/// 폴더들의 지문(16진수). 차례·중복은 호출 쪽이 정리한다([`dirs_of`]).
-pub fn mark(dirs: &[PathBuf]) -> String {
+/// 폴더들의 지문(16진수). 차례·중복은 호출 쪽이 정리한다([`dirs_of`]). 폴더 하나라도 저장소 설정에 실행 칸이 있으면
+/// `None`(모름) — 그 폴더의 상태를 읽지 않았으니 견줄 수 없다.
+pub fn mark(dirs: &[PathBuf]) -> Option<String> {
     let mut h = Sha256::new();
     for d in dirs {
-        feed(&mut h, d);
+        if !feed(&mut h, d) {
+            return None;
+        }
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// 목록 파일을 읽는다 — 절대 경로 줄만.
@@ -200,7 +254,9 @@ impl Started {
         if self.dirs.is_empty() {
             return None;
         }
-        Some(mark(&self.dirs) != self.mark)
+        // 시작에 못 떴으면 끝에도 뜨지 않는다. 끝에 못 뜨면(턴 도중 실행 칸이 생김) 모름이다.
+        let before = self.mark.as_ref()?;
+        Some(&mark(&self.dirs)? != before)
     }
 }
 

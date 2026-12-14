@@ -159,3 +159,93 @@ fn dirs_are_sorted_deduped_and_capped() {
     assert_eq!(got[0], PathBuf::from("/d/000"));
     assert_eq!(got[1], PathBuf::from("/d/001"));
 }
+
+#[test]
+fn every_git_call_carries_the_safe_args_and_env() {
+    let c = git_cmd(Path::new("/d"), &["status"]);
+    let args: Vec<String> = c
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(&args[..SAFE_GIT_ARGS.len()], &SAFE_GIT_ARGS[..], "{args:?}");
+    assert_eq!(&args[SAFE_GIT_ARGS.len()..], ["-C", "/d", "status"]);
+    for (k, v) in git_env() {
+        assert!(
+            c.get_envs()
+                .any(|(ek, ev)| ek == k && ev.is_some_and(|ev| ev == v)),
+            "{k}"
+        );
+    }
+    assert!(git_env().contains(&("GIT_CONFIG_NOSYSTEM", "1")));
+    assert!(git_env().contains(&("GIT_CONFIG_GLOBAL", "/dev/null")));
+}
+
+/// 실행되면 `mark` 파일을 남기는 스크립트.
+#[cfg(unix)]
+fn probe(dir: &Path, name: &str, mark: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join(name);
+    std::fs::write(&p, format!("#!/bin/sh\n: > '{}'\ncat\n", mark.display())).expect("probe");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    p
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repo_whose_config_has_a_runnable_entry_is_not_marked() {
+    let d = repo("runnable");
+    assert!(!has_runnable_git_config(&d));
+    let out = tmp("runnable-out");
+    let ran = out.join("ran");
+    let script = probe(&out, "f.sh", &ran);
+    std::fs::write(d.join(".gitattributes"), "*.txt filter=probe\n").expect("attrs");
+    sh(
+        &d,
+        &["config", "filter.probe.clean", &script.to_string_lossy()],
+    );
+    assert!(has_runnable_git_config(&d));
+
+    // 시작부터 실행 칸이 있다 — 고친 파일이 있어도 모름이고, 그 칸은 돌지 않는다.
+    let s = scope(&[&d]).start();
+    std::fs::write(d.join("a.txt"), "2").expect("edit"); // 크기는 그대로 — 내용을 다시 읽어야 알 수 있는 고침
+    assert_eq!(s.finish(&[]), None);
+    assert_eq!(mark(std::slice::from_ref(&d)), None);
+    // 다른 폴더가 멀쩡해도 지문 전체가 모름이다.
+    let clean = repo("runnable-clean");
+    assert_eq!(mark(&[clean, d.clone()]), None);
+    assert!(!ran.exists(), "저장소 설정의 실행 칸이 돌았다");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_runnable_entry_added_during_the_turn_makes_the_end_unknown() {
+    let d = repo("runnable-late");
+    let out = tmp("runnable-late-out");
+    let ran = out.join("ran");
+    let script = probe(&out, "f.sh", &ran);
+    let s = scope(&[&d]).start();
+    std::fs::write(d.join(".gitattributes"), "*.txt filter=probe\n").expect("attrs");
+    sh(
+        &d,
+        &["config", "filter.probe.clean", &script.to_string_lossy()],
+    );
+    std::fs::write(d.join("a.txt"), "2").expect("edit"); // 크기는 그대로 — 내용을 다시 읽어야 알 수 있는 고침
+    assert_eq!(s.finish(&[]), None);
+    assert!(!ran.exists(), "저장소 설정의 실행 칸이 돌았다");
+}
+
+#[cfg(unix)]
+#[test]
+fn entries_the_safe_args_cover_do_not_run_and_the_mark_still_works() {
+    let d = repo("covered");
+    let out = tmp("covered-out");
+    let ran = out.join("ran");
+    let script = probe(&out, "m.sh", &ran);
+    sh(&d, &["config", "core.fsmonitor", &script.to_string_lossy()]);
+    assert!(!has_runnable_git_config(&d));
+    let s = scope(&[&d]).start();
+    assert_eq!(s.finish(&[]), Some(false));
+    std::fs::write(d.join("a.txt"), "changed").expect("edit");
+    assert_eq!(s.finish(&[]), Some(true));
+    assert!(!ran.exists(), "덮은 칸이 돌았다");
+}

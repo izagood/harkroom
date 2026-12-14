@@ -54,6 +54,7 @@ fn lease_goes_to_operator_and_release_ends_that_cause_once() {
             token: "tok-secret-value".into(),
             expires_at: "x".into(),
             bg_round: false,
+            workdir_mark: false,
             harness: None,
             model: None,
             effort: None,
@@ -95,6 +96,7 @@ fn lease() -> TurnLease {
         token: "t".into(),
         expires_at: "x".into(),
         bg_round: false,
+        workdir_mark: false,
         harness: None,
         model: None,
         effort: None,
@@ -190,6 +192,7 @@ fn lease_of(id: &str) -> TurnLease {
         token: "tok".into(),
         expires_at: "x".into(),
         bg_round: false,
+        workdir_mark: false,
         harness: None,
         model: None,
         effort: None,
@@ -456,4 +459,34 @@ fn work_folder_mark_is_kept_only_for_a_held_lease() {
     book.set_workdir("men-1", Some(scope.start()));
     assert_eq!(book.release_marked("men-1"), (false, None));
     assert_eq!(book.release_marked("nobody"), (false, None));
+}
+
+#[test]
+fn the_work_folder_is_marked_only_when_the_lease_asks_for_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    // 이 시험만 범위를 건다 — 다른 시험의 임대는 지문을 바라지 않아 여기 닿지 않는다.
+    crate::workdir_mark::install(Box::new(|_| {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        crate::workdir_mark::Scope::default()
+    }));
+    let op = MarkedOperator::default();
+    let book = LeaseBook::default();
+
+    // 서버 스위치 꺼짐(임대 답에 칸 없음) — 범위를 묻지도, 지문을 뜨지도 않는다.
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1).with_thread("c/t");
+    h.lease_issued("off-1", lease_of("lease-off"));
+    assert_eq!(ASKED.load(Ordering::SeqCst), 0);
+    h.release_lease();
+
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1).with_thread("c/t");
+    h.lease_issued(
+        "on-1",
+        TurnLease {
+            workdir_mark: true,
+            ..lease_of("lease-on")
+        },
+    );
+    assert_eq!(ASKED.load(Ordering::SeqCst), 1);
+    h.release_lease();
 }

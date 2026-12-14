@@ -389,7 +389,8 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
         );
         self.book.put(cause, Booked::Held, Some(&lease.id));
         self.book.set_pick(cause, LeasePick::of(&lease));
-        if let Some(k) = self.thread_key.as_deref() {
+        // N2 — 서버가 바랄 때만(스위치 켬) 지문을 뜬다. 꺼져 있으면 작업 폴더를 건드리지 않는다.
+        if let (true, Some(k)) = (lease.workdir_mark, self.thread_key.as_deref()) {
             self.book
                 .set_workdir(cause, crate::workdir_mark::start_for(k));
         }

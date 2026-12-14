@@ -742,7 +742,7 @@ pub async fn claim(
     let Some(s) = row.map(state) else {
         return Ok(None);
     };
-    // N2 — 그 턴의 임대 끝내기에 실려 온 작업 폴더 변화. 스위치가 켜져 있으면 진전으로 치고, 꺼져 있어도 사건에 남긴다.
+    // N2 — 그 턴의 임대 끝내기에 실려 온 작업 폴더 변화. 스위치가 켜져 있으면 진전으로 치고 사건에 남긴다(꺼져 있으면 러너가 뜨지 않아 칸이 비어 있다).
     let workdir = super::workdir_note::get(lease_id);
     let by_mark = plan_with(&s, undisposed);
     let planned = by_mark.map(|r| with_workdir(r, workdir, super::workdir_note::on()));
