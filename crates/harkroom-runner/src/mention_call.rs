@@ -208,7 +208,8 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
         ),
         i.key.clone(),
         i.now,
-    );
+    )
+    .with_thread(&launch.thread_key);
     // 이 멘션의 deps — 이 함수 안에서만 산다(정상·패닉 모두 여기서 떨어진다).
     let lease_key = launch.thread_key.clone();
     let mut deps = MentionDeps::new(

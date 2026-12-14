@@ -182,8 +182,13 @@ pub mod p1 {
             #[serde(default, skip_serializing_if = "std::ops::Not::not")]
             bg_round: bool,
         },
-        #[serde(rename = "secret.leaseEnded")]
-        SecretLeaseEnded { cause: String },
+        #[serde(rename = "secret.leaseEnded", rename_all = "camelCase")]
+        SecretLeaseEnded {
+            cause: String,
+            /// N2 — 그 턴 동안 작업 폴더(커밋 head·고친 파일 목록)가 달라졌는가. 옛 러너·모름이면 싣지 않는다.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            workdir_changed: Option<bool>,
+        },
         #[serde(rename = "secret.leaseHeartbeat")]
         SecretLeaseHeartbeat { cause: String },
         /// `code` 는 `PROVIDER_LANE_FAILURE_CODES` 중 하나다(목록은 골든 `constants` 와 같은지 시험이 본다).

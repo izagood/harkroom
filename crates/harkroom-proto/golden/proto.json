@@ -270,6 +270,11 @@
     "cause": "00000000-aaaa-4bbb-8ccc-000000000001"
    },
    {
+    "type": "secret.leaseEnded",
+    "cause": "00000000-aaaa-4bbb-8ccc-000000000001",
+    "workdirChanged": true
+   },
+   {
     "type": "secret.leaseHeartbeat",
     "cause": "00000000-aaaa-4bbb-8ccc-000000000001"
    },

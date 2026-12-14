@@ -178,6 +178,9 @@ pub struct TurnLease {
     /// 서버가 이 임대를 정리 회차 임대로 판정했다(R2b, 발급 답의 `bgRound`). 오퍼레이터가 서버를 거치지 않는 도구(git 자격 등)를
     /// 먼저 거절하는 데 쓴다. 옛 서버는 칸이 없어 거짓이다.
     pub bg_round: bool,
+    /// N2 — 서버가 이 턴의 작업 폴더 지문을 바란다(발급 답의 `workdirMark`, 서버 스위치가 켜졌을 때만 온다). 칸이 없으면(옛 서버·
+    /// 스위치 꺼짐) 거짓이고 러너는 지문을 뜨지 않는다 — 작업 폴더에서 git 을 부르지 않는다.
+    pub workdir_mark: bool,
     /// X5c — 서버가 (하네스, 자격)으로 고른 하네스(X5b `lease.harness`, `CRED_TIER` on ∧ 권한일 때만). 옛 서버·off 는 칸이
     /// 없어 `None` 이고 러너는 정의 하네스로 돈다. 이 러너가 모르는 이름도 `None`(로그 한 줄) — 서버는 러너가 아는 하네스만 받는다.
     pub harness: Option<crate::adapter::AgentHarness>,
@@ -195,6 +198,7 @@ impl std::fmt::Debug for TurnLease {
             .field("token", &"<redacted>")
             .field("expires_at", &self.expires_at)
             .field("bg_round", &self.bg_round)
+            .field("workdir_mark", &self.workdir_mark)
             .field("harness", &self.harness)
             .field("model", &self.model)
             .field("effort", &self.effort)
@@ -623,6 +627,11 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
                     bg_round: lease
                         .as_ref()
                         .and_then(|l| l.get("bgRound"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    workdir_mark: lease
+                        .as_ref()
+                        .and_then(|l| l.get("workdirMark"))
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                     harness,

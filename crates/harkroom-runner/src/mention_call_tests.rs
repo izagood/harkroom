@@ -556,6 +556,7 @@ fn each_attempt_notes_its_own_account_folder_transcript() {
             token: "t".into(),
             expires_at: "x".into(),
             bg_round: false,
+            workdir_mark: false,
             harness: None,
             model: None,
             effort: None,
