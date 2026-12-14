@@ -1266,6 +1266,8 @@ mod tests {
         assert_eq!(none.check(&b("other/repo")), Err(R::NoHome));
     }
 
+    /// 유닉스만 — 쓰기 폴더 모양 검사가 `/` 로 시작하는 경로만 받으므로 Windows 에서는 어느 줄도 남지 않는다.
+    #[cfg(unix)]
     #[test]
     fn codex_sandbox_confined_logs_reason_without_path() {
         let (t, g) = guard_fixture("conf");
