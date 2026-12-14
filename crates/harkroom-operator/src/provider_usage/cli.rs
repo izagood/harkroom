@@ -11,14 +11,14 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
 use std::sync::LazyLock;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::Value;
 
-use super::{clamp_percent, ExtraWindow, Measured, UsageWindow};
+use super::{ExtraWindow, Measured, UsageWindow, clamp_percent};
 
 /// 프로브 하나의 상한(TS `PROBE_TIMEOUT_MS`). claude 는 node 앱이라 뜨는 데 몇 초가 걸린다.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(45);

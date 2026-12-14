@@ -203,6 +203,16 @@ fn unknown_fields_after_used_keep_the_percent() {
         parse_claude_reset("7pm (Etc/GMT-9)", NOW)
     );
     assert!(parse_claude_reset("7pm (Etc/GMT-9)", NOW).is_some());
+    // 세션이 1시간을 넘기면 덧칸이 `2h 13m of 5h` 꼴이다(2.1.337 실측) — 공백이 여럿이어도 넘긴다.
+    let r = parse_claude_usage_text(
+        "Current session: 44% used · 2h 13m of 5h · resets Sep 29, 5:29am (Asia/Seoul)\n",
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        r.session,
+        Some(win(44.0, Some(utc_ms(2026, 9, 28, 20, 29))))
+    );
     // 구분자 없이 붙은 글자는 여전히 사용량 줄이 아니다.
     assert_eq!(
         parse_claude_usage_text("Current session: 7% used today\n", NOW),
