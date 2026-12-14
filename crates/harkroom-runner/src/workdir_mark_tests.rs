@@ -123,8 +123,9 @@ fn a_folder_that_is_not_a_repo_changes_only_when_it_becomes_one() {
 #[test]
 fn a_worktree_made_by_this_turn_is_a_change_and_is_remembered() {
     let d = repo("wt");
-    let wt = tmp("wt-new");
-    let wt_s = wt.to_string_lossy().into_owned();
+    // 기록 읽기(`cleanup_report::worktree_add_paths`)는 `/` 로 시작하는 경로만 안다 — 어느 OS 에서든 같은 꼴로 준다.
+    // 폴더는 실제로 없어도 된다: 목록 읽기를 갈아 끼웠고, 없는 폴더는 지문에 「없음」으로 든다.
+    let wt_s = format!("/hk-workdir-mark-wt-new-{}", std::process::id());
     let store = tmp("store").join("k.txt");
     let sc = Scope {
         base: vec![d.clone()],
@@ -137,7 +138,7 @@ fn a_worktree_made_by_this_turn_is_a_change_and_is_remembered() {
     let line = serde_json::json!({
         "type": "assistant",
         "message": { "content": [{ "type": "tool_use", "name": "Bash",
-            "input": { "command": format!("git -C {} worktree add -b x {wt_s} HEAD", d.display()) } }] }
+            "input": { "command": format!("git worktree add -b x {wt_s} HEAD") } }] }
     });
     std::fs::write(&t, format!("{line}\n")).expect("transcript");
     let list = |_: &Path| vec![wt_s.clone()];
