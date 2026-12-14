@@ -7,6 +7,9 @@
 //! - 쓰기는 아직 어떤 운영 경로에서도 불리지 않는다. 뒤 단계(글→작업 라우팅·위임·깨움·원장)가 쓴다.
 //!   읽기 줄 `GET /threads/{rootId}/work` 만 붙는다([`routes`] — 읽기 풀에 [`WORK_READ_PRIVILEGES`] 가 있을 때).
 //! - 조회 [`tree`] 는 한 스레드의 작업 나무를 돌려준다. 채널 가시성은 다른 스레드 읽기와 같은 판정([`channel_visible`])이다.
+//! - 비용(V9a, 스위치 `HARKROOM_WORK_COST` — 기본 꺼짐): 켜져 있으면 나무의 행마다 그 작업의 턴이 쓴 토큰·턴 시간 합(`cost`)을,
+//!   뿌리 행에는 나무 전체의 합(`treeCost`)을 붙인다([`COST_SQL`]·[`attach_costs`]). **보여 주기만 한다** — 이 수로 멈추거나
+//!   거절하는 곳은 없다. 토큰 수는 러너가 턴 끝에 말한 값이다(측정 `turn.tokens`). 못 읽으면 칸 없이 나무만 답한다.
 use super::msg_read::channel_visible;
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_ok};
@@ -46,6 +49,151 @@ pub fn is_closed(state: &str) -> bool {
 
 /// 한 스레드에서 한 번에 읽는 작업 행 상한.
 pub const TREE_MAX: i64 = 500;
+
+/// 비용 칸(V9a)이 읽기 풀에서 더 필요한 권한. 없으면 `main.rs` 가 켜지 않는다 — 작업 읽기 줄은 그대로 붙는다.
+pub const WORK_COST_READ_PRIVILEGES: &[(&str, &str)] = &[("measure_event", "SELECT")];
+
+static COST_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 기동 때 [`WORK_COST_READ_PRIVILEGES`] 가 다 있으면 켠다.
+pub fn enable_cost() {
+    COST_READY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 스위치 글자(순수) — `on` 일 때만 켬.
+pub fn parse_cost_switch(raw: &str) -> bool {
+    raw.trim().eq_ignore_ascii_case("on")
+}
+
+/// 지금 비용 칸을 싣는가 — 권한이 확인됐고 스위치가 `on` 일 때.
+pub fn cost_on() -> bool {
+    COST_READY.load(std::sync::atomic::Ordering::Relaxed)
+        && parse_cost_switch(super::switches::read(&super::switches::WORK_COST))
+}
+
+/// 한 스레드의 작업별 비용 — `$1` 스레드 뿌리. 작업마다 한 줄: 작업 id, 토큰 줄이 있는 턴 수, input·output·cacheRead·cacheWrite 합,
+/// 턴 시간 합(ms). 토큰 줄이 하나도 없는 작업은 줄이 없다.
+///
+/// - 턴 → 작업: 턴 끝 판정 사건(`turn.judged`)의 `payload.leaseId`. 임대 하나는 한 작업에만 센다(가장 먼저 적힌 사건).
+/// - 턴 → 토큰: 측정 `turn.tokens` 가운데 그 임대 id 를 단 줄. **임대 하나에 한 줄만** 센다(가장 먼저 적힌 줄) — 같은 임대로 줄을
+///   여러 번 보내도 합이 불지 않는다(`key_budget::USAGE_SQL` 과 같은 약속). 그 줄의 스레드 칸은 서버가 임대에서 읽어 붙인 값이라
+///   (`measure::tag_turn_tokens` — 임대가 그 계정 것일 때만) 남의 임대 id 를 적어 보낸 줄은 걸리지 않는다.
+/// - 수가 아닌 칸은 0 으로 센다.
+pub const COST_SQL: &str = "select j.work_id::text, count(*)::int8, \
+       coalesce(sum(t.input), 0)::int8, coalesce(sum(t.output), 0)::int8, \
+       coalesce(sum(t.cache_read), 0)::int8, coalesce(sum(t.cache_write), 0)::int8, \
+       coalesce(sum(t.duration_ms), 0)::int8 \
+  from (select distinct on (e.payload->>'leaseId') e.work_id, e.payload->>'leaseId' as lease \
+          from work_event e join work w on w.id = e.work_id \
+         where w.thread_root_id = $1::uuid and e.kind = 'turn.judged' and e.payload->>'leaseId' is not null \
+         order by e.payload->>'leaseId', e.id) j \
+  join lateral (select \
+            case when jsonb_typeof(m.detail->'input') = 'number' then (m.detail->>'input')::numeric else 0 end as input, \
+            case when jsonb_typeof(m.detail->'output') = 'number' then (m.detail->>'output')::numeric else 0 end as output, \
+            case when jsonb_typeof(m.detail->'cacheRead') = 'number' then (m.detail->>'cacheRead')::numeric else 0 end as cache_read, \
+            case when jsonb_typeof(m.detail->'cacheWrite') = 'number' then (m.detail->>'cacheWrite')::numeric else 0 end as cache_write, \
+            case when jsonb_typeof(m.detail->'durationMs') = 'number' then (m.detail->>'durationMs')::numeric else 0 end as duration_ms \
+          from measure_event m \
+         where m.kind = 'turn.tokens' and m.thread_root_id = $1::uuid and m.detail->>'turnLeaseId' = j.lease \
+         order by m.created_at, m.id limit 1) t on true \
+ group by j.work_id";
+
+/// 작업 하나(또는 나무 하나)의 비용 합.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Cost {
+    /// 토큰 줄이 있는 턴 수.
+    pub turns: i64,
+    pub input: i64,
+    pub output: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+    pub duration_ms: i64,
+}
+
+impl Cost {
+    fn add(&mut self, o: &Cost) {
+        self.turns = self.turns.saturating_add(o.turns);
+        self.input = self.input.saturating_add(o.input);
+        self.output = self.output.saturating_add(o.output);
+        self.cache_read = self.cache_read.saturating_add(o.cache_read);
+        self.cache_write = self.cache_write.saturating_add(o.cache_write);
+        self.duration_ms = self.duration_ms.saturating_add(o.duration_ms);
+    }
+
+    /// 답에 싣는 꼴. `weighted` 는 가중 토큰(`key_budget::WEIGHTS` 의 고정 비율 — 단가가 아니다).
+    pub fn to_json(&self) -> Value {
+        json!({
+            "turns": self.turns,
+            "input": self.input, "output": self.output,
+            "cacheRead": self.cache_read, "cacheWrite": self.cache_write,
+            "weighted": super::key_budget::weighted(self.input, self.output, self.cache_write, self.cache_read) / 100,
+            "durationMs": self.duration_ms,
+        })
+    }
+}
+
+/// 납작한 행 목록에 비용을 붙인다(순수) — 토큰 줄이 있는 작업 행에 `cost`, 뿌리 행(`id == rootId`)에 그 나무 전체의 합 `treeCost`.
+/// 나무 합은 **거르기 전** 목록으로 센다(상태 거르개가 합을 바꾸지 않는다). 합이 없는 뿌리에는 칸을 달지 않는다.
+pub fn attach_costs(rows: &mut [Value], costs: &std::collections::HashMap<String, Cost>) {
+    let mut by_root: std::collections::HashMap<String, Cost> = std::collections::HashMap::new();
+    for r in rows.iter() {
+        let (Some(id), Some(root)) = (r["id"].as_str(), r["rootId"].as_str()) else {
+            continue;
+        };
+        if let Some(c) = costs.get(id) {
+            by_root.entry(root.to_owned()).or_default().add(c);
+        }
+    }
+    for r in rows.iter_mut() {
+        let Some(id) = r["id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let is_root = r["rootId"].as_str() == Some(id.as_str());
+        let Some(o) = r.as_object_mut() else { continue };
+        if let Some(c) = costs.get(&id) {
+            o.insert("cost".into(), c.to_json());
+        }
+        if is_root && let Some(c) = by_root.get(&id) {
+            o.insert("treeCost".into(), c.to_json());
+        }
+    }
+}
+
+/// [`COST_SQL`] 을 읽는다. 못 읽으면 빈 표(로그 한 줄) — 나무 읽기는 그대로 답한다.
+pub async fn costs(pool: &PgPool, thread_root_id: &str) -> std::collections::HashMap<String, Cost> {
+    type Row = (String, i64, i64, i64, i64, i64, i64);
+    match sqlx::query_as::<_, Row>(COST_SQL)
+        .bind(thread_root_id)
+        .fetch_all(pool)
+        .await
+    {
+        Ok(rows) => rows
+            .into_iter()
+            .map(
+                |(id, turns, input, output, cache_read, cache_write, duration_ms)| {
+                    (
+                        id,
+                        Cost {
+                            turns,
+                            input,
+                            output,
+                            cache_read,
+                            cache_write,
+                            duration_ms,
+                        },
+                    )
+                },
+            )
+            .collect(),
+        Err(e) => {
+            eprintln!(
+                "front: work cost skipped ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            );
+            std::collections::HashMap::new()
+        }
+    }
+}
 
 /// 새 작업 하나에 적을 값. 하위 작업(`parent_id` 있음)이면 채널·스레드·뿌리·위임장·원인 사람은 부모 행 값이 이긴다.
 /// 위임이 낳은 작업(`delegation_id` 있음)의 위임장·원인 사람은 그 위임 글의 행에서 읽는다(넘긴 값·부모 값 모두 쓰지 않는다).
@@ -376,10 +524,16 @@ pub async fn tree_filtered(
         .bind(TREE_MAX)
         .fetch_one(pool)
         .await?;
-    let rows = match serde_json::from_str::<Value>(&text) {
+    let mut rows = match serde_json::from_str::<Value>(&text) {
         Ok(Value::Array(a)) => a,
         _ => Vec::new(),
     };
+    if cost_on() && !rows.is_empty() {
+        let c = costs(pool, thread_root_id).await;
+        if !c.is_empty() {
+            attach_costs(&mut rows, &c);
+        }
+    }
     Ok(Tree::Ok(json!({
         "threadRootId": thread_root_id,
         "channelId": ch,
@@ -471,6 +625,77 @@ mod tests {
 
     fn row(id: &str, parent: Option<&str>, state: &str) -> Value {
         json!({ "id": id, "parentId": parent, "state": state })
+    }
+
+    #[test]
+    fn costs_land_on_their_rows_and_roll_up_to_the_root() {
+        let mut rows = vec![
+            json!({ "id": "r", "rootId": "r", "parentId": null, "state": "running" }),
+            json!({ "id": "c", "rootId": "r", "parentId": "r", "state": "done" }),
+            json!({ "id": "q", "rootId": "q", "parentId": null, "state": "open" }),
+        ];
+        let mut costs = std::collections::HashMap::new();
+        costs.insert(
+            "r".to_string(),
+            Cost {
+                turns: 1,
+                input: 100,
+                output: 20,
+                cache_read: 1000,
+                cache_write: 8,
+                duration_ms: 1200,
+            },
+        );
+        costs.insert(
+            "c".to_string(),
+            Cost {
+                turns: 2,
+                input: 10,
+                output: 1,
+                cache_read: 0,
+                cache_write: 0,
+                duration_ms: 300,
+            },
+        );
+        attach_costs(&mut rows, &costs);
+        // 작업 자기 몫.
+        assert_eq!(rows[0]["cost"]["turns"], 1);
+        assert_eq!(rows[0]["cost"]["weighted"], 310);
+        assert_eq!(rows[1]["cost"]["durationMs"], 300);
+        // 뿌리에는 나무 합 — 하위 작업에는 없다.
+        assert_eq!(rows[0]["treeCost"]["turns"], 3);
+        assert_eq!(rows[0]["treeCost"]["input"], 110);
+        assert_eq!(rows[0]["treeCost"]["durationMs"], 1500);
+        assert!(rows[1].get("treeCost").is_none());
+        // 토큰 줄이 없는 나무에는 칸을 달지 않는다.
+        assert!(rows[2].get("cost").is_none());
+        assert!(rows[2].get("treeCost").is_none());
+        // 나무로 엮어도 칸이 남는다.
+        let t = build_tree(rows);
+        assert_eq!(t[0]["treeCost"]["turns"], 3);
+        assert_eq!(t[0]["children"][0]["cost"]["turns"], 2);
+    }
+
+    #[test]
+    fn the_cost_switch_is_on_only_for_on_and_the_sql_counts_one_line_per_lease() {
+        assert!(parse_cost_switch("on"));
+        assert!(parse_cost_switch(" ON "));
+        for v in ["off", "", "1", "true", "shadow"] {
+            assert!(!parse_cost_switch(v), "{v}");
+        }
+        assert_eq!(super::super::switches::WORK_COST.default, "off");
+        // 권한이 확인되기 전에는 스위치와 상관없이 꺼져 있다.
+        assert!(!cost_on());
+        assert!(COST_SQL.contains("distinct on (e.payload->>'leaseId')"));
+        assert!(
+            COST_SQL.contains("m.thread_root_id = $1::uuid and m.detail->>'turnLeaseId' = j.lease")
+        );
+        assert!(COST_SQL.contains("order by m.created_at, m.id limit 1"));
+        assert!(
+            WORK_COST_READ_PRIVILEGES
+                .iter()
+                .all(|(_, p)| *p == "SELECT")
+        );
     }
 
     #[test]

@@ -1542,6 +1542,18 @@ async fn main() {
             }
         }
     };
+    // V9a — 작업 나무 읽기의 비용 칸(스위치 `HARKROOM_WORK_COST`). 읽기 풀에 측정 표 SELECT 가 있을 때만 — 없어도 읽기 줄은 그대로 붙는다.
+    if work_read_on {
+        use harkroom_server::core::work as wk;
+        match write::missing_in(&state.pool, wk::WORK_COST_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => wk::enable_cost(),
+            Ok(m) => eprintln!("front: work cost off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: work cost off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // S5.4 RD1 — `GET /invites`·`GET /connectors`. 잠금: 읽기 풀에 그 SELECT 가 다 있을 때만. 리스·에이전트 목록은 언제나 TS(`/agent/config` 는 `agent_config_read.rs`).
     let misc_reads_on = {
         use harkroom_server::core::misc_reads as m;
