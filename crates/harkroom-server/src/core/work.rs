@@ -79,6 +79,8 @@ pub fn cost_on() -> bool {
 ///   여러 번 보내도 합이 불지 않는다(`key_budget::USAGE_SQL` 과 같은 약속). 그 줄의 스레드 칸은 서버가 임대에서 읽어 붙인 값이라
 ///   (`measure::tag_turn_tokens` — 임대가 그 계정 것일 때만) 남의 임대 id 를 적어 보낸 줄은 걸리지 않는다.
 /// - 수가 아닌 칸은 0 으로 센다.
+/// - 토큰 줄은 **이 스레드 것을 한 번** 읽는다(임대마다 다시 훑지 않는다) — 부분 색인 `measure_event_turn_tokens_thread_idx`
+///   (마이그레이션 261)가 그 물음의 색인이다. 문장 시한은 [`COST_STATEMENT_TIMEOUT_MS`].
 pub const COST_SQL: &str = "select j.work_id::text, count(*)::int8, \
        coalesce(sum(t.input), 0)::int8, coalesce(sum(t.output), 0)::int8, \
        coalesce(sum(t.cache_read), 0)::int8, coalesce(sum(t.cache_write), 0)::int8, \
@@ -87,16 +89,23 @@ pub const COST_SQL: &str = "select j.work_id::text, count(*)::int8, \
           from work_event e join work w on w.id = e.work_id \
          where w.thread_root_id = $1::uuid and e.kind = 'turn.judged' and e.payload->>'leaseId' is not null \
          order by e.payload->>'leaseId', e.id) j \
-  join lateral (select \
+  join (select distinct on (m.detail->>'turnLeaseId') m.detail->>'turnLeaseId' as lease, \
             case when jsonb_typeof(m.detail->'input') = 'number' then (m.detail->>'input')::numeric else 0 end as input, \
             case when jsonb_typeof(m.detail->'output') = 'number' then (m.detail->>'output')::numeric else 0 end as output, \
             case when jsonb_typeof(m.detail->'cacheRead') = 'number' then (m.detail->>'cacheRead')::numeric else 0 end as cache_read, \
             case when jsonb_typeof(m.detail->'cacheWrite') = 'number' then (m.detail->>'cacheWrite')::numeric else 0 end as cache_write, \
             case when jsonb_typeof(m.detail->'durationMs') = 'number' then (m.detail->>'durationMs')::numeric else 0 end as duration_ms \
           from measure_event m \
-         where m.kind = 'turn.tokens' and m.thread_root_id = $1::uuid and m.detail->>'turnLeaseId' = j.lease \
-         order by m.created_at, m.id limit 1) t on true \
+         where m.kind = 'turn.tokens' and m.thread_root_id = $1::uuid and m.detail->>'turnLeaseId' is not null \
+         order by m.detail->>'turnLeaseId', m.created_at, m.id) t on t.lease = j.lease \
  group by j.work_id";
+
+/// 비용 문장 하나의 시한(`statement_timeout`, 트랜잭션 범위). 넘기면 DB 가 문장을 끊고 비용 칸 없이 답한다 — 느린 읽기가
+/// 읽기 풀의 연결을 오래 쥐지 않는다.
+pub const COST_STATEMENT_TIMEOUT_MS: u64 = 2_000;
+/// 비용 트랜잭션 머리에서 거는 설정. `set_config(…, true)` 는 `set local` 과 같다(그 트랜잭션에만 걸리고 연결이 풀로 돌아갈 때
+/// 남지 않는다). 값이 상수와 같은지는 시험이 본다.
+pub const COST_TX_SETUP: &str = "select set_config('statement_timeout', '2000', true)";
 
 /// 작업 하나(또는 나무 하나)의 비용 합.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -162,11 +171,17 @@ pub fn attach_costs(rows: &mut [Value], costs: &std::collections::HashMap<String
 /// [`COST_SQL`] 을 읽는다. 못 읽으면 빈 표(로그 한 줄) — 나무 읽기는 그대로 답한다.
 pub async fn costs(pool: &PgPool, thread_root_id: &str) -> std::collections::HashMap<String, Cost> {
     type Row = (String, i64, i64, i64, i64, i64, i64);
-    match sqlx::query_as::<_, Row>(COST_SQL)
-        .bind(thread_root_id)
-        .fetch_all(pool)
-        .await
-    {
+    let read = async {
+        let mut tx = pool.begin().await?;
+        sqlx::query(COST_TX_SETUP).execute(&mut *tx).await?;
+        let rows = sqlx::query_as::<_, Row>(COST_SQL)
+            .bind(thread_root_id)
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(rows)
+    };
+    match read.await {
         Ok(rows) => rows
             .into_iter()
             .map(
@@ -687,10 +702,22 @@ mod tests {
         // 권한이 확인되기 전에는 스위치와 상관없이 꺼져 있다.
         assert!(!cost_on());
         assert!(COST_SQL.contains("distinct on (e.payload->>'leaseId')"));
-        assert!(
-            COST_SQL.contains("m.thread_root_id = $1::uuid and m.detail->>'turnLeaseId' = j.lease")
+        // 토큰 줄은 이 스레드 것을 한 번 읽고 임대마다 가장 먼저 적힌 줄만 남긴다 — 임대마다 다시 훑는 꼴(lateral)이 아니다.
+        assert!(COST_SQL.contains("distinct on (m.detail->>'turnLeaseId')"));
+        assert!(COST_SQL.contains(
+            "m.kind = 'turn.tokens' and m.thread_root_id = $1::uuid and m.detail->>'turnLeaseId' is not null"
+        ));
+        assert!(COST_SQL.contains("order by m.detail->>'turnLeaseId', m.created_at, m.id"));
+        assert!(COST_SQL.contains("t.lease = j.lease"));
+        assert!(!COST_SQL.contains("lateral"));
+        assert_eq!(
+            COST_TX_SETUP,
+            format!("select set_config('statement_timeout', '{COST_STATEMENT_TIMEOUT_MS}', true)")
         );
-        assert!(COST_SQL.contains("order by m.created_at, m.id limit 1"));
+        // 색인(261)의 조건은 문장의 조건이 품는 꼴이어야 쓰인다.
+        let idx = include_str!("../../migrations/261_measure_event_turn_tokens_thread_idx.sql");
+        assert!(idx.contains("on measure_event (thread_root_id, created_at, id)"));
+        assert!(idx.contains("where kind = 'turn.tokens' and thread_root_id is not null"));
         assert!(
             WORK_COST_READ_PRIVILEGES
                 .iter()
