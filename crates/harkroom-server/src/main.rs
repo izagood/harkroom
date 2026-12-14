@@ -3131,6 +3131,11 @@ async fn main() {
         }
         _ => None,
     };
+    // V5 — 보고 「받음」 닫힘(`core::report_ack`)은 `delegation.close` 와 같은 칸을 쓴다. 그 권한이 다 있을 때만 닫는 풀을 준다 —
+    // 없으면 스위치가 켜져 있어도 닫지 않고 측정만 남긴다.
+    if let Some(w) = &mcp_deleg_write {
+        harkroom_server::core::report_ack::enable(w.clone());
+    }
     // S5.4 — MCP `inbox.poll` 의 `version` 기록(TS `recordRunnerVersion`). 쓰기 풀에 `RUNNER_VERSION_PRIVILEGES` 가 다 있을 때만 — 아니면 TS.
     let runner_version_write = match &state.write {
         Some(w) => {
