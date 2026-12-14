@@ -4157,7 +4157,7 @@ async fn main() {
             ),
         }
     }
-    // W2 — 찍힌 위임 id 를 읽어 지금 추론과 견준다(그림자, 스위치 `HARKROOM_DELEGATION_THREAD=shadow`). 권한이 없으면 꺼진다.
+    // W2·V8 — 찍힌 위임 id 를 읽는다(스위치 `HARKROOM_DELEGATION_THREAD`: `shadow` 견주기만 · `on` update 자리만 씀). 권한이 없으면 꺼진다.
     if let Some(w) = &post_write {
         use harkroom_server::core::delegation_shadow;
         match write::missing_in(w, delegation_shadow::READ_PRIVILEGES, &[]).await {

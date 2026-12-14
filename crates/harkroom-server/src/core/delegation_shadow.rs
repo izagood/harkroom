@@ -13,9 +13,17 @@
 //!   - 늦은 보고: 찍힌 위임의 위임자 — 지금 추론이 고른 위임의 위임자와 견준다(대체된 위임의 보고는 같은 위임자에게 승계되므로 위임자로 본다).
 //!   - 보고처: 작성자가 위임자면 그 위임의 보고처(앵커 스레드면 없음), 아니면 없음. 예약 줄·사람 글이 정한 보고처는 견주지 않는다.
 //!   - 부모: 작성자가 담당이면 그 위임(받은 턴), 위임자면 그 위임의 부모(결말 턴) — 앵커 스레드의 위임일 때만.
-//! - 스위치 `HARKROOM_DELEGATION_THREAD`: `shadow` 일 때만 읽는다. 없거나 다른 값이면 꺼짐(아무것도 읽지 않는다). 기동 때
-//!   [`READ_PRIVILEGES`] 가 다 있어야 켠다([`enable`]). 읽기는 세이브포인트 안에서 돌아 실패가 글 쓰기 트랜잭션으로 번지지 않는다.
-//! - 로그·측정에는 자리·판정 낱말과 위임 id 만 남긴다(본문·보고처 값은 남기지 않는다).
+//! - 스위치 `HARKROOM_DELEGATION_THREAD`(등록부 [`super::switches::DELEGATION_THREAD`]): `shadow`·`on` 일 때만 읽는다. 없거나 다른
+//!   값이면 꺼짐(아무것도 읽지 않는다). 기동 때 [`READ_PRIVILEGES`] 가 다 있어야 켠다([`enable`]). 읽기는 세이브포인트 안에서 돌아
+//!   실패가 글 쓰기 트랜잭션으로 번지지 않는다.
+//! - `on` 은 **update 자리만** 찍힌 값을 쓴다([`pick_update`]) — 나머지 네 자리는 `on` 에서도 그림자다. 찍힌 값이 이 턴의 의무 하나를
+//!   줄 때만 그 의무에만 「대기 중 update」를 표시하고, 아래 가운데 하나라도 걸리면 지금 추론 그대로 돈다(돌아간 까닭 낱말):
+//!   찍힌 값 없음·여럿·원인 없음·c1 실패(`null`·`many`·`no_cause`·`c1_*`) · 찍힌 위임의 위임자가 작성자(`own_piece`·`lead_turn` —
+//!   자기 조각만 표시하면 스윕이 건너뛰어 윗 위임자가 소식을 못 받는다) · 결과 글인데 글의 단계가 찍힌 의무의 단계와 다름(`step`) ·
+//!   좁힌 표시가 0줄(`zero_rows` — 같은 tx 에서 옛 문장을 그대로 실행). 그래서 `on` 이 표시한 집합은 옛 집합의 부분집합이고,
+//!   옛 집합이 비지 않으면 `on` 도 비지 않는다.
+//! - 로그·측정에는 자리·판정 낱말·수와 위임 id 만 남긴다(본문·보고처 값은 남기지 않는다). update 자리는 옛 추론이 고른 수(`old`)·
+//!   찍힌 값이 고른 수(`on`)·돌아간 까닭(`back`)·글 종류(`post`)를, 모든 자리는 원인 글 종류(`cause`)를 같이 적는다.
 use serde_json::json;
 use sqlx::PgConnection;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +37,7 @@ pub const READ_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.delegation_id", "SELECT"),
     ("team_delegation.parent_delegation_id", "SELECT"),
     ("team_delegation.report_to_root_id", "SELECT"),
+    ("team_delegation.plan_step_id", "SELECT"),
     ("team_delegation_item.outcome", "SELECT"),
     ("team_delegation_item.update_pending_message_id", "SELECT"),
 ];
@@ -44,24 +53,46 @@ pub fn enable() {
 pub enum Mode {
     Off,
     Shadow,
+    /// update 자리만 찍힌 값을 쓴다. 나머지 자리는 그림자와 같다.
+    On,
 }
 
-/// 스위치 글자 — `shadow` 만 뜻이 있다(앞뒤 공백·대소문자 무시). `on` 은 아직 없다(꺼짐으로 읽는다).
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Off => "off",
+            Mode::Shadow => "shadow",
+            Mode::On => "on",
+        }
+    }
+}
+
+/// 스위치 글자 — `shadow`·`on` 만 뜻이 있다(앞뒤 공백·대소문자 무시).
 pub fn parse_mode(raw: Option<&str>) -> Mode {
     match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("shadow") => Mode::Shadow,
+        Some("on") => Mode::On,
         _ => Mode::Off,
     }
 }
 
-/// 지금 읽어도 되나 — 스위치가 `shadow` 이고 권한이 확인됐을 때.
-pub fn active() -> bool {
-    READY.load(Ordering::Relaxed)
-        && parse_mode(crate::env_once::DELEGATION_THREAD.as_deref()) == Mode::Shadow
+/// 그 작성자의 글에 유효한 값과, 그 값이 시험 범위 줄에서 왔는가 — 권한이 확인되지 않았으면 꺼짐.
+/// `agent` 는 서버가 아는 글 작성자다(스위치 표 → env → 기본값, [`super::switches::read_traced`]).
+pub fn mode_for(agent: &str) -> (Mode, bool) {
+    if !READY.load(Ordering::Relaxed) {
+        return (Mode::Off, false);
+    }
+    let r = super::switches::read_traced(&super::switches::DELEGATION_THREAD, Some(agent));
+    (parse_mode(Some(r.value)), r.trial)
+}
+
+/// 그 작성자의 글에서 읽어도 되나 — 스위치가 `shadow`·`on` 이고 권한이 확인됐을 때.
+pub fn active_for(agent: &str) -> bool {
+    mode_for(agent).0 != Mode::Off
 }
 
 /// (작성자 `$1`, 원인 글 `$2`)의 살아 있는 임대·깨움 행에 찍힌 위임 — 서로 다른 값의 수와, 하나뿐이면 그 위임의 칸들과 c1 대조.
-/// 칸: 수, 위임 id, 위임자, 스레드 머리, 보고처 채널, 보고처 스레드, 부모, 작성자가 위임자인가, 담당인가, 작성자 몫이 열려 있나.
+/// 칸: 수, 위임 id, 위임자, 스레드 머리, 보고처 채널, 보고처 스레드, 부모, 작성자가 위임자인가, 담당인가, 작성자 몫이 열려 있나, 걸린 단계.
 pub const READ_SQL: &str = "with s as ( \
             select l.delegation_id as id from secret_turn_lease l \
              where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid \
@@ -77,7 +108,8 @@ pub const READ_SQL: &str = "with s as ( \
                      where i.delegation_id = d.id and i.delegate_account_id = $1::uuid), \
             exists (select 1 from team_delegation_item i \
                      where i.delegation_id = d.id and (i.outcome is null or i.outcome = 'reported') \
-                       and (d.lead_account_id = $1::uuid or i.delegate_account_id = $1::uuid)) \
+                       and (d.lead_account_id = $1::uuid or i.delegate_account_id = $1::uuid)), \
+            d.plan_step_id \
        from one left join team_delegation d on one.n = 1 and d.id::text = one.id";
 
 type Row = (
@@ -91,6 +123,7 @@ type Row = (
     bool,
     bool,
     bool,
+    Option<String>,
 );
 
 /// 찍힌 위임 한 줄.
@@ -104,6 +137,8 @@ pub struct Thread {
     pub is_lead: bool,
     pub is_delegate: bool,
     pub open: bool,
+    /// 그 위임이 걸린 계획 단계.
+    pub step: Option<String>,
 }
 
 /// 읽은 결과.
@@ -262,7 +297,7 @@ pub async fn read(conn: &mut PgConnection, agent: &str, cause: Option<&str>) -> 
             return None;
         }
     };
-    let (n, id, lead, root, rc, rr, parent, is_lead, is_delegate, open) = row;
+    let (n, id, lead, root, rc, rr, parent, is_lead, is_delegate, open, step) = row;
     Some(match (n, id, lead, root) {
         (0, ..) => Stamp::Null,
         (1, Some(id), Some(lead), Some(root)) => Stamp::Known(Thread {
@@ -274,6 +309,7 @@ pub async fn read(conn: &mut PgConnection, agent: &str, cause: Option<&str>) -> 
             is_lead,
             is_delegate,
             open,
+            step,
         }),
         (1, ..) => Stamp::Null,
         _ => Stamp::Many,
@@ -281,11 +317,9 @@ pub async fn read(conn: &mut PgConnection, agent: &str, cause: Option<&str>) -> 
 }
 
 /// 위임 `id` 의 위임자 — 늦은 보고 자리가 지금 추론이 고른 위임을 위임자로 바꿀 때. 세이브포인트 안에서, 실패는 `None`.
+/// 부르는 쪽이 [`active_for`] 를 먼저 본다.
 pub async fn lead_of(conn: &mut PgConnection, id: &str) -> Option<String> {
     use sqlx::Connection;
-    if !active() {
-        return None;
-    }
     let mut sp = conn.begin().await.ok()?;
     let got: Result<Option<String>, sqlx::Error> = sqlx::query_scalar(
         "select lead_account_id::text from team_delegation where id::text = lower($1::text)",
@@ -305,35 +339,6 @@ pub async fn lead_of(conn: &mut PgConnection, id: &str) -> Option<String> {
     }
 }
 
-/// 글 `message` 가 update 로 표시된, 작성자 `agent` 가 담당인 위임 id 들 — update 자리의 「지금 추론이 고른 것」.
-pub async fn marked_updates(
-    conn: &mut PgConnection,
-    agent: &str,
-    message: &str,
-) -> Option<Vec<String>> {
-    use sqlx::Connection;
-    let mut sp = conn.begin().await.ok()?;
-    let got: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(MARKED_SQL)
-        .bind(agent)
-        .bind(message)
-        .fetch_all(&mut *sp)
-        .await;
-    match got {
-        Ok(v) => {
-            let _ = sp.commit().await;
-            Some(v)
-        }
-        Err(_) => {
-            let _ = sp.rollback().await;
-            None
-        }
-    }
-}
-
-/// [`marked_updates`] — `$1` 담당, `$2` 글.
-pub const MARKED_SQL: &str = "select distinct delegation_id::text from team_delegation_item \
-      where delegate_account_id = $1::uuid and update_pending_message_id = $2::uuid";
-
 /// 한 자리를 견주고 측정 한 줄을 남긴다. 꺼져 있으면 아무것도 읽지 않는다. 동작에는 쓰지 않는다 — 판정만 돌려준다(시험용).
 #[allow(clippy::too_many_arguments)]
 pub async fn observe(
@@ -345,11 +350,13 @@ pub async fn observe(
     anchor: &str,
     inferred: Inferred,
 ) -> Option<Verdict> {
-    if !active() {
+    let (mode, trial) = mode_for(agent);
+    if mode == Mode::Off {
         return None;
     }
     let stamp = read(conn, agent, cause).await?;
     let verdict = judge(&stamp, point, anchor, &inferred);
+    let cause_word = cause_kind(conn, cause).await;
     let ref_id = match &stamp {
         Stamp::Known(t) => Some(t.id.clone()),
         _ => None,
@@ -368,7 +375,240 @@ pub async fn observe(
         thread_root_id: Some(anchor.to_owned()),
         ref_id,
         value: None,
-        detail: Some(json!({ "point": point.name(), "verdict": verdict })),
+        detail: Some(with_trial(
+            json!({ "point": point.name(), "verdict": verdict, "mode": mode.name(), "cause": cause_word }),
+            trial,
+        )),
+    });
+    Some(verdict)
+}
+
+/// 시험 범위 값이 적용된 줄이면 표지([`super::switch_trial::TRIAL_MARK`])를 붙인다 — 시험 판정은 그 표지가 있는 줄만 센다.
+fn with_trial(mut detail: serde_json::Value, trial: bool) -> serde_json::Value {
+    if let (true, Some(d)) = (trial, detail.as_object_mut()) {
+        d.insert(super::switch_trial::TRIAL_MARK.to_owned(), json!(true));
+    }
+    detail
+}
+
+/// 원인 글 종류 낱말(순수) — 글의 `meta.kind` 가 짧은 소문자 낱말이면 그것, 아니면 작성자 종류(`human`·`agent`), 그 밖은 `other`.
+pub fn cause_word(author_kind: Option<&str>, meta_kind: Option<&str>) -> String {
+    let word = |w: &&str| {
+        !w.is_empty() && w.len() <= 24 && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    };
+    match (meta_kind.filter(word), author_kind) {
+        (Some(k), _) => k.to_owned(),
+        (None, Some(k @ ("human" | "agent"))) => k.to_owned(),
+        _ => "other".to_owned(),
+    }
+}
+
+/// [`cause_kind`] — `$1` 원인 글.
+pub const CAUSE_KIND_SQL: &str = "select a.kind::text, m.meta->>'kind' from message m \
+       join account a on a.id = m.author_id where m.id = $1::uuid";
+
+/// [`CAUSE_KIND_SQL`] 한 줄 — (작성자 종류, `meta.kind`).
+type CauseRow = (Option<String>, Option<String>);
+
+/// 원인 글 종류 — 원인이 없으면 `none`, 못 읽으면 `unknown`. 세이브포인트 안에서 돈다. 본문은 읽지 않는다.
+pub async fn cause_kind(conn: &mut PgConnection, cause: Option<&str>) -> String {
+    use sqlx::Connection;
+    let Some(cause) = cause.filter(|c| super::msg_read::is_uuid(c)) else {
+        return "none".to_owned();
+    };
+    let Ok(mut sp) = conn.begin().await else {
+        return "unknown".to_owned();
+    };
+    let got: Result<Option<CauseRow>, sqlx::Error> = sqlx::query_as(CAUSE_KIND_SQL)
+        .bind(cause)
+        .fetch_optional(&mut *sp)
+        .await;
+    match got {
+        Ok(row) => {
+            let _ = sp.commit().await;
+            match row {
+                Some((a, m)) => cause_word(a.as_deref(), m.as_deref()),
+                None => "gone".to_owned(),
+            }
+        }
+        Err(_) => {
+            let _ = sp.rollback().await;
+            "unknown".to_owned()
+        }
+    }
+}
+
+/// `on` 의 update 자리 — 찍힌 값이 이 턴의 의무 하나를 주면 그 위임 id, 아니면 옛 추론으로 돌아가는 까닭(순수).
+/// `result` 는 결과 글(`message.report`·`fail`)인가, `step` 은 그 글이 가리킨 계획 단계다.
+pub fn pick_update(
+    stamp: &Stamp,
+    author: &str,
+    result: bool,
+    step: Option<&str>,
+) -> Result<String, Verdict> {
+    let t = match stamp {
+        Stamp::NoCause => return Err("no_cause"),
+        Stamp::Null => return Err("null"),
+        Stamp::Many => return Err("many"),
+        Stamp::Known(t) => t,
+    };
+    c1(t, Point::Update)?;
+    // 위임자 = 작성자: 자기 조각이면 스윕이 그 줄을 건너뛰고, 결말로 깬 위임자 턴이면 의무는 부모라 여기서 위임자를 알 수 없다.
+    if t.lead.eq_ignore_ascii_case(author) {
+        return Err(if t.is_delegate {
+            "own_piece"
+        } else {
+            "lead_turn"
+        });
+    }
+    let Some(duty) = duty_of(t) else {
+        return Err("empty");
+    };
+    if result && step.is_some() && t.step.as_deref() != step {
+        return Err("step");
+    }
+    Ok(duty)
+}
+
+/// update 자리의 읽은 값과 고르기.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdatePlan {
+    pub mode: Mode,
+    pub trial: bool,
+    pub stamp: Stamp,
+    /// 찍힌 값이 준 의무 하나, 또는 돌아가는 까닭.
+    pub pick: Result<String, Verdict>,
+}
+
+impl UpdatePlan {
+    /// `on` 이고 찍힌 값이 의무 하나를 줬을 때 그 위임 id — 좁힌 표시를 먼저 해 볼 것.
+    pub fn narrow_to(&self) -> Option<&str> {
+        match (self.mode, &self.pick) {
+            (Mode::On, Ok(d)) => Some(d.as_str()),
+            _ => None,
+        }
+    }
+}
+
+/// update 자리에서 찍힌 값을 읽어 고른다 — 꺼져 있거나 읽기가 실패하면 `None`(옛 추론 그대로, 측정도 없음).
+pub async fn plan_update(
+    conn: &mut PgConnection,
+    agent: &str,
+    cause: Option<&str>,
+    result: bool,
+    step: Option<&str>,
+) -> Option<UpdatePlan> {
+    let (mode, trial) = mode_for(agent);
+    if mode == Mode::Off {
+        return None;
+    }
+    let stamp = read(conn, agent, cause).await?;
+    let pick = pick_update(&stamp, agent, result, step);
+    Some(UpdatePlan {
+        mode,
+        trial,
+        stamp,
+        pick,
+    })
+}
+
+/// 좁힌 표시 — 옛 「대기 중 update」 문장 뒤에 붙인다(`$4` 찍힌 의무). 옛 조건에 AND 로만 더하므로 표시되는 줄은 옛 집합 안이다.
+pub const NARROW_SUFFIX: &str = " and i.delegation_id = $4::uuid";
+
+/// 옛 추론이 update 로 표시하는 위임들 — `$1` 담당, `$2` 스레드 머리. 조건은 옛 문장(`delegation_v2_update_pending`)과 같다.
+pub const OLD_SET_SQL: &str = "select distinct i.delegation_id::text from team_delegation_item i \
+       join team_delegation d on d.id = i.delegation_id \
+      where d.thread_root_id = $2::uuid and i.delegate_account_id = $1::uuid \
+        and (i.outcome is null or i.outcome = 'reported')";
+
+/// update 자리의 수(순수) — (옛 추론이 고른 수, 찍힌 값이 고른 수, 돌아간 까닭). 찍힌 의무가 옛 집합에 없으면 `zero_rows` 다.
+pub fn update_counts(
+    pick: &Result<String, Verdict>,
+    old: &[String],
+) -> (usize, usize, Option<Verdict>) {
+    let back = match pick {
+        Err(v) => Some(*v),
+        Ok(d) if !old.iter().any(|o| o.eq_ignore_ascii_case(d)) => Some("zero_rows"),
+        Ok(_) => None,
+    };
+    let on = if back.is_none() { 1 } else { old.len() };
+    (old.len(), on, back)
+}
+
+/// update 자리의 측정 한 줄 — 표시가 한 줄이라도 됐을 때 부른다. `narrowed` 는 좁힌 표시가 실제로 쓰였는가다.
+/// 옛 집합을 세이브포인트 안에서 읽고(실패하면 적지 않는다) 판정을 돌려준다(시험용).
+#[allow(clippy::too_many_arguments)]
+pub async fn record_update(
+    conn: &mut PgConnection,
+    plan: &UpdatePlan,
+    agent: &str,
+    cause: Option<&str>,
+    channel: &str,
+    anchor: &str,
+    narrowed: bool,
+    result: bool,
+) -> Option<Verdict> {
+    use sqlx::Connection;
+    let mut sp = conn.begin().await.ok()?;
+    let got: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(OLD_SET_SQL)
+        .bind(agent)
+        .bind(anchor)
+        .fetch_all(&mut *sp)
+        .await;
+    let old = match got {
+        Ok(v) => {
+            let _ = sp.commit().await;
+            v
+        }
+        Err(_) => {
+            let _ = sp.rollback().await;
+            return None;
+        }
+    };
+    let verdict = judge(
+        &plan.stamp,
+        Point::Update,
+        anchor,
+        &Inferred::Duties(old.clone()),
+    );
+    let (old_n, on_n, back) = update_counts(&plan.pick, &old);
+    let act = match (plan.mode, narrowed) {
+        (Mode::On, true) => "narrowed",
+        (Mode::On, false) => "back",
+        _ => "shadow",
+    };
+    let ref_id = match &plan.stamp {
+        Stamp::Known(t) => Some(t.id.clone()),
+        _ => None,
+    };
+    if verdict == "differ" {
+        eprintln!(
+            "delegation shadow: update differ (delegation {})",
+            ref_id.as_deref().unwrap_or("-")
+        );
+    }
+    let cause_word = cause_kind(conn, cause).await;
+    super::measure::record(super::measure::Event {
+        kind: KIND_THREAD_SHADOW,
+        account_id: Some(agent.to_owned()),
+        channel_id: Some(channel.to_owned()),
+        thread_root_id: Some(anchor.to_owned()),
+        ref_id,
+        value: None,
+        detail: Some(with_trial(
+            json!({
+                "point": Point::Update.name(),
+                "verdict": verdict,
+                "mode": plan.mode.name(),
+                "cause": cause_word,
+                "old": old_n,
+                "on": on_n,
+                "back": back,
+                "act": act,
+                "post": if result { "result" } else { "progress" },
+            }),
+            plan.trial,
+        )),
     });
     Some(verdict)
 }
@@ -390,14 +630,92 @@ mod tests {
             is_lead,
             is_delegate,
             open,
+            step: Some("s1".into()),
         }
     }
 
     #[test]
-    fn mode_is_shadow_only() {
+    fn mode_reads_shadow_and_on() {
         assert_eq!(parse_mode(Some(" Shadow ")), Mode::Shadow);
-        assert_eq!(parse_mode(Some("on")), Mode::Off);
+        assert_eq!(parse_mode(Some("ON")), Mode::On);
+        assert_eq!(parse_mode(Some("1")), Mode::Off);
         assert_eq!(parse_mode(None), Mode::Off);
+    }
+
+    /// `on` 의 update 자리 — 찍힌 값이 담당의 의무 하나를 줄 때만 고르고, 나머지는 까닭과 함께 옛 추론으로 돌아간다.
+    #[test]
+    fn update_pick_falls_back_unless_one_delegate_duty() {
+        let pick = |s: &Stamp, result, step| pick_update(s, "worker", result, step);
+        assert_eq!(pick(&Stamp::Null, false, None), Err("null"));
+        assert_eq!(pick(&Stamp::Many, false, None), Err("many"));
+        assert_eq!(pick(&Stamp::NoCause, false, None), Err("no_cause"));
+        let k = |t| Stamp::Known(t);
+        assert_eq!(pick(&k(t(false, false, true)), false, None), Err("c1_role"));
+        assert_eq!(
+            pick(&k(t(false, true, false)), false, None),
+            Err("c1_closed")
+        );
+        assert_eq!(pick(&k(t(false, true, true)), false, None), Ok("d1".into()));
+        // ① 자기 조각·결말로 깬 위임자 턴 — 위임자가 작성자다.
+        let own = |is_delegate| Thread {
+            lead: "WORKER".into(),
+            ..t(true, is_delegate, true)
+        };
+        assert_eq!(pick(&k(own(true)), false, None), Err("own_piece"));
+        assert_eq!(pick(&k(own(false)), false, None), Err("lead_turn"));
+        // ③ 결과 글의 단계 어긋남 — 진행 글은 단계를 보지 않는다.
+        let d = k(t(false, true, true));
+        assert_eq!(pick(&d, true, Some("s2")), Err("step"));
+        assert_eq!(pick(&d, true, Some("s1")), Ok("d1".into()));
+        assert_eq!(pick(&d, true, None), Ok("d1".into()));
+        assert_eq!(pick(&d, false, Some("s2")), Ok("d1".into()));
+        let no_step = k(Thread {
+            step: None,
+            ..t(false, true, true)
+        });
+        assert_eq!(pick(&no_step, true, Some("s2")), Err("step"));
+    }
+
+    /// 불변식 — 찍힌 값이 고른 수 ≤ 옛 추론이 고른 수, 옛 것이 비지 않으면 0 이 아니다.
+    #[test]
+    fn update_counts_never_exceed_the_old_set() {
+        let old = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let picks: [Result<String, Verdict>; 3] = [Ok("D1".into()), Ok("zz".into()), Err("null")];
+        for o in [old(&["d1"]), old(&["d1", "d2", "d3"]), old(&["d2"])] {
+            for p in &picks {
+                let (old_n, on_n, _) = update_counts(p, &o);
+                assert!(on_n <= old_n && on_n >= 1, "{p:?} {o:?}");
+            }
+        }
+        assert_eq!(
+            update_counts(&Ok("d1".into()), &old(&["d1", "d2"])),
+            (2, 1, None)
+        );
+        assert_eq!(
+            update_counts(&Ok("zz".into()), &old(&["d1", "d2"])),
+            (2, 2, Some("zero_rows"))
+        );
+        assert_eq!(
+            update_counts(&Err("own_piece"), &old(&["d1"])),
+            (1, 1, Some("own_piece"))
+        );
+    }
+
+    #[test]
+    fn narrowing_only_adds_a_condition_to_the_old_statement() {
+        assert!(NARROW_SUFFIX.trim_start().starts_with("and "));
+        assert!(OLD_SET_SQL.contains("i.outcome is null or i.outcome = 'reported'"));
+        assert!(OLD_SET_SQL.contains("d.thread_root_id = $2::uuid"));
+        assert!(OLD_SET_SQL.contains("i.delegate_account_id = $1::uuid"));
+    }
+
+    #[test]
+    fn cause_word_is_a_short_lowercase_word() {
+        assert_eq!(cause_word(Some("agent"), Some("delegation")), "delegation");
+        assert_eq!(cause_word(Some("human"), None), "human");
+        assert_eq!(cause_word(Some("agent"), Some("Not A Word")), "agent");
+        assert_eq!(cause_word(Some("weird"), Some("")), "other");
+        assert_eq!(cause_word(None, Some(&"x".repeat(25))), "other");
     }
 
     #[test]

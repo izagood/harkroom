@@ -312,6 +312,7 @@ TESTS=(
   delegation_same_step
   delegation_thread
   delegation_shadow
+  delegation_on
   self_serve
   piece_verdict
   exec_combo

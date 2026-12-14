@@ -165,6 +165,32 @@ In the test thread give the test agent a task it cannot finish and tell it to en
 Let the loop recall it after each. The first must be counted as progress by the work folder alone; \
 the second must arrive with the work folder reported unchanged.";
 
+/// V8(`HARKROOM_DELEGATION_THREAD=on`)의 통과 조건 — 시험 계정의 중간 소식 표시에서 ① 찍힌 값으로 의무 하나에만 표시한 줄
+/// (`act = narrowed`)과 ② 찍힌 값을 못 써 옛 추론으로 돌아간 줄(`act = back`)이 각각 있다([`super::delegation_shadow::record_update`]).
+const DELEGATION_THREAD_ON: &[Criterion] = &[
+    Criterion {
+        name: "stamped_duty_marked_alone",
+        kind: crate::core::delegation_shadow::KIND_THREAD_SHADOW,
+        detail: Some(("act", "narrowed")),
+        min: 1,
+    },
+    Criterion {
+        name: "fell_back_to_inference",
+        kind: crate::core::delegation_shadow::KIND_THREAD_SHADOW,
+        detail: Some(("act", "back")),
+        min: 1,
+    },
+];
+
+const DELEGATION_THREAD_SCRIPT: &str = "Before opening: delegations run on the v2 path and the server stamps delegation ids \
+on wakes and turn leases. \
+1) In the test thread have another agent hand the test agent a task (a call that expects a report); \
+the test agent posts a plain progress message in that turn and ends without a report - \
+the pending update must be marked on that one duty. \
+2) While that duty is still open, have a person call the test agent in the same thread and let it post a plain reply - \
+that turn has no stamped delegation and must fall back to the old inference. \
+Both lines must come from the test agent's own turns after the trial opened.";
+
 /// 다시 부름 간격을 타는 시험의 기한 — 회차가 두 번 넘게 돌아야 한다(진전 없는 회차는 간격이 길어진다).
 pub const LOOP_DEADLINE_SECS: i64 = 2 * 3600;
 
@@ -192,6 +218,13 @@ pub const SPECS: &[Spec] = &[
         criteria: WORKDIR_PROGRESS_ON,
         deadline_secs: LOOP_DEADLINE_SECS,
         script: WORKDIR_PROGRESS_SCRIPT,
+    },
+    Spec {
+        key: switches::DELEGATION_THREAD.key,
+        target: "on",
+        criteria: DELEGATION_THREAD_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: DELEGATION_THREAD_SCRIPT,
     },
 ];
 

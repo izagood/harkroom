@@ -89,6 +89,17 @@ pub const NO_PROGRESS_WAKE: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// V8 — 턴 임대·깨움 행에 찍힌 위임 id 읽기(`delegation_shadow`). `shadow` 는 다섯 자리에서 지금 추론과 견주어 세기만 한다.
+/// `on` 은 **중간 소식(update) 자리만** 찍힌 값을 쓴다: 찍힌 값이 그 턴의 의무 하나를 줄 때 그 의무에만 표시하고, 아니면 옛 추론
+/// 그대로다 — 표시되는 의무는 옛 집합의 부분집합이라 깨움이 줄기만 하고, 권한·비밀·머지 범위를 넓히지 않는다. 끄면 그대로 원복된다.
+/// 닫기·보고처로 범위를 넓히는 판에서는 등급을 카드로 올린다.
+pub const DELEGATION_THREAD: Switch = Switch {
+    key: "HARKROOM_DELEGATION_THREAD",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// V4 — `on` 이면 계획 단계에 이어진 카드에 답이 달릴 때 그 단계의 담당(카드 쓴 이와 다른 에이전트)도 깨운다.
 /// 깨움 문(채널 보임·답한 사람이 부를 수 있음)은 그대로 탄다 — 권한·비밀·머지 범위는 넓히지 않는다.
 pub const ASK_STEP_WAKE: Switch = Switch {
@@ -136,6 +147,7 @@ pub const REGISTRY: &[Switch] = &[
     WORKDIR_PROGRESS,
     CRED_NO_BUSY,
     NO_PROGRESS_WAKE,
+    DELEGATION_THREAD,
     ASK_STEP_WAKE,
     REPORT_ACK,
     WORK_COST,
@@ -392,7 +404,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 9);
+        assert_eq!(REGISTRY.len(), 10);
+        assert_eq!(DELEGATION_THREAD.default, "off");
+        assert_eq!(resolve(&DELEGATION_THREAD, Some(" Shadow ")), "shadow");
+        assert_eq!(DELEGATION_THREAD.grade, Grade::Auto);
         assert_eq!(LEASE_HANDOVER.grade, Grade::Card);
         assert_eq!(ASK_STEP_WAKE.key, "HARKROOM_ASK_STEP_WAKE");
         assert_eq!(ASK_STEP_WAKE.default, "off");
