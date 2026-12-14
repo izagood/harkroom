@@ -1105,6 +1105,7 @@ pub(super) async fn gate(
     Some(Ok(channel))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     read: &PgPool,
     write: &PgPool,

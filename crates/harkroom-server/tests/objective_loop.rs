@@ -716,12 +716,12 @@ async fn work_scoped_mark_moves_only_with_what_this_works_turns_left() {
     const EDIT: &str = "insert into thread_plan_step_edit (root_id, step_id, account_id, cause_message_id, rev) \
          values ($1::uuid, 's1', $2::uuid, $3::uuid, $4::int8)";
     // 관리자(다른 계정)가 내 단계를 고침 — 그대로.
-    exec(&admin, EDIT, &[&t.cause, &other, &t.cause, &"2"]).await;
+    exec(&admin, EDIT, &[&t.cause, &other, &t.cause, "2"]).await;
     assert_eq!(marks().await.1, work4, "someone else's edit of my step");
     // 같은 담당의 옆 일(다른 원인 글)이 고침 — 그대로.
-    exec(&admin, EDIT, &[&t.cause, &e.agent, &elsewhere, &"3"]).await;
+    exec(&admin, EDIT, &[&t.cause, &e.agent, &elsewhere, "3"]).await;
     assert_eq!(marks().await.1, work4, "a neighbour turn's edit");
     // 이 작업의 턴이 고침 — 바뀐다.
-    exec(&admin, EDIT, &[&t.cause, &e.agent, &t.cause, &"4"]).await;
+    exec(&admin, EDIT, &[&t.cause, &e.agent, &t.cause, "4"]).await;
     assert_ne!(marks().await.1, work4);
 }
