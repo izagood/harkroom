@@ -214,6 +214,13 @@ pub fn wait_enforced() -> bool {
     parse_wait_switch(Some(switches::read(&switches::WAIT_BASIS)))
 }
 
+/// 그 에이전트에게 유효한 V1 스위치와 출처(시험 범위 값인가) — `agent` 는 서버가 아는 주체(인증된 계정·임대의 에이전트)다.
+pub fn wait_enforced_for(agent: &str) -> (bool, bool) {
+    use crate::core::switches;
+    let r = switches::read_traced(&switches::WAIT_BASIS, Some(agent));
+    (parse_wait_switch(Some(r.value)), r.trial)
+}
+
 /// 기다릴 근거 — 하나라도 있으면 `waiting` 은 근거 있는 기다림이다.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WaitBasis {
@@ -301,6 +308,25 @@ pub fn wait_event(thread: &str, agent: &str, b: WaitBasis, enforce: bool) -> mea
     }
 }
 
+/// [`wait_event`] 에 시험 표지를 붙인 것(순수) — 스위치 값이 시험 범위 줄에서 왔을 때만 `detail.trial = true` 를 더한다.
+/// 시험 판정은 이 표지가 있는 줄만 센다(표지는 서버가 붙인다).
+pub fn wait_event_traced(
+    thread: &str,
+    agent: &str,
+    b: WaitBasis,
+    enforce: bool,
+    trial: bool,
+) -> measure::Event {
+    let mut e = wait_event(thread, agent, b, enforce);
+    if trial && let Some(Value::Object(d)) = e.detail.as_mut() {
+        d.insert(
+            crate::core::switch_trial::TRIAL_MARK.to_owned(),
+            json!(true),
+        );
+    }
+    e
+}
+
 /// 선언의 불변식을 본다 — 막히면 거절 답. `done` 은 목적 아래 열린 것, `waiting` 은 기다릴 근거([`wait_enforced`] 일 때만 막는다).
 pub async fn refusal(
     pool: &PgPool,
@@ -309,7 +335,8 @@ pub async fn refusal(
     o: Objective,
     cause: Option<&str>,
 ) -> sqlx::Result<Option<String>> {
-    refusal_with(pool, thread, agent, o, cause, wait_enforced()).await
+    let (enforce, trial) = wait_enforced_for(agent);
+    refusal_traced(pool, thread, agent, o, cause, enforce, trial).await
 }
 
 /// [`refusal`] 에 V1 스위치 값을 넘긴 것 — 시험이 환경 없이 두 갈래를 본다. `waiting` 의 근거 읽기가 실패하면 받는다(오류 갈래만
@@ -321,6 +348,19 @@ pub async fn refusal_with(
     o: Objective,
     cause: Option<&str>,
     enforce: bool,
+) -> sqlx::Result<Option<String>> {
+    refusal_traced(pool, thread, agent, o, cause, enforce, false).await
+}
+
+/// [`refusal_with`] 에 그 값의 출처(`trial`: 시험 범위 값인가)를 더한 것 — 측정 줄의 시험 표지가 된다.
+pub async fn refusal_traced(
+    pool: &PgPool,
+    thread: &str,
+    agent: &str,
+    o: Objective,
+    cause: Option<&str>,
+    enforce: bool,
+    trial: bool,
 ) -> sqlx::Result<Option<String>> {
     if o == Objective::Done {
         return Ok(refusal_text(open_under(pool, thread, agent).await?));
@@ -335,7 +375,7 @@ pub async fn refusal_with(
             return Ok(None);
         }
     };
-    measure::record(wait_event(thread, agent, b, enforce));
+    measure::record(wait_event_traced(thread, agent, b, enforce, trial));
     Ok((enforce && !b.any()).then(wait_refusal_text))
 }
 
@@ -623,5 +663,18 @@ mod tests {
         let refused = super::super::respond::text_result(r#"{"error":{"code":"x"}}"#);
         assert_eq!(with_hint(refused.clone(), "h"), refused);
         assert_eq!(with_hint("nope".into(), "h"), "nope");
+    }
+
+    /// SW4 — 시험 표지는 값이 시험 범위 줄에서 왔을 때만 붙는다(판정은 이 표지가 있는 줄만 센다).
+    #[test]
+    fn wait_event_carries_the_trial_mark_only_under_a_trial_value() {
+        let b = WaitBasis::default();
+        let plain = wait_event_traced("t", "a", b, true, false);
+        assert_eq!(plain, wait_event("t", "a", b, true));
+        assert!(plain.detail.as_ref().unwrap().get("trial").is_none());
+        let marked = wait_event_traced("t", "a", b, true, true);
+        let d = marked.detail.as_ref().unwrap();
+        assert_eq!(d["trial"], json!(true));
+        assert_eq!(d["enforced"], json!(true));
     }
 }

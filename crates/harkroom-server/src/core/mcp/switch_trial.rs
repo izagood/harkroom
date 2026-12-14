@@ -100,7 +100,8 @@ pub async fn answer(
                 &json!({ "ok": true, "trialId": o.id, "key": sw.key, "value": target,
                          "accountId": account, "deadlineAt": o.deadline_at,
                          "grade": match sw.grade { switches::Grade::Auto => "auto", switches::Grade::Card => "card" },
-                         "criteria": spec.criteria.iter().map(|c| json!({ "name": c.name, "need": c.min })).collect::<Vec<_>>() })
+                         "criteria": spec.criteria.iter().map(|c| json!({ "name": c.name, "need": c.min })).collect::<Vec<_>>(),
+                         "script": spec.script })
                 .to_string(),
             ),
         },
