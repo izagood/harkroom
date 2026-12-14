@@ -1,5 +1,5 @@
 //! 근거 없는 기다림 선언(V1, `core::mcp::objective`)을 실제 Postgres 로 본다 — 기다릴 대상 다섯(열린 카드·걸린 예약·넘긴 열린
-//! 위임·아래 안 끝난 작업·열린 PR 감시)이 하나라도 있으면 `waiting` 을 받고, 하나도 없으면 스위치가 켜졌을 때만 거절한다.
+//! 위임·아래 안 끝난 작업·열린 PR 감시)에 목적 루프의 두 근거(그 스레드에서 도는 다른 턴·안 읽힌 글)까지 하나라도 있으면 `waiting` 을 받고, 하나도 없으면 스위치가 켜졌을 때만 거절한다.
 //! 근거가 사라지면(카드 답·예약 발화·위임 결말·작업 닫힘·감시 끝) 다시 거절로 돌아온다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::mcp::objective::{
     CODE_NO_BASIS, Objective, WaitBasis, refusal_with, wait_basis,
@@ -25,11 +25,11 @@ async fn run(admin: &PgPool, sql: &'static str, binds: &[&str]) {
 
 /// 스위치가 켜졌을 때 `waiting` 이 거절되는가.
 async fn refused(admin: &PgPool, root: &str, agent: &str) -> bool {
-    let off = refusal_with(admin, root, agent, Objective::Waiting, false)
+    let off = refusal_with(admin, root, agent, Objective::Waiting, None, false)
         .await
         .unwrap();
     assert!(off.is_none(), "꺼져 있으면 늘 받는다");
-    match refusal_with(admin, root, agent, Objective::Waiting, true)
+    match refusal_with(admin, root, agent, Objective::Waiting, None, true)
         .await
         .unwrap()
     {
@@ -73,13 +73,13 @@ async fn waiting_needs_something_to_wait_on() {
 
     // ① 아무것도 없다 — 근거 없음, 켜졌으면 거절.
     assert_eq!(
-        wait_basis(&admin, &root, &agent).await.unwrap(),
+        wait_basis(&admin, &root, &agent, None).await.unwrap(),
         WaitBasis::default()
     );
     assert!(refused(&admin, &root, &agent).await);
     // `done` 은 이 스위치와 무관하다.
     assert!(
-        refusal_with(&admin, &root, &agent, Objective::Done, true)
+        refusal_with(&admin, &root, &agent, Objective::Done, None, true)
             .await
             .unwrap()
             .is_none()
@@ -103,7 +103,7 @@ async fn waiting_needs_something_to_wait_on() {
     .await;
     assert!(refused(&admin, &root, &agent).await);
     let card = one(&admin, REPLY, &[&ch, &agent, &root, "user", ASK]).await;
-    let b = wait_basis(&admin, &root, &agent).await.unwrap();
+    let b = wait_basis(&admin, &root, &agent, None).await.unwrap();
     assert_eq!(
         b,
         WaitBasis {
@@ -129,7 +129,7 @@ async fn waiting_needs_something_to_wait_on() {
         &[&agent, &ch, &line],
     )
     .await;
-    assert!(wait_basis(&admin, &root, &agent).await.unwrap().wake);
+    assert!(wait_basis(&admin, &root, &agent, None).await.unwrap().wake);
     assert!(!refused(&admin, &root, &agent).await);
     run(
         &admin,
@@ -159,7 +159,7 @@ async fn waiting_needs_something_to_wait_on() {
     assert!(refused(&admin, &root, &agent).await);
     run(&admin, ITEM, &[&deleg, &other]).await;
     assert!(
-        wait_basis(&admin, &root, &agent)
+        wait_basis(&admin, &root, &agent, None)
             .await
             .unwrap()
             .sub_delegation
@@ -186,7 +186,12 @@ async fn waiting_needs_something_to_wait_on() {
     run(&admin, SUB, &[&watch, &other, &ch, &root]).await;
     assert!(refused(&admin, &root, &agent).await);
     run(&admin, SUB, &[&watch, &agent, &ch, &root]).await;
-    assert!(wait_basis(&admin, &root, &agent).await.unwrap().pr_watch);
+    assert!(
+        wait_basis(&admin, &root, &agent, None)
+            .await
+            .unwrap()
+            .pr_watch
+    );
     assert!(!refused(&admin, &root, &agent).await);
     run(
         &admin,
@@ -219,8 +224,13 @@ async fn waiting_needs_something_to_wait_on() {
     };
     let mine = mk(None, agent.clone()).await;
     assert!(refused(&admin, &root, &agent).await);
-    let child = mk(Some(mine), third.clone()).await;
-    assert!(wait_basis(&admin, &root, &agent).await.unwrap().child_work);
+    let child = mk(Some(mine.clone()), third.clone()).await;
+    assert!(
+        wait_basis(&admin, &root, &agent, None)
+            .await
+            .unwrap()
+            .child_work
+    );
     assert!(!refused(&admin, &root, &agent).await);
     // 아래 작업의 담당에게는 위 작업이 근거가 아니다.
     assert!(refused(&admin, &root, &third).await);
@@ -231,4 +241,147 @@ async fn waiting_needs_something_to_wait_on() {
     )
     .await;
     assert!(refused(&admin, &root, &agent).await);
+
+    // ⑦ 글로만 물은 것은 근거가 아니다 — 물음이 담긴 글에 `waiting` 을 붙여 올렸어도 사람의 답을 기다리는 근거는 열린 카드뿐이다.
+    one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) \
+         values ($1::uuid, $2::uuid, 'which one do you want?', 'user', $3::uuid, '{\"objective\":\"waiting\"}'::jsonb) returning id::text",
+        &[&ch, &agent, &root],
+    )
+    .await;
+    assert_eq!(
+        wait_basis(&admin, &root, &agent, None).await.unwrap(),
+        WaitBasis::default()
+    );
+    assert!(refused(&admin, &root, &agent).await);
+
+    // ⑧ 그 스레드에서 도는 내 다른 턴 — 선언하는 턴 자신의 임대(원인 글이 같은 것)는 근거가 아니다. 끝나면 근거가 사라진다.
+    let operator = one(
+        &admin,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'wb', 'wb-token-hash') returning id::text",
+        &[&human],
+    )
+    .await;
+    const LEASE: &str = "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at) \
+         values ($6, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '5 minutes') returning id::text";
+    let cause_a = one(&admin, REPLY, &[&ch, &human, &root, "user", "{}"]).await;
+    let cause_b = one(&admin, REPLY, &[&ch, &human, &root, "user", "{}"]).await;
+    let lease_a = one(
+        &admin,
+        LEASE,
+        &[&agent, &operator, &cause_a, &ch, &root, "wb-lease-a"],
+    )
+    .await;
+    let on = |cause: Option<String>| {
+        let (admin, root, agent) = (admin.clone(), root.clone(), agent.clone());
+        async move {
+            wait_basis(&admin, &root, &agent, cause.as_deref())
+                .await
+                .unwrap()
+        }
+    };
+    // 내 턴 하나뿐 — 그 턴이 선언하면 근거 없음. 대문자 헤더도 같은 글이다.
+    assert_eq!(on(Some(cause_a.clone())).await, WaitBasis::default());
+    assert_eq!(on(Some(cause_a.to_uppercase())).await, WaitBasis::default());
+    match refusal_with(
+        &admin,
+        &root,
+        &agent,
+        Objective::Waiting,
+        Some(&cause_a),
+        true,
+    )
+    .await
+    .unwrap()
+    {
+        Some(text) => assert!(text.contains(CODE_NO_BASIS)),
+        None => panic!("내 턴 하나뿐이면 거절"),
+    }
+    // 다른 턴(원인 글이 다르다)이 돌고 있으면 근거다.
+    let lease_b = one(
+        &admin,
+        LEASE,
+        &[&agent, &operator, &cause_b, &ch, &root, "wb-lease-b"],
+    )
+    .await;
+    let b = on(Some(cause_a.clone())).await;
+    assert!(b.live_turn && !b.unread, "{b:?}");
+    assert!(
+        refusal_with(
+            &admin,
+            &root,
+            &agent,
+            Objective::Waiting,
+            Some(&cause_a),
+            true
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    // 남의 턴·다른 스레드의 내 턴은 근거가 아니다.
+    assert!(
+        !wait_basis(&admin, &root, &third, None)
+            .await
+            .unwrap()
+            .live_turn
+    );
+    assert!(
+        !wait_basis(&admin, &elsewhere, &agent, None)
+            .await
+            .unwrap()
+            .live_turn
+    );
+    run(
+        &admin,
+        "update secret_turn_lease set ended_at = now() where id = any($1::uuid[])",
+        &[&format!("{{{lease_b}}}")],
+    )
+    .await;
+    assert_eq!(on(Some(cause_a.clone())).await, WaitBasis::default());
+    // 원인 글을 모르는 선언(오퍼레이터를 거치지 않았다)은 살아 있는 임대를 빼지 않는다.
+    assert!(on(None).await.live_turn);
+    run(
+        &admin,
+        "update secret_turn_lease set ended_at = now() where id = any($1::uuid[])",
+        &[&format!("{{{lease_a}}}")],
+    )
+    .await;
+    assert_eq!(on(None).await, WaitBasis::default());
+
+    // ⑨ 내 열린 작업으로 라우팅됐는데 아직 안 읽힌 글 — 턴이 곧 뜬다. 선언하는 턴을 부른 글은 뺀다. 읽히면 근거가 사라진다.
+    const ROUTED: &str = "insert into work_event(work_id, kind, payload) \
+         values ($1::uuid, 'message.routed', jsonb_build_object('messageId', $2::text))";
+    const WAKE: &str = "insert into wake(account_id, message_id, reason, wire_id, state) \
+         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')";
+    for m in [&cause_a, &cause_b] {
+        run(&admin, ROUTED, &[&mine, m]).await;
+    }
+    run(&admin, WAKE, &[&agent, &cause_a]).await;
+    // 안 읽힌 글이 이 턴을 부른 글 하나뿐이면 근거가 아니다.
+    assert_eq!(on(Some(cause_a.clone())).await, WaitBasis::default());
+    run(&admin, WAKE, &[&agent, &cause_b]).await;
+    let b = on(Some(cause_a.clone())).await;
+    assert!(b.unread && !b.live_turn, "{b:?}");
+    assert!(
+        refusal_with(
+            &admin,
+            &root,
+            &agent,
+            Objective::Waiting,
+            Some(&cause_a),
+            true
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    run(
+        &admin,
+        "update wake set state = 'done', closed_at = now() where account_id = $1::uuid and message_id = $2::uuid",
+        &[&agent, &cause_b],
+    )
+    .await;
+    assert_eq!(on(Some(cause_a.clone())).await, WaitBasis::default());
 }
