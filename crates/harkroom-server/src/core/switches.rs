@@ -1,17 +1,25 @@
-//! SW1 — 스위치 등록부와 읽기 함수 하나.
+//! SW1·SW2 — 스위치 등록부, 스위치 표의 메모리 사본, 읽기 함수 하나.
 //!
-//! 「시험 요청으로 재고 저절로 켬」 장치(안 A: 실행 중 스위치 표 + 서버 판정기)의 첫 조각이다. 이 판은 **값의 출처가 env 하나**다 —
-//! 동작은 옮기기 전과 같다. 뒤 판이 스위치 표의 값을 env 앞에 세울 때 고칠 곳은 [`read`] 하나다.
+//! 「시험 요청으로 재고 저절로 켬」 장치(안 A: 실행 중 스위치 표 + 서버 판정기)의 앞 두 조각이다. 값의 출처는 둘이고 차례는
+//! **스위치 표(`switch_value`) → env → 기본값**이다. 표가 비어 있으면(이 판은 표에 쓰는 길이 없다) 동작은 env 만 읽던 때와 같다.
 //!
-//! - 등록부([`REGISTRY`]): 이 길로 읽는 스위치의 키·받는 값·기본값·등급. 등록부에 없는 키는 이 길로 읽지 못한다([`find`]).
-//! - 읽기([`read`]): 지금 유효한 값 — 받는 값 가운데 하나를 돌려준다. 없거나 모르는 글자는 기본값이다([`resolve`]).
+//! - 등록부([`REGISTRY`]): 이 길로 읽는 스위치의 키·받는 값·기본값·등급. 등록부에 없는 키는 이 길로 읽지 못한다([`find`]) —
+//!   표에 그런 키의 줄이 있어도 사본에 싣지 않는다.
+//! - 읽기([`read`]): 지금 유효한 값 — 받는 값 가운데 하나를 돌려준다([`effective`]). 표의 글자가 받는 값이 아니면 그 줄은 없는
+//!   것으로 보고 env 로 넘어간다. env 가 없거나 모르는 글자면 기본값이다([`resolve`]).
 //!   env 는 프로세스에서 한 번만 읽는다(파드가 뜬 뒤 바뀌지 않는다, `env_once` 와 같은 약속).
+//! - 사본([`reload`]): 표의 전체 범위 줄(`scope = 'all'`)을 읽어 프로세스 안에 쥔다. 기동 때 한 번, 그 뒤 30초마다
+//!   ([`spawn_refresh`]), 그리고 표가 바뀌었다는 알림([`SWITCH_CHANNEL`], 표의 트리거가 보낸다)이 오면 다시 읽는다. 읽기가
+//!   실패하면 쥐고 있던 사본을 그대로 둔다(표가 아직 없으면 빈 사본 = env 만). 요청 길은 DB 를 읽지 않는다.
 //! - 등급([`Grade`]): 시험을 통과했을 때 사람 카드 없이 켜도 되는가. 이 판에서는 아무도 읽지 않는다 — 켜는 장치가 아직 없다.
 //!   등급을 코드에 두는 까닭은 PR 에서 검토받기 위해서다.
 //!
 //! 값의 뜻(무엇이 켬인가)은 스위치를 쓰는 모듈의 판정 함수가 그대로 가진다(`parse_wait_switch`·`parse_scope`·
 //! `workdir_note::parse_switch`). 여기는 「어느 글자가 지금 값인가」만 답한다.
-use std::sync::OnceLock;
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
+use std::time::Duration;
 
 /// 시험을 통과했을 때 켜는 길.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,16 +58,28 @@ pub const PROGRESS_SCOPE: Switch = Switch {
     grade: Grade::Auto,
 };
 
-/// N2 — `on` 이면 턴 동안 작업 폴더가 달라진 것을 진전으로 친다.
+/// N2 — `on` 이면 턴 동안 작업 폴더가 달라진 것을 진전으로 친다. `mark` 는 러너가 지문을 뜨게만 하고(사건·측정의 그 칸이
+/// 채워진다) 진전에는 치지 않는다 — 켜기 전 값을 쌓는 데 쓴다.
 pub const WORKDIR_PROGRESS: Switch = Switch {
     key: "HARKROOM_WORKDIR_PROGRESS",
-    values: &["off", "on"],
+    values: &["off", "mark", "on"],
     default: "off",
     grade: Grade::Auto,
 };
 
+/// N3 — `on` 이면 자격 단계 고르기가 「임대 수 ≥ 풀의 계정 수」를 바쁨으로 보지 않는다(`cred_tier::no_busy`).
+/// **`HARKROOM_CRED_TIER` 가 `shadow`·`on` 일 때만 뜻이 있다** — 단계 고르기가 꺼져 있으면 바쁨 판정도 측정 줄
+/// (`cred.tier_pick`)도 돌지 않아, 이 스위치를 켜도 달라지는 것이 없고 켜기 전 값도 쌓이지 않는다.
+/// 한 계정에 턴이 몰려 한도에 빨리 닿을 수 있어 등급은 카드다.
+pub const CRED_NO_BUSY: Switch = Switch {
+    key: "HARKROOM_CRED_NO_BUSY",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
-pub const REGISTRY: &[Switch] = &[WAIT_BASIS, PROGRESS_SCOPE, WORKDIR_PROGRESS];
+pub const REGISTRY: &[Switch] = &[WAIT_BASIS, PROGRESS_SCOPE, WORKDIR_PROGRESS, CRED_NO_BUSY];
 
 /// 키로 등록부 줄을 찾는다.
 pub fn find(key: &str) -> Option<&'static Switch> {
@@ -88,12 +108,106 @@ fn from_env() -> &'static [&'static str] {
     })
 }
 
-/// 지금 유효한 값. 이 판은 env 만 본다. 등록부에 없는 줄은 기본값이다.
-pub fn read(sw: &Switch) -> &'static str {
-    REGISTRY
+/// 받는 값 가운데 그 글자와 같은 것(순수). 앞뒤 공백·대소문자는 가리지 않는다. 받는 값이 아니면 없음 — 기본값으로 메우지 않는다.
+pub fn accept(sw: &Switch, raw: &str) -> Option<&'static str> {
+    let raw = raw.trim();
+    sw.values
         .iter()
-        .position(|s| s.key == sw.key)
-        .map_or(sw.default, |i| from_env()[i])
+        .copied()
+        .find(|v| v.eq_ignore_ascii_case(raw))
+}
+
+/// 출처 둘에서 유효한 값을 고른다(순수) — 표의 글자가 받는 값이면 그것, 아니면 env(없거나 모르는 글자면 기본값).
+pub fn effective(sw: &Switch, table: Option<&str>, env: Option<&str>) -> &'static str {
+    table
+        .and_then(|t| accept(sw, t))
+        .unwrap_or_else(|| resolve(sw, env))
+}
+
+/// 표가 바뀌었다는 알림 채널 — `switch_value` 의 트리거가 줄이 들어가거나 바뀌거나 지워질 때 키를 실어 보낸다.
+/// 듣는 쪽은 payload 를 믿지 않고 표를 통째로 다시 읽는다([`reload`]).
+pub const SWITCH_CHANNEL: &str = "harkroom_switch";
+/// 알림이 없어도 이 간격으로 다시 읽는다(알림을 놓쳤거나 듣는 연결이 끊겼을 때의 상한).
+pub const REFRESH_EVERY: Duration = Duration::from_secs(30);
+/// 사본을 읽는 데 필요한 권한(읽기 역할). 서버는 이 표에 쓰지 않는다.
+pub const SWITCH_READ_PRIVILEGES: &[(&str, &str)] = &[("switch_value", "SELECT")];
+/// 사본이 읽는 줄 — 전체 범위만. 줄 수는 등록부 크기를 넘을 일이 없지만 상한을 둔다.
+const LOAD_SQL: &str = "select key, value from switch_value where scope = 'all' limit 1000";
+
+/// 표의 사본 — 등록부에 있는 키이고 받는 값인 줄만 쥔다(키·값 모두 등록부의 글자다).
+fn copy() -> &'static RwLock<HashMap<&'static str, &'static str>> {
+    static COPY: OnceLock<RwLock<HashMap<&'static str, &'static str>>> = OnceLock::new();
+    COPY.get_or_init(RwLock::default)
+}
+
+/// 표에서 읽은 줄들 → 사본에 실을 것(순수). 등록부에 없는 키와 받는 값이 아닌 글자는 버린다.
+pub fn accepted_rows(rows: &[(String, String)]) -> HashMap<&'static str, &'static str> {
+    rows.iter()
+        .filter_map(|(k, v)| {
+            let sw = find(k)?;
+            Some((sw.key, accept(sw, v)?))
+        })
+        .collect()
+}
+
+/// 표를 다시 읽어 사본을 갈아 끼운다. 실패하면 쥐고 있던 사본을 그대로 둔다. 돌려주는 값은 사본에 실린 줄 수다.
+pub async fn reload(pool: &PgPool) -> Result<usize, sqlx::Error> {
+    let rows: Vec<(String, String)> = sqlx::query_as(LOAD_SQL).fetch_all(pool).await?;
+    let next = accepted_rows(&rows);
+    let n = next.len();
+    *copy().write().unwrap_or_else(|p| p.into_inner()) = next;
+    Ok(n)
+}
+
+/// 기동 때 한 번 읽고, 그 뒤 [`REFRESH_EVERY`] 마다 다시 읽는다. 표가 없거나 읽을 권한이 없으면 한 줄 알리고 env 만으로 돈다 —
+/// 뒤에 표·권한이 생기면 다음 회차에 저절로 붙는다(기동을 막지 않는다).
+pub async fn spawn_refresh(pool: PgPool) {
+    let mut ok = match reload(&pool).await {
+        Ok(n) => {
+            eprintln!("front: switch table on ({n} rows)");
+            true
+        }
+        Err(e) => {
+            eprintln!(
+                "front: switch table off — env only ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            );
+            false
+        }
+    };
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(REFRESH_EVERY).await;
+            let now = reload(&pool).await.is_ok();
+            if now != ok {
+                eprintln!(
+                    "front: switch table {}",
+                    if now {
+                        "on"
+                    } else {
+                        "read failed — keeping the last copy"
+                    }
+                );
+                ok = now;
+            }
+        }
+    });
+}
+
+/// 지금 유효한 값 — 표의 사본 → env → 기본값. 등록부에 없는 줄은 기본값이다.
+pub fn read(sw: &Switch) -> &'static str {
+    let Some(i) = REGISTRY.iter().position(|s| s.key == sw.key) else {
+        return sw.default;
+    };
+    let from_table = copy()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(sw.key)
+        .copied();
+    if let Some(v) = from_table {
+        return v;
+    }
+    from_env()[i]
 }
 
 /// 기동 때 한 번 읽어 둔다(`routes::router`).
@@ -129,7 +243,58 @@ mod tests {
         assert_eq!(PROGRESS_SCOPE.default, "thread");
         assert_eq!(WORKDIR_PROGRESS.key, "HARKROOM_WORKDIR_PROGRESS");
         assert_eq!(WORKDIR_PROGRESS.default, "off");
-        assert_eq!(REGISTRY.len(), 3);
+        assert_eq!(CRED_NO_BUSY.key, "HARKROOM_CRED_NO_BUSY");
+        assert_eq!(CRED_NO_BUSY.default, "off");
+        assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
+        assert_eq!(REGISTRY.len(), 4);
+    }
+
+    /// N2 — `mark` 는 받는 값이지만 진전에 치는 값은 아니다.
+    #[test]
+    fn workdir_mark_is_a_value_that_does_not_count_as_progress() {
+        use crate::core::workdir_note::{parse_mark, parse_switch};
+        assert_eq!(resolve(&WORKDIR_PROGRESS, Some(" Mark ")), "mark");
+        assert!(parse_mark(Some("mark")) && !parse_switch(Some("mark")));
+        assert!(parse_mark(Some("on")) && parse_switch(Some("on")));
+        assert!(!parse_mark(Some("off")) && !parse_switch(Some("off")));
+        assert!(!parse_mark(None) && !parse_mark(Some("")) && !parse_mark(Some("1")));
+    }
+
+    /// 표 → env → 기본값. 표의 글자가 받는 값이 아니면 env 로 넘어간다.
+    #[test]
+    fn the_table_wins_over_env_only_with_a_known_value() {
+        assert_eq!(effective(&WAIT_BASIS, Some("on"), Some("off")), "on");
+        assert_eq!(effective(&WAIT_BASIS, Some("off"), Some("on")), "off");
+        assert_eq!(effective(&WAIT_BASIS, Some(" ON "), None), "on");
+        assert_eq!(effective(&WAIT_BASIS, None, Some("on")), "on");
+        assert_eq!(effective(&WAIT_BASIS, Some("shadow"), Some("on")), "on");
+        assert_eq!(effective(&WAIT_BASIS, Some(""), Some("on")), "on");
+        assert_eq!(effective(&WAIT_BASIS, Some("true"), None), "off");
+        assert_eq!(effective(&WAIT_BASIS, None, None), "off");
+        assert_eq!(
+            effective(&PROGRESS_SCOPE, Some("work"), Some("thread")),
+            "work"
+        );
+        assert_eq!(
+            effective(&WORKDIR_PROGRESS, Some("mark"), Some("on")),
+            "mark"
+        );
+    }
+
+    #[test]
+    fn the_copy_keeps_only_registered_keys_with_known_values() {
+        let rows = [
+            ("HARKROOM_WAIT_BASIS".to_owned(), " ON ".to_owned()),
+            (
+                "HARKROOM_PROGRESS_SCOPE".to_owned(),
+                "everything".to_owned(),
+            ),
+            ("HARKROOM_OBJECTIVE_LOOP".to_owned(), "on".to_owned()),
+            ("harkroom_workdir_progress".to_owned(), "on".to_owned()),
+        ];
+        let m = accepted_rows(&rows);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get("HARKROOM_WAIT_BASIS"), Some(&"on"));
     }
 
     #[test]

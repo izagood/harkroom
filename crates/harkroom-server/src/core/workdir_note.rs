@@ -14,9 +14,9 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// 스위치 환경 변수 — `on` 일 때만 작업 폴더 변화를 진전으로 친다. 기본 꺼짐(기록만).
+/// 스위치 환경 변수 — `on` 일 때만 작업 폴더 변화를 진전으로 친다. `mark` 는 지문만 뜬다(기록만). 기본 꺼짐.
 pub const SWITCH_ENV: &str = super::switches::WORKDIR_PROGRESS.key;
-/// 임대 발급 답의 칸 이름 — 스위치가 켜졌을 때만 `true` 로 싣는다. 러너는 이 칸이 참일 때만 지문을 뜬다.
+/// 임대 발급 답의 칸 이름 — 스위치가 `mark`·`on` 일 때만 `true` 로 싣는다. 러너는 이 칸이 참일 때만 지문을 뜬다.
 pub const LEASE_FIELD: &str = "workdirMark";
 /// 끝내기 본문의 칸 이름.
 pub const BODY_FIELD: &str = "workdirChanged";
@@ -35,9 +35,24 @@ pub fn parse_switch(raw: Option<&str>) -> bool {
     raw.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
 }
 
-/// 지금의 스위치 — 값은 스위치 등록부가 읽는다(`switches::read`, 이 판은 env 를 프로세스에 한 번).
+/// 지문을 뜨게 하는 글자인가 — `mark`·`on`. 앞뒤 공백·대소문자는 가리지 않는다.
+pub fn parse_mark(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| {
+        let v = v.trim();
+        v.eq_ignore_ascii_case("mark") || v.eq_ignore_ascii_case("on")
+    })
+}
+
+/// 진전에 치는가(`on`) — 값은 스위치 등록부가 읽는다(`switches::read`: 스위치 표 → env).
 pub fn on() -> bool {
     parse_switch(Some(super::switches::read(
+        &super::switches::WORKDIR_PROGRESS,
+    )))
+}
+
+/// 러너에게 지문을 뜨게 하는가(`mark`·`on`). `mark` 는 사건·측정의 칸만 채우고 진전에는 치지 않는다([`on`]).
+pub fn marks() -> bool {
+    parse_mark(Some(super::switches::read(
         &super::switches::WORKDIR_PROGRESS,
     )))
 }
