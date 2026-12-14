@@ -506,6 +506,11 @@ pub fn plan(s: &State) -> Result<Round, Step> {
 /// [`plan`] 에 미처분 회차인가(`undisposed`, HD2′)를 더한 것 — 미처분 때문에 부르는 회차는 걸린 예약을 보고 물러나지 않는다
 /// (상관없는 예약으로 빠져나가는 길을 막는다). 닫힘은 그대로다.
 pub fn plan_with(s: &State, undisposed: bool) -> Result<Round, Step> {
+    plan_scoped(s, undisposed, scope())
+}
+
+/// [`plan_with`] 에 진전 지문의 범위를 넘긴 것(순수) — 범위는 그 턴의 에이전트에게 유효한 값이다([`scope_for`]).
+pub fn plan_scoped(s: &State, undisposed: bool, scope: Scope) -> Result<Round, Step> {
     if s.closed {
         Err(Step::Skip("closed"))
     } else if s.plan_closed {
@@ -513,7 +518,7 @@ pub fn plan_with(s: &State, undisposed: bool) -> Result<Round, Step> {
     } else if s.pending_wake && !undisposed {
         Err(Step::Wait("wake"))
     } else {
-        Ok(round_in(s, scope()))
+        Ok(round_in(s, scope))
     }
 }
 
@@ -551,6 +556,29 @@ pub fn scope() -> Scope {
     parse_scope(Some(super::switches::read(
         &super::switches::PROGRESS_SCOPE,
     )))
+}
+
+/// 그 에이전트에게 유효한 범위와 출처(시험 범위 값인가) — `agent` 는 서버가 아는 주체(임대의 에이전트)다.
+pub fn scope_for(agent: &str) -> (Scope, bool) {
+    let r = super::switches::read_traced(&super::switches::PROGRESS_SCOPE, Some(agent));
+    (parse_scope(Some(r.value)), r.trial)
+}
+
+/// 측정 줄에 그 턴에 적용된 두 스위치 값을 더한다(순수) — `detail.scope`·`detail.workdirOn`. 둘 중 하나라도 시험 범위 값이면
+/// 시험 표지([`super::switch_trial::TRIAL_MARK`])를 붙인다 — 시험 판정은 그 표지가 있는 줄만 센다.
+pub fn traced(
+    mut e: measure::Event,
+    scope: (Scope, bool),
+    workdir: (bool, bool),
+) -> measure::Event {
+    if let Some(Value::Object(d)) = e.detail.as_mut() {
+        d.insert("scope".to_owned(), json!(scope.0.as_str()));
+        d.insert("workdirOn".to_owned(), json!(workdir.0));
+        if scope.1 || workdir.1 {
+            d.insert(super::switch_trial::TRIAL_MARK.to_owned(), json!(true));
+        }
+    }
+    e
 }
 
 /// 저장된 지문(`work.loop_mark`) → (스레드 지문, 일 단위 지문). 옛 값은 스레드 지문 하나뿐이다 — 일 단위 쪽은 없다(첫 회차는 진전).
@@ -763,8 +791,11 @@ pub async fn claim(
     };
     // N2 — 그 턴의 임대 끝내기에 실려 온 작업 폴더 변화. 스위치가 켜져 있으면 진전으로 치고 사건에 남긴다(꺼져 있으면 러너가 뜨지 않아 칸이 비어 있다).
     let workdir = super::workdir_note::get(lease_id);
-    let by_mark = plan_with(&s, undisposed);
-    let planned = by_mark.map(|r| with_workdir(r, workdir, super::workdir_note::on()));
+    // 두 스위치는 그 임대의 에이전트에게 유효한 값으로 읽는다(시험 범위 값은 시험 계정에게만 보인다).
+    let scope_now = scope_for(agent_id).0;
+    let by_mark = plan_scoped(&s, undisposed, scope_now);
+    let planned =
+        by_mark.map(|r| with_workdir(r, workdir, super::workdir_note::on_for(agent_id).0));
     if let Ok(r) = planned {
         let done = sqlx::query(CLAIM_SQL)
             .bind(work_id)
@@ -783,7 +814,7 @@ pub async fn claim(
             "round": r.round, "idle": r.idle, "changed": r.changed,
             "delaySec": delay_sec(r.idle), "leaseId": lease_id,
             "workdir": workdir, "changedMark": by_mark.map(|m| m.changed).ok(),
-            "scope": scope().as_str(), "changedThread": changed_thread, "changedWork": changed_work,
+            "scope": scope_now.as_str(), "changedThread": changed_thread, "changedWork": changed_work,
             // 전/후 비교에서 거를 두 칸: 사람 글 회차(두 범위가 함께 참이 된다)와, 견줄 일 단위 지문이 없던 회차
             // (첫 회차·옛 꼴 지문 — `changedWork` 가 무조건 참이다).
             "humanSince": s.human_since, "hadWorkMark": had_work_mark(&s),
@@ -1068,7 +1099,7 @@ pub async fn run_opts(
     }
     let Some(st) = post else {
         return match peek(pool, &t.work_id, agent_id).await? {
-            Some(s) => match plan_with(&s, !undisposed.is_empty()) {
+            Some(s) => match plan_scoped(&s, !undisposed.is_empty(), scope_for(agent_id).0) {
                 Ok(r) => noted(step, Some(r), None),
                 Err(other) => noted(other, None, None),
             },
@@ -1168,7 +1199,11 @@ pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
     )
     .await
     {
-        Ok(Some(n)) => measure::record(event(agent_id, lease_id, j, n, cfg.post.is_some())),
+        Ok(Some(n)) => measure::record(traced(
+            event(agent_id, lease_id, j, n, cfg.post.is_some()),
+            scope_for(agent_id),
+            super::workdir_note::on_for(agent_id),
+        )),
         Ok(None) => {}
         Err(e) => eprintln!("objective loop: skipped ({})", kind_of(&e)),
     }
@@ -2120,5 +2155,28 @@ mod tests {
         );
         assert_eq!(w.value, Some(0));
         assert_eq!(w.detail.unwrap()["mode"], "shadow");
+    }
+
+    /// SW4 — 측정 줄은 그 턴에 적용된 두 스위치 값을 싣고, 시험 범위 값이었을 때만 시험 표지가 붙는다.
+    #[test]
+    fn traced_event_carries_the_applied_values_and_the_trial_mark() {
+        let base = || measure::Event {
+            kind: KIND_OBJECTIVE_LOOP,
+            detail: Some(json!({ "step": "recall" })),
+            ..Default::default()
+        };
+        let plain = traced(base(), (Scope::Thread, false), (false, false));
+        let d = plain.detail.as_ref().unwrap();
+        assert_eq!(
+            (&d["scope"], &d["workdirOn"]),
+            (&json!("thread"), &json!(false))
+        );
+        assert!(d.get("trial").is_none());
+        let by_scope = traced(base(), (Scope::Work, true), (false, false));
+        let d = by_scope.detail.as_ref().unwrap();
+        assert_eq!((&d["scope"], &d["trial"]), (&json!("work"), &json!(true)));
+        let by_workdir = traced(base(), (Scope::Thread, false), (true, true));
+        let d = by_workdir.detail.as_ref().unwrap();
+        assert_eq!((&d["workdirOn"], &d["trial"]), (&json!(true), &json!(true)));
     }
 }

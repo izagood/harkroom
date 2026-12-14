@@ -57,6 +57,20 @@ pub fn marks() -> bool {
     )))
 }
 
+/// 그 에이전트에게 유효한 [`on`] 과 출처(시험 범위 값인가) — `agent` 는 서버가 아는 주체(임대의 에이전트)다.
+pub fn on_for(agent: &str) -> (bool, bool) {
+    let r = super::switches::read_traced(&super::switches::WORKDIR_PROGRESS, Some(agent));
+    (parse_switch(Some(r.value)), r.trial)
+}
+
+/// 그 에이전트에게 유효한 [`marks`] — `agent` 는 서버가 아는 주체(임대를 받는 에이전트)다.
+pub fn marks_for(agent: &str) -> bool {
+    parse_mark(Some(super::switches::read_for(
+        &super::switches::WORKDIR_PROGRESS,
+        Some(agent),
+    )))
+}
+
 fn notes() -> std::sync::MutexGuard<'static, HashMap<String, (bool, Instant)>> {
     static NOTES: OnceLock<Mutex<HashMap<String, (bool, Instant)>>> = OnceLock::new();
     NOTES

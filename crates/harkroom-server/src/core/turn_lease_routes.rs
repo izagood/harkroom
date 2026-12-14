@@ -307,7 +307,7 @@ pub async fn issue(
                 lease[BG_ROUND_FIELD] = json!(true);
             }
             // N2 — 스위치가 `mark`·`on` 일 때만 러너에게 작업 폴더 지문을 바란다고 알린다. 꺼져 있으면 칸이 없고 러너는 뜨지 않는다.
-            if super::workdir_note::marks() {
+            if super::workdir_note::marks_for(&agent_id) {
                 lease[super::workdir_note::LEASE_FIELD] = json!(true);
             }
             no_store(ok_json(&json!({ "lease": lease })))
