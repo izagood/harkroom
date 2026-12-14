@@ -941,3 +941,200 @@ async fn followup_and_loop_wake_inherit_same_thread_mandate() {
     let l7 = ok(issue(&w, &lead, &op, &fu_c, None).await.unwrap());
     assert_eq!(lease_mandate(&admin, &l7.lease_id).await, None, "닫힌 작업");
 }
+
+/// V10b — 끊긴 기기의 턴 임대를 다른 오퍼레이터에게 다시 주기. 꺼져 있으면 지금 그대로 거절이고, 켜져 있어도 ㉠ 박동 끊김
+/// ㉡ 묻는 오퍼레이터의 살아 있는 잡은 줄 ㉢ 묻는 러너만 스레드 임대를 쥠 — 셋이 모두 참일 때만 준다. 밀려난 임대의 늘리기는
+/// 「밀려남」으로 갈린다.
+#[tokio::test]
+async fn handover_to_another_operator_needs_all_three_signals() {
+    use harkroom_server::core::turn_lease::{LEASE_HANDOVER_PRIVILEGES, issue_with, superseded};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let admin = PgPool::connect(&url).await.unwrap();
+    let narrow = PgPool::connect(&write_url).await.unwrap();
+    // 넘김 길은 잡은 줄·스레드 임대를 읽는다 — 좁은 쓰기 역할에 그 권한이 없으면(운영에서는 길이 안 열린다) 넓은 풀로 본다.
+    let missing = harkroom_server::write::missing_in(&narrow, LEASE_HANDOVER_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    let w = if missing.is_empty() {
+        narrow
+    } else {
+        admin.clone()
+    };
+    let human = account(&admin, "v10b_human", "human").await;
+    let agent = account(&admin, "v10b_agent", "agent").await;
+    let op1 = operator(&admin, &human, "op-v10b-1").await;
+    let op2 = operator(&admin, &human, "op-v10b-2").await;
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind) values ('v10b-rs', 'standard') returning id::text",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let beat = |id: String, ago: &'static str| {
+        let admin = admin.clone();
+        async move {
+            sqlx::query(
+                "update secret_turn_lease set last_renewed_at = now() - $2::interval where id = $1::uuid",
+            )
+            .bind(&id)
+            .bind(ago)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+    };
+    let thread_claim = |root: String, holder: &'static str, key: &'static str, secs: i32| {
+        let (admin, agent, ch) = (admin.clone(), agent.clone(), ch.clone());
+        async move {
+            sqlx::query(
+                "insert into agent_thread_claim(agent_id, channel_id, thread_root_id, work_key, holder, expires_at) \
+                 values ($1::uuid, $2::uuid, $3::uuid, $5, $4, now() + make_interval(secs => $6::int)) \
+                 on conflict (agent_id, channel_id, thread_root_id, work_key) do update \
+                   set holder = excluded.holder, expires_at = excluded.expires_at",
+            )
+            .bind(&agent)
+            .bind(&ch)
+            .bind(&root)
+            .bind(holder)
+            .bind(key)
+            .bind(secs)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+    };
+
+    let m = called(&admin, &ch, &human, &agent, "1 minute").await;
+    let a = ok(issue_with(&w, &agent, &op1, &m, Some("h1"), true)
+        .await
+        .unwrap());
+    beat(a.lease_id.clone(), "6 minutes 1 second").await;
+    let ask = |on: bool, holder: Option<&'static str>| {
+        let (w, agent, op2, m) = (w.clone(), agent.clone(), op2.clone(), m.clone());
+        async move { issue_with(&w, &agent, &op2, &m, holder, on).await.unwrap() }
+    };
+    // 박동만 끊김 — 잡은 줄도 스레드 임대도 없다.
+    assert_eq!(ask(true, Some("h2")).await, Issue::LeaseUsed);
+    // ㉢ 만: 묻는 러너가 스레드 임대를 쥠.
+    thread_claim(m.clone(), "h2", "", 90).await;
+    assert_eq!(
+        ask(true, Some("h2")).await,
+        Issue::LeaseUsed,
+        "잡은 줄 없음"
+    );
+    // ㉡ 까지: 묻는 오퍼레이터의 살아 있는 잡은 줄.
+    let work = open_work(&admin, &ch, &m, &m, &agent).await;
+    sqlx::query(
+        "insert into work_claim(work_id, agent_id, operator_id, lease_expires_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, now() + interval '90 seconds')",
+    )
+    .bind(&work)
+    .bind(&agent)
+    .bind(&op2)
+    .execute(&admin)
+    .await
+    .unwrap();
+    // 꺼져 있으면 셋이 다 참이어도 지금 그대로다.
+    assert_eq!(
+        ask(false, Some("h2")).await,
+        Issue::LeaseUsed,
+        "스위치 꺼짐"
+    );
+    // holder 를 밝히지 않은 러너·다른 holder.
+    assert_eq!(ask(true, None).await, Issue::LeaseUsed);
+    assert_eq!(ask(true, Some("h9")).await, Issue::LeaseUsed);
+    // 다른 러너의 스레드 임대가 살아 있으면(작업 열쇠가 달라도) 안 넘긴다.
+    thread_claim(m.clone(), "h1", "other-work", 90).await;
+    assert_eq!(
+        ask(true, Some("h2")).await,
+        Issue::LeaseUsed,
+        "옛 러너 살아 있음"
+    );
+    thread_claim(m.clone(), "h1", "other-work", -1).await;
+    // 박동이 신선하면 안 넘긴다.
+    beat(a.lease_id.clone(), "5 minutes 59 seconds").await;
+    assert_eq!(ask(true, Some("h2")).await, Issue::LeaseUsed, "박동 신선");
+    beat(a.lease_id.clone(), "6 minutes 1 second").await;
+    // 잡은 줄이 만료됐으면 안 넘긴다.
+    sqlx::query("update work_claim set lease_expires_at = now() - interval '1 second' where work_id = $1::uuid")
+        .bind(&work)
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        ask(true, Some("h2")).await,
+        Issue::LeaseUsed,
+        "잡은 줄 만료"
+    );
+    sqlx::query("update work_claim set lease_expires_at = now() + interval '90 seconds' where work_id = $1::uuid")
+        .bind(&work)
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert_eq!(live(&admin, &agent, &m).await, 1);
+
+    // 셋 모두 참 — 넘긴다. 앞 임대는 같은 tx 에서 끝나고 새 임대가 그것을 가리킨다.
+    let b = ok(ask(true, Some("h2")).await);
+    let r = b.reissue.clone().expect("reissue");
+    assert_eq!(r.old_lease_id, a.lease_id);
+    assert_eq!(r.via, "device_handover");
+    let (old_ended, link, new_op): (bool, Option<String>, String) = sqlx::query_as(
+        "select (select ended_at is not null from secret_turn_lease where id = $1::uuid), \
+                (select reissue_of::text from secret_turn_lease where id = $2::uuid), \
+                (select operator_id::text from secret_turn_lease where id = $2::uuid)",
+    )
+    .bind(&a.lease_id)
+    .bind(&b.lease_id)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert!(old_ended);
+    assert_eq!(link.as_deref(), Some(a.lease_id.as_str()));
+    assert_eq!(new_op, op2);
+    assert_eq!(live(&admin, &agent, &m).await, 1);
+
+    // 옛 기기의 늘리기는 빈손이고 「밀려남」으로 갈린다 — 자기 토큰·자기 오퍼레이터일 때만.
+    assert_eq!(
+        renew(&w, &a.lease_id, &a.token, &agent, &op1)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        superseded(&w, &a.lease_id, &a.token, &agent, &op1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !superseded(&w, &a.lease_id, "wrong-token", &agent, &op1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !superseded(&w, &a.lease_id, &a.token, &agent, &op2)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !superseded(&w, &b.lease_id, &b.token, &agent, &op2)
+            .await
+            .unwrap()
+    );
+
+    // 같은 기기 다시 주기는 켜져 있어도 그대로이고 「밀려남」이 아니다.
+    let m2 = called(&admin, &ch, &human, &agent, "1 minute").await;
+    let c = ok(issue_with(&w, &agent, &op1, &m2, None, true).await.unwrap());
+    beat(c.lease_id.clone(), "6 minutes 1 second").await;
+    let d = ok(issue_with(&w, &agent, &op1, &m2, None, true).await.unwrap());
+    assert_eq!(d.reissue.as_ref().map(|r| r.via), Some("stale_beat"));
+    assert!(
+        !superseded(&w, &c.lease_id, &c.token, &agent, &op1)
+            .await
+            .unwrap()
+    );
+}
