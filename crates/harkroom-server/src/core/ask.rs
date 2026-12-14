@@ -1036,7 +1036,7 @@ pub const WOKEN_SQL: &str =
     "select exists(select 1 from inbox where account_id = $1::uuid and message_id = $2::uuid)";
 
 /// 돌릴 문장 — 에이전트는 깨움 행, 사람은 inbox 줄에서 본다([`super::wake_only::INBOX_SHAPE`]).
-fn woken_sql() -> &'static str {
+pub(crate) fn woken_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
         super::wake_only::alone(WOKEN_SQL, super::wake_source::BARE_FROM, " ei where ", 1)

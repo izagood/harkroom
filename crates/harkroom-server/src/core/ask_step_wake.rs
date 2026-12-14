@@ -40,10 +40,6 @@ pub const STEPS_SQL: &str = "select st->>'id', coalesce(st->>'state', ''), lower
              where l->>'kind' = 'card' and lower(l->>'messageId') = lower($1::text)) \
       order by t.ord limit 8";
 
-/// 담당이 이미 이 글로 깨었는가 — `$1` 계정, `$2` 글(카드 또는 답한 글).
-const HAS_INBOX_SQL: &str =
-    "select exists(select 1 from inbox where account_id = $1::uuid and message_id = $2::uuid)";
-
 pub fn on() -> bool {
     parse_switch(switches::read(&ASK_STEP_WAKE))
 }
@@ -206,9 +202,10 @@ async fn judge(
                         let invokable = visible && may_invoke(&mut *conn, f, &ctx).await?;
                         let mut already = false;
                         if invokable {
+                            // 에이전트의 부름은 깨움 행에 있다(inbox 줄은 옮긴 뒤 지워진다) — 카드 쓴 이와 같은 문장으로 본다.
                             for m in [Some(card_id), skip_if_inbox_for].into_iter().flatten() {
                                 already = already
-                                    || sqlx::query_scalar::<_, bool>(HAS_INBOX_SQL)
+                                    || sqlx::query_scalar::<_, bool>(super::ask::woken_sql())
                                         .bind(&assignee)
                                         .bind(m)
                                         .fetch_one(&mut *conn)

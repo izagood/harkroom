@@ -166,11 +166,12 @@ async fn an_answer_wakes_the_step_assignee_only_when_on() {
     let on = after_answer_with(&mut conn, "t", &first, Some(&author), &human, None, true).await;
     assert_eq!(on.len(), 1);
     assert_eq!(on[0].outcome, Outcome::Woken);
-    assert_eq!(inbox_rows(&admin, &owner, &first).await, 1);
+    // 에이전트의 부름은 깨움 행 하나다 — inbox 줄은 깨움 행으로 옮긴 뒤 지워진다(카드 쓴 이와 같다).
     assert_eq!(wakes(&admin, &owner, &first).await, 1);
+    assert_eq!(inbox_rows(&admin, &owner, &first).await, 0);
     let reason = one(
         &admin,
-        "select reason from inbox where account_id = $1::uuid and message_id = $2::uuid",
+        "select reason from wake where account_id = $1::uuid and message_id = $2::uuid and state <> 'canceled'",
         &[&owner, &first],
     )
     .await;
@@ -178,7 +179,7 @@ async fn an_answer_wakes_the_step_assignee_only_when_on() {
     // 다시 불려도 두 번 깨우지 않는다.
     let again = after_answer_with(&mut conn, "t", &first, Some(&author), &human, None, true).await;
     assert_eq!(again[0].outcome, Outcome::Already);
-    assert_eq!(inbox_rows(&admin, &owner, &first).await, 1);
+    assert_eq!(wakes(&admin, &owner, &first).await, 1);
     assert_eq!(wakes(&admin, &author, &first).await, 1);
 
     // 한 카드가 여러 단계에 이어졌을 때 — 쓴 이가 담당·끝난 단계·채널 밖 담당·사람 담당은 건너뛰고, 같은 담당은 한 번만.
@@ -195,14 +196,13 @@ async fn an_answer_wakes_the_step_assignee_only_when_on() {
             ("s7", Outcome::Repeat),
         ]
     );
-    assert_eq!(inbox_rows(&admin, &owner, &second).await, 1);
     assert_eq!(wakes(&admin, &owner, &second).await, 1);
-    assert_eq!(inbox_rows(&admin, &outsider, &second).await, 0);
+    assert_eq!(wakes(&admin, &outsider, &second).await, 0);
     assert_eq!(inbox_rows(&admin, &other, &second).await, 0);
-    assert_eq!(inbox_rows(&admin, &author, &second).await, 0);
+    assert_eq!(wakes(&admin, &author, &second).await, 0);
 
     // 단계에 이어지지 않은 카드 — 아무 판정도 없다.
     let none = after_answer_with(&mut conn, "t", &loose, Some(&author), &human, None, true).await;
     assert!(none.is_empty());
-    assert_eq!(inbox_rows(&admin, &owner, &loose).await, 0);
+    assert_eq!(wakes(&admin, &owner, &loose).await, 0);
 }
