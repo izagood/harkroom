@@ -15,6 +15,8 @@ use harkroom_server::core::lease_pick as lp;
 use harkroom_server::core::turn_lease::{Issue, Issued, issue};
 use sqlx::PgPool;
 
+const M262: &str = include_str!("../migrations/262_drop_turn_credential_pins.sql");
+
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
     let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()));
     for a in args {
@@ -431,4 +433,59 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
         startup(&st, &bot, &op, &r10).await,
         format!("pool:{pool_line}")
     );
+
+    // ── 11. 262: 턴이 저절로 적은 옛 고정만 지운다. 둘 다 한도인 지금, 옛 고정이 있던 스레드는 정한 줄이
+    //        고정(풀)에서 기본(로컬)으로, 자격이 지워져 빈 옛 고정은 막힘에서 기본으로 바뀐다. 고른 고정은 그대로다.
+    let r11 = called(p, &ch, &owner, &bot).await;
+    let r12 = called(p, &ch, &owner, &bot).await;
+    let r13 = called(p, &ch, &owner, &bot).await;
+    for (root, line, kind) in [
+        (&r11, Some(&pool_line), "turn"),
+        (&r12, None, "turn"),
+        (&r13, Some(&pool_line), "agent"),
+    ] {
+        sqlx::query(
+            "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by_kind) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4)",
+        )
+        .bind(root)
+        .bind(&bot)
+        .bind(line)
+        .bind(kind)
+        .execute(p)
+        .await
+        .unwrap();
+    }
+    let pool_tag = format!("pool:{pool_line}");
+    let local_tag = format!("local:{local}");
+    assert_eq!(startup(&st, &bot, &op, &r11).await, pool_tag);
+    let blocked = startup(&st, &bot, &op, &r12).await;
+    assert!(
+        !blocked.starts_with("pool:") && !blocked.starts_with("local:"),
+        "빈 고정은 막힌다: {blocked}"
+    );
+    // 두 번 돌아도 같다.
+    for _ in 0..2 {
+        sqlx::raw_sql(M262).execute(p).await.unwrap();
+        let left = one(
+            p,
+            "select count(*)::text from thread_agent_credential where set_by_kind = 'turn'",
+            &[],
+        )
+        .await;
+        assert_eq!(left, "0");
+        assert_eq!(startup(&st, &bot, &op, &r11).await, local_tag);
+        assert_eq!(startup(&st, &bot, &op, &r12).await, local_tag);
+        assert_eq!(startup(&st, &bot, &op, &r13).await, pool_tag);
+        assert_eq!(
+            pinned(p, &r5, &bot).await,
+            Some(format!("{local}/human")),
+            "사람 고정은 남는다"
+        );
+        assert_eq!(
+            pinned(p, &r13, &bot).await,
+            Some(format!("{pool_line}/agent")),
+            "에이전트 고정은 남는다"
+        );
+    }
 }
