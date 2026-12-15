@@ -12,6 +12,7 @@ import {
   type PlanChipKind, type PlanPill, type PlanRowKind,
 } from '../lib/threadPlan';
 import { agoLabel } from '../lib/time';
+import { useMinuteTick } from '../lib/useMinuteTick';
 import { PlanStartBox } from './PlanStartBox';
 import { CardMessageLink } from './CardMessageLink';
 import { useHostDocument, viewOf } from '../lib/hostDocument';
@@ -377,6 +378,8 @@ function StepRow({ step, actions, indent = false }: { step: PlanStep; actions: R
   // V7 — 서버가 준 「멈춤?」·「한도 대기」. 끝·막힘이 이긴다(둘 다 안 그린다). 한도 대기 시각 전에는 멈춤?을 숨기고 줄 제목에만 적는다
   // (대기 중의 진전 없음은 당연하다). 서버 멈춤이 있으면 같은 뜻인 「손볼 곳: 멈춤」 태그는 뺀다.
   const hold = kind === 'done' || kind === 'blocked' ? null : readPlanHold(plan.holds?.[step.id]);
+  // 표시가 있는 줄만 1분마다 다시 그린다 — 안 그러면 풀리는 시각이 지나도 「…에 다시」가 그대로 남는다.
+  useMinuteTick(hold !== null);
   const now = Date.now();
   const quota = hold?.quotaWait ?? null;
   const quotaAhead = quota !== null && Date.parse(quota.wakeAt) > now;

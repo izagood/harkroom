@@ -43,7 +43,7 @@ describe('계획판 멈춤?·한도 대기', () => {
     expect(r.getByTestId('plan-stall').textContent).toContain('Stalled?');
     expect(r.getByTestId('plan-stall').className).toContain('border-dashed');
     expect(r.getByTestId('plan-stall-detail').textContent).toContain('no progress ×3');
-    expect(r.getByTestId('plan-stall-detail').textContent).toContain('last progress');
+    expect(r.getByTestId('plan-stall-detail').textContent).toContain('since ');
     expect(r.getByTestId('plan-stall-card')).toBeTruthy();
     expect(r.getByTestId('plan-row').hasAttribute('data-stall')).toBe(true);
     expect(r.queryByTestId('plan-quota')).toBeNull();

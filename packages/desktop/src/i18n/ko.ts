@@ -2285,7 +2285,7 @@ export const ko = {
   'ask.loopStall.why.root': '진전 없음',
   'ask.loopStall.why.delegated': '넘긴 쪽({who})에 알린 뒤에도 진전 없음',
   'ask.loopStall.why.delegatedNoWho': '넘긴 쪽에 알린 뒤에도 진전 없음',
-  'ask.loopStall.why.last': '마지막 진전 {at} ({ago} 전)',
+  'ask.loopStall.why.last': '{at}부터 ({ago}째)',
   'message.mentionDenied': '{handles} — 부르지 않았다. 부를 수 있는 범위 밖이다. 그 에이전트의 소유자에게 물어라.',
   'message.mentionDeniedNone': '{handles} — 부르지 않았다. 사람이 시킨 턴이 아니어서 빌릴 권한이 없다. 필요하면 사람이 직접 부른다.',
   'message.mentionDeniedDenied': '{handles} — 부르지 않았다. 이 턴을 시킨 사람 권한으로도 부를 수 없다. 그 에이전트의 소유자에게 물어라.',
@@ -3330,7 +3330,7 @@ export const ko = {
   // V7 — 서버가 잰 「멈춤?」(진전 없는 회차가 서 있는 단계)과 「한도 대기」(풀리는 시각까지 기다리는 단계). 추정이라 물음표가 붙는다.
   'plan.stall.tag': '멈춤?',
   'plan.stall.idle': '{n}회째 진전 없음',
-  'plan.stall.since': '마지막 진전 {at}',
+  'plan.stall.since': '{at}부터',
   'plan.stall.card': '멈춤 카드',
   'plan.stall.hiddenByQuota': '멈춤? {n}회째 진전 없음 — 한도 대기 중이라 숨김',
   'plan.quota.quota': '구독 한도 대기',

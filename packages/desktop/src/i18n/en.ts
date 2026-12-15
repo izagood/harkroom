@@ -3831,9 +3831,9 @@ export const en = {
   'ask.loopStall.closeHint': "Closes this objective's work without waking the agent",
   'ask.loopStall.why': 'Why',
   'ask.loopStall.why.root': 'No progress',
-  'ask.loopStall.why.delegated': 'No progress even after telling {who}, who handed it over',
-  'ask.loopStall.why.delegatedNoWho': 'No progress even after telling whoever handed it over',
-  'ask.loopStall.why.last': 'last progress {at} ({ago} ago)',
+  'ask.loopStall.why.delegated': 'No progress even after notifying {who}, who handed this off',
+  'ask.loopStall.why.delegatedNoWho': 'No progress even after notifying whoever handed this off',
+  'ask.loopStall.why.last': 'since {at} ({ago})',
   /** 호출 범위 밖(스펙 2026-09-20 §6). 누가 부를 수 있는지는 그 에이전트의 소유자가 정한다. */
   'message.mentionDenied': 'Did not call {handles} — outside who may invoke them. Ask the owner of that agent.',
   /** 호출 권한 재설계 4단계 — 에이전트 글이 막힌 이유(`mentionDeniedPrincipal`). 상한 숫자는 서버 값이라 넣지 않는다. */
@@ -5263,7 +5263,7 @@ export const en = {
   'plan.dispose.chipTitle': 'Steps nothing is holding — press to visit each',
   'plan.stall.tag': 'Stalled?',
   'plan.stall.idle': 'no progress ×{n}',
-  'plan.stall.since': 'last progress {at}',
+  'plan.stall.since': 'since {at}',
   'plan.stall.card': 'Stall card',
   'plan.stall.hiddenByQuota': 'Stalled? ×{n} — hidden while waiting on a limit',
   'plan.quota.quota': 'Plan limit',
