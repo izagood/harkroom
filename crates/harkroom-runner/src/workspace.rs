@@ -6,7 +6,9 @@
 //!   (`avcs workspace project <이름> --out <폴더>`, cwd = 저장소). 이미 있는 폴더면 다시 부르지 않는다. 저장소가 avcs 가 아니면
 //!   (`not an AVCS repo`) 격리 없이 저장소 폴더를 쓴다. 그 밖의 실패·폴더 자리에 파일이 있는 경우는 오류다.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
@@ -77,6 +79,23 @@ pub fn resolve_workspace_dir(
         return Ok(PathBuf::from(repo));
     }
     Err(format!("avcs workspace project 실패: {stderr}"))
+}
+
+/// 턴 키 → 그 턴이 **실제로 쓰는** 작업 폴더. 멘션 부품을 지을 때 적고(`RunnerMaker::call_inputs`), 같은 프로세스의 다른 자리
+/// (작업 폴더 지문)가 읽는다. 세션 기록(`sessions.json`)은 보통 멘션 턴이 쓰지 않아 이 물음에 답하지 못한다.
+#[derive(Debug, Default)]
+pub struct TurnFolders(Mutex<HashMap<String, PathBuf>>);
+
+impl TurnFolders {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, PathBuf>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    pub fn note(&self, turn_key: &str, dir: PathBuf) {
+        self.map().insert(turn_key.to_string(), dir);
+    }
+    pub fn get(&self, turn_key: &str) -> Option<PathBuf> {
+        self.map().get(turn_key).cloned()
+    }
 }
 
 /// 실물 [`Exec`].

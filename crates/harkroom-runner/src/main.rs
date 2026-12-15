@@ -742,23 +742,8 @@ fn install_cleanup_report(maker: &RunnerMaker<Link>, clients: &Arc<AgentClients<
     let store = maker.store();
     let (send_c, ws_store, del_store) =
         (Arc::clone(clients), Arc::clone(&store), Arc::clone(&store));
-    // N2 — 작업 폴더 지문의 범위: 그 스레드의 작업 폴더(세션 레코드) + 그 스레드의 턴이 만든 worktree(상태 폴더의 목록 파일).
-    let (mark_store, mark_state, mark_home) = (
-        Arc::clone(&store),
-        state.clone(),
-        home.to_string_lossy().into_owned(),
-    );
-    harkroom_runner::workdir_mark::install(Box::new(move |k| {
-        harkroom_runner::workdir_mark::Scope {
-            base: mark_store
-                .get(k)
-                .map(|r| std::path::PathBuf::from(r.workspace_dir))
-                .into_iter()
-                .collect(),
-            store: Some(harkroom_runner::workdir_mark::store_file(&mark_state, k)),
-            home: mark_home.clone(),
-        }
-    }));
+    // N2 — 작업 폴더 지문의 범위: 그 턴이 실제로 쓰는 작업 폴더 + 그 스레드의 턴이 만든 worktree(상태 폴더의 목록 파일).
+    harkroom_runner::workdir_mark::install(maker.mark_resolver());
     let (del_root, del_base) = (accounts_root.clone(), base.clone());
     let reporter = cr::CleanupReporter::new(cr::CleanupDeps {
         send: Box::new(move |r| send_c.rest().report_cleanup(r)),
