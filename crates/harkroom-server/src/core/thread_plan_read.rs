@@ -363,6 +363,55 @@ pub(crate) async fn linked_map(
     Ok(linked_view(doc, &facts).0)
 }
 
+/// V7 — 그 스레드의 단계 표시(`holds`) JSON. 실을 것이 없거나 읽기가 실패하면 `None`(실패는 한 줄 남긴다). `on` 은 그 에이전트의 표시를 싣는가와
+/// 시험 값인가다(운영은 [`super::plan_hold_marks::on_for`] — 스위치와 떼어 시험한다).
+pub async fn hold_marks(
+    pool: &PgPool,
+    root_id: &str,
+    doc: &Value,
+    on: fn(Option<&str>) -> (bool, bool),
+) -> Option<String> {
+    use super::plan_hold_marks as marks;
+    let stalls: Vec<marks::StallRow> = sqlx::query_as(marks::STALLS_SQL)
+        .bind(root_id)
+        .fetch_all(pool)
+        .await
+        .inspect_err(|e| eprintln!("[plan.holds] stalls read failed root={root_id}: {e}"))
+        .ok()?;
+    let quota: Vec<marks::QuotaRow> = sqlx::query_as(marks::QUOTA_SQL)
+        .bind(root_id)
+        .fetch_all(pool)
+        .await
+        .inspect_err(|e| eprintln!("[plan.holds] quota read failed root={root_id}: {e}"))
+        .ok()?;
+    let delegates: Vec<marks::DelegateRow> = if quota.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(marks::STEP_DELEGATES_SQL)
+            .bind(root_id)
+            .fetch_all(pool)
+            .await
+            .inspect_err(|e| eprintln!("[plan.holds] delegates read failed root={root_id}: {e}"))
+            .ok()?
+    };
+    let (stalls, quota) = marks::keep_on(stalls, quota, on);
+    for e in marks::read_events(root_id, &stalls, &quota, on) {
+        let key = format!(
+            "{}:{root_id}:{}:{}",
+            marks::KIND_PLAN_HOLD_READ,
+            e.account_id.as_deref().unwrap_or(""),
+            e.detail
+                .as_ref()
+                .and_then(|d| d["outcome"].as_str())
+                .unwrap_or(""),
+        );
+        if super::measure::due(key, marks::READ_NOTE_EVERY) {
+            super::measure::record(e);
+        }
+    }
+    marks::view_json(doc, &stalls, &quota, &delegates)
+}
+
 /// 루트·가시성 판정을 **지난 뒤**의 답 몸통 `{"plan":view|null}` — REST GET 과 MCP `thread.plan` 읽기(S5.4 A4a)가 같이 쓴다.
 /// TS `getThreadPlan` → `threadPlanView(pool, row, viewer)`. DB 오류는 그대로 돌려준다(REST 는 500, MCP 는 TS 로 넘긴다).
 pub async fn plan_view_json(
@@ -449,6 +498,15 @@ pub async fn plan_view_json_hub(
     } else {
         String::new()
     };
+    // V7 — 단계의 「멈춤?」·「한도 대기」 표시. 스위치가 닿는 담당이 없으면 읽지 않는다. 읽기가 실패해도 계획 답은 그대로 낸다.
+    let holds = if super::plan_hold_marks::worth_reading(&doc, super::plan_hold_marks::on_for) {
+        hold_marks(pool, root_id, &doc, super::plan_hold_marks::on_for)
+            .await
+            .map(|j| format!(r#","holds":{j}"#))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let derived = derive_plan(&doc, &map);
     let humans = human_assignees(pool, &doc).await;
     let dag = plan_seats::derive_dag(
@@ -462,7 +520,7 @@ pub async fn plan_view_json_hub(
     );
     // 옛 키는 그 자리 그대로, 새 키(`seats`·`criticalPath`, 진행률의 `queued`)는 뒤에 붙는다.
     Ok(format!(
-        r#"{{"plan":{{"rootId":{},"channelId":{},"doc":{doc_text},"rev":{rev},"updatedAt":{},"updatedBy":{},"flagged":{flagged},"derived":{},"progress":{},"linked":{linked},"auto":{auto}{undisposed},"seats":{},"criticalPath":{}}}}}"#,
+        r#"{{"plan":{{"rootId":{},"channelId":{},"doc":{doc_text},"rev":{rev},"updatedAt":{},"updatedBy":{},"flagged":{flagged},"derived":{},"progress":{},"linked":{linked},"auto":{auto}{undisposed},"seats":{},"criticalPath":{}{holds}}}}}"#,
         q(&root),
         q(&chan),
         q(&updated_at),

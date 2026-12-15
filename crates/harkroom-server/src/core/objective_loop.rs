@@ -1046,21 +1046,39 @@ pub async fn post_card(
 ) -> sqlx::Result<bool> {
     let audience = audience_for(&st.write, &s.channel_id).await?.to_json();
     let is_dm = channel_is_dm(&st.write, &s.channel_id).await?;
+    let mut body = match card {
+        Card::Root => stall::card_body(&goal_text(s), idle),
+        Card::Delegated => stall::delegated_card_body(&goal_text(s), idle),
+    };
+    let mut meta = match card {
+        Card::Root => stall::card_meta(work_id, s.round, idle),
+        Card::Delegated => stall::delegated_card_meta(work_id, s.round, idle),
+    };
+    // V7 — 까닭 한 줄. 스위치가 꺼져 있으면 카드는 전과 같다. 마지막 진전 시각을 못 읽으면 까닭만 싣는다.
+    if super::plan_hold_marks::on_for(Some(agent)).0 {
+        let reason = match card {
+            Card::Root => stall::REASON_NO_PROGRESS,
+            Card::Delegated => stall::REASON_NO_PROGRESS_TOLD,
+        };
+        let why: Option<(i64, Option<String>)> = sqlx::query_as(stall::WHY_SQL)
+            .bind(work_id)
+            .fetch_optional(&st.write)
+            .await
+            .ok()
+            .flatten();
+        let (since, lead) = why.map_or((None, None), |(at, lead)| (Some(iso_ms(at)), lead));
+        body = format!("{body} · {}", stall::reason_line(reason));
+        meta = stall::with_reason(meta, reason, since.as_deref(), lead.as_deref());
+    }
     let input = PostBody {
-        body: match card {
-            Card::Root => stall::card_body(&goal_text(s), idle),
-            Card::Delegated => stall::delegated_card_body(&goal_text(s), idle),
-        },
+        body,
         attachment_ids: Vec::new(),
         thread_root: Some(thread.to_owned()),
         also_in_channel: false,
     };
     let origin = Origin {
         ui: None,
-        meta: match card {
-            Card::Root => stall::card_meta(work_id, s.round, idle),
-            Card::Delegated => stall::delegated_card_meta(work_id, s.round, idle),
-        },
+        meta,
         server_notice: true,
         no_mentions: true,
         ..Origin::default()

@@ -3,7 +3,7 @@ import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, readAskMeta, read
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames } from '../lib/accountNames';
 import { getController } from '../state/controller';
-import { useT } from '../i18n/useT';
+import { useLocale, useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
 import { cardContextText, MandateLineBody, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
 import { messageLinkFromMeta } from '../lib/link';
@@ -13,6 +13,7 @@ import { serverCardClose } from '../lib/cardClose';
 import { askHoldable } from '../lib/askHold';
 import { HoldLine } from './HoldLine';
 import { isSendEnter } from '../lib/enterSend';
+import { quietSpanLabel, stallClockLabel } from '../lib/threadPlan';
 import type { SectionId } from './settings/sections';
 
 /**
@@ -54,6 +55,9 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const myId = useActiveStore((s) => s.me?.id ?? null);
   // 이름 쪽만 구독한다 — 상태·아바타 이벤트에 행마다 다시 그려지지 않도록(`lib/accountNames`).
   const accounts = useActiveStore(selectAccountNames);
+  const locale = useLocale();
+  // 넘긴 쪽 이름 — 모르는 계정이면 이름 없는 문장으로 물러난다.
+  const stallLead = stall?.leadId && Object.hasOwn(accounts, stall.leadId) ? accounts[stall.leadId]?.handle ?? null : null;
   const ask = readAskMeta(message.meta);
   // 카드를 닫은 사람 글(A′). 같은 채널 목록에서 찾는다 — 못 찾으면 인용 줄만 빠진다.
   // **같은 스레드의 지워지지 않은 글만** 인용한다: id 가 다른 스레드를 가리키거나 그 글이
@@ -216,6 +220,22 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
         )}
         {replied && closedByName && <span className="text-meta text-fg-subtle">{closedByName}</span>}
       </div>
+      {/* V7 — 멈춘 까닭 한 줄. 고르기 전에 읽히게 물음 위에 둔다. 회차 상한 카드는 머리가 이미 까닭이라 싣지 않는다. */}
+      {stall?.reason && !stall.cap && !superseded && (
+        <p data-testid="ask-loop-stall-why" data-reason={stall.reason} className="mx-3 mt-1 flex flex-wrap items-baseline gap-x-1.5 border-l-[3px] border-dashed border-warning py-0.5 pl-1.5 text-meta text-fg">
+          <span className="whitespace-nowrap font-semibold text-warning"><span aria-hidden="true">⏸ </span>{t('ask.loopStall.why')}</span>
+          <span>
+            {stall.reason === 'no_progress' ? t('ask.loopStall.why.root')
+              : stallLead ? t('ask.loopStall.why.delegated', { who: `@${stallLead}` }) : t('ask.loopStall.why.delegatedNoWho')}
+          </span>
+          {stall.since && (
+            <span className="text-fg-muted">
+              <span aria-hidden="true">· </span>
+              {t('ask.loopStall.why.last', { at: stallClockLabel(Date.parse(stall.since), Date.now(), locale), ago: quietSpanLabel(Date.parse(stall.since), Date.now(), locale) })}
+            </span>
+          )}
+        </p>
+      )}
       {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : ask.prompt}</p>}
       {stallGoalId && (
         <p className="px-3 pt-0.5 text-meta">

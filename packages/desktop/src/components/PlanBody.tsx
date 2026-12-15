@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { readPlanHold } from '@harkroom/shared';
 import type { PlanGroup, PlanStep, ThreadPlanProgress, ThreadPlanUndisposed, ThreadPlanView } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
@@ -11,6 +12,7 @@ import {
   type PlanChipKind, type PlanPill, type PlanRowKind,
 } from '../lib/threadPlan';
 import { agoLabel } from '../lib/time';
+import { useMinuteTick } from '../lib/useMinuteTick';
 import { PlanStartBox } from './PlanStartBox';
 import { CardMessageLink } from './CardMessageLink';
 import { useHostDocument, viewOf } from '../lib/hostDocument';
@@ -373,7 +375,18 @@ function StepRow({ step, actions, indent = false }: { step: PlanStep; actions: R
   const attnKey = `attn:${step.id}`;
   const attnOpen = !!whyOpen[attnKey];
   const locale = useLocale();
-  const attn = actions.attn.has(step.id) ? plan.undisposed?.[step.id] : undefined;
+  // V7 — 서버가 준 「멈춤?」·「한도 대기」. 끝·막힘이 이긴다(둘 다 안 그린다). 한도 대기 시각 전에는 멈춤?을 숨기고 줄 제목에만 적는다
+  // (대기 중의 진전 없음은 당연하다). 서버 멈춤이 있으면 같은 뜻인 「손볼 곳: 멈춤」 태그는 뺀다.
+  const hold = kind === 'done' || kind === 'blocked' ? null : readPlanHold(plan.holds?.[step.id]);
+  // 표시가 있는 줄만 1분마다 다시 그린다 — 안 그러면 풀리는 시각이 지나도 「…에 다시」가 그대로 남는다.
+  useMinuteTick(hold !== null);
+  const now = Date.now();
+  const quota = hold?.quotaWait ?? null;
+  const quotaAhead = quota !== null && Date.parse(quota.wakeAt) > now;
+  const stalled = hold?.stall ?? null;
+  const showStall = stalled !== null && !quotaAhead;
+  const disposed = actions.attn.has(step.id) ? plan.undisposed?.[step.id] : undefined;
+  const attn = stalled && disposed?.shape === 'idle' ? undefined : disposed;
   const targets = stepGoTargets(step);
   const startState = human ? stepStartState(plan, step, me, (id) => accounts[id]?.kind === 'human') : 'none';
   const note = started[step.id];
@@ -395,6 +408,9 @@ function StepRow({ step, actions, indent = false }: { step: PlanStep; actions: R
       className={`rounded-row ${indent ? 'ml-5' : ''} ${flash === step.id ? 'ring-2 ring-accent' : ''} ${kind === 'blocked' ? 'bg-danger-surface' : ''}`}>
       <div data-testid="plan-row" role={press ? 'button' : undefined} tabIndex={press ? 0 : undefined} onClick={onRowClick}
         onKeyDown={(e) => { if (press && e.key === 'Enter' && e.target === e.currentTarget) press(); }}
+        data-stall={showStall ? '' : undefined}
+        title={stalled && quotaAhead ? t('plan.stall.hiddenByQuota', { n: stalled.idle }) : undefined}
+        style={showStall ? STALL_BAND : undefined}
         className={`group flex items-start gap-2 rounded-row px-1.5 py-1 ${press ? 'cursor-pointer hover:bg-surface-sunken' : ''}`}>
         <PlanMark kind={kind} />
         <div className="min-w-0 flex-1">
@@ -410,6 +426,35 @@ function StepRow({ step, actions, indent = false }: { step: PlanStep; actions: R
           <RowParts parts={[
             kind === 'done' && <span className="font-semibold text-success">{t('plan.row.done')}</span>,
             kind === 'active' && <span className="font-semibold text-state-active">{t('plan.state.active')}</span>,
+            // 한도 대기(시각 전) — 사람이 손댈 일이 아니라 시계를 기다린다: 진행과 같은 파랑, 실선.
+            quota && quotaAhead && (
+              <span data-testid="plan-quota" data-wait={quota.wait} className="inline-flex items-center gap-x-0.5 whitespace-nowrap rounded-row border border-state-active bg-state-active-surface px-1 font-semibold text-state-active">
+                <ClockIcon />{quota.wait === 'key_cap' ? t('plan.quota.key_cap') : t('plan.quota.quota')}
+              </span>
+            ),
+            quota && quotaAhead && <span data-testid="plan-quota-at" className="text-state-active">{t('plan.quota.at', { at: stallClockLabel(Date.parse(quota.wakeAt), now, locale) })}</span>,
+            // 멈춤? — 서버가 잰 추정이라 점선·물음표다(판정인 손볼 곳·막힘은 실선).
+            showStall && stalled && (
+              <span data-testid="plan-stall" className="inline-flex items-center gap-x-0.5 whitespace-nowrap rounded-row border border-dashed border-warning px-1 font-semibold text-warning">
+                <PauseIcon />{t('plan.stall.tag')}
+              </span>
+            ),
+            showStall && stalled && (
+              <span data-testid="plan-stall-detail" className="inline-flex flex-wrap gap-x-1 text-warning">
+                <span>{t('plan.stall.idle', { n: stalled.idle })}</span>
+                <span aria-hidden="true">·</span>
+                <span>{t('plan.stall.since', { at: stallClockLabel(Date.parse(stalled.since), now, locale) })}</span>
+              </span>
+            ),
+            showStall && stalled?.cardId && (
+              <CardMessageLink messageId={stalled.cardId} testId="plan-stall-card" className="underline decoration-dotted underline-offset-2">{t('plan.stall.card')}</CardMessageLink>
+            ),
+            // 시각이 지난 한도 대기 — 흐린 점선으로 내려앉는다(서버가 예약을 거두면 사라진다).
+            quota && !quotaAhead && (
+              <span data-testid="plan-quota-past" className="inline-flex items-center gap-x-0.5 whitespace-nowrap rounded-row border border-dotted border-state-waiting px-1 text-fg-muted">
+                <ClockIcon />{t('plan.quota.past', { at: stallClockLabel(Date.parse(quota.wakeAt), now, locale) })}
+              </span>
+            ),
             // 판정이라 실선이다. 경고색 하나만 쓴다 — 단계 상태색(진행 파랑·막힘 빨강)은 그대로 둔다.
             attn && (
               <button type="button" data-testid="plan-attn-toggle" data-shape={attn.shape} aria-expanded={attnOpen} onClick={() => toggleWhy(attnKey)}
@@ -616,6 +661,30 @@ function Waiting({ ids, fromGroupId, actions, goTo, indent = false }: {
  * 둘째 줄의 조각들. 구분점은 **조각 사이에만** 두고 **앞 조각 끝에** 붙인다 — 좁은 폭에서 줄이 바뀌어도 새 줄이
  * 「· @builder」처럼 구분점으로 시작하지 않게(까닭 상자 신호 줄과 같은 규칙). 링크 밑줄에도 섞이지 않는다.
  */
+/** 「멈춤?」 줄의 왼쪽 점선 띠(3px) — 색을 못 가려도 보이는 무늬다. 장식이라 글은 태그가 읽는다. */
+const STALL_BAND = {
+  backgroundImage: 'repeating-linear-gradient(180deg, var(--color-warning) 0 4px, transparent 4px 7px)',
+  backgroundSize: '3px 100%', backgroundRepeat: 'no-repeat', backgroundPosition: 'left top',
+} as const;
+
+function PauseIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 12 12" className="h-3 w-3 shrink-0">
+      <rect x="2.5" y="2" width="2.4" height="8" rx="1" fill="currentColor" />
+      <rect x="7.1" y="2" width="2.4" height="8" rx="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+function ClockIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 12 12" className="h-3 w-3 shrink-0">
+      <circle cx="6" cy="6" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M6 3.4V6l1.9 1.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function RowParts({ parts }: { parts: ReactNode[] }) {
   const shown = parts.filter(Boolean);
   if (!shown.length) return null;

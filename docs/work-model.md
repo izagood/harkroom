@@ -85,11 +85,12 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_REPORT_ACK` | 꺼짐 | `on` 이면 담당의 보고로 「보고됨」이 된 위임 의무를, 그 보고가 선 뒤에 시작한 위임자의 턴이 끝날 때 「받음」으로 닫는다(취소·실패 글로 끝난 턴, 그 턴이 같은 담당에게 새 위임을 낸 의무는 그대로). 닫힌 까닭은 위임자 닫기와 같은 `delegator_close` 이고 측정 `delegation.report_ack` 로 가른다. 꺼져 있어도 닫혔을 건수는 그 측정에 남는다(`detail.mode`). **켜기 전에 `HARKROOM_LATE_REPORT_NOTIFY=on` 을 먼저 켠다** — 닫힌 뒤 담당의 후속 보고는 늦은 보고 길로만 위임자에게 닿아서, 그 스위치가 꺼져 있으면 조용히 닿지 않는다. 켜져 있어도 닫힌 지 6시간(`LATE_REPORT_WINDOW_SEC`)을 넘은 후속은 닿지 않는다. 등록부(`core/switches.rs`)로 읽고 등급은 카드다 |
 | `HARKROOM_WORK_COST` | 꺼짐 | `on` 이면 작업 나무 읽기(`GET /threads/{rootId}/work`)가 작업 행마다 그 작업의 턴이 쓴 토큰·턴 시간 합(`cost` — `turns`·`input`·`output`·`cacheRead`·`cacheWrite`·`weighted`·`durationMs`)을, 뿌리 행에는 나무 전체의 합(`treeCost`)을 싣는다. 토큰 줄(측정 `turn.tokens`)이 없는 작업에는 칸이 없다. **보여 주기만 한다** — 이 수로 멈추거나 거절하지 않는다. 토큰 수는 러너가 턴 끝에 말한 값이고 임대 하나에 한 줄만 센다. `weighted` 는 고정 비율(input 1 · output 5 · cacheWrite 1.25 · cacheRead 0.1)이고 단가가 아니다. 읽기 역할에 `measure_event` SELECT 가 없으면 켜도 칸이 안 실린다(기동 로그 `work cost off`) |
 | `HARKROOM_LEASE_HANDOVER` | 꺼짐 | `on` 이면 박동이 끊긴 턴 임대를 다른 오퍼레이터에게 다시 줄 수 있다. 셋이 모두 참일 때만이다: 앞 임대의 박동이 6분 넘게 끊김 · 묻는 오퍼레이터가 그 에이전트·스레드의 살아 있는 잡은 줄을 쥠 · 그 스레드에 묻는 러너만 살아 있는 스레드 임대를 쥠. 앞 임대는 같은 트랜잭션에서 끝나고, 그 임대의 늘리기는 404 `lease_superseded` 로 답한다. 부름당 임대 상한(3개)은 그대로다. 잡은 줄은 좁히는 조건으로만 읽는다 — 없거나 못 읽으면 지금처럼 `lease_used`. 쓰기 역할이 `work_claim`·`work`·`agent_thread_claim` 을 읽지 못하면 켜도 넘기지 않는다(기동 로그 `lease handover off`). 등급은 카드 |
+| `HARKROOM_PLAN_HOLD_MARKS` | 꺼짐 | `on` 이면 ① 계획판 읽기(`GET /threads/{rootId}/plan`·MCP `thread.plan` 읽기)가 끝나지 않은 단계마다 `holds` 칸을 덧붙인다 — `stall`(그 단계로 넘긴 일에 진전 없는 회차가 서 있다: 회차 수 `idle`·마지막 진전 시각 `since`·열린 멈춤 카드 `cardId`)과 `quotaWait`(그 단계의 담당이 한도 대기 예약으로 기다린다: 다시 도는 시각 `wakeAt`·갈래 `wait` = `key_cap` \| `quota`) ② 새로 서는 멈춤 카드의 본문 끝과 표지(`meta.loopStall`)에 까닭(`reason` = `no_progress` \| `no_progress_told`)과 마지막 진전 시각(`since`)이 실린다. **보여 주기만 한다** — 이 표시로 누구를 부르거나 계획을 고치지 않는다. 단계가 안 적힌 일(뿌리 작업 등)의 멈춤은 어느 단계인지 몰라 싣지 않는다. 표시를 못 읽으면 계획 답은 표시 없이 나간다. 스위치의 주체는 보는 사람이 아니라 그 표시가 걸린 에이전트다 |
 | `HARKROOM_WORK_PULL` · `HARKROOM_WORK_RUN` | 꺼짐 | 오퍼레이터가 작업판에서 좁히지 않고 일을 잡아 가는 길과 그 상태 적기 |
 
 모두 서버가 읽는다(`HARKROOM_WORK_PULL` 은 오퍼레이터도 같은 이름으로 읽고, 양쪽이 다 켜져야 돈다).
 
-`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY`·`HARKROOM_NO_PROGRESS_WAKE`·`HARKROOM_ASK_STEP_WAKE`·`HARKROOM_REPORT_ACK`·`HARKROOM_WORK_COST`·`HARKROOM_STALL_LADDER` 아홉은 스위치 등록부(`core/switches.rs`)의
+`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY`·`HARKROOM_NO_PROGRESS_WAKE`·`HARKROOM_ASK_STEP_WAKE`·`HARKROOM_REPORT_ACK`·`HARKROOM_WORK_COST`·`HARKROOM_STALL_LADDER`·`HARKROOM_PLAN_HOLD_MARKS` 열은 스위치 등록부(`core/switches.rs`)의
 읽기 함수 하나로 읽는다. 등록부는 키·받는 값·기본값·등급(시험을 통과하면 사람 카드 없이 켜도 되는가 — `HARKROOM_CRED_NO_BUSY`·`HARKROOM_REPORT_ACK`·`HARKROOM_LEASE_HANDOVER` 셋이 카드)을 적는다.
 
 값의 출처는 둘이고 차례는 **스위치 표(`switch_value`) → env → 기본값**이다.
@@ -118,6 +119,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_NO_PROGRESS_WAKE` → `on` | 시험 계정이 넘긴 위임에서 담당의 진행 소식이 시험 계정을 깨우지 않음(`delegation.update` 의 `woke = false`) · 담당의 결과 글은 그대로 깨움(`news = result`) | 30분 |
 | `HARKROOM_ASK_STEP_WAKE` → `on` | 남이 세운 카드에 사람이 답해, 시험 계정이 담당인 안 끝난 단계로 깸(`ask.step_wake` 의 `outcome = woken`) · 끝난 단계로는 깨우지 않음(`outcome = done`) | 6시간 |
 | `HARKROOM_WORK_COST` → `on` | 작업 나무 읽기에서 시험 계정이 담당인 작업에 비용 칸이 실림(`work.cost_read` 의 `outcome = attached`) · 토큰 줄이 아직 없는 작업은 칸 없이 답함(`outcome = bare`) | 6시간 |
+| `HARKROOM_PLAN_HOLD_MARKS` → `on` | 계획판 읽기에서 시험 계정의 진전 없는 단계가 「멈춤?」 표시로 실림(`plan.hold_read` 의 `outcome = stall`). 한도 대기 표시는 실제 한도에 닿아야 서므로 조건에 없다 | 6시간 |
 
 시험 값이 닿는 주체는 스위치마다 다르다: 진행 소식 깨움은 **위임자**, 카드 답 깨움은 **단계 담당**, 작업 비용은 **작업 담당**이 시험 계정일 때다. `work.cost_read` 는 시험 값이 닿은 읽기에만 남고, 못 읽은 답은 `failed` 로 적혀 조건을 채우지 않는다. 카드 답 깨움은 사람의 답 한 번, 작업 비용은 사람이 데스크톱에서 그 스레드를 여는 것이 든다(에이전트 도구에는 그 읽기가 없다).
 
