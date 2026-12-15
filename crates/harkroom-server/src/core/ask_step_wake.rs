@@ -40,8 +40,11 @@ pub const STEPS_SQL: &str = "select st->>'id', coalesce(st->>'state', ''), lower
              where l->>'kind' = 'card' and lower(l->>'messageId') = lower($1::text)) \
       order by t.ord limit 8";
 
-pub fn on() -> bool {
-    parse_switch(switches::read(&ASK_STEP_WAKE))
+/// 그 담당에게 유효한 스위치와, 그 값이 시험 범위 줄에서 왔는가([`switches::read_traced`]). 이 스위치가 바꾸는 것은 담당의 깨움이라
+/// 주체는 담당이다 — 계획판에 적힌 담당이고, 값이 켬이어도 깨움 문(에이전트·채널 보임·답한 사람이 부를 수 있음)은 그대로 지나야 한다.
+pub fn switch_for(assignee: &str) -> (bool, bool) {
+    let r = switches::read_traced(&ASK_STEP_WAKE, is_uuid(assignee).then_some(assignee));
+    (parse_switch(r.value), r.trial)
 }
 
 /// `on` 만 켬이다.
@@ -146,10 +149,20 @@ pub struct Judged {
     pub channel: String,
     pub root: String,
     pub outcome: Outcome,
+    /// 그 담당에게 유효했던 스위치.
+    pub on: bool,
+    /// 그 값이 시험 범위 줄에서 왔는가.
+    pub trial: bool,
 }
 
-/// 측정 한 줄(순수) — id·갈래뿐이다.
-pub fn event(card_id: &str, j: &Judged, on: bool) -> measure::Event {
+/// 측정 한 줄(순수) — id·갈래뿐이다. 스위치 값이 시험 범위 줄에서 왔을 때만 시험 표지를 붙인다.
+pub fn event(card_id: &str, j: &Judged) -> measure::Event {
+    let mut detail = json!({
+        "outcome": j.outcome.name(), "step": j.step, "mode": if j.on { "on" } else { "off" },
+    });
+    if j.trial {
+        detail[super::switch_trial::TRIAL_MARK] = json!(true);
+    }
     measure::Event {
         kind: KIND_ASK_STEP_WAKE,
         account_id: j.assignee.clone(),
@@ -157,9 +170,7 @@ pub fn event(card_id: &str, j: &Judged, on: bool) -> measure::Event {
         thread_root_id: Some(j.root.clone()),
         ref_id: Some(card_id.to_owned()),
         value: Some(i64::from(j.outcome.eligible())),
-        detail: Some(json!({
-            "outcome": j.outcome.name(), "step": j.step, "mode": if on { "on" } else { "off" },
-        })),
+        detail: Some(detail),
     }
 }
 
@@ -170,7 +181,7 @@ async fn judge(
     author: Option<&str>,
     actor: &str,
     skip_if_inbox_for: Option<&str>,
-    on: bool,
+    switch: impl Fn(&str) -> (bool, bool),
 ) -> sqlx::Result<Vec<Judged>> {
     let rows: Vec<(Option<String>, String, String, String, String)> = sqlx::query_as(STEPS_SQL)
         .bind(card_id)
@@ -179,6 +190,7 @@ async fn judge(
     let mut out = Vec::with_capacity(rows.len());
     let mut seen: Vec<String> = Vec::new();
     for (step, state, assignee, channel, root) in rows.into_iter().take(MAX_STEPS) {
+        let (on, trial) = switch(&assignee);
         let outcome = match early(&state, &assignee, author, actor, &seen) {
             Some(o) => o,
             None => {
@@ -223,6 +235,8 @@ async fn judge(
             channel,
             root,
             outcome,
+            on,
+            trial,
         });
     }
     Ok(out)
@@ -237,13 +251,22 @@ pub async fn after_answer(
     actor: &str,
     skip_if_inbox_for: Option<&str>,
 ) {
-    let on = on();
-    for j in after_answer_with(conn, label, card_id, author, actor, skip_if_inbox_for, on).await {
-        measure::record(event(card_id, &j, on));
+    for j in after_answer_with(
+        conn,
+        label,
+        card_id,
+        author,
+        actor,
+        skip_if_inbox_for,
+        switch_for,
+    )
+    .await
+    {
+        measure::record(event(card_id, &j));
     }
 }
 
-/// [`after_answer`] 의 몸통 — 스위치 값을 받는다(시험이 켬·꺼짐을 같은 프로세스에서 본다). 측정은 남기지 않는다.
+/// [`after_answer`] 의 몸통 — 스위치 읽기(담당 → (켬, 시험 값인가))를 받는다(시험이 켬·꺼짐을 같은 프로세스에서 본다). 측정은 남기지 않는다.
 pub async fn after_answer_with(
     conn: &mut PgConnection,
     label: &str,
@@ -251,7 +274,7 @@ pub async fn after_answer_with(
     author: Option<&str>,
     actor: &str,
     skip_if_inbox_for: Option<&str>,
-    on: bool,
+    switch: impl Fn(&str) -> (bool, bool),
 ) -> Vec<Judged> {
     if !is_uuid(card_id) {
         return Vec::new();
@@ -259,7 +282,7 @@ pub async fn after_answer_with(
     // 읽기 실패(권한 없음 등)가 바깥 tx 를 망가뜨리지 않게 SAVEPOINT 안에서 — 실패하면 그 묶음만 되돌아간다.
     let judged: sqlx::Result<Vec<Judged>> = async {
         let mut sp = conn.begin().await?;
-        let v = judge(&mut sp, card_id, author, actor, skip_if_inbox_for, on).await?;
+        let v = judge(&mut sp, card_id, author, actor, skip_if_inbox_for, switch).await?;
         sp.commit().await?;
         Ok(v)
     }
@@ -366,14 +389,16 @@ mod tests {
 
     #[test]
     fn event_carries_ids_and_branch_only() {
-        let j = Judged {
+        let mut j = Judged {
             step: "s3".into(),
             assignee: Some(B.into()),
             channel: A.into(),
             root: A.into(),
             outcome: Outcome::Off,
+            on: false,
+            trial: false,
         };
-        let e = event(H, &j, false);
+        let e = event(H, &j);
         assert_eq!(e.kind, "ask.step_wake");
         assert_eq!(e.value, Some(1));
         assert_eq!(e.ref_id.as_deref(), Some(H));
@@ -381,6 +406,12 @@ mod tests {
         assert_eq!(
             e.detail.unwrap(),
             json!({ "outcome": "off", "step": "s3", "mode": "off" })
+        );
+        // 시험 값이 적용된 줄에만 표지가 붙는다.
+        (j.outcome, j.on, j.trial) = (Outcome::Woken, true, true);
+        assert_eq!(
+            event(H, &j).detail.unwrap(),
+            json!({ "outcome": "woken", "step": "s3", "mode": "on", "trial": true })
         );
     }
 

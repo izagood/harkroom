@@ -59,11 +59,12 @@ pub fn parse_no_progress_wake(raw: Option<&str>) -> bool {
     raw.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
 }
 
-/// 지금의 스위치 — 값은 스위치 등록부가 읽는다(`switches::read`).
-pub fn no_progress_wake() -> bool {
-    parse_no_progress_wake(Some(crate::core::switches::read(
-        &crate::core::switches::NO_PROGRESS_WAKE,
-    )))
+/// 그 위임자에게 유효한 스위치와, 그 값이 시험 범위 줄에서 왔는가(`switches::read_traced`). 이 스위치가 바꾸는 것은 위임자의 깨움이라
+/// 주체는 위임자다 — `lead` 는 위임 행(`team_delegation.lead_account_id`)에서 읽은 값만 준다.
+pub fn no_progress_wake_for(lead: &str) -> (bool, bool) {
+    let r =
+        crate::core::switches::read_traced(&crate::core::switches::NO_PROGRESS_WAKE, Some(lead));
+    (parse_no_progress_wake(Some(r.value)), r.trial)
 }
 
 /// update 로 실린 글이 「진행 소식」인가(순수) — 결과 글(`message.report`·`message.fail`, `meta.kind` 가 `report`·`failure`)이 아닌 것 전부.
@@ -73,25 +74,29 @@ pub fn is_progress_news(meta_kind: Option<&str>) -> bool {
     !matches!(meta_kind, Some("report" | "failure"))
 }
 
-/// update 한 건의 측정 줄(순수) — 글 본문·핸들은 싣지 않는다.
+/// update 한 건의 측정 줄(순수) — 글 본문·핸들은 싣지 않는다. 스위치 값이 시험 범위 줄에서 왔을 때만(`trial`) 시험 표지를 붙인다.
 pub fn update_event(
     delegation: &str,
     lead: &str,
     root: &str,
     progress: bool,
     woke: bool,
-    no_progress_wake: bool,
+    (no_progress_wake, trial): (bool, bool),
 ) -> crate::core::measure::Event {
+    let mut detail = serde_json::json!({
+        "news": if progress { "progress" } else { "result" },
+        "woke": woke,
+        "noProgressWake": no_progress_wake,
+    });
+    if trial {
+        detail[crate::core::switch_trial::TRIAL_MARK] = serde_json::json!(true);
+    }
     crate::core::measure::Event {
         kind: crate::core::measure::KIND_DELEGATION_UPDATE,
         account_id: Some(lead.to_owned()),
         thread_root_id: Some(root.to_owned()),
         ref_id: Some(delegation.to_owned()),
-        detail: Some(serde_json::json!({
-            "news": if progress { "progress" } else { "result" },
-            "woke": woke,
-            "noProgressWake": no_progress_wake,
-        })),
+        detail: Some(detail),
         ..Default::default()
     }
 }
@@ -102,16 +107,16 @@ pub async fn flush_updates(
     conn: &mut sqlx::PgConnection,
     out: &mut Preempted,
 ) -> Result<(), sqlx::Error> {
-    flush_updates_with(conn, out, no_progress_wake()).await
+    flush_updates_with(conn, out, no_progress_wake_for).await
 }
 
-/// [`flush_updates`] 의 몸 — `no_progress_wake` 가 참이면 진행 소식([`is_progress_news`])은 대기 표시만 비우고 위임자의 inbox·깨움·
+/// [`flush_updates`] 의 몸 — 스위치는 줄마다 그 위임자로 읽는다(`switch` 는 위임자 → (켬, 시험 값인가)). 켜져 있으면 진행 소식([`is_progress_news`])은 대기 표시만 비우고 위임자의 inbox·깨움·
 /// update 횟수를 건드리지 않는다(V3). 그 글은 스레드에 그대로 있고 의무의 `last_activity_at` 도 글 쓸 때 이미 찍혔다 — 위임자는 다음에
 /// 깨어날 때 작업 사실 줄에서 본다. 거짓이면 옛 동작 그대로다. 어느 쪽이든 측정 줄 하나를 남긴다.
 pub async fn flush_updates_with(
     conn: &mut sqlx::PgConnection,
     out: &mut Preempted,
-    no_progress_wake: bool,
+    switch: impl Fn(&str) -> (bool, bool),
 ) -> Result<(), sqlx::Error> {
     let due: Vec<(String, String, String, String, String)> = sqlx::query_as(
         "select i.delegation_id::text, i.delegate_account_id::text, i.update_pending_message_id::text, \
@@ -152,6 +157,7 @@ pub async fn flush_updates_with(
         let progress = meta_kind
             .as_ref()
             .is_some_and(|k| is_progress_news(k.as_deref()));
+        let (no_progress_wake, trial) = switch(&lead);
         let skip = no_progress_wake && progress;
         crate::core::measure::record(update_event(
             &delegation,
@@ -159,7 +165,7 @@ pub async fn flush_updates_with(
             &root,
             progress,
             !skip,
-            no_progress_wake,
+            (no_progress_wake, trial),
         ));
         if skip {
             continue;
@@ -304,7 +310,7 @@ mod tests {
 
     #[test]
     fn the_update_event_carries_ids_and_branches_only() {
-        let e = update_event("d", "l", "r", true, false, true);
+        let e = update_event("d", "l", "r", true, false, (true, false));
         assert_eq!(e.kind, "delegation.update");
         assert_eq!(e.ref_id.as_deref(), Some("d"));
         assert_eq!(e.account_id.as_deref(), Some("l"));
@@ -313,7 +319,10 @@ mod tests {
             e.detail,
             Some(serde_json::json!({ "news": "progress", "woke": false, "noProgressWake": true }))
         );
-        let e = update_event("d", "l", "r", false, true, false);
+        let e = update_event("d", "l", "r", false, true, (false, false));
         assert_eq!(e.detail.unwrap()["news"], "result");
+        // 시험 값이 적용된 줄에만 표지가 붙는다.
+        let e = update_event("d", "l", "r", true, false, (true, true));
+        assert_eq!(e.detail.unwrap()["trial"], true);
     }
 }

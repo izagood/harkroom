@@ -112,8 +112,13 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_WAIT_BASIS` → `on` | 근거 없는 `waiting` 선언이 거절됨 · 근거(열린 카드 등)를 세운 `waiting` 이 받아들여짐 (`objective.wait_basis` 의 `enforced`) | 30분 |
 | `HARKROOM_PROGRESS_SCOPE` → `work` | 스레드는 움직였는데 그 일은 그대로라 진전으로 치지 않은 회차(`n1 = held`) · 그 일이 움직여 진전으로 친 회차(`n1 = moved`). 사람 글 회차와 견줄 일 단위 지문이 없던 첫 회차는 세지 않는다 | 2시간 |
 | `HARKROOM_WORKDIR_PROGRESS` → `on` | 지문은 그대로인데 작업 폴더가 달라져 진전으로 친 회차(`n2 = counted`) · 작업 폴더가 그대로라고 실려 온 회차(`n2 = flat`) — 칸이 러너에서 서버까지 닿아야 생긴다 | 2시간 |
+| `HARKROOM_NO_PROGRESS_WAKE` → `on` | 시험 계정이 넘긴 위임에서 담당의 진행 소식이 시험 계정을 깨우지 않음(`delegation.update` 의 `woke = false`) · 담당의 결과 글은 그대로 깨움(`news = result`) | 30분 |
+| `HARKROOM_ASK_STEP_WAKE` → `on` | 남이 세운 카드에 사람이 답해, 시험 계정이 담당인 안 끝난 단계로 깸(`ask.step_wake` 의 `outcome = woken`) · 끝난 단계로는 깨우지 않음(`outcome = done`) | 6시간 |
+| `HARKROOM_WORK_COST` → `on` | 작업 나무 읽기에서 시험 계정이 담당인 작업에 비용 칸이 실림(`work.cost_read` 의 `outcome = attached`) · 토큰 줄이 아직 없는 작업은 칸 없이 답함(`outcome = bare`) | 6시간 |
 
-`n1`·`n2` 는 목적 다시 알림의 측정 줄(`objective.loop`)에 그 회차를 그 스위치가 갈랐을 때만 붙는다. 세 시험 모두 목적 다시 알림(`HARKROOM_OBJECTIVE_LOOP`)이 돌아야 줄이 쌓인다.
+시험 값이 닿는 주체는 스위치마다 다르다: 진행 소식 깨움은 **위임자**, 카드 답 깨움은 **단계 담당**, 작업 비용은 **작업 담당**이 시험 계정일 때다. `work.cost_read` 는 시험 값이 닿은 읽기에만 남고, 못 읽은 답은 `failed` 로 적혀 조건을 채우지 않는다. 카드 답 깨움은 사람의 답 한 번, 작업 비용은 사람이 데스크톱에서 그 스레드를 여는 것이 든다(에이전트 도구에는 그 읽기가 없다).
+
+`n1`·`n2` 는 목적 다시 알림의 측정 줄(`objective.loop`)에 그 회차를 그 스위치가 갈랐을 때만 붙는다. 위의 첫 세 시험은 목적 다시 알림(`HARKROOM_OBJECTIVE_LOOP`)이 돌아야 줄이 쌓인다.
 - 시험을 여는 이도 배포가 정한 목록(`HARKROOM_SWITCH_TRIAL_OPENERS`)의 에이전트만 된다 — 스위치 표는 서버 전체의 값이다. 연 이와 시험 계정은 달라야 하고, 연 이가 남긴 측정 줄은 세지 않는다.
 - 열린 시험이 없는 시험 범위 줄은 판정 루프가 걷는다(채널·계정이 지워져 시험 행만 사라져도 시험 값이 남지 않는다).
 - 시험 계정은 배포가 정한 목록의 에이전트만 된다. 한 스위치에 열린 시험은 하나, 다시 열기는 스위치마다 24시간에 3번이다.

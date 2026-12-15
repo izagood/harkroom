@@ -122,7 +122,7 @@ pub const REPORT_ACK: Switch = Switch {
 };
 
 /// V9a — `on` 이면 작업 나무 읽기(`GET /threads/{rootId}/work`)가 작업별 토큰·턴 시간 합(`cost`)과 뿌리의 나무 합(`treeCost`)을
-/// 싣는다(`work::cost_on`). 읽기 답에 칸을 더할 뿐이다 — 이 수로 멈추거나 거절하는 곳이 없고, 끄면 칸이 빠진다.
+/// 싣는다(`work::cost_for` — 시험 값은 시험 계정이 담당인 작업 행에만 닿는다). 읽기 답에 칸을 더할 뿐이다 — 이 수로 멈추거나 거절하는 곳이 없고, 끄면 칸이 빠진다.
 pub const WORK_COST: Switch = Switch {
     key: "HARKROOM_WORK_COST",
     values: &["off", "on"],
