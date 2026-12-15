@@ -1055,7 +1055,7 @@ pub async fn post_card(
         Card::Delegated => stall::delegated_card_meta(work_id, s.round, idle),
     };
     // V7 — 까닭 한 줄. 스위치가 꺼져 있으면 카드는 전과 같다. 마지막 진전 시각을 못 읽으면 까닭만 싣는다.
-    if super::plan_hold_marks::enabled() {
+    if super::plan_hold_marks::on_for(Some(agent)).0 {
         let reason = match card {
             Card::Root => stall::REASON_NO_PROGRESS,
             Card::Delegated => stall::REASON_NO_PROGRESS_TOLD,

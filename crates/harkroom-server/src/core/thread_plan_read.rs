@@ -385,6 +385,21 @@ async fn hold_marks(pool: &PgPool, root_id: &str, doc: &Value) -> Option<String>
             .await
             .ok()?
     };
+    let (stalls, quota) = marks::keep_on(stalls, quota, marks::on_for);
+    for e in marks::read_events(root_id, &stalls, &quota, marks::on_for) {
+        let key = format!(
+            "{}:{root_id}:{}:{}",
+            marks::KIND_PLAN_HOLD_READ,
+            e.account_id.as_deref().unwrap_or(""),
+            e.detail
+                .as_ref()
+                .and_then(|d| d["outcome"].as_str())
+                .unwrap_or(""),
+        );
+        if super::measure::due(key, marks::READ_NOTE_EVERY) {
+            super::measure::record(e);
+        }
+    }
     marks::view_json(doc, &stalls, &quota, &delegates)
 }
 
@@ -474,8 +489,8 @@ pub async fn plan_view_json_hub(
     } else {
         String::new()
     };
-    // V7 — 단계의 「멈춤?」·「한도 대기」 표시. 스위치가 꺼져 있으면 읽지 않는다. 읽기가 실패해도 계획 답은 그대로 낸다.
-    let holds = if super::plan_hold_marks::enabled() {
+    // V7 — 단계의 「멈춤?」·「한도 대기」 표시. 스위치가 닿는 담당이 없으면 읽지 않는다. 읽기가 실패해도 계획 답은 그대로 낸다.
+    let holds = if super::plan_hold_marks::worth_reading(&doc, super::plan_hold_marks::on_for) {
         hold_marks(pool, root_id, &doc)
             .await
             .map(|j| format!(r#","holds":{j}"#))

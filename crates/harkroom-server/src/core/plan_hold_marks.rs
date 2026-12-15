@@ -3,6 +3,9 @@
 //!
 //! - 스위치 `HARKROOM_PLAN_HOLD_MARKS=on`(기본 꺼짐, 등록부 [`super::switches::PLAN_HOLD_MARKS`]). 꺼져 있으면 읽지도 싣지도 않아
 //!   답이 전과 같다. 읽기가 실패해도(그 표 권한이 없는 풀 등) 계획 답은 그대로 나간다 — 표시만 빠진다.
+//!   주체는 보는 사람이 아니라 **그 표시가 걸린 에이전트**(멈춘 작업의 담당·대기 예약의 계정)다([`on_for`]) — 이 답을 읽는 것은
+//!   사람의 화면이라, 읽는 이로 가르면 시험 계정(에이전트)의 시험이 영영 서지 않는다(`work::cost_for` 와 같다).
+//! - 측정([`KIND_PLAN_HOLD_READ`]): 시험 값이 닿은 표시를 실은 답마다 (스레드, 계정, 갈래)에 1분에 한 번. 전체에 켜진 뒤에는 남기지 않는다.
 //! - 「멈춤?」([`STALLS_SQL`]): 그 스레드에서 **단계가 적힌 위임**으로 선 열린 작업 가운데 목적 루프가 진전 없는 회차를 세고 있는 것
 //!   (`work.loop_idle >= 1`). `since` 는 마지막으로 진전이 있던 때(진전 있는 다시 부름, 없으면 작업이 선 때), `cardId` 는 그 작업의
 //!   열린 멈춤 카드(`meta.loopStall`)다. 단계가 안 적힌 작업(뿌리 작업 등)은 어느 단계의 것인지 몰라 싣지 않는다.
@@ -14,8 +17,8 @@
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-/// 진전 없는 작업 — `$1` 스레드 뿌리. 돌려주는 칸: 단계 id, 진전 없는 회차 수, 마지막 진전 시각(epoch ms), 열린 멈춤 카드 글.
-pub const STALLS_SQL: &str = "select d.plan_step_id, w.loop_idle::int8, \
+/// 진전 없는 작업 — `$1` 스레드 뿌리. 돌려주는 칸: 단계 id, 담당, 진전 없는 회차 수, 마지막 진전 시각(epoch ms), 열린 멈춤 카드 글.
+pub const STALLS_SQL: &str = "select d.plan_step_id, w.assignee_account_id::text, w.loop_idle::int8, \
        (extract(epoch from coalesce((select max(r.created_at) from work_event r where r.work_id = w.id \
               and r.kind = 'loop.recalled' and r.payload->>'idle' = '0'), w.created_at)) * 1000)::int8, \
        (select q.id::text from message q where q.thread_root_id = w.thread_root_id and q.author_id = w.assignee_account_id \
@@ -38,15 +41,69 @@ pub const STEP_DELEGATES_SQL: &str = "select distinct d.plan_step_id, i.delegate
      where i.outcome is null and d.plan_step_id is not null and d.thread_root_id = $1::uuid";
 
 /// [`STALLS_SQL`] 한 줄.
-pub type StallRow = (String, i64, i64, Option<String>);
+pub type StallRow = (String, String, i64, i64, Option<String>);
 /// [`QUOTA_SQL`] 한 줄.
 pub type QuotaRow = (String, i64, Option<String>);
 /// [`STEP_DELEGATES_SQL`] 한 줄.
 pub type DelegateRow = (String, String);
 
-/// 그 스위치가 켜져 있는가 — 보는 사람이 아니라 서버 전체 값이다(시험 범위 값은 계정에 묶여 있어 읽기 답에는 쓰지 않는다).
-pub fn enabled() -> bool {
-    super::switches::read(&super::switches::PLAN_HOLD_MARKS) == "on"
+/// 측정 종류 — 시험 값으로 표시를 실은 한 건. `account_id` 는 그 표시가 걸린 에이전트, `detail.outcome` 은 `stall` | `quota_wait`.
+pub const KIND_PLAN_HOLD_READ: &str = "plan.hold_read";
+/// 측정 줄의 되풀이 간격.
+pub const READ_NOTE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 그 에이전트의 표시를 싣는가와, 그 값이 시험 범위 줄에서 왔는가. `agent` 는 서버가 아는 주체(작업의 담당·예약의 계정·임대의
+/// 에이전트)에서만 준다.
+pub fn on_for(agent: Option<&str>) -> (bool, bool) {
+    let r = super::switches::read_traced(&super::switches::PLAN_HOLD_MARKS, agent);
+    (r.value == "on", r.trial)
+}
+
+/// 이 계획에 표시를 읽어 볼 까닭이 있는가(순수) — 끝나지 않은 단계의 담당 가운데 스위치가 닿는 계정이 하나라도 있을 때.
+/// 없으면 읽기 문장을 하나도 돌리지 않는다(꺼진 길의 답과 비용이 전과 같다).
+pub fn worth_reading(doc: &Value, on: impl Fn(Option<&str>) -> (bool, bool)) -> bool {
+    open_steps(doc).iter().any(|(_, _, who)| who.is_some() && on(*who).0)
+}
+
+/// 스위치가 닿지 않는 계정의 줄을 뺀다(순수).
+pub fn keep_on(
+    stalls: Vec<StallRow>,
+    quota: Vec<QuotaRow>,
+    on: impl Fn(Option<&str>) -> (bool, bool),
+) -> (Vec<StallRow>, Vec<QuotaRow>) {
+    (
+        stalls.into_iter().filter(|r| on(Some(&r.1)).0).collect(),
+        quota.into_iter().filter(|r| on(Some(&r.0)).0).collect(),
+    )
+}
+
+/// 시험 값으로 실은 표시의 측정 줄(순수) — (계정, 갈래)마다 한 줄, `value` 는 줄 수. 글 본문·핸들·단계 제목은 싣지 않는다.
+pub fn read_events(
+    thread_root_id: &str,
+    stalls: &[StallRow],
+    quota: &[QuotaRow],
+    on: impl Fn(Option<&str>) -> (bool, bool),
+) -> Vec<super::measure::Event> {
+    let mut seen: BTreeMap<(String, &'static str), i64> = BTreeMap::new();
+    let accounts = stalls
+        .iter()
+        .map(|r| (r.1.as_str(), "stall"))
+        .chain(quota.iter().map(|r| (r.0.as_str(), "quota_wait")));
+    for (account, outcome) in accounts {
+        if on(Some(account)) == (true, true) {
+            *seen.entry((account.to_owned(), outcome)).or_default() += 1;
+        }
+    }
+    seen.into_iter()
+        .map(|((account, outcome), n)| super::measure::Event {
+            kind: KIND_PLAN_HOLD_READ,
+            account_id: Some(account),
+            thread_root_id: Some(thread_root_id.to_owned()),
+            value: Some(n),
+            detail: Some(json!({ "outcome": outcome, super::switch_trial::TRIAL_MARK: true })),
+            ..Default::default()
+        })
+        .collect()
 }
 
 /// 갈래 글자 — 모르는 값은 구독 한도로 읽는다(대기 줄은 서버만 세우므로 두 값뿐이다).
@@ -83,10 +140,10 @@ pub fn view_json(
     let open = open_steps(doc);
     let mut out: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
     for (id, _, _) in &open {
-        let Some((_, idle, since, card)) = stalls
+        let Some((_, _, idle, since, card)) = stalls
             .iter()
-            .filter(|(step, idle, _, _)| step == id && *idle >= 1)
-            .max_by_key(|(_, idle, since, _)| (*idle, -*since))
+            .filter(|(step, _, idle, _, _)| step == id && *idle >= 1)
+            .max_by_key(|(_, _, idle, since, _)| (*idle, -*since))
         else {
             continue;
         };
@@ -166,15 +223,18 @@ mod tests {
     fn nothing_to_show_means_no_key() {
         assert_eq!(view_json(&doc(), &[], &[], &[]), None);
         // 끝난 단계·문서에 없는 단계의 사실은 싣지 않는다.
-        let stalls = vec![("s1".to_owned(), 3, 1_000, None), ("s9".to_owned(), 2, 1_000, None)];
+        let stalls = vec![
+            ("s1".to_owned(), "acc-a".to_owned(), 3, 1_000, None),
+            ("s9".to_owned(), "acc-a".to_owned(), 2, 1_000, None),
+        ];
         assert_eq!(view_json(&doc(), &stalls, &[], &[]), None);
     }
 
     #[test]
     fn stall_carries_the_count_the_last_progress_time_and_the_open_card() {
         let stalls = vec![
-            ("s2".to_owned(), 1, 60_000, None),
-            ("s2".to_owned(), 3, 120_000, Some("card-1".to_owned())),
+            ("s2".to_owned(), "acc-a".to_owned(), 1, 60_000, None),
+            ("s2".to_owned(), "acc-a".to_owned(), 3, 120_000, Some("card-1".to_owned())),
         ];
         let v: Value = serde_json::from_str(&view_json(&doc(), &stalls, &[], &[]).unwrap()).unwrap();
         assert_eq!(v["s2"]["stall"]["idle"], 3);
@@ -214,12 +274,41 @@ mod tests {
 
     #[test]
     fn one_step_can_carry_both_marks() {
-        let stalls = vec![("s2".to_owned(), 2, 0, None)];
+        let stalls = vec![("s2".to_owned(), "acc-a".to_owned(), 2, 0, None)];
         let quota = vec![("acc-a".to_owned(), 3_600_000, None)];
         let v: Value =
             serde_json::from_str(&view_json(&doc(), &stalls, &quota, &[]).unwrap()).unwrap();
         assert_eq!(v["s2"]["stall"]["idle"], 2);
         assert_eq!(v["s2"]["quotaWait"]["wait"], "quota");
+    }
+
+    #[test]
+    fn off_reads_nothing_and_a_trial_reaches_only_the_trial_accounts_marks() {
+        let off = |_: Option<&str>| (false, false);
+        let trial_a = |a: Option<&str>| (a == Some("acc-a"), a == Some("acc-a"));
+        let all = |_: Option<&str>| (true, false);
+        assert!(!worth_reading(&doc(), off));
+        assert!(worth_reading(&doc(), trial_a));
+        // 끝난 단계의 담당만 닿으면 읽지 않는다.
+        let done_only = json!({"steps": [{"id": "s1", "state": "done", "assigneeId": "acc-a"}]});
+        assert!(!worth_reading(&done_only, trial_a));
+        let stalls = vec![
+            ("s2".to_owned(), "acc-a".to_owned(), 2, 0, None),
+            ("s3".to_owned(), "acc-b".to_owned(), 2, 0, None),
+        ];
+        let quota = vec![("acc-b".to_owned(), 1, None), ("acc-a".to_owned(), 1, None)];
+        let (s, q) = keep_on(stalls.clone(), quota.clone(), trial_a);
+        assert_eq!((s.len(), q.len()), (1, 1));
+        assert_eq!((s[0].1.as_str(), q[0].0.as_str()), ("acc-a", "acc-a"));
+        // 측정 줄은 시험 값이 닿은 것만 — 전체에 켜진 값으로는 남기지 않는다.
+        let ev = read_events("th", &stalls, &quota, trial_a);
+        assert_eq!(ev.len(), 2);
+        assert!(ev.iter().all(|e| e.kind == KIND_PLAN_HOLD_READ
+            && e.account_id.as_deref() == Some("acc-a")
+            && e.thread_root_id.as_deref() == Some("th")));
+        assert_eq!(ev[0].detail, Some(json!({ "outcome": "quota_wait", "trial": true })));
+        assert_eq!(ev[1].detail, Some(json!({ "outcome": "stall", "trial": true })));
+        assert!(read_events("th", &stalls, &quota, all).is_empty());
     }
 
     #[test]

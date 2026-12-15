@@ -328,6 +328,22 @@ the work has no token line yet and must come back without a cost. \
 2) Leave the thread open until a minute after the turn ends - the same work must now carry its cost. \
 A read that fails is recorded as failed and fills neither.";
 
+/// V7(`HARKROOM_PLAN_HOLD_MARKS=on`)의 통과 조건 — 계획판 읽기 답에 시험 계정의 진전 없는 단계가 「멈춤?」 표시로 실렸다
+/// ([`super::plan_hold_marks::read_events`] 의 `outcome = stall`). 한도 대기 표시(`quota_wait`)는 실제 한도에 닿아야 서므로 조건에 넣지 않는다.
+const PLAN_HOLD_MARKS_ON: &[Criterion] = &[Criterion {
+    name: "stall_marked",
+    kind: super::plan_hold_marks::KIND_PLAN_HOLD_READ,
+    detail: Some(("outcome", "stall")),
+    min: 1,
+}];
+
+const PLAN_HOLD_MARKS_SCRIPT: &str = "Before opening: the objective loop is on and the test thread has a plan with a step assigned to the test agent. \
+The plan is read by the app, not by an agent tool: a person has to open the test thread's plan in the desktop app. \
+1) In a new test thread, set up a plan with one step for the test agent and hand that step to it with the step id on the call; \
+tell it to post one line in its first turn and then, on every reminder, end the turn without posting or touching anything. \
+2) After the first reminder turn ends with nothing changed, have the person open the thread's plan panel and leave it open for a minute - \
+the step must come back with the stalled mark. A read that carries no mark fills nothing.";
+
 /// 다시 부름 간격을 타는 시험의 기한 — 회차가 두 번 넘게 돌아야 한다(진전 없는 회차는 간격이 길어진다).
 pub const LOOP_DEADLINE_SECS: i64 = 2 * 3600;
 /// 사람의 손이 드는 시험의 기한.
@@ -400,6 +416,13 @@ pub const SPECS: &[Spec] = &[
         criteria: WORK_COST_ON,
         deadline_secs: PERSON_DEADLINE_SECS,
         script: WORK_COST_SCRIPT,
+    },
+    Spec {
+        key: switches::PLAN_HOLD_MARKS.key,
+        target: "on",
+        criteria: PLAN_HOLD_MARKS_ON,
+        deadline_secs: PERSON_DEADLINE_SECS,
+        script: PLAN_HOLD_MARKS_SCRIPT,
     },
 ];
 
