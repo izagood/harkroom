@@ -115,6 +115,59 @@ pub fn due_at(key: String, every: std::time::Duration, now: std::time::Instant) 
 
 /// [`due`] 가 기억하는 열쇠 수 상한 — 넘으면 지난 것을 걷고, 그래도 넘으면 비운다(그 간격에 한 줄 더 적힐 뿐이다).
 const DUE_MAX_KEYS: usize = 4096;
+/// 스레드 임대의 하트비트를 줄을 잡은 오퍼레이터가 아닌 쪽이 했다(security n1) — 같은 holder 글자를 다른 오퍼레이터가 댔다. 답은 그대로
+/// 200 이고 줄의 주인도 안 바뀐다([`super::turn_cap`]). holder 는 러너가 기동할 때 짓는 무작위 글자라 0 이어야 정상이다.
+/// `detail.rowOperatorId`·`detail.operatorId` 는 줄의 주인과 묻는 쪽, `ref_id` 는 없다. holder 는 싣지 않는다.
+/// (에이전트, 스레드, 묻는 쪽)마다 1분에 한 번.
+pub const KIND_CLAIM_OTHER_OPERATOR: &str = "claim.other_operator";
+/// 턴 임대의 기기 넘김(V10d, `HARKROOM_LEASE_HANDOVER`) 한 걸음 — `detail.outcome`: `held`(앞 기기의 박동이 살아 있어 기다리라고 답함,
+/// `ref_id` 는 원인 글) · `handed`(다른 기기에게 넘겨 줌, `ref_id` 는 원인 글, `value` 는 앞 기기의 마지막 박동 뒤 지난 초) ·
+/// `told`(밀려난 기기가 늘리기를 물어 「넘어갔다」고 답함, `ref_id` 는 옛 임대). `held`·`told` 는 같은 열쇠마다 1분에 한 번.
+pub const KIND_LEASE_HANDOVER: &str = "lease.handover";
+
+/// 줄의 주인이 아닌 오퍼레이터의 하트비트 한 줄(순수).
+pub fn claim_other_operator_event(
+    agent_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    row_operator_id: &str,
+    operator_id: &str,
+) -> Event {
+    Event {
+        kind: KIND_CLAIM_OTHER_OPERATOR,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(channel_id.to_owned()),
+        thread_root_id: Some(thread_root_id.to_owned()),
+        ref_id: None,
+        value: Some(1),
+        detail: Some(json!({ "rowOperatorId": row_operator_id, "operatorId": operator_id })),
+    }
+}
+
+/// 기기 넘김 한 줄(순수). `place` 는 (채널, 스레드) — 모르면 없음. `trial` 이면 시험 표지를 붙인다.
+pub fn lease_handover_event(
+    agent_id: &str,
+    place: Option<(&str, &str)>,
+    ref_id: &str,
+    outcome: &'static str,
+    value: Option<i64>,
+    trial: bool,
+) -> Event {
+    let mut detail = json!({ "outcome": outcome });
+    if trial {
+        detail[super::switch_trial::TRIAL_MARK] = json!(true);
+    }
+    Event {
+        kind: KIND_LEASE_HANDOVER,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: place.map(|p| p.0.to_owned()),
+        thread_root_id: place.map(|p| p.1.to_owned()),
+        ref_id: Some(ref_id.to_owned()),
+        value,
+        detail: Some(detail),
+    }
+}
+
 /// V10a 세 줄의 되풀이 간격.
 pub const V10_NOTE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -946,6 +999,26 @@ mod tests {
         assert_eq!((e.kind, e.ref_id.as_deref()), ("work.tier_skip", Some("w")));
         assert_eq!(e.detail, Some(json!({ "operatorId": "o" })));
         assert!(LIVE_LEASES_SQL.contains("ended_at is null and expires_at > now()"));
+    }
+
+    #[test]
+    fn v10d_events_mark_trial_only_when_the_value_came_from_a_trial() {
+        let e = lease_handover_event("a", Some(("c", "t")), "m", "handed", Some(400), true);
+        assert_eq!((e.kind, e.value), ("lease.handover", Some(400)));
+        assert_eq!(e.channel_id.as_deref(), Some("c"));
+        assert_eq!(
+            e.detail,
+            Some(json!({ "outcome": "handed", "trial": true }))
+        );
+        let e = lease_handover_event("a", None, "l", "told", None, false);
+        assert_eq!((e.channel_id, e.thread_root_id), (None, None));
+        assert_eq!(e.detail, Some(json!({ "outcome": "told" })));
+        let e = claim_other_operator_event("a", "c", "t", "o1", "o2");
+        assert_eq!(e.kind, "claim.other_operator");
+        assert_eq!(
+            e.detail,
+            Some(json!({ "rowOperatorId": "o1", "operatorId": "o2" }))
+        );
     }
 
     #[test]
