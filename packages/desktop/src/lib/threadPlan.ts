@@ -2,8 +2,8 @@
  * 스레드 계획판(P4·P5) 화면 판정 — 순수 함수만. 파생 상태는 서버가 준 `derived` 를 그대로 쓴다
  * (architect D-c: 앱에서 `derivePlan` 을 다시 돌리지 않는다 — 권한으로 거른 연결 맵은 서버만 안다).
  */
-import { PLAN_UNDISPOSED_SHAPES } from '@harkroom/shared';
-import type { PlanDerivedState, PlanDoc, PlanGroup, PlanProgress, PlanStep, ThreadPlanView } from '@harkroom/shared';
+import { PLAN_UNDISPOSED_SHAPES, readPlanHold } from '@harkroom/shared';
+import type { PlanDerivedState, PlanDoc, PlanGroup, PlanProgress, PlanStep, ThreadPlanHold, ThreadPlanView } from '@harkroom/shared';
 
 /** 칩·띠의 색. 막힘만 빨강(D2) — 나머지는 진행 중/끝남 무채색 결이다. */
 export type PlanTone = 'blocked' | 'done' | 'active' | 'empty';
@@ -109,6 +109,22 @@ export function planUndisposedIds(plan: ThreadPlanView, me: string | null): stri
       return (PLAN_UNDISPOSED_SHAPES as readonly string[]).includes(m.shape) && Number.isFinite(Date.parse(m.since)) && stepKind(plan, s, me) !== 'done';
     })
     .map((s) => s.id);
+}
+
+/**
+ * 단계의 「멈춤?」·「한도 대기」 표시(V7) — 서버가 준 `holds` 가운데 모양이 맞고 아직 끝나지 않은 단계의 것만.
+ * 서버도 끝난 단계를 빼지만, 화면이 든 판이 더 새로울 수 있어 여기서도 한 번 더 뺀다. 표시가 없으면 빈 맵.
+ */
+export function planHolds(plan: ThreadPlanView, me: string | null): Map<string, ThreadPlanHold> {
+  const out = new Map<string, ThreadPlanHold>();
+  const marks = plan.holds;
+  if (!marks) return out;
+  for (const s of planStepOrder(plan.doc)) {
+    if (!Object.hasOwn(marks, s.id) || stepKind(plan, s, me) === 'done') continue;
+    const hold = readPlanHold(marks[s.id]);
+    if (hold) out.set(s.id, hold);
+  }
+  return out;
 }
 
 /** 「7시간」·「1일」 — 조용한 길이를 가장 큰 단위 하나로. 1시간이 안 되면 분. */
