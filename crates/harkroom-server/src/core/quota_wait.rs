@@ -2,7 +2,8 @@
 //! 실패로 닫지 않고 기다림으로 남긴다: 실패 글은 그대로 서되 위임 의무를 닫지 않고, 풀리는 때에 대기 줄 + 예약 행
 //! (`turn.wake` 와 같은 꼴)을 세운다. 턴 끝 판정은 걸린 예약을 기다림으로 읽는다(`turn_end_judge`).
 //!
-//! 스위치 `HARKROOM_QUOTA_WAIT=on`(기본 꺼짐). 꺼져 있으면 실패 글은 지금처럼 의무를 닫는다.
+//! 스위치 `HARKROOM_QUOTA_WAIT=on`(기본 꺼짐, 등록부 [`super::switches::QUOTA_WAIT`] — 스위치 표 → env → 기본값).
+//! 꺼져 있으면 실패 글은 지금처럼 의무를 닫는다. 켜져 있으면 스레드 안 에이전트 실패 글마다 측정 한 줄([`KIND_QUOTA_WAIT`])을 남긴다.
 //! `shadow` 면 같은 판정을 하되 측정 한 줄([`KIND_QUOTA_WAIT_SHADOW`])만 남긴다 — 실패 글은 꺼졌을 때처럼 의무를 닫고 대기 줄·예약은 없다.
 //! 사람의 새 발화 없이 이어진 대기 수에는 상한이 없다 — `turn.wake` 와 같다.
 //! 풀리는 때는 서버가 정한다 — 러너가 실은 값은 [`MIN_WAIT_MS`]~[`MAX_WAIT_MS`] 안으로 자른다(턴이 스스로 건 예약의 상한과 같다).
@@ -75,8 +76,65 @@ pub fn shadow_event(
     }
 }
 
-pub fn switch_from_env() -> Switch {
-    parse_switch(crate::env_once::get(&crate::env_once::QUOTA_WAIT))
+/// 측정 종류 — 스위치가 `on` 일 때 스레드 안 에이전트 실패 글 한 건의 판정.
+/// `detail.verdict` 는 [`Handled`] 의 이름(`waited` 대기 줄을 세움 · `already_waiting` 이미 걸려 있어 더 세우지 않음 ·
+/// `closed` 기다림이 아니라 지금처럼 닫음 · `line_failed` 대기 줄을 못 세움), `detail.wait` 는 갈래(기다림일 때만).
+pub const KIND_QUOTA_WAIT: &str = "quota.wait";
+
+/// 켜진 길에서 실패 글 한 건이 어떻게 처리됐나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handled {
+    Waited,
+    AlreadyWaiting,
+    Closed,
+    LineFailed,
+}
+
+impl Handled {
+    pub fn name(self) -> &'static str {
+        match self {
+            Handled::Waited => "waited",
+            Handled::AlreadyWaiting => "already_waiting",
+            Handled::Closed => "closed",
+            Handled::LineFailed => "line_failed",
+        }
+    }
+}
+
+/// 켜진 길의 측정 줄(순수). 글 본문·핸들은 싣지 않는다 — id 와 갈래·판정만.
+/// `trial` 이면 시험 표지([`super::switch_trial::TRIAL_MARK`])를 붙인다 — 시험 판정은 그 표지가 있는 줄만 센다.
+pub fn on_event(
+    agent: &str,
+    channel: &str,
+    thread: &str,
+    w: Option<Wait>,
+    handled: Handled,
+    trial: bool,
+) -> super::measure::Event {
+    let mut detail = Map::new();
+    detail.insert("verdict".into(), Value::from(handled.name()));
+    if let Some(w) = w {
+        detail.insert("wait".into(), Value::from(w.tag()));
+    }
+    if trial {
+        detail.insert(super::switch_trial::TRIAL_MARK.into(), Value::from(true));
+    }
+    super::measure::Event {
+        kind: KIND_QUOTA_WAIT,
+        account_id: Some(agent.to_owned()),
+        channel_id: Some(channel.to_owned()),
+        thread_root_id: Some(thread.to_owned()),
+        ref_id: None,
+        value: None,
+        detail: Some(Value::Object(detail)),
+    }
+}
+
+/// 그 에이전트의 실패 글에 유효한 방식과, 그 값이 시험 범위 줄에서 왔는가(스위치 표 → env → 기본값).
+/// **`agent` 는 서버가 아는 글 작성자만 준다**([`super::switches::read_traced`]). 모르면 전체 값이다.
+pub fn switch_for(agent: Option<&str>) -> (Switch, bool) {
+    let r = super::switches::read_traced(&super::switches::QUOTA_WAIT, agent);
+    (parse_switch(Some(r.value)), r.trial)
 }
 
 /// 기다림의 갈래.
@@ -208,6 +266,47 @@ pub async fn schedule(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_registry_row_reads_the_same_words_as_the_switch() {
+        let sw = &crate::core::switches::QUOTA_WAIT;
+        assert_eq!(sw.default, "off");
+        assert_eq!(parse_switch(Some(sw.default)), Switch::Off);
+        for v in sw.values {
+            assert_eq!(parse_switch(Some(v)).label(), *v);
+        }
+        assert!(crate::core::switches::find(sw.key).is_some());
+    }
+
+    #[test]
+    fn the_on_line_carries_the_verdict_and_marks_a_trial_only_when_told() {
+        let e = on_event("a", "c", "t", Some(Wait::Until(5)), Handled::Waited, true);
+        assert_eq!(e.kind, KIND_QUOTA_WAIT);
+        assert_eq!(e.account_id.as_deref(), Some("a"));
+        let d = e.detail.unwrap();
+        assert_eq!(d["verdict"], "waited");
+        assert_eq!(d["wait"], "quota");
+        assert_eq!(d[crate::core::switch_trial::TRIAL_MARK], true);
+        let d = on_event("a", "c", "t", None, Handled::Closed, false)
+            .detail
+            .unwrap();
+        assert_eq!(d["verdict"], "closed");
+        assert!(d.get("wait").is_none());
+        assert!(d.get(crate::core::switch_trial::TRIAL_MARK).is_none());
+        let names: Vec<_> = [
+            Handled::Waited,
+            Handled::AlreadyWaiting,
+            Handled::Closed,
+            Handled::LineFailed,
+        ]
+        .iter()
+        .map(|h| h.name())
+        .collect();
+        assert_eq!(
+            names,
+            ["waited", "already_waiting", "closed", "line_failed"]
+        );
+    }
 
     #[test]
     fn the_startup_label_names_each_mode() {

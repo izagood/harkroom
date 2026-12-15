@@ -140,6 +140,17 @@ pub const LEASE_HANDOVER: Switch = Switch {
     grade: Grade::Card,
 };
 
+/// s245 W-B — 한도 대기 길(`quota_wait`). `on` 이면 기다리면 풀리는 실패 글(키 하루 상한·풀리는 때를 실은 한도)이 위임 의무를
+/// 닫지 않고 풀리는 때에 대기 줄 + 예약을 세운다. `shadow` 는 그 판정을 적기만 한다.
+/// 서는 것은 그 에이전트가 `turn.wake` 로 스스로 걸 수 있는 예약과 같은 꼴이다(하한 1분은 같고, 상한은 `turn.wake` 의 6시간보다 긴 하루 — 키 상한이 다음 자정에 풀려서다) — 권한·비밀·머지 범위를 넓히지 않고,
+/// 끄면 새 실패 글은 다시 의무를 닫는다(이미 걸린 예약은 한 번 깨우고 끝난다).
+pub const QUOTA_WAIT: Switch = Switch {
+    key: "HARKROOM_QUOTA_WAIT",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -152,6 +163,7 @@ pub const REGISTRY: &[Switch] = &[
     REPORT_ACK,
     WORK_COST,
     LEASE_HANDOVER,
+    QUOTA_WAIT,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -404,7 +416,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 10);
+        assert_eq!(REGISTRY.len(), 11);
+        assert_eq!(QUOTA_WAIT.key, "HARKROOM_QUOTA_WAIT");
+        assert_eq!(QUOTA_WAIT.default, "off");
+        assert_eq!(QUOTA_WAIT.grade, Grade::Auto);
         assert_eq!(DELEGATION_THREAD.default, "off");
         assert_eq!(resolve(&DELEGATION_THREAD, Some(" Shadow ")), "shadow");
         assert_eq!(DELEGATION_THREAD.grade, Grade::Auto);

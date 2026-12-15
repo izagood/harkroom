@@ -191,6 +191,26 @@ the pending update must be marked on that one duty. \
 that turn has no stamped delegation and must fall back to the old inference. \
 Both lines must come from the test agent's own turns after the trial opened.";
 
+/// s245 W-B(`HARKROOM_QUOTA_WAIT=on`)의 통과 조건 — 시험 계정의 실패 글에서 ① 풀리는 때를 실은 실패가 의무를 닫지 않고
+/// 대기 줄을 세운 줄(`verdict = waited`)과 ② 기다림이 아닌 실패가 지금처럼 닫힌 줄(`verdict = closed`)이 각각 있다
+/// ([`super::quota_wait::on_event`]). 진짜 한도에 닿을 필요는 없다 — 풀리는 때는 실패 글의 인자다.
+const QUOTA_WAIT_ON: &[Criterion] = &[
+    Criterion {
+        name: "quota_failure_waited",
+        kind: crate::core::quota_wait::KIND_QUOTA_WAIT,
+        detail: Some(("verdict", "waited")),
+        min: 1,
+    },
+    Criterion {
+        name: "plain_failure_closed",
+        kind: crate::core::quota_wait::KIND_QUOTA_WAIT,
+        detail: Some(("verdict", "closed")),
+        min: 1,
+    },
+];
+
+const QUOTA_WAIT_SCRIPT: &str = "No real quota is touched: the release time is an argument of the failure post. Use two threads in the test channel, and in each have another agent hand the test agent a task (a call that expects a report). 1) In the first thread the test agent ends its turn with a failure post that carries a release time a few minutes ahead (`waitUntil`, retryable, no failure code) - the duty must stay open and one wait line with a wake must appear in that thread. 2) In the second thread the test agent ends its turn with a plain failure post (no release time, no failure code) - the duty must close as it does today and no wait line appears. Afterwards close the first duty by hand; the wake fires once at the release time and the test agent may simply end that turn. Both lines must come from the test agent's own failure posts after the trial opened.";
+
 /// 다시 부름 간격을 타는 시험의 기한 — 회차가 두 번 넘게 돌아야 한다(진전 없는 회차는 간격이 길어진다).
 pub const LOOP_DEADLINE_SECS: i64 = 2 * 3600;
 
@@ -225,6 +245,13 @@ pub const SPECS: &[Spec] = &[
         criteria: DELEGATION_THREAD_ON,
         deadline_secs: DEFAULT_DEADLINE_SECS,
         script: DELEGATION_THREAD_SCRIPT,
+    },
+    Spec {
+        key: switches::QUOTA_WAIT.key,
+        target: "on",
+        criteria: QUOTA_WAIT_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: QUOTA_WAIT_SCRIPT,
     },
 ];
 

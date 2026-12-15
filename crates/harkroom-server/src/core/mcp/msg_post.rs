@@ -1012,18 +1012,22 @@ pub async fn answer_fail(
     // s245 W-B — 기다리면 풀리는 실패(키 하루 상한·풀리는 때를 실은 한도)는 의무를 닫지 않고, 글이 선 뒤 대기 줄을 세운다.
     // 스레드 밖 글은 대기 줄을 세울 자리가 없어 지금처럼 닫는다.
     // 스위치가 `shadow` 면 같은 판정을 측정 한 줄로만 남기고 지금처럼 닫는다(대기 줄·예약 없음).
-    let wait_mode = crate::core::quota_wait::switch_from_env();
-    let wait = (wait_mode != crate::core::quota_wait::Switch::Off)
-        .then(|| {
-            crate::core::quota_wait::classify(
-                f.code.filter(|_| keep_code),
-                f.lane_code,
-                f.wait_until_ms,
-            )
-        })
-        .flatten()
-        .zip(f.args.post.thread_root.clone())
-        .filter(|_| me.kind == "agent");
+    // 방식은 글 작성자(인증된 계정)로 읽는다 — 시험이 열린 동안 시험 계정에게만 시험 값이 보인다(`switches::read_traced`).
+    let (wait_mode, wait_trial) = crate::core::quota_wait::switch_for(Some(&me.id));
+    let wait_root = f
+        .args
+        .post
+        .thread_root
+        .clone()
+        .filter(|_| me.kind == "agent" && wait_mode != crate::core::quota_wait::Switch::Off);
+    let wait = wait_root.clone().and_then(|root| {
+        crate::core::quota_wait::classify(
+            f.code.filter(|_| keep_code),
+            f.lane_code,
+            f.wait_until_ms,
+        )
+        .map(|w| (w, root))
+    });
     // 연속 대기 수에는 상한이 없다(`turn.wake` 와 같다).
     let wait = match wait {
         Some((w, root)) => {
@@ -1066,11 +1070,24 @@ pub async fn answer_fail(
     )
     .await?;
     // 거절 답(`{"error":…}`)이면 글이 서지 않았다 — 대기 줄도 세우지 않는다. 대기 줄을 못 세워도 실패 글의 답은 그대로 낸다.
-    if let Some((w, root)) = wait
+    // 켜진 길은 글이 선 실패마다 판정 한 줄을 남긴다(`quota.wait`) — 기다림이 아닌 실패가 지금처럼 닫혔는지도 여기서 보인다.
+    if wait_mode == crate::core::quota_wait::Switch::On
+        && let Some(root) = wait_root
         && !is_error_result(&out)
-        && let Err(e) = crate::core::quota_wait::schedule(st, &channel, &root, &me.id, w).await
     {
-        eprintln!("message.fail: quota wait line for {root} failed: {e}");
+        use crate::core::quota_wait::{Handled, on_event, schedule};
+        let (w, handled) = match wait {
+            Some((w, _)) => match schedule(st, &channel, &root, &me.id, w).await {
+                Ok(true) => (Some(w), Handled::Waited),
+                Ok(false) => (Some(w), Handled::AlreadyWaiting),
+                Err(e) => {
+                    eprintln!("message.fail: quota wait line for {root} failed: {e}");
+                    (Some(w), Handled::LineFailed)
+                }
+            },
+            None => (None, Handled::Closed),
+        };
+        crate::core::measure::record(on_event(&me.id, &channel, &root, w, handled, wait_trial));
     }
     Some(out)
 }
