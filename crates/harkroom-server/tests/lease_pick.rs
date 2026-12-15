@@ -1,11 +1,11 @@
 //! X3a(D10) — 임대 발급 때 자격을 한 번 골라 같은 tx 에서 임대에 적고, 턴 답은 그 값을 **읽기만** 하는지 실제 Postgres 로 본다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 //!
-//! 발급 때 고르기 스위치(`cf::enable_lease_pick`)는 프로세스 전역이라 이 시험은 다른 시험과 파일을 나눈다.
+//! 발급 때 고르기 스위치(`lp::enable_lease_pick`)는 프로세스 전역이라 이 시험은 다른 시험과 파일을 나눈다.
 use harkroom_server::core::agent_combo_credential::{self as cc, Answer};
 use harkroom_server::core::agent_exec_credential::{Chosen, Denial};
 use harkroom_server::core::agent_secret_reveal as reveal;
-use harkroom_server::core::cred_failover::{self as cf, LeasePick};
+use harkroom_server::core::lease_pick::{self as lp, LeasePick};
 use harkroom_server::core::turn_lease::{Issue, Issued, issue};
 use sqlx::PgPool;
 
@@ -94,7 +94,6 @@ fn tag(a: &Answer) -> String {
         Answer::Chosen(Chosen::Pool { id, .. }) => format!("pool:{id}"),
         Answer::Chosen(Chosen::Local { .. }) => "local".into(),
         Answer::Refused(d) => d.code().into(),
-        Answer::Raced => "raced".into(),
         _ => "other".into(),
     }
 }
@@ -113,7 +112,7 @@ async fn the_lease_is_the_one_place_a_turn_credential_is_picked() {
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();
-    cf::enable_lease_pick();
+    lp::enable_lease_pick();
     let st = reveal::load_state(pool.clone())
         .await
         .unwrap()
@@ -161,23 +160,19 @@ async fn the_lease_is_the_one_place_a_turn_credential_is_picked() {
     allow(&pool, &bot, &a, "0").await;
     allow(&pool, &bot, &b, "1").await;
 
-    // ── 1. 발급 tx 가 기본 줄을 골라 임대에 적고 스레드를 고정한다 — 커밋된 임대에 값이 이미 있다(비동기 적기 없음).
+    // ── 1. 발급 tx 가 기본 줄을 골라 임대에 적는다(스레드는 고정하지 않는다) — 커밋된 임대에 값이 이미 있다(비동기 적기 없음).
     let r1 = called(&pool, &ch, &owner, &bot).await;
     let i1 = issued(&pool, &bot, &op, &r1).await;
     assert_eq!(
         i1.pick.as_deref(),
         Some(&LeasePick::Noted {
             id: a.clone(),
-            over: None,
             harness: None,
             route: None
         })
     );
     assert_eq!(lease_credential(&pool, &i1.lease_id).await, Some(a.clone()));
-    assert_eq!(
-        pinned(&pool, &i1.thread_root_id, &bot).await,
-        Some(a.clone())
-    );
+    assert_eq!(pinned(&pool, &i1.thread_root_id, &bot).await, None);
 
     // ── 2. 턴 답은 임대 값을 읽는다.
     let t1 = cc::turn_credential(&st, &bot, &op, &i1.lease_id, &i1.token)
@@ -185,15 +180,9 @@ async fn the_lease_is_the_one_place_a_turn_credential_is_picked() {
         .unwrap();
     assert_eq!(tag(&t1), format!("pool:{a}"));
 
-    // ── 3. 읽기만 한다 — 임대 값이 기본 줄과 달라도(넘겨서 고른 줄) 그 줄로 답하고, 스레드를 그 줄로 고정하지 않는다.
+    // ── 3. 읽기만 한다 — 임대 값이 기본 줄과 달라도그 줄로 답하고, 스레드를 그 줄로 고정하지 않는다.
     let r2 = called(&pool, &ch, &owner, &bot).await;
     let i2 = issued(&pool, &bot, &op, &r2).await;
-    run(
-        &pool,
-        "delete from thread_agent_credential where thread_root_id = $1::uuid and agent_id = $2::uuid",
-        &[&i2.thread_root_id, &bot],
-    )
-    .await;
     run(
         &pool,
         "update secret_turn_lease set credential_id = $2::uuid where id = $1::uuid",
@@ -207,7 +196,7 @@ async fn the_lease_is_the_one_place_a_turn_credential_is_picked() {
     assert_eq!(pinned(&pool, &i2.thread_root_id, &bot).await, None);
     assert_eq!(lease_credential(&pool, &i2.lease_id).await, Some(b.clone()));
 
-    // ── 4. 발급 뒤 사람이 그 스레드를 다른 줄로 고정했으면 임대 값은 낡았다 — 값을 내주지 않는다(raced).
+    // ── 4. 발급 뒤 사람이 그 스레드를 다른 줄로 고정했으면 이 턴은 임대 값 그대로 돌고, 바꾼 줄은 다음 턴부터다.
     run(
         &pool,
         "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by_kind) \
@@ -218,17 +207,11 @@ async fn the_lease_is_the_one_place_a_turn_credential_is_picked() {
     let t3 = cc::turn_credential(&st, &bot, &op, &i2.lease_id, &i2.token)
         .await
         .unwrap();
-    assert_eq!(tag(&t3), "raced");
+    assert_eq!(tag(&t3), format!("pool:{b}"));
 
     // ── 5. 발급 뒤 허용 목록에서 빠진 줄은 다시 판정해 막는다 — 임대 값은 지우지 않는다.
     let r3 = called(&pool, &ch, &owner, &bot).await;
     let i3 = issued(&pool, &bot, &op, &r3).await;
-    run(
-        &pool,
-        "delete from thread_agent_credential where thread_root_id = $1::uuid and agent_id = $2::uuid",
-        &[&i3.thread_root_id, &bot],
-    )
-    .await;
     run(
         &pool,
         "update secret_turn_lease set credential_id = $2::uuid where id = $1::uuid",

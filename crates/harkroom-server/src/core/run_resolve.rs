@@ -5,13 +5,13 @@
 //!
 //! 새 규칙([`new_rule`], 순수):
 //! 1. 사람이 고른 고정(`human`)·에이전트가 부르며 고른 고정(`agent`)은 지금과 같다 — 견주지 않는다
-//!    ([`super::cred_failover::pin_follows_list`] 와 같은 가름).
+//!    ([`picked_pin`]).
 //! 2. 그 밖(고정 없음 · 첫 턴이 저절로 적은 `turn` 고정)은 목록을 위에서부터 보고 [`usable_on`] 이 처음 지나는 줄.
 //! 3. 한 번도 설정하지 않은 에이전트는 지금처럼 로컬.
 //! 4. 쓸 줄이 없으면 [`NO_LINE`].
 //!
 //! 지금 규칙과 다른 점: 기본 표지(`is_default`)를 보지 않고 · `turn` 고정을 따르지 않고 · 못 쓰는 줄(다른 기기 풀·안 주어진
-//! 키·하네스 안 맞음)을 건너뛴다. 한도 표지(넘김)는 여기서 보지 않는다 — 넘김은 [`super::cred_failover`] 가 따로 잰다.
+//! 키·하네스 안 맞음)을 건너뛴다. 한도 표지는 여기서 보지 않는다 — 단계 고르기([`super::cred_tier`])가 따로 본다.
 //! 채널에 묶인 부여만 있는 키 줄은 [`usable_on`] 그대로 「쓸 수 있음」으로 친다(채널은 값 사슬이 본다).
 //!
 //! X0 — **단계(tier) 견줌**([`tier_rule`], 순수): 자격 설계 최종판(D1·D6)의 단계 고르기가 냈을 답도 같은 줄에 싣는다.
@@ -24,7 +24,6 @@
 //!
 //! 적는 것([`KIND_SHADOW`]): 물음마다 한 줄 — `value` 1 = 답이 다름. 줄 id·까닭 코드뿐이고 이름·주소·값은 없다.
 use super::agent_exec_credential::{Chosen, Denial};
-use super::cred_failover::pin_follows_list;
 use super::exec_line_status::{DeviceRow, Material, usable_on};
 
 /// 스위치 환경 변수.
@@ -53,6 +52,11 @@ pub struct Pin {
     /// 자격 줄 — 지워졌으면 None.
     pub credential_id: Option<String>,
     pub set_by_kind: String,
+}
+
+/// 사람·에이전트가 고른 고정인가 — 고정이 없거나 예전에 턴이 저절로 적은 `turn` 줄이면 아니다. 모르는 값은 고른 것으로 본다.
+fn picked_pin(pin: Option<&Pin>) -> bool {
+    pin.is_some_and(|p| p.set_by_kind != "turn")
 }
 
 /// 답 하나를 견줄 수 있는 꼴로.
@@ -101,7 +105,7 @@ pub fn new_rule(
     pin: Option<&Pin>,
     device_gate: bool,
 ) -> Option<NewPick> {
-    if !pin_follows_list(pin.map(|p| p.set_by_kind.as_str())) {
+    if picked_pin(pin) {
         return None;
     }
     let blocked = |code, skipped| {
@@ -170,7 +174,7 @@ pub fn tier_rule(
     device_gate: bool,
     limited: &[(String, Option<String>)],
 ) -> Option<TierPick> {
-    if !pin_follows_list(pin.map(|p| p.set_by_kind.as_str())) {
+    if picked_pin(pin) {
         return None;
     }
     let n_limited = m

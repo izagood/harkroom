@@ -2036,7 +2036,7 @@ pub async fn post(
     // 빠뜨리지 못하게, 글 쓰기 길에서는 받지 않는다.
     if key
         .as_deref()
-        .is_some_and(|k| k.starts_with(super::cred_failover::LINE_KEY_PREFIX))
+        .is_some_and(|k| k.starts_with(super::cred_line::LINE_KEY_PREFIX))
     {
         return json_err(
             StatusCode::BAD_REQUEST,

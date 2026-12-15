@@ -88,7 +88,6 @@ fn tag(a: &Answer) -> String {
         Answer::Refused(d) => d.code().into(),
         Answer::KeyCap => "key_cap".into(),
         Answer::CredentialKey { .. } => "key".into(),
-        Answer::Raced => "raced".into(),
     }
 }
 

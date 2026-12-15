@@ -133,7 +133,6 @@ fn tag(a: &Answer) -> String {
         Answer::Refused(d) => d.code().into(),
         Answer::KeyCap => "key_cap".into(),
         Answer::CredentialKey { .. } => "key".into(),
-        Answer::Raced => "raced".into(),
     }
 }
 
@@ -284,6 +283,17 @@ async fn turn_records_the_credential_it_used_and_posts_read_it() {
     assert!(d4.get("credentialId").is_none() && d4.get("credentialKind").is_none());
 }
 
+/// 예전에 턴이 저절로 적던 고정 줄 — 이제 새로 적지 않지만 남은 줄은 읽는다.
+async fn old_turn_pin(pool: &PgPool, root: &str, agent: &str, credential: &str) {
+    run(
+        pool,
+        "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by_kind) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'turn')",
+        &[root, agent, credential],
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_through() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
@@ -380,14 +390,12 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
             .unwrap())
     };
 
-    // ── 1. 한 번도 설정하지 않은 에이전트 — 로컬로 돌고, 그 스레드는 로컬 줄로 고정된다.
+    // ── 1. 한 번도 설정하지 않은 에이전트 — 로컬로 돈다. 턴은 스레드를 고정하지 않는다.
     let r1 = message(&pool, &ch, &admin).await;
     assert_eq!(pinned(&pool, &r1, &bot).await, None);
     assert_eq!(turn(&bot, &op, &ch, &r1).await, "local");
-    assert_eq!(
-        pinned(&pool, &r1, &bot).await,
-        Some((Some(local.clone()), "turn".into()))
-    );
+    assert_eq!(pinned(&pool, &r1, &bot).await, None);
+    old_turn_pin(&pool, &r1, &bot, &local).await;
     // 임대의 채널이 그 스레드 뿌리 글의 채널과 다르면 자격을 보기 전에 막힌다.
     assert_eq!(turn(&bot, &op, &ch2, &r1).await, "combo_thread_mismatch");
 
@@ -417,15 +425,13 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
     allow(&pool, &empty, &pool_line, false).await;
     assert_eq!(turn(&empty, &op, &ch, &re).await, "credential_blocked");
 
-    // ── 3. 풀을 기본으로 설정 — 새 스레드는 풀로 돌고 고정된다. 이미 로컬로 고정된 스레드는 풀로 넘어가지 않는다.
+    // ── 3. 풀을 기본으로 설정 — 새 스레드는 풀로 돈다. 이미 로컬로 고정된 스레드는 풀로 넘어가지 않는다.
     allow(&pool, &bot, &pool_line, true).await;
     allow(&pool, &bot, &key, false).await;
     let r2 = message(&pool, &ch, &admin).await;
     assert_eq!(turn(&bot, &op, &ch, &r2).await, "pool:main");
-    assert_eq!(
-        pinned(&pool, &r2, &bot).await,
-        Some((Some(pool_line.clone()), "turn".into()))
-    );
+    assert_eq!(pinned(&pool, &r2, &bot).await, None);
+    old_turn_pin(&pool, &r2, &bot, &pool_line).await;
     // r1 은 로컬로 고정됐는데 허용 목록에 로컬이 없다 — 로컬로도, 새 기본(풀)으로도 돌지 않는다.
     assert_eq!(turn(&bot, &op, &ch, &r1).await, "combo_not_allowed");
     allow(&pool, &bot, &local, false).await;
@@ -462,7 +468,7 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
             .unwrap(),
         Startup::Chosen(Err(Denial::WrongOperator))
     ));
-    // 기동 답의 고정은 뿌리 글이고 그 에이전트가 그 채널 멤버일 때만 — 멤버가 아니면 판정만 하고 적지 않는다.
+    // 기동 답은 판정만 한다 — 고정 줄을 적지 않는다.
     assert!(matches!(
         cc::startup_credential(&st, &bot, &op, Some(&r3)).await.unwrap(),
         Startup::Chosen(Ok(Chosen::Pool { ref name, .. })) if name == "main"
@@ -474,7 +480,7 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         &[&ch, &bot],
     )
     .await;
-    // 답글 id 로 물으면(오퍼레이터가 준 아무 글) 판정은 같지만 그 글에도 뿌리 글에도 고정 줄이 생기지 않는다.
+    // 답글 id 로 물어도(오퍼레이터가 준 아무 글) 판정은 같다.
     let reply = one(
         &pool,
         "insert into message(channel_id, author_id, body, kind, meta, thread_root_id) \
@@ -490,7 +496,7 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
     ));
     assert_eq!(pinned(&pool, &reply, &bot).await, None);
     assert_eq!(pinned(&pool, &r3, &bot).await, None);
-    // 남의 채널(멤버가 아닌 채널)의 뿌리 글 — 적지 않는다.
+    // 남의 채널(멤버가 아닌 채널)의 뿌리 글도 같다.
     let far = message(&pool, &ch2, &admin).await;
     assert!(matches!(
         cc::startup_credential(&st, &bot, &op, Some(&far))
@@ -499,23 +505,20 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         Startup::Chosen(Ok(Chosen::Pool { .. }))
     ));
     assert_eq!(pinned(&pool, &far, &bot).await, None);
-    // 기동 답도 풀을 고정한다(같은 오퍼레이터 · 뿌리 글 · 멤버).
+    // 같은 오퍼레이터 · 뿌리 글 · 멤버여도 적지 않는다.
     assert!(matches!(
         cc::startup_credential(&st, &bot, &op, Some(&r3)).await.unwrap(),
         Startup::Chosen(Ok(Chosen::Pool { ref name, .. })) if name == "main"
     ));
-    assert_eq!(
-        pinned(&pool, &r3, &bot).await,
-        Some((Some(pool_line.clone()), "turn".into()))
-    );
-    // 고정된 뒤에도 다른 기기의 물음은 막힌다.
+    assert_eq!(pinned(&pool, &r3, &bot).await, None);
+    // 다른 기기의 물음은 막힌다.
     assert_eq!(turn(&bot, &op2, &ch, &r3).await, "combo_unusable");
 
-    // ── 5. 기본을 키로 바꾼다 — 이미 돈 스레드는 풀 그대로, 새 스레드만 키다.
+    // ── 5. 기본을 키로 바꾼다 — 고정 줄이 있는 스레드는 풀 그대로, 없는 스레드만 키다.
     set_default(&pool, &bot, &key).await;
     assert_eq!(turn(&bot, &op, &ch, &r2).await, "pool:main");
     let r4 = message(&pool, &ch, &admin).await;
-    // 기동 답 — 종류만. 주소·비밀 id 는 몸에 없고, 키는 여기서 고정하지 않는다.
+    // 기동 답 — 종류만. 주소·비밀 id 는 몸에 없다.
     let Startup::Chosen(Ok(k)) = cc::startup_credential(&st, &bot, &op, Some(&r4))
         .await
         .unwrap()
@@ -556,45 +559,6 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
     assert_eq!(
         reasons,
         ["not_granted", "wrong_channel", "no_value"].map(|s| Some(s.to_owned()))
-    );
-
-    // ── 6. 값 사슬 뒤의 고정 — 먼저 적힌 줄이 이긴다. 그 사이 다른 자격으로 고정됐으면 값을 내주지 않는다.
-    assert!(
-        xc::pin_after_reveal(&pool, &bot, &op, &r4, &ch, &key)
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        pinned(&pool, &r4, &bot).await,
-        Some((Some(key.clone()), "turn".into()))
-    );
-    // 같은 줄로 다시 — 그대로 참.
-    assert!(
-        xc::pin_after_reveal(&pool, &bot, &op, &r4, &ch, &key)
-            .await
-            .unwrap()
-    );
-    // 풀로 고정된 스레드에 키로 고정하려 든다 — 거짓(값을 내주지 않는다), 고정 줄은 그대로.
-    assert!(
-        !xc::pin_after_reveal(&pool, &bot, &op, &r2, &ch, &key)
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        pinned(&pool, &r2, &bot).await,
-        Some((Some(pool_line.clone()), "turn".into()))
-    );
-    // 없는 스레드에는 고정하지 못한다.
-    assert!(
-        !xc::pin(
-            &pool,
-            xc::PinWhen::Lease,
-            "00000000-0000-4000-8000-000000000000",
-            &bot,
-            &key
-        )
-        .await
-        .unwrap()
     );
 
     // ── 6b. 에이전트의 첫 지정(`agent.call` 의 credentialId) — 고정 줄이 없는 뿌리 글에만 들어간다.

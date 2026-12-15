@@ -1,7 +1,7 @@
 //! P1(s45) — 단계 고르기(`CRED_TIER=on`)에서 기동 답과 임대가 **같은 고르기** 하나를 쓰는지 실제 Postgres 로 본다.
-//! s42: 스레드의 `turn` 고정(위치 0 의 줄)과 임대의 단계 고르기(1단계 풀)가 갈려 턴 답이 `Raced` → 503 `unavailable` 이었다.
+//! s42: 스레드의 `turn` 고정(위치 0 의 줄)과 임대의 단계 고르기(1단계 풀)가 갈려 턴 답이 503 `unavailable` 이었다.
 //! - 기동 답(러너 모드)은 단계 고르기 줄이다 — `turn` 고정·위치 순서를 따르지 않는다.
-//! - 턴 답은 임대 줄로 답하고 `Raced` 를 내지 않는다.
+//! - 턴 답은 임대 줄로 답한다 — 스레드 고정과 견주지 않는다.
 //! - `turn` 고정을 새로 적지 않는다(D3).
 //! - 1단계가 한도면 기동 답·임대가 함께 2단계 줄로 바뀐다(자격 종류 pool → local).
 //! - P2(s47): 사람이 고른 줄은 선호다 — 쓸 수 있으면 단계와 상관없이 그 줄, 한도면 지금 쓸 수 있는 줄로 돌고 바뀔 때만 ↪·↩ 줄.
@@ -10,8 +10,8 @@
 use harkroom_server::core::agent_combo_credential::{self as cc, Answer, Startup};
 use harkroom_server::core::agent_exec_credential::Chosen;
 use harkroom_server::core::agent_secret_reveal as reveal;
-use harkroom_server::core::cred_failover as cf;
 use harkroom_server::core::cred_tier as ct;
+use harkroom_server::core::lease_pick as lp;
 use harkroom_server::core::turn_lease::{Issue, Issued, issue};
 use sqlx::PgPool;
 
@@ -113,7 +113,6 @@ fn tag(a: &Answer) -> String {
     match a {
         Answer::Chosen(c) => tag_chosen(c),
         Answer::Refused(d) => d.code().into(),
-        Answer::Raced => "raced".into(),
         _ => "other".into(),
     }
 }
@@ -135,9 +134,8 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();
-    cf::enable_lease_pick();
+    lp::enable_lease_pick();
     ct::enable(ct::Mode::On);
-    assert!(!ct::writes_turn_pin(), "on 이면 turn 고정을 적지 않는다");
     let st = reveal::load_state(pool.clone())
         .await
         .unwrap()
@@ -206,7 +204,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
     allow(p, &bot, &local, "0", "2", &owner).await;
     allow(p, &bot, &pool_line, "1", "1", &owner).await;
 
-    // ── 1. s42 그대로: 스레드에 turn 고정(로컬, 위치 0)이 있다. 기동 답·임대·턴 답이 모두 1단계 풀이고 Raced 가 없다.
+    // ── 1. s42 그대로: 스레드에 turn 고정(로컬, 위치 0)이 있다. 기동 답·임대·턴 답이 모두 1단계 풀이다.
     let r1 = called(p, &ch, &owner, &bot).await;
     run(
         p,
@@ -226,12 +224,12 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
     assert_eq!(
         tag(&t1),
         format!("pool:{pool_line}"),
-        "turn 고정과 갈려도 raced 가 아니다"
+        "turn 고정과 갈려도 임대 줄이다"
     );
     assert_eq!(
         pinned(p, &r1, &bot).await,
         Some(format!("{local}/turn")),
-        "있던 turn 줄은 그대로 둔다(지우기는 s38)"
+        "있던 turn 줄은 그대로 둔다(지우기는 마이그레이션 몫)"
     );
 
     // ── 2. 고정 없는 새 스레드 — 기동 답·턴 답 뒤에도 turn 고정을 새로 적지 않는다(D3).
@@ -334,7 +332,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
         .unwrap();
     assert_eq!(tag(&t6), format!("pool:{pool_line}"));
     match i6.pick.as_deref() {
-        Some(cf::LeasePick::Noted { route, .. }) => assert_eq!(
+        Some(lp::LeasePick::Noted { route, .. }) => assert_eq!(
             route.as_ref().map(|r| r.tag()),
             Some("pref_miss"),
             "선호 빗나감 줄"
@@ -357,7 +355,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
     let c7 = called_in(p, &ch, &r5, &owner, &bot).await;
     let i7 = issued(p, &bot, &op, &c7).await;
     match i7.pick.as_deref() {
-        Some(cf::LeasePick::Noted { id, route, .. }) => {
+        Some(lp::LeasePick::Noted { id, route, .. }) => {
             assert_eq!(id, &pool_line);
             assert_eq!(route, &None, "바뀔 때만 한 줄");
         }
@@ -380,10 +378,57 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
     let c8 = called_in(p, &ch, &r5, &owner, &bot).await;
     let i8 = issued(p, &bot, &op, &c8).await;
     match i8.pick.as_deref() {
-        Some(cf::LeasePick::Noted { id, route, .. }) => {
+        Some(lp::LeasePick::Noted { id, route, .. }) => {
             assert_eq!(id, &local);
             assert_eq!(route.as_ref().map(|r| r.tag()), Some("pref_back"));
         }
         other => panic!("lease pick: {other:?}"),
     }
+    run(
+        p,
+        "update secret_turn_lease set ended_at = now() where agent_id = $1::uuid",
+        &[&bot],
+    )
+    .await;
+
+    // ── 9. 어느 단계도 못 쓴다(둘 다 한도) — 막지도 다음 줄로 걷지도 않고 정한 줄(기본 = 로컬)을 그대로 준다.
+    //       그 턴이 한도에 닿아 한도 대기 길이 받는다. 기동 답·임대·턴 답이 같고, 자격 줄도 고정도 생기지 않는다.
+    for id in [&pool_line, &local] {
+        run(
+            p,
+            "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+             values ($1::uuid, $2::uuid, 'quota', now() + interval '10 minutes', now())",
+            &[id, &op],
+        )
+        .await;
+    }
+    let r9 = called(p, &ch, &owner, &bot).await;
+    assert_eq!(startup(&st, &bot, &op, &r9).await, format!("local:{local}"));
+    let i9 = issued(p, &bot, &op, &r9).await;
+    match i9.pick.as_deref() {
+        Some(lp::LeasePick::Noted { id, route, .. }) => {
+            assert_eq!(id, &local);
+            assert_eq!(route, &None);
+        }
+        other => panic!("lease pick: {other:?}"),
+    }
+    let t9 = cc::turn_credential(&st, &bot, &op, &i9.lease_id, &i9.token)
+        .await
+        .unwrap();
+    assert_eq!(tag(&t9), format!("local:{local}"));
+    assert_eq!(pinned(p, &r9, &bot).await, None);
+
+    // ── 10. 같은 때 사람이 풀을 고른 스레드면 정한 줄은 그 풀이다.
+    let r10 = called(p, &ch, &owner, &bot).await;
+    run(
+        p,
+        "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by_kind, set_by) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'human', $4::uuid)",
+        &[&r10, &bot, &pool_line, &owner],
+    )
+    .await;
+    assert_eq!(
+        startup(&st, &bot, &op, &r10).await,
+        format!("pool:{pool_line}")
+    );
 }

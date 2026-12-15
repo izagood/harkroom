@@ -3,7 +3,7 @@
 //! 스위치 [`SWITCH_ENV`](`shadow`·`on`, 없으면 꺼짐). 꺼져 있으면 아무것도 하지 않는다 — 임대 발급 고르기는 X3a 그대로다.
 //! - `shadow`: 단계 고르기가 냈을 답을 [`KIND_SHADOW`] 한 줄로 적기만 한다(X0 `run.resolve_shadow` 의 `detail.tier` 와 같은
 //!   스레드·에이전트로 견준다). 답은 그대로다.
-//! - `on`: 임대 발급 tx 에서 이 고르기로 답한다([`super::cred_failover::pick_for_lease`]).
+//! - `on`: 임대 발급 tx 에서 이 고르기로 답한다([`super::lease_pick::pick_for_lease`]).
 //!
 //! 규칙([`pick_with`] → [`pick`], 순수):
 //! 0. P2(s47) — 사람(`human`)·에이전트(`agent`)가 고른 스레드 자격은 **자격 선호**다([`prefer`]). 그 줄이 이 기기에서
@@ -14,12 +14,13 @@
 //!    아래 3 의 `T*` 를 그대로 두고 4 에서 그 하네스 줄을 먼저 본다([`pick_in`]). `T*` 에 없거나 못 쓰면 버린다.
 //! 2. 줄마다 「어디서든 쓸 수 있음」(`anywhere`)·「이 기기에서 쓸 수 있음」(`here`)을 본다. 쓸 수 있음 = 판정(`judge`) 통과
 //!    (허용·하네스·풀 이름·키 주소) ∧ 한도 표지 없음 ∧ 로그인 살아 있음(있음 줄 `usable` ≠ 0) ∧ 기기 살아 있음.
-//! 3. `T*` = 「어디서든 쓸 수 있는」 줄이 있는 가장 앞 단계. 없으면 [`Tier::Exhausted`] — 지금 고르기로 돌아가 한도 대기 길이 받는다.
+//! 3. `T*` = 「어디서든 쓸 수 있는」 줄이 있는 가장 앞 단계. 없으면 [`Tier::Exhausted`] — 부르는 쪽이 정한 줄 하나
+//!    ([`super::agent_exec_credential`])로 답하고, 그 줄이 한도면 한도 대기 길이 받는다.
 //! 4. `T*` 안에서 이 기기에서 쓸 수 있고 바쁘지 않은(살아 있는 임대 수 < 용량) 줄 중 점수가 가장 높은 줄. 점수 =
 //!    `usable − 임대 수 / 용량`(같으면 목록 순서). 하나도 없으면 [`Tier::Wait`] — **다음 단계로 넘기지 않는다**(바쁨은 기다림, D1 카드 답).
 //!    N3 — [`NO_BUSY_ENV`] 가 `on` 이면 「바쁨」을 보지 않는다(임대 수는 점수에만 남는다): 남는 기다림은 「`T*` 줄이 이 기기에
 //!    없음」 하나다. 선호 ⓪ 의 `busy` 빗나감도 나지 않는다. 기본은 꺼짐(지금 그대로).
-//! 5. `T*` 가 목록의 가장 앞 단계보다 뒤면 넘김이다 — 가장 앞 단계 첫 줄에서 넘어온 것으로 [`super::cred_failover::Over`] 를 단다
+//! 5. `T*` 가 목록의 가장 앞 단계보다 뒤면 넘김이다 — 가장 앞 단계 첫 줄에서 넘어온 것으로 [`super::cred_line::Over`] 를 단다
 //!    (부르는 쪽이 스레드 시스템 줄·감사를 남긴다).
 //!
 //! 판정 재료([`TIER_SQL`]):
@@ -34,7 +35,8 @@
 //!   살아 있음 ∧ 기기 주인 = 자격 주인. 있음 줄은 **없어도 된다** — 줄 자체가 그 기기의 로그인이라 있음 줄이 겹치는 정보이고,
 //!   238 뒤에 만든 로그인 줄에는 있음 줄이 서지 않는다(`PRESENCE_UPSERT_SQL` 은 풀만). 있음 줄이 있으면 `usable` 만 따른다.
 use super::agent_exec_credential::{Chosen, Row, Source, judge};
-use super::cred_failover::{Limit, Over};
+use super::cred_limit::Limit;
+use super::cred_line::Over;
 
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_CRED_TIER";
@@ -81,6 +83,7 @@ pub fn mode_from_env() -> Option<Mode> {
 
 /// 단계 고르기가 더 읽는 칸. 하나라도 없으면 켜지 않는다.
 pub const CRED_TIER_PRIVILEGES: &[(&str, &str)] = &[
+    ("exec_credential_limit", "SELECT"),
     ("credential_presence", "SELECT"),
     ("agent_exec_credential.tier", "SELECT"),
     ("exec_credential.owner_account_id", "SELECT"),
@@ -722,13 +725,6 @@ pub async fn gate_with(
     Ok(gate_of(mode, Some(&tier)))
 }
 
-/// P1(s45) — 첫 턴이 저절로 적는 스레드 고정(`set_by_kind = 'turn'`)을 새로 적나. 단계 고르기가 `on` 이면 적지 않는다(D3):
-/// 단계 고르기는 `turn` 고정을 따르지 않으니, 적으면 기동 답·「고정」과 임대 고르기가 다시 갈린다(s42 Raced 503 의 원인).
-/// 이미 있는 `turn` 줄은 지우지 않는다(지우기는 s38). 사람·에이전트가 고른 고정은 이 스위치와 무관하다(그 길은 따로 적는다).
-pub fn writes_turn_pin() -> bool {
-    mode() != Some(Mode::On)
-}
-
 /// P1(s45) — 기동 답이 쓸 줄(순수). 임대 발급과 **같은** [`pick`] 을 쓴다 — 러너의 자격 모드(키·풀·로컬)는 기동 답 하나로
 /// 정해지므로, 기동 답과 임대가 같은 고르기를 써야 모드와 임대 줄이 맞는다(s42).
 /// - [`Tier::Use`] → 그 줄.
@@ -786,21 +782,28 @@ pub const ROOT_CHANNEL_SQL: &str =
     "select channel_id::text from message where id = $1::uuid and deleted_at is null";
 
 /// P1(s45) — 기동 답의 단계 고르기(P2: 선호 ⓪ 포함). 스위치가 `on` 이 아니거나, 스레드가 없거나, 빈 목록이거나, 어느
-/// 단계도 못 쓰면 `None` — 부르는 쪽이 지금 고르기(사람 고정 줄·한도 대기 길)로 간다. 읽기만 한다(고정을 적지 않는다).
+/// 단계도 못 쓰면 `None` — 부르는 쪽이 정한 줄(고정 줄·기본 줄)로 간다. 읽기만 한다.
+/// 턴 답은 임대의 채널(`lease_channel`)을 준다 — 기동 답은 뿌리 글의 채널로 본다.
 pub async fn startup_pick(
     pool: &sqlx::PgPool,
     agent_id: &str,
     thread_root_id: Option<&str>,
     operator_id: &str,
+    lease_channel: Option<&str>,
 ) -> sqlx::Result<Option<(Chosen, Option<String>)>> {
     let (Some(Mode::On), Some(root)) = (mode(), thread_root_id) else {
         return Ok(None);
     };
     let mut c = pool.acquire().await?;
-    let channel: Option<String> = sqlx::query_scalar(ROOT_CHANNEL_SQL)
-        .bind(root)
-        .fetch_optional(&mut *c)
-        .await?;
+    let channel: Option<String> = match lease_channel {
+        Some(ch) => Some(ch.to_owned()),
+        None => {
+            sqlx::query_scalar(ROOT_CHANNEL_SQL)
+                .bind(root)
+                .fetch_optional(&mut *c)
+                .await?
+        }
+    };
     let Some(channel) = channel else {
         return Ok(None);
     };
