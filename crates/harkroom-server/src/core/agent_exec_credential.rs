@@ -19,7 +19,7 @@
 //!
 //! 고정(`thread_agent_credential`):
 //! - 턴이 저절로 고정 줄을 적지 않는다 — 적는 것은 사람([`super::thread_credential`])과 에이전트의 첫 지정뿐이다. 예전에 턴이 적은
-//!   줄(`set_by_kind = 'turn'`)은 남아 있을 수 있고, 위 1 의 고정 줄로 읽는다.
+//!   줄(`set_by_kind = 'turn'`)은 마이그레이션 262 가 지웠다. 앞 판으로 되돌린 사이 다시 생겼으면 위 1 의 고정 줄로 읽는다.
 //! - 에이전트가 부르면서 처음 고르는 것(`agent.call` 의 `agentModels[].credentialId`)은 [`agent_pick`] — 고정 줄이 없을 때만 들어간다.
 use super::exec_credential::{EmptyList, empty_list, pool_name_ok};
 use serde_json::Value;
