@@ -1662,14 +1662,30 @@ export const LOOP_ROUND_MAX = 20;
  * 목적 확인 멈춤 카드의 표지(`meta.loopStall`). 서버만 싣는다.
  * `cap` 은 회차 상한(FX2c) 카드다 — 진전이 있었어도 사람의 새 글 없이 상한까지 불러 멈춘 것이라 「바뀐 것 없음」 문장을 쓰면 틀린다.
  */
-export interface LoopStall { workId: string; round: number; idle: number; cap?: true }
+export interface LoopStall {
+  workId: string; round: number; idle: number; cap?: true;
+  /** 멈춘 까닭(V7) — 서버 `objective_stall.rs` 의 `REASON_*`. 옛 카드·스위치가 꺼진 서버의 카드에는 없다. */
+  reason?: LoopStallReason;
+  /** 마지막으로 진전이 있던 때(ISO, V7). 서버가 못 읽었으면 없다. */
+  since?: string;
+}
+
+/** 멈춤 카드의 까닭 — `no_progress`(뿌리 일: 진전 없음) · `no_progress_told`(넘겨받은 일: 넘긴 쪽에 알린 뒤에도 진전 없음). */
+export const LOOP_STALL_REASONS = ['no_progress', 'no_progress_told'] as const;
+export type LoopStallReason = (typeof LOOP_STALL_REASONS)[number];
 
 /** 멈춤 카드의 표지를 읽는다. 모양이 틀리면 `null` — 그때 화면은 서버 글자 그대로 그린다. */
 export function readLoopStall(meta: Record<string, unknown> | null | undefined): LoopStall | null {
   const s = meta?.loopStall as Partial<Record<keyof LoopStall, unknown>> | undefined;
   if (!s || typeof s !== 'object') return null;
   if (typeof s.workId !== 'string' || !loopCount(s.round) || !loopCount(s.idle)) return null;
-  return { workId: s.workId, round: s.round, idle: s.idle, ...((s as { cap?: unknown }).cap === true ? { cap: true as const } : {}) };
+  // 모르는 까닭·못 읽는 시각은 버린다 — 그때 카드는 까닭 줄 없이 전처럼 그려진다.
+  const reason = (LOOP_STALL_REASONS as readonly unknown[]).includes(s.reason) ? (s.reason as LoopStallReason) : undefined;
+  const since = typeof s.since === 'string' && Number.isFinite(Date.parse(s.since)) ? s.since : undefined;
+  return {
+    workId: s.workId, round: s.round, idle: s.idle, ...((s as { cap?: unknown }).cap === true ? { cap: true as const } : {}),
+    ...(reason ? { reason } : {}), ...(since ? { since } : {}),
+  };
 }
 
 /** 대기 줄의 「확인함 · 새로 없음」 표시. 러너가 달고, 서버가 그 시각을 적고, 화면이 그린다 — 줄 주인이 단 것만 뜻이 있다. */
@@ -3386,6 +3402,40 @@ export interface ThreadPlanView {
    * 키가 없다. 추정이 아니라 판정이라 화면은 실선으로 그린다.
    */
   undisposed?: Record<string, ThreadPlanUndisposed>;
+  /**
+   * 단계의 「멈춤?」·「한도 대기」 표시(V7, 서버 스위치 `HARKROOM_PLAN_HOLD_MARKS`). 실을 단계가 없거나 스위치가 꺼져 있으면 키가 없다.
+   * 보여 주기만 한다 — 화면은 [`readPlanHold`] 로 모양을 본 것만 그린다.
+   */
+  holds?: Record<string, ThreadPlanHold>;
+}
+
+/** 한도 대기의 갈래 — `key_cap`(API 키 하루 상한) · `quota`(구독 사용 한도). */
+export const PLAN_QUOTA_WAITS = ['key_cap', 'quota'] as const;
+export type PlanQuotaWait = (typeof PLAN_QUOTA_WAITS)[number];
+
+export interface ThreadPlanHold {
+  /** 그 단계로 넘긴 일에 진전 없는 회차가 서 있다. `since` 는 마지막 진전 시각, `cardId` 는 열린 멈춤 카드 글. */
+  stall?: { idle: number; since: string; cardId?: string };
+  /** 그 단계의 담당이 한도 대기 예약으로 기다린다. `wakeAt` 은 다시 도는 시각. */
+  quotaWait?: { wakeAt: string; wait: PlanQuotaWait };
+}
+
+/** 서버가 준 표시 하나를 읽는다 — 모양이 틀린 칸은 버리고, 남는 칸이 없으면 `null`. */
+export function readPlanHold(raw: unknown): ThreadPlanHold | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as { stall?: Record<string, unknown>; quotaWait?: Record<string, unknown> };
+  const out: ThreadPlanHold = {};
+  const st = r.stall;
+  if (st && typeof st === 'object' && typeof st.idle === 'number' && Number.isInteger(st.idle) && st.idle >= 1
+    && typeof st.since === 'string' && Number.isFinite(Date.parse(st.since))) {
+    out.stall = { idle: st.idle, since: st.since, ...(typeof st.cardId === 'string' && st.cardId !== '' ? { cardId: st.cardId } : {}) };
+  }
+  const q = r.quotaWait;
+  if (q && typeof q === 'object' && typeof q.wakeAt === 'string' && Number.isFinite(Date.parse(q.wakeAt))
+    && (PLAN_QUOTA_WAITS as readonly unknown[]).includes(q.wait)) {
+    out.quotaWait = { wakeAt: q.wakeAt, wait: q.wait as PlanQuotaWait };
+  }
+  return out.stall || out.quotaWait ? out : null;
 }
 
 /** 미처분 꼴 — 서버 `Shape` 그대로. 모르는 꼴은 화면이 그리지 않는다. */
