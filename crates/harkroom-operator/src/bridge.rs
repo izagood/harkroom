@@ -201,6 +201,26 @@ struct LeaseIo {
     base_url: String,
     token: crate::op_token::SharedToken,
     leases: Arc<Mutex<TurnLeases>>,
+    /// 밀려난 턴을 접으라고 러너에게 알리는 길(V10c).
+    mux: Arc<RelayMux>,
+}
+
+/// 서버 `turn_lease_routes::SUPERSEDED_CODE` 와 같은 글자 — 그 임대는 다른 오퍼레이터에게 다시 주기로 끝났다.
+const LEASE_SUPERSEDED_CODE: &str = "lease_superseded";
+/// 러너에 보내는 통지 종류(V10c) — 러너 `link::LEASE_SUPERSEDED_FRAME` 과 같은 글자. 옛 러너는 모르는 프레임이라 버린다.
+const LEASE_SUPERSEDED_FRAME: &str = "lease.superseded";
+
+/// 늘리기 거절이 「밀려남」인가(순수) — 404 이고 코드가 그 글자일 때만. 만료·옛 서버의 404 는 아니다.
+fn lease_superseded(status: u16, body: &str) -> bool {
+    status == 404
+        && serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| {
+                v.pointer("/error/code")
+                    .and_then(Value::as_str)
+                    .map(|c| c == LEASE_SUPERSEDED_CODE)
+            })
+            .unwrap_or(false)
 }
 
 impl LinkHandler {
@@ -218,6 +238,7 @@ impl LinkHandler {
             base_url: self.base_url.clone(),
             token: self.token.clone(),
             leases: Arc::clone(&self.leases),
+            mux: Arc::clone(&self.mux),
         }
     }
 }
@@ -304,7 +325,21 @@ impl LeaseIo {
         let Ok(r) = res else { return };
         // 404 = 옛 서버거나 끝났거나 만료 — 늘리지 않는다. 서버가 판정의 정본이다.
         if r.status != 200 {
-            if r.status != 404 {
+            // V10c — 다른 기기가 이 턴을 넘겨받았다. 러너가 옛 턴을 접게 한다(임대 id 와 원인만 싣는다 — 토큰은 싣지 않는다).
+            // 못 닿았으면 다음 박동이 다시 묻는다.
+            if lease_superseded(r.status, &r.body) {
+                let sent = self.mux.notify_runner(
+                    runner_id,
+                    &serde_json::json!({
+                        "type": LEASE_SUPERSEDED_FRAME, "cause": cause, "leaseId": c.lease_id,
+                    }),
+                );
+                eprintln!(
+                    "turn-leases: 임대 {} 는 다른 기기가 넘겨받았다 — 러너에 접으라고 {}",
+                    c.lease_id,
+                    if sent { "알렸다" } else { "못 알렸다" }
+                );
+            } else if r.status != 404 {
                 eprintln!("turn-leases: 임대 {} 늘리기 응답 {}", c.lease_id, r.status);
             }
             return;
@@ -1535,6 +1570,74 @@ mod tests {
             json!({"type":"secret.leaseEnded","cause":"nope"}),
         );
         assert_eq!(calls.len(), 2);
+    }
+
+    /// V10c — 「밀려남」 답만 러너를 접게 한다. 만료·옛 서버의 404, 다른 상태, 깨진 본문은 아니다.
+    #[test]
+    fn only_the_superseded_answer_folds_the_runner() {
+        let b = r#"{"error":{"code":"lease_superseded","message":"m"}}"#;
+        assert!(lease_superseded(404, b));
+        assert!(!lease_superseded(409, b) && !lease_superseded(200, b));
+        assert!(!lease_superseded(
+            404,
+            r#"{"error":{"code":"lease_not_found"}}"#
+        ));
+        assert!(!lease_superseded(404, "lease_superseded") && !lease_superseded(404, ""));
+    }
+
+    /// V10c — 늘리기가 「밀려남」이면 그 러너에게만, 임대 id·원인만 실은 통지가 간다(토큰 없음).
+    #[test]
+    fn superseded_renew_notifies_that_runner_without_the_token() {
+        struct Gone;
+        impl Transport for Gone {
+            fn send(
+                &self,
+                _m: &str,
+                _u: &str,
+                _h: &[(String, String)],
+                _b: Option<Vec<u8>>,
+            ) -> Result<HttpReply, String> {
+                Ok(HttpReply {
+                    status: 404,
+                    content_type: "application/json".into(),
+                    body: r#"{"error":{"code":"lease_superseded","message":"m"}}"#.into(),
+                })
+            }
+        }
+        #[derive(Default)]
+        struct Sent(Arc<Mutex<Vec<(String, Value)>>>);
+        impl RelayMuxDeps for Sent {
+            fn send_to_runner(&self, r: &str, f: &Value) -> bool {
+                self.0.lock().unwrap().push((r.into(), f.clone()));
+                true
+            }
+            fn is_linked(&self, _r: &str) -> bool {
+                true
+            }
+            fn send_to_server(&self, _f: &OperatorToServerFrame) -> bool {
+                true
+            }
+            fn log(&self, _l: &str) {}
+        }
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let leases = Arc::new(Mutex::new(TurnLeases::new(|| 0)));
+        lock(&leases).note("r1", "a1", "c1", "L1", "tk", "2026-11-11T02:00:00.000Z");
+        let hb = lock(&leases).heartbeat("r1", "c1").unwrap();
+        LeaseIo {
+            transport: Arc::new(Gone),
+            base_url: "https://h.example".into(),
+            token: "op".into(),
+            leases,
+            mux: Arc::new(RelayMux::new(Box::new(Sent(Arc::clone(&sent))))),
+        }
+        .run_lease_call("r1", "c1", &hb, true);
+        assert_eq!(
+            sent.lock().unwrap().clone(),
+            vec![(
+                "r1".to_string(),
+                json!({"type":"lease.superseded","cause":"c1","leaseId":"L1"})
+            )]
+        );
     }
 
     /// R2b — 정리 회차 임대(`bgRound`)면 git.credential·비밀·머지 도구를 서버로 내보내기 전에 거절한다. 보통 임대는 그대로.

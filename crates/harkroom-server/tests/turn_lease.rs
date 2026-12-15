@@ -947,7 +947,9 @@ async fn followup_and_loop_wake_inherit_same_thread_mandate() {
 /// 「밀려남」으로 갈린다.
 #[tokio::test]
 async fn handover_to_another_operator_needs_all_three_signals() {
-    use harkroom_server::core::turn_lease::{LEASE_HANDOVER_PRIVILEGES, issue_with, superseded};
+    use harkroom_server::core::turn_lease::{
+        LEASE_HANDOVER_PRIVILEGES, held_elsewhere_now, issue_with, superseded,
+    };
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
@@ -988,14 +990,19 @@ async fn handover_to_another_operator_needs_all_three_signals() {
             .unwrap();
         }
     };
-    let thread_claim = |root: String, holder: &'static str, key: &'static str, secs: i32| {
+    let thread_claim = |root: String,
+                        holder: &'static str,
+                        op: Option<&str>,
+                        key: &'static str,
+                        secs: i32| {
+        let op = op.map(str::to_owned);
         let (admin, agent, ch) = (admin.clone(), agent.clone(), ch.clone());
         async move {
             sqlx::query(
-                "insert into agent_thread_claim(agent_id, channel_id, thread_root_id, work_key, holder, expires_at) \
-                 values ($1::uuid, $2::uuid, $3::uuid, $5, $4, now() + make_interval(secs => $6::int)) \
+                "insert into agent_thread_claim(agent_id, channel_id, thread_root_id, work_key, holder, expires_at, operator_id) \
+                 values ($1::uuid, $2::uuid, $3::uuid, $5, $4, now() + make_interval(secs => $6::int), $7::uuid) \
                  on conflict (agent_id, channel_id, thread_root_id, work_key) do update \
-                   set holder = excluded.holder, expires_at = excluded.expires_at",
+                   set holder = excluded.holder, expires_at = excluded.expires_at, operator_id = excluded.operator_id",
             )
             .bind(&agent)
             .bind(&ch)
@@ -1003,6 +1010,7 @@ async fn handover_to_another_operator_needs_all_three_signals() {
             .bind(holder)
             .bind(key)
             .bind(secs)
+            .bind(op)
             .execute(&admin)
             .await
             .unwrap();
@@ -1021,7 +1029,7 @@ async fn handover_to_another_operator_needs_all_three_signals() {
     // 박동만 끊김 — 잡은 줄도 스레드 임대도 없다.
     assert_eq!(ask(true, Some("h2")).await, Issue::LeaseUsed);
     // ㉢ 만: 묻는 러너가 스레드 임대를 쥠.
-    thread_claim(m.clone(), "h2", "", 90).await;
+    thread_claim(m.clone(), "h2", Some(&op2), "", 90).await;
     assert_eq!(
         ask(true, Some("h2")).await,
         Issue::LeaseUsed,
@@ -1049,17 +1057,38 @@ async fn handover_to_another_operator_needs_all_three_signals() {
     assert_eq!(ask(true, None).await, Issue::LeaseUsed);
     assert_eq!(ask(true, Some("h9")).await, Issue::LeaseUsed);
     // 다른 러너의 스레드 임대가 살아 있으면(작업 열쇠가 달라도) 안 넘긴다.
-    thread_claim(m.clone(), "h1", "other-work", 90).await;
+    thread_claim(m.clone(), "h1", Some(&op1), "other-work", 90).await;
     assert_eq!(
         ask(true, Some("h2")).await,
         Issue::LeaseUsed,
         "옛 러너 살아 있음"
     );
-    thread_claim(m.clone(), "h1", "other-work", -1).await;
+    thread_claim(m.clone(), "h1", Some(&op1), "other-work", -1).await;
+    // C1 — holder 글자가 맞아도 그 줄을 다른 오퍼레이터가 잡았거나(옛 러너의 줄) 누가 잡았는지 모르면 안 넘긴다.
+    for op in [Some(op1.as_str()), None] {
+        thread_claim(m.clone(), "h2", op, "", 90).await;
+        assert_eq!(
+            ask(true, Some("h2")).await,
+            Issue::LeaseUsed,
+            "줄의 오퍼레이터가 묻는 쪽이 아님: {op:?}"
+        );
+    }
+    // 같은 holder 글자의 다른 줄이 남의 것이어도 「묻는 러너만」이 아니다.
+    thread_claim(m.clone(), "h2", Some(&op2), "", 90).await;
+    thread_claim(m.clone(), "h2", Some(&op1), "other-work", 90).await;
+    assert_eq!(ask(true, Some("h2")).await, Issue::LeaseUsed);
+    thread_claim(m.clone(), "h2", Some(&op1), "other-work", -1).await;
     // 박동이 신선하면 안 넘긴다.
-    beat(a.lease_id.clone(), "5 minutes 59 seconds").await;
+    beat(a.lease_id.clone(), "5 minutes 50 seconds").await;
     assert_eq!(ask(true, Some("h2")).await, Issue::LeaseUsed, "박동 신선");
+    // V10c — 그때만 「다른 기기가 지금 돌린다」. 자기 오퍼레이터에게는 아니다.
+    assert!(held_elsewhere_now(&w, &agent, &op2, &m).await.unwrap());
+    assert!(!held_elsewhere_now(&w, &agent, &op1, &m).await.unwrap());
     beat(a.lease_id.clone(), "6 minutes 1 second").await;
+    assert!(
+        !held_elsewhere_now(&w, &agent, &op2, &m).await.unwrap(),
+        "박동이 끊기면 아니다"
+    );
     // 잡은 줄이 만료됐으면 안 넘긴다.
     sqlx::query("update work_claim set lease_expires_at = now() - interval '1 second' where work_id = $1::uuid")
         .bind(&work)
@@ -1097,6 +1126,9 @@ async fn handover_to_another_operator_needs_all_three_signals() {
     assert_eq!(link.as_deref(), Some(a.lease_id.as_str()));
     assert_eq!(new_op, op2);
     assert_eq!(live(&admin, &agent, &m).await, 1);
+
+    // V10c — 넘긴 뒤에는 옛 기기 쪽에서 보면 새 기기가 돌리는 중이다(끝나면 아니다).
+    assert!(held_elsewhere_now(&w, &agent, &op1, &m).await.unwrap());
 
     // 옛 기기의 늘리기는 빈손이고 「밀려남」으로 갈린다 — 자기 토큰·자기 오퍼레이터일 때만.
     assert_eq!(

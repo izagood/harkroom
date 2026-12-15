@@ -475,6 +475,45 @@ fn lease_gate_defers_quietly_then_fails_on_409() {
     assert_eq!(d.lease_released, 1);
 }
 
+/// V10c — 다른 기기가 돌리는 동안은 8분을 넘겨도 실패 글이 없고, 그 기기가 멈춘 뒤에야 상한 시계가 돈다.
+#[test]
+fn held_elsewhere_waits_quietly_and_does_not_run_the_clock() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake::default();
+    let gate = |l: &mut Ledger, d: &mut Fake, now: u64, s| {
+        d.now = now;
+        lease_gate(l, d, 2, tried, s)
+    };
+    let far = 3 * LEASE_WAIT_MAX_MS;
+    gate(&mut l, &mut d, 0, LeaseState::LeaseUsed);
+    for now in [10, LEASE_WAIT_MAX_MS, far] {
+        assert_eq!(
+            gate(&mut l, &mut d, now, LeaseState::HeldElsewhere),
+            LeaseGate::Deferred
+        );
+        let a = l.attempt(2).unwrap();
+        assert_eq!(
+            (a.tried, a.not_before),
+            (0, now + crate::mention_scheduler::HELD_ELSEWHERE_RETRY_MS)
+        );
+    }
+    assert_eq!(
+        gate(&mut l, &mut d, far + 1, LeaseState::LeaseUsed),
+        LeaseGate::Deferred,
+        "시계는 여기서 새로 돈다"
+    );
+    assert!(d.fails.is_empty() && d.read.is_empty());
+    assert_eq!(
+        gate(
+            &mut l,
+            &mut d,
+            far + 1 + LEASE_WAIT_MAX_MS,
+            LeaseState::LeaseUsed
+        ),
+        LeaseGate::GaveUp
+    );
+}
+
 #[test]
 fn lease_gate_unreachable_runs_after_cap() {
     let (mut l, tried) = started(&[2]);

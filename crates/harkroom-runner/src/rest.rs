@@ -222,6 +222,8 @@ fn lease_axis(v: Option<String>, what: &str, cause: &str, log: &dyn Fn(&str)) ->
 
 /// 서버 `turn_lease_routes::TIER_WAIT_CODE` 와 같은 글자.
 pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
+/// 서버 `turn_lease_routes::HELD_ELSEWHERE_FIELD` 와 같은 글자.
+pub const HELD_ELSEWHERE_FIELD: &str = "heldElsewhere";
 
 /// `issueTurnLease` 의 결말.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +231,8 @@ pub enum LeaseOutcome {
     Lease(TurnLease),
     /// 409 `lease_used` — 앞 러너가 이미 받아 갔다. 호출부가 기다렸다 다시 묻는다.
     LeaseUsed,
+    /// 409 `lease_used` + `heldElsewhere`(V10c) — 다른 기기가 **지금** 이 부름의 턴을 돌리고 있다. 실패 없이 기다린다.
+    HeldElsewhere,
     /// 0·5xx — 임대가 생겼는지조차 모른다(거절이 아니다).
     Unreachable,
     /// 거절(403 not_invoked·404 보관소 꺼짐 등) — 비밀 없이 돈다.
@@ -571,13 +575,11 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         }
         let res = self.forward("POST", "/agent/turn-leases", Some(&body));
         if res.status != 200 || res.body.is_empty() {
-            let code = serde_json::from_str::<Value>(&res.body)
-                .ok()
-                .and_then(|v| {
-                    v.pointer("/error/code")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
+            let answer = serde_json::from_str::<Value>(&res.body).unwrap_or_default();
+            let code = answer
+                .pointer("/error/code")
+                .and_then(Value::as_str)
+                .map(str::to_string)
                 .filter(|c| is_error_code(c))
                 .unwrap_or_else(|| "unknown".into());
             log(&format!(
@@ -586,6 +588,12 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             ));
             // `credential_tier_wait`(서버 X4a·security C2): 단계 고르기가 기다림을 냈다 — 임대가 없다. 비밀 없이 돌면
             // 「바쁘면 기다림」이 깨지므로 `lease_used` 와 같이 조용히 미뤘다 다시 묻는다(상한이면 시작하지 않고 실패로 알린다).
+            if res.status == 409
+                && code == "lease_used"
+                && answer.get(HELD_ELSEWHERE_FIELD) == Some(&Value::Bool(true))
+            {
+                return LeaseOutcome::HeldElsewhere;
+            }
             if res.status == 409 && (code == "lease_used" || code == TIER_WAIT_CODE) {
                 return LeaseOutcome::LeaseUsed;
             }
@@ -1206,6 +1214,31 @@ mod tests {
             LeaseOutcome::LeaseUsed,
             "단계 기다림은 비밀 없이 돌지 않고 미룬다"
         );
+    }
+
+    /// V10c — 「다른 기기가 지금 돌린다」는 `lease_used` 에 참이 붙었을 때만이다.
+    #[test]
+    fn held_elsewhere_only_with_lease_used_and_true() {
+        let f = Fake::with(&[
+            (
+                409,
+                r#"{"error":{"code":"lease_used"},"heldElsewhere":true}"#,
+            ),
+            (
+                409,
+                r#"{"error":{"code":"lease_used"},"heldElsewhere":"true"}"#,
+            ),
+            (
+                409,
+                r#"{"error":{"code":"credential_tier_wait"},"heldElsewhere":true}"#,
+            ),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        let log = |_: &str| {};
+        let ask = || c.issue_turn_lease("m1", &log, None, None, None);
+        assert_eq!(ask(), LeaseOutcome::HeldElsewhere);
+        assert_eq!(ask(), LeaseOutcome::LeaseUsed);
+        assert_eq!(ask(), LeaseOutcome::LeaseUsed);
     }
 
     #[test]

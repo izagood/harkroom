@@ -181,10 +181,26 @@ pub const LEASE_HANDOVER_PRIVILEGES: &[(&str, &str)] = &[
 /// - 이 줄은 **좁히는 조건**일 뿐이다: 줄이 있다고 열리는 길은 없고, 없거나 못 읽으면 지금처럼 `lease_used` 다.
 pub const HANDOVER_CLAIM_SQL: &str = "select 1 from work_claim c join work w on w.id = c.work_id       where c.operator_id = $1::uuid and c.agent_id = $2::uuid         and w.channel_id = $3::uuid and w.thread_root_id = $4::uuid         and c.released_at is null and c.lease_expires_at > now()       limit 1";
 
-/// V10b ㉢ — 그 (에이전트, 채널, 스레드)에 묻는 holder(`$4`)가 살아 있는 스레드 임대 줄을 쥐었고, **다른 holder 의 살아 있는 줄이
-/// 하나도 없나**. 같은 기기 길의 `turn_lease_claim_moved` 는 작업 열쇠를 안 봐서 작업이 다른 두 러너가 같이 살아 있어도 참이다 —
-/// 기기를 넘길 때는 옛 러너의 스레드 박동이 끊겼다는 것까지 본다.
-pub const HANDOVER_THREAD_SQL: &str = "select        exists(select 1 from agent_thread_claim                where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid                  and holder = $4 and expires_at > now())        and not exists(select 1 from agent_thread_claim                where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid                  and holder <> $4 and expires_at > now())";
+/// V10b ㉢ — 그 (에이전트, 채널, 스레드)에 묻는 holder(`$4`)가 **묻는 오퍼레이터(`$5`)로 잡은** 살아 있는 스레드 임대 줄을 쥐었고,
+/// 그 밖의 살아 있는 줄이 하나도 없나. 같은 기기 길의 `turn_lease_claim_moved` 는 작업 열쇠를 안 봐서 작업이 다른 두 러너가 같이
+/// 살아 있어도 참이다 — 기기를 넘길 때는 옛 러너의 스레드 박동이 끊겼다는 것까지 본다.
+///
+/// holder 글자는 요청에서 오므로 그것만으로 「묻는 쪽의 줄」을 정하지 않는다(security C1): 줄의 오퍼레이터는 잡을 때 인증에서 적힌다
+/// ([`super::turn_cap`]). 오퍼레이터를 모르는 줄(옛 판이 넣은 것)은 묻는 쪽의 줄로 치지 않고, 남의 줄로는 친다(닫힌 쪽).
+pub const HANDOVER_THREAD_SQL: &str = "select exists(select 1 from agent_thread_claim \
+          where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid \
+            and holder = $4 and operator_id = $5::uuid and expires_at > now()) \
+    and not exists(select 1 from agent_thread_claim \
+          where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid \
+            and (holder <> $4 or operator_id is distinct from $5::uuid) and expires_at > now())";
+
+/// V10c — 그 부름(`$1` 에이전트, `$2` 글)의 임대가 **다른 오퍼레이터**(`$3` 이 아님)에서 아직 살아 있고 박동이 신선한가
+/// (`$4` 초 안). 참이면 그 기기가 턴을 돌리는 중이다 — 러너는 실패 글 없이 물러나 기다린다.
+pub const HELD_ELSEWHERE_SQL: &str = "select 1 from secret_turn_lease \
+     where agent_id = $1::uuid and cause_message_id = $2::uuid and operator_id <> $3::uuid \
+       and ended_at is null and expires_at > now() \
+       and coalesce(last_renewed_at, created_at) > now() - make_interval(secs => $4::float8) \
+     limit 1";
 
 /// V10b — 끝난 임대(`$1`, 토큰 해시 `$2`, 에이전트 `$3`, 오퍼레이터 `$4`)가 **다른 오퍼레이터에게 다시 주기로** 끝났나.
 /// 뒤 임대는 같은 (에이전트, 원인 글)의 행이고 `reissue_of` 로 이 임대를 가리킨다. 늘리기가 빈손일 때만 묻는다.
@@ -440,6 +456,7 @@ pub async fn issue_with(
                             .bind(&channel_id)
                             .bind(&thread_root_id)
                             .bind(h)
+                            .bind(operator_id)
                             .fetch_one(&mut *tx)
                             .await
                             .unwrap_or(false);
@@ -722,6 +739,37 @@ pub async fn renew(
     Ok(out)
 }
 
+/// V10c — `lease_used` 로 거절한 부름을 다른 오퍼레이터가 지금 돌리고 있나([`HELD_ELSEWHERE_SQL`]). 기기 넘김이 꺼져 있으면 읽지
+/// 않고 거짓이다(답이 예전 그대로).
+pub async fn held_elsewhere(
+    pool: &PgPool,
+    agent_id: &str,
+    operator_id: &str,
+    cause_message_id: &str,
+) -> bool {
+    handover_on(agent_id)
+        && held_elsewhere_now(pool, agent_id, operator_id, cause_message_id)
+            .await
+            .unwrap_or(false)
+}
+
+/// [`held_elsewhere`] 의 읽기 — 스위치를 보지 않는다.
+pub async fn held_elsewhere_now(
+    pool: &PgPool,
+    agent_id: &str,
+    operator_id: &str,
+    cause_message_id: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(HELD_ELSEWHERE_SQL)
+        .bind(agent_id)
+        .bind(cause_message_id)
+        .bind(operator_id)
+        .bind(sql().reissue_stale_ms as f64 / 1000.0)
+        .fetch_optional(pool)
+        .await?
+        .is_some())
+}
+
 /// V10b — 늘리기가 빈손일 때: 그 임대가 다른 오퍼레이터에게 다시 주기로 끝났나([`SUPERSEDED_SQL`]). 참이면 라우트가
 /// `lease_superseded` 로 답한다 — 옛 기기가 「만료」와 「밀려남」을 가를 수 있게. 토큰·에이전트·오퍼레이터가 맞는 자기 임대만 본다.
 pub async fn superseded(
@@ -797,8 +845,13 @@ mod tests {
             HANDOVER_CLAIM_SQL.contains("c.released_at is null and c.lease_expires_at > now()")
         );
         assert!(!HANDOVER_CLAIM_SQL.contains("$5"));
-        assert!(HANDOVER_THREAD_SQL.contains("holder = $4 and expires_at > now()"));
-        assert!(HANDOVER_THREAD_SQL.contains("holder <> $4 and expires_at > now()"));
+        assert!(
+            HANDOVER_THREAD_SQL
+                .contains("holder = $4 and operator_id = $5::uuid and expires_at > now()")
+        );
+        assert!(HANDOVER_THREAD_SQL.contains(
+            "(holder <> $4 or operator_id is distinct from $5::uuid) and expires_at > now()"
+        ));
         assert!(!HANDOVER_THREAD_SQL.contains("work_key"));
         assert!(SUPERSEDED_SQL.contains("n.reissue_of = l.id"));
         assert!(SUPERSEDED_SQL.contains("n.operator_id <> l.operator_id"));

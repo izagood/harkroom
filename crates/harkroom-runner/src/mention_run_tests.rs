@@ -1007,6 +1007,20 @@ fn run_one_with_not_stopped_keeps_failure_path() {
         ..Fake::default()
     };
     let mut t = turn(vec![(Err(Err::Other("x")), true)]);
-    run_one_with(&s.ledger, &mut d, &mut t, s.launch, &|| false);
+    run_one_with(&s.ledger, &mut d, &mut t, s.launch, &|| false, &|| false);
     assert_eq!(d.fails.len(), 1);
+}
+
+/// V10c — 다른 기기가 턴을 넘겨받았으면 스레드 임대를 쥔 채여도 실패가 아니라 접힘이다(실패 글·읽음 없음).
+#[test]
+fn handed_over_turn_folds_without_failure_path() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a")],
+        ..Fake::default()
+    };
+    let mut t = turn(vec![(Err(Err::Other("sigterm")), true)]);
+    run_one_with(&s.ledger, &mut d, &mut t, s.launch, &|| false, &|| true);
+    assert!(d.before_fail.is_empty() && d.fails.is_empty() && d.read.is_empty());
+    assert_eq!((d.fenced_notices, d.lease_released), (1, 1));
 }

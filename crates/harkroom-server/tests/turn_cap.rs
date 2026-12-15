@@ -73,6 +73,7 @@ impl Env {
             holder,
             ttl_secs: 90,
             work,
+            operator: None,
         };
         claim(&self.w, want, cap).await.unwrap()
     }
@@ -457,4 +458,100 @@ async fn cause_message_picks_the_routed_or_sourced_open_work_only() {
     let reply2 = env.thread().await;
     env.work(&b, &t, Some(&reply2)).await;
     assert_eq!(resolve(reply2).await, None);
+}
+
+/// C1 — 스레드 임대 줄의 오퍼레이터는 잡을 때 적히고, 살아 있는 동안 다른 오퍼레이터가 같은 holder 글자를 대도 안 바뀐다.
+#[tokio::test]
+async fn claim_row_keeps_the_operator_that_took_it() {
+    use harkroom_server::core::turn_cap::RELEASE_SQL;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let human = one(
+        &admin,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &["tcap_op_human"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["tcap-op", &human],
+    )
+    .await;
+    let f = Env {
+        admin,
+        w,
+        human,
+        ch,
+    };
+    let (agent, root) = (f.agent("tcap_op_a").await, f.thread().await);
+    let (a, b) = (
+        "00000000-0000-4000-8000-00000000000a",
+        "00000000-0000-4000-8000-00000000000b",
+    );
+    let take = |holder: &'static str, op: Option<&'static str>| {
+        let (w, agent, ch, root) = (f.w.clone(), agent.clone(), f.ch.clone(), root.clone());
+        async move {
+            let want = Want {
+                agent: &agent,
+                channel: &ch,
+                root: &root,
+                holder,
+                ttl_secs: 90,
+                work: "",
+                operator: op,
+            };
+            matches!(claim(&w, want, None).await.unwrap(), Outcome::Held(_))
+        }
+    };
+    let owner = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "select operator_id::text from agent_thread_claim where agent_id = $1::uuid and thread_root_id = $2::uuid",
+        )
+        .bind(&agent)
+        .bind(&root)
+        .fetch_optional(&f.admin)
+        .await
+        .unwrap()
+        .flatten()
+    };
+    let release = |holder: &'static str, op: &'static str| {
+        let (w, agent, ch, root) = (f.w.clone(), agent.clone(), f.ch.clone(), root.clone());
+        async move {
+            sqlx::query(RELEASE_SQL)
+                .bind(&agent)
+                .bind(&ch)
+                .bind(&root)
+                .bind(holder)
+                .bind("")
+                .bind(op)
+                .execute(&w)
+                .await
+                .unwrap()
+                .rows_affected()
+        }
+    };
+    assert!(take("h1", Some(a)).await);
+    assert_eq!(owner().await.as_deref(), Some(a));
+    // 다른 오퍼레이터가 같은 holder 로 하트비트 — 받되 주인은 그대로다. 놓기는 안 된다.
+    assert!(take("h1", Some(b)).await);
+    assert_eq!(owner().await.as_deref(), Some(a));
+    assert_eq!(release("h1", b).await, 0);
+    assert!(!take("h2", Some(b)).await, "다른 holder 는 지금처럼 거절");
+    // 만료된 뒤 잡으면 새 주인이다 — 같은 holder 글자여도.
+    f.expire(&agent, &root).await;
+    assert!(take("h1", Some(b)).await);
+    assert_eq!(owner().await.as_deref(), Some(b));
+    assert_eq!(release("h1", b).await, 1);
+    // 오퍼레이터를 모르는 줄은 모르는 채로 남는다(만료 전 하트비트가 채우지 않는다).
+    assert!(take("h1", None).await);
+    assert!(take("h1", Some(a)).await);
+    assert_eq!(owner().await, None);
 }

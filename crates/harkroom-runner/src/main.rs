@@ -167,6 +167,18 @@ fn main() {
             }
         });
     }
+    // 다른 기기가 턴을 넘겨받았다는 통지(V10c) — 멘션 자리·임대 장부가 선 뒤 채운다. 그 전에는 도는 턴이 없다.
+    let superseded_cell: Arc<std::sync::OnceLock<(MentionSlots, Arc<LeaseBook>)>> = Arc::default();
+    {
+        let cell = Arc::clone(&superseded_cell);
+        opts.on_lease_superseded = Box::new(move |f| {
+            if let Some((slots, book)) = cell.get()
+                && slots.on_superseded(&f, |cause| book.lease_id(cause))
+            {
+                eprintln!("[main] 다른 기기가 이 턴을 넘겨받았다 — 접는다");
+            }
+        });
+    }
     // 지난 러너가 남긴 lane 턴 파일을 기동 때 걷는다(정본 `main.ts` 655 `sweepLaneTurnDir`).
     harkroom_runner::provider_lane::sweep_lane_turn_dir(std::path::Path::new(&config.state_dir));
     // 옛 lane 대체 길이 남긴 `lane-mcp.json`(그때의 러너 링크 secret)을 지운다(정본 `sweepLaneMcpConfig`, L3c-3c).
@@ -523,6 +535,7 @@ fn main() {
     let book = Arc::new(LeaseBook::with_life(
         clients.lease_life(turn_secrets_dir(&env)),
     ));
+    let _ = superseded_cell.set((slots.clone(), Arc::clone(&book)));
     let (tx, rx) = std::sync::mpsc::channel();
     let body = Arc::new(BodyShared {
         ledger: Arc::clone(&ledger),

@@ -237,6 +237,11 @@ impl RelayMux {
         }
     }
 
+    /// 오퍼레이터 자신의 통지를 그 러너에게(서버 프레임이 아니다 — 터미널 프레임 판정을 거치지 않는다). 러너가 없으면 false.
+    pub fn notify_runner(&self, runner_id: &str, frame: &Value) -> bool {
+        self.deps.send_to_runner(runner_id, frame)
+    }
+
     /// 오퍼레이터가 announce 에 덧붙일 능력(TS `extraCaps`). 로컬 터미널 허브가 있을 때 `local-terminal`.
     pub fn with_extra_caps(mut self, caps: &[&str]) -> Self {
         self.extra_caps = caps.iter().map(|c| c.to_string()).collect();
