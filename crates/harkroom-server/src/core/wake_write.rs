@@ -240,6 +240,27 @@ pub async fn along_one(
     write_now(conn, message_id, &[account.to_owned()]).await
 }
 
+/// [`along_one`] 과 같되 막 넣은 줄을 있던 깨움에 **합치지 않는다** — 같은 글로 다시 알리는 줄(진전 없음 사다리의 구간마다 한 번)은
+/// 이미 닫힌 앞 깨움에 합쳐지면([`super::wake_only::MERGE_SQL`]) 아무도 깨우지 못한다. 부르는 쪽이 안 읽은 같은 알림이 없음을 먼저
+/// 본다. 쓰는 표·권한은 [`along_one`] 안이다.
+pub async fn along_fresh(
+    conn: &mut PgConnection,
+    message_id: &str,
+    account: &str,
+) -> Result<(), sqlx::Error> {
+    use sqlx::Connection;
+    let accounts = [account.to_owned()];
+    let mut tx = conn.begin().await?;
+    for sql in [ALONG_SQL, super::wake_only::DETACH_SQL] {
+        sqlx::query(sql)
+            .bind(message_id)
+            .bind(&accounts[..])
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
+}
+
 /// 자기 inbox 줄을 읽음으로 — 켜져 있으면 깨움도 같은 문장에서 닫는다. 돌려주는 수는 읽음으로 바뀐 inbox 줄 수.
 /// 같이 닫는 문장이 실패하면 옛 문장으로 다시 한다(한 문장이라 실패하면 아무것도 안 바뀐 상태다).
 pub async fn mark_read(pool: &PgPool, account: &str, ids: &[i64]) -> Result<u64, sqlx::Error> {
