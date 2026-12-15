@@ -7,9 +7,9 @@
 //!   러너 장부는 그것도 1회로 막아 두 번째 한도를 실패 글로 닫는다 — `harkroom-runner` `mention_settle_tests`).
 //! - 앞 임대의 창 밖(시작 전·끝난 뒤)에 적힌 표지는 근거가 아니다.
 //!
-//! 넘김·한도 알림·발급 때 고르기 스위치는 프로세스 전역이라 파일을 나눈다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
-use harkroom_server::core::cred_failover as cf;
+//! 단계 고르기·한도 표지·발급 때 고르기 스위치는 프로세스 전역이라 파일을 나눈다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::turn_lease::{Issue, Issued, issue};
+use harkroom_server::core::{cred_limit as cl, cred_tier as ct, lease_pick as lp};
 use sqlx::PgPool;
 
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
@@ -110,19 +110,12 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-/// 한도 알림(오퍼레이터 → 서버)이 그 임대 줄에 표지를 적는다 — 운영과 같은 길(`cf::report_quota`).
-async fn report(pool: &PgPool, i: &Issued, agent: &str, pool_name: &str) -> bool {
-    let l = cf::ReportLease {
-        id: &i.lease_id,
-        agent_id: agent,
-        channel_id: &i.channel_id,
-        thread_root_id: &i.thread_root_id,
-    };
-    cf::report_quota(
+/// 한도 알림(오퍼레이터 → 서버)이 그 임대 줄에 표지를 적는다 — 운영과 같은 길(`cl::report_quota`).
+async fn report(pool: &PgPool, i: &Issued, pool_name: &str) -> bool {
+    cl::report_quota(
         pool,
-        &l,
-        cf::RanOn::Pool(pool_name),
-        now_ms(),
+        &i.lease_id,
+        cl::RanOn::Pool(pool_name),
         now_ms() + 3_600_000,
     )
     .await
@@ -136,9 +129,10 @@ async fn quota_mark_on_the_ended_lease_opens_exactly_one_new_lease() {
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();
-    cf::enable(cf::Mode::On);
-    cf::enable_limit_report();
-    cf::enable_lease_pick();
+    lp::enable_lease_pick();
+    ct::enable(ct::Mode::On);
+    cl::enable_marks();
+    cl::enable_limit_report();
     let p = &pool;
     let owner = one(
         p,
@@ -199,7 +193,7 @@ async fn quota_mark_on_the_ended_lease_opens_exactly_one_new_lease() {
     let r2 = called(p, &ch, &owner, &bot).await;
     let i2 = issued(p, &bot, &op, &r2).await;
     assert_eq!(lease_cred(p, &i2.lease_id).await, Some(alpha.clone()));
-    assert!(report(p, &i2, &bot, "qralpha").await);
+    assert!(report(p, &i2, "qralpha").await);
     run(
         p,
         "update exec_credential_limit set noted_at = now() - interval '1 hour' where credential_id = $1::uuid",
@@ -223,7 +217,7 @@ async fn quota_mark_on_the_ended_lease_opens_exactly_one_new_lease() {
     let r3 = called(p, &ch, &owner, &bot).await;
     let i3 = issued(p, &bot, &op, &r3).await;
     assert_eq!(lease_cred(p, &i3.lease_id).await, Some(alpha.clone()));
-    assert!(report(p, &i3, &bot, "qralpha").await, "표지가 적힌다");
+    assert!(report(p, &i3, "qralpha").await, "표지가 적힌다");
     // 임대를 놓기 전에는 다시 주기 조건(박동 멎음·스레드 임대 옮겨짐)이 아니라 409 — 표지만으로 살아 있는 임대를 가로채지 않는다.
     assert_eq!(
         issue(p, &bot, &op, &r3, None).await.unwrap(),

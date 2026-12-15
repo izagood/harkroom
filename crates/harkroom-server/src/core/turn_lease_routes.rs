@@ -257,8 +257,8 @@ pub async fn issue(
                 v.as_ref().and_then(|v| v.get("harness")),
                 i.reissue.is_some(),
             );
-            // X3a — 발급 tx 가 고른 자격: 빈 칸이면 그 길을 세고, 넘겨서 고른 줄이면 스레드에 한 줄 남긴다(요청 밖).
-            let turn = super::cred_failover::Turn {
+            // X3a — 발급 tx 가 고른 자격: 빈 칸이면 그 길을 세고, 단계·선호가 바뀌었으면 스레드에 한 줄 남긴다(요청 밖).
+            let turn = super::lease_pick::Turn {
                 lease_id: &i.lease_id,
                 agent_id: &agent_id,
                 operator_id: &operator_id,
@@ -266,10 +266,10 @@ pub async fn issue(
                 thread_root_id: &i.thread_root_id,
             };
             // X5b — 하네스 집합 고르기가 고른 하네스(`on` ∧ 권한일 때만). 러너(X5c)가 이 하네스로 명령을 짓는다.
-            let harness = super::cred_failover::lease_harness(i.pick.as_deref()).map(str::to_owned);
+            let harness = super::lease_pick::lease_harness(i.pick.as_deref()).map(str::to_owned);
             match i.pick.clone() {
-                Some(p) => super::cred_failover::after_commit(&turn, *p),
-                None => super::cred_failover::lease_pick_off(&agent_id, &i.lease_id),
+                Some(p) => super::lease_pick::after_commit(&turn, *p),
+                None => super::lease_pick::lease_pick_off(&agent_id, &i.lease_id),
             }
             let mut lease = json!({
                 "id": i.lease_id, "token": i.token, "channelId": i.channel_id,

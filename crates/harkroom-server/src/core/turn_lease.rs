@@ -155,12 +155,12 @@ const REWAKE_SQL: &str = "select 1 from wake w \
 
 /// H12-B″ — 끝난 앞 임대(`$1`)가 **살아 있는 동안** 그 임대가 받은 줄·그 임대 기기에 구독 한도 표지가 적혔나.
 ///
-/// - 표지는 서버만 쓴다(오퍼레이터의 한도 알림 → [`super::cred_failover::report_quota`] — 줄은 임대에서 읽고 부르는 쪽은 못 고른다).
+/// - 표지는 서버만 쓴다(오퍼레이터의 한도 알림 → [`super::cred_limit::report_quota`] — 줄은 임대에서 읽고 부르는 쪽은 못 고른다).
 ///   그래서 러너가 「다시 달라」고 우겨서는 이 길이 열리지 않는다.
 /// - 창은 그 임대의 `[created_at, ended_at]` 이다. 새 임대를 받으면 그 임대가 가장 새 임대가 되므로, 앞 임대에 적힌 표지 하나로
 ///   받는 새 임대는 많아야 하나다(두 번째 한도는 새 임대에 새로 적혀야 한다 — 러너 장부는 1회로 더 좁힌다).
-/// - 읽는 칸: 임대의 `id`·`credential_id`·`operator_id`·`created_at`·`ended_at`, 표지 행 — 한도 알림([`super::cred_failover::LIMIT_REPORT_PRIVILEGES`])
-///   과 넘김([`super::cred_failover::CRED_FAILOVER_PRIVILEGES`])이 이미 쓰는 칸뿐이라 새 GRANT 없음. 그 둘이 켜졌을 때만 묻는다.
+/// - 읽는 칸: 임대의 `id`·`credential_id`·`operator_id`·`created_at`·`ended_at`, 표지 행 — 한도 알림([`super::cred_limit::LIMIT_REPORT_PRIVILEGES`])
+///   과 표지 적기([`super::cred_limit::LIMIT_MARK_PRIVILEGES`])이 이미 쓰는 칸뿐이라 새 GRANT 없음. 그 둘이 켜졌을 때만 묻는다.
 pub const QUOTA_REWAKE_SQL: &str = "select 1 from secret_turn_lease l \
        join exec_credential_limit lm on lm.credential_id = l.credential_id and lm.operator_id = l.operator_id \
       where l.id = $1::uuid and l.ended_at is not null and lm.reason = 'quota' \
@@ -218,11 +218,10 @@ pub fn handover_ok(on: bool, stale: bool, holds_claim: bool, holds_thread_alone:
     on && stale && holds_claim && holds_thread_alone
 }
 
-/// 한도 표지 길을 물을 수 있나 — 표지가 적히는 때(넘김 `on` + 한도 알림 켜짐)와 같다. 꺼져 있으면 표지가 없으니 묻지 않는다
+/// 한도 표지 길을 물을 수 있나 — 표지가 적히는 때(단계 고르기 `on` + 표지 적기·한도 알림 켜짐)와 같다. 꺼져 있으면 표지가 없으니 묻지 않는다
 /// (그 칸의 GRANT 가 없을 수도 있다).
 fn quota_rewake_enabled() -> bool {
-    super::cred_failover::limit_report_enabled()
-        && super::cred_failover::mode() == Some(super::cred_failover::Mode::On)
+    super::cred_limit::limit_report_enabled() && super::cred_limit::marks_on()
 }
 
 /// TS `sha256` — 토큰은 해시만 저장한다.
@@ -257,8 +256,8 @@ pub struct Issued {
     pub expires_at: String,
     pub waited_sec: i64,
     pub reissue: Option<Reissue>,
-    /// X3a — 발급 tx 에서 고른 자격(발급 때 고르기가 꺼져 있으면 None). 커밋 뒤 `cred_failover::after_commit` 에 넘긴다.
-    pub pick: Option<Box<super::cred_failover::LeasePick>>,
+    /// X3a — 발급 tx 에서 고른 자격(발급 때 고르기가 꺼져 있으면 None). 커밋 뒤 `lease_pick::after_commit` 에 넘긴다.
+    pub pick: Option<Box<super::lease_pick::LeasePick>>,
 }
 
 impl std::fmt::Debug for Issued {
@@ -524,12 +523,11 @@ pub async fn issue_with(
     // W1 — 원인 글 깨움 행에 찍힌 위임 id 가 하나뿐이면 임대로 옮긴다(찍기만, 읽는 곳은 W2). 실패해도 임대는 나간다(저장점).
     super::delegation_thread::copy_to_lease(&mut tx, &lease_id, agent_id, cause_message_id).await;
     // X3a(D10) — 이 턴의 자격 줄을 여기서 한 번 고르고 같은 tx 에서 임대에 적는다. 고르기가 실패해도 임대는 나간다(저장점).
-    let pick = if super::cred_failover::lease_pick_enabled() {
+    let pick = if super::lease_pick::lease_pick_enabled() {
         Some(Box::new(
-            super::cred_failover::pick_for_lease(
+            super::lease_pick::pick_for_lease(
                 &mut tx,
-                pool,
-                &super::cred_failover::Turn {
+                &super::lease_pick::Turn {
                     lease_id: &lease_id,
                     agent_id,
                     operator_id,
@@ -543,7 +541,7 @@ pub async fn issue_with(
         None
     };
     // C2 — 기다림이면 임대를 내지 않는다. 고른 칸만 비우고 턴을 예전 고르기로 돌리던 구멍(security C2)을 닫는다.
-    if let Some(t_star) = pick.as_deref().and_then(super::cred_failover::tier_wait) {
+    if let Some(t_star) = pick.as_deref().and_then(super::lease_pick::tier_wait) {
         tx.rollback().await?;
         return Ok(Issue::TierWait { t_star });
     }

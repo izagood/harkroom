@@ -10,8 +10,10 @@
 //!
 //! 싣는 것: 에이전트 계정 id·핸들 · 자격 이름과 종류 · 하네스 이름 · 단계 번호 · 까닭 꼬리표. 자격 줄 id·비밀·주소·기기는 싣지 않는다.
 //! 줄을 못 올려도 턴의 답은 바뀌지 않는다(흔적만).
-use super::cred_failover::{LINE_KEY_PREFIX, Limit, Turn, plain_label};
+use super::cred_limit::Limit;
+use super::cred_line::{LINE_KEY_PREFIX, plain_label};
 use super::cred_tier::{Miss, Pref, PrefOut, Tier, TierRow};
+use super::lease_pick::Turn;
 
 /// 줄 meta 의 종류.
 pub const LINE_KIND: &str = "cred.route";
@@ -301,7 +303,7 @@ const NAMES_SQL: &str =
 
 /// 줄을 올린다(커밋 뒤, 요청 밖). 실패는 로그 한 줄.
 pub async fn announce(agent_id: &str, lease_id: &str, channel: &str, root: &str, route: &Route) {
-    let Some(post) = super::cred_failover::line_post() else {
+    let Some(post) = super::cred_line::line_post() else {
         eprintln!("front: credential route line off — no thread line");
         return;
     };
@@ -343,7 +345,7 @@ pub async fn announce_on(
             .find(|(i, _, _)| i == id)
             .map(|(_, n, k)| (n.clone(), k.clone()))
     };
-    let handle: Option<String> = sqlx::query_scalar(super::cred_failover::HANDLE_SQL)
+    let handle: Option<String> = sqlx::query_scalar(super::cred_line::HANDLE_SQL)
         .bind(agent_id)
         .fetch_optional(&post.write)
         .await?;

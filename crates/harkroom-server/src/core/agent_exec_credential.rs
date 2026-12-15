@@ -17,14 +17,9 @@
 //! - 키 줄은 여기서 주소·비밀 id 까지만 본다. 값은 `agent_secret_reveal` 의 거절 사슬을 그대로 지나야 열린다
 //!   (`not_granted`·`wrong_channel` 로 막히면 그 턴은 막힌다).
 //!
-//! 고정:
-//! - 고정 줄이 없던 스레드에서 자격이 풀리면 그 줄을 `thread_agent_credential` 에 적는다(`set_by_kind = 'turn'`).
-//!   로컬·풀은 판정이 지나면, 키는 값 사슬까지 지난 뒤에 적는다(막힌 키로 스레드를 묶지 않는다).
-//! - 이 모듈은 넣기(insert … on conflict do nothing)만 한다. 고친 줄을 바꾸는 문장은 사람 세션 길에만 있다
-//!   ([`super::thread_credential`]).
-//! - 두 턴이 동시에 처음 돌면 먼저 적힌 줄이 이긴다 — 진 쪽은 다시 읽어 그 줄로 답한다.
-//! - 기동 답(GET)은 임대 없이 오퍼레이터가 준 글 id 로 묻는다. 그래서 그 글이 **뿌리 글이고 그 에이전트가 그 채널의
-//!   멤버일 때만** 고정한다([`PinWhen::RootMember`]). 아니면 판정만 하고 적지 않는다. 턴 답은 서버가 임대에서 고른 스레드라 그대로 적는다.
+//! 고정(`thread_agent_credential`):
+//! - 턴이 저절로 고정 줄을 적지 않는다 — 적는 것은 사람([`super::thread_credential`])과 에이전트의 첫 지정뿐이다. 예전에 턴이 적은
+//!   줄(`set_by_kind = 'turn'`)은 남아 있을 수 있고, 위 1 의 고정 줄로 읽는다.
 //! - 에이전트가 부르면서 처음 고르는 것(`agent.call` 의 `agentModels[].credentialId`)은 [`agent_pick`] — 고정 줄이 없을 때만 들어간다.
 use super::exec_credential::{EmptyList, empty_list, pool_name_ok};
 use serde_json::Value;
@@ -116,38 +111,6 @@ pub const RESOLVE_SQL: &str = "with a as ( \
          left join exec_credential c on c.id = k.credential_id \
          left join exec_key_link l on l.id = c.key_link_id \
         limit 1";
-
-/// 고정 줄 넣기 — 그 스레드(뿌리 글)가 있을 때만, 이미 있으면 건드리지 않는다. `$1` 스레드 · `$2` 에이전트 · `$3` 자격 줄.
-pub const PIN_SQL: &str = "insert into thread_agent_credential (thread_root_id, agent_id, credential_id, set_by_kind) \
-       select m.id, $2::uuid, $3::uuid, 'turn' from message m where m.id = $1::uuid \
-       on conflict (thread_root_id, agent_id) do nothing";
-
-/// 기동 답의 고정 줄 넣기 — [`PIN_SQL`] 에 더해 그 글이 지워지지 않은 **뿌리 글**이고 그 에이전트가 그 채널의 **멤버**일 때만.
-/// 오퍼레이터가 준 글 id 가 답글이거나 남의 채널 글이면 한 줄도 안 들어간다.
-pub const PIN_ROOT_MEMBER_SQL: &str = "insert into thread_agent_credential (thread_root_id, agent_id, credential_id, set_by_kind) \
-       select m.id, $2::uuid, $3::uuid, 'turn' from message m \
-        where m.id = $1::uuid and m.thread_root_id is null and m.deleted_at is null \
-          and exists (select 1 from channel_member cm \
-                       where cm.channel_id = m.channel_id and cm.account_id = $2::uuid) \
-       on conflict (thread_root_id, agent_id) do nothing";
-
-/// 언제 고정 줄을 적나.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PinWhen {
-    /// 턴 답 — 스레드는 서버가 임대에서 골랐다. 그 글이 있으면 적는다.
-    Lease,
-    /// 기동 답 — 스레드 id 는 오퍼레이터가 줬다. 뿌리 글이고 그 에이전트가 채널 멤버일 때만 적는다.
-    RootMember,
-}
-
-impl PinWhen {
-    fn sql(self) -> &'static str {
-        match self {
-            PinWhen::Lease => PIN_SQL,
-            PinWhen::RootMember => PIN_ROOT_MEMBER_SQL,
-        }
-    }
-}
 
 /// 어디서 고른 줄인가.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -591,36 +554,6 @@ fn row_of(r: &sqlx::postgres::PgRow) -> sqlx::Result<Row> {
     })
 }
 
-/// 고정 줄을 넣는다 — 넣었으면 true. 이미 있거나 스레드가 없으면(기동 답이면 고정 조건을 못 지나도) false.
-pub async fn pin(
-    pool: &PgPool,
-    when: PinWhen,
-    thread_root_id: &str,
-    agent_id: &str,
-    credential_id: &str,
-) -> sqlx::Result<bool> {
-    let mut c = pool.acquire().await?;
-    pin_on(&mut c, when, thread_root_id, agent_id, credential_id).await
-}
-
-/// [`pin`] 을 주어진 연결(트랜잭션)에서.
-pub async fn pin_on(
-    conn: &mut sqlx::PgConnection,
-    when: PinWhen,
-    thread_root_id: &str,
-    agent_id: &str,
-    credential_id: &str,
-) -> sqlx::Result<bool> {
-    let n = sqlx::query(when.sql())
-        .bind(thread_root_id)
-        .bind(agent_id)
-        .bind(credential_id)
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
-    Ok(n == 1)
-}
-
 /// 한 번 읽고 판정한 결과.
 pub struct Judged {
     pub source: Option<Source>,
@@ -651,103 +584,6 @@ pub async fn resolve_and_judge_on(
         source: row.source,
         verdict: judge(&row, operator_id, lease_channel),
     })
-}
-
-/// 고르고, 고정 줄이 없던 스레드면 그 줄을 고정한다. 키는 `pin_key` 가 참일 때만 여기서 고정한다
-/// (턴 답은 값 사슬을 지난 뒤 [`pin_after_reveal`] 로 따로 고정한다).
-///
-/// 동시에 다른 턴이 먼저 고정했으면 다시 읽어 **그 고정 줄로** 답한다. 기동 답에서 고정 조건을 못 지난 글이면
-/// 적지 않고 다시 읽은 판정을 그대로 답한다(판정만).
-pub async fn choose(
-    pool: &PgPool,
-    agent_id: &str,
-    operator_id: &str,
-    thread_root_id: Option<&str>,
-    lease_channel: Option<&str>,
-    when: PinWhen,
-) -> sqlx::Result<Result<Chosen, Denial>> {
-    let mut c = pool.acquire().await?;
-    choose_on(
-        &mut c,
-        agent_id,
-        operator_id,
-        thread_root_id,
-        lease_channel,
-        when,
-    )
-    .await
-}
-
-/// [`choose`] 를 주어진 연결(트랜잭션)에서 — 임대 발급 tx 가 고르고 고정하고 임대에 적는 것을 한 번에 한다(X3a).
-pub async fn choose_on(
-    conn: &mut sqlx::PgConnection,
-    agent_id: &str,
-    operator_id: &str,
-    thread_root_id: Option<&str>,
-    lease_channel: Option<&str>,
-    when: PinWhen,
-) -> sqlx::Result<Result<Chosen, Denial>> {
-    let first =
-        resolve_and_judge_on(conn, agent_id, operator_id, thread_root_id, lease_channel).await?;
-    let (Some(root), Ok(chosen)) = (thread_root_id, &first.verdict) else {
-        return Ok(first.verdict);
-    };
-    if first.source == Some(Source::Pin) || matches!(chosen, Chosen::Key { .. }) {
-        return Ok(first.verdict);
-    }
-    let Some(id) = chosen.id() else {
-        return Ok(first.verdict);
-    };
-    // P1(s45, D3) — 단계 고르기가 `on` 이면 `turn` 고정을 새로 적지 않는다.
-    if !super::cred_tier::writes_turn_pin() {
-        return Ok(first.verdict);
-    }
-    if pin_on(conn, when, root, agent_id, id).await? {
-        return Ok(first.verdict);
-    }
-    // 못 넣었다 — 다른 턴이 먼저 고정했거나, 그 스레드가 없거나, 기동 답의 고정 조건을 못 지났다.
-    // 다시 읽은 것이 답이다(고정 줄이 있으면 그 줄).
-    Ok(
-        resolve_and_judge_on(conn, agent_id, operator_id, thread_root_id, lease_channel)
-            .await?
-            .verdict,
-    )
-}
-
-/// 키 값 사슬을 지난 뒤의 고정. 돌려주는 값이 false 면 **그 사이 다른 자격으로 고정됐다** — 값을 내주지 않는다.
-pub async fn pin_after_reveal(
-    pool: &PgPool,
-    agent_id: &str,
-    operator_id: &str,
-    thread_root_id: &str,
-    lease_channel: &str,
-    credential_id: &str,
-) -> sqlx::Result<bool> {
-    // P1(s45, D3) — 단계 고르기가 `on` 이면 `turn` 고정을 적지 않는다. 적을 것이 없으니 경합도 없다(값을 내준다).
-    if !super::cred_tier::writes_turn_pin() {
-        return Ok(true);
-    }
-    if pin(
-        pool,
-        PinWhen::Lease,
-        thread_root_id,
-        agent_id,
-        credential_id,
-    )
-    .await?
-    {
-        return Ok(true);
-    }
-    let again = resolve_and_judge(
-        pool,
-        agent_id,
-        operator_id,
-        Some(thread_root_id),
-        Some(lease_channel),
-    )
-    .await?;
-    Ok(again.source == Some(Source::Pin)
-        && matches!(again.verdict, Ok(ref c) if c.id() == Some(credential_id)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1297,18 +1133,8 @@ mod tests {
         assert!(RESOLVE_SQL.contains("p.agent_id = $1::uuid"));
         assert!(RESOLVE_SQL.contains("l.secret_id"));
         assert!(!RESOLVE_SQL.contains("secret_name"));
-        assert!(PIN_SQL.starts_with("insert into thread_agent_credential"));
-        for q in [PIN_SQL, PIN_ROOT_MEMBER_SQL, PICK_INSERT_SQL] {
-            assert!(q.contains("do nothing") && !q.contains("do update"), "{q}");
-        }
-        // 기동 답의 고정 — 뿌리 글이고 그 에이전트가 그 채널 멤버일 때만.
-        assert!(PIN_ROOT_MEMBER_SQL.contains("m.thread_root_id is null"));
-        assert!(PIN_ROOT_MEMBER_SQL.contains("m.deleted_at is null"));
-        assert!(
-            PIN_ROOT_MEMBER_SQL
-                .contains("cm.channel_id = m.channel_id and cm.account_id = $2::uuid")
-        );
-        assert_eq!(PinWhen::Lease.sql(), PIN_SQL);
+        assert!(PICK_INSERT_SQL.starts_with("insert into thread_agent_credential"));
+        assert!(PICK_INSERT_SQL.contains("do nothing") && !PICK_INSERT_SQL.contains("do update"));
         // X3a — 임대 값 읽기 문장은 고르는 칸만 바꾸고 판정 칸은 글자 그대로다(고정 줄·기본 줄을 보지 않는다).
         let id_sql = resolve_id_sql();
         assert!(id_sql.contains("pick as (select $4::uuid as credential_id, 'lease' as src)"));
@@ -1316,7 +1142,6 @@ mod tests {
         let tail = &RESOLVE_SQL[RESOLVE_SQL.find("select k.src").unwrap()..];
         assert!(id_sql.ends_with(tail));
         assert_eq!(source_of(Some("lease")), Some(Source::Lease));
-        assert_eq!(PinWhen::RootMember.sql(), PIN_ROOT_MEMBER_SQL);
         assert!(
             AGENT_EXEC_CREDENTIAL_PRIVILEGES
                 .iter()

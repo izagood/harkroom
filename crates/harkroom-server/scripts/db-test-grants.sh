@@ -361,7 +361,8 @@ TESTS=(
   wake_only_on
   key_budget
   quota_wait
-  cred_failover
+  cred_limit
+  cred_key_cap
   cred_tier
   run_resolve
   grant_delegate_daily_cap

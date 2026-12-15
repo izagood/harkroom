@@ -1268,7 +1268,6 @@ async fn main() {
                         if credential {
                             // 자격 고르기(`agent.call` 의 credentialId)·자격 목록(modelOptions)·사람 길이 이 풀로 판정한다.
                             xc::enable(w.clone());
-                            enable_cred_failover(w).await;
                             enable_lease_pick(w).await;
                             enable_cred_tier(w).await;
                             enable_run_resolve(w).await;
@@ -3879,33 +3878,33 @@ async fn main() {
             }
         }
     };
-    // 실행 자격 넘김의 스레드 줄(넘긴 턴마다 한 줄) — 넘김이 `on` 이고 글 경로·이름 읽기 칸이 있을 때만.
-    // 없으면 넘김은 줄 없이 돈다(그때마다 로그 한 줄) — 켜기 전에 이 줄이 「on」 으로 찍히는지 본다.
+    // 자격 시스템 줄(단계·선호가 바뀜, 키 상한으로 같은 턴에 다른 키로 바뀜) — 단계 고르기가 `on` 이고 글 경로·이름 읽기 칸이 있을 때만.
+    // 없으면 줄 없이 돈다(그때마다 로그 한 줄) — 켜기 전에 이 줄이 「on」 으로 찍히는지 본다.
     {
-        use harkroom_server::core::cred_failover as cf;
-        if cf::mode() == Some(cf::Mode::On) {
+        use harkroom_server::core::{cred_line as cl, cred_tier as ct};
+        if ct::mode() == Some(ct::Mode::On) {
             let missing = match &post_write {
-                Some(w) => write::missing_in(w, cf::LINE_PRIVILEGES, &[])
+                Some(w) => write::missing_in(w, cl::LINE_PRIVILEGES, &[])
                     .await
                     .map(|m| (m, Some(w))),
                 None => Ok((Vec::new(), None)),
             };
             match missing {
                 Ok((m, Some(w))) if m.is_empty() => {
-                    cf::enable_line(harkroom_server::core::msg_post::PostState {
+                    cl::enable_line(harkroom_server::core::msg_post::PostState {
                         read: state.pool.clone(),
                         write: w.clone(),
                         implicit_ok,
                     });
-                    eprintln!("front: credential failover line on");
+                    eprintln!("front: credential line on");
                 }
                 Ok((_, None)) => {
-                    eprintln!("front: credential failover line off — no post path")
+                    eprintln!("front: credential line off — no post path")
                 }
                 Ok((m, _)) => {
-                    eprintln!("front: credential failover line off — missing privileges {m:?}")
+                    eprintln!("front: credential line off — missing privileges {m:?}")
                 }
-                Err(_) => eprintln!("front: credential failover line off — privilege check failed"),
+                Err(_) => eprintln!("front: credential line off — privilege check failed"),
             }
         }
     }
@@ -6898,43 +6897,39 @@ async fn enable_run_resolve(pool: &sqlx::PgPool) {
     }
 }
 
-/// 실행 자격 넘김 — 스위치(`HARKROOM_CRED_FAILOVER`, 기본 off)가 켜져 있고 한도 표지 표의 권한이 다 있을 때만.
-/// `shadow` 는 넘겼을 판정만 적고, `on` 은 한도인 줄을 건너뛰어 허용 목록의 다음 줄로 답한다.
-async fn enable_cred_failover(pool: &sqlx::PgPool) {
-    use harkroom_server::core::cred_failover as cf;
-    let Some(mode) = cf::mode_from_env() else {
-        return;
-    };
-    match write::missing_in(pool, cf::CRED_FAILOVER_PRIVILEGES, &[]).await {
+/// 한도 표지 적기(키 하루 상한 · 구독 한도 알림) — 단계 고르기가 `on` 일 때만 부른다. 권한이 없으면 표지만 안 적고 고르기는 그대로 돈다.
+async fn enable_cred_limit(pool: &sqlx::PgPool) {
+    use harkroom_server::core::cred_limit as cl;
+    match write::missing_in(pool, cl::LIMIT_MARK_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
-            eprintln!(
-                "front: credential failover on ({})",
-                if mode == cf::Mode::On { "on" } else { "shadow" }
-            );
-            cf::enable(mode);
-            // 구독 한도 알림(`POST /agent/exec-combo/credential/limit`)은 임대에 적힌 자격 줄을 읽는다 — 그 권한이 없으면
-            // 넘김은 그대로 두고 알림만 적지 않는다.
-            match write::missing_in(pool, cf::LIMIT_REPORT_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => cf::enable_limit_report(),
-                Ok(m) => eprintln!("front: credential limit report off — missing privileges {m:?}"),
-                Err(_) => {
-                    eprintln!("front: credential limit report off — privilege check failed")
-                }
-            }
+            eprintln!("front: credential limit marks on");
+            cl::enable_marks();
         }
-        Ok(m) => eprintln!("front: credential failover off — missing privileges {m:?}"),
-        Err(_) => eprintln!("front: credential failover off — privilege check failed"),
+        Ok(m) => {
+            eprintln!("front: credential limit marks off — missing privileges {m:?}");
+            return;
+        }
+        Err(_) => {
+            eprintln!("front: credential limit marks off — privilege check failed");
+            return;
+        }
+    }
+    // 구독 한도 알림(`POST /agent/exec-combo/credential/limit`)은 임대에 적힌 자격 줄을 읽는다 — 그 권한이 없으면 알림만 적지 않는다.
+    match write::missing_in(pool, cl::LIMIT_REPORT_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => cl::enable_limit_report(),
+        Ok(m) => eprintln!("front: credential limit report off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: credential limit report off — privilege check failed"),
     }
 }
 
 /// X3a(D10) — 임대 발급 때 자격을 한 번 골라 임대에 적는다. 자격 고르기가 켜졌고 임대 자격 칸을 읽고 적을 권한이 있을 때만.
-/// 넘김 스위치와 따로다 — 꺼져 있으면 발급은 그대로고 턴 답이 예전처럼 고른다.
+/// 단계 고르기 스위치와 따로다 — 꺼져 있으면 발급은 그대로고 턴 답이 예전처럼 고른다.
 async fn enable_lease_pick(pool: &sqlx::PgPool) {
-    use harkroom_server::core::cred_failover as cf;
-    match write::missing_in(pool, cf::LEASE_PICK_PRIVILEGES, &[]).await {
+    use harkroom_server::core::lease_pick as lp;
+    match write::missing_in(pool, lp::LEASE_PICK_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
             eprintln!("front: lease credential pick on");
-            cf::enable_lease_pick();
+            lp::enable_lease_pick();
         }
         Ok(m) => eprintln!("front: lease credential pick off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: lease credential pick off — privilege check failed"),
@@ -6944,11 +6939,11 @@ async fn enable_lease_pick(pool: &sqlx::PgPool) {
 /// X3 — 단계 거름·점수로 자격 고르기. 스위치(`HARKROOM_CRED_TIER`, 기본 off)가 켜져 있고 발급 때 고르기가 켜졌고 읽기 권한이
 /// 다 있을 때만. `shadow` 는 고른 답을 적기만, `on` 은 임대 발급 때 이 고르기로 답한다.
 async fn enable_cred_tier(pool: &sqlx::PgPool) {
-    use harkroom_server::core::{cred_failover as cf, cred_tier as ct};
+    use harkroom_server::core::{cred_tier as ct, lease_pick as lp};
     let Some(mode) = ct::mode_from_env() else {
         return;
     };
-    if !cf::lease_pick_enabled() {
+    if !lp::lease_pick_enabled() {
         eprintln!("front: credential tier off — lease credential pick is off");
         return;
     }
@@ -6959,6 +6954,9 @@ async fn enable_cred_tier(pool: &sqlx::PgPool) {
                 if mode == ct::Mode::On { "on" } else { "shadow" }
             );
             ct::enable(mode);
+            if mode == ct::Mode::On {
+                enable_cred_limit(pool).await;
+            }
             // N3 — 「바쁨」 규칙(임대 수 ≥ 풀의 계정 수면 기다림)을 걷었는지 한 줄(기동 때의 값이다 — 스위치 표로 뒤에 바뀔 수 있다).
             eprintln!(
                 "front: credential busy rule {} ({})",

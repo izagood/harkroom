@@ -5,8 +5,8 @@
 //! - 주인 다른 기기·폐기된 기기의 있음 줄은 세지 않는다 · 낡은 기기(`last_seen_at` 2분 밖)도 세지 않는다.
 //!
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
-use harkroom_server::core::cred_failover as cf;
 use harkroom_server::core::cred_tier::{self as ct, Tier, TierRow};
+use harkroom_server::core::lease_pick as cf;
 use sqlx::PgPool;
 
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
@@ -865,7 +865,6 @@ async fn harness_set_picks_installed_harness_and_records_it_on_the_lease() {
     let mut tx = p.begin().await.unwrap();
     let got = cf::pick_for_lease(
         &mut tx,
-        p,
         &cf::Turn {
             lease_id: &lease,
             agent_id: &fx.bot,
@@ -1185,7 +1184,6 @@ async fn harness_preference_never_skips_first_tier() {
             let mut tx = p.begin().await.unwrap();
             let got = cf::pick_for_lease(
                 &mut tx,
-                p,
                 &cf::Turn {
                     lease_id: &lease,
                     agent_id: &bot,

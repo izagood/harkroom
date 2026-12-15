@@ -7,7 +7,7 @@
 //!   기기 판정이 켜져 있지 않으면(`device_gate = false`) 꺼내기 사슬이 기기를 보지 않으므로 여기서도 보지 않는다.
 //! - 답에는 비밀 이름·주소·풀 이름·값이 없다. 부여는 「있나·정지됐나·까닭」만 싣는다.
 //! - 한도 표지(R5c): 줄에 살아 있는 한도 표지(`exec_credential_limit`)가 있으면 까닭과 풀리는 때를 `limit` 으로 싣는다.
-//!   **표시뿐이다** — `usable`·`newThread` 판정은 표지를 보지 않는다(넘김은 [`super::cred_failover`] 가 따로 한다).
+//!   **표시뿐이다** — `usable`·`newThread` 판정은 표지를 보지 않는다(한도인 줄을 건너뛰는 것은 단계 고르기 [`super::cred_tier`] 가 따로 한다).
 //!   그 표를 읽는 권한([`LINE_LIMIT_PRIVILEGES`])은 따로 본다 — 없어도 줄 상태 읽기는 그대로 돌고 표지만 빠진다.
 use super::agent_exec_credential::POOL_ANSWER_HARNESSES;
 use super::exec_credential::pool_name_ok;
@@ -60,7 +60,7 @@ pub const LINE_STATUS_PRIVILEGES: &[(&str, &str)] = &[
 pub const LINE_LIMIT_PRIVILEGES: &[(&str, &str)] = &[("exec_credential_limit", "SELECT")];
 
 /// 한 에이전트(`$1`)의 허용 줄에 선 **살아 있는** 한도 표지 — 줄 id · 까닭 · 풀리는 때(ms). 지난 표지는 읽지 않는다
-/// (넘김의 후보 읽기 [`super::cred_failover::CANDIDATES_SQL`] 와 같은 조건 `until > now()`). 허용 목록 밖 줄의 표지는 안 나온다.
+/// (단계 고르기의 읽기 [`super::cred_tier::TIER_SQL`] 와 같은 조건 `until > now()`). 허용 목록 밖 줄의 표지는 안 나온다.
 /// 보는 사람 조건은 여기 없다 — [`read`] 가 [`material`] 로 먼저 가린 뒤에만 부른다.
 pub const LIMITS_SQL: &str = "select lm.credential_id::text, lm.reason, \
           (extract(epoch from lm.until) * 1000)::bigint, lm.operator_id::text \
@@ -90,7 +90,7 @@ pub fn line_unbound(kind: &str, _line_operator: Option<&str>) -> bool {
 /// SQL 에서 「한도가 기기에 안 묶인 줄」(`c` = exec_credential). [`line_unbound`] 와 같은 조건이다.
 pub const UNBOUND_SQL: &str = "(c.kind = 'key')";
 
-/// 한도 표지 규칙 L1(D11 뒤, 그림자·지금 넘김·X3 단계 고르기가 모두 이것을 쓴다) — 살아 있는 표지가 (줄, 기기)에 걸리는가.
+/// 한도 표지 규칙 L1(D11 뒤, 그림자·X3 단계 고르기가 모두 이것을 쓴다) — 살아 있는 표지가 (줄, 기기)에 걸리는가.
 /// - 표지에 기기가 없으면 → 모든 기기에 걸린다.
 /// - 키 줄이면 → 표지의 기기와 상관없이 모든 기기에 걸린다(키 한도는 키에 붙는다).
 /// - 그 밖(풀·기기 로그인·기기 없는 로컬)이면 → 표지의 기기 = 그 기기일 때만 걸린다(H12-A — 기기 없는 로컬도 (줄, 기기)).
@@ -578,7 +578,7 @@ pub fn grant_scope(line: &LineRow) -> Option<(&'static str, Option<&str>)> {
 }
 
 /// 그 기기에서 **새 스레드가 쓸 줄**(순수) — 지금 고르기 규칙 그대로다: 설정한 에이전트는 기본 줄 하나, 한 번도 설정하지 않은
-/// 에이전트는 로컬. 기본 줄이 그 기기에서 막히면 다음 줄로 넘어가지 않는다(넘김은 [`super::cred_failover`] 가 따로 한다).
+/// 에이전트는 로컬. 기본 줄이 그 기기에서 막히면 다음 줄로 넘어가지 않는다(한도인 줄을 건너뛰는 것은 단계 고르기 [`super::cred_tier`] 가 따로 한다).
 /// `Ok(Some(id))` 그 줄 · `Ok(None)` 미설정 로컬 · `Err(code)` 막힘.
 pub fn new_thread_line(
     m: &Material,
@@ -662,7 +662,7 @@ pub fn with_limits(mut answer: Value, limits: Option<&[LimitRow]>) -> Value {
         for l in lines {
             let hit = limits.iter().find(|r| {
                 l["id"].as_str() == Some(r.credential_id.as_str())
-                    && super::cred_failover::Limit::from_tag(&r.reason).is_some()
+                    && super::cred_limit::Limit::from_tag(&r.reason).is_some()
             });
             if let Some(r) = hit {
                 l["limit"] = json!({
@@ -1158,8 +1158,8 @@ mod tests {
     }
 
     #[test]
-    fn limit_rule_l1_is_one_rule_for_shadow_failover_and_tier_pick() {
-        // 키·기기 없는 로컬: 표지의 기기와 상관없이 모든 기기에 걸린다(D11 — 키 줄 기기 표지를 넘김이 못 읽던 것).
+    fn limit_rule_l1_is_one_rule_for_shadow_and_tier_pick() {
+        // 키·기기 없는 로컬: 표지의 기기와 상관없이 모든 기기에 걸린다(D11 — 키 줄 기기 표지를 예전 고르기가 못 읽던 것).
         assert!(limit_hits("key", None, Some("op-1"), "op-2"));
         assert!(limit_hits("key", None, None, "op-2"));
         // 기기 없는 로컬(H12-A): 그 기기 표지만 걸린다 — 공유 줄이라 다른 기기의 로컬을 막지 않는다.
@@ -1171,8 +1171,7 @@ mod tests {
         assert!(limit_hits("pool", Some("op-1"), Some("op-2"), "op-2"));
         assert!(!limit_hits("pool", Some("op-1"), Some("op-1"), "op-2"));
         assert!(!limit_hits("local", Some("op-1"), Some("op-1"), "op-2"));
-        // SQL 두 곳(지금 넘김 · X3 고르기)이 같은 「안 묶인 줄」 조건을 쓴다. 그림자는 이 함수를 쓴다.
-        assert!(super::super::cred_failover::CANDIDATES_SQL.contains(UNBOUND_SQL));
+        // 단계 고르기의 SQL 이 같은 「안 묶인 줄」 조건을 쓴다. 그림자는 이 함수를 쓴다.
         assert!(super::super::cred_tier::TIER_SQL.contains(UNBOUND_SQL));
         assert!(LIMITS_SQL.contains("lm.operator_id::text"));
     }
