@@ -163,6 +163,16 @@ pub const QUOTA_WAIT: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// V7 — 계획판 단계의 「멈춤?」·「한도 대기」 표시와 멈춤 카드의 까닭 한 줄(`plan_hold_marks`). `on` 이면 계획판 읽기 답이
+/// 단계마다 `holds` 칸을 덧붙이고 새 멈춤 카드 표지에 까닭(`reason`)이 실린다. 이미 그 스레드를 볼 수 있는 사람에게 나가는 답에
+/// 시각·수·카드 글 id 만 더한다 — 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 답이 전과 같다.
+pub const PLAN_HOLD_MARKS: Switch = Switch {
+    key: "HARKROOM_PLAN_HOLD_MARKS",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -177,6 +187,7 @@ pub const REGISTRY: &[Switch] = &[
     LEASE_HANDOVER,
     QUOTA_WAIT,
     STALL_LADDER,
+    PLAN_HOLD_MARKS,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -429,7 +440,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 12);
+        assert_eq!(REGISTRY.len(), 13);
         assert_eq!(QUOTA_WAIT.key, "HARKROOM_QUOTA_WAIT");
         assert_eq!(QUOTA_WAIT.default, "off");
         assert_eq!(QUOTA_WAIT.grade, Grade::Auto);
