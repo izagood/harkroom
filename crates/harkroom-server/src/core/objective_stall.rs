@@ -168,6 +168,41 @@ pub fn delegated_card_body(goal: &str, idle: i32) -> String {
     )
 }
 
+/// 멈춤의 까닭(V7) — 뿌리 작업: 진전 없는 회차가 간격 표 끝까지 이어졌다.
+pub const REASON_NO_PROGRESS: &str = "no_progress";
+/// 멈춤의 까닭(V7) — 넘겨받은 일: 넘긴 쪽에 알린 뒤에도 진전이 없다.
+pub const REASON_NO_PROGRESS_TOLD: &str = "no_progress_told";
+
+/// 그 작업에 마지막으로 진전이 있던 때(epoch ms) — `$1` 작업. 진전 있는 다시 부름(`loop.recalled` 의 `idle = 0`)이 없으면 작업이 선 때다
+/// ([`LEAD_STREAK_SQL`] 의 구간 시작과 같은 식).
+pub const LAST_PROGRESS_SQL: &str = "select (extract(epoch from coalesce((select max(r.created_at) from work_event r \
+       where r.work_id = w.id and r.kind = 'loop.recalled' and r.payload->>'idle' = '0'), w.created_at)) * 1000)::int8 \
+     from work w where w.id = $1::uuid";
+
+/// 까닭 한 줄(V7, 순수) — 카드 본문 끝에 붙는다(에이전트도 읽는 고정 문장, 화면은 표지로 앱 언어를 고른다).
+pub fn reason_line(reason: &str) -> &'static str {
+    if reason == REASON_NO_PROGRESS_TOLD {
+        "까닭: 넘긴 쪽에 알린 뒤에도 이 일의 턴이 남긴 것(글·계획판·PR·작업 폴더)이 그대로다"
+    } else {
+        "까닭: 이 일의 턴이 남긴 것(글·계획판·PR·작업 폴더)이 그대로다"
+    }
+}
+
+/// 카드 표지에 까닭을 더한다(V7, 순수) — `reason` 과, 알면 마지막 진전 시각 `since`(ISO). 표지가 없는 meta 는 그대로 돌려준다.
+pub fn with_reason(
+    mut meta: Map<String, Value>,
+    reason: &str,
+    since: Option<&str>,
+) -> Map<String, Value> {
+    if let Some(mark) = meta.get_mut(META_KEY).and_then(Value::as_object_mut) {
+        mark.insert("reason".into(), Value::from(reason));
+        if let Some(at) = since {
+            mark.insert("since".into(), Value::from(at));
+        }
+    }
+    meta
+}
+
 /// 목적 닫기 — `$1` 카드 글, `$2` 표지의 작업 id, `$3` 답한 사람. 카드 작성자가 담당인 그 스레드의 열린 **뿌리** 작업만 닿는다.
 /// 닫으면 상태 사건 한 줄(`by: stall_card`)을 남기고 닫은 작업 id 한 줄을 돌려준다(이미 닫혔으면 0줄 — 연쇄 셈은 그때 돌지 않는다).
 pub const CLOSE_SQL: &str = "with m as ( \
@@ -451,6 +486,23 @@ mod tests {
             assert!(has(t, "SELECT"), "{t}");
         }
         assert!(has("inbox", "INSERT") && has("event_outbox", "INSERT"));
+    }
+
+    #[test]
+    fn reason_rides_on_the_mark_and_leaves_the_ask_alone() {
+        let plain = card_meta("w1", 4, 3);
+        let m = with_reason(plain.clone(), REASON_NO_PROGRESS, Some("2026-01-01T00:00:00.000Z"));
+        assert_eq!(m[META_KEY]["reason"], "no_progress");
+        assert_eq!(m[META_KEY]["since"], "2026-01-01T00:00:00.000Z");
+        assert_eq!(m[META_KEY]["workId"], "w1");
+        assert_eq!(m["ask"], plain["ask"]);
+        let m = with_reason(delegated_card_meta("w1", 4, 3), REASON_NO_PROGRESS_TOLD, None);
+        assert_eq!(m[META_KEY]["reason"], "no_progress_told");
+        assert!(m[META_KEY].get("since").is_none());
+        // 표지가 없는 meta 는 건드리지 않는다.
+        assert!(with_reason(Map::new(), REASON_NO_PROGRESS, None).is_empty());
+        assert_ne!(reason_line(REASON_NO_PROGRESS), reason_line(REASON_NO_PROGRESS_TOLD));
+        assert!(LAST_PROGRESS_SQL.contains("w.id = $1::uuid"));
     }
 
     #[test]
