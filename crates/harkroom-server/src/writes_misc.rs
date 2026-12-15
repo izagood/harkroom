@@ -144,6 +144,7 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
         holder: &k.holder,
         ttl_secs: k.ttl as i32,
         work: &k.work,
+        operator: operator.as_deref(),
     };
     let conflict = |body: Value| {
         let mut r = json_ok(body.to_string());
@@ -205,17 +206,18 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
 
 /// `POST /agent/thread-claims/release` — 멱등(이미 없거나 남의 것이어도 204, 남의 임대는 지우지 않는다).
 pub async fn release(State(st): State<AppState>, req: Request) -> Response {
-    let (body, me, _) = tri!(agent_claim_gate(req).await);
+    let (body, me, operator) = tri!(agent_claim_gate(req).await);
     let Some(k) = parse_claim(&body, false) else {
         return json_err(StatusCode::BAD_REQUEST, "bad_request", CLAIM_BAD);
     };
     let pool = tri!(write_pool(&st));
-    db!(sqlx::query("delete from agent_thread_claim where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and work_key = $5 and holder = $4")
+    db!(sqlx::query(turn_cap::RELEASE_SQL)
         .bind(&me.id)
         .bind(&k.channel)
         .bind(&k.root)
         .bind(&k.holder)
         .bind(&k.work)
+        .bind(operator.as_deref())
         .execute(pool)
         .await);
     StatusCode::NO_CONTENT.into_response()

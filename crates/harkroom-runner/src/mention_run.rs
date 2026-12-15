@@ -96,24 +96,30 @@ where
     T: TurnAttempt,
     D: RunDeps<T::Err>,
 {
-    run_one_with(ledger, deps, turn, launch, &|| false);
+    run_one_with(ledger, deps, turn, launch, &|| false, &|| false);
 }
 
 /// [`run_one`] 에 「러너 물러나기로 접혔나」(`stopped`, 실물은 멘션 슬롯의 [`LiveSlot::stopping`])를 더한 것.
 /// 물러나기로 접힌 턴은 실패가 아니다 — 통지·읽음·회계 없이 접어 두면, 이관 보류가 풀린 뒤 새 러너가 같은 멘션을 다시 띄운다.
+/// `handed_over` 는 다른 기기가 이 턴을 넘겨받았나(V10c, [`LiveSlot::handed_over`]) — 스레드 임대를 잃은 것과 같은 길로 접는다.
 pub fn run_one_with<T, D>(
     ledger: &Mutex<Ledger>,
     deps: &mut D,
     turn: &mut T,
     mut launch: Launch,
     stopped: &dyn Fn() -> bool,
+    handed_over: &dyn Fn() -> bool,
 ) where
     T: TurnAttempt,
     D: RunDeps<T::Err>,
 {
     let lead = launch.lead_id();
     let tried = launch.tried;
-    run_body(ledger, deps, turn, &launch, lead, tried, stopped);
+    let signals = Signals {
+        stopped,
+        handed_over,
+    };
+    run_body(ledger, deps, turn, &launch, lead, tried, signals);
     lock(ledger).release(lead, &launch.thread_key);
     let mut release_slot = |key: &str| deps.release_slot(key);
     // 두 클로저가 같은 deps 를 빌리지 않게 감시 끝은 따로 모은다.
@@ -153,10 +159,23 @@ pub fn run_mention<T, D, R>(
     {
         let mut turn = make_turn(held.slot(), &relay);
         let slot = held.slot();
-        run_one_with(ledger, deps, &mut turn, launch, &|| slot.stopping());
+        run_one_with(
+            ledger,
+            deps,
+            &mut turn,
+            launch,
+            &|| slot.stopping(),
+            &|| slot.handed_over(),
+        );
     }
     drop(relay);
     drop(held);
+}
+
+/// 멘션 자리가 쥔 접힘 신호 둘([`run_one_with`]).
+struct Signals<'a> {
+    stopped: &'a dyn Fn() -> bool,
+    handed_over: &'a dyn Fn() -> bool,
 }
 
 fn run_body<T, D>(
@@ -166,7 +185,7 @@ fn run_body<T, D>(
     launch: &Launch,
     lead: i64,
     tried: u32,
-    stopped: &dyn Fn() -> bool,
+    signals: Signals<'_>,
 ) where
     T: TurnAttempt,
     D: RunDeps<T::Err>,
@@ -213,10 +232,10 @@ fn run_body<T, D>(
                 .log(&switch_log_line(&mention_id, from, to, why));
         },
     );
-    let fenced = launch.claim.as_ref().is_some_and(|c| c.fenced());
+    let fenced = launch.claim.as_ref().is_some_and(|c| c.fenced()) || (signals.handed_over)();
     // 러너 물러나기로 접힌 턴(답을 내지 못한 것만) — 실패 통지·물러남 판정·읽음·회계 없이 접는다. 읽지 않은 멘션은
     // 이관 보류가 풀리면 새 러너가 다시 띄운다(앱 업데이트 때 회수 중 러너의 관문 턴, s1).
-    if !matches!(result, Ok(Ok(_))) && stopped() {
+    if !matches!(result, Ok(Ok(_))) && (signals.stopped)() {
         let mut l = lock(ledger);
         l.uncount(lead, tried);
         drop(l);

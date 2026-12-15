@@ -325,6 +325,7 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
                     .unwrap_or(LeaseState::Ready)
             }
             LeaseOutcome::LeaseUsed => LeaseState::LeaseUsed,
+            LeaseOutcome::HeldElsewhere => LeaseState::HeldElsewhere,
             LeaseOutcome::Unreachable => LeaseState::Unreachable,
             LeaseOutcome::None => {
                 self.hooks.lease_declined(mention_id);

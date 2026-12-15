@@ -108,7 +108,8 @@ struct SlotState {
     live: Option<Arc<LiveTurn>>,
     /// 이 멘션에서 처음 [중단] 한 사람.
     canceled_by: Option<String>,
-    /// 이 멘션의 **스레드** 임대(러너 사이 잠금, `thread_claims`)를 잃었다 — 한 번 서면 내려가지 않는다. 턴 임대 잃음
+    /// 이 멘션의 **스레드** 임대(러너 사이 잠금, `thread_claims`)를 잃었거나, 다른 기기가 이 턴을 넘겨받았다(V10c) — 한 번 서면
+    /// 내려가지 않는다. 턴 임대 잃음
     /// ([`LiveSlot::fence_lost`])은 그 시도만의 것이라 다음 시도가 새 임대로 돌지만, 스레드 임대는 멘션 전체의 것이다.
     claim_lost: bool,
     /// 러너가 물러나는 중이다 — **러너 자신의 물러나기 길(`MentionSlots::stop_all`) 하나만** 세운다(서버 사건·스레드 글로 서는 길
@@ -195,6 +196,11 @@ impl LiveSlot {
         if let Some(l) = &st.live {
             l.fence_lost();
         }
+    }
+
+    /// 이 멘션 전체를 다른 러너에게 내줬는가([`Self::claim_lost`]) — 시도가 끝나 걸린 것이 없어도 남는다.
+    pub fn handed_over(&self) -> bool {
+        self.lock().claim_lost
     }
 
     /// 사람이 [중단] 했다 — 멘션 단위로 남기고(처음 사람이 남는다), 지금 걸린 시도가 있으면 그 시도에도. 돌던 시도에
@@ -328,6 +334,31 @@ impl MentionSlots {
     /// 그 멘션의 턴 임대를 잃었다. 열린 멘션이 아니면 `false`.
     pub fn fence_lost(&self, mention_id: &str) -> bool {
         self.get(mention_id).is_some_and(|s| s.fence_lost())
+    }
+
+    /// 다른 기기가 그 멘션의 턴을 넘겨받았다(V10c) — 열린 멘션이면 멘션 단위로 접는다. 열리지 않은 멘션이면 버린다(`false`):
+    /// 기억해 두면 다음에 새 임대로 도는 같은 멘션을 접게 된다.
+    pub fn handed_over(&self, mention_id: &str) -> bool {
+        self.get(mention_id).map(|s| s.claim_lost()).is_some()
+    }
+
+    /// 오퍼레이터의 「넘겨받음」 통지(`cause`·`leaseId`) — **지금 쥔 임대**의 것일 때만 접는다. 늦게 온 옛 임대의 통지가 새 임대로
+    /// 도는 턴을 접지 않게.
+    pub fn on_superseded(
+        &self,
+        frame: &serde_json::Value,
+        held: impl Fn(&str) -> Option<String>,
+    ) -> bool {
+        let s = |k: &str| {
+            frame
+                .get(k)
+                .and_then(serde_json::Value::as_str)
+                .filter(|v| !v.is_empty())
+        };
+        let (Some(cause), Some(lease)) = (s("cause"), s("leaseId")) else {
+            return false;
+        };
+        held(cause).as_deref() == Some(lease) && self.handed_over(cause)
     }
 
     /// 러너 물러나기 — 열린 슬롯 모두에 물러남 표지를 세운다(감시 루프가 SIGTERM 길을 탄다). 세운 수를 돌려준다.

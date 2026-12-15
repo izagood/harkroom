@@ -592,3 +592,35 @@ fn fold_if_draining_folds_only_gated_turns_after_begin_drain() {
         "따로 만든 슬롯은 물러나기와 무관"
     );
 }
+
+/// V10c — 「넘겨받음」 통지는 지금 쥔 임대의 것일 때만, 열린 멘션만 접는다. 시도가 끝난 뒤에도 멘션에 남고 다음 시도도 펜스된다.
+#[test]
+fn superseded_notice_folds_only_the_lease_in_hand() {
+    use serde_json::json;
+    let slots = MentionSlots::default();
+    let held = |c: &str| (c == "m1").then(|| "L2".to_string());
+    let frame = json!({"type":"lease.superseded","cause":"m1","leaseId":"L2"});
+    assert!(!slots.on_superseded(&frame, held), "열리지 않은 멘션");
+    assert!(!slots.has_pending_fence("m1"), "기억하지도 않는다");
+    let opened = slots.open("m1");
+    let s = opened.slot();
+    let live = Arc::new(crate::turn_attempt_live::LiveTurn::default());
+    s.bind(Some(Arc::clone(&live)));
+    for bad in [
+        json!({"cause":"m1","leaseId":"L1"}),
+        json!({"cause":"m2","leaseId":"L2"}),
+        json!({"cause":"m1"}),
+        json!({"leaseId":"L2"}),
+        json!({"cause":"m1","leaseId":2}),
+    ] {
+        assert!(!slots.on_superseded(&bad, held), "{bad}");
+    }
+    assert!(!live.fenced_out() && !s.handed_over());
+    assert!(slots.on_superseded(&frame, held));
+    assert!(live.fenced_out());
+    s.bind(None);
+    assert!(s.handed_over() && s.stop_requested());
+    let next = Arc::new(crate::turn_attempt_live::LiveTurn::default());
+    s.bind(Some(Arc::clone(&next)));
+    assert!(next.fenced_out());
+}

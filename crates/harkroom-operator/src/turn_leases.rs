@@ -147,9 +147,15 @@ pub fn parse_iso_ms(s: &str) -> Option<u64> {
     u64::try_from(total).ok()
 }
 
+/// 만료로 빠진 임대를 「밀려남」 물음에 쓰려고 들고 있는 시간. 러너가 끝 통지 없이 죽으면 이 뒤에 잊는다.
+const EXPIRED_KEEP_MS: u64 = 24 * 3600 * 1000;
+
 pub struct TurnLeases {
     /// `(runner_id, cause)` → 임대.
     leases: HashMap<(String, String), Entry>,
+    /// 끝 통지 없이 만료로 빠진 임대(V10c) — 그 러너가 아직 박동하면 서버에 한 번 더 물어 「밀려남」을 듣는 데만 쓴다
+    /// ([`Self::heartbeat`]). 턴 도구의 판정([`Self::lookup`])은 보지 않는다.
+    expired: HashMap<(String, String), Entry>,
     now: Box<dyn Fn() -> u64 + Send>,
 }
 
@@ -157,6 +163,7 @@ impl TurnLeases {
     pub fn new(now: impl Fn() -> u64 + Send + 'static) -> Self {
         Self {
             leases: HashMap::new(),
+            expired: HashMap::new(),
             now: Box::new(now),
         }
     }
@@ -201,18 +208,20 @@ impl TurnLeases {
         let Some(expires_at_ms) = parse_iso_ms(expires_at) else {
             return Vec::new();
         };
-        let now = (self.now)();
         // 끝 통지를 못 받은 만료 임대가 쌓이지 않게 여기서 함께 턴다(TS 는 1분 sweep).
         // 뺀 임대 id 를 돌려준다 — 부르는 쪽이 그 비밀 마운트 폴더를 지운다(TS `drop`).
-        let mut dropped = Vec::new();
+        let mut dropped = self.sweep_expired();
+        let replaced = |c: &str, e: &Entry| {
+            e.lease.agent_id == agent_id && c == cause && e.lease.lease_id != lease_id
+        };
         self.leases.retain(|(_, c), e| {
-            let keep = e.expires_at_ms > now
-                && !(e.lease.agent_id == agent_id && c == cause && e.lease.lease_id != lease_id);
+            let keep = !replaced(c, e);
             if !keep {
                 dropped.push(e.lease.lease_id.clone());
             }
             keep
         });
+        self.expired.retain(|(_, c), e| !replaced(c, e));
         self.leases.insert(
             (runner_id.to_string(), cause.to_string()),
             Entry {
@@ -273,6 +282,8 @@ impl TurnLeases {
         cause: &str,
         workdir_changed: Option<bool>,
     ) -> Option<LeaseCall> {
+        self.expired
+            .remove(&(runner_id.to_string(), cause.to_string()));
         let e = self
             .leases
             .remove(&(runner_id.to_string(), cause.to_string()))?;
@@ -284,9 +295,16 @@ impl TurnLeases {
         Some(c)
     }
 
-    /// `secret.leaseHeartbeat`(TS `leaseHeartbeat`) — 살아 있는 임대면 늘리기 요청을 돌려준다.
+    /// `secret.leaseHeartbeat`(TS `leaseHeartbeat`) — 그 러너의 임대면 늘리기 요청을 돌려준다.
+    ///
+    /// 만료된 임대도 묻는다(V10c): 기기가 임대 수명보다 오래 잠들었다 깨면 장부에서는 만료지만 러너의 턴은 이어서 돈다. 서버는
+    /// 만료된 임대를 늘리지 않고, 다른 기기가 넘겨받았으면 `lease_superseded` 로 답한다 — 그 답이 있어야 옛 턴이 접힌다.
     pub fn heartbeat(&self, runner_id: &str, cause: &str) -> Option<LeaseCall> {
-        self.lookup(runner_id, cause).map(|l| call(&l, "renew"))
+        let k = (runner_id.to_string(), cause.to_string());
+        self.leases
+            .get(&k)
+            .or_else(|| self.expired.get(&k))
+            .map(|e| call(&e.lease, "renew"))
     }
 
     /// 늘리기 응답 반영 — 그 사이 끝 통지가 와서 빠졌거나 다른 임대로 바뀌었으면 고치지 않는다(TS 의 같은 객체 확인).
@@ -307,13 +325,20 @@ impl TurnLeases {
     pub fn sweep_expired(&mut self) -> Vec<String> {
         let now = (self.now)();
         let mut gone = Vec::new();
-        self.leases.retain(|_, e| {
-            let keep = e.expires_at_ms > now;
-            if !keep {
+        let dead: Vec<(String, String)> = self
+            .leases
+            .iter()
+            .filter(|(_, e)| e.expires_at_ms <= now)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in dead {
+            if let Some(e) = self.leases.remove(&k) {
                 gone.push(e.lease.lease_id.clone());
+                self.expired.insert(k, e);
             }
-            keep
-        });
+        }
+        self.expired
+            .retain(|_, e| e.expires_at_ms.saturating_add(EXPIRED_KEEP_MS) > now);
         gone
     }
 
@@ -454,5 +479,35 @@ mod tests {
         l.renewed("r1", "c1", "L/1", "2099-01-01T00:00:00Z");
         assert!(l.is_empty(), "끝난 뒤 늘리기 응답이 와도 되살리지 않는다");
         assert!(l.heartbeat("r1", "c1").is_none());
+    }
+
+    /// V10c — 만료된 임대는 도구 판정에서는 없지만, 러너가 아직 박동하면 서버에 물을 수 있다. 끝 통지·새 임대·보관 시한이 지운다.
+    #[test]
+    fn expired_lease_can_still_ask_whether_it_was_superseded() {
+        let clock = Arc::new(AtomicU64::new(0));
+        let mut l = at(&clock);
+        l.note("r1", "a1", "c1", "L1", "t1", T0);
+        clock.store(T0_MS + 1, Ordering::SeqCst);
+        assert!(l.lookup("r1", "c1").is_none());
+        assert_eq!(l.heartbeat("r1", "c1").unwrap().lease_id, "L1", "쓸기 앞");
+        assert_eq!(l.sweep_expired(), vec!["L1".to_string()]);
+        assert!(l.is_empty() && l.lookup_for("r1", "a1", Some("c1")).is_none());
+        assert_eq!(l.heartbeat("r1", "c1").unwrap().lease_id, "L1", "쓸기 뒤");
+        assert!(l.heartbeat("r2", "c1").is_none(), "남의 러너는 못 묻는다");
+        assert!(l.ended("r1", "c1").is_none());
+        assert!(l.heartbeat("r1", "c1").is_none(), "끝 통지가 지운다");
+
+        clock.store(0, Ordering::SeqCst);
+        l.note("r1", "a1", "c1", "L1", "t1", T0);
+        clock.store(T0_MS + 1, Ordering::SeqCst);
+        l.sweep_expired();
+        l.note("r2", "a1", "c1", "L2", "t2", "2026-11-11T09:00:00.000Z");
+        assert!(l.heartbeat("r1", "c1").is_none(), "새 임대가 지운다");
+        clock.store(T0_MS + 8 * 3600 * 1000, Ordering::SeqCst);
+        l.sweep_expired();
+        assert!(l.heartbeat("r2", "c1").is_some());
+        clock.store(T0_MS + 8 * 3600 * 1000 + EXPIRED_KEEP_MS, Ordering::SeqCst);
+        l.sweep_expired();
+        assert!(l.heartbeat("r2", "c1").is_none(), "보관 시한이 지운다");
     }
 }

@@ -10,8 +10,8 @@ use serde_json::Value;
 
 use crate::mention_scheduler::{
     BLOCKED_NOTICED_MAX, BUNDLE_MAX_ENTRIES, BUNDLE_MAX_FAILURES, DONE_UNREAD_MAX_MS,
-    GATE_REQUEUE_MAX, GATE_WAIT_MAX_MS, LEASE_RETRY_MS, LEASE_WAIT_MAX_MS, RECENTLY_DONE_MS,
-    backoff_for, is_plain_mention,
+    GATE_REQUEUE_MAX, GATE_WAIT_MAX_MS, HELD_ELSEWHERE_RETRY_MS, LEASE_RETRY_MS, LEASE_WAIT_MAX_MS,
+    RECENTLY_DONE_MS, backoff_for, is_plain_mention,
 };
 use crate::poll_loop::BatchContext;
 
@@ -468,6 +468,22 @@ impl Ledger {
         }
         self.lease_waits.remove(&lead);
         false
+    }
+
+    /// 다른 기기가 지금 이 부름을 돌리고 있다(V10c) — 시도로 세지 않고 [`HELD_ELSEWHERE_RETRY_MS`] 뒤에 다시 묻는다. 상한 시계
+    /// ([`Self::lease_wait`])는 돌리지 않고 지운다: 8분은 「아무도 안 돌리는데 임대를 못 받음」의 상한이지 남의 턴 길이가 아니다.
+    /// 이 기다림의 끝은 그 임대의 수명이다 — 서버는 박동이 끊기거나 끝난 임대를 「돌리고 있다」고 답하지 않는다.
+    pub fn held_elsewhere(&mut self, lead: i64, tried: u32, now: u64) {
+        self.lease_waits.remove(&lead);
+        let noticed = self.attempts.get(&lead).is_some_and(|a| a.noticed);
+        self.attempts.insert(
+            lead,
+            Attempt {
+                tried: tried.saturating_sub(1),
+                not_before: now + HELD_ELSEWHERE_RETRY_MS,
+                noticed,
+            },
+        );
     }
 
     /// X5c·H6 — 임대의 하네스·모델과 지은 부품이 어긋나 다시 짓는다. 앞 [`REBUILD_FAST_MAX`] 번은 **바로** 다시 띄울 수 있게 두고

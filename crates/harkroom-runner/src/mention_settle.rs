@@ -27,6 +27,8 @@ pub enum LeaseState {
     Declined,
     /// 409 — 앞 러너가 받아 갔다.
     LeaseUsed,
+    /// 409 — 다른 기기가 **지금** 돌리고 있다(V10c). 실패로 알리지 않고 물러나 기다린다.
+    HeldElsewhere,
     /// 무응답.
     Unreachable,
     /// X5c — 임대가 부품과 다른 하네스를 실었다. 임대는 쥔 채 조용히 미루고 다음 준비가 그 하네스로 다시 짓는다.
@@ -198,6 +200,12 @@ pub fn lease_gate(
     tried: u32,
     state: LeaseState,
 ) -> LeaseGate {
+    // V10c — 그 기기가 끝내면 읽음이 서서 폴이 이 멘션을 더 주지 않고, 박동이 끊기면 서버가 이 칸을 빼고 답해 아래 상한 길로 간다.
+    if state == LeaseState::HeldElsewhere {
+        let now = deps.now();
+        ledger.held_elsewhere(lead, tried, now);
+        return LeaseGate::Deferred;
+    }
     if matches!(state, LeaseState::LeaseUsed | LeaseState::Unreachable) {
         let now = deps.now();
         if ledger.lease_wait(lead, tried, now) {

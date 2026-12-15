@@ -35,12 +35,18 @@ pub const NOTE_EVERY: Duration = Duration::from_secs(60);
 const NOTED_MAX: usize = 2048;
 
 /// 잡기·하트비트 — 없으면 넣고, 같은 holder 거나 만료된 줄이면 덮는다. 남이 산 임대를 쥐었으면 0줄.
+///
+/// `operator_id`(마이그 263)는 **잡을 때** 인증된 오퍼레이터다. 살아 있는 줄의 하트비트는 이 칸을 고치지 않는다 — 다른 오퍼레이터가
+/// 같은 holder 글자를 대고 하트비트해도 줄의 주인이 바뀌지 않게(기기 넘김 조건 ㉢이 이 칸을 본다, security C1). 하트비트 자체는
+/// 거절하지 않는다 — 여기서 409 를 주면 도는 턴이 끊긴다.
 const UPSERT_SQL: &str = concat!(
-    "insert into agent_thread_claim (agent_id, channel_id, thread_root_id, work_key, holder, expires_at) \
-     values ($1::uuid, $2::uuid, $3::uuid, $6, $4, now() + make_interval(secs => $5::int)) \
+    "insert into agent_thread_claim (agent_id, channel_id, thread_root_id, work_key, holder, expires_at, operator_id) \
+     values ($1::uuid, $2::uuid, $3::uuid, $6, $4, now() + make_interval(secs => $5::int), $7::uuid) \
      on conflict (agent_id, channel_id, thread_root_id, work_key) do update \
        set holder = excluded.holder, expires_at = excluded.expires_at, \
-           claimed_at = case when agent_thread_claim.holder = excluded.holder then agent_thread_claim.claimed_at else now() end \
+           claimed_at = case when agent_thread_claim.holder = excluded.holder then agent_thread_claim.claimed_at else now() end, \
+           operator_id = case when agent_thread_claim.holder = excluded.holder and agent_thread_claim.expires_at > now() \
+                              then agent_thread_claim.operator_id else excluded.operator_id end \
        where agent_thread_claim.holder = excluded.holder or agent_thread_claim.expires_at <= now() \
      returning ",
     crate::iso!("expires_at")
@@ -171,6 +177,8 @@ pub struct Want<'a> {
     pub ttl_secs: i32,
     /// 그 턴이 맡은 작업 id — `""` 는 작업을 밝히지 않은 잡기(옛 러너)로, 스레드 하나에 임대 하나인 예전 규칙 그대로다.
     pub work: &'a str,
+    /// 이 요청을 인증한 오퍼레이터 — 본문이 아니라 인증에서 온다. 오퍼레이터를 거치지 않았으면 `None`.
+    pub operator: Option<&'a str>,
 }
 
 /// 잡기의 결과.
@@ -195,6 +203,7 @@ pub async fn claim(pool: &PgPool, want: Want<'_>, cap: Option<i64>) -> sqlx::Res
         holder,
         ttl_secs,
         work,
+        operator,
     } = want;
     let upsert = || {
         sqlx::query_scalar::<_, String>(UPSERT_SQL)
@@ -204,6 +213,7 @@ pub async fn claim(pool: &PgPool, want: Want<'_>, cap: Option<i64>) -> sqlx::Res
             .bind(holder)
             .bind(ttl_secs)
             .bind(work)
+            .bind(operator)
     };
     let held = || {
         sqlx::query_scalar::<_, String>(HELD_SQL)
@@ -269,6 +279,12 @@ pub async fn claim(pool: &PgPool, want: Want<'_>, cap: Option<i64>) -> sqlx::Res
     tx.commit().await?;
     Ok(out)
 }
+
+/// 놓기 — 그 holder 의 줄만 지운다. 줄과 요청의 오퍼레이터를 둘 다 알면 같을 때만이다: 다른 오퍼레이터가 holder 글자만 대고
+/// 남의 살아 있는 줄을 지우면 기기 넘김 조건 ㉢(다른 러너의 살아 있는 줄 없음)이 거짓으로 참이 된다(security C1).
+pub const RELEASE_SQL: &str = "delete from agent_thread_claim \
+       where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and work_key = $5 and holder = $4 \
+         and (operator_id is null or $6::uuid is null or operator_id = $6::uuid)";
 
 /// 막힘 표 — (에이전트, 스레드) → 마지막으로 적은 때. 빈 열쇠는 로그 줄의 간격이다.
 static NOTED: Mutex<Option<HashMap<(String, String), Instant>>> = Mutex::new(None);

@@ -130,6 +130,9 @@ fn not_found() -> Response {
 /// 다른 오퍼레이터에게 다시 주기로 끝난 임대의 늘리기 답(V10b) — 오퍼레이터·러너가 이 글자로 「밀려남」을 가른다(V10c).
 pub const SUPERSEDED_CODE: &str = "lease_superseded";
 
+/// `lease_used` 답의 칸 — 앞 임대가 다른 오퍼레이터에서 살아 있다(V10c). 러너 `rest.rs` 가 같은 글자로 읽는다.
+pub const HELD_ELSEWHERE_FIELD: &str = "heldElsewhere";
+
 /// 단계 기다림의 오류 코드 — 러너 `rest.rs` 가 같은 글자로 읽는다.
 pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
 
@@ -190,11 +193,17 @@ pub async fn issue(
                 ),
             )
             .await;
-            json_err(
-                StatusCode::CONFLICT,
-                "lease_used",
-                "this mention has already had a lease; a lease is issued once per mention",
-            )
+            let mut v = json!({ "error": {
+                "code": "lease_used",
+                "message": "this mention has already had a lease; a lease is issued once per mention",
+            } });
+            // V10c — 다른 기기가 지금 이 부름의 턴을 돌리고 있다. 러너는 실패 글 없이 물러나 기다린다(옛 러너는 이 칸을 모른다).
+            if lease::held_elsewhere(&st.write, &agent_id, &operator_id, &cause).await {
+                v[HELD_ELSEWHERE_FIELD] = json!(true);
+            }
+            let mut r = ok_json(&v);
+            *r.status_mut() = StatusCode::CONFLICT;
+            r
         }
         // X4a·security C2 — 단계 기다림: 임대 없음 → 러너는 턴을 시작하지 않고 미뤘다 다시 묻는다(`lease_used` 와 같은 미룸).
         Issue::TierWait { t_star } => json_err(

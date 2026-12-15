@@ -60,6 +60,8 @@ pub struct LinkOptions {
     pub on_shutdown: Hook,
     /// 오퍼레이터가 넘긴 `wake` 프레임(E2b). 기본은 버린다.
     pub on_wake: Box<dyn Fn(Value) + Send + Sync>,
+    /// 오퍼레이터가 「이 턴 임대는 다른 기기가 넘겨받았다」([`LEASE_SUPERSEDED_FRAME`])를 보냈다(V10c). 기본은 버린다.
+    pub on_lease_superseded: Box<dyn Fn(Value) + Send + Sync>,
     pub on_link_open: Hook,
     /// 링크가 끊길 때(사유). B3b 가 뷰어 수를 0 으로 돌리는 자리다.
     pub on_link_down: Box<dyn Fn() + Send + Sync>,
@@ -78,6 +80,7 @@ impl LinkOptions {
             on_handover_released: Box::new(|| {}),
             on_shutdown: Box::new(|| {}),
             on_wake: Box::new(|_| {}),
+            on_lease_superseded: Box::new(|_| {}),
             on_link_open: Box::new(|| {}),
             on_link_down: Box::new(|| {}),
             on_rejected_give_up: Box::new(|| {}),
@@ -85,6 +88,9 @@ impl LinkOptions {
         }
     }
 }
+
+/// 턴 임대를 다른 기기가 넘겨받았다는 통지(`cause`·`leaseId`) — 오퍼레이터 `bridge::LEASE_SUPERSEDED_FRAME` 과 같은 글자.
+pub const LEASE_SUPERSEDED_FRAME: &str = "lease.superseded";
 
 type Pending = std::sync::mpsc::Sender<RunnerLinkResponse>;
 
@@ -468,6 +474,7 @@ impl LinkClient {
                 "handover.released" => (self.opts.on_handover_released)(),
                 "runner.shutdown" => (self.opts.on_shutdown)(),
                 "wake" => (self.opts.on_wake)(v),
+                LEASE_SUPERSEDED_FRAME => (self.opts.on_lease_superseded)(v),
                 _ => (self.opts.on_frame)(v),
             }
         }
