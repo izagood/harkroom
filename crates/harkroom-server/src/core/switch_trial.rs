@@ -344,6 +344,32 @@ tell it to post one line in its first turn and then, on every reminder, end the 
 2) After the first reminder turn ends with nothing changed, have the person open the thread's plan panel and leave it open for a minute - \
 the step must come back with the stalled mark. A read that carries no mark fills nothing.";
 
+/// V10d(`HARKROOM_LEASE_HANDOVER=on`)의 통과 조건 — 시험 계정의 턴 하나를 기기 A 에서 B 로 넘기며 ① A 의 박동이 아직 신선할 때
+/// B 는 기다리라는 답을 받았고(`held`) ② 끊긴 뒤 B 가 임대를 받았고(`handed`) ③ 돌아온 A 가 「넘어갔다」는 답을 받았다(`told`).
+/// ③은 서버가 알린 것까지다 — A 의 턴이 실패 글 없이 접혔는가는 스레드에서 눈으로 본다([`super::turn_lease::note_handover`]).
+const LEASE_HANDOVER_ON: &[Criterion] = &[
+    Criterion {
+        name: "asked_to_wait_while_the_old_device_is_fresh",
+        kind: super::measure::KIND_LEASE_HANDOVER,
+        detail: Some(("outcome", "held")),
+        min: 1,
+    },
+    Criterion {
+        name: "lease_handed_to_the_other_device",
+        kind: super::measure::KIND_LEASE_HANDOVER,
+        detail: Some(("outcome", "handed")),
+        min: 1,
+    },
+    Criterion {
+        name: "old_device_told_it_was_superseded",
+        kind: super::measure::KIND_LEASE_HANDOVER,
+        detail: Some(("outcome", "told")),
+        min: 1,
+    },
+];
+
+const LEASE_HANDOVER_SCRIPT: &str = "Needs two devices, A and B, that may both run the test agent, both on a version that folds a superseded turn, with unnarrowed claiming on at least B (`HARKROOM_WORK_PULL=on` on the operator) and the same credential tier usable on both. Pick an A whose other turns may stop for about ten minutes. 1) Call the test agent in a new test thread with a task whose command keeps running for 20 minutes and make sure the turn runs on A. 2) Suspend A (sleep the device, or stop the operator and its runners without killing them). Within a few minutes B takes the thread and is told to wait; about six minutes after the last beat of A the lease is handed to B. 3) Let the turn on B finish before resuming A - while B still holds the thread, A folds through the thread claim and never asks about its lease. 4) Resume A and leave it for five minutes: its next renew must be answered as superseded. Then read the thread: one result from B, no failure post from A, and no second run. The last check is done by eye.";
+
 /// 다시 부름 간격을 타는 시험의 기한 — 회차가 두 번 넘게 돌아야 한다(진전 없는 회차는 간격이 길어진다).
 pub const LOOP_DEADLINE_SECS: i64 = 2 * 3600;
 /// 사람의 손이 드는 시험의 기한.
@@ -423,6 +449,14 @@ pub const SPECS: &[Spec] = &[
         criteria: PLAN_HOLD_MARKS_ON,
         deadline_secs: PERSON_DEADLINE_SECS,
         script: PLAN_HOLD_MARKS_SCRIPT,
+    },
+    // 등급이 카드다 — 통과해도 저절로 켜지지 않고 `needs_card` 로 닫힌다.
+    Spec {
+        key: switches::LEASE_HANDOVER.key,
+        target: "on",
+        criteria: LEASE_HANDOVER_ON,
+        deadline_secs: PERSON_DEADLINE_SECS,
+        script: LEASE_HANDOVER_SCRIPT,
     },
 ];
 

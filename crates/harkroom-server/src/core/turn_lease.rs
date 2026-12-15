@@ -228,6 +228,30 @@ fn handover_on(agent_id: &str) -> bool {
         ))
 }
 
+/// V10d 측정 — 기기 넘김 한 걸음([`super::measure::KIND_LEASE_HANDOVER`]). `agent_id` 는 인증된 러너의 에이전트다. 값이 시험 범위
+/// 줄에서 왔으면 시험 표지를 붙인다. 기록만 하고 답은 바꾸지 않는다. `handed` 는 넘김마다, 나머지는 같은 열쇠에 간격마다 한 번.
+pub fn note_handover(
+    agent_id: &str,
+    place: Option<(&str, &str)>,
+    ref_id: &str,
+    outcome: &'static str,
+    value: Option<i64>,
+) {
+    if outcome != "handed"
+        && !super::measure::due(
+            format!("lease.handover:{outcome}:{agent_id}:{ref_id}"),
+            super::measure::V10_NOTE_EVERY,
+        )
+    {
+        return;
+    }
+    let trial =
+        super::switches::read_traced(&super::switches::LEASE_HANDOVER, Some(agent_id)).trial;
+    super::measure::record(super::measure::lease_handover_event(
+        agent_id, place, ref_id, outcome, value, trial,
+    ));
+}
+
 /// V10b 판정(순수) — 다른 오퍼레이터에게 다시 줘도 되나. 셋이 **모두** 참이어야 한다: ㉠ 앞 임대 박동 끊김 ㉡ 묻는 오퍼레이터의
 /// 살아 있는 잡은 줄 ㉢ 묻는 holder 만 스레드 임대를 쥠. 스레드 임대가 넘어온 것(`claim_moved`)만으로는 넘기지 않는다.
 pub fn handover_ok(on: bool, stale: bool, holds_claim: bool, holds_thread_alone: bool) -> bool {

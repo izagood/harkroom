@@ -49,8 +49,16 @@ const UPSERT_SQL: &str = concat!(
                               then agent_thread_claim.operator_id else excluded.operator_id end \
        where agent_thread_claim.holder = excluded.holder or agent_thread_claim.expires_at <= now() \
      returning ",
-    crate::iso!("expires_at")
+    crate::iso!("expires_at"),
+    ", operator_id::text"
 );
+
+/// 줄의 주인(`row`)과 묻는 오퍼레이터(`asking`)를 둘 다 알고 서로 다른가(순수, security n1) — 그렇다면 같은 holder 글자를 다른
+/// 오퍼레이터가 댄 하트비트다. 한쪽이라도 모르면 「다름」이라고 하지 않는다(옛 줄·오퍼레이터를 거치지 않은 요청).
+pub fn other_operator<'r>(row: Option<&'r str>, asking: Option<&str>) -> Option<&'r str> {
+    let (row, asking) = (row?, asking?);
+    (!row.eq_ignore_ascii_case(asking)).then_some(row)
+}
 
 /// 그 (스레드, 작업)을 쥔 쪽의 만료 시각(409 응답에 싣는다).
 const HELD_SQL: &str = concat!(
@@ -206,7 +214,7 @@ pub async fn claim(pool: &PgPool, want: Want<'_>, cap: Option<i64>) -> sqlx::Res
         operator,
     } = want;
     let upsert = || {
-        sqlx::query_scalar::<_, String>(UPSERT_SQL)
+        sqlx::query_as::<_, (String, Option<String>)>(UPSERT_SQL)
             .bind(agent)
             .bind(channel)
             .bind(root)
@@ -272,11 +280,27 @@ pub async fn claim(pool: &PgPool, want: Want<'_>, cap: Option<i64>) -> sqlx::Res
             return Ok(Outcome::Capped { live, cap });
         }
     }
+    let mut row_operator = None;
     let out = match upsert().fetch_optional(&mut *tx).await? {
-        Some(at) => Outcome::Held(at),
+        Some((at, op)) => {
+            row_operator = op;
+            Outcome::Held(at)
+        }
         None => Outcome::Taken(held().fetch_optional(&mut *tx).await?),
     };
     tx.commit().await?;
+    // n1 측정 — 받되(거절하면 도는 턴이 끊긴다) 줄의 주인이 아닌 쪽의 하트비트였으면 한 줄 남긴다.
+    if let (Some(owner), Some(asking)) =
+        (other_operator(row_operator.as_deref(), operator), operator)
+        && super::measure::due(
+            format!("claim.other_operator:{agent}:{root}:{asking}"),
+            super::measure::V10_NOTE_EVERY,
+        )
+    {
+        super::measure::record(super::measure::claim_other_operator_event(
+            agent, channel, root, owner, asking,
+        ));
+    }
     Ok(out)
 }
 
@@ -331,6 +355,14 @@ pub fn note_wait(agent: &str, channel: &str, root: &str, live: i64, cap: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_operator_needs_both_sides_known_and_different() {
+        assert_eq!(other_operator(Some("a1"), Some("b2")), Some("a1"));
+        assert_eq!(other_operator(Some("a1"), Some("A1")), None);
+        assert_eq!(other_operator(None, Some("b2")), None);
+        assert_eq!(other_operator(Some("a1"), None), None);
+    }
 
     #[test]
     fn cap_is_off_unless_a_valid_number_is_set() {

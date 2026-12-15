@@ -200,6 +200,7 @@ pub async fn issue(
             // V10c — 다른 기기가 지금 이 부름의 턴을 돌리고 있다. 러너는 실패 글 없이 물러나 기다린다(옛 러너는 이 칸을 모른다).
             if lease::held_elsewhere(&st.write, &agent_id, &operator_id, &cause).await {
                 v[HELD_ELSEWHERE_FIELD] = json!(true);
+                lease::note_handover(&agent_id, None, &cause, "held", None);
             }
             let mut r = ok_json(&v);
             *r.status_mut() = StatusCode::CONFLICT;
@@ -217,6 +218,16 @@ pub async fn issue(
             "this agent was not recently invoked by that message",
         ),
         Issue::Ok(i) => {
+            // V10d 측정 — 다른 기기에게 넘겨 준 임대.
+            if let Some(r) = i.reissue.as_ref().filter(|r| r.via == "device_handover") {
+                lease::note_handover(
+                    &agent_id,
+                    Some((&i.channel_id, &i.thread_root_id)),
+                    &cause,
+                    "handed",
+                    Some(r.since_last_beat_sec),
+                );
+            }
             // 발급 줄 — 토큰·해시 없음.
             let entry = match &i.reissue {
                 Some(r) => audit(
@@ -398,11 +409,14 @@ pub async fn renew(
         Ok(None) => {
             // V10b — 다른 오퍼레이터에게 넘어가 끝난 임대면 코드로 알린다(상태는 그대로 404). 확인이 실패하면 예전 답이다.
             match lease::superseded(&st.write, &id, &token, &agent_id, &operator_id).await {
-                Ok(true) => no_store(json_err(
-                    StatusCode::NOT_FOUND,
-                    SUPERSEDED_CODE,
-                    "this lease was reissued to another operator",
-                )),
+                Ok(true) => {
+                    lease::note_handover(&agent_id, None, &id, "told", None);
+                    no_store(json_err(
+                        StatusCode::NOT_FOUND,
+                        SUPERSEDED_CODE,
+                        "this lease was reissued to another operator",
+                    ))
+                }
                 _ => no_store(not_found()),
             }
         }
