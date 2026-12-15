@@ -355,7 +355,9 @@ async fn progress_news_does_not_wake_the_lead_when_switched_on() {
         pending_update(&admin, &ch, &lead, &m2, json!({ "kind": "report" })).await;
     let mut tx = w.begin().await.unwrap();
     let mut out = Preempted::default();
-    flush_updates_with(&mut tx, &mut out, true).await.unwrap();
+    flush_updates_with(&mut tx, &mut out, |_| (true, false))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     // 진행 소식: 대기 표시는 비고, inbox·깨움·횟수는 그대로.
     assert_eq!(pending_and_count(&admin, &news).await, (None, 0));
@@ -372,7 +374,9 @@ async fn progress_news_does_not_wake_the_lead_when_switched_on() {
     let (old, old_msg) = pending_update(&admin, &ch, &lead, &m3, json!({})).await;
     let mut tx = w.begin().await.unwrap();
     let mut out = Preempted::default();
-    flush_updates_with(&mut tx, &mut out, false).await.unwrap();
+    flush_updates_with(&mut tx, &mut out, |_| (false, false))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(pending_and_count(&admin, &old).await, (None, 1));
     assert_eq!(
@@ -380,4 +384,44 @@ async fn progress_news_does_not_wake_the_lead_when_switched_on() {
         vec!["delegation_update".to_string()]
     );
     assert_eq!(out.woke, vec![lead.clone()]);
+}
+
+/// 스위치는 위임자마다 읽는다 — 시험 계정이 위임자인 줄만 걷히고, 같은 훑기의 다른 위임자는 옛 동작 그대로 깬다.
+#[tokio::test]
+async fn the_progress_switch_is_read_per_lead() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let _one = ONE_AT_A_TIME.lock().await;
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = PgPool::connect(&write_url).await.unwrap();
+    let tried = account(&admin, "v3t-tried").await;
+    let other = account(&admin, "v3t-other").await;
+    let m1 = account(&admin, "v3t-m1").await;
+    let m2 = account(&admin, "v3t-m2").await;
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind) values ('dd-v3t', 'standard') returning id::text",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let (a, a_msg) = pending_update(&admin, &ch, &tried, &m1, json!({})).await;
+    let (b, b_msg) = pending_update(&admin, &ch, &other, &m2, json!({})).await;
+    let mut tx = w.begin().await.unwrap();
+    let mut out = Preempted::default();
+    flush_updates_with(&mut tx, &mut out, |lead| (lead == tried, lead == tried))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(pending_and_count(&admin, &a).await, (None, 0));
+    assert!(inbox(&admin, &tried, &a_msg).await.is_empty());
+    assert_eq!(pending_and_count(&admin, &b).await, (None, 1));
+    assert_eq!(
+        inbox(&admin, &other, &b_msg).await,
+        vec!["delegation_update".to_string()]
+    );
+    assert_eq!(out.woke, vec![other.clone()]);
 }

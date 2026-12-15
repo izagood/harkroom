@@ -235,6 +235,24 @@ const STALL_LADDER_ON: &[Criterion] = &[
     },
 ];
 
+/// V3(`HARKROOM_NO_PROGRESS_WAKE=on`)의 통과 조건 — 시험 계정이 **위임자**인 위임에서 ① 담당의 진행 소식이 위임자를 깨우지 않은 줄
+/// (`woke = false` — 켜져 있을 때 진행 소식만 이렇게 적힌다)과 ② 담당의 결과 글은 그대로 위임자를 깨운 줄(`news = result`, 결과 글은
+/// 스위치와 상관없이 깨운다)이 각각 있다([`crate::loops::delegation_deadline::flush_updates_with`]).
+const NO_PROGRESS_WAKE_ON: &[Criterion] = &[
+    Criterion {
+        name: "progress_news_left_lead_asleep",
+        kind: crate::core::measure::KIND_DELEGATION_UPDATE,
+        detail: Some(("woke", "false")),
+        min: 1,
+    },
+    Criterion {
+        name: "result_post_still_woke_lead",
+        kind: crate::core::measure::KIND_DELEGATION_UPDATE,
+        detail: Some(("news", "result")),
+        min: 1,
+    },
+];
+
 const STALL_LADDER_SCRIPT: &str = "Before opening: the objective loop is on with its stall stop and lead notice (see the startup line), \
 progress is counted per work (`HARKROOM_PROGRESS_SCOPE=work`), the work-folder mark counts as progress \
 (`HARKROOM_WORKDIR_PROGRESS=on` - turn it on first, otherwise work done only in the terminal looks like no progress), \
@@ -251,8 +269,69 @@ All lines must come from the test agent's own turns after the trial opened.";
 /// 사다리 시험의 기한 — 다시 부름 간격(2·10·2·10·30분)에 턴 시간을 더한 것보다 넉넉해야 한다.
 pub const LADDER_DEADLINE_SECS: i64 = 4 * 3600;
 
+const NO_PROGRESS_WAKE_SCRIPT: &str = "Before opening: the server runs the delegation sweep, and the test agent may call a \
+second agent in the test channel. The test agent is the one who hands work out here, not the one who receives it. \
+1) In the test thread have the test agent hand the second agent a task (a call that expects a report). \
+The second agent posts one plain message and ends its turn without a report - the test agent must not be woken by it. \
+2) Then have the second agent post its report and, while the test agent has not closed that duty, post one more report - \
+the first report closes the wait as it does today, and the second one travels the update path and must still wake the test agent. \
+Both lines are recorded for the test agent as the lead, up to about a minute after the second agent goes quiet.";
+
+/// V4(`HARKROOM_ASK_STEP_WAKE=on`)의 통과 조건 — 시험 계정이 **단계 담당**일 때 남이 세운 카드에 사람이 답해 ① 안 끝난 단계의 담당으로
+/// 깬 줄(`outcome = woken`)과 ② 끝난 단계라 깨우지 않은 줄(`outcome = done`)이 각각 있다([`super::ask_step_wake::after_answer`]).
+/// 카드 하나를 두 단계에 이으면 답 한 번으로 둘 다 남는다.
+const ASK_STEP_WAKE_ON: &[Criterion] = &[
+    Criterion {
+        name: "open_step_assignee_woken",
+        kind: crate::core::ask_step_wake::KIND_ASK_STEP_WAKE,
+        detail: Some(("outcome", "woken")),
+        min: 1,
+    },
+    Criterion {
+        name: "finished_step_left_alone",
+        kind: crate::core::ask_step_wake::KIND_ASK_STEP_WAKE,
+        detail: Some(("outcome", "done")),
+        min: 1,
+    },
+];
+
+const ASK_STEP_WAKE_SCRIPT: &str = "Needs one answer from a person who may call the test agent in the test channel. \
+In the test thread set up a plan with two steps, both assigned to the test agent: one active, one done. \
+Have an agent other than the test agent open one question card for that person and link the same card to both steps. \
+When the person answers it, the test agent must be woken for the active step and the done step must be left alone. \
+One answer gives both lines; do not let the test agent open the card itself (its own card is not counted).";
+
+/// V9a(`HARKROOM_WORK_COST=on`)의 통과 조건 — 작업 나무 읽기에서 시험 계정이 **담당인 작업 행**에 ① 비용 칸이 실린 줄
+/// (`outcome = attached`)과 ② 읽기는 됐지만 토큰 줄이 아직 없어 칸 없이 답한 줄(`outcome = bare`)이 각각 있다
+/// ([`super::work::cost_read_events`]). 못 읽은 답은 `failed` 로 적혀 어느 쪽도 채우지 않는다.
+const WORK_COST_ON: &[Criterion] = &[
+    Criterion {
+        name: "cost_attached",
+        kind: crate::core::work::KIND_WORK_COST_READ,
+        detail: Some(("outcome", "attached")),
+        min: 1,
+    },
+    Criterion {
+        name: "row_without_tokens_left_bare",
+        kind: crate::core::work::KIND_WORK_COST_READ,
+        detail: Some(("outcome", "bare")),
+        min: 1,
+    },
+];
+
+const WORK_COST_SCRIPT: &str = "Before opening: the server's read role can read measurements (no `work cost off` line at startup), \
+and the test agent's runner reports turn tokens. The work tree is read by the app, not by an agent tool: \
+a person has to open the test thread in the desktop app. \
+1) Call the test agent in a new test thread with a task that keeps its first turn running for a few minutes, \
+and have the person open the thread while that turn runs and leave it open (the app reads again every 30 seconds) - \
+the work has no token line yet and must come back without a cost. \
+2) Leave the thread open until a minute after the turn ends - the same work must now carry its cost. \
+A read that fails is recorded as failed and fills neither.";
+
 /// 다시 부름 간격을 타는 시험의 기한 — 회차가 두 번 넘게 돌아야 한다(진전 없는 회차는 간격이 길어진다).
 pub const LOOP_DEADLINE_SECS: i64 = 2 * 3600;
+/// 사람의 손이 드는 시험의 기한.
+pub const PERSON_DEADLINE_SECS: i64 = MAX_DEADLINE_SECS;
 
 /// 시험할 수 있는 (스위치, 값)의 통과 조건.
 /// 줄을 더할 때는 `key` 가 등록부에 있고 `target` 이 받는 값이고 조건이 하나 이상이어야 한다(시험이 본다) — 그리고 그 스위치를
@@ -299,6 +378,28 @@ pub const SPECS: &[Spec] = &[
         criteria: STALL_LADDER_ON,
         deadline_secs: LADDER_DEADLINE_SECS,
         script: STALL_LADDER_SCRIPT,
+    },
+    Spec {
+        key: switches::NO_PROGRESS_WAKE.key,
+        target: "on",
+        criteria: NO_PROGRESS_WAKE_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: NO_PROGRESS_WAKE_SCRIPT,
+    },
+    // 사람의 손(카드 답·화면 열기)이 드는 둘은 기한을 길게 둔다.
+    Spec {
+        key: switches::ASK_STEP_WAKE.key,
+        target: "on",
+        criteria: ASK_STEP_WAKE_ON,
+        deadline_secs: PERSON_DEADLINE_SECS,
+        script: ASK_STEP_WAKE_SCRIPT,
+    },
+    Spec {
+        key: switches::WORK_COST.key,
+        target: "on",
+        criteria: WORK_COST_ON,
+        deadline_secs: PERSON_DEADLINE_SECS,
+        script: WORK_COST_SCRIPT,
     },
 ];
 
@@ -991,6 +1092,85 @@ mod tests {
             }],
             ..SPEC
         }));
+    }
+
+    /// V3·V4·V9a 의 조건은 그 스위치가 **실제로 남기는 줄**로 채워진다 — 줄을 짓는 함수의 출력을 조건과 견준다.
+    /// 시험 값이 닿지 않은 줄에는 표지가 없어 어느 조건도 채우지 않는다.
+    #[test]
+    fn the_new_criteria_match_the_lines_the_switches_write() {
+        use crate::core::measure::Event;
+        use crate::core::{ask_step_wake as v4, work as v9};
+        use crate::loops::delegation_deadline::update_event;
+        // `COUNT_SQL` 의 detail 조건과 같은 견줌(`->>` 는 글자로 꺼낸다).
+        let cell = |e: &Event, k: &str| match e.detail.as_ref().and_then(|d| d.get(k)) {
+            Some(serde_json::Value::String(s)) => Some(s.clone()),
+            Some(v) => Some(v.to_string()),
+            None => None,
+        };
+        let met = |sw: &Switch, e: &Event| -> Vec<&'static str> {
+            spec_for(sw.key, "on")
+                .unwrap()
+                .criteria
+                .iter()
+                .filter(|c| {
+                    let (k, v) = c.detail.unwrap();
+                    c.kind == e.kind
+                        && cell(e, TRIAL_MARK).as_deref() == Some("true")
+                        && cell(e, k).as_deref() == Some(v)
+                })
+                .map(|c| c.name)
+                .collect()
+        };
+        let v3 = &switches::NO_PROGRESS_WAKE;
+        let up = |progress, woke, trial| update_event("d", ACC, "r", progress, woke, (true, trial));
+        assert_eq!(
+            met(v3, &up(true, false, true)),
+            ["progress_news_left_lead_asleep"]
+        );
+        assert_eq!(
+            met(v3, &up(false, true, true)),
+            ["result_post_still_woke_lead"]
+        );
+        assert!(met(v3, &up(true, false, false)).is_empty());
+
+        let step = |outcome, trial| {
+            v4::event(
+                "card",
+                &v4::Judged {
+                    step: "s1".into(),
+                    assignee: Some(ACC.into()),
+                    channel: ACC.into(),
+                    root: ACC.into(),
+                    outcome,
+                    on: true,
+                    trial,
+                },
+            )
+        };
+        let sw = &switches::ASK_STEP_WAKE;
+        assert_eq!(
+            met(sw, &step(v4::Outcome::Woken, true)),
+            ["open_step_assignee_woken"]
+        );
+        assert_eq!(
+            met(sw, &step(v4::Outcome::Done, true)),
+            ["finished_step_left_alone"]
+        );
+        assert!(met(sw, &step(v4::Outcome::Hidden, true)).is_empty());
+        assert!(met(sw, &step(v4::Outcome::Woken, false)).is_empty());
+
+        let read = |row: serde_json::Value, ok| {
+            v9::cost_read_events(&[row], "r", ok, |_| (true, true)).remove(0)
+        };
+        let sw = &switches::WORK_COST;
+        let with = serde_json::json!({ "assigneeId": ACC, "cost": { "turns": 1 } });
+        let without = serde_json::json!({ "assigneeId": ACC });
+        assert_eq!(met(sw, &read(with, true)), ["cost_attached"]);
+        assert_eq!(
+            met(sw, &read(without.clone(), true)),
+            ["row_without_tokens_left_bare"]
+        );
+        assert!(met(sw, &read(without, false)).is_empty());
     }
 
     #[test]

@@ -274,7 +274,9 @@ async fn work_rows_events_and_tree() {
     .execute(&admin)
     .await
     .unwrap();
-    let costs = harkroom_server::core::work::costs(&admin, &root_msg).await;
+    let costs = harkroom_server::core::work::costs(&admin, &root_msg)
+        .await
+        .unwrap();
     assert_eq!(costs.len(), 1);
     let c = costs[&root];
     assert_eq!(

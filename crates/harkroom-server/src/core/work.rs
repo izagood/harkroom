@@ -65,10 +65,70 @@ pub fn parse_cost_switch(raw: &str) -> bool {
     raw.trim().eq_ignore_ascii_case("on")
 }
 
-/// 지금 비용 칸을 싣는가 — 권한이 확인됐고 스위치가 `on` 일 때.
-pub fn cost_on() -> bool {
-    COST_READY.load(std::sync::atomic::Ordering::Relaxed)
-        && parse_cost_switch(super::switches::read(&super::switches::WORK_COST))
+/// 그 담당의 작업 행에 비용 칸을 싣는가와, 그 값이 시험 범위 줄에서 왔는가 — 권한이 확인됐고 스위치가 `on` 일 때 켬이다.
+/// 주체는 **작업의 담당**(`work.assignee_account_id`)이다: 이 길을 읽는 것은 사람의 화면이라, 읽는 이로 가르면 시험 계정(에이전트)의
+/// 시험이 영영 서지 않는다. 보는 이의 권한(채널 가시성)은 이 값과 상관없이 앞에서 본다.
+pub fn cost_for(assignee: Option<&str>) -> (bool, bool) {
+    if !COST_READY.load(std::sync::atomic::Ordering::Relaxed) {
+        return (false, false);
+    }
+    let r = super::switches::read_traced(&super::switches::WORK_COST, assignee);
+    (parse_cost_switch(r.value), r.trial)
+}
+
+/// 시험 값으로 비용을 읽은 한 건(V9a) — 시험 값이 닿은 작업 행에만, (스레드, 담당, 갈래)마다 1분에 한 번. `account_id` 는 작업의 담당,
+/// `detail.outcome` 은 `attached`(비용 칸이 실린 행이 있다)·`bare`(읽기는 됐고 토큰 줄이 없는 행이라 칸이 없다)·`failed`(못 읽어
+/// 칸 없이 답했다), `value` 는 그 갈래의 행 수. 시험이 없으면 남지 않는다.
+pub const KIND_WORK_COST_READ: &str = "work.cost_read";
+
+/// 비용을 붙인 뒤의 행들 → 시험 측정 줄(순수). `switch` 는 담당 → (켬, 시험 값인가), `read_ok` 는 비용 읽기가 됐는가.
+pub fn cost_read_events(
+    rows: &[Value],
+    thread_root_id: &str,
+    read_ok: bool,
+    switch: impl Fn(Option<&str>) -> (bool, bool),
+) -> Vec<super::measure::Event> {
+    let mut seen: std::collections::BTreeMap<(String, &'static str), i64> =
+        std::collections::BTreeMap::new();
+    for r in rows {
+        let Some(assignee) = r["assigneeId"].as_str() else {
+            continue;
+        };
+        if switch(Some(assignee)) != (true, true) {
+            continue;
+        }
+        let outcome = if !read_ok {
+            "failed"
+        } else if r.get("cost").is_some() {
+            "attached"
+        } else {
+            "bare"
+        };
+        *seen.entry((assignee.to_owned(), outcome)).or_default() += 1;
+    }
+    seen.into_iter()
+        .map(|((assignee, outcome), n)| super::measure::Event {
+            kind: KIND_WORK_COST_READ,
+            account_id: Some(assignee),
+            thread_root_id: Some(thread_root_id.to_owned()),
+            value: Some(n),
+            detail: Some(json!({ "outcome": outcome, super::switch_trial::TRIAL_MARK: true })),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// 스위치가 닿지 않는 담당의 행에서 비용 칸을 걷는다(순수) — 합은 나무 전체로 센 뒤라, 남은 칸의 수는 전체를 켰을 때와 같다.
+pub fn strip_costs(rows: &mut [Value], switch: impl Fn(Option<&str>) -> (bool, bool)) {
+    for r in rows.iter_mut() {
+        if switch(r["assigneeId"].as_str()).0 {
+            continue;
+        }
+        if let Some(o) = r.as_object_mut() {
+            o.remove("cost");
+            o.remove("treeCost");
+        }
+    }
 }
 
 /// 한 스레드의 작업별 비용 — `$1` 스레드 뿌리. 작업마다 한 줄: 작업 id, 토큰 줄이 있는 턴 수, input·output·cacheRead·cacheWrite 합,
@@ -99,6 +159,9 @@ pub const COST_SQL: &str = "select j.work_id::text, count(*)::int8, \
          where m.kind = 'turn.tokens' and m.thread_root_id = $1::uuid and m.detail->>'turnLeaseId' is not null \
          order by m.detail->>'turnLeaseId', m.created_at, m.id) t on t.lease = j.lease \
  group by j.work_id";
+
+/// 시험 측정 줄([`KIND_WORK_COST_READ`])의 되풀이 간격.
+pub const COST_READ_NOTE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// 비용 문장 하나의 시한(`statement_timeout`, 트랜잭션 범위). 넘기면 DB 가 문장을 끊고 비용 칸 없이 답한다 — 느린 읽기가
 /// 읽기 풀의 연결을 오래 쥐지 않는다.
@@ -168,8 +231,11 @@ pub fn attach_costs(rows: &mut [Value], costs: &std::collections::HashMap<String
     }
 }
 
-/// [`COST_SQL`] 을 읽는다. 못 읽으면 빈 표(로그 한 줄) — 나무 읽기는 그대로 답한다.
-pub async fn costs(pool: &PgPool, thread_root_id: &str) -> std::collections::HashMap<String, Cost> {
+/// [`COST_SQL`] 을 읽는다. 못 읽으면 `None`(로그 한 줄) — 나무 읽기는 비용 칸 없이 그대로 답한다.
+pub async fn costs(
+    pool: &PgPool,
+    thread_root_id: &str,
+) -> Option<std::collections::HashMap<String, Cost>> {
     type Row = (String, i64, i64, i64, i64, i64, i64);
     let read = async {
         let mut tx = pool.begin().await?;
@@ -182,30 +248,31 @@ pub async fn costs(pool: &PgPool, thread_root_id: &str) -> std::collections::Has
         Ok::<_, sqlx::Error>(rows)
     };
     match read.await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(
-                |(id, turns, input, output, cache_read, cache_write, duration_ms)| {
-                    (
-                        id,
-                        Cost {
-                            turns,
-                            input,
-                            output,
-                            cache_read,
-                            cache_write,
-                            duration_ms,
-                        },
-                    )
-                },
-            )
-            .collect(),
+        Ok(rows) => Some(
+            rows.into_iter()
+                .map(
+                    |(id, turns, input, output, cache_read, cache_write, duration_ms)| {
+                        (
+                            id,
+                            Cost {
+                                turns,
+                                input,
+                                output,
+                                cache_read,
+                                cache_write,
+                                duration_ms,
+                            },
+                        )
+                    },
+                )
+                .collect(),
+        ),
         Err(e) => {
             eprintln!(
                 "front: work cost skipped ({})",
                 e.as_database_error().map_or("io", |_| "db")
             );
-            std::collections::HashMap::new()
+            None
         }
     }
 }
@@ -543,10 +610,25 @@ pub async fn tree_filtered(
         Ok(Value::Array(a)) => a,
         _ => Vec::new(),
     };
-    if cost_on() && !rows.is_empty() {
+    // 스위치가 닿는 담당의 작업이 하나도 없으면 비용을 읽지 않는다.
+    if rows.iter().any(|r| cost_for(r["assigneeId"].as_str()).0) {
         let c = costs(pool, thread_root_id).await;
-        if !c.is_empty() {
-            attach_costs(&mut rows, &c);
+        if let Some(c) = &c {
+            attach_costs(&mut rows, c);
+            strip_costs(&mut rows, cost_for);
+        }
+        for e in cost_read_events(&rows, thread_root_id, c.is_some(), cost_for) {
+            let key = format!(
+                "{KIND_WORK_COST_READ}:{thread_root_id}:{}:{}",
+                e.account_id.as_deref().unwrap_or(""),
+                e.detail
+                    .as_ref()
+                    .and_then(|d| d["outcome"].as_str())
+                    .unwrap_or(""),
+            );
+            if super::measure::due(key, COST_READ_NOTE_EVERY) {
+                super::measure::record(e);
+            }
         }
     }
     Ok(Tree::Ok(json!({
@@ -700,7 +782,7 @@ mod tests {
         }
         assert_eq!(super::super::switches::WORK_COST.default, "off");
         // 권한이 확인되기 전에는 스위치와 상관없이 꺼져 있다.
-        assert!(!cost_on());
+        assert_eq!(cost_for(None), (false, false));
         assert!(COST_SQL.contains("distinct on (e.payload->>'leaseId')"));
         // 토큰 줄은 이 스레드 것을 한 번 읽고 임대마다 가장 먼저 적힌 줄만 남긴다 — 임대마다 다시 훑는 꼴(lateral)이 아니다.
         assert!(COST_SQL.contains("distinct on (m.detail->>'turnLeaseId')"));
@@ -723,6 +805,61 @@ mod tests {
                 .iter()
                 .all(|(_, p)| *p == "SELECT")
         );
+    }
+
+    /// 시험 값은 시험 계정이 담당인 행에만 닿는다 — 남의 행에는 칸이 없고, 남은 나무 합은 전체를 켰을 때와 같다.
+    #[test]
+    fn a_trial_shows_costs_only_on_the_trial_accounts_rows() {
+        let switch = |a: Option<&str>| (a == Some("t"), a == Some("t"));
+        let mut rows = vec![
+            json!({ "id": "r", "rootId": "r", "assigneeId": "t" }),
+            json!({ "id": "c", "rootId": "r", "assigneeId": "o" }),
+            json!({ "id": "q", "rootId": "q", "assigneeId": "t" }),
+            json!({ "id": "z", "rootId": "z", "assigneeId": null }),
+        ];
+        let one = Cost {
+            turns: 1,
+            input: 10,
+            ..Default::default()
+        };
+        let costs = ["r", "c", "z"].map(|i| (i.to_string(), one)).into();
+        attach_costs(&mut rows, &costs);
+        strip_costs(&mut rows, switch);
+        assert_eq!(rows[0]["cost"]["turns"], 1);
+        assert_eq!(rows[0]["treeCost"]["turns"], 2);
+        for i in [1, 2, 3] {
+            assert!(rows[i].get("cost").is_none() && rows[i].get("treeCost").is_none());
+        }
+        let seen = |ok: bool| -> Vec<(Option<String>, Option<i64>, Value)> {
+            cost_read_events(&rows, "th", ok, switch)
+                .into_iter()
+                .map(|e| (e.account_id, e.value, e.detail.unwrap()))
+                .collect()
+        };
+        let t = Some("t".to_string());
+        assert_eq!(
+            seen(true),
+            vec![
+                (
+                    t.clone(),
+                    Some(1),
+                    json!({ "outcome": "attached", "trial": true })
+                ),
+                (
+                    t.clone(),
+                    Some(1),
+                    json!({ "outcome": "bare", "trial": true })
+                ),
+            ]
+        );
+        // 못 읽은 것은 「토큰 줄이 없다」로 세지 않는다.
+        rows[0].as_object_mut().unwrap().remove("cost");
+        assert_eq!(
+            cost_read_events(&rows, "th", false, switch)[0].detail,
+            Some(json!({ "outcome": "failed", "trial": true }))
+        );
+        // 전체로 켠 값(시험이 아님)은 줄을 남기지 않는다.
+        assert!(cost_read_events(&rows, "th", true, |_| (true, false)).is_empty());
     }
 
     #[test]
