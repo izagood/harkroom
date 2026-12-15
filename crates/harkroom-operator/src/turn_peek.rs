@@ -54,11 +54,12 @@ struct State {
     accounts: HashMap<String, (u64, HashMap<String, Who>)>,
 }
 
-/// 도는 턴에 위임자의 부름도 끼울지(V6) — `on` 일 때만 켠다. 기본 꺼짐.
+/// 도는 턴에 위임자의 부름도 끼울지(V6) — 기본 켬. 값이 없거나 비었으면 켜고, 있으면 `on` 일 때만 켠다
+/// (`off` 도, 모르는 낱말도 끈다 — 끄려다 잘못 적은 값이 켬으로 읽히지 않게).
 pub const PEEK_DELEGATOR_ENV: &str = "HARKROOM_PEEK_DELEGATOR";
 
 pub fn delegator_enabled(v: Option<&str>) -> bool {
-    v.map(str::trim) == Some("on")
+    matches!(v.map(str::trim), None | Some("" | "on"))
 }
 
 /// 위임 글(`meta.kind = "delegation"`)이고 열린 담당(`meta.delegation.open`)에 `agent_id` 가 있는가.
@@ -625,18 +626,12 @@ mod tests {
     }
 
     #[test]
-    fn delegator_switch_is_on_only() {
-        assert!(delegator_enabled(Some("on")));
-        assert!(delegator_enabled(Some(" on ")));
-        for v in [
-            None,
-            Some(""),
-            Some("1"),
-            Some("true"),
-            Some("ON"),
-            Some("off"),
-        ] {
-            assert!(!delegator_enabled(v));
+    fn delegator_switch_is_on_unless_set_to_something_else() {
+        for v in [None, Some(""), Some("  "), Some("on"), Some(" on ")] {
+            assert!(delegator_enabled(v), "{v:?}");
+        }
+        for v in ["off", " off ", "0", "false", "1", "true", "ON"] {
+            assert!(!delegator_enabled(Some(v)), "{v}");
         }
     }
 }
