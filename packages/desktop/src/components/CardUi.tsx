@@ -796,7 +796,7 @@ function PressChoice({ node }: { node: A2uiComponent }) {
                   </span>}
               <span className="min-w-0 break-words">
                 {o.label}
-                {hints?.[i] && <span data-testid="card-choice-option-hint" className="ml-2 text-meta font-normal text-fg-subtle">{hints[i]}</span>}
+                {hints?.[i] && <span data-testid="card-choice-option-hint" className="ml-2 text-meta font-normal text-fg-muted">{hints[i]}</span>}
               </span>
             </button>
           );
