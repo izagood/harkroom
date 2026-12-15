@@ -1668,6 +1668,8 @@ export interface LoopStall {
   reason?: LoopStallReason;
   /** 마지막으로 진전이 있던 때(ISO, V7). 서버가 못 읽었으면 없다. */
   since?: string;
+  /** 그 일을 넘긴 쪽 계정(V7) — 넘겨받은 일의 까닭(`no_progress_told`)에만 실린다. */
+  leadId?: string;
 }
 
 /** 멈춤 카드의 까닭 — `no_progress`(뿌리 일: 진전 없음) · `no_progress_told`(넘겨받은 일: 넘긴 쪽에 알린 뒤에도 진전 없음). */
@@ -1685,6 +1687,7 @@ export function readLoopStall(meta: Record<string, unknown> | null | undefined):
   return {
     workId: s.workId, round: s.round, idle: s.idle, ...((s as { cap?: unknown }).cap === true ? { cap: true as const } : {}),
     ...(reason ? { reason } : {}), ...(since ? { since } : {}),
+    ...(typeof s.leadId === 'string' && /^[0-9a-fA-F-]{36}$/.test(s.leadId) ? { leadId: s.leadId } : {}),
   };
 }
 
