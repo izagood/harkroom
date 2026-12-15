@@ -363,8 +363,14 @@ pub(crate) async fn linked_map(
     Ok(linked_view(doc, &facts).0)
 }
 
-/// V7 — 그 스레드의 단계 표시(`holds`) JSON. 실을 것이 없거나 읽기가 실패하면 `None`.
-async fn hold_marks(pool: &PgPool, root_id: &str, doc: &Value) -> Option<String> {
+/// V7 — 그 스레드의 단계 표시(`holds`) JSON. 실을 것이 없거나 읽기가 실패하면 `None`. `on` 은 그 에이전트의 표시를 싣는가와
+/// 시험 값인가다(운영은 [`super::plan_hold_marks::on_for`] — 스위치와 떼어 시험한다).
+pub async fn hold_marks(
+    pool: &PgPool,
+    root_id: &str,
+    doc: &Value,
+    on: fn(Option<&str>) -> (bool, bool),
+) -> Option<String> {
     use super::plan_hold_marks as marks;
     let stalls: Vec<marks::StallRow> = sqlx::query_as(marks::STALLS_SQL)
         .bind(root_id)
@@ -385,8 +391,8 @@ async fn hold_marks(pool: &PgPool, root_id: &str, doc: &Value) -> Option<String>
             .await
             .ok()?
     };
-    let (stalls, quota) = marks::keep_on(stalls, quota, marks::on_for);
-    for e in marks::read_events(root_id, &stalls, &quota, marks::on_for) {
+    let (stalls, quota) = marks::keep_on(stalls, quota, on);
+    for e in marks::read_events(root_id, &stalls, &quota, on) {
         let key = format!(
             "{}:{root_id}:{}:{}",
             marks::KIND_PLAN_HOLD_READ,
@@ -491,7 +497,7 @@ pub async fn plan_view_json_hub(
     };
     // V7 — 단계의 「멈춤?」·「한도 대기」 표시. 스위치가 닿는 담당이 없으면 읽지 않는다. 읽기가 실패해도 계획 답은 그대로 낸다.
     let holds = if super::plan_hold_marks::worth_reading(&doc, super::plan_hold_marks::on_for) {
-        hold_marks(pool, root_id, &doc)
+        hold_marks(pool, root_id, &doc, super::plan_hold_marks::on_for)
             .await
             .map(|j| format!(r#","holds":{j}"#))
             .unwrap_or_default()

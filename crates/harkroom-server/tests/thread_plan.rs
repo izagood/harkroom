@@ -1727,3 +1727,147 @@ async fn caused_writes_log_the_steps_they_changed() {
         vec![("s2".to_owned(), fx.manager.clone(), root.clone(), rev)]
     );
 }
+
+/// V7 — 계획판 읽기의 단계 표시(`holds`): 그 단계로 넘긴 일에 진전 없는 회차가 서 있으면 `stall`(회차 수·마지막 진전 시각·열린 멈춤 카드),
+/// 담당이 한도 대기 예약으로 기다리면 `quotaWait`(다시 도는 시각·갈래). 끝난 단계·다른 스레드의 일·닫힌 작업·쏜 예약은 싣지 않고,
+/// 스위치가 닿지 않는 계정의 표시는 빠진다.
+#[tokio::test]
+async fn hold_marks_are_read_from_live_work_and_quota_wakes() {
+    use harkroom_server::core::thread_plan_read::hold_marks;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "hold").await;
+    let worker = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ('tp_w_hold', 'tp_w_hold', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    let msg = |body: &'static str, kind: &'static str, root: Option<String>, meta: Value, who: String| {
+        let admin = admin.clone();
+        let ch = fx.ch.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) \
+                 values ($1::uuid, $2::uuid, $3, $4, $5::uuid, $6::jsonb) returning id::text",
+            )
+            .bind(&ch)
+            .bind(&who)
+            .bind(body)
+            .bind(kind)
+            .bind(&root)
+            .bind(meta.to_string())
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+        }
+    };
+    let root = msg("plan", "user", None, json!({}), fx.human.clone()).await;
+    let other_root = msg("other", "user", None, json!({}), fx.human.clone()).await;
+    let step = |id: &str, who: &str, state: &str| json!({ "id": id, "title": id, "state": state, "assigneeId": who, "links": [], "dependsOn": [] });
+    let doc = json!({ "goal": "g", "managerId": fx.manager, "groups": [], "steps": [
+        step("s1", &worker, "active"),
+        step("s2", &worker, "done"),
+        step("s3", &fx.manager, "active"),
+    ] });
+    // 단계가 적힌 위임과 그 위임으로 선 작업 — (스레드, 단계, 진전 없는 회차, 닫혔나).
+    let mut works = Vec::new();
+    for (thread, step_id, idle, closed) in [
+        (&root, "s1", 2, false),
+        (&root, "s2", 3, false),
+        (&root, "s1", 5, true),
+        (&other_root, "s1", 4, false),
+    ] {
+        let dm = msg("deleg", "user", Some(thread.clone()), json!({}), fx.manager.clone()).await;
+        let d: String = sqlx::query_scalar(
+            "insert into team_delegation (message_id, lead_account_id, channel_id, thread_root_id, deadline_at, plan_step_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, now() + interval '1 day', $5) returning id::text",
+        )
+        .bind(&dm)
+        .bind(&fx.manager)
+        .bind(&fx.ch)
+        .bind(thread)
+        .bind(step_id)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        sqlx::query("insert into team_delegation_item (delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)")
+            .bind(&d)
+            .bind(&worker)
+            .execute(&admin)
+            .await
+            .unwrap();
+        let w: String = sqlx::query_scalar(
+            "with n as (select gen_random_uuid() as id) \
+             insert into work(id, root_id, channel_id, thread_root_id, assignee_account_id, delegation_id, loop_idle, closed_at) \
+             select n.id, n.id, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::int, case when $6 then now() end from n returning id::text",
+        )
+        .bind(&fx.ch)
+        .bind(thread)
+        .bind(&worker)
+        .bind(&d)
+        .bind(idle)
+        .bind(closed)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        works.push(w);
+    }
+    // s1 의 열린 작업에 열린 멈춤 카드 한 장.
+    let card = msg(
+        "card",
+        "user",
+        Some(root.clone()),
+        json!({ "kind": "ask", "ask": { "options": [], "to": { "kind": "human" } }, "loopStall": { "workId": works[0], "round": 3, "idle": 2 } }),
+        worker.clone(),
+    )
+    .await;
+    // 한도 대기 예약 — 관리자(이 스레드, 걸림) · 작업자(이 스레드, 이미 쏨).
+    for (who, fired) in [(&fx.manager, false), (&worker, true)] {
+        let m = msg(
+            "wait",
+            "wake",
+            Some(root.clone()),
+            json!({ "kind": "wake", "wake": { "quotaWait": "key_cap" } }),
+            who.clone(),
+        )
+        .await;
+        sqlx::query(
+            "insert into agent_wake (account_id, channel_id, message_id, wake_at, fired_at) \
+             values ($1::uuid, $2::uuid, $3::uuid, now() + interval '1 hour', case when $4 then now() end)",
+        )
+        .bind(who)
+        .bind(&fx.ch)
+        .bind(&m)
+        .bind(fired)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+
+    fn all(_: Option<&str>) -> (bool, bool) {
+        (true, false)
+    }
+    fn none(_: Option<&str>) -> (bool, bool) {
+        (false, false)
+    }
+    let v: Value =
+        serde_json::from_str(&hold_marks(&admin, &root, &doc, all).await.expect("marks")).unwrap();
+    // s1: 열린 작업(회차 2)만 — 닫힌 작업(5)·다른 스레드(4)는 세지 않는다. 열린 카드가 실린다.
+    assert_eq!(v["s1"]["stall"]["idle"], 2, "{v}");
+    assert_eq!(v["s1"]["stall"]["cardId"], card.as_str(), "{v}");
+    assert!(v["s1"]["stall"]["since"].as_str().is_some_and(|s| s.ends_with('Z')), "{v}");
+    // 작업자의 예약은 이미 쏴서 한도 대기가 없다.
+    assert!(v["s1"].get("quotaWait").is_none(), "{v}");
+    // 끝난 단계는 싣지 않는다.
+    assert!(v.get("s2").is_none(), "{v}");
+    // 관리자가 담당인 active 단계에 한도 대기.
+    assert_eq!(v["s3"]["quotaWait"]["wait"], "key_cap", "{v}");
+    assert!(v["s3"]["quotaWait"]["wakeAt"].as_str().is_some_and(|s| s.ends_with('Z')), "{v}");
+    assert!(v["s3"].get("stall").is_none(), "{v}");
+    // 스위치가 닿지 않으면 아무것도 싣지 않는다.
+    assert_eq!(hold_marks(&admin, &root, &doc, none).await, None);
+}
