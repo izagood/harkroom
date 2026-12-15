@@ -725,3 +725,229 @@ async fn work_scoped_mark_moves_only_with_what_this_works_turns_left() {
     exec(&admin, EDIT, &[&t.cause, &e.agent, &t.cause, "4"]).await;
     assert_ne!(marks().await.1, work4);
 }
+
+/// V2 — 진전 없음 사다리(`HARKROOM_STALL_LADDER=on`): 위임자 알림은 진전 없는 구간마다 한 번, 그래도 그대로면 사람 카드 한 장을
+/// 세우고 쉰다. 한도 대기로 끝난 턴은 실패로 닫지 않는다.
+#[tokio::test]
+async fn the_ladder_tells_the_lead_once_a_streak_then_asks_a_person() {
+    use harkroom_server::core::objective_stall::{
+        EVENT_LEAD_NOTIFIED, EVENT_STALLED, OPTION_WRAP_UP, on_answer,
+    };
+    use harkroom_server::core::quota_wait::{Wait, schedule};
+    use harkroom_server::core::work_shadow::{Verdict, delegation_created_with};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    // 스위치 env 는 프로세스에 한 번 읽힌다 — 시험마다 프로세스가 따로다(nextest).
+    unsafe {
+        std::env::set_var("HARKROOM_STALL_LADDER", "on");
+    }
+    let admin = PgPool::connect(&url).await.unwrap();
+    let human = one(
+        &admin,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &["ol_v2_human"],
+    )
+    .await;
+    const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
+    let agent = one(&admin, AGENT, &["ol_v2_agent"]).await;
+    let lead = one(&admin, AGENT, &["ol_v2_lead"]).await;
+    let op = one(
+        &admin,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5(random()::text)) returning id::text",
+        &[&human, "ol-v2-op"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["ol-v2", &human],
+    )
+    .await;
+    for member in [&human, &agent, &lead] {
+        exec(
+            &admin,
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+            &[&ch, member],
+        )
+        .await;
+    }
+    let st = PostState {
+        read: admin.clone(),
+        write: admin.clone(),
+        implicit_ok: false,
+    };
+    let e = Env {
+        admin: admin.clone(),
+        human,
+        agent,
+        op,
+        ch,
+    };
+    const FIRE: &str =
+        "update agent_wake set fired_at = now() where account_id = $1::uuid and fired_at is null";
+    const CARDS: &str =
+        "select count(*) from message where thread_root_id = $1::uuid and meta ? 'loopStall'";
+    const EVENTS: &str = "select count(*) from work_event where work_id = $1::uuid and kind = $2";
+
+    // ① 뿌리 작업 — 알릴 위임자가 없다. 간격이 끝까지 벌어질 회차에 카드 한 장을 세우고 다시 부르지 않는다.
+    let t = e.turn(true).await;
+    e.says(&t, "{}").await;
+    let j = e.finish(&t, Switch::On).await;
+    for want in [(1, 0), (2, 1), (3, 2)] {
+        let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(n.round.map(|r| (r.round, r.idle)), Some(want));
+        assert_eq!(n.ladder, None);
+        exec(&admin, FIRE, &[&e.agent]).await;
+    }
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (n.step, n.posted, n.ladder),
+        (Step::Stall("card"), Some(true), Some("card"))
+    );
+    assert_eq!(e.loop_wakes(&t).await, 0);
+    assert_eq!(count(&admin, CARDS, &[&t.cause]).await, 1);
+    assert_eq!(count(&admin, EVENTS, &[&t.work, EVENT_STALLED]).await, 1);
+    // 카드가 열려 있는 동안에는 또 세우지도 부르지도 않는다.
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.step, Step::Wait("ask"));
+    assert_eq!(count(&admin, CARDS, &[&t.cause]).await, 1);
+
+    // ② 넘겨받은 일 — 구간마다 위임자에게 한 번, 그다음 사람 카드.
+    let t = e.turn(true).await;
+    e.says(&t, "{}").await;
+    let deleg_msg = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind, meta, thread_root_id) \
+         values ($1::uuid, $2::uuid, 'x', 'user', '{\"kind\":\"delegation\"}'::jsonb, $3::uuid) returning id::text",
+        &[&e.ch, &lead, &t.cause],
+    )
+    .await;
+    let team = one(
+        &admin,
+        "insert into agent_team(name, created_by) values ($1, $2::uuid) returning id::text",
+        &["ol v2", &e.human],
+    )
+    .await;
+    let deleg = one(
+        &admin,
+        "insert into team_delegation(message_id, team_id, lead_account_id, channel_id, thread_root_id, deadline_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour') returning id::text",
+        &[&deleg_msg, &team, &lead, &e.ch, &t.cause],
+    )
+    .await;
+    exec(
+        &admin,
+        "insert into team_delegation_item(delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)",
+        &[&deleg, &e.agent],
+    )
+    .await;
+    assert_eq!(delegation_created_with(&admin, &deleg).await.unwrap(), 1);
+    let child = one(
+        &admin,
+        "select id::text from work where delegation_id = $1::uuid and assignee_account_id = $2::uuid",
+        &[&deleg, &e.agent],
+    )
+    .await;
+    let mut j = e.finish(&t, Switch::On).await;
+    // 판정은 같은 턴의 것을 쓰고 맡은 작업만 넘겨받은 일로 바꾼다 — 여기서 보는 것은 루프의 회차다.
+    let target = j.target.as_mut().expect("target");
+    target.work_id = child.clone();
+    target.root = false;
+    const NOTICES: &str = "select count(*) from wake where account_id = $1::uuid and message_id = $2::uuid and reason = 'delegation_update'";
+    const READ: &str = "update wake set state = 'done', closed_at = now() where account_id = $1::uuid and state in ('pending', 'delivered')";
+    // (새 글을 쓰는가, 진전 없는 회차 수, 사다리, 지금까지 알린 수)
+    for (says, idle, ladder, told) in [
+        (false, 0, None, 0),
+        (false, 1, Some("lead"), 1),
+        (false, 2, None, 1),
+        (true, 0, None, 1),
+        (false, 1, Some("lead_again"), 2),
+        (false, 2, None, 2),
+    ] {
+        if says {
+            e.says(&t, "{}").await;
+        }
+        let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (n.round.map(|r| r.idle), n.ladder),
+            (Some(idle), ladder),
+            "{:?}",
+            n.step
+        );
+        assert_eq!(
+            count(&admin, EVENTS, &[&child, EVENT_LEAD_NOTIFIED]).await,
+            told
+        );
+        assert_eq!(count(&admin, NOTICES, &[&lead, &deleg_msg]).await, told);
+        exec(&admin, FIRE, &[&e.agent]).await;
+        exec(&admin, READ, &[&lead]).await;
+    }
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (n.step, n.posted, n.ladder),
+        (Step::Stall("delegated"), Some(true), Some("card"))
+    );
+    assert_eq!(e.loop_wakes(&t).await, 0);
+    let (card, second): (String, String) = sqlx::query_as(
+        "select id::text, meta->'ask'->'options'->1->>'id' from message \
+          where thread_root_id = $1::uuid and meta->'loopStall'->>'workId' = $2",
+    )
+    .bind(&t.cause)
+    .bind(&child)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(second, OPTION_WRAP_UP);
+    // [그만두기] — 서버가 닫지 않는다. 담당을 깨우고(참) 회차를 처음으로 돌린다.
+    let mut conn = admin.acquire().await.unwrap();
+    assert!(
+        on_answer(&mut conn, &card, &child, OPTION_WRAP_UP, &e.human)
+            .await
+            .unwrap()
+    );
+    let (_, closed, round, idle) = e.work(&child).await;
+    assert_eq!((closed, round, idle), (false, 0, 0));
+
+    // ③ 한도 대기 — 실패 글로 끝났어도 걸린 한도 대기 예약이 있으면 닫지 않고 기다린다. 예약이 없으면 지금처럼 닫는다.
+    for waits in [true, false] {
+        let t = e.turn(true).await;
+        e.says(&t, "{\"kind\":\"failure\"}").await;
+        if waits {
+            assert!(
+                schedule(&st, &e.ch, &t.cause, &e.agent, Wait::Until(0))
+                    .await
+                    .unwrap()
+            );
+        }
+        let j = e.finish(&t, Switch::On).await;
+        let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+            .await
+            .unwrap()
+            .unwrap();
+        if waits {
+            assert_eq!((j.verdict, j.closed), (Verdict::WaitingOnWake, false));
+            assert_eq!((n.step, n.ladder), (Step::Wait("quota"), Some("quota")));
+            assert!(!e.work(&t.work).await.1);
+        } else {
+            assert_eq!((j.close.map(|c| c.by), j.closed), (Some("fail"), true));
+            assert_eq!((n.step, n.ladder), (Step::Close("fail"), None));
+        }
+    }
+}

@@ -66,8 +66,9 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
   선언한다. 넘긴 일이나 자기가 관리하는 계획의 안 끝난 단계가 남아 있으면 `done` 은 거절된다.
 
 **목적 루프**(`core/objective_loop.rs`)는 이 판정 뒤에 돈다. 턴이 일을 닫지도 않았고 기다릴 근거(열린 카드,
-넘긴 일, 예약, `waiting` 선언 등)도 없으면 같은 목적으로 에이전트를 다시 부른다. 간격은 점점 벌어지고, 되풀이해도
-진전이 없으면 멈추고 사람(뿌리 작업) 또는 넘긴 쪽(자식 작업)에게 알린다.
+넘긴 일, 예약, `waiting` 선언 등)도 없으면 같은 목적으로 에이전트를 다시 부른다. 간격은 진전이 없는 동안
+2 → 10 → 30 → 60분으로 벌어진다. 진전 없음 사다리(`HARKROOM_STALL_LADDER`)가 꺼져 있으면 그대로 계속 다시 부르고, 켜져 있으면 넘긴 쪽에
+알린 뒤에도 그대로일 때 사람 카드를 세우고 쉰다.
 
 | 스위치 | 기본 | 하는 일 |
 |---|---|---|
@@ -78,6 +79,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_WORKDIR_PROGRESS` | 꺼짐 | 값은 `off`·`mark`·`on`. `mark` 는 러너가 지문을 뜨게만 한다 — 사건·측정의 칸은 채워지지만 진전에는 치지 않는다(켜기 전 값을 쌓는 데 쓴다). `on` 이면 목적 루프가 「그 턴 동안 작업 폴더가 달라졌다」(러너가 턴 시작·끝에 뜬 지문을 견줘 임대 끝내기에 싣는 한 칸)를 진전으로 친다. 꺼져 있으면(`off`) 서버가 임대 답에 `workdirMark` 를 싣지 않아 러너가 지문을 뜨지 않고(작업 폴더에서 git 을 부르지 않는다), `loop.recalled` 사건과 `turn.judged` 측정의 그 칸은 비어 있다 |
 | `HARKROOM_WAIT_BASIS` | 꺼짐 | `on` 이면 기다릴 대상(열린 카드·예약·넘긴 일·아래 안 끝난 작업·PR 감시·그 스레드에서 도는 그 에이전트의 다른 턴·아직 안 읽힌 글)이 없는 `waiting` 선언을 그 자리에서 거절하고(`objective_no_basis`), 목적 루프가 그런 선언만으로는 쉬지 않고 다시 부른다. 선언 때 보는 근거와 턴 끝에 루프가 쉬는 근거는 같다. 사람의 답을 기다리는 근거는 **열린 카드(`message.ask`)뿐**이다 — 글로 물은 것은 근거가 아니다. 꺼져 있어도 선언마다 근거가 있었는지 측정(`objective.wait_basis`)은 남긴다 |
 | `HARKROOM_PROGRESS_SCOPE` | `thread` | 목적 루프가 진전을 가리는 지문의 범위. `work` 면 그 작업의 턴이 남긴 것만 센다(옆 일의 움직임·같은 본문 되풀이·남이 고친 계획판 단계는 진전이 아니다. 계획판 칸은 단계 고침 기록 `thread_plan_step_edit` 에서 읽는다) |
+| `HARKROOM_STALL_LADDER` | 꺼짐 | 진전 없음 사다리. `on` 이면 ① 넘겨받은 일에 진전 없는 회차가 서면 넘긴 쪽에 알린다 — **진전 없는 구간마다 한 번**(진전이 있으면 구간이 새로 시작한다) ② 다시 부르는 간격이 60분에 닿을 회차에도 그대로면 다시 부르는 대신 사람 카드를 세우고 답이 올 때까지 쉰다(넘겨받은 일은 넘긴 쪽에 먼저 알린 뒤에만). 카드를 못 세우면 다시 부르기로 돌아간다. 뿌리 작업의 카드는 [계속]·[목적 닫기], 넘겨받은 일의 카드는 [계속]·[그만두기]다 — [그만두기]는 담당을 깨워 실패 보고로 닫게 한다 ③ 한도에 닿아 예약으로 기다리는 실패(`HARKROOM_QUOTA_WAIT`)로 끝난 턴은 일을 닫지 않고 기다림(`quota`)으로 읽는다. **켜기 전에 `HARKROOM_WORKDIR_PROGRESS=on` 을 먼저 켠다** — 꺼져 있으면 터미널 안에서만 일한 턴이 진전 없음으로 세어진다. 작업 폴더 칸이 안 실려 온 턴은 나머지 지문으로만 가린다 |
 | `HARKROOM_NO_PROGRESS_WAKE` | 꺼짐 | `on` 이면 넘겨받은 쪽의 「진행 소식」(결과 글이 아닌 글이 턴 끝·60초 조용 뒤 넘긴 쪽에 가던 update)으로는 넘긴 쪽을 깨우지 않는다. 결말(보고·실패·늦은 보고)·멈춤 알림·물음(`expect: "reply"` 의 첫 답·카드·`agent.call`)은 그대로 깨운다. 글은 스레드에 남고 넘긴 쪽은 다음에 깨어날 때 작업 사실 줄에서 본다. 꺼져 있어도 update 마다 측정(`delegation.update` — 진행 소식인가·깨웠는가)은 남긴다 |
 | `HARKROOM_ASK_STEP_WAKE` | 꺼짐 | `on` 이면 계획 단계에 이어진 선택 카드(`message.ask` 의 `planStepId`)에 답이 달릴 때, 카드를 세운 에이전트뿐 아니라 그 단계의 담당(끝나지 않은 단계 · 카드 쓴 이와 다른 에이전트)도 같은 사유(`ask_answered`)로 깨운다. 그 채널이 담당에게 보이고 답한 사람이 그 채널에서 담당을 부를 수 있을 때만이다. 꺼져 있어도 단계마다 판정을 측정(`ask.step_wake`)에 남긴다 — `outcome = off` 가 「담당이 따로 있었는데 안 깨운」 건수다 |
 | `HARKROOM_REPORT_ACK` | 꺼짐 | `on` 이면 담당의 보고로 「보고됨」이 된 위임 의무를, 그 보고가 선 뒤에 시작한 위임자의 턴이 끝날 때 「받음」으로 닫는다(취소·실패 글로 끝난 턴, 그 턴이 같은 담당에게 새 위임을 낸 의무는 그대로). 닫힌 까닭은 위임자 닫기와 같은 `delegator_close` 이고 측정 `delegation.report_ack` 로 가른다. 꺼져 있어도 닫혔을 건수는 그 측정에 남는다(`detail.mode`). **켜기 전에 `HARKROOM_LATE_REPORT_NOTIFY=on` 을 먼저 켠다** — 닫힌 뒤 담당의 후속 보고는 늦은 보고 길로만 위임자에게 닿아서, 그 스위치가 꺼져 있으면 조용히 닿지 않는다. 켜져 있어도 닫힌 지 6시간(`LATE_REPORT_WINDOW_SEC`)을 넘은 후속은 닿지 않는다. 등록부(`core/switches.rs`)로 읽고 등급은 카드다 |
@@ -87,7 +89,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 
 모두 서버가 읽는다(`HARKROOM_WORK_PULL` 은 오퍼레이터도 같은 이름으로 읽고, 양쪽이 다 켜져야 돈다).
 
-`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY`·`HARKROOM_NO_PROGRESS_WAKE`·`HARKROOM_ASK_STEP_WAKE`·`HARKROOM_REPORT_ACK`·`HARKROOM_WORK_COST` 여덟은 스위치 등록부(`core/switches.rs`)의
+`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY`·`HARKROOM_NO_PROGRESS_WAKE`·`HARKROOM_ASK_STEP_WAKE`·`HARKROOM_REPORT_ACK`·`HARKROOM_WORK_COST`·`HARKROOM_STALL_LADDER` 아홉은 스위치 등록부(`core/switches.rs`)의
 읽기 함수 하나로 읽는다. 등록부는 키·받는 값·기본값·등급(시험을 통과하면 사람 카드 없이 켜도 되는가 — `HARKROOM_CRED_NO_BUSY`·`HARKROOM_REPORT_ACK`·`HARKROOM_LEASE_HANDOVER` 셋이 카드)을 적는다.
 
 값의 출처는 둘이고 차례는 **스위치 표(`switch_value`) → env → 기본값**이다.
@@ -112,13 +114,14 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_WAIT_BASIS` → `on` | 근거 없는 `waiting` 선언이 거절됨 · 근거(열린 카드 등)를 세운 `waiting` 이 받아들여짐 (`objective.wait_basis` 의 `enforced`) | 30분 |
 | `HARKROOM_PROGRESS_SCOPE` → `work` | 스레드는 움직였는데 그 일은 그대로라 진전으로 치지 않은 회차(`n1 = held`) · 그 일이 움직여 진전으로 친 회차(`n1 = moved`). 사람 글 회차와 견줄 일 단위 지문이 없던 첫 회차는 세지 않는다 | 2시간 |
 | `HARKROOM_WORKDIR_PROGRESS` → `on` | 지문은 그대로인데 작업 폴더가 달라져 진전으로 친 회차(`n2 = counted`) · 작업 폴더가 그대로라고 실려 온 회차(`n2 = flat`) — 칸이 러너에서 서버까지 닿아야 생긴다 | 2시간 |
+| `HARKROOM_STALL_LADDER` → `on` | 진전이 있은 뒤 새 구간에서 넘긴 쪽에 다시 알림(`ladder = lead_again`) · 알린 뒤에도 그대로인 일에 사람 카드가 섬(`ladder = card`) · 한도 대기로 끝난 턴을 기다림으로 읽음(`ladder = quota`) | 4시간 |
 | `HARKROOM_NO_PROGRESS_WAKE` → `on` | 시험 계정이 넘긴 위임에서 담당의 진행 소식이 시험 계정을 깨우지 않음(`delegation.update` 의 `woke = false`) · 담당의 결과 글은 그대로 깨움(`news = result`) | 30분 |
 | `HARKROOM_ASK_STEP_WAKE` → `on` | 남이 세운 카드에 사람이 답해, 시험 계정이 담당인 안 끝난 단계로 깸(`ask.step_wake` 의 `outcome = woken`) · 끝난 단계로는 깨우지 않음(`outcome = done`) | 6시간 |
 | `HARKROOM_WORK_COST` → `on` | 작업 나무 읽기에서 시험 계정이 담당인 작업에 비용 칸이 실림(`work.cost_read` 의 `outcome = attached`) · 토큰 줄이 아직 없는 작업은 칸 없이 답함(`outcome = bare`) | 6시간 |
 
 시험 값이 닿는 주체는 스위치마다 다르다: 진행 소식 깨움은 **위임자**, 카드 답 깨움은 **단계 담당**, 작업 비용은 **작업 담당**이 시험 계정일 때다. `work.cost_read` 는 시험 값이 닿은 읽기에만 남고, 못 읽은 답은 `failed` 로 적혀 조건을 채우지 않는다. 카드 답 깨움은 사람의 답 한 번, 작업 비용은 사람이 데스크톱에서 그 스레드를 여는 것이 든다(에이전트 도구에는 그 읽기가 없다).
 
-`n1`·`n2` 는 목적 다시 알림의 측정 줄(`objective.loop`)에 그 회차를 그 스위치가 갈랐을 때만 붙는다. 위의 첫 세 시험은 목적 다시 알림(`HARKROOM_OBJECTIVE_LOOP`)이 돌아야 줄이 쌓인다.
+`n1`·`n2`·`ladder` 는 목적 다시 알림의 측정 줄(`objective.loop`)에 그 회차를 그 스위치가 갈랐을 때만 붙는다. 위의 첫 네 시험은 목적 다시 알림(`HARKROOM_OBJECTIVE_LOOP`)이 돌아야 줄이 쌓인다.
 - 시험을 여는 이도 배포가 정한 목록(`HARKROOM_SWITCH_TRIAL_OPENERS`)의 에이전트만 된다 — 스위치 표는 서버 전체의 값이다. 연 이와 시험 계정은 달라야 하고, 연 이가 남긴 측정 줄은 세지 않는다.
 - 열린 시험이 없는 시험 범위 줄은 판정 루프가 걷는다(채널·계정이 지워져 시험 행만 사라져도 시험 값이 남지 않는다).
 - 시험 계정은 배포가 정한 목록의 에이전트만 된다. 한 스위치에 열린 시험은 하나, 다시 열기는 스위치마다 24시간에 3번이다.

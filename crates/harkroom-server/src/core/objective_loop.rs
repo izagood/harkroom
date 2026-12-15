@@ -30,6 +30,10 @@
 //! - 옛 회차 상한 멈춤(FX2c): 사람의 새 글 없이 정해진 회차를 채운 뒤의 턴 끝도 같은 멈춤으로 닫는다 — 뿌리 작업이면 사람 카드
 //!   (`cap_card`, 본문만 다르다), 위임받은 작업이면 카드 없이(`cap_delegated`) 같은 위임자 알림을 넣는다. 예전에는 조용히 건너뛰어(`round_cap`) 하루 뒤 정리가
 //!   접었다. 멈춤 권한이 없으면 예전대로 건너뛴다.
+//! - 진전 없음 사다리(V2, [`ladder_for`], `HARKROOM_STALL_LADDER=on`): 진전 없는 회차가 서면([`LEAD_IDLE`]) 위임받은 작업은 위임자에게
+//!   **구간마다 한 번** 알리고, 다시 부르는 간격이 끝까지 벌어질 회차([`CARD_IDLE`])에도 그대로면 다시 부르는 대신 사람 카드를 세우고
+//!   쉰다(열린 카드 = 기다릴 근거). 진전이 있으면 구간이 새로 시작한다. 단은 새 숫자 상한이 아니라 간격 표([`DELAYS_SEC`])의 칸이다.
+//!   카드를 못 세우면 다시 부르기로 돌아간다 — 조용히 멈추지 않는다. 한도에 닿아 예약으로 기다리는 실패는 기다림(`quota`)으로 읽는다.
 //! - 여기서 하지 않는 것: 화면 표시, 옛 장치(위임 다시 부르기 등) 걷기.
 use super::loop_shadow::{Holds, holds};
 use super::mcp::objective::Objective;
@@ -239,6 +243,8 @@ pub fn decide(j: &Judged, h: Holds) -> Step {
         Verdict::Settled => return Step::Close("canceled"),
         Verdict::WaitingOnHuman => return Step::Wait("ask"),
         Verdict::WaitingOnChild => return Step::Wait("sub_delegation"),
+        // V2 — 실패 글을 냈는데 기다림으로 판정됐으면 한도 대기다(`turn_end_judge::verdict_for` 만 이 짝을 낸다).
+        Verdict::WaitingOnWake if f.posted_fail => return Step::Wait("quota"),
         Verdict::WaitingOnWake => return Step::Wait("wake"),
         Verdict::Silent => {}
     }
@@ -350,6 +356,29 @@ pub fn with_workdir(r: Round, workdir: Option<bool>, on: bool) -> Round {
     } else {
         r
     }
+}
+
+/// 위임자에게 알리는 단(V2) — 진전 없는 첫 회차. 간격이 처음 벌어지는 회차다.
+pub const LEAD_IDLE: i32 = 1;
+/// 사람 카드를 세우는 단(V2) — 간격 표의 마지막 칸에 닿는 회차. 더 벌릴 간격이 없으니 다시 부르는 대신 사람에게 묻는다.
+pub const CARD_IDLE: i32 = DELAYS_SEC.len() as i32 - 1;
+
+/// 그 에이전트에게 진전 없음 사다리(V2)가 켜져 있는가와 그 값의 출처(시험 범위 값인가) — `agent` 는 서버가 아는 주체(임대의 에이전트)다.
+pub fn ladder_for(agent: &str) -> (bool, bool) {
+    let r = super::switches::read_traced(&super::switches::STALL_LADDER, Some(agent));
+    (r.value == "on", r.trial)
+}
+
+/// 이 회차에 위임자에게 알릴 것인가(순수) — 위임받은 작업이고 진전 없는 회차일 때. 구간마다 한 번은 알림 문장이 가린다
+/// ([`stall::LEAD_STREAK_SQL`]).
+pub fn lead_due(root: bool, r: Round) -> bool {
+    !root && r.idle >= LEAD_IDLE
+}
+
+/// 이 회차에 다시 부르는 대신 사람 카드를 세울 것인가(순수). `told` 는 이번 구간에 위임자에게 알렸거나 알릴 위임자가 없는가 —
+/// 위임자가 먼저다. 이 작업의 멈춤 카드가 이미 열려 있으면(`open`) 또 세우지 않는다.
+pub fn card_due(r: Round, told: bool, open: bool) -> bool {
+    r.idle >= CARD_IDLE && told && !open
 }
 
 /// 멈춤의 갈래 — 뿌리 작업이면 사람 카드, 위임받은 작업이면 카드 없이.
@@ -564,18 +593,20 @@ pub fn scope_for(agent: &str) -> (Scope, bool) {
     (parse_scope(Some(r.value)), r.trial)
 }
 
-/// 측정 줄에 그 턴에 적용된 두 스위치 값을 더한다(순수) — `detail.scope`·`detail.workdirOn`, 그리고 그 회차의 갈래
-/// `detail.n1`([`n1_verdict`])·`detail.n2`([`n2_verdict`]). 둘 중 하나라도 시험 범위 값이면
+/// 측정 줄에 그 턴에 적용된 세 스위치 값을 더한다(순수) — `detail.scope`·`detail.workdirOn`·`detail.ladderOn`, 그리고 그 회차의 갈래
+/// `detail.n1`([`n1_verdict`])·`detail.n2`([`n2_verdict`]). 하나라도 시험 범위 값이면
 /// 시험 표지([`super::switch_trial::TRIAL_MARK`])를 붙인다 — 시험 판정은 그 표지가 있는 줄만 센다.
 pub fn traced(
     mut e: measure::Event,
     scope: (Scope, bool),
     workdir: (bool, bool),
+    ladder: (bool, bool),
     seen: Option<Seen>,
 ) -> measure::Event {
     if let Some(Value::Object(d)) = e.detail.as_mut() {
         d.insert("scope".to_owned(), json!(scope.0.as_str()));
         d.insert("workdirOn".to_owned(), json!(workdir.0));
+        d.insert("ladderOn".to_owned(), json!(ladder.0));
         // 시험 판정이 세는 두 칸 — 「돌았다」가 아니라 그 스위치가 가른 회차에만 붙는다.
         if let Some(v) = seen.and_then(|s| n1_verdict(scope.0, s)) {
             d.insert("n1".to_owned(), json!(v));
@@ -583,7 +614,7 @@ pub fn traced(
         if let Some(v) = seen.and_then(|s| n2_verdict(workdir.0, s)) {
             d.insert("n2".to_owned(), json!(v));
         }
-        if scope.1 || workdir.1 {
+        if scope.1 || workdir.1 || ladder.1 {
             d.insert(super::switch_trial::TRIAL_MARK.to_owned(), json!(true));
         }
     }
@@ -779,14 +810,15 @@ pub async fn peek(pool: &PgPool, work_id: &str, agent_id: &str) -> sqlx::Result<
 
 /// 잠금 아래 다시 읽고, 부를 것이면 회차 칸을 올리고 `loop.recalled` 사건을 남긴다. 서버가 둘이어도 한 번의 턴 끝에 한 번만 오른다
 /// (늦은 쪽은 앞 쪽이 건 예약을 보고 물러난다 — 예약 줄은 이 트랜잭션 뒤에 서므로 그 틈의 겹침은 대기 줄 두 개로 남을 수 있다).
-/// 회차 수·진전 없는 회차 수로 멈추지 않는다 — 헛돎 멈춤(LP3)과 회차 상한 멈춤(FX2c)은 걷었다(숫자 상한으로 폭주를 막지 않는다).
-/// `_stall` 은 부르는 쪽의 꼴을 지키려고 남긴 칸이고 쓰지 않는다.
+/// 회차 수로 멈추지 않는다 — 회차 상한 멈춤(FX2c)은 걷었다(숫자 상한으로 폭주를 막지 않는다). 진전 없음 사다리(V2, [`ladder_for`])가
+/// 켜져 있고 멈춤을 할 수 있으면(`stall` = 뿌리 작업인가) 끝 단의 회차는 부르지 않고 [`Step::Stall`] 을 돌려준다([`card_due`]) —
+/// 진전 없는 회차 수와 지문만 적고, 카드는 부르는 쪽이 세운다. 꺼져 있으면 계속 다시 부른다.
 pub async fn claim(
     pool: &PgPool,
     work_id: &str,
     agent_id: &str,
     lease_id: &str,
-    _stall: Option<bool>,
+    stall: Option<bool>,
     undisposed: bool,
 ) -> sqlx::Result<Option<(State, Result<Round, Step>)>> {
     let mut tx = pool.begin().await?;
@@ -805,6 +837,42 @@ pub async fn claim(
     let by_mark = plan_scoped(&s, undisposed, scope_now);
     let planned =
         by_mark.map(|r| with_workdir(r, workdir, super::workdir_note::on_for(agent_id).0));
+    if let (Ok(r), Some(root)) = (planned, stall)
+        && r.idle >= CARD_IDLE
+        && ladder_for(agent_id).0
+    {
+        let (told, open): (bool, bool) = sqlx::query_as(stall::CARD_READY_SQL)
+            .bind(work_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if open {
+            return Ok(Some((s, Err(Step::Wait("ask")))));
+        }
+        if card_due(r, told, open) {
+            let done = sqlx::query(STALL_SQL)
+                .bind(work_id)
+                .bind(agent_id)
+                .bind(r.idle)
+                .bind(stored_mark(&s))
+                .execute(&mut *tx)
+                .await?;
+            if done.rows_affected() == 0 {
+                return Ok(Some((s, Err(Step::Skip("closed")))));
+            }
+            let p = json!({
+                "round": s.round, "idle": r.idle, "leaseId": lease_id, "root": root,
+                "workdir": workdir, "scope": scope_now.as_str(),
+            });
+            sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
+                .bind(work_id)
+                .bind(stall::EVENT_STALLED)
+                .bind(p.to_string())
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            return Ok(Some((s, Err(stall_step(root)))));
+        }
+    }
     if let Ok(r) = planned {
         let done = sqlx::query(CLAIM_SQL)
             .bind(work_id)
@@ -928,9 +996,45 @@ pub async fn schedule_with_tail(
     Ok(true)
 }
 
+/// 멈춤 카드의 갈래.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Card {
+    /// 뿌리 작업 — [계속]·[목적 닫기].
+    Root,
+    /// 넘겨받은 일(V2) — [계속]·[그만두기].
+    Delegated,
+}
+
+/// 멈추기로 한 회차의 뒷일 — 카드를 세운다. 못 세우면(오류·거절) 같은 회차로 다시 부른다 — 카드도 예약도 없이 남으면 그 일은
+/// 아무도 모르게 멈춘다. 돌려주는 값은 카드가 섰는가.
+#[allow(clippy::too_many_arguments)]
+async fn card_or_recall(
+    st: &PostState,
+    thread: &str,
+    agent: &str,
+    work_id: &str,
+    s: &State,
+    r: Round,
+    card: Card,
+    steps: &[(String, Shape)],
+) -> sqlx::Result<bool> {
+    match post_card(st, thread, agent, work_id, s, r.idle, card).await {
+        Ok(true) => return Ok(true),
+        Ok(false) => eprintln!("objective loop: stall card refused"),
+        Err(e) => eprintln!("objective loop: stall card failed ({})", kind_of(&e)),
+    }
+    schedule(st, thread, agent, work_id, s, r, steps).await?;
+    Ok(false)
+}
+
+/// 멈추기로 한 회차의 수(순수) — [`claim`] 이 멈출 때 센 것과 같다. 작업 폴더 변화로 구간이 끊기는 회차는 멈춤까지 오지 않는다.
+fn stalled_round(s: &State, agent: &str) -> Round {
+    round_in(s, scope_for(agent).0)
+}
+
 /// 멈춤 카드 — 담당 이름으로 그 스레드에 사람 앞 카드 한 장. 카드가 섰으면 `true`. 원인 사람이 이 글로 알림을 받지 않았으면
 /// 카드 푸시를 넣는다(보통 카드와 같은 문장). 원인 사슬은 없다 — 카드의 답이 사람의 행동이다.
-/// `cap` 이면 회차 상한 카드다(FX2c) — 본문과 표지의 `cap` 만 다르다.
+/// 넘겨받은 일의 카드(V2)는 본문과 둘째 선택지만 다르다.
 pub async fn post_card(
     st: &PostState,
     thread: &str,
@@ -938,15 +1042,14 @@ pub async fn post_card(
     work_id: &str,
     s: &State,
     idle: i32,
-    cap: bool,
+    card: Card,
 ) -> sqlx::Result<bool> {
     let audience = audience_for(&st.write, &s.channel_id).await?.to_json();
     let is_dm = channel_is_dm(&st.write, &s.channel_id).await?;
     let input = PostBody {
-        body: if cap {
-            stall::cap_card_body(&goal_text(s))
-        } else {
-            stall::card_body(&goal_text(s), idle)
+        body: match card {
+            Card::Root => stall::card_body(&goal_text(s), idle),
+            Card::Delegated => stall::delegated_card_body(&goal_text(s), idle),
         },
         attachment_ids: Vec::new(),
         thread_root: Some(thread.to_owned()),
@@ -954,10 +1057,9 @@ pub async fn post_card(
     };
     let origin = Origin {
         ui: None,
-        meta: if cap {
-            stall::cap_card_meta(work_id, s.round, idle)
-        } else {
-            stall::card_meta(work_id, s.round, idle)
+        meta: match card {
+            Card::Root => stall::card_meta(work_id, s.round, idle),
+            Card::Delegated => stall::delegated_card_meta(work_id, s.round, idle),
         },
         server_notice: true,
         no_mentions: true,
@@ -1007,6 +1109,9 @@ pub struct Noted {
     pub posted: Option<bool>,
     /// 다시 부르는 회차에서 본 진전(두 범위·작업 폴더) — 측정 줄의 `n1`·`n2` 칸의 재료다([`traced`]). 회차가 없으면 `None`.
     pub seen: Option<Seen>,
+    /// 사다리(V2)가 이 턴 끝에서 한 일 — `lead`(위임자에게 처음 알림)·`lead_again`(앞 구간에 이어 다시 알림)·`card`(사람 카드)·
+    /// `quota`(한도 대기를 기다림으로 읽음). 사다리가 꺼져 있거나 아무것도 안 했으면 `None`.
+    pub ladder: Option<&'static str>,
 }
 
 /// 한 회차에서 본 진전(순수 값) — 범위 스위치와 무관하게 둘 다 잰 것([`changed_both`])과 작업 폴더 칸.
@@ -1076,6 +1181,7 @@ pub fn event(agent_id: &str, lease_id: &str, j: &Judged, n: Noted, on: bool) -> 
             "mode": if on { "on" } else { "shadow" },
             "declared": j.declared.map(Objective::as_str), "capable": j.capable,
             "root": j.target.as_ref().map(|t| t.root), "posted": n.posted,
+            "ladder": n.ladder,
         })),
     }
 }
@@ -1155,7 +1261,11 @@ pub async fn run_opts(
             round,
             posted,
             seen: None,
+            ladder: (step == Step::Wait("quota")).then_some("quota"),
         }))
+    };
+    let rung = |n: sqlx::Result<Option<Noted>>, ladder: Option<&'static str>| {
+        n.map(|o| o.map(|n| Noted { ladder, ..n }))
     };
     // 회차가 선 갈래에만 그 회차에서 본 진전을 붙인다(측정 줄의 `n1`·`n2`).
     let scope_now = scope_for(agent_id).0;
@@ -1190,23 +1300,34 @@ pub async fn run_opts(
     )
     .await?
     {
-        Some((s, Err(Step::Stall(why @ ("card" | "cap_card"))))) => {
-            // 헛돎은 이번 회차까지 센 수, 회차 상한은 적힌 그대로(이번 턴 끝은 회차로 세지 않았다).
-            let cap = why == "cap_card";
-            let idle = if cap {
-                s.idle
-            } else {
-                s.idle.saturating_add(1)
+        Some((s, Err(Step::Stall(why)))) => {
+            let card = if t.root { Card::Root } else { Card::Delegated };
+            let r = stalled_round(&s, agent_id);
+            let posted = match card_or_recall(
+                st,
+                &j.thread_root_id,
+                agent_id,
+                &t.work_id,
+                &s,
+                r,
+                card,
+                &undisposed,
+            )
+            .await
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!(
+                        "objective loop: recall after stall card failed ({})",
+                        kind_of(&e)
+                    );
+                    false
+                }
             };
-            let posted =
-                match post_card(st, &j.thread_root_id, agent_id, &t.work_id, &s, idle, cap).await {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("objective loop: stall card failed ({})", kind_of(&e));
-                        false
-                    }
-                };
-            noted(Step::Stall(why), None, Some(posted))
+            rung(
+                noted(Step::Stall(why), None, Some(posted)),
+                posted.then_some("card"),
+            )
         }
         Some((s, Ok(r))) => {
             let posted = match schedule(
@@ -1240,19 +1361,17 @@ pub async fn run_opts(
                     kind_of(&e)
                 );
             }
-            seeing(noted(step, Some(r), Some(posted)), &s)
-        }
-        Some((_, Err(Step::Stall(why @ ("delegated" | "cap_delegated"))))) if notice => {
-            let cap = why == "cap_delegated";
-            let sent =
-                match stall::notify_lead(&st.write, &t.work_id, agent_id, lease_id, cap).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        eprintln!("objective loop: lead notice failed ({})", kind_of(&e));
-                        false
-                    }
-                };
-            noted(Step::Stall(why), None, Some(sent))
+            // V2 — 진전 없는 구간마다 한 번 위임자에게 알린다. 같은 구간에 이미 알렸으면 아무것도 하지 않는다.
+            let mut told = None;
+            if notice && lead_due(t.root, r) && ladder_for(agent_id).0 {
+                match stall::notify_lead_streak(&st.write, &t.work_id, agent_id, lease_id, r.idle)
+                    .await
+                {
+                    Ok(again) => told = again.map(|a| if a { "lead_again" } else { "lead" }),
+                    Err(e) => eprintln!("objective loop: lead notice failed ({})", kind_of(&e)),
+                }
+            }
+            rung(seeing(noted(step, Some(r), Some(posted)), &s), told)
         }
         Some((_, Err(other))) => noted(other, None, None),
         None => Ok(None),
@@ -1277,6 +1396,7 @@ pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
             event(agent_id, lease_id, j, n, cfg.post.is_some()),
             scope_for(agent_id),
             super::workdir_note::on_for(agent_id),
+            ladder_for(agent_id),
             n.seen,
         )),
         Ok(None) => {}
@@ -1329,14 +1449,9 @@ pub async fn sweep_recall(root: &str, manager: &str, steps: &[(String, Shape)]) 
             }
             Err(e) => Err(e),
         },
-        Ok(Some((s, Err(Step::Stall(why @ ("card" | "cap_card")))))) => {
-            let cap = why == "cap_card";
-            let idle = if cap {
-                s.idle
-            } else {
-                s.idle.saturating_add(1)
-            };
-            post_card(st, root, manager, &work, &s, idle, cap)
+        Ok(Some((s, Err(Step::Stall(_))))) => {
+            let r = stalled_round(&s, manager);
+            card_or_recall(st, root, manager, &work, &s, r, Card::Root, steps)
                 .await
                 .map(|_| ())
         }
@@ -1466,14 +1581,9 @@ async fn recall_report_to(
         Some((s, Ok(r))) => {
             schedule_with_tail(st, root, lead, work, &s, r, report_to_tail()).await?;
         }
-        Some((s, Err(Step::Stall(why @ ("card" | "cap_card"))))) => {
-            let cap = why == "cap_card";
-            let idle = if cap {
-                s.idle
-            } else {
-                s.idle.saturating_add(1)
-            };
-            post_card(st, root, lead, work, &s, idle, cap).await?;
+        Some((s, Err(Step::Stall(_)))) => {
+            let r = stalled_round(&s, lead);
+            card_or_recall(st, root, lead, work, &s, r, Card::Root, &[]).await?;
         }
         _ => {}
     }
@@ -2208,6 +2318,7 @@ mod tests {
             }),
             posted: Some(true),
             seen: None,
+            ladder: None,
         };
         let e = event("a", "l", &j, n, true);
         assert_eq!((e.kind, e.value), (KIND_OBJECTIVE_LOOP, Some(1)));
@@ -2227,6 +2338,7 @@ mod tests {
                 round: None,
                 posted: None,
                 seen: None,
+                ladder: None,
             },
             false,
         );
@@ -2285,15 +2397,28 @@ mod tests {
             detail: Some(json!({ "step": "recall" })),
             ..Default::default()
         };
-        let e = traced(base(), (Scope::Work, true), (true, true), Some(held));
+        let e = traced(
+            base(),
+            (Scope::Work, true),
+            (true, true),
+            (false, false),
+            Some(held),
+        );
         let d = e.detail.as_ref().unwrap();
         assert_eq!((&d["n1"], d.get("n2")), (&json!("held"), None));
-        let e = traced(base(), (Scope::Thread, false), (true, true), Some(touched));
+        let e = traced(
+            base(),
+            (Scope::Thread, false),
+            (true, true),
+            (false, false),
+            Some(touched),
+        );
         let d = e.detail.as_ref().unwrap();
         assert_eq!((d.get("n1"), &d["n2"]), (None, &json!("counted")));
         let e = traced(
             base(),
             (Scope::Thread, false),
+            (false, false),
             (false, false),
             Some(touched),
         );
@@ -2309,18 +2434,108 @@ mod tests {
             detail: Some(json!({ "step": "recall" })),
             ..Default::default()
         };
-        let plain = traced(base(), (Scope::Thread, false), (false, false), None);
+        let plain = traced(
+            base(),
+            (Scope::Thread, false),
+            (false, false),
+            (false, false),
+            None,
+        );
         let d = plain.detail.as_ref().unwrap();
         assert_eq!(
             (&d["scope"], &d["workdirOn"]),
             (&json!("thread"), &json!(false))
         );
         assert!(d.get("trial").is_none());
-        let by_scope = traced(base(), (Scope::Work, true), (false, false), None);
+        let by_scope = traced(
+            base(),
+            (Scope::Work, true),
+            (false, false),
+            (false, false),
+            None,
+        );
         let d = by_scope.detail.as_ref().unwrap();
         assert_eq!((&d["scope"], &d["trial"]), (&json!("work"), &json!(true)));
-        let by_workdir = traced(base(), (Scope::Thread, false), (true, true), None);
+        let by_workdir = traced(
+            base(),
+            (Scope::Thread, false),
+            (true, true),
+            (false, false),
+            None,
+        );
         let d = by_workdir.detail.as_ref().unwrap();
         assert_eq!((&d["workdirOn"], &d["trial"]), (&json!(true), &json!(true)));
+    }
+
+    /// V2 — 위임자가 먼저, 그다음 사람. 단은 간격 표의 칸이다.
+    #[test]
+    fn the_ladder_tells_the_lead_first_and_the_person_at_the_last_delay() {
+        let r = |idle| Round {
+            round: 9,
+            idle,
+            changed: idle == 0,
+        };
+        assert!(!lead_due(false, r(0)));
+        assert!(lead_due(false, r(1)) && lead_due(false, r(5)));
+        assert!(!lead_due(true, r(5)), "뿌리 작업에는 위임자가 없다");
+        assert_eq!(delay_sec(CARD_IDLE), *DELAYS_SEC.last().unwrap());
+        assert!(delay_sec(CARD_IDLE - 1) < delay_sec(CARD_IDLE));
+        assert!(!card_due(r(CARD_IDLE - 1), true, false));
+        assert!(card_due(r(CARD_IDLE), true, false));
+        assert!(!card_due(r(CARD_IDLE), false, false), "위임자가 먼저다");
+        assert!(
+            !card_due(r(CARD_IDLE), true, true),
+            "열린 카드가 있으면 또 세우지 않는다"
+        );
+    }
+
+    /// V2 — 한도 대기는 실패가 아니라 기다림이고, 뿌리 작업을 닫지 않는다. 보통 실패·보고·취소는 그대로다.
+    #[test]
+    fn a_quota_wait_is_a_wait_and_never_closes_the_work() {
+        use crate::core::turn_end_judge::verdict_for;
+        let f = Facts {
+            posted_fail: true,
+            posted_any: true,
+            scheduled_wake: true,
+            ..NONE
+        };
+        let mut j = judged(f, true, None, true);
+        assert_eq!(decide(&j, Holds::default()), Step::Close("fail"));
+        j.verdict = verdict_for(f, true);
+        assert_eq!(decide(&j, Holds::default()), Step::Wait("quota"));
+        assert_eq!(close_for(Switch::On, f, j.verdict, None), None);
+        assert_eq!(verdict_for(f, false), Verdict::Settled);
+        for g in [
+            Facts {
+                posted_report: true,
+                ..f
+            },
+            Facts {
+                turn_canceled: true,
+                ..f
+            },
+        ] {
+            assert_eq!(verdict_for(g, true), Verdict::Settled);
+        }
+    }
+
+    /// V2 — 사다리 값이 시험 범위에서 왔으면 측정 줄에 시험 표지가 붙는다.
+    #[test]
+    fn the_ladder_value_marks_the_line() {
+        let base = measure::Event {
+            kind: KIND_OBJECTIVE_LOOP,
+            detail: Some(json!({ "step": "stall", "ladder": "card" })),
+            ..Default::default()
+        };
+        let e = traced(
+            base,
+            (Scope::Work, false),
+            (false, false),
+            (true, true),
+            None,
+        );
+        let d = e.detail.unwrap();
+        assert_eq!((&d["ladderOn"], &d["trial"]), (&json!(true), &json!(true)));
+        assert_eq!(d["ladder"], "card");
     }
 }

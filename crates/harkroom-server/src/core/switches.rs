@@ -140,6 +140,18 @@ pub const LEASE_HANDOVER: Switch = Switch {
     grade: Grade::Card,
 };
 
+/// V2 — 진전 없음 사다리(`objective_loop::ladder_for`). `on` 이면 목적 루프가 진전 없는 구간마다 위임자에게 한 번 알리고, 다시
+/// 부르는 간격이 끝까지 벌어져도 그대로면 사람 카드를 세우고 쉰다. 기다림이 된 한도 실패(`quota_wait`)로 끝난 턴은 실패로 닫지 않고
+/// 기다림으로 읽는다. 세우는 카드·알림은 그 일의 스레드 안이고 권한·비밀·머지 범위를 넓히지 않으며, 끄면 다시 부르기만 하는
+/// 옛 동작으로 돌아간다(이미 선 카드는 답할 수 있다).
+/// **켜는 차례**: 터미널 안에서만 한 일을 진전으로 치는 [`WORKDIR_PROGRESS`] 가 먼저다 — 꺼져 있으면 그런 턴이 진전 없음으로 세어진다.
+pub const STALL_LADDER: Switch = Switch {
+    key: "HARKROOM_STALL_LADDER",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// s245 W-B — 한도 대기 길(`quota_wait`). `on` 이면 기다리면 풀리는 실패 글(키 하루 상한·풀리는 때를 실은 한도)이 위임 의무를
 /// 닫지 않고 풀리는 때에 대기 줄 + 예약을 세운다. `shadow` 는 그 판정을 적기만 한다.
 /// 서는 것은 그 에이전트가 `turn.wake` 로 스스로 걸 수 있는 예약과 같은 꼴이다(하한 1분은 같고, 상한은 `turn.wake` 의 6시간보다 긴 하루 — 키 상한이 다음 자정에 풀려서다) — 권한·비밀·머지 범위를 넓히지 않고,
@@ -164,6 +176,7 @@ pub const REGISTRY: &[Switch] = &[
     WORK_COST,
     LEASE_HANDOVER,
     QUOTA_WAIT,
+    STALL_LADDER,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -416,7 +429,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 11);
+        assert_eq!(REGISTRY.len(), 12);
         assert_eq!(QUOTA_WAIT.key, "HARKROOM_QUOTA_WAIT");
         assert_eq!(QUOTA_WAIT.default, "off");
         assert_eq!(QUOTA_WAIT.grade, Grade::Auto);

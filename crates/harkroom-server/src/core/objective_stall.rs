@@ -15,6 +15,9 @@
 //! - 턴이 서지 않은 위임([`notify_lead_no_turn`]): 담당의 턴이 한 번도 서지 않으면 턴 끝 판정을 지나지 않아 위 길에 닿지 않는다.
 //!   못 잡힌 위임 감시([`super::delegation_recall`])가 그런 위임을 찾으면 같은 알림 한 줄을 넣는다 — 같은 사건으로 가리므로
 //!   작업 하나에 알림은 여전히 한 번이다.
+//! - 사다리(V2, `HARKROOM_STALL_LADDER=on`): 위임자 알림은 작업 하나에 한 번이 아니라 **진전 없는 구간마다** 한 번이고
+//!   ([`notify_lead_streak`]), 그 뒤에도 그대로면 넘겨받은 일에도 사람 카드가 선다([`delegated_card_meta`]). 그 카드의 「그만두기」는
+//!   서버가 닫지 않고 담당을 깨운다 — 담당의 실패 보고로 닫혀야 넘긴 쪽이 결말을 받는다.
 //! - 두 문장 모두 카드 글에서 작성자·스레드를 읽어 **그 작성자가 담당인, 그 스레드의 작업**에만 닿는다 — 표지의 작업 id 만으로는
 //!   남의 작업을 건드리지 못한다.
 use serde_json::{Map, Value, json};
@@ -26,6 +29,8 @@ pub const META_KEY: &str = "loopStall";
 pub const OPTION_CONTINUE: &str = "continue";
 /// 선택지 — 목적 닫기.
 pub const OPTION_CLOSE: &str = "close";
+/// 선택지 — 넘겨받은 일 그만두기(V2). 서버가 닫지 않는다: 담당이 깨어나 실패 보고로 닫아야 넘긴 쪽이 결말을 받는다.
+pub const OPTION_WRAP_UP: &str = "wrap_up";
 /// 멈출 때 남기는 작업 사건.
 pub const EVENT_STALLED: &str = "loop.stalled";
 /// 사람이 계속을 골랐을 때 남기는 작업 사건.
@@ -59,6 +64,34 @@ pub const LEAD_SQL: &str = "select d.lead_account_id::text, d.message_id::text \
         and i.outcome is null and i.delegate_account_id <> d.lead_account_id \
         and not exists (select 1 from work_event e where e.work_id = w.id and e.kind = 'loop.lead_notified') \
         for update of w";
+
+/// 이번 구간의 위임자 알림(V2) — `$1` 작업, `$2` 담당. [`LEAD_SQL`] 에서 「작업 하나에 한 번」만 「**진전 없는 구간마다** 한 번」으로 바꾼
+/// 것이다. 구간은 마지막으로 진전이 있던 회차(`loop.recalled` 의 `idle = 0`, 없으면 작업이 선 때)부터다 — 진전이 생기면 다음 구간에
+/// 다시 알린다. 돌려주는 칸: 위임자, 위임 글, 앞 구간에 알린 적이 있는가.
+pub const LEAD_STREAK_SQL: &str = "select d.lead_account_id::text, d.message_id::text, \
+       exists (select 1 from work_event p where p.work_id = w.id and p.kind = 'loop.lead_notified') \
+       from work w join team_delegation d on d.id = w.delegation_id \
+       join team_delegation_item i on i.delegation_id = d.id and i.delegate_account_id = w.assignee_account_id \
+      where w.id = $1::uuid and w.assignee_account_id = $2::uuid and w.closed_at is null \
+        and i.outcome is null and i.delegate_account_id <> d.lead_account_id \
+        and not exists (select 1 from work_event e where e.work_id = w.id and e.kind = 'loop.lead_notified' \
+              and e.created_at >= coalesce((select max(r.created_at) from work_event r where r.work_id = w.id \
+                    and r.kind = 'loop.recalled' and r.payload->>'idle' = '0'), w.created_at)) \
+        for update of w";
+
+/// 사람 카드를 세워도 되는가(V2) — `$1` 작업. 첫 칸: 이번 구간에 위임자에게 이미 알렸거나 알릴 위임자가 없다(뿌리 작업·자기 조각·
+/// 이미 닫힌 의무). 둘째 칸: 이 작업의 멈춤 카드가 이미 열려 있다.
+pub const CARD_READY_SQL: &str = "select \
+       exists (select 1 from work_event e where e.work_id = w.id and e.kind = 'loop.lead_notified' \
+              and e.created_at >= coalesce((select max(r.created_at) from work_event r where r.work_id = w.id \
+                    and r.kind = 'loop.recalled' and r.payload->>'idle' = '0'), w.created_at)) \
+       or not exists (select 1 from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+              where d.id = w.delegation_id and i.delegate_account_id = w.assignee_account_id \
+                and i.outcome is null and i.delegate_account_id <> d.lead_account_id), \
+       exists (select 1 from message q where q.thread_root_id = w.thread_root_id and q.author_id = w.assignee_account_id \
+              and q.deleted_at is null and q.meta->'loopStall'->>'workId' = w.id::text \
+              and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedAt' is null) \
+     from work w where w.id = $1::uuid";
 
 /// 멈춤에 더 드는 권한 — 루프 켬 권한 위에. 카드 푸시(`permission_card::LINK_PUSH_PRIVILEGES`)는 켤 때 함께 본다.
 /// 없으면 멈춤만 꺼지고 루프는 회차 상한까지 그대로 돈다.
@@ -116,6 +149,25 @@ pub fn card_meta(work_id: &str, round: i32, idle: i32) -> Map<String, Value> {
     meta
 }
 
+/// 넘겨받은 일의 카드 meta(V2) — [`card_meta`] 에서 「목적 닫기」를 「그만두기」로 바꾼 것. 목적 닫기([`CLOSE_SQL`])는 뿌리 작업만
+/// 닫으므로 넘겨받은 일의 카드에 실으면 눌러도 아무 일이 없다.
+pub fn delegated_card_meta(work_id: &str, round: i32, idle: i32) -> Map<String, Value> {
+    let mut meta = card_meta(work_id, round, idle);
+    meta["ask"]["options"] = json!([
+        { "id": OPTION_CONTINUE, "label": "계속" },
+        { "id": OPTION_WRAP_UP, "label": "그만두기", "hint": "담당이 실패 보고로 이 일을 닫고 넘긴 쪽에 알린다" },
+    ]);
+    meta
+}
+
+/// 넘겨받은 일의 카드 본문(V2) — 넘긴 쪽에 먼저 알렸다는 것과 두 선택지의 뜻.
+pub fn delegated_card_body(goal: &str, idle: i32) -> String {
+    format!(
+        "⏸ 넘겨받은 일에 진전 없는 회차가 {idle}번 이어졌고 넘긴 쪽에 알린 뒤에도 그대로라 서버가 다시 부르기를 멈췄다 — 목적: {goal} · \
+         [계속]을 고르면 다시 부르고, [그만두기]를 고르면 담당이 깨어나 실패 보고(message.fail)로 이 일을 닫는다"
+    )
+}
+
 /// 목적 닫기 — `$1` 카드 글, `$2` 표지의 작업 id, `$3` 답한 사람. 카드 작성자가 담당인 그 스레드의 열린 **뿌리** 작업만 닿는다.
 /// 닫으면 상태 사건 한 줄(`by: stall_card`)을 남기고 닫은 작업 id 한 줄을 돌려준다(이미 닫혔으면 0줄 — 연쇄 셈은 그때 돌지 않는다).
 pub const CLOSE_SQL: &str = "with m as ( \
@@ -133,7 +185,7 @@ pub const CLOSE_SQL: &str = "with m as ( \
             jsonb_build_object('from', from_state, 'to', 'canceled', 'by', 'stall_card', 'cardId', $1::text) from u \
      returning work_id::text";
 
-/// 계속 — `$1` 카드 글, `$2` 표지의 작업 id, `$3` 답한 사람, `$4` 답의 갈래(`continue`·`text`). 카드 작성자가 담당인 그 스레드의
+/// 계속 — `$1` 카드 글, `$2` 표지의 작업 id, `$3` 답한 사람, `$4` 답의 갈래(`continue`·`wrap_up`·`text`). 카드 작성자가 담당인 그 스레드의
 /// 열린 작업의 회차 칸만 처음으로 돌린다(상태·닫힘은 건드리지 않는다).
 pub const RESUME_SQL: &str = "with m as ( \
        select author_id, coalesce(thread_root_id, id) as root from message where id = $1::uuid \
@@ -165,6 +217,29 @@ pub async fn notify_lead(
         json!({ "cap": cap, "leaseId": lease_id }),
     )
     .await
+}
+
+/// 진전 없는 구간마다 한 번 위임자에게 알린다(V2) — [`notify_lead`] 와 같은 줄·같은 사건이고, 사건에 `streak: true`·`idle` 을 싣는다.
+/// 이번 구간에 이미 알렸거나(글 없이 끝난 첫 턴 알림 포함) 알릴 위임자가 없으면 `None`. 알렸으면 앞 구간에도 알린 적이 있는가.
+pub async fn notify_lead_streak(
+    pool: &sqlx::PgPool,
+    work_id: &str,
+    agent_id: &str,
+    lease_id: &str,
+    idle: i32,
+) -> sqlx::Result<Option<bool>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(String, String, bool)> = sqlx::query_as(LEAD_STREAK_SQL)
+        .bind(work_id)
+        .bind(agent_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((lead, message, again)) = row else {
+        return Ok(None);
+    };
+    let extra = json!({ "streak": true, "idle": idle, "leaseId": lease_id });
+    send_notice(tx, work_id, lead, message, extra, true).await?;
+    Ok(Some(again))
 }
 
 /// 넘겨받은 일을 글 없이 끝낸 **첫** 턴에 위임자에게 알릴 것인가(순수, 2026-12-10). 위임 작업(뿌리가 아님)이고 이 턴이 아무
@@ -222,7 +297,6 @@ async fn notify(
     agent_id: &str,
     extra: Value,
 ) -> sqlx::Result<bool> {
-    use super::delegation_recall::{NOTICE_SQL, notice_exists_sql};
     let mut tx = pool.begin().await?;
     let row: Option<(String, String)> = sqlx::query_as(LEAD_SQL)
         .bind(work_id)
@@ -232,6 +306,20 @@ async fn notify(
     let Some((lead, message)) = row else {
         return Ok(false);
     };
+    send_notice(tx, work_id, lead, message, extra, false).await
+}
+
+/// 알린 사건 한 줄과(늘) 위임자 알림 줄을(같은 위임 글의 안 읽은 알림이 없을 때만) 넣고 커밋한다. 줄을 넣었으면 `true`.
+/// `fresh` 면 같은 위임 글로 **다시** 알리는 줄이다 — 이미 읽힌 앞 알림에 합치지 않고 새 깨움을 세운다([`super::wake_write::along_fresh`]).
+async fn send_notice(
+    mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    work_id: &str,
+    lead: String,
+    message: String,
+    extra: Value,
+    fresh: bool,
+) -> sqlx::Result<bool> {
+    use super::delegation_recall::{NOTICE_SQL, notice_exists_sql};
     let exists: bool = sqlx::query_scalar(notice_exists_sql())
         .bind(&lead)
         .bind(&message)
@@ -253,7 +341,11 @@ async fn notify(
             .bind(&message)
             .execute(&mut *tx)
             .await?;
-        super::wake_write::along_one(&mut tx, &message, &lead).await?;
+        if fresh {
+            super::wake_write::along_fresh(&mut tx, &message, &lead).await?;
+        } else {
+            super::wake_write::along_one(&mut tx, &message, &lead).await?;
+        }
         let out = super::wake_preempt::Preempted {
             woke: vec![lead],
             ..Default::default()
@@ -286,10 +378,10 @@ pub async fn on_answer(
         }
         return Ok(false);
     }
-    let by = if option == OPTION_CONTINUE {
-        "continue"
-    } else {
-        "text"
+    let by = match option {
+        OPTION_CONTINUE => "continue",
+        OPTION_WRAP_UP => "wrap_up",
+        _ => "text",
     };
     sqlx::query(RESUME_SQL)
         .bind(card_id)

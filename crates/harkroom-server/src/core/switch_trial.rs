@@ -211,6 +211,30 @@ const QUOTA_WAIT_ON: &[Criterion] = &[
 
 const QUOTA_WAIT_SCRIPT: &str = "No real quota is touched: the release time is an argument of the failure post. Use two threads in the test channel, and in each have another agent hand the test agent a task (a call that expects a report). 1) In the first thread the test agent ends its turn with a failure post that carries a release time a few minutes ahead (`waitUntil`, retryable, no failure code) - the duty must stay open and one wait line with a wake must appear in that thread. 2) In the second thread the test agent ends its turn with a plain failure post (no release time, no failure code) - the duty must close as it does today and no wait line appears. Afterwards close the first duty by hand; the wake fires once at the release time and the test agent may simply end that turn. Both lines must come from the test agent's own failure posts after the trial opened.";
 
+/// V2(`HARKROOM_STALL_LADDER=on`)의 통과 조건 — ① 진전이 있은 뒤의 새 구간에서 위임자에게 **다시** 알렸다(`ladder = lead_again`,
+/// 옛 「작업 하나에 한 번」이면 0이다) ② 알린 뒤에도 그대로인 일에 사람 카드가 섰다(`ladder = card`) ③ 한도에 닿아 예약으로
+/// 기다리는 턴 끝을 기다림으로 읽었다(`ladder = quota`). 셋 다 그 일을 실제로 했을 때만 붙는다([`objective_loop::Noted::ladder`]).
+const STALL_LADDER_ON: &[Criterion] = &[
+    Criterion {
+        name: "lead_told_again_in_a_new_streak",
+        kind: crate::core::objective_loop::KIND_OBJECTIVE_LOOP,
+        detail: Some(("ladder", "lead_again")),
+        min: 1,
+    },
+    Criterion {
+        name: "person_card_after_the_lead",
+        kind: crate::core::objective_loop::KIND_OBJECTIVE_LOOP,
+        detail: Some(("ladder", "card")),
+        min: 1,
+    },
+    Criterion {
+        name: "quota_wait_read_as_waiting",
+        kind: crate::core::objective_loop::KIND_OBJECTIVE_LOOP,
+        detail: Some(("ladder", "quota")),
+        min: 1,
+    },
+];
+
 /// V3(`HARKROOM_NO_PROGRESS_WAKE=on`)의 통과 조건 — 시험 계정이 **위임자**인 위임에서 ① 담당의 진행 소식이 위임자를 깨우지 않은 줄
 /// (`woke = false` — 켜져 있을 때 진행 소식만 이렇게 적힌다)과 ② 담당의 결과 글은 그대로 위임자를 깨운 줄(`news = result`, 결과 글은
 /// 스위치와 상관없이 깨운다)이 각각 있다([`crate::loops::delegation_deadline::flush_updates_with`]).
@@ -228,6 +252,22 @@ const NO_PROGRESS_WAKE_ON: &[Criterion] = &[
         min: 1,
     },
 ];
+
+const STALL_LADDER_SCRIPT: &str = "Before opening: the objective loop is on with its stall stop and lead notice (see the startup line), \
+progress is counted per work (`HARKROOM_PROGRESS_SCOPE=work`), the work-folder mark counts as progress \
+(`HARKROOM_WORKDIR_PROGRESS=on` - turn it on first, otherwise work done only in the terminal looks like no progress), \
+and `HARKROOM_QUOTA_WAIT=on`. Use two threads in the test channel; in each, another agent hands the test agent a task (a call that expects a report). \
+1) First thread: a task it cannot finish. Tell the test agent to end its turns without a report, a card or a wake, posting the same one-line \
+message every time and touching no files - except once, after the delegator has been told of the stall, when it posts one new message. \
+The delegator must not call it again or close the duty; it simply ends the turn the notice wakes. \
+Expect one notice, a second notice after the new message, then one question card for a person (about 2+10+2+10+30 minutes of recalls). \
+No person may post in that thread before the card. \
+2) Second thread: the test agent ends its turn with a failure post that carries a release time a few minutes ahead (`waitUntil`, retryable, no failure code) - \
+the turn end must be read as waiting. Afterwards answer the card and close both duties by hand. \
+All lines must come from the test agent's own turns after the trial opened.";
+
+/// 사다리 시험의 기한 — 다시 부름 간격(2·10·2·10·30분)에 턴 시간을 더한 것보다 넉넉해야 한다.
+pub const LADDER_DEADLINE_SECS: i64 = 4 * 3600;
 
 const NO_PROGRESS_WAKE_SCRIPT: &str = "Before opening: the server runs the delegation sweep, and the test agent may call a \
 second agent in the test channel. The test agent is the one who hands work out here, not the one who receives it. \
@@ -331,6 +371,13 @@ pub const SPECS: &[Spec] = &[
         criteria: QUOTA_WAIT_ON,
         deadline_secs: DEFAULT_DEADLINE_SECS,
         script: QUOTA_WAIT_SCRIPT,
+    },
+    Spec {
+        key: switches::STALL_LADDER.key,
+        target: "on",
+        criteria: STALL_LADDER_ON,
+        deadline_secs: LADDER_DEADLINE_SECS,
+        script: STALL_LADDER_SCRIPT,
     },
     Spec {
         key: switches::NO_PROGRESS_WAKE.key,

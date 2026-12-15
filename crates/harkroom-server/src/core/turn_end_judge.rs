@@ -616,6 +616,16 @@ pub fn would_close(f: Facts, v: Verdict) -> Option<Close> {
     }
 }
 
+/// 사실 → 판정(순수)에 한도 대기(V2)를 더한 것. 실패 글을 냈어도 그 스레드에 한도 대기 예약이 걸려 있으면(`quota_waits`) 매듭이
+/// 아니라 기다림([`Verdict::WaitingOnWake`])이다 — 닫으면 풀리는 때에 깬 턴이 이어 갈 작업이 없다. 보고·취소는 그대로 매듭이다.
+pub fn verdict_for(f: Facts, quota_waits: bool) -> Verdict {
+    if quota_waits && f.posted_fail && !f.posted_report && !f.turn_canceled {
+        Verdict::WaitingOnWake
+    } else {
+        judge(f)
+    }
+}
+
 /// 그 턴이 맡았던 작업.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -1073,7 +1083,16 @@ pub async fn judge_late(
         posted_any: posted,
         turn_canceled: canceled,
     };
-    let verdict = judge(facts);
+    // V2 — 한도에 닿아 예약으로 기다리는 실패는 끝이 아니라 기다림이다. 사다리 스위치가 켜진 에이전트만 읽는다.
+    let quota_waits = fail
+        && wake
+        && super::objective_loop::ladder_for(agent_id).0
+        && sqlx::query_scalar::<_, bool>(super::quota_wait::PENDING_SQL)
+            .bind(agent_id)
+            .bind(&thread)
+            .fetch_one(pool)
+            .await?;
+    let verdict = verdict_for(facts, quota_waits);
     let found: Option<(String, bool, String)> = sqlx::query_as(WORK_SQL)
         .bind(&thread)
         .bind(agent_id)
