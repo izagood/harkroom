@@ -8,12 +8,12 @@ import type { Translate } from '../i18n';
 import { cardContextText, MandateLineBody, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
 import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
+import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
 import { useDecideCheck } from './useDecideCheck';
 import { serverCardClose } from '../lib/cardClose';
 import { askHoldable } from '../lib/askHold';
 import { HoldLine } from './HoldLine';
 import { isSendEnter } from '../lib/enterSend';
-import { quietSpanLabel, stallClockLabel } from '../lib/threadPlan';
 import type { SectionId } from './settings/sections';
 
 /**
@@ -49,15 +49,10 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
     loopStall && o.id === 'continue' && stall?.cap ? t('ask.loopStall.capContinue')
       : loopStall && (o.id === 'continue' || o.id === 'close') ? t(`ask.loopStall.${o.id}` as const) : null;
   const stallHint = (o: { id: string }): string | null => (loopStall && o.id === 'close' ? t('ask.loopStall.closeHint') : null);
-  // 본문을 앱 언어로 덮으면 서버 본문의 목적 글 링크가 사라진다 — 첫 `harkroom://message/<id>` 만 앱 안 링크로 되살린다(LP4 n4).
-  // id 꼴은 `CardMessageLink`(→ `messageLinkFromMeta`)가 다시 본다.
-  const stallGoalId = loopStall ? /harkroom:\/\/message\/([0-9a-fA-F-]{36})/.exec(message.body ?? '')?.[1] ?? null : null;
   const myId = useActiveStore((s) => s.me?.id ?? null);
   // 이름 쪽만 구독한다 — 상태·아바타 이벤트에 행마다 다시 그려지지 않도록(`lib/accountNames`).
   const accounts = useActiveStore(selectAccountNames);
   const locale = useLocale();
-  // 넘긴 쪽 이름 — 모르는 계정이면 이름 없는 문장으로 물러난다.
-  const stallLead = stall?.leadId && Object.hasOwn(accounts, stall.leadId) ? accounts[stall.leadId]?.handle ?? null : null;
   const ask = readAskMeta(message.meta);
   // 카드를 닫은 사람 글(A′). 같은 채널 목록에서 찾는다 — 못 찾으면 인용 줄만 빠진다.
   // **같은 스레드의 지워지지 않은 글만** 인용한다: id 가 다른 스레드를 가리키거나 그 글이
@@ -221,27 +216,9 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
         {replied && closedByName && <span className="text-meta text-fg-subtle">{closedByName}</span>}
       </div>
       {/* V7 — 멈춘 까닭 한 줄. 고르기 전에 읽히게 물음 위에 둔다. 회차 상한 카드는 머리가 이미 까닭이라 싣지 않는다. */}
-      {stall?.reason && !stall.cap && !superseded && (
-        <p data-testid="ask-loop-stall-why" data-reason={stall.reason} className="mx-3 mt-1 flex flex-wrap items-baseline gap-x-1.5 border-l-[3px] border-dashed border-warning py-0.5 pl-1.5 text-meta text-fg">
-          <span className="whitespace-nowrap font-semibold text-warning"><span aria-hidden="true">⏸ </span>{t('ask.loopStall.why')}</span>
-          <span>
-            {stall.reason === 'no_progress' ? t('ask.loopStall.why.root')
-              : stallLead ? t('ask.loopStall.why.delegated', { who: `@${stallLead}` }) : t('ask.loopStall.why.delegatedNoWho')}
-          </span>
-          {stall.since && (
-            <span className="text-fg-muted">
-              <span aria-hidden="true">· </span>
-              {t('ask.loopStall.why.last', { at: stallClockLabel(Date.parse(stall.since), Date.now(), locale), ago: quietSpanLabel(Date.parse(stall.since), Date.now(), locale) })}
-            </span>
-          )}
-        </p>
-      )}
+      {!superseded && <LoopStallWhy message={message} className="mx-3 mt-1" />}
       {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : ask.prompt}</p>}
-      {stallGoalId && (
-        <p className="px-3 pt-0.5 text-meta">
-          <CardMessageLink messageId={stallGoalId} testId="ask-loop-stall-goal" className="text-fg-muted underline decoration-dotted underline-offset-2">{t('ask.loopStall.goal')}</CardMessageLink>
-        </p>
-      )}
+      <LoopStallGoal message={message} className="px-3 pt-0.5" />
       {replied && replyBody && (
         <p
           data-testid="ask-reply-quote"

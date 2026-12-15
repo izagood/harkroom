@@ -4,6 +4,7 @@ import {
   PERMISSION_CARD_OPTION,
   readAskBundleMeta,
   readAskMeta,
+  readLoopStall,
   type MessageRow,
 } from '@harkroom/shared';
 import {
@@ -19,6 +20,7 @@ import {
 import { getController } from '../state/controller';
 import { askHoldable } from '../lib/askHold';
 import { HoldLine } from './HoldLine';
+import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
 import { myPressOf } from '../lib/cardPressLine';
 import { isSendEnter } from '../lib/enterSend';
 import { useActiveStore } from '../state/communities';
@@ -736,6 +738,18 @@ function ServerButton({ node }: { node: A2uiComponent }) {
   );
 }
 
+/**
+ * ② 선택 카드의 선택지 설명 — meta 의 선택지 수가 트리와 같을 때만 위치로 잇는다(어긋나면 설명 없이 그린다).
+ * 멈춤 카드(`meta.loopStall`)의 `close` 는 서버 설명이 없어 `closeHint` 로 채운다.
+ */
+export function choiceHints(meta: Record<string, unknown>, count: number, closeHint: string): (string | null)[] | null {
+  const ask = readAskMeta(meta);
+  if (!ask || ask.options.length !== count) return null;
+  const stall = readLoopStall(meta) !== null;
+  const out = ask.options.map((o) => (stall && o.id === 'close' ? closeHint : typeof o.hint === 'string' && o.hint.trim() ? o.hint : null));
+  return out.some((h) => h !== null) ? out : null;
+}
+
 function CardChoice({ node }: { node: A2uiComponent }) {
   const t = useT();
   if (useContext(InModalTrigger)) return <A2uiModalOpenLabel label={triggerLabel(node, t('message.a2ui.modal.open'))} />;
@@ -758,6 +772,9 @@ function PressChoice({ node }: { node: A2uiComponent }) {
   if (ctx.folded || ctx.settled) return null;
   // 서버 층은 meta 의 답, 아니면 방금 누른 것이 고름(designer Q4-b).
   const on = ctx.answeredIndex ?? picked;
+  // 선택지 설명 — 서버 트리의 선택지는 이름과 위치뿐이라, ② 선택 카드는 같은 글 meta 의 같은 위치 선택지에서 읽는다(Q0 ②).
+  // 하나를 고르면 바로 보내지므로 누르기 전에 보여야 한다. 멈춤 카드의 [목적 닫기]는 서버가 설명을 싣지 않아 앱 문구를 쓴다(옛 AskCard 와 같다).
+  const hints = ctx.origin === 'server_choice' ? choiceHints(ctx.message.meta, node.options?.length ?? 0, t('ask.loopStall.closeHint')) : null;
   // 선택지 A안(#1·#2) — 테두리 하나로 묶은 목록, 줄 사이 1px 선, 왼쪽 정렬, 줄 높이 36, 그린 원 18.
   return (
     <div data-a2ui="ChoicePicker">
@@ -777,7 +794,10 @@ function PressChoice({ node }: { node: A2uiComponent }) {
                     className={`grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] ${sel ? 'border-accent' : 'border-fg-subtle'} ${muted ? 'opacity-50' : ''}`}>
                     {sel && <span className="size-2 rounded-full bg-accent" />}
                   </span>}
-              <span className="min-w-0 break-words">{o.label}</span>
+              <span className="min-w-0 break-words">
+                {o.label}
+                {hints?.[i] && <span data-testid="card-choice-option-hint" className="ml-2 text-meta font-normal text-fg-subtle">{hints[i]}</span>}
+              </span>
             </button>
           );
         })}
@@ -1035,6 +1055,9 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
       <A2uiData.Provider value={dataCtx}>
       <A2uiAuthor.Provider value={message.authorId}>
       <CardFrame origin={origin} size={origin === 'agent' ? surfaceSizeOf(ui) : undefined} mine={mine} status={status} foot={foot} noCaption={origin === 'agent' && !pressable} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
+        {/* 멈춤 카드(`meta.loopStall`) — 까닭 한 줄과 목적 글 링크. 서버 트리에는 없는 줄이라 같은 글의 meta·본문에서 그린다(옛 AskCard 와 같은 줄). */}
+        {origin === 'server_choice' && ask?.closedReason !== 'superseded' && <LoopStallWhy message={message} className="mb-1.5" />}
+        {origin === 'server_choice' && <LoopStallGoal message={message} className="mb-1.5" />}
         {!bodyGone && (holding
           ? <div data-testid="card-holding" aria-busy="true" className="pointer-events-none opacity-60"><Node id={A2UI_ROOT_ID} /></div>
           : <Node id={A2UI_ROOT_ID} />)}
