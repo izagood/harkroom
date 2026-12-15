@@ -10,11 +10,12 @@ const view = (holds: unknown): ThreadPlanView => ({
   ...base, rootId: 'r1', channelId: 'c1', rev: 3, updatedAt: '2026-01-01T00:00:00.000Z', updatedBy: 'bot', flagged: null, holds,
 } as ThreadPlanView);
 const AT = '2026-01-01T03:00:00.000Z';
+const CARD = '11111111-2222-4333-8444-555555555555';
 
 describe('readPlanHold', () => {
   it('두 칸을 읽고, 모양이 틀린 칸만 버린다', () => {
-    expect(readPlanHold({ stall: { idle: 2, since: AT, cardId: 'm1' }, quotaWait: { wakeAt: AT, wait: 'key_cap' } }))
-      .toEqual({ stall: { idle: 2, since: AT, cardId: 'm1' }, quotaWait: { wakeAt: AT, wait: 'key_cap' } });
+    expect(readPlanHold({ stall: { idle: 2, since: AT, cardId: CARD }, quotaWait: { wakeAt: AT, wait: 'key_cap' } }))
+      .toEqual({ stall: { idle: 2, since: AT, cardId: CARD }, quotaWait: { wakeAt: AT, wait: 'key_cap' } });
     expect(readPlanHold({ stall: { idle: 1, since: AT } })).toEqual({ stall: { idle: 1, since: AT } });
     // 회차 0·못 읽는 시각·모르는 갈래는 그 칸만 버린다.
     expect(readPlanHold({ stall: { idle: 0, since: AT }, quotaWait: { wakeAt: AT, wait: 'quota' } })).toEqual({ quotaWait: { wakeAt: AT, wait: 'quota' } });

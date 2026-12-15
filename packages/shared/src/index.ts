@@ -3431,7 +3431,7 @@ export function readPlanHold(raw: unknown): ThreadPlanHold | null {
   const st = r.stall;
   if (st && typeof st === 'object' && typeof st.idle === 'number' && Number.isInteger(st.idle) && st.idle >= 1
     && typeof st.since === 'string' && Number.isFinite(Date.parse(st.since))) {
-    out.stall = { idle: st.idle, since: st.since, ...(typeof st.cardId === 'string' && st.cardId !== '' ? { cardId: st.cardId } : {}) };
+    out.stall = { idle: st.idle, since: st.since, ...(typeof st.cardId === 'string' && /^[0-9a-fA-F-]{36}$/.test(st.cardId) ? { cardId: st.cardId } : {}) };
   }
   const q = r.quotaWait;
   if (q && typeof q === 'object' && typeof q.wakeAt === 'string' && Number.isFinite(Date.parse(q.wakeAt))

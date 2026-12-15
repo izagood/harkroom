@@ -363,7 +363,7 @@ pub(crate) async fn linked_map(
     Ok(linked_view(doc, &facts).0)
 }
 
-/// V7 — 그 스레드의 단계 표시(`holds`) JSON. 실을 것이 없거나 읽기가 실패하면 `None`. `on` 은 그 에이전트의 표시를 싣는가와
+/// V7 — 그 스레드의 단계 표시(`holds`) JSON. 실을 것이 없거나 읽기가 실패하면 `None`(실패는 한 줄 남긴다). `on` 은 그 에이전트의 표시를 싣는가와
 /// 시험 값인가다(운영은 [`super::plan_hold_marks::on_for`] — 스위치와 떼어 시험한다).
 pub async fn hold_marks(
     pool: &PgPool,
@@ -376,11 +376,13 @@ pub async fn hold_marks(
         .bind(root_id)
         .fetch_all(pool)
         .await
+        .inspect_err(|e| eprintln!("[plan.holds] stalls read failed root={root_id}: {e}"))
         .ok()?;
     let quota: Vec<marks::QuotaRow> = sqlx::query_as(marks::QUOTA_SQL)
         .bind(root_id)
         .fetch_all(pool)
         .await
+        .inspect_err(|e| eprintln!("[plan.holds] quota read failed root={root_id}: {e}"))
         .ok()?;
     let delegates: Vec<marks::DelegateRow> = if quota.is_empty() {
         Vec::new()
@@ -389,6 +391,7 @@ pub async fn hold_marks(
             .bind(root_id)
             .fetch_all(pool)
             .await
+            .inspect_err(|e| eprintln!("[plan.holds] delegates read failed root={root_id}: {e}"))
             .ok()?
     };
     let (stalls, quota) = marks::keep_on(stalls, quota, on);
