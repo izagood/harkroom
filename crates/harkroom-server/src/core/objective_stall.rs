@@ -520,7 +520,10 @@ mod tests {
         assert!(m[META_KEY].get("since").is_none());
         // 표지가 없는 meta 는 건드리지 않는다.
         assert!(with_reason(Map::new(), REASON_NO_PROGRESS, None, None).is_empty());
-        assert_ne!(reason_line(REASON_NO_PROGRESS), reason_line(REASON_NO_PROGRESS_TOLD));
+        assert_ne!(
+            reason_line(REASON_NO_PROGRESS),
+            reason_line(REASON_NO_PROGRESS_TOLD)
+        );
         assert!(WHY_SQL.contains("w.id = $1::uuid"));
     }
 

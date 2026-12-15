@@ -3331,7 +3331,6 @@ export const ko = {
   'plan.stall.tag': '멈춤?',
   'plan.stall.idle': '{n}회째 진전 없음',
   'plan.stall.since': '마지막 진전 {at}',
-  'plan.stall.never': '시작 뒤 진전 없음',
   'plan.stall.card': '멈춤 카드',
   'plan.stall.hiddenByQuota': '멈춤? {n}회째 진전 없음 — 한도 대기 중이라 숨김',
   'plan.quota.quota': '구독 한도 대기',

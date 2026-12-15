@@ -5264,7 +5264,6 @@ export const en = {
   'plan.stall.tag': 'Stalled?',
   'plan.stall.idle': 'no progress ×{n}',
   'plan.stall.since': 'last progress {at}',
-  'plan.stall.never': 'no progress since start',
   'plan.stall.card': 'Stall card',
   'plan.stall.hiddenByQuota': 'Stalled? ×{n} — hidden while waiting on a limit',
   'plan.quota.quota': 'Plan limit',

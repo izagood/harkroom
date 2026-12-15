@@ -62,7 +62,9 @@ pub fn on_for(agent: Option<&str>) -> (bool, bool) {
 /// 이 계획에 표시를 읽어 볼 까닭이 있는가(순수) — 끝나지 않은 단계의 담당 가운데 스위치가 닿는 계정이 하나라도 있을 때.
 /// 없으면 읽기 문장을 하나도 돌리지 않는다(꺼진 길의 답과 비용이 전과 같다).
 pub fn worth_reading(doc: &Value, on: impl Fn(Option<&str>) -> (bool, bool)) -> bool {
-    open_steps(doc).iter().any(|(_, _, who)| who.is_some() && on(*who).0)
+    open_steps(doc)
+        .iter()
+        .any(|(_, _, who)| who.is_some() && on(*who).0)
 }
 
 /// 스위치가 닿지 않는 계정의 줄을 뺀다(순수).
@@ -234,9 +236,16 @@ mod tests {
     fn stall_carries_the_count_the_last_progress_time_and_the_open_card() {
         let stalls = vec![
             ("s2".to_owned(), "acc-a".to_owned(), 1, 60_000, None),
-            ("s2".to_owned(), "acc-a".to_owned(), 3, 120_000, Some("card-1".to_owned())),
+            (
+                "s2".to_owned(),
+                "acc-a".to_owned(),
+                3,
+                120_000,
+                Some("card-1".to_owned()),
+            ),
         ];
-        let v: Value = serde_json::from_str(&view_json(&doc(), &stalls, &[], &[]).unwrap()).unwrap();
+        let v: Value =
+            serde_json::from_str(&view_json(&doc(), &stalls, &[], &[]).unwrap()).unwrap();
         assert_eq!(v["s2"]["stall"]["idle"], 3);
         assert_eq!(v["s2"]["stall"]["since"], "1970-01-01T00:02:00.000Z");
         assert_eq!(v["s2"]["stall"]["cardId"], "card-1");
@@ -306,8 +315,14 @@ mod tests {
         assert!(ev.iter().all(|e| e.kind == KIND_PLAN_HOLD_READ
             && e.account_id.as_deref() == Some("acc-a")
             && e.thread_root_id.as_deref() == Some("th")));
-        assert_eq!(ev[0].detail, Some(json!({ "outcome": "quota_wait", "trial": true })));
-        assert_eq!(ev[1].detail, Some(json!({ "outcome": "stall", "trial": true })));
+        assert_eq!(
+            ev[0].detail,
+            Some(json!({ "outcome": "quota_wait", "trial": true }))
+        );
+        assert_eq!(
+            ev[1].detail,
+            Some(json!({ "outcome": "stall", "trial": true }))
+        );
         assert!(read_events("th", &stalls, &quota, all).is_empty());
     }
 

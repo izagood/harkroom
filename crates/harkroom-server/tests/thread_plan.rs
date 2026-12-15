@@ -1746,25 +1746,26 @@ async fn hold_marks_are_read_from_live_work_and_quota_wakes() {
         &[],
     )
     .await;
-    let msg = |body: &'static str, kind: &'static str, root: Option<String>, meta: Value, who: String| {
-        let admin = admin.clone();
-        let ch = fx.ch.clone();
-        async move {
-            sqlx::query_scalar::<_, String>(
-                "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) \
+    let msg =
+        |body: &'static str, kind: &'static str, root: Option<String>, meta: Value, who: String| {
+            let admin = admin.clone();
+            let ch = fx.ch.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) \
                  values ($1::uuid, $2::uuid, $3, $4, $5::uuid, $6::jsonb) returning id::text",
-            )
-            .bind(&ch)
-            .bind(&who)
-            .bind(body)
-            .bind(kind)
-            .bind(&root)
-            .bind(meta.to_string())
-            .fetch_one(&admin)
-            .await
-            .unwrap()
-        }
-    };
+                )
+                .bind(&ch)
+                .bind(&who)
+                .bind(body)
+                .bind(kind)
+                .bind(&root)
+                .bind(meta.to_string())
+                .fetch_one(&admin)
+                .await
+                .unwrap()
+            }
+        };
     let root = msg("plan", "user", None, json!({}), fx.human.clone()).await;
     let other_root = msg("other", "user", None, json!({}), fx.human.clone()).await;
     let step = |id: &str, who: &str, state: &str| json!({ "id": id, "title": id, "state": state, "assigneeId": who, "links": [], "dependsOn": [] });
@@ -1781,7 +1782,14 @@ async fn hold_marks_are_read_from_live_work_and_quota_wakes() {
         (&root, "s1", 5, true),
         (&other_root, "s1", 4, false),
     ] {
-        let dm = msg("deleg", "user", Some(thread.clone()), json!({}), fx.manager.clone()).await;
+        let dm = msg(
+            "deleg",
+            "user",
+            Some(thread.clone()),
+            json!({}),
+            fx.manager.clone(),
+        )
+        .await;
         let d: String = sqlx::query_scalar(
             "insert into team_delegation (message_id, lead_account_id, channel_id, thread_root_id, deadline_at, plan_step_id) \
              values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, now() + interval '1 day', $5) returning id::text",
@@ -1859,14 +1867,24 @@ async fn hold_marks_are_read_from_live_work_and_quota_wakes() {
     // s1: 열린 작업(회차 2)만 — 닫힌 작업(5)·다른 스레드(4)는 세지 않는다. 열린 카드가 실린다.
     assert_eq!(v["s1"]["stall"]["idle"], 2, "{v}");
     assert_eq!(v["s1"]["stall"]["cardId"], card.as_str(), "{v}");
-    assert!(v["s1"]["stall"]["since"].as_str().is_some_and(|s| s.ends_with('Z')), "{v}");
+    assert!(
+        v["s1"]["stall"]["since"]
+            .as_str()
+            .is_some_and(|s| s.ends_with('Z')),
+        "{v}"
+    );
     // 작업자의 예약은 이미 쏴서 한도 대기가 없다.
     assert!(v["s1"].get("quotaWait").is_none(), "{v}");
     // 끝난 단계는 싣지 않는다.
     assert!(v.get("s2").is_none(), "{v}");
     // 관리자가 담당인 active 단계에 한도 대기.
     assert_eq!(v["s3"]["quotaWait"]["wait"], "key_cap", "{v}");
-    assert!(v["s3"]["quotaWait"]["wakeAt"].as_str().is_some_and(|s| s.ends_with('Z')), "{v}");
+    assert!(
+        v["s3"]["quotaWait"]["wakeAt"]
+            .as_str()
+            .is_some_and(|s| s.ends_with('Z')),
+        "{v}"
+    );
     assert!(v["s3"].get("stall").is_none(), "{v}");
     // 스위치가 닿지 않으면 아무것도 싣지 않는다.
     assert_eq!(hold_marks(&admin, &root, &doc, none).await, None);
