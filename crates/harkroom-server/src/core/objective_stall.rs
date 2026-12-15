@@ -173,10 +173,11 @@ pub const REASON_NO_PROGRESS: &str = "no_progress";
 /// 멈춤의 까닭(V7) — 넘겨받은 일: 넘긴 쪽에 알린 뒤에도 진전이 없다.
 pub const REASON_NO_PROGRESS_TOLD: &str = "no_progress_told";
 
-/// 그 작업에 마지막으로 진전이 있던 때(epoch ms) — `$1` 작업. 진전 있는 다시 부름(`loop.recalled` 의 `idle = 0`)이 없으면 작업이 선 때다
-/// ([`LEAD_STREAK_SQL`] 의 구간 시작과 같은 식).
-pub const LAST_PROGRESS_SQL: &str = "select (extract(epoch from coalesce((select max(r.created_at) from work_event r \
-       where r.work_id = w.id and r.kind = 'loop.recalled' and r.payload->>'idle' = '0'), w.created_at)) * 1000)::int8 \
+/// 까닭에 싣는 두 사실 — `$1` 작업. 돌려주는 칸: 마지막으로 진전이 있던 때(epoch ms — 진전 있는 다시 부름 `loop.recalled` 의
+/// `idle = 0`, 없으면 작업이 선 때. [`LEAD_STREAK_SQL`] 의 구간 시작과 같은 식), 그 작업을 넘긴 쪽(뿌리 작업이면 null).
+pub const WHY_SQL: &str = "select (extract(epoch from coalesce((select max(r.created_at) from work_event r \
+       where r.work_id = w.id and r.kind = 'loop.recalled' and r.payload->>'idle' = '0'), w.created_at)) * 1000)::int8, \
+       (select d.lead_account_id::text from team_delegation d where d.id = w.delegation_id) \
      from work w where w.id = $1::uuid";
 
 /// 까닭 한 줄(V7, 순수) — 카드 본문 끝에 붙는다(에이전트도 읽는 고정 문장, 화면은 표지로 앱 언어를 고른다).
@@ -188,16 +189,21 @@ pub fn reason_line(reason: &str) -> &'static str {
     }
 }
 
-/// 카드 표지에 까닭을 더한다(V7, 순수) — `reason` 과, 알면 마지막 진전 시각 `since`(ISO). 표지가 없는 meta 는 그대로 돌려준다.
+/// 카드 표지에 까닭을 더한다(V7, 순수) — `reason` 과, 알면 마지막 진전 시각 `since`(ISO)·넘긴 쪽 계정 `leadId`(넘겨받은 일의
+/// 까닭에만 — 그 스레드의 위임 글에 이미 보이는 계정이다). 표지가 없는 meta 는 그대로 돌려준다.
 pub fn with_reason(
     mut meta: Map<String, Value>,
     reason: &str,
     since: Option<&str>,
+    lead: Option<&str>,
 ) -> Map<String, Value> {
     if let Some(mark) = meta.get_mut(META_KEY).and_then(Value::as_object_mut) {
         mark.insert("reason".into(), Value::from(reason));
         if let Some(at) = since {
             mark.insert("since".into(), Value::from(at));
+        }
+        if let Some(lead) = lead.filter(|_| reason == REASON_NO_PROGRESS_TOLD) {
+            mark.insert("leadId".into(), Value::from(lead));
         }
     }
     meta
@@ -491,18 +497,31 @@ mod tests {
     #[test]
     fn reason_rides_on_the_mark_and_leaves_the_ask_alone() {
         let plain = card_meta("w1", 4, 3);
-        let m = with_reason(plain.clone(), REASON_NO_PROGRESS, Some("2026-01-01T00:00:00.000Z"));
+        let m = with_reason(
+            plain.clone(),
+            REASON_NO_PROGRESS,
+            Some("2026-01-01T00:00:00.000Z"),
+            Some("lead-1"),
+        );
+        // 뿌리 일의 까닭에는 넘긴 쪽이 없다.
+        assert!(m[META_KEY].get("leadId").is_none());
         assert_eq!(m[META_KEY]["reason"], "no_progress");
         assert_eq!(m[META_KEY]["since"], "2026-01-01T00:00:00.000Z");
         assert_eq!(m[META_KEY]["workId"], "w1");
         assert_eq!(m["ask"], plain["ask"]);
-        let m = with_reason(delegated_card_meta("w1", 4, 3), REASON_NO_PROGRESS_TOLD, None);
+        let m = with_reason(
+            delegated_card_meta("w1", 4, 3),
+            REASON_NO_PROGRESS_TOLD,
+            None,
+            Some("lead-1"),
+        );
+        assert_eq!(m[META_KEY]["leadId"], "lead-1");
         assert_eq!(m[META_KEY]["reason"], "no_progress_told");
         assert!(m[META_KEY].get("since").is_none());
         // 표지가 없는 meta 는 건드리지 않는다.
-        assert!(with_reason(Map::new(), REASON_NO_PROGRESS, None).is_empty());
+        assert!(with_reason(Map::new(), REASON_NO_PROGRESS, None, None).is_empty());
         assert_ne!(reason_line(REASON_NO_PROGRESS), reason_line(REASON_NO_PROGRESS_TOLD));
-        assert!(LAST_PROGRESS_SQL.contains("w.id = $1::uuid"));
+        assert!(WHY_SQL.contains("w.id = $1::uuid"));
     }
 
     #[test]

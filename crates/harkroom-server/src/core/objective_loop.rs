@@ -1060,14 +1060,15 @@ pub async fn post_card(
             Card::Root => stall::REASON_NO_PROGRESS,
             Card::Delegated => stall::REASON_NO_PROGRESS_TOLD,
         };
-        let since: Option<i64> = sqlx::query_scalar(stall::LAST_PROGRESS_SQL)
+        let why: Option<(i64, Option<String>)> = sqlx::query_as(stall::WHY_SQL)
             .bind(work_id)
             .fetch_optional(&st.write)
             .await
             .ok()
             .flatten();
+        let (since, lead) = why.map_or((None, None), |(at, lead)| (Some(iso_ms(at)), lead));
         body = format!("{body} · {}", stall::reason_line(reason));
-        meta = stall::with_reason(meta, reason, since.map(iso_ms).as_deref());
+        meta = stall::with_reason(meta, reason, since.as_deref(), lead.as_deref());
     }
     let input = PostBody {
         body,
