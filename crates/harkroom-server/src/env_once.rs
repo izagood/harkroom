@@ -58,8 +58,6 @@ env_once! {
     KEY_DAILY_TOKEN_CAP = "HARKROOM_KEY_DAILY_TOKEN_CAP";
     /// 경로 겹침 순서 대기 그림자(`path_wait::parse_switch`) — `shadow`·`on` 모두 기록만 한다.
     PATH_WAIT = "HARKROOM_PATH_WAIT";
-    /// 한도 대기 길(`quota_wait::parse_switch`) — `on` 이면 기다리면 풀리는 실패 글이 의무를 닫지 않고 대기 줄을 세운다. `shadow` 는 그 판정을 적기만 한다.
-    QUOTA_WAIT = "HARKROOM_QUOTA_WAIT";
     /// 실행 자격 넘김(`cred_failover::parse_mode`) — `shadow` 는 넘겼을 판정만 적고 `on` 은 한도인 줄을 건너뛴다.
     CRED_FAILOVER = "HARKROOM_CRED_FAILOVER";
     /// 단계 거름·점수로 자격 고르기(`cred_tier::parse_mode`) — `shadow` 는 적기만, `on` 은 임대 발급 때 이 고르기로 답한다. 기본 꺼짐.
