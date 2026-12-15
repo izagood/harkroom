@@ -270,7 +270,8 @@ pub fn store_file(state_dir: &Path, thread_key: &str) -> PathBuf {
     state_dir.join("workdir-marks").join(format!("{hex}.txt"))
 }
 
-type Resolver = Box<dyn Fn(&str) -> Scope + Send + Sync>;
+/// 「턴 키 → 범위」.
+pub type Resolver = Box<dyn Fn(&str) -> Scope + Send + Sync>;
 static RESOLVER: OnceLock<Resolver> = OnceLock::new();
 
 /// 「스레드 열쇠 → 범위」를 한 번 건다(러너 기동). 두 번째부터는 버린다.

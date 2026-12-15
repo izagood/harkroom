@@ -451,6 +451,68 @@ fn each_thread_gets_its_own_workspace_dir() {
     }
 }
 
+fn git_init(dir: &std::path::Path) {
+    let ok = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["init", "-q"])
+        .status()
+        .expect("git")
+        .success();
+    assert!(ok, "git init");
+}
+
+/// N2 — 보통 멘션 턴은 세션 기록을 쓰지 않는다. 그래도 지문은 그 턴의 작업 폴더에서 떠져 칸(`Some`)이 실린다.
+#[test]
+fn the_work_folder_mark_needs_no_session_record() {
+    let (m, _l, _root) = maker("mark");
+    let resolve = m.mark_resolver();
+    let mut with_work = target(1, None, "h");
+    with_work.work_id = Some("w1".into());
+    for (t, key) in [(target(1, None, "h"), "c1/t1"), (with_work, "c1/t1#w1")] {
+        assert!(resolve(key).base.is_empty(), "부품을 짓기 전 — 모름");
+        let ws = PathBuf::from(workspace_of(&m, &t));
+        assert!(m.store.get(key).is_none(), "세션 기록이 없다");
+        assert_eq!(resolve(key).base, vec![ws.clone()]);
+        let quiet = resolve(key).start();
+        assert_eq!(quiet.finish(&[]), Some(false), "그대로면 false 가 실린다");
+        let busy = resolve(key).start();
+        git_init(&ws);
+        assert_eq!(busy.finish(&[]), Some(true), "달라지면 true 가 실린다");
+    }
+    assert!(
+        resolve("c2/t2").base.is_empty(),
+        "다른 스레드는 그대로 모름"
+    );
+}
+
+/// N2 — 세션 기록이 있으면 턴은 그 기록의 폴더에서 돈다(`prepare_turn`). 지문도 같은 폴더를 본다.
+#[test]
+fn the_work_folder_mark_follows_the_session_record_when_there_is_one() {
+    let (m, _l, root) = maker("markrec");
+    let old = root.0.join("ws/old-folder");
+    std::fs::create_dir_all(&old).unwrap();
+    m.store
+        .put(
+            "c1/t1",
+            crate::session_store::SessionRecord {
+                workspace_dir: old.to_string_lossy().into_owned(),
+                session_id: None,
+                harness: AgentHarness::ClaudeCode,
+                last_fed_seq: 0,
+                turns_run: 0,
+                claude_account: None,
+                claude_pool: None,
+                unseen_own_after_seq: None,
+                canceled_by: None,
+                parked: Default::default(),
+            },
+        )
+        .unwrap();
+    workspace_of(&m, &target(1, None, "h"));
+    assert_eq!(m.mark_resolver()("c1/t1").base, vec![old]);
+}
+
 fn argv_system() -> SystemInputs {
     SystemInputs {
         handle: "agent".into(),

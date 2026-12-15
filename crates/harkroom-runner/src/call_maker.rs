@@ -102,6 +102,8 @@ pub struct RunnerMaker<L: AgentLink> {
     mcp_config: String,
     clients: Arc<AgentClients<L>>,
     store: Arc<SessionStore>,
+    /// 턴마다 정한 작업 폴더 — 작업 폴더 지문([`Self::mark_resolver`])이 읽는다.
+    folders: Arc<crate::workspace::TurnFolders>,
     memory: MemoryCache,
     /// 계정 축(L3c-3b). 없으면 기본 로그인 하나(`[None]`) — API 키 lane 러너는 L3c-3d 가 채운다.
     accounts: Option<Arc<crate::account_lane::AccountLaneHub>>,
@@ -178,6 +180,7 @@ impl<L: AgentLink> RunnerMaker<L> {
         Self {
             mcp_config: cfg.mcp_config_path.to_string_lossy().into_owned(),
             store: Arc::new(SessionStore::new(cfg.state_dir.join("sessions.json"))),
+            folders: Arc::default(),
             accounts: None,
             pool_accounts: std::collections::HashMap::new(),
             provider_lane: None,
@@ -199,6 +202,19 @@ impl<L: AgentLink> RunnerMaker<L> {
     /// 스레드 기록 — 계정 축의 스레드 고정(`claudeAccount`·`claudePool`·세션 id)을 읽는 쪽과 같은 장부다.
     pub fn store(&self) -> Arc<SessionStore> {
         Arc::clone(&self.store)
+    }
+
+    /// N2 — 「턴 키 → 지문을 뜰 범위」. 폴더는 그 턴의 부품을 지을 때 정한 것이고(임대는 그 뒤에 받는다), 거기에 그 스레드의 턴이
+    /// 만든 worktree 목록 파일을 더한다. 이 프로세스가 그 턴의 부품을 지은 적이 없으면 폴더가 비고, 지문은 「모름」이 된다.
+    pub fn mark_resolver(&self) -> crate::workdir_mark::Resolver {
+        let folders = Arc::clone(&self.folders);
+        let state = self.cfg.state_dir.clone();
+        let home = self.cfg.home.to_string_lossy().into_owned();
+        Box::new(move |k| crate::workdir_mark::Scope {
+            base: folders.get(k).into_iter().collect(),
+            store: Some(crate::workdir_mark::store_file(&state, k)),
+            home: home.clone(),
+        })
     }
 
     /// 계정 축을 붙인다(기동 때 한 번, `Arc` 로 감싸기 전).
@@ -437,6 +453,13 @@ where
         .unwrap_or_else(|e| panic!("작업 폴더를 짓지 못했다: {e}"))
         .to_string_lossy()
         .into_owned();
+        // N2 — 턴이 실제로 돌 폴더를 적어 둔다. 세션 기록이 있으면 준비(`prepare_turn`)가 그 기록의 폴더를 쓴다 — 같은 차례로 고른다.
+        self.folders.note(
+            &key,
+            self.store
+                .get(&key)
+                .map_or_else(|| PathBuf::from(&workspace), |r| r.workspace_dir.into()),
+        );
         // opencode·kilo 차례 끝 조회(정본 `probeOpencodeTurnState`) — 그 스레드 작업 폴더에서, 허용 목록 env 로 묻는다(#2147).
         watch.opencode = crate::turn_probe_make::opencode_query(
             harness,
