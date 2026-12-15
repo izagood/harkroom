@@ -155,7 +155,10 @@ async fn an_answer_wakes_the_step_assignee_only_when_on() {
     assert_eq!(inbox_rows(&admin, &owner, &first).await, 0);
     assert_eq!(wakes(&admin, &owner, &first).await, 0);
     // 꺼짐 판정은 「깨울 수 있었다」를 적을 뿐 쓰지 않는다.
-    let off = after_answer_with(&mut conn, "t", &first, Some(&author), &human, None, false).await;
+    let off = after_answer_with(&mut conn, "t", &first, Some(&author), &human, None, |_| {
+        (false, false)
+    })
+    .await;
     assert_eq!(off.len(), 1);
     assert_eq!(off[0].outcome, Outcome::Off);
     assert_eq!(off[0].step, "s1");
@@ -163,7 +166,10 @@ async fn an_answer_wakes_the_step_assignee_only_when_on() {
     assert_eq!(inbox_rows(&admin, &owner, &first).await, 0);
 
     // 켬 — 담당도 같은 글·같은 사유로 한 번 깬다.
-    let on = after_answer_with(&mut conn, "t", &first, Some(&author), &human, None, true).await;
+    let on = after_answer_with(&mut conn, "t", &first, Some(&author), &human, None, |_| {
+        (true, false)
+    })
+    .await;
     assert_eq!(on.len(), 1);
     assert_eq!(on[0].outcome, Outcome::Woken);
     // 에이전트의 부름은 깨움 행 하나다 — inbox 줄은 깨움 행으로 옮긴 뒤 지워진다(카드 쓴 이와 같다).
@@ -177,13 +183,19 @@ async fn an_answer_wakes_the_step_assignee_only_when_on() {
     .await;
     assert_eq!(reason, "ask_answered");
     // 다시 불려도 두 번 깨우지 않는다.
-    let again = after_answer_with(&mut conn, "t", &first, Some(&author), &human, None, true).await;
+    let again = after_answer_with(&mut conn, "t", &first, Some(&author), &human, None, |_| {
+        (true, false)
+    })
+    .await;
     assert_eq!(again[0].outcome, Outcome::Already);
     assert_eq!(wakes(&admin, &owner, &first).await, 1);
     assert_eq!(wakes(&admin, &author, &first).await, 1);
 
     // 한 카드가 여러 단계에 이어졌을 때 — 쓴 이가 담당·끝난 단계·채널 밖 담당·사람 담당은 건너뛰고, 같은 담당은 한 번만.
-    let many = after_answer_with(&mut conn, "t", &second, Some(&author), &human, None, true).await;
+    let many = after_answer_with(&mut conn, "t", &second, Some(&author), &human, None, |_| {
+        (true, false)
+    })
+    .await;
     let got: Vec<(&str, Outcome)> = many.iter().map(|j| (j.step.as_str(), j.outcome)).collect();
     assert_eq!(
         got,
@@ -202,7 +214,48 @@ async fn an_answer_wakes_the_step_assignee_only_when_on() {
     assert_eq!(wakes(&admin, &author, &second).await, 0);
 
     // 단계에 이어지지 않은 카드 — 아무 판정도 없다.
-    let none = after_answer_with(&mut conn, "t", &loose, Some(&author), &human, None, true).await;
+    let none = after_answer_with(&mut conn, "t", &loose, Some(&author), &human, None, |_| {
+        (true, false)
+    })
+    .await;
     assert!(none.is_empty());
     assert_eq!(wakes(&admin, &owner, &loose).await, 0);
+
+    // 스위치는 담당마다 읽는다 — 시험 값이 닿는 담당만 깨우고, 같은 카드의 다른 담당은 꺼짐 그대로다.
+    let third = card(&admin, &ch, &root, &author).await;
+    let peer = agent(&admin, "sw_rs_peer").await;
+    sqlx::query("insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)")
+        .bind(&ch)
+        .bind(&peer)
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query("update thread_plan set doc = $2::jsonb where root_id = $1::uuid")
+        .bind(&root)
+        .bind(
+            json!({ "goal": "", "groups": [], "steps": [
+                step("s1", "active", &owner, &third),
+                step("s2", "active", &peer, &third),
+                step("s3", "done", &owner, &third),
+            ]})
+            .to_string(),
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+    let tried = after_answer_with(&mut conn, "t", &third, Some(&author), &human, None, |a| {
+        (a == owner, a == owner)
+    })
+    .await;
+    let got: Vec<(Outcome, bool)> = tried.iter().map(|j| (j.outcome, j.trial)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (Outcome::Woken, true),
+            (Outcome::Off, false),
+            (Outcome::Done, true),
+        ]
+    );
+    assert_eq!(wakes(&admin, &owner, &third).await, 1);
+    assert_eq!(wakes(&admin, &peer, &third).await, 0);
 }
