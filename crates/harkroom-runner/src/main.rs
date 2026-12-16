@@ -101,6 +101,9 @@ impl Scheduler for NamingScheduler {
     fn idle(&self) -> bool {
         self.inner.idle()
     }
+    fn sweep_orphans(&self, held_at_poll: &[i64]) {
+        self.inner.sweep_orphans(held_at_poll);
+    }
 }
 
 fn main() {
@@ -587,7 +590,8 @@ fn main() {
     });
     let sched = NamingScheduler {
         inner: RunnerScheduler::new(ledger, admit, launcher, Arc::clone(&running))
-            .with_drain_limit(drain_limit),
+            .with_drain_limit(drain_limit)
+            .with_clock(now_ms),
         maker: Arc::clone(&maker),
         poll: Arc::clone(&poll),
     };

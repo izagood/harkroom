@@ -299,7 +299,10 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
                 <label htmlFor="exec-key-run-harness">{t('execKey.runHarness')}</label>
                 <select id="exec-key-run-harness" data-testid="exec-key-run-harness" className={`mt-1 ${field}`} value={runHarness} disabled={busy}
                   aria-describedby="exec-key-run-harness-hint" onChange={(e) => setRunPicked(e.target.value)}>
-                  {runChoices.map((h) => <option key={h} value={h}>{harnessName(h)}</option>)}
+                  {/* 꺼진 하네스는 이 에이전트가 이미 그 하네스일 때만 남는다 — 다른 두 고르기와 같은 표지를 단다(designer #3218 n1). */}
+                  {runChoices.map((h) => (
+                    <option key={h} value={h}>{harnessOpen(h, extraOn) ? harnessName(h) : t('agents.run.harnessOff', { harness: harnessName(h) })}</option>
+                  ))}
                 </select>
                 <span id="exec-key-run-harness-hint" className="mt-1 block text-fg-subtle">
                   {t('execKey.runHarnessHint')}

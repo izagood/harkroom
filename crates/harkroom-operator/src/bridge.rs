@@ -583,6 +583,12 @@ impl RunnerLinkHandler for LinkHandler {
         if let Some(r) = crate::turn_bg_round::maybe_refuse(&req, bg_round, &|l| eprintln!("{l}")) {
             return Some(r);
         }
+        // R3 — 턴 브릿지(하네스의 MCP)에서는 `inbox.poll` 을 감춘다: 불러도 여기서 거절하고, 도구 목록 답에서도 뺀다.
+        // 러너 코어의 폴은 relay 링크라 걸리지 않는다. 거절은 relay 밖의 모든 링크(bridge·hook·wrapper)에 건다.
+        if let Some(r) = crate::turn_tool_hide::maybe_refuse(&req, kind, &|l| eprintln!("{l}")) {
+            return Some(r);
+        }
+        let strip_list = crate::turn_tool_hide::is_bridge_list(&req, kind);
         let get = |a: &str, p: &str| self.server_get(a, p);
         if let Some(r) = self.peek.maybe_handle(
             runner_id,
@@ -786,7 +792,12 @@ impl RunnerLinkHandler for LinkHandler {
         ) {
             return Some(r);
         }
-        Some(self.forward_to_server(agent_id, req, kind))
+        let resp = self.forward_to_server(agent_id, req, kind);
+        Some(if strip_list {
+            crate::turn_tool_hide::strip_list(resp)
+        } else {
+            resp
+        })
     }
 
     fn on_close(&self, runner_id: &str) {
