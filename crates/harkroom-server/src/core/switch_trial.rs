@@ -211,6 +211,23 @@ const QUOTA_WAIT_ON: &[Criterion] = &[
 
 const QUOTA_WAIT_SCRIPT: &str = "No real quota is touched: the release time is an argument of the failure post. Use two threads in the test channel, and in each have another agent hand the test agent a task (a call that expects a report). 1) In the first thread the test agent ends its turn with a failure post that carries a release time a few minutes ahead (`waitUntil`, retryable, no failure code) - the duty must stay open and one wait line with a wake must appear in that thread. 2) In the second thread the test agent ends its turn with a plain failure post (no release time, no failure code) - the duty must close as it does today and no wait line appears. Afterwards close the first duty by hand; the wake fires once at the release time and the test agent may simply end that turn. Both lines must come from the test agent's own failure posts after the trial opened.";
 
+/// 자격② 나머지(`HARKROOM_QUOTA_WAIT_LINE_ONLY=on`)의 통과 조건 — 시험 계정의 실패가 ① 실패 글 없이 대기 줄만 세웠다
+/// (`verdict = line_only`). 풀리는 때가 없는 실패가 지금처럼 실패 글로 서는지는 [`QUOTA_WAIT_ON`] 의 `closed` 가 이미 본 길이고
+/// 이 스위치가 건드리지 않는다 — 각본의 둘째 걸음에서 눈으로 본다.
+const QUOTA_WAIT_LINE_ONLY_ON: &[Criterion] = &[Criterion {
+    name: "quota_failure_left_only_the_wait_line",
+    kind: crate::core::quota_wait::KIND_QUOTA_WAIT,
+    detail: Some(("verdict", "line_only")),
+    min: 1,
+}];
+
+const QUOTA_WAIT_LINE_ONLY_SCRIPT: &str = "Before opening: `HARKROOM_QUOTA_WAIT` is on. No real quota is touched: the release time is an argument of the failure post. \
+Use two new threads in the test channel, and in each have another agent hand the test agent a task (a call that expects a report). \
+1) In the first thread the test agent ends its turn with a failure post that carries a release time a few minutes ahead (`waitUntil`, retryable, no failure code) - \
+the thread must show one wait line with the release time and no failure post, and the duty must stay open. \
+2) In the second thread the test agent ends its turn with a plain failure post (no release time, no failure code) - the failure post must appear as it does today and the duty must close. \
+Afterwards close the first duty by hand; the wake fires once at the release time and the test agent may simply end that turn. The second step and the missing failure post are checked by eye.";
+
 /// V2(`HARKROOM_STALL_LADDER=on`)의 통과 조건 — ① 진전이 있은 뒤의 새 구간에서 위임자에게 **다시** 알렸다(`ladder = lead_again`,
 /// 옛 「작업 하나에 한 번」이면 0이다) ② 알린 뒤에도 그대로인 일에 사람 카드가 섰다(`ladder = card`) ③ 한도에 닿아 예약으로
 /// 기다리는 턴 끝을 기다림으로 읽었다(`ladder = quota`). 셋 다 그 일을 실제로 했을 때만 붙는다([`objective_loop::Noted::ladder`]).
@@ -413,6 +430,13 @@ pub const SPECS: &[Spec] = &[
         criteria: QUOTA_WAIT_ON,
         deadline_secs: DEFAULT_DEADLINE_SECS,
         script: QUOTA_WAIT_SCRIPT,
+    },
+    Spec {
+        key: switches::QUOTA_WAIT_LINE_ONLY.key,
+        target: "on",
+        criteria: QUOTA_WAIT_LINE_ONLY_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: QUOTA_WAIT_LINE_ONLY_SCRIPT,
     },
     Spec {
         key: switches::STALL_LADDER.key,

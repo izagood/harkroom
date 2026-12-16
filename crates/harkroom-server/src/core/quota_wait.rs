@@ -78,7 +78,8 @@ pub fn shadow_event(
 
 /// 측정 종류 — 스위치가 `on` 일 때 스레드 안 에이전트 실패 글 한 건의 판정.
 /// `detail.verdict` 는 [`Handled`] 의 이름(`waited` 대기 줄을 세움 · `already_waiting` 이미 걸려 있어 더 세우지 않음 ·
-/// `closed` 기다림이 아니라 지금처럼 닫음 · `line_failed` 대기 줄을 못 세움), `detail.wait` 는 갈래(기다림일 때만).
+/// `closed` 기다림이 아니라 지금처럼 닫음 · `line_failed` 대기 줄을 못 세움 · `line_only` 실패 글 없이 대기 줄만 세움),
+/// `detail.wait` 는 갈래(기다림일 때만).
 pub const KIND_QUOTA_WAIT: &str = "quota.wait";
 
 /// 켜진 길에서 실패 글 한 건이 어떻게 처리됐나.
@@ -88,6 +89,8 @@ pub enum Handled {
     AlreadyWaiting,
     Closed,
     LineFailed,
+    /// 실패 글을 세우지 않고 대기 줄만 세웠다([`super::switches::QUOTA_WAIT_LINE_ONLY`]).
+    LineOnly,
 }
 
 impl Handled {
@@ -97,6 +100,7 @@ impl Handled {
             Handled::AlreadyWaiting => "already_waiting",
             Handled::Closed => "closed",
             Handled::LineFailed => "line_failed",
+            Handled::LineOnly => "line_only",
         }
     }
 }
@@ -135,6 +139,40 @@ pub fn on_event(
 pub fn switch_for(agent: Option<&str>) -> (Switch, bool) {
     let r = super::switches::read_traced(&super::switches::QUOTA_WAIT, agent);
     (parse_switch(Some(r.value)), r.trial)
+}
+
+/// 그 에이전트의 실패에 「대기 줄만」이 켜져 있는가와, 그 값이 시험 범위 줄에서 왔는가.
+/// **`agent` 는 서버가 아는 글 작성자만 준다**([`super::switches::read_traced`]).
+pub fn line_only_for(agent: Option<&str>) -> (bool, bool) {
+    let r = super::switches::read_traced(&super::switches::QUOTA_WAIT_LINE_ONLY, agent);
+    (parse_line_only(r.value), r.trial)
+}
+
+/// 스위치 글자 → 대기 줄만인가(순수).
+pub fn parse_line_only(v: &str) -> bool {
+    v == "on"
+}
+
+/// 실패 글을 건너뛰어도 되는가(순수) — 방식이 `on` 이고, 「대기 줄만」이 켜져 있고, 기다림으로 읽혔고, 그 실패가 사람의 차례를
+/// 알리는 글이 아닐 때만. 하나라도 아니면 실패 글은 지금처럼 선다.
+pub fn skips_failure_post(
+    mode: Switch,
+    line_only: bool,
+    waits: bool,
+    tells_a_person: bool,
+) -> bool {
+    mode == Switch::On && line_only && waits && !tells_a_person
+}
+
+/// 대기 줄 세우기의 결말.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scheduled {
+    /// 줄과 예약이 섰다 — 줄의 행(JSON).
+    Posted(String),
+    /// 이미 걸린 한도 대기 예약이 있어 세우지 않았다.
+    AlreadyWaiting,
+    /// 줄이 서지 않았다(거절·행을 못 읽음).
+    NotPosted,
 }
 
 /// 기다림의 갈래.
@@ -215,13 +253,28 @@ pub async fn schedule(
     agent: &str,
     w: Wait,
 ) -> sqlx::Result<bool> {
+    Ok(matches!(
+        schedule_line(st, channel, thread, agent, w).await?,
+        Scheduled::Posted(_)
+    ))
+}
+
+/// [`schedule`] 의 결말을 셋으로 가른 것 — 「이미 걸림」과 「줄이 안 섬」을 구분해야 하는 자리(실패 글을 건너뛸지 정하는 곳)가 쓴다.
+/// 예약 행을 못 쓰면 `Err` 다(줄은 섰을 수 있다 — 부르는 쪽은 실패 글을 그대로 세운다).
+pub async fn schedule_line(
+    st: &PostState,
+    channel: &str,
+    thread: &str,
+    agent: &str,
+    w: Wait,
+) -> sqlx::Result<Scheduled> {
     let pending: bool = sqlx::query_scalar(PENDING_SQL)
         .bind(agent)
         .bind(thread)
         .fetch_one(&st.write)
         .await?;
     if pending {
-        return Ok(false);
+        return Ok(Scheduled::AlreadyWaiting);
     }
     let wake_at = iso_ms(wake_at_ms(w, now_ms()));
     let audience = audience_for(&st.write, channel).await?.to_json();
@@ -245,13 +298,13 @@ pub async fn schedule(
     )
     .await?;
     let Outcome::Posted { row, .. } = posted else {
-        return Ok(false);
+        return Ok(Scheduled::NotPosted);
     };
     let Some(message) = serde_json::from_str::<Value>(&row)
         .ok()
         .and_then(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
     else {
-        return Ok(false);
+        return Ok(Scheduled::NotPosted);
     };
     sqlx::query(WAKE_SQL)
         .bind(agent)
@@ -260,12 +313,28 @@ pub async fn schedule(
         .bind(&wake_at)
         .execute(&st.write)
         .await?;
-    Ok(true)
+    Ok(Scheduled::Posted(row))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 실패 글을 건너뛰는 것은 네 조건이 모두 맞을 때뿐이다 — 하나라도 아니면 실패 글이 선다.
+    #[test]
+    fn the_failure_post_is_skipped_only_when_everything_lines_up() {
+        assert!(skips_failure_post(Switch::On, true, true, false));
+        assert!(!skips_failure_post(Switch::Shadow, true, true, false));
+        assert!(!skips_failure_post(Switch::Off, true, true, false));
+        assert!(!skips_failure_post(Switch::On, false, true, false));
+        // 풀리는 때를 못 읽은 실패는 기다림이 아니다.
+        assert!(!skips_failure_post(Switch::On, true, false, false));
+        // 사람의 차례를 알리는 실패는 그 사람이 봐야 한다.
+        assert!(!skips_failure_post(Switch::On, true, true, true));
+        assert!(parse_line_only("on") && !parse_line_only("off"));
+        assert_eq!(super::super::switches::QUOTA_WAIT_LINE_ONLY.default, "off");
+        assert_eq!(Handled::LineOnly.name(), "line_only");
+    }
 
     #[test]
     fn the_registry_row_reads_the_same_words_as_the_switch() {

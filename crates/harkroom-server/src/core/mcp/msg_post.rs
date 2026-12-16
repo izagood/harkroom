@@ -1047,6 +1047,35 @@ pub async fn answer_fail(
         None => None,
     };
     let channel = f.args.channel.clone();
+    // 자격② 나머지 — 「대기 줄만」이 켜져 있으면 대기 줄을 먼저 세우고, **새로 섰을 때만** 실패 글을 건너뛴다. 도구 답은 그 대기 줄이다
+    // (러너는 답의 글 id·seq 를 읽는다). 이미 걸려 있었거나 줄을 못 세웠으면 아래 지금 길로 간다 — 실패 글이 그대로 선다.
+    let (line_only, line_only_trial) = crate::core::quota_wait::line_only_for(Some(&me.id));
+    if crate::core::quota_wait::skips_failure_post(
+        wait_mode,
+        line_only,
+        wait.is_some(),
+        hook.is_some(),
+    ) && let Some((w, root)) = wait.as_ref()
+    {
+        use crate::core::quota_wait::{Handled, Scheduled, on_event, schedule_line};
+        match schedule_line(st, &channel, root, &me.id, *w).await {
+            Ok(Scheduled::Posted(row)) => {
+                if let Some(out) = posted_result(&row, &[], "") {
+                    crate::core::measure::record(on_event(
+                        &me.id,
+                        &channel,
+                        root,
+                        Some(*w),
+                        Handled::LineOnly,
+                        line_only_trial,
+                    ));
+                    return Some(out);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("message.fail: quota wait line for {root} failed: {e}"),
+        }
+    }
     let out = post_full(
         st,
         me,

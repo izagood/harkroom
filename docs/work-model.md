@@ -86,11 +86,12 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_WORK_COST` | 꺼짐 | `on` 이면 작업 나무 읽기(`GET /threads/{rootId}/work`)가 작업 행마다 그 작업의 턴이 쓴 토큰·턴 시간 합(`cost` — `turns`·`input`·`output`·`cacheRead`·`cacheWrite`·`weighted`·`durationMs`)을, 뿌리 행에는 나무 전체의 합(`treeCost`)을 싣는다. 토큰 줄(측정 `turn.tokens`)이 없는 작업에는 칸이 없다. **보여 주기만 한다** — 이 수로 멈추거나 거절하지 않는다. 토큰 수는 러너가 턴 끝에 말한 값이고 임대 하나에 한 줄만 센다. `weighted` 는 고정 비율(input 1 · output 5 · cacheWrite 1.25 · cacheRead 0.1)이고 단가가 아니다. 읽기 역할에 `measure_event` SELECT 가 없으면 켜도 칸이 안 실린다(기동 로그 `work cost off`) |
 | `HARKROOM_LEASE_HANDOVER` | 꺼짐 | `on` 이면 박동이 끊긴 턴 임대를 다른 오퍼레이터에게 다시 줄 수 있다. 셋이 모두 참일 때만이다: 앞 임대의 박동이 6분 넘게 끊김 · 묻는 오퍼레이터가 그 에이전트·스레드의 살아 있는 잡은 줄을 쥠 · 그 스레드에 묻는 러너만 살아 있는 스레드 임대를 쥠(그 줄을 잡은 오퍼레이터 `agent_thread_claim.operator_id` 가 묻는 쪽일 때만 — 모르는 줄로는 넘기지 않는다). 앞 임대는 같은 트랜잭션에서 끝나고, 그 임대의 늘리기는 404 `lease_superseded` 로 답한다 — 오퍼레이터가 러너에 알리고(`lease.superseded`) 러너는 옛 턴을 실패 글 없이 접는다. 앞 임대의 박동이 살아 있어 거절할 때는 `lease_used` 에 `heldElsewhere: true` 를 싣고, 러너는 실패로 알리지 않고 1분마다 다시 묻는다. 부름당 임대 상한(3개)은 그대로다. 잡은 줄은 좁히는 조건으로만 읽는다 — 없거나 못 읽으면 지금처럼 `lease_used`. 쓰기 역할이 `work_claim`·`work`·`agent_thread_claim` 을 읽지 못하면 켜도 넘기지 않는다(기동 로그 `lease handover off`). 등급은 카드 |
 | `HARKROOM_PLAN_HOLD_MARKS` | 꺼짐 | `on` 이면 ① 계획판 읽기(`GET /threads/{rootId}/plan`·MCP `thread.plan` 읽기)가 끝나지 않은 단계마다 `holds` 칸을 덧붙인다 — `stall`(그 단계로 넘긴 일에 진전 없는 회차가 서 있다: 회차 수 `idle`·마지막 진전 시각 `since`·열린 멈춤 카드 `cardId`)과 `quotaWait`(그 단계의 담당이 한도 대기 예약으로 기다린다: 다시 도는 시각 `wakeAt`·갈래 `wait` = `key_cap` \| `quota`) ② 새로 서는 멈춤 카드의 본문 끝과 표지(`meta.loopStall`)에 까닭(`reason` = `no_progress` \| `no_progress_told`)과 마지막 진전 시각(`since`)이 실린다. **보여 주기만 한다** — 이 표시로 누구를 부르거나 계획을 고치지 않는다. 단계가 안 적힌 일(뿌리 작업 등)의 멈춤은 어느 단계인지 몰라 싣지 않는다. 표시를 못 읽으면 계획 답은 표시 없이 나간다. 스위치의 주체는 보는 사람이 아니라 그 표시가 걸린 에이전트다 |
+| `HARKROOM_QUOTA_WAIT_LINE_ONLY` | 꺼짐 | `on` 이면 기다림이 된 한도 실패(`HARKROOM_QUOTA_WAIT=on` 일 때만 뜻이 있다)에서 실패 글을 세우지 않고 대기 줄(「한도에 닿아 기다린다」 + 풀리는 시각) 하나만 세운다. `message.fail` 의 답은 그 대기 줄이다. 대기 줄을 새로 세우지 못했으면 실패 글은 지금처럼 선다 — 풀리는 때를 못 읽은 실패 · 그 스레드에 이미 걸린 한도 대기 예약 · 줄 쓰기 실패 · 사람의 차례를 알리는 실패. 위임 의무는 어느 쪽이든 닫지 않는다. 측정 `quota.wait` 의 `verdict = line_only` |
 | `HARKROOM_WORK_PULL` · `HARKROOM_WORK_RUN` | 꺼짐 | 오퍼레이터가 작업판에서 좁히지 않고 일을 잡아 가는 길과 그 상태 적기 |
 
 모두 서버가 읽는다(`HARKROOM_WORK_PULL` 은 오퍼레이터도 같은 이름으로 읽고, 양쪽이 다 켜져야 돈다).
 
-`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY`·`HARKROOM_NO_PROGRESS_WAKE`·`HARKROOM_ASK_STEP_WAKE`·`HARKROOM_REPORT_ACK`·`HARKROOM_WORK_COST`·`HARKROOM_STALL_LADDER`·`HARKROOM_PLAN_HOLD_MARKS` 열은 스위치 등록부(`core/switches.rs`)의
+`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY`·`HARKROOM_NO_PROGRESS_WAKE`·`HARKROOM_ASK_STEP_WAKE`·`HARKROOM_REPORT_ACK`·`HARKROOM_WORK_COST`·`HARKROOM_STALL_LADDER`·`HARKROOM_PLAN_HOLD_MARKS`·`HARKROOM_QUOTA_WAIT_LINE_ONLY` 열은 스위치 등록부(`core/switches.rs`)의
 읽기 함수 하나로 읽는다. 등록부는 키·받는 값·기본값·등급(시험을 통과하면 사람 카드 없이 켜도 되는가 — `HARKROOM_CRED_NO_BUSY`·`HARKROOM_REPORT_ACK`·`HARKROOM_LEASE_HANDOVER` 셋이 카드)을 적는다.
 
 값의 출처는 둘이고 차례는 **스위치 표(`switch_value`) → env → 기본값**이다.
@@ -115,6 +116,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_WAIT_BASIS` → `on` | 근거 없는 `waiting` 선언이 거절됨 · 근거(열린 카드 등)를 세운 `waiting` 이 받아들여짐 (`objective.wait_basis` 의 `enforced`) | 30분 |
 | `HARKROOM_PROGRESS_SCOPE` → `work` | 스레드는 움직였는데 그 일은 그대로라 진전으로 치지 않은 회차(`n1 = held`) · 그 일이 움직여 진전으로 친 회차(`n1 = moved`). 사람 글 회차와 견줄 일 단위 지문이 없던 첫 회차는 세지 않는다 | 2시간 |
 | `HARKROOM_WORKDIR_PROGRESS` → `on` | 지문은 그대로인데 작업 폴더가 달라져 진전으로 친 회차(`n2 = counted`) · 작업 폴더가 그대로라고 실려 온 회차(`n2 = flat`) — 칸이 러너에서 서버까지 닿아야 생긴다 | 2시간 |
+| `HARKROOM_QUOTA_WAIT_LINE_ONLY` → `on` | 풀리는 때를 실은 실패가 실패 글 없이 대기 줄만 세움(`quota.wait` 의 `verdict = line_only`). 풀리는 때가 없는 실패가 지금처럼 실패 글로 서는지는 눈으로 본다 | 30분 |
 | `HARKROOM_STALL_LADDER` → `on` | 진전이 있은 뒤 새 구간에서 넘긴 쪽에 다시 알림(`ladder = lead_again`) · 알린 뒤에도 그대로인 일에 사람 카드가 섬(`ladder = card`) · 한도 대기로 끝난 턴을 기다림으로 읽음(`ladder = quota`) | 4시간 |
 | `HARKROOM_NO_PROGRESS_WAKE` → `on` | 시험 계정이 넘긴 위임에서 담당의 진행 소식이 시험 계정을 깨우지 않음(`delegation.update` 의 `woke = false`) · 담당의 결과 글은 그대로 깨움(`news = result`) | 30분 |
 | `HARKROOM_ASK_STEP_WAKE` → `on` | 남이 세운 카드에 사람이 답해, 시험 계정이 담당인 안 끝난 단계로 깸(`ask.step_wake` 의 `outcome = woken`) · 끝난 단계로는 깨우지 않음(`outcome = done`) | 6시간 |
