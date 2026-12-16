@@ -229,4 +229,35 @@ async fn counts_only_delivered_wakes_without_a_turn_lease() {
             .unwrap(),
         0
     );
+
+    // ── 되돌린 깨움 따라가기 ── 임대가 처음 보인 뒤 한 창을 더 보고 한 줄(`turned`, 임대 수)을 적는다. 아무것도 고치지 않는다.
+    use harkroom_server::core::wake_redeliver::{FOLLOW_SETTLE_SECS, FollowEnd, follow_up};
+    let m7 = one(&admin, msg, &[&ch, &human]).await;
+    let w7 = wake(&admin, &idle, &m7, &ch, &m7, "delivered").await;
+    let mut ft = Tracker::default();
+    ft.note(&w7, t0);
+    let got = sweep_with(&admin, &mut ft, at, on).await.unwrap();
+    assert_eq!(got.resent, vec![w7.clone()]);
+    assert_eq!((got.followed, ft.following()), (0, 1));
+    // 임대가 없으면 기다린다.
+    assert!(
+        follow_up(&admin, &mut ft, at + Duration::from_secs(60))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    lease(&admin, "wr-t4", &idle, &op, &m7, &ch, &m7).await;
+    let seen = at + Duration::from_secs(100);
+    assert!(follow_up(&admin, &mut ft, seen).await.unwrap().is_empty());
+    assert_eq!(ft.following(), 1);
+    let done = follow_up(
+        &admin,
+        &mut ft,
+        seen + Duration::from_secs(FOLLOW_SETTLE_SECS),
+    )
+    .await
+    .unwrap();
+    assert_eq!(done, vec![(w7.clone(), FollowEnd::Turned, 1)]);
+    assert_eq!(ft.following(), 0);
+    assert_eq!(state(w7).await, "pending");
 }

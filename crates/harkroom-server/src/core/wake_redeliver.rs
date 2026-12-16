@@ -33,7 +33,20 @@ pub const TRACK_CAP: usize = 5000;
 /// 한 번에 판정하는 최대 수.
 pub const JUDGE_BATCH: usize = 200;
 /// 측정 종류 — `ref_id` 는 깨움 id, `value` 는 기다린 초, `detail` 에 `mode`·`outcome`·`tries`·`reason`·`threadBusy`·`liveTurns`.
+/// 되돌린 뒤를 따라가 적는 줄(`outcome` = `turned`·`no_turn`)은 `threadBusy`·`liveTurns` 대신 `leases`·`otherWakes` 를 싣는다.
 pub const KIND_WAKE_REDELIVER: &str = "wake.redeliver";
+/// 되돌린 깨움에 턴 임대가 처음 보인 뒤 이만큼 더 지켜보고 한 줄 적는다(초) — 그 사이 둘째 임대가 서면 `leases` 에 잡힌다.
+pub const FOLLOW_SETTLE_SECS: u64 = 90;
+/// 되돌린 뒤 이만큼 지나도 임대가 없으면 `no_turn` 한 줄을 적고 더 보지 않는다(초).
+pub const FOLLOW_GIVE_UP_SECS: u64 = 20 * 60;
+
+/// 되돌린 깨움의 뒤 — 그 (에이전트, 원인 글)의 턴 임대 수와, 같은 (에이전트, 원인 글)의 다른 깨움 행 수. 읽기뿐이다.
+pub const FOLLOW_SQL: &str = "select w.id::text, \
+            (select count(*) from secret_turn_lease l \
+              where l.agent_id = w.account_id and l.cause_message_id = w.message_id), \
+            (select count(*) from wake o \
+              where o.account_id = w.account_id and o.message_id = w.message_id and o.id <> w.id) \
+       from wake w where w.id = any($1::uuid[])";
 
 /// 판정 — `$1` 의 깨움 가운데 아직 `delivered` 이고 그 (에이전트, 원인 글)의 턴 임대가 없는 것.
 pub const JUDGE_SQL: &str = "select w.id::text, w.account_id::text, w.channel_id::text, w.thread_root_id::text, w.reason, \
@@ -155,12 +168,60 @@ pub struct Missed {
     pub fresh: bool,
 }
 
+/// 되돌린 깨움 하나를 따라가는 줄 — 턴이 실제로 섰는지, 몇 번 섰는지를 본다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Follow {
+    /// 마지막으로 되돌린 때.
+    pub resent_at: Instant,
+    /// 턴 임대가 처음 보인 때.
+    pub lease_seen_at: Option<Instant>,
+    /// 되돌린 수.
+    pub tries: u32,
+    pub account_id: String,
+    pub channel_id: Option<String>,
+    pub thread_root_id: Option<String>,
+    pub reason: String,
+    /// 시험 값으로 되돌린 것인가.
+    pub trial: bool,
+}
+
+/// 따라가던 깨움의 결말.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FollowEnd {
+    /// 턴 임대가 섰고 [`FOLLOW_SETTLE_SECS`] 를 더 지켜봤다.
+    Turned,
+    /// [`FOLLOW_GIVE_UP_SECS`] 안에 임대가 서지 않았다.
+    NoTurn,
+}
+
+impl FollowEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FollowEnd::Turned => "turned",
+            FollowEnd::NoTurn => "no_turn",
+        }
+    }
+}
+
+/// 따라가기 판정(순수) — `leases` 는 지금 그 (에이전트, 원인 글)의 턴 임대 수. 임대를 처음 봤으면 `f.lease_seen_at` 을 적는다.
+pub fn follow_step(f: &mut Follow, leases: i64, now: Instant) -> Option<FollowEnd> {
+    if leases > 0 {
+        let seen = *f.lease_seen_at.get_or_insert(now);
+        return (now.saturating_duration_since(seen) >= Duration::from_secs(FOLLOW_SETTLE_SECS))
+            .then_some(FollowEnd::Turned);
+    }
+    (now.saturating_duration_since(f.resent_at) >= Duration::from_secs(FOLLOW_GIVE_UP_SECS))
+        .then_some(FollowEnd::NoTurn)
+}
+
 /// ack 시각을 쥐는 판 — 깨움 전달 일꾼 하나가 혼자 쓴다.
 #[derive(Debug, Default)]
 pub struct Tracker {
     acked: HashMap<String, Instant>,
     /// 깨움 → (되돌린 수, 줄 섬으로 미룬 수). 되돌렸거나 미룬 깨움만 있다 — 끝난 깨움은 [`Tracker::forget`] 이 뺀다.
     counts: HashMap<String, (u32, u32)>,
+    /// 되돌린 깨움 → 따라가는 줄. ack 와 상관없이 훑을 때마다 본다 — 결말을 적으면 뺀다.
+    followups: HashMap<String, Follow>,
 }
 
 impl Tracker {
@@ -211,6 +272,38 @@ impl Tracker {
     /// 끝난 깨움의 수를 버린다.
     pub fn forget(&mut self, wake_id: &str) {
         self.counts.remove(wake_id);
+    }
+
+    /// 되돌린 깨움을 따라가기 시작한다. 이미 따라가는 깨움이면 되돌린 때와 수만 고친다(임대를 본 때는 지킨다).
+    /// 상한을 넘으면 새 깨움은 따라가지 않는다.
+    pub fn follow(&mut self, m: &Missed, tries: u32, trial: bool, at: Instant) {
+        if let Some(f) = self.followups.get_mut(&m.wake_id) {
+            f.resent_at = at;
+            f.tries = tries;
+            f.trial |= trial;
+            return;
+        }
+        if self.followups.len() >= TRACK_CAP {
+            return;
+        }
+        self.followups.insert(
+            m.wake_id.clone(),
+            Follow {
+                resent_at: at,
+                lease_seen_at: None,
+                tries,
+                account_id: m.account_id.clone(),
+                channel_id: m.channel_id.clone(),
+                thread_root_id: m.thread_root_id.clone(),
+                reason: m.reason.clone(),
+                trial,
+            },
+        );
+    }
+
+    /// 따라가는 깨움 수.
+    pub fn following(&self) -> usize {
+        self.followups.len()
     }
 
     /// 수를 쥔 깨움 수.
@@ -291,11 +384,86 @@ pub fn event(
     }
 }
 
+/// 따라가던 깨움의 결말 한 줄 — `secs` 는 되돌린 뒤 임대가 처음 보일 때까지(`no_turn` 은 지켜본 시간).
+pub fn follow_event(
+    wake_id: &str,
+    f: &Follow,
+    end: FollowEnd,
+    leases: i64,
+    other_wakes: i64,
+    secs: u64,
+) -> super::measure::Event {
+    let mut detail = json!({
+        "mode": "on",
+        "outcome": end.as_str(),
+        "tries": f.tries,
+        "reason": f.reason,
+        "leases": leases,
+        "otherWakes": other_wakes,
+    });
+    if f.trial {
+        detail[super::switch_trial::TRIAL_MARK] = json!(true);
+    }
+    super::measure::Event {
+        kind: KIND_WAKE_REDELIVER,
+        account_id: Some(f.account_id.clone()),
+        channel_id: f.channel_id.clone(),
+        thread_root_id: f.thread_root_id.clone(),
+        ref_id: Some(wake_id.to_owned()),
+        value: Some(secs as i64),
+        detail: Some(detail),
+    }
+}
+
+/// 따라가는 깨움을 한 번 본다 — 결말이 난 것은 한 줄 적고 뺀다. 아무것도 고치지 않는다. 돌려주는 것은 적은 결말들.
+pub async fn follow_up(
+    pool: &PgPool,
+    tracker: &mut Tracker,
+    now: Instant,
+) -> Result<Vec<(String, FollowEnd, i64)>, sqlx::Error> {
+    if tracker.followups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<String> = tracker
+        .followups
+        .keys()
+        .take(JUDGE_BATCH)
+        .cloned()
+        .collect();
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(FOLLOW_SQL)
+        .bind(&ids)
+        .fetch_all(pool)
+        .await?;
+    let seen: HashMap<String, (i64, i64)> = rows.into_iter().map(|r| (r.0, (r.1, r.2))).collect();
+    let mut out = Vec::new();
+    for id in ids {
+        let Some((leases, others)) = seen.get(&id).copied() else {
+            // 깨움 행이 없어졌다 — 더 볼 것이 없다.
+            tracker.followups.remove(&id);
+            continue;
+        };
+        let Some(f) = tracker.followups.get_mut(&id) else {
+            continue;
+        };
+        let Some(end) = follow_step(f, leases, now) else {
+            continue;
+        };
+        let until = f.lease_seen_at.unwrap_or(now);
+        let secs = until.saturating_duration_since(f.resent_at).as_secs();
+        super::measure::record(follow_event(&id, f, end, leases, others, secs));
+        tracker.followups.remove(&id);
+        out.push((id, end, leases));
+    }
+    Ok(out)
+}
+
 /// 한 번 훑은 결과.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Swept {
     /// 걸린 수(기록한 줄 수).
     pub missed: usize,
+    /// 따라가던 깨움 가운데 이번에 결말을 적은 수.
+    pub followed: usize,
     /// `pending` 으로 되돌린 깨움 — 전달 일꾼이 이 깨움의 「보낸 쌍」을 버려야 다시 보낸다.
     pub resent: Vec<String>,
 }
@@ -328,7 +496,12 @@ pub async fn sweep(
         for id in tracker.take_due(now, Duration::from_secs(REDELIVER_AFTER_SECS)) {
             tracker.forget(&id);
         }
-        return Ok(Swept::default());
+        // 이미 되돌린 깨움의 결말은 스위치가 꺼진 뒤에도 마저 적는다(읽기뿐이고 되돌린 것이 없으면 읽지도 않는다).
+        let followed = follow_up(pool, tracker, now).await?.len();
+        return Ok(Swept {
+            followed,
+            ..Swept::default()
+        });
     }
     sweep_with(pool, tracker, now, |account_id| {
         let t = super::switches::read_traced(&super::switches::WAKE_REDELIVER, Some(account_id));
@@ -358,6 +531,7 @@ pub async fn sweep_with(
             Verdict::Resend => match revert(pool, &m.wake_id).await {
                 Ok(1) => {
                     tracker.resent(&m.wake_id);
+                    tracker.follow(m, tries + 1, trial, now);
                     out.resent.push(m.wake_id.clone());
                     open.insert(m.wake_id.clone());
                 }
@@ -389,6 +563,7 @@ pub async fn sweep_with(
             tracker.forget(id);
         }
     }
+    out.followed = follow_up(pool, tracker, now).await?.len();
     Ok(out)
 }
 
@@ -562,6 +737,63 @@ mod tests {
         assert_eq!(t.len(), TRACK_CAP);
         assert!(t.counted() <= TRACK_CAP);
         assert!(t.take_due(t0, Duration::ZERO).len() <= JUDGE_BATCH);
+    }
+
+    /// 되돌린 깨움은 임대가 처음 보인 뒤 한 창을 더 지켜보고 한 줄, 끝내 안 서면 `no_turn` 한 줄이다.
+    #[test]
+    fn follow_waits_a_window_after_the_first_lease() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut t = Tracker::default();
+        let m = missed(false, 0, true);
+        t.follow(&m, 1, true, t0);
+        // 다시 되돌려도 줄은 하나이고 수와 때만 바뀐다.
+        t.follow(&m, 2, false, t0 + s(100));
+        assert_eq!(t.following(), 1);
+        let mut f = t.followups["w"].clone();
+        assert_eq!((f.tries, f.trial, f.resent_at), (2, true, t0 + s(100)));
+        assert_eq!(follow_step(&mut f, 0, t0 + s(200)), None);
+        assert_eq!(follow_step(&mut f, 1, t0 + s(210)), None);
+        assert_eq!(f.lease_seen_at, Some(t0 + s(210)));
+        assert_eq!(follow_step(&mut f, 2, t0 + s(299)), None);
+        assert_eq!(
+            follow_step(&mut f, 2, t0 + s(210 + FOLLOW_SETTLE_SECS)),
+            Some(FollowEnd::Turned)
+        );
+        let mut g = t.followups["w"].clone();
+        assert_eq!(
+            follow_step(&mut g, 0, t0 + s(100 + FOLLOW_GIVE_UP_SECS - 1)),
+            None
+        );
+        assert_eq!(
+            follow_step(&mut g, 0, t0 + s(100 + FOLLOW_GIVE_UP_SECS)),
+            Some(FollowEnd::NoTurn)
+        );
+        // 줄: 임대 수와 같은 글의 다른 깨움 수를 싣고, 글 내용은 싣지 않는다.
+        let d = follow_event("w", &f, FollowEnd::Turned, 1, 0, 110)
+            .detail
+            .unwrap();
+        assert_eq!(
+            (d["outcome"].as_str(), d["mode"].as_str()),
+            (Some("turned"), Some("on"))
+        );
+        assert_eq!(
+            (d["leases"].as_i64(), d["otherWakes"].as_i64()),
+            (Some(1), Some(0))
+        );
+        assert_eq!(d["tries"], 2);
+        assert_eq!(d[crate::core::switch_trial::TRIAL_MARK], true);
+        assert!(FOLLOW_SQL.starts_with("select "));
+        for w in ["update ", "insert ", "delete ", "inbox"] {
+            assert!(!FOLLOW_SQL.contains(w), "{w}");
+        }
+        // 상한을 넘으면 새 깨움은 따라가지 않는다.
+        for i in 0..TRACK_CAP + 5 {
+            let mut x = missed(false, 0, true);
+            x.wake_id = format!("f{i}");
+            t.follow(&x, 1, false, t0);
+        }
+        assert_eq!(t.following(), TRACK_CAP);
     }
 
     #[test]

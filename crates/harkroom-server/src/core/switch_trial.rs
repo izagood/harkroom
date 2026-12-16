@@ -376,20 +376,30 @@ pub const LOOP_DEADLINE_SECS: i64 = 2 * 3600;
 pub const PERSON_DEADLINE_SECS: i64 = MAX_DEADLINE_SECS;
 
 /// R2(`HARKROOM_WAKE_REDELIVER=on`)의 통과 조건 — 시험 계정에게 간 깨움이 받았다는 답 뒤에도 턴 임대 없이 남아 한 번 되돌려졌다
-/// ([`super::wake_redeliver::event`] 의 `outcome = resent`). 같은 깨움으로 턴이 두 번 서지 않았는지는 측정 줄로 못 세어 각본에 둔다.
-const WAKE_REDELIVER_ON: &[Criterion] = &[Criterion {
-    name: "missed_wake_resent",
-    kind: super::wake_redeliver::KIND_WAKE_REDELIVER,
-    detail: Some(("outcome", "resent")),
-    min: 1,
-}];
+/// ([`super::wake_redeliver::event`] 의 `outcome = resent`) — 그리고 되돌린 깨움에 턴 임대가 **정확히 하나** 섰다
+/// ([`super::wake_redeliver::follow_event`] 의 `leases = 1`, `turned` 줄에만 이 값이 실린다: 임대가 처음 보인 뒤 한 창을 더 본 수다).
+const WAKE_REDELIVER_ON: &[Criterion] = &[
+    Criterion {
+        name: "missed_wake_resent",
+        kind: super::wake_redeliver::KIND_WAKE_REDELIVER,
+        detail: Some(("outcome", "resent")),
+        min: 1,
+    },
+    Criterion {
+        name: "resent_wake_got_one_turn_lease",
+        kind: super::wake_redeliver::KIND_WAKE_REDELIVER,
+        detail: Some(("leases", "1")),
+        min: 1,
+    },
+];
 
 const WAKE_REDELIVER_SCRIPT: &str = "Before opening: wake delivery is on at startup (no `wake redeliver off` line) and measurements are recorded. \
 The test agent must be assigned to a device whose operator is connected and answers wake frames, while nothing on that device will start its turn: \
 no runner for the test agent is running and the device is not set to start one on a wake (for example, the agent is not a pool agent there and its runner has been stopped). \
 1) Call the test agent once in a new test thread and leave it alone - about two minutes after the call the server must put that wake back and send the frame again. \
-2) Then start the test agent's runner and let the turn run. Check by eye that the thread got exactly one turn for that call (one answer, no second run), \
-and stop the trial by hand if a second turn appears. A wake whose thread or agent is already running a turn is treated as queued and is never put back, so do not run anything else for the test agent during the trial.";
+2) Then start the test agent's runner and let the turn run. About 90 seconds after its turn lease first appears the server writes one `turned` line \
+with the number of turn leases issued for that call (`leases`) - the trial passes only on `leases = 1`. Also check by eye that the thread got exactly one turn \
+(one answer, no second run), and stop the trial by hand if a second turn appears. A wake whose thread or agent is already running a turn is treated as queued and is never put back, so do not run anything else for the test agent during the trial.";
 
 /// 시험할 수 있는 (스위치, 값)의 통과 조건.
 /// 줄을 더할 때는 `key` 가 등록부에 있고 `target` 이 받는 값이고 조건이 하나 이상이어야 한다(시험이 본다) — 그리고 그 스위치를
