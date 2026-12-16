@@ -271,20 +271,21 @@ pub(crate) async fn create(
         // F3′: 스위치가 `on` 이면 같은 계획 단계(둘 다 단계 없음 포함)의 앞 의무만 대체한다. 단계가 다르면 둘 다 열린 채 둔다.
         if v2 && d != lead_id {
             // DQ1 그림자 — 대체되기 직전의 앞 의무(열림·보고됨, 턴이 돌고 있었나)를 다른 연결로 읽어 둔다. 꺼져 있으면 읽지 않는다.
-            let peeked = super::delegation_queue::peek(thread_root_id, d, lead_id).await;
+            let queue = super::delegation_queue::mode_for(d);
+            let peeked = super::delegation_queue::peek(queue, thread_root_id, d, lead_id).await;
             let closed: Vec<String> = sqlx::query_scalar(s.supersede.as_str())
                 .bind(thread_root_id)
                 .bind(d)
                 .bind(&id)
                 .bind(lead_id)
-                .bind(super::delegation_queue::same_step_only())
+                .bind(queue.same_step)
                 .bind(plan.plan_step_id)
                 .fetch_all(&mut *conn)
                 .await?;
             // A1 측정 — 위임 결말(새 위임이 앞 의무를 대체). 기록만.
             super::measure::delegation_outcomes(&closed, "closed", Some("superseded"));
             // DQ1 그림자 — 실제로 대체된 앞 의무마다 한 줄. 기록만.
-            super::delegation_queue::note(&peeked, &closed, d, thread_root_id);
+            super::delegation_queue::note(queue, &peeked, &closed, d, thread_root_id);
             // D1 그림자 — 대체된 앞 의무의 하위 작업을 접는다. 이 tx 밖(다른 연결)에서 돈다. 기록만.
             super::work_shadow::delegation_closed(&closed, Some(d), "closed", Some("superseded"));
             if !closed.is_empty() {

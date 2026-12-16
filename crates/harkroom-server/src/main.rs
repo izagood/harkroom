@@ -6701,17 +6701,17 @@ async fn enable_path_wait(pool: &sqlx::PgPool) {
 }
 
 /// DQ1 그림자 — 같은 담당을 다시 불러 앞 의무가 대체될 때 「열린 의무였나·턴이 돌고 있었나」를 기록만 한다
-/// (`core/delegation_queue.rs`). 스위치가 꺼져 있거나 권한이 모자라면 켜지 않는다 — 위임은 그대로 선다.
+/// (`core/delegation_queue.rs`). 권한이 모자라면 기록하지 않는다 — 위임은 그대로 선다. 스위치(등록부 `HARKROOM_DELEGATION_QUEUE`)는
+/// 부름마다 읽는다(스위치 표로 실행 중에 바뀔 수 있어 기동 때 가르지 않는다).
 async fn enable_delegation_queue(pool: &sqlx::PgPool) {
     use harkroom_server::core::delegation_queue;
-    if !delegation_queue::switch_from_env() {
-        return;
-    }
     match write::missing_in(pool, delegation_queue::DELEGATION_QUEUE_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
             eprintln!(
-                "front: delegation queue shadow on (same-step supersede: {})",
-                delegation_queue::same_step_only()
+                "front: delegation queue record ready (switch now: {})",
+                harkroom_server::core::switches::read(
+                    &harkroom_server::core::switches::DELEGATION_QUEUE
+                )
             );
             delegation_queue::enable(pool.clone());
         }

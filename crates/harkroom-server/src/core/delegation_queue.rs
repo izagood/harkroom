@@ -2,9 +2,11 @@
 //! ([`super::delegate_write::create`]). 그때 닫힌 앞 의무가 **아직 열려 있었는지**(보고 전)와 **그 담당의 턴이 돌고 있었는지**를
 //! **기록만** 한다. 대체는 그대로 일어난다 — 이 모듈은 아무것도 고치지 않고 응답도 바꾸지 않는다.
 //!
-//! - 스위치 `HARKROOM_DELEGATION_QUEUE`(`shadow`·`on` 이면 켬, 없으면 꺼짐). 두 값 모두 이 기록을 남긴다.
+//! - 스위치 `HARKROOM_DELEGATION_QUEUE`(`shadow`·`on` 이면 켬, 없으면 꺼짐). 두 값 모두 이 기록을 남긴다. 스위치 등록부
+//!   ([`super::switches::DELEGATION_QUEUE`])로 읽는다 — 주체는 **담당**이다([`mode_for`]).
+//!   `on` 이면 단계가 달라 열어 둔 앞 의무도 한 줄 적는다(`detail.queue = kept`, 대체한 것은 `replaced`).
 //!   F3′: `on` 이면 대체 규칙도 바뀐다 — 앞 의무와 새 부름이 **같은 계획 단계**(둘 다 단계 없음 포함)일 때만 대체하고, 단계가 다르면
-//!   앞 의무를 열어 둔다([`same_step_only`]). `shadow`·꺼짐이면 지금처럼 단계와 상관없이 대체한다.
+//!   앞 의무를 열어 둔다([`Mode::same_step`]). `shadow`·꺼짐이면 지금처럼 단계와 상관없이 대체한다.
 //! - 이미 보고된(`reported`) 의무는 스위치와 상관없이 대체하지 않는다 — 끝난 일의 결말(`reported`)을 `superseded` 로 덮지 않는다.
 //!   그런 의무는 위임자가 닫는다(시간으로 닫던 자동 닫힘 idle·max_age 는 걷었다).
 //! - 읽는 때: 대체 문장 **직전**, 위임 tx 밖의 다른 연결로([`peek`]). tx 연결로 읽지 않는다 — 읽기가 실패해도 위임 쓰기가
@@ -14,7 +16,7 @@
 //!   `detail.prev` 는 `open`(줄 세웠다면 남았을 의무)·`reported`(끝난 일이라 지금처럼 닫을 의무).
 //! - 「턴이 돌고 있었다」는 둘로 적는다: `turnLive` 는 그 앞 위임 글이 원인인 산 턴 임대, `threadBusy` 는 그 담당의 그 스레드
 //!   임대가 살아 있는지(원인 글이 다른 턴까지 잡는다).
-//! - 권한([`DELEGATION_QUEUE_PRIVILEGES`])이 없으면 켜지 않는다. 기록은 측정([`super::measure`])이 켜져 있을 때만 남는다.
+//! - 권한([`DELEGATION_QUEUE_PRIVILEGES`])이 없으면 기록하지 않는다(대체 규칙은 그대로 돈다). 기록은 측정([`super::measure`])이 켜져 있을 때만 남는다.
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::OnceLock;
@@ -70,10 +72,6 @@ pub fn parse_switch(raw: Option<&str>) -> bool {
     )
 }
 
-pub fn switch_from_env() -> bool {
-    parse_switch(crate::env_once::get(&crate::env_once::DELEGATION_QUEUE))
-}
-
 /// F3′ 스위치(순수) — `on`(대소문자·앞뒤 공백 무시)일 때만 「같은 계획 단계일 때만 대체」. `shadow`·그 밖의 값·없음은 거짓.
 pub fn parse_same_step(raw: Option<&str>) -> bool {
     matches!(
@@ -82,10 +80,35 @@ pub fn parse_same_step(raw: Option<&str>) -> bool {
     )
 }
 
-/// 대체 문장의 `$5` — 켜져 있으면 앞 의무의 단계가 새 부름의 단계(`$6`)와 같을 때만 대체한다. 기록 켜짐(권한)과 따로 본다 —
-/// 대체 문장은 위임 tx 의 연결로 돌고 새 권한이 필요 없다.
-pub fn same_step_only() -> bool {
-    parse_same_step(crate::env_once::get(&crate::env_once::DELEGATION_QUEUE))
+/// 한 부름에 유효한 스위치 값.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Mode {
+    /// 기록하는가(`shadow`·`on`).
+    pub record: bool,
+    /// 대체 문장의 `$5` — 참이면 앞 의무의 단계가 새 부름의 단계(`$6`)와 같을 때만 대체한다(`on`). 기록 켜짐(권한)과 따로 본다 —
+    /// 대체 문장은 위임 tx 의 연결로 돌고 새 권한이 필요 없다.
+    pub same_step: bool,
+    /// 값이 시험 범위 줄에서 왔는가 — 참이면 측정 줄에 시험 표지를 붙인다.
+    pub trial: bool,
+}
+
+/// 스위치 글자 → [`Mode`](순수).
+pub fn mode_of(value: &str, trial: bool) -> Mode {
+    Mode {
+        record: parse_switch(Some(value)),
+        same_step: parse_same_step(Some(value)),
+        trial,
+    }
+}
+
+/// 그 담당의 의무에 유효한 값([`super::switches::read_traced`]). 이 스위치가 바꾸는 것은 담당이 쥔 앞 의무가 닫히느냐라 주체는
+/// 담당이다 — `delegate_id` 는 서버가 부름 대상에서 풀어낸 계정 id 다.
+pub fn mode_for(delegate_id: &str) -> Mode {
+    let r = super::switches::read_traced(
+        &super::switches::DELEGATION_QUEUE,
+        super::channels::is_uuid(delegate_id).then_some(delegate_id),
+    );
+    mode_of(r.value, r.trial)
 }
 
 /// 대체되기 직전의 앞 의무 하나.
@@ -131,7 +154,10 @@ pub async fn peek_with(
 }
 
 /// 대체 문장 직전에 부른다. 꺼져 있으면 읽지 않고 빈 목록. 실패·시간 초과는 종류만 로그에 남기고 빈 목록(위임은 그대로 선다).
-pub async fn peek(thread_root_id: &str, delegate_id: &str, lead_id: &str) -> Vec<Prev> {
+pub async fn peek(mode: Mode, thread_root_id: &str, delegate_id: &str, lead_id: &str) -> Vec<Prev> {
+    if !mode.record {
+        return Vec::new();
+    }
     let Some(pool) = POOL.get() else {
         return Vec::new();
     };
@@ -152,8 +178,37 @@ pub async fn peek(thread_root_id: &str, delegate_id: &str, lead_id: &str) -> Vec
     }
 }
 
-/// 측정 한 줄 — 글 내용은 싣지 않는다.
+/// 측정 한 줄 — 글 내용은 싣지 않는다. 그림자 값으로 대체된 앞 의무의 줄이다.
 pub fn event(p: &Prev, delegate_id: &str, thread_root_id: &str) -> super::measure::Event {
+    event_for(
+        p,
+        delegate_id,
+        thread_root_id,
+        mode_of("shadow", false),
+        false,
+    )
+}
+
+/// 측정 한 줄 — `on` 이면 `mode = on` 과 `queue`(`replaced` 대체함 · `kept` 단계가 달라 열어 둠)를, 시험 값이면 시험 표지를 싣는다.
+pub fn event_for(
+    p: &Prev,
+    delegate_id: &str,
+    thread_root_id: &str,
+    mode: Mode,
+    kept: bool,
+) -> super::measure::Event {
+    let mut detail = json!({
+        "mode": if mode.same_step { "on" } else { "shadow" },
+        "prev": if p.open { "open" } else { "reported" },
+        "turnLive": p.turn_live,
+        "threadBusy": p.thread_busy,
+    });
+    if mode.same_step {
+        detail["queue"] = json!(if kept { "kept" } else { "replaced" });
+    }
+    if mode.trial {
+        detail[super::switch_trial::TRIAL_MARK] = json!(true);
+    }
     super::measure::Event {
         kind: KIND_DELEGATION_QUEUE,
         account_id: Some(delegate_id.to_owned()),
@@ -161,13 +216,16 @@ pub fn event(p: &Prev, delegate_id: &str, thread_root_id: &str) -> super::measur
         thread_root_id: Some(thread_root_id.to_owned()),
         ref_id: Some(p.delegation_id.clone()),
         value: Some(p.age_secs),
-        detail: Some(json!({
-            "mode": "shadow",
-            "prev": if p.open { "open" } else { "reported" },
-            "turnLive": p.turn_live,
-            "threadBusy": p.thread_busy,
-        })),
+        detail: Some(detail),
     }
+}
+
+/// 직전에 읽은 **열린** 앞 의무 가운데 대체가 닫지 않은 것 — 같은 단계만 대체할 때 단계가 달라 남은 의무다.
+pub fn kept<'a>(peeked: &'a [Prev], closed: &[String]) -> Vec<&'a Prev> {
+    peeked
+        .iter()
+        .filter(|p| p.open && !closed.contains(&p.delegation_id))
+        .collect()
 }
 
 /// 직전에 읽은 것 가운데 대체가 실제로 닫은 것(`closed` = 위임 id)만 고른다.
@@ -178,11 +236,39 @@ pub fn replaced<'a>(peeked: &'a [Prev], closed: &[String]) -> Vec<&'a Prev> {
         .collect()
 }
 
-/// 대체 문장 뒤에 부른다 — 실제로 닫힌 앞 의무마다 측정 줄을 남긴다. 기다리지 않는다.
-pub fn note(peeked: &[Prev], closed: &[String], delegate_id: &str, thread_root_id: &str) {
-    for p in replaced(peeked, closed) {
-        super::measure::record(event(p, delegate_id, thread_root_id));
+/// 대체 문장 뒤에 부른다 — 실제로 닫힌 앞 의무마다, 그리고 `on` 이면 단계가 달라 열어 둔 앞 의무마다 측정 줄을 남긴다. 기다리지 않는다.
+pub fn note(
+    mode: Mode,
+    peeked: &[Prev],
+    closed: &[String],
+    delegate_id: &str,
+    thread_root_id: &str,
+) {
+    for e in events(mode, peeked, closed, delegate_id, thread_root_id) {
+        super::measure::record(e);
     }
+}
+
+/// [`note`] 가 남길 줄(순수).
+pub fn events(
+    mode: Mode,
+    peeked: &[Prev],
+    closed: &[String],
+    delegate_id: &str,
+    thread_root_id: &str,
+) -> Vec<super::measure::Event> {
+    let mut out: Vec<_> = replaced(peeked, closed)
+        .into_iter()
+        .map(|p| event_for(p, delegate_id, thread_root_id, mode, false))
+        .collect();
+    if mode.same_step {
+        out.extend(
+            kept(peeked, closed)
+                .into_iter()
+                .map(|p| event_for(p, delegate_id, thread_root_id, mode, true)),
+        );
+    }
+    out
 }
 
 #[cfg(test)]
@@ -220,6 +306,48 @@ mod tests {
             assert!(!parse_same_step(Some(off)), "{off}");
         }
         assert!(!parse_same_step(None));
+    }
+
+    /// `on` 이면 대체한 줄과 단계가 달라 열어 둔 줄을 가른다. `shadow` 는 옛 줄 그대로이고 열어 둔 줄이 없다. 보고된 앞 의무는 어느 쪽도 아니다.
+    #[test]
+    fn on_mode_marks_replaced_and_kept_and_shadow_stays_as_before() {
+        let peeked = [prev("a", true), prev("b", true), prev("r", false)];
+        let closed = vec!["a".to_owned()];
+        let on = events(mode_of("on", true), &peeked, &closed, "agent", "root");
+        let cells: Vec<(String, String, bool)> = on
+            .iter()
+            .map(|e| {
+                let d = e.detail.as_ref().unwrap();
+                (
+                    e.ref_id.clone().unwrap(),
+                    d["queue"].as_str().unwrap().to_owned(),
+                    d["trial"] == json!(true) && d["mode"] == "on",
+                )
+            })
+            .collect();
+        assert_eq!(
+            cells,
+            [
+                ("a".to_owned(), "replaced".to_owned(), true),
+                ("b".to_owned(), "kept".to_owned(), true)
+            ]
+        );
+        assert!(on.iter().all(|e| e.account_id.as_deref() == Some("agent")));
+        let plain = events(mode_of("on", false), &peeked, &closed, "agent", "root");
+        assert!(
+            plain
+                .iter()
+                .all(|e| e.detail.as_ref().unwrap().get("trial").is_none())
+        );
+        let shadow = events(mode_of("shadow", false), &peeked, &closed, "agent", "root");
+        assert_eq!(shadow.len(), 1);
+        assert_eq!(
+            shadow[0].detail.clone().unwrap(),
+            json!({ "mode": "shadow", "prev": "open", "turnLive": true, "threadBusy": false })
+        );
+        assert_eq!(mode_of("off", false), Mode::default());
+        assert!(mode_of("shadow", false).record && !mode_of("shadow", false).same_step);
+        assert!(mode_of(" ON ", false).record && mode_of(" ON ", false).same_step);
     }
 
     #[test]
