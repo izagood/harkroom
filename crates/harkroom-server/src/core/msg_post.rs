@@ -1263,6 +1263,9 @@ pub(crate) async fn post_tx(
             root,
             &id,
             origin.system,
+            author_is_agent,
+            origin.closes_delegation,
+            implicit && st.implicit_ok,
             &mut notified_set,
         )
         .await?;
@@ -1818,6 +1821,8 @@ async fn thread_reply(
 
 /// TS 의 DM 알림 — 작성자 말고 그 방의 멤버 중 아직 안 받은 계정에게 `dm`. 에이전트면 `thread_reply` 와 같은 호출 게이트
 /// (via mention, 호출자 = 작성자, 회신권 스레드 = 머리 또는 없음)를 지나야 하고, 사람은 facts 에 없어 그대로 받는다.
+/// 에이전트가 쓴 글이 에이전트 상대에게 가는 것은 [`super::agent_reply_wake::decide_dm`] 이 한 번 더 거른다(기본 꺼짐 = 그대로).
+#[allow(clippy::too_many_arguments)]
 async fn dm_notify(
     conn: &mut sqlx::PgConnection,
     channel: &str,
@@ -1825,6 +1830,9 @@ async fn dm_notify(
     root: Option<&str>,
     message_id: &str,
     system_line: bool,
+    author_is_agent: bool,
+    result: bool,
+    call_log: bool,
     notified: &mut HashSet<String>,
 ) -> Result<(), sqlx::Error> {
     let peers: Vec<String> = sqlx::query_scalar(sql().dm_peers.as_str())
@@ -1850,6 +1858,15 @@ async fn dm_notify(
                 reply_grant_thread_id: root,
             };
             if !invoke_gate::may_invoke(conn, f, &ctx).await? {
+                continue;
+            }
+            // V8 덧붙임 — 에이전트 글 · 에이전트 상대: 스위치(`HARKROOM_NO_AGENT_DM_WAKE`)가 켜져 있으면 깨우지 않는다. 꺼져 있으면 읽지 않는다.
+            if author_is_agent
+                && !super::agent_reply_wake::decide_dm(
+                    conn, &p, author, channel, root, message_id, result, call_log,
+                )
+                .await?
+            {
                 continue;
             }
         }
