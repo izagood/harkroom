@@ -103,6 +103,7 @@ pub mod turn_review_record;
 pub mod turn_secrets;
 pub mod turn_slot_ledger;
 pub mod turn_slots;
+pub mod turn_tool_hide;
 pub mod turn_uploads;
 pub mod update;
 pub mod usage_meter;
