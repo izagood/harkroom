@@ -95,7 +95,7 @@ impl Env {
     async fn plain_shape(&self, root: &str, owner: &str, author: &str) -> Shape {
         let duty = self.read(DUTY_SQL, root, owner, author).await;
         let called = !duty && self.read(CALLED_SQL, root, owner, author).await;
-        Shape::of(false, duty, called)
+        Shape::of(false, false, duty, called)
     }
 }
 

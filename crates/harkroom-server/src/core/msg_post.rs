@@ -1248,6 +1248,7 @@ pub(crate) async fn post_tx(
                 author_is_agent,
                 origin.closes_delegation,
                 implicit && st.implicit_ok,
+                ask_to,
                 &mut notified_set,
             )
             .await?
@@ -1266,6 +1267,7 @@ pub(crate) async fn post_tx(
             author_is_agent,
             origin.closes_delegation,
             implicit && st.implicit_ok,
+            ask_to,
             &mut notified_set,
         )
         .await?;
@@ -1776,6 +1778,7 @@ async fn thread_reply(
     author_is_agent: bool,
     result: bool,
     call_log: bool,
+    ask_to: Option<&str>,
     notified: &mut HashSet<String>,
 ) -> Result<bool, sqlx::Error> {
     let row: Option<(Option<String>, bool)> = sqlx::query_as(sql().root_author.as_str())
@@ -1807,7 +1810,15 @@ async fn thread_reply(
         // V8 — 에이전트 답글 · 에이전트 머리 주인: 스위치(`HARKROOM_NO_AGENT_REPLY_WAKE`)가 켜져 있으면 깨우지 않는다. 꺼져 있으면 읽지 않는다.
         if author_is_agent
             && !super::agent_reply_wake::decide(
-                conn, &owner, author, channel, root, message_id, result, call_log,
+                conn,
+                &owner,
+                author,
+                channel,
+                root,
+                message_id,
+                result,
+                call_log,
+                ask_to == Some(owner.as_str()),
             )
             .await?
         {
@@ -1833,6 +1844,7 @@ async fn dm_notify(
     author_is_agent: bool,
     result: bool,
     call_log: bool,
+    ask_to: Option<&str>,
     notified: &mut HashSet<String>,
 ) -> Result<(), sqlx::Error> {
     let peers: Vec<String> = sqlx::query_scalar(sql().dm_peers.as_str())
@@ -1863,7 +1875,15 @@ async fn dm_notify(
             // V8 덧붙임 — 에이전트 글 · 에이전트 상대: 스위치(`HARKROOM_NO_AGENT_DM_WAKE`)가 켜져 있으면 깨우지 않는다. 꺼져 있으면 읽지 않는다.
             if author_is_agent
                 && !super::agent_reply_wake::decide_dm(
-                    conn, &p, author, channel, root, message_id, result, call_log,
+                    conn,
+                    &p,
+                    author,
+                    channel,
+                    root,
+                    message_id,
+                    result,
+                    call_log,
+                    ask_to == Some(p.as_str()),
                 )
                 .await?
             {

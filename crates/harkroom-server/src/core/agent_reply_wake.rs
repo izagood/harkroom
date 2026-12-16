@@ -8,9 +8,10 @@
 //! - 스위치 [`NO_AGENT_REPLY_WAKE`](`off`(기본) | `shadow` | `on`). 주체는 머리 주인(깨움을 받는 쪽)이다.
 //! - `off`: 아무것도 읽지 않고 예전 그대로 깨운다.
 //! - `shadow`: 예전 그대로 깨우고 꼴만 적는다([`KIND_AGENT_REPLY_WAKE`]).
-//! - `on`: 깨우지 않는다 — **하나만 남긴다**: 결과 글(`message.report`·`message.fail`)인데 그 작성자가 이 머리 주인에게서 받은
+//! - `on`: 깨우지 않는다 — **둘만 남긴다**: ① 결과 글(`message.report`·`message.fail`)인데 그 작성자가 이 머리 주인에게서 받은
 //!   열린(또는 보고된) 의무가 이 스레드에 없을 때([`Shape::ResultNoDuty`]). 그 글은 위임 길로 가지 않아 이 깨움이 유일한 길일 수 있다
-//!   (닫힌 위임에 늦게 온 보고 — 늦은 보고 길은 따로 켜야 듣는다).
+//!   (닫힌 위임에 늦게 온 보고 — 늦은 보고 길은 따로 켜야 듣는다). ② 받는 계정이 이 머리 주인인 카드(`message.ask` 의 `to`,
+//!   [`Shape::AskTo`]). `to` 는 부름 목록을 만들지 않고 카드 푸시는 사람에게만 가므로, 본문에 부름이 없는 카드는 이 깨움이 유일한 길이다.
 //! - **DM 방**은 같은 판정을 한 번 더 탄다([`decide_dm`], 스위치 [`NO_AGENT_DM_WAKE`]). DM 에서는 `thread_reply` 를 걷어도 바로 뒤의
 //!   `dm` 알림이 같은 상대를 깨우고, 머리 주인이 아닌 에이전트 상대도 에이전트 글마다 깬다. 주체는 깨움을 받는 상대이고 꼴·남기는 것은
 //!   같다(스레드 밖 글은 의무를 읽을 스레드가 없어 의무 없음으로 본다). 줄은 [`KIND_AGENT_DM_WAKE`] 로 따로 적는다.
@@ -76,6 +77,8 @@ pub fn dm_mode_for(peer: &str) -> (Mode, bool) {
 /// 답글의 꼴.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
+    /// 받는 계정이 이 깨움을 받는 쪽인 카드(`meta.ask.to.accountId`) — 다른 것보다 먼저 본다. 카드를 세운 쪽이 그 답을 기다린다.
+    AskTo,
     /// 결과 글이고 그 의무가 있다 — 닫으며(`delegation_done`) 또는 턴 끝 update 로 위임자에게 간다.
     ResultDuty,
     /// 결과 글인데 의무가 없다 — 위임 길로 가지 않는다.
@@ -90,8 +93,12 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// `ask_to` 는 그 글이 깨움을 받는 쪽 앞으로 선 카드인가 — 참이면 나머지를 보지 않는다.
     /// `called` 는 의무 없는 보통 글만 가른다 — 의무가 있거나 결과 글이면 보지 않는다.
-    pub fn of(result: bool, duty: bool, called: bool) -> Self {
+    pub fn of(ask_to: bool, result: bool, duty: bool, called: bool) -> Self {
+        if ask_to {
+            return Self::AskTo;
+        }
         match (result, duty, called) {
             (true, true, _) => Self::ResultDuty,
             (true, false, _) => Self::ResultNoDuty,
@@ -103,6 +110,7 @@ impl Shape {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::AskTo => "ask_to",
             Self::ResultDuty => "result_duty",
             Self::ResultNoDuty => "result_no_duty",
             Self::OpenDuty => "open_duty",
@@ -112,11 +120,11 @@ impl Shape {
     }
 }
 
-/// 이 답글로 머리 주인을 깨우는가(순수). `on` 에서 남는 것은 [`Shape::ResultNoDuty`] 하나다.
+/// 이 답글로 머리 주인을 깨우는가(순수). `on` 에서 남는 것은 [`Shape::ResultNoDuty`] 와 [`Shape::AskTo`] 둘이다.
 pub fn wakes(mode: Mode, shape: Shape) -> bool {
     match mode {
         Mode::Off | Mode::Shadow => true,
-        Mode::On => shape == Shape::ResultNoDuty,
+        Mode::On => matches!(shape, Shape::ResultNoDuty | Shape::AskTo),
     }
 }
 
@@ -185,19 +193,25 @@ pub async fn decide(
     message_id: &str,
     result: bool,
     call_log: bool,
+    ask_to: bool,
 ) -> Result<bool, sqlx::Error> {
     let (mode, trial) = mode_for(owner);
     if mode == Mode::Off {
         return Ok(true);
     }
-    let duty: bool = sqlx::query_scalar(DUTY_SQL)
-        .bind(root)
-        .bind(owner)
-        .bind(author)
-        .fetch_one(&mut *conn)
-        .await?;
+    // 이 머리 주인 앞으로 선 카드는 읽지 않고 남긴다.
+    let duty: bool = if ask_to {
+        false
+    } else {
+        sqlx::query_scalar(DUTY_SQL)
+            .bind(root)
+            .bind(owner)
+            .bind(author)
+            .fetch_one(&mut *conn)
+            .await?
+    };
     // 갈래 이름에만 쓰는 읽기 — 의무 없는 보통 글일 때만, 그 기록이 있는 서버에서만.
-    let called: bool = if call_log && !result && !duty {
+    let called: bool = if call_log && !ask_to && !result && !duty {
         sqlx::query_scalar(CALLED_SQL)
             .bind(root)
             .bind(owner)
@@ -215,7 +229,7 @@ pub async fn decide(
         message_id: message_id.to_owned(),
         mode,
         trial,
-        shape: Shape::of(result, duty, called),
+        shape: Shape::of(ask_to, result, duty, called),
     };
     measure::record(event(&j));
     Ok(j.wakes())
@@ -234,13 +248,15 @@ pub async fn decide_dm(
     message_id: &str,
     result: bool,
     call_log: bool,
+    ask_to: bool,
 ) -> Result<bool, sqlx::Error> {
     let (mode, trial) = dm_mode_for(peer);
     if mode == Mode::Off {
         return Ok(true);
     }
+    // 이 상대 앞으로 선 카드는 읽지 않고 남긴다.
     let duty: bool = match root {
-        Some(r) => {
+        Some(r) if !ask_to => {
             sqlx::query_scalar(DUTY_SQL)
                 .bind(r)
                 .bind(peer)
@@ -248,10 +264,10 @@ pub async fn decide_dm(
                 .fetch_one(&mut *conn)
                 .await?
         }
-        None => false,
+        _ => false,
     };
     let called: bool = match root {
-        Some(r) if call_log && !result && !duty => {
+        Some(r) if call_log && !ask_to && !result && !duty => {
             sqlx::query_scalar(CALLED_SQL)
                 .bind(r)
                 .bind(peer)
@@ -269,7 +285,7 @@ pub async fn decide_dm(
         message_id: message_id.to_owned(),
         mode,
         trial,
-        shape: Shape::of(result, duty, called),
+        shape: Shape::of(ask_to, result, duty, called),
     };
     measure::record(event(&j));
     Ok(j.wakes())
@@ -301,8 +317,10 @@ mod tests {
     }
 
     #[test]
-    fn off_and_shadow_wake_as_before_and_on_keeps_only_a_result_without_a_duty() {
+    fn off_and_shadow_wake_as_before_and_on_keeps_a_result_without_a_duty_and_a_card_to_the_owner()
+    {
         let shapes = [
+            Shape::AskTo,
             Shape::ResultDuty,
             Shape::ResultNoDuty,
             Shape::OpenDuty,
@@ -312,16 +330,50 @@ mod tests {
         for s in shapes {
             assert!(wakes(Mode::Off, s));
             assert!(wakes(Mode::Shadow, s));
-            assert_eq!(wakes(Mode::On, s), s == Shape::ResultNoDuty);
+            assert_eq!(
+                wakes(Mode::On, s),
+                matches!(s, Shape::ResultNoDuty | Shape::AskTo)
+            );
         }
         for called in [false, true] {
-            assert_eq!(Shape::of(true, true, called), Shape::ResultDuty);
-            assert_eq!(Shape::of(true, false, called), Shape::ResultNoDuty);
-            assert_eq!(Shape::of(false, true, called), Shape::OpenDuty);
+            assert_eq!(Shape::of(false, true, true, called), Shape::ResultDuty);
+            assert_eq!(Shape::of(false, true, false, called), Shape::ResultNoDuty);
+            assert_eq!(Shape::of(false, false, true, called), Shape::OpenDuty);
         }
-        assert_eq!(Shape::of(false, false, true), Shape::CalledNoDuty);
-        assert_eq!(Shape::of(false, false, false), Shape::NoDuty);
+        assert_eq!(Shape::of(false, false, false, true), Shape::CalledNoDuty);
+        assert_eq!(Shape::of(false, false, false, false), Shape::NoDuty);
         assert_eq!(Shape::CalledNoDuty.name(), "called_no_duty");
+    }
+
+    /// 깨움을 받는 쪽 앞으로 선 카드는 의무·부른 적과 상관없이 한 꼴이고, `on` 에서도 남는다 — 본문에 부름이 없으면 이 깨움이 유일한 길이다.
+    #[test]
+    fn a_card_addressed_to_the_recipient_is_kept_when_on() {
+        for result in [false, true] {
+            for duty in [false, true] {
+                for called in [false, true] {
+                    assert_eq!(Shape::of(true, result, duty, called), Shape::AskTo);
+                }
+            }
+        }
+        assert_eq!(Shape::AskTo.name(), "ask_to");
+        assert!(wakes(Mode::On, Shape::AskTo));
+        for kind in [KIND_AGENT_REPLY_WAKE, KIND_AGENT_DM_WAKE] {
+            let e = event(&Judged {
+                kind,
+                owner: "o".into(),
+                channel: "c".into(),
+                root: None,
+                message_id: "m".into(),
+                mode: Mode::On,
+                trial: false,
+                shape: Shape::AskTo,
+            });
+            assert_eq!(e.value, Some(1));
+            assert_eq!(
+                e.detail,
+                Some(json!({"mode": "on", "shape": "ask_to", "outcome": "kept"}))
+            );
+        }
     }
 
     #[test]

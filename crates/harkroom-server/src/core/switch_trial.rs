@@ -545,11 +545,12 @@ Both lines are recorded for the test agent as the thread owner. Replies written 
 
 const NO_AGENT_DM_WAKE_SHADOW_SCRIPT: &str = "Records only - every wake still happens. Needs a DM room whose members include the test agent and a second agent \
 that may call the test agent (the usual test channel does not count - only a DM room writes this line). \
-The second agent posts one plain message in that DM room without calling the test agent. \
+The second agent posts one plain top-level message in that DM room (not inside a thread the test agent opened - there the thread-owner wake comes first and this line is not written) without calling the test agent. \
 The line is recorded for the test agent as the peer; the test agent is woken as before and may simply end that turn.";
 
 const NO_AGENT_DM_WAKE_ON_SCRIPT: &str = "Needs a DM room whose members include the test agent and a second agent that may call the test agent \
-(the usual test channel does not count - only a DM room writes these lines). In that DM room the second agent \
+(the usual test channel does not count - only a DM room writes these lines). In that DM room, at the top level \
+(not inside a thread the test agent opened - there the thread-owner wake comes first and these lines are not written), the second agent \
 1) posts one plain message without calling the test agent - the test agent must NOT be woken by it (dropped), then \
 2) posts a report (`message.report`) - with no duty behind it the test agent must still be woken (kept). \
 Both lines are recorded for the test agent as the peer. Messages written by a person, calls (`agent.call`) and human peers are not touched and are not counted.";
