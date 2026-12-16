@@ -1003,6 +1003,8 @@ pub(crate) async fn post_tx(
             json!({
                 "to": open.iter().map(|(_, h)| h.as_str()).collect::<Vec<_>>(),
                 "open": open.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+                // 이 글로 일을 받은 담당 전부 — 세울 때 한 번 적고 다시 쓰지 않는다(`open` 은 닫힐 때마다 줄어든다).
+                (super::turn_settle::ASSIGNED_KEY): open.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
                 "unreachable": o.unreachable,
                 "closeOn": o.close_on.as_str(),
             }),
