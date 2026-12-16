@@ -324,6 +324,7 @@ TESTS=(
   implicit_mention_obligation
   split_collect
   work_claim
+  claim_basis
   memory_when
   memory_recall_event
   memory_set_similar

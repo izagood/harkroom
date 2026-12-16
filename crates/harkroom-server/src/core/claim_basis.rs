@@ -9,6 +9,8 @@
 //!   ([`super::turn_lease::HANDOVER_CLAIM_SQL`] 과 같은 꼴).
 //! - 갈래(`detail.verdict`): `held`(이 기기가 쥠) · `not_held`(그 스레드에 이 에이전트의 열린 작업 행은 있는데 이 기기가 안 쥠) ·
 //!   `no_work`(열린 작업 행이 없음) · `read_failed`.
+//! - `detail.read`: 읽기에 성공했는가. `read_failed` 줄만 `false` 다 — 스위치 시험의 통과 조건은 `read = true` 인 줄만 센다
+//!   (읽기가 전부 실패한 채 켜지지 않게).
 //! - `detail.pool`: 그 기기가 이 에이전트를 풀 에이전트(깨움으로 러너를 빌려 띄움)로 알렸는가 — 이 프로세스의 오퍼레이터 소켓이
 //!   아는 값이다([`super::operator_hub::OperatorHub::wakes_pool_agent`]). 소켓이 다른 서버 프로세스에 붙었거나 허브가 없으면 칸이 빠진다(모름).
 //!   상주 러너는 잡기를 하지 않으므로 `pool = false` 의 `not_held`·`no_work` 는 빠짐이 아니다.
@@ -16,8 +18,13 @@
 use serde_json::json;
 use sqlx::PgPool;
 
-/// 측정 종류 — `ref_id` 는 임대 id, `detail` 에 `verdict`·`mode`·`operatorId`·`pool`(알 때)·`otherLive`·`reissue`.
+/// 측정 종류 — `ref_id` 는 임대 id, `detail` 에 `verdict`·`read`·`mode`·`operatorId`·`pool`(알 때)·`otherLive`·`reissue`.
 pub const KIND_CLAIM_BASIS: &str = "lease.claim_basis";
+
+/// 못 읽었을 때의 갈래.
+pub const READ_FAILED: &str = "read_failed";
+/// 읽기에 성공했는가를 싣는 `detail` 칸 — 통과 조건이 이 칸으로 센다.
+pub const READ_FIELD: &str = "read";
 
 /// 읽기 한 문장 — `$1` 오퍼레이터, `$2` 에이전트, `$3` 채널, `$4` 스레드. (이 기기의 살아 있는 줄, 다른 기기의 살아 있는 줄,
 /// 그 스레드에 이 에이전트가 담당인 안 닫힌 작업 행). 아무것도 고치지 않는다.
@@ -75,6 +82,7 @@ pub fn event(
 ) -> super::measure::Event {
     let mut detail = json!({
         "verdict": verdict,
+        READ_FIELD: verdict != READ_FAILED,
         "mode": mode,
         "operatorId": t.operator_id,
         "reissue": t.reissue,
@@ -110,7 +118,7 @@ pub async fn read(pool: &PgPool, t: &Turn) -> (&'static str, Option<bool>) {
         .await;
     match row {
         Ok((held, other, has_work)) => (verdict(held, has_work), Some(other)),
-        Err(_) => ("read_failed", None),
+        Err(_) => (READ_FAILED, None),
     }
 }
 
@@ -192,7 +200,7 @@ mod tests {
         assert_eq!(
             e.detail,
             Some(json!({
-                "verdict": "held", "mode": "shadow", "operatorId": "o", "reissue": false,
+                "verdict": "held", "read": true, "mode": "shadow", "operatorId": "o", "reissue": false,
                 "otherLive": false, "pool": true, "trial": true,
             }))
         );
@@ -201,8 +209,19 @@ mod tests {
         assert_eq!(
             e.detail,
             Some(json!({
-                "verdict": "read_failed", "mode": "on", "operatorId": "o", "reissue": false,
+                "verdict": "read_failed", "read": false, "mode": "on", "operatorId": "o", "reissue": false,
             }))
         );
+        // 통과 조건은 읽기에 성공한 줄만 센다 — 못 읽은 줄은 시험 표지가 붙어도 안 세진다.
+        let c =
+            crate::core::switch_trial::spec_for(crate::core::switches::CLAIM_BASIS.key, "shadow")
+                .expect("spec")
+                .criteria;
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].detail, Some((READ_FIELD, "true")));
+        for v in ["held", "not_held", "no_work"] {
+            let e = event(&turn(), "shadow", v, Some(false), None, true);
+            assert_eq!(e.detail.unwrap()[READ_FIELD], json!(true), "{v}");
+        }
     }
 }

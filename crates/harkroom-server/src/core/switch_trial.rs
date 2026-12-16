@@ -344,19 +344,20 @@ tell it to post one line in its first turn and then, on every reminder, end the 
 2) After the first reminder turn ends with nothing changed, have the person open the thread's plan panel and leave it open for a minute - \
 the step must come back with the stalled mark. A read that carries no mark fills nothing.";
 
-/// C1(`HARKROOM_CLAIM_BASIS=shadow`)의 통과 조건 — 시험 계정의 턴 임대 셋에서 그림자 읽기가 돌아 한 줄씩 남겼다
-/// ([`super::claim_basis::KIND_CLAIM_BASIS`]). 갈래(`held`·`not_held`·`no_work`)는 조건에 넣지 않는다 — 기록만 하는 값이고,
-/// 어느 갈래가 나오는지는 시험 기기가 풀인지 상주인지에 달렸다. `read_failed` 가 섞였는지는 닫은 뒤 줄을 눈으로 본다.
+/// C1(`HARKROOM_CLAIM_BASIS=shadow`)의 통과 조건 — 시험 계정의 턴 임대 셋에서 그림자 읽기가 **성공해** 한 줄씩 남겼다
+/// ([`super::claim_basis::KIND_CLAIM_BASIS`], `detail.read = true`). 못 읽은 줄(`read_failed`, `read = false`)은 세지 않는다 —
+/// 읽기가 전부 실패한 채로는 통과하지 않는다. 갈래(`held`·`not_held`·`no_work`)는 조건에 넣지 않는다 — 기록만 하는 값이고,
+/// 어느 갈래가 나오는지는 시험 기기가 풀인지 상주인지에 달렸다.
 const CLAIM_BASIS_SHADOW: &[Criterion] = &[Criterion {
     name: "claim_basis_read_on_issued_leases",
     kind: super::claim_basis::KIND_CLAIM_BASIS,
-    detail: None,
+    detail: Some((super::claim_basis::READ_FIELD, "true")),
     min: 3,
 }];
 
 const CLAIM_BASIS_SCRIPT: &str = "Records only - no lease is refused or changed. Call the test agent three times in the test channel (new thread each time, one-line task) and let each turn start. \
 If a device that runs the test agent as a pool agent is available, make at least one of the calls land there so a `held` line can be compared with the others. \
-After closing, read the `lease.claim_basis` lines of the test agent: none should be `read_failed`.";
+Only lines whose read succeeded (`read = true`) count - a `read_failed` line does not. After closing, read the `lease.claim_basis` lines of the test agent: none should be `read_failed`.";
 
 /// V10d(`HARKROOM_LEASE_HANDOVER=on`)의 통과 조건 — 시험 계정의 턴 하나를 기기 A 에서 B 로 넘기며 ① A 의 박동이 아직 신선할 때
 /// B 는 기다리라는 답을 받았고(`held`) ② 끊긴 뒤 B 가 임대를 받았고(`handed`) ③ 돌아온 A 가 「넘어갔다」는 답을 받았다(`told`).
