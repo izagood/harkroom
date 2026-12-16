@@ -15,14 +15,14 @@ const openAsk = msg('m3', 'c1', 3, 'which one?', 'u2', {
 } as never);
 
 const openMessage = vi.fn(async () => undefined);
-let api: { threadTurns: ReturnType<typeof vi.fn>; agentWakes: ReturnType<typeof vi.fn>; threadWork: ReturnType<typeof vi.fn> };
+let api: { threadTurns: ReturnType<typeof vi.fn>; agentWakes: ReturnType<typeof vi.fn>; threadWork: ReturnType<typeof vi.fn>; threadWorkAll: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
   openMessage.mockClear();
   api = {
     threadTurns: vi.fn(async () => []),
     agentWakes: vi.fn(async () => []),
-    threadWork: vi.fn(async () => []),
+    threadWork: vi.fn(async () => []), threadWorkAll: vi.fn(async () => []),
   };
   setController({
     api, openMessage,
@@ -152,6 +152,30 @@ describe('스레드 머리의 진행 띠 (R2)', () => {
     fireEvent.click(screen.getByTestId('thread-work-toggle'));
     expect(screen.queryByTestId('thread-work-drawer')).toBeNull();
     expect(paneStorage.loadWorkDrawerOpen()).toBe(false);
+  });
+
+  it('일이 다 끝난 스레드도 비용 기록이 있으면 서랍 여닫이가 남고, 열면 「작업별 비용」 칸이 선다 (V9b)', async () => {
+    const cost = { turns: 2, input: 10, output: 20, cacheRead: 30, cacheWrite: 40, weighted: 1_500, durationMs: 90_000 };
+    api.threadWorkAll.mockResolvedValue([{ id: 'w1', state: 'done', title: 'Closed task', assigneeId: 'u2', cost, treeCost: cost, children: [] }]);
+    render(<ThreadPanel />);
+    expect(screen.getByTestId('thread-progress').getAttribute('data-idle')).toBe('true');
+    const toggle = await screen.findByTestId('thread-work-toggle');
+    expect(screen.queryByTestId('thread-work-drawer')).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('thread-work-drawer')).toBeTruthy();
+    expect(screen.getByTestId('work-cost-total').textContent).toBe('1.5K');
+    // 끝난 작업까지 읽는 길은 안 끝난 작업 읽기와 따로다.
+    expect(api.threadWork).toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('thread-work-close'));
+    expect(screen.queryByTestId('thread-work-drawer')).toBeNull();
+  });
+
+  it('비용 기록이 없는 끝난 스레드는 전처럼 여닫이가 없다 (V9b)', async () => {
+    api.threadWorkAll.mockResolvedValue([{ id: 'w1', state: 'done', title: 'Closed task', assigneeId: 'u2', children: [] }]);
+    render(<ThreadPanel />);
+    await waitFor(() => expect(api.threadWorkAll).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(screen.queryByTestId('thread-work-toggle')).toBeNull();
   });
 
   it('예약을 못 읽으면 띠에 「기다림 모름」이 서고 서랍에도 모름 줄이 선다', async () => {

@@ -715,6 +715,15 @@ export class ApiClient {
   }
 
   /**
+   * 이 스레드의 작업 나무 전부 — 끝난 작업까지(상태로 거르지 않는다). 「작업별 비용」 칸(V9b)의 재료다.
+   * 위 `threadWork` 보다 답이 크다 — 되풀이해서 부르지 않는다(`lib/useWorkCost` 가 읽는 때를 정한다).
+   */
+  async threadWorkAll(rootId: string): Promise<unknown> {
+    const res = await this.req<{ works?: unknown }>('GET', `/threads/${encodeURIComponent(rootId)}/work`);
+    return res.works ?? [];
+  }
+
+  /**
    * 세션 하나에 attach 한다. 인가는 **여기서** 끝난다 — 돌려받는 티켓은 그 세션 하나에만
    * 쓸 수 있는 1회용이고, WS 핸드셰이크는 그 티켓만 소모한다.
    *
