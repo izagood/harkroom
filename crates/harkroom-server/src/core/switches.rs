@@ -185,6 +185,17 @@ pub const QUOTA_WAIT_LINE_ONLY: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// 한도 대기의 지난 시각 물러서기(`quota_wait::stale_wait_ms`). `on` 이면 풀리는 때가 **이미 지난** 한도 실패의 대기 줄을
+/// 늘 1분 뒤가 아니라, 그 스레드에서 같은 에이전트가 최근에 세운 그런 줄 수만큼 벌려(1분 → 2분 → 4분 … 최대 1시간) 세운다.
+/// **[`QUOTA_WAIT`] 가 `on` 일 때만 뜻이 있다.** 풀리는 때가 앞날인 실패·키 하루 상한은 닿지 않는다. 깨우는 간격이 벌어질 뿐이다 —
+/// 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 다음 실패부터 다시 1분 뒤다.
+pub const QUOTA_WAIT_BACKOFF: Switch = Switch {
+    key: "HARKROOM_QUOTA_WAIT_BACKOFF",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// V2 신호 C — 예약만 되거는 고리(`objective_loop::wake_only`). `on` 이면 예약으로 깬 턴이 진전 지문은 그대로인 채 예약만 다시
 /// 걸고 끝난 것을 세고, 연속 [`super::objective_loop::WAKE_LOOP_FROM`] 번째부터 진전 없는 회차로 쳐서 사다리
 /// ([`STALL_LADDER`] 가 켜진 에이전트만)에 올린다 — 위임자 알림, 그 뒤 사람 카드. 감시(`watch`) 예약·PR 감시가 걸린 일·한도 대기는
@@ -306,6 +317,7 @@ pub const REGISTRY: &[Switch] = &[
     WAKE_REDELIVER,
     TIER_WAIT_QUIET,
     QUOTA_WAIT_LINE_ONLY,
+    QUOTA_WAIT_BACKOFF,
     CLAIM_BASIS,
     CANCEL_DOWN,
     DELEGATION_QUEUE,
@@ -563,7 +575,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 23);
+        assert_eq!(REGISTRY.len(), 24);
         assert_eq!(NO_AGENT_DM_WAKE.key, "HARKROOM_NO_AGENT_DM_WAKE");
         assert_eq!(NO_AGENT_DM_WAKE.default, "off");
         assert_eq!(NO_AGENT_DM_WAKE.grade, Grade::Auto);
@@ -582,6 +594,9 @@ mod tests {
         assert_eq!(QUOTA_WAIT_LINE_ONLY.key, "HARKROOM_QUOTA_WAIT_LINE_ONLY");
         assert_eq!(QUOTA_WAIT_LINE_ONLY.default, "off");
         assert_eq!(QUOTA_WAIT_LINE_ONLY.grade, Grade::Auto);
+        assert_eq!(QUOTA_WAIT_BACKOFF.key, "HARKROOM_QUOTA_WAIT_BACKOFF");
+        assert_eq!(QUOTA_WAIT_BACKOFF.default, "off");
+        assert_eq!(QUOTA_WAIT_BACKOFF.grade, Grade::Auto);
         assert_eq!(DELEGATION_QUEUE.key, "HARKROOM_DELEGATION_QUEUE");
         assert_eq!(DELEGATION_QUEUE.default, "off");
         assert_eq!(resolve(&DELEGATION_QUEUE, Some(" Shadow ")), "shadow");

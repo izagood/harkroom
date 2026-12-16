@@ -367,6 +367,7 @@ TESTS=(
   key_budget
   quota_wait
   quota_wait_line_only
+  quota_wait_backoff
   cred_limit
   cred_key_cap
   cred_tier
