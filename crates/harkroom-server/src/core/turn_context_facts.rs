@@ -7,6 +7,9 @@
 //! - [`read_facts`] 는 **부른 계정 자신의** 행만 읽는다(계정 id 를 술어로 건다). 스레드 안 사실은 이 스레드·이 채널만이고,
 //!   PR 상태는 같은 채널에 구독이 있는 감시의 마지막 기록만 쓴다(다른 채널이 건 감시의 CI 를 옮겨 오지 않는다).
 //! - 읽기가 실패하면(권한·DB 오류) 층을 빼고 나머지 문서는 그대로 낸다 — 사실 줄은 보조 층이다.
+//! - 넘긴 일의 「전달됨」 표시(s47)는 **따로 뗀 읽기**([`DELIVERED_SQL`])다: 뜻은 깨움 재전달(`wake_redeliver`)과 같이
+//!   「그 위임 글을 원인으로 담당의 턴 임대가 섰다」. 그 읽기만 실패하면(읽기 역할에 `secret_turn_lease` 권한이 없는 경우 등)
+//!   표시만 빠지고 나머지 줄은 그대로 나온다.
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -82,6 +85,53 @@ fn deleg_state(state: &str) -> &'static str {
     }
 }
 
+/// 넘긴 일의 담당 한 명 — 상태에, 열린 의무이고 「전달됨」을 읽었으면(`delivered` 가 참·거짓) 그 표시를 붙인다.
+/// 칸이 없으면(그 읽기가 실패했거나 옛 입력) 표시 없이 상태만 낸다.
+fn deleg_out_state(o: &Value) -> String {
+    let state = s(o, "state").unwrap_or("open");
+    let base = deleg_state(state);
+    if state != "open" {
+        return base.to_owned();
+    }
+    match o.get("delivered").and_then(Value::as_bool) {
+        Some(true) => format!("{base}·전달됨"),
+        Some(false) => format!("{base}·전달 전(담당 턴이 아직 안 섬)"),
+        None => base.to_owned(),
+    }
+}
+
+/// 「전달됨」 읽기 결과(`[{messageId, accountId}]` — 턴 임대가 선 (위임 글, 담당))를 넘긴 일 목록의 열린 담당마다
+/// `delivered` 칸으로 옮긴다. 읽기가 실패했으면(`None`) 아무 칸도 더하지 않는다 — 층은 표시 없이 그대로 나온다.
+pub fn mark_delivered(d_out: &mut Value, delivered: Option<&Value>) {
+    let Some(rows) = delivered.and_then(Value::as_array) else {
+        return;
+    };
+    let got: std::collections::HashSet<(&str, &str)> = rows
+        .iter()
+        .filter_map(|r| Some((s(r, "messageId")?, s(r, "accountId")?)))
+        .collect();
+    let Some(list) = d_out.as_array_mut() else {
+        return;
+    };
+    for d in list {
+        let Some(id) = s(d, "messageId").map(str::to_owned) else {
+            continue;
+        };
+        let Some(open) = d.get_mut("open").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for o in open {
+            if s(o, "state").unwrap_or("open") != "open" {
+                continue;
+            }
+            let Some(a) = s(o, "accountId").map(str::to_owned) else {
+                continue;
+            };
+            o["delivered"] = json!(got.contains(&(id.as_str(), a.as_str())));
+        }
+    }
+}
+
 /// CI 요약 — 결론 대문자(pr_watch `summarize`)로 초록·실패·대기를 센다.
 fn ci_text(checks: &[Value]) -> String {
     if checks.is_empty() {
@@ -137,15 +187,7 @@ pub fn work_facts_layer(facts: &Value) -> Option<Vec<String>> {
         };
         let who: Vec<String> = items(d, "open")
             .iter()
-            .filter_map(|o| {
-                s(o, "accountId").map(|a| {
-                    format!(
-                        "{} {}",
-                        one(a),
-                        deleg_state(s(o, "state").unwrap_or("open"))
-                    )
-                })
-            })
+            .filter_map(|o| s(o, "accountId").map(|a| format!("{} {}", one(a), deleg_out_state(o))))
             .collect();
         if who.is_empty() {
             continue;
@@ -293,6 +335,18 @@ const DELEG_OUT_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messa
             and (i.outcome is null or i.outcome = 'reported') \
           group by d.id order by d.created_at desc limit $3) t";
 
+/// 넘긴 일의 「전달됨」 — 내가 위임자인 이 스레드의 열린 의무 가운데, 그 위임 글을 원인으로 담당의 턴 임대가 선 것
+/// (`secret_turn_lease` 의 `agent_id`·`cause_message_id` 만 본다 — 깨움 재전달 판정과 같은 뜻). 임대가 끝났어도 「섰다」로 센다.
+/// 다른 사실과 **따로** 읽는다: 읽기 역할에 그 표 권한이 없으면 이 읽기만 실패하고 표시만 빠진다.
+/// `$3`·`$4` 는 [`agg`] 가 늘 묶는 값이라 술어에 이름만 올린다.
+pub const DELIVERED_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messageId', d.message_id::text, \
+     'accountId', i.delegate_account_id::text)), '[]'::jsonb)::text \
+   from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+  where d.lead_account_id = $1::uuid and d.thread_root_id = $2::uuid and d.kind = 'delegate' \
+    and i.outcome is null and $3::bigint is not null and $4::uuid is not null \
+    and exists (select 1 from secret_turn_lease l \
+                 where l.agent_id = i.delegate_account_id and l.cause_message_id = d.message_id)";
+
 /// 열린 내 카드 — 답하지도(`answeredWith`) 닫지도(`closedAt`) 않은 카드만. 답만 찍히고 `closedAt` 이 안 찍히는 카드가 있어
 /// 두 칸을 다 본다(다른 「열린 카드」 판정 `msg_post`·`turn_end_judge` 와 같은 조건).
 const CARDS_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messageId', id::text, \
@@ -379,7 +433,19 @@ pub async fn read_facts(
     let run = async {
         let turns = agg(pool, TURNS_SQL, me, root, channel).await?;
         let d_in = agg(pool, DELEG_IN_SQL, me, root, channel).await?;
-        let d_out = agg(pool, DELEG_OUT_SQL, me, root, channel).await?;
+        let mut d_out = agg(pool, DELEG_OUT_SQL, me, root, channel).await?;
+        // 「전달됨」은 따로 뗀 읽기 — 실패하면 표시만 빠진다(오류 원문은 SQL 상태·메시지뿐이다).
+        let has_open = items(&json!({"l": d_out}), "l").iter().any(|d| {
+            items(d, "open")
+                .iter()
+                .any(|o| s(o, "state") == Some("open"))
+        });
+        if has_open {
+            match agg(pool, DELIVERED_SQL, me, root, channel).await {
+                Ok(v) => mark_delivered(&mut d_out, Some(&v)),
+                Err(e) => eprintln!("turn.context: 넘긴 일의 전달됨 표시를 못 읽어 뺀다: {e}"),
+            }
+        }
         let cards = agg(pool, CARDS_SQL, me, root, channel).await?;
         let wakes = agg(pool, WAKES_SQL, me, root, channel).await?;
         let mut prs = Vec::new();
