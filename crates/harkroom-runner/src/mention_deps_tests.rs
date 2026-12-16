@@ -164,6 +164,44 @@ fn quota_fail_carries_wait_until() {
     let (_, body, _, opts) = &io.fails[0];
     assert_eq!(opts.wait_until.as_deref(), Some("2026-09-28T19:00:00Z"));
     assert!(body.contains("7pm (UTC)"), "{body}");
+    assert!(opts.wait_only, "이유가 한도뿐이면 그렇다고 싣는다");
+}
+
+/// 계정별 이유에 한도가 아닌 것이 섞였으면 「이유는 전부 한도」를 싣지 않는다 — 그 본문은 사람이 봐야 한다.
+/// 풀리는 때를 못 읽은 한도도 싣지 않는다.
+#[test]
+fn quota_fail_is_wait_only_just_when_every_reason_is_quota() {
+    let quota = |wait_until: Option<&str>| FailNotice {
+        body: FailBody::Quota {
+            resets_at: Some("7pm (UTC)".into()),
+            wait_until: wait_until.map(str::to_string),
+        },
+        retryable: true,
+        what: "w".into(),
+        reason: None,
+        code: None,
+        lane_code: None,
+    };
+    let trail = |kind| AccountFailure {
+        account: Some("example-account".into()),
+        kind,
+        resets_at: None,
+    };
+    let (mut io, mut h) = (Io::default(), Hooks::default());
+    {
+        let mut d = deps(&mut io, &mut h);
+        d.account_trail(&[trail(AccountFailureKind::Quota)]);
+        d.fail(&quota(Some("2026-09-28T19:00:00Z"))).unwrap();
+        d.account_trail(&[
+            trail(AccountFailureKind::Credential),
+            trail(AccountFailureKind::Quota),
+        ]);
+        d.fail(&quota(Some("2026-09-28T19:00:00Z"))).unwrap();
+        d.account_trail(&[]);
+        d.fail(&quota(None)).unwrap();
+    }
+    let got: Vec<bool> = io.fails.iter().map(|f| f.3.wait_only).collect();
+    assert_eq!(got, vec![true, false, false]);
 }
 
 fn acct(dir: &std::path::Path) -> ClaudeAccount {

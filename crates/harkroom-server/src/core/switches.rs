@@ -174,6 +174,17 @@ pub const QUOTA_WAIT: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// 자격② 나머지 — `on` 이면 기다림이 된 한도 실패(`quota_wait`)에서 실패 글을 세우지 않고 대기 줄 하나만 세운다
+/// (`mcp::msg_post::answer_fail`). **[`QUOTA_WAIT`] 가 `on` 일 때만 뜻이 있다.** 대기 줄을 새로 세우지 못했으면(풀리는 때를 못 읽음 ·
+/// 이미 걸린 예약 · 줄 쓰기 실패 · 사람 차례를 알리는 실패) 실패 글은 지금처럼 선다. 서는 글이 하나 줄 뿐이다 — 권한·비밀·머지
+/// 범위를 넓히지 않고, 끄면 다음 실패부터 실패 글 + 대기 줄이다.
+pub const QUOTA_WAIT_LINE_ONLY: Switch = Switch {
+    key: "HARKROOM_QUOTA_WAIT_LINE_ONLY",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// V7 — 계획판 단계의 「멈춤?」·「한도 대기」 표시와 멈춤 카드의 까닭 한 줄(`plan_hold_marks`). `on` 이면 계획판 읽기 답이
 /// 단계마다 `holds` 칸을 덧붙이고 새 멈춤 카드 표지에 까닭(`reason`)이 실린다. 이미 그 스레드를 볼 수 있는 사람에게 나가는 답에
 /// 시각·수·카드 글 id 만 더한다 — 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 답이 전과 같다.
@@ -200,6 +211,7 @@ pub const REGISTRY: &[Switch] = &[
     STALL_LADDER,
     PLAN_HOLD_MARKS,
     TIER_WAIT_QUIET,
+    QUOTA_WAIT_LINE_ONLY,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -452,10 +464,13 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 14);
+        assert_eq!(REGISTRY.len(), 15);
         assert_eq!(TIER_WAIT_QUIET.key, "HARKROOM_TIER_WAIT_QUIET");
         assert_eq!(TIER_WAIT_QUIET.default, "off");
         assert_eq!(TIER_WAIT_QUIET.grade, Grade::Auto);
+        assert_eq!(QUOTA_WAIT_LINE_ONLY.key, "HARKROOM_QUOTA_WAIT_LINE_ONLY");
+        assert_eq!(QUOTA_WAIT_LINE_ONLY.default, "off");
+        assert_eq!(QUOTA_WAIT_LINE_ONLY.grade, Grade::Auto);
         assert_eq!(QUOTA_WAIT.key, "HARKROOM_QUOTA_WAIT");
         assert_eq!(QUOTA_WAIT.default, "off");
         assert_eq!(QUOTA_WAIT.grade, Grade::Auto);

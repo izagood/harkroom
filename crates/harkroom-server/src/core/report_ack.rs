@@ -8,7 +8,8 @@
 //!   판정)이 주운 턴은 보지 않는다.
 //! - 닫는 의무([`CANDIDATES_SQL`]): 그 턴의 에이전트가 위임자이고, 그 턴의 스레드에서 냈고, 결말이 `reported` 이고, 보고가
 //!   **그 턴의 임대가 서기 전에** 섰다(보고는 `closed_at` 에 적힌다). 턴 도중에 온 보고는 그 턴이 읽었다는 근거가 없어 다음 턴 몫이다.
-//! - 닫지 않는 것: 취소된 턴 · 실패 글(`message.fail`)로 끝난 턴 · 그 턴이 선 뒤 같은 담당에게 새 위임을 낸 의무(그 일은 이어지는
+//! - 닫지 않는 것: 취소된 턴 · 실패(`message.fail`)로 끝난 턴(실패 글 없이 한도 대기 줄만 선 턴도 같다 — 그 턴은 보고를 읽고
+//!   매듭지은 턴이 아니다) · 그 턴이 선 뒤 같은 담당에게 새 위임을 낸 의무(그 일은 이어지는
 //!   중이다 — 앞 의무의 처분은 위임 쪽 규칙에 둔다).
 //! - 닫힌 까닭은 `delegator_close` 다(`closed_reason` 의 받는 값이 넷뿐이라 새 값을 두지 않았다). 위임자가 스스로 닫은 것과는
 //!   측정 [`KIND_REPORT_ACK`] 로 가른다. 닫은 뒤 늦은 결과 글의 창([`super::late_report`])은 위임자가 닫았을 때와 같이 흐른다.
@@ -67,7 +68,8 @@ pub fn on() -> bool {
     parse_switch(super::switches::read(&super::switches::REPORT_ACK))
 }
 
-/// 이 턴 끝이 「받음」을 칠 자리인가(순수) — 보통의 턴 끝이고, 취소되지 않았고, 실패 글로 끝나지 않았다.
+/// 이 턴 끝이 「받음」을 칠 자리인가(순수) — 보통의 턴 끝이고, 취소되지 않았고, 실패로 끝나지 않았다(`posted_fail` 은 실패 글과
+/// 이 턴이 세운 한도 대기 줄을 함께 센다 — [`super::turn_end_judge::FACTS_SQL`]).
 pub fn eligible(j: &Judged, late: Option<&'static str>) -> bool {
     late.is_none() && !j.facts.turn_canceled && !j.facts.posted_fail
 }

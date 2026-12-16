@@ -363,6 +363,7 @@ TESTS=(
   wake_only_on
   key_budget
   quota_wait
+  quota_wait_line_only
   cred_limit
   cred_key_cap
   cred_tier

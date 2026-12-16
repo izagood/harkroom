@@ -721,6 +721,9 @@ struct FailArgs {
     lane_code: Option<&'static str>,
     /// s245 W-B — 러너가 실은 「풀리는 때」(ms). 한도 대기 길([`crate::core::quota_wait`])만 읽는다.
     wait_until_ms: Option<i64>,
+    /// 러너가 「이 실패의 이유는 전부 기다리면 풀리는 한도다」라고 실은 칸(`waitOnly: true`). 없거나 참이 아니면 거짓 —
+    /// 「대기 줄만」은 이 칸이 참일 때만 실패 글을 건너뛴다(칸을 모르는 러너의 실패 글은 그대로 선다).
+    wait_only: bool,
 }
 
 /// TS `FAILURE_CODES` 중 Rust 가 답하는 것 — 전부.
@@ -880,6 +883,8 @@ fn parse_fail(args: &Value) -> Option<FailArgs> {
         Some(Value::String(s)) => wait_until(s),
         _ => return None,
     };
+    // 등록된 스키마에 없는 칸이라 zod 관문은 보지 않는다 — bool `true` 만 참으로 읽고 그 밖은 없는 것으로 친다.
+    let wait_only = matches!(o.get("waitOnly"), Some(Value::Bool(true)));
     match o.get("account") {
         None => {}
         Some(Value::String(a)) if a.encode_utf16().count() <= 80 => {}
@@ -904,6 +909,7 @@ fn parse_fail(args: &Value) -> Option<FailArgs> {
         account_rank,
         lane_code,
         wait_until_ms,
+        wait_only,
     })
 }
 
@@ -1047,6 +1053,42 @@ pub async fn answer_fail(
         None => None,
     };
     let channel = f.args.channel.clone();
+    // 자격② 나머지 — 「대기 줄만」이 켜져 있으면 대기 줄을 먼저 세우고, **새로 섰을 때만** 실패 글을 건너뛴다. 도구 답은 그 대기 줄이다
+    // (러너는 답의 글 id·seq 를 읽는다). 이미 걸려 있었거나 줄을 못 세웠으면 아래 지금 길로 간다 — 실패 글이 그대로 선다.
+    let (line_only, line_only_trial) = crate::core::quota_wait::line_only_for(Some(&me.id));
+    if crate::core::quota_wait::skips_failure_post(
+        wait_mode,
+        line_only,
+        wait.is_some(),
+        f.wait_only,
+        hook.is_some(),
+    ) && let Some((w, root)) = wait.as_ref()
+    {
+        use crate::core::quota_wait::{Handled, Scheduled, on_event, schedule_line};
+        // 글을 세우는 길(`post_full`)과 같은 검사를 같은 차례로 — 줄을 세우기 전에 본다.
+        match channel_visible(&st.read, &me.id, &channel).await {
+            Ok(true) => {}
+            Ok(false) => return Some(err("forbidden", "not a member of this dm channel")),
+            Err(_) => return None,
+        }
+        match schedule_line(st, &channel, root, &me.id, *w).await {
+            Ok(Scheduled::Posted(row)) => {
+                if let Some(out) = posted_result(&row, &[], "") {
+                    crate::core::measure::record(on_event(
+                        &me.id,
+                        &channel,
+                        root,
+                        Some(*w),
+                        Handled::LineOnly,
+                        line_only_trial,
+                    ));
+                    return Some(out);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("message.fail: quota wait line for {root} failed: {e}"),
+        }
+    }
     let out = post_full(
         st,
         me,
