@@ -7,6 +7,9 @@
 //! - **env 가 있으면 env 가 이긴다**(빈 값은 없는 것으로 친다). env 값의 뜻은 전과 같다 — 켜는 낱말이 아니면 꺼짐이다.
 //! - env 가 없으면 `operator.json` 최상위의 `wakeTurn`·`workPull` 이 **`true` 일 때만** 켠다(`commandHook` 과 같은 꼴).
 //!   못 읽은 파일·다른 꼴의 값은 꺼짐이다.
+//! - 풀 기본값(`HARKROOM_POOL_DEFAULT`·`poolDefault`)도 같은 규칙으로 읽는다. 켜면 로컬 설정에 `runnerPool` 을 **안 적은** 에이전트도
+//!   풀로 돈다(러너를 상주시키지 않고 일이 올 때만 띄운다). `runnerPool: false` 를 적은 에이전트는 예외로 상주한다
+//!   (`local_agents.rs` `runner_pool_choice`). 러너에는 따로 넘기지 않는다 — 에이전트마다 정해진 풀 여부가 이미 넘어간다.
 //! - 오퍼레이터가 **뜰 때 한 번** 읽는다. 러너에는 띄울 때마다 그 값을 명시해 넘긴다(`assignments.rs` `runner_env`) —
 //!   오퍼레이터와 그 러너들이 늘 같은 값으로 돈다. 파일을 고친 뒤에는 오퍼레이터를 다시 띄워야 한다(판올림 때는 저절로 다시 뜬다).
 
@@ -16,6 +19,15 @@ use serde_json::{Map, Value};
 pub const WAKE_TURN_KEY: &str = "wakeTurn";
 /// `operator.json` 의 좁히지 않은 잡기 칸.
 pub const WORK_PULL_KEY: &str = "workPull";
+/// `operator.json` 의 풀 기본값 칸.
+pub const POOL_DEFAULT_KEY: &str = "poolDefault";
+/// 풀 기본값 env — `on` 일 때만 켠다.
+pub const POOL_DEFAULT_ENV: &str = "HARKROOM_POOL_DEFAULT";
+
+/// env 값의 뜻 — `on` 만 켜짐이다(깨움 넘기기와 같다). 그 밖의 값·없음은 꺼짐.
+pub fn pool_default_enabled(raw: Option<&str>) -> bool {
+    raw.map(str::trim) == Some("on")
+}
 
 /// 값이 어디서 왔는가(기동 로그에 적는다).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +49,8 @@ pub struct Switch {
 pub struct Switches {
     pub wake_turn: Switch,
     pub work_pull: Switch,
+    /// 풀 기본값 — 켜면 `runnerPool` 을 안 적은 에이전트도 풀이다.
+    pub pool_default: Switch,
 }
 
 /// 스위치 하나. `parse` 는 env 값의 뜻(스위치마다 켜는 낱말이 다르다).
@@ -80,6 +94,12 @@ impl Switches {
                 WORK_PULL_KEY,
                 crate::work_claims::pull_enabled,
             ),
+            pool_default: resolve(
+                env(POOL_DEFAULT_ENV).as_deref(),
+                config,
+                POOL_DEFAULT_KEY,
+                pool_default_enabled,
+            ),
         }
     }
 
@@ -97,9 +117,10 @@ impl Switches {
             )
         };
         format!(
-            "스위치: 깨움 넘기기 {} · 좁히지 않은 잡기 {}",
+            "스위치: 깨움 넘기기 {} · 좁히지 않은 잡기 {} · 풀 기본값 {}",
             one(self.wake_turn),
-            one(self.work_pull)
+            one(self.work_pull),
+            one(self.pool_default)
         )
     }
 }
@@ -138,6 +159,10 @@ mod tests {
         );
         assert_eq!(
             (s.work_pull.on, s.work_pull.source),
+            (false, Source::Default)
+        );
+        assert_eq!(
+            (s.pool_default.on, s.pool_default.source),
             (false, Source::Default)
         );
         let empty = cfg(json!({"communities": {}}));
@@ -196,6 +221,38 @@ mod tests {
     }
 
     #[test]
+    fn pool_default_reads_env_then_config() {
+        // 설정의 `true` 만 켠다.
+        let s = read(&[], Some(&cfg(json!({"poolDefault": true}))));
+        assert_eq!(
+            (s.pool_default.on, s.pool_default.source),
+            (true, Source::Config)
+        );
+        assert!(!s.wake_turn.on && !s.work_pull.on);
+        for v in [json!("on"), json!(1), json!(false), json!(null)] {
+            let s = read(&[], Some(&cfg(json!({"poolDefault": v}))));
+            assert!(!s.pool_default.on, "{v}");
+        }
+        // env 는 `on` 만 켜짐이고 설정을 이긴다(양쪽으로).
+        let s = read(&[("HARKROOM_POOL_DEFAULT", "on")], None);
+        assert_eq!(
+            (s.pool_default.on, s.pool_default.source),
+            (true, Source::Env)
+        );
+        for v in ["off", "1", "true", "shadow"] {
+            let s = read(
+                &[("HARKROOM_POOL_DEFAULT", v)],
+                Some(&cfg(json!({"poolDefault": true}))),
+            );
+            assert_eq!(
+                (s.pool_default.on, s.pool_default.source),
+                (false, Source::Env),
+                "{v}"
+            );
+        }
+    }
+
+    #[test]
     fn blank_env_counts_as_absent() {
         let on = cfg(json!({"wakeTurn": true}));
         let s = read(&[("HARKROOM_WAKE_TURN", "  ")], Some(&on));
@@ -210,7 +267,7 @@ mod tests {
         );
         assert_eq!(
             s.log_line(),
-            "스위치: 깨움 넘기기 켬(operator.json) · 좁히지 않은 잡기 켬(env)"
+            "스위치: 깨움 넘기기 켬(operator.json) · 좁히지 않은 잡기 켬(env) · 풀 기본값 끔(기본)"
         );
     }
 
