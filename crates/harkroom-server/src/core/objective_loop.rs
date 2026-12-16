@@ -472,7 +472,7 @@ pub fn held_round(s: &State, r: Round) -> Round {
 /// 돌려주는 칸: 깨운 글이 예약 대기 줄인가, 감시인가(깨운 줄 또는 그 담당의 걸린 예약), 한도 대기인가(같은 둘),
 /// 지난 [`EVENT_WAKE_ONLY`] 의 횟수·지문, 그 사건 뒤 사람 글이 있는가.
 /// 걸린 예약의 범위는 턴 끝 판정(`state_sql!`)과 같다 — 그 스레드에 걸린 것과, 다른 스레드에 걸고 그 스레드로 보고하는(`reportTo`) 것.
-/// 지난 사건은 마지막 [`stall::EVENT_RESUMED`] 뒤의 것만 잇는다 — 사람이 멈춤 카드에서 이어 가라고 했으면([계속]·[방향 바꿈]) 0 부터 다시 센다.
+/// 지난 사건은 마지막 [`stall::EVENT_RESUMED`] 뒤의 것만 잇는다 — 사람이 멈춤 카드에 답했으면([목적 닫기] 말고는 어떤 답이든) 0 부터 다시 센다.
 pub const WAKE_LOOP_SQL: &str = "with last as (        select e.created_at, (e.payload->>'n')::int4 as n, e.payload->>'mark' as mark from work_event e         where e.work_id = $1::uuid and e.kind = 'loop.wake_only'           and e.created_at > coalesce((select max(r.created_at) from work_event r                                         where r.work_id = $1::uuid and r.kind = 'loop.resumed'), '-infinity'::timestamptz)         order by e.created_at desc, e.id desc limit 1      ), pend as (        select km.meta->'wake' as wake from agent_wake k join message km on km.id = k.message_id          join work w on w.id = $1::uuid         where k.account_id = w.assignee_account_id and k.fired_at is null and k.canceled_at is null           and (coalesce(km.thread_root_id, km.id) = w.thread_root_id             or lower(km.meta->'wake'->'reportTo'->>'threadRootId') = w.thread_root_id::text)        union all        select c.meta->'wake' from message c where c.id = $3::uuid and c.meta ? 'wake'      )      select exists (select 1 from message c where c.id = $3::uuid and c.meta ? 'wake'),             exists (select 1 from pend where wake->>'watch' = 'true'),             exists (select 1 from pend where wake ? 'quotaWait'),             (select n from last), (select mark from last),             exists (select 1 from message hm join account ha on ha.id = hm.author_id                      where hm.thread_root_id = w.thread_root_id and ha.kind = 'human' and hm.deleted_at is null                        and hm.kind = 'user' and hm.created_at > coalesce((select created_at from last), w.created_at))        from work w where w.id = $1::uuid and w.assignee_account_id = $2::uuid";
 
 /// 멈춤의 갈래 — 뿌리 작업이면 사람 카드, 위임받은 작업이면 카드 없이.
@@ -2638,7 +2638,10 @@ mod tests {
         // 걸린 예약은 턴 끝 판정([`STATE_SQL`])과 같은 범위로 본다 — 다른 스레드에 걸고 이 스레드로 보고하는 예약도 든다.
         assert!(WAKE_LOOP_SQL.contains("km.meta->'wake'->'reportTo'->>'threadRootId'"));
         // 사람이 멈춤 카드에서 이어 가라고 한 뒤([계속]·[방향 바꿈])에는 그 앞의 횟수를 잇지 않는다.
-        assert!(WAKE_LOOP_SQL.contains("r.kind = 'loop.resumed'") && stall::EVENT_RESUMED == "loop.resumed");
+        assert!(
+            WAKE_LOOP_SQL.contains("r.kind = 'loop.resumed'")
+                && stall::EVENT_RESUMED == "loop.resumed"
+        );
     }
 
     /// 신호 C 의 회차 — 저장된 지문이 낡아 「바뀜」으로 읽혀도 진전 없는 첫 회차다. 사람 글 회차는 그대로 1 부터.
