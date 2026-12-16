@@ -1247,6 +1247,7 @@ pub(crate) async fn post_tx(
                 origin.system,
                 author_is_agent,
                 origin.closes_delegation,
+                implicit && st.implicit_ok,
                 &mut notified_set,
             )
             .await?
@@ -1771,6 +1772,7 @@ async fn thread_reply(
     system_line: bool,
     author_is_agent: bool,
     result: bool,
+    call_log: bool,
     notified: &mut HashSet<String>,
 ) -> Result<bool, sqlx::Error> {
     let row: Option<(Option<String>, bool)> = sqlx::query_as(sql().root_author.as_str())
@@ -1802,7 +1804,7 @@ async fn thread_reply(
         // V8 — 에이전트 답글 · 에이전트 머리 주인: 스위치(`HARKROOM_NO_AGENT_REPLY_WAKE`)가 켜져 있으면 깨우지 않는다. 꺼져 있으면 읽지 않는다.
         if author_is_agent
             && !super::agent_reply_wake::decide(
-                conn, &owner, author, channel, root, message_id, result,
+                conn, &owner, author, channel, root, message_id, result, call_log,
             )
             .await?
         {

@@ -30,6 +30,13 @@ pub const DUTY_SQL: &str = "select exists (select 1 from team_delegation d \
       where d.thread_root_id = $1::uuid and d.lead_account_id = $2::uuid and i.delegate_account_id = $3::uuid \
         and (i.outcome is null or i.outcome = 'reported'))";
 
+/// 머리 주인(`$2`)이 이 스레드(`$1`)에서 그 작성자(`$3`)를 **의무 없이 부른 적이 있는가**(`delegation_implicit_log` — 알리기 부름
+/// `agent.call(expect: "none")` 등이 한 줄씩 남긴다, [`super::implicit_delegation`]). 의무가 없는 보통 글을 「알리기 부름에 달린
+/// 답글」([`Shape::CalledNoDuty`])과 「부른 적 없는 에이전트의 글」([`Shape::NoDuty`])로 가르는 데만 쓴다 — 깨울지에는 닿지 않는다.
+/// 그 기록을 쓸 수 있는 서버에서만 읽는다(못 쓰는 서버에는 줄이 없다 — 그때는 모두 `no_duty` 로 적힌다).
+pub const CALLED_SQL: &str = "select exists (select 1 from delegation_implicit_log l \
+      where l.thread_root_id = $1::uuid and l.delegator_account_id = $2::uuid and l.delegate_account_id = $3::uuid)";
+
 /// 스위치 값.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -62,17 +69,22 @@ pub enum Shape {
     ResultNoDuty,
     /// 결과 글이 아니고 의무가 있다 — 진행 소식, 또는 묻기 부름의 첫 답(의무를 닫으며 깨운다).
     OpenDuty,
-    /// 결과 글이 아니고 의무도 없다 — 알리기 부름에 달린 답글, 위임과 무관한 에이전트의 글.
+    /// 결과 글이 아니고 의무도 없는데, 머리 주인이 이 스레드에서 그 작성자를 의무 없이 부른 적이 있다 — 알리기 부름에 달린 답글.
+    /// `on` 에서 **잃는 깨움**이다.
+    CalledNoDuty,
+    /// 결과 글이 아니고 의무도 부른 적도 없다 — 위임과 무관한 에이전트의 글. 걷으려는 소음이다.
     NoDuty,
 }
 
 impl Shape {
-    pub fn of(result: bool, duty: bool) -> Self {
-        match (result, duty) {
-            (true, true) => Self::ResultDuty,
-            (true, false) => Self::ResultNoDuty,
-            (false, true) => Self::OpenDuty,
-            (false, false) => Self::NoDuty,
+    /// `called` 는 의무 없는 보통 글만 가른다 — 의무가 있거나 결과 글이면 보지 않는다.
+    pub fn of(result: bool, duty: bool, called: bool) -> Self {
+        match (result, duty, called) {
+            (true, true, _) => Self::ResultDuty,
+            (true, false, _) => Self::ResultNoDuty,
+            (false, true, _) => Self::OpenDuty,
+            (false, false, true) => Self::CalledNoDuty,
+            (false, false, false) => Self::NoDuty,
         }
     }
 
@@ -81,6 +93,7 @@ impl Shape {
             Self::ResultDuty => "result_duty",
             Self::ResultNoDuty => "result_no_duty",
             Self::OpenDuty => "open_duty",
+            Self::CalledNoDuty => "called_no_duty",
             Self::NoDuty => "no_duty",
         }
     }
@@ -145,7 +158,8 @@ pub fn event(j: &Judged) -> measure::Event {
 
 /// 에이전트 답글이 에이전트 머리 주인을 깨우려는 자리(게이트를 지난 뒤)에서 부른다 — 깨울지 돌려준다.
 /// 꺼져 있으면 읽지 않고 참이다. 의무 읽기는 글과 같은 tx 에서 돈다 — 실패하면 그 tx 가 이미 못 쓰게 됐으니 오류를 그대로 올린다
-/// (읽는 표는 글 쓰기가 이미 읽는 위임 표 둘뿐이다).
+/// (읽는 표는 글 쓰기가 이미 읽는 위임 표 둘과 암묵 위임 기록뿐이다).
+#[allow(clippy::too_many_arguments)]
 pub async fn decide(
     conn: &mut sqlx::PgConnection,
     owner: &str,
@@ -154,6 +168,7 @@ pub async fn decide(
     root: &str,
     message_id: &str,
     result: bool,
+    call_log: bool,
 ) -> Result<bool, sqlx::Error> {
     let (mode, trial) = mode_for(owner);
     if mode == Mode::Off {
@@ -165,6 +180,17 @@ pub async fn decide(
         .bind(author)
         .fetch_one(&mut *conn)
         .await?;
+    // 갈래 이름에만 쓰는 읽기 — 의무 없는 보통 글일 때만, 그 기록이 있는 서버에서만.
+    let called: bool = if call_log && !result && !duty {
+        sqlx::query_scalar(CALLED_SQL)
+            .bind(root)
+            .bind(owner)
+            .bind(author)
+            .fetch_one(&mut *conn)
+            .await?
+    } else {
+        false
+    };
     let j = Judged {
         owner: owner.to_owned(),
         channel: channel.to_owned(),
@@ -172,7 +198,7 @@ pub async fn decide(
         message_id: message_id.to_owned(),
         mode,
         trial,
-        shape: Shape::of(result, duty),
+        shape: Shape::of(result, duty, called),
     };
     measure::record(event(&j));
     Ok(j.wakes())
@@ -209,6 +235,7 @@ mod tests {
             Shape::ResultDuty,
             Shape::ResultNoDuty,
             Shape::OpenDuty,
+            Shape::CalledNoDuty,
             Shape::NoDuty,
         ];
         for s in shapes {
@@ -216,10 +243,14 @@ mod tests {
             assert!(wakes(Mode::Shadow, s));
             assert_eq!(wakes(Mode::On, s), s == Shape::ResultNoDuty);
         }
-        assert_eq!(Shape::of(true, true), Shape::ResultDuty);
-        assert_eq!(Shape::of(true, false), Shape::ResultNoDuty);
-        assert_eq!(Shape::of(false, true), Shape::OpenDuty);
-        assert_eq!(Shape::of(false, false), Shape::NoDuty);
+        for called in [false, true] {
+            assert_eq!(Shape::of(true, true, called), Shape::ResultDuty);
+            assert_eq!(Shape::of(true, false, called), Shape::ResultNoDuty);
+            assert_eq!(Shape::of(false, true, called), Shape::OpenDuty);
+        }
+        assert_eq!(Shape::of(false, false, true), Shape::CalledNoDuty);
+        assert_eq!(Shape::of(false, false, false), Shape::NoDuty);
+        assert_eq!(Shape::CalledNoDuty.name(), "called_no_duty");
     }
 
     #[test]
@@ -265,5 +296,12 @@ mod tests {
         }
         assert!(s.contains("d.lead_account_id = $2::uuid"));
         assert!(s.contains("i.delegate_account_id = $3::uuid"));
+        let c = CALLED_SQL.to_lowercase();
+        assert!(c.starts_with("select exists"));
+        for w in ["insert", "update ", "delete"] {
+            assert!(!c.contains(w), "{w}");
+        }
+        assert!(c.contains("l.delegator_account_id = $2::uuid"));
+        assert!(c.contains("l.delegate_account_id = $3::uuid"));
     }
 }
