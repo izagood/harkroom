@@ -94,6 +94,24 @@ fn progress_news_is_marked_capped_and_cannot_escape() {
     assert!(q.encode_utf16().count() <= NEWS_QUOTE_MAX_CHARS + 3, "{q}");
 }
 
+/// V3(security) — 인용은 자르기 전에 비밀 꼴을 가린다. 값이 인용 상한을 걸쳐 있어도 앞머리 조각이 남지 않는다.
+#[test]
+fn progress_news_masks_secret_shapes_before_cutting() {
+    // 값은 시험 안에서 조립한다(저장소에 토큰 꼴 글자를 두지 않는다).
+    let token = format!("gh{}_{}", "p", "A1b2".repeat(10));
+    let near_cap = format!(
+        "{} 키는 {token} 이다",
+        "가".repeat(NEWS_QUOTE_MAX_CHARS - 20)
+    );
+    for text in [format!("토큰 {token} 으로 push 함"), near_cap] {
+        let joined = work_facts_layer(&out_with_news(1, &text))
+            .unwrap()
+            .join("\n");
+        assert!(!joined.contains("A1b2"), "{joined}");
+        assert!(joined.contains("[비밀 가림"), "{joined}");
+    }
+}
+
 /// V3 — 소식 줄은 [`NEWS_MAX_LINES`] 까지이고 다른 사실 뒤에 붙는다(넘치면 먼저 빠진다). 소식이 없는 담당은 줄이 없다.
 #[test]
 fn progress_news_lines_are_few_and_last() {

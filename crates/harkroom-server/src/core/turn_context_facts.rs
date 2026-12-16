@@ -10,6 +10,8 @@
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use crate::core::secret_mask::mask_secret_shapes as mask;
+
 /// 본문 줄 합 상한(UTF-16) — 설계 D4 「사실 줄 1,500자」. 머리줄·꼬리줄은 세지 않는다.
 pub const WORK_FACTS_MAX_CHARS: usize = 1500;
 /// 종류마다 읽는 행 수 상한.
@@ -50,10 +52,12 @@ fn cut(s: &str, max: usize) -> String {
     out
 }
 
-/// 인용 글자 — 한 줄로 접고 이스케이프하고, 인용 괄호(「」)를 빼서 인용 밖으로 나가지 못하게 한 뒤 자른다.
+/// 인용 글자 — 남의 글이 프롬프트에 실리는 자리다. 차례: ① 비밀 꼴을 가린다(프롬프트에 본문을 싣는 다른 층과 같은 규칙 —
+/// 자르기 전에 가려야 잘린 조각이 꼴에서 빠지지 않는다) ② 인용 괄호(「」)를 『』로 바꿔 인용 밖으로 나가지 못하게 한다
+/// (요지판 `quote_safe` 와 같은 방식) ③ 한 줄로 접고 이스케이프한 뒤 자른다.
 fn quote(text: &str) -> String {
-    let bare: String = text.chars().filter(|c| !matches!(c, '「' | '」')).collect();
-    cut(&one(&bare), NEWS_QUOTE_MAX_CHARS)
+    let safe = mask(text).replace('「', "『").replace('」', "』");
+    cut(&one(&safe), NEWS_QUOTE_MAX_CHARS)
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -266,6 +270,8 @@ const DELEG_IN_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messag
 /// 넘긴 일 — 담당마다 상태와(열린 의무면) **마지막 진행 소식**을 싣는다: 그 담당이 위임이 선 뒤 이 스레드·이 채널에 쓴,
 /// 결과 글(`report`·`failure`)·위임 글·카드가 아닌 마지막 글(보통 글·진행 줄) 하나. 본문은 앞 400자만 읽고 층이 다시 자른다.
 /// 부른 계정이 위임자인 행에서만 읽고(`$1`), 글은 가시성 검사를 지난 이 스레드(`$2`)·이 채널(`$4`) 것뿐이다.
+/// 칸(`lane`)은 거르지 않는다 — 넘겨받은 담당의 글·진행 줄은 작업 칸(`work`)에 서고, 그것이 바로 여기서 실으려는 소식이다
+/// (최근 창이 남의 작업 칸을 빼는 것과 달리, 이 줄은 내가 넘긴 일의 담당 한 명의 마지막 글 하나만 싣는다).
 const DELEG_OUT_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messageId', message_id::text, \
      'stepId', plan_step_id, 'open', open) order by created_at), '[]'::jsonb)::text \
    from (select d.message_id, d.plan_step_id, d.created_at, \
