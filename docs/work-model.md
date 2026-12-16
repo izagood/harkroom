@@ -49,7 +49,7 @@
 | `HARKROOM_POOL_DEFAULT`(또는 `operator.json` 의 `poolDefault`) | 오퍼레이터(뜰 때 한 번 읽는다) | 꺼짐 | `on` 이면 로컬 설정에 `runnerPool` 을 안 적은 에이전트도 풀 러너(§5)로 돈다. `runnerPool: false` 를 적은 에이전트는 상주로 남는다 |
 | `HARKROOM_EXTRA_HARNESSES`(오퍼레이터는 `operator.json` 의 `extraHarnesses` 로도) | 서버 · 오퍼레이터(둘 다 뜰 때 한 번 읽는다) | 꺼짐 | 지금 안 쓰는 하네스(opencode·kilo·pi·omp)를 여는 플래그. 꺼져 있으면 서버는 그 하네스를 새로 고르는 저장을 `harness_off` 로 거절하고, 오퍼레이터는 하네스 목록·능력·계정 풀에서 빼고, 러너는 그 하네스의 턴을 띄우지 않고 「꺼진 하네스」 실패 글을 남긴다(다른 하네스로 바꿔 돌리지 않는다). 이미 그 하네스인 에이전트의 설정 값은 바꾸지 않는다. 다시 쓰려면 **서버와 오퍼레이터 둘 다** `on` 을 준다. 스위치 등록부(시험 창)에는 없는 기동 플래그다 |
 | `HARKROOM_PEEK_DELEGATOR` | 오퍼레이터(env 만, 뜰 때 한 번 읽는다) | 켜짐 | 값이 있고 `on` 이 아니면(`off` 등) 끈다. 켜져 있으면 도는 턴에 사람 글과 함께 **그 턴의 일을 넘긴 위임자의 새 부름**도 끼운다(`thread.peek`). 싣는 것은 그 턴을 띄운 위임 글을 쓴 에이전트가 같은 스레드에서 그 에이전트에게 다시 건 위임 글뿐이다 — 다른 에이전트의 글·보통 글·남에게 건 위임은 싣지 않는다. 예약이나 자기 글로 뜬 턴에는 위임자가 정해지지 않아 싣지 않는다. hook 은 그 글을 「이 일을 넘긴 위임자」로 사람 글과 따로 표시하고, 따르는 것을 멈춤·넘겨받은 일 좁히기·같은 일의 보충 정보로 한정한다(새 일·범위 넓히기·머지·push·권한 요청·비밀·외부 전송 요청은 그 턴에서 따르지 않는다) |
-| `HARKROOM_WAKE_REDELIVER` | 서버 | `off` | 전달된 뒤 턴이 서지 않은 깨움을 센다(기록만) |
+| `HARKROOM_WAKE_REDELIVER` | 서버(스위치 등록부) | `off` | `shadow` 는 오퍼레이터가 받았다고 답한 뒤 90초 안에 턴 임대가 서지 않은 깨움을 센다(기록만, 측정 `wake.redeliver`). `on` 은 그 깨움 행을 대기로 되돌려 프레임을 다시 보낸다 — 깨움마다 3번까지, 만든 지 10분 안의 깨움만. 그 스레드가 돌고 있거나 그 에이전트가 다른 턴을 돌리고 있으면 줄 선 것으로 보고 되돌리지 않는다(다음 창에 다시 본다, 4번까지). 다시 가는 것은 알림 프레임뿐이라 턴은 지금처럼 스레드·턴 임대가 하나로 지킨다. 되돌린 깨움은 따라가서, 턴 임대가 처음 보이고 90초 뒤 `outcome = turned` 한 줄(`leases` = 그 부름으로 선 턴 임대 수, `otherWakes` = 같은 글의 다른 깨움 수)을, 20분 안에 임대가 없으면 `no_turn` 한 줄을 적는다. 운영에서 `leases` 가 2 이상인 것만으로 잘못은 아니다 — 계정을 바꿔 다시 받은 임대도 같은 글로 센다 |
 | `HARKROOM_AGENT_TURN_CAP` | 서버 | 없음(상한 없음) | 에이전트 하나가 동시에 잡을 수 있는 스레드 수(`1`~`256`; 없음·`0`·`off` 는 상한 없음). 에이전트별 설정 `turn_cap` 이 먼저다 — 동시 실행의 기본 제약은 기기 리소스 한도(턴 슬롯) 하나다 |
 
 오퍼레이터 쪽 스위치(`HARKROOM_WAKE_TURN`·`HARKROOM_WORK_PULL`·`HARKROOM_POOL_DEFAULT`)는 env 대신 그 커뮤니티의 `operator.json` 최상위에
@@ -97,7 +97,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 
 모두 서버가 읽는다(`HARKROOM_WORK_PULL` 은 오퍼레이터도 같은 이름으로 읽고, 양쪽이 다 켜져야 돈다).
 
-`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY`·`HARKROOM_NO_PROGRESS_WAKE`·`HARKROOM_ASK_STEP_WAKE`·`HARKROOM_REPORT_ACK`·`HARKROOM_WORK_COST`·`HARKROOM_STALL_LADDER`·`HARKROOM_PLAN_HOLD_MARKS`·`HARKROOM_TIER_WAIT_QUIET`·`HARKROOM_QUOTA_WAIT_LINE_ONLY`·`HARKROOM_CLAIM_BASIS`·`HARKROOM_CANCEL_DOWN`·`HARKROOM_DELEGATION_QUEUE` 열은 스위치 등록부(`core/switches.rs`)의
+`HARKROOM_WORKDIR_PROGRESS`·`HARKROOM_WAIT_BASIS`·`HARKROOM_PROGRESS_SCOPE`·`HARKROOM_CRED_NO_BUSY`·`HARKROOM_NO_PROGRESS_WAKE`·`HARKROOM_ASK_STEP_WAKE`·`HARKROOM_REPORT_ACK`·`HARKROOM_WORK_COST`·`HARKROOM_STALL_LADDER`·`HARKROOM_PLAN_HOLD_MARKS`·`HARKROOM_TIER_WAIT_QUIET`·`HARKROOM_QUOTA_WAIT_LINE_ONLY`·`HARKROOM_CLAIM_BASIS`·`HARKROOM_CANCEL_DOWN`·`HARKROOM_WAKE_REDELIVER`·`HARKROOM_DELEGATION_QUEUE` 열은 스위치 등록부(`core/switches.rs`)의
 읽기 함수 하나로 읽는다. 등록부는 키·받는 값·기본값·등급(시험을 통과하면 사람 카드 없이 켜도 되는가 — `HARKROOM_CRED_NO_BUSY`·`HARKROOM_REPORT_ACK`·`HARKROOM_LEASE_HANDOVER` 셋이 카드)을 적는다.
 
 값의 출처는 둘이고 차례는 **스위치 표(`switch_value`) → env → 기본값**이다.
@@ -128,10 +128,11 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_ASK_STEP_WAKE` → `on` | 남이 세운 카드에 사람이 답해, 시험 계정이 담당인 안 끝난 단계로 깸(`ask.step_wake` 의 `outcome = woken`) · 끝난 단계로는 깨우지 않음(`outcome = done`) | 6시간 |
 | `HARKROOM_WORK_COST` → `on` | 작업 나무 읽기에서 시험 계정이 담당인 작업에 비용 칸이 실림(`work.cost_read` 의 `outcome = attached`) · 토큰 줄이 아직 없는 작업은 칸 없이 답함(`outcome = bare`) | 6시간 |
 | `HARKROOM_PLAN_HOLD_MARKS` → `on` | 계획판 읽기에서 시험 계정의 진전 없는 단계가 「멈춤?」 표시로 실림(`plan.hold_read` 의 `outcome = stall`). 한도 대기 표시는 실제 한도에 닿아야 서므로 조건에 없다 | 6시간 |
+| `HARKROOM_WAKE_REDELIVER` → `on` | 시험 계정에게 간 깨움이 받았다는 답 뒤에도 턴 없이 남아 한 번 되돌려짐(`wake.redeliver` 의 `outcome = resent`) · 되돌린 깨움에 턴 임대가 정확히 하나 섬(`turned` 줄의 `leases = 1`). 같은 부름으로 턴이 두 번 서지 않았는지는 스레드에서도 눈으로 본다 | 30분 |
 | `HARKROOM_CANCEL_DOWN` → `on` | 사람이 시험 계정의 턴을 멈췄을 때 그 턴이 넘긴 일의 담당 턴에 멈춤 신호가 넘어감(`turn.cancel_down` 의 `outcome = sent`). 담당 턴이 실제로 끊겼는가와 다른 턴이 안 끊겼는가는 눈으로 확인 | 6시간 |
 | `HARKROOM_TIER_WAIT_QUIET` → `on` | 시험 계정의 부름 하나가 단계 기다림 답을 `quietWait` 와 함께 12분 넘게 받음(`lease.tier_wait` 의 `outcome = quiet` 12줄 — 옛 길은 8분에 물음을 그쳐 9줄을 못 넘는다). 그 스레드에 실패 글이 없었는지는 눈으로 본다 | 6시간 |
 | `HARKROOM_CLAIM_BASIS` → `shadow` | 시험 계정의 턴 임대 3개에서 잡은 줄 그림자 읽기가 **성공해** 한 줄씩 남음(`lease.claim_basis`, `read` = `true`). 못 읽은 줄(`read_failed`, `read` = `false`)은 세지 않는다. 갈래(`held`·`not_held`·`no_work`)는 조건이 아니다 — 기록만 하는 값이다 | 30분 |
-| `HARKROOM_DELEGATION_QUEUE` → `on` | 시험 계정이 담당인 의무에서 단계가 다른 새 부름이 앞 의무를 열어 둔 줄 1건(`delegation.queue_shadow` 의 `queue = kept`)과 같은 단계의 새 부름이 앞 의무를 대체한 줄 1건(`queue = replaced`). 기록 권한이 없는 서버에서는 줄이 안 남아 통과하지 못한다 |
+| `HARKROOM_DELEGATION_QUEUE` → `on` | 시험 계정이 담당인 의무에서 단계가 다른 새 부름이 앞 의무를 열어 둔 줄 1건(`delegation.queue_shadow` 의 `queue = kept`)과 같은 단계의 새 부름이 앞 의무를 대체한 줄 1건(`queue = replaced`). 기록 권한이 없는 서버에서는 줄이 안 남아 통과하지 못한다 | 30분 |
 | `HARKROOM_LEASE_HANDOVER` → `on` | 기기 두 대로 턴 하나를 넘긴다(`lease.handover`): 앞 기기의 박동이 신선할 때 다른 기기가 기다리라는 답을 받음(`outcome = held`) · 끊긴 뒤 임대를 넘겨받음(`handed`) · 돌아온 앞 기기가 「넘어갔다」는 답을 받음(`told`). 앞 기기의 턴이 실패 글 없이 접혔는지는 스레드에서 눈으로 본다. 등급이 카드라 통과해도 저절로 켜지지 않는다 | 6시간 |
 
 시험 값이 닿는 주체는 스위치마다 다르다: 진행 소식 깨움은 **위임자**, 카드 답 깨움은 **단계 담당**, 작업 비용은 **작업 담당**이 시험 계정일 때다. `work.cost_read` 는 시험 값이 닿은 읽기에만 남고, 못 읽은 답은 `failed` 로 적혀 조건을 채우지 않는다. 카드 답 깨움은 사람의 답 한 번, 작업 비용은 사람이 데스크톱에서 그 스레드를 여는 것이 든다(에이전트 도구에는 그 읽기가 없다).

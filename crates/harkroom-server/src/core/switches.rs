@@ -195,6 +195,17 @@ pub const PLAN_HOLD_MARKS: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// R2 — 놓친 깨움 되돌리기(`wake_redeliver`). `shadow` 는 ack 뒤 창 안에 턴 임대가 서지 않은 깨움을 세기만 하고, `on` 은 그 깨움
+/// 행을 `pending` 으로 되돌려 프레임을 다시 보낸다(깨움마다 `MAX_REDELIVERS` 번까지, 줄 서 있는 것으로 보이면 되돌리지 않는다).
+/// 다시 가는 것은 이미 그 기기에 갔던 알림 프레임이다 — 턴이 하나만 서는 것은 그대로 스레드·턴 임대가 지키고, 권한·비밀·머지 범위를
+/// 넓히지 않으며 지우는 데이터가 없다. 끄면 다음 훑기부터 되돌리지 않는다(이미 `pending` 으로 돌아간 행은 평소처럼 전달된다).
+pub const WAKE_REDELIVER: Switch = Switch {
+    key: "HARKROOM_WAKE_REDELIVER",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// V8 — 같은 담당을 다시 부를 때의 앞 의무 대체(`delegation_queue`). `shadow` 는 대체되는 앞 의무를 기록만 한다(동작 그대로).
 /// `on` 은 앞 의무와 새 부름이 **같은 계획 단계**(둘 다 단계 없음 포함)일 때만 대체하고, 단계가 다르면 앞 의무를 열어 둔다.
 /// 주체는 **담당**이다 — 시험 값은 시험 계정이 담당인 의무에만 닿는다. 열어 두는 것은 이미 선 의무뿐이라 권한·비밀·머지 범위를
@@ -245,6 +256,7 @@ pub const REGISTRY: &[Switch] = &[
     QUOTA_WAIT,
     STALL_LADDER,
     PLAN_HOLD_MARKS,
+    WAKE_REDELIVER,
     TIER_WAIT_QUIET,
     QUOTA_WAIT_LINE_ONLY,
     CLAIM_BASIS,
@@ -502,7 +514,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 18);
+        assert_eq!(REGISTRY.len(), 19);
         assert_eq!(TIER_WAIT_QUIET.key, "HARKROOM_TIER_WAIT_QUIET");
         assert_eq!(TIER_WAIT_QUIET.default, "off");
         assert_eq!(TIER_WAIT_QUIET.grade, Grade::Auto);
