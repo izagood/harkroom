@@ -39,6 +39,16 @@ describe('ThreadProgressStrip', () => {
     expect(screen.queryByTestId('thread-progress-plan-attn')).toBeNull();
   });
 
+  it('빈 띠에는 서랍 여닫이가 없다 — 비용 기록이 있는 스레드만 남긴다 (V9b)', () => {
+    const onToggle = vi.fn();
+    const { rerender } = render(<ThreadProgressStrip progress={ZERO} plan={null} drawer={{ open: false, onToggle }} />);
+    expect(screen.queryByTestId('thread-work-toggle')).toBeNull();
+    rerender(<ThreadProgressStrip progress={ZERO} plan={null} drawer={{ open: false, onToggle, whenIdle: true }} />);
+    fireEvent.click(screen.getByTestId('thread-work-toggle'));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('thread-progress-idle')).toBeTruthy();
+  });
+
   it('예약을 못 읽었으면 0 이 아니라 점선 「기다림 모름」 칸이 서고, 빈 띠로 줄지 않는다', () => {
     render(<ThreadProgressStrip progress={{ ...ZERO, waitingUnknown: true }} plan={null} />);
     expect(screen.getByTestId('thread-progress-waitingUnknown').hasAttribute('data-unknown')).toBe(true);

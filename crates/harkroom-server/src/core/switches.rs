@@ -140,6 +140,17 @@ pub const LEASE_HANDOVER: Switch = Switch {
     grade: Grade::Card,
 };
 
+/// N3 나머지 — `on` 이면 자격 단계 기다림(409 `credential_tier_wait`) 답에 `quietWait` 칸을 싣는다. 그 칸을 아는 러너는 8분 뒤
+/// 「임대 잃음」 실패 글을 내는 대신 60초마다 다시 물으며 길게 기다린다(판에서 다른 기기가 잡거나 줄이 풀릴 때까지, 러너의 긴
+/// 상한을 넘으면 까닭을 적은 실패 글 하나). 답에 칸 하나를 더할 뿐이다 — 임대는 여전히 나가지 않고 권한·비밀·머지 범위를 넓히지
+/// 않으며, 끄면 다음 물음부터 옛 길(8분 상한)이다. 시험 범위는 묻는 러너의 에이전트 계정이다.
+pub const TIER_WAIT_QUIET: Switch = Switch {
+    key: "HARKROOM_TIER_WAIT_QUIET",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// V2 — 진전 없음 사다리(`objective_loop::ladder_for`). `on` 이면 목적 루프가 진전 없는 구간마다 위임자에게 한 번 알리고, 다시
 /// 부르는 간격이 끝까지 벌어져도 그대로면 사람 카드를 세우고 쉰다. 기다림이 된 한도 실패(`quota_wait`)로 끝난 턴은 실패로 닫지 않고
 /// 기다림으로 읽는다. 세우는 카드·알림은 그 일의 스레드 안이고 권한·비밀·머지 범위를 넓히지 않으며, 끄면 다시 부르기만 하는
@@ -199,6 +210,7 @@ pub const REGISTRY: &[Switch] = &[
     QUOTA_WAIT,
     STALL_LADDER,
     PLAN_HOLD_MARKS,
+    TIER_WAIT_QUIET,
     QUOTA_WAIT_LINE_ONLY,
 ];
 
@@ -452,7 +464,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 14);
+        assert_eq!(REGISTRY.len(), 15);
+        assert_eq!(TIER_WAIT_QUIET.key, "HARKROOM_TIER_WAIT_QUIET");
+        assert_eq!(TIER_WAIT_QUIET.default, "off");
+        assert_eq!(TIER_WAIT_QUIET.grade, Grade::Auto);
         assert_eq!(QUOTA_WAIT_LINE_ONLY.key, "HARKROOM_QUOTA_WAIT_LINE_ONLY");
         assert_eq!(QUOTA_WAIT_LINE_ONLY.default, "off");
         assert_eq!(QUOTA_WAIT_LINE_ONLY.grade, Grade::Auto);

@@ -50,6 +50,8 @@ import { useThreadRead, useThreadTurns } from '../lib/threadTurns';
 import { threadTitle, useAgentWakes } from '../lib/agentTurns';
 import { firstMyTurnMessageId, flattenWork, threadWorkItems, type WorkRow } from '../lib/threadWork';
 import { ThreadWorkDrawer } from './ThreadWorkDrawer';
+import { WorkCostSection } from './WorkCostSection';
+import { useWorkCost } from '../lib/useWorkCost';
 import { ThreadProgressStrip } from './ThreadProgressStrip';
 
 // 빈 재료는 같은 배열을 돌려쓴다 — 그릴 때마다 새 배열이면 서랍의 줄을 매번 다시 고른다.
@@ -275,7 +277,20 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const [drawerHeld, setDrawerHeld] = useState<false | 'peek' | 'own'>(false);
   useEffect(() => { setDrawerHeld(false); }, [threadRootId]);
   const liveWork = hasLiveWork(progress);
-  const drawerShown = drawerOpen && !stripIdle && (liveWork || drawerHeld !== false);
+  /*
+    작업별 비용(V9b). 끝난 작업까지 읽는 길은 위 작업 읽기와 따로 두고 되풀이하지 않는다 — 스레드를 열 때·서랍이 설 때·
+    도는 턴이 줄었을 때만 읽는다(`useWorkCost`). 에이전트가 낀 적 없는 스레드는 묻지 않는다.
+  */
+  const askCost = useCallback(
+    async (root: string): Promise<unknown> => getCommunityController(communityId).api.threadWorkAll(root),
+    [communityId],
+  );
+  const [drawerUp, setDrawerUp] = useState(false);
+  const costRead = useWorkCost(canAsk && agentInvolved ? askCost : null, threadRootId ?? '', drawerUp, turns.kind === 'known' ? turns.turns.length : null);
+  // 비용 기록이 있으면 일이 다 끝난 스레드에도 서랍을 남긴다 — 끝난 일의 비용을 볼 길이 그것뿐이다.
+  const hasCost = costRead.kind === 'known' && costRead.value.total !== null;
+  const drawerShown = drawerOpen && (!stripIdle || hasCost) && (liveWork || drawerHeld !== false);
+  useEffect(() => { setDrawerUp(stripShown && drawerShown); }, [stripShown, drawerShown]);
   const setDrawerOpen = useCallback((open: boolean) => {
     if (!liveWork && drawerOpen && (open || drawerHeld === 'peek')) {
       setDrawerHeld(open ? 'peek' : false);
@@ -648,7 +663,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           progress={progress}
           plan={planShown && planProgress ? { done: planProgress.done, total: planProgress.total, undisposed: planUndisposedCount(planProgress) } : null}
           onMyTurn={myTurnMessageId ? () => openWorkMessage(myTurnMessageId) : undefined}
-          drawer={{ open: drawerShown, onToggle: () => setDrawerOpen(!drawerShown) }}
+          drawer={{ open: drawerShown, onToggle: () => setDrawerOpen(!drawerShown), whenIdle: hasCost }}
         />
       )}
       {/* 「맡긴 일」 칩 줄(위임 재설계 v1 P6) — 머리 바로 아래. 위임이 없으면 줄이 없다. */}
@@ -821,7 +836,13 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           work={workRead.kind === 'off' ? 'off' : workRead.kind === 'unknown' ? 'unknown' : 'ok'}
           onOpenMessage={openWorkMessage}
           onClose={() => setDrawerOpen(false)}
-        />
+        >
+          <WorkCostSection
+            model={costRead.kind === 'known' ? costRead.value : null}
+            unreadable={costRead.kind === 'unknown'}
+            onOpenMessage={openWorkMessage}
+          />
+        </ThreadWorkDrawer>
       )}
       </div>
       <TypingLine />

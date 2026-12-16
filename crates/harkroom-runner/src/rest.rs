@@ -224,6 +224,8 @@ fn lease_axis(v: Option<String>, what: &str, cause: &str, log: &dyn Fn(&str)) ->
 pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
 /// 서버 `turn_lease_routes::HELD_ELSEWHERE_FIELD` 와 같은 글자.
 pub const HELD_ELSEWHERE_FIELD: &str = "heldElsewhere";
+/// 서버 `turn_lease_routes::QUIET_WAIT_FIELD` 와 같은 글자.
+pub const QUIET_WAIT_FIELD: &str = "quietWait";
 
 /// `issueTurnLease` 의 결말.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +235,9 @@ pub enum LeaseOutcome {
     LeaseUsed,
     /// 409 `lease_used` + `heldElsewhere`(V10c) — 다른 기기가 **지금** 이 부름의 턴을 돌리고 있다. 실패 없이 기다린다.
     HeldElsewhere,
+    /// 409 `credential_tier_wait` + `quietWait` — 이 기기에서는 그 자격 단계를 못 쓴다. 판에서 다른 기기가 잡거나 줄이 풀릴
+    /// 때까지 실패 글 없이 길게 기다린다(8분 상한을 타지 않는다).
+    TierWait,
     /// 0·5xx — 임대가 생겼는지조차 모른다(거절이 아니다).
     Unreachable,
     /// 거절(403 not_invoked·404 보관소 꺼짐 등) — 비밀 없이 돈다.
@@ -588,6 +593,14 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             ));
             // `credential_tier_wait`(서버 X4a·security C2): 단계 고르기가 기다림을 냈다 — 임대가 없다. 비밀 없이 돌면
             // 「바쁘면 기다림」이 깨지므로 `lease_used` 와 같이 조용히 미뤘다 다시 묻는다(상한이면 시작하지 않고 실패로 알린다).
+            // 서버가 `quietWait` 를 참으로 실었으면(스위치가 켜진 서버) 8분 상한 대신 긴 기다림 길로 간다 — 칸이 없거나 참이
+            // 아니면 옛 길 그대로다.
+            if res.status == 409
+                && code == TIER_WAIT_CODE
+                && answer.get(QUIET_WAIT_FIELD) == Some(&Value::Bool(true))
+            {
+                return LeaseOutcome::TierWait;
+            }
             if res.status == 409
                 && code == "lease_used"
                 && answer.get(HELD_ELSEWHERE_FIELD) == Some(&Value::Bool(true))
@@ -1214,6 +1227,28 @@ mod tests {
             LeaseOutcome::LeaseUsed,
             "단계 기다림은 비밀 없이 돌지 않고 미룬다"
         );
+    }
+
+    /// 긴 기다림은 `credential_tier_wait` 에 참이 붙었을 때만이다 — 칸이 없는 옛 서버·다른 코드·글자 "true" 는 옛 길.
+    #[test]
+    fn tier_wait_is_quiet_only_with_the_field_true() {
+        let f = Fake::with(&[
+            (
+                409,
+                r#"{"error":{"code":"credential_tier_wait"},"quietWait":true}"#,
+            ),
+            (
+                409,
+                r#"{"error":{"code":"credential_tier_wait"},"quietWait":"true"}"#,
+            ),
+            (409, r#"{"error":{"code":"lease_used"},"quietWait":true}"#),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        let log = |_: &str| {};
+        let ask = || c.issue_turn_lease("m1", &log, None, None, None);
+        assert_eq!(ask(), LeaseOutcome::TierWait);
+        assert_eq!(ask(), LeaseOutcome::LeaseUsed);
+        assert_eq!(ask(), LeaseOutcome::LeaseUsed);
     }
 
     /// V10c — 「다른 기기가 지금 돌린다」는 `lease_used` 에 참이 붙었을 때만이다.
