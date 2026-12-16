@@ -86,6 +86,7 @@ pub mod chat_approval_notice;
 pub mod chat_approval_parse;
 pub mod chat_approval_pick;
 pub mod chat_lane;
+pub mod claim_basis;
 pub mod collab_read;
 pub mod command_match;
 pub mod command_request_state;

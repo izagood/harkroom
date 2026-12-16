@@ -259,6 +259,18 @@ pub async fn issue(
                 cause_message_id: cause.clone(),
                 work: passed_work,
             });
+            // C1 — 잡은 줄 그림자. 임대는 이미 나갔다 — 요청 밖에서 읽고 기록만 한다(꺼져 있으면 아무것도 안 한다).
+            super::claim_basis::turn_issued(
+                &st.write,
+                super::claim_basis::Turn {
+                    lease_id: i.lease_id.clone(),
+                    agent_id: agent_id.clone(),
+                    operator_id: operator_id.clone(),
+                    channel_id: i.channel_id.clone(),
+                    thread_root_id: i.thread_root_id.clone(),
+                    reissue: i.reissue.is_some(),
+                },
+            );
             // KB2 — 뿌리 나무의 턴 수 판정 그림자. 기록만 한다(꺼져 있으면 아무것도 안 한다) — 임대·답은 그대로다.
             super::root_budget::turn_started(super::root_budget::Turn {
                 lease_id: &i.lease_id,

@@ -173,6 +173,17 @@ pub const PLAN_HOLD_MARKS: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// C1 — 잡은 줄 그림자(`claim_basis`). `shadow`·`on` 이면 턴 임대를 낸 뒤 그 (기기, 에이전트, 스레드)의 살아 있는 잡은 줄이
+/// 있었는지를 읽어 측정 한 줄(`lease.claim_basis`)로 남긴다. **이 판에서는 `shadow` 와 `on` 이 같다 — 둘 다 기록만 한다.**
+/// 발급·거절·답은 바뀌지 않고, 읽기가 실패해도 턴은 그대로 나간다. 그래서 등급은 Auto 다.
+/// `on` 이 「줄이 없으면 임대를 안 냄」이 되는 판(C3)에서는 등급을 카드로 올린다.
+pub const CLAIM_BASIS: Switch = Switch {
+    key: "HARKROOM_CLAIM_BASIS",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -188,6 +199,7 @@ pub const REGISTRY: &[Switch] = &[
     QUOTA_WAIT,
     STALL_LADDER,
     PLAN_HOLD_MARKS,
+    CLAIM_BASIS,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -440,7 +452,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 13);
+        assert_eq!(REGISTRY.len(), 14);
         assert_eq!(QUOTA_WAIT.key, "HARKROOM_QUOTA_WAIT");
         assert_eq!(QUOTA_WAIT.default, "off");
         assert_eq!(QUOTA_WAIT.grade, Grade::Auto);
