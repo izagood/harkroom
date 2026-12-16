@@ -883,7 +883,7 @@ fn parse_fail(args: &Value) -> Option<FailArgs> {
         Some(Value::String(s)) => wait_until(s),
         _ => return None,
     };
-    // 등록된 스키마에 없는 칸이라 zod 관문은 보지 않는다 — bool `true` 만 참으로 읽고 그 밖은 없는 것으로 친다.
+    // 꼴(불리언)은 zod 관문이 먼저 본다 — 여기서는 `true` 만 참으로 읽는다.
     let wait_only = matches!(o.get("waitOnly"), Some(Value::Bool(true)));
     match o.get("account") {
         None => {}

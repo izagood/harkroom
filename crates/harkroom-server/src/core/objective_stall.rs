@@ -31,6 +31,10 @@ pub const OPTION_CONTINUE: &str = "continue";
 pub const OPTION_CLOSE: &str = "close";
 /// 선택지 — 넘겨받은 일 그만두기(V2). 서버가 닫지 않는다: 담당이 깨어나 실패 보고로 닫아야 넘긴 쪽이 결말을 받는다.
 pub const OPTION_WRAP_UP: &str = "wrap_up";
+/// 선택지 — 방향 바꿈(V2, `HARKROOM_STALL_REDIRECT=on` 인 에이전트의 새 카드에만 실린다). 일은 닫지 않는다: 회차 칸을 처음으로
+/// 돌리고 담당을 깨운다 — 깬 담당이 무엇을 바꿀지 사람에게 카드로 묻는다(카드 본문이 그렇게 일러 준다, [`redirect_tail`]).
+/// 사람이 카드에 글로 답했으면 그 글이 방향이다(글 답은 전부터 같은 길이다 — 회차를 돌리고 깨운다).
+pub const OPTION_REDIRECT: &str = "redirect";
 /// 멈출 때 남기는 작업 사건.
 pub const EVENT_STALLED: &str = "loop.stalled";
 /// 사람이 계속을 골랐을 때 남기는 작업 사건.
@@ -168,6 +172,53 @@ pub fn delegated_card_body(goal: &str, idle: i32) -> String {
     )
 }
 
+/// 그 에이전트의 새 멈춤 카드에 「방향 바꿈」을 싣는가와 그 값의 출처(시험 범위 값인가) — `agent` 는 카드 작성자(담당)다.
+pub fn redirect_for(agent: &str) -> (bool, bool) {
+    let r = super::switches::read_traced(&super::switches::STALL_REDIRECT, Some(agent));
+    (r.value == "on", r.trial)
+}
+
+/// 카드 meta 에 「방향 바꿈」 선택지를 더한다(V2, 순수) — 「계속」 바로 뒤, 닫는 선택지 앞이다. 선택지가 없는 meta 는 그대로다.
+pub fn with_redirect(mut meta: Map<String, Value>) -> Map<String, Value> {
+    if let Some(options) = meta
+        .get_mut("ask")
+        .and_then(|a| a.get_mut("options"))
+        .and_then(Value::as_array_mut)
+    {
+        let at = options.len().min(1);
+        options.insert(
+            at,
+            json!({ "id": OPTION_REDIRECT, "label": "방향 바꿈",
+                    "hint": "일은 닫지 않는다 — 담당이 깨어나 무엇을 바꿀지 카드로 묻는다" }),
+        );
+    }
+    meta
+}
+
+/// 카드 본문에 붙는 「방향 바꿈」 안내(V2) — 깬 담당이 읽고 따르는 고정 문장이다.
+pub fn redirect_tail() -> &'static str {
+    "[방향 바꿈]을 고르면 일은 닫지 않고 담당이 깨어나 무엇을 바꿀지 사람에게 카드(message.ask)로 묻는다 — \
+     카드에 글로 답했으면 그 글이 방향이니 다시 묻지 않는다"
+}
+
+/// 멈춤 카드의 답 한 줄(측정, 순수) — 「방향 바꿈」을 골랐을 때만 남긴다. `agent` 는 카드 작성자(담당), `card` 는 카드 글.
+pub const KIND_STALL_ANSWER: &str = "objective.stall_answer";
+pub fn redirect_event(agent: &str, card: &str, trial: bool) -> super::measure::Event {
+    let mut detail = json!({ "by": OPTION_REDIRECT });
+    if trial {
+        detail[super::switch_trial::TRIAL_MARK] = json!(true);
+    }
+    super::measure::Event {
+        kind: KIND_STALL_ANSWER,
+        account_id: Some(agent.to_owned()),
+        channel_id: None,
+        thread_root_id: None,
+        ref_id: Some(card.to_owned()),
+        value: Some(1),
+        detail: Some(detail),
+    }
+}
+
 /// 멈춤의 까닭(V7) — 뿌리 작업: 진전 없는 회차가 간격 표 끝까지 이어졌다.
 pub const REASON_NO_PROGRESS: &str = "no_progress";
 /// 멈춤의 까닭(V7) — 넘겨받은 일: 넘긴 쪽에 알린 뒤에도 진전이 없다.
@@ -226,7 +277,7 @@ pub const CLOSE_SQL: &str = "with m as ( \
             jsonb_build_object('from', from_state, 'to', 'canceled', 'by', 'stall_card', 'cardId', $1::text) from u \
      returning work_id::text";
 
-/// 계속 — `$1` 카드 글, `$2` 표지의 작업 id, `$3` 답한 사람, `$4` 답의 갈래(`continue`·`wrap_up`·`text`). 카드 작성자가 담당인 그 스레드의
+/// 계속 — `$1` 카드 글, `$2` 표지의 작업 id, `$3` 답한 사람, `$4` 답의 갈래(`continue`·`redirect`·`wrap_up`·`text`). 카드 작성자가 담당인 그 스레드의
 /// 열린 작업의 회차 칸만 처음으로 돌린다(상태·닫힘은 건드리지 않는다).
 pub const RESUME_SQL: &str = "with m as ( \
        select author_id, coalesce(thread_root_id, id) as root from message where id = $1::uuid \
@@ -421,6 +472,7 @@ pub async fn on_answer(
     }
     let by = match option {
         OPTION_CONTINUE => "continue",
+        OPTION_REDIRECT => "redirect",
         OPTION_WRAP_UP => "wrap_up",
         _ => "text",
     };
@@ -446,6 +498,42 @@ mod tests {
         assert!(!silent_notice_due(true, false));
         assert!(!silent_notice_due(false, true));
         assert!(!silent_notice_due(true, true));
+    }
+
+    /// V2 — 「방향 바꿈」은 「계속」 바로 뒤에 선다(뿌리·넘겨받은 일 둘 다). 닫는 선택지는 마지막 그대로다.
+    #[test]
+    fn redirect_sits_between_continue_and_the_closing_option() {
+        let ids = |m: &Map<String, Value>| -> Vec<String> {
+            m["ask"]["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| o["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let root = with_redirect(card_meta("w1", 3, 3));
+        assert_eq!(ids(&root), [OPTION_CONTINUE, OPTION_REDIRECT, OPTION_CLOSE]);
+        let handed = with_redirect(delegated_card_meta("w1", 3, 3));
+        assert_eq!(
+            ids(&handed),
+            [OPTION_CONTINUE, OPTION_REDIRECT, OPTION_WRAP_UP]
+        );
+        assert_eq!(root[META_KEY]["workId"], "w1");
+        // 선택지가 없는 meta 는 건드리지 않는다.
+        assert!(with_redirect(Map::new()).is_empty());
+        assert!(redirect_tail().contains("message.ask") && !redirect_tail().contains('\n'));
+        let e = redirect_event("a", "c", true);
+        assert_eq!(e.kind, KIND_STALL_ANSWER);
+        let d = e.detail.unwrap();
+        assert_eq!(d["by"], "redirect");
+        assert_eq!(d[crate::core::switch_trial::TRIAL_MARK], true);
+        assert!(
+            redirect_event("a", "c", false)
+                .detail
+                .unwrap()
+                .get(crate::core::switch_trial::TRIAL_MARK)
+                .is_none()
+        );
     }
 
     #[test]
