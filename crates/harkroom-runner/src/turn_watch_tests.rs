@@ -620,3 +620,174 @@ fn screen_idle_watch_is_none_until_armed_and_rearm_needs_busy_again() {
     w.rearm_screen_idle();
     assert_eq!(w.screen_idle_ended(1_000_000), Some(false));
 }
+
+// ───────────────────────── 사람의 [중단] 이 도는 프로세스를 끝낸다 ─────────────────────────
+
+/// 시험용 — 명령을 PTY 로 띄우고, 뜬 뒤 `cancel` 을 부른다. (`cancel` 부터 턴이 끝날 때까지 걸린 시간, `cancel` 의 답, 종료 코드).
+#[cfg(unix)]
+fn run_then_cancel(
+    watch: &Watch,
+    command: &str,
+    args: &[&str],
+    cancel: impl FnOnce() -> bool + Send + 'static,
+) -> (Duration, bool, i32) {
+    use crate::pty_turn::{PtyPlan, PtyTurnOptions, run_pty_turn};
+
+    let plan = PtyPlan {
+        command: command.into(),
+        args: args.iter().map(|a| (*a).to_string()).collect(),
+        env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+        stdin_file: None,
+    };
+    let w = watch.clone();
+    let canceler = std::thread::spawn(move || {
+        // 손잡이를 잡을 때까지(= 프로세스가 떴다) 기다린 뒤 [중단] 한다.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !lock(&w).end.has_controls {
+            assert!(std::time::Instant::now() < until, "PTY 가 뜨지 않았다");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // 셸이 trap 을 걸 시간을 준다(무시하는 하네스 시험).
+        std::thread::sleep(Duration::from_millis(300));
+        let at = std::time::Instant::now();
+        (cancel(), at)
+    });
+    let mut rec = Rec::default();
+    let now = || 1;
+    let mut sink = WatchSink {
+        inner: &mut rec,
+        watch: watch.clone(),
+        now_ms: &now,
+        stop_on_spawn: None,
+    };
+    let r = run_pty_turn(
+        &plan,
+        PtyTurnOptions {
+            timeout_ms: 60_000,
+            ..PtyTurnOptions::at(std::env::temp_dir())
+        },
+        &mut sink,
+    )
+    .expect("turn");
+    let ended = std::time::Instant::now();
+    let (sent, at) = canceler.join().expect("canceler");
+    (ended.saturating_duration_since(at), sent, r.exit_code)
+}
+
+/// 도는 프로세스(30초 sleep)에 사람의 [중단] 이 오면 갈고리가 그 자리에서 SIGTERM 을 보내고 「보냈다」로 답한다 — 프로세스는
+/// sleep 이 끝나기 전에 끝난다. 고치기 전에는 표지만 서고 프로세스는 끝까지 돌았다.
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 실물 시험에서 본다.
+#[cfg(unix)]
+#[test]
+fn human_cancel_ends_the_running_process() {
+    use crate::turn_attempt_account::{MentionSlots, cancel_hook};
+    use crate::turn_attempt_live::LiveTurn;
+
+    let watch = Watch::default();
+    let slots = MentionSlots::default();
+    let opened = slots.open("m1");
+    let slot = opened.slot();
+    let live = Arc::new(LiveTurn::default());
+    slot.bind(Some(live.clone()));
+    slot.set_stop_now(Some(stop_on_watch(&watch)));
+    let hook = cancel_hook(&slot);
+    let (took, sent, _) = run_then_cancel(&watch, "/bin/sleep", &["30"], move || hook("lead"));
+    eprintln!("[중단→종료] SIGTERM 을 듣는 프로세스: {took:?}");
+    assert!(sent, "종료 신호를 보냈다고 답한다");
+    assert!(
+        took < Duration::from_secs(10),
+        "sleep 30 을 기다리지 않았다: {took:?}"
+    );
+    assert!(lock(&watch).end.reclaimed, "자리 값에 거둠");
+    assert_eq!(live.canceled_by().as_deref(), Some("lead"));
+    assert!(slot.stop_requested(), "다음 시도는 띄우는 관문에서 막힌다");
+    // 끝난 뒤의 [중단] 은 보낼 곳이 없다.
+    lock(&watch).end.exited = true;
+    assert!(!cancel_hook(&slot)("lead"));
+}
+
+/// SIGTERM 을 무시하는 프로세스도 유예(5초) 뒤 SIGKILL 로 끝난다.
+#[cfg(unix)]
+#[test]
+fn human_cancel_ends_a_process_that_ignores_sigterm() {
+    use crate::turn_attempt_account::{MentionSlots, cancel_hook};
+    use crate::turn_attempt_live::LiveTurn;
+
+    let watch = Watch::default();
+    let slots = MentionSlots::default();
+    let opened = slots.open("m1");
+    let slot = opened.slot();
+    slot.bind(Some(Arc::new(LiveTurn::default())));
+    slot.set_stop_now(Some(stop_on_watch(&watch)));
+    let hook = cancel_hook(&slot);
+    let started = std::time::Instant::now();
+    let (took, sent, _) = run_then_cancel(
+        &watch,
+        "/bin/sh",
+        &["-c", "trap '' TERM; while :; do :; done"],
+        move || hook("lead"),
+    );
+    eprintln!("[중단→종료] SIGTERM 을 무시하는 프로세스: {took:?}");
+    assert!(sent);
+    assert!(
+        took >= Duration::from_secs(3) && started.elapsed() < Duration::from_secs(20),
+        "유예 뒤 SIGKILL 로 끝난다: {took:?}"
+    );
+}
+
+/// 갈고리가 닫개를 못 쥔 틈(손잡이를 잡기 전)에 온 [중단] 은 감시 루프의 멈춤 확인이 잇는다 — 같은 거둠·SIGTERM 길.
+#[cfg(unix)]
+#[test]
+fn watch_loop_reclaims_a_human_canceled_turn() {
+    use crate::turn_attempt_account::MentionSlots;
+    use crate::turn_attempt_live::LiveTurn;
+
+    let watch = Watch::default();
+    let slots = MentionSlots::default();
+    let opened = slots.open("m1");
+    let slot = opened.slot();
+    slot.bind(Some(Arc::new(LiveTurn::default())));
+    // 닫개 없음 — 갈고리는 표지만 세운다.
+    let s = slot.clone();
+    let mut f = FenceCheck {
+        listening: Arc::new(AtomicBool::new(true)),
+        lost: Box::new(move || s.fenced_out() || s.stopping() || s.human_canceled()),
+        on_lost: fence_reclaim(),
+    };
+    let (w2, stop) = (watch.clone(), Arc::new(AtomicBool::new(false)));
+    let stop2 = stop.clone();
+    let looper = std::thread::spawn(move || {
+        let mut io = Io {
+            cycles: Cell::new(0),
+            exit_at: u32::MAX,
+        };
+        // 가짜 탐침은 제 까닭으로 루프를 끝낼 수 있다 — 거둘 때까지 다시 돈다(실물은 탐침이 끝내면 턴도 끝난다).
+        while !stop2.load(Ordering::SeqCst) && !lock(&w2).end.reclaimed {
+            run_watch_guarded(
+                &w2,
+                &mut ProbeState::default(),
+                &EndConfig::new(60_000),
+                &mut io,
+                Duration::from_millis(20),
+                WatchStops {
+                    stop: &stop2,
+                    ended: None,
+                    fence: Some(&mut f),
+                    terminate: Some(terminate_on_watch(&w2)),
+                },
+            );
+        }
+    });
+    let c = slot.clone();
+    let (took, sent, _) = run_then_cancel(&watch, "/bin/sleep", &["30"], move || {
+        c.cancel_and_stop("lead")
+    });
+    stop.store(true, Ordering::SeqCst);
+    looper.join().expect("loop");
+    assert!(!sent, "닫개가 없어 갈고리는 보내지 못했다");
+    assert!(
+        took < Duration::from_secs(10),
+        "감시 루프가 거뒀다: {took:?}"
+    );
+    assert!(lock(&watch).end.reclaimed);
+}

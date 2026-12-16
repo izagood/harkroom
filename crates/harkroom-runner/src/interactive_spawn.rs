@@ -536,7 +536,9 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                         on_cancel: Some(Arc::new(move |by: &str| {
                             eprintln!("[interactive] 사람이 조종을 끝냈다 — PTY 를 회수한다");
                             let acts = lock(&lc).life.cancel(by);
+                            let sent = acts.contains(&crate::interactive_life::Act::Terminate);
                             apply(&lc, acts);
+                            sent
                         })),
                     });
                     let id = h.session_id().to_string();

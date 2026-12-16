@@ -696,3 +696,33 @@ fn drain_opens_the_reclaim_check_only_for_a_turn_awaiting_a_human() {
     assert!(slot.stopping());
     assert!(!live.fenced_out());
 }
+
+/// 사람의 [중단] 도 감시 루프의 거둠 확인을 연다 — 임대 잃음·물러남과 같은 SIGTERM 길이다. `operator` 표지만으로는 열지 않는다.
+#[test]
+fn human_cancel_opens_the_reclaim_check() {
+    use crate::turn_attempt_account::MentionSlots;
+    use crate::turn_attempt_live::LiveTurn;
+    let slots = MentionSlots::default();
+    let opened = slots.open("m1");
+    let slot = opened.slot();
+    let link = NoLink;
+    let client = HarkroomMcpClient::new(&link, "t");
+    let make = probe_make(config(&client, slot.clone()));
+    let mut p = make(&Watch::default(), &notice("a"), &ctx("a", 1, 1));
+    let live = Arc::new(LiveTurn::default());
+    slot.bind(Some(live.clone()));
+    let f = p.fence.as_mut().unwrap();
+    assert!(!(f.lost)());
+    slot.cancel("operator");
+    assert!(!(f.lost)(), "operator 표지는 거둠을 열지 않는다");
+    let other = slots.open("m2");
+    let s2 = other.slot();
+    let make2 = probe_make(config(&client, s2.clone()));
+    let mut p2 = make2(&Watch::default(), &notice("b"), &ctx("b", 1, 1));
+    s2.bind(Some(Arc::new(LiveTurn::default())));
+    let f2 = p2.fence.as_mut().unwrap();
+    assert!(!(f2.lost)());
+    crate::turn_attempt_account::cancel_hook(&s2)("lead");
+    assert!((f2.lost)(), "사람의 [중단] 이 거둠을 연다");
+    assert!(!live.fenced_out());
+}

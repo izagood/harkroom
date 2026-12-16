@@ -54,7 +54,8 @@ impl PtyInput for PtyControls {
 }
 
 type ViewerHook = Arc<dyn Fn(i64) + Send + Sync>;
-type CancelHook = Arc<dyn Fn(&str) + Send + Sync>;
+/// [중단] 갈고리 — 답은 「도는 프로세스에 종료 신호를 보냈다」(확인응답 `reached`).
+type CancelHook = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// 정본 `OpenSessionInput`.
 #[derive(Default)]
@@ -298,7 +299,9 @@ impl RelaySessions {
             .filter_map(|l| l.on_cancel.clone())
             .collect();
         for h in hooks {
-            guarded(|| h("operator"));
+            guarded(|| {
+                h("operator");
+            });
         }
     }
 
@@ -382,24 +385,29 @@ impl RelaySessions {
                 };
                 // 없는 세션은 끊지 않는다 — 누르는 사이에 턴이 스스로 끝났거나 낡은 세션 id 다. 어느 쪽이든 로그를 남기고
                 // `reached: false` 로 답해, 서버가 「보냈다」를 「끊었다」로 읽지 않게 한다(F1 확인응답).
+                // `reached: true` 는 갈고리가 도는 프로세스에 **종료 신호를 보냈을 때만**이다 — 세션은 있는데 프로세스가 아직
+                // 없으면(띄우기 전·시도 사이) 표지만 서고 `false` 다(그 턴은 띄우는 관문에서 접히고, 끝은 세션 끝으로 알린다).
                 let hook = self
                     .sessions
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .get(sid)
                     .and_then(|l| l.on_cancel.clone());
-                let reached = hook.is_some();
+                let known = hook.is_some();
+                let mut reached = false;
+                if let Some(h) = hook {
+                    guarded(|| reached = h(by));
+                }
                 (self.log)(&format!(
                     "[relay] session.cancel 받음 세션 {sid} (by {by}) — {}",
                     if reached {
-                        "도는 턴에 닿음"
+                        "도는 턴에 종료 신호를 보냄"
+                    } else if known {
+                        "도는 프로세스가 없어 표지만 세움"
                     } else {
                         "모르는 세션이라 버림"
                     }
                 ));
-                if let Some(h) = hook {
-                    guarded(|| h(by));
-                }
                 self.send(
                     &json!({"type": "session.cancel.ack", "sessionId": sid, "reached": reached}),
                 );
