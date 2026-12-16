@@ -376,6 +376,30 @@ const CLAIM_BASIS_SCRIPT: &str = "Records only - no lease is refused or changed.
 If a device that runs the test agent as a pool agent is available, make at least one of the calls land there so a `held` line can be compared with the others. \
 Only lines whose read succeeded (`read = true`) count - a `read_failed` line does not. After closing, read the `lease.claim_basis` lines of the test agent: none should be `read_failed`.";
 
+/// V8(`HARKROOM_DELEGATION_QUEUE=on`)의 통과 조건 — 시험 계정이 담당인 의무에서 ① 단계가 다른 새 부름이 앞 의무를 **열어 뒀고**
+/// (`detail.queue = kept`) ② 같은 단계의 새 부름은 앞 의무를 **대체했다**(`replaced`). 둘 다 봐야 「같은 단계일 때만 대체」가 선다.
+const DELEGATION_QUEUE_ON: &[Criterion] = &[
+    Criterion {
+        name: "other_step_duty_kept_open",
+        kind: super::delegation_queue::KIND_DELEGATION_QUEUE,
+        detail: Some(("queue", "kept")),
+        min: 1,
+    },
+    Criterion {
+        name: "same_step_duty_replaced",
+        kind: super::delegation_queue::KIND_DELEGATION_QUEUE,
+        detail: Some(("queue", "replaced")),
+        min: 1,
+    },
+];
+
+const DELEGATION_QUEUE_SCRIPT: &str = "Before opening: the server log must show the delegation queue record is ready (without its grants nothing is recorded and the trial cannot pass), \
+and the test thread needs a plan with two steps. The test agent is the assignee - the caller is another agent that may call it. \
+1) Hand the test agent a task for step one (expecting a report) and tell it not to report yet. \
+2) While that duty is open, hand it a task for step two in the same thread - the first duty must stay open (`kept`). \
+3) Hand it another task for step two - the earlier step-two duty must be replaced (`replaced`). \
+After the verdict, close the duties left open by hand.";
+
 /// V10d(`HARKROOM_LEASE_HANDOVER=on`)의 통과 조건 — 시험 계정의 턴 하나를 기기 A 에서 B 로 넘기며 ① A 의 박동이 아직 신선할 때
 /// B 는 기다리라는 답을 받았고(`held`) ② 끊긴 뒤 B 가 임대를 받았고(`handed`) ③ 돌아온 A 가 「넘어갔다」는 답을 받았다(`told`).
 /// ③은 서버가 알린 것까지다 — A 의 턴이 실패 글 없이 접혔는가는 스레드에서 눈으로 본다([`super::turn_lease::note_handover`]).
@@ -570,6 +594,13 @@ pub const SPECS: &[Spec] = &[
         criteria: TIER_WAIT_QUIET_ON,
         deadline_secs: PERSON_DEADLINE_SECS,
         script: TIER_WAIT_QUIET_SCRIPT,
+    },
+    Spec {
+        key: switches::DELEGATION_QUEUE.key,
+        target: "on",
+        criteria: DELEGATION_QUEUE_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: DELEGATION_QUEUE_SCRIPT,
     },
     Spec {
         key: switches::CLAIM_BASIS.key,

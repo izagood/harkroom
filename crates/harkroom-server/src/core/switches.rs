@@ -206,6 +206,17 @@ pub const WAKE_REDELIVER: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// V8 — 같은 담당을 다시 부를 때의 앞 의무 대체(`delegation_queue`). `shadow` 는 대체되는 앞 의무를 기록만 한다(동작 그대로).
+/// `on` 은 앞 의무와 새 부름이 **같은 계획 단계**(둘 다 단계 없음 포함)일 때만 대체하고, 단계가 다르면 앞 의무를 열어 둔다.
+/// 주체는 **담당**이다 — 시험 값은 시험 계정이 담당인 의무에만 닿는다. 열어 두는 것은 이미 선 의무뿐이라 권한·비밀·머지 범위를
+/// 넓히지 않고 지우는 데이터가 없으며, 끄면 다음 부름부터 다시 단계와 상관없이 대체한다(열려 있던 의무는 위임자가 닫는다).
+pub const DELEGATION_QUEUE: Switch = Switch {
+    key: "HARKROOM_DELEGATION_QUEUE",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 신호 E — `on` 이면 사람이 멈춘 턴이 넘긴 일의 담당 턴까지 멈춤 신호를 전한다(`cancel_down`). 끊는 것은 멈춘 세션의 작업 아래에서
 /// **이미 닫힌 위임**의 작업으로 도는 턴뿐이다(세션의 작업 id 와 담당이 둘 다 맞을 때). 멈춘 사람이 그 담당 에이전트의 소유자가
 /// 아니어도 닿는다 — 직접 멈출 권한이 아니라 「그 사람이 멈춘 턴이 넘긴 일」이라는 사슬이 근거이고, 끊은 턴마다 감사 줄을 남긴다.
@@ -250,6 +261,7 @@ pub const REGISTRY: &[Switch] = &[
     QUOTA_WAIT_LINE_ONLY,
     CLAIM_BASIS,
     CANCEL_DOWN,
+    DELEGATION_QUEUE,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -502,13 +514,17 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 18);
+        assert_eq!(REGISTRY.len(), 19);
         assert_eq!(TIER_WAIT_QUIET.key, "HARKROOM_TIER_WAIT_QUIET");
         assert_eq!(TIER_WAIT_QUIET.default, "off");
         assert_eq!(TIER_WAIT_QUIET.grade, Grade::Auto);
         assert_eq!(QUOTA_WAIT_LINE_ONLY.key, "HARKROOM_QUOTA_WAIT_LINE_ONLY");
         assert_eq!(QUOTA_WAIT_LINE_ONLY.default, "off");
         assert_eq!(QUOTA_WAIT_LINE_ONLY.grade, Grade::Auto);
+        assert_eq!(DELEGATION_QUEUE.key, "HARKROOM_DELEGATION_QUEUE");
+        assert_eq!(DELEGATION_QUEUE.default, "off");
+        assert_eq!(resolve(&DELEGATION_QUEUE, Some(" Shadow ")), "shadow");
+        assert_eq!(resolve(&DELEGATION_QUEUE, Some("1")), "off");
         assert_eq!(QUOTA_WAIT.key, "HARKROOM_QUOTA_WAIT");
         assert_eq!(QUOTA_WAIT.default, "off");
         assert_eq!(QUOTA_WAIT.grade, Grade::Auto);
