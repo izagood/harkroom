@@ -1,6 +1,6 @@
 //! 신호 E — 아래로 전하는 멈춤(`core/cancel_down.rs`)의 읽기·닫기 문장을 실제 스키마에서 본다:
 //! 정리 전에 읽는 미결 위임은 그 에이전트가 그 스레드에서 넘긴 것뿐이고, 정리 뒤 고르는 작업 행은 실제로 닫힌 위임의 것뿐이며,
-//! 아래로 닫는 것은 부모 칸과 넘긴 이가 둘 다 맞는 미결 위임뿐이다. 릴레이 세션이 없으면 아무 신호도 가지 않는다.
+//! 아래로 닫는 것은 부모 칸과 넘긴 이가 둘 다 맞는 미결 위임(손자까지)과 그 작업으로 건 예약뿐이다. 릴레이 세션이 없으면 신호는 가지 않는다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::core::cancel_down::{self, Target};
 use harkroom_server::core::relay::RelayHub;
@@ -89,6 +89,30 @@ async fn work(
     .unwrap()
 }
 
+/// `agent` 가 `root` 스레드에 `work_key` 로 건 예약 — 예약 id.
+async fn wake(pool: &PgPool, channel: &str, root: &str, agent: &str, work_key: &str) -> String {
+    let msg = post(pool, channel, Some(root), agent).await;
+    sqlx::query_scalar(
+        "insert into agent_wake(account_id, channel_id, message_id, wake_at, work_key) \
+         values ($1::uuid, $2::uuid, $3::uuid, now() + interval '1 hour', $4) returning id::text",
+    )
+    .bind(agent)
+    .bind(channel)
+    .bind(&msg)
+    .bind(work_key)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn canceled(pool: &PgPool, wake: &str) -> bool {
+    sqlx::query_scalar("select canceled_at is not null from agent_wake where id = $1::uuid")
+        .bind(wake)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 async fn open_items(pool: &PgPool, delegation: &str) -> i64 {
     sqlx::query_scalar(
         "select count(*) from team_delegation_item where delegation_id = $1::uuid and outcome is null",
@@ -109,7 +133,7 @@ async fn targets(pool: &PgPool, ids: &[String]) -> Vec<Target> {
 }
 
 #[tokio::test]
-async fn only_closed_delegations_and_parent_linked_children_are_touched() {
+async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
@@ -143,7 +167,7 @@ async fn only_closed_delegations_and_parent_linked_children_are_touched() {
     let w1 = work(&pool, &channel, &root, &a, &d1).await;
     let w2 = work(&pool, &channel, &root, &b, &d2).await;
     work(&pool, &channel, &root2, &a, &elsewhere).await;
-    work(&pool, &channel, &root, &a, &d3).await;
+    let w3 = work(&pool, &channel, &root, &a, &d3).await;
 
     // 정리 전: 이 스레드에서 이 에이전트가 넘긴 미결 위임만.
     let mut led = cancel_down::led_open(&pool, &lead, &root).await;
@@ -164,35 +188,49 @@ async fn only_closed_delegations_and_parent_linked_children_are_touched() {
     let mut got = targets(&pool, &all).await;
     got.sort();
     let mut want = vec![
-        (w1.clone(), a.clone(), d1.clone()),
-        (w2.clone(), b.clone(), d2.clone()),
+        (w1.clone(), a.clone(), d1.clone(), root.clone()),
+        (w2.clone(), b.clone(), d2.clone(), root.clone()),
     ];
     want.sort();
     assert_eq!(got, want);
 
-    // 아래로: 끊긴 담당이 그 위임을 하다가 넘긴 것만 닫는다.
+    // 아래: 담당이 그 위임을 하다가 넘긴 것과 그 아래(손자), 그리고 닫히면 안 되는 것들.
     let child = given(&pool, &channel, &root, &a, &c, Some(&d1)).await;
+    let wc = work(&pool, &channel, &root, &c, &child).await;
+    let grandchild = given(&pool, &channel, &root, &c, &b, Some(&child)).await;
     let no_parent = given(&pool, &channel, &root, &a, &c, None).await;
     let other_parent = given(&pool, &channel, &root, &a, &c, Some(&d3)).await;
     let other_lead = given(&pool, &channel, &root, &b, &c, Some(&d1)).await;
-    let closed = cancel_down::close_children(&pool, &d1, &a).await.unwrap();
-    assert_eq!(closed, vec![child.clone()]);
-    assert_eq!(open_items(&pool, &child).await, 0);
-    for d in [&no_parent, &other_parent, &other_lead] {
-        assert_eq!(open_items(&pool, d).await, 1);
-    }
-    // 두 번째는 닫을 것이 없다.
-    assert!(
-        cancel_down::close_children(&pool, &d1, &a)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    // 예약: 그 작업으로 건 것만 닫힌다 — 작업 없는 것, 남의 위임의 작업으로 건 것, 다른 스레드의 것은 산다.
+    let mine = wake(&pool, &channel, &root, &a, &w1).await;
+    let bare = wake(&pool, &channel, &root, &a, "").await;
+    let others = wake(&pool, &channel, &root, &a, &w3).await;
+    let far = wake(&pool, &channel, &root2, &a, &w1).await;
+    let below = wake(&pool, &channel, &root, &c, &wc).await;
 
-    // 도는 세션이 없으면 신호도 없다(읽기 문장은 돈다).
+    // 도는 세션이 없어도(신호 0) 아래로 닫는다.
     let hub = RelayHub::new(None);
     assert_eq!(
         cancel_down::run(&hub, &pool, "cd-alice", &lead, &root, led).await,
         0
+    );
+    assert_eq!(open_items(&pool, &child).await, 0);
+    assert_eq!(open_items(&pool, &grandchild).await, 0);
+    for d in [&no_parent, &other_parent, &other_lead, &d3, &elsewhere] {
+        assert_eq!(open_items(&pool, d).await, 1);
+    }
+    assert!(canceled(&pool, &mine).await);
+    assert!(canceled(&pool, &below).await);
+    for w in [&bare, &others, &far] {
+        assert!(!canceled(&pool, w).await);
+    }
+
+    // 두 번째는 닫을 것이 없다.
+    let t = (w1.clone(), a.clone(), d1.clone(), root.clone());
+    assert!(
+        cancel_down::close_below(&pool, &t)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }

@@ -41,6 +41,8 @@ struct Sql {
     /// P2a D1 — 작업 범위 중단: 그 작업과 작업 없는(`''`) 예약만 닫는다(`$3` 작업 id). 다른 작업의 예약은 산다.
     wakes_work: String,
     stamp: String,
+    /// 아래로 전하는 멈춤 — **그 작업의** 예약만 닫는다(`$3` 작업 id). 작업 없는(`''`) 예약과 다른 작업의 예약은 산다.
+    wakes_one_work: String,
     /// F3 뒤늦은 정리 — 위 넷과 같되 기준 시각(마지막 자리 인자, timestamptz 글자)까지 만든 것만 고른다.
     as_delegate_before: String,
     as_lead_before: String,
@@ -85,6 +87,11 @@ fn sql() -> &'static Sql {
                 format!("{} and w.work_key in ('', $3){}", &g[..i], &g[i..])
             },
             stamp: frag("stamp_wake_closed"),
+            wakes_one_work: insert_before(
+                &frag("cancel_wakes_for_turn"),
+                "\n      returning",
+                " and w.work_key = $3",
+            ),
             as_delegate_before: insert_before(
                 &frag("cancel_as_delegate"),
                 "\n      order by",
@@ -279,6 +286,27 @@ pub(crate) async fn close_led(
         .execute(&mut *conn)
         .await?;
     Ok(())
+}
+
+/// 그 에이전트가 그 스레드에 **그 작업으로** 건 예약만 닫는다(작업 id 가 정확히 같을 때) — 아래로 전하는 멈춤
+/// ([`super::cancel_down`])이 쓴다. 닫은 대기 줄·보고처는 `out` 에 모은다.
+pub(crate) async fn close_work_wakes(
+    conn: &mut sqlx::PgConnection,
+    thread_root: &str,
+    agent: &str,
+    work: &str,
+    out: &mut Preempted,
+) -> Result<(), sqlx::Error> {
+    if !crate::core::channels::is_uuid(work) {
+        return Ok(());
+    }
+    let wakes: Vec<(Option<Value>, String)> = sqlx::query_as(sql().wakes_one_work.as_str())
+        .bind(thread_root)
+        .bind(agent)
+        .bind(work)
+        .fetch_all(&mut *conn)
+        .await?;
+    closed_wakes(conn, wakes, out).await
 }
 
 /// 트랜잭션 안의 본체 — TS `cancelDelegationsFor` 다음 `cancelWakesForTurn`.
@@ -505,6 +533,12 @@ mod tests {
             s.wakes
         );
         assert!(!s.wakes.contains("work_key"));
+        // 아래로 전하는 멈춤은 그 작업의 예약만 — `''` 예약은 닫지 않는다.
+        assert_eq!(
+            s.wakes_one_work.replace(" and w.work_key = $3", ""),
+            s.wakes
+        );
+        assert!(!s.wakes_one_work.contains("''"));
     }
 
     use super::*;

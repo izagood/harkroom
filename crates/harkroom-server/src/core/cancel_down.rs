@@ -9,9 +9,10 @@
 //!   그 가운데 **실제로 닫힌**(`notified_at` 이 찍히고 의무가 `canceled`) 위임의 작업 행만 고른다([`TARGETS_SQL`]) —
 //!   정리가 롤백됐으면 아무도 끊지 않는다 ③ 담당의 도는 세션 가운데 **세션의 작업 id 가 그 작업 행**인 것만 멈춤 신호를 보낸다
 //!   ([`pick`]). 작업을 밝히지 않은 세션은 끊지 않고 세기만 한다 — 같은 담당이 그 스레드·다른 스레드에서 돌리는 다른 일은 산다.
-//! - 아래로: 끊은 담당이 **그 위임을 하다가** 넘긴 일(`parent_delegation_id` 가 그 위임)만 닫고 같은 차례를 되풀이한다
-//!   ([`MAX_DEPTH`] 까지). 부모를 모르는 부름(칸이 빈 것)은 닫지도 끊지도 않는다 — 좁은 쪽으로 떨어진다.
-//! - 끊긴 담당의 예약은 건드리지 않는다(이 판 밖). 의무는 위에서 이미 `canceled` 로 닫혔다.
+//! - 아래로: 닫힌 위임의 담당이 **그 위임을 하다가** 넘긴 일(`parent_delegation_id` 가 그 위임)만 닫고 같은 차례를 되풀이한다
+//!   ([`MAX_DEPTH`] 까지) — 담당의 턴이 지금 돌고 있지 않아도 내려간다(손자 턴은 돌고 있을 수 있다). 부모를 모르는 부름
+//!   (칸이 빈 것)은 닫지도 끊지도 않는다 — 좁은 쪽으로 떨어진다.
+//! - 담당의 예약은 **작업 id 가 그 작업 행과 정확히 같은 것만** 닫는다. 작업 없는(`''`) 예약과 다른 작업의 예약은 산다.
 //! - 던지지 않는다. 읽기·쓰기가 실패하면 그 자리에서 멈추고 종류만 로그에 남긴다 — 사람의 멈춤 답은 바뀌지 않는다.
 use super::relay::{CancelOutcome, RelayHub, Session};
 use super::wake_preempt::{Preempted, announce};
@@ -38,8 +39,8 @@ pub const LED_OPEN_SQL: &str = "select id::text from team_delegation \
       where lead_account_id = $1::uuid and thread_root_id = $2::uuid and notified_at is null \
       order by created_at limit $3";
 
-/// 닫힌 위임의 작업 행 — (작업 id, 담당, 위임 id). 위임이 실제로 닫혔고 그 담당의 의무가 `canceled` 일 때만 나온다.
-pub const TARGETS_SQL: &str = "select w.id::text, w.assignee_account_id::text, d.id::text \
+/// 닫힌 위임의 작업 행 — (작업 id, 담당, 위임 id, 작업의 스레드). 위임이 실제로 닫혔고 그 담당의 의무가 `canceled` 일 때만 나온다.
+pub const TARGETS_SQL: &str = "select w.id::text, w.assignee_account_id::text, d.id::text, w.thread_root_id::text \
        from team_delegation d \
        join team_delegation_item i on i.delegation_id = d.id and i.outcome = 'canceled' \
        join work w on w.delegation_id = d.id and w.assignee_account_id = i.delegate_account_id \
@@ -51,8 +52,8 @@ pub const CHILDREN_SQL: &str = "select id::text from team_delegation \
       where parent_delegation_id = $1::uuid and lead_account_id = $2::uuid and notified_at is null \
       order by created_at limit $3 for update";
 
-/// 작업 행 한 줄 — (작업 id, 담당, 위임 id).
-pub type Target = (String, String, String);
+/// 작업 행 한 줄 — (작업 id, 담당, 위임 id, 작업의 스레드).
+pub type Target = (String, String, String, String);
 
 /// 세션 하나의 판정.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +68,7 @@ pub enum Pick {
 
 /// 세션(에이전트, 작업 id)을 닫힌 위임의 작업 행에 견준다(순수). 담당과 작업 id 가 **둘 다** 맞아야 끊는다.
 pub fn pick(agent: &str, work: &str, targets: &[Target]) -> Pick {
-    if !targets.iter().any(|(_, a, _)| a == agent) {
+    if !targets.iter().any(|t| t.1 == agent) {
         return Pick::Other;
     }
     if !super::channels::is_uuid(work) {
@@ -75,9 +76,9 @@ pub fn pick(agent: &str, work: &str, targets: &[Target]) -> Pick {
     }
     match targets
         .iter()
-        .find(|(w, a, _)| a == agent && w.eq_ignore_ascii_case(work))
+        .find(|t| t.1 == agent && t.0.eq_ignore_ascii_case(work))
     {
-        Some((_, _, d)) => Pick::Cut(d.clone()),
+        Some(t) => Pick::Cut(t.2.clone()),
         None => Pick::Other,
     }
 }
@@ -173,12 +174,10 @@ fn field(s: &Session, k: &str) -> String {
     s.get(k).and_then(Value::as_str).unwrap_or("").to_owned()
 }
 
-/// 끊은 담당이 그 위임을 하다가 넘긴 미결 위임을 닫는다(한 트랜잭션). 닫은 위임 id.
-pub async fn close_children(
-    write: &PgPool,
-    delegation: &str,
-    lead: &str,
-) -> Result<Vec<String>, sqlx::Error> {
+/// 닫힌 위임의 작업 행 하나 아래를 닫는다(한 트랜잭션) — 담당이 그 위임을 하다가 넘긴 미결 위임과, 담당이 그 작업으로 건 예약.
+/// 닫은 위임 id.
+pub async fn close_below(write: &PgPool, t: &Target) -> Result<Vec<String>, sqlx::Error> {
+    let (work, lead, delegation, thread) = (&t.0, &t.1, &t.2, &t.3);
     let mut tx = write.begin().await?;
     let ids: Vec<String> = sqlx::query_scalar(CHILDREN_SQL)
         .bind(delegation)
@@ -190,6 +189,7 @@ pub async fn close_children(
     for d in &ids {
         super::turn_settle::close_led(&mut tx, d, &mut out).await?;
     }
+    super::turn_settle::close_work_wakes(&mut tx, thread, lead, work, &mut out).await?;
     announce(&mut tx, &out).await?;
     tx.commit().await?;
     Ok(ids)
@@ -230,10 +230,17 @@ pub async fn run(
         if targets.is_empty() {
             break;
         }
-        let mut agents: Vec<String> = targets.iter().map(|(_, a, _)| a.clone()).collect();
+        let mut agents: Vec<String> = targets.iter().map(|t| t.1.clone()).collect();
         agents.sort();
         agents.dedup();
+        // 담당의 턴이 돌든 안 돌든 작업 행마다 아래를 닫는다 — 손자 턴은 돌고 있을 수 있다.
         let mut next = Vec::new();
+        for t in &targets {
+            match close_below(write, t).await {
+                Ok(ids) => next.extend(ids),
+                Err(e) => log_err("close", &e),
+            }
+        }
         for s in hub.list_sessions(Some(&agents)) {
             let (sid, who, work) = (
                 field(&s, "sessionId"),
@@ -247,20 +254,15 @@ pub async fn run(
                 Pick::Other => {}
                 Pick::NoWork => {
                     // 어느 위임인지 모른다 — 그 담당의 첫 줄을 근거로 적는다.
-                    if let Some((_, _, d)) = targets.iter().find(|(_, a, _)| *a == who) {
-                        note(d, Outcome::NoWork);
+                    if let Some(t) = targets.iter().find(|t| t.1 == who) {
+                        note(&t.2, Outcome::NoWork);
                     }
                 }
                 Pick::Cut(d) => {
                     let o = Outcome::of(&hub.cancel_session(&sid, by_handle));
                     note(&d, o);
-                    if o != Outcome::Sent {
-                        continue;
-                    }
-                    sent += 1;
-                    match close_children(write, &d, &who).await {
-                        Ok(ids) => next.extend(ids),
-                        Err(e) => log_err("close", &e),
+                    if o == Outcome::Sent {
+                        sent += 1;
                     }
                 }
             }
@@ -281,7 +283,7 @@ mod tests {
     const D1: &str = "00000000-0000-4000-8000-000000000201";
 
     fn targets() -> Vec<Target> {
-        vec![(W1.into(), A.into(), D1.into())]
+        vec![(W1.into(), A.into(), D1.into(), B.into())]
     }
 
     #[test]
