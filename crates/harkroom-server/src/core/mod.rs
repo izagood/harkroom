@@ -123,6 +123,7 @@ pub mod exec_key_guard;
 pub mod exec_key_remove;
 pub mod exec_key_replace;
 pub mod exec_line_status;
+pub mod extra_harness;
 pub mod gate_shadow;
 pub mod grant_decide;
 pub mod grant_reads;

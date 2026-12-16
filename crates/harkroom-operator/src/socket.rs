@@ -317,6 +317,8 @@ pub struct ServerState {
     codex_pools: OnceLock<ClaudeAccounts>,
     /// 등록부의 나머지 하네스 풀(H11c — opencode·kilo·pi·omp). 같은 풀 포트를 그 하네스 뿌리에 씌운 것. 없으면 `harnessPool*` 은 거절된다.
     harness_pools: OnceLock<Vec<(harkroom_accounts::AccountHarness, ClaudeAccounts)>>,
+    /// 지금 안 쓰는 하네스(opencode·kilo·pi·omp)를 여는 플래그. 꺼져 있으면 `accountsHarnesses` 가 그 줄을 내지 않는다.
+    extra_harnesses: std::sync::atomic::AtomicBool,
     /// 공급자 사용률 측정기(s21c3d-3). 없으면 `*ProviderUsage` 요청은 거절된다. 폴러와 캐시를 함께 쓴다.
     usage_meters: OnceLock<crate::usage_meter::UsageMeters>,
     /// 지금 도는 사용률 요청(종류+payload) → 그 결과를 기다리는 (요청 id, 접속 writer)들. 같은 요청이 이미 돌면 스레드를 새로 띄우지 않고
@@ -394,6 +396,7 @@ impl ServerState {
                 codex_logins: OnceLock::new(),
                 codex_pools: OnceLock::new(),
                 harness_pools: OnceLock::new(),
+                extra_harnesses: std::sync::atomic::AtomicBool::new(false),
                 on_agents_changed: OnceLock::new(),
                 runner_link: OnceLock::new(),
                 workspace_cleanup: OnceLock::new(),
@@ -638,6 +641,16 @@ impl ServerState {
         let _ = self.codex_pools.set(pools);
     }
 
+    /// 지금 안 쓰는 하네스를 여는 플래그를 적는다(기동 때 한 번).
+    pub fn set_extra_harnesses(&self, on: bool) {
+        self.extra_harnesses.store(on, Ordering::Relaxed);
+    }
+
+    /// 지금 안 쓰는 하네스가 열려 있는가.
+    pub fn extra_harnesses(&self) -> bool {
+        self.extra_harnesses.load(Ordering::Relaxed)
+    }
+
     /// 등록부의 나머지 하네스 풀을 배선한다(한 번만, H11c).
     pub fn set_harness_pools(
         &self,
@@ -864,6 +877,7 @@ impl ServerState {
             "accountsHarnesses" => Ok(json!({
                 "harnesses": harkroom_accounts::HARNESS_REGISTRY
                     .iter()
+                    .filter(|r| harkroom_accounts::harness_open(r.runner_id, self.extra_harnesses()))
                     .map(harkroom_accounts::HarnessSpec::to_json)
                     .collect::<Vec<_>>(),
             })),

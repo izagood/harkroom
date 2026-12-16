@@ -141,6 +141,18 @@ pub async fn put_agent_defaults(State(st): State<AppState>, req: Request) -> Res
         Ok(b) => b,
         Err(e) => return internal(e),
     };
+    if let Some(h) = patch.harness.as_deref() {
+        let was: Option<String> = serde_json::from_str::<Value>(&before)
+            .ok()
+            .and_then(|v| v.get("harness")?.as_str().map(str::to_owned));
+        if crate::core::extra_harness::newly_closed(
+            h,
+            was.as_deref(),
+            crate::core::extra_harness::on(),
+        ) {
+            return crate::core::extra_harness::refusal(h);
+        }
+    }
     let after: Result<String, _> = sqlx::query_scalar(DEFAULTS_UPDATE)
         .bind(patch.harness.is_some())
         .bind(patch.harness.clone())

@@ -64,7 +64,23 @@ describe('AgentDefaultsSettings', () => {
   /**
    * **이 계약이 이 화면의 실질이다**(#171). `AgentsSettings` 에서 옮겨 온 회귀선이다.
    */
-  it('기본 하네스 선택지는 러너가 돌릴 수 있는 전부다 — 따로 적은 목록이 뒤처지지 않는다', async () => {
+  it('지금 안 쓰는 하네스는 선택지에 없다 — 이미 기본값이면 「꺼짐」으로 남는다', async () => {
+    const c = fakeController();
+    const labelsOf = () => [...screen.getByRole('radiogroup', { name: '기본 harness' }).querySelectorAll('[role="radio"]')]
+      .map((b) => b.textContent);
+    const first = render(<AgentDefaultsSettings />);
+    await screen.findByLabelText('기본 model');
+    expect(labelsOf()).toEqual(['claude-code', 'codex']);
+    first.unmount();
+
+    c.agentDefaults.mockResolvedValue({ harness: 'pi', model: null, effort: null });
+    render(<AgentDefaultsSettings />);
+    await screen.findByLabelText('기본 model');
+    expect(labelsOf()).toEqual(['claude-code', 'codex', 'pi (꺼짐)']);
+  });
+
+  it('플래그를 켠 서버면 기본 하네스 선택지는 러너가 돌릴 수 있는 전부다 — 따로 적은 목록이 뒤처지지 않는다', async () => {
+    useAppStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
     fakeController();
     render(<AgentDefaultsSettings />);
     await screen.findByLabelText('기본 model');
@@ -93,7 +109,8 @@ describe('AgentDefaultsSettings', () => {
    * **바꾸면 바로 저장하고, 저장했다고 말한다**(UX ⑤ M1). 저장 버튼이 없으니 "들어갔나" 를
    * 말할 자리는 상태 줄 하나다. 하네스는 고르는 순간 저장된다 — opencode 도 고를 수 있다.
    */
-  it('하네스를 고르면 바로 저장하고 저장됐다고 말한다 — opencode 도 있다', async () => {
+  it('하네스를 고르면 바로 저장하고 저장됐다고 말한다 — 켠 서버에는 opencode 도 있다', async () => {
+    useAppStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
     const c = fakeController();
     render(<AgentDefaultsSettings />);
     fireEvent.click(await screen.findByRole('radio', { name: 'opencode' }));

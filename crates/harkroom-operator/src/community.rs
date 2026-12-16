@@ -107,6 +107,8 @@ pub struct SystemDeps {
     pub local: LocalAgents,
     /// 깨움 넘기기 스위치 — 오퍼레이터가 뜰 때 읽은 값(`switches.rs`). 러너에 그대로 넘긴다.
     pub wake_turn: bool,
+    /// 지금 안 쓰는 하네스를 여는 플래그 — 위와 같이 읽고 러너에 그대로 넘긴다.
+    pub extra_harnesses: bool,
     pub mcp_registry: PathBuf,
     pub claude_config: Option<PathBuf>,
     pub oauth: Arc<McpOAuth>,
@@ -254,6 +256,10 @@ impl AssignmentDeps for SystemDeps {
 
     fn wake_turn(&self) -> bool {
         self.wake_turn
+    }
+
+    fn extra_harnesses(&self) -> bool {
+        self.extra_harnesses
     }
 
     fn command_hook(&self) -> bool {

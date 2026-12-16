@@ -80,6 +80,10 @@ pub enum TurnEnd {
         effort: Option<String>,
         api_error: String,
     },
+    /// 지금 안 쓰는 하네스(플래그가 꺼짐)라 띄우지 않았다.
+    HarnessOff {
+        harness: &'static str,
+    },
     /// 하네스 정지. `screen` 은 정지 순간 화면 판정(`gate`·`idle`·`stuck`), `screen_line` 은 가린 한 줄.
     Stall {
         stall_ms: u64,
@@ -106,6 +110,10 @@ pub enum FailBody {
     SessionConflict,
     ProviderLane {
         code: String,
+    },
+    /// 지금 안 쓰는 하네스라 띄우지 않았다.
+    HarnessOff {
+        harness: &'static str,
     },
     ThreadModelRejected {
         model: Option<String>,
@@ -461,6 +469,19 @@ pub fn settle(
                 lane_code: Some(code),
             };
             fail_and_finish(ledger, deps, lead, &notice, "API 키 연결 실패");
+        }
+        TurnEnd::HarnessOff { harness } => {
+            deps.log(&format!("꺼진 하네스 — 띄우지 않는다: {harness}"));
+            // 플래그나 설정을 바꾸기 전에는 다시 불러도 같다. 다른 하네스로 바꿔 돌리지 않는다.
+            let notice = FailNotice {
+                body: FailBody::HarnessOff { harness },
+                retryable: false,
+                what: format!("꺼진 하네스({harness})라 턴을 띄우지 않았다"),
+                reason: Some(crate::fail_text::HARNESS_OFF_REASON.into()),
+                code: None,
+                lane_code: None,
+            };
+            fail_and_finish(ledger, deps, lead, &notice, "꺼진 하네스");
         }
         TurnEnd::ThreadModelRejected {
             model,

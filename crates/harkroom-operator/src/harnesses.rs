@@ -103,10 +103,28 @@ pub fn detect_harnesses(
     out
 }
 
+/// 플래그가 꺼져 있으면 지금 안 쓰는 하네스를 잰 목록에서 뺀다 — 서버에 올리는 능력·모델 목록·`doctor` 가 같이 쓴다.
+pub fn only_open(mut found: Map<String, Value>, extra_on: bool) -> Map<String, Value> {
+    found.retain(|h, _| harkroom_accounts::harness_open(h, extra_on));
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn closed_harnesses_leave_the_list_and_come_back_with_the_flag() {
+        let all = detect_harnesses(None, &|_| None, Path::new("/none"), &|_| false, &|_| None);
+        assert_eq!(all.len(), HARNESS_BINARIES.len());
+        let off: Vec<String> = only_open(all.clone(), false)
+            .into_iter()
+            .map(|(h, _)| h)
+            .collect();
+        assert_eq!(off, ["claude-code", "codex"]);
+        assert_eq!(only_open(all.clone(), true), all);
+    }
 
     /// 파일 내용은 시험 편의상 `{"k":1}` 로 본다 — 내용을 따로 줄 때는 [`run_with`].
     fn run(path: Option<&str>, env: &[(&str, &str)], files: &[&str]) -> Value {

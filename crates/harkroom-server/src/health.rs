@@ -188,6 +188,11 @@ pub async fn healthz(State(state): State<AppState>) -> Response {
         "commit".into(),
         env_str("HARKROOM_COMMIT").map_or(Value::Null, Value::String),
     );
+    // 지금 안 쓰는 하네스를 고를 수 있는 서버인가 — 앱이 선택지를 세울 때 본다.
+    out.insert(
+        "extraHarnesses".into(),
+        Value::Bool(crate::core::extra_harness::on()),
+    );
     out.insert("startedAt".into(), Value::String(STARTED_AT.clone()));
     json_reply(StatusCode::OK, &Value::Object(out))
 }

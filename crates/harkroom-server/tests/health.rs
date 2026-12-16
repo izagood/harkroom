@@ -118,6 +118,7 @@ async fn healthz_without_ts_still_answers_all_fields() {
         [
             "avcs",
             "commit",
+            "extraHarnesses",
             "mail",
             "ok",
             "push",

@@ -36,6 +36,8 @@ env_once! {
     /// 비밀 꺼내기 기기 판정 스위치(`secret_device::parse_switch`).
     SECRET_DEVICE = "HARKROOM_SECRET_DEVICE";
     UI_CHECKLIST = "HARKROOM_UI_CHECKLIST";
+    /// 지금 안 쓰는 하네스(opencode·kilo·pi·omp)를 여는 플래그(`core::extra_harness::on`) — `on` 일 때만 켜짐.
+    EXTRA_HARNESSES = "HARKROOM_EXTRA_HARNESSES";
     /// 스레드 집 규칙 그림자(`thread_home::parse_switch`).
     THREAD_HOME = "HARKROOM_THREAD_HOME";
     /// 오퍼레이터 최소 판(`thread_home::parse_version`) — 없으면 판정하지 않는다.

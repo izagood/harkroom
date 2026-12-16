@@ -8,6 +8,7 @@ import { getController } from '../../state/controller';
 import { copyText } from '../../lib/clipboard';
 import { ApiError } from '../../lib/api';
 import { useActiveStore } from '../../state/communities';
+import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { staleRunners, type OperatorVersions } from '../../lib/runnerVersions';
 import { useOperatorVersions } from '../../lib/useOperatorVersions';
 // #443: daemon 이 직접 확인한 사실을 사람이 읽는 행으로 바꾸는 판정. 화면이 그것을 제 손으로
@@ -560,6 +561,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const [errorCommand, setErrorCommand] = useState<{ forError: string; command: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
+  const extraOn = useExtraHarnesses();
   const myId = useActiveStore((s) => s.me?.id);
   // 만들기 문은 역할이 아니라 **능력**을 본다 — 서버(`POST /accounts/agents`·`POST /teams`)가 `requireCap` 이라
   // member 도 grant 를 받으면 만든다. `isAdmin` 으로 막으면 grant 를 받은 member 에게 문이 끝내 안 선다.
@@ -2689,8 +2691,11 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       setDraft({ ...draft, harness, ...(laneModel ? { model: laneModel } : {}) });
                     }}
                   >
-                    {AGENT_HARNESSES.map((h) =>
-                      (RUNNABLE_HARNESSES as readonly string[]).includes(h)
+                    {/* 꺼진 하네스는 빼되, 이 에이전트가 이미 그것이면 「꺼짐」으로 남긴다 — 다른 하네스인 척하지 않는다. */}
+                    {AGENT_HARNESSES.filter((h) => harnessOpen(h, extraOn) || h === draft.harness).map((h) =>
+                      !harnessOpen(h, extraOn)
+                        ? <option key={h} value={h} disabled>{t('agents.run.harnessOff', { harness: h })}</option>
+                        : (RUNNABLE_HARNESSES as readonly string[]).includes(h)
                         ? <option key={h} value={h}>{t('agents.run.harnessOptionDefault', { harness: h })}</option>
                         : <option key={h} value={h} disabled>{t('agents.run.harnessPlanned', { harness: h })}</option>,
                     )}
