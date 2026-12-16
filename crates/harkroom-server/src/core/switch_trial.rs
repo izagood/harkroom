@@ -491,6 +491,30 @@ const NO_AGENT_REPLY_WAKE_ON: &[Criterion] = &[
     },
 ];
 
+/// V8 덧붙임(`HARKROOM_NO_AGENT_DM_WAKE`)의 통과 조건 — 시험 계정이 **상대**인 DM 방에서 다른 에이전트가 쓴 글의 판정 줄
+/// ([`super::agent_reply_wake::KIND_AGENT_DM_WAKE`]). 조건의 꼴은 스레드 머리 주인 길과 같다.
+const NO_AGENT_DM_WAKE_SHADOW: &[Criterion] = &[Criterion {
+    name: "agent_dm_wake_recorded",
+    kind: super::agent_reply_wake::KIND_AGENT_DM_WAKE,
+    detail: Some(("outcome", "woken")),
+    min: 1,
+}];
+
+const NO_AGENT_DM_WAKE_ON: &[Criterion] = &[
+    Criterion {
+        name: "agent_dm_wake_dropped",
+        kind: super::agent_reply_wake::KIND_AGENT_DM_WAKE,
+        detail: Some(("outcome", "dropped")),
+        min: 1,
+    },
+    Criterion {
+        name: "result_without_duty_still_wakes",
+        kind: super::agent_reply_wake::KIND_AGENT_DM_WAKE,
+        detail: Some(("outcome", "kept")),
+        min: 1,
+    },
+];
+
 /// R2(`HARKROOM_WAKE_REDELIVER=on`)의 통과 조건 — 시험 계정에게 간 깨움이 받았다는 답 뒤에도 턴 임대 없이 남아 한 번 되돌려졌다
 /// ([`super::wake_redeliver::event`] 의 `outcome = resent`) — 그리고 되돌린 깨움에 턴 임대가 **정확히 하나** 섰다
 /// ([`super::wake_redeliver::follow_event`] 의 `leases = 1`, `turned` 줄에만 이 값이 실린다: 임대가 처음 보인 뒤 한 창을 더 본 수다).
@@ -518,6 +542,18 @@ const NO_AGENT_REPLY_WAKE_ON_SCRIPT: &str = "The test agent starts a new thread 
 1) posts one plain reply - the test agent must NOT be woken by it (dropped), then \
 2) posts a report (`message.report`) - with no duty behind it the test agent must still be woken (kept). \
 Both lines are recorded for the test agent as the thread owner. Replies written by a person and threads opened by a person are not touched and are not counted.";
+
+const NO_AGENT_DM_WAKE_SHADOW_SCRIPT: &str = "Records only - every wake still happens. Needs a DM room whose members include the test agent and a second agent \
+that may call the test agent (the usual test channel does not count - only a DM room writes this line). \
+The second agent posts one plain top-level message in that DM room (not inside a thread the test agent opened - there the thread-owner wake comes first and this line is not written) without calling the test agent. \
+The line is recorded for the test agent as the peer; the test agent is woken as before and may simply end that turn.";
+
+const NO_AGENT_DM_WAKE_ON_SCRIPT: &str = "Needs a DM room whose members include the test agent and a second agent that may call the test agent \
+(the usual test channel does not count - only a DM room writes these lines). In that DM room, at the top level \
+(not inside a thread the test agent opened - there the thread-owner wake comes first and these lines are not written), the second agent \
+1) posts one plain message without calling the test agent - the test agent must NOT be woken by it (dropped), then \
+2) posts a report (`message.report`) - with no duty behind it the test agent must still be woken (kept). \
+Both lines are recorded for the test agent as the peer. Messages written by a person, calls (`agent.call`) and human peers are not touched and are not counted.";
 
 const WAKE_REDELIVER_SCRIPT: &str = "Before opening: wake delivery is on at startup (no `wake redeliver off` line) and measurements are recorded. \
 The test agent must be assigned to a device whose operator is connected and answers wake frames, while nothing on that device will start its turn: \
@@ -657,6 +693,20 @@ pub const SPECS: &[Spec] = &[
         criteria: NO_AGENT_REPLY_WAKE_ON,
         deadline_secs: DEFAULT_DEADLINE_SECS,
         script: NO_AGENT_REPLY_WAKE_ON_SCRIPT,
+    },
+    Spec {
+        key: switches::NO_AGENT_DM_WAKE.key,
+        target: "shadow",
+        criteria: NO_AGENT_DM_WAKE_SHADOW,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: NO_AGENT_DM_WAKE_SHADOW_SCRIPT,
+    },
+    Spec {
+        key: switches::NO_AGENT_DM_WAKE.key,
+        target: "on",
+        criteria: NO_AGENT_DM_WAKE_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: NO_AGENT_DM_WAKE_ON_SCRIPT,
     },
     // 등급이 카드다 — 통과해도 저절로 켜지지 않고 `needs_card` 로 닫힌다.
     Spec {

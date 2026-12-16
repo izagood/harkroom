@@ -252,6 +252,17 @@ pub const NO_AGENT_REPLY_WAKE: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// V8 덧붙임 — DM 방에서 에이전트가 쓴 글이 **에이전트인 상대**를 깨우던 것(`dm`)을 걷는다(`agent_reply_wake::decide_dm`).
+/// 값과 남기는 것은 [`NO_AGENT_REPLY_WAKE`] 와 같다: `shadow` 는 예전 그대로 깨우고 꼴만 적고, `on` 은 의무 없는 결과 글만 남긴다.
+/// 부름(`agent.call`)·넘긴 일의 결말·카드 답은 제 길로 그대로 가고, 사람이 쓴 글·사람인 상대는 닿지 않는다. 깨움이 줄기만 하고
+/// 권한·비밀·머지 범위를 넓히지 않으며 지우는 데이터가 없고, 끄면 그대로 원복된다. 주체는 깨움을 받는 상대 에이전트다.
+pub const NO_AGENT_DM_WAKE: Switch = Switch {
+    key: "HARKROOM_NO_AGENT_DM_WAKE",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -274,6 +285,7 @@ pub const REGISTRY: &[Switch] = &[
     CANCEL_DOWN,
     DELEGATION_QUEUE,
     NO_AGENT_REPLY_WAKE,
+    NO_AGENT_DM_WAKE,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -526,7 +538,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 20);
+        assert_eq!(REGISTRY.len(), 21);
+        assert_eq!(NO_AGENT_DM_WAKE.key, "HARKROOM_NO_AGENT_DM_WAKE");
+        assert_eq!(NO_AGENT_DM_WAKE.default, "off");
+        assert_eq!(NO_AGENT_DM_WAKE.grade, Grade::Auto);
         assert_eq!(NO_AGENT_REPLY_WAKE.key, "HARKROOM_NO_AGENT_REPLY_WAKE");
         assert_eq!(NO_AGENT_REPLY_WAKE.default, "off");
         assert_eq!(NO_AGENT_REPLY_WAKE.grade, Grade::Auto);
