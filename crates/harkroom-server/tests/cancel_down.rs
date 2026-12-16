@@ -83,7 +83,8 @@ async fn work(
     sqlx::query_scalar(
         "with x as (select gen_random_uuid() as id) \
          insert into work(id, root_id, parent_id, channel_id, thread_root_id, assignee_account_id, delegation_id) \
-         select x.id, x.id, $5::uuid, $1::uuid, $2::uuid, $3::uuid, $4::uuid from x returning id::text",
+         select x.id, coalesce((select p.root_id from work p where p.id = $5::uuid), x.id), $5::uuid, \
+                $1::uuid, $2::uuid, $3::uuid, $4::uuid from x returning id::text",
     )
     .bind(channel)
     .bind(root)
