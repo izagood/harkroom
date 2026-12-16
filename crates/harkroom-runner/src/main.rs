@@ -101,8 +101,8 @@ impl Scheduler for NamingScheduler {
     fn idle(&self) -> bool {
         self.inner.idle()
     }
-    fn sweep_orphans(&self) {
-        self.inner.sweep_orphans();
+    fn sweep_orphans(&self, held_at_poll: &[i64]) {
+        self.inner.sweep_orphans(held_at_poll);
     }
 }
 

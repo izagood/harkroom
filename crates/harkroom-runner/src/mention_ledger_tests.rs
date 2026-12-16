@@ -360,7 +360,10 @@ fn sweep_orphans_drops_only_long_overdue_waits_not_in_flight() {
     assert!(l.tier_wait(1, 1, 0));
     l.held_elsewhere(2, 1, 0);
     // 다시 물을 시각이 막 지난 줄은 둔다.
-    assert_eq!(l.sweep_orphans(TIER_WAIT_RETRY_MS + ORPHAN_WAIT_MS - 1), 0);
+    assert_eq!(
+        l.sweep_orphans(TIER_WAIT_RETRY_MS + ORPHAN_WAIT_MS - 1, &[]),
+        0
+    );
     assert!(!l.quiet());
     // 도는 턴이 쥔 항목은 묵었어도 걷지 않는다.
     let tried = l.start(&[3], "c/r");
@@ -368,7 +371,7 @@ fn sweep_orphans_drops_only_long_overdue_waits_not_in_flight() {
     assert!(l.retry_later(3, tried, 0));
     l.start(&[3], "c/r");
     let now = 24 * 60 * 60 * 1000;
-    assert_eq!(l.sweep_orphans(now), 2);
+    assert_eq!(l.sweep_orphans(now, &[]), 2);
     assert!(l.attempt(1).is_none() && l.attempt(2).is_none());
     assert!(l.attempt(3).is_some());
     l.release(3, "c/r");
@@ -376,4 +379,43 @@ fn sweep_orphans_drops_only_long_overdue_waits_not_in_flight() {
     assert!(l.quiet(), "걷은 뒤에는 「작업 하나」 러너가 끝날 수 있다");
     // 걷힌 단계 기다림은 다시 오면 새로 센다.
     assert!(l.tier_wait(1, 1, now));
+}
+
+/// 폴이 떠 있는 동안 턴이 끝나 「다시 띄우기」로 정해진 항목 — 서버는 폴을 시작할 때 쥔 항목을 빼고 답하므로 빈 폴이 올 수
+/// 있다. 그 줄(`not_before` 0)을 걷으면 다시 띄우는 횟수 상한이 0으로 돌아간다.
+#[test]
+fn sweep_orphans_spares_entries_held_when_the_poll_started() {
+    let now = 24 * 60 * 60 * 1000;
+    // 계정 관문: 빈 폴이 매번 끼어도 상한에서 멈춘다.
+    let mut l = Ledger::default();
+    let mut requeued = 0;
+    for _ in 0..(GATE_REQUEUE_MAX + 3) {
+        let tried = l.start(&[1], "c/r");
+        let held = l.holding_entries();
+        let out = l.gate_requeue(1, tried, None, now);
+        l.release(1, "c/r");
+        assert_eq!(l.sweep_orphans(now, &held), 0);
+        match out {
+            GateRequeueOutcome::Requeue { .. } => requeued += 1,
+            _ => break,
+        }
+    }
+    assert_eq!(requeued, GATE_REQUEUE_MAX);
+
+    // 사용량 한도: 한 번만 다시 띄운다.
+    let mut l = Ledger::default();
+    let tried = l.start(&[2], "c/r");
+    let held = l.holding_entries();
+    assert!(l.quota_requeue(2, tried));
+    l.release(2, "c/r");
+    assert_eq!(l.sweep_orphans(now, &held), 0);
+    assert!(l.attempt(2).is_some());
+    let tried = l.start(&[2], "c/r");
+    assert!(!l.quota_requeue(2, tried), "빈 폴 뒤에도 횟수가 남는다");
+
+    // 그 폴에서 쥐고 있지 않았던 묵은 줄은 다음 빈 폴이 걷는다.
+    let mut l = Ledger::default();
+    l.held_elsewhere(3, 1, 0);
+    assert_eq!(l.sweep_orphans(now, &[3]), 0);
+    assert_eq!(l.sweep_orphans(now, &[]), 1);
 }

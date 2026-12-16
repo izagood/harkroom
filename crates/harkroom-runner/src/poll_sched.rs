@@ -220,9 +220,9 @@ impl Scheduler for RunnerScheduler {
     fn done_entries(&self) -> Vec<i64> {
         self.ledger().done_entries()
     }
-    fn sweep_orphans(&self) {
+    fn sweep_orphans(&self, held_at_poll: &[i64]) {
         let Some(clock) = self.clock else { return };
-        let n = self.ledger().sweep_orphans(clock());
+        let n = self.ledger().sweep_orphans(clock(), held_at_poll);
         if n > 0 {
             eprintln!(
                 "[main] 묵은 기다림 줄 {n}개를 걷었다 — 빈 폴인데 남아 있었다(다른 기기가 끝낸 항목)"

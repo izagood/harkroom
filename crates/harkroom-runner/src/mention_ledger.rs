@@ -551,12 +551,17 @@ impl Ledger {
     /// 빈 폴(서버에 이 에이전트의 안 읽은 항목이 없다)에서만 부른다 — 다시 물을 시각이 [`ORPHAN_WAIT_MS`] 넘게 지났는데 도는
     /// 턴이 없는 기다림 줄은 다른 기기가 그 항목을 끝내 폴이 더 주지 않는 것이다. 걷지 않으면 [`Self::quiet`] 가 계속 거짓이라
     /// 「작업 하나」 러너가 끝나지 않는다. 걷은 수를 돌려준다. 항목이 아직 안 읽힌 채면 폴이 비지 않아 이 자리에 오지 않는다.
-    pub fn sweep_orphans(&mut self, now: u64) -> usize {
+    ///
+    /// `held_at_poll` 은 그 폴을 **시작할 때** 도는 턴이 쥐고 있던 항목이다. 서버는 그 항목을 뺀 채 답하므로, 폴이 떠 있는
+    /// 동안 턴이 끝나 「다시 띄우기」로 정해진 항목은 안 읽힌 채인데도 빈 답이 올 수 있다. 그 줄(`not_before` 0)을 걷으면
+    /// 다시 띄우는 횟수 상한([`GATE_REQUEUE_MAX`]·한도 1회)이 0으로 돌아가므로 걷지 않는다 — 정말 남은 줄이면 다음 빈 폴이 걷는다.
+    pub fn sweep_orphans(&mut self, now: u64, held_at_poll: &[i64]) -> usize {
         let gone: Vec<i64> = self
             .attempts
             .iter()
             .filter(|(id, a)| {
                 !self.in_flight_entries.contains(id)
+                    && !held_at_poll.contains(id)
                     && now.saturating_sub(a.not_before) >= ORPHAN_WAIT_MS
             })
             .map(|(id, _)| *id)
