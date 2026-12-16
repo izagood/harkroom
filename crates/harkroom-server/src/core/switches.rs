@@ -241,6 +241,17 @@ pub const CLAIM_BASIS: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// V8 — 에이전트가 쓴 답글이 에이전트인 머리 주인을 깨우던 것(`thread_reply`)을 걷는다(`agent_reply_wake`). `shadow` 는 예전 그대로
+/// 깨우고 꼴만 적는다. `on` 은 깨우지 않는다 — 결과 글인데 그 작성자가 머리 주인에게서 받은 의무가 그 스레드에 없을 때만 남긴다.
+/// 넘긴 일의 결말·물음은 제 길(`delegation_done`·`delegation_update`·`ask_answered`·부름)로 그대로 간다. 깨움이 줄기만 하고
+/// 권한·비밀·머지 범위를 넓히지 않으며 지우는 데이터가 없고, 끄면 그대로 원복된다. 주체는 머리 주인(깨움을 받는 쪽)이다.
+pub const NO_AGENT_REPLY_WAKE: Switch = Switch {
+    key: "HARKROOM_NO_AGENT_REPLY_WAKE",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -262,6 +273,7 @@ pub const REGISTRY: &[Switch] = &[
     CLAIM_BASIS,
     CANCEL_DOWN,
     DELEGATION_QUEUE,
+    NO_AGENT_REPLY_WAKE,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -514,7 +526,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 19);
+        assert_eq!(REGISTRY.len(), 20);
+        assert_eq!(NO_AGENT_REPLY_WAKE.key, "HARKROOM_NO_AGENT_REPLY_WAKE");
+        assert_eq!(NO_AGENT_REPLY_WAKE.default, "off");
+        assert_eq!(NO_AGENT_REPLY_WAKE.grade, Grade::Auto);
         assert_eq!(TIER_WAIT_QUIET.key, "HARKROOM_TIER_WAIT_QUIET");
         assert_eq!(TIER_WAIT_QUIET.default, "off");
         assert_eq!(TIER_WAIT_QUIET.grade, Grade::Auto);
