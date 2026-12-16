@@ -19,10 +19,12 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+mod extra;
 mod migrate;
 mod pool_env;
 pub mod reset_time;
 pub mod tz;
+pub use extra::{EXTRA_HARNESSES, EXTRA_HARNESSES_ENV, extra_harnesses_enabled, harness_open};
 pub use migrate::{MigrateOutcome, legacy_store_dir, migrate_legacy_layout};
 pub use pool_env::{
     ACCOUNT_POOL_ENV, ACCOUNT_POOL_ENV_ALIAS, PoolEnvConflict, account_harness_of_server,

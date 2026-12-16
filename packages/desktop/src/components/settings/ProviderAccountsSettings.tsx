@@ -12,6 +12,7 @@ import { useEffect, useState, type KeyboardEvent } from 'react';
 import { useT } from '../../i18n/useT';
 import { FALLBACK_HARNESSES, hasHarnessAccountsSurface, listHarnesses, type HarnessSpec } from '../../lib/harnessAccounts';
 import { HarnessAccountsSection } from './ClaudeAccountsSettings';
+import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { harnessName } from './ExecKeyForms';
 import { CursorAccountsCard, OpenCodeAccountsCard } from './ProviderInfoCards';
 import { SettingsPage } from './primitives';
@@ -32,7 +33,8 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
     void listHarnesses().then((rows) => { if (!dead) setHarnesses(rows); });
     return () => { dead = true; };
   }, []);
-  const infoTabs = INFO_TABS.filter((x) => !harnesses.some((h) => h.harness === x.id));
+  const extraOn = useExtraHarnesses();
+  const infoTabs = INFO_TABS.filter((x) => harnessOpen(x.id, extraOn) && !harnesses.some((h) => h.harness === x.id));
   const tabs: { id: string; label: string }[] = [
     ...harnesses.map((h) => ({ id: h.harness, label: harnessName(h.runnerHarness) })),
     ...infoTabs.map(({ id, label }) => ({ id, label })),

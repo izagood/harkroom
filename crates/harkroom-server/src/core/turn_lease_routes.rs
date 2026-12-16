@@ -136,6 +136,53 @@ pub const HELD_ELSEWHERE_FIELD: &str = "heldElsewhere";
 /// 단계 기다림의 오류 코드 — 러너 `rest.rs` 가 같은 글자로 읽는다.
 pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
 
+/// 단계 기다림 답의 칸 — 러너는 8분 상한 없이 길게 기다린다(`HARKROOM_TIER_WAIT_QUIET`). 러너 `rest.rs` 가 같은 글자로 읽는다.
+pub const QUIET_WAIT_FIELD: &str = "quietWait";
+
+/// 단계 기다림 답 한 번의 측정 줄 종류 — `detail.outcome`: `quiet`(칸을 실어 답함) · `capped`(칸 없이 답함 = 옛 길).
+/// `ref_id` 는 원인 글, `value` 는 기다리는 단계. (에이전트, 원인 글, 갈래)마다 1분에 한 번.
+pub const KIND_TIER_WAIT_ANSWER: &str = "lease.tier_wait";
+
+/// 스위치 글자 → 조용한 기다림인가(순수).
+pub fn parse_quiet_wait(v: &str) -> bool {
+    v == "on"
+}
+
+/// 단계 기다림 답의 몸(순수) — `quiet` 일 때만 칸을 더한다. 옛 러너는 모르는 칸을 버린다.
+pub fn tier_wait_body(t_star: i16, quiet: bool) -> Value {
+    let mut v = json!({ "error": {
+        "code": TIER_WAIT_CODE,
+        "message": format!("credential tier {t_star} is busy on this device; the turn waits"),
+    } });
+    if quiet {
+        v[QUIET_WAIT_FIELD] = json!(true);
+    }
+    v
+}
+
+/// 단계 기다림 답 한 줄(순수). `trial` 이면 시험 표지를 붙인다.
+pub fn tier_wait_event(
+    agent_id: &str,
+    cause_message_id: &str,
+    t_star: i16,
+    quiet: bool,
+    trial: bool,
+) -> super::measure::Event {
+    let mut detail = json!({ "outcome": if quiet { "quiet" } else { "capped" } });
+    if trial {
+        detail[super::switch_trial::TRIAL_MARK] = json!(true);
+    }
+    super::measure::Event {
+        kind: KIND_TIER_WAIT_ANSWER,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: None,
+        thread_root_id: None,
+        ref_id: Some(cause_message_id.to_owned()),
+        value: Some(i64::from(t_star)),
+        detail: Some(detail),
+    }
+}
+
 /// `POST /agent/turn-leases`.
 pub async fn issue(
     State(st): State<Arc<LeaseState>>,
@@ -207,11 +254,21 @@ pub async fn issue(
             r
         }
         // X4a·security C2 — 단계 기다림: 임대 없음 → 러너는 턴을 시작하지 않고 미뤘다 다시 묻는다(`lease_used` 와 같은 미룸).
-        Issue::TierWait { t_star } => json_err(
-            StatusCode::CONFLICT,
-            TIER_WAIT_CODE,
-            &format!("credential tier {t_star} is busy on this device; the turn waits"),
-        ),
+        // `HARKROOM_TIER_WAIT_QUIET=on`(시험 범위는 이 에이전트)이면 `quietWait` 를 실어 러너가 8분 실패 글 없이 길게 기다리게 한다.
+        Issue::TierWait { t_star } => {
+            let sw =
+                super::switches::read_traced(&super::switches::TIER_WAIT_QUIET, Some(&agent_id));
+            let quiet = parse_quiet_wait(sw.value);
+            if super::measure::due(
+                format!("lease.tier_wait:{quiet}:{agent_id}:{cause}"),
+                super::measure::V10_NOTE_EVERY,
+            ) {
+                super::measure::record(tier_wait_event(&agent_id, &cause, t_star, quiet, sw.trial));
+            }
+            let mut r = ok_json(&tier_wait_body(t_star, quiet));
+            *r.status_mut() = StatusCode::CONFLICT;
+            r
+        }
         Issue::NotInvoked => json_err(
             StatusCode::FORBIDDEN,
             "not_invoked",
@@ -259,6 +316,18 @@ pub async fn issue(
                 cause_message_id: cause.clone(),
                 work: passed_work,
             });
+            // C1 — 잡은 줄 그림자. 임대는 이미 나갔다 — 요청 밖에서 읽고 기록만 한다(꺼져 있으면 아무것도 안 한다).
+            super::claim_basis::turn_issued(
+                &st.write,
+                super::claim_basis::Turn {
+                    lease_id: i.lease_id.clone(),
+                    agent_id: agent_id.clone(),
+                    operator_id: operator_id.clone(),
+                    channel_id: i.channel_id.clone(),
+                    thread_root_id: i.thread_root_id.clone(),
+                    reissue: i.reissue.is_some(),
+                },
+            );
             // KB2 — 뿌리 나무의 턴 수 판정 그림자. 기록만 한다(꺼져 있으면 아무것도 안 한다) — 임대·답은 그대로다.
             super::root_budget::turn_started(super::root_budget::Turn {
                 lease_id: &i.lease_id,
@@ -454,6 +523,41 @@ pub fn routes(
 
 #[cfg(test)]
 mod tests {
+    /// 조용한 기다림 칸은 스위치가 `on` 일 때만 실린다 — 꺼져 있으면 답은 옛 모양 그대로다.
+    #[test]
+    fn tier_wait_body_carries_the_quiet_field_only_when_on() {
+        assert!(!super::parse_quiet_wait("off") && super::parse_quiet_wait("on"));
+        assert_eq!(super::super::switches::TIER_WAIT_QUIET.default, "off");
+        let off = super::tier_wait_body(2, false);
+        assert_eq!(off["error"]["code"], super::TIER_WAIT_CODE);
+        assert!(off.get(super::QUIET_WAIT_FIELD).is_none());
+        assert_eq!(
+            off["error"]["message"],
+            "credential tier 2 is busy on this device; the turn waits"
+        );
+        let on = super::tier_wait_body(2, true);
+        assert_eq!(on[super::QUIET_WAIT_FIELD], serde_json::json!(true));
+        assert_eq!(on["error"], off["error"]);
+    }
+
+    #[test]
+    fn tier_wait_event_marks_branch_and_trial() {
+        let e = super::tier_wait_event("a", "m", 3, true, true);
+        assert_eq!((e.kind, e.value), ("lease.tier_wait", Some(3)));
+        assert_eq!(e.ref_id.as_deref(), Some("m"));
+        let d = e.detail.unwrap();
+        assert_eq!(d["outcome"], "quiet");
+        assert_eq!(
+            d[super::super::switch_trial::TRIAL_MARK],
+            serde_json::json!(true)
+        );
+        let d = super::tier_wait_event("a", "m", 3, false, false)
+            .detail
+            .unwrap();
+        assert_eq!(d["outcome"], "capped");
+        assert!(d.get(super::super::switch_trial::TRIAL_MARK).is_none());
+    }
+
     use super::*;
 
     const U: &str = "0b9e8f2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b";

@@ -321,12 +321,18 @@ fn read_self_reads_owner_only_on_success() {
 
 #[test]
 fn local_agent_of_maps_fields() {
-    let l =
-        local_agent_of(&json!({"workingDir": "/w", "claudePool": "p", "providerLane": {"x": 1}}));
+    let l = local_agent_of(
+        &json!({"workingDir": "/w", "claudePool": "p", "providerLane": {"x": 1}}),
+        false,
+    );
     assert_eq!(l.working_dir.as_deref(), Some("/w"));
     assert_eq!(l.claude_pool.as_deref(), Some("p"));
     assert_eq!(l.provider_lane, Some(json!({"x": 1})));
-    assert_eq!(local_agent_of(&json!({})), LocalAgent::default());
+    assert_eq!(local_agent_of(&json!({}), false), LocalAgent::default());
+    // 풀 기본값을 켜면 안 적은 에이전트가 풀이 되고, `runnerPool: false` 는 상주로 남는다.
+    assert!(local_agent_of(&json!({}), true).pool);
+    assert!(!local_agent_of(&json!({"runnerPool": false}), true).pool);
+    assert!(local_agent_of(&json!({"runnerPool": true}), false).pool);
 }
 
 #[test]

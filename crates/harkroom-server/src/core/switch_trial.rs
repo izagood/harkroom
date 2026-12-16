@@ -211,6 +211,23 @@ const QUOTA_WAIT_ON: &[Criterion] = &[
 
 const QUOTA_WAIT_SCRIPT: &str = "No real quota is touched: the release time is an argument of the failure post. Use two threads in the test channel, and in each have another agent hand the test agent a task (a call that expects a report). 1) In the first thread the test agent ends its turn with a failure post that carries a release time a few minutes ahead (`waitUntil`, retryable, no failure code) - the duty must stay open and one wait line with a wake must appear in that thread. 2) In the second thread the test agent ends its turn with a plain failure post (no release time, no failure code) - the duty must close as it does today and no wait line appears. Afterwards close the first duty by hand; the wake fires once at the release time and the test agent may simply end that turn. Both lines must come from the test agent's own failure posts after the trial opened.";
 
+/// 자격② 나머지(`HARKROOM_QUOTA_WAIT_LINE_ONLY=on`)의 통과 조건 — 시험 계정의 실패가 ① 실패 글 없이 대기 줄만 세웠다
+/// (`verdict = line_only`). 풀리는 때가 없는 실패가 지금처럼 실패 글로 서는지는 [`QUOTA_WAIT_ON`] 의 `closed` 가 이미 본 길이고
+/// 이 스위치가 건드리지 않는다 — 각본의 둘째 걸음에서 눈으로 본다.
+const QUOTA_WAIT_LINE_ONLY_ON: &[Criterion] = &[Criterion {
+    name: "quota_failure_left_only_the_wait_line",
+    kind: crate::core::quota_wait::KIND_QUOTA_WAIT,
+    detail: Some(("verdict", "line_only")),
+    min: 1,
+}];
+
+const QUOTA_WAIT_LINE_ONLY_SCRIPT: &str = "Before opening: `HARKROOM_QUOTA_WAIT` is on. No real quota is touched: the release time is an argument of the failure post. \
+Use two new threads in the test channel, and in each have another agent hand the test agent a task (a call that expects a report). \
+1) In the first thread the test agent ends its turn with a failure post that carries a release time a few minutes ahead and says every reason is a quota (`waitUntil`, `waitOnly: true`, retryable, no failure code) - \
+the thread must show one wait line with the release time and no failure post, and the duty must stay open. \
+2) In the second thread the test agent ends its turn with a plain failure post (no release time, no failure code) - the failure post must appear as it does today and the duty must close. \
+Afterwards close the first duty by hand; the wake fires once at the release time and the test agent may simply end that turn. The second step and the missing failure post are checked by eye. A failure post with a release time but without `waitOnly` must still appear as a failure post.";
+
 /// V2(`HARKROOM_STALL_LADDER=on`)의 통과 조건 — ① 진전이 있은 뒤의 새 구간에서 위임자에게 **다시** 알렸다(`ladder = lead_again`,
 /// 옛 「작업 하나에 한 번」이면 0이다) ② 알린 뒤에도 그대로인 일에 사람 카드가 섰다(`ladder = card`) ③ 한도에 닿아 예약으로
 /// 기다리는 턴 끝을 기다림으로 읽었다(`ladder = quota`). 셋 다 그 일을 실제로 했을 때만 붙는다([`objective_loop::Noted::ladder`]).
@@ -344,6 +361,21 @@ tell it to post one line in its first turn and then, on every reminder, end the 
 2) After the first reminder turn ends with nothing changed, have the person open the thread's plan panel and leave it open for a minute - \
 the step must come back with the stalled mark. A read that carries no mark fills nothing.";
 
+/// C1(`HARKROOM_CLAIM_BASIS=shadow`)의 통과 조건 — 시험 계정의 턴 임대 셋에서 그림자 읽기가 **성공해** 한 줄씩 남겼다
+/// ([`super::claim_basis::KIND_CLAIM_BASIS`], `detail.read = true`). 못 읽은 줄(`read_failed`, `read = false`)은 세지 않는다 —
+/// 읽기가 전부 실패한 채로는 통과하지 않는다. 갈래(`held`·`not_held`·`no_work`)는 조건에 넣지 않는다 — 기록만 하는 값이고,
+/// 어느 갈래가 나오는지는 시험 기기가 풀인지 상주인지에 달렸다.
+const CLAIM_BASIS_SHADOW: &[Criterion] = &[Criterion {
+    name: "claim_basis_read_on_issued_leases",
+    kind: super::claim_basis::KIND_CLAIM_BASIS,
+    detail: Some((super::claim_basis::READ_FIELD, "true")),
+    min: 3,
+}];
+
+const CLAIM_BASIS_SCRIPT: &str = "Records only - no lease is refused or changed. Call the test agent three times in the test channel (new thread each time, one-line task) and let each turn start. \
+If a device that runs the test agent as a pool agent is available, make at least one of the calls land there so a `held` line can be compared with the others. \
+Only lines whose read succeeded (`read = true`) count - a `read_failed` line does not. After closing, read the `lease.claim_basis` lines of the test agent: none should be `read_failed`.";
+
 /// V10d(`HARKROOM_LEASE_HANDOVER=on`)의 통과 조건 — 시험 계정의 턴 하나를 기기 A 에서 B 로 넘기며 ① A 의 박동이 아직 신선할 때
 /// B 는 기다리라는 답을 받았고(`held`) ② 끊긴 뒤 B 가 임대를 받았고(`handed`) ③ 돌아온 A 가 「넘어갔다」는 답을 받았다(`told`).
 /// ③은 서버가 알린 것까지다 — A 의 턴이 실패 글 없이 접혔는가는 스레드에서 눈으로 본다([`super::turn_lease::note_handover`]).
@@ -369,6 +401,41 @@ const LEASE_HANDOVER_ON: &[Criterion] = &[
 ];
 
 const LEASE_HANDOVER_SCRIPT: &str = "Needs two devices, A and B, that may both run the test agent, both on a version that folds a superseded turn, with unnarrowed claiming on at least B (`HARKROOM_WORK_PULL=on` on the operator) and the same credential tier usable on both. Pick an A whose other turns may stop for about ten minutes. 1) Call the test agent in a new test thread with a task whose command keeps running for 20 minutes and make sure the turn runs on A. 2) Suspend A (sleep the device, or stop the operator and its runners without killing them). Within a few minutes B takes the thread and is told to wait; about six minutes after the last beat of A the lease is handed to B. 3) Let the turn on B finish before resuming A - while B still holds the thread, A folds through the thread claim and never asks about its lease. 4) Resume A and leave it for five minutes: its next renew must be answered as superseded. Then read the thread: one result from B, no failure post from A, and no second run. The last check is done by eye.";
+
+/// 신호 E(`HARKROOM_CANCEL_DOWN=on`)의 통과 조건 — 사람이 시험 계정의 턴을 멈췄을 때 그 턴이 넘긴 일의 담당 턴에 멈춤 신호가
+/// 넘어갔다([`super::cancel_down::event`] 의 `outcome = sent`). 담당 턴이 실제로 끊겼는가와 다른 턴이 안 끊겼는가는 스레드에서 눈으로 본다.
+const CANCEL_DOWN_ON: &[Criterion] = &[Criterion {
+    name: "stop_passed_down_to_the_delegate_turn",
+    kind: super::cancel_down::KIND_CANCEL_DOWN,
+    detail: Some(("outcome", "sent")),
+    min: 1,
+}];
+
+const CANCEL_DOWN_SCRIPT: &str = "Needs a second agent the test agent may call, and both agents on runners that report the work id of their turns \
+(a stop of a turn without a work id only counts `root_no_work`). \
+1) In a new test thread, call the test agent and tell it to hand a task to the second agent with a report expected - \
+a task whose command keeps running for ten minutes - and then to keep its own turn running for ten minutes too. \
+2) Once both turns are running, have a person stop the test agent's turn in the app. \
+The second agent's turn must stop within a minute without anyone stopping it. \
+3) By eye: the second agent's turns in other threads keep running, and nothing else in the test thread was stopped. \
+A stop that reaches no running delegate turn fills nothing.";
+
+/// N3 나머지(`HARKROOM_TIER_WAIT_QUIET=on`)의 통과 조건 — 시험 계정의 부름 하나가 단계 기다림 답을 `quietWait` 와 함께 12분 넘게
+/// 받았다([`super::turn_lease_routes::tier_wait_event`] 의 `outcome = quiet`, 같은 부름에 1분에 한 줄). 옛 길의 러너는 8분에 물음을
+/// 그치므로 한 부름으로는 9줄을 넘지 못한다 — 12줄은 러너가 8분 상한을 타지 않았다는 뜻이다. 실패 글이 없었는지는 눈으로 본다.
+const TIER_WAIT_QUIET_ON: &[Criterion] = &[Criterion {
+    name: "tier_wait_answered_quiet_past_the_old_cap",
+    kind: super::turn_lease_routes::KIND_TIER_WAIT_ANSWER,
+    detail: Some(("outcome", "quiet")),
+    min: 12,
+}];
+
+const TIER_WAIT_QUIET_SCRIPT: &str = "Before opening: credential tiers are on (`HARKROOM_CRED_TIER=on`), and there is a device A that may run the test agent \
+but has no usable account of the tier the test agent would be given first (that tier's accounts live on another device B), \
+and A runs a runner version that knows the quiet wait. Stop the test agent's runner on B for the test so nothing else takes the call. \
+1) Call the test agent once in a new test thread and leave it alone for 13 minutes: A must keep asking for the lease about once a minute \
+and the thread must show no failure post after 8 minutes. 2) Start the runner on B again: the call must run there (or on A once the tier frees up) and answer once. \
+Use a single call - lines from several calls add up and would pass without proving the wait outlasted 8 minutes. The absence of a failure post is checked by eye.";
 
 /// 다시 부름 간격을 타는 시험의 기한 — 회차가 두 번 넘게 돌아야 한다(진전 없는 회차는 간격이 길어진다).
 pub const LOOP_DEADLINE_SECS: i64 = 2 * 3600;
@@ -441,6 +508,13 @@ pub const SPECS: &[Spec] = &[
         script: QUOTA_WAIT_SCRIPT,
     },
     Spec {
+        key: switches::QUOTA_WAIT_LINE_ONLY.key,
+        target: "on",
+        criteria: QUOTA_WAIT_LINE_ONLY_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: QUOTA_WAIT_LINE_ONLY_SCRIPT,
+    },
+    Spec {
         key: switches::STALL_LADDER.key,
         target: "on",
         criteria: STALL_LADDER_ON,
@@ -482,6 +556,27 @@ pub const SPECS: &[Spec] = &[
         criteria: WAKE_REDELIVER_ON,
         deadline_secs: DEFAULT_DEADLINE_SECS,
         script: WAKE_REDELIVER_SCRIPT,
+    },
+    Spec {
+        key: switches::CANCEL_DOWN.key,
+        target: "on",
+        criteria: CANCEL_DOWN_ON,
+        deadline_secs: PERSON_DEADLINE_SECS,
+        script: CANCEL_DOWN_SCRIPT,
+    },
+    Spec {
+        key: switches::TIER_WAIT_QUIET.key,
+        target: "on",
+        criteria: TIER_WAIT_QUIET_ON,
+        deadline_secs: PERSON_DEADLINE_SECS,
+        script: TIER_WAIT_QUIET_SCRIPT,
+    },
+    Spec {
+        key: switches::CLAIM_BASIS.key,
+        target: "shadow",
+        criteria: CLAIM_BASIS_SHADOW,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: CLAIM_BASIS_SCRIPT,
     },
     // 등급이 카드다 — 통과해도 저절로 켜지지 않고 `needs_card` 로 닫힌다.
     Spec {

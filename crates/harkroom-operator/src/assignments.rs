@@ -195,6 +195,10 @@ pub trait AssignmentDeps: Send + Sync {
     fn wake_turn(&self) -> bool {
         false
     }
+    /// 지금 안 쓰는 하네스(opencode·kilo·pi·omp)를 여는 플래그 — `wake_turn` 과 같은 때·자리에서 읽은 값. 기본은 꺼짐.
+    fn extra_harnesses(&self) -> bool {
+        false
+    }
     /// 러너 하나를 더 빌릴 턴 칸이 있는가(I1b). `idle_pool_runners` 는 떠 있지만 아직 턴을 안 잡았을 수 있는 풀 러너 id —
     /// 그것까지 쓴 칸으로 쳐야 몰린 깨움이 전부 빌리지 않는다. 기본은 있다(상한 없음).
     fn pool_room(&self, _idle_pool_runners: &[String]) -> bool {
@@ -619,6 +623,10 @@ impl AssignmentReconciler {
         // 늘 명시한다(EE2) — 러너가 오퍼레이터 env 에 기대지 않고, 오퍼레이터가 읽은 값(env 또는 `operator.json`)과 같은 값으로 돈다.
         let wake = crate::switches::wake_turn_env_value(self.deps.wake_turn());
         put("HARKROOM_WAKE_TURN", wake);
+        put(
+            harkroom_accounts::EXTRA_HARNESSES_ENV,
+            crate::switches::extra_harnesses_env_value(self.deps.extra_harnesses()),
+        );
         env
     }
 
@@ -1148,6 +1156,7 @@ mod tests {
         existing: Mutex<bool>,
         chrome: Mutex<bool>,
         wake: Mutex<bool>,
+        extra: Mutex<bool>,
         n: Mutex<u32>,
         owner_asked: Mutex<u32>,
         picks: Mutex<Vec<RunnerPick>>,
@@ -1264,6 +1273,9 @@ mod tests {
         }
         fn wake_turn(&self) -> bool {
             *self.wake.lock().unwrap()
+        }
+        fn extra_harnesses(&self) -> bool {
+            *self.extra.lock().unwrap()
         }
         fn operator_owner_id(&self) -> Option<String> {
             *self.owner_asked.lock().unwrap() += 1;
@@ -1593,6 +1605,7 @@ mod tests {
             ("HARKROOM_PROVIDER_LANE", "0"),
             ("HARKROOM_RUNNER_ONE_JOB", "0"),
             ("HARKROOM_WAKE_TURN", "off"),
+            ("HARKROOM_EXTRA_HARNESSES", "off"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1635,6 +1648,18 @@ mod tests {
         r.on_assign("u", def(CredentialScope::Community, None), None)
             .unwrap();
         assert_eq!(f.spawns.lock().unwrap()[0].1["HARKROOM_WAKE_TURN"], "on");
+    }
+
+    #[test]
+    fn extra_harness_flag_is_passed_to_the_runner() {
+        let (f, r) = setup();
+        *f.extra.lock().unwrap() = true;
+        r.on_assign("u", def(CredentialScope::Community, None), None)
+            .unwrap();
+        assert_eq!(
+            f.spawns.lock().unwrap()[0].1["HARKROOM_EXTRA_HARNESSES"],
+            "on"
+        );
     }
 
     #[test]

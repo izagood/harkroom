@@ -309,6 +309,7 @@ TESTS=(
   delegation_paths
   call_report_to
   call_parent
+  cancel_down
   report_to_superseded
   delegation_queue
   delegation_same_step
@@ -324,6 +325,7 @@ TESTS=(
   implicit_mention_obligation
   split_collect
   work_claim
+  claim_basis
   memory_when
   memory_recall_event
   memory_set_similar
@@ -363,6 +365,7 @@ TESTS=(
   wake_only_on
   key_budget
   quota_wait
+  quota_wait_line_only
   cred_limit
   cred_key_cap
   cred_tier

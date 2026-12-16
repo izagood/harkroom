@@ -140,6 +140,17 @@ pub const LEASE_HANDOVER: Switch = Switch {
     grade: Grade::Card,
 };
 
+/// N3 나머지 — `on` 이면 자격 단계 기다림(409 `credential_tier_wait`) 답에 `quietWait` 칸을 싣는다. 그 칸을 아는 러너는 8분 뒤
+/// 「임대 잃음」 실패 글을 내는 대신 60초마다 다시 물으며 길게 기다린다(판에서 다른 기기가 잡거나 줄이 풀릴 때까지, 러너의 긴
+/// 상한을 넘으면 까닭을 적은 실패 글 하나). 답에 칸 하나를 더할 뿐이다 — 임대는 여전히 나가지 않고 권한·비밀·머지 범위를 넓히지
+/// 않으며, 끄면 다음 물음부터 옛 길(8분 상한)이다. 시험 범위는 묻는 러너의 에이전트 계정이다.
+pub const TIER_WAIT_QUIET: Switch = Switch {
+    key: "HARKROOM_TIER_WAIT_QUIET",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// V2 — 진전 없음 사다리(`objective_loop::ladder_for`). `on` 이면 목적 루프가 진전 없는 구간마다 위임자에게 한 번 알리고, 다시
 /// 부르는 간격이 끝까지 벌어져도 그대로면 사람 카드를 세우고 쉰다. 기다림이 된 한도 실패(`quota_wait`)로 끝난 턴은 실패로 닫지 않고
 /// 기다림으로 읽는다. 세우는 카드·알림은 그 일의 스레드 안이고 권한·비밀·머지 범위를 넓히지 않으며, 끄면 다시 부르기만 하는
@@ -159,6 +170,17 @@ pub const STALL_LADDER: Switch = Switch {
 pub const QUOTA_WAIT: Switch = Switch {
     key: "HARKROOM_QUOTA_WAIT",
     values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// 자격② 나머지 — `on` 이면 기다림이 된 한도 실패(`quota_wait`)에서 실패 글을 세우지 않고 대기 줄 하나만 세운다
+/// (`mcp::msg_post::answer_fail`). **[`QUOTA_WAIT`] 가 `on` 일 때만 뜻이 있다.** 대기 줄을 새로 세우지 못했으면(풀리는 때를 못 읽음 ·
+/// 이미 걸린 예약 · 줄 쓰기 실패 · 사람 차례를 알리는 실패) 실패 글은 지금처럼 선다. 서는 글이 하나 줄 뿐이다 — 권한·비밀·머지
+/// 범위를 넓히지 않고, 끄면 다음 실패부터 실패 글 + 대기 줄이다.
+pub const QUOTA_WAIT_LINE_ONLY: Switch = Switch {
+    key: "HARKROOM_QUOTA_WAIT_LINE_ONLY",
+    values: &["off", "on"],
     default: "off",
     grade: Grade::Auto,
 };
@@ -184,6 +206,30 @@ pub const WAKE_REDELIVER: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// 신호 E — `on` 이면 사람이 멈춘 턴이 넘긴 일의 담당 턴까지 멈춤 신호를 전한다(`cancel_down`). 끊는 것은 멈춘 세션의 작업 아래에서
+/// **이미 닫힌 위임**의 작업으로 도는 턴뿐이다(세션의 작업 id 와 담당이 둘 다 맞을 때). 멈춘 사람이 그 담당 에이전트의 소유자가
+/// 아니어도 닿는다 — 직접 멈출 권한이 아니라 「그 사람이 멈춘 턴이 넘긴 일」이라는 사슬이 근거이고, 끊은 턴마다 감사 줄을 남긴다.
+/// 비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 담당 턴이 끝까지 도는 옛 동작으로 돌아간다. 주체는 사람이 멈춘 에이전트다.
+/// 담당이 그 작업으로 건 예약을 닫는 것은 `HARKROOM_WORK_ROUTE_SPLIT=on` 일 때만 듣는다(예약에 작업 id 가 그때만 적힌다) —
+/// 서버가 거는 예약(한도 대기·목적 다시 알림)은 그때도 닫히지 않는다.
+pub const CANCEL_DOWN: Switch = Switch {
+    key: "HARKROOM_CANCEL_DOWN",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// C1 — 잡은 줄 그림자(`claim_basis`). `shadow`·`on` 이면 턴 임대를 낸 뒤 그 (기기, 에이전트, 스레드)의 살아 있는 잡은 줄이
+/// 있었는지를 읽어 측정 한 줄(`lease.claim_basis`)로 남긴다. **이 판에서는 `shadow` 와 `on` 이 같다 — 둘 다 기록만 한다.**
+/// 발급·거절·답은 바뀌지 않고, 읽기가 실패해도 턴은 그대로 나간다. 그래서 등급은 Auto 다.
+/// `on` 이 「줄이 없으면 임대를 안 냄」이 되는 판(C3)에서는 등급을 카드로 올린다.
+pub const CLAIM_BASIS: Switch = Switch {
+    key: "HARKROOM_CLAIM_BASIS",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -200,6 +246,10 @@ pub const REGISTRY: &[Switch] = &[
     STALL_LADDER,
     PLAN_HOLD_MARKS,
     WAKE_REDELIVER,
+    TIER_WAIT_QUIET,
+    QUOTA_WAIT_LINE_ONLY,
+    CLAIM_BASIS,
+    CANCEL_DOWN,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -452,7 +502,13 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 14);
+        assert_eq!(REGISTRY.len(), 18);
+        assert_eq!(TIER_WAIT_QUIET.key, "HARKROOM_TIER_WAIT_QUIET");
+        assert_eq!(TIER_WAIT_QUIET.default, "off");
+        assert_eq!(TIER_WAIT_QUIET.grade, Grade::Auto);
+        assert_eq!(QUOTA_WAIT_LINE_ONLY.key, "HARKROOM_QUOTA_WAIT_LINE_ONLY");
+        assert_eq!(QUOTA_WAIT_LINE_ONLY.default, "off");
+        assert_eq!(QUOTA_WAIT_LINE_ONLY.grade, Grade::Auto);
         assert_eq!(QUOTA_WAIT.key, "HARKROOM_QUOTA_WAIT");
         assert_eq!(QUOTA_WAIT.default, "off");
         assert_eq!(QUOTA_WAIT.grade, Grade::Auto);

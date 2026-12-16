@@ -294,6 +294,9 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         // 하네스도 같이 온다: 멘션 턴과 같이 그 하네스로 뜬다(에이전트 하나 · 하네스 여럿). 없으면 정의 하네스(지금 그대로).
         let (terminal_pool, pick_harness) = self.clients.rest().terminal_turn_pick(&key);
         let (harness, switched) = terminal_harness(def_harness, pick_harness);
+        if !crate::adapter::harness_open(harness, &c.runner_env) {
+            return Err(crate::fail_text::harness_off_notice(harness.as_str()));
+        }
         let new_session_id = || -> Result<Option<String>, String> {
             Ok(preassigns_session_id(harness)
                 .map_err(|_| "이 하네스는 터미널 열기를 지원하지 않는다".to_string())?

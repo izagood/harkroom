@@ -367,9 +367,10 @@ impl LocalAgents {
             if let Some(k) = runner_kind_of(agents.get(agent_id)) {
                 entry.insert("runner".into(), Value::String(k.as_str().into()));
             }
-            // runnerPool 도 이 길로 바뀌지 않는다(I1b) — 켜 둔 것을 옮겨 적는다.
-            if runner_pool_of(agents.get(agent_id)) {
-                entry.insert("runnerPool".into(), Value::Bool(true));
+            // runnerPool 도 이 길로 바뀌지 않는다(I1b) — 적어 둔 것(`true`·`false`)을 옮겨 적는다. `false` 는 풀 기본값을
+            // 켰을 때 「이 에이전트는 상주」라는 예외라, 지워지면 저장 한 번에 풀로 바뀐다.
+            if let Some(choice) = runner_pool_choice(agents.get(agent_id)) {
+                entry.insert("runnerPool".into(), Value::Bool(choice));
             }
             agents.insert(agent_id.to_string(), Value::Object(entry));
             Ok(true)
@@ -504,6 +505,19 @@ pub fn runner_kind_of(entry: Option<&Value>) -> Option<RunnerKind> {
 /// 로컬 설정의 `runnerPool` 칸(I1b) — **정확히 `true`** 일 때만 켠다. 문자열 `"true"`·`1`·없음은 꺼짐이다(오타가 새 길을 켜지 않게).
 pub fn runner_pool_of(entry: Option<&Value>) -> bool {
     entry.and_then(|e| e.get("runnerPool")) == Some(&Value::Bool(true))
+}
+
+/// 로컬 설정의 `runnerPool` 칸에 **적힌 선택** — 정확히 `true`·`false` 일 때만 `Some` 이다. 없음·다른 꼴은 「안 적음」(`None`)이다.
+pub fn runner_pool_choice(entry: Option<&Value>) -> Option<bool> {
+    entry
+        .and_then(|e| e.get("runnerPool"))
+        .and_then(Value::as_bool)
+}
+
+/// 이 에이전트가 풀로 도는가. 적힌 선택이 있으면 그것이고, 안 적었으면 오퍼레이터의 풀 기본값(`switches.rs` `pool_default`)이다.
+/// 기본값이 꺼져 있으면 [`runner_pool_of`] 와 같다.
+pub fn runner_pool_with_default(entry: Option<&Value>, pool_default: bool) -> bool {
+    runner_pool_choice(entry).unwrap_or(pool_default)
 }
 
 /// TS `knownRunner` — 파일에 이미 적힌 `runner` 중 옮겨 적을 값(아는 두 값만).
@@ -827,6 +841,37 @@ mod tests {
     }
 
     #[test]
+    fn pool_default_fills_only_what_is_not_written() {
+        // 꺼져 있으면 지금과 같다 — 정확히 true 만 풀.
+        // 켜면 안 적은 것(없음·다른 꼴)이 풀이 되고, 정확히 false 만 상주로 남는다.
+        for (v, off, on) in [
+            (json!({"runnerPool": true}), true, true),
+            (json!({"runnerPool": false}), false, false),
+            (json!({}), false, true),
+            (json!({"runnerPool": "false"}), false, true),
+            (json!({"runnerPool": null}), false, true),
+            (json!({"runnerPool": 0}), false, true),
+        ] {
+            assert_eq!(runner_pool_with_default(Some(&v), false), off, "{v}");
+            assert_eq!(
+                runner_pool_with_default(Some(&v), false),
+                runner_pool_of(Some(&v))
+            );
+            assert_eq!(runner_pool_with_default(Some(&v), true), on, "{v}");
+        }
+        assert!(!runner_pool_with_default(None, false));
+        assert!(runner_pool_with_default(None, true));
+        assert_eq!(
+            runner_pool_choice(Some(&json!({"runnerPool": false}))),
+            Some(false)
+        );
+        assert_eq!(
+            runner_pool_choice(Some(&json!({"runnerPool": "true"}))),
+            None
+        );
+    }
+
+    #[test]
     fn runner_kind_is_some_only_for_exact_values() {
         assert_eq!(
             runner_kind_of(Some(&json!({"runner":"rust"}))),
@@ -906,18 +951,21 @@ mod tests {
         assert_eq!(la.list().unwrap()["communities"][0]["registered"], true);
         la.remove(URL, "a1").unwrap();
         assert_eq!(read(&la)["communities"][URL]["agents"], json!({}));
-        // 손으로 켠 runnerPool 은 `set` 이 옮겨 적는다(정확히 true 일 때만).
-        for (was, kept) in [(json!(true), true), (json!("true"), false)] {
+        // 손으로 적은 runnerPool 은 `set` 이 옮겨 적는다(정확히 true·false 일 때만) — false 는 풀 기본값의 예외라 남아야 한다.
+        for (was, kept) in [
+            (json!(true), Some(true)),
+            (json!(false), Some(false)),
+            (json!("true"), None),
+        ] {
             let mut cfg = read(&la);
             cfg["communities"][URL]["agents"]["p1"] = json!({"runnerPool": was});
             fs::write(la.config_path(), cfg.to_string()).unwrap();
             la.set(URL, "p1", &AgentSetConfig::default()).unwrap();
             assert_eq!(
                 read(&la)["communities"][URL]["agents"]["p1"],
-                if kept {
-                    json!({"runnerPool": true})
-                } else {
-                    json!({})
+                match kept {
+                    Some(b) => json!({"runnerPool": b}),
+                    None => json!({}),
                 }
             );
         }

@@ -29,6 +29,8 @@ pub enum LeaseState {
     LeaseUsed,
     /// 409 — 다른 기기가 **지금** 돌리고 있다(V10c). 실패로 알리지 않고 물러나 기다린다.
     HeldElsewhere,
+    /// 409 — 이 기기에서는 그 자격 단계를 못 쓴다(서버가 조용한 기다림이라고 답함). 8분 상한 없이 길게 기다린다.
+    TierWait,
     /// 무응답.
     Unreachable,
     /// X5c — 임대가 부품과 다른 하네스를 실었다. 임대는 쥔 채 조용히 미루고 다음 준비가 그 하네스로 다시 짓는다.
@@ -78,6 +80,10 @@ pub enum TurnEnd {
         effort: Option<String>,
         api_error: String,
     },
+    /// 지금 안 쓰는 하네스(플래그가 꺼짐)라 띄우지 않았다.
+    HarnessOff {
+        harness: &'static str,
+    },
     /// 하네스 정지. `screen` 은 정지 순간 화면 판정(`gate`·`idle`·`stuck`), `screen_line` 은 가린 한 줄.
     Stall {
         stall_ms: u64,
@@ -94,6 +100,8 @@ pub enum TurnEnd {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailBody {
     LeaseLost,
+    /// 이 기기에서 쓸 자격 단계를 긴 상한까지 받지 못했다.
+    TierWaitCap,
     Quota {
         resets_at: Option<String>,
         /// 풀리는 때를 시각으로 읽은 값(RFC 3339) — `message.fail` 의 `waitUntil`. 글자를 못 읽으면 없다.
@@ -102,6 +110,10 @@ pub enum FailBody {
     SessionConflict,
     ProviderLane {
         code: String,
+    },
+    /// 지금 안 쓰는 하네스라 띄우지 않았다.
+    HarnessOff {
+        harness: &'static str,
     },
     ThreadModelRejected {
         model: Option<String>,
@@ -205,6 +217,32 @@ pub fn lease_gate(
         let now = deps.now();
         ledger.held_elsewhere(lead, tried, now);
         return LeaseGate::Deferred;
+    }
+    // 자격 단계 기다림 — 판에서 다른 기기가 잡으면 읽음이 서서 폴이 이 멘션을 더 주지 않고, 줄이 풀리면 다음 물음에 임대가 온다.
+    // 8분 상한(`lease_wait`)은 타지 않는다. 긴 상한을 넘으면 「임대 잃음」이 아니라 까닭을 적은 실패 글 하나로 알린다.
+    if state == LeaseState::TierWait {
+        let now = deps.now();
+        if ledger.tier_wait(lead, tried, now) {
+            return LeaseGate::Deferred;
+        }
+        ledger.lease_settled(lead);
+        deps.log(&format!(
+            "이 기기에서 쓸 자격 단계를 {}분 동안 받지 못했다(409 credential_tier_wait) — 돌리지 않고 실패로 알린다",
+            crate::mention_scheduler::TIER_WAIT_MAX_MS / 60_000
+        ));
+        let notice = FailNotice {
+            body: FailBody::TierWaitCap,
+            retryable: true,
+            what: "이 기기에서 쓸 실행 자격이 없어 이 부름을 시작하지 못했다".into(),
+            reason: Some(
+                "먼저 쓸 자격 단계의 계정이 이 기기에 없거나 다 쓰이고 있고, 그 사이 다른 기기도 이 일을 잡지 않았다 — 그 자격이 있는 기기를 켜거나 다시 부르면 새로 고른다"
+                    .into(),
+            ),
+            code: None,
+            lane_code: None,
+        };
+        fail_and_finish(ledger, deps, lead, &notice, "자격 단계 기다림 상한");
+        return LeaseGate::GaveUp;
     }
     if matches!(state, LeaseState::LeaseUsed | LeaseState::Unreachable) {
         let now = deps.now();
@@ -431,6 +469,19 @@ pub fn settle(
                 lane_code: Some(code),
             };
             fail_and_finish(ledger, deps, lead, &notice, "API 키 연결 실패");
+        }
+        TurnEnd::HarnessOff { harness } => {
+            deps.log(&format!("꺼진 하네스 — 띄우지 않는다: {harness}"));
+            // 플래그나 설정을 바꾸기 전에는 다시 불러도 같다. 다른 하네스로 바꿔 돌리지 않는다.
+            let notice = FailNotice {
+                body: FailBody::HarnessOff { harness },
+                retryable: false,
+                what: format!("꺼진 하네스({harness})라 턴을 띄우지 않았다"),
+                reason: Some(crate::fail_text::HARNESS_OFF_REASON.into()),
+                code: None,
+                lane_code: None,
+            };
+            fail_and_finish(ledger, deps, lead, &notice, "꺼진 하네스");
         }
         TurnEnd::ThreadModelRejected {
             model,

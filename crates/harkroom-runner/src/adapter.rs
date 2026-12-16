@@ -51,6 +51,22 @@ impl AgentHarness {
     }
 }
 
+/// 이 러너가 그 하네스를 띄워도 되는가 — 지금 안 쓰는 하네스(opencode·kilo·pi·omp)는 오퍼레이터가 넘긴
+/// `HARKROOM_EXTRA_HARNESSES=on` 일 때만 연다.
+pub fn harness_open(
+    harness: AgentHarness,
+    runner_env: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    harkroom_accounts::harness_open(
+        harness.as_str(),
+        harkroom_accounts::extra_harnesses_enabled(
+            runner_env
+                .get(harkroom_accounts::EXTRA_HARNESSES_ENV)
+                .map(String::as_str),
+        ),
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionModel {
     Tui,

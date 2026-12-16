@@ -346,7 +346,7 @@ pub async fn resync_closed() {
 pub struct Facts {
     /// 이 턴에 보고(`message.report`)를 냈다.
     pub posted_report: bool,
-    /// 이 턴에 실패(`message.fail`)를 알렸다.
+    /// 이 턴에 실패(`message.fail`)를 알렸다 — 실패 글이 섰거나, 실패 글 없이 한도 대기 줄만 섰다(「대기 줄만」).
     pub posted_fail: bool,
     /// 사람에게 건 물음이 열려 있다.
     pub open_ask: bool,

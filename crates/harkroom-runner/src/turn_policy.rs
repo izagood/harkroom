@@ -140,6 +140,8 @@ pub struct AttemptError {
     pub lane_code: Option<String>,
     /// 하네스 실행 파일이 없다(정본 `ExecutableNotFoundError`) — 턴 실패가 아니라 러너가 물러날 일(`before_fail` 이 본다).
     pub executable_missing: bool,
+    /// 지금 안 쓰는 하네스라 띄우지 않았다(플래그가 꺼짐) — 그 하네스 이름.
+    pub harness_off: Option<&'static str>,
 }
 
 impl std::fmt::Debug for AttemptError {
@@ -151,6 +153,7 @@ impl std::fmt::Debug for AttemptError {
             .field("not_delivered", &self.not_delivered)
             .field("lane_code", &self.lane_code)
             .field("executable_missing", &self.executable_missing)
+            .field("harness_off", &self.harness_off)
             .finish()
     }
 }
@@ -203,6 +206,10 @@ impl TurnError for AttemptError {
 
     /// 정본 `catch` 순서: 한도 → 세션 충돌 → API 키 연결 → 스레드 모델 거절 → 정지 → 그 밖.
     fn into_turn_end(self) -> TurnEnd {
+        // 하네스를 띄우지도 않았으니 다른 판정 재료가 없다.
+        if let Some(harness) = self.harness_off {
+            return TurnEnd::HarnessOff { harness };
+        }
         if let Some(resets_at) = quota_exhausted(&self.marks) {
             return TurnEnd::Quota {
                 resets_at,

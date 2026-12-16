@@ -237,6 +237,17 @@ impl<I: MentionIo, H: MentionHooks> SettleDeps for MentionDeps<'_, I, H> {
                 FailBody::Quota { wait_until, .. } => wait_until.clone(),
                 _ => None,
             },
+            // 계정별 이유에 한도가 아닌 것이 하나라도 있으면 그 본문을 사람이 봐야 한다.
+            wait_only: matches!(
+                &notice.body,
+                FailBody::Quota {
+                    wait_until: Some(_),
+                    ..
+                }
+            ) && self
+                .trail
+                .iter()
+                .all(|f| f.kind == AccountFailureKind::Quota),
             ..FailOpts::default()
         };
         self.io
@@ -326,6 +337,7 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
             }
             LeaseOutcome::LeaseUsed => LeaseState::LeaseUsed,
             LeaseOutcome::HeldElsewhere => LeaseState::HeldElsewhere,
+            LeaseOutcome::TierWait => LeaseState::TierWait,
             LeaseOutcome::Unreachable => LeaseState::Unreachable,
             LeaseOutcome::None => {
                 self.hooks.lease_declined(mention_id);

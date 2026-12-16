@@ -10,6 +10,9 @@ use crate::mention_settle::FailBody;
 /// 정본 `LEASE_LOST_NOTICE`.
 pub const LEASE_LOST_NOTICE: &str = "(이 부름의 턴 임대를 다시 받지 못했습니다 — 비밀·API·머지를 쓸 수 없어 시작하지 않았습니다. 다시 불러 주세요)";
 
+/// 자격 단계 기다림이 긴 상한을 넘었을 때의 본문.
+pub const TIER_WAIT_CAP_NOTICE: &str = "(이 기기에서 쓸 실행 자격이 없어 시작하지 못했습니다 — 먼저 쓸 계정이 이 기기에 없거나 모두 쓰이고 있고, 다른 기기도 이 일을 잡지 않았습니다. 그 계정이 있는 기기를 켜거나 다시 불러 주세요)";
+
 /// 정본 shared `PROVIDER_LANE_RECALLABLE_CODES` — 다시 부르면 풀리는 API 키 연결 실패 코드.
 pub const PROVIDER_LANE_RECALLABLE_CODES: [&str; 2] = ["no_lease", "lease_invalid"];
 /// 정본 `RETRY_REASON_MAX_CHARS`(모델 거절 사유 자르기).
@@ -134,13 +137,26 @@ pub fn stall_notice(stall_ms: u64, screen_line: Option<&str>, screen: Option<&st
     }
 }
 
+/// 꺼진 하네스 통지의 할 일 한 줄.
+pub const HARNESS_OFF_REASON: &str = "에이전트 설정에서 다른 하네스를 고르거나, 이 하네스를 다시 쓰려면 서버와 이 기기의 오퍼레이터에 HARKROOM_EXTRA_HARNESSES=on 을 준 뒤 다시 띄운다";
+
+/// 꺼진 하네스 문장 — 멘션 턴의 실패 글과 터미널 열기 거절이 같이 쓴다.
+pub fn harness_off_notice(harness: &str) -> String {
+    format!(
+        "꺼진 하네스({harness})입니다 — 지금은 쓰지 않게 꺼 둔 하네스라 띄우지 않았습니다. 다른 하네스로 바꿔 돌리지도 않았습니다. \
+         에이전트 설정에서 다른 하네스를 고르거나, 다시 쓰려면 서버와 이 기기의 오퍼레이터에 HARKROOM_EXTRA_HARNESSES=on 을 준 뒤 다시 띄워 주세요."
+    )
+}
+
 /// [`FailBody`] → 스레드에 남길 본문(계정 흔적 붙이기 전).
 pub fn fail_body_text(body: &FailBody) -> String {
     match body {
         FailBody::LeaseLost => LEASE_LOST_NOTICE.into(),
+        FailBody::TierWaitCap => TIER_WAIT_CAP_NOTICE.into(),
         FailBody::Quota { resets_at, .. } => quota_notice(resets_at.as_deref()),
         FailBody::SessionConflict => session_conflict_notice(),
         FailBody::ProviderLane { code } => provider_lane_notice(code),
+        FailBody::HarnessOff { harness } => format!("({})", harness_off_notice(harness)),
         FailBody::ThreadModelRejected {
             model,
             effort,
