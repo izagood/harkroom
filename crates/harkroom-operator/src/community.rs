@@ -84,15 +84,16 @@ pub fn read_self(transport: &dyn Transport, base_url: &str, token: &str) -> Opti
     }
 }
 
-/// 로컬 설정의 한 에이전트 칸 → 조정기의 `LocalAgent`.
-pub fn local_agent_of(entry: &Value) -> LocalAgent {
+/// 로컬 설정의 한 에이전트 칸 → 조정기의 `LocalAgent`. `pool_default` 는 오퍼레이터의 풀 기본값 스위치(뜰 때 한 번 읽은 값)다 —
+/// `runnerPool` 을 안 적은 에이전트만 이 값을 따른다.
+pub fn local_agent_of(entry: &Value, pool_default: bool) -> LocalAgent {
     let s = |k: &str| entry.get(k).and_then(Value::as_str).map(str::to_string);
     LocalAgent {
         working_dir: s("workingDir"),
         claude_pool: s("claudePool"),
         provider_lane: entry.get("providerLane").cloned(),
         runner: crate::local_agents::runner_kind_of(Some(entry)),
-        pool: crate::local_agents::runner_pool_of(Some(entry)),
+        pool: crate::local_agents::runner_pool_with_default(Some(entry), pool_default),
     }
 }
 

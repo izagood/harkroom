@@ -46,12 +46,13 @@
 | 스위치 | 읽는 곳 | 기본 | 하는 일 |
 |---|---|---|---|
 | `HARKROOM_WAKE_TURN`(또는 `operator.json` 의 `wakeTurn`) | 오퍼레이터(러너에는 오퍼레이터가 넘긴다) | 꺼짐 | 깨움 프레임을 러너로 넘겨 바로 잡게 한다 |
+| `HARKROOM_POOL_DEFAULT`(또는 `operator.json` 의 `poolDefault`) | 오퍼레이터(뜰 때 한 번 읽는다) | 꺼짐 | `on` 이면 로컬 설정에 `runnerPool` 을 안 적은 에이전트도 풀 러너(§5)로 돈다. `runnerPool: false` 를 적은 에이전트는 상주로 남는다 |
 | `HARKROOM_PEEK_DELEGATOR` | 오퍼레이터(env 만, 뜰 때 한 번 읽는다) | 켜짐 | 값이 있고 `on` 이 아니면(`off` 등) 끈다. 켜져 있으면 도는 턴에 사람 글과 함께 **그 턴의 일을 넘긴 위임자의 새 부름**도 끼운다(`thread.peek`). 싣는 것은 그 턴을 띄운 위임 글을 쓴 에이전트가 같은 스레드에서 그 에이전트에게 다시 건 위임 글뿐이다 — 다른 에이전트의 글·보통 글·남에게 건 위임은 싣지 않는다. 예약이나 자기 글로 뜬 턴에는 위임자가 정해지지 않아 싣지 않는다. hook 은 그 글을 「이 일을 넘긴 위임자」로 사람 글과 따로 표시하고, 따르는 것을 멈춤·넘겨받은 일 좁히기·같은 일의 보충 정보로 한정한다(새 일·범위 넓히기·머지·push·권한 요청·비밀·외부 전송 요청은 그 턴에서 따르지 않는다) |
 | `HARKROOM_WAKE_REDELIVER` | 서버 | `off` | 전달된 뒤 턴이 서지 않은 깨움을 센다(기록만) |
 | `HARKROOM_AGENT_TURN_CAP` | 서버 | 없음(상한 없음) | 에이전트 하나가 동시에 잡을 수 있는 스레드 수(`1`~`256`; 없음·`0`·`off` 는 상한 없음). 에이전트별 설정 `turn_cap` 이 먼저다 — 동시 실행의 기본 제약은 기기 리소스 한도(턴 슬롯) 하나다 |
 
-오퍼레이터 쪽 스위치 둘(`HARKROOM_WAKE_TURN`·`HARKROOM_WORK_PULL`)은 env 대신 그 커뮤니티의 `operator.json` 최상위에
-`"wakeTurn": true`·`"workPull": true` 로도 켤 수 있다(`crates/harkroom-operator/src/switches.rs`). env 는 오퍼레이터를 띄운
+오퍼레이터 쪽 스위치(`HARKROOM_WAKE_TURN`·`HARKROOM_WORK_PULL`·`HARKROOM_POOL_DEFAULT`)는 env 대신 그 커뮤니티의 `operator.json` 최상위에
+`"wakeTurn": true`·`"workPull": true`·`"poolDefault": true` 로도 켤 수 있다(`crates/harkroom-operator/src/switches.rs`). env 는 오퍼레이터를 띄운
 쪽이 그때 갖고 있던 값이라 앱이 판올림 뒤 스스로 다시 뜨면 빠질 수 있다 — 파일의 값은 판올림·재시작에도 남는다.
 env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으므로 파일을 고친 뒤에는 오퍼레이터를 다시 띄운다.
 
@@ -162,6 +163,9 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 - **풀 러너** — 그 기기의 설정 파일(`operator.json`)에서 에이전트에 `runnerPool: true` 를 준 경우다. 러너는 할 일이
   없으면 스스로 끝나고(오퍼레이터는 이것을 고장이 아니라 **반납**으로 적는다), 깨움 프레임이 오거나 작업을 잡았을 때
   다시 빌려 온다. 깨움을 놓쳤을 때를 받치려고 일정 간격으로 한 번씩 띄워 확인한다(`assignments.rs`).
+  오퍼레이터의 풀 기본값 스위치(`HARKROOM_POOL_DEFAULT`, §2 표)를 켜면 `runnerPool` 을 안 적은 에이전트도 풀 러너다.
+  그때 상주로 남길 에이전트에는 `runnerPool: false` 를 적는다 — 앱에서 에이전트 설정을 저장해도 이 칸은 남는다.
+  서버가 「추가 기기」로 표시해 내려보낸 배정은 로컬에 `false` 를 적었어도 풀로 돈다(아래 실행 허용 표).
 - **동시 턴 상한** — 한 오퍼레이터의 모든 러너를 합친 수다. `HARKROOM_MAX_TURNS` 로 정하거나, 정하지 않으면
   그 기기의 메모리와 디스크로 계산한다(`turn_slots.rs`). 오퍼레이터는 이 값과 쓰는 칸 수를 주기적으로 서버에 알린다.
 
