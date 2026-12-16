@@ -14,14 +14,14 @@ const r = (id: string, seq: number, author: string, lane: MessageRow['lane']) =>
   msg(id, 'c1', seq, `글 ${id}`, author, { threadRootId: 'm1', lane });
 
 const openMessage = vi.fn(async () => undefined);
-let api: { threadTurns: ReturnType<typeof vi.fn>; agentWakes: ReturnType<typeof vi.fn>; threadWork: ReturnType<typeof vi.fn> };
+let api: { threadTurns: ReturnType<typeof vi.fn>; agentWakes: ReturnType<typeof vi.fn>; threadWork: ReturnType<typeof vi.fn>; threadWorkAll: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
   openMessage.mockClear();
   api = {
     threadTurns: vi.fn(async () => []),
     agentWakes: vi.fn(async () => []),
-    threadWork: vi.fn(async () => []),
+    threadWork: vi.fn(async () => []), threadWorkAll: vi.fn(async () => []),
   };
   setController({
     api, openMessage,

@@ -50,7 +50,10 @@ export function ThreadProgressStrip({ progress, plan, onMyTurn, drawer }: {
   /** 「내 차례」 칸을 누르면 그 카드로 간다. 갈 곳이 없으면 안 준다 — 그때 칸은 글자다. */
   onMyTurn?: () => void;
   /** 작업 서랍 여닫이. 서랍이 없는 자리(좁은 폭·빈 띠)는 안 준다. */
-  drawer?: { open: boolean; onToggle: () => void } | null;
+  /**
+   * `whenIdle` — 일이 다 끝난 빈 띠에도 여닫이를 남긴다(V9b: 비용 기록이 있는 스레드는 끝난 뒤에도 서랍에서 비용을 본다).
+   */
+  drawer?: { open: boolean; onToggle: () => void; whenIdle?: boolean } | null;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -156,7 +159,7 @@ export function ThreadProgressStrip({ progress, plan, onMyTurn, drawer }: {
         </span>
       )}
       {/* 서랍 여닫이는 넓은 폭에서만 선다 — 좁으면 띠만 남는다(시안 D1). */}
-      {drawer && !idle && (
+      {drawer && (!idle || drawer.whenIdle) && (
         <button
           type="button"
           data-testid="thread-work-toggle"
