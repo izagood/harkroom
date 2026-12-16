@@ -1058,6 +1058,12 @@ pub async fn answer_fail(
     ) && let Some((w, root)) = wait.as_ref()
     {
         use crate::core::quota_wait::{Handled, Scheduled, on_event, schedule_line};
+        // 글을 세우는 길(`post_full`)과 같은 검사를 같은 차례로 — 줄을 세우기 전에 본다.
+        match channel_visible(&st.read, &me.id, &channel).await {
+            Ok(true) => {}
+            Ok(false) => return Some(err("forbidden", "not a member of this dm channel")),
+            Err(_) => return None,
+        }
         match schedule_line(st, &channel, root, &me.id, *w).await {
             Ok(Scheduled::Posted(row)) => {
                 if let Some(out) = posted_result(&row, &[], "") {
