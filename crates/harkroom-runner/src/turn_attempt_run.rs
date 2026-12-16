@@ -523,6 +523,14 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> TurnAttempt for PtyTurnAtte
         is_last_account: bool,
         delivered: &mut bool,
     ) -> Result<TurnOk, AttemptError> {
+        // 지금 안 쓰는 하네스(플래그가 꺼짐)는 열쇠·홈·비밀을 짓기 전에 닫는다. 정의·쓸 자격 줄 어디서 온 하네스든 여기를 지난다.
+        if !crate::adapter::harness_open(self.harness, self.runner_env) {
+            return Err(AttemptError {
+                message: crate::fail_text::harness_off_notice(self.harness.as_str()),
+                harness_off: Some(self.harness.as_str()),
+                ..AttemptError::default()
+            });
+        }
         let turn_id = (self.new_turn_id)();
         let live = Arc::new(LiveTurn::new(TurnLife::default()));
         self.parts.borrow_mut().bind_live(Some(Arc::clone(&live)));

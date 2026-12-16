@@ -413,6 +413,7 @@ export class ApiClient {
       // 기동 시각만은 지어낼 수 없다. 못 받았으면 빈 문자열로 두고 화면이 감춘다 —
       // `Date.now()` 로 채우면 "방금 뜬 서버"라는 **거짓**이 된다.
       startedAt: health.startedAt ?? '',
+      extraHarnesses: health.extraHarnesses === true,
     };
   }
   /**

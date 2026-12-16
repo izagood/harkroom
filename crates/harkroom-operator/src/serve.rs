@@ -178,6 +178,18 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             // 러너 로그(s21c-2c-2a) — `<appDataDir>/operator/runner-<agentId>.log`. 장부와 같은 뿌리다.
             state.runners.set_log_dir(std::path::PathBuf::from(&root));
             state.set_local_agents(LocalAgents::new(&root, base_url));
+            // 지금 안 쓰는 하네스를 여는 플래그 — 앱이 읽는 하네스 목록과 계정 풀 배선이 본다. 서버 링크도 같은 규칙으로 읽는다.
+            state.set_extra_harnesses(
+                crate::switches::Switches::read(
+                    |k| std::env::var(k).ok(),
+                    LocalAgents::new(&root, base_url)
+                        .read_config()
+                        .ok()
+                        .as_ref(),
+                )
+                .extra_harnesses
+                .on,
+            );
             state.set_local_mcp(LocalMcp::new(
                 &root,
                 Some(claude_config_path(
@@ -292,9 +304,11 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                 Err(e) => eprintln!("codex 계정을 배선하지 않는다: {e}"),
             }
             // H11c — 등록부의 나머지 하네스(opencode·kilo·pi·omp) 풀. 옛 꼴이 없으니 옮기기도 없다. 자리를 못 정하면 그 하네스만 뺀다.
+            let extra_on = state.extra_harnesses();
             state.set_harness_pools(
                 harkroom_accounts::AccountHarness::ALL
                     .into_iter()
+                    .filter(|h| harkroom_accounts::harness_open(h.spec().runner_id, extra_on))
                     .filter(|h| {
                         !matches!(
                             h,
@@ -670,6 +684,7 @@ pub fn spawn_server_link(
         local.read_config().ok().as_ref(),
     );
     eprintln!("{}", switches.log_line());
+    let extra_on = switches.extra_harnesses.on;
     // 머지·`pr.status` 가 쓸 몫(caps 클로저가 local·home 을 가져가기 전에 떼어 둔다).
     let merge_cfg = local.clone();
     // 배정 조정기가 쓸 몫(s21c-1b-2b) — 같은 이유로 먼저 떼어 둔다.
@@ -707,6 +722,7 @@ pub fn spawn_server_link(
                 &|p| p.exists(),
                 &|p| std::fs::read(p).ok(),
             );
+            let harnesses = crate::harnesses::only_open(harnesses, extra_on);
             let models = caps_models.read().map(|m| m.clone()).unwrap_or_default();
             capabilities(
                 &local.agent_ids(),
@@ -728,6 +744,7 @@ pub fn spawn_server_link(
                 &|p| p.exists(),
                 &|p| std::fs::read(p).ok(),
             );
+            let detected = crate::harnesses::only_open(detected, extra_on);
             let measured = crate::harness_models::measure(
                 &detected,
                 models_login_path.as_deref(),
@@ -885,6 +902,7 @@ pub fn spawn_server_link(
             link: std::sync::Arc::clone(&bridge.runner_link),
             local: assign_cfg.clone(),
             wake_turn: switches.wake_turn.on,
+            extra_harnesses: switches.extra_harnesses.on,
             mcp_registry: operator_dir.join("mcp-servers.json"),
             claude_config: mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf)),
             oauth,
@@ -1183,8 +1201,11 @@ pub fn spawn_server_link(
                     if !pools_link.connected() {
                         continue;
                     }
-                    let now =
-                        crate::hello::pool_report(&|k| std::env::var(k).ok(), Path::new(&home));
+                    let now = crate::hello::pool_report(
+                        &|k| std::env::var(k).ok(),
+                        Path::new(&home),
+                        extra_on,
+                    );
                     let f = {
                         let mut last = sent.lock().unwrap_or_else(|p| p.into_inner());
                         crate::hello::pools_rereport(&mut last, now)
@@ -1214,13 +1235,22 @@ pub fn spawn_server_link(
             pool_agents,
             account_pools,
             account_pool_sizes,
+            pool_harnesses,
             ..
         } = &mut hello
         {
+            *pool_harnesses = Some(
+                crate::hello::pool_turn_harnesses(extra_on)
+                    .map(str::to_string)
+                    .collect(),
+            );
             *pool_agents = Some(hello_frames.pool_agents()).filter(|v| !v.is_empty());
             // 계정 풀 이름(CR4)과 풀마다의 계정 수(X2) — 서버가 「쓸 자격」의 구독 풀 줄과 있음 줄로 세운다. 값은 로그에 적지 않는다.
-            let report =
-                crate::hello::pool_report(&|k| std::env::var(k).ok(), Path::new(&pools_home));
+            let report = crate::hello::pool_report(
+                &|k| std::env::var(k).ok(),
+                Path::new(&pools_home),
+                extra_on,
+            );
             *hello_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
             *account_pools = Some(report.0);
             *account_pool_sizes = Some(report.1);

@@ -19,7 +19,7 @@
 //!
 //! 판정은 셋이다: `ok` · `warn`(없어도 뜨지만 일부 기능이 빠진다) · `fail`(이대로면 턴을 못 돌린다).
 //! 종료 코드: `fail` 이 없으면 0, 하나라도 있으면 1, 인자가 틀리면 2.
-use crate::harnesses::{HARNESS_BINARIES, detect_harnesses};
+use crate::harnesses::{HARNESS_BINARIES, detect_harnesses, only_open};
 use crate::serve::RUST_RUNNER_NAME;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -203,7 +203,12 @@ pub fn judge(f: &Facts) -> Vec<Check> {
             Level::Fail,
             format!(
                 "설치된 하네스가 없다({}) — 턴을 돌릴 프로그램이 없다",
-                HARNESS_BINARIES.map(|(_, bin)| bin).join(" · ")
+                HARNESS_BINARIES
+                    .iter()
+                    .filter(|(h, _)| f.harnesses.iter().any(|x| x.name == *h))
+                    .map(|(_, bin)| *bin)
+                    .collect::<Vec<_>>()
+                    .join(" · ")
             ),
         )
     } else {
@@ -382,20 +387,13 @@ fn gather(args: &DoctorArgs, env: &dyn Fn(&str) -> Option<String>, home: &str) -
     let shell = env("SHELL").filter(|s| !s.is_empty());
     let login_path = crate::hello::read_login_path(shell.as_deref(), LOGIN_PATH_TIMEOUT);
     let home_path = Path::new(home);
-    let harnesses = detect_harnesses(
+    let detected = detect_harnesses(
         login_path.as_deref(),
         env,
         home_path,
         &|p| p.exists(),
         &|p| std::fs::read(p).ok(),
-    )
-    .into_iter()
-    .map(|(name, v)| HarnessFact {
-        name,
-        installed: v["installed"].as_bool().unwrap_or(false),
-        logged_in: v["loggedIn"].as_bool().unwrap_or(false),
-    })
-    .collect();
+    );
     let gh_fixed = GH_CANDIDATES
         .into_iter()
         .find(|p| executable(Path::new(p)))
@@ -429,6 +427,27 @@ fn gather(args: &DoctorArgs, env: &dyn Fn(&str) -> Option<String>, home: &str) -
         });
         RootFact { root, registered }
     });
+    // 안 쓰는 하네스는 `serve` 와 같은 규칙(env → 이 커뮤니티의 `operator.json`)으로 뺀다.
+    let config = args
+        .base_url
+        .as_deref()
+        .zip(root.as_ref().and_then(|r| r.root.as_ref().ok()))
+        .and_then(|(url, root)| {
+            crate::local_agents::LocalAgents::new(root, url)
+                .read_config()
+                .ok()
+        });
+    let extra_on = crate::switches::Switches::read(env, config.as_ref())
+        .extra_harnesses
+        .on;
+    let harnesses = only_open(detected, extra_on)
+        .into_iter()
+        .map(|(name, v)| HarnessFact {
+            name,
+            installed: v["installed"].as_bool().unwrap_or(false),
+            logged_in: v["loggedIn"].as_bool().unwrap_or(false),
+        })
+        .collect();
     // 디스크는 턴이 쓰는 자리(뿌리) → 홈 순으로 잰다 — `turn_slots` 와 같은 차례.
     let root_path = root
         .as_ref()

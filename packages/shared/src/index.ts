@@ -109,6 +109,12 @@ export type AgentHarness = (typeof AGENT_HARNESSES)[number];
 export const RUNNABLE_HARNESSES = ['claude-code', 'codex', 'opencode', 'kilo', 'pi', 'omp'] as const satisfies readonly AgentHarness[];
 
 /**
+ * 러너가 돌릴 줄은 알지만 **지금은 안 쓰는** 하네스. 서버·오퍼레이터의 `HARKROOM_EXTRA_HARNESSES=on` 이 없으면 고를 수 없고
+ * 러너도 띄우지 않는다(`crates/harkroom-accounts/src/extra.rs` 와 같은 목록). 서버가 켰는지는 `ServerVersion.extraHarnesses` 다.
+ */
+export const EXTRA_HARNESSES = ['opencode', 'kilo', 'pi', 'omp'] as const satisfies readonly AgentHarness[];
+
+/**
  * **이 하네스에 계정 풀 표면이 있는가.**
  *
  * 계정은 harkroom 의 개념이 아니라 **하네스의 디렉터리 하나**다(claude 는 `CLAUDE_CONFIG_DIR`,
@@ -3045,6 +3051,8 @@ export interface ProjectionStatus extends ProjectionRuntime {
  *               재빌드(같은 릴리스 안의 커밋)에서는 **이것만이 달라진다.**
  */
 export interface ServerVersion {
+  /** 지금 안 쓰는 하네스(`EXTRA_HARNESSES`)를 고를 수 있는 서버인가. 옛 서버엔 없다 — 없으면 꺼짐으로 읽는다. */
+  extraHarnesses?: boolean;
   /**
    * 릴리스 버전(`X.Y.Z`). 정본은 `packages/desktop/src-tauri/tauri.conf.json` 이고
    * 서버 이미지는 그 파일을 그대로 실어 읽는다(`server/src/version.ts`).

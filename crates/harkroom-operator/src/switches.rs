@@ -28,6 +28,8 @@ pub const POOL_DEFAULT_ENV: &str = "HARKROOM_POOL_DEFAULT";
 pub fn pool_default_enabled(raw: Option<&str>) -> bool {
     raw.map(str::trim) == Some("on")
 }
+/// `operator.json` 의 지금 안 쓰는 하네스(opencode·kilo·pi·omp) 칸 — env 이름은 [`harkroom_accounts::EXTRA_HARNESSES_ENV`].
+pub const EXTRA_HARNESSES_KEY: &str = "extraHarnesses";
 
 /// 값이 어디서 왔는가(기동 로그에 적는다).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +53,7 @@ pub struct Switches {
     pub work_pull: Switch,
     /// 풀 기본값 — 켜면 `runnerPool` 을 안 적은 에이전트도 풀이다.
     pub pool_default: Switch,
+    pub extra_harnesses: Switch,
 }
 
 /// 스위치 하나. `parse` 는 env 값의 뜻(스위치마다 켜는 낱말이 다르다).
@@ -100,6 +103,12 @@ impl Switches {
                 POOL_DEFAULT_KEY,
                 pool_default_enabled,
             ),
+            extra_harnesses: resolve(
+                env(harkroom_accounts::EXTRA_HARNESSES_ENV).as_deref(),
+                config,
+                EXTRA_HARNESSES_KEY,
+                harkroom_accounts::extra_harnesses_enabled,
+            ),
         }
     }
 
@@ -117,16 +126,22 @@ impl Switches {
             )
         };
         format!(
-            "스위치: 깨움 넘기기 {} · 좁히지 않은 잡기 {} · 풀 기본값 {}",
+            "스위치: 깨움 넘기기 {} · 좁히지 않은 잡기 {} · 풀 기본값 {} · 안 쓰는 하네스 {}",
             one(self.wake_turn),
             one(self.work_pull),
-            one(self.pool_default)
+            one(self.pool_default),
+            one(self.extra_harnesses)
         )
     }
 }
 
 /// 러너에 넘기는 `HARKROOM_WAKE_TURN` 값 — 늘 명시한다(러너는 `on` 만 켜짐으로 읽는다).
 pub fn wake_turn_env_value(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// 러너에 넘기는 [`harkroom_accounts::EXTRA_HARNESSES_ENV`] 값 — 늘 명시한다.
+pub fn extra_harnesses_env_value(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
@@ -167,6 +182,24 @@ mod tests {
         );
         let empty = cfg(json!({"communities": {}}));
         assert_eq!(read(&[], Some(&empty)), s);
+    }
+
+    #[test]
+    fn extra_harnesses_follow_the_same_rule() {
+        let off = read(&[], None).extra_harnesses;
+        assert_eq!((off.on, off.source), (false, Source::Default));
+        let c = cfg(json!({"extraHarnesses": true}));
+        let by_file = read(&[], Some(&c)).extra_harnesses;
+        assert_eq!((by_file.on, by_file.source), (true, Source::Config));
+        let env = |v| read(&[("HARKROOM_EXTRA_HARNESSES", v)], Some(&c)).extra_harnesses;
+        assert!(env("on").on);
+        assert!(!env("off").on);
+        for on in [true, false] {
+            assert_eq!(
+                harkroom_accounts::extra_harnesses_enabled(Some(extra_harnesses_env_value(on))),
+                on
+            );
+        }
     }
 
     #[test]
@@ -267,7 +300,7 @@ mod tests {
         );
         assert_eq!(
             s.log_line(),
-            "스위치: 깨움 넘기기 켬(operator.json) · 좁히지 않은 잡기 켬(env) · 풀 기본값 끔(기본)"
+            "스위치: 깨움 넘기기 켬(operator.json) · 좁히지 않은 잡기 켬(env) · 풀 기본값 끔(기본) · 안 쓰는 하네스 끔(기본)"
         );
     }
 

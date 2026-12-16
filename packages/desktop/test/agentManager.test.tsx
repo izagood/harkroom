@@ -123,9 +123,11 @@ describe('AgentsSettings', () => {
     const options = (await screen.findByLabelText('기본 하네스')).querySelectorAll('option');
     const enabled = [...options].filter((o) => !(o as HTMLOptionElement).disabled);
 
-    // 켜진 선택지는 정확히 RUNNABLE_HARNESSES 이고, 각자 자기 이름표를 단다.
-    expect(enabled.map((o) => (o as HTMLOptionElement).value)).toEqual(['claude-code', 'codex', 'opencode', 'kilo', 'pi', 'omp']);
-    expect(enabled.find((o) => (o as HTMLOptionElement).value === 'kilo')?.textContent).toBe('kilo (기본)');
+    // 켜진 선택지는 정확히 RUNNABLE_HARNESSES 에서 꺼진 하네스를 뺀 것이고, 각자 자기 이름표를 단다.
+    expect(enabled.map((o) => (o as HTMLOptionElement).value)).toEqual(['claude-code', 'codex']);
+    expect(enabled.find((o) => (o as HTMLOptionElement).value === 'codex')?.textContent).toBe('codex (기본)');
+    // 지금 안 쓰는 하네스(플래그가 꺼짐)는 잠긴 채로도 서지 않는다.
+    expect([...options].some((o) => ['opencode', 'kilo', 'pi', 'omp'].includes((o as HTMLOptionElement).value))).toBe(false);
     expect([...options].some((o) => o.textContent?.includes('지원 예정'))).toBe(true);
   });
 

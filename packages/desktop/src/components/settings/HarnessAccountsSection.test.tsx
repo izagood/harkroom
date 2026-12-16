@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 
 import { HarnessAccountsSection } from './ClaudeAccountsSettings';
 import { ProviderAccountsSettings } from './ProviderAccountsSettings';
+import { useActiveStore } from '../../state/communities';
 
 const CODEX = { harness: 'codex', runnerHarness: 'codex', login: 'localhost', usage: 'codexRateLimit' };
 
@@ -48,7 +49,7 @@ function stub(harnesses?: unknown): void {
 
 const generic = () => calls.filter((c) => c.cmd === 'harness_accounts_request');
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); useActiveStore.getState().reset(); });
 
 describe('HarnessAccountsSection — codex', () => {
   it('풀과 계정을 공통 요청으로 읽어 그린다', async () => {
@@ -128,8 +129,16 @@ describe('ProviderAccountsSettings', () => {
     expect(screen.queryByTestId('opencode-display-only')).toBeNull();
   });
 
-  it('등록부에 OpenCode 가 없으면(옛 오퍼레이터) 표시만 하는 OpenCode 탭이 하나 남는다', async () => {
+  it('안 쓰는 하네스가 꺼져 있으면 표시만 하는 OpenCode 탭도 없다', async () => {
     stub(undefined);
+    render(<ProviderAccountsSettings />);
+    await screen.findByTestId('provider-claude');
+    expect(screen.getAllByRole('tab').map((x) => x.textContent)).toEqual(['Claude Code', 'Codex', 'Cursor']);
+  });
+
+  it('켠 서버에서 등록부에 OpenCode 가 없으면(옛 오퍼레이터) 표시만 하는 OpenCode 탭이 하나 남는다', async () => {
+    stub(undefined);
+    useActiveStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
     render(<ProviderAccountsSettings />);
     await screen.findByTestId('provider-claude');
     expect(screen.getAllByRole('tab').map((x) => x.textContent)).toEqual(['Claude Code', 'Codex', 'OpenCode', 'Cursor']);

@@ -137,6 +137,17 @@ pub fn stall_notice(stall_ms: u64, screen_line: Option<&str>, screen: Option<&st
     }
 }
 
+/// 꺼진 하네스 통지의 할 일 한 줄.
+pub const HARNESS_OFF_REASON: &str = "에이전트 설정에서 다른 하네스를 고르거나, 이 하네스를 다시 쓰려면 서버와 이 기기의 오퍼레이터에 HARKROOM_EXTRA_HARNESSES=on 을 준 뒤 다시 띄운다";
+
+/// 꺼진 하네스 문장 — 멘션 턴의 실패 글과 터미널 열기 거절이 같이 쓴다.
+pub fn harness_off_notice(harness: &str) -> String {
+    format!(
+        "꺼진 하네스({harness})입니다 — 지금은 쓰지 않게 꺼 둔 하네스라 띄우지 않았습니다. 다른 하네스로 바꿔 돌리지도 않았습니다. \
+         에이전트 설정에서 다른 하네스를 고르거나, 다시 쓰려면 서버와 이 기기의 오퍼레이터에 HARKROOM_EXTRA_HARNESSES=on 을 준 뒤 다시 띄워 주세요."
+    )
+}
+
 /// [`FailBody`] → 스레드에 남길 본문(계정 흔적 붙이기 전).
 pub fn fail_body_text(body: &FailBody) -> String {
     match body {
@@ -145,6 +156,7 @@ pub fn fail_body_text(body: &FailBody) -> String {
         FailBody::Quota { resets_at, .. } => quota_notice(resets_at.as_deref()),
         FailBody::SessionConflict => session_conflict_notice(),
         FailBody::ProviderLane { code } => provider_lane_notice(code),
+        FailBody::HarnessOff { harness } => format!("({})", harness_off_notice(harness)),
         FailBody::ThreadModelRejected {
             model,
             effort,

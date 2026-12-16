@@ -12,6 +12,7 @@
  *   (`harkroom-proto::exec_key_env`)이고, 여기서는 꼴(`이름=값`)만 본다. 비밀은 env 칸이 아니라 키 칸으로.
  */
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
 import { useT } from '../../i18n/useT';
@@ -179,7 +180,11 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
   const providers = anyHarness ? EXEC_KEY_PROVIDERS : providersFor(harness);
   const formRef = useOpenFocus(again);
   const [provider, setProvider] = useState<string>(providers[0]?.id ?? '');
-  const runChoices = anyHarness ? (EXEC_KEY_PROVIDERS.find((p) => p.id === provider)?.harnesses ?? []) : [];
+  const extraOn = useExtraHarnesses();
+  // 꺼진 하네스는 고르지 못한다 — 이 에이전트가 이미 그 하네스면 남긴다.
+  const runChoices = anyHarness
+    ? (EXEC_KEY_PROVIDERS.find((p) => p.id === provider)?.harnesses ?? []).filter((h) => harnessOpen(h, extraOn) || h === harness)
+    : [];
   const [runPicked, setRunPicked] = useState<string | null>(null);
   // 고른 하네스가 지금 공급자에 없으면(공급자를 바꿈) 에이전트 하네스, 그것도 없으면 그 공급자의 첫 하네스로 돌아간다.
   const runHarness = anyHarness

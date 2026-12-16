@@ -253,6 +253,8 @@ pub struct AgentCreateState {
 
 enum Created {
     Taken(&'static str),
+    /// 꺼진 하네스를 골랐다(본문이든 기본값이든).
+    HarnessOff(String),
     Id(String),
 }
 
@@ -308,6 +310,12 @@ async fn create_agent_account(
         Some(v) => v.as_str().map(str::to_owned),
         None => d,
     };
+    let harness = pick("harness", dh);
+    if let Some(h) = harness.as_deref()
+        && super::extra_harness::newly_closed(h, None, super::extra_harness::on())
+    {
+        return Ok(Created::HarnessOff(h.to_owned()));
+    }
     let s = |k: &str| m.get(k).and_then(Value::as_str).map(str::to_owned);
     sqlx::query(
         "insert into agent_config (account_id, instructions, harness, model, effort, working_dir, mention_permission, \
@@ -317,7 +325,7 @@ async fn create_agent_account(
     )
     .bind(&id)
     .bind(s("instructions"))
-    .bind(pick("harness", dh))
+    .bind(harness)
     .bind(pick("model", dm))
     .bind(pick("effort", de))
     .bind(s("workingDir"))
@@ -343,6 +351,7 @@ async fn create_native(
     let id = match create_agent_account(write, m, &actor.id).await {
         Ok(Created::Id(id)) => id,
         Ok(Created::Taken(msg)) => return json_err(StatusCode::CONFLICT, "handle_taken", msg),
+        Ok(Created::HarnessOff(h)) => return super::extra_harness::refusal(&h),
         Err(e) => return crate::directory::internal(e),
     };
     let view = match super::operator_stop::agent_view(write, &id).await {
@@ -638,6 +647,11 @@ async fn patch_native(
             .to_owned()
     };
     let ps = |k: &str| m.get(k).and_then(Value::as_str).map(str::to_owned);
+    if let Some(h) = ps("harness")
+        && super::extra_harness::newly_closed(&h, Some(&bs("harness")), super::extra_harness::on())
+    {
+        return super::extra_harness::refusal(&h);
+    }
     // TS: 값이 실제로 바뀔 때만 이름공간(계정·집합)을 본다.
     let renamed_to = ps("handle").filter(|h| *h != bs("handle"));
     let mut display = ps("displayName");

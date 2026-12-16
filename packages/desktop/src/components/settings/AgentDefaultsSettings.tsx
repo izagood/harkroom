@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { RUNNABLE_HARNESSES, type AgentDefaults } from '@harkroom/shared';
+import type { AgentDefaults } from '@harkroom/shared';
+import { harnessChoices, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { Field, SaveStatus, Segmented, Select, SettingsGroup, SettingsPage, TextInput, type SaveState } from './primitives';
@@ -24,6 +25,7 @@ const EFFORTS = ['low', 'medium', 'high'] as const;
 export function AgentDefaultsSettings() {
   const t = useT();
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
+  const extraOn = useExtraHarnesses();
   const [defaults, setDefaults] = useState<AgentDefaults | 'error' | null>(null);
   const [form, setForm] = useState<{ harness: string; model: string; effort: string } | null>(null);
   const [state, setState] = useState<SaveState>('idle');
@@ -86,14 +88,14 @@ export function AgentDefaultsSettings() {
           // 있었다(M1).
           <div className="space-y-3 px-4 py-3">
             {/* 하네스는 몇 개뿐이라 펼치지 않고 전부 보인다 — 고르기 전에 무엇이 있는지 안다.
-                목록은 shared 의 `RUNNABLE_HARNESSES`(서버 검증과 같은 목록)다 — 이 화면이
+                목록은 shared 의 `RUNNABLE_HARNESSES` 에서 지금 안 쓰는 것을 뺀 것(`harnessChoices`)이다 — 이 화면이
                 제 목록을 따로 들고 있어 opencode 가 빠져 있었다(M1). */}
             <Field label={t('defaults.field.harness')}>
               <Segmented
                 label={t('defaults.field.harness')}
                 value={form.harness}
                 onChange={(v) => void commit({ ...form, harness: v })}
-                options={RUNNABLE_HARNESSES.map((h) => ({ value: h, label: h }))}
+                options={harnessChoices(form.harness, extraOn).map(({ value, off }) => ({ value, label: off ? t('agents.run.harnessOff', { harness: value }) : value }))}
               />
             </Field>
             <div className="grid grid-cols-2 gap-3">

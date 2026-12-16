@@ -159,24 +159,25 @@ pub fn build_hello_labeled(
         // 계정 풀 이름도 기기 설정을 읽는 쪽(serve)이 채운다.
         account_pools: None,
         account_pool_sizes: None,
-        // C1b — 이 판의 러너는 claude·codex 풀 계정을 턴마다 바꿔 돌린다.
-        pool_harnesses: Some(pool_turn_harnesses().map(str::to_string).collect()),
+        // C1b — 이 판의 러너는 claude·codex 풀 계정을 턴마다 바꿔 돌린다. 플래그를 켠 기기는 serve 가 나머지까지 채운다.
+        pool_harnesses: Some(pool_turn_harnesses(false).map(str::to_string).collect()),
     }
 }
 
 /// 러너가 턴마다 풀 계정을 바꿔 돌릴 줄 아는 하네스 — **서버 하네스 이름**(C1b). hello `poolHarnesses` 로 싣는다.
 /// H11a — 하네스 등록부(`harkroom_accounts::HARNESS_REGISTRY`)의 러너 id 가운데 `pool_turns` 인 줄만(H11c — 러너 연결 전의
 /// 줄은 싣지 않는다. 서버는 여기 없는 하네스의 풀 보고·풀 자격을 세우지 않는다).
-pub fn pool_turn_harnesses() -> impl Iterator<Item = &'static str> {
+/// 지금 안 쓰는 하네스는 플래그(`extra_on`)가 켜졌을 때만 싣는다.
+pub fn pool_turn_harnesses(extra_on: bool) -> impl Iterator<Item = &'static str> {
     harkroom_accounts::HARNESS_REGISTRY
         .iter()
-        .filter(|r| r.pool_turns)
+        .filter(move |r| r.pool_turns && harkroom_accounts::harness_open(r.runner_id, extra_on))
         .map(|r| r.runner_id)
 }
 
 /// 풀 이름을 올리는 하네스 — **서버 하네스 이름**이다. 등록부와 같다(계정 저장 하네스로는 등록부로만 잇는다).
-pub fn pool_report_harnesses() -> impl Iterator<Item = &'static str> {
-    pool_turn_harnesses()
+pub fn pool_report_harnesses(extra_on: bool) -> impl Iterator<Item = &'static str> {
+    pool_turn_harnesses(extra_on)
 }
 
 /// hello 의 `accountPools`(CR4) — 하네스마다 이 기기가 지금 쓸 수 있는 풀 **이름만**. 풀이 없는 하네스는 빈 목록으로 싣는다.
@@ -184,8 +185,9 @@ pub fn pool_report_harnesses() -> impl Iterator<Item = &'static str> {
 pub fn account_pools(
     get: &dyn Fn(&str) -> Option<String>,
     home: &std::path::Path,
+    extra_on: bool,
 ) -> std::collections::BTreeMap<String, Vec<String>> {
-    pool_report(get, home).0
+    pool_report(get, home, extra_on).0
 }
 
 /// 이 연결에서 마지막으로 올린 풀 이름(CR4). 붙을 때(hello) 새로 채우고, 붙어 있는 동안 바뀌면 다시 올린다.
@@ -195,10 +197,14 @@ pub type AccountPools = std::collections::BTreeMap<String, Vec<String>>;
 pub type PoolReport = (AccountPools, harkroom_proto::p2::AccountPoolSizes);
 
 /// [`account_pools`] 에 풀마다의 크기를 붙여 한 번에 읽는다(X2). 계정 이름·경로는 싣지 않는다. 로그에 적지 않는다.
-pub fn pool_report(get: &dyn Fn(&str) -> Option<String>, home: &std::path::Path) -> PoolReport {
+pub fn pool_report(
+    get: &dyn Fn(&str) -> Option<String>,
+    home: &std::path::Path,
+    extra_on: bool,
+) -> PoolReport {
     let mut names = AccountPools::new();
     let mut sizes = harkroom_proto::p2::AccountPoolSizes::new();
-    for h in pool_report_harnesses() {
+    for h in pool_report_harnesses(extra_on) {
         let Some(harness) = harkroom_accounts::account_harness_of_server(h) else {
             continue;
         };
@@ -360,14 +366,19 @@ mod tests {
         std::fs::write(root.join("pools.json"), "{}").unwrap();
         let dir = root.to_string_lossy().into_owned();
         let get = move |k: &str| (k == "HARKROOM_CLAUDE_ACCOUNTS_DIR").then(|| dir.clone());
-        let pools = account_pools(&get, &home);
+        assert_eq!(
+            serde_json::to_value(account_pools(&get, &home, false)).unwrap(),
+            json!({"claude-code": ["team"], "codex": []}),
+            "플래그가 꺼져 있으면 안 쓰는 하네스의 칸이 없다"
+        );
+        let pools = account_pools(&get, &home, true);
         // 하네스 칸은 서버 하네스 이름이고, 풀이 없는 하네스는 빈 목록이다. 계정 이름은 실리지 않는다.
         assert_eq!(
             serde_json::to_value(&pools).unwrap(),
             json!({"claude-code": ["team"], "codex": [], "opencode": [], "kilo": [], "pi": []})
         );
         // 크기(X2): 계정 하나, 로그인 흔적이 없으니 쓸 수 있는 계정 0 — 흔적을 두면 1.
-        let (names, sizes) = pool_report(&get, &home);
+        let (names, sizes) = pool_report(&get, &home, true);
         assert_eq!(names, pools);
         assert_eq!(
             serde_json::to_value(&sizes).unwrap(),
@@ -378,7 +389,7 @@ mod tests {
             r#"{"oauthAccount":{"emailAddress":"x"}}"#,
         )
         .unwrap();
-        let (_, sizes) = pool_report(&get, &home);
+        let (_, sizes) = pool_report(&get, &home, true);
         assert_eq!(sizes["claude-code"]["team"].usable, 1);
         let mut hello = build_hello(json!({}), vec![], vec![], None);
         if let OperatorToServerFrame::Hello {
@@ -410,11 +421,12 @@ mod tests {
 
     #[test]
     fn hello_says_which_harnesses_rotate_pool_accounts() {
-        // C1b — 서버(C2)가 codex 풀 줄을 이 기기에 「있음」으로 칠지 가르는 칸. H11c-2 C — opencode·kilo·pi 도 싣는다(omp 는 D 까지 안 싣는다).
+        // C1b — 서버(C2)가 codex 풀 줄을 이 기기에 「있음」으로 칠지 가르는 칸. opencode·kilo·pi 는 플래그를 켠 기기만 싣는다(omp 는 아직 풀 턴이 없다).
         let v = serde_json::to_value(build_hello(json!({}), vec![], vec![], None)).unwrap();
+        assert_eq!(v["poolHarnesses"], json!(["claude-code", "codex"]));
         assert_eq!(
-            v["poolHarnesses"],
-            json!(["claude-code", "codex", "opencode", "kilo", "pi"])
+            pool_turn_harnesses(true).collect::<Vec<_>>(),
+            ["claude-code", "codex", "opencode", "kilo", "pi"]
         );
     }
 
@@ -556,7 +568,7 @@ mod tests {
                 "workClaim": true,
                 "workNudge": true,
                 // C1b·H11c-2 C — 턴마다 풀 계정을 바꿔 돌리는 하네스.
-                "poolHarnesses": ["claude-code", "codex", "opencode", "kilo", "pi"]
+                "poolHarnesses": ["claude-code", "codex"]
             })
         );
         let no_ver =
