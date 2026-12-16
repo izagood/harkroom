@@ -595,7 +595,8 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                 ended: Some(ctx.ended.clone()),
                 fence: Some(FenceCheck {
                     listening: Arc::new(AtomicBool::new(true)),
-                    // 임대 잃음 또는 러너 물러남(P2) — 둘 다 같은 거둠·SIGTERM 길이다. 물러남은 임대 잃음 표지를 세우지 않는다.
+                    // 임대 잃음 · 러너 물러남(P2) · 사람의 [중단] — 셋 다 같은 거둠·SIGTERM 길이다. 물러남·[중단] 은 임대 잃음
+                    // 표지를 세우지 않는다. [중단] 은 갈고리가 그 자리에서 먼저 거두고, 여기는 그 틈(손잡이를 잡기 전에 온 것)을 잇는다.
                     // 물러나기(drain)에 들어간 러너의 턴이 이미 사람을 기다리고 있으면 여기서 물러남으로 접는다 — 그 관문에는
                     // 아무도 답할 수 없다(앱 업데이트 고아 턴). 감시 자리 잠금은 값만 읽고 놓은 뒤 슬롯을 본다(차례 watch → slot).
                     lost: Box::new(move || {
@@ -603,7 +604,7 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                             .end
                             .awaiting_human;
                         slot.fold_if_draining(awaiting);
-                        slot.fenced_out() || slot.stopping()
+                        slot.fenced_out() || slot.stopping() || slot.human_canceled()
                     }),
                     on_lost: crate::turn_watch::fence_reclaim(),
                 }),

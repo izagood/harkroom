@@ -160,7 +160,8 @@ fn viewer_count_cancel_and_link_down() {
     let h = l.open_session(OpenSessionInput {
         on_viewer_count: Some(Arc::new(move |n| v.lock().unwrap().push(n))),
         on_cancel: Some(Arc::new(move |by: &str| {
-            c.lock().unwrap().push(by.to_string())
+            c.lock().unwrap().push(by.to_string());
+            true
         })),
         ..input()
     });
@@ -183,7 +184,7 @@ fn viewer_count_cancel_and_link_down() {
     );
 }
 
-/// F1: `session.cancel` 은 도는 세션이면 끊고 `reached: true`, 모르는 세션이면 끊지 않고 `reached: false` 로 답한다.
+/// F1: `session.cancel` 은 갈고리가 종료 신호를 보냈으면 `reached: true`, 모르는 세션·보낼 프로세스가 없는 세션이면 `reached: false` 로 답한다.
 /// 받은 것과 세션 시작(relay 세션 id)은 로그 줄로 남는다 — 「서버가 보냈다」와 「러너가 받았다」를 로컬 로그로 가르려고.
 #[test]
 fn session_cancel_acks_and_logs() {
@@ -200,13 +201,21 @@ fn session_cancel_acks_and_logs() {
     let c = cancels.clone();
     let h = l.open_session(OpenSessionInput {
         on_cancel: Some(Arc::new(move |by: &str| {
-            c.lock().unwrap().push(by.to_string())
+            c.lock().unwrap().push(by.to_string());
+            true
         })),
         ..input()
     });
+    // 세션은 열려 있지만 도는 프로세스가 없는 턴(띄우기 전·시도 사이) — 갈고리가 「못 보냈다」로 답한다.
+    let idle = l.open_session(OpenSessionInput {
+        on_cancel: Some(Arc::new(|_| false)),
+        ..input()
+    });
+    let idle_sid = idle.session_id().to_string();
     let sid = h.session_id().to_string();
     l.on_frame(json!({"type": "session.cancel", "sessionId": sid, "byHandle": "lead"}));
     l.on_frame(json!({"type": "session.cancel", "sessionId": "gone", "byHandle": "lead"}));
+    l.on_frame(json!({"type": "session.cancel", "sessionId": idle_sid, "byHandle": "lead"}));
     assert_eq!(&*cancels.lock().unwrap(), &["lead".to_string()]);
     let acks: Vec<Value> = sent
         .lock()
@@ -220,6 +229,7 @@ fn session_cancel_acks_and_logs() {
         vec![
             json!({"type": "session.cancel.ack", "sessionId": sid, "reached": true}),
             json!({"type": "session.cancel.ack", "sessionId": "gone", "reached": false}),
+            json!({"type": "session.cancel.ack", "sessionId": idle_sid, "reached": false}),
         ]
     );
     let logs = logs.lock().unwrap();
@@ -229,8 +239,15 @@ fn session_cancel_acks_and_logs() {
         "{logs:?}"
     );
     assert!(
-        logs.iter()
-            .any(|x| x.contains("session.cancel 받음") && x.contains(&sid) && x.contains("닿음")),
+        logs.iter().any(|x| x.contains("session.cancel 받음")
+            && x.contains(&sid)
+            && x.contains("종료 신호를 보냄")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter().any(|x| x.contains("session.cancel 받음")
+            && x.contains(&idle_sid)
+            && x.contains("표지만")),
         "{logs:?}"
     );
     assert!(
@@ -345,7 +362,8 @@ fn wire_give_up_cancels_sessions_then_calls_previous_hook() {
     let o1 = order.clone();
     let _h = l.open_session(OpenSessionInput {
         on_cancel: Some(Arc::new(move |by: &str| {
-            o1.lock().unwrap().push(format!("cancel:{by}"))
+            o1.lock().unwrap().push(format!("cancel:{by}"));
+            true
         })),
         on_viewer_count: Some(Arc::new({
             let o = order.clone();

@@ -117,12 +117,22 @@ struct SlotState {
     stopping: bool,
     /// 지금 도는 시도의 PTY 손잡이 — 물러날 때 유예가 지나면 그 프로세스 그룹에 SIGKILL 한다. 시도가 끝나면 비운다.
     pty: Option<crate::pty_turn::PtyControls>,
+    /// 지금 도는 시도를 그 자리에서 거두는 닫개([`crate::turn_watch::stop_on_watch`]) — 사람의 [중단] 이 부른다. 시도가 끝나면 비운다.
+    stop_now: Option<StopNow>,
 }
+
+/// 도는 시도에 종료 신호를 보낸다. 보냈으면 `true`.
+pub type StopNow = Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl LiveSlot {
     /// 띄운 시도의 PTY 손잡이를 적는다(없애면 `None`).
     pub fn set_pty(&self, pty: Option<crate::pty_turn::PtyControls>) {
         self.lock().pty = pty;
+    }
+
+    /// 지금 도는 시도를 거두는 닫개를 적는다(없애면 `None`).
+    pub fn set_stop_now(&self, stop: Option<StopNow>) {
+        self.lock().stop_now = stop;
     }
 
     /// 물러남 표지(멘션 단위)를 세우고 `operator` 로 [중단] 한다 — 다음 시도도 막히고, 사람 [중단] 통지는 나가지 않는다.
@@ -173,6 +183,7 @@ impl LiveSlot {
         }
         if live.is_none() {
             st.pty = None;
+            st.stop_now = None;
         }
         st.live = live;
     }
@@ -211,6 +222,24 @@ impl LiveSlot {
             st.canceled_by = Some(by.to_string());
         }
         st.live.as_ref().map(|l| l.cancel(by)).is_some()
+    }
+
+    /// [`Self::cancel`] 에 더해, **사람**의 [중단] 이면 도는 시도에 바로 종료 신호를 보낸다(SIGTERM, 유예 뒤 SIGKILL).
+    /// 신호를 실제로 보냈을 때만 `true` — 시도 사이·띄우기 전이면 `false`(표지는 남아 다음 시도·띄운 순간이 막힌다).
+    /// `operator`(러너의 물러나기·고아 회수)는 표지만 세운다 — 그 길의 종료는 물러나기 차례가 따로 한다.
+    pub fn cancel_and_stop(&self, by: &str) -> bool {
+        self.cancel(by);
+        if crate::mention_turn_parts::human_cancel_of(Some(by)).is_none() {
+            return false;
+        }
+        // 닫개는 감시 자리를 잠근다 — 슬롯 잠금을 놓은 뒤 부른다(차례 watch → slot 과 겹쳐 쥐지 않는다).
+        let stop = self.lock().stop_now.clone();
+        stop.is_some_and(|s| s())
+    }
+
+    /// 사람이 이 멘션을 [중단] 했는가(`operator` 는 아니다) — 감시 루프의 멈춤 확인이 본다.
+    pub fn human_canceled(&self) -> bool {
+        crate::mention_turn_parts::human_cancel_of(self.lock().canceled_by.as_deref()).is_some()
     }
 
     /// 이 멘션에서 [중단] 한 사람.
@@ -395,11 +424,11 @@ impl MentionSlots {
 
 /// relay 세션의 [중단] 갈고리(`OpenSessionInput::on_cancel`)로 넘길 닫개 — 슬롯을 **직접** 쥔다. 멘션 id 로 다시 찾지
 /// 않으므로 id 가 어긋나 [중단] 이 조용히 버려질 길이 없다.
-pub fn cancel_hook(slot: &LiveSlot) -> Arc<dyn Fn(&str) + Send + Sync> {
+///
+/// 답은 「도는 프로세스에 종료 신호를 보냈다」다([`LiveSlot::cancel_and_stop`]) — 확인응답의 `reached` 로 나간다.
+pub fn cancel_hook(slot: &LiveSlot) -> Arc<dyn Fn(&str) -> bool + Send + Sync> {
     let slot = slot.clone();
-    Arc::new(move |by: &str| {
-        slot.cancel(by);
-    })
+    Arc::new(move |by: &str| slot.cancel_and_stop(by))
 }
 
 /// 열린 멘션 하나의 슬롯 — `run_one` 한 번 동안 쥔다. 떨어지면 지도에서 뺀다(그사이 같은 id 로 새로 열렸으면 그것은 둔다).

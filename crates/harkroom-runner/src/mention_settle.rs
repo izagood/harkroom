@@ -9,6 +9,7 @@
 //! - 펜싱(스레드 임대 잃음): 읽음·통지·회계 없이 이번 시도를 세지 않고 표지만 남긴다 — 넘겨받은 러너가 잇는다.
 //! - 계정 관문: 재기동(상한 5회·2시간). 상한이면 읽음 처리로 흘려보낸다.
 //! - 재시도로 낫지 않는 실패(한도·세션 충돌·API 키 연결·모델 거절·정지): 실패 통지 → 읽음 → 회계 지움 → 임대 놓기.
+//! - 사람의 [중단]: 실패 통지(「중단했다」) → 읽음 → 회계 지움 → 임대 놓기. 임대 잃음보다 먼저 보고, 다시 띄우지 않는다.
 //! - 그 밖: 재시도 통지(entry 당 1회)와 백오프. 횟수로 포기하지 않는다 — 백오프 간격으로 계속 다시 띄운다.
 //!
 //! 통지 실패는 관측의 실패라 판정을 바꾸지 않는다(로그 한 줄). 읽음 처리 실패는 장부의 「읽음 남음」으로 간다
@@ -90,6 +91,8 @@ pub enum TurnEnd {
         screen: Option<String>,
         screen_line: Option<String>,
     },
+    /// 사람이 [중단] 해 답 없이 끝났다 — 실패 글 한 번·읽음 처리로 끝내고 다시 띄우지 않는다.
+    Canceled,
     /// 그 밖의 실패. `err_text` 는 사람이 보는 자리에 실을 문장(준비 실패면 종류만).
     Other {
         err_text: String,
@@ -125,6 +128,8 @@ pub enum FailBody {
         screen: Option<String>,
         screen_line: Option<String>,
     },
+    /// 사람이 [중단] 했다 — 다시 시도하지 않는다.
+    Canceled,
     /// 정본 `retryNotice(tried, reason)`.
     Retry {
         tried: u32,
@@ -324,6 +329,20 @@ pub fn settle(
     if harness_api_error {
         deps.turn_outcome(false);
     }
+    // 사람의 [중단] 이 임대 잃음보다 먼저다 — 넘겨받은 러너가 이어 돌리면 멈추라고 한 턴이 되살아난다.
+    if end == TurnEnd::Canceled {
+        deps.log("사람이 턴을 중단했다 — 재시도하지 않는다(읽음 처리한다)");
+        let notice = FailNotice {
+            body: FailBody::Canceled,
+            retryable: true,
+            what: "사람이 중단해 답하지 않고 턴을 끝냈다".into(),
+            reason: Some("다시 시도하지 않는다 — 이어서 하려면 다시 불러야 한다".into()),
+            code: None,
+            lane_code: None,
+        };
+        fail_and_finish(ledger, deps, lead, &notice, "중단");
+        return;
+    }
     // 임대를 잃어 접혔다 — 실패가 아니다. 오류 종류가 아니라 신호로 가른다.
     if fenced {
         ledger.uncount(lead, tried);
@@ -333,7 +352,7 @@ pub fn settle(
         return;
     }
     match end {
-        TurnEnd::Done { .. } => unreachable!("handled above"),
+        TurnEnd::Done { .. } | TurnEnd::Canceled => unreachable!("handled above"),
         TurnEnd::GateRequeue {
             why,
             queued_config_dir,

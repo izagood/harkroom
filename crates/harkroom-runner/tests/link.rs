@@ -266,6 +266,7 @@ fn relay_sessions_wired_into_link_announce_output_replay() {
         harness: "claude".into(),
         on_cancel: Some(Arc::new(move |_| {
             c.fetch_add(1, Ordering::SeqCst);
+            true
         })),
         ..Default::default()
     });

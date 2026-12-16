@@ -569,7 +569,7 @@ pub mod p2 {
             request_id: String,
             message: String,
         },
-        /// 러너가 `session.cancel` 을 받았는지(F1). `reached` = 그 세션이 러너에 살아 있어 중단 경로를 탔다.
+        /// 러너가 `session.cancel` 을 받았는지(F1). `reached` = 러너가 그 세션의 도는 프로세스에 종료 신호를 보냈다.
         #[serde(rename = "session.cancel.ack", rename_all = "camelCase")]
         SessionCancelAck {
             runner_id: String,

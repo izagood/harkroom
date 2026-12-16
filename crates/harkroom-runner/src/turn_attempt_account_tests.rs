@@ -624,3 +624,40 @@ fn superseded_notice_folds_only_the_lease_in_hand() {
     s.bind(Some(Arc::clone(&next)));
     assert!(next.fenced_out());
 }
+
+/// 사람의 [중단] 만 도는 시도의 닫개를 부른다 — `operator`(물러나기 표지)는 표지만 세운다. 닫개의 답이 그대로 갈고리의 답이다.
+#[test]
+fn cancel_and_stop_calls_the_stop_closure_only_for_a_human() {
+    use std::sync::atomic::AtomicU32;
+    let calls = Arc::new(AtomicU32::new(0));
+    let slot_with = |sent: bool| {
+        let s = LiveSlot::default();
+        s.bind(Some(
+            Arc::new(crate::turn_attempt_live::LiveTurn::default()),
+        ));
+        let c = calls.clone();
+        s.set_stop_now(Some(Arc::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+            sent
+        })));
+        s
+    };
+    let s = slot_with(true);
+    assert!(!s.cancel_and_stop("operator"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "operator 는 부르지 않는다");
+    assert!(!s.human_canceled());
+    let s = slot_with(true);
+    assert!(cancel_hook(&s)("lead"));
+    assert!(s.human_canceled());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // 보낼 프로세스가 없으면(닫개가 false) 갈고리도 false — 표지는 남는다.
+    let s = slot_with(false);
+    assert!(!cancel_hook(&s)("lead"));
+    assert!(s.stop_requested());
+    // 시도가 끝나면 닫개를 비운다 — 시도 사이의 [중단] 은 부를 것이 없다.
+    let s = slot_with(true);
+    s.bind(None);
+    let before = calls.load(Ordering::SeqCst);
+    assert!(!cancel_hook(&s)("lead"));
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+}

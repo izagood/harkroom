@@ -317,6 +317,29 @@ pub fn terminate_on_watch(watch: &Watch) -> Arc<dyn Fn() + Send + Sync> {
     })
 }
 
+/// 사람의 [중단] 이 닿았을 때 **그 자리에서** 거둔다 — 감시 주기를 기다리지 않는다. 자리 값에 거둠을 적고(잠금 안) SIGTERM 은
+/// 잠금 밖에서 보낸다(유예 뒤 SIGKILL 승격은 `PtyControls::kill` 몫). 종료 신호를 보냈으면 `true` — 아직 띄우지 않았거나
+/// 이미 끝난 PTY 면 `false`(띄우는 중이면 `on_spawn` 의 접기가, 그 뒤로는 감시 루프의 멈춤 확인이 잇는다).
+pub fn stop_on_watch(watch: &Watch) -> Arc<dyn Fn() -> bool + Send + Sync> {
+    let w = Arc::clone(watch);
+    Arc::new(move || {
+        let c = {
+            let mut g = lock(&w);
+            if !g.end.reclaim() {
+                return false;
+            }
+            g.controls.clone()
+        };
+        match c {
+            Some(c) => {
+                c.kill(false);
+                true
+            }
+            None => false,
+        }
+    })
+}
+
 /// 이 자리의 PTY 에 바이트를 넣는다(재촉·Enter). 띄우지 않았거나 PTY 가 죽었으면 `false`.
 pub fn write_on_watch(watch: &Watch) -> WritePty {
     let w = Arc::clone(watch);

@@ -128,6 +128,28 @@ fn read_failure_goes_to_done_unread() {
     assert_eq!(l.done_entries(), vec![7]);
 }
 
+/// 사람의 [중단] 은 임대를 잃은 턴에서도 「중단했다」 글 한 번·읽음·임대 놓기로 끝난다 — 임대 잃음 갈래(읽음 없음)로
+/// 가면 넘겨받은 러너가 멈추라고 한 턴을 이어 돌린다. 통지가 실패해도 읽음 처리는 한다.
+#[test]
+fn canceled_reads_and_settles_even_when_fenced_or_notice_fails() {
+    for (fenced, fail_err) in [(false, false), (true, false), (false, true)] {
+        let (mut l, tried) = started(&[3]);
+        let mut d = Fake {
+            fail_err,
+            ..Fake::default()
+        };
+        settle(&mut l, &mut d, 3, tried, TurnEnd::Canceled, fenced, false);
+        if !fail_err {
+            assert_eq!(d.fails.len(), 1);
+            assert_eq!(d.fails[0].body, FailBody::Canceled);
+        }
+        assert_eq!(d.read, vec![vec![3]], "fenced={fenced}");
+        assert_eq!((d.fenced, d.lease_released), (0, 1));
+        assert!(l.attempt(3).is_none(), "재시도 회계가 없다");
+        assert!(l.done_entries().is_empty(), "읽음 처리가 됐다");
+    }
+}
+
 #[test]
 fn fenced_failure_is_not_counted_read_or_noticed() {
     let (mut l, tried) = started(&[3]);

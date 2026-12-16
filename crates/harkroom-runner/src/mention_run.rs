@@ -96,12 +96,14 @@ where
     T: TurnAttempt,
     D: RunDeps<T::Err>,
 {
-    run_one_with(ledger, deps, turn, launch, &|| false, &|| false);
+    run_one_with(ledger, deps, turn, launch, &|| false, &|| false, &|| false);
 }
 
 /// [`run_one`] 에 「러너 물러나기로 접혔나」(`stopped`, 실물은 멘션 슬롯의 [`LiveSlot::stopping`])를 더한 것.
 /// 물러나기로 접힌 턴은 실패가 아니다 — 통지·읽음·회계 없이 접어 두면, 이관 보류가 풀린 뒤 새 러너가 같은 멘션을 다시 띄운다.
 /// `handed_over` 는 다른 기기가 이 턴을 넘겨받았나(V10c, [`LiveSlot::handed_over`]) — 스레드 임대를 잃은 것과 같은 길로 접는다.
+/// `human_canceled` 는 사람이 이 멘션을 [중단] 했나([`LiveSlot::human_canceled`]) — 답을 내지 못한 턴이면 다른 어떤 실패
+/// 판정보다 먼저 보고, 「중단했다」 글 한 번·읽음·임대 놓기로 끝낸다(다시 띄우지 않는다).
 pub fn run_one_with<T, D>(
     ledger: &Mutex<Ledger>,
     deps: &mut D,
@@ -109,6 +111,7 @@ pub fn run_one_with<T, D>(
     mut launch: Launch,
     stopped: &dyn Fn() -> bool,
     handed_over: &dyn Fn() -> bool,
+    human_canceled: &dyn Fn() -> bool,
 ) where
     T: TurnAttempt,
     D: RunDeps<T::Err>,
@@ -118,6 +121,7 @@ pub fn run_one_with<T, D>(
     let signals = Signals {
         stopped,
         handed_over,
+        human_canceled,
     };
     run_body(ledger, deps, turn, &launch, lead, tried, signals);
     lock(ledger).release(lead, &launch.thread_key);
@@ -166,16 +170,18 @@ pub fn run_mention<T, D, R>(
             launch,
             &|| slot.stopping(),
             &|| slot.handed_over(),
+            &|| slot.human_canceled(),
         );
     }
     drop(relay);
     drop(held);
 }
 
-/// 멘션 자리가 쥔 접힘 신호 둘([`run_one_with`]).
+/// 멘션 자리가 쥔 접힘 신호 셋([`run_one_with`]).
 struct Signals<'a> {
     stopped: &'a dyn Fn() -> bool,
     handed_over: &'a dyn Fn() -> bool,
+    human_canceled: &'a dyn Fn() -> bool,
 }
 
 fn run_body<T, D>(
@@ -233,6 +239,21 @@ fn run_body<T, D>(
         },
     );
     let fenced = launch.claim.as_ref().is_some_and(|c| c.fenced()) || (signals.handed_over)();
+    // 사람이 [중단] 한 턴(답을 내지 못한 것만) — 다른 실패 판정(물러나기·임대 잃음·한도·로그인·그 밖)보다 먼저 본다.
+    // 중단 표지는 이 멘션 자리에만 있어, 여기서 읽음 처리하지 않으면 다시 뜬 턴은 중단된 줄 모른다. 오류가 무엇이었든
+    // (도는 중·프롬프트 넣기 전·한도 오류가 기록에 있을 때) 같은 길이다 — 물러남 판정·풀 한도 알림·재시도 회계를 지나지 않는다.
+    if !matches!(result, Ok(Ok(_))) && (signals.human_canceled)() {
+        settle(
+            &mut lock(ledger),
+            deps,
+            lead,
+            tried,
+            TurnEnd::Canceled,
+            fenced,
+            false,
+        );
+        return;
+    }
     // 러너 물러나기로 접힌 턴(답을 내지 못한 것만) — 실패 통지·물러남 판정·읽음·회계 없이 접는다. 읽지 않은 멘션은
     // 이관 보류가 풀리면 새 러너가 다시 띄운다(앱 업데이트 때 회수 중 러너의 관문 턴, s1).
     if !matches!(result, Ok(Ok(_))) && (signals.stopped)() {
@@ -319,3 +340,7 @@ where
 #[cfg(test)]
 #[path = "mention_run_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mention_run_cancel_tests.rs"]
+mod cancel_tests;

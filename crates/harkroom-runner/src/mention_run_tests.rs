@@ -1007,7 +1007,15 @@ fn run_one_with_not_stopped_keeps_failure_path() {
         ..Fake::default()
     };
     let mut t = turn(vec![(Err(Err::Other("x")), true)]);
-    run_one_with(&s.ledger, &mut d, &mut t, s.launch, &|| false, &|| false);
+    run_one_with(
+        &s.ledger,
+        &mut d,
+        &mut t,
+        s.launch,
+        &|| false,
+        &|| false,
+        &|| false,
+    );
     assert_eq!(d.fails.len(), 1);
 }
 
@@ -1020,7 +1028,15 @@ fn handed_over_turn_folds_without_failure_path() {
         ..Fake::default()
     };
     let mut t = turn(vec![(Err(Err::Other("sigterm")), true)]);
-    run_one_with(&s.ledger, &mut d, &mut t, s.launch, &|| false, &|| true);
+    run_one_with(
+        &s.ledger,
+        &mut d,
+        &mut t,
+        s.launch,
+        &|| false,
+        &|| true,
+        &|| false,
+    );
     assert!(d.before_fail.is_empty() && d.fails.is_empty() && d.read.is_empty());
     assert_eq!((d.fenced_notices, d.lease_released), (1, 1));
 }

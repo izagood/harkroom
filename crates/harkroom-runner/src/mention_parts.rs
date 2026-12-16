@@ -1819,6 +1819,9 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 &mut io,
             );
         };
+        // 사람의 [중단] 이 이 시도를 그 자리에서 거둘 수 있게 닫개를 슬롯에 적는다. 시도가 끝나면 비운다.
+        self.slot
+            .set_stop_now(Some(crate::turn_watch::stop_on_watch(&watch)));
         let out = run_beside(&watch, &args.notice, &ctx, self.watch_loop.as_ref(), || {
             // 띄운 PTY 손잡이를 슬롯에 적는다 — 물러날 때 유예가 지나면 그 프로세스 그룹에 SIGKILL 한다(P2). 시도가 끝나면 비운다.
             let mut pty_sink = SlotPtySink {
@@ -1859,6 +1862,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             }
         });
         self.slot.set_pty(None);
+        self.slot.set_stop_now(None);
         // 끝난 차례를 러너가 거둔 시도면 적어 둔다 — 턴 종료 줄이 exitCode 143 을 실패처럼 보이지 않게 가른다.
         if crate::turn_failure::ended_by_reclaim(&crate::turn_watch::lock_watch(&watch).end) {
             self.slot.note_reaped();
