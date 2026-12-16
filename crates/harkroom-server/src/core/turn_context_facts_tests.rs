@@ -156,3 +156,74 @@ fn news_sql_is_scoped_to_my_delegations_in_this_thread() {
         assert!(DELEG_OUT_SQL.contains(w), "{w}");
     }
 }
+
+fn out_open(states: &[(&str, &str)]) -> Value {
+    let open: Vec<Value> = states
+        .iter()
+        .map(|(a, st)| json!({"accountId": a, "state": st}))
+        .collect();
+    json!([{"messageId": "d1", "stepId": null, "open": open}])
+}
+
+/// s47 — 「전달됨」은 턴 임대가 선 (위임 글, 담당)만 참이고, 열린 의무에만 붙는다(보고된 의무에는 칸을 더하지 않는다).
+#[test]
+fn delivered_marks_only_open_duties_with_a_lease() {
+    let mut d = out_open(&[("a", "open"), ("b", "open"), ("c", "reported")]);
+    let rows =
+        json!([{"messageId": "d1", "accountId": "a"}, {"messageId": "other", "accountId": "b"}]);
+    mark_delivered(&mut d, Some(&rows));
+    assert_eq!(d[0]["open"][0]["delivered"], json!(true));
+    assert_eq!(d[0]["open"][1]["delivered"], json!(false));
+    assert!(d[0]["open"][2].get("delivered").is_none());
+    let joined = work_facts_layer(&json!({"delegatedOut": d}))
+        .unwrap()
+        .join("\n");
+    assert!(
+        joined.contains(
+            "a 진행 중·전달됨, b 진행 중·전달 전(담당 턴이 아직 안 섬), c 보고됨·안 닫힘"
+        ),
+        "{joined}"
+    );
+}
+
+/// s47 — 「전달됨」 읽기가 실패하면(읽기 역할에 턴 임대 표 권한이 없는 경우) 표시만 빠지고 넘긴 일 줄은 그대로 나온다.
+#[test]
+fn delivered_read_failure_drops_only_the_mark() {
+    let mut d = out_open(&[("a", "open"), ("c", "reported")]);
+    let before = d.clone();
+    mark_delivered(&mut d, None);
+    assert_eq!(d, before);
+    let joined = work_facts_layer(&json!({"delegatedOut": d}))
+        .unwrap()
+        .join("\n");
+    assert!(
+        joined.contains("- 넘긴 일 harkroom://message/d1 · 담당 a 진행 중, c 보고됨·안 닫힘"),
+        "{joined}"
+    );
+    assert!(!joined.contains("전달"), "{joined}");
+}
+
+/// s47 — 「전달됨」 읽기는 내가 위임자인 이 스레드의 열린 의무만 보고, 턴 임대는 (담당, 위임 글) 두 칸만 읽는다.
+#[test]
+fn delivered_sql_is_scoped_to_my_open_delegations() {
+    for w in [
+        "d.lead_account_id = $1::uuid",
+        "d.thread_root_id = $2::uuid",
+        "d.kind = 'delegate'",
+        "i.outcome is null",
+        "l.agent_id = i.delegate_account_id and l.cause_message_id = d.message_id",
+    ] {
+        assert!(DELIVERED_SQL.contains(w), "{w}");
+    }
+    // 다른 사실 읽기는 턴 임대 표를 건드리지 않는다 — 권한이 없어도 그 줄들은 나온다.
+    for q in [
+        TURNS_SQL,
+        DELEG_IN_SQL,
+        DELEG_OUT_SQL,
+        CARDS_SQL,
+        WAKES_SQL,
+        PR_SQL,
+    ] {
+        assert!(!q.contains("secret_turn_lease"));
+    }
+}
