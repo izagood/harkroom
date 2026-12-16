@@ -198,8 +198,8 @@ pub const QUOTA_WAIT_BACKOFF: Switch = Switch {
 
 /// V2 신호 C — 예약만 되거는 고리(`objective_loop::wake_only`). `on` 이면 예약으로 깬 턴이 진전 지문은 그대로인 채 예약만 다시
 /// 걸고 끝난 것을 세고, 연속 [`super::objective_loop::WAKE_LOOP_FROM`] 번째부터 진전 없는 회차로 쳐서 사다리
-/// ([`STALL_LADDER`] 가 켜진 에이전트만)에 올린다 — 위임자 알림, 그 뒤 사람 카드. 감시(`watch`) 예약·PR 감시가 걸린 일·한도 대기는
-/// 세기만 하고 올리지 않는다. 서는 것은 사다리가 이미 세우는 알림 줄·카드와 같은 꼴이다 — 권한·비밀·머지 범위를 넓히지 않고
+/// ([`STALL_LADDER`] 가 켜진 에이전트만)에 올린다 — 위임자 알림, 그 뒤 사람 카드. 감시(`watch`) 예약·PR 감시가 걸린 일은
+/// 세기만 하고 올리지 않으며, 한도 대기는 세지 않는다. 사람이 멈춤 카드에서 이어 가라고 하면 0 부터 다시 센다. 서는 것은 사다리가 이미 세우는 알림 줄·카드와 같은 꼴이다 — 권한·비밀·머지 범위를 넓히지 않고
 /// 지우는 데이터가 없으며, 끄면 예약이 걸린 턴 끝은 전처럼 기다림이다.
 pub const WAKE_LOOP_LADDER: Switch = Switch {
     key: "HARKROOM_WAKE_LOOP_LADDER",
