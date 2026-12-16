@@ -174,7 +174,7 @@ fn field(s: &Session, k: &str) -> String {
 }
 
 /// 끊은 담당이 그 위임을 하다가 넘긴 미결 위임을 닫는다(한 트랜잭션). 닫은 위임 id.
-async fn close_children(
+pub async fn close_children(
     write: &PgPool,
     delegation: &str,
     lead: &str,
