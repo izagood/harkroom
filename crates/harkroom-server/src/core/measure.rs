@@ -676,7 +676,9 @@ pub fn turn_tokens(account: &str, body: Option<&Value>) {
     };
     rt.spawn(async move {
         let e = tag_turn_tokens(pool, e).await;
-        record_with(pool, e).await;
+        record_with(pool, e.clone()).await;
+        // V9a — 이 토큰 줄을 그 임대의 비용 장부에 적는다(켜져 있을 때만, 실패는 삼킨다).
+        super::work_cost::tokens(&e).await;
     });
 }
 

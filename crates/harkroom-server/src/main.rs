@@ -1541,7 +1541,7 @@ async fn main() {
             }
         }
     };
-    // V9a — 작업 나무 읽기의 비용 칸(스위치 `HARKROOM_WORK_COST`). 읽기 풀에 측정 표 SELECT 가 있을 때만 — 없어도 읽기 줄은 그대로 붙는다.
+    // V9a — 작업 나무 읽기의 비용 칸(스위치 `HARKROOM_WORK_COST`). 읽기 풀에 합계 표(`work_cost`) SELECT 가 있을 때만 — 없어도 읽기 줄은 그대로 붙는다.
     if work_read_on {
         use harkroom_server::core::work as wk;
         match write::missing_in(&state.pool, wk::WORK_COST_READ_PRIVILEGES, &[]).await {
@@ -6567,6 +6567,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
         Ok(m) if m.is_empty() => {
             eprintln!("front: write pool on");
             enable_measure(&pool).await;
+            enable_work_cost(&pool).await;
             enable_work_shadow(&pool).await;
             enable_turn_end_judge(&pool).await;
             enable_work_run(&pool).await;
@@ -6594,6 +6595,24 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             );
             None
         }
+    }
+}
+
+/// V9a — 작업별 비용을 쓰는 때 합산한다(`work_cost_turn`·`work_cost`). 권한이 모자라면 켜지 않는다(합산만 빠지고 나머지는 그대로).
+/// 켜지면 배경에서 한 번 따라잡는다 — 첫 기동의 옛 줄 되채움과, 꺼져 있던 동안 빠진 줄.
+async fn enable_work_cost(pool: &sqlx::PgPool) {
+    use harkroom_server::core::work_cost;
+    match write::missing_in(pool, work_cost::WORK_COST_WRITE_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: work cost write on");
+            work_cost::enable(pool.clone());
+            work_cost::catch_up_in_background();
+        }
+        Ok(m) => eprintln!("front: work cost write off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: work cost write off — privilege check failed ({})",
+            e.as_database_error().map_or("io", |_| "db")
+        ),
     }
 }
 
