@@ -343,3 +343,37 @@ fn turn_keys_clash_only_for_same_key_or_whole_thread() {
     assert!(!turn_keys_clash("c/r", "c/s"));
     assert!(!turn_keys_clash("c/r#w", "c/s#w"));
 }
+
+#[test]
+fn held_elsewhere_restarts_the_tier_wait_clock() {
+    let mut l = Ledger::default();
+    assert!(l.tier_wait(1, 1, 0));
+    // 다른 기기가 2시간 넘게 돌린 뒤 다시 단계 기다림 — 첫 물음에 바로 상한으로 끝나지 않는다.
+    l.held_elsewhere(1, 1, 1_000);
+    assert!(l.tier_wait(1, 1, TIER_WAIT_MAX_MS + 5_000));
+    assert!(!l.tier_wait(1, 1, 2 * TIER_WAIT_MAX_MS + 5_000));
+}
+
+#[test]
+fn sweep_orphans_drops_only_long_overdue_waits_not_in_flight() {
+    let mut l = Ledger::default();
+    assert!(l.tier_wait(1, 1, 0));
+    l.held_elsewhere(2, 1, 0);
+    // 다시 물을 시각이 막 지난 줄은 둔다.
+    assert_eq!(l.sweep_orphans(TIER_WAIT_RETRY_MS + ORPHAN_WAIT_MS - 1), 0);
+    assert!(!l.quiet());
+    // 도는 턴이 쥔 항목은 묵었어도 걷지 않는다.
+    let tried = l.start(&[3], "c/r");
+    l.release(3, "c/r");
+    assert!(l.retry_later(3, tried, 0));
+    l.start(&[3], "c/r");
+    let now = 24 * 60 * 60 * 1000;
+    assert_eq!(l.sweep_orphans(now), 2);
+    assert!(l.attempt(1).is_none() && l.attempt(2).is_none());
+    assert!(l.attempt(3).is_some());
+    l.release(3, "c/r");
+    l.settle(3);
+    assert!(l.quiet(), "걷은 뒤에는 「작업 하나」 러너가 끝날 수 있다");
+    // 걷힌 단계 기다림은 다시 오면 새로 센다.
+    assert!(l.tier_wait(1, 1, now));
+}

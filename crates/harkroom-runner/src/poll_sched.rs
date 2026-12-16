@@ -161,6 +161,8 @@ pub struct RunnerScheduler {
     running: Arc<Running>,
     /// `drain` 이 기다리는 시한(security nit — `TurnEnded` 를 빠뜨리는 길이 생겨도 러너가 물러나지 못하고 걸리지 않게).
     drain_limit: std::time::Duration,
+    /// 장부와 같은 시계(ms). 없으면 묵은 기다림 줄을 걷지 않는다.
+    clock: Option<fn() -> u64>,
 }
 
 impl RunnerScheduler {
@@ -176,7 +178,14 @@ impl RunnerScheduler {
             launcher: Mutex::new(launcher),
             running,
             drain_limit: DRAIN_LIMIT_DEFAULT,
+            clock: None,
         }
+    }
+
+    /// 장부가 쓰는 것과 같은 시계를 준다 — 빈 폴에서 묵은 기다림 줄을 걷는 데 쓴다.
+    pub fn with_clock(mut self, clock: fn() -> u64) -> Self {
+        self.clock = Some(clock);
+        self
     }
 
     /// 물러날 때 기다릴 시한(턴 시한 + 여유로 준다).
@@ -210,6 +219,15 @@ impl Scheduler for RunnerScheduler {
     }
     fn done_entries(&self) -> Vec<i64> {
         self.ledger().done_entries()
+    }
+    fn sweep_orphans(&self) {
+        let Some(clock) = self.clock else { return };
+        let n = self.ledger().sweep_orphans(clock());
+        if n > 0 {
+            eprintln!(
+                "[main] 묵은 기다림 줄 {n}개를 걷었다 — 빈 폴인데 남아 있었다(다른 기기가 끝낸 항목)"
+            );
+        }
     }
     fn idle(&self) -> bool {
         // 도는 턴 수를 먼저 본다 — 띄우는 중인 턴은 장부보다 여기에 먼저 잡힌다.

@@ -328,6 +328,8 @@ pub trait Scheduler {
     fn idle(&self) -> bool {
         false
     }
+    /// 빈 폴마다 한 번 — 다른 기기가 끝내 폴이 더 주지 않는 기다림 줄을 걷는다(장부 `sweep_orphans`). 기본은 아무것도 안 한다.
+    fn sweep_orphans(&self) {}
 }
 
 /// 루프 밖의 손잡이들.
@@ -468,6 +470,8 @@ impl PollLoop {
             if self.consider_stop_request(at.as_deref()) {
                 return Ok(0);
             }
+            // 빈 폴 = 서버에 안 읽은 것이 없다. 남아 있는 묵은 기다림 줄은 다른 기기가 끝낸 것이라 걷는다(아래 idle 판정 앞).
+            sched.sweep_orphans();
             // 「작업 하나」 러너(I1b) — 서버에 안 읽은 것이 없고(빈 폴), 이 러너만 아는 일도 없고, 터미널도 닫혀 있으면 물러난다.
             // 미룬·막힌 항목은 안 읽힌 채라 폴이 비지 않는다 — 이 자리에 오지 않는다.
             if let Some(busy) = &self.one_job_busy

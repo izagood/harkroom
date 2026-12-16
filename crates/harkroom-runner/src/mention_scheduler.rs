@@ -34,6 +34,8 @@ pub const TIER_WAIT_RETRY_MS: u64 = 60_000;
 pub const TIER_WAIT_MAX_MS: u64 = 2 * 60 * 60 * 1000;
 /// 임대를 다시 묻는 상한(서버 `LEASE_REISSUE_STALE_MS` 6분 + 폴·재시도 간격).
 pub const LEASE_WAIT_MAX_MS: u64 = 8 * 60_000;
+/// 빈 폴에서, 다시 물을 시각이 이만큼 지난 기다림 줄은 다른 기기가 끝낸 것으로 보고 걷는다([`crate::mention_ledger::Ledger::sweep_orphans`]).
+pub const ORPHAN_WAIT_MS: u64 = 5 * 60_000;
 /// 한 멘션을 관문 때문에 접어 다시 띄우는 횟수 상한(#1047 security F1 안전판).
 pub const GATE_REQUEUE_MAX: u32 = 5;
 
