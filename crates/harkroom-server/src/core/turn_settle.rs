@@ -152,6 +152,11 @@ async fn closed_wakes(
     Ok(())
 }
 
+/// 위임 글의 `meta.delegation.assigned` — 그 글로 일을 받은 담당 계정 id 전부. 글을 세울 때 서버가 한 번 적고, 의무가
+/// 닫히거나 대체돼도 **다시 쓰지 않는다**([`SYNC_OPEN_SQL`] 은 `open` 칸만 고친다). 도는 턴이 「이 턴을 띄운 글이 나에게 건
+/// 위임이었나」를 닫힌 뒤에도 알 수 있게 하는 칸이다 — 지금 열려 있는지는 `open` 이 말한다. 이 칸이 없는 옛 글은 그대로 둔다.
+pub(crate) const ASSIGNED_KEY: &str = "assigned";
+
 /// 위임 글의 `meta.delegation.open` 을 **지금 미결인 담당**(`outcome is null`)으로 다시 쓴다 — 의무를 닫는 길은 모두 여기를 지난다
 /// (결과 글·기한·중단 = [`notify_if_settled`], 넘긴 쪽이 닫음·새 위임으로 대체·나이·idle = [`sync_open_announce`]).
 /// 화면의 대기 사슬과 스레드 머리의 `openAskLinks` 가 이 값을 읽는다. 같은 글에 묶인 위임을 함께 세고, 담당 집합이 같으면
@@ -497,6 +502,9 @@ mod tests {
         let s = sql();
         assert!(s.as_delegate.contains("for update of d"));
         assert!(SYNC_OPEN_SQL.contains("'{delegation,open}'"));
+        // 닫는 길은 `open` 칸만 고친다 — 세울 때 적은 담당 칸(`assigned`)은 건드리지 않는다.
+        assert!(!SYNC_OPEN_SQL.contains(ASSIGNED_KEY));
+        assert_eq!(SYNC_OPEN_SQL.matches("jsonb_set(").count(), 1);
         assert!(SYNC_OPEN_SQL.contains("filter (where i.outcome is null)"));
         assert!(SYNC_OPEN_SQL.contains("returning m.id::text"));
         assert!(s.inbox.contains("'delegation_done'"));

@@ -554,6 +554,10 @@ async fn write(
     let mut delegation = serde_json::Map::new();
     delegation.insert("to".into(), Value::from(delegated.clone()));
     delegation.insert("open".into(), Value::from(delegate_ids.clone()));
+    delegation.insert(
+        crate::core::turn_settle::ASSIGNED_KEY.into(),
+        Value::from(delegate_ids.clone()),
+    );
     delegation.insert("unreachable".into(), Value::from(unreachable.clone()));
     let mut meta = serde_json::Map::new();
     meta.insert("kind".into(), Value::from("delegation"));
