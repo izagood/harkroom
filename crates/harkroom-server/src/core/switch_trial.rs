@@ -376,6 +376,30 @@ const CLAIM_BASIS_SCRIPT: &str = "Records only - no lease is refused or changed.
 If a device that runs the test agent as a pool agent is available, make at least one of the calls land there so a `held` line can be compared with the others. \
 Only lines whose read succeeded (`read = true`) count - a `read_failed` line does not. After closing, read the `lease.claim_basis` lines of the test agent: none should be `read_failed`.";
 
+/// V8(`HARKROOM_DELEGATION_QUEUE=on`)의 통과 조건 — 시험 계정이 담당인 의무에서 ① 단계가 다른 새 부름이 앞 의무를 **열어 뒀고**
+/// (`detail.queue = kept`) ② 같은 단계의 새 부름은 앞 의무를 **대체했다**(`replaced`). 둘 다 봐야 「같은 단계일 때만 대체」가 선다.
+const DELEGATION_QUEUE_ON: &[Criterion] = &[
+    Criterion {
+        name: "other_step_duty_kept_open",
+        kind: super::delegation_queue::KIND_DELEGATION_QUEUE,
+        detail: Some(("queue", "kept")),
+        min: 1,
+    },
+    Criterion {
+        name: "same_step_duty_replaced",
+        kind: super::delegation_queue::KIND_DELEGATION_QUEUE,
+        detail: Some(("queue", "replaced")),
+        min: 1,
+    },
+];
+
+const DELEGATION_QUEUE_SCRIPT: &str = "Before opening: the server log must show the delegation queue record is ready (without its grants nothing is recorded and the trial cannot pass), \
+and the test thread needs a plan with two steps. The test agent is the assignee - the caller is another agent that may call it. \
+1) Hand the test agent a task for step one (expecting a report) and tell it not to report yet. \
+2) While that duty is open, hand it a task for step two in the same thread - the first duty must stay open (`kept`). \
+3) Hand it another task for step two - the earlier step-two duty must be replaced (`replaced`). \
+After the verdict, close the duties left open by hand.";
+
 /// V10d(`HARKROOM_LEASE_HANDOVER=on`)의 통과 조건 — 시험 계정의 턴 하나를 기기 A 에서 B 로 넘기며 ① A 의 박동이 아직 신선할 때
 /// B 는 기다리라는 답을 받았고(`held`) ② 끊긴 뒤 B 가 임대를 받았고(`handed`) ③ 돌아온 A 가 「넘어갔다」는 답을 받았다(`told`).
 /// ③은 서버가 알린 것까지다 — A 의 턴이 실패 글 없이 접혔는가는 스레드에서 눈으로 본다([`super::turn_lease::note_handover`]).
@@ -467,6 +491,24 @@ const NO_AGENT_REPLY_WAKE_ON: &[Criterion] = &[
     },
 ];
 
+/// R2(`HARKROOM_WAKE_REDELIVER=on`)의 통과 조건 — 시험 계정에게 간 깨움이 받았다는 답 뒤에도 턴 임대 없이 남아 한 번 되돌려졌다
+/// ([`super::wake_redeliver::event`] 의 `outcome = resent`) — 그리고 되돌린 깨움에 턴 임대가 **정확히 하나** 섰다
+/// ([`super::wake_redeliver::follow_event`] 의 `leases = 1`, `turned` 줄에만 이 값이 실린다: 임대가 처음 보인 뒤 한 창을 더 본 수다).
+const WAKE_REDELIVER_ON: &[Criterion] = &[
+    Criterion {
+        name: "missed_wake_resent",
+        kind: super::wake_redeliver::KIND_WAKE_REDELIVER,
+        detail: Some(("outcome", "resent")),
+        min: 1,
+    },
+    Criterion {
+        name: "resent_wake_got_one_turn_lease",
+        kind: super::wake_redeliver::KIND_WAKE_REDELIVER,
+        detail: Some(("leases", "1")),
+        min: 1,
+    },
+];
+
 const NO_AGENT_REPLY_WAKE_SHADOW_SCRIPT: &str = "Records only - every wake still happens. The test agent starts a new thread in the test channel by calling a second agent \
 (a notify-only call, so the test agent owns the thread head and the second agent may answer it). The second agent posts one plain reply in that thread. \
 The line is recorded for the test agent as the thread owner; the test agent is woken as before and may simply end that turn.";
@@ -476,6 +518,14 @@ const NO_AGENT_REPLY_WAKE_ON_SCRIPT: &str = "The test agent starts a new thread 
 1) posts one plain reply - the test agent must NOT be woken by it (dropped), then \
 2) posts a report (`message.report`) - with no duty behind it the test agent must still be woken (kept). \
 Both lines are recorded for the test agent as the thread owner. Replies written by a person and threads opened by a person are not touched and are not counted.";
+
+const WAKE_REDELIVER_SCRIPT: &str = "Before opening: wake delivery is on at startup (no `wake redeliver off` line) and measurements are recorded. \
+The test agent must be assigned to a device whose operator is connected and answers wake frames, while nothing on that device will start its turn: \
+no runner for the test agent is running and the device is not set to start one on a wake (for example, the agent is not a pool agent there and its runner has been stopped). \
+1) Call the test agent once in a new test thread and leave it alone - about two minutes after the call the server must put that wake back and send the frame again. \
+2) Then start the test agent's runner and let the turn run. About 90 seconds after its turn lease first appears the server writes one `turned` line \
+with the number of turn leases issued for that call (`leases`) - the trial passes only on `leases = 1`. Also check by eye that the thread got exactly one turn \
+(one answer, no second run), and stop the trial by hand if a second turn appears. A wake whose thread or agent is already running a turn is treated as queued and is never put back, so do not run anything else for the test agent during the trial.";
 
 /// 시험할 수 있는 (스위치, 값)의 통과 조건.
 /// 줄을 더할 때는 `key` 가 등록부에 있고 `target` 이 받는 값이고 조건이 하나 이상이어야 한다(시험이 본다) — 그리고 그 스위치를
@@ -560,6 +610,13 @@ pub const SPECS: &[Spec] = &[
         script: PLAN_HOLD_MARKS_SCRIPT,
     },
     Spec {
+        key: switches::WAKE_REDELIVER.key,
+        target: "on",
+        criteria: WAKE_REDELIVER_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: WAKE_REDELIVER_SCRIPT,
+    },
+    Spec {
         key: switches::CANCEL_DOWN.key,
         target: "on",
         criteria: CANCEL_DOWN_ON,
@@ -572,6 +629,13 @@ pub const SPECS: &[Spec] = &[
         criteria: TIER_WAIT_QUIET_ON,
         deadline_secs: PERSON_DEADLINE_SECS,
         script: TIER_WAIT_QUIET_SCRIPT,
+    },
+    Spec {
+        key: switches::DELEGATION_QUEUE.key,
+        target: "on",
+        criteria: DELEGATION_QUEUE_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: DELEGATION_QUEUE_SCRIPT,
     },
     Spec {
         key: switches::CLAIM_BASIS.key,
