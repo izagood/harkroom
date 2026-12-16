@@ -1436,6 +1436,14 @@ class StringsKo implements Strings {
   @override
   String get loopStallCloseHint => '담당을 깨우지 않고 이 스레드의 작업을 닫습니다';
   @override
+  String get loopStallRedirect => '방향 바꿈';
+  @override
+  String get loopStallRedirectHint => '일은 닫지 않습니다. 담당이 무엇을 바꿀지 카드로 묻습니다';
+  @override
+  String get loopStallWrapUp => '그만두기';
+  @override
+  String get loopStallWrapUpHint => '담당이 실패 보고로 이 일을 닫고 넘긴 쪽에 알립니다';
+  @override
   String get pastRunSummary => '지난 예약·확인 {n}줄 · {range}';
   @override
   String get pastRunExpand => '{name} 지난 예약·확인 {n}줄, 펼치기';

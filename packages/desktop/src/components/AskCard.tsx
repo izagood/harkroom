@@ -9,6 +9,7 @@ import { cardContextText, MandateLineBody, readCardSource, requestTargetOf, type
 import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
 import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
+import { stallChoiceText } from '../lib/stallChoice';
 import { useDecideCheck } from './useDecideCheck';
 import { serverCardClose } from '../lib/cardClose';
 import { askHoldable } from '../lib/askHold';
@@ -45,10 +46,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const stall = readLoopStall(message.meta);
   const loopStall = stall !== null;
   // 회차 상한 카드의 [계속]은 회차를 0 으로 돌린다 — 그 뜻을 이름에 적는다.
-  const stallLabel = (o: { id: string }): string | null =>
-    loopStall && o.id === 'continue' && stall?.cap ? t('ask.loopStall.capContinue')
-      : loopStall && (o.id === 'continue' || o.id === 'close') ? t(`ask.loopStall.${o.id}` as const) : null;
-  const stallHint = (o: { id: string }): string | null => (loopStall && o.id === 'close' ? t('ask.loopStall.closeHint') : null);
+  const stallLabel = (o: { id: string }): string | null => stallChoiceText(message.meta, o.id, t)?.label ?? null;
+  const stallHint = (o: { id: string }): string | null => stallChoiceText(message.meta, o.id, t)?.hint ?? null;
   const myId = useActiveStore((s) => s.me?.id ?? null);
   // 이름 쪽만 구독한다 — 상태·아바타 이벤트에 행마다 다시 그려지지 않도록(`lib/accountNames`).
   const accounts = useActiveStore(selectAccountNames);

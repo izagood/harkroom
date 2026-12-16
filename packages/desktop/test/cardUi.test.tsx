@@ -170,8 +170,17 @@ describe('server tiers', () => {
     expect(screen.getByTestId('ask-loop-stall-goal').getAttribute('href')).toBe(`harkroom://message/${goal}`);
     const hints = screen.getAllByTestId('card-choice-option-hint');
     expect(hints).toHaveLength(1);
-    expect(screen.getAllByTestId('card-choice')[1]!.textContent).toContain('closes this with a failure report');
+    // 멈춤 카드의 이름·설명은 선택지 id 로 앱 사전에서 찾는다 — 서버 글자(한국어 고정)가 아니다.
+    expect(screen.getAllByTestId('card-choice')[0]!.textContent).toBe('Continue — re-check');
+    expect(screen.getAllByTestId('card-choice')[1]!.textContent).toContain('Stop this work');
+    expect(screen.getAllByTestId('card-choice')[1]!.textContent).toContain('closes this work with a failure report');
     unmount();
+    // [방향 바꿈] — 서버 이름·설명이 한국어여도 앱 언어로 보이고, 모르는 id 는 서버 글자 그대로다.
+    const redirectMeta = { ...stallMeta, ask: { ...stallMeta.ask, options: [{ id: 'redirect', label: '방향 바꿈', hint: '일은 닫지 않는다' }, { id: 'later', label: '서버 글자' }] } };
+    const r1 = render(<CardUi ui={stallTree} origin="server_choice" message={msg({ meta: redirectMeta })} deps={deps()} fallback={null} />);
+    expect(screen.getAllByTestId('card-choice')[0]!.textContent).toBe('Change directionKeeps the work open — the agent asks you what to change');
+    expect(screen.getAllByTestId('card-choice')[1]!.textContent).toBe('Wrap up');
+    r1.unmount();
     // 뿌리 작업 카드의 [목적 닫기]는 서버 설명이 없다 — 앱 문구로 채운다. 보통 선택 카드에는 멈춤 줄이 없다.
     const rootMeta = { ...stallMeta, ask: { ...stallMeta.ask, options: [{ id: 'continue', label: 'Continue' }, { id: 'close', label: 'Close' }] }, loopStall: { workId: 'w1', round: 3, idle: 3, reason: 'no_progress' } };
     const r2 = render(<CardUi ui={stallTree} origin="server_choice" message={msg({ meta: rootMeta })} deps={deps()} fallback={null} />);

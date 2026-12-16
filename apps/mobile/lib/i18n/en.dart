@@ -1436,6 +1436,14 @@ class StringsEn implements Strings {
   @override
   String get loopStallCloseHint => "Closes this thread's work without waking the agent";
   @override
+  String get loopStallRedirect => 'Change direction';
+  @override
+  String get loopStallRedirectHint => 'Keeps the work open — the agent asks you what to change';
+  @override
+  String get loopStallWrapUp => 'Stop this work';
+  @override
+  String get loopStallWrapUpHint => 'The agent closes this work with a failure report and tells whoever handed it off';
+  @override
   String get pastRunSummary => 'Past checks {n} · {range}';
   @override
   String get pastRunExpand => '{name}: {n} past checks, expand';

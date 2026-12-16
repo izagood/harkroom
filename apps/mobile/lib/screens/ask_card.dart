@@ -5,6 +5,7 @@ import '../api/ask.dart';
 import '../api/agent_meta.dart';
 import '../api/models.dart';
 import '../api/permission_card.dart';
+import '../a2ui/stall_choice.dart';
 import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
@@ -308,7 +309,7 @@ class _AskCardState extends State<AskCard> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Align(alignment: Alignment.centerLeft, child: Text(_optionLabel(t, o, stall))),
-                          if (_optionHint(t, o, loopStall) case final hint?)
+                          if (_optionHint(t, o, stall) case final hint?)
                             Align(
                               alignment: Alignment.centerLeft,
                               child: Text(hint, style: theme.textTheme.bodySmall),
@@ -728,17 +729,9 @@ class _AskCardState extends State<AskCard> {
     return null;
   }
 
-  static String _optionLabel(Strings t, AskOption o, LoopStall? stall) => stall == null
-      ? o.label
-      : switch (o.id) {
-          // 회차 상한 카드의 [계속]은 회차를 0 으로 돌린다 — 그 뜻을 이름에 적는다.
-          'continue' => stall.cap ? t.loopStallCapContinue : t.loopStallContinue,
-          'close' => t.loopStallClose,
-          _ => o.label,
-        };
+  static String _optionLabel(Strings t, AskOption o, LoopStall? stall) => stallChoiceText(t, stall, o.id)?.label ?? o.label;
 
-  static String? _optionHint(Strings t, AskOption o, bool loopStall) =>
-      loopStall && o.id == 'close' ? t.loopStallCloseHint : o.hint;
+  static String? _optionHint(Strings t, AskOption o, LoopStall? stall) => stallChoiceText(t, stall, o.id)?.hint ?? o.hint;
 }
 
 /// #1713 designer nit 1: 「7일」을 박지 않고 기한을 쓴다 — 살아 있으면 「{MM/DD}까지 허락함」, 지났으면 「7일 허락 끝남」. 데스크톱과 같은 꼴.
