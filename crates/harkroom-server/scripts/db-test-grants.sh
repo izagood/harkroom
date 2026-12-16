@@ -140,6 +140,8 @@ WORK_GRANTS=(
   'insert on work_event'
   'usage on sequence work_event_id_seq'
 )
+# V9a 작업별 비용 합산(`core/work_cost.rs` WORK_COST_WRITE_PRIVILEGES) — 장부·합계 표. 원본 표 읽기는 기본 select.
+WORK_COST_GRANTS=("${WORK_GRANTS[@]}" 'insert, update on work_cost_turn' 'insert, update on work_cost')
 # CL-9 N5 — 글을 일에 붙이기(`core/message_work.rs` WORK_ID_WRITE_PRIVILEGES) + 위임 작업 행(WORK_GRANTS)을 글 쓰기 tx 에서.
 # 글 쓰기 자체는 아래 줄들(부름이 쓰는 표)이 덮는다.
 MESSAGE_WORK_ID_GRANTS=("${WORK_GRANTS[@]}" 'insert (work_id), update (work_id) on message')
@@ -224,7 +226,7 @@ grants_for() {
     claim_seed) echo CLAIM_SEED_GRANTS ;;
     hook_debounce) echo HOOK_DEBOUNCE_GRANTS ;;
     thread_status) echo THREAD_STATUS_GRANTS ;;
-    work) echo WORK_GRANTS ;;
+    work) echo WORK_COST_GRANTS ;;
     work_shadow) echo WORK_GRANTS ;;
     message_work_id) echo MESSAGE_WORK_ID_GRANTS ;;
     work_claim) echo WORK_CLAIM_GRANTS ;;

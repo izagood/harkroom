@@ -1146,7 +1146,10 @@ pub async fn judge_late(
         if let Some(case) = late {
             p["late"] = Value::from(case);
         }
-        work::append_event(pool, &t.work_id, EVENT_TURN_JUDGED, Some(agent_id), &p).await?;
+        let event_id =
+            work::append_event(pool, &t.work_id, EVENT_TURN_JUDGED, Some(agent_id), &p).await?;
+        // V9a — 이 임대를 그 작업의 비용 장부에 잇는다(켜져 있을 때만, 실패는 삼킨다).
+        super::work_cost::judged(lease_id, &t.work_id, event_id).await;
         // I2d — 닫지 않은 뿌리가 `running` 이면 `waiting` 으로(스위치 `HARKROOM_WORK_RUN`). 닫는 길과는 따로다.
         if t.root && !judged.closed && super::work_run::running_on() {
             super::work_run::turn_waits(
