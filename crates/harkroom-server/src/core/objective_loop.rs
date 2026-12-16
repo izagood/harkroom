@@ -381,6 +381,98 @@ pub fn card_due(r: Round, told: bool, open: bool) -> bool {
     r.idle >= CARD_IDLE && told && !open
 }
 
+/// 신호 C — 예약만 되거는 고리를 사다리에 올리기 시작하는 연속 횟수. 예약으로 깬 턴이 지문 그대로 예약만 다시 건 것이
+/// 이 횟수째부터 진전 없는 회차로 센다.
+pub const WAKE_LOOP_FROM: i32 = 4;
+/// 예약만 되걸고 끝난 턴마다 남기는 작업 사건 — payload `n`(연속 횟수)·`mark`(그때 지문)·`as`([`WakeLoop::as_str`]).
+pub const EVENT_WAKE_ONLY: &str = "loop.wake_only";
+
+/// 그 에이전트에게 신호 C 가 켜져 있는가와 그 값의 출처(시험 범위 값인가) — `agent` 는 서버가 아는 주체(임대의 에이전트)다.
+pub fn wake_loop_for(agent: &str) -> (bool, bool) {
+    let r = super::switches::read_traced(&super::switches::WAKE_LOOP_LADDER, Some(agent));
+    (r.value == "on", r.trial)
+}
+
+/// [`WAKE_LOOP_SQL`] 이 읽은 것.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeFacts {
+    /// 이 턴을 깨운 글이 예약 대기 줄이다.
+    pub woke_by_wake: bool,
+    /// 이 턴을 깨운 줄이나 지금 걸린 예약이 감시(`watch`)다.
+    pub watch: bool,
+    /// 이 턴을 깨운 줄이나 지금 걸린 예약이 한도 대기다.
+    pub quota: bool,
+    /// 지난 [`EVENT_WAKE_ONLY`] 의 연속 횟수와 지문 — 없으면 처음이다.
+    pub last: Option<(i32, String)>,
+    /// 지난 [`EVENT_WAKE_ONLY`] 뒤(없으면 작업이 선 뒤) 그 스레드에 사람 글이 있다.
+    pub human_since: bool,
+}
+
+/// 예약만 되건 턴 하나의 갈래.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeLoop {
+    /// 세기만 했다 — 아직 [`WAKE_LOOP_FROM`] 번째 앞이다.
+    Counted,
+    /// 감시 예약이라 올리지 않는다(횟수는 센다).
+    Watch,
+    /// PR 감시가 걸린 일이라 올리지 않는다(횟수는 센다).
+    PrWatch,
+    /// 사다리에 올린다.
+    Ladder,
+}
+
+impl WakeLoop {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WakeLoop::Counted => "counted",
+            WakeLoop::Watch => "watch",
+            WakeLoop::PrWatch => "pr_watch",
+            WakeLoop::Ladder => "ladder",
+        }
+    }
+}
+
+/// 예약만 되건 턴 → (갈래, 연속 횟수)(순수). 예약으로 깬 턴이 아니거나 한도 대기면 고리가 아니다(`None`).
+/// 사람 글이 있었거나 지문이 지난번과 다르면 1 부터 다시 센다 — 그 턴 자체는 「지문 그대로」의 첫 번째다.
+pub fn wake_loop(f: &WakeFacts, pr_watch: bool, mark: &str) -> Option<(WakeLoop, i32)> {
+    if !f.woke_by_wake || f.quota {
+        return None;
+    }
+    let n = match &f.last {
+        Some((n, m)) if !f.human_since && m == mark => n.saturating_add(1),
+        _ => 1,
+    };
+    let kind = if f.watch {
+        WakeLoop::Watch
+    } else if pr_watch {
+        WakeLoop::PrWatch
+    } else if n >= WAKE_LOOP_FROM {
+        WakeLoop::Ladder
+    } else {
+        WakeLoop::Counted
+    };
+    Some((kind, n))
+}
+
+/// 신호 C 의 회차(순수) — 고리로 사다리에 오른 턴은 지문이 [`WAKE_LOOP_FROM`] 번 그대로였던 것이다. 저장된 지문(`loop_mark`)이
+/// 오래된 다시 부름의 것이라 「바뀜」으로 읽혀도 진전 없는 첫 회차로 센다. 사람 글 회차(1 부터 다시)와 이미 그대로인 회차는 그대로 둔다.
+pub fn held_round(s: &State, r: Round) -> Round {
+    if s.human_since || !r.changed {
+        r
+    } else {
+        Round {
+            idle: LEAD_IDLE,
+            changed: false,
+            ..r
+        }
+    }
+}
+
+/// 예약만 되건 턴의 재료 — `$1` 작업, `$2` 담당, `$3` 이 턴을 깨운 글. 그 담당의 작업이 아니면 0줄.
+/// 돌려주는 칸: 깨운 글이 예약 대기 줄인가, 감시인가(깨운 줄 또는 그 스레드에 걸린 그 담당의 예약), 한도 대기인가(같은 둘),
+/// 지난 [`EVENT_WAKE_ONLY`] 의 횟수·지문, 그 사건 뒤 사람 글이 있는가.
+pub const WAKE_LOOP_SQL: &str = "with last as (        select e.created_at, (e.payload->>'n')::int4 as n, e.payload->>'mark' as mark from work_event e         where e.work_id = $1::uuid and e.kind = 'loop.wake_only' order by e.created_at desc, e.id desc limit 1      ), pend as (        select km.meta->'wake' as wake from agent_wake k join message km on km.id = k.message_id          join work w on w.id = $1::uuid         where k.account_id = w.assignee_account_id and k.fired_at is null and k.canceled_at is null           and coalesce(km.thread_root_id, km.id) = w.thread_root_id        union all        select c.meta->'wake' from message c where c.id = $3::uuid and c.meta ? 'wake'      )      select exists (select 1 from message c where c.id = $3::uuid and c.meta ? 'wake'),             exists (select 1 from pend where wake->>'watch' = 'true'),             exists (select 1 from pend where wake ? 'quotaWait'),             (select n from last), (select mark from last),             exists (select 1 from message hm join account ha on ha.id = hm.author_id                      where hm.thread_root_id = w.thread_root_id and ha.kind = 'human' and hm.deleted_at is null                        and hm.kind = 'user' and hm.created_at > coalesce((select created_at from last), w.created_at))        from work w where w.id = $1::uuid and w.assignee_account_id = $2::uuid";
+
 /// 멈춤의 갈래 — 뿌리 작업이면 사람 카드, 위임받은 작업이면 카드 없이.
 pub fn stall_step(root: bool) -> Step {
     Step::Stall(if root { "card" } else { "delegated" })
@@ -621,6 +713,14 @@ pub fn traced(
     e
 }
 
+/// 신호 C 의 시험 표지(순수) — 고리를 센 줄이고 그 스위치 값이 시험 범위 값이면 붙인다.
+pub fn wake_loop_traced(mut e: measure::Event, trial: bool) -> measure::Event {
+    if trial && let Some(Value::Object(d)) = e.detail.as_mut() {
+        d.insert(super::switch_trial::TRIAL_MARK.to_owned(), json!(true));
+    }
+    e
+}
+
 /// 저장된 지문(`work.loop_mark`) → (스레드 지문, 일 단위 지문). 옛 값은 스레드 지문 하나뿐이다 — 일 단위 쪽은 없다(첫 회차는 진전).
 pub fn split_mark(stored: Option<&str>) -> (Option<&str>, Option<&str>) {
     match stored {
@@ -820,6 +920,7 @@ pub async fn claim(
     lease_id: &str,
     stall: Option<bool>,
     undisposed: bool,
+    wake_loop: bool,
 ) -> sqlx::Result<Option<(State, Result<Round, Step>)>> {
     let mut tx = pool.begin().await?;
     let row: Option<StateRow> = sqlx::query_as(STATE_LOCKED_SQL)
@@ -834,7 +935,9 @@ pub async fn claim(
     let workdir = super::workdir_note::get(lease_id);
     // 두 스위치는 그 임대의 에이전트에게 유효한 값으로 읽는다(시험 범위 값은 시험 계정에게만 보인다).
     let scope_now = scope_for(agent_id).0;
-    let by_mark = plan_scoped(&s, undisposed, scope_now);
+    // 신호 C — 예약만 되거는 고리의 회차는 걸린 예약을 보고 물러나지 않고(그 예약이 고리다), 지문이 그대로였던 회차로 센다.
+    let by_mark = plan_scoped(&s, undisposed || wake_loop, scope_now)
+        .map(|r| if wake_loop { held_round(&s, r) } else { r });
     let planned =
         by_mark.map(|r| with_workdir(r, workdir, super::workdir_note::on_for(agent_id).0));
     if let (Ok(r), Some(root)) = (planned, stall)
@@ -895,6 +998,7 @@ pub async fn claim(
             // 전/후 비교에서 거를 두 칸: 사람 글 회차(두 범위가 함께 참이 된다)와, 견줄 일 단위 지문이 없던 회차
             // (첫 회차·옛 꼴 지문 — `changedWork` 가 무조건 참이다).
             "humanSince": s.human_since, "hadWorkMark": had_work_mark(&s),
+            "wakeLoop": wake_loop,
         });
         sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
             .bind(work_id)
@@ -1054,6 +1158,11 @@ pub async fn post_card(
         Card::Root => stall::card_meta(work_id, s.round, idle),
         Card::Delegated => stall::delegated_card_meta(work_id, s.round, idle),
     };
+    // V2 — 「방향 바꿈」 선택지. 스위치가 꺼져 있으면 카드는 전과 같다.
+    if stall::redirect_for(agent).0 {
+        body = format!("{body} · {}", stall::redirect_tail());
+        meta = stall::with_redirect(meta);
+    }
     // V7 — 까닭 한 줄. 스위치가 꺼져 있으면 카드는 전과 같다. 마지막 진전 시각을 못 읽으면 까닭만 싣는다.
     if super::plan_hold_marks::on_for(Some(agent)).0 {
         let reason = match card {
@@ -1130,6 +1239,8 @@ pub struct Noted {
     /// 사다리(V2)가 이 턴 끝에서 한 일 — `lead`(위임자에게 처음 알림)·`lead_again`(앞 구간에 이어 다시 알림)·`card`(사람 카드)·
     /// `quota`(한도 대기를 기다림으로 읽음). 사다리가 꺼져 있거나 아무것도 안 했으면 `None`.
     pub ladder: Option<&'static str>,
+    /// 신호 C — 예약만 되건 턴이면 그 갈래와 연속 횟수(측정 줄의 `wakeLoop`·`wakeLoopN`). 꺼져 있거나 고리가 아니면 `None`.
+    pub wake_loop: Option<(WakeLoop, i32)>,
 }
 
 /// 한 회차에서 본 진전(순수 값) — 범위 스위치와 무관하게 둘 다 잰 것([`changed_both`])과 작업 폴더 칸.
@@ -1200,6 +1311,7 @@ pub fn event(agent_id: &str, lease_id: &str, j: &Judged, n: Noted, on: bool) -> 
             "declared": j.declared.map(Objective::as_str), "capable": j.capable,
             "root": j.target.as_ref().map(|t| t.root), "posted": n.posted,
             "ladder": n.ladder,
+            "wakeLoop": n.wake_loop.map(|w| w.0.as_str()), "wakeLoopN": n.wake_loop.map(|w| w.1),
         })),
     }
 }
@@ -1280,6 +1392,7 @@ pub async fn run_opts(
             posted,
             seen: None,
             ladder: (step == Step::Wait("quota")).then_some("quota"),
+            wake_loop: None,
         }))
     };
     let rung = |n: sqlx::Result<Option<Noted>>, ladder: Option<&'static str>| {
@@ -1296,6 +1409,22 @@ pub async fn run_opts(
             })
         })
     };
+    // 신호 C — 예약이 걸린 채 끝난 턴. 켜져 있고 사건을 적을 수 있을 때만(`on` + 멈춤 권한) 고리인지 센다.
+    if step == Step::Wait("wake")
+        && stall
+        && let Some(st) = post
+        && wake_loop_for(agent_id).0
+    {
+        match wake_only(
+            st, &t.work_id, t.root, notice, agent_id, lease_id, j, h.pr_watch,
+        )
+        .await
+        {
+            Ok(Some(n)) => return Ok(Some(n)),
+            Ok(None) => {}
+            Err(e) => eprintln!("objective loop: wake loop skipped ({})", kind_of(&e)),
+        }
+    }
     if !matches!(step, Step::Recall(_)) {
         return noted(step, None, None);
     }
@@ -1315,6 +1444,7 @@ pub async fn run_opts(
         lease_id,
         stall.then_some(t.root),
         !undisposed.is_empty(),
+        false,
     )
     .await?
     {
@@ -1396,6 +1526,120 @@ pub async fn run_opts(
     }
 }
 
+/// 신호 C — 예약이 걸린 채 끝난 턴이 「예약만 되거는 고리」인지 세고, [`WAKE_LOOP_FROM`] 번째부터 사다리에 올린다.
+/// 고리가 아니면(예약으로 깬 턴이 아니다·한도 대기) `None` — 부르는 쪽이 전처럼 기다림으로 적는다.
+/// - 턴마다 [`EVENT_WAKE_ONLY`] 사건 한 줄(횟수·지문·갈래)을 남긴다. 감시 예약·PR 감시가 걸린 일은 세기만 한다.
+/// - 올리는 회차는 **다시 부르지 않는다** — 담당이 건 예약이 이미 그 턴을 깨운다. 회차 칸만 올리고([`claim`] 의 `wake_loop`),
+///   사다리 스위치([`ladder_for`])가 켜진 에이전트면 위임자 알림·사람 카드를 사다리 그대로 세운다. 꺼져 있으면 세기만 한다.
+/// - 카드를 못 세우면 같은 회차로 다시 부른다([`card_or_recall`]) — 카드도 알림도 없이 남지 않게.
+#[allow(clippy::too_many_arguments)]
+async fn wake_only(
+    st: &PostState,
+    work_id: &str,
+    root: bool,
+    notice: bool,
+    agent_id: &str,
+    lease_id: &str,
+    j: &Judged,
+    pr_watch: bool,
+) -> sqlx::Result<Option<Noted>> {
+    let Some(s) = peek(&st.write, work_id, agent_id).await? else {
+        return Ok(None);
+    };
+    if s.closed || s.plan_closed {
+        return Ok(None);
+    }
+    type Row = (bool, bool, bool, Option<i32>, Option<String>, bool);
+    let row: Option<Row> = sqlx::query_as(WAKE_LOOP_SQL)
+        .bind(work_id)
+        .bind(agent_id)
+        .bind(&j.cause_message_id)
+        .fetch_optional(&st.write)
+        .await?;
+    let Some((woke_by_wake, watch, quota, n, mark, human_since)) = row else {
+        return Ok(None);
+    };
+    let facts = WakeFacts {
+        woke_by_wake,
+        watch,
+        quota,
+        last: n.zip(mark),
+        human_since,
+    };
+    let scope_now = scope_for(agent_id).0;
+    let mark_now = match scope_now {
+        Scope::Thread => s.mark.as_str(),
+        Scope::Work => s.mark_work.as_str(),
+    };
+    let Some((kind, n)) = wake_loop(&facts, pr_watch, mark_now) else {
+        return Ok(None);
+    };
+    // 사다리가 꺼진 에이전트의 고리는 세기만 한다 — 올릴 사다리가 없다.
+    let kind = if kind == WakeLoop::Ladder && !ladder_for(agent_id).0 {
+        WakeLoop::Counted
+    } else {
+        kind
+    };
+    let p = json!({ "n": n, "mark": mark_now, "as": kind.as_str(), "leaseId": lease_id });
+    sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
+        .bind(work_id)
+        .bind(EVENT_WAKE_ONLY)
+        .bind(p.to_string())
+        .execute(&st.write)
+        .await?;
+    let waiting = |round, ladder| Noted {
+        step: Step::Wait("wake"),
+        round,
+        posted: None,
+        seen: None,
+        ladder,
+        wake_loop: Some((kind, n)),
+    };
+    if kind != WakeLoop::Ladder {
+        return Ok(Some(waiting(None, None)));
+    }
+    match claim(
+        &st.write,
+        work_id,
+        agent_id,
+        lease_id,
+        Some(root),
+        false,
+        true,
+    )
+    .await?
+    {
+        Some((s, Err(Step::Stall(why)))) => {
+            let card = if root { Card::Root } else { Card::Delegated };
+            let r = held_round(&s, stalled_round(&s, agent_id));
+            let posted =
+                card_or_recall(st, &j.thread_root_id, agent_id, work_id, &s, r, card, &[]).await?;
+            Ok(Some(Noted {
+                step: Step::Stall(why),
+                round: None,
+                posted: Some(posted),
+                seen: None,
+                ladder: posted.then_some("card"),
+                wake_loop: Some((kind, n)),
+            }))
+        }
+        Some((_, Ok(r))) => {
+            let mut told = None;
+            if notice && lead_due(root, r) {
+                match stall::notify_lead_streak(&st.write, work_id, agent_id, lease_id, r.idle)
+                    .await
+                {
+                    Ok(again) => told = again.map(|a| if a { "lead_again" } else { "lead" }),
+                    Err(e) => eprintln!("objective loop: lead notice failed ({})", kind_of(&e)),
+                }
+            }
+            Ok(Some(waiting(Some(r), told)))
+        }
+        // 열린 멈춤 카드(`ask`)·그 사이 닫힘 — 세기는 했다.
+        Some((_, Err(_))) | None => Ok(Some(waiting(None, None))),
+    }
+}
+
 /// 턴 끝 판정이 판정을 적은 뒤 부른다. 꺼져 있으면 아무것도 하지 않는다. 실패는 로그 한 줄(오류 갈래만)로 삼킨다.
 pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
     let Some(cfg) = CONFIG.get() else { return };
@@ -1410,12 +1654,15 @@ pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
     )
     .await
     {
-        Ok(Some(n)) => measure::record(traced(
-            event(agent_id, lease_id, j, n, cfg.post.is_some()),
-            scope_for(agent_id),
-            super::workdir_note::on_for(agent_id),
-            ladder_for(agent_id),
-            n.seen,
+        Ok(Some(n)) => measure::record(wake_loop_traced(
+            traced(
+                event(agent_id, lease_id, j, n, cfg.post.is_some()),
+                scope_for(agent_id),
+                super::workdir_note::on_for(agent_id),
+                ladder_for(agent_id),
+                n.seen,
+            ),
+            n.wake_loop.is_some() && wake_loop_for(agent_id).1,
         )),
         Ok(None) => {}
         Err(e) => eprintln!("objective loop: skipped ({})", kind_of(&e)),
@@ -1455,6 +1702,7 @@ pub async fn sweep_recall(root: &str, manager: &str, steps: &[(String, Shape)]) 
         "plan.dispose",
         cfg.stall.then_some(true),
         true,
+        false,
     )
     .await;
     let res = match claimed {
@@ -1592,6 +1840,7 @@ async fn recall_report_to(
         lead,
         "call.reportTo",
         stall.then_some(true),
+        false,
         false,
     )
     .await?
@@ -2324,6 +2573,128 @@ mod tests {
         );
     }
 
+    /// 신호 C — 예약으로 깬 턴이 지문 그대로 예약만 되건 것을 세고 4번째부터 올린다. 지문·사람 글이 0 으로 돌리고,
+    /// 감시·PR 감시는 세기만, 한도 대기·예약으로 깨지 않은 턴은 고리가 아니다.
+    #[test]
+    fn wake_loop_counts_and_climbs_from_the_fourth() {
+        let f = |last: Option<(i32, &str)>| WakeFacts {
+            woke_by_wake: true,
+            watch: false,
+            quota: false,
+            last: last.map(|(n, m)| (n, m.to_owned())),
+            human_since: false,
+        };
+        assert_eq!(
+            wake_loop(&f(None), false, "m"),
+            Some((WakeLoop::Counted, 1))
+        );
+        assert_eq!(
+            wake_loop(&f(Some((2, "m"))), false, "m"),
+            Some((WakeLoop::Counted, 3))
+        );
+        assert_eq!(
+            wake_loop(&f(Some((3, "m"))), false, "m"),
+            Some((WakeLoop::Ladder, 4))
+        );
+        assert_eq!(
+            wake_loop(&f(Some((9, "m"))), false, "m"),
+            Some((WakeLoop::Ladder, 10))
+        );
+        // 지문이 바뀌었거나 사람 글이 있었으면 처음부터.
+        assert_eq!(
+            wake_loop(&f(Some((9, "old"))), false, "m"),
+            Some((WakeLoop::Counted, 1))
+        );
+        let human = WakeFacts {
+            human_since: true,
+            ..f(Some((9, "m")))
+        };
+        assert_eq!(wake_loop(&human, false, "m"), Some((WakeLoop::Counted, 1)));
+        // 빼는 예약 — 횟수는 센다.
+        let watch = WakeFacts {
+            watch: true,
+            ..f(Some((5, "m")))
+        };
+        assert_eq!(wake_loop(&watch, false, "m"), Some((WakeLoop::Watch, 6)));
+        assert_eq!(
+            wake_loop(&f(Some((5, "m"))), true, "m"),
+            Some((WakeLoop::PrWatch, 6))
+        );
+        // 고리가 아닌 것.
+        let quota = WakeFacts {
+            quota: true,
+            ..f(Some((5, "m")))
+        };
+        assert_eq!(wake_loop(&quota, false, "m"), None);
+        let called = WakeFacts {
+            woke_by_wake: false,
+            ..f(Some((5, "m")))
+        };
+        assert_eq!(wake_loop(&called, false, "m"), None);
+        assert_eq!(WAKE_LOOP_FROM, 4);
+        assert!(WAKE_LOOP_SQL.contains("'loop.wake_only'") && EVENT_WAKE_ONLY == "loop.wake_only");
+    }
+
+    /// 신호 C 의 회차 — 저장된 지문이 낡아 「바뀜」으로 읽혀도 진전 없는 첫 회차다. 사람 글 회차는 그대로 1 부터.
+    #[test]
+    fn held_round_reads_a_stale_mark_as_no_progress() {
+        let changed = Round {
+            round: 3,
+            idle: 0,
+            changed: true,
+        };
+        let s = |human| State {
+            closed: false,
+            round: 2,
+            idle: 0,
+            prev_mark: None,
+            human_since: human,
+            pending_wake: true,
+            mark: "a".into(),
+            channel_id: "c".into(),
+            source_message_id: None,
+            title: "t".into(),
+            plan_closed: false,
+            mark_work: "b".into(),
+        };
+        assert_eq!(
+            held_round(&s(false), changed),
+            Round {
+                round: 3,
+                idle: LEAD_IDLE,
+                changed: false
+            }
+        );
+        assert_eq!(held_round(&s(true), changed), changed);
+        let flat = Round {
+            round: 5,
+            idle: 2,
+            changed: false,
+        };
+        assert_eq!(held_round(&s(false), flat), flat);
+        // 시험 표지는 시험 범위 값일 때만.
+        let e = || measure::Event {
+            kind: KIND_OBJECTIVE_LOOP,
+            account_id: None,
+            channel_id: None,
+            thread_root_id: None,
+            ref_id: None,
+            value: None,
+            detail: Some(json!({})),
+        };
+        assert_eq!(
+            wake_loop_traced(e(), true).detail.unwrap()[crate::core::switch_trial::TRIAL_MARK],
+            true
+        );
+        assert!(
+            wake_loop_traced(e(), false)
+                .detail
+                .unwrap()
+                .get(crate::core::switch_trial::TRIAL_MARK)
+                .is_none()
+        );
+    }
+
     #[test]
     fn measure_line_carries_ids_and_branches_only() {
         let j = judged(NONE, true, Some(Objective::Waiting), true);
@@ -2337,6 +2708,7 @@ mod tests {
             posted: Some(true),
             seen: None,
             ladder: None,
+            wake_loop: None,
         };
         let e = event("a", "l", &j, n, true);
         assert_eq!((e.kind, e.value), (KIND_OBJECTIVE_LOOP, Some(1)));
@@ -2357,6 +2729,7 @@ mod tests {
                 posted: None,
                 seen: None,
                 ladder: None,
+                wake_loop: None,
             },
             false,
         );

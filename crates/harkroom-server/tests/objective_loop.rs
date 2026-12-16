@@ -5,7 +5,7 @@
 use harkroom_server::core::mcp::objective::{Objective, declare};
 use harkroom_server::core::msg_post::PostState;
 use harkroom_server::core::objective_loop::{
-    LOOP_ON_PRIVILEGES, LOOP_PRIVILEGES, Step, Switch, peek, run,
+    LOOP_ON_PRIVILEGES, LOOP_PRIVILEGES, Step, Switch, WAKE_LOOP_SQL, peek, run,
 };
 use harkroom_server::core::objective_stall::STALL_PRIVILEGES;
 use harkroom_server::core::turn_end_judge::{Judged, Mode, judge_as};
@@ -724,6 +724,40 @@ async fn work_scoped_mark_moves_only_with_what_this_works_turns_left() {
     // 이 작업의 턴이 고침 — 바뀐다.
     exec(&admin, EDIT, &[&t.cause, &e.agent, &t.cause, "4"]).await;
     assert_ne!(marks().await.1, work4);
+
+    // 신호 C — 고리 재료 문장이 실제 스키마에서 읽힌다. 사람 글이 깨운 턴은 예약으로 깬 턴이 아니고, 지난 사건이 없으면 횟수·지문이 비어 있다.
+    type WakeRow = (bool, bool, bool, Option<i32>, Option<String>, bool);
+    let wake_row = || async {
+        sqlx::query_as::<_, WakeRow>(WAKE_LOOP_SQL)
+            .bind(&t.work)
+            .bind(&e.agent)
+            .bind(&t.cause)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+    };
+    let first = wake_row().await;
+    assert_eq!((first.0, first.1, first.2), (false, false, false));
+    assert_eq!((first.3, first.4.as_deref()), (None, None));
+    // 지난 사건이 있으면 그 횟수·지문을 읽고, 그 뒤 사람 글이 없으면 「사람 글 있음」은 거짓이다.
+    exec(
+        &admin,
+        "insert into work_event (work_id, kind, payload) values ($1::uuid, 'loop.wake_only', jsonb_build_object('n', 3, 'mark', $2::text))",
+        &[&t.work, "m"],
+    )
+    .await;
+    let second = wake_row().await;
+    assert_eq!((second.3, second.4.as_deref()), (Some(3), Some("m")));
+    assert!(!second.5);
+    // 남의 작업으로는 0줄이다.
+    let none = sqlx::query_as::<_, WakeRow>(WAKE_LOOP_SQL)
+        .bind(&t.work)
+        .bind(&other)
+        .bind(&t.cause)
+        .fetch_optional(&admin)
+        .await
+        .unwrap();
+    assert!(none.is_none());
 }
 
 /// V2 — 진전 없음 사다리(`HARKROOM_STALL_LADDER=on`): 위임자 알림은 진전 없는 구간마다 한 번, 그래도 그대로면 사람 카드 한 장을

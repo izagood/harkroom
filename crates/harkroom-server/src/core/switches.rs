@@ -185,6 +185,29 @@ pub const QUOTA_WAIT_LINE_ONLY: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// V2 신호 C — 예약만 되거는 고리(`objective_loop::wake_only`). `on` 이면 예약으로 깬 턴이 진전 지문은 그대로인 채 예약만 다시
+/// 걸고 끝난 것을 세고, 연속 [`super::objective_loop::WAKE_LOOP_FROM`] 번째부터 진전 없는 회차로 쳐서 사다리
+/// ([`STALL_LADDER`] 가 켜진 에이전트만)에 올린다 — 위임자 알림, 그 뒤 사람 카드. 감시(`watch`) 예약·PR 감시가 걸린 일·한도 대기는
+/// 세기만 하고 올리지 않는다. 서는 것은 사다리가 이미 세우는 알림 줄·카드와 같은 꼴이다 — 권한·비밀·머지 범위를 넓히지 않고
+/// 지우는 데이터가 없으며, 끄면 예약이 걸린 턴 끝은 전처럼 기다림이다.
+pub const WAKE_LOOP_LADDER: Switch = Switch {
+    key: "HARKROOM_WAKE_LOOP_LADDER",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// V2 — 멈춤 카드의 셋째 선택지 「방향 바꿈」(`objective_stall::OPTION_REDIRECT`). `on` 이면 새 멈춤 카드(뿌리 작업·넘겨받은 일
+/// 둘 다)에 그 선택지가 실린다. 고르면 일은 닫지 않고 회차 칸을 처음으로 돌린 뒤 담당을 깨운다 — 「계속」과 같은 문장이고 사건의
+/// `by` 만 다르다. 카드 선택지 하나를 더할 뿐이다 — 권한·비밀·머지 범위를 넓히지 않고, 끄면 새 카드는 전과 같다(이미 선 카드의
+/// 선택지는 답할 수 있다).
+pub const STALL_REDIRECT: Switch = Switch {
+    key: "HARKROOM_STALL_REDIRECT",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// V7 — 계획판 단계의 「멈춤?」·「한도 대기」 표시와 멈춤 카드의 까닭 한 줄(`plan_hold_marks`). `on` 이면 계획판 읽기 답이
 /// 단계마다 `holds` 칸을 덧붙이고 새 멈춤 카드 표지에 까닭(`reason`)이 실린다. 이미 그 스레드를 볼 수 있는 사람에게 나가는 답에
 /// 시각·수·카드 글 id 만 더한다 — 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 답이 전과 같다.
@@ -277,6 +300,8 @@ pub const REGISTRY: &[Switch] = &[
     LEASE_HANDOVER,
     QUOTA_WAIT,
     STALL_LADDER,
+    WAKE_LOOP_LADDER,
+    STALL_REDIRECT,
     PLAN_HOLD_MARKS,
     WAKE_REDELIVER,
     TIER_WAIT_QUIET,
@@ -538,7 +563,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 21);
+        assert_eq!(REGISTRY.len(), 23);
         assert_eq!(NO_AGENT_DM_WAKE.key, "HARKROOM_NO_AGENT_DM_WAKE");
         assert_eq!(NO_AGENT_DM_WAKE.default, "off");
         assert_eq!(NO_AGENT_DM_WAKE.grade, Grade::Auto);
@@ -548,6 +573,12 @@ mod tests {
         assert_eq!(TIER_WAIT_QUIET.key, "HARKROOM_TIER_WAIT_QUIET");
         assert_eq!(TIER_WAIT_QUIET.default, "off");
         assert_eq!(TIER_WAIT_QUIET.grade, Grade::Auto);
+        assert_eq!(WAKE_LOOP_LADDER.key, "HARKROOM_WAKE_LOOP_LADDER");
+        assert_eq!(WAKE_LOOP_LADDER.default, "off");
+        assert_eq!(WAKE_LOOP_LADDER.grade, Grade::Auto);
+        assert_eq!(STALL_REDIRECT.key, "HARKROOM_STALL_REDIRECT");
+        assert_eq!(STALL_REDIRECT.default, "off");
+        assert_eq!(STALL_REDIRECT.grade, Grade::Auto);
         assert_eq!(QUOTA_WAIT_LINE_ONLY.key, "HARKROOM_QUOTA_WAIT_LINE_ONLY");
         assert_eq!(QUOTA_WAIT_LINE_ONLY.default, "off");
         assert_eq!(QUOTA_WAIT_LINE_ONLY.grade, Grade::Auto);

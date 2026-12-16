@@ -270,6 +270,38 @@ const NO_PROGRESS_WAKE_ON: &[Criterion] = &[
     },
 ];
 
+/// V2 신호 C(`HARKROOM_WAKE_LOOP_LADDER=on`)의 통과 조건 — 예약으로 깬 턴이 지문 그대로 예약만 되건 것이 4번째에 사다리에 올랐다
+/// (`wakeLoop = ladder`, [`crate::core::objective_loop::wake_loop`]). 감시 예약이 빠지는지는 각본의 둘째 걸음에서 눈으로 본다.
+const WAKE_LOOP_LADDER_ON: &[Criterion] = &[Criterion {
+    name: "wake_only_loop_reached_the_ladder",
+    kind: crate::core::objective_loop::KIND_OBJECTIVE_LOOP,
+    detail: Some(("wakeLoop", "ladder")),
+    min: 1,
+}];
+
+const WAKE_LOOP_LADDER_SCRIPT: &str = "Before opening: the objective loop is on with its stall stop and lead notice (see the startup line) and \
+`HARKROOM_STALL_LADDER` is on for the test agent - without the ladder the loop is only counted. Use two new threads in the test channel; \
+in each, another agent hands the test agent a task (a call that expects a report). \
+1) First thread: tell the test agent to post nothing, touch no files and end every turn with one `turn.wake` a minute ahead (not a watch), \
+including the turns those wakes start. The fourth such turn in a row must be counted as a round without progress: the delegator gets the stall notice \
+and no extra reminder line appears. No person may post in that thread, and the delegator must not call the test agent again. \
+2) Second thread: the same, but every wake is a watch (`watch: true`) - nothing may be sent to the delegator there (checked by eye; the count is still recorded). \
+Afterwards close both duties by hand. All lines must come from the test agent's own turns after the trial opened.";
+
+/// V2(`HARKROOM_STALL_REDIRECT=on`)의 통과 조건 — 멈춤 카드에서 사람이 「방향 바꿈」을 골랐다(`by = redirect`,
+/// [`crate::core::objective_stall::redirect_event`]). 카드에 그 선택지가 실려야만 남는 줄이다.
+const STALL_REDIRECT_ON: &[Criterion] = &[Criterion {
+    name: "person_chose_redirect_on_a_stall_card",
+    kind: crate::core::objective_stall::KIND_STALL_ANSWER,
+    detail: Some(("by", "redirect")),
+    min: 1,
+}];
+
+const STALL_REDIRECT_SCRIPT: &str = "Before opening: `HARKROOM_STALL_LADDER` is on for the test agent, so a stalled task ends in a question card for a person. \
+Bring one task of the test agent to that card (see the stall ladder script: the same one-line message every turn, no files touched). \
+The card must show three choices with the new one in the middle. A person picks it: the task must stay open, the test agent must wake \
+and ask that person, with a card of its own, what to change. Checked by eye: the task is not closed and the next reminder starts from a short interval again.";
+
 const STALL_LADDER_SCRIPT: &str = "Before opening: the objective loop is on with its stall stop and lead notice (see the startup line), \
 progress is counted per work (`HARKROOM_PROGRESS_SCOPE=work`), the work-folder mark counts as progress \
 (`HARKROOM_WORKDIR_PROGRESS=on` - turn it on first, otherwise work done only in the terminal looks like no progress), \
@@ -615,6 +647,21 @@ pub const SPECS: &[Spec] = &[
         criteria: STALL_LADDER_ON,
         deadline_secs: LADDER_DEADLINE_SECS,
         script: STALL_LADDER_SCRIPT,
+    },
+    Spec {
+        key: switches::WAKE_LOOP_LADDER.key,
+        target: "on",
+        criteria: WAKE_LOOP_LADDER_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: WAKE_LOOP_LADDER_SCRIPT,
+    },
+    // 사람이 카드에 답해야 하고 그 카드까지 사다리 간격이 든다.
+    Spec {
+        key: switches::STALL_REDIRECT.key,
+        target: "on",
+        criteria: STALL_REDIRECT_ON,
+        deadline_secs: LADDER_DEADLINE_SECS,
+        script: STALL_REDIRECT_SCRIPT,
     },
     Spec {
         key: switches::NO_PROGRESS_WAKE.key,

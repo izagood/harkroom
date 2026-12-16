@@ -317,6 +317,13 @@ async fn answer_ask_row(
         Some(w) => !super::objective_stall::on_answer(&mut *conn, id, w, option, actor).await?,
         None => false,
     };
+    // V2 — 멈춤 카드에서 「방향 바꿈」을 골랐다(측정 한 줄, 시험 판정이 센다). 카드 작성자가 담당이다.
+    if let (Some(_), Some(a)) = (stall_work.as_deref(), author.as_deref())
+        && option == super::objective_stall::OPTION_REDIRECT
+    {
+        let trial = super::objective_stall::redirect_for(a).1;
+        super::measure::record(super::objective_stall::redirect_event(a, id, trial));
+    }
     // 글로 답했을 때(P5) 물어본 쪽이 그 글로 이미 깨었으면(`thread_reply`·멘션) 다시 깨우지 않는다(TS `skipWakeIfInboxFor`).
     let woken = match (skip_wake_if_inbox_for, author.as_deref()) {
         (Some(m), Some(a)) => {
