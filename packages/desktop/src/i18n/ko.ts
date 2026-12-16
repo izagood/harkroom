@@ -2281,6 +2281,10 @@ export const ko = {
   'ask.loopStall.close': '목적 닫기',
   'ask.loopStall.goal': '목적 글 보기',
   'ask.loopStall.closeHint': '담당을 깨우지 않고 이 목적의 작업을 닫습니다',
+  'ask.loopStall.redirect': '방향 바꿈',
+  'ask.loopStall.redirectHint': '일은 닫지 않습니다. 담당이 무엇을 바꿀지 카드로 묻습니다',
+  'ask.loopStall.wrapUp': '그만두기',
+  'ask.loopStall.wrapUpHint': '담당이 실패 보고로 이 일을 닫고 넘긴 쪽에 알립니다',
   // V7 — 멈춤 카드의 까닭 한 줄(서버 표지 `reason`·`since`·`leadId`).
   'ask.loopStall.why': '까닭',
   'ask.loopStall.why.root': '진전 없음',

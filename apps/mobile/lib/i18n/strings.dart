@@ -612,6 +612,10 @@ abstract class Strings {
   String get loopStallContinue;
   String get loopStallClose;
   String get loopStallCloseHint;
+  String get loopStallRedirect;
+  String get loopStallRedirectHint;
+  String get loopStallWrapUp;
+  String get loopStallWrapUpHint;
   String get pastRunSummary;
   String get pastRunExpand;
   String get pastRunCollapse;
@@ -2012,6 +2016,10 @@ Map<String, String> stringsToMap(Strings s) => {
       'loopStallContinue': s.loopStallContinue,
       'loopStallClose': s.loopStallClose,
       'loopStallCloseHint': s.loopStallCloseHint,
+      'loopStallRedirect': s.loopStallRedirect,
+      'loopStallRedirectHint': s.loopStallRedirectHint,
+      'loopStallWrapUp': s.loopStallWrapUp,
+      'loopStallWrapUpHint': s.loopStallWrapUpHint,
       'pastRunSummary': s.pastRunSummary,
       'pastRunExpand': s.pastRunExpand,
       'pastRunCollapse': s.pastRunCollapse,

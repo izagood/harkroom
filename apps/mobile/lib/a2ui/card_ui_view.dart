@@ -9,6 +9,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../api/agent_meta.dart' show LoopStall;
 import '../api/api_client.dart';
 import '../api/api_error.dart';
 import '../api/ask.dart';
@@ -25,6 +26,7 @@ import 'a2ui_v10.dart';
 import 'a2ui_v9.dart';
 import 'a2ui_view.dart';
 import 'card_press.dart';
+import 'stall_choice.dart';
 
 const _serverOrigins = ['server_choice', 'server_grant'];
 
@@ -436,7 +438,10 @@ class _CardUiViewState extends State<CardUiView> {
           ? (ask.answeredText ?? chose)
           : chose == permOptApproveTurn
               ? t.cardGrantApproveTurn
-              : ask.options.where((o) => o.id == chose).map((o) => o.label).firstOrNull ?? chose;
+              // 멈춤 카드는 고른 선택지 이름도 앱 사전에서 찾는다(선택지 목록과 같은 글자).
+              : stallChoiceText(t, LoopStall.read(widget.message.meta), chose)?.label ??
+                  ask.options.where((o) => o.id == chose).map((o) => o.label).firstOrNull ??
+                  chose;
       final time = _hm(_answeredAt(widget.message));
       final by = ask.answeredBy;
       // 글 「승인」은 이번 한 번(`approve_once`)으로 닫힌다 — ask 선택지에 없으니 무엇을 허락했는지·누가·글로를 적는다(시안 v1 ⑤).
@@ -958,6 +963,18 @@ class _CardUiViewState extends State<CardUiView> {
         // 선택지 A안(#1·#2·#3) — 테두리 하나로 묶은 목록, 줄 사이 1px 선, 왼쪽 정렬, 줄 높이 44, 그린 원 18.
         // 고른 것은 같은 글 meta 의 답으로 안다. ② 선택 카드는 힌트 한 줄을 그대로 둔다(① 그림은 꼬리가 대신한다).
         final pickLabel = c['label'];
+        // 선택지 설명 — 서버 트리의 선택지는 이름과 위치뿐이라, ② 선택 카드는 같은 글 meta 의 같은 위치 선택지에서 읽는다
+        // (데스크톱 `choiceTexts`). 수가 어긋나면 서버 트리 그대로 그린다. 멈춤 카드는 이름·설명 모두 선택지 id 로 앱 사전에서 찾는다.
+        final metaOpts = widget.origin == 'server_choice' ? AskMeta.read(widget.message.meta)?.options : null;
+        final aligned = metaOpts != null && metaOpts.length == opts.length ? metaOpts : null;
+        final stall = aligned == null ? null : LoopStall.read(widget.message.meta);
+        String labelAt(int i) =>
+            (aligned == null ? null : stallChoiceText(t, stall, aligned[i].id)?.label) ?? opts[i]['label'] as String;
+        String? hintAt(int i) {
+          if (aligned == null) return null;
+          final h = stallChoiceText(t, stall, aligned[i].id)?.hint ?? aligned[i].hint;
+          return h == null || h.trim().isEmpty ? null : h;
+        }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -985,14 +1002,16 @@ class _CardUiViewState extends State<CardUiView> {
                   for (var i = 0; i < opts.length; i++)
                     _ChoiceRow(
                       key: Key('card-choice-$id-$i'),
-                      label: opts[i]['label'] as String,
+                      label: labelAt(i),
+                      hint: hintAt(i),
+                      hintKey: Key('card-choice-option-hint-$id-$i'),
                       first: i == 0,
                       on: (_chose != null && router.askOptionIdAt(i) == _chose) || _pendingIndex == i,
                       pending: _busy && _pendingIndex == i,
                       muted: _busy && _pendingIndex != i,
                       onTap: _busy || _closed
                           ? null
-                          : () => _run(() => router.press(c, index: i), doneLabel: opts[i]['label'] as String, index: i),
+                          : () => _run(() => router.press(c, index: i), doneLabel: labelAt(i), index: i),
                     ),
                 ],
               ),
@@ -1086,6 +1105,8 @@ class _ChoiceRow extends StatelessWidget {
   const _ChoiceRow({
     super.key,
     required this.label,
+    this.hint,
+    this.hintKey,
     required this.first,
     required this.on,
     required this.pending,
@@ -1094,6 +1115,10 @@ class _ChoiceRow extends StatelessWidget {
   });
 
   final String label;
+
+  /// 고르기 전에 읽는 한 줄 — 누르면 바로 보내지므로 이름 아래에 늘 보인다. 없으면 그리지 않는다.
+  final String? hint;
+  final Key? hintKey;
   final bool first;
   final bool on;
   final bool pending;
@@ -1141,9 +1166,20 @@ class _ChoiceRow extends StatelessWidget {
                 mark,
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    label,
-                    style: TextStyle(color: muted ? k.fgMuted : k.fg, fontWeight: on ? FontWeight.w500 : null),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        label,
+                        style: TextStyle(color: muted ? k.fgMuted : k.fg, fontWeight: on ? FontWeight.w500 : null),
+                      ),
+                      if (hint != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(hint!, key: hintKey, style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                        ),
+                    ],
                   ),
                 ),
               ],

@@ -319,4 +319,72 @@ void main() {
     await tester.pumpAndSettle();
     expect(_fieldText(tester), 'later pls');
   });
+
+  // 멈춤 카드(`meta.loopStall`) — 서버 글자는 한국어 고정이라 이름·설명을 선택지 id 로 앱 사전에서 찾는다. 설명은 이름 아래에 늘 보인다.
+  testWidgets('멈춤 카드: 선택지 이름·설명이 앱 언어로, 설명은 이름 아래에 — 모르는 id·보통 카드는 서버 글자 그대로', (tester) async {
+    Map<String, Object?> stall(List<Map<String, Object?>> options, {String? answeredWith}) => {
+          'kind': 'ask',
+          'ask': {
+            'options': options,
+            'answeredWith': ?answeredWith,
+            'answeredAt': answeredWith == null ? null : '2026-12-01T08:58:00Z',
+          },
+          'loopStall': {'workId': 'w1', 'round': 3, 'idle': 3},
+        };
+    final three = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['p']},
+      {'id': 'p', 'component': 'ChoicePicker', 'options': [
+        {'label': '계속', 'value': '0'},
+        {'label': '방향 바꿈', 'value': '1'},
+        {'label': '목적 닫기', 'value': '2'},
+      ]},
+    ]);
+    final opts = [
+      {'id': 'continue', 'label': '계속'},
+      {'id': 'redirect', 'label': '방향 바꿈', 'hint': '일은 닫지 않는다'},
+      {'id': 'close', 'label': '목적 닫기'},
+    ];
+    await tester.pumpWidget(_host(CardUiView(message: _msg(stall(opts)), origin: 'server_choice', tree: three, api: _Server().api)));
+    expect(find.text('Continue — re-check'), findsOneWidget);
+    expect(find.text('Change direction'), findsOneWidget);
+    expect(find.text('Close objective'), findsOneWidget);
+    expect(find.byKey(const Key('card-choice-option-hint-p-0')), findsNothing);
+    expect(tester.widget<Text>(find.byKey(const Key('card-choice-option-hint-p-1'))).data,
+        'Keeps the work open — the agent asks you what to change');
+    expect(tester.widget<Text>(find.byKey(const Key('card-choice-option-hint-p-2'))).data, "Closes this thread's work without waking the agent");
+    // 설명은 이름 아래에 선다.
+    expect(tester.getTopLeft(find.byKey(const Key('card-choice-option-hint-p-1'))).dy,
+        greaterThan(tester.getTopLeft(find.text('Change direction')).dy));
+    // 넘겨받은 일의 [그만두기] + 모르는 id.
+    final handed = [
+      {'id': 'continue', 'label': '계속'},
+      {'id': 'wrap_up', 'label': '그만두기', 'hint': '담당이 실패 보고로 이 일을 닫고 넘긴 쪽에 알린다'},
+      {'id': 'later', 'label': '서버 글자', 'hint': '서버 설명'},
+    ];
+    await tester.pumpWidget(_host(CardUiView(key: UniqueKey(), message: _msg(stall(handed)), origin: 'server_choice', tree: three, api: _Server().api)));
+    expect(find.text('Stop this work'), findsOneWidget);
+    expect(find.text('The agent closes this work with a failure report and tells whoever handed it off'), findsOneWidget);
+    expect(find.text('목적 닫기'), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const Key('card-choice-option-hint-p-2'))).data, '서버 설명');
+    // 답한 뒤의 상태 줄도 같은 이름.
+    await tester.pumpWidget(_host(CardUiView(
+        key: UniqueKey(), message: _msg(stall(opts, answeredWith: 'redirect')), origin: 'server_choice', tree: three, api: _Server().api)));
+    expect(tester.widget<Text>(find.byKey(const Key('card-status'))).data, startsWith('✓ Change direction '));
+    // 보통 선택 카드: 서버 이름 그대로, 서버 설명이 있으면 보인다. 선택지 수가 어긋나면 설명 없이 그린다.
+    final plain = {
+      'kind': 'ask',
+      'ask': {
+        'options': [
+          {'id': 'o1', 'label': 'Tomorrow', 'hint': 'After the release'},
+          {'id': 'o2', 'label': 'Today'},
+        ],
+      },
+    };
+    await tester.pumpWidget(_host(CardUiView(key: UniqueKey(), message: _msg(plain), origin: 'server_choice', tree: _card, api: _Server().api)));
+    expect(tester.widget<Text>(find.byKey(const Key('card-choice-option-hint-p-0'))).data, 'After the release');
+    expect(find.byKey(const Key('card-choice-option-hint-p-1')), findsNothing);
+    await tester.pumpWidget(_host(CardUiView(key: UniqueKey(), message: _msg(plain), origin: 'server_choice', tree: three, api: _Server().api)));
+    expect(find.byKey(const Key('card-choice-option-hint-p-0')), findsNothing);
+    expect(find.text('계속'), findsOneWidget);
+  });
 }
