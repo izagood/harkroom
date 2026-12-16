@@ -78,4 +78,13 @@ describe('sharePct · tokenLabel', () => {
     expect(tokenLabel(12_560_000, 'en')).toBe('12.6M');
     expect(tokenLabel(950, 'ko')).toBe('950');
   });
+
+  it('자식도 많이 쓴 순서다 — 기록 없는 작업은 받은 순서대로 뒤에 선다', () => {
+    const c = (weighted: number) => ({ turns: 1, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, weighted, durationMs: 0 });
+    const m = costModel([{ id: 'r', state: 'done', children: [
+      { id: 'none1', state: 'done' }, { id: 'small', state: 'done', cost: c(10) },
+      { id: 'none2', state: 'open' }, { id: 'big', state: 'done', cost: c(90) },
+    ] }]);
+    expect(m.roots[0]!.children.map((x) => x.id)).toEqual(['big', 'small', 'none1', 'none2']);
+  });
 });

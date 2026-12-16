@@ -67,7 +67,7 @@ export function WorkCostSection({ model, unreadable, onOpenMessage }: {
         {state === 'running' ? t('thread.cost.soFar', { value: tokenLabel(cost.weighted, locale) }) : tokenLabel(cost.weighted, locale)}
       </span>
     ) : (
-      <span data-testid="work-cost-none" className="shrink-0 whitespace-nowrap rounded-row border border-dashed border-strong px-1.5 text-fg-muted">
+      <span data-testid="work-cost-none" className="shrink-0 whitespace-nowrap rounded-row border border-dashed border-fg-subtle px-1.5 text-fg-muted">
         {t(isClosedState(state) ? 'thread.cost.none' : 'thread.cost.noneYet')}
       </span>
     ));
@@ -77,7 +77,7 @@ export function WorkCostSection({ model, unreadable, onOpenMessage }: {
       <span data-testid="work-cost-bar" className="block h-full rounded-full bg-state-active" style={{ width: `${sharePct(cost.weighted, threadTotal)}%` }} />
     </span>
   ) : (
-    <span aria-hidden="true" data-testid="work-cost-bar-none" className="mt-1 block h-1.5 rounded-full border border-dashed border-strong" />
+    <span aria-hidden="true" data-testid="work-cost-bar-none" className="mt-1 block h-1.5 rounded-full border border-dashed border-fg-subtle" />
   ));
 
   const detail = (key: string, node: CostNode, cost: WorkCost, depth: number) => (
@@ -99,7 +99,7 @@ export function WorkCostSection({ model, unreadable, onOpenMessage }: {
           </tr>
         </tbody>
       </table>
-      <p className="mt-1 text-fg-subtle">{t('thread.cost.formula')}</p>
+      <p className="mt-1 text-fg-muted">{t('thread.cost.formula')}</p>
       {node.sourceMessageId !== null && (
         <button
           type="button"
@@ -127,10 +127,10 @@ export function WorkCostSection({ model, unreadable, onOpenMessage }: {
     const body = (
       <>
         {depth > 0 && (
-          <span aria-hidden="true" className="absolute top-0 h-3.5 w-1.5 border-b border-l border-strong" style={{ left: 2 + depth * 14 }} />
+          <span aria-hidden="true" className="absolute top-0 h-3.5 w-1.5 border-b border-l border-border-strong" style={{ left: 2 + depth * 14 }} />
         )}
         <span className="flex items-baseline gap-2">
-          <span className="min-w-0 flex-1 truncate text-fg">
+          <span className="min-w-0 flex-1 truncate text-fg" title={opts.selfOnly ? undefined : node.title || undefined}>
             {opts.selfOnly ? t('thread.cost.selfOnly') : node.title || name(node.assigneeId)}
           </span>
           {value(cost, node.state)}
@@ -174,11 +174,8 @@ export function WorkCostSection({ model, unreadable, onOpenMessage }: {
     if (!branch) return row(root.id, root, 0);
     const isOpen = expanded[root.id] ?? index === 0;
     const stateKey = STATE_LABEL[root.state];
-    const left = [
-      stateKey ? t(stateKey) : null,
-      name(root.assigneeId),
-      root.recorded < root.total ? t('thread.cost.partOf', { total: root.total, recorded: root.recorded }) : null,
-    ].filter(Boolean).join(' · ');
+    // 상태와 「N개 중 M개 합」은 줄이지 않는다 — 좁으면 이름만 줄인다(합이 일부라는 표시가 잘리면 안 된다).
+    const partOf = root.recorded < root.total ? t('thread.cost.partOf', { total: root.total, recorded: root.recorded }) : null;
     return [
       <button
         key={root.id}
@@ -190,11 +187,15 @@ export function WorkCostSection({ model, unreadable, onOpenMessage }: {
       >
         <span className="flex items-baseline gap-2">
           <span aria-hidden="true" className="shrink-0 text-fg-subtle">{isOpen ? '▾' : '▸'}</span>
-          <span className="min-w-0 flex-1 truncate font-semibold text-fg">{root.title || name(root.assigneeId)}</span>
+          <span className="min-w-0 flex-1 truncate font-semibold text-fg" title={root.title || undefined}>{root.title || name(root.assigneeId)}</span>
           {value(root.treeCost, root.state)}
         </span>
         <span className="flex gap-2 text-fg-muted">
-          <span className="min-w-0 truncate">{left}</span>
+          <span data-testid="work-cost-root-meta" className="flex min-w-0 gap-1">
+            {stateKey && <span className="shrink-0 whitespace-nowrap">{t(stateKey)} ·</span>}
+            <span className="min-w-0 truncate">{name(root.assigneeId)}</span>
+            {partOf && <span data-testid="work-cost-part-of" className="shrink-0 whitespace-nowrap">· {partOf}</span>}
+          </span>
           {root.treeCost && (
             <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">
               {t('thread.cost.turnsTime', { turns: root.treeCost.turns, time: time(root.treeCost.durationMs) })}
@@ -223,7 +224,7 @@ export function WorkCostSection({ model, unreadable, onOpenMessage }: {
             <span
               data-testid="work-cost-partial"
               title={t('thread.cost.partialHint', { max: WORK_TREE_MAX })}
-              className="ml-auto rounded-row border border-dashed border-strong px-1.5 text-fg-muted"
+              className="ml-auto rounded-row border border-dashed border-fg-subtle px-1.5 text-fg-muted"
             >
               {t('thread.cost.partial')}
             </span>
@@ -233,7 +234,7 @@ export function WorkCostSection({ model, unreadable, onOpenMessage }: {
               {tokenLabel(model.total.weighted, locale)}
             </span>
           ) : (
-            <span data-testid="work-cost-total-none" className={`${model.partial ? '' : 'ml-auto '}rounded-row border border-dashed border-strong px-1.5 text-fg-muted`}>
+            <span data-testid="work-cost-total-none" className={`${model.partial ? '' : 'ml-auto '}rounded-row border border-dashed border-fg-subtle px-1.5 text-fg-muted`}>
               {t(model.roots.every((r) => isClosedState(r.state)) ? 'thread.cost.none' : 'thread.cost.noneYet')}
             </span>
           )}

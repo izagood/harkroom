@@ -54,6 +54,10 @@ describe('WorkCostSection', () => {
     expect(root.getAttribute('aria-expanded')).toBe('true');
     // 기록 없는 작업이 있으면 모자람을 밝힌다.
     expect(root.textContent).toContain('Sum of 4 of 6');
+    // 좁아도 「N개 중 M개 합」과 상태는 줄지 않는다 — 이름만 줄인다.
+    const part = within(root).getByTestId('work-cost-part-of');
+    expect(part.className).toContain('shrink-0');
+    expect(within(root).getByTestId('work-cost-root-meta').querySelector('.truncate')!.textContent).toBe('worker');
     const rows = screen.getAllByTestId('work-cost-row');
     expect(rows.map((r) => r.getAttribute('data-depth'))).toEqual(['1', '1', '2', '1', '1', '1', '0']);
     // 뿌리 자신의 몫은 따로 한 줄이다.

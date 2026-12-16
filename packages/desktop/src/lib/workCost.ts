@@ -92,6 +92,9 @@ export function costModel(works: unknown): CostModel {
         if (n) children.push(n);
       }
     }
+    // 자식도 많이 쓴 순서다 — 기록 없는 작업은 뒤로(그 안에서는 받은 순서).
+    const sorted = children.map((c, i) => ({ c, i }));
+    sorted.sort((a, b) => (b.c.cost?.weighted ?? -1) - (a.c.cost?.weighted ?? -1) || a.i - b.i);
     return {
       id: r.id,
       title: typeof r.title === 'string' ? r.title : '',
@@ -99,7 +102,7 @@ export function costModel(works: unknown): CostModel {
       assigneeId: typeof r.assigneeId === 'string' ? r.assigneeId : null,
       sourceMessageId: typeof r.sourceMessageId === 'string' ? r.sourceMessageId : null,
       cost: readCost(r.cost),
-      children,
+      children: sorted.map((x) => x.c),
     };
   };
   const tally = (n: CostNode): { total: number; recorded: number } =>
