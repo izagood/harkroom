@@ -10,9 +10,11 @@
 
 use super::audience::audience_for;
 use super::msg_post::{
-    Origin, Outcome, PostBody, PostState, channel_is_dm, iso_ms, now_ms, post_in_tx,
+    BeforeCommit, BeforeCommitFuture, Origin, Outcome, PostBody, PostState, channel_is_dm, iso_ms,
+    now_ms, post_in_tx,
 };
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 
 /// 가장 이른 깨움 — `turn.wake` 의 하한과 같다.
 pub const MIN_WAIT_MS: i64 = 60_000;
@@ -246,6 +248,35 @@ pub const PENDING_SQL: &str = "select exists (select 1 from agent_wake k join me
 const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at) \
      values ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz)";
 
+/// 대기 줄의 커밋 앞 같은 tx 에서 예약 행을 쓴다 — 줄과 예약이 함께 서거나 함께 없다. 예약을 못 쓰면 `Err` 로 올라가
+/// 글 쓰기 tx 가 통째로 되돌려진다(예약 없는 대기 줄이 남으면 그 줄은 아무도 깨우지 않는다). 거절은 하지 않는다.
+#[derive(Debug)]
+struct WakeRow<'a> {
+    agent: &'a str,
+    channel: &'a str,
+    wake_at: &'a str,
+}
+
+impl BeforeCommit for WakeRow<'_> {
+    fn run<'a>(
+        &'a self,
+        tx: &'a mut sqlx::Transaction<'static, sqlx::Postgres>,
+        line_id: &'a str,
+        _notified: &'a HashSet<String>,
+    ) -> BeforeCommitFuture<'a> {
+        Box::pin(async move {
+            sqlx::query(WAKE_SQL)
+                .bind(self.agent)
+                .bind(self.channel)
+                .bind(line_id)
+                .bind(self.wake_at)
+                .execute(&mut **tx)
+                .await?;
+            Ok(None)
+        })
+    }
+}
+
 /// 대기 줄 + 예약 행. 줄이 올라갔으면 `true`, 이미 걸려 있어 올리지 않았으면 `false`.
 /// 작성자는 그 에이전트다(목적 루프의 다시 부름 줄과 같다) — 사람 글 갈래를 타지 않고, 깨어난 턴은 사람 턴으로 읽히지 않는다.
 pub async fn schedule(
@@ -262,7 +293,7 @@ pub async fn schedule(
 }
 
 /// [`schedule`] 의 결말을 셋으로 가른 것 — 「이미 걸림」과 「줄이 안 섬」을 구분해야 하는 자리(실패 글을 건너뛸지 정하는 곳)가 쓴다.
-/// 예약 행을 못 쓰면 `Err` 다(줄은 섰을 수 있다 — 부르는 쪽은 실패 글을 그대로 세운다).
+/// 줄과 예약 행은 한 tx 다([`WakeRow`]) — 예약 행을 못 쓰면 줄도 서지 않고 `Err` 다(부르는 쪽은 실패 글을 그대로 세운다).
 pub async fn schedule_line(
     st: &PostState,
     channel: &str,
@@ -287,12 +318,18 @@ pub async fn schedule_line(
         thread_root: Some(thread.to_owned()),
         also_in_channel: false,
     };
+    let wake_row = WakeRow {
+        agent,
+        channel,
+        wake_at: &wake_at,
+    };
     let origin = Origin {
         ui: None,
         meta: line_meta(w, &wake_at),
         wake: true,
         server_notice: true,
         no_mentions: true,
+        before_commit: Some(&wake_row),
         ..Origin::default()
     };
     let posted = post_in_tx(
@@ -302,19 +339,6 @@ pub async fn schedule_line(
     let Outcome::Posted { row, .. } = posted else {
         return Ok(Scheduled::NotPosted);
     };
-    let Some(message) = serde_json::from_str::<Value>(&row)
-        .ok()
-        .and_then(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
-    else {
-        return Ok(Scheduled::NotPosted);
-    };
-    sqlx::query(WAKE_SQL)
-        .bind(agent)
-        .bind(channel)
-        .bind(&message)
-        .bind(&wake_at)
-        .execute(&st.write)
-        .await?;
     Ok(Scheduled::Posted(row))
 }
 
