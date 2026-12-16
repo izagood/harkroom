@@ -402,6 +402,24 @@ const LEASE_HANDOVER_ON: &[Criterion] = &[
 
 const LEASE_HANDOVER_SCRIPT: &str = "Needs two devices, A and B, that may both run the test agent, both on a version that folds a superseded turn, with unnarrowed claiming on at least B (`HARKROOM_WORK_PULL=on` on the operator) and the same credential tier usable on both. Pick an A whose other turns may stop for about ten minutes. 1) Call the test agent in a new test thread with a task whose command keeps running for 20 minutes and make sure the turn runs on A. 2) Suspend A (sleep the device, or stop the operator and its runners without killing them). Within a few minutes B takes the thread and is told to wait; about six minutes after the last beat of A the lease is handed to B. 3) Let the turn on B finish before resuming A - while B still holds the thread, A folds through the thread claim and never asks about its lease. 4) Resume A and leave it for five minutes: its next renew must be answered as superseded. Then read the thread: one result from B, no failure post from A, and no second run. The last check is done by eye.";
 
+/// 신호 E(`HARKROOM_CANCEL_DOWN=on`)의 통과 조건 — 사람이 시험 계정의 턴을 멈췄을 때 그 턴이 넘긴 일의 담당 턴에 멈춤 신호가
+/// 넘어갔다([`super::cancel_down::event`] 의 `outcome = sent`). 담당 턴이 실제로 끊겼는가와 다른 턴이 안 끊겼는가는 스레드에서 눈으로 본다.
+const CANCEL_DOWN_ON: &[Criterion] = &[Criterion {
+    name: "stop_passed_down_to_the_delegate_turn",
+    kind: super::cancel_down::KIND_CANCEL_DOWN,
+    detail: Some(("outcome", "sent")),
+    min: 1,
+}];
+
+const CANCEL_DOWN_SCRIPT: &str = "Needs a second agent the test agent may call, and both agents on runners that report the work id of their turns \
+(a stop of a turn without a work id only counts `root_no_work`). \
+1) In a new test thread, call the test agent and tell it to hand a task to the second agent with a report expected - \
+a task whose command keeps running for ten minutes - and then to keep its own turn running for ten minutes too. \
+2) Once both turns are running, have a person stop the test agent's turn in the app. \
+The second agent's turn must stop within a minute without anyone stopping it. \
+3) By eye: the second agent's turns in other threads keep running, and nothing else in the test thread was stopped. \
+A stop that reaches no running delegate turn fills nothing.";
+
 /// N3 나머지(`HARKROOM_TIER_WAIT_QUIET=on`)의 통과 조건 — 시험 계정의 부름 하나가 단계 기다림 답을 `quietWait` 와 함께 12분 넘게
 /// 받았다([`super::turn_lease_routes::tier_wait_event`] 의 `outcome = quiet`, 같은 부름에 1분에 한 줄). 옛 길의 러너는 8분에 물음을
 /// 그치므로 한 부름으로는 9줄을 넘지 못한다 — 12줄은 러너가 8분 상한을 타지 않았다는 뜻이다. 실패 글이 없었는지는 눈으로 본다.
@@ -505,6 +523,13 @@ pub const SPECS: &[Spec] = &[
         criteria: PLAN_HOLD_MARKS_ON,
         deadline_secs: PERSON_DEADLINE_SECS,
         script: PLAN_HOLD_MARKS_SCRIPT,
+    },
+    Spec {
+        key: switches::CANCEL_DOWN.key,
+        target: "on",
+        criteria: CANCEL_DOWN_ON,
+        deadline_secs: PERSON_DEADLINE_SECS,
+        script: CANCEL_DOWN_SCRIPT,
     },
     Spec {
         key: switches::TIER_WAIT_QUIET.key,

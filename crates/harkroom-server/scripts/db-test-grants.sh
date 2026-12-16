@@ -309,6 +309,7 @@ TESTS=(
   delegation_paths
   call_report_to
   call_parent
+  cancel_down
   report_to_superseded
   delegation_queue
   delegation_same_step

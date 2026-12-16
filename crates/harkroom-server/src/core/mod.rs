@@ -66,6 +66,7 @@ pub mod avatar_read;
 pub mod avatar_write;
 pub mod call_parent;
 pub mod call_report_to;
+pub mod cancel_down;
 pub mod card_state;
 pub mod card_ui;
 pub mod cause_link;

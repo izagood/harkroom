@@ -195,6 +195,19 @@ pub const PLAN_HOLD_MARKS: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// 신호 E — `on` 이면 사람이 멈춘 턴이 넘긴 일의 담당 턴까지 멈춤 신호를 전한다(`cancel_down`). 끊는 것은 멈춘 세션의 작업 아래에서
+/// **이미 닫힌 위임**의 작업으로 도는 턴뿐이다(세션의 작업 id 와 담당이 둘 다 맞을 때). 멈춘 사람이 그 담당 에이전트의 소유자가
+/// 아니어도 닿는다 — 직접 멈출 권한이 아니라 「그 사람이 멈춘 턴이 넘긴 일」이라는 사슬이 근거이고, 끊은 턴마다 감사 줄을 남긴다.
+/// 비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 담당 턴이 끝까지 도는 옛 동작으로 돌아간다. 주체는 사람이 멈춘 에이전트다.
+/// 담당이 그 작업으로 건 예약을 닫는 것은 `HARKROOM_WORK_ROUTE_SPLIT=on` 일 때만 듣는다(예약에 작업 id 가 그때만 적힌다) —
+/// 서버가 거는 예약(한도 대기·목적 다시 알림)은 그때도 닫히지 않는다.
+pub const CANCEL_DOWN: Switch = Switch {
+    key: "HARKROOM_CANCEL_DOWN",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// C1 — 잡은 줄 그림자(`claim_basis`). `shadow`·`on` 이면 턴 임대를 낸 뒤 그 (기기, 에이전트, 스레드)의 살아 있는 잡은 줄이
 /// 있었는지를 읽어 측정 한 줄(`lease.claim_basis`)로 남긴다. **이 판에서는 `shadow` 와 `on` 이 같다 — 둘 다 기록만 한다.**
 /// 발급·거절·답은 바뀌지 않고, 읽기가 실패해도 턴은 그대로 나간다. 그래서 등급은 Auto 다.
@@ -224,6 +237,7 @@ pub const REGISTRY: &[Switch] = &[
     TIER_WAIT_QUIET,
     QUOTA_WAIT_LINE_ONLY,
     CLAIM_BASIS,
+    CANCEL_DOWN,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -476,7 +490,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 16);
+        assert_eq!(REGISTRY.len(), 17);
         assert_eq!(TIER_WAIT_QUIET.key, "HARKROOM_TIER_WAIT_QUIET");
         assert_eq!(TIER_WAIT_QUIET.default, "off");
         assert_eq!(TIER_WAIT_QUIET.grade, Grade::Auto);
