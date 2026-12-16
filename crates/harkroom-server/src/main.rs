@@ -165,6 +165,30 @@ async fn main() {
         },
         _ => None,
     };
+    // 신호 E — 아래로 전하는 멈춤(`cancel_down`)의 권한. 빠지면 스위치가 켜져 있어도 그 길만 닫는다(사람의 멈춤 자체는 그대로).
+    if let Some(w) = &state.write {
+        let missing = match write::missing_in(
+            w,
+            harkroom_server::core::cancel_down::CANCEL_DOWN_PRIVILEGES,
+            &[],
+        )
+        .await
+        {
+            Ok(m) if m.is_empty() => false,
+            Ok(m) => {
+                eprintln!("front: cancel-down off — missing privileges {m:?}");
+                true
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: cancel-down off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                true
+            }
+        };
+        harkroom_server::core::cancel_down::set_missing(missing);
+    }
     // C4b ④-a — MCP `inbox.read`. 쓰기 풀에 읽음 시각 칸 권한이 있을 때만 — 아니면 TS 에 남는다.
     let inbox_write = match &state.write {
         Some(w) => {

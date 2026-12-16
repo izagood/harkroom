@@ -1,11 +1,15 @@
 //! 신호 E — 아래로 전하는 멈춤(`core/cancel_down.rs`)의 읽기·닫기 문장을 실제 스키마에서 본다:
 //! 정리 전에 읽는 미결 위임은 그 에이전트가 그 스레드에서 넘긴 것뿐이고, 정리 뒤 고르는 작업 행은 실제로 닫힌 위임의 것뿐이며,
-//! 아래로 닫는 것은 부모 칸과 넘긴 이가 둘 다 맞는 미결 위임(손자까지)과 그 작업으로 건 예약뿐이다. 릴레이 세션이 없으면 신호는 가지 않는다.
+//! 아래로 닫는 것은 부모 칸과 넘긴 이가 둘 다 맞는 미결 위임(손자까지)과 그 작업으로 건 예약뿐이다.
+//! 도는 세션이 있으면: 멈춘 세션의 작업 아래 위임의 담당 턴(과 손자 담당의 턴)에만 신호가 가고, 같은 담당의 다른 작업 세션과
+//! 다른 작업으로 넘긴 일의 담당 턴은 산다. 끊은 턴의 감사 줄은 담당 세션의 채널·스레드로 적혀 턴 끝 판정이 취소로 읽는다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::core::cancel_down::{self, Target};
 use harkroom_server::core::relay::RelayHub;
 use harkroom_server::core::turn_settle::settle_canceled_turn;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use std::sync::{Arc, Mutex};
 
 async fn mk(pool: &PgPool, handle: &str, kind: &str) -> String {
     sqlx::query_scalar(
@@ -67,26 +71,108 @@ async fn given(
     id
 }
 
-/// 그 위임이 낳은 작업 행.
+/// 작업 행 — `delegation` 이 있으면 그 위임이 낳은 것, `parent` 는 넘긴 쪽의 작업.
 async fn work(
     pool: &PgPool,
     channel: &str,
     root: &str,
     assignee: &str,
-    delegation: &str,
+    delegation: Option<&str>,
+    parent: Option<&str>,
 ) -> String {
     sqlx::query_scalar(
         "with x as (select gen_random_uuid() as id) \
-         insert into work(id, root_id, channel_id, thread_root_id, assignee_account_id, delegation_id) \
-         select x.id, x.id, $1::uuid, $2::uuid, $3::uuid, $4::uuid from x returning id::text",
+         insert into work(id, root_id, parent_id, channel_id, thread_root_id, assignee_account_id, delegation_id) \
+         select x.id, x.id, $5::uuid, $1::uuid, $2::uuid, $3::uuid, $4::uuid from x returning id::text",
     )
     .bind(channel)
     .bind(root)
     .bind(assignee)
     .bind(delegation)
+    .bind(parent)
     .fetch_one(pool)
     .await
     .unwrap()
+}
+
+type Frames = Arc<Mutex<Vec<Value>>>;
+
+/// 그 에이전트의 러너를 허브에 붙이고 도는 세션들을 알린다 — (세션 id, 스레드, 작업 id).
+fn running(
+    hub: &RelayHub,
+    agent: &str,
+    channel: &str,
+    sessions: &[(&str, &str, &str)],
+) -> (harkroom_server::core::relay::RunnerReg, Frames) {
+    let sent: Frames = Arc::default();
+    let s2 = sent.clone();
+    let reg = hub.add_runner(
+        agent,
+        Arc::new(move |f: &Value| {
+            s2.lock().unwrap().push(f.clone());
+            true
+        }),
+    );
+    let list: Vec<Value> = sessions
+        .iter()
+        .map(|(sid, thread, work)| {
+            json!({ "sessionId": sid, "agentAccountId": agent, "channelId": channel, "threadRootId": thread,
+                    "harness": "claude", "startedAt": "2026-11-16T00:00:00Z", "acceptsInput": true, "workId": work })
+        })
+        .collect();
+    hub.on_runner_frame(
+        agent,
+        json!({ "type": "announce", "caps": ["cancel"], "sessions": list })
+            .as_object()
+            .unwrap(),
+    );
+    (reg, sent)
+}
+
+fn stopped(frames: &Frames) -> Vec<String> {
+    let mut v: Vec<String> = frames
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "session.cancel")
+        .map(|f| f["sessionId"].as_str().unwrap_or("").to_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// 끝난 턴 임대 하나를 세우고, 턴 끝 판정의 사실 문장이 그 턴을 취소로 읽는지.
+async fn judged_canceled(
+    pool: &PgPool,
+    tok: &str,
+    agent: &str,
+    op: &str,
+    channel: &str,
+    root: &str,
+) -> bool {
+    let id: String = sqlx::query_scalar(
+        "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
+                                       created_at, expires_at, ended_at) \
+         values ($1, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $4::uuid, now() - interval '10 minutes', \
+                 now() + interval '5 minutes', now()) returning id::text",
+    )
+    .bind(tok)
+    .bind(agent)
+    .bind(op)
+    .bind(root)
+    .bind(channel)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    use sqlx::Row;
+    // 사실 문장의 열째 칸(0부터 9)이 「취소된 턴인가」다.
+    sqlx::query(harkroom_server::core::turn_end_judge::FACTS_SQL)
+        .bind(&id)
+        .bind(agent)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .get::<bool, _>(9)
 }
 
 /// `agent` 가 `root` 스레드에 `work_key` 로 건 예약 — 예약 id.
@@ -160,26 +246,39 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     let root2 = post(&pool, &channel, None, &alice).await;
 
     // 멈출 에이전트가 이 스레드에서 넘긴 둘, 다른 스레드에서 넘긴 하나, 다른 이가 같은 담당에게 넘긴 하나.
+    // `d4` 는 같은 에이전트가 같은 스레드에서 **다른 작업으로** 넘긴 것이다.
+    let w0 = work(&pool, &channel, &root, &lead, None, None).await;
+    let w9 = work(&pool, &channel, &root, &lead, None, None).await;
     let d1 = given(&pool, &channel, &root, &lead, &a, None).await;
     let d2 = given(&pool, &channel, &root, &lead, &b, None).await;
+    let d4 = given(&pool, &channel, &root, &lead, &c, None).await;
     let elsewhere = given(&pool, &channel, &root2, &lead, &a, None).await;
     let d3 = given(&pool, &channel, &root, &other, &a, None).await;
-    let w1 = work(&pool, &channel, &root, &a, &d1).await;
-    let w2 = work(&pool, &channel, &root, &b, &d2).await;
-    work(&pool, &channel, &root2, &a, &elsewhere).await;
-    let w3 = work(&pool, &channel, &root, &a, &d3).await;
+    let w1 = work(&pool, &channel, &root, &a, Some(&d1), Some(&w0)).await;
+    let w2 = work(&pool, &channel, &root, &b, Some(&d2), Some(&w0)).await;
+    let w4 = work(&pool, &channel, &root, &c, Some(&d4), Some(&w9)).await;
+    work(&pool, &channel, &root2, &a, Some(&elsewhere), None).await;
+    let w3 = work(&pool, &channel, &root, &a, Some(&d3), None).await;
 
-    // 정리 전: 이 스레드에서 이 에이전트가 넘긴 미결 위임만.
-    let mut led = cancel_down::led_open(&pool, &lead, &root).await;
+    // 정리 전: 멈춘 세션의 작업 아래에서 이 에이전트가 이 스레드에서 넘긴 미결 위임만.
+    let scoped = cancel_down::led_open(&pool, &lead, &root, &w0).await;
+    assert!(scoped.scoped);
+    let mut led = scoped.ids.clone();
     led.sort();
     let mut want = vec![d1.clone(), d2.clone()];
     want.sort();
     assert_eq!(led, want);
+    // 작업을 밝히지 않은 멈춤은 스레드의 것을 다 읽되 세기용이다.
+    let bare_led = cancel_down::led_open(&pool, &lead, &root, "").await;
+    assert!(!bare_led.scoped);
+    assert_eq!(bare_led.ids.len(), 3);
     // 아직 닫히지 않았으면 끊을 작업 행이 없다.
     assert!(targets(&pool, &led).await.is_empty());
 
     settle_canceled_turn(&pool, &root, &lead, "").await;
     assert_eq!(open_items(&pool, &d1).await, 0);
+    // 다른 작업으로 넘긴 일의 의무가 닫히는 것은 뿌리 정리의 지금 동작 그대로다.
+    assert_eq!(open_items(&pool, &d4).await, 0);
     assert_eq!(open_items(&pool, &d3).await, 1);
     assert_eq!(open_items(&pool, &elsewhere).await, 1);
 
@@ -196,11 +295,12 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
 
     // 아래: 담당이 그 위임을 하다가 넘긴 것과 그 아래(손자), 그리고 닫히면 안 되는 것들.
     let child = given(&pool, &channel, &root, &a, &c, Some(&d1)).await;
-    let wc = work(&pool, &channel, &root, &c, &child).await;
+    let wc = work(&pool, &channel, &root, &c, Some(&child), Some(&w1)).await;
     let grandchild = given(&pool, &channel, &root, &c, &b, Some(&child)).await;
     let no_parent = given(&pool, &channel, &root, &a, &c, None).await;
     let other_parent = given(&pool, &channel, &root, &a, &c, Some(&d3)).await;
     let other_lead = given(&pool, &channel, &root, &b, &c, Some(&d1)).await;
+    let under_d4 = given(&pool, &channel, &root, &c, &b, Some(&d4)).await;
     // 예약: 그 작업으로 건 것만 닫힌다 — 작업 없는 것, 남의 위임의 작업으로 건 것, 다른 스레드의 것은 산다.
     let mine = wake(&pool, &channel, &root, &a, &w1).await;
     let bare = wake(&pool, &channel, &root, &a, "").await;
@@ -208,14 +308,76 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     let far = wake(&pool, &channel, &root2, &a, &w1).await;
     let below = wake(&pool, &channel, &root, &c, &wc).await;
 
-    // 도는 세션이 없어도(신호 0) 아래로 닫는다.
+    let by = cancel_down::By {
+        id: &alice,
+        handle: "cd-alice",
+        ip: None,
+    };
+    // 작업을 밝히지 않은 멈춤: 도는 담당 세션이 있어도 끊지 않고 아래도 닫지 않는다.
     let hub = RelayHub::new(None);
+    let (_ra, to_a) = running(
+        &hub,
+        &a,
+        &channel,
+        &[("cd-s-a1", &root, &w1), ("cd-s-a3", &root, &w3)],
+    );
+    // c 는 손자 담당(`child` 의 작업)이면서, 다른 작업으로 넘긴 일(`d4`)의 담당이기도 하다.
+    let (_rc, to_c) = running(
+        &hub,
+        &c,
+        &channel,
+        &[("cd-s-c", &root, &wc), ("cd-s-c4", &root, &w4)],
+    );
     assert_eq!(
-        cancel_down::run(&hub, &pool, "cd-alice", &lead, &root, led).await,
+        cancel_down::run(&hub, &pool, by, &lead, &root, bare_led).await,
         0
     );
+    assert!(stopped(&to_a).is_empty());
+    assert_eq!(open_items(&pool, &child).await, 1);
+    assert!(!canceled(&pool, &mine).await);
+
+    // 작업을 밝힌 멈춤: 그 작업 아래 위임의 담당 턴과 손자 담당의 턴에만 신호가 간다(b 는 도는 세션이 없다).
+    assert_eq!(
+        cancel_down::run(&hub, &pool, by, &lead, &root, scoped).await,
+        2
+    );
+    // 같은 담당이 남의 위임(`d3`)의 작업으로 도는 세션은 산다.
+    assert_eq!(stopped(&to_a), vec!["cd-s-a1".to_owned()]);
+    // 다른 작업으로 넘긴 일(`d4`)의 담당 턴은 산다 — 손자 담당의 턴만 끊긴다.
+    assert_eq!(stopped(&to_c), vec!["cd-s-c".to_owned()]);
+    // 감사 줄: 끊은 턴마다 한 줄, 행위자는 멈춘 사람, 자리는 담당 세션의 값.
+    let lines: Vec<(String, Option<String>, Value)> = sqlx::query_as(
+        "select target, actor_id::text, detail from audit_log \
+          where action = 'agent.turn.canceled' and detail->>'via' = 'cancel_down' and target = any($1) order by id",
+    )
+    .bind(vec![a.clone(), b.clone(), c.clone()])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].0, a);
+    assert_eq!(lines[0].1.as_deref(), Some(alice.as_str()));
+    assert_eq!(lines[0].2["sessionId"], "cd-s-a1");
+    assert_eq!(lines[0].2["channelId"], channel.as_str());
+    assert_eq!(lines[0].2["threadRootId"], root.as_str());
+    assert_eq!(lines[0].2["delegationId"], d1.as_str());
+    assert_eq!(lines[1].0, c);
+    assert_eq!(lines[1].2["delegationId"], child.as_str());
+    // 그 줄로 담당의 그 스레드 턴은 취소로 판정되고, 다른 스레드의 턴과 끊기지 않은 담당의 턴은 아니다.
+    let op: String = sqlx::query_scalar(
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'cd', 'cd-op-hash') returning id::text",
+    )
+    .bind(&alice)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(judged_canceled(&pool, "cd-t1", &a, &op, &channel, &root).await);
+    assert!(!judged_canceled(&pool, "cd-t2", &a, &op, &channel, &root2).await);
+    assert!(!judged_canceled(&pool, "cd-t3", &b, &op, &channel, &root).await);
     assert_eq!(open_items(&pool, &child).await, 0);
     assert_eq!(open_items(&pool, &grandchild).await, 0);
+    // `d4`(다른 작업으로 넘긴 일) 아래는 닫지 않는다.
+    assert_eq!(open_items(&pool, &under_d4).await, 1);
     for d in [&no_parent, &other_parent, &other_lead, &d3, &elsewhere] {
         assert_eq!(open_items(&pool, d).await, 1);
     }

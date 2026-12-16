@@ -379,7 +379,8 @@ const CANCEL_DOWN_ON: &[Criterion] = &[Criterion {
     min: 1,
 }];
 
-const CANCEL_DOWN_SCRIPT: &str = "Needs a second agent the test agent may call, on a runner that reports the work id of its turns. \
+const CANCEL_DOWN_SCRIPT: &str = "Needs a second agent the test agent may call, and both agents on runners that report the work id of their turns \
+(a stop of a turn without a work id only counts `root_no_work`). \
 1) In a new test thread, call the test agent and tell it to hand a task to the second agent with a report expected - \
 a task whose command keeps running for ten minutes - and then to keep its own turn running for ten minutes too. \
 2) Once both turns are running, have a person stop the test agent's turn in the app. \
