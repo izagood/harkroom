@@ -151,6 +151,39 @@ describe('server tiers', () => {
     expect(d2.planStart).toHaveBeenCalledTimes(1);
   });
 
+  // 실제 멈춤 카드는 서버가 `cardUi` 를 실어 새 틀로 그려진다 — 까닭·목적 글 링크·선택지 설명이 그 틀에서도 보여야 한다.
+  it('loop-stall card in the server frame shows the why line, the goal link and the option hint', () => {
+    const goal = '33333333-3333-4333-8333-333333333333';
+    const stallMeta = {
+      kind: 'ask',
+      ask: { prompt: 'p', to: { kind: 'human' }, options: [{ id: 'continue', label: 'Continue' }, { id: 'wrap_up', label: 'Wrap up', hint: 'The assignee closes this with a failure report' }] },
+      loopStall: { workId: 'w1', round: 3, idle: 3, reason: 'no_progress_told', since: '2026-01-01T00:00:00Z' },
+    };
+    const stallTree = tree([
+      { id: 'root', component: 'Column', children: ['choice'] },
+      { id: 'choice', component: 'ChoicePicker', options: [{ label: 'Continue', value: '0' }, { label: 'Wrap up', value: '1' }] },
+    ]);
+    const m = msg({ meta: stallMeta, body: `stalled — harkroom://message/${goal}`, uiOrigin: 'server_choice', cardUi: stallTree } as Partial<MessageRow>);
+    expect(serverCardUi(m)).not.toBeNull();
+    const { unmount } = render(<CardUi ui={stallTree} origin="server_choice" message={m} deps={deps()} fallback={null} />);
+    expect(screen.getByTestId('ask-loop-stall-why').getAttribute('data-reason')).toBe('no_progress_told');
+    expect(screen.getByTestId('ask-loop-stall-goal').getAttribute('href')).toBe(`harkroom://message/${goal}`);
+    const hints = screen.getAllByTestId('card-choice-option-hint');
+    expect(hints).toHaveLength(1);
+    expect(screen.getAllByTestId('card-choice')[1]!.textContent).toContain('closes this with a failure report');
+    unmount();
+    // 뿌리 작업 카드의 [목적 닫기]는 서버 설명이 없다 — 앱 문구로 채운다. 보통 선택 카드에는 멈춤 줄이 없다.
+    const rootMeta = { ...stallMeta, ask: { ...stallMeta.ask, options: [{ id: 'continue', label: 'Continue' }, { id: 'close', label: 'Close' }] }, loopStall: { workId: 'w1', round: 3, idle: 3, reason: 'no_progress' } };
+    const r2 = render(<CardUi ui={stallTree} origin="server_choice" message={msg({ meta: rootMeta })} deps={deps()} fallback={null} />);
+    expect(screen.getByTestId('ask-loop-stall-why').getAttribute('data-reason')).toBe('no_progress');
+    expect(screen.getAllByTestId('card-choice-option-hint')).toHaveLength(1);
+    expect(screen.queryByTestId('ask-loop-stall-goal')).toBeNull();
+    r2.unmount();
+    render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={null} />);
+    expect(screen.queryByTestId('ask-loop-stall-why')).toBeNull();
+    expect(screen.queryByTestId('card-choice-option-hint')).toBeNull();
+  });
+
   it('ask tree router sends option id from meta, not the tree value', async () => {
     const d = deps();
     const m = msg({ meta: askMeta });
