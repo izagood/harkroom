@@ -15,6 +15,10 @@ fn fail(
 #[test]
 fn fixed_notices_match_canon() {
     assert_eq!(fail_body_text(&FailBody::LeaseLost), LEASE_LOST_NOTICE);
+    // 중단 통지에는 누른 사람의 이름을 싣지 않는다(본문의 `@이름` 은 그 사람을 다시 부른다).
+    let canceled = fail_body_text(&FailBody::Canceled);
+    assert!(canceled.contains("중단") && canceled.contains("다시 시도하지 않습니다"));
+    assert!(!canceled.contains('@'));
     assert_eq!(
         fail_body_text(&FailBody::SessionConflict),
         "(하네스 세션 상태가 어긋나 답할 수 없었습니다 — 운영자가 러너 로그를 확인해야 합니다)"

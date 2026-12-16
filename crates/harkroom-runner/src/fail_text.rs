@@ -137,6 +137,9 @@ pub fn stall_notice(stall_ms: u64, screen_line: Option<&str>, screen: Option<&st
     }
 }
 
+/// 사람이 [중단] 한 턴의 통지 — 누가 눌렀는지는 싣지 않는다(본문의 `@이름` 은 그 사람을 다시 부른다).
+pub const CANCELED_NOTICE: &str = "(중단 요청을 받아 이 턴을 멈췄습니다 — 다시 시도하지 않습니다. 이어서 하려면 다시 불러 주세요.)";
+
 /// 꺼진 하네스 통지의 할 일 한 줄.
 pub const HARNESS_OFF_REASON: &str = "에이전트 설정에서 다른 하네스를 고르거나, 이 하네스를 다시 쓰려면 서버와 이 기기의 오퍼레이터에 HARKROOM_EXTRA_HARNESSES=on 을 준 뒤 다시 띄운다";
 
@@ -167,6 +170,7 @@ pub fn fail_body_text(body: &FailBody) -> String {
             screen,
             screen_line,
         } => stall_notice(*stall_ms, screen_line.as_deref(), screen.as_deref()),
+        FailBody::Canceled => CANCELED_NOTICE.into(),
         FailBody::Retry { tried, reason } => retry_notice(*tried, reason.as_deref()),
     }
 }
