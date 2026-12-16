@@ -945,9 +945,11 @@ pub fn spawn_server_link(
     .start();
     let local_of = {
         let cfg = assign_cfg;
+        // 풀 기본값은 뜰 때 한 번 읽은 값이다 — 설정 변경 알림으로 로컬 칸을 다시 읽어도 이 값은 그대로다.
+        let pool_default = switches.pool_default.on;
         std::sync::Arc::new(move |agent_id: &str| {
             cfg.agent_entry(agent_id)
-                .map(|e| crate::community::local_agent_of(&e))
+                .map(|e| crate::community::local_agent_of(&e, pool_default))
         })
     };
     {

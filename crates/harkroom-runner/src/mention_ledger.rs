@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::mention_scheduler::{
     BLOCKED_NOTICED_MAX, BUNDLE_MAX_ENTRIES, BUNDLE_MAX_FAILURES, DONE_UNREAD_MAX_MS,
     GATE_REQUEUE_MAX, GATE_WAIT_MAX_MS, HELD_ELSEWHERE_RETRY_MS, LEASE_RETRY_MS, LEASE_WAIT_MAX_MS,
-    RECENTLY_DONE_MS, backoff_for, is_plain_mention,
+    RECENTLY_DONE_MS, TIER_WAIT_MAX_MS, TIER_WAIT_RETRY_MS, backoff_for, is_plain_mention,
 };
 use crate::poll_loop::BatchContext;
 
@@ -127,6 +127,8 @@ pub struct Ledger {
     gate_waits: HashMap<i64, GateWait>,
     gate_requeues: HashMap<i64, GateRequeue>,
     lease_waits: HashMap<i64, u64>,
+    /// 자격 단계 기다림이 시작된 때(항목별) — `lease_waits` 와 따로 센다(상한이 다르다).
+    tier_waits: HashMap<i64, u64>,
     /// H6 — 임대와 맞추려 바로 다시 지은 횟수(항목별). 상한을 넘으면 `lease_wait` 의 느린 길로 간다.
     rebuilds: HashMap<i64, u32>,
     in_flight_entries: HashSet<i64>,
@@ -486,6 +488,28 @@ impl Ledger {
         );
     }
 
+    /// 이 기기에서 못 쓰는 자격 단계를 기다린다 — 시도로 세지 않고 [`TIER_WAIT_RETRY_MS`] 뒤에 다시 묻는다. 8분 시계
+    /// ([`Self::lease_wait`])는 돌리지 않고 지운다. 첫 기다림부터 [`TIER_WAIT_MAX_MS`] 를 넘으면 `false`(호출자가 까닭을 적어 알린다).
+    pub fn tier_wait(&mut self, lead: i64, tried: u32, now: u64) -> bool {
+        self.lease_waits.remove(&lead);
+        let since = self.tier_waits.get(&lead).copied().unwrap_or(now);
+        if now.saturating_sub(since) >= TIER_WAIT_MAX_MS {
+            self.tier_waits.remove(&lead);
+            return false;
+        }
+        self.tier_waits.insert(lead, since);
+        let noticed = self.attempts.get(&lead).is_some_and(|a| a.noticed);
+        self.attempts.insert(
+            lead,
+            Attempt {
+                tried: tried.saturating_sub(1),
+                not_before: now + TIER_WAIT_RETRY_MS,
+                noticed,
+            },
+        );
+        true
+    }
+
     /// X5c·H6 — 임대의 하네스·모델과 지은 부품이 어긋나 다시 짓는다. 앞 [`REBUILD_FAST_MAX`] 번은 **바로** 다시 띄울 수 있게 두고
     /// (다시 지은 부품은 임대 값으로 지어지므로 보통 한 번이면 맞는다 — 매 턴 15초를 물지 않는다), 그 뒤로는 [`Self::lease_wait`]
     /// 처럼 미룬다. 시간 상한(`LEASE_WAIT_MAX_MS`)은 첫 어긋남부터 같이 센다 — 넘으면 `false`(호출자가 실패로 알린다).
@@ -517,6 +541,7 @@ impl Ledger {
     /// 임대가 정해졌다(받았든 상한을 넘겼든) — 대기 표에서 지운다.
     pub fn lease_settled(&mut self, lead: i64) {
         self.lease_waits.remove(&lead);
+        self.tier_waits.remove(&lead);
         self.rebuilds.remove(&lead);
     }
 
@@ -615,6 +640,7 @@ impl Ledger {
             && self.gate_waits.is_empty()
             && self.gate_requeues.is_empty()
             && self.lease_waits.is_empty()
+            && self.tier_waits.is_empty()
             && self.rebuilds.is_empty()
             && self.in_flight_entries.is_empty()
             && self.in_flight_threads.is_empty()
