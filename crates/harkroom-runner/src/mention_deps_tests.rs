@@ -200,6 +200,7 @@ fn lease_outcomes_fold_to_state() {
     for (out, want) in [
         (LeaseOutcome::LeaseUsed, LeaseState::LeaseUsed),
         (LeaseOutcome::HeldElsewhere, LeaseState::HeldElsewhere),
+        (LeaseOutcome::TierWait, LeaseState::TierWait),
         (LeaseOutcome::Unreachable, LeaseState::Unreachable),
         (LeaseOutcome::None, LeaseState::Declined),
     ] {

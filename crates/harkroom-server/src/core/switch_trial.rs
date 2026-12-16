@@ -370,6 +370,23 @@ const LEASE_HANDOVER_ON: &[Criterion] = &[
 
 const LEASE_HANDOVER_SCRIPT: &str = "Needs two devices, A and B, that may both run the test agent, both on a version that folds a superseded turn, with unnarrowed claiming on at least B (`HARKROOM_WORK_PULL=on` on the operator) and the same credential tier usable on both. Pick an A whose other turns may stop for about ten minutes. 1) Call the test agent in a new test thread with a task whose command keeps running for 20 minutes and make sure the turn runs on A. 2) Suspend A (sleep the device, or stop the operator and its runners without killing them). Within a few minutes B takes the thread and is told to wait; about six minutes after the last beat of A the lease is handed to B. 3) Let the turn on B finish before resuming A - while B still holds the thread, A folds through the thread claim and never asks about its lease. 4) Resume A and leave it for five minutes: its next renew must be answered as superseded. Then read the thread: one result from B, no failure post from A, and no second run. The last check is done by eye.";
 
+/// N3 나머지(`HARKROOM_TIER_WAIT_QUIET=on`)의 통과 조건 — 시험 계정의 부름 하나가 단계 기다림 답을 `quietWait` 와 함께 12분 넘게
+/// 받았다([`super::turn_lease_routes::tier_wait_event`] 의 `outcome = quiet`, 같은 부름에 1분에 한 줄). 옛 길의 러너는 8분에 물음을
+/// 그치므로 한 부름으로는 9줄을 넘지 못한다 — 12줄은 러너가 8분 상한을 타지 않았다는 뜻이다. 실패 글이 없었는지는 눈으로 본다.
+const TIER_WAIT_QUIET_ON: &[Criterion] = &[Criterion {
+    name: "tier_wait_answered_quiet_past_the_old_cap",
+    kind: super::turn_lease_routes::KIND_TIER_WAIT_ANSWER,
+    detail: Some(("outcome", "quiet")),
+    min: 12,
+}];
+
+const TIER_WAIT_QUIET_SCRIPT: &str = "Before opening: credential tiers are on (`HARKROOM_CRED_TIER=on`), and there is a device A that may run the test agent \
+but has no usable account of the tier the test agent would be given first (that tier's accounts live on another device B), \
+and A runs a runner version that knows the quiet wait. Stop the test agent's runner on B for the test so nothing else takes the call. \
+1) Call the test agent once in a new test thread and leave it alone for 13 minutes: A must keep asking for the lease about once a minute \
+and the thread must show no failure post after 8 minutes. 2) Start the runner on B again: the call must run there (or on A once the tier frees up) and answer once. \
+Use a single call - lines from several calls add up and would pass without proving the wait outlasted 8 minutes. The absence of a failure post is checked by eye.";
+
 /// 다시 부름 간격을 타는 시험의 기한 — 회차가 두 번 넘게 돌아야 한다(진전 없는 회차는 간격이 길어진다).
 pub const LOOP_DEADLINE_SECS: i64 = 2 * 3600;
 /// 사람의 손이 드는 시험의 기한.
@@ -449,6 +466,13 @@ pub const SPECS: &[Spec] = &[
         criteria: PLAN_HOLD_MARKS_ON,
         deadline_secs: PERSON_DEADLINE_SECS,
         script: PLAN_HOLD_MARKS_SCRIPT,
+    },
+    Spec {
+        key: switches::TIER_WAIT_QUIET.key,
+        target: "on",
+        criteria: TIER_WAIT_QUIET_ON,
+        deadline_secs: PERSON_DEADLINE_SECS,
+        script: TIER_WAIT_QUIET_SCRIPT,
     },
     // 등급이 카드다 — 통과해도 저절로 켜지지 않고 `needs_card` 로 닫힌다.
     Spec {
