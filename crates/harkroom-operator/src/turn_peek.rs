@@ -62,18 +62,30 @@ pub fn delegator_enabled(v: Option<&str>) -> bool {
     matches!(v.map(str::trim), None | Some("" | "on"))
 }
 
-/// 위임 글(`meta.kind = "delegation"`)이고 열린 담당(`meta.delegation.open`)에 `agent_id` 가 있는가.
-/// 두 칸 모두 서버가 `agent.call` 을 받아 적는다 — 본문 글자로는 만들 수 없다.
-fn delegates_to(row: &Value, agent_id: &str) -> bool {
+/// 위임 글(`meta.kind = "delegation"`)의 `meta.delegation.<key>` 목록에 `agent_id` 가 있는가.
+/// 이 칸들은 서버가 `agent.call` 을 받아 적는다 — 본문 글자로도, 글쓴이가 넘기는 값으로도 만들 수 없다.
+fn delegation_lists(row: &Value, key: &str, agent_id: &str) -> bool {
     let Some(meta) = row.get("meta") else {
         return false;
     };
     meta.get("kind").and_then(Value::as_str) == Some("delegation")
         && meta
             .get("delegation")
-            .and_then(|d| d.get("open"))
+            .and_then(|d| d.get(key))
             .and_then(Value::as_array)
-            .is_some_and(|open| open.iter().any(|v| v.as_str() == Some(agent_id)))
+            .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(agent_id)))
+}
+
+/// 위임 글이고 **지금 열린** 담당(`meta.delegation.open`)에 `agent_id` 가 있는가 — 뒤에 온 글은 이것으로만 본다.
+fn delegates_to(row: &Value, agent_id: &str) -> bool {
+    delegation_lists(row, "open", agent_id)
+}
+
+/// 이 턴을 띄운 글이 `agent_id` 에게 건 위임이었나 — 열린 담당이거나, 세울 때 적힌 담당(`meta.delegation.assigned`)이다.
+/// 위임자가 같은 담당을 다시 부르면 서버는 앞 위임을 대체로 닫으며 `open` 을 비운다. 그때도 「이 턴의 일을 넘긴 이」는
+/// 그대로여야 하므로 닫혀도 안 비워지는 `assigned` 를 함께 본다. 그 칸이 없는 옛 서버에서는 `open` 만 본다(전과 같다).
+fn assigned_to(row: &Value, agent_id: &str) -> bool {
+    delegates_to(row, agent_id) || delegation_lists(row, "assigned", agent_id)
 }
 
 pub struct TurnPeek {
@@ -199,7 +211,7 @@ impl TurnPeek {
                 // 위임자는 원인 글에서만 정한다 — 이 턴이 그 위임 글로 떴을 때만 「이 일을 넘긴 이」가 분명하다.
                 let delegator_id = caller_id
                     .clone()
-                    .filter(|_| self.delegator && delegates_to(&m, agent_id));
+                    .filter(|_| self.delegator && assigned_to(&m, agent_id));
                 let c = Cursor {
                     channel_id: ch.to_string(),
                     anchor: anchor.to_string(),
@@ -623,6 +635,125 @@ mod tests {
             let out = on.peek("r", "ag", Some("c1"), Some(&l), 0, &g).unwrap();
             assert_eq!(out.iter().map(|p| p.seq).collect::<Vec<_>>(), vec![5]);
         }
+    }
+
+    /// 실제 서버 꼴(서버 DB 시험 `agent_call_expect` 가 읽은 그대로): 위임자가 같은 담당을 다시 부르면 앞 위임 글의
+    /// `open` 은 비고 `assigned` 는 남는다. `assigned` 가 `None` 이면 그 칸이 없는 옛 서버다.
+    struct Recall {
+        recalled: std::cell::Cell<bool>,
+        cause_kind: &'static str,
+        assigned: Option<&'static str>,
+    }
+
+    impl Recall {
+        fn new(cause_kind: &'static str, assigned: Option<&'static str>) -> Self {
+            Recall {
+                recalled: std::cell::Cell::new(false),
+                cause_kind,
+                assigned,
+            }
+        }
+
+        fn deleg(open: &[&str], assigned: Option<&str>) -> Value {
+            let mut d =
+                json!({"to": ["bot"], "open": open, "unreachable": [], "closeOn": "report"});
+            if let Some(a) = assigned {
+                d["assigned"] = json!([a]);
+            }
+            d
+        }
+
+        fn get(&self, path: &str) -> Result<Value, String> {
+            if path.starts_with("/messages/") {
+                let open: &[&str] = if self.recalled.get() { &[] } else { &["ag"] };
+                return Ok(
+                    json!({"id": "c1", "channelId": "ch", "threadRootId": "root", "authorId": "lead",
+                          "meta": {"kind": self.cause_kind, "delegation": Self::deleg(open, self.assigned)}}),
+                );
+            }
+            if path == "/accounts" {
+                return Ok(json!({"accounts": [
+                    {"id": "h1", "kind": "human", "handle": "owner"},
+                    {"id": "lead", "kind": "agent", "handle": "lead"},
+                    {"id": "peer", "kind": "agent", "handle": "peer"},
+                    {"id": "ag", "kind": "agent", "handle": "bot"}
+                ]}));
+            }
+            if !self.recalled.get() {
+                return Ok(json!({"messages": []}));
+            }
+            // 다시 부른 뒤: 위임자의 새 위임 글(11) · 다른 에이전트가 나에게 건 위임 글(12) ·
+            // 위임자의 글이지만 이미 닫혀 `assigned` 에만 내가 남은 것(13 — 뒤에 온 글은 열린 목록으로만 본다).
+            let d = |open: &[&str]| json!({"kind": "delegation", "delegation": Self::deleg(open, Some("ag"))});
+            Ok(json!({"messages": [
+                {"seq": 11, "kind": "user", "authorId": "lead", "body": "again", "meta": d(&["ag"])},
+                {"seq": 12, "kind": "user", "authorId": "peer", "body": "not my lead", "meta": d(&["ag"])},
+                {"seq": 13, "kind": "user", "authorId": "lead", "body": "closed one", "meta": d(&[])}
+            ]}))
+        }
+    }
+
+    fn seqs(out: &[PeekPost]) -> Vec<i64> {
+        out.iter().map(|p| p.seq).collect()
+    }
+
+    #[test]
+    fn recall_before_the_first_peek_still_carries_the_delegators_call() {
+        let l = lease("ag");
+        let w = Recall::new("delegation", Some("ag"));
+        // 첫 도구 결과 전에 다시 불렀다 — 첫 peek 때 원인 글의 열린 목록은 이미 비어 있다.
+        w.recalled.set(true);
+        let on = TurnPeek::new(|| 0).with_delegator(true);
+        let g = |_: &str, p: &str| w.get(p);
+        let out = on.peek("r", "ag", Some("c1"), Some(&l), 0, &g).unwrap();
+        // 위임자의 새 부름(11)만 — 위임자가 아닌 에이전트의 부름(12)·닫힌 글(13)은 안 끼운다.
+        assert_eq!(seqs(&out), vec![11]);
+        assert!(out[0].delegator && !out[0].caller);
+    }
+
+    #[test]
+    fn recall_after_the_first_peek_carries_the_delegators_call() {
+        let l = lease("ag");
+        let w = Recall::new("delegation", Some("ag"));
+        let on = TurnPeek::new(|| 0).with_delegator(true);
+        let g = |_: &str, p: &str| w.get(p);
+        assert!(
+            on.peek("r", "ag", Some("c1"), Some(&l), 0, &g)
+                .unwrap()
+                .is_empty()
+        );
+        w.recalled.set(true);
+        let out = on.peek("r", "ag", Some("c1"), Some(&l), 0, &g).unwrap();
+        assert_eq!(seqs(&out), vec![11]);
+        assert!(out[0].delegator);
+    }
+
+    #[test]
+    fn emptied_open_list_without_me_assigned_has_no_delegator() {
+        let l = lease("ag");
+        // 옛 서버(칸 없음) · 남에게 건 위임(`assigned` 에 내가 없음) · 위임 글이 아닌 글 — 모두 위임자 없음.
+        for (kind, assigned) in [
+            ("delegation", None),
+            ("delegation", Some("peer")),
+            ("report", Some("ag")),
+        ] {
+            let w = Recall::new(kind, assigned);
+            w.recalled.set(true);
+            let on = TurnPeek::new(|| 0).with_delegator(true);
+            let g = |_: &str, p: &str| w.get(p);
+            let out = on.peek("r", "ag", Some("c1"), Some(&l), 0, &g).unwrap();
+            assert!(out.is_empty(), "{kind} {assigned:?}");
+        }
+        // 꺼져 있으면 담당 칸이 있어도 안 끼운다.
+        let w = Recall::new("delegation", Some("ag"));
+        w.recalled.set(true);
+        let off = TurnPeek::new(|| 0);
+        let g = |_: &str, p: &str| w.get(p);
+        assert!(
+            off.peek("r", "ag", Some("c1"), Some(&l), 0, &g)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
