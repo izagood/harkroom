@@ -153,15 +153,17 @@ pub fn parse_line_only(v: &str) -> bool {
     v == "on"
 }
 
-/// 실패 글을 건너뛰어도 되는가(순수) — 방식이 `on` 이고, 「대기 줄만」이 켜져 있고, 기다림으로 읽혔고, 그 실패가 사람의 차례를
+/// 실패 글을 건너뛰어도 되는가(순수) — 방식이 `on` 이고, 「대기 줄만」이 켜져 있고, 기다림으로 읽혔고, 보낸 쪽이 「이유는 전부
+/// 기다리면 풀리는 한도」라고 실었고(`wait_only` — 본문에 다른 이유가 섞였으면 그 글을 사람이 봐야 한다), 그 실패가 사람의 차례를
 /// 알리는 글이 아닐 때만. 하나라도 아니면 실패 글은 지금처럼 선다.
 pub fn skips_failure_post(
     mode: Switch,
     line_only: bool,
     waits: bool,
+    wait_only: bool,
     tells_a_person: bool,
 ) -> bool {
-    mode == Switch::On && line_only && waits && !tells_a_person
+    mode == Switch::On && line_only && waits && wait_only && !tells_a_person
 }
 
 /// 대기 줄 세우기의 결말.
@@ -323,14 +325,16 @@ mod tests {
     /// 실패 글을 건너뛰는 것은 네 조건이 모두 맞을 때뿐이다 — 하나라도 아니면 실패 글이 선다.
     #[test]
     fn the_failure_post_is_skipped_only_when_everything_lines_up() {
-        assert!(skips_failure_post(Switch::On, true, true, false));
-        assert!(!skips_failure_post(Switch::Shadow, true, true, false));
-        assert!(!skips_failure_post(Switch::Off, true, true, false));
-        assert!(!skips_failure_post(Switch::On, false, true, false));
+        assert!(skips_failure_post(Switch::On, true, true, true, false));
+        assert!(!skips_failure_post(Switch::Shadow, true, true, true, false));
+        assert!(!skips_failure_post(Switch::Off, true, true, true, false));
+        assert!(!skips_failure_post(Switch::On, false, true, true, false));
         // 풀리는 때를 못 읽은 실패는 기다림이 아니다.
-        assert!(!skips_failure_post(Switch::On, true, false, false));
+        assert!(!skips_failure_post(Switch::On, true, false, true, false));
+        // 보낸 쪽이 「이유는 전부 한도」라고 싣지 않았으면(칸을 모르는 러너 포함) 실패 글이 선다.
+        assert!(!skips_failure_post(Switch::On, true, true, false, false));
         // 사람의 차례를 알리는 실패는 그 사람이 봐야 한다.
-        assert!(!skips_failure_post(Switch::On, true, true, true));
+        assert!(!skips_failure_post(Switch::On, true, true, true, true));
         assert!(parse_line_only("on") && !parse_line_only("off"));
         assert_eq!(super::super::switches::QUOTA_WAIT_LINE_ONLY.default, "off");
         assert_eq!(Handled::LineOnly.name(), "line_only");

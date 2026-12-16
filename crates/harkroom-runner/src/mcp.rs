@@ -49,6 +49,9 @@ pub struct FailOpts {
     /// 기다리면 풀리는 실패(구독 사용량 한도)의 풀리는 때 — RFC 3339. 서버가 한도 대기(`quota_wait`)로 읽는다.
     /// 풀리는 때를 못 읽었으면 싣지 않는다(그 실패는 기다림이 아니다).
     pub wait_until: Option<String>,
+    /// 이 실패의 이유가 전부 기다리면 풀리는 한도인가 — 참일 때만 싣는다(`waitOnly`). 본문에 다른 이유(로그인 풀림 등)가
+    /// 섞였으면 거짓이라, 서버가 실패 글을 대기 줄로 갈음하지 않는다.
+    pub wait_only: bool,
 }
 
 /// `inbox.poll` 의 임대 인자(정본 `pollInbox` 의 `lease`). 계정 순서(`claudeLane`)는 칩 ②부터 싣지 않는다.
@@ -674,6 +677,9 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
         put(&mut m, "laneCode", &opts.lane_code);
         put(&mut m, "mentionId", &opts.mention_id);
         put(&mut m, "waitUntil", &opts.wait_until);
+        if opts.wait_only {
+            m.insert("waitOnly".into(), json!(true));
+        }
         if let Some(r) = opts.claude_pool_rank {
             m.insert("claudePoolRank".into(), json!(r));
         }

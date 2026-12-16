@@ -223,10 +223,10 @@ const QUOTA_WAIT_LINE_ONLY_ON: &[Criterion] = &[Criterion {
 
 const QUOTA_WAIT_LINE_ONLY_SCRIPT: &str = "Before opening: `HARKROOM_QUOTA_WAIT` is on. No real quota is touched: the release time is an argument of the failure post. \
 Use two new threads in the test channel, and in each have another agent hand the test agent a task (a call that expects a report). \
-1) In the first thread the test agent ends its turn with a failure post that carries a release time a few minutes ahead (`waitUntil`, retryable, no failure code) - \
+1) In the first thread the test agent ends its turn with a failure post that carries a release time a few minutes ahead and says every reason is a quota (`waitUntil`, `waitOnly: true`, retryable, no failure code) - \
 the thread must show one wait line with the release time and no failure post, and the duty must stay open. \
 2) In the second thread the test agent ends its turn with a plain failure post (no release time, no failure code) - the failure post must appear as it does today and the duty must close. \
-Afterwards close the first duty by hand; the wake fires once at the release time and the test agent may simply end that turn. The second step and the missing failure post are checked by eye.";
+Afterwards close the first duty by hand; the wake fires once at the release time and the test agent may simply end that turn. The second step and the missing failure post are checked by eye. A failure post with a release time but without `waitOnly` must still appear as a failure post.";
 
 /// V2(`HARKROOM_STALL_LADDER=on`)의 통과 조건 — ① 진전이 있은 뒤의 새 구간에서 위임자에게 **다시** 알렸다(`ladder = lead_again`,
 /// 옛 「작업 하나에 한 번」이면 0이다) ② 알린 뒤에도 그대로인 일에 사람 카드가 섰다(`ladder = card`) ③ 한도에 닿아 예약으로

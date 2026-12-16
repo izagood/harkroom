@@ -223,7 +223,10 @@ fn fail_carries_only_present_fields() {
 
 #[test]
 fn fail_carries_wait_until_when_present() {
-    let f = Fake::with(vec![ok(json!({"message":{"seq":9}}))]);
+    let f = Fake::with(vec![
+        ok(json!({"message":{"seq":9}})),
+        ok(json!({"message":{"seq":10}})),
+    ]);
     let c = HarkroomMcpClient::new(&f, "v");
     let opts = FailOpts {
         retryable: true,
@@ -234,6 +237,18 @@ fn fail_carries_wait_until_when_present() {
     assert_eq!(
         f.tool_calls()[0]["arguments"],
         json!({"channelId":"c","body":"b","retryable":true,"waitUntil":"2026-09-28T19:00:00Z"})
+    );
+    // 「이유는 전부 한도」는 참일 때만 싣는다.
+    let opts = FailOpts {
+        retryable: true,
+        wait_until: Some("2026-09-28T19:00:00Z".into()),
+        wait_only: true,
+        ..Default::default()
+    };
+    c.fail("c", "b", None, &opts).unwrap();
+    assert_eq!(
+        f.tool_calls()[1]["arguments"],
+        json!({"channelId":"c","body":"b","retryable":true,"waitUntil":"2026-09-28T19:00:00Z","waitOnly":true})
     );
 }
 

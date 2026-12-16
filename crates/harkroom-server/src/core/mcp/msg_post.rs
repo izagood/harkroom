@@ -721,6 +721,9 @@ struct FailArgs {
     lane_code: Option<&'static str>,
     /// s245 W-B — 러너가 실은 「풀리는 때」(ms). 한도 대기 길([`crate::core::quota_wait`])만 읽는다.
     wait_until_ms: Option<i64>,
+    /// 러너가 「이 실패의 이유는 전부 기다리면 풀리는 한도다」라고 실은 칸(`waitOnly: true`). 없거나 참이 아니면 거짓 —
+    /// 「대기 줄만」은 이 칸이 참일 때만 실패 글을 건너뛴다(칸을 모르는 러너의 실패 글은 그대로 선다).
+    wait_only: bool,
 }
 
 /// TS `FAILURE_CODES` 중 Rust 가 답하는 것 — 전부.
@@ -880,6 +883,8 @@ fn parse_fail(args: &Value) -> Option<FailArgs> {
         Some(Value::String(s)) => wait_until(s),
         _ => return None,
     };
+    // 등록된 스키마에 없는 칸이라 zod 관문은 보지 않는다 — bool `true` 만 참으로 읽고 그 밖은 없는 것으로 친다.
+    let wait_only = matches!(o.get("waitOnly"), Some(Value::Bool(true)));
     match o.get("account") {
         None => {}
         Some(Value::String(a)) if a.encode_utf16().count() <= 80 => {}
@@ -904,6 +909,7 @@ fn parse_fail(args: &Value) -> Option<FailArgs> {
         account_rank,
         lane_code,
         wait_until_ms,
+        wait_only,
     })
 }
 
@@ -1054,6 +1060,7 @@ pub async fn answer_fail(
         wait_mode,
         line_only,
         wait.is_some(),
+        f.wait_only,
         hook.is_some(),
     ) && let Some((w, root)) = wait.as_ref()
     {

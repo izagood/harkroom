@@ -111,7 +111,7 @@ async fn a_quota_failure_leaves_only_the_wait_line() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let until = |channel: &str, root: &str| json!({ "channelId": channel, "threadRootId": root, "body": "한도", "retryable": true, "waitUntil": "2020-01-01T00:00:00+09:00" });
+    let until = |channel: &str, root: &str| json!({ "channelId": channel, "threadRootId": root, "body": "한도", "retryable": true, "waitUntil": "2020-01-01T00:00:00+09:00", "waitOnly": true });
     let m = mate.id.as_str();
 
     // ① 풀리는 때를 실은 실패 — 실패 글은 서지 않고 대기 줄 + 예약 행 하나만 선다. 답은 그 줄이다(거절이 아니다).
@@ -139,6 +139,14 @@ async fn a_quota_failure_leaves_only_the_wait_line() {
         .expect("failure post");
     assert_eq!(failures(&pool, &r3, m).await, 1);
     assert_eq!(waits(&pool, &r3, m).await, (0, 0));
+
+    // ③′ 풀리는 때는 실렸지만 「이유는 전부 한도」 칸이 없는 실패(칸을 모르는 러너·다른 이유가 섞인 실패) — 실패 글이 선다.
+    let r5 = thread(&pool, &open, &alice.id).await;
+    let mixed = json!({ "channelId": open, "threadRootId": r5, "body": "한도", "retryable": true, "waitUntil": "2020-01-01T00:00:00+09:00" });
+    answer_fail(&st, &mate, &mixed, None, None, true)
+        .await
+        .expect("failure post");
+    assert_eq!(failures(&pool, &r5, m).await, 1);
 
     // ④ 글을 세울 수 없는 채널(멤버가 아닌 비공개 채널) — 실패 글을 세우는 길과 같은 거절이고, 줄도 예약도 서지 않는다.
     let closed: String = sqlx::query_scalar(
