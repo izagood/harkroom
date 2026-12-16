@@ -260,6 +260,27 @@ pub(crate) async fn fold_wakes_for_delegation(
     closed_wakes(conn, folded, out).await
 }
 
+/// 넘긴 쪽의 미결 위임 하나를 닫는다 — 열린 의무를 `canceled` 로, 글의 열린 목록을 맞추고, 깨우지 않게 알림 칸을 찍는다.
+/// [`settle_in`] 의 ②와 아래로 전하는 멈춤([`super::cancel_down`])이 같이 쓴다.
+pub(crate) async fn close_led(
+    conn: &mut sqlx::PgConnection,
+    delegation: &str,
+    out: &mut Preempted,
+) -> Result<(), sqlx::Error> {
+    let s = sql();
+    sqlx::query(s.lead_items.as_str())
+        .bind(delegation)
+        .execute(&mut *conn)
+        .await?;
+    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned())).await?;
+    out.updated.extend(changed);
+    sqlx::query(s.lead_mark.as_str())
+        .bind(delegation)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// 트랜잭션 안의 본체 — TS `cancelDelegationsFor` 다음 `cancelWakesForTurn`.
 /// `before` 가 있으면(F3 뒤늦은 정리) 그 시각까지 만든 위임·예약만 닫는다 — 기다리는 사이 새로 생긴 일은 산다.
 async fn settle_in(
@@ -321,16 +342,7 @@ async fn settle_in(
         }
     };
     for d in as_lead {
-        sqlx::query(s.lead_items.as_str())
-            .bind(&d)
-            .execute(&mut *conn)
-            .await?;
-        let changed = sync_open(conn, std::slice::from_ref(&d)).await?;
-        out.updated.extend(changed);
-        sqlx::query(s.lead_mark.as_str())
-            .bind(&d)
-            .execute(&mut *conn)
-            .await?;
+        close_led(conn, &d, &mut out).await?;
     }
     // 그 에이전트·그 스레드의 예약. 끊긴 턴이 작업을 밝혔으면(러너 세션 `workId`) 그 작업과 `''` 예약만.
     // 위임 ①②는 스레드 단위 그대로다 — 작업과 위임의 잇기는 아직 확인하지 않았다(후속).

@@ -173,6 +173,16 @@ pub const PLAN_HOLD_MARKS: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// 신호 E — `on` 이면 사람이 멈춘 턴이 넘긴 일의 담당 턴까지 멈춤 신호를 전한다(`cancel_down`). 끊는 것은 **이미 닫힌 위임**의
+/// 작업으로 도는 턴뿐이고(세션의 작업 id 와 담당이 둘 다 맞을 때), 멈춘 사람이 그 턴을 직접 멈출 때와 같은 신호다 — 권한·비밀·머지
+/// 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 담당 턴이 끝까지 도는 옛 동작으로 돌아간다. 주체는 사람이 멈춘 에이전트다.
+pub const CANCEL_DOWN: Switch = Switch {
+    key: "HARKROOM_CANCEL_DOWN",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -188,6 +198,7 @@ pub const REGISTRY: &[Switch] = &[
     QUOTA_WAIT,
     STALL_LADDER,
     PLAN_HOLD_MARKS,
+    CANCEL_DOWN,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -440,7 +451,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 13);
+        assert_eq!(REGISTRY.len(), 14);
         assert_eq!(QUOTA_WAIT.key, "HARKROOM_QUOTA_WAIT");
         assert_eq!(QUOTA_WAIT.default, "off");
         assert_eq!(QUOTA_WAIT.grade, Grade::Auto);

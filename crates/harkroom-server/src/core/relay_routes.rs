@@ -461,7 +461,18 @@ pub async fn cancel(
     if let Some(thread) = str_of(&session, "threadRootId") {
         // P2a D1 — 러너가 세션에 작업을 실었으면(C) 그 작업 범위로만 정리한다. 없으면 '' = 옛 동작.
         let work = str_of(&session, "workId").unwrap_or("").to_owned();
+        // 신호 E — 켜져 있으면 닫히기 전에 넘긴 미결 위임을 읽어 두고, 정리 뒤 그 담당의 턴까지 멈춤을 전한다.
+        let led = super::cancel_down::led_open(&core.write, &agent, thread).await;
         (core.settle)(thread.to_owned(), agent.clone(), work).await;
+        super::cancel_down::run(
+            core.link.relay(),
+            &core.write,
+            &me.handle,
+            &agent,
+            thread,
+            led,
+        )
+        .await;
     }
     let channel = session.get("channelId").cloned().unwrap_or(Value::Null);
     audit(
