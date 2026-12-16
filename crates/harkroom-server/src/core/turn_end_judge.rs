@@ -167,7 +167,9 @@ macro_rules! facts_sql {
      ) \
      select l.channel_id::text, l.thread_root_id::text, l.cause_message_id::text, \
        exists (select 1 from mine where meta->>'kind' = 'report'), \
-       exists (select 1 from mine where meta->>'kind' = 'failure'), ",
+       (exists (select 1 from mine where meta->>'kind' = 'failure') \
+         or exists (select 1 from message q where q.author_id = l.agent_id and q.thread_root_id = l.thread_root_id \
+                      and q.created_at >= l.created_at and q.deleted_at is null and q.meta->'wake' ? 'quotaWait')), ",
     open_ask!("l.agent_id", "l.thread_root_id"),
     ", ",
     pending_wake!("l.agent_id", "l.thread_root_id"),
@@ -187,6 +189,10 @@ macro_rules! facts_sql {
 /// 끝난 임대 하나의 사실 — `$1` 임대, `$2` 에이전트. 임대가 없거나 남의 것이거나 아직 안 끝났으면 0줄.
 /// 돌려주는 칸: 채널·스레드·원인 글, [`Facts`] 의 일곱 칸(보고·실패·열린 카드·예약·하위 위임·글·취소), 그리고 겹친 턴이 있었는가
 /// (같은 에이전트·같은 스레드의 다른 임대가 이 임대의 창과 겹친다).
+/// 「실패」 칸은 실패 글뿐 아니라 **이 턴이 세운 한도 대기 줄**(`meta.wake.quotaWait`)도 센다 — 「대기 줄만」
+/// ([`super::switches::QUOTA_WAIT_LINE_ONLY`])이 켜지면 실패 글 없이 그 줄만 서는데, 그 턴도 한도로 끝난 턴이다. 이 칸을 읽는
+/// 자리(한도 대기 판정 [`verdict_for`] · 목적 루프의 `quota` 갈래 · 보고 「받음」 [`super::report_ack::eligible`])가 실패 글이
+/// 섰을 때와 같은 길을 간다.
 pub const FACTS_SQL: &str = facts_sql!("ended_at", "ended_at is not null");
 
 /// [`FACTS_SQL`] 의 늦은 판정 판(FX2b) — 끝내기 없이 만료된 임대도 읽는다. 그 임대의 끝은 만료 시각으로 친다.

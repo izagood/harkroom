@@ -514,6 +514,66 @@ fn held_elsewhere_waits_quietly_and_does_not_run_the_clock() {
     );
 }
 
+/// 자격 단계 기다림 — 8분을 넘겨도 실패 글이 없고 60초마다 다시 묻는다. 긴 상한을 넘으면 「임대 잃음」이 아닌 까닭 글 하나.
+#[test]
+fn tier_wait_outlasts_the_lease_cap_and_ends_with_its_own_notice() {
+    use crate::mention_scheduler::{TIER_WAIT_MAX_MS, TIER_WAIT_RETRY_MS};
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake::default();
+    let gate = |l: &mut Ledger, d: &mut Fake, now: u64, s| {
+        d.now = now;
+        lease_gate(l, d, 2, tried, s)
+    };
+    // 앞서 돌던 8분 시계는 기다림으로 바뀌는 순간 지워진다.
+    gate(&mut l, &mut d, 0, LeaseState::LeaseUsed);
+    for now in [
+        10,
+        LEASE_WAIT_MAX_MS,
+        3 * LEASE_WAIT_MAX_MS,
+        10 + TIER_WAIT_MAX_MS - 1,
+    ] {
+        assert_eq!(
+            gate(&mut l, &mut d, now, LeaseState::TierWait),
+            LeaseGate::Deferred
+        );
+        let a = l.attempt(2).unwrap();
+        assert_eq!((a.tried, a.not_before), (0, now + TIER_WAIT_RETRY_MS));
+    }
+    assert!(d.fails.is_empty() && d.read.is_empty());
+    assert!(!l.quiet(), "기다리는 항목이 있으면 러너는 끝나지 않는다");
+    assert_eq!(
+        gate(&mut l, &mut d, 10 + TIER_WAIT_MAX_MS, LeaseState::TierWait),
+        LeaseGate::GaveUp
+    );
+    assert_eq!(d.fails.len(), 1);
+    assert_eq!(d.fails[0].body, FailBody::TierWaitCap);
+    assert!(d.fails[0].retryable);
+    assert_eq!(d.read, vec![vec![2]]);
+    assert_eq!(d.lease_released, 1);
+}
+
+/// 기다리다 임대가 오면 시계가 지워진다 — 다음 기다림은 처음부터 센다.
+#[test]
+fn tier_wait_clock_resets_once_a_lease_arrives() {
+    use crate::mention_scheduler::TIER_WAIT_MAX_MS;
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake::default();
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, tried, LeaseState::TierWait),
+        LeaseGate::Deferred
+    );
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, tried, LeaseState::Ready),
+        LeaseGate::Run
+    );
+    d.now = TIER_WAIT_MAX_MS + 5;
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, tried, LeaseState::TierWait),
+        LeaseGate::Deferred
+    );
+    assert!(d.fails.is_empty());
+}
+
 #[test]
 fn lease_gate_unreachable_runs_after_cap() {
     let (mut l, tried) = started(&[2]);

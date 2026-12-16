@@ -334,6 +334,34 @@ async fn ended_lease_is_judged_and_recorded_without_closing() {
     assert!(!j.facts.posted_any, "예약 줄은 글이 아니다");
     assert_eq!(j.close, None);
 
+    // ⑥′ 실패 글 없이 한도 대기 줄만 선 턴(「대기 줄만」) — 실패로 끝난 턴으로 읽는다. 그 턴 끝은 보고 「받음」을 칠 자리가 아니다.
+    let t = e.turn().await;
+    let line = e
+        .says(
+            &t,
+            "wake",
+            r#"{"kind":"wake","wake":{"wakeAt":"2099-01-01T00:00:00.000Z","quotaWait":"quota"}}"#,
+        )
+        .await;
+    sqlx::query(
+        "insert into agent_wake(account_id, channel_id, message_id, wake_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, now() + interval '10 minutes')",
+    )
+    .bind(&e.agent)
+    .bind(&e.ch)
+    .bind(&line)
+    .execute(&e.admin)
+    .await
+    .unwrap();
+    let j = e.finish(&t).await;
+    assert!(
+        j.facts.posted_fail,
+        "한도 대기 줄만 선 턴도 실패로 끝난 턴이다"
+    );
+    assert!(!j.facts.posted_any && !j.facts.posted_report);
+    assert!(!harkroom_server::core::report_ack::eligible(&j, None));
+    e.untouched(&t.work).await;
+
     // ⑦ 라우팅 사건이 없는 원인 글 — 그 스레드의 열린 작업으로 떨어진다(thread). 작업이 하나도 없으면 사건을 남기지 않는다.
     let t = e.turn().await;
     sqlx::query("delete from work_event where work_id = $1::uuid and kind = 'message.routed'")
@@ -379,9 +407,9 @@ async fn ended_lease_is_judged_and_recorded_without_closing() {
     );
     e.untouched(&t.work).await;
 
-    // 옛 뿌리 세기 — 이 시험이 세운 뿌리(7개 남음)는 하나도 닫히지 않았고, 수는 서로 어긋나지 않는다.
+    // 옛 뿌리 세기 — 이 시험이 세운 뿌리(8개 남음)는 하나도 닫히지 않았고, 수는 서로 어긋나지 않는다.
     let (all, old, idle) = open_roots(&e.w).await.unwrap();
-    assert!(all >= roots_before + 7, "{all} {roots_before}");
+    assert!(all >= roots_before + 8, "{all} {roots_before}");
     assert!(old <= all && idle <= all);
     let mine: i64 = sqlx::query_scalar(
         "select count(*) from work where channel_id = $1::uuid and closed_at is null and state = 'open'",
@@ -390,7 +418,7 @@ async fn ended_lease_is_judged_and_recorded_without_closing() {
     .fetch_one(&e.admin)
     .await
     .unwrap();
-    assert_eq!(mine, 7);
+    assert_eq!(mine, 8);
 }
 
 impl Env {
