@@ -210,6 +210,32 @@ async fn open_items(pool: &PgPool, delegation: &str) -> i64 {
     .unwrap()
 }
 
+/// 살아 있는 턴 임대 — 원인 글 `cause`, 위임 칸 `delegation`.
+async fn alive_lease(
+    pool: &PgPool,
+    agent: &str,
+    op: &str,
+    channel: &str,
+    root: &str,
+    cause: &str,
+    delegation: Option<&str>,
+) {
+    sqlx::query(
+        "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
+                                       expires_at, delegation_id) \
+         values (gen_random_uuid()::text, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '5 minutes', $6::uuid)",
+    )
+    .bind(agent)
+    .bind(op)
+    .bind(cause)
+    .bind(channel)
+    .bind(root)
+    .bind(delegation)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn targets(pool: &PgPool, ids: &[String]) -> Vec<Target> {
     sqlx::query_as(cancel_down::TARGETS_SQL)
         .bind(ids)
@@ -262,7 +288,7 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     let w3 = work(&pool, &channel, &root, &a, Some(&d3), None).await;
 
     // 정리 전: 멈춘 세션의 작업 아래에서 이 에이전트가 이 스레드에서 넘긴 미결 위임만.
-    let scoped = cancel_down::led_open(&pool, &lead, &root, &w0).await;
+    let scoped = cancel_down::led_open(&pool, &lead, &channel, &root, &w0).await;
     assert!(scoped.scoped);
     let mut led = scoped.ids.clone();
     led.sort();
@@ -270,7 +296,7 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     want.sort();
     assert_eq!(led, want);
     // 작업을 밝히지 않은 멈춤은 스레드의 것을 다 읽되 세기용이다.
-    let bare_led = cancel_down::led_open(&pool, &lead, &root, "").await;
+    let bare_led = cancel_down::led_open(&pool, &lead, &channel, &root, "").await;
     assert!(!bare_led.scoped);
     assert_eq!(bare_led.ids.len(), 3);
     // 아직 닫히지 않았으면 끊을 작업 행이 없다.
@@ -396,4 +422,56 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
             .unwrap()
             .is_empty()
     );
+
+    // 세션이 작업을 밝히지 않는 러너(작업 열쇠가 꺼진 보통의 경우) — 서버가 살아 있는 턴 임대로 작업을 찾는다.
+    let lead2 = mk(&pool, "cd-lead2", "agent").await;
+    let e = mk(&pool, "cd-e", "agent").await;
+    let f = mk(&pool, "cd-f", "agent").await;
+    let g = mk(&pool, "cd-g", "agent").await;
+    let root3 = post(&pool, &channel, None, &alice).await;
+    let call = post(&pool, &channel, Some(&root3), &alice).await;
+    // 멈출 에이전트의 작업은 그 턴의 원인 글이 낳은 것이다.
+    let lw = work(&pool, &channel, &root3, &lead2, None, None).await;
+    sqlx::query("update work set source_message_id = $2::uuid where id = $1::uuid")
+        .bind(&lw)
+        .bind(&call)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let de = given(&pool, &channel, &root3, &lead2, &e, None).await;
+    let df = given(&pool, &channel, &root3, &lead2, &f, None).await;
+    let dg = given(&pool, &channel, &root3, &lead2, &g, None).await;
+    work(&pool, &channel, &root3, &e, Some(&de), Some(&lw)).await;
+    work(&pool, &channel, &root3, &f, Some(&df), Some(&lw)).await;
+    work(&pool, &channel, &root3, &g, Some(&dg), Some(&lw)).await;
+    // 임대가 없으면 못 찾는다 — 세기용으로 떨어진다.
+    assert!(
+        !cancel_down::led_open(&pool, &lead2, &channel, &root3, "")
+            .await
+            .scoped
+    );
+    alive_lease(&pool, &lead2, &op, &channel, &root3, &call, None).await;
+    let led3 = cancel_down::led_open(&pool, &lead2, &channel, &root3, "").await;
+    assert!(led3.scoped && led3.by_lease);
+    assert_eq!(led3.ids.len(), 3);
+    settle_canceled_turn(&pool, &root3, &lead2, "").await;
+    // e: 임대 하나, 위임 칸이 그 위임 — 끊긴다. f: 임대가 둘 — 안 끊는다. g: 임대 하나지만 다른 일로 깬 턴 — 안 끊는다.
+    let m1 = post(&pool, &channel, Some(&root3), &lead2).await;
+    let m2 = post(&pool, &channel, Some(&root3), &lead2).await;
+    let m3 = post(&pool, &channel, Some(&root3), &lead2).await;
+    let m4 = post(&pool, &channel, Some(&root3), &lead2).await;
+    alive_lease(&pool, &e, &op, &channel, &root3, &m1, Some(&de)).await;
+    alive_lease(&pool, &f, &op, &channel, &root3, &m2, Some(&df)).await;
+    alive_lease(&pool, &f, &op, &channel, &root3, &m3, None).await;
+    alive_lease(&pool, &g, &op, &channel, &root3, &m4, None).await;
+    let (_re, to_e) = running(&hub, &e, &channel, &[("cd-s-e", &root3, "")]);
+    let (_rf, to_f) = running(&hub, &f, &channel, &[("cd-s-f", &root3, "")]);
+    let (_rg, to_g) = running(&hub, &g, &channel, &[("cd-s-g", &root3, "")]);
+    assert_eq!(
+        cancel_down::run(&hub, &pool, by, &lead2, &root3, led3).await,
+        1
+    );
+    assert_eq!(stopped(&to_e), vec!["cd-s-e".to_owned()]);
+    assert!(stopped(&to_f).is_empty());
+    assert!(stopped(&to_g).is_empty());
 }

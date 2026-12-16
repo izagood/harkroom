@@ -14,6 +14,11 @@
 //!   그 가운데 **실제로 닫힌**(`notified_at` 이 찍히고 의무가 `canceled`) 위임의 작업 행만 고른다([`TARGETS_SQL`]) —
 //!   정리가 롤백됐으면 아무도 끊지 않는다 ③ 담당의 도는 세션 가운데 **세션의 작업 id 가 그 작업 행**인 것만 멈춤 신호를 보낸다
 //!   ([`pick`]). 작업을 밝히지 않은 세션은 끊지 않고 세기만 한다 — 같은 담당이 그 스레드·다른 스레드에서 돌리는 다른 일은 산다.
+//! - 세션이 작업을 밝히지 않았으면(러너의 작업 열쇠가 꺼진 보통의 경우) **서버가** 그 에이전트·채널·스레드의 살아 있는 턴 임대로
+//!   작업을 찾는다 — 임대가 **정확히 하나**일 때만이다. 멈춘 쪽은 임대의 원인 글이 라우팅됐거나 낳은 열린 작업
+//!   ([`super::turn_cap::CAUSE_WORK_SQL`]), 담당 쪽은 닫힌 위임의 작업 행 가운데 임대에 찍힌 위임이 그 위임이거나 원인 글이
+//!   그 작업을 낳았거나 그 작업으로 라우팅된 것([`LEASE_TARGET_SQL`] — 정리 뒤라 닫힌 작업도 본다). 임대가 없거나 둘 이상이거나
+//!   작업이 하나로 안 정해지면 지금처럼 세기만 한다. 예약·보고로 깬 턴은 원인 글이 위임 글이 아니라 임대의 위임 칸으로만 잡힌다.
 //! - 끊은 턴마다 감사 줄 `agent.turn.canceled` 를 남긴다(행위자 = 멈춘 사람, 대상 = 담당, 채널·스레드·세션은 **담당 세션의 값**) —
 //!   멈춘 사람이 그 담당의 소유자가 아니어도 닿는 길이라 누가 끊었는지 남기고, 턴 끝 판정이 그 턴을 취소로 읽는 근거다.
 //!   신호와 감사 줄이 먼저, 아래 닫기가 나중이다 — 아직 도는 담당이 그 사이 새로 넘기는 일을 줄인다.
@@ -42,6 +47,8 @@ pub const CANCEL_DOWN_PRIVILEGES: &[(&str, &str)] = &[
     ("team_delegation", "SELECT"),
     ("team_delegation_item", "SELECT"),
     ("work", "SELECT"),
+    ("work_event", "SELECT"),
+    ("secret_turn_lease", "SELECT"),
     ("audit_log", "INSERT"),
 ];
 
@@ -65,6 +72,13 @@ pub const LED_ANY_SQL: &str = "select id::text from team_delegation \
       where lead_account_id = $1::uuid and thread_root_id = $2::uuid and notified_at is null \
       order by created_at limit $3";
 
+/// 그 에이전트가 그 채널·스레드에서 쥔 살아 있는 턴 임대의 원인 글 — 둘까지만 읽는다(하나일 때만 쓴다).
+pub const LEASE_CAUSE_SQL: &str = "select cause_message_id::text from secret_turn_lease       where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid         and ended_at is null and expires_at > now() limit 2";
+
+/// 담당 쪽 — 그 에이전트의 살아 있는 임대가 **하나뿐**일 때, 닫힌 위임의 작업 행(`$4`) 가운데 그 임대가 가리키는 것.
+/// 임대에 찍힌 위임이 그 작업의 위임이거나, 원인 글이 그 작업을 낳았거나 그 작업으로 라우팅됐을 때만. 닫힌 작업도 본다.
+pub const LEASE_TARGET_SQL: &str = "with l as (select delegation_id, cause_message_id from secret_turn_lease         where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid           and ended_at is null and expires_at > now() limit 2)      select w.id::text from work w join l on true       where (select count(*) from l) = 1 and w.id = any($4::uuid[]) and w.assignee_account_id = $1::uuid         and (w.delegation_id = l.delegation_id or w.source_message_id = l.cause_message_id              or exists (select 1 from work_event e where e.work_id = w.id and e.kind = 'message.routed'                          and e.payload->>'messageId' = l.cause_message_id::text))       order by w.id limit 2";
+
 /// 감사 줄의 `detail.via` — 사람이 직접 멈춘 줄과 가른다.
 pub const VIA: &str = "cancel_down";
 
@@ -81,6 +95,8 @@ pub struct By<'a> {
 pub struct Led {
     pub ids: Vec<String>,
     pub scoped: bool,
+    /// 작업을 세션이 아니라 턴 임대로 찾았다(측정 줄에 적는다).
+    pub by_lease: bool,
 }
 
 /// 닫힌 위임의 작업 행 — (작업 id, 담당, 위임 id, 작업의 스레드). 위임이 실제로 닫혔고 그 담당의 의무가 `canceled` 일 때만 나온다.
@@ -196,11 +212,27 @@ pub fn event(
 }
 
 /// 정리 **전에** 부른다 — 켜져 있으면 멈춘 세션의 작업(`work`) 아래의 미결 위임 id. 꺼져 있으면 읽지 않고 빈 목록이다.
-/// `work` 가 uuid 가 아니면(작업을 밝히지 않은 세션) 그 스레드에서 넘긴 미결 위임을 세기용으로만 읽는다.
-pub async fn led_open(write: &PgPool, agent: &str, thread_root: &str, work: &str) -> Led {
+/// `work` 가 uuid 가 아니면(작업을 밝히지 않은 세션) 살아 있는 턴 임대의 원인 글로 작업을 찾고([`root_work`]), 그래도 없으면
+/// 그 스레드에서 넘긴 미결 위임을 세기용으로만 읽는다.
+pub async fn led_open(
+    write: &PgPool,
+    agent: &str,
+    channel: &str,
+    thread_root: &str,
+    work: &str,
+) -> Led {
     if !on_for(agent).0 {
         return Led::default();
     }
+    let mut by_lease = false;
+    let found;
+    let work = if super::channels::is_uuid(work) {
+        work
+    } else {
+        found = root_work(write, agent, channel, thread_root).await;
+        by_lease = found.is_some();
+        found.as_deref().unwrap_or("")
+    };
     let scoped = super::channels::is_uuid(work);
     let q = if scoped {
         sqlx::query_scalar(LED_OPEN_SQL)
@@ -218,7 +250,71 @@ pub async fn led_open(write: &PgPool, agent: &str, thread_root: &str, work: &str
         log_err("read", &e);
         Vec::new()
     });
-    Led { ids, scoped }
+    Led {
+        ids,
+        scoped,
+        by_lease,
+    }
+}
+
+/// 멈춘 쪽 — 살아 있는 턴 임대가 정확히 하나이고 그 원인 글이 그 에이전트의 열린 작업을 가리킬 때 그 작업. 아니면 `None`.
+pub async fn root_work(write: &PgPool, agent: &str, channel: &str, thread: &str) -> Option<String> {
+    use super::channels::is_uuid;
+    if !is_uuid(channel) || !is_uuid(thread) {
+        return None;
+    }
+    let causes: Vec<Option<String>> = sqlx::query_scalar(LEASE_CAUSE_SQL)
+        .bind(agent)
+        .bind(channel)
+        .bind(thread)
+        .fetch_all(write)
+        .await
+        .unwrap_or_else(|e| {
+            log_err("lease", &e);
+            Vec::new()
+        });
+    let [Some(cause)] = causes.as_slice() else {
+        return None;
+    };
+    super::turn_cap::work_for_cause(write, agent, channel, thread, cause)
+        .await
+        .unwrap_or_else(|e| {
+            log_err("lease", &e);
+            None
+        })
+}
+
+/// 담당 쪽 — 작업을 밝히지 않은 세션의 턴 임대가 닫힌 위임의 작업 행 하나를 가리킬 때 그 작업 id. 아니면 `None`.
+pub async fn lease_work(write: &PgPool, s: &Session, targets: &[Target]) -> Option<String> {
+    use super::channels::is_uuid;
+    let (who, channel, thread) = (
+        field(s, "agentAccountId"),
+        field(s, "channelId"),
+        field(s, "threadRootId"),
+    );
+    if !is_uuid(&channel) || !is_uuid(&thread) {
+        return None;
+    }
+    let works: Vec<String> = targets
+        .iter()
+        .filter(|t| t.1 == who)
+        .map(|t| t.0.clone())
+        .collect();
+    let hit: Vec<String> = sqlx::query_scalar(LEASE_TARGET_SQL)
+        .bind(&who)
+        .bind(&channel)
+        .bind(&thread)
+        .bind(works)
+        .fetch_all(write)
+        .await
+        .unwrap_or_else(|e| {
+            log_err("lease", &e);
+            Vec::new()
+        });
+    match hit.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
 }
 
 /// 아래로 끊은 턴의 감사 줄(순수) — 채널·스레드·세션은 **담당 세션의 값**이다(턴 끝 판정이 그 값으로 그 턴을 찾는다).
@@ -279,8 +375,16 @@ pub async fn run(
     if !on || led.ids.is_empty() {
         return 0;
     }
-    let note = |d: &str, o: Outcome, depth: usize| {
-        super::measure::record(event(agent, thread_root, d, o, depth, trial));
+    let root_by_lease = led.by_lease;
+    // `lease` — 그 줄의 작업을 세션이 아니라 턴 임대로 찾았다(뿌리든 담당이든).
+    let note = |d: &str, o: Outcome, depth: usize, lease: bool| {
+        let mut e = event(agent, thread_root, d, o, depth, trial);
+        if (lease || root_by_lease)
+            && let Some(detail) = e.detail.as_mut()
+        {
+            detail["by"] = Value::from(if lease { "lease" } else { "root_lease" });
+        }
+        super::measure::record(e);
     };
     let read = |ids: Vec<String>| async move {
         sqlx::query_as::<_, Target>(TARGETS_SQL)
@@ -294,7 +398,7 @@ pub async fn run(
         match read(led.ids).await {
             Ok(targets) => {
                 for t in &targets {
-                    note(&t.2, Outcome::RootNoWork, 1);
+                    note(&t.2, Outcome::RootNoWork, 1, false);
                 }
             }
             Err(e) => log_err("read", &e),
@@ -322,17 +426,25 @@ pub async fn run(
         agents.dedup();
         // 신호와 감사 줄이 먼저다 — 아래 닫기는 그 뒤(도는 담당이 그 사이 새로 넘기는 일을 줄인다).
         for s in hub.list_sessions(Some(&agents)) {
-            let (sid, who, work) = (
+            let (sid, who, mut work) = (
                 field(&s, "sessionId"),
                 field(&s, "agentAccountId"),
                 field(&s, "workId"),
             );
+            // 세션이 작업을 밝히지 않았으면 그 턴의 임대로 찾는다 — 하나로 안 정해지면 아래에서 세기만 한다.
+            let mut lease = false;
+            if pick(&who, &work, &targets) == Pick::NoWork
+                && let Some(w) = lease_work(write, &s, &targets).await
+            {
+                work = w;
+                lease = true;
+            }
             match pick(&who, &work, &targets) {
                 Pick::Other => {}
                 Pick::NoWork => {
                     // 어느 위임인지 모른다 — 그 담당의 첫 줄을 근거로 적는다.
                     if let Some(t) = targets.iter().find(|t| t.1 == who) {
-                        note(&t.2, Outcome::NoWork, depth);
+                        note(&t.2, Outcome::NoWork, depth, false);
                     }
                 }
                 Pick::Cut(d) => {
@@ -352,7 +464,7 @@ pub async fn run(
                         )
                         .await;
                     }
-                    note(&d, o, depth);
+                    note(&d, o, depth, lease);
                 }
             }
         }
@@ -462,7 +574,25 @@ mod tests {
         // 멈춘 세션의 작업 아래의 위임만.
         assert!(LED_OPEN_SQL.contains("c.delegation_id = d.id and c.parent_id = $4::uuid"));
         assert!(LED_ANY_SQL.contains("thread_root_id = $2::uuid"));
-        for q in [LED_OPEN_SQL, LED_ANY_SQL, TARGETS_SQL, CHILDREN_SQL] {
+        // 임대로 찾기는 살아 있는 임대가 하나뿐일 때만이고, 그 에이전트·채널·스레드로 좁다.
+        for q in [LEASE_CAUSE_SQL, LEASE_TARGET_SQL] {
+            assert!(q.contains(
+                "agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid"
+            ));
+            assert!(q.contains("ended_at is null and expires_at > now() limit 2"));
+        }
+        assert!(LEASE_TARGET_SQL.contains("(select count(*) from l) = 1"));
+        assert!(
+            LEASE_TARGET_SQL
+                .contains("w.id = any($4::uuid[]) and w.assignee_account_id = $1::uuid")
+        );
+        for q in [
+            LED_OPEN_SQL,
+            LED_ANY_SQL,
+            TARGETS_SQL,
+            CHILDREN_SQL,
+            LEASE_TARGET_SQL,
+        ] {
             assert!(q.contains("limit"));
         }
         const { assert!(MAX_DEPTH >= 1 && MAX_DEPTH <= 8) };

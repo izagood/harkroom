@@ -477,7 +477,9 @@ pub async fn cancel(
         // P2a D1 — 러너가 세션에 작업을 실었으면(C) 그 작업 범위로만 정리한다. 없으면 '' = 옛 동작.
         let work = str_of(&session, "workId").unwrap_or("").to_owned();
         // 신호 E — 켜져 있으면 닫히기 전에 넘긴 미결 위임을 읽어 두고, 정리 뒤 그 담당의 턴까지 멈춤을 전한다.
-        let led = super::cancel_down::led_open(&core.write, &agent, thread, &work).await;
+        // 세션에 작업이 없으면 서버가 살아 있는 턴 임대로 찾는다 — 정리 **전**이어야 임대와 작업이 열려 있다.
+        let ch = str_of(&session, "channelId").unwrap_or("");
+        let led = super::cancel_down::led_open(&core.write, &agent, ch, thread, &work).await;
         (core.settle)(thread.to_owned(), agent.clone(), work).await;
         let ip = ip_of(&parts, &core.trust);
         super::cancel_down::run(
