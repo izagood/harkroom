@@ -173,6 +173,17 @@ pub const PLAN_HOLD_MARKS: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// R2 — 놓친 깨움 되돌리기(`wake_redeliver`). `shadow` 는 ack 뒤 창 안에 턴 임대가 서지 않은 깨움을 세기만 하고, `on` 은 그 깨움
+/// 행을 `pending` 으로 되돌려 프레임을 다시 보낸다(깨움마다 `MAX_REDELIVERS` 번까지, 줄 서 있는 것으로 보이면 되돌리지 않는다).
+/// 다시 가는 것은 이미 그 기기에 갔던 알림 프레임이다 — 턴이 하나만 서는 것은 그대로 스레드·턴 임대가 지키고, 권한·비밀·머지 범위를
+/// 넓히지 않으며 지우는 데이터가 없다. 끄면 다음 훑기부터 되돌리지 않는다(이미 `pending` 으로 돌아간 행은 평소처럼 전달된다).
+pub const WAKE_REDELIVER: Switch = Switch {
+    key: "HARKROOM_WAKE_REDELIVER",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -188,6 +199,7 @@ pub const REGISTRY: &[Switch] = &[
     QUOTA_WAIT,
     STALL_LADDER,
     PLAN_HOLD_MARKS,
+    WAKE_REDELIVER,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -440,7 +452,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 13);
+        assert_eq!(REGISTRY.len(), 14);
         assert_eq!(QUOTA_WAIT.key, "HARKROOM_QUOTA_WAIT");
         assert_eq!(QUOTA_WAIT.default, "off");
         assert_eq!(QUOTA_WAIT.grade, Grade::Auto);

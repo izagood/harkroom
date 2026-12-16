@@ -116,6 +116,11 @@ impl Sent {
         );
     }
 
+    /// 그 깨움의 쌍을 모두 버린다 — `pending` 으로 되돌린 깨움을 다시 보내게 한다([`super::wake_redeliver`]).
+    pub fn forget_wake(&mut self, wake_id: &str) {
+        self.pairs.retain(|(w, _), _| w != wake_id);
+    }
+
     pub fn len(&self) -> usize {
         self.pairs.len()
     }
@@ -364,7 +369,7 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
         // N4-4 — 켜졌다는 줄. 없으면 「off 줄이 없으니 켜졌을 것」으로만 알 수 있었다.
         eprintln!("core: wake delivery on (every {}s)", every.as_secs());
         let mut sent = Sent::default();
-        // N4-1 재전달 그림자 — 스위치·권한이 없으면 꺼진 채로 아래는 지금과 같다.
+        // N4-1·R2 재전달 — 권한이 없으면 꺼진 채로 아래는 지금과 같다. 스위치 값은 훑을 때마다 등록부에서 읽는다.
         let redeliver = super::wake_redeliver::start(&write).await;
         let mut tracker = super::wake_redeliver::Tracker::default();
         let mut tick = tokio::time::interval(every);
@@ -381,7 +386,7 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
                         };
                         sent.note_ack(&operator_id, wake_id);
                         match ack(&write, &operator_id, wake_id).await {
-                            // N4-1 — 이 ack 가 `delivered` 로 바꾼 깨움만 잰다(그림자가 켜졌을 때).
+                            // N4-1 — 이 ack 가 `delivered` 로 바꾼 깨움만 잰다(권한이 있을 때).
                             Ok(1) if redeliver => tracker.note(wake_id, std::time::Instant::now()),
                             Ok(_) => {}
                             Err(_) => eprintln!("core: wake ack write failed"),
@@ -406,12 +411,16 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
                     if super::gate_shadow::on() {
                         super::gate_shadow::note_wakes(&hub.wake_capable_ids()).await;
                     }
-                    if redeliver
-                        && super::wake_redeliver::sweep(&write, &mut tracker, std::time::Instant::now())
-                            .await
-                            .is_err()
-                    {
-                        eprintln!("core: wake redeliver sweep failed");
+                    if redeliver {
+                        match super::wake_redeliver::sweep(&write, &mut tracker, std::time::Instant::now()).await {
+                            // R2 — 되돌린 깨움은 「보낸 쌍」을 버려 다음 훑기에서 다시 나가게 한다.
+                            Ok(swept) => {
+                                for id in &swept.resent {
+                                    sent.forget_wake(id);
+                                }
+                            }
+                            Err(_) => eprintln!("core: wake redeliver sweep failed"),
+                        }
                     }
                 }
             }
@@ -528,6 +537,11 @@ mod tests {
             s.take_unacked(&key("w1", "op"), t0 + Duration::from_secs(131), after),
             Some((31, false))
         );
+        // 되돌린 깨움은 그 깨움의 쌍만 버린다.
+        s.insert(key("w2", "op2"), t0);
+        s.forget_wake("w2");
+        assert!(!s.contains(&key("w2", "op")) && !s.contains(&key("w2", "op2")));
+        assert!(s.contains(&key("w1", "op")));
         s.clear();
         assert!(s.is_empty());
     }
