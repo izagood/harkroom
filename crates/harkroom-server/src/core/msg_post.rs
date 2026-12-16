@@ -1245,6 +1245,8 @@ pub(crate) async fn post_tx(
                 channel,
                 &id,
                 origin.system,
+                author_is_agent,
+                origin.closes_delegation,
                 &mut notified_set,
             )
             .await?
@@ -1757,7 +1759,9 @@ async fn notified_in_order(
 /// TS 의 머리 주인 `thread_reply` — 작성자 아닌, 아직 안 받은 머리 주인에게. 에이전트면 직접 멘션과 같은 호출 게이트
 /// (via mention, 호출자 = 작성자, 회신권 스레드 = 머리)를 지나야 하고, 사람은 facts 에 없어 그대로 받는다.
 /// 사람 글은 언제나 답글로 세어지고 시스템 줄이 아니다(`isReply`·`isSystemLine`).
+/// 에이전트가 쓴 답글이 에이전트 머리 주인에게 가는 것은 [`super::agent_reply_wake`] 가 한 번 더 거른다(기본 꺼짐 = 그대로).
 /// 돌려주는 값은 머리가 지워져 있었는가(TS `deletedRoot`) — 머리 주인 판정과 상관없이 같은 행에서 읽는다.
+#[allow(clippy::too_many_arguments)]
 async fn thread_reply(
     conn: &mut sqlx::PgConnection,
     root: &str,
@@ -1765,6 +1769,8 @@ async fn thread_reply(
     channel: &str,
     message_id: &str,
     system_line: bool,
+    author_is_agent: bool,
+    result: bool,
     notified: &mut HashSet<String>,
 ) -> Result<bool, sqlx::Error> {
     let row: Option<(Option<String>, bool)> = sqlx::query_as(sql().root_author.as_str())
@@ -1791,6 +1797,15 @@ async fn thread_reply(
             reply_grant_thread_id: Some(root),
         };
         if !invoke_gate::may_invoke(conn, f, &ctx).await? {
+            return Ok(deleted);
+        }
+        // V8 — 에이전트 답글 · 에이전트 머리 주인: 스위치(`HARKROOM_NO_AGENT_REPLY_WAKE`)가 켜져 있으면 깨우지 않는다. 꺼져 있으면 읽지 않는다.
+        if author_is_agent
+            && !super::agent_reply_wake::decide(
+                conn, &owner, author, channel, root, message_id, result,
+            )
+            .await?
+        {
             return Ok(deleted);
         }
     }

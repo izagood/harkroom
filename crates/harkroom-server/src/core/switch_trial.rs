@@ -442,6 +442,41 @@ pub const LOOP_DEADLINE_SECS: i64 = 2 * 3600;
 /// 사람의 손이 드는 시험의 기한.
 pub const PERSON_DEADLINE_SECS: i64 = MAX_DEADLINE_SECS;
 
+/// V8(`HARKROOM_NO_AGENT_REPLY_WAKE`)의 통과 조건 — 시험 계정이 **머리 주인**인 스레드에서 다른 에이전트가 쓴 답글의 판정 줄
+/// ([`super::agent_reply_wake::KIND_AGENT_REPLY_WAKE`]). `shadow` 는 예전 그대로 깨운 줄(`outcome = woken`) 하나, `on` 은 ① 걷은 줄
+/// (`outcome = dropped`)과 ② 의무 없는 결과 글이라 남긴 줄(`outcome = kept`)이 각각 있다.
+const NO_AGENT_REPLY_WAKE_SHADOW: &[Criterion] = &[Criterion {
+    name: "agent_reply_wake_recorded",
+    kind: super::agent_reply_wake::KIND_AGENT_REPLY_WAKE,
+    detail: Some(("outcome", "woken")),
+    min: 1,
+}];
+
+const NO_AGENT_REPLY_WAKE_ON: &[Criterion] = &[
+    Criterion {
+        name: "agent_reply_wake_dropped",
+        kind: super::agent_reply_wake::KIND_AGENT_REPLY_WAKE,
+        detail: Some(("outcome", "dropped")),
+        min: 1,
+    },
+    Criterion {
+        name: "result_without_duty_still_wakes",
+        kind: super::agent_reply_wake::KIND_AGENT_REPLY_WAKE,
+        detail: Some(("outcome", "kept")),
+        min: 1,
+    },
+];
+
+const NO_AGENT_REPLY_WAKE_SHADOW_SCRIPT: &str = "Records only - every wake still happens. The test agent starts a new thread in the test channel by calling a second agent \
+(a notify-only call, so the test agent owns the thread head and the second agent may answer it). The second agent posts one plain reply in that thread. \
+The line is recorded for the test agent as the thread owner; the test agent is woken as before and may simply end that turn.";
+
+const NO_AGENT_REPLY_WAKE_ON_SCRIPT: &str = "The test agent starts a new thread in the test channel by calling a second agent \
+(a notify-only call, so the test agent owns the thread head and no duty is opened). In that thread the second agent \
+1) posts one plain reply - the test agent must NOT be woken by it (dropped), then \
+2) posts a report (`message.report`) - with no duty behind it the test agent must still be woken (kept). \
+Both lines are recorded for the test agent as the thread owner. Replies written by a person and threads opened by a person are not touched and are not counted.";
+
 /// 시험할 수 있는 (스위치, 값)의 통과 조건.
 /// 줄을 더할 때는 `key` 가 등록부에 있고 `target` 이 받는 값이고 조건이 하나 이상이어야 한다(시험이 본다) — 그리고 그 스위치를
 /// 읽는 자리가 [`switches::read_traced`] 로 읽어 측정 줄에 [`TRIAL_MARK`] 를 붙여야 한다(안 붙이면 조건이 영영 안 찬다).
@@ -544,6 +579,20 @@ pub const SPECS: &[Spec] = &[
         criteria: CLAIM_BASIS_SHADOW,
         deadline_secs: DEFAULT_DEADLINE_SECS,
         script: CLAIM_BASIS_SCRIPT,
+    },
+    Spec {
+        key: switches::NO_AGENT_REPLY_WAKE.key,
+        target: "shadow",
+        criteria: NO_AGENT_REPLY_WAKE_SHADOW,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: NO_AGENT_REPLY_WAKE_SHADOW_SCRIPT,
+    },
+    Spec {
+        key: switches::NO_AGENT_REPLY_WAKE.key,
+        target: "on",
+        criteria: NO_AGENT_REPLY_WAKE_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: NO_AGENT_REPLY_WAKE_ON_SCRIPT,
     },
     // 등급이 카드다 — 통과해도 저절로 켜지지 않고 `needs_card` 로 닫힌다.
     Spec {
