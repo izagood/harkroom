@@ -7,6 +7,8 @@
 //! `shadow` 면 같은 판정을 하되 측정 한 줄([`KIND_QUOTA_WAIT_SHADOW`])만 남긴다 — 실패 글은 꺼졌을 때처럼 의무를 닫고 대기 줄·예약은 없다.
 //! 사람의 새 발화 없이 이어진 대기 수에는 상한이 없다 — `turn.wake` 와 같다.
 //! 풀리는 때는 서버가 정한다 — 러너가 실은 값은 [`MIN_WAIT_MS`]~[`MAX_WAIT_MS`] 안으로 자른다(턴이 스스로 건 예약의 상한과 같다).
+//! 풀리는 때가 이미 지난 실패는 하한(1분 뒤)으로 잘린다 — 깨어난 턴이 같은 지난 시각으로 또 실패하면 1분마다 턴이 돈다.
+//! [`super::switches::QUOTA_WAIT_BACKOFF`] 가 켜지면 그런 줄은 그 스레드의 최근 같은 줄 수만큼 벌려 세운다([`stale_wait_ms`]).
 
 use super::audience::audience_for;
 use super::msg_post::{
@@ -20,6 +22,70 @@ use std::collections::HashSet;
 pub const MIN_WAIT_MS: i64 = 60_000;
 /// 가장 늦은 깨움 — 하루. 키 상한은 다음 KST 자정이라 늘 이 안이다.
 pub const MAX_WAIT_MS: i64 = 86_400_000;
+
+/// 지난 시각 물러서기의 가장 긴 간격 — 한 시간. 풀리는 때를 모르는 채로 다시 해 보는 간격이라 하루 상한보다 짧게 둔다.
+pub const STALE_MAX_WAIT_MS: i64 = 3_600_000;
+
+/// 풀리는 때가 이미 지난 실패인가(순수) — 러너가 실은 시각이 지금 이하일 때만. 키 하루 상한은 서버가 아는 다음 자정이라 아니다.
+pub fn is_stale(w: Wait, now: i64) -> bool {
+    matches!(w, Wait::Until(ms) if ms <= now)
+}
+
+/// 지난 시각 실패의 대기 간격(ms, 순수) — `prior` 는 그 스레드에서 이 에이전트가 최근 세운 지난 시각 대기 줄 수.
+/// 0이면 하한(1분), 하나 늘 때마다 두 배, [`STALE_MAX_WAIT_MS`] 에서 멈춘다.
+pub fn stale_wait_ms(prior: i64) -> i64 {
+    let doubled = MIN_WAIT_MS.saturating_mul(1_i64 << prior.clamp(0, 16));
+    doubled.min(STALE_MAX_WAIT_MS)
+}
+
+/// 그 에이전트의 실패에 지난 시각 물러서기가 켜져 있는가와, 그 값이 시험 범위 줄에서 왔는가.
+/// **`agent` 는 서버가 아는 글 작성자만 준다**([`super::switches::read_traced`]).
+pub fn backoff_for(agent: Option<&str>) -> (bool, bool) {
+    let r = super::switches::read_traced(&super::switches::QUOTA_WAIT_BACKOFF, agent);
+    (r.value == "on", r.trial)
+}
+
+/// 측정 종류 — 지난 시각 물러서기로 세운 대기 줄 한 건. `detail.retry` 는 그 스레드에서 몇 번째 지난 시각 줄인가(1부터),
+/// `detail.waitMs` 는 건 간격, `detail.step` 은 `first`(하한 그대로) | `grew`(하한보다 벌어짐).
+pub const KIND_QUOTA_WAIT_BACKOFF: &str = "quota.wait_backoff";
+
+/// 물러서기 측정 줄(순수). 글 본문·핸들은 싣지 않는다 — id 와 횟수·간격만.
+pub fn backoff_event(
+    agent: &str,
+    channel: &str,
+    thread: &str,
+    retry: i64,
+    wait_ms: i64,
+    trial: bool,
+) -> super::measure::Event {
+    let mut detail = Map::new();
+    detail.insert("retry".into(), Value::from(retry));
+    detail.insert("waitMs".into(), Value::from(wait_ms));
+    let step = if wait_ms > MIN_WAIT_MS {
+        "grew"
+    } else {
+        "first"
+    };
+    detail.insert("step".into(), Value::from(step));
+    if trial {
+        detail.insert(super::switch_trial::TRIAL_MARK.into(), Value::from(true));
+    }
+    super::measure::Event {
+        kind: KIND_QUOTA_WAIT_BACKOFF,
+        account_id: Some(agent.to_owned()),
+        channel_id: Some(channel.to_owned()),
+        thread_root_id: Some(thread.to_owned()),
+        ref_id: None,
+        value: None,
+        detail: Some(Value::Object(detail)),
+    }
+}
+
+/// 그 스레드에서 이 에이전트가 최근 6시간에 세운 지난 시각 대기 줄 수 — `$1` 에이전트, `$2` 스레드 뿌리.
+/// 줄의 `meta.wake.quotaRetry` 가 표지다(물러서기가 켜져 있을 때 세운 줄에만 붙는다). 6시간이 지나면 다시 1분부터다.
+pub const STALE_COUNT_SQL: &str = "select count(*) from message m \
+     where m.author_id = $1::uuid and coalesce(m.thread_root_id, m.id) = $2::uuid \
+       and m.meta->'wake' ? 'quotaRetry' and m.created_at > now() - interval '6 hours'";
 
 /// 측정 종류 — 스위치가 `shadow` 일 때, 켜져 있었다면 기다림이 됐을 실패 글 한 건.
 /// `detail.wait` 는 갈래(`key_cap` | `quota`), `detail.verdict` 는 `would_wait`(대기 줄을 세웠을 것),
@@ -238,6 +304,15 @@ pub fn line_meta(w: Wait, wake_at: &str) -> Map<String, Value> {
     meta
 }
 
+/// [`line_meta`] 에 지난 시각 줄의 표지 `quotaRetry`(그 스레드에서 몇 번째인가, 1부터)를 더한 것(순수). `None` 이면 [`line_meta`] 그대로다.
+pub fn line_meta_retry(w: Wait, wake_at: &str, retry: Option<i64>) -> Map<String, Value> {
+    let mut meta = line_meta(w, wake_at);
+    if let (Some(n), Some(Value::Object(wake))) = (retry, meta.get_mut("wake")) {
+        wake.insert("quotaRetry".into(), Value::from(n));
+    }
+    meta
+}
+
 /// 그 스레드에 이 에이전트의 한도 대기 예약이 이미 걸려 있는가 — `$1` 에이전트, `$2` 스레드 뿌리.
 /// 같은 한도에 턴이 여러 번 부딪혀도 대기 줄은 하나다(턴이 스스로 건 다른 예약은 세지 않는다).
 pub const PENDING_SQL: &str = "select exists (select 1 from agent_wake k join message m on m.id = k.message_id \
@@ -309,7 +384,23 @@ pub async fn schedule_line(
     if pending {
         return Ok(Scheduled::AlreadyWaiting);
     }
-    let wake_at = iso_ms(wake_at_ms(w, now_ms()));
+    let now = now_ms();
+    // 풀리는 때가 이미 지났으면 하한으로 잘려 1분 뒤다 — 물러서기가 켜져 있으면 최근 같은 줄 수만큼 벌린다.
+    let (backoff, backoff_trial) = backoff_for(Some(agent));
+    let retry = if backoff && is_stale(w, now) {
+        let prior: i64 = sqlx::query_scalar(STALE_COUNT_SQL)
+            .bind(agent)
+            .bind(thread)
+            .fetch_one(&st.write)
+            .await?;
+        Some((prior + 1, stale_wait_ms(prior)))
+    } else {
+        None
+    };
+    let wake_at = iso_ms(match retry {
+        Some((_, wait_ms)) => now + wait_ms,
+        None => wake_at_ms(w, now),
+    });
     let audience = audience_for(&st.write, channel).await?.to_json();
     let is_dm = channel_is_dm(&st.write, channel).await?;
     let input = PostBody {
@@ -325,7 +416,7 @@ pub async fn schedule_line(
     };
     let origin = Origin {
         ui: None,
-        meta: line_meta(w, &wake_at),
+        meta: line_meta_retry(w, &wake_at, retry.map(|r| r.0)),
         wake: true,
         server_notice: true,
         no_mentions: true,
@@ -339,6 +430,16 @@ pub async fn schedule_line(
     let Outcome::Posted { row, .. } = posted else {
         return Ok(Scheduled::NotPosted);
     };
+    if let Some((n, wait_ms)) = retry {
+        super::measure::record(backoff_event(
+            agent,
+            channel,
+            thread,
+            n,
+            wait_ms,
+            backoff_trial,
+        ));
+    }
     Ok(Scheduled::Posted(row))
 }
 
@@ -477,6 +578,53 @@ mod tests {
         assert_eq!(
             wake_at_ms(Wait::KeyCap, 1_796_396_399_999),
             1_796_396_399_999 + MIN_WAIT_MS
+        );
+    }
+
+    /// 지난 시각만 물러선다 — 앞날의 시각·키 상한은 아니다. 간격은 1분에서 두 배씩, 한 시간에서 멈춘다.
+    #[test]
+    fn a_past_release_time_backs_off_and_stops_at_an_hour() {
+        let now = 1_796_358_008_000;
+        assert!(is_stale(Wait::Until(now), now));
+        assert!(is_stale(Wait::Until(0), now));
+        assert!(!is_stale(Wait::Until(now + 1), now));
+        assert!(!is_stale(Wait::KeyCap, now));
+        let steps: Vec<_> = (0..8).map(stale_wait_ms).collect();
+        assert_eq!(
+            steps,
+            [
+                60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000, 3_600_000, 3_600_000
+            ]
+        );
+        assert_eq!(stale_wait_ms(-3), MIN_WAIT_MS);
+        assert_eq!(stale_wait_ms(i64::MAX), STALE_MAX_WAIT_MS);
+        assert_eq!(super::super::switches::QUOTA_WAIT_BACKOFF.default, "off");
+    }
+
+    #[test]
+    fn the_backoff_line_names_the_step_and_marks_a_trial_only_when_told() {
+        let d = backoff_event("a", "c", "t", 1, 60_000, false)
+            .detail
+            .unwrap();
+        assert_eq!(d["retry"], 1);
+        assert_eq!(d["waitMs"], 60_000);
+        assert_eq!(d["step"], "first");
+        assert!(d.get(crate::core::switch_trial::TRIAL_MARK).is_none());
+        let e = backoff_event("a", "c", "t", 2, 120_000, true);
+        assert_eq!(e.kind, KIND_QUOTA_WAIT_BACKOFF);
+        let d = e.detail.unwrap();
+        assert_eq!(d["step"], "grew");
+        assert_eq!(d[crate::core::switch_trial::TRIAL_MARK], true);
+    }
+
+    #[test]
+    fn the_retry_tag_rides_on_the_wake_meta_only_when_given() {
+        let m = Value::Object(line_meta_retry(Wait::Until(1), "x", Some(3)));
+        assert_eq!(m["wake"]["quotaRetry"], 3);
+        assert_eq!(m["wake"]["quotaWait"], "quota");
+        assert_eq!(
+            line_meta_retry(Wait::Until(1), "x", None),
+            line_meta(Wait::Until(1), "x")
         );
     }
 

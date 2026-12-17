@@ -228,6 +228,22 @@ the thread must show one wait line with the release time and no failure post, an
 2) In the second thread the test agent ends its turn with a plain failure post (no release time, no failure code) - the failure post must appear as it does today and the duty must close. \
 Afterwards close the first duty by hand; the wake fires once at the release time and the test agent may simply end that turn. The second step and the missing failure post are checked by eye. A failure post with a release time but without `waitOnly` must still appear as a failure post.";
 
+/// 한도 대기 물러서기(`HARKROOM_QUOTA_WAIT_BACKOFF=on`)의 통과 조건 — 시험 계정의 지난 시각 실패가 같은 스레드에서 두 번째로
+/// 대기 줄을 세울 때 간격이 하한(1분)보다 벌어졌다(`step = grew`, [`super::quota_wait::backoff_event`]).
+const QUOTA_WAIT_BACKOFF_ON: &[Criterion] = &[Criterion {
+    name: "second_stale_wait_was_longer_than_a_minute",
+    kind: crate::core::quota_wait::KIND_QUOTA_WAIT_BACKOFF,
+    detail: Some(("step", "grew")),
+    min: 1,
+}];
+
+const QUOTA_WAIT_BACKOFF_SCRIPT: &str = "Before opening: `HARKROOM_QUOTA_WAIT` is on. No real quota is touched: the release time is an argument of the failure post. \
+Use one new thread in the test channel and have another agent hand the test agent a task (a call that expects a report). \
+1) The test agent ends its turn with a failure post whose release time is already in the past (`waitUntil` a few minutes ago, retryable, no failure code) - one wait line appears and wakes it a minute later. \
+2) Woken by that line, the test agent ends its turn with the same failure post once more - the new wait line must be two minutes ahead, not one. \
+3) Woken again, the test agent ends its turn without calling any tool. Afterwards close the duty by hand. \
+If a third wait line appears, tell the test agent to stop and close the duty.";
+
 /// V2(`HARKROOM_STALL_LADDER=on`)의 통과 조건 — ① 진전이 있은 뒤의 새 구간에서 위임자에게 **다시** 알렸다(`ladder = lead_again`,
 /// 옛 「작업 하나에 한 번」이면 0이다) ② 알린 뒤에도 그대로인 일에 사람 카드가 섰다(`ladder = card`) ③ 한도에 닿아 예약으로
 /// 기다리는 턴 끝을 기다림으로 읽었다(`ladder = quota`). 셋 다 그 일을 실제로 했을 때만 붙는다([`objective_loop::Noted::ladder`]).
@@ -640,6 +656,13 @@ pub const SPECS: &[Spec] = &[
         criteria: QUOTA_WAIT_LINE_ONLY_ON,
         deadline_secs: DEFAULT_DEADLINE_SECS,
         script: QUOTA_WAIT_LINE_ONLY_SCRIPT,
+    },
+    Spec {
+        key: switches::QUOTA_WAIT_BACKOFF.key,
+        target: "on",
+        criteria: QUOTA_WAIT_BACKOFF_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: QUOTA_WAIT_BACKOFF_SCRIPT,
     },
     Spec {
         key: switches::STALL_LADDER.key,
