@@ -239,6 +239,8 @@ fn outcome_label(outcome: &str) -> Option<&'static str> {
         "failed" => "실패 — 그 일은 아직 남아 있다",
         "timeout" => "무응답 — 기한이 지났다(살아 있는지 알 수 없다)",
         "canceled" => "취소 — **사람이 멈췄다**",
+        // 넘긴 쪽(이 턴의 에이전트)이 닫았다 — 보고를 받고 닫았거나 새 위임으로 바꿨다. 기한과 무관하다.
+        "closed" => "닫힘 — 네가 이미 닫았다(보고를 받았거나 새 위임으로 바꿨다)",
         _ => return None,
     })
 }
@@ -262,8 +264,15 @@ pub fn delegation_section(outcome: &Value) -> Vec<String> {
     let unresolved = piece_unresolved
         || items.iter().any(|i| {
             let o = outcome_of(i);
-            o != "done" && o != "canceled"
+            o != "done" && o != "canceled" && o != "closed"
         });
+    // 넘긴 쪽이 이미 닫은 것 — 이 결말 깨움이 늦게 읽혔다(닫은 뒤에 차례가 왔다).
+    let closed: Vec<String> = items
+        .iter()
+        .filter(|i| outcome_of(i) == "closed")
+        .map(|i| format!("@{}", str_of(i, "handle")))
+        .collect();
+    let all_closed = !items.is_empty() && closed.len() == items.len();
     let canceled: Vec<String> = items
         .iter()
         .filter(|i| outcome_of(i) == "canceled")
@@ -315,6 +324,14 @@ pub fn delegation_section(outcome: &Value) -> Vec<String> {
         out.push("멈췄는지 모르겠으면 최종 답에서 사람에게 확인해라.".into());
         out.push(String::new());
     }
+    if !closed.is_empty() {
+        out.push(format!(
+            "{} 의 일은 **네가 이미 닫은 것**이다 — 무응답이 아니다. 이 알림은 닫은 뒤에 늦게 온 것일 수",
+            closed.join(" · ")
+        ));
+        out.push("있으니, 같은 일을 다시 시키지 마라.".into());
+        out.push(String::new());
+    }
     if unresolved {
         out.push("끝나지 않은 것이 있다. **셋 중 하나를 골라라**:".into());
         out.push(
@@ -322,6 +339,12 @@ pub fn delegation_section(outcome: &Value) -> Vec<String> {
                 .into(),
         );
         out.push("사람에게 넘긴다(무엇이 막혔는지 적어서).".into());
+        out.push(String::new());
+    } else if all_closed {
+        out.push(
+            "앞 턴이 이 결말을 이미 다뤘으면(아래 대화에 네 답이 있다) 같은 답을 다시 쓰지 않는다."
+                .into(),
+        );
         out.push(String::new());
     } else {
         out.push(
