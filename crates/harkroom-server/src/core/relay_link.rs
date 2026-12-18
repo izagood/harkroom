@@ -36,10 +36,10 @@ pub type CheckFuture = Pin<Box<dyn Future<Output = Result<bool, CheckErr>> + Sen
 pub type AssignCheck = Arc<dyn Fn(String, String) -> CheckFuture + Send + Sync>;
 
 /// 배정을 확인한 러너의 프레임마다(presence·세션 사본이 여기 붙는다). 주인 agent 는 프레임 본문이 아니라 링크의 것이다
-/// (security C6c ①′).
-pub type FrameHook = Arc<dyn Fn(&str, &str, &Map<String, Value>) + Send + Sync>;
-/// 러너가 물러났다(operatorId, agentId).
-pub type GoneHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+/// (security C6c ①′). 인자는 (operatorId, runnerId, agentId, 프레임) — 같은 에이전트의 러너가 여럿일 수 있어 러너까지 넘긴다.
+pub type FrameHook = Arc<dyn Fn(&str, &str, &str, &Map<String, Value>) + Send + Sync>;
+/// 러너가 물러났다(operatorId, runnerId, agentId).
+pub type GoneHook = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct LinkHooks {
@@ -426,7 +426,11 @@ impl RelayLink {
                     }
                     sent
                 });
-                Some(self.relay.add_runner(&agent, sink))
+                // 이름표 = (오퍼레이터, 러너). 같은 에이전트의 다른 기기·다른 러너와 자리를 나눠 쓰지 않는다.
+                Some(
+                    self.relay
+                        .add_runner_as(&agent, &format!("{op}/{runner}"), sink),
+                )
             }
             Ok(false) => {
                 eprintln!(
@@ -452,9 +456,9 @@ impl RelayLink {
             match w {
                 Work::Frame(f) => {
                     pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                    if reg.is_none() {
+                    let Some(reg) = reg.as_ref() else {
                         continue;
-                    }
+                    };
                     if f.get("type").and_then(Value::as_str) == Some("session.cancel.ack") {
                         eprintln!(
                             "core: session.cancel.ack ← operator {op} runner {runner} agent {agent} session {} reached={}",
@@ -465,9 +469,9 @@ impl RelayLink {
                         );
                     }
                     if let Some(h) = &self.hooks.on_frame {
-                        h(&op, &agent, &f);
+                        h(&op, &runner, &agent, &f);
                     }
-                    self.relay.on_runner_frame(&agent, &f);
+                    self.relay.on_runner_frame_of(reg, &f);
                 }
                 Work::Gone => break,
             }
@@ -475,7 +479,7 @@ impl RelayLink {
         if let Some(reg) = reg {
             self.relay.detach_runner(&reg);
             if let Some(h) = &self.hooks.on_gone {
-                h(&op, &agent);
+                h(&op, &runner, &agent);
             }
         }
     }
@@ -540,10 +544,10 @@ mod tests {
         let seen = Arc::new(AtomicUsize::new(0));
         let (g, sn) = (gone.clone(), seen.clone());
         let hooks = LinkHooks {
-            on_frame: Some(Arc::new(move |_, _, _| {
+            on_frame: Some(Arc::new(move |_, _, _, _| {
                 sn.fetch_add(1, Ordering::SeqCst);
             })),
-            on_gone: Some(Arc::new(move |_, _| {
+            on_gone: Some(Arc::new(move |_, _, _| {
                 g.fetch_add(1, Ordering::SeqCst);
             })),
         };
@@ -636,6 +640,45 @@ mod tests {
         assert_eq!(v["runnerId"], "r1");
         assert_eq!(v["sessionId"], "s1");
         assert_eq!(v["byHandle"], "jb");
+    }
+
+    /// 같은 에이전트의 러너가 둘 붙었다가 하나만 나간다(일 없이 떴다 나가는 러너) — 남은 러너의 세션은 그대로이고
+    /// 멈춤은 그 러너 id 로 간다.
+    #[tokio::test]
+    async fn another_runner_of_the_agent_coming_and_going_keeps_sessions() {
+        let mut r = rig(check_with(0, true));
+        started(&r, "r1");
+        announce(&r, "r1");
+        r.link.settled(AG).await;
+        settle().await;
+        started(&r, "r2");
+        send(
+            &r,
+            json!({ "type": "runner.announce", "runnerId": "r2", "caps": ["input", "interactive", "cancel"], "sessions": [] }),
+        );
+        r.link.settled(AG).await;
+        settle().await;
+        assert!(r.link.relay().get_session("s1").is_some());
+        send(
+            &r,
+            json!({ "type": "runner.exited", "runnerId": "r2", "code": 0 }),
+        );
+        settle().await;
+        assert_eq!(r.gone.load(Ordering::SeqCst), 1);
+        assert!(r.link.relay().get_session("s1").is_some());
+        assert_eq!(r.link.relay().list_sessions(None).len(), 1);
+        assert!(matches!(
+            r.link.relay().cancel_session("s1", "jb"),
+            crate::core::relay::CancelOutcome::Ok
+        ));
+        let mut to = vec![];
+        while let Ok(OpOut::Text(t)) = r.out.try_recv() {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["type"] == "session.cancel" {
+                to.push(v["runnerId"].as_str().unwrap_or("").to_owned());
+            }
+        }
+        assert_eq!(to, ["r1"]);
     }
 
     #[tokio::test]

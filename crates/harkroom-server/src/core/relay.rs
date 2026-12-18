@@ -10,6 +10,10 @@
 //!
 //! 이 허브는 소켓도 DB 도 모른다 — 뷰어는 `mpsc` 송신기, 러너는 `RunnerSink`(보냈는가를 돌려주는 함수)로만 본다. 그래서
 //! 프레임 순서·writer 승계·키 회수 순서를 소켓 없이 시험한다. 상태 판정은 TS 와 한 줄씩 대응한다(같은 이름을 쓴다).
+//!
+//! **자리는 (에이전트, 러너 연결)마다 하나다.** 한 에이전트가 여러 기기에 배정되거나 한 기기에 러너가 잠깐 더 뜨면 러너
+//! 연결이 여럿 붙는다. 세션의 주인은 그 세션을 알린 연결이고, 멈춤·터미널·입력은 그 연결로만 간다. 한 연결이 나가도 같은
+//! 에이전트의 다른 연결 세션은 남는다(TS 판과 앞 판은 에이전트당 자리 하나여서 서로의 세션을 지웠다).
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -125,7 +129,9 @@ struct Viewer {
 }
 
 struct Runner {
-    conn: u64,
+    agent: String,
+    /// 이 연결을 낸 러너의 이름표(링크는 `오퍼레이터 id/러너 id`). 같은 에이전트·같은 이름표로 다시 붙으면 앞 연결을 밀어낸다.
+    origin: String,
     sink: RunnerSink,
     sessions: HashMap<String, Session>,
     caps: HashSet<String>,
@@ -133,12 +139,14 @@ struct Runner {
 
 struct Raised {
     agent: String,
+    origin: String,
     channel: String,
     thread: Option<String>,
 }
 
 struct Pending {
-    agent: String,
+    /// 요청을 보낸 러너 연결 — 답은 그 연결에서만 받는다.
+    conn: u64,
     tx: oneshot::Sender<InteractiveOutcome>,
 }
 
@@ -150,6 +158,8 @@ const CANCEL_ACK_CAP: usize = 1024;
 /// `cancel_session` 이 연 확인응답 칸. 주인은 cancel 을 보낸 때의 것으로 묶는다(세션이 먼저 끝나도 그 러너의 늦은 ack 는 받는다).
 struct CancelAckSlot {
     agent: String,
+    /// cancel 을 받은 러너의 이름표 — 같은 에이전트의 다른 러너가 보낸 ack·announce 는 이 칸을 건드리지 못한다.
+    origin: String,
     reached: Option<bool>,
     /// 그 주인 러너가 이 세션이 끝났다고 알렸다(`session.ended`·그 세션이 빠진 announce). 남의 러너 frame·러너 끊김으로는 서지 않는다.
     ended: bool,
@@ -167,8 +177,12 @@ pub struct CancelCheck {
 
 #[derive(Default)]
 struct State {
-    runners: HashMap<String, Runner>,
-    owner_of: HashMap<String, String>,
+    /// 러너 연결 id → 러너. 한 에이전트에 러너 연결이 여럿일 수 있다(기기 여럿·빌려 띄운 러너).
+    runners: HashMap<u64, Runner>,
+    /// 에이전트 → 그 러너 연결들(붙은 순서, 끝이 가장 최근).
+    conns_of: HashMap<String, Vec<u64>>,
+    /// 세션 → 그 세션을 알린 러너 연결. 멈춤·터미널·입력은 이 연결로만 간다.
+    owner_of: HashMap<String, u64>,
     /// 삽입 순서 = attach 순서. writer 승계가 끝을 읽는다.
     viewers: HashMap<String, Vec<Viewer>>,
     writer_of: HashMap<String, u64>,
@@ -181,8 +195,9 @@ struct State {
     cancel_acks: HashMap<String, CancelAckSlot>,
     /// 확인되지 않은 cancel 을 뒤에서 지켜보는 sid → 닫을 범위의 기준 시각(F3). sid 당 지켜보기 하나 — 다시 누르면 시각만 늦춘다.
     late_watch: HashMap<String, String>,
-    /// 러너가 끊긴 에이전트의 관문 정리 세대. 다시 붙으면 올라가 앞 타이머를 무효로 만든다.
-    orphan_epoch: HashMap<String, u64>,
+    /// 끊긴 러너(에이전트, 이름표)의 관문 정리 세대. 같은 러너가 다시 붙으면 바뀌어 앞 타이머를 무효로 만든다.
+    /// 타이머가 제 세대를 보면 칸을 지운다(러너 id 는 계속 새로 생겨서 남겨 두면 쌓인다).
+    orphan_epoch: HashMap<(String, String), u64>,
     next_gen: u64,
     next_id: u64,
 }
@@ -198,6 +213,7 @@ pub struct RelayHub {
 /// 러너 등록 표. `detach` 로 지운다 — 이미 교체됐으면 아무 일도 없다(TS 의 `runners.get(id) !== runner`).
 pub struct RunnerReg {
     agent: String,
+    origin: String,
     conn: u64,
 }
 
@@ -224,16 +240,18 @@ impl State {
         }
     }
 
+    /// 그 러너(에이전트, 이름표)가 올린 관문만 내린다 — 같은 에이전트의 다른 러너 것은 두고.
     fn clear_attention_of(
         &mut self,
         out: &mut Vec<Attention>,
         agent: &str,
+        origin: &str,
         keep: &HashSet<String>,
     ) {
         let ids: Vec<String> = self
             .attention_raised
             .iter()
-            .filter(|(sid, r)| r.agent == agent && !keep.contains(*sid))
+            .filter(|(sid, r)| r.agent == agent && r.origin == origin && !keep.contains(*sid))
             .map(|(sid, _)| sid.clone())
             .collect();
         for sid in ids {
@@ -254,7 +272,36 @@ impl State {
     }
 
     fn runner_for(&self, sid: &str) -> Option<&Runner> {
-        self.owner_of.get(sid).and_then(|a| self.runners.get(a))
+        self.owner_of.get(sid).and_then(|c| self.runners.get(c))
+    }
+
+    /// 그 에이전트의 그 이름표로 붙어 있는 러너 연결.
+    fn conn_of(&self, agent: &str, origin: &str) -> Option<u64> {
+        self.conns_of
+            .get(agent)?
+            .iter()
+            .copied()
+            .find(|c| self.runners.get(c).is_some_and(|r| r.origin == origin))
+    }
+
+    /// 러너 연결 하나를 걷는다 — 그 연결의 세션·열기 요청만 정리하고 같은 에이전트의 다른 연결은 그대로 둔다.
+    fn remove_runner(&mut self, conn: u64) -> bool {
+        self.drop_runner_sessions(conn);
+        let Some(r) = self.runners.remove(&conn) else {
+            return false;
+        };
+        let emptied = match self.conns_of.get_mut(&r.agent) {
+            Some(list) => {
+                list.retain(|c| *c != conn);
+                list.is_empty()
+            }
+            None => false,
+        };
+        if emptied {
+            self.conns_of.remove(&r.agent);
+        }
+        self.fail_pending_opens(conn, InteractiveOutcome::NoRunner);
+        true
     }
 
     fn send_runner_of(&self, sid: &str, frame: Value) -> bool {
@@ -404,10 +451,10 @@ impl State {
         }
     }
 
-    fn register_session(&mut self, agent: &str, mut session: Session) {
-        let Some(runner) = self.runners.get_mut(agent) else {
+    fn register_session(&mut self, conn: u64, mut session: Session) {
+        if !self.runners.contains_key(&conn) {
             return;
-        };
+        }
         let Some(sid) = session
             .get("sessionId")
             .and_then(Value::as_str)
@@ -415,26 +462,36 @@ impl State {
         else {
             return;
         };
-        // 남의 세션 id 는 덮어쓰지 않는다 — 주인은 그 sid 를 처음 알린 에이전트다(security, F3 「끝남」 위조 막기).
-        if self.owner_of.get(&sid).is_some_and(|a| a != agent) {
+        // 남의 세션 id 는 덮어쓰지 않는다 — 주인은 그 sid 를 처음 알린 러너 연결이다(security, F3 「끝남」 위조 막기).
+        // 같은 에이전트의 다른 러너도 남이다.
+        if self.owner_of.get(&sid).is_some_and(|c| *c != conn) {
             return;
         }
         // 계정·풀 **이름**은 받자마자 버린다(#1039) — 순번만 남긴다.
         session.remove("claudeAccount");
         session.remove("claudePool");
-        runner.sessions.insert(sid.clone(), session);
-        self.owner_of.insert(sid, agent.to_owned());
+        if let Some(runner) = self.runners.get_mut(&conn) {
+            runner.sessions.insert(sid.clone(), session);
+        }
+        self.owner_of.insert(sid, conn);
     }
 
-    fn drop_session(&mut self, out: &mut Vec<Attention>, agent: &str, sid: &str) {
-        if let Some(r) = self.runners.get_mut(agent) {
+    fn drop_session(&mut self, out: &mut Vec<Attention>, conn: u64, sid: &str) {
+        let Some((agent, origin)) = self
+            .runners
+            .get(&conn)
+            .map(|r| (r.agent.clone(), r.origin.clone()))
+        else {
+            return;
+        };
+        if let Some(r) = self.runners.get_mut(&conn) {
             r.sessions.remove(sid);
         }
         // 주인만 끝낼 수 있다(security, F3) — 남의 러너가 보낸 session.ended 는 소유·상태를 건드리지 않는다.
-        if self.owner_of.get(sid).map(String::as_str) != Some(agent) {
+        if self.owner_of.get(sid) != Some(&conn) {
             return;
         }
-        self.mark_cancel_ended(agent, sid);
+        self.mark_cancel_ended(&agent, &origin, sid);
         // 소유를 먼저 본다(security n2).
         if self
             .attention_raised
@@ -449,11 +506,11 @@ impl State {
         self.pending_viewer_counts.remove(sid);
     }
 
-    fn fail_pending_opens(&mut self, agent: &str, outcome: InteractiveOutcome) {
+    fn fail_pending_opens(&mut self, conn: u64, outcome: InteractiveOutcome) {
         let ids: Vec<String> = self
             .pending_opens
             .iter()
-            .filter(|(_, p)| p.agent == agent)
+            .filter(|(_, p)| p.conn == conn)
             .map(|(k, _)| k.clone())
             .collect();
         for id in ids {
@@ -463,14 +520,14 @@ impl State {
         }
     }
 
-    fn drop_runner_sessions(&mut self, agent: &str) {
+    fn drop_runner_sessions(&mut self, conn: u64) {
         let sids: Vec<String> = self
             .runners
-            .get(agent)
+            .get(&conn)
             .map(|r| r.sessions.keys().cloned().collect())
             .unwrap_or_default();
         for sid in sids {
-            if self.owner_of.get(&sid).map(String::as_str) != Some(agent) {
+            if self.owner_of.get(&sid) != Some(&conn) {
                 continue;
             }
             self.broadcast_status(&sid, "runner-offline");
@@ -480,16 +537,17 @@ impl State {
     }
 
     /// 주인 러너가 세션 끝을 알렸다 — 그 주인이 연 확인응답 칸에만 적는다(러너 끊김은 끝이 아니다).
-    fn mark_cancel_ended(&mut self, agent: &str, sid: &str) {
+    fn mark_cancel_ended(&mut self, agent: &str, origin: &str, sid: &str) {
         if let Some(slot) = self.cancel_acks.get_mut(sid)
             && slot.agent == agent
+            && slot.origin == origin
         {
             slot.ended = true;
         }
     }
 
     /// cancel 을 보낼 때 확인응답 칸을 (다시) 연다. 앞 답은 지우고, 만료된 칸을 치우고, 상한을 넘으면 오래된 칸부터 지운다.
-    fn open_cancel_ack(&mut self, sid: &str, agent: String, now: Instant) {
+    fn open_cancel_ack(&mut self, sid: &str, agent: String, origin: String, now: Instant) {
         self.cancel_acks
             .retain(|_, slot| now.duration_since(slot.opened) < CANCEL_ACK_TTL);
         self.cancel_acks.remove(sid);
@@ -508,6 +566,7 @@ impl State {
             sid.to_owned(),
             CancelAckSlot {
                 agent,
+                origin,
                 reached: None,
                 ended: false,
                 opened: now,
@@ -542,90 +601,134 @@ impl RelayHub {
         }
     }
 
-    /// TS `addRunner` — 에이전트당 러너 하나. 새 것이 옛 것을 밀어낸다.
+    /// 이름표 없는 러너 하나를 붙인다 — 같은 에이전트의 이름표 없는 앞 연결을 밀어낸다(시험·옛 부름).
+    /// 실제 배선은 [`RelayHub::add_runner_as`] 로 러너마다 이름표를 준다.
     pub fn add_runner(&self, agent: &str, sink: RunnerSink) -> RunnerReg {
+        self.add_runner_as(agent, "", sink)
+    }
+
+    /// 러너 연결 하나를 붙인다. **한 에이전트에 러너 연결이 여럿 붙을 수 있다**(기기 여럿·한 기기에 빌려 띄운 러너) —
+    /// 서로의 세션을 지우지 않는다. 같은 에이전트·같은 `origin`(같은 러너가 다시 붙음)일 때만 앞 연결을 밀어낸다.
+    pub fn add_runner_as(&self, agent: &str, origin: &str, sink: RunnerSink) -> RunnerReg {
         let mut s = self.lock();
         s.next_id += 1;
         let conn = s.next_id;
-        if s.runners.contains_key(agent) {
-            s.drop_runner_sessions(agent);
+        let old = s.conn_of(agent, origin);
+        if let Some(old) = old {
+            s.remove_runner(old);
         }
         s.runners.insert(
-            agent.to_owned(),
+            conn,
             Runner {
-                conn,
+                agent: agent.to_owned(),
+                origin: origin.to_owned(),
                 sink,
                 sessions: HashMap::new(),
                 caps: HashSet::new(),
             },
         );
+        s.conns_of.entry(agent.to_owned()).or_default().push(conn);
         // 다시 붙었다 — 앞 정리 타이머를 무효로 한다.
-        *s.orphan_epoch.entry(agent.to_owned()).or_default() += 1;
+        s.orphan_epoch
+            .insert((agent.to_owned(), origin.to_owned()), conn);
         RunnerReg {
             agent: agent.to_owned(),
+            origin: origin.to_owned(),
             conn,
         }
     }
 
-    /// TS `addRunner` 가 돌려주는 detach.
+    /// TS `addRunner` 가 돌려주는 detach. 이 연결의 세션만 걷는다 — 같은 에이전트의 다른 러너 세션은 남는다.
     pub fn detach_runner(&self, reg: &RunnerReg) {
+        let key = (reg.agent.clone(), reg.origin.clone());
         let epoch = {
             let mut s = self.lock();
-            if s.runners.get(&reg.agent).is_none_or(|r| r.conn != reg.conn) {
+            if !s.remove_runner(reg.conn) {
                 return;
             }
-            s.drop_runner_sessions(&reg.agent);
-            s.runners.remove(&reg.agent);
-            s.fail_pending_opens(&reg.agent, InteractiveOutcome::NoRunner);
-            let e = s.orphan_epoch.entry(reg.agent.clone()).or_default();
-            *e += 1;
-            *e
+            s.next_id += 1;
+            let e = s.next_id;
+            s.orphan_epoch.insert(key.clone(), e);
+            e
         };
-        // 관문은 바로 내리지 않는다 — 유예 안에 아무 러너도 안 돌아오면 그때 전부 내린다(security n1).
+        // 관문은 바로 내리지 않는다 — 유예 안에 그 러너가 안 돌아오면 그때 그 러너 것을 내린다(security n1).
         let hub = self.clone();
-        let agent = reg.agent.clone();
         tokio::spawn(async move {
             tokio::time::sleep(hub.grace).await;
             let mut out = Vec::new();
             {
                 let mut s = hub.lock();
-                if s.orphan_epoch.get(&agent) == Some(&epoch) && !s.runners.contains_key(&agent) {
-                    s.clear_attention_of(&mut out, &agent, &HashSet::new());
+                if s.orphan_epoch.get(&key) == Some(&epoch) {
+                    s.orphan_epoch.remove(&key);
+                    if s.conn_of(&key.0, &key.1).is_none() {
+                        s.clear_attention_of(&mut out, &key.0, &key.1, &HashSet::new());
+                    }
                 }
             }
             hub.emit(out);
         });
     }
 
-    /// TS `onRunnerFrame` — 옛 릴레이 모양(`announce`·`output`…)으로 풀린 프레임.
+    /// 에이전트 이름만으로 넣는 옛 입구(시험) — 그 에이전트에 가장 늦게 붙은 러너 연결의 프레임으로 본다.
+    /// 실제 배선은 [`RelayHub::on_runner_frame_of`] 로 프레임을 보낸 연결을 밝힌다.
     pub fn on_runner_frame(&self, agent: &str, frame: &Map<String, Value>) {
+        let conn = self
+            .lock()
+            .conns_of
+            .get(agent)
+            .and_then(|l| l.last().copied());
+        if let Some(conn) = conn {
+            self.frame_in(conn, frame);
+        }
+    }
+
+    /// 그 러너 연결이 보낸 프레임. 이미 밀려났거나 걷힌 연결의 프레임은 버린다.
+    pub fn on_runner_frame_of(&self, reg: &RunnerReg, frame: &Map<String, Value>) {
+        self.frame_in(reg.conn, frame);
+    }
+
+    /// TS `onRunnerFrame` — 옛 릴레이 모양(`announce`·`output`…)으로 풀린 프레임.
+    fn frame_in(&self, conn: u64, frame: &Map<String, Value>) {
         let mut out = Vec::new();
         {
             let mut s = self.lock();
             let s = &mut *s;
+            let Some((agent_owned, origin_owned)) = s
+                .runners
+                .get(&conn)
+                .map(|r| (r.agent.clone(), r.origin.clone()))
+            else {
+                return;
+            };
+            let (agent, origin) = (agent_owned.as_str(), origin_owned.as_str());
             let str_of = |k: &str| frame.get(k).and_then(Value::as_str).map(str::to_owned);
             match frame.get("type").and_then(Value::as_str).unwrap_or("") {
                 "announce" => {
                     let Some(list) = frame.get("sessions").and_then(Value::as_array) else {
                         return;
                     };
-                    let Some(runner) = s.runners.get_mut(agent) else {
+                    let Some(runner) = s.runners.get_mut(&conn) else {
                         return;
                     };
+                    // announce 는 **이 러너 연결의** 목록만 갈아 끼운다 — 같은 에이전트의 다른 러너 세션은 건드리지 않는다.
                     let old: Vec<String> = runner.sessions.drain().map(|(k, _)| k).collect();
                     for sid in old {
                         // 주인 것만 지운다(security, F3).
-                        if s.owner_of.get(&sid).map(String::as_str) == Some(agent) {
+                        if s.owner_of.get(&sid) == Some(&conn) {
                             s.owner_of.remove(&sid);
                             s.forget_size_if_unseen(&sid);
                         }
                     }
                     for sess in list {
                         if let Value::Object(m) = sess {
-                            s.register_session(agent, m.clone());
+                            s.register_session(conn, m.clone());
                         }
                     }
-                    let keep: HashSet<String> = s.runners[agent].sessions.keys().cloned().collect();
+                    let keep: HashSet<String> = s
+                        .runners
+                        .get(&conn)
+                        .map(|r| r.sessions.keys().cloned().collect())
+                        .unwrap_or_default();
                     // 「끝남」은 이 러너가 **실어 보낸 목록 원본**으로 판정한다 — 등록 결과(`keep`)는 남의 등록에 밀려 빠질 수 있다(security, F3).
                     let announced: HashSet<&str> = list
                         .iter()
@@ -633,11 +736,14 @@ impl RelayHub {
                         .collect();
                     // 이 러너가 cancel 시점 주인인 칸 가운데 새 목록에 없는 세션은 끝났다(다시 붙은 러너의 첫 announce 포함).
                     for slot in s.cancel_acks.iter_mut() {
-                        if slot.1.agent == agent && !announced.contains(slot.0.as_str()) {
+                        if slot.1.agent == agent
+                            && slot.1.origin == origin
+                            && !announced.contains(slot.0.as_str())
+                        {
                             slot.1.ended = true;
                         }
                     }
-                    s.clear_attention_of(&mut out, agent, &keep);
+                    s.clear_attention_of(&mut out, agent, origin, &keep);
                     let caps: HashSet<String> = frame
                         .get("caps")
                         .and_then(Value::as_array)
@@ -646,7 +752,7 @@ impl RelayHub {
                         .filter_map(|c| c.as_str().map(str::to_owned))
                         .collect();
                     let local = caps.contains("local-terminal");
-                    if let Some(r) = s.runners.get_mut(agent) {
+                    if let Some(r) = s.runners.get_mut(&conn) {
                         r.caps = caps;
                     }
                     // 뷰어 수 화해(TS `resyncViewerCounts`).
@@ -692,8 +798,8 @@ impl RelayHub {
                     else {
                         return;
                     };
-                    s.register_session(agent, sess.clone());
-                    if s.owner_of.get(&sid).map(String::as_str) != Some(agent) {
+                    s.register_session(conn, sess.clone());
+                    if s.owner_of.get(&sid) != Some(&conn) {
                         return; // 남의 sid — 등록하지 않았다.
                     }
                     s.broadcast_status(&sid, "running");
@@ -702,7 +808,7 @@ impl RelayHub {
                 }
                 "session.ended" => {
                     if let Some(sid) = str_of("sessionId") {
-                        s.drop_session(&mut out, agent, &sid);
+                        s.drop_session(&mut out, conn, &sid);
                     }
                 }
                 ty @ ("interactive.opened" | "interactive.error") => {
@@ -710,7 +816,7 @@ impl RelayHub {
                         return;
                     };
                     // 응답은 요청을 보냈던 그 러너에서만 받는다.
-                    if s.pending_opens.get(&rid).is_none_or(|p| p.agent != agent) {
+                    if s.pending_opens.get(&rid).is_none_or(|p| p.conn != conn) {
                         return;
                     }
                     let p = s.pending_opens.remove(&rid).expect("checked");
@@ -739,6 +845,7 @@ impl RelayHub {
                     let now = Instant::now();
                     if let Some(slot) = s.cancel_acks.get_mut(&sid)
                         && slot.agent == agent
+                        && slot.origin == origin
                         && now.duration_since(slot.opened) < CANCEL_ACK_TTL
                     {
                         slot.reached = Some(reached);
@@ -748,10 +855,10 @@ impl RelayHub {
                     let Some(sid) = str_of("sessionId") else {
                         return;
                     };
-                    if s.owner_of.get(&sid).map(String::as_str) != Some(agent) {
+                    if s.owner_of.get(&sid) != Some(&conn) {
                         return;
                     }
-                    let Some(sess) = s.runners.get(agent).and_then(|r| r.sessions.get(&sid)) else {
+                    let Some(sess) = s.runners.get(&conn).and_then(|r| r.sessions.get(&sid)) else {
                         return;
                     };
                     let channel = sess
@@ -767,6 +874,7 @@ impl RelayHub {
                         sid.clone(),
                         Raised {
                             agent: agent.to_owned(),
+                            origin: origin.to_owned(),
                             channel: channel.clone(),
                             thread: thread.clone(),
                         },
@@ -791,7 +899,7 @@ impl RelayHub {
                     let (Some(sid), Some(data)) = (str_of("sessionId"), str_of("data")) else {
                         return;
                     };
-                    if s.owner_of.get(&sid).map(String::as_str) != Some(agent) {
+                    if s.owner_of.get(&sid) != Some(&conn) {
                         return;
                     }
                     for v in s.viewers.get_mut(&sid).into_iter().flatten() {
@@ -809,7 +917,7 @@ impl RelayHub {
                     let (Some(sid), Some(data)) = (str_of("sessionId"), str_of("data")) else {
                         return;
                     };
-                    if s.owner_of.get(&sid).map(String::as_str) != Some(agent) {
+                    if s.owner_of.get(&sid) != Some(&conn) {
                         return;
                     }
                     for v in s.viewers.get_mut(&sid).into_iter().flatten() {
@@ -827,7 +935,7 @@ impl RelayHub {
                     let Some(sid) = str_of("sessionId") else {
                         return;
                     };
-                    if s.owner_of.get(&sid).map(String::as_str) != Some(agent) {
+                    if s.owner_of.get(&sid) != Some(&conn) {
                         return;
                     }
                     let safe = |v: Option<&Value>| {
@@ -860,9 +968,9 @@ impl RelayHub {
         let s = self.lock();
         let mut out: Vec<Session> = s
             .runners
-            .iter()
-            .filter(|(a, _)| agents.is_none_or(|l| l.contains(a)))
-            .flat_map(|(_, r)| r.sessions.values().cloned())
+            .values()
+            .filter(|r| agents.is_none_or(|l| l.contains(&r.agent)))
+            .flat_map(|r| r.sessions.values().cloned())
             .collect();
         out.sort_by(|a, b| {
             let k = |m: &Session| {
@@ -953,20 +1061,20 @@ impl RelayHub {
 
     /// TS `cancelSession`.
     pub fn cancel_session(&self, sid: &str, by_handle: &str) -> CancelOutcome {
-        let s = self.lock();
-        let Some(agent) = s.owner_of.get(sid) else {
+        let mut s = self.lock();
+        // 멈춤은 그 세션을 알린 러너 연결로만 간다 — 같은 에이전트의 다른 러너는 그 세션을 모른다.
+        let Some(runner) = s.owner_of.get(sid).map(|c| s.runners.get(c)) else {
             return CancelOutcome::NotFound;
         };
-        let Some(runner) = s.runners.get(agent) else {
+        let Some(runner) = runner else {
             return CancelOutcome::NoRunner;
         };
         if !runner.caps.contains("cancel") {
             return CancelOutcome::RunnerOutdated;
         }
         let sink = runner.sink.clone();
-        let agent = agent.clone();
-        let mut s = s;
-        s.open_cancel_ack(sid, agent, Instant::now());
+        let (agent, origin) = (runner.agent.clone(), runner.origin.clone());
+        s.open_cancel_ack(sid, agent, origin, Instant::now());
         (sink)(&json!({ "type": "session.cancel", "sessionId": sid, "byHandle": by_handle }));
         CancelOutcome::Ok
     }
@@ -1020,9 +1128,7 @@ impl RelayHub {
     /// 이 세션을 가진 러너가 cancel 확인응답을 할 줄 아는가(caps `cancel_ack`). 세션·러너를 모르면 false.
     pub fn runner_acks_cancel(&self, sid: &str) -> bool {
         let s = self.lock();
-        s.owner_of
-            .get(sid)
-            .and_then(|a| s.runners.get(a))
+        s.runner_for(sid)
             .is_some_and(|r| r.caps.contains("cancel_ack"))
     }
 
@@ -1038,22 +1144,45 @@ impl RelayHub {
     ) -> InteractiveOutcome {
         let (request_id, rx) = {
             let mut s = self.lock();
-            let Some(runner) = s.runners.get(agent) else {
+            let conns: Vec<u64> = s.conns_of.get(agent).cloned().unwrap_or_default();
+            if conns.is_empty() {
+                return InteractiveOutcome::NoRunner;
+            }
+            // 터미널을 열 줄 아는 러너 가운데, 그 스레드의 세션을 이미 가진 러너가 먼저다(그 턴이 도는 기기에서 연다).
+            // 없으면 가장 늦게 붙은 러너.
+            let able: Vec<u64> = conns
+                .iter()
+                .rev()
+                .copied()
+                .filter(|c| {
+                    s.runners
+                        .get(c)
+                        .is_some_and(|r| r.caps.contains("interactive"))
+                })
+                .collect();
+            let mut picked = able.first().copied();
+            for c in &able {
+                let holds = s.runners.get(c).is_some_and(|r| {
+                    r.sessions.values().any(|m| {
+                        m.get("channelId").and_then(Value::as_str) == Some(channel_id)
+                            && m.get("threadRootId").and_then(Value::as_str) == Some(thread_root_id)
+                    })
+                });
+                if holds {
+                    picked = Some(*c);
+                    break;
+                }
+            }
+            let Some(conn) = picked else {
+                return InteractiveOutcome::RunnerOutdated;
+            };
+            let Some(sink) = s.runners.get(&conn).map(|r| r.sink.clone()) else {
                 return InteractiveOutcome::NoRunner;
             };
-            if !runner.caps.contains("interactive") {
-                return InteractiveOutcome::RunnerOutdated;
-            }
-            let sink = runner.sink.clone();
             let request_id = random_request_id();
             let (tx, rx) = oneshot::channel();
-            s.pending_opens.insert(
-                request_id.clone(),
-                Pending {
-                    agent: agent.to_owned(),
-                    tx,
-                },
-            );
+            s.pending_opens
+                .insert(request_id.clone(), Pending { conn, tx });
             let mut f = json!({
                 "type": "interactive.open", "requestId": request_id, "channelId": channel_id,
                 "threadRootId": thread_root_id, "openedByHandle": opened_by_handle,
@@ -1182,8 +1311,265 @@ mod tests {
         (reg, sent)
     }
 
+    fn runner_as(hub: &RelayHub, agent: &str, origin: &str) -> (RunnerReg, Sent) {
+        let sent: Sent = Arc::default();
+        let s2 = sent.clone();
+        let reg = hub.add_runner_as(
+            agent,
+            origin,
+            Arc::new(move |f: &Value| {
+                s2.lock().unwrap().push(f.clone());
+                true
+            }),
+        );
+        (reg, sent)
+    }
+
+    /// 그 세션을 가진 러너의 에이전트.
+    fn owner_agent(hub: &RelayHub, sid: &str) -> Option<String> {
+        hub.lock().runner_for(sid).map(|r| r.agent.clone())
+    }
+
     fn frame(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
+    }
+
+    fn sess(sid: &str, agent: &str, thread: &str) -> Value {
+        json!({ "sessionId": sid, "agentAccountId": agent, "channelId": "c1", "threadRootId": thread,
+                "harness": "claude", "startedAt": "2026-11-16T00:00:00Z", "acceptsInput": true })
+    }
+
+    fn announce_of(hub: &RelayHub, reg: &RunnerReg, caps: &[&str], sessions: Vec<Value>) {
+        hub.on_runner_frame_of(
+            reg,
+            &frame(json!({ "type": "announce", "caps": caps, "sessions": sessions })),
+        );
+    }
+
+    fn ids(list: Vec<Session>) -> Vec<String> {
+        list.iter()
+            .filter_map(|m| {
+                m.get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
+    fn got(sent: &Sent, ty: &str) -> usize {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == ty)
+            .count()
+    }
+
+    /// 여러 기기: 같은 에이전트에 러너 둘이 붙었다가 하나만 나가도, 남은 러너의 세션은 목록·멈추기에서 그대로 찾힌다.
+    /// (앞 판은 둘째 러너가 붙을 때 첫째 세션을 지우고, 둘째가 나갈 때 에이전트 자리를 통째로 지웠다.)
+    #[tokio::test]
+    async fn second_runner_leaving_keeps_the_other_runners_sessions() {
+        let hub = RelayHub::new(None);
+        let (r1, to1) = runner_as(&hub, "a1", "op1/r1");
+        announce_of(
+            &hub,
+            &r1,
+            &["cancel", "cancel_ack"],
+            vec![sess("s1", "a1", "t1")],
+        );
+        // 둘째 기기의 러너가 붙어 빈 목록을 알린다 — 첫째 세션은 남는다.
+        let (r2, to2) = runner_as(&hub, "a1", "op2/r9");
+        assert!(hub.get_session("s1").is_some(), "붙기만 해도 지우지 않는다");
+        announce_of(&hub, &r2, &["cancel", "cancel_ack"], vec![]);
+        assert_eq!(ids(hub.list_sessions(Some(&["a1".to_owned()]))), ["s1"]);
+        // 둘째가 나간다 — 첫째 세션은 목록에 남고 멈춤은 첫째 러너로 간다.
+        hub.detach_runner(&r2);
+        assert_eq!(ids(hub.list_sessions(Some(&["a1".to_owned()]))), ["s1"]);
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        assert_eq!(got(&to1, "session.cancel"), 1);
+        assert_eq!(got(&to2, "session.cancel"), 0);
+        assert!(hub.runner_acks_cancel("s1"));
+        // 둘째가 나간 뒤에 첫째가 새로 알린 세션도 등록된다(자리가 없어 버려지지 않는다).
+        hub.on_runner_frame_of(
+            &r1,
+            &frame(json!({ "type": "session.started", "session": sess("s2", "a1", "t2") })),
+        );
+        assert_eq!(ids(hub.list_sessions(Some(&["a1".to_owned()]))).len(), 2);
+        // 첫째가 나가면 그 세션만 사라진다.
+        hub.detach_runner(&r1);
+        assert!(hub.list_sessions(None).is_empty());
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::NotFound);
+    }
+
+    /// 두 러너가 각자 세션을 들고 있을 때 멈춤·끝·확인응답은 그 세션을 알린 러너 것만 통한다.
+    #[tokio::test]
+    async fn frames_are_scoped_to_the_runner_that_announced_the_session() {
+        let hub = RelayHub::new(None);
+        let (r1, to1) = runner_as(&hub, "a1", "op1/r1");
+        let (r2, to2) = runner_as(&hub, "a1", "op2/r9");
+        announce_of(
+            &hub,
+            &r1,
+            &["cancel", "cancel_ack"],
+            vec![sess("s1", "a1", "t1")],
+        );
+        announce_of(
+            &hub,
+            &r2,
+            &["cancel", "cancel_ack"],
+            vec![sess("s2", "a1", "t2")],
+        );
+        assert_eq!(hub.cancel_session("s2", "h"), CancelOutcome::Ok);
+        assert_eq!(
+            (got(&to1, "session.cancel"), got(&to2, "session.cancel")),
+            (0, 1)
+        );
+        // 같은 에이전트의 다른 러너가 보낸 ack·session.ended·빈 announce 는 s2 를 건드리지 못한다.
+        hub.on_runner_frame_of(
+            &r1,
+            &frame(json!({ "type": "session.cancel.ack", "sessionId": "s2", "reached": true })),
+        );
+        hub.on_runner_frame_of(
+            &r1,
+            &frame(json!({ "type": "session.ended", "sessionId": "s2" })),
+        );
+        announce_of(&hub, &r1, &["cancel", "cancel_ack"], vec![]);
+        assert_eq!(
+            hub.cancel_check("s2"),
+            Some(CancelCheck {
+                ack: None,
+                ended: false
+            })
+        );
+        assert_eq!(ids(hub.list_sessions(None)), ["s2"]);
+        // 같은 sid 를 다른 러너가 가져가지 못한다.
+        announce_of(&hub, &r1, &["cancel"], vec![sess("s2", "a1", "t2")]);
+        assert_eq!(hub.cancel_session("s2", "h"), CancelOutcome::Ok);
+        assert_eq!(got(&to1, "session.cancel"), 0);
+        // 주인 러너의 ack 와 끝은 통한다.
+        hub.on_runner_frame_of(
+            &r2,
+            &frame(json!({ "type": "session.cancel.ack", "sessionId": "s2", "reached": true })),
+        );
+        hub.on_runner_frame_of(
+            &r2,
+            &frame(json!({ "type": "session.ended", "sessionId": "s2" })),
+        );
+        assert_eq!(
+            hub.cancel_check("s2"),
+            Some(CancelCheck {
+                ack: Some(true),
+                ended: true
+            })
+        );
+    }
+
+    /// 같은 러너(같은 이름표)가 다시 붙으면 앞 연결을 밀어낸다 — 밀려난 연결의 프레임·detach 는 아무 일도 하지 않는다.
+    #[tokio::test]
+    async fn same_runner_reattaching_replaces_its_old_connection_only() {
+        let hub = RelayHub::new(None);
+        let (old, _) = runner_as(&hub, "a1", "op1/r1");
+        let (other, _) = runner_as(&hub, "a1", "op2/r9");
+        announce_of(&hub, &old, &["cancel"], vec![sess("s1", "a1", "t1")]);
+        announce_of(&hub, &other, &["cancel"], vec![sess("s2", "a1", "t2")]);
+        let (new, to_new) = runner_as(&hub, "a1", "op1/r1");
+        assert_eq!(
+            ids(hub.list_sessions(None)),
+            ["s2"],
+            "밀려난 연결의 세션만 빠진다"
+        );
+        announce_of(&hub, &old, &["cancel"], vec![sess("s1", "a1", "t1")]);
+        assert_eq!(
+            ids(hub.list_sessions(None)),
+            ["s2"],
+            "밀려난 연결의 프레임은 버린다"
+        );
+        announce_of(&hub, &new, &["cancel"], vec![sess("s1", "a1", "t1")]);
+        hub.detach_runner(&old);
+        assert_eq!(hub.list_sessions(None).len(), 2);
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        assert_eq!(got(&to_new, "session.cancel"), 1);
+    }
+
+    /// 터미널 열기는 그 스레드의 세션을 가진 러너로 가고, 답은 요청을 받은 러너 연결에서만 받는다.
+    #[tokio::test]
+    async fn interactive_open_goes_to_the_runner_holding_that_thread() {
+        let hub = RelayHub::new(None);
+        let (r1, to1) = runner_as(&hub, "a1", "op1/r1");
+        let (r2, to2) = runner_as(&hub, "a1", "op2/r9");
+        announce_of(&hub, &r1, &["interactive"], vec![sess("s1", "a1", "t1")]);
+        announce_of(&hub, &r2, &["interactive"], vec![]);
+        let h2 = hub.clone();
+        let task = tokio::spawn(async move {
+            h2.open_interactive("a1", "c1", "t1", "me", None, Duration::from_secs(5))
+                .await
+        });
+        let rid = loop {
+            if let Some(f) = to1
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|f| f["type"] == "interactive.open")
+            {
+                break f["requestId"].as_str().unwrap().to_owned();
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(got(&to2, "interactive.open"), 0);
+        hub.on_runner_frame_of(
+            &r2,
+            &frame(json!({ "type": "interactive.opened", "requestId": rid, "sessionId": "evil" })),
+        );
+        // 다른 러너가 나가도 기다리는 요청은 살아 있다.
+        hub.detach_runner(&r2);
+        hub.on_runner_frame_of(
+            &r1,
+            &frame(json!({ "type": "interactive.opened", "requestId": rid, "sessionId": "s1" })),
+        );
+        assert_eq!(
+            task.await.unwrap(),
+            InteractiveOutcome::Opened {
+                session_id: "s1".into(),
+                created: false
+            }
+        );
+    }
+
+    /// 관문은 그것을 올린 러너의 것이다 — 같은 에이전트의 다른 러너가 빈 목록을 알리거나 나가도 내려가지 않는다.
+    #[tokio::test]
+    async fn attention_survives_another_runner_of_the_same_agent() {
+        let seen: Arc<Mutex<Vec<Attention>>> = Arc::default();
+        let g2 = seen.clone();
+        let hub = RelayHub::with_grace(
+            Some(Arc::new(move |a| g2.lock().unwrap().push(a))),
+            Duration::from_millis(40),
+        );
+        let (r1, _) = runner_as(&hub, "a1", "op1/r1");
+        announce_of(&hub, &r1, &[], vec![sess("s1", "a1", "t1")]);
+        hub.on_runner_frame_of(
+            &r1,
+            &frame(json!({ "type": "attention.required", "sessionId": "s1" })),
+        );
+        let (r2, _) = runner_as(&hub, "a1", "op2/r9");
+        announce_of(&hub, &r2, &[], vec![]);
+        hub.detach_runner(&r2);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "올린 것 하나뿐 — 내려가지 않았다"
+        );
+        assert!(
+            hub.lock().orphan_epoch.len() <= 1,
+            "나간 러너의 세대 칸은 지운다"
+        );
+        // 올린 러너가 나가고 안 돌아오면 유예 뒤 내려간다.
+        hub.detach_runner(&r1);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(matches!(
+            seen.lock().unwrap().last(),
+            Some(Attention::Cleared { .. })
+        ));
+        assert!(hub.lock().orphan_epoch.is_empty());
     }
 
     fn drain(rx: &mut mpsc::UnboundedReceiver<String>) -> Vec<Value> {
@@ -1459,7 +1845,7 @@ mod tests {
         let (_r2, _) = runner(&hub, "a2");
         announce(&hub, "a1", &["cancel", "cancel_ack"]);
         assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
-        let live = |hub: &RelayHub| hub.lock().owner_of.get("s1").cloned();
+        let live = |hub: &RelayHub| owner_agent(hub, "s1");
         // 남의 session.ended
         hub.on_runner_frame(
             "a2",
@@ -1477,7 +1863,10 @@ mod tests {
             &frame(json!({ "type": "session.started", "session": { "sessionId": "s1", "agentAccountId": "a2" } })),
         );
         assert_eq!(live(&hub).as_deref(), Some("a1"));
-        assert!(!hub.lock().runners["a2"].sessions.contains_key("s1"));
+        assert!(
+            hub.list_sessions(Some(&["a2".to_owned()])).is_empty(),
+            "a2 는 그 sid 를 등록하지 못했다"
+        );
         assert_eq!(
             hub.cancel_check("s1"),
             Some(CancelCheck {
@@ -1534,10 +1923,7 @@ mod tests {
             "a2",
             &frame(json!({ "type": "session.started", "session": { "sessionId": "s1", "agentAccountId": "a2" } })),
         );
-        assert_eq!(
-            hub.lock().owner_of.get("s1").map(String::as_str),
-            Some("a2")
-        );
+        assert_eq!(owner_agent(&hub, "s1").as_deref(), Some("a2"));
         let (_r1b, _) = runner(&hub, "a1");
         announce(&hub, "a1", &["cancel", "cancel_ack"]);
         assert_eq!(hub.cancel_check("s1").map(|c| c.ended), Some(false));
@@ -1565,16 +1951,17 @@ mod tests {
             .unwrap_or(t0);
         {
             let mut s = hub.lock();
-            s.open_cancel_ack("stale", "a1".into(), old);
+            s.open_cancel_ack("stale", "a1".into(), String::new(), old);
             for i in 0..CANCEL_ACK_CAP + 10 {
-                s.open_cancel_ack(&format!("s{i}"), "a1".into(), t0);
+                s.open_cancel_ack(&format!("s{i}"), "a1".into(), String::new(), t0);
             }
             assert_eq!(s.cancel_acks.len(), CANCEL_ACK_CAP);
             assert!(!s.cancel_acks.contains_key("stale"));
         }
         // 만료된 칸에는 ack 가 붙지 않는다.
         if old < t0 {
-            hub.lock().open_cancel_ack("late", "a1".into(), old);
+            hub.lock()
+                .open_cancel_ack("late", "a1".into(), String::new(), old);
             hub.on_runner_frame(
                 "a1",
                 &frame(

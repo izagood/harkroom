@@ -173,10 +173,11 @@ async fn session_live_and_presence_against_real_schema() {
     assert_eq!(hub_impl, "rust");
 
     // ---- r2: 멤버인 채널·그 채널의 스레드만 쓴다 ----
-    live.started(&op, &agent, &session("s-ok", &joined, Some(&root_in)));
-    live.started(&op, &agent, &session("s-foreign-ch", &foreign, None));
+    live.started(&op, "r1", &agent, &session("s-ok", &joined, Some(&root_in)));
+    live.started(&op, "r1", &agent, &session("s-foreign-ch", &foreign, None));
     live.started(
         &op,
+        "r1",
         &agent,
         &session("s-foreign-thread", &joined, Some(&root_out)),
     );
@@ -225,14 +226,14 @@ async fn session_live_and_presence_against_real_schema() {
     );
 
     // ---- ①′: 남의 에이전트가 같은 세션 id 를 보내도 주인이 안 바뀐다 ----
-    live.started(&op, &other, &session("s-ok", &joined, None));
+    live.started(&op, "r1", &other, &session("s-ok", &joined, None));
     live.ended(&other, "s-ok");
     live.flush().await;
     assert_eq!(rows(&admin, &agent).await.len(), 1);
     assert!(rows(&admin, &other).await.is_empty());
 
     // ---- r1a: 쓸린 뒤 되살릴 때 다른 허브로 옮겨 간 행은 덮지 않는다 ----
-    live.started(&op, &agent, &session("s-moved", &joined, None));
+    live.started(&op, "r1", &agent, &session("s-moved", &joined, None));
     live.flush().await;
     sqlx::query("delete from relay_hub where hub_epoch = $1::uuid")
         .bind(&epoch)
@@ -354,6 +355,7 @@ async fn session_live_and_presence_against_real_schema() {
     live.beat_once().await.unwrap();
     live.replaced(
         &op,
+        "r1",
         &agent,
         &[
             session("s-a", &joined, None),
@@ -368,15 +370,79 @@ async fn session_live_and_presence_against_real_schema() {
         .collect();
     assert_eq!(
         ids,
-        vec!["s-a", "s-ok"],
-        "announce 목록 밖(s-moved)은 지운다"
+        vec!["s-a", "s-moved", "s-ok"],
+        "r3: announce 는 그 러너의 목록이다 — 다른 기기(op2)가 든 s-moved 는 지우지 않는다"
     );
-    live.runner_gone(&op, &agent);
+
+    // ---- r3: 같은 에이전트의 다른 러너가 붙었다 나가도 남의 세션 행은 남는다 ----
+    let ids_now = || {
+        let admin = admin.clone();
+        let agent = agent.clone();
+        async move {
+            rows(&admin, &agent)
+                .await
+                .into_iter()
+                .map(|r| r.0)
+                .collect::<Vec<String>>()
+        }
+    };
+    // 같은 기기의 일 없는 둘째 러너(r2)가 빈 announce 로 붙었다가 나간다.
+    live.replaced(&op, "r2", &agent, &[]);
     live.flush().await;
-    assert!(rows(&admin, &agent).await.is_empty(), "runnerGone");
+    assert_eq!(
+        ids_now().await,
+        vec!["s-a", "s-moved", "s-ok"],
+        "빈 announce"
+    );
+    live.runner_gone(&op, "r2", &agent);
+    live.flush().await;
+    assert_eq!(
+        ids_now().await,
+        vec!["s-a", "s-moved", "s-ok"],
+        "둘째 러너 나감"
+    );
+    // 다른 기기(op2)의 러너가 이 허브에 붙어 자기 세션을 알리고, 일 없는 러너도 붙었다 나간다.
+    // op2 가 이 허브에 붙었으니 다른 허브에 남은 op2 의 행(s-moved)은 옛 연결의 찌꺼기다 — op2 의 announce 가 지운다.
+    live.started(
+        &op2,
+        "r1",
+        &agent,
+        &session("s-dev2", &joined, Some(&root_in)),
+    );
+    live.replaced(&op2, "r7", &agent, &[]);
+    live.runner_gone(&op2, "r7", &agent);
+    // 다른 러너가 남의 세션 id 를 알려도 주인(먼저 알린 러너)은 안 바뀐다 — 그 러너가 나가도 행이 남는다.
+    live.started(&op, "r2", &agent, &session("s-dev2", &joined, None));
+    live.runner_gone(&op, "r2", &agent);
+    live.flush().await;
+    assert_eq!(
+        ids_now().await,
+        vec!["s-a", "s-dev2", "s-ok"],
+        "다른 기기 턴은 남는다"
+    );
+    // 그 스레드에서 도는 턴(thread_turns 가 읽는 조건)으로도 다른 기기의 세션이 그대로 읽힌다.
+    let in_thread: Vec<String> = sqlx::query_scalar(
+        "select l.session_id from agent_session_live l join relay_hub h on h.hub_epoch = l.hub_epoch
+          where l.thread_root_id = $1::uuid and l.channel_id = $2::uuid
+            and h.seen_at > now() - make_interval(secs => 90) order by l.session_id",
+    )
+    .bind(&root_in)
+    .bind(&joined)
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(in_thread, vec!["s-dev2"]);
+    // 주인 러너가 나가면 그 러너의 것만 사라진다.
+    live.runner_gone(&op2, "r1", &agent);
+    live.flush().await;
+    assert_eq!(ids_now().await, vec!["s-a", "s-ok"]);
+
+    live.runner_gone(&op, "r1", &agent);
+    live.flush().await;
+    assert!(ids_now().await.is_empty(), "runnerGone");
     live.beat_once().await.unwrap();
     assert!(
-        rows(&admin, &agent).await.is_empty(),
+        ids_now().await.is_empty(),
         "runnerGone 뒤는 되살리지 않는다"
     );
 
@@ -456,7 +522,7 @@ async fn failed_rewrite_is_retried_next_beat() {
         .await
         .unwrap();
     let epoch = live.epoch().to_owned();
-    live.started(&op, &agent, &session("s1", &ch, None));
+    live.started(&op, "r1", &agent, &session("s1", &ch, None));
     live.flush().await;
     assert_eq!(rows(&admin, &agent).await.len(), 1);
 
@@ -499,7 +565,7 @@ async fn failed_rewrite_is_retried_next_beat() {
     .execute(&admin)
     .await
     .unwrap();
-    live.started(&op, &agent, &session("s2", &ch, None));
+    live.started(&op, "r1", &agent, &session("s2", &ch, None));
     live.flush().await;
     assert_eq!(rows(&admin, &agent).await.len(), 1, "s2 는 아직 없다");
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -696,7 +762,7 @@ async fn turn_signal_follows_session_rows() {
     .unwrap();
 
     // 시작 → 한 줄. 받는 사람은 비공개 채널의 멤버이고, 값(에이전트·세션)은 싣지 않는다.
-    live.started(&op, &agent, &session("s1", &ch, Some(&root)));
+    live.started(&op, "r1", &agent, &session("s1", &ch, Some(&root)));
     live.flush().await;
     let ev = signals().await;
     assert_eq!(ev.len(), 1, "{ev:?}");
@@ -711,12 +777,12 @@ async fn turn_signal_follows_session_rows() {
     assert_eq!(keys, ["audience", "channelId", "rootId", "type"]);
 
     // 같은 세션을 다시 알려도(announce) 행이 새로 생기지 않으면 줄이 없다.
-    live.replaced(&op, &agent, &[session("s1", &ch, Some(&root))]);
+    live.replaced(&op, "r1", &agent, &[session("s1", &ch, Some(&root))]);
     live.flush().await;
     assert_eq!(signals().await.len(), 1);
 
     // 뿌리가 없는 세션(채널 최상위)은 신호를 내지 않는다.
-    live.started(&op, &agent, &session("s0", &ch, None));
+    live.started(&op, "r1", &agent, &session("s0", &ch, None));
     live.flush().await;
     assert_eq!(signals().await.len(), 1);
 
@@ -726,11 +792,11 @@ async fn turn_signal_follows_session_rows() {
     assert_eq!(signals().await.len(), 2);
 
     // 러너가 끊겨 지워질 때도 한 줄(같은 스레드의 두 세션은 한 줄로).
-    live.started(&op, &agent, &session("s2", &ch, Some(&root)));
-    live.started(&op, &agent, &session("s3", &ch, Some(&root)));
+    live.started(&op, "r1", &agent, &session("s2", &ch, Some(&root)));
+    live.started(&op, "r1", &agent, &session("s3", &ch, Some(&root)));
     live.flush().await;
     assert_eq!(signals().await.len(), 4);
-    live.runner_gone(&op, &agent);
+    live.runner_gone(&op, "r1", &agent);
     live.flush().await;
     assert_eq!(signals().await.len(), 5);
     assert!(rows(&admin, &agent).await.is_empty());
