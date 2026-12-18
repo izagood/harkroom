@@ -2514,8 +2514,11 @@ export interface InboxDelegationOutcome {
      * `'canceled'` 는 **사람이 그 턴을 멈췄다**(마이그레이션 051). `'timeout'` 과 가르는
      * 이유는 팀장이 할 일이 정반대이기 때문이다: 무응답은 다시 넘기거나 직접 하는 것이
      * 맞지만, 취소는 **사람이 원하지 않았다**는 뜻이라 다시 시작하면 그 결정을 무른다.
+     *
+     * `'closed'` 는 **넘긴 쪽이 닫았다**(위임자 닫기·보고 「받음」·새 위임으로 대체). 기한과 무관하다 — `'timeout'` 으로 읽으면
+     * 이미 닫은 일을 「무응답」으로 다시 시키게 된다. `timedOut` 도 세우지 않는다.
      */
-    outcome: 'done' | 'failed' | 'timeout' | 'canceled';
+    outcome: 'done' | 'failed' | 'timeout' | 'canceled' | 'closed';
   }[];
 }
 

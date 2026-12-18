@@ -439,12 +439,17 @@ struct Extras {
 /// 프롬프트에 「다시 넘길 수 없다」고 적는다. 늘 같은 값이고 세지 않는다. 새 러너는 이 칸을 읽지 않는다.
 const LEGACY_ROUNDS_LEFT: i64 = 3;
 
-/// TS `inboxOutcome` — DB 결말을 인박스 결말 넷으로(`reported` → done, 그 밖 모르는 값 → timeout).
+/// DB 결말을 인박스 결말 다섯으로(`reported` → done, 그 밖 모르는 값 → timeout).
+///
+/// `closed` 는 **넘긴 쪽이 닫은 것**이다(위임자 닫기·보고 「받음」·새 위임으로 대체) — 기한과 무관하다. `timeout` 으로 뭉개면 늦게
+/// 읽힌 결말 깨움이 「무응답 — 기한이 지났다」로 적혀, 이미 보고받고 닫은 일을 다시 시키게 된다. 그래서 따로 싣고 `timedOut` 도
+/// 세우지 않는다. 이 값을 모르는 옛 러너는 글자 그대로(`closed`) 적는다.
 fn inbox_outcome(raw: &str) -> &'static str {
     match raw {
         "done" | "reported" => "done",
         "failed" => "failed",
         "canceled" => "canceled",
+        "closed" => "closed",
         _ => "timeout",
     }
 }
@@ -841,7 +846,7 @@ mod tests {
             ("failed", "failed"),
             ("canceled", "canceled"),
             ("timeout", "timeout"),
-            ("closed", "timeout"),
+            ("closed", "closed"),
             ("weird", "timeout"),
         ] {
             assert_eq!(inbox_outcome(raw), want, "{raw}");
@@ -865,10 +870,27 @@ mod tests {
         ]);
         // 결말 없는 항목만 있는 위임(m2)은 빠진다.
         assert_eq!(g.len(), 1);
+        // 넘긴 쪽이 닫은 것(`closed`)은 기한이 아니다 — `timedOut` 을 세우지 않고 제 이름으로 싣는다.
+        assert!(!g[0].3);
+        assert_eq!(
+            outcome_json(g[0].3, &g[0].4),
+            r#"{"timedOut":false,"roundsLeft":3,"items":[{"handle":"alpha","outcome":"done"},{"handle":"beta","outcome":"closed"}]}"#
+        );
+        // 진짜 기한(`timeout`)과 모르는 값은 지금처럼 `timeout` 이고 `timedOut` 을 세운다.
+        let row = |h: &str, o: &str| {
+            (
+                "m3".to_string(),
+                "r3".to_string(),
+                "l3".to_string(),
+                h.to_string(),
+                Some(o.to_string()),
+            )
+        };
+        let g = group_outcomes(vec![row("alpha", "closed"), row("beta", "timeout")]);
         assert!(g[0].3);
         assert_eq!(
             outcome_json(g[0].3, &g[0].4),
-            r#"{"timedOut":true,"roundsLeft":3,"items":[{"handle":"alpha","outcome":"done"},{"handle":"beta","outcome":"timeout"}]}"#
+            r#"{"timedOut":true,"roundsLeft":3,"items":[{"handle":"alpha","outcome":"closed"},{"handle":"beta","outcome":"timeout"}]}"#
         );
         assert_eq!(
             outcome_json(false, &[]),
