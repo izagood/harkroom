@@ -777,6 +777,34 @@ pub fn guide_with_harness(
     }
 }
 
+/// 기다림인데 `T*` 의 줄이 **이 기기에 하나도 없는가**(순수) — 그러면 그 단계. [`guide_with_harness`] 가 줄을 못 내는 기다림이
+/// 이것이다(`T*` 줄이 다른 기기에만 있다). 임대 발급([`gate_with`])은 같은 고르기로 기다림(409)을 낸다 — 기동 답이 여기서
+/// 다른 줄을 판정해 거절하면 러너는 그 기다림까지 가지 못한다.
+pub fn waits_off_device(
+    rows: &[TierRow],
+    pref: &Pref,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> Option<i16> {
+    match pick_with(rows, pref, operator_id, lease_channel).0 {
+        Tier::Wait { t_star }
+            if guide_with_harness(rows, pref, operator_id, lease_channel).is_none() =>
+        {
+            Some(t_star)
+        }
+        _ => None,
+    }
+}
+
+/// 기동 답의 단계 고르기 결과([`startup_guide`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartupGuide {
+    /// 쓸 줄(지금 쓰거나, 바쁨이 풀리면 쓸 줄)과 그 하네스.
+    Line(Chosen, Option<String>),
+    /// 기다림인데 `T*` 의 줄이 이 기기에 없다([`waits_off_device`]).
+    WaitOffDevice { t_star: i16 },
+}
+
 /// 기동 답의 채널 — 스레드 뿌리 글의 채널(임대 발급은 임대의 채널을 쓴다. 키 부여의 채널 조건이 같아야 둘이 맞는다).
 pub const ROOT_CHANNEL_SQL: &str =
     "select channel_id::text from message where id = $1::uuid and deleted_at is null";
@@ -784,13 +812,15 @@ pub const ROOT_CHANNEL_SQL: &str =
 /// P1(s45) — 기동 답의 단계 고르기(P2: 선호 ⓪ 포함). 스위치가 `on` 이 아니거나, 스레드가 없거나, 빈 목록이거나, 어느
 /// 단계도 못 쓰면 `None` — 부르는 쪽이 정한 줄(고정 줄·기본 줄)로 간다. 읽기만 한다.
 /// 턴 답은 임대의 채널(`lease_channel`)을 준다 — 기동 답은 뿌리 글의 채널로 본다.
-pub async fn startup_pick(
+/// 줄을 못 낸 까닭 중 「기다림인데 이 기기에 `T*` 줄이 없음」은 [`StartupGuide::WaitOffDevice`] 로 따로 알린다 — 부르는 쪽(기동 답)이
+/// 그때 무엇을 답할지 정한다.
+pub async fn startup_guide(
     pool: &sqlx::PgPool,
     agent_id: &str,
     thread_root_id: Option<&str>,
     operator_id: &str,
     lease_channel: Option<&str>,
-) -> sqlx::Result<Option<(Chosen, Option<String>)>> {
+) -> sqlx::Result<Option<StartupGuide>> {
     let (Some(Mode::On), Some(root)) = (mode(), thread_root_id) else {
         return Ok(None);
     };
@@ -813,10 +843,11 @@ pub async fn startup_pick(
     };
     let pref = load_pref_or_none(&mut c, agent_id, root, multi).await?;
     // H4 — 하네스는 줄 하네스 판(`multi`)에서만 싣는다. 아니면 늘 기본 하네스라 오퍼레이터의 정의 하네스와 같다(답 모양 그대로).
-    Ok(
-        guide_with_harness(&rows, &pref, operator_id, Some(&channel))
-            .map(|(c, h)| (c, multi.then_some(h))),
-    )
+    if let Some((c, h)) = guide_with_harness(&rows, &pref, operator_id, Some(&channel)) {
+        return Ok(Some(StartupGuide::Line(c, multi.then_some(h))));
+    }
+    Ok(waits_off_device(&rows, &pref, operator_id, Some(&channel))
+        .map(|t_star| StartupGuide::WaitOffDevice { t_star }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1786,6 +1817,38 @@ mod tests {
         assert_eq!(pick(&rows, OP, None), Tier::Wait { t_star: 1 });
         let g = guide(&rows, OP, None).expect("guide");
         assert_eq!((g.id(), kind_of(&g)), (Some("p"), "pool"));
+    }
+
+    /// 기다림인데 `T*` 줄이 이 기기에 없으면 줄은 없고(`guide` 가 `None`) 그 단계를 따로 알린다 — 다음 단계 줄이 이 기기에
+    /// 있어도 그 줄로 넘기지 않는다. 바쁨 기다림(이 기기에 줄이 있다)·어느 단계도 못 씀은 이것이 아니다.
+    #[test]
+    fn wait_with_no_line_on_this_device_is_told_apart() {
+        let mut a = row("a", "pool", 1);
+        a.here = false;
+        let rows = vec![a.clone(), row("z", "local", 2)];
+        assert_eq!(pick(&rows, OP, None), Tier::Wait { t_star: 1 });
+        assert_eq!(guide(&rows, OP, None), None);
+        assert_eq!(waits_off_device(&rows, &Pref::default(), OP, None), Some(1));
+        // 다른 기기의 로그인 줄이 첫 단계를 쥔 경우도 같다(security B1).
+        let mut login = row("login", "local", 1);
+        login.row.operator_id = Some("00000000-0000-4000-8000-0000000000bb".into());
+        login.here = false;
+        assert_eq!(
+            waits_off_device(&[login, row("z", "pool", 2)], &Pref::default(), OP, None),
+            Some(1)
+        );
+        // 이 기기에 줄이 있는 바쁨 기다림 — 기동 답이 그 줄을 낸다.
+        let mut busy = row("p", "pool", 1);
+        busy.leases = 2;
+        assert_eq!(waits_off_device(&[busy], &Pref::default(), OP, None), None);
+        // 어느 단계도 못 씀 — 기다림이 아니다.
+        a.anywhere = false;
+        assert_eq!(waits_off_device(&[a], &Pref::default(), OP, None), None);
+        // 지금 쓸 줄이 있다.
+        assert_eq!(
+            waits_off_device(&[row("u", "pool", 1)], &Pref::default(), OP, None),
+            None
+        );
     }
 
     #[test]

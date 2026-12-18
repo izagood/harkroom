@@ -104,9 +104,16 @@ pub async fn startup_with_harness(
 ) -> sqlx::Result<(Startup, Option<String>)> {
     // AG3 그림자 — 새 고르기 규칙이 냈을 답을 따로 견줘 적는다(꺼져 있으면 아무것도 안 한다). 답은 그대로다.
     super::run_resolve::shadow(&st.write, agent_id, operator_id, root, None);
-    let (verdict, harness) = choose_line(st, agent_id, operator_id, root, None).await?;
+    // N3 — 조용한 기다림이 켜진 에이전트(`agent_id` 는 인증된 계정이다)만 「이 기기에 그 단계 줄이 없는 기다림」을 따로 답한다.
+    let quiet = super::turn_lease_routes::parse_quiet_wait(super::switches::read_for(
+        &super::switches::TIER_WAIT_QUIET,
+        Some(agent_id),
+    ));
+    let (verdict, harness, waits) =
+        choose_line(st, agent_id, operator_id, root, None, quiet).await?;
     // X0 E6 재료 — 기동 답이 고른 줄을 적는다(임대 값과 이어 불일치를 센다). 답은 그대로다.
     let (id, pick) = match &verdict {
+        Ok(_) if waits => (None, STARTUP_PICK_TIER_WAIT),
         Ok(c) => (
             c.id(),
             if matches!(c, xc::Chosen::Local { .. }) {
@@ -129,25 +136,45 @@ pub async fn startup_with_harness(
 
 /// 임대 밖에서 자격 줄을 고른다 — 기동 답, 임대에 줄이 없는 턴 답, 키 상한 뒤 다시 고르기가 모두 이것을 쓴다.
 ///
-/// P1(s45) — 단계 고르기가 `on` 이면 임대 발급과 같은 고르기([`super::cred_tier::startup_pick`])다. 러너의 자격 모드는 기동 답
+/// P1(s45) — 단계 고르기가 `on` 이면 임대 발급과 같은 고르기([`super::cred_tier::startup_guide`])다. 러너의 자격 모드는 기동 답
 /// 하나로 정해지므로 다른 순서로 답하면 임대 줄과 모드가 갈린다(s42). 꺼짐·빈 목록·어느 단계도 못 씀이면 정한 줄 하나
 /// (스레드 고정 → 에이전트 기본 → 로컬)를 판정해 답한다 — 그 줄이 한도여도 그대로 답하고, 한도 대기 길이 받는다.
+///
+/// `wait_off_device` — 기동 답이 조용한 기다림(`HARKROOM_TIER_WAIT_QUIET`)을 켠 에이전트일 때만 참이다. 그때 「기다림인데 그 단계의
+/// 줄이 이 기기에 없음」([`super::cred_tier::waits_off_device`])이면 정한 줄을 판정하지 않고 [`wait_off_device_answer`] 로 답한다
+/// (셋째 값이 참). 기본 줄은 늘 첫 단계의 첫 줄이라, 그 경우의 정한 줄은 이 기기에 없는 줄이어서 `combo_unusable` 로 턴이 바로
+/// 실패했다 — 임대 발급의 기다림(409 `credential_tier_wait`)까지 가지 못했다. 임대가 있는 턴 답은 늘 거짓으로 부른다(지금 그대로).
 async fn choose_line(
     st: &AgentSecretRevealState,
     agent_id: &str,
     operator_id: &str,
     root: Option<&str>,
     lease_channel: Option<&str>,
-) -> sqlx::Result<(Result<xc::Chosen, xc::Denial>, Option<String>)> {
-    if let Some((c, h)) =
-        super::cred_tier::startup_pick(&st.write, agent_id, root, operator_id, lease_channel)
-            .await?
+    wait_off_device: bool,
+) -> sqlx::Result<(Result<xc::Chosen, xc::Denial>, Option<String>, bool)> {
+    use super::cred_tier::StartupGuide;
+    match super::cred_tier::startup_guide(&st.write, agent_id, root, operator_id, lease_channel)
+        .await?
     {
-        return Ok((Ok(c), h));
+        Some(StartupGuide::Line(c, h)) => return Ok((Ok(c), h, false)),
+        Some(StartupGuide::WaitOffDevice { .. }) if wait_off_device => {
+            return Ok((Ok(wait_off_device_answer()), None, true));
+        }
+        _ => {}
     }
     let judged =
         xc::resolve_and_judge(&st.write, agent_id, operator_id, root, lease_channel).await?;
-    Ok((judged.verdict, None))
+    Ok((judged.verdict, None, false))
+}
+
+/// 기동 답의 측정 줄(`startup_pick`)에서 「이 기기에 그 단계 줄이 없는 기다림」을 가리키는 글자.
+pub const STARTUP_PICK_TIER_WAIT: &str = "tier_wait";
+
+/// 「기다림인데 그 단계의 줄이 이 기기에 없음」의 기동 답 — 줄 없는 로컬(`kind: none`). 허락이 아니다: 이 답은 러너의 모드를
+/// 바꾸지 않게 할 뿐이고(오퍼레이터는 `none` 을 「이 기기 설정 그대로」로 읽는다), 그 턴은 임대 발급이 같은 고르기로 기다림(409)을
+/// 내 시작하지 않는다. 풀 이름·키 주소·다른 기기의 줄 id 는 싣지 않는다.
+pub fn wait_off_device_answer() -> xc::Chosen {
+    xc::Chosen::Local { id: None }
 }
 
 /// `{leaseId: uuid, token: 1–200}` — 다른 칸은 읽지 않는다.
@@ -396,8 +423,15 @@ async fn turn_chosen(
     // 이 물음에서 상한으로 거절된 키 줄 — 맨 앞이 처음 고른 줄이다.
     let mut capped: Vec<String> = capped.into_iter().collect();
     loop {
-        let (verdict, harness) =
-            choose_line(st, agent_id, operator_id, Some(&root), Some(&channel)).await?;
+        let (verdict, harness, _) = choose_line(
+            st,
+            agent_id,
+            operator_id,
+            Some(&root),
+            Some(&channel),
+            false,
+        )
+        .await?;
         let (credential_id, base_url, secret_id, model, env) = match verdict {
             Err(d) => return Ok(Answer::Refused(d)),
             Ok(xc::Chosen::Key {
@@ -670,6 +704,19 @@ pub fn table() -> crate::route_table::Table<Arc<AgentSecretRevealState>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 이 기기에 그 단계 줄이 없는 기다림의 기동 답은 줄 없는 로컬이다 — 몸에 풀 이름·줄 id 가 없다(`NONE_BODY` 와 같은 꼴).
+    #[test]
+    fn wait_off_device_answers_local_without_a_line() {
+        let c = wait_off_device_answer();
+        assert_eq!(c.id(), None);
+        let body: Value =
+            serde_json::from_str(&xc::kind_body_with_harness(&c, None)).expect("json");
+        assert_eq!(body["kind"], "none");
+        assert!(body["accountPool"].is_null());
+        assert!(body["credentialId"].is_null());
+        assert_eq!(STARTUP_PICK_TIER_WAIT, "tier_wait");
+    }
 
     #[test]
     fn body_takes_only_the_lease() {
