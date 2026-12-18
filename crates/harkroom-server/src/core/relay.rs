@@ -1951,9 +1951,9 @@ mod tests {
             .unwrap_or(t0);
         {
             let mut s = hub.lock();
-            s.open_cancel_ack("stale", "a1".into(), old);
+            s.open_cancel_ack("stale", "a1".into(), String::new(), old);
             for i in 0..CANCEL_ACK_CAP + 10 {
-                s.open_cancel_ack(&format!("s{i}"), "a1".into(), t0);
+                s.open_cancel_ack(&format!("s{i}"), "a1".into(), String::new(), t0);
             }
             assert_eq!(s.cancel_acks.len(), CANCEL_ACK_CAP);
             assert!(!s.cancel_acks.contains_key("stale"));
