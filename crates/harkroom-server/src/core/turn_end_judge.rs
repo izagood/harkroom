@@ -1121,15 +1121,16 @@ pub async fn judge_late(
         _ => None,
     };
     // s58 — 얇은 작업 행(`light_work`)은 목적을 받은 일이 아니다: 기다릴 것 없이 끝난 턴이면 글·끝 선언이 없어도 닫는다.
-    let close = match (&target, close) {
-        (Some(t), None)
-            if t.root
-                && super::light_work::closes(verdict, declared)
-                && super::light_work::still_light(pool, &t.work_id).await? =>
-        {
-            Some(super::light_work::CLOSE)
+    let light = match &target {
+        Some(t) if close.is_none() && t.root && super::light_work::closes(verdict, declared) => {
+            super::light_work::still_light(pool, &t.work_id).await?
         }
-        (_, c) => c,
+        _ => false,
+    };
+    let close = if light {
+        Some(super::light_work::CLOSE)
+    } else {
+        close
     };
     let skip = match (mode, &target, close) {
         (Mode::On, Some(t), Some(c)) => {

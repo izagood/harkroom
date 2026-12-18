@@ -7,6 +7,7 @@
 //! - 스위치 `HARKROOM_LIGHT_WORK`(`off`(기본) | `on`, 등록부 [`super::switches::LIGHT_WORK`]). 주체는 깨어나는 에이전트다.
 //! - **세우는 자리 둘.** ① 예약이 울릴 때([`wake_fired`], `loops::wake` 의 울림 트랜잭션 안 — 세이브포인트라 실패해도 울림은
 //!   그대로 간다) ② 알리기 부름 글이 커밋된 뒤([`call_posted`], 라우팅과 같은 줄·같은 잠금).
+//! - **같은 글로는 한 번만.** 그 글의 라우팅 사건이 그 스레드의 그 에이전트 작업에 이미 있으면(닫힌 행이어도) 세우지 않는다.
 //! - **이미 열린 작업이 있으면 아무것도 하지 않는다.** 그 스레드에서 그 에이전트가 맡은 안 닫힌 작업이 하나도 없을 때만 세운다 —
 //!   있던 작업의 상태·사건·`updated_at` 은 건드리지 않는다.
 //! - 세운 행은 보통의 뿌리 작업이다(잡기·읽기·정리가 그대로 본다). 표지는 사건 한 줄([`EVENT_LIGHT`])이고, 원인 글의 라우팅 사건
@@ -132,6 +133,17 @@ pub async fn ensure_on(
         .fetch_one(&mut *conn)
         .await?;
     if open {
+        return Ok(None);
+    }
+    // 같은 글로 두 번 불려도(라우팅 되풀이) 한 줄만 선다 — 그 글의 라우팅 사건이 이미 있으면(닫힌 행이어도) 세우지 않는다.
+    let seen: bool = sqlx::query_scalar(super::work_route::ROUTED_SQL)
+        .bind(&thread)
+        .bind(agent)
+        .bind(super::work_route::EVENT_ROUTED)
+        .bind(message_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if seen {
         return Ok(None);
     }
     let root = NewWork {

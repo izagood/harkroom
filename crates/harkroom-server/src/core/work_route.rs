@@ -83,7 +83,7 @@ const AGENTS_SQL: &str =
 pub(crate) const LOCK_SQL: &str = "select pg_advisory_xact_lock(hashtextextended('work_route:' || $1::text || ':' || $2::text, 0))";
 
 /// 이 글의 라우팅 사건이 그 에이전트의 작업에 이미 있는가.
-const ROUTED_SQL: &str = "select exists(select 1 from work_event e join work w on w.id = e.work_id \
+pub(crate) const ROUTED_SQL: &str = "select exists(select 1 from work_event e join work w on w.id = e.work_id \
           where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid \
             and e.kind = $3 and e.payload->>'messageId' = $4)";
 

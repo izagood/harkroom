@@ -235,7 +235,7 @@ grants_for() {
     ui_action) echo UI_ACTION_GRANTS ;;
     ui_check) echo UI_CHECK_GRANTS ;;
     grant_delegate_daily_cap) echo GRANT_DELEGATE_GRANTS ;;
-    turn_end_judge | late_judge) echo TURN_END_JUDGE_GRANTS ;;
+    turn_end_judge | late_judge | light_work) echo TURN_END_JUDGE_GRANTS ;;
     bg_round) echo BG_ROUND_GRANTS ;;
     *) echo '' ;;
   esac
@@ -334,6 +334,7 @@ TESTS=(
   turn_cap
   scale_explain
   turn_end_judge
+  light_work
   wake_source
   wake_orphan_close
   wake_redeliver
