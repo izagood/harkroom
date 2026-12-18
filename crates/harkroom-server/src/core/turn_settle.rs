@@ -43,6 +43,8 @@ struct Sql {
     stamp: String,
     /// 아래로 전하는 멈춤 — **그 작업의** 예약만 닫는다(`$3` 작업 id). 작업 없는(`''`) 예약과 다른 작업의 예약은 산다.
     wakes_one_work: String,
+    /// 아래로 전하는 멈춤 — 작업 없는(`''`) 예약 가운데 **원인 글이 그 위임을 가리키는** 것만 닫는다([`CAUSE_WAKES_COND`]).
+    wakes_cause: String,
     /// F3 뒤늦은 정리 — 위 넷과 같되 기준 시각(마지막 자리 인자, timestamptz 글자)까지 만든 것만 고른다.
     as_delegate_before: String,
     as_lead_before: String,
@@ -92,6 +94,11 @@ fn sql() -> &'static Sql {
                 "\n      returning",
                 " and w.work_key = $3",
             ),
+            wakes_cause: insert_before(
+                &frag("cancel_wakes_for_turn"),
+                "\n      returning",
+                CAUSE_WAKES_COND,
+            ),
             as_delegate_before: insert_before(
                 &frag("cancel_as_delegate"),
                 "\n      order by",
@@ -115,6 +122,34 @@ fn sql() -> &'static Sql {
         }
     })
 }
+
+/// 원인 글 사슬의 깊이 상한 — 예약으로 깬 턴이 다시 건 예약을 몇 번까지 거슬러 오르는가.
+pub const CAUSE_CHAIN_MAX: usize = 8;
+
+/// 작업 없는(`''`) 예약이 **그 위임의 일로 돈 턴이 건 것**인가 — 예약 줄의 원인 글(`message.cause_message_id`, 서버가 오퍼레이터를
+/// 거친 요청에만 적는다)로 가린다. `$3` 위임, `$4` 그 위임이 낳은 작업 행(담당 `$2`).
+/// 씨앗은 셋이다: 위임 글, 그 작업을 낳은 글, 그 작업으로 라우팅된 글. 거기에 그 담당이 그 스레드에 세운 예약 줄 가운데
+/// 원인 글이 사슬 안인 것을 [`CAUSE_CHAIN_MAX`] 번까지 잇는다(예약으로 깬 턴이 다시 건 예약). 원인 글이 없는 예약,
+/// 다른 글로 깬 턴이 건 예약, 작업 id 가 적힌 예약은 닿지 않는다.
+pub const CAUSE_WAKES_COND: &str = " and w.work_key = '' and m.cause_message_id in ( \
+       with recursive seed(id) as ( \
+         select d.message_id from team_delegation d where d.id = $3::uuid \
+         union \
+         select x.source_message_id from work x \
+          where x.id = $4::uuid and x.delegation_id = $3::uuid and x.assignee_account_id = $2::uuid \
+            and x.source_message_id is not null \
+         union \
+         select (e.payload->>'messageId')::uuid from work x \
+           join work_event e on e.work_id = x.id and e.kind = 'message.routed' \
+          where x.id = $4::uuid and x.delegation_id = $3::uuid and x.assignee_account_id = $2::uuid \
+            and e.payload->>'messageId' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+       ), chain(id, depth) as ( \
+         select id, 0 from seed \
+         union \
+         select c.id, chain.depth + 1 from message c join chain on c.cause_message_id = chain.id \
+          where c.kind = 'wake' and c.author_id = $2::uuid and coalesce(c.thread_root_id, c.id) = $1::uuid \
+            and chain.depth < 8 \
+       ) select id from chain)";
 
 /// TS `asReportTo` — 두 칸이 다 문자열일 때만.
 pub(crate) fn report_to(v: &Value) -> Option<(String, String)> {
@@ -307,6 +342,32 @@ pub(crate) async fn close_work_wakes(
         .fetch_all(&mut *conn)
         .await?;
     closed_wakes(conn, wakes, out).await
+}
+
+/// 그 에이전트가 그 스레드에 건 **작업 없는** 예약 가운데, 원인 글이 그 위임(과 그 작업)을 가리키는 것만 닫는다
+/// ([`CAUSE_WAKES_COND`]) — 아래로 전하는 멈춤([`super::cancel_down`])이 제 스위치가 켜져 있을 때만 쓴다. 닫은 수.
+pub(crate) async fn close_cause_wakes(
+    conn: &mut sqlx::PgConnection,
+    thread_root: &str,
+    agent: &str,
+    delegation: &str,
+    work: &str,
+    out: &mut Preempted,
+) -> Result<usize, sqlx::Error> {
+    use crate::core::channels::is_uuid;
+    if !is_uuid(work) || !is_uuid(delegation) {
+        return Ok(0);
+    }
+    let wakes: Vec<(Option<Value>, String)> = sqlx::query_as(sql().wakes_cause.as_str())
+        .bind(thread_root)
+        .bind(agent)
+        .bind(delegation)
+        .bind(work)
+        .fetch_all(&mut *conn)
+        .await?;
+    let n = wakes.len();
+    closed_wakes(conn, wakes, out).await?;
+    Ok(n)
 }
 
 /// 트랜잭션 안의 본체 — TS `cancelDelegationsFor` 다음 `cancelWakesForTurn`.
@@ -534,6 +595,18 @@ mod tests {
         );
         assert!(!s.wakes.contains("work_key"));
         // 아래로 전하는 멈춤은 그 작업의 예약만 — `''` 예약은 닫지 않는다.
+        // 원인 글로 닫는 문장은 골든에 조건 하나만 더한 것이고, 작업 없는 예약·그 담당·그 스레드·그 위임으로 좁다.
+        assert_eq!(s.wakes_cause.replace(CAUSE_WAKES_COND, ""), s.wakes);
+        for part in [
+            "w.work_key = ''",
+            "m.cause_message_id in (",
+            "d.id = $3::uuid",
+            "x.id = $4::uuid and x.delegation_id = $3::uuid and x.assignee_account_id = $2::uuid",
+            "c.kind = 'wake' and c.author_id = $2::uuid and coalesce(c.thread_root_id, c.id) = $1::uuid",
+        ] {
+            assert!(CAUSE_WAKES_COND.contains(part), "{part}");
+        }
+        assert!(CAUSE_WAKES_COND.contains(&format!("chain.depth < {CAUSE_CHAIN_MAX}")));
         assert_eq!(
             s.wakes_one_work.replace(" and w.work_key = $3", ""),
             s.wakes

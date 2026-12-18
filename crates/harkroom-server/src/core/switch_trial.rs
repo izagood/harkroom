@@ -492,6 +492,25 @@ The second agent's turn must stop within a minute without anyone stopping it. \
 3) By eye: the second agent's turns in other threads keep running, and nothing else in the test thread was stopped. \
 A stop that reaches no running delegate turn fills nothing.";
 
+/// 신호 E 덧붙임(`HARKROOM_CANCEL_DOWN_CAUSE_WAKES=on`)의 통과 조건 — 사람이 시험 계정의 턴을 멈췄을 때 담당이 그 일로 건
+/// 작업 없는 예약이 원인 글로 찾혀 닫혔다([`super::cancel_down::wake_event`] 의 `outcome = closed`). 다른 예약이 살아 있는가는 눈으로 본다.
+const CANCEL_DOWN_CAUSE_WAKES_ON: &[Criterion] = &[Criterion {
+    name: "delegate_wake_closed_by_its_cause",
+    kind: super::cancel_down::KIND_CANCEL_DOWN_WAKE,
+    detail: Some(("outcome", "closed")),
+    min: 1,
+}];
+
+const CANCEL_DOWN_CAUSE_WAKES_SCRIPT: &str = "Before opening: `HARKROOM_CANCEL_DOWN` is on for the test agent (this switch does nothing without it). \
+Needs a second agent the test agent may call. \
+1) In a new test thread, call the test agent and tell it to hand a task to the second agent with a report expected: \
+the second agent is to schedule a wake for itself in that thread 30 minutes ahead and then end its turn without reporting. \
+The test agent is then to keep its own turn running for ten minutes. \
+2) Once the second agent's waiting line stands in the thread, have a person stop the test agent's turn in the app. \
+The waiting line must turn to canceled within a minute. \
+3) By eye: wakes the second agent holds in other threads still stand, and the second agent is not woken in the test thread when the 30 minutes pass. \
+A stop that closes no such wake fills nothing.";
+
 /// N3 나머지(`HARKROOM_TIER_WAIT_QUIET=on`)의 통과 조건 — 시험 계정의 부름 하나가 단계 기다림 답을 `quietWait` 와 함께 12분 넘게
 /// 받았다([`super::turn_lease_routes::tier_wait_event`] 의 `outcome = quiet`, 같은 부름에 1분에 한 줄). 옛 길의 러너는 8분에 물음을
 /// 그치므로 한 부름으로는 9줄을 넘지 못한다 — 12줄은 러너가 8분 상한을 타지 않았다는 뜻이다. 실패 글이 없었는지는 눈으로 본다.
@@ -728,6 +747,13 @@ pub const SPECS: &[Spec] = &[
         criteria: CANCEL_DOWN_ON,
         deadline_secs: PERSON_DEADLINE_SECS,
         script: CANCEL_DOWN_SCRIPT,
+    },
+    Spec {
+        key: switches::CANCEL_DOWN_CAUSE_WAKES.key,
+        target: "on",
+        criteria: CANCEL_DOWN_CAUSE_WAKES_ON,
+        deadline_secs: PERSON_DEADLINE_SECS,
+        script: CANCEL_DOWN_CAUSE_WAKES_SCRIPT,
     },
     Spec {
         key: switches::TIER_WAIT_QUIET.key,

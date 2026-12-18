@@ -3,6 +3,8 @@
 //! 아래로 닫는 것은 부모 칸과 넘긴 이가 둘 다 맞는 미결 위임(손자까지)과 그 작업으로 건 예약뿐이다.
 //! 도는 세션이 있으면: 멈춘 세션의 작업 아래 위임의 담당 턴(과 손자 담당의 턴)에만 신호가 가고, 같은 담당의 다른 작업 세션과
 //! 다른 작업으로 넘긴 일의 담당 턴은 산다. 끊은 턴의 감사 줄은 담당 세션의 채널·스레드로 적혀 턴 끝 판정이 취소로 읽는다.
+//! 덧붙임(`HARKROOM_CANCEL_DOWN_CAUSE_WAKES=on`): 작업 없는 예약은 원인 글이 그 닫힌 위임을 가리킬 때만 닫힌다 — 위임 글,
+//! 그 작업으로 라우팅된 글, 그런 턴이 건 예약 줄. 원인 글이 없거나 다른 글·남의 위임·다른 스레드면 산다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::core::cancel_down::{self, Target};
 use harkroom_server::core::relay::RelayHub;
@@ -192,6 +194,47 @@ async fn wake(pool: &PgPool, channel: &str, root: &str, agent: &str, work_key: &
     .unwrap()
 }
 
+/// `agent` 가 `root` 스레드에 건 **작업 없는** 예약 — 예약 줄의 원인 글이 `cause` 다. (예약 id, 예약 줄 글 id).
+async fn caused_wake(
+    pool: &PgPool,
+    channel: &str,
+    root: &str,
+    agent: &str,
+    cause: &str,
+) -> (String, String) {
+    let msg: String = sqlx::query_scalar(
+        "insert into message(channel_id, thread_root_id, author_id, body, kind, cause_message_id) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'x', 'wake', $4::uuid) returning id::text",
+    )
+    .bind(channel)
+    .bind(root)
+    .bind(agent)
+    .bind(cause)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let id = sqlx::query_scalar(
+        "insert into agent_wake(account_id, channel_id, message_id, wake_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, now() + interval '1 hour') returning id::text",
+    )
+    .bind(agent)
+    .bind(channel)
+    .bind(&msg)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (id, msg)
+}
+
+/// 위임 글 id.
+async fn call_of(pool: &PgPool, delegation: &str) -> String {
+    sqlx::query_scalar("select message_id::text from team_delegation where id = $1::uuid")
+        .bind(delegation)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 async fn canceled(pool: &PgPool, wake: &str) -> bool {
     sqlx::query_scalar("select canceled_at is not null from agent_wake where id = $1::uuid")
         .bind(wake)
@@ -254,6 +297,7 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 이것 하나다.
     unsafe {
         std::env::set_var("HARKROOM_CANCEL_DOWN", "on");
+        std::env::set_var("HARKROOM_CANCEL_DOWN_CAUSE_WAKES", "on");
     }
     let pool = PgPool::connect(&url).await.unwrap();
     let alice = mk(&pool, "cd-alice", "human").await;
@@ -334,6 +378,34 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     let others = wake(&pool, &channel, &root, &a, &w3).await;
     let far = wake(&pool, &channel, &root2, &a, &w1).await;
     let below = wake(&pool, &channel, &root, &c, &wc).await;
+    // 작업 없는 예약: 원인 글이 그 닫힌 위임을 가리키는 것만 닫힌다.
+    let d1_call = call_of(&pool, &d1).await;
+    let (by_call, by_call_line) = caused_wake(&pool, &channel, &root, &a, &d1_call).await;
+    // 그 예약으로 깬 턴이 다시 건 예약(원인 글 = 앞 예약 줄), 그리고 한 번 더.
+    let (rearmed, rearmed_line) = caused_wake(&pool, &channel, &root, &a, &by_call_line).await;
+    let (rearmed2, _) = caused_wake(&pool, &channel, &root, &a, &rearmed_line).await;
+    // 그 작업으로 라우팅된 글로 깬 턴이 건 예약.
+    let follow = post(&pool, &channel, Some(&root), &lead).await;
+    sqlx::query(
+        "insert into work_event(work_id, kind, payload) values ($1::uuid, 'message.routed', jsonb_build_object('messageId', $2::text))",
+    )
+    .bind(&w1)
+    .bind(&follow)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (by_routed, _) = caused_wake(&pool, &channel, &root, &a, &follow).await;
+    // 사는 것: 남의 위임(`d3`, 열려 있다) 글로 깬 턴이 건 것, 아무 작업도 가리키지 않는 답글로 깬 턴이 건 것,
+    // 다른 스레드에 건 것, `d1` 의 담당이 아닌 `b`(`d2` 의 담당)가 `d1` 글을 원인으로 건 것.
+    let d3_call = call_of(&pool, &d3).await;
+    let (by_other_call, _) = caused_wake(&pool, &channel, &root, &a, &d3_call).await;
+    let reply = post(&pool, &channel, Some(&root), &lead).await;
+    let (by_reply, _) = caused_wake(&pool, &channel, &root, &a, &reply).await;
+    let (far_caused, _) = caused_wake(&pool, &channel, &root2, &a, &d1_call).await;
+    let (cross, _) = caused_wake(&pool, &channel, &root, &b, &d1_call).await;
+    // 다른 담당이 세운 예약 줄은 사슬을 잇지 못한다(`b` 의 줄을 원인으로 한 `a` 의 예약).
+    let (_, cross_line) = caused_wake(&pool, &channel, &root, &b, &d1_call).await;
+    let (via_cross, _) = caused_wake(&pool, &channel, &root, &a, &cross_line).await;
 
     let by = cancel_down::By {
         id: &alice,
@@ -362,6 +434,7 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     assert!(stopped(&to_a).is_empty());
     assert_eq!(open_items(&pool, &child).await, 1);
     assert!(!canceled(&pool, &mine).await);
+    assert!(!canceled(&pool, &by_call).await);
 
     // 작업을 밝힌 멈춤: 그 작업 아래 위임의 담당 턴과 손자 담당의 턴에만 신호가 간다(b 는 도는 세션이 없다).
     assert_eq!(
@@ -413,14 +486,18 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     for w in [&bare, &others, &far] {
         assert!(!canceled(&pool, w).await);
     }
+    for w in [&by_call, &rearmed, &rearmed2, &by_routed] {
+        assert!(canceled(&pool, w).await);
+    }
+    for w in [&by_other_call, &by_reply, &far_caused, &cross, &via_cross] {
+        assert!(!canceled(&pool, w).await);
+    }
 
     // 두 번째는 닫을 것이 없다.
     let t = (w1.clone(), a.clone(), d1.clone(), root.clone());
-    assert!(
-        cancel_down::close_below(&pool, &t)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        cancel_down::close_below(&pool, &t, true).await.unwrap(),
+        (vec![], 0)
     );
 
     // 세션이 작업을 밝히지 않는 러너(작업 열쇠가 꺼진 보통의 경우) — 서버가 살아 있는 턴 임대로 작업을 찾는다.
@@ -441,7 +518,7 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     let de = given(&pool, &channel, &root3, &lead2, &e, None).await;
     let df = given(&pool, &channel, &root3, &lead2, &f, None).await;
     let dg = given(&pool, &channel, &root3, &lead2, &g, None).await;
-    work(&pool, &channel, &root3, &e, Some(&de), Some(&lw)).await;
+    let we = work(&pool, &channel, &root3, &e, Some(&de), Some(&lw)).await;
     work(&pool, &channel, &root3, &f, Some(&df), Some(&lw)).await;
     work(&pool, &channel, &root3, &g, Some(&dg), Some(&lw)).await;
     // 임대가 없으면 못 찾는다 — 세기용으로 떨어진다.
@@ -474,4 +551,26 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     assert_eq!(stopped(&to_e), vec!["cd-s-e".to_owned()]);
     assert!(stopped(&to_f).is_empty());
     assert!(stopped(&to_g).is_empty());
+
+    // 덧붙임이 꺼진 길(`cause_wakes = false`): 원인 글이 그 위임을 가리켜도 작업 없는 예약은 지금처럼 산다. 켠 길은 닫고 수를 돌려준다.
+    let de_call = call_of(&pool, &de).await;
+    let (late, _) = caused_wake(&pool, &channel, &root3, &e, &de_call).await;
+    let te = (we.clone(), e.clone(), de.clone(), root3.clone());
+    assert_eq!(
+        cancel_down::close_below(&pool, &te, false).await.unwrap(),
+        (vec![], 0)
+    );
+    assert!(!canceled(&pool, &late).await);
+    // 작업 행이 그 위임의 것이 아니면(남의 작업 id 를 끼워도) 위임 글 씨앗만 남는다 — 담당이 다르면 아무것도 안 닫힌다.
+    let wrong = (we.clone(), f.clone(), de.clone(), root3.clone());
+    assert_eq!(
+        cancel_down::close_below(&pool, &wrong, true).await.unwrap(),
+        (vec![], 0)
+    );
+    assert!(!canceled(&pool, &late).await);
+    assert_eq!(
+        cancel_down::close_below(&pool, &te, true).await.unwrap(),
+        (vec![], 1)
+    );
+    assert!(canceled(&pool, &late).await);
 }
