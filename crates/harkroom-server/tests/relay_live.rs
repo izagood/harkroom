@@ -402,6 +402,7 @@ async fn session_live_and_presence_against_real_schema() {
         "둘째 러너 나감"
     );
     // 다른 기기(op2)의 러너가 이 허브에 붙어 자기 세션을 알리고, 일 없는 러너도 붙었다 나간다.
+    // op2 가 이 허브에 붙었으니 다른 허브에 남은 op2 의 행(s-moved)은 옛 연결의 찌꺼기다 — op2 의 announce 가 지운다.
     live.started(
         &op2,
         "r1",
@@ -416,10 +417,10 @@ async fn session_live_and_presence_against_real_schema() {
     live.flush().await;
     assert_eq!(
         ids_now().await,
-        vec!["s-a", "s-dev2", "s-moved", "s-ok"],
+        vec!["s-a", "s-dev2", "s-ok"],
         "다른 기기 턴은 남는다"
     );
-    // 그 스레드에서 도는 턴(thread_turns 가 읽는 조건)에 두 기기의 세션이 다 보인다.
+    // 그 스레드에서 도는 턴(thread_turns 가 읽는 조건)으로도 다른 기기의 세션이 그대로 읽힌다.
     let in_thread: Vec<String> = sqlx::query_scalar(
         "select l.session_id from agent_session_live l join relay_hub h on h.hub_epoch = l.hub_epoch
           where l.thread_root_id = $1::uuid and l.channel_id = $2::uuid
@@ -434,15 +435,14 @@ async fn session_live_and_presence_against_real_schema() {
     // 주인 러너가 나가면 그 러너의 것만 사라진다.
     live.runner_gone(&op2, "r1", &agent);
     live.flush().await;
-    assert_eq!(ids_now().await, vec!["s-a", "s-moved", "s-ok"]);
+    assert_eq!(ids_now().await, vec!["s-a", "s-ok"]);
 
     live.runner_gone(&op, "r1", &agent);
     live.flush().await;
-    assert_eq!(ids_now().await, vec!["s-moved"], "runnerGone");
+    assert!(ids_now().await.is_empty(), "runnerGone");
     live.beat_once().await.unwrap();
-    assert_eq!(
-        ids_now().await,
-        vec!["s-moved"],
+    assert!(
+        ids_now().await.is_empty(),
         "runnerGone 뒤는 되살리지 않는다"
     );
 
