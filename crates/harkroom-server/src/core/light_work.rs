@@ -201,7 +201,7 @@ pub async fn wake_fired(tx: &mut PgConnection, message_id: &str, agent: &str) {
     let Ok(mut sp) = sqlx::Acquire::begin(&mut *tx).await else {
         return;
     };
-    match ensure_on(&mut *sp, message_id, agent, VIA_WAKE).await {
+    match ensure_on(&mut sp, message_id, agent, VIA_WAKE).await {
         Ok(made) => {
             let kept = sp.commit().await.is_ok();
             if let (true, Some(m)) = (kept, made) {
@@ -232,7 +232,7 @@ pub async fn call_posted(
             continue;
         }
         let mut tx = pool.begin().await?;
-        let made = ensure_on(&mut *tx, message_id, agent, VIA_CALL).await?;
+        let made = ensure_on(&mut tx, message_id, agent, VIA_CALL).await?;
         tx.commit().await?;
         if let Some(m) = made {
             record(agent, &m, VIA_CALL, trial);
