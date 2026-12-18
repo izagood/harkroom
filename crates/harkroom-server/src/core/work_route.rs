@@ -83,7 +83,7 @@ const AGENTS_SQL: &str =
 pub(crate) const LOCK_SQL: &str = "select pg_advisory_xact_lock(hashtextextended('work_route:' || $1::text || ':' || $2::text, 0))";
 
 /// 이 글의 라우팅 사건이 그 에이전트의 작업에 이미 있는가.
-const ROUTED_SQL: &str = "select exists(select 1 from work_event e join work w on w.id = e.work_id \
+pub(crate) const ROUTED_SQL: &str = "select exists(select 1 from work_event e join work w on w.id = e.work_id \
           where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid \
             and e.kind = $3 and e.payload->>'messageId' = $4)";
 
@@ -179,6 +179,16 @@ pub fn enable(pool: PgPool, on: bool) {
     if POOL.set(pool).is_ok() {
         TOUCH.store(on, Ordering::Relaxed);
     }
+}
+
+/// 라우팅이 켜졌는가 — 작업 표 권한이 확인돼 [`enable`] 이 불렸다.
+pub fn enabled() -> bool {
+    POOL.get().is_some()
+}
+
+/// 알리기 부름 글인가(순수) — 위임 글이 아니고 `meta.callExpect = 'none'`. 얇은 작업 행([`super::light_work`])이 이 글에만 선다.
+pub fn notify_call(meta_kind: &str, call_expect: &str) -> bool {
+    meta_kind != "delegation" && call_expect == CALL_EXPECT_NONE
 }
 
 /// 라우팅 판정.
@@ -389,6 +399,15 @@ pub async fn route_with_split(
         return Ok(made);
     };
     if !routes(&meta_kind, &call_expect) {
+        // s58 — 알리기 부름은 라우팅하지 않는다. 스위치(`HARKROOM_LIGHT_WORK`)가 켜진 에이전트에게만, 열린 작업이 없을 때
+        // 얇은 뿌리 작업 한 줄을 세운다. 이 함수가 돌려주는 목록(보통 라우팅)에는 넣지 않는다.
+        if notify_call(&meta_kind, &call_expect) {
+            let agents: Vec<String> = sqlx::query_scalar(AGENTS_SQL)
+                .bind(notified)
+                .fetch_all(pool)
+                .await?;
+            super::light_work::call_posted(pool, message_id, &agents).await?;
+        }
         return Ok(made);
     }
     let agents: Vec<String> = sqlx::query_scalar(AGENTS_SQL)
@@ -567,6 +586,12 @@ mod tests {
             assert!(routes("", e), "{e}");
         }
         assert!(!routes("delegation", "report"));
+        // 얇은 작업 행이 서는 글은 알리기 부름뿐이다 — 위임 글은 아니다.
+        assert!(notify_call("", CALL_EXPECT_NONE));
+        assert!(notify_call("report", CALL_EXPECT_NONE));
+        assert!(!notify_call("delegation", CALL_EXPECT_NONE));
+        assert!(!notify_call("", "report"));
+        assert!(!notify_call("", ""));
     }
 
     #[test]

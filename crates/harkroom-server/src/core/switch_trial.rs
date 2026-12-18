@@ -511,6 +511,25 @@ The waiting line must turn to canceled within a minute. \
 3) By eye: wakes the second agent holds in other threads still stand, and the second agent is not woken in the test thread when the 30 minutes pass. \
 A stop that closes no such wake fills nothing.";
 
+/// s58(`HARKROOM_LIGHT_WORK=on`)의 통과 조건 — 시험 계정에게 열린 작업이 없는 스레드에서 ① 알리기 부름이 와서 ② 예약이 울려서
+/// 얇은 작업 행이 한 줄씩 섰다([`super::light_work::event`] 의 `via`). 그 행이 턴 끝에 닫혔는가는 눈으로 본다.
+const LIGHT_WORK_ON: &[Criterion] = &[
+    Criterion {
+        name: "light_row_made_for_notify_call",
+        kind: super::light_work::KIND_LIGHT_WORK,
+        detail: Some(("via", super::light_work::VIA_CALL)),
+        min: 1,
+    },
+    Criterion {
+        name: "light_row_made_for_fired_wake",
+        kind: super::light_work::KIND_LIGHT_WORK,
+        detail: Some(("via", super::light_work::VIA_WAKE)),
+        min: 1,
+    },
+];
+
+const LIGHT_WORK_SCRIPT: &str = "Before opening: message routing to work rows is on in this deployment and root work rows close at turn end. A row is only made in a thread where the test agent holds no open work, so use new test threads. 1) In a new test thread, call the test agent with nothing expected back (a notify call) and tell it to end its turn without posting: a light row is made for the call. By eye: that row is closed once the turn ends and the test agent is not called again in that thread. 2) In a second new test thread, call the test agent the same way and tell it, in one turn, to schedule a wake for itself in that thread two minutes ahead and then post a report. The report closes its work in that thread; when the wake rings there is no open work, so a light row is made for the wake. 3) By eye: in a thread where the test agent already holds open work, a notify call makes no second row. A wake that rings while the agent still holds open work in the thread fills nothing.";
+
 /// N3 나머지(`HARKROOM_TIER_WAIT_QUIET=on`)의 통과 조건 — 시험 계정의 부름 하나가 단계 기다림 답을 `quietWait` 와 함께 12분 넘게
 /// 받았다([`super::turn_lease_routes::tier_wait_event`] 의 `outcome = quiet`, 같은 부름에 1분에 한 줄). 옛 길의 러너는 8분에 물음을
 /// 그치므로 한 부름으로는 9줄을 넘지 못한다 — 12줄은 러너가 8분 상한을 타지 않았다는 뜻이다. 실패 글이 없었는지는 눈으로 본다.
@@ -803,6 +822,13 @@ pub const SPECS: &[Spec] = &[
         criteria: NO_AGENT_DM_WAKE_ON,
         deadline_secs: DEFAULT_DEADLINE_SECS,
         script: NO_AGENT_DM_WAKE_ON_SCRIPT,
+    },
+    Spec {
+        key: switches::LIGHT_WORK.key,
+        target: "on",
+        criteria: LIGHT_WORK_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: LIGHT_WORK_SCRIPT,
     },
     // 등급이 카드다 — 통과해도 저절로 켜지지 않고 `needs_card` 로 닫힌다.
     Spec {

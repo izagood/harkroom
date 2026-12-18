@@ -309,6 +309,18 @@ pub const NO_AGENT_DM_WAKE: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// s58 — 얇은 작업 행(`light_work`). `on` 이면 예약이 울릴 때와 알리기 부름(`expect: "none"`)이 올 때, 그 스레드에서 그 에이전트가
+/// 맡은 열린 작업이 하나도 없으면 뿌리 작업 한 줄을 세운다 — 작업 행 없이 뜨던 턴이 잡을 줄을 갖는다. 열린 작업이 있으면 아무것도
+/// 하지 않는다. 세운 행은 그 턴이 기다릴 것 없이 끝나면 턴 끝 판정이 닫는다(목적 루프가 알림 턴을 다시 부르지 않게). 작업 행은
+/// 권한의 근거가 아니고 위임장·원인 사람 칸은 비어 있다 — 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 다음
+/// 깨움부터 행을 세우지 않는다(이미 선 얇은 행은 같은 규칙으로 닫힌다). 주체는 깨어나는 에이전트다.
+pub const LIGHT_WORK: Switch = Switch {
+    key: "HARKROOM_LIGHT_WORK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -336,6 +348,7 @@ pub const REGISTRY: &[Switch] = &[
     DELEGATION_QUEUE,
     NO_AGENT_REPLY_WAKE,
     NO_AGENT_DM_WAKE,
+    LIGHT_WORK,
 ];
 
 /// 키로 등록부 줄을 찾는다.
@@ -588,7 +601,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 25);
+        assert_eq!(REGISTRY.len(), 26);
+        assert_eq!(LIGHT_WORK.key, "HARKROOM_LIGHT_WORK");
+        assert_eq!(LIGHT_WORK.default, "off");
+        assert_eq!(LIGHT_WORK.grade, Grade::Auto);
         assert_eq!(
             CANCEL_DOWN_CAUSE_WAKES.key,
             "HARKROOM_CANCEL_DOWN_CAUSE_WAKES"
