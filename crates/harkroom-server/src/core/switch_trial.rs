@@ -424,6 +424,30 @@ const CLAIM_BASIS_SCRIPT: &str = "Records only - no lease is refused or changed.
 If a device that runs the test agent as a pool agent is available, make at least one of the calls land there so a `held` line can be compared with the others. \
 Only lines whose read succeeded (`read = true`) count - a `read_failed` line does not. After closing, read the `lease.claim_basis` lines of the test agent: none should be `read_failed`.";
 
+/// C3(`HARKROOM_CLAIM_BASIS=enforce`)의 통과 조건 — 시험 계정의 부름에서 ① 줄을 쥔 기기에는 임대가 나갔고
+/// (`verdict = held` — 낸 임대의 줄) ② 줄을 안 쥔 기기의 물음은 거절됐다([`super::claim_basis::REFUSED_FIELD`] `= true` — 거절한
+/// 물음의 줄). 둘 다 봐야 「막기만 하고 쥔 쪽은 그대로 돈다」가 선다. 거절 줄은 러너가 되묻는 동안 1분에 한 번이다.
+const CLAIM_BASIS_ENFORCE: &[Criterion] = &[
+    Criterion {
+        name: "lease_issued_to_the_device_holding_the_line",
+        kind: super::claim_basis::KIND_CLAIM_BASIS,
+        detail: Some(("verdict", "held")),
+        min: 1,
+    },
+    Criterion {
+        name: "lease_refused_without_the_line",
+        kind: super::claim_basis::KIND_CLAIM_BASIS,
+        detail: Some((super::claim_basis::REFUSED_FIELD, "true")),
+        min: 1,
+    },
+];
+
+const CLAIM_BASIS_ENFORCE_SCRIPT: &str = "Refuses turn leases for the test agent only. Needs two devices that both run the test agent: one as a pool agent (it claims the work line), \
+and a second one that also receives the call (for example a resident runner). Read the server's refusal rules first (`HARKROOM_CLAIM_BASIS_REFUSE`, default `other_live`). \
+1) Call the test agent once in a new test thread with a task that keeps the turn running for three minutes. The pool device claims the line and must get its lease (`verdict = held`). \
+2) While that turn runs, the second device asks for a lease for the same call and must be refused (`refused = true`, `reason = other_live`) - it waits without a failure post. \
+Exactly one turn must run and one answer must be posted. If the second device runs a turn too, or a failure post appears, the trial failed even if both lines are present - close it as failed.";
+
 /// V8(`HARKROOM_DELEGATION_QUEUE=on`)의 통과 조건 — 시험 계정이 담당인 의무에서 ① 단계가 다른 새 부름이 앞 의무를 **열어 뒀고**
 /// (`detail.queue = kept`) ② 같은 단계의 새 부름은 앞 의무를 **대체했다**(`replaced`). 둘 다 봐야 「같은 단계일 때만 대체」가 선다.
 const DELEGATION_QUEUE_ON: &[Criterion] = &[
@@ -794,6 +818,14 @@ pub const SPECS: &[Spec] = &[
         criteria: CLAIM_BASIS_SHADOW,
         deadline_secs: DEFAULT_DEADLINE_SECS,
         script: CLAIM_BASIS_SCRIPT,
+    },
+    // 기기 둘을 맞추는 데 사람 손이 든다.
+    Spec {
+        key: switches::CLAIM_BASIS.key,
+        target: "enforce",
+        criteria: CLAIM_BASIS_ENFORCE,
+        deadline_secs: PERSON_DEADLINE_SECS,
+        script: CLAIM_BASIS_ENFORCE_SCRIPT,
     },
     Spec {
         key: switches::NO_AGENT_REPLY_WAKE.key,

@@ -327,6 +327,13 @@ pub enum Issue {
     TierWait {
         t_star: i16,
     },
+    /// C3 — 잡은 줄 문지기(`HARKROOM_CLAIM_BASIS=enforce`)가 거절했다. 임대를 **만들지 않는다**(발급 tx 를 통째로 되돌린다) —
+    /// 턴이 시작되지 않고 부름은 그대로 남는다. 좁히는 조건이다: 다른 문지기를 다 지난 물음에만 닿는다.
+    NoClaim {
+        channel_id: String,
+        thread_root_id: String,
+        refused: super::claim_basis::Refused,
+    },
 }
 
 /// 원인 글 한 줄: 채널·스레드·위임장·principal·인박스 시각(epoch ms).
@@ -366,18 +373,19 @@ pub async fn issue(
     cause_message_id: &str,
     claim_holder: Option<&str>,
 ) -> Result<Issue, sqlx::Error> {
-    issue_with(
+    issue_gated(
         pool,
         agent_id,
         operator_id,
         cause_message_id,
         claim_holder,
         handover_on(agent_id),
+        super::claim_basis::gate_for(agent_id, operator_id),
     )
     .await
 }
 
-/// [`issue`] 의 몸 — `handover` 는 기기 넘김(V10b)이 켜졌는가다. 거짓이면 문장·판정이 넘김 전과 한 글자도 다르지 않다.
+/// 잡은 줄 문지기 없이 — 넘김 전과 문장·판정이 같다(시험이 `handover` 만 갈아 부른다).
 pub async fn issue_with(
     pool: &PgPool,
     agent_id: &str,
@@ -385,6 +393,29 @@ pub async fn issue_with(
     cause_message_id: &str,
     claim_holder: Option<&str>,
     handover: bool,
+) -> Result<Issue, sqlx::Error> {
+    issue_gated(
+        pool,
+        agent_id,
+        operator_id,
+        cause_message_id,
+        claim_holder,
+        handover,
+        None,
+    )
+    .await
+}
+
+/// [`issue`] 의 몸 — `handover` 는 기기 넘김(V10b)이 켜졌는가다. 거짓이면 문장·판정이 넘김 전과 한 글자도 다르지 않다.
+/// `claim_gate` 는 잡은 줄 문지기(C3)다 — None 이면 그 문장이 돌지 않고, Some 이어도 거절을 더할 뿐 앞 판정을 바꾸지 않는다.
+pub async fn issue_gated(
+    pool: &PgPool,
+    agent_id: &str,
+    operator_id: &str,
+    cause_message_id: &str,
+    claim_holder: Option<&str>,
+    handover: bool,
+    claim_gate: Option<super::claim_basis::Gate>,
 ) -> Result<Issue, sqlx::Error> {
     let s = sql();
     let mut tx = pool.begin().await?;
@@ -525,6 +556,27 @@ pub async fn issue_with(
                 } else {
                     "thread_claim"
                 },
+            });
+        }
+    }
+    // C3 — 부름·다시 주기 판정을 다 지난 물음만 여기 닿는다. 거절이면 임대를 적지 않고 tx 를 되돌린다(앞 임대를 끝낸 것도 되돌아간다).
+    // 못 읽으면 거절하지 않는다 — 읽기는 저장점 안이라 아래 문장은 그대로 돈다.
+    if let Some(g) = claim_gate.as_ref() {
+        let refused = super::claim_basis::gate(
+            &mut tx,
+            g,
+            operator_id,
+            agent_id,
+            &channel_id,
+            &thread_root_id,
+        )
+        .await;
+        if let Some(refused) = refused {
+            tx.rollback().await?;
+            return Ok(Issue::NoClaim {
+                channel_id,
+                thread_root_id,
+                refused,
             });
         }
     }
