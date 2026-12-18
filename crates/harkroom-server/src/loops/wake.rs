@@ -63,6 +63,9 @@ pub async fn fire_one_due(pool: &PgPool, skip: &mut Vec<String>) -> Result<bool,
             crate::core::wake_write::along_one(&mut tx, &message_id, &account_id).await?;
             // W1 — 예약 줄이 가리키는 위임(인자 `delegationId`, 목적 루프 줄이면 그 작업의 위임)을 깨움 행에 찍는다(찍기만).
             crate::core::delegation_thread::stamp_wake_line(&mut tx, &message_id, &account_id).await;
+            // s58 — 그 스레드에 이 에이전트의 열린 작업이 없으면 얇은 뿌리 작업을 세운다(스위치 `HARKROOM_LIGHT_WORK`, 기본 꺼짐).
+            // 세이브포인트 안이라 실패해도 울림은 그대로 간다.
+            crate::core::light_work::wake_fired(&mut tx, &message_id, &account_id).await;
             sqlx::query("update agent_wake set fired_at = now() where id = $1::uuid")
                 .bind(&id)
                 .execute(&mut *tx)

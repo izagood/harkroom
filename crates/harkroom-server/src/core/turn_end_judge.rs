@@ -596,7 +596,8 @@ fn mode() -> Mode {
 /// 닫았을 것 — 무엇 때문에(`by`), 어느 상태로(`state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Close {
-    /// `report` | `fail` | `canceled` | `answered` | `declared`(목적 루프가 켜졌을 때의 `done` 선언).
+    /// `report` | `fail` | `canceled` | `answered` | `declared`(목적 루프가 켜졌을 때의 `done` 선언) |
+    /// `light`(얇은 작업 행이 기다릴 것 없이 끝났다 — [`super::light_work`]).
     pub by: &'static str,
     /// `work.state` 의 끝난 값.
     pub state: &'static str,
@@ -1118,6 +1119,17 @@ pub async fn judge_late(
             declared,
         ),
         _ => None,
+    };
+    // s58 — 얇은 작업 행(`light_work`)은 목적을 받은 일이 아니다: 기다릴 것 없이 끝난 턴이면 글·끝 선언이 없어도 닫는다.
+    let close = match (&target, close) {
+        (Some(t), None)
+            if t.root
+                && super::light_work::closes(verdict, declared)
+                && super::light_work::still_light(pool, &t.work_id).await? =>
+        {
+            Some(super::light_work::CLOSE)
+        }
+        (_, c) => c,
     };
     let skip = match (mode, &target, close) {
         (Mode::On, Some(t), Some(c)) => {

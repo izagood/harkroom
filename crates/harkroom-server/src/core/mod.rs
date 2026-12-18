@@ -146,6 +146,7 @@ pub mod lease_model;
 pub mod lease_pick;
 pub mod lease_read;
 pub mod ledger_mandate;
+pub mod light_work;
 pub mod link_preview_fetch;
 pub mod link_preview_read;
 pub mod loop_shadow;
