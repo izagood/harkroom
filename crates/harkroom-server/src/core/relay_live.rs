@@ -11,6 +11,8 @@
 //! - r1 박동은 `insert … on conflict do update` 다. 줄이 새로 들어갔으면(쓸려 나갔었다) 이 허브의 세션을 다시 쓴다.
 //! - r1a 다시 쓸 때는 `on conflict do nothing` — 멈춘 사이 다른 허브로 옮겨 간 행의 `hub_epoch`·`operator_id` 를 덮지 않는다.
 //! - r1b 쓰기가 실패한 세션은 표시해 두고 다음 박동에 다시 쓴다(되살리기 중의 실패도 같다).
+//! - r3 지우는 범위는 **그 러너**다. 같은 에이전트의 러너는 여럿일 수 있다(다른 기기, 같은 기기의 다른 러너) —
+//!   announce·러너 물러남은 그 (오퍼레이터, 러너)가 알린 세션만 지운다. 다른 러너의 행은 건드리지 않는다.
 //! - r2 `channel_id`·`thread_root_id` 는 러너가 보낸 값이다 — **그 에이전트가 그 채널의 멤버이고 스레드 뿌리가 그 채널의 글일 때만**
 //!   쓴다(같은 INSERT 안의 `exists`). 아니면 행이 없다(없는 것을 있다고 하지 않는다).
 //!
@@ -155,15 +157,20 @@ pub fn live_row(session: &Value) -> Option<LiveRow> {
 #[derive(Debug, Clone)]
 struct Mine {
     operator_id: String,
+    /// 이 세션을 알린 러너(오퍼레이터 안의 runnerId). 지우는 범위를 가른다(r3).
+    runner: String,
     agent: String,
     row: LiveRow,
 }
 
 enum Op {
-    Started(String, String, LiveRow),
+    /// (operator, runner, agent, 행)
+    Started(String, String, String, LiveRow),
     Ended(String, String),
-    Replaced(String, String, Vec<LiveRow>),
-    RunnerGone(String, String),
+    /// (operator, runner, agent, 목록)
+    Replaced(String, String, String, Vec<LiveRow>),
+    /// (operator, runner, agent)
+    RunnerGone(String, String, String),
     Beat(Option<oneshot::Sender<Result<bool, String>>>),
     Flush(oneshot::Sender<()>),
     Stop(oneshot::Sender<()>),
@@ -320,13 +327,12 @@ impl Worker {
         }
     }
 
-    async fn upsert(&mut self, operator_id: String, agent: String, row: LiveRow) {
+    async fn upsert(&mut self, operator_id: String, runner: String, agent: String, row: LiveRow) {
         // 남의 에이전트가 같은 세션 id 를 보내면 DB 처럼 사본의 주인도 바꾸지 않는다.
-        if self
-            .mine
-            .get(&row.session_id)
-            .is_some_and(|had| had.agent != agent)
-        {
+        // 같은 에이전트의 다른 러너가 보내도 같다(r3) — 그 세션을 먼저 알린 러너가 주인이다(릴레이 허브와 같은 판정).
+        if self.mine.get(&row.session_id).is_some_and(|had| {
+            had.agent != agent || had.operator_id != operator_id || had.runner != runner
+        }) {
             return;
         }
         if !is_uuid(&operator_id) || !is_uuid(&agent) {
@@ -334,6 +340,7 @@ impl Worker {
         }
         let m = Mine {
             operator_id,
+            runner,
             agent,
             row,
         };
@@ -363,28 +370,57 @@ impl Worker {
         }
     }
 
-    async fn replaced(&mut self, operator_id: String, agent: String, rows: Vec<LiveRow>) {
-        let keep: Vec<String> = rows.iter().map(|r| r.session_id.clone()).collect();
-        let drop: Vec<String> = self
-            .mine
+    /// 그 러너가 알린 세션 id(이 허브의 사본에서). `keep` 에 든 것은 뺀다.
+    fn of_runner(
+        &self,
+        operator_id: &str,
+        runner: &str,
+        agent: &str,
+        keep: &[String],
+    ) -> Vec<String> {
+        self.mine
             .iter()
-            .filter(|(id, m)| m.agent == agent && !keep.contains(id))
+            .filter(|(id, m)| {
+                m.agent == agent
+                    && m.operator_id == operator_id
+                    && m.runner == runner
+                    && !keep.contains(id)
+            })
             .map(|(id, _)| id.clone())
-            .collect();
-        for id in drop {
-            self.mine.remove(&id);
-            self.retry.remove(&id);
+            .collect()
+    }
+
+    async fn replaced(
+        &mut self,
+        operator_id: String,
+        runner: String,
+        agent: String,
+        rows: Vec<LiveRow>,
+    ) {
+        let keep: Vec<String> = rows.iter().map(|r| r.session_id.clone()).collect();
+        let drop = self.of_runner(&operator_id, &runner, &agent, &keep);
+        for id in &drop {
+            self.mine.remove(id);
+            self.retry.remove(id);
         }
-        if !is_uuid(&agent) {
+        if !is_uuid(&agent) || !is_uuid(&operator_id) {
             return;
         }
-        // announce 는 러너가 진실의 원천이다(같은 에이전트의 러너는 하나 — 4409). 허브를 가리지 않고 목록 밖을 지운다.
+        // announce 는 **그 러너의** 목록이다(r3) — 같은 에이전트의 다른 러너가 든 행은 건드리지 않는다.
+        // 이 허브가 쓴 행은 그 러너가 알렸던 것(`drop`)만 지운다. 다른 허브가 쓴 행은 러너를 알 길이 없어
+        // 그 오퍼레이터의 것만 지운다 — 오퍼레이터는 한 허브에만 붙으므로 다른 허브에 남은 그 오퍼레이터의 행은 옛 연결의 찌꺼기다.
         match sqlx::query_as::<_, (String, Option<String>)>(
-            "delete from agent_session_live where agent_account_id = $1::uuid and not (session_id = any($2::text[]))
+            "delete from agent_session_live
+              where agent_account_id = $1::uuid and operator_id = $2::uuid
+                and not (session_id = any($3::text[]))
+                and (hub_epoch <> $4::uuid or session_id = any($5::text[]))
               returning channel_id::text, thread_root_id::text",
         )
         .bind(&agent)
+        .bind(&operator_id)
         .bind(&keep)
+        .bind(&*self.epoch)
+        .bind(&drop)
         .fetch_all(&self.pool)
         .await
         {
@@ -392,32 +428,31 @@ impl Worker {
             Err(e) => (self.on_error)("session_replace", &e),
         }
         for r in rows {
-            self.upsert(operator_id.clone(), agent.clone(), r).await;
+            self.upsert(operator_id.clone(), runner.clone(), agent.clone(), r)
+                .await;
         }
     }
 
-    async fn runner_gone(&mut self, operator_id: String, agent: String) {
-        let drop: Vec<String> = self
-            .mine
-            .iter()
-            .filter(|(_, m)| m.agent == agent && m.operator_id == operator_id)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in drop {
-            self.mine.remove(&id);
-            self.retry.remove(&id);
+    async fn runner_gone(&mut self, operator_id: String, runner: String, agent: String) {
+        let drop = self.of_runner(&operator_id, &runner, &agent, &[]);
+        for id in &drop {
+            self.mine.remove(id);
+            self.retry.remove(id);
         }
-        if !is_uuid(&agent) || !is_uuid(&operator_id) {
+        if drop.is_empty() || !is_uuid(&agent) || !is_uuid(&operator_id) {
             return;
         }
+        // 그 러너가 알렸던 세션만 지운다(r3). 같은 오퍼레이터의 다른 러너가 든 행은 남는다.
         match sqlx::query_as::<_, (String, Option<String>)>(
             "delete from agent_session_live
               where agent_account_id = $1::uuid and operator_id = $2::uuid and hub_epoch = $3::uuid
+                and session_id = any($4::text[])
               returning channel_id::text, thread_root_id::text",
         )
         .bind(&agent)
         .bind(&operator_id)
         .bind(&*self.epoch)
+        .bind(&drop)
         .fetch_all(&self.pool)
         .await
         {
@@ -549,10 +584,10 @@ impl SessionLive {
         tokio::spawn(async move {
             while let Some(op) = rx.recv().await {
                 match op {
-                    Op::Started(o, a, r) => w.upsert(o, a, r).await,
+                    Op::Started(o, rn, a, r) => w.upsert(o, rn, a, r).await,
                     Op::Ended(a, s) => w.ended(a, s).await,
-                    Op::Replaced(o, a, rows) => w.replaced(o, a, rows).await,
-                    Op::RunnerGone(o, a) => w.runner_gone(o, a).await,
+                    Op::Replaced(o, rn, a, rows) => w.replaced(o, rn, a, rows).await,
+                    Op::RunnerGone(o, rn, a) => w.runner_gone(o, rn, a).await,
                     Op::Beat(reply) => {
                         let r = w.beat().await;
                         if let Err(e) = &r {
@@ -601,11 +636,14 @@ impl SessionLive {
         &self.epoch
     }
 
-    pub fn started(&self, operator_id: &str, agent: &str, session: &Value) {
+    pub fn started(&self, operator_id: &str, runner: &str, agent: &str, session: &Value) {
         if let Some(r) = live_row(session) {
-            let _ = self
-                .tx
-                .send(Op::Started(operator_id.to_owned(), agent.to_owned(), r));
+            let _ = self.tx.send(Op::Started(
+                operator_id.to_owned(),
+                runner.to_owned(),
+                agent.to_owned(),
+                r,
+            ));
         }
     }
 
@@ -615,18 +653,24 @@ impl SessionLive {
             .send(Op::Ended(agent.to_owned(), session_id.to_owned()));
     }
 
-    /// announce — 그 에이전트의 목록을 통째로 바꾼다. 틀린 모양의 세션은 목록에서 빠진다(TS 와 같음).
-    pub fn replaced(&self, operator_id: &str, agent: &str, sessions: &[Value]) {
+    /// announce — **그 러너의** 목록을 통째로 바꾼다(r3). 틀린 모양의 세션은 목록에서 빠진다(TS 와 같음).
+    pub fn replaced(&self, operator_id: &str, runner: &str, agent: &str, sessions: &[Value]) {
         let rows = sessions.iter().filter_map(live_row).collect();
-        let _ = self
-            .tx
-            .send(Op::Replaced(operator_id.to_owned(), agent.to_owned(), rows));
+        let _ = self.tx.send(Op::Replaced(
+            operator_id.to_owned(),
+            runner.to_owned(),
+            agent.to_owned(),
+            rows,
+        ));
     }
 
-    pub fn runner_gone(&self, operator_id: &str, agent: &str) {
-        let _ = self
-            .tx
-            .send(Op::RunnerGone(operator_id.to_owned(), agent.to_owned()));
+    /// 그 러너가 물러났다 — 그 러너가 알린 세션만 지운다(r3).
+    pub fn runner_gone(&self, operator_id: &str, runner: &str, agent: &str) {
+        let _ = self.tx.send(Op::RunnerGone(
+            operator_id.to_owned(),
+            runner.to_owned(),
+            agent.to_owned(),
+        ));
     }
 
     /// 쌓인 쓰기가 끝날 때까지(시험·종료용).
@@ -814,33 +858,35 @@ impl PresenceMark {
 /// 릴레이 링크에 붙일 훅 — presence 와 세션 사본. 주인 agent 는 링크의 것이다(프레임 본문의 agentAccountId 는 보지 않는다).
 pub fn link_hooks(live: Option<SessionLive>, presence: Option<Arc<PresenceMark>>) -> LinkHooks {
     let live_g = live.clone();
-    let on_frame: FrameHook = Arc::new(move |op: &str, agent: &str, f: &Map<String, Value>| {
-        if let Some(p) = &presence {
-            p.mark(agent);
-        }
-        let Some(live) = &live else { return };
-        match f.get("type").and_then(Value::as_str) {
-            Some("announce") => {
-                if let Some(Value::Array(ss)) = f.get("sessions") {
-                    live.replaced(op, agent, ss);
-                }
+    let on_frame: FrameHook = Arc::new(
+        move |op: &str, runner: &str, agent: &str, f: &Map<String, Value>| {
+            if let Some(p) = &presence {
+                p.mark(agent);
             }
-            Some("session.started") => {
-                if let Some(s) = f.get("session").filter(|s| !s.is_null()) {
-                    live.started(op, agent, s);
+            let Some(live) = &live else { return };
+            match f.get("type").and_then(Value::as_str) {
+                Some("announce") => {
+                    if let Some(Value::Array(ss)) = f.get("sessions") {
+                        live.replaced(op, runner, agent, ss);
+                    }
                 }
-            }
-            Some("session.ended") => {
-                if let Some(sid) = f.get("sessionId").and_then(Value::as_str) {
-                    live.ended(agent, sid);
+                Some("session.started") => {
+                    if let Some(s) = f.get("session").filter(|s| !s.is_null()) {
+                        live.started(op, runner, agent, s);
+                    }
                 }
+                Some("session.ended") => {
+                    if let Some(sid) = f.get("sessionId").and_then(Value::as_str) {
+                        live.ended(agent, sid);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
-    });
-    let on_gone: GoneHook = Arc::new(move |op: &str, agent: &str| {
+        },
+    );
+    let on_gone: GoneHook = Arc::new(move |op: &str, runner: &str, agent: &str| {
         if let Some(live) = &live_g {
-            live.runner_gone(op, agent);
+            live.runner_gone(op, runner, agent);
         }
     });
     LinkHooks {

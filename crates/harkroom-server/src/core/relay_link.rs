@@ -36,10 +36,10 @@ pub type CheckFuture = Pin<Box<dyn Future<Output = Result<bool, CheckErr>> + Sen
 pub type AssignCheck = Arc<dyn Fn(String, String) -> CheckFuture + Send + Sync>;
 
 /// 배정을 확인한 러너의 프레임마다(presence·세션 사본이 여기 붙는다). 주인 agent 는 프레임 본문이 아니라 링크의 것이다
-/// (security C6c ①′).
-pub type FrameHook = Arc<dyn Fn(&str, &str, &Map<String, Value>) + Send + Sync>;
-/// 러너가 물러났다(operatorId, agentId).
-pub type GoneHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+/// (security C6c ①′). 인자는 (operatorId, runnerId, agentId, 프레임) — 같은 에이전트의 러너가 여럿일 수 있어 러너까지 넘긴다.
+pub type FrameHook = Arc<dyn Fn(&str, &str, &str, &Map<String, Value>) + Send + Sync>;
+/// 러너가 물러났다(operatorId, runnerId, agentId).
+pub type GoneHook = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct LinkHooks {
@@ -469,7 +469,7 @@ impl RelayLink {
                         );
                     }
                     if let Some(h) = &self.hooks.on_frame {
-                        h(&op, &agent, &f);
+                        h(&op, &runner, &agent, &f);
                     }
                     self.relay.on_runner_frame_of(reg, &f);
                 }
@@ -479,7 +479,7 @@ impl RelayLink {
         if let Some(reg) = reg {
             self.relay.detach_runner(&reg);
             if let Some(h) = &self.hooks.on_gone {
-                h(&op, &agent);
+                h(&op, &runner, &agent);
             }
         }
     }
@@ -544,10 +544,10 @@ mod tests {
         let seen = Arc::new(AtomicUsize::new(0));
         let (g, sn) = (gone.clone(), seen.clone());
         let hooks = LinkHooks {
-            on_frame: Some(Arc::new(move |_, _, _| {
+            on_frame: Some(Arc::new(move |_, _, _, _| {
                 sn.fetch_add(1, Ordering::SeqCst);
             })),
-            on_gone: Some(Arc::new(move |_, _| {
+            on_gone: Some(Arc::new(move |_, _, _| {
                 g.fetch_add(1, Ordering::SeqCst);
             })),
         };
