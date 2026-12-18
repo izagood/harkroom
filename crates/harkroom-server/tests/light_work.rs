@@ -146,6 +146,16 @@ async fn light_row_is_made_once_and_closed_by_a_turn_with_nothing_to_wait_for() 
         panic!("lease not issued");
     };
     assert!(end(&w, &i.lease_id, &i.token, &agent).await.unwrap());
+    // 러너가 턴을 끝내며 그 글의 깨움 행을 읽음으로 닫는다 — 안 읽힌 글이 남은 행은 닫지 않는다.
+    sqlx::query(
+        "update wake set state = 'done', closed_at = now() \
+          where account_id = $1::uuid and message_id = $2::uuid and state in ('pending', 'delivered')",
+    )
+    .bind(&agent)
+    .bind(&call)
+    .execute(&admin)
+    .await
+    .unwrap();
     let j = judge_with(&w, &i.lease_id, &agent, Mode::On)
         .await
         .unwrap()
