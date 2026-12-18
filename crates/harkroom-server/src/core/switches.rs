@@ -276,15 +276,16 @@ pub const CANCEL_DOWN_CAUSE_WAKES: Switch = Switch {
     grade: Grade::Auto,
 };
 
-/// C1 — 잡은 줄 그림자(`claim_basis`). `shadow`·`on` 이면 턴 임대를 낸 뒤 그 (기기, 에이전트, 스레드)의 살아 있는 잡은 줄이
-/// 있었는지를 읽어 측정 한 줄(`lease.claim_basis`)로 남긴다. **이 판에서는 `shadow` 와 `on` 이 같다 — 둘 다 기록만 한다.**
-/// 발급·거절·답은 바뀌지 않고, 읽기가 실패해도 턴은 그대로 나간다. 그래서 등급은 Auto 다.
-/// `on` 이 「줄이 없으면 임대를 안 냄」이 되는 판(C3)에서는 등급을 카드로 올린다.
+/// C1·C3 — 잡은 줄(`claim_basis`). `shadow`·`on` 이면 턴 임대를 낸 뒤 그 (기기, 에이전트, 스레드)의 살아 있는 잡은 줄이
+/// 있었는지를 읽어 측정 한 줄(`lease.claim_basis`)로 남긴다 — 둘은 같고 기록만 한다(발급·거절·답은 바뀌지 않는다).
+/// `enforce`(C3)는 거기에 더해 발급 tx 안에서 같은 자리를 읽고, 거절 규칙(`HARKROOM_CLAIM_BASIS_REFUSE`, 기본은 「다른 기기가
+/// 그 줄을 쥐고 있다」뿐)에 걸리면 임대를 내지 않는다. 좁히기만 한다 — 줄이 있다고 열리는 길은 없고, 못 읽으면 임대는 나간다.
+/// 임대를 거절하는 값이 있어 등급은 카드다(시험을 통과해도 사람이 켠다).
 pub const CLAIM_BASIS: Switch = Switch {
     key: "HARKROOM_CLAIM_BASIS",
-    values: &["off", "shadow", "on"],
+    values: &["off", "shadow", "on", "enforce"],
     default: "off",
-    grade: Grade::Auto,
+    grade: Grade::Card,
 };
 
 /// V8 — 에이전트가 쓴 답글이 에이전트인 머리 주인을 깨우던 것(`thread_reply`)을 걷는다(`agent_reply_wake`). `shadow` 는 예전 그대로

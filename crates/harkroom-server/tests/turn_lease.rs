@@ -1170,3 +1170,194 @@ async fn handover_to_another_operator_needs_all_three_signals() {
             .unwrap()
     );
 }
+
+/// C3 — 잡은 줄 문지기(`HARKROOM_CLAIM_BASIS=enforce`). 문지기가 없으면 지금 그대로 나가고, 있으면 **거절을 더하기만** 한다:
+/// 다른 기기가 그 스레드의 줄을 쥐고 있으면 임대를 만들지 않고, 이 기기가 쥐었으면 나간다. 부름이 없는 물음은 문지기와 무관하게 거절이다.
+#[tokio::test]
+async fn claim_gate_refuses_without_the_line_and_never_opens() {
+    use harkroom_server::core::claim_basis::{CLAIM_BASIS_PRIVILEGES, Gate, Rules, parse_rules};
+    use harkroom_server::core::turn_lease::issue_gated;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let admin = PgPool::connect(&url).await.unwrap();
+    let narrow = PgPool::connect(&write_url).await.unwrap();
+    // 문지기는 잡은 줄·작업 행을 읽는다 — 좁은 쓰기 역할에 그 권한이나 발급 권한이 없으면 넓은 풀로 본다.
+    let mut missing = harkroom_server::write::missing_in(&narrow, CLAIM_BASIS_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    missing.extend(
+        harkroom_server::write::missing_in(&narrow, TURN_LEASE_PRIVILEGES, &[])
+            .await
+            .unwrap(),
+    );
+    let w = if missing.is_empty() {
+        narrow
+    } else {
+        admin.clone()
+    };
+    let human = account(&admin, "c3_human", "human").await;
+    let agent = account(&admin, "c3_agent", "agent").await;
+    let op1 = operator(&admin, &human, "op-c3-1").await;
+    let op2 = operator(&admin, &human, "op-c3-2").await;
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind) values ('c3-rs', 'standard') returning id::text",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let claim = |work: String, op: String, secs: i32| {
+        let (admin, agent) = (admin.clone(), agent.clone());
+        async move {
+            sqlx::query(
+                "insert into work_claim(work_id, agent_id, operator_id, lease_expires_at) \
+                 values ($1::uuid, $2::uuid, $3::uuid, now() + make_interval(secs => $4::int)) \
+                 on conflict (work_id) do update set operator_id = excluded.operator_id, \
+                   lease_expires_at = excluded.lease_expires_at, released_at = null, release_reason = null",
+            )
+            .bind(&work)
+            .bind(&agent)
+            .bind(&op)
+            .bind(secs)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+    };
+    let gate = |rules: Rules, pool: Option<bool>| {
+        Some(Gate {
+            rules,
+            pool,
+            trial: false,
+        })
+    };
+    let strict = parse_rules(Some("other_live,not_held,no_work"), Some("0"));
+
+    // ① 다른 기기(op1)가 줄을 쥐었다 — op2 의 물음은 거절되고 임대 행이 생기지 않는다. 문지기가 없으면 지금 그대로 나간다.
+    let m1 = called(&admin, &ch, &human, &agent, "1 minute").await;
+    let w1 = open_work(&admin, &ch, &m1, &m1, &agent).await;
+    claim(w1.clone(), op1.clone(), 90).await;
+    let r = issue_gated(
+        &w,
+        &agent,
+        &op2,
+        &m1,
+        None,
+        false,
+        gate(Rules::DEFAULT, None),
+    )
+    .await
+    .unwrap();
+    match r {
+        Issue::NoClaim { refused, .. } => {
+            assert_eq!(refused.reason, "other_live");
+            assert!(refused.other_live);
+        }
+        other => panic!("기대: 거절, 받음: {other:?}"),
+    }
+    assert_eq!(
+        live(&admin, &agent, &m1).await,
+        0,
+        "거절은 임대를 남기지 않는다"
+    );
+    // 쥔 기기는 같은 문지기를 지나 임대를 받는다.
+    ok(
+        issue_gated(&w, &agent, &op1, &m1, None, false, gate(strict, Some(true)))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(live(&admin, &agent, &m1).await, 1);
+    // 임대가 나간 뒤 다른 기기의 물음은 문지기 앞의 판정(이미 준 부름)에서 거절된다 — 문지기는 그 판정을 바꾸지 않는다.
+    assert_eq!(
+        issue_gated(&w, &agent, &op2, &m1, None, false, None)
+            .await
+            .unwrap(),
+        Issue::LeaseUsed
+    );
+
+    // ② 아무도 안 쥠 — 기본 규칙은 막지 않고, `not_held` 를 켠 규칙은 풀로 알린 기기만 막는다.
+    let m2 = called(&admin, &ch, &human, &agent, "1 minute").await;
+    let w2 = open_work(&admin, &ch, &m2, &m2, &agent).await;
+    let r = issue_gated(&w, &agent, &op1, &m2, None, false, gate(strict, Some(true)))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&r, Issue::NoClaim { refused, .. } if refused.reason == "not_held" && !refused.other_live),
+        "{r:?}"
+    );
+    assert_eq!(live(&admin, &agent, &m2).await, 0);
+    // 막 만료된 이 기기의 줄은 여유 안이면 쥔 것으로 본다(여유 0 이면 아니다).
+    claim(w2.clone(), op1.clone(), -5).await;
+    let r = issue_gated(&w, &agent, &op1, &m2, None, false, gate(strict, Some(true)))
+        .await
+        .unwrap();
+    assert!(matches!(r, Issue::NoClaim { .. }), "여유 0");
+    let lenient = parse_rules(Some("other_live,not_held,no_work"), Some("30"));
+    ok(issue_gated(
+        &w,
+        &agent,
+        &op1,
+        &m2,
+        None,
+        false,
+        gate(lenient, Some(true)),
+    )
+    .await
+    .unwrap());
+
+    // ③ 열린 작업 행이 없다 — 풀 표지가 없거나 모르면 막지 않는다. 기본 규칙도 막지 않는다.
+    let m3 = called(&admin, &ch, &human, &agent, "1 minute").await;
+    let r = issue_gated(&w, &agent, &op1, &m3, None, false, gate(strict, Some(true)))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&r, Issue::NoClaim { refused, .. } if refused.reason == "no_work"),
+        "{r:?}"
+    );
+    ok(
+        issue_gated(&w, &agent, &op1, &m3, None, false, gate(strict, None))
+            .await
+            .unwrap(),
+    );
+    let m4 = called(&admin, &ch, &human, &agent, "1 minute").await;
+    ok(issue_gated(
+        &w,
+        &agent,
+        &op1,
+        &m4,
+        None,
+        false,
+        gate(Rules::DEFAULT, Some(true)),
+    )
+    .await
+    .unwrap());
+
+    // ④ 줄은 권한의 근거가 아니다 — 부름이 없는 글은 줄을 쥐고 있어도 문지기와 무관하게 거절이다.
+    let stranger: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'hi', 'user') returning id::text",
+    )
+    .bind(&ch)
+    .bind(&human)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let w5 = open_work(&admin, &ch, &stranger, &stranger, &agent).await;
+    claim(w5, op1.clone(), 90).await;
+    assert_eq!(
+        issue_gated(
+            &w,
+            &agent,
+            &op1,
+            &stranger,
+            None,
+            false,
+            gate(strict, Some(true))
+        )
+        .await
+        .unwrap(),
+        Issue::NotInvoked
+    );
+}

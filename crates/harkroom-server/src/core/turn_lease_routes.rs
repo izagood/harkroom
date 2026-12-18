@@ -133,6 +133,24 @@ pub const SUPERSEDED_CODE: &str = "lease_superseded";
 /// `lease_used` 답의 칸 — 앞 임대가 다른 오퍼레이터에서 살아 있다(V10c). 러너 `rest.rs` 가 같은 글자로 읽는다.
 pub const HELD_ELSEWHERE_FIELD: &str = "heldElsewhere";
 
+/// 잡은 줄 거절(C3) 답의 칸 — 거절 까닭(`other_live`·`not_held`·`no_work`). 코드는 `lease_used` 그대로다: 그 코드를 모르는 러너는
+/// 409 를 「거절 → 비밀 없이 돈다」로 읽으므로 새 코드를 쓰면 턴이 떠 버린다. 옛 러너는 이 칸을 버린다.
+pub const NO_CLAIM_FIELD: &str = "noClaim";
+
+/// 잡은 줄 거절 답의 몸(순수). 다른 기기가 그 줄을 쥐고 있으면 `heldElsewhere` 도 싣는다 — 러너는 실패 글 없이 물러나 기다리고,
+/// 그 기기가 턴을 끝내면 읽음이 서서 이 부름을 더 받지 않는다. 그 밖의 까닭은 보통의 `lease_used` 미룸 길(상한 뒤 실패 글)이다.
+pub fn no_claim_body(refused: &super::claim_basis::Refused) -> Value {
+    let mut v = json!({ "error": {
+        "code": "lease_used",
+        "message": "this device does not hold the work line for this thread; the turn does not start here",
+    } });
+    v[NO_CLAIM_FIELD] = json!(refused.reason);
+    if refused.other_live {
+        v[HELD_ELSEWHERE_FIELD] = json!(true);
+    }
+    v
+}
+
 /// 단계 기다림의 오류 코드 — 러너 `rest.rs` 가 같은 글자로 읽는다.
 pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
 
@@ -266,6 +284,29 @@ pub async fn issue(
                 super::measure::record(tier_wait_event(&agent_id, &cause, t_star, quiet, sw.trial));
             }
             let mut r = ok_json(&tier_wait_body(t_star, quiet));
+            *r.status_mut() = StatusCode::CONFLICT;
+            r
+        }
+        // C3 — 잡은 줄 문지기의 거절: 임대 없음. 러너가 아는 `lease_used` 미룸으로 답한다(턴은 시작되지 않는다).
+        Issue::NoClaim {
+            channel_id,
+            thread_root_id,
+            refused,
+        } => {
+            if super::measure::due(
+                format!("lease.claim_basis.refused:{agent_id}:{cause}"),
+                super::measure::V10_NOTE_EVERY,
+            ) {
+                super::measure::record(super::claim_basis::refused_event(
+                    &agent_id,
+                    &operator_id,
+                    &channel_id,
+                    &thread_root_id,
+                    &cause,
+                    &refused,
+                ));
+            }
+            let mut r = ok_json(&no_claim_body(&refused));
             *r.status_mut() = StatusCode::CONFLICT;
             r
         }
@@ -559,6 +600,33 @@ mod tests {
     }
 
     use super::*;
+
+    /// C3 — 잡은 줄 거절은 러너가 아는 `lease_used` 로 나간다. 다른 기기가 쥔 경우에만 「물러나 기다림」 칸이 붙는다.
+    #[test]
+    fn no_claim_answers_as_lease_used_and_marks_held_elsewhere_only_for_other_live() {
+        use crate::core::claim_basis::Refused;
+        let other = Refused {
+            reason: "other_live",
+            other_live: true,
+            pool: None,
+            trial: false,
+        };
+        let v = no_claim_body(&other);
+        assert_eq!(v["error"]["code"], "lease_used");
+        assert_eq!(v[NO_CLAIM_FIELD], "other_live");
+        assert_eq!(v[HELD_ELSEWHERE_FIELD], true);
+        for reason in ["not_held", "no_work"] {
+            let v = no_claim_body(&Refused {
+                reason,
+                other_live: false,
+                pool: Some(true),
+                trial: false,
+            });
+            assert_eq!(v["error"]["code"], "lease_used");
+            assert_eq!(v[NO_CLAIM_FIELD], reason);
+            assert!(v.get(HELD_ELSEWHERE_FIELD).is_none());
+        }
+    }
 
     const U: &str = "0b9e8f2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b";
 
