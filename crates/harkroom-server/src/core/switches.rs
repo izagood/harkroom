@@ -264,6 +264,18 @@ pub const CANCEL_DOWN: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// 신호 E 덧붙임 — `on` 이면 아래로 전하는 멈춤([`CANCEL_DOWN`] 이 켜져 있을 때만 돈다)이 담당의 **작업 없는 예약**도
+/// 원인 글이 그 닫힌 위임을 가리킬 때 닫는다(`cancel_down` · `turn_settle::CAUSE_WAKES_COND`). 닫는 것은 사람의 멈춤으로 이미
+/// 닫힌 위임의 담당이 그 일로 돈 턴에서 건 예약뿐이다 — 원인 글이 없는 예약·다른 글로 깬 턴이 건 예약·다른 스레드의 예약은
+/// 닿지 않는다. 권한·비밀·머지 범위를 넓히지 않고, 닫힌 예약은 줄에 표시가 남으며(지우지 않는다) 끄면 다음 멈춤부터 그런 예약이
+/// 다시 산다. 주체는 사람이 멈춘 에이전트다.
+pub const CANCEL_DOWN_CAUSE_WAKES: Switch = Switch {
+    key: "HARKROOM_CANCEL_DOWN_CAUSE_WAKES",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
 /// C1 — 잡은 줄 그림자(`claim_basis`). `shadow`·`on` 이면 턴 임대를 낸 뒤 그 (기기, 에이전트, 스레드)의 살아 있는 잡은 줄이
 /// 있었는지를 읽어 측정 한 줄(`lease.claim_basis`)로 남긴다. **이 판에서는 `shadow` 와 `on` 이 같다 — 둘 다 기록만 한다.**
 /// 발급·거절·답은 바뀌지 않고, 읽기가 실패해도 턴은 그대로 나간다. 그래서 등급은 Auto 다.
@@ -320,6 +332,7 @@ pub const REGISTRY: &[Switch] = &[
     QUOTA_WAIT_BACKOFF,
     CLAIM_BASIS,
     CANCEL_DOWN,
+    CANCEL_DOWN_CAUSE_WAKES,
     DELEGATION_QUEUE,
     NO_AGENT_REPLY_WAKE,
     NO_AGENT_DM_WAKE,
@@ -575,7 +588,13 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 24);
+        assert_eq!(REGISTRY.len(), 25);
+        assert_eq!(
+            CANCEL_DOWN_CAUSE_WAKES.key,
+            "HARKROOM_CANCEL_DOWN_CAUSE_WAKES"
+        );
+        assert_eq!(CANCEL_DOWN_CAUSE_WAKES.default, "off");
+        assert_eq!(CANCEL_DOWN_CAUSE_WAKES.grade, Grade::Auto);
         assert_eq!(NO_AGENT_DM_WAKE.key, "HARKROOM_NO_AGENT_DM_WAKE");
         assert_eq!(NO_AGENT_DM_WAKE.default, "off");
         assert_eq!(NO_AGENT_DM_WAKE.grade, Grade::Auto);

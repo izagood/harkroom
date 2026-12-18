@@ -26,6 +26,12 @@
 //!   ([`MAX_DEPTH`] 까지) — 담당의 턴이 지금 돌고 있지 않아도 내려간다(손자 턴은 돌고 있을 수 있다). 부모를 모르는 부름
 //!   (칸이 빈 것)은 닫지도 끊지도 않는다 — 좁은 쪽으로 떨어진다.
 //! - 담당의 예약은 **작업 id 가 그 작업 행과 정확히 같은 것만** 닫는다. 작업 없는(`''`) 예약과 다른 작업의 예약은 산다.
+//! - 덧붙임 스위치 `HARKROOM_CANCEL_DOWN_CAUSE_WAKES=on`(기본 꺼짐, [`super::switches::CANCEL_DOWN_CAUSE_WAKES`], 주체는 같다):
+//!   작업 없는(`''`) 예약도 **원인 글이 그 위임을 가리키면** 닫는다 — 예약 줄의 원인 글이 위임 글이거나, 그 작업을 낳았거나
+//!   그 작업으로 라우팅된 글이거나, 그런 턴이 건 예약 줄일 때([`super::turn_settle::CAUSE_WAKES_COND`]). 예약에 작업 id 가
+//!   안 적히는 보통의 경우(작업 쪼개기가 꺼짐)에 멈춘 일이 담당의 예약으로 되살아나는 것을 막는다. 원인 글이 없는 예약과
+//!   다른 글(같은 스레드의 답글 등)로 깬 턴이 건 예약은 그대로 산다 — 좁은 쪽으로 떨어진다. 닫은 수는 측정 줄
+//!   [`KIND_CANCEL_DOWN_WAKE`] 로 남는다.
 //! - 던지지 않는다. 읽기·쓰기가 실패하면 그 자리에서 멈추고 종류만 로그에 남긴다 — 사람의 멈춤 답은 바뀌지 않는다.
 use super::relay::{CancelOutcome, RelayHub, Session};
 use super::wake_preempt::{Preempted, announce};
@@ -36,6 +42,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// 측정 종류 — 아래로 전한 멈춤 한 건. `account_id` 는 사람이 멈춘 에이전트, `ref_id` 는 닫힌 위임 id,
 /// `detail.outcome` 은 [`Outcome::code`], `detail.depth` 는 몇 단 아래인가(1 = 바로 아래).
 pub const KIND_CANCEL_DOWN: &str = "turn.cancel_down";
+/// 측정 종류 — 원인 글로 찾아 닫은 작업 없는 예약. `account_id` 는 사람이 멈춘 에이전트, `ref_id` 는 닫힌 위임 id,
+/// `value` 는 닫은 예약 수, `detail.outcome` 은 `closed`, `detail.depth` 는 몇 단 아래인가.
+pub const KIND_CANCEL_DOWN_WAKE: &str = "turn.cancel_down_wake";
 /// 따라 내려가는 깊이 상한.
 pub const MAX_DEPTH: usize = 4;
 /// 한 번에 보는 위임·작업 행 상한.
@@ -185,6 +194,37 @@ pub fn on_for(agent: &str) -> (bool, bool) {
     }
     let r = super::switches::read_traced(&super::switches::CANCEL_DOWN, Some(agent));
     (r.value == "on", r.trial)
+}
+
+/// 원인 글로 예약을 닫는 덧붙임이 그 에이전트에게 켜져 있는가와, 값이 시험 범위 줄에서 왔는가. [`on_for`] 가 꺼져 있으면
+/// 부르지 않는다(이 스위치만 켜서는 아무 일도 없다).
+pub fn cause_wakes_for(agent: &str) -> (bool, bool) {
+    let r = super::switches::read_traced(&super::switches::CANCEL_DOWN_CAUSE_WAKES, Some(agent));
+    (r.value == "on", r.trial)
+}
+
+/// 원인 글로 닫은 예약의 측정 줄(순수). id 와 수만 싣는다.
+pub fn wake_event(
+    root_agent: &str,
+    thread_root: &str,
+    delegation: &str,
+    closed: usize,
+    depth: usize,
+    trial: bool,
+) -> super::measure::Event {
+    let mut detail = json!({ "outcome": "closed", "depth": depth });
+    if trial {
+        detail[super::switch_trial::TRIAL_MARK] = Value::Bool(true);
+    }
+    super::measure::Event {
+        kind: KIND_CANCEL_DOWN_WAKE,
+        account_id: Some(root_agent.to_owned()),
+        thread_root_id: Some(thread_root.to_owned()),
+        ref_id: Some(delegation.to_owned()),
+        value: Some(closed as i64),
+        detail: Some(detail),
+        ..Default::default()
+    }
 }
 
 /// 측정 줄(순수). 글 본문·핸들은 싣지 않는다.
@@ -341,8 +381,12 @@ fn field(s: &Session, k: &str) -> String {
 }
 
 /// 닫힌 위임의 작업 행 하나 아래를 닫는다(한 트랜잭션) — 담당이 그 위임을 하다가 넘긴 미결 위임과, 담당이 그 작업으로 건 예약.
-/// 닫은 위임 id.
-pub async fn close_below(write: &PgPool, t: &Target) -> Result<Vec<String>, sqlx::Error> {
+/// `cause_wakes` 가 참이면 작업 없는 예약 가운데 원인 글이 그 위임을 가리키는 것도 닫는다. (닫은 위임 id, 그렇게 닫은 예약 수).
+pub async fn close_below(
+    write: &PgPool,
+    t: &Target,
+    cause_wakes: bool,
+) -> Result<(Vec<String>, usize), sqlx::Error> {
     let (work, lead, delegation, thread) = (&t.0, &t.1, &t.2, &t.3);
     let mut tx = write.begin().await?;
     let ids: Vec<String> = sqlx::query_scalar(CHILDREN_SQL)
@@ -356,9 +400,15 @@ pub async fn close_below(write: &PgPool, t: &Target) -> Result<Vec<String>, sqlx
         super::turn_settle::close_led(&mut tx, d, &mut out).await?;
     }
     super::turn_settle::close_work_wakes(&mut tx, thread, lead, work, &mut out).await?;
+    let by_cause = if cause_wakes {
+        super::turn_settle::close_cause_wakes(&mut tx, thread, lead, delegation, work, &mut out)
+            .await?
+    } else {
+        0
+    };
     announce(&mut tx, &out).await?;
     tx.commit().await?;
-    Ok(ids)
+    Ok((ids, by_cause))
 }
 
 /// 정리 **뒤에** 부른다. `led` 는 [`led_open`] 이 준 것, `agent` 는 사람이 멈춘 에이전트, `by` 는 멈춘 사람이다.
@@ -376,6 +426,7 @@ pub async fn run(
         return 0;
     }
     let root_by_lease = led.by_lease;
+    let (cause_wakes, wakes_trial) = cause_wakes_for(agent);
     // `lease` — 그 줄의 작업을 세션이 아니라 턴 임대로 찾았다(뿌리든 담당이든).
     let note = |d: &str, o: Outcome, depth: usize, lease: bool| {
         let mut e = event(agent, thread_root, d, o, depth, trial);
@@ -471,8 +522,20 @@ pub async fn run(
         // 담당의 턴이 돌든 안 돌든 작업 행마다 아래를 닫는다 — 손자 턴은 돌고 있을 수 있다.
         let mut next = Vec::new();
         for t in &targets {
-            match close_below(write, t).await {
-                Ok(ids) => next.extend(ids),
+            match close_below(write, t, cause_wakes).await {
+                Ok((ids, by_cause)) => {
+                    next.extend(ids);
+                    if by_cause > 0 {
+                        super::measure::record(wake_event(
+                            agent,
+                            thread_root,
+                            &t.2,
+                            by_cause,
+                            depth,
+                            wakes_trial,
+                        ));
+                    }
+                }
                 Err(e) => log_err("close", &e),
             }
         }
@@ -558,6 +621,27 @@ mod tests {
         assert_eq!(d[crate::core::switch_trial::TRIAL_MARK], true);
         let d = event(A, B, D1, Outcome::NoWork, 1, false).detail.unwrap();
         assert!(d.get(crate::core::switch_trial::TRIAL_MARK).is_none());
+    }
+
+    #[test]
+    fn the_wake_event_carries_the_count_and_ids_only() {
+        let e = wake_event(A, B, D1, 3, 2, true);
+        assert_eq!(e.kind, KIND_CANCEL_DOWN_WAKE);
+        assert_eq!(e.account_id.as_deref(), Some(A));
+        assert_eq!(e.thread_root_id.as_deref(), Some(B));
+        assert_eq!(e.ref_id.as_deref(), Some(D1));
+        assert_eq!(e.value, Some(3));
+        let d = e.detail.unwrap();
+        assert_eq!(d["outcome"], "closed");
+        assert_eq!(d["depth"], 2);
+        assert_eq!(d[crate::core::switch_trial::TRIAL_MARK], true);
+        let d = wake_event(A, B, D1, 1, 1, false).detail.unwrap();
+        assert!(d.get(crate::core::switch_trial::TRIAL_MARK).is_none());
+        // 덧붙임은 기본이 꺼짐이다 — 켜지 않으면 작업 없는 예약은 지금처럼 산다.
+        assert_eq!(
+            crate::core::switches::CANCEL_DOWN_CAUSE_WAKES.default,
+            "off"
+        );
     }
 
     #[test]
