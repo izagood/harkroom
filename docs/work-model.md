@@ -143,7 +143,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_CANCEL_DOWN_CAUSE_WAKES` → `on` | 사람이 시험 계정의 턴을 멈췄을 때 담당이 그 일로 건 작업 id 없는 예약이 원인 글로 찾혀 닫힘(`turn.cancel_down_wake` 의 `outcome = closed`). 담당의 다른 예약이 살아 있는가는 눈으로 확인 | 6시간 |
 | `HARKROOM_TIER_WAIT_QUIET` → `on` | 시험 계정의 부름 하나가 단계 기다림 답을 `quietWait` 와 함께 12분 넘게 받음(`lease.tier_wait` 의 `outcome = quiet` 12줄 — 옛 길은 8분에 물음을 그쳐 9줄을 못 넘는다). 그 스레드에 실패 글이 없었는지는 눈으로 본다 | 6시간 |
 | `HARKROOM_CLAIM_BASIS` → `shadow` | 시험 계정의 턴 임대 3개에서 잡은 줄 그림자 읽기가 **성공해** 한 줄씩 남음(`lease.claim_basis`, `read` = `true`). 못 읽은 줄(`read_failed`, `read` = `false`)은 세지 않는다. 갈래(`held`·`not_held`·`no_work`)는 조건이 아니다 — 기록만 하는 값이다 | 30분 |
-| `HARKROOM_CLAIM_BASIS` → `enforce` | 시험 계정의 부름에서 ① 줄을 쥔 기기에 임대가 나감(`lease.claim_basis`, `verdict` = `held`) ② 줄을 안 쥔 기기의 물음이 거절됨(`refused` = `true`). 기기 둘(하나는 풀)이 든다. 통과해도 사람 카드로 켠다(등급 카드) | 6시간 |
+| `HARKROOM_CLAIM_BASIS` → `enforce` | 시험 계정의 부름에서 줄을 쥔 기기에 임대가 나감(`lease.claim_basis`, `verdict` = `held`, 시험 값이 적용된 줄). 풀 기기 하나가 든다. 거절 줄(`refused` = `true`)은 조건이 아니다 — 러너는 스레드 임대를 못 잡으면 턴 임대를 묻지 않아서, 줄을 안 쥔 기기의 물음은 정상 흐름에서 이 문지기에 닿지 않는다. 거절 길은 서버 DB 시험(`tests/turn_lease.rs`)이 본다. 통과해도 사람 카드로 켠다(등급 카드) | 6시간 |
 | `HARKROOM_DELEGATION_QUEUE` → `on` | 시험 계정이 담당인 의무에서 단계가 다른 새 부름이 앞 의무를 열어 둔 줄 1건(`delegation.queue_shadow` 의 `queue = kept`)과 같은 단계의 새 부름이 앞 의무를 대체한 줄 1건(`queue = replaced`). 기록 권한이 없는 서버에서는 줄이 안 남아 통과하지 못한다 | 30분 |
 | `HARKROOM_NO_AGENT_REPLY_WAKE` → `shadow` | 시험 계정이 머리 주인인 스레드에서 다른 에이전트의 답글이 예전 그대로 깨운 줄이 남음(`thread_reply.agent` 의 `outcome = woken`) | 30분 |
 | `HARKROOM_NO_AGENT_REPLY_WAKE` → `on` | 시험 계정이 머리 주인인 스레드에서 다른 에이전트의 보통 답글은 깨우지 않음(`outcome = dropped`) · 의무 없는 결과 글은 그대로 깨움(`outcome = kept`) | 30분 |

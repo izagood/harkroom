@@ -1278,6 +1278,48 @@ async fn claim_gate_refuses_without_the_line_and_never_opens() {
         Issue::LeaseUsed
     );
 
+    // ①b 거절은 아무것도 남기지 않는다 — 쥔 기기가 줄을 놓으면 같은 물음이 그대로 나간다(부름이 묻히지 않는다).
+    let m1b = called(&admin, &ch, &human, &agent, "1 minute").await;
+    let w1b = open_work(&admin, &ch, &m1b, &m1b, &agent).await;
+    claim(w1b.clone(), op1.clone(), 90).await;
+    for _ in 0..2 {
+        let r = issue_gated(
+            &w,
+            &agent,
+            &op2,
+            &m1b,
+            None,
+            false,
+            gate(Rules::DEFAULT, Some(false)),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(&r, Issue::NoClaim { refused, .. } if refused.reason == "other_live" && refused.pool == Some(false)),
+            "{r:?}"
+        );
+    }
+    assert_eq!(live(&admin, &agent, &m1b).await, 0);
+    sqlx::query(
+        "update work_claim set released_at = now(), release_reason = 'released' where work_id = $1::uuid",
+    )
+    .bind(&w1b)
+    .execute(&admin)
+    .await
+    .unwrap();
+    ok(issue_gated(
+        &w,
+        &agent,
+        &op2,
+        &m1b,
+        None,
+        false,
+        gate(Rules::DEFAULT, Some(false)),
+    )
+    .await
+    .unwrap());
+    assert_eq!(live(&admin, &agent, &m1b).await, 1);
+
     // ② 아무도 안 쥠 — 기본 규칙은 막지 않고, `not_held` 를 켠 규칙은 풀로 알린 기기만 막는다.
     let m2 = called(&admin, &ch, &human, &agent, "1 minute").await;
     let w2 = open_work(&admin, &ch, &m2, &m2, &agent).await;

@@ -424,29 +424,27 @@ const CLAIM_BASIS_SCRIPT: &str = "Records only - no lease is refused or changed.
 If a device that runs the test agent as a pool agent is available, make at least one of the calls land there so a `held` line can be compared with the others. \
 Only lines whose read succeeded (`read = true`) count - a `read_failed` line does not. After closing, read the `lease.claim_basis` lines of the test agent: none should be `read_failed`.";
 
-/// C3(`HARKROOM_CLAIM_BASIS=enforce`)의 통과 조건 — 시험 계정의 부름에서 ① 줄을 쥔 기기에는 임대가 나갔고
-/// (`verdict = held` — 낸 임대의 줄) ② 줄을 안 쥔 기기의 물음은 거절됐다([`super::claim_basis::REFUSED_FIELD`] `= true` — 거절한
-/// 물음의 줄). 둘 다 봐야 「막기만 하고 쥔 쪽은 그대로 돈다」가 선다. 거절 줄은 러너가 되묻는 동안 1분에 한 번이다.
-const CLAIM_BASIS_ENFORCE: &[Criterion] = &[
-    Criterion {
-        name: "lease_issued_to_the_device_holding_the_line",
-        kind: super::claim_basis::KIND_CLAIM_BASIS,
-        detail: Some(("verdict", "held")),
-        min: 1,
-    },
-    Criterion {
-        name: "lease_refused_without_the_line",
-        kind: super::claim_basis::KIND_CLAIM_BASIS,
-        detail: Some((super::claim_basis::REFUSED_FIELD, "true")),
-        min: 1,
-    },
-];
+/// C3(`HARKROOM_CLAIM_BASIS=enforce`)의 통과 조건 — 시험 계정의 부름에서 줄을 쥔 기기에 임대가 나갔다(`verdict = held` — 낸 임대의
+/// 줄, 시험 값이 적용된 표지가 있는 것만). 「켜도 쥔 쪽은 그대로 돈다」를 실기기로 본다.
+///
+/// 거절 줄([`super::claim_basis::REFUSED_FIELD`] `= true`)은 조건이 **아니다**: 러너는 턴 임대를 묻기 전에 스레드 임대를 먼저 잡고,
+/// 다른 러너가 그 스레드를 쥐고 있으면 턴 임대를 묻지 않는다 — 줄을 안 쥔 기기의 물음은 정상 흐름에서 이 문지기에 닿지 않는다
+/// (앞 문이 뚫렸을 때만 걸리는 둘째 문이다). 실기기로 만들 수 없는 조건을 두면 시험이 기한으로만 끝난다. 거절 길은 DB 시험이 본다:
+/// `tests/turn_lease.rs` 의 `claim_gate_refuses_without_the_line_and_never_opens`(거절·임대 행 없음·쥔 기기는 발급·줄이 풀리면 발급).
+const CLAIM_BASIS_ENFORCE: &[Criterion] = &[Criterion {
+    name: "lease_issued_to_the_device_holding_the_line",
+    kind: super::claim_basis::KIND_CLAIM_BASIS,
+    detail: Some(("verdict", "held")),
+    min: 1,
+}];
 
-const CLAIM_BASIS_ENFORCE_SCRIPT: &str = "Refuses turn leases for the test agent only. Needs two devices that both run the test agent: one as a pool agent (it claims the work line), \
-and a second one that also receives the call (for example a resident runner). Read the server's refusal rules first (`HARKROOM_CLAIM_BASIS_REFUSE`, default `other_live`). \
-1) Call the test agent once in a new test thread with a task that keeps the turn running for three minutes. The pool device claims the line and must get its lease (`verdict = held`). \
-2) While that turn runs, the second device asks for a lease for the same call and must be refused (`refused = true`, `reason = other_live`) - it waits without a failure post. \
-Exactly one turn must run and one answer must be posted. If the second device runs a turn too, or a failure post appears, the trial failed even if both lines are present - close it as failed.";
+const CLAIM_BASIS_ENFORCE_SCRIPT: &str = "Refuses turn leases for the test agent only. Needs one device that runs the test agent as a pool agent (it claims the work line). \
+Read the server's refusal rules first (`HARKROOM_CLAIM_BASIS_REFUSE`, default `other_live`). \
+1) Call the test agent in a new test thread with a one-line task. The pool device claims the line and must get its lease (`verdict = held`). \
+If another device took the call first (no `held` line), call again in a new thread - a line that is not `held` fills nothing. \
+2) Read the thread: exactly one turn must run and one answer must be posted for each call, with no failure post. If a call ran twice or a failure post appears, close the trial as failed. \
+The refusal itself is not part of this trial: a runner that does not hold the thread never asks for a turn lease, so a refused line cannot be produced by calling the agent. \
+That path is covered by the server's database tests.";
 
 /// V8(`HARKROOM_DELEGATION_QUEUE=on`)의 통과 조건 — 시험 계정이 담당인 의무에서 ① 단계가 다른 새 부름이 앞 의무를 **열어 뒀고**
 /// (`detail.queue = kept`) ② 같은 단계의 새 부름은 앞 의무를 **대체했다**(`replaced`). 둘 다 봐야 「같은 단계일 때만 대체」가 선다.
@@ -819,7 +817,7 @@ pub const SPECS: &[Spec] = &[
         deadline_secs: DEFAULT_DEADLINE_SECS,
         script: CLAIM_BASIS_SCRIPT,
     },
-    // 기기 둘을 맞추는 데 사람 손이 든다.
+    // 풀 기기가 줄을 쥔 부름이 나올 때까지 되풀이할 수 있게 길게 둔다.
     Spec {
         key: switches::CLAIM_BASIS.key,
         target: "enforce",
