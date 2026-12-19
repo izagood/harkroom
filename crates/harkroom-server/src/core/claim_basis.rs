@@ -521,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn refused_event_is_marked_and_counted_by_the_enforce_spec() {
+    fn refused_event_is_marked_and_never_fills_the_enforce_spec() {
         let r = Refused {
             reason: "other_live",
             other_live: true,
@@ -545,9 +545,12 @@ mod tests {
             crate::core::switch_trial::spec_for(crate::core::switches::CLAIM_BASIS.key, "enforce")
                 .expect("spec")
                 .criteria;
-        assert_eq!(c.len(), 2);
-        assert!(c.iter().any(|c| c.detail == Some((REFUSED_FIELD, "true"))));
-        assert!(c.iter().any(|c| c.detail == Some(("verdict", "held"))));
+        // 통과 조건은 「쥔 기기에 낸 임대」 하나다 — 거절 줄은 조건이 아니고(실기기 정상 흐름에서 못 만든다), 갈래가 `held` 가
+        // 아니라서 그 조건을 채우지도 않는다.
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].detail, Some(("verdict", "held")));
+        assert!(c.iter().all(|c| c.detail != Some((REFUSED_FIELD, "true"))));
+        assert_ne!(e.detail.as_ref().unwrap()["verdict"], "held");
     }
 
     #[test]
