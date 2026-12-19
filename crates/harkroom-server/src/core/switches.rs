@@ -350,7 +350,20 @@ pub const REGISTRY: &[Switch] = &[
     NO_AGENT_REPLY_WAKE,
     NO_AGENT_DM_WAKE,
     LIGHT_WORK,
+    DELEGATION_CLOSE_BY_ID,
 ];
+
+/// V8 덧붙임 — 닫기를 찍힌 위임 id 로(`delegation_shadow::plan_close`). `on` 이면 에이전트의 글이 의무를 닫는 두 자리(결과 글 ·
+/// 닫는 조건이 `reply` 인 의무의 첫 답글)에서, 이 턴을 깨운 글에 찍힌 위임이 작성자가 담당인 **열린 의무 하나**를 주면 그 의무만 닫는다.
+/// 찍힌 값이 없거나 믿을 수 없으면 옛 고르기 그대로다. 닫히는 것은 옛 길이 닫던 의무이거나 그 턴이 실제로 받은 의무 하나뿐이라
+/// 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 다음 글부터 옛 고르기로 돌아간다(열려 남은 의무는 위임자가 닫는다).
+/// 찍힌 값을 읽는 권한은 [`DELEGATION_THREAD`] 의 것을 같이 쓴다 — 그 권한이 확인되지 않았으면 켜도 돌지 않는다. 주체는 글 작성자(담당)다.
+pub const DELEGATION_CLOSE_BY_ID: Switch = Switch {
+    key: "HARKROOM_DELEGATION_CLOSE_BY_ID",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
 
 /// 키로 등록부 줄을 찾는다.
 pub fn find(key: &str) -> Option<&'static Switch> {
@@ -602,7 +615,12 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 26);
+        assert_eq!(REGISTRY.len(), 27);
+        assert_eq!(
+            DELEGATION_CLOSE_BY_ID.key,
+            "HARKROOM_DELEGATION_CLOSE_BY_ID"
+        );
+        assert_eq!(DELEGATION_CLOSE_BY_ID.default, "off");
         assert_eq!(LIGHT_WORK.key, "HARKROOM_LIGHT_WORK");
         assert_eq!(LIGHT_WORK.default, "off");
         assert_eq!(LIGHT_WORK.grade, Grade::Auto);
