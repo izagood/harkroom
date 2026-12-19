@@ -1352,7 +1352,8 @@ pub(crate) async fn post_tx(
                     }
                     None => None,
                 };
-                let picked = if waits_for_pieces(closed_cause, &duties) {
+                let waits = waits_for_pieces(closed_cause, &duties);
+                let picked = if waits {
                     Vec::new()
                 } else {
                     let cause_other_duty = cause_blocks_only(closed_cause, failure);
@@ -1372,8 +1373,9 @@ pub(crate) async fn post_tx(
                     .await;
                 }
                 // s75 — 닫기를 찍힌 위임 id 로(스위치 `HARKROOM_DELEGATION_CLOSE_BY_ID`, 에이전트 글만). 찍힌 값이 작성자가 담당인
-                // 열린 의무 하나를 주면 그 의무만 닫는다. 아니면 위 고르기 그대로다.
-                let by_id = if author_is_agent {
+                // 열린 의무 하나를 주면 그 의무만 닫는다. 아니면 위 고르기 그대로다. 남은 조각을 기다리는 턴(`waits_for_pieces`)은
+                // 찍힌 값을 읽지 않는다 — 그 턴은 아무것도 닫지 않는다는 약속이 찍힌 값보다 앞선다.
+                let by_id = if author_is_agent && !waits {
                     super::delegation_shadow::plan_close(
                         &mut tx,
                         author,
