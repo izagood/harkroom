@@ -1352,7 +1352,8 @@ pub(crate) async fn post_tx(
                     }
                     None => None,
                 };
-                let picked = if waits_for_pieces(closed_cause, &duties) {
+                let waits = waits_for_pieces(closed_cause, &duties);
+                let picked = if waits {
                     Vec::new()
                 } else {
                     let cause_other_duty = cause_blocks_only(closed_cause, failure);
@@ -1371,7 +1372,29 @@ pub(crate) async fn post_tx(
                     )
                     .await;
                 }
-                picked
+                // s75 — 닫기를 찍힌 위임 id 로(스위치 `HARKROOM_DELEGATION_CLOSE_BY_ID`, 에이전트 글만). 찍힌 값이 작성자가 담당인
+                // 열린 의무 하나를 주면 그 의무만 닫는다. 아니면 위 고르기 그대로다. 남은 조각을 기다리는 턴(`waits_for_pieces`)은
+                // 찍힌 값을 읽지 않는다 — 그 턴은 아무것도 닫지 않는다는 약속이 찍힌 값보다 앞선다.
+                let by_id = if author_is_agent && !waits {
+                    super::delegation_shadow::plan_close(
+                        &mut tx,
+                        author,
+                        woke_by,
+                        channel,
+                        r,
+                        false,
+                        &open,
+                        origin.result_step,
+                        picked.len(),
+                    )
+                    .await
+                } else {
+                    None
+                };
+                match by_id {
+                    Some(d) => vec![d],
+                    None => picked,
+                }
             };
             had_open = !open.is_empty();
             for d in open {
@@ -1407,6 +1430,31 @@ pub(crate) async fn post_tx(
                 .bind(r)
                 .fetch_all(&mut *tx)
                 .await?;
+            // s75 — 이 턴을 깨운 글에 찍힌 위임이 그 열린 `reply` 의무 가운데 하나면 그것만 닫는다(같은 스레드의 다른 물음은 열린 채
+            // 남아 저마다의 답글이 닫는다). 스위치가 꺼져 있거나 찍힌 값이 그 가운데 없으면 예전처럼 전부 닫는다.
+            let open = if open.is_empty() {
+                open
+            } else {
+                let cause = origin
+                    .chain_cause
+                    .filter(|c| crate::core::msg_read::is_uuid(c));
+                match super::delegation_shadow::plan_close(
+                    &mut tx,
+                    author,
+                    cause,
+                    channel,
+                    r,
+                    true,
+                    &open,
+                    None,
+                    open.len(),
+                )
+                .await
+                {
+                    Some(d) => vec![d],
+                    None => open,
+                }
+            };
             let (item, outcome) = if on {
                 (&s.close_item_v2, "reported")
             } else {

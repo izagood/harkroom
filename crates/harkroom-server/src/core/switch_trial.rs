@@ -552,6 +552,31 @@ const LIGHT_WORK_ON: &[Criterion] = &[
 
 const LIGHT_WORK_SCRIPT: &str = "Before opening: message routing to work rows is on in this deployment and root work rows close at turn end. A row is only made in a thread where the test agent holds no open work, so use new test threads. 1) In a new test thread, call the test agent with nothing expected back (a notify call) and tell it to end its turn without posting: a light row is made for the call. By eye: that row is closed once the turn ends and the test agent is not called again in that thread. 2) In a second new test thread, call the test agent the same way and tell it, in one turn, to schedule a wake for itself in that thread two minutes ahead and then post a report. The report closes its work in that thread; when the wake rings there is no open work, so a light row is made for the wake. 3) By eye: in a thread where the test agent already holds open work, a notify call makes no second row. A wake that rings while the agent still holds open work in the thread fills nothing.";
 
+/// s75(`HARKROOM_DELEGATION_CLOSE_BY_ID=on`)의 통과 조건 — 시험 계정이 담당인 의무에서 ① 닫는 조건이 `reply` 인 의무가 찍힌 위임 id 로
+/// 하나만 닫혔고(`detail.path = reply_one`) ② 결과 글이 찍힌 위임 id 로 하나만 닫았다(`close_one`). 같은 스레드의 다른 의무가
+/// 열린 채 남았는가는 눈으로 본다([`super::delegation_shadow::plan_close`]).
+const DELEGATION_CLOSE_BY_ID_ON: &[Criterion] = &[
+    Criterion {
+        name: "reply_duty_closed_by_stamped_id",
+        kind: super::delegation_shadow::KIND_CLOSE_BY_ID,
+        detail: Some(("path", "reply_one")),
+        min: 1,
+    },
+    Criterion {
+        name: "result_post_closed_by_stamped_id",
+        kind: super::delegation_shadow::KIND_CLOSE_BY_ID,
+        detail: Some(("path", "close_one")),
+        min: 1,
+    },
+];
+
+const DELEGATION_CLOSE_BY_ID_SCRIPT: &str = "Before opening: the server log must show the delegation thread read is ready (without its grants nothing is read and the trial cannot pass). \
+The test agent is the assignee - the callers are other agents that may call it. Use a new test thread. \
+1) Two different agents each ask the test agent a question in that thread, expecting a reply, close together. The test agent answers each in its own turn. \
+By eye: the first answer closes only the question that woke that turn and the other question stays open until its own answer. \
+2) Hand the test agent a task in the same thread expecting a report, and have it post a report. By eye: only that duty is closed. \
+A post from a turn with no stamped duty falls back to the earlier matching and fills nothing.";
+
 /// N3 나머지(`HARKROOM_TIER_WAIT_QUIET=on`)의 통과 조건 — 시험 계정의 부름 하나가 단계 기다림 답을 `quietWait` 와 함께 12분 넘게
 /// 받았다([`super::turn_lease_routes::tier_wait_event`] 의 `outcome = quiet`, 같은 부름에 1분에 한 줄). 옛 길의 러너는 8분에 물음을
 /// 그치므로 한 부름으로는 9줄을 넘지 못한다 — 12줄은 러너가 8분 상한을 타지 않았다는 뜻이다. 실패 글이 없었는지는 눈으로 본다.
@@ -859,6 +884,13 @@ pub const SPECS: &[Spec] = &[
         criteria: LIGHT_WORK_ON,
         deadline_secs: DEFAULT_DEADLINE_SECS,
         script: LIGHT_WORK_SCRIPT,
+    },
+    Spec {
+        key: switches::DELEGATION_CLOSE_BY_ID.key,
+        target: "on",
+        criteria: DELEGATION_CLOSE_BY_ID_ON,
+        deadline_secs: DEFAULT_DEADLINE_SECS,
+        script: DELEGATION_CLOSE_BY_ID_SCRIPT,
     },
     // 등급이 카드다 — 통과해도 저절로 켜지지 않고 `needs_card` 로 닫힌다.
     Spec {

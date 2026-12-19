@@ -512,6 +512,106 @@ pub async fn plan_update(
     })
 }
 
+/// 닫기를 찍힌 위임 id 로 고른 한 건 — `ref_id` 는 찍힌 위임 id(있을 때), `detail.path`([`close_path`])·`detail.old`(옛 고르기가
+/// 닫았을 의무 수)·돌아갔으면 `detail.back`(까닭 낱말).
+pub const KIND_CLOSE_BY_ID: &str = "delegation.close_by_id";
+
+/// 닫기 자리에서 찍힌 값을 쓰는가와, 그 값이 시험 범위 줄에서 왔는가(스위치 [`super::switches::DELEGATION_CLOSE_BY_ID`]).
+/// 읽기 권한([`READ_PRIVILEGES`])이 확인되지 않았으면 꺼짐이다.
+pub fn close_by_id_for(agent: &str) -> (bool, bool) {
+    if !READY.load(Ordering::Relaxed) {
+        return (false, false);
+    }
+    let r = super::switches::read_traced(&super::switches::DELEGATION_CLOSE_BY_ID, Some(agent));
+    (r.value == "on", r.trial)
+}
+
+/// 닫기 자리 — 찍힌 값이 작성자가 담당인 **열린 의무 하나**를 주면 그 위임 id, 아니면 옛 고르기로 돌아가는 까닭(순수).
+/// `open` 은 이 자리에서 닫을 수 있는 열린 의무들(결과 글이면 그 스레드의 열린 의무, 첫 답글이면 닫는 조건이 `reply` 인 것),
+/// `step` 은 결과 글이 가리킨 계획 단계다. 찍힌 위임의 위임자가 작성자면(자기 조각·결말로 깬 턴) 옛 고르기가 조각 규칙을 그대로 본다.
+/// 찍힌 의무가 `open` 밖이면(`other_duty` — 그 턴이 받은 의무가 이 자리에서 닫는 종류가 아니다) 옛 고르기 그대로다.
+pub fn pick_close(
+    stamp: &Stamp,
+    author: &str,
+    open: &[String],
+    step: Option<&str>,
+) -> Result<String, Verdict> {
+    let t = match stamp {
+        Stamp::NoCause => return Err("no_cause"),
+        Stamp::Null => return Err("null"),
+        Stamp::Many => return Err("many"),
+        Stamp::Known(t) => t,
+    };
+    c1(t, Point::Close)?;
+    if t.lead.eq_ignore_ascii_case(author) {
+        return Err(if t.is_delegate {
+            "own_piece"
+        } else {
+            "lead_turn"
+        });
+    }
+    if !t.is_delegate {
+        return Err("c1_role");
+    }
+    if step.is_some() && t.step.as_deref() != step {
+        return Err("step");
+    }
+    if !open.iter().any(|o| o.eq_ignore_ascii_case(&t.id)) {
+        return Err("other_duty");
+    }
+    Ok(t.id.clone())
+}
+
+/// 측정 줄의 `detail.path` — 자리(`reply` 첫 답글 · `close` 결과 글)와 골랐는가(`one`)·돌아갔는가(`back`).
+pub fn close_path(reply: bool, picked: bool) -> &'static str {
+    match (reply, picked) {
+        (true, true) => "reply_one",
+        (true, false) => "reply_back",
+        (false, true) => "close_one",
+        (false, false) => "close_back",
+    }
+}
+
+/// 닫기 자리에서 찍힌 값을 읽어 고른다 — 찍힌 의무 하나를 주면 `Some(그 위임 id)`(부르는 쪽은 그것만 닫는다), 꺼져 있거나 읽기가
+/// 실패했거나 돌아가면 `None`(옛 고르기 그대로). 켜져 있을 때는 고르든 돌아가든 측정 한 줄을 남긴다. `old` 는 옛 고르기가 닫았을 수다.
+#[allow(clippy::too_many_arguments)]
+pub async fn plan_close(
+    conn: &mut PgConnection,
+    agent: &str,
+    cause: Option<&str>,
+    channel: &str,
+    anchor: &str,
+    reply: bool,
+    open: &[String],
+    step: Option<&str>,
+    old: usize,
+) -> Option<String> {
+    let (on, trial) = close_by_id_for(agent);
+    if !on {
+        return None;
+    }
+    let stamp = read(conn, agent, cause).await?;
+    let pick = pick_close(&stamp, agent, open, step);
+    let ref_id = match &stamp {
+        Stamp::Known(t) => Some(t.id.clone()),
+        _ => None,
+    };
+    let mut detail = json!({ "path": close_path(reply, pick.is_ok()), "old": old });
+    if let (Err(v), Some(d)) = (&pick, detail.as_object_mut()) {
+        d.insert("back".to_owned(), json!(v));
+    }
+    super::measure::record(super::measure::Event {
+        kind: KIND_CLOSE_BY_ID,
+        account_id: Some(agent.to_owned()),
+        channel_id: Some(channel.to_owned()),
+        thread_root_id: Some(anchor.to_owned()),
+        ref_id,
+        value: None,
+        detail: Some(with_trial(detail, trial)),
+    });
+    pick.ok()
+}
+
 /// 좁힌 표시 — 옛 「대기 중 update」 문장 뒤에 붙인다(`$4` 찍힌 의무). 옛 조건에 AND 로만 더하므로 표시되는 줄은 옛 집합 안이다.
 pub const NARROW_SUFFIX: &str = " and i.delegation_id = $4::uuid";
 
