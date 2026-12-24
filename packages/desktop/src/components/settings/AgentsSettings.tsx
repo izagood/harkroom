@@ -573,6 +573,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   });
   const creating = draft !== null && !selected;
   const { shared, reload: reloadShared, adopt: adoptShared } = useSharedReceive(selected);
+  /** 받기를 바꿔 멈출 비밀 허락을 세는 중 — 다 셀 때까지 저장하지 않는다. */
+  const [countingGrants, setCountingGrants] = useState(false);
   // [API key] 를 고를 때만 읽는다(API 키만 되는 하네스는 처음부터) — 계정 풀로 만드는 대부분은 비밀 목록을 부르지 않는다.
   const needsLaneSecrets = creating && (createLane.mode === 'apiKey' || LANE_ONLY_HARNESSES.includes(draft?.harness ?? ''));
   useEffect(() => {
@@ -1511,6 +1513,11 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
       setError(t('agents.shared.ownerToo'));
       return false;
     }
+    // 저장 바의 단추는 잠겨 있다. 떠날 때 묻는 창의 「저장」이 여기로 온다.
+    if (countingGrants) {
+      setError(t('agents.shared.counting'));
+      return false;
+    }
     setBusy(true);
     try {
       const { ownerAccountId, ...config } = configPatch(draft);
@@ -2353,6 +2360,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     onChange={(next) => setDraft({ ...draft, sharedInstructions: next })}
                     definitionChanged={draft.instructions !== selected.instructions || draft.harness !== selected.harness
                       || draft.workingDir !== (selected.workingDir ?? '')}
+                    onCounting={setCountingGrants}
+                    onNewer={adoptShared}
                     {...(onOpenSection ? { onOpenShared: () => guardLeave(() => onOpenSection('shared-instructions')) } : {})}
                   />
                 )}
@@ -3454,7 +3463,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               )}
               <Button
                 variant="primary"
-                disabled={busy || draft === null}
+                disabled={busy || draft === null || (selected !== null && countingGrants)}
+                ariaBusy={selected !== null && countingGrants}
                 onClick={() => void (selected ? saveAll() : submit())}
               >
                 {selected ? t('agents.detail.save') : t('agents.detail.submitNew')}

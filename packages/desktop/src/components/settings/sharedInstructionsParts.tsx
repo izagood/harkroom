@@ -75,6 +75,20 @@ export function SharedText({ body, testId }: { body: string; testId?: string }) 
   );
 }
 
+/** 접힘 화살표. 글자 ▸/▾ 는 글꼴에 따라 점처럼 작아, 글자 크기만 한 SVG 를 돌려 쓴다(펼침 = 아래로). */
+export function FoldChevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      data-open={open}
+      viewBox="0 0 12 12"
+      className={`mr-1.5 inline-block h-[1.1em] w-[1.1em] align-[-0.15em] text-fg-muted transition-transform ${open ? 'rotate-90' : ''}`}
+    >
+      <path d="M4 1.5 8.5 6 4 10.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 /** 접어 둔 전문. 처음 받는 에이전트에게는 바뀐 줄이 아니라 글 전체가 새 글이라, 확인 창에서 펼쳐 읽게 한다. */
 export function FullText({ body }: { body: string }) {
   const t = useT();
@@ -89,7 +103,7 @@ export function FullText({ body }: { body: string }) {
         className="w-full px-3 py-1.5 text-left text-meta font-medium text-fg"
         onClick={() => setOpen(!open)}
       >
-        <span aria-hidden className="mr-1.5 inline-block w-2 text-fg-subtle">{open ? '▾' : '▸'}</span>
+        <FoldChevron open={open} />
         {t('sharedIns.apply.fullText')}
       </button>
       <div id={id}>{open && <SharedText testId="shared-full-body" body={body} />}</div>

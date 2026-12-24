@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useState } from 'react';
 import type { AgentView } from '@harkroom/shared';
 import {
-  canSwitchReceive, type SharedInstructionsView, type SharedPreview, type SharedReceiver, type SharedRevision,
+  canSwitchReceive, conflictOf, type SharedInstructionsView, type SharedPreview, type SharedReceiver, type SharedRevision,
 } from '../../lib/sharedInstructions';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { useLocale, useT } from '../../i18n/useT';
 import { Switch } from './primitives';
-import { GrantImpact, Notice, SharedText } from './sharedInstructionsParts';
+import { FoldChevron, GrantImpact, Notice, SharedText } from './sharedInstructionsParts';
 
 export interface SharedReceive {
   view: SharedInstructionsView;
@@ -46,13 +46,17 @@ export function useSharedReceive(agent: AgentView | null): {
  * 지시문 칸 위의 「공통 지시문 받기」. 스위치는 **초안**이다 — 지시문과 같은 저장 단추로 한 요청에 간다.
  * 함께 실리는 글은 여기서 읽기만 한다. 에이전트 지시문 칸에는 섞지 않는다.
  */
-export function SharedReceiveBox({ agent, shared, value, onChange, definitionChanged, onOpenShared }: {
+export function SharedReceiveBox({ agent, shared, value, onChange, definitionChanged, onCounting, onNewer, onOpenShared }: {
   agent: AgentView; shared: SharedReceive;
   /** 초안의 값. null 은 「아직 안 정함」이고, 그때 실제로 받는지는 서버가 알려 준 `row.receives` 다. */
   value: boolean | null;
   onChange: (next: boolean | null) => void;
   /** 지시문·하네스처럼 비밀 허락을 더 엄격히 멈추는 칸도 함께 바뀌는가. */
   definitionChanged: boolean;
+  /** 멈출 비밀 허락을 세는 중인가. 세는 동안에는 저장을 막는다 — 수를 보고 저장하게 한다. */
+  onCounting: (counting: boolean) => void;
+  /** 세는 사이 새 판이 저장됐다. */
+  onNewer: (current: SharedRevision) => void;
   onOpenShared?: () => void;
 }) {
   const t = useT();
@@ -66,11 +70,13 @@ export function SharedReceiveBox({ agent, shared, value, onChange, definitionCha
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<SharedPreview | null>(null);
   const [previewFailed, setPreviewFailed] = useState(false);
+  const [newer, setNewer] = useState<number | null>(null);
   const textId = useId();
   const { revision, body } = view.current;
 
-  // 켜면 이 에이전트에게는 전부 새 글이다 — 펼쳐서 보인 채로 저장하게 한다.
-  useEffect(() => { setOpen(changed && on); }, [changed, on, agent.id]);
+  // 켜면 이 에이전트에게는 전부 새 글이다 — 펼쳐서 보인 채로 저장하게 한다. 그 사이 판이 바뀌면 접어 뒀어도 새 글을 다시 편다.
+  useLayoutEffect(() => { setOpen(changed && on); }, [changed, on, revision, agent.id]);
+  useEffect(() => { setNewer(null); }, [changed, on, agent.id]);
   useEffect(() => {
     setPreview(null);
     setPreviewFailed(false);
@@ -78,12 +84,26 @@ export function SharedReceiveBox({ agent, shared, value, onChange, definitionCha
     let live = true;
     getController().previewSharedInstructions(revision, { receivers: [{ agentId: agent.id, receive: on }] })
       .then((p) => { if (live) setPreview(p); })
-      .catch(() => { if (live) setPreviewFailed(true); });
+      .catch((e: unknown) => {
+        if (!live) return;
+        const current = conflictOf(e)?.current;
+        if (current && current.revision !== revision) {
+          setNewer(current.revision);
+          onNewer(current);
+        } else setPreviewFailed(true);
+      });
     return () => { live = false; };
-  }, [changed, on, revision, agent.id]);
+  }, [changed, on, revision, agent.id, onNewer]);
+  const counting = changed && preview === null && !previewFailed;
+  useLayoutEffect(() => {
+    onCounting(counting);
+    return () => onCounting(false);
+  }, [counting, onCounting]);
 
   // 저장하지 않은 스위치를 제자리로 돌리는 것은 권한과 상관없이 된다.
   const locked = !changed && !canSwitchReceive(me, agent.ownerAccountId, !on);
+  // 남의 에이전트를 끄면 저장한 뒤에는 내가 되켤 수 없다.
+  const oneWay = changed && !on && !canSwitchReceive(me, agent.ownerAccountId, true);
   const grants = preview ? preview.grantsKept + preview.grantsSuspended : 0;
   return (
     <section data-testid="shared-receive" className="divide-y divide-border rounded-row border border-border">
@@ -105,6 +125,9 @@ export function SharedReceiveBox({ agent, shared, value, onChange, definitionCha
       </div>
       {on && (
         <div>
+          {changed && newer === revision && (
+            <p role="status" data-testid="shared-newer" className="px-3 pt-2 text-meta text-warning">! {t('agents.shared.changed', { n: revision })}</p>
+          )}
           <div className="flex items-center gap-3 px-3 py-2 text-meta">
             <button
               type="button"
@@ -113,7 +136,7 @@ export function SharedReceiveBox({ agent, shared, value, onChange, definitionCha
               className="min-w-0 flex-1 text-left font-medium text-fg"
               onClick={() => setOpen(!open)}
             >
-              <span aria-hidden className="mr-1.5 inline-block w-2 text-fg-subtle">{open ? '▾' : '▸'}</span>
+              <FoldChevron open={open} />
               {body === '' ? t('sharedIns.empty.title')
                 : t(changed ? 'agents.shared.willSend' : 'agents.shared.sending', { n: revision, length: body.length.toLocaleString(locale) })}
             </button>
@@ -124,8 +147,10 @@ export function SharedReceiveBox({ agent, shared, value, onChange, definitionCha
           <div id={textId}>{open && body !== '' && <SharedText testId="shared-receive-body" body={body} />}</div>
         </div>
       )}
-      {changed && (previewFailed || grants > 0) && (
+      {changed && (oneWay || counting || previewFailed || grants > 0) && (
         <div className="flex flex-col gap-2 px-3 py-2">
+          {oneWay && <p data-testid="shared-one-way" className="text-meta text-warning">! {t('agents.shared.oneWay')}</p>}
+          {counting && <p role="status" data-testid="shared-counting" className="text-meta text-fg-muted">{t('agents.shared.counting')}</p>}
           {previewFailed && <p className="text-meta text-warning">! {t('agents.shared.previewFailed')}</p>}
           {preview && (definitionChanged
             ? <Notice tone="warning" testId="shared-strict"><b className="font-semibold">! {t('agents.shared.strict', { count: grants })}</b> {t('agents.shared.strictWhy')}</Notice>

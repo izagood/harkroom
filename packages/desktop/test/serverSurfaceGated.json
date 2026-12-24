@@ -29,7 +29,7 @@
   "GET /invites": "0.4.276",
   "GET /settings/memory-cleanup": "0.5.87",
   "GET /shared-instructions": "0.5.590",
-  "GET /shared-instructions/receivers": "0.5.590",
+  "GET /shared-instructions/receivers": "0.5.597",
   "GET /shared-instructions/revisions": "0.5.590",
   "GET /shared-instructions/revisions/:p": "0.5.590",
   "GET /threads/:p/continuation": "0.5.517",
@@ -52,7 +52,7 @@
   "POST /messages/:p/ui-check": "0.5.202",
   "POST /messages/previews": "0.5.462",
   "POST /secrets/:p/grants/:p/reapprove": "0.4.202",
-  "POST /shared-instructions/preview": "0.5.590",
+  "POST /shared-instructions/preview": "0.5.597",
   "POST /shared-instructions/revert": "0.5.590",
   "POST /threads/:p/continuation": "0.5.517",
   "PUT /accounts/agents/:p/allowed-operators/:p": "0.5.230",
@@ -66,5 +66,5 @@
   "PUT /exec/agents/:p/keys/:p/value": "0.5.327",
   "PUT /settings/memory-cleanup": "0.5.87",
   "PUT /shared-instructions": "0.5.590",
-  "PUT /shared-instructions/receivers": "0.5.590"
+  "PUT /shared-instructions/receivers": "0.5.597"
 }
