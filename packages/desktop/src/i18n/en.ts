@@ -389,10 +389,6 @@ export const en = {
   'providerAccounts.displayOnly': 'Account switching for this provider is not managed here yet.',
   'providerAccounts.opencode.description': 'Runners use OpenCode with its own login on this device.',
   'providerAccounts.opencode.system': 'Uses your OpenCode login. Run `opencode auth login` in a terminal to change it.',
-  'providerAccounts.cursor.description': 'Shown for reference. Cursor is not an agent harness in Harkroom yet.',
-  'providerAccounts.cursor.system': 'Uses your Cursor app login.',
-  'providerAccounts.cursor.note': 'Nothing here affects runners. Check plan usage on the Cursor dashboard.',
-  'providerAccounts.cursor.dashboard': 'Open Cursor dashboard',
   // ---------------------------------------------------------------------------
   // common — **두 화면 이상이 실제로 부르는 것만** 온다. 미리 올려 두지 않는다.
   // ---------------------------------------------------------------------------
@@ -1065,7 +1061,6 @@ export const en = {
   // | 기억 | `Memory` | 화면이 이미 `기억 (memory)` 로 원어를 병기하고 있었다 — 영어에서는 그 병기가 같은 말의 반복이라 하나로 둔다 |
   // | 두기 | `Keep it` | 지우기 확인의 반대짝이다. `Cancel` 은 **무엇이 남는지**를 안 말한다 — 여기서 사람이 고르는 것은 '취소'가 아니라 '그 기억을 남긴다'다 |
   // | 뒤처진 러너 전체 재기동 | `Restart all outdated runners ({count})` | `Outdated` 는 위 표(`뒤처짐`)에서 이미 정한 낱말이다. 개수를 이름에 넣는 이유는 원래 주석이 적었다 — **개수가 곧 영향 범위**다 |
-  // | 지원 예정 | `planned` | `not supported` 가 아니다. 원래 주석이 가른 그대로다: *"없는 것은 사용자의 CLI 가 아니라 harkroom 의 구현이므로 '설치 안 됨'이 아니라 '지원 예정'이다"* |
   // | attach | `attach` | **번역하지 않는다.** 사람이 터미널에서 실제로 하는 조작의 이름이고, 이 제품의 고유어다(`admin`·`PAT`·`harness` 와 같다) |
   //
   // ## 사전에 **안** 넣은 것 — 각각 이유가 다르다
@@ -1641,7 +1636,6 @@ export const en = {
   /** 아직 못 돌리는 harness. **`not supported` 가 아니다** — 없는 것은 harkroom 의 구현이다. */
   /** 계정 풀 표면이 없는 하네스. **`not supported` 가 아니다** — 그 하네스는 계정 하나로 돈다. */
   'agents.run.poolNotForHarness': 'This agent runs on {harness}, which has no account pools — it uses the single account that harness is logged into.',
-  'agents.run.harnessPlanned': '{harness} (planned)',
   'agents.run.harnessOff': '{harness} (off)',
   'agents.model.custom': 'Enter a name…',
   'agents.model.listUnknown': 'Could not get this harness\'s model list from the operator running it — type the exact model name.',

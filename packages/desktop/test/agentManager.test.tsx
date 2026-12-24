@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
-import type { AgentConfig, AgentDefaults, AgentView, PatView } from '@harkroom/shared';
+import { RUNNABLE_HARNESSES, type AgentConfig, type AgentDefaults, type AgentView, type PatView } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { translator } from '../src/i18n';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -112,39 +112,45 @@ describe('AgentsSettings', () => {
     expect(c.createAgent).not.toHaveBeenCalled();
   });
 
-  // harkroom 가 실행할 수 없는 harness 를 고를 수 있으면 안 된다. 없는 것은 사용자의 CLI 가
-  // 아니라 harkroom 의 구현이므로 '지원 예정'이라고 적는다.
+  // 고를 수 없는 harness 는 흐리게도 보이지 않는다(소유자 결정 2026-12-24).
   it('offers only the harness harkroom can actually run', async () => {
     fakeController();
     render(<AgentsSettings />);
     // Task 15: 그리드가 먼저 뜬다 — 폼은 `+` 를 눌러야 열린다.
     fireEvent.click(await screen.findByTestId('agent-create'));
 
-    const options = (await screen.findByLabelText('기본 하네스')).querySelectorAll('option');
-    const enabled = [...options].filter((o) => !(o as HTMLOptionElement).disabled);
-
-    // 켜진 선택지는 정확히 RUNNABLE_HARNESSES 에서 꺼진 하네스를 뺀 것이고, 각자 자기 이름표를 단다.
-    expect(enabled.map((o) => (o as HTMLOptionElement).value)).toEqual(['claude-code', 'codex']);
-    expect(enabled.find((o) => (o as HTMLOptionElement).value === 'codex')?.textContent).toBe('codex (기본)');
-    // 지금 안 쓰는 하네스(플래그가 꺼짐)는 잠긴 채로도 서지 않는다.
-    expect([...options].some((o) => ['opencode', 'kilo', 'pi', 'omp'].includes((o as HTMLOptionElement).value))).toBe(false);
-    expect([...options].some((o) => o.textContent?.includes('지원 예정'))).toBe(true);
+    const options = [...(await screen.findByLabelText('기본 하네스')).querySelectorAll('option')];
+    expect(options.map((o) => o.value)).toEqual(['claude-code', 'codex']);
+    expect(options.map((o) => o.disabled)).toEqual([false, false]);
+    expect(options[1]!.textContent).toBe('codex (기본)');
   });
 
-  // AGENT_HARNESSES(타입이 아는 이름)와 RUNNABLE_HARNESSES(러너가 실제로 돌릴 수 있는 부분집합)가
-  // 갈라질 수 있다 — gemini 는 타입 목록에는 들어왔지만 아직 러너가 못 돌린다. 옵션 자체는 보이되
-  // disabled 여야 한다. 다음 harness 가 타입에 먼저 들어오고 UI 가 안 따라가는 재발을 막는 회귀 테스트.
-  it('shows a harness the type list knows but the runner cannot yet run — as a disabled option', async () => {
+  it('서버가 스위치를 켜면 꺼 두었던 하네스가 선택지에 돌아온다', async () => {
     fakeController();
+    useAppStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
     render(<AgentsSettings />);
-    // Task 15: 그리드가 먼저 뜬다 — 폼은 `+` 를 눌러야 열린다.
     fireEvent.click(await screen.findByTestId('agent-create'));
 
     const options = [...(await screen.findByLabelText('기본 하네스')).querySelectorAll('option')];
-    const gemini = options.find((o) => o.textContent?.includes('gemini'));
+    expect(options.map((o) => o.value)).toEqual([...RUNNABLE_HARNESSES]);
+    expect(options.some((o) => o.disabled)).toBe(false);
+  });
 
-    expect(gemini).toBeTruthy();
-    expect((gemini as HTMLOptionElement).disabled).toBe(true);
+  // 숨긴 하네스로 저장된 에이전트: 값이 「꺼짐」으로 보이고, 다른 칸만 고쳐 저장해도 하네스가 바뀌지 않는다.
+  it.each(['opencode', 'kilo', 'pi', 'omp', 'gemini'] as const)('숨긴 하네스(%s) 에이전트는 다른 칸만 저장해도 하네스가 그대로다', async (harness) => {
+    const c = fakeController([agent('rusalka', { harness, instructions: '기존 지시문' })]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+
+    const select = screen.getByLabelText('기본 하네스') as HTMLSelectElement;
+    expect(select.value).toBe(harness);
+    expect(select.selectedOptions[0]!.textContent).toBe(`${harness} (꺼짐)`);
+    expect([...select.options].map((o) => o.value)).toEqual(['claude-code', 'codex', harness]);
+
+    fireEvent.change(screen.getByLabelText('에이전트 지시문'), { target: { value: '고친 지시문' } });
+    fireEvent.click(await screen.findByRole('button', { name: '저장' }));
+    await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
+    expect(c.updateAgent.mock.calls[0]![1]).toMatchObject({ instructions: '고친 지시문', harness });
   });
 
   it('lists the agents that already exist', async () => {

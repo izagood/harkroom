@@ -14,4 +14,10 @@ describe('harnessChoices', () => {
       expect(harnessChoices(h, false).filter((c) => c.off)).toEqual([{ value: h, off: true }]);
     }
   });
+
+  it('러너가 못 돌리는 이름이 저장돼 있어도 첫 줄인 척하지 않고 남긴다', () => {
+    expect(harnessChoices('gemini', false)).toEqual([
+      { value: 'claude-code', off: false }, { value: 'codex', off: false }, { value: 'gemini', off: true },
+    ]);
+  });
 });

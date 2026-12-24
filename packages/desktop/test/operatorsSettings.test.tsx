@@ -58,6 +58,17 @@ describe('OperatorsSettings', () => {
     expect(screen.getByTestId('operator-online-op-2').textContent).toContain('끊김');
   });
 
+  it.each([false, true])('기기 능력 줄은 꺼 둔 하네스를 빼고, 켜면 보인다 (켬=%s)', async (extraHarnesses) => {
+    useAppStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses } });
+    const c = fakeController([op('op-1', 'alice-mbp', { online: true })]);
+    const ready = { installed: true, loggedIn: true };
+    c.operatorCapabilities.mockResolvedValue({ agentIds: [], harnesses: { 'claude-code': ready, codex: ready, kilo: ready } } as never);
+    render(<OperatorsSettings />);
+    const line = await screen.findByTestId('operator-caps-op-1');
+    expect(line.textContent).toContain('codex');
+    expect(line.textContent!.includes('kilo')).toBe(extraHarnesses);
+  });
+
   it('등록 코드를 발급하면 코드와 넣을 명령이 보이고, 한 번만 보인다고 말한다', async () => {
     const c = fakeController();
     render(<OperatorsSettings />);

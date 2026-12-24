@@ -85,7 +85,7 @@ export type AgentHarness = (typeof AGENT_HARNESSES)[number];
 /**
  * 지금 러너가 실제로 실행할 수 있는 harness. `AGENT_HARNESSES` 의 부분집합이다.
  * 둘이 다른 이유: 타입은 스키마·설정이 아는 이름 전체이고, 이쪽은 코드가 따라온 범위다.
- * UI 는 이 목록에 없는 것을 '지원 예정'으로 잠근다 — 없는 것을 있다고 표시하지 않는다
+ * UI 선택지는 이 목록에 없는 것을 싣지 않는다 — 없는 것을 있다고 표시하지 않는다
  * (design.md §4).
  *
  * **이 목록에 들어가는 기준은 하나다: 실물 CLI 로 첫 턴 + resume 왕복이 도는 것을 봤는가**

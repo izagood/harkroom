@@ -3,7 +3,7 @@
  * claude 전용 꽂음(코드 붙여넣기·터미널·다시 로그인·배정 문턱)은 등록부 칸에 따라 빠진다.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { HarnessAccountsSection } from './ClaudeAccountsSettings';
 import { ProviderAccountsSettings } from './ProviderAccountsSettings';
@@ -102,9 +102,6 @@ describe('ProviderAccountsSettings', () => {
     await screen.findByTestId('provider-codex');
     expect(screen.queryByTestId('provider-claude')).toBeNull();
     expect(screen.getByTestId('provider-tab-codex').getAttribute('aria-selected')).toBe('true');
-    // 등록부 밖 OpenCode·Cursor 도 탭이다.
-    fireEvent.click(screen.getByTestId('provider-tab-cursor'));
-    expect(screen.getByTestId('provider-cursor')).toBeTruthy();
   });
 
   it('옛 오퍼레이터(등록부 요청 모름)이면 claude·codex 두 탭', async () => {
@@ -118,10 +115,11 @@ describe('ProviderAccountsSettings', () => {
   it('등록부가 OpenCode 를 주면 탭은 하나뿐이고 풀 계정이 그 탭에 선다', async () => {
     const row = (harness: string) => ({ harness, runnerHarness: harness, login: 'terminal', usage: 'unknown' });
     stub([CLAUDE, CODEX, row('opencode'), KILO, row('pi'), row('omp')]);
+    useActiveStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
     render(<ProviderAccountsSettings />);
     await screen.findByTestId('provider-tab-kilo');
     const labels = screen.getAllByRole('tab').map((x) => x.textContent);
-    expect(labels).toEqual(['Claude Code', 'Codex', 'OpenCode', 'Kilo', 'Pi', 'OMP', 'Cursor']);
+    expect(labels).toEqual(['Claude Code', 'Codex', 'OpenCode', 'Kilo', 'Pi', 'OMP']);
     fireEvent.click(screen.getByTestId('provider-tab-opencode'));
     await screen.findByTestId('opencode-account-default-a1');
     expect(screen.getByTestId('opencode-account-team-b2')).toBeTruthy();
@@ -133,7 +131,15 @@ describe('ProviderAccountsSettings', () => {
     stub(undefined);
     render(<ProviderAccountsSettings />);
     await screen.findByTestId('provider-claude');
-    expect(screen.getAllByRole('tab').map((x) => x.textContent)).toEqual(['Claude Code', 'Codex', 'Cursor']);
+    expect(screen.getAllByRole('tab').map((x) => x.textContent)).toEqual(['Claude Code', 'Codex']);
+  });
+
+  it('서버에서 꺼 두었으면 오퍼레이터 등록부가 그 하네스를 줘도 탭이 없다', async () => {
+    stub([CLAUDE, CODEX, KILO]);
+    render(<ProviderAccountsSettings />);
+    await screen.findByTestId('provider-tab-codex');
+    await act(async () => {});
+    expect(screen.getAllByRole('tab').map((x) => x.textContent)).toEqual(['Claude Code', 'Codex']);
   });
 
   it('켠 서버에서 등록부에 OpenCode 가 없으면(옛 오퍼레이터) 표시만 하는 OpenCode 탭이 하나 남는다', async () => {
@@ -141,13 +147,14 @@ describe('ProviderAccountsSettings', () => {
     useActiveStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
     render(<ProviderAccountsSettings />);
     await screen.findByTestId('provider-claude');
-    expect(screen.getAllByRole('tab').map((x) => x.textContent)).toEqual(['Claude Code', 'Codex', 'OpenCode', 'Cursor']);
+    expect(screen.getAllByRole('tab').map((x) => x.textContent)).toEqual(['Claude Code', 'Codex', 'OpenCode']);
     fireEvent.click(screen.getByTestId('provider-tab-opencode'));
     expect(screen.getByTestId('opencode-display-only')).toBeTruthy();
   });
 
   it('세 하네스가 같은 풀 카드 뼈대로 선다 — 제목은 풀 이름, Kilo 는 사용량 모름', async () => {
     stub([CLAUDE, CODEX, KILO]);
+    useActiveStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
     render(<ProviderAccountsSettings />);
     const skeleton = (): string[] => screen.getAllByTestId('pool-card').map((card) =>
       [...card.querySelectorAll('[data-testid]')].map((el) => el.getAttribute('data-testid')!)

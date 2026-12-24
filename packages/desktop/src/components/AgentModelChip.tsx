@@ -17,6 +17,7 @@ import { getController } from '../state/controller';
 import { ModelPicker } from './settings/ModelPicker';
 import { formatModelValue, pickedHarness, type ModelValue } from '../lib/threadModels';
 import { useT } from '../i18n/useT';
+import { harnessOpen, useExtraHarnesses } from '../lib/extraHarnesses';
 
 const FIELD = 'w-full rounded-row border border-border bg-surface px-2 py-1 text-meta';
 
@@ -143,6 +144,7 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
   // 새 창 안이면 그 창의 문서를 듣는다(`lib/hostDocument`).
   const hostDoc = useHostDocument();
   const t = useT();
+  const extraOn = useExtraHarnesses();
   const ref = useRef<HTMLDivElement>(null);
   const [options, setOptions] = useState<PickerOptions | null>(null);
   // 칩이 오른쪽에 있으면 왼쪽 맞춤으로는 패널 밖으로 넘친다 — 열 때 재서 오른쪽 맞춤으로 바꾼다.
@@ -195,7 +197,8 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
 
   // H8b(H0 D4·D10) — 에이전트가 하네스 여럿을 쓰면 하네스별로 묶는다: 하네스를 고르면 그 하네스의 기본 모델·기기 목록으로 바뀐다
   // (모델 이름이 하네스마다 다르다). 서버가 `harnesses` 를 안 실으면(옛 서버·권한 없음) 기본 하네스 하나뿐이다.
-  const others = mode === 'thread' ? (options?.harnesses ?? []) : [];
+  // 서버에서 꺼 둔 하네스는 빼되, 이 스레드가 이미 그것으로 정해져 있으면 남긴다.
+  const others = mode === 'thread' ? (options?.harnesses ?? []).filter((h) => harnessOpen(h.harness, extraOn) || h.harness === harness) : [];
   const group = harness ? others.find((h) => h.harness === harness) ?? null : null;
   const base = group ?? (options && { model: options.model, effort: options.effort, models: options.models });
   const models = options === null ? null : base?.models;

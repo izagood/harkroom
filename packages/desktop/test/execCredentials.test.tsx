@@ -53,7 +53,7 @@ describe('AgentExecCredentials', () => {
 
   it('한 번도 설정 안 했으면 로컬로 돈다고 설명하고, 풀이 없으면 지어내지 않고 빈 줄을 쓴다', async () => {
     const api = fakeApi({
-      execCredentials: vi.fn(async () => [cred('team key', 'key'), cred('router key', 'key', { harnesses: ['opencode'] }), LOCAL]),
+      execCredentials: vi.fn(async () => [cred('team key', 'key'), cred('router key', 'key', { harnesses: ['codex'] }), LOCAL]),
       agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
     });
     setController(new Controller(api));
@@ -137,7 +137,7 @@ describe('AgentExecCredentials', () => {
   it('H7 — 줄 하네스 서버면 다른 하네스 줄도 흐리지 않고, 줄마다 하네스 칩을 달고, 깔린 기기가 없으면 그렇게 적는다', async () => {
     const codexPool = cred('codex pool', 'pool', { harnesses: ['codex'], operatorId: 'op-1', position: 0, isDefault: true, harness: 'codex' });
     const api = fakeApi({
-      execCredentials: vi.fn(async () => [codexPool, cred('router key', 'key', { harnesses: ['opencode'] }), LOCAL]),
+      execCredentials: vi.fn(async () => [codexPool, cred('router key', 'key', { harnesses: ['codex'] }), LOCAL]),
       agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [codexPool], lineHarness: true })),
       agentExecLines: vi.fn(async (): Promise<ExecLinesView> => ({
         configured: true, harness: 'claude-code', deviceGate: false,
@@ -159,12 +159,29 @@ describe('AgentExecCredentials', () => {
     // 더할 줄도 흐리지 않고 더할 수 있다(키 줄은 하네스가 하나라 칩도 선다).
     expect(screen.getByTestId('exec-credential-router key').getAttribute('data-dim')).toBe('false');
     expect((screen.getByTestId('exec-credential-add-router key') as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.getByTestId('exec-credential-harness-router key').textContent).toBe('OpenCode');
+    expect(screen.getByTestId('exec-credential-harness-router key').textContent).toBe('Codex');
+  });
+
+  it.each([false, true])('꺼 둔 하네스로만 도는 자격은 더할 목록에 없고, 스위치를 켜면 돌아온다 (켬=%s)', async (extraHarnesses) => {
+    useActiveStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses } });
+    const kept = cred('kept', 'local', { harnesses: ['pi'], position: 0 });
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [cred('team key', 'key'), cred('kilo login', 'local', { harnesses: ['kilo'] }), kept, cred('both key', 'key', { harnesses: ['claude-code', 'opencode'] })]),
+      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [kept], lineHarness: true })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+    await screen.findByTestId('exec-credential-add-team key');
+    expect(screen.getByTestId('exec-credential-add-both key')).toBeTruthy();
+    expect(screen.queryByTestId('exec-credential-add-kilo login') !== null).toBe(extraHarnesses);
+    // 이미 넣은 줄은 스위치와 상관없이 남는다.
+    expect(screen.getByTestId('exec-credential-remove-kept')).toBeTruthy();
+    useActiveStore.getState().reset();
   });
 
   it('H7 — 옛 서버(lineHarness 없음)는 하네스 칩 없이 지금처럼 흐린다', async () => {
     const api = fakeApi({
-      execCredentials: vi.fn(async () => [cred('router key', 'key', { harnesses: ['opencode'] }), LOCAL]),
+      execCredentials: vi.fn(async () => [cred('router key', 'key', { harnesses: ['codex'] }), LOCAL]),
       agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
     });
     setController(new Controller(api));
