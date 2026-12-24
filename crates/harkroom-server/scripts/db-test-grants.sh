@@ -294,6 +294,7 @@ TESTS=(
   thread_fact_db
   thread_title_db
   db_retry
+  db_trace
   deny_accounts
   agent_codex_sandbox
   invoke_gate

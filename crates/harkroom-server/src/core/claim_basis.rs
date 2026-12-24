@@ -249,10 +249,7 @@ pub async fn gate(
             })
         }
         Err(e) => {
-            eprintln!(
-                "claim basis: gate skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
-            );
+            eprintln!("claim basis: gate skipped ({})", crate::db_trace::kind(&e));
             let _ = sp.rollback().await;
             None
         }

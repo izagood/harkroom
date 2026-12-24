@@ -147,7 +147,7 @@ impl RestPicks {
             {
                 eprintln!(
                     "[messagePost] agentModels announce failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
             }
         }

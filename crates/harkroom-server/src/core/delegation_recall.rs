@@ -220,7 +220,7 @@ pub async fn unjudged(
 }
 
 fn kind_of(e: &sqlx::Error) -> &'static str {
-    e.as_database_error().map_or("io", |_| "db")
+    crate::db_trace::kind(e)
 }
 
 /// 못 잡힌 위임 감시(DB) — 기한 루프가 문지기 아래에서 부른다. 켜지 않았거나 위임자 알림이 꺼져 있으면 아무것도 하지 않는다.

@@ -210,10 +210,7 @@ pub async fn wake_fired(tx: &mut PgConnection, message_id: &str, agent: &str) {
         }
         Err(e) => {
             let _ = sp.rollback().await;
-            eprintln!(
-                "light work: wake skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
-            );
+            eprintln!("light work: wake skipped ({})", crate::db_trace::kind(&e));
         }
     }
 }

@@ -45,6 +45,7 @@ use super::text_mention_wake;
 use super::turn_settle;
 use super::wake_preempt;
 use crate::auth::{RequireAccount, Via};
+use crate::db_trace::{self, LockSpan};
 use crate::directory::{internal, json_err};
 use crate::write::BODY_LIMIT;
 use axum::body::{Body, to_bytes};
@@ -789,12 +790,15 @@ pub(crate) async fn post_tx(
         }
     }
     // TS 회신권 「결과 한 번」 락 — 같은 작성자·같은 스레드의 결과끼리 줄을 세운다(채널 락보다 언제나 앞).
+    let mut reply_lock = None;
     if let (true, true, Some(r)) = (author_is_agent, is_result, root) {
+        let span = reply_lock.insert(LockSpan::ask(db_trace::LOCK_REPLY));
         sqlx::query("select pg_advisory_xact_lock($1, hashtext($2))")
             .bind(s.reply_lock_class)
             .bind(format!("{author}:{r}"))
             .execute(&mut *tx)
             .await?;
+        span.got();
     }
     // 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
     let v2 = true;
@@ -893,11 +897,13 @@ pub(crate) async fn post_tx(
         ts_reason("implicit_privileges_missing", author, root);
         return Ok(Outcome::ToTs);
     }
+    let mut channel_lock = LockSpan::ask(db_trace::LOCK_CHANNEL);
     sqlx::query(s.lock.as_str())
         .bind(s.lock_class)
         .bind(channel)
         .execute(&mut *tx)
         .await?;
+    channel_lock.got();
     // 서버 알림 줄은 라우트를 거치지 않는다(TS `raiseChainBackstop` 이 `postMessage` 를 바로 부른다) — 글로 카드 고르기·위임 닫기가 없다.
     if let (true, Some(r)) = (is_result, root) {
         let ts: bool = sqlx::query_scalar(TS_THREAD_SQL)
@@ -1728,6 +1734,8 @@ pub(crate) async fn post_tx(
         ask_reply_close::close_by_reply(&mut tx, r, channel, seq, author, &id, body).await?;
     }
     tx.commit().await?;
+    // 두 잠금은 커밋에서 풀린다 — 쥔 시간을 여기서 끝낸다.
+    drop((channel_lock, reply_lock));
     // D1 그림자 — 위임마다 하위 작업 행. 같은 tx 에서 서지 않았을 때만 커밋 뒤에 부른다(작업 행의 FK 가 글·위임 행을 본다).
     if let Some(d) = &delegation_id {
         if delegation_work_after_commit {
