@@ -1062,6 +1062,8 @@ abstract class Strings {
   String mergeCardFailedChecks(String names);
   String mergeCardCiTarget(String repo, String number, String head);
   String mergeCardTarget(String repo);
+  /// 만료 시각 — [at] 의 시·분을 그대로 적는다(시간대는 부르는 쪽이 맞춘다).
+  String mergeCardExpiry(DateTime at);
   String get mergeCardPrompt;
   String get mergeCardPromptCi;
   String mergeCardBlocked(String code, String number);
@@ -2530,6 +2532,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'mergeCardFailedChecks': s.mergeCardFailedChecks('c'),
       'mergeCardCiTarget': s.mergeCardCiTarget('o/r', '1', 'h'),
       'mergeCardTarget': s.mergeCardTarget('o/r'),
+      'mergeCardExpiry': s.mergeCardExpiry(DateTime(2026, 12, 25, 23)),
       'mergeCardPrompt': s.mergeCardPrompt,
       'mergeCardPromptCi': s.mergeCardPromptCi,
       for (final c in const ['cause_not_human', 'ci_not_green', 'no_mandate_line', 'not_granted']) 'mergeCardBlocked.$c': s.mergeCardBlocked(c, '1'),

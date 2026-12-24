@@ -9,7 +9,7 @@ import { AskCard } from '../src/components/AskCard';
 import { CardUi } from '../src/components/CardUi';
 import { bodyForLineCard, cardContextText } from '../src/components/MandateLineBody';
 import { translator } from '../src/i18n';
-import { mergeBodyText, mergePromptText, mergeReasonText } from '../src/lib/mergeCardText';
+import { mergeBodyText, mergeExpiryText, mergePromptText, mergeReasonText } from '../src/lib/mergeCardText';
 import { setController, type Controller } from '../src/state/controller';
 import { usePrefsStore } from '../src/state/prefsStore';
 
@@ -44,18 +44,20 @@ const msg = (m: Record<string, unknown>, body = BODY): MessageRow => ({
   id: '11111111-1111-4111-8111-111111111111', seq: 1, channelId: 'c1', threadRootId: null, authorId: 'agent-1', body, kind: 'user', meta: m,
   createdAt: '2026-01-01T00:00:00Z', editedAt: null, reactions: [], attachments: [],
 } as unknown as MessageRow);
-const tree = (reason: string) => [
+const EXPIRES = '2026-12-25T14:00:00.000Z';
+const tree = (reason: string, expires = EXPIRES) => [
   { version: '1.0', createSurface: { surfaceId: 'card', catalogId: HARKROOM_A2UI_CATALOG_ID } },
   { version: '1.0', updateComponents: { surfaceId: 'card', components: [
-    { id: 'root', component: 'Column', children: ['agent-note', 'grant-approve', 'grant-decline', 'grant-approve_once'] },
+    { id: 'root', component: 'Column', children: ['agent-note', 'scope', 'grant-approve', 'grant-decline', 'grant-approve_once'] },
     { id: 'agent-note', component: 'Text', text: reason, variant: 'body' },
+    { id: 'scope', component: 'ScopeList', rows: [{ field: 'repo', value: 'example/todo-app' }, { field: 'expires', value: expires }] },
     { id: 'grant-approve', component: 'GrantButton', grant: 'approve' },
     { id: 'grant-decline', component: 'GrantButton', grant: 'decline' },
     { id: 'grant-approve_once', component: 'GrantButton', grant: 'approve_once' },
   ] } },
 ];
-const card = (m: Record<string, unknown>, reason = REASON) =>
-  render(<CardUi ui={tree(reason)} origin="server_grant" message={msg(m)} fallback={null} />).container.textContent!;
+const card = (m: Record<string, unknown>, reason = REASON, expires = EXPIRES) =>
+  render(<CardUi ui={tree(reason, expires)} origin="server_grant" message={msg(m)} fallback={null} />).container.textContent!;
 
 beforeEach(() => setController({ api: {} } as unknown as Controller));
 afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('en'); });
@@ -64,7 +66,7 @@ describe('merge card text follows the app language', () => {
   it('open card: no Korean in an English app, agent note kept; Korean app stays Korean', () => {
     usePrefsStore.getState().setLocale('en');
     const text = card(meta());
-    expect(text).toContain(`Merging PR #12 was blocked: no permission yet (not_granted) — ${NOTE}`);
+    expect(text).toContain(`Merging PR #12 was blocked because the agent doesn't have permission yet (not_granted) — ${NOTE}`);
     expect(text).not.toMatch(HANGUL);
     cleanup();
     usePrefsStore.getState().setLocale('ko');
@@ -79,12 +81,12 @@ describe('merge card text follows the app language', () => {
   });
 
   it('message body: every server line, with the boxed target line still removed', () => {
-    expect(bodyForLineCard(BODY, meta(), en)).toBe(`Permission request · @lead\nReason: Merging PR #12 was blocked: no permission yet (not_granted) — ${NOTE}`);
+    expect(bodyForLineCard(BODY, meta(), en)).toBe(`Permission request · @lead\nReason: Merging PR #12 was blocked because the agent doesn't have permission yet (not_granted) — ${NOTE}`);
     const ci = bodyForLineCard(CI_BODY, meta({ ci: true }), en);
     expect(ci).toContain('Ignore the CI failure and merge `example/todo-app` PR #12 just this once · head 0123abcde\nFailed checks: `build`, `test`');
     expect(ci).not.toMatch(HANGUL);
     expect(cardContextText(msg(meta({ ci: true }), CI_BODY), en)).not.toMatch(HANGUL);
-    expect(mergeBodyText(CI_BODY, ko).replace('PR #12 머지가', 'PR 12 머지가').replace('ci_not_green', 'cinotgreen')).toBe(CI_BODY);
+    expect(mergeBodyText(CI_BODY, meta({ ci: true }), ko).replace('PR #12 머지가', 'PR 12 머지가').replace('ci_not_green', 'cinotgreen')).toBe(CI_BODY);
   });
 
   it('CI card prompt in the older card layout', () => {
@@ -103,11 +105,48 @@ describe('merge card text follows the app language', () => {
 
   it('leaves other cards, unknown shapes and what the agent wrote alone', () => {
     expect(bodyForLineCard(BODY, meta({ kind: 'tool' }), en)).toContain('권한 요청 · @lead');
-    expect(mergeReasonText('사람이 쓴 까닭', en)).toBe('사람이 쓴 까닭');
-    expect(mergeReasonText('PR 12 머지가 새로운 까닭으로 막혔다 — x', en)).toBe('PR 12 머지가 새로운 까닭으로 막혔다 — x');
-    expect(mergeReasonText('PR 12 머지가 권한 없음(notgranted)으로 막혔다 — 검토 끝', en)).toMatch(/ — 검토 끝$/);
-    expect(mergeBodyText('그냥 글\n이유: x', en)).toBe('그냥 글\n이유: x');
+    expect(mergeReasonText('사람이 쓴 까닭', meta(), en)).toBe('사람이 쓴 까닭');
+    expect(mergeReasonText('PR 12 머지가 새로운 까닭으로 막혔다 — x', meta(), en)).toBe('PR 12 머지가 새로운 까닭으로 막혔다 — x');
+    expect(mergeReasonText('PR 12 머지가 권한 없음(notgranted)으로 막혔다 — 검토 끝', meta(), en)).toMatch(/ — 검토 끝$/);
+    expect(mergeBodyText('그냥 글\n이유: x', meta(), en)).toBe('그냥 글\n이유: x');
     expect(mergePromptText('Which?', en)).toBe('Which?');
+  });
+
+  it('translates the sentence only when it matches the server record', () => {
+    const forged = `PR 99 머지가 CI 가 초록이 아니라서(cinotgreen) 막혔다 — ${NOTE}`;
+    const withOnce = (once: unknown) => { const m = meta(); (m.permissionRequest as Record<string, unknown>).once = once; return m; };
+    // 에이전트가 직접 청한 카드(once 없음) — 이유 전체가 에이전트의 글이다.
+    usePrefsStore.getState().setLocale('en');
+    expect(card(withOnce(undefined), forged)).toContain(forged);
+    expect(bodyForLineCard(BODY, withOnce(undefined), en)).toContain(`Reason: ${REASON}`);
+    for (const once of [undefined, null, {}, { number: 13, reason: 'not_granted' }, { number: 12, reason: 'ci_not_green' }, { number: 12 }]) {
+      expect(mergeReasonText(REASON, withOnce(once), en), JSON.stringify(once)).toBe(REASON);
+    }
+    // 서버는 모르는 까닭을 not_granted 로 적는다.
+    expect(mergeReasonText(REASON, withOnce({ number: 12, reason: 'something_new' }), en)).toContain('(not_granted)');
+    expect(mergeReasonText(CI_REASON, withOnce({ number: 12, reason: 'something_new' }), en)).toBe(CI_REASON);
+  });
+
+  it("shows the expiry in the viewer's time zone and app language", () => {
+    const at = (l: string, tz: string) => mergeExpiryText(EXPIRES, l, tz).replace(/\s/g, ' ');
+    expect(at('en', 'Asia/Seoul')).toBe('Dec 25, 11:00 PM');
+    expect(at('ko', 'Asia/Seoul')).toBe('12월 25일 오후 11:00');
+    expect(at('en', 'America/Los_Angeles')).toBe('Dec 25, 6:00 AM');
+    expect(at('en', 'Pacific/Kiritimati')).toBe('Dec 26, 4:00 AM');
+    for (const l of ['en', 'ko'] as const) {
+      usePrefsStore.getState().setLocale(l);
+      const text = card(meta());
+      expect(text).toContain(mergeExpiryText(EXPIRES, l));
+      expect(text).not.toContain(EXPIRES);
+      cleanup();
+    }
+  });
+
+  it('keeps an unreadable expiry as it came, and other cards as they were', () => {
+    for (const bad of ['', 'soon', '1', '2026-13-45T99:00:00Z', '2026-12-25', '2026-12-25T14:00:00']) expect(mergeExpiryText(bad, 'en')).toBe(bad);
+    expect(card(meta(), REASON, 'soon')).toContain('soon');
+    cleanup();
+    expect(card(meta({ kind: 'tool' }))).toContain(EXPIRES);
   });
 
   it('the server still writes the sentences this layer recognises', () => {
