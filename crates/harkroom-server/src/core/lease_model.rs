@@ -5,17 +5,16 @@
 //!
 //! 차례(축마다 따로, 먼저 값이 있는 것):
 //! - model: 키 줄 모델(`exec_key_link.model`) → 그 하네스의 스레드 고정(`thread_agent_model`, 하네스가 같을 때만) →
-//!   기본 하네스면 `agent_config.model` → 없음(하네스 기본). 「하네스별 기본 모델」(`agent_harness.model`)은 보지 않는다 —
-//!   그 설정을 걷었다(소유자 결정, 2026-12-25). 칸에 값이 남아 있어도 기본 하네스 밖 턴은 그 하네스의 기본 모델로 돈다.
-//! - effort: 스레드 고정 → `agent_harness.effort` → 기본 하네스면 `agent_config.effort` → 없음.
+//!   기본 하네스면 `agent_config.model` → 없음(하네스 기본).
+//! - effort: 스레드 고정 → 기본 하네스면 `agent_config.effort` → 없음.
 //!
 //! 하네스는 임대에 적힌 것(X5b `lease.harness`), 비면 `agent_config.harness`(기본 하네스)다.
 //!
-//! H8b(security n2 #3038) — 기본 하네스의 effort 는 에이전트 설정(`agent_config`)만 정한다. 기본 하네스를 바꾸면 전에 넣은 행 값이
-//! 남는데, 그것이 설정 칸을 말없이 이기지 않게 기본 하네스 턴에서는 `agent_harness` 행을 보지 않는다.
+//! 하네스별 기본값(`agent_harness.model`·`effort`)은 보지 않는다 — 그 설정을 걷었다(소유자 결정, 2026-12-25). 칸에 값이 남아
+//! 있어도 기본 하네스 밖 턴은 그 하네스의 기본 모델·effort 로 돈다.
 //! 읽기가 실패하면 칸을 싣지 않는다 — 답 모양은 지금 그대로고 러너는 지금처럼 고른다(발급은 막지 않는다).
 
-/// 모델 차례를 한 번에 읽는다. 열: (하네스, 키 모델, 고정 모델, 고정 effort, 하네스 기본 effort, 에이전트 기본 model, effort).
+/// 모델 차례를 한 번에 읽는다. 열: (하네스, 키 모델, 고정 모델, 고정 effort, 에이전트 기본 model, effort).
 /// 고정·에이전트 기본은 하네스가 같은 줄만 나온다(다른 하네스의 이름은 이 하네스가 모른다 — 079 결정 9).
 pub const LEASE_MODEL_SQL: &str = "with l as ( \
        select s.agent_id, s.thread_root_id, s.credential_id, \
@@ -26,15 +25,12 @@ pub const LEASE_MODEL_SQL: &str = "with l as ( \
        (select k.model from exec_credential ec join exec_key_link k on k.id = ec.key_link_id \
          where ec.id = l.credential_id) as key_model, \
        t.model as pin_model, t.effort as pin_effort, \
-       case when l.h is distinct from l.primary_h then ah.effort end as h_effort, \
        case when l.h = l.primary_h then l.cm end as a_model, \
        case when l.h = l.primary_h then l.ce end as a_effort \
      from l \
-     left join thread_agent_model t on t.thread_root_id = l.thread_root_id and t.agent_id = l.agent_id and t.harness = l.h \
-     left join agent_harness ah on ah.agent_id = l.agent_id and ah.harness = l.h";
+     left join thread_agent_model t on t.thread_root_id = l.thread_root_id and t.agent_id = l.agent_id and t.harness = l.h";
 
 type Row = (
-    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -51,15 +47,15 @@ pub struct LeaseModel {
     pub effort: Option<String>,
 }
 
-fn first(xs: [Option<String>; 3]) -> Option<String> {
+fn first<const N: usize>(xs: [Option<String>; N]) -> Option<String> {
     xs.into_iter().flatten().find(|s| !s.is_empty())
 }
 
 /// 차례 판정(순수).
 pub fn choose(r: Row) -> Option<LeaseModel> {
-    let (h, key, pin_m, pin_e, h_e, a_m, a_e) = r;
+    let (h, key, pin_m, pin_e, a_m, a_e) = r;
     let model = first([key, pin_m, a_m]);
-    let effort = first([pin_e, h_e, a_e]);
+    let effort = first([pin_e, a_e]);
     if model.is_none() && effort.is_none() {
         return None;
     }
@@ -97,7 +93,7 @@ mod tests {
     fn key_model_wins_then_pin_then_agent() {
         let row = |key: Option<&str>, pin: Option<&str>, agent: Option<&str>| -> Row {
             let o = |x: Option<&str>| x.map(str::to_owned);
-            (s("codex"), o(key), o(pin), None, None, o(agent), None)
+            (s("codex"), o(key), o(pin), None, o(agent), None)
         };
         let model = |r: Row| choose(r).and_then(|m| m.model);
         assert_eq!(model(row(Some("k"), Some("p"), Some("a"))), s("k"));
@@ -108,35 +104,25 @@ mod tests {
 
     #[test]
     fn effort_has_no_key_axis() {
-        let r = choose((s("codex"), s("k"), None, None, s("he"), None, s("ae"))).unwrap();
-        assert_eq!(r.effort, s("he"));
+        let r = choose((s("codex"), s("k"), None, None, None, s("ae"))).unwrap();
+        assert_eq!(r.effort, s("ae"));
+        let r = choose((s("codex"), s("k"), None, s("pe"), None, s("ae"))).unwrap();
+        assert_eq!(r.effort, s("pe"));
     }
 
     #[test]
     fn nothing_means_no_field() {
-        assert_eq!(
-            choose((s("codex"), None, None, None, None, None, None)),
-            None
-        );
-        assert_eq!(
-            choose((s("codex"), s(""), None, None, None, None, None)),
-            None
-        );
+        assert_eq!(choose((s("codex"), None, None, None, None, None)), None);
+        assert_eq!(choose((s("codex"), s(""), None, None, None, None)), None);
     }
 
     #[test]
     fn sql_matches_pin_and_default_only_on_same_harness() {
         assert!(LEASE_MODEL_SQL.contains("t.harness = l.h"));
-        assert!(LEASE_MODEL_SQL.contains("ah.harness = l.h"));
         assert!(LEASE_MODEL_SQL.contains("when l.h = l.primary_h then l.cm"));
         assert!(LEASE_MODEL_SQL.contains("coalesce(s.harness, c.harness)"));
-        // 하네스별 기본 모델은 차례에 없다.
-        assert!(!LEASE_MODEL_SQL.contains("ah.model"));
-        // n2 — 기본 하네스 턴은 agent_harness 행 effort 를 보지 않는다.
-        assert!(
-            LEASE_MODEL_SQL.contains(
-                "case when l.h is distinct from l.primary_h then ah.effort end as h_effort"
-            )
-        );
+        assert!(LEASE_MODEL_SQL.contains("when l.h = l.primary_h then l.ce"));
+        // 하네스별 기본값은 차례에 없다.
+        assert!(!LEASE_MODEL_SQL.contains("agent_harness"));
     }
 }

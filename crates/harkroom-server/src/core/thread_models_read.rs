@@ -40,17 +40,15 @@ pub const HARNESS_SET_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_harness.agent_id", "SELECT"),
     ("agent_harness.harness", "SELECT"),
 ];
-/// 하네스별 기본 모델까지 읽는 길([`super::agent_model_options`] 의 `harnesses`).
+/// 기본 하네스 밖 하네스의 모델 목록까지 읽는 길([`super::agent_model_options`] 의 `harnesses`).
 pub const HARNESS_MODEL_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_harness.agent_id", "SELECT"),
     ("agent_harness.harness", "SELECT"),
     ("agent_harness.position", "SELECT"),
-    ("agent_harness.model", "SELECT"),
-    ("agent_harness.effort", "SELECT"),
 ];
 /// 읽기 풀이 집합을 읽을 수 있나(목록·`stale`).
 pub static READ_HARNESS_SET: AtomicBool = AtomicBool::new(false);
-/// 읽기 풀이 하네스별 기본 모델까지 읽을 수 있나(model-options `harnesses`).
+/// 읽기 풀이 기본 하네스 밖 하네스까지 차례로 읽을 수 있나(model-options `harnesses`).
 pub static READ_HARNESS_MODELS: AtomicBool = AtomicBool::new(false);
 /// 쓰기 풀이 집합을 읽을 수 있나(사람 PUT 의 `harness`·한 줄 `stale`).
 pub static WRITE_HARNESS_SET: AtomicBool = AtomicBool::new(false);

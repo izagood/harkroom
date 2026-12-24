@@ -5,7 +5,7 @@
 //!   247 트리거로 맞추고(새 하네스 = grant 정지·감사), 기본 하네스는 에이전트 PATCH 가 244 트리거로 맞춘다. 앱은 이 PUT 을 부르지 않는다.
 //! - `position` 은 이제 **뜻이 없다** — 기본 하네스가 1 이고 나머지는 더해진 차례일 뿐, 고르기(`cred_tier`)는 읽지 않는다. 칸은
 //!   옛 판으로 되돌릴 수 있게 남긴다(drop 없음). 목록 차례는 보여 주기용이다.
-//! - 이 표를 읽는 것은 하네스 집합 고르기(`cred_tier::TIER_SQL_MULTI`)·하네스별 모델(`agent_harness_model`)·에이전트 목록의
+//! - 이 표를 읽는 것은 하네스 집합 고르기(`cred_tier::TIER_SQL_MULTI`)·에이전트 목록의
 //!   `harnesses` 칸([`sets_for`], `operator_stop::list_agents`)이다.
 //! - 권한은 [`AGENT_HARNESS_PRIVILEGES`] — 없으면 `main.rs` 가 이 줄을 붙이지 않는다(앱은 404 면 절을 그리지 않는다).
 use crate::auth::RequireAccount;

@@ -8,7 +8,7 @@ use sqlx::PgPool;
 /// TS `SNAPSHOT_FRESH_SEC`.
 pub const SNAPSHOT_FRESH_SEC: i32 = 180;
 
-pub(crate) const OPTS_SQL: &str = "select c.harness, c.model, c.effort, c.agent_pickable_models \
+pub(crate) const OPTS_SQL: &str = "select c.harness, c.model, c.effort \
        from account a left join agent_config c on c.account_id = a.id \
       where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null";
 pub(crate) const SNAPSHOT_SQL: &str = "select body from operator_capability \
@@ -112,29 +112,6 @@ pub fn models_in(caps: &Value, harness: &str) -> Option<Vec<HarnessModel>> {
     narrow_models(h.as_object()?.get("models")?)
 }
 
-/// TS `readPickable` — 모양이 틀린 줄은 버린다.
-pub fn read_pickable(raw: Option<&Value>) -> Vec<(String, Vec<String>)> {
-    let Some(arr) = raw.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|e| {
-            let o = e.as_object()?;
-            let model = o.get("model")?.as_str().filter(|m| !m.is_empty())?;
-            let efforts = o
-                .get("efforts")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            Some((model.to_string(), efforts))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,24 +166,6 @@ mod tests {
             )
             .is_none()
         );
-    }
-
-    #[test]
-    fn read_pickable_drops_bad_rows() {
-        let pick = read_pickable(Some(&json!([
-            {"model": "m1", "efforts": ["low", 3]},
-            {"model": "", "efforts": []},
-            {"model": "m2"},
-            "junk"
-        ])));
-        assert_eq!(
-            pick,
-            [
-                ("m1".to_string(), vec!["low".to_string()]),
-                ("m2".to_string(), vec![])
-            ]
-        );
-        assert!(read_pickable(None).is_empty());
     }
 
     /// 걷은 도구는 목록에 없고, 부르면 빈 목록과 까닭으로 답한다.

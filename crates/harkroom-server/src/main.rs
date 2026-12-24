@@ -2927,29 +2927,6 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — 고를 수 있는 모델 목록 쓰기(`PUT /accounts/agents/{id}/pickable-models`, `clearOutside: true` 는 글 코어가 없을 때만 TS 로).
-    // 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let pickable_models_write = match &state.write {
-        Some(w) => {
-            use harkroom_server::core::pickable_models as a;
-            match write::missing_in(w, a::PICKABLE_MODELS_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => Some(w.clone()),
-                Ok(m) => {
-                    eprintln!("front: pickable models core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    None
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: pickable models core off — privilege check failed ({})",
-                        db_trace::kind(&e)
-                    );
-                    None
-                }
-            }
-        }
-        _ => None,
-    };
     // X5a — 에이전트 하네스 집합 읽기(`GET /accounts/agents/{id}/harnesses`, migration 244 — H9 로 PUT 걷음). 쓰기 풀에 그 권한이 다 있을 때만.
     let agent_harness_write = match &state.write {
         Some(w) => {
@@ -2964,28 +2941,6 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent harness set core off — privilege check failed ({})",
-                        db_trace::kind(&e)
-                    );
-                    None
-                }
-            }
-        }
-        _ => None,
-    };
-    // H8(H0 D4) — 하네스별 기본 모델(`GET/PUT /accounts/agents/{id}/harness-models`, migration 248). 쓰기 풀에 그 권한이 다 있을 때만.
-    let agent_harness_model_write = match &state.write {
-        Some(w) => {
-            use harkroom_server::core::agent_harness_model as a;
-            match write::missing_in(w, a::AGENT_HARNESS_MODEL_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => Some(w.clone()),
-                Ok(m) => {
-                    eprintln!("front: agent harness model core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    None
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: agent harness model core off — privilege check failed ({})",
                         db_trace::kind(&e)
                     );
                     None
@@ -6023,28 +5978,6 @@ async fn main() {
             core_routes.http.extend(ad.http);
             core_routes.sockets.extend(ad.sockets);
         }
-        // S5.4 — 고를 수 있는 모델 목록 쓰기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다.
-        if let Some(write) = pickable_models_write {
-            let pm = harkroom_server::core::pickable_models::routes(
-                harkroom_server::core::pickable_models::PickableModelsState {
-                    write,
-                    // `clearOutside: true` 는 글 올리기 코어·풀기 권한이 다 있을 때만 Rust — 아니면 그 갈래만 TS.
-                    clear: thread_model_clear.clone().map(|w| {
-                        harkroom_server::core::msg_post::PostState {
-                            read: state.pool.clone(),
-                            write: w,
-                            implicit_ok,
-                        }
-                    }),
-                    trust: state.trust.clone(),
-                },
-                auth.clone(),
-                state.cors.clone(),
-            );
-            core_routes.router = core_routes.router.merge(pm.router);
-            core_routes.http.extend(pm.http);
-            core_routes.sockets.extend(pm.sockets);
-        }
         // X5a — 하네스 집합 설정 2줄. 권한이 있을 때만 — 없으면 404(앱은 절을 그리지 않는다).
         if let Some(write) = agent_harness_write {
             let ah = harkroom_server::core::agent_harness::routes(
@@ -6058,20 +5991,6 @@ async fn main() {
             core_routes.router = core_routes.router.merge(ah.router);
             core_routes.http.extend(ah.http);
             core_routes.sockets.extend(ah.sockets);
-        }
-        // H8 — 하네스별 기본 모델 2줄. 권한이 있을 때만 — 없으면 404(앱은 절을 그리지 않는다).
-        if let Some(write) = agent_harness_model_write {
-            let ahm = harkroom_server::core::agent_harness_model::routes(
-                harkroom_server::core::agent_harness_model::AgentHarnessModelState {
-                    write,
-                    trust: state.trust.clone(),
-                },
-                auth.clone(),
-                state.cors.clone(),
-            );
-            core_routes.router = core_routes.router.merge(ahm.router);
-            core_routes.http.extend(ahm.http);
-            core_routes.sockets.extend(ahm.sockets);
         }
         // S5.4 — 보관소 잠그기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다(열기 POST 는 `step_up_open`).
         if let Some(write) = step_up_end_write {
