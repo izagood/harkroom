@@ -566,6 +566,10 @@ fn check_patch(m: &Map<String, Value>) -> Result<(), &'static str> {
     if m.contains_key("sharedInstructions") && shared_revision(m).is_none() {
         return Err("sharedInstructionsRevision");
     }
+    // 받기는 주인이 읽고 정한다 — 주인을 바꾸는 저장에 함께 실을 수 없다.
+    if m.contains_key("sharedInstructions") && m.contains_key("ownerAccountId") {
+        return Err("sharedInstructions");
+    }
     Ok(())
 }
 
@@ -764,9 +768,12 @@ async fn patch_native(
             }
         }
     }
-    // 받기 칸의 판은 다른 칸을 쓰기 **앞에** 한 번 본다 — 낡았으면 아무것도 바꾸지 않고 돌려보낸다(쓸 때 잠금 안에서 다시 본다).
-    if m.contains_key("sharedInstructions") {
+    // 받기 칸의 권한과 판은 다른 칸을 쓰기 **앞에** 한 번 본다 — 아니면 아무것도 바꾸지 않고 돌려보낸다(쓸 때 잠금 안에서 다시 본다).
+    if let Some(on) = m.get("sharedInstructions").and_then(Value::as_bool) {
         use super::shared_instructions as si;
+        if !si::may_receive(me, bv["ownerAccountId"].as_str(), on) {
+            return si::owner_required();
+        }
         let cur = async { si::current(&mut *write.acquire().await?).await }.await;
         match cur {
             Ok(c) if Some(si::revision_of(&c)) == shared_revision(m) => {}
@@ -926,8 +933,15 @@ async fn patch_native(
             Ok(Err(r)) => return r,
             Err(e) => return crate::directory::internal(e),
         }
-    } else if let Err(e) = upsert_config(write, id, m).await {
-        return crate::directory::internal(e);
+    } else {
+        let r = if m.contains_key("ownerAccountId") {
+            save_with_owner(write, id, m).await
+        } else {
+            upsert_config(write, id, m).await
+        };
+        if let Err(e) = r {
+            return crate::directory::internal(e);
+        }
     }
     let updated = match super::operator_stop::agent_view(write, id).await {
         Ok(Some((v, _))) => v,
@@ -1063,15 +1077,13 @@ async fn save_with_receive(
         &change,
     )
     .await?;
-    // 이 요청이 실제로 바꾸는 정의 칸.
+    // 앞에서 본 뒤에 주인이 바뀌었을 수 있다.
+    if let Err(r) = si::may_switch(who.me, &rows, &want) {
+        return Ok(Err(r));
+    }
+    // 이 요청이 실제로 바꾸는 정의 칸(주인은 받기와 함께 바꿀 수 없다 — `check_patch`).
     let mut after = before.clone();
-    for k in [
-        "instructions",
-        "harness",
-        "ownerAccountId",
-        "workingDir",
-        "mcpServers",
-    ] {
+    for k in ["instructions", "harness", "workingDir", "mcpServers"] {
         if let Some(v) = m.get(k) {
             after[k] = v.clone();
         }
@@ -1104,6 +1116,26 @@ async fn save_with_receive(
     tx.commit().await?;
     ap::notify(&rows, who.me, revision);
     Ok(Ok(defn))
+}
+
+/// 주인 칸이 실린 저장 — 주인이 실제로 바뀌면 공통 지시문 받기를 같은 트랜잭션에서 되돌린다. 받기 저장과 같은 잠금으로 줄을 세워,
+/// 앞 주인의 「켬」이 새 주인에게 넘어간 뒤에 쓰이지 않게 한다.
+async fn save_with_owner(write: &PgPool, id: &str, m: &Map<String, Value>) -> sqlx::Result<()> {
+    let mut tx = write.begin().await?;
+    sqlx::query(super::shared_instructions::LOCK_SQL)
+        .execute(&mut *tx)
+        .await?;
+    let before: Option<(Option<String>, Option<bool>)> = sqlx::query_as(
+        "select owner_account_id::text, shared_instructions from agent_config where account_id = $1::uuid",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    upsert_config(&mut *tx, id, m).await?;
+    if let Some(b) = before {
+        super::shared_instructions_apply::reset_on_new_owner(&mut tx, id, b).await?;
+    }
+    tx.commit().await
 }
 
 /// 이름 UPDATE 와 `account.handle_changed` 이벤트(받는 사람 everyone, outbox)를 한 트랜잭션에 — `account_handle` 과 같다.

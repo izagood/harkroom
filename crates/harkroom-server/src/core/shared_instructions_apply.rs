@@ -33,7 +33,6 @@ pub const APPLY_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_grant.suspend_reason", "UPDATE"),
     ("secret.id", "SELECT"),
     ("secret.owner_account_id", "SELECT"),
-    ("audit_log.at", "INSERT"),
 ];
 
 static DELIVER: AtomicBool = AtomicBool::new(false);
@@ -240,6 +239,29 @@ pub(crate) async fn write_settings(
         .await?;
     }
     Ok(())
+}
+
+/// 주인이 바뀌었으면 받기를 「아직 안 정함」으로 되돌린다 — 새 주인이 읽고 켤 때까지 앞 주인의 선택으로 받지 않는다.
+/// `before` 는 같은 트랜잭션에서 바꾸기 전에 읽은 (주인, 받기)다. 정한 값이 없으면 쓰지 않는다: 이 칸의 UPDATE 권한을 아직 주지
+/// 않은 서버에서도 주인 바꾸기는 된다. 부르는 쪽이 [`super::shared_instructions::LOCK_SQL`] 을 쥔다.
+pub(crate) async fn reset_on_new_owner(
+    conn: &mut PgConnection,
+    agent: &str,
+    before: (Option<String>, Option<bool>),
+) -> sqlx::Result<()> {
+    let (owner, setting) = before;
+    if setting.is_none() {
+        return Ok(());
+    }
+    sqlx::query(
+        "update agent_config set shared_instructions = null \
+          where account_id = $1::uuid and owner_account_id is distinct from $2::uuid",
+    )
+    .bind(agent)
+    .bind(owner)
+    .execute(conn)
+    .await
+    .map(|_| ())
 }
 
 /// 바꾼 사람(`$2`)이 주인인 비밀의 허락만 남기고 정지한다. 시각은 트랜잭션 시작이 아니라 지금이다 — 저장끼리 줄을 서면 시작 시각은

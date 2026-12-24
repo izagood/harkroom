@@ -8,7 +8,7 @@
 //! | `PUT /shared-instructions` | 새 판으로 저장 | 로그인한 소유자·관리자 |
 //! | `POST /shared-instructions/preview` | 저장·되돌리기·받기 바꾸기의 영향(받는 이·허락 수)과 확인 표 | 그 변경을 할 수 있는 사람 |
 //! | `GET /shared-instructions/receivers` | 에이전트마다 받는지 | 소유자·관리자는 전부, 나머지는 자기 에이전트만 |
-//! | `PUT /shared-instructions/receivers` | 여러 에이전트의 받기 바꾸기 | 소유자·관리자는 전부, 나머지는 자기 에이전트만 |
+//! | `PUT /shared-instructions/receivers` | 여러 에이전트의 받기 바꾸기 | 켜기는 에이전트 주인만, 끄기는 주인과 소유자·관리자([`may_receive`]) |
 //! | `POST /shared-instructions/revert` | 옛 판의 글을 새 판으로 저장 | 로그인한 소유자·관리자 |
 //! | `DELETE /shared-instructions/revisions/{revision}/body` | 그 판의 본문만 지움 | 로그인한 소유자 |
 //!
@@ -265,12 +265,12 @@ pub async fn get_one(
     }
 }
 
-/// 시각은 트랜잭션 시작이 아니라 지금이다 — 줄 서서 기다린 저장의 기록이 앞사람 것보다 이르게 남지 않는다.
+/// 시각은 표의 기본값(`clock_timestamp()`, 마이그레이션 269)이다 — 줄 서서 기다린 저장의 기록이 앞사람 것보다 이르게 남지 않는다.
 /// 감사 한 줄을 **부른 쪽 트랜잭션 안에서** 적는다 — 적지 못하면 저장도 되돌아간다.
 pub(crate) async fn audit_in(conn: &mut PgConnection, e: AuditEntry<'_>) -> sqlx::Result<()> {
     sqlx::query(
-        "insert into audit_log (action, actor_id, actor_handle, target, ip, detail, at) \
-         values ($1, $2::uuid, $3, $4, $5, $6::jsonb, clock_timestamp())",
+        "insert into audit_log (action, actor_id, actor_handle, target, ip, detail) \
+         values ($1, $2::uuid, $3, $4, $5, $6::jsonb)",
     )
     .bind(e.action)
     .bind(e.actor_id)
@@ -437,25 +437,45 @@ fn receive_field(m: &Map<String, Value>) -> Option<BTreeMap<String, bool>> {
     Some(out)
 }
 
-/// 받기를 바꿀 수 있는 에이전트인가 — 소유자·관리자는 전부, 나머지는 자기 에이전트만. 아니면(없는 id 포함) 404.
+/// 이 사람이 그 에이전트의 받기를 `on` 으로 바꿀 수 있는가. 켜기는 **전문을 읽은 주인만** 한다 — 관리자는 끌 수 있고, 켜는 것은
+/// 주인이 없는 에이전트뿐이다. 저장하는 두 길(`PUT …/receivers`, 에이전트 PATCH)과 미리보기가 모두 이 판정을 쓴다.
+pub(crate) fn may_receive(me: &Account, owner: Option<&str>, on: bool) -> bool {
+    owner == Some(me.id.as_str()) || (me.is_admin && (!on || owner.is_none()))
+}
+
+pub(crate) fn owner_required() -> Response {
+    json_err(
+        StatusCode::FORBIDDEN,
+        "owner_required",
+        "only the agent's owner can turn shared instructions on",
+    )
+}
+
+/// 고른 에이전트를 모두 그렇게 바꿀 수 있는가. 볼 수 없는 에이전트(없는 id 포함)가 있으면 404, 볼 수는 있어도 켤 수 없으면 403.
 #[allow(clippy::result_large_err)]
-fn may_switch(
+pub(crate) fn may_switch(
     me: &Account,
     rows: &[ap::Row],
     want: &BTreeMap<String, bool>,
 ) -> Result<(), Response> {
-    let ok = want.keys().all(|id| {
-        rows.iter()
-            .any(|r| r.id == *id && (me.is_admin || r.owner.as_deref() == Some(me.id.as_str())))
-    });
-    if ok {
-        return Ok(());
+    let mut refused = false;
+    for (id, on) in want {
+        let seen = rows
+            .iter()
+            .find(|r| r.id == *id && (me.is_admin || r.owner.as_deref() == Some(me.id.as_str())));
+        let Some(r) = seen else {
+            return Err(json_err(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "no such agent",
+            ));
+        };
+        refused |= !may_receive(me, r.owner.as_deref(), *on);
     }
-    Err(json_err(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "no such agent",
-    ))
+    if refused {
+        return Err(owner_required());
+    }
+    Ok(())
 }
 
 /// `GET /shared-instructions/receivers`.

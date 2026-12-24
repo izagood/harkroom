@@ -3,10 +3,10 @@
 -- 값은 셋이다. true = 받는다, false = 끈다, null = 아직 아무도 정하지 않았다(기본).
 -- null 은 **지금 공통 지시문을 저장한 사람이 그 에이전트의 주인일 때만** 받는 것으로 읽는다. 그래서 내 에이전트는 처음부터 받고,
 -- 남이 저장한 글은 주인이 읽고 켤 때까지 실리지 않는다. 한 번 받기 시작한 null 은 다음 저장 때 true 로 굳는다 — 다른 사람이
--- 다음 판을 저장해도 받던 에이전트가 말없이 빠지지 않는다.
+-- 다음 판을 저장해도 받던 에이전트가 말없이 빠지지 않는다. 에이전트의 주인이 바뀌면 null 로 돌아간다.
 --
 -- nullable 칸 더하기뿐이라 표를 다시 쓰지 않는다. 앞 판 서버는 이 칸을 모르고, 공통 지시문도 싣지 않는다.
 --
 -- GRANT(쓰기 역할, 칸 단위로 준 곳): `insert (shared_instructions), update (shared_instructions) on agent_config`.
--- 감사 시각을 직접 적으므로 `insert (at) on audit_log` 도 필요하다. 없으면 공통 지시문 길만 꺼진다.
+-- 없으면 공통 지시문 길만 꺼진다.
 alter table agent_config add column shared_instructions boolean;

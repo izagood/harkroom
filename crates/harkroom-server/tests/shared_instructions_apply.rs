@@ -1,7 +1,8 @@
 //! 공통 지시문이 에이전트에게 닿는 쪽(`core/shared_instructions_apply.rs`, 마이그레이션 267)을 실제 Postgres 와 라우트로 본다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 //! - 비어 있으면 러너가 받는 답이 글자까지 그대로다. 있으면 `/agent/config` 에만 합쳐지고 화면이 읽는 뷰에는 섞이지 않는다.
-//! - 남이 주인인 에이전트는 처음에 받지 않는다. 받기와 지시문은 한 요청으로 저장된다.
+//! - 남이 주인인 에이전트는 처음에 받지 않고, 켜는 것은 주인만 한다(끄기는 관리자도). 주인이 바뀌면 받기는 「아직 안 정함」으로 돌아간다.
+//! - 받기와 지시문은 한 요청으로 저장된다.
 //! - 허락은 바꾼 사람이 비밀 주인인 것만 남고, 지시문이 함께 바뀌면 전부 멈춘다. 이미 멈춘 허락만 있어도 감사가 남는다.
 //! - 미리보기 뒤에 받는 이·허락이 바뀌면 저장이 거절되고, 감사를 못 적으면 글·받기·정지가 모두 되돌아간다.
 mod common;
@@ -325,6 +326,29 @@ async fn shared_text_reaches_turns_and_only_the_savers_grants_survive() {
     let path = "/shared-instructions/receivers";
     let (s, _, _) = confirmed(b, path, &other_s, turn(&mine, false)).await;
     assert_eq!(s, 404);
+    // 켜기는 주인만 — 관리자는 미리보기도, 두 저장 길도 거절된다. 함께 실은 다른 칸도 바뀌지 않는다.
+    let (s, v, p) = confirmed(b, path, &owner_s, turn(&theirs, true)).await;
+    assert_eq!(
+        (s, code(&v), code(&p)),
+        (403, "owner_required", "owner_required")
+    );
+    let mixed = json!({ "receivers": [{ "agentId": mine, "receive": false }, { "agentId": theirs, "receive": true }], "baseRevision": 2 });
+    let (s, v, _) = confirmed(b, path, &owner_s, mixed).await;
+    assert_eq!((s, code(&v)), (403, "owner_required"));
+    let on = json!({ "displayName": "Taken", "instructions": "Taken.", "sharedInstructions": true, "sharedInstructionsRevision": 2 });
+    let (s, v) = call(b, Method::PATCH, &patch_path(&theirs), &owner_s, on).await;
+    assert_eq!((s, code(&v)), (403, "owner_required"));
+    assert_eq!(told(b, &theirs_t).await, "Review code.");
+    assert!(told(b, &mine_t).await.contains("Be kind.") && live(&pool, &g_theirs).await);
+    assert_eq!(
+        one(
+            &pool,
+            "select display_name from account where id = $1::uuid",
+            &[&theirs]
+        )
+        .await,
+        "sa-theirs"
+    );
     let (s, _, _) = confirmed(b, path, &other_s, turn(&theirs, true)).await;
     assert_eq!(s, 200);
     assert!(told(b, &theirs_t).await.contains("Be kind.") && live(&pool, &g_theirs).await);
@@ -381,6 +405,74 @@ async fn shared_text_reaches_turns_and_only_the_savers_grants_survive() {
         200
     );
     assert!(live(&pool, &g_again).await && told(b, &mine_t).await.contains("Be kind."));
+
+    // ── 주인과 받기는 한 요청에서 함께 바꿀 수 없다. 주인이 바뀌면 받기는 「아직 안 정함」으로 돌아간다.
+    let (hand, hand_t) = agent(&pool, "sa-hand", &owner, "Hand over.").await;
+    let to = |who: &Value| json!({ "ownerAccountId": who });
+    let mut both = to(&json!(other));
+    both["sharedInstructions"] = json!(true);
+    both["sharedInstructionsRevision"] = json!(2);
+    let (s, v) = call(b, Method::PATCH, &patch_path(&hand), &owner_s, both).await;
+    assert_eq!((s, code(&v)), (400, "invalid_request"));
+    let on = || json!({ "sharedInstructions": true, "sharedInstructionsRevision": 2 });
+    let (s, v) = call(b, Method::PATCH, &patch_path(&hand), &owner_s, on()).await;
+    assert_eq!(
+        (s, &v["sharedInstructions"], &v["ownerAccountId"]),
+        (200, &json!(true), &json!(owner))
+    );
+    // 같은 주인을 다시 보내면 그대로다.
+    let (s, v) = call(
+        b,
+        Method::PATCH,
+        &patch_path(&hand),
+        &owner_s,
+        to(&json!(owner)),
+    )
+    .await;
+    assert_eq!((s, &v["sharedInstructions"]), (200, &json!(true)));
+    let (s, v) = call(
+        b,
+        Method::PATCH,
+        &patch_path(&hand),
+        &owner_s,
+        to(&json!(other)),
+    )
+    .await;
+    assert_eq!((s, &v["sharedInstructions"]), (200, &Value::Null));
+    assert_eq!(told(b, &hand_t).await, "Hand over.");
+    // 이제 남의 에이전트라 관리자는 못 켜고, 새 주인은 켠다. 관리자가 끄는 것은 된다.
+    let (s, v) = call(b, Method::PATCH, &patch_path(&hand), &owner_s, on()).await;
+    assert_eq!((s, code(&v)), (403, "owner_required"));
+    let (s, _) = call(b, Method::PATCH, &patch_path(&hand), &other_s, on()).await;
+    assert_eq!(s, 200);
+    assert!(told(b, &hand_t).await.contains("Be kind."));
+    let off = json!({ "sharedInstructions": false, "sharedInstructionsRevision": 2 });
+    let (s, v) = call(b, Method::PATCH, &patch_path(&hand), &owner_s, off).await;
+    assert_eq!((s, &v["sharedInstructions"]), (200, &json!(false)));
+    // 주인이 없으면 읽고 켤 사람이 없다 — 관리자가 켠다.
+    let (s, v) = call(
+        b,
+        Method::PATCH,
+        &patch_path(&hand),
+        &owner_s,
+        to(&Value::Null),
+    )
+    .await;
+    assert_eq!((s, &v["sharedInstructions"]), (200, &Value::Null));
+    let (s, _, _) = confirmed(b, path, &owner_s, turn(&hand, true)).await;
+    assert_eq!(s, 200);
+    assert!(told(b, &hand_t).await.contains("Be kind."));
+
+    // ── 감사 시각은 적는 순간이다 — 트랜잭션 시작 시각이 아니다(마이그레이션 269).
+    let mut tx = pool.begin().await.unwrap();
+    let later: bool = sqlx::query_scalar(
+        "with w as (select pg_sleep(0.02)) insert into audit_log(action) select 'sa.clock' from w returning at > now()",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(later);
 
     // ── 감사를 못 적으면 글도 정지도 되돌아간다(한 트랜잭션).
     let g_last = grant(&pool, "sa-last", &other, &mine).await;
