@@ -113,6 +113,38 @@ fn reason_free_fields_ride_any_reason() {
     assert_eq!(t.bundled_rows, b);
 }
 
+/// 시킨 사람·「남이 부른 적 있는 스레드」 — 받은 값 그대로 든다. 칸이 없거나(옛 서버) `null` 이거나 꼴이 다르면 「모름」이다.
+#[test]
+fn principal_and_thread_callers_are_kept_and_missing_means_unknown() {
+    let t = |e: Value| {
+        let t = build_mention_target(&e, &mention(), "r", &[]);
+        (t.principal_account_id, t.thread_called_by_others)
+    };
+    assert_eq!(
+        t(json!({ "reason": "wake", "principalAccountId": "u1", "threadCalledByOthers": true })),
+        (Some("u1".into()), Some(true))
+    );
+    assert_eq!(
+        t(
+            json!({ "reason": "mention", "principalAccountId": null, "threadCalledByOthers": false })
+        ),
+        (None, Some(false))
+    );
+    assert_eq!(t(json!({ "reason": "mention" })), (None, None));
+    assert_eq!(
+        t(json!({ "reason": "mention", "principalAccountId": 3, "threadCalledByOthers": "yes" })),
+        (None, None)
+    );
+    // 두 칸은 묶기 판정에 닿지 않는다 — 칸이 있어도 보통 멘션이다.
+    let m = json!({ "id": "m", "kind": "user" });
+    for e in [
+        json!({ "reason": "mention" }),
+        json!({ "reason": "mention", "principalAccountId": "u1", "threadCalledByOthers": true }),
+    ] {
+        assert!(crate::mention_scheduler::is_plain_mention(&e, &m));
+    }
+}
+
 /// R5 — 누름 줄(`ui_action`)은 깨움 칸에 `<ui-action>` 데이터로만 실린다. 라벨의 `<`·`>` 는 JSON escape 로 칸 경계를 못 깬다.
 #[test]
 fn ui_action_reason_carries_click_as_data() {
