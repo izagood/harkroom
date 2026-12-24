@@ -5,6 +5,7 @@ import type {
   AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, MessagePreviewsResponse, AttachmentMetaResponse, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
 import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen } from '@harkroom/shared';
+import type { SharedChange, SharedInstructionsView, SharedPreview, SharedReceiver, SharedRevision, SharedRevisionRow } from './sharedInstructions';
 import type { MemoryAudit, MemoryBatchResult, MemoryEdit, MemoryEntry, MemoryRevision } from './memoryList';
 import { readNotifiedHeaders, type NotifiedResult } from './notified';
 
@@ -1265,6 +1266,45 @@ export class ApiClient {
   /** model·effort 를 지우는 것은 **명시적 null** 이다 — 키를 빼면 '손대지 않음'이 된다. */
   updateAgentDefaults(patch: Partial<AgentDefaults>): Promise<AgentDefaults> {
     return this.req('PUT', '/settings/agent-defaults', patch);
+  }
+
+  /** 공통 지시문. 로그인한 사람은 누구나 읽고, 저장·되돌리기는 소유자·관리자만 한다. 옛 서버는 404 다. */
+  sharedInstructions(): Promise<SharedInstructionsView> {
+    return this.req('GET', '/shared-instructions');
+  }
+
+  /** 판 목록(새것부터). 본문은 없다 — 한 판의 글은 `sharedInstructionsRevision` 이 준다. */
+  sharedInstructionsRevisions(limit: number, before?: number): Promise<{ revisions: SharedRevisionRow[]; nextBefore: number | null }> {
+    const older = before === undefined ? '' : `&before=${before}`;
+    return this.req('GET', `/shared-instructions/revisions?limit=${limit}${older}`);
+  }
+
+  async sharedInstructionsRevision(revision: number): Promise<SharedRevision> {
+    return (await this.req<{ revision: SharedRevision }>('GET', `/shared-instructions/revisions/${revision}`)).revision;
+  }
+
+  /** 소유자·관리자에게는 모든 에이전트, 나머지에게는 자기 에이전트만 온다. */
+  sharedInstructionsReceivers(): Promise<{ revision: number; agents: SharedReceiver[] }> {
+    return this.req('GET', '/shared-instructions/receivers');
+  }
+
+  /** 저장 전 확인 — 받는 수와 멈출 비밀 허락. 아무것도 쓰지 않는다. */
+  previewSharedInstructions(baseRevision: number, change: SharedChange): Promise<SharedPreview> {
+    return this.req('POST', '/shared-instructions/preview', { baseRevision, ...change });
+  }
+
+  saveSharedInstructions(body: string, baseRevision: number, token: string): Promise<SharedInstructionsView> {
+    return this.req('PUT', '/shared-instructions', { body, baseRevision, token });
+  }
+
+  revertSharedInstructions(revision: number, baseRevision: number, token: string): Promise<SharedInstructionsView> {
+    return this.req('POST', '/shared-instructions/revert', { revision, baseRevision, token });
+  }
+
+  setSharedInstructionsReceivers(
+    receivers: { agentId: string; receive: boolean }[], baseRevision: number, token: string,
+  ): Promise<{ revision: number; receivers: number }> {
+    return this.req('PUT', '/shared-instructions/receivers', { receivers, baseRevision, token });
   }
 
   /**
