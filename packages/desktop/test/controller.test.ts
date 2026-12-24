@@ -404,7 +404,7 @@ describe('Controller', () => {
     vi.useFakeTimers();
     try {
       for (let i = 0; i < 4; i++) {
-        callbacks.current!.onEvent({ type: 'lease.changed', repo: 'r' });
+        callbacks.current!.onEvent({ type: 'lease.changed' });
         await vi.advanceTimersByTimeAsync(100);
       }
       expect(leases.mock.calls.length).toBe(base);
@@ -426,7 +426,7 @@ describe('Controller', () => {
 
     vi.useFakeTimers();
     try {
-      callbacks.current!.onEvent({ type: 'lease.changed', repo: 'r' });
+      callbacks.current!.onEvent({ type: 'lease.changed' });
       callbacks.current!.onEvent({ type: 'inbox.updated', accountId: 'u1' });
       c.stop();
       await vi.advanceTimersByTimeAsync(EVENT_REFETCH_DEBOUNCE_MS * 2);

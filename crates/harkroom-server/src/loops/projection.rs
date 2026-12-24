@@ -491,7 +491,7 @@ async fn run_once(
     rt.last_advanced_at = Some(now_ms());
     rt.last_log_index = next;
     if lease_changed {
-        let ev = json!({ "type": "lease.changed", "repo": repo });
+        let ev = json!({ "type": "lease.changed" });
         let sent = async {
             let mut conn = pool.acquire().await?;
             crate::write::emit_event(&mut conn, &ev).await
@@ -551,6 +551,8 @@ pub async fn cycle(pool: &PgPool, env_url: Option<&str>) -> Result<bool, sqlx::E
                 }
                 .await;
                 if let Err(e) = r {
+                    // `/projection/status` 는 고정 문구만 낸다 — 까닭은 여기서만 볼 수 있다.
+                    eprintln!("loop projection: repo read failed: {}", cut(e.clone()));
                     rt.connected = false;
                     had_failure = true;
                     last_repo_error = Some(cut(e));

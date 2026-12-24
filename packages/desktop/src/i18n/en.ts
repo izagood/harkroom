@@ -200,7 +200,7 @@ export const en = {
   'profile.readonlyNote': 'You can change your profile photo and your handle here. Your display name and login ID are set when the account is created and cannot be changed from the app yet.',
   'profile.signOut': 'Sign out',
   'profile.signOutNote': 'Signs out on this device. Every community added on this device is removed; your other devices stay signed in.',
-  'connection.projectionRunning': '{repo} · projection is running',
+  'connection.projectionRunning': 'Projection is running',
   'connection.projection': 'Status',
   'connection.connected': 'Connected',
   'connection.disconnected': 'Disconnected',

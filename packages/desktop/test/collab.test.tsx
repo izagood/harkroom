@@ -95,6 +95,19 @@ describe('협업 탭', () => {
     expect(screen.queryByTestId('collab-empty')).toBeNull();
   });
 
+  it('주소를 받지 못해도 연결돼 있으면 목록을 세운다 — 주소는 관리자만 받는다', () => {
+    show(view({ baseUrl: '', configured: true }));
+
+    expect(screen.queryByTestId('collab-no-server')).toBeNull();
+    expect(screen.getByTestId('collab-empty')).toBeTruthy();
+  });
+
+  it('`configured: false` 면 연결 안 함이다', () => {
+    show(view({ baseUrl: null, configured: false }));
+
+    expect(screen.getByTestId('collab-no-server')).toBeTruthy();
+  });
+
   it('저장소 하나를 못 읽어도 나머지는 서고, 그 저장소는 사유를 낸다', () => {
     show(view({
       repos: [
