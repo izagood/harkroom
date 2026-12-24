@@ -44,12 +44,12 @@ afterEach(() => {
 });
 
 describe('Agent defaults — 목차의 별도 항목이다', () => {
-  it('설정 목차에 서 있고 Agents 바로 뒤다', () => {
+  it('설정 목차에서 Agents·공통 지시문 다음이다', () => {
     const app = SETTINGS_GROUPS.find((g) => g.id === 'agents')!;
     const ids = app.items.map((i) => i.id);
     expect(ids).toContain('agent-defaults');
-    // 붙어 서야 둘의 관계가 읽힌다 — 하나는 개별, 하나는 워크스페이스 전체다.
-    expect(ids.indexOf('agent-defaults')).toBe(ids.indexOf('agents') + 1);
+    // 개별 → 이미 있는 에이전트가 함께 받는 글 → 새로 만들 때만 쓰는 값 순서다.
+    expect(ids.slice(0, 3)).toEqual(['agents', 'shared-instructions', 'agent-defaults']);
   });
 });
 

@@ -16,7 +16,7 @@ describe('설정 목차 네 묶음 (UX ⑥a)', () => {
     expect(byGroup.device).toEqual(['communities', 'updates', 'this-operator', 'workspace-cleanup']);
     expect(byGroup.workspace).toEqual(['workspace', 'invite', 'handle-groups', 'integrations']);
     expect(byGroup.agents!.filter((id) => id !== 'gallery'))
-      .toEqual(['agents', 'agent-defaults', 'claude-accounts', 'operators', 'skills', 'automations']);
+      .toEqual(['agents', 'shared-instructions', 'agent-defaults', 'claude-accounts', 'operators', 'skills', 'automations']);
   });
 
   /** 한 줄이 두 묶음에 서거나 빠지면 그 페이지로 가는 길이 둘이거나 없다. */

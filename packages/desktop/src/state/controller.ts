@@ -3178,6 +3178,30 @@ export class Controller {
     return this.api.updateAgentDefaults(patch);
   }
 
+  /** 공통 지시문. 실패를 삼키지 않는다 — 409 에 함께 온 지금 판·새 미리보기를 화면이 읽는다. */
+  sharedInstructions(): ReturnType<ApiClient['sharedInstructions']> { return this.api.sharedInstructions(); }
+  sharedInstructionsRevisions(...a: Parameters<ApiClient['sharedInstructionsRevisions']>): ReturnType<ApiClient['sharedInstructionsRevisions']> {
+    return this.api.sharedInstructionsRevisions(...a);
+  }
+  sharedInstructionsRevision(revision: number): ReturnType<ApiClient['sharedInstructionsRevision']> {
+    return this.api.sharedInstructionsRevision(revision);
+  }
+  sharedInstructionsReceivers(): ReturnType<ApiClient['sharedInstructionsReceivers']> { return this.api.sharedInstructionsReceivers(); }
+  previewSharedInstructions(...a: Parameters<ApiClient['previewSharedInstructions']>): ReturnType<ApiClient['previewSharedInstructions']> {
+    return this.api.previewSharedInstructions(...a);
+  }
+  saveSharedInstructions(...a: Parameters<ApiClient['saveSharedInstructions']>): ReturnType<ApiClient['saveSharedInstructions']> {
+    return this.api.saveSharedInstructions(...a);
+  }
+  revertSharedInstructions(...a: Parameters<ApiClient['revertSharedInstructions']>): ReturnType<ApiClient['revertSharedInstructions']> {
+    return this.api.revertSharedInstructions(...a);
+  }
+  setSharedInstructionsReceivers(
+    ...a: Parameters<ApiClient['setSharedInstructionsReceivers']>
+  ): ReturnType<ApiClient['setSharedInstructionsReceivers']> {
+    return this.api.setSharedInstructionsReceivers(...a);
+  }
+
   /** 투영 설정. admin 전용이라 실패를 삼키지 않는다 — 화면이 실패를 그려야 한다. */
   projectionConfig(): Promise<import('@harkroom/shared').ProjectionConfigView> {
     return this.api.projectionConfig();

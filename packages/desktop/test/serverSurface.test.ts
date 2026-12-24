@@ -26,6 +26,7 @@
 // `POST /messages/previews`·`POST /attachments/meta`(P2 앱 안 링크 칩)도 같다 — 404 면 그 세션은 다시 묻지 않고 지금처럼 맨 링크로 그린다(`refChips.test.tsx`).
 // `/threads/:p/continuation` 셋(C8 스레드 이어 가기)도 같다 — 읽기가 실패하면 [이어 가기] 버튼·띠를 그리지 않고, 잇기·풀기는 읽은 뒤에만 부른다(`threadContinuation.test.tsx`).
 // `…/memory-cleanup` 넷도 같다 — 읽기가 404 면 카드를 그리지 않고, 고치기는 읽은 뒤에만 부른다(`memoryCleanupSettings.test.tsx`).
+// `/shared-instructions…`(공통 지시문)도 같다 — 읽기가 404 면 「서버 업데이트가 필요하다」 한 줄로 물러나고, 나머지는 읽은 뒤에만 부른다(`sharedInstructions.test.tsx`).
 //
 // **못 잡는 것:** 있던 라우트에 필드를 더하는 것(#797 `PATCH /channels/:id` 의 `name` —
 // 낡은 서버는 zod strip 으로 조용한 200 을 준다). 그건 여전히 PR 작성자 몫이다.

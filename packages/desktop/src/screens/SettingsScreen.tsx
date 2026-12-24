@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AgentsSettings } from '../components/settings/AgentsSettings';
 import { ProviderAccountsSettings } from '../components/settings/ProviderAccountsSettings';
+import { SharedInstructionsSettings } from '../components/settings/SharedInstructionsSettings';
 import { AgentDefaultsSettings } from '../components/settings/AgentDefaultsSettings';
 import { WorkspaceSettings } from '../components/settings/WorkspaceSettings';
 import { GallerySettings } from '../components/settings/GallerySettings';
@@ -134,6 +135,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           {/* AgentsSettings 는 자체 2단 레이아웃이라 SettingsPage 여백을 쓰지 않는다. */}
           {section === 'agents' && <AgentsSettings targetId={agentTarget ?? targetId} onOpenSection={setSection} />}
           {section === 'claude-accounts' && <ProviderAccountsSettings onOpenAgent={openAgent} />}
+          {section === 'shared-instructions' && <SharedInstructionsSettings />}
           {section === 'agent-defaults' && <AgentDefaultsSettings />}
           {section === 'workspace' && <WorkspaceSettings />}
           {section === 'operators' && <OperatorsSettings onOpenSection={setSection} />}
