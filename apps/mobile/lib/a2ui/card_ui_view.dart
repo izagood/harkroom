@@ -829,7 +829,7 @@ class _CardUiViewState extends State<CardUiView> {
           // v10 — `{path}`·표시 함수는 이 그림의 데이터 모델로 푼 평문(링크·마크다운 없음).
           // 글자가 없는 Text(검사를 건너 들어온 틀린 트리)는 예외 — [_safeNode] 가 점선 상자로 바꾼다.
           // 머지 카드의 이유 글(서버 층)은 서버가 쓴 틀만 앱 언어로 바꾼다.
-          grant && isMergeCard(widget.message.meta) ? mergeReasonText(text, t) : text,
+          grant && isMergeCard(widget.message.meta) ? mergeReasonText(text, widget.message.meta, t) : text,
           key: Key('card-text-$id'),
           style: TextStyle(
             color: variant == 'caption' ? k.fgMuted : k.fg,
@@ -1046,7 +1046,7 @@ class _CardUiViewState extends State<CardUiView> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (final r in (c['rows'] as List).cast<Map>())
-              Text('${t.cardScopeField(r['field'] as String)}: ${r['value']}', style: TextStyle(color: k.fg)),
+              Text('${t.cardScopeField(r['field'] as String)}: ${r['field'] == 'expires' && isMergeCard(widget.message.meta) ? mergeExpiryText('${r['value']}', t) : r['value']}', style: TextStyle(color: k.fg)),
           ],
         );
       case 'GrantButton':

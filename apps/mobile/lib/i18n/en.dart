@@ -2166,6 +2166,13 @@ class StringsEn implements Strings {
   String mergeCardTarget(String repo) => 'Merge $repo';
 
   @override
+  String mergeCardExpiry(DateTime at) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final h = at.hour % 12 == 0 ? 12 : at.hour % 12;
+    return '${months[at.month - 1]} ${at.day}, $h:${at.minute.toString().padLeft(2, '0')} ${at.hour < 12 ? 'AM' : 'PM'}';
+  }
+
+  @override
   String get mergeCardPrompt => 'Grant this permission?';
 
   @override
@@ -2176,7 +2183,7 @@ class StringsEn implements Strings {
         'cause_not_human' => 'Merging PR #$number was blocked because a person didn\'t start this turn (cause_not_human)',
         'ci_not_green' => 'Merging PR #$number was blocked because CI isn\'t green (ci_not_green)',
         'no_mandate_line' => 'Merging PR #$number was blocked because the mandate has no matching merge line (no_mandate_line)',
-        _ => 'Merging PR #$number was blocked: no permission yet (not_granted)',
+        _ => 'Merging PR #$number was blocked because the agent doesn\'t have permission yet (not_granted)',
       };
 
   @override

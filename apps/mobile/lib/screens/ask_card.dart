@@ -22,7 +22,7 @@ String permissionCardBody(String body, Map<String, Object?> meta, {Strings? t}) 
   if (AskMeta.read(meta) == null) return body;
   final shown = _withoutBoxLines(body, meta);
   // 머지 카드의 서버 글은 앱 언어로 — 뺄 줄을 원문으로 찾은 **뒤에** 바꾼다.
-  return t != null && isMergeCard(meta) ? mergeBodyText(shown, t) : shown;
+  return t != null && isMergeCard(meta) ? mergeBodyText(shown, meta, t) : shown;
 }
 
 String _withoutBoxLines(String body, Map<String, Object?> meta) {
@@ -47,7 +47,7 @@ String _withoutBoxLines(String body, Map<String, Object?> meta) {
 String permissionContextText(MessageRow root, Strings t) {
   final lines = permissionCardBody(root.body, root.meta).split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
   if (lines.isNotEmpty && lines.first.startsWith('권한 요청 ·')) lines.removeAt(0);
-  return (isMergeCard(root.meta) ? lines.map((l) => mergeBodyLine(l, t)) : lines).join('\n');
+  return (isMergeCard(root.meta) ? lines.map((l) => mergeBodyLine(l, root.meta, t)) : lines).join('\n');
 }
 
 /// 선택 요청을 **누를 수 있는 것**으로 그린다.

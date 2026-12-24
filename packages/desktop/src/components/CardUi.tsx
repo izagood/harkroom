@@ -22,7 +22,7 @@ import { askHoldable } from '../lib/askHold';
 import { HoldLine } from './HoldLine';
 import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
 import { stallChoiceText } from '../lib/stallChoice';
-import { isMergeCard, mergeOptionKey, mergeReasonText } from '../lib/mergeCardText';
+import { isMergeCard, mergeExpiryText, mergeOptionKey, mergeReasonText } from '../lib/mergeCardText';
 import { myPressOf } from '../lib/cardPressLine';
 import { isSendEnter } from '../lib/enterSend';
 import { useActiveStore } from '../state/communities';
@@ -677,7 +677,7 @@ function CardText({ node }: { node: A2uiComponent }) {
   const card = useContext(CardCtx);
   // 머지 카드의 이유 글(서버 층) — 서버가 쓴 틀만 앱 언어로 바꾼다. 에이전트 그림의 글은 건드리지 않는다.
   if (typeof node.text === 'string' && card?.origin === 'server_grant' && isMergeCard(card.message.meta)) {
-    return <A2uiText node={{ ...node, text: mergeReasonText(node.text, t) }} />;
+    return <A2uiText node={{ ...node, text: mergeReasonText(node.text, card.message.meta, t) }} />;
   }
   if (typeof node.text === 'string' || node.text === undefined) return <A2uiText node={node} />;
   return <A2uiText node={{ ...node, text: resolveText(data, node.text, locale) ?? '' }} />;
@@ -879,6 +879,8 @@ type ScopeField = (typeof SCOPE_FIELDS)[number];
 
 export function ScopeList({ node }: { node: A2uiComponent }) {
   const t = useT();
+  const locale = useLocale();
+  const merge = isMergeCard(useContext(CardCtx)?.message.meta);
   const rows = Array.isArray(node.rows) ? (node.rows as unknown[]) : [];
   return (
     <dl data-a2ui="ScopeList" data-testid="card-scope" className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-meta">
@@ -886,10 +888,11 @@ export function ScopeList({ node }: { node: A2uiComponent }) {
         const row = r as { field?: unknown; value?: unknown };
         const field = typeof row.field === 'string' && (SCOPE_FIELDS as readonly string[]).includes(row.field) ? (row.field as ScopeField) : null;
         if (!field) return null;
+        const value = String(row.value ?? '');
         return (
           <div key={i} className="contents">
             <dt className="text-fg-subtle">{t(`cardUi.scope.${field}`)}</dt>
-            <dd className="break-all font-mono text-fg">{String(row.value ?? '')}</dd>
+            <dd className="break-all font-mono text-fg">{merge && field === 'expires' ? mergeExpiryText(value, locale) : value}</dd>
           </div>
         );
       })}
