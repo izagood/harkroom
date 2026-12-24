@@ -12,7 +12,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { Overlay } from '../Overlay';
 import { setLeaveGuard } from './pendingEdits';
 import { Button, SettingsColumns, SettingsHeader, SettingsWrap, Switch } from './primitives';
-import { ChangedLines, GrantImpact, Notice, SharedText } from './sharedInstructionsParts';
+import { ChangedLines, FullText, GrantImpact, Notice, SharedText } from './sharedInstructionsParts';
 
 /** 판 기록에서 한 번에 부르는 줄 수. */
 const PAGE = 5;
@@ -188,7 +188,7 @@ export function SharedInstructionsSettings() {
     setTheirs(null);
     setError(null);
   };
-  /** 내 글을 새 판 위에 잇는다 — 저장은 여전히 확인 창을 지난다. */
+  /** 내 글을 그대로 두고 견줄 기준만 새 판으로 옮긴다(합치지 않는다) — 저장은 여전히 확인 창을 지난다. */
   const continueOnTheirs = () => {
     if (theirs) setBase(theirs);
     setTheirs(null);
@@ -197,7 +197,7 @@ export function SharedInstructionsSettings() {
 
   const count = receivers === null ? null : {
     total: receivers.length,
-    on: now === 0 && view.canEdit ? afterSave ?? 0 : receivers.filter((r) => r.receives).length,
+    on: now === 0 && editable ? afterSave ?? 0 : receivers.filter((r) => r.receives).length,
   };
   const [countHead = '', countTail = ''] = count
     ? t('sharedIns.scope.count', { total: count.total, n: MARK, off: count.total - count.on }).split(MARK) : [];
@@ -289,7 +289,9 @@ export function SharedInstructionsSettings() {
                     <div className="flex items-end gap-3">
                       <div className="min-w-0 flex-1">
                         <dt className="text-meta text-fg-subtle">
-                          {!view.canEdit ? t('sharedIns.scope.mine') : now === 0 ? t('sharedIns.scope.receiversFirst') : t('sharedIns.scope.receivers')}
+                          {!view.canEdit ? t(view.writable ? 'sharedIns.scope.mine' : 'sharedIns.scope.mineOff')
+                            : !view.writable ? t('sharedIns.scope.receiversOff')
+                              : now === 0 ? t('sharedIns.scope.receiversFirst') : t('sharedIns.scope.receivers')}
                         </dt>
                         <dd data-testid="shared-count">
                           {count ? <>{countHead}<b className="font-semibold">{t('sharedIns.scope.n', { n: count.on })}</b>{countTail}</> : t('sharedIns.scope.unknown')}
@@ -365,6 +367,7 @@ export function SharedInstructionsSettings() {
       {(dialog?.kind === 'save' || dialog?.kind === 'revert') && (() => {
         const d = dialog;
         const n = d.preview.receivers;
+        const body = d.kind === 'save' ? d.body : d.target.body;
         const first = d.preview.affected.filter((a) => a.receivesAfter && !a.receivesBefore).length;
         return (
           <Sheet
@@ -381,8 +384,13 @@ export function SharedInstructionsSettings() {
                 ? `${t('sharedIns.apply.note')}${now > 0 ? ` ${t('sharedIns.apply.undo', { n: now })}` : ''}`
                 : t('sharedIns.revert.note', { n: d.target.revision, next: now + 1, now, count: n })}
             </p>
-            <ChangedLines lines={changedLines(view.current.body, d.kind === 'save' ? d.body : d.target.body)} />
-            {first > 0 && <p data-testid="shared-first" className="text-meta text-fg-muted">{t('sharedIns.apply.first', { count: first })}</p>}
+            <ChangedLines lines={changedLines(view.current.body, body)} />
+            {first > 0 && (
+              <div className="flex flex-col gap-2">
+                <p data-testid="shared-first" className="text-meta text-fg-muted">{t('sharedIns.apply.first', { count: first })}</p>
+                {body !== '' && <FullText body={body} />}
+              </div>
+            )}
             <GrantImpact preview={d.preview} />
           </Sheet>
         );
@@ -396,7 +404,7 @@ export function SharedInstructionsSettings() {
       {dialog?.kind === 'compare' && theirs && (
         <Sheet
           title={t('sharedIns.compare.title', { n: theirs.revision })}
-          confirmLabel={t('sharedIns.compare.continue', { n: theirs.revision })}
+          confirmLabel={t('sharedIns.compare.continue')}
           onConfirm={continueOnTheirs}
           onClose={() => setDialog(null)}
         >
@@ -481,10 +489,12 @@ function ReceiverPicker({ current, receivers, onClose, onNewer, onDone }: {
   const [error, setError] = useState<string | null>(null);
 
   const isOn = (r: SharedReceiver) => want[r.agentId] ?? r.receives;
+  /** 저장하지 않은 스위치를 저장된 상태로 돌리는 것은 권한과 상관없이 된다. */
+  const canSet = (r: SharedReceiver, on: boolean) => on === r.receives || canSwitchReceive(me, r.ownerAccountId, on);
   const flip = (list: SharedReceiver[], on: boolean) => setWant((prev) => {
     const next = { ...prev };
     for (const r of list) {
-      if (!canSwitchReceive(me, r.ownerAccountId, on)) continue;
+      if (!canSet(r, on)) continue;
       if (on === r.receives) delete next[r.agentId];
       else next[r.agentId] = on;
     }
@@ -564,20 +574,28 @@ function ReceiverPicker({ current, receivers, onClose, onNewer, onDone }: {
       </div>
       <ul className="max-h-80 divide-y divide-border overflow-y-auto rounded-row border border-border">
         {shown.map((r) => {
-          const owner = r.ownerAccountId ? accounts[r.ownerAccountId]?.displayName || accounts[r.ownerAccountId]?.handle : undefined;
+          const owner = r.ownerAccountId
+            ? accounts[r.ownerAccountId]?.displayName || accounts[r.ownerAccountId]?.handle || t('sharedIns.unknownAuthor') : null;
+          const locked = !canSet(r, !isOn(r));
+          const noteId = `shared-pick-${r.agentId}`;
           return (
             <li key={r.agentId} className="flex items-center gap-3 px-3 py-2">
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-medium text-fg">{r.handle}</span>
-                <span className="block truncate text-meta text-fg-subtle">
-                  {[r.displayName !== r.handle ? r.displayName : null, owner ? t('sharedIns.pick.owner', { name: owner }) : t('sharedIns.pick.noOwner')].filter(Boolean).join(' · ')}
+                <span id={noteId} className="block text-meta text-fg-subtle">
+                  {[
+                    r.displayName !== r.handle ? r.displayName : null,
+                    owner ? t('sharedIns.pick.owner', { name: owner }) : t('sharedIns.pick.noOwner'),
+                    locked ? t(isOn(r) ? 'sharedIns.pick.lockedOn' : 'sharedIns.pick.lockedOff') : null,
+                  ].filter(Boolean).join(' · ')}
                 </span>
               </span>
               <span className="text-meta text-fg-muted">{isOn(r) ? t('sharedIns.pick.on') : t('sharedIns.pick.off')}</span>
               <Switch
                 ariaLabel={t('sharedIns.pick.switch', { handle: r.handle })}
                 checked={isOn(r)}
-                disabled={!canSwitchReceive(me, r.ownerAccountId, !isOn(r))}
+                ariaDescribedBy={noteId}
+                disabled={locked}
                 onChange={(next) => flip([r], next)}
               />
             </li>
