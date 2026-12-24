@@ -395,14 +395,14 @@ pub fn notice_line(
             (
                 "system.sharedInstructions.saved",
                 format!(
-                    "📌 {actor} 가 공통 지시문을 바꿨다({revision}판) · 실리는 글이 달라진 내 에이전트 {agents}명 · 멈춘 비밀 허락 {suspended}개 · 설정에서 글을 읽고 받기를 끌 수 있다"
+                    "📌 {actor} 가 공통 지시문을 바꿨다({revision}판) · 실리는 글이 달라진 내 에이전트 {agents}명 · 멈춘 비밀 허락 {suspended}개 · 설정 › 에이전트 › 공통 지시문에서 글을 읽고 받기를 끌 수 있다"
                 ),
             )
         }
         NoticeKind::ReceiveOff => (
             "system.sharedInstructions.receiveOff",
             format!(
-                "📌 {actor} 가 내 에이전트 {agents}명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 {suspended}개 · 설정에서 다시 켤 수 있다"
+                "📌 {actor} 가 내 에이전트 {agents}명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 {suspended}개 · 받기는 설정 › 에이전트 › 공통 지시문에서 다시 켤 수 있다"
             ),
         ),
     };

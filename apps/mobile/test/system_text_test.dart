@@ -64,10 +64,10 @@ void main() {
   test('공통 지시문 주인 알림 — 누가 바꿨는지와 멈춘 비밀 허락 수, 기록 줄', () {
     final saved = row({'key': 'system.sharedInstructions.saved', 'args': {'actorId': id, 'revision': 4, 'agents': 2, 'suspended': 3}});
     final off = row({'key': 'system.sharedInstructions.receiveOff', 'args': {'actorId': id, 'agents': 1, 'suspended': 0}});
-    expect(systemText(saved, accounts, ko), 'mira 가 공통 지시문을 바꿨다(4판) · 실리는 글이 달라진 내 에이전트 2명 · 멈춘 비밀 허락 3개 · 설정에서 글을 읽고 받기를 끌 수 있다');
-    expect(systemText(saved, accounts, en), 'mira changed the shared instructions (revision 4) · your agents whose text changed: 2 · secret grants suspended: 3 · read the text or stop receiving it in Settings');
-    expect(systemText(off, accounts, ko), 'mira 가 내 에이전트 1명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 0개 · 설정에서 다시 켤 수 있다');
-    expect(systemText(off, accounts, en), 'mira turned off shared instructions for your agents (1) · secret grants suspended: 0 · you can turn them back on in Settings');
+    expect(systemText(saved, accounts, ko), 'mira 가 공통 지시문을 바꿨다(4판) · 실리는 글이 달라진 내 에이전트 2명 · 멈춘 비밀 허락 3개 · 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 글을 읽고 받기를 끌 수 있다');
+    expect(systemText(saved, accounts, en), 'mira changed the shared instructions (revision 4) · your agents whose text changed: 2 · secret grants suspended: 3 · read the text or stop receiving it in the desktop app: Settings › Agents › Shared instructions');
+    expect(systemText(off, accounts, ko), 'mira 가 내 에이전트 1명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 0개 · 받기는 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 다시 켤 수 있다');
+    expect(systemText(off, accounts, en), 'mira turned off shared instructions for your agents (1) · secret grants suspended: 0 · you can turn shared instructions back on in the desktop app: Settings › Agents › Shared instructions');
     for (final m in [saved, off]) {
       expect(systemLineShape(m), SystemLineShape.record);
       expect(systemRecordIcon(m), '📌');
