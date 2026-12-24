@@ -942,6 +942,310 @@ async fn followup_and_loop_wake_inherit_same_thread_mandate() {
     assert_eq!(lease_mandate(&admin, &l7.lease_id).await, None, "닫힌 작업");
 }
 
+/// 새 위임장의 사정 — 기본은 「끝난 옛 위임장 뒤에 소유자가 카드로 새로 세운, 살아 있는 위임장」이다.
+struct Scene {
+    ch: String,
+    root: String,
+    /// 스레드 중간의 사람 글 = 에이전트가 맡은 작업의 목적 글.
+    order: String,
+    /// 머리 글에서 새로 선 위임장.
+    fresh: String,
+    work: String,
+}
+
+/// 머리 글의 옛 위임장은 끝났고, `delegator` 가 맡긴 새 위임장이 같은 머리에 섰다. 목적 글(`author`)에는 위임장이 적혀 있지 않다.
+async fn renewed_thread(
+    admin: &PgPool,
+    ch: &str,
+    owner: &str,
+    delegator: &str,
+    author: &str,
+    agent: &str,
+) -> Scene {
+    let (root, old) = thread_with_mandate(admin, ch, owner).await;
+    let order: String = sqlx::query_scalar(
+        "insert into message(channel_id, thread_root_id, author_id, body, kind) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'order', 'user') returning id::text",
+    )
+    .bind(ch)
+    .bind(&root)
+    .bind(author)
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    let work = open_work(admin, ch, &root, &order, agent).await;
+    sqlx::query("update mandate set ended_at = now(), end_reason = 'idle' where id = $1::uuid")
+        .bind(&old)
+        .execute(admin)
+        .await
+        .unwrap();
+    let fresh: String = sqlx::query_scalar(
+        "insert into mandate(owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id) \
+         values ($1::uuid, $4::uuid, $3::uuid, $2::uuid, $3::uuid) returning id::text",
+    )
+    .bind(owner)
+    .bind(ch)
+    .bind(&root)
+    .bind(delegator)
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    sqlx::query("update message set mandate_id = $2::uuid where id = $1::uuid")
+        .bind(&root)
+        .bind(&fresh)
+        .execute(admin)
+        .await
+        .unwrap();
+    Scene {
+        ch: ch.to_owned(),
+        root,
+        order,
+        fresh,
+        work,
+    }
+}
+
+/// 옛 위임장이 끝난 뒤 스레드 중간에 새 위임장이 섰을 때, 보고·목적 다시 알림으로 깬 턴이 그것을 잇는가 — 목적 글을 쓴 사람이
+/// 맡긴, 같은 스레드의, 살아 있는 위임장만. 실제 머지 판정까지 지난다.
+#[tokio::test]
+async fn followup_wake_inherits_the_mandate_renewed_mid_thread() {
+    use harkroom_server::core::merge_checks::decide_with_all_pools;
+    use serde_json::json;
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = PgPool::connect(&write_url).await.unwrap();
+    let owner = account(&admin, "rn_owner", "human").await;
+    let other = account(&admin, "rn_other", "human").await;
+    let lead = account(&admin, "rn_lead", "agent").await;
+    let member = account(&admin, "rn_member", "agent").await;
+    // 다른 사람이 소유한 에이전트.
+    let foreign = account(&admin, "rn_foreign", "agent").await;
+    let op = operator(&admin, &owner, "op-rn").await;
+    for (a, o) in [(&lead, &owner), (&member, &owner), (&foreign, &other)] {
+        sqlx::query(
+            "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        )
+        .bind(a)
+        .bind(o)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind) values ('rn-rs', 'standard') returning id::text",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+
+    // 보고(member 의 글)로 깬 `agent` 턴의 임대.
+    let report = |s: &Scene, agent: &str| {
+        let (admin, w, op, member) = (admin.clone(), w.clone(), op.clone(), member.clone());
+        let (ch, root, agent) = (s.ch.clone(), s.root.clone(), agent.to_owned());
+        async move {
+            let m = in_thread(
+                &admin,
+                &ch,
+                &root,
+                &member,
+                &agent,
+                "delegation_followup",
+                json!({}),
+            )
+            .await;
+            ok(issue(&w, &agent, &op, &m, None).await.unwrap())
+        }
+    };
+    // 그 임대로 이 PR 을 머지해도 되는가 — 상태 코드와 거절 코드.
+    let merge = |lease: &harkroom_server::core::turn_lease::Issued, agent: &str, repo: &str| {
+        let (admin, op, agent) = (admin.clone(), op.clone(), agent.to_owned());
+        let o = json!({"leaseId": lease.lease_id, "token": lease.token, "repo": repo, "number": 7, "headSha": HEAD});
+        async move {
+            let r = decide_with_all_pools(&admin, &agent, &op, &o)
+                .await
+                .unwrap()
+                .expect("rust answers");
+            let status = r.status().as_u16();
+            let bytes = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            (
+                status,
+                v["error"]["code"].as_str().unwrap_or_default().to_owned(),
+            )
+        }
+    };
+    let line = |mandate: &str, agent: &str, until: &'static str| {
+        let (admin, mandate, owner, agent) = (
+            admin.clone(),
+            mandate.to_owned(),
+            owner.clone(),
+            agent.to_owned(),
+        );
+        async move {
+            sqlx::query(
+                "insert into mandate_line(mandate_id, cap, scope, limits, agent_ids, granted_by, via) \
+                 values ($1::uuid, 'merge', 'repo:acme/widgets', \
+                   jsonb_build_object('until', to_char((now() + $4::interval) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')), \
+                   array[$3::uuid], $2::uuid, 'button')",
+            )
+            .bind(&mandate)
+            .bind(&owner)
+            .bind(&agent)
+            .bind(until)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+    };
+    let no_line = (403, "no_mandate_line".to_owned());
+
+    // ① 보고로 깬 턴 → 새 위임장을 잇고, 그 줄로 머지가 허락된다. 저장소 판정은 그대로다.
+    let s = renewed_thread(&admin, &ch, &owner, &owner, &owner, &lead).await;
+    line(&s.fresh, &lead, "7 days").await;
+    let l = report(&s, &lead).await;
+    assert_eq!(
+        lease_mandate(&admin, &l.lease_id).await.as_deref(),
+        Some(s.fresh.as_str()),
+        "보고"
+    );
+    assert_eq!(merge(&l, &lead, "acme/widgets").await.0, 200);
+    assert_eq!(merge(&l, &lead, "acme/other").await, no_line, "다른 저장소");
+
+    // ② 서버 목적 다시 알림으로 깬 턴도 같다.
+    let meta = json!({"kind": "wake", "wake": {"loop": {"workId": s.work, "round": 1}}});
+    let lw = in_thread(&admin, &ch, &s.root, &lead, &lead, "wake", meta).await;
+    let l = ok(issue(&w, &lead, &op, &lw, None).await.unwrap());
+    assert_eq!(
+        lease_mandate(&admin, &l.lease_id).await.as_deref(),
+        Some(s.fresh.as_str()),
+        "목적 다시 알림"
+    );
+
+    // ③ 목적 글이 끝난 옛 위임장을 가리켜도 새 위임장을 잇는다.
+    let ended: String = sqlx::query_scalar(
+        "select id::text from mandate where root_message_id = $1::uuid and ended_at is not null",
+    )
+    .bind(&s.root)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let point = |msg: &str, mandate: &str| {
+        let (admin, msg, mandate) = (admin.clone(), msg.to_owned(), mandate.to_owned());
+        async move {
+            sqlx::query("update message set mandate_id = $2::uuid where id = $1::uuid")
+                .bind(&msg)
+                .bind(&mandate)
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+    };
+    point(&s.order, &ended).await;
+    let l = report(&s, &lead).await;
+    assert_eq!(
+        lease_mandate(&admin, &l.lease_id).await.as_deref(),
+        Some(s.fresh.as_str()),
+        "목적 글의 끝난 위임장"
+    );
+
+    // ④ 목적 글에 살아 있는 위임장이 있으면 그것을 쓴다(스레드 위임장으로 바꾸지 않는다).
+    let (_, own) = thread_with_mandate(&admin, &ch, &owner).await;
+    point(&s.order, &own).await;
+    let l = report(&s, &lead).await;
+    assert_eq!(
+        lease_mandate(&admin, &l.lease_id).await.as_deref(),
+        Some(own.as_str()),
+        "목적 글의 살아 있는 위임장"
+    );
+
+    // ⑤ 줄이 다른 에이전트의 것이거나, 기한이 지났거나, 거둬들였으면 위임장을 이어도 머지는 막힌다.
+    let s = renewed_thread(&admin, &ch, &owner, &owner, &owner, &lead).await;
+    line(&s.fresh, &member, "7 days").await;
+    line(&s.fresh, &lead, "-1 minute").await;
+    let l = report(&s, &lead).await;
+    assert_eq!(
+        merge(&l, &lead, "acme/widgets").await,
+        no_line,
+        "남의 줄·지난 줄"
+    );
+    line(&s.fresh, &lead, "7 days").await;
+    sqlx::query("update mandate_line set revoked_at = now() where mandate_id = $1::uuid")
+        .bind(&s.fresh)
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert_eq!(merge(&l, &lead, "acme/widgets").await, no_line, "거둔 줄");
+
+    // ⑥ 다른 스레드의 위임장은 잇지 않는다 — 이 스레드의 새 위임장이 끝나면 이을 것이 없다(위 스레드들의 것은 살아 있다).
+    let s = renewed_thread(&admin, &ch, &owner, &owner, &owner, &lead).await;
+    line(&s.fresh, &lead, "7 days").await;
+    sqlx::query("update mandate set ended_at = now(), end_reason = 'owner' where id = $1::uuid")
+        .bind(&s.fresh)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let l = report(&s, &lead).await;
+    assert_eq!(
+        lease_mandate(&admin, &l.lease_id).await,
+        None,
+        "끝난 위임장·다른 스레드"
+    );
+    assert_eq!(merge(&l, &lead, "acme/widgets").await, no_line);
+
+    // ⑦ 7일 동안 쓰지 않은 위임장은 끝낸 표시가 아직 없어도 잇지 않는다.
+    let s = renewed_thread(&admin, &ch, &owner, &owner, &owner, &lead).await;
+    sqlx::query(
+        "update mandate set last_activity_at = now() - interval '7 days 1 minute' where id = $1::uuid",
+    )
+    .bind(&s.fresh)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let l = report(&s, &lead).await;
+    assert_eq!(lease_mandate(&admin, &l.lease_id).await, None, "쉰 위임장");
+
+    // ⑧ 다른 사람이 맡긴 위임장 — 목적 글은 소유자가 썼지만 새 위임장은 다른 사람이 맡겼다. 그 반대도 같다.
+    let s = renewed_thread(&admin, &ch, &owner, &other, &owner, &lead).await;
+    let l = report(&s, &lead).await;
+    assert_eq!(
+        lease_mandate(&admin, &l.lease_id).await,
+        None,
+        "남이 맡긴 위임장"
+    );
+    let s = renewed_thread(&admin, &ch, &owner, &owner, &other, &lead).await;
+    let l = report(&s, &lead).await;
+    assert_eq!(
+        lease_mandate(&admin, &l.lease_id).await,
+        None,
+        "남이 쓴 목적 글"
+    );
+
+    // ⑨ 다른 소유자의 에이전트는 잇지 않는다.
+    let s = renewed_thread(&admin, &ch, &owner, &owner, &owner, &foreign).await;
+    let l = report(&s, &foreign).await;
+    assert_eq!(
+        lease_mandate(&admin, &l.lease_id).await,
+        None,
+        "남의 에이전트"
+    );
+
+    // ⑩ 목적 글이 사람 손으로 쓴 글이 아니면(자동화가 사람 이름으로 낸 글) 잇지 않는다.
+    let s = renewed_thread(&admin, &ch, &owner, &owner, &owner, &lead).await;
+    sqlx::query("update message set meta = '{\"automation\": {}}'::jsonb where id = $1::uuid")
+        .bind(&s.order)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let l = report(&s, &lead).await;
+    assert_eq!(lease_mandate(&admin, &l.lease_id).await, None, "자동화 글");
+}
+
 /// V10b — 끊긴 기기의 턴 임대를 다른 오퍼레이터에게 다시 주기. 꺼져 있으면 지금 그대로 거절이고, 켜져 있어도 ㉠ 박동 끊김
 /// ㉡ 묻는 오퍼레이터의 살아 있는 잡은 줄 ㉢ 묻는 러너만 스레드 임대를 쥠 — 셋이 모두 참일 때만 준다. 밀려난 임대의 늘리기는
 /// 「밀려남」으로 갈린다.

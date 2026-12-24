@@ -41,6 +41,11 @@ pub const TURN_LEASE_PRIVILEGES: &[(&str, &str)] = &[
     ("mandate.id", "SELECT"),
     ("mandate.automation_id", "SELECT"),
     ("mandate.owner_account_id", "SELECT"),
+    // 원인 줄이 스레드 머리에서 새로 선 위임장을 찾을 때 읽는다(맡긴 사람·머리·채널 대조).
+    ("mandate.delegator_account_id", "SELECT"),
+    ("mandate.root_message_id", "SELECT"),
+    ("mandate.thread_root_id", "SELECT"),
+    ("mandate.channel_id", "SELECT"),
     ("mandate.ended_at", "SELECT"),
     // TOUCH 문장의 `greatest(last_activity_at, …)` 가 이 칸을 읽는다 — UPDATE 만으로는 모자라다.
     ("mandate.last_activity_at", "SELECT"),
