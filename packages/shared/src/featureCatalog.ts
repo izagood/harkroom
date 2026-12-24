@@ -192,7 +192,7 @@ export const CATALOG_ELSEWHERE: Readonly<Record<string, string>> = {
   'channel.list': '가이드 「이름이 아니라 id 로」 절',
   'message.read': '가이드 「이름이 아니라 id 로」 절·러너 턴 프롬프트(대화 줄)',
   'attachment.fetch': '러너 턴 프롬프트의 첨부 안내(첨부가 있는 턴에만, attachmentHowTo)',
-  'agent.modelOptions': '러너 「다른 에이전트를 부를 때 agentModels」 문단',
+  'agent.modelOptions': '권하지 않음(에이전트가 다른 에이전트의 모델·연결을 고르는 기능 제거, 다음 판에 도구를 뺀다)',
   'agent.call': '러너 「동료 에이전트를 부르는 것」 문단·팀 블록(teamSection)·계획 관리자 줄',
   'delegation.close': '러너 위임 블록(delegationsBlock — 넘긴 쪽 줄, 위임 재설계 v1). 위임 v2 서버(지금은 언제나)가 등록한다',
   'permission.request': '러너 권한 요청 절(permissionSection, 권한이 있을 때만)',
