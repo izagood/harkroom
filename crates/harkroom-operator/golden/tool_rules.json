@@ -120,6 +120,134 @@
    }
   },
   {
+   "input": "Bash(git status)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git status)",
+    "kind": "bash_exact",
+    "warnings": []
+   }
+  },
+  {
+   "input": "Bash(git status:*)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git status:*)",
+    "kind": "bash_prefix",
+    "warnings": [
+     "short_prefix"
+    ]
+   }
+  },
+  {
+   "input": "Bash(git log:*)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git log:*)",
+    "kind": "bash_prefix",
+    "warnings": [
+     "short_prefix"
+    ]
+   }
+  },
+  {
+   "input": "Bash(git --no-pager log:*)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git --no-pager log:*)",
+    "kind": "bash_prefix",
+    "warnings": [
+     "executes_in_workload",
+     "mutates_remote"
+    ]
+   }
+  },
+  {
+   "input": "Bash(git --no-pager diff --stat)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git --no-pager diff --stat)",
+    "kind": "bash_exact",
+    "warnings": []
+   }
+  },
+  {
+   "input": "Bash(git -C repo status:*)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git -C repo status:*)",
+    "kind": "bash_prefix",
+    "warnings": []
+   }
+  },
+  {
+   "input": "Bash(git -C repo log --oneline:*)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git -C repo log --oneline:*)",
+    "kind": "bash_prefix",
+    "warnings": []
+   }
+  },
+  {
+   "input": "Bash(git fetch origin main)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git fetch origin main)",
+    "kind": "bash_exact",
+    "warnings": []
+   }
+  },
+  {
+   "input": "Bash(git stash list)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git stash list)",
+    "kind": "bash_exact",
+    "warnings": []
+   }
+  },
+  {
+   "input": "Bash(git subtree pull --prefix=x origin feat)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git subtree pull --prefix=x origin feat)",
+    "kind": "bash_exact",
+    "warnings": []
+   }
+  },
+  {
+   "input": "Bash(git checkout push-notice)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git checkout push-notice)",
+    "kind": "bash_exact",
+    "warnings": []
+   }
+  },
+  {
+   "input": "Bash(git -C repo push origin feature)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git -C repo push origin feature)",
+    "kind": "bash_exact",
+    "warnings": [
+     "mutates_remote"
+    ]
+   }
+  },
+  {
+   "input": "Bash(git -c x=y status)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git -c x=y status)",
+    "kind": "bash_exact",
+    "warnings": [
+     "runs_arbitrary"
+    ]
+   }
+  },
+  {
    "input": "Bash(gh workflow run deploy.yml)",
    "want": {
     "ok": true,
@@ -1539,6 +1667,48 @@
    }
   },
   {
+   "input": "Bash(git -C repo:*)",
+   "want": {
+    "ok": false,
+    "code": "too_broad"
+   }
+  },
+  {
+   "input": "Bash(git --git-dir:*)",
+   "want": {
+    "ok": false,
+    "code": "too_broad"
+   }
+  },
+  {
+   "input": "Bash(nocorrect git status)",
+   "want": {
+    "ok": false,
+    "code": "interpreter"
+   }
+  },
+  {
+   "input": "Bash(coproc git status)",
+   "want": {
+    "ok": false,
+    "code": "interpreter"
+   }
+  },
+  {
+   "input": "Bash(- git status)",
+   "want": {
+    "ok": false,
+    "code": "interpreter"
+   }
+  },
+  {
+   "input": "Bash(noglob ls:*)",
+   "want": {
+    "ok": false,
+    "code": "interpreter"
+   }
+  },
+  {
    "input": "Bash(gh pr list -R cli/cli --limit 3)",
    "want": {
     "ok": true,
@@ -1580,15 +1750,6 @@
    }
   },
   {
-   "input": "Bash(git status)",
-   "want": {
-    "ok": true,
-    "rule": "Bash(git status)",
-    "kind": "bash_exact",
-    "warnings": []
-   }
-  },
-  {
    "input": "Bash(git push origin feat)",
    "want": {
     "ok": true,
@@ -1618,17 +1779,6 @@
    "want": {
     "ok": false,
     "code": "merge_bypass"
-   }
-  },
-  {
-   "input": "Bash(git -c x=y status)",
-   "want": {
-    "ok": true,
-    "rule": "Bash(git -c x=y status)",
-    "kind": "bash_exact",
-    "warnings": [
-     "runs_arbitrary"
-    ]
    }
   },
   {
@@ -2198,6 +2348,20 @@
     "ok": false,
     "code": "too_broad"
    }
+  },
+  {
+   "input": "Bash(git -C repo push:*)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git -C repo push origin)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
   }
  ],
  "exact": [
@@ -2217,6 +2381,13 @@
   },
   {
    "input": "git push 는 기능 브랜치를 명시한 정확 규칙만 받는다(F4)",
+   "want": {
+    "ok": false,
+    "code": "bad_chars"
+   }
+  },
+  {
+   "input": "git 의 정상 규칙은 그대로 받는다",
    "want": {
     "ok": false,
     "code": "bad_chars"
