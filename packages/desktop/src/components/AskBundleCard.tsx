@@ -329,7 +329,7 @@ function BundleRow({ item, state, accounts, t, canPick, canDecide, collapsed, on
           <MandateLineBody
             message={state.root} src={state.src} canChoose={canDecide}
             optionIds={readAskMeta(state.root.meta)!.options.map((o) => o.id)} answeredWith={null} closedReason={null} supersededBy={null}
-            contextText={cardContextText(state.root)}
+            contextText={cardContextText(state.root, t)}
             decideHere={{
               answer: (optionId) => getController().answerBundleItem(bundle.id, bundle.channelId, item.rootId, optionId),
               once: async (body) => { await getController().api.answerBundleItem(bundle.channelId, bundle.id, item.rootId, 'approve_once', body); return {}; },

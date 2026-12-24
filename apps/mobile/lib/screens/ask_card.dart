@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api/api_error.dart';
 import '../api/ask.dart';
 import '../api/agent_meta.dart';
+import '../api/merge_card_text.dart';
 import '../api/models.dart';
 import '../api/permission_card.dart';
 import '../a2ui/stall_choice.dart';
@@ -17,7 +18,14 @@ import 'permission_card_view.dart';
 
 /// r5(designer F1): 권한 카드가 줄 상자를 그리면(`_permission` 의 [PermissionLineBox] 조건과 같다) 본문에서 서버가 쓴
 /// 대상 줄(meta `bodyTargetLine`) **하나만** 뺀다 — 줄 상자가 같은 것을 말한다. 줄 상자를 안 그리면 본문 그대로.
-String permissionCardBody(String body, Map<String, Object?> meta) {
+String permissionCardBody(String body, Map<String, Object?> meta, {Strings? t}) {
+  if (AskMeta.read(meta) == null) return body;
+  final shown = _withoutBoxLines(body, meta);
+  // 머지 카드의 서버 글은 앱 언어로 — 뺄 줄을 원문으로 찾은 **뒤에** 바꾼다.
+  return t != null && isMergeCard(meta) ? mergeBodyText(shown, t) : shown;
+}
+
+String _withoutBoxLines(String body, Map<String, Object?> meta) {
   final ask = AskMeta.read(meta);
   if (ask == null) return body;
   final perm = PermissionCardInfo.read(meta);
@@ -36,10 +44,10 @@ String permissionCardBody(String body, Map<String, Object?> meta) {
 }
 
 /// 원본 권한 카드 본문에서 카드 몸이 말하지 않는 줄(이유·실패 체크 등) — 다른 자리에서 원본을 펼칠 때 쓴다. 평문이다.
-String permissionContextText(MessageRow root) {
+String permissionContextText(MessageRow root, Strings t) {
   final lines = permissionCardBody(root.body, root.meta).split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
   if (lines.isNotEmpty && lines.first.startsWith('권한 요청 ·')) lines.removeAt(0);
-  return lines.join('\n');
+  return (isMergeCard(root.meta) ? lines.map((l) => mergeBodyLine(l, t)) : lines).join('\n');
 }
 
 /// 선택 요청을 **누를 수 있는 것**으로 그린다.
@@ -199,10 +207,10 @@ class _AskCardState extends State<AskCard> {
     final theme = Theme.of(context);
     var perm = PermissionCardInfo.read(widget.message.meta);
     final root = _mirrorRoot == null ? null : PermissionCardInfo.read(_mirrorRoot!.meta);
-    final contextText = perm != null && perm.neutral && root != null && root.line != null ? permissionContextText(_mirrorRoot!) : null;
+    final contextText = perm != null && perm.neutral && root != null && root.line != null ? permissionContextText(_mirrorRoot!, context.t) : null;
     if (perm != null && perm.neutral && root != null && root.line != null) perm = root.revealedFromRoot(perm.mirrorRootId!);
     // 묶음 줄은 메시지 본문이 따로 서지 않는다 — 이유·실패 체크를 줄 안에 함께 보인다.
-    if (perm != null) return _permission(context, app, ask, perm, root, widget.embeddedAnswer != null ? permissionContextText(widget.message) : contextText);
+    if (perm != null) return _permission(context, app, ask, perm, root, widget.embeddedAnswer != null ? permissionContextText(widget.message, context.t) : contextText);
 
     final mine = switch (ask.to) {
       AskAnyHuman() => true,
@@ -608,7 +616,7 @@ class _AskCardState extends State<AskCard> {
             ],
             if (ask.prompt != null && open && widget.embeddedAnswer == null && (perm.line == null || (perm.once?.ci ?? false))) ...[
               const SizedBox(height: 6),
-              Text(ask.prompt!, style: theme.textTheme.bodyMedium),
+              Text(isMergeCard(widget.message.meta) ? mergePromptText(ask.prompt!, t) : ask.prompt!, style: theme.textTheme.bodyMedium),
             ],
             const SizedBox(height: 10),
             if (open && !owner)
