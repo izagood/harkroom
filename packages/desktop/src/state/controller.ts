@@ -3103,6 +3103,10 @@ export class Controller {
   }
 
   /** #129: 러너 종료 요청. 실패를 삼키지 않는다 — 요청이 갔는지 화면이 말해야 한다. */
+  listAgentStates(connections = false) { return this.api.listAgentStates(connections); }
+  getAgentActivity(agentId: string) { return this.api.getAgentActivity(agentId); }
+  clearExpiredToolGrants(accountId: string) { return this.api.clearExpiredToolGrants(accountId); }
+
   requestAgentStop(agentId: string): Promise<import('@harkroom/shared').AgentView> {
     return this.api.requestAgentStop(agentId);
   }

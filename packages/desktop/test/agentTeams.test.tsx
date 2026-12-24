@@ -589,13 +589,13 @@ describe('설정 목차에서 Teams 가 사라졌다 (문서 4단계)', () => {
     fireEvent.click(screen.getByRole('button', { name: '목록' }));
     // 기본 묶음은 **에이전트**다 — 그것이 이 화면의 오늘 모양이고, 팀이 기본이 되면
     // 에이전트를 보러 온 사람이 매번 탭을 눌러야 한다.
-    await waitFor(() => expect(screen.getByTestId('agent-grid')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('agent-list')).toBeTruthy());
     expect(screen.queryByTestId('team-grid')).toBeNull();
 
     fireEvent.click(screen.getByTestId('agent-group-teams'));
     await waitFor(() => expect(screen.getByTestId('team-card-ops')).toBeTruthy());
     // 묶음을 옮기면 **그 묶음의 격자**다 — 에이전트 격자가 함께 서 있지 않다.
-    expect(screen.queryByTestId('agent-grid')).toBeNull();
+    expect(screen.queryByTestId('agent-list')).toBeNull();
   });
 
   /**
@@ -622,11 +622,11 @@ describe('설정 목차에서 Teams 가 사라졌다 (문서 4단계)', () => {
     fireEvent.click(screen.getByTestId('team-back'));
     // **팀 묶음이 그대로다** — `view` 만 되돌아왔다.
     await waitFor(() => expect(screen.getByTestId('team-grid')).toBeTruthy());
-    expect(screen.queryByTestId('agent-grid')).toBeNull();
+    expect(screen.queryByTestId('agent-list')).toBeNull();
 
     // 여기서 탭이 다시 선다. 에이전트로 옮기면 팀 상세가 남지 않는다.
     fireEvent.click(screen.getByTestId('agent-group-agents'));
-    await waitFor(() => expect(screen.getByTestId('agent-grid')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('agent-list')).toBeTruthy());
     expect(screen.queryByRole('heading', { name: '@ops' })).toBeNull();
   });
 });

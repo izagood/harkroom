@@ -172,4 +172,33 @@ describe('명령 허용 줄', () => {
     await screen.findByTestId(`agent-tool-allow-${READ_RULE}`);
     expect(screen.getByTestId('agent-grants').textContent).not.toContain('준 권한 없음');
   });
+
+  describe('만료된 기록', () => {
+    const past = (scope: string): GrantRow => ({
+      accountId: 'agent-1', capability: 'tool.allow', scope, grantedBy: ME_ID, grantedAt: '2026-01-01T00:00:00Z', expiresAt: '2026-01-08T00:00:00Z', allowAgentCause: false,
+    });
+    const rows = () => [past(`tool:${CH}:${READ_RULE}`), { ...past(`tool:${CH2}:${READ_RULE}`), expiresAt: null }];
+
+    it('접어 두고, 지우면 한 번에 지우는 길을 부른다', async () => {
+      const c = { ...setup(rows()), clearExpiredToolGrants: vi.fn(async () => ({ removed: 1 })) };
+      setController(c as unknown as Controller);
+      render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);
+      expect((await screen.findByTestId('tool-allow-expired')).textContent).toContain('만료된 허락 1개');
+      expect(screen.getAllByTestId(`agent-tool-allow-${READ_RULE}`)).toHaveLength(1);
+      fireEvent.click(screen.getByText('보기'));
+      expect(screen.getAllByTestId(`agent-tool-allow-${READ_RULE}`)).toHaveLength(2);
+      fireEvent.click(screen.getByText('만료된 기록 지우기'));
+      await waitFor(() => expect(c.clearExpiredToolGrants).toHaveBeenCalledWith('agent-1'));
+      expect(c.deleteGrant).not.toHaveBeenCalled();
+    });
+
+    it('옛 서버(404)면 만료된 지 하루 넘은 줄만 하나씩 지운다 — 방금 만료됐거나 살아 있는 허락은 건드리지 않는다', async () => {
+      const c = { ...setup([...rows(), { ...past(`tool:${CH2}:${READ_RULE}`), expiresAt: new Date(Date.now() - 3_600_000).toISOString() }]), clearExpiredToolGrants: vi.fn(async () => { throw Object.assign(new Error('x'), { status: 404 }); }) };
+      setController(c as unknown as Controller);
+      render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);
+      fireEvent.click(await screen.findByText('만료된 기록 지우기'));
+      await waitFor(() => expect(c.deleteGrant).toHaveBeenCalledTimes(1));
+      expect(c.deleteGrant).toHaveBeenCalledWith('agent-1', 'tool.allow', `tool:${CH}:${READ_RULE}`);
+    });
+  });
 });

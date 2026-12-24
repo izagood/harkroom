@@ -58,26 +58,26 @@ describe('AgentScopeSection', () => {
     render(<AgentScopeSection agent={agent({ invokeScope: 'list', credentialScope: 'community', invokers: ['u-2'], delegates: ['a-9'] })} onUpdated={vi.fn()} />);
     expect(screen.getByTestId('agent-scope-details').hasAttribute('open')).toBe(true);
     expect(screen.getByTestId('agent-scope-summary').textContent)
-      .toBe('아래 명단의 사람만 · 커뮤니티 공용 자격증명 · 명단 1명 · 대리 호출자 1');
+      .toBe('아래 명단의 사람만 · 커뮤니티 공용 계정 · 명단 1명 · 대리 호출자 1');
   });
 
   it('MCP 가 붙어 있으면 요약에 그 수가 붙는다 — 접힌 채로도 보인다', () => {
     setup();
     render(<AgentScopeSection agent={agent({ mcpServers: ['github', 'slack'] })} onUpdated={vi.fn()} />);
-    expect(screen.getByTestId('agent-scope-summary').textContent).toBe('커뮤니티의 누구나 · 자격증명 없음 · MCP 2');
+    expect(screen.getByTestId('agent-scope-summary').textContent).toBe('커뮤니티의 누구나 · 계정 없음 · MCP 2');
   });
 
   it('명단·대리 호출자가 없으면 요약은 두 값만', () => {
     setup();
     render(<AgentScopeSection agent={agent()} onUpdated={vi.fn()} />);
-    expect(screen.getByTestId('agent-scope-summary').textContent).toBe('커뮤니티의 누구나 · 자격증명 없음');
+    expect(screen.getByTestId('agent-scope-summary').textContent).toBe('커뮤니티의 누구나 · 계정 없음');
   });
 
   it('호출 범위를 고르면 그 자리에서 updateAgent 에 닿고 응답이 앉는다', async () => {
     const c = setup();
     const onUpdated = vi.fn();
     render(<AgentScopeSection agent={agent()} onUpdated={onUpdated} />);
-    fireEvent.change(screen.getByLabelText('이 에이전트를 부를 수 있는 사람'), { target: { value: 'owner' } });
+    fireEvent.change(screen.getByLabelText('부를 수 있는 사람'), { target: { value: 'owner' } });
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalledWith('agent-1', { invokeScope: 'owner' }));
     expect(onUpdated).toHaveBeenCalledWith(expect.objectContaining({ invokeScope: 'owner' }));
   });
@@ -85,7 +85,7 @@ describe('AgentScopeSection', () => {
   it('서버의 거절 코드를 사람 말로 옮긴다 — scope_widening', async () => {
     setup({ updateAgent: vi.fn(async () => { throw new ApiError(400, 'scope_widening', 'x'); }) });
     render(<AgentScopeSection agent={agent({ invokeScope: 'owner' })} onUpdated={() => {}} />);
-    fireEvent.change(screen.getByLabelText('이 에이전트를 부를 수 있는 사람'), { target: { value: 'community' } });
+    fireEvent.change(screen.getByLabelText('부를 수 있는 사람'), { target: { value: 'community' } });
     const err = await screen.findByTestId('agent-scope-error');
     expect(err.textContent).toContain('넓힐 수 없다');
   });
@@ -180,7 +180,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     fakeLocal([]);
     setupOps();
     render(<AgentScopeSection agent={agent()} onUpdated={() => {}} />);
-    expect((await screen.findByTestId('agent-mcp-where')).textContent).toContain('아직 오퍼레이터에 배정되지 않았다');
+    expect((await screen.findByTestId('agent-mcp-where')).textContent).toContain('아직 돌릴 기기가 없다');
   });
 
   it('정의가 없어도 켜기는 막지 않는다 — 켜고 나서 「뜨지 않는다」를 경고한다', async () => {
@@ -368,7 +368,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     const box = screen.getByTestId('agent-delegates');
     fireEvent.change(box.querySelector('select')!, { target: { value: 'agent-2' } });
     fireEvent.click(box.querySelectorAll('button')[0]!);
-    expect((await screen.findByTestId('agent-scope-error')).textContent).toContain('소유자 전용');
+    expect((await screen.findByTestId('agent-scope-error')).textContent).toContain('책임자만 부를 수 있어야');
   });
 
   // 형제 기본 신뢰(서버 083). 켜져 있으면 명단이 필요 없으므로 명단을 숨기고, 끄면 명단이 돌아온다.
@@ -378,7 +378,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     const onUpdated = vi.fn();
     render(<AgentScopeSection agent={agent({ invokeScope: 'owner', trustSiblings: true })} agents={[]} onUpdated={onUpdated} />);
     expect(screen.queryByTestId('agent-delegates')).toBeNull();
-    const sw = screen.getByRole('switch', { name: '내 다른 소유자 전용 에이전트가 부를 수 있다' }) as HTMLInputElement;
+    const sw = screen.getByRole('switch', { name: '책임자만 부를 수 있는 내 다른 에이전트가 부를 수 있다' }) as HTMLInputElement;
     expect(sw.checked).toBe(true);
     fireEvent.click(sw);
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalledWith('agent-1', { trustSiblings: false }));

@@ -82,7 +82,7 @@ export function laneCodeText(t: Translate, raw: unknown, harness?: string | null
       .join(t('lane.code.harness_login_present.join'));
     return t(key, { home: homes });
   }
-  if (key === 'lane.code.lane_setup') return t(key, { action: t('agents.restart.action') });
+  if (key === 'lane.code.lane_setup') return t(key, { action: t('agents.restart.label') });
   return t(key);
 }
 

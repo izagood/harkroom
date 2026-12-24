@@ -10,7 +10,7 @@ import { usePrefsStore } from '../../state/prefsStore';
  * MO6 — 「도는 기기」(옛 「추가로 돌릴 기기」). 지키는 것:
  * 1) 꺼짐·shadow·옛 서버·404 에서는 **아무것도 그리지 않는다** — 그래야 「어디서 돌리나」 절이 지금과 글자 하나까지 같다.
  * 2) 켬일 때 재시작은 API 와 1:1(전부=쿼리 없음, 하나=operatorId), 409 `not_allowed_device` 는 안내 + 목록 다시 읽기.
- * 3) 더하기 거절 3종은 각자의 문장, 남의 기기는 「소유자 아님」, 2대 이상이면 모델 교집합 힌트.
+ * 3) 더하기 거절 3종은 각자의 문장, 남의 기기는 「책임자 아님」, 2대 이상이면 모델 교집합 힌트.
  */
 beforeEach(() => { usePrefsStore.getState().setLocale('ko'); });
 afterEach(() => { cleanup(); setController(null); usePrefsStore.getState().setLocale('system'); });
@@ -84,8 +84,8 @@ describe('on — device list', () => {
     expect(rows[0]!.textContent).toContain('mac-a');
     expect(rows[0]!.textContent).toContain('기본');
     expect(rows[2]!.textContent).toContain('끊김');
-    expect(rows[2]!.textContent).toContain('소유자 아님');
-    expect(rows[1]!.textContent).not.toContain('소유자 아님');
+    expect(rows[2]!.textContent).toContain('책임자 아님');
+    expect(rows[1]!.textContent).not.toContain('책임자 아님');
     expect(screen.getByTestId('agent-extra-devices-model-hint').textContent).toBe('3대 모두 쓸 수 있는 모델·effort만 고를 수 있다.');
   });
 
@@ -135,7 +135,7 @@ describe('on — device list', () => {
   });
 
   for (const [code, text] of [
-    ['personal_on_foreign_operator', '더하지 못했다: 개인 자격증명을 쥔 에이전트는 소유자 자신의 기기에서만 돈다.'],
+    ['personal_on_foreign_operator', '더하지 못했다: 개인 자격증명을 쥔 에이전트는 책임자 자신의 기기에서만 돈다.'],
     ['no_credential_on_operator', '더하지 못했다: 그 기기에서 쓸 수 있는 실행 자격이 없다.'],
     ['not_assigned', '더하지 못했다: 먼저 기본 기기를 정하라.'],
   ] as const) {

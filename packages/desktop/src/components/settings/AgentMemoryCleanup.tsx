@@ -127,7 +127,7 @@ export function AgentMemoryCleanup({ agentId, harness, apiKey, archived, onRever
       <>
         <div className="flex items-start gap-3 border-t border-border px-3 py-2">
           <div className="min-w-0 flex-1">
-            <div className="font-medium text-fg">{t('memoryCleanup.ag.daily')} <span className={CHIP}>{t('memoryCleanup.ag.dailyVerb')}</span></div>
+            <div className="font-medium text-fg">{t('memoryCleanup.ag.daily')}</div>
             <div id={`${ids}d`} className="text-meta text-fg-subtle">
               <div>{t(cleanup.enabled ? 'memoryCleanup.ag.dailyDesc' : 'memoryCleanup.ag.offDesc')}</div>
               {dailyWarn && <div className="text-warning">{dailyWarn}</div>}
@@ -153,7 +153,7 @@ export function AgentMemoryCleanup({ agentId, harness, apiKey, archived, onRever
         </div>
         <div className="flex items-start gap-3 border-t border-border px-3 py-2">
           <div className="min-w-0 flex-1">
-            <div className="font-medium text-fg">{t('memoryCleanup.ag.bg')} <span className={CHIP}>{t('memoryCleanup.ag.bgVerb')}</span></div>
+            <div className="font-medium text-fg">{t('memoryCleanup.ag.bg')}</div>
             <div id={`${ids}b`} className="text-meta text-fg-subtle">
               <div>{t('memoryCleanup.ag.bgDesc')}</div>
               {blocked && <div className="text-warning">{blocked}</div>}
