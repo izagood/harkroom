@@ -672,6 +672,53 @@ pub fn session_transcript_grew_since(
         })
 }
 
+fn has_bytes(line: &[u8], needle: &[u8]) -> bool {
+    line.windows(needle.len()).any(|w| w == needle)
+}
+
+/// 정본 `readSkillUses` — 이 턴(`since_ms` 이후)에 하네스가 부른 스킬 이름, 부른 차례로 중복 없이. claude 는 스킬을 `Skill`
+/// 도구(`{ "skill": "<slug>" }`)로 부르고 그 호출이 기록에 남는다. 스킬을 파일로 읽는 하네스(codex 등)는 셀 수 없어 빈
+/// 목록이다(셀 수 없다 ≠ 안 썼다). 워크스페이스 스킬인지는 서버가 가린다. 던지지 않는다.
+///
+/// 꼬리 [`TAIL_BYTES`] 가 아니라 파일 전체를 줄 단위로 흘려 읽는다(정본과 다름) — 스킬은 턴 첫머리에 부르고 그 뒤 기록이
+/// 꼬리 창보다 길어지는 턴이 흔해, 꼬리만 보면 그 호출을 놓친다.
+pub fn read_skill_uses(
+    harness: AgentHarness,
+    session_id: Option<&str>,
+    dirs: TranscriptDirs<'_>,
+    since_ms: i64,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Some(file) =
+        session_file(harness, session_id, dirs).and_then(|path| fs::File::open(path).ok())
+    else {
+        return out;
+    };
+    let records = BufReader::new(file)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter(|line| has_bytes(line, b"\"Skill\"") && has_bytes(line, b"\"assistant\""))
+        .filter_map(|line| serde_json::from_slice::<Value>(&line).ok())
+        .filter(|r| type_is(r, "assistant") && !is_true(r, "isSidechain"))
+        .filter(|r| !before_since(record_at_ms(r), Some(since_ms)));
+    for r in records {
+        let parts = r.pointer("/message/content").and_then(Value::as_array);
+        for part in parts.into_iter().flatten() {
+            if !type_is(part, "tool_use")
+                || part.get("name").and_then(Value::as_str) != Some("Skill")
+            {
+                continue;
+            }
+            let skill = part.pointer("/input/skill").and_then(Value::as_str);
+            let skill = skill.map_or("", str::trim);
+            if !skill.is_empty() && !out.iter().any(|s| s == skill) {
+                out.push(skill.to_owned());
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 #[path = "harness_errors_tests.rs"]
 mod tests;

@@ -857,3 +857,20 @@ fn hub_for_never_falls_back_to_claude_hub() {
         m.hub_for(H::Kilo).unwrap()
     ));
 }
+
+/// 부른 스킬 보고가 이 에이전트 묶음의 `/skills/usage` 로 이어져 있다 — 닫개가 비면 사용 기록이 조용히 사라진다.
+#[test]
+fn skill_use_report_is_wired_to_the_makers_bundle() {
+    let (m, l, _root) = maker("skilluse");
+    let t = target(1, None, "h");
+    let clients = m.clients();
+    let book = LeaseBook::default();
+    let reads = read_mention(&clients, &t).unwrap();
+    let ctx = <RunnerMaker<_> as CallMaker<_, Sink>>::system_context(&m, &t, &reads);
+    let system = system_inputs(&reads, &t, ctx);
+    let i: CallInputs<'_, _, Sink> = m.call_inputs(&clients, &book, &t, reads, system);
+    let parts = (i.build_parts)(bundle(&m));
+    let report = parts.record_skill_use.as_ref().expect("보고 닫개");
+    report(&["deploy".to_string()]).unwrap();
+    assert_eq!(l.saw("/skills/usage"), 1);
+}
