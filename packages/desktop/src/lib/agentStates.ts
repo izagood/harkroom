@@ -57,7 +57,7 @@ export function fallbackState(
   const view = (state: AgentState, reason: string | null = null, since: string | null = null): AgentStateView => ({
     agentId: agent.id, state, reason, since, liveTurns: 0, attention: [],
   });
-  if (agent.disabled) return view('resting', 'disabled');
+  if (agent.disabled && !agent.stopRequestedAt) return view('resting', 'disabled');
   if (agent.stopRequestedAt) {
     if (!agent.stopAckedAt) return view('stop_pending', null, agent.stopRequestedAt);
     if (online === null) return view('unknown', 'disconnected', agent.stopRequestedAt);

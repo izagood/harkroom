@@ -27,6 +27,8 @@ describe('묶음과 옛 서버의 상태', () => {
     const a = { id: 'a', disabled: false, stopRequestedAt: null, stopAckedAt: null };
     expect(fallbackState(a, null).state).toBe('unknown');
     expect(fallbackState(a, false).state).toBe('offline');
+    expect(fallbackState({ ...a, disabled: true }, false)).toMatchObject({ state: 'resting', reason: 'disabled' });
+    expect(fallbackState({ ...a, disabled: true, stopRequestedAt: 'x' }, true).state).toBe('stop_pending');
     expect(fallbackState({ ...a, stopRequestedAt: 'x' }, true).state).toBe('stop_pending');
     expect(fallbackState({ ...a, stopRequestedAt: 'x', stopAckedAt: 'y' }, true).state).toBe('stopping');
     expect(fallbackState({ ...a, stopRequestedAt: 'x', stopAckedAt: 'y' }, false).state).toBe('resting');
@@ -53,6 +55,12 @@ describe('띠', () => {
     halt({ ...base, state: 'restarting' }, activity(null));
     expect(screen.getByTestId('agent-halt-work').textContent).toBe('Working in a conversation you cannot see · 3 min so far');
     expect(screen.queryByText('Open thread')).toBeNull();
+  });
+  it('사용 중지만 했으면 10분 기다림 대신 쉬게 하기를 알려 준다', () => {
+    halt({ ...base, state: 'stopping', reason: 'disabled' }, activity(thread));
+    const text = screen.getByTestId('agent-halt-band').textContent;
+    expect(text).toContain('To stop the current work, use Pause.');
+    expect(text).not.toContain('10 minutes');
   });
   it('아직 못 받았으면 몇 분째인지와 기기로 가는 길', () => {
     const { devices } = halt({ ...base, state: 'stop_pending', reason: 'device_offline', since: '2026-12-25T00:08:00Z' }, null);

@@ -110,10 +110,12 @@ export function AgentHaltBand({ value, activity, now, onOpenThread, onOpenDevice
   const { state } = value;
   if (state !== 'stopping' && state !== 'restarting' && state !== 'stop_pending') return null;
   const late = minutesSince(value.since, now);
-  const title = state === 'stopping' ? t('agents.halt.stopping')
+  // 사용 중지만 하고 쉬게 하기는 누르지 않은 때다 — 10분 기다림은 쉬게 하기의 것이라 여기서 말하지 않는다.
+  const disabledOnly = state === 'stopping' && value.reason === 'disabled';
+  const title = disabledOnly ? t('agents.halt.disabled') : state === 'stopping' ? t('agents.halt.stopping')
     : state === 'restarting' ? t('agents.halt.restarting')
       : late === null ? t('agents.halt.pending') : t('agents.halt.pendingFor', { count: String(late) });
-  const note = state === 'stopping' ? t('agents.halt.stoppingNote')
+  const note = disabledOnly ? t('agents.halt.disabledNote') : state === 'stopping' ? t('agents.halt.stoppingNote')
     : state === 'restarting' ? t('agents.halt.restartingNote')
       : value.reason === 'device_offline' ? t('agents.halt.pendingOffline') : t('agents.halt.pendingNote');
   const work = activity && state !== 'stop_pending' ? workLine(activity, now, t) : null;

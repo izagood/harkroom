@@ -395,7 +395,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
           <div className="mt-2 text-meta font-medium text-fg-muted">{t('toolAllow.heading')}</div>
           <ToolAllowRows rows={toolGrants} canGrant={canGrant} canRevoke={canRevoke} off={!!off}
             onRenew={(g) => void run(async () => { await renewToolAllow(agent.id, g); })} onRevoke={setRevoking}
-            onClear={() => void run(() => clearExpiredToolAllows(agent.id, toolGrants))} />
+            onClear={() => void run(() => clearExpiredToolAllows(agent.id))} />
           {/* 명령 허용 줄이 있으면 「PR 머지」 소제목은 여기서 한 번만 단다(위 두 블록은 비켜선다). */}
           <div className="mt-2 text-meta font-medium text-fg-muted">{t('apiGrant.mergeHeading')}</div>
         </>

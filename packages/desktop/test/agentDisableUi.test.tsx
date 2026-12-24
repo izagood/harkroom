@@ -103,9 +103,20 @@ describe('사용 중지한 에이전트', () => {
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
     expect(within(screen.getByTestId('agent-reenable-card')).getByRole('button', { name: '다시 쓰기' })).toBeTruthy();
-    expect(screen.queryByTestId('agent-rest-toggle')).toBeNull();
+    expect(screen.getByTestId('agent-rest-toggle').textContent).toBe('쉬게 하기');
     fireEvent.click(screen.getByTestId('agent-more'));
     expect(screen.getAllByRole('menuitem').map((x) => x.textContent)).toEqual(['사진 바꾸기', '삭제…']);
+  });
+
+  it('사용 중지 뒤에도 쉬게 할 수 있고, 이미 쉬게 했으면 다시 일하게 하기를 권하지 않는다', async () => {
+    const off = agent('rusalka', { disabled: true });
+    const requestAgentStop = vi.fn(async () => ({ ...off, stopRequestedAt: '2026-12-25T00:00:00Z' }));
+    setController({ ...fakeController([off]), requestAgentStop } as unknown as Controller);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(screen.getByTestId('agent-rest-toggle'));
+    await waitFor(() => expect(requestAgentStop).toHaveBeenCalledWith('id-rusalka'));
+    await waitFor(() => expect(screen.queryByTestId('agent-rest-toggle')).toBeNull());
   });
 
   it('실패하면 창을 닫지 않고 까닭을 창 안에 보인다', async () => {
@@ -133,7 +144,8 @@ describe('#251 끄기는 확인 단계를 거친다', () => {
     expect(c.setAgentDisabled).not.toHaveBeenCalled();
 
     const box = screen.getByRole('dialog');
-    expect(box.textContent).toContain('접속 토큰이 모두 지워지고');
+    expect(box.textContent).toContain('접속 토큰이 모두 지워진다');
+    expect(box.textContent).toContain('멈추려면 「쉬게 하기」도 누른다');
     expect(box.textContent).toContain('새 토큰은 필요 없다');
   });
 

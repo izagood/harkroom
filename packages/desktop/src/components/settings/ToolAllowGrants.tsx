@@ -200,14 +200,16 @@ export function ToolAllowRows({ rows, onClear, ...list }: Parameters<typeof Tool
   </>);
 }
 
-/** 만료된 기록만 지운다. 한 번에 지우는 길이 없는 옛 서버에서는 화면에 보이는 만료 줄을 하나씩 지운다. */
-export async function clearExpiredToolAllows(agentId: string, rows: readonly GrantRow[]): Promise<void> {
+/** 만료된 기록만 지운다. 한 번에 지우는 길이 없는 옛 서버에서는 목록을 다시 읽고,
+ * 이 기기의 시계가 조금 어긋나도 살아 있는 허락을 지우지 않게 만료된 지 하루가 넘은 줄만 하나씩 지운다. */
+export async function clearExpiredToolAllows(agentId: string): Promise<void> {
   try {
     await getController().clearExpiredToolGrants(agentId);
   } catch (err) {
     if (!isRouteMissing(err)) throw err;
-    const now = Date.now();
-    for (const g of rows) if (isExpired(g, now)) await getController().deleteGrant(agentId, TOOL_CAP, g.scope);
+    const dayAgo = Date.now() - DAY;
+    const rows = await getController().listGrants(agentId);
+    for (const g of rows) if (g.capability === TOOL_CAP && isExpired(g, dayAgo)) await getController().deleteGrant(agentId, TOOL_CAP, g.scope);
   }
 }
 
