@@ -151,8 +151,9 @@ fn lane_key(line: &str) -> Option<&str> {
 }
 
 /// 정본 `withLaneSkillHeader` — frontmatter 가 없는 스킬에 `name`(slug)·`description`(본문 첫 줄, 200자)을 붙인다
-/// (security L2 n1). 이미 frontmatter 가 있으면 본문 그대로 돌려준다.
-pub fn with_lane_skill_header(slug: &str, body: &str) -> String {
+/// (security L2 n1). 정본은 API 키 연결 턴에만 붙였지만 여기서는 모든 턴에 붙인다 — codex 는 머리말이 없는 스킬을
+/// 목록에서 뺀다(codex-cli 0.154.0 실측). 이미 frontmatter 가 있으면 본문 그대로 돌려준다.
+pub fn with_skill_header(slug: &str, body: &str) -> String {
     let text = body.strip_prefix('\u{feff}').unwrap_or(body);
     if split_lines(strip_leading_blank_lines(text))
         .first()
@@ -251,7 +252,7 @@ pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
 /// [`sync_skills`] 의 고름.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SyncSkillsOpts<'a> {
-    /// API 키 연결 턴(security, 2026-10-23): [`lane_safe_skill`] 을 지나는 스킬만 깔고 [`with_lane_skill_header`] 를 붙인다.
+    /// API 키 연결 턴(security, 2026-10-23): [`lane_safe_skill`] 을 지나는 스킬만 깐다.
     pub drop_tool_grants: bool,
     /// 내장 스킬. `None` 이면 [`builtin_skills`]. 시험이 바꿔 끼운다.
     pub builtins: Option<&'a [Skill]>,
@@ -362,11 +363,7 @@ where
     for skill in skills {
         let skill_path = skills_dir.join(&skill.slug);
         fs::create_dir_all(&skill_path).map_err(|e| e.to_string())?;
-        let body = if opts.drop_tool_grants {
-            with_lane_skill_header(&skill.slug, &skill.body)
-        } else {
-            skill.body.clone()
-        };
+        let body = with_skill_header(&skill.slug, &skill.body);
         fs::write(skill_path.join("SKILL.md"), body).map_err(|e| e.to_string())?;
         for dir in &harness_dirs {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
