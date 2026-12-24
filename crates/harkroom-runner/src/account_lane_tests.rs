@@ -679,3 +679,85 @@ fn pool_axis_sources_are_registry_pool_turns_rows_without_claude() {
     assert_eq!(got[0].agent_id, old.agent_id);
     assert!(got[0].forced_pool.is_none() && got[0].order.is_none());
 }
+
+// ── codex: 로그인 파일이 없는 폴더는 후보가 아니다 ──
+
+fn codex_hub(root: &Path, agent: &str) -> AccountLaneHub {
+    let env = BTreeMap::from([(
+        harkroom_accounts::AccountHarness::Codex
+            .accounts_dir_env()
+            .to_string(),
+        root.to_string_lossy().into_owned(),
+    )]);
+    let source = LaneSource::codex_from_env(&env, Path::new("/nonexistent-home"), agent);
+    let store = Arc::new(SessionStore::new(root.join("sessions.json")));
+    AccountLaneHub::start(source, store, Arc::new(|_l: &str| {})).unwrap()
+}
+
+fn codex_accounts_at(root: &Path, pools: &str, accounts: &[(&str, bool)]) {
+    for (path, signed_in) in accounts {
+        fs::create_dir_all(root.join(path)).unwrap();
+        if *signed_in {
+            fs::write(root.join(path).join("auth.json"), "{}").unwrap();
+        }
+    }
+    fs::write(root.join("pools.json"), pools).unwrap();
+}
+
+fn names(lane: &Lane) -> Vec<String> {
+    let mut v: Vec<String> = lane
+        .iter()
+        .map(|a| a.as_ref().map_or("(기본)".into(), |a| a.name.clone()))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn codex_lane_skips_accounts_without_a_login_file() {
+    let root = tmp("codex-signed-out");
+    codex_accounts_at(
+        &root,
+        r#"{"defaultPool":"work"}"#,
+        &[("work/a", true), ("work/b", true), ("work/tmp", false)],
+    );
+    let hub = codex_hub(&root, "agent");
+    assert_eq!(names(&hub.lane_for("t", None)), ["a", "b"]);
+    assert_eq!(
+        names(&hub.lane_for_turn("t", None, Some("work"))),
+        ["a", "b"]
+    );
+    // 로그인하면 다음 읽기에 후보로 들어온다.
+    fs::write(root.join("work/tmp/auth.json"), "{}").unwrap();
+    assert_eq!(
+        names(&hub.lane_for_turn("t", None, Some("work"))),
+        ["a", "b", "tmp"]
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 하나도 로그인되지 않았으면 거르지 않는다 — 풀 밖의 기본 로그인(`None`)으로 새지 않고, 그 계정의 터미널에서 로그인할 수 있다.
+#[test]
+fn codex_lane_with_no_login_at_all_keeps_the_pool_accounts() {
+    let root = tmp("codex-all-out");
+    codex_accounts_at(&root, r#"{"defaultPool":"work"}"#, &[("work/new", false)]);
+    let hub = codex_hub(&root, "agent");
+    assert_eq!(names(&hub.lane_for("t", None)), ["new"]);
+    assert_eq!(names(&hub.lane_for_turn("t", None, Some("work"))), ["new"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 풀 사슬 — 앞 풀에 로그인된 계정이 없으면 다음 풀이 대표가 된다.
+#[test]
+fn codex_chain_moves_on_to_the_pool_that_has_a_login() {
+    let root = tmp("codex-chain");
+    codex_accounts_at(
+        &root,
+        r#"{"defaultPool":"one","agents":{"agent":["one","two"]}}"#,
+        &[("one/new", false), ("two/a", true)],
+    );
+    let hub = codex_hub(&root, "agent");
+    assert_eq!(names(&hub.lane_for("t", None)), ["a"]);
+    assert_eq!(hub.snapshot().pool.as_deref(), Some("two"));
+    let _ = fs::remove_dir_all(&root);
+}
