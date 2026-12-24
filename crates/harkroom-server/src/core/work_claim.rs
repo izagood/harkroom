@@ -155,7 +155,7 @@ macro_rules! live {
 /// 회수·개인 자격증명·「어딘가에 배정된 에이전트」 조건은 그대로 남아 MO2b 문지기의 「허용 표에 유효」(`gate_shadow::allowed!`)와 같아진다.
 macro_rules! entitled {
     () => {
-        "o.revoked_at is null and a.kind = 'agent' and a.deleted_at is null \
+        "o.revoked_at is null and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null \
          and (coalesce(cfg.credential_scope, 'none') <> 'personal' or cfg.owner_account_id = o.owner_account_id) \
          and exists (select 1 from agent_assignment aa \
                       where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id)"

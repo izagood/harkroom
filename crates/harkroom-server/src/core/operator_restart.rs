@@ -49,18 +49,25 @@ pub async fn restart(
     if !is_zod_uuid(&agent_id) {
         return json_err(StatusCode::BAD_REQUEST, "invalid_request", "id: invalid");
     }
-    // TS `getAgent` 와 같은 대상: 지우지 않은 에이전트 계정. (handle, 멈춤 요청 여부)
-    let row: Option<(String, bool)> = db!(sqlx::query_as(
-        "select a.handle, c.stop_requested_at is not null \
+    // TS `getAgent` 와 같은 대상: 지우지 않은 에이전트 계정. (handle, 멈춤 요청 여부, 사용 중지 여부)
+    let row: Option<(String, bool, bool)> = db!(sqlx::query_as(
+        "select a.handle, c.stop_requested_at is not null, a.disabled_at is not null \
            from account a left join agent_config c on c.account_id = a.id \
           where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null"
     )
     .bind(&agent_id)
     .fetch_optional(&core.pool)
     .await);
-    let Some((handle, stopped)) = row else {
+    let Some((handle, stopped, disabled)) = row else {
         return json_err(StatusCode::NOT_FOUND, "not_found", "no such agent");
     };
+    if disabled {
+        return json_err(
+            StatusCode::CONFLICT,
+            "disabled",
+            "사용 중지된 에이전트다 — 먼저 다시 켠다",
+        );
+    }
     if stopped {
         return json_err(
             StatusCode::CONFLICT,

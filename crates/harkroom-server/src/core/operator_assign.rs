@@ -4,6 +4,8 @@
 //! 오퍼레이터 코어가 이 프로세스로 오면 hello 는 이 허브로만 오므로(TS 허브는 비어 있다) 여기서 답해야 한다.
 //!
 //! - 종료 요청(`agent_config.stop_requested_at`)이 걸린 에이전트는 밀지 않는다 — 밀면 붙을 때마다 멈춘 러너가 살아난다.
+//! - 사용 중지된 에이전트(`account.disabled_at`)도 밀지 않고, 묶음마다 `unassign{drain:false}` 를 함께 보낸다 — 끌 때 붙어 있지
+//!   않던 기기에 러너가 남아 있으면 여기서 거둔다.
 //! - 묶음 끝의 `assign.synced{agentIds}` 에는 실제로 보낸 것만 싣는다. 오퍼레이터는 이 목록에 없는 **채택한** 러너만 회수한다.
 //!   조회가 실패하면 `assign.synced` 를 보내지 않는다 — 오퍼레이터는 회수하지 않는다(안 죽이는 쪽, TS 와 같음).
 //! - hello 를 놓친 경우: 프레임 구독(broadcast)이 밀려 `Lagged` 가 나면 어느 hello 가 빠졌는지 알 수 없다. 그래서 그때는 **지금
@@ -26,7 +28,7 @@ const RESYNC_SQL: &str = "select a.agent_id::text, json_build_object(\
      from agent_assignment a \
      join account ac on ac.id = a.agent_id and ac.kind = 'agent' \
      left join agent_config c on c.account_id = a.agent_id \
-     where a.operator_id = $1::uuid and c.stop_requested_at is null \
+     where a.operator_id = $1::uuid and c.stop_requested_at is null and ac.disabled_at is null \
      order by a.assigned_at, a.agent_id";
 
 /// MO2b 켬 — 허용만 된 에이전트(`$1` id 목록)의 정의. 칸은 [`RESYNC_SQL`] 과 같다(시험이 본다).
@@ -41,8 +43,35 @@ const RESYNC_EXTRA_SQL: &str = "select ac.id::text, json_build_object(\
      )::text \
      from account ac \
      left join agent_config c on c.account_id = ac.id \
-     where ac.id = any($1::uuid[]) and ac.kind = 'agent' and c.stop_requested_at is null \
+     where ac.id = any($1::uuid[]) and ac.kind = 'agent' and c.stop_requested_at is null and ac.disabled_at is null \
      order by ac.id";
+
+/// 이 기기(`$1`)의 사용 중지된 에이전트 — 배정된 것.
+const DISABLED_HERE_SQL: &str = "select a.agent_id::text from agent_assignment a \
+       join account ac on ac.id = a.agent_id and ac.kind = 'agent' and ac.disabled_at is not null \
+      where a.operator_id = $1::uuid";
+
+/// [`DISABLED_HERE_SQL`] 의 허용 줄 판 — 문지기 켬일 때만 본다.
+const DISABLED_ALLOWED_SQL: &str = "select al.agent_id::text from agent_operator_allow al \
+       join account ac on ac.id = al.agent_id and ac.kind = 'agent' and ac.disabled_at is not null \
+      where al.operator_id = $1::uuid";
+
+async fn disabled_here(pool: &sqlx::PgPool, operator_id: &str) -> sqlx::Result<Vec<String>> {
+    let mut out: Vec<String> = sqlx::query_scalar(DISABLED_HERE_SQL)
+        .bind(operator_id)
+        .fetch_all(pool)
+        .await?;
+    if let Some(gate) = super::gate_shadow::gate_pool() {
+        let more: Vec<String> = sqlx::query_scalar(DISABLED_ALLOWED_SQL)
+            .bind(operator_id)
+            .fetch_all(gate)
+            .await?;
+        out.extend(more);
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
 
 pub(super) fn spawn_resync(core: Arc<OperatorCore>) {
     let mut frames = core.hub.subscribe_frames();
@@ -109,6 +138,20 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
             &json!({ "type": "assign", "agentId": agent_id, "definition": definition }),
         );
         sent.push(agent_id);
+    }
+    // 정의를 보낸 **뒤에** 읽는다: 그 사이 꺼진 에이전트도 여기서 걸리고, 이보다 늦게 꺼지면 끄는 쪽의 신호가 뒤에 간다.
+    match disabled_here(&core.pool, &operator_id).await {
+        Ok(ids) => {
+            for id in ids {
+                core.hub
+                    .send(&operator_id, &super::agent_disable::unassign_frame(&id));
+                sent.retain(|s| *s != id);
+            }
+        }
+        Err(_) => {
+            eprintln!("core: operator disabled-agent resync failed");
+            return;
+        }
     }
     core.hub.send(
         &operator_id,
@@ -188,9 +231,11 @@ async fn assignment_of(pool: &sqlx::PgPool, agent_id: &str) -> Result<Option<Str
         .await
 }
 
-async fn stop_requested(pool: &sqlx::PgPool, agent_id: &str) -> Result<bool, sqlx::Error> {
+/// 밀지 않는 에이전트인가 — 쉬게 해 뒀거나 사용 중지됐다.
+pub(super) async fn held_back(pool: &sqlx::PgPool, agent_id: &str) -> Result<bool, sqlx::Error> {
     let hit: Option<i32> = sqlx::query_scalar(
-        "select 1 from agent_config where account_id = $1::uuid and stop_requested_at is not null",
+        "select 1 from account a left join agent_config c on c.account_id = a.id \
+          where a.id = $1::uuid and (c.stop_requested_at is not null or a.disabled_at is not null)",
     )
     .bind(agent_id)
     .fetch_optional(pool)
@@ -362,8 +407,8 @@ pub async fn put_assignment(
             &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
         );
     }
-    // 멈춰 둔 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기가 새 자리에 민다.
-    if !db!(stop_requested(&core.pool, &agent_id).await) {
+    // 멈춰 뒀거나 사용 중지된 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기·다시 켜기가 새 자리에 민다.
+    if !db!(held_back(&core.pool, &agent_id).await) {
         core.hub.send(
             &operator_id,
             &json!({ "type": "assign", "agentId": agent_id, "definition": definition }),

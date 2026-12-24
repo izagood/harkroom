@@ -575,6 +575,18 @@ impl State {
     }
 }
 
+/// 이 프로세스의 릴레이 허브 — `operator_hub::set_process_hub` 와 같은 꼴. 라우터 밖(에이전트 사용 중지)에서 도는 세션을 멈출 때 쓴다.
+static PROCESS_RELAY: std::sync::OnceLock<RelayHub> = std::sync::OnceLock::new();
+
+/// 두 번째부터는 무시한다(허브는 프로세스에 하나다).
+pub fn set_process_relay(hub: RelayHub) {
+    let _ = PROCESS_RELAY.set(hub);
+}
+
+pub fn process_relay() -> Option<RelayHub> {
+    PROCESS_RELAY.get().cloned()
+}
+
 impl RelayHub {
     pub fn new(hook: Option<AttentionHook>) -> Self {
         Self::with_grace(hook, ATTENTION_ORPHAN_GRACE)
