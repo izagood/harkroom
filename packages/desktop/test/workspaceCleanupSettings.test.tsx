@@ -305,4 +305,58 @@ describe('작업 폴더 정리 화면', () => {
     render(<WorkspaceCleanupSettings now={NOW} />);
     expect(screen.getByTestId('cleanup-unavailable')).toBeTruthy();
   });
+
+  describe('스레드 제목 읽기', () => {
+    const N = 306;
+    const roots = Array.from({ length: N }, (_, i) => `root-${i}`);
+    const many: CleanupLedger = { ...LEDGER, items: roots.map((r) => item({ path: `/wt/${r}`, thread: T(r) })) };
+    const mount = (message: (id: string) => Promise<unknown>) => {
+      (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = {
+        invoke: async () => ({ settings: { enabled: true, graceDays: 7 }, ledger: many, running: false }),
+      };
+      setController({ api: { message } } as unknown as Controller);
+      // `now` 를 주지 않는다 — 실제 앱처럼 그릴 때마다 시각이 바뀌어 목록이 새로 만들어진다.
+      return render(<WorkspaceCleanupSettings />);
+    };
+
+    it('306개를 한 번씩만, 한꺼번에 4개까지 묻는다', async () => {
+      let flying = 0; let peak = 0;
+      const message = vi.fn(async (id: string): Promise<unknown> => {
+        flying++; peak = Math.max(peak, flying);
+        // 답이 제각각 온다 — 한꺼번에 오면 화면이 한 번만 다시 그려져 되풀이 요청이 드러나지 않는다.
+        await new Promise((r) => setTimeout(r, message.mock.calls.length % 20));
+        flying--;
+        return { body: `제목 ${id}` };
+      });
+      mount(message);
+      await waitFor(() => expect(screen.getByText('제목 root-305')).toBeTruthy(), { timeout: 60_000 });
+      expect(message).toHaveBeenCalledTimes(N);
+      expect(new Set(message.mock.calls.map(([id]) => id)).size).toBe(N);
+      expect(peak).toBe(4);
+    }, 90_000);
+
+    it('실패한 제목은 다시 그려도 다시 묻지 않는다', async () => {
+      const message = vi.fn(async (id: string) => {
+        if (id !== 'root-0') throw new Error('500');
+        return { body: '읽힌 제목' };
+      });
+      const { rerender } = mount(message);
+      await waitFor(() => expect(message).toHaveBeenCalledTimes(N), { timeout: 60_000 });
+      for (let i = 0; i < 3; i++) rerender(<WorkspaceCleanupSettings />);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(message).toHaveBeenCalledTimes(N);
+      expect(screen.getByText('읽힌 제목')).toBeTruthy();
+    }, 90_000);
+
+    it('화면을 닫으면 남은 제목은 묻지 않는다', async () => {
+      const release: (() => void)[] = [];
+      const message = vi.fn((id: string) => new Promise((r) => { release.push(() => r({ body: id })); }));
+      const { unmount } = mount(message);
+      await waitFor(() => expect(message).toHaveBeenCalledTimes(4));
+      unmount();
+      for (const r of release) r();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(message).toHaveBeenCalledTimes(4);
+    });
+  });
 });

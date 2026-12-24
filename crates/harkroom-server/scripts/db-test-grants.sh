@@ -248,6 +248,7 @@ grants_for() {
 # 한 줄에 이름 하나 — PR 마다 끝에 붙이다 같은 줄에서 부딪히던 것을 막는다. 새 시험은 아무 줄 사이에나 한 줄로 더한다.
 TESTS=(
   agent_activity
+  inbox_today_open
   agent_reply_wake
   auth
   perm
