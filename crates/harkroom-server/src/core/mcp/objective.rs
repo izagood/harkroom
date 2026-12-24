@@ -370,7 +370,7 @@ pub async fn refusal_traced(
         Err(e) => {
             eprintln!(
                 "objective: wait basis read skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             return Ok(None);
         }

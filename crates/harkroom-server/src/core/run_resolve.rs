@@ -454,7 +454,7 @@ pub fn shadow(
             Ok(None) => {}
             Err(err) => eprintln!(
                 "front: run resolve shadow skipped ({})",
-                err.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&err)
             ),
         }
     });

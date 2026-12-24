@@ -136,7 +136,7 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                     sp.rollback().await?;
                     eprintln!(
                         "front: lease credential tier pick failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        crate::db_trace::kind(&e)
                     );
                     sp = tx.begin().await?;
                     None
@@ -177,7 +177,7 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
             sp.rollback().await?;
             eprintln!(
                 "front: lease credential pick failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             return Ok(LeasePick::Gap {
                 cause: LeaseGap::NoteFailed,
@@ -213,7 +213,7 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
         sp.rollback().await?;
         eprintln!(
             "front: lease credential not recorded ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         );
         return Ok(LeasePick::Gap {
             cause: LeaseGap::NoteFailed,
@@ -230,7 +230,7 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
             // 하네스를 못 적으면 칸을 비운다 — 러너는 정의의 첫 하네스로 돈다(X5c 의 「없으면 def.harness」).
             eprintln!(
                 "front: lease harness not recorded ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             sp.rollback().await?;
             return Ok(LeasePick::Gap {
@@ -253,7 +253,7 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                     inner.rollback().await?;
                     eprintln!(
                         "front: credential route prev read failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        crate::db_trace::kind(&e)
                     );
                     None
                 }

@@ -1510,7 +1510,7 @@ pub async fn tick(st: &PostState, specs: &[Spec]) -> sqlx::Result<usize> {
             Err(e) => eprintln!(
                 "front: switch trial {} closed — line failed ({})",
                 s.closed.status(),
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             ),
         }
     }

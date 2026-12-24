@@ -173,10 +173,7 @@ pub async fn after_judged(
     let (found, closed): (usize, usize) = match r {
         Ok(v) => v,
         Err(e) => {
-            eprintln!(
-                "report ack: skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
-            );
+            eprintln!("report ack: skipped ({})", crate::db_trace::kind(&e));
             return;
         }
     };

@@ -337,10 +337,7 @@ pub async fn layer(State(pools): State<AuthPools>, mut req: Request, next: Next)
         Ok(Resolved::NotAssigned) => error(StatusCode::FORBIDDEN, NOT_ASSIGNED),
         Err(e) => {
             // DB 오류 원문은 응답에 싣지 않는다(연결 문자열·표 이름이 섞일 수 있다).
-            eprintln!(
-                "front: auth lookup failed: {}",
-                e.as_database_error().map_or("io", |_| "db")
-            );
+            eprintln!("front: auth lookup failed: {}", crate::db_trace::kind(&e));
             error(StatusCode::INTERNAL_SERVER_ERROR, INTERNAL)
         }
     }

@@ -76,7 +76,7 @@ async fn guarded(
         Err(e) => {
             eprintln!(
                 "delegation thread: {what} skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             let _ = sp.rollback().await;
         }

@@ -71,7 +71,7 @@ fn quote(s: &str) -> String {
 pub(crate) fn internal(e: sqlx::Error) -> Response {
     eprintln!(
         "front: directory query failed: {}",
-        e.as_database_error().map_or("io", |_| "db")
+        crate::db_trace::kind(&e)
     );
     json_err(
         StatusCode::INTERNAL_SERVER_ERROR,

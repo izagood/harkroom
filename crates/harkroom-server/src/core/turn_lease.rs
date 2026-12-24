@@ -650,7 +650,7 @@ pub async fn issue_gated(
         if let Err(e) = r {
             eprintln!(
                 "front: audit record failed (mandate.created): {}",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
         }
     }

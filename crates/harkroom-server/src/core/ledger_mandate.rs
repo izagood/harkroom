@@ -378,7 +378,7 @@ pub async fn merge_shadow_with(pool: &PgPool, f: MergeFacts) {
         Err(e) => {
             eprintln!(
                 "ledger mandate: shadow skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             (
                 "error",

@@ -260,7 +260,7 @@ pub async fn gate(t: Turn<'_>) -> Gate {
         Err(err) => {
             eprintln!(
                 "front: key budget gate skipped ({})",
-                err.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&err)
             );
             Gate::Pass
         }
@@ -296,7 +296,7 @@ pub fn turn_key(t: Turn<'_>) {
             Ok(e) => measure::record(e),
             Err(err) => eprintln!(
                 "front: key budget shadow skipped ({})",
-                err.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&err)
             ),
         }
     });

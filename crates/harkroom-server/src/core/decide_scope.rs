@@ -73,7 +73,7 @@ pub async fn check_scope_core(pool: &sqlx::PgPool) -> bool {
         Err(e) => {
             eprintln!(
                 "front: merge scope approve off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             false
         }
