@@ -47,7 +47,6 @@ import { useAgentTurns } from '../../lib/agentTurns';
 import { isAccountRank, isPoolRank } from '@harkroom/shared';
 import { AgentScopeSection } from './AgentScopeSection';
 import { AgentGrantsSection, liveMergeCount, type MergeCount } from './AgentGrantsSection';
-import { AgentPickableSection } from './AgentPickableSection';
 import { AgentHarnessModelSection } from './AgentHarnessModelSection';
 import { kindLabel, MemoryDetail } from './MemoryDetail';
 import { MemoryBody } from './MemoryBody';
@@ -241,7 +240,7 @@ const DRAFT_FIELD_TAB = {
   workingDir: 'permissions', mentionPermission: 'permissions', ownerAccountId: 'permissions',
 } as const satisfies Record<keyof Draft, AgentDetailTab>;
 /** `usePendingEdit` 로 등록하는 칸의 탭. */
-const PENDING_KEY_TAB: Record<string, AgentDetailTab> = { 'local-folder': 'run', pickable: 'permissions' };
+const PENDING_KEY_TAB: Record<string, AgentDetailTab> = { 'local-folder': 'run' };
 /** 여러 탭이면 탭 순서로 앞의 것. */
 const firstTab = (tabs: Iterable<AgentDetailTab>): AgentDetailTab | null => {
   const set = new Set(tabs);
@@ -3282,12 +3281,6 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
                   }}
                 />
-              )}
-
-              {/* 087: 다른 에이전트가 부르며 고를 수 있는 (모델·effort). 서버 문이 사람·**소유자**라서
-                  admin 이어도 소유자가 아니면 그리지 않는다(저장이 403 owner_only). */}
-              {selected && myId !== undefined && selected.ownerAccountId === myId && (
-                <AgentPickableSection agent={selected} disabled={busy} />
               )}
 
                 </>) : undefined}

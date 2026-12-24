@@ -2,7 +2,7 @@ import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, 
 import type {
   AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
-  AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage,
+  AgentModelOptions, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, MessagePreviewsResponse, AttachmentMetaResponse, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
 import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen } from '@harkroom/shared';
 import type { MemoryAudit, MemoryBatchResult, MemoryEdit, MemoryEntry, MemoryRevision } from './memoryList';
@@ -1569,10 +1569,6 @@ export class ApiClient {
   /** 고르개 재료 — 하네스·기본값·하네스가 밝힌 모델 목록. */
   agentModelOptions(agentId: string): Promise<AgentModelOptions> {
     return this.req('GET', `/agents/${agentId}/model-options`);
-  }
-  /** 다른 에이전트가 고를 수 있는 (모델·effort)(087). 소유자만. `clearOutside` 면 목록 밖 에이전트 지정을 푼다. */
-  setAgentPickableModels(agentId: string, models: AgentPickableModel[], clearOutside = false): Promise<AgentPickableSaved> {
-    return this.req('PUT', `/accounts/agents/${agentId}/pickable-models`, { models, ...(clearOutside ? { clearOutside: true } : {}) });
   }
   /** 에이전트 하네스 집합(X5a) — 첫 칸이 지금 하네스, 뒤가 더 돌릴 수 있는 하네스. 소유자·admin 만 읽는다. 옛 서버는 404. */
   async agentHarnesses(agentId: string): Promise<string[]> {
