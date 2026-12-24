@@ -256,8 +256,9 @@ fn commands_that_only_the_new_worktree_sees_do_not_run() {
         "post-index-change",
         "post-checkout",
     ] {
+        // 별명은 이벤트 이름과 달라야 한다 — 새 git(2.56)은 같은 이름을 거절한다.
         body += &format!(
-            "[hook \"{event}\"]\n\tcommand = \"touch '{}' #\"\n\tevent = {event}\n",
+            "[hook \"on-{event}\"]\n\tcommand = \"touch '{}' #\"\n\tevent = {event}\n",
             hit(event).display()
         );
     }
