@@ -372,7 +372,7 @@ fn log_err(what: &str, e: &sqlx::Error) {
     // 값·id 를 남기지 않는다 — 종류만.
     eprintln!(
         "front: cancel-down {what} failed ({})",
-        e.as_database_error().map_or("io", |_| "db")
+        crate::db_trace::kind(e)
     );
 }
 

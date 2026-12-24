@@ -135,7 +135,7 @@ pub fn enable(pool: PgPool) {
 }
 
 fn kind_of(e: &sqlx::Error) -> &'static str {
-    e.as_database_error().map_or("io", |_| "db")
+    crate::db_trace::kind(e)
 }
 
 /// 토큰 줄의 한 칸(순수) — 정수가 아니면 0, 범위 밖은 자른다.

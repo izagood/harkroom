@@ -112,7 +112,7 @@ pub async fn check_mandate_core(pool: &sqlx::PgPool) -> bool {
         Err(e) => {
             eprintln!(
                 "front: permission mandate core off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             false
         }
@@ -131,7 +131,7 @@ pub async fn check_mandate_core(pool: &sqlx::PgPool) -> bool {
             Err(e) => {
                 eprintln!(
                     "front: permission new mandate core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
                 false
             }
@@ -189,7 +189,7 @@ async fn expire_privileges_ok(pool: &sqlx::PgPool, which: &str) -> bool {
         Err(e) => {
             eprintln!(
                 "front: permission {which} expire core off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             false
         }
@@ -219,7 +219,7 @@ pub async fn approve_pool(pool: &sqlx::PgPool) -> Option<sqlx::PgPool> {
         Err(e) => {
             eprintln!(
                 "front: permission approve core off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             return None;
         }
@@ -233,7 +233,7 @@ pub async fn approve_pool(pool: &sqlx::PgPool) -> Option<sqlx::PgPool> {
         Err(e) => {
             eprintln!(
                 "front: permission approve core off — lock fn check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             None
         }

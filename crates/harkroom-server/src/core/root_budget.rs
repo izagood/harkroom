@@ -325,10 +325,7 @@ pub fn after_delegation(c: Call<'_>) {
         };
         match observe(pool, call).await {
             Ok(e) => measure::record(e),
-            Err(e) => eprintln!(
-                "root budget: skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
-            ),
+            Err(e) => eprintln!("root budget: skipped ({})", crate::db_trace::kind(&e)),
         }
     });
 }
@@ -358,10 +355,7 @@ pub fn turn_started(t: Turn<'_>) {
         };
         match observe_turn(pool, turn, turn_cap_from_env()).await {
             Ok(e) => measure::record(e),
-            Err(e) => eprintln!(
-                "root budget: turn skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
-            ),
+            Err(e) => eprintln!("root budget: turn skipped ({})", crate::db_trace::kind(&e)),
         }
     });
 }

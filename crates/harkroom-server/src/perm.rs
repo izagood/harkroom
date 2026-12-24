@@ -202,7 +202,7 @@ pub async fn require_cap(
         Err(e) => {
             eprintln!(
                 "front: permission lookup failed: {}",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             Err(json(
                 StatusCode::INTERNAL_SERVER_ERROR,

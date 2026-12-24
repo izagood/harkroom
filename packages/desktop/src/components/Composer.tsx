@@ -6,6 +6,7 @@ import { getActiveStore, useActiveStore, useCommunityRegistry, type AppStore } f
 import { NO_TEAMS } from '../state/appStore';
 import { getController } from '../state/controller';
 import { ApiError } from '../lib/api';
+import { errorText } from '../lib/errorText';
 import {
   MentionSuggestList, mentionMatches, rankWithChannelFirst, asAccountCandidates, asGroupCandidates,
   asTeamCandidates, MAX_SUGGESTIONS, MAX_GROUP_SUGGESTIONS, type Candidate,
@@ -39,6 +40,7 @@ import { toggleLink, linkFromPaste, applyPastedLink, type PastedLink } from '../
 // 파일 드래그의 판정은 창 전체 안전망(`useFileDropGuard`)과 **같은 함수**를 쓴다.
 import { isFileDrag } from '../lib/fileDrag';
 import { ConfirmDialog } from './ConfirmDialog';
+import type { Translate } from '../i18n';
 import { useLocale, useT } from '../i18n/useT';
 import { dateTimeText, numberText } from '../lib/localeText';
 import { AgentModelChip } from './AgentModelChip';
@@ -86,11 +88,11 @@ const TYPING_THROTTLE_MS = 3_000;
 
 
 /**
- * 서버가 준 사유를 사람이 읽을 문구로. `ApiError` 는 사유를 `message` 에 들고 온다
- * (`code` 는 프로그램용이다) — 다른 예외는 기본 문구로 떨어뜨린다.
+ * 서버가 거절한 까닭은 공통 번역(`lib/errorText`)을 거치고, 서버의 답이 아닌 실패(끊김 등)는 기본 문구로 떨어뜨린다 —
+ * 날 `Failed to fetch` 를 입력칸 위에 세우지 않는다.
  */
-function errorText(err: unknown, fallback: string): string {
-  return err instanceof ApiError ? err.message : fallback;
+function failureText(err: unknown, t: Translate, fallback: string, what = fallback): string {
+  return err instanceof ApiError ? errorText(err, t, what) : fallback;
 }
 
 /**
@@ -464,7 +466,7 @@ export function Composer({
       .catch((err: unknown) => {
         if (!alive) return;
         setScheduledMessages([]);
-        setListError(errorText(err, t('composer.schedule.listFailed')));
+        setListError(failureText(err, t, t('composer.schedule.listFailed')));
       });
     return () => { alive = false; };
   }, [channelId]);
@@ -944,7 +946,7 @@ export function Composer({
         ...prev,
         [item.scope]: err instanceof UploadFailedError
           ? t('composer.send.uploadFailed', { filename: err.filename })
-          : errorText(err, t('composer.send.failed')),
+          : failureText(err, t, t('composer.send.failed'), t('composer.send.notSent')),
       }));
       // 실패하면 사용자가 친 것만 되돌린다 — 접두사까지 남기면 다음 전송에서 두 번 붙는다.
       // **쓴 자리로** 되돌린다: 대기 중에 채널을 옮겼다면 지금 입력창은 남의 자리다.
@@ -1636,7 +1638,7 @@ export function Composer({
       // 서버가 준 사유(`send_at_in_past`·`send_at_too_far`·`agents_cannot_schedule`)를
       // 그대로 보인다. `ApiError` 는 사유를 `message` 에 들고 오지 `error.message` 가
       // 아니다 — 초판이 그 자리를 잘못 읽어 늘 "예약에 실패했다"만 떴다.
-      setScheduleError(errorText(err, t('composer.schedule.failed')));
+      setScheduleError(failureText(err, t, t('composer.schedule.failed')));
       return;
     } finally {
       setIsScheduling(false);
@@ -1650,7 +1652,7 @@ export function Composer({
     try {
       setScheduledMessages(await api.scheduledMessages(channelId));
     } catch (err: unknown) {
-      setListError(errorText(err, t('composer.schedule.listFailed')));
+      setListError(failureText(err, t, t('composer.schedule.listFailed')));
     }
   };
 
@@ -1663,7 +1665,7 @@ export function Composer({
       setScheduledMessages(await api.scheduledMessages(channelId));
     } catch (err: unknown) {
       // 취소가 실패했는데 줄이 그대로 남으면 "눌렀는데 안 지워진다"만 보인다. 사유를 적는다.
-      setListError(errorText(err, t('composer.schedule.cancelFailed')));
+      setListError(failureText(err, t, t('composer.schedule.cancelFailed')));
     }
   };
 

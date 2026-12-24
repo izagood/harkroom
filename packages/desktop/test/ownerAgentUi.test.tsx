@@ -129,39 +129,18 @@ describe('소유자의 에이전트 설정 화면 (#299)', () => {
     expect(screen.queryByText('저장하지 못했다')).toBeNull();
   });
 
-  it('087: "다른 에이전트가 고를 수 있는 모델" 은 소유자에게만 선다 — admin 이어도 소유자가 아니면 없다', async () => {
+  it('「다른 에이전트가 고를 수 있는 모델」 칸은 소유자에게도 없다 — 에이전트 자신의 모델·생각 깊이는 남는다', async () => {
+    // 옛 서버는 아직 `pickable` 을 싣는다 — 와도 그리지 않는다.
     const options = vi.fn(async () => ({ harness: 'claude-code', model: null, effort: null, pickable: [{ model: 'opus', efforts: [] }] }));
     await openAsOwner({ agentModelOptions: options });
-    expect(await screen.findByTestId('pickable-row-opus')).toBeTruthy();
-    // 목록의 저장은 상세의 저장 바로 모였다(A3) — 제 [목록 저장]이 없고, 고치기 전에는 바도 없다.
-    expect(screen.queryByTestId('pickable-save')).toBeNull();
-    expect(screen.queryByTestId('agent-save-bar')).toBeNull();
-    cleanup();
-
-    useAppStore.getState().set({
-      me: acc('u1', 'admin', 'human', true),
-      accounts: { u1: acc('u1', 'admin', 'human', true) },
-    });
-    fakeController({ agentModelOptions: options, agentDefaults: vi.fn(async () => ({ harness: 'claude-code', model: null, effort: null })) });
-    render(<AgentsSettings />);
-    await screen.findByTestId('agent-card-mybot');
-    fireEvent.click(screen.getByTestId('agent-card-mybot'));
-    await screen.findByLabelText('멘션 권한');
+    // 같은 묶음의 앞 칸이 섰을 때 본다 — 덜 그려진 화면에서 「없다」가 통과하지 않게.
+    expect(await screen.findByTestId('agent-scope')).toBeTruthy();
+    expect(screen.queryByText('다른 에이전트가 고를 수 있는 모델')).toBeNull();
     expect(screen.queryByTestId('agent-pickable')).toBeNull();
-  });
-
-  it('모델 목록도 저장 바로 모인다(A3) — effort 를 켜면 바가 서고 [저장]이 목록을 보낸다', async () => {
-    const options = vi.fn(async () => ({ harness: 'claude-code', model: null, effort: null, pickable: [{ model: 'opus', efforts: [] }] }));
-    const setPickable = vi.fn(async (_id: string, models: unknown) => ({ models, outside: 0 }));
-    await openAsOwner({ agentModelOptions: options, setAgentPickableModels: setPickable });
-    await screen.findByTestId('pickable-row-opus');
-    expect(screen.queryByTestId('agent-save-bar')).toBeNull();
-
-    fireEvent.click(screen.getByLabelText('opus 에 effort high 허용'));
-    expect(screen.getByTestId('agent-save-count').textContent).toBe('1개 바뀜');
-    fireEvent.click(screen.getByRole('button', { name: '저장' }));
-    await waitFor(() => expect(setPickable).toHaveBeenCalledWith('id-mybot', [{ model: 'opus', efforts: ['high'] }], false));
-    await waitFor(() => expect(screen.queryByTestId('agent-save-bar')).toBeNull());
+    fireEvent.click(screen.getByTestId('agent-tab-run'));
+    fireEvent.click(screen.getByRole('button', { name: '이 에이전트만 따로' }));
+    expect(screen.getByLabelText('모델')).toBeTruthy();
+    expect(screen.getByLabelText('Effort')).toBeTruthy();
   });
 
   it('admin 의 저장 본문에는 admin 전용 키가 그대로 실린다', async () => {

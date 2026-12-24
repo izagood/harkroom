@@ -26,11 +26,11 @@ pub fn spawn(gate: PgPool, st: Arc<PostState>) -> tokio::task::JoinHandle<()> {
                 // 실패는 다음 시각에 다시 한다 — 시험은 열린 채 남고 기한이 지나면 그때 닫힌다. 오류 갈래만 적는다.
                 GateResult::Gate(e) => eprintln!(
                     "loop switch.trial: gate failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 ),
                 GateResult::Sweep(e) => eprintln!(
                     "loop switch.trial: sweep failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 ),
                 _ => {}
             }

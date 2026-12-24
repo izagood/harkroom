@@ -735,7 +735,7 @@ pub async fn read(
             Err(e) => {
                 eprintln!(
                     "exec line status: limit marks read failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
                 None
             }

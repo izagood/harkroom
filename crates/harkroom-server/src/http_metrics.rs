@@ -78,7 +78,15 @@ pub async fn observe(req: Request, next: Next) -> Response {
         .get::<MatchedPath>()
         .map_or_else(|| "unmatched".to_string(), |m| ts_route(m.as_str()));
     let start = Instant::now();
-    let res = next.run(req).await;
+    // 이 요청이 쓰는 DB 연결·느린 문장·실패 줄에 붙을 작업 이름(`db_trace`).
+    let res = crate::db_trace::scope(format!("{method} {route}"), async {
+        let res = next.run(req).await;
+        if res.status().is_server_error() {
+            crate::db_trace::request_failed(res.status().as_u16(), start.elapsed());
+        }
+        res
+    })
+    .await;
     record(
         method,
         route,

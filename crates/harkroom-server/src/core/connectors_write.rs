@@ -120,14 +120,14 @@ pub async fn delete_connector(
                     if let Err(e) = emit_event(&mut conn, &ev).await {
                         eprintln!(
                             "front: connector.deleted event failed: {}",
-                            e.as_database_error().map_or("io", |_| "db")
+                            crate::db_trace::kind(&e)
                         );
                     }
                 }
             }
             Err(e) => eprintln!(
                 "front: connector.deleted event failed: {}",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             ),
         }
     }

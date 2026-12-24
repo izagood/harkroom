@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useStore } from 'zustand';
-import { ApiClient, ApiError } from '../lib/api';
+import { ApiClient } from '../lib/api';
+import { signInErrorText } from '../lib/errorText';
 import { communityLabel, useCommunityRegistry, type CommunityEntry } from '../state/communities';
 import { switchCommunity } from '../state/controller';
 import { useT } from '../i18n/useT';
@@ -75,7 +76,7 @@ export function ReloginPanel({ entry, onDone }: { entry: CommunityEntry; onDone:
     } catch (err) {
       if (!mounted.current) return;
       // 서버가 거절한 것(비밀번호 틀림 등)은 서버 문구를, 닿지 못한 것은 기존 연결 문구를 쓴다 — 로그인 화면과 같다.
-      setError(err instanceof ApiError ? err.message : t('connect.serverUnreachable'));
+      setError(signInErrorText(err, t));
       setBusy(false);
     }
   };

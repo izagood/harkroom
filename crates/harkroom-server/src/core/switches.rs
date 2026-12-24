@@ -490,7 +490,7 @@ pub async fn spawn_refresh(pool: PgPool) {
         Err(e) => {
             eprintln!(
                 "front: switch table off — env only ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             false
         }

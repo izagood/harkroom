@@ -94,7 +94,7 @@ pub fn running_on() -> bool {
 }
 
 fn kind_of(e: &sqlx::Error) -> &'static str {
-    e.as_database_error().map_or("io", |_| "db")
+    crate::db_trace::kind(e)
 }
 
 /// 방금 선 임대 하나.
