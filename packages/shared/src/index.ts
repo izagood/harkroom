@@ -2195,7 +2195,8 @@ export interface InboxTodayOpenItem {
 export interface InboxTodayOpen {
   items: InboxTodayOpenItem[];
   truncated: boolean;
-  counts: { running: number; waiting: number };
+  /** 진행·대기 스레드 수. `?counts=0` 으로 물으면 null 이다(세지 않았다) — 옛 서버는 그 질의를 모르고 늘 싣는다. */
+  counts: { running: number; waiting: number } | null;
   seenAt: string | null;
 }
 /** `GET /inbox/today/done` 의 한 줄 — 끝난 것. `report` 는 inbox 의 보고·위임 결말, `thread_done` 은 내가 불린 스레드가 ✅ 가 된 것. */
