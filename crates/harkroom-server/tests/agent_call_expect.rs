@@ -129,7 +129,7 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
             .extend(extra.as_object().unwrap().clone());
         let (st, who) = (&st, who.clone());
         async move {
-            answer_call(st, &who, &args, None, None, false, true, false)
+            answer_call(st, &who, &args, None, None, false, true)
                 .await
                 .expect("answered")
         }
@@ -153,7 +153,6 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
         None,
         false,
         true,
-        false,
     )
     .await
     .expect("answered");
@@ -167,7 +166,6 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
         None,
         false,
         true,
-        false,
     )
     .await
     .expect("answered");
@@ -395,7 +393,7 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
             .extend(extra.as_object().unwrap().clone());
         let (st, who) = (&st, me.clone());
         async move {
-            answer_call(st, &who, &args, None, None, false, true, false)
+            answer_call(st, &who, &args, None, None, false, true)
                 .await
                 .expect("answered")
         }

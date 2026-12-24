@@ -713,51 +713,26 @@ describe('에이전트 설정 — 기본은 영어다', () => {
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await screen.findByTestId('agent-card-forge');
-    expect(screen.getByRole('heading', { name: 'List' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Agents' })).toBeTruthy();
     expect(screen.getByRole('tablist', { name: 'Agents and teams' })).toBeTruthy();
-    expect(screen.getByText('Call one with @name in a channel. Click a card to open its settings.'))
-      .toBeTruthy();
+    expect(screen.getByLabelText('Find by name')).toBeTruthy();
   });
 
   it('상세의 세 묶음 제목이 영어로 뜬다', async () => {
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await openDetail();
-    for (const [tab, title] of [['profile', 'Profile'], ['run', 'Run'], ['permissions', 'Permissions']] as const) {
+    for (const [tab, title] of [['profile', 'Profile'], ['run', 'Model'], ['permissions', 'What it can do on its own']] as const) {
       fireEvent.click(screen.getByTestId(`agent-tab-${tab}`));
       expect(screen.getByRole('heading', { name: title }), title).toBeTruthy();
     }
   });
 
-  /**
-   * **`#493` 이 접은 한 쌍**(실행/중지)이 영어로도 한 쌍이다. `Resume` 이 아니라
-   * `Start` 인 근거는 `en.ts` 의 그 표에 있다 — 이 버튼은 멈춘 것을 잇는 것이 아니라
-   * 자동 기동 대상에 되넣는 것이다.
-   */
-  it('러너 실행·중지가 영어로 뜨고 세 상태가 접히지 않는다', async () => {
+  it('쉬게 하기와 그 설명이 영어로 뜬다', async () => {
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await openDetail();
-    expect(await screen.findByRole('button', { name: 'Stop the runner' })).toBeTruthy();
-    expect(screen.getByText('It is in the auto-start set — no stop has ever been asked for.'))
-      .toBeTruthy();
-  });
-
-  /**
-   * **긴 안내문의 굵은 마디가 영어로도 굵다.** 그 굵기는 꾸밈이 아니라 문단에서 건져야
-   * 할 사실을 가리킨다(`AgentsSettings.emphasize` 머리말) — 사전이 평문이 되면서
-   * `<strong>` 이 통째로 사라지는 것이 이 배선의 실패 모양이라, 그것을 여기서 잰다.
-   */
-  it('중지 안내의 굵은 마디가 영어로도 <strong> 이다', async () => {
-    seedAgents([agentView()]);
-    render(<AgentsSettings />);
-    await openDetail();
-    const note = (await screen.findByText(/does not cut the runner off now/)).closest('p')!;
-    const strongs = [...note.querySelectorAll('strong')].map((el) => el.textContent);
-    expect(strongs).toContain('Stop');
-    expect(strongs).toContain('Start');
-    // 굵기가 살아 있어도 **문장이 조각으로 흩어지면 안 된다** — 통째로 한 문단이다.
-    expect(note.textContent).toContain('it is not started here and now');
+    expect((await screen.findByRole('button', { name: 'Pause' })).title).toContain('Waits up to 10 minutes');
   });
 
   /**
@@ -804,7 +779,7 @@ describe('에이전트 설정 — 언어를 한국어로 바꾸면 한국어로 
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await screen.findByTestId('agent-card-forge');
-    expect(screen.getByRole('heading', { name: '목록' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '에이전트' })).toBeTruthy();
     expect(screen.getByRole('tablist', { name: '에이전트와 팀' })).toBeTruthy();
   });
 
@@ -812,28 +787,17 @@ describe('에이전트 설정 — 언어를 한국어로 바꾸면 한국어로 
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await openDetail();
-    for (const [tab, title] of [['profile', '프로필'], ['run', '실행'], ['permissions', '권한']] as const) {
+    for (const [tab, title] of [['profile', '프로필'], ['run', '모델'], ['permissions', '혼자 할 수 있는 일']] as const) {
       fireEvent.click(screen.getByTestId(`agent-tab-${tab}`));
       expect(screen.getByRole('heading', { name: title }), title).toBeTruthy();
     }
   });
 
-  it('러너 실행·중지가 한국어로 바뀐다', async () => {
+  it('쉬게 하기와 그 설명이 한국어로 바뀐다', async () => {
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await openDetail();
-    expect(await screen.findByRole('button', { name: '러너 중지' })).toBeTruthy();
-    expect(screen.getByText('자동 기동 대상이다 — 중지를 걸어 둔 적이 없다.')).toBeTruthy();
-  });
-
-  it('중지 안내의 굵은 마디가 한국어로도 <strong> 이다', async () => {
-    seedAgents([agentView()]);
-    render(<AgentsSettings />);
-    await openDetail();
-    const note = (await screen.findByText(/러너를 지금 끊지 않는다/)).closest('p')!;
-    const strongs = [...note.querySelectorAll('strong')].map((el) => el.textContent);
-    expect(strongs).toContain('중지');
-    expect(strongs).toContain('실행');
+    expect((await screen.findByRole('button', { name: '쉬게 하기' })).title).toContain('10분까지 기다리고');
   });
 
   it('이름 규칙 오류가 한국어로 바뀐다', async () => {
@@ -897,28 +861,6 @@ describe('에이전트 설정 — 시간 표기가 한 줄에서 만난다', () 
 });
 
 /**
- * **복수형이 이 화면에서도 실제로 갈린다.** 뒤처진 러너의 개수가 곧 사람이 갱신해야 할
- * 오퍼레이터의 범위다 — `1 runners` 가 뜨면 그 문장이 급조된 것으로 읽히고 사람은 숫자를
- * 다시 확인하지 않는다. (재기동 버튼은 사라졌다 — 스펙 2026-09-20 §2.)
- */
-describe('에이전트 설정 — 개수를 말하는 문장의 복수형', () => {
-  it('영어는 1대와 2대가 다른 낱말이다', () => {
-    const t = translator('en');
-    expect(t('agents.stale.here', { count: 1 })).toContain('1 runner on this machine is on an older bundle');
-    expect(t('agents.stale.here', { count: 2 })).toContain('2 runners on this machine are on an older bundle');
-    expect(t('agents.stale.unknownVersion', { count: 1 })).toContain('1 runner of unknown version');
-    expect(t('agents.stale.unknownVersion', { count: 3 })).toContain('3 runners of unknown version');
-  });
-
-  it('한국어는 수에 따라 명사가 안 바뀐다', () => {
-    const t = translator('ko');
-    expect(t('agents.stale.here', { count: 1 })).toContain('러너 1대');
-    expect(t('agents.stale.here', { count: 7 })).toContain('러너 7대');
-    expect(t('agents.stale.unknownVersion', { count: 7 })).toContain('러너 7대');
-  });
-});
-
-/**
  * **옮기면서 사실을 잃지 않았다.** 이 화면의 오류·안내는 *"무엇이 잘못됐고 어떻게
  * 고치는가"* 를 말한다 — 낱말이 아니라 **그 사실이 두 언어에 다 있는지**를 잰다.
  */
@@ -941,10 +883,9 @@ describe('에이전트 설정 — 옮기면서 사실을 잃지 않는다', () =
    * 옛 문구는 「새로 발급해야 한다」고 시켰는데, 발급은 닫혔고(410) 러너는 오퍼레이터로 접속한다.
    */
   it('비활성화 안내가 두 언어 모두 재발급을 시키지 않는다', () => {
-    for (const key of ['agents.disable.noteEnabled', 'agents.disable.warning'] as const) {
-      expect(en[key], key).toContain('does not need a PAT');
-      expect(en[key], key).not.toMatch(/mint/);
-      expect(ko[key], key).toContain('PAT 는 필요 없다');
+    for (const key of ['agents.disable.noteDisabled', 'agents.disable.warning'] as const) {
+      expect(en[key], key).toMatch(/without a new token|needs no new token/);
+      expect(ko[key], key).toContain('새 토큰은 필요 없다');
       expect(ko[key], key).not.toContain('발급');
     }
   });
@@ -967,26 +908,11 @@ describe('에이전트 설정 — 옮기면서 사실을 잃지 않는다', () =
   it('제품 고유어는 두 언어에서 같은 글자다', () => {
     const pairs: [keyof typeof en, string][] = [
       ['agents.run.defaultsNotAdmin', 'admin'],
-      ['agents.pat.heading', 'PAT'],
-      ['agents.runner.daemonScope', 'daemon'],
-      ['agents.permissions.ownerNone', 'attach'],
     ];
     for (const [key, word] of pairs) {
       expect(en[key], `en.${key}`).toContain(word);
       expect(ko[key], `ko.${key}`).toContain(word);
     }
-  });
-
-  /**
-   * **저장·전송용 값은 라벨에 그대로 선다.** `auto`/`readonly` 는 API·설정 파일에도
-   * 나오는 값이라, 라벨이 그 값을 앞에 세우는 것이 두 언어 모두의 규약이다
-   * (`sidebar.notify` 가 `all`/`mentions`/`none` 을 안 옮긴 것과 같다).
-   */
-  it('mentionPermission 값이 두 언어 모두 라벨 앞에 그대로 있다', () => {
-    expect(en['agents.permissions.mentionAuto'].startsWith('auto —')).toBe(true);
-    expect(ko['agents.permissions.mentionAuto'].startsWith('auto —')).toBe(true);
-    expect(en['agents.permissions.mentionReadonly'].startsWith('readonly —')).toBe(true);
-    expect(ko['agents.permissions.mentionReadonly'].startsWith('readonly —')).toBe(true);
   });
 });
 
@@ -2761,14 +2687,14 @@ describe('레일 — 두 언어로 뜨고 칸 이름도 언어를 따른다', ()
     seedBlocking();
     render(<Rail {...railProps} />);
     expect(screen.getByTestId('rail-home').getAttribute('aria-label'))
-      .toBe('Home — 2 waiting for you');
+      .toBe('Home — 2 unread mentions and DMs');
 
     cleanup();
     speak('ko');
     seedBlocking();
     render(<Rail {...railProps} />);
     expect(screen.getByTestId('rail-home').getAttribute('aria-label'))
-      .toBe('홈 — 나를 기다리는 것 2개');
+      .toBe('홈 — 안 읽은 멘션·DM 2개');
   });
 });
 

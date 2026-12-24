@@ -71,11 +71,12 @@ describe('ThreadParticipants — 터미널 선택자', () => {
     expect(screen.queryByTestId('terminal-open-theirs')).toBeNull();
   });
 
-  it('admin 은 남의 것도 연다 — 서버의 checkOwnerOrAdmin 과 같은 판정이다', () => {
+  it('admin 도 남의 것은 못 연다 — 소유자 본인만이다', () => {
     setup(true);
     render(<ThreadParticipants messages={thread} live={null} />);
     fireEvent.click(screen.getByTestId('terminal-picker'));
-    expect(screen.getByTestId('terminal-open-theirs')).toBeTruthy();
+    expect(screen.getByTestId('terminal-open-mine')).toBeTruthy();
+    expect(screen.queryByTestId('terminal-open-theirs')).toBeNull();
   });
 
   it('고를 것이 하나도 없으면 손잡이 자체가 없다 — 0 은 자리를 차지하지 않는다', () => {

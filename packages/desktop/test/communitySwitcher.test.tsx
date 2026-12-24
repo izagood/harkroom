@@ -414,13 +414,13 @@ describe('커뮤니티 전환기 — 레일 하나 + 팝오버 (#165, 2026-09-30
     act(() => { b.store.getState().set({ unread: [mention(2), mention(3), mention(4)] }); });
     expect(screen.getByTestId('rail-community-dot')).toBeTruthy();
     expect(screen.getByTestId('rail-community-mark').getAttribute('aria-label'))
-      .toBe('a.example — 연결됨, 다른 커뮤니티에 나를 기다리는 것 3개');
+      .toBe('a.example — 연결됨, 다른 커뮤니티에 안 읽은 멘션·DM 3개');
 
     openSwitcher();
     expect(screen.getByTestId(`community-count-${b.id}`).textContent).toBe('3');
     // 지금 커뮤니티 행에는 수를 안 적는다.
     expect(screen.queryByTestId(`community-count-${a.id}`)).toBeNull();
-    expect(screen.getByTestId(`community-tile-${b.id}`).getAttribute('aria-label')).toContain('나를 기다리는 것 3개');
+    expect(screen.getByTestId(`community-tile-${b.id}`).getAttribute('aria-label')).toContain('안 읽은 멘션·DM 3개');
   });
 
   it('8. 끊긴 커뮤니티의 행에만 상태 표시가 붙고, 로그아웃 안내에 옛 문구가 없다', async () => {

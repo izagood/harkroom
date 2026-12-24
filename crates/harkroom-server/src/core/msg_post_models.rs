@@ -141,13 +141,12 @@ impl RestPicks {
                 agent,
                 axes.as_ref(),
                 harness.as_deref(),
-                false,
             )
             .await
             {
                 eprintln!(
                     "[messagePost] agentModels announce failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
             }
         }

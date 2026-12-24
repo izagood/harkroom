@@ -276,6 +276,27 @@ pub async fn extra_devices(agent: &str) -> sqlx::Result<Vec<String>> {
         .await
 }
 
+/// [`EXTRA_DEVICES_SQL`] 을 에이전트 여럿(`$1`)에 한 번에 — (에이전트, 기기).
+pub const EXTRA_DEVICES_MANY_SQL: &str = concat!(
+    "select al.agent_id::text, al.operator_id::text from agent_operator_allow al \
+      where al.agent_id = any($1::uuid[]) \
+        and not exists (select 1 from agent_assignment s where s.agent_id = al.agent_id and s.operator_id = al.operator_id) \
+        and ",
+    allowed!("al.agent_id", "al.operator_id"),
+    " order by al.agent_id, al.added_at, al.operator_id"
+);
+
+/// [`extra_devices`] 를 목록 화면용으로 한 번에 읽는다. 켜져 있지 않으면 빈 목록.
+pub async fn extra_devices_many(agents: &[String]) -> sqlx::Result<Vec<(String, String)>> {
+    let Some(pool) = gate_pool() else {
+        return Ok(vec![]);
+    };
+    sqlx::query_as(EXTRA_DEVICES_MANY_SQL)
+        .bind(agents)
+        .fetch_all(pool)
+        .await
+}
+
 /// MO5 — 그 에이전트의 턴을 받을 수 있는 기기 전부: 배정된 기기(있으면 맨 앞) 다음에 [`extra_devices`].
 /// 멈춤·재시작·모델 목록·머지 줄·stale 이 「배정 기기 하나」 대신 이것을 본다. 꺼져 있으면 배정 하나뿐이다.
 pub async fn devices_for(pool: &PgPool, agent: &str) -> sqlx::Result<Vec<String>> {
@@ -374,7 +395,7 @@ fn is_uuid(s: &str) -> bool {
 fn log_err(what: &str, err: &sqlx::Error) {
     eprintln!(
         "core: gate shadow {what} read failed: {}",
-        err.as_database_error().map_or("io", |_| "db")
+        crate::db_trace::kind(err)
     );
 }
 

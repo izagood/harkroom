@@ -205,8 +205,8 @@ export function Profile({ accountId, onClose, onOpenSettings }: {
 
         <div className="mt-4 flex flex-wrap gap-2">
           {/*
-            터미널은 **소유자·admin 이 아니면 그 자리 자체가 없다**(문서의 지시 · 규칙 06).
-            판정을 `TerminalChip` 과 같게 두어야 서버의 `checkOwnerOrAdmin` 과 갈라지지 않는다.
+            터미널은 **소유자가 아니면 그 자리 자체가 없다**(문서의 지시 · 규칙 06).
+            판정을 `TerminalChip` 과 같게 두어야 서버의 문과 갈라지지 않는다.
           */}
           {canSeeConfig && onOpenSettings && (
             <button

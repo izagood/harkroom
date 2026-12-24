@@ -21,7 +21,7 @@
 // `/exec/credentials…`·`…/agent-credentials…`(CR7 쓸 자격)도 같다 — 읽기가 실패하면 자격 칸은 「불러오지 못했다」 한 줄, 스레드 자격 칩은 안 그리고, 쓰기는 읽은 뒤에만 부른다(`execCredentials.test.tsx`).
 // `…/exec/agents/:p/keys`·`…/keys/:p/value`(RT3 키 한 칸 넣기·바꾸기)도 같다 — 단추는 자격 목록을 읽은 뒤에만 서고, 옛 서버의 404·405 는 「서버가 이 기능을 아직 모른다」 한 줄로 끝난다(`execKeyForms.test.tsx`).
 // `…/allowed-operators` 셋(MO6 추가로 돌릴 기기)도 같다 — 읽기가 404·403·`mode` 없음이면 절을 그리지 않고, 더하기·빼기는 읽기가 `mode: 'on'` 을 준 뒤에만 부른다(`ExtraDevicesSection.test.tsx`).
-// `…/harnesses` 둘(X5a 하네스 집합)·`…/harness-models` 둘(H8 하네스별 기본 모델)도 같다 — 읽기가 실패하면 절을 그리지 않고, 저장은 읽은 뒤에만 부른다(`AgentHarnessModelSection.test.tsx`).
+// `…/harnesses`(X5a 하네스 집합 읽기)도 같다 — 옛 서버 앞(404)에서도 화면이 같은 뜻으로 선다.
 // `…/threads/:p/results`(s132 D 결과물 탭)도 같다 — 404 면 다시 묻지 않고 「서버 업데이트가 필요하다」 한 줄로 물러난다(`threadResults.test.tsx`).
 // `POST /messages/previews`·`POST /attachments/meta`(P2 앱 안 링크 칩)도 같다 — 404 면 그 세션은 다시 묻지 않고 지금처럼 맨 링크로 그린다(`refChips.test.tsx`).
 // `/threads/:p/continuation` 셋(C8 스레드 이어 가기)도 같다 — 읽기가 실패하면 [이어 가기] 버튼·띠를 그리지 않고, 잇기·풀기는 읽은 뒤에만 부른다(`threadContinuation.test.tsx`).

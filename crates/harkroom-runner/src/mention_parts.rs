@@ -357,6 +357,8 @@ pub type ListSkillsFn<'a> = Box<dyn Fn() -> Result<Vec<crate::skills_sync::Skill
 pub type PostProgressFn<'a> = Box<dyn Fn(&str, &str, Option<&str>) -> Result<(), String> + 'a>;
 /// `memory.recalled` 닫개(실은 키, 턴 id).
 pub type RecordRecallFn<'a> = Box<dyn Fn(&[String], &str) -> Result<(), String> + 'a>;
+/// `POST /skills/usage` 닫개(부른 스킬 이름들).
+pub type RecordSkillUseFn<'a> = Box<dyn Fn(&[String]) -> Result<(), String> + 'a>;
 
 /// 정본 `recallQuery` — 앞 턴이 먹인 뒤의 남(나 아님·진행 글 아님)의 새 말 끝 셋, 1000자. 깨움 턴은 찾지 않는다(빈 값).
 pub fn recall_query(
@@ -515,6 +517,8 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     pub recall_search: Option<RecallSearchFn<'a>>,
     /// 정본 `harkroom.recordRecall`(`memory.recalled`) — 성공한 턴 뒤, 실제로 실은 recall 만. 실패는 로그만.
     pub record_recall: Option<RecordRecallFn<'a>>,
+    /// 정본 `harkroom.recordSkillUse` — 성공한 턴 뒤, 이 턴에 부른 스킬만. 실패는 로그만.
+    pub record_skill_use: Option<RecordSkillUseFn<'a>>,
     /// 정본 `harkroom.readThreadNote`(`thread.note`) — 없거나 실패하면 이번 턴은 메모를 싣지 않는다.
     pub read_note: Option<ReadNoteFn<'a>>,
     /// 정본 `harkroom.readThreadPlan`(`thread.plan`) — 없거나 실패하면 이번 턴은 계획판을 싣지 않는다.
@@ -774,6 +778,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             react_gate: None,
             recall_search: None,
             record_recall: None,
+            record_skill_use: None,
             read_note: None,
             read_plan: None,
             read_context: None,
@@ -1955,6 +1960,29 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             {
                 eprintln!(
                     "[mentionTurn] {}: recall 집계 실패(턴은 계속한다) — {e}",
+                    self.key
+                );
+            }
+        }
+        // 이 턴에 부른 스킬을 서버에 남긴다(정본 `recordSkillUse`) — 설정 화면의 사용 횟수와 「안 쓰는 후보」의 재료다. 성공한
+        // 턴만 센다: 실패한 시도까지 세면 다시 돈 턴이 같은 스킬을 두 번 센다.
+        if res.is_ok()
+            && let Some(f) = &self.record_skill_use
+        {
+            let used = crate::harness_errors::read_skill_uses(
+                self.harness,
+                ctx.session_id.as_deref(),
+                crate::harness_errors::TranscriptDirs {
+                    config_dir: ctx.claude_config_dir.as_deref(),
+                    home: Some(self.home.as_path()),
+                },
+                ctx.turn_started_at_ms,
+            );
+            if !used.is_empty()
+                && let Err(e) = f(&used)
+            {
+                eprintln!(
+                    "[mentionTurn] {}: 스킬 사용 기록 실패(턴은 계속한다) — {e}",
                     self.key
                 );
             }

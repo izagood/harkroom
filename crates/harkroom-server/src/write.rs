@@ -221,7 +221,7 @@ pub async fn record_audit(pool: &PgPool, e: AuditEntry<'_>) -> bool {
         eprintln!(
             "front: audit record failed ({}): {}",
             e.action,
-            err.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(err)
         );
     }
     r.is_ok()

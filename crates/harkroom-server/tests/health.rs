@@ -243,12 +243,9 @@ async fn metrics_and_readyz_with_db() {
     ] {
         assert!(t.contains(name), "{name} in {t}");
     }
-    // 현재 avcs 서버(끝 `/` 를 뗀 값)의 커서만 — 다른 서버의 같은 repo 행은 싣지 않는다.
-    assert!(
-        t.contains("harkroom_projection_cursor{repo=\"o/r\"} 42\n"),
-        "{t}"
-    );
-    assert!(!t.contains("} 7\n"), "{t}");
+    // 현재 avcs 서버(끝 `/` 를 뗀 값)의 커서만 더한다 — 다른 서버의 행은 세지 않고, 저장소 이름표도 없다.
+    assert!(t.contains("\nharkroom_projection_cursor 42\n"), "{t}");
+    assert!(!t.contains("harkroom_projection_cursor{"), "{t}");
 
     // 지표 전용 토큰(`HARKROOM_METRICS_TOKEN`) — `/metrics` 하나에만 통하고, 계정 토큰은 그대로 통한다.
     let on = front_with(pool.clone(), Some(METRICS_TOKEN)).await;

@@ -6,8 +6,8 @@
 //! 시스템 글 본문(`displayBodySql`)은 TS 가 정본이고, 여기선 `golden/sql_fragments.json` 을 읽어 쓴다. 그 파일이 TS 출력과 같은지는
 //! `packages/server/test/rustSqlFragments.test.ts` 가 본다 — TS 쪽 술어가 바뀌면 그 시험이 먼저 빨개진다.
 //!
-//! **버전 태그·ETag.** 본문 전에 TS 와 같은 문장으로 태그를 구하고, `If-None-Match` 가 맞으면 본문 질의 없이 304 를 낸다.
-//! ETag 는 TS 와 같은 식(`sha256(accountId ‖ 0 ‖ version)` 의 base64url 앞 32자, 따옴표 포함)이라 두 구현 사이에서도 맞는다
+//! **버전 태그·ETag.** `/open` 은 조회를 한 번만 하고 답의 지문을 태그로 쓴다(맞으면 몸통 없이 304). `/done` 은 본문 전에 TS 와
+//! 같은 문장으로 태그를 구하고, `If-None-Match` 가 맞으면 본문 질의 없이 304 를 낸다. ETag 는 TS 와 같은 식(`sha256(accountId ‖ 0 ‖ version)` 의 base64url 앞 32자, 따옴표 포함)이라 두 구현 사이에서도 맞는다
 //! (태그 재료의 `::text` 시각은 DB 세션 시간대를 따른다 — `/dms` 와 같은 「앞단 배포 전 시간대 확인」 항목).
 //!
 //! 닿는 메모리 상태: 없다(`inboxToday.ts` 의 `Map`·`Set` 은 한 요청 안의 지역 변수).
@@ -102,7 +102,12 @@ pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
 fn not_modified(req: &HeaderMap, etag: &str) -> bool {
     req.get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|inm| inm.split(',').any(|t| t.trim() == etag))
+        .is_some_and(|inm| {
+            // 압축하는 중간 프록시는 태그를 약한 것(`W/"…"`)으로 바꾼다 — `If-None-Match` 는 약한 비교다(RFC 9110 13.1.2).
+            inm.split(',')
+                .map(str::trim)
+                .any(|t| t.strip_prefix("W/").unwrap_or(t) == etag)
+        })
 }
 
 fn with_tag(mut r: Response, etag: &str) -> Response {
@@ -132,20 +137,37 @@ fn ok_json(v: &Value) -> Response {
 /// 여기서도 같은 나이로 거른다 — sweep 이 돌기 전·밀린 사이에도 목록이 같은 답을 낸다.
 pub const BLOCKED_STALE_AFTER: &str = crate::loops::permission_expire::ASK_STALE_AFTER;
 
-/// TS `openCtes()` — `$1` 계정(uuid), `$2` 사람인가.
-fn open_ctes() -> String {
+/// 열린 것의 재료 — `$1` 계정(uuid), `$2` 사람인가. `counts` 면 진행·대기 스레드 수를 세는 줄까지 낸다.
+///
+/// 계정의 인박스를 `message` 와 **통째로 잇지 않는다**(글이 쌓일수록 느려지고, 앱이 30초마다 부른다). 필요한 것만 짚는다:
+/// - `recent`: 물음·실패 글은 어차피 [`BLOCKED_STALE_AFTER`]·`ASK_STALE_AFTER` 안의 것만 목록에 선다. 인박스 줄은 글이 선 뒤에
+///   생기므로(`created_at` 은 둘 다 넣을 때의 `now()`) 인박스 시각으로 먼저 거르고, 하루를 더 봐 긴 트랜잭션의 어긋남을 덮는다.
+///   마지막 판정은 여전히 글의 `created_at` 이다.
+/// - `cand`: 인박스가 아니라 `thread_status` 에서 출발한다 — 막힌 스레드, 목록에 선 줄의 끝난 스레드(`staleHint`), (`counts` 면)
+///   진행·대기 스레드. 그중 이 계정이 볼 수 있는 인박스 글이 든 것만 `st` 다
+///   (`known` 은 목록에 선 물음·실패 글의 스레드라 이미 그렇다 — 다시 뒤지지 않는다).
+fn open_ctes(counts: bool) -> String {
     let vis = &frags().vis;
     let ask_age = crate::loops::permission_expire::ASK_STALE_AFTER;
     let denial_age = crate::loops::permission_expire::MERGE_DENIAL_ASK_STALE_AFTER;
     let blocked_age = BLOCKED_STALE_AFTER;
+    let counted = if counts {
+        "or ts.status in ('running', 'received', 'waiting', 'my-turn')"
+    } else {
+        ""
+    };
     format!(
-        "with r as (
-    select distinct on (m.id) m.id, coalesce(m.thread_root_id, m.id) as root, m.channel_id, m.author_id,
-           m.created_at, m.seq, m.meta, m.edited_at, m.kind as mkind
-      from inbox i join message m on m.id = i.message_id join channel c on c.id = m.channel_id
-     where i.account_id = $1::uuid and m.deleted_at is null and {vis}
-     order by m.id
-  ), roots as (select distinct root from r),
+        "with mine as materialized (
+    select i.message_id, i.created_at from inbox i where i.account_id = $1::uuid
+  ), recent as materialized (
+    select distinct message_id from mine
+     where created_at > now() - greatest(interval '{ask_age}', interval '{denial_age}', interval '{blocked_age}') - interval '1 day'
+  ), r as materialized (
+    select m.id, coalesce(m.thread_root_id, m.id) as root, m.channel_id, m.author_id,
+           m.created_at, m.seq, m.meta
+      from recent join message m on m.id = recent.message_id join channel c on c.id = m.channel_id
+     where m.deleted_at is null and m.meta->>'kind' in ('ask', 'failure') and {vis}
+  ),
   asks as (
     select r.* from r
      where r.meta->>'kind' = 'ask'
@@ -171,35 +193,37 @@ fn open_ctes() -> String {
       join channel c on c.id = pr.channel_id
      where ac.owner_account_id = $1::uuid and pr.status = 'pending' and pr.expires_at > now()
        and {vis}
+  ), known as materialized (
+    select root from asks union select root from fails
+  ), cand as materialized (
+    select ts.root_id, ts.status, ts.reason, ts.updated_at, ts.root_id in (select root from known) as known from thread_status ts
+     where (ts.status = 'stuck' and ts.updated_at > now() - interval '{blocked_age}') {counted}
+    union all
+    select ts.root_id, ts.status, ts.reason, ts.updated_at, ts.root_id in (select root from known) from thread_status ts
+     where ts.status = 'done'
+       and ts.root_id in (select root from known union select thread_root_id from perms)
+  ), seen_roots as (
+    select cand.root_id
+      from cand join message m on m.thread_root_id = cand.root_id
+      join mine on mine.message_id = m.id join channel c on c.id = m.channel_id
+     where not cand.known and m.deleted_at is null and {vis}
+    union
+    select cand.root_id
+      from cand join mine on mine.message_id = cand.root_id
+      join message m on m.id = cand.root_id join channel c on c.id = m.channel_id
+     where not cand.known and m.deleted_at is null and {vis}
   ), st as (
-    select ts.root_id, ts.status, ts.reason, ts.updated_at from thread_status ts join roots on roots.root = ts.root_id
-     where not (ts.status = 'stuck' and ts.updated_at <= now() - interval '{blocked_age}')
+    select cand.* from cand where cand.known or cand.root_id in (select root_id from seen_roots)
   )"
     )
 }
 
-fn open_version_sql() -> &'static str {
-    static S: OnceLock<String> = OnceLock::new();
-    S.get_or_init(|| {
-        format!(
-            "{}
-     select md5(coalesce((select string_agg(k, ',' order by k) from (
-              select 'a' || id || ':' || coalesce(edited_at::text, '') from asks
-              union all select 'f' || id || ':' || coalesce(edited_at::text, '') from fails
-              union all select 'p' || id || ':' || coalesce(card_message_id::text, '') from perms
-              union all select 's' || root_id || ':' || status || ':' || updated_at::text from st
-            ) x(k)), '')) as sig,
-            (select seen_at::text from inbox_view_cursor where account_id = $1::uuid) as seen,
-            ((now() at time zone 'utc')::date)::text as day",
-            open_ctes()
-        )
-    })
-}
-
 /// 행마다 JS 가 `Date` 로 읽어 쓰는 값(밀리초로 버림)을 SQL 에서 미리 낸다: ISO 글자·epoch 밀리초·UTC 날짜 차.
-fn open_rows_sql() -> &'static str {
-    static S: OnceLock<String> = OnceLock::new();
-    S.get_or_init(|| {
+fn open_rows_sql(counts: bool) -> &'static str {
+    static ITEMS: OnceLock<String> = OnceLock::new();
+    static WITH_COUNTS: OnceLock<String> = OnceLock::new();
+    let cell = if counts { &WITH_COUNTS } else { &ITEMS };
+    cell.get_or_init(|| {
         let body = &frags().body;
         format!(
             "{ctes}, rows as (
@@ -227,7 +251,7 @@ fn open_rows_sql() -> &'static str {
             greatest(0, (now() at time zone 'utc')::date - (date_trunc('milliseconds', rows.created_at) at time zone 'utc')::date)::bigint as age_days,
             rows.meta::text, rows.text, rows.status, rows.reason, rows.perm_id::text
        from rows",
-            ctes = open_ctes(),
+            ctes = open_ctes(counts),
             iso = crate::iso!("rows.created_at"),
         )
     })
@@ -261,38 +285,42 @@ fn js_string(v: Option<&Value>) -> String {
     }
 }
 
+/// `GET /inbox/today/open` 의 질의 `counts=0` — 진행·대기 스레드 수를 세지 않는다(답의 `counts` 가 null). 그 수를 그리지 않는
+/// 화면이 부른다: 세는 일이 이 읽기의 절반이 넘는다. 그 밖의 값·없음은 전과 같이 센다(옛 앱).
+fn wants_counts(raw: Option<&str>) -> bool {
+    !crate::directory::form_pairs(raw.unwrap_or(""))
+        .iter()
+        .any(|(k, v)| k == "counts" && v == "0")
+}
+
 /// `GET /inbox/today/open`.
 pub async fn open(
     State(pool): State<PgPool>,
     RequireAccount(me, _): RequireAccount,
+    RawQuery(raw): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    let human = me.kind == "human";
-    let v = sqlx::query_as::<_, (String, Option<String>, String)>(open_version_sql())
-        .bind(&me.id)
-        .bind(human)
-        .fetch_one(&pool)
-        .await;
-    let (sig, seen_txt, day) = match v {
-        Ok(v) => v,
+    let counts = wants_counts(raw.as_deref());
+    let body = match open_body(&pool, &me.id, me.kind == "human", counts).await {
+        Ok(b) => b,
         Err(e) => return internal(e),
     };
-    let etag = etag_for(
-        &me.id,
-        // `open2`: 답의 꼴이 바뀌면(머지 거절 카드의 선택지를 뺌) 같은 데이터에도 태그가 달라야 옛 본문이 304 로 남지 않는다.
-        &format!("open2|{sig}|{}|{day}", seen_txt.unwrap_or_default()),
-    );
+    // 태그는 **답 자체**의 지문이다. 전에는 같은 무거운 조회로 서명을 먼저 구하고 본문을 또 읽었다 — 읽기가 두 배였고, 서명에
+    // 없는 것(시스템 글에 풀어 쓴 이름 등)이 바뀌면 304 가 옛 답을 남겼다. 이제 조회는 한 번이고, 같으면 보내지만 않는다.
+    let etag = etag_for(&me.id, &format!("open3|{body}"));
     if not_modified(&headers, &etag) {
         return with_tag(StatusCode::NOT_MODIFIED.into_response(), &etag);
     }
-    match open_body(&pool, &me.id, human).await {
-        Ok(b) => with_tag(ok_json(&b), &etag),
-        Err(e) => internal(e),
-    }
+    with_tag(ok_json(&body), &etag)
 }
 
 /// 본문(태그 없이). 시험이 목록 거름을 실제 DB 로 보려고 `pub`.
-pub async fn open_body(pool: &PgPool, account: &str, human: bool) -> Result<Value, sqlx::Error> {
+pub async fn open_body(
+    pool: &PgPool,
+    account: &str,
+    human: bool,
+    counts: bool,
+) -> Result<Value, sqlx::Error> {
     // TS `getSeenAt` — 밀리초 ISO 와 epoch 밀리초.
     let seen: Option<(String, i64)> = sqlx::query_as(concat!(
         "select ",
@@ -302,12 +330,16 @@ pub async fn open_body(pool: &PgPool, account: &str, human: bool) -> Result<Valu
     .bind(account)
     .fetch_optional(pool)
     .await?;
-    let rows: Vec<OpenRow> = sqlx::query_as(open_rows_sql())
+    let rows: Vec<OpenRow> = sqlx::query_as(open_rows_sql(counts))
         .bind(account)
         .bind(human)
         .fetch_all(pool)
         .await?;
-    Ok(build_open(&rows, seen.as_ref()))
+    let mut body = build_open(&rows, seen.as_ref());
+    if !counts {
+        body["counts"] = Value::Null;
+    }
+    Ok(body)
 }
 
 fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
@@ -837,6 +869,26 @@ mod tests {
         ];
         sort_newest_first(&mut v);
         assert_eq!(v.iter().map(|x| x.2).collect::<Vec<_>>(), vec![3, 2, 1]);
+    }
+
+    #[test]
+    fn if_none_match_is_a_weak_list_comparison() {
+        let hit = |v: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::IF_NONE_MATCH, HeaderValue::from_static(v));
+            not_modified(&h, "\"a\"")
+        };
+        assert!(hit("\"a\""));
+        assert!(hit("\"b\", W/\"a\""));
+        assert!(!hit("\"b\""));
+        assert!(!not_modified(&HeaderMap::new(), "\"a\""));
+    }
+
+    #[test]
+    fn counts_are_left_out_only_when_asked() {
+        assert!(wants_counts(None));
+        assert!(wants_counts(Some("counts=1&x=0")));
+        assert!(!wants_counts(Some("counts=0")));
     }
 
     fn ask_row(id: &str, meta: Value) -> OpenRow {

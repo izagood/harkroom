@@ -1,12 +1,13 @@
 //! 릴레이 라우트(TS `routes/agentRelayRoutes.ts` 의 세션 부분, S5.3 C6c-3). 아직 마운트하지 않는다 — 한 스위치(⑤)에서 붙인다.
 //!
 //!   GET  /agent-sessions                내가 볼 수 있는 진행 중 세션(`?scope=visible` 은 채널 가시성으로 넓힌다)
-//!   POST /agent-sessions/{id}/attach     소유자·admin 판정 → 1회용 attach 티켓
-//!   POST /agent-sessions/{id}/cancel     같은 판정 → 러너에 중단을 넘긴다(202)
-//!   POST /agent-sessions/interactive     같은 판정 → 러너가 인터랙티브 PTY 를 연다 → 티켓
+//!   POST /agent-sessions/{id}/attach     소유자 본인만 → 1회용 attach 티켓(보기·입력)
+//!   POST /agent-sessions/{id}/cancel     소유자·admin 판정 → 러너에 중단을 넘긴다(202)
+//!   POST /agent-sessions/interactive     소유자 본인만 → 러너가 인터랙티브 PTY 를 연다 → 티켓
 //!   GET  /agent-attach?ticket=…          뷰어 WS. Origin(4403)을 티켓 소모보다 먼저 본다
 //!
-//! 규칙은 TS 와 같다: 인가는 `check_owner_or_admin` 하나(TS `checkOwnerOrAdmin`), 감사에는 사건·세션 id 만 남기고 PTY 바이트·
+//! 인가는 `check_owner_or_admin` 의 판정을 문마다 [`Door`] 로 거른다 — 터미널(열기·붙기)은 소유자 본인만, 멈추기는
+//! 소유자·admin. 감사에는 사건·세션 id 만 남기고 PTY 바이트·
 //! 입력 바이트는 남기지 않는다(입력은 detach 행의 `inputBytes` 합 하나). 뷰어 소켓은 `/ws` 와 같은 자격증명 재검증(4401)과
 //! ping/pong 을 받는다. `/agent-wakes` 는 `agent_wakes_read.rs`(S5.4), `/threads/{id}/report-wakes` 도 `agent_wakes_read.rs`.
 use super::relay::{CancelOutcome, INTERACTIVE_OPEN_TIMEOUT, InteractiveOutcome, Session};
@@ -44,6 +45,16 @@ pub struct AttachClaim {
     pub account_id: String,
     pub credential_hash: String,
     pub session_id: String,
+    /// 그 세션의 에이전트 — 붙은 뒤에도 소유자를 다시 대조한다.
+    pub agent_id: String,
+}
+
+/// 붙어 있는 뷰어 소켓 하나.
+struct Sock {
+    credential_hash: String,
+    account_id: String,
+    agent_id: String,
+    kill: mpsc::UnboundedSender<&'static str>,
 }
 
 pub struct RelayCore {
@@ -58,7 +69,7 @@ pub struct RelayCore {
     pub timing: Timing,
     pub interactive_timeout: Duration,
     pub settle: SettleCancel,
-    sockets: Mutex<HashMap<u64, (String, mpsc::UnboundedSender<()>)>>,
+    sockets: Mutex<HashMap<u64, Sock>>,
     workers: Arc<AtomicUsize>,
 }
 
@@ -90,14 +101,43 @@ impl RelayCore {
         core
     }
 
-    fn lock_sockets(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<u64, (String, mpsc::UnboundedSender<()>)>> {
+    fn lock_sockets(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Sock>> {
         self.sockets.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-/// `/ws` 와 같은 재검증 — 무효가 된 자격증명의 뷰어는 4401 로 닫는다. 조회가 실패하면 아무것도 닫지 않는다.
+/// 지금 소유자가 아닌 계정의 뷰어. `owners` 에 없는 에이전트는 소유자 없음으로 친다.
+fn not_owner(socks: &HashMap<u64, Sock>, owners: &HashMap<String, Option<String>>) -> Vec<u64> {
+    socks
+        .iter()
+        .filter(|(_, s)| {
+            owners.get(&s.agent_id).and_then(Option::as_deref) != Some(s.account_id.as_str())
+        })
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+async fn owners_of(
+    pool: &PgPool,
+    agents: &[String],
+) -> Result<HashMap<String, Option<String>>, sqlx::Error> {
+    let ids: Vec<&String> = agents
+        .iter()
+        .filter(|a| crate::lists::is_zod_uuid(a))
+        .collect();
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "select account_id::text, owner_account_id::text from agent_config where account_id = any($1::uuid[])",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+const OWNER_CHANGED: &str = "not the owner";
+
+/// `/ws` 와 같은 재검증 — 무효가 된 자격증명의 뷰어는 4401 로, 그 에이전트의 소유자가 아니게 된 뷰어는 4403 으로 닫는다.
+/// 조회가 실패하면 그 조회로는 아무것도 닫지 않는다.
 fn spawn_sweep(core: Arc<RelayCore>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(core.timing.revalidate);
@@ -107,7 +147,7 @@ fn spawn_sweep(core: Arc<RelayCore>) {
             let hashes: Vec<String> = {
                 let s = core.lock_sockets();
                 s.values()
-                    .map(|(h, _)| h.clone())
+                    .map(|k| k.credential_hash.clone())
                     .collect::<HashSet<_>>()
                     .into_iter()
                     .collect()
@@ -115,16 +155,35 @@ fn spawn_sweep(core: Arc<RelayCore>) {
             if hashes.is_empty() {
                 continue;
             }
-            let Ok(valid) = valid_credentials(&core.pool, &hashes).await else {
+            if let Ok(valid) = valid_credentials(&core.pool, &hashes).await {
+                let valid: HashSet<String> = valid.into_iter().collect();
+                core.lock_sockets().retain(|_, k| {
+                    valid.contains(&k.credential_hash) || {
+                        let _ = k.kill.send("credential no longer valid");
+                        false
+                    }
+                });
+            }
+            let agents: Vec<String> = {
+                let s = core.lock_sockets();
+                s.values()
+                    .map(|k| k.agent_id.clone())
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect()
+            };
+            if agents.is_empty() {
+                continue;
+            }
+            let Ok(owners) = owners_of(&core.pool, &agents).await else {
                 continue;
             };
-            let valid: HashSet<String> = valid.into_iter().collect();
-            core.lock_sockets().retain(|_, (h, tx)| {
-                valid.contains(h) || {
-                    let _ = tx.send(());
-                    false
+            let mut s = core.lock_sockets();
+            for id in not_owner(&s, &owners) {
+                if let Some(k) = s.remove(&id) {
+                    let _ = k.kill.send(OWNER_CHANGED);
                 }
-            });
+            }
         }
     });
 }
@@ -154,6 +213,24 @@ pub fn owner_verdict(me: &Account, row: Option<Option<String>>) -> Verdict {
             "forbidden",
             "owner or admin required",
         ),
+    }
+}
+
+/// 문이 요구하는 관계. 터미널을 열거나 도는 턴에 붙는 문은 소유자 본인만, 멈추는 문은 admin 도 지난다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Door {
+    OwnerOnly,
+    OwnerOrAdmin,
+}
+
+/// 판정을 문에 대어 본다 — `OwnerOnly` 문은 admin 판정도 거절한다.
+pub fn admit(door: Door, v: Verdict) -> Result<(), (StatusCode, &'static str, &'static str)> {
+    match (door, v) {
+        (_, Verdict::Refused(st, code, msg)) => Err((st, code, msg)),
+        (Door::OwnerOnly, Verdict::Admin) => {
+            Err((StatusCode::FORBIDDEN, "forbidden", "owner required"))
+        }
+        (_, Verdict::Owner | Verdict::Admin) => Ok(()),
     }
 }
 
@@ -326,21 +403,28 @@ pub async fn list(State(core): State<Arc<RelayCore>>, req: Request) -> Response 
     json_ok(json!({ "sessions": sessions }).to_string())
 }
 
+/// 문마다의 요구 — 붙기(보기·입력)와 터미널 열기는 소유자 본인만, 멈추기는 admin 도 된다.
+const ATTACH_DOOR: Door = Door::OwnerOnly;
+const INTERACTIVE_DOOR: Door = Door::OwnerOnly;
+const CANCEL_DOOR: Door = Door::OwnerOrAdmin;
+
 fn not_found_session() -> Response {
     json_err(StatusCode::NOT_FOUND, "not_found", "no such session")
 }
 
 /// 세션 id 로 오는 문(attach·cancel)의 앞부분 — 등록이 끝나기를 기다리고, 세션을 찾고, 인가한다.
 #[allow(clippy::result_large_err)]
-async fn gate(core: &RelayCore, me: &Account, sid: &str) -> Result<Session, Response> {
+async fn gate(core: &RelayCore, me: &Account, sid: &str, door: Door) -> Result<Session, Response> {
     core.link.all_settled().await;
     let Some(session) = core.link.relay().get_session(sid) else {
         return Err(not_found_session());
     };
     let agent = str_of(&session, "agentAccountId").unwrap_or("").to_owned();
     match check_owner_or_admin(&core.pool, me, &agent).await {
-        Ok(Verdict::Refused(st, code, msg)) => Err(json_err(st, code, msg)),
-        Ok(_) => Ok(session),
+        Ok(v) => match admit(door, v) {
+            Ok(()) => Ok(session),
+            Err((st, code, msg)) => Err(json_err(st, code, msg)),
+        },
         Err(_) => Err(internal()),
     }
 }
@@ -392,7 +476,7 @@ pub async fn attach(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let session = match gate(&core, &me, &id).await {
+    let session = match gate(&core, &me, &id, ATTACH_DOOR).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -412,6 +496,7 @@ pub async fn attach(
         account_id: me.id,
         credential_hash: hash,
         session_id: sid,
+        agent_id: agent,
     });
     json_ok(json!({ "ticket": ticket, "session": session }).to_string())
 }
@@ -434,7 +519,7 @@ pub async fn cancel(
             "authentication required",
         );
     };
-    let session = match gate(&core, &me, &id).await {
+    let session = match gate(&core, &me, &id, CANCEL_DOOR).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -528,8 +613,11 @@ pub async fn interactive(State(core): State<Arc<RelayCore>>, req: Request) -> Re
         );
     };
     match check_owner_or_admin(&core.pool, &me, &agent).await {
-        Ok(Verdict::Refused(st, code, msg)) => return json_err(st, code, msg),
-        Ok(_) => {}
+        Ok(v) => {
+            if let Err((st, code, msg)) = admit(INTERACTIVE_DOOR, v) {
+                return json_err(st, code, msg);
+            }
+        }
         Err(_) => return internal(),
     }
     core.link.settled(&agent).await;
@@ -596,6 +684,7 @@ pub async fn interactive(State(core): State<Arc<RelayCore>>, req: Request) -> Re
         account_id: me.id,
         credential_hash: hash,
         session_id: sid,
+        agent_id: agent,
     });
     json_ok(json!({ "ticket": ticket, "session": session }).to_string())
 }
@@ -656,9 +745,16 @@ async fn run(
         return close(socket, 4401, "unauthorized").await;
     };
     let id = next_id();
-    let (kill_tx, mut kill_rx) = mpsc::unbounded_channel::<()>();
-    core.lock_sockets()
-        .insert(id, (claim.credential_hash.clone(), kill_tx));
+    let (kill_tx, mut kill_rx) = mpsc::unbounded_channel::<&'static str>();
+    core.lock_sockets().insert(
+        id,
+        Sock {
+            credential_hash: claim.credential_hash.clone(),
+            account_id: claim.account_id.clone(),
+            agent_id: claim.agent_id.clone(),
+            kill: kill_tx,
+        },
+    );
     let (vtx, mut vrx) = mpsc::unbounded_channel::<String>();
     let viewer = core
         .link
@@ -674,7 +770,13 @@ async fn run(
     let mut answered = true;
     loop {
         tokio::select! {
-            _ = kill_rx.recv() => { sink.close(4401, "credential no longer valid"); break; }
+            why = kill_rx.recv() => {
+                match why {
+                    Some(OWNER_CHANGED) => sink.close(4403, OWNER_CHANGED),
+                    _ => sink.close(4401, "credential no longer valid"),
+                }
+                break;
+            }
             f = vrx.recv() => match f {
                 Some(t) => { if !sink.push(Message::Text(t.into())) { sink.close(1013, "lagged"); break; } }
                 None => break,
@@ -753,6 +855,33 @@ pub fn routes(
 mod tests {
     use super::*;
 
+    #[test]
+    fn viewers_of_a_changed_owner_are_dropped() {
+        let sock = |account: &str, agent: &str| Sock {
+            credential_hash: String::new(),
+            account_id: account.into(),
+            agent_id: agent.into(),
+            kill: mpsc::unbounded_channel().0,
+        };
+        let socks: HashMap<u64, Sock> = [
+            (1, sock("old", "a1")),
+            (2, sock("new", "a1")),
+            (3, sock("u", "ownerless")),
+            (4, sock("u", "gone")),
+            (5, sock("u", "a2")),
+        ]
+        .into();
+        let owners: HashMap<String, Option<String>> = [
+            ("a1".to_owned(), Some("new".to_owned())),
+            ("ownerless".to_owned(), None),
+            ("a2".to_owned(), Some("u".to_owned())),
+        ]
+        .into();
+        let mut dropped = not_owner(&socks, &owners);
+        dropped.sort_unstable();
+        assert_eq!(dropped, [1, 3, 4]);
+    }
+
     fn acct(id: &str, admin: bool) -> Account {
         Account {
             id: id.into(),
@@ -794,6 +923,35 @@ mod tests {
             owner_verdict(&me, Some(Some("x".into()))),
             Verdict::Refused(StatusCode::FORBIDDEN, "forbidden", _)
         ));
+    }
+
+    #[test]
+    fn terminal_doors_are_owner_only_and_cancel_keeps_admin() {
+        let refused = || Verdict::Refused(StatusCode::FORBIDDEN, "forbidden", "x");
+        for door in [ATTACH_DOOR, INTERACTIVE_DOOR] {
+            assert_eq!(admit(door, Verdict::Owner), Ok(()), "소유자는 된다");
+            assert_eq!(
+                admit(door, Verdict::Admin),
+                Err((StatusCode::FORBIDDEN, "forbidden", "owner required")),
+                "소유자가 아닌 admin 은 터미널을 열거나 붙지 못한다"
+            );
+            assert!(admit(door, refused()).is_err());
+        }
+        assert_eq!(admit(CANCEL_DOOR, Verdict::Owner), Ok(()));
+        assert_eq!(
+            admit(CANCEL_DOOR, Verdict::Admin),
+            Ok(()),
+            "admin 의 멈추기는 그대로 된다"
+        );
+        assert!(admit(CANCEL_DOOR, refused()).is_err());
+        // 소유자이면서 admin 인 계정은 소유자 판정이 먼저라 터미널 문도 지난다.
+        let adm = acct("me", true);
+        assert_eq!(
+            admit(ATTACH_DOOR, owner_verdict(&adm, Some(Some("me".into())))),
+            Ok(())
+        );
+        assert!(admit(ATTACH_DOOR, owner_verdict(&adm, Some(Some("x".into())))).is_err());
+        assert!(admit(INTERACTIVE_DOOR, owner_verdict(&adm, Some(None))).is_err());
     }
 
     #[test]

@@ -2200,7 +2200,8 @@ export interface InboxTodayOpenItem {
 export interface InboxTodayOpen {
   items: InboxTodayOpenItem[];
   truncated: boolean;
-  counts: { running: number; waiting: number };
+  /** 진행·대기 스레드 수. `?counts=0` 으로 물으면 null 이다(세지 않았다) — 옛 서버는 그 질의를 모르고 늘 싣는다. */
+  counts: { running: number; waiting: number } | null;
   seenAt: string | null;
 }
 /** `GET /inbox/today/done` 의 한 줄 — 끝난 것. `report` 는 inbox 의 보고·위임 결말, `thread_done` 은 내가 불린 스레드가 ✅ 가 된 것. */
@@ -2916,14 +2917,14 @@ export interface LeaseRow {
 export interface ProjectionRuntime {
   /** 투영 URL 이 있어서 워커가 아예 만들어졌는가(`resolveProjectionUrl` 의 결과). */
   configured: boolean;
-  /** 마지막으로 폴링한 저장소. 조용한 저장소도 여기 남는다 — 폴링했다는 사실이므로. */
+  /** 마지막으로 폴링한 저장소. 지금 서버는 늘 `null` 을 준다(옛 서버만 이름을 준다). */
   repo: string | null;
   lastLogIndex: number;
   /** 마지막 폴링 시각(ms). **이것이 살아 있는가의 신호다.** */
   lastPolledAt: number | null;
   /** 커서가 마지막으로 전진한 시각(ms). 신호가 **아니다** — 아래 주석 참고. */
   lastAdvancedAt: number | null;
-  /** 마지막 실패 메시지(200자). 성공 폴링이 지운다. */
+  /** 마지막 폴링이 실패했으면 고정 문구(원문은 서버 로그). 성공 폴링이 지운다. */
   lastError: string | null;
 }
 
@@ -3243,7 +3244,8 @@ export type WsServerEvent =
   | { type: 'message.updated'; message: MessageRow; audience: 'all' | string[] }
   | { type: 'message.deleted'; channelId: string; messageId: string; audience: 'all' | string[] }
   | { type: 'inbox.updated'; accountId: string }
-  | { type: 'lease.changed'; repo: string }
+  /** 리스가 바뀌었다 — `/leases` 를 다시 읽으라는 신호다. 저장소는 싣지 않는다. */
+  | { type: 'lease.changed' }
   | { type: 'presence.changed'; accountId: string; online: boolean }
   | { type: 'presence.snapshot'; online: string[] }
   /**
@@ -4481,8 +4483,13 @@ export interface CollabRepoView {
 }
 
 export interface CollabProposalsView {
-  /** 투영이 보고 있는 avcs 서버. `null` 이면 **설정되지 않은 것**이지 제안이 없는 것이 아니다. */
+  /**
+   * 투영이 보고 있는 avcs 서버. `null` 이면 **설정되지 않은 것**이지 제안이 없는 것이 아니다.
+   * 주소는 관리자만 받는다 — 그 밖의 계정에게는 빈 글자다. 연결 여부는 `configured` 로 본다.
+   */
   baseUrl: string | null;
+  /** avcs 서버가 설정돼 있는가. 이 칸이 없는 옛 서버는 `baseUrl !== null` 로 읽는다. */
+  configured?: boolean;
   repos: CollabRepoView[];
   /** avcs actor 키 → harkroom 계정 id. 모르는 키는 **없다**(그것이 외부 작업자다). */
   actors?: Record<string, string>;

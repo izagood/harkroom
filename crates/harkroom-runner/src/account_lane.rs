@@ -167,7 +167,7 @@ impl LaneSource {
         if let Some(conflict) = &self.pool_env_conflict {
             return Err(conflict.clone());
         }
-        let l = harkroom_accounts::load_account_lane(
+        let mut l = harkroom_accounts::load_account_lane(
             self.harness,
             &self.root,
             &self.agent_id,
@@ -175,6 +175,9 @@ impl LaneSource {
             self.order.as_deref(),
             |k| self.env.get(k).cloned(),
         )?;
+        if self.harness == harkroom_accounts::AccountHarness::Codex {
+            drop_signed_out(self.harness, &mut l);
+        }
         let accounts: Vec<ClaudeAccount> = l.accounts.into_iter().map(account_of).collect();
         Ok(CurrentLane {
             pool: l.pool,
@@ -188,6 +191,41 @@ impl LaneSource {
                     .collect()
             }),
         })
+    }
+}
+
+/// 로그인 파일이 없는 계정을 후보에서 뺀다 — 한도로 넘어간 턴이 로그인 화면에서 멈추지 않게. 축을 읽을 때마다 디스크로 다시
+/// 판정하므로 로그인하면 다음 읽기에 돌아온다.
+///
+/// **하나도 안 남으면 거르지 않는다.** 빈 축은 `[None]`(활성 계정·시스템 기본 로그인)으로 풀려 풀 밖의 구독을 쓰게 된다 —
+/// 그대로 두면 지금처럼 로그인 화면에서 「사람 손이 필요하다」로 멈추고, 사람이 그 터미널에서 로그인할 수 있다.
+fn drop_signed_out(
+    harness: harkroom_accounts::AccountHarness,
+    l: &mut harkroom_accounts::ClaudeAccountLane,
+) {
+    let signed_in = |accounts: &[harkroom_accounts::ClaudeAccount]| -> Vec<_> {
+        accounts
+            .iter()
+            .filter(|a| harkroom_accounts::account_logged_in(harness, &a.config_dir))
+            .cloned()
+            .collect()
+    };
+    let Some(chain) = l.chain.as_mut() else {
+        let kept = signed_in(&l.accounts);
+        if !kept.is_empty() {
+            l.accounts = kept;
+        }
+        return;
+    };
+    let kept: Vec<_> = chain.iter().map(|p| signed_in(&p.accounts)).collect();
+    // 대표값은 계정이 남은 첫 풀이다(`load_account_lane` 과 같은 규칙).
+    let Some(head) = kept.iter().position(|k| !k.is_empty()) else {
+        return;
+    };
+    l.pool = Some(chain[head].pool.clone());
+    l.accounts = kept[head].clone();
+    for (p, k) in chain.iter_mut().zip(kept) {
+        p.accounts = k;
     }
 }
 

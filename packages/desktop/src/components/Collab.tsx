@@ -68,7 +68,7 @@ export function Collab({ snapshot, filter, onFilterChange, handleOf, onOpenChann
       )}
 
       {snapshot.kind === 'known' && (
-        snapshot.view.baseUrl === null
+        !(snapshot.view.configured ?? snapshot.view.baseUrl !== null)
           ? (
             // "제안이 없다" 와 "보고 있는 서버가 없다" 는 다른 말이다. 후자는 설정의 문제라
             // 사람이 할 일이 다르다.

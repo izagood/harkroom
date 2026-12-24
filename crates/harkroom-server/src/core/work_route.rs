@@ -261,7 +261,7 @@ pub fn payload_split(
 }
 
 fn kind_of(e: &sqlx::Error) -> &'static str {
-    e.as_database_error().map_or("io", |_| "db")
+    crate::db_trace::kind(e)
 }
 
 /// 줄 선 라우팅 하나 — 떨어질 때 수를 돌려놓는다.

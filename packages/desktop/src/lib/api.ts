@@ -1,8 +1,9 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from './memoryCleanupSettings';
+import type { AgentActivityView, AgentStateView } from './agentStates';
 import type {
   AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
-  AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage,
+  AgentModelOptions, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, MessagePreviewsResponse, AttachmentMetaResponse, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
 import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen } from '@harkroom/shared';
 import type { SharedChange, SharedInstructionsView, SharedPreview, SharedReceiver, SharedRevision, SharedRevisionRow } from './sharedInstructions';
@@ -183,7 +184,7 @@ export class ApiClient {
     this.baseUrl = baseUrl.replace(/\/$/, '');
   }
 
-  setToken(token: string | null): void { this.token = token; }
+  setToken(token: string | null): void { this.token = token; this.todayOpen = null; }
 
   /**
    * 본문과 **응답 헤더를 함께** 낸다.
@@ -388,8 +389,23 @@ export class ApiClient {
    * 서버가 묶음·정렬·`staleHint` 를 정한다(`inbox_today.rs`). 화면은 그대로 그린다.
    */
   async inboxTodayOpen(): Promise<InboxTodayOpen> {
-    return this.req<InboxTodayOpen>('GET', '/inbox/today/open');
+    const had = this.todayOpen;
+    this.todayOpen = null; // 실패하면 태그를 버린 채로 둔다 — 다음에는 조건 없이 묻는다(서버가 옛 판으로 돌아가도 스스로 낫는다)
+    const res = await this.reqWithHeaders<InboxTodayOpen>('GET', '/inbox/today/open?counts=0', undefined,
+      had ? { 'if-none-match': had.tag } : undefined);
+    if (res.status === 304 && had) {
+      this.todayOpen = had;
+      return had.open;
+    }
+    const tag = res.headers.get('etag');
+    if (tag) this.todayOpen = { tag, open: res.body };
+    return res.body;
   }
+  /**
+   * 「내 차례」의 마지막 답과 그 태그. 태그는 **읽힐 때만** 돌려보낸다: 옛 서버는 CORS 로 `etag` 를 열지 않고 `if-none-match` 도
+   * 받지 않아, 그냥 보내면 프리플라이트에서 막혀 목록이 통째로 안 온다. 읽힌다는 것이 곧 보내도 된다는 뜻이다(둘을 같이 열었다).
+   */
+  private todayOpen: { tag: string; open: InboxTodayOpen } | null = null;
 
   async leases(): Promise<LeaseRow[]> {
     return (await this.req<{ leases: LeaseRow[] }>('GET', '/leases')).leases;
@@ -654,6 +670,18 @@ export class ApiClient {
   }
   removeAllowedOperator(agentId: string, operatorId: string): Promise<unknown> {
     return this.req('DELETE', `/accounts/agents/${encodeURIComponent(agentId)}/allowed-operators/${encodeURIComponent(operatorId)}`);
+  }
+
+  /** 에이전트 상태 요약. `connections` 면 AI 연결도 본다(화면을 열 때만). 옛 서버는 404 — `lib/agentStates.ts` 가 물러난다. */
+  listAgentStates(connections = false): Promise<{ agents: AgentStateView[]; connectionsChecked: boolean }> {
+    return this.req('GET', `/accounts/agent-states?connections=${connections ? 1 : 0}`);
+  }
+  getAgentActivity(agentId: string): Promise<AgentActivityView> {
+    return this.req('GET', `/accounts/agents/${agentId}/activity`);
+  }
+  /** 만료된 명령 허락을 한 번에 지운다. */
+  clearExpiredToolGrants(accountId: string): Promise<{ removed: number }> {
+    return this.req('DELETE', `/accounts/${accountId}/expired-grants?capability=tool.allow`);
   }
 
   requestAgentStop(agentId: string): Promise<AgentView> {
@@ -1610,21 +1638,9 @@ export class ApiClient {
   agentModelOptions(agentId: string): Promise<AgentModelOptions> {
     return this.req('GET', `/agents/${agentId}/model-options`);
   }
-  /** 다른 에이전트가 고를 수 있는 (모델·effort)(087). 소유자만. `clearOutside` 면 목록 밖 에이전트 지정을 푼다. */
-  setAgentPickableModels(agentId: string, models: AgentPickableModel[], clearOutside = false): Promise<AgentPickableSaved> {
-    return this.req('PUT', `/accounts/agents/${agentId}/pickable-models`, { models, ...(clearOutside ? { clearOutside: true } : {}) });
-  }
   /** 에이전트 하네스 집합(X5a) — 첫 칸이 지금 하네스, 뒤가 더 돌릴 수 있는 하네스. 소유자·admin 만 읽는다. 옛 서버는 404. */
   async agentHarnesses(agentId: string): Promise<string[]> {
     return (await this.req<{ harnesses: string[] }>('GET', `/accounts/agents/${agentId}/harnesses`)).harnesses;
-  }
-  /** 하네스별 기본 모델(H8, H0 D4) — 소유자·admin 만 읽는다. 옛 서버·권한 없음은 404(절을 그리지 않는다). */
-  agentHarnessModels(agentId: string): Promise<AgentHarnessModels> {
-    return this.req('GET', `/accounts/agents/${agentId}/harness-models`);
-  }
-  /** 한 하네스의 기본 모델·effort 저장 — 사람·소유자만. null 은 「하네스 기본」. 기본 하네스는 409 `primary_via_agent`. */
-  setAgentHarnessModel(agentId: string, harness: string, model: string | null, effort: string | null): Promise<AgentHarnessModelRow> {
-    return this.req('PUT', `/accounts/agents/${agentId}/harness-models/${encodeURIComponent(harness)}`, { model, effort });
   }
   async channelAutoMentions(channelId: string): Promise<ChannelAutoMentionRow[]> {
     return (await this.req<{ autoMentions: ChannelAutoMentionRow[] }>('GET', `/channels/${channelId}/auto-mentions`)).autoMentions;
@@ -1984,6 +2000,3 @@ export interface AllowedOperatorsView {
 /** 「키 넣기」 커스텀 줄 — 직접 주소(https)·모델·추가 설정 env(이름 → 값). 비밀은 env 가 아니라 키 칸으로 간다. */
 export interface ExecKeyCustom { baseUrl: string; model?: string; env?: Record<string, string> }
 
-/** H8 — 하네스 한 줄의 기본 모델·effort(`agent_harness.model·effort`). null 이면 다음 차례(기본 하네스면 에이전트 모델 → 하네스 기본). */
-export interface AgentHarnessModelRow { harness: string; model: string | null; effort: string | null }
-export interface AgentHarnessModels { primary: string; harnesses: AgentHarnessModelRow[] }

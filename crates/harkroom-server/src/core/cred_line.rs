@@ -129,7 +129,7 @@ pub async fn announce(agent_id: &str, lease_id: &str, channel: &str, root: &str,
         Ok(false) => eprintln!("front: credential failover line not posted"),
         Err(e) => eprintln!(
             "front: credential failover line failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         ),
     }
 }

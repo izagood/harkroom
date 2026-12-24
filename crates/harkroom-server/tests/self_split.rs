@@ -129,7 +129,7 @@ async fn self_piece_opens_without_team_and_keeps_siblings() {
     let ask = |who: &Account, to: &[&str]| {
         let args = json!({ "channelId": channel, "threadRootId": root, "body": "조각", "to": to });
         let (pool, st, who) = (pool.clone(), &st, who.clone());
-        async move { answer(&pool, Some(st), false, &who, &args, None, None, false).await }
+        async move { answer(&pool, Some(st), &who, &args, None, None, false).await }
     };
 
     // 남과 섞인 `to`·사람의 자기 위임은 스위치가 켜져도 예전 거절이고 아무것도 쓰지 않는다.
@@ -187,7 +187,7 @@ async fn self_piece_opens_without_team_and_keeps_siblings() {
     .unwrap();
     let args =
         json!({ "channelId": channel, "threadRootId": other, "body": "조각", "to": ["ss-me"] });
-    let elsewhere = answer(&pool, Some(&st), false, &me, &args, None, None, false)
+    let elsewhere = answer(&pool, Some(&st), &me, &args, None, None, false)
         .await
         .expect("answered");
     assert!(elsewhere.contains("delegationId"), "{elsewhere}");

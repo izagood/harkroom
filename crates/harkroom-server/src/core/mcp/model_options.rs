@@ -1,53 +1,29 @@
-//! S5.4 A2a — `agent.modelOptions`(TS mcpPlugin.ts `agent.modelOptions` → routes/threadAgentModelRoutes.ts `agentModelOptions`
-//! · services/operatorCapabilities.ts `offeredModels` · services/agentModelPicks.ts `readPickable`).
+//! 하네스가 밝힌 모델 목록 — 사람의 모델 고르개([`crate::core::agent_model_options`]·[`crate::core::thread_model_set`])가 쓴다.
 //!
-//! **오퍼레이터 코어가 Rust 에 있을 때만**(`McpWrites::relay_moved`) 답한다. 그때 TS 허브는 비어 있어 TS 도 능력 스냅숏
-//! (`operator_capability`, `seen_at` 이 [`SNAPSHOT_FRESH_SEC`] 초 안)만 읽는다 — Rust 가 같은 표를 같은 조건으로 읽으면 같은 답이다.
-//! 코어가 TS 에 있으면 하네스 목록이 TS 허브(프로세스 메모리)에만 있으니 TS 가 답한다.
-//!
-//! CR2 — 자격 줄 해석이 켜져 있으면([`crate::core::agent_exec_credential::pool`]) 허용된 자격 줄을 `credentials` 로 싣는다
-//! (id·이름·종류·기본 여부·그 줄이 도는 하네스만 — 주소·비밀·풀 이름·기기는 읽지 않는다). 없으면 칸 자체가 없다.
-//! 하네스 고르기가 켜진 서버는 줄 하네스(비면 기본)가 에이전트 하네스 집합 안인 줄을 싣는다(H12-D — codex 풀 줄도 보인다).
-//!
-//! H12-D — 바깥 `harness`·`defaultModel`·`defaultEffort`·`pickable` 은 기본 하네스(`agent_config.harness`) 것이다. 집합에
-//! 다른 하네스가 있으면 `harnesses[]` 에 하네스마다 `{ harness, defaultModel, defaultEffort, pickable }`(`agent_harness.model`·
-//! `effort`, 허용 목록 ∩ 그 하네스로 밝힌 기기 목록)을 싣는다. 집합이 기본 하나뿐이면 칸이 없다.
-//!
-//! 글자는 TS `jsonResult` = `JSON.stringify` 와 같게 키 순서를 손으로 짓는다(serde_json 맵은 키를 정렬한다).
-//! 인자가 zod 를 못 지나거나(ASCII 밖 handle 포함 — UTF-16 길이·`lower` 차이를 피한다) DB 오류면 `None`(→ TS).
-use crate::auth::Account;
+//! 에이전트용 도구 `agent.modelOptions` 는 걷었다(에이전트가 다른 에이전트의 모델·연결을 고르는 기능과 함께, 소유자 결정 2026-12-25).
+//! 도구 목록에는 없고, 옛 지시문을 쓰는 러너가 아직 부를 수 있어 당분간 빈 목록([`retired_answer`])으로 답한다.
 use serde_json::Value;
 use sqlx::PgPool;
 
 /// TS `SNAPSHOT_FRESH_SEC`.
 pub const SNAPSHOT_FRESH_SEC: i32 = 180;
 
-const FIND_SQL: &str = "select id::text from account where lower(handle) = lower($1) and kind = 'agent' and deleted_at is null";
 pub(crate) const OPTS_SQL: &str = "select c.harness, c.model, c.effort, c.agent_pickable_models \
        from account a left join agent_config c on c.account_id = a.id \
       where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null";
 pub(crate) const SNAPSHOT_SQL: &str = "select body from operator_capability \
       where operator_id = $1::uuid and seen_at > now() - make_interval(secs => $2)";
 
-const SELF_REASON: &str = "자기 자신의 모델은 고를 수 없다 — 사람만 바꾼다";
-const EMPTY_REASON: &str = "그 에이전트의 소유자가 고를 수 있는 모델을 켜지 않았다";
+/// [`retired_answer`] 의 까닭.
+const RETIRED_REASON: &str =
+    "에이전트가 다른 에이전트의 모델·연결을 고르는 기능은 없어졌다 — agentModels 없이 부른다";
 
-fn s(v: &str) -> String {
-    Value::from(v).to_string()
-}
-
-fn opt_s(v: Option<&str>) -> String {
-    v.map(s).unwrap_or_else(|| "null".into())
-}
-
-fn str_list(v: &[String]) -> String {
-    format!("[{}]", v.iter().map(|x| s(x)).collect::<Vec<_>>().join(","))
-}
-
-/// zod `handle: z.string().min(1).max(64)`. ASCII 만 받는다(그 밖은 TS).
-pub fn parse_handle(args: &Value) -> Option<&str> {
-    let h = args.as_object()?.get("handle")?.as_str()?;
-    (h.is_ascii() && (1..=64).contains(&h.len())).then_some(h)
+/// 걷은 도구 `agent.modelOptions` 의 답 — 고를 수 있는 것이 없다. 인자도 DB 도 보지 않는다.
+pub fn retired_answer() -> String {
+    super::respond::text_result(&format!(
+        "{{\"pickable\":[],\"reason\":{}}}",
+        Value::from(RETIRED_REASON)
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -159,223 +135,10 @@ pub fn read_pickable(raw: Option<&Value>) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// TS 도구 본문의 `pickable` 교집합(결정 11) — 글자로.
-pub fn pickable_text(
-    pickable: &[(String, Vec<String>)],
-    models: Option<&[HarnessModel]>,
-) -> (String, usize) {
-    let mut out = Vec::new();
-    for (model, efforts) in pickable {
-        let offered = models.and_then(|ms| ms.iter().find(|m| &m.id == model));
-        if models.is_some() && offered.is_none() {
-            continue;
-        }
-        let efforts: Vec<String> = match offered.and_then(|o| o.efforts.as_ref()) {
-            Some(ok) => efforts.iter().filter(|x| ok.contains(x)).cloned().collect(),
-            None => efforts.clone(),
-        };
-        let label = offered
-            .and_then(|o| o.label.as_deref())
-            .map(|l| format!(",\"label\":{}", s(l)))
-            .unwrap_or_default();
-        out.push(format!(
-            "{{\"id\":{}{label},\"efforts\":{}}}",
-            s(model),
-            str_list(&efforts)
-        ));
-    }
-    let n = out.len();
-    (format!("[{}]", out.join(",")), n)
-}
-
-/// `credentials` 칸의 글자(앞 쉼표 포함). 비면 빈 글자 — 칸을 내지 않는다(꺼진 서버의 답은 전과 글자까지 같다).
-pub fn credentials_text(
-    credentials: &[crate::core::thread_credential::CredentialOption],
-) -> String {
-    if credentials.is_empty() {
-        return String::new();
-    }
-    format!(
-        ",\"credentials\":{}",
-        crate::core::thread_credential::options_text(credentials)
-    )
-}
-
-/// `harnesses[]` 한 줄 — `{ harness, defaultModel, defaultEffort, pickable }`(바깥 답의 기본 하네스 칸과 같은 이름).
-pub fn harness_text(
-    harness: &str,
-    model: Option<&str>,
-    effort: Option<&str>,
-    picks: &str,
-) -> String {
-    format!(
-        "{{\"harness\":{},\"defaultModel\":{},\"defaultEffort\":{},\"pickable\":{picks}}}",
-        s(harness),
-        opt_s(model),
-        opt_s(effort)
-    )
-}
-
-/// `harnesses` 칸의 글자(앞 쉼표 포함). 비면 빈 글자 — 하네스가 하나뿐인 에이전트의 답은 전과 글자까지 같다.
-pub fn harnesses_text(items: &[String]) -> String {
-    if items.is_empty() {
-        return String::new();
-    }
-    format!(",\"harnesses\":[{}]", items.join(","))
-}
-
-fn unknown(handle: &str) -> String {
-    super::tools::err("unknown_handle", &format!("no agent with handle @{handle}"))
-}
-
-pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String> {
-    let handle = parse_handle(args)?;
-    let found: Vec<String> = sqlx::query_scalar(FIND_SQL)
-        .bind(handle.strip_prefix('@').unwrap_or(handle))
-        .fetch_all(pool)
-        .await
-        .ok()?;
-    // TS 는 `rows[0]` — 둘 이상이면 어느 줄인지 정해지지 않으니 TS 로.
-    let agent_id = match found.as_slice() {
-        [] => return Some(unknown(handle)),
-        [one] => one.clone(),
-        _ => return None,
-    };
-    if agent_id == me.id {
-        return Some(super::respond::text_result(&format!(
-            "{{\"agentId\":{},\"pickable\":[],\"reason\":{}}}",
-            s(&agent_id),
-            s(SELF_REASON)
-        )));
-    }
-    #[allow(clippy::type_complexity)]
-    let row: Option<(
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<Value>,
-    )> = sqlx::query_as(OPTS_SQL)
-        .bind(&agent_id)
-        .fetch_optional(pool)
-        .await
-        .ok()?;
-    let Some((harness, model, effort, pickable)) = row else {
-        return Some(unknown(handle));
-    };
-    let harness = harness.unwrap_or_else(|| "claude-code".into());
-    let models = offered_models(pool, &agent_id, &harness).await.ok()?;
-    let (picks, n) = pickable_text(&read_pickable(pickable.as_ref()), models.as_deref());
-    // CR2 — 자격 줄도 새 해석이 켜진 서버에서만. 소유자가 허용했고 지금 하네스로 쓸 수 있는 줄의 id·이름·종류만 싣는다
-    // (`agent.call` 의 `agentModels[].credentialId` 로 그 스레드의 자격을 처음 정할 때 쓴다).
-    let credentials = match crate::core::agent_exec_credential::pool() {
-        Some(p) => crate::core::thread_credential::options(p, &agent_id)
-            .await
-            .unwrap_or_else(|_| {
-                eprintln!("agent.modelOptions: credential list read failed");
-                Vec::new()
-            }),
-        None => Vec::new(),
-    };
-    let credentials_txt = credentials_text(&credentials);
-    // H12-D — 기본 하네스 밖 집합 하네스(`agent_harness`)마다 그 하네스의 기본 모델·effort 와 고를 수 있는 모델
-    // (허용 목록 ∩ 그 하네스로 밝힌 기기 목록). 집합이 기본 하네스 하나뿐이거나 읽기 역할이 집합을 못 읽으면 칸을 내지 않는다
-    // (옛 답 그대로). 사람 화면의 model-options `harnesses` 와 같은 줄·같은 순서다.
-    let mut harness_n = 0;
-    let harnesses_txt = if crate::core::thread_models_read::READ_HARNESS_MODELS
-        .load(std::sync::atomic::Ordering::Relaxed)
-    {
-        let rows: Vec<(String, Option<String>, Option<String>)> =
-            sqlx::query_as(crate::core::agent_model_options::OTHERS_SQL)
-                .bind(&agent_id)
-                .bind(&harness)
-                .fetch_all(pool)
-                .await
-                .ok()?;
-        let allow = read_pickable(pickable.as_ref());
-        let mut items = Vec::with_capacity(rows.len());
-        for (h, m, e) in rows {
-            let ms = offered_models(pool, &agent_id, &h).await.ok()?;
-            let (p, k) = pickable_text(&allow, ms.as_deref());
-            harness_n += k;
-            items.push(harness_text(&h, m.as_deref(), e.as_deref(), &p));
-        }
-        harnesses_text(&items)
-    } else {
-        String::new()
-    };
-    let reason = if n == 0 && harness_n == 0 && credentials.is_empty() {
-        format!(",\"reason\":{}", s(EMPTY_REASON))
-    } else {
-        String::new()
-    };
-    Some(super::respond::text_result(&format!(
-        "{{\"agentId\":{},\"harness\":{},\"defaultModel\":{},\"defaultEffort\":{},\"pickable\":{picks}{harnesses_txt}{credentials_txt}{reason}}}",
-        s(&agent_id),
-        s(&harness),
-        opt_s(model.as_deref()),
-        opt_s(effort.as_deref()),
-    )))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn handle_follows_zod() {
-        assert_eq!(parse_handle(&json!({"handle": "alice"})), Some("alice"));
-        assert_eq!(
-            parse_handle(&json!({"handle": "@bob.x-1"})),
-            Some("@bob.x-1")
-        );
-        assert_eq!(parse_handle(&json!({"handle": ""})), None);
-        assert_eq!(parse_handle(&json!({"handle": "a".repeat(65)})), None);
-        assert_eq!(parse_handle(&json!({"handle": "가"})), None);
-        assert_eq!(parse_handle(&json!({"handle": 1})), None);
-        assert_eq!(parse_handle(&json!({})), None);
-    }
-
-    #[test]
-    fn credentials_text_carries_only_pick_fields() {
-        assert_eq!(credentials_text(&[]), "");
-        assert_eq!(
-            credentials_text(&[(
-                "c1".into(),
-                "team".into(),
-                "pool".into(),
-                true,
-                "codex".into()
-            )]),
-            r#","credentials":[{"id":"c1","name":"team","kind":"pool","isDefault":true,"harness":"codex"}]"#
-        );
-    }
-
-    #[test]
-    fn harnesses_line_per_harness() {
-        assert_eq!(harnesses_text(&[]), "");
-        let allow = read_pickable(Some(&json!([
-            {"model": "claude-opus", "efforts": ["high"]},
-            {"model": "gpt-5", "efforts": ["low", "high"]}
-        ])));
-        let codex = vec![HarnessModel {
-            id: "gpt-5".into(),
-            label: None,
-            efforts: Some(vec!["high".into()]),
-        }];
-        // codex 로 밝힌 기기 목록과 겹치는 허용 모델만 — claude 모델은 codex 칸에 안 보인다.
-        let (p, k) = pickable_text(&allow, Some(&codex));
-        assert_eq!(k, 1);
-        let line = harness_text("codex", Some("gpt-5"), None, &p);
-        assert_eq!(
-            line,
-            r#"{"harness":"codex","defaultModel":"gpt-5","defaultEffort":null,"pickable":[{"id":"gpt-5","efforts":["high"]}]}"#
-        );
-        assert_eq!(
-            harnesses_text(std::slice::from_ref(&line)),
-            format!(r#","harnesses":[{line}]"#)
-        );
-    }
 
     #[test]
     fn intersect_keeps_common_models_and_efforts() {
@@ -429,41 +192,33 @@ mod tests {
     }
 
     #[test]
-    fn pickable_intersects_like_ts() {
+    fn read_pickable_drops_bad_rows() {
         let pick = read_pickable(Some(&json!([
-            {"model": "m1", "efforts": ["low", "max"]},
-            {"model": "m9", "efforts": ["high"]},
+            {"model": "m1", "efforts": ["low", 3]},
             {"model": "", "efforts": []},
             {"model": "m2"},
             "junk"
         ])));
-        assert_eq!(pick.len(), 3);
-        // 하네스 목록을 모르면 허용 목록 그대로, label 없음.
-        let (t, n) = pickable_text(&pick, None);
-        assert_eq!(n, 3);
         assert_eq!(
-            t,
-            r#"[{"id":"m1","efforts":["low","max"]},{"id":"m9","efforts":["high"]},{"id":"m2","efforts":[]}]"#
+            pick,
+            [
+                ("m1".to_string(), vec!["low".to_string()]),
+                ("m2".to_string(), vec![])
+            ]
         );
-        let models = vec![
-            HarnessModel {
-                id: "m1".into(),
-                label: Some("M one".into()),
-                efforts: Some(vec!["low".into(), "high".into()]),
-            },
-            HarnessModel {
-                id: "m2".into(),
-                label: None,
-                efforts: None,
-            },
-        ];
-        let (t, n) = pickable_text(&pick, Some(&models));
-        assert_eq!(n, 2);
-        assert_eq!(
-            t,
-            r#"[{"id":"m1","label":"M one","efforts":["low"]},{"id":"m2","efforts":[]}]"#
-        );
-        let (t, n) = pickable_text(&[], Some(&models));
-        assert_eq!((t.as_str(), n), ("[]", 0));
+        assert!(read_pickable(None).is_empty());
+    }
+
+    /// 걷은 도구는 목록에 없고, 부르면 빈 목록과 까닭으로 답한다.
+    #[test]
+    fn retired_tool_is_unlisted_and_answers_empty() {
+        let list = crate::core::mcp::lifecycle::tools_list(Some(true)).unwrap();
+        assert!(!list.contains("agent.modelOptions") && !list.contains("agentModels"));
+        assert!(crate::core::mcp::route::served(true, true).contains(&"agent.modelOptions"));
+        let outer: Value = serde_json::from_str(&retired_answer()).unwrap();
+        let inner: Value =
+            serde_json::from_str(outer["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(inner["pickable"], json!([]));
+        assert_eq!(inner["reason"], RETIRED_REASON);
     }
 }

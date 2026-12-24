@@ -42,6 +42,10 @@ THREAD_DECISION_GRANTS=('select, insert, update on thread_decision')
 THREAD_FACT_GRANTS=('select, insert, update on thread_fact' 'select, insert, delete on thread_continuation')
 # 스레드 자동 제목 — `thread_title::THREAD_TITLE_PRIVILEGES`(+ 이벤트 수열).
 THREAD_TITLE_GRANTS=('select, insert, update on thread_title' 'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
+# 공통 지시문 — `shared_instructions::SHARED_INSTRUCTIONS_PRIVILEGES`.
+SHARED_INSTRUCTIONS_GRANTS=('select, insert on shared_instructions_revision'
+  'update (body, redacted_at, redacted_by) on shared_instructions_revision' 'insert on audit_log'
+  'insert, update on agent_config' 'update (suspended_at, suspend_reason) on secret_grant')
 # X5a 하네스 집합 쓰기 — `for update of c` 가 agent_config UPDATE 칸 하나를 요구한다(시험 끝의 첫 하네스 바꾸기도 이 칸).
 # X5b — 하네스를 더하면 비밀 부여 정지(에이전트 PATCH 와 같은 칸). 키 넣기 예외 길(K3)은 secret 세 칸을 읽는다.
 AGENT_HARNESS_GRANTS=('select, insert, delete on agent_harness' 'update (harness) on agent_config'
@@ -210,6 +214,7 @@ grants_for() {
     disposal_db) echo THREAD_DECISION_GRANTS ;;
     thread_fact_db) echo THREAD_FACT_GRANTS ;;
     thread_title_db) echo THREAD_TITLE_GRANTS ;;
+    shared_instructions | shared_instructions_apply) echo SHARED_INSTRUCTIONS_GRANTS ;;
     agent_harness) echo AGENT_HARNESS_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
     objective) echo WORK_GRANTS ;;
@@ -243,6 +248,9 @@ grants_for() {
 
 # 한 줄에 이름 하나 — PR 마다 끝에 붙이다 같은 줄에서 부딪히던 것을 막는다. 새 시험은 아무 줄 사이에나 한 줄로 더한다.
 TESTS=(
+  agent_activity
+  collab_scope
+  inbox_today_open
   agent_reply_wake
   auth
   perm
@@ -294,8 +302,11 @@ TESTS=(
   thread_fact_db
   thread_title_db
   db_retry
+  db_trace
   deny_accounts
   agent_codex_sandbox
+  shared_instructions
+  shared_instructions_apply
   invoke_gate
   deny_channels
   deny_reset
@@ -396,6 +407,7 @@ TESTS=(
   lease_pick
   model_options_harness
   cred_one_pick
+  thread_picks_retired
   turn_lease_quota
   cred_tier_groups
   chat_lane_stamp

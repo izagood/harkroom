@@ -200,7 +200,7 @@ export const en = {
   'profile.readonlyNote': 'You can change your profile photo and your handle here. Your display name and login ID are set when the account is created and cannot be changed from the app yet.',
   'profile.signOut': 'Sign out',
   'profile.signOutNote': 'Signs out on this device. Every community added on this device is removed; your other devices stay signed in.',
-  'connection.projectionRunning': '{repo} · projection is running',
+  'connection.projectionRunning': 'Projection is running',
   'connection.projection': 'Status',
   'connection.connected': 'Connected',
   'connection.disconnected': 'Disconnected',
@@ -1337,24 +1337,20 @@ export const en = {
    * 그냥 빈 배열이라(그 화면 주석) 이 에이전트가 살아 있는지를 **모르는** 것이지 죽은
    * 것이 아니다. 한 단어로 줄이면 사람이 그것을 '오프라인'으로 읽는다.
    */
-  'agents.detail.disconnected': 'Disconnected — its presence is unknown',
   /**
    * 경과는 `{ago}` 로 받는다 — **계산도 문구도 `lib/lastTurn.ts` 것이다**(위 '안 넣은 것').
    * 이 사전이 지는 것은 접두뿐이고, 그것이 원래 `lastTurnLabel` 이 하던 일 그대로다.
    */
   'agents.detail.lastTurn': 'Last activity: {ago}',
-  'agents.detail.launchFailed': 'Did not start',
-  /** 사유가 붙을 때. 사유 문구는 러너가 준 것이라 사전이 지지 않는다. */
-  'agents.detail.launchFailedReason': 'Did not start — {reason}',
+  'agents.detail.launchFailed': 'Could not start',
+  'agents.detail.launchFailedReason': 'Could not start — {reason}',
   /**
    * 한 번도 안 돈 에이전트. **`yet` 이 진다** — `lastTurn.ts` 가 적은 대로 harkroom 는
    * '한 번도 안 돌았다'와 '죽었다'를 구분할 수단이 없고, `No activity` 만 두면 사람이
    * 뒤엣것으로 읽는다.
    */
   'agents.detail.noActivity': 'No activity yet',
-  'agents.detail.offline': 'Offline',
-  'agents.detail.online': 'Online',
-  'agents.detail.ownerNone': 'None',
+  'agents.detail.disconnected': 'Disconnected — its presence is unknown',
   /** 소유자 id 는 있는데 계정 디렉터리에 없다 — **빈 칸으로 그리면 '없다'와 같아진다.** */
   'agents.detail.ownerUnknown': 'Unknown account',
   /**
@@ -1365,7 +1361,6 @@ export const en = {
   'agents.detail.save': 'Save changes',
   'agents.detail.saveFailed': 'The changes were not saved',
   'agents.detail.submitNew': 'Create agent',
-  'agents.detail.titleEdit': 'Edit {handle}',
   'agents.detail.immediate': "Applies now",
   'agents.detail.pendingCount': "{n} unsaved",
   'agents.detail.leaveTitle': "Leave with {n} unsaved changes?",
@@ -1377,95 +1372,28 @@ export const en = {
   'agents.detail.tabChanged': "Has unsaved changes",
   'agents.detail.leaveSave': "Save and leave",
   'agents.detail.tablist': 'Agent detail sections',
-  'agents.glance.heading': 'At a glance',
-  'agents.glance.unassigned': 'Not assigned',
-  'agents.glance.merge': '{n} merge',
-  'agents.glance.memory': '{n} items',
-  'agents.detail.tab.overview': 'Overview',
   'agents.detail.tab.profile': 'Profile',
-  'agents.detail.tab.run': 'Run',
+  'agents.detail.tab.run': 'Model and connections',
   'agents.detail.tab.permissions': 'Permissions',
   'agents.detail.tab.memory': 'Memory',
-  'agents.detail.runsOn': 'Runs on {name}',
   'agents.detail.titleNew': 'Add agent',
 
   'agents.disable.cancel': 'Cancel',
-  /**
-   * 확인 버튼. **`Confirm` 이 아니다** — 사람이 누르는 것은 절차의 이름이 아니라
-   * "정말 끈다"는 결정이고, `for good` 이 PAT 가 안 돌아온다는 되돌릴 수 없음을 진다
-   * (`sidebar.delete.confirm` 이 같은 규율이다).
-   */
-  'agents.disable.confirm': 'Disable for good',
-  'agents.disable.disable': 'Disable',
-  /**
-   * 스크린리더가 읽는 이름. **보이는 글자(`Disable`)보다 길다** — 이 상자에는 `Disable`
-   * 과 `Disable for good` 이 나란히 서고, 목록으로 훑는 사람에게는 앞뒤 문맥이 없다.
-   * 무엇을 끄는지가 이름에 있어야 그 둘을 가를 수 있다(원래 화면이 그래서 갈라 뒀다).
-   */
-  'agents.disable.disableAction': 'Disable this agent',
-  /**
-   * 끄기·켜기의 실패를 **한 문구로 뭉치지 않는다** — 사람이 방금 누른 것이 무엇이었는지가
-   * 오류에 남아야 어느 쪽이 실패했는지 안다. 그리고 결과 상태로 쓴다(`en.ts` 머리말의
-   * `The X was not Yed`): 지금 그 에이전트가 **여전히 켜져 있다**는 것이 사람이 알아야 할 값이다.
-   */
+  'agents.disable.confirm': 'Disable',
   'agents.disable.disableFailed': 'The agent is still enabled',
   'agents.disable.enable': 'Enable',
-  /** 위 `disableAction` 과 같은 이유로 이름이 따로 있다. */
-  'agents.disable.enableAction': 'Enable this agent',
   'agents.disable.enableFailed': 'The agent is still disabled',
-  'agents.disable.headingDisabled': 'Disabled agent',
-  'agents.disable.headingEnabled': 'Agent is enabled',
-  /**
-   * 꺼진 에이전트를 다시 켤 때. **PAT 가 왜 없는지를 말한다** — 켠 직후 PAT 0개를 보고
-   * 사람이 "고장 났나"라고 읽지 않게, 그것이 비활성화의 결과였음을 여기서 잇는다.
-   */
-  'agents.disable.noteDisabled':
-    'This agent is disabled. Disabling revoked every PAT it had — enabling it again does not need one, '
-    + 'since agents connect through their operator.',
-  /**
-   * 끄기 전 안내. **되돌릴 수 없는 것이 무엇인지**를 말한다 — 끄는 것 자체는 되돌릴 수
-   * 있지만 PAT 는 돌아오지 않는다(서버가 해시만 보관한다). 그 비대칭이 이 문장의 전부다.
-   *
-   * `{strong…}` 은 **굵게 그릴 마디**다. 원래 화면이 그 둘을 굵게 두고 있었고, 그 굵기는
-   * 꾸밈이 아니라 문단에서 건져야 할 사실을 가리킨다(`AgentsSettings.emphasize` 머리말).
-   */
-  'agents.disable.noteEnabled':
-    'Disabling an agent {strongRevoked}. It does not need a PAT when you enable it again — '
-    + 'it connects through its operator.',
-  'agents.disable.noteEnabledRevoked': 'revokes every PAT it has',
-  /** 확인 단계. 위 안내와 달리 **지금 벌어질 일**을 현재형으로 말한다. */
-  'agents.disable.warning':
-    '{strongRevoked} and its runner stops. It does not need a PAT when you enable it again — '
-    + 'it connects through its operator.',
-  'agents.disable.warningRevoked': 'Every PAT of this agent is revoked',
+  'agents.disable.headingDisabled': 'This agent is disabled',
+  'agents.disable.noteDisabled': 'It does not answer calls. Its settings and memory are kept, and enabling it again needs no new token.',
+  'agents.disable.warning': 'It can no longer be called, and every access token is revoked. Work already under way may not stop right away; to stop it, also use Pause. You can enable it again at any time without a new token.',
 
-  /**
-   * #836: 삭제. 비활성화 문구와 **다른 사실**을 말해야 한다 — 되돌릴 수 없다는 것과,
-   * 그래도 대화 이력은 남는다는 것. 뒤엣것을 빼면 사람은 지우면 로그도 사라진다고 믿고,
-   * 지워야 할 때 못 지운다.
-   */
-  'agents.delete.heading': 'Delete',
-  'agents.delete.note':
-    'Deleting an agent takes it off the roster — it can no longer be called, and it {strongIrreversible}. '
-    + '{strongHistory}.',
-  'agents.delete.noteIrreversible': 'cannot be brought back',
-  'agents.delete.noteHistory': 'Messages it already wrote stay in the channels',
-  /** 확인 단계. 위 안내와 달리 **지금 벌어질 일**을 현재형으로 말한다(비활성화와 같은 규칙). */
-  'agents.delete.warning':
-    'Every PAT is revoked, its runner stops, and it leaves every team. This {strongIrreversible}. '
-    + '{strongHistory}.',
-  'agents.delete.warningIrreversible': 'cannot be undone',
-  'agents.delete.warningHistory': 'Messages it already wrote stay in the channels',
+  'agents.delete.warning': 'It can no longer be called, its current work stops, and it leaves every team. Its memory is deleted too. Messages it wrote stay in the channels. To stop it for a while, use Pause.',
   'agents.delete.confirmPrompt': 'Type {handle} to confirm',
-  'agents.delete.delete': 'Delete',
-  'agents.delete.action': 'Delete this agent',
-  'agents.delete.confirm': 'Delete permanently',
+  'agents.delete.confirm': 'Delete',
   'agents.delete.cancel': 'Cancel',
   'agents.delete.failed': 'The agent was not deleted',
 
   'agents.grid.listFailed': 'The agent list did not arrive',
-  /** 격자 머리. **이름이 무엇을 하는지**를 말한다 — 카드를 눌러도 되는지가 여기서 온다. */
-  'agents.grid.note': 'Call one with @name in a channel. Click a card to open its settings.',
   'agents.grid.tabAgents': 'Agents',
   'agents.grid.tablist': 'Agents and teams',
   'agents.grid.tabTeams': 'Teams',
@@ -1495,20 +1423,23 @@ export const en = {
   'agents.memory.flagConfirm': 'Content is fine — use it again',
   'agents.memory.flagConfirmFailed': 'Could not confirm the memory',
   'agents.memory.collapse': 'Collapse {slug}',
+  'agents.memory.stat.active': 'In use',
+  'agents.memory.stat.archived': 'Archived',
+  'agents.memory.stat.used': 'Used in the last 7 days',
+  'agents.memory.stat.stale': 'Not used for over 30 days',
   'agents.memory.charsOfMax': '{n} / {max} chars',
   /**
    * `core` 는 **매 턴 통째로 프롬프트에 실린다** — 길이가 곧 비용이다. 나머지는 필요할
    * 때만 열린다. 그 차이를 화면이 말하지 않으면 목록의 한 줄로만 보인다.
    */
-  'agents.memory.coreNote': 'These characters ride in the prompt every turn. The rest open only when the agent needs them.',
-  'agents.memory.coreTag': 'Every turn',
+  'agents.memory.coreNote': 'Read in full every time it works, so longer costs more each time. Other memories are opened only when needed.',
+  'agents.memory.coreTag': 'Always read',
   'agents.memory.archivedCollapse': 'Collapse archived memories',
-  'agents.memory.archivedCount': '{n} archived',
   'agents.memory.archivedExpand': 'Expand archived memories',
-  'agents.memory.archivedHeading': 'Archived',
-  'agents.memory.archivedNote': "Archived memories are left out of the agent's index and recall, and don't count toward the limit.",
+  'agents.memory.archivedHeading': 'Archived memories',
+  'agents.memory.archivedNote': 'The agent does not read archived memories and they do not count toward the limit. Open one to bring it back.',
   'agents.memory.archivedTag': 'Archived',
-  'agents.memory.cleanupBlocked': '@{handle} — off or not assigned to an operator, so a DM would not start a turn. Turn it on or assign an operator in the Run tab',
+  'agents.memory.cleanupBlocked': '@{handle} — resting or has no device to run on, so a DM would not start any work. Resume it, or choose a device in the Model and connections tab',
   'agents.memory.cleanupOpenDm': 'Open DM',
   'agents.memory.cleanupSentAgo': 'Sent {ago}',
   'agents.memory.cleanupOpen': 'Ask @{handle} to tidy up',
@@ -1529,9 +1460,9 @@ export const en = {
   'agents.memory.closeDetail': 'Close details',
   'agents.memory.linkArchived': 'Archived memory — open it to unarchive',
   'agents.memory.linkMissing': 'No memory by that name',
-  'agents.memory.section.journal': 'Logs',
-  'agents.memory.section.procedure': 'Procedures',
-  'agents.memory.section.topic': 'Rules & facts',
+  'agents.memory.section.journal': 'Notes',
+  'agents.memory.section.procedure': 'Steps to follow',
+  'agents.memory.section.topic': 'Rules and facts',
   'agents.memory.why.brokenLinks': 'Points to missing memories: {targets}',
   'agents.memory.why.expiringJournal': 'Near the 60-log limit and about to be pushed out — move lessons worth keeping into a rule or fact',
   'agents.memory.why.flagged': 'Held by the write check, waiting for review: {reason}',
@@ -1551,16 +1482,15 @@ export const en = {
   'agents.memory.batchFailed': 'Could not archive or unarchive',
   'agents.memory.batchSkipped': '{n} could not be handled (gone or invalid name)',
   'agents.memory.chip.brokenLinks': 'Broken links',
-  'agents.memory.chip.expiringJournal': 'Logs about to expire',
+  'agents.memory.chip.expiringJournal': 'Notes about to be dropped',
   'agents.memory.chip.flagged': 'Needs review',
   'agents.memory.chip.neverRead': 'Never used',
-  'agents.memory.chip.pairs': 'Look-alikes',
-  'agents.memory.chip.stale': 'Unused 30 days',
+  'agents.memory.chip.pairs': 'Similar',
+  'agents.memory.chip.stale': 'Not used for over 30 days',
   'agents.memory.chip.undescribed': 'No summary',
   'agents.memory.cleanupHeading': 'To tidy',
   'agents.memory.clearPicks': 'Clear selection',
   'agents.memory.created': 'Created {ago}',
-  'agents.memory.journalCount': 'Logs {n}/{max}',
   'agents.memory.noMatchActive': 'None in use · {n} in the archive',
   'agents.memory.pick': 'Select {slug}',
   'agents.memory.picked': '{n} selected',
@@ -1573,14 +1503,12 @@ export const en = {
   'agents.memory.unarchiveTooMany': '{n} could not be unarchived — no room ({max}/{max} in use)',
   'agents.memory.unarchivedDone': 'Unarchived {n}',
   'agents.memory.usage': 'Used {n}×',
-  'agents.memory.usedRecently': 'Used in 7 days: {n}',
   /** 남은 자리. 차면 새 기억이 조용히 거절되므로 늘 띄워 둔다. */
-  'agents.memory.count': '{n} / {max}',
   'agents.memory.deleteAction': 'Forget {slug}',
   'agents.memory.deleteConfirm': 'Forget it',
   'agents.memory.deleteFailed': 'The memory was not forgotten',
   'agents.memory.deleteStart': 'Forget',
-  'agents.memory.empty': 'Nothing remembered yet',
+  'agents.memory.empty': 'No memories yet. The agent writes down facts it can use again as it works.',
   'agents.memory.expand': 'Expand {slug}',
   /** **못 읽은 것과 없는 것은 다르다**(design.md §4) — 그래서 위 `empty` 와 갈라 둔다. */
   'agents.memory.failed': 'The memory did not arrive',
@@ -1615,13 +1543,11 @@ export const en = {
   'memoryCleanup.ag.title': "Automatic cleanup",
   'memoryCleanup.ag.wsLine': "Workspace: daily {window} ({tz})",
   'memoryCleanup.ag.daily': "Daily cleanup",
-  'memoryCleanup.ag.dailyVerb': "condenses",
-  'memoryCleanup.ag.dailyDesc': "Once a day: merges similar memories and archives unused ones. Lessons from logs about to expire are kept as memories, and missing summaries are filled in.",
+  'memoryCleanup.ag.dailyDesc': 'Merges similar memories and archives unused ones. Fills in missing summaries too.',
   'memoryCleanup.ag.dailyLast': "Last: {when} · {changes}",
   'memoryCleanup.ag.changed': "{n} memories changed",
-  'memoryCleanup.ag.bg': "Distill & organize",
-  'memoryCleanup.ag.bgVerb': "learns & structures",
-  'memoryCleanup.ag.bgDesc': "Turns facts from threads that ended over a day ago into memories (distill), and moves memories into topic areas, writes the index and archives outdated, conflicting ones (organize). Switched separately from daily cleanup. Off by default.",
+  'memoryCleanup.ag.bg': 'Collect what it learned',
+  'memoryCleanup.ag.bgDesc': 'Moves what it learned from finished threads into memories and groups them by topic.',
   'memoryCleanup.ag.history': "Cleanup history",
   'memoryCleanup.ag.historyNote': "not posted to chat",
   'memoryCleanup.ag.queued': "Queued…",
@@ -1663,7 +1589,6 @@ export const en = {
   'memoryCleanup.op.archive': "archived",
   'memoryCleanup.op.merge': "merged",
   'memoryCleanup.viewFailed': "Couldn’t load the changes.",
-  'agents.memory.heading': 'Memory',
   /** 지우기 확인의 반대짝. **`Cancel` 이 아니다** — 사람이 고르는 것은 '남긴다'다. */
   'agents.memory.keep': 'Keep it',
   /** 한도에 가까울 때만 뜬다 — 차고 나서 알면 늦다. */
@@ -1671,14 +1596,14 @@ export const en = {
   'agents.memory.loading': 'Loading…',
   /** **`empty` 와 다르다** — 없는 것이 아니라 이 검색어에 걸리는 것이 없다. */
   'agents.memory.noMatch': 'No memory matches',
-  'agents.memory.search': 'Search slug and body',
+  'agents.memory.search': 'Find by name or content',
   'agents.memory.sortLabel': 'Sort',
   'agents.memory.sortName': 'Name',
   /** 기본. 이 화면을 여는 대부분의 이유가 *"방금 무엇을 기억했나"* 다. */
-  'agents.memory.sortRecent': 'Recent',
+  'agents.memory.sortRecent': 'Recently written',
 
   /** 옛 러너 토큰 칸의 제목. `PAT` 는 고유어라 번역하지 않는다(i18n 시험이 지킨다). */
-  'agents.pat.heading': 'Old runner tokens (PAT)',
+  'agents.pat.heading': 'Old access tokens',
   /**
    * 왜 지우라는지. 러너는 오퍼레이터로 서므로 **쓰는 곳이 없다**와 **그래도 유효하고 만료가 없다**를
    * 함께 말한다 — 앞엣것만 말하면 남겨 둬도 되는 것으로 읽는다.
@@ -1686,7 +1611,7 @@ export const en = {
   'agents.pat.legacyNote':
     'Agents now connect through their operator, so nothing uses these tokens — but they stay valid and never expire. '
     + 'It is safer to revoke them.',
-  'agents.pat.listFailed': 'The PAT list could not be read',
+  'agents.pat.listFailed': 'The old access tokens could not be read',
   'agents.pat.revoke': 'Revoke',
   'agents.pat.revokeAll': 'Revoke all ({n})',
   'agents.pat.revokeAllConfirm': 'Revoke all',
@@ -1696,22 +1621,21 @@ export const en = {
   'agents.pat.revokeAllTitle': { one: 'Revoke the old token?', other: 'Revoke {count} old tokens?' },
   'agents.pat.revokeCancel': 'Cancel',
   'agents.pat.revokeConfirm': 'Really revoke',
-  'agents.pat.revokeFailed': 'The PAT was not revoked',
+  'agents.pat.revokeFailed': 'The old access token was not revoked',
 
-  'agents.permissions.mentionAuto': 'auto — allow every tool on a mention turn',
+  'agents.permissions.mentionAuto': 'Allow everything without asking',
   /** 이 설정이 **안 걸리는 자리**를 말한다 — 없으면 사람은 터미널에서도 막힐 것으로 읽는다. */
-  'agents.permissions.mentionNote':
-    'When a person drives it from a terminal, the harness asks regardless of this setting.',
-  'agents.permissions.mentionReadonly': 'readonly — read only (for consulting)',
+  'agents.permissions.mentionNote': 'When a person drives it from a terminal, it asks regardless of this setting.',
+  'agents.permissions.mentionReadonly': 'Read only (for questions and answers)',
   /** 소유자가 보는 읽기 전용 값. **값을 감추지 않는다** — 감추면 자기 에이전트가 읽기 전용인지도 모른다. */
-  'agents.permissions.mentionReadOnlyValue': 'Mention permission: {value} (only an admin changes this)',
-  'agents.permissions.note': 'Who drives it, and what it may do.',
+  'agents.permissions.mentionReadOnlyValue': 'Using tools: {value} (only an admin changes this)',
+  'agents.permissions.note': 'Tool use and working folder.',
   'agents.permissions.ownerLabel': 'Owner',
-  'agents.permissions.ownerNone': 'None — cannot attach',
-  'agents.permissions.ownerNote': 'Only the owner can attach to this agent.',
+  'agents.permissions.ownerNone': 'None — nobody can drive it from a terminal',
+  'agents.permissions.ownerNote': 'Responsible for what this agent does. Only the owner can drive it from a terminal.',
   'agents.permissions.ownerReadOnly': 'Owner: @{handle}',
-  'agents.permissions.ownerReadOnlyNone': 'Owner: none — cannot attach',
-  'agents.permissions.title': 'Permissions',
+  'agents.permissions.ownerReadOnlyNone': 'Owner: none — nobody can drive it from a terminal',
+  'agents.permissions.title': 'What it can do on its own',
   /** 비우면 무엇이 되는지까지 말한다 — 비워도 되는 칸임이 그 문장에서만 읽힌다. */
   'agents.permissions.workingDirPlaceholder':
     '/Users/me/some-repo — empty makes a fresh empty directory for each thread',
@@ -1732,17 +1656,17 @@ export const en = {
   'agents.run.defaultsFailed': 'The defaults did not arrive — a new agent cannot be drafted',
   'agents.run.defaultsLoading': 'Loading the defaults…',
   'agents.run.defaultsNotAdmin': 'Only an admin can create an agent',
-  'agents.run.harnessDefault': 'harness default',
+  'agents.run.harnessDefault': 'Default',
   /** 아직 못 돌리는 harness. **`not supported` 가 아니다** — 없는 것은 harkroom 의 구현이다. */
   /** 계정 풀 표면이 없는 하네스. **`not supported` 가 아니다** — 그 하네스는 계정 하나로 돈다. */
   'agents.run.poolNotForHarness': 'This agent runs on {harness}, which has no account pools — it uses the single account that harness is logged into.',
   'agents.run.harnessOff': '{harness} (off)',
   'agents.model.custom': 'Enter a name…',
   'agents.model.listUnknown': 'Could not get this harness\'s model list from the operator running it — type the exact model name.',
-  'agents.run.note': 'What it runs on.',
-  'agents.run.title': 'Run',
+  'agents.run.note': 'Uses the connections from the top.',
+  'agents.run.title': 'AI connections',
   'agents.run.modelSection.title': 'Model',
-  'agents.run.modelSection.note': 'Pick the harness, then the model, then the effort.',
+  'agents.run.modelSection.note': 'New threads use this model.',
   /** 영어 값 그대로 — 사전으로 옮긴 것은 한국어 화면에서 "모델" 로 읽히게 하려는 것이다(designer #1059). */
   'agents.run.model': 'Model',
   // 에이전트 설정 폼 칸(i18n P3-b, 2026-10-10). aria-label 은 보이는 라벨과 같은 키다.
@@ -1761,8 +1685,8 @@ export const en = {
   'agents.shared.strictWhy': 'The instructions or run settings change too, so grants you gave may need approval again.',
   'agents.shared.ownerToo': 'The owner and "Receive shared instructions" can\'t change in one save. Revert one and save them separately.',
   'agents.shared.newer': 'Not saved: the shared instructions changed to revision {n} in the meantime. Your edits are kept. Check the new text and save again.',
-  'agents.run.aiConfig': 'AI configuration',
-  'agents.run.useDefaults': 'Use harness defaults',
+  'agents.run.aiConfig': 'Choose a model',
+  'agents.run.useDefaults': 'Default',
   'agents.run.customize': 'Customize for this agent',
   'agents.run.harness': 'Default harness',
   'agents.run.harnessOptionDefault': '{harness} (default)',
@@ -1910,107 +1834,87 @@ export const en = {
   'agents.run.poolChain.add': '+ Add pool',
   'agentTurns.poolFallback': '↓ Pool {n}',
   'agentTurns.poolFallbackTitle': 'Fell back to pool {n} because the pools above are used up',
-  'agents.permissions.mention': 'Mention permission',
-  'agents.permissions.workingDir': 'Working directory',
+  'agents.permissions.mention': 'Using tools',
+  'agents.permissions.workingDir': 'Working folder',
   'agents.model.nameAria': 'Model name',
-  'agents.run.effort': 'Effort',
+  'agents.run.effort': 'Thinking effort',
 
-  /**
-   * daemon 이 자기가 띄운 러너만 아는 것은 **한계 고백**이다. 앞 문장에 뭉치면 사람은
-   * 손으로 띄운 러너도 여기 나타날 것으로 읽고, 안 나타나면 앱이 고장 났다고 판단한다.
-   */
-  'agents.runner.daemonScope':
-    'The daemon {strongOnlyOwn}. A runner on another machine, or one you started by hand, is not '
-    + 'in that ledger and does not show up here — then only the fact that something is attached '
-    + 'to the server comes through as a reason, and this app starts its own runner anyway.',
-  'agents.runner.daemonScopeOnlyOwn': 'only knows the runners it started itself',
-  'agents.runner.factsHeading': 'Runner — what the daemon checked itself',
-  'agents.runner.heading': 'Runner (this app)',
-  /** `{label}` 은 `runnerStatusLabel` 이 낸다 — 이 사전이 상태 이름을 제 손으로 적지 않는다. */
-  'agents.runner.ownedNote':
-    'This app starts runners for the agents {strongOwn}. If a runner the {strongDaemon} is still '
-    + 'alive, it does not start another and shows it as ‘{label}’ — two runners on one agent split '
-    + 'its mentions between them.',
-  'agents.runner.ownedNoteDaemon': 'daemon already holds',
-  'agents.runner.ownedNoteOwn': 'I own',
 
-  'agents.stale.allCurrent': 'Every running runner matches the version of its operator.',
-  /**
-   * 이 머신의 오퍼레이터가 돌리는 러너 중 **그 오퍼레이터보다** 옛 번들인 것(판정 기준은
-   * 오퍼레이터다 — `runnerVersions.ts`). 오퍼레이터가 갱신된 뒤 adopted 로 남은 러너라,
-   * 재기동하면 오퍼레이터의 번들로 다시 뜬다.
-   */
-  'agents.stale.here': {
-    one: '{count} runner on this machine is on an older bundle than its operator — restart it to come back on the bundle of the operator.',
-    other: '{count} runners on this machine are on an older bundle than their operator — restart them to come back on the bundle of the operator.',
-  },
-  /**
-   * 뒤처진 러너가 **보이는데 이 버튼의 대상이 아닐 때.** `allCurrent` 를 그대로 쓰면
-   * 카드가 `· Outdated` 를 달고 있는 옆에서 "전부 이 번들이다"를 단정한다 — 그 어긋남이
-   * 사람을 비활성 버튼으로 보냈다. 어디서 눌러야 하는지까지 적는다. 복수형이 갈린다.
-   */
-  'agents.stale.elsewhere': {
-    one: 'Every runner this device started matches its operator. {count} outdated runner belongs to '
-      + 'another device and cannot be restarted from here — press it in the Harkroom on that device.',
-    other: 'Every runner this device started matches its operator. {count} outdated runners belong to '
-      + 'another device and cannot be restarted from here — press it in the Harkroom on that device.',
-  },
-  /**
-   * 재기동이 무엇을 안 하는지. **누르기 전에** 있어야 한다 — 진행 중인 턴이 끊기지
-   * 않는다는 것을 모르면 사람은 긴 턴이 도는 동안 이 버튼을 못 누른다.
-   */
-  'agents.stale.note': 'A restart {strong} — it comes back on the new bundle once the turn is done.',
-  'agents.stale.noteStrong': 'does not cut a turn that is in flight',
-  /** 오퍼레이터 목록을 못 읽으면 비교 기준이 없다 — **"전부 최신"은 확인하지 않은 것을 단정하는 말이다.** */
-  'agents.stale.unknownOperatorVersions': 'The operator list could not be read, so being outdated cannot be judged.',
-  /**
-   * 버전을 모르는 러너. **모르는 것을 뒤처졌다고 하지 않는다**(`runnerVersions.ts`) —
-   * 대신 값을 채우는 방법을 적는다. 복수형이 갈린다.
-   */
-  'agents.stale.unknownVersion': {
-    one: '{count} runner of unknown version — it was left out because being outdated cannot be judged. '
-      + 'Restart it once and its version shows from then on.',
-    other: '{count} runners of unknown version — they were left out because being outdated cannot be judged. '
-      + 'Restart them once and their versions show from then on.',
-  },
 
-  'agents.stop.acked':
-    'The runner picked the request up (stop {requestedAt} · acknowledged {ackedAt}). It finishes '
-    + 'the turn it was on and exits — whether it actually exited, Harkroom cannot know.',
-  /** 이미 읽어 간 뒤가 오히려 다시 켤 일이 생기는 자리다 — 그 뒤로는 자동 기동이 건너뛴다. */
-  'agents.stop.ackedResume': ' Press Start and it is back in the auto-start set from the next start.',
-  'agents.stop.heading': 'Start · stop the runner',
-  /**
-   * 버튼이 짧아진 만큼 **잃으면 안 되는 뉘앙스가 이 문단으로 왔다**(`#493`). 중지는 지금
-   * 끊는 것이 아니라 진행 중인 턴을 마친 뒤 스스로 물러나는 것이고, 실행은 **다음 기동**
-   * 에서 뜬다. 뒤엣것을 자르면 `#129` 가 금지한 거짓 신호(할 수 없는 일을 이름으로
-   * 약속하는 것)를 이름만 바꿔 되살리는 셈이 된다.
-   */
-  'agents.stop.note':
-    '{strongStop} does not cut the runner off now — the runner {strongFinish}. A turn is not cut '
-    + 'in the middle so that nobody loses the answer they are waiting for. While it is stopped this '
-    + 'agent {strongSkipped}. Press {strongStart} and it is back in the set, so {strongNextStart} — '
-    + 'it is not started here and now. Both are reversible at any time.',
-  'agents.stop.noteFinish': ' exits by itself after finishing the turn it is on',
-  'agents.stop.noteNextStart': 'the runner comes up on the next start',
-  'agents.stop.noteSkipped': ' is left out of auto-start',
-  'agents.stop.noteStart': 'Start',
-  'agents.stop.noteStop': 'Stop',
-  'agents.stop.notRequested': 'It is in the auto-start set — no stop has ever been asked for.',
-  /** **'멈췄다'고 쓰지 않는다** — 러너가 읽어 가지 않았으면 아무 일도 일어나지 않았다. */
-  'agents.stop.requested':
-    'Stop asked for ({requestedAt}) — the runner has not picked it up yet. If no runner is '
-    + 'attached, there is nobody to pick it up.',
-  'agents.stop.start': 'Start',
-  'agents.stop.startAction': 'Start the runner',
-  'agents.stop.startFailed': 'The stop request was not withdrawn',
+  // Agent state text, waiting band and things to fix (agent settings mock-up v7)
+  'agents.state.working': 'Working',
+  'agents.state.ready': 'Ready',
+  'agents.state.stopping': 'Finishing current work, then resting',
+  'agents.state.stopPending': 'Has not received the rest request yet',
+  'agents.state.restarting': 'Finishing current work, then restarting',
+  'agents.state.resting': 'Resting',
+  'agents.state.offline': 'Not connected',
+  'agents.state.unknown': 'Not confirmed',
+  'agents.halt.disabled': 'Disabled, with work still under way',
+  'agents.halt.disabledNote': 'It takes no new calls. To stop the current work, use Pause.',
+  'agents.halt.stopping': 'Rests once the current work is done',
+  'agents.halt.stoppingNote': 'Waits up to 10 minutes, then shuts it down if the work is still going. Requests from people while it rests pile up and start when you put it back to work.',
+  'agents.halt.restarting': 'Restarts once the current work is done',
+  'agents.halt.restartingNote': 'Waits up to 10 minutes, then shuts it down and restarts it if the work is still going. It comes back with the new settings.',
+  'agents.halt.pending': 'The rest request has not been received yet',
+  'agents.halt.pendingFor': 'The rest request has not been received yet · {count} min',
+  'agents.halt.pendingNote': 'Once received, it finishes the current work and rests. No need to press again.',
+  'agents.halt.pendingOffline': 'Harkroom on the device is closed or disconnected. The request is delivered as soon as it reconnects. No need to press again.',
+  'agents.halt.minutes': '{count} min so far',
+  'agents.halt.untitled': 'Untitled thread',
+  'agents.halt.hiddenThread': 'Working in a conversation you cannot see',
+  'agents.halt.openThread': 'Open thread',
+  'agents.halt.openDevices': 'View devices',
+  'agents.fix.heading': 'Needs fixing',
+  'agents.fix.noDevice': 'Cannot start new work — no device is set',
+  'agents.fix.deviceOffline': 'Cannot start new work — Harkroom on its device is closed or disconnected',
+  'agents.fix.refused': 'Cannot start new work — the device did not start this agent',
+  'agents.fix.noConnection': 'Cannot start new work — no AI connection is usable right now',
+  'agents.fix.oldTokens': '{count} old access tokens are still active',
+  'agents.fix.other': 'Something needs a look',
+  'agents.fix.oldVersion': 'Running an old version — restart it from ⋯ above to get the new one',
+  'agents.list.all': 'All',
+  'agents.list.create': 'New agent',
+  'agents.list.disabled': 'Disabled',
+  'agents.list.empty': 'No agents yet',
+  'agents.list.emptyNote': 'Create an agent, then call it with @name in a channel to give it work.',
+  'agents.list.failedNote': 'Your settings were not changed.',
+  'agents.list.find': 'Find by name',
+  'agents.list.fix.deviceOffline': 'device is off',
+  'agents.list.fix.noConnection': 'no usable AI connection',
+  'agents.list.fix.noDevice': 'no device',
+  'agents.list.fix.oldTokens': 'old access tokens',
+  'agents.list.fix.oldVersion': 'old version',
+  'agents.list.fix.refused': 'not started by its device',
+  'agents.list.loading': 'Loading agents',
+  'agents.list.more': 'Show {count} more',
+  'agents.list.noMatch': 'No agent matches “{query}”.',
+  'agents.list.noneInFilter': 'None right now.',
+  'agents.list.retry': 'Try again',
+  'agents.list.title': 'Agents',
+  'agents.list.workingOn': 'Working · {count} threads',
+  'agents.stale.title': 'Agents on an old version: {count}',
+  'agents.stale.note': '{names} — open the agent and restart it from ⋯ to get the new version. It waits up to 10 minutes for current work.',
+  'agents.fix.openRun': 'View in Model & connections',
+  'agents.fix.openPermissions': 'View in Permissions',
+  'agents.stop.start': 'Resume',
+  'agents.stop.startFailed': 'The agent was not resumed',
   'agents.restart.label': 'Restart',
-  'agents.restart.action': 'Restart the runner',
-  'agents.restart.sent': 'Restarting — the runner finishes its current turn, then comes back with the new settings.',
-  'agents.restart.failed': 'Could not restart — the agent may be stopped, unassigned, or its operator offline.',
-  'agents.stop.stop': 'Stop',
-  'agents.stop.stopAction': 'Stop the runner',
-  'agents.stop.stopFailed': 'The stop was not asked for',
+  'agents.restart.sent': 'It restarts with the new settings after its current work.',
+  'agents.restart.failed': 'Could not restart — the agent may be paused, have no device, or Harkroom may be off on its device.',
+  'agents.stop.stop': 'Pause',
+  'agents.stop.stopFailed': 'The agent was not paused',
+  'agents.stop.stopNote': 'Waits up to 10 minutes for current work, then turns it off. Calls from people while it is paused wait until you resume it.',
+  'agents.stop.startNote': 'Starts again with the calls that came in while it was paused.',
+  'agents.more.label': 'More actions',
+  'agents.more.photo': 'Change photo',
+  'agents.disable.open': 'Disable…',
+  'agents.disable.title': 'Disable {handle}?',
+  'agents.delete.open': 'Delete…',
+  'agents.delete.title': 'Delete {handle}?',
+  'agents.delete.irreversible': 'This cannot be undone',
+  'agents.recent.heading': 'Recent threads',
+  'agents.recent.empty': 'No recent threads you can see.',
 
   // ---------------------------------------------------------------------------
   // teams — **덩어리를 늘렸다. 새 영역을 열지 않았다.**
@@ -2837,10 +2741,10 @@ export const en = {
   'threadModel.staleDetail': "The agent's harness changed to {harness}, so this thread's preference is not used.",
   'threadModel.repick': "Choose again",
   'threadModel.rowLabel': "Model",
-  'execCred.title': "Credentials to use",
-  'execCred.desc': "This agent uses only the credentials in the list, top first — #1 is the default, and a thread runs on it unless it picks another. A turn that ran on a different row leaves a line in the thread.",
+  'execCred.title': 'Order of use',
+  'execCred.desc': 'Only the connections listed here are used, from the top. #1 is the default. If it moves to another one, the thread gets a line saying so.',
   'execCred.loading': "Loading credentials…",
-  'execCred.loadFailed': "Could not load credentials — the server may not have this feature enabled.",
+  'execCred.loadFailed': 'Could not load the AI connections. This feature may be off on the server.',
   'execCred.saveFailed': "Could not change it — only this agent's owner can edit.",
   'execCred.lane.title': "This device has its own API key setting",
   'execCred.lane.body': "Right now it runs with {baseUrl} · secret {secret} on this device only. Move it to the list to use it in the same ordered list as the other credentials.",
@@ -2885,7 +2789,6 @@ export const en = {
   'execCred.state.loggedOut': "Logged out",
   'execCred.state.notInstalled': "Not installed on any device",
   'execCred.why.harnessNotInstalled': "No device has this line's harness installed",
-  'execCred.harnessChip': "Runs with {harness}",
   'execKey.runHarness': "Harness to run",
   'execKey.runHarnessHint': "This key line runs with the harness you pick.",
   'execKey.runHarnessNew': "If the agent did not have that harness yet, it is added and secret grants wait to be confirmed again.",
@@ -2952,12 +2855,12 @@ export const en = {
   'execCred.removeAria': "Remove {name} from the list",
   'execCred.add': "Add",
   'execCred.addAria': "Add {name}",
-  'execCred.runBand': "This agent runs on {device} with {harness}",
-  'execCred.runBand.noDevice': "This agent runs with {harness} — no device assigned",
+  'execCred.runBand': 'Works on {device}',
+  'execCred.runBand.noDevice': 'No device is set for it to work on',
   'execCred.addTabs': "Credential kinds to add",
   'execCred.hidden.show': "{n} hidden — show",
   'execCred.hidden.hide': "Hide {n} for other harnesses",
-  'execCred.hidden.hint': "Lines that can't run with {harness} are hidden by default",
+  'execCred.hidden.hint': 'Connections this agent cannot use are hidden',
   'execCred.deviceGroup.assigned': "Assigned device",
   'execCred.others': "Credentials you can add",
   'execKey.add.open': "+ API key",
@@ -3153,6 +3056,8 @@ export const en = {
    * 이 문구가 서는 것은 사유를 못 받았을 때뿐이다 — 연결이 끊겼거나 응답이 오류 봉투가
    * 아닐 때다. 그래서 원인을 단정하지 않는다.
    */
+  /** 서버가 실패를 알렸을 때의 「무엇이」 — 연결 탓이 아니므로 연결을 확인하라고 하지 않는다. */
+  'composer.send.notSent': 'The message was not sent',
   'composer.send.failed': 'The message was not sent — check your connection and try again',
   /** 상한을 넘긴 채 누른 사람에게. 무엇을 하면 되는지까지 말한다. */
   'composer.send.tooLong': 'Too long by {over} characters — the limit is {max}',
@@ -3996,6 +3901,17 @@ export const en = {
   'cardUi.hint.chatOnce': 'Replying "approve" in this thread = [Merge just this once]',
   'cardUi.hint.mandateEnded': "This thread's mandate has ended — [Start a mandate on this thread and add] starts a new one",
   'cardUi.hint.threadClosed': "A mandate can't be started on this thread — only this once can be decided",
+  'mergeCard.request': "Permission request · {who}",
+  'mergeCard.reason': "Reason: {reason}",
+  'mergeCard.failedChecks': "Failed checks: {names}",
+  'mergeCard.ciTarget': "Ignore the CI failure and merge {repo} PR #{number} just this once · head {head}",
+  'mergeCard.target': "Merge {repo}",
+  'mergeCard.prompt': "Grant this permission?",
+  'mergeCard.promptCi': "Ignore the CI failure and merge just this once?",
+  'mergeCard.blocked.causeNotHuman': "Merging PR #{number} was blocked because a person didn't start this turn (cause_not_human)",
+  'mergeCard.blocked.ciNotGreen': "Merging PR #{number} was blocked because CI isn't green (ci_not_green)",
+  'mergeCard.blocked.noMandateLine': "Merging PR #{number} was blocked because the mandate has no matching merge line (no_mandate_line)",
+  'mergeCard.blocked.notGranted': "Merging PR #{number} was blocked because the agent doesn't have permission yet (not_granted)",
   'cardUi.status.grantedOnce': 'Allowed just this once',
   'cardUi.status.viaChat': 'in chat {time}',
   'cardUi.status.answeredText': 'Answered in text',
@@ -4756,6 +4672,9 @@ export const en = {
   'channel.header.searchTitle': 'Search this channel (⌘K searches everything)',
 
   'channel.pane.archived': 'This channel is archived',
+  /** 입력칸의 빈 글. `{target}` 은 `#채널`, `…Dm` 은 상대 이름 — 한국어 조사(에·에게)가 갈려 키가 둘이다. */
+  'channel.pane.composerPlaceholder': 'Message {target}',
+  'channel.pane.composerPlaceholderDm': 'Message {target}',
   'channel.pane.jumpToBottom': 'Latest messages',
   'channel.pane.jumpNew': 'New messages · {count}',
   'channel.pane.jumpAria': 'Jump to latest messages',
@@ -5056,6 +4975,7 @@ export const en = {
   'connect.gate.nameTaken': 'That name is already taken. Try another.',
   'connect.gate.atCapacity': 'The service is at capacity right now. Try again later.',
   'connect.gate.unreachableShort': 'Could not reach the provisioning service',
+  'connect.wrongCredentials': 'Wrong login ID or password.',
   'connect.serverUnreachable': 'Could not reach the server',
   'connect.title.create': 'Create a community',
   'connect.title.add': 'Sign in to another community',
@@ -5496,6 +5416,11 @@ export const en = {
   // 서버 오류 code → 사전(i18n P5 ②b, lib/errorText.ts). 뜻이 code 하나로 정해지는 것만 — not_found·forbidden·bad_request
   // 처럼 자리마다 뜻이 다른 code 는 넣지 않는다(서버 원문이 「무엇이」 를 말한다).
   'apiError.generic': 'The request did not go through.',
+  /** 서버가 까닭을 숨긴 실패(500). `{what}` 은 부른 자리가 아는 「무엇이 안 됐나」다. */
+  'apiError.internal': 'Something went wrong on the server. Try again in a moment.',
+  'apiError.internalWith': '{what} — something went wrong on the server. Try again in a moment.',
+  'apiError.invalid_invite': 'That invite token is wrong or already used.',
+  'apiError.already_bootstrapped': 'This workspace already has a person\'s account.',
   'apiError.handle_taken': 'That handle is already taken.',
   'apiError.name_taken': 'That name is already taken.',
   'apiError.channel_archived': 'This channel is archived — it\'s read-only.',
@@ -5675,7 +5600,7 @@ export const en = {
   'rail.community.add': 'Add community',
   'rail.community.manage': 'Manage communities…',
   /** 타일 이름 뒤에 다른 커뮤니티의 수를 붙인다 — `{tile}` 은 위 `rail.community.tile` 문장이다. */
-  'rail.community.tileOthers': '{tile}, {count} waiting for you in other communities',
+  'rail.community.tileOthers': { one: '{tile}, {count} unread mention or DM in other communities', other: '{tile}, {count} unread mentions and DMs in other communities' },
   'rail.me.menu': 'Your account menu',
   'rail.me.menuFor': '{handle} — your account menu',
   'rail.me.profile': 'Your profile',
@@ -5685,15 +5610,8 @@ export const en = {
   'rail.nav.label': 'Main navigation',
   /** 이름 뒤에 붙는 조각 — `{name}` 은 칸 이름(`Home`·`Saved`)이다. */
   'rail.cell.withCount': '{name} — {count}',
-  /**
-   * **안 읽음이 아니라 나를 막는 것**만 센다(문서).
-   *
-   * **복수형이 아니다.** `1 waiting for you` 와 `2 waiting for you` 가 같은 글자다 —
-   * `waiting` 은 여기서 분사이지 세는 명사가 아니라 영어도 안 갈린다(`composer.schedule
-   * .summary` 의 `{count} scheduled` 가 같은 판단이고, 그 옆의 `{count} attachment(s)` 가
-   * 갈리는 것은 **명사를 세기 때문**이다).
-   */
-  'rail.cell.blocking': '{count} waiting for you',
+  /** 실제로 세는 것(`unreadMentionCount`)을 말한다 — 안 읽은 멘션·DM. 「나를 기다리는 것」은 My turn 배지의 말이다. */
+  'rail.cell.unreadMentions': { one: '{count} unread mention or DM', other: '{count} unread mentions and DMs' },
   /** 배지로 안 그리고 이름에만 싣는 수치다. 위와 같은 이유로 복수형이 아니다. */
   'rail.cell.saved': '{count} saved',
   /**
@@ -5852,48 +5770,20 @@ export const en = {
   'operators.codeNextStep': 'Run this on the machine within five minutes. It asks for a name and keeps its own token.',
 
   /** 에이전트 상세의 배정(스펙 §3). 배정이 곧 "어디서 돌리나"다 — 앱은 러너를 띄우지 않는다. */
-  'agents.harnessModels.heading': "Default model per harness",
-  'agents.harnessModels.note': "The model and effort this agent uses when it runs on that harness. Which harness it runs on comes from its pool and key lines. Leave blank to use that harness’s default.",
-  'agents.harnessModels.primary': "{model} · {effort} — change it above",
-  'agents.harnessModels.primaryDefault': "harness default — change it above",
-  'agents.harnessModels.primaryAria': "Default harness",
-  'agents.harnessModels.harnessDefault': "harness default",
-  'agents.harnessModels.saved': "Saved",
-  'agents.harnessModels.model': "{harness} default model",
-  'agents.harnessModels.effort': "{harness} default effort",
-  'agents.harnessModels.save': "Save",
-  'agents.harnessModels.saveFailed': "Couldn’t save: {reason}",
-  'agents.pickable.heading': "Models other agents can pick",
-  'agents.pickable.note': "When another agent calls this one, it can pick the model and effort for that thread only from this list. Empty means it can’t pick. Models people set on a thread aren’t limited by this list.",
-  'agents.pickable.loading': "Loading…",
-  'agents.pickable.loadFailed': "Couldn’t load the list. Saving would overwrite it, so reopen this page first.",
-  'agents.pickable.empty': "None yet — other agents can’t pick this agent’s model.",
-  'agents.pickable.effortLabel': "Allow effort {effort} for {model}",
-  'agents.pickable.noEffort': "effort can’t be picked (uses the setting)",
-  'agents.pickable.remove': "Remove {model}",
-  'agents.pickable.removeShort': "Remove",
-  'agents.pickable.add': "Add",
-  'agents.pickable.save': "Save list",
-  'agents.pickable.saveFailed': "Couldn’t save: {reason}",
-  'agents.pickable.outsideTitle': "Agent picks outside the list",
-  'agents.pickable.outsideAsk': "{n} threads still have an agent-picked model outside this list, and keep running on it. Clear them? (Models set by people are left alone.)",
-  'agents.pickable.keep': "Keep them",
-  'agents.pickable.clear': "Clear",
-  'agents.pickable.cleared': "Cleared the agent pick in {n} threads. They use the default from the next turn.",
-  'agents.scope.heading': 'Who can call it, what it holds',
+  'agents.scope.heading': 'Who can call it',
   'agents.scope.summaryInvokers': '{count} on the list',
   'agents.scope.summaryDelegates': '{count} delegate callers',
   'agents.scope.summaryMcp': '{count} MCP',
-  'agents.scope.note': 'Saved on change. Personal credentials require owner-only calls, and a scope can only narrow.',
-  'agents.scope.invoke': 'Who can call this agent',
+  'agents.scope.note': 'Saved on change. An agent that uses the owner’s personal accounts can only be called by the owner.',
+  'agents.scope.invoke': 'Who can call it',
   'agents.scope.invoke.community': 'Anyone in the community',
   'agents.scope.invoke.channel': 'Members of the channel it is called in',
   'agents.scope.invoke.list': 'Only the people listed below',
   'agents.scope.invoke.owner': 'Only the owner',
-  'agents.scope.credential': 'Credentials it runs with',
-  'agents.scope.credential.none': 'No credentials',
-  'agents.scope.credential.community': 'Shared community credentials',
-  'agents.scope.credential.personal': 'The owner\u2019s personal credentials',
+  'agents.scope.credential': 'Accounts it uses',
+  'agents.scope.credential.none': 'No accounts',
+  'agents.scope.credential.community': 'Shared community accounts',
+  'agents.scope.credential.personal': 'The owner’s personal accounts',
   'agents.scope.invokers': 'Allowed callers',
   'agents.scope.invokersNone': 'Nobody yet — only the owner can call it until someone is added.',
   'agents.scope.addInvoker': 'Add',
@@ -5902,8 +5792,8 @@ export const en = {
   'agents.scope.trustSiblings': 'My other owner-only agents can call this agent',
   'agents.scope.trustSiblingsOn': 'On — your owner-only agents can call this agent without a list. Public agents and other people\'s agents still cannot.',
   'agents.scope.trustSiblingsOff': 'Off — only agents in the list below can call it. Turn off to keep agents that read outside input from waking this one.',
-  'agents.scope.delegates': 'Agents that can call it for you',
-  'agents.scope.delegatesNote': 'Your own agents that may call this owner-only agent — for example a manager agent. Each must also be owner-only, or anyone could use it to reach this one.',
+  'agents.scope.delegates': 'Agents that can call it',
+  'agents.scope.delegatesNote': 'They may call this owner-only agent for you. Each of them must be owner-only too.',
   'agents.scope.delegatesNone': 'None — only you can call it.',
   'agents.scope.addDelegate': 'Add an agent that can call it',
   'agents.scope.removeDelegate': 'Remove @{handle}',
@@ -5911,7 +5801,7 @@ export const en = {
   'agents.scope.noDelegateCandidates': 'No eligible agents (yours, owner-only)',
   'agents.scope.errDelegate': 'That agent can’t be added: it must be yours and owner-only too.',
   'agents.mcp.add': '+ Add',
-  'agents.mcp.none': 'No MCP servers yet — press + Add to set one up here.',
+  'agents.mcp.none': 'No external tools yet. Press + Add to set one up here.',
   'agents.mcp.auth.ok': 'signed in',
   'agents.mcp.auth.rejectedNote': 'An agent turn was refused by this MCP server (HTTP 401), and a freshly refreshed token was refused too. Agent turns cannot use this MCP until you sign in again.',
   'agents.mcp.auth.pending': 'waiting for sign-in in the browser',
@@ -5928,8 +5818,8 @@ export const en = {
   'agents.mcp.where.here': 'runs on this Mac',
   'agents.mcp.where.remote': 'runs on {host}',
   'agents.mcp.where.remoteTag': 'remote',
-  'agents.mcp.where.none': 'not assigned to an operator yet',
-  'agents.mcp.where.otherOperator': 'another operator',
+  'agents.mcp.where.none': 'no device to run on yet',
+  'agents.mcp.where.otherOperator': 'another device',
   'agents.mcp.missingHere': 'not defined on this Mac',
   'agents.mcp.missingOnHere': 'not defined on this Mac — this agent won\'t start like this',
   'agents.mcp.linkAdd': 'Add in Integrations →',
@@ -5947,7 +5837,7 @@ export const en = {
   'agents.mcp.missingRemote': 'not defined on {host}',
   'agents.mcp.warnMissingRemote': '{host} has no {name} definition. This agent won\'t start until it\'s added on that host.',
   'agents.mcp.remoteHint': '{host}\'s definitions and sign-ins can\'t be changed from here yet — change them on that host.',
-  'agents.mcp.unassignedHint': 'Once assigned, this shows whether that operator has the definition.',
+  'agents.mcp.unassignedHint': 'Once you choose a device, this shows whether it has the definition.',
   'agents.mcp.warnNoDefinitionHere': '{name} isn\'t defined on this Mac — this agent won\'t start until you add it in Integrations.',
   'agents.mcp.warnNoDefinitionRemote': 'If {host} has no {name} definition, this agent won\'t start until it\'s added on that host.',
   'agents.mcp.restartNow': 'Restart now',
@@ -5962,7 +5852,7 @@ export const en = {
   'agents.mcp.restartNeeded': 'Saved. It takes effect the next time the runner starts. If the server needs sign-in, the agent will report it as needing authentication.',
   'agents.mcp.errNotPrivileged': 'Registering a new MCP name needs the agent.privileged permission. Ask an admin to register it.',
   'agents.mcp.errUrl': 'Enter an http(s) URL.',
-  'agents.scope.mcp': 'MCP servers',
+  'agents.scope.mcp': 'External tools',
   'agents.scope.mcpLoading': 'Reading the registry…',
   'agents.scope.mcpListFailed': 'The MCP registry could not be read',
   'agents.scope.errInvariant': 'Personal credentials go together with owner-only calls: set both, and a personal MCP server needs personal credentials.',
@@ -6133,7 +6023,11 @@ export const en = {
   'agents.grants.secretCreateRevokeDetail': 'Secrets it already created stay (remove or revoke them in Settings › Secrets & APIs).',
   'apiGrant.kindSecret': 'Create secrets',
   'apiGrant.kindTool': 'Allow commands',
-  'toolAllow.heading': 'Allowed commands',
+  'toolAllow.expired': 'Expired permissions: {count} — no longer in use',
+  'toolAllow.expiredShow': 'Show',
+  'toolAllow.expiredHide': 'Hide',
+  'toolAllow.expiredClear': 'Clear expired records',
+  'toolAllow.heading': 'Commands allowed ahead of time',
   'toolAllow.uncappedWarning': 'Has a risk warning but no expiry. Shorten it with [Make it 30 days] or revoke it.',
   'toolAllow.band': 'If this agent should run some commands without a permission card, you can allow them ahead of time (per channel, 30 days by default).',
   'toolAllow.bandOpen': 'Allow commands',
@@ -6441,8 +6335,8 @@ export const en = {
   'secrets.errNotAssigned': 'That agent is not assigned to an operator. Assign it first, or choose "Any operator".',
   'secrets.errForbidden': 'You cannot do that for this secret.',
   'secrets.errFailed': 'Failed: {reason}',
-  'agents.grants.heading': 'Merge, API & command access',
-  'agents.grants.note': 'Repositories where this agent may read PR status or merge pull requests, APIs it may call, and commands allowed ahead of time. A grant is the approval — it is not asked again at use time; a merge result is posted as one line in that thread. Only the owner grants; admins can revoke.',
+  'agents.grants.heading': 'API calls, PR merges and commands',
+  'agents.grants.note': 'It does not ask again for what you allow here. Merge results leave one line in the thread. Only the owner can allow.',
   'agents.grants.loading': 'Loading…',
   'agents.grants.listFailed': 'The grants could not be read',
   'agents.grants.none': 'No repository access. The agent neither reads PR status nor merges.',
@@ -6684,7 +6578,7 @@ export const en = {
   'agents.devices.mergeOwner': "This device's gh lines. Change them with [Switch account] on a permission card.",
   'agents.devices.mergeForeign': "Only scopes and reach are shown. Only the device owner can change its gh lines.",
   'agents.devices.mergeNone': "This device has not reported gh lines yet.",
-  'agents.assignment.heading': 'Where it runs',
+  'agents.assignment.heading': 'Device',
   'agents.local.heading': 'This machine',
   'agents.local.loading': 'Reading the local operator config…',
   'agents.local.listFailed': 'The local operator config could not be read',
@@ -6698,12 +6592,12 @@ export const en = {
   'agents.local.removed': 'Removed from this machine\u2019s operator',
   'agents.local.failed': 'Not saved: {reason}',
   'agents.local.note': 'An operator only runs agents listed in its own config. Assigning above is the other half.',
-  'agents.assignment.label': 'Assign an operator',
-  'agents.assignment.none': 'Not assigned — no operator will start a runner for this agent.',
+  'agents.assignment.label': 'Device to run on',
+  'agents.assignment.none': 'No device to run on — it cannot start work when called.',
   'agents.assignment.current': 'Runs on {name}',
   'agents.assignment.currentOffline': 'Runs on {name} — currently disconnected, so no runner is up',
   'agents.assignment.unknownOperator': 'an operator you cannot see',
-  'agents.assignment.pick': 'Choose an operator…',
+  'agents.assignment.pick': 'Choose a device…',
   'agents.assignment.unassign': 'Unassign',
   'agents.assignment.noOperators': 'No operator is registered yet — register one under Operators first.',
   'agents.assignment.failed': 'The assignment was not saved: {reason}',

@@ -326,6 +326,7 @@ export function OperatorsSettings({ onOpenSection }: {
             <OperatorDeviceLines
               operatorId={op.id}
               rows={lines}
+              extraOn={extraOn}
               onDelete={(row) => { setDeleteLineError(null); setConfirmingLine(row); }}
             />
           )}
@@ -440,13 +441,16 @@ function deviceLineLabel(row: ExecCredentialRow, t: ReturnType<typeof useT>): st
 }
 
 /** 오퍼레이터 카드 아래 칸 — 그 기기의 풀·로그인 줄과 [삭제], 풀 만드는 법 한 줄. */
-function OperatorDeviceLines({ operatorId, rows, onDelete }: {
+function OperatorDeviceLines({ operatorId, rows, extraOn, onDelete }: {
   operatorId: string;
   rows: ExecCredentialRow[];
+  /** 이 서버가 덜 쓰는 하네스를 열어 두었는가 — 꺼졌으면 그 하네스의 줄은 세우지 않는다(위 능력 줄과 같은 규칙). */
+  extraOn: boolean;
   onDelete: (row: ExecCredentialRow) => void;
 }) {
   const t = useT();
-  const mine = deviceLines(rows, operatorId);
+  const mine = deviceLines(rows, operatorId)
+    .filter((r) => r.harnesses.length === 0 || r.harnesses.some((h) => harnessOpen(h, extraOn)));
   return (
     <div className="mt-2 border-t border-border pt-2" data-testid={`operator-lines-${operatorId}`}>
       <div className="text-meta font-medium text-fg-muted">{t('operators.lines.heading')}</div>

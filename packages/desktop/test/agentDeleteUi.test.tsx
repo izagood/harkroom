@@ -48,6 +48,11 @@ const openDetail = async (handle: string) => {
   fireEvent.click(await screen.findByTestId(`agent-card-${handle}`));
 };
 
+const askDelete = () => {
+  fireEvent.click(screen.getByTestId('agent-more'));
+  fireEvent.click(screen.getByRole('menuitem', { name: '삭제…' }));
+};
+
 describe('#836 삭제 컨트롤', () => {
   // 비활성화와 같은 문(admin)을 쓴다. 눌러도 403 인 버튼은 거짓 신호이므로 **부재**여야 한다.
   it('admin 이 아니면 아예 렌더되지 않는다', async () => {
@@ -55,28 +60,28 @@ describe('#836 삭제 컨트롤', () => {
     fakeController([agent('rusalka')]);
     await openDetail('rusalka');
 
-    expect(screen.queryByTestId('agent-delete')).toBeNull();
+    expect(screen.queryByTestId('agent-more')).toBeNull();
   });
 
   it('첫 클릭은 요청을 보내지 않고 확인 단계를 띄운다', async () => {
     const c = fakeController([agent('rusalka')]);
     await openDetail('rusalka');
 
-    fireEvent.click(screen.getByTestId('agent-delete'));
+    askDelete();
 
     expect(c.deleteAgent).not.toHaveBeenCalled();
     // 확인 단계는 **두 사실**을 다 말해야 한다: 되돌릴 수 없다는 것과, 그래도 메시지는
     // 남는다는 것. 뒤엣것이 없으면 지워야 할 때 못 지운다.
-    const box = screen.getByTestId('agent-delete-confirm').closest('div')!.parentElement!;
+    const box = screen.getByTestId('agent-delete-dialog');
     expect(box.textContent).toContain('되돌릴 수 없다');
-    expect(box.textContent).toContain('메시지는 채널에 그대로 남는다');
+    expect(box.textContent).toContain('쓴 글은 채널에 남는다');
   });
 
   /** 이 화면의 다른 위험(비활성화)은 버튼 하나 더 누르면 된다. 삭제는 그래서는 안 된다. */
   it('handle 을 그대로 쳐야 확인 버튼이 선다', async () => {
     const c = fakeController([agent('rusalka')]);
     await openDetail('rusalka');
-    fireEvent.click(screen.getByTestId('agent-delete'));
+    askDelete();
 
     const confirm = screen.getByTestId('agent-delete-confirm') as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
@@ -95,7 +100,7 @@ describe('#836 삭제 컨트롤', () => {
   it('지우면 격자로 돌아가고 목록에서 사라진다', async () => {
     fakeController([agent('rusalka'), agent('other')]);
     await openDetail('rusalka');
-    fireEvent.click(screen.getByTestId('agent-delete'));
+    askDelete();
     fireEvent.change(screen.getByTestId('agent-delete-confirm-input'), { target: { value: 'rusalka' } });
     fireEvent.click(screen.getByTestId('agent-delete-confirm'));
 

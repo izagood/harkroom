@@ -1,5 +1,5 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from '../lib/memoryCleanupSettings';
-import type { AccountStatus, AvatarSourceMeta, AddTeamToChannelResult, AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, AgentView, ThreadAgentModelView, ThreadPlanView, AgentTeamMemberRow, AgentTeamRow, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, MessageRow, NotifyLevel, SavedMessageRow, WsServerEvent, WorkspaceSkillView } from '@harkroom/shared';
+import type { AccountStatus, AvatarSourceMeta, AddTeamToChannelResult, AgentModelOptions, AgentModelPick, AgentView, ThreadAgentModelView, ThreadPlanView, AgentTeamMemberRow, AgentTeamRow, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, MessageRow, NotifyLevel, SavedMessageRow, WsServerEvent, WorkspaceSkillView } from '@harkroom/shared';
 import { endSession } from '../lib/sessionEnd';
 import type { HoldFailure } from '../lib/askHold';
 import { clearPlanOpenKeys } from '../lib/threadPlan';
@@ -3103,6 +3103,10 @@ export class Controller {
   }
 
   /** #129: 러너 종료 요청. 실패를 삼키지 않는다 — 요청이 갔는지 화면이 말해야 한다. */
+  listAgentStates(connections = false) { return this.api.listAgentStates(connections); }
+  getAgentActivity(agentId: string) { return this.api.getAgentActivity(agentId); }
+  clearExpiredToolGrants(accountId: string) { return this.api.clearExpiredToolGrants(accountId); }
+
   requestAgentStop(agentId: string): Promise<import('@harkroom/shared').AgentView> {
     return this.api.requestAgentStop(agentId);
   }
@@ -3386,17 +3390,8 @@ export class Controller {
   agentModelOptions(agentId: string): Promise<AgentModelOptions> {
     return this.api.agentModelOptions(agentId);
   }
-  setAgentPickableModels(agentId: string, models: AgentPickableModel[], clearOutside = false): Promise<AgentPickableSaved> {
-    return this.api.setAgentPickableModels(agentId, models, clearOutside);
-  }
   agentHarnesses(agentId: string): Promise<string[]> {
     return this.api.agentHarnesses(agentId);
-  }
-  agentHarnessModels(agentId: string) {
-    return this.api.agentHarnessModels(agentId);
-  }
-  setAgentHarnessModel(agentId: string, harness: string, model: string | null, effort: string | null) {
-    return this.api.setAgentHarnessModel(agentId, harness, model, effort);
   }
 
   /** 스레드 계획판을 받아 둔다(P4). 실패는 던진다 — 삼킬지는 부르는 쪽이 정한다. */

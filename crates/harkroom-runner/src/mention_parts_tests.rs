@@ -956,10 +956,9 @@ fn prepare_syncs_skills_and_drops_tool_grants_on_lane() {
         };
         assert_eq!(link("tool-skill").exists(), !lane, "lane={lane}");
         let plain = std::fs::read_to_string(link("plain-skill")).unwrap();
-        assert_eq!(
+        assert!(
             plain.starts_with("---\nname: plain-skill\n"),
-            lane,
-            "lane 턴만 이름 머리를 붙인다: {plain}"
+            "모든 턴에 이름 머리를 붙인다(lane={lane}): {plain}"
         );
         assert!(
             !ws.join(".claude").join("settings.json").exists(),
@@ -1433,4 +1432,43 @@ fn pool_login_rejection_marks_the_account_as_credential() {
         assert_eq!(other.attempt_end(), AttemptEnd::OtherErr, "{h:?}");
         assert!(other.account_failure().is_none(), "{h:?}");
     }
+}
+
+/// 성공한 턴 뒤에 이 턴의 스킬 호출을 이 시도의 계정 폴더 기록에서 읽어 보고한다. 보고 실패는 턴을 실패로 만들지 않고,
+/// 턴 뒤 IO 가 실패했거나 부른 스킬이 없으면 보고하지 않는다.
+#[test]
+fn after_reports_skill_uses_of_a_successful_turn() {
+    use std::sync::Mutex;
+    let w = world("skilluse");
+    let store = SessionStore::new(w.root.join("s.json"));
+    let stale = w.root.join("stale");
+    let acct_dir = w.root.join("acct");
+    let proj = acct_dir.join("projects").join("-p");
+    std::fs::create_dir_all(&proj).unwrap();
+    let line = json!({"type": "assistant", "timestamp": "2026-10-09T11:00:00Z", "message": {"content": [
+        {"type": "tool_use", "id": "x", "name": "Skill", "input": {"skill": "deploy"}}]}});
+    std::fs::write(proj.join("s1.jsonl"), line.to_string()).unwrap();
+    std::fs::write(proj.join("s2.jsonl"), "{}").unwrap();
+    let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let run = |session: &str, after_ok: bool, report_ok: bool| {
+        let mut p = parts(&w, &store, &stale, false);
+        p.after = Box::new(move |_, _| if after_ok { Ok(()) } else { Err("x".into()) });
+        let s = Arc::clone(&seen);
+        p.record_skill_use = Some(Box::new(move |slugs| {
+            s.lock().unwrap().push(slugs.to_vec());
+            if report_ok { Ok(()) } else { Err("503".into()) }
+        }));
+        p.last_ctx = Some(LoopCtx {
+            session_id: Some(session.into()),
+            claude_config_dir: Some(acct_dir.clone()),
+            ..LoopCtx::default()
+        });
+        let res = p.after(&TurnSecrets::build("pat", &[], None));
+        (res.is_ok(), std::mem::take(&mut *seen.lock().unwrap()))
+    };
+    let deploy = vec![vec!["deploy".to_string()]];
+    assert_eq!(run("s1", true, true), (true, deploy.clone()));
+    assert_eq!(run("s1", true, false), (true, deploy), "보고 실패");
+    assert_eq!(run("s1", false, true), (false, vec![]), "실패한 턴");
+    assert_eq!(run("s2", true, true), (true, vec![]), "부른 스킬 없음");
 }

@@ -501,6 +501,12 @@ fn check_body(m: &Map<String, Value>) -> Result<(), Refusal> {
     Ok(())
 }
 
+fn shared_revision(m: &Map<String, Value>) -> Option<i64> {
+    m.get("sharedInstructionsRevision")?
+        .as_i64()
+        .filter(|n| *n >= 0)
+}
+
 /// TS PATCH 본문 zod — `handle`·`displayName`·`disabled` 는 선택, 나머지는 `configFields` 와 MCP·불리언 칸.
 fn check_patch(m: &Map<String, Value>) -> Result<(), &'static str> {
     let z = |r: Result<(), Refusal>| match r {
@@ -550,15 +556,35 @@ fn check_patch(m: &Map<String, Value>) -> Result<(), &'static str> {
         "requiresMacos",
         "chromeEnabled",
         "userDecide",
+        "sharedInstructions",
     ] {
         if m.get(k).is_some_and(|v| !v.is_boolean()) {
             return Err(k);
         }
     }
+    // 받기를 바꾸면 그 사람이 전문을 읽은 판을 같이 보낸다.
+    if m.contains_key("sharedInstructions") && shared_revision(m).is_none() {
+        return Err("sharedInstructionsRevision");
+    }
+    // 받기는 주인이 읽고 정한다 — 주인을 바꾸는 저장에 함께 실을 수 없다.
+    if m.contains_key("sharedInstructions") && m.contains_key("ownerAccountId") {
+        return Err("sharedInstructions");
+    }
     Ok(())
 }
 
 const ADMIN_ONLY_FIELDS: &[&str] = &["ownerAccountId", "disabled", "mentionPermission"];
+
+/// 소유자 칸을 **바꾸는** 요청은 지금 소유자 본인만 낸다. 같은 값을 다시 보내는 것은 바꾸기가 아니다.
+/// `current` 는 지금 소유자(없으면 `None`), `requested` 는 PATCH 본문의 `ownerAccountId` 값.
+fn owner_change_allowed(me_id: &str, current: Option<&str>, requested: &Value) -> bool {
+    let same = match (current, requested) {
+        (None, Value::Null) => true,
+        (Some(c), Value::String(r)) => c.eq_ignore_ascii_case(r),
+        _ => false,
+    };
+    same || current == Some(me_id)
+}
 
 /// 이 칸이 하나라도 있으면 PATCH 성공 길은 TS 로 넘긴다 — 이름 바꾸기(409·감사·WS 이벤트), 끄기(PAT 회수·
 /// 감사·`agent_disabled` grant 정지)가 아직 Rust 에 없다. 이름 바꾸기·스코프·MCP 판정, 정의 변경 grant 정지는 Rust 가 한다.
@@ -575,6 +601,7 @@ const AUDITED_FIELDS: &[(&str, bool)] = &[
     ("chromeEnabled", false),
     ("userDecide", false),
     ("codexSandbox", false),
+    ("sharedInstructions", false),
 ];
 
 /// TS `diffAudited(before, after)` — 값이 바뀐 감사 칸만. `changed` 칸은 원문을 남기지 않는다.
@@ -752,6 +779,19 @@ async fn patch_native(
             }
         }
     }
+    // 받기 칸의 권한과 판은 다른 칸을 쓰기 **앞에** 한 번 본다 — 아니면 아무것도 바꾸지 않고 돌려보낸다(쓸 때 잠금 안에서 다시 본다).
+    if let Some(on) = m.get("sharedInstructions").and_then(Value::as_bool) {
+        use super::shared_instructions as si;
+        if !si::may_receive(me, bv["ownerAccountId"].as_str(), on) {
+            return si::owner_required();
+        }
+        let cur = async { si::current(&mut *write.acquire().await?).await }.await;
+        match cur {
+            Ok(c) if Some(si::revision_of(&c)) == shared_revision(m) => {}
+            Ok(c) => return si::revision_conflict(c),
+            Err(e) => return crate::directory::internal(e),
+        }
+    }
     let r: Result<(), sqlx::Error> = async {
         if let Some(names) = &names {
             sqlx::query("delete from agent_mcp_server where agent_id = $1::uuid and not (name = any($2::text[]))")
@@ -891,8 +931,28 @@ async fn patch_native(
     {
         return crate::directory::internal(e);
     }
-    if let Err(e) = upsert_config(write, id, m).await {
-        return crate::directory::internal(e);
+    let ip = crate::writes_settings::ip_of(parts, &st.trust);
+    // 받기와 지시문을 함께 저장하는 요청은 정지·감사까지 한 트랜잭션이다. 정지한 정의 칸을 돌려받아 아래에서 두 번 하지 않는다.
+    let mut handled: Vec<&'static str> = Vec::new();
+    if let Some(on) = m.get("sharedInstructions").and_then(Value::as_bool) {
+        let who = super::shared_instructions_apply::Actor {
+            me,
+            ip: ip.as_deref(),
+        };
+        match save_with_receive(write, who, human_session, id, m, &bv, on).await {
+            Ok(Ok(f)) => handled = f,
+            Ok(Err(r)) => return r,
+            Err(e) => return crate::directory::internal(e),
+        }
+    } else {
+        let r = if m.contains_key("ownerAccountId") {
+            save_with_owner(write, id, m).await
+        } else {
+            upsert_config(write, id, m).await
+        };
+        if let Err(e) = r {
+            return crate::directory::internal(e);
+        }
     }
     let updated = match super::operator_stop::agent_view(write, id).await {
         Ok(Some((v, _))) => v,
@@ -901,9 +961,8 @@ async fn patch_native(
     };
     let b: Value = serde_json::from_str(&before).unwrap_or(Value::Null);
     let a: Value = serde_json::from_str(&updated).unwrap_or(Value::Null);
-    let ip = crate::writes_settings::ip_of(parts, &st.trust);
     let defn = definition_changed(&b, &a);
-    if !defn.is_empty() {
+    if defn.iter().any(|f| !handled.contains(f)) {
         // K3 — 비밀 주인이 사람 세션으로 자기 에이전트를 고치면 「키 넣기」 부여는 남긴다. 남(관리자 등)이 고치거나
         // 주인 칸이 바뀌면 지금처럼 전부 정지한다. 스위치가 꺼져 있으면 옛 규칙이다.
         use super::exec_key_guard as guard;
@@ -995,6 +1054,101 @@ async fn patch_native(
     json_200(updated)
 }
 
+/// 받기(`sharedInstructions`)와 설정 칸을 **한 트랜잭션**으로 쓴다 — 옛 규칙 빼기와 받기 켜기를 함께 저장해도 규칙이 두 번 실리거나
+/// 빠지는 때가 없다. 정의 칸(지시문 등)이 함께 바뀌면 원래의 엄격한 정지 규칙이고, 받기만 바뀌면 바꾼 사람의 비밀은 남긴다.
+/// 돌려주는 것은 여기서 정지까지 마친 정의 칸이다.
+async fn save_with_receive(
+    write: &PgPool,
+    who: super::shared_instructions_apply::Actor<'_>,
+    human_session: bool,
+    id: &str,
+    m: &Map<String, Value>,
+    before: &Value,
+    on: bool,
+) -> sqlx::Result<Result<Vec<&'static str>, Response>> {
+    use super::exec_key_guard as guard;
+    use super::shared_instructions as si;
+    use super::shared_instructions_apply as ap;
+    let mut tx = write.begin().await?;
+    sqlx::query(si::LOCK_SQL).execute(&mut *tx).await?;
+    let cur = si::current(&mut tx).await?;
+    if Some(si::revision_of(&cur)) != shared_revision(m) {
+        return Ok(Err(si::revision_conflict(cur)));
+    }
+    let revision = si::revision_of(&cur);
+    let body = cur["body"].as_str().unwrap_or_default();
+    let want = std::collections::BTreeMap::from([(id.to_lowercase(), on)]);
+    let change = ap::Change::Receive(&want);
+    let rows = ap::plan(
+        &mut tx,
+        &who.me.id,
+        cur["authorId"].as_str(),
+        body,
+        body,
+        &change,
+    )
+    .await?;
+    // 앞에서 본 뒤에 주인이 바뀌었을 수 있다.
+    if let Err(r) = si::may_switch(who.me, &rows, &want) {
+        return Ok(Err(r));
+    }
+    // 이 요청이 실제로 바꾸는 정의 칸(주인은 받기와 함께 바꿀 수 없다 — `check_patch`).
+    let mut after = before.clone();
+    for k in ["instructions", "harness", "workingDir", "mcpServers"] {
+        if let Some(v) = m.get(k) {
+            after[k] = v.clone();
+        }
+    }
+    let defn = definition_changed(before, &after);
+    upsert_config(&mut *tx, id, m).await?;
+    if defn.is_empty() {
+        ap::apply(&mut tx, who, revision, &rows, &change).await?;
+    } else {
+        ap::write_settings(&mut tx, &rows, &change).await?;
+        let q = if guard::keeps_entered(guard::enabled(), human_session, &defn) {
+            sqlx::query(guard::SUSPEND_KEEP_ENTERED_SQL)
+                .bind(id)
+                .bind("definition_changed")
+                .bind(&who.me.id)
+        } else {
+            sqlx::query(
+                "update secret_grant set suspended_at = now(), suspend_reason = $2 where agent_id = $1::uuid and suspended_at is null",
+            )
+            .bind(id)
+            .bind("definition_changed")
+        };
+        let n = q.execute(&mut *tx).await?.rows_affected();
+        let mut fields = defn.clone();
+        if rows.iter().any(|r| r.affected) {
+            fields.push("sharedInstructions");
+        }
+        ap::suspended_audit(&mut tx, who, id, revision, &fields, n).await?;
+    }
+    tx.commit().await?;
+    ap::notify(&rows, who.me, revision);
+    Ok(Ok(defn))
+}
+
+/// 주인 칸이 실린 저장 — 주인이 실제로 바뀌면 공통 지시문 받기를 같은 트랜잭션에서 되돌린다. 받기 저장과 같은 잠금으로 줄을 세워,
+/// 앞 주인의 「켬」이 새 주인에게 넘어간 뒤에 쓰이지 않게 한다.
+async fn save_with_owner(write: &PgPool, id: &str, m: &Map<String, Value>) -> sqlx::Result<()> {
+    let mut tx = write.begin().await?;
+    sqlx::query(super::shared_instructions::LOCK_SQL)
+        .execute(&mut *tx)
+        .await?;
+    let before: Option<(Option<String>, Option<bool>)> = sqlx::query_as(
+        "select owner_account_id::text, shared_instructions from agent_config where account_id = $1::uuid",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    upsert_config(&mut *tx, id, m).await?;
+    if let Some(b) = before {
+        super::shared_instructions_apply::reset_on_new_owner(&mut tx, id, b).await?;
+    }
+    tx.commit().await
+}
+
 /// 이름 UPDATE 와 `account.handle_changed` 이벤트(받는 사람 everyone, outbox)를 한 트랜잭션에 — `account_handle` 과 같다.
 async fn rename(write: &PgPool, id: &str, handle: &str) -> Result<(), sqlx::Error> {
     let mut tx = write.begin().await?;
@@ -1033,7 +1187,11 @@ fn validate_scope_change(
 }
 
 /// TS `upsertConfig` — 키 부재는 손대지 않음, `null` 은 기본값으로 되돌리기.
-async fn upsert_config(pool: &PgPool, id: &str, m: &Map<String, Value>) -> Result<(), sqlx::Error> {
+async fn upsert_config<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
+    id: &str,
+    m: &Map<String, Value>,
+) -> Result<(), sqlx::Error> {
     let has = |k: &str| m.contains_key(k);
     let s = |k: &str| m.get(k).and_then(Value::as_str).map(str::to_owned);
     sqlx::query(
@@ -1118,6 +1276,19 @@ pub async fn patch(
                 "only a signed-in human can enable Chrome control",
             );
         }
+        // 공통 지시문 받기는 켜든 끄든 사람이 로그인해서만 바꾼다(에이전트가 관리자 역할이어도 안 된다).
+        if m.contains_key("sharedInstructions") {
+            if !super::shared_instructions::human_session(&me, &auth) {
+                return json_err(
+                    StatusCode::FORBIDDEN,
+                    "human_session_required",
+                    "only a signed-in human can switch shared instructions",
+                );
+            }
+            if let Err(r) = super::shared_instructions::writable() {
+                return r;
+            }
+        }
         // 샌드박스를 여는 값(네트워크·추가 쓰기 폴더)은 사람만 넣는다 — 에이전트 토큰으로는 자기·형제의 샌드박스를
         // 넓히지 못한다. 닫기(null·끔)는 막지 않는다. 소유자·admin 판정은 아래 성공 길이 한다.
         if m.get("codexSandbox")
@@ -1143,6 +1314,25 @@ pub async fn patch(
                 "forbidden",
                 "admin required for this field",
             );
+        }
+        if let Some(requested) = m.get("ownerAccountId") {
+            let current: Option<String> = match sqlx::query_scalar::<_, Option<String>>(
+                "select owner_account_id::text from agent_config where account_id = $1::uuid",
+            )
+            .bind(&id)
+            .fetch_optional(&st.pool)
+            .await
+            {
+                Ok(row) => row.flatten(),
+                Err(e) => return crate::directory::internal(e),
+            };
+            if !owner_change_allowed(&me.id, current.as_deref(), requested) {
+                return json_err(
+                    StatusCode::FORBIDDEN,
+                    "forbidden",
+                    "owner required to change the owner",
+                );
+            }
         }
         if let Some(w) = &st.patch_write
             && !PATCH_TS_ONLY_FIELDS.iter().any(|f| m.contains_key(*f))
@@ -1191,6 +1381,23 @@ mod tests {
 
     fn m(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn owner_change_needs_the_current_owner() {
+        let other = json!("11111111-1111-4111-8111-111111111111");
+        // 소유자 본인은 넘기거나 비울 수 있다.
+        assert!(owner_change_allowed("me", Some("me"), &other));
+        assert!(owner_change_allowed("me", Some("me"), &Value::Null));
+        // 소유자가 아니면(admin 이어도) 자기로도, 남으로도, 비우기도 못 한다.
+        assert!(!owner_change_allowed("adm", Some("me"), &json!("adm")));
+        assert!(!owner_change_allowed("adm", Some("me"), &other));
+        assert!(!owner_change_allowed("adm", Some("me"), &Value::Null));
+        // 소유자가 없는 에이전트를 자기 것으로 만들지 못한다.
+        assert!(!owner_change_allowed("adm", None, &json!("adm")));
+        // 같은 값을 다시 보내는 것은 바꾸기가 아니다 — 다른 칸(끄기 등)과 함께 와도 막지 않는다.
+        assert!(owner_change_allowed("adm", Some("ME"), &json!("me")));
+        assert!(owner_change_allowed("adm", None, &Value::Null));
     }
 
     #[test]

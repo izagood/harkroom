@@ -96,7 +96,7 @@ async fn quietly_closed_pieces_wake_the_parent_once() {
     for _ in 0..2 {
         let args =
             json!({ "channelId": channel, "threadRootId": root, "body": "조각", "to": ["sc-me"] });
-        let a = answer(&pool, Some(&st), false, &me, &args, None, None, false)
+        let a = answer(&pool, Some(&st), &me, &args, None, None, false)
             .await
             .expect("answered");
         assert!(a.contains("delegationId"), "{a}");
@@ -238,7 +238,7 @@ async fn reported_pieces_wake_once_with_the_table_in_the_inbox() {
     for _ in 0..2 {
         let args =
             json!({ "channelId": channel, "threadRootId": root, "body": "조각", "to": ["scr-me"] });
-        let a = answer(&pool, Some(&st), false, &me, &args, None, None, false)
+        let a = answer(&pool, Some(&st), &me, &args, None, None, false)
             .await
             .expect("answered");
         assert!(a.contains("delegationId"), "{a}");

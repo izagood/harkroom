@@ -60,7 +60,7 @@ describe('에이전트 배정', () => {
     const c = setup(agent(), [op('op-1', 'alice-mbp'), op('op-2', 'gpu-box')]);
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /alpha/ })).click();
-    const select = await screen.findByLabelText('오퍼레이터 배정');
+    const select = await screen.findByLabelText('돌릴 기기');
     fireEvent.change(select, { target: { value: 'op-1' } });
     await waitFor(() => expect(c.assignAgent).toHaveBeenCalledWith(AGENT_ID, 'op-1'));
     // 응답의 배정이 화면에 선다 — 목록을 다시 읽지 않아도.
@@ -74,7 +74,7 @@ describe('에이전트 배정', () => {
     (await screen.findByRole('button', { name: /alpha/ })).click();
     fireEvent.click(await screen.findByTestId('agent-tab-run'));
     await waitFor(() => expect(screen.getByTestId('agent-assignment-current').textContent).toContain('gpu-box'));
-    fireEvent.click(screen.getByRole('button', { name: '배정 해제' }));
+    fireEvent.click(screen.getByRole('button', { name: '배정 풀기' }));
     await waitFor(() => expect(c.unassignAgent).toHaveBeenCalledWith(AGENT_ID));
   });
 
@@ -83,7 +83,7 @@ describe('에이전트 배정', () => {
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /alpha/ })).click();
     await screen.findByText(/등록된 오퍼레이터가 없다/);
-    expect(screen.queryByLabelText('오퍼레이터 배정')).toBeNull();
+    expect(screen.queryByLabelText('돌릴 기기')).toBeNull();
   });
 
   it('서버가 not_capable 로 거절하면 문장 아래 칸에 그 기기에서 칠 등록 명령(agent add)을 따로 보이고 복사한다', async () => {
@@ -94,7 +94,7 @@ describe('에이전트 배정', () => {
     Object.defineProperty(window.navigator, 'clipboard', { value: { writeText }, configurable: true });
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /alpha/ })).click();
-    fireEvent.change(await screen.findByLabelText('오퍼레이터 배정'), { target: { value: 'op-1' } });
+    fireEvent.change(await screen.findByLabelText('돌릴 기기'), { target: { value: 'op-1' } });
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('로컬 설정에 이 에이전트가 없어 거절했다');
     // 명령은 문장에 섞지 않는다 — 따로 선 칸에 한 덩어리로 있어야 그대로 복사된다.
@@ -112,7 +112,7 @@ describe('에이전트 배정', () => {
     c.assignAgent.mockRejectedValue(new ApiError(409, 'not_capable', 'nope'));
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /alpha/ })).click();
-    fireEvent.change(await screen.findByLabelText('오퍼레이터 배정'), { target: { value: 'op-1' } });
+    fireEvent.change(await screen.findByLabelText('돌릴 기기'), { target: { value: 'op-1' } });
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('로컬 설정에 이 에이전트가 없어 거절했다');
     expect(screen.queryByTestId('error-command')).toBeNull();

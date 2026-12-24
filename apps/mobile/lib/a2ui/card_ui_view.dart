@@ -13,6 +13,7 @@ import '../api/agent_meta.dart' show LoopStall;
 import '../api/api_client.dart';
 import '../api/api_error.dart';
 import '../api/ask.dart';
+import '../api/merge_card_text.dart';
 import '../api/models.dart';
 import '../api/permission_card.dart' show permOptApproveMandate, permOptApproveNewMandate, permOptApproveOnce, permOptApproveTurn;
 import '../i18n/i18n.dart';
@@ -440,6 +441,7 @@ class _CardUiViewState extends State<CardUiView> {
               ? t.cardGrantApproveTurn
               // 멈춤 카드는 고른 선택지 이름도 앱 사전에서 찾는다(선택지 목록과 같은 글자).
               : stallChoiceText(t, LoopStall.read(widget.message.meta), chose)?.label ??
+                  (isMergeCard(widget.message.meta) ? mergeOptionLabel(chose, t) : null) ??
                   ask.options.where((o) => o.id == chose).map((o) => o.label).firstOrNull ??
                   chose;
       final time = _hm(_answeredAt(widget.message));
@@ -822,10 +824,12 @@ class _CardUiViewState extends State<CardUiView> {
         if (c['spans'] is List) return KeyedSubtree(key: Key('card-text-$id'), child: A2uiText(c: c));
         // 평문 — 마크다운·자동 링크를 지나지 않는다(B9). agent- 글도 서버 글도 같은 Text 다.
         final variant = c['variant'];
+        final text = a2uiTextOf(c['text'] as Object, _dm);
         return Text(
           // v10 — `{path}`·표시 함수는 이 그림의 데이터 모델로 푼 평문(링크·마크다운 없음).
           // 글자가 없는 Text(검사를 건너 들어온 틀린 트리)는 예외 — [_safeNode] 가 점선 상자로 바꾼다.
-          a2uiTextOf(c['text'] as Object, _dm),
+          // 머지 카드의 이유 글(서버 층)은 서버가 쓴 틀만 앱 언어로 바꾼다.
+          grant && isMergeCard(widget.message.meta) ? mergeReasonText(text, widget.message.meta, t) : text,
           key: Key('card-text-$id'),
           style: TextStyle(
             color: variant == 'caption' ? k.fgMuted : k.fg,
@@ -1042,7 +1046,7 @@ class _CardUiViewState extends State<CardUiView> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (final r in (c['rows'] as List).cast<Map>())
-              Text('${t.cardScopeField(r['field'] as String)}: ${r['value']}', style: TextStyle(color: k.fg)),
+              Text('${t.cardScopeField(r['field'] as String)}: ${r['field'] == 'expires' && isMergeCard(widget.message.meta) ? mergeExpiryText('${r['value']}', t) : r['value']}', style: TextStyle(color: k.fg)),
           ],
         );
       case 'GrantButton':

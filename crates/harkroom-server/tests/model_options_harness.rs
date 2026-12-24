@@ -1,4 +1,4 @@
-//! H12-D — `agent.modelOptions` 의 자격 목록(`core/thread_credential.rs` OPTIONS_SQL·`options_line_sql`)과 하네스별 줄
+//! H12-D — 스레드에 고를 수 있는 자격 목록(`core/thread_credential.rs` OPTIONS_SQL·`options_line_sql`)과 하네스별 줄
 //! (`core/agent_model_options.rs` OTHERS_SQL)을 실제 스키마에서 본다. homelab 꼴: 기본 하네스 claude-code 의 로컬 줄 +
 //! codex 풀 줄이 같은 1단계에 있다 — 줄 하네스 판 목록에 codex 줄이 보이고, 그 id 는 `agent.call` picks 판정을 지난다.
 //!
@@ -144,7 +144,7 @@ async fn codex_pool_line_is_listed_and_pickable_on_the_line_harness_board() {
         );
     }
 
-    // ── 하네스별 줄(OTHERS_SQL): 기본 하네스 밖 codex 한 줄, 그 하네스의 기본 모델과 함께.
+    // ── 하네스별 줄(OTHERS_SQL): 기본 하네스 밖 codex 한 줄. 칸에 값이 있어도 모델은 비운다(하네스별 기본 모델을 걷었다).
     run(
         p,
         "update agent_harness set model = 'gpt-5', effort = 'high' where agent_id = $1::uuid and harness = 'codex'",
@@ -159,11 +159,7 @@ async fn codex_pool_line_is_listed_and_pickable_on_the_line_harness_board() {
         .unwrap();
     assert_eq!(
         others,
-        [(
-            "codex".to_string(),
-            Some("gpt-5".to_string()),
-            Some("high".to_string())
-        )]
+        [("codex".to_string(), None, Some("high".to_string()))]
     );
 
     // ── 주인이 집합에서 codex 를 빼면 목록에서도 빠지고 picks 도 막힌다(목록과 판정이 같은 식이다).

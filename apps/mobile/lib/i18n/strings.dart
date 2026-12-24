@@ -1056,6 +1056,17 @@ abstract class Strings {
   String get cardHintThreadClosed;
   /// 글 「승인」으로 닫힌 권한 카드 상태 줄(시안 v1 ⑤) — 「✓ 이번 한 번 허락함 · 누구 · 글로 HH:MM」.
   String get cardGrantedOnce;
+  /// 머지 권한 카드에 서버가 쓴 글(`api/merge_card_text.dart`). [mergeCardBlocked] 의 code 는 네 거절 코드뿐이다.
+  String mergeCardRequest(String who);
+  String mergeCardReason(String reason);
+  String mergeCardFailedChecks(String names);
+  String mergeCardCiTarget(String repo, String number, String head);
+  String mergeCardTarget(String repo);
+  /// 만료 시각 — [at] 의 시·분을 그대로 적는다(시간대는 부르는 쪽이 맞춘다).
+  String mergeCardExpiry(DateTime at);
+  String get mergeCardPrompt;
+  String get mergeCardPromptCi;
+  String mergeCardBlocked(String code, String number);
   String cardViaChat(String time);
 
   String get a2uiRejected;
@@ -2516,6 +2527,15 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardHintMandateEnded': s.cardHintMandateEnded,
       'cardHintThreadClosed': s.cardHintThreadClosed,
       'cardGrantedOnce': s.cardGrantedOnce,
+      'mergeCardRequest': s.mergeCardRequest('@a'),
+      'mergeCardReason': s.mergeCardReason('r'),
+      'mergeCardFailedChecks': s.mergeCardFailedChecks('c'),
+      'mergeCardCiTarget': s.mergeCardCiTarget('o/r', '1', 'h'),
+      'mergeCardTarget': s.mergeCardTarget('o/r'),
+      'mergeCardExpiry': s.mergeCardExpiry(DateTime(2026, 12, 25, 23)),
+      'mergeCardPrompt': s.mergeCardPrompt,
+      'mergeCardPromptCi': s.mergeCardPromptCi,
+      for (final c in const ['cause_not_human', 'ci_not_green', 'no_mandate_line', 'not_granted']) 'mergeCardBlocked.$c': s.mergeCardBlocked(c, '1'),
       'cardViaChat': s.cardViaChat('10:00'),
       'cardAccountPick': s.cardAccountPick,
       'cardAccountNone': s.cardAccountNone,

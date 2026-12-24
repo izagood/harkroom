@@ -251,7 +251,7 @@ pub async fn answer(st: &PostState, me: &Account, args: &Value) -> Option<String
     {
         eprintln!(
             "front: skill.proposed event failed: {}",
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         );
     }
     let rules: Vec<&str> = hit.as_ref().map(|h| h.rules.clone()).unwrap_or_default();

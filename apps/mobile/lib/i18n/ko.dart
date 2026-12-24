@@ -2151,6 +2151,41 @@ class StringsKo implements Strings {
   String get cardGrantedOnce => '이번 한 번 허락함';
 
   @override
+  String mergeCardRequest(String who) => '권한 요청 · $who';
+
+  @override
+  String mergeCardReason(String reason) => '이유: $reason';
+
+  @override
+  String mergeCardFailedChecks(String names) => '실패한 체크: $names';
+
+  @override
+  String mergeCardCiTarget(String repo, String number, String head) => 'CI 실패 무시하고 이번 한 번 머지 $repo PR #$number · head $head';
+
+  @override
+  String mergeCardTarget(String repo) => '머지 $repo';
+
+  @override
+  String mergeCardExpiry(DateTime at) {
+    final h = at.hour % 12 == 0 ? 12 : at.hour % 12;
+    return '${at.month}월 ${at.day}일 ${at.hour < 12 ? '오전' : '오후'} $h:${at.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  String get mergeCardPrompt => '권한을 줄까?';
+
+  @override
+  String get mergeCardPromptCi => 'CI 실패를 무시하고 이번 한 번 머지할까?';
+
+  @override
+  String mergeCardBlocked(String code, String number) => switch (code) {
+        'cause_not_human' => 'PR #$number 머지가 사람이 띄운 턴이 아니라서(cause_not_human) 막혔다',
+        'ci_not_green' => 'PR #$number 머지가 CI 가 초록이 아니라서(ci_not_green) 막혔다',
+        'no_mandate_line' => 'PR #$number 머지가 위임장에 맞는 머지 줄이 없어서(no_mandate_line) 막혔다',
+        _ => 'PR #$number 머지가 권한 없음(not_granted)으로 막혔다',
+      };
+
+  @override
   String cardViaChat(String time) => '글로 $time';
 
   @override

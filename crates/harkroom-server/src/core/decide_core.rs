@@ -863,7 +863,7 @@ pub async fn deny_pool(pool: &sqlx::PgPool) -> Option<sqlx::PgPool> {
         Err(e) => {
             eprintln!(
                 "front: permission deny core off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             return None;
         }
@@ -877,7 +877,7 @@ pub async fn deny_pool(pool: &sqlx::PgPool) -> Option<sqlx::PgPool> {
         Err(e) => {
             eprintln!(
                 "front: permission deny core off — lock fn check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             None
         }

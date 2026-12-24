@@ -172,7 +172,6 @@ async fn parent_is_recorded_from_one_step_of_cause() {
                 None,
                 cause.is_some(),
                 true,
-                false,
             )
             .await
             .expect("answered");

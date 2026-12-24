@@ -71,7 +71,7 @@ fn quote(s: &str) -> String {
 pub(crate) fn internal(e: sqlx::Error) -> Response {
     eprintln!(
         "front: directory query failed: {}",
-        e.as_database_error().map_or("io", |_| "db")
+        crate::db_trace::kind(&e)
     );
     json_err(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -299,19 +299,35 @@ pub async fn audit(
 
 const LEASES: &str = concat!(
     "select json_build_object('leases', coalesce((select json_agg(x order by x.repo, x.path) from (",
-    "select repo, path, actor_key_id as \"actorKeyId\", ",
-    iso!("expires_at"),
-    " as \"expiresAt\" from active_lease where expires_at > now() and avcs_base_url = $1) x), '[]'::json))::text"
+    "select l.repo, l.path, l.actor_key_id as \"actorKeyId\", ",
+    iso!("l.expires_at"),
+    " as \"expiresAt\" from active_lease l where l.expires_at > now() and l.avcs_base_url = $2 ",
+    "and exists (select 1 from channel c where c.repo = l.repo and c.kind = 'standard' and "
 );
 
+/// 부른 계정(`$1`)이 볼 수 있는 채널에 연결된 저장소의 리스만 — 술어는 글 읽기와 같은 골든이다.
+fn leases_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        format!(
+            "{LEASES}{})) x), '[]'::json))::text",
+            crate::core::channels::frag("channel_visible_c_p1uuid")
+        )
+    })
+}
+
 /// `GET /leases` 가 읽는 칸 — 읽기 풀 GRANT 와 같아야 한다.
-pub const LEASES_PRIVILEGES: &[(&str, &str)] =
-    &[("projection_config", "SELECT"), ("active_lease", "SELECT")];
+pub const LEASES_PRIVILEGES: &[(&str, &str)] = &[
+    ("projection_config", "SELECT"),
+    ("active_lease", "SELECT"),
+    ("channel", "SELECT"),
+    ("channel_member", "SELECT"),
+];
 
 /// `GET /leases` — 투영이 지금 보는 avcs 서버(TS `projection.currentUrl()`)의 살아 있는 리스.
 /// 그 URL 은 투영 루프와 같은 규칙(`projection_config` → env `AVCS_BASE_URL`, [`resolve_url`](crate::loops::projection::resolve_url))으로
 /// 사이클마다 다시 푼다 — Rust 루프는 캐시가 없으니 그것이 곧 「워커가 쓰는 URL」이다. 없으면 빈 목록(TS 와 같다).
-pub async fn leases(State(pool): State<PgPool>, _: RequireAccount) -> Response {
+pub async fn leases(State(pool): State<PgPool>, RequireAccount(me, _): RequireAccount) -> Response {
     let app: Option<String> =
         match sqlx::query_scalar("select avcs_base_url from projection_config where id = true")
             .fetch_optional(&pool)
@@ -324,9 +340,14 @@ pub async fn leases(State(pool): State<PgPool>, _: RequireAccount) -> Response {
     let Some(url) = crate::loops::projection::resolve_url(env, app.as_deref()) else {
         return json_ok(r#"{"leases":[]}"#.to_owned());
     };
-    match one_json(&pool, LEASES, Some(&url)).await {
+    match sqlx::query_scalar::<_, String>(leases_sql())
+        .bind(&me.id)
+        .bind(&url)
+        .fetch_one(&pool)
+        .await
+    {
         Ok(b) => json_ok(b),
-        Err(r) => r,
+        Err(e) => internal(e),
     }
 }
 
@@ -346,11 +367,15 @@ pub fn projection_state(r: &crate::loops::projection::Runtime, now_ms: i64) -> &
     }
 }
 
+/// `GET /projection/status` 가 싣는 오류 문구.
+pub const PROJECTION_ERROR: &str = "avcs read failed (see server log)";
+
 /// `GET /projection/status` 가 읽는 칸.
 pub const PROJECTION_STATUS_PRIVILEGES: &[(&str, &str)] = &[("projection_status", "SELECT")];
 
 /// `GET /projection/status` — Rust 투영 루프가 사이클마다 쓰는 `projection_status` 한 줄을 읽는다. 줄이 없으면 TS
-/// `DISABLED_PROJECTION_STATUS`. TS 응답은 워커 상태를 펼친 것이라 `connected` 도 실린다 — 같게 싣는다.
+/// `DISABLED_PROJECTION_STATUS`. 저장소 이름(`repo`)은 늘 `null`, 오류는 고정 문구다 — 원문은 서버 로그에 있다.
+/// TS 응답은 워커 상태를 펼친 것이라 `connected` 도 실린다 — 같게 싣는다.
 pub async fn projection_status(State(pool): State<PgPool>, _: RequireAccount) -> Response {
     let rt = match crate::loops::projection::read_status(&pool).await {
         Ok(Some((_, r))) => r,
@@ -363,11 +388,11 @@ pub async fn projection_status(State(pool): State<PgPool>, _: RequireAccount) ->
     let body = serde_json::json!({
         "configured": rt.configured,
         "connected": rt.connected,
-        "repo": rt.repo,
+        "repo": null,
         "lastLogIndex": rt.last_log_index,
         "lastPolledAt": rt.last_polled_at,
         "lastAdvancedAt": rt.last_advanced_at,
-        "lastError": rt.last_error,
+        "lastError": rt.last_error.as_deref().filter(|e| !e.is_empty()).map(|_| PROJECTION_ERROR),
         "state": projection_state(&rt, now),
     });
     json_ok(body.to_string())

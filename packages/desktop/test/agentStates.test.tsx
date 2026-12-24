@@ -1,0 +1,109 @@
+/** 에이전트 상태 글·기다림 띠·고칠 것 — 옛 서버로 물러나는 길과 못 읽는 스레드를 함께 본다. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { AgentFixBand, AgentHaltBand, AgentStateText, usePolled } from '../src/components/settings/AgentStateView';
+import { bucketOf, fallbackState, minutesSince, type AgentActivityView, type AgentStateView } from '../src/lib/agentStates';
+import { usePrefsStore } from '../src/state/prefsStore';
+
+const base: AgentStateView = { agentId: 'a', state: 'ready', reason: null, since: null, liveTurns: 0, attention: [] };
+const NOW = Date.parse('2026-12-25T00:10:00Z');
+const thread = { channelId: 'c', channelName: 'notice', channelKind: 'standard', rootId: 'r', title: 'Release notes', excerpt: null };
+const activity = (t: typeof thread | null): AgentActivityView => ({
+  ...base, state: 'stopping', working: [{ startedAt: '2026-12-25T00:07:00Z', thread: t }], recentThreads: [], connectionsChecked: true,
+});
+
+beforeEach(() => usePrefsStore.getState().setLocale('en'));
+afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+describe('묶음과 옛 서버의 상태', () => {
+  it('쉬는 에이전트는 고칠 것이 있어도 쉬는 중에 둔다', () => {
+    const fix = [{ code: 'old_tokens', count: 2 }];
+    expect(bucketOf({ ...base, attention: fix })).toBe('fix');
+    expect(bucketOf({ ...base, state: 'resting', attention: fix })).toBe('resting');
+    expect(bucketOf({ ...base, state: 'restarting' })).toBe('working');
+    expect(bucketOf({ ...base, state: 'unknown' })).toBe('ready');
+  });
+  it('모르는 것을 연결 안 됨이라고 하지 않는다', () => {
+    const a = { id: 'a', disabled: false, stopRequestedAt: null, stopAckedAt: null };
+    expect(fallbackState(a, null).state).toBe('unknown');
+    expect(fallbackState(a, false).state).toBe('offline');
+    expect(fallbackState({ ...a, disabled: true }, false)).toMatchObject({ state: 'resting', reason: 'disabled' });
+    expect(fallbackState({ ...a, disabled: true, stopRequestedAt: 'x' }, true).state).toBe('stop_pending');
+    expect(fallbackState({ ...a, stopRequestedAt: 'x' }, true).state).toBe('stop_pending');
+    expect(fallbackState({ ...a, stopRequestedAt: 'x', stopAckedAt: 'y' }, true).state).toBe('stopping');
+    expect(fallbackState({ ...a, stopRequestedAt: 'x', stopAckedAt: 'y' }, false).state).toBe('resting');
+  });
+  it('경과는 0 아래로 가지 않는다', () => {
+    expect(minutesSince('2026-12-25T00:20:00Z', NOW)).toBe(0);
+    expect(minutesSince(null, NOW)).toBeNull();
+  });
+});
+
+describe('띠', () => {
+  const halt = (value: AgentStateView, a: AgentActivityView | null, open = vi.fn(), devices = vi.fn()) => {
+    render(<AgentHaltBand value={value} activity={a} now={NOW} onOpenThread={open} onOpenDevices={devices} />);
+    return { open, devices };
+  };
+  it('마치는 일과 10분 기다림을 말하고 스레드를 연다', () => {
+    const { open } = halt({ ...base, state: 'stopping' }, activity(thread));
+    expect(screen.getByTestId('agent-halt-work').textContent).toBe('Release notes · #notice · 3 min so far');
+    expect(screen.getByTestId('agent-halt-band').textContent).toContain('up to 10 minutes');
+    fireEvent.click(screen.getByText('Open thread'));
+    expect(open).toHaveBeenCalledWith(thread);
+  });
+  it('못 읽는 스레드면 제목도 여는 버튼도 없다', () => {
+    halt({ ...base, state: 'restarting' }, activity(null));
+    expect(screen.getByTestId('agent-halt-work').textContent).toBe('Working in a conversation you cannot see · 3 min so far');
+    expect(screen.queryByText('Open thread')).toBeNull();
+  });
+  it('사용 중지만 했으면 10분 기다림 대신 쉬게 하기를 알려 준다', () => {
+    halt({ ...base, state: 'stopping', reason: 'disabled' }, activity(thread));
+    const text = screen.getByTestId('agent-halt-band').textContent;
+    expect(text).toContain('To stop the current work, use Pause.');
+    expect(text).not.toContain('10 minutes');
+  });
+  it('아직 못 받았으면 몇 분째인지와 기기로 가는 길', () => {
+    const { devices } = halt({ ...base, state: 'stop_pending', reason: 'device_offline', since: '2026-12-25T00:08:00Z' }, null);
+    expect(screen.getByTestId('agent-halt-band').textContent).toContain('· 2 min');
+    fireEvent.click(screen.getByText('View devices'));
+    expect(devices).toHaveBeenCalled();
+  });
+  it('기다리는 것이 없으면 그리지 않는다', () => {
+    halt(base, null);
+    expect(screen.queryByTestId('agent-halt-band')).toBeNull();
+  });
+  it('고칠 것은 고치는 탭으로 보낸다', () => {
+    const open = vi.fn();
+    render(<AgentFixBand value={{ ...base, state: 'offline', attention: [{ code: 'device_offline' }, { code: 'old_tokens', count: 5 }] }} onOpen={open} />);
+    expect(screen.getByText('5 old access tokens are still active')).toBeTruthy();
+    fireEvent.click(screen.getByText('View in Permissions'));
+    expect(open).toHaveBeenCalledWith('permissions');
+  });
+  it('상태는 색 말고 글자로도 읽힌다', () => {
+    render(<AgentStateText value={{ ...base, state: 'offline' }} />);
+    expect(screen.getByTestId('agent-state').textContent).toContain('Not connected');
+  });
+});
+
+describe('되풀이해 읽기', () => {
+  function Probe({ ask }: { ask: () => Promise<string> }) {
+    const r = usePolled(ask, 1000);
+    return <div data-testid="p">{r.off ? 'off' : (r.value ?? 'none')}</div>;
+  }
+  it('읽는 길이 없는 서버면 다시 묻지 않는다', async () => {
+    vi.useFakeTimers();
+    const ask = vi.fn(() => Promise.reject(Object.assign(new Error('x'), { status: 404 })));
+    render(<Probe ask={ask} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.getByTestId('p').textContent).toBe('off');
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+  it('한 번 못 읽은 것은 앞 답을 지우지 않는다', async () => {
+    vi.useFakeTimers();
+    const ask = vi.fn<() => Promise<string>>().mockResolvedValueOnce('one').mockRejectedValue(new Error('io'));
+    render(<Probe ask={ask} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(screen.getByTestId('p').textContent).toBe('one');
+    expect(ask.mock.calls.length).toBeGreaterThan(1);
+  });
+});
