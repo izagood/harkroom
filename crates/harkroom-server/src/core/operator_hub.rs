@@ -10,7 +10,7 @@ use super::work_frame_cap::{self, Verdict, WorkFrameCap};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc};
 
 /// 소켓으로 내보낼 것. WS 루프(`operator.rs`)가 받아 쓴다.
@@ -612,6 +612,31 @@ struct State {
     work_caps: HashMap<String, WorkFrameCap>,
     /// 잡기 일꾼의 줄([`OperatorHub::work_frames`]) — `work.*` 만 다닌다. 일꾼이 없으면 `work.*` 는 버린다.
     work_tx: Option<mpsc::Sender<(String, Frame)>>,
+    /// 다시 시작을 보냈고 앞 러너가 아직 물러나지 않은 것 — (오퍼레이터, 에이전트) → 그때 돌던 러너들.
+    /// 보이기만 한다(권한·배달 판정에 쓰지 않는다). 서버가 다시 뜨면 잊는다.
+    restarts: HashMap<(String, String), PendingRestart>,
+}
+
+struct PendingRestart {
+    at: String,
+    since: Instant,
+    runners: HashSet<String>,
+}
+
+/// 다시 시작을 기다리는 표시를 이만큼 지나면 버린다. 오퍼레이터는 하던 일을 10분까지 기다린다 — 그보다 넉넉히.
+const RESTART_WAIT: Duration = Duration::from_secs(15 * 60);
+
+/// 허브가 아는 「그 기기에서 그 에이전트」의 지금 모습(보이는 값).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentOnDevice {
+    /// 기기가 붙어 있다.
+    pub online: bool,
+    /// 붙은 뒤 첫 hello 를 받았다 — 아니면 러너 목록을 아직 모른다.
+    pub reported: bool,
+    /// 떠 있는 러너 수.
+    pub runners: usize,
+    /// 다시 시작을 기다리기 시작한 시각(ISO).
+    pub restart_requested_at: Option<String>,
 }
 
 /// 허브 — 프로세스에 하나. 복제는 같은 허브를 가리킨다.
@@ -622,6 +647,7 @@ pub struct OperatorHub {
     closes: broadcast::Sender<String>,
     link: Arc<Mutex<Option<mpsc::UnboundedSender<LinkEvent>>>>,
     caps: Arc<Mutex<Weak<CapPending>>>,
+    born: Instant,
 }
 
 /// 능력 스냅숏 피드(`operator_capability` 표 쓰기). 허브 잠금 **안에서** 내므로 같은 오퍼레이터의 「앞 연결 끊김 → 새 연결 hello」
@@ -698,6 +724,7 @@ impl OperatorHub {
             closes: broadcast::channel(256).0,
             link: Arc::default(),
             caps: Arc::default(),
+            born: Instant::now(),
         }
     }
 
@@ -835,6 +862,7 @@ impl OperatorHub {
                 refusals,
                 work_caps,
                 work_tx,
+                restarts,
             } = &mut *s;
             let entry = live.get_mut(id).filter(|e| e.conn == reg.conn)?;
             let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
@@ -915,6 +943,10 @@ impl OperatorHub {
                             refusals.remove(aid);
                         }
                     }
+                    // 다시 붙은 기기 — 앞 러너가 목록에 없으면 이미 물러난 것이다.
+                    restarts.retain(|(op, _), p| {
+                        op != id || p.runners.iter().any(|r| entry.runners.contains_key(r))
+                    });
                     if entry.hello_at.is_none() {
                         let now = Instant::now();
                         entry.hello_at = Some(now);
@@ -962,6 +994,12 @@ impl OperatorHub {
                 "runner.exited" => {
                     if let Some(rid) = frame.get("runnerId").and_then(Value::as_str) {
                         entry.runners.remove(rid);
+                        restarts.retain(|(op, _), p| {
+                            if op == id {
+                                p.runners.remove(rid);
+                            }
+                            !p.runners.is_empty()
+                        });
                     }
                     // TS: `frame.reason && frame.agentId` — 빈 문자열은 거짓이다.
                     if let (Some(reason), Some(aid)) = (
@@ -1062,6 +1100,61 @@ impl OperatorHub {
 
     pub fn is_online(&self, operator_id: &str) -> bool {
         self.lock().live.contains_key(operator_id)
+    }
+
+    /// 이 허브(= 서버 프로세스)가 선 지 얼마나 됐나. 갓 뜬 서버는 기기가 다시 붙기 전이라 「꺼짐」이라고 말하면 안 된다.
+    pub fn uptime(&self) -> Duration {
+        self.born.elapsed()
+    }
+
+    /// 다시 시작을 보냈다고 적는다. 떠 있는 러너가 없으면 기다릴 것이 없으니 적지 않는다. **보내기 전에** 부른다 —
+    /// 뒤에 부르면 새 러너를 앞 러너로 셀 수 있다. 못 보냈으면 [`forget_restart`](Self::forget_restart).
+    pub fn note_restart(&self, operator_id: &str, agent_id: &str) {
+        let mut s = self.lock();
+        let runners: HashSet<String> = s
+            .live
+            .get(operator_id)
+            .into_iter()
+            .flat_map(|e| e.runners.iter())
+            .filter(|(_, a)| *a == agent_id)
+            .map(|(r, _)| r.clone())
+            .collect();
+        s.restarts.retain(|_, p| p.since.elapsed() < RESTART_WAIT);
+        if runners.is_empty() {
+            return;
+        }
+        s.restarts.insert(
+            (operator_id.to_owned(), agent_id.to_owned()),
+            PendingRestart {
+                at: now_iso(),
+                since: Instant::now(),
+                runners,
+            },
+        );
+    }
+
+    pub fn forget_restart(&self, operator_id: &str, agent_id: &str) {
+        self.lock()
+            .restarts
+            .remove(&(operator_id.to_owned(), agent_id.to_owned()));
+    }
+
+    /// 그 기기에서 그 에이전트가 지금 어떤 모습인가.
+    pub fn agent_on(&self, operator_id: &str, agent_id: &str) -> AgentOnDevice {
+        let s = self.lock();
+        let Some(e) = s.live.get(operator_id) else {
+            return AgentOnDevice::default();
+        };
+        AgentOnDevice {
+            online: true,
+            reported: e.hello_at.is_some(),
+            runners: e.runners.values().filter(|a| *a == agent_id).count(),
+            restart_requested_at: s
+                .restarts
+                .get(&(operator_id.to_owned(), agent_id.to_owned()))
+                .filter(|p| p.since.elapsed() < RESTART_WAIT)
+                .map(|p| p.at.clone()),
+        }
     }
 
     /// `{ reason, at }` 또는 None.
@@ -1727,5 +1820,29 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let _ = hub2.add_operator("other", mpsc::unbounded_channel().0);
         assert!(!hub2.lock().work_caps.contains_key("calm"));
+    }
+
+    #[test]
+    fn restart_wait_ends_when_the_old_runner_leaves() {
+        let hub = OperatorHub::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let reg = hub.add_operator("op", tx);
+        let send = |v: serde_json::Value| hub.on_operator_message(&reg, &v.to_string());
+        assert!(!hub.agent_on("op", "ag").reported);
+        send(serde_json::json!({ "type": "hello", "version": "0.0.0", "runners": [] }));
+        // 러너가 없으면 기다릴 것이 없다.
+        hub.note_restart("op", "ag");
+        assert_eq!(hub.agent_on("op", "ag").restart_requested_at, None);
+        send(serde_json::json!({ "type": "runner.started", "runnerId": "r1", "agentId": "ag" }));
+        assert_eq!(hub.agent_on("op", "ag").runners, 1);
+        hub.note_restart("op", "ag");
+        assert!(hub.agent_on("op", "ag").restart_requested_at.is_some());
+        // 새 러너가 먼저 떠도 앞 러너가 남아 있으면 아직 기다린다.
+        send(serde_json::json!({ "type": "runner.started", "runnerId": "r2", "agentId": "ag" }));
+        assert!(hub.agent_on("op", "ag").restart_requested_at.is_some());
+        send(serde_json::json!({ "type": "runner.exited", "runnerId": "r1", "code": 0 }));
+        assert_eq!(hub.agent_on("op", "ag").restart_requested_at, None);
+        assert_eq!(hub.agent_on("op", "ag").runners, 1);
+        assert!(!hub.agent_on("nope", "ag").online);
     }
 }

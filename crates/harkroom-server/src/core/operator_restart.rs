@@ -113,12 +113,15 @@ pub async fn restart(
             ),
             None => true,
         };
+        core.hub.note_restart(op, &agent_id);
         if pushed
             && core
                 .hub
                 .send(op, &json!({ "type": "agent.restart", "agentId": agent_id }))
         {
             sent_to.push(op.clone());
+        } else {
+            core.hub.forget_restart(op, &agent_id);
         }
     }
     let Some(op) = sent_to.first().cloned() else {

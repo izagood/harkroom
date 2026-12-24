@@ -52,6 +52,8 @@ pub const ACCOUNT_GRANT_REVOKE_PRIVILEGES: &[(&str, &str)] = &[
 pub struct AccountGrantRevokeState {
     pub write: PgPool,
     pub trust: Arc<TrustProxy>,
+    /// 만료된 허락 지우기([`super::account_grants_expired`])의 권한까지 있나.
+    pub clear_expired: bool,
 }
 
 fn plain_ascii(s: &str) -> bool {
@@ -218,8 +220,15 @@ pub fn routes(
     cors: Arc<crate::cors::Cors>,
 ) -> crate::route_table::Routes<()> {
     use crate::route_table::Table;
-    let t = Table::<Arc<AccountGrantRevokeState>>::new()
-        .delete("/accounts/{id}/grants/{capability}", revoke)
+    let mut t = Table::<Arc<AccountGrantRevokeState>>::new()
+        .delete("/accounts/{id}/grants/{capability}", revoke);
+    if st.clear_expired {
+        t = t.delete(
+            "/accounts/{id}/expired-grants",
+            super::account_grants_expired::clear,
+        );
+    }
+    let t = t
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(
                 auth,

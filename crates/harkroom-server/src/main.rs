@@ -5893,8 +5893,21 @@ async fn main() {
         }
         // S5.4 — grant 거두기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = account_grant_revoke_write {
+            let need = harkroom_server::core::account_grants_expired::EXPIRED_GRANTS_PRIVILEGES;
+            let clear_expired = match write::missing_in(&write, need, &[]).await {
+                Ok(m) if m.is_empty() => true,
+                Ok(m) => {
+                    eprintln!("front: expired grants clear off — missing privileges {m:?}");
+                    false
+                }
+                Err(_) => {
+                    eprintln!("front: expired grants clear off — privilege check failed");
+                    false
+                }
+            };
             let gr = harkroom_server::core::account_grant_revoke::routes(
                 harkroom_server::core::account_grant_revoke::AccountGrantRevokeState {
+                    clear_expired,
                     write,
                     trust: state.trust.clone(),
                 },
