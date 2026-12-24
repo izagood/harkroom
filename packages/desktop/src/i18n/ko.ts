@@ -790,16 +790,14 @@ export const ko = {
   'agents.detail.back': '← 에이전트',
   'agents.detail.disconnected': '연결 끊김 — 살아 있는지 알 수 없다',
   'agents.detail.lastTurn': '마지막 활동: {ago}',
-  'agents.detail.launchFailed': '기동 실패',
-  'agents.detail.launchFailedReason': '기동 실패 — {reason}',
+  'agents.detail.launchFailed': '시작하지 못했다',
+  'agents.detail.launchFailedReason': '시작하지 못했다 — {reason}',
   'agents.detail.noActivity': '활동 없음',
-  'agents.detail.ownerNone': '없음',
   'agents.detail.ownerUnknown': '알 수 없는 계정',
   'agents.detail.revert': '되돌리기',
   'agents.detail.save': '저장',
   'agents.detail.saveFailed': '저장하지 못했다',
   'agents.detail.submitNew': '에이전트 만들기',
-  'agents.detail.titleEdit': '{handle} 편집',
   'agents.detail.immediate': "바로 적용",
   'agents.detail.pendingCount': "{n}개 바뀜",
   'agents.detail.leaveTitle': "저장 안 한 변경 {n}개가 있다. 떠날까?",
@@ -811,53 +809,24 @@ export const ko = {
   'agents.detail.tabChanged': "바뀐 것 있음",
   'agents.detail.leaveSave': "저장하고 나가기",
   'agents.detail.tablist': '에이전트 상세 묶음',
-  'agents.glance.heading': '한눈에',
-  'agents.glance.unassigned': '배정 없음',
-  'agents.glance.merge': '머지 {n}',
-  'agents.glance.memory': '항목 {n}개',
-  'agents.detail.tab.overview': '개요',
   'agents.detail.tab.profile': '프로필',
-  'agents.detail.tab.run': '실행',
+  'agents.detail.tab.run': '모델과 연결',
   'agents.detail.tab.permissions': '권한',
   'agents.detail.tab.memory': '기억',
-  'agents.detail.runsOn': '{name} 에서 실행',
   'agents.detail.titleNew': '새 에이전트',
 
   'agents.disable.cancel': '취소',
-  'agents.disable.confirm': '정말 비활성화',
-  'agents.disable.disable': '비활성화',
-  'agents.disable.disableAction': '에이전트 비활성화',
-  'agents.disable.disableFailed': '비활성화하지 못했다 — 에이전트는 그대로 켜져 있다',
-  'agents.disable.enable': '활성화',
-  'agents.disable.enableAction': '에이전트 활성화',
-  'agents.disable.enableFailed': '활성화하지 못했다 — 에이전트는 그대로 꺼져 있다',
-  'agents.disable.headingDisabled': '비활성화된 에이전트',
-  'agents.disable.headingEnabled': '에이전트 활성화',
-  'agents.disable.noteDisabled':
-    '이 에이전트는 비활성화되어 있다. 비활성화 때 모든 PAT 가 폐기됐다 — 다시 켤 때 PAT 는 필요 없다'
-    + '(오퍼레이터를 통해 접속한다).',
-  'agents.disable.noteEnabled':
-    '에이전트를 비활성화하면 {strongRevoked}된다. 다시 켤 때 PAT 는 필요 없다(오퍼레이터를 통해 접속한다).',
-  'agents.disable.noteEnabledRevoked': '모든 PAT 가 폐기',
-  'agents.disable.warning':
-    '{strongRevoked}되어 러너가 멈춘다. 다시 켤 때 PAT 는 필요 없다(오퍼레이터를 통해 접속한다).',
-  'agents.disable.warningRevoked': '이 에이전트의 모든 PAT 가 폐기',
+  'agents.disable.confirm': '사용 중지',
+  'agents.disable.disableFailed': '사용 중지하지 못했다 — 에이전트는 그대로 쓸 수 있다',
+  'agents.disable.enable': '다시 쓰기',
+  'agents.disable.enableFailed': '다시 쓰게 하지 못했다 — 에이전트는 그대로 사용 중지 상태다',
+  'agents.disable.headingDisabled': '사용 중지한 에이전트다',
+  'agents.disable.noteDisabled': '불러도 일하지 않는다. 설정과 기억은 그대로 있고, 다시 쓸 때 새 토큰은 필요 없다.',
+  'agents.disable.warning': '접속 토큰이 모두 지워지고 하던 일이 멈춘다. 언제든 다시 쓸 수 있고, 그때 새 토큰은 필요 없다. 잠시만 멈추려면 「쉬게 하기」를 쓴다.',
 
-  'agents.delete.heading': '삭제',
-  'agents.delete.note':
-    '삭제하면 이 에이전트는 명부에서 내려간다 — 더는 부를 수 없고 {strongIrreversible}. '
-    + '{strongHistory}.',
-  'agents.delete.noteIrreversible': '되돌릴 수 없다',
-  'agents.delete.noteHistory': '이미 쓴 메시지는 채널에 그대로 남는다',
-  'agents.delete.warning':
-    'PAT 가 전부 폐기되고 러너가 서며 모든 팀에서 빠진다. 이 조작은 {strongIrreversible}. '
-    + '{strongHistory}.',
-  'agents.delete.warningIrreversible': '되돌릴 수 없다',
-  'agents.delete.warningHistory': '이미 쓴 메시지는 채널에 그대로 남는다',
+  'agents.delete.warning': '더는 부를 수 없고, 하던 일이 멈추고, 모든 팀에서 빠진다. 이 에이전트가 쓴 글은 채널에 남는다. 잠시만 멈추려면 「쉬게 하기」를 쓴다.',
   'agents.delete.confirmPrompt': '확인하려면 {handle} 을 그대로 입력한다',
-  'agents.delete.delete': '삭제',
-  'agents.delete.action': '이 에이전트 삭제',
-  'agents.delete.confirm': '영구 삭제',
+  'agents.delete.confirm': '삭제',
   'agents.delete.cancel': '취소',
   'agents.delete.failed': '에이전트를 삭제하지 못했다',
 
@@ -1275,17 +1244,6 @@ export const ko = {
   'agents.model.nameAria': '모델 이름',
   'agents.run.effort': 'Effort',
 
-  'agents.runner.daemonScope':
-    'daemon 은 {strongOnlyOwn} 안다. 다른 머신이나 손으로 띄운 러너는 이 목록에 없어서 여기 '
-    + '나타나지 않는다 — 그때는 서버에 붙어 있다는 사실만 사유로 붙고, 이 앱은 자기 러너를 그대로 띄운다.',
-  'agents.runner.daemonScopeOnlyOwn': '자기가 띄운 러너만',
-  'agents.runner.factsHeading': '러너 — daemon 이 직접 확인한 것',
-  'agents.runner.heading': '러너 (이 앱)',
-  'agents.runner.ownedNote':
-    '이 앱은 {strongOwn} 에이전트의 러너를 띄운다. {strongDaemon} 러너가 살아 있으면 새로 띄우지 않고 '
-    + '‘{label}’ 으로 표시한다 — 같은 에이전트에 러너가 둘이면 멘션을 두 러너가 나눠 집어 간다.',
-  'agents.runner.ownedNoteDaemon': 'daemon 이 이미 들고 있는',
-  'agents.runner.ownedNoteOwn': '내가 소유한',
 
   'agents.stale.allCurrent': '도는 러너가 전부 자기 오퍼레이터와 같은 버전이다.',
   'agents.stale.here': { other: '이 머신의 러너 {count}대가 오퍼레이터보다 옛 번들이다 — 재기동하면 오퍼레이터의 번들로 다시 뜬다.' },
@@ -1301,24 +1259,6 @@ export const ko = {
       + '한 번 재기동하면 그 뒤로는 버전이 보인다.',
   },
 
-  'agents.stop.acked':
-    '러너가 요청을 읽어 갔다 (중지 {requestedAt} · 수령 {ackedAt}). 진행 중이던 턴을 마치고 '
-    + '종료한다 — 실제로 종료했는지는 Harkroom 가 알 수 없다.',
-  'agents.stop.ackedResume': ' 실행을 누르면 다음 기동부터 다시 자동 기동 대상이 된다.',
-  'agents.stop.heading': '러너 실행 · 중지',
-  'agents.stop.note':
-    '{strongStop}는 러너를 지금 끊지 않는다 — 러너가{strongFinish}. 턴 중간에 끊지 않는 것은 사람이 '
-    + '기다리는 답을 잃지 않기 위해서다. 중지해 둔 동안 이 에이전트는{strongSkipped}. '
-    + '{strongStart}을 누르면 다시 대상에 들어와 {strongNextStart} — 지금 이 자리에서 띄우지는 않는다. '
-    + '둘 다 언제든 되돌릴 수 있는 조작이다.',
-  'agents.stop.noteFinish': ' 진행 중인 턴을 마친 뒤 스스로 종료',
-  'agents.stop.noteNextStart': '다음 기동에서 러너가 뜬다',
-  'agents.stop.noteSkipped': ' 자동 기동에서 빠진다',
-  'agents.stop.noteStart': '실행',
-  'agents.stop.noteStop': '중지',
-  'agents.stop.notRequested': '자동 기동 대상이다 — 중지를 걸어 둔 적이 없다.',
-  'agents.stop.requested':
-    '중지함 ({requestedAt}) — 러너가 아직 읽어 가지 않았다. 러너가 붙어 있지 않으면 읽어 갈 쪽도 없다.',
   // 에이전트 상태 글·기다림 띠·고칠 것(에이전트 설정 시안 v7)
   'agents.state.working': '일하는 중',
   'agents.state.ready': '부를 수 있음',
@@ -1338,7 +1278,7 @@ export const ko = {
   'agents.halt.pendingOffline': '기기의 하크룸이 꺼져 있거나 연결이 끊겼다. 다시 연결되면 바로 전한다. 다시 누를 필요는 없다.',
   'agents.halt.minutes': '{count}분째 하는 중',
   'agents.halt.untitled': '제목 없는 스레드',
-  'agents.halt.hiddenThread': '내가 볼 수 없는 스레드에서 하는 일',
+  'agents.halt.hiddenThread': '볼 수 없는 대화에서 일하는 중',
   'agents.halt.openThread': '스레드 열기',
   'agents.halt.openDevices': '기기 보기',
   'agents.fix.heading': '고칠 것',
@@ -1350,16 +1290,24 @@ export const ko = {
   'agents.fix.other': '확인할 것이 있다',
   'agents.fix.openRun': '모델과 연결에서 보기',
   'agents.fix.openPermissions': '권한에서 보기',
-  'agents.stop.start': '실행',
-  'agents.stop.startAction': '러너 실행',
-  'agents.stop.startFailed': '종료 요청을 되돌리지 못했다',
-  'agents.restart.label': '재시작',
-  'agents.restart.action': '러너 재시작',
-  'agents.restart.sent': '재시작 중 — 러너가 지금 턴을 마치고 새 설정으로 다시 뜬다.',
-  'agents.restart.failed': '재시작하지 못했다 — 멈춰 둔 에이전트이거나, 배정이 없거나, 오퍼레이터가 꺼져 있다.',
-  'agents.stop.stop': '중지',
-  'agents.stop.stopAction': '러너 중지',
-  'agents.stop.stopFailed': '종료를 요청하지 못했다',
+  'agents.stop.start': '다시 일하게 하기',
+  'agents.stop.startFailed': '다시 일하게 하지 못했다',
+  'agents.restart.label': '다시 시작',
+  'agents.restart.sent': '하던 일을 마치면 새 설정으로 다시 시작한다.',
+  'agents.restart.failed': '다시 시작하지 못했다 — 쉬는 중이거나, 돌릴 기기가 없거나, 기기의 하크룸이 꺼져 있다.',
+  'agents.stop.stop': '쉬게 하기',
+  'agents.stop.stopFailed': '쉬게 하지 못했다',
+  'agents.stop.stopNote': '하던 일은 10분까지 기다리고, 그래도 안 끝나면 끈다. 쉬는 동안 사람이 부른 일은 쌓였다가 다시 일하게 하면 시작한다.',
+  'agents.stop.startNote': '쉬는 동안 쌓인 일부터 다시 시작한다.',
+  'agents.more.label': '더 보기',
+  'agents.more.photo': '사진 바꾸기',
+  'agents.disable.open': '사용 중지…',
+  'agents.disable.title': '{handle} 에이전트를 사용 중지할까?',
+  'agents.delete.open': '삭제…',
+  'agents.delete.title': '{handle} 에이전트를 삭제할까?',
+  'agents.delete.irreversible': '되돌릴 수 없다',
+  'agents.recent.heading': '최근 일한 스레드',
+  'agents.recent.empty': '볼 수 있는 최근 스레드가 없다.',
 
   // teams — **덩어리를 늘렸다.** 원래 화면 문구를 그대로 옮겼고, 갈린 곳은 둘뿐이다:
   // `← 팀` 이 `← 팀 목록` 이 되지 않았고(격자 머리가 `팀` 이라 그대로다), `팀원 빼기: `

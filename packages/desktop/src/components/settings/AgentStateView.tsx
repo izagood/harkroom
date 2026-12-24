@@ -4,8 +4,9 @@
  * 색만으로 상태를 가르지 않는다 — 점·기호·글자를 함께 둔다. 값의 뜻은 `lib/agentStates.ts` 에 있다.
  */
 import { useEffect, useState } from 'react';
-import { useT } from '../../i18n/useT';
+import { useLocale, useT } from '../../i18n/useT';
 import type { MessageKey, Translate } from '../../i18n';
+import { agoLabel } from '../../lib/time';
 import { isRouteMissing } from '../../lib/threadTurns';
 import {
   bucketOf, minutesSince, type AgentActivityView, type AgentFix, type AgentState, type AgentStateView, type AgentThreadRef,
@@ -126,6 +127,37 @@ export function AgentHaltBand({ value, activity, now, onOpenThread, onOpenDevice
         ? <button type="button" className={button} onClick={onOpenDevices}>{t('agents.halt.openDevices')}</button>
         : thread && <button type="button" className={button} onClick={() => onOpenThread(thread)}>{t('agents.halt.openThread')}</button>}
     </div>
+  );
+}
+
+/** 프로필 오른쪽의 「최근 일한 스레드」. 서버가 보는 사람이 읽을 수 있는 것만 준다. */
+export function AgentRecentThreads({ threads, now, onOpen }: {
+  threads: AgentActivityView['recentThreads'];
+  now: number;
+  onOpen: (thread: AgentThreadRef) => void;
+}) {
+  const t = useT();
+  const locale = useLocale();
+  return (
+    <section data-testid="agent-recent-threads">
+      <h3 className="text-body font-semibold text-fg">{t('agents.recent.heading')}</h3>
+      {threads.length === 0
+        ? <p className="mt-2 text-meta text-fg-muted">{t('agents.recent.empty')}</p>
+        : (
+          <ul className="mt-2 divide-y divide-border rounded-row border border-border">
+            {threads.map(({ lastAt, thread }) => (
+              <li key={`${thread.channelId}:${thread.rootId ?? ''}`}>
+                <button type="button" className="block w-full px-3 py-2 text-left hover:bg-surface-hover" onClick={() => onOpen(thread)}>
+                  <span className="block truncate text-body text-fg">{thread.title ?? thread.excerpt ?? t('agents.halt.untitled')}</span>
+                  <span className="block truncate text-meta text-fg-muted">
+                    {[thread.channelKind === 'standard' && thread.channelName ? `#${thread.channelName}` : null, agoLabel(Date.parse(lastAt), now, locale, t)].filter(Boolean).join(' · ')}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+    </section>
   );
 }
 

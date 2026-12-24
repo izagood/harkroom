@@ -1242,9 +1242,8 @@ export const en = {
    * 이 사전이 지는 것은 접두뿐이고, 그것이 원래 `lastTurnLabel` 이 하던 일 그대로다.
    */
   'agents.detail.lastTurn': 'Last activity: {ago}',
-  'agents.detail.launchFailed': 'Did not start',
-  /** 사유가 붙을 때. 사유 문구는 러너가 준 것이라 사전이 지지 않는다. */
-  'agents.detail.launchFailedReason': 'Did not start — {reason}',
+  'agents.detail.launchFailed': 'Could not start',
+  'agents.detail.launchFailedReason': 'Could not start — {reason}',
   /**
    * 한 번도 안 돈 에이전트. **`yet` 이 진다** — `lastTurn.ts` 가 적은 대로 harkroom 는
    * '한 번도 안 돌았다'와 '죽었다'를 구분할 수단이 없고, `No activity` 만 두면 사람이
@@ -1252,7 +1251,6 @@ export const en = {
    */
   'agents.detail.noActivity': 'No activity yet',
   'agents.detail.disconnected': 'Disconnected — its presence is unknown',
-  'agents.detail.ownerNone': 'None',
   /** 소유자 id 는 있는데 계정 디렉터리에 없다 — **빈 칸으로 그리면 '없다'와 같아진다.** */
   'agents.detail.ownerUnknown': 'Unknown account',
   /**
@@ -1263,7 +1261,6 @@ export const en = {
   'agents.detail.save': 'Save changes',
   'agents.detail.saveFailed': 'The changes were not saved',
   'agents.detail.submitNew': 'Create agent',
-  'agents.detail.titleEdit': 'Edit {handle}',
   'agents.detail.immediate': "Applies now",
   'agents.detail.pendingCount': "{n} unsaved",
   'agents.detail.leaveTitle': "Leave with {n} unsaved changes?",
@@ -1275,89 +1272,24 @@ export const en = {
   'agents.detail.tabChanged': "Has unsaved changes",
   'agents.detail.leaveSave': "Save and leave",
   'agents.detail.tablist': 'Agent detail sections',
-  'agents.glance.heading': 'At a glance',
-  'agents.glance.unassigned': 'Not assigned',
-  'agents.glance.merge': '{n} merge',
-  'agents.glance.memory': '{n} items',
-  'agents.detail.tab.overview': 'Overview',
   'agents.detail.tab.profile': 'Profile',
-  'agents.detail.tab.run': 'Run',
+  'agents.detail.tab.run': 'Model and connections',
   'agents.detail.tab.permissions': 'Permissions',
   'agents.detail.tab.memory': 'Memory',
-  'agents.detail.runsOn': 'Runs on {name}',
   'agents.detail.titleNew': 'Add agent',
 
   'agents.disable.cancel': 'Cancel',
-  /**
-   * 확인 버튼. **`Confirm` 이 아니다** — 사람이 누르는 것은 절차의 이름이 아니라
-   * "정말 끈다"는 결정이고, `for good` 이 PAT 가 안 돌아온다는 되돌릴 수 없음을 진다
-   * (`sidebar.delete.confirm` 이 같은 규율이다).
-   */
-  'agents.disable.confirm': 'Disable for good',
-  'agents.disable.disable': 'Disable',
-  /**
-   * 스크린리더가 읽는 이름. **보이는 글자(`Disable`)보다 길다** — 이 상자에는 `Disable`
-   * 과 `Disable for good` 이 나란히 서고, 목록으로 훑는 사람에게는 앞뒤 문맥이 없다.
-   * 무엇을 끄는지가 이름에 있어야 그 둘을 가를 수 있다(원래 화면이 그래서 갈라 뒀다).
-   */
-  'agents.disable.disableAction': 'Disable this agent',
-  /**
-   * 끄기·켜기의 실패를 **한 문구로 뭉치지 않는다** — 사람이 방금 누른 것이 무엇이었는지가
-   * 오류에 남아야 어느 쪽이 실패했는지 안다. 그리고 결과 상태로 쓴다(`en.ts` 머리말의
-   * `The X was not Yed`): 지금 그 에이전트가 **여전히 켜져 있다**는 것이 사람이 알아야 할 값이다.
-   */
+  'agents.disable.confirm': 'Disable',
   'agents.disable.disableFailed': 'The agent is still enabled',
   'agents.disable.enable': 'Enable',
-  /** 위 `disableAction` 과 같은 이유로 이름이 따로 있다. */
-  'agents.disable.enableAction': 'Enable this agent',
   'agents.disable.enableFailed': 'The agent is still disabled',
-  'agents.disable.headingDisabled': 'Disabled agent',
-  'agents.disable.headingEnabled': 'Agent is enabled',
-  /**
-   * 꺼진 에이전트를 다시 켤 때. **PAT 가 왜 없는지를 말한다** — 켠 직후 PAT 0개를 보고
-   * 사람이 "고장 났나"라고 읽지 않게, 그것이 비활성화의 결과였음을 여기서 잇는다.
-   */
-  'agents.disable.noteDisabled':
-    'This agent is disabled. Disabling revoked every PAT it had — enabling it again does not need one, '
-    + 'since agents connect through their operator.',
-  /**
-   * 끄기 전 안내. **되돌릴 수 없는 것이 무엇인지**를 말한다 — 끄는 것 자체는 되돌릴 수
-   * 있지만 PAT 는 돌아오지 않는다(서버가 해시만 보관한다). 그 비대칭이 이 문장의 전부다.
-   *
-   * `{strong…}` 은 **굵게 그릴 마디**다. 원래 화면이 그 둘을 굵게 두고 있었고, 그 굵기는
-   * 꾸밈이 아니라 문단에서 건져야 할 사실을 가리킨다(`AgentsSettings.emphasize` 머리말).
-   */
-  'agents.disable.noteEnabled':
-    'Disabling an agent {strongRevoked}. It does not need a PAT when you enable it again — '
-    + 'it connects through its operator.',
-  'agents.disable.noteEnabledRevoked': 'revokes every PAT it has',
-  /** 확인 단계. 위 안내와 달리 **지금 벌어질 일**을 현재형으로 말한다. */
-  'agents.disable.warning':
-    '{strongRevoked} and its runner stops. It does not need a PAT when you enable it again — '
-    + 'it connects through its operator.',
-  'agents.disable.warningRevoked': 'Every PAT of this agent is revoked',
+  'agents.disable.headingDisabled': 'This agent is disabled',
+  'agents.disable.noteDisabled': 'It does not answer calls. Its settings and memory are kept, and enabling it again needs no new token.',
+  'agents.disable.warning': 'Every access token is revoked and its current work stops. You can enable it again at any time without a new token. To stop it for a while, use Pause.',
 
-  /**
-   * #836: 삭제. 비활성화 문구와 **다른 사실**을 말해야 한다 — 되돌릴 수 없다는 것과,
-   * 그래도 대화 이력은 남는다는 것. 뒤엣것을 빼면 사람은 지우면 로그도 사라진다고 믿고,
-   * 지워야 할 때 못 지운다.
-   */
-  'agents.delete.heading': 'Delete',
-  'agents.delete.note':
-    'Deleting an agent takes it off the roster — it can no longer be called, and it {strongIrreversible}. '
-    + '{strongHistory}.',
-  'agents.delete.noteIrreversible': 'cannot be brought back',
-  'agents.delete.noteHistory': 'Messages it already wrote stay in the channels',
-  /** 확인 단계. 위 안내와 달리 **지금 벌어질 일**을 현재형으로 말한다(비활성화와 같은 규칙). */
-  'agents.delete.warning':
-    'Every PAT is revoked, its runner stops, and it leaves every team. This {strongIrreversible}. '
-    + '{strongHistory}.',
-  'agents.delete.warningIrreversible': 'cannot be undone',
-  'agents.delete.warningHistory': 'Messages it already wrote stay in the channels',
+  'agents.delete.warning': 'It can no longer be called, its current work stops, and it leaves every team. Messages it wrote stay in the channels. To stop it for a while, use Pause.',
   'agents.delete.confirmPrompt': 'Type {handle} to confirm',
-  'agents.delete.delete': 'Delete',
-  'agents.delete.action': 'Delete this agent',
-  'agents.delete.confirm': 'Delete permanently',
+  'agents.delete.confirm': 'Delete',
   'agents.delete.cancel': 'Cancel',
   'agents.delete.failed': 'The agent was not deleted',
 
@@ -1800,24 +1732,6 @@ export const en = {
   'agents.model.nameAria': 'Model name',
   'agents.run.effort': 'Effort',
 
-  /**
-   * daemon 이 자기가 띄운 러너만 아는 것은 **한계 고백**이다. 앞 문장에 뭉치면 사람은
-   * 손으로 띄운 러너도 여기 나타날 것으로 읽고, 안 나타나면 앱이 고장 났다고 판단한다.
-   */
-  'agents.runner.daemonScope':
-    'The daemon {strongOnlyOwn}. A runner on another machine, or one you started by hand, is not '
-    + 'in that ledger and does not show up here — then only the fact that something is attached '
-    + 'to the server comes through as a reason, and this app starts its own runner anyway.',
-  'agents.runner.daemonScopeOnlyOwn': 'only knows the runners it started itself',
-  'agents.runner.factsHeading': 'Runner — what the daemon checked itself',
-  'agents.runner.heading': 'Runner (this app)',
-  /** `{label}` 은 `runnerStatusLabel` 이 낸다 — 이 사전이 상태 이름을 제 손으로 적지 않는다. */
-  'agents.runner.ownedNote':
-    'This app starts runners for the agents {strongOwn}. If a runner the {strongDaemon} is still '
-    + 'alive, it does not start another and shows it as ‘{label}’ — two runners on one agent split '
-    + 'its mentions between them.',
-  'agents.runner.ownedNoteDaemon': 'daemon already holds',
-  'agents.runner.ownedNoteOwn': 'I own',
 
   'agents.stale.allCurrent': 'Every running runner matches the version of its operator.',
   /**
@@ -1859,33 +1773,6 @@ export const en = {
       + 'Restart them once and their versions show from then on.',
   },
 
-  'agents.stop.acked':
-    'The runner picked the request up (stop {requestedAt} · acknowledged {ackedAt}). It finishes '
-    + 'the turn it was on and exits — whether it actually exited, Harkroom cannot know.',
-  /** 이미 읽어 간 뒤가 오히려 다시 켤 일이 생기는 자리다 — 그 뒤로는 자동 기동이 건너뛴다. */
-  'agents.stop.ackedResume': ' Press Start and it is back in the auto-start set from the next start.',
-  'agents.stop.heading': 'Start · stop the runner',
-  /**
-   * 버튼이 짧아진 만큼 **잃으면 안 되는 뉘앙스가 이 문단으로 왔다**(`#493`). 중지는 지금
-   * 끊는 것이 아니라 진행 중인 턴을 마친 뒤 스스로 물러나는 것이고, 실행은 **다음 기동**
-   * 에서 뜬다. 뒤엣것을 자르면 `#129` 가 금지한 거짓 신호(할 수 없는 일을 이름으로
-   * 약속하는 것)를 이름만 바꿔 되살리는 셈이 된다.
-   */
-  'agents.stop.note':
-    '{strongStop} does not cut the runner off now — the runner {strongFinish}. A turn is not cut '
-    + 'in the middle so that nobody loses the answer they are waiting for. While it is stopped this '
-    + 'agent {strongSkipped}. Press {strongStart} and it is back in the set, so {strongNextStart} — '
-    + 'it is not started here and now. Both are reversible at any time.',
-  'agents.stop.noteFinish': ' exits by itself after finishing the turn it is on',
-  'agents.stop.noteNextStart': 'the runner comes up on the next start',
-  'agents.stop.noteSkipped': ' is left out of auto-start',
-  'agents.stop.noteStart': 'Start',
-  'agents.stop.noteStop': 'Stop',
-  'agents.stop.notRequested': 'It is in the auto-start set — no stop has ever been asked for.',
-  /** **'멈췄다'고 쓰지 않는다** — 러너가 읽어 가지 않았으면 아무 일도 일어나지 않았다. */
-  'agents.stop.requested':
-    'Stop asked for ({requestedAt}) — the runner has not picked it up yet. If no runner is '
-    + 'attached, there is nobody to pick it up.',
   // Agent state text, waiting band and things to fix (agent settings mock-up v7)
   'agents.state.working': 'Working',
   'agents.state.ready': 'Ready',
@@ -1905,7 +1792,7 @@ export const en = {
   'agents.halt.pendingOffline': 'Harkroom on the device is closed or disconnected. The request is delivered as soon as it reconnects. No need to press again.',
   'agents.halt.minutes': '{count} min so far',
   'agents.halt.untitled': 'Untitled thread',
-  'agents.halt.hiddenThread': 'Work in a thread you cannot see',
+  'agents.halt.hiddenThread': 'Working in a conversation you cannot see',
   'agents.halt.openThread': 'Open thread',
   'agents.halt.openDevices': 'View devices',
   'agents.fix.heading': 'Needs fixing',
@@ -1917,16 +1804,24 @@ export const en = {
   'agents.fix.other': 'Something needs a look',
   'agents.fix.openRun': 'View in Model & connections',
   'agents.fix.openPermissions': 'View in Permissions',
-  'agents.stop.start': 'Start',
-  'agents.stop.startAction': 'Start the runner',
-  'agents.stop.startFailed': 'The stop request was not withdrawn',
+  'agents.stop.start': 'Resume',
+  'agents.stop.startFailed': 'The agent was not resumed',
   'agents.restart.label': 'Restart',
-  'agents.restart.action': 'Restart the runner',
-  'agents.restart.sent': 'Restarting — the runner finishes its current turn, then comes back with the new settings.',
-  'agents.restart.failed': 'Could not restart — the agent may be stopped, unassigned, or its operator offline.',
-  'agents.stop.stop': 'Stop',
-  'agents.stop.stopAction': 'Stop the runner',
-  'agents.stop.stopFailed': 'The stop was not asked for',
+  'agents.restart.sent': 'It restarts with the new settings after its current work.',
+  'agents.restart.failed': 'Could not restart — the agent may be paused, have no device, or Harkroom may be off on its device.',
+  'agents.stop.stop': 'Pause',
+  'agents.stop.stopFailed': 'The agent was not paused',
+  'agents.stop.stopNote': 'Waits up to 10 minutes for current work, then turns it off. Calls from people while it is paused wait until you resume it.',
+  'agents.stop.startNote': 'Starts again with the calls that came in while it was paused.',
+  'agents.more.label': 'More actions',
+  'agents.more.photo': 'Change photo',
+  'agents.disable.open': 'Disable…',
+  'agents.disable.title': 'Disable {handle}?',
+  'agents.delete.open': 'Delete…',
+  'agents.delete.title': 'Delete {handle}?',
+  'agents.delete.irreversible': 'This cannot be undone',
+  'agents.recent.heading': 'Recent threads',
+  'agents.recent.empty': 'No recent threads you can see.',
 
   // ---------------------------------------------------------------------------
   // teams — **덩어리를 늘렸다. 새 영역을 열지 않았다.**
