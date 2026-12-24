@@ -347,6 +347,31 @@ pub fn mount(
     mount_for: &dyn Fn(&str, &str) -> Result<PathBuf, String>,
     log: &dyn Fn(&str),
 ) -> Option<RunnerLinkResponse> {
+    mount_rebased(
+        agent_id,
+        req,
+        from,
+        combo_for,
+        lane_of,
+        mount_for,
+        &|u| u.to_string(),
+        log,
+    )
+}
+
+/// [`mount`] 와 같되 답의 주소를 `rebase` 로 한 번 바꾼다 — 모델 중계(R1a)가 켜져 값이 임시 열쇠로 바뀐 턴은 주소도 이 기기의
+/// 중계 주소여야 한다. `rebase` 는 마운트가 **성공한 뒤** 한 번 불린다. 그대로 돌려주면 [`mount`] 와 같은 답이다.
+#[allow(clippy::too_many_arguments)]
+pub fn mount_rebased(
+    agent_id: &str,
+    req: &RunnerLinkRequest,
+    from: RunnerLinkKind,
+    combo_for: &dyn Fn(&str) -> Result<ComboMount, String>,
+    lane_of: &dyn Fn() -> Option<ProviderLane>,
+    mount_for: &dyn Fn(&str, &str) -> Result<PathBuf, String>,
+    rebase: &dyn Fn(&str) -> String,
+    log: &dyn Fn(&str),
+) -> Option<RunnerLinkResponse> {
     if !is_post_to(req, PROVIDER_LANE_MOUNT_PATH) {
         return None;
     }
@@ -384,7 +409,7 @@ pub fn mount(
             env,
         }) => {
             // 커스텀 줄의 모델·추가 env 는 있을 때만 싣는다(값이 아니라 설정이다 — 비밀은 path 의 파일에만 있다).
-            let mut lane = json!({"baseUrl": base_url, "path": path.to_string_lossy()});
+            let mut lane = json!({"baseUrl": rebase(&base_url), "path": path.to_string_lossy()});
             if let Some(m) = model {
                 lane["model"] = json!(m);
             }
@@ -407,7 +432,7 @@ pub fn mount(
         Ok(path) => Some(answer(
             req,
             200,
-            json!({"lane": {"baseUrl": lane.base_url, "path": path.to_string_lossy()}}),
+            json!({"lane": {"baseUrl": rebase(&lane.base_url), "path": path.to_string_lossy()}}),
         )),
         Err(raw) => failed(&raw),
     }

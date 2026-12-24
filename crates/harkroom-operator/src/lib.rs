@@ -68,6 +68,7 @@ pub mod mcp_config;
 pub mod mcp_oauth;
 pub mod mcp_token_push;
 pub mod merge;
+pub mod model_relay;
 pub mod op_token;
 pub mod pr_diff_id;
 pub mod pr_gate;

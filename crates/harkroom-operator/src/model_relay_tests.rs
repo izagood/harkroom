@@ -1,0 +1,407 @@
+//! 모델 중계(R1a) 시험 — 가짜 모델 서버와 가짜 키로만 돈다.
+use super::*;
+use std::sync::mpsc;
+
+const REAL_A: &str = "sk-fake-real-key-AAAA";
+const REAL_B: &str = "sk-fake-real-key-BBBB";
+
+/// 가짜 모델 서버 — 받은 요청 머리를 통째로 채널에 넣고, SSE 두 조각을 사이를 두고 흘린다.
+fn fake_upstream() -> (u16, mpsc::Receiver<String>) {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { return };
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let Some(req) = read_request(&mut c) else {
+                    return;
+                };
+                let head = req
+                    .headers
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {v}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let _ = tx.send(format!("{} {}\n{head}", req.method, req.target));
+                let first = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":1}}}\n\n";
+                let second = "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\n";
+                let _ = c.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n",
+                );
+                for part in [first, second] {
+                    let _ = c.write_all(format!("{:x}\r\n{part}\r\n", part.len()).as_bytes());
+                    let _ = c.flush();
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                let _ = c.write_all(b"0\r\n\r\n");
+            });
+        }
+    });
+    (port, rx)
+}
+
+/// 중계에 요청 하나를 보내고 (상태, 응답 전문)을 받는다. `on_first` 는 첫 조각을 받은 때 불린다.
+fn call(port: u16, method: &str, target: &str, auth: &str) -> (u16, String) {
+    let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let body = r#"{"model":"m","stream":true}"#;
+    c.write_all(
+        format!(
+            "{method} {target} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n{auth}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut out = String::new();
+    let _ = c.read_to_string(&mut out);
+    let status = out
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, out)
+}
+
+fn bearer(k: &str) -> String {
+    format!("authorization: Bearer {k}")
+}
+
+#[test]
+fn off_by_default_opens_nothing() {
+    assert!(!enabled(None));
+    for v in ["", "0", "true", "on", " 1"] {
+        assert!(!enabled(Some(v)), "{v:?}");
+    }
+    assert!(enabled(Some("1")));
+    // 이 시험 프로세스는 환경 값을 켜지 않았다 — 띄우기를 불러도 중계는 없다.
+    if std::env::var(ENV_SWITCH).is_err() {
+        start_process_if_enabled();
+        assert!(process().is_none());
+        // 꺼져 있을 때 지우기는 아무 일도 하지 않는다.
+        revoke_leases(&["l1".to_string()]);
+    }
+}
+
+#[test]
+fn streams_one_turn_with_the_real_key_only_upstream() {
+    let (up, seen) = fake_upstream();
+    let relay = ModelRelay::start().unwrap();
+    let issued = relay
+        .issue(
+            "lease-a",
+            &format!("http://127.0.0.1:{up}"),
+            REAL_A.as_bytes().to_vec(),
+        )
+        .unwrap();
+    assert!(issued.key.starts_with(KEY_PREFIX) && !issued.key.contains(REAL_A));
+    assert_eq!(
+        issued.base_url,
+        format!("http://127.0.0.1:{}", relay.port())
+    );
+
+    // 첫 조각이 둘째 조각보다 먼저 도착한다(모아서 한 번에 주지 않는다).
+    let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, relay.port())).unwrap();
+    let body = "{}";
+    c.write_all(
+        format!(
+            "POST /v1/messages?beta=true HTTP/1.1\r\nhost: 127.0.0.1:{}\r\n{}\r\nanthropic-version: 2023-06-01\r\ncontent-length: {}\r\n\r\n{body}",
+            relay.port(),
+            bearer(&issued.key),
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    let started = std::time::Instant::now();
+    let mut first_at = None;
+    loop {
+        let n = c.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&got);
+        if first_at.is_none() && text.contains("message_start") {
+            assert!(!text.contains("message_delta"), "조각이 모여서 왔다");
+            first_at = Some(started.elapsed());
+        }
+    }
+    let text = String::from_utf8_lossy(&got);
+    assert!(text.starts_with("HTTP/1.1 200"));
+    assert!(text.contains("content-type: text/event-stream"));
+    assert!(text.contains("message_delta") && text.ends_with("0\r\n\r\n"));
+    assert!(first_at.is_some());
+
+    // 모델 서버에는 진짜 키만 갔다. 임시 열쇠는 가지 않았다.
+    let up_req = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(up_req.starts_with("POST /v1/messages?beta=true"));
+    assert!(up_req.contains(&format!("authorization: Bearer {REAL_A}")));
+    assert!(up_req.contains("anthropic-version: 2023-06-01"));
+    assert!(!up_req.contains(KEY_PREFIX));
+    // 응답에도 진짜 키는 없다.
+    assert!(!text.contains(REAL_A));
+
+    // 사용량은 중계가 센다.
+    assert_eq!(
+        relay.usage_of("lease-a"),
+        Usage {
+            requests: 1,
+            input_tokens: 11,
+            output_tokens: 7
+        }
+    );
+    relay.shutdown();
+}
+
+#[test]
+fn x_api_key_style_is_kept() {
+    let (up, seen) = fake_upstream();
+    let relay = ModelRelay::start().unwrap();
+    // 경로가 있는 위쪽 주소(OpenAI 꼴) — 이 기기 주소도 같은 경로를 갖는다.
+    let issued = relay
+        .issue(
+            "l",
+            &format!("http://127.0.0.1:{up}/v1/"),
+            b"sk-fake-x\n".to_vec(),
+        )
+        .unwrap();
+    assert_eq!(
+        issued.base_url,
+        format!("http://127.0.0.1:{}/v1", relay.port())
+    );
+    let (s, _) = call(
+        relay.port(),
+        "POST",
+        "/v1/responses",
+        &format!("x-api-key: {}", issued.key),
+    );
+    assert_eq!(s, 200);
+    let up_req = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(up_req.starts_with("POST /v1/responses\n"));
+    assert!(up_req.contains("x-api-key: sk-fake-x") && !up_req.contains("authorization"));
+    relay.shutdown();
+}
+
+#[test]
+fn unknown_and_revoked_keys_get_401_and_never_reach_upstream() {
+    let (up, seen) = fake_upstream();
+    let relay = ModelRelay::start().unwrap();
+    let upstream = format!("http://127.0.0.1:{up}");
+    let a = relay.issue("lease-a", &upstream, REAL_A.into()).unwrap();
+    let p = relay.port();
+
+    // 모르는 열쇠 · 열쇠 없음 · 진짜 키를 그대로 들고 온 것 — 전부 401.
+    for auth in [
+        bearer("hkr_0000"),
+        bearer(REAL_A),
+        "x-other: 1".to_string(),
+        format!("x-api-key: {REAL_A}"),
+    ] {
+        let (s, text) = call(p, "POST", "/v1/messages", &auth);
+        assert_eq!(s, 401, "{auth}");
+        assert!(text.contains("relay_key_invalid") && !text.contains(REAL_A));
+    }
+    // 모르는 열쇠에게는 길이 있는지도 알려 주지 않는다.
+    assert_eq!(call(p, "GET", "/v1/models", &bearer("hkr_x")).0, 401);
+
+    // 지운 열쇠는 다음 요청부터 401.
+    assert_eq!(call(p, "POST", "/v1/messages", &bearer(&a.key)).0, 200);
+    seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(relay.revoke_lease("lease-a"), 1);
+    assert_eq!(call(p, "POST", "/v1/messages", &bearer(&a.key)).0, 401);
+    assert_eq!(relay.revoke_lease("lease-a"), 0);
+    assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
+    relay.shutdown();
+}
+
+#[test]
+fn only_model_call_paths_pass() {
+    let (up, seen) = fake_upstream();
+    let relay = ModelRelay::start().unwrap();
+    let a = relay
+        .issue("l", &format!("http://127.0.0.1:{up}"), REAL_A.into())
+        .unwrap();
+    let p = relay.port();
+    let auth = bearer(&a.key);
+    for t in [
+        "/",
+        "/v1/models",
+        "/v1/files",
+        "/v1/messages/batches",
+        "/v1/messagesx",
+        "/v1/organizations/usage",
+        "/healthz",
+    ] {
+        assert_eq!(call(p, "POST", t, &auth).0, 404, "{t}");
+    }
+    // 돌아가는 경로 꼴은 읽지도 않고 거절한다.
+    for t in ["/v1/messages/../files", "//v1/messages", "/v1/%6dessages"] {
+        assert_eq!(call(p, "POST", t, &auth).0, 400, "{t}");
+    }
+    assert_eq!(call(p, "GET", "/v1/messages", &auth).0, 405);
+    // 다른 이름으로 온 요청(Host 가 이 포트가 아님)은 열쇠가 맞아도 401.
+    let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, p)).unwrap();
+    c.write_all(
+        format!("POST /v1/messages HTTP/1.1\r\nhost: evil.example\r\n{auth}\r\ncontent-length: 0\r\n\r\n")
+            .as_bytes(),
+    )
+    .unwrap();
+    let mut out = String::new();
+    let _ = c.read_to_string(&mut out);
+    assert!(out.starts_with("HTTP/1.1 401"));
+    assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
+    relay.shutdown();
+}
+
+#[test]
+fn a_key_belongs_to_one_lease() {
+    let (up_a, seen_a) = fake_upstream();
+    let (up_b, seen_b) = fake_upstream();
+    let relay = ModelRelay::start().unwrap();
+    let a = relay
+        .issue(
+            "lease-a",
+            &format!("http://127.0.0.1:{up_a}"),
+            REAL_A.into(),
+        )
+        .unwrap();
+    let b = relay
+        .issue(
+            "lease-b",
+            &format!("http://127.0.0.1:{up_b}"),
+            REAL_B.into(),
+        )
+        .unwrap();
+    assert_ne!(a.key, b.key);
+    let p = relay.port();
+    // A 의 열쇠는 A 의 서버·A 의 키로만 간다.
+    assert_eq!(call(p, "POST", "/v1/messages", &bearer(&a.key)).0, 200);
+    let ra = seen_a.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(ra.contains(REAL_A) && !ra.contains(REAL_B));
+    assert!(seen_b.recv_timeout(Duration::from_millis(200)).is_err());
+    // A 임대가 끝나도 B 는 산다. A 의 열쇠로는 B 의 것을 못 쓴다.
+    relay.revoke_lease("lease-a");
+    assert_eq!(call(p, "POST", "/v1/messages", &bearer(&a.key)).0, 401);
+    assert_eq!(call(p, "POST", "/v1/messages", &bearer(&b.key)).0, 200);
+    assert!(
+        seen_b
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .contains(REAL_B)
+    );
+    assert_eq!(relay.usage_of("lease-b").requests, 1);
+    assert_eq!(relay.usage_of("lease-a").requests, 0);
+    relay.shutdown();
+}
+
+#[test]
+fn restart_kills_every_old_key() {
+    let (up, seen) = fake_upstream();
+    let upstream = format!("http://127.0.0.1:{up}");
+    let old = ModelRelay::start().unwrap();
+    let k1 = old.issue("l1", &upstream, REAL_A.into()).unwrap();
+    let k2 = old.issue("l2", &upstream, REAL_B.into()).unwrap();
+    old.shutdown();
+    assert!(old.issue("l3", &upstream, REAL_A.into()).is_none());
+    drop(old);
+    // 다시 뜬 중계는 옛 열쇠를 하나도 모른다.
+    let new = ModelRelay::start().unwrap();
+    for k in [&k1.key, &k2.key] {
+        assert_eq!(call(new.port(), "POST", "/v1/messages", &bearer(k)).0, 401);
+    }
+    assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
+    new.shutdown();
+}
+
+#[test]
+fn bad_values_are_not_issued() {
+    let relay = ModelRelay::start().unwrap();
+    for v in ["", "\n", "a\nb", "a\0b"] {
+        assert!(
+            relay.issue("l", "https://h.example", v.into()).is_none(),
+            "{v:?}"
+        );
+    }
+    assert!(
+        relay
+            .issue("", "https://h.example", b"k".to_vec())
+            .is_none()
+    );
+    assert!(relay.issue("l", "no-scheme", b"k".to_vec()).is_none());
+    relay.shutdown();
+}
+
+#[test]
+fn swap_answer_replaces_the_value_and_leaves_other_answers_alone() {
+    let relay = ModelRelay::start().unwrap();
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+    let up = |_: &Value| Some("https://api.example/v1".to_string());
+
+    // 값이 든 답 — 진짜 값은 사라지고 임시 열쇠가 들어간다. 다른 칸은 그대로다.
+    let text = format!(
+        r#"{{"secret":{{"id":"s1","name":"n"}},"valueBase64":"{}"}}"#,
+        b64(REAL_A)
+    );
+    let out = swap_answer(&relay, "lease-a", 200, &text, &up)
+        .unwrap()
+        .unwrap();
+    assert!(!out.contains(&b64(REAL_A)) && !out.contains(REAL_A));
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["secret"]["id"], "s1");
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(v["valueBase64"].as_str().unwrap())
+        .unwrap();
+    let key = String::from_utf8(key).unwrap();
+    assert!(key.starts_with(KEY_PREFIX));
+    assert!(relay.find(&key).is_some_and(|e| e.lease_id == "lease-a"));
+    assert_eq!(
+        relay.local_base("https://api.example/v1").unwrap(),
+        format!("http://127.0.0.1:{}/v1", relay.port())
+    );
+    // 러너와 같은 주소 규칙이 이 기기 주소를 받는다.
+    assert!(
+        crate::local_agents::normalize_provider_base_url(
+            &relay.local_base("https://api.example/v1").unwrap()
+        )
+        .is_some()
+    );
+
+    // 값이 없는 답(거절·조합 없음·풀 조합·옛 서버 404)은 건드리지 않는다.
+    for (s, t) in [
+        (404, ""),
+        (403, r#"{"error":{"code":"not_granted"}}"#),
+        (200, r#"{"kind":"none"}"#),
+        (200, r#"{"kind":"pool"}"#),
+        (200, "not json"),
+    ] {
+        assert_eq!(swap_answer(&relay, "l", s, t, &up), Ok(None), "{t}");
+    }
+    // 바꾸지 못하면 실패다 — 진짜 값을 그대로 넘기지 않는다.
+    let none = |_: &Value| None;
+    assert_eq!(swap_answer(&relay, "l", 200, &text, &none), Err(SwapFailed));
+    assert_eq!(
+        swap_answer(&relay, "l", 200, r#"{"valueBase64":"!!"}"#, &up),
+        Err(SwapFailed)
+    );
+    let empty = format!(r#"{{"valueBase64":"{}"}}"#, b64("a\nb"));
+    assert_eq!(swap_answer(&relay, "l", 200, &empty, &up), Err(SwapFailed));
+    relay.shutdown();
+}
+
+#[test]
+fn usage_scan_reads_both_shapes() {
+    let mut s = UsageScan::default();
+    s.feed(b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":9}}}\n");
+    assert_eq!(s.finish(), (5, 9));
+    let mut s = UsageScan::default();
+    s.feed(b"{\"usage\":{\"prompt_tokens\":3,");
+    s.feed(b"\"completion_tokens\":4}}");
+    assert_eq!(s.finish(), (3, 4));
+    let mut s = UsageScan::default();
+    s.feed(b"data: [DONE]\n\nnot json\n");
+    assert_eq!(s.finish(), (0, 0));
+}
