@@ -6,7 +6,6 @@
 //!
 //! 순서(TS 와 같다): 권한(`agent.manage`, 대상 에이전트) → 경로 id 400 → 에이전트 확인 404 → 쓰기 → 감사 → 프레임 → AgentView.
 use super::operator::OperatorCore;
-use super::operator_assign::DEFINITION_SQL;
 use crate::auth::Auth;
 use crate::directory::{internal, json_err};
 use crate::lists::is_zod_uuid;
@@ -301,25 +300,7 @@ pub async fn stop_undo(
         .await;
         let devices = db!(devices_of(&core.pool, &agent_id).await);
         // 사용 중지된 에이전트는 쉬게 하기 표지만 풀고 띄우지 않는다 — 다시 켤 때 민다(`agent_disable::enabled`).
-        let held = db!(super::operator_assign::held_back(&core.pool, &agent_id).await);
-        if !held && !devices.is_empty() {
-            let definition: Option<String> = db!(sqlx::query_scalar(DEFINITION_SQL)
-                .bind(&agent_id)
-                .fetch_optional(&core.pool)
-                .await);
-            if let Some(def) =
-                definition.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
-            {
-                // 맨 앞이 배정 기기다(`devices_for`) — 나머지는 허용으로만 받은 기기라 풀 표지를 단다.
-                for (i, op) in devices.iter().enumerate() {
-                    let def = super::operator_assign::mark_pool(def.clone(), i > 0);
-                    core.hub.send(
-                        op,
-                        &json!({ "type": "assign", "agentId": agent_id, "definition": def }),
-                    );
-                }
-            }
-        }
+        db!(super::agent_disable::push(&core.pool, &core.hub, &agent_id, &devices).await);
     }
     json_text(view)
 }

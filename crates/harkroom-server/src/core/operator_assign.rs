@@ -5,7 +5,7 @@
 //!
 //! - 종료 요청(`agent_config.stop_requested_at`)이 걸린 에이전트는 밀지 않는다 — 밀면 붙을 때마다 멈춘 러너가 살아난다.
 //! - 사용 중지된 에이전트(`account.disabled_at`)도 밀지 않고, 묶음마다 `unassign{drain:false}` 를 함께 보낸다 — 끌 때 붙어 있지
-//!   않던 기기에 러너가 남아 있으면 여기서 거둔다.
+//!   않던 기기에 러너가 남아 있으면 여기서 거둔다. 지운 에이전트도 같다(기기가 hello 에 알린 것으로 가린다).
 //! - 묶음 끝의 `assign.synced{agentIds}` 에는 실제로 보낸 것만 싣는다. 오퍼레이터는 이 목록에 없는 **채택한** 러너만 회수한다.
 //!   조회가 실패하면 `assign.synced` 를 보내지 않는다 — 오퍼레이터는 회수하지 않는다(안 죽이는 쪽, TS 와 같음).
 //! - hello 를 놓친 경우: 프레임 구독(broadcast)이 밀려 `Lagged` 가 나면 어느 hello 가 빠졌는지 알 수 없다. 그래서 그때는 **지금
@@ -140,7 +140,17 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
         sent.push(agent_id);
     }
     // 정의를 보낸 **뒤에** 읽는다: 그 사이 꺼진 에이전트도 여기서 걸리고, 이보다 늦게 꺼지면 끄는 쪽의 신호가 뒤에 간다.
-    match disabled_here(&core.pool, &operator_id).await {
+    // 보낸 것과 기기가 돌린다고 알린 것도 본다 — 지운 에이전트는 배정·허용 줄이 없어 그 둘로만 보인다.
+    let mut seen = core.hub.announced_agents(&operator_id);
+    seen.extend(sent.iter().cloned());
+    let off = async {
+        let mut ids = disabled_here(&core.pool, &operator_id).await?;
+        ids.extend(super::agent_disable::off_among(&core.pool, &seen).await?);
+        ids.sort();
+        ids.dedup();
+        Ok::<_, sqlx::Error>(ids)
+    };
+    match off.await {
         Ok(ids) => {
             for id in ids {
                 core.hub
@@ -408,12 +418,8 @@ pub async fn put_assignment(
         );
     }
     // 멈춰 뒀거나 사용 중지된 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기·다시 켜기가 새 자리에 민다.
-    if !db!(held_back(&core.pool, &agent_id).await) {
-        core.hub.send(
-            &operator_id,
-            &json!({ "type": "assign", "agentId": agent_id, "definition": definition }),
-        );
-    }
+    let to = [operator_id.clone()];
+    db!(super::agent_disable::push(&core.pool, &core.hub, &agent_id, &to).await);
     record_audit(
         &core.write,
         AuditEntry {

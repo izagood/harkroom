@@ -217,7 +217,7 @@ async fn removing_an_entered_line_deletes_its_key_when_no_list_uses_it() {
     assert!(!kr::agent_drop_enabled());
     let bot3 = agent(&pool, "kr-bot3", &owner, "claude-code").await;
     let (f, sf) = enter(&pool, &me, &bot3, body.clone()).await.unwrap();
-    let gone = remove_agent(&pool, &bot3).await.unwrap().unwrap();
+    let gone = remove_agent(&pool, &bot3, "boss").await.unwrap().unwrap();
     assert_eq!(gone.keys_deleted(), 0);
     assert_eq!(
         one(&pool, LEFT, &[&sf, &f.credential_id]).await,
@@ -240,7 +240,7 @@ async fn removing_an_entered_line_deletes_its_key_when_no_list_uses_it() {
         &[&si],
     )
     .await;
-    let gone = remove_agent(&pool, &bot4).await.unwrap().unwrap();
+    let gone = remove_agent(&pool, &bot4, "boss").await.unwrap().unwrap();
     assert_eq!(gone.keys_deleted(), 1);
     assert_eq!(
         one(&pool, LEFT, &[&sg, &g.credential_id]).await,

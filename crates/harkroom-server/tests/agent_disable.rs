@@ -5,17 +5,21 @@
 //!   두 기기를 통한 접속은 거절된다. 이웃 에이전트의 것은 하나도 바뀌지 않는다.
 //! - 꺼진 동안 다시 붙은 기기는 그 에이전트의 정의 대신 `unassign` 을 받는다. 다시 띄우기는 409.
 //! - 켜면 두 기기가 정의를 받고, 꺼진 동안 쌓인 부름은 닫힌다.
+//! - 지우면 끊겨 있던 기기도 다시 붙을 때 `unassign` 을 받는다. 다른 에이전트의 일은 그대로다.
+//! - 비밀 부여는 끄는 트랜잭션에서 함께 정지하고, 정의를 보내는 사이 꺼지면 곧바로 거둔다.
+//! - 요청이 끊겨도 끄기·지우기의 정리와 감사는 끝까지 간다.
 //! - 쉬게 해 둔 에이전트는 껐다 켜도 쉰다. 꺼진 동안 쉬게 하기를 풀어도 정의는 가지 않는다.
 mod common;
 
 use axum::http::{HeaderMap, Method, StatusCode};
 use futures_util::{SinkExt, StreamExt};
 use harkroom_server::auth::{self, AuthPools, Resolved, hash_token};
+use harkroom_server::core::attachment_store::LocalStorage;
 use harkroom_server::core::events::Hub;
 use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::{OperatorHub, set_process_hub};
 use harkroom_server::core::relay::{RelayHub, set_process_relay};
-use harkroom_server::core::{agent_create, gate_shadow};
+use harkroom_server::core::{agent_create, agent_delete, gate_shadow};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::{Arc, Mutex};
@@ -63,13 +67,17 @@ async fn req(
 
 /// 붙어서 hello 를 보내고 `assign.synced` 까지 받은 프레임(그것 포함)을 돌려준다.
 async fn hello(base: &str, token: &str) -> (Ws, Vec<Value>) {
+    hello_with(base, token, json!({ "type": "hello" })).await
+}
+
+async fn hello_with(base: &str, token: &str, frame: Value) -> (Ws, Vec<Value>) {
     let mut r = format!("{}/operator", base.replace("http://", "ws://"))
         .into_client_request()
         .unwrap();
     r.headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
     let mut ws = tokio_tungstenite::connect_async(r).await.unwrap().0;
-    ws.send(Message::Text(json!({ "type": "hello" }).to_string().into()))
+    ws.send(Message::Text(frame.to_string().into()))
         .await
         .unwrap();
     let got = until(&mut ws, "assign.synced").await;
@@ -205,13 +213,29 @@ async fn open(pool: &PgPool, a: &str) -> (i64, i64, i64, i64, i64) {
     .unwrap()
 }
 
-#[tokio::test]
-async fn disable_and_enable_follow_halt() {
-    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+/// 시험마다 새로 세우는 판 — 기기 둘, 에이전트 셋(bot·peer·lead), 스레드 하나.
+struct World {
+    pool: PgPool,
+    base: String,
+    relay: RelayHub,
+    human: String,
+    sess: String,
+    agents: Vec<String>,
+    ops: Vec<(String, String)>,
+    ch: String,
+    root: String,
+}
+
+fn db_url() -> Option<String> {
+    let url = std::env::var("HARKROOM_TEST_DATABASE_URL").ok();
+    if url.is_none() {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
-        return;
-    };
-    let pool = PgPool::connect(&url).await.unwrap();
+    }
+    url
+}
+
+async fn world(url: &str) -> World {
+    let pool = PgPool::connect(url).await.unwrap();
     let tag = format!("ad{}", std::process::id());
     let human = id(
         &pool,
@@ -235,7 +259,7 @@ async fn disable_and_enable_follow_halt() {
         .await;
         agents.push(a);
     }
-    let (bot, peer, lead) = (&agents[0], &agents[1], &agents[2]);
+    let (bot, peer) = (&agents[0], &agents[1]);
     let sess = format!("{tag}-sess");
     run(
         &pool,
@@ -244,7 +268,7 @@ async fn disable_and_enable_follow_halt() {
     )
     .await;
 
-    // 허용 줄로 도는 기기까지 보게 문지기를 켠다(프로세스에 하나 — 이 파일은 시험이 하나다).
+    // 허용 줄로 도는 기기까지 보게 문지기를 켠다(프로세스에 하나 — nextest 는 시험마다 프로세스를 따로 띄운다).
     gate_shadow::enable(pool.clone(), true);
     set_process_hub(OperatorHub::new());
     let relay = RelayHub::new(None);
@@ -279,6 +303,18 @@ async fn disable_and_enable_follow_halt() {
                 patch_rename: false,
                 patch_disable: true,
                 patch_codex_sandbox: false,
+                trust: trust.clone(),
+            },
+            auth(),
+            cors.clone(),
+        )
+        .router,
+    );
+    let app = app.merge(
+        agent_delete::routes(
+            agent_delete::AgentDeleteState {
+                write: pool.clone(),
+                storage: LocalStorage::new(std::env::temp_dir()).unwrap(),
                 trust,
             },
             auth(),
@@ -308,7 +344,7 @@ async fn disable_and_enable_follow_halt() {
             c["token"].as_str().unwrap().to_owned(),
         ));
     }
-    let ((op1, tok1), (op2, tok2)) = (&ops[0], &ops[1]);
+    let (op1, op2) = (&ops[0].0, &ops[1].0);
     for a in [bot, peer] {
         run(
             &pool,
@@ -338,6 +374,36 @@ async fn disable_and_enable_follow_halt() {
     .fetch_one(&pool)
     .await
     .unwrap();
+    World {
+        pool,
+        base,
+        relay,
+        human,
+        sess,
+        agents,
+        ops,
+        ch,
+        root,
+    }
+}
+
+#[tokio::test]
+async fn disable_and_enable_follow_halt() {
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let World {
+        pool,
+        base,
+        relay,
+        sess,
+        agents,
+        ops,
+        ch,
+        root,
+        ..
+    } = w;
+    let (bot, peer, lead) = (&agents[0], &agents[1], &agents[2]);
+    let ((op1, tok1), (_, tok2)) = (&ops[0], &ops[1]);
     let d_bot = busy(&pool, &ch, &root, lead, bot, op1).await;
     busy(&pool, &ch, &root, lead, peer, op1).await;
     assert_eq!(open(&pool, bot).await, (1, 1, 1, 1, 1));
@@ -501,4 +567,342 @@ async fn disable_and_enable_follow_halt() {
     req(&base, Method::PATCH, &path, Some(&sess), &set(false)).await;
     assert_eq!(ids(&quiet(&mut w1).await, "assign"), vec![bot.clone()]);
     assert_eq!(open(&pool, peer).await, (1, 1, 1, 1, 1));
+}
+
+#[tokio::test]
+async fn delete_follows_disable() {
+    use harkroom_server::core::agent_delete::remove_agent;
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    let (bot, peer, lead) = (&w.agents[0], &w.agents[1], &w.agents[2]);
+    let ((op1, tok1), (op2, tok2)) = (&w.ops[0], &w.ops[1]);
+    for a in [bot, peer] {
+        busy(pool, &w.ch, &w.root, lead, a, op1).await;
+    }
+    // 셋째 에이전트는 두 기기에서 모두 돈다 — 둘 다 붙어 있을 때 지운다.
+    run(
+        pool,
+        "insert into agent_assignment(agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[lead, op1, &w.human],
+    )
+    .await;
+    run(
+        pool,
+        "insert into agent_operator_allow(agent_id, operator_id, added_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[lead, op2, &w.human],
+    )
+    .await;
+
+    // ── 두 기기가 끊긴 사이 bot 을 지운다 ──
+    let (w1, _) = hello(&w.base, tok1).await;
+    let (w2, got) = hello(&w.base, tok2).await;
+    assert!(ids(&got, "assign").contains(bot), "{got:?}");
+    drop((w1, w2));
+    assert!(remove_agent(pool, bot, "boss").await.unwrap().is_some());
+    assert_eq!(open(pool, bot).await, (0, 0, 0, 0, 0));
+    assert_eq!(open(pool, peer).await, (1, 1, 1, 1, 1));
+    // 지우면 배정·허용 줄이 없다.
+    run(
+        pool,
+        "delete from agent_operator_allow where agent_id = $1::uuid",
+        &[bot],
+    )
+    .await;
+    // 기기가 알리는 세 자리(떠 있는 러너 · 풀 · 로컬 설정) 어느 것으로도 거둔다. 살아 있는 에이전트·모르는 값은 건드리지 않는다.
+    let none = "00000000-0000-4000-8000-00000000dead";
+    for frame in [
+        json!({ "type": "hello", "runners": [{ "runnerId": "r1", "agentId": bot }, { "runnerId": "r2", "agentId": peer }] }),
+        json!({ "type": "hello", "poolAgents": [bot, peer] }),
+        json!({ "type": "hello", "capabilities": { "agentIds": [bot, peer, none, "x"], "harnesses": {} } }),
+    ] {
+        let (_ws, got) = hello_with(&w.base, tok1, frame).await;
+        assert_eq!(ids(&got, "unassign"), vec![bot.clone()], "{got:?}");
+        assert!(!ids(&got, "assign").contains(bot), "{got:?}");
+        assert!(ids(&got, "assign").contains(peer), "{got:?}");
+        let f = got.iter().find(|f| f["type"] == "unassign").unwrap();
+        assert_eq!(f["drain"], json!(false));
+    }
+
+    // ── 기기 여럿이 붙어 있을 때 지운다 ──
+    let (mut w1, _) = hello(&w.base, tok1).await;
+    let (mut w2, _) = hello(&w.base, tok2).await;
+    assert!(remove_agent(pool, lead, "boss").await.unwrap().is_some());
+    for ws in [&mut w1, &mut w2] {
+        let f = quiet(ws).await;
+        assert_eq!(ids(&f, "unassign"), vec![lead.clone()], "{f:?}");
+        assert_eq!(f[0]["drain"], json!(false));
+    }
+    assert!(admitted(pool, tok1, peer).await);
+}
+
+#[tokio::test]
+async fn disable_suspends_grants_in_its_own_transaction() {
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    let (bot, peer, lead) = (&w.agents[0], &w.agents[1], &w.agents[2]);
+    for a in [bot, peer] {
+        busy(pool, &w.ch, &w.root, lead, a, &w.ops[0].0).await;
+    }
+    let secret = id(
+        pool,
+        "insert into secret(owner_account_id, name, kind) values ($1::uuid, 'k', 'text') returning id::text",
+        &[&w.human],
+    )
+    .await;
+    for a in [bot, peer] {
+        run(
+            pool,
+            "insert into secret_grant(secret_id, agent_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid)",
+            &[&secret, a, &w.human],
+        )
+        .await;
+    }
+    let reason = async |a: &str| -> Option<String> {
+        sqlx::query_scalar(
+            "select suspend_reason from secret_grant where agent_id = $1::uuid and (suspended_at is not null or suspend_reason is null)",
+        )
+        .bind(a)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let path = format!("/accounts/agents/{bot}");
+    let off = json!({ "disabled": true }).to_string();
+
+    // 끈 것이 보이는 그 순간 정지도 보인다: 감사 줄 쓰기를 붙잡아 요청을 커밋 직후에 세워 두고, 요청을 버린다.
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query("lock table audit_log in share mode")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let (base, sess, p) = (w.base.clone(), w.sess.clone(), path.clone());
+    let call = tokio::spawn(async move { req(&base, Method::PATCH, &p, Some(&sess), &off).await });
+    wait_true(
+        pool,
+        "select disabled_at is not null from account where id = $1::uuid",
+        bot,
+    )
+    .await;
+    assert_eq!(reason(bot).await.as_deref(), Some("agent_disabled"));
+    call.abort();
+    let _ = call.await;
+    // 버린 요청의 정리는 끝까지 가고, 감사도 남는다.
+    for _ in 0..200 {
+        if open(pool, bot).await == (0, 0, 0, 0, 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(open(pool, bot).await, (0, 0, 0, 0, 0));
+    assert_eq!(open(pool, peer).await, (1, 1, 1, 1, 1));
+    hold.rollback().await.unwrap();
+    wait_true(
+        pool,
+        "select exists (select 1 from audit_log where action = 'agent.disabled' and target = $1)",
+        bot,
+    )
+    .await;
+
+    // 다시 켜도 정지는 풀리지 않는다. 다른 에이전트의 부여는 그대로다.
+    let on = json!({ "disabled": false }).to_string();
+    let (s, v) = req(&w.base, Method::PATCH, &path, Some(&w.sess), &on).await;
+    assert_eq!((s, &v["disabled"]), (StatusCode::OK, &json!(false)), "{v}");
+    assert_eq!(reason(bot).await.as_deref(), Some("agent_disabled"));
+    assert_eq!(reason(peer).await, None);
+}
+
+#[tokio::test]
+async fn delete_finishes_after_the_request_is_dropped() {
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    let (bot, peer, lead) = (&w.agents[0], &w.agents[1], &w.agents[2]);
+    for a in [bot, peer] {
+        busy(pool, &w.ch, &w.root, lead, a, &w.ops[0].0).await;
+    }
+    // 정리가 쓰는 표를 붙잡아 커밋과 감사 사이에 세우고, 요청을 버린다.
+    let hold = lock(pool, "lock table secret_turn_lease in share mode").await;
+    let (base, sess, p) = (
+        w.base.clone(),
+        w.sess.clone(),
+        format!("/accounts/agents/{bot}"),
+    );
+    let call = tokio::spawn(async move { req(&base, Method::DELETE, &p, Some(&sess), "").await });
+    wait_true(pool, WAITING, "secret_turn_lease").await;
+    wait_true(
+        pool,
+        "select deleted_at is not null from account where id = $1::uuid",
+        bot,
+    )
+    .await;
+    call.abort();
+    let _ = call.await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    hold.rollback().await.unwrap();
+    wait_true(
+        pool,
+        "select exists (select 1 from audit_log where action = 'agent.deleted' and target = $1)",
+        bot,
+    )
+    .await;
+    assert_eq!(open(pool, bot).await, (0, 0, 0, 0, 0));
+    assert_eq!(open(pool, peer).await, (1, 1, 1, 1, 1));
+}
+
+async fn wait_true(pool: &PgPool, sql: &'static str, bind: &str) {
+    for _ in 0..200 {
+        let ok: bool = sqlx::query_scalar(sql)
+            .bind(bind)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if ok {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("timed out: {sql}");
+}
+
+/// `$1` 표의 잠금을 기다리는 세션이 이 DB 에 있나.
+const WAITING: &str = "select exists (select 1 from pg_locks l join pg_class c on c.oid = l.relation \
+      where not l.granted and c.relname = $1 \
+        and l.database = (select oid from pg_database where datname = current_database()))";
+
+async fn lock(pool: &PgPool, sql: &'static str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(sql).execute(&mut *tx).await.unwrap();
+    tx
+}
+
+#[tokio::test]
+async fn definition_push_rechecks_disabled() {
+    use harkroom_server::core::agent_disable;
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    let bot = &w.agents[0];
+    let ((op1, tok1), (_, tok2)) = (&w.ops[0], &w.ops[1]);
+    let caps = json!({ "type": "hello", "capabilities": { "agentIds": [bot], "harnesses": {} } });
+    let (mut w1, _) = hello_with(&w.base, tok1, caps).await;
+    let (mut w2, _) = hello(&w.base, tok2).await;
+    let set = async |off: bool| {
+        sqlx::query(
+            "update account set disabled_at = case when $2 then now() end where id = $1::uuid",
+        )
+        .bind(bot)
+        .bind(off)
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    // 정의 읽기는 이 표를 본다 — 잠그면 「꺼졌나」를 본 뒤, 정의를 보내기 전에 선다.
+    const DEF: &str = "lock table agent_mcp_server in access exclusive mode";
+    let path = format!("/accounts/agents/{bot}");
+
+    for case in ["enable", "restart", "undo", "assign"] {
+        set(false).await;
+        let (base, sess, p, pl, a) = (
+            w.base.clone(),
+            w.sess.clone(),
+            path.clone(),
+            pool.clone(),
+            bot.clone(),
+        );
+        // 앞에서 정의를 한 번 더 읽는 두 길은 그 뒤의 쓰기에서 먼저 세운다.
+        let first = match case {
+            "undo" => {
+                run(
+                    pool,
+                    "update agent_config set stop_requested_at = now() where account_id = $1::uuid",
+                    &[bot],
+                )
+                .await;
+                Some((
+                    lock(pool, "lock table audit_log in share mode").await,
+                    "audit_log",
+                ))
+            }
+            "assign" => Some((
+                lock(pool, "lock table agent_assignment in share mode").await,
+                "agent_assignment",
+            )),
+            _ => None,
+        };
+        let mut def = None;
+        if first.is_none() {
+            def = Some(lock(pool, DEF).await);
+        }
+        let op = op1.clone();
+        let job = tokio::spawn(async move {
+            match case {
+                "enable" => {
+                    agent_disable::enabled(&pl, &a).await;
+                    StatusCode::OK
+                }
+                "restart" => {
+                    req(
+                        &base,
+                        Method::POST,
+                        &format!("{p}/restart"),
+                        Some(&sess),
+                        "{}",
+                    )
+                    .await
+                    .0
+                }
+                "undo" => {
+                    req(
+                        &base,
+                        Method::POST,
+                        &format!("{p}/stop/undo"),
+                        Some(&sess),
+                        "{}",
+                    )
+                    .await
+                    .0
+                }
+                _ => {
+                    let b = json!({ "operatorId": op }).to_string();
+                    req(
+                        &base,
+                        Method::PUT,
+                        &format!("{p}/assignment"),
+                        Some(&sess),
+                        &b,
+                    )
+                    .await
+                    .0
+                }
+            }
+        });
+        if let Some((tx, table)) = first {
+            wait_true(pool, WAITING, table).await;
+            def = Some(lock(pool, DEF).await);
+            tx.rollback().await.unwrap();
+        }
+        wait_true(pool, WAITING, "agent_mcp_server").await;
+        set(true).await;
+        def.unwrap().rollback().await.unwrap();
+        let want = if case == "restart" {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(job.await.unwrap(), want, "{case}");
+        let (f1, f2) = (quiet(&mut w1).await, quiet(&mut w2).await);
+        // 배정 바꾸기는 배정 기기에만 민다.
+        let all: Vec<&Vec<Value>> = if case == "assign" {
+            vec![&f1]
+        } else {
+            vec![&f1, &f2]
+        };
+        for f in all {
+            let kinds: Vec<_> = f.iter().map(|x| x["type"].as_str().unwrap()).collect();
+            assert_eq!(kinds, ["assign", "unassign"], "{case}: {f:?}");
+            assert_eq!(f[1]["drain"], json!(false), "{case}");
+        }
+    }
 }
