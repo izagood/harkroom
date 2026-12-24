@@ -374,7 +374,7 @@ fn is_uuid(s: &str) -> bool {
 fn log_err(what: &str, err: &sqlx::Error) {
     eprintln!(
         "core: gate shadow {what} read failed: {}",
-        err.as_database_error().map_or("io", |_| "db")
+        crate::db_trace::kind(err)
     );
 }
 

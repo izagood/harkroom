@@ -368,14 +368,14 @@ pub async fn delete_me(State(st): State<Arc<AccountDeleteState>>, req: Request) 
                     if let Err(e) = emit_event(&mut conn, &ev).await {
                         eprintln!(
                             "front: operator.changed event failed: {}",
-                            e.as_database_error().map_or("io", |_| "db")
+                            crate::db_trace::kind(&e)
                         );
                     }
                 }
             }
             Err(e) => eprintln!(
                 "front: operator.changed event failed: {}",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             ),
         }
     }
@@ -388,14 +388,14 @@ pub async fn delete_me(State(st): State<Arc<AccountDeleteState>>, req: Request) 
                     if let Err(e) = emit_event(&mut conn, &ev).await {
                         eprintln!(
                             "front: grant.changed event failed: {}",
-                            e.as_database_error().map_or("io", |_| "db")
+                            crate::db_trace::kind(&e)
                         );
                     }
                 }
             }
             Err(e) => eprintln!(
                 "front: grant.changed event failed: {}",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             ),
         }
     }

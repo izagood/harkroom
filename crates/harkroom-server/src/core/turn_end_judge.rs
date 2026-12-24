@@ -690,7 +690,7 @@ pub fn payload(lease_id: &str, j: &Judged) -> Value {
 }
 
 fn kind_of(e: &sqlx::Error) -> &'static str {
-    e.as_database_error().map_or("io", |_| "db")
+    crate::db_trace::kind(e)
 }
 
 /// 줄 선 판정 하나 — 떨어질 때 수를 돌려놓는다.

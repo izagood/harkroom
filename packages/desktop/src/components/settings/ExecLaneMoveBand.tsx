@@ -15,6 +15,7 @@
 import { useState } from 'react';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
+import { errorText } from '../../lib/errorText';
 import type { ProviderLaneState } from '../../lib/useProviderLane';
 import { useT } from '../../i18n/useT';
 import { credentialFitsHarness, execLaneUse, type ExecLaneUse } from './AgentExecCredentials';
@@ -52,7 +53,7 @@ export function ExecLaneMoveBand({ agentId, harness, lane, canEdit, onMoved, use
 
   const reason = (e: unknown) => (e instanceof ApiError && e.status === 403
     ? t('execCred.lane.failedForbidden')
-    : e instanceof Error ? e.message : String(e));
+    : errorText(e, t));
 
   const move = async () => {
     setBusy(true);
@@ -80,7 +81,7 @@ export function ExecLaneMoveBand({ agentId, harness, lane, canEdit, onMoved, use
       try {
         await lane.save(null);
       } catch (e) {
-        setError(t('execCred.lane.clearFailed', { reason: e instanceof Error ? e.message : String(e) }));
+        setError(t('execCred.lane.clearFailed', { reason: errorText(e, t) }));
         onMoved();
         return;
       }

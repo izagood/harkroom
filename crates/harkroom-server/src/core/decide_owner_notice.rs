@@ -248,7 +248,7 @@ pub async fn notify_owner(post: &PostState, n: &OwnerNotice) {
         eprintln!(
             "[permissionRequests] 소유자 알림 실패: requestId={} ({})",
             n.request_id,
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         );
     }
 }

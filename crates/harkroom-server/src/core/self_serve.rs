@@ -310,7 +310,7 @@ pub async fn after_ask(
         Err(e) => {
             eprintln!(
                 "front: ask self-serve read failed: {}",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             return response;
         }

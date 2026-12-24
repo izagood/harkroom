@@ -2761,14 +2761,14 @@ describe('레일 — 두 언어로 뜨고 칸 이름도 언어를 따른다', ()
     seedBlocking();
     render(<Rail {...railProps} />);
     expect(screen.getByTestId('rail-home').getAttribute('aria-label'))
-      .toBe('Home — 2 waiting for you');
+      .toBe('Home — 2 unread mentions and DMs');
 
     cleanup();
     speak('ko');
     seedBlocking();
     render(<Rail {...railProps} />);
     expect(screen.getByTestId('rail-home').getAttribute('aria-label'))
-      .toBe('홈 — 나를 기다리는 것 2개');
+      .toBe('홈 — 안 읽은 멘션·DM 2개');
   });
 });
 

@@ -291,7 +291,7 @@ pub async fn read(conn: &mut PgConnection, agent: &str, cause: Option<&str>) -> 
         Err(e) => {
             eprintln!(
                 "delegation shadow: read skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             let _ = sp.rollback().await;
             return None;

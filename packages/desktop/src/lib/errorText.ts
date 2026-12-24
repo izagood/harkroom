@@ -19,6 +19,10 @@ import { usePrefsStore } from '../state/prefsStore';
  * @param fallback 오류에 글이 없을 때(Error 가 아닌 값 등) 쓸 말. 없으면 `apiError.generic`.
  */
 export function errorText(err: unknown, t: Translate, fallback?: string): string {
+  // 서버가 까닭을 숨긴 실패 — 원문이 `internal error`·`HTTP 502` 뿐이라 보여도 읽을 것이 없다. 무엇이 안 됐는지는 부른 쪽이 안다.
+  if (err instanceof ApiError && (err.code === 'internal' || (err.code === 'unknown' && err.status >= 500))) {
+    return fallback ? t('apiError.internalWith', { what: fallback }) : t('apiError.internal');
+  }
   if (err instanceof ApiError && /^[a-z0-9_]{1,64}$/.test(err.code)) {
     const key = `apiError.${err.code}`;
     if (Object.hasOwn(en, key)) return t(key as MessageKey);
@@ -28,6 +32,16 @@ export function errorText(err: unknown, t: Translate, fallback?: string): string
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
   if (raw) return raw;
   return fallback ?? t('apiError.generic');
+}
+
+/**
+ * 로그인·가입·클레임 화면의 실패. 답을 못 받았으면 「서버에 닿지 않는다」이고, 자격이 틀린 것은 ID 와 비밀번호 중
+ * 어느 쪽인지 서버가 가르지 않으므로 여기서도 가르지 않는다(`apiError.invalid_credentials` 는 비밀번호만 묻는 자리의 말이다).
+ */
+export function signInErrorText(err: unknown, t: Translate): string {
+  if (!(err instanceof ApiError)) return t('connect.serverUnreachable');
+  if (err.code === 'invalid_credentials') return t('connect.wrongCredentials');
+  return errorText(err, t);
 }
 
 /** React 밖(lib·훅 밖 함수)에서 지금 언어로. `useLocale` 과 같은 규약이다. #1305 의 `nowT()` 가 들어오면 그것으로 바꾼다. */

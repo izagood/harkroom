@@ -52,7 +52,7 @@ const sidebar = () => render(
 
 /** 보관 섹션을 펴고 그 채널을 우클릭해 메뉴를 연다(`⋯` 버튼은 없앴다). */
 const openArchivedMenu = () => {
-  fireEvent.click(screen.getByText(/Archived/));
+  fireEvent.click(screen.getByText(/보관됨/));
   // 보관 섹션의 채널은 마지막 행이다 — 일반 목록 뒤에 온다.
   const rows = screen.getAllByRole('button', { name: /^# / });
   fireEvent.contextMenu(rows[rows.length - 1]!);

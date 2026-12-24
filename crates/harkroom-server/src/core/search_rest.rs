@@ -256,7 +256,7 @@ pub async fn warn_if_c_ctype(pool: &PgPool) {
         Ok(_) => {}
         Err(e) => eprintln!(
             "front: search warning — database ctype check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         ),
     }
 }

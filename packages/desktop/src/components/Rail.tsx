@@ -396,7 +396,7 @@ function RailButton({ cell, active, badge, countInName, onClick, t }: {
   const name = badge > 0
     ? t('rail.cell.withCount', {
       name: ariaName,
-      count: t('rail.cell.blocking', { count: badge }),
+      count: t('rail.cell.unreadMentions', { count: badge }),
     })
     : countInName
       ? t('rail.cell.withCount', { name: ariaName, count: countInName })
