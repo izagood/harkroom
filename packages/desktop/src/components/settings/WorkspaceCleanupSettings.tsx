@@ -26,6 +26,8 @@ import { captureRowAnchor, restoreRowAnchor, ROW_ANCHOR_ATTR, type RowAnchor } f
 import { ConfirmDialog } from '../ConfirmDialog';
 import { SettingsColumns, SettingsGroup, SettingsPage, Toggle } from './primitives';
 import { errorText } from '../../lib/errorText';
+import type { ApiClient } from '../../lib/api';
+import { onceQueue, type OnceQueue } from '../../lib/onceQueue';
 
 const REASON_KEY: Record<CleanupBlockReason, MessageKey> = {
   uncommitted: 'cleanup.reason.uncommitted',
@@ -38,6 +40,8 @@ const DEFER_KEY: Record<DeferReason, MessageKey> = {
 };
 
 const DAY = 86_400_000;
+/** 제목을 한꺼번에 몇 개까지 묻는가 — 수백 개를 한 번에 보내면 서버의 읽기 연결(기본 4개)을 이 화면이 다 쓴다. */
+const TITLE_REQUESTS = 4;
 const fmtTime = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 /** 화면에 보이는 경로는 홈을 `~` 로 줄인다(복사는 원래 경로). */
 const shortPath = (p: string) => p.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
@@ -127,26 +131,34 @@ export function WorkspaceCleanupSettings({ onGoToThread, now: nowProp }: {
 
   const model = useMemo(() => (typeof view === 'object' ? buildCleanupModel(view.ledger, now, view.live ?? null) : null), [view, now]);
 
-  // 스레드 첫 줄 — 줄의 제목. 목록에 보이는 스레드만, 한 번씩 읽는다.
+  // 스레드 첫 줄 — 줄의 제목. 목록에 보이는 스레드만, 화면을 연 동안 한 번씩, `TITLE_REQUESTS` 개씩 읽는다. `model` 은 그릴 때마다
+  // 새로 만들어지므로(`now`) 이 effect 도 그때마다 돈다 — 이미 물은 것을 거르는 일은 줄(`onceQueue`)이 한다.
   const [titles, setTitles] = useState<Record<string, string>>({});
   const rootIds = useMemo(() => [...new Set([
     ...[...(model?.listed ?? []), ...(model?.kept ?? [])].flatMap((r) => (r.thread ? [r.thread.threadRootId] : [])),
     ...(model?.events.slice(0, 10) ?? []).flatMap((e) => (e.thread ? [e.thread.threadRootId] : [])),
   ])], [model]);
+  const titleQueue = useRef<{ api: ApiClient; queue: OnceQueue } | null>(null);
   useEffect(() => {
     const api = getController().api;
     if (!api) return;
-    let alive = true;
-    for (const id of rootIds) {
-      if (titles[id] !== undefined) continue;
-      void api.message(id).then((m) => {
-        const line = (m.body ?? '').split('\n').find((l) => l.trim())?.trim().slice(0, 80);
-        if (alive && line) setTitles((prev) => ({ ...prev, [id]: line }));
-      }, () => {});
+    // 커뮤니티를 바꾸면 물을 곳이 달라진다 — 앞 서버에서 못 읽은 제목을 새 서버에는 한 번 묻는다.
+    if (titleQueue.current?.api !== api) {
+      titleQueue.current?.queue.stop();
+      titleQueue.current = {
+        api,
+        queue: onceQueue(TITLE_REQUESTS, async (id) => {
+          const m = await api.message(id);
+          const line = (m.body ?? '').split('\n').find((l) => l.trim())?.trim().slice(0, 80);
+          if (line) setTitles((prev) => ({ ...prev, [id]: line }));
+        }),
+      };
     }
-    return () => { alive = false; };
+    titleQueue.current.queue.add(rootIds.filter((id) => titles[id] === undefined));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rootIds]);
+  // 화면을 닫으면 아직 안 보낸 것은 버린다.
+  useEffect(() => () => { titleQueue.current?.queue.stop(); titleQueue.current = null; }, []);
 
   if (!available) {
     return <SettingsPage section="workspace-cleanup" description={t('settings.desc.workspace-cleanup')}>
