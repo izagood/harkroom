@@ -416,6 +416,11 @@ pub fn routes(
             super::operator_assign::delete_assignment,
         )
         .get("/accounts/agents", super::operator_stop::list_agents)
+        .get("/accounts/agent-states", super::agent_activity::states)
+        .get(
+            "/accounts/agents/{id}/activity",
+            super::agent_activity::activity,
+        )
         .post("/accounts/agents/{id}/stop", super::operator_stop::stop)
         .post(
             "/accounts/agents/{id}/stop/undo",
