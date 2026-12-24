@@ -910,6 +910,10 @@ async fn patch_native(
             },
         )
         .await;
+        // 끄기는 다른 칸을 쓰기 앞에 바로 거둔다. 켜기는 정의를 다 쓴 뒤(맨 끝)에 민다.
+        if off {
+            super::agent_disable::disabled(write, id, &me.handle).await;
+        }
     }
     // `updateAgent` — 다시 본다(사이에 사라졌으면 404).
     match super::operator_stop::agent_view(write, id).await {
@@ -1050,6 +1054,9 @@ async fn patch_native(
             },
         )
         .await;
+    }
+    if disable_to == Some(false) {
+        super::agent_disable::enabled(write, id).await;
     }
     json_200(updated)
 }

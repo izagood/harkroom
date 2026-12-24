@@ -88,7 +88,7 @@ macro_rules! allowed {
 
 /// 한 쌍(에이전트 `$1`, 기기 `$2`) — 살아 있는 에이전트인가 · 배정돼 있나 · 허용 표에 유효한가.
 pub const PAIR_SQL: &str = concat!(
-    "select exists (select 1 from account a where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null), \
+    "select exists (select 1 from account a where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null), \
             exists (select 1 from agent_assignment s where s.agent_id = $1::uuid and s.operator_id = $2::uuid), ",
     allowed!("$1::uuid", "$2::uuid")
 );
@@ -96,7 +96,7 @@ pub const PAIR_SQL: &str = concat!(
 /// 정의 재전송(기기 `$1`) — 「허용 표였다면」 보냈을 것과 안 보냈을 것. 지금 재전송과 같은 거르개(에이전트 계정·멈춤 요청 없음).
 pub const RESYNC_SQL: &str = concat!(
     "select al.agent_id::text, 'would_allow' from agent_operator_allow al \
-       join account ac on ac.id = al.agent_id and ac.kind = 'agent' \
+       join account ac on ac.id = al.agent_id and ac.kind = 'agent' and ac.disabled_at is null \
        left join agent_config c on c.account_id = al.agent_id \
       where al.operator_id = $1::uuid and c.stop_requested_at is null \
         and not exists (select 1 from agent_assignment s where s.agent_id = al.agent_id and s.operator_id = $1::uuid) \
@@ -104,7 +104,7 @@ pub const RESYNC_SQL: &str = concat!(
     allowed!("al.agent_id", "$1::uuid"),
     " union all \
      select a.agent_id::text, 'would_deny' from agent_assignment a \
-       join account ac on ac.id = a.agent_id and ac.kind = 'agent' \
+       join account ac on ac.id = a.agent_id and ac.kind = 'agent' and ac.disabled_at is null \
        left join agent_config c on c.account_id = a.agent_id \
       where a.operator_id = $1::uuid and c.stop_requested_at is null \
         and not ",
@@ -133,7 +133,7 @@ pub const WAKE_SQL: &str = concat!(
 /// MO2b 켬 — 정의 재전송이 배정 말고 더 보낼 에이전트(기기 `$1`): 허용 표에 유효하고 배정은 아닌 것. 재전송과 같은 거르개.
 pub const EXTRA_AGENTS_SQL: &str = concat!(
     "select al.agent_id::text from agent_operator_allow al \
-       join account ac on ac.id = al.agent_id and ac.kind = 'agent' and ac.deleted_at is null \
+       join account ac on ac.id = al.agent_id and ac.kind = 'agent' and ac.deleted_at is null and ac.disabled_at is null \
        left join agent_config c on c.account_id = al.agent_id \
       where al.operator_id = $1::uuid and c.stop_requested_at is null \
         and not exists (select 1 from agent_assignment s where s.agent_id = al.agent_id and s.operator_id = $1::uuid) \

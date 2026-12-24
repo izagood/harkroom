@@ -63,7 +63,8 @@ pub fn db_assign_check(pool: sqlx::PgPool) -> AssignCheck {
                 return Ok(false);
             }
             let assigned = sqlx::query_scalar::<_, i32>(
-                "select 1 from agent_assignment where operator_id = $1::uuid and agent_id = $2::uuid",
+                "select 1 from agent_assignment s join account a on a.id = s.agent_id and a.disabled_at is null \
+                  where s.operator_id = $1::uuid and s.agent_id = $2::uuid",
             )
             .bind(&op)
             .bind(&agent)

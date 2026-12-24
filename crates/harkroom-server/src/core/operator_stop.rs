@@ -300,7 +300,9 @@ pub async fn stop_undo(
         )
         .await;
         let devices = db!(devices_of(&core.pool, &agent_id).await);
-        if !devices.is_empty() {
+        // 사용 중지된 에이전트는 쉬게 하기 표지만 풀고 띄우지 않는다 — 다시 켤 때 민다(`agent_disable::enabled`).
+        let held = db!(super::operator_assign::held_back(&core.pool, &agent_id).await);
+        if !held && !devices.is_empty() {
             let definition: Option<String> = db!(sqlx::query_scalar(DEFINITION_SQL)
                 .bind(&agent_id)
                 .fetch_optional(&core.pool)

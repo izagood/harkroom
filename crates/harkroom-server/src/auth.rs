@@ -223,7 +223,7 @@ pub async fn resolve_with(
             account_cols!(),
             " from agent_assignment asg join account a on a.id = asg.agent_id \
               where asg.operator_id = $1::uuid and asg.agent_id = $2::uuid \
-                and a.kind = 'agent' and a.deleted_at is null"
+                and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null"
         ))
         .bind(&auth.operator.as_ref().expect("set above").id)
         .bind(agent_id)
@@ -241,7 +241,7 @@ pub async fn resolve_with(
                     let a: Option<AccountRow> = sqlx::query_as(concat!(
                         "select ",
                         account_cols!(),
-                        " from account a where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null"
+                        " from account a where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null"
                     ))
                     .bind(agent_id)
                     .fetch_optional(pool)
@@ -288,7 +288,7 @@ pub async fn resolve_with(
         "select ",
         account_cols!(),
         " from pat p join account a on a.id = p.account_id \
-          where p.token_hash = $1 and p.revoked_at is null and a.deleted_at is null and a.kind = 'agent'"
+          where p.token_hash = $1 and p.revoked_at is null and a.deleted_at is null and a.disabled_at is null and a.kind = 'agent'"
     ))
     .bind(&hash)
     .fetch_optional(pool)

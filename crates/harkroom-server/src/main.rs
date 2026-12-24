@@ -6462,6 +6462,7 @@ async fn main() {
                     state.pool.clone(),
                     write.clone(),
                 )));
+                relay::set_process_relay(hub.clone());
                 let presence = relay_live::PresenceMark::new(
                     write.clone(),
                     Some(relay_attention::online_hook(write.clone())),
