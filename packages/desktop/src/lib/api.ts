@@ -1,4 +1,5 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from './memoryCleanupSettings';
+import type { AgentActivityView, AgentStateView } from './agentStates';
 import type {
   AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
@@ -653,6 +654,18 @@ export class ApiClient {
   }
   removeAllowedOperator(agentId: string, operatorId: string): Promise<unknown> {
     return this.req('DELETE', `/accounts/agents/${encodeURIComponent(agentId)}/allowed-operators/${encodeURIComponent(operatorId)}`);
+  }
+
+  /** 에이전트 상태 요약. `connections` 면 AI 연결도 본다(화면을 열 때만). 옛 서버는 404 — `lib/agentStates.ts` 가 물러난다. */
+  listAgentStates(connections = false): Promise<{ agents: AgentStateView[]; connectionsChecked: boolean }> {
+    return this.req('GET', `/accounts/agent-states?connections=${connections ? 1 : 0}`);
+  }
+  getAgentActivity(agentId: string): Promise<AgentActivityView> {
+    return this.req('GET', `/accounts/agents/${agentId}/activity`);
+  }
+  /** 만료된 명령 허락을 한 번에 지운다. */
+  clearExpiredToolGrants(accountId: string): Promise<{ removed: number }> {
+    return this.req('DELETE', `/accounts/${accountId}/expired-grants?capability=tool.allow`);
   }
 
   requestAgentStop(agentId: string): Promise<AgentView> {

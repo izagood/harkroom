@@ -1237,7 +1237,6 @@ export const en = {
    * 그냥 빈 배열이라(그 화면 주석) 이 에이전트가 살아 있는지를 **모르는** 것이지 죽은
    * 것이 아니다. 한 단어로 줄이면 사람이 그것을 '오프라인'으로 읽는다.
    */
-  'agents.detail.disconnected': 'Disconnected — its presence is unknown',
   /**
    * 경과는 `{ago}` 로 받는다 — **계산도 문구도 `lib/lastTurn.ts` 것이다**(위 '안 넣은 것').
    * 이 사전이 지는 것은 접두뿐이고, 그것이 원래 `lastTurnLabel` 이 하던 일 그대로다.
@@ -1252,8 +1251,7 @@ export const en = {
    * 뒤엣것으로 읽는다.
    */
   'agents.detail.noActivity': 'No activity yet',
-  'agents.detail.offline': 'Offline',
-  'agents.detail.online': 'Online',
+  'agents.detail.disconnected': 'Disconnected — its presence is unknown',
   'agents.detail.ownerNone': 'None',
   /** 소유자 id 는 있는데 계정 디렉터리에 없다 — **빈 칸으로 그리면 '없다'와 같아진다.** */
   'agents.detail.ownerUnknown': 'Unknown account',
@@ -1888,6 +1886,37 @@ export const en = {
   'agents.stop.requested':
     'Stop asked for ({requestedAt}) — the runner has not picked it up yet. If no runner is '
     + 'attached, there is nobody to pick it up.',
+  // Agent state text, waiting band and things to fix (agent settings mock-up v7)
+  'agents.state.working': 'Working',
+  'agents.state.ready': 'Ready',
+  'agents.state.stopping': 'Finishing current work, then resting',
+  'agents.state.stopPending': 'Has not received the rest request yet',
+  'agents.state.restarting': 'Finishing current work, then restarting',
+  'agents.state.resting': 'Resting',
+  'agents.state.offline': 'Not connected',
+  'agents.state.unknown': 'Not confirmed',
+  'agents.halt.stopping': 'Rests once the current work is done',
+  'agents.halt.stoppingNote': 'Waits up to 10 minutes, then shuts it down if the work is still going. Requests from people while it rests pile up and start when you put it back to work.',
+  'agents.halt.restarting': 'Restarts once the current work is done',
+  'agents.halt.restartingNote': 'Waits up to 10 minutes, then shuts it down and restarts it if the work is still going. It comes back with the new settings.',
+  'agents.halt.pending': 'The rest request has not been received yet',
+  'agents.halt.pendingFor': 'The rest request has not been received yet · {count} min',
+  'agents.halt.pendingNote': 'Once received, it finishes the current work and rests. No need to press again.',
+  'agents.halt.pendingOffline': 'Harkroom on the device is closed or disconnected. The request is delivered as soon as it reconnects. No need to press again.',
+  'agents.halt.minutes': '{count} min so far',
+  'agents.halt.untitled': 'Untitled thread',
+  'agents.halt.hiddenThread': 'Work in a thread you cannot see',
+  'agents.halt.openThread': 'Open thread',
+  'agents.halt.openDevices': 'View devices',
+  'agents.fix.heading': 'Needs fixing',
+  'agents.fix.noDevice': 'Cannot start new work — no device is set',
+  'agents.fix.deviceOffline': 'Cannot start new work — Harkroom on its device is closed or disconnected',
+  'agents.fix.refused': 'Cannot start new work — the device did not start this agent',
+  'agents.fix.noConnection': 'Cannot start new work — no AI connection is usable right now',
+  'agents.fix.oldTokens': '{count} old access tokens are still active',
+  'agents.fix.other': 'Something needs a look',
+  'agents.fix.openRun': 'View in Model & connections',
+  'agents.fix.openPermissions': 'View in Permissions',
   'agents.stop.start': 'Start',
   'agents.stop.startAction': 'Start the runner',
   'agents.stop.startFailed': 'The stop request was not withdrawn',

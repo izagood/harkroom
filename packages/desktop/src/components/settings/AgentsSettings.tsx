@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   HANDLE_PATTERN,
   type AgentConfig, type AgentDefaults, type AgentTeamMemberRow, type AgentTeamRow,
@@ -51,6 +51,8 @@ import { kindLabel, MemoryDetail } from './MemoryDetail';
 import { MemoryBody } from './MemoryBody';
 import { AgentMemoryCleanup } from './AgentMemoryCleanup';
 import { openWindow } from '../../lib/windowActions';
+import { fallbackState } from '../../lib/agentStates';
+import { AgentFixBand, AgentHaltBand, AgentStateText, usePolled } from './AgentStateView';
 import { canSeeAgentConfig } from '../../lib/agentConfigGate';
 // 팀 묶음(`docs/desktop-agent-cards.html` 4단계). 카드가 `AgentGrid` 를 재사용하지 않은
 // 근거는 `TeamGrid` 머리 주석에 있다 — 요지는 `AgentGridPlace` 가 못 박은 것이다:
@@ -606,6 +608,18 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   // '오프라인'으로 그리면 실제로는 잘 돌고 있는 러너를 전부 죽은 것으로 표시한다.
   const online = useActiveStore((s) => s.online);
   const connected = useActiveStore((s) => s.connected);
+  /** 상태 글·띠의 재료(`lib/agentStates.ts`). 읽는 길이 없는 서버면 이미 있던 값으로 같은 글을 만든다. */
+  const activityId = view === 'detail' ? (selected?.id ?? null) : null;
+  const askActivity = useMemo(
+    () => (activityId && connected ? () => getController().getAgentActivity(activityId) : null),
+    [activityId, connected],
+  );
+  const activity = usePolled(askActivity);
+  const agentState = selected
+    ? (activity.value?.agentId === selected.id
+      ? activity.value
+      : fallbackState(selected, connected ? online.includes(selected.id) : null))
+    : null;
   const humanAccounts = Object.values(accounts).filter((a) => a.kind === 'human');
 
   const reload = () => {
@@ -1605,6 +1619,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     try {
       await getController().restartAgent(selected.id);
       setRestartSent(true);
+      activity.reload();
     } catch {
       setError(t('agents.restart.failed'));
     } finally { setBusy(false); }
@@ -1616,6 +1631,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     setBusy(true);
     try {
       const updated = await getController().requestAgentStop(selected.id);
+      activity.reload();
       setSelected(updated);
       setAgents((prev) => prev.map((a) => (a.id === updated.id ? withHarnessSet(a, updated) : a)));
     } catch {
@@ -1642,6 +1658,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     setBusy(true);
     try {
       const updated = await getController().undoAgentStopRequest(selected.id);
+      activity.reload();
       setSelected(updated);
       setAgents((prev) => prev.map((a) => (a.id === updated.id ? withHarnessSet(a, updated) : a)));
     } catch {
@@ -2161,9 +2178,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   data-online={connected ? String(online.includes(selected.id)) : 'unknown'}
                   className={connected && online.includes(selected.id) ? 'text-success' : 'text-fg-muted'}
                 >
-                  {connected
-                    ? (online.includes(selected.id) ? t('agents.detail.online') : t('agents.detail.offline'))
-                    : t('agents.detail.disconnected')}
+                  {agentState && <AgentStateText value={agentState} />}
                 </span>
                 {/*
                   #181 소유자. **세 경우를 구별한다** — 없다 / 있고 디렉터리에 있다 / 있는데
@@ -2311,6 +2326,18 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
           */}
           <div className="w-full flex-1 overflow-y-auto">
           <SettingsWrap layout="cards" className="space-y-4 py-5">
+            {selected && agentState && (<>
+              <AgentFixBand value={agentState} onOpen={setDetailTab} />
+              <AgentHaltBand
+                value={agentState}
+                activity={activity.value}
+                now={Date.now()}
+                onOpenThread={(th) => openWindow(th.rootId
+                  ? { kind: 'thread', channelId: th.channelId, rootId: th.rootId }
+                  : { kind: 'channel', channelId: th.channelId })}
+                onOpenDevices={() => setDetailTab('run')}
+              />
+            </>)}
             {/* #171 의 '새 에이전트 기본값' 편집 절은 **설정 › Agent defaults 로 옮겼다**
                 (identity 문서 원칙 04). 개별 에이전트를 고치는 이 화면에 워크스페이스 전체에
                 걸리는 값이 앉아 있으면 지금 무엇을 고치고 있는지가 사라진다.
