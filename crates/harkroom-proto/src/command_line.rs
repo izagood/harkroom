@@ -7,6 +7,7 @@
 //! | 못 읽은 줄 | 1회·이번 턴까지만. 7일은 두지 않는다 |
 //! | 파일의 코드를 실행하는 명령(목록) | 7일 승인은 정확 꼴만 둔다. 앞부분 꼴은 받지 않는다 |
 //! | 파일의 코드를 실행하는 명령(목록 밖) | 1회·이번 턴까지만 |
+//! | 다른 명령을 감싸는 프로그램(`tool_rules` 의 목록) | 1회·이번 턴까지만 |
 //! | 첫 조각이 승인됐고 뒤 조각이 모두 보기 목록 | 전체를 연다 |
 //! | 일찍 끝나는 보기 조각(`head`·`grep -q`·`-m`·`jq`) | 첫 조각이 「읽기만」일 때만 |
 //! | 「읽기만」 라벨 | 승인을 대신하지 않는다. 카드 없이 여는 데 쓰려면 목록을 따로 만들고 보안 검토를 다시 받는다 |
@@ -16,6 +17,7 @@
 //! 검토를 받는다.
 
 use crate::readonly_command::{Os, is_readonly, jq_filter_ok, words};
+use crate::tool_rules::{INTERPRETER_VERSIONED, INTERPRETERS, check_gh, check_git_push};
 
 /// 한 줄에 둘 수 있는 가장 긴 승인.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +101,11 @@ fn split(line: &str) -> Option<Vec<String>> {
         return None;
     }
     out.push(cur);
-    let out: Vec<String> = out.iter().map(|s| s.trim().to_owned()).collect();
+    // 빈칸과 탭만 뗀다 — 그 밖의 공백 글자는 낱말 읽기에서 못 읽은 줄이 된다.
+    let out: Vec<String> = out
+        .iter()
+        .map(|s| s.trim_matches([' ', '\t']).to_owned())
+        .collect();
     if out.iter().any(String::is_empty) {
         return None;
     }
@@ -143,7 +149,7 @@ fn view_table(prog: &str) -> Option<View> {
 }
 
 /// 보기 목록의 조각인가. 둘째 값은 일찍 끝나는 조각인지다.
-fn view_segment(seg: &str) -> Option<bool> {
+fn view_segment(seg: &str, os: Os) -> Option<bool> {
     let (argv, esc) = words(seg)?;
     if esc {
         return None;
@@ -172,6 +178,7 @@ fn view_segment(seg: &str) -> Option<bool> {
     let mut early = matches!(prog, "head" | "jq");
     let mut args: Vec<&str> = Vec::new();
     let mut pattern_by_e = false;
+    let mut seen = String::new();
     let mut i = 0;
     while i < rest.len() {
         let a = rest[i].as_str();
@@ -190,6 +197,7 @@ fn view_segment(seg: &str) -> Option<bool> {
         let mut j = 1;
         while j < cs.len() {
             let ch = cs[j];
+            seen.push(ch);
             if t.flags.contains(ch) {
                 early |= prog == "grep" && ch == 'q';
                 j += 1;
@@ -222,6 +230,13 @@ fn view_segment(seg: &str) -> Option<bool> {
     if args.len() < min || args.len() > max {
         return None;
     }
+    // 오류로 바로 끝나는 꼴은 보기 조각이 아니다.
+    if prog == "cut" && !seen.contains(['f', 'c', 'b']) {
+        return None;
+    }
+    if prog == "tail" && seen.contains('r') && os != Os::Mac {
+        return None;
+    }
     if prog == "jq" && !jq_filter_ok(args[0]) {
         return None;
     }
@@ -241,41 +256,91 @@ const SEVEN_DAY_PROGRAMS: &[(&str, &[&str])] = &[
     ("mvn", &[]),
 ];
 
-/// 파일의 코드를 실행하지만 7일을 두지 않는 프로그램.
+/// 파일의 코드를 실행하지만 7일을 두지 않는 프로그램. 다른 명령을 감싸는 프로그램은
+/// `tool_rules` 의 목록을 같이 쓴다(아래 `wraps`).
 const ONCE_PROGRAMS: &[&str] = &[
-    "npx", "uvx", "bunx", "bash", "sh", "zsh", "python", "python3", "node", "ruby", "perl", "npm",
-    "pnpm", "yarn", "cargo", "go", "bun", "deno", "pip", "pip3", "uv", "pipx", "brew",
+    "npm", "pnpm", "yarn", "cargo", "go", "pip", "pip3", "uv", "pipx", "brew", ".", "source",
+    "gmake", "task", "rake", "bundle", "poetry", "pipenv", "pdm", "hatch", "tox", "nox", "pytest",
+    "tsx", "ts-node", "gradlew", "mvnw", "corepack",
 ];
 
-fn is_merge_or_push(argv: &[String]) -> bool {
-    let has = |w: &str| argv.iter().any(|a| a == w);
-    match argv.first().map(String::as_str) {
-        Some("git") => has("push"),
-        Some("gh") => {
-            (has("pr") && has("merge")) || (has("api") && argv.iter().any(|a| a.contains("/merge")))
+fn base(word: &str) -> String {
+    word.rsplit('/').next().unwrap_or("").to_lowercase()
+}
+
+/// 다른 명령을 감싸거나 파일을 실행하는 프로그램(`tool_rules` 가 승인 규칙에서 거절하는 것과 같은 목록).
+fn wraps(head: &str) -> bool {
+    INTERPRETERS.contains(&head) || INTERPRETER_VERSIONED.is_match(head)
+}
+
+fn direct_merge_or_push(argv: &[String]) -> bool {
+    let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let any = |part: &str| words[1..].iter().any(|w| w.to_lowercase().contains(part));
+    match base(words[0]).as_str() {
+        "git" => {
+            words[1..]
+                .iter()
+                .any(|w| matches!(*w, "push" | "send-pack"))
+                || check_git_push(&words, true).is_some()
+        }
+        "gh" => {
+            let verdict = check_gh(&words, false);
+            verdict == Some("merge_bypass")
+                || any("graphql")
+                || (verdict.is_some() && (any("git/") || any("contents/")))
         }
         _ => false,
     }
+}
+
+/// 머지·push 를 직접 하는 조각인가. 감싸는 프로그램 뒤에 놓인 것도 본다.
+fn is_merge_or_push(argv: &[String]) -> bool {
+    let Some(first) = argv.first() else {
+        return false;
+    };
+    direct_merge_or_push(argv)
+        || (wraps(&base(first)) && (1..argv.len()).any(|i| direct_merge_or_push(&argv[i..])))
 }
 
 fn longest_for(argv: &[String]) -> Longest {
     if is_merge_or_push(argv) {
         return Longest::WrapperOnly;
     }
-    let Some(prog) = argv.first().map(String::as_str) else {
+    let Some(first) = argv.first() else {
         return Longest::OnceOrTurn;
     };
     // 이름만 적은 명령이어야 한다 — 경로·앞붙은 환경 변수는 읽지 못한 것으로 친다.
-    if prog.contains('/') || prog.contains('=') {
+    if first.contains('/') || first.contains('=') {
         return Longest::OnceOrTurn;
     }
-    let sub = argv.get(1).map(String::as_str).unwrap_or("");
-    if let Some((_, subs)) = SEVEN_DAY_PROGRAMS.iter().find(|(p, _)| *p == prog)
+    let prog = first.to_lowercase();
+    let prog = prog.as_str();
+    if wraps(prog) {
+        return Longest::OnceOrTurn;
+    }
+    let rest = &argv[1..];
+    // 설정을 줄에서 바꾸는 git 은 하위 명령의 뜻을 믿을 수 없다.
+    if prog == "git"
+        && rest
+            .iter()
+            .any(|a| a == "-c" || a.starts_with("--config-env"))
+    {
+        return Longest::OnceOrTurn;
+    }
+    // 실행 직전에 새 코드를 받아 오는 꼴.
+    let fetches = match prog {
+        "go" => rest.iter().any(|a| a.contains('@')),
+        "mvn" => rest.iter().any(|a| !a.starts_with('-') && a.contains(':')),
+        _ => false,
+    };
+    let sub = rest.first().map(String::as_str).unwrap_or("");
+    if !fetches
+        && let Some((_, subs)) = SEVEN_DAY_PROGRAMS.iter().find(|(p, _)| *p == prog)
         && (subs.is_empty() || subs.contains(&sub))
     {
         return Longest::SevenDaysExact;
     }
-    if ONCE_PROGRAMS.contains(&prog) {
+    if fetches || ONCE_PROGRAMS.contains(&prog) {
         return Longest::OnceOrTurn;
     }
     Longest::SevenDays
@@ -290,7 +355,7 @@ pub fn read_line(line: &str, os: Os) -> Option<Line> {
     let mut longest = longest_for(&argv);
     let mut tail_is_view = true;
     for seg in &segments[1..] {
-        match view_segment(seg) {
+        match view_segment(seg, os) {
             // 일찍 끝나는 조각은 첫 조각이 「읽기만」일 때만.
             Some(early) if !early || first_readonly => {}
             _ => tail_is_view = false,
@@ -369,9 +434,18 @@ mod tests {
             "kubectl get pods | tail > a.txt",
             "kubectl get pods | tail $X",
             "kubectl get pods | git push",
+            "make deploy | cut -d ,",
+            "kubectl get pods | cut -s",
+            "kubectl get pods | =tail",
         ] {
             assert!(!opens(line), "{line}");
         }
+        // `tail -r` 은 맥에만 있다.
+        assert!(opens("make test | tail -r"));
+        assert!(
+            !read_line("make test | tail -r", Os::Linux)
+                .is_some_and(|l| l.opens_with_first_approval())
+        );
     }
 
     #[test]
@@ -443,6 +517,44 @@ mod tests {
                 Longest::WrapperOnly,
             ),
             ("kubectl get pods | git push", Longest::WrapperOnly),
+            ("kubectl get pods | xargs git push", Longest::WrapperOnly),
+            ("env git push origin x", Longest::WrapperOnly),
+            ("command git push", Longest::WrapperOnly),
+            ("sudo git push", Longest::WrapperOnly),
+            ("time git push", Longest::WrapperOnly),
+            ("nohup git push", Longest::WrapperOnly),
+            ("timeout 5 git push", Longest::WrapperOnly),
+            ("/usr/bin/git push", Longest::WrapperOnly),
+            ("git --no-pager push", Longest::WrapperOnly),
+            ("git send-pack origin x", Longest::WrapperOnly),
+            ("git -c alias.p=push p", Longest::OnceOrTurn),
+            ("gh api graphql -f query=x", Longest::WrapperOnly),
+            ("gh api /graphql -f query=x", Longest::WrapperOnly),
+            (
+                "gh api -X PATCH repos/o/r/git/refs/heads/x -f sha=a",
+                Longest::WrapperOnly,
+            ),
+            ("gh repo sync o/r", Longest::WrapperOnly),
+            ("gh alias set x y", Longest::WrapperOnly),
+            ("gh extension install o/r", Longest::WrapperOnly),
+            ("env gh pr merge 12", Longest::WrapperOnly),
+            ("gh api repos/o/r/git/refs/heads/x", Longest::SevenDays),
+            ("env make test", Longest::OnceOrTurn),
+            ("sudo kubectl get pods", Longest::OnceOrTurn),
+            (". x.sh", Longest::OnceOrTurn),
+            ("source x.sh", Longest::OnceOrTurn),
+            ("python3.12 x.py", Longest::OnceOrTurn),
+            ("Python x.py", Longest::OnceOrTurn),
+            ("pytest -q", Longest::OnceOrTurn),
+            ("gmake test", Longest::OnceOrTurn),
+            ("pnpx x", Longest::OnceOrTurn),
+            ("corepack enable", Longest::OnceOrTurn),
+            ("go run example.com/x@latest", Longest::OnceOrTurn),
+            ("go run ./cmd/x", Longest::SevenDaysExact),
+            ("mvn org.x:plugin:1.0:goal", Longest::OnceOrTurn),
+            ("mvn -Dx=a:b test", Longest::SevenDaysExact),
+            ("=make test", Longest::OnceOrTurn),
+            ("make test\u{3000}", Longest::OnceOrTurn),
         ];
         for (line, want) in cases {
             assert_eq!(longest_approval(line, Os::Mac), want, "{line}");

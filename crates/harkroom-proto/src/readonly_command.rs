@@ -45,6 +45,7 @@ const DATA: &str = include_str!("readonly_commands.json");
 const HAND_KINDS: &[&str] = &[
     "url", "ghapi", "chart", "jqf", "path", "rev", "kres", "gitfmt",
 ];
+const EQUALS_ONLY: &[(&str, &str)] = &[("git", "--pretty"), ("kubectl", "--watch")];
 const HARKROOM_HOME: &str = r"(^|/)\.harkroom[^/]*(/|$)";
 
 fn strs(v: &Value) -> Vec<String> {
@@ -173,7 +174,9 @@ pub(crate) fn words(cmd: &str) -> Option<(Vec<String>, bool)> {
                 has = true;
                 cur.push(n);
             }
-            '~' if !has => return None,
+            // 셸이 바꿔 읽는 꼴: 낱말 앞의 `~`·`=`, `:`·`=` 바로 뒤의 `~`.
+            '~' | '=' if !has => return None,
+            '~' if cur.ends_with([':', '=']) => return None,
             'A'..='Z' | 'a'..='z' | '0'..='9' => {
                 has = true;
                 cur.push(c);
@@ -387,6 +390,16 @@ pub fn is_readonly(cmd: &str, os: Os) -> bool {
     if esc && prog != "find" {
         return false;
     }
+    if prog == "sed" {
+        // 한 순서만: `sed -n <숫자[,숫자|$]p> <파일…>`. 첫 인자가 스크립트로 읽히는 꼴을 닫는다.
+        let [n, script, files @ ..] = &argv[1..] else {
+            return false;
+        };
+        return n == "-n"
+            && t.kinds["sedp"].is_match(script)
+            && (1..=5).contains(&files.len())
+            && files.iter().all(|f| path_ok(t, f));
+    }
     let empty = BTreeMap::new();
     let globals = t.globals.get(prog.as_str()).unwrap_or(&empty);
     let mut i = 1;
@@ -489,6 +502,10 @@ pub fn is_readonly(cmd: &str, os: Os) -> bool {
                 Some((n, v)) => (n, Some(v)),
                 None => (a.as_str(), None),
             };
+            // 띄어 쓴 값을 안 받는 옵션: 붙인 값(`=`)만 받는다.
+            if inline.is_none() && EQUALS_ONLY.contains(&(prog.as_str(), name)) {
+                return false;
+            }
             match lookup(name) {
                 Some(None) if inline.is_none() => seen.push(name.to_owned()),
                 Some(Some(kind)) => {
@@ -591,6 +608,30 @@ mod tests {
     #[test]
     fn 목록의_통과_예는_모두_읽기만이다() {
         assert_eq!(run("allow", true), Vec::<String>::new());
+    }
+
+    #[test]
+    fn 원본_목록과_맞춘_꼴은_읽기만이_아니다() {
+        for cmd in [
+            "sed 'w out.txt' in.txt",
+            "sed wout.txt in.txt",
+            "sed 'w out.txt' -n 1p in.txt",
+            "sed 1p in.txt",
+            "sed in.txt -n 1p",
+            "sed -n 1p",
+            "=ls",
+            "ls =x",
+            "ls a:~/x",
+            "ls --color=~/x",
+            "git show --pretty HEAD:.env",
+            "kubectl rollout status deploy/web --watch false",
+        ] {
+            for os in [Os::Mac, Os::Linux] {
+                assert!(!is_readonly(cmd, os), "{cmd}");
+            }
+        }
+        assert!(is_readonly("sed -n '1,5p' in.txt", Os::Mac));
+        assert!(is_readonly("git log HEAD~1", Os::Mac));
     }
 
     #[test]
