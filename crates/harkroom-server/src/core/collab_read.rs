@@ -18,6 +18,10 @@
 //! - 저장소가 둘 이상인데 이름에 `[A-Za-z0-9_./-]`(GitHub 이름 글자) 밖의 글자가 있을 때 — TS 는 `localeCompare`(ICU)로 줄을 세우고,
 //!   그 순서는 이 글자들에 대해서만 여기서 낸다([`icu_cmp`], 골든 `golden/collab_repo_order.json`). TS 를 끌 때 Rust 순서로 확정한다.
 //!
+//! 저장소는 **부른 계정이 볼 수 있는 채널**에 연결된 것만이다(글 읽기와 같은 술어 `channel_visible_c_p1uuid`, 관리자도 같다).
+//! avcs 를 부르기 전에 거르고, `channelIds` 에도 볼 수 있는 채널만 싣는다. avcs 주소(`baseUrl`)는 관리자에게만 싣고 나머지는
+//! 빈 글자다(`null` 은 「연결 안 함」) — 연결 여부는 `configured` 가 말한다.
+//!
 //! **읽기만 한다.** 필요한 SELECT 는 [`COLLAB_READ_PRIVILEGES`], 없으면 `main.rs` 가 TS 에 남긴다.
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_ok};
@@ -40,6 +44,8 @@ pub const COLLAB_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("channel.id", "SELECT"),
     ("channel.repo", "SELECT"),
     ("channel.kind", "SELECT"),
+    ("channel.visibility", "SELECT"),
+    ("channel_member", "SELECT"),
     ("account_key.key_id", "SELECT"),
     ("account_key.account_id", "SELECT"),
 ];
@@ -739,10 +745,21 @@ fn fold_repos(bound: Vec<(String, String)>) -> Option<Vec<(String, Vec<String>)>
     Some(out)
 }
 
+/// 부른 계정(`$1`)이 볼 수 있는 채널의 저장소 바인딩.
+fn bound_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        format!(
+            "select c.repo, c.id::text from channel c where c.repo is not null and c.kind = 'standard' and {}",
+            super::channels::frag("channel_visible_c_p1uuid")
+        )
+    })
+}
+
 pub async fn proposals(
     State(st): State<Arc<CollabState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    _: RequireAccount,
+    RequireAccount(me, _): RequireAccount,
     req: Request,
 ) -> Response {
     let to_ts = |req: Request| async {
@@ -759,13 +776,12 @@ pub async fn proposals(
         };
     let env = crate::env_once::get(&crate::env_once::AVCS_BASE_URL).filter(|v| !v.is_empty());
     let Some(base) = resolve_url(env, app.as_deref()) else {
-        return json_ok(r#"{"baseUrl":null,"repos":[]}"#.to_owned());
+        return json_ok(r#"{"baseUrl":null,"configured":false,"repos":[]}"#.to_owned());
     };
-    let bound: Vec<(String, String)> = match sqlx::query_as(
-        "select repo, id::text from channel where repo is not null and kind = 'standard'",
-    )
-    .fetch_all(&st.read)
-    .await
+    let bound: Vec<(String, String)> = match sqlx::query_as(bound_sql())
+        .bind(&me.id)
+        .fetch_all(&st.read)
+        .await
     {
         Ok(v) => v,
         Err(e) => return internal(e),
@@ -815,7 +831,12 @@ pub async fn proposals(
             actors.insert(k, json!(a));
         }
     }
-    json_ok(json!({ "baseUrl": base, "repos": repos, "actors": actors }).to_string())
+    // 옛 앱은 `null` 만 「연결 안 함」으로 읽는다 — 관리자가 아니면 빈 글자로 준다.
+    let shown = if me.is_admin { base.as_str() } else { "" };
+    json_ok(
+        json!({ "baseUrl": shown, "configured": true, "repos": repos, "actors": actors })
+            .to_string(),
+    )
 }
 
 pub fn routes(

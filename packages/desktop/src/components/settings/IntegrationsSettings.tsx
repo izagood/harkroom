@@ -41,14 +41,13 @@ function ProjectionRow() {
   const t = useT();
   const banner = projectionBanner({ status, error, ago: useAgo(), t });
 
-  // 정상이다. **무엇을 보고 있는지**를 말한다 — "Running" 만으로는 어느 저장소를 향해
-  // 돌고 있는지 알 수 없고, 엉뚱한 repo 를 보고 있는 것이 이 화면에서 안 보인다.
+  // 정상이다. 서버가 저장소 이름을 주지 않으므로 돌고 있다는 것만 말한다.
   //
   // **꺼짐은 상태 한 마디다**(designer ②-a). 설명("Collab 이 비어 있다")은 띠와 Collab 카드가
   // 이미 한다 — 이 줄까지 그 문장을 주황으로 되풀이하면, 바로 아래 주소 칸의 상태 줄과 같은
   // 말을 두 번 한다. 고칠 곳은 이 줄 아래 칸이므로 이 줄은 회색 "꺼짐" 이면 된다.
   const value = banner === null
-    ? <span data-testid="projection-row">{t('connection.projectionRunning', { repo: status?.repo ?? '—' })}</span>
+    ? <span data-testid="projection-row">{t('connection.projectionRunning')}</span>
     : banner.testid === 'projection-unconfigured'
       ? <span data-testid="projection-row" className="text-fg-muted">{t('projection.row.off')}</span>
       : (

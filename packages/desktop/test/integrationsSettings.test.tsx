@@ -13,7 +13,6 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
-import { PROJECTION_UNCONFIGURED_HEADLINE } from '@harkroom/shared';
 import type { ProjectionStatus } from '@harkroom/shared';
 import { useActiveStore } from '../src/state/communities';
 import { setController, type Controller } from '../src/state/controller';
@@ -62,11 +61,10 @@ describe('연동 설정의 투영 행 (UX ⑥b-4 — Connection 에서 옮겨 �
   });
 
   /** 정상과 고장이 같은 말이면 이 행은 아무것도 알려 주지 않는다. */
-  it('돌고 있으면 무엇을 보고 있는지 말한다', () => {
+  it('돌고 있으면 그렇다고 말한다 — 저장소 이름은 싣지 않는다', () => {
     useActiveStore.getState().set({ projectionStatus: status({ state: 'ok' }) });
     render(<IntegrationsSettings />);
-    expect(row()).toContain('izagood/harkroom');
-    expect(row()).not.toContain(PROJECTION_UNCONFIGURED_HEADLINE);
+    expect(row()).toBe('투영이 돌고 있다');
   });
 
   it('멈췄으면 언제부터인지 말한다', () => {

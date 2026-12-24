@@ -317,23 +317,22 @@ pub async fn metrics(State(state): State<AppState>, _: RequireMetricsReader) -> 
                     .filter(|v| !v.is_empty())
                     .and_then(canonical_avcs)
             });
-        let rows: Result<Vec<(String, i64)>, _> =
-            match &url {
-                None => Ok(Vec::new()),
-                Some(u) => sqlx::query_as(
-                    "select repo, last_log_index from projection_cursor where avcs_base_url = $1",
-                )
-                .bind(u)
-                .fetch_all(pool)
-                .await,
-            };
-        if let Ok(rows) = rows {
-            labeled(
+        // 저장소 이름표 없이 합계 하나 — 읽은 저장소가 없으면 시계열도 없다(`sum` 이 null).
+        let total: Result<Option<i64>, _> = match &url {
+            None => Ok(None),
+            Some(u) => sqlx::query_scalar(
+                "select sum(last_log_index)::bigint from projection_cursor where avcs_base_url = $1",
+            )
+            .bind(u)
+            .fetch_one(pool)
+            .await,
+        };
+        if let Ok(Some(total)) = total {
+            gauge(
                 &mut out,
                 "harkroom_projection_cursor",
-                "last projected avcs log index per repo",
-                "repo",
-                &rows,
+                "last projected avcs log index, summed over repos",
+                total,
             );
         }
     }

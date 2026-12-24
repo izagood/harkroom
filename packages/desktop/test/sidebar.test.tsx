@@ -9,7 +9,7 @@ import { ChannelSettingsSheet } from '../src/components/ChannelSettingsSheet';
 const SidebarWithSheet = (p: Parameters<typeof Sidebar>[0]) => (<><Sidebar {...p} /><ChannelSettingsSheet /></>);
 import { usePrefsStore } from '../src/state/prefsStore';
 import { acc, chan } from './helpers/fakeApi';
-import { PROJECTION_UNCONFIGURED_NOTICE, type ChannelPrefRow, type ProjectionStatus } from '@harkroom/shared';
+import { PROJECTION_UNCONFIGURED_NOTICE, type ChannelPrefRow, type MeView, type ProjectionStatus } from '@harkroom/shared';
 
 const fakeController = () => {
   const c = {
@@ -230,6 +230,26 @@ describe('Sidebar', () => {
       fireEvent.click(screen.getByText('저장'));
 
       await waitFor(() => expect(c.updateChannel).toHaveBeenCalledWith('c1', { repo: 'new-repo' }));
+    });
+
+    it('관리자가 아닌 채널 관리자에게는 저장소 칸이 없고, 이름·주제는 고칠 수 있다', async () => {
+      const c = fakeController();
+      c.updateChannel.mockResolvedValue(chan('c1', 'c1', 'old-repo'));
+      useAppStore.getState().set({
+        me: { ...acc('u1', 'manager', 'human', false), capabilities: ['channel.manage'] } as MeView,
+        channels: [chan('c1', 'c1', 'old-repo')],
+      });
+      render(<SidebarWithSheet panel="home" onOpenChannelDirectory={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+
+      openMenuFor('c1');
+      fireEvent.click(screen.getByRole('menuitem', { name: '채널 설정…' }));
+      fireEvent.click(screen.getByTestId('channel-sheet-edit'));
+
+      expect(screen.queryByLabelText('저장소')).toBeNull();
+      fireEvent.change(screen.getByLabelText('주제'), { target: { value: '새 주제' } });
+      fireEvent.click(screen.getByText('저장'));
+
+      await waitFor(() => expect(c.updateChannel).toHaveBeenCalledWith('c1', { topic: '새 주제' }));
     });
 
     it('실패하면 사용자에게 오류가 보인다', async () => {
