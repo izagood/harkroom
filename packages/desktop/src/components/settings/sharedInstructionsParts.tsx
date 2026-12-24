@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { useT } from '../../i18n/useT';
 import type { DiffLine, SharedPreview } from '../../lib/sharedInstructions';
 
@@ -71,6 +71,28 @@ export function SharedText({ body, testId }: { body: string; testId?: string }) 
       className="max-h-72 overflow-y-auto whitespace-pre-wrap bg-surface-sunken px-3 py-2 text-meta text-fg-muted [overflow-wrap:anywhere]"
     >
       {body}
+    </div>
+  );
+}
+
+/** 접어 둔 전문. 처음 받는 에이전트에게는 바뀐 줄이 아니라 글 전체가 새 글이라, 확인 창에서 펼쳐 읽게 한다. */
+export function FullText({ body }: { body: string }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className="overflow-hidden rounded-row border border-border">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        className="w-full px-3 py-1.5 text-left text-meta font-medium text-fg"
+        onClick={() => setOpen(!open)}
+      >
+        <span aria-hidden className="mr-1.5 inline-block w-2 text-fg-subtle">{open ? '▾' : '▸'}</span>
+        {t('sharedIns.apply.fullText')}
+      </button>
+      <div id={id}>{open && <SharedText testId="shared-full-body" body={body} />}</div>
     </div>
   );
 }

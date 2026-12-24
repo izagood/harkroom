@@ -100,6 +100,25 @@ describe('저장', () => {
     expect(screen.queryByTestId('shared-save-bar')).toBeNull();
   });
 
+  it('처음 받는 에이전트가 있으면 저장·되돌리기 창에서 글 전체를 펼쳐 본다', async () => {
+    const first = preview({ affected: [{ ...preview().affected[0]!, receivesBefore: false }] });
+    fake({ previewSharedInstructions: vi.fn(async () => first) });
+    render(<SharedInstructionsSettings />);
+    await box();
+    await screen.findByTestId('shared-revision-1');
+    press('1판으로 되돌리기');
+    await screen.findByRole('dialog');
+    expect(screen.queryByTestId('shared-full-body')).toBeNull();
+    press(/글 전체 보기/);
+    expect(screen.getByTestId('shared-full-body').textContent).toBe('첫 줄');
+    press('취소');
+    await type('첫 줄\n새 줄');
+    press('바뀐 곳 보고 저장');
+    await screen.findByTestId('shared-first');
+    press(/글 전체 보기/);
+    expect(screen.getByTestId('shared-full-body').textContent).toBe('첫 줄\n새 줄');
+  });
+
   it('취소하면 저장하지 않고 쓰던 글이 남는다', async () => {
     const c = fake();
     render(<SharedInstructionsSettings />);
@@ -141,7 +160,8 @@ describe('저장', () => {
     press('바뀐 곳 보고 저장');
     const dlg = await screen.findByRole('dialog', { name: '3판과 내 글 비교' });
     expect(within(dlg).getByTestId('shared-diff').textContent).toBe('− 삭제남의 줄+ 추가내 줄');
-    press('3판 위에 이어서 고치기');
+    expect(dlg.textContent).toContain('이어서 고치면 내 글이 남습니다. 3판에서 살릴 줄은 직접 옮겨 적으세요.');
+    press('내 글로 이어서 고치기');
     expect(el.value).toBe('첫 줄\n내 줄');
     press('바뀐 곳 보고 저장');
     await screen.findByRole('dialog');
@@ -232,6 +252,34 @@ describe('받는 에이전트 고르기', () => {
     await waitFor(() => expect(c.setSharedInstructionsReceivers).toHaveBeenCalledWith([{ agentId: 'a1', receive: true }], 2, 'tok-1'));
   });
 
+  it('저장 전이면 남의 에이전트도 원래 상태로 되돌린다. 원래 꺼져 있던 것은 못 켜고 까닭을 적는다', async () => {
+    const c = fake();
+    useActiveStore.getState().set({ accounts: { u2: acc('u2', 'doyun', 'human') } });
+    render(<SharedInstructionsSettings />);
+    await box();
+    press('고르기');
+    const sw = (name: RegExp) => screen.getByRole('switch', { name }) as HTMLInputElement;
+    const rowOf = (name: RegExp) => sw(name).closest('li')!.textContent!;
+    // 켜져 있던 남의 에이전트: 끄고 스위치로 되돌린다.
+    fireEvent.click(sw(/reviewer/));
+    expect(sw(/reviewer/).checked).toBe(false);
+    expect(sw(/reviewer/).disabled).toBe(false);
+    expect(rowOf(/reviewer/)).not.toContain('주인만 켤 수 있음');
+    fireEvent.click(sw(/reviewer/));
+    expect(sw(/reviewer/).checked).toBe(true);
+    expect(screen.queryByRole('button', { name: /명으로 저장/ })).toBeNull();
+    // 「모두 끄기」 뒤 「모두 켜기」도 같다. 원래 꺼져 있던 남의 에이전트는 그대로 꺼져 있다.
+    press('모두 끄기');
+    expect([sw(/writer/).checked, sw(/reviewer/).checked]).toEqual([false, false]);
+    press('모두 켜기');
+    expect([sw(/writer/).checked, sw(/reviewer/).checked, sw(/planner/).checked]).toEqual([true, true, false]);
+    expect(screen.queryByRole('button', { name: /명으로 저장/ })).toBeNull();
+    expect(sw(/planner/).disabled).toBe(true);
+    expect(rowOf(/planner/)).toContain('주인 doyun · 주인만 켤 수 있음');
+    expect(document.getElementById(sw(/planner/).getAttribute('aria-describedby')!)!.textContent).toContain('주인만 켤 수 있음');
+    expect(c.previewSharedInstructions).not.toHaveBeenCalled();
+  });
+
   it('쓰던 글이 있는데 고르는 사이 새 판이 저장되면 글과 고른 것을 둘 다 남긴다', async () => {
     fake({ previewSharedInstructions: vi.fn().mockRejectedValue(new ApiError(409, 'revision_conflict', 'x', { error: {}, current: rev(3, '남의 글') })) });
     render(<SharedInstructionsSettings />);
@@ -256,13 +304,15 @@ describe('물러나기', () => {
   });
 
   it.each([
-    ['권한이 없으면', { canEdit: false }],
-    ['서버가 아직 켜지 않았으면', { writable: false }],
-  ])('%s 읽기만 되고 고치는 단추가 없다', async (_n, over) => {
+    ['권한이 없으면', { canEdit: false }, '내 에이전트 가운데 받는 에이전트'],
+    ['서버가 아직 켜지 않았으면', { writable: false }, '켜지면 받는 에이전트'],
+    ['권한도 없고 서버도 켜지 않았으면', { canEdit: false, writable: false }, '켜지면 받는 내 에이전트'],
+  ])('%s 읽기만 되고 고치는 단추가 없다', async (_n, over, label) => {
     const c = fake();
     c.sharedInstructions.mockResolvedValue(view(rev(2, '첫 줄\n둘째 줄'), over));
     render(<SharedInstructionsSettings />);
     expect((await box()).readOnly).toBe(true);
+    expect(screen.getByTestId('shared-count').previousElementSibling!.textContent).toBe(label);
     expect(screen.getByTestId('shared-readonly').textContent).toBe('읽기 전용');
     expect(screen.queryByRole('button', { name: '고르기' })).toBeNull();
     expect(screen.queryByRole('button', { name: /되돌리기/ })).toBeNull();
