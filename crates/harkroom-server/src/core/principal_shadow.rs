@@ -2,11 +2,12 @@
 //!
 //! - 지금 값(`principal_account_id`)과 그것을 정하는 골든 `turn_lease_cause` 는 건드리지 않는다. 이 모듈은 임대 발급 뒤에 같은
 //!   원인 글을 한 번 더 읽어 새 값을 계산하고, 임대의 그림자 칸에 적고, 지금 값과 다른지를 돌려준다(측정 한 줄).
-//! - 새 값이 지금 값과 갈리는 갈래는 넷이다. 그 밖(사람이 직접 부름·에이전트의 부름·그림 버튼·자동 진행)은 지금 값 그대로(`same`).
+//! - 새 값이 지금 값과 갈리는 갈래는 다섯이다. 그 밖(사람이 직접 부름·그림 버튼·자동 진행)은 지금 값 그대로(`same`).
 //!   - `ask` — 내가 세운 카드의 답으로 깬 턴: 카드를 세운 턴의 값(카드 글에 적힌 값).
 //!   - `wake` — 내가 건 예약 줄로 깬 턴: 예약을 건 턴의 값(예약 줄에 적힌 값).
 //!   - `loop` — 목적 다시 알림 줄로 깬 턴: 그 줄이 가리키는 내 작업의 목적 글에서 읽는다.
 //!   - `followup` — 넘긴 일의 보고로 깬 턴: 같은 스레드에서 내가 맡은 열린 작업의 목적 글에서 읽는다.
+//!   - `call` — 에이전트가 쓴 글로 깬 턴(위 갈래가 아닐 때): 그 글을 쓴 턴의 값(글에 적힌 값).
 //! - 글에 적힌 값은 그림자 칸이 먼저고, 없으면(이 판 전의 글) 지금 칸이다. 목적 글이 사람 글이면 그 사람이다.
 //! - 새 값도 지금 값처럼 살아 있는 사람 계정일 때만 남는다.
 //! - 꺼짐: 기동 때 [`SHADOW_PRIVILEGES`] 가 다 있어야 켠다([`enable`]). 칸이 없는 DB·권한이 모자란 역할이면 아무 문장도 돌지 않는다.
@@ -30,7 +31,7 @@ pub const SHADOW_PRIVILEGES: &[(&str, &str)] = &[
 ];
 
 /// 갈래 이름 — 임대의 `shadow_principal_branch` 와 측정 줄의 `detail.branch`.
-pub const BRANCHES: &[&str] = &["same", "ask", "wake", "loop", "followup"];
+pub const BRANCHES: &[&str] = &["same", "ask", "wake", "loop", "followup", "call"];
 
 static READY: AtomicBool = AtomicBool::new(false);
 
@@ -50,7 +51,7 @@ const SOURCE_VALUE: &str = "case when oa.kind = 'human' and os.kind = 'user' and
 
 /// 에이전트 `$1`·원인 글 `$2` 의 갈래와 새 값. 갈래가 null 이면 지금 값 그대로인 갈래다(`same`).
 ///
-/// 갈래를 고르는 순서는 지금 값을 정하는 문장과 같다: 그림 버튼 → 예약·후속 보고 깨움 → 자동 진행 → 내 카드 → 나머지.
+/// 갈래를 고르는 순서는 지금 값을 정하는 문장과 같다: 그림 버튼 → 예약·후속 보고 깨움 → 자동 진행 → 내 카드 → 에이전트 글 → 나머지.
 pub fn shadow_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(build_shadow_sql)
@@ -63,6 +64,7 @@ fn build_shadow_sql() -> String {
              where h.kind = 'human' and h.deleted_at is null and h.disabled_at is null and h.id = (case b.branch \
                when 'ask' then coalesce(b.shadow_principal_id, b.principal_account_id) \
                when 'wake' then coalesce(b.shadow_principal_id, b.principal_account_id) \
+               when 'call' then coalesce(b.shadow_principal_id, b.principal_account_id) \
                when 'loop' then (select {SOURCE_VALUE} \
                     from work k join message os on os.id = k.source_message_id join account oa on oa.id = os.author_id \
                    where k.assignee_account_id = $1::uuid and os.deleted_at is null and k.id::text = b.loop_work \
@@ -87,6 +89,7 @@ fn build_shadow_sql() -> String {
                                       when m.meta->'wake' ? 'loop' then 'loop' else 'wake' end) \
                          when m.kind = 'system' and m.meta ? 'planAuto' then null \
                          when m.meta ? 'ask' and m.author_id = $1::uuid then 'ask' \
+                         when exists (select 1 from account ca where ca.id = m.author_id and ca.kind = 'agent') then 'call' \
                          else null end) as branch \
                  from message m where m.id = $2::uuid and m.deleted_at is null) b"
     )
@@ -254,7 +257,7 @@ mod tests {
 
     #[test]
     fn carried_branches_take_the_computed_value_even_when_empty() {
-        for b in ["ask", "wake", "loop", "followup"] {
+        for b in ["ask", "wake", "loop", "followup", "call"] {
             assert_eq!(
                 resolve(Some(b), Some("x".into()), Some("a")),
                 (b, Some("x".into()))
