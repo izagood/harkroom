@@ -6,15 +6,20 @@
 //! | `GET /shared-instructions/revisions` | 판 목록(본문 없음, 새것부터) | 로그인한 사람 |
 //! | `GET /shared-instructions/revisions/{revision}` | 판 하나(본문) | 로그인한 사람 |
 //! | `PUT /shared-instructions` | 새 판으로 저장 | 로그인한 소유자·관리자 |
+//! | `POST /shared-instructions/preview` | 저장·되돌리기·받기 바꾸기의 영향(받는 이·허락 수)과 확인 표 | 그 변경을 할 수 있는 사람 |
+//! | `GET /shared-instructions/receivers` | 에이전트마다 받는지 | 소유자·관리자는 전부, 나머지는 자기 에이전트만 |
+//! | `PUT /shared-instructions/receivers` | 여러 에이전트의 받기 바꾸기 | 소유자·관리자는 전부, 나머지는 자기 에이전트만 |
 //! | `POST /shared-instructions/revert` | 옛 판의 글을 새 판으로 저장 | 로그인한 소유자·관리자 |
 //! | `DELETE /shared-instructions/revisions/{revision}/body` | 그 판의 본문만 지움 | 로그인한 소유자 |
 //!
 //! - 「로그인한 사람」은 **사람 계정 + 로그인 세션**이다([`human_session`]). `is_admin` 만 보지 않는다 — 에이전트 계정이나
 //!   API 토큰이 관리자 역할을 가져도 쓰지 못한다.
 //! - 저장은 화면이 본 판(`baseRevision`)이 지금 판일 때만 된다. 아니면 409 이고 지금 판을 같이 준다.
-//! - 새 판과 감사 줄은 한 트랜잭션이다. 저장은 [`LOCK_SQL`] 로 줄 세운다.
+//! - 바꾸는 요청은 미리보기가 준 `token` 을 돌려준다. 그 사이 판·받는 이·허락 수가 달라졌으면 409 `preview_stale` 이고 새 미리보기를 준다.
+//! - 새 판·받기·허락 정지·감사 줄은 한 트랜잭션이다([`super::shared_instructions_apply`]). 저장은 [`LOCK_SQL`] 로 줄 세운다.
 //! - 저장·되돌리기는 [`enable_writes`] 를 부른 서버에서만 된다. 글이 턴에 실릴 때 비밀 허락을 다루는 코드와 **함께** 켜야 하기
 //!   때문이다 — 그 전에 저장된 글이 아무 확인 없이 실리기 시작하는 일을 막는다. 꺼져 있으면 503 이다.
+use super::shared_instructions_apply::{self as ap, Actor, Change};
 use crate::auth::{Account, Auth, RequireAccount, Via};
 use crate::directory::{internal, json_err};
 use crate::write::{AuditEntry, Body};
@@ -24,6 +29,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -61,7 +67,8 @@ pub struct SharedInstructionsState {
 }
 
 /// 저장·되돌리기를 줄 세운다(서버가 여럿이어도) — 트랜잭션이 끝나면 풀린다.
-const LOCK_SQL: &str = "select pg_advisory_xact_lock(hashtextextended('shared-instructions', 0))";
+pub(crate) const LOCK_SQL: &str =
+    "select pg_advisory_xact_lock(hashtextextended('shared-instructions', 0))";
 
 macro_rules! revision_json {
     ($body:literal) => {
@@ -104,12 +111,12 @@ fn empty_revision() -> Value {
         "revertedFrom": null, "createdAt": null, "redactedAt": null })
 }
 
-async fn current(conn: &mut PgConnection) -> sqlx::Result<Value> {
+pub(crate) async fn current(conn: &mut PgConnection) -> sqlx::Result<Value> {
     let row: Option<String> = sqlx::query_scalar(CURRENT_SQL).fetch_optional(conn).await?;
     Ok(row.map_or_else(empty_revision, |r| parse(&r)))
 }
 
-fn revision_of(v: &Value) -> i64 {
+pub(crate) fn revision_of(v: &Value) -> i64 {
     v["revision"].as_i64().unwrap_or(0)
 }
 
@@ -127,19 +134,6 @@ fn viewer(me: &Account, auth: &Auth) -> Result<(), Response> {
         StatusCode::FORBIDDEN,
         "human_session_required",
         "only a signed-in human can use shared instructions",
-    ))
-}
-
-#[allow(clippy::result_large_err)]
-fn editor(me: &Account, auth: &Auth) -> Result<(), Response> {
-    viewer(me, auth)?;
-    if me.is_admin {
-        return Ok(());
-    }
-    Err(json_err(
-        StatusCode::FORBIDDEN,
-        "forbidden",
-        "admin required",
     ))
 }
 
@@ -271,11 +265,12 @@ pub async fn get_one(
     }
 }
 
+/// 시각은 트랜잭션 시작이 아니라 지금이다 — 줄 서서 기다린 저장의 기록이 앞사람 것보다 이르게 남지 않는다.
 /// 감사 한 줄을 **부른 쪽 트랜잭션 안에서** 적는다 — 적지 못하면 저장도 되돌아간다.
 pub(crate) async fn audit_in(conn: &mut PgConnection, e: AuditEntry<'_>) -> sqlx::Result<()> {
     sqlx::query(
-        "insert into audit_log (action, actor_id, actor_handle, target, ip, detail) \
-         values ($1, $2::uuid, $3, $4, $5, $6::jsonb)",
+        "insert into audit_log (action, actor_id, actor_handle, target, ip, detail, at) \
+         values ($1, $2::uuid, $3, $4, $5, $6::jsonb, clock_timestamp())",
     )
     .bind(e.action)
     .bind(e.actor_id)
@@ -294,53 +289,91 @@ enum Source {
     Revision(i32),
 }
 
+fn conflict(code: &str, message: &str, key: &str, now: Value) -> Response {
+    (
+        StatusCode::CONFLICT,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        json!({ "error": { "code": code, "message": message }, key: now }).to_string(),
+    )
+        .into_response()
+}
+
+/// 그 사이 다른 사람이 저장했다 — 덮지 않고 지금 판을 같이 준다(화면은 내가 쓴 글을 남긴다).
+pub(crate) fn revision_conflict(cur: Value) -> Response {
+    conflict(
+        "revision_conflict",
+        "a newer revision was saved",
+        "current",
+        cur,
+    )
+}
+
+fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+
+/// 저장할 글과 되돌린 판 번호. 없는 판·본문을 지운 판이면 거절.
+async fn resolve(
+    conn: &mut PgConnection,
+    source: Source,
+) -> sqlx::Result<Result<(String, Option<i32>), Response>> {
+    let n = match source {
+        Source::Text(t) => return Ok(Ok((t, None))),
+        Source::Revision(n) => n,
+    };
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "select body, redacted_at is not null from shared_instructions_revision where revision = $1",
+    )
+    .bind(n)
+    .fetch_optional(conn)
+    .await?;
+    Ok(match row {
+        None => Err(not_found()),
+        Some((_, true)) => Err(json_err(
+            StatusCode::CONFLICT,
+            "revision_redacted",
+            "the text of this revision was removed",
+        )),
+        Some((b, false)) => Ok((b, Some(n))),
+    })
+}
+
 async fn save(
     st: &SharedInstructionsState,
-    me: &Account,
-    ip: Option<&str>,
+    who: Actor<'_>,
     base: i32,
     source: Source,
+    token: &str,
 ) -> sqlx::Result<Response> {
+    let me = who.me;
     let mut tx = st.write.begin().await?;
     sqlx::query(LOCK_SQL).execute(&mut *tx).await?;
     let cur = current(&mut tx).await?;
     if revision_of(&cur) != i64::from(base) {
-        // 그 사이 다른 사람이 저장했다 — 덮지 않고 지금 판을 같이 준다(화면은 내가 쓴 글을 남긴다).
-        return Ok((
-            StatusCode::CONFLICT,
-            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-            json!({ "error": { "code": "revision_conflict", "message": "a newer revision was saved" }, "current": cur })
-                .to_string(),
-        )
-            .into_response());
+        return Ok(revision_conflict(cur));
     }
-    let (body, reverted_from) = match source {
-        Source::Text(t) => (t, None),
-        Source::Revision(n) => {
-            let row: Option<(String, bool)> = sqlx::query_as(
-                "select body, redacted_at is not null from shared_instructions_revision where revision = $1",
-            )
-            .bind(n)
-            .fetch_optional(&mut *tx)
-            .await?;
-            match row {
-                None => return Ok(not_found()),
-                Some((_, true)) => {
-                    return Ok(json_err(
-                        StatusCode::CONFLICT,
-                        "revision_redacted",
-                        "the text of this revision was removed",
-                    ));
-                }
-                Some((b, false)) => (b, Some(n)),
-            }
-        }
+    let (body, reverted_from) = match resolve(&mut tx, source).await? {
+        Ok(v) => v,
+        Err(r) => return Ok(r),
     };
-    if cur["body"].as_str() == Some(body.as_str()) {
+    if str_of(&cur, "body") == body {
         // 바뀐 것이 없다 — 판을 늘리지 않는다.
         let mut v = current_answer(cur, me);
         v["saved"] = json!(false);
         return Ok(ok(v));
+    }
+    let change = Change::Save;
+    let rows = ap::plan(
+        &mut tx,
+        &me.id,
+        cur["authorId"].as_str(),
+        str_of(&cur, "body"),
+        &body,
+        &change,
+    )
+    .await?;
+    if ap::token(i64::from(base), &body, &rows) != token {
+        return Ok(stale(i64::from(base), &body, &rows, me));
     }
     let next = base + 1;
     sqlx::query(
@@ -353,6 +386,7 @@ async fn save(
     .bind(reverted_from)
     .execute(&mut *tx)
     .await?;
+    ap::apply(&mut tx, who, i64::from(next), &rows, &change).await?;
     // 본문은 감사에 남기지 않는다 — 판 표에 있고, 소유자가 지울 수 있어야 한다.
     audit_in(
         &mut tx,
@@ -361,33 +395,269 @@ async fn save(
             actor_id: Some(&me.id),
             actor_handle: Some(&me.handle),
             target: None,
-            ip,
+            ip: who.ip,
             detail: json!({ "revision": next, "revertedFrom": reverted_from, "length": body.encode_utf16().count() }),
         },
     )
     .await?;
     let cur = current(&mut tx).await?;
     tx.commit().await?;
+    ap::notify(&rows, me, i64::from(next));
     let mut v = current_answer(cur, me);
     v["saved"] = json!(true);
     Ok(ok(v))
 }
 
-/// 저장·되돌리기의 앞단 — 권한, 스위치, 본문 객체, `baseRevision`.
+fn stale(revision: i64, new: &str, rows: &[ap::Row], me: &Account) -> Response {
+    conflict(
+        "preview_stale",
+        "receivers or secret grants changed; check the new preview",
+        "preview",
+        ap::preview_json(revision, new, rows, me),
+    )
+}
+
+/// `receivers: [{ agentId, receive }]` — 1~500줄, 같은 에이전트는 한 번만.
+fn receive_field(m: &Map<String, Value>) -> Option<BTreeMap<String, bool>> {
+    let list = m.get("receivers")?.as_array()?;
+    if list.is_empty() || list.len() > 500 {
+        return None;
+    }
+    let mut out = BTreeMap::new();
+    for r in list {
+        let id = r
+            .get("agentId")?
+            .as_str()
+            .filter(|s| crate::lists::is_zod_uuid(s))?;
+        let on = r.get("receive")?.as_bool()?;
+        if out.insert(id.to_lowercase(), on).is_some() {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// 받기를 바꿀 수 있는 에이전트인가 — 소유자·관리자는 전부, 나머지는 자기 에이전트만. 아니면(없는 id 포함) 404.
+#[allow(clippy::result_large_err)]
+fn may_switch(
+    me: &Account,
+    rows: &[ap::Row],
+    want: &BTreeMap<String, bool>,
+) -> Result<(), Response> {
+    let ok = want.keys().all(|id| {
+        rows.iter()
+            .any(|r| r.id == *id && (me.is_admin || r.owner.as_deref() == Some(me.id.as_str())))
+    });
+    if ok {
+        return Ok(());
+    }
+    Err(json_err(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "no such agent",
+    ))
+}
+
+/// `GET /shared-instructions/receivers`.
+pub async fn receivers(
+    State(st): State<Arc<SharedInstructionsState>>,
+    RequireAccount(me, auth): RequireAccount,
+) -> Response {
+    if let Err(r) = viewer(&me, &auth) {
+        return r;
+    }
+    let run = async {
+        let mut c = st.write.acquire().await?;
+        let cur = current(&mut c).await?;
+        let body = str_of(&cur, "body");
+        let none = BTreeMap::new();
+        let rows = ap::plan(
+            &mut c,
+            &me.id,
+            cur["authorId"].as_str(),
+            body,
+            body,
+            &Change::Receive(&none),
+        )
+        .await?;
+        Ok::<_, sqlx::Error>((revision_of(&cur), rows))
+    };
+    let (revision, rows) = match run.await {
+        Ok(v) => v,
+        Err(e) => return internal(e),
+    };
+    let list: Vec<Value> = rows
+        .iter()
+        .filter(|r| me.is_admin || r.owner.as_deref() == Some(me.id.as_str()))
+        .map(|r| {
+            json!({ "agentId": r.id, "handle": r.handle, "displayName": r.display_name,
+                "ownerAccountId": r.owner, "setting": r.setting, "receives": r.before })
+        })
+        .collect();
+    ok(json!({ "revision": revision, "agents": list }))
+}
+
+async fn switch(
+    st: &SharedInstructionsState,
+    who: Actor<'_>,
+    base: i32,
+    want: &BTreeMap<String, bool>,
+    token: &str,
+) -> sqlx::Result<Response> {
+    let me = who.me;
+    let mut tx = st.write.begin().await?;
+    sqlx::query(LOCK_SQL).execute(&mut *tx).await?;
+    let cur = current(&mut tx).await?;
+    if revision_of(&cur) != i64::from(base) {
+        return Ok(revision_conflict(cur));
+    }
+    let body = str_of(&cur, "body");
+    let change = Change::Receive(want);
+    let rows = ap::plan(
+        &mut tx,
+        &me.id,
+        cur["authorId"].as_str(),
+        body,
+        body,
+        &change,
+    )
+    .await?;
+    if let Err(r) = may_switch(me, &rows, want) {
+        return Ok(r);
+    }
+    if ap::token(i64::from(base), body, &rows) != token {
+        return Ok(stale(i64::from(base), body, &rows, me));
+    }
+    ap::apply(&mut tx, who, i64::from(base), &rows, &change).await?;
+    for r in rows
+        .iter()
+        .filter(|r| want.get(&r.id).is_some_and(|on| r.setting != Some(*on)))
+    {
+        audit_in(
+            &mut tx,
+            AuditEntry {
+                action: "agent.updated",
+                actor_id: Some(&me.id),
+                actor_handle: Some(&me.handle),
+                target: Some(&r.id),
+                ip: who.ip,
+                detail: json!({ "sharedInstructions": { "before": r.setting, "after": r.after } }),
+            },
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    ap::notify(&rows, me, i64::from(base));
+    Ok(ok(
+        json!({ "revision": base, "receivers": rows.iter().filter(|r| r.after).count() }),
+    ))
+}
+
+/// `PUT /shared-instructions/receivers` — `{ receivers: [{agentId, receive}], baseRevision, token }`.
+/// `baseRevision` 은 켜는 사람이 전문을 읽은 판이다.
+pub async fn put_receivers(
+    State(st): State<Arc<SharedInstructionsState>>,
+    req: Request,
+) -> Response {
+    let (me, ip, base, m) = match write_request(&st, req, false).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(want) = receive_field(&m) else {
+        return invalid("receivers");
+    };
+    let who = Actor {
+        me: &me,
+        ip: ip.as_deref(),
+    };
+    switch(&st, who, base, &want, token_field(&m))
+        .await
+        .unwrap_or_else(internal)
+}
+
+/// `POST /shared-instructions/preview` — `{ baseRevision }` 와 `body`·`revision`·`receivers` 가운데 하나. 아무것도 쓰지 않는다.
+pub async fn preview(State(st): State<Arc<SharedInstructionsState>>, req: Request) -> Response {
+    let (me, _, base, m) = match write_request(&st, req, false).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let want = receive_field(&m);
+    let source = match (m.get("body"), m.get("revision"), m.get("receivers")) {
+        (Some(b), None, None) => match b.as_str().and_then(clean_body) {
+            Some(t) => Some(Source::Text(t.to_owned())),
+            None => return invalid("body"),
+        },
+        (None, Some(_), None) => match revision_field(&m, "revision") {
+            Some(n) => Some(Source::Revision(n)),
+            None => return invalid("revision"),
+        },
+        (None, None, Some(_)) if want.is_some() => None,
+        (None, None, Some(_)) => return invalid("receivers"),
+        _ => return invalid("body"),
+    };
+    if source.is_some() && !me.is_admin {
+        return admin_required();
+    }
+    let run = async {
+        let mut c = st.write.acquire().await?;
+        let cur = current(&mut c).await?;
+        if revision_of(&cur) != i64::from(base) {
+            return Ok(revision_conflict(cur));
+        }
+        let old = str_of(&cur, "body");
+        let new = match source {
+            Some(s) => match resolve(&mut c, s).await? {
+                Ok((t, _)) => t,
+                Err(r) => return Ok(r),
+            },
+            None => old.to_owned(),
+        };
+        let change = want.as_ref().map_or(Change::Save, Change::Receive);
+        let rows = ap::plan(&mut c, &me.id, cur["authorId"].as_str(), old, &new, &change).await?;
+        if let Some(w) = &want
+            && let Err(r) = may_switch(&me, &rows, w)
+        {
+            return Ok(r);
+        }
+        Ok::<_, sqlx::Error>(ok(ap::preview_json(i64::from(base), &new, &rows, &me)))
+    };
+    run.await.unwrap_or_else(internal)
+}
+
+fn token_field(m: &Map<String, Value>) -> &str {
+    m.get("token").and_then(Value::as_str).unwrap_or_default()
+}
+
+fn admin_required() -> Response {
+    json_err(StatusCode::FORBIDDEN, "forbidden", "admin required")
+}
+
+/// 바꾸는 요청을 받을 수 있는가(스위치) — 에이전트 PATCH 의 받기 칸도 본다.
+#[allow(clippy::result_large_err)]
+pub(crate) fn writable() -> Result<(), Response> {
+    if WRITES.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    Err(json_err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "shared_instructions_unavailable",
+        "shared instructions cannot be saved on this server yet",
+    ))
+}
+
+/// 바꾸는 요청의 앞단 — 권한(`admin` 이면 소유자·관리자만), 스위치, 본문 객체, `baseRevision`.
 #[allow(clippy::result_large_err)]
 async fn write_request(
     st: &SharedInstructionsState,
     req: Request,
+    admin: bool,
 ) -> Result<(Account, Option<String>, i32, Map<String, Value>), Response> {
     let (body, RequireAccount(me, auth), parts) = body_then::<RequireAccount>(req).await?;
-    editor(&me, &auth)?;
-    if !WRITES.load(Ordering::Relaxed) {
-        return Err(json_err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "shared_instructions_unavailable",
-            "shared instructions cannot be saved on this server yet",
-        ));
+    viewer(&me, &auth)?;
+    if admin && !me.is_admin {
+        return Err(admin_required());
     }
+    writable()?;
     let Body::Json(Value::Object(m)) = body else {
         return Err(invalid("body"));
     };
@@ -397,9 +667,9 @@ async fn write_request(
     Ok((me, ip_of(&parts, &st.trust), base, m))
 }
 
-/// `PUT /shared-instructions` — `{ body, baseRevision }`.
+/// `PUT /shared-instructions` — `{ body, baseRevision, token }`.
 pub async fn put(State(st): State<Arc<SharedInstructionsState>>, req: Request) -> Response {
-    let (me, ip, base, m) = match write_request(&st, req).await {
+    let (me, ip, base, m) = match write_request(&st, req, true).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -409,21 +679,35 @@ pub async fn put(State(st): State<Arc<SharedInstructionsState>>, req: Request) -
     let Some(text) = clean_body(text) else {
         return invalid("body");
     };
-    save(&st, &me, ip.as_deref(), base, Source::Text(text.to_owned()))
-        .await
-        .unwrap_or_else(internal)
+    let who = Actor {
+        me: &me,
+        ip: ip.as_deref(),
+    };
+    save(
+        &st,
+        who,
+        base,
+        Source::Text(text.to_owned()),
+        token_field(&m),
+    )
+    .await
+    .unwrap_or_else(internal)
 }
 
-/// `POST /shared-instructions/revert` — `{ revision, baseRevision }`. 저장한 사람은 **되돌린 사람**이다.
+/// `POST /shared-instructions/revert` — `{ revision, baseRevision, token }`. 저장한 사람은 **되돌린 사람**이다.
 pub async fn revert(State(st): State<Arc<SharedInstructionsState>>, req: Request) -> Response {
-    let (me, ip, base, m) = match write_request(&st, req).await {
+    let (me, ip, base, m) = match write_request(&st, req, true).await {
         Ok(v) => v,
         Err(r) => return r,
     };
     let Some(n) = revision_field(&m, "revision") else {
         return invalid("revision");
     };
-    save(&st, &me, ip.as_deref(), base, Source::Revision(n))
+    let who = Actor {
+        me: &me,
+        ip: ip.as_deref(),
+    };
+    save(&st, who, base, Source::Revision(n), token_field(&m))
         .await
         .unwrap_or_else(internal)
 }
@@ -508,6 +792,9 @@ pub fn routes(
         .get("/shared-instructions", get_current)
         .put("/shared-instructions", put)
         .post("/shared-instructions/revert", revert)
+        .post("/shared-instructions/preview", preview)
+        .get("/shared-instructions/receivers", receivers)
+        .put("/shared-instructions/receivers", put_receivers)
         .get("/shared-instructions/revisions", list)
         .get("/shared-instructions/revisions/{revision}", get_one)
         .delete("/shared-instructions/revisions/{revision}/body", redact)

@@ -44,7 +44,8 @@ THREAD_FACT_GRANTS=('select, insert, update on thread_fact' 'select, insert, del
 THREAD_TITLE_GRANTS=('select, insert, update on thread_title' 'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
 # 공통 지시문 — `shared_instructions::SHARED_INSTRUCTIONS_PRIVILEGES`.
 SHARED_INSTRUCTIONS_GRANTS=('select, insert on shared_instructions_revision'
-  'update (body, redacted_at, redacted_by) on shared_instructions_revision' 'insert on audit_log')
+  'update (body, redacted_at, redacted_by) on shared_instructions_revision' 'insert on audit_log'
+  'insert, update on agent_config' 'update (suspended_at, suspend_reason) on secret_grant')
 # X5a 하네스 집합 쓰기 — `for update of c` 가 agent_config UPDATE 칸 하나를 요구한다(시험 끝의 첫 하네스 바꾸기도 이 칸).
 # X5b — 하네스를 더하면 비밀 부여 정지(에이전트 PATCH 와 같은 칸). 키 넣기 예외 길(K3)은 secret 세 칸을 읽는다.
 AGENT_HARNESS_GRANTS=('select, insert, delete on agent_harness' 'update (harness) on agent_config'
@@ -213,7 +214,7 @@ grants_for() {
     disposal_db) echo THREAD_DECISION_GRANTS ;;
     thread_fact_db) echo THREAD_FACT_GRANTS ;;
     thread_title_db) echo THREAD_TITLE_GRANTS ;;
-    shared_instructions) echo SHARED_INSTRUCTIONS_GRANTS ;;
+    shared_instructions | shared_instructions_apply) echo SHARED_INSTRUCTIONS_GRANTS ;;
     agent_harness) echo AGENT_HARNESS_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
     objective) echo WORK_GRANTS ;;
@@ -301,6 +302,7 @@ TESTS=(
   deny_accounts
   agent_codex_sandbox
   shared_instructions
+  shared_instructions_apply
   invoke_gate
   deny_channels
   deny_reset

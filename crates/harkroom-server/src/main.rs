@@ -1105,8 +1105,15 @@ async fn main() {
     let shared_instructions_write = match &state.write {
         Some(w) => {
             use harkroom_server::core::shared_instructions as k;
-            match write::missing_in(w, k::SHARED_INSTRUCTIONS_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => Some(w.clone()),
+            use harkroom_server::core::shared_instructions_apply as ap;
+            let need = [k::SHARED_INSTRUCTIONS_PRIVILEGES, ap::APPLY_PRIVILEGES].concat();
+            match write::missing_in(w, &need, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    // 싣기와 저장을 같이 켠다 — 저장된 글이 허락 처리 없이 실리는 서버가 없게.
+                    ap::enable_delivery();
+                    k::enable_writes();
+                    Some(w.clone())
+                }
                 Ok(m) => {
                     eprintln!("front: shared instructions off — missing privileges {m:?}");
                     None
@@ -1116,6 +1123,8 @@ async fn main() {
                         "front: shared instructions off — privilege check failed ({})",
                         e.as_database_error().map_or("io", |_| "db")
                     );
+                    // 권한이 없는 것이 아니라 모르는 것이다 — 싣기는 켜 둔다. 못 읽으면 규칙 없이 도는 대신 턴이 시작되지 않는다.
+                    ap::enable_delivery();
                     None
                 }
             }
@@ -3878,6 +3887,24 @@ async fn main() {
             ),
         }
     }
+    // 공통 지시문이 남의 에이전트에 실리는 글을 바꿨을 때 그 주인에게 DM 한 줄 — 글 경로·DM 칸이 다 있을 때만.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::{decide_owner_notice as on, shared_instructions_apply as ap};
+        match write::missing_in(w, on::OWNER_NOTICE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                ap::enable_notices(harkroom_server::core::msg_post::PostState {
+                    read: state.pool.clone(),
+                    write: w.clone(),
+                    implicit_ok,
+                })
+            }
+            Ok(m) => eprintln!("front: shared instructions notice off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: shared instructions notice off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // SW3 — 스위치 시험(`switch.trial` + 판정 루프). 장치 스위치(`HARKROOM_SWITCH_TRIAL=on`, 기본 꺼짐)가 켜져 있고 글 경로와
     // 시험 장치의 권한이 다 있을 때만. 없으면 도구는 거절만 하고 루프는 뜨지 않는다 — 스위치 읽기는 그대로다.
     let switch_trial_write = {
@@ -5266,7 +5293,7 @@ async fn main() {
             core_routes.http.extend(ac.http);
             core_routes.sockets.extend(ac.sockets);
         }
-        // 공통 지시문 6줄. 권한이 다 있을 때만. 저장·되돌리기는 턴에 싣는 코드가 붙을 때까지 503 이다(`enable_writes`).
+        // 공통 지시문 6줄. 권한이 다 있을 때만. 받기·미리보기까지 9줄.
         if let Some(write) = shared_instructions_write {
             let si = harkroom_server::core::shared_instructions::routes(
                 harkroom_server::core::shared_instructions::SharedInstructionsState {
