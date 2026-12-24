@@ -1,8 +1,8 @@
 //! S5.3 C1c-4c — MCP `message.post` 의 몸통. TS `mcp/mcpPlugin.ts` 의 같은 도구를 옮긴다: 채널 가시성 → 모델 신고 meta →
 //! `postMessage`(원인 입력과 함께, [`crate::core::msg_post::post_in_tx`]) → `postedResult`.
 //!
-//! - **TS 로 넘기는 것**(`None` — 아무것도 쓰지 않았다): zod 가 받지 않을 인자(모양을 모르면 넘긴다) · 비지 않은 `agentModels` 중 고르기 쓰기 권한이
-//!   없을 때(거절 갈래만 [`picks_refusal`] 이 답한다 — 권한이 있으면 [`answer_picks`] 가 글과 같은 tx 에서 `applyAgentPicks` 까지 맡는다) · 자른 자리가 서로게이트 쌍을 가르는 모델 신고([`cause_link::trimmed_model`]) · `post_in_tx` 가 TS 몫이라고 한
+//! - **TS 로 넘기는 것**(`None` — 아무것도 쓰지 않았다): zod 가 받지 않을 인자(모양을 모르면 넘긴다) ·
+//!   자른 자리가 서로게이트 쌍을 가르는 모델 신고([`cause_link::trimmed_model`]) · `post_in_tx` 가 TS 몫이라고 한
 //!   글(상한에 막힌 부름·암묵 위임을 모르는 부름·TS 몫 스레드) · DB 오류(트랜잭션이 버려져 아무것도 남지 않았다 — TS 가 같은 요청을 다시 돈다).
 //! - REST 와 다른 점(TS 와 같다): 보관된 채널도 막지 않는다(`assertChannelVisible` 만) · 링크 미리보기·글 승인이 없어 본문 가드가
 //!   없다 — 그래서 메시지 링크가 든 글도 Rust 가 맡고, 정체 판정의 「같은 대화 링크」 갈래가 여기서 닿는다 · 재시도 키가 없다 ·
@@ -39,15 +39,9 @@ struct Args {
     ui: Option<Value>,
 }
 
-/// zod `inputSchema` 를 그대로 받는 인자만 `Some`. 틀린 꼴·비지 않은 `agentModels`·서로게이트 쌍이 갈리는 모델은 `None`(→ TS 가 검증 오류나 그 갈래를 낸다).
+/// zod `inputSchema` 를 그대로 받는 인자만 `Some`. 틀린 꼴·서로게이트 쌍이 갈리는 모델은 `None`(→ TS 가 검증 오류나 그 갈래를 낸다).
 fn parse(args: &Value) -> Option<Args> {
     let Value::Object(o) = args else { return None };
-    // 빈 `agentModels` 는 TS 에서도 고를 것이 없어(`cleanPicks([])` → `beforeCommit` 없음) 없는 것과 같다. 고르는 갈래만 TS 몫.
-    match o.get("agentModels") {
-        None => {}
-        Some(Value::Array(a)) if a.is_empty() => {}
-        Some(_) => return None,
-    }
     let channel = o
         .get("channelId")?
         .as_str()
@@ -340,180 +334,27 @@ pub(super) async fn answer_artifact(
     .await
 }
 
-/// zod `AGENT_MODELS_ARG` 한 칸 — `{ agentId: uuid, model?: string(≤MODEL_ID_MAX)|null, effort?: string(≤64)|null }`.
-/// 넷째는 CR2 의 `credentialId`(실행 자격 줄, uuid) — 도구 스키마는 `agent.call` 에만 이 칸을 둔다(다른 도구는 스키마
-/// 문지기가 막는다).
-/// 다섯째는 H3(H0 D10) 의 `harness` — 그 하네스로 고정한다(허용 하네스 안에서만).
-pub(crate) type Pick = (
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
-
-/// 다듬은 한 줄을 게시 tx 의 고르기([`crate::core::agent_model_picks::Pick`])로 옮긴다.
-pub(crate) fn to_model_pick(p: &Pick) -> crate::core::agent_model_picks::Pick {
-    use crate::core::thread_model_set::clean_axis;
-    let (agent_id, model, effort, credential_id, harness) = p;
-    crate::core::agent_model_picks::Pick {
-        agent_id: agent_id.clone(),
-        model: clean_axis(model.as_deref(), cause_link::MODEL_ID_MAX),
-        effort: clean_axis(effort.as_deref(), 64),
-        credential_id: credential_id.clone(),
-        harness: harness.clone(),
+/// 에이전트의 모델·연결 고르기는 걷었다 — 옛 러너가 보낸 `agentModels` 를 인자에서 뺀다. 거절하지 않는다(부름은 그대로 선다).
+/// 고른 것이 있었으면 참 — 부른 쪽이 [`note_dropped_picks`] 로 결과에 알린다. 빈 배열은 고른 것이 없어 알리지 않는다.
+pub(super) fn drop_agent_picks(args: &mut Value) -> bool {
+    match args.as_object_mut().and_then(|o| o.remove("agentModels")) {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(_) => true,
     }
 }
 
-pub(crate) fn parse_picks(v: &Value) -> Option<Vec<Pick>> {
-    let a = v.as_array()?;
-    if a.len() > 8 {
-        return None;
-    }
-    let axis = |o: &Map<String, Value>, k: &str, max: usize| -> Option<Option<String>> {
-        match o.get(k) {
-            None | Some(Value::Null) => Some(None),
-            Some(Value::String(s)) if s.encode_utf16().count() <= max => Some(Some(s.clone())),
-            _ => None,
-        }
-    };
-    a.iter()
-        .map(|p| {
-            let o = p.as_object()?;
-            let id = o
-                .get("agentId")?
-                .as_str()
-                .filter(|s| is_uuid(s))?
-                .to_owned();
-            let uuid = |k: &str| -> Option<Option<String>> {
-                match o.get(k) {
-                    None => Some(None),
-                    Some(v) => Some(Some(v.as_str().filter(|s| is_uuid(s))?.to_owned())),
-                }
-            };
-            Some((
-                id,
-                axis(o, "model", cause_link::MODEL_ID_MAX)?,
-                axis(o, "effort", 64)?,
-                uuid("credentialId")?,
-                match o.get("harness") {
-                    None => None,
-                    Some(Value::String(h))
-                        if crate::core::agent_model_picks::harness_name_ok(h) =>
-                    {
-                        Some(h.clone())
-                    }
-                    _ => return None,
-                },
-            ))
-        })
-        .collect()
-}
+/// [`note_dropped_picks`] 가 결과에 싣는 말.
+const AGENT_PICKS_DROPPED: &str = "agentModels 는 무시했다 — 에이전트가 다른 에이전트의 모델·effort·하네스·연결을 고르는 기능은 없어졌다. 대상은 제 설정대로 돈다";
 
-/// `message.post` 에 비지 않은 `agentModels` 가 왔을 때 TS `preparePicks` 까지의 거절(채널 가시성 → `cleanPicks` →
-/// `axisValid`(`bad_model_value`) → `checkOffered`(`model_not_offered`·`effort_not_offered`))만 Rust 가 답한다. 모두 지나면 `None`
-/// (→ TS 가 게시 트랜잭션 안의 `applyAgentPicks` 와 함께 처음부터 돈다 — 여기서는 읽기만 했다). 하네스 목록은 능력 스냅숏만 보므로
-/// 오퍼레이터 코어가 Rust 일 때(`relay_moved`)만 부른다. 인자가 zod 를 못 지나거나 DB 오류여도 `None`.
-pub async fn picks_refusal(st: &PostState, me: &Account, args: &Value) -> Option<String> {
-    let picks = parse_picks(args.get("agentModels")?)?;
-    if picks.is_empty() {
-        return None;
-    }
-    let mut rest = args.clone();
-    rest.as_object_mut()?.remove("agentModels");
-    let a = parse(&rest)?;
-    match channel_visible(&st.read, &me.id, &a.channel).await {
-        Ok(true) => {}
-        Ok(false) => return Some(err("forbidden", "not a member of this dm channel")),
-        Err(_) => return None,
-    }
-    check_picks(st, &picks).await?
-}
-
-/// TS `preparePicks` 의 `axisValid`·`checkOffered` — `Some(Some(거절))`·`Some(None)`(지났다)·`None`(DB 오류).
-/// 자기 조각([`super::delegate_gate`])도 같은 판정을 쓴다.
-pub(crate) async fn check_picks(st: &PostState, picks: &[Pick]) -> Option<Option<String>> {
-    use crate::core::thread_model_set::{axis_valid, check_offered_in, clean_axis};
-    for (agent, model, effort, _credential, harness) in picks {
-        let model = clean_axis(model.as_deref(), cause_link::MODEL_ID_MAX);
-        let effort = clean_axis(effort.as_deref(), 64);
-        if model.is_none() && effort.is_none() {
-            continue;
-        }
-        if !axis_valid(model.as_deref()) || !axis_valid(effort.as_deref()) {
-            return Some(Some(err(
-                "bad_model_value",
-                "모델·effort 는 영숫자로 시작하고 영숫자·._:/[]- 만 쓴다",
-            )));
-        }
-        if let Err((code, message)) =
-            // H2(security #4) — 고른 하네스가 있으면 그 하네스의 모델 목록으로 본다.
-            check_offered_in(
-                &st.write,
-                agent,
-                harness.as_deref(),
-                model.as_deref(),
-                effort.as_deref(),
-            )
-            .await
-            .ok()?
-        {
-            return Some(Some(err(code, &message)));
-        }
-    }
-    Some(None)
-}
-
-/// `message.post` + 비지 않은 `agentModels` — 거절 앞머리([`picks_refusal`]) 뒤 글과 같은 tx 에서 TS `applyAgentPicks` 를 돈다
-/// ([`crate::core::agent_model_picks::AgentPicks`]). 바뀐 줄은 커밋 뒤 시스템 줄·이벤트. 인자가 zod 를 못 지나거나 DB 오류면 `None`(→ TS).
-pub async fn answer_picks(
-    st: &PostState,
-    me: &Account,
-    args: &Value,
-    cause: Option<&str>,
-    turn: Option<&str>,
-    operator: bool,
-) -> Option<String> {
-    use crate::core::agent_model_picks::{AgentPicks, Pick};
-    if let Some(refused) = picks_refusal(st, me, args).await {
-        return Some(refused);
-    }
-    let raw = parse_picks(args.get("agentModels")?)?;
-    let mut rest = args.clone();
-    rest.as_object_mut()?.remove("agentModels");
-    let mut a = parse(&rest)?;
-    a.ui = match ui_arg(args) {
-        Ok(v) => v,
-        Err(refused) => return Some(refused),
-    };
-    let bound = cause.filter(|_| operator);
-    let mut meta = match objective_meta(st, me, args, a.post.thread_root.as_deref(), bound).await? {
-        Ok(m) => m,
-        Err(refused) => return Some(refused),
-    };
-    // EC7 — 「결정 없음」 처분 id(칸 검증은 `route` 가 글 앞에서 했다).
-    super::disposal::put_meta(&mut meta, &super::disposal::parse(args).unwrap_or_default());
-    let picks: Vec<Pick> = raw.iter().map(to_model_pick).collect();
-    let hook = AgentPicks::new(&a.channel, a.post.thread_root.as_deref(), &me.id, picks);
-    post_with(
-        st,
-        me,
-        a,
-        meta,
-        Kind::User,
-        false,
-        false,
-        cause,
-        turn,
-        operator,
-        None,
-        &[],
-        None,
-        Some(&hook),
-        None,
-        None,
-    )
-    .await
+/// 결과(거절이든 글이든)에 `agentModelsIgnored` 를 싣는다.
+pub(super) fn note_dropped_picks(resp: String) -> String {
+    let mut add = Map::new();
+    add.insert(
+        "agentModelsIgnored".into(),
+        Value::from(AGENT_PICKS_DROPPED),
+    );
+    super::disposal::merge(resp, add)
 }
 
 /// 글 종류 — TS `postMessage` 의 `kind`·`serverNotice` 조합.
@@ -1104,7 +945,6 @@ pub async fn answer_fail(
         &[],
         None,
         None,
-        None,
         hook.as_ref(),
         None,
         None,
@@ -1210,7 +1050,6 @@ pub(super) async fn answer_ask(
         None,
         supersedes,
         plan_step.map(PlanHook::LinkCard),
-        None,
         push_to,
         None,
     )
@@ -1553,7 +1392,6 @@ pub async fn answer_report(
         step.map(|s| PlanHook::Complete(s, handoff.as_deref(), result.as_deref())),
         None,
         None,
-        None,
     )
     .await?;
     // N9c — 보고는 받되, 목적 아래 열린 것(넘긴 일·내가 관리자인 계획의 안 끝난 단계)이 남았으면 뿌리가 닫히지 않고 기다린다는 것을
@@ -1611,7 +1449,6 @@ async fn post(
         None,
         None,
         None,
-        None,
     )
     .await
 }
@@ -1633,7 +1470,6 @@ async fn post_with(
     artifact: Option<&super::artifact_write::NewArtifact>,
     supersedes: &[&str],
     plan_hook: Option<PlanHook<'_>>,
-    picks: Option<&crate::core::agent_model_picks::AgentPicks>,
     push_to: Option<&str>,
     gate: Option<&GateNotify>,
 ) -> Option<String> {
@@ -1651,7 +1487,6 @@ async fn post_with(
         artifact,
         supersedes,
         plan_hook,
-        picks,
         push_to,
         gate,
         None,
@@ -1677,7 +1512,6 @@ async fn post_full(
     artifact: Option<&super::artifact_write::NewArtifact>,
     supersedes: &[&str],
     plan_hook: Option<PlanHook<'_>>,
-    picks: Option<&crate::core::agent_model_picks::AgentPicks>,
     push_to: Option<&str>,
     gate: Option<&GateNotify>,
     call: Option<&CallTargets>,
@@ -1754,7 +1588,6 @@ async fn post_full(
         no_mentions: false,
         before_commit: artifact
             .map(|h| h as &dyn msg_post::BeforeCommit)
-            .or(picks.map(|h| h as &dyn msg_post::BeforeCommit))
             .or(gate.map(|h| h as &dyn msg_post::BeforeCommit)),
         service_call: false,
     };
@@ -1788,24 +1621,6 @@ async fn post_full(
             delegation_id,
             ..
         } => {
-            // TS: 지정이 바뀌었으면 커밋 뒤 시스템 줄(`byKind: 'agent'`)·`thread.agent_model.changed`. 행은 이미 커밋됐다.
-            if let Some((root, changes)) = picks.and_then(|h| h.changes()) {
-                for (agent, axes, harness) in &changes {
-                    if let Err(e) = crate::core::thread_model_set::announce_agent_pick(
-                        st,
-                        &a.channel,
-                        &root,
-                        &me.id,
-                        agent,
-                        axes.as_ref(),
-                        harness.as_deref(),
-                    )
-                    .await
-                    {
-                        eprintln!("message.post: agent pick announce failed: {e}");
-                    }
-                }
-            }
             let new_id = serde_json::from_str::<Value>(&row)
                 .ok()
                 .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned));
@@ -2179,7 +1994,6 @@ struct CallArgs {
     /// `expect` 칸이 없었다 — 기본값([`Expect::Report`])으로 읽었다.
     expect_omitted: bool,
     deadline_sec: Option<i64>,
-    picks: Vec<Pick>,
     plan_root: Option<String>,
     plan_group: Option<String>,
     plan_step: Option<String>,
@@ -2248,10 +2062,6 @@ fn parse_call(args: &Value) -> Option<CallArgs> {
                 .to_owned(),
         ),
     };
-    let picks = match o.get("agentModels") {
-        None => Vec::new(),
-        Some(v) => parse_picks(v)?,
-    };
     // F1e-1 — 꼴(배열·개수·길이)만 여기서 본다. 글자·마디 규칙은 [`delegation_paths::normalize`] 가 거절 글과 함께 본다.
     let paths = match o.get("paths") {
         None => Vec::new(),
@@ -2297,7 +2107,6 @@ fn parse_call(args: &Value) -> Option<CallArgs> {
         expect,
         expect_omitted,
         deadline_sec,
-        picks,
         plan_root,
         plan_group,
         plan_step,
@@ -2343,7 +2152,7 @@ const CALL_DEFAULT_NEEDS_THREAD_MSG: &str = "expect 를 비우면 report 다 —
 ///
 /// U1: `expect` 가 `report`·`reply` 면 그 글이 위임 글(`meta.kind = 'delegation'`)이 되고, **같은 판정을 지난 대상에게만** 같은 tx 에서
 /// 의무가 선다([`msg_post::Origin::call_obligation`]). 게이트를 따로 재지 않으므로 건너뛰는 길이 없다. `obligations` 는 의무 쓰기
-/// 권한([`delegate_write::DELEGATE_WRITE_PRIVILEGES`])이 있는가, `picks_ok` 는 모델 고르기를 Rust 가 맡을 수 있는가.
+/// 권한([`delegate_write::DELEGATE_WRITE_PRIVILEGES`])이 있는가.
 #[allow(clippy::too_many_arguments)]
 pub async fn answer_call(
     st: &PostState,
@@ -2353,7 +2162,6 @@ pub async fn answer_call(
     turn: Option<&str>,
     operator: bool,
     obligations: bool,
-    picks_ok: bool,
 ) -> Option<String> {
     use crate::core::invoke_gate::{self, Ctx, Via};
     let CallArgs {
@@ -2362,7 +2170,6 @@ pub async fn answer_call(
         expect,
         expect_omitted,
         deadline_sec,
-        picks,
         plan_root,
         plan_group,
         plan_step,
@@ -2412,9 +2219,6 @@ pub async fn answer_call(
         if !obligations {
             return None;
         }
-    }
-    if !picks.is_empty() && !picks_ok {
-        return None;
     }
     // 채널을 볼 수 있는가를 **무엇을 읽기 전에** 잰다 — 아래의 대상 풀기·접속 읽기·계획 읽기는 답의 거절 코드로 드러나므로, 이 판정이
     // 글을 세우는 길([`post_full`])에만 있으면 못 보는 채널에 대해서도 그 읽기의 결과가 나간다.
@@ -2499,7 +2303,6 @@ pub async fn answer_call(
             "body",
             "model",
             "deadlineSec",
-            "agentModels",
             "planRootId",
             "planGroupId",
         ] {
@@ -2511,7 +2314,6 @@ pub async fn answer_call(
         return super::delegate_gate::answer(
             &st.read,
             Some(st),
-            picks_ok,
             me,
             &Value::Object(d),
             cause,
@@ -2675,19 +2477,6 @@ pub async fn answer_call(
             return None;
         }
     }
-    // TS `preparePicks` — 글 앞에서 고를 수 있는 조합인지 본다.
-    if let Some(refused) = check_picks(st, &picks).await? {
-        return Some(refused);
-    }
-    let hook = (!picks.is_empty()).then(|| {
-        let picks = picks.iter().map(to_model_pick).collect();
-        crate::core::agent_model_picks::AgentPicks::new(
-            &a.channel,
-            a.post.thread_root.as_deref(),
-            &me.id,
-            picks,
-        )
-    });
     // 알리기(`expect: "none"`) 부름은 글 meta 에 표지를 남긴다 — 글 → 작업 라우팅([`crate::core::work_route`])이 이 글로 받은
     // 에이전트마다 뿌리 작업(목적)을 세우지 않게 한다. 세우면 목적 루프가 「끝났다」 선언 없이 끝난 알림 턴을 다시 부른다.
     let mut call_meta = Map::new();
@@ -2729,7 +2518,6 @@ pub async fn answer_call(
         None,
         &[],
         None,
-        hook.as_ref(),
         None,
         None,
         Some(&targets),
@@ -2903,48 +2691,6 @@ mod tests {
             parse(&json!({ "channelId": C, "body": "x", "model": "  " })).map(|a| a.model),
             Some(None)
         );
-        assert_eq!(
-            parse_picks(&json!([{ "agentId": C, "model": "m", "effort": null }])),
-            Some(vec![(C.to_owned(), Some("m".to_owned()), None, None, None)])
-        );
-        assert!(parse_picks(&json!([{ "agentId": "x" }])).is_none());
-        assert!(parse_picks(&json!([{ "agentId": C, "effort": "e".repeat(65) }])).is_none());
-        // CR2 — credentialId 도 uuid 만. 모델 축과 같이 올 수 있다.
-        assert_eq!(
-            parse_picks(&json!([{ "agentId": C, "model": "m", "credentialId": C }])),
-            Some(vec![(
-                C.to_owned(),
-                Some("m".to_owned()),
-                None,
-                Some(C.to_owned()),
-                None
-            )])
-        );
-        assert!(parse_picks(&json!([{ "agentId": C, "credentialId": "x" }])).is_none());
-        assert!(parse_picks(&json!([{ "agentId": C, "credentialId": null }])).is_none());
-        // 걷어 낸 `comboId` 칸은 읽지 않는다 — 그 칸만 든 줄은 아무것도 고르지 않은 줄(풀기)과 같다.
-        assert_eq!(
-            parse_picks(&json!([{ "agentId": C, "comboId": C }])),
-            Some(vec![(C.to_owned(), None, None, None, None)])
-        );
-        // H3(D10) — harness 는 하네스 이름 꼴만.
-        assert_eq!(
-            parse_picks(&json!([{ "agentId": C, "model": "m", "harness": "codex" }])),
-            Some(vec![(
-                C.to_owned(),
-                Some("m".to_owned()),
-                None,
-                None,
-                Some("codex".to_owned())
-            )])
-        );
-        assert!(parse_picks(&json!([{ "agentId": C, "harness": "../x" }])).is_none());
-        assert!(parse_picks(&json!([{ "agentId": C, "harness": null }])).is_none());
-        let p = to_model_pick(&(C.to_owned(), None, None, Some(C.to_owned()), None));
-        assert!(p.credential_only() && !p.clearing());
-        assert!(parse_picks(&json!(vec![json!({ "agentId": C }); 9])).is_none());
-        // 빈 agentModels 는 고를 것이 없어 없는 것과 같다.
-        assert!(parse(&json!({ "channelId": C, "body": "x", "agentModels": [] })).is_some());
         // ASCII 밖 모델도 JS `trim` 처럼 다듬어 Rust 가 맡는다.
         assert_eq!(
             parse(&json!({ "channelId": C, "body": "x", "model": "\u{3000}오푸스 " }))
@@ -2961,8 +2707,6 @@ mod tests {
             json!({ "channelId": C, "body": "a", "model": "" }),
             json!({ "channelId": C, "body": "a", "model": "x".repeat(121) }),
             json!({ "channelId": C, "body": "a", "model": format!("{}😀", "a".repeat(119)) }),
-            json!({ "channelId": C, "body": "a", "agentModels": null }),
-            json!({ "channelId": C, "body": "a", "agentModels": [{ "agentId": C }] }),
             json!({ "channelId": C, "body": "a".repeat(8001) }),
         ] {
             assert!(parse(&bad).is_none(), "{bad}");
@@ -3302,6 +3046,47 @@ mod tests {
         assert_eq!(inner["message"]["id"], "m");
     }
 
+    /// 옛 러너가 보낸 고르기는 모양이 틀려도 거절하지 않고 버린다 — 부름은 서고 결과에 알린다.
+    #[test]
+    fn agent_picks_are_dropped_and_told() {
+        use crate::core::mcp::zod_gate::{Verdict, check};
+        let ch = "11111111-1111-4111-8111-111111111111";
+        for (picks, told) in [
+            (
+                json!([{ "agentId": ch, "model": "m", "effort": "high" }]),
+                true,
+            ),
+            (
+                json!([{ "agentId": ch, "credentialId": ch, "harness": "codex" }]),
+                true,
+            ),
+            (json!([{ "agentId": "x" }]), true),
+            (json!("x"), true),
+            (json!([]), false),
+            (Value::Null, false),
+        ] {
+            let mut call = json!({ "channelId": ch, "to": ["a"], "body": "x", "expect": "none", "agentModels": picks });
+            let mut post = json!({ "channelId": ch, "body": "x", "agentModels": picks });
+            assert_eq!(check("agent.call", &call), Verdict::Pass, "{call}");
+            assert_eq!(check("message.post", &post), Verdict::Pass, "{post}");
+            assert_eq!(drop_agent_picks(&mut call), told, "{call}");
+            assert_eq!(drop_agent_picks(&mut post), told, "{post}");
+            assert!(call.get("agentModels").is_none() && post.get("agentModels").is_none());
+            assert!(parse_call(&call).is_some() && parse(&post).is_some());
+        }
+        assert!(!drop_agent_picks(
+            &mut json!({ "channelId": ch, "body": "x" })
+        ));
+        let told = note_dropped_picks(crate::core::mcp::respond::text_result(
+            r#"{"message":{"id":"m"}}"#,
+        ));
+        let outer: Value = serde_json::from_str(&told).unwrap();
+        let inner: Value =
+            serde_json::from_str(outer["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(inner["message"]["id"], "m");
+        assert_eq!(inner["agentModelsIgnored"], AGENT_PICKS_DROPPED);
+    }
+
     #[test]
     fn call_args_like_schema() {
         let ch = "11111111-1111-4111-8111-111111111111";
@@ -3313,17 +3098,15 @@ mod tests {
         // U3 — `expect` 를 비우면 일 넘기기(`report`)이고, 비웠다는 표시가 남는다.
         assert_eq!(c.expect, Expect::Report);
         assert!(c.expect_omitted);
-        assert!(c.deadline_sec.is_none() && c.picks.is_empty());
+        assert!(c.deadline_sec.is_none());
         // U1 — 의무 칸.
         let full = json!({"channelId": ch, "threadRootId": ch, "to": ["a"], "body": "x", "expect": "reply",
-            "deadlineSec": 60, "planRootId": ch, "planGroupId": "g1",
-            "agentModels": [{"agentId": ch, "model": "m"}]});
+            "deadlineSec": 60, "planRootId": ch, "planGroupId": "g1"});
         let c = parse_call(&full).unwrap();
         assert_eq!(c.expect, Expect::Reply);
         assert_eq!(c.deadline_sec, Some(60));
         assert_eq!(c.plan_root.as_deref(), Some(ch));
         assert_eq!(c.plan_group.as_deref(), Some("g1"));
-        assert_eq!(c.picks.len(), 1);
         assert!(c.plan_step.is_none());
         // 계획 단계 칸 — `message.report`·`message.ask` 와 같은 꼴.
         let step = json!({"channelId": ch, "threadRootId": ch, "to": ["a"], "body": "x", "expect": "report", "planStepId": "s12"});
@@ -3381,7 +3164,6 @@ mod tests {
             json!({"channelId": ch, "to": ["a"], "body": "x", "deadlineSec": "60"}),
             json!({"channelId": ch, "to": ["a"], "body": "x", "planRootId": "x"}),
             json!({"channelId": ch, "to": ["a"], "body": "x", "planGroupId": "g0"}),
-            json!({"channelId": ch, "to": ["a"], "body": "x", "agentModels": [{"agentId": "x"}]}),
         ] {
             assert!(parse_call(&bad).is_none(), "{bad}");
         }

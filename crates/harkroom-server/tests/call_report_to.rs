@@ -155,7 +155,6 @@ async fn report_to_is_recorded_from_argument_or_cause() {
                 None,
                 cause.is_some(),
                 true,
-                false,
             )
             .await
             .expect("answered")

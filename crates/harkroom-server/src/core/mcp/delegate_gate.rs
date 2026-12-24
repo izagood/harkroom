@@ -11,11 +11,9 @@
 //!   1..=[`PIECE_CAP_MAX`] 면 그 값이다. 세기와 쓰기는 같은 트랜잭션이 아니다 — 같은 턴이 조각을 동시에 여럿 세우면 그 수만큼 넘을 수 있다.
 //!   못 세면 답하지 않는다.
 //! - 조각은 `team_id` 를 적지 않고, 같은 스레드의 다른 의무를 대체하지 않는다([`crate::core::delegate_write`]).
-//! - 비지 않은 `agentModels` 는 접속 확인 뒤 [`super::msg_post::check_picks`], 글 tx 의 고르기, 커밋 뒤 시스템 줄·이벤트. 하네스 목록·고르기
-//!   쓰기 권한이 없으면 답하지 않는다.
 //! - 계획판 칸(`planRootId`·`planGroupId`)은 위임 글이 선 뒤 부모 계획의 그룹을 잇는다([`super::plan_write::link_plan_group`]). 결과·거절은
 //!   답의 `plan` 칸에만 싣는다(위임은 되돌리지 않는다). 계획 쓰기 권한이 없으면 글을 쓰기 전에 물러난다.
-//! - **답하지 않는 것**(`None` — fail-closed, 부른 쪽은 고정 오류를 받는다): `to` 가 나 하나가 아닌 요청 · 권한 없는 `agentModels`·계획판 칸 ·
+//! - **답하지 않는 것**(`None` — fail-closed, 부른 쪽은 고정 오류를 받는다): `to` 가 나 하나가 아닌 요청 · 권한 없는 계획판 칸 ·
 //!   틀린 꼴의 인자 · 자른 자리가 서로게이트 쌍을 가르는 모델 신고 · DB 오류.
 //! - 접속 확인은 DB `agent_presence`(`expires_at > now()`)를 읽는다.
 use super::tools::err;
@@ -140,8 +138,6 @@ struct Args {
     body: String,
     /// 다듬은 모델 신고(빈 값이면 없음).
     model: Option<String>,
-    /// 비지 않은 `agentModels`(zod 꼴만 본 것). 빈 배열은 없는 것과 같다.
-    picks: Vec<super::msg_post::Pick>,
     /// 계획판 칸(P6-5) — TS 와 같은 차례(가시성 뒤, 자기 위임 앞)에서 거절하거나 위임 뒤에 잇는다.
     plan: PlanArg,
 }
@@ -187,11 +183,6 @@ fn parse(args: &Value) -> Option<Args> {
         (None, None) => PlanArg::None,
         (Some(r), Some(g)) => PlanArg::Link(r, g),
         _ => PlanArg::OnlyOne,
-    };
-    // 빈 `agentModels` 는 TS 에서도 고를 것이 없다(`cleanPicks([])` → 고르기 없음) — 없는 것과 같다.
-    let picks = match o.get("agentModels") {
-        None => Vec::new(),
-        Some(v) => super::msg_post::parse_picks(v)?,
     };
     let uuid = |k: &str| o.get(k)?.as_str().filter(|s| is_uuid(s)).map(str::to_owned);
     let channel = uuid("channelId")?;
@@ -240,7 +231,6 @@ fn parse(args: &Value) -> Option<Args> {
         to,
         body,
         model,
-        picks,
         plan,
     })
 }
@@ -287,7 +277,6 @@ fn ts_err<E: std::fmt::Display>(branch: &'static str) -> impl FnOnce(E) {
 pub async fn answer(
     pool: &PgPool,
     st: Option<&PostState>,
-    picks_ok: bool,
     me: &Account,
     args: &Value,
     cause: Option<&str>,
@@ -297,10 +286,6 @@ pub async fn answer(
     let Some(a) = parse(args) else {
         return to_ts("parse");
     };
-    // 고르기는 하네스 목록·고르기 쓰기 권한이 다 있을 때만 — 아니면 아무것도 답하지 않는다.
-    if !a.picks.is_empty() && !picks_ok {
-        return to_ts("picks_not_allowed");
-    }
     match channel_visible(pool, &me.id, &a.channel).await {
         Ok(true) => {}
         Ok(false) => return Some(err("forbidden", "not a member of this dm channel")),
@@ -539,18 +524,6 @@ async fn write(
             ));
         }
     }
-    // 모델 고르기 판정 — 접속 확인 뒤, 글 앞.
-    let Some(picked) = super::msg_post::check_picks(st, &a.picks).await else {
-        return to_ts("check_picks");
-    };
-    if let Some(refused) = picked {
-        return Some(refused);
-    }
-    let hook = (!a.picks.is_empty()).then(|| {
-        let picks = a.picks.iter().map(super::msg_post::to_model_pick).collect();
-        crate::core::agent_model_picks::AgentPicks::new(&a.channel, Some(&a.root), &me.id, picks)
-            .also_notify(&delegate_ids)
-    });
     let mut delegation = serde_json::Map::new();
     delegation.insert("to".into(), Value::from(delegated.clone()));
     delegation.insert("open".into(), Value::from(delegate_ids.clone()));
@@ -610,7 +583,7 @@ async fn write(
         progress: false,
         wake: false,
         no_mentions: false,
-        before_commit: hook.as_ref().map(|h| h as &dyn msg_post::BeforeCommit),
+        before_commit: None,
         // 자기 조각은 에이전트만 세운다 — 사람 작성자에게만 뜻이 있는 라우트 몫(카드 고르기·답글로 카드 닫기)은 끈다.
         service_call: false,
     };
@@ -645,24 +618,6 @@ async fn write(
         Outcome::Posted {
             row, delegation_id, ..
         } => {
-            // 지정 행은 게시 tx 에서 이미 커밋됐다 — 시스템 줄(`byKind: 'agent'`)·이벤트는 커밋 뒤.
-            if let Some((root, changes)) = hook.as_ref().and_then(|h| h.changes()) {
-                for (agent, axes, harness) in &changes {
-                    if let Err(e) = crate::core::thread_model_set::announce_agent_pick(
-                        st,
-                        &a.channel,
-                        &root,
-                        &me.id,
-                        agent,
-                        axes.as_ref(),
-                        harness.as_deref(),
-                    )
-                    .await
-                    {
-                        eprintln!("self piece: agent pick announce failed: {e}");
-                    }
-                }
-            }
             // 위임은 이미 섰다 — 계획 연결이 막혀도 위임을 되돌리지 않고 그 결과만 `plan` 칸에 싣는다.
             let mut plan_extra = String::new();
             if let PlanArg::Link(parent, group) = &a.plan {
@@ -745,21 +700,12 @@ mod tests {
         let many: Vec<String> = (0..20).map(|i| format!("a{i}")).collect();
         let wide = json!({ "channelId": C, "threadRootId": R, "body": "x", "to": many });
         assert_eq!(parse(&wide).unwrap().to.len(), 20);
-        let empty = json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": [] });
-        assert!(parse(&empty).unwrap().picks.is_empty());
-        let picked = json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": [{ "agentId": C, "model": "opus" }] });
-        assert_eq!(
-            parse(&picked).unwrap().picks,
-            vec![(C.to_owned(), Some("opus".to_owned()), None, None, None)]
-        );
         for bad in [
             json!({ "channelId": C, "body": "x", "to": ["a"] }),
             json!({ "channelId": C, "threadRootId": R, "body": "", "to": ["a"] }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": [] }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "deadlineSec": 59 }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "deadlineSec": 1.5 }),
-            json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": [{ "agentId": "x" }] }),
-            json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": null }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "planRootId": "x", "planGroupId": "g1" }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "planRootId": C, "planGroupId": "g0" }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "planRootId": C, "planGroupId": "g10000" }),

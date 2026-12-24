@@ -401,6 +401,7 @@ TESTS=(
   lease_pick
   model_options_harness
   cred_one_pick
+  thread_picks_retired
   turn_lease_quota
   cred_tier_groups
   chat_lane_stamp

@@ -184,11 +184,8 @@ pub async fn handle(
                 return super::turn_cancel::answer(&pool, rc, &me, &args).await;
             }
             if tool == "agent.modelOptions" {
-                // 하네스 목록이 TS 허브(메모리)에 있는 동안은 TS 가 답한다.
-                if !writes.relay_moved {
-                    return None;
-                }
-                return super::model_options::answer(&pool, &me, &args).await;
+                // 고르기 기능은 걷었다 — 목록(`tools/list`)에는 없고, 옛 지시문을 쓰는 러너의 부름에만 빈 목록으로 답한다.
+                return Some(super::model_options::retired_answer());
             }
             if tool == "permission.request" {
                 // 거절 앞머리는 읽기 풀로, 받아들여지는 tool·merge 요청(P6-2a)은 글 올리기 풀로 카드까지.
@@ -278,38 +275,17 @@ pub async fn handle(
             ) {
                 let st = writes.post.as_ref()?;
                 let (c, t) = (cause.as_deref(), turn.as_deref());
+                let mut args = args;
+                let dropped_picks = matches!(tool, "message.post" | "agent.call")
+                    && super::msg_post::drop_agent_picks(&mut args);
                 let r = match tool {
                     "message.post" => {
-                        // 비지 않은 모델 고르기는 거절 갈래만 Rust(하네스 목록이 스냅숏에 있을 때), 통과하면 TS.
-                        if args
-                            .get("agentModels")
-                            .and_then(serde_json::Value::as_array)
-                            .is_some_and(|a| !a.is_empty())
-                        {
-                            if !writes.relay_moved {
-                                return None;
-                            }
-                            // 고르기 쓰기 권한(`AGENT_MODEL_PICKS_PRIVILEGES`)이 있으면 글과 같은 tx 에서 Rust 가 다 맡는다.
-                            if let Some(ps) = writes.agent_picks.as_ref() {
-                                return super::msg_post::answer_picks(
-                                    ps,
-                                    &me,
-                                    &args,
-                                    c,
-                                    t,
-                                    has_operator,
-                                )
-                                .await;
-                            }
-                            return super::msg_post::picks_refusal(st, &me, &args).await;
-                        }
                         super::msg_post::answer(st, &me, &args, c, t, has_operator).await
                     }
                     // C1 — 대상을 `to` 인자로 받는 부름. 글 쓰기 풀(`message.post` 와 같은 권한)로 답한다.
                     "agent.call" => {
-                        // U1 — 의무 있는 부름(`expect`)은 의무 쓰기 권한이 있을 때만, 모델 고르기는 하네스 목록·고르기 권한이 있을 때만.
+                        // U1 — 의무 있는 부름(`expect`)은 의무 쓰기 권한이 있을 때만.
                         let obligations = writes.delegate.is_some();
-                        let picks_ok = writes.relay_moved && writes.agent_picks.is_some();
                         super::msg_post::answer_call(
                             st,
                             &me,
@@ -318,7 +294,6 @@ pub async fn handle(
                             t,
                             has_operator,
                             obligations,
-                            picks_ok,
                         )
                         .await
                     }
@@ -333,6 +308,11 @@ pub async fn handle(
                     }
                     _ => super::msg_post::answer_report(st, &me, &args, c, t, has_operator).await,
                 }?;
+                let r = if dropped_picks {
+                    super::msg_post::note_dropped_picks(r)
+                } else {
+                    r
+                };
                 // EC7 — 글이 선 뒤 장부 줄 쓰기·처분 안 된 사람 말 힌트(post·report 만).
                 if !matches!(tool, "message.post" | "message.report") {
                     return Some(r);
