@@ -347,6 +347,15 @@ pub struct Notice {
     pub suspended: i64,
 }
 
+/// 무엇이 바뀌었나 — 문장이 갈린다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// 새 판 저장·되돌리기.
+    Saved,
+    /// 받기를 껐다 — 켜기는 주인만 하므로 남이 바꾼 받기는 늘 끄기다.
+    ReceiveOff,
+}
+
 /// 주인마다 하나로 모은다. 바꾼 사람 자신과 주인 없는 에이전트는 뺀다.
 pub fn notices(rows: &[Row], actor: &str) -> Vec<Notice> {
     let mut by: HashMap<&str, Notice> = HashMap::new();
@@ -369,19 +378,36 @@ pub fn notices(rows: &[Row], actor: &str) -> Vec<Notice> {
 }
 
 /// 본문과 meta — 누가, 몇 판, 에이전트 몇, 멈춘 허락 몇. 공통 지시문의 글은 싣지 않는다. 시각은 글의 시각이다.
+/// 앱은 `meta.i18n` 으로 제 언어로 적고(키 표 `packages/shared/src/systemI18n.ts`), 본문은 옛 앱·알림이 읽는다.
 pub fn notice_line(
+    kind: NoticeKind,
     n: &Notice,
     actor_id: &str,
     actor: &str,
     revision: i64,
 ) -> (String, Map<String, Value>) {
-    let body = format!(
-        "📌 {} 가 공통 지시문을 바꿔 내 에이전트 {}개에 실리는 글이 달라졌다({revision}판) · 멈춘 비밀 허락 {}개 · 설정에서 전문을 보고 받기를 끌 수 있다.",
-        actor.replace('@', "＠"),
-        n.agents,
-        n.suspended
-    );
+    let actor = actor.replace('@', "＠");
+    let (agents, suspended) = (n.agents, n.suspended);
+    let mut args = json!({ "actorId": actor_id, "agents": agents, "suspended": suspended });
+    let (key, body) = match kind {
+        NoticeKind::Saved => {
+            args["revision"] = json!(revision);
+            (
+                "system.sharedInstructions.saved",
+                format!(
+                    "📌 {actor} 가 공통 지시문을 바꿨다({revision}판) · 실리는 글이 달라진 내 에이전트 {agents}명 · 멈춘 비밀 허락 {suspended}개 · 설정에서 글을 읽고 받기를 끌 수 있다"
+                ),
+            )
+        }
+        NoticeKind::ReceiveOff => (
+            "system.sharedInstructions.receiveOff",
+            format!(
+                "📌 {actor} 가 내 에이전트 {agents}명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 {suspended}개 · 설정에서 다시 켤 수 있다"
+            ),
+        ),
+    };
     let mut meta = Map::new();
+    meta.insert("i18n".into(), json!({ "key": key, "args": args }));
     meta.insert(
         "sharedInstructions".into(),
         json!({ "actorId": actor_id, "revision": revision, "agents": n.agents, "suspended": n.suspended }),
@@ -391,6 +417,7 @@ pub fn notice_line(
 
 async fn send(
     post: &PostState,
+    kind: NoticeKind,
     n: &Notice,
     actor: (&str, &str),
     revision: i64,
@@ -400,7 +427,7 @@ async fn send(
         .await?
         .to_json();
     let is_dm = channel_is_dm(&post.write, &dm).await?;
-    let (body, meta) = notice_line(n, actor.0, actor.1, revision);
+    let (body, meta) = notice_line(kind, n, actor.0, actor.1, revision);
     let input = PostBody {
         body,
         attachment_ids: Vec::new(),
@@ -426,7 +453,7 @@ async fn send(
 }
 
 /// 커밋 **뒤**에 주인들에게 알린다 — 기다리지 않고, 실패해도 저장은 그대로다(로그만).
-pub fn notify(rows: &[Row], me: &Account, revision: i64) {
+pub fn notify(kind: NoticeKind, rows: &[Row], me: &Account, revision: i64) {
     let list = notices(rows, &me.id);
     let Some(post) = POST.get() else {
         if !list.is_empty() {
@@ -440,7 +467,7 @@ pub fn notify(rows: &[Row], me: &Account, revision: i64) {
     let (id, handle) = (me.id.clone(), me.handle.clone());
     tokio::spawn(async move {
         for n in &list {
-            if let Err(e) = send(post, n, (&id, &handle), revision).await {
+            if let Err(e) = send(post, kind, n, (&id, &handle), revision).await {
                 eprintln!(
                     "front: shared instructions notice failed ({})",
                     e.as_database_error().map_or("io", |_| "db")
@@ -496,8 +523,20 @@ mod tests {
                 suspended: 3
             }]
         );
-        let (body, _) = notice_line(&n[0], "me", "x@y", 4);
+        let (body, meta) = notice_line(NoticeKind::Saved, &n[0], "me", "x@y", 4);
         assert!(!body.contains('@') && body.contains("4판"));
+        assert_eq!(
+            meta["i18n"],
+            json!({ "key": "system.sharedInstructions.saved",
+                "args": { "actorId": "me", "revision": 4, "agents": 2, "suspended": 3 } })
+        );
+        let (body, meta) = notice_line(NoticeKind::ReceiveOff, &n[0], "me", "x@y", 4);
+        assert!(!body.contains('@') && body.contains("받기를 껐다") && body.contains("허락 3개"));
+        assert_eq!(
+            meta["i18n"],
+            json!({ "key": "system.sharedInstructions.receiveOff",
+                "args": { "actorId": "me", "agents": 2, "suspended": 3 } })
+        );
     }
 
     #[test]

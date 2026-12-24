@@ -5477,6 +5477,8 @@ export const en = {
   'system.permission.approvedByUser': '🔓 {actorId} approved a permission request from {agentId} (not the owner) · {kind} {target} · revoke it in Settings › Agents · {ownerId}',
   'system.operator.outdated': "⬆️ The operator on “{operatorName}” ({version}) is older than this server's minimum ({min}), so it can't take new turns — update the app on that device.",
   'system.operator.outdatedUnknown': "⬆️ The operator on “{operatorName}” didn't report a version, so it can't take new turns (minimum {min}) — update the app on that device.",
+  'system.sharedInstructions.saved': '{actorId} changed the shared instructions (revision {revision}) · your agents whose text changed: {agents} · secret grants suspended: {suspended} · read the text or stop receiving it in Settings',
+  'system.sharedInstructions.receiveOff': '{actorId} turned off shared instructions for your agents ({agents}) · secret grants suspended: {suspended} · you can turn them back on in Settings',
   'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
   'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
   // Credential route lines (P2 s47) — the icon (↪↩⤵⤴) sits in the gutter, so it is not in the sentence. Parts come from meta.credRoute (`credRouteArgs`).

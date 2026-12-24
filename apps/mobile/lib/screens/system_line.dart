@@ -12,7 +12,8 @@ enum SystemLineShape { record, response }
 // plan: 계획판 「이제 시작 가능」 줄 — 계획 상태의 기록이다.
 // credFailover: 실행 자격 넘김 줄(R2b) — 그 턴이 다른 자격으로 돌았다는 기록이다.
 // credRoute: 자격 길 줄(P2 s47) — 선호 빗나감·단계 넘어감이 바뀐 때의 기록이다.
-final RegExp _recordKey = RegExp(r'^system\.(member|threadModel|credFailover|credRoute|runner|plan|uiCheck)\.');
+// sharedInstructions: 공통 지시문 주인 알림 — 남이 내 에이전트에 실리는 글을 바꿨다는 기록이다(에이전트의 요청이 아니다).
+final RegExp _recordKey = RegExp(r'^system\.(member|threadModel|credFailover|credRoute|runner|plan|uiCheck|sharedInstructions)\.');
 
 String? _i18nKey(MessageRow m) {
   final tag = m.meta['i18n'];
@@ -54,6 +55,7 @@ String systemRecordIcon(MessageRow m) {
   if (key.startsWith('system.plan.')) return '▶';
   if (key.startsWith('system.uiCheck.')) return '☑';
   if (key.startsWith('system.runner.')) return '⏳';
+  if (key.startsWith('system.sharedInstructions.')) return '📌';
   return '•';
 }
 

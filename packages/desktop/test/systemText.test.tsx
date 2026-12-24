@@ -5,6 +5,7 @@ import { en } from '../src/i18n/en';
 import { ko } from '../src/i18n/ko';
 import { translator } from '../src/i18n';
 import { systemText, chainBackstopText, planStallText, stallTitleShort, CRED_ROUTE_META_ARGS } from '../src/lib/systemText';
+import { systemLineShape, systemRecordIcon } from '../src/lib/systemLine';
 import { displayBody } from '../src/lib/mention';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { useActiveStore } from '../src/state/communities';
@@ -46,6 +47,17 @@ describe('systemText', () => {
     const ci = sys({ key: 'system.merge.approvalUsedCiOverrideOperatorPick', args: { repo: 'o/r', number: 7, head: 'abc123456', approverId: 'g1' } });
     expect(systemText(ci, accounts, tEn)).toBe("🔓 o/r#7 merge attempted with a CI-failure override · approved by alice · head abc123456 · gh (operator's pick)");
     expect(systemText(ci, accounts, tKo)).toContain('gh (오퍼레이터가 고름)');
+  });
+
+  it('공통 지시문 주인 알림 — 누가 바꿨는지와 멈춘 비밀 허락 수가 두 언어에 다 있다', () => {
+    const saved = sys({ key: 'system.sharedInstructions.saved', args: { actorId: 'g1', revision: 4, agents: 2, suspended: 3 } });
+    expect(systemText(saved, accounts, tKo)).toBe('alice 가 공통 지시문을 바꿨다(4판) · 실리는 글이 달라진 내 에이전트 2명 · 멈춘 비밀 허락 3개 · 설정에서 글을 읽고 받기를 끌 수 있다');
+    expect(systemText(saved, accounts, tEn)).toBe('alice changed the shared instructions (revision 4) · your agents whose text changed: 2 · secret grants suspended: 3 · read the text or stop receiving it in Settings');
+    const off = sys({ key: 'system.sharedInstructions.receiveOff', args: { actorId: 'g1', agents: 1, suspended: 0 } });
+    expect(systemText(off, accounts, tKo)).toBe('alice 가 내 에이전트 1명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 0개 · 설정에서 다시 켤 수 있다');
+    expect(systemText(off, accounts, tEn)).toBe('alice turned off shared instructions for your agents (1) · secret grants suspended: 0 · you can turn them back on in Settings');
+    // 에이전트의 요청에 대한 응답이 아니라 기록 줄이다.
+    for (const m of [saved, off]) expect([systemLineShape(m), systemRecordIcon(m)]).toEqual(['record', '📌']);
   });
 
   it('모르는 id 는 「알 수 없음」 — id 를 그대로 보이지 않는다(designer 규칙 1)', () => {

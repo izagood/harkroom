@@ -1079,7 +1079,7 @@ async fn save_with_receive(
     let body = cur["body"].as_str().unwrap_or_default();
     let want = std::collections::BTreeMap::from([(id.to_lowercase(), on)]);
     let change = ap::Change::Receive(&want);
-    let rows = ap::plan(
+    let mut rows = ap::plan(
         &mut tx,
         &who.me.id,
         cur["authorId"].as_str(),
@@ -1118,6 +1118,10 @@ async fn save_with_receive(
             .bind("definition_changed")
         };
         let n = q.execute(&mut *tx).await?.rows_affected();
+        // 엄격한 규칙은 바꾼 사람의 허락까지 멈춘다 — 주인 알림에는 실제로 멈춘 수를 적는다.
+        for r in rows.iter_mut().filter(|r| r.affected) {
+            r.suspend = i64::try_from(n).unwrap_or(i64::MAX);
+        }
         let mut fields = defn.clone();
         if rows.iter().any(|r| r.affected) {
             fields.push("sharedInstructions");
@@ -1125,7 +1129,7 @@ async fn save_with_receive(
         ap::suspended_audit(&mut tx, who, id, revision, &fields, n).await?;
     }
     tx.commit().await?;
-    ap::notify(&rows, who.me, revision);
+    ap::notify(ap::NoticeKind::ReceiveOff, &rows, who.me, revision);
     Ok(Ok(defn))
 }
 

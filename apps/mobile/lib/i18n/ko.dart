@@ -1995,6 +1995,8 @@ class StringsKo implements Strings {
         'system.permission.approvedByUser': '🔓 {actorId} 가 {agentId} 의 권한 요청을 승인했다(소유자 아님) · {kind} {target} · 설정 › 에이전트에서 거둘 수 있다 · {ownerId}',
         'system.operator.outdated': '⬆️ 기기 「{operatorName}」의 오퍼레이터({version})가 이 서버의 최소 판({min})보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
         'system.operator.outdatedUnknown': '⬆️ 기기 「{operatorName}」의 오퍼레이터가 판을 알리지 않아 새 턴을 맡지 못한다(최소 판 {min}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
+        'system.sharedInstructions.saved': '{actorId} 가 공통 지시문을 바꿨다({revision}판) · 실리는 글이 달라진 내 에이전트 {agents}명 · 멈춘 비밀 허락 {suspended}개 · 설정에서 글을 읽고 받기를 끌 수 있다',
+        'system.sharedInstructions.receiveOff': '{actorId} 가 내 에이전트 {agents}명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 {suspended}개 · 설정에서 다시 켤 수 있다',
         'system.credFailover.quota': '{agentId}: 「{from}」 사용 한도 도달 → 이 턴은 「{to}」(으)로 실행',
         'system.credFailover.keyCap': '{agentId}: 「{from}」 키 예산 상한 도달 → 이 턴은 「{to}」(으)로 실행',
         'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」 · {harness}(으)로 돎 — 까닭: {why}',

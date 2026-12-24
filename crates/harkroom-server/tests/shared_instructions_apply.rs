@@ -91,6 +91,27 @@ async fn live(pool: &PgPool, grant: &str) -> bool {
         == "true"
 }
 
+/// 주인에게 간 알림(본문, `meta.i18n`) — 커밋 뒤에 서므로 `want` 줄이 될 때까지 5초쯤 기다린다.
+async fn owner_notices(pool: &PgPool, owner: &str, want: usize) -> Vec<(String, Value)> {
+    let mut lines = vec![];
+    for _ in 0..100 {
+        lines = sqlx::query_as(
+            "select m.body, m.meta->'i18n' from message m join channel c on c.id = m.channel_id and c.kind = 'dm' \
+               join channel_member me on me.channel_id = c.id and me.account_id = $1::uuid \
+              where m.meta ? 'sharedInstructions' order by m.seq",
+        )
+        .bind(owner)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        if lines.len() >= want {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    lines
+}
+
 async fn suspended_audits(pool: &PgPool, agent: &str) -> i64 {
     sqlx::query_scalar(
         "select count(*) from audit_log where action = 'secret.grant.suspended' and target = $1",
@@ -359,26 +380,17 @@ async fn shared_text_reaches_turns_and_only_the_savers_grants_survive() {
     assert!(!live(&pool, &g_theirs).await);
 
     // 그 변경은 주인에게 DM 한 줄로 간다(커밋 뒤, 기다리지 않는다). 주인이 스스로 켠 것과 남의 에이전트가 빠진 저장은 알리지 않는다.
-    let mut lines: Vec<String> = vec![];
-    for _ in 0..100 {
-        lines = sqlx::query_scalar(
-            "select m.body from message m join channel c on c.id = m.channel_id and c.kind = 'dm' \
-               join channel_member me on me.channel_id = c.id and me.account_id = $1::uuid \
-              where m.meta ? 'sharedInstructions'",
-        )
-        .bind(&other)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        if !lines.is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    let lines = owner_notices(&pool, &other, 1).await;
     assert_eq!(lines.len(), 1);
     assert!(
-        lines[0].contains("sa-owner") && lines[0].contains("비밀 허락 1개"),
+        lines[0].0.contains("sa-owner") && lines[0].0.contains("비밀 허락 1개"),
         "{lines:?}"
+    );
+    // 앱은 이 표지로 제 언어의 문장을 그린다 — 누가, 몇, 멈춘 허락 몇.
+    assert_eq!(
+        lines[0].1,
+        json!({ "key": "system.sharedInstructions.receiveOff",
+            "args": { "actorId": owner, "agents": 1, "suspended": 1 } })
     );
 
     // ── 받기와 지시문을 한 요청으로 — 지시문이 바뀌므로 저장한 사람의 허락도 멈춘다(엄격한 규칙).
@@ -446,9 +458,18 @@ async fn shared_text_reaches_turns_and_only_the_savers_grants_survive() {
     let (s, _) = call(b, Method::PATCH, &patch_path(&hand), &other_s, on()).await;
     assert_eq!(s, 200);
     assert!(told(b, &hand_t).await.contains("Be kind."));
-    let off = json!({ "sharedInstructions": false, "sharedInstructionsRevision": 2 });
+    // 지시문까지 함께 바꾸면 끈 사람이 준 허락도 멈춘다 — 주인 알림에는 실제로 멈춘 수(둘)가 적힌다.
+    grant(&pool, "sa-hand-one", &owner, &hand).await;
+    grant(&pool, "sa-hand-two", &other, &hand).await;
+    let off = json!({ "instructions": "Hand it over.", "sharedInstructions": false, "sharedInstructionsRevision": 2 });
     let (s, v) = call(b, Method::PATCH, &patch_path(&hand), &owner_s, off).await;
     assert_eq!((s, &v["sharedInstructions"]), (200, &json!(false)));
+    let lines = owner_notices(&pool, &other, 2).await;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(
+        lines[1].1["args"],
+        json!({ "actorId": owner, "agents": 1, "suspended": 2 })
+    );
     // 주인 칸은 지금 주인만 바꾼다 — 관리자가 비우려 하면 거절되고 받기도 그대로다.
     let (s, v) = call(
         b,

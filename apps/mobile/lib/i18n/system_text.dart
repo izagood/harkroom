@@ -76,6 +76,8 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.permission.approvedByUser': ['actorId', 'agentId', 'kind', 'target', 'ownerId'],
   'system.operator.outdated': ['operatorName', 'version', 'min'],
   'system.operator.outdatedUnknown': ['operatorName', 'min'],
+  'system.sharedInstructions.saved': ['actorId', 'revision', 'agents', 'suspended'],
+  'system.sharedInstructions.receiveOff': ['actorId', 'agents', 'suspended'],
   'system.credFailover.quota': ['agentId', 'from', 'to'],
   'system.credFailover.keyCap': ['agentId', 'from', 'to'],
   'system.credRoute.prefMiss': ['agentId'],
