@@ -1,0 +1,2306 @@
+{
+ "version": 1,
+ "note": "-N 은 -20 같은 숫자 옵션. 띄어 쓴 값이 - 로 시작하면 닫음(num 만 예외). 목록 밖은 모두 읽기만 아님. top 의 linux 줄은 키가 \"top \"(끝 공백)",
+ "valueKinds": {
+  "any": "(?s).+",
+  "int": "\\d+",
+  "num": "[+-]?\\d+",
+  "dur": "\\d+(ms|s|m|h|d)?",
+  "word": "[A-Za-z0-9._:/@,=+%*~^\\[\\] -]+",
+  "name": "[A-Za-z0-9][A-Za-z0-9._-]*",
+  "fields": "[A-Za-z0-9_,]+",
+  "kout": "(wide|name|json|yaml|jsonpath=(?s:.+)|custom-columns=(?s:.+))",
+  "ho": "(table)",
+  "hoj": "(table|json|yaml)",
+  "cw": "((%\\{(http_code|response_code|time_total|time_connect|time_starttransfer|size_download|content_type|url_effective|remote_ip|num_redirects|exitcode)\\}|\\\\n|\\\\t|[A-Za-z0-9 =:,._-])+)",
+  "url": "https?://(?!-)[A-Za-z0-9.-]+(:\\d+)?(/[^\\s{}\\[\\]@]*)?(\\?[^\\s{}\\[\\]@]*)?",
+  "accept": "(?i)accept: ?[A-Za-z0-9/+.*;=, _-]+",
+  "GET": "GET",
+  "ghapi": "/?(?!graphql)(?!.*://)[A-Za-z0-9_][A-Za-z0-9_./?=&%+:-]*",
+  "jqf": "JQ",
+  "kcfg": "[^-].*",
+  "path": "PATH",
+  "rev": "REV",
+  "kres": "KRES",
+  "psfmt": "(user|uid|pid|ppid|pgid|stat|state|tty|time|etime|lstart|start|pcpu|%cpu|pmem|%mem|rss|vsz|nice|ni|pri|comm|command|args)(=[A-Za-z]*)?(,(user|uid|pid|ppid|pgid|stat|state|tty|time|etime|lstart|start|pcpu|%cpu|pmem|%mem|rss|vsz|nice|ni|pri|comm|command|args)(=[A-Za-z]*)?)*",
+  "psbsd": "(aux|auxw|auxww|ax|axu)",
+  "datefmt": "\\+[^`$]*",
+  "gitfmt": "GITFMT",
+  "sedp": "\\d+(,(\\d+|\\$))?p",
+  "awkp": "\\{ ?print \\$\\d+(, ?\\$\\d+)* ?\\}",
+  "ftype": "[fdl]",
+  "chart": "(?!.*://)[A-Za-z0-9./_-]+",
+  "origin": "[A-Za-z0-9._-]+",
+  "never": "(never|false)",
+  "false": "false",
+  "one": "1",
+  "sig": "[A-Za-z0-9 .:@_-]+"
+ },
+ "kubectlResources": [
+  "pods",
+  "pod",
+  "po",
+  "deployments",
+  "deployment",
+  "deploy",
+  "replicasets",
+  "replicaset",
+  "rs",
+  "statefulsets",
+  "statefulset",
+  "sts",
+  "daemonsets",
+  "daemonset",
+  "ds",
+  "jobs",
+  "job",
+  "cronjobs",
+  "cronjob",
+  "cj",
+  "services",
+  "service",
+  "svc",
+  "endpoints",
+  "ep",
+  "endpointslices",
+  "ingresses",
+  "ingress",
+  "ing",
+  "nodes",
+  "node",
+  "no",
+  "namespaces",
+  "namespace",
+  "ns",
+  "events",
+  "event",
+  "ev",
+  "persistentvolumes",
+  "pv",
+  "persistentvolumeclaims",
+  "pvc",
+  "storageclasses",
+  "sc",
+  "horizontalpodautoscalers",
+  "hpa",
+  "poddisruptionbudgets",
+  "pdb",
+  "networkpolicies",
+  "netpol",
+  "serviceaccounts",
+  "sa",
+  "customresourcedefinitions",
+  "crd"
+ ],
+ "jqWords": [
+  "select",
+  "map",
+  "length",
+  "keys",
+  "keys_unsorted",
+  "has",
+  "type",
+  "not",
+  "empty",
+  "to_entries",
+  "from_entries",
+  "with_entries",
+  "sort",
+  "sort_by",
+  "group_by",
+  "unique",
+  "unique_by",
+  "min",
+  "max",
+  "min_by",
+  "max_by",
+  "add",
+  "any",
+  "all",
+  "first",
+  "last",
+  "limit",
+  "range",
+  "flatten",
+  "reverse",
+  "contains",
+  "inside",
+  "startswith",
+  "endswith",
+  "split",
+  "join",
+  "test",
+  "ascii_downcase",
+  "ascii_upcase",
+  "tostring",
+  "tonumber",
+  "floor",
+  "round",
+  "tojson",
+  "fromjson",
+  "if",
+  "then",
+  "elif",
+  "else",
+  "end",
+  "and",
+  "or",
+  "as",
+  "reduce",
+  "foreach",
+  "null",
+  "true",
+  "false",
+  "index"
+ ],
+ "secretPaths": [
+  "(^|/)\\.env(\\.|$)",
+  "(^|/)\\.(ssh|aws|gnupg|kube|docker|azure)(/|$)",
+  "(^|/)\\.config/(gh|gcloud)(/|$)",
+  "(^|/)\\.(netrc|npmrc|pypirc|git-credentials|pgpass|vault-token)$",
+  "(^|/)(auth|credentials)(\\.json)?$",
+  "\\.(pem|key|p12|pfx|kdbx)$",
+  "(^|/)id_(rsa|ed25519|ecdsa)",
+  "(^|/)Library/Keychains(/|$)",
+  "(^|/)\\.(claude|codex)(/|$)",
+  "(^|/)\\.harkroom[^/]*(/|$)(?!.*workspaces/)",
+  "^/(dev|proc|sys)(/|$)",
+  "(?i)secret|token|passw"
+ ],
+ "findTests": [
+  "-group",
+  "-iname",
+  "-ipath",
+  "-maxdepth",
+  "-mindepth",
+  "-mmin",
+  "-mtime",
+  "-name",
+  "-newer",
+  "-path",
+  "-perm",
+  "-size",
+  "-type",
+  "-user"
+ ],
+ "findFlags": [
+  "!",
+  "(",
+  ")",
+  "-a",
+  "-empty",
+  "-ls",
+  "-not",
+  "-o",
+  "-print",
+  "-print0",
+  "-prune"
+ ],
+ "globals": {
+  "kubectl": {
+   "-n": "name",
+   "--namespace": "name",
+   "--context": "word",
+   "--kubeconfig": "kcfg",
+   "--request-timeout": "dur"
+  },
+  "helm": {
+   "-n": "name",
+   "--namespace": "name",
+   "--kube-context": "word",
+   "--kubeconfig": "kcfg"
+  },
+  "docker": {
+   "--context": "name"
+  },
+  "git": {
+   "-C": "path",
+   "--no-pager": null,
+   "-P": null,
+   "--no-optional-locks": null
+  },
+  "gh": {}
+ },
+ "programs": {
+  "kubectl": {
+   "get": {
+    "opts": {
+     "-A": null,
+     "--all-namespaces": null,
+     "-l": "word",
+     "--selector": "word",
+     "--field-selector": "word",
+     "--no-headers": null,
+     "--show-labels": null,
+     "--sort-by": "any",
+     "--ignore-not-found": null,
+     "-L": "word",
+     "-o": "kout",
+     "--output": "kout"
+    },
+    "pos": "kres",
+    "min": 1,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "secret·configmap·all, -w, --raw, -f·-k, -o go-template-file=…",
+    "why": "비밀 · 끝없이 돎 · --raw는 서비스 프록시로 앱에 요청이 감"
+   },
+   "describe": {
+    "opts": {
+     "-A": null,
+     "--all-namespaces": null,
+     "-l": "word",
+     "--selector": "word",
+     "--show-events": null
+    },
+    "pos": "kres",
+    "min": 1,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "secret·configmap, -f·-k",
+    "why": "비밀 · 파일"
+   },
+   "logs": {
+    "opts": {
+     "-c": "name",
+     "--container": "name",
+     "--all-containers": null,
+     "-p": null,
+     "--previous": null,
+     "--since": "dur",
+     "--since-time": "word",
+     "--tail": "num",
+     "--timestamps": null,
+     "--prefix": null,
+     "-l": "word",
+     "--selector": "word",
+     "--limit-bytes": "int",
+     "--max-log-requests": "int"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 2,
+    "os": "both",
+    "need": [],
+    "block": "-f·--follow, --insecure-skip-tls-verify-backend",
+    "why": "끝없이 돎 · 서버 확인을 끔"
+   },
+   "top pod": {
+    "opts": {
+     "-A": null,
+     "--all-namespaces": null,
+     "--containers": null,
+     "--no-headers": null,
+     "-l": "word",
+     "--sort-by": "word",
+     "--sum": null
+    },
+    "pos": "name",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   },
+   "top node": {
+    "opts": {
+     "--no-headers": null,
+     "-l": "word",
+     "--sort-by": "word"
+    },
+    "pos": "name",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   },
+   "events": {
+    "opts": {
+     "-A": null,
+     "--all-namespaces": null,
+     "--for": "word",
+     "--types": "word",
+     "--no-headers": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "-w",
+    "why": "끝없이 돎"
+   },
+   "rollout status": {
+    "opts": {
+     "--timeout": "dur",
+     "--watch": "false"
+    },
+    "pos": "word",
+    "min": 1,
+    "max": 2,
+    "os": "both",
+    "need": [],
+    "block": "rollout restart·undo·pause·resume",
+    "why": "바꾸는 하위 명령"
+   },
+   "rollout history": {
+    "opts": {
+     "--revision": "int"
+    },
+    "pos": "word",
+    "min": 1,
+    "max": 2,
+    "os": "both",
+    "need": [],
+    "block": "-f·-k",
+    "why": "파일"
+   },
+   "explain": {
+    "opts": {
+     "--recursive": null,
+     "--api-version": "word"
+    },
+    "pos": "word",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   },
+   "api-resources": {
+    "opts": {
+     "--namespaced": null,
+     "--no-headers": null,
+     "--api-group": "word",
+     "-o": "name"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   },
+   "version": {
+    "opts": {
+     "--client": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "--profile (모든 하위 명령)",
+    "why": "profile.pprof 파일을 씀(확인함)"
+   },
+   "auth can-i": {
+    "opts": {
+     "-A": null,
+     "--all-namespaces": null,
+     "--list": null,
+     "-q": null,
+     "--quiet": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 3,
+    "os": "both",
+    "need": [],
+    "block": "auth reconcile, --as",
+    "why": "바꿈 · 남의 권한으로 부름"
+   },
+   "config current-context": {
+    "opts": {},
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "config view·set·use-context",
+    "why": "view --raw는 로그인 값을 냄 · 나머지는 씀"
+   },
+   "config get-contexts": {
+    "opts": {
+     "--no-headers": null,
+     "-o": "name"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "위와 같음",
+    "why": ""
+   }
+  },
+  "gh": {
+   "pr view": {
+    "opts": {
+     "-c": null,
+     "--comments": null,
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-w·--web, --watch, -t, --jq 안의 env·$ENV",
+    "why": "브라우저를 엶 · 끝없이 돎 · env는 환경의 비밀을 냄(확인함)"
+   },
+   "pr diff": {
+    "opts": {
+     "--name-only": null,
+     "--patch": null,
+     "--color": "never",
+     "-R": "word",
+     "--repo": "word"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-w·--web, --watch, -t, --jq 안의 env·$ENV",
+    "why": "브라우저를 엶 · 끝없이 돎 · env는 환경의 비밀을 냄(확인함)"
+   },
+   "pr checks": {
+    "opts": {
+     "--required": null,
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-w·--web, --watch, -t, --jq 안의 env·$ENV",
+    "why": "브라우저를 엶 · 끝없이 돎 · env는 환경의 비밀을 냄(확인함)"
+   },
+   "issue view": {
+    "opts": {
+     "-c": null,
+     "--comments": null,
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-w·--web, --watch, -t, --jq 안의 env·$ENV",
+    "why": "브라우저를 엶 · 끝없이 돎 · env는 환경의 비밀을 냄(확인함)"
+   },
+   "pr list": {
+    "opts": {
+     "-s": "word",
+     "--state": "word",
+     "-A": "word",
+     "--author": "word",
+     "-a": "word",
+     "--assignee": "word",
+     "-B": "word",
+     "--base": "word",
+     "-H": "word",
+     "--head": "word",
+     "-d": null,
+     "--draft": null,
+     "-l": "word",
+     "--label": "word",
+     "-S": "any",
+     "--search": "any",
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf",
+     "-L": "int",
+     "--limit": "int"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "--web, -t, create·edit·delete·close",
+    "why": "브라우저 · 바꾸는 하위 명령"
+   },
+   "issue list": {
+    "opts": {
+     "-s": "word",
+     "--state": "word",
+     "-A": "word",
+     "--author": "word",
+     "-a": "word",
+     "--assignee": "word",
+     "-l": "word",
+     "--label": "word",
+     "-S": "any",
+     "--search": "any",
+     "-m": "word",
+     "--milestone": "word",
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf",
+     "-L": "int",
+     "--limit": "int"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "--web, -t, create·edit·delete·close",
+    "why": "브라우저 · 바꾸는 하위 명령"
+   },
+   "run list": {
+    "opts": {
+     "-a": null,
+     "--all": null,
+     "-b": "word",
+     "--branch": "word",
+     "-c": "word",
+     "--commit": "word",
+     "-e": "word",
+     "--event": "word",
+     "-s": "word",
+     "--status": "word",
+     "-u": "word",
+     "--user": "word",
+     "-w": "word",
+     "--workflow": "word",
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf",
+     "-L": "int",
+     "--limit": "int"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "--web, -t, create·edit·delete·close",
+    "why": "브라우저 · 바꾸는 하위 명령. run list의 -w는 workflow라 허용"
+   },
+   "release list": {
+    "opts": {
+     "--exclude-drafts": null,
+     "--exclude-pre-releases": null,
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf",
+     "-L": "int",
+     "--limit": "int"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "--web, -t, create·edit·delete·close",
+    "why": "브라우저 · 바꾸는 하위 명령"
+   },
+   "workflow list": {
+    "opts": {
+     "-a": null,
+     "--all": null,
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf",
+     "-L": "int",
+     "--limit": "int"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "--web, -t, create·edit·delete·close",
+    "why": "브라우저 · 바꾸는 하위 명령"
+   },
+   "label list": {
+    "opts": {
+     "-S": "any",
+     "--search": "any",
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf",
+     "-L": "int",
+     "--limit": "int"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "--web, -t, create·edit·delete·close",
+    "why": "브라우저 · 바꾸는 하위 명령"
+   },
+   "cache list": {
+    "opts": {
+     "-k": "word",
+     "--key": "word",
+     "-r": "word",
+     "--ref": "word",
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf",
+     "-L": "int",
+     "--limit": "int"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "--web, -t, create·edit·delete·close",
+    "why": "브라우저 · 바꾸는 하위 명령"
+   },
+   "pr status": {
+    "opts": {
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "-t",
+    "why": ""
+   },
+   "run view": {
+    "opts": {
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf",
+     "--log": null,
+     "--log-failed": null,
+     "-j": "int",
+     "--job": "int",
+     "-a": "int",
+     "--attempt": "int",
+     "-v": null,
+     "--verbose": null,
+     "--exit-status": null
+    },
+    "pos": "int",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-w, run watch·rerun·cancel·delete·download",
+    "why": "브라우저 · 바꾸거나 파일을 씀"
+   },
+   "repo view": {
+    "opts": {
+     "-b": "word",
+     "--branch": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-w",
+    "why": "브라우저"
+   },
+   "release view": {
+    "opts": {
+     "-R": "word",
+     "--repo": "word",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-w, release download",
+    "why": "브라우저 · 파일을 씀"
+   },
+   "workflow view": {
+    "opts": {
+     "-R": "word",
+     "--repo": "word",
+     "-y": null,
+     "--yaml": null,
+     "-r": "word",
+     "--ref": "word"
+    },
+    "pos": "word",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-w, workflow run",
+    "why": "브라우저 · 실행"
+   },
+   "search prs": {
+    "opts": {
+     "-R": "word",
+     "--repo": "word",
+     "--owner": "word",
+     "--state": "word",
+     "--author": "word",
+     "--label": "word",
+     "--created": "any",
+     "--updated": "any",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf",
+     "-L": "int",
+     "--limit": "int"
+    },
+    "pos": "any",
+    "min": 0,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "-w",
+    "why": "브라우저"
+   },
+   "search issues": {
+    "opts": {
+     "-R": "word",
+     "--repo": "word",
+     "--owner": "word",
+     "--state": "word",
+     "--author": "word",
+     "--label": "word",
+     "--created": "any",
+     "--updated": "any",
+     "--json": "fields",
+     "-q": "jqf",
+     "--jq": "jqf",
+     "-L": "int",
+     "--limit": "int"
+    },
+    "pos": "any",
+    "min": 0,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "-w",
+    "why": "브라우저"
+   },
+   "api": {
+    "opts": {
+     "-X": "GET",
+     "--method": "GET",
+     "-H": "accept",
+     "--header": "accept",
+     "-q": "jqf",
+     "--jq": "jqf",
+     "--paginate": null,
+     "--slurp": null,
+     "-i": null,
+     "--include": null
+    },
+    "pos": "ghapi",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-f·-F·--input, -X POST 등, graphql, 완전한 주소(https://…), --cache, --verbose",
+    "why": "-f·-F가 붙으면 저절로 POST · graphql은 쓰기도 됨 · 캐시 파일"
+   }
+  },
+  "git": {
+   "status": {
+    "opts": {
+     "-s": null,
+     "--short": null,
+     "-b": null,
+     "--branch": null,
+     "--porcelain": null,
+     "--untracked-files": "word",
+     "--ignored": null
+    },
+    "pos": "path",
+    "min": 0,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": "index를 새로 적지만(확인함) 뜻은 안 바뀜"
+   },
+   "log": {
+    "opts": {
+     "-N": null,
+     "-n": "int",
+     "--max-count": "int",
+     "--oneline": null,
+     "--stat": null,
+     "--shortstat": null,
+     "--numstat": null,
+     "--name-only": null,
+     "--name-status": null,
+     "-p": null,
+     "--patch": null,
+     "--graph": null,
+     "--decorate": null,
+     "--all": null,
+     "--branches": null,
+     "--reverse": null,
+     "--merges": null,
+     "--no-merges": null,
+     "--first-parent": null,
+     "--since": "any",
+     "--until": "any",
+     "--after": "any",
+     "--before": "any",
+     "--author": "any",
+     "--grep": "any",
+     "-i": null,
+     "--format": "gitfmt",
+     "--pretty": "gitfmt",
+     "--abbrev-commit": null,
+     "--date": "word",
+     "-S": "any",
+     "-G": "any",
+     "--follow": null,
+     "--no-color": null,
+     "--no-ext-diff": null,
+     "--no-textconv": null,
+     "-U": "int",
+     "--no-patch": null,
+     "-s": null
+    },
+    "pos": "rev",
+    "min": 0,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "--output, --ext-diff, --textconv, --show-signature, %G 형식",
+    "why": "파일을 씀 · 저장소 설정에 적힌 다른 프로그램을 띄움"
+   },
+   "show": {
+    "opts": {
+     "-N": null,
+     "-n": "int",
+     "--max-count": "int",
+     "--oneline": null,
+     "--stat": null,
+     "--shortstat": null,
+     "--numstat": null,
+     "--name-only": null,
+     "--name-status": null,
+     "-p": null,
+     "--patch": null,
+     "--graph": null,
+     "--decorate": null,
+     "--all": null,
+     "--branches": null,
+     "--reverse": null,
+     "--merges": null,
+     "--no-merges": null,
+     "--first-parent": null,
+     "--since": "any",
+     "--until": "any",
+     "--after": "any",
+     "--before": "any",
+     "--author": "any",
+     "--grep": "any",
+     "-i": null,
+     "--format": "gitfmt",
+     "--pretty": "gitfmt",
+     "--abbrev-commit": null,
+     "--date": "word",
+     "-S": "any",
+     "-G": "any",
+     "--follow": null,
+     "--no-color": null,
+     "--no-ext-diff": null,
+     "--no-textconv": null,
+     "-U": "int",
+     "--no-patch": null,
+     "-s": null
+    },
+    "pos": "rev",
+    "min": 0,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "--output, --ext-diff, --textconv, --show-signature, %G 형식, <커밋>:.env",
+    "why": "파일을 씀 · 저장소 설정에 적힌 다른 프로그램을 띄움 · 비밀 파일"
+   },
+   "diff": {
+    "opts": {
+     "--cached": null,
+     "--staged": null,
+     "--stat": null,
+     "--shortstat": null,
+     "--numstat": null,
+     "--name-only": null,
+     "--name-status": null,
+     "-p": null,
+     "--patch": null,
+     "-U": "int",
+     "-w": null,
+     "-b": null,
+     "--ignore-all-space": null,
+     "--check": null,
+     "--quiet": null,
+     "--exit-code": null,
+     "--no-color": null,
+     "--word-diff": null,
+     "--no-ext-diff": null,
+     "--no-textconv": null,
+     "--merge-base": null
+    },
+    "pos": "rev",
+    "min": 0,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "--output, --ext-diff, --textconv, --show-signature, %G 형식",
+    "why": "파일을 씀 · 저장소 설정에 적힌 다른 프로그램을 띄움"
+   },
+   "branch": {
+    "opts": {
+     "--show-current": null,
+     "-a": null,
+     "--all": null,
+     "-r": null,
+     "--remotes": null,
+     "-v": null,
+     "-vv": null,
+     "--list": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "이름 인자, -d·-D·-m·-f",
+    "why": "git branch <이름>은 새 가지를 만듦(확인함)"
+   },
+   "tag": {
+    "opts": {
+     "-l": null,
+     "--list": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "이름 인자, -d·-a·-s",
+    "why": "git tag <이름>은 새 태그를 만듦(확인함)"
+   },
+   "remote": {
+    "opts": {
+     "-v": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "add·remove·set-url·update",
+    "why": "바꾸는 하위 명령"
+   },
+   "rev-parse": {
+    "opts": {
+     "--short": null,
+     "--abbrev-ref": null,
+     "--verify": null,
+     "--show-toplevel": null,
+     "--git-dir": null,
+     "--is-inside-work-tree": null
+    },
+    "pos": "rev",
+    "min": 0,
+    "max": 5,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   },
+   "rev-list": {
+    "opts": {
+     "--count": null,
+     "--all": null,
+     "-n": "int",
+     "--max-count": "int",
+     "--left-right": null
+    },
+    "pos": "rev",
+    "min": 0,
+    "max": 10,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   },
+   "merge-base": {
+    "opts": {
+     "--is-ancestor": null,
+     "--all": null
+    },
+    "pos": "rev",
+    "min": 2,
+    "max": 5,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   },
+   "ls-files": {
+    "opts": {
+     "-m": null,
+     "-o": null,
+     "-d": null,
+     "--exclude-standard": null,
+     "-s": null
+    },
+    "pos": "path",
+    "min": 0,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   },
+   "ls-tree": {
+    "opts": {
+     "-r": null,
+     "--name-only": null,
+     "-l": null
+    },
+    "pos": "rev",
+    "min": 1,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   },
+   "blame": {
+    "opts": {
+     "-L": "word",
+     "-w": null,
+     "--no-textconv": null
+    },
+    "pos": "rev",
+    "min": 1,
+    "max": 3,
+    "os": "both",
+    "need": [],
+    "block": "--textconv, --contents",
+    "why": "다른 프로그램"
+   },
+   "grep": {
+    "opts": {
+     "-n": null,
+     "-i": null,
+     "-l": null,
+     "-c": null,
+     "-w": null,
+     "-E": null,
+     "-F": null,
+     "-e": "any",
+     "--cached": null
+    },
+    "pos": "rev",
+    "min": 0,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "-O·--open-files-in-pager, --textconv, --no-index",
+    "why": "-O는 다른 프로그램을 띄움"
+   },
+   "stash list": {
+    "opts": {},
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "stash·pop·drop·apply",
+    "why": "작업 폴더를 바꿈"
+   },
+   "worktree list": {
+    "opts": {
+     "--porcelain": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "add·remove·prune",
+    "why": "바꿈"
+   }
+  },
+  "helm": {
+   "list": {
+    "opts": {
+     "-A": null,
+     "--all-namespaces": null,
+     "-a": null,
+     "--all": null,
+     "-q": null,
+     "--short": null,
+     "-f": "any",
+     "--filter": "any",
+     "-l": "word",
+     "--failed": null,
+     "--pending": null,
+     "--deployed": null,
+     "-o": "hoj",
+     "--output": "hoj",
+     "-m": "int"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "--kube-token, --debug",
+    "why": "로그인 값"
+   },
+   "history": {
+    "opts": {
+     "--max": "int",
+     "-o": "hoj",
+     "--output": "hoj"
+    },
+    "pos": "name",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "rollback",
+    "why": "바꿈"
+   },
+   "status": {
+    "opts": {
+     "--revision": "int",
+     "-o": "ho",
+     "--output": "ho"
+    },
+    "pos": "name",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-o json·yaml",
+    "why": "설정값과 manifest까지 실려 비밀이 나옴(문서로 확인 못 함, 내 지식)"
+   },
+   "get metadata": {
+    "opts": {
+     "--revision": "int",
+     "-o": "hoj"
+    },
+    "pos": "name",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "get values·manifest·all·hooks·notes",
+    "why": "설정값에 비밀이 든 일이 많음"
+   },
+   "show chart": {
+    "opts": {
+     "--version": "word"
+    },
+    "pos": "chart",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "oci://·https:// 주소, --username·--password, template·lint",
+    "why": "받기 플러그인이 뜰 수 있음 · template의 --post-renderer는 실행, --output-dir는 씀"
+   },
+   "show values": {
+    "opts": {
+     "--version": "word"
+    },
+    "pos": "chart",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "oci://·https:// 주소, --username·--password, template·lint",
+    "why": "받기 플러그인이 뜰 수 있음 · template의 --post-renderer는 실행, --output-dir는 씀"
+   },
+   "version": {
+    "opts": {
+     "--short": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   }
+  },
+  "docker": {
+   "ps": {
+    "opts": {
+     "-a": null,
+     "--all": null,
+     "-s": null,
+     "--size": null,
+     "-n": "int",
+     "-l": null,
+     "-f": "word",
+     "--filter": "word",
+     "--format": "any",
+     "--no-trunc": null,
+     "-q": null,
+     "--quiet": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "-H·--host·--config",
+    "why": "다른 서버 · 다른 설정"
+   },
+   "images": {
+    "opts": {
+     "-a": null,
+     "--all": null,
+     "--digests": null,
+     "-f": "word",
+     "--filter": "word",
+     "--format": "any",
+     "--no-trunc": null,
+     "-q": null,
+     "--quiet": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "rmi·pull·build",
+    "why": "바꿈"
+   },
+   "image ls": {
+    "opts": {
+     "-a": null,
+     "--all": null,
+     "--digests": null,
+     "-f": "word",
+     "--filter": "word",
+     "--format": "any",
+     "--no-trunc": null,
+     "-q": null,
+     "--quiet": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "rmi·pull·build",
+    "why": "바꿈"
+   },
+   "logs": {
+    "opts": {
+     "-n": "int",
+     "--tail": "int",
+     "--since": "word",
+     "--until": "word",
+     "-t": null,
+     "--timestamps": null
+    },
+    "pos": "name",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-f·--follow",
+    "why": "끝없이 돎"
+   },
+   "stats": {
+    "opts": {
+     "-a": null,
+     "--all": null,
+     "--no-stream": null,
+     "--no-trunc": null,
+     "--format": "any"
+    },
+    "pos": "name",
+    "min": 0,
+    "max": 10,
+    "os": "both",
+    "need": [
+     "--no-stream"
+    ],
+    "block": "--no-stream이 없으면 막음",
+    "why": "끝없이 돎"
+   },
+   "port": {
+    "opts": {},
+    "pos": "name",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "inspect·image inspect",
+    "why": "환경 변수의 비밀이 나옴"
+   },
+   "system df": {
+    "opts": {
+     "-v": null,
+     "--verbose": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "system prune",
+    "why": "지움"
+   },
+   "volume ls": {
+    "opts": {
+     "-f": "word",
+     "--filter": "word",
+     "--format": "any",
+     "-q": null,
+     "--quiet": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "rm·prune",
+    "why": "지움"
+   },
+   "network ls": {
+    "opts": {
+     "-f": "word",
+     "--filter": "word",
+     "--format": "any",
+     "-q": null,
+     "--quiet": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "rm·prune",
+    "why": "지움"
+   },
+   "compose ps": {
+    "opts": {
+     "-a": null,
+     "--all": null,
+     "-q": null,
+     "--quiet": null
+    },
+    "pos": "name",
+    "min": 0,
+    "max": 10,
+    "os": "both",
+    "need": [],
+    "block": "compose config·exec·run·up·down",
+    "why": "config는 .env 값을 풀어 냄 · 나머지는 실행"
+   },
+   "compose logs": {
+    "opts": {
+     "--tail": "int",
+     "--since": "word",
+     "-t": null,
+     "--timestamps": null,
+     "--no-color": null,
+     "--no-log-prefix": null
+    },
+    "pos": "name",
+    "min": 0,
+    "max": 10,
+    "os": "both",
+    "need": [],
+    "block": "-f",
+    "why": "끝없이 돎"
+   },
+   "version": {
+    "opts": {},
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   }
+  },
+  "curl": {
+   "": {
+    "opts": {
+     "-s": null,
+     "--silent": null,
+     "-S": null,
+     "--show-error": null,
+     "-f": null,
+     "--fail": null,
+     "-L": null,
+     "--location": null,
+     "-i": null,
+     "--include": null,
+     "-I": null,
+     "--head": null,
+     "-v": null,
+     "-4": null,
+     "-6": null,
+     "--compressed": null,
+     "-m": "num",
+     "--max-time": "num",
+     "--connect-timeout": "num",
+     "-w": "cw",
+     "--write-out": "cw",
+     "-H": "accept",
+     "--header": "accept",
+     "-q": null,
+     "--disable": null
+    },
+    "pos": "url",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-d·-F·-T·--json·-X, -o·-O·-D·-c, -K, -u·-b·Authorization 헤더, -w의 %output{…}과 @파일, file://, 주소의 사용자:비밀번호·{}·[]",
+    "why": "보냄 · 파일을 씀(%output은 curl 8.7.1에서 확인함) · 비밀"
+   }
+  },
+  "ls": {
+   "": {
+    "opts": {
+     "-l": null,
+     "-a": null,
+     "-A": null,
+     "-h": null,
+     "-t": null,
+     "-r": null,
+     "-S": null,
+     "-1": null,
+     "-d": null,
+     "-R": null,
+     "-F": null,
+     "-i": null,
+     "-s": null,
+     "-n": null
+    },
+    "pos": "path",
+    "min": 0,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "-D·-T·-w·-I·--color",
+    "why": "두 OS에서 뜻이 다름. 쓰기 옵션은 없음"
+   }
+  },
+  "cat": {
+   "": {
+    "opts": {
+     "-n": null,
+     "-b": null,
+     "-s": null,
+     "-e": null,
+     "-t": null,
+     "-v": null,
+     "-A": null,
+     "-E": null,
+     "-T": null
+    },
+    "pos": "path",
+    "min": 1,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "-l(맥: 잠금을 잡고 기다림), 비밀 경로",
+    "why": "-A·-E·-T는 linux에만 있고 맥에서는 오류로 끝남"
+   }
+  },
+  "head": {
+   "": {
+    "opts": {
+     "-N": null,
+     "-n": "int",
+     "-c": "int"
+    },
+    "pos": "path",
+    "min": 1,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "-n -5(linux 전용), 비밀 경로",
+    "why": ""
+   }
+  },
+  "tail": {
+   "": {
+    "opts": {
+     "-N": null,
+     "-n": "num",
+     "-c": "num",
+     "-r": null
+    },
+    "pos": "path",
+    "min": 1,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "-f·-F·--follow·--retry",
+    "why": "끝없이 돎. -r은 맥에만 있음"
+   }
+  },
+  "wc": {
+   "": {
+    "opts": {
+     "-l": null,
+     "-w": null,
+     "-c": null,
+     "-m": null
+    },
+    "pos": "path",
+    "min": 1,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "--files0-from",
+    "why": "파일에서 목록을 읽음"
+   }
+  },
+  "stat": {
+   "": {
+    "opts": {
+     "-L": null,
+     "-x": null
+    },
+    "pos": "path",
+    "min": 1,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "-f·-c·-t",
+    "why": "-f가 맥은 형식, linux는 파일시스템. -x는 맥에만 있음"
+   }
+  },
+  "file": {
+   "": {
+    "opts": {
+     "-b": null,
+     "-i": null,
+     "-L": null
+    },
+    "pos": "path",
+    "min": 1,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "-C, -m, -f, -z",
+    "why": "-C는 magic.mgc를 씀 · -z는 압축 풀기 프로그램"
+   }
+  },
+  "du": {
+   "": {
+    "opts": {
+     "-h": null,
+     "-s": null,
+     "-k": null,
+     "-m": null,
+     "-a": null,
+     "-c": null,
+     "-x": null,
+     "-d": "int"
+    },
+    "pos": "path",
+    "min": 0,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "--files0-from, -t, -I, -B",
+    "why": "뜻이 다르거나 파일에서 목록을 읽음"
+   }
+  },
+  "df": {
+   "": {
+    "opts": {
+     "-h": null,
+     "-k": null,
+     "-i": null,
+     "-l": null,
+     "-P": null
+    },
+    "pos": "path",
+    "min": 0,
+    "max": 5,
+    "os": "both",
+    "need": [],
+    "block": "--sync",
+    "why": "디스크에 쓰기를 밀어냄(linux)"
+   }
+  },
+  "find": {
+   "": {
+    "opts": {},
+    "pos": "FIND",
+    "min": 1,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "-exec·-execdir·-ok·-okdir·-delete·-fprint·-fprint0·-fprintf·-fls·-files0-from, 맥의 -f",
+    "why": "실행 · 지움 · 파일을 씀"
+   }
+  },
+  "rg": {
+   "": {
+    "opts": {
+     "-n": null,
+     "-i": null,
+     "-s": null,
+     "-S": null,
+     "-l": null,
+     "-c": null,
+     "-w": null,
+     "-v": null,
+     "-F": null,
+     "-o": null,
+     "-H": null,
+     "-N": null,
+     "-A": "int",
+     "-B": "int",
+     "-C": "int",
+     "-m": "int",
+     "-g": "any",
+     "-t": "word",
+     "-T": "word",
+     "-e": "any",
+     "--files": null,
+     "--no-heading": null,
+     "--hidden": null,
+     "--no-ignore": null,
+     "--no-config": null,
+     "--color": "never"
+    },
+    "pos": "GREP",
+    "min": 1,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "--pre, --hostname-bin, -z·--search-zip, -r, -f",
+    "why": "다른 프로그램을 띄움"
+   }
+  },
+  "grep": {
+   "": {
+    "opts": {
+     "-n": null,
+     "-i": null,
+     "-v": null,
+     "-l": null,
+     "-c": null,
+     "-w": null,
+     "-x": null,
+     "-o": null,
+     "-E": null,
+     "-F": null,
+     "-r": null,
+     "-h": null,
+     "-H": null,
+     "-s": null,
+     "-A": "int",
+     "-B": "int",
+     "-C": "int",
+     "-m": "int",
+     "-e": "any"
+    },
+    "pos": "GREP",
+    "min": 1,
+    "max": 20,
+    "os": "both",
+    "need": [],
+    "block": "-f, -R, -Z·-z, -P, 긴 옵션 전부",
+    "why": "Claude의 grep은 ugrep 함수라 옵션 뜻이 다를 수 있음"
+   }
+  },
+  "jq": {
+   "": {
+    "opts": {
+     "-r": null,
+     "-c": null,
+     "-e": null,
+     "-S": null,
+     "-s": null,
+     "-M": null
+    },
+    "pos": "JQPOS",
+    "min": 1,
+    "max": 5,
+    "os": "both",
+    "need": [],
+    "block": "-n·-f·-L·--slurpfile·--rawfile, 필터 안의 env·$ENV·input_filename·import",
+    "why": "env는 환경의 비밀을 냄(확인함)"
+   }
+  },
+  "sed": {
+   "": {
+    "opts": {
+     "-n": "sedp"
+    },
+    "pos": "path",
+    "min": 1,
+    "max": 5,
+    "os": "both",
+    "need": [],
+    "block": "sed -n '숫자[,숫자|$]p' 파일 밖 전부",
+    "why": "w·-i는 쓰기, GNU e는 실행"
+   }
+  },
+  "awk": {
+   "": {
+    "opts": {},
+    "pos": "AWKPOS",
+    "min": 2,
+    "max": 5,
+    "os": "both",
+    "need": [],
+    "block": "'{print $N}' 파일 밖 전부",
+    "why": "system·getline·출력 >"
+   }
+  },
+  "diff": {
+   "": {
+    "opts": {
+     "-u": null,
+     "-r": null,
+     "-q": null,
+     "-w": null,
+     "-b": null,
+     "-N": null
+    },
+    "pos": "path",
+    "min": 2,
+    "max": 2,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   }
+  },
+  "ps": {
+   "": {
+    "opts": {
+     "-e": null,
+     "-f": null,
+     "-A": null,
+     "-a": null,
+     "-x": null,
+     "-u": "word",
+     "-U": "word",
+     "-p": "word",
+     "-o": "psfmt",
+     "-w": null,
+     "-l": null
+    },
+    "pos": "psbsd",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "-E(맥), e가 든 묶음(auxe·eww), 목록 밖 칸 이름",
+    "why": "다른 프로그램의 환경 변수(비밀)가 나옴"
+   }
+  },
+  "lsof": {
+   "": {
+    "opts": {
+     "-n": null,
+     "-P": null,
+     "-t": null,
+     "-a": null,
+     "-i": "any",
+     "-p": "word",
+     "-u": "word",
+     "-c": "word",
+     "-s": "word"
+    },
+    "pos": "path",
+    "min": 0,
+    "max": 3,
+    "os": "both",
+    "need": [],
+    "block": "-D, -r, +D",
+    "why": "-D b는 캐시 파일을 씀 · -r은 끝없이 돎. -iTCP:443처럼 붙여 씀"
+   }
+  },
+  "pgrep": {
+   "": {
+    "opts": {
+     "-l": null,
+     "-f": null,
+     "-x": null,
+     "-u": "word"
+    },
+    "pos": "word",
+    "min": 1,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "pkill",
+    "why": "죽임"
+   }
+  },
+  "uname": {
+   "": {
+    "opts": {
+     "-a": null,
+     "-s": null,
+     "-r": null,
+     "-m": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   }
+  },
+  "uptime": {
+   "": {
+    "opts": {},
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   }
+  },
+  "id": {
+   "": {
+    "opts": {
+     "-u": null,
+     "-g": null,
+     "-n": null,
+     "-G": null
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   }
+  },
+  "whoami": {
+   "": {
+    "opts": {},
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   }
+  },
+  "pwd": {
+   "": {
+    "opts": {},
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "목록 밖 전부",
+    "why": ""
+   }
+  },
+  "hostname": {
+   "": {
+    "opts": {},
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "both",
+    "need": [],
+    "block": "이름 인자",
+    "why": "컴퓨터 이름을 바꿈"
+   }
+  },
+  "date": {
+   "": {
+    "opts": {
+     "-u": null
+    },
+    "pos": "datefmt",
+    "min": 0,
+    "max": 1,
+    "os": "both",
+    "need": [],
+    "block": "+형식이 아닌 인자, -s·-r·-f",
+    "why": "시각을 바꿈"
+   }
+  },
+  "top": {
+   "": {
+    "opts": {
+     "-l": "one",
+     "-n": "int"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "mac",
+    "need": [
+     "-l"
+    ],
+    "block": "-l 1이 없으면 막음",
+    "why": "끝없이 돎"
+   }
+  },
+  "top ": {
+   "": {
+    "opts": {
+     "-b": null,
+     "-n": "one"
+    },
+    "pos": "word",
+    "min": 0,
+    "max": 0,
+    "os": "linux",
+    "need": [
+     "-b",
+     "-n"
+    ],
+    "block": "-b와 -n 1이 없으면 막음",
+    "why": "끝없이 돎"
+   }
+  },
+  "systemctl": {
+   "status": {
+    "opts": {
+     "--no-pager": null,
+     "-l": null,
+     "-n": "int"
+    },
+    "pos": "sig",
+    "min": 0,
+    "max": 5,
+    "os": "linux",
+    "need": [],
+    "block": "start·stop·restart·reload·enable, show",
+    "why": "바꿈 · show는 환경 값을 냄"
+   },
+   "is-active": {
+    "opts": {},
+    "pos": "sig",
+    "min": 1,
+    "max": 5,
+    "os": "linux",
+    "need": [],
+    "block": "위와 같음",
+    "why": ""
+   },
+   "is-enabled": {
+    "opts": {},
+    "pos": "sig",
+    "min": 1,
+    "max": 5,
+    "os": "linux",
+    "need": [],
+    "block": "위와 같음",
+    "why": ""
+   },
+   "list-units": {
+    "opts": {
+     "--no-pager": null,
+     "-a": null,
+     "--all": null,
+     "--failed": null,
+     "--type": "word",
+     "--state": "word"
+    },
+    "pos": "sig",
+    "min": 0,
+    "max": 2,
+    "os": "linux",
+    "need": [],
+    "block": "위와 같음",
+    "why": ""
+   }
+  },
+  "journalctl": {
+   "": {
+    "opts": {
+     "-u": "sig",
+     "-n": "int",
+     "--since": "any",
+     "--until": "any",
+     "--no-pager": null,
+     "-b": null,
+     "-k": null,
+     "-r": null,
+     "-p": "word",
+     "-o": "word",
+     "-g": "any"
+    },
+    "pos": "sig",
+    "min": 0,
+    "max": 0,
+    "os": "linux",
+    "need": [],
+    "block": "-f, --vacuum-*, --rotate, --flush, --sync, --cursor-file",
+    "why": "끝없이 돎 · 로그를 지우거나 씀"
+   }
+  }
+ },
+ "tests": {
+  "allow": [
+   "kubectl get pods",
+   "kubectl --context ctx -n web get pods -o wide",
+   "kubectl get deploy/web -o jsonpath='{.spec.replicas}'",
+   "kubectl get pods,svc -A --no-headers",
+   "kubectl get pod web-0 -o yaml",
+   "kubectl describe pod web-0 -n web",
+   "kubectl logs web-0 -c app --tail=200 --since=1h",
+   "kubectl logs deploy/web --previous 2>&1",
+   "kubectl rollout status deploy/web --timeout=60s",
+   "kubectl top pod -A --sort-by=cpu",
+   "kubectl config current-context",
+   "gh pr view 12 -R o/r --json title,state --jq .title",
+   "gh pr list -R o/r --state open -L 50",
+   "gh pr diff 12 --name-only",
+   "gh pr checks 12 -R o/r",
+   "gh run view 123 --log-failed",
+   "gh run list -w ci.yml -L 5",
+   "gh api repos/o/r/pulls/12",
+   "gh api 'repos/o/r/pulls?state=open&per_page=5' --jq '.[] | select(.draft == false) | .number'",
+   "gh api -X GET repos/o/r/commits -H 'Accept: application/vnd.github+json'",
+   "git status --short",
+   "git -C /w/r log --oneline -n 20",
+   "git log --oneline -20",
+   "git --no-pager diff --stat HEAD~1 HEAD",
+   "git show HEAD:src/main.rs",
+   "git branch -vv",
+   "git branch --show-current",
+   "git tag -l",
+   "git grep -n foo -- src",
+   "git blame -L 10,20 src/a.rs",
+   "helm list -A",
+   "helm history web -n web",
+   "helm status web",
+   "helm show values ./chart",
+   "docker ps -a --format '{{.Names}}'",
+   "docker logs --tail 100 web",
+   "docker stats --no-stream",
+   "docker compose ps",
+   "curl -s https://example.com/health",
+   "curl -sS -m 10 -w '%{http_code}\\n' https://example.com/",
+   "curl -I https://example.com",
+   "ls -la src",
+   "cat README.md",
+   "tail -n 100 app.log",
+   "sed -n '10,40p' src/a.rs",
+   "awk '{print $1, $3}' a.txt",
+   "find . -type f -name '*.rs' -maxdepth 3",
+   "find . \\( -name a -o -name b \\) -print",
+   "rg -n 'fn main' src",
+   "rg --files src",
+   "grep -rn foo src",
+   "jq -r '.items[] | .name' a.json",
+   "ps aux",
+   "ps -ef",
+   "ps -o pid,ppid,command -p 123",
+   "df -h",
+   "du -sh src",
+   "lsof -nP -iTCP:5432 -sTCP:LISTEN",
+   "date -u +%H:%M",
+   "[mac] top -l 1 -n 10",
+   "[linux] top -b -n 1",
+   "[linux] systemctl status nginx --no-pager",
+   "[linux] journalctl -u nginx -n 100 --no-pager",
+   "kubectl --kubeconfig /Users/x/.kube/config --context ctx get pods",
+   "cat /Users/x/.harkroom-agent/a/workspaces/b/README.md 2>/dev/null",
+   "tail -20 app.log"
+  ],
+  "deny": [
+   "kubectl get secret web -o yaml",
+   "kubectl get pods,secrets -A",
+   "kubectl get secret/web",
+   "kubectl get all",
+   "kubectl get configmap web -o yaml",
+   "kubectl get pods -w",
+   "kubectl get --raw /api/v1/namespaces/web/secrets",
+   "kubectl get -f a.yaml",
+   "kubectl get pods -o go-template-file=a.tpl",
+   "kubectl get pods --profile=heap",
+   "kubectl get pods --as=admin",
+   "kubectl get pods --token=x",
+   "kubectl logs -f web-0",
+   "kubectl rollout restart deploy/web",
+   "kubectl diff -f a.yaml",
+   "kubectl config view --raw",
+   "kubectl cluster-info dump --output-directory=/tmp/x",
+   "kubectl exec web-0 -- ls",
+   "kubectl delete pod web-0",
+   "gh pr view 12 --web",
+   "gh pr checks 12 --watch",
+   "gh pr merge 12",
+   "gh pr view 12 --json title --jq env.HOME",
+   "gh pr view 12 --json title --jq '$ENV.HOME'",
+   "gh pr view 12 --json title --jq '\"\\(env.HOME)\"'",
+   "gh api repos/o/r/issues -f title=x",
+   "gh api -X DELETE repos/o/r/git/refs/heads/x",
+   "gh api graphql",
+   "gh api /graphql",
+   "gh api https://example.com/x",
+   "gh api repos/o/r --cache 1h",
+   "gh auth token",
+   "gh auth status --show-token",
+   "gh myalias",
+   "git branch newb",
+   "git branch -D x",
+   "git tag v1",
+   "git diff --output=/tmp/x",
+   "git diff --outp=/tmp/x",
+   "git diff --ext-diff",
+   "git log --show-signature",
+   "git log --format=%G?",
+   "git show HEAD:.env",
+   "git grep -Ovi foo",
+   "git grep --open-files-in-pager=vi foo",
+   "git -c core.pager=vi log",
+   "git --git-dir=/x log",
+   "git stash",
+   "git fetch",
+   "git config user.name x",
+   "git remote set-url origin x",
+   "helm get values web",
+   "helm status web -o json",
+   "helm template . --post-renderer ./x",
+   "helm template . --output-dir /tmp/x",
+   "helm show values oci://h/c",
+   "docker inspect web",
+   "docker compose config",
+   "docker logs -f web",
+   "docker stats",
+   "docker -H tcp://h:1 ps",
+   "curl -d x=1 https://example.com",
+   "curl -X POST https://example.com",
+   "curl -o a https://example.com",
+   "curl -sO https://example.com/a",
+   "curl -w '%output{/tmp/x}y' https://example.com",
+   "curl -w @a.txt https://example.com",
+   "curl -K a.cfg https://example.com",
+   "curl -H 'Authorization: Bearer x' https://example.com",
+   "curl -H @h.txt https://example.com",
+   "curl https://u:p@example.com/",
+   "curl file:///etc/hosts",
+   "curl https://example.com https://example.org",
+   "cat .env",
+   "cat ~/.ssh/id_ed25519",
+   "cat /proc/1/environ",
+   "cat /Users/x/.aws/credentials",
+   "tail -f app.log",
+   "file -C -m a",
+   "find . -delete",
+   "find . -name a -exec rm x ';'",
+   "find . -fprint a",
+   "find . -unknown",
+   "rg --pre ./x foo",
+   "rg -z foo",
+   "grep -f a.txt b.txt",
+   "jq -n env",
+   "jq '$ENV' a.json",
+   "sed -i s/a/b/ a.txt",
+   "sed -n '1w x' a.txt",
+   "awk '{system(\"x\")}' a.txt",
+   "ps eww",
+   "ps auxe",
+   "ps -E",
+   "ps -o environ",
+   "lsof -D b",
+   "date 010100002027",
+   "date -s x",
+   "hostname newname",
+   "[linux] top -l 1",
+   "[mac] top -b -n 1",
+   "top",
+   "[mac] systemctl status nginx",
+   "[linux] systemctl restart nginx",
+   "[linux] journalctl --vacuum-size=1M",
+   "./ls",
+   "/bin/ls",
+   "FOO=1 ls",
+   "env ls",
+   "sudo ls",
+   "xargs ls",
+   "ls > a.txt",
+   "ls $HOME",
+   "ls `x`",
+   "cat <(x)",
+   "ls; rm a",
+   "make test",
+   "npm ls",
+   "psql -c 'select 1'",
+   "git log --pretty --output=/tmp/x",
+   "awk '{print $1 2>&1 }' a.txt",
+   "jq '. # \"' a.json",
+   "cat /Users/x/.harkroom-agent/a/settings.json",
+   "ls ~",
+   "kubectl get pods -o yaml --kubeconfig --raw",
+   "git log -20 --output=/tmp/x",
+   "kubectl get pods | head"
+  ]
+ }
+}
