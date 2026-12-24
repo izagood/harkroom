@@ -174,7 +174,11 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
 const isExpired = (g: GrantRow, now: number) => g.expiresAt !== null && Date.parse(g.expiresAt) <= now;
 
 /** 살아 있는 허락만 펼쳐 둔다. 만료된 것은 더는 쓰이지 않는 기록이라 한 줄로 접고, 한 번에 지울 수 있다(시안 v7). */
-export function ToolAllowRows({ rows, onClear, ...list }: Parameters<typeof ToolAllowList>[0] & { onClear: () => void }) {
+export function ToolAllowRows({ rows, kept, onClear, ...list }: Parameters<typeof ToolAllowList>[0] & {
+  /** 방금 지우기에서 만료된 지 하루가 안 돼 남긴 수 — 눌렀는데 줄이 남은 까닭을 말한다. */
+  kept: number;
+  onClear: () => void;
+}) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const now = Date.now();
@@ -194,6 +198,7 @@ export function ToolAllowRows({ rows, onClear, ...list }: Parameters<typeof Tool
             <button type="button" className={button} disabled={list.off} onClick={onClear}>{t('toolAllow.expiredClear')}</button>
           )}
         </div>
+        {kept > 0 && <p role="status" className="mt-1 text-meta text-fg-muted" data-testid="tool-allow-expired-kept">{t('toolAllow.expiredKept', { count: kept })}</p>}
         {open && <ToolAllowList rows={expired} {...list} />}
       </div>
     )}
@@ -201,15 +206,18 @@ export function ToolAllowRows({ rows, onClear, ...list }: Parameters<typeof Tool
 }
 
 /** 만료된 기록만 지운다. 한 번에 지우는 길이 없는 옛 서버에서는 목록을 다시 읽고,
- * 이 기기의 시계가 조금 어긋나도 살아 있는 허락을 지우지 않게 만료된 지 하루가 넘은 줄만 하나씩 지운다. */
-export async function clearExpiredToolAllows(agentId: string): Promise<void> {
+ * 이 기기의 시계가 조금 어긋나도 살아 있는 허락을 지우지 않게 만료된 지 하루가 넘은 줄만 하나씩 지운다. 돌려주는 값은 하루가 안 돼 남긴 줄 수다. */
+export async function clearExpiredToolAllows(agentId: string): Promise<number> {
   try {
     await getController().clearExpiredToolGrants(agentId);
+    return 0;
   } catch (err) {
     if (!isRouteMissing(err)) throw err;
-    const dayAgo = Date.now() - DAY;
-    const rows = await getController().listGrants(agentId);
-    for (const g of rows) if (g.capability === TOOL_CAP && isExpired(g, dayAgo)) await getController().deleteGrant(agentId, TOOL_CAP, g.scope);
+    const now = Date.now();
+    const expired = (await getController().listGrants(agentId)).filter((g) => g.capability === TOOL_CAP && isExpired(g, now));
+    const old = expired.filter((g) => isExpired(g, now - DAY));
+    for (const g of old) await getController().deleteGrant(agentId, TOOL_CAP, g.scope);
+    return expired.length - old.length;
   }
 }
 

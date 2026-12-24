@@ -78,11 +78,11 @@ describe('에이전트 배정', () => {
     await waitFor(() => expect(c.unassignAgent).toHaveBeenCalledWith(AGENT_ID));
   });
 
-  it('등록된 오퍼레이터가 없으면 고르개 대신 Operators 로 가라고 말한다', async () => {
+  it('등록된 기기가 없으면 고르개 대신 등록하는 메뉴를 말한다', async () => {
     setup(agent(), []);
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /alpha/ })).click();
-    await screen.findByText(/등록된 오퍼레이터가 없다/);
+    await screen.findByText(/등록된 기기가 없다\. 먼저 설정의 「오퍼레이터」에서/);
     expect(screen.queryByLabelText('돌릴 기기')).toBeNull();
   });
 

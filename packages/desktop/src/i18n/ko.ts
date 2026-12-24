@@ -1132,7 +1132,7 @@ export const ko = {
 
   'agents.pat.heading': '옛 접속 토큰',
   'agents.pat.legacyNote':
-    '에이전트는 이제 오퍼레이터를 통해 접속한다 — 이 토큰을 쓰는 곳은 없지만 아직 유효하고 만료도 없다. '
+    '에이전트는 이제 기기를 통해 접속한다 — 이 토큰을 쓰는 곳은 없지만 아직 유효하고 만료도 없다. '
     + '폐기해 두는 것이 안전하다.',
   'agents.pat.listFailed': '옛 접속 토큰 목록을 읽지 못했다',
   'agents.pat.revoke': '폐기',
@@ -3565,6 +3565,7 @@ export const ko = {
   'apiError.session_required': '이 앱에 로그인한 사람만 할 수 있다.',
   'apiError.last_admin': '먼저 다른 사람을 관리자로 만들어라.',
   'apiError.owns_agents': '먼저 내가 가진 에이전트를 넘기거나 지워라.',
+  'apiError.repo_link_admin_only': '채널에 연결된 저장소는 관리자만 바꿀 수 있다.',
   // 서버 시스템 줄의 번역(i18n P5 ②). 키는 shared SYSTEM_I18N_ARGS 와 같은 글자이고 자리표시자는 그 키의 인자 이름이다
   // (...Id 는 앱이 handle 로 바꿔 끼운다, lib/systemText.ts). 본문(한국어)은 옛 앱·푸시·검색이 그대로 읽는다.
   'system.member.added': '{accountId}님이 채널에 추가됐다.',
@@ -3898,7 +3899,7 @@ export const ko = {
   'agents.scope.mcp': '외부 도구',
   'agents.scope.mcpLoading': '레지스트리를 읽는 중…',
   'agents.scope.mcpListFailed': 'MCP 레지스트리를 읽지 못했다',
-  'agents.scope.errInvariant': '개인 자격증명은 책임자만 부르기과 짝이다: 둘을 함께 정하고, personal MCP 서버는 개인 자격증명이 필요하다.',
+  'agents.scope.errInvariant': '개인 자격증명은 책임자만 부르기와 짝이다: 둘을 함께 정하고, personal MCP 서버는 개인 자격증명이 필요하다.',
   'agents.scope.errWidening': '한 번 좁힌 범위는 넓힐 수 없다 — 이 에이전트에 이미 개인 데이터가 있을 수 있다.',
   'agents.scope.errUnknownMcp': '레지스트리에 없는 MCP 서버다.',
   'agents.scope.errFailed': '저장하지 못했다: {reason}',
@@ -4070,6 +4071,7 @@ export const ko = {
   'toolAllow.expiredShow': '보기',
   'toolAllow.expiredHide': '접기',
   'toolAllow.expiredClear': '만료된 기록 지우기',
+  'toolAllow.expiredKept': '만료된 지 하루가 안 된 {count}개는 남겼다. 하루가 지나면 지울 수 있다.',
   'toolAllow.heading': '미리 허락한 명령',
   'toolAllow.uncappedWarning': '위험 경고가 붙었는데 만료가 없다. [30일로] 로 줄이거나 거둔다.',
   'toolAllow.band': '이 에이전트가 권한 카드 없이 돌릴 명령이 있으면 미리 허용해 둘 수 있다(채널마다, 기본 30일).',
@@ -4638,17 +4640,17 @@ export const ko = {
   'agents.assignment.label': '돌릴 기기',
   'agents.assignment.none': '돌릴 기기 없음 — 불러도 일을 시작하지 못한다.',
   'agents.assignment.current': '{name} 에서 돈다',
-  'agents.assignment.currentOffline': '{name} 에서 돈다 — 지금은 끊겨 있어 러너가 없다',
-  'agents.assignment.unknownOperator': '내가 볼 수 없는 오퍼레이터',
+  'agents.assignment.currentOffline': '{name} 에서 돈다 — 지금은 끊겨 있어 일을 시작하지 못한다',
+  'agents.assignment.unknownOperator': '내가 볼 수 없는 기기',
   'agents.assignment.pick': '기기를 고른다…',
   'agents.assignment.unassign': '배정 풀기',
-  'agents.assignment.noOperators': '등록된 오퍼레이터가 없다 — 먼저 Operators 에서 등록하라.',
+  'agents.assignment.noOperators': '등록된 기기가 없다. 먼저 설정의 「{menu}」에서 등록한다.',
   'agents.assignment.failed': '배정을 저장하지 못했다: {reason}',
-  'agents.assignment.refusedPersonal': '오퍼레이터가 띄우기를 거절했다: 개인 자격증명을 쥔 에이전트인데 그 오퍼레이터가 책임자의 것이 아니다.',
-  'agents.assignment.refusedMcp': '오퍼레이터가 띄우기를 거절했다: 그 머신에 MCP 서버 {names} 의 정의가 없다(operator/mcp-servers.json 또는 ~/.claude.json).',
-  'agents.assignment.refusedOther': '오퍼레이터가 띄우기를 거절했다: {reason}',
+  'agents.assignment.refusedPersonal': '그 기기가 시작을 거절했다: 개인 자격증명을 쓰는 에이전트인데 그 기기가 책임자의 것이 아니다.',
+  'agents.assignment.refusedMcp': '그 기기가 시작을 거절했다: 그 기기에 MCP 서버 {names} 의 정의가 없다(operator/mcp-servers.json 또는 ~/.claude.json).',
+  'agents.assignment.refusedOther': '그 기기가 시작을 거절했다: {reason}',
   'agents.assignment.notCapable':
-    '그 오퍼레이터의 로컬 설정에 이 에이전트가 없어 거절했다. 앱이 없는 기기라면 그 기기에서 먼저 등록(agent add)한 뒤 다시 배정한다.',
+    '그 기기의 로컬 설정에 이 에이전트가 없어 거절했다. 앱이 없는 기기라면 그 기기에서 먼저 등록(agent add)한 뒤 다시 배정한다.',
   // 명령은 번역하지 않는다 — 그대로 칠 글자다. 문장과 키를 나눈 것은 화면이 따로 코드 칸에 그리기 때문이다.
   'agents.assignment.notCapableCmd': 'harkroom-operator agent add {id} --base-url {baseUrl}',
   'agents.assignment.note':

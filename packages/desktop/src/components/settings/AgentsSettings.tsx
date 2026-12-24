@@ -2675,7 +2675,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     <p className="mt-2 text-meta text-danger">{t('operators.listFailed')}</p>
                   )}
                   {Array.isArray(operators) && operators.length === 0 && (
-                    <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t('agents.assignment.noOperators')}</p>
+                    <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t('agents.assignment.noOperators', { menu: t('settings.nav.operators') })}</p>
                   )}
                   {Array.isArray(operators) && operators.length > 0 && (
                     <div className="mt-2 flex flex-wrap items-center gap-2">

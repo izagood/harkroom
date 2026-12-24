@@ -1609,7 +1609,7 @@ export const en = {
    * 함께 말한다 — 앞엣것만 말하면 남겨 둬도 되는 것으로 읽는다.
    */
   'agents.pat.legacyNote':
-    'Agents now connect through their operator, so nothing uses these tokens — but they stay valid and never expire. '
+    'Agents now connect through their device, so nothing uses these tokens — but they stay valid and never expire. '
     + 'It is safer to revoke them.',
   'agents.pat.listFailed': 'The old access tokens could not be read',
   'agents.pat.revoke': 'Revoke',
@@ -5418,6 +5418,7 @@ export const en = {
   'apiError.session_required': 'Only a person signed in on this app can do this.',
   'apiError.last_admin': 'Make someone else an admin first.',
   'apiError.owns_agents': 'Transfer or delete the agents you own first.',
+  'apiError.repo_link_admin_only': 'Only an admin can change the repository linked to a channel.',
   // 서버 시스템 줄의 번역(i18n P5 ②). 키는 shared SYSTEM_I18N_ARGS 와 같은 글자이고 자리표시자는 그 키의 인자 이름이다
   // (...Id 는 앱이 handle 로 바꿔 끼운다, lib/systemText.ts). 본문(한국어)은 옛 앱·푸시·검색이 그대로 읽는다.
   'system.member.added': '{accountId} was added to the channel.',
@@ -6014,6 +6015,7 @@ export const en = {
   'toolAllow.expiredShow': 'Show',
   'toolAllow.expiredHide': 'Hide',
   'toolAllow.expiredClear': 'Clear expired records',
+  'toolAllow.expiredKept': 'Kept {count} that expired less than a day ago. You can clear them after a day.',
   'toolAllow.heading': 'Commands allowed ahead of time',
   'toolAllow.uncappedWarning': 'Has a risk warning but no expiry. Shorten it with [Make it 30 days] or revoke it.',
   'toolAllow.band': 'If this agent should run some commands without a permission card, you can allow them ahead of time (per channel, 30 days by default).',
@@ -6582,17 +6584,17 @@ export const en = {
   'agents.assignment.label': 'Device to run on',
   'agents.assignment.none': 'No device to run on — it cannot start work when called.',
   'agents.assignment.current': 'Runs on {name}',
-  'agents.assignment.currentOffline': 'Runs on {name} — currently disconnected, so no runner is up',
-  'agents.assignment.unknownOperator': 'an operator you cannot see',
+  'agents.assignment.currentOffline': 'Runs on {name} — currently disconnected, so it cannot start work',
+  'agents.assignment.unknownOperator': 'a device you cannot see',
   'agents.assignment.pick': 'Choose a device…',
   'agents.assignment.unassign': 'Unassign',
-  'agents.assignment.noOperators': 'No operator is registered yet — register one under Operators first.',
+  'agents.assignment.noOperators': 'No device is registered yet. Register one under {menu} in Settings first.',
   'agents.assignment.failed': 'The assignment was not saved: {reason}',
-  'agents.assignment.refusedPersonal': 'The operator refused to start it: it holds personal credentials and that operator is not the owner\u2019s.',
-  'agents.assignment.refusedMcp': 'The operator refused to start it: no definition for MCP server(s) {names} on that machine (operator/mcp-servers.json or ~/.claude.json).',
-  'agents.assignment.refusedOther': 'The operator refused to start it: {reason}',
+  'agents.assignment.refusedPersonal': 'That device refused to start it: it uses personal credentials and the device is not the owner\u2019s.',
+  'agents.assignment.refusedMcp': 'That device refused to start it: no definition for MCP server(s) {names} on it (operator/mcp-servers.json or ~/.claude.json).',
+  'agents.assignment.refusedOther': 'That device refused to start it: {reason}',
   'agents.assignment.notCapable':
-    'That operator has not listed this agent in its local config, so it refused. On a machine without the app, register it there first (agent add), then assign again.',
+    'That device has not listed this agent in its local config, so it refused. On a machine without the app, register it there first (agent add), then assign again.',
   // 명령은 번역하지 않는다 — 그대로 칠 글자다. 문장과 키를 나눈 것은 화면이 따로 코드 칸에 그리기 때문이다.
   'agents.assignment.notCapableCmd': 'harkroom-operator agent add {id} --base-url {baseUrl}',
   'agents.assignment.note':

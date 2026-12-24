@@ -70,6 +70,14 @@ describe('띠가 서는 사정', () => {
     expect(t).not.toMatch(/\d+분 전/);
   });
 
+  it('멈춤에는 서버의 고정 영어 문구를 붙이지 않는다', () => {
+    useActiveStore.getState().set({
+      projectionStatus: status({ state: 'stalled', lastPolledAt: null, lastError: 'avcs read failed (see server log)' }),
+    });
+    mount();
+    expect(screen.getByTestId('strip-projection-stalled').textContent).not.toContain('avcs read failed');
+  });
+
   it('정상이면 아무것도 그리지 않는다', () => {
     useActiveStore.getState().set({ projectionStatus: status({ state: 'ok' }) });
     const { container } = mount();
