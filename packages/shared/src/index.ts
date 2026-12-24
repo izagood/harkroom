@@ -239,6 +239,11 @@ export interface AgentView extends AccountView, AgentConfig {
    */
   trustSiblings?: boolean;
   /**
+   * 공통 지시문을 받는가 — 켬·끔, 아직 아무도 고르지 않았으면 null(그때는 지금 판을 쓴 사람이 주인일 때만 받는다).
+   * `instructions` 에는 공통 글이 섞여 오지 않는다. 옛 서버는 싣지 않는다 — 화면은 없으면 스위치를 그리지 않는다.
+   */
+  sharedInstructions?: boolean | null;
+  /**
    * 소유자가 아닌 사용자도 권한·머지 카드를 정하나(151, 기본 true — 소유자 결정 2026-10-29). 정하는 사람은 그 채널에서 이 에이전트를
    * 부를 수 있는 사람이다(invoke_scope 표). false 면 소유자만 정한다. 옛 서버는 이 필드를 주지 않는다.
    */
