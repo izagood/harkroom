@@ -48,7 +48,7 @@ fn re(s: &str) -> Regex {
 }
 
 static BODY_CHARS: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z0-9 _./@=:+%-]+$"));
-static INTERPRETER_VERSIONED: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static INTERPRETER_VERSIONED: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"(?i)^(python|node|ruby|perl|php|lua|luajit|pwsh|powershell|bash|zsh|ksh|tclsh|wish|irb|jshell|R|Rscript)[\d.]*$",
     )
@@ -66,7 +66,7 @@ static ENV_PREFIX: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z_][A-Za-z0-9_
 static OCI_CHART: LazyLock<Regex> = LazyLock::new(|| re(r"^oci://[^/]+/."));
 static SHORT_FLAG: LazyLock<Regex> = LazyLock::new(|| re(r"^-[A-Za-z]$"));
 
-const INTERPRETERS: &[&str] = &[
+pub(crate) const INTERPRETERS: &[&str] = &[
     "sh",
     "bash",
     "zsh",
@@ -295,7 +295,7 @@ fn gh_writes(words: &[&str], pos: &[String]) -> bool {
         || pos.iter().any(|w| w.to_lowercase() == "graphql")
 }
 
-fn check_gh(words: &[&str], prefix: bool) -> Option<&'static str> {
+pub(crate) fn check_gh(words: &[&str], prefix: bool) -> Option<&'static str> {
     if words.iter().any(|w| w.to_lowercase().contains("merge")) {
         return Some("merge_bypass");
     }
@@ -341,7 +341,7 @@ const PUSH_FLAGS: &[&str] = &[
     "--progress",
 ];
 
-fn check_git_push(words: &[&str], prefix: bool) -> Option<&'static str> {
+pub(crate) fn check_git_push(words: &[&str], prefix: bool) -> Option<&'static str> {
     if !positionals(words).iter().any(|w| w == "push") {
         return None;
     }

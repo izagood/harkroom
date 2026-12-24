@@ -234,6 +234,7 @@ pub mod secrets_read;
 pub mod sections_write;
 pub mod self_serve;
 pub mod settings_rest;
+pub mod shared_instructions;
 pub mod split_collect;
 pub mod step_up_end;
 pub mod step_up_open;
