@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { ApiClient, ApiError } from '../lib/api';
+import { errorText, signInErrorText } from '../lib/errorText';
 import { GateClient, gateErrorText, gateProgressText, looksLikeWorkspaceAddress, pendingWorkspace,
   type PendingWorkspace } from '../lib/gate';
 import { Logo } from '../components/Logo';
@@ -181,7 +182,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
     } catch (err) {
       // 폴링 실패로 **보관본을 지우지 않는다.** 네트워크가 잠깐 끊긴 것과 작업이 죽은 것을
       // 여기서 구분할 수 없고, 지우면 클레임 토큰이 함께 사라진다.
-      setProgress(err instanceof ApiError ? err.message : t('connect.gate.unreachableShort'));
+      setProgress(err instanceof ApiError ? errorText(err, t) : t('connect.gate.unreachableShort'));
       pollTimer.current = setTimeout(() => { void poll(p); }, 15000);
     }
   };
@@ -236,7 +237,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
       if (props.mode === 'add') await props.onAdded(api.baseUrl, token, me.id, me.handle, loginId);
       else await props.onConnected(api.baseUrl, token, me.id, me.handle, loginId);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : t('connect.serverUnreachable'));
+      setError(signInErrorText(err, t));
     } finally {
       setBusy(false);
     }
@@ -271,7 +272,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
       if (props.mode === 'add') await props.onAdded(api.baseUrl, token, me.id, me.handle, loginId);
       else await props.onConnected(api.baseUrl, token, me.id, me.handle, loginId);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : t('connect.serverUnreachable'));
+      setError(signInErrorText(err, t));
     } finally {
       setBusy(false);
     }

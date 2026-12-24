@@ -237,6 +237,20 @@ describe('홈 칸이 배지를 대신 받는다', () => {
   });
 });
 
+describe('지운 에이전트', () => {
+  it('에이전트 칸에서 지운 것은 빠지고 꺼 둔 것은 남는다', () => {
+    fakeController();
+    const agent = (id: string, extra: object) => ({ ...acc(id, id, 'agent'), ...extra });
+    useAppStore.getState().set({ accounts: {
+      'live-bot': agent('live-bot', {}), 'off-bot': agent('off-bot', { disabled: true }), 'gone-bot': agent('gone-bot', { deleted: true }),
+    } });
+    const { container } = mountSidebar('agents');
+    expect(container.textContent).toContain('live-bot');
+    expect(container.textContent).toContain('off-bot');
+    expect(container.textContent).not.toContain('gone-bot');
+  });
+});
+
 describe('숫자 단축키가 레일 순서를 그대로 따른다', () => {
   it('⌘1~⌘5 가 레일 순서대로 칸을 연다 — ⌘4 는 북마크 칸', () => {
     fakeController();
@@ -522,7 +536,7 @@ describe('즐겨찾기가 채널 위에 선다', () => {
       .filter((t) => t.startsWith('#'));
     // 섹션이 있는 beta 보다 **위**에 선다 — 섹션 정렬이 별표를 이기지 못한다.
     expect(names.findIndex((t) => t.startsWith('#zulu'))).toBe(0);
-    expect(screen.getByText('Favorites')).toBeTruthy();
+    expect(screen.getByText('즐겨찾기')).toBeTruthy();
   });
 
   it('한 채널이 두 묶음에 동시에 서지 않는다', () => {
@@ -545,7 +559,7 @@ describe('즐겨찾기가 채널 위에 선다', () => {
     fakeController();
     mountSidebar('home');
 
-    expect(screen.queryByText('Favorites')).toBeNull();
+    expect(screen.queryByText('즐겨찾기')).toBeNull();
   });
 });
 

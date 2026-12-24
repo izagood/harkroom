@@ -82,6 +82,19 @@ describe('기기별 줄', () => {
     expect(screen.getByTestId('operator-lines-empty-op-3').textContent).toBe('No pools reported by this device');
   });
 
+  it('서버가 꺼 둔 하네스의 줄은 안 서고, 켜 두면 선다', async () => {
+    const rows = [...ROWS, row('c-off', { kind: 'local', operatorId: 'op-1', harnesses: ['opencode'] })];
+    fakeController(rows);
+    render(<OperatorsSettings />);
+    expect(await screen.findByTestId('operator-line-c-pool-a')).toBeTruthy();
+    expect(screen.queryByTestId('operator-line-c-off')).toBeNull();
+    cleanup();
+    useAppStore.getState().set({ serverVersion: { ...useAppStore.getState().serverVersion, extraHarnesses: true } as never });
+    fakeController(rows);
+    render(<OperatorsSettings />);
+    expect(await screen.findByTestId('operator-line-c-off')).toBeTruthy();
+  });
+
   it('기기 로컬 줄은 보이되 삭제 단추는 없다(서버는 풀 줄만 지운다)', async () => {
     fakeController([...ROWS, row('c-local-dev', { kind: 'local', operatorId: 'op-1', harnesses: ['claude-code'] })]);
     render(<OperatorsSettings />);

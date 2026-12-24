@@ -538,7 +538,7 @@ export function Sidebar({
       return a.id.localeCompare(b.id);
     }), [dms, accounts, me, online, connected, channelPrefs, dmLiveAt, t]);
 
-  const others = Object.values(accounts).filter((a) => a.id !== me?.id);
+  const others = Object.values(accounts).filter((a) => a.id !== me?.id && !a.deleted);
 
   /**
    * 에이전트 칸이 세우는 얼굴들(`docs/desktop-rail.html` 3단계). **`useMemo` 인 이유**:
@@ -550,7 +550,8 @@ export function Sidebar({
    * **`dmAgentIds` 로 걸러내지 않는다** — 그것이 3단계가 없애는 비대칭이다(아래 주석).
    */
   const panelAgents = useMemo(
-    () => Object.values(accounts).filter((a) => a.kind === 'agent'),
+    // 지운 에이전트는 뺀다. 꺼 둔(disabled) 것은 남긴다 — 다시 켤 수 있는 명부의 한 줄이다.
+    () => Object.values(accounts).filter((a) => a.kind === 'agent' && !a.deleted),
     [accounts],
   );
 
