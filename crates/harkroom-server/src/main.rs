@@ -1101,6 +1101,27 @@ async fn main() {
         }
         _ => None,
     };
+    // 공통 지시문(`/shared-instructions`). 잠금: 쓰기 풀에 그 권한이 다 있을 때만 — 없으면 이 길만 꺼진다.
+    let shared_instructions_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::shared_instructions as k;
+            match write::missing_in(w, k::SHARED_INSTRUCTIONS_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: shared instructions off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: shared instructions off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     // S5.4 AC4 — keys PUT·agent/activity. 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
     let keys_activity_write = match &state.write {
         Some(w) => {
@@ -5244,6 +5265,20 @@ async fn main() {
             core_routes.router = core_routes.router.merge(ac.router);
             core_routes.http.extend(ac.http);
             core_routes.sockets.extend(ac.sockets);
+        }
+        // 공통 지시문 6줄. 권한이 다 있을 때만. 저장·되돌리기는 턴에 싣는 코드가 붙을 때까지 503 이다(`enable_writes`).
+        if let Some(write) = shared_instructions_write {
+            let si = harkroom_server::core::shared_instructions::routes(
+                harkroom_server::core::shared_instructions::SharedInstructionsState {
+                    write,
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(si.router);
+            core_routes.http.extend(si.http);
+            core_routes.sockets.extend(si.sockets);
         }
         // S5.4 AC4 — keys PUT·agent/activity 2줄. 권한이 다 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = keys_activity_write {
