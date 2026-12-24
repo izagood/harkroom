@@ -408,7 +408,10 @@ Agent machines do not need the `avcs` command either. When an agent has a workin
 is not installed, each new thread gets its own git worktree of that repository, detached at the commit
 checked out when the thread starts. Uncommitted changes are not included, and work in a thread does not
 touch your folder. If the directory is not a git repository (or has no commit), threads run directly in
-it and share its files, so avoid running several threads that edit it at once.
+it and share its files, so avoid running several threads that edit it at once. In that case each turn also
+removes `.claude/settings.json` and `.claude/settings.local.json` from the directory. Copies are kept in
+`kept-claude-settings` in the agent's state folder, readable only by you, and are never deleted
+automatically — delete them yourself if they contain secrets.
 
 ### Configuration
 

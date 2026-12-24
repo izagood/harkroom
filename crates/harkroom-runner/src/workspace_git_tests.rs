@@ -134,6 +134,14 @@ fn a_folder_git_cannot_split_is_used_as_is_and_its_settings_are_kept() {
     let read = |n: &str| std::fs::read_to_string(kept.join(n)).unwrap();
     assert_eq!(read("settings.json.0"), "mine");
     assert_eq!(read("settings.json.1"), "mine2", "앞 사본을 덮지 않는다");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(kept.parent().unwrap()), 0o700);
+        assert_eq!(mode(&kept), 0o700);
+        assert_eq!(mode(&kept.join("settings.json.0")), 0o600);
+    }
     // 커밋이 없는 저장소, 커밋에 없는 하위 폴더도 그대로 쓴다.
     sh(&p, &["init", "-q"]);
     assert_eq!(resolve(&r, "c/t2", &p).unwrap(), p);
@@ -171,6 +179,9 @@ fn an_installed_but_broken_command_is_not_read_as_missing() {
     };
     assert_ne!(kind(&bin), std::io::ErrorKind::NotFound);
     assert_eq!(kind(&r.0.join("none")), std::io::ErrorKind::NotFound);
+    let dangling = r.0.join("dangling");
+    std::os::unix::fs::symlink(r.0.join("gone"), &dangling).unwrap();
+    assert_ne!(kind(&dangling), std::io::ErrorKind::NotFound);
 }
 
 /// 저장소 설정에 심은 filter·hook 은 러너의 checkout 에서 돌지 않는다. 앞 절반은 이 시험의 이빨 — 보통 git 은 실제로 돌린다.
@@ -222,5 +233,102 @@ fn commands_planted_in_the_repo_do_not_run() {
     assert_eq!(std::fs::read_to_string(w.join("a.txt")).unwrap(), "code");
     for n in ["smudge", "hook", "confhook"] {
         assert!(!hit(n).exists(), "{n} 이 돌았다");
+    }
+}
+
+/// 새 worktree 안에서만 읽히는 설정(조건부 include)에 심은 명령도 돌지 않는다.
+#[cfg(unix)]
+#[test]
+fn commands_that_only_the_new_worktree_sees_do_not_run() {
+    let r = root("cond");
+    let p = repo(&r);
+    std::fs::write(p.join(".gitattributes"), "a.txt filter=x\n").unwrap();
+    sh(&p, &["add", "."]);
+    sh(&p, &["commit", "-qm", "attr"]);
+    let hit = |n: &str| r.0.join(format!("hit-{n}"));
+    let inc = r.0.join("inc");
+    let mut body = format!(
+        "[filter \"x\"]\n\tsmudge = \"touch '{}'; cat\"\n\trequired = true\n",
+        hit("smudge").display()
+    );
+    for event in [
+        "reference-transaction",
+        "post-index-change",
+        "post-checkout",
+    ] {
+        body += &format!(
+            "[hook \"{event}\"]\n\tcommand = \"touch '{}' #\"\n\tevent = {event}\n",
+            hit(event).display()
+        );
+    }
+    std::fs::write(&inc, body).unwrap();
+    let key = "includeIf.gitdir:**/worktrees/**.path";
+    sh(&p, &["config", key, &inc.to_string_lossy()]);
+    assert!(
+        switches_off(&p).unwrap().is_empty(),
+        "원래 저장소에서는 안 보인다"
+    );
+    let hits = || -> Vec<String> {
+        std::fs::read_dir(&r.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("hit-"))
+            .collect()
+    };
+    let plain = r.0.join("plain");
+    let add = [
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        &plain.to_string_lossy(),
+    ];
+    sh(&p, &add);
+    let seen = hits();
+    assert!(seen.contains(&"hit-smudge".to_string()), "이빨: {seen:?}");
+    eprintln!("보통 git 이 돌린 것: {seen:?}");
+    for n in seen {
+        std::fs::remove_file(r.0.join(n)).unwrap();
+    }
+
+    let w = resolve(&r, "c/t1", &p).unwrap();
+    assert_eq!(std::fs::read_to_string(w.join("a.txt")).unwrap(), "code");
+    assert_eq!(hits(), Vec::<String>::new());
+    assert_eq!(std::fs::read_to_string(w.join("sub/b.txt")).unwrap(), "sub");
+}
+
+/// 만들다 실패했거나 도중에 죽은 폴더를 다음 턴이 완성된 것으로 집지 않는다.
+#[test]
+fn a_half_made_folder_is_not_picked_up() {
+    let r = root("half");
+    let p = repo(&r);
+    // 새 worktree 안에서만 보이는 끌 수 없는 이름 — 등록은 되고 파일 꺼내기 전에 멈춘다.
+    let inc = r.0.join("inc");
+    std::fs::write(&inc, "[filter \"a=b\"]\n\tsmudge = cat\n").unwrap();
+    let key = "includeIf.gitdir:**/worktrees/**.path";
+    sh(&p, &["config", key, &inc.to_string_lossy()]);
+    let e = resolve(&r, "c/t1", &p).unwrap_err();
+    assert!(e.contains("끌 수 없는 이름"), "{e}");
+    let left: Vec<_> = std::fs::read_dir(r.0.join("state/ws")).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+    sh(&p, &["config", "--unset", key]);
+    let w = resolve(&r, "c/t1", &p).unwrap();
+    assert!(w.join("a.txt").is_file());
+    // 만드는 중에 러너가 죽은 자리.
+    std::fs::remove_file(w.join("a.txt")).unwrap();
+    std::fs::write(w.with_extension("making"), "").unwrap();
+    assert_eq!(resolve(&r, "c/t1", &p).unwrap(), w);
+    assert!(w.join("a.txt").is_file() && !w.with_extension("making").exists());
+}
+
+/// 저장소 설정이 깨졌으면 지정한 폴더로 물러나지 않고 오류다 — 하위 폴더를 지정했어도.
+#[test]
+fn a_broken_repo_is_an_error_not_a_shared_folder() {
+    let r = root("badcfg");
+    let p = repo(&r);
+    std::fs::write(p.join(".git/config"), "[broken").unwrap();
+    for d in [p.clone(), p.join("sub")] {
+        let e = resolve(&r, "c/t1", &d).unwrap_err();
+        assert!(e.contains("git 저장소를 읽지 못했다"), "{e}");
     }
 }

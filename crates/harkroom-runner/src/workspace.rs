@@ -120,9 +120,12 @@ fn without_avcs(repo: &Path, base: &Path, name: &str, git_dir: &Path) -> Result<
     }
 }
 
-/// `cmd` 가 PATH 어딘가에 파일로 있는가.
+/// `cmd` 가 PATH 어딘가에 있는가 — 끊어진 링크도 「있다」(깔렸는데 망가진 것이다).
 fn on_path(cmd: &str, path: Option<&std::ffi::OsStr>) -> bool {
-    path.is_some_and(|p| std::env::split_paths(p).any(|d| d.join(cmd).is_file()))
+    path.is_some_and(|p| {
+        std::env::split_paths(p)
+            .any(|d| std::fs::symlink_metadata(d.join(cmd)).is_ok_and(|m| !m.is_dir()))
+    })
 }
 
 /// 턴 키 → 그 턴이 **실제로 쓰는** 작업 폴더. 멘션 부품을 지을 때 적고(`RunnerMaker::call_inputs`), 같은 프로세스의 다른 자리
