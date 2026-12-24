@@ -190,6 +190,7 @@ describe('명령 허용 줄', () => {
       fireEvent.click(screen.getByText('만료된 기록 지우기'));
       await waitFor(() => expect(c.clearExpiredToolGrants).toHaveBeenCalledWith('agent-1'));
       expect(c.deleteGrant).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('tool-allow-expired-kept')).toBeNull();
     });
 
     it('옛 서버(404)면 만료된 지 하루 넘은 줄만 하나씩 지운다 — 방금 만료됐거나 살아 있는 허락은 건드리지 않는다', async () => {
@@ -199,6 +200,7 @@ describe('명령 허용 줄', () => {
       fireEvent.click(await screen.findByText('만료된 기록 지우기'));
       await waitFor(() => expect(c.deleteGrant).toHaveBeenCalledTimes(1));
       expect(c.deleteGrant).toHaveBeenCalledWith('agent-1', 'tool.allow', `tool:${CH}:${READ_RULE}`);
+      expect((await screen.findByTestId('tool-allow-expired-kept')).textContent).toContain('만료된 지 하루가 안 된 1개는 남겼다');
     });
   });
 });

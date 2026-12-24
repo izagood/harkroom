@@ -115,6 +115,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
   useEffect(() => { if (adding && addKind === 'merge') setRepoKind('read'); }, [adding, addKind]);
   // 명령 허용(`tool.allow`) 줄 — 카드 승인 7일 줄도 같은 목록에 선다(시안 v1 결정 6).
   const [toolGrants, setToolGrants] = useState<GrantRow[]>([]);
+  const [keptExpired, setKeptExpired] = useState(0);
   // 안내 띠에서 왔으면 명령 허용 폼을 연다. 내려가기는 폼이 그려진 뒤라 따로 한 번(`scrollToTool`).
   const [scrollToTool, setScrollToTool] = useState(false);
   useEffect(() => {
@@ -171,7 +172,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
     // `onCountChange` 는 부모가 매 렌더 새로 만든다 — 의존에 넣으면 렌더마다 다시 읽는다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agent.id, canGrant, deviceKey]);
-  useEffect(() => { setGrants('loading'); void load(); }, [load]);
+  useEffect(() => { setGrants('loading'); setKeptExpired(0); void load(); }, [load]);
 
   const explain = (err: unknown): string => {
     if (err instanceof ApiError) {
@@ -505,7 +506,8 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
           <div className="mt-2 text-meta font-medium text-fg-muted">{t('toolAllow.heading')}</div>
           <ToolAllowRows rows={toolGrants} canGrant={canGrant} canRevoke={canRevoke} off={!!off}
             onRenew={(g) => void run(async () => { await renewToolAllow(agent.id, g); })} onRevoke={setRevoking}
-            onClear={() => void run(() => clearExpiredToolAllows(agent.id))} />
+            kept={keptExpired}
+            onClear={() => void run(async () => { setKeptExpired(0); setKeptExpired(await clearExpiredToolAllows(agent.id)); })} />
         </>
       )}
 

@@ -563,7 +563,11 @@ pub async fn cycle(pool: &PgPool, env_url: Option<&str>) -> Result<bool, sqlx::E
             }
         }
         Err(e) => {
-            // listBoundRepos 자체 실패 — 사이클 전체 실패.
+            // listBoundRepos 자체 실패 — 사이클 전체 실패. 화면은 고정 문구만 받으므로 까닭은 여기 남긴다.
+            eprintln!(
+                "loop projection: channel list read failed: {}",
+                cut(e.to_string())
+            );
             rt.connected = false;
             had_failure = true;
             last_repo_error = Some(cut(e.to_string()));
