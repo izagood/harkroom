@@ -200,13 +200,13 @@ pub async fn revoke(
             if let Err(e) = emit_event(&mut conn, &ev).await {
                 eprintln!(
                     "front: grant.revoked event failed: {}",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
             }
         }
         Err(e) => eprintln!(
             "front: grant.revoked event failed: {}",
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         ),
     }
     StatusCode::NO_CONTENT.into_response()

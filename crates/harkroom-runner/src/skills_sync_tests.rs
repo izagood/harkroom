@@ -48,7 +48,7 @@ fn lane_golden_matches_ts() {
             c.name
         );
         assert_eq!(
-            with_lane_skill_header(&c.slug, &c.body),
+            with_skill_header(&c.slug, &c.body),
             c.header,
             "header: {}",
             c.name
@@ -139,7 +139,7 @@ fn sync_writes_skills_and_links_both_harness_dirs() {
     let sd = runner_skills_dir(&state);
     assert_eq!(
         fs::read_to_string(sd.join("alpha/SKILL.md")).unwrap(),
-        "# Alpha\nbody"
+        "---\nname: alpha\ndescription: \"Alpha\"\n---\n# Alpha\nbody"
     );
     // 내장 이름을 쓴 워크스페이스 스킬은 깔지 않는다 — 내장이 이긴다.
     assert_eq!(
@@ -183,7 +183,10 @@ fn sync_removes_stale_skills_and_only_our_links() {
     sync_skills(&state, &ws, || Ok(vec![sk("aa", "A2")]), opts);
     let sd = runner_skills_dir(&state);
     assert!(!sd.join("bb").exists());
-    assert_eq!(fs::read_to_string(sd.join("aa/SKILL.md")).unwrap(), "A2");
+    assert_eq!(
+        fs::read_to_string(sd.join("aa/SKILL.md")).unwrap(),
+        "---\nname: aa\ndescription: \"A2\"\n---\nA2"
+    );
     assert!(fs::symlink_metadata(claude.join("bb")).is_err());
     assert!(fs::symlink_metadata(ws.join(".agents/skills/b")).is_err());
     assert!(claude.join("mine").is_dir());
@@ -219,7 +222,7 @@ fn sync_relinks_wrong_or_plain_entries() {
 }
 
 #[test]
-fn sync_lane_drops_unsafe_and_adds_header() {
+fn sync_lane_drops_unsafe() {
     let state = tmp();
     let ws = tmp();
     let none: [Skill; 0] = [];
@@ -235,7 +238,11 @@ fn sync_lane_drops_unsafe_and_adds_header() {
         opts,
     );
     let sd = runner_skills_dir(&state);
-    assert!(sd.join("bad/SKILL.md").exists());
+    // 기본 로그인 턴: 머리말이 있는 본문은 도구 칸까지 그대로 둔다.
+    assert_eq!(
+        fs::read_to_string(sd.join("bad/SKILL.md")).unwrap(),
+        unsafe_body
+    );
 
     // 다음 턴이 API 키 연결 턴이면 이미 깔린 위험한 스킬도 함께 걷힌다.
     sync_skills(
@@ -253,6 +260,32 @@ fn sync_lane_drops_unsafe_and_adds_header() {
         fs::read_to_string(sd.join("ok/SKILL.md")).unwrap(),
         "---\nname: ok\ndescription: \"Ok skill\"\n---\n# Ok skill\nx"
     );
+}
+
+/// 머리말 없는 스킬은 어느 턴에서든 머리말을 달고 깔린다 — codex 는 `name`·`description` 이 없는 SKILL.md 를 목록에서 뺀다.
+#[test]
+fn sync_adds_header_on_every_turn() {
+    let none: [Skill; 0] = [];
+    for drop_tool_grants in [false, true] {
+        let state = tmp();
+        let ws = tmp();
+        sync_skills(
+            &state,
+            &ws,
+            || Ok(vec![sk("plain", "# Plain: skill\nx")]),
+            SyncSkillsOpts {
+                drop_tool_grants,
+                builtins: Some(&none),
+            },
+        );
+        for h in [".claude/skills", ".agents/skills"] {
+            assert_eq!(
+                fs::read_to_string(ws.join(h).join("plain/SKILL.md")).unwrap(),
+                "---\nname: plain\ndescription: \"Plain: skill\"\n---\n# Plain: skill\nx",
+                "{h} drop_tool_grants={drop_tool_grants}"
+            );
+        }
+    }
 }
 
 #[test]

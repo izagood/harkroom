@@ -137,8 +137,8 @@ export function SidebarFind({ onOpenChannelDirectory }: {
     // 같은 사실을 적어 뒀다).
     const accountHits: Hit[] = Object.values(accounts)
       // 나 자신은 뺀다 — 나에게 DM 을 걸 일이 없고, 내 이름은 거의 모든 글자에 걸린다.
-      // 비활성 계정도 뺀다: 눌러도 대화가 되지 않는 줄은 결과가 아니라 소음이다.
-      .filter((a) => a.id !== meId && !a.disabled)
+      // 비활성·지운 계정도 뺀다: 눌러도 대화가 되지 않는 줄은 결과가 아니라 소음이다.
+      .filter((a) => a.id !== meId && !a.disabled && !a.deleted)
       .filter((a) => a.handle.toLowerCase().includes(q) || a.displayName.toLowerCase().includes(q))
       .sort((a, b) => a.handle.localeCompare(b.handle))
       .map((a) => ({ kind: a.kind === 'agent' ? ('agent' as const) : ('human' as const), id: a.id, account: a }));

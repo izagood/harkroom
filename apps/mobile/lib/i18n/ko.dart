@@ -2166,6 +2166,12 @@ class StringsKo implements Strings {
   String mergeCardTarget(String repo) => '머지 $repo';
 
   @override
+  String mergeCardExpiry(DateTime at) {
+    final h = at.hour % 12 == 0 ? 12 : at.hour % 12;
+    return '${at.month}월 ${at.day}일 ${at.hour < 12 ? '오전' : '오후'} $h:${at.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
   String get mergeCardPrompt => '권한을 줄까?';
 
   @override

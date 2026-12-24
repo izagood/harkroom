@@ -247,7 +247,7 @@ pub async fn gate(
         Err(err) => {
             eprintln!(
                 "front: min operator version gate read failed — claim let through ({})",
-                err.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&err)
             );
             None
         }
@@ -456,7 +456,7 @@ pub fn note(agent: &str, channel: &str, root: &str, operator: Option<&str>) {
             Ok(None) => {}
             Err(err) => eprintln!(
                 "front: thread home shadow read failed: {}",
-                err.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&err)
             ),
         }
     });

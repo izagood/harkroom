@@ -7,7 +7,7 @@
 //! `HARKROOM_METRICS_TOKEN`(`/metrics` 하나에만 통하는 스크레이프용 Bearer 토큰 — 비면 꺼짐, 계정 토큰은 그대로 통한다, `auth.rs`).
 //! `CLAIM_TOKEN_HASH`(호스팅 워크스페이스의 클레임 토큰 sha256 hex — 기동 때 `claim_token` 에 심는다, 틀린 형식이면 기동하지 않는다,
 //! `claim_seed.rs`).
-use harkroom_server::{claim_seed, migrate, routes, schema, write};
+use harkroom_server::{claim_seed, db_trace, migrate, routes, schema, write};
 use std::net::SocketAddr;
 
 #[tokio::main]
@@ -70,8 +70,9 @@ async fn main() {
 
     // 읽기 풀 — [`request_pool_options`]. outbox 리스너는 이 풀 밖의 전용 연결이다(`core::events::spawn_outbox_listener`).
     // 파드당 최대 연결은 [`request_pool_options`] 의 표를 본다(역할이 둘이라 한도도 역할마다 따로다).
-    let pool = request_pool_options(READ_POOL_CONNECTIONS)
-        .connect(&db)
+    db_trace::install();
+    let pool = db_trace::with_work(request_pool_options(READ_POOL_CONNECTIONS), "hk-read")
+        .connect_with(db_trace::options(&db, "hk-read").expect("database url"))
         .await
         .expect("database");
     let applied = schema::applied_migrations(&pool)
@@ -95,6 +96,16 @@ async fn main() {
         std::process::exit(1);
     }
     let write = open_write_pool().await;
+    // 잠금 대기·풀 고갈 감시 — 풀 밖의 전용 연결 하나(쓰기 역할). 풀이 바닥난 때에도 적으려고 따로 쥔다.
+    if let (Some(w), Ok(url)) = (&write, std::env::var("DATABASE_WRITE_URL")) {
+        tokio::spawn(db_trace::watch(
+            url,
+            vec![
+                ("read_pool_full", pool.clone()),
+                ("write_pool_full", w.clone()),
+            ],
+        ));
+    }
     require_wake(&pool, write.as_ref()).await;
     if let (Some(hash), false) = (&claim, claim_seeded) {
         seed_claim_with_write_pool(write.as_ref(), hash).await;
@@ -158,7 +169,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: operator core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -182,7 +193,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: cancel-down off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 true
             }
@@ -208,7 +219,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp inbox.read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -235,7 +246,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp pr.watch core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -262,7 +273,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp automation.propose core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -292,7 +303,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp automation.run core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -319,7 +330,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp grant.delegate core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -346,7 +357,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp bg.claim core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -367,7 +378,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp background memory writes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -394,7 +405,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp bg.complete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -422,7 +433,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp grant write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -449,7 +460,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: reaction core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -471,7 +482,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: section write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -493,7 +504,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: channel pref write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -521,7 +532,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account self core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -549,7 +560,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account handle core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -571,7 +582,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automations write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -593,7 +604,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation create core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -615,7 +626,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation approve core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -642,7 +653,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation run-now core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -666,7 +677,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation ingress issue core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -698,7 +709,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: automation hooks core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -719,7 +730,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation delete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -742,7 +753,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mandate line revoke core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -765,7 +776,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation patch core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -788,7 +799,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mandate end core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -811,7 +822,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: exec combo off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -837,7 +848,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: exec credential off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -858,7 +869,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: exec credential rename off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -891,7 +902,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: exec key enter off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -915,14 +926,14 @@ async fn main() {
                     Ok(m) => eprintln!("front: exec key agent drop off — missing privileges {m:?}"),
                     Err(e) => eprintln!(
                         "front: exec key agent drop off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     ),
                 }
             }
             Ok(m) => eprintln!("front: exec key remove off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: exec key remove off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -958,7 +969,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: exec key replace off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -974,7 +985,7 @@ async fn main() {
             Ok(m) => eprintln!("front: exec key guard off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: exec key guard off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -1005,7 +1016,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: exec line status off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -1027,7 +1038,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: connectors write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1049,7 +1060,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: connectors upsert core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1071,7 +1082,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: invites write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1093,7 +1104,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent config core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1136,7 +1147,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: keys/activity core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1158,7 +1169,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: auth light core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1181,7 +1192,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: secret grant give core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1212,7 +1223,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: secret writes core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1243,7 +1254,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: secret reveal core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1272,7 +1283,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent secret create core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1305,7 +1316,7 @@ async fn main() {
                                 Err(e) => {
                                     eprintln!(
                                         "front: agent exec credential resolve off — privilege check failed ({})",
-                                        e.as_database_error().map_or("io", |_| "db")
+                                        db_trace::kind(&e)
                                     );
                                     false
                                 }
@@ -1332,7 +1343,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent secret reveal core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1356,7 +1367,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent secret create/rotate core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -1377,7 +1388,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: secrets read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1398,7 +1409,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: settings rest core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1413,7 +1424,7 @@ async fn main() {
                 if let Err(e) = wl::refresh(&state.pool).await {
                     eprintln!(
                         "front: workspace limits — first read failed ({}), env until the next read",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                 }
                 wl::spawn_refresh(state.pool.clone());
@@ -1429,7 +1440,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: workspace limits from db off — privilege check failed ({}) (env only)",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1447,7 +1458,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: workspace limits write off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1469,7 +1480,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: settings projection write off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1502,7 +1513,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: thread models read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1522,7 +1533,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: thread results read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1541,7 +1552,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: channel files core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1560,7 +1571,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: thread plan read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1580,7 +1591,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: work read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1594,7 +1605,7 @@ async fn main() {
             Ok(m) => eprintln!("front: work cost off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: work cost off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -1611,7 +1622,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: misc reads core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1631,7 +1642,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: pins/scheduled write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1653,7 +1664,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: dm open core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1678,7 +1689,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: channel create/update core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1713,7 +1724,7 @@ async fn main() {
                 (Err(e), _) => {
                     eprintln!(
                         "front: channel delete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1747,7 +1758,7 @@ async fn main() {
             (Err(e), _) => {
                 eprintln!(
                     "front: attachment download core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -1779,7 +1790,7 @@ async fn main() {
             (Err(e), _) => {
                 eprintln!(
                     "front: avatar read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -1803,7 +1814,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: workspace icon core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -1832,7 +1843,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: avatar write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1874,7 +1885,7 @@ async fn main() {
                 (Err(e), _, _) => {
                     eprintln!(
                         "front: attachment upload core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1919,7 +1930,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: leak guard off (agent uploads and mcp admit closed) — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1942,7 +1953,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: channel team add core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1964,7 +1975,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: auto-mention/doc write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2002,7 +2013,7 @@ async fn main() {
                 (Err(e), _, _) | (_, Err(e), _) => {
                     eprintln!(
                         "front: attachment preview core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2024,7 +2035,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: channel read write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2046,7 +2057,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: pr-watches due core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2067,7 +2078,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: merge approval peek core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2087,7 +2098,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: grant decide core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2113,7 +2124,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: review verdicts off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2135,7 +2146,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: pr status checks core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2157,7 +2168,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge denial grant core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2179,7 +2190,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge results gate off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2213,7 +2224,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks deny off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2235,7 +2246,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks allow off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2257,7 +2268,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks card off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2280,7 +2291,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks mandate shadow off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -2303,7 +2314,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks mandate enforce off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -2325,7 +2336,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: api checks deny off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2347,7 +2358,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: api checks allow off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -2369,7 +2380,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: api checks card bump off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -2410,7 +2421,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: api checks secret off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2432,7 +2443,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge closed core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2452,7 +2463,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: link preview read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2471,7 +2482,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: collab read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2490,7 +2501,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent wakes read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2508,7 +2519,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: thread turns read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2528,7 +2539,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent grants read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2547,7 +2558,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent memory read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2567,7 +2578,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: auth password core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2591,7 +2602,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account reset code issue core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2613,7 +2624,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent invokers core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2635,7 +2646,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account role core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2657,7 +2668,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account grant give core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2679,7 +2690,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account grant revoke core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2703,7 +2714,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account reset code revoke core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2726,7 +2737,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account delete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2748,7 +2759,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent delete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2773,7 +2784,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent patch core write off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -2859,7 +2870,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent create core write off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -2879,7 +2890,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent memory audit read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2899,7 +2910,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account login ids core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2922,7 +2933,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: pickable models core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2944,7 +2955,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent harness set core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2966,7 +2977,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent harness model core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2988,7 +2999,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: step-up end core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3011,7 +3022,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: auth login core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3034,7 +3045,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: auth signup core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3057,7 +3068,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: password reset core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3079,7 +3090,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: step-up open core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3100,7 +3111,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: account grants read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -3129,7 +3140,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: saved messages core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3157,7 +3168,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: ask bundle add core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3179,7 +3190,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp delegation.close off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3211,7 +3222,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp inbox.poll version off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3238,7 +3249,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp inbox.poll lease off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3265,7 +3276,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp inbox.poll fold/stop-ack off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3293,7 +3304,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp memory writes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3315,7 +3326,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp memory body writes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3338,7 +3349,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent memory write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3360,7 +3371,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: memory cleanup settings off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -3380,7 +3391,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: background revert to TS — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -3415,7 +3426,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread note core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3437,7 +3448,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread decision writes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3459,7 +3470,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread fact writes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3481,7 +3492,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread continuation writes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3502,7 +3513,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread continuation unlink off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3530,7 +3541,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread title writes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3559,7 +3570,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread plan write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3578,7 +3589,7 @@ async fn main() {
             }
             Err(e) => eprintln!(
                 "front: plan step edit log off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -3595,7 +3606,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: ask card core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3685,7 +3696,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: command grant match core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3713,7 +3724,7 @@ async fn main() {
                 Err(err) => {
                     eprintln!(
                         "front: message post core off — privilege check failed ({})",
-                        err.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&err)
                     );
                     None
                 }
@@ -3739,7 +3750,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: implicit delegation core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -3764,7 +3775,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: mcp message.post core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -3786,7 +3797,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: channel members core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3808,7 +3819,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread model clear core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3849,7 +3860,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: permission non-owner approve core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3874,7 +3885,7 @@ async fn main() {
             Ok(m) => eprintln!("front: operator outdated notice off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: operator outdated notice off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -3915,7 +3926,7 @@ async fn main() {
                     Err(e) => {
                         eprintln!(
                             "front: switch trial off — privilege check failed ({})",
-                            e.as_database_error().map_or("io", |_| "db")
+                            db_trace::kind(&e)
                         );
                         None
                     }
@@ -3976,7 +3987,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge results write off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -4002,7 +4013,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks approval off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -4024,7 +4035,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: api results core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -4046,7 +4057,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: pr-watch status core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -4068,7 +4079,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread plan auto-off core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -4092,7 +4103,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp thread.plan.item auto core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -4120,7 +4131,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp obligation write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -4135,7 +4146,7 @@ async fn main() {
             Ok(m) => eprintln!("front: delegation paths off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: delegation paths off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -4148,7 +4159,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: chat lane privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -4173,7 +4184,7 @@ async fn main() {
             Ok(m) => eprintln!("front: message work_id off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: message work_id off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -4185,7 +4196,7 @@ async fn main() {
             Ok(m) => eprintln!("front: call reportTo off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: call reportTo off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -4197,7 +4208,7 @@ async fn main() {
             Ok(m) => eprintln!("front: delegation thread stamp off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: delegation thread stamp off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -4209,7 +4220,7 @@ async fn main() {
             Ok(m) => eprintln!("front: delegation thread shadow off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: delegation thread shadow off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -4221,7 +4232,7 @@ async fn main() {
             Ok(m) => eprintln!("front: call parent off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: call parent off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -4244,7 +4255,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp turn.wake core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -4276,7 +4287,7 @@ async fn main() {
                     Err(e) => {
                         eprintln!(
                             "front: mcp artifact.publish core off — privilege check failed ({})",
-                            e.as_database_error().map_or("io", |_| "db")
+                            db_trace::kind(&e)
                         );
                         false
                     }
@@ -4335,7 +4346,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp skill.propose core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -4362,7 +4373,7 @@ async fn main() {
                 Err(err) => {
                     eprintln!(
                         "front: message edit core off — privilege check failed ({})",
-                        err.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&err)
                     );
                     None
                 }
@@ -4389,7 +4400,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: message delete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -4411,7 +4422,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: inbox read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -4433,7 +4444,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: turn lease core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -4449,7 +4460,7 @@ async fn main() {
             Ok(m) => eprintln!("front: lease handover off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: lease handover off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             ),
         }
     }
@@ -4473,7 +4484,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: inbox thread core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -4503,7 +4514,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread model set core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -4529,7 +4540,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread credential routes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -4550,7 +4561,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent model-options core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -4579,7 +4590,7 @@ async fn main() {
                         Err(e) => {
                             eprintln!(
                                 "front: thread turns signal off — privilege check failed ({})",
-                                e.as_database_error().map_or("io", |_| "db")
+                                db_trace::kind(&e)
                             );
                             false
                         }
@@ -4592,10 +4603,7 @@ async fn main() {
         {
             Ok(l) => Some(l),
             Err(e) => {
-                eprintln!(
-                    "front: relay session copy off ({})",
-                    e.as_database_error().map_or("io", |_| "db")
-                );
+                eprintln!("front: relay session copy off ({})", db_trace::kind(&e));
                 None
             }
         },
@@ -6555,7 +6563,7 @@ async fn seed_claim_with_write_pool(write: Option<&sqlx::PgPool>, hash: &str) {
         Err(e) => {
             eprintln!(
                 "front: claim token NOT seeded — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             );
         }
     }
@@ -6582,15 +6590,19 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
         .ok()
         .filter(|u| !u.is_empty())?;
     // 인증 기록은 이 풀을 기다리지 않는다(`auth::record` 가 응답 뒤로 돌린다). P4a, security 가용성 권고.
-    let pool = match request_pool_options(WRITE_POOL_CONNECTIONS)
-        .connect(&url)
-        .await
+    let opts = db_trace::options(&url, "hk-write");
+    let pool = match async {
+        db_trace::with_work(request_pool_options(WRITE_POOL_CONNECTIONS), "hk-write")
+            .connect_with(opts?)
+            .await
+    }
+    .await
     {
         Ok(p) => p,
         Err(e) => {
             eprintln!(
                 "front: write pool off — connect failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             );
             return None;
         }
@@ -6623,7 +6635,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
         Err(e) => {
             eprintln!(
                 "front: write pool off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             );
             None
         }
@@ -6643,7 +6655,7 @@ async fn enable_work_cost(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: work cost write off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: work cost write off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
@@ -6683,7 +6695,7 @@ async fn enable_work_shadow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: work shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: work shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
@@ -6703,7 +6715,7 @@ async fn enable_path_wait(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: path wait shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: path wait shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
@@ -6726,7 +6738,7 @@ async fn enable_delegation_queue(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: delegation queue shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: delegation queue shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
@@ -7094,7 +7106,7 @@ async fn enable_loop_shadow(pool: &sqlx::PgPool) {
 /// 닫기 권한이 없으면 `shadow` 로 돈다. 켤 때 닫히지 않은 옛 뿌리 작업을 세어 한 줄 남긴다.
 async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
     use harkroom_server::core::turn_end_judge;
-    let db = |e: &sqlx::Error| e.as_database_error().map_or("io", |_| "db");
+    let db = |e: &sqlx::Error| db_trace::kind(e);
     match write::missing_in(
         pool,
         turn_end_judge::TURN_JUDGE_PRIVILEGES,
@@ -7201,7 +7213,7 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: device allow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: device allow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
@@ -7231,7 +7243,7 @@ async fn enable_gate_shadow(pool: &sqlx::PgPool) {
                     Err(e) => {
                         eprintln!(
                             "front: !!! device gate ON refused — privilege check failed ({}); staying shadow",
-                            e.as_database_error().map_or("io", |_| "db")
+                            db_trace::kind(&e)
                         );
                         false
                     }
@@ -7260,7 +7272,7 @@ async fn enable_gate_shadow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: gate shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: gate shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
@@ -7286,7 +7298,7 @@ async fn enable_secret_device(pool: &sqlx::PgPool) {
         Err(e) => {
             eprintln!(
                 "front: !!! secret device check OFF — privilege check failed ({}) (asked {want:?})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             );
             false
         }
@@ -7336,7 +7348,7 @@ async fn enable_thread_home(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: thread home shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: thread home shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
@@ -7356,7 +7368,7 @@ async fn enable_ledger_mandate(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: ledger mandate shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: ledger mandate shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
@@ -7393,7 +7405,7 @@ async fn require_wake(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
             Err(e) => {
                 eprintln!(
                     "front: refusing to start — wake privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 std::process::exit(1);
             }
@@ -7439,7 +7451,7 @@ async fn enable_objective(pool: &sqlx::PgPool) {
 /// 글 올리기는 그대로 돈다. `work` 고치기 권한이 있으면 글이 간 열린 작업의 시각도 고친다. 없으면 `shadow` 로 돈다.
 async fn enable_work_route(pool: &sqlx::PgPool) {
     use harkroom_server::core::{work, work_route};
-    let db = |e: &sqlx::Error| e.as_database_error().map_or("io", |_| "db");
+    let db = |e: &sqlx::Error| db_trace::kind(e);
     let seq = work::WORK_SEQUENCE_PRIVILEGES;
     match write::missing_in(pool, work_route::WORK_ROUTE_PRIVILEGES, seq).await {
         Ok(m) if m.is_empty() => {
@@ -7497,7 +7509,7 @@ async fn enable_memory_hybrid(
     embedder: Option<&std::sync::Arc<harkroom_server::embed::Embedder>>,
 ) {
     use harkroom_server::core::mem_hybrid as mh;
-    let db = |e: &sqlx::Error| e.as_database_error().map_or("io", |_| "db");
+    let db = |e: &sqlx::Error| db_trace::kind(e);
     if !mh::switch_on(std::env::var(mh::SWITCH_ENV).ok().as_deref()) {
         eprintln!("front: memory hybrid off ({} not on)", mh::SWITCH_ENV);
         return;
@@ -7643,10 +7655,14 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     // 풀 둘 — 문지기(잠금) 연결 전용 `gate` 와 sweep 이 쓰는 `pool`. 잠금 연결을 쥔 채 같은 풀에서 sweep 연결을 빌리면 루프가 겹칠 때
     // 풀이 바닥나 sweep 이 acquire 시한에 걸린다. gate 는 루프 수만큼(한 루프는 tick 하나에 잠금 연결 하나), pool 은 sweep 몫(wake 는
     // 한 건 트랜잭션 + 커밋 뒤 이벤트 = 2).
-    let open = |max: u32| loop_pool_options(max).connect(&url);
+    let open = async |max: u32, name: &'static str| {
+        db_trace::with_work(loop_pool_options(max), name)
+            .connect_with(db_trace::options(&url, name)?)
+            .await
+    };
     let (gate, pool) = match (
-        open(LOOP_GATE_CONNECTIONS).await,
-        open(LOOP_SWEEP_CONNECTIONS).await,
+        open(LOOP_GATE_CONNECTIONS, "hk-gate").await,
+        open(LOOP_SWEEP_CONNECTIONS, "hk-sweep").await,
     ) {
         (Ok(g), Ok(p)) => (g, p),
         _ => {
@@ -8047,7 +8063,7 @@ const WRITE_POOL_CONNECTIONS: u32 = 4;
 /// | 역할 | 몫 | 파드 1 | 파드 2 |
 /// |---|---|---|---|
 /// | 읽기(`DATABASE_URL`) | 읽기 풀 4 + core outbox 리스너 1 | 5 | 10 |
-/// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 16 + sweep 3 + 루프 outbox 리스너 1 | 24 | 48 |
+/// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 17 + sweep 3 + 루프 outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 26 | 52 |
 // 파드 2 대에서도 읽기 역할 한도(운영 12) 안 — 읽기 풀 + core 리스너 1. 늘리면 컴파일이 멈춘다.
 const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 1) <= 12);
 // 검색은 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·목록 읽기가 돈다(검색 지연이 로그인 확인까지 막은 12-04 사건).

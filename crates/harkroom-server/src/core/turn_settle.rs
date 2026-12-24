@@ -536,7 +536,7 @@ pub async fn settle_canceled_turn_before(
             // 값·id 를 남기지 않는다 — 종류만.
             eprintln!(
                 "front: relay cancel could not close delegations/wakes ({}; the stop signal was already sent)",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             Preempted::default()
         }

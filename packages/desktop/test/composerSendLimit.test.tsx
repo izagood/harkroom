@@ -126,6 +126,15 @@ describe('실패한 전송', () => {
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('보낼 수 없는 글');
   });
 
+  it('서버가 까닭을 숨긴 실패(internal)는 원문 대신 무엇이 안 됐는지 말한다 — 연결 탓으로 돌리지 않는다', async () => {
+    const onSend = vi.fn(() => Promise.reject(new ApiError(500, 'internal', 'internal error')));
+    render(<Composer onSend={onSend} scopeKey="c1" />);
+    fireEvent.keyDown(typeInto('서버가 넘어졌다'), { key: 'Enter' });
+    await act(async () => { await Promise.resolve(); });
+    const text = screen.getByTestId('send-error').textContent;
+    expect(text).toBe('메시지가 나가지 않았다 — 서버에서 문제가 생겼다. 잠시 뒤 다시 해 봐라.');
+  });
+
   it('사유를 못 받은 실패에도 침묵하지 않는다', async () => {
     const onSend = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
     render(<Composer onSend={onSend} scopeKey="c1" />);
@@ -169,6 +178,6 @@ describe('실패한 전송', () => {
     expect(screen.queryByTestId('send-error')).toBeNull();
 
     rerender(<Composer onSend={onSend} scopeKey="c1" />);
-    expect(screen.getByTestId('send-error').textContent).toBe('보관된 채널이다');
+    expect(screen.getByTestId('send-error').textContent).toBe('이 채널은 보관됐다 — 읽기 전용이다.');
   });
 });

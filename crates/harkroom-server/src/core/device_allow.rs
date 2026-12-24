@@ -188,7 +188,7 @@ pub fn sync(agent: Option<&str>) {
         if let Err(err) = sync_mode_with(pool, agent.as_deref(), manage_on()).await {
             eprintln!(
                 "front: device allow sync failed: {}",
-                err.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&err)
             );
         }
     });

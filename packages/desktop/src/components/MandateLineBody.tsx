@@ -57,7 +57,7 @@ export function bodyForLineCard(body: string, meta: Record<string, unknown> | un
   if (!meta || !meta.ask) return body;
   const shown = withoutBoxLines(body, meta);
   // 머지 카드의 서버 글은 앱 언어로 — 뺄 줄을 원문으로 찾은 **뒤에** 바꾼다.
-  return t && isMergeCard(meta) ? mergeBodyText(shown, t) : shown;
+  return t && isMergeCard(meta) ? mergeBodyText(shown, meta, t) : shown;
 }
 
 function withoutBoxLines(body: string, meta: Record<string, unknown>): string {
@@ -80,7 +80,7 @@ function withoutBoxLines(body: string, meta: Record<string, unknown>): string {
 export function cardContextText(root: MessageRow, t: Translate): string {
   const lines = bodyForLineCard(root.body, root.meta).split('\n').map((l) => l.trim()).filter(Boolean);
   if (lines[0]?.startsWith('권한 요청 ·')) lines.shift();
-  return (isMergeCard(root.meta) ? lines.map((l) => mergeBodyLine(l, t)) : lines).join('\n');
+  return (isMergeCard(root.meta) ? lines.map((l) => mergeBodyLine(l, root.meta, t)) : lines).join('\n');
 }
 
 /** 원본 권한 카드 → 다른 자리에서 그릴 재료. 줄이 없는 옛 카드는 null(옛 카드는 하루 안에 끝나고 원 스레드에서 정한다). */

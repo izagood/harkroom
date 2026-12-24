@@ -270,13 +270,13 @@ pub async fn delete_agent(
             if let Err(e) = emit_event(&mut conn, &ev).await {
                 eprintln!(
                     "front: avatar.changed event failed: {}",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
             }
         }
         Err(e) => eprintln!(
             "front: avatar.changed event failed: {}",
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         ),
     }
     let ip = crate::writes_settings::ip_of(&parts, &st.trust);

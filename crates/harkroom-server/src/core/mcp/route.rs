@@ -880,6 +880,9 @@ pub async fn serve_pre(
         .unwrap_or(serde_json::Value::Null);
     // 앞부분(leakGuard·회차 허용 목록)은 Rust 가 한다. 거절이면 TS 에 묻지 않고 답한다(TS 가 다시 기록하지 않게).
     // DB 에 닿지 못한 것은 「다시 불러라」(`temporarily_unavailable`)로 답한다 — 넘기면 「인자를 고쳐라」(`unsupported_call`)가 된다.
+    if let Some(spec) = super::find(name) {
+        crate::db_trace::set_tool(spec.name);
+    }
     match pre_admit_retry(pre, headers, name, &args).await {
         Ok(Some(text)) => {
             return Some(super::respond::sse(

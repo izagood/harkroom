@@ -155,7 +155,7 @@ pub fn spawn_refresh(pool: PgPool) -> tokio::task::JoinHandle<()> {
             if let Err(e) = refresh(&pool).await {
                 eprintln!(
                     "loop workspace.limits: refresh failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
             }
         }

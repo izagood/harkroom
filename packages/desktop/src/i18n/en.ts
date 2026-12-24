@@ -3040,6 +3040,8 @@ export const en = {
    * 이 문구가 서는 것은 사유를 못 받았을 때뿐이다 — 연결이 끊겼거나 응답이 오류 봉투가
    * 아닐 때다. 그래서 원인을 단정하지 않는다.
    */
+  /** 서버가 실패를 알렸을 때의 「무엇이」 — 연결 탓이 아니므로 연결을 확인하라고 하지 않는다. */
+  'composer.send.notSent': 'The message was not sent',
   'composer.send.failed': 'The message was not sent — check your connection and try again',
   /** 상한을 넘긴 채 누른 사람에게. 무엇을 하면 되는지까지 말한다. */
   'composer.send.tooLong': 'Too long by {over} characters — the limit is {max}',
@@ -3893,7 +3895,7 @@ export const en = {
   'mergeCard.blocked.causeNotHuman': "Merging PR #{number} was blocked because a person didn't start this turn (cause_not_human)",
   'mergeCard.blocked.ciNotGreen': "Merging PR #{number} was blocked because CI isn't green (ci_not_green)",
   'mergeCard.blocked.noMandateLine': "Merging PR #{number} was blocked because the mandate has no matching merge line (no_mandate_line)",
-  'mergeCard.blocked.notGranted': "Merging PR #{number} was blocked: no permission yet (not_granted)",
+  'mergeCard.blocked.notGranted': "Merging PR #{number} was blocked because the agent doesn't have permission yet (not_granted)",
   'cardUi.status.grantedOnce': 'Allowed just this once',
   'cardUi.status.viaChat': 'in chat {time}',
   'cardUi.status.answeredText': 'Answered in text',
@@ -4654,6 +4656,9 @@ export const en = {
   'channel.header.searchTitle': 'Search this channel (⌘K searches everything)',
 
   'channel.pane.archived': 'This channel is archived',
+  /** 입력칸의 빈 글. `{target}` 은 `#채널`, `…Dm` 은 상대 이름 — 한국어 조사(에·에게)가 갈려 키가 둘이다. */
+  'channel.pane.composerPlaceholder': 'Message {target}',
+  'channel.pane.composerPlaceholderDm': 'Message {target}',
   'channel.pane.jumpToBottom': 'Latest messages',
   'channel.pane.jumpNew': 'New messages · {count}',
   'channel.pane.jumpAria': 'Jump to latest messages',
@@ -4954,6 +4959,7 @@ export const en = {
   'connect.gate.nameTaken': 'That name is already taken. Try another.',
   'connect.gate.atCapacity': 'The service is at capacity right now. Try again later.',
   'connect.gate.unreachableShort': 'Could not reach the provisioning service',
+  'connect.wrongCredentials': 'Wrong login ID or password.',
   'connect.serverUnreachable': 'Could not reach the server',
   'connect.title.create': 'Create a community',
   'connect.title.add': 'Sign in to another community',
@@ -5394,6 +5400,11 @@ export const en = {
   // 서버 오류 code → 사전(i18n P5 ②b, lib/errorText.ts). 뜻이 code 하나로 정해지는 것만 — not_found·forbidden·bad_request
   // 처럼 자리마다 뜻이 다른 code 는 넣지 않는다(서버 원문이 「무엇이」 를 말한다).
   'apiError.generic': 'The request did not go through.',
+  /** 서버가 까닭을 숨긴 실패(500). `{what}` 은 부른 자리가 아는 「무엇이 안 됐나」다. */
+  'apiError.internal': 'Something went wrong on the server. Try again in a moment.',
+  'apiError.internalWith': '{what} — something went wrong on the server. Try again in a moment.',
+  'apiError.invalid_invite': 'That invite token is wrong or already used.',
+  'apiError.already_bootstrapped': 'This workspace already has a person\'s account.',
   'apiError.handle_taken': 'That handle is already taken.',
   'apiError.name_taken': 'That name is already taken.',
   'apiError.channel_archived': 'This channel is archived — it\'s read-only.',
@@ -5573,7 +5584,7 @@ export const en = {
   'rail.community.add': 'Add community',
   'rail.community.manage': 'Manage communities…',
   /** 타일 이름 뒤에 다른 커뮤니티의 수를 붙인다 — `{tile}` 은 위 `rail.community.tile` 문장이다. */
-  'rail.community.tileOthers': '{tile}, {count} waiting for you in other communities',
+  'rail.community.tileOthers': { one: '{tile}, {count} unread mention or DM in other communities', other: '{tile}, {count} unread mentions and DMs in other communities' },
   'rail.me.menu': 'Your account menu',
   'rail.me.menuFor': '{handle} — your account menu',
   'rail.me.profile': 'Your profile',
@@ -5583,15 +5594,8 @@ export const en = {
   'rail.nav.label': 'Main navigation',
   /** 이름 뒤에 붙는 조각 — `{name}` 은 칸 이름(`Home`·`Saved`)이다. */
   'rail.cell.withCount': '{name} — {count}',
-  /**
-   * **안 읽음이 아니라 나를 막는 것**만 센다(문서).
-   *
-   * **복수형이 아니다.** `1 waiting for you` 와 `2 waiting for you` 가 같은 글자다 —
-   * `waiting` 은 여기서 분사이지 세는 명사가 아니라 영어도 안 갈린다(`composer.schedule
-   * .summary` 의 `{count} scheduled` 가 같은 판단이고, 그 옆의 `{count} attachment(s)` 가
-   * 갈리는 것은 **명사를 세기 때문**이다).
-   */
-  'rail.cell.blocking': '{count} waiting for you',
+  /** 실제로 세는 것(`unreadMentionCount`)을 말한다 — 안 읽은 멘션·DM. 「나를 기다리는 것」은 My turn 배지의 말이다. */
+  'rail.cell.unreadMentions': { one: '{count} unread mention or DM', other: '{count} unread mentions and DMs' },
   /** 배지로 안 그리고 이름에만 싣는 수치다. 위와 같은 이유로 복수형이 아니다. */
   'rail.cell.saved': '{count} saved',
   /**
@@ -5761,23 +5765,6 @@ export const en = {
   'agents.harnessModels.effort': "{harness} default effort",
   'agents.harnessModels.save': "Save",
   'agents.harnessModels.saveFailed': "Couldn’t save: {reason}",
-  'agents.pickable.heading': "Models other agents can pick",
-  'agents.pickable.note': "When another agent calls this one, it can pick the model and effort for that thread only from this list. Empty means it can’t pick. Models people set on a thread aren’t limited by this list.",
-  'agents.pickable.loading': "Loading…",
-  'agents.pickable.loadFailed': "Couldn’t load the list. Saving would overwrite it, so reopen this page first.",
-  'agents.pickable.empty': "None yet — other agents can’t pick this agent’s model.",
-  'agents.pickable.effortLabel': "Allow effort {effort} for {model}",
-  'agents.pickable.noEffort': "effort can’t be picked (uses the setting)",
-  'agents.pickable.remove': "Remove {model}",
-  'agents.pickable.removeShort': "Remove",
-  'agents.pickable.add': "Add",
-  'agents.pickable.save': "Save list",
-  'agents.pickable.saveFailed': "Couldn’t save: {reason}",
-  'agents.pickable.outsideTitle': "Agent picks outside the list",
-  'agents.pickable.outsideAsk': "{n} threads still have an agent-picked model outside this list, and keep running on it. Clear them? (Models set by people are left alone.)",
-  'agents.pickable.keep': "Keep them",
-  'agents.pickable.clear': "Clear",
-  'agents.pickable.cleared': "Cleared the agent pick in {n} threads. They use the default from the next turn.",
   'agents.scope.heading': 'Who can call it, what it holds',
   'agents.scope.summaryInvokers': '{count} on the list',
   'agents.scope.summaryDelegates': '{count} delegate callers',

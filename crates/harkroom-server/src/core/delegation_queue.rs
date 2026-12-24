@@ -167,7 +167,7 @@ pub async fn peek(mode: Mode, thread_root_id: &str, delegate_id: &str, lead_id: 
         Ok(Err(e)) => {
             eprintln!(
                 "front: delegation queue shadow read failed: {}",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             Vec::new()
         }

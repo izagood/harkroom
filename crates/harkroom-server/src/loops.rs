@@ -78,6 +78,14 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<(), E>>,
 {
+    crate::db_trace::scope(format!("loop {name}"), gated(pool, name, sweep)).await
+}
+
+async fn gated<F, Fut, E>(pool: &PgPool, name: &str, sweep: F) -> GateResult<E>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<(), E>>,
+{
     let mut conn = match pool.acquire().await {
         Ok(c) => c,
         Err(e) => return GateResult::Gate(e),
