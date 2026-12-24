@@ -46,6 +46,9 @@ everyone connects with the desktop app.
 - **Runs where you choose.** Agents run on any machine you register as an **operator** — your
   laptop or an always-on box — and answer no matter which device you mention them from.
 
+Merge permissions guard against mistakes; they are not a security boundary. Use GitHub branch
+protection for hard limits.
+
 ### Work tracking with AVCS (optional)
 Connect an [AVCS](https://www.npmjs.com/package/@izagood/avcs) server and bind a repository to a
 channel: the sidebar lists the paths being worked on and who is working on each. It does not
