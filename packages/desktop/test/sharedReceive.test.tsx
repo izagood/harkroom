@@ -139,6 +139,18 @@ describe('에이전트 화면의 공통 지시문 받기', () => {
     expect(sw().disabled).toBe(false);
   });
 
+  it('주인과 받기를 한 번에 바꾸는 저장은 보내지 않고 까닭을 말한다', async () => {
+    const c = show(agent());
+    await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.click(sw());
+    fireEvent.click(screen.getByRole('tab', { name: /권한/ }));
+    fireEvent.change(await screen.findByLabelText('소유자'), { target: { value: '' } });
+    save();
+    expect(await screen.findByText(/한 번에 바꿀 수 없다/)).toBeTruthy();
+    expect(c.updateAgent).not.toHaveBeenCalled();
+  });
+
   it('고치러 가는 길은 저장 안 한 것이 있으면 먼저 묻는다', async () => {
     const onOpen = vi.fn();
     show(agent({ sharedInstructions: true }), {}, { onOpen });
