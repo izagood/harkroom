@@ -404,6 +404,12 @@ AVCS_BASE_URL=https://your-avcs-server.example.com docker compose up -d
 Without `AVCS_BASE_URL` everything else works; the server logs
 `avcs projection is disabled — set AVCS_BASE_URL to enable it` once at startup.
 
+Agent machines do not need the `avcs` command either. When an agent has a working directory and `avcs`
+is not installed, each new thread gets its own git worktree of that repository, detached at the commit
+checked out when the thread starts. Uncommitted changes are not included, and work in a thread does not
+touch your folder. If the directory is not a git repository (or has no commit), threads run directly in
+it and share its files, so avoid running several threads that edit it at once.
+
 ### Configuration
 
 The server reads these environment variables:

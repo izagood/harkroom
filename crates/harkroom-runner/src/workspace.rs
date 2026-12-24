@@ -5,6 +5,8 @@
 //! - 정의에 `workingDir` 가 없으면 `<뿌리>/<이름>` 을 만들어 쓴다. 있으면 avcs 워크스페이스를 그 자리에 투영한다
 //!   (`avcs workspace project <이름> --out <폴더>`, cwd = 저장소). 이미 있는 폴더면 다시 부르지 않는다. 저장소가 avcs 가 아니면
 //!   (`not an AVCS repo`) 격리 없이 저장소 폴더를 쓴다. 그 밖의 실패·폴더 자리에 파일이 있는 경우는 오류다.
+//! - avcs 가 이 기기에 없으면(README: 선택 사항) 스레드마다 그 저장소의 git worktree `<뿌리>/<이름>-git` 을 쓴다. git 으로 나눌 수
+//!   없는 폴더면 지정한 폴더를 그대로 쓴다([`crate::workspace_git`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -64,13 +66,29 @@ pub fn resolve_workspace_dir(
         }
         Err(_) => {}
     }
+    let repo_dir = Path::new(repo);
+    let git_dir = base.join(format!("{name}-git"));
+    // avcs 없이 시작한 스레드는 나중에 avcs 를 깔아도 하던 폴더에서 잇는다.
+    if git_dir.is_dir() {
+        return without_avcs(repo_dir, base, &name, &git_dir);
+    }
     let out = dir.to_string_lossy().into_owned();
-    let (code, stderr) = exec(
+    let ran = exec(
         "avcs",
         &["workspace", "project", &name, "--out", &out],
-        Path::new(repo),
-    )
-    .map_err(|e| format!("avcs 를 부르지 못했다: {e}"))?;
+        repo_dir,
+    );
+    let (code, stderr) = match ran {
+        Ok(r) => r,
+        // cwd 가 없어도 같은 NotFound 가 온다 — 폴더가 있을 때만 「avcs 가 없다」로 읽는다.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !repo_dir.is_dir() {
+                return Err(format!("지정한 작업 폴더가 없다: {repo}"));
+            }
+            return without_avcs(repo_dir, base, &name, &git_dir);
+        }
+        Err(e) => return Err(format!("avcs 를 부르지 못했다: {e}")),
+    };
     if code == 0 {
         return Ok(dir);
     }
@@ -79,6 +97,32 @@ pub fn resolve_workspace_dir(
         return Ok(PathBuf::from(repo));
     }
     Err(format!("avcs workspace project 실패: {stderr}"))
+}
+
+/// avcs 가 없는 기기의 작업 폴더.
+fn without_avcs(repo: &Path, base: &Path, name: &str, git_dir: &Path) -> Result<PathBuf, String> {
+    use crate::workspace_git::{Made, keep_settings, thread_worktree};
+    match thread_worktree(repo, git_dir)? {
+        Made::Dir(d) => Ok(d),
+        Made::NotIsolable => {
+            eprintln!(
+                "[workspace] avcs 가 없고 {} 는 git 으로 나눌 수 없다 — 격리 없이 그 폴더를 쓴다(스레드끼리 같은 파일을 본다)",
+                repo.display()
+            );
+            let keep = base
+                .parent()
+                .unwrap_or(base)
+                .join("kept-claude-settings")
+                .join(name);
+            keep_settings(repo, &keep)?;
+            Ok(repo.to_path_buf())
+        }
+    }
+}
+
+/// `cmd` 가 PATH 어딘가에 파일로 있는가.
+fn on_path(cmd: &str, path: Option<&std::ffi::OsStr>) -> bool {
+    path.is_some_and(|p| std::env::split_paths(p).any(|d| d.join(cmd).is_file()))
 }
 
 /// 턴 키 → 그 턴이 **실제로 쓰는** 작업 폴더. 멘션 부품을 지을 때 적고(`RunnerMaker::call_inputs`), 같은 프로세스의 다른 자리
@@ -103,7 +147,18 @@ pub fn exec_command(cmd: &str, args: &[&str], cwd: &Path) -> std::io::Result<(i3
     let o = std::process::Command::new(cmd)
         .args(args)
         .current_dir(cwd)
-        .output()?;
+        .output()
+        .map_err(|e| {
+            // 깔려 있는데 못 뜬 것(셰뱅의 실행기가 없음 등)도 NotFound 로 온다 — 「없다」와 가른다.
+            if e.kind() == std::io::ErrorKind::NotFound
+                && cwd.is_dir()
+                && on_path(cmd, std::env::var_os("PATH").as_deref())
+            {
+                std::io::Error::other(format!("{cmd} 가 있지만 실행하지 못했다: {e}"))
+            } else {
+                e
+            }
+        })?;
     Ok((
         o.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&o.stderr).into_owned(),
