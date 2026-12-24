@@ -615,6 +615,15 @@ pub async fn issue_gated(
         .await?;
     // W1 — 원인 글 깨움 행에 찍힌 위임 id 가 하나뿐이면 임대로 옮긴다(찍기만, 읽는 곳은 W2). 실패해도 임대는 나간다(저장점).
     super::delegation_thread::copy_to_lease(&mut tx, &lease_id, agent_id, cause_message_id).await;
+    // 시킨 사람 잇기 그림자 — 새 값을 옆 칸에 적기만 한다(읽는 판정 없음). 실패해도 임대는 나간다(저장점).
+    let principal_shadow = super::principal_shadow::stamp_lease(
+        &mut tx,
+        &lease_id,
+        agent_id,
+        cause_message_id,
+        principal_id.as_deref(),
+    )
+    .await;
     // X3a(D10) — 이 턴의 자격 줄을 여기서 한 번 고르고 같은 tx 에서 임대에 적는다. 고르기가 실패해도 임대는 나간다(저장점).
     let pick = if super::lease_pick::lease_pick_enabled() {
         Some(Box::new(
@@ -664,6 +673,16 @@ pub async fn issue_gated(
         value: Some(round_div(now_ms - inbox_ms, 1000).max(0)),
         detail: Some(serde_json::json!({ "reissue": reissue.is_some(), "rewake": rewake })),
     });
+    // 시킨 사람 잇기 그림자 측정 — 새 값이 지금 값과 달랐나. 기록만.
+    if let Some(n) = principal_shadow {
+        super::measure::record(super::measure::principal_shadow_event(
+            agent_id,
+            (&channel_id, &thread_root_id),
+            &lease_id,
+            n.branch,
+            n.differs,
+        ));
+    }
     // V10a 측정 — 이 에이전트의 살아 있는 임대 수(병렬). 커밋 뒤 요청 밖에서 읽고 적는다.
     super::measure::turn_parallel(agent_id, &channel_id, &thread_root_id, &lease_id);
     Ok(Issue::Ok(Issued {

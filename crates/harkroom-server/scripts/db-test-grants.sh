@@ -315,6 +315,7 @@ TESTS=(
   delegation_queue
   delegation_same_step
   delegation_thread
+  principal_shadow
   delegation_shadow
   delegation_on
   delegation_close_by_id

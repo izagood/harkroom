@@ -125,6 +125,29 @@ pub const KIND_CLAIM_OTHER_OPERATOR: &str = "claim.other_operator";
 /// `told`(밀려난 기기가 늘리기를 물어 「넘어갔다」고 답함, `ref_id` 는 옛 임대). `held`·`told` 는 같은 열쇠마다 1분에 한 번.
 pub const KIND_LEASE_HANDOVER: &str = "lease.handover";
 
+/// 시킨 사람(principal) 잇기 그림자 — 임대 하나에 한 줄. `detail.branch`(`same`·`ask`·`wake`·`loop`·`followup`) ·
+/// `detail.differs`(새 값이 지금 값과 다른가), `value` 는 다르면 1·같으면 0, `ref_id` 는 임대. 판정에는 쓰지 않는다.
+pub const KIND_PRINCIPAL_SHADOW: &str = "principal.shadow";
+
+/// 시킨 사람 잇기 그림자 한 줄(순수).
+pub fn principal_shadow_event(
+    agent_id: &str,
+    place: (&str, &str),
+    lease_id: &str,
+    branch: &'static str,
+    differs: bool,
+) -> Event {
+    Event {
+        kind: KIND_PRINCIPAL_SHADOW,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(place.0.to_owned()),
+        thread_root_id: Some(place.1.to_owned()),
+        ref_id: Some(lease_id.to_owned()),
+        value: Some(i64::from(differs)),
+        detail: Some(json!({ "branch": branch, "differs": differs })),
+    }
+}
+
 /// 줄의 주인이 아닌 오퍼레이터의 하트비트 한 줄(순수).
 pub fn claim_other_operator_event(
     agent_id: &str,
