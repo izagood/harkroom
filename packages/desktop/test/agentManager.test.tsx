@@ -204,9 +204,9 @@ describe('AgentsSettings', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect((screen.getByLabelText('멘션 권한') as HTMLSelectElement).value).toBe('auto');
+    expect((screen.getByLabelText('도구 쓰기') as HTMLSelectElement).value).toBe('auto');
 
-    fireEvent.change(screen.getByLabelText('멘션 권한'), { target: { value: 'readonly' } });
+    fireEvent.change(screen.getByLabelText('도구 쓰기'), { target: { value: 'readonly' } });
     fireEvent.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
@@ -220,7 +220,7 @@ describe('AgentsSettings', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect((screen.getByLabelText('멘션 권한') as HTMLSelectElement).value).toBe('readonly');
+    expect((screen.getByLabelText('도구 쓰기') as HTMLSelectElement).value).toBe('readonly');
   });
 
   describe('PAT management — 옛 러너 토큰 정리 자리(발급은 닫혔다)', () => {
@@ -379,7 +379,7 @@ describe('AgentsSettings', () => {
 
       // Task 15-2: 소유자는 카드가 아니라 **상세**가 말한다 — 먼저 고른다.
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-      expect((await screen.findByLabelText('소유자') as HTMLSelectElement).value).toBe('');
+      expect((await screen.findByLabelText('책임자') as HTMLSelectElement).value).toBe('');
     });
 
     // 소유자 id 는 있는데 디렉터리에 그 계정이 없으면 "모른다" 다. 빈 칸으로 그리면
@@ -390,7 +390,7 @@ describe('AgentsSettings', () => {
 
       // Task 15-2: 소유자는 카드가 아니라 **상세**가 말한다 — 먼저 고른다.
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-      const owner = await screen.findByLabelText('소유자') as HTMLSelectElement;
+      const owner = await screen.findByLabelText('책임자') as HTMLSelectElement;
       expect(owner.value).toBe('ghost-account');
       expect(owner.selectedOptions[0]!.textContent).toBe('알 수 없는 계정');
     });
@@ -401,8 +401,8 @@ describe('AgentsSettings', () => {
       render(<AgentsSettings />);
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-      expect(screen.queryByLabelText('소유자')).toBeNull();
-      expect(await screen.findByText(/소유자: @alice/)).toBeTruthy();
+      expect(screen.queryByLabelText('책임자')).toBeNull();
+      expect(await screen.findByText(/책임자: @alice/)).toBeTruthy();
     });
 
     it('shows owner control for admin', async () => {
@@ -411,7 +411,7 @@ describe('AgentsSettings', () => {
       render(<AgentsSettings />);
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-      expect(await screen.findByLabelText('소유자')).toBeTruthy();
+      expect(await screen.findByLabelText('책임자')).toBeTruthy();
     });
 
     it('sends ownerAccountId when admin selects an owner', async () => {
@@ -420,7 +420,7 @@ describe('AgentsSettings', () => {
       render(<AgentsSettings />);
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-      fireEvent.change(screen.getByLabelText('소유자'), { target: { value: 'u2' } });
+      fireEvent.change(screen.getByLabelText('책임자'), { target: { value: 'u2' } });
       fireEvent.click(screen.getByRole('button', { name: '저장' }));
 
       await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
@@ -433,7 +433,7 @@ describe('AgentsSettings', () => {
       render(<AgentsSettings />);
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-      fireEvent.change(screen.getByLabelText('소유자'), { target: { value: '' } });
+      fireEvent.change(screen.getByLabelText('책임자'), { target: { value: '' } });
       fireEvent.click(screen.getByRole('button', { name: '저장' }));
 
       await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
@@ -446,7 +446,7 @@ describe('AgentsSettings', () => {
       render(<AgentsSettings />);
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-      const ownerSelect = await screen.findByLabelText('소유자');
+      const ownerSelect = await screen.findByLabelText('책임자');
       const options = ownerSelect.querySelectorAll('option');
       const optionTexts = [...options].map((o) => o.textContent);
 
@@ -674,11 +674,11 @@ describe('상세는 세 묶음, 저장은 한 쌍 (Task 15-3)', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
     fireEvent.click(screen.getByTestId('agent-tab-run'));
-    fireEvent.change(await screen.findByLabelText('작업 디렉터리'), { target: { value: '/other' } });
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
 
     fireEvent.click(screen.getByTestId('agent-tab-memory'));
     fireEvent.click(screen.getByTestId('agent-tab-run'));
-    expect((screen.getByLabelText('작업 디렉터리') as HTMLInputElement).value).toBe('/other');
+    expect((screen.getByLabelText('작업 폴더') as HTMLInputElement).value).toBe('/other');
   });
 
   it('새 에이전트 만들기에는 탭이 없다 (A2)', async () => {
@@ -706,12 +706,12 @@ describe('상세는 세 묶음, 저장은 한 쌍 (Task 15-3)', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    const dir = await screen.findByLabelText('작업 디렉터리');
+    const dir = await screen.findByLabelText('작업 폴더');
     fireEvent.change(dir, { target: { value: '/other' } });
     expect((dir as HTMLInputElement).value).toBe('/other');
 
     fireEvent.click(await screen.findByRole('button', { name: '되돌리기' }));
-    expect((screen.getByLabelText('작업 디렉터리') as HTMLInputElement).value).toBe('/repo');
+    expect((screen.getByLabelText('작업 폴더') as HTMLInputElement).value).toBe('/repo');
     // 되돌린 뒤에는 다시 사라진다 — 고친 것이 없으므로.
     expect(screen.queryByRole('button', { name: '되돌리기' })).toBeNull();
   });
@@ -918,7 +918,7 @@ describe('저장 바 (A3)', () => {
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
     expect(screen.queryByTestId('agent-save-bar')).toBeNull();
 
-    fireEvent.change(await screen.findByLabelText('작업 디렉터리'), { target: { value: '/other' } });
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
     expect(screen.getByTestId('agent-save-count').textContent).toBe('1개 바뀜');
     fireEvent.change(screen.getByLabelText('에이전트 지시문'), { target: { value: '고친 지시문' } });
     expect(screen.getByTestId('agent-save-count').textContent).toBe('2개 바뀜');
@@ -932,10 +932,10 @@ describe('저장 바 (A3)', () => {
     fakeController([agent('rusalka', { workingDir: '/repo' })]);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-    fireEvent.change(await screen.findByLabelText('작업 디렉터리'), { target: { value: '/other' } });
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
 
     fireEvent.click(screen.getByRole('button', { name: '되돌리기' }));
-    expect((screen.getByLabelText('작업 디렉터리') as HTMLInputElement).value).toBe('/repo');
+    expect((screen.getByLabelText('작업 폴더') as HTMLInputElement).value).toBe('/repo');
     expect(screen.queryByTestId('agent-save-bar')).toBeNull();
   });
 
@@ -943,12 +943,12 @@ describe('저장 바 (A3)', () => {
     fakeController([agent('rusalka', { workingDir: '/repo' })]);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-    fireEvent.change(await screen.findByLabelText('작업 디렉터리'), { target: { value: '/other' } });
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
 
     fireEvent.click(screen.getByTestId('agent-back'));
     fireEvent.click(await screen.findByRole('button', { name: '계속 고치기' }));
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect((screen.getByLabelText('작업 디렉터리') as HTMLInputElement).value).toBe('/other');
+    expect((screen.getByLabelText('작업 폴더') as HTMLInputElement).value).toBe('/other');
 
     fireEvent.click(screen.getByTestId('agent-back'));
     fireEvent.click(await screen.findByRole('button', { name: '버리고 나가기' }));
@@ -972,7 +972,7 @@ describe('저장 바 (A3)', () => {
     guardedLeave(go);
     expect(go).toHaveBeenCalledTimes(1);
 
-    fireEvent.change(await screen.findByLabelText('작업 디렉터리'), { target: { value: '/other' } });
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
     const go2 = vi.fn();
     act(() => guardedLeave(go2));
     expect(go2).not.toHaveBeenCalled();
@@ -986,7 +986,7 @@ describe('저장 바 (A3)', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
     fireEvent.click(screen.getByTestId('agent-tab-permissions'));
-    fireEvent.change(await screen.findByLabelText('작업 디렉터리'), { target: { value: '/other' } });
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
 
     fireEvent.click(screen.getByTestId('agent-tab-profile'));
     fireEvent.click(screen.getByRole('button', { name: '저장' }));
@@ -1018,7 +1018,7 @@ describe('저장 바 (A3)', () => {
     const c = fakeController([agent('rusalka', { workingDir: '/repo' })]);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-    fireEvent.change(await screen.findByLabelText('작업 디렉터리'), { target: { value: '/other' } });
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
 
     c.updateAgent.mockImplementationOnce(async () => { throw new Error('끊겼다'); });
     fireEvent.click(screen.getByTestId('agent-back'));
@@ -1037,12 +1037,12 @@ describe('저장 바 (A3)', () => {
   it('다른 화면이 targetId 로 다른 에이전트를 열어도 저장 안 한 초안을 묻는다 (security n2)', async () => {
     fakeController([agent('rusalka', { workingDir: '/repo' }), agent('fizz')]);
     const { rerender } = render(<AgentsSettings targetId="id-rusalka" />);
-    fireEvent.change(await screen.findByLabelText('작업 디렉터리'), { target: { value: '/other' } });
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
 
     rerender(<AgentsSettings targetId="id-fizz" />);
     fireEvent.click(await screen.findByRole('button', { name: '계속 고치기' }));
     expect(screen.getByRole('heading', { name: /@rusalka/ })).toBeTruthy();
-    expect((screen.getByLabelText('작업 디렉터리') as HTMLInputElement).value).toBe('/other');
+    expect((screen.getByLabelText('작업 폴더') as HTMLInputElement).value).toBe('/other');
   });
 
   it('바로 걸리는 칸에는 「바로 적용」 표지가 선다', async () => {

@@ -74,7 +74,7 @@ describe('에이전트 배정', () => {
     (await screen.findByRole('button', { name: /alpha/ })).click();
     fireEvent.click(await screen.findByTestId('agent-tab-run'));
     await waitFor(() => expect(screen.getByTestId('agent-assignment-current').textContent).toContain('gpu-box'));
-    fireEvent.click(screen.getByRole('button', { name: '배정 해제' }));
+    fireEvent.click(screen.getByRole('button', { name: '배정 풀기' }));
     await waitFor(() => expect(c.unassignAgent).toHaveBeenCalledWith(AGENT_ID));
   });
 

@@ -916,18 +916,6 @@ describe('에이전트 설정 — 옮기면서 사실을 잃지 않는다', () =
       expect(ko[key], `ko.${key}`).toContain(word);
     }
   });
-
-  /**
-   * **저장·전송용 값은 라벨에 그대로 선다.** `auto`/`readonly` 는 API·설정 파일에도
-   * 나오는 값이라, 라벨이 그 값을 앞에 세우는 것이 두 언어 모두의 규약이다
-   * (`sidebar.notify` 가 `all`/`mentions`/`none` 을 안 옮긴 것과 같다).
-   */
-  it('mentionPermission 값이 두 언어 모두 라벨 앞에 그대로 있다', () => {
-    expect(en['agents.permissions.mentionAuto'].startsWith('auto —')).toBe(true);
-    expect(ko['agents.permissions.mentionAuto'].startsWith('auto —')).toBe(true);
-    expect(en['agents.permissions.mentionReadonly'].startsWith('readonly —')).toBe(true);
-    expect(ko['agents.permissions.mentionReadonly'].startsWith('readonly —')).toBe(true);
-  });
 });
 
 // ---------------------------------------------------------------------------

@@ -2038,7 +2038,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               창 끝까지 긋고, 글자·단추는 겹이 상한 안에 세운다 — 중지/재시작이 본문 오른쪽 끝에 맞는다
               (전에는 머리만 창 끝까지 가서 넓은 창에서 단추와 본문이 2000px 가까이 떨어졌다). */}
           <header className="border-b border-border">
-          <SettingsWrap layout="cards" className="flex items-center gap-3 py-3">
+          <SettingsWrap layout="cards" className="max-w-[1080px]! flex items-center gap-3 py-3">
             {/*
               **돌아가는 길**(문서의 목업이 `← 에이전트` 로 그린 것). 한 번에 한 화면이므로
               이것이 없으면 상세에 들어간 사람이 목록으로 나올 방법이 없다.
@@ -2124,7 +2124,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               내려간 사람이 다른 탭으로 가는 길을 잃는다. 밑줄 탭은 격자의 에이전트·팀 탭과 같은 어휘다. */}
           {selected && (
             <div className="border-b border-border">
-            <SettingsWrap layout="cards">
+            <SettingsWrap layout="cards" className="max-w-[1080px]!">
             <div role="tablist" aria-label={t('agents.detail.tablist')} className="flex">
               {AGENT_DETAIL_TABS.map((id) => (
                 <button
@@ -2164,7 +2164,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
             1680 상한이면 두 칸 문턱에 넉넉히 닿는다. 스크롤은 바깥이 맡아 스크롤바가 창 끝에 선다.
           */}
           <div className="w-full flex-1 overflow-y-auto">
-          <SettingsWrap layout="cards" className="space-y-4 py-5">
+          <SettingsWrap layout="cards" className="max-w-[1080px]! space-y-4 py-5">
             {selected?.disabled && (
               <div role="status" data-testid="agent-reenable-card" className="flex items-center gap-3 rounded-row border border-border bg-surface-sunken px-3 py-2">
                 <div className="min-w-0 flex-1">
@@ -2856,7 +2856,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     {/* admin 전용 필드의 **값**은 숨길 것이 아니다 — 숨기면 소유자는 자기 에이전트가
                         읽기 전용인지도 모른 채 부른다. 바꿀 수 없다는 것만 분명히 한다. */}
                     <div className="mt-1 text-meta text-fg-subtle">
-                      {t('agents.permissions.mentionReadOnlyValue', { value: draft.mentionPermission })}
+                      {t('agents.permissions.mentionReadOnlyValue', {
+                        value: t(draft.mentionPermission === 'readonly' ? 'agents.permissions.mentionReadonly' : 'agents.permissions.mentionAuto'),
+                      })}
                     </div>
                   </div>
                 )}
@@ -3208,7 +3210,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       고른 줄 아래에 펼친다.
                     */}
                     <div ref={memLayoutRef}>
-                    <div className={memWide ? 'grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-start gap-2' : ''}>
+                    <div className={memWide && memorySelectedEntry ? 'grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-start gap-2' : ''}>
                     <div className="min-w-0 space-y-2">
                     {/* 남은 것이 모두 보관됐어도 보관함을 찾을 수 있게 검색창은 둘 중 하나만 있어도 선다. */}
                     {memorySplit && (memorySplit.rest.length > 0 || memoryParts!.archived.length > 0) && (
@@ -3371,7 +3373,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               data-testid={selected ? 'agent-save-bar' : undefined}
               className="border-t border-border"
             >
-            <SettingsWrap layout="cards" className="flex items-center gap-2 py-3">
+            <SettingsWrap layout="cards" className="max-w-[1080px]! flex items-center gap-2 py-3">
               {selected && (
                 <span data-testid="agent-save-count" className="text-meta text-fg-muted">
                   {t('agents.detail.pendingCount', { n: String(pendingTotal) })}

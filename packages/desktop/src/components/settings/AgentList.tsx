@@ -78,7 +78,7 @@ export function AgentList({ agents, states, load, selectedId, canCreate, createB
 
   const groups = useMemo(() => {
     const by: Record<AgentBucket, AgentView[]> = { fix: [], working: [], ready: [], resting: [] };
-    const sorted = [...agents].sort((a, b) => (a.displayName || a.handle).localeCompare(b.displayName || b.handle, locale));
+    const sorted = [...agents].sort((a, b) => (a.displayName || a.handle).localeCompare(b.displayName || b.handle, locale, { numeric: true }));
     for (const a of sorted) {
       const s = states.get(a.id);
       by[s ? bucketOf(s) : 'ready'].push(a);
@@ -166,12 +166,12 @@ export function AgentList({ agents, states, load, selectedId, canCreate, createB
                 return (
                   <button key={a.id} type="button" data-testid={`agent-card-${a.handle}`} data-state={state?.state}
                     data-selected={a.id === selectedId || undefined}
-                    className={`grid w-full grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-left hover:bg-surface-hover ${a.id === selectedId ? 'bg-accent-surface' : ''}`}
+                    className={`grid w-full grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_6.5rem] items-center gap-3 px-3 py-2 text-left hover:bg-surface-hover ${a.id === selectedId ? 'bg-accent-surface' : ''}`}
                     onClick={() => onPick(a)}>
                     <Identity account={a} className="h-8 w-8" variant="avatar" />
                     <span className="truncate text-body font-semibold text-fg">{a.displayName || a.handle}</span>
                     <span className="min-w-0">{state && <RowState value={state} disabled={a.disabled} />}</span>
-                    <span className="flex items-center gap-2 text-meta text-fg-subtle" title={a.lastTurnAt ? dateTimeText(a.lastTurnAt, locale) : undefined}>
+                    <span className="flex items-center justify-end gap-2 whitespace-nowrap text-meta text-fg-subtle" title={a.lastTurnAt ? dateTimeText(a.lastTurnAt, locale) : undefined}>
                       {lastTurnAgo(a.lastTurnAt, now, locale, t)}
                       <span aria-hidden>›</span>
                     </span>

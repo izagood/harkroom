@@ -398,9 +398,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         {runsOnOperatorId
           ? t('execCred.runBand', {
             device: (data !== null && data !== 'error' ? data.opNames.get(runsOnOperatorId) : undefined) ?? t('execCred.device.unknown'),
-            harness: harnessName(harness),
           })
-          : t('execCred.runBand.noDevice', { harness: harnessName(harness) })}
+          : t('execCred.runBand.noDevice')}
       </div>
       <p className="text-meta text-fg-subtle">{t(data !== null && data !== 'error' && data.groups ? 'execCred.tier.desc' : 'execCred.desc')}</p>
       {!canEdit && <p className="text-meta text-fg-subtle">{t('execCred.readOnly')}</p>}
@@ -447,17 +446,6 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const hasDeviceLogins = data.all.some((r) => r.kind === 'local' && !isLegacyLocal(r));
         // H7 — 줄 하네스 서버면 모든 줄이 자기 하네스로 산다(흐림 없음). 옛 서버·꺼짐이면 에이전트 하네스와 견준다(지금 그대로).
         const fitsRow = (row: ExecCredentialRow) => data.lineHarness || credentialFitsHarness(row, harness);
-        /** 하네스 칩(H7) — 줄 하네스 서버에서만. 색은 따로 두지 않는다 — 종류 태그와 같은 중립 꼴(눌린 선택 버튼처럼 읽히지 않게, designer #3050 n1). */
-        const harnessChip = (row: ExecCredentialRow) => {
-          const h = data.lineHarness ? rowHarness(row) : null;
-          if (!h) return null;
-          return (
-            <span data-testid={`exec-credential-harness-${row.id}`} title={t('execCred.harnessChip', { harness: harnessName(h) })}
-              className="rounded-row border border-border px-1.5 text-meta font-normal text-fg-muted">
-              {harnessName(h)}
-            </span>
-          );
-        };
         const rowName = (row: ExecCredentialRow) => (isLegacyLocal(row) ? t('execCred.localName') : row.name);
         const meta = (row: ExecCredentialRow) => (
           <>
@@ -636,7 +624,6 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     ? <PoolRowName row={row} onSaved={load} />
                     : name}
                   <span className={tag}>{kindLabel(row.kind)}</span>
-                  {harnessChip(row)}
                   {isLegacyLocal(row) && hasDeviceLogins && (
                     <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
                   )}
@@ -829,7 +816,6 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                         {canRenamePool(row, data.myOperators)
                           ? <PoolRowName row={row} onSaved={load} />
                           : name}
-                        {harnessChip(row)}
                         {isLegacyLocal(row) && hasDeviceLogins && (
                           <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
                         )}
@@ -896,7 +882,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                       data-testid={`exec-credentials-group-${kind}`} className="space-y-1">
                       {hiddenN > 0 && (
                         <div className="flex flex-wrap items-baseline gap-2 text-meta text-fg-subtle">
-                          <span>{t('execCred.hidden.hint', { harness: harnessName(harness) })}</span>
+                          <span>{t('execCred.hidden.hint')}</span>
                           <button type="button" data-testid={`exec-credentials-hidden-${kind}`} aria-expanded={showHidden}
                             className="min-h-7 px-1 text-link hover:underline" onClick={() => setShowHidden((v) => !v)}>
                             {t(showHidden ? 'execCred.hidden.hide' : 'execCred.hidden.show', { n: hiddenN })}

@@ -58,26 +58,26 @@ describe('AgentScopeSection', () => {
     render(<AgentScopeSection agent={agent({ invokeScope: 'list', credentialScope: 'community', invokers: ['u-2'], delegates: ['a-9'] })} onUpdated={vi.fn()} />);
     expect(screen.getByTestId('agent-scope-details').hasAttribute('open')).toBe(true);
     expect(screen.getByTestId('agent-scope-summary').textContent)
-      .toBe('아래 명단의 사람만 · 커뮤니티 공용 자격증명 · 명단 1명 · 대리 호출자 1');
+      .toBe('아래 명단의 사람만 · 커뮤니티 공용 계정 · 명단 1명 · 대리 호출자 1');
   });
 
   it('MCP 가 붙어 있으면 요약에 그 수가 붙는다 — 접힌 채로도 보인다', () => {
     setup();
     render(<AgentScopeSection agent={agent({ mcpServers: ['github', 'slack'] })} onUpdated={vi.fn()} />);
-    expect(screen.getByTestId('agent-scope-summary').textContent).toBe('커뮤니티의 누구나 · 자격증명 없음 · MCP 2');
+    expect(screen.getByTestId('agent-scope-summary').textContent).toBe('커뮤니티의 누구나 · 계정 없음 · MCP 2');
   });
 
   it('명단·대리 호출자가 없으면 요약은 두 값만', () => {
     setup();
     render(<AgentScopeSection agent={agent()} onUpdated={vi.fn()} />);
-    expect(screen.getByTestId('agent-scope-summary').textContent).toBe('커뮤니티의 누구나 · 자격증명 없음');
+    expect(screen.getByTestId('agent-scope-summary').textContent).toBe('커뮤니티의 누구나 · 계정 없음');
   });
 
   it('호출 범위를 고르면 그 자리에서 updateAgent 에 닿고 응답이 앉는다', async () => {
     const c = setup();
     const onUpdated = vi.fn();
     render(<AgentScopeSection agent={agent()} onUpdated={onUpdated} />);
-    fireEvent.change(screen.getByLabelText('이 에이전트를 부를 수 있는 사람'), { target: { value: 'owner' } });
+    fireEvent.change(screen.getByLabelText('부를 수 있는 사람'), { target: { value: 'owner' } });
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalledWith('agent-1', { invokeScope: 'owner' }));
     expect(onUpdated).toHaveBeenCalledWith(expect.objectContaining({ invokeScope: 'owner' }));
   });
@@ -85,7 +85,7 @@ describe('AgentScopeSection', () => {
   it('서버의 거절 코드를 사람 말로 옮긴다 — scope_widening', async () => {
     setup({ updateAgent: vi.fn(async () => { throw new ApiError(400, 'scope_widening', 'x'); }) });
     render(<AgentScopeSection agent={agent({ invokeScope: 'owner' })} onUpdated={() => {}} />);
-    fireEvent.change(screen.getByLabelText('이 에이전트를 부를 수 있는 사람'), { target: { value: 'community' } });
+    fireEvent.change(screen.getByLabelText('부를 수 있는 사람'), { target: { value: 'community' } });
     const err = await screen.findByTestId('agent-scope-error');
     expect(err.textContent).toContain('넓힐 수 없다');
   });

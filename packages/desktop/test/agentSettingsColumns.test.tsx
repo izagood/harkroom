@@ -50,7 +50,7 @@ describe('설정 폭 2b — 에이전트 편집 칸', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
     const perm = await screen.findByTestId('agent-permissions-columns');
-    expect(perm.querySelector('[data-settings-col="main"]')!.textContent).toContain('멘션 권한');
-    expect(perm.querySelector('[data-settings-col="secondary"]')!.textContent).toContain('누가 부를 수 있고');
+    expect(perm.querySelector('[data-settings-col="main"]')!.textContent).toContain('도구 쓰기');
+    expect(perm.querySelector('[data-settings-col="secondary"]')!.textContent).toContain('누가 부를 수 있나');
   });
 });
