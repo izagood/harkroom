@@ -30,6 +30,14 @@ macro_rules! db {
     };
 }
 
+fn disabled_first() -> Response {
+    json_err(
+        StatusCode::CONFLICT,
+        "disabled",
+        "사용 중지된 에이전트다 — 먼저 다시 켠다",
+    )
+}
+
 /// `POST /accounts/agents/{id}/restart` — 배정은 그대로 두고 새 정의(`assign`)를 먼저 민 뒤 `agent.restart` 를 보낸다.
 pub async fn restart(
     State(core): State<Arc<OperatorCore>>,
@@ -62,11 +70,7 @@ pub async fn restart(
         return json_err(StatusCode::NOT_FOUND, "not_found", "no such agent");
     };
     if disabled {
-        return json_err(
-            StatusCode::CONFLICT,
-            "disabled",
-            "사용 중지된 에이전트다 — 먼저 다시 켠다",
-        );
+        return disabled_first();
     }
     if stopped {
         return json_err(
@@ -130,6 +134,13 @@ pub async fn restart(
         } else {
             core.hub.forget_restart(op, &agent_id);
         }
+    }
+    // 보내는 사이 꺼졌으면 거두고, 꺼진 에이전트와 같은 답을 준다.
+    if super::agent_disable::withdraw_if_off(&core.pool, &core.hub, &agent_id, &sent_to).await {
+        for op in &sent_to {
+            core.hub.forget_restart(op, &agent_id);
+        }
+        return disabled_first();
     }
     let Some(op) = sent_to.first().cloned() else {
         return json_err(

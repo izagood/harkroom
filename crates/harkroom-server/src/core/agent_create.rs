@@ -854,7 +854,7 @@ async fn patch_native(
     if let Err(e) = r {
         return crate::directory::internal(e);
     }
-    // TS: 값이 실제로 바뀔 때만 — 끄면 disabled_at + PAT 전부 회수(한 트랜잭션), 켜면 disabled_at 만(PAT 는 되살리지 않는다).
+    // TS: 값이 실제로 바뀔 때만 — 끄면 disabled_at + 비밀 부여 정지 + PAT 전부 회수(한 트랜잭션), 켜면 disabled_at 만(PAT 는 되살리지 않는다).
     let before_disabled = bv.get("disabled").and_then(Value::as_bool).unwrap_or(false);
     let disable_to = m
         .get("disabled")
@@ -868,6 +868,13 @@ async fn patch_native(
                     .bind(id)
                     .execute(&mut *tx)
                     .await?;
+                sqlx::query(
+                    "update secret_grant set suspended_at = now(), suspend_reason = 'agent_disabled' \
+                      where agent_id = $1::uuid and suspended_at is null",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
                 sqlx::query_scalar::<_, String>(
                     "update pat set revoked_at = now() where account_id = $1::uuid and revoked_at is null returning label",
                 )
@@ -912,7 +919,7 @@ async fn patch_native(
         .await;
         // 끄기는 다른 칸을 쓰기 앞에 바로 거둔다. 켜기는 정의를 다 쓴 뒤(맨 끝)에 민다.
         if off {
-            super::agent_disable::disabled(write, id, &me.handle).await;
+            super::agent_disable::withdraw(write, id, &me.handle, vec![]).await;
         }
     }
     // `updateAgent` — 다시 본다(사이에 사라졌으면 404).
@@ -1014,17 +1021,6 @@ async fn patch_native(
             )
             .await;
         }
-    }
-    if disable_to == Some(true)
-        && let Err(e) = sqlx::query(
-            "update secret_grant set suspended_at = now(), suspend_reason = $2 where agent_id = $1::uuid and suspended_at is null",
-        )
-        .bind(id)
-        .bind("agent_disabled")
-        .execute(write)
-        .await
-    {
-        return crate::directory::internal(e);
     }
     let changes = diff_audited(&b, &a);
     if !changes.is_empty() {

@@ -192,6 +192,8 @@ pub fn is_machine_digest(v: &Value) -> bool {
 
 const MAX_CREDENTIALS: usize = 64;
 const MAX_STATUS_AGENTS: usize = 256;
+/// 한 기기가 알린 에이전트를 한 번에 보는 상한 — 떠 있는 것부터 센다.
+const MAX_ANNOUNCED: usize = 4096;
 pub const MAX_STATUS_MCP: usize = 64;
 const JS_MAX_SAFE: f64 = 9_007_199_254_740_991.0;
 
@@ -1163,6 +1165,33 @@ impl OperatorHub {
             .refusals
             .get(agent_id)
             .map(|(reason, at)| json!({ "reason": reason, "at": at }))
+    }
+
+    /// 그 기기가 이번 연결에서 스스로 알린 에이전트(uuid 꼴만) — 떠 있는 러너·풀 에이전트·로컬 설정. 권한 근거가 아니다.
+    pub fn announced_agents(&self, operator_id: &str) -> Vec<String> {
+        let s = self.lock();
+        let Some(e) = s.live.get(operator_id) else {
+            return vec![];
+        };
+        let local = e
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.get("agentIds"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        let mut seen = HashSet::new();
+        e.runners
+            .values()
+            .chain(&e.pool_agents)
+            .map(String::as_str)
+            .chain(local)
+            .filter(|a| super::channels::is_uuid(a))
+            .map(str::to_ascii_lowercase)
+            .filter(|a| seen.insert(a.clone()))
+            .take(MAX_ANNOUNCED)
+            .collect()
     }
 
     pub fn capabilities(&self, operator_id: &str) -> Option<Value> {

@@ -135,23 +135,6 @@ impl Removed {
     }
 }
 
-/// 지운 에이전트를 맡던 오퍼레이터에 보내는 프레임 — 기다리지 않고 거둔다(`drain: false`). 지운 계정의 러너는
-/// 서버 요청이 전부 거절되므로 돌던 턴을 마저 끝낼 수 없다.
-fn unassign_frame(agent_id: &str) -> serde_json::Value {
-    json!({ "type": "unassign", "agentId": agent_id, "drain": false })
-}
-
-/// 배정이 지워졌음을 그 오퍼레이터에 알린다 — 알리지 않으면 오퍼레이터는 다음 접속까지 그 러너를 붙들고,
-/// 러너의 요청은 그동안 403 을 받는다. 붙어 있지 않은 오퍼레이터는 다음 접속의 배정 묶음에서 빠진 것으로 안다.
-fn notify_unassigned(agent_id: &str, operator_ids: &[String]) {
-    let Some(hub) = super::operator_hub::process_hub() else {
-        return;
-    };
-    for op in operator_ids {
-        hub.send(op, &unassign_frame(agent_id));
-    }
-}
-
 /// `deleteAgentAccount` — 없거나 이미 지웠으면 `None`.
 async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>, sqlx::Error> {
     let handle: Option<String> = sqlx::query_scalar(
@@ -213,8 +196,6 @@ async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>
     // K2c — 이 에이전트만 쓰던 「키 넣기」 줄은 키(비밀)까지 같이 지운다. 다른 목록이 쓰는 줄은 남는다.
     let keys_deleted = super::exec_key_remove::drop_for_agent(&mut tx, id).await?;
     tx.commit().await?;
-    // H1 허용 표(기록만) — 지워진 배정을 따라 맞춘다.
-    super::device_allow::sync(Some(id));
     let (a, s) = pics.unwrap_or((None, None));
     Ok(Some(Removed {
         handle,
@@ -225,11 +206,18 @@ async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>
     }))
 }
 
-/// 에이전트를 지우고, 그 에이전트를 맡던 오퍼레이터에 배정이 풀렸음을 알린다. 없거나 이미 지웠으면 `None`.
-pub async fn remove_agent(pool: &PgPool, id: &str) -> Result<Option<Removed>, sqlx::Error> {
+/// 에이전트를 지우고 사용 중지와 같은 길로 거둔다([`super::agent_disable::withdraw`]) — `by` 는 지운 사람의 handle.
+/// 없거나 이미 지웠으면 `None`.
+pub async fn remove_agent(
+    pool: &PgPool,
+    id: &str,
+    by: &str,
+) -> Result<Option<Removed>, sqlx::Error> {
     let removed = delete_agent_account(pool, id).await?;
     if let Some(r) = &removed {
-        notify_unassigned(id, &r.operator_ids);
+        // 허용 줄이 있는 기기까지 거두므로, 허용 표 맞추기(그 줄들을 지운다)는 그 뒤다.
+        super::agent_disable::withdraw(pool, id, by, r.operator_ids.clone()).await;
+        super::device_allow::sync(Some(id));
     }
     Ok(removed)
 }
@@ -258,7 +246,7 @@ pub async fn delete_agent(
             "params: invalid",
         );
     }
-    let removed = match remove_agent(&st.write, &id).await {
+    let removed = match remove_agent(&st.write, &id, &actor.handle).await {
         Ok(Some(r)) => r,
         Ok(None) => return json_err(StatusCode::NOT_FOUND, "not_found", "no such agent"),
         Err(e) => return internal(e),
@@ -343,7 +331,7 @@ mod tests {
     // 지운 에이전트의 러너는 기다리지 않고 거둔다 — 프레임은 오퍼레이터가 아는 `unassign` 꼴이어야 한다.
     #[test]
     fn unassign_frame_is_a_known_server_frame_without_drain() {
-        let f = unassign_frame("00000000-0000-4000-8000-000000000001");
+        let f = crate::core::agent_disable::unassign_frame("00000000-0000-4000-8000-000000000001");
         assert_eq!(f["type"], "unassign");
         assert_eq!(f["drain"], false);
         assert!(crate::core::operator_hub::parse_server_frame(&f.to_string()).is_some());

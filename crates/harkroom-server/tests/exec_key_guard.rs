@@ -132,7 +132,7 @@ async fn entered_keys_are_listed_only_by_their_owner_and_survive_the_owners_own_
 
     // ── 2. 그 에이전트를 지우면 남의 줄도 목록에서는 빠진다(비밀은 남는다) — 주인이 빼면 그때 키가 지워진다.
     use harkroom_server::core::agent_delete::remove_agent;
-    let gone = remove_agent(&pool, &theirs).await.unwrap().unwrap();
+    let gone = remove_agent(&pool, &theirs, "boss").await.unwrap().unwrap();
     assert_eq!(gone.keys_deleted(), 0);
     assert_eq!(count(&pool, LISTED, &[&theirs, &a.credential_id]).await, 0);
     assert_eq!(

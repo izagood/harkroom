@@ -1,10 +1,11 @@
-//! 사용 중지와 다시 켜기의 뒷일 — `PATCH /accounts/agents/{id}` 의 `disabled` 가 커밋된 **뒤에** 부른다.
-//! 쉬게 하기(`operator_stop`)와 같은 신호 길을 쓰고, 지우기(`agent_delete`)처럼 기다리지 않고 거둔다.
+//! 사용 중지·지우기·다시 켜기의 뒷일 — `PATCH /accounts/agents/{id}` 의 `disabled` 나 `DELETE` 가 커밋된 **뒤에** 부른다.
+//! 쉬게 하기(`operator_stop`)와 같은 신호 길을 쓰되 도는 턴을 기다리지 않고 거둔다. 정의를 미는 순서는 [`push`] 한 곳에 있다.
 //!
-//! 끌 때([`disabled`]):
+//! 끄거나 지울 때([`withdraw`]) — 요청이 끊겨도 끝까지 돈다:
 //! 1. 도는 세션마다 멈춤 신호를 보내고, 그 에이전트가 도는 기기 전부(배정 기기 ∪ 허용 줄이 있는 기기)에 `unassign{drain:false}` 를
 //!    보낸다. 꺼진 계정의 요청은 거절되므로(`auth.rs`) 돌던 턴을 마저 끝낼 수 없다 — 그래서 `drain` 이 아니다.
-//!    붙어 있지 않은 기기는 다음 hello 때 같은 프레임을 받는다(`operator_assign::resync`).
+//!    붙어 있지 않은 기기는 다음 hello 때 같은 프레임을 받는다(`operator_assign::resync`). 지우면 배정·허용 줄이 없어지므로
+//!    지우는 쪽이 그 기기들을 넘겨 주고, hello 때는 기기가 스스로 알린 에이전트로 가린다.
 //! 2. 살아 있는 턴 임대를 끝낸다 — 턴이 쥔 열쇠(비밀·머지)가 만료까지 남지 않게.
 //! 3. 일이 걸린 스레드마다 사람의 [중단] 과 같은 정리([`super::turn_settle`])를 한다: 넘겨받은 일은 `canceled` 로 닫혀 넘긴 쪽이
 //!    알고, 이 에이전트가 넘긴 일과 예약도 닫힌다.
@@ -14,7 +15,8 @@
 //! **새 부름부터** 받는다. 쉬게 하기 표지(`stop_requested_at`)는 어느 쪽도 건드리지 않는다 — 쉬던 에이전트는 켜도 쉰다.
 //!
 //! 어느 것도 던지지 않는다: 켜고 끄는 일은 이미 커밋됐다. 못 한 것은 종류만 로그에 남긴다.
-use super::operator_assign::{DEFINITION_SQL, mark_pool};
+use super::operator_assign::{DEFINITION_SQL, held_back, mark_pool};
+use super::operator_hub::OperatorHub;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -80,8 +82,81 @@ async fn close_calls(write: &PgPool, agent: &str) {
     }
 }
 
-/// 끈 뒤. `by` 는 끈 사람의 handle(멈춤 신호에 실린다).
-pub async fn disabled(write: &PgPool, agent: &str, by: &str) {
+/// 이 중 꺼진(지운 것도 꺼진 것이다) 에이전트.
+const OFF_AMONG_SQL: &str = "select id::text from account \
+      where id = any($1::uuid[]) and kind = 'agent' and disabled_at is not null order by id";
+
+pub(super) async fn off_among(pool: &PgPool, ids: &[String]) -> sqlx::Result<Vec<String>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    sqlx::query_scalar(OFF_AMONG_SQL)
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+}
+
+/// 정의를 보낸 **뒤에** 부른다 — 그 사이 꺼졌으면 같은 기기들에서 거두고 `true`. 이보다 늦게 꺼지면 끄는 쪽의 신호가 뒤에 간다.
+pub(super) async fn withdraw_if_off(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    devices: &[String],
+) -> bool {
+    match off_among(pool, &[agent.to_owned()]).await {
+        Ok(off) if off.is_empty() => false,
+        Ok(_) => {
+            for op in devices {
+                hub.send(op, &unassign_frame(agent));
+            }
+            true
+        }
+        Err(e) => {
+            log("state re-read", &e);
+            false
+        }
+    }
+}
+
+/// 정의 밀기 — 쉬거나 꺼진 에이전트면 밀지 않고, 지금 정의를 읽어 보낸 뒤 [`withdraw_if_off`] 로 한 번 더 본다.
+/// `devices` 의 맨 앞이 배정 기기다. 나머지는 허용으로만 받은 기기라 풀 표지를 단다.
+pub(super) async fn push(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    devices: &[String],
+) -> sqlx::Result<()> {
+    if devices.is_empty() || held_back(pool, agent).await? {
+        return Ok(());
+    }
+    let def: Option<String> = sqlx::query_scalar(DEFINITION_SQL)
+        .bind(agent)
+        .fetch_optional(pool)
+        .await?;
+    let Some(def) = def.and_then(|d| serde_json::from_str::<Value>(&d).ok()) else {
+        return Ok(());
+    };
+    for (i, op) in devices.iter().enumerate() {
+        hub.send(
+            op,
+            &json!({ "type": "assign", "agentId": agent, "definition": mark_pool(def.clone(), i > 0) }),
+        );
+    }
+    withdraw_if_off(pool, hub, agent, devices).await;
+    Ok(())
+}
+
+/// 끄거나 지운 뒤. `by` 는 그 사람의 handle(멈춤 신호에 실린다), `known` 은 부르는 쪽이 이미 아는 기기다.
+/// 따로 띄워 기다린다 — 요청이 끊겨 이 기다림이 버려져도 정리는 끝까지 간다.
+pub async fn withdraw(write: &PgPool, agent: &str, by: &str, known: Vec<String>) {
+    let (write, agent, by) = (write.clone(), agent.to_owned(), by.to_owned());
+    let job = tokio::spawn(async move { withdraw_now(&write, &agent, &by, known).await });
+    if job.await.is_err() {
+        eprintln!("core: agent disable cleanup task failed");
+    }
+}
+
+async fn withdraw_now(write: &PgPool, agent: &str, by: &str, known: Vec<String>) {
     if let Some(relay) = super::relay::process_relay() {
         for s in relay.list_sessions(Some(&[agent.to_owned()])) {
             if let Some(sid) = s.get("sessionId").and_then(Value::as_str) {
@@ -90,7 +165,13 @@ pub async fn disabled(write: &PgPool, agent: &str, by: &str) {
         }
     }
     if let Some(hub) = super::operator_hub::process_hub() {
-        for op in devices(write, agent).await {
+        let mut to = devices(write, agent).await;
+        for d in known {
+            if !to.contains(&d) {
+                to.push(d);
+            }
+        }
+        for op in to {
             hub.send(&op, &unassign_frame(agent));
         }
     }
@@ -118,30 +199,10 @@ pub async fn enabled(write: &PgPool, agent: &str) {
         return;
     };
     // 못 읽으면 밀지 않는다 — 다음 hello 가 다시 판정한다.
-    match super::operator_assign::held_back(write, agent).await {
-        Ok(false) => {}
-        Ok(true) => return,
-        Err(e) => return log("state read", &e),
-    }
-    let def: Option<String> = match sqlx::query_scalar(DEFINITION_SQL)
-        .bind(agent)
-        .fetch_optional(write)
-        .await
-    {
-        Ok(d) => d,
-        Err(e) => return log("definition read", &e),
-    };
-    let Some(def) = def.and_then(|d| serde_json::from_str::<Value>(&d).ok()) else {
-        return;
-    };
     match super::gate_shadow::devices_for(write, agent).await {
-        // 맨 앞이 배정 기기다 — 나머지는 허용으로만 받은 기기라 풀 표지를 단다(`operator_stop::stop_undo` 와 같다).
         Ok(devices) => {
-            for (i, op) in devices.iter().enumerate() {
-                hub.send(
-                    op,
-                    &json!({ "type": "assign", "agentId": agent, "definition": mark_pool(def.clone(), i > 0) }),
-                );
+            if let Err(e) = push(write, &hub, agent, &devices).await {
+                log("definition push", &e);
             }
         }
         Err(e) => log("device read", &e),
