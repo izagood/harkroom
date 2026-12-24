@@ -1,7 +1,8 @@
 //! 모델 중계(R1a) — API 키 연결 턴에 진짜 키 대신 **임시 열쇠**를 주고, 모델 호출을 이 기기 안의 포트로 받아 진짜 키를 붙여 넘긴다.
 //!
 //! - **기본은 꺼짐.** 오퍼레이터 환경 값 [`ENV_SWITCH`] 가 `1` 일 때만 [`start_process_if_enabled`] 가 포트를 연다. 꺼져 있으면
-//!   [`process`] 는 `None` 이고 마운트 길은 지금과 글자 하나 다르지 않다(포트도 없다).
+//!   [`process`] 는 [`RelayMode::Off`] 이고 마운트 길은 지금과 글자 하나 다르지 않다(포트도 없다). 켰는데 못 열었으면
+//!   [`RelayMode::Failed`] 이고 API 키 줄의 마운트는 `relay_unavailable` 로 닫힌다.
 //! - 듣는 곳은 `127.0.0.1` 의 임의 포트 하나. `POST` 의 모델 호출 주소([`ALLOWED`])만 넘기고 나머지는 거절한다.
 //! - 진짜 키는 이 프로세스의 메모리에만 있다. 러너가 받는 것은 지금과 같은 꼴(주소 + 값 파일 경로)이고 파일에는 임시 열쇠가 든다.
 //! - 임시 열쇠는 임대에 묶인다 — 임대가 끝나거나 만료돼 쓸려 나가면 [`ModelRelay::revoke_lease`] 로 죽고, 오퍼레이터가 다시
@@ -10,12 +11,12 @@
 //! - 구독 로그인은 이 길을 지나지 않는다(API 키 줄만).
 use base64::Engine;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 켜는 환경 값 — 오퍼레이터 프로세스에 `HARKROOM_MODEL_RELAY=1`. 그 밖의 값·없음은 꺼짐.
 pub const ENV_SWITCH: &str = "HARKROOM_MODEL_RELAY";
@@ -34,7 +35,27 @@ const HEAD_MAX: usize = 64 * 1024;
 const BODY_MAX: usize = 32 * 1024 * 1024;
 const SCAN_LINE_MAX: usize = 1024 * 1024;
 const CONN_MAX: usize = 64;
+/// 임대 하나가 동시에 쥘 수 있는 연결 수. 넘으면 429.
+const LEASE_CONN_MAX: usize = 16;
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
+/// 거절한 뒤 남은 요청 글을 읽어 버리는 시간 — 받는 쪽이 거절 답을 읽을 수 있게.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 요청 하나를 받는 시간 한도(읽기 한 번이 아니라 **전체**).
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    head: Duration,
+    body: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            head: Duration::from_secs(10),
+            body: Duration::from_secs(60),
+        }
+    }
+}
 
 /// 중계가 센 사용량(임대 하나).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -71,8 +92,65 @@ pub struct ModelRelay {
     /// sha256(임시 열쇠) → 임대. 열쇠 원문은 장부에 두지 않는다.
     keys: Mutex<HashMap<[u8; 32], Arc<Entry>>>,
     conns: AtomicUsize,
+    /// 임대 → 지금 쥔 연결 수.
+    lease_conns: Mutex<HashMap<String, usize>>,
+    /// 임대 → 그 임대의 줄에 쓰인 비밀의 id·이름.
+    lane_secrets: Mutex<HashMap<String, HashSet<String>>>,
     stopped: AtomicBool,
+    limits: Limits,
+    /// `https` 위쪽 — 환경의 프록시 설정을 따른다(CONNECT 터널).
     agent: ureq::Agent,
+    /// `http` 위쪽(이 기기 안) — 프록시를 쓰지 않는다.
+    direct: ureq::Agent,
+}
+
+/// 받은 연결 하나의 자리 — 놓이면(끝남·스레드를 못 띄움·패닉) 수가 준다.
+struct ConnSlot(Arc<ModelRelay>);
+
+impl Drop for ConnSlot {
+    fn drop(&mut self) {
+        self.0.conns.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// 임대 하나가 쥔 연결 자리.
+struct LeaseSlot<'a> {
+    relay: &'a ModelRelay,
+    lease_id: &'a str,
+}
+
+impl Drop for LeaseSlot<'_> {
+    fn drop(&mut self) {
+        let mut m = lock(&self.relay.lease_conns);
+        if let Some(n) = m.get_mut(self.lease_id) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(self.lease_id);
+            }
+        }
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+fn spawn_conn(job: Job) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("model-relay-conn".into())
+        .spawn(job)
+        .map(|_| ())
+}
+
+fn upstream_agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .proxy(proxy)
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_recv_response(Some(Duration::from_secs(600)))
+            .timeout_per_read(Some(Duration::from_secs(600)))
+            .build(),
+    )
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -97,21 +175,22 @@ fn path_of(base: &str) -> Option<(String, String)> {
 impl ModelRelay {
     /// 포트를 열고 받는 스레드를 띄운다.
     pub fn start() -> std::io::Result<Arc<Self>> {
+        Self::start_with(Limits::default(), ureq::Proxy::try_from_env())
+    }
+
+    fn start_with(limits: Limits, proxy: Option<ureq::Proxy>) -> std::io::Result<Arc<Self>> {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
         let port = listener.local_addr()?.port();
         let me = Arc::new(Self {
             port,
             keys: Mutex::new(HashMap::new()),
             conns: AtomicUsize::new(0),
+            lease_conns: Mutex::new(HashMap::new()),
+            lane_secrets: Mutex::new(HashMap::new()),
             stopped: AtomicBool::new(false),
-            agent: ureq::Agent::new_with_config(
-                ureq::Agent::config_builder()
-                    .http_status_as_error(false)
-                    .max_redirects(0)
-                    .timeout_connect(Some(Duration::from_secs(15)))
-                    .timeout_recv_response(Some(Duration::from_secs(600)))
-                    .build(),
-            ),
+            limits,
+            agent: upstream_agent(proxy),
+            direct: upstream_agent(None),
         });
         let weak = Arc::downgrade(&me);
         std::thread::Builder::new()
@@ -123,20 +202,52 @@ impl ModelRelay {
                         return;
                     }
                     let Ok(conn) = conn else { continue };
-                    if me.conns.fetch_add(1, Ordering::SeqCst) >= CONN_MAX {
-                        me.conns.fetch_sub(1, Ordering::SeqCst);
-                        let _ = reply(&conn, 503, "busy");
-                        continue;
-                    }
-                    let _ = std::thread::Builder::new()
-                        .name("model-relay-conn".into())
-                        .spawn(move || {
-                            me.serve(conn);
-                            me.conns.fetch_sub(1, Ordering::SeqCst);
-                        });
+                    me.accept(conn, &spawn_conn);
                 }
             })?;
         Ok(me)
+    }
+
+    /// 연결 하나를 받아 제 스레드로 넘긴다. 자리는 [`ConnSlot`] 이 놓는다 — 스레드를 못 띄워도 샌 자리가 없다.
+    fn accept(self: &Arc<Self>, conn: TcpStream, spawn: &dyn Fn(Job) -> std::io::Result<()>) {
+        let before = self.conns.fetch_add(1, Ordering::SeqCst);
+        let slot = ConnSlot(Arc::clone(self));
+        if before >= CONN_MAX {
+            let _ = reply(&conn, 503, "busy");
+            return;
+        }
+        let _ = spawn(Box::new(move || slot.0.serve(conn)));
+    }
+
+    /// 그 임대의 연결 자리 하나 — 상한이면 `None`.
+    fn lease_slot<'a>(&'a self, lease_id: &'a str) -> Option<LeaseSlot<'a>> {
+        let mut m = lock(&self.lease_conns);
+        let n = m.entry(lease_id.to_string()).or_insert(0);
+        if *n >= LEASE_CONN_MAX {
+            return None;
+        }
+        *n += 1;
+        Some(LeaseSlot {
+            relay: self,
+            lease_id,
+        })
+    }
+
+    /// 그 임대의 줄에 쓰인 비밀(id·이름)을 적는다. 임대의 열쇠를 지울 때 함께 잊는다.
+    fn note_lane_secret(&self, lease_id: &str, answer: &Value) {
+        let mut m = lock(&self.lane_secrets);
+        let set = m.entry(lease_id.to_string()).or_default();
+        for k in ["/secret/id", "/secret/name"] {
+            if let Some(v) = answer.pointer(k).and_then(Value::as_str) {
+                set.insert(v.to_string());
+            }
+        }
+    }
+
+    fn is_lane_secret(&self, lease_id: &str, id_or_name: &str) -> bool {
+        lock(&self.lane_secrets)
+            .get(lease_id)
+            .is_some_and(|s| s.contains(id_or_name))
     }
 
     pub fn port(&self) -> u16 {
@@ -195,6 +306,7 @@ impl ModelRelay {
 
     /// 그 임대의 임시 열쇠를 전부 죽인다. 도는 스트림도 다음 조각에서 끊긴다. 죽인 수를 돌려준다.
     pub fn revoke_lease(&self, lease_id: &str) -> usize {
+        lock(&self.lane_secrets).remove(lease_id);
         let mut gone = Vec::new();
         lock(&self.keys).retain(|_, e| {
             if e.lease_id == lease_id {
@@ -225,6 +337,7 @@ impl ModelRelay {
     }
 
     pub fn revoke_all(&self) -> usize {
+        lock(&self.lane_secrets).clear();
         let mut keys = lock(&self.keys);
         let n = keys.len();
         for e in keys.values() {
@@ -256,11 +369,11 @@ impl ModelRelay {
     }
 
     fn serve(&self, mut conn: TcpStream) {
-        let _ = conn.set_read_timeout(Some(IO_TIMEOUT));
         let _ = conn.set_write_timeout(Some(IO_TIMEOUT));
         let _ = conn.set_nodelay(true);
-        let Some(req) = read_request(&mut conn) else {
-            let _ = reply(&conn, 400, "bad_request");
+        // 머리만 읽고 판정한 뒤에 본문을 읽는다.
+        let Some((req, early)) = read_head(&mut conn, Instant::now() + self.limits.head) else {
+            refuse(&mut conn, 400, "bad_request");
             return;
         };
         // 이 포트로 온 것만(브라우저가 다른 이름으로 끌어온 요청을 받지 않는다).
@@ -280,7 +393,7 @@ impl ModelRelay {
         };
         let entry = key.as_deref().and_then(|k| self.find(k));
         let (Some(entry), true) = (entry, host_ok) else {
-            let _ = reply(&conn, 401, "relay_key_invalid");
+            refuse(&mut conn, 401, "relay_key_invalid");
             return;
         };
         let (path, query) = match req.target.split_once('?') {
@@ -289,17 +402,38 @@ impl ModelRelay {
         };
         let rest = path.strip_prefix(entry.prefix.as_str()).unwrap_or("");
         if !ALLOWED.contains(&rest) {
-            let _ = reply(&conn, 404, "relay_path_not_allowed");
+            refuse(&mut conn, 404, "relay_path_not_allowed");
             return;
         }
         if req.method != "POST" {
-            let _ = reply(&conn, 405, "relay_method_not_allowed");
+            refuse(&mut conn, 405, "relay_method_not_allowed");
             return;
         }
-        let Some(body) = req.body else {
-            let _ = reply(&conn, 411, "relay_length_required");
+        let len = match req.body_len() {
+            BodyLen::Is(n) => n,
+            BodyLen::Missing => {
+                refuse(&mut conn, 411, "relay_length_required");
+                return;
+            }
+            BodyLen::Bad => {
+                refuse(&mut conn, 400, "bad_request");
+                return;
+            }
+        };
+        let Some(_lease_slot) = self.lease_slot(&entry.lease_id) else {
+            refuse(&mut conn, 429, "relay_lease_busy");
             return;
         };
+        let until = Instant::now() + self.limits.body;
+        let Some(body) = read_body(&mut conn, &req, early, len, until) else {
+            refuse(&mut conn, 400, "bad_request");
+            return;
+        };
+        if entry.dead.load(Ordering::SeqCst) {
+            // 본문을 받는 사이 열쇠가 죽었다.
+            refuse(&mut conn, 401, "relay_key_invalid");
+            return;
+        }
         let mut url = format!("{}{}", entry.upstream, rest);
         if let Some(q) = query.filter(|q| q.bytes().all(|b| b.is_ascii_graphic())) {
             url.push('?');
@@ -319,7 +453,12 @@ impl ModelRelay {
         };
         drop(real);
         lock(&entry.usage).requests += 1;
-        let res = b.body(body).ok().and_then(|r| self.agent.run(r).ok());
+        let agent = if entry.upstream.starts_with("https://") {
+            &self.agent
+        } else {
+            &self.direct
+        };
+        let res = b.body(body).ok().and_then(|r| agent.run(r).ok());
         let Some(res) = res else {
             // 위쪽 오류 글에는 주소가 섞일 수 있다 — 싣지 않는다.
             let _ = reply(&conn, 502, "relay_upstream_unreachable");
@@ -341,14 +480,16 @@ impl ModelRelay {
         let mut scan = UsageScan::default();
         let mut reader = res.into_body().into_reader();
         let mut buf = [0u8; 16 * 1024];
-        loop {
+        // 끝 조각은 위쪽이 제대로 끝났을 때만 보낸다 — 그 밖에는 그대로 끊어 받는 쪽이 잘린 응답으로 보게 한다.
+        let complete = loop {
             let n = match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => break true,
                 Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break false,
             };
             if entry.dead.load(Ordering::SeqCst) {
-                // 열쇠가 죽었다 — 끝 조각 없이 끊는다(받는 쪽은 잘린 응답으로 본다).
-                return;
+                break false;
             }
             scan.feed(&buf[..n]);
             let ok = conn
@@ -357,10 +498,12 @@ impl ModelRelay {
                 .and_then(|()| conn.write_all(b"\r\n"))
                 .and_then(|()| conn.flush());
             if ok.is_err() {
-                break;
+                break false;
             }
+        };
+        if complete {
+            let _ = conn.write_all(b"0\r\n\r\n");
         }
-        let _ = conn.write_all(b"0\r\n\r\n");
         let (i, o) = scan.finish();
         let mut u = lock(&entry.usage);
         u.input_tokens += i;
@@ -397,8 +540,13 @@ struct Request {
     method: String,
     target: String,
     headers: Vec<(String, String)>,
-    /// `Content-Length` 로 온 본문. 조각 전송 요청은 받지 않는다(`None`).
-    body: Option<Vec<u8>>,
+}
+
+/// 머리가 말하는 본문 길이. 조각 전송 요청은 받지 않는다(`Missing`).
+enum BodyLen {
+    Is(usize),
+    Missing,
+    Bad,
 }
 
 impl Request {
@@ -408,9 +556,36 @@ impl Request {
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
     }
+
+    fn body_len(&self) -> BodyLen {
+        if self.header("transfer-encoding").is_some() {
+            return BodyLen::Missing;
+        }
+        match self.header("content-length").map(str::parse::<usize>) {
+            None => BodyLen::Missing,
+            Some(Ok(n)) if n <= BODY_MAX => BodyLen::Is(n),
+            Some(_) => BodyLen::Bad,
+        }
+    }
 }
 
-fn read_request(conn: &mut TcpStream) -> Option<Request> {
+/// `until` 까지만 기다려 읽는다. 끊김·오류·시간 넘김은 `None`.
+fn read_until(conn: &mut TcpStream, buf: &mut [u8], until: Instant) -> Option<usize> {
+    loop {
+        let left = until.checked_duration_since(Instant::now())?;
+        conn.set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
+        match conn.read(buf) {
+            Ok(0) => return None,
+            Ok(n) => return Some(n),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// 요청 머리만 읽는다 — 함께 딸려 온 본문 앞부분을 같이 돌려준다.
+fn read_head(conn: &mut TcpStream, until: Instant) -> Option<(Request, Vec<u8>)> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     let end = loop {
@@ -420,7 +595,7 @@ fn read_request(conn: &mut TcpStream) -> Option<Request> {
         if buf.len() > HEAD_MAX {
             return None;
         }
-        let n = conn.read(&mut chunk).ok().filter(|n| *n > 0)?;
+        let n = read_until(conn, &mut chunk, until)?;
         buf.extend_from_slice(&chunk[..n]);
     };
     let head = std::str::from_utf8(&buf[..end]).ok()?;
@@ -440,34 +615,49 @@ fn read_request(conn: &mut TcpStream) -> Option<Request> {
         let (k, v) = l.split_once(':')?;
         headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
     }
-    let mut req = Request {
+    let req = Request {
         method: method.to_string(),
         target: target.to_string(),
         headers,
-        body: None,
     };
-    if req.header("transfer-encoding").is_some() {
-        return Some(req);
+    Some((req, buf[end + 4..].to_vec()))
+}
+
+/// `len` 바이트 본문을 `until` 까지 읽는다. `body` 는 머리와 함께 온 앞부분.
+fn read_body(
+    conn: &mut TcpStream,
+    req: &Request,
+    mut body: Vec<u8>,
+    len: usize,
+    until: Instant,
+) -> Option<Vec<u8>> {
+    if body.len() > len {
+        return None;
     }
-    let len: usize = match req.header("content-length") {
-        Some(l) => l.parse().ok().filter(|n| *n <= BODY_MAX)?,
-        None => return Some(req),
-    };
     if req
         .header("expect")
         .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
     {
         conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").ok()?;
     }
-    let mut body = buf[end + 4..].to_vec();
-    if body.len() > len {
-        return None;
+    let mut chunk = vec![0u8; 64 * 1024];
+    while body.len() < len {
+        let want = (len - body.len()).min(chunk.len());
+        let n = read_until(conn, &mut chunk[..want], until)?;
+        body.extend_from_slice(&chunk[..n]);
     }
-    let have = body.len();
-    body.resize(len, 0);
-    conn.read_exact(&mut body[have..]).ok()?;
-    req.body = Some(body);
-    Some(req)
+    Some(body)
+}
+
+/// 거절하고, 남은 요청 글을 잠깐 읽어 버린 뒤 끊는다 — 안 읽고 끊으면 받는 쪽이 거절 답을 못 읽을 수 있다.
+fn refuse(conn: &mut TcpStream, status: u16, code: &str) {
+    if reply(conn, status, code).is_err() {
+        return;
+    }
+    let _ = conn.shutdown(Shutdown::Write);
+    let until = Instant::now() + DRAIN_TIMEOUT;
+    let mut sink = [0u8; 16 * 1024];
+    while read_until(conn, &mut sink, until).is_some() {}
 }
 
 /// 거절 답 — 코드 하나뿐이다(키·주소·위쪽 글 없음).
@@ -545,46 +735,77 @@ impl UsageScan {
     }
 }
 
-static PROCESS: OnceLock<Option<Arc<ModelRelay>>> = OnceLock::new();
+/// 이 프로세스의 중계 상태. 「꺼짐」과 「켰는데 못 띄움」은 다르다 — 앞은 지금 길, 뒤는 닫힘.
+#[derive(Clone)]
+pub enum RelayMode {
+    Off,
+    On(Arc<ModelRelay>),
+    Failed,
+}
+
+impl RelayMode {
+    pub fn relay(&self) -> Option<&Arc<ModelRelay>> {
+        match self {
+            Self::On(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    pub fn is_off(&self) -> bool {
+        matches!(self, Self::Off)
+    }
+
+    /// 임대가 끝났거나 쓸려 나갔다 — 그 임시 열쇠를 지운다. 꺼져 있으면 아무 일도 없다. (거두기·「그만두기」도 이 함수를 부르면 된다.)
+    pub fn revoke_leases(&self, lease_ids: &[String]) {
+        if let Some(r) = self.relay() {
+            for id in lease_ids {
+                r.revoke_lease(id);
+            }
+        }
+    }
+}
+
+static PROCESS: OnceLock<RelayMode> = OnceLock::new();
 
 fn enabled(v: Option<&str>) -> bool {
     v == Some("1")
 }
 
-/// 이 프로세스의 중계 — 꺼져 있거나 아직 안 띄웠으면 `None`.
-pub fn process() -> Option<&'static Arc<ModelRelay>> {
-    PROCESS.get().and_then(Option::as_ref)
+fn env_enabled() -> bool {
+    enabled(std::env::var(ENV_SWITCH).ok().as_deref())
 }
 
-/// 기동 때 한 번 — [`ENV_SWITCH`] 가 `1` 이면 포트를 연다. 못 열면 꺼진 것으로 두지 않고 그 사실을 로그에 남긴다(마운트는 지금 길).
-pub fn start_process_if_enabled() {
-    PROCESS.get_or_init(|| {
-        if !enabled(std::env::var(ENV_SWITCH).ok().as_deref()) {
-            return None;
+fn mode_from(on: bool, start: impl FnOnce() -> std::io::Result<Arc<ModelRelay>>) -> RelayMode {
+    if !on {
+        return RelayMode::Off;
+    }
+    match start() {
+        Ok(r) => {
+            eprintln!("model-relay: 켜짐 — 127.0.0.1:{}", r.port());
+            RelayMode::On(r)
         }
-        match ModelRelay::start() {
-            Ok(r) => {
-                eprintln!("model-relay: 켜짐 — 127.0.0.1:{}", r.port());
-                Some(r)
-            }
-            Err(e) => {
-                eprintln!(
-                    "model-relay: 포트를 열지 못했다({}) — 꺼진 채로 돈다",
-                    e.kind()
-                );
-                None
-            }
-        }
-    });
-}
-
-/// 임대가 끝났거나 쓸려 나갔다 — 그 임시 열쇠를 지운다. 꺼져 있으면 아무 일도 없다. (거두기·「그만두기」도 이 함수를 부르면 된다.)
-pub fn revoke_leases(lease_ids: &[String]) {
-    if let Some(r) = process() {
-        for id in lease_ids {
-            r.revoke_lease(id);
+        Err(e) => {
+            eprintln!(
+                "model-relay: 포트를 열지 못했다({}) — API 키 연결 턴은 relay_unavailable 로 닫는다",
+                e.kind()
+            );
+            RelayMode::Failed
         }
     }
+}
+
+/// 이 프로세스의 중계 상태. 아직 안 띄웠으면 환경 값이 켜짐일 때 [`RelayMode::Failed`](닫힘), 아니면 꺼짐.
+pub fn process() -> RelayMode {
+    match PROCESS.get() {
+        Some(m) => m.clone(),
+        None if env_enabled() => RelayMode::Failed,
+        None => RelayMode::Off,
+    }
+}
+
+/// 기동 때 한 번 — [`ENV_SWITCH`] 가 `1` 이면 포트를 연다.
+pub fn start_process_if_enabled() {
+    PROCESS.get_or_init(|| mode_from(env_enabled(), ModelRelay::start));
 }
 
 /// 값을 임시 열쇠로 바꾸지 못했다 — 부른 쪽은 실패로 닫는다.
@@ -615,6 +836,7 @@ pub fn swap_answer(
         .map_err(|_| SwapFailed)?;
     let upstream = upstream_of(&v).ok_or(SwapFailed)?;
     let issued = relay.issue(lease_id, &upstream, real).ok_or(SwapFailed)?;
+    relay.note_lane_secret(lease_id, &v);
     v["valueBase64"] =
         Value::String(base64::engine::general_purpose::STANDARD.encode(issued.key.as_bytes()));
     Ok(Some(v.to_string()))
@@ -622,6 +844,81 @@ pub fn swap_answer(
 
 /// 바꾸지 못했을 때 감싸개가 대신 내는 답 — 마운트는 이 코드로 실패한다.
 pub const SWAP_FAILED_BODY: &str = r#"{"error":{"code":"relay_unavailable"}}"#;
+
+/// 임대가 이미 끝났을 때 대신 내는 답.
+pub const LEASE_GONE_BODY: &str = r#"{"error":{"code":"lease_invalid"}}"#;
+
+/// 서버 답 하나를 중계에 거친다 — 꺼져 있거나 값이 없는 답이면 그대로, 값이 있으면 임시 열쇠로 바꾼 답(`swapped` 를 켠다).
+/// 바꾸지 못하면 진짜 값을 버리고 `relay_unavailable` 로 닫는다. 열쇠를 만든 **뒤** `alive` 로 임대를 다시 보고, 그 사이
+/// 끝났으면 열쇠를 지우고 닫는다(임대 끝내기는 장부에서 뺀 다음 열쇠를 지우므로 어느 순서로 겹쳐도 열쇠가 남지 않는다).
+pub fn relay_answer(
+    mode: &RelayMode,
+    swapped: &std::cell::Cell<bool>,
+    lease_id: &str,
+    r: (u16, String),
+    upstream_of: &dyn Fn(&Value) -> Option<String>,
+    alive: &dyn Fn() -> bool,
+) -> (u16, String) {
+    let closed = (502, SWAP_FAILED_BODY.to_string());
+    let relay = match mode {
+        RelayMode::Off => return r,
+        RelayMode::On(relay) => relay,
+        RelayMode::Failed => {
+            let has_value = serde_json::from_str::<Value>(&r.1)
+                .is_ok_and(|v| v.get("valueBase64").is_some_and(|b| !b.is_null()));
+            return if has_value { closed } else { r };
+        }
+    };
+    match swap_answer(relay, lease_id, r.0, &r.1, upstream_of) {
+        Ok(None) => r,
+        Ok(Some(text)) => {
+            if !alive() {
+                relay.revoke_lease(lease_id);
+                return (409, LEASE_GONE_BODY.to_string());
+            }
+            swapped.set(true);
+            (200, text)
+        }
+        Err(SwapFailed) => closed,
+    }
+}
+
+/// 비밀 도구가 서버에 보내는 길을 감싼다 — 중계가 켜진 동안 그 턴의 줄에 쓰는 비밀은 [`LANE_SECRET_BODY`] 로 거절한다.
+/// 이름으로 먼저 보고(서버로 안 나감), 답의 비밀 id·이름으로 한 번 더 본다. 꺼져 있으면 그대로 지나간다.
+pub fn guarded_reveal(
+    mode: &RelayMode,
+    lease_id: Option<&str>,
+    lane_name: Option<&str>,
+    path: &str,
+    body: String,
+    send: crate::turn_secrets::Post<'_>,
+) -> Result<(u16, String), String> {
+    if mode.is_off() || path != crate::turn_secrets::REVEAL_PATH {
+        return send(path, body);
+    }
+    let held = |s: &str| {
+        lane_name == Some(s)
+            || matches!((mode.relay(), lease_id), (Some(r), Some(l)) if r.is_lane_secret(l, s))
+    };
+    let refused = || Ok((403, LANE_SECRET_BODY.to_string()));
+    let hit = |text: &str, at: &[&str]| {
+        serde_json::from_str::<Value>(text).is_ok_and(|v| {
+            at.iter()
+                .any(|p| v.pointer(p).and_then(Value::as_str).is_some_and(held))
+        })
+    };
+    if hit(&body, &["/name"]) {
+        return refused();
+    }
+    let r = send(path, body)?;
+    if hit(&r.1, &["/secret/id", "/secret/name"]) {
+        return refused();
+    }
+    Ok(r)
+}
+
+/// 줄에 쓰는 비밀을 이름으로 꺼내려 할 때의 답.
+pub const LANE_SECRET_BODY: &str = r#"{"error":{"code":"lane_secret"}}"#;
 
 #[cfg(test)]
 #[path = "model_relay_tests.rs"]
