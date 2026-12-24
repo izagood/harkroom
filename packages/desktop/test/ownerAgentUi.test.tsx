@@ -74,7 +74,7 @@ describe('소유자의 에이전트 설정 화면 (#299)', () => {
     // 절이 그려지는 것만으로는 모자란다 — 그리기만 하고 조회가 안 나가면 영영 비어 있다.
     // (실측 결함: 소유자 판정을 `useState` 에 담고 같은 `pick` 안에서 읽어, 첫 선택에서
     //  두 조회가 모두 갱신 전 값을 보고 그냥 돌아왔다.)
-    expect(screen.getByText('기억 (memory)')).toBeTruthy();
+    expect(await screen.findByTestId('memory-stats')).toBeTruthy();
     await waitFor(() => expect(c.listPats).toHaveBeenCalledWith('id-mybot'));
     await waitFor(() => expect(c.agentMemory).toHaveBeenCalledWith('id-mybot'));
     await screen.findByText('기억 한 줄');

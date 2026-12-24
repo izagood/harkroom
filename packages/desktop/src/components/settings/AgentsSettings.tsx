@@ -2950,34 +2950,27 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
 
             <div {...detailPanel('memory')}>
               {selected && (isAdmin || isOwner) && (
-                <div className="rounded-row border border-border p-3">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <div className="text-meta font-medium text-fg-muted">{t('agents.memory.heading')}</div>
-                    {memoryAll !== null && memoryAll.length > 0 && (
-                      <div
-                        data-testid="memory-count"
-                        title={memoryNearLimit ? t('agents.memory.limitNote') : undefined}
-                        className={`text-meta ${memoryNearLimit ? 'text-warning' : 'text-fg-subtle'}`}
-                      >
-                        {t('agents.memory.count', {
-                          n: memoryParts!.active.length, max: MAX_MEMORY_ITEMS_PER_ACCOUNT,
-                        })}
-                        {memoryParts!.archived.length > 0 && (
-                          <span data-testid="memory-archived-count">
-                            {` · ${t('agents.memory.archivedCount', { n: memoryParts!.archived.length })}`}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <AgentMemoryCleanup
-                    key={selected.id}
-                    agentId={selected.id}
-                    harness={selected.harness}
-                    apiKey={providerLane.present && providerLane.lane !== null}
-                    archived={memoryParts?.archived.length ?? 0}
-                    onReverted={() => loadMemories(selected, true)}
-                  />
+                <div className="space-y-4">
+                  {memoryParts && memoryAll!.length > 0 && (
+                    <dl data-testid="memory-stats" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                      {([
+                        ['count', memoryParts.active.length, 'agents.memory.stat.active'],
+                        ['archived-count', memoryParts.archived.length, 'agents.memory.stat.archived'],
+                        ['used-count', usedWithin(memoryParts.active, 7, Date.now()), 'agents.memory.stat.used'],
+                        // 점검을 못 읽었으면 0 이라고 하지 않는다.
+                        ['stale-count', memAudit ? memoryChips.find((c) => c.key === 'stale')?.slugs.size ?? 0 : '–', 'agents.memory.stat.stale'],
+                      ] as const).map(([id, n, label]) => (
+                        <div key={id} className="flex flex-col-reverse rounded-row border border-border px-3 py-2">
+                          <dt className="text-meta text-fg-muted">{t(label)}</dt>
+                          <dd data-testid={`memory-${id}`} title={id === 'count' && memoryNearLimit ? t('agents.memory.limitNote') : undefined}
+                            className={`text-name font-semibold ${id === 'count' && memoryNearLimit ? 'text-warning' : 'text-fg'}`}>
+                            {id === 'count' && memoryNearLimit && '! '}{n}
+                            {id === 'count' && <span className="text-meta font-normal text-fg-muted"> / {MAX_MEMORY_ITEMS_PER_ACCOUNT}</span>}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
                   {/* 읽기·삭제만이다. 편집을 넣지 않는 이유(#139): 사람이 고쳐도 에이전트가
                       다음 턴에 덮어쓰면 **사람은 자기 수정이 왜 사라졌는지 알 수 없다.** */}
                   <div className="mt-2 space-y-2">
@@ -2990,20 +2983,77 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     )}
 
                     {/*
-                      건강 띠와 「정리할 것」 칩(#1186 audit). 숫자는 위 머리의 N/200 과 같은 셈이고,
-                      칩 숫자는 **기억 수**다(lib `cleanupChips`). 0 인 칩은 그리지 않는다.
+                      `core` 는 목록에 서지 않는다. **매 턴 통째로 프롬프트에 실리는 것은
+                      이것뿐**이고 나머지는 필요할 때만 열리므로, 같은 줄에 두면 화면이 그
+                      차이를 말하지 않게 된다. 강조색을 쓰지 않는 이유(#488 B2): 이 카드는
+                      나를 막지 않는다 — 에이전트의 것을 가리키는 축(`surface-agent`)이 제자리다.
                     */}
-                    {memoryParts && memoryParts.active.length > 0 && (
-                      <div data-testid="memory-health" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-fg-subtle">
-                        <span>
-                          {t('agents.memory.journalCount', {
-                            n: memoryParts.active.filter((m) => m.kind === 'journal').length,
-                            max: MAX_JOURNAL_MEMORIES_PER_ACCOUNT,
-                          })}
-                        </span>
-                        <span>{t('agents.memory.usedRecently', { n: usedWithin(memoryParts.active, 7, Date.now()) })}</span>
+                    {memorySplit?.core && (
+                      <div
+                        data-testid="memory-core"
+                        className="rounded-row border border-border-agent bg-surface-agent px-2 py-1.5"
+                      >
+                        <div className="flex items-baseline gap-2">
+                          <button
+                            className="flex min-w-0 flex-1 items-baseline gap-2 text-left"
+                            aria-expanded={openSlugs.includes(memorySplit.core.slug)}
+                            aria-label={t(
+                              openSlugs.includes(memorySplit.core.slug)
+                                ? 'agents.memory.collapse' : 'agents.memory.expand',
+                              { slug: memorySplit.core.slug },
+                            )}
+                            onClick={() => setOpenSlugs((prev) => toggleIn(prev, 'core'))}
+                          >
+                            <span aria-hidden="true" className="flex-none text-meta text-fg-agent">
+                              {openSlugs.includes(memorySplit.core.slug) ? '▾' : '▸'}
+                            </span>
+                            <span className="flex-none text-meta font-medium">{memorySplit.core.slug}</span>
+                            <span className="flex-none rounded-full border border-border-agent px-1.5 text-meta text-fg-agent">
+                              {t('agents.memory.coreTag')}
+                            </span>
+                            {/* core 는 칩에서 빠지므로(lib `cleanupChips`) 걸린 판이면 카드가 직접 말한다. */}
+                            {memorySplit.core.flaggedAt && (
+                              <span data-testid="memory-flag-badge" className="flex-none rounded-sm bg-warning-surface px-1 text-meta text-warning">
+                                {t('agents.memory.flaggedTag')}
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1 truncate text-meta text-fg-subtle">
+                              {memorySummary(memorySplit.core.value)}
+                            </span>
+                          </button>
+                          {memoryDelete(memorySplit.core.slug, selected.id)}
+                        </div>
+                        {/* 길이가 곧 매 턴의 비용이다 — 게이지가 그것을 수가 아니라 자리로 말한다. */}
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <div className="h-1 flex-1 overflow-hidden rounded-full bg-border">
+                            <div
+                              className={`h-full rounded-full ${
+                                memorySplit.core.value.length >= MAX_CORE_MEMORY_LENGTH * 0.9
+                                  ? 'bg-warning' : 'bg-fg-agent'
+                              }`}
+                              style={{
+                                width: `${Math.min(100, Math.round(
+                                  (memorySplit.core.value.length / MAX_CORE_MEMORY_LENGTH) * 100,
+                                ))}%`,
+                              }}
+                            />
+                          </div>
+                          <span className="flex-none text-meta text-fg-subtle">
+                            {t('agents.memory.charsOfMax', {
+                              n: memorySplit.core.value.length.toLocaleString(locale),
+                              max: MAX_CORE_MEMORY_LENGTH.toLocaleString(locale),
+                            })}
+                          </span>
+                        </div>
+                        <div className="mt-1 text-meta text-fg-subtle">{t('agents.memory.coreNote')}</div>
+                        {openSlugs.includes(memorySplit.core.slug) && (
+                          <div className="mt-1">
+                            <MemoryDetail agentId={selected.id} entry={memorySplit.core} onChanged={() => loadMemories(selected, true)} />
+                          </div>
+                        )}
                       </div>
                     )}
+
                     {memoryChips.length > 0 && (
                       <div data-testid="memory-chips" className="flex flex-wrap items-center gap-1" role="group" aria-label={t('agents.memory.cleanupHeading')}>
                         <span className="mr-1 text-meta font-medium text-fg-muted">{t('agents.memory.cleanupHeading')}</span>
@@ -3154,78 +3204,6 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     )}
 
                     {/*
-                      `core` 는 목록에 서지 않는다. **매 턴 통째로 프롬프트에 실리는 것은
-                      이것뿐**이고 나머지는 필요할 때만 열리므로, 같은 줄에 두면 화면이 그
-                      차이를 말하지 않게 된다. 강조색을 쓰지 않는 이유(#488 B2): 이 카드는
-                      나를 막지 않는다 — 에이전트의 것을 가리키는 축(`surface-agent`)이 제자리다.
-                    */}
-                    {memorySplit?.core && (
-                      <div
-                        data-testid="memory-core"
-                        className="rounded-row border border-border-agent bg-surface-agent px-2 py-1.5"
-                      >
-                        <div className="flex items-baseline gap-2">
-                          <button
-                            className="flex min-w-0 flex-1 items-baseline gap-2 text-left"
-                            aria-expanded={openSlugs.includes(memorySplit.core.slug)}
-                            aria-label={t(
-                              openSlugs.includes(memorySplit.core.slug)
-                                ? 'agents.memory.collapse' : 'agents.memory.expand',
-                              { slug: memorySplit.core.slug },
-                            )}
-                            onClick={() => setOpenSlugs((prev) => toggleIn(prev, 'core'))}
-                          >
-                            <span aria-hidden="true" className="flex-none text-meta text-fg-agent">
-                              {openSlugs.includes(memorySplit.core.slug) ? '▾' : '▸'}
-                            </span>
-                            <span className="flex-none text-meta font-medium">{memorySplit.core.slug}</span>
-                            <span className="flex-none rounded-full border border-border-agent px-1.5 text-meta text-fg-agent">
-                              {t('agents.memory.coreTag')}
-                            </span>
-                            {/* core 는 칩에서 빠지므로(lib `cleanupChips`) 걸린 판이면 카드가 직접 말한다. */}
-                            {memorySplit.core.flaggedAt && (
-                              <span data-testid="memory-flag-badge" className="flex-none rounded-sm bg-warning-surface px-1 text-meta text-warning">
-                                {t('agents.memory.flaggedTag')}
-                              </span>
-                            )}
-                            <span className="min-w-0 flex-1 truncate text-meta text-fg-subtle">
-                              {memorySummary(memorySplit.core.value)}
-                            </span>
-                          </button>
-                          {memoryDelete(memorySplit.core.slug, selected.id)}
-                        </div>
-                        {/* 길이가 곧 매 턴의 비용이다 — 게이지가 그것을 수가 아니라 자리로 말한다. */}
-                        <div className="mt-1.5 flex items-center gap-2">
-                          <div className="h-1 flex-1 overflow-hidden rounded-full bg-border">
-                            <div
-                              className={`h-full rounded-full ${
-                                memorySplit.core.value.length >= MAX_CORE_MEMORY_LENGTH * 0.9
-                                  ? 'bg-warning' : 'bg-fg-agent'
-                              }`}
-                              style={{
-                                width: `${Math.min(100, Math.round(
-                                  (memorySplit.core.value.length / MAX_CORE_MEMORY_LENGTH) * 100,
-                                ))}%`,
-                              }}
-                            />
-                          </div>
-                          <span className="flex-none text-meta text-fg-subtle">
-                            {t('agents.memory.charsOfMax', {
-                              n: memorySplit.core.value.length.toLocaleString(locale),
-                              max: MAX_CORE_MEMORY_LENGTH.toLocaleString(locale),
-                            })}
-                          </span>
-                        </div>
-                        <div className="mt-1 text-meta text-fg-subtle">{t('agents.memory.coreNote')}</div>
-                        {openSlugs.includes(memorySplit.core.slug) && (
-                          <div className="mt-1">
-                            <MemoryDetail agentId={selected.id} entry={memorySplit.core} onChanged={() => loadMemories(selected, true)} />
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/*
                       목록/상세 두 칸(PR 4). 갈림은 창이 아니라 이 칸의 실제 폭(`memWide`)으로 한다. 좁으면 상세는
                       고른 줄 아래에 펼친다.
                     */}
@@ -3279,7 +3257,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                               {/* 칸 머리가 그 안의 접두어 묶음 머리보다 약하면 위계가 뒤집힌다(nit 2). */}
                               <div className="flex items-baseline gap-2 bg-surface-sunken px-2 py-0.5 text-meta font-semibold text-fg">
                                 <span>{t(`agents.memory.section.${sec.kind}`)}</span>
-                                <span className="ml-auto font-normal">{t('agents.memory.groupCount', { n: sec.count })}</span>
+                                <span className="ml-auto font-normal">{sec.kind === 'journal' ? `${sec.count} / ${MAX_JOURNAL_MEMORIES_PER_ACCOUNT}` : t('agents.memory.groupCount', { n: sec.count })}</span>
                               </div>
                           {sec.rows.map((row) => {
                             if (row.kind === 'item') return memoryRow(row.item, false);
@@ -3354,6 +3332,14 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     </div>
                     </div>
                   </div>
+                  <AgentMemoryCleanup
+                    key={selected.id}
+                    agentId={selected.id}
+                    harness={selected.harness}
+                    apiKey={providerLane.present && providerLane.lane !== null}
+                    archived={memoryParts?.archived.length ?? 0}
+                    onReverted={() => loadMemories(selected, true)}
+                  />
                 </div>
               )}
             </div>

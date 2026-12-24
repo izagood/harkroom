@@ -153,7 +153,7 @@ describe('core 는 목록에서 떨어져 위에 선다', () => {
 
     const card = await screen.findByTestId('memory-core');
     expect(within(card).getByText('core')).toBeTruthy();
-    expect(within(card).getByText('매 턴 실림')).toBeTruthy();
+    expect(within(card).getByText('늘 읽는 기억')).toBeTruthy();
     // 한도는 core 전용 3,000자다(서버가 강제한다) — 일반 기억의 8,000 이 아니다.
     expect(within(card).getByText('2,000 / 3,000자')).toBeTruthy();
     // 목록 쪽에는 core 줄이 없다 — 두 벌로 서면 같은 것이 둘로 보인다.
@@ -194,7 +194,7 @@ describe('찾기와 묶기', () => {
     fakeController(many);
     await open();
 
-    fireEvent.change(await screen.findByLabelText('slug·본문에서 찾기'), { target: { value: 'PR 둘' } });
+    fireEvent.change(await screen.findByLabelText('이름과 내용으로 찾기'), { target: { value: 'PR 둘' } });
     // 셋 미만으로 줄었으므로 묶음이 아니라 낱줄로 선다.
     expect(screen.queryByTestId('memory-group-mem/pr-')).toBeNull();
     expect(screen.getByTestId('memory-row-mem/pr-2-x')).toBeTruthy();
@@ -206,7 +206,7 @@ describe('찾기와 묶기', () => {
     fakeController(many);
     await open();
 
-    fireEvent.change(await screen.findByLabelText('slug·본문에서 찾기'), { target: { value: 'zzz' } });
+    fireEvent.change(await screen.findByLabelText('이름과 내용으로 찾기'), { target: { value: 'zzz' } });
     expect(screen.getByText('찾는 기억이 없다')).toBeTruthy();
     expect(screen.queryByText('기억이 없다')).toBeNull();
   });
@@ -259,7 +259,8 @@ describe('한도', () => {
     await open();
 
     const count = await screen.findByTestId('memory-count');
-    expect(count.textContent).toBe(`2 / ${MAX_MEMORY_ITEMS_PER_ACCOUNT} · 보관 2`);
+    expect(count.textContent).toBe(`2 / ${MAX_MEMORY_ITEMS_PER_ACCOUNT}`);
+    expect(screen.getByTestId('memory-archived-count').textContent).toBe('2');
   });
 
   it('보관된 것이 아무리 많아도 한도 경고를 켜지 않는다', async () => {
@@ -290,7 +291,7 @@ describe('보관된 기억', () => {
     expect(screen.queryByTestId('memory-row-mem/old-one')).toBeNull();
 
     const box = screen.getByTestId('memory-archived');
-    expect(within(box).getByText('보관함')).toBeTruthy();
+    expect(within(box).getByText('보관한 기억')).toBeTruthy();
     fireEvent.click(within(box).getByRole('button', { name: '보관한 기억 펼치기' }));
     const row = within(box).getByTestId('memory-row-mem/old-one');
     // 칸 이름이 이미 「보관함」이다 — 줄마다 「보관됨」을 되풀이하지 않는다(PR 1 nit 2).
@@ -302,7 +303,7 @@ describe('보관된 기억', () => {
     fakeController([mem('mem/a-one', '# 첫째'), archived('mem/old-one', '# 옛것 하나')]);
     await open();
 
-    fireEvent.change(await screen.findByLabelText('slug·본문에서 찾기'), { target: { value: '옛것' } });
+    fireEvent.change(await screen.findByLabelText('이름과 내용으로 찾기'), { target: { value: '옛것' } });
     expect(screen.getByTestId('memory-no-match').textContent).toBe('쓰는 중에는 없음 · 보관함에 1');
   });
 
@@ -310,7 +311,7 @@ describe('보관된 기억', () => {
     fakeController([mem('core', '# 코어'), archived('mem/old-one', '# 옛것 하나')]);
     await open();
 
-    fireEvent.change(await screen.findByLabelText('slug·본문에서 찾기'), { target: { value: '옛것' } });
+    fireEvent.change(await screen.findByLabelText('이름과 내용으로 찾기'), { target: { value: '옛것' } });
     expect(within(screen.getByTestId('memory-archived')).getByTestId('memory-row-mem/old-one')).toBeTruthy();
   });
 
@@ -321,7 +322,7 @@ describe('보관된 기억', () => {
     ]);
     await open();
 
-    fireEvent.change(await screen.findByLabelText('slug·본문에서 찾기'), { target: { value: '옛것' } });
+    fireEvent.change(await screen.findByLabelText('이름과 내용으로 찾기'), { target: { value: '옛것' } });
     const box = screen.getByTestId('memory-archived');
     expect(within(box).getByTestId('memory-row-mem/old-one')).toBeTruthy();
     expect(within(box).queryByTestId('memory-row-mem/old-two')).toBeNull();
@@ -333,7 +334,7 @@ describe('보관된 기억', () => {
 
     expect(await screen.findByTestId('memory-row-mem/a-one')).toBeTruthy();
     expect(screen.queryByTestId('memory-archived')).toBeNull();
-    expect(screen.queryByTestId('memory-archived-count')).toBeNull();
+    expect(screen.getByTestId('memory-archived-count').textContent).toBe('0');
   });
 });
 
@@ -348,7 +349,7 @@ describe('정리할 것 (#1186 audit)', () => {
     fakeController([mem('mem/a-one', '# 1'), mem('mem/a-two', '# 2'), mem('mem/b-x', '# 3'), mem('mem/c-y', '# 4')]);
     await open();
 
-    expect((await screen.findByTestId('memory-chip-pairs')).textContent).toBe('비슷한 짝 3');
+    expect((await screen.findByTestId('memory-chip-pairs')).textContent).toBe('비슷한 것 3');
     expect(screen.getByTestId('memory-chip-neverRead').textContent).toBe('한 번도 안 쓰임 1');
     // 0 인 칩은 없다.
     expect(screen.queryByTestId('memory-chip-stale')).toBeNull();
@@ -366,7 +367,7 @@ describe('정리할 것 (#1186 audit)', () => {
     fakeController([mem('mem/a-one', '# 1'), mem('mem/a-two', '# 2')]);
     await open();
 
-    expect((await screen.findByTestId('memory-chip-pairs')).textContent).toBe('비슷한 짝 2+');
+    expect((await screen.findByTestId('memory-chip-pairs')).textContent).toBe('비슷한 것 2+');
   });
 
   it('보관된 기억을 가리키는 링크는 깨짐이 아니라 [되살리기] 다', async () => {
@@ -377,8 +378,8 @@ describe('정리할 것 (#1186 audit)', () => {
     const c = fakeController([mem('mem/a-one', '# 1'), mem('mem/a-two', '# 2'), archived('mem/old-one', '# 옛')]);
     await open();
 
-    // 진짜 없는 것만 깨진 링크로 센다.
-    expect((await screen.findByTestId('memory-chip-brokenLinks')).textContent).toBe('깨진 링크 1');
+    // 진짜 없는 것만 끊긴 링크로 센다.
+    expect((await screen.findByTestId('memory-chip-brokenLinks')).textContent).toBe('끊긴 링크 1');
     expect(within(screen.getByTestId('memory-row-mem/a-two')).getByTestId('memory-reason-brokenLinks')).toBeTruthy();
     expect(within(screen.getByTestId('memory-row-mem/a-one')).queryByTestId('memory-reason-brokenLinks')).toBeNull();
 
@@ -472,7 +473,7 @@ describe('정리할 것 (#1186 audit)', () => {
 
     fireEvent.click(await screen.findByLabelText('mem/a-one 고르기'));
     expect(screen.queryByTestId('memory-picked-hidden')).toBeNull();
-    fireEvent.change(screen.getByLabelText('slug·본문에서 찾기'), { target: { value: '둘째' } });
+    fireEvent.change(screen.getByLabelText('이름과 내용으로 찾기'), { target: { value: '둘째' } });
     expect(screen.getByTestId('memory-picked-hidden').textContent).toBe('필터에 안 걸린 1개 포함');
   });
 

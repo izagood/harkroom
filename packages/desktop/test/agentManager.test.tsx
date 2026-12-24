@@ -478,7 +478,7 @@ describe('에이전트 기억 (#139 3단계)', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect(await screen.findByText('기억이 없다')).toBeTruthy();
+    expect(await screen.findByText(/아직 기억이 없다/)).toBeTruthy();
   });
 
   // 실패를 빈 배열로 삼키면 위 "없다" 와 같은 화면이 된다 — 이게 이 절의 핵심 구분이다.
@@ -491,7 +491,7 @@ describe('에이전트 기억 (#139 3단계)', () => {
     fireEvent.click(await screen.findByTestId('agent-tab-memory'));
 
     expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.queryByText('기억이 없다')).toBeNull();
+    expect(screen.queryByText(/아직 기억이 없다/)).toBeNull();
   });
 
   it('삭제에 확인이 한 번 더 있고 확인해야 실제로 지운다', async () => {
