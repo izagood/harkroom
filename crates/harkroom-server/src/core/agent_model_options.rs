@@ -4,7 +4,7 @@
 //! - 순서(TS 와 같다): 인증(401) → 경로 zod uuid(400 `invalid_request`) → 사람만(403 `human_only`) → 없는 에이전트(404 `not_found`)
 //!   → 200 `{ harness, model, effort, pickable, models? }`(그 키 순서).
 //! - 하네스 목록은 **오퍼레이터 코어가 Rust 일 때만** 같은 답이다 — 그때 TS 허브는 비어 능력 스냅숏(`operator_capability`)만 읽는다.
-//!   `main.rs` 는 오퍼레이터 코어가 켜졌을 때만 이 줄을 붙인다(MCP `agent.modelOptions` 와 같은 잠금).
+//!   `main.rs` 는 오퍼레이터 코어가 켜졌을 때만 이 줄을 붙인다.
 //! - 읽기 풀만 쓴다([`AGENT_MODEL_OPTIONS_PRIVILEGES`]).
 use super::mcp::model_options::{HarnessModel, OPTS_SQL, offered_models, read_pickable};
 use crate::auth::RequireAccount;
@@ -162,8 +162,9 @@ pub async fn model_options(
     json_ok(body)
 }
 
-/// 기본 하네스 밖 집합 줄 — (하네스, 그 하네스 기본 모델, effort), 집합 순서.
-pub const OTHERS_SQL: &str = "select harness, model, effort from agent_harness \
+/// 기본 하네스 밖 집합 줄 — (하네스, 모델, effort), 집합 순서. 모델은 늘 비운다 — 「하네스별 기본 모델」을 걷어 임대가 그 칸을
+/// 보지 않는다([`super::lease_model`]). 답의 칸은 옛 앱이 읽으므로 남긴다.
+pub const OTHERS_SQL: &str = "select harness, null::text as model, effort from agent_harness \
      where agent_id = $1::uuid and harness <> $2 order by position, harness";
 
 /// `harnesses[]` 한 줄 — `{ harness, model, effort, models? }`.

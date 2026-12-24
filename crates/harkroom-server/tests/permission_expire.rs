@@ -491,7 +491,7 @@ async fn stale_asks(admin: &PgPool, w: &PgPool, ch: &str, agent: &str, other: &s
     let mut want = vec![young.clone(), denial_young.clone(), fail_young.clone()];
     want.sort();
     // sweep 전에도 목록은 나이로 거른다.
-    let before = harkroom_server::inbox_today::open_body(admin, &owner, true)
+    let before = harkroom_server::inbox_today::open_body(admin, &owner, true, true)
         .await
         .unwrap();
     // 옛 머지 거절 카드는 표지만 싣고 선택지는 싣지 않는다. 보통 카드는 선택지를 그대로 싣는다.
@@ -555,7 +555,7 @@ async fn stale_asks(admin: &PgPool, w: &PgPool, ch: &str, agent: &str, other: &s
     // 두 번째는 아무것도 안 한다(깨움도 한 번).
     assert!(expire_stale_asks(w).await.unwrap().is_empty());
     assert_eq!(inbox(admin, agent, &old).await.len(), 1);
-    let after = harkroom_server::inbox_today::open_body(admin, &owner, true)
+    let after = harkroom_server::inbox_today::open_body(admin, &owner, true, true)
         .await
         .unwrap();
     assert_eq!(listed(after), want);

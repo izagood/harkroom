@@ -141,7 +141,6 @@ impl RestPicks {
                 agent,
                 axes.as_ref(),
                 harness.as_deref(),
-                false,
             )
             .await
             {

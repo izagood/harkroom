@@ -561,78 +561,18 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         ["not_granted", "wrong_channel", "no_value"].map(|s| Some(s.to_owned()))
     );
 
-    // ── 6b. 에이전트의 첫 지정(`agent.call` 의 credentialId) — 고정 줄이 없는 뿌리 글에만 들어간다.
+    // ── 6b. 옛 판에서 에이전트가 정한 고정 줄이 아직 있으면(마이그레이션 270 앞) 그 줄로 돈다 — 아래 6c 에서 사람이 바꾼다.
     let caller = agent(&pool, "xc-caller", &admin).await;
-    let pick = async |root: &str, target: &str, credential: &str| {
-        let mut tx = pool.begin().await.unwrap();
-        let r = xc::agent_pick(&mut tx, &ch, root, &caller, target, credential)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        r
-    };
-    let rp = message(&pool, &ch, &admin).await;
-    // 새 해석이 꺼져 있으면 고르지 못한다.
-    assert_eq!(pick(&rp, &bot, &local).await, Err(xc::PickDenial::Off));
     xc::enable(pool.clone());
-    // 허용 목록에 없는 줄(다른 하네스의 풀) · 없는 줄.
-    assert_eq!(
-        pick(&rp, &bot, &codex_pool).await,
-        Err(xc::PickDenial::NotAllowed)
-    );
-    assert_eq!(
-        pick(&rp, &bot, "00000000-0000-4000-8000-000000000000").await,
-        Err(xc::PickDenial::NotAllowed)
-    );
-    // 답글·다른 채널의 글에는 정하지 못한다.
-    assert_eq!(
-        pick(&reply, &bot, &local).await,
-        Err(xc::PickDenial::NotARoot)
-    );
-    assert_eq!(
-        pick(&far, &bot, &local).await,
-        Err(xc::PickDenial::NotARoot)
-    );
-    // 처음 고른다 — 고정되고 누가 골랐는지 남는다. 기본(키)이 아니라 고른 줄(로컬)로 돈다.
-    assert_eq!(pick(&rp, &bot, &local).await, Ok(true));
-    assert_eq!(
-        pinned(&pool, &rp, &bot).await,
-        Some((Some(local.clone()), "agent".into()))
-    );
+    let rp = message(&pool, &ch, &admin).await;
+    run(
+        &pool,
+        "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by, set_by_kind) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'agent')",
+        &[&rp, &bot, &local, &caller],
+    )
+    .await;
     assert_eq!(turn(&bot, &op, &ch, &rp).await, "local");
-    // 같은 줄로 다시 부르면 지나고(바뀐 것 없음), 다른 줄로는 막힌다 — 턴이 이미 고정한 스레드도 같다.
-    assert_eq!(pick(&rp, &bot, &local).await, Ok(false));
-    assert_eq!(
-        pick(&rp, &bot, &pool_line).await,
-        Err(xc::PickDenial::Pinned)
-    );
-    assert_eq!(pick(&r2, &bot, &local).await, Err(xc::PickDenial::Pinned));
-    // X3d(security C6) — 로컬만 1단계(tier 1)로 올리면 풀·키(100)는 1단계 밖이다. 에이전트는 그 줄을 고정하지 못하고
-    // 고정 줄도 안 생긴다.
-    let rt = message(&pool, &ch, &admin).await;
-    run(
-        &pool,
-        "update agent_exec_credential set tier = 1 where agent_id = $1::uuid and credential_id = $2::uuid",
-        &[&bot, &local],
-    )
-    .await;
-    assert_eq!(
-        pick(&rt, &bot, &pool_line).await,
-        Err(xc::PickDenial::OutsideFirstTier)
-    );
-    assert_eq!(pinned(&pool, &rt, &bot).await, None);
-    // 1단계 안 줄은 그대로 고른다.
-    assert_eq!(pick(&rt, &bot, &local).await, Ok(true));
-    run(
-        &pool,
-        "update agent_exec_credential set tier = 100 where agent_id = $1::uuid and credential_id = $2::uuid",
-        &[&bot, &local],
-    )
-    .await;
-    assert_eq!(
-        pinned(&pool, &r2, &bot).await,
-        Some((Some(pool_line.clone()), "turn".into()))
-    );
 
     // ── 6c. 사람의 바꿈 — 고정 줄을 고치는 것은 이 길뿐이다. 다음 턴부터 새 줄로 돈다.
     use harkroom_server::core::thread_credential as tc;
@@ -654,11 +594,6 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         None
     );
     assert_eq!(turn(&bot, &op, &ch, &rh).await, "local");
-    // 사람이 정한 줄도 에이전트는 덮지 못한다.
-    assert_eq!(
-        pick(&rh, &bot, &pool_line).await,
-        Err(xc::PickDenial::Pinned)
-    );
     // 고를 수 있는 목록 — 허용했고 지금 하네스로 쓸 수 있는 줄만, 기본이 맨 앞.
     let opts = tc::options(&pool, &bot).await.unwrap();
     assert_eq!(

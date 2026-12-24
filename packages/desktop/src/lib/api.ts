@@ -183,7 +183,7 @@ export class ApiClient {
     this.baseUrl = baseUrl.replace(/\/$/, '');
   }
 
-  setToken(token: string | null): void { this.token = token; }
+  setToken(token: string | null): void { this.token = token; this.todayOpen = null; }
 
   /**
    * 본문과 **응답 헤더를 함께** 낸다.
@@ -388,8 +388,23 @@ export class ApiClient {
    * 서버가 묶음·정렬·`staleHint` 를 정한다(`inbox_today.rs`). 화면은 그대로 그린다.
    */
   async inboxTodayOpen(): Promise<InboxTodayOpen> {
-    return this.req<InboxTodayOpen>('GET', '/inbox/today/open');
+    const had = this.todayOpen;
+    this.todayOpen = null; // 실패하면 태그를 버린 채로 둔다 — 다음에는 조건 없이 묻는다(서버가 옛 판으로 돌아가도 스스로 낫는다)
+    const res = await this.reqWithHeaders<InboxTodayOpen>('GET', '/inbox/today/open?counts=0', undefined,
+      had ? { 'if-none-match': had.tag } : undefined);
+    if (res.status === 304 && had) {
+      this.todayOpen = had;
+      return had.open;
+    }
+    const tag = res.headers.get('etag');
+    if (tag) this.todayOpen = { tag, open: res.body };
+    return res.body;
   }
+  /**
+   * 「내 차례」의 마지막 답과 그 태그. 태그는 **읽힐 때만** 돌려보낸다: 옛 서버는 CORS 로 `etag` 를 열지 않고 `if-none-match` 도
+   * 받지 않아, 그냥 보내면 프리플라이트에서 막혀 목록이 통째로 안 온다. 읽힌다는 것이 곧 보내도 된다는 뜻이다(둘을 같이 열었다).
+   */
+  private todayOpen: { tag: string; open: InboxTodayOpen } | null = null;
 
   async leases(): Promise<LeaseRow[]> {
     return (await this.req<{ leases: LeaseRow[] }>('GET', '/leases')).leases;

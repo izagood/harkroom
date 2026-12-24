@@ -100,6 +100,7 @@ use Access::{Operator as O, Read as R, ReadSide as S, Write as W};
 pub const TOOLS: &[ToolSpec] = &[
     t("workspace.guide", R, true),
     t("account.me", R, true),
+    // 걷은 도구 — `tools/list` 에는 없다. 옛 러너의 부름에만 빈 목록으로 답한다.
     t("agent.modelOptions", R, false),
     t("account.list", R, true),
     t("channel.list", R, true),
