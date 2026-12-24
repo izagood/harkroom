@@ -31,7 +31,7 @@ pub const SERVED: &[&str] = &[
     "message.search",
     // C4b
     "grant.list",
-    // S5.4 A2a — 오퍼레이터 코어가 Rust 일 때만 답한다(`route` 가 `relay_moved` 로 거른다, [`super::model_options`]).
+    // 걷은 도구 — 목록에는 없고 옛 러너의 부름에 빈 목록으로 답한다([`super::model_options::retired_answer`]).
     "agent.modelOptions",
     // S5.4 A2b
     "memory.audit",

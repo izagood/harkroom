@@ -145,7 +145,7 @@ async fn posts_are_attached_to_their_work_in_the_post_tx() {
         let args = json!({ "channelId": channel, "threadRootId": root, "body": body, "to": ["mw-worker"] });
         let (st, who) = (&st, lead.clone());
         async move {
-            let out = answer_call(st, &who, &args, None, None, false, true, false)
+            let out = answer_call(st, &who, &args, None, None, false, true)
                 .await
                 .expect("answered");
             inner(&out)["delegationId"]

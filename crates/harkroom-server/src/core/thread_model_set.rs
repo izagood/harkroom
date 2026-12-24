@@ -203,24 +203,17 @@ fn change_line(
     handle: &str,
     row: Option<(Option<&str>, Option<&str>)>,
 ) -> (String, Map<String, Value>) {
-    change_line_by(actor, agent, handle, row, None, false)
+    change_line_by(actor, agent, handle, row, None)
 }
 
-/// TS `announceChange` — `by_agent` 면 `byKind: 'agent'`(문구 끝 ` (에이전트 지정)`, i18n `…ByAgent`).
+/// TS `announceChange` — 사람이 정한 줄만 짓는다. 에이전트가 정하던 때의 줄(`…ByAgent`)은 지난 글에만 있고 앱이 그린다.
 pub(crate) fn change_line_by(
     actor: &str,
     agent: &str,
     handle: &str,
     row: Option<(Option<&str>, Option<&str>)>,
     harness: Option<&str>,
-    by_agent: bool,
 ) -> (String, Map<String, Value>) {
-    let tag = if by_agent {
-        " (에이전트 지정)"
-    } else {
-        ""
-    };
-    let by_kind = if by_agent { "agent" } else { "human" };
     // H3 D10 — 하네스를 골랐으면 맨 앞에 적는다. 하네스만 골랐으면(모델·effort 비움) 그 하네스의 기본 모델로 돈다
     // (security n1 — 전에는 「설정 모델 로 정했습니다」로 읽혀 모델을 지운 것처럼 보였다). 괄호 없이 `·` 로 잇는다.
     let harness = harness.filter(|h| !h.is_empty());
@@ -245,7 +238,7 @@ pub(crate) fn change_line_by(
     let (model, effort) = row.unwrap_or((None, None));
     meta.insert("threadAgentModel".into(), {
         let mut v =
-            json!({ "agentId": agent, "model": model, "effort": effort, "byKind": by_kind });
+            json!({ "agentId": agent, "model": model, "effort": effort, "byKind": "human" });
         // 하네스는 골랐을 때만 싣는다 — 옛 줄(TS 꼴)은 그대로.
         if let Some(h) = harness {
             v["harness"] = Value::String(h.to_owned());
@@ -256,19 +249,19 @@ pub(crate) fn change_line_by(
         Some(v) => {
             meta.insert(
                 "i18n".into(),
-                json!({ "key": if by_agent { "system.threadModel.setByAgent" } else { "system.threadModel.set" }, "args": { "accountId": actor, "agentId": agent, "value": v } }),
+                json!({ "key": "system.threadModel.set", "args": { "accountId": actor, "agentId": agent, "value": v } }),
             );
             format!(
-                "{PLACEHOLDER}님이 이 스레드에서 {handle} 의 모델을 {v} 로 정했습니다{tag}. 다음 턴부터 적용됩니다."
+                "{PLACEHOLDER}님이 이 스레드에서 {handle} 의 모델을 {v} 로 정했습니다. 다음 턴부터 적용됩니다."
             )
         }
         None => {
             meta.insert(
                 "i18n".into(),
-                json!({ "key": if by_agent { "system.threadModel.clearedByAgent" } else { "system.threadModel.cleared" }, "args": { "accountId": actor, "agentId": agent } }),
+                json!({ "key": "system.threadModel.cleared", "args": { "accountId": actor, "agentId": agent } }),
             );
             format!(
-                "{PLACEHOLDER}님이 이 스레드에서 {handle} 의 모델 지정을 풀었습니다{tag}. 다음 턴부터 기본값으로 돕니다."
+                "{PLACEHOLDER}님이 이 스레드에서 {handle} 의 모델 지정을 풀었습니다. 다음 턴부터 기본값으로 돕니다."
             )
         }
     };
@@ -568,7 +561,6 @@ pub async fn set(
         &agent,
         axes.as_ref(),
         announced,
-        false,
     )
     .await
     {
@@ -606,20 +598,7 @@ pub async fn set(
     ))
 }
 
-/// TS `announceChange(…, byKind)` + `emitChanged` — 에이전트 고르기(`agentModels`)가 커밋된 뒤 바뀐 줄마다 부른다.
-pub(crate) async fn announce_agent_pick(
-    st: &PostState,
-    channel: &str,
-    root: &str,
-    actor: &str,
-    agent: &str,
-    axes: Option<&(Option<String>, Option<String>)>,
-    harness: Option<&str>,
-) -> sqlx::Result<()> {
-    announce_pick(st, channel, root, actor, agent, axes, harness, true).await
-}
-
-/// [`announce_agent_pick`] 의 두 갈래 — `by_agent` 가 거짓이면 사람 작성창 칩(REST 글의 `agentModels`, [`super::msg_post_models`]).
+/// TS `announceChange` + `emitChanged` — 사람 작성창 칩(REST 글의 `agentModels`, [`super::msg_post_models`])이 커밋된 뒤 바뀐 줄마다 부른다.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn announce_pick(
     st: &PostState,
@@ -629,9 +608,8 @@ pub(crate) async fn announce_pick(
     agent: &str,
     axes: Option<&(Option<String>, Option<String>)>,
     harness: Option<&str>,
-    by_agent: bool,
 ) -> sqlx::Result<()> {
-    announce_by(st, channel, root, actor, agent, axes, harness, by_agent).await?;
+    announce_by(st, channel, root, actor, agent, axes, harness).await?;
     let row: Option<String> = sqlx::query_scalar(row_sql())
         .bind(root)
         .bind(agent)
@@ -657,7 +635,6 @@ async fn announce_by(
     agent: &str,
     axes: Option<&(Option<String>, Option<String>)>,
     harness: Option<&str>,
-    by_agent: bool,
 ) -> sqlx::Result<()> {
     let handle: Option<String> = sqlx::query_scalar(HANDLE_SQL)
         .bind(agent)
@@ -669,7 +646,6 @@ async fn announce_by(
         handle.as_deref().unwrap_or(""),
         axes.map(|(m, e)| (m.as_deref(), e.as_deref())),
         harness,
-        by_agent,
     );
     let audience = audience_for(&st.write, channel).await?.to_json();
     let is_dm = channel_is_dm(&st.write, channel).await?;
@@ -811,41 +787,20 @@ mod tests {
     }
 
     #[test]
-    fn change_line_by_agent_tags_and_keys() {
-        let (body, meta) = change_line_by(A, G, "scout", Some((Some("opus"), None)), None, true);
-        assert_eq!(
-            body,
-            "{account}님이 이 스레드에서 scout 의 모델을 opus 로 정했습니다 (에이전트 지정). 다음 턴부터 적용됩니다."
-        );
-        assert_eq!(meta["i18n"]["key"], "system.threadModel.setByAgent");
-        assert_eq!(meta["threadAgentModel"]["byKind"], "agent");
-        let (body, meta) = change_line_by(A, G, "scout", None, None, true);
-        assert!(body.ends_with("풀었습니다 (에이전트 지정). 다음 턴부터 기본값으로 돕니다."));
-        assert_eq!(meta["i18n"]["key"], "system.threadModel.clearedByAgent");
-    }
-
-    #[test]
     fn harness_only_pick_names_the_harness_not_a_cleared_model() {
         // security n1 — 하네스만 고른 줄은 「설정 모델」이 아니라 그 하네스(의 기본 모델)로 읽혀야 한다.
-        let (body, meta) = change_line_by(A, G, "scout", Some((None, None)), Some("codex"), true);
+        let (body, meta) = change_line_by(A, G, "scout", Some((None, None)), Some("codex"));
         assert_eq!(
             body,
-            "{account}님이 이 스레드에서 scout 의 모델을 codex · 하네스 기본 모델 로 정했습니다 (에이전트 지정). 다음 턴부터 적용됩니다."
+            "{account}님이 이 스레드에서 scout 의 모델을 codex · 하네스 기본 모델 로 정했습니다. 다음 턴부터 적용됩니다."
         );
         assert_eq!(meta["threadAgentModel"]["harness"], "codex");
         assert_eq!(meta["i18n"]["args"]["value"], "codex · 하네스 기본 모델");
         // designer #3 — 하네스와 effort만 고르면 「설정 모델」(기본 하네스의 모델)이 아니라 하네스 기본 모델.
-        let (body, _) = change_line_by(
-            A,
-            G,
-            "scout",
-            Some((None, Some("high"))),
-            Some("codex"),
-            true,
-        );
+        let (body, _) = change_line_by(A, G, "scout", Some((None, Some("high"))), Some("codex"));
         assert!(body.contains("모델을 codex · 하네스 기본 모델 · high 로 정했습니다"));
         // 하네스가 없으면 옛 꼴.
-        let (body, _) = change_line_by(A, G, "scout", Some((None, Some("high"))), None, true);
+        let (body, _) = change_line_by(A, G, "scout", Some((None, Some("high"))), None);
         assert!(body.contains("모델을 설정 모델 · high 로 정했습니다"));
         let (body, _) = change_line_by(
             A,
@@ -853,10 +808,9 @@ mod tests {
             "scout",
             Some((Some("gpt-5"), Some("high"))),
             Some("codex"),
-            true,
         );
         assert!(body.contains("모델을 codex · gpt-5 · high 로 정했습니다"));
-        let (_, meta) = change_line_by(A, G, "scout", Some((Some("opus"), None)), None, true);
+        let (_, meta) = change_line_by(A, G, "scout", Some((Some("opus"), None)), None);
         assert!(meta["threadAgentModel"].get("harness").is_none());
     }
 
