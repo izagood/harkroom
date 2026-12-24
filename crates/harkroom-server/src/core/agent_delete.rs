@@ -246,10 +246,30 @@ pub async fn delete_agent(
             "params: invalid",
         );
     }
-    let removed = match remove_agent(&st.write, &id, &actor.handle).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return json_err(StatusCode::NOT_FOUND, "not_found", "no such agent"),
-        Err(e) => return internal(e),
+    let ip = crate::writes_settings::ip_of(&parts, &st.trust);
+    // 지우기부터 감사까지 한 일이다 — 요청이 끊겨도 끝까지 간다.
+    let job = async move { delete_and_record(&st, &id, &actor, ip).await };
+    match super::agent_disable::detached(job).await {
+        Some(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Some(Ok(false)) => json_err(StatusCode::NOT_FOUND, "not_found", "no such agent"),
+        Some(Err(e)) => internal(e),
+        None => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "internal error",
+        ),
+    }
+}
+
+/// 지우고, 거두고, 옛 사진을 정리하고, 감사를 남긴다. 없거나 이미 지웠으면 `false`.
+async fn delete_and_record(
+    st: &AgentDeleteState,
+    id: &str,
+    actor: &crate::auth::Account,
+    ip: Option<String>,
+) -> Result<bool, sqlx::Error> {
+    let Some(removed) = remove_agent(&st.write, id, &actor.handle).await? else {
+        return Ok(false);
     };
     super::avatar_write::release_files(&st.write, &st.storage, removed.avatar_ids).await;
     let ev = json!({ "type": "avatar.changed", "accountId": id, "avatarAttachmentId": null });
@@ -267,14 +287,13 @@ pub async fn delete_agent(
             crate::db_trace::kind(&e)
         ),
     }
-    let ip = crate::writes_settings::ip_of(&parts, &st.trust);
     record_audit(
         &st.write,
         AuditEntry {
             action: "agent.deleted",
             actor_id: Some(&actor.id),
             actor_handle: Some(&actor.handle),
-            target: Some(&id),
+            target: Some(id),
             ip: ip.as_deref(),
             detail: json!({
                 "handle": removed.handle,
@@ -284,7 +303,7 @@ pub async fn delete_agent(
         },
     )
     .await;
-    StatusCode::NO_CONTENT.into_response()
+    Ok(true)
 }
 
 pub fn routes(

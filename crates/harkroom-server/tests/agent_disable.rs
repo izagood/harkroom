@@ -7,17 +7,19 @@
 //! - 켜면 두 기기가 정의를 받고, 꺼진 동안 쌓인 부름은 닫힌다.
 //! - 지우면 끊겨 있던 기기도 다시 붙을 때 `unassign` 을 받는다. 다른 에이전트의 일은 그대로다.
 //! - 비밀 부여는 끄는 트랜잭션에서 함께 정지하고, 정의를 보내는 사이 꺼지면 곧바로 거둔다.
+//! - 요청이 끊겨도 끄기·지우기의 정리와 감사는 끝까지 간다.
 //! - 쉬게 해 둔 에이전트는 껐다 켜도 쉰다. 꺼진 동안 쉬게 하기를 풀어도 정의는 가지 않는다.
 mod common;
 
 use axum::http::{HeaderMap, Method, StatusCode};
 use futures_util::{SinkExt, StreamExt};
 use harkroom_server::auth::{self, AuthPools, Resolved, hash_token};
+use harkroom_server::core::attachment_store::LocalStorage;
 use harkroom_server::core::events::Hub;
 use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::{OperatorHub, set_process_hub};
 use harkroom_server::core::relay::{RelayHub, set_process_relay};
-use harkroom_server::core::{agent_create, gate_shadow};
+use harkroom_server::core::{agent_create, agent_delete, gate_shadow};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::{Arc, Mutex};
@@ -301,6 +303,18 @@ async fn world(url: &str) -> World {
                 patch_rename: false,
                 patch_disable: true,
                 patch_codex_sandbox: false,
+                trust: trust.clone(),
+            },
+            auth(),
+            cors.clone(),
+        )
+        .router,
+    );
+    let app = app.merge(
+        agent_delete::routes(
+            agent_delete::AgentDeleteState {
+                write: pool.clone(),
+                storage: LocalStorage::new(std::env::temp_dir()).unwrap(),
                 trust,
             },
             auth(),
@@ -627,7 +641,10 @@ async fn disable_suspends_grants_in_its_own_transaction() {
     let Some(url) = db_url() else { return };
     let w = world(&url).await;
     let pool = &w.pool;
-    let (bot, peer) = (&w.agents[0], &w.agents[1]);
+    let (bot, peer, lead) = (&w.agents[0], &w.agents[1], &w.agents[2]);
+    for a in [bot, peer] {
+        busy(pool, &w.ch, &w.root, lead, a, &w.ops[0].0).await;
+    }
     let secret = id(
         pool,
         "insert into secret(owner_account_id, name, kind) values ($1::uuid, 'k', 'text') returning id::text",
@@ -671,7 +688,22 @@ async fn disable_suspends_grants_in_its_own_transaction() {
     assert_eq!(reason(bot).await.as_deref(), Some("agent_disabled"));
     call.abort();
     let _ = call.await;
+    // 버린 요청의 정리는 끝까지 가고, 감사도 남는다.
+    for _ in 0..200 {
+        if open(pool, bot).await == (0, 0, 0, 0, 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(open(pool, bot).await, (0, 0, 0, 0, 0));
+    assert_eq!(open(pool, peer).await, (1, 1, 1, 1, 1));
     hold.rollback().await.unwrap();
+    wait_true(
+        pool,
+        "select exists (select 1 from audit_log where action = 'agent.disabled' and target = $1)",
+        bot,
+    )
+    .await;
 
     // 다시 켜도 정지는 풀리지 않는다. 다른 에이전트의 부여는 그대로다.
     let on = json!({ "disabled": false }).to_string();
@@ -679,6 +711,44 @@ async fn disable_suspends_grants_in_its_own_transaction() {
     assert_eq!((s, &v["disabled"]), (StatusCode::OK, &json!(false)), "{v}");
     assert_eq!(reason(bot).await.as_deref(), Some("agent_disabled"));
     assert_eq!(reason(peer).await, None);
+}
+
+#[tokio::test]
+async fn delete_finishes_after_the_request_is_dropped() {
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    let (bot, peer, lead) = (&w.agents[0], &w.agents[1], &w.agents[2]);
+    for a in [bot, peer] {
+        busy(pool, &w.ch, &w.root, lead, a, &w.ops[0].0).await;
+    }
+    // 정리가 쓰는 표를 붙잡아 커밋과 감사 사이에 세우고, 요청을 버린다.
+    let hold = lock(pool, "lock table secret_turn_lease in share mode").await;
+    let (base, sess, p) = (
+        w.base.clone(),
+        w.sess.clone(),
+        format!("/accounts/agents/{bot}"),
+    );
+    let call = tokio::spawn(async move { req(&base, Method::DELETE, &p, Some(&sess), "").await });
+    wait_true(pool, WAITING, "secret_turn_lease").await;
+    wait_true(
+        pool,
+        "select deleted_at is not null from account where id = $1::uuid",
+        bot,
+    )
+    .await;
+    call.abort();
+    let _ = call.await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    hold.rollback().await.unwrap();
+    wait_true(
+        pool,
+        "select exists (select 1 from audit_log where action = 'agent.deleted' and target = $1)",
+        bot,
+    )
+    .await;
+    assert_eq!(open(pool, bot).await, (0, 0, 0, 0, 0));
+    assert_eq!(open(pool, peer).await, (1, 1, 1, 1, 1));
 }
 
 async fn wait_true(pool: &PgPool, sql: &'static str, bind: &str) {

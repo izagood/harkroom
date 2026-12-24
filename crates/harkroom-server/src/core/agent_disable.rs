@@ -1,7 +1,7 @@
 //! 사용 중지·지우기·다시 켜기의 뒷일 — `PATCH /accounts/agents/{id}` 의 `disabled` 나 `DELETE` 가 커밋된 **뒤에** 부른다.
 //! 쉬게 하기(`operator_stop`)와 같은 신호 길을 쓰되 도는 턴을 기다리지 않고 거둔다. 정의를 미는 순서는 [`push`] 한 곳에 있다.
 //!
-//! 끄거나 지울 때([`withdraw`]) — 요청이 끊겨도 끝까지 돈다:
+//! 끄거나 지울 때([`withdraw`]) — 커밋·감사와 한 일로 띄워([`detached`]) 요청이 끊겨도 끝까지 돈다:
 //! 1. 도는 세션마다 멈춤 신호를 보내고, 그 에이전트가 도는 기기 전부(배정 기기 ∪ 허용 줄이 있는 기기)에 `unassign{drain:false}` 를
 //!    보낸다. 꺼진 계정의 요청은 거절되므로(`auth.rs`) 돌던 턴을 마저 끝낼 수 없다 — 그래서 `drain` 이 아니다.
 //!    붙어 있지 않은 기기는 다음 hello 때 같은 프레임을 받는다(`operator_assign::resync`). 지우면 배정·허용 줄이 없어지므로
@@ -146,17 +146,23 @@ pub(super) async fn push(
     Ok(())
 }
 
-/// 끄거나 지운 뒤. `by` 는 그 사람의 handle(멈춤 신호에 실린다), `known` 은 부르는 쪽이 이미 아는 기기다.
-/// 따로 띄워 기다린다 — 요청이 끊겨 이 기다림이 버려져도 정리는 끝까지 간다.
-pub async fn withdraw(write: &PgPool, agent: &str, by: &str, known: Vec<String>) {
-    let (write, agent, by) = (write.clone(), agent.to_owned(), by.to_owned());
-    let job = tokio::spawn(async move { withdraw_now(&write, &agent, &by, known).await });
-    if job.await.is_err() {
-        eprintln!("core: agent disable cleanup task failed");
+/// 커밋과 그 뒷일을 한 일로 따로 띄워 기다린다 — 요청이 끊겨 이 기다림이 버려져도 시작한 일은 끝까지 간다. 일이 죽었으면 `None`.
+pub(super) async fn detached<T: Send + 'static>(
+    job: impl Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    // DB 로그의 작업 이름은 태스크를 넘지 않는다 — 지금 이름을 들고 간다.
+    match tokio::spawn(crate::db_trace::scope(crate::db_trace::work_name(), job)).await {
+        Ok(v) => Some(v),
+        Err(_) => {
+            eprintln!("core: agent disable task failed");
+            None
+        }
     }
 }
 
-async fn withdraw_now(write: &PgPool, agent: &str, by: &str, known: Vec<String>) {
+/// 끄거나 지운 뒤. `by` 는 그 사람의 handle(멈춤 신호에 실린다), `known` 은 부르는 쪽이 이미 아는 기기다.
+/// 요청 안에서는 커밋부터 [`detached`] 로 감싸 부른다.
+pub async fn withdraw(write: &PgPool, agent: &str, by: &str, known: Vec<String>) {
     if let Some(relay) = super::relay::process_relay() {
         for s in relay.list_sessions(Some(&[agent.to_owned()])) {
             if let Some(sid) = s.get("sessionId").and_then(Value::as_str) {

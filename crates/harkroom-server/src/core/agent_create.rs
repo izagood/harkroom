@@ -641,6 +641,38 @@ fn json_200(body: String) -> Response {
         .into_response()
 }
 
+/// 켜고 끄기의 트랜잭션 — 끄면 `disabled_at` + 비밀 부여 정지 + PAT 전부 회수(거둔 PAT 이름을 돌려준다), 켜면 `disabled_at` 만.
+async fn set_disabled(pool: &PgPool, id: &str, off: bool) -> Result<Vec<String>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let labels = if off {
+        sqlx::query("update account set disabled_at = now() where id = $1::uuid")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "update secret_grant set suspended_at = now(), suspend_reason = 'agent_disabled' \
+              where agent_id = $1::uuid and suspended_at is null",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query_scalar(
+            "update pat set revoked_at = now() where account_id = $1::uuid and revoked_at is null returning label",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        sqlx::query("update account set disabled_at = null where id = $1::uuid")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        Vec::new()
+    };
+    tx.commit().await?;
+    Ok(labels)
+}
+
 /// PATCH 성공 길 — 설정·스위치 칸만(`PATCH_TS_ONLY_FIELDS` 가 없을 때). TS 핸들러의 순서를 그대로 따른다:
 /// 비admin 소유 판정 → `getAgent`(404) → 스위치 upsert → `updateAgent`(displayName·`upsertConfig`) → `diffAudited` 감사.
 async fn patch_native(
@@ -861,65 +893,48 @@ async fn patch_native(
         .and_then(Value::as_bool)
         .filter(|d| *d != before_disabled);
     if let Some(off) = disable_to {
-        let r: Result<Vec<String>, sqlx::Error> = async {
-            let mut tx = write.begin().await?;
-            let labels = if off {
-                sqlx::query("update account set disabled_at = now() where id = $1::uuid")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-                sqlx::query(
-                    "update secret_grant set suspended_at = now(), suspend_reason = 'agent_disabled' \
-                      where agent_id = $1::uuid and suspended_at is null",
-                )
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-                sqlx::query_scalar::<_, String>(
-                    "update pat set revoked_at = now() where account_id = $1::uuid and revoked_at is null returning label",
-                )
-                .bind(id)
-                .fetch_all(&mut *tx)
-                .await?
-            } else {
-                sqlx::query("update account set disabled_at = null where id = $1::uuid")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-                Vec::new()
-            };
-            tx.commit().await?;
-            Ok(labels)
-        }
-        .await;
-        let labels = match r {
-            Ok(l) => l,
-            Err(e) => return crate::directory::internal(e),
-        };
         let ip = crate::writes_settings::ip_of(parts, &st.trust);
-        crate::write::record_audit(
-            write,
-            crate::write::AuditEntry {
-                action: if off {
-                    "agent.disabled"
-                } else {
-                    "agent.enabled"
+        let (pool, agent) = (write.clone(), id.to_owned());
+        let (by, by_handle) = (me.id.clone(), me.handle.clone());
+        let r = super::agent_disable::detached(async move {
+            let labels = set_disabled(&pool, &agent, off).await?;
+            // 끄기는 다른 칸을 쓰기 앞에 바로 거둔다. 켜기는 정의를 다 쓴 뒤(맨 끝)에 민다.
+            if off {
+                super::agent_disable::withdraw(&pool, &agent, &by_handle, vec![]).await;
+            }
+            crate::write::record_audit(
+                &pool,
+                crate::write::AuditEntry {
+                    action: if off {
+                        "agent.disabled"
+                    } else {
+                        "agent.enabled"
+                    },
+                    actor_id: Some(&by),
+                    actor_handle: Some(&by_handle),
+                    target: Some(&agent),
+                    ip: ip.as_deref(),
+                    detail: if off {
+                        serde_json::json!({ "revokedPats": labels })
+                    } else {
+                        serde_json::json!({ "patsNotRestored": true })
+                    },
                 },
-                actor_id: Some(&me.id),
-                actor_handle: Some(&me.handle),
-                target: Some(id),
-                ip: ip.as_deref(),
-                detail: if off {
-                    serde_json::json!({ "revokedPats": labels })
-                } else {
-                    serde_json::json!({ "patsNotRestored": true })
-                },
-            },
-        )
+            )
+            .await;
+            Ok::<_, sqlx::Error>(())
+        })
         .await;
-        // 끄기는 다른 칸을 쓰기 앞에 바로 거둔다. 켜기는 정의를 다 쓴 뒤(맨 끝)에 민다.
-        if off {
-            super::agent_disable::withdraw(write, id, &me.handle, vec![]).await;
+        match r {
+            Some(Ok(())) => {}
+            Some(Err(e)) => return crate::directory::internal(e),
+            None => {
+                return crate::directory::json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal",
+                    "internal error",
+                );
+            }
         }
     }
     // `updateAgent` — 다시 본다(사이에 사라졌으면 404).
