@@ -67,7 +67,7 @@ describe('에이전트 만들기 문', () => {
   it('guest 에게는 문도 안내도 없다', async () => {
     seed(acc('g-1', 'visitor', 'human', false, { role: 'guest', capabilities: [] }));
     render(<AgentsSettings />);
-    await screen.findByTestId('agent-grid');
+    await screen.findByTestId('agent-list');
     expect(screen.queryByTestId('agent-create')).toBeNull();
     expect(screen.queryByTestId('agent-create-blocked')).toBeNull();
   });

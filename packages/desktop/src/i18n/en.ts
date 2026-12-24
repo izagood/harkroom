@@ -1294,8 +1294,6 @@ export const en = {
   'agents.delete.failed': 'The agent was not deleted',
 
   'agents.grid.listFailed': 'The agent list did not arrive',
-  /** 격자 머리. **이름이 무엇을 하는지**를 말한다 — 카드를 눌러도 되는지가 여기서 온다. */
-  'agents.grid.note': 'Call one with @name in a channel. Click a card to open its settings.',
   'agents.grid.tabAgents': 'Agents',
   'agents.grid.tablist': 'Agents and teams',
   'agents.grid.tabTeams': 'Teams',
@@ -1562,24 +1560,24 @@ export const en = {
   'agents.run.defaultsFailed': 'The defaults did not arrive — a new agent cannot be drafted',
   'agents.run.defaultsLoading': 'Loading the defaults…',
   'agents.run.defaultsNotAdmin': 'Only an admin can create an agent',
-  'agents.run.harnessDefault': 'harness default',
+  'agents.run.harnessDefault': 'Default',
   /** 아직 못 돌리는 harness. **`not supported` 가 아니다** — 없는 것은 harkroom 의 구현이다. */
   /** 계정 풀 표면이 없는 하네스. **`not supported` 가 아니다** — 그 하네스는 계정 하나로 돈다. */
   'agents.run.poolNotForHarness': 'This agent runs on {harness}, which has no account pools — it uses the single account that harness is logged into.',
   'agents.run.harnessOff': '{harness} (off)',
   'agents.model.custom': 'Enter a name…',
   'agents.model.listUnknown': 'Could not get this harness\'s model list from the operator running it — type the exact model name.',
-  'agents.run.note': 'What it runs on.',
-  'agents.run.title': 'Run',
+  'agents.run.note': 'Uses the connections from the top.',
+  'agents.run.title': 'AI connections',
   'agents.run.modelSection.title': 'Model',
-  'agents.run.modelSection.note': 'Pick the harness, then the model, then the effort.',
+  'agents.run.modelSection.note': 'New threads use this model.',
   /** 영어 값 그대로 — 사전으로 옮긴 것은 한국어 화면에서 "모델" 로 읽히게 하려는 것이다(designer #1059). */
   'agents.run.model': 'Model',
   // 에이전트 설정 폼 칸(i18n P3-b, 2026-10-10). aria-label 은 보이는 라벨과 같은 키다.
   'agents.profile.name': 'Agent name',
   'agents.profile.instructions': 'Agent instructions',
-  'agents.run.aiConfig': 'AI configuration',
-  'agents.run.useDefaults': 'Use harness defaults',
+  'agents.run.aiConfig': 'Choose a model',
+  'agents.run.useDefaults': 'Default',
   'agents.run.customize': 'Customize for this agent',
   'agents.run.harness': 'Default harness',
   'agents.run.harnessOptionDefault': '{harness} (default)',
@@ -1730,48 +1728,9 @@ export const en = {
   'agents.permissions.mention': 'Mention permission',
   'agents.permissions.workingDir': 'Working directory',
   'agents.model.nameAria': 'Model name',
-  'agents.run.effort': 'Effort',
+  'agents.run.effort': 'Thinking effort',
 
 
-  'agents.stale.allCurrent': 'Every running runner matches the version of its operator.',
-  /**
-   * 이 머신의 오퍼레이터가 돌리는 러너 중 **그 오퍼레이터보다** 옛 번들인 것(판정 기준은
-   * 오퍼레이터다 — `runnerVersions.ts`). 오퍼레이터가 갱신된 뒤 adopted 로 남은 러너라,
-   * 재기동하면 오퍼레이터의 번들로 다시 뜬다.
-   */
-  'agents.stale.here': {
-    one: '{count} runner on this machine is on an older bundle than its operator — restart it to come back on the bundle of the operator.',
-    other: '{count} runners on this machine are on an older bundle than their operator — restart them to come back on the bundle of the operator.',
-  },
-  /**
-   * 뒤처진 러너가 **보이는데 이 버튼의 대상이 아닐 때.** `allCurrent` 를 그대로 쓰면
-   * 카드가 `· Outdated` 를 달고 있는 옆에서 "전부 이 번들이다"를 단정한다 — 그 어긋남이
-   * 사람을 비활성 버튼으로 보냈다. 어디서 눌러야 하는지까지 적는다. 복수형이 갈린다.
-   */
-  'agents.stale.elsewhere': {
-    one: 'Every runner this device started matches its operator. {count} outdated runner belongs to '
-      + 'another device and cannot be restarted from here — press it in the Harkroom on that device.',
-    other: 'Every runner this device started matches its operator. {count} outdated runners belong to '
-      + 'another device and cannot be restarted from here — press it in the Harkroom on that device.',
-  },
-  /**
-   * 재기동이 무엇을 안 하는지. **누르기 전에** 있어야 한다 — 진행 중인 턴이 끊기지
-   * 않는다는 것을 모르면 사람은 긴 턴이 도는 동안 이 버튼을 못 누른다.
-   */
-  'agents.stale.note': 'A restart {strong} — it comes back on the new bundle once the turn is done.',
-  'agents.stale.noteStrong': 'does not cut a turn that is in flight',
-  /** 오퍼레이터 목록을 못 읽으면 비교 기준이 없다 — **"전부 최신"은 확인하지 않은 것을 단정하는 말이다.** */
-  'agents.stale.unknownOperatorVersions': 'The operator list could not be read, so being outdated cannot be judged.',
-  /**
-   * 버전을 모르는 러너. **모르는 것을 뒤처졌다고 하지 않는다**(`runnerVersions.ts`) —
-   * 대신 값을 채우는 방법을 적는다. 복수형이 갈린다.
-   */
-  'agents.stale.unknownVersion': {
-    one: '{count} runner of unknown version — it was left out because being outdated cannot be judged. '
-      + 'Restart it once and its version shows from then on.',
-    other: '{count} runners of unknown version — they were left out because being outdated cannot be judged. '
-      + 'Restart them once and their versions show from then on.',
-  },
 
   // Agent state text, waiting band and things to fix (agent settings mock-up v7)
   'agents.state.working': 'Working',
@@ -1802,6 +1761,28 @@ export const en = {
   'agents.fix.noConnection': 'Cannot start new work — no AI connection is usable right now',
   'agents.fix.oldTokens': '{count} old access tokens are still active',
   'agents.fix.other': 'Something needs a look',
+  'agents.fix.oldVersion': 'Running an old version — restart it from ⋯ above to get the new one',
+  'agents.list.all': 'All',
+  'agents.list.create': 'New agent',
+  'agents.list.disabled': 'Disabled',
+  'agents.list.empty': 'No agents yet',
+  'agents.list.emptyNote': 'Create an agent, then call it with @name in a channel to give it work.',
+  'agents.list.failedNote': 'Your settings were not changed.',
+  'agents.list.find': 'Find by name',
+  'agents.list.fix.deviceOffline': 'device is off',
+  'agents.list.fix.noConnection': 'no usable AI connection',
+  'agents.list.fix.noDevice': 'no device',
+  'agents.list.fix.oldTokens': 'old access tokens',
+  'agents.list.fix.oldVersion': 'old version',
+  'agents.list.fix.refused': 'not started by its device',
+  'agents.list.loading': 'Loading agents',
+  'agents.list.more': 'Show {count} more',
+  'agents.list.noMatch': 'No agent matches “{query}”.',
+  'agents.list.noneInFilter': 'None right now.',
+  'agents.list.retry': 'Try again',
+  'agents.list.workingOn': 'Working · {count} at once',
+  'agents.stale.title': 'Agents on an old version: {count}',
+  'agents.stale.note': '{names} — open the agent and restart it from ⋯ to get the new version. It waits up to 10 minutes for current work.',
   'agents.fix.openRun': 'View in Model & connections',
   'agents.fix.openPermissions': 'View in Permissions',
   'agents.stop.start': 'Resume',
@@ -5931,6 +5912,10 @@ export const en = {
   'agents.grants.secretCreateRevokeDetail': 'Secrets it already created stay (remove or revoke them in Settings › Secrets & APIs).',
   'apiGrant.kindSecret': 'Create secrets',
   'apiGrant.kindTool': 'Allow commands',
+  'toolAllow.expired': 'Expired permissions: {count} — no longer in use',
+  'toolAllow.expiredShow': 'Show',
+  'toolAllow.expiredHide': 'Hide',
+  'toolAllow.expiredClear': 'Clear expired records',
   'toolAllow.heading': 'Allowed commands',
   'toolAllow.uncappedWarning': 'Has a risk warning but no expiry. Shorten it with [Make it 30 days] or revoke it.',
   'toolAllow.band': 'If this agent should run some commands without a permission card, you can allow them ahead of time (per channel, 30 days by default).',

@@ -57,6 +57,12 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('system'); });
 
+/** 상세 머리의 ⋯ 메뉴에서 「사용 중지…」를 눌러 묻는 창을 연다. */
+const askDisable = (q: Pick<typeof screen, 'getByTestId' | 'getByRole'> = screen) => {
+  fireEvent.click(q.getByTestId('agent-more'));
+  fireEvent.click(q.getByRole('menuitem', { name: '사용 중지…' }));
+};
+
 describe('#251 비활성화 컨트롤은 admin 에게만 보인다', () => {
   // 회귀선 3. `disabled` 는 `requireAdmin` 이라(#253) 소유자에게도 열지 않는다.
   // **비활성 버튼이 아니라 부재**여야 한다 — 눌러도 403 인 버튼은 거짓 신호다
@@ -68,9 +74,8 @@ describe('#251 비활성화 컨트롤은 admin 에게만 보인다', () => {
 
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect(screen.queryByRole('button', { name: '에이전트 비활성화' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '에이전트 활성화' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '정말 비활성화' })).toBeNull();
+    expect(screen.queryByTestId('agent-more')).toBeNull();
+    expect(screen.queryByTestId('agent-rest-toggle')).toBeNull();
   });
 
   it('admin 이면 컨트롤이 보인다', async () => {
@@ -79,35 +84,38 @@ describe('#251 비활성화 컨트롤은 admin 에게만 보인다', () => {
 
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect(screen.getByRole('button', { name: '에이전트 비활성화' })).toBeTruthy();
+    fireEvent.click(screen.getByTestId('agent-more'));
+    expect(screen.getByRole('menuitem', { name: '사용 중지…' })).toBeTruthy();
   });
 });
 
-describe('#1256 수정 2 — 「활성화」는 위험 구역 밖, 「비활성화」는 안', () => {
-  // 다시 켜는 것은 되돌릴 수 있는 조작이라 빨간 위험 구역에 세우지 않는다(designer).
-  // 끄는 것(PAT 폐기)은 위험 구역 안이고, 삭제는 상태와 무관하게 늘 위험 구역 안이다.
-  it('활성 상태면 비활성화 칸이 위험 구역 안에 있고 중립 카드는 없다', async () => {
+describe('사용 중지한 에이전트', () => {
+  it('쓰는 중이면 안내 줄이 없다', async () => {
     fakeController([agent('rusalka')]);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-
-    const zone = screen.getByTestId('agent-danger-zone');
-    expect(within(zone).getByTestId('agent-disable-section')).toBeTruthy();
-    expect(within(zone).getByTestId('agent-delete-section')).toBeTruthy();
     expect(screen.queryByTestId('agent-reenable-card')).toBeNull();
   });
 
-  it('비활성 상태면 활성화 칸은 중립 카드에 서고 위험 구역에는 삭제만 남는다', async () => {
+  it('안내 줄에서 다시 쓰고, 메뉴는 사용 중지·다시 시작을 다시 권하지 않는다', async () => {
     fakeController([agent('rusalka', { disabled: true })]);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    const card = screen.getByTestId('agent-reenable-card');
-    expect(within(card).getByRole('button', { name: '에이전트 활성화' })).toBeTruthy();
-    const zone = screen.getByTestId('agent-danger-zone');
-    expect(within(zone).queryByTestId('agent-disable-section')).toBeNull();
-    expect(within(zone).getByTestId('agent-delete-section')).toBeTruthy();
-    expect(screen.getAllByTestId('agent-disable-section')).toHaveLength(1);
+    expect(within(screen.getByTestId('agent-reenable-card')).getByRole('button', { name: '다시 쓰기' })).toBeTruthy();
+    expect(screen.queryByTestId('agent-rest-toggle')).toBeNull();
+    fireEvent.click(screen.getByTestId('agent-more'));
+    expect(screen.getAllByRole('menuitem').map((x) => x.textContent)).toEqual(['사진 바꾸기', '삭제…']);
+  });
+
+  it('실패하면 창을 닫지 않고 까닭을 창 안에 보인다', async () => {
+    const c = fakeController([agent('rusalka')]);
+    c.setAgentDisabled.mockImplementation(async () => { throw new Error('끊겼다'); });
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    askDisable();
+    fireEvent.click(screen.getByRole('button', { name: '사용 중지' }));
+    expect((await screen.findByTestId('confirm-error')).textContent).toContain('사용 중지하지 못했다');
   });
 });
 
@@ -120,17 +128,13 @@ describe('#251 끄기는 확인 단계를 거친다', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    fireEvent.click(screen.getByRole('button', { name: '에이전트 비활성화' }));
+    askDisable();
 
     expect(c.setAgentDisabled).not.toHaveBeenCalled();
 
-    const confirm = screen.getByRole('button', { name: '정말 비활성화' });
-    const box = confirm.closest('div')!.parentElement!;
-    // 두 사실이 확인 단계의 문구 안에 있어야 한다.
-    expect(box.textContent).toContain('PAT');
-    expect(box.textContent).toContain('폐기');
-    expect(box.textContent).toContain('PAT 는 필요 없다');
-    expect(box.textContent).not.toContain('발급');
+    const box = screen.getByRole('dialog');
+    expect(box.textContent).toContain('접속 토큰이 모두 지워지고');
+    expect(box.textContent).toContain('새 토큰은 필요 없다');
   });
 
   it('확인을 누르면 그때 비활성화 요청이 나간다', async () => {
@@ -138,8 +142,8 @@ describe('#251 끄기는 확인 단계를 거친다', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    fireEvent.click(screen.getByRole('button', { name: '에이전트 비활성화' }));
-    fireEvent.click(screen.getByRole('button', { name: '정말 비활성화' }));
+    askDisable();
+    fireEvent.click(screen.getByRole('button', { name: '사용 중지' }));
 
     await waitFor(() => expect(c.setAgentDisabled).toHaveBeenCalledWith('id-rusalka', true));
   });
@@ -149,12 +153,12 @@ describe('#251 끄기는 확인 단계를 거친다', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    fireEvent.click(screen.getByRole('button', { name: '에이전트 비활성화' }));
+    askDisable();
     fireEvent.click(screen.getByRole('button', { name: '취소' }));
 
     expect(c.setAgentDisabled).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: '정말 비활성화' })).toBeNull();
-    expect(screen.getByRole('button', { name: '에이전트 비활성화' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '사용 중지' })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   // 켜기는 되돌릴 수 있는 방향이라 확인 단계가 없다. 그것이 결정이라는 것을 적어 둔다 —
@@ -164,7 +168,7 @@ describe('#251 끄기는 확인 단계를 거친다', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    fireEvent.click(screen.getByRole('button', { name: '에이전트 활성화' }));
+    fireEvent.click(screen.getByRole('button', { name: '다시 쓰기' }));
 
     await waitFor(() => expect(c.setAgentDisabled).toHaveBeenCalledWith('id-rusalka', false));
   });
@@ -180,7 +184,7 @@ describe('#251 다시 켠 직후 PAT 0개는 할 일이 아니다', () => {
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
     await waitFor(() => expect(c.listPats).toHaveBeenCalled());
 
-    fireEvent.click(screen.getByRole('button', { name: '에이전트 활성화' }));
+    fireEvent.click(screen.getByRole('button', { name: '다시 쓰기' }));
     await waitFor(() => expect(c.setAgentDisabled).toHaveBeenCalled());
     await waitFor(() => expect(c.listPats.mock.calls.length).toBeGreaterThan(1));
 
@@ -267,8 +271,8 @@ describe('#251 끈 결과가 스토어를 거쳐 다른 화면에 닿는다', ()
 
     fireEvent.change(box, { target: { value: '', selectionStart: 0 } });
     fireEvent.click(await settings.findByTestId('agent-card-rusalka'));
-    fireEvent.click(settings.getByRole('button', { name: '에이전트 비활성화' }));
-    fireEvent.click(settings.getByRole('button', { name: '정말 비활성화' }));
+    askDisable(settings);
+    fireEvent.click(screen.getByRole('button', { name: '사용 중지' }));
 
     await waitFor(() => expect(setAgentDisabled).toHaveBeenCalledWith('id-rusalka', true));
     await waitFor(() =>

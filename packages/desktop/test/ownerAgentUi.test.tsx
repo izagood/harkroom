@@ -102,10 +102,9 @@ describe('소유자의 에이전트 설정 화면 (#299)', () => {
     expect(screen.getByText(/Mention permission: auto/)).toBeTruthy();
   });
 
-  it('6b. 소유자에게 열린 필드는 그대로 있다 — 지시문·harness·model·workingDir', async () => {
+  it('6b. 소유자에게 열린 필드는 그대로 있다 — 지시문·model·workingDir', async () => {
     await openAsOwner();
     expect(screen.getByLabelText('작업 디렉터리')).toBeTruthy();
-    expect(screen.getByLabelText('기본 하네스')).toBeTruthy();
   });
 
   /**
@@ -140,7 +139,7 @@ describe('소유자의 에이전트 설정 화면 (#299)', () => {
     fireEvent.click(screen.getByTestId('agent-tab-run'));
     fireEvent.click(screen.getByRole('button', { name: '이 에이전트만 따로' }));
     expect(screen.getByLabelText('모델')).toBeTruthy();
-    expect(screen.getByLabelText('Effort')).toBeTruthy();
+    expect(screen.getByLabelText('생각 깊이')).toBeTruthy();
   });
 
   it('admin 의 저장 본문에는 admin 전용 키가 그대로 실린다', async () => {

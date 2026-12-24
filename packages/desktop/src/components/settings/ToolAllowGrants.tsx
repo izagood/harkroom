@@ -15,6 +15,7 @@ import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { useLocale, useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/en';
+import { isRouteMissing } from '../../lib/threadTurns';
 import { ConfirmDialog } from '../ConfirmDialog';
 
 export const TOOL_CAP = 'tool.allow' as const;
@@ -168,6 +169,46 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
       })}
     </ul>
   );
+}
+
+const isExpired = (g: GrantRow, now: number) => g.expiresAt !== null && Date.parse(g.expiresAt) <= now;
+
+/** 살아 있는 허락만 펼쳐 둔다. 만료된 것은 더는 쓰이지 않는 기록이라 한 줄로 접고, 한 번에 지울 수 있다(시안 v7). */
+export function ToolAllowRows({ rows, onClear, ...list }: Parameters<typeof ToolAllowList>[0] & { onClear: () => void }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const now = Date.now();
+  const expired = rows.filter((g) => isExpired(g, now));
+  const live = rows.filter((g) => !isExpired(g, now));
+  const button = 'rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken disabled:opacity-50';
+  return (<>
+    {live.length > 0 && <ToolAllowList rows={live} {...list} />}
+    {expired.length > 0 && (
+      <div data-testid="tool-allow-expired" className="mt-2">
+        <div className="flex flex-wrap items-center gap-2 text-meta text-fg-muted">
+          <span className="min-w-0 flex-1">{t('toolAllow.expired', { count: expired.length })}</span>
+          <button type="button" className={button} aria-expanded={open} onClick={() => setOpen(!open)}>
+            {t(open ? 'toolAllow.expiredHide' : 'toolAllow.expiredShow')}
+          </button>
+          {list.canRevoke && (
+            <button type="button" className={button} disabled={list.off} onClick={onClear}>{t('toolAllow.expiredClear')}</button>
+          )}
+        </div>
+        {open && <ToolAllowList rows={expired} {...list} />}
+      </div>
+    )}
+  </>);
+}
+
+/** 만료된 기록만 지운다. 한 번에 지우는 길이 없는 옛 서버에서는 화면에 보이는 만료 줄을 하나씩 지운다. */
+export async function clearExpiredToolAllows(agentId: string, rows: readonly GrantRow[]): Promise<void> {
+  try {
+    await getController().clearExpiredToolGrants(agentId);
+  } catch (err) {
+    if (!isRouteMissing(err)) throw err;
+    const now = Date.now();
+    for (const g of rows) if (isExpired(g, now)) await getController().deleteGrant(agentId, TOOL_CAP, g.scope);
+  }
 }
 
 /** 30일 다시 주기 — 같은 scope 에 PUT 하면 서버가 만료·준 사람을 새 값으로 바꾼다. */

@@ -73,10 +73,11 @@ describe('AgentsSettings — 종료 요청 수령 반영(#428)', () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     resetCommunityRegistry();
-    useActiveStore.setState({ me: ME, accounts: { [ME_ID]: ME } });
+    useActiveStore.setState({ me: ME, accounts: { [ME_ID]: ME }, connected: true });
   });
 
   afterEach(() => {
+    useActiveStore.setState({ connected: false });
     cleanup();
     vi.useRealTimers();
     setController(null);
@@ -120,25 +121,25 @@ describe('AgentsSettings — 종료 요청 수령 반영(#428)', () => {
     const pickButton = await screen.findByRole('button', { name: /alpha/ });
     pickButton.click();
 
-    await waitFor(() => expect(screen.getByRole('button', { name: '러너 중지' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('button', { name: '쉬게 하기' })).toBeTruthy());
 
-    const stopButton = screen.getByRole('button', { name: '러너 중지' });
+    const stopButton = screen.getByRole('button', { name: '쉬게 하기' });
     stopButton.click();
 
     // 요청 직후: 응답에는 stopAckedAt 이 없다 — 화면은 두 번째 상태(아직 못 읽어감)여야 한다.
     await waitFor(() => expect(requestAgentStop).toHaveBeenCalledTimes(1));
     await waitFor(() => {
-      expect(screen.getByText(/러너가 아직 읽어 가지 않았다/)).toBeTruthy();
+      expect(screen.getByText(/쉬라는 말을 아직 받지 못했다/)).toBeTruthy();
     });
-    expect(screen.queryByText(/러너가 요청을 읽어 갔다/)).toBeNull();
+    expect(screen.queryByText('쉬는 중')).toBeNull();
 
     // 그 뒤 갱신(폴링)에서 stopAckedAt 이 채워진 목록이 온다.
     await vi.advanceTimersByTimeAsync(5_000);
 
     await waitFor(() => {
-      expect(screen.getByText(/러너가 요청을 읽어 갔다/)).toBeTruthy();
+      expect(screen.getByText('쉬는 중')).toBeTruthy();
     });
-    expect(screen.queryByText(/러너가 아직 읽어 가지 않았다/)).toBeNull();
+    expect(screen.queryByText(/쉬라는 말을 아직 받지 못했다/)).toBeNull();
   });
 });
 
@@ -158,17 +159,18 @@ describe('AgentsSettings — 종료 요청 수령 반영(#428)', () => {
 describe('AgentsSettings — 러너 실행·중지 토글(#427, #493)', () => {
   beforeEach(() => {
     resetCommunityRegistry();
-    useActiveStore.setState({ me: ME, accounts: { [ME_ID]: ME } });
+    useActiveStore.setState({ me: ME, accounts: { [ME_ID]: ME }, connected: true });
   });
 
   afterEach(() => {
+    useActiveStore.setState({ connected: false });
     cleanup();
     setController(null);
   });
 
   /**
    * 버튼 자리가 하나라 마운트 뒤에 어느 이름이 서 있는지가 **상태에 따라 다르다.**
-   * 그래서 기다릴 이름을 넘겨받는다 — 늘 `러너 중지` 를 기다리면 중지가 걸린 에이전트에서
+   * 그래서 기다릴 이름을 넘겨받는다 — 늘 `쉬게 하기` 를 기다리면 중지가 걸린 에이전트에서
    * 영영 못 찾고, 늘 `러너 실행` 을 기다리면 그 반대가 된다.
    */
   const mount = async (agent: AgentView, extra: Partial<Controller> = {}) => {
@@ -187,7 +189,7 @@ describe('AgentsSettings — 러너 실행·중지 토글(#427, #493)', () => {
     render(<AgentsSettings />);
     const pickButton = await screen.findByRole('button', { name: /alpha/ });
     pickButton.click();
-    const expected = agent.stopRequestedAt ? '러너 실행' : '러너 중지';
+    const expected = agent.stopRequestedAt ? '다시 일하게 하기' : '쉬게 하기';
     await waitFor(() => expect(screen.getByRole('button', { name: expected })).toBeTruthy());
     return { undoAgentStopRequest, requestAgentStop };
   };
@@ -198,14 +200,14 @@ describe('AgentsSettings — 러너 실행·중지 토글(#427, #493)', () => {
    */
   it('중지가 걸려 있지 않으면 그 자리에 중지 버튼이 선다 — 실행은 없다', async () => {
     await mount(makeAgent());
-    expect(screen.getByRole('button', { name: '러너 중지' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '러너 실행' })).toBeNull();
+    expect(screen.getByRole('button', { name: '쉬게 하기' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '다시 일하게 하기' })).toBeNull();
   });
 
   it('중지를 누르면 requestAgentStop 을 부른다 — undo 가 아니다', async () => {
     const { requestAgentStop, undoAgentStopRequest } = await mount(makeAgent());
 
-    screen.getByRole('button', { name: '러너 중지' }).click();
+    screen.getByRole('button', { name: '쉬게 하기' }).click();
 
     await waitFor(() => expect(requestAgentStop).toHaveBeenCalledWith(AGENT_ID));
     expect(undoAgentStopRequest).not.toHaveBeenCalled();
@@ -217,9 +219,9 @@ describe('AgentsSettings — 러너 실행·중지 토글(#427, #493)', () => {
 
     // 중지가 걸린 동안에는 중지 버튼이 남아 있으면 안 된다 — 이미 성립한 상태를 다시
     // 시키는 버튼이고, 사람이 "껐는데 왜 또 끄라고 하지"로 읽는다.
-    expect(screen.queryByRole('button', { name: '러너 중지' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '쉬게 하기' })).toBeNull();
 
-    screen.getByRole('button', { name: '러너 실행' }).click();
+    screen.getByRole('button', { name: '다시 일하게 하기' }).click();
 
     await waitFor(() => expect(undoAgentStopRequest).toHaveBeenCalledWith(AGENT_ID));
     // 실행이 stop 을 부르면 눌렀는데 더 확실히 꺼지는 셈이다 — 방향이 뒤집힌 것을 잡는다.
@@ -227,9 +229,9 @@ describe('AgentsSettings — 러너 실행·중지 토글(#427, #493)', () => {
 
     // 응답으로 온 정의를 그대로 갈아끼우므로 화면이 곧바로 첫 상태로 돌아간다 —
     // 누른 사람이 자기 조작의 결과를 목록 재조회 없이 봐야 한다.
-    await waitFor(() => expect(screen.getByText(/중지를 걸어 둔 적이 없다/)).toBeTruthy());
-    await waitFor(() => expect(screen.getByRole('button', { name: '러너 중지' })).toBeTruthy());
-    expect(screen.queryByRole('button', { name: '러너 실행' })).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('agent-halt-band')).toBeNull());
+    await waitFor(() => expect(screen.getByRole('button', { name: '쉬게 하기' })).toBeTruthy());
+    expect(screen.queryByRole('button', { name: '다시 일하게 하기' })).toBeNull();
   });
 
   it('러너가 읽어 간 뒤에도 실행으로 다시 켤 수 있다 — 그 뒤가 오히려 다시 켤 일이 생기는 자리다', async () => {
@@ -237,7 +239,7 @@ describe('AgentsSettings — 러너 실행·중지 토글(#427, #493)', () => {
     await mount(makeAgent({
       stopRequestedAt: '2026-09-05T04:01:11.003Z', stopAckedAt: '2026-09-05T04:01:15.245Z',
     }));
-    expect(screen.getByRole('button', { name: '러너 실행' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '다시 일하게 하기' })).toBeTruthy();
   });
 
   /**
@@ -248,8 +250,8 @@ describe('AgentsSettings — 러너 실행·중지 토글(#427, #493)', () => {
   it('수령 전과 수령 뒤가 화면에서 다르게 보인다 — 버튼이 같아도 상태 표시는 셋을 가른다', async () => {
     const notAcked = makeAgent({ stopRequestedAt: '2026-09-05T04:01:11.003Z', stopAckedAt: null });
     await mount(notAcked);
-    expect(screen.getByText(/러너가 아직 읽어 가지 않았다/)).toBeTruthy();
-    expect(screen.queryByText(/러너가 요청을 읽어 갔다/)).toBeNull();
+    expect(screen.getByText(/쉬라는 말을 아직 받지 못했다/)).toBeTruthy();
+    expect(screen.queryByText('쉬는 중')).toBeNull();
     cleanup();
     setController(null);
 
@@ -257,8 +259,8 @@ describe('AgentsSettings — 러너 실행·중지 토글(#427, #493)', () => {
       stopRequestedAt: '2026-09-05T04:01:11.003Z', stopAckedAt: '2026-09-05T04:01:15.245Z',
     });
     await mount(acked);
-    expect(screen.getByText(/러너가 요청을 읽어 갔다/)).toBeTruthy();
-    expect(screen.queryByText(/러너가 아직 읽어 가지 않았다/)).toBeNull();
+    expect(screen.getByText('쉬는 중')).toBeTruthy();
+    expect(screen.queryByText(/쉬라는 말을 아직 받지 못했다/)).toBeNull();
   });
 
   it('되돌리지 못하면 사유를 말한다 — 실패를 삼키고 켜진 척하지 않는다', async () => {
@@ -267,12 +269,12 @@ describe('AgentsSettings — 러너 실행·중지 토글(#427, #493)', () => {
       undoAgentStopRequest: vi.fn(async () => { throw new Error('boom'); }),
     } as unknown as Partial<Controller>);
 
-    screen.getByRole('button', { name: '러너 실행' }).click();
+    screen.getByRole('button', { name: '다시 일하게 하기' }).click();
 
-    await waitFor(() => expect(screen.getByText(/종료 요청을 되돌리지 못했다/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/다시 일하게 하지 못했다/)).toBeTruthy());
     // 실패했으므로 중지는 그대로 걸려 있어야 한다 — 화면이 켜진 척하면 사람은 다시 눌러 볼
     // 생각을 못 한다.
-    expect(screen.getByRole('button', { name: '러너 실행' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '다시 일하게 하기' })).toBeTruthy();
   });
 });
 
@@ -345,9 +347,9 @@ describe('AgentsSettings — 에이전트별 계정 풀', () => {
   it('풀이 없는 하네스에는 선택을 그리지 않는다 — 조건은 형제 테스트와 같다', async () => {
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /bravo/ })).click();
-    // 하네스가 실제로 codex 인 상세를 보고 있다는 것을 먼저 못 박는다 — 안 하면 "선택이
-    // 없다"가 엉뚱한 화면을 본 결과일 수 있다.
-    await waitFor(() => expect((screen.getByLabelText('기본 하네스') as HTMLSelectElement).value).toBe('codex'));
+    // bravo(codex)의 상세가 섰을 때 본다 — 안 하면 "선택이 없다"가 엉뚱한 화면을 본 결과일 수 있다.
+    expect(await screen.findByTestId('agent-run-columns')).toBeTruthy();
+    expect(screen.getByTestId('agent-header-actions').parentElement!.textContent).toContain('bravo');
     expect(screen.queryByTestId('agent-pool-chain')).toBeNull();
   });
 
@@ -438,7 +440,7 @@ describe('AgentsSettings — 에이전트별 계정 풀', () => {
     // 그려 두면 고를 수 있는데 아무 일도 안 난다.
     vi.unstubAllGlobals();
     await openDetail();
-    await screen.findByLabelText('기본 하네스');
+    await screen.findByTestId('agent-run-columns');
     expect(screen.queryByTestId('agent-pool-chain')).toBeNull();
   });
 

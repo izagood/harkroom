@@ -27,7 +27,7 @@ import { Segmented } from '../Segmented';
 import { buildForest, decidableBy, descendantCount, pendingForRoot, type ForestNode } from '../../lib/delegationForest';
 import { DelegationChildren, PendingDelegations, type DelegationActions } from './DelegationTree';
 import { errorText } from '../../lib/errorText';
-import { TOOL_CAP, ToolAllowForm, ToolAllowList, renewToolAllow } from './ToolAllowGrants';
+import { TOOL_CAP, ToolAllowForm, ToolAllowRows, clearExpiredToolAllows, renewToolAllow } from './ToolAllowGrants';
 
 const CAP = 'repo.merge' as const;
 /** 읽기 전용 저장소 grant(`pr.status`) — scope 규칙은 머지와 같다. 머지 grant 는 읽기를 품는다(서버 판정 read OR merge). */
@@ -393,8 +393,9 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
       {toolGrants.length > 0 && (
         <>
           <div className="mt-2 text-meta font-medium text-fg-muted">{t('toolAllow.heading')}</div>
-          <ToolAllowList rows={toolGrants} canGrant={canGrant} canRevoke={canRevoke} off={!!off}
-            onRenew={(g) => void run(async () => { await renewToolAllow(agent.id, g); })} onRevoke={setRevoking} />
+          <ToolAllowRows rows={toolGrants} canGrant={canGrant} canRevoke={canRevoke} off={!!off}
+            onRenew={(g) => void run(async () => { await renewToolAllow(agent.id, g); })} onRevoke={setRevoking}
+            onClear={() => void run(() => clearExpiredToolAllows(agent.id, toolGrants))} />
           {/* 명령 허용 줄이 있으면 「PR 머지」 소제목은 여기서 한 번만 단다(위 두 블록은 비켜선다). */}
           <div className="mt-2 text-meta font-medium text-fg-muted">{t('apiGrant.mergeHeading')}</div>
         </>

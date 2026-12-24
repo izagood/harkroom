@@ -141,7 +141,7 @@ describe('마지막 활동 표시 (#176)', () => {
     // 에이전트 여섯이 전부 초록이었다. 바로 아래 상세 표시가 이미 `'unknown'` 을 말하고
     // 있었으므로, 같은 화면의 두 자리가 서로 다른 말을 하고 있었던 셈이다.
     const card = await screen.findByTestId(`agent-card-${bot.handle}`);
-    expect(card.dataset.face).toBe('unknown');
+    expect(card.dataset.state).toBe('unknown');
 
     fireEvent.click(card);
     const presence = await screen.findByTestId(`agent-presence-${bot.id}`);

@@ -9,7 +9,7 @@ import { copyText } from '../../lib/clipboard';
 import { ApiError } from '../../lib/api';
 import { useActiveStore } from '../../state/communities';
 import { harnessChoices, useExtraHarnesses } from '../../lib/extraHarnesses';
-import { staleRunners, type OperatorVersions } from '../../lib/runnerVersions';
+import { staleRunners } from '../../lib/runnerVersions';
 import { useOperatorVersions } from '../../lib/useOperatorVersions';
 // #443: daemon 이 직접 확인한 사실을 사람이 읽는 행으로 바꾸는 판정. 화면이 그것을 제 손으로
 // 적지 않는 이유는 그 파일 머리말에 있다 — 규율 셋을 회귀선이 직접 재야 한다.
@@ -34,7 +34,7 @@ import type { Translate } from '../../i18n';
 // `RunnerStatus.tsx` 가 바뀔 때 여기만 낡는다. `external` → `adopted`(`#482`) 가 정확히
 // 그렇게 어긋났다.
 import { runnerStatusLabel } from '../RunnerStatus';
-import { AgentGrid } from './AgentGrid';
+import { AgentList } from './AgentList';
 import { LocalOperatorRow } from './LocalOperatorRow';
 import { ModelPicker } from './ModelPicker';
 import { AgentExecCredentials, execHeadKind, execLaneUse, type ExecLaneUse } from './AgentExecCredentials';
@@ -45,12 +45,12 @@ import { poolGateEditable, poolGateOf, poolOrderUnused } from '../../lib/poolGat
 import { useAgentTurns } from '../../lib/agentTurns';
 import { isAccountRank, isPoolRank } from '@harkroom/shared';
 import { AgentScopeSection } from './AgentScopeSection';
-import { AgentGrantsSection, liveMergeCount, type MergeCount } from './AgentGrantsSection';
+import { AgentGrantsSection } from './AgentGrantsSection';
 import { kindLabel, MemoryDetail } from './MemoryDetail';
 import { MemoryBody } from './MemoryBody';
 import { AgentMemoryCleanup } from './AgentMemoryCleanup';
 import { openWindow } from '../../lib/windowActions';
-import { fallbackState, type AgentThreadRef } from '../../lib/agentStates';
+import { fallbackState, type AgentFix, type AgentStateView, type AgentThreadRef } from '../../lib/agentStates';
 import { AgentMoreActions } from './AgentMoreActions';
 import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, usePolled } from './AgentStateView';
 import { canSeeAgentConfig } from '../../lib/agentConfigGate';
@@ -611,39 +611,49 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     [activityId, connected],
   );
   const activity = usePolled(askActivity);
+  const listing = view === 'grid' && group === 'agents' && connected;
+  /** AI 연결까지 보는 조회는 에이전트마다 한 번씩 읽는다. 목록을 열 때만 청하고, 그 답은 다시 열 때까지 이어 쓴다. */
+  const askStates = useMemo(() => {
+    if (!listing) return null;
+    let noConnection: Map<string, AgentFix> | null = null;
+    return async () => {
+      const first = noConnection === null;
+      const { agents: rows } = await getController().listAgentStates(first);
+      const isConn = (f: AgentFix) => f.code === 'no_connection';
+      if (first) noConnection = new Map(rows.flatMap((r) => r.attention.filter(isConn).map((f) => [r.agentId, f] as const)));
+      return new Map(rows.map((r) => {
+        const kept = noConnection?.get(r.agentId);
+        return [r.agentId, kept && !r.attention.some(isConn) ? { ...r, attention: [...r.attention, kept] } : r] as const;
+      }));
+    };
+  }, [listing]);
+  const polledStates = usePolled(askStates);
+  const oldVersion = useMemo(() => new Set(staleRunners({
+    agents, live: new Set(online), operators: operatorVersions,
+  }).stale), [agents, online, operatorVersions]);
+  /** 서버가 준 상태(없으면 이미 있던 값으로 만든 것)에, 이 앱이 아는 「옛 버전」을 더한다. */
+  const stateOf = (a: AgentView, served: AgentStateView | undefined): AgentStateView => {
+    const base = served ?? fallbackState(a, connected ? online.includes(a.id) : null);
+    const running = base.state === 'ready' || base.state === 'working';
+    return running && oldVersion.has(a.id) ? { ...base, attention: [...base.attention, { code: 'old_version' }] } : base;
+  };
+  const states = new Map(agents.map((a) => [a.id, stateOf(a, polledStates.value?.get(a.id))] as const));
   const agentState = selected
-    ? (activity.value?.agentId === selected.id
-      ? activity.value
-      : fallbackState(selected, connected ? online.includes(selected.id) : null))
+    ? stateOf(selected, activity.value?.agentId === selected.id ? activity.value : undefined)
     : null;
   const openThreadRef = (th: AgentThreadRef) => openWindow(th.rootId
     ? { kind: 'thread', channelId: th.channelId, rootId: th.rootId }
     : { kind: 'channel', channelId: th.channelId });
   const humanAccounts = Object.values(accounts).filter((a) => a.kind === 'human');
 
+  const [agentsLoad, setAgentsLoad] = useState<'loading' | 'error' | 'ok'>('loading');
   const reload = () => {
-    void getController().listAgents().then(setAgents).catch(() => setError(t('agents.grid.listFailed')));
+    setAgentsLoad('loading');
+    void Promise.resolve().then(() => getController().listAgents())
+      .then((next) => { setAgents(next); setAgentsLoad('ok'); })
+      .catch(() => setAgentsLoad('error'));
   };
   useEffect(reload, []);
-
-  /**
-   * 목록 카드의 「머지 N」(스레드 febe9ff8 P1). **내가 소유한 에이전트만** 센다 — 머지 권한을 주는 사람이 소유자뿐이라
-   * (서버 F2) 이 숫자가 쓸모 있는 사람도 소유자다. 에이전트마다 `GET /accounts/:id/grants` 한 번, 격자 폴링(5초)과
-   * 엮지 않으려고 **소유한 에이전트 id 의 집합이 바뀔 때만** 다시 읽는다. 상세에서 주고 거두면 그 절이
-   * `onCountChange` 로 바로 고친다. 못 읽은 에이전트는 숫자를 그리지 않는다(없는 것을 0 이라고 하지 않는다).
-   */
-  const [mergeCounts, setMergeCounts] = useState<Record<string, MergeCount>>({});
-  const ownedKey = myId === undefined ? '' : agents.filter((a) => a.ownerAccountId === myId).map((a) => a.id).sort().join(',');
-  useEffect(() => {
-    if (!ownedKey) return;
-    let live = true;
-    for (const id of ownedKey.split(',')) {
-      void Promise.resolve().then(() => getController().listGrants(id))
-        .then((rows) => { if (live) setMergeCounts((prev) => ({ ...prev, [id]: liveMergeCount(rows) })); })
-        .catch(() => { /* 숫자를 안 그린다 */ });
-    }
-    return () => { live = false; };
-  }, [ownedKey]);
 
   const modelOperatorId = selected?.assignment?.operatorId
     ?? (typeof localOperator === 'object' && localOperator !== null ? localOperator.operatorId : null);
@@ -1957,18 +1967,11 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    */
   if (view === 'grid') {
     return (
-      <div ref={gridRef} className="relative flex h-full min-h-0 flex-col bg-surface-raised p-5">
+      <div ref={gridRef} className="relative h-full min-h-0 overflow-y-auto bg-surface-raised">
+        <div className="mx-auto w-full max-w-[1000px] space-y-4 px-6 py-5">
+        <h2 className="text-name font-semibold">{t(navKey('agents'))}</h2>
         {groupTabs}
-        <div className="mb-4">
-          {/* **칸 제목은 이름줄단 15px 이다.** 이 화면은 `SettingsPage` 를 쓰지 않고 두 칸을
-              직접 짜므로, 여기 `h2` 는 화면 제목이 아니라 왼쪽 칸의 이름이다 —
-              `primitives.tsx` 의 `SettingsPage` 제목(17px)과 갈라 둔 근거를 그 파일에
-              적어 뒀다. 16px(`text-base`)이었고 4단 밖이었다. */}
-          {/* 칸 제목은 목차 줄과 같은 키다(UX ④a 규칙, ⑥b 에서 줄 이름이 "목록" 이 됐다). */}
-          <h2 className="text-name font-semibold">{t(navKey('agents'))}</h2>
-          <p className="text-meta text-fg-subtle">{t('agents.grid.note')}</p>
-        </div>
-        {error && <p role="alert" className="mb-2 text-meta text-danger">{error}</p>}
+        {error && <p role="alert" className="text-meta text-danger">{error}</p>}
         {createLaneFailure && (
           <CreateLaneFailure
             handle={createLaneFailure.handle}
@@ -1981,26 +1984,16 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
             }}
           />
         )}
-        <StaleRunnerBar
+        <OldVersionBand names={agents.filter((a) => states.get(a.id)?.attention.some((f) => f.code === 'old_version')).map((a) => a.displayName || a.handle)} />
+        <AgentList
           agents={agents}
-          runnerStates={runnerStates}
-          operators={operatorVersions}
-          /* 자식이 훅을 다시 부르지 않고 **같은 번역기를 받는다** — 부모가 이미 든 값이라
-             두 번 부를 이유가 없고, 받아 두면 이 컴포넌트가 언어를 따라오는지가 부모의
-             렌더 한 곳에서만 결정된다. */
-          t={t}
-        />
-        <AgentGrid
-          agents={agents}
-          mergeCounts={mergeCounts}
-          /* 방금 만든 에이전트만 강조한다 — 팝업이 떠 있는 동안. 격자에는 「골랐다」는 상태가 없으므로
-             이 테가 다른 뜻으로 읽힐 일이 없고, 팝업과 함께 걷혀 계속 남는 표지가 되지 않는다. */
+          states={states}
+          load={agentsLoad}
+          /* 방금 만든 에이전트만 강조한다 — 팝업이 떠 있는 동안. */
           selectedId={highlightId}
-          runnerStates={runnerStates}
-          online={online}
-          connected={connected}
           onPick={(a) => pick(a)}
           onCreate={startNew}
+          onRetry={reload}
           canCreate={canCreateAgent}
           /* guest 는 채널 하나의 손님 자리라 청할 것도 없다 — 칸을 비운다. */
           {...(!canCreateAgent && !isGuest ? {
@@ -2011,36 +2004,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 : t('agents.create.noPermissionAskAny'),
             },
           } : {})}
-          /*
-            **`■` 가 부르는 것**(`docs/desktop-agent-cards.pdf` 2쪽 하단). 상세의 `중지`
-            버튼과 **같은 API** 다(`requestAgentStop`) — 격자에서 누르는 것과 상세에서
-            누르는 것이 다른 일을 하면 사람이 어느 쪽을 믿을지 고르게 된다.
-
-            권한 술어는 `▶` 와 같은 것을 본다: 러너를 띄울 수 있는 사람이 멈출 수도 있다.
-            위 `onRelaunch` 와 같은 이유로 콜백 **안에서** 거른다 — 이 화면은 `canRelaunch`
-            를 넘기지 않는 것이 계약이고(그 prop 주석), 여기만 술어를 넘기면 이 변경이
-            건드리지 않아야 할 `▶` 의 모양까지 바꾼다.
-
-            **목록만 갈아끼운다.** 상세의 `requestStop` 은 응답을 `setSelected` 에도 넣는데
-            여기서는 상세를 안 열고 있다(`view === 'grid'`). 그리고 이 갱신이 위 폴링(`#428`)
-            을 켜지 않는다 — 그 폴은 `selected` 를 보고, 격자에서 멈춘 카드는 `selected` 가
-            아니다. 카드의 `멈추는 중` 표시는 이 응답이 담은 `stopRequestedAt` 하나로 서고,
-            수령 뒤 사라지는 것은 사람이 상세를 열거나 화면을 다시 열 때 갱신된다 — 격자
-            전체를 5초마다 다시 읽는 것은 이 변경의 범위가 아니다(`#428` 이 그 범위를 상세
-            하나로 좁힌 근거가 그 주석에 있다).
-          */
-          onStop={(a) => {
-            if (!canSeeAgentConfig(a, myId ? { id: myId, isAdmin } : null)) return;
-            void getController().requestAgentStop(a.id)
-              .then((updated) => setAgents(
-                (prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)),
-              ))
-              .catch(() => setError(t('agents.stop.stopFailed')));
-          }}
-          /* 버전 칩의 기준. `StaleRunnerBar` 가 읽는 그 값이다 — 띠와 카드가 같은 기준을
-             봐야 "3대"가 격자에서 어느 셋인지 맞는다(문서 2쪽 「러너 버전」). */
-          operatorVersions={operatorVersions}
         />
+        </div>
         {createdToastEl}
       </div>
     );
@@ -2385,6 +2350,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 // 쓸 수 있는 자격을 정하므로 맨 위다. 칸은 옮기기만 했고 동작·저장 길은 그대로다.
                 const modelGroup = (
                 <FieldGroup title={t('agents.run.modelSection.title')} note={t('agents.run.modelSection.note')}>
+                {/* 이미 만든 에이전트에는 하네스를 적지 않는다(소유자 결정) — AI 연결이 정한다. 저장된 값은 그대로 둔다. */}
+                {!selected && (
                 <label className={label}>
                   {t('agents.run.harness')}
                   <select
@@ -2407,6 +2374,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     ))}
                   </select>
                 </label>
+                )}
 
                 <div>
                   {/* 두 단추는 아래 모델·Effort 칸과 같은 12px 이다 — 글자 크기를 안 적으면 단추는 브라우저 기본 16px 로 서서
@@ -2607,7 +2575,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     **감추지 않고 이유를 적는다.** 빈 자리는 사람이 원인을 지어내게 만든다 —
                     `useAgentPool` 이 조회 실패를 감추지 않는 것과 같은 규율이다. 그래서 풀이
                     없는 하네스에는 선택 대신 한 줄을 그린다. */}
-                {agentPool.available && !harnessHasAccountPool(draft.harness) && (
+                {!selected && agentPool.available && !harnessHasAccountPool(draft.harness) && (
                   <span className="block text-meta text-fg-subtle">
                     {t('agents.run.poolNotForHarness', { harness: draft.harness })}
                   </span>
@@ -2810,7 +2778,6 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   assignedOperatorName={Array.isArray(operators) ? operatorNameOf(operators.find((o) => o.id === selected.assignment?.operatorId)) ?? null : null}
                   openToolAllow={openToolAllowFor === selected.id}
                   onToolAllowOpened={() => setOpenToolAllowFor(null)}
-                  onCountChange={(n) => setMergeCounts((prev) => (prev[selected.id]?.repos === n.repos && prev[selected.id]?.orgs === n.orgs ? prev : { ...prev, [selected.id]: n }))}
                 />
               )}
               {/* 실행 줄에서 만든 비밀(AG7) — 보이기만 하고 바꾸기·빼기는 실행 탭으로 잇는다. 열려 있는 탭에서만 읽는다. */}
@@ -3524,83 +3491,17 @@ function FieldGroup({ title, note, children }: {
   );
 }
 
-/**
- * 뒤처진 러너를 **한 번에** 새 번들로 갈아 띄우는 자리.
- *
- * ## 왜 이것이 필요한가
- *
- * 러너는 daemon 이 소유하고 앱의 수명을 넘어 산다(`#431`). 앱을 새로 설치해도 도는 러너는
- * 옛 번들 그대로이고, `RunnerLauncher.doStartOne` 은 장부에 살아 있는 러너를 보면
- * `adopted` 로 두고 새로 띄우지 않는다(중복 금지). 그래서 번들에 담긴 수정이 도는 러너에
- * 닿는 길은 **그 러너를 한 번 종료시키는 것** 하나뿐이고, 에이전트가 여럿이면 그것을
- * 하나씩 누르는 것이 곧 이 화면의 일이 된다.
- *
- * ## 개수를 이름에 넣는 이유
- *
- * "전체 재기동"만 적으면 몇 대가 끊길지 모르고 누른다. 그리고 이 조작은 진행 중인 턴을
- * 기다리므로(SIGTERM 은 graceful 이다) 되돌리기 어렵다 — 개수가 곧 영향 범위다.
- *
- * ## 0 이어도 버튼을 없애지 않는다
- *
- * 사라지면 "이 기능이 없다"로 읽힌다. 비활성 버튼 + 이유가 "전부 최신이다"라는 **사실**을
- * 말한다 — 없는 것과 할 일이 없는 것은 다르다(docs/design.md §4).
- */
-function StaleRunnerBar({ agents, runnerStates, operators, t }: {
-  agents: AgentView[];
-  runnerStates: Record<string, { status: string } | undefined>;
-  /** 오퍼레이터별 버전 — 에이전트마다 자기 배정의 값과 견준다. `null` 은 목록을 못 읽었다. */
-  operators: OperatorVersions | null;
-  /** 부모가 이미 든 번역기를 받는다 — 여기서 `useT` 를 다시 부를 이유가 없다(그 prop 주석). */
-  t: Translate;
-}) {
-  /**
-   * **띠에서 버튼이 사라졌다**(스펙 2026-09-20 §2). 앞 판본은 여기서 뒤처진 러너 전체를
-   * 새 번들로 갈아 띄웠다 — 그 러너를 띄운 것이 이 앱이었기 때문이다. 이제 러너는
-   * 오퍼레이터가 띄우고, 새 번들로 가는 길은 그 오퍼레이터를 갱신하는 것이다. 이 띠가
-   * 남아 있는 이유는 **사실**이 남아서다: 어느 러너가 **자기 오퍼레이터보다** 옛 번들인지는
-   * 사람이 여전히 알아야 한다(오퍼레이터가 갱신된 뒤 adopted 로 남은 러너다).
-   *
-   * 대상은 이 머신의 오퍼레이터 장부에 살아 있는 것(`runnerStates`)이고, 그 밖의 뒤처진
-   * 러너는 `elsewhere` 로 따로 센다 — 앞 판본이 *"전부 이 번들이다"* 라고 단정하다 들킨
-   * 자리다(2026-09-08 실측).
-   */
-  const live = new Set(
-    agents
-      .filter((a) => {
-        const status = runnerStates[a.id]?.status;
-        return status === 'running' || status === 'adopted';
-      })
-      .map((a) => a.id),
-  );
-  const { stale, unknown } = staleRunners({ agents, live, operators });
-  const elsewhere = staleRunners({
-    agents,
-    live: new Set(agents.map((a) => a.id)),
-    operators,
-  }).stale.length - stale.length;
-
+/** 옛 버전으로 도는 에이전트가 있을 때만 서는 안내(시안 v7). 다시 시작은 각 에이전트의 ⋯ 메뉴에 있다. */
+function OldVersionBand({ names }: { names: string[] }) {
+  const t = useT();
+  if (names.length === 0) return null;
   return (
-    <div className="mb-3 rounded-row border border-border p-3">
-      <p className="text-meta text-fg-subtle" data-testid="stale-runners-summary">
-        {operators === null
-          // 오퍼레이터 목록을 못 얻었으면 비교 기준이 없다. "전부 최신이다"로 적으면 확인하지
-          // 않은 것을 단정하는 셈이다.
-          ? t('agents.stale.unknownOperatorVersions')
-          : stale.length > 0
-            ? t('agents.stale.here', { count: stale.length })
-            : elsewhere > 0
-              ? t('agents.stale.elsewhere', { count: elsewhere })
-              : t('agents.stale.allCurrent')}
-      </p>
-      {/* **모르는 것을 뒤처졌다고 하지 않는다**(`runnerVersions.ts` 의 판정). */}
-      {unknown.length > 0 && (
-        <p className="mt-1 text-meta text-fg-subtle">
-          {t('agents.stale.unknownVersion', { count: unknown.length })}
-        </p>
-      )}
-      <p className="mt-1 text-meta text-fg-subtle">
-        {emphasize(t('agents.stale.note'), { strong: t('agents.stale.noteStrong') })}
-      </p>
+    <div role="status" data-testid="agent-old-version" className="flex items-start gap-3 rounded-row border border-border bg-surface-sunken px-3 py-2">
+      <span aria-hidden className="font-semibold text-warning">!</span>
+      <div className="min-w-0 flex-1">
+        <div className="text-body font-semibold text-fg">{t('agents.stale.title', { count: names.length })}</div>
+        <div className="text-meta text-fg-muted">{t('agents.stale.note', { names: names.join(', ') })}</div>
+      </div>
     </div>
   );
 }

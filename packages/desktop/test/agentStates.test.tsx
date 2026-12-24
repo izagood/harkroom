@@ -51,7 +51,7 @@ describe('띠', () => {
   });
   it('못 읽는 스레드면 제목도 여는 버튼도 없다', () => {
     halt({ ...base, state: 'restarting' }, activity(null));
-    expect(screen.getByTestId('agent-halt-work').textContent).toBe('Work in a thread you cannot see · 3 min so far');
+    expect(screen.getByTestId('agent-halt-work').textContent).toBe('Working in a conversation you cannot see · 3 min so far');
     expect(screen.queryByText('Open thread')).toBeNull();
   });
   it('아직 못 받았으면 몇 분째인지와 기기로 가는 길', () => {

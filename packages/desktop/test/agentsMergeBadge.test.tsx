@@ -1,6 +1,5 @@
 /**
- * 설정 › 에이전트의 「PR 머지」 배선(스레드 febe9ff8 P1) — 목록 카드 「머지 N」 은 **내가 소유한 에이전트만** 세고,
- * 상세에서는 그 절이 「권한」 탭 맨 위, 「권한」 묶음 제목 앞에 선다(#1151 탭 뒤).
+ * 설정 › 에이전트의 「PR 머지」 배선(스레드 febe9ff8 P1) — 상세에서 그 절이 「권한」 탭 맨 위, 「권한」 묶음 제목 앞에 선다(#1151 탭 뒤).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, fireEvent } from '@testing-library/react';
@@ -32,7 +31,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); setController(null); usePrefsStore.getState().setLocale('system'); });
 
 describe('설정 › 에이전트 — PR 머지 배선', () => {
-  it('내 에이전트만 grant 를 읽어 「머지 N」 을 단다(만료된 것은 안 센다). 상세에서는 「권한」 탭 맨 위에 선다', async () => {
+  it('상세에서 「권한」 탭 맨 위에 선다', async () => {
     const listGrants = vi.fn(async (id: string) => (id === 'a-mine'
       ? [grant('repo:izagood/harkroom'), grant('repo:izagood/harkroom-gate'), grant('repo:izagood/old', '2026-01-01T00:00:00Z')]
       : []));
@@ -46,11 +45,8 @@ describe('설정 › 에이전트 — PR 머지 배선', () => {
     } as unknown as Controller);
 
     render(<AgentsSettings />);
-    expect((await screen.findByTestId('agent-merge-count-mine')).textContent).toBe('저장소 2개');
-    expect(screen.queryByTestId('agent-merge-count-other')).toBeNull();
-    expect(listGrants.mock.calls.map((c) => c[0])).toEqual(['a-mine']);
-
-    fireEvent.click(screen.getByTestId('agent-card-mine'));
+    // 목록은 에이전트마다 권한을 읽지 않는다.
+    fireEvent.click(await screen.findByTestId('agent-card-mine'));
     fireEvent.click(await screen.findByRole('tab', { name: '권한' }));
     const section = await screen.findByTestId('agent-grants');
     const panel = screen.getByRole('tabpanel');

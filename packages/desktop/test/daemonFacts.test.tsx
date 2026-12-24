@@ -100,9 +100,9 @@ async function openDetail(a: AgentView, daemonRunners: Record<string, ObservedRu
   });
   render(<AgentsSettings />);
   fireEvent.click(await screen.findByTestId(`agent-card-${a.handle}`));
-  // 상세가 뜬 것 자체는 러너 절의 존재로 확인한다 — 구획이 없는 경우와 상세가 아직 안
+  // 상세가 뜬 것 자체는 머리의 조작 자리로 확인한다 — 구획이 없는 경우와 상세가 아직 안
   // 뜬 경우를 가르지 못하면 규칙 06 단언이 거짓 초록이 된다.
-  await screen.findByText('러너 (이 앱)');
+  await screen.findByTestId('agent-header-actions');
   return screen.queryByTestId('daemon-facts');
 }
 
@@ -389,74 +389,13 @@ describe('경과 표기 — 음수를 지어내지 않는다', () => {
 // 3구간: 렌더 — 상세에 붙고, 카드에는 안 붙는다
 // ---------------------------------------------------------------------------
 
-describe('렌더 — 상세에 붙는다', () => {
-  it('여섯 행이 상세에 선다 — 목업 그대로', async () => {
+describe('렌더 — 상세에도 안 올린다', () => {
+  // 진단 값은 화면에서 뺐다(시안 v7, 소유자 결정). 데몬이 모두 알려 줘도 상세에 나오지 않는다.
+  it('상세 어디에도 pid 와 종료 신호가 없다', async () => {
     const forge = agent('forge');
-    const section = await openDetail(forge, { [forge.id]: fullRunner(forge.id) });
-
-    expect(section).toBeTruthy();
-    expect(section!.textContent).toContain('daemon 이 직접 확인한 것');
-    expect(factValue('pid')).toContain('48127');
-    expect(factValue('pid')).toContain('세대 3');
-    expect(factValue('uptime')).toContain('부터');
-    expect(factValue('liveness')).toContain('alive');
-    expect(factValue('signal')).toBe('daemon 은 안 보냈다');
-  });
-
-  it('사람이 UI 에서 건 중지가 daemon 의 사실과 **합쳐져** 한 줄로 선다', async () => {
-    // 서버 쪽 사실은 `AgentView` 로 오고 daemon 쪽은 스토어의 `daemonRunners` 로 온다.
-    // 두 출처가 실제로 한 행에서 만나는지를 렌더까지 와서 잰다.
-    // 위 `REQ` 와 같은 이유로 로컬 시각을 ISO 로 되돌려 넘긴다 — 서버는 ISO 를 주고
-    // 화면은 로컬 시계로 적는다는 그 왕복 자체가 이 축의 대상이다.
-    const requestedAt = new Date(2026, 8, 8, 10, 23);
-    const forge = agent('forge', {
-      stopRequestedAt: requestedAt.toISOString(),
-      stopAckedAt: null,
-    });
-    await openDetail(forge, { [forge.id]: fullRunner(forge.id) });
-
-    const term = factValue('termination')!;
-    expect(term).toContain('사람이 UI 에서');
-    expect(term).toContain('10:23');
-    expect(term).toContain('러너가 아직 못 읽음');
-    // 나란히 서는 '시그널' 행이 daemon 쪽을 말한다 — 둘이 함께 있어야 모순이 풀린다.
-    expect(factValue('signal')).toBe('daemon 은 안 보냈다');
-  });
-
-  it('daemon 이 이 에이전트를 모르면 구획이 **아예 없다** — 제목만 남기지 않는다', async () => {
-    const forge = agent('forge');
-    // 장부가 비었다. "확인해 봤는데 아무것도 아니었다"가 아니라 "묻지 못했다"다.
-    expect(await openDetail(forge, {})).toBeNull();
-  });
-
-  it('옛 daemon 에서는 pid · 가동 · 시그널 행이 안 그려진다', async () => {
-    const forge = agent('forge');
-    const section = await openDetail(forge, {
-      [forge.id]: { agentId: forge.id, alive: true, adopted: false },
-    });
-
-    expect(section).toBeTruthy();
-    expect(factValue('pid')).toBeNull();
-    expect(factValue('uptime')).toBeNull();
-    expect(factValue('signal')).toBeNull();
-    expect(factValue('liveness')).toContain('alive');
-    // **`0` 이나 `-` 로 꾸미지 않았다**를 글자로도 잡는다 — 자리표시가 들어오면 사람은
-    // 그것을 진짜 pid 로 읽는다.
-    expect(section!.textContent).not.toContain('48127');
-    expect(section!.textContent).not.toMatch(/pid\s*[-0]/);
-  });
-
-  it('옛 daemon 이라도 서버가 아는 중지 요청은 여전히 보인다', async () => {
-    // 서버 쪽 사실은 daemon 판본과 무관하게 온다. 이것까지 접으면 옛 daemon 을 쓰는
-    // 사람은 자기가 누른 중지가 반영됐는지 볼 자리를 잃는다.
-    const forge = agent('forge', { stopRequestedAt: new Date(2026, 8, 8, 10, 23).toISOString() });
-    await openDetail(forge, {
-      [forge.id]: { agentId: forge.id, alive: true, adopted: false },
-    });
-
-    expect(factValue('termination')).toContain('사람이 UI 에서');
-    // 그래도 '시그널' 행은 안 선다 — daemon 이 그 질문을 모른다.
-    expect(factValue('signal')).toBeNull();
+    expect(await openDetail(forge, { [forge.id]: fullRunner(forge.id) })).toBeNull();
+    expect(document.body.textContent).not.toContain('48127');
+    expect(document.body.textContent).not.toContain('kill(pid, 0)');
   });
 });
 

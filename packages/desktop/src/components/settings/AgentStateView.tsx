@@ -14,7 +14,7 @@ import {
 
 export const AGENT_STATE_POLL_MS = 15_000;
 
-const STATE_LABEL: Record<AgentState, MessageKey> = {
+export const STATE_LABEL: Record<AgentState, MessageKey> = {
   working: 'agents.state.working',
   ready: 'agents.state.ready',
   stopping: 'agents.state.stopping',
@@ -24,7 +24,7 @@ const STATE_LABEL: Record<AgentState, MessageKey> = {
   offline: 'agents.state.offline',
   unknown: 'agents.state.unknown',
 };
-const STATE_LOOK: Record<AgentState, { mark: string; tone: string }> = {
+export const STATE_LOOK: Record<AgentState, { mark: string; tone: string }> = {
   working: { mark: '●', tone: 'text-accent' },
   ready: { mark: '●', tone: 'text-success' },
   stopping: { mark: '●', tone: 'text-accent' },
@@ -52,6 +52,7 @@ const FIX_TITLE: Record<string, MessageKey> = {
   device_offline: 'agents.fix.deviceOffline',
   refused: 'agents.fix.refused',
   no_connection: 'agents.fix.noConnection',
+  old_version: 'agents.fix.oldVersion',
 };
 
 function fixText(f: AgentFix, t: Translate): string {
@@ -71,9 +72,12 @@ export function AgentFixBand({ value, onOpen }: { value: AgentStateView; onOpen:
           <div key={f.code} className="flex items-center gap-3 border-t border-warning-border px-3 py-2 first:border-t-0">
             <span aria-hidden className="font-semibold text-warning">!</span>
             <span className="min-w-0 flex-1 text-body text-fg">{fixText(f, t)}</span>
-            <button type="button" className="shrink-0 rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg hover:bg-surface-hover" onClick={() => onOpen(tab)}>
-              {t(tab === 'run' ? 'agents.fix.openRun' : 'agents.fix.openPermissions')}
-            </button>
+            {/* 옛 버전은 머리의 ⋯ › 다시 시작으로 고친다 — 갈 탭이 없다. */}
+            {f.code !== 'old_version' && (
+              <button type="button" className="shrink-0 rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg hover:bg-surface-hover" onClick={() => onOpen(tab)}>
+                {t(tab === 'run' ? 'agents.fix.openRun' : 'agents.fix.openPermissions')}
+              </button>
+            )}
           </div>
         );
       })}
