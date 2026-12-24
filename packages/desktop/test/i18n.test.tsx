@@ -713,7 +713,7 @@ describe('에이전트 설정 — 기본은 영어다', () => {
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await screen.findByTestId('agent-card-forge');
-    expect(screen.getByRole('heading', { name: 'List' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Agents' })).toBeTruthy();
     expect(screen.getByRole('tablist', { name: 'Agents and teams' })).toBeTruthy();
     expect(screen.getByLabelText('Find by name')).toBeTruthy();
   });
@@ -722,7 +722,7 @@ describe('에이전트 설정 — 기본은 영어다', () => {
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await openDetail();
-    for (const [tab, title] of [['profile', 'Profile'], ['run', 'Model'], ['permissions', 'Permissions']] as const) {
+    for (const [tab, title] of [['profile', 'Profile'], ['run', 'Model'], ['permissions', 'What it can do on its own']] as const) {
       fireEvent.click(screen.getByTestId(`agent-tab-${tab}`));
       expect(screen.getByRole('heading', { name: title }), title).toBeTruthy();
     }
@@ -779,7 +779,7 @@ describe('에이전트 설정 — 언어를 한국어로 바꾸면 한국어로 
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await screen.findByTestId('agent-card-forge');
-    expect(screen.getByRole('heading', { name: '목록' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '에이전트' })).toBeTruthy();
     expect(screen.getByRole('tablist', { name: '에이전트와 팀' })).toBeTruthy();
   });
 
@@ -787,7 +787,7 @@ describe('에이전트 설정 — 언어를 한국어로 바꾸면 한국어로 
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await openDetail();
-    for (const [tab, title] of [['profile', '프로필'], ['run', '모델'], ['permissions', '권한']] as const) {
+    for (const [tab, title] of [['profile', '프로필'], ['run', '모델'], ['permissions', '혼자 할 수 있는 일']] as const) {
       fireEvent.click(screen.getByTestId(`agent-tab-${tab}`));
       expect(screen.getByRole('heading', { name: title }), title).toBeTruthy();
     }
@@ -908,8 +908,6 @@ describe('에이전트 설정 — 옮기면서 사실을 잃지 않는다', () =
   it('제품 고유어는 두 언어에서 같은 글자다', () => {
     const pairs: [keyof typeof en, string][] = [
       ['agents.run.defaultsNotAdmin', 'admin'],
-      ['agents.pat.heading', 'PAT'],
-      ['agents.permissions.ownerNone', 'attach'],
     ];
     for (const [key, word] of pairs) {
       expect(en[key], `en.${key}`).toContain(word);

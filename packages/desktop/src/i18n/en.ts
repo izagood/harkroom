@@ -1339,7 +1339,7 @@ export const en = {
   'agents.memory.archivedHeading': 'Archived memories',
   'agents.memory.archivedNote': 'The agent does not read archived memories and they do not count toward the limit. Open one to bring it back.',
   'agents.memory.archivedTag': 'Archived',
-  'agents.memory.cleanupBlocked': '@{handle} — off or not assigned to an operator, so a DM would not start a turn. Turn it on or assign an operator in the Run tab',
+  'agents.memory.cleanupBlocked': '@{handle} — resting or has no device to run on, so a DM would not start any work. Resume it, or choose a device in the Model and connections tab',
   'agents.memory.cleanupOpenDm': 'Open DM',
   'agents.memory.cleanupSentAgo': 'Sent {ago}',
   'agents.memory.cleanupOpen': 'Ask @{handle} to tidy up',
@@ -1503,7 +1503,7 @@ export const en = {
   'agents.memory.sortRecent': 'Recently written',
 
   /** 옛 러너 토큰 칸의 제목. `PAT` 는 고유어라 번역하지 않는다(i18n 시험이 지킨다). */
-  'agents.pat.heading': 'Old runner tokens (PAT)',
+  'agents.pat.heading': 'Old access tokens',
   /**
    * 왜 지우라는지. 러너는 오퍼레이터로 서므로 **쓰는 곳이 없다**와 **그래도 유효하고 만료가 없다**를
    * 함께 말한다 — 앞엣것만 말하면 남겨 둬도 되는 것으로 읽는다.
@@ -1511,7 +1511,7 @@ export const en = {
   'agents.pat.legacyNote':
     'Agents now connect through their operator, so nothing uses these tokens — but they stay valid and never expire. '
     + 'It is safer to revoke them.',
-  'agents.pat.listFailed': 'The PAT list could not be read',
+  'agents.pat.listFailed': 'The old access tokens could not be read',
   'agents.pat.revoke': 'Revoke',
   'agents.pat.revokeAll': 'Revoke all ({n})',
   'agents.pat.revokeAllConfirm': 'Revoke all',
@@ -1521,7 +1521,7 @@ export const en = {
   'agents.pat.revokeAllTitle': { one: 'Revoke the old token?', other: 'Revoke {count} old tokens?' },
   'agents.pat.revokeCancel': 'Cancel',
   'agents.pat.revokeConfirm': 'Really revoke',
-  'agents.pat.revokeFailed': 'The PAT was not revoked',
+  'agents.pat.revokeFailed': 'The old access token was not revoked',
 
   'agents.permissions.mentionAuto': 'Allow everything without asking',
   /** 이 설정이 **안 걸리는 자리**를 말한다 — 없으면 사람은 터미널에서도 막힐 것으로 읽는다. */
@@ -1529,13 +1529,13 @@ export const en = {
   'agents.permissions.mentionReadonly': 'Read only (for questions and answers)',
   /** 소유자가 보는 읽기 전용 값. **값을 감추지 않는다** — 감추면 자기 에이전트가 읽기 전용인지도 모른다. */
   'agents.permissions.mentionReadOnlyValue': 'Using tools: {value} (only an admin changes this)',
-  'agents.permissions.note': 'What it can do on its own, and who is responsible for it.',
+  'agents.permissions.note': 'Tool use and working folder.',
   'agents.permissions.ownerLabel': 'Owner',
-  'agents.permissions.ownerNone': 'None — cannot attach',
+  'agents.permissions.ownerNone': 'None — nobody can drive it from a terminal',
   'agents.permissions.ownerNote': 'Responsible for what this agent does. Only the owner can drive it from a terminal.',
   'agents.permissions.ownerReadOnly': 'Owner: @{handle}',
-  'agents.permissions.ownerReadOnlyNone': 'Owner: none — cannot attach',
-  'agents.permissions.title': 'Permissions',
+  'agents.permissions.ownerReadOnlyNone': 'Owner: none — nobody can drive it from a terminal',
+  'agents.permissions.title': 'What it can do on its own',
   /** 비우면 무엇이 되는지까지 말한다 — 비워도 되는 칸임이 그 문장에서만 읽힌다. */
   'agents.permissions.workingDirPlaceholder':
     '/Users/me/some-repo — empty makes a fresh empty directory for each thread',
@@ -1778,7 +1778,8 @@ export const en = {
   'agents.list.noMatch': 'No agent matches “{query}”.',
   'agents.list.noneInFilter': 'None right now.',
   'agents.list.retry': 'Try again',
-  'agents.list.workingOn': 'Working · {count} at once',
+  'agents.list.title': 'Agents',
+  'agents.list.workingOn': 'Working · {count} threads',
   'agents.stale.title': 'Agents on an old version: {count}',
   'agents.stale.note': '{names} — open the agent and restart it from ⋯ to get the new version. It waits up to 10 minutes for current work.',
   'agents.fix.openRun': 'View in Model & connections',
@@ -5704,8 +5705,8 @@ export const en = {
   'agents.mcp.where.here': 'runs on this Mac',
   'agents.mcp.where.remote': 'runs on {host}',
   'agents.mcp.where.remoteTag': 'remote',
-  'agents.mcp.where.none': 'not assigned to an operator yet',
-  'agents.mcp.where.otherOperator': 'another operator',
+  'agents.mcp.where.none': 'no device to run on yet',
+  'agents.mcp.where.otherOperator': 'another device',
   'agents.mcp.missingHere': 'not defined on this Mac',
   'agents.mcp.missingOnHere': 'not defined on this Mac — this agent won\'t start like this',
   'agents.mcp.linkAdd': 'Add in Integrations →',
@@ -5723,7 +5724,7 @@ export const en = {
   'agents.mcp.missingRemote': 'not defined on {host}',
   'agents.mcp.warnMissingRemote': '{host} has no {name} definition. This agent won\'t start until it\'s added on that host.',
   'agents.mcp.remoteHint': '{host}\'s definitions and sign-ins can\'t be changed from here yet — change them on that host.',
-  'agents.mcp.unassignedHint': 'Once assigned, this shows whether that operator has the definition.',
+  'agents.mcp.unassignedHint': 'Once you choose a device, this shows whether it has the definition.',
   'agents.mcp.warnNoDefinitionHere': '{name} isn\'t defined on this Mac — this agent won\'t start until you add it in Integrations.',
   'agents.mcp.warnNoDefinitionRemote': 'If {host} has no {name} definition, this agent won\'t start until it\'s added on that host.',
   'agents.mcp.restartNow': 'Restart now',
@@ -6221,7 +6222,7 @@ export const en = {
   'secrets.errNotAssigned': 'That agent is not assigned to an operator. Assign it first, or choose "Any operator".',
   'secrets.errForbidden': 'You cannot do that for this secret.',
   'secrets.errFailed': 'Failed: {reason}',
-  'agents.grants.heading': 'PR merges, API calls and commands',
+  'agents.grants.heading': 'API calls, PR merges and commands',
   'agents.grants.note': 'It does not ask again for what you allow here. Merge results leave one line in the thread. Only the owner can allow.',
   'agents.grants.loading': 'Loading…',
   'agents.grants.listFailed': 'The grants could not be read',
@@ -6478,12 +6479,12 @@ export const en = {
   'agents.local.removed': 'Removed from this machine\u2019s operator',
   'agents.local.failed': 'Not saved: {reason}',
   'agents.local.note': 'An operator only runs agents listed in its own config. Assigning above is the other half.',
-  'agents.assignment.label': 'Assign an operator',
-  'agents.assignment.none': 'Not assigned — no operator will start a runner for this agent.',
+  'agents.assignment.label': 'Device to run on',
+  'agents.assignment.none': 'No device to run on — it cannot start work when called.',
   'agents.assignment.current': 'Runs on {name}',
   'agents.assignment.currentOffline': 'Runs on {name} — currently disconnected, so no runner is up',
   'agents.assignment.unknownOperator': 'an operator you cannot see',
-  'agents.assignment.pick': 'Choose an operator…',
+  'agents.assignment.pick': 'Choose a device…',
   'agents.assignment.unassign': 'Unassign',
   'agents.assignment.noOperators': 'No operator is registered yet — register one under Operators first.',
   'agents.assignment.failed': 'The assignment was not saved: {reason}',

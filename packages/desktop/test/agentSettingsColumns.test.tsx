@@ -46,11 +46,17 @@ describe('설정 폭 2b — 에이전트 편집 칸', () => {
     expect(run.querySelector('[data-settings-col="main"]')!.textContent).toContain('모델 고르기');
   });
 
-  it('권한: 권한 폼(주 칸) | 누가 부를 수 있나(둘째 칸)', async () => {
+  it('권한: 책임자 → 누가 부를 수 있나 → 혼자 할 수 있는 일(주 칸) | 외부 도구(둘째 칸), 그 아래 API·머지·명령', async () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
     const perm = await screen.findByTestId('agent-permissions-columns');
-    expect(perm.querySelector('[data-settings-col="main"]')!.textContent).toContain('도구 쓰기');
-    expect(perm.querySelector('[data-settings-col="secondary"]')!.textContent).toContain('누가 부를 수 있나');
+    const main = perm.querySelector('[data-settings-col="main"]')!.textContent!;
+    const at = ['책임자', '누가 부를 수 있나', '도구 쓰기'].map((w) => main.indexOf(w));
+    expect(at.every((n) => n >= 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(col(screen.getByTestId('agent-mcp-servers'))).toBe('secondary');
+    expect(screen.getAllByTestId('agent-mcp-servers')).toHaveLength(1);
+    const grants = screen.getByTestId('agent-grants');
+    expect(perm.compareDocumentPosition(grants) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

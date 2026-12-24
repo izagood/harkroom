@@ -33,7 +33,7 @@ describe('AgentList', () => {
     expect([...document.querySelectorAll('[data-testid^="agent-group-"]')].map((e) => e.getAttribute('data-testid')))
       .toEqual(['agent-group-fix', 'agent-group-working', 'agent-group-ready', 'agent-group-resting']);
     expect(screen.getByTestId('agent-card-broken').textContent).toContain('쓸 수 있는 AI 연결 없음');
-    expect(screen.getByTestId('agent-card-busy').textContent).toContain('일하는 중 · 2개');
+    expect(screen.getByTestId('agent-card-busy').textContent).toContain('일하는 중 · 스레드 2');
     expect(screen.getByTestId('agent-card-rest').textContent).toContain('사용 중지');
     // 부를 수 있는 것에는 상태를 적지 않는다.
     expect(screen.getByTestId('agent-card-ready').textContent).not.toContain('부를 수 있음');

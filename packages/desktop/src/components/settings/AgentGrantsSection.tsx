@@ -310,6 +310,26 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
       <p className="text-meta text-fg-subtle">{t('agents.grants.note')}</p>
       <PendingDelegations pending={pending} accounts={accounts} connectors={connectors} a={delegation} />
 
+      {/* 순서는 시안 v7: 비밀 만들기 → API → 저장소 → 명령. */}
+      {secretGrant && (
+        <>
+          <div className="mt-2 text-meta font-medium text-fg-muted">{t('agents.grants.secretCreateHeading')}</div>
+          <ul className="mt-1 space-y-1">
+            {/* 소제목이 이미 「비밀 만들기」다 — 줄 첫 칸은 상태를 말한다(designer n1). 모서리는 바로 아래 API 줄과 같은 rounded. */}
+            <li className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-border px-2 py-1 text-meta text-fg" data-testid="agent-secret-create-grant">
+              <span className="text-fg-muted">{t('agents.grants.secretCreateOn')}</span>
+              <span className="text-fg-subtle">
+                {t('agents.grants.by', { handle: accounts[secretGrant.grantedBy]?.handle ?? secretGrant.grantedBy, when: new Date(secretGrant.grantedAt).toLocaleDateString(locale) })}
+                {' · '}{t('agents.grants.noExpiry')}
+              </span>
+              {canRevoke && (
+                <button className="ml-auto rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:text-danger disabled:opacity-50" disabled={off}
+                  onClick={() => setRevoking(secretGrant)}>{t('agents.grants.revoke')}</button>
+              )}
+            </li>
+          </ul>
+        </>
+      )}
       {apiGrants.length > 0 && (
         <>
           <div className="mt-2 text-meta font-medium text-fg-muted">{t('apiGrant.heading')}</div>
@@ -366,40 +386,10 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
               );
             })}
           </ul>
-          {/* 비밀 만들기 줄이 있으면 그 블록이 「PR 머지」 소제목을 단다 — 두 번 서지 않게. */}
-          {!secretGrant && toolGrants.length === 0 && <div className="mt-2 text-meta font-medium text-fg-muted">{t('apiGrant.mergeHeading')}</div>}
         </>
       )}
-      {secretGrant && (
-        <>
-          <div className="mt-2 text-meta font-medium text-fg-muted">{t('agents.grants.secretCreateHeading')}</div>
-          <ul className="mt-1 space-y-1">
-            {/* 소제목이 이미 「비밀 만들기」다 — 줄 첫 칸은 상태를 말한다(designer n1). 모서리는 바로 위 API 줄과 같은 rounded. */}
-            <li className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-border px-2 py-1 text-meta text-fg" data-testid="agent-secret-create-grant">
-              <span className="text-fg-muted">{t('agents.grants.secretCreateOn')}</span>
-              <span className="text-fg-subtle">
-                {t('agents.grants.by', { handle: accounts[secretGrant.grantedBy]?.handle ?? secretGrant.grantedBy, when: new Date(secretGrant.grantedAt).toLocaleDateString(locale) })}
-                {' · '}{t('agents.grants.noExpiry')}
-              </span>
-              {canRevoke && (
-                <button className="ml-auto rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:text-danger disabled:opacity-50" disabled={off}
-                  onClick={() => setRevoking(secretGrant)}>{t('agents.grants.revoke')}</button>
-              )}
-            </li>
-          </ul>
-          {toolGrants.length === 0 && <div className="mt-2 text-meta font-medium text-fg-muted">{t('apiGrant.mergeHeading')}</div>}
-        </>
-      )}
-      {toolGrants.length > 0 && (
-        <>
-          <div className="mt-2 text-meta font-medium text-fg-muted">{t('toolAllow.heading')}</div>
-          <ToolAllowRows rows={toolGrants} canGrant={canGrant} canRevoke={canRevoke} off={!!off}
-            onRenew={(g) => void run(async () => { await renewToolAllow(agent.id, g); })} onRevoke={setRevoking}
-            onClear={() => void run(() => clearExpiredToolAllows(agent.id))} />
-          {/* 명령 허용 줄이 있으면 「PR 머지」 소제목은 여기서 한 번만 단다(위 두 블록은 비켜선다). */}
-          <div className="mt-2 text-meta font-medium text-fg-muted">{t('apiGrant.mergeHeading')}</div>
-        </>
-      )}
+      {/* 「저장소」 소제목은 다른 묶음이 함께 설 때만 단다 — 하나뿐이면 절 제목이 이미 그 말이다. */}
+      {(secretGrant || apiGrants.length > 0 || toolGrants.length > 0) && <div className="mt-2 text-meta font-medium text-fg-muted">{t('apiGrant.mergeHeading')}</div>}
       {/* 머지 gh 계정(P2) — 소유자인 사람에게만, 이 기기에서 도는 에이전트에만. */}
       {ghRow}
 
@@ -508,6 +498,15 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
           </tbody>
         </table>
         </div>
+      )}
+
+      {toolGrants.length > 0 && (
+        <>
+          <div className="mt-2 text-meta font-medium text-fg-muted">{t('toolAllow.heading')}</div>
+          <ToolAllowRows rows={toolGrants} canGrant={canGrant} canRevoke={canRevoke} off={!!off}
+            onRenew={(g) => void run(async () => { await renewToolAllow(agent.id, g); })} onRevoke={setRevoking}
+            onClear={() => void run(() => clearExpiredToolAllows(agent.id))} />
+        </>
       )}
 
       {canGrant && !adding && (

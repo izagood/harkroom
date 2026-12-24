@@ -618,7 +618,7 @@ describe('상세는 세 묶음, 저장은 한 쌍 (Task 15-3)', () => {
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
     // 세 묶음은 이제 각자의 탭이다(A2) — 탭을 눌러야 그 묶음 제목이 보인다.
-    for (const [tab, title] of [['profile', '프로필'], ['run', '모델'], ['permissions', '권한']] as const) {
+    for (const [tab, title] of [['profile', '프로필'], ['run', '모델'], ['permissions', '혼자 할 수 있는 일']] as const) {
       fireEvent.click(screen.getByTestId(`agent-tab-${tab}`));
       expect(await screen.findByRole('heading', { name: title })).toBeTruthy();
     }

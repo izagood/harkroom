@@ -196,7 +196,7 @@ describe('ExecLaneMoveBand', () => {
     render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={lane} canEdit onMoved={onMoved} />);
     fireEvent.click(screen.getByTestId('exec-lane-move'));
     const err = await screen.findByTestId('exec-lane-error');
-    expect(err.textContent).toContain('그 비밀의 주인인 소유자·관리자만');
+    expect(err.textContent).toContain('그 비밀의 주인인 책임자·관리자만');
     expect(err.textContent).toContain('이 기기의 설정은 그대로다');
     expect(lane.save).not.toHaveBeenCalled();
     expect(onMoved).not.toHaveBeenCalled();

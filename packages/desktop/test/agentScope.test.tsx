@@ -180,7 +180,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     fakeLocal([]);
     setupOps();
     render(<AgentScopeSection agent={agent()} onUpdated={() => {}} />);
-    expect((await screen.findByTestId('agent-mcp-where')).textContent).toContain('아직 오퍼레이터에 배정되지 않았다');
+    expect((await screen.findByTestId('agent-mcp-where')).textContent).toContain('아직 돌릴 기기가 없다');
   });
 
   it('정의가 없어도 켜기는 막지 않는다 — 켜고 나서 「뜨지 않는다」를 경고한다', async () => {
@@ -368,7 +368,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     const box = screen.getByTestId('agent-delegates');
     fireEvent.change(box.querySelector('select')!, { target: { value: 'agent-2' } });
     fireEvent.click(box.querySelectorAll('button')[0]!);
-    expect((await screen.findByTestId('agent-scope-error')).textContent).toContain('소유자 전용');
+    expect((await screen.findByTestId('agent-scope-error')).textContent).toContain('책임자만 부를 수 있어야');
   });
 
   // 형제 기본 신뢰(서버 083). 켜져 있으면 명단이 필요 없으므로 명단을 숨기고, 끄면 명단이 돌아온다.
@@ -378,7 +378,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     const onUpdated = vi.fn();
     render(<AgentScopeSection agent={agent({ invokeScope: 'owner', trustSiblings: true })} agents={[]} onUpdated={onUpdated} />);
     expect(screen.queryByTestId('agent-delegates')).toBeNull();
-    const sw = screen.getByRole('switch', { name: '내 다른 소유자 전용 에이전트가 부를 수 있다' }) as HTMLInputElement;
+    const sw = screen.getByRole('switch', { name: '책임자만 부를 수 있는 내 다른 에이전트가 부를 수 있다' }) as HTMLInputElement;
     expect(sw.checked).toBe(true);
     fireEvent.click(sw);
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalledWith('agent-1', { trustSiblings: false }));

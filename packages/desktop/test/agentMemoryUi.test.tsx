@@ -734,7 +734,7 @@ describe('정리 맡기기 (PR 5)', () => {
     fireEvent.click(screen.getByTestId('memory-cleanup-open'));
     // 이유와 고칠 곳을 함께 말하고, 변수 바로 뒤에 조사를 붙이지 않는다(받침에 따라 틀린다).
     expect(screen.getByTestId('memory-cleanup-blocked').textContent).toBe(
-      '@rusalka — 지금 꺼졌거나 오퍼레이터에 배정되지 않아 DM 을 받아도 턴이 뜨지 않습니다. 실행 탭에서 켜거나 오퍼레이터에 배정하세요',
+      '@rusalka — 지금 쉬는 중이거나 돌릴 기기가 없어 DM 을 받아도 일을 시작하지 못합니다. 다시 일하게 하거나 「모델과 연결」 탭에서 기기를 고르세요',
     );
     expect((screen.getByTestId('memory-cleanup-send') as HTMLButtonElement).disabled).toBe(true);
     expect(c.sendDm).not.toHaveBeenCalled();

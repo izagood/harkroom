@@ -22,7 +22,7 @@ import { ImmediateBadge } from './pendingEdits';
 import { Toggle } from './primitives';
 import { errorText } from '../../lib/errorText';
 
-export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onOpenSection }: {
+export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onOpenSection, withMcp = true }: {
   agent: AgentView;
   /** 대리 호출자 후보를 고를 목록 — 상세 화면이 이미 받아 둔 `listAgents()` 결과다(새 왕복 없음). */
   agents?: AgentView[];
@@ -30,6 +30,8 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
   onUpdated: (next: AgentView) => void;
   /** MCP 절의 「연동에서 … →」 링크가 쓴다. */
   onOpenSection?: (section: SectionId) => void;
+  /** 권한 탭은 외부 도구를 따로 세운다(시안 v7) — 그때는 여기서 그리지 않고 요약에서도 뺀다. */
+  withMcp?: boolean;
 }) {
   const t = useT();
   const accounts = useActiveStore((s) => s.accounts);
@@ -91,7 +93,7 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
             ...(agent.invokeScope === 'list' ? [t('agents.scope.summaryInvokers', { count: String(invokers.length) })] : []),
             ...(delegates.length ? [t('agents.scope.summaryDelegates', { count: String(delegates.length) })] : []),
             // MCP 절도 이 접힘 안이다 — 접힌 채로 몇 개 붙었는지 말한다(designer #1059).
-            ...((agent.mcpServers ?? []).length ? [t('agents.scope.summaryMcp', { count: String((agent.mcpServers ?? []).length) })] : []),
+            ...(withMcp && (agent.mcpServers ?? []).length ? [t('agents.scope.summaryMcp', { count: String((agent.mcpServers ?? []).length) })] : []),
           ].join(' · ')}
         </p>
       </summary>
@@ -222,7 +224,7 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
       )}
 
       {/* MCP 는 한 절에서 끝낸다(레지스트리·이 머신 정의·scope) — `AgentMcpSection` 머리 주석. */}
-      <AgentMcpSection agent={agent} disabled={disabled} onUpdated={onUpdated} {...(onOpenSection ? { onOpenSection } : {})} />
+      {withMcp && <AgentMcpSection agent={agent} disabled={disabled} onUpdated={onUpdated} {...(onOpenSection ? { onOpenSection } : {})} />}
       </details>
 
       {error && <p role="alert" className="mt-2 text-meta text-danger" data-testid="agent-scope-error">{error}</p>}

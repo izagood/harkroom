@@ -25,10 +25,10 @@ export const STATE_LABEL: Record<AgentState, MessageKey> = {
   unknown: 'agents.state.unknown',
 };
 export const STATE_LOOK: Record<AgentState, { mark: string; tone: string }> = {
-  working: { mark: '●', tone: 'text-accent' },
-  ready: { mark: '●', tone: 'text-success' },
-  stopping: { mark: '●', tone: 'text-accent' },
-  restarting: { mark: '●', tone: 'text-accent' },
+  working: { mark: '●', tone: 'text-link' },
+  ready: { mark: '○', tone: 'text-success' },
+  stopping: { mark: '●', tone: 'text-link' },
+  restarting: { mark: '●', tone: 'text-link' },
   stop_pending: { mark: '?', tone: 'text-fg-muted' },
   resting: { mark: '–', tone: 'text-fg-muted' },
   offline: { mark: '✗', tone: 'text-warning' },

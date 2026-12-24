@@ -44,6 +44,7 @@ import type { SectionId } from './sections';
 import { poolGateEditable, poolGateOf, poolOrderUnused } from '../../lib/poolGate';
 import { useAgentTurns } from '../../lib/agentTurns';
 import { isAccountRank, isPoolRank } from '@harkroom/shared';
+import { AgentMcpSection } from './AgentMcpSection';
 import { AgentScopeSection } from './AgentScopeSection';
 import { AgentGrantsSection } from './AgentGrantsSection';
 import { kindLabel, MemoryDetail } from './MemoryDetail';
@@ -70,7 +71,6 @@ import { AgentPoolChain, PoolOrderFold } from './AgentPoolChain';
 import { AgentLineSecrets } from './AgentLineSecrets';
 import { PoolGateBand, PoolGateKept, type RecentPoolTurn } from './PoolGateBand';
 import { useLocalAgentPresence } from './useLocalAgentPresence';
-import { navKey } from './sections';
 import { AGENT_DETAIL_TABS, parseAgentTarget, type AgentDetailTab } from './agentDetailTabs';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { operatorNameOf, operatorPickerLabels } from '../../lib/operatorName';
@@ -1969,7 +1969,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     return (
       <div ref={gridRef} className="relative h-full min-h-0 overflow-y-auto bg-surface-raised">
         <div className="mx-auto w-full max-w-[1000px] space-y-4 px-6 py-5">
-        <h2 className="text-name font-semibold">{t(navKey('agents'))}</h2>
+        <h2 className="text-name font-semibold">{t('agents.list.title')}</h2>
         {groupTabs}
         {error && <p role="alert" className="text-meta text-danger">{error}</p>}
         {createLaneFailure && (
@@ -2763,33 +2763,55 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
             </div>
 
             <div {...detailPanel('permissions')}>
-              {/* 에이전트 머지 권한(스레드 3deac356) — 「권한」 탭 맨 위(스레드 febe9ff8 P1, designer f1·f2: 「호출 범위·
-                  자격증명」 아래에서는 찾지 못했다). 주는 것은 소유자인 사람만(서버 F2), 거두기는 소유자·admin. */}
-              {selected && (isAdmin || isOwner) && myId !== undefined && (
-                <AgentGrantsSection
-                  agent={selected}
-                  canGrant={selected.ownerAccountId === myId}
-                  canRevoke={isAdmin || isOwner}
-                  disabled={busy}
-                  localOperatorId={typeof localOperator === 'object' && localOperator !== null ? localOperator.operatorId : null}
-                  deviceAgentIds={typeof localOperator === 'object' && localOperator !== null
-                    ? agents.filter((a) => a.ownerAccountId === myId && a.assignment?.operatorId === localOperator.operatorId).map((a) => a.id)
-                    : undefined}
-                  assignedOperatorName={Array.isArray(operators) ? operatorNameOf(operators.find((o) => o.id === selected.assignment?.operatorId)) ?? null : null}
-                  openToolAllow={openToolAllowFor === selected.id}
-                  onToolAllowOpened={() => setOpenToolAllowFor(null)}
-                />
-              )}
-              {/* 실행 줄에서 만든 비밀(AG7) — 보이기만 하고 바꾸기·빼기는 실행 탭으로 잇는다. 열려 있는 탭에서만 읽는다. */}
-              {selected && (isAdmin || isOwner) && detailTab === 'permissions' && (
-                <AgentLineSecrets agentId={selected.id} onOpenRun={() => setDetailTab('run')} />
-              )}
-
-              {/* 권한은 머지·API 권한(꽉 찬 폭) 아래에 설정 두 칸이다 — 권한 | 누가 부를 수 있나
-                  (설정 폭 시안 v1). 머지·API 권한은 맨 위 그대로 둔다(스레드 febe9ff8 designer f1·f2 — 아래에서는 못 찾았다). */}
               <SettingsColumns
                 testId="agent-permissions-columns"
                 main={<>
+              {/* 책임자는 「저장」을 눌러야 바뀐다 — 바로 저장되는 아래 칸과 섞지 않는다. */}
+              {draft !== null && selected && (
+                <FieldGroup title={t('agents.permissions.ownerLabel')}>
+                {isAdmin && (
+                  <label className={label}>
+                    <select
+                      className={field}
+                      aria-label={t('agents.permissions.ownerLabel')}
+                      value={draft.ownerAccountId ?? ''}
+                      onChange={(e) => setDraft({ ...draft, ownerAccountId: e.target.value || null })}
+                    >
+                      <option value="">{t('agents.permissions.ownerNone')}</option>
+                      {draft.ownerAccountId && !accounts[draft.ownerAccountId] && (
+                        <option value={draft.ownerAccountId}>{t('agents.detail.ownerUnknown')}</option>
+                      )}
+                      {humanAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>{a.handle}</option>
+                      ))}
+                    </select>
+                    <span className="text-meta text-fg-subtle">{t('agents.permissions.ownerNote')}</span>
+                  </label>
+                )}
+                {!isAdmin && (
+                  <div className="text-meta text-fg-subtle">
+                    {draft.ownerAccountId
+                      ? t('agents.permissions.ownerReadOnly', { handle: accounts[draft.ownerAccountId]?.handle ?? '?' })
+                      : t('agents.permissions.ownerReadOnlyNone')}
+                  </div>
+                )}
+                </FieldGroup>
+              )}
+              {/* 스펙 2026-09-20 §6: 누가 깨울 수 있고 무슨 자격증명을 쥐나. 배정 뒤에 두는 이유는
+                  personal 자격증명이 배정을 제한하기 때문이다(소유자 자신의 오퍼레이터에만). */}
+              {selected && (isAdmin || isOwner) && (
+                <AgentScopeSection
+                  agent={selected}
+                  agents={agents}
+                  disabled={busy}
+                  withMcp={false}
+                  {...(onOpenSection ? { onOpenSection } : {})}
+                  onUpdated={(updated) => {
+                    setSelected(updated);
+                    setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
+                  }}
+                />
+              )}
               {draft !== null && (
                 <FieldGroup title={t('agents.permissions.title')} note={t('agents.permissions.note')}>
                 {/* #253 의 표에서 `mentionPermission` 은 **admin 전용**이다. 소유자에게는 비활성
@@ -2825,66 +2847,57 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   />
                 </label>
 
-                {selected && isAdmin && (
-                  <label className={label}>
-                    {t('agents.permissions.ownerLabel')}
-                    <select
-                      className={field}
-                      aria-label={t('agents.permissions.ownerLabel')}
-                      value={draft.ownerAccountId ?? ''}
-                      onChange={(e) => setDraft({ ...draft, ownerAccountId: e.target.value || null })}
-                    >
-                      <option value="">{t('agents.permissions.ownerNone')}</option>
-                      {draft.ownerAccountId && !accounts[draft.ownerAccountId] && (
-                        <option value={draft.ownerAccountId}>{t('agents.detail.ownerUnknown')}</option>
-                      )}
-                      {humanAccounts.map((a) => (
-                        <option key={a.id} value={a.id}>{a.handle}</option>
-                      ))}
-                    </select>
-                    <span className="text-meta text-fg-subtle">{t('agents.permissions.ownerNote')}</span>
-                  </label>
-                )}
-
                 {!isAdmin && selected && (
                   <div className="rounded-row border border-border bg-surface p-3">
-                    <div className="text-meta text-fg-subtle">
-                      {draft.ownerAccountId
-                        ? t('agents.permissions.ownerReadOnly', { handle: accounts[draft.ownerAccountId]?.handle ?? '?' })
-                        : t('agents.permissions.ownerReadOnlyNone')}
-                    </div>
                     {/* admin 전용 필드의 **값**은 숨길 것이 아니다 — 숨기면 소유자는 자기 에이전트가
                         읽기 전용인지도 모른 채 부른다. 바꿀 수 없다는 것만 분명히 한다. */}
-                    <div className="mt-1 text-meta text-fg-subtle">
+                    <div className="text-meta text-fg-subtle">
                       {t('agents.permissions.mentionReadOnlyValue', {
                         value: t(draft.mentionPermission === 'readonly' ? 'agents.permissions.mentionReadonly' : 'agents.permissions.mentionAuto'),
                       })}
                     </div>
                   </div>
                 )}
-
                 </FieldGroup>
               )}
 
                 </>}
                 secondary={selected && (isAdmin || isOwner) ? (<>
-              {/* 스펙 2026-09-20 §6: 누가 깨울 수 있고 무슨 자격증명을 쥐나. 배정 뒤에 두는 이유는
-                  personal 자격증명이 배정을 제한하기 때문이다(소유자 자신의 오퍼레이터에만). */}
-              {selected && (isAdmin || isOwner) && (
-                <AgentScopeSection
-                  agent={selected}
-                  agents={agents}
-                  disabled={busy}
-                  {...(onOpenSection ? { onOpenSection } : {})}
-                  onUpdated={(updated) => {
-                    setSelected(updated);
-                    setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
-                  }}
-                />
-              )}
-
+                <div className="rounded-row border border-border px-3 pb-3">
+                  <AgentMcpSection
+                    agent={selected}
+                    disabled={busy}
+                    {...(onOpenSection ? { onOpenSection } : {})}
+                    onUpdated={(updated) => {
+                      setSelected(updated);
+                      setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
+                    }}
+                  />
+                </div>
                 </>) : undefined}
               />
+
+              {/* 에이전트 머지 권한(스레드 3deac356) — 권한 탭의 순서는 시안 v7 을 따른다: 누가 부를 수 있나 →
+                  혼자 할 수 있는 일 → 외부 도구 → API·저장소·명령. 주는 것은 소유자인 사람만(서버 F2), 거두기는 소유자·admin. */}
+              {selected && (isAdmin || isOwner) && myId !== undefined && (
+                <AgentGrantsSection
+                  agent={selected}
+                  canGrant={selected.ownerAccountId === myId}
+                  canRevoke={isAdmin || isOwner}
+                  disabled={busy}
+                  localOperatorId={typeof localOperator === 'object' && localOperator !== null ? localOperator.operatorId : null}
+                  deviceAgentIds={typeof localOperator === 'object' && localOperator !== null
+                    ? agents.filter((a) => a.ownerAccountId === myId && a.assignment?.operatorId === localOperator.operatorId).map((a) => a.id)
+                    : undefined}
+                  assignedOperatorName={Array.isArray(operators) ? operatorNameOf(operators.find((o) => o.id === selected.assignment?.operatorId)) ?? null : null}
+                  openToolAllow={openToolAllowFor === selected.id}
+                  onToolAllowOpened={() => setOpenToolAllowFor(null)}
+                />
+              )}
+              {/* 실행 줄에서 만든 비밀(AG7) — 보이기만 하고 바꾸기·빼기는 「모델과 연결」 탭으로 잇는다. 열려 있는 탭에서만 읽는다. */}
+              {selected && (isAdmin || isOwner) && detailTab === 'permissions' && (
+                <AgentLineSecrets agentId={selected.id} onOpenRun={() => setDetailTab('run')} />
+              )}
 
               {/* 옛 러너 토큰(결정 harkroom 스레드 c4f4dab4). 러너는 오퍼레이터 토큰으로 서고 발급은 닫혔다 —
                   **살아 있는 것이 있을 때만** 그것을 지우는 자리로 선다. 0개면 칸 자체가 없다. 폐기된 줄은
@@ -3466,7 +3479,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
  * 기본값이었고 그것은 Task 16 이 뺐다).
  */
 function FieldGroup({ title, note, children }: {
-  title: string; note: string; children: React.ReactNode;
+  title: string; note?: string; children: React.ReactNode;
 }) {
   return (
     <section className="space-y-3">

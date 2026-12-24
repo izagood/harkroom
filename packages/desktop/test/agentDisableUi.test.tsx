@@ -214,7 +214,7 @@ describe('#251 다시 켠 직후 PAT 0개는 할 일이 아니다', () => {
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
     fireEvent.click(await screen.findByTestId('agent-tab-permissions'));
 
-    expect((await screen.findByRole('alert')).textContent).toContain('PAT 목록을 읽지 못했다');
+    expect((await screen.findByRole('alert')).textContent).toContain('옛 접속 토큰 목록을 읽지 못했다');
     expect(screen.queryByText(/새로 발급해야 한다/)).toBeNull();
     expect(screen.queryByText('PAT 가 없다')).toBeNull();
   });
