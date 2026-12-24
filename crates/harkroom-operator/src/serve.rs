@@ -813,6 +813,8 @@ pub fn spawn_server_link(
         h.gh_ledger = std::sync::Arc::clone(&gh_ledger);
         h
     };
+    // 모델 중계(R1a) — 환경 값으로 켠 때만 포트를 연다. 기본은 꺼짐이고 그때는 아무것도 열지 않는다.
+    crate::model_relay::start_process_if_enabled();
     // 러너 링크·다중화기·서버 전달(s21b-2). 러너 요청은 이 커뮤니티의 오퍼레이터 토큰으로 서버에 넘긴다.
     let bridge = crate::bridge::build_bridge(
         std::sync::Arc::new(link.clone()),

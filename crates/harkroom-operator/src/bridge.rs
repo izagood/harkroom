@@ -225,6 +225,8 @@ fn lease_superseded(status: u16, body: &str) -> bool {
 
 impl LinkHandler {
     fn drop_secret_dirs(&self, lease_ids: &[String]) {
+        // 임시 열쇠부터 죽인다(R1a) — 중계가 꺼져 있으면 아무 일도 없다.
+        crate::model_relay::revoke_leases(lease_ids);
         if let Some(root) = &self.secrets {
             for id in lease_ids {
                 root.drop_lease(id);
@@ -660,12 +662,19 @@ impl RunnerLinkHandler for LinkHandler {
         }
         // lane 마운트(TS run.ts 순서: turnSlots → providerLaneMount → turnSecrets). 설정은 부를 때마다 operator.json 에서 읽는다.
         let lane_of = || lane.and_then(|p| p.lane_of(agent_id));
+        let relay = crate::model_relay::process();
+        let swapped = std::cell::Cell::new(false);
         let lane_mount = |cause: &str, name: &str| -> Result<std::path::PathBuf, String> {
             let lease = lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause));
             let (Some(lease), Some(root)) = (lease, self.secrets.as_ref()) else {
                 return Err("no_lease".into());
             };
-            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            // 중계가 켜졌으면(R1a) 서버가 준 진짜 값은 중계의 메모리로 가고, 임대 폴더에는 임시 열쇠가 쓰인다.
+            let post = |p: &str, body: String| {
+                let r = self.server_post(agent_id, p, body)?;
+                let up = |_: &Value| lane_of().map(|l| l.base_url);
+                Ok(relay_swap(relay, &swapped, &lease.lease_id, r, &up))
+            };
             crate::turn_secrets::mount_for(&lease, root, &post, &|l| eprintln!("{l}"), name)
         };
         // 그 턴의 실행 조합(J2c 「나」) — 임대만 서버에 보낸다. 주소·비밀은 서버가 임대의 스레드에서 고른다.
@@ -674,16 +683,30 @@ impl RunnerLinkHandler for LinkHandler {
             let (Some(lease), Some(root)) = (lease, self.secrets.as_ref()) else {
                 return Err("no_lease".into());
             };
-            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            let post = |p: &str, body: String| {
+                let r = self.server_post(agent_id, p, body)?;
+                let up = |v: &Value| {
+                    v.get("baseUrl")
+                        .and_then(Value::as_str)
+                        .and_then(crate::turn_secrets::combo_base_url_ok)
+                };
+                Ok(relay_swap(relay, &swapped, &lease.lease_id, r, &up))
+            };
             crate::turn_secrets::mount_combo(&lease, root, &post, &|l| eprintln!("{l}"))
         };
-        if let Some(r) = crate::provider_lane_mount::mount(
+        // 값이 임시 열쇠로 바뀐 턴만 주소도 중계 주소로 바꾼다. 꺼져 있으면 `mount` 와 같은 답이다.
+        let rebase = |u: &str| match relay.filter(|_| swapped.get()) {
+            Some(r) => r.local_base(u).unwrap_or_else(|| u.to_string()),
+            None => u.to_string(),
+        };
+        if let Some(r) = crate::provider_lane_mount::mount_rebased(
             agent_id,
             &req,
             kind,
             &combo_mount,
             &lane_of,
             &lane_mount,
+            &rebase,
             &|l| eprintln!("{l}"),
         ) {
             return Some(r);
@@ -900,6 +923,28 @@ pub fn apply_local_frame(
     true
 }
 
+/// 서버 답 하나를 중계(R1a)에 거친다 — 꺼져 있거나 값이 없는 답이면 그대로, 값이 있으면 임시 열쇠로 바꾼 답, 바꾸지 못하면
+/// 진짜 값을 버리고 `relay_unavailable` 거절로 닫는다(디스크로 흘리지 않는다).
+fn relay_swap(
+    relay: Option<&Arc<crate::model_relay::ModelRelay>>,
+    swapped: &std::cell::Cell<bool>,
+    lease_id: &str,
+    r: (u16, String),
+    upstream_of: &dyn Fn(&Value) -> Option<String>,
+) -> (u16, String) {
+    let Some(relay) = relay else { return r };
+    match crate::model_relay::swap_answer(relay, lease_id, r.0, &r.1, upstream_of) {
+        Ok(None) => r,
+        Ok(Some(text)) => {
+            swapped.set(true);
+            (200, text)
+        }
+        Err(crate::model_relay::SwapFailed) => {
+            (502, crate::model_relay::SWAP_FAILED_BODY.to_string())
+        }
+    }
+}
+
 /// 만료 쓸기 주기(TS `turnSecrets` 의 1분 타이머와 같다).
 pub const LEASE_SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -910,6 +955,7 @@ pub fn sweep_expired_secrets(
     root: &crate::turn_secrets::SecretsRoot,
 ) -> usize {
     let gone = lock(leases).sweep_expired();
+    crate::model_relay::revoke_leases(&gone);
     for id in &gone {
         root.drop_lease(id);
     }
