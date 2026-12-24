@@ -5754,17 +5754,6 @@ export const en = {
   'operators.codeNextStep': 'Run this on the machine within five minutes. It asks for a name and keeps its own token.',
 
   /** 에이전트 상세의 배정(스펙 §3). 배정이 곧 "어디서 돌리나"다 — 앱은 러너를 띄우지 않는다. */
-  'agents.harnessModels.heading': "Default model per harness",
-  'agents.harnessModels.note': "The model and effort this agent uses when it runs on that harness. Which harness it runs on comes from its pool and key lines. Leave blank to use that harness’s default.",
-  'agents.harnessModels.primary': "{model} · {effort} — change it above",
-  'agents.harnessModels.primaryDefault': "harness default — change it above",
-  'agents.harnessModels.primaryAria': "Default harness",
-  'agents.harnessModels.harnessDefault': "harness default",
-  'agents.harnessModels.saved': "Saved",
-  'agents.harnessModels.model': "{harness} default model",
-  'agents.harnessModels.effort': "{harness} default effort",
-  'agents.harnessModels.save': "Save",
-  'agents.harnessModels.saveFailed': "Couldn’t save: {reason}",
   'agents.scope.heading': 'Who can call it, what it holds',
   'agents.scope.summaryInvokers': '{count} on the list',
   'agents.scope.summaryDelegates': '{count} delegate callers',
