@@ -59,6 +59,22 @@ async fn call(base: &str, m: Method, path: &str, bearer: &str, body: Value) -> (
     (s.as_u16(), serde_json::from_str(&b).unwrap_or(Value::Null))
 }
 
+/// 화면처럼 미리보기를 먼저 받고 그 `token` 을 실어 저장한다.
+async fn write(base: &str, m: Method, path: &str, bearer: &str, mut body: Value) -> (u16, Value) {
+    let (_, p) = call(
+        base,
+        Method::POST,
+        "/shared-instructions/preview",
+        bearer,
+        body.clone(),
+    )
+    .await;
+    if p["token"].is_string() {
+        body["token"] = p["token"].clone();
+    }
+    call(base, m, path, bearer, body).await
+}
+
 fn code(v: &Value) -> &str {
     v["error"]["code"].as_str().unwrap_or_default()
 }
@@ -73,19 +89,19 @@ async fn revisions_are_saved_reverted_and_redacted_by_signed_in_humans_only() {
     };
     let pool = PgPool::connect(&url).await.unwrap();
     // 라우트는 운영과 같은 GRANT 만 가진 쓰기 역할로 돈다(실행기가 넘긴다).
-    let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+    let wp = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
         Ok(u) => PgPool::connect(&u).await.unwrap(),
         Err(_) => pool.clone(),
     };
     assert_eq!(
-        harkroom_server::write::missing_in(&write, si::SHARED_INSTRUCTIONS_PRIVILEGES, &[])
+        harkroom_server::write::missing_in(&wp, si::SHARED_INSTRUCTIONS_PRIVILEGES, &[])
             .await
             .unwrap(),
         Vec::<String>::new()
     );
     let r = si::routes(
         si::SharedInstructionsState {
-            write,
+            write: wp,
             trust: Arc::new(harkroom_server::trust_proxy::TrustProxy::None),
         },
         AuthPools {
@@ -130,7 +146,7 @@ async fn revisions_are_saved_reverted_and_redacted_by_signed_in_humans_only() {
     assert_eq!(v["maxLength"], 4000);
 
     // ── 켜기 전에는 저장되지 않는다.
-    let (s, v) = call(b, Method::PUT, ROOT, &owner_s, save(0, "early")).await;
+    let (s, v) = write(b, Method::PUT, ROOT, &owner_s, save(0, "early")).await;
     assert_eq!((s, code(&v)), (503, "shared_instructions_unavailable"));
     si::enable_writes();
 
@@ -146,6 +162,13 @@ async fn revisions_are_saved_reverted_and_redacted_by_signed_in_humans_only() {
             (Method::GET, format!("{ROOT}/revisions"), Value::Null),
             (Method::GET, format!("{ROOT}/revisions/1"), Value::Null),
             (Method::PUT, ROOT.to_owned(), save(0, "x")),
+            (Method::POST, format!("{ROOT}/preview"), save(0, "x")),
+            (Method::GET, format!("{ROOT}/receivers"), Value::Null),
+            (
+                Method::PUT,
+                format!("{ROOT}/receivers"),
+                json!({ "receivers": [], "baseRevision": 0 }),
+            ),
             (
                 Method::POST,
                 format!("{ROOT}/revert"),
@@ -161,7 +184,7 @@ async fn revisions_are_saved_reverted_and_redacted_by_signed_in_humans_only() {
             assert_eq!((s, code(&v)), refused, "{m} {path}");
         }
     }
-    let (s, v) = call(b, Method::PUT, ROOT, &member_s, save(0, "x")).await;
+    let (s, v) = write(b, Method::PUT, ROOT, &member_s, save(0, "x")).await;
     assert_eq!((s, code(&v)), (403, "forbidden"));
     assert_eq!(
         call(b, Method::GET, ROOT, "Bearer nope", Value::Null)
@@ -171,21 +194,21 @@ async fn revisions_are_saved_reverted_and_redacted_by_signed_in_humans_only() {
     );
 
     // ── 저장 — 판 1·2. 같은 글은 판을 늘리지 않고, 낡은 판에서 온 저장은 덮지 않는다.
-    let (s, v) = call(b, Method::PUT, ROOT, &owner_s, save(0, "Rule one.")).await;
+    let (s, v) = write(b, Method::PUT, ROOT, &owner_s, save(0, "Rule one.")).await;
     assert_eq!(
         (s, &v["saved"], &v["current"]["revision"]),
         (200, &json!(true), &json!(1))
     );
     assert_eq!(v["current"]["authorHandle"], "si-owner");
-    let (_, v) = call(b, Method::PUT, ROOT, &owner_s, save(1, "Rule one.")).await;
+    let (_, v) = write(b, Method::PUT, ROOT, &owner_s, save(1, "Rule one.")).await;
     assert_eq!(
         (&v["saved"], &v["current"]["revision"]),
         (&json!(false), &json!(1))
     );
-    let (s, v) = call(b, Method::PUT, ROOT, &admin_s, save(0, "Mine.")).await;
+    let (s, v) = write(b, Method::PUT, ROOT, &admin_s, save(0, "Mine.")).await;
     assert_eq!((s, code(&v)), (409, "revision_conflict"));
     assert_eq!(v["current"]["body"], "Rule one.");
-    let (s, _) = call(b, Method::PUT, ROOT, &admin_s, save(1, "Rule two.")).await;
+    let (s, _) = write(b, Method::PUT, ROOT, &admin_s, save(1, "Rule two.")).await;
     assert_eq!(s, 200);
     // 상한 — 4,000 은 되고 4,001 은 안 된다. 모양이 틀린 본문은 400.
     for bad in [
@@ -194,10 +217,10 @@ async fn revisions_are_saved_reverted_and_redacted_by_signed_in_humans_only() {
         json!({ "body": 1, "baseRevision": 2 }),
         json!({ "body": "x", "baseRevision": -1 }),
     ] {
-        assert_eq!(call(b, Method::PUT, ROOT, &owner_s, bad).await.0, 400);
+        assert_eq!(write(b, Method::PUT, ROOT, &owner_s, bad).await.0, 400);
     }
     assert_eq!(
-        call(b, Method::PUT, ROOT, &owner_s, save(2, &"가".repeat(4000)))
+        write(b, Method::PUT, ROOT, &owner_s, save(2, &"가".repeat(4000)))
             .await
             .0,
         200
@@ -207,14 +230,20 @@ async fn revisions_are_saved_reverted_and_redacted_by_signed_in_humans_only() {
     let revert = |n: i64, base: i64| json!({ "revision": n, "baseRevision": base });
     let path = format!("{ROOT}/revert");
     assert_eq!(
-        code(&call(b, Method::POST, &path, &admin_s, revert(1, 2)).await.1),
+        code(
+            &write(b, Method::POST, &path, &admin_s, revert(1, 2))
+                .await
+                .1
+        ),
         "revision_conflict"
     );
     assert_eq!(
-        call(b, Method::POST, &path, &admin_s, revert(9, 3)).await.0,
+        write(b, Method::POST, &path, &admin_s, revert(9, 3))
+            .await
+            .0,
         404
     );
-    let (s, v) = call(b, Method::POST, &path, &admin_s, revert(1, 3)).await;
+    let (s, v) = write(b, Method::POST, &path, &admin_s, revert(1, 3)).await;
     assert_eq!(s, 200);
     assert_eq!(
         (
@@ -288,7 +317,11 @@ async fn revisions_are_saved_reverted_and_redacted_by_signed_in_humans_only() {
         200
     );
     assert_eq!(
-        code(&call(b, Method::POST, &path, &owner_s, revert(2, 4)).await.1),
+        code(
+            &write(b, Method::POST, &path, &owner_s, revert(2, 4))
+                .await
+                .1
+        ),
         "revision_redacted"
     );
 
@@ -316,7 +349,7 @@ async fn revisions_are_saved_reverted_and_redacted_by_signed_in_humans_only() {
         .await
         .unwrap();
     assert_eq!(
-        call(b, Method::PUT, ROOT, &owner_s, save(4, "Lost."))
+        write(b, Method::PUT, ROOT, &owner_s, save(4, "Lost."))
             .await
             .0,
         500
