@@ -3893,7 +3893,7 @@ export const en = {
   'mergeCard.blocked.causeNotHuman': "Merging PR #{number} was blocked because a person didn't start this turn (cause_not_human)",
   'mergeCard.blocked.ciNotGreen': "Merging PR #{number} was blocked because CI isn't green (ci_not_green)",
   'mergeCard.blocked.noMandateLine': "Merging PR #{number} was blocked because the mandate has no matching merge line (no_mandate_line)",
-  'mergeCard.blocked.notGranted': "Merging PR #{number} was blocked: no permission yet (not_granted)",
+  'mergeCard.blocked.notGranted': "Merging PR #{number} was blocked because the agent doesn't have permission yet (not_granted)",
   'cardUi.status.grantedOnce': 'Allowed just this once',
   'cardUi.status.viaChat': 'in chat {time}',
   'cardUi.status.answeredText': 'Answered in text',
