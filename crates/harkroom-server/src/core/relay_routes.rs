@@ -45,6 +45,16 @@ pub struct AttachClaim {
     pub account_id: String,
     pub credential_hash: String,
     pub session_id: String,
+    /// 그 세션의 에이전트 — 붙은 뒤에도 소유자를 다시 대조한다.
+    pub agent_id: String,
+}
+
+/// 붙어 있는 뷰어 소켓 하나.
+struct Sock {
+    credential_hash: String,
+    account_id: String,
+    agent_id: String,
+    kill: mpsc::UnboundedSender<&'static str>,
 }
 
 pub struct RelayCore {
@@ -59,7 +69,7 @@ pub struct RelayCore {
     pub timing: Timing,
     pub interactive_timeout: Duration,
     pub settle: SettleCancel,
-    sockets: Mutex<HashMap<u64, (String, mpsc::UnboundedSender<()>)>>,
+    sockets: Mutex<HashMap<u64, Sock>>,
     workers: Arc<AtomicUsize>,
 }
 
@@ -91,14 +101,43 @@ impl RelayCore {
         core
     }
 
-    fn lock_sockets(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<u64, (String, mpsc::UnboundedSender<()>)>> {
+    fn lock_sockets(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Sock>> {
         self.sockets.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-/// `/ws` 와 같은 재검증 — 무효가 된 자격증명의 뷰어는 4401 로 닫는다. 조회가 실패하면 아무것도 닫지 않는다.
+/// 지금 소유자가 아닌 계정의 뷰어. `owners` 에 없는 에이전트는 소유자 없음으로 친다.
+fn not_owner(socks: &HashMap<u64, Sock>, owners: &HashMap<String, Option<String>>) -> Vec<u64> {
+    socks
+        .iter()
+        .filter(|(_, s)| {
+            owners.get(&s.agent_id).and_then(Option::as_deref) != Some(s.account_id.as_str())
+        })
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+async fn owners_of(
+    pool: &PgPool,
+    agents: &[String],
+) -> Result<HashMap<String, Option<String>>, sqlx::Error> {
+    let ids: Vec<&String> = agents
+        .iter()
+        .filter(|a| crate::lists::is_zod_uuid(a))
+        .collect();
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "select account_id::text, owner_account_id::text from agent_config where account_id = any($1::uuid[])",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+const OWNER_CHANGED: &str = "not the owner";
+
+/// `/ws` 와 같은 재검증 — 무효가 된 자격증명의 뷰어는 4401 로, 그 에이전트의 소유자가 아니게 된 뷰어는 4403 으로 닫는다.
+/// 조회가 실패하면 그 조회로는 아무것도 닫지 않는다.
 fn spawn_sweep(core: Arc<RelayCore>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(core.timing.revalidate);
@@ -108,7 +147,7 @@ fn spawn_sweep(core: Arc<RelayCore>) {
             let hashes: Vec<String> = {
                 let s = core.lock_sockets();
                 s.values()
-                    .map(|(h, _)| h.clone())
+                    .map(|k| k.credential_hash.clone())
                     .collect::<HashSet<_>>()
                     .into_iter()
                     .collect()
@@ -116,16 +155,35 @@ fn spawn_sweep(core: Arc<RelayCore>) {
             if hashes.is_empty() {
                 continue;
             }
-            let Ok(valid) = valid_credentials(&core.pool, &hashes).await else {
+            if let Ok(valid) = valid_credentials(&core.pool, &hashes).await {
+                let valid: HashSet<String> = valid.into_iter().collect();
+                core.lock_sockets().retain(|_, k| {
+                    valid.contains(&k.credential_hash) || {
+                        let _ = k.kill.send("credential no longer valid");
+                        false
+                    }
+                });
+            }
+            let agents: Vec<String> = {
+                let s = core.lock_sockets();
+                s.values()
+                    .map(|k| k.agent_id.clone())
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect()
+            };
+            if agents.is_empty() {
+                continue;
+            }
+            let Ok(owners) = owners_of(&core.pool, &agents).await else {
                 continue;
             };
-            let valid: HashSet<String> = valid.into_iter().collect();
-            core.lock_sockets().retain(|_, (h, tx)| {
-                valid.contains(h) || {
-                    let _ = tx.send(());
-                    false
+            let mut s = core.lock_sockets();
+            for id in not_owner(&s, &owners) {
+                if let Some(k) = s.remove(&id) {
+                    let _ = k.kill.send(OWNER_CHANGED);
                 }
-            });
+            }
         }
     });
 }
@@ -438,6 +496,7 @@ pub async fn attach(
         account_id: me.id,
         credential_hash: hash,
         session_id: sid,
+        agent_id: agent,
     });
     json_ok(json!({ "ticket": ticket, "session": session }).to_string())
 }
@@ -625,6 +684,7 @@ pub async fn interactive(State(core): State<Arc<RelayCore>>, req: Request) -> Re
         account_id: me.id,
         credential_hash: hash,
         session_id: sid,
+        agent_id: agent,
     });
     json_ok(json!({ "ticket": ticket, "session": session }).to_string())
 }
@@ -685,9 +745,16 @@ async fn run(
         return close(socket, 4401, "unauthorized").await;
     };
     let id = next_id();
-    let (kill_tx, mut kill_rx) = mpsc::unbounded_channel::<()>();
-    core.lock_sockets()
-        .insert(id, (claim.credential_hash.clone(), kill_tx));
+    let (kill_tx, mut kill_rx) = mpsc::unbounded_channel::<&'static str>();
+    core.lock_sockets().insert(
+        id,
+        Sock {
+            credential_hash: claim.credential_hash.clone(),
+            account_id: claim.account_id.clone(),
+            agent_id: claim.agent_id.clone(),
+            kill: kill_tx,
+        },
+    );
     let (vtx, mut vrx) = mpsc::unbounded_channel::<String>();
     let viewer = core
         .link
@@ -703,7 +770,13 @@ async fn run(
     let mut answered = true;
     loop {
         tokio::select! {
-            _ = kill_rx.recv() => { sink.close(4401, "credential no longer valid"); break; }
+            why = kill_rx.recv() => {
+                match why {
+                    Some(OWNER_CHANGED) => sink.close(4403, OWNER_CHANGED),
+                    _ => sink.close(4401, "credential no longer valid"),
+                }
+                break;
+            }
             f = vrx.recv() => match f {
                 Some(t) => { if !sink.push(Message::Text(t.into())) { sink.close(1013, "lagged"); break; } }
                 None => break,
@@ -781,6 +854,33 @@ pub fn routes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewers_of_a_changed_owner_are_dropped() {
+        let sock = |account: &str, agent: &str| Sock {
+            credential_hash: String::new(),
+            account_id: account.into(),
+            agent_id: agent.into(),
+            kill: mpsc::unbounded_channel().0,
+        };
+        let socks: HashMap<u64, Sock> = [
+            (1, sock("old", "a1")),
+            (2, sock("new", "a1")),
+            (3, sock("u", "ownerless")),
+            (4, sock("u", "gone")),
+            (5, sock("u", "a2")),
+        ]
+        .into();
+        let owners: HashMap<String, Option<String>> = [
+            ("a1".to_owned(), Some("new".to_owned())),
+            ("ownerless".to_owned(), None),
+            ("a2".to_owned(), Some("u".to_owned())),
+        ]
+        .into();
+        let mut dropped = not_owner(&socks, &owners);
+        dropped.sort_unstable();
+        assert_eq!(dropped, [1, 3, 4]);
+    }
 
     fn acct(id: &str, admin: bool) -> Account {
         Account {

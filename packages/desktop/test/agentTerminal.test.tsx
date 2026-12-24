@@ -1,5 +1,5 @@
 // #141 Phase 2 — 데스크탑 쪽 회귀선. 두 가지를 지킨다:
-//   4. 소유자·admin 이 아니면 진입점이 **렌더되지 않는다**(비활성 아님 — 부재).
+//   4. 소유자가 아니면 진입점이 **렌더되지 않는다**(비활성 아님 — 부재).
 //   8. 패널을 닫으면 구독이 끊긴다(WS 메시지가 더 오지 않는다).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, act, within } from '@testing-library/react';
@@ -73,20 +73,34 @@ afterEach(() => {
   setController(null as unknown as Controller);
 });
 
-describe('#141-4 진입점은 소유자·admin 에게만 렌더된다', () => {
+describe('#141-4 진입점은 소유자에게만 렌더된다', () => {
   it('소유자에게는 칩이 뜬다', () => {
     useAppStore.getState().set({ me: acc('u1', 'owner'), accounts: { a1: agent('a1', 'forge', 'u1') } });
     render(<TerminalChip account={agent('a1', 'forge', 'u1')} message={chipMsg} />);
     expect(screen.getByText('터미널 보기')).toBeTruthy();
   });
 
-  it('admin 에게도 뜬다 — 서버의 checkOwnerOrAdmin 과 같은 판정이어야 한다', () => {
+  it('소유자가 아닌 admin 에게는 없다 — 서버의 터미널 문과 같은 판정이어야 한다', () => {
     useAppStore.getState().set({ me: acc('u9', 'admin', 'human', true) });
-    render(<TerminalChip account={agent('a1', 'forge', 'u1')} message={chipMsg} />);
+    const { container } = render(<TerminalChip account={agent('a1', 'forge', 'u1')} message={chipMsg} />);
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('소유자인 admin 에게는 뜬다', () => {
+    useAppStore.getState().set({ me: acc('u9', 'admin', 'human', true) });
+    render(<TerminalChip account={agent('a1', 'forge', 'u9')} message={chipMsg} />);
     expect(screen.getByText('터미널 보기')).toBeTruthy();
   });
 
-  it('소유자도 admin 도 아니면 **아무것도 렌더하지 않는다** — 비활성 버튼이 아니다', () => {
+  it('소유자가 바뀌면 옛 소유자에게서 사라지고 새 소유자에게 뜬다', () => {
+    useAppStore.getState().set({ me: acc('u1', 'owner') });
+    const view = render(<TerminalChip account={agent('a1', 'forge', 'u1')} message={chipMsg} />);
+    expect(screen.getByText('터미널 보기')).toBeTruthy();
+    view.rerender(<TerminalChip account={agent('a1', 'forge', 'u2')} message={chipMsg} />);
+    expect(view.container.innerHTML).toBe('');
+  });
+
+  it('소유자가 아니면 **아무것도 렌더하지 않는다** — 비활성 버튼이 아니다', () => {
     useAppStore.getState().set({ me: acc('u2', 'stranger') });
     const { container } = render(<TerminalChip account={agent('a1', 'forge', 'u1')} message={chipMsg} />);
     // 부재를 본다. `disabled` 버튼을 찾는 방식으로 쓰면 "비활성으로 보여 주기"가 통과한다 —
@@ -95,17 +109,16 @@ describe('#141-4 진입점은 소유자·admin 에게만 렌더된다', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('소유자가 없는 에이전트(null)에는 admin 에게만 뜬다', () => {
-    // `008` 이 backfill 을 넣지 않은 것은 의도였다(#181) — null 은 "아무나"가 아니라
-    // "아직 아무도"다. null 을 "일치"로 읽으면 소유자 미지정 에이전트가 전원에게 열린다.
+  it('소유자가 없는 에이전트(null)에는 아무에게도 안 뜬다', () => {
+    // null 은 "아무나"가 아니라 "아직 아무도"다. null 을 "일치"로 읽으면 소유자 미지정 에이전트가 전원에게 열린다.
     useAppStore.getState().set({ me: acc('u1', 'owner') });
     const { container } = render(<TerminalChip account={agent('a2', 'orphan', null)} message={chipMsg} />);
     expect(container.innerHTML).toBe('');
 
     cleanup();
     useAppStore.getState().set({ me: acc('u9', 'admin', 'human', true) });
-    render(<TerminalChip account={agent('a2', 'orphan', null)} message={chipMsg} />);
-    expect(screen.getByText('터미널 보기')).toBeTruthy();
+    const again = render(<TerminalChip account={agent('a2', 'orphan', null)} message={chipMsg} />);
+    expect(again.container.innerHTML).toBe('');
   });
 
   it('사람 계정에는 칩을 만들지 않는다', () => {

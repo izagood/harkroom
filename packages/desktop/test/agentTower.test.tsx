@@ -185,6 +185,23 @@ describe('본문이 폭으로 더 내는 것 — 그리고 칸이 내지 않는 
     expect(screen.queryByTestId('agent-turn-terminal-s-noroot')).toBeNull();
   });
 
+  it('터미널 문은 열 수 있는 턴에만 선다 — 소유자가 아닌 턴에는 부재다', () => {
+    render(
+      <AgentTurns
+        variant="tower"
+        snapshot={{ kind: 'known', turns: [turn({ sessionId: 's1' }), turn({ sessionId: 's2', agentAccountId: 'theirs', threadRootId: 't2' })] }}
+        handleOf={(id) => id}
+        channelLabel={() => '#murmur'}
+        onOpenThread={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        canOpenTerminal={(t) => t.agentAccountId === AGENT}
+        now={NOW}
+      />,
+    );
+    expect(screen.getByTestId('agent-turn-terminal-s1')).toBeTruthy();
+    expect(screen.queryByTestId('agent-turn-terminal-s2')).toBeNull();
+  });
+
   it('좁은 칸은 하네스 칸도 터미널 문도 내지 않는다 — 그 폭에서는 에이전트 이름이 잘린다', () => {
     render(
       <AgentTurns

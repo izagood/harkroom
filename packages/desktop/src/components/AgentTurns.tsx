@@ -43,7 +43,7 @@ import { useLocale, useT } from '../i18n/useT';
 import { useLocalLanes } from '../lib/localLanes';
 
 export function AgentTurns({
-  snapshot, handleOf, channelLabel, threadTitleOf, onOpenThread, onCancelTurns, onOpenTerminal,
+  snapshot, handleOf, channelLabel, threadTitleOf, onOpenThread, onCancelTurns, onOpenTerminal, canOpenTerminal,
   variant = 'panel', now = Date.now(),
 }: {
   snapshot: AgentTurnsSnapshot;
@@ -77,6 +77,8 @@ export function AgentTurns({
    * 길로 연다: 새 경로를 만들면 같은 문에 손잡이가 둘이 된다).
    */
   onOpenTerminal?: (turn: AgentSessionView) => void;
+  /** 이 턴의 터미널 문을 그릴까 — 없으면 전부 그린다. 아니면 그 턴에는 문이 **없다**(비활성 아님). */
+  canOpenTerminal?: (turn: AgentSessionView) => boolean;
   /**
    * **좁은 칸(`panel`)이냐 본문(`tower`)이냐.**
    *
@@ -356,7 +358,7 @@ export function AgentTurns({
                         스레드를 말하지 않은 턴에는 이 문이 **없다** — 눌러도 열 자리가
                         없는 버튼을 그리지 않는다(design.md §4).
                       */}
-                      {tower && onOpenTerminal && turn.threadRootId && (
+                      {tower && onOpenTerminal && turn.threadRootId && (canOpenTerminal?.(turn) ?? true) && (
                         <button type="button" data-testid={`agent-turn-terminal-${turn.sessionId}`}
                           onClick={() => onOpenTerminal(turn)}
                           // API 키로 도는 에이전트(이 맥)는 아직 터미널을 못 연다(designer v3 ⑥) — 꺼 두고 까닭을 단다.

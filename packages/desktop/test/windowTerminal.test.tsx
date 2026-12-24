@@ -51,7 +51,7 @@ beforeEach(() => {
   useAppStore.getState().reset();
   const me = acc('u1', 'me', 'human', true);
   useAppStore.getState().set({
-    me, accounts: { u1: me, u2: acc('u2', 'bot', 'agent') },
+    me, accounts: { u1: me, u2: { ...acc('u2', 'bot', 'agent'), ownerAccountId: 'u1' } },
     channels: [chan('c1', 'general'), chan('c2', 'side')],
     channelMembers: { c1: [{ accountId: 'u1' } as never] },
     dms: [], connected: true, channelPrefs: {},

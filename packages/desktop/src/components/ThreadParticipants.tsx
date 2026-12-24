@@ -3,6 +3,7 @@ import type { AccountView, MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { useWindowTerminal } from '../state/windowView';
 import { Identity } from './Identity';
+import { canOpenTerminal } from './TerminalChip';
 import { useT } from '../i18n/useT';
 import { useLocalLanes } from '../lib/localLanes';
 import type { Liveness } from './../lib/threadState';
@@ -21,7 +22,7 @@ import type { Liveness } from './../lib/threadState';
  * 세션은 **(에이전트, 스레드)당 하나**이므로 문은 스레드에 달린다. 여럿이 일하면 문도
  * 여럿이라 손잡이는 버튼이 아니라 **선택자**여야 한다(규칙 06).
  *
- * 소유자·admin 이 아닌 에이전트는 그 목록에 **아예 없다** — 비활성이 아니라 부재다.
+ * 소유자가 아닌 에이전트는 그 목록에 **아예 없다** — 비활성이 아니라 부재다.
  * 고를 것이 하나도 없으면 손잡이 자체를 그리지 않는다: 0 은 자리를 차지하지 않는다.
  *
  * 메시지의 `TerminalChip` 은 남겨 둔다 — 작은 화면에서 헤더가 먼저 접힌다.
@@ -59,14 +60,9 @@ export function ThreadParticipants({ messages, live, onMore }: {
 
   /**
    * 터미널을 열 수 있는 에이전트만 목록에 든다. 판정은 `TerminalChip` 과 **같아야 한다** —
-   * 서버의 `checkOwnerOrAdmin` 이 진짜 게이트이고, 화면이 더 넓으면 눌러서 403 을 받고
-   * 더 좁으면 admin 이 열 수 있는 문을 못 찾는다.
+   * 서버가 진짜 게이트이고, 화면이 더 넓으면 눌러서 403 을 받는다. 소유자 본인만이다.
    */
-  const openable = agents.filter((a) => {
-    if (!me) return false;
-    const isOwner = a.ownerAccountId !== null && a.ownerAccountId === me.id;
-    return me.isAdmin || isOwner;
-  });
+  const openable = agents.filter((a) => canOpenTerminal(a, me));
 
   /** 이 스레드에서 그 에이전트의 마지막 메시지 — 세션의 스레드 키를 그것으로 낸다. */
   const lastOf = (id: string): MessageRow =>

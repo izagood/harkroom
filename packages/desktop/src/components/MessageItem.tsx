@@ -791,7 +791,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
               남에게 간 것은 무채색이다. 지금은 선택 요청만 수신자를 싣지만 배지 자체는
               되물음·실패도 쓸 것이므로 `AskCard` 밖(이름줄)에 둔다. */}
           <AudienceBadge message={message} />
-          {/* #141: 진행 중인 터미널 진입점. 소유자·admin 이 아니면 렌더 자체가 없다
+          {/* #141: 진행 중인 터미널 진입점. 소유자가 아니면 렌더 자체가 없다
               (TerminalChip 이 판정한다) — 이름줄에 두는 이유는 소유자 배지와 같다:
               32px 거터에 넣으면 넘친다(#277). */}
           {!isSystem && <AuthorTerminal id={message.authorId} message={message} />}
