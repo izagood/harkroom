@@ -1214,7 +1214,7 @@ export interface ProviderUsageWindow {
 export interface ProviderAccountUsage {
   /** claude 는 계정 이름, codex 는 계정 이름 또는 `''`(시스템 기본 로그인). */
   account: string;
-  /** claude 만. 평평한 구조면 `''`. */
+  /** 계정이 든 풀. 평평한 구조면 `''`, codex 의 시스템 기본 로그인이면 없다. */
   pool?: string;
   /** 어떻게 읽었나(진단용). `cli` = 하네스 CLI, `api` = 같은 공급자 API 를 직접. 출처는 같다. */
   source?: 'cli' | 'api';

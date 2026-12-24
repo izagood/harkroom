@@ -52,6 +52,30 @@ const generic = () => calls.filter((c) => c.cmd === 'harness_accounts_request');
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); useActiveStore.getState().reset(); });
 
 describe('HarnessAccountsSection — codex', () => {
+  it('사용량 막대는 (풀, 계정)으로 맞춘다 — 이름이 같은 다른 풀의 값이 섞이지 않는다', async () => {
+    stub();
+    const inner = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
+    const row = (pool: string, pct: number) => ({
+      account: 'same', pool, session: { usedPercent: pct, resetsAtMs: null }, weekly: null, fetchedAtMs: 1,
+    });
+    vi.stubGlobal('__TAURI_INTERNALS__', {
+      transformCallback: () => 1,
+      invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'harness_accounts_request' && args?.verb === 'List') {
+          return {
+            ...CODEX_SNAPSHOT,
+            pools: ['default', 'team'].map((name) => ({ name, accounts: [{ name: 'same', status: { loggedIn: true } }] })),
+          };
+        }
+        if (cmd === 'codex_accounts_provider_usage') return { measuredAtMs: 1, accounts: [row('default', 12), row('team', 77)] };
+        return inner(cmd, args);
+      }),
+    });
+    render(<HarnessAccountsSection spec={CODEX} embedded />);
+    expect((await screen.findByTestId('codex-provider-usage-default-same')).textContent).toContain('12%');
+    expect((await screen.findByTestId('codex-provider-usage-team-same')).textContent).toContain('77%');
+  });
+
   it('풀과 계정을 공통 요청으로 읽어 그린다', async () => {
     stub();
     render(<HarnessAccountsSection spec={CODEX} embedded />);

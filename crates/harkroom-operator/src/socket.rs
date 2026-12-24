@@ -584,8 +584,14 @@ impl ServerState {
                 let port = self.codex()?;
                 let meters = self.usage_meters()?.clone();
                 let req = crate::usage_meter::read_usage_request(payload).map_err(bad)?;
-                let (sys, root) = (port.system_home().to_path_buf(), port.root().to_path_buf());
-                Ok(Box::new(move || meters.codex_snapshot(&sys, &root, &req)))
+                // 계정 자리는 화면의 목록과 같은 풀 포트에서 읽는다 — 뿌리 바로 아래 폴더는 계정이 아니라 풀이다.
+                let pools = self.codex_pools()?;
+                let sys = port.system_home().to_path_buf();
+                let (root, path) = (pools.root().to_path_buf(), pools.pools_path().to_path_buf());
+                Ok(Box::new(move || {
+                    let layout = claude_accounts::read_layout(&root, &path);
+                    meters.codex_snapshot(&sys, &layout, &req)
+                }))
             }
             other => Err(err(
                 DaemonErrorCode::Internal,

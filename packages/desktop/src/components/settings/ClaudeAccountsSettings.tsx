@@ -623,8 +623,8 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
           )}
 
           {pool.accounts.map((a) => {
-            // codex 사용량은 풀 없이 계정 이름으로 잰다(`usageFor` 주석) — 풀을 주면 어긋난다.
-            const pu = providerSnap ? usageFor(providerSnap, a.name, hasThresholds ? pool.name : undefined) : null;
+            // 풀까지 맞춘다 — 이름이 같은 계정이 다른 풀에도 있을 수 있다.
+            const pu = providerSnap ? usageFor(providerSnap, a.name, pool.name) : null;
             // 같은 로그인이 둘이면 페일오버가 같은 한도로 옮겨 탈 뿐이다 — 사람이 알아야 한다.
             const dup = sameSignInAs(pool.accounts, a.name);
             const signedOut = isSignedOut(a, pu?.error);
