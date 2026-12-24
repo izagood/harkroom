@@ -176,4 +176,5 @@ pub mod wake_signal;
 pub mod work_key;
 pub mod workdir_mark;
 pub mod workspace;
+pub mod workspace_git;
 pub mod workspace_trust;

@@ -7,6 +7,7 @@ import { ApiError } from '../lib/api';
 import { ConfirmDialog } from './ConfirmDialog';
 import type { Translate } from '../i18n';
 import { messageLinkFromMeta } from '../lib/link';
+import { isMergeCard, mergeBodyLine, mergeBodyText } from '../lib/mergeCardText';
 import { OnceCardRows, useOnceApproval } from './PermissionOncePanel';
 import { CardMessageLink } from './CardMessageLink';
 import { useDecideCheck } from './useDecideCheck';
@@ -52,8 +53,14 @@ export function readCardSource(meta: Record<string, unknown> | undefined): CardS
  * 말한다. 옛 앱·줄 상자를 못 그리는 카드는 본문을 그대로 둔다(그래야 무엇을 허락하는지 읽힌다). 조건은 `AskCard` 가
  * `MandateLineBody` 의 `LineBox` 를 그리는 조건과 같다: `meta.ask` 가 있고, 중립 거울이 아니고, 줄이 있다.
  */
-export function bodyForLineCard(body: string, meta: Record<string, unknown> | undefined): string {
+export function bodyForLineCard(body: string, meta: Record<string, unknown> | undefined, t?: Translate): string {
   if (!meta || !meta.ask) return body;
+  const shown = withoutBoxLines(body, meta);
+  // 머지 카드의 서버 글은 앱 언어로 — 뺄 줄을 원문으로 찾은 **뒤에** 바꾼다.
+  return t && isMergeCard(meta) ? mergeBodyText(shown, t) : shown;
+}
+
+function withoutBoxLines(body: string, meta: Record<string, unknown>): string {
   const src = readCardSource(meta);
   // 중립 거울의 본문은 「원래 카드에서 확인」 안내와 링크뿐이다 — 카드 몸이 말하고, 볼 수 있는 사람에게는 원본 내용이 선다.
   if (src?.mirror?.neutral) return '';
@@ -70,10 +77,10 @@ export function bodyForLineCard(body: string, meta: Record<string, unknown> | un
 }
 
 /** 원본 권한 카드 본문에서 카드 몸이 말하지 않는 줄(이유·실패 체크 등) — 다른 스레드에서 원본을 펼칠 때 쓴다. 평문이다. */
-export function cardContextText(root: MessageRow): string {
+export function cardContextText(root: MessageRow, t: Translate): string {
   const lines = bodyForLineCard(root.body, root.meta).split('\n').map((l) => l.trim()).filter(Boolean);
   if (lines[0]?.startsWith('권한 요청 ·')) lines.shift();
-  return lines.join('\n');
+  return (isMergeCard(root.meta) ? lines.map((l) => mergeBodyLine(l, t)) : lines).join('\n');
 }
 
 /** 원본 권한 카드 → 다른 자리에서 그릴 재료. 줄이 없는 옛 카드는 null(옛 카드는 하루 안에 끝나고 원 스레드에서 정한다). */

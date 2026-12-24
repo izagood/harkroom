@@ -1050,7 +1050,7 @@ pub fn named_pool_known(
 /// 이 기기에 있는 풀 하나의 크기(X2) — 계정 수와 그 가운데 로그인 흔적이 있는 계정 수. 계정 이름·경로는 싣지 않는다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoolSize {
-    /// 그 풀의 계정 수(러너가 그 풀로 돌 때 쓰는 계정 목록과 같다).
+    /// 그 풀의 계정 수. codex 러너는 이 가운데 로그인된 것만 쓴다(하나도 없으면 전부) — 그 수가 `usable` 이다.
     pub accounts: u32,
     /// 그 가운데 로그인 흔적이 있는 계정 수 — claude 는 `.credentials.json` 이 있거나 `.claude.json` 에 `oauthAccount` 가 있고,
     /// codex 는 `auth.json` 이 있다. 흔적은 파일 있음만 본다(값을 읽지 않는다 — `oauthAccount` 는 객체인지만 본다).

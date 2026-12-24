@@ -127,7 +127,7 @@ export function usageUpdatedAt(snap: ProviderUsageSnapshot | null): number | nul
   return times.length ? Math.min(...times) : null;
 }
 
-/** claude 는 `(pool, account)`, codex 는 `('', account)` — 시스템 기본은 account `''`. */
+/** `(pool, account)` 로 찾는다. codex 의 시스템 기본 로그인은 account `''`(풀 없음). */
 export function usageFor(
   snap: ProviderUsageSnapshot | null, account: string, pool?: string,
 ): ProviderAccountUsage | null {

@@ -20,11 +20,14 @@ use crate::turn_attempt_account::LiveSlot;
 /// 에이전트 링크 — 받은 요청을 적는다(HTTP 경로·MCP 도구 이름).
 struct Link {
     seen: Mutex<Vec<String>>,
+    /// 정의의 `workingDir`(없으면 칸이 `null`).
+    working_dir: Mutex<Option<String>>,
 }
 
 fn link() -> &'static Link {
     Box::leak(Box::new(Link {
         seen: Mutex::default(),
+        working_dir: Mutex::default(),
     }))
 }
 
@@ -51,7 +54,8 @@ impl RunnerLink for &'static Link {
                 self.seen.lock().unwrap().push(path.clone());
                 let body = match path.as_str() {
                     "/agent/config" => {
-                        json!({"instructions": "지시", "stopRequestedAt": null, "harness": "claude-code"})
+                        json!({"instructions": "지시", "stopRequestedAt": null, "harness": "claude-code",
+                            "workingDir": *self.working_dir.lock().unwrap()})
                     }
                     // 두 스레드의 머지 승인 — 지시문에는 그 멘션 스레드 것만.
                     "/agent/merge-grants" => json!({"repos": [], "approvals": [
@@ -462,6 +466,77 @@ fn git_init(dir: &std::path::Path) {
     assert!(ok, "git init");
 }
 
+/// avcs 가 PATH 에 없는 기기 — 정의에 `workingDir` 가 있어도 멘션이 지어지고, 두 스레드가 그 저장소의 코드를 따로 받는다.
+/// PATH 를 비운 자식 프로세스에서 돈다(이 프로세스의 env 를 바꾸면 나란히 도는 시험이 흔들린다).
+#[cfg(unix)]
+#[test]
+fn working_dir_without_avcs_still_builds_the_turn() {
+    const CHILD: &str = "HK_TEST_NO_AVCS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let bin = std::env::temp_dir().join(format!("hk-noavcs-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bin);
+        std::fs::create_dir_all(&bin).unwrap();
+        // git 만 있는 PATH.
+        let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|d| d.join("git"))
+            .find(|p| p.is_file())
+            .expect("git");
+        std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "working_dir_without_avcs_still_builds_the_turn",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&bin);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "자식이 이 시험을 돌았다: {text}");
+        return;
+    }
+    let (m, l, root) = maker("noavcs");
+    let repo = root.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_init(&repo);
+    std::fs::write(repo.join("a.txt"), "code").unwrap();
+    for args in [
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "c",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    *l.working_dir.lock().unwrap() = Some(repo.to_string_lossy().into_owned());
+    let w1 = PathBuf::from(workspace_of(&m, &target(1, None, "h")));
+    let w2 = PathBuf::from(workspace_of(&m, &target(2, None, "h")));
+    for w in [&w1, &w2] {
+        assert_eq!(std::fs::read_to_string(w.join("a.txt")).unwrap(), "code");
+    }
+    assert!(w1 != w2 && w1 != repo && w2 != repo, "스레드마다 따로");
+}
+
 /// N2 — 보통 멘션 턴은 세션 기록을 쓰지 않는다. 그래도 지문은 그 턴의 작업 폴더에서 떠져 칸(`Some`)이 실린다.
 #[test]
 fn the_work_folder_mark_needs_no_session_record() {
@@ -856,4 +931,21 @@ fn hub_for_never_falls_back_to_claude_hub() {
         m.hub_for(H::Opencode).unwrap(),
         m.hub_for(H::Kilo).unwrap()
     ));
+}
+
+/// 부른 스킬 보고가 이 에이전트 묶음의 `/skills/usage` 로 이어져 있다 — 닫개가 비면 사용 기록이 조용히 사라진다.
+#[test]
+fn skill_use_report_is_wired_to_the_makers_bundle() {
+    let (m, l, _root) = maker("skilluse");
+    let t = target(1, None, "h");
+    let clients = m.clients();
+    let book = LeaseBook::default();
+    let reads = read_mention(&clients, &t).unwrap();
+    let ctx = <RunnerMaker<_> as CallMaker<_, Sink>>::system_context(&m, &t, &reads);
+    let system = system_inputs(&reads, &t, ctx);
+    let i: CallInputs<'_, _, Sink> = m.call_inputs(&clients, &book, &t, reads, system);
+    let parts = (i.build_parts)(bundle(&m));
+    let report = parts.record_skill_use.as_ref().expect("보고 닫개");
+    report(&["deploy".to_string()]).unwrap();
+    assert_eq!(l.saw("/skills/usage"), 1);
 }
