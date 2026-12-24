@@ -152,6 +152,8 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             // 자리(Windows 는 lock 파일 핸들)는 이 갈래가 끝날 때(= accept_loop 가 끝날 때)까지 쥔다.
             guard: _claim_guard,
         }) => {
+            // 모델 중계(R1a) — 자리를 쥔 오퍼레이터만, 환경 값으로 켠 때만 포트를 연다. 기본은 꺼짐이고 그때는 아무것도 열지 않는다.
+            crate::model_relay::start_process_if_enabled();
             // 자동 업데이트(묶음) — 방금 바꾼 판이 뜨자마자 죽기를 되풀이하면 일을 시작하기 전에 이전 판으로 되돌리고 끝낸다.
             // 자리를 쥔 뒤에만 센다: 이미 도는 오퍼레이터 옆에서 뜬 `serve`(occupied 로 곧 끝난다)는 「시작」이 아니고,
             // 업데이트 상태 파일도 바이너리도 건드리지 않는다. 되돌렸으면 자리를 놓고(듣는 소켓을 닫는다) 끝낸다 —
@@ -813,8 +815,6 @@ pub fn spawn_server_link(
         h.gh_ledger = std::sync::Arc::clone(&gh_ledger);
         h
     };
-    // 모델 중계(R1a) — 환경 값으로 켠 때만 포트를 연다. 기본은 꺼짐이고 그때는 아무것도 열지 않는다.
-    crate::model_relay::start_process_if_enabled();
     // 러너 링크·다중화기·서버 전달(s21b-2). 러너 요청은 이 커뮤니티의 오퍼레이터 토큰으로 서버에 넘긴다.
     let bridge = crate::bridge::build_bridge(
         std::sync::Arc::new(link.clone()),
