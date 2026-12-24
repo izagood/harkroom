@@ -1188,6 +1188,8 @@ pub(crate) async fn post_tx(
                 .execute(&mut *tx)
                 .await?;
         }
+        // 그림자 칸 — 그 턴 임대의 새 값을 옆 칸에 옮겨 적기만 한다(읽는 판정 없음, 실패는 삼킨다).
+        super::principal_shadow::stamp_post(&mut tx, &id, author, c, &iso_ms(now_ms())).await;
     }
     // TS `stampHumanMandate` 는 `kind === 'user'` 인 사람 글만 — 시스템 줄은 위임 키를 만들지도 잇지도 않는다.
     let mandate = match (author_is_agent || origin.system, root) {

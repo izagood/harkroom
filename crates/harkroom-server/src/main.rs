@@ -4194,6 +4194,18 @@ async fn main() {
             ),
         }
     }
+    // 시킨 사람 잇기 그림자 — 임대·에이전트 글의 그림자 칸에 새 값을 적는다(265). 칸·권한이 없으면 꺼진 채 적지 않는다(읽는 판정 없음).
+    if let Some(w) = &post_write {
+        use harkroom_server::core::principal_shadow;
+        match write::missing_in(w, principal_shadow::SHADOW_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => principal_shadow::enable(),
+            Ok(m) => eprintln!("front: principal shadow off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: principal shadow off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // W2·V8 — 찍힌 위임 id 를 읽는다(스위치 `HARKROOM_DELEGATION_THREAD`: `shadow` 견주기만 · `on` update 자리만 씀). 권한이 없으면 꺼진다.
     if let Some(w) = &post_write {
         use harkroom_server::core::delegation_shadow;

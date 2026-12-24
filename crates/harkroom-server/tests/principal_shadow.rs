@@ -1,0 +1,309 @@
+//! 시킨 사람 잇기 그림자 — 임대와 에이전트 글의 그림자 칸에 새 값이 적히는지, 지금 값은 그대로인지 실제 스키마에서 본다:
+//! 켜기 전에는 적지 않음 · 사람이 직접 부른 턴은 `same` · 그 턴이 쓴 글에 옮겨 적힘 · 내 카드의 답으로 깬 턴은 카드를 세운 턴의 값 ·
+//! 내가 건 예약 줄로 깬 턴은 건 턴의 값 · 넘긴 일의 보고로 깬 턴은 내가 맡은 열린 작업의 목적 글에서 · 목적 다시 알림 줄은 그 작업에서 ·
+//! 쓰지 못하게 된 계정은 비움 · 다른 수 세기.
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+use harkroom_server::core::principal_shadow::{
+    COUNT_SQL, SHADOW_PRIVILEGES, enable, stamp_lease, stamp_post,
+};
+use harkroom_server::core::turn_lease::{Issue, issue};
+use sqlx::PgPool;
+
+async fn one(pool: &PgPool, sql: &'static str, binds: &[&str]) -> String {
+    let mut q = sqlx::query_scalar::<_, String>(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    q.fetch_one(pool).await.unwrap()
+}
+
+async fn exec(pool: &PgPool, sql: &'static str, binds: &[&str]) {
+    let mut q = sqlx::query(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    q.execute(pool).await.unwrap();
+}
+
+/// 임대의 (지금 값, 그림자 값, 갈래).
+async fn lease(pool: &PgPool, id: &str) -> (Option<String>, Option<String>, Option<String>) {
+    sqlx::query_as(
+        "select principal_account_id::text, shadow_principal_id::text, shadow_principal_branch \
+           from secret_turn_lease where id = $1::uuid",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn post_shadow(pool: &PgPool, id: &str) -> Option<String> {
+    sqlx::query_scalar("select shadow_principal_id::text from message where id = $1::uuid")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+const WAKE: &str = "insert into wake(account_id, message_id, reason, wire_id, state) \
+     values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')";
+const AGENT_POST: &str = "insert into message(channel_id, author_id, body, kind, meta, thread_root_id) \
+     values ($1::uuid, $2::uuid, 'x', $3, $4::jsonb, $5::uuid) returning id::text";
+const NOW: &str = "select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')";
+
+struct Env {
+    pool: PgPool,
+    ch: String,
+    root: String,
+    op: String,
+    agent: String,
+}
+
+impl Env {
+    /// 에이전트 글 한 줄(종류·meta)을 넣고, `reason` 이 있으면 그 글로 에이전트를 깨운다.
+    async fn agent_line(&self, kind: &'static str, meta: String, reason: &'static str) -> String {
+        let reason = Some(reason).filter(|r| !r.is_empty());
+        let m = sqlx::query_scalar::<_, String>(AGENT_POST)
+            .bind(&self.ch)
+            .bind(&self.agent)
+            .bind(kind)
+            .bind(meta)
+            .bind(&self.root)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        if let Some(r) = reason {
+            exec(&self.pool, WAKE, &[&self.agent, &m, r]).await;
+        }
+        m
+    }
+
+    /// 그 글로 임대를 받는다.
+    async fn lease_for(&self, cause: &str) -> String {
+        let Issue::Ok(i) = issue(&self.pool, &self.agent, &self.op, cause, None)
+            .await
+            .unwrap()
+        else {
+            panic!("lease not issued");
+        };
+        i.lease_id
+    }
+
+    /// 살아 있는 임대의 턴이 쓴 글에 그림자 값을 옮겨 적는다(글 쓰기 길이 하는 일).
+    async fn stamp(&self, message: &str, cause: &str) {
+        let now = one(&self.pool, NOW, &[]).await;
+        let mut conn = self.pool.acquire().await.unwrap();
+        stamp_post(&mut conn, message, &self.agent, cause, &now).await;
+    }
+}
+
+#[tokio::test]
+async fn shadow_value_is_written_beside_the_current_one() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let missing = harkroom_server::write::missing_in(&pool, SHADOW_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    const HUMAN: &str = "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text";
+    let alice = one(&pool, HUMAN, &["ps_rs_alice"]).await;
+    let bob = one(&pool, HUMAN, &["ps_rs_bob"]).await;
+    const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
+    let agent = one(&pool, AGENT, &["ps_rs_agent"]).await;
+    let helper = one(&pool, AGENT, &["ps_rs_helper"]).await;
+    let op = one(
+        &pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5(random()::text)) returning id::text",
+        &[&alice, "ps-rs-op"],
+    )
+    .await;
+    let ch = one(
+        &pool,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["ps-rs", &alice],
+    )
+    .await;
+    for m in [&alice, &bob, &agent, &helper] {
+        exec(
+            &pool,
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+            &[&ch, m],
+        )
+        .await;
+    }
+    const HUMAN_POST: &str = "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text";
+    // 스레드를 연 글 — alice 가 에이전트를 직접 불렀다.
+    let root = one(&pool, HUMAN_POST, &[&ch, &alice]).await;
+    exec(&pool, WAKE, &[&agent, &root, "mention"]).await;
+    let env = Env {
+        pool: pool.clone(),
+        ch: ch.clone(),
+        root: root.clone(),
+        op,
+        agent: agent.clone(),
+    };
+
+    // ① 켜기 전에는 적지 않는다 — 임대는 지금처럼 나간다.
+    let l0 = env.lease_for(&root).await;
+    assert_eq!(lease(&pool, &l0).await, (Some(alice.clone()), None, None));
+    let before = env.agent_line("user", "{}".into(), "").await;
+    env.stamp(&before, &root).await;
+    assert_eq!(post_shadow(&pool, &before).await, None);
+    exec(
+        &pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&l0],
+    )
+    .await;
+
+    // ② 켜면: 사람이 직접 부른 턴은 지금 값 그대로(`same`)다.
+    enable();
+    let mut conn = pool.acquire().await.unwrap();
+    let noted = stamp_lease(&mut conn, &l0, &agent, &root, Some(&alice))
+        .await
+        .expect("noted");
+    assert_eq!((noted.branch, noted.differs), ("same", false));
+    assert_eq!(
+        lease(&pool, &l0).await,
+        (
+            Some(alice.clone()),
+            Some(alice.clone()),
+            Some("same".into())
+        )
+    );
+    exec(
+        &pool,
+        "update secret_turn_lease set ended_at = null where id = $1::uuid",
+        &[&l0],
+    )
+    .await;
+
+    // ③ 그 턴이 세운 카드에 그림자 값이 옮겨 적힌다. 카드에 bob 이 답하면: 지금 값은 답한 사람, 새 값은 카드를 세운 턴의 사람.
+    let card = env
+        .agent_line(
+            "user",
+            format!("{{\"ask\":{{\"answeredBy\":\"{bob}\"}}}}"),
+            "ask_answered",
+        )
+        .await;
+    env.stamp(&card, &root).await;
+    assert_eq!(post_shadow(&pool, &card).await, Some(alice.clone()));
+    let l1 = env.lease_for(&card).await;
+    assert_eq!(
+        lease(&pool, &l1).await,
+        (Some(bob.clone()), Some(alice.clone()), Some("ask".into()))
+    );
+
+    // ④ 그 턴이 건 예약 줄로 깬 턴: 지금 값은 비고, 새 값은 예약을 건 턴의 사람.
+    let line = env
+        .agent_line("wake", "{\"kind\":\"wake\",\"wake\":{}}".into(), "wake")
+        .await;
+    env.stamp(&line, &root).await;
+    let l2 = env.lease_for(&line).await;
+    assert_eq!(
+        lease(&pool, &l2).await,
+        (None, Some(alice.clone()), Some("wake".into()))
+    );
+    // 예약으로 깬 턴이 쓴 글에도 이어진다(지금 값이 빈 턴에서도).
+    let from_wake = env.agent_line("user", "{}".into(), "").await;
+    env.stamp(&from_wake, &line).await;
+    assert_eq!(post_shadow(&pool, &from_wake).await, Some(alice.clone()));
+
+    // ⑤ 넘긴 일의 보고로 깬 턴: 같은 스레드에서 내가 맡은 열린 작업의 목적 글(bob 의 글)에서 읽는다.
+    let ask = sqlx::query_scalar::<_, String>(
+        "insert into message(channel_id, author_id, body, kind, thread_root_id) \
+         values ($1::uuid, $2::uuid, 'x', 'user', $3::uuid) returning id::text",
+    )
+    .bind(&ch)
+    .bind(&bob)
+    .bind(&root)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let work = one(
+        &pool,
+        "with g as (select gen_random_uuid() as id) \
+         insert into work(id, root_id, channel_id, thread_root_id, assignee_account_id, source_message_id) \
+         select g.id, g.id, $1::uuid, $2::uuid, $3::uuid, $4::uuid from g returning id::text",
+        &[&ch, &root, &agent, &ask],
+    )
+    .await;
+    let report = sqlx::query_scalar::<_, String>(AGENT_POST)
+        .bind(&ch)
+        .bind(&helper)
+        .bind("user")
+        .bind("{}")
+        .bind(&root)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    exec(&pool, WAKE, &[&agent, &report, "delegation_followup"]).await;
+    let l3 = env.lease_for(&report).await;
+    assert_eq!(
+        lease(&pool, &l3).await,
+        (None, Some(bob.clone()), Some("followup".into()))
+    );
+
+    // ⑥ 목적 다시 알림 줄: 그 줄이 가리키는 작업의 목적 글에서 읽는다.
+    let nudge = env
+        .agent_line(
+            "wake",
+            format!("{{\"kind\":\"wake\",\"wake\":{{\"loop\":{{\"workId\":\"{work}\"}}}}}}"),
+            "wake",
+        )
+        .await;
+    let l4 = env.lease_for(&nudge).await;
+    assert_eq!(
+        lease(&pool, &l4).await,
+        (None, Some(bob.clone()), Some("loop".into()))
+    );
+
+    // ⑦ 쓰지 못하게 된 계정은 새 값에서도 비운다.
+    exec(
+        &pool,
+        "update account set disabled_at = now() where id = $1::uuid",
+        &[&bob],
+    )
+    .await;
+    let nudge2 = env
+        .agent_line(
+            "wake",
+            format!("{{\"kind\":\"wake\",\"wake\":{{\"loop\":{{\"workId\":\"{work}\"}}}}}}"),
+            "wake",
+        )
+        .await;
+    let l5 = env.lease_for(&nudge2).await;
+    assert_eq!(lease(&pool, &l5).await, (None, None, Some("loop".into())));
+
+    // ⑧ 다른 수 — 갈래별로 그림자 칸이 찬 임대만 센다. 이 에이전트의 줄만 추려 본다.
+    let count: &'static str = Box::leak(
+        format!(
+            "select c.branch, c.leases, c.differ from ({}) c",
+            COUNT_SQL.replace(
+                "where shadow_principal_branch is not null",
+                "where agent_id = $2::uuid and shadow_principal_branch is not null"
+            )
+        )
+        .into_boxed_str(),
+    );
+    assert!(count.contains("agent_id = $2::uuid"));
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(count)
+        .bind("2000-01-01T00:00:00Z")
+        .bind(&agent)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("ask".to_owned(), 1, 1),
+            ("followup".to_owned(), 1, 1),
+            ("loop".to_owned(), 2, 1),
+            ("same".to_owned(), 1, 0),
+            ("wake".to_owned(), 1, 1),
+        ]
+    );
+}
