@@ -13,10 +13,11 @@ export function harnessOpen(harness: string, extraOn: boolean): boolean {
 }
 
 /**
- * 하네스 선택지. 꺼진 하네스는 빼되, **지금 값이 그것이면 남기고 `off` 를 단다** — 화면이 다른 하네스인 척하지 않는다.
+ * 하네스 선택지. 고를 수 있는 것만 싣되, **지금 값이 그 밖이면(꺼진 하네스·러너가 못 돌리는 이름) 남기고 `off` 를 단다** —
+ * 빼 버리면 select 가 첫 줄(claude-code)을 고른 것처럼 그려 화면이 다른 하네스인 척한다.
  */
 export function harnessChoices(current: string | null, extraOn: boolean): { value: string; off: boolean }[] {
-  return RUNNABLE_HARNESSES
-    .filter((h) => harnessOpen(h, extraOn) || h === current)
-    .map((h) => ({ value: h, off: !harnessOpen(h, extraOn) }));
+  const open: string[] = RUNNABLE_HARNESSES.filter((h) => harnessOpen(h, extraOn));
+  const choices = open.map((value) => ({ value, off: false }));
+  return current && !open.includes(current) ? [...choices, { value: current, off: true }] : choices;
 }

@@ -46,6 +46,7 @@ import { useActiveStore } from '../../state/communities';
 import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLineStatus, type ExecLinesView } from '../../lib/api';
 import { operatorNameOf } from '../../lib/operatorName';
 import { useLocale, useT } from '../../i18n/useT';
+import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
 
 /** 한도 표지로 그릴 것 — 까닭 갈래와 풀리는 때. */
 export interface LimitMark { reason: 'quota' | 'keyCap' | 'other'; until: Date }
@@ -287,6 +288,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   devices?: ExecDevicesProps;
 }) {
   const t = useT();
+  const extraOn = useExtraHarnesses();
   const locale = useLocale();
   const [data, setData] = useState<Loaded | 'error' | null>(null);
   const [busy, setBusy] = useState(false);
@@ -410,7 +412,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       {failed && <p role="alert" data-testid={failed === 'stale' ? 'exec-credentials-stale' : 'exec-credentials-save-failed'} className="text-meta text-danger">{t(failed === 'stale' ? 'execCred.orderStale' : 'execCred.saveFailed')}</p>}
       {data !== null && data !== 'error' && (() => {
         const allowedById = new Map(data.allowed.map((r) => [r.id, r]));
-        const addableKinds = KINDS.filter((kind) => data.all.some((r) => r.kind === kind && !allowedById.has(r.id)));
+        // 더할 수 있는 줄 — 서버에서 꺼 둔 하네스로만 도는 줄은 싣지 않는다(이미 넣은 줄은 위 목록에 그대로 남는다). 이 에이전트가 그 하네스면 남긴다.
+        const addable = data.all.filter((r) => !allowedById.has(r.id)
+          && (r.harnesses.length === 0 || r.harnesses.some((h) => harnessOpen(h, extraOn) || h === harness)));
+        const addableKinds = KINDS.filter((kind) => addable.some((r) => r.kind === kind));
         const local = data.all.find((r) => isLegacyLocal(r));
         const blocked = data.configured && data.allowed.length === 0;
         // 순서 칸(`position`)은 새 서버만 싣는다 — 있을 때만 순서 바꾸기 길을 부른다. 없으면(옛 서버) 기본 줄을 맨 앞에 그린다.
@@ -483,8 +488,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const hasLocalRow = ordered.some((r) => isLegacyLocal(r));
         // 기기를 더할 때 함께 넣을 수 있는 줄: 아직 목록에 없고, 쓸 수 있고, 이 하네스에 맞는 것. 풀 줄은 그 기기의 풀만.
         // 최종 판정은 서버다(`usable_on`) — 여기는 고를 거리를 좁힐 뿐이다.
-        const lineChoices = (operatorId: string) => data.all
-          .filter((r) => !allowedById.has(r.id) && r.usable && fitsRow(r)
+        const lineChoices = (operatorId: string) => addable
+          .filter((r) => r.usable && fitsRow(r)
             && (r.kind !== 'pool' || poolMaybeOn(r, operatorId)))
           .map((r) => ({ id: r.id, name: `${rowName(r)} · ${kindLabel(r.kind)}`, kind: r.kind }));
         // 그 기기에서 쓸 줄이 하나도 없다(서버 판정) — 그 기기가 일을 못 잡는 설정 실수라 기기 칸에 남긴다(시안 v3 ③-4).
@@ -857,7 +862,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 {/* 종류별 탭(P3) — 풀·API 키·기기 로그인이 한 목록에 섞여 읽히지 않게. 닫힌 탭의 줄도 DOM 에는 남는다(hidden). */}
                 <div role="tablist" aria-label={t('execCred.addTabs')} data-testid="exec-credentials-add-tabs" className="flex flex-wrap gap-1 border-b border-border">
                   {addableKinds.map((kind) => {
-                    const n = data.all.filter((r) => r.kind === kind && !allowedById.has(r.id) && (showHidden || !hiddenRow(r))).length;
+                    const n = addable.filter((r) => r.kind === kind && (showHidden || !hiddenRow(r))).length;
                     const on = kind === openTab;
                     return (
                       <button key={kind} type="button" role="tab" id={`exec-add-tab-${kind}`} aria-selected={on} aria-controls={`exec-add-panel-${kind}`}
@@ -871,7 +876,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   })}
                 </div>
                 {addableKinds.map((kind) => {
-                  const rows = data.all.filter((r) => r.kind === kind && !allowedById.has(r.id));
+                  const rows = addable.filter((r) => r.kind === kind);
                   const hiddenN = rows.filter(hiddenRow).length;
                   // 기기 로그인은 기기별로 묶는다 — 옛 로컬(배정 기기 로그인)은 「배정 기기」 묶음이다.
                   const buckets: { key: string; label: string | null; rows: ExecCredentialRow[] }[] = [];

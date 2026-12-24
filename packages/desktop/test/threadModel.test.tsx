@@ -265,6 +265,22 @@ describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
     fireEvent.click(screen.getByTestId('model-apply'));
     await waitFor(() => expect(api.setThreadAgentModel).toHaveBeenCalledWith('c1', 'r1', A1, 'gpt-5', null, 'codex'));
   });
+
+  it.each([[null, false, false], ['kilo', false, true], [null, true, true]] as const)(
+    '꺼 둔 하네스는 고르기에 없고, 이미 고른 스레드·켠 서버에서는 보인다 (고름=%s 켬=%s)', async (picked, extraHarnesses, shown) => {
+      const g = (harness: string) => ({ harness, model: null, effort: null, models: [] });
+      vi.mocked(api.agentModelOptions).mockResolvedValue({
+        harness: 'claude-code', model: 'sonnet', effort: null, models: [], harnesses: [g('codex'), g('kilo')],
+      } as never);
+      useAppStore.getState().set({
+        serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses },
+        threadAgentModels: { r1: [row({ harness: picked ?? 'codex', model: null, effort: 'high' })] },
+      });
+      render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
+      fireEvent.click(screen.getByTestId('model-chip-fizz'));
+      await screen.findByTestId('model-harness-codex');
+      expect(screen.queryByTestId('model-harness-kilo') !== null).toBe(shown);
+    });
 });
 
 describe('설정 › 에이전트: 다른 에이전트가 고를 수 있는 모델 (087 결정 3·9·11)', () => {

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AGENT_HARNESSES, HANDLE_PATTERN, RUNNABLE_HARNESSES,
+  HANDLE_PATTERN,
   type AgentConfig, type AgentDefaults, type AgentTeamMemberRow, type AgentTeamRow,
   type AgentView, type MentionPermission, type OperatorView, type OperatorCapabilities, type PatView, harnessHasAccountPool,
   MAX_CORE_MEMORY_LENGTH, MAX_JOURNAL_MEMORIES_PER_ACCOUNT, MAX_MEMORY_ITEMS_PER_ACCOUNT } from '@harkroom/shared';
@@ -8,7 +8,7 @@ import { getController } from '../../state/controller';
 import { copyText } from '../../lib/clipboard';
 import { ApiError } from '../../lib/api';
 import { useActiveStore } from '../../state/communities';
-import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
+import { harnessChoices, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { staleRunners, type OperatorVersions } from '../../lib/runnerVersions';
 import { useOperatorVersions } from '../../lib/useOperatorVersions';
 // #443: daemon 이 직접 확인한 사실을 사람이 읽는 행으로 바꾸는 판정. 화면이 그것을 제 손으로
@@ -80,11 +80,6 @@ import { useProviderLane } from '../../lib/useProviderLane';
 import { CreateLaneFailure, CreateModelConnectionField, createLaneFailed, createLaneSelection, LANE_HARNESSES, LANE_ONLY_HARNESSES, laneModelRaw, ModelConnectionStatus, type CreateLaneDraft, type CreateLaneSecret } from './ModelConnectionField';
 import type { CreateLaneResult } from '../../state/controller';
 import { hasCapability } from '../../lib/capabilities';
-
-/** AGENT_HARNESSES 에조차 없는 harness. 없는 것은 사용자의 CLI 가 아니라 harkroom 의 구현이므로
- *  '설치 안 됨'이 아니라 '지원 예정'이다. AGENT_HARNESSES 에는 있지만 아직 못 돌리는 것(RUNNABLE_HARNESSES
- *  밖)은 아래 select 렌더링에서 따로 disabled 처리한다 — 여기 중복해서 적지 않는다. */
-const PLANNED = ['cursor', 'goose', 'amp', 'devin'];
 
 /** 오퍼레이터의 거절 사유 코드 → 사람 말. 모르는 코드는 그대로 보인다 — 지어내지 않는다. */
 function refusalText(reason: string, t: Translate): string {
@@ -2691,16 +2686,11 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       setDraft({ ...draft, harness, ...(laneModel ? { model: laneModel } : {}) });
                     }}
                   >
-                    {/* 꺼진 하네스는 빼되, 이 에이전트가 이미 그것이면 「꺼짐」으로 남긴다 — 다른 하네스인 척하지 않는다. */}
-                    {AGENT_HARNESSES.filter((h) => harnessOpen(h, extraOn) || h === draft.harness).map((h) =>
-                      !harnessOpen(h, extraOn)
-                        ? <option key={h} value={h} disabled>{t('agents.run.harnessOff', { harness: h })}</option>
-                        : (RUNNABLE_HARNESSES as readonly string[]).includes(h)
-                        ? <option key={h} value={h}>{t('agents.run.harnessOptionDefault', { harness: h })}</option>
-                        : <option key={h} value={h} disabled>{t('agents.run.harnessPlanned', { harness: h })}</option>,
-                    )}
-                    {PLANNED.map((h) => (
-                      <option key={h} value={h} disabled>{t('agents.run.harnessPlanned', { harness: h })}</option>
+                    {/* 지금 고를 수 있는 것만 보인다. 이 에이전트가 이미 숨긴 하네스면 그 값만 「꺼짐」으로 남긴다 — 다른 하네스인 척하지 않는다. */}
+                    {harnessChoices(draft.harness, extraOn).map(({ value, off }) => (
+                      <option key={value} value={value} disabled={off}>
+                        {t(off ? 'agents.run.harnessOff' : 'agents.run.harnessOptionDefault', { harness: value })}
+                      </option>
                     ))}
                   </select>
                 </label>

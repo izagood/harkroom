@@ -12,6 +12,7 @@ import { SettingsColumns, SettingsGrid, SettingsGroup, SettingsPage } from './pr
 import { OPERATOR_LABEL_MAX, operatorDisplayName, operatorFullName } from '../../lib/operatorName';
 import { normalizeOperatorLabel } from '@harkroom/shared';
 import { errorText } from '../../lib/errorText';
+import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { operatorDisk } from '../../lib/operatorDisk';
 import { formatBytes } from '../../lib/workspaceCleanupView';
 import type { ExecCredentialRow } from '../../lib/api';
@@ -34,6 +35,7 @@ export function OperatorsSettings({ onOpenSection }: {
   onOpenSection?: (id: import('./sections').SectionId) => void;
 } = {}) {
   const t = useT();
+  const extraOn = useExtraHarnesses();
   const locale = useLocale();
   const me = useActiveStore((s) => s.me);
   const canRegister = hasCapability(me, 'operator.register');
@@ -278,7 +280,7 @@ export function OperatorsSettings({ onOpenSection }: {
                 // 항목 단위로만 접는다 — 「로그인 안 / 됨」처럼 낱말 가운데서 줄이 바뀌지 않게.
                 <span className="mt-0.5 flex flex-wrap gap-x-2 text-meta text-fg-subtle" data-testid={`operator-caps-${op.id}`}>
                   <span className="whitespace-nowrap">{t('operators.capsAgents', { count: caps[op.id]!.agentIds.length })}</span>
-                  {Object.entries(caps[op.id]!.harnesses).map(([name, h]) => (
+                  {Object.entries(caps[op.id]!.harnesses).filter(([name]) => harnessOpen(name, extraOn)).map(([name, h]) => (
                     <span key={name} className="whitespace-nowrap">
                       {name}: {h.installed ? (h.loggedIn ? t('operators.harnessReady') : t('operators.harnessNotLoggedIn')) : t('operators.harnessMissing')}
                     </span>
