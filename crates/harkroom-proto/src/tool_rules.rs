@@ -372,7 +372,8 @@ fn check_git_push(words: &[&str], prefix: bool) -> Option<&'static str> {
 /// refspec 의 한쪽 — 앞머리(`heads/`)와 마지막 조각까지 본다.
 fn protected_part(part: &str) -> bool {
     let p = part.trim_start_matches('+').to_lowercase();
-    MAIN_PART.is_match(&p)
+    p.is_empty()
+        || MAIN_PART.is_match(&p)
         || p.starts_with("heads/")
         || MAIN_PART.is_match(p.rsplit('/').next().unwrap_or(""))
 }

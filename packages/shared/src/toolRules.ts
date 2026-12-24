@@ -149,7 +149,8 @@ function checkGitPush(words: readonly string[], prefix: boolean): ToolRuleRefusa
   // `@` 는 HEAD 의 다른 이름이다(security F4a) — `@`·`@:x` 모두 현재 브랜치(main 일 수 있다)를 민다.
   // refspec 의 각 쪽은 앞머리(`heads/`)와 마지막 조각까지 본다.
   const protectedPart = (part: string): boolean => {
-    const p = part.replace(/^\+/, '').toLowerCase();
+    const p = part.replace(/^\++/, '').toLowerCase();
+    if (p === '') return true;
     return /^(main|master|head)$/.test(p) || p.startsWith('heads/') || /^(main|master|head)$/.test(p.split('/').pop()!);
   };
   return refs.some((r) => r.includes('@') || protectedRef.test(r) || r.split(':').some(protectedPart)) ? 'merge_bypass' : null;
