@@ -956,10 +956,9 @@ fn prepare_syncs_skills_and_drops_tool_grants_on_lane() {
         };
         assert_eq!(link("tool-skill").exists(), !lane, "lane={lane}");
         let plain = std::fs::read_to_string(link("plain-skill")).unwrap();
-        assert_eq!(
+        assert!(
             plain.starts_with("---\nname: plain-skill\n"),
-            lane,
-            "lane 턴만 이름 머리를 붙인다: {plain}"
+            "모든 턴에 이름 머리를 붙인다(lane={lane}): {plain}"
         );
         assert!(
             !ws.join(".claude").join("settings.json").exists(),
