@@ -1,0 +1,232 @@
+//! 「내 차례」(`GET /inbox/today/open`)가 인박스 전체를 잇던 옛 질의와 **같은 답**을 내는지 실제 Postgres 로 본다.
+//! 옛 질의의 판정은 [`REFERENCE`] 에 그대로 남긴다 — 빠르게 고친 질의가 줄을 빠뜨리면 여기서 갈린다.
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
+use harkroom_server::inbox_today::open_body;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+const ME: &str = "00000000-0000-0000-0000-0000000000a1";
+
+/// 고치기 전의 판정: 계정의 인박스 줄 **전부**를 글과 이어 물음·실패·권한·스레드 상태를 고른다(나이는 두 곳 모두 7일·24시간).
+const REFERENCE: &str = "with r as (
+    select distinct on (m.id) m.id, coalesce(m.thread_root_id, m.id) as root, m.author_id, m.created_at, m.seq, m.meta
+      from inbox i join message m on m.id = i.message_id join channel c on c.id = m.channel_id
+     where i.account_id = $1::uuid and m.deleted_at is null
+       and ((c.kind = 'standard' and c.visibility = 'public')
+            or exists (select 1 from channel_member v where v.channel_id = c.id and v.account_id = $1::uuid))
+     order by m.id
+  ), roots as (select distinct root from r),
+  asks as (
+    select r.* from r
+     where r.meta->>'kind' = 'ask' and r.meta->'ask'->>'answeredWith' is null and r.meta->'ask'->>'closedAt' is null
+       and r.meta->'ask'->>'mirrorOf' is null and not (r.meta ? 'permissionRequest')
+       and r.created_at > now() - case when r.meta ? 'mergeDenial' then interval '24 hours' else interval '7 days' end
+       and ((r.meta->'ask'->'to'->>'kind' = 'human' and $2::boolean)
+         or (r.meta->'ask'->'to'->>'kind' = 'account' and r.meta->'ask'->'to'->>'accountId' = $1::text))
+  ), fails as (
+    select r.* from r
+     where $2::boolean and r.meta->>'kind' = 'failure' and r.created_at > now() - interval '7 days'
+       and not exists (
+         select 1 from message x
+          where (x.id = r.root or x.thread_root_id = r.root) and x.deleted_at is null and x.seq > r.seq
+            and (x.kind in ('progress', 'wake') or x.meta->>'kind' = 'report' or x.author_id = r.author_id))
+  ), perms as (
+    select pr.card_message_id, pr.thread_root_id as root
+      from permission_request pr join agent_config ac on ac.account_id = pr.agent_id join channel c on c.id = pr.channel_id
+     where ac.owner_account_id = $1::uuid and pr.status = 'pending' and pr.expires_at > now()
+       and ((c.kind = 'standard' and c.visibility = 'public')
+            or exists (select 1 from channel_member v where v.channel_id = c.id and v.account_id = $1::uuid))
+  ), st as (
+    select ts.root_id, ts.status from thread_status ts join roots on roots.root = ts.root_id
+     where not (ts.status = 'stuck' and ts.updated_at <= now() - interval '7 days')
+  ), items as (
+    select 'ask' as kind, id, root,
+           exists (select 1 from asks b where b.id <> a.id and b.root = a.root and b.author_id = a.author_id
+                    and floor(extract(epoch from b.created_at) * 1000) > floor(extract(epoch from a.created_at) * 1000)) as newer
+      from asks a
+    union all select 'blocked', id, root, false from fails
+    union all select 'permission', card_message_id, root, false from perms
+    union all select 'blocked', root_id, root_id, false from st
+     where status = 'stuck' and root_id not in (select root from fails)
+  )
+  select jsonb_build_object(
+    'items', (select coalesce(jsonb_agg(jsonb_build_array(kind, id, root, case
+         when root in (select root_id from st where status = 'done') then 'thread_done' when newer then 'newer_card' end)
+         order by kind, id, root), '[]') from items),
+    'running', (select count(*) from st where status in ('running', 'received')),
+    'waiting', (select count(*) from st where status in ('waiting', 'my-turn')))";
+
+async fn reference(pool: &PgPool, account: &str, human: bool) -> Value {
+    sqlx::query_scalar(REFERENCE)
+        .bind(account)
+        .bind(human)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// 답을 [`REFERENCE`] 와 같은 꼴로 줄인다.
+fn reduced(body: &Value) -> Value {
+    let mut items: Vec<Value> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| json!([i["kind"], i["messageId"], i["threadRootId"], i["staleHint"]]))
+        .collect();
+    items.sort_by_key(|v| v.to_string());
+    json!({ "items": items, "running": body["counts"]["running"], "waiting": body["counts"]["waiting"] })
+}
+
+fn sorted(mut v: Value) -> Value {
+    v["items"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|v| v.to_string());
+    v
+}
+
+async fn exec(pool: &PgPool, sql: &'static str) {
+    sqlx::raw_sql(sql).execute(pool).await.unwrap();
+}
+
+async fn pool() -> Option<PgPool> {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return None;
+    };
+    Some(PgPool::connect(&url).await.unwrap())
+}
+
+const PEOPLE: &str = "
+  insert into account(id, handle, display_name, kind, login_id) values
+    ('00000000-0000-0000-0000-0000000000a1', 'me', 'me', 'human', 'me');
+  insert into account(id, handle, display_name, kind) values
+    ('00000000-0000-0000-0000-0000000000b1', 'bot1', 'bot1', 'agent'),
+    ('00000000-0000-0000-0000-0000000000b2', 'bot2', 'bot2', 'agent');
+  insert into agent_config(account_id, owner_account_id) values
+    ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1');
+  insert into channel(id, name, kind, visibility) values
+    ('00000000-0000-0000-0000-0000000000c1', 'open', 'standard', 'public'),
+    ('00000000-0000-0000-0000-0000000000c2', 'hidden', 'standard', 'private');";
+
+/// 오래된 스레드에 남은 것들 — 하나씩 이름을 붙여 본다.
+#[tokio::test]
+async fn old_but_open_things_stay_listed() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    // 스레드 머리 여섯 — 모두 60일 됐고, 인박스 줄도 그때 것 하나뿐이다.
+    exec(&pool, "
+      insert into message(id, channel_id, author_id, body, kind, created_at)
+        select ('00000000-0000-0000-0001-00000000000' || g)::uuid, '00000000-0000-0000-0000-0000000000c1',
+               '00000000-0000-0000-0000-0000000000b1', 'root', 'user', now() - interval '60 days' from generate_series(1, 6) g;
+      insert into inbox(account_id, message_id, reason, created_at, read_at)
+        select '00000000-0000-0000-0000-0000000000a1', id, 'mention', created_at, now() from message
+         where id <> '00000000-0000-0000-0001-000000000006';
+      insert into message(id, channel_id, thread_root_id, author_id, body, kind, meta, created_at) values
+        ('00000000-0000-0000-0002-000000000001', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000001',
+         '00000000-0000-0000-0000-0000000000b1', 'q', 'user',
+         '{\"kind\":\"ask\",\"ask\":{\"question\":\"q\",\"options\":[],\"to\":{\"kind\":\"human\"}}}', now() - interval '6 days 23 hours'),
+        ('00000000-0000-0000-0002-000000000002', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000002',
+         '00000000-0000-0000-0000-0000000000b1', 'f', 'user', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', now() - interval '6 days 23 hours');
+      insert into inbox(account_id, message_id, reason, created_at, read_at)
+        select '00000000-0000-0000-0000-0000000000a1', id, 'mention', created_at, now() from message where thread_root_id is not null;
+      insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, created_at, expires_at)
+        values ('00000000-0000-0000-0000-0000000000b1', 'tool', 'old', 'r', '00000000-0000-0000-0000-0000000000c1',
+                '00000000-0000-0000-0001-000000000003', now() - interval '40 days', now() + interval '1 day'),
+               ('00000000-0000-0000-0000-0000000000b1', 'tool', 'no-inbox', 'r', '00000000-0000-0000-0000-0000000000c1',
+                '00000000-0000-0000-0001-000000000006', now() - interval '40 days', now() + interval '1 day');
+      insert into thread_status(root_id, status, emoji, updated_at) values
+        ('00000000-0000-0000-0001-000000000001', 'done', 'x', now() - interval '50 days'),
+        ('00000000-0000-0000-0001-000000000003', 'waiting', 'x', now() - interval '50 days'),
+        ('00000000-0000-0000-0001-000000000004', 'stuck', 'x', now() - interval '6 days'),
+        ('00000000-0000-0000-0001-000000000005', 'running', 'x', now() - interval '50 days'),
+        ('00000000-0000-0000-0001-000000000006', 'done', 'x', now() - interval '50 days');").await;
+    let body = open_body(&pool, ME, true, true).await.unwrap();
+    assert_eq!(reduced(&body), sorted(reference(&pool, ME, true).await));
+    let hint = |kind: &str, root: &str| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| {
+                i["kind"] == kind
+                    && i["threadRootId"]
+                        .as_str()
+                        .is_some_and(|r| r.ends_with(root))
+            })
+            .unwrap_or_else(|| panic!("{kind} {root} 이 빠졌다: {body}"))["staleHint"]
+            .clone()
+    };
+    assert_eq!(hint("ask", "1"), "thread_done");
+    assert_eq!(hint("blocked", "2"), Value::Null);
+    assert_eq!(hint("permission", "3"), Value::Null);
+    assert_eq!(hint("blocked", "4"), Value::Null);
+    // 인박스에 든 적 없는 스레드의 권한 요청도 선다. 그 스레드의 상태는 내 것이 아니라 표지를 달지 않는다.
+    assert_eq!(hint("permission", "6"), Value::Null);
+    assert_eq!(body["counts"], json!({ "running": 1, "waiting": 1 }));
+
+    // `counts=0` 은 수만 뺀다.
+    let lite = open_body(&pool, ME, true, false).await.unwrap();
+    assert_eq!(lite["items"], body["items"]);
+    assert_eq!(lite["counts"], Value::Null);
+}
+
+/// 상태·나이·공개 범위·삭제·받는 사람을 마구 섞은 스레드 200개에서 옛 판정과 견준다.
+#[tokio::test]
+async fn random_threads_match_the_old_query() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    exec(&pool, "
+      select setseed(0.42);
+      create table t as select g, gen_random_uuid() as id, now() - random() * interval '20 days' as at,
+             case when random() < 0.15 then '00000000-0000-0000-0000-0000000000c2'::uuid else '00000000-0000-0000-0000-0000000000c1'::uuid end as ch
+        from generate_series(1, 200) g;
+      create table x as select case when n = 0 then t.id else gen_random_uuid() end as id, t.id as root, ch, n,
+             least(now(), at + n * random() * interval '2 days') as at, random() as k, random() as who, random() as a, random() as d
+        from t, generate_series(0, 7) n;
+      insert into message(id, channel_id, thread_root_id, author_id, body, kind, meta, created_at, deleted_at)
+        select id, ch, case when n = 0 then null else root end,
+               case when who < 0.6 then '00000000-0000-0000-0000-0000000000b1'::uuid else '00000000-0000-0000-0000-0000000000b2'::uuid end,
+               'm', case when k > 0.97 then 'progress' else 'user' end,
+               case when k < 0.45 then jsonb_build_object('kind', 'ask', 'ask', jsonb_build_object('question', 'q', 'options', '[]'::jsonb, 'to',
+                      case when who < 0.7 then '{\"kind\":\"human\"}'::jsonb
+                           when who < 0.85 then '{\"kind\":\"account\",\"accountId\":\"00000000-0000-0000-0000-0000000000a1\"}'
+                           else '{\"kind\":\"account\",\"accountId\":\"00000000-0000-0000-0000-0000000000b2\"}' end)
+                      || case when a < 0.2 then '{\"answeredWith\":\"ok\"}'::jsonb when a < 0.3 then '{\"closedAt\":\"2026-01-01T00:00:00Z\"}'
+                              when a < 0.35 then '{\"mirrorOf\":\"x\"}' when a < 0.4 then '{\"answeredWith\":null}' else '{}' end)
+                      || case when a > 0.9 then '{\"mergeDenial\":{}}'::jsonb when a > 0.85 then '{\"permissionRequest\":{}}' else '{}' end
+                    when k < 0.7 then '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}'
+                    when k < 0.73 then '{\"kind\":\"report\"}' else '{}' end,
+               at, case when d < 0.1 then now() end
+          from x order by at;
+      insert into inbox(account_id, message_id, reason, created_at)
+        select a.id, x.id, 'mention', x.at from x, account a, generate_series(1, 2) twice where random() < 0.25;
+      insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at)
+        select '00000000-0000-0000-0000-0000000000b1', 'tool', 't' || g, 'r', ch, id, now() + (random() - 0.3) * interval '3 days'
+          from t where g % 5 = 0;
+      insert into thread_status(root_id, status, emoji, updated_at)
+        select id, (array['received', 'running', 'waiting', 'my-turn', 'stuck', 'stuck', 'done', 'done'])[1 + floor(random() * 8)::int], 'x',
+               now() - random() * interval '14 days' from t where random() < 0.9;").await;
+    for member in [false, true] {
+        if member {
+            exec(
+                &pool,
+                "insert into channel_member(channel_id, account_id)
+              select '00000000-0000-0000-0000-0000000000c2', id from account",
+            )
+            .await;
+        }
+        for (account, human) in [(ME, true), ("00000000-0000-0000-0000-0000000000b2", false)] {
+            let want = sorted(reference(&pool, account, human).await);
+            let body = open_body(&pool, account, human, true).await.unwrap();
+            assert_eq!(body["truncated"], json!(false), "자르면 견줄 수 없다");
+            assert_eq!(reduced(&body), want);
+            assert!(
+                want["waiting"].as_i64().unwrap() > 5,
+                "자료가 비었다: {want}"
+            );
+            let lite = open_body(&pool, account, human, false).await.unwrap();
+            assert_eq!(lite["items"], body["items"]);
+        }
+    }
+}
