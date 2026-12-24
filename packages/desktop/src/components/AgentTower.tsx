@@ -23,6 +23,7 @@
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
 import { AgentTurns } from './AgentTurns';
+import { canOpenTerminal } from './TerminalChip';
 import { AgentWaits } from './AgentWaits';
 import { useAgentTurns, useAgentWakes, useThreadRoots, threadTitle } from '../lib/agentTurns';
 
@@ -45,6 +46,7 @@ export function AgentTower({ onOpenThread }: {
   */
   const wakes = useAgentWakes(true);
   const accounts = useActiveStore((s) => s.accounts);
+  const me = useActiveStore((s) => s.me);
   // 스레드 제목의 `<@group:…>`·`<@team:…>` 토큰을 이름으로 되돌리는 데 쓴다(#845).
   const groups = useActiveStore((s) => s.groups);
   const teams = useActiveStore((s) => s.teams) ?? NO_TEAMS;
@@ -81,6 +83,8 @@ export function AgentTower({ onOpenThread }: {
            되고, 앵커식(`threadRootId ?? id`)이 두 곳에서 갈리는 순간 패널은 세션을 못
            찾는다 — 여기서는 러너가 말한 `threadRootId` 를 그대로 쓴다(그 값이 곧 세션의
            스레드 키다). 없는 턴에는 목록이 버튼을 내지 않는다(`AgentTurns` 주석). */
+        /* 터미널 문은 소유자 본인의 턴에만 선다 — `TerminalChip` 과 같은 판정. */
+        canOpenTerminal={(turn) => canOpenTerminal(accounts[turn.agentAccountId], me)}
         onOpenTerminal={(turn) => {
           if (!turn.threadRootId) return;
           set({

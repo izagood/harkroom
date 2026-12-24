@@ -120,7 +120,7 @@ export function ProgressRow({ messages, endedAt = null }: {
           </button>
         )}
         {/*
-          터미널로 가는 길(규칙 06). 소유자·admin 이 아니면 `TerminalChip` 이 스스로 렌더를
+          터미널로 가는 길(규칙 06). 소유자가 아니면 `TerminalChip` 이 스스로 렌더를
           하지 않는다 — 비활성이 아니라 부재다. 판정을 여기서 다시 쓰지 않고 그 컴포넌트를
           그대로 재사용하는 것이 요점이다: 두 곳에 두면 한쪽만 고쳐진다.
         */}

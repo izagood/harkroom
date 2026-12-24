@@ -14,11 +14,10 @@ import { useLocalLane } from '../lib/localLanes';
  * 달라고 물을 대상을 찾게 된다. 서버도 같은 판정으로 403 을 주지만(그쪽이 진짜 게이트다),
  * 화면은 그 판정을 **미리 반영**해서 없는 문을 그리지 않는다.
  *
- * admin 도 허용한다 — 서버의 `checkOwnerOrAdmin` 과 같은 판정이어야 한다. 화면이 더
- * 좁으면 admin 이 열 수 있는 문을 못 찾고, 더 넓으면 눌러서 403 을 받는다.
+ * 소유자 본인에게만 뜬다(admin 도 남의 것에는 없다) — 서버의 터미널 문과 같은 판정이어야 한다.
+ * 화면이 더 넓으면 눌러서 403 을 받는다.
  *
- * 소유자가 `null` 인 에이전트에는 admin 에게만 뜬다: `008` 마이그레이션이 backfill 을
- * 넣지 않은 것은 의도였고(#181), 그래서 `null` 은 "아무나"가 아니라 "아직 아무도"다.
+ * 소유자가 `null` 인 에이전트에는 아무에게도 안 뜬다: `null` 은 "아무나"가 아니라 "아직 아무도"다.
  */
 export function TerminalChip({ account, message, variant = 'chip' }: {
   account: AccountView | undefined;
@@ -92,9 +91,7 @@ export function TerminalChip({ account, message, variant = 'chip' }: {
 /** 칩이 스스로 그려지는가 — 부르는 쪽이 칩 대신 다른 말을 둘 때 같은 판정을 쓴다. */
 export function canOpenTerminal(account: AccountView | undefined, me: AccountView | null): boolean {
   if (!account || account.kind !== 'agent' || !me) return false;
-  // `ownerAccountId === null` 은 `me.id` 와 결코 같아지지 않으므로 이 비교만으로도
-  // admin 전용이 되지만, 판정의 근거를 비교의 부산물로 두지 않는다 —
-  // `auth/plugin.ts::checkOwnerOrAdmin` 이 같은 이유로 null 분기를 명시한다.
-  const isOwner = account.ownerAccountId !== null && account.ownerAccountId === me.id;
-  return me.isAdmin || isOwner;
+  // `ownerAccountId === null` 은 `me.id` 와 결코 같아지지 않지만, 판정의 근거를 비교의
+  // 부산물로 두지 않는다 — null 분기를 명시한다.
+  return account.ownerAccountId !== null && account.ownerAccountId === me.id;
 }
