@@ -452,13 +452,15 @@ pub const LOCK_CHANNEL: &str = "msg.channel_order";
 /// 글 올리기 — 같은 작성자·스레드의 결과 한 번 잠금(`msg_post`).
 pub const LOCK_REPLY: &str = "msg.reply_once";
 
-/// 자문 잠금의 첫째 인자 → 이름. 둘째 키(대상 id 의 해시)는 싣지 않는다.
-fn advisory_name(class: i64) -> String {
+/// 키가 둘인 자문 잠금의 첫째 인자 → 이름. 둘째 키(대상 id 의 해시)는 싣지 않는다.
+/// 키가 하나면(`None`) `classid` 도 대상 id 해시의 위쪽 절반이라 숫자를 적지 않는다.
+fn advisory_name(class: Option<i64>) -> String {
     match class {
-        1_836_279_153 => LOCK_CHANNEL.into(),
-        1_836_216_428 => LOCK_REPLY.into(),
-        c if c == i64::from(crate::loops::LOOP_LOCK_CLASS) => "loop.gate".into(),
-        c => format!("class:{c}"),
+        None => "single".into(),
+        Some(1_836_279_153) => LOCK_CHANNEL.into(),
+        Some(1_836_216_428) => LOCK_REPLY.into(),
+        Some(c) if c == i64::from(crate::loops::LOOP_LOCK_CLASS) => "loop.gate".into(),
+        Some(c) => format!("class:{c}"),
     }
 }
 
@@ -478,11 +480,11 @@ const WAITS_SQL: &str = "\
 select w.pid as pid, w.application_name as work, w.wait_event as lock, w.query_id as qid,
   (extract(epoch from coalesce(l.waitstart, w.query_start)) * 1000)::bigint as since,
   (extract(epoch from clock_timestamp() - coalesce(l.waitstart, w.query_start)) * 1000)::bigint as ms,
-  l.classid::bigint as class, l.locktype as locktype, l.relation::regclass::text as rel,
+  case when l.objsubid = 2 then l.classid::bigint end as class, l.locktype as locktype, l.relation::regclass::text as rel,
   b.pid as bpid, b.application_name as bwork, b.state as bstate, b.wait_event_type as bwait,
   b.query_id as bqid, (extract(epoch from clock_timestamp() - b.xact_start) * 1000)::bigint as bms
 from pg_stat_activity w
-left join lateral (select k.waitstart, k.classid, k.locktype, k.relation from pg_locks k
+left join lateral (select k.waitstart, k.classid, k.objsubid, k.locktype, k.relation from pg_locks k
   where k.pid = w.pid and not k.granted limit 1) l on true
 left join lateral unnest(pg_blocking_pids(w.pid)) bp(pid) on true
 left join pg_stat_activity b on b.pid = bp.pid
@@ -560,10 +562,7 @@ async fn sweep_waits(
             continue;
         }
         let lock = match r.try_get::<Option<String>, _>("locktype")?.as_deref() {
-            Some("advisory") => format!(
-                "advisory:{}",
-                advisory_name(r.try_get::<Option<i64>, _>("class")?.unwrap_or(0))
-            ),
+            Some("advisory") => format!("advisory:{}", advisory_name(r.try_get("class")?)),
             _ => {
                 let kind = opt(r.try_get("lock")?);
                 match r.try_get::<Option<String>, _>("rel")? {
@@ -780,12 +779,13 @@ mod tests {
     /// 잠금 이름 표가 실제로 거는 값과 같은지.
     #[test]
     fn advisory_names_match() {
-        assert_eq!(advisory_name(1_836_279_153), LOCK_CHANNEL);
-        assert_eq!(advisory_name(1_836_216_428), LOCK_REPLY);
+        assert_eq!(advisory_name(Some(1_836_279_153)), LOCK_CHANNEL);
+        assert_eq!(advisory_name(Some(1_836_216_428)), LOCK_REPLY);
         assert_eq!(
-            advisory_name(i64::from(crate::loops::LOOP_LOCK_CLASS)),
+            advisory_name(Some(i64::from(crate::loops::LOOP_LOCK_CLASS))),
             "loop.gate"
         );
-        assert_eq!(advisory_name(7), "class:7");
+        assert_eq!(advisory_name(Some(7)), "class:7");
+        assert_eq!(advisory_name(None), "single");
     }
 }

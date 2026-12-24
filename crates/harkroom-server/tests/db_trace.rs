@@ -107,6 +107,19 @@ async fn stall_leaves_names_not_values() {
     assert_eq!(call(Method::GET, "/starved").await.unwrap(), 500);
     assert_eq!(holder.await.unwrap(), 200);
     assert_eq!(waiter.await.unwrap(), 200);
+    // 키가 하나인 자문 잠금 — `classid` 가 대상 id 해시의 절반이라 숫자가 남으면 안 된다.
+    let single = "select pg_advisory_xact_lock(hashtextextended($1, 0))";
+    let mut first = pool.begin().await.unwrap();
+    sqlx::query(single)
+        .bind(SECRET)
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let p5 = pool.clone();
+    let second = tokio::spawn(async move { sqlx::query(single).bind(SECRET).execute(&p5).await });
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    first.commit().await.unwrap();
+    second.await.unwrap().unwrap();
     tokio::time::sleep(Duration::from_millis(2_500)).await;
     watch.abort();
 
@@ -132,6 +145,7 @@ async fn stall_leaves_names_not_values() {
     assert!(left.contains(waiter), "{w}");
     assert!(right.contains(holder), "{w}");
     find(&lines, "lock wait ended", &[waiter]);
+    find(&lines, "lock wait", &["lock=advisory:single waited_ms="]);
     find(&lines, "pool busy", &[holder, "idle in transaction"]);
     find(&lines, "pool busy", &[waiter, "wait=Lock:advisory"]);
     find(
@@ -148,6 +162,7 @@ async fn stall_leaves_names_not_values() {
         ],
     );
     for l in &lines {
+        assert!(!l.contains("advisory:class:"), "해시가 남았다: {l}");
         assert!(!l.contains("hunter2"), "값이 남았다: {l}");
         assert!(
             !l.contains("hashtext") && !l.contains("$1"),
