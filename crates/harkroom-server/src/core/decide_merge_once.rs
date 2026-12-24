@@ -60,7 +60,7 @@ pub async fn check_merge_once_core(pool: &sqlx::PgPool) -> bool {
         Err(e) => {
             eprintln!(
                 "front: permission merge once core off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             false
         }

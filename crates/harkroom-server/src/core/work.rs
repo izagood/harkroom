@@ -250,10 +250,7 @@ pub async fn costs(
                 .collect(),
         ),
         Err(e) => {
-            eprintln!(
-                "front: work cost skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
-            );
+            eprintln!("front: work cost skipped ({})", crate::db_trace::kind(&e));
             None
         }
     }

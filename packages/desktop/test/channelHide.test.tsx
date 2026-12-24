@@ -57,7 +57,7 @@ beforeEach(() => { usePrefsStore.getState().setLocale('ko'); });
 afterEach(() => { cleanup(); setController(null as unknown as Controller); usePrefsStore.getState().setLocale('system'); });
 
 describe('사이드바 숨기기(#376)', () => {
-  it('1 — 숨긴 채널은 채널 목록에서 사라지고 접힌 Hidden 묶음에만 남는다', () => {
+  it('1 — 숨긴 채널은 채널 목록에서 사라지고 접힌 숨김 묶음에만 남는다', () => {
     setController(new Controller(fakeApi()));
     seed({ c1: pref('c1', { hiddenAt: HIDDEN_AT }) });
     sidebar();
@@ -65,7 +65,7 @@ describe('사이드바 숨기기(#376)', () => {
     // 사라졌다. 남아 있는 것은 숨기지 않은 채널뿐이다.
     expect(visibleChannels()).toEqual(['#dev']);
     // 묶음은 접혀 있다 — 치운 것이 열린 채로 보이면 치운 뜻이 없다.
-    const group = screen.getByRole('button', { name: /Hidden \(1\)/ });
+    const group = screen.getByRole('button', { name: /숨김 \(1\)/ });
     expect(visibleChannels()).not.toContain('#general');
 
     // 펼치면 되돌릴 자리가 있다. 목록이 아예 없으면 "치웠는데 어디로 갔나"가 된다.
@@ -88,7 +88,7 @@ describe('사이드바 숨기기(#376)', () => {
     expect(api.updateChannelPref).toHaveBeenCalledWith('c1', { hidden: true });
     // 응답이 스토어에 반영되어 화면이 바뀐다. 호출만 보고 끝내면 반영이 끊겨도 초록이다.
     await waitFor(() => expect(visibleChannels()).toEqual(['#dev']));
-    expect(screen.getByRole('button', { name: /Hidden \(1\)/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /숨김 \(1\)/ })).toBeTruthy();
   });
 
   it('3 — 숨김 묶음에서 스스로 되돌린다(남에게 요청할 일이 없다)', async () => {
@@ -97,13 +97,13 @@ describe('사이드바 숨기기(#376)', () => {
     seed({ c1: pref('c1', { hiddenAt: HIDDEN_AT }) });
     sidebar();
 
-    fireEvent.click(screen.getByRole('button', { name: /Hidden \(1\)/ }));
+    fireEvent.click(screen.getByRole('button', { name: /숨김 \(1\)/ }));
     openMenuFor(/# general\b/);
     fireEvent.click(screen.getByRole('menuitem', { name: '숨김 해제' }));
 
     expect(api.updateChannelPref).toHaveBeenCalledWith('c1', { hidden: false });
     await waitFor(() => expect(visibleChannels()).toEqual(['#dev', '#general']));
-    expect(screen.queryByRole('button', { name: /Hidden/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /숨김 \(/ })).toBeNull();
   });
 });
 
@@ -133,7 +133,7 @@ describe('부름이 오면 사이드바에 다시 나타난다(#376)', () => {
     callbacks.current!.onEvent({ type: 'inbox.updated', accountId: 'u1' });
 
     await waitFor(() => expect(visibleChannels()).toEqual(['#general']));
-    expect(screen.queryByRole('button', { name: /Hidden/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /숨김 \(/ })).toBeNull();
   });
 
   it('5 — 남의 inbox 갱신으로는 다시 읽지 않는다', async () => {

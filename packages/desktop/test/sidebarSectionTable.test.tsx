@@ -108,7 +108,7 @@ describe('사이드바 섹션 표 (136)', () => {
     });
     mount();
     fireEvent.click(screen.getByTestId('section-menu-s1'));
-    fireEvent.click(await screen.findByText('섹션 삭제 — 채널 1개는 Channels로'));
+    fireEvent.click(await screen.findByText('섹션 삭제 — 채널 1개는 「채널」로'));
     const undo = await screen.findByTestId('section-undo');
     expect(within(undo).getByText(/「회사」 섹션을 지웠습니다/)).toBeTruthy();
     fireEvent.click(screen.getByTestId('section-undo-button'));
@@ -170,7 +170,7 @@ describe('사이드바 섹션 표 — 검토 후속 (designer s1·s2·n1, securi
     seed();
     mount();
     fireEvent.click(screen.getByTestId('section-menu-s1'));
-    fireEvent.click(await screen.findByText('섹션 삭제 — 채널 1개는 Channels로'));
+    fireEvent.click(await screen.findByText('섹션 삭제 — 채널 1개는 「채널」로'));
     const undo = await screen.findByTestId('section-undo');
     expect(undo.closest('nav')).toBeNull();
     const footer = screen.getByTestId('section-footer');
@@ -215,7 +215,7 @@ describe('사이드바 섹션 표 — 검토 후속 (designer s1·s2·n1, securi
     seed();
     mount();
     fireEvent.click(screen.getByTestId('section-menu-s1'));
-    fireEvent.click(await screen.findByText('섹션 삭제 — 채널 1개는 Channels로'));
+    fireEvent.click(await screen.findByText('섹션 삭제 — 채널 1개는 「채널」로'));
     await screen.findByTestId('section-undo');
 
     const reg = useCommunityRegistry.getState();

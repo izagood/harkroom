@@ -230,7 +230,7 @@ pub async fn note(
             // 값·id 를 남기지 않는다 — 종류만.
             eprintln!(
                 "front: late report notify skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             None
         }

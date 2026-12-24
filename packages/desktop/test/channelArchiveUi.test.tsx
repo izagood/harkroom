@@ -56,7 +56,7 @@ describe('채널 보관 UI (#153)', () => {
     expect(screen.queryByText('old-project')).toBeNull();
     expect(screen.getByText('general')).toBeTruthy();
 
-    fireEvent.click(screen.getByText(/Archived/));
+    fireEvent.click(screen.getByText(/보관됨/));
     expect(screen.getByText('old-project')).toBeTruthy();
   });
 
@@ -69,7 +69,7 @@ describe('채널 보관 UI (#153)', () => {
 
     // 그냥 비활성만 하면 사람이 왜 안 되는지 모른다.
     expect(screen.getByText('보관된 채널이다')).toBeTruthy();
-    expect(screen.queryByPlaceholderText(/^Message /)).toBeNull();
+    expect(screen.queryByPlaceholderText(/메시지 보내기$/)).toBeNull();
   });
 
   // 눌러도 403 이 나는 항목은 "할 수 있다"는 거짓 신호다 (design.md §4).

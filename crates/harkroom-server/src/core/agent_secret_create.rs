@@ -1055,7 +1055,7 @@ async fn notify_owner(
         Err(e) => eprintln!(
             "[secretCreate] 소유자 알림 실패: secretId={secret_id} agentId={} ({})",
             lease.agent_id,
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         ),
     }
 }

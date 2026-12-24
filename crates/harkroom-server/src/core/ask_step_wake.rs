@@ -292,7 +292,7 @@ pub async fn after_answer_with(
         Err(e) => {
             eprintln!(
                 "{label}: step assignee read failed: {}",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             return Vec::new();
         }

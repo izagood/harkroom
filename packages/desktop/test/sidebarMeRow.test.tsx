@@ -364,7 +364,7 @@ describe('A2 · `+` 는 그 목록의 첫 칸에 산다', () => {
     fakeController();
     mountBothPanels();
 
-    expect(screen.getByRole('button', { name: 'Create channel' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '채널 만들기' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'New' })).toBeTruthy();
   });
 

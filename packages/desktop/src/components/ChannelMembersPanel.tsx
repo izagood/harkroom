@@ -27,10 +27,8 @@ import { errorText } from '../lib/errorText';
  * 키를 풀 이유가 없다.
  */
 const memberErrorText = (err: unknown, fallback: string, t: Translate): string => {
-  const msg = err instanceof Error ? err.message : fallback;
-  return msg === 'archived channels are read-only'
-    ? t('sidebar.members.readOnlyArchived')
-    : msg;
+  if (err instanceof Error && err.message === 'archived channels are read-only') return t('sidebar.members.readOnlyArchived');
+  return errorText(err, t, fallback);
 };
 
 /**

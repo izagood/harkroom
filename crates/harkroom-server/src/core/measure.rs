@@ -381,7 +381,7 @@ pub async fn record_with(pool: &PgPool, e: Event) {
         eprintln!(
             "front: measure record failed ({}): {}",
             e.kind,
-            err.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&err)
         );
     }
 }
@@ -642,7 +642,7 @@ pub async fn tag_turn_tokens(pool: &PgPool, mut e: Event) -> Event {
         Err(err) => {
             eprintln!(
                 "front: measure lease tag skipped ({})",
-                err.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&err)
             );
             None
         }

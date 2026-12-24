@@ -3,6 +3,9 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { ConnectScreen } from '../src/screens/ConnectScreen';
 import { READ_TIMEOUT_MS } from '../src/lib/api';
 
+/** 서버 원문이 아니라 앱 언어의 문장이 선다 — ID 와 비밀번호 중 어느 쪽인지는 가르지 않는다. */
+const WRONG = /^(Wrong login ID or password\.|로그인 ID 또는 비밀번호가 틀렸다\.)$/;
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -36,7 +39,7 @@ describe('ConnectScreen', () => {
     fireEvent.change(screen.getByLabelText('Login ID'), { target: { value: 'x1' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'bad-bad-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-    await waitFor(() => expect(screen.getByText('wrong handle or password')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(WRONG)).toBeTruthy());
   });
 
   /**
@@ -135,7 +138,7 @@ describe('ConnectScreen', () => {
     fireEvent.change(screen.getByLabelText('Invite token'), { target: { value: 'muri_used' } });
     fireEvent.click(screen.getByRole('button', { name: 'Join with invite' }));
 
-    expect(await screen.findByText(/invite invalid or used/)).toBeTruthy();
+    expect(await screen.findByText(/invite token is wrong or already used|초대 토큰이 틀렸거나/)).toBeTruthy();
   });
 
   it('초대 토큰이 비면 제출되지 않는다', () => {
@@ -229,7 +232,7 @@ describe('ConnectScreen', () => {
         new Response(JSON.stringify({ error: { code: 'invalid_credentials', message: 'wrong handle or password' } }), { status: 401 })));
       render(<ConnectScreen onConnected={vi.fn()} />);
       signIn('https://typo.example.com');
-      await waitFor(() => expect(screen.getByText('wrong handle or password')).toBeTruthy());
+      await waitFor(() => expect(screen.getByText(WRONG)).toBeTruthy());
       cleanup();
       render(<ConnectScreen onConnected={vi.fn()} />);
       expect(urlField().value).toBe('http://localhost:3400');

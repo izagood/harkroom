@@ -1059,7 +1059,7 @@ pub async fn load_pref_or_none(
             sp.rollback().await?;
             eprintln!(
                 "front: credential preference read failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             Ok(Pref::default())
         }

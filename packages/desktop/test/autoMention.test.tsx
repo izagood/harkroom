@@ -246,7 +246,7 @@ describe('자동 멘션 배선 — Workspace 를 통째로 (#173)', () => {
     const { send } = mount();
 
     await waitFor(() => expect(screen.getByTestId('auto-mention')).toBeTruthy());
-    const box = screen.getByPlaceholderText('Message #general') as HTMLTextAreaElement;
+    const box = screen.getByPlaceholderText('#general에 메시지 보내기') as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: '이거 확인해 줘', selectionStart: 7 } });
     fireEvent.keyDown(box, { key: 'Escape' });
     fireEvent.keyDown(box, { key: 'Enter' });
