@@ -670,6 +670,11 @@ where
                     .map_err(|e| e.message)
             }));
             p.drop_tool_grants = lane_on;
+            // 부른 스킬 보고(정본 `recordSkillUse`) — 이 에이전트 묶음으로.
+            let usage_rest = clients.rest();
+            p.record_skill_use = Some(Box::new(move |slugs| {
+                usage_rest.record_skill_use(slugs).map_err(|e| e.message)
+            }));
             // lane 판 경고 한 줄(정본 `deps.harkroom.progress`) — 이 에이전트 묶음으로.
             let progress_mcp = clients.mcp();
             p.post_progress = Some(Box::new(move |channel, body, anchor| {
