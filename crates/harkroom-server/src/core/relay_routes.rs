@@ -1,12 +1,13 @@
 //! 릴레이 라우트(TS `routes/agentRelayRoutes.ts` 의 세션 부분, S5.3 C6c-3). 아직 마운트하지 않는다 — 한 스위치(⑤)에서 붙인다.
 //!
 //!   GET  /agent-sessions                내가 볼 수 있는 진행 중 세션(`?scope=visible` 은 채널 가시성으로 넓힌다)
-//!   POST /agent-sessions/{id}/attach     소유자·admin 판정 → 1회용 attach 티켓
-//!   POST /agent-sessions/{id}/cancel     같은 판정 → 러너에 중단을 넘긴다(202)
-//!   POST /agent-sessions/interactive     같은 판정 → 러너가 인터랙티브 PTY 를 연다 → 티켓
+//!   POST /agent-sessions/{id}/attach     소유자 본인만 → 1회용 attach 티켓(보기·입력)
+//!   POST /agent-sessions/{id}/cancel     소유자·admin 판정 → 러너에 중단을 넘긴다(202)
+//!   POST /agent-sessions/interactive     소유자 본인만 → 러너가 인터랙티브 PTY 를 연다 → 티켓
 //!   GET  /agent-attach?ticket=…          뷰어 WS. Origin(4403)을 티켓 소모보다 먼저 본다
 //!
-//! 규칙은 TS 와 같다: 인가는 `check_owner_or_admin` 하나(TS `checkOwnerOrAdmin`), 감사에는 사건·세션 id 만 남기고 PTY 바이트·
+//! 인가는 `check_owner_or_admin` 의 판정을 문마다 [`Door`] 로 거른다 — 터미널(열기·붙기)은 소유자 본인만, 멈추기는
+//! 소유자·admin. 감사에는 사건·세션 id 만 남기고 PTY 바이트·
 //! 입력 바이트는 남기지 않는다(입력은 detach 행의 `inputBytes` 합 하나). 뷰어 소켓은 `/ws` 와 같은 자격증명 재검증(4401)과
 //! ping/pong 을 받는다. `/agent-wakes` 는 `agent_wakes_read.rs`(S5.4), `/threads/{id}/report-wakes` 도 `agent_wakes_read.rs`.
 use super::relay::{CancelOutcome, INTERACTIVE_OPEN_TIMEOUT, InteractiveOutcome, Session};
@@ -154,6 +155,24 @@ pub fn owner_verdict(me: &Account, row: Option<Option<String>>) -> Verdict {
             "forbidden",
             "owner or admin required",
         ),
+    }
+}
+
+/// 문이 요구하는 관계. 터미널을 열거나 도는 턴에 붙는 문은 소유자 본인만, 멈추는 문은 admin 도 지난다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Door {
+    OwnerOnly,
+    OwnerOrAdmin,
+}
+
+/// 판정을 문에 대어 본다 — `OwnerOnly` 문은 admin 판정도 거절한다.
+pub fn admit(door: Door, v: Verdict) -> Result<(), (StatusCode, &'static str, &'static str)> {
+    match (door, v) {
+        (_, Verdict::Refused(st, code, msg)) => Err((st, code, msg)),
+        (Door::OwnerOnly, Verdict::Admin) => {
+            Err((StatusCode::FORBIDDEN, "forbidden", "owner required"))
+        }
+        (_, Verdict::Owner | Verdict::Admin) => Ok(()),
     }
 }
 
@@ -326,21 +345,28 @@ pub async fn list(State(core): State<Arc<RelayCore>>, req: Request) -> Response 
     json_ok(json!({ "sessions": sessions }).to_string())
 }
 
+/// 문마다의 요구 — 붙기(보기·입력)와 터미널 열기는 소유자 본인만, 멈추기는 admin 도 된다.
+const ATTACH_DOOR: Door = Door::OwnerOnly;
+const INTERACTIVE_DOOR: Door = Door::OwnerOnly;
+const CANCEL_DOOR: Door = Door::OwnerOrAdmin;
+
 fn not_found_session() -> Response {
     json_err(StatusCode::NOT_FOUND, "not_found", "no such session")
 }
 
 /// 세션 id 로 오는 문(attach·cancel)의 앞부분 — 등록이 끝나기를 기다리고, 세션을 찾고, 인가한다.
 #[allow(clippy::result_large_err)]
-async fn gate(core: &RelayCore, me: &Account, sid: &str) -> Result<Session, Response> {
+async fn gate(core: &RelayCore, me: &Account, sid: &str, door: Door) -> Result<Session, Response> {
     core.link.all_settled().await;
     let Some(session) = core.link.relay().get_session(sid) else {
         return Err(not_found_session());
     };
     let agent = str_of(&session, "agentAccountId").unwrap_or("").to_owned();
     match check_owner_or_admin(&core.pool, me, &agent).await {
-        Ok(Verdict::Refused(st, code, msg)) => Err(json_err(st, code, msg)),
-        Ok(_) => Ok(session),
+        Ok(v) => match admit(door, v) {
+            Ok(()) => Ok(session),
+            Err((st, code, msg)) => Err(json_err(st, code, msg)),
+        },
         Err(_) => Err(internal()),
     }
 }
@@ -392,7 +418,7 @@ pub async fn attach(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let session = match gate(&core, &me, &id).await {
+    let session = match gate(&core, &me, &id, ATTACH_DOOR).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -434,7 +460,7 @@ pub async fn cancel(
             "authentication required",
         );
     };
-    let session = match gate(&core, &me, &id).await {
+    let session = match gate(&core, &me, &id, CANCEL_DOOR).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -528,8 +554,11 @@ pub async fn interactive(State(core): State<Arc<RelayCore>>, req: Request) -> Re
         );
     };
     match check_owner_or_admin(&core.pool, &me, &agent).await {
-        Ok(Verdict::Refused(st, code, msg)) => return json_err(st, code, msg),
-        Ok(_) => {}
+        Ok(v) => {
+            if let Err((st, code, msg)) = admit(INTERACTIVE_DOOR, v) {
+                return json_err(st, code, msg);
+            }
+        }
         Err(_) => return internal(),
     }
     core.link.settled(&agent).await;
@@ -794,6 +823,35 @@ mod tests {
             owner_verdict(&me, Some(Some("x".into()))),
             Verdict::Refused(StatusCode::FORBIDDEN, "forbidden", _)
         ));
+    }
+
+    #[test]
+    fn terminal_doors_are_owner_only_and_cancel_keeps_admin() {
+        let refused = || Verdict::Refused(StatusCode::FORBIDDEN, "forbidden", "x");
+        for door in [ATTACH_DOOR, INTERACTIVE_DOOR] {
+            assert_eq!(admit(door, Verdict::Owner), Ok(()), "소유자는 된다");
+            assert_eq!(
+                admit(door, Verdict::Admin),
+                Err((StatusCode::FORBIDDEN, "forbidden", "owner required")),
+                "소유자가 아닌 admin 은 터미널을 열거나 붙지 못한다"
+            );
+            assert!(admit(door, refused()).is_err());
+        }
+        assert_eq!(admit(CANCEL_DOOR, Verdict::Owner), Ok(()));
+        assert_eq!(
+            admit(CANCEL_DOOR, Verdict::Admin),
+            Ok(()),
+            "admin 의 멈추기는 그대로 된다"
+        );
+        assert!(admit(CANCEL_DOOR, refused()).is_err());
+        // 소유자이면서 admin 인 계정은 소유자 판정이 먼저라 터미널 문도 지난다.
+        let adm = acct("me", true);
+        assert_eq!(
+            admit(ATTACH_DOOR, owner_verdict(&adm, Some(Some("me".into())))),
+            Ok(())
+        );
+        assert!(admit(ATTACH_DOOR, owner_verdict(&adm, Some(Some("x".into())))).is_err());
+        assert!(admit(INTERACTIVE_DOOR, owner_verdict(&adm, Some(None))).is_err());
     }
 
     #[test]

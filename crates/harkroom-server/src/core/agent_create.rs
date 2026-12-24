@@ -560,6 +560,17 @@ fn check_patch(m: &Map<String, Value>) -> Result<(), &'static str> {
 
 const ADMIN_ONLY_FIELDS: &[&str] = &["ownerAccountId", "disabled", "mentionPermission"];
 
+/// 소유자 칸을 **바꾸는** 요청은 지금 소유자 본인만 낸다. 같은 값을 다시 보내는 것은 바꾸기가 아니다.
+/// `current` 는 지금 소유자(없으면 `None`), `requested` 는 PATCH 본문의 `ownerAccountId` 값.
+fn owner_change_allowed(me_id: &str, current: Option<&str>, requested: &Value) -> bool {
+    let same = match (current, requested) {
+        (None, Value::Null) => true,
+        (Some(c), Value::String(r)) => c.eq_ignore_ascii_case(r),
+        _ => false,
+    };
+    same || current == Some(me_id)
+}
+
 /// 이 칸이 하나라도 있으면 PATCH 성공 길은 TS 로 넘긴다 — 이름 바꾸기(409·감사·WS 이벤트), 끄기(PAT 회수·
 /// 감사·`agent_disabled` grant 정지)가 아직 Rust 에 없다. 이름 바꾸기·스코프·MCP 판정, 정의 변경 grant 정지는 Rust 가 한다.
 const PATCH_TS_ONLY_FIELDS: &[&str] = &[];
@@ -1144,6 +1155,25 @@ pub async fn patch(
                 "admin required for this field",
             );
         }
+        if let Some(requested) = m.get("ownerAccountId") {
+            let current: Option<String> = match sqlx::query_scalar::<_, Option<String>>(
+                "select owner_account_id::text from agent_config where account_id = $1::uuid",
+            )
+            .bind(&id)
+            .fetch_optional(&st.pool)
+            .await
+            {
+                Ok(row) => row.flatten(),
+                Err(e) => return crate::directory::internal(e),
+            };
+            if !owner_change_allowed(&me.id, current.as_deref(), requested) {
+                return json_err(
+                    StatusCode::FORBIDDEN,
+                    "forbidden",
+                    "owner required to change the owner",
+                );
+            }
+        }
         if let Some(w) = &st.patch_write
             && !PATCH_TS_ONLY_FIELDS.iter().any(|f| m.contains_key(*f))
             && (st.patch_rename || !m.contains_key("handle"))
@@ -1191,6 +1221,23 @@ mod tests {
 
     fn m(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn owner_change_needs_the_current_owner() {
+        let other = json!("11111111-1111-4111-8111-111111111111");
+        // 소유자 본인은 넘기거나 비울 수 있다.
+        assert!(owner_change_allowed("me", Some("me"), &other));
+        assert!(owner_change_allowed("me", Some("me"), &Value::Null));
+        // 소유자가 아니면(admin 이어도) 자기로도, 남으로도, 비우기도 못 한다.
+        assert!(!owner_change_allowed("adm", Some("me"), &json!("adm")));
+        assert!(!owner_change_allowed("adm", Some("me"), &other));
+        assert!(!owner_change_allowed("adm", Some("me"), &Value::Null));
+        // 소유자가 없는 에이전트를 자기 것으로 만들지 못한다.
+        assert!(!owner_change_allowed("adm", None, &json!("adm")));
+        // 같은 값을 다시 보내는 것은 바꾸기가 아니다 — 다른 칸(끄기 등)과 함께 와도 막지 않는다.
+        assert!(owner_change_allowed("adm", Some("ME"), &json!("me")));
+        assert!(owner_change_allowed("adm", None, &Value::Null));
     }
 
     #[test]
