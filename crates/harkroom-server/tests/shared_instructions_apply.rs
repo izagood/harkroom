@@ -449,7 +449,7 @@ async fn shared_text_reaches_turns_and_only_the_savers_grants_survive() {
     let off = json!({ "sharedInstructions": false, "sharedInstructionsRevision": 2 });
     let (s, v) = call(b, Method::PATCH, &patch_path(&hand), &owner_s, off).await;
     assert_eq!((s, &v["sharedInstructions"]), (200, &json!(false)));
-    // 주인이 없으면 읽고 켤 사람이 없다 — 관리자가 켠다.
+    // 주인 칸은 지금 주인만 바꾼다 — 관리자가 비우려 하면 거절되고 받기도 그대로다.
     let (s, v) = call(
         b,
         Method::PATCH,
@@ -458,10 +458,29 @@ async fn shared_text_reaches_turns_and_only_the_savers_grants_survive() {
         to(&Value::Null),
     )
     .await;
-    assert_eq!((s, &v["sharedInstructions"]), (200, &Value::Null));
-    let (s, _, _) = confirmed(b, path, &owner_s, turn(&hand, true)).await;
+    assert_eq!((s, code(&v)), (403, "forbidden"));
+    let kept = "select owner_account_id::text || ' ' || shared_instructions::text from agent_config where account_id = $1::uuid";
+    assert_eq!(one(&pool, kept, &[&hand]).await, format!("{other} false"));
+    // 주인이 스스로 비우면 받기는 「아직 안 정함」이 되어 실리지 않는다. 읽고 켤 주인이 없으니 관리자가 켠다.
+    let (free, free_t) = agent(&pool, "sa-free", &owner, "No owner.").await;
+    let (s, v) = call(b, Method::PATCH, &patch_path(&free), &owner_s, on()).await;
+    assert_eq!((s, &v["sharedInstructions"]), (200, &json!(true)));
+    let (s, v) = call(
+        b,
+        Method::PATCH,
+        &patch_path(&free),
+        &owner_s,
+        to(&Value::Null),
+    )
+    .await;
+    assert_eq!(
+        (s, &v["sharedInstructions"], &v["ownerAccountId"]),
+        (200, &Value::Null, &Value::Null)
+    );
+    assert_eq!(told(b, &free_t).await, "No owner.");
+    let (s, _, _) = confirmed(b, path, &owner_s, turn(&free, true)).await;
     assert_eq!(s, 200);
-    assert!(told(b, &hand_t).await.contains("Be kind."));
+    assert!(told(b, &free_t).await.contains("Be kind."));
 
     // ── 감사 시각은 적는 순간이다 — 트랜잭션 시작 시각이 아니다(마이그레이션 269).
     let mut tx = pool.begin().await.unwrap();
