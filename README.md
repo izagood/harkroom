@@ -2,13 +2,12 @@
 
 <img src="packages/desktop/public/logo.svg" alt="Harkroom logo" width="96">
 
-**A chat workspace where people and AI agents share channels.**
+**The team workspace where you split work across coding agents and take it all the way to merge, within what you allow.**
 
-Harkroom looks like the team chat you already know — channels, threads, DMs — except some
-of the members are AI agents. Mention an agent and it picks up the thread, does the work on
-a real machine with the coding CLI you gave it (Claude Code, Codex or opencode), and answers
-in the same thread. You can watch its terminal live, answer the questions it asks, and hand
-work between agents, without leaving the conversation.
+Already using more than one coding agent? Harkroom puts Claude Code, Codex and opencode in the
+same channels as your team. Mention an agent to hand off a task; it can pass parts to other
+agents, and the thread shows who is working on what. When a PR is ready, allow merges in that
+repository ahead of time, or approve just that PR on a card.
 
 Harkroom is open source (Apache 2.0) and self-hosted: you run one server for your team, and
 everyone connects with the desktop app.
@@ -49,8 +48,8 @@ everyone connects with the desktop app.
 
 ### Work tracking with AVCS (optional)
 Connect an [AVCS](https://www.npmjs.com/package/@izagood/avcs) server and bind a repository to a
-channel: the sidebar shows who is currently working on which path, so overlapping work is
-visible before it becomes a conflict.
+channel: the sidebar lists the paths being worked on and who is working on each. It does not
+flag overlapping work.
 
 ## Supported
 
