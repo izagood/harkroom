@@ -51,6 +51,19 @@ impl World {
 
     /// 그 스레드·하네스로 뜬 턴의 모델. 칸이 없으면 빈 글자.
     async fn model(&self, p: &PgPool, root: &str, harness: &str) -> String {
+        self.lease(p, root, harness)
+            .await
+            .and_then(|m| m.model)
+            .unwrap_or_default()
+    }
+
+    /// 그 스레드·하네스로 뜬 턴의 임대에 실릴 모델·effort. 둘 다 없으면 `None`.
+    async fn lease(
+        &self,
+        p: &PgPool,
+        root: &str,
+        harness: &str,
+    ) -> Option<lease_model::LeaseModel> {
         let cause = self.message(p).await;
         let lease = one(
             p,
@@ -60,10 +73,7 @@ impl World {
             &[&self.bot, &self.op, &cause, &self.ch, root, harness],
         )
         .await;
-        lease_model::for_lease(p, &lease)
-            .await
-            .and_then(|m| m.model)
-            .unwrap_or_default()
+        lease_model::for_lease(p, &lease).await
     }
 }
 
@@ -154,12 +164,12 @@ async fn agent_set_rows_go_and_human_rows_stay() {
     assert_eq!(w.model(p, &by_human, "claude-code").await, "pinned");
     assert_eq!(w.model(p, &by_agent, "claude-code").await, "own-model");
 
-    // 「하네스별 기본 모델」 칸에 값이 남아 있어도 기본 하네스 밖 턴은 그 값을 쓰지 않는다.
+    // 하네스별 기본 모델·effort 칸에 값이 남아 있어도 기본 하네스 밖 턴은 그 값을 쓰지 않는다.
     run(
         p,
-        "insert into agent_harness(agent_id, harness, position, model) values ($1::uuid, 'codex', 2, 'per-harness')",
+        "insert into agent_harness(agent_id, harness, position, model, effort) values ($1::uuid, 'codex', 2, 'per-harness', 'high')",
         &[&w.bot],
     )
     .await;
-    assert_eq!(w.model(p, &by_agent, "codex").await, "");
+    assert_eq!(w.lease(p, &by_agent, "codex").await, None);
 }
