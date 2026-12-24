@@ -3,6 +3,7 @@ import { compareRelease, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, type AccountV
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
 import { ApiClient, ApiError, type PasswordResetNotice } from '../lib/api';
+import { errorText, signInErrorText } from '../lib/errorText';
 import { useLocale, useT } from '../i18n/useT';
 import { writeConcealed } from '../lib/concealedClipboard';
 import { copyText } from '../lib/clipboard';
@@ -113,7 +114,7 @@ export function ResetCodeDialog({ account, onClose }: { account: AccountView; on
       if (wait !== null) setError(t('pwreset.issue.limited', { minutes: String(Math.max(1, Math.ceil(wait / 60))) }));
       else if (e instanceof ApiError && e.status === 401) setError(t('pwreset.issue.wrongPassword'));
       else if (e instanceof ApiError && e.code === 'step_up_required') setError(t('pwreset.issue.needPassword'));
-      else setError(e instanceof ApiError ? e.message : t('pwreset.issue.failed'));
+      else setError(e instanceof ApiError ? errorText(e, t, t('pwreset.issue.failed')) : t('pwreset.issue.failed'));
     } finally { setBusy(false); }
   };
 
@@ -123,7 +124,7 @@ export function ResetCodeDialog({ account, onClose }: { account: AccountView; on
       await getController().revokePasswordResetCode(account.id);
       setIssued(null); setStep('revoked');
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : t('pwreset.issue.failed'));
+      setError(e instanceof ApiError ? errorText(e, t, t('pwreset.issue.failed')) : t('pwreset.issue.failed'));
     } finally { setBusy(false); }
   };
 
@@ -275,7 +276,7 @@ export function ResetWithCodeForm({ baseUrl, initialLoginId, fixedLoginId = fals
       // 실패 문구는 하나다(R1) — 서버가 가르지 않는 것을 화면이 가르지 않는다.
       if (wait !== null) setError(t('pwreset.form.limited', { minutes: String(Math.max(1, Math.ceil(wait / 60))) }));
       else if (e instanceof ApiError && e.status === 400) setError(t('pwreset.form.invalid'));
-      else setError(e instanceof ApiError ? e.message : t('connect.serverUnreachable'));
+      else setError(signInErrorText(e, t));
     } finally { setBusy(false); }
   };
 

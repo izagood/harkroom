@@ -357,7 +357,7 @@ function CommunityTile({ ref, entry, others, open, onClick }: {
 }
 
 /**
- * 팝오버 행 하나 — 아이콘 · 이름 · 주소 · (다른 커뮤니티면) 나를 기다리는 것 수 · 단축키.
+ * 팝오버 행 하나 — 아이콘 · 이름 · 주소 · (다른 커뮤니티면) 안 읽은 멘션·DM 수 · 단축키.
  * 지금 커뮤니티는 면으로 표시하고 수를 적지 않는다(Home 배지가 이미 센다). 끊겼으면 수
  * 자리에 "연결 끊김"을 글자로 적는다.
  */
@@ -377,7 +377,7 @@ function CommunityRow({ entry, current, shortcut, onSelect }: {
   const name = !current && blocking > 0
     ? t('rail.cell.withCount', {
       name: t('rail.community.tile', { name: label, state }),
-      count: t('rail.cell.blocking', { count: blocking }),
+      count: t('rail.cell.unreadMentions', { count: blocking }),
     })
     : t('rail.community.tile', { name: label, state });
   return (
