@@ -124,6 +124,12 @@ function checkGh(words: readonly string[], prefix: boolean): ToolRuleRefusal | n
   return null;
 }
 
+/** `git push` 뒤에 둘 수 있는 옵션 — 값을 따로 받지 않는 것만. */
+const PUSH_FLAGS = new Set([
+  '-u', '--set-upstream', '-f', '--force', '--force-with-lease', '-n', '--dry-run', '-v', '--verbose', '-q', '--quiet',
+  '-d', '--delete', '--tags', '--follow-tags', '--atomic', '--no-verify', '--porcelain', '--progress',
+]);
+
 /**
  * `git push` 로 main 에 바로 넣는 길(security F4) — 에이전트 토큰은 repo 스코프라 main 에 push 하면 머지와 같다. 그래서:
  * - `git push` **접두 규칙은 거절**(뒤에 무엇이든 붙는다).
@@ -133,10 +139,9 @@ function checkGh(words: readonly string[], prefix: boolean): ToolRuleRefusal | n
 function checkGitPush(words: readonly string[], prefix: boolean): ToolRuleRefusal | null {
   if (!positionals(words).includes('push')) return null;
   if (prefix) return 'merge_bypass';
-  if (words.some((w) => /^--(all|mirror)$/.test(w))) return 'merge_bypass';
-  // 값을 받는 push 옵션은 받지 않는다 — 아래는 push 뒤의 옵션이 값을 받지 않는다고 보고 원격·refspec 자리를 센다.
-  if (words.some((w) => /^(-o|--push-option|--repo)$|^--(receive-pack|exec)(=|$)/.test(w))) return 'merge_bypass';
-  // push 뒤의 옵션은 값을 받지 않는 것으로 본다(`-u`·`-f`·`--force-with-lease`) — 남는 첫 낱말이 원격, 그 뒤가 refspec.
+  // push 뒤의 옵션은 아래 목록의 글자 그대로만 받는다 — 모두 값을 따로 받지 않아서 원격·refspec 자리를 그대로 셀 수 있다.
+  if (words.slice(words.indexOf('push') + 1).some((w) => w.startsWith('-') && !PUSH_FLAGS.has(w) && !w.startsWith('--force-with-lease='))) return 'merge_bypass';
+  // 남는 첫 낱말이 원격, 그 뒤가 refspec.
   const after = words.slice(words.indexOf('push') + 1).filter((w) => !w.startsWith('-'));
   const refs = after.slice(1);
   if (refs.length === 0) return 'merge_bypass';
@@ -196,7 +201,11 @@ function checkGit(words: readonly string[], prefix: boolean): ToolRuleRefusal | 
     if (lower[at] === 'subtree') return 'merge_bypass';
   }
   if (at < 0) return null;
-  if (lower[at] === 'push') return checkGitPush(['git', 'push', ...words.slice(at + 1)], prefix);
+  if (lower[at] === 'push') {
+    // push 앞에는 설정을 바꾸는 전역 옵션을 두지 않는다.
+    if (words.slice(1, at).some((w) => w === '-c' || w === '--config-env' || w.startsWith('--config-env='))) return 'merge_bypass';
+    return checkGitPush(['git', 'push', ...words.slice(at + 1)], prefix);
+  }
   return lower.indexOf('push', at + 1) >= 0 ? 'merge_bypass' : null;
 }
 

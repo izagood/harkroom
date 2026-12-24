@@ -319,6 +319,28 @@ fn check_gh(words: &[&str], prefix: bool) -> Option<&'static str> {
     None
 }
 
+const PUSH_FLAGS: &[&str] = &[
+    "-u",
+    "--set-upstream",
+    "-f",
+    "--force",
+    "--force-with-lease",
+    "-n",
+    "--dry-run",
+    "-v",
+    "--verbose",
+    "-q",
+    "--quiet",
+    "-d",
+    "--delete",
+    "--tags",
+    "--follow-tags",
+    "--atomic",
+    "--no-verify",
+    "--porcelain",
+    "--progress",
+];
+
 fn check_git_push(words: &[&str], prefix: bool) -> Option<&'static str> {
     if !positionals(words).iter().any(|w| w == "push") {
         return None;
@@ -326,19 +348,13 @@ fn check_git_push(words: &[&str], prefix: bool) -> Option<&'static str> {
     if prefix {
         return Some("merge_bypass");
     }
-    if words.iter().any(|w| *w == "--all" || *w == "--mirror") {
-        return Some("merge_bypass");
-    }
-    if words.iter().any(|w| {
-        matches!(
-            *w,
-            "-o" | "--push-option" | "--repo" | "--receive-pack" | "--exec"
-        ) || w.starts_with("--receive-pack=")
-            || w.starts_with("--exec=")
+    let at = words.iter().position(|w| *w == "push")?;
+    // push 뒤의 옵션은 목록의 글자 그대로만 받는다 — 모두 값을 따로 받지 않아서 원격·refspec 자리를 그대로 셀 수 있다.
+    if words[at + 1..].iter().any(|w| {
+        w.starts_with('-') && !PUSH_FLAGS.contains(w) && !w.starts_with("--force-with-lease=")
     }) {
         return Some("merge_bypass");
     }
-    let at = words.iter().position(|w| *w == "push")?;
     let after: Vec<&str> = words[at + 1..]
         .iter()
         .copied()
@@ -453,6 +469,13 @@ fn check_git(words: &[&str], prefix: bool) -> Option<&'static str> {
     }
     let at = at?;
     if lower[at] == "push" {
+        // push 앞에는 설정을 바꾸는 전역 옵션을 두지 않는다.
+        if words[1..at]
+            .iter()
+            .any(|w| *w == "-c" || *w == "--config-env" || w.starts_with("--config-env="))
+        {
+            return Some("merge_bypass");
+        }
         let mut tail = vec!["git", "push"];
         tail.extend_from_slice(&words[at + 1..]);
         return check_git_push(&tail, prefix);
