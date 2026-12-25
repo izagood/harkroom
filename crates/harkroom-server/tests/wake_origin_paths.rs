@@ -205,6 +205,54 @@ fn every_path_that_leads_to_a_wake_is_listed() {
     );
 }
 
+/// 글쓴이가 사람이어도 그 사람이 지금 쓴 글이 아닌 길은 제 출처를 직접 준다 — 빠지면 사람의 부름으로 적힌다.
+#[test]
+fn server_written_posts_name_their_origin() {
+    for (file, origin) in [
+        ("src/core/thread_plan_manager.rs", "PlanStart"),
+        ("src/loops/scheduled.rs", "ScheduledPost"),
+    ] {
+        let text = flat(&std::fs::read_to_string(root().join(file)).unwrap(), "//");
+        assert!(
+            text.contains(&format!("wakeorigin::{}", origin.to_lowercase())),
+            "{file} must give {origin}"
+        );
+    }
+}
+
+/// 권한용 일 칸을 다루는 파일 — 새 자리가 생기면 검증된 임대·예약에서 온 값인지 보고 여기에 더한다. 옛 `work_id` 를 옮겨 담지 않는다.
+#[test]
+fn only_listed_files_touch_the_work_column() {
+    let mut paths = vec![];
+    files(&root().join("src"), "rs", &mut paths);
+    let touching: BTreeSet<String> = paths
+        .iter()
+        .filter(|p| flat(&std::fs::read_to_string(p).unwrap(), "//").contains("auth_work_id"))
+        .map(|p| {
+            p.strip_prefix(root())
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(
+        touching,
+        set(&[
+            "src/core/mcp/turn_wake.rs",
+            "src/core/turn_lease.rs",
+            "src/core/wake_only.rs",
+            "src/core/wake_origin.rs",
+            "src/core/wake_write.rs",
+        ])
+    );
+    let golden = std::fs::read_to_string(root().join("golden/sql_fragments.json")).unwrap();
+    assert!(!golden.contains("auth_work_id"));
+    assert_eq!(
+        in_migrations("add column", "auth_work_id"),
+        set(&["280_wake_origin.sql"])
+    );
+}
+
 /// 마이그레이션 글에서 마지막으로 건 `name` 제약의 `in (…)` 목록.
 fn last_list(name: &str) -> BTreeSet<String> {
     let mut paths = vec![];

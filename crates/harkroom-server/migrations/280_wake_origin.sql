@@ -24,7 +24,7 @@ alter table wake
   add constraint wake_origin_known check (origin in (
     'unrecorded',
     'human_post', 'human_reply', 'message_edit', 'ask_answered', 'ask_closed', 'ask_step', 'ui_action',
-    'agent_call', 'system_line', 'automation', 'plan_auto',
+    'agent_call', 'system_line', 'automation', 'plan_auto', 'plan_start', 'scheduled_post',
     'delegation', 'delegation_done', 'delegation_update',
     'scheduled', 'quota_wait', 'objective_loop', 'switch_trial',
     'pr_watch', 'pr_watch_lead'

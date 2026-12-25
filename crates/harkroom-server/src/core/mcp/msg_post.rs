@@ -1185,6 +1185,7 @@ async fn post_service(
     let is_dm = msg_post::channel_is_dm(&st.read, &a.channel).await.ok()?;
     let audience = audience_for(&st.read, &a.channel).await.ok()?.to_json();
     let origin = Origin {
+        wake_origin: None,
         lane_cause: None,
         ui: None,
         plan_auto_stamp: None,
@@ -1551,6 +1552,7 @@ async fn post_full(
     let is_dm = msg_post::channel_is_dm(&st.read, &a.channel).await.ok()?;
     let audience = audience_for(&st.read, &a.channel).await.ok()?.to_json();
     let origin = Origin {
+        wake_origin: None,
         lane_cause: None,
         ui: a.ui.clone(),
         plan_auto_stamp: None,

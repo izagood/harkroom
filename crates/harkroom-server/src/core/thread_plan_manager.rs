@@ -487,6 +487,7 @@ async fn send_posts(
             &Origin {
                 ui: None,
                 service_call: true,
+                wake_origin: Some(super::wake_origin::WakeOrigin::PlanStart),
                 ..Origin::default()
             },
         )

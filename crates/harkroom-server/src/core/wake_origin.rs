@@ -33,7 +33,7 @@ origins! {
     HumanPost = "human_post",
     /// 사람이 답글로 부름.
     HumanReply = "human_reply",
-    /// 글을 고쳐 새로 부름.
+    /// 사람이 자기 글을 고쳐 새로 부름. 에이전트가 고친 글은 아무도 깨우지 않는다(`msg_edit.rs` 의 `agent_author`).
     MessageEdit = "message_edit",
     /// 내가 세운 카드에 답이 왔다.
     AskAnswered = "ask_answered",
@@ -51,6 +51,10 @@ origins! {
     Automation = "automation",
     /// 계획판 자동 진행 줄.
     PlanAuto = "plan_auto",
+    /// 계획판 「시작」 글 — 누른 것은 사람이지만 본문은 서버가 쓴다.
+    PlanStart = "plan_start",
+    /// 미리 써 둔 예약 글이 나감 — 쓴 때와 깨운 때가 다르다(턴이 건 예약은 `scheduled`).
+    ScheduledPost = "scheduled_post",
     /// 일 넘기기 — 담당을 깨움.
     Delegation = "delegation",
     /// 넘긴 일의 결말 — 넘긴 쪽을 깨움.
@@ -86,6 +90,8 @@ pub const REASONS: &[(&str, &[WakeOrigin])] = {
                 SystemLine,
                 Automation,
                 PlanAuto,
+                PlanStart,
+                ScheduledPost,
             ],
         ),
         (
@@ -98,15 +104,32 @@ pub const REASONS: &[(&str, &[WakeOrigin])] = {
                 SystemLine,
                 Automation,
                 PlanAuto,
+                PlanStart,
+                ScheduledPost,
             ],
         ),
         (
             "thread_reply",
-            &[HumanReply, AgentCall, SystemLine, Automation],
+            &[
+                HumanReply,
+                AgentCall,
+                SystemLine,
+                Automation,
+                PlanStart,
+                ScheduledPost,
+            ],
         ),
         (
             "dm",
-            &[HumanPost, HumanReply, AgentCall, SystemLine, Automation],
+            &[
+                HumanPost,
+                HumanReply,
+                AgentCall,
+                SystemLine,
+                Automation,
+                PlanStart,
+                ScheduledPost,
+            ],
         ),
         (
             "wake",

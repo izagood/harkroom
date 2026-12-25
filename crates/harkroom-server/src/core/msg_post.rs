@@ -464,6 +464,9 @@ pub(crate) struct Origin<'a> {
     /// P3c — 이 글이 카드 답이 될 수 있다(`parseAskPick` 이 Some). tx 안 [`ask_reply_close::close_by_reply`] 를 건너뛴다 —
     /// 부르는 쪽이 커밋 뒤 TS 라우트 순서(카드 답 → `inbox.updated` → `closeAsksByReply`)로 닫는다. 먼저 닫으면 카드가 `replied` 가 돼 답이 안 된다.
     pub(crate) close_asks_after_commit: bool,
+    /// 글쓴이는 사람이지만 그 사람이 지금 쓴 글이 아닌 서버 안쪽 글(계획판 「시작」·예약 글)의 깨움 출처. 비면 [`wake_origin_of`] 가
+    /// 나머지 칸으로 가른다. 라우트 입력에서는 켜지 않는다.
+    pub(crate) wake_origin: Option<WakeOrigin>,
 }
 
 /// TS `beforeCommit` 의 거절 — `{ status, code, message }`.
@@ -1837,7 +1840,9 @@ async fn notified_in_order(
 
 /// 이 글이 에이전트를 깨우면 그 깨움의 출처(순수). 서버가 세운 줄이 먼저다 — 글쓴이 칸이 사람·에이전트여도 그 사람이 부른 것이 아니다.
 fn wake_origin_of(author_is_agent: bool, root: Option<&str>, origin: &Origin<'_>) -> WakeOrigin {
-    if origin.plan_auto_stamp.is_some() {
+    if let Some(given) = origin.wake_origin {
+        given
+    } else if origin.plan_auto_stamp.is_some() {
         WakeOrigin::PlanAuto
     } else if origin.meta.contains_key("automation") {
         WakeOrigin::Automation
@@ -2361,6 +2366,14 @@ mod tests {
             server_notice: true,
             ..Origin::default()
         };
+        for given in [O::PlanStart, O::ScheduledPost] {
+            let o = Origin {
+                wake_origin: Some(given),
+                ..Origin::default()
+            };
+            assert_eq!(of(false, None, &o), given);
+            assert_eq!(of(false, Some("r"), &o), given);
+        }
         for agent in [false, true] {
             assert_eq!(of(agent, Some("r"), &auto), O::Automation);
             assert_eq!(of(agent, Some("r"), &plan), O::PlanAuto);
