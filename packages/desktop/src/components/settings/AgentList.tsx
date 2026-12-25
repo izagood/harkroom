@@ -1,6 +1,6 @@
 /**
  * 설정 › 에이전트의 목록(에이전트 설정 시안 v7). 지금 손볼 것부터 위에 오도록 네 묶음으로 나눈다:
- * 고칠 것 · 일하는 중 · 부를 수 있음 · 쉬는 중. 상태의 뜻은 `lib/agentStates.ts` 에 있다.
+ * 고칠 것 · 일하는 중 · 부를 수 있음 · 쉬는 중. 고칠 것 안에서는 일을 못 하는 것(✗)이 손볼 것(!)보다 위다. 상태의 뜻은 `lib/agentStates.ts` 에 있다.
  *
  * 부를 수 있는 에이전트에는 상태를 적지 않는다 — 대부분이 그렇고, 모두 적으면 다른 상태가 묻힌다.
  */
@@ -8,7 +8,7 @@ import { useMemo, useState } from 'react';
 import type { AgentView } from '@harkroom/shared';
 import { useLocale, useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n';
-import { AGENT_BUCKETS, bucketOf, type AgentBucket, type AgentStateView } from '../../lib/agentStates';
+import { AGENT_BUCKETS, bucketOf, isBlocked, orderedFixes, type AgentBucket, type AgentStateView } from '../../lib/agentStates';
 import { lastTurnAgo } from '../../lib/lastTurn';
 import { dateTimeText } from '../../lib/localeText';
 import { Identity } from '../Identity';
@@ -35,7 +35,7 @@ const FIX_SHORT: Record<string, MessageKey> = {
 
 function RowState({ value, disabled }: { value: AgentStateView; disabled: boolean }) {
   const t = useT();
-  const fix = value.attention[0];
+  const fix = orderedFixes(value)[0];
   if (value.state === 'ready' && !fix) return null;
   const resting = value.state === 'resting';
   const label = value.state === 'working' && value.liveTurns > 1
@@ -47,7 +47,8 @@ function RowState({ value, disabled }: { value: AgentStateView; disabled: boolea
     ...(fix && !resting ? [t(FIX_SHORT[fix.code] ?? 'agents.fix.other')] : []),
     ...(resting && disabled ? [t('agents.list.disabled')] : []),
   ];
-  const look = value.state === 'ready' ? { mark: '!', tone: 'text-warning' } : STATE_LOOK[value.state];
+  const look = isBlocked(value) ? { mark: '✗', tone: 'text-warning' }
+    : value.state === 'ready' ? { mark: '!', tone: 'text-warning' } : STATE_LOOK[value.state];
   return (
     <span className={`flex min-w-0 items-center gap-1.5 text-meta font-medium ${look.tone}`}>
       <span aria-hidden className="w-3 shrink-0 text-center">{look.mark}</span>
@@ -83,6 +84,8 @@ export function AgentList({ agents, states, load, selectedId, canCreate, createB
       const s = states.get(a.id);
       by[s ? bucketOf(s) : 'ready'].push(a);
     }
+    const blocked = (a: AgentView) => { const s = states.get(a.id); return !!s && isBlocked(s); };
+    by.fix = [...by.fix.filter(blocked), ...by.fix.filter((a) => !blocked(a))];
     return by;
   }, [agents, states, locale]);
 

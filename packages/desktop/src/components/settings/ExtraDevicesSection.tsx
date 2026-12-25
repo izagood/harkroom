@@ -310,7 +310,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
           <>
             <select
               aria-label={t('agents.devices.addPick')}
-              className="min-w-0 max-w-full rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+              className="app-select min-w-0 max-w-full rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
               value={pick}
               disabled={off}
               onChange={(e) => {

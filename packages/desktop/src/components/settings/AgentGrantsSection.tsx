@@ -617,7 +617,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
             {t('agents.grants.expiry')}
             <select
               aria-label={t('agents.grants.expiry')}
-              className="rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+              className="app-select rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
               disabled={off}
               value={expiry}
               onChange={(e) => setExpiry(e.target.value as Expiry)}
@@ -718,7 +718,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
                 <select
                   aria-label={t('agents.grants.expiry')}
                   data-testid="agent-grant-upgrade-expiry"
-                  className="rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+                  className="app-select rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
                   value={upgradeExpiry}
                   onChange={(e) => setUpgradeExpiry(e.target.value as Expiry | 'keep')}
                 >
