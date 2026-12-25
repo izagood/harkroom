@@ -5,6 +5,7 @@ import 'package:harkroom/api/agent_meta.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/i18n/system_text.dart';
+import 'package:harkroom/screens/system_line.dart';
 import 'package:harkroom/mention/render.dart';
 
 /// 서버 시스템 줄의 번역 표지를 앱 언어로(i18n P5 ③, security C2·C3·C4).
@@ -58,6 +59,19 @@ void main() {
     expect(systemText(cap, accounts, ko), 'mira: 「work sub」 키 예산 상한 도달 → 이 턴은 「team key」(으)로 실행');
     expect(systemText(quota, accounts, en), 'mira: “work sub” hit its usage limit → this turn runs on “team key”');
     expect(systemText(cap, accounts, en), 'mira: “work sub” hit its key budget cap → this turn runs on “team key”');
+  });
+
+  test('공통 지시문 주인 알림 — 누가 바꿨는지와 멈춘 비밀 허락 수, 기록 줄', () {
+    final saved = row({'key': 'system.sharedInstructions.saved', 'args': {'actorId': id, 'revision': 4, 'agents': 2, 'suspended': 3}});
+    final off = row({'key': 'system.sharedInstructions.receiveOff', 'args': {'actorId': id, 'agents': 1, 'suspended': 0}});
+    expect(systemText(saved, accounts, ko), 'mira 가 공통 지시문을 바꿨다(4판) · 실리는 글이 달라진 내 에이전트 2명 · 멈춘 비밀 허락 3개 · 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 글을 읽고 받기를 끌 수 있다');
+    expect(systemText(saved, accounts, en), 'mira changed the shared instructions (revision 4) · your agents whose text changed: 2 · secret grants suspended: 3 · read the text or stop receiving it in the desktop app: Settings › Agents › Shared instructions');
+    expect(systemText(off, accounts, ko), 'mira 가 내 에이전트 1명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 0개 · 받기는 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 다시 켤 수 있다');
+    expect(systemText(off, accounts, en), 'mira turned off shared instructions for your agents (1) · secret grants suspended: 0 · you can turn shared instructions back on in the desktop app: Settings › Agents › Shared instructions');
+    for (final m in [saved, off]) {
+      expect(systemLineShape(m), SystemLineShape.record);
+      expect(systemRecordIcon(m), '📌');
+    }
   });
 
   test('계정을 비운 1회 승인 줄은 「오퍼레이터가 고름」(designer n3)', () {

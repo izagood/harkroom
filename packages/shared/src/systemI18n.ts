@@ -96,6 +96,9 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.permission.approvedByUser': ['actorId', 'agentId', 'kind', 'target', 'ownerId'],
   'system.operator.outdated': ['operatorName', 'version', 'min'],
   'system.operator.outdatedUnknown': ['operatorName', 'min'],
+  // 공통 지시문 주인 알림(`crates/harkroom-server/src/core/shared_instructions_apply.rs`) — 남이 새 판을 저장했거나 받기를 껐다(켜기는 주인만 한다).
+  'system.sharedInstructions.saved': ['actorId', 'revision', 'agents', 'suspended'],
+  'system.sharedInstructions.receiveOff': ['actorId', 'agents', 'suspended'],
   // 자격 바뀜(`crates/harkroom-server/src/core/cred_line.rs`) — 키가 하루 상한에 닿아 같은 턴에서 다음 키(to)로 돈 때 한 줄(`keyCap`).
   // `quota` 는 이제 새로 서지 않는다 — 옛 넘김 길이 남긴 지난 줄을 읽으려고 둔다.
   // from·to 는 자격 줄의 이름이다(스레드 자격 줄 `system.threadCredential.*` 의 value 와 같은 것).

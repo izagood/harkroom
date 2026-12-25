@@ -402,7 +402,7 @@ async fn save(
     .await?;
     let cur = current(&mut tx).await?;
     tx.commit().await?;
-    ap::notify(&rows, me, i64::from(next));
+    ap::notify(ap::NoticeKind::Saved, &rows, me, i64::from(next));
     let mut v = current_answer(cur, me);
     v["saved"] = json!(true);
     Ok(ok(v))
@@ -567,7 +567,7 @@ async fn switch(
         .await?;
     }
     tx.commit().await?;
-    ap::notify(&rows, me, i64::from(base));
+    ap::notify(ap::NoticeKind::ReceiveOff, &rows, me, i64::from(base));
     Ok(ok(
         json!({ "revision": base, "receivers": rows.iter().filter(|r| r.after).count() }),
     ))
