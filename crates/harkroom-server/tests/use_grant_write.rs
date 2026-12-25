@@ -403,6 +403,36 @@ async fn a_write_that_waits_sees_the_revoked_item() {
     assert_eq!(writing.await.unwrap(), Err(Refused::NotHeld));
 }
 
+/// 앞쪽이 잠금을 오래 쥐면 뒤쪽은 2초쯤 뒤 55P03 으로 끝나고 아무것도 안 바뀐다. 잡은 뒤에는 기다림 상한이 남지 않는다.
+#[tokio::test]
+async fn waiting_for_the_lock_gives_up() {
+    let Some(w) = world().await else { return };
+    let mut tx = w.pool.begin().await.unwrap();
+    revoke::lock(&mut tx).await.unwrap();
+    let left: String = sqlx::query_scalar("select current_setting('lock_timeout')")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(left, "0");
+    let t = std::time::Instant::now();
+    let e = delete_human_account(&w.pool, &w.bob).await.err().unwrap();
+    assert_eq!(
+        e.as_database_error().and_then(|d| d.code()).as_deref(),
+        Some("55P03")
+    );
+    let took = t.elapsed();
+    assert!(
+        took >= Duration::from_millis(1900) && took < Duration::from_secs(10),
+        "{took:?}"
+    );
+    tx.commit().await.unwrap();
+    // 물러난 쪽은 다시 하면 된다.
+    assert!(matches!(
+        delete_human_account(&w.pool, &w.bob).await.unwrap(),
+        Outcome::Deleted { .. }
+    ));
+}
+
 /// 정지된 부여만 남으면 항목을 뺀다.
 #[tokio::test]
 async fn a_suspended_grant_does_not_keep_the_item() {

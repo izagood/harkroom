@@ -142,12 +142,15 @@ const API_GRANT_LOCK_SQL: &str = "select id::text from account_grant \
 const API_GRANT_CHILDREN_LOCK_SQL: &str = "select id::text from account_grant \
      where parent_grant_id = any($1::uuid[]) and capability = 'api.call' order by id for update";
 
-/// 허용 쓰기와 모든 정리가 함께 쓰는 잠금(tx 끝까지).
-pub const LOCK_SQL: &str = "select pg_advisory_xact_lock(hashtextextended('use-grant', 0))";
+/// 허용 쓰기와 모든 정리가 함께 쓰는 잠금(tx 끝까지). 2초를 기다려도 못 잡으면 55P03 으로 실패한다 — 라우트는 503 `busy` 로 답한다
+/// ([`crate::directory::internal`]). 기다림 상한은 이 잠금에만 걸고 같은 왕복에서 바로 기본값으로 돌린다.
+pub const LOCK_SQL: &str = "set local lock_timeout = '2s'; \
+     select pg_advisory_xact_lock(hashtextextended('use-grant', 0)); \
+     set local lock_timeout to default";
 
 /// [`LOCK_SQL`] 을 잡는다 — 트랜잭션의 첫 문장으로 부른다.
 pub async fn lock(conn: &mut PgConnection) -> sqlx::Result<()> {
-    sqlx::query(LOCK_SQL).execute(conn).await.map(|_| ())
+    sqlx::raw_sql(LOCK_SQL).execute(conn).await.map(|_| ())
 }
 
 async fn run(conn: &mut PgConnection, c: &Clean, binds: &[Option<&str>]) -> sqlx::Result<()> {
