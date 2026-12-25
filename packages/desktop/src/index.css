@@ -297,6 +297,7 @@
   --text-title: 20px;  /* 화면 제목 — 설정 화면 제목과 로그인 제목, 둘뿐이다 */
   --text-name: 17px;   /* 이름줄 — 작성자 이름·채널 이름·겹창 제목·설정 칸 제목 */
   --text-body: 15px;   /* 본문 — 앱의 기본 글자 크기이고 입력칸이 전부 이 단이다 */
+  --text-sub: 13px;    /* 보조 — 카드 설명·표·둘째 줄·작은 버튼. 문장을 meta 로 쓰지 않으려고 생긴 단(스레드 시안 6판) */
   --text-meta: 12px;   /* 로우·상태·시간 — 사이드바 전체, 시각·꼬리표·구획 라벨 */
 
   /*
@@ -351,6 +352,12 @@
     생긴다. 길이는 `duration-[var(--duration)]` 로 부른다(v4 에 길이 테마 네임스페이스가 없다).
   */
   --ease-paper: cubic-bezier(0.2, 0, 0, 1);
+
+  /* 공용 부품의 움직임(`components/ui`). 쓰는 자리마다 `motion-reduce:animate-none` 을 같이 단다. */
+  --animate-skeleton: skeleton 1.4s ease-in-out infinite;
+  --animate-dot: dot 1.2s infinite;
+  @keyframes skeleton { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+  @keyframes dot { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
 }
 
 /*
@@ -483,6 +490,10 @@ body {
   못 이긴다(위 주석의 특이성 절) — 같은 층에서 셀렉터를 하나 더 붙인다.
 */
 .artifact-card:focus-visible {
+  outline-offset: 2px;
+}
+/* 주황·빨강으로 채운 버튼 안쪽의 주황 링은 배경에 묻힌다 — 새 버튼(`ActionButton`)은 종류와 상관없이 링을 바깥에 띄운다. */
+.action-button:focus-visible {
   outline-offset: 2px;
 }
 

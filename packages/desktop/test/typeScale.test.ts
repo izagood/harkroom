@@ -62,9 +62,9 @@ import { join, resolve } from 'node:path';
  * ## 무엇을 재고 무엇을 안 재는가
  *
  * 이 파일은 이제 넷을 잰다: ① 임의값이 4단 값을 적지 않는다(토큰을 써라) ② 4단 밖 임의값도
- * 여전히 위반이다(예외만 통과) ③ 척도 이름은 여전히 위반이다 ④ **토큰이 넷뿐이고 그 값이
- * 17 / 15 / 13 / 11 이다** — 마지막 것은 `index.css` 를 직접 읽어서 잰다. 다섯째 토큰이
- * 생기면 4단이 다섯 단이 되고, 그때 이 파일이 빨개지지 않으면 아무도 안 막는다.
+ * 여전히 위반이다(예외만 통과) ③ 척도 이름은 여전히 위반이다 ④ **토큰이 다섯뿐이고 그 값이
+ * 20 / 17 / 15 / 13 / 12 다** — 마지막 것은 `index.css` 를 직접 읽어서 잰다. 다섯째(`sub` 13)는
+ * 스레드 시안 6판이 정한 단이다. 여섯째 토큰이 생길 때 이 파일이 빨개지지 않으면 아무도 안 막는다.
  *
  * **예외는 줄 단위로 적는다.** 파일 전체를 면제하면 그 파일에 새로 들어오는 크기까지
  * 조용히 통과한다.
@@ -76,7 +76,7 @@ const SRC = `${resolve(process.cwd(), 'src')}/`;
  * 4단 — **토큰 이름과 그 값**. 이 표가 `src/index.css` 의 `@theme` 과 일치하는지는 아래
  * 별도 단언이 소스를 읽어 잰다. 여기 적어 두는 것만으로는 두 곳이 갈라질 수 있다.
  */
-const SCALE = { title: 20, name: 17, body: 15, meta: 12 } as const;
+const SCALE = { title: 20, name: 17, body: 15, sub: 13, meta: 12 } as const;
 
 /** 값만 필요한 자리. */
 const SCALE_PX: number[] = Object.values(SCALE);
@@ -399,7 +399,7 @@ function themeTypeTokens(): Record<string, string> {
   return found;
 }
 
-describe('타이포 4단 (title 20 / name 17 / body 15 / meta 12)', () => {
+describe('타이포 다섯 단 (title 20 / name 17 / body 15 / sub 13 / meta 12)', () => {
   const files = sourceFiles(SRC);
 
   it('스캔 대상이 실제로 있다 — 목록이 비면 아래 단언이 아무것도 지키지 않는다', () => {
@@ -493,19 +493,19 @@ describe('타이포 4단 (title 20 / name 17 / body 15 / meta 12)', () => {
   });
 
   /**
-   * **토큰이 넷뿐이다.** 위 스캔은 "토큰이 아닌 것"만 잡으므로 다섯째 토큰(`--text-tiny`)이
-   * 생겨도 초록이다 — 그러면 4단이 조용히 다섯 단이 되고, 이 회귀선의 이름이 거짓이 된다.
+   * **토큰이 다섯뿐이다.** 위 스캔은 "토큰이 아닌 것"만 잡으므로 여섯째 토큰(`--text-tiny`)이
+   * 생겨도 초록이다 — 그러면 단이 조용히 하나 늘고, 이 회귀선의 이름이 거짓이 된다.
    * 10px 이 59곳까지 늘어난 것도 아무도 그것을 단으로 정한 적이 없었기 때문이다.
    */
-  it('`@theme` 의 타이포 토큰이 넷뿐이고 값이 4단이다', () => {
+  it('`@theme` 의 타이포 토큰이 다섯뿐이고 값이 표와 같다', () => {
     const tokens = themeTypeTokens();
     expect(
       Object.keys(tokens).sort(),
-      '`src/index.css` 의 `--text-*` 가 넷이 아니다. 단을 늘리는 것은 문서\n'
+      '`src/index.css` 의 `--text-*` 가 표의 다섯과 다르다. 단을 늘리는 것은 문서\n'
       + '(`docs/desktop-design-directions.html` 의 위생 항목)를 함께 고치는 일이다.',
-    ).toEqual(['body', 'meta', 'name', 'title']);
+    ).toEqual(['body', 'meta', 'name', 'sub', 'title']);
 
-    // 값도 잰다 — 이름만 맞고 `--text-body: 14px` 이면 4단이 아니라 다른 넷이다.
+    // 값도 잰다 — 이름만 맞고 `--text-body: 14px` 이면 표의 단이 아니다.
     for (const [key, px] of Object.entries(SCALE)) {
       expect(tokens[key], `--text-${key} 가 ${px}px 이 아니다`).toBe(`${px}px`);
     }
@@ -536,7 +536,7 @@ describe('타이포 4단 (title 20 / name 17 / body 15 / meta 12)', () => {
   it('토큰을 소스에서 실제로 읽어 온다', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf-8');
     expect(css).toContain('--text-body: 15px');
-    expect(Object.keys(themeTypeTokens()).length).toBe(4);
+    expect(Object.keys(themeTypeTokens()).length).toBe(5);
   });
 
   /**
