@@ -22,6 +22,8 @@ const RETRY_REASON_MAX_CHARS: usize = 160;
 pub const KEY_CAP_CODE: &str = "key_cap";
 /// 이 기기에 lane 턴 격리 도구(linux bubblewrap)가 없어 띄우지 않았다(B1) — 키 설정이 아니라 기기에 설치할 것.
 pub use crate::lane_sandbox::SANDBOX_MISSING_CODE;
+/// 오퍼레이터의 모델 중계를 쓸 수 없어 띄우지 않았다.
+pub const RELAY_UNAVAILABLE_CODE: &str = "relay_unavailable";
 /// 작업 폴더(또는 그 위)에 다음 턴의 지시를 바꾸는 이름이 있어 띄우지 않았다 — 키 설정이 아니라 폴더를 봐야 한다. 경로는 싣지 않는다.
 pub const WORKSPACE_PROTECTED_CODE: &str = "workspace_protected";
 
@@ -52,6 +54,11 @@ pub fn provider_lane_notice(code: &str) -> String {
     if code == SANDBOX_MISSING_CODE {
         return "(이 기기에 bubblewrap(bwrap)이 없어 API 키 턴을 격리할 수 없어 띄우지 않았습니다 — 키 설정은 고칠 것이 없습니다. \
                 이 기기에서 sudo apt-get install -y bubblewrap 을 실행한 뒤 다시 불러 주세요. 까닭: sandbox_missing)"
+            .into();
+    }
+    if code == RELAY_UNAVAILABLE_CODE {
+        return "(이 기기의 모델 중계를 쓸 수 없어 API 키 턴을 띄우지 않았습니다 — 오퍼레이터를 다시 띄운 뒤 다시 불러 주세요. \
+                또 멈추면 데스크톱의 에이전트 설정 › 모델 연결에서 API 주소와 키를 확인해 주세요. 까닭: relay_unavailable)"
             .into();
     }
     if code == WORKSPACE_PROTECTED_CODE {
