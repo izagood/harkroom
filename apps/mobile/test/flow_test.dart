@@ -546,9 +546,11 @@ void main() {
     expect(inThread, findsOneWidget);
     expect(find.byKey(const Key('message-r1')), findsOneWidget);
     // S4c: 원글은 위에 **한 번만**(응답에 실린 원글을 답글로 또 그리지 않는다), 그 아래 「답글 1개」.
-    expect(find.descendant(of: find.byType(ThreadScreen), matching: find.text('먼저 있던 말')), findsOneWidget);
+    // 머리 제목도 원글에서 뽑은 규칙 제목이라 같은 글이 선다 — 피드 안만 센다.
+    expect(find.descendant(of: find.byKey(const Key('thread-feed')), matching: find.text('먼저 있던 말')), findsOneWidget);
+    expect(find.descendant(of: find.byType(ThreadScreen), matching: find.byKey(const Key('thread-title-auto'))), findsOneWidget);
     expect(find.byKey(const Key('thread-replies-divider')), findsOneWidget);
-    // 머리 부제에 채널과 답글 수. 목록은 아래부터 쌓는다.
+    // 머리 부제에 채널(시안 B — 제목 줄은 스레드 제목). 목록은 아래부터 쌓는다.
     final screen = find.byType(ThreadScreen);
     expect(find.descendant(of: screen, matching: find.textContaining('# harkroom')), findsOneWidget);
     expect(tester.widget<ScrollView>(find.byKey(const Key('thread-feed'))).reverse, isTrue);
