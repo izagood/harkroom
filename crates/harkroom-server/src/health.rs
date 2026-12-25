@@ -268,6 +268,7 @@ pub async fn metrics(State(state): State<AppState>, _: RequireMetricsReader) -> 
     crate::http_metrics::render(&mut out);
     crate::embed_metrics::render(&mut out);
     crate::memory_search_metrics::render(&mut out);
+    crate::core::principal_read::render(&mut out);
     crate::memory_redup_metrics::render(&mut out);
     crate::core::work_frame_cap::render(&mut out);
     crate::core::chat_lane::render(&mut out);

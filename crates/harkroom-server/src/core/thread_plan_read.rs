@@ -433,11 +433,41 @@ pub async fn plan_view_json_with(
     plan_view_json_hub(pool, viewer, root_id, with_undisposed, hub.as_ref()).await
 }
 
+/// [`plan_view_json`] — 연결 그룹의 진행률은 `viewer` 와 `askers` 가 모두 보는 스레드만 싣는다.
+pub async fn plan_view_json_for(
+    pool: &PgPool,
+    viewer: &str,
+    askers: &[String],
+    root_id: &str,
+) -> Result<String, sqlx::Error> {
+    let hub = super::operator_hub::process_hub();
+    view_json(
+        pool,
+        viewer,
+        askers,
+        root_id,
+        dispose_view_on(),
+        hub.as_ref(),
+    )
+    .await
+}
+
 /// [`plan_view_json`] 의 몸통 — `with_undisposed` 면 미처분 단계도 읽어 싣고, `hub` 가 있으면 담당 용량의 기본값을 거기서 읽는다
 /// (스위치·프로세스 허브와 떼어 시험한다).
 pub async fn plan_view_json_hub(
     pool: &PgPool,
     viewer: &str,
+    root_id: &str,
+    with_undisposed: bool,
+    hub: Option<&OperatorHub>,
+) -> Result<String, sqlx::Error> {
+    view_json(pool, viewer, &[], root_id, with_undisposed, hub).await
+}
+
+async fn view_json(
+    pool: &PgPool,
+    viewer: &str,
+    askers: &[String],
     root_id: &str,
     with_undisposed: bool,
     hub: Option<&OperatorHub>,
@@ -464,7 +494,11 @@ pub async fn plan_view_json_hub(
         auto_at,
     ) = row;
     let doc: Value = serde_json::from_str(&doc_text).unwrap_or(Value::Null);
-    let facts = child_facts(pool, viewer, &doc).await?;
+    let mut facts = child_facts(pool, viewer, &doc).await?;
+    for f in facts.values_mut() {
+        f.viewer_visible =
+            f.viewer_visible && super::principal_read::all_see(pool, askers, &f.channel_id).await?;
+    }
     let (map, linked) = linked_view(&doc, &facts);
     let flagged = if truthy(&flag) {
         format!(r#"{{"reason":{}}}"#, opt_q(&flag))

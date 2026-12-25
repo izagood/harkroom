@@ -206,6 +206,30 @@ pub(crate) async fn list_text(pool: &PgPool, me: &str, is_admin: bool) -> sqlx::
         .await
 }
 
+/// [`list_text`](admin 아님)를 `askers` 모두가 보는 채널로 좁힌 것. 행과 차례는 그대로다.
+pub(crate) async fn list_text_for(
+    pool: &PgPool,
+    me: &str,
+    askers: &[String],
+) -> sqlx::Result<String> {
+    static S: OnceLock<String> = OnceLock::new();
+    let text = S.get_or_init(|| {
+        format!(
+            "select coalesce(json_agg(r.v order by r.n), '[]'::json)::text \
+               from json_array_elements(({})::json) with ordinality as r(v, n) \
+               join channel c on c.id = (r.v->>'id')::uuid where {}",
+            sql().channels,
+            super::principal_read::all_see_expr(3)
+        )
+    });
+    sqlx::query_scalar::<_, String>(text.as_str())
+        .bind(me)
+        .bind(false)
+        .bind(askers)
+        .fetch_one(pool)
+        .await
+}
+
 /// MCP `channel.doc` — REST 와 같은 문장의 행 배열 글자(0 또는 1행).
 pub(crate) async fn doc_rows_text(pool: &PgPool, channel: &str) -> sqlx::Result<String> {
     rows(pool, &sql().doc, &[channel]).await
