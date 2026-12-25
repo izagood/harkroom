@@ -29,7 +29,10 @@ import { hasCapability } from '../../lib/capabilities';
  * 그 한 줄이 **두 화면에 각각** 있다: `TeamDetail` 의 `team-mention-note`(팀 → 집합)와
  * `HandleGroupsSettings` 의 목록 머리(집합 → 팀).
  */
-export type SectionId = 'workspace' | 'profile' | 'notifications' | 'appearance' | 'communities' | 'agents' | 'shared-instructions' | 'agent-defaults' | 'operators' | 'integrations' | 'claude-accounts' | 'handle-groups' | 'invite' | 'updates' | 'skills' | 'automations' | 'gallery' | 'this-operator' | 'secrets' | 'workspace-cleanup';
+export type SectionId = 'workspace' | 'profile' | 'notifications' | 'appearance' | 'communities' | 'agents' | 'shared-instructions' | 'agent-defaults' | 'operators' | 'integrations' | 'claude-accounts' | 'handle-groups' | 'invite' | 'updates' | 'skills' | 'automations' | 'gallery' | 'secrets';
+
+/** 「실행 기기」 안의 탭. */
+export type DevicesTab = 'devices' | 'cleanup';
 
 /**
  * 목차 한 줄의 **이름은 사전 키 하나다**(UX ④ H5). 전에는 목차가 영어 문자열(`Appearance`)을,
@@ -48,10 +51,8 @@ export const navKey = (id: SectionId): MessageKey => `settings.nav.${id}` as Mes
  * - 커뮤니티 — 모든 멤버에게 걸린다(관리자가 고친다).
  *
  * `messages` 는 없어졌다 — 그 한 줄(보내기 취소)이 `appearance`(화면과 메시지)로 들어갔다. 유니온에서
- * 지웠으므로 옛 id 를 부르는 배선은 컴파일에서 막힌다.
- *
- * **아직 새 모습으로 안 옮긴 화면은 이름과 줄을 그대로 둔다.** 시안에서는 오퍼레이터·이 머신·작업 폴더
- * 정리가 「실행 기기」 한 장으로 합쳐지지만, 이름이 내용보다 먼저 바뀌면 이름이 약속한 것이 페이지에 없다.
+ * 지웠으므로 옛 id 를 부르는 배선은 컴파일에서 막힌다. `this-operator`·`workspace-cleanup` 도 같은 까닭으로
+ * 유니온에서 지웠다 — 밖에서 옛 값이 오면 `sectionFrom` 이 「실행 기기」의 맞는 탭으로 연다.
  */
 export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'workspace'; titleKey: MessageKey; items: { id: SectionId }[] }[] = [
   {
@@ -87,10 +88,8 @@ export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'works
     id: 'runtime',
     titleKey: 'settings.group.runtime',
     items: [
-      // 등록된 기기 목록 → 이 기기 → 이 기기의 작업 폴더. 시안의 「실행 기기」 한 장이 될 셋이라 붙여 둔다.
+      // 실행 기기 — 등록된 기기, 이 기기, 폴더 정리가 한 장이다. id 는 바깥 배선 때문에 `operators` 그대로다.
       { id: 'operators' },
-      { id: 'this-operator' },
-      { id: 'workspace-cleanup' },
       { id: 'claude-accounts' },
     ],
   },
@@ -120,6 +119,18 @@ export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'works
 export function isSectionId(value: unknown): value is SectionId {
   return typeof value === 'string'
     && SETTINGS_GROUPS.some((g) => g.items.some((i) => i.id === value));
+}
+
+/** 합쳐져 없어진 화면의 옛 id → 새 화면의 자리. */
+const MERGED: Record<string, { section: SectionId; tab: DevicesTab }> = {
+  'this-operator': { section: 'operators', tab: 'devices' },
+  'workspace-cleanup': { section: 'operators', tab: 'cleanup' },
+};
+
+/** 밖에서 온 값이 가리키는 자리. 옛 id 는 합쳐진 화면으로, 모르는 값은 기본 자리로. */
+export function sectionFrom(value: unknown): { section: SectionId; tab?: DevicesTab } {
+  if (typeof value === 'string' && Object.hasOwn(MERGED, value)) return MERGED[value]!;
+  return { section: isSectionId(value) ? value : DEFAULT_SECTION };
 }
 
 /** 아무 말도 없을 때 서는 자리. `SettingsScreen` 의 기본값과 **같은 한 벌**이다. */

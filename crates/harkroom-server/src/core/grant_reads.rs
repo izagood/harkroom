@@ -219,21 +219,47 @@ async fn now(pool: &PgPool) -> sqlx::Result<Now> {
     })
 }
 
+/// 누구의 도구 허가를 읽나.
+enum TurnOf {
+    /// 가르지 않는다(스위치 꺼짐).
+    Any,
+    /// 이 턴을 시킨 사람의 줄만. `None` 은 모름 — 맞는 줄이 없다.
+    Principal(Option<String>),
+}
+
+/// `grant_tool_allows`·`grant_tool_reach` 의 시킨 사람 판.
+fn principal_sql() -> &'static (String, String) {
+    static S: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        use super::grant_key::matching;
+        (
+            matching(frag("grant_tool_allows"), 5),
+            matching(frag("grant_tool_reach"), 3),
+        )
+    })
+}
+
 /// TS `toolAllowsFor` — 이 채널에서 받은 살아 있는 allow 규칙(정규형만).
 async fn tool_allows_for(
     pool: &PgPool,
     agent: &str,
     channel: &str,
     n: &Now,
+    turn: &TurnOf,
 ) -> sqlx::Result<Vec<String>> {
     let prefix = format!("tool:{channel}:");
-    let rows: Vec<(String,)> = sqlx::query_as(frag("grant_tool_allows"))
-        .bind(agent)
-        .bind(&prefix)
-        .bind(&n.txt)
-        .bind(channel)
-        .fetch_all(pool)
-        .await?;
+    let mut q = sqlx::query_as(match turn {
+        TurnOf::Any => frag("grant_tool_allows"),
+        TurnOf::Principal(_) => principal_sql().0.as_str(),
+    })
+    .bind(agent)
+    .bind(&prefix)
+    .bind(&n.txt)
+    .bind(channel);
+    if let TurnOf::Principal(p) = turn {
+        q = q.bind(p.as_deref());
+    }
+    let rows: Vec<(String,)> = q.fetch_all(pool).await?;
     Ok(rows
         .into_iter()
         .filter_map(|(scope,)| {
@@ -244,12 +270,22 @@ async fn tool_allows_for(
 }
 
 /// TS `toolReachFor` — 모든 채널의 합.
-async fn tool_reach_for(pool: &PgPool, agent: &str, n: &Now) -> sqlx::Result<Vec<String>> {
-    let rows: Vec<(String,)> = sqlx::query_as(frag("grant_tool_reach"))
-        .bind(agent)
-        .bind(&n.txt)
-        .fetch_all(pool)
-        .await?;
+async fn tool_reach_for(
+    pool: &PgPool,
+    agent: &str,
+    n: &Now,
+    turn: &TurnOf,
+) -> sqlx::Result<Vec<String>> {
+    let mut q = sqlx::query_as(match turn {
+        TurnOf::Any => frag("grant_tool_reach"),
+        TurnOf::Principal(_) => principal_sql().1.as_str(),
+    })
+    .bind(agent)
+    .bind(&n.txt);
+    if let TurnOf::Principal(p) = turn {
+        q = q.bind(p.as_deref());
+    }
+    let rows: Vec<(String,)> = q.fetch_all(pool).await?;
     Ok(rows
         .into_iter()
         .filter_map(|(scope,)| {
@@ -367,14 +403,22 @@ pub async fn tool_allows(
         .unwrap_or_default();
     let run = async {
         let n = now(&pool).await?;
-        let granted = tool_allows_for(&pool, &me.id, channel, &n).await?;
+        let turn = if super::grant_key::on(&me.id) {
+            TurnOf::Principal(
+                super::grant_key::turn_principal(&pool, &me.id, q[1].as_deref(), Some(operator))
+                    .await?,
+            )
+        } else {
+            TurnOf::Any
+        };
+        let granted = tool_allows_for(&pool, &me.id, channel, &n, &turn).await?;
         let lines = match q[1].as_deref() {
             Some(cause) => {
                 mandate_tool_rules_for(&pool, &me.id, operator, channel, cause, &n).await?
             }
             None => vec![],
         };
-        let reach = tool_reach_for(&pool, &me.id, &n).await?;
+        let reach = tool_reach_for(&pool, &me.id, &n, &turn).await?;
         let rules = js_sorted(granted.into_iter().chain(lines.iter().cloned()));
         let reach = js_sorted(reach.into_iter().chain(lines));
         Ok::<_, sqlx::Error>(json!({ "rules": rules, "reach": reach }))

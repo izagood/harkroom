@@ -375,6 +375,7 @@ pub const REGISTRY: &[Switch] = &[
     LIGHT_WORK,
     DELEGATION_CLOSE_BY_ID,
     OWNER_MEMORY,
+    GRANT_PRINCIPAL,
 ];
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴은 에이전트 기억을 싣지도 읽지도 쓰지도 않고, 밤 정리는 소유자 쪽 글만 본다(`owner_memory`).
@@ -382,6 +383,17 @@ pub const REGISTRY: &[Switch] = &[
 /// 등급은 카드다. 주체는 기억을 가진 에이전트다.
 pub const OWNER_MEMORY: Switch = Switch {
     key: "HARKROOM_OWNER_MEMORY",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 7일 도구 허가가 그 일을 시킨 사람의 턴에만 통한다(`grant_key`). 시킨 사람을 모르는 턴과, 시킨 사람이 적히지 않은 허가는
+/// 서로 맞지 않는다 — 켜기 전에 있던 허가를 먼저 옮겨 적지 않으면 전부 다시 묻는다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로
+/// 원복된다. 기본 키와 권한이 갖춰지지 않았으면 켜도 꺼진 것과 같다(기동 로그 `grant key off`). 이관이 앞서야 해서 등급은 카드다.
+/// 주체는 허가를 받은 에이전트다.
+pub const GRANT_PRINCIPAL: Switch = Switch {
+    key: "HARKROOM_GRANT_PRINCIPAL",
     values: &["off", "on"],
     default: "off",
     grade: Grade::Card,
@@ -649,10 +661,13 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 30);
+        assert_eq!(REGISTRY.len(), 31);
         assert_eq!(PRINCIPAL_WAKE.key, "HARKROOM_PRINCIPAL_WAKE");
         assert_eq!(PRINCIPAL_WAKE.default, "off");
         assert_eq!(PRINCIPAL_WAKE.grade, Grade::Card);
+        assert_eq!(GRANT_PRINCIPAL.key, "HARKROOM_GRANT_PRINCIPAL");
+        assert_eq!(GRANT_PRINCIPAL.default, "off");
+        assert_eq!(GRANT_PRINCIPAL.grade, Grade::Card);
         assert_eq!(PRINCIPAL_ASK.key, "HARKROOM_PRINCIPAL_ASK");
         assert_eq!(PRINCIPAL_ASK.default, "off");
         assert_eq!(PRINCIPAL_ASK.grade, Grade::Card);

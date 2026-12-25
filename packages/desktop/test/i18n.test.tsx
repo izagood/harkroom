@@ -75,7 +75,6 @@ import type { WriterDeniedReason } from '@harkroom/shared';
 import type { RunnerState, RunnerStatus } from '../src/lib/runnerLauncher';
 import type { ProjectionStatus } from '@harkroom/shared';
 import { PROJECTION_UNCONFIGURED_HEADLINE } from '@harkroom/shared';
-import { SidebarFind } from '../src/components/SidebarFind';
 import { StatusPicker } from '../src/components/StatusPicker';
 import { StatusMark } from '../src/components/Identity';
 import { SearchPalette } from '../src/components/SearchPalette';
@@ -311,7 +310,7 @@ describe('스레드 패널의 사슬 줄 — 어순이 언어를 따른다', () 
 // ---------------------------------------------------------------------------
 
 const sidebarProps = {
-  onOpenChannelDirectory: () => {},
+  onOpenSearch: () => {},
   // #629 가 더한 두 열기 훅. 이 파일은 문자열만 재지만 **필수 prop 이라 빠지면 타입이
   // 깨진다** — 실제로 #630(이 테스트)과 #629(prop 추가)가 각자 초록으로 머지된 뒤 main 에서
   // 처음 만나 깨졌다. 여는 동작은 이 테스트의 관심사가 아니므로 빈 함수로 둔다.
@@ -340,6 +339,12 @@ function openChannelMenu(): HTMLElement {
   return screen.getByRole('menu');
 }
 
+/** 열린 채널 메뉴의 알림 줄을 펼치고 세 수준의 이름을 읽는다. */
+function notifyLevels(): (string | null)[] {
+  fireEvent.click(screen.getByRole('menuitem', { name: /^(Notifications|알림)$/ }));
+  return screen.getAllByRole('menuitemradio').map((el) => el.getAttribute('aria-label'));
+}
+
 describe('사이드바 — 기본은 영어다', () => {
   beforeEach(seedSidebar);
 
@@ -356,10 +361,9 @@ describe('사이드바 — 기본은 영어다', () => {
     render(<Sidebar panel="home" {...sidebarProps} />);
     const items = [...openChannelMenu().querySelectorAll('[role="menuitem"]')]
       .map((el) => el.textContent);
-    // 기본값이 `mentions` 이므로 그 줄에만 `✓` 가 붙는다(`notifyLevelOf`).
-    expect(items).toContain('Notify: Everything');
-    expect(items).toContain('✓ Notify: Only mentions');
-    expect(items).toContain('Notify: Nothing');
+    // 접힌 줄은 지금 값(기본 `mentions`)을 말하고, 펼치면 셋이 선다.
+    expect(items).toContain('NotificationsOnly mentions›');
+    expect(notifyLevels()).toEqual(['Everything', 'Only mentions', 'Nothing']);
   });
 
   it('메뉴 항목이 영어로 뜬다', () => {
@@ -406,9 +410,8 @@ describe('사이드바 — 언어를 한국어로 바꾸면 한국어로 뜬다'
     render(<Sidebar panel="home" {...sidebarProps} />);
     const items = [...openChannelMenu().querySelectorAll('[role="menuitem"]')]
       .map((el) => el.textContent);
-    expect(items).toContain('알림: 전체');
-    expect(items).toContain('✓ 알림: 멘션만');
-    expect(items).toContain('알림: 없음');
+    expect(items).toContain('알림나를 부를 때만›');
+    expect(notifyLevels()).toEqual(['모든 글', '나를 부를 때만', '받지 않음']);
   });
 
   it('메뉴 항목이 한국어로 바뀐다', () => {
@@ -417,7 +420,7 @@ describe('사이드바 — 언어를 한국어로 바꾸면 한국어로 뜬다'
       .map((el) => el.textContent);
     expect(items).toContain('채널 설정…');
     expect(items).toContain('멤버 보기');
-    expect(items).toContain('채널명 복사');
+    expect(items).toContain('채널 이름 복사');
   });
 
   it('채널 이름 규칙 오류가 한국어로 바뀐다', () => {
@@ -884,10 +887,18 @@ describe('에이전트 설정 — 옮기면서 사실을 잃지 않는다', () =
    */
   it('비활성화 안내가 두 언어 모두 재발급을 시키지 않는다', () => {
     for (const key of ['agents.disable.noteDisabled', 'agents.disable.warning'] as const) {
-      expect(en[key], key).toMatch(/without a new token|needs no new token/);
-      expect(ko[key], key).toContain('새 토큰은 필요 없다');
+      expect(en[key], key).toMatch(/do not need a new token|needs no new token/);
+      expect(ko[key], key).toMatch(/새 토큰은 필요 없다|새 토큰을 만들 필요는 없다/);
       expect(ko[key], key).not.toContain('발급');
     }
+  });
+
+  /** 사용 중지는 기다리지 않고 멈추고, 닫힌 일·예약·비밀 허락은 다시 켜도 돌아오지 않는다 — 누르기 전에 말한다. */
+  it('사용 중지 안내가 두 언어 모두 멈춤과 돌아오지 않는 것을 말한다', () => {
+    expect(ko['agents.disable.warning']).toContain('기다리지 않고 멈춘다');
+    expect(ko['agents.disable.warning']).toContain('돌아오지 않지만');
+    expect(en['agents.disable.warning']).toContain('stops without waiting');
+    expect(en['agents.disable.warning']).toContain('does not bring these back');
   });
 
   it('옛 토큰 확인창 제목이 영어 단수를 맞게 쓴다', () => {
@@ -1072,13 +1083,13 @@ describe('여덟 가지 말 — 카드가 두 언어로 말한다', () => {
   it('선택 카드가 영어로 뜨고, 한국어로 바꾸면 따라온다', () => {
     const row = seedRow();
     render(<MessageItem message={{ ...row, meta: askMeta({ kind: 'human' }) }} />);
-    expect(screen.getByTestId('ask-card').textContent).toContain('Pick one');
+    expect(screen.getByTestId('ask-card').textContent).toContain('Question');
 
     cleanup();
     speak('ko');
     const ko1 = seedRow();
     render(<MessageItem message={{ ...ko1, meta: askMeta({ kind: 'human' }) }} />);
-    expect(screen.getByTestId('ask-card').textContent).toContain('골라 줘');
+    expect(screen.getByTestId('ask-card').textContent).toContain('질문');
   });
 
   /**
@@ -2241,62 +2252,27 @@ describe('터미널 패널 — 두 언어로 뜬다', () => {
 // ---------------------------------------------------------------------------
 
 describe('굳은 모듈 상수 셋 — 언어를 바꾸면 화면이 따라온다', () => {
-  /**
-   * **`SidebarFind::KIND_LABEL` 이 굳어 있던 자리.** 한 글자를 치면 채널·사람·에이전트가
-   * 함께 걸리고 각 줄에 종류 꼬리표가 붙는다 — 그 셋이 언어를 따라오는지 본다.
-   *
-   * 사람·에이전트 둘이 **`sidebar.members.kind*` 를 그대로 쓰는지**도 여기서 잰다:
-   * 새 키를 만들었다면 그 값이 멤버 패널의 값과 갈릴 수 있고, 그러면 한 화면이 같은 말을
-   * 두 벌 들게 된다(그 영역 머리말이 안 만든 이유로 적은 것).
-   */
-  it('사이드바 찾기의 종류 꼬리표 셋이 언어를 따라온다 — 모듈 상수로 굳지 않는다', () => {
-    const seed = () => {
+  /** 찾기 창의 종류 꼬리표가 언어를 따라오는지 본다. 사람·에이전트는 멤버 패널과 같은 키(`sidebar.members.kind*`)다. */
+  it('찾기 창의 종류 꼬리표가 언어를 따라온다 — 모듈 상수로 굳지 않는다', () => {
+    const look = (): string => {
       useActiveStore.getState().set({
         me: acc(ME, 'me'),
-        accounts: {
-          [ME]: acc(ME, 'me'),
-          h1: acc('h1', 'zeta'),
-          a1: acc('a1', 'zebra', 'agent'),
-        },
+        accounts: { [ME]: acc(ME, 'me'), h1: acc('h1', 'zeta'), a1: acc('a1', 'zebra', 'agent') },
         channels: [chan('c1', 'zebra-deploy')],
       });
+      setController({ api: { search: vi.fn(async () => ({ messages: [], hasMore: false })) } } as unknown as Controller);
+      render(<SearchPalette open onClose={() => {}} onOpenChannelDirectory={() => {}} />);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'ze' } });
+      return screen.getByRole('listbox').textContent ?? '';
     };
-
-    seed();
-    render(<SidebarFind onOpenChannelDirectory={() => {}} />);
-    fireEvent.change(screen.getByTestId('sidebar-find'), { target: { value: 'ze' } });
-    const rows = () => screen.getByTestId('sidebar-find-results').textContent ?? '';
-    expect(rows()).toContain('Channel');
-    expect(rows()).toContain('Person');
-    expect(rows()).toContain('Agent');
-    // 굳은 상수가 남아 있으면 이 줄이 잡는다.
-    expect(rows()).not.toContain('에이전트');
-
+    const english = look();
+    for (const word of ['Channels', 'Person', 'Agent']) expect(english).toContain(word);
+    expect(english).not.toContain('에이전트');
     cleanup();
     speak('ko');
-    seed();
-    render(<SidebarFind onOpenChannelDirectory={() => {}} />);
-    fireEvent.change(screen.getByTestId('sidebar-find'), { target: { value: 'ze' } });
-    expect(rows()).toContain('채널');
-    expect(rows()).toContain('사람');
-    expect(rows()).toContain('에이전트');
-    expect(rows()).not.toContain('Agent');
-  });
-
-  /**
-   * **`sidebar.members.kind*` 를 빌려 쓴 것이 실제로 같은 값인가.** 위 시험은 화면을
-   * 재고 이 줄은 **키를 재서** 두 자리가 갈라지지 않았음을 못 박는다 — 다음 사람이
-   * `sidebar.find.kindHuman` 을 새로 만들면 위 시험은 여전히 초록이고 이 줄만 빨개진다.
-   */
-  it('사람·에이전트 꼬리표는 멤버 패널과 같은 키다 — 한 화면이 같은 말을 두 벌 안 든다', () => {
-    for (const catalog of [en, ko]) {
-      expect(catalog['sidebar.members.kindHuman']).toBeDefined();
-      expect(catalog['sidebar.members.kindAgent']).toBeDefined();
-    }
-    // 채널만 이 덩어리의 것이다. 나머지 둘을 새로 만들었다면 그 키가 사전에 있을 것이고,
-    // `satisfies Catalog` 가 아니라 **여기서** 잡힌다.
-    expect(Object.keys(en).filter((k) => k.startsWith('sidebar.find.kind')))
-      .toEqual(['sidebar.find.kindChannel']);
+    const korean = look();
+    for (const word of ['채널', '사람', '에이전트']) expect(korean).toContain(word);
+    expect(korean).not.toContain('Agent');
   });
 
   /**
@@ -2464,30 +2440,13 @@ describe('빈 채널 안내 — 없는 동작을 권하지 않는다', () => {
   });
 });
 
-describe('찾기 두 줄 — 같은 물음이 아니다', () => {
-  /**
-   * `SearchPalette`(⌘K)는 **메시지 본문**을 서버에 묻고, 사이드바 찾기 줄은 **이름**을
-   * 스토어에서 훑는다(그 파일의 표). 두 빈 결과가 같은 문장이면 사람은 ⌘K 가 채널도
-   * 찾아 준다고 읽는다 — 그 구별이 언어를 건너 살아남는지 잰다.
-   */
-  it('빈 결과 문장이 두 언어 모두 서로 다르다', () => {
+describe('찾기 창 하나', () => {
+  it('빈 결과가 무엇으로 찾았는지, 좁힌 범위가 어디인지를 두 언어 모두 말한다', () => {
     for (const catalog of [en, ko]) {
-      expect(catalog['search.palette.empty']).not.toEqual(catalog['sidebar.find.none']);
+      expect(catalog['search.palette.empty']).toContain('{query}');
+      expect(catalog['search.palette.scopeLabel']).toContain('{name}');
+      expect(catalog['search.palette.placeholderScoped']).toContain('{name}');
     }
-    // 팔레트는 **무엇을** 못 찾았는지 말한다 — 메시지만 뒤지기 때문이다.
-    expect(en['search.palette.empty']).toMatch(/message/i);
-    expect(ko['search.palette.empty']).toMatch(/메시지/);
-  });
-
-  /**
-   * **`이 채널` 을 안 버린다.** 좁히는 것이 사람의 명시적 선택이라는 규약(`#221`)이
-   * 그 한 마디에 걸려 있다 — 이름만 남기면 그것이 지금 보고 있는 곳이라는 사실이 사라진다.
-   */
-  it('좁힌 검색이 두 언어 모두 「지금 보는 채널」이라고 말한다', () => {
-    expect(en['search.palette.scopeLabel']).toMatch(/this channel/);
-    expect(en['search.palette.placeholderScoped']).toMatch(/this channel/);
-    expect(ko['search.palette.scopeLabel']).toMatch(/이 채널/);
-    expect(ko['search.palette.placeholderScoped']).toMatch(/이 채널/);
   });
 
   /** 팔레트가 실제로 두 언어로 뜨는지 — 사전만 보면 배선이 틀려도 초록이다. */
@@ -2501,18 +2460,18 @@ describe('찾기 두 줄 — 같은 물음이 아니다', () => {
       setController({
         api: { search: vi.fn(async () => ({ messages: [], hasMore: false })) },
       } as unknown as Controller);
-      render(<SearchPalette open onClose={() => {}} />);
+      render(<SearchPalette open onClose={() => {}} onOpenChannelDirectory={() => {}} initialScope="channel" />);
     };
 
     openPalette();
-    expect(screen.getByText('In this channel (general)')).toBeTruthy();
-    expect(screen.getByPlaceholderText('Search everything')).toBeTruthy();
+    expect(screen.getByText('In #general')).toBeTruthy();
+    expect(screen.getByPlaceholderText('Search in #general')).toBeTruthy();
 
     cleanup();
     speak('ko');
     openPalette();
-    expect(screen.getByText('이 채널 (general)')).toBeTruthy();
-    expect(screen.getByPlaceholderText('전체에서 찾기')).toBeTruthy();
+    expect(screen.getByText('#general 안에서')).toBeTruthy();
+    expect(screen.getByPlaceholderText('#general 안에서 찾기')).toBeTruthy();
   });
 });
 

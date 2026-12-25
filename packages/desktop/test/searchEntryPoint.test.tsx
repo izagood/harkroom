@@ -81,7 +81,7 @@ const pressCmdF = (target: Document | Element = document) => {
 };
 
 const type = (value: string) => {
-  fireEvent.change(screen.getByLabelText('검색어 입력'), { target: { value } });
+  fireEvent.change(screen.getByLabelText('찾을 낱말'), { target: { value } });
 };
 
 describe('검색 진입점 배선 (#258)', () => {
@@ -108,13 +108,11 @@ describe('검색 진입점 배선 (#258)', () => {
     render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
 
     pressCmdK();
-
+    type('hello');
     expect(
       screen.getByTestId('search-scope-all').getAttribute('aria-pressed'),
       '⌘K 는 전역이어야 한다',
     ).toBe('true');
-
-    type('hello');
     await waitFor(
       () => expect(c.api.search).toHaveBeenCalledWith('hello', { channelId: null, threadRootId: null, offset: 0 }),
       { timeout: 1000 },
@@ -129,6 +127,7 @@ describe('검색 진입점 배선 (#258)', () => {
     render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
 
     pressCmdK();
+    type('hello');
     expect(
       screen.getByTestId('search-scope-channel').getAttribute('aria-pressed'),
     ).toBe('false');
@@ -142,6 +141,7 @@ describe('검색 진입점 배선 (#258)', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
 
     pressCmdK();
+    type('hello');
     expect(
       screen.getByTestId('search-scope-channel').getAttribute('aria-pressed'),
       '헤더 버튼으로 한 번 열었다고 ⌘K 가 좁힌 채 열려선 안 된다',
@@ -153,11 +153,11 @@ describe('검색 진입점 배선 (#258)', () => {
     render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
 
     openSearchFromHeader();
-    expect(screen.getByPlaceholderText('이 채널에서 찾기 (general)')).toBeTruthy();
+    expect(screen.getByPlaceholderText('#general 안에서 찾기')).toBeTruthy();
     fireEvent.keyDown(document, { key: 'Escape' });
 
     pressCmdK();
-    expect(screen.getByPlaceholderText('전체에서 찾기')).toBeTruthy();
+    expect(screen.getByPlaceholderText('채널 · 사람 · 에이전트 · 글 찾기')).toBeTruthy();
   });
 
   // DM 도 채널과 같은 진입점을 갖는다. DM 은 채널이 아니지만 "지금 보는 대화 안에서
@@ -231,6 +231,6 @@ describe('검색 진입점 배선 (#258)', () => {
     expect(boxes.length, '작성칸이 있어야 이 테스트가 뜻이 있다').toBeGreaterThan(0);
     pressCmdF(boxes[0]!);
 
-    expect(screen.getByLabelText('검색어 입력')).toBeTruthy();
+    expect(screen.getByLabelText('찾을 낱말')).toBeTruthy();
   });
 });

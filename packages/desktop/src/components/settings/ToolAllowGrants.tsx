@@ -310,7 +310,7 @@ export function ToolAllowForm({ agent, off, run, onCancel }: {
         <span>{t('agents.grants.expiry')}</span>
         {expiryOpts.map((o) => (
           <label key={o.value} className={`flex items-center gap-1 ${o.disabled ? 'text-fg-subtle' : ''}`}>
-            <input type="radio" name={`tool-expiry-${agent.id}`} value={o.value} checked={effective === o.value} disabled={off || o.disabled}
+            <input type="radio" className="app-radio" name={`tool-expiry-${agent.id}`} value={o.value} checked={effective === o.value} disabled={off || o.disabled}
               onChange={() => setExpiry(o.value)} />
             {o.label}
           </label>

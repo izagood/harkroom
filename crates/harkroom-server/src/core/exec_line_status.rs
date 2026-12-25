@@ -650,9 +650,17 @@ pub fn answer(m: &Material, device_gate: bool) -> Value {
     })
 }
 
+/// 답의 한 줄에 쓸 수 있다고 판정된 기기가 하나라도 있나(순수).
+fn any_device_usable(line: &Value) -> bool {
+    line["devices"]
+        .as_array()
+        .is_some_and(|ds| ds.iter().any(|d| d["usable"] == true))
+}
+
 /// 답에 한도 표지를 얹는다(순수). `limits` 가 `None` 이면 표지를 읽지 않은 것이다 — `limits: false` 만 적는다(「한도 없음」과
 /// 가른다). 읽었으면 `limits: true` 와, 표지가 선 줄마다 `limit: { reason, until }`(until 은 UTC ISO). 모르는 까닭·답에 없는
-/// 줄의 표지는 싣지 않는다. 판정 칸(`devices[].usable`·`newThread`)은 건드리지 않는다.
+/// 줄의 표지는 싣지 않는다. 풀 줄은 쓸 수 있는 기기가 하나도 없으면 표지를 싣지 않는다 — 쓰지도 못하는 풀의 한도 시각은 보는
+/// 사람에게 알릴 것이 아니다(데스크톱 `limitMark` 와 같은 조건). 판정 칸(`devices[].usable`·`newThread`)은 건드리지 않는다.
 pub fn with_limits(mut answer: Value, limits: Option<&[LimitRow]>) -> Value {
     answer["limits"] = Value::Bool(limits.is_some());
     let Some(limits) = limits else {
@@ -660,6 +668,9 @@ pub fn with_limits(mut answer: Value, limits: Option<&[LimitRow]>) -> Value {
     };
     if let Some(lines) = answer["lines"].as_array_mut() {
         for l in lines {
+            if l["kind"] == "pool" && !any_device_usable(l) {
+                continue;
+            }
             let hit = limits.iter().find(|r| {
                 l["id"].as_str() == Some(r.credential_id.as_str())
                     && super::cred_limit::Limit::from_tag(&r.reason).is_some()
@@ -1216,6 +1227,51 @@ mod tests {
             assert_eq!(v["lines"][i]["devices"], plain["lines"][i]["devices"]);
         }
         assert_eq!(v["devices"], plain["devices"]);
+    }
+
+    #[test]
+    fn limit_mark_of_a_pool_no_device_can_use_is_not_sent() {
+        let named = |kind: &str, id: &str| {
+            let mut l = line(kind);
+            l.id = id.into();
+            l
+        };
+        let mark = |id: &str| LimitRow {
+            credential_id: id.into(),
+            reason: "quota".into(),
+            until_ms: 1_796_396_400_000,
+            operator_id: None,
+        };
+        let rows = [mark("line-pool"), mark("line-key")];
+        let marked = |m: &Material| {
+            let plain = answer(m, true);
+            let v = with_limits(plain.clone(), Some(&rows));
+            assert_eq!(v["limits"], true);
+            for i in 0..2 {
+                assert_eq!(v["lines"][i]["devices"], plain["lines"][i]["devices"]);
+            }
+            let usable = |i: usize| any_device_usable(&v["lines"][i]);
+            let has = |i: usize| v["lines"][i].get("limit").is_some();
+            ((usable(0), has(0)), (usable(1), has(1)))
+        };
+        // 부여 없는 키 줄은 어느 기기에서도 못 쓰지만 표지는 그대로 싣는다 — 가리는 것은 풀 줄뿐이다.
+        let mut pool = named("pool", "line-pool");
+        pool.operator_id = Some(D1.into());
+        pool.operator_live = true;
+        pool.owner_added = true;
+        pool.pool_harness = Some("claude-code".into());
+        pool.pool_name = Some("main".into());
+        let m = mat(vec![pool, named("key", "line-key")]);
+        assert_eq!(marked(&m), ((true, true), (false, true)));
+        // 쓸 수 있는 기기가 하나도 없는 풀 줄은 까닭도 풀리는 때도 싣지 않는다.
+        let mut off = m;
+        for d in &mut off.devices {
+            d.usable = false;
+        }
+        assert_eq!(marked(&off), ((false, false), (false, true)));
+        // 기기가 아예 없어도 같다.
+        off.devices.clear();
+        assert_eq!(marked(&off), ((false, false), (false, true)));
     }
 
     #[test]

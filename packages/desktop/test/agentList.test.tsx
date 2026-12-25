@@ -39,6 +39,29 @@ describe('AgentList', () => {
     expect(screen.getByTestId('agent-card-ready').textContent).not.toContain('부를 수 있음');
   });
 
+  it('고칠 것 안에서 일을 못 하는 것(✗)이 손볼 것(!)보다 위다', () => {
+    const tokens = { code: 'old_tokens', count: 1 };
+    show([agent('a-tokens'), agent('b-login'), agent('c-off'), agent('d-busy')], [
+      st('a-tokens', 'ready', { attention: [tokens] }),
+      // 화면이 나중에 더한 막힘이 서버의 옛 토큰 뒤에 와도 막힘을 말한다.
+      st('b-login', 'ready', { attention: [tokens, { code: 'no_connection' }] }),
+      st('c-off', 'offline', { attention: [{ code: 'device_offline' }] }),
+      st('d-busy', 'working', { liveTurns: 1, attention: [tokens] }),
+    ]);
+    const rows = within(screen.getByTestId('agent-group-fix')).getAllByTestId(/^agent-card-/);
+    expect(rows.map((r) => r.getAttribute('data-testid'))).toEqual(['agent-card-b-login', 'agent-card-c-off', 'agent-card-a-tokens']);
+    expect(rows[0]!.textContent).toContain('✗쓸 수 있는 AI 연결 없음');
+    expect(rows[1]!.textContent).toContain('✗');
+    expect(rows[2]!.textContent).toContain('!');
+    const busy = within(screen.getByTestId('agent-group-working')).getByTestId('agent-card-d-busy');
+    expect(busy.textContent).toContain('●일하는 중');
+  });
+
+  it('일하는 중인데 새 일이 막혔으면 막힌 까닭을 앞에 적는다', () => {
+    show([agent('a-busy')], [st('a-busy', 'working', { liveTurns: 1, attention: [{ code: 'no_connection' }] })]);
+    expect(screen.getByTestId('agent-card-a-busy').textContent).toContain('✗쓸 수 있는 AI 연결 없음 · 일하는 중');
+  });
+
   it('거르고, 이름으로 찾고, 없으면 없다고 말한다', () => {
     const { onPick } = show(agents, states);
     fireEvent.click(screen.getByTestId('agent-filter-working'));

@@ -124,6 +124,8 @@ async fn other_grant(pool: &PgPool, owner: &str, agent_id: &str, name: &str) {
 const ACTIVE: &str =
     "select count(*) from secret_grant where agent_id = $1::uuid and suspended_at is null";
 const GRANT_OF: &str = "select count(*) from secret_grant where secret_id = $1::uuid and agent_id = $2::uuid and suspended_at is null";
+/// 그 비밀이 적힌 살아 있는 사용 허용 줄.
+const ALLOWED: &str = "select count(*) from agent_use_grant where $1::uuid = any(secret_ids) and agent_id = $2::uuid and revoked_at is null";
 const LISTED: &str = "select count(*) from agent_exec_credential where credential_id = $1::uuid";
 /// (비밀, 판, 부여, 연결, 줄) 수.
 const LEFT: &str = "select (select count(*) from secret where id = $1::uuid) \
@@ -191,6 +193,17 @@ async fn a_key_saved_without_an_agent_outlives_every_list() {
     ));
     assert_eq!(kc::list(&pool, &them, &s).await.unwrap(), json!([]));
 
+    // 사용 허용 줄 — 이 에이전트의 것과, 같은 비밀이 적힌 다른 에이전트의 것.
+    for (x, by) in [(&bot, &owner), (&theirs, &other)] {
+        run(
+            &pool,
+            "insert into agent_use_grant(agent_id, subject_kind, subject_id, stage, secret_ids) \
+             values ($1::uuid, 'person', $2::uuid, 2, array[$3::uuid])",
+            &[x, by, &secret],
+        )
+        .await;
+    }
+
     // 마지막 목록에서 빼도 키는 남고, 그 에이전트의 부여만 거둔다.
     assert!(
         !xc::allow_remove_drop(&pool, &me, &s, &bot, id)
@@ -199,6 +212,8 @@ async fn a_key_saved_without_an_agent_outlives_every_list() {
     );
     assert_eq!(count(&pool, LISTED, &[id]).await, 0);
     assert_eq!(one(&pool, LEFT, &[&secret, id]).await, "1,1,0,1,1");
+    assert_eq!(count(&pool, ALLOWED, &[&secret, &bot]).await, 0);
+    assert_eq!(count(&pool, ALLOWED, &[&secret, &theirs]).await, 1);
 
     // 쓰는 에이전트가 없어도 값은 바꿀 수 있다.
     let seal = |sid: &str, v: i32| rp::SealedVersion {
@@ -224,6 +239,7 @@ async fn a_key_saved_without_an_agent_outlives_every_list() {
         std::slice::from_ref(&bot)
     );
     assert_eq!(one(&pool, LEFT, &[&secret, id]).await, "0,0,0,0,0");
+    assert_eq!(count(&pool, ALLOWED, &[&secret, &theirs]).await, 0);
     assert_eq!(count(&pool, LISTED, &[id]).await, 0);
     assert!(matches!(
         kc::delete(&pool, &me, &s, id).await,

@@ -14,7 +14,8 @@ vi.mock('../src/state/controller', () => ({ getController: () => ({ openThread, 
 import { ApiError } from '../src/lib/api';
 import { stampLabel } from '../src/lib/day';
 import { ConfirmDialog } from '../src/components/ConfirmDialog';
-import { ThreadContinueButton, ThreadContinuationBands, useThreadContinuation } from '../src/components/ThreadContinuation';
+import { ContinueHarness } from './helpers/continueDialog';
+import { ThreadContinuationBands, useThreadContinuation } from '../src/components/ThreadContinuation';
 
 function Probe({ rootId }: { rootId: string }) {
   const c = useThreadContinuation(rootId);
@@ -28,7 +29,7 @@ const confirmBtn = () => screen.getByRole('button', { name: /새 스레드 열�
 describe('스레드 이어 가기(C8)', () => {
   it('버튼: 같은 채널에 새 최상위 글을 올리고 그 글을 머리로 잇고 연다', async () => {
     const onDone = vi.fn();
-    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={onDone} />);
+    render(<ContinueHarness channelId="ch" rootId="old-root" onDone={onDone} />);
     fireEvent.click(screen.getByTestId('thread-continue'));
     fireEvent.click(screen.getByRole('button', { name: /새 스레드 열기|Open new thread/ }));
     await waitFor(() => expect(openThread).toHaveBeenCalledWith('new-root'));
@@ -69,7 +70,7 @@ describe('스레드 이어 가기(C8)', () => {
   it('잇기가 실패하면 올린 글을 기억해 다시 누를 때 잇기만 다시 부른다 — 새 글을 또 올리지 않는다', async () => {
     api.continueThread.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'x'));
     const onDone = vi.fn();
-    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={onDone} />);
+    render(<ContinueHarness channelId="ch" rootId="old-root" onDone={onDone} />);
     fireEvent.click(screen.getByTestId('thread-continue'));
     fireEvent.click(confirmBtn());
     await waitFor(() => expect(screen.getByRole('button', { name: /다시 잇기|Try linking again/ })).toBeTruthy());
@@ -85,7 +86,7 @@ describe('스레드 이어 가기(C8)', () => {
 
   it('잇기가 실패해도 [새 스레드 열기]로 이미 올린 스레드를 연다(잇지 않고)', async () => {
     api.continueThread.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'x'));
-    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={() => {}} />);
+    render(<ContinueHarness channelId="ch" rootId="old-root" onDone={() => {}} />);
     fireEvent.click(screen.getByTestId('thread-continue'));
     fireEvent.click(confirmBtn());
     await waitFor(() => expect(screen.getByRole('button', { name: /다시 잇기|Try linking again/ })).toBeTruthy());
@@ -100,7 +101,7 @@ describe('스레드 이어 가기(C8)', () => {
     ['cycle', /서로를 앞 스레드로|point back to each other/],
   ])('잇기 거절 %s 는 코드가 아니라 문장으로 보인다', async (code, text) => {
     api.continueThread.mockRejectedValueOnce(new ApiError(409, code, 'x'));
-    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={() => {}} />);
+    render(<ContinueHarness channelId="ch" rootId="old-root" onDone={() => {}} />);
     fireEvent.click(screen.getByTestId('thread-continue'));
     fireEvent.click(confirmBtn());
     await waitFor(() => expect(screen.getByText(text)).toBeTruthy());
@@ -109,17 +110,10 @@ describe('스레드 이어 가기(C8)', () => {
 
   it('모르는 실패 코드는 일반 문장에 코드를 싣는다', async () => {
     api.continueThread.mockRejectedValueOnce(new ApiError(500, 'boom', 'x'));
-    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={() => {}} />);
+    render(<ContinueHarness channelId="ch" rootId="old-root" onDone={() => {}} />);
     fireEvent.click(screen.getByTestId('thread-continue'));
     fireEvent.click(confirmBtn());
     await waitFor(() => expect(screen.getByText(/boom/)).toBeTruthy());
-  });
-
-  it('버튼의 ↪ 는 글자 표시(U+FE0E)이고 접근성 이름이 있다', () => {
-    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={() => {}} />);
-    const b = screen.getByTestId('thread-continue');
-    expect(b.textContent).toContain('\u21AA\uFE0E');
-    expect(b.getAttribute('aria-label')).toMatch(/이어 가기|Continue/);
   });
 
   it('띠: 상대 스레드 제목을 싣고, 모르면 뺀다', () => {
@@ -162,7 +156,7 @@ describe('스레드 이어 가기(C8)', () => {
 
   it('잇기 실패 뒤 확인창: 제목이 실패를 말하고, [새 스레드 열기]는 보조 모양(주 버튼은 [다시 잇기] 하나)', async () => {
     api.continueThread.mockRejectedValueOnce(new ApiError(409, 'cycle', 'x'));
-    render(<ThreadContinueButton channelId="ch" rootId="old-root" onDone={() => {}} />);
+    render(<ContinueHarness channelId="ch" rootId="old-root" onDone={() => {}} />);
     fireEvent.click(screen.getByTestId('thread-continue'));
     expect(screen.getByText(/새 스레드에서 이어 갈까\?|Continue in a new thread\?/)).toBeTruthy();
     fireEvent.click(confirmBtn());

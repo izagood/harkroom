@@ -5,7 +5,7 @@ import type { ThreadAgentModelView } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Composer } from '../src/components/Composer';
-import { ThreadModelCollapsed, ThreadModelRow, threadAgentIds } from '../src/components/ThreadModelRow';
+import { ThreadModelRow, threadAgentIds } from '../src/components/ThreadModelRow';
 import { Controller, setController } from '../src/state/controller';
 import { acc, fakeApi } from './helpers/fakeApi';
 import { undoSendStorage } from '../src/lib/prefs';
@@ -151,13 +151,9 @@ describe('작성창 "부를 상대" 모델 칩 (결정 1·C·12·13)', () => {
 describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
   const thread = [{ id: 'r1', authorId: 'u1', body: `<@${A1}> 해 줘`, threadRootId: null } as never];
 
-  it('지정이 없으면 줄 대신 `모델 · 모두 기본` 칩 하나로 접히고, 누르면 열린다', () => {
+  it('지정이 없으면 줄이 없고, 「상세」를 열면(expanded) 기본값을 보인다', () => {
     useAppStore.getState().set({ threadAgentModels: { r1: [] } });
-    const { rerender } = render(<>
-      <ThreadModelCollapsed rootId="r1" expanded={false} onToggle={() => {}} />
-      <ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />
-    </>);
-    expect(screen.getByTestId('thread-models-collapsed').textContent).toBe('모델 · 모두 기본');
+    const { rerender } = render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
     expect(screen.queryByTestId('thread-models')).toBeNull();
     rerender(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded />);
     expect(screen.getByTestId('model-chip-fizz').textContent).toContain('기본');
@@ -166,11 +162,7 @@ describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
   it('모델 지정이 없어도 자격이 고정됐으면 접지 않고 줄을 세워 고정을 보인다(s213)', async () => {
     useAppStore.getState().set({ threadAgentModels: { r1: [] } });
     const pinned = [{ agentId: A1, credentialId: 'k1', name: 'team key' }] as never;
-    render(<>
-      <ThreadModelCollapsed rootId="r1" expanded={false} onToggle={() => {}} credentialPinned />
-      <ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} credentials={pinned} />
-    </>);
-    expect(screen.queryByTestId('thread-models-collapsed')).toBeNull();
+    render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} credentials={pinned} />);
     expect(screen.getByTestId('thread-models')).toBeTruthy();
     expect(screen.getByTestId(`thread-credential-chip-${A1}`).textContent).toContain('선호');
   });

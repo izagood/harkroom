@@ -4,7 +4,7 @@
  * 이 길이 없는 옛 서버(404)에서는 다시 묻지 않고, 화면은 이미 있던 값(생존 신호·쉬기 요청 시각)으로 같은 상태 글을 만든다
  * ({@link fallbackState}). 그때 확정할 수 없는 것은 아는 척하지 않는다.
  */
-import type { AgentView } from '@harkroom/shared';
+import { compareRelease, type AgentView } from '@harkroom/shared';
 
 export type AgentState =
   | 'working' | 'ready' | 'stopping' | 'stop_pending' | 'restarting' | 'resting' | 'offline' | 'unknown';
@@ -41,11 +41,29 @@ export interface AgentActivityView extends AgentStateView {
 export const AGENT_BUCKETS = ['fix', 'working', 'ready', 'resting'] as const;
 export type AgentBucket = (typeof AGENT_BUCKETS)[number];
 
-/** 쉬는 에이전트는 고칠 것이 있어도 「쉬는 중」에 둔다 — 지금 막힌 일이 없다. */
+/** 새 일을 시작하지 못하게 막는 것. 나머지(옛 토큰·옛 버전)는 손볼 것이지만 일은 한다. */
+const BLOCKING = new Set(['no_device', 'device_offline', 'refused', 'no_connection']);
+export const isBlocking = (f: AgentFix): boolean => BLOCKING.has(f.code);
+
+/** 막는 것을 앞으로 옮긴 고칠 것. 화면이 나중에 더한 값은 서버의 순서를 따르지 않는다. */
+export function orderedFixes(s: AgentStateView): AgentFix[] {
+  return [...s.attention.filter(isBlocking), ...s.attention.filter((f) => !isBlocking(f))];
+}
+
+/** 불러도 새 일을 시작하지 못하는가. 화면은 이때 `✗`, 손볼 것만 있으면 `!` 를 쓴다. */
+export function isBlocked(s: AgentStateView): boolean {
+  return s.state !== 'resting' && (s.state === 'offline' || s.attention.some(isBlocking));
+}
+
+/**
+ * 쉬는 에이전트는 고칠 것이 있어도 「쉬는 중」에 둔다 — 지금 막힌 일이 없다.
+ * 일하는 에이전트는 손볼 것만 있으면 「일하는 중」에 둔다 — 새 일이 막혔을 때만 「고칠 것」이 먼저다.
+ */
 export function bucketOf(s: AgentStateView): AgentBucket {
   if (s.state === 'resting') return 'resting';
-  if (s.attention.length > 0 || s.state === 'offline') return 'fix';
+  if (isBlocked(s)) return 'fix';
   if (s.state === 'working' || s.state === 'stopping' || s.state === 'restarting') return 'working';
+  if (s.attention.length > 0) return 'fix';
   return 'ready';
 }
 
@@ -65,6 +83,14 @@ export function fallbackState(
   }
   if (online === null) return view('unknown', 'disconnected');
   return online ? view('ready') : view('offline', 'device_offline');
+}
+
+/** 사용 중지가 하던 일을 기다리지 않고 멈추기 시작한 서버 릴리스(#3274). */
+export const DISABLE_STOPS_SINCE = '0.5.600';
+
+/** 이보다 낮거나 판을 모르는 서버에서는 사용 중지해도 하던 일이 이어질 수 있다 — 「멈춘다」고 말하지 않는다. */
+export function disableStopsWork(version: string | null | undefined): boolean {
+  return !!version && (compareRelease(version, DISABLE_STOPS_SINCE) ?? -1) >= 0;
 }
 
 /** 시작한 지 몇 분째인가. 시계가 어긋나도 0 아래로 가지 않는다. */

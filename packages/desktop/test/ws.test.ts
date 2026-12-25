@@ -62,6 +62,28 @@ describe('connectWs', () => {
     handle.close();
   });
 
+  it('reconnect() 는 기다리던 재시도를 지금 돌린다 — 소켓은 하나만 늘고, 붙어 있거나 닫힌 뒤에는 아무 일도 없다', async () => {
+    const handle = connectWs('http://x:3400', async () => 'murt', { onEvent: () => {}, onOpen: () => {}, onDown: () => {} });
+    await settle();
+    handle.reconnect!();
+    await settle();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    FakeWebSocket.instances[0]!.onclose?.();
+    handle.reconnect!();
+    handle.reconnect!();
+    await settle();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    // 앞당긴 재시도의 타이머가 남아 있으면 여기서 셋이 된다.
+    await settle(1100);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    handle.close();
+    handle.reconnect!();
+    await settle();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
   it('treats a failed ticket request as a dropped connection and retries', async () => {
     let attempts = 0;
     let downs = 0;
