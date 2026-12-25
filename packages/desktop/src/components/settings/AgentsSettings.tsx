@@ -37,7 +37,7 @@ import { runnerStatusLabel } from '../RunnerStatus';
 import { AgentList } from './AgentList';
 import { LocalOperatorRow } from './LocalOperatorRow';
 import { ModelPicker } from './ModelPicker';
-import { AgentExecCredentials, execHeadKind, execLaneUse, type ExecLaneUse } from './AgentExecCredentials';
+import { AgentExecCredentials, execHeadKind, execLaneUse, isLegacyLocal, type ExecLaneUse } from './AgentExecCredentials';
 import { ExecLaneMoveBand } from './ExecLaneMoveBand';
 import { hasOperatorLocalSurface, listLocalAgents, listLocalMcpServers, setLocalAgent } from '../../lib/operatorLocal';
 import type { SectionId } from './sections';
@@ -67,6 +67,7 @@ import { Identity } from '../Identity';
 import { Button, SettingsColumns, SettingsWrap } from './primitives';
 import { AvatarAdjustTrigger, AvatarCropHost, AvatarStatus, useAvatarEdit, type AvatarEditInput } from './avatarEdit';
 import { useAgentPool } from './useAgentPool';
+import { rowUsageOf } from '../../lib/localUsage';
 import { AgentPoolChain, PoolOrderFold } from './AgentPoolChain';
 import { AgentLineSecrets } from './AgentLineSecrets';
 import { PoolGateBand, PoolGateKept, type RecentPoolTurn } from './PoolGateBand';
@@ -2605,6 +2606,16 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     harness={selected.harness}
                     canEdit={myId !== undefined && selected.ownerAccountId === myId}
                     runsOnOperatorId={selected.assignment?.operatorId ?? null}
+                    localUsage={{
+                      operatorId: typeof localOperator === 'object' && localOperator !== null ? localOperator.operatorId : null,
+                      // 사용률은 Claude Code 풀만 잰다. 옛 로컬 줄은 이 에이전트의 풀 순서로 돈다.
+                      of: (row, rowHarness) => {
+                        if (rowHarness !== 'claude-code') return null;
+                        if (isLegacyLocal(row)) return agentPool.state ? rowUsageOf(agentPool.state.entries) : null;
+                        const entry = row.kind === 'pool' && row.poolName ? agentPool.entryOf(row.poolName) : null;
+                        return entry ? rowUsageOf([entry]) : null;
+                      },
+                    }}
                     laneActive={laneActive}
                     onHead={(kind, use) => { setKeyHead(kind === 'key'); setLaneUse(use); }}
                     stdioServers={stdioServers}

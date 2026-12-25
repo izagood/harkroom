@@ -145,6 +145,18 @@ fn principal_and_thread_callers_are_kept_and_missing_means_unknown() {
     }
 }
 
+/// 기억을 싣지 말라는 칸은 참일 때만 든다. 그런 부름은 다른 부름과 묶지 않는다.
+#[test]
+fn memory_withheld_is_only_true_and_never_bundled() {
+    let t = |e: Value| build_mention_target(&e, &mention(), "r", &[]).memory_withheld;
+    assert!(t(json!({ "reason": "mention", "memoryWithheld": true })));
+    assert!(!t(json!({ "reason": "mention" })));
+    assert!(!t(json!({ "reason": "mention", "memoryWithheld": "yes" })));
+    let m = json!({ "id": "m", "kind": "user" });
+    let e = json!({ "reason": "mention", "memoryWithheld": true });
+    assert!(!crate::mention_scheduler::is_plain_mention(&e, &m));
+}
+
 /// R5 — 누름 줄(`ui_action`)은 깨움 칸에 `<ui-action>` 데이터로만 실린다. 라벨의 `<`·`>` 는 JSON escape 로 칸 경계를 못 깬다.
 #[test]
 fn ui_action_reason_carries_click_as_data() {

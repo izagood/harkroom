@@ -151,6 +151,37 @@ pub fn provider_lane_argv_only_keys(h: AgentHarness) -> &'static [&'static str] 
     }
 }
 
+/// 그 lane 턴의 모델 주소가 이 기기 안(`127.0.0.1`·`localhost`)이라는 표지. `provider_lane` 이 싣고 [`child_env`] 가 읽은 뒤
+/// 버린다 — 하네스 env 에는 넣지 않는다(주소가 턴 파일에만 있는 하네스도 같은 표지로 안다).
+pub const LANE_LOCAL_ENV: &str = "HARKROOM_LANE_LOCAL";
+/// 이 기기 안 주소로 직접 붙게 하는 이름들.
+const LOCAL_HOSTS: [&str; 2] = ["127.0.0.1", "localhost"];
+
+/// 이 기기 안 주소([`LOCAL_HOSTS`])를 `NO_PROXY`·`no_proxy` 에 더한다. 있던 값은 지킨다 — 한쪽 이름에만 값이 있으면 다른
+/// 쪽도 그 값에서 잇는다(하네스마다 먼저 읽는 이름이 달라 한쪽만 새로 생기면 있던 값이 가려진다).
+fn add_local_no_proxy(env: &mut BTreeMap<String, String>) {
+    const NAMES: [&str; 2] = ["NO_PROXY", "no_proxy"];
+    let had = NAMES.map(|n| env.get(n).filter(|v| !v.trim().is_empty()).cloned());
+    for (i, name) in NAMES.into_iter().enumerate() {
+        let mut v = had[i]
+            .clone()
+            .or_else(|| had[1 - i].clone())
+            .unwrap_or_default();
+        // `*` 하나면 이미 전부다(뒤에 덧붙이면 그 뜻을 잃는 구현이 있다).
+        if v.trim() != "*" {
+            for host in LOCAL_HOSTS {
+                if !v.split(',').any(|e| e.trim().eq_ignore_ascii_case(host)) {
+                    if !v.is_empty() {
+                        v.push(',');
+                    }
+                    v.push_str(host);
+                }
+            }
+        }
+        env.insert(name.to_owned(), v);
+    }
+}
+
 /// 정본 `PROVIDER_LANE_FIXED_ENV` — lane 턴에 늘 얹는 동작 스위치.
 pub fn provider_lane_fixed_env(h: AgentHarness) -> &'static [(&'static str, &'static str)] {
     use AgentHarness::*;
@@ -414,7 +445,7 @@ pub fn child_env(
     if let Some(lane) = input.provider_env {
         env.retain(|k, _| lane_env_allowed(k));
         let allowed = provider_lane_keys(h).unwrap_or(&[]);
-        for (k, v) in lane {
+        for (k, v) in lane.iter().filter(|(k, _)| *k != LANE_LOCAL_ENV) {
             // 커스텀 키 줄의 모델·추가 env 는 공용 규칙(`harkroom_proto::exec_key_env`)을 지난 이름만 — claude-code 만 싣는다.
             let custom = h == AgentHarness::ClaudeCode
                 && harkroom_proto::exec_key_env::env_name_ok(k)
@@ -432,6 +463,9 @@ pub fn child_env(
         }
         for (k, v) in provider_lane_fixed_env(h) {
             env.insert((*k).to_owned(), (*v).to_owned());
+        }
+        if lane.contains_key(LANE_LOCAL_ENV) {
+            add_local_no_proxy(&mut env);
         }
     }
     if let Some(p) = input.codex_home {

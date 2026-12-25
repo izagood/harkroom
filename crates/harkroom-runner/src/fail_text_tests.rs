@@ -162,6 +162,17 @@ fn sandbox_missing_notice_points_to_install_not_settings() {
     );
 }
 
+/// 중계를 쓸 수 없는 실패는 자기 문장이 있고, 코드가 `unknown` 으로 접히지 않는다.
+#[test]
+fn relay_unavailable_notice_has_its_own_text() {
+    let n = provider_lane_notice("relay_unavailable");
+    assert!(n.contains("모델 중계") && n.contains("오퍼레이터"));
+    assert_eq!(
+        crate::provider_lane::ProviderLaneError::new("relay_unavailable").code(),
+        "relay_unavailable"
+    );
+}
+
 /// 작업 폴더 보호 실패는 키·주소가 아니라 폴더의 이름을 치우라고 말한다. 경로·폴더 이름은 싣지 않는다(코드만).
 #[test]
 fn workspace_protected_notice_points_to_folder_not_settings() {

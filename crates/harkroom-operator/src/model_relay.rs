@@ -11,10 +11,10 @@
 //! - 구독 로그인은 이 길을 지나지 않는다(API 키 줄만).
 use base64::Engine;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -34,7 +34,10 @@ pub const ALLOWED: [&str; 6] = [
 const HEAD_MAX: usize = 64 * 1024;
 const BODY_MAX: usize = 32 * 1024 * 1024;
 const SCAN_LINE_MAX: usize = 1024 * 1024;
+/// 열쇠를 확인한 연결의 자리. 넘으면 503.
 const CONN_MAX: usize = 64;
+/// 아직 열쇠를 확인하지 않은 연결의 자리 — 위와 따로 센다. 넘으면 가장 오래된 것을 끊고 새 연결을 받는다.
+const WAIT_MAX: usize = 64;
 /// 임대 하나가 동시에 쥘 수 있는 연결 수. 넘으면 429.
 const LEASE_CONN_MAX: usize = 16;
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
@@ -91,7 +94,11 @@ pub struct ModelRelay {
     port: u16,
     /// sha256(임시 열쇠) → 임대. 열쇠 원문은 장부에 두지 않는다.
     keys: Mutex<HashMap<[u8; 32], Arc<Entry>>>,
+    /// 열쇠를 확인한 연결 수.
     conns: AtomicUsize,
+    /// 열쇠를 확인하기 전의 연결 — 받은 순서(번호)대로.
+    waiting: Mutex<BTreeMap<u64, TcpStream>>,
+    wait_seq: AtomicU64,
     /// 임대 → 지금 쥔 연결 수.
     lease_conns: Mutex<HashMap<String, usize>>,
     /// 임대 → 그 임대의 줄에 쓰인 비밀의 id·이름.
@@ -104,10 +111,22 @@ pub struct ModelRelay {
     direct: ureq::Agent,
 }
 
-/// 받은 연결 하나의 자리 — 놓이면(끝남·스레드를 못 띄움·패닉) 수가 준다.
-struct ConnSlot(Arc<ModelRelay>);
+/// 열쇠를 확인하기 전 연결의 자리 — 놓이면(끝남·스레드를 못 띄움·패닉) 장부에서 빠진다.
+struct WaitSlot {
+    relay: Arc<ModelRelay>,
+    id: u64,
+}
 
-impl Drop for ConnSlot {
+impl Drop for WaitSlot {
+    fn drop(&mut self) {
+        lock(&self.relay.waiting).remove(&self.id);
+    }
+}
+
+/// 열쇠를 확인한 연결 하나의 자리 — 놓이면 수가 준다.
+struct ConnSlot<'a>(&'a ModelRelay);
+
+impl Drop for ConnSlot<'_> {
     fn drop(&mut self) {
         self.0.conns.fetch_sub(1, Ordering::SeqCst);
     }
@@ -185,6 +204,8 @@ impl ModelRelay {
             port,
             keys: Mutex::new(HashMap::new()),
             conns: AtomicUsize::new(0),
+            waiting: Mutex::new(BTreeMap::new()),
+            wait_seq: AtomicU64::new(0),
             lease_conns: Mutex::new(HashMap::new()),
             lane_secrets: Mutex::new(HashMap::new()),
             stopped: AtomicBool::new(false),
@@ -208,15 +229,36 @@ impl ModelRelay {
         Ok(me)
     }
 
-    /// 연결 하나를 받아 제 스레드로 넘긴다. 자리는 [`ConnSlot`] 이 놓는다 — 스레드를 못 띄워도 샌 자리가 없다.
+    /// 연결 하나를 받아 제 스레드로 넘긴다. 자리는 [`WaitSlot`] 이 놓는다 — 스레드를 못 띄워도 샌 자리가 없다.
     fn accept(self: &Arc<Self>, conn: TcpStream, spawn: &dyn Fn(Job) -> std::io::Result<()>) {
-        let before = self.conns.fetch_add(1, Ordering::SeqCst);
-        let slot = ConnSlot(Arc::clone(self));
-        if before >= CONN_MAX {
-            let _ = reply(&conn, 503, "busy");
+        let Ok(handle) = conn.try_clone() else {
             return;
+        };
+        let id = self.wait_seq.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut waiting = lock(&self.waiting);
+            if waiting.len() >= WAIT_MAX
+                && let Some((_, oldest)) = waiting.pop_first()
+            {
+                let _ = oldest.shutdown(Shutdown::Both);
+            }
+            waiting.insert(id, handle);
         }
-        let _ = spawn(Box::new(move || slot.0.serve(conn)));
+        let slot = WaitSlot {
+            relay: Arc::clone(self),
+            id,
+        };
+        let _ = spawn(Box::new(move || {
+            let relay = Arc::clone(&slot.relay);
+            relay.serve(conn, slot);
+        }));
+    }
+
+    /// 열쇠를 확인한 연결의 자리 하나 — 상한이면 `None`.
+    fn conn_slot(&self) -> Option<ConnSlot<'_>> {
+        let before = self.conns.fetch_add(1, Ordering::SeqCst);
+        let slot = ConnSlot(self);
+        (before < CONN_MAX).then_some(slot)
     }
 
     /// 그 임대의 연결 자리 하나 — 상한이면 `None`.
@@ -368,7 +410,7 @@ impl ModelRelay {
         lock(&self.keys).get(&digest(key.as_bytes())).cloned()
     }
 
-    fn serve(&self, mut conn: TcpStream) {
+    fn serve(&self, mut conn: TcpStream, wait: WaitSlot) {
         let _ = conn.set_write_timeout(Some(IO_TIMEOUT));
         let _ = conn.set_nodelay(true);
         // 머리만 읽고 판정한 뒤에 본문을 읽는다.
@@ -396,6 +438,17 @@ impl ModelRelay {
             refuse(&mut conn, 401, "relay_key_invalid");
             return;
         };
+        // 열쇠를 확인했다 — 여기부터는 확인한 연결의 자리를 쓴다.
+        // 자리를 못 얻어 거절하는 동안은 확인 전 자리에 남는다(한 임대가 확인한 자리를 제 몫 넘게 쥐지 않는다).
+        let Some(_lease_slot) = self.lease_slot(&entry.lease_id) else {
+            refuse(&mut conn, 429, "relay_lease_busy");
+            return;
+        };
+        let Some(_conn_slot) = self.conn_slot() else {
+            refuse(&mut conn, 503, "busy");
+            return;
+        };
+        drop(wait);
         let (path, query) = match req.target.split_once('?') {
             Some((p, q)) => (p, Some(q)),
             None => (req.target.as_str(), None),
@@ -419,10 +472,6 @@ impl ModelRelay {
                 refuse(&mut conn, 400, "bad_request");
                 return;
             }
-        };
-        let Some(_lease_slot) = self.lease_slot(&entry.lease_id) else {
-            refuse(&mut conn, 429, "relay_lease_busy");
-            return;
         };
         let until = Instant::now() + self.limits.body;
         let Some(body) = read_body(&mut conn, &req, early, len, until) else {

@@ -269,6 +269,11 @@ fn quota_rewake_enabled() -> bool {
     super::cred_limit::limit_report_enabled() && super::cred_limit::marks_on()
 }
 
+/// 부름당 다시 주기 한도.
+pub(crate) fn max_reissues() -> i64 {
+    sql().max_reissues
+}
+
 /// TS `sha256` — 토큰은 해시만 저장한다.
 fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))

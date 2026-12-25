@@ -27,6 +27,7 @@ fn target(wake: Option<TargetWake>) -> MentionTarget {
         work_id: None,
         principal_account_id: None,
         thread_called_by_others: None,
+        memory_withheld: false,
     }
 }
 
