@@ -119,7 +119,10 @@ export function SavedListProvider({ active, children }: {
     getController().loadSavedMessages(shown).then(
       (rows) => {
         if (mySeq === fetchSeqRef.current) {
-          setEntries(overlayPending(rows, shown, mine, pendingRef.current));
+          // 받는 사이에 지워진 글은 옛 본문을 달고 올 수 있다 — 이미 아는 삭제를 한 번 더 겹친다.
+          const gone = new Set(useActiveStore.getState().goneMessageIds);
+          const fresh = rows.map((r) => (gone.has(r.messageId) && !r.deleted ? { ...r, deleted: true, message: null } : r));
+          setEntries(overlayPending(fresh, shown, mine, pendingRef.current));
           setLoad({ kind: 'ready' });
         }
         // 겹치기를 **마친 뒤에** 걷는다 — 먼저 걷으면 이 (옛) 목록이 옮긴 행을 되살린다.
@@ -214,7 +217,10 @@ export function SavedListProvider({ active, children }: {
 
   // 저장해 둔 글이 고쳐졌다.
   useEffect(() => {
-    if (savedEdit) patchRows((r) => (r.messageId === savedEdit.id && r.message !== null ? { ...r, message: savedEdit } : r));
+    if (!savedEdit) return;
+    patchRows((r) => (r.messageId === savedEdit.id && r.message !== null ? { ...r, message: savedEdit } : r));
+    // 받는 중인 답에는 고치기 전의 본문이 실려 올 수 있다 — 그 답을 버리고 다시 받는다.
+    if (now.current.active && readsInFlightRef.current > 0) fetchRef.current(true);
   }, [savedEdit, patchRows]);
 
   // 끊긴 사이에 지워지거나 못 보게 된 것은 이벤트로 오지 않는다 — 다시 이어지면 새로 받는다.

@@ -117,6 +117,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    */
   const handleRailPanel = useCallback((next: RailPanel) => {
     setRailPanel(next);
+    // 스레드에서 연 미리보기는 본문을 접는다(`hideMain`) — 두면 읽기 칸이 안 서고, 글을 골라도 아무 일도 안 일어난다.
+    if (next === 'saved' && useActiveStore.getState().artifactPreview) getController().closeArtifactPreview();
     if (next === 'saved' && sidebarCollapsed) {
       setSidebarCollapsed(false);
       sidebarStorage.saveCollapsed(false);

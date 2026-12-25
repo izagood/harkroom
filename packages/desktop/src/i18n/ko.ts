@@ -2357,7 +2357,7 @@ export const ko = {
   'message.copyLink': '링크 복사',
   'message.copyLinkFailed': '링크를 복사하지 못했다. 직접 복사해라: {link}',
   'message.save': '나중에 보기로 담기',
-  'message.unsave': '담은 것 빼기',
+  'message.unsave': '저장 풀기',
   // 연쇄 깊이 상한에 막힌 호출(4단계) — 근거는 `en.ts` 의 같은 자리에 있다.
   'message.chainCapped': '{handles} 를 부르지 않았다 — 멘션 연쇄가 상한({limit}홉)에 닿았다. 이 에이전트의 소유자가 카드에서 [계속]을 누르거나 사람이 한 줄 쓰면 이어 간다.',
   'message.chainCappedNoCard': '{handles} 를 부르지 않았다 — 멘션 연쇄가 상한({limit}홉)에 닿았다. 이어 가려면 사람이 한 줄 쓰면 된다.',
@@ -3762,7 +3762,7 @@ export const ko = {
   'rail.nav.label': '주 목록',
   'rail.cell.withCount': '{name} — {count}',
   'rail.cell.unreadMentions': '안 읽은 멘션·DM {count}개',
-  'rail.cell.saved': '담아 둔 메시지 {count}개',
+  'rail.cell.saved': '저장한 글 {count}개',
   'rail.cell.home': '홈',
   'rail.cell.homeName': '홈',
   'rail.cell.dm': 'DM',

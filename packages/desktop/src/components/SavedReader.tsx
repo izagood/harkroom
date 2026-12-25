@@ -134,7 +134,7 @@ function SavedCard({ row, onOpenThread, onOpenProfile, onOpenSettings }: {
         <button data-testid="saved-reader-toggle" onClick={once(() => toggle(row))} className={NORMAL}>
           {row.state === 'open' ? t('saved.markDone') : t('saved.markOpen')}
         </button>
-        <button data-testid="saved-reader-unsave" disabled={busy} onClick={drop} className="h-8 rounded-row px-1.5 text-body text-link enabled:hover:underline disabled:opacity-60">
+        <button data-testid="saved-reader-unsave" disabled={busy} onClick={drop} className="h-8 rounded-row px-1.5 text-body text-fg-muted enabled:hover:underline disabled:opacity-60">
           {t('saved.unsave')}
         </button>
       </div>
