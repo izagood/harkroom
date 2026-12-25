@@ -36,6 +36,7 @@ import { detectLocale, isLocale, translator, type MessageKey, type Translate } f
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
+import { noteThreadRoot } from '../lib/agentTurns';
 import { clearRefPreviewsForSession, evictRefPreview, retryFailedRefPreviews } from '../lib/refPreviewCache';
 
 /**
@@ -854,7 +855,8 @@ export class Controller {
 
   /** 최근 간 곳(⌘K 빈칸)에 적는다 — id 만. 뒤로·앞으로 이동은 새로 간 것이 아니라 적지 않는다. */
   private rememberPlace(channelId: string, threadRootId?: string): void {
-    if (!this.lastChannelScope) return;
+    // 로그아웃이 목록을 지운 뒤 늦게 끝난 `openThread` 가 다시 적지 않게 한다.
+    if (this.stopped || !this.lastChannelScope) return;
     recentPlacesStorage.push(this.lastChannelScope, threadRootId ? { c: channelId, t: threadRootId } : { c: channelId });
   }
 
@@ -1105,6 +1107,7 @@ export class Controller {
         const prev = (store.messages[e.message.channelId] ?? []).find((m) => m.id === e.message.id);
         store.upsertMessages(e.message.channelId, [keepUiState(prev, e.message)]);
         evictRefPreview(e.message.id);
+        noteThreadRoot(e.message.id, e.message);
         break;
       }
       case 'message.deleted': {
@@ -1121,6 +1124,7 @@ export class Controller {
         const gone = (store.messages[e.channelId] ?? []).find((m) => m.id === e.messageId);
         store.removeMessage(e.channelId, e.messageId);
         evictRefPreview(e.messageId);
+        noteThreadRoot(e.messageId, null);
         if (gone?.threadRootId) {
           store.bumpThreadCounts(e.channelId, gone.threadRootId, -1, countsAsReply(gone.kind));
         }

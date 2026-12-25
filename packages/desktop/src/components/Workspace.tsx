@@ -497,7 +497,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
           <ArtifactPanel fill={fillPreview} />
         </div>
       </div>
-      <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope}
+      {/* 커뮤니티가 바뀌면 새로 선다 — 앞 커뮤니티의 결과·스레드 id 를 새 서버에 들고 가지 않는다. */}
+      <SearchPalette key={activeEntry?.id} open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope}
         onOpenChannelDirectory={() => setChannelDirectoryOpen(true)} />
       <ChannelSettingsSheet />
       {profileAccountId && (

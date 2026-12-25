@@ -329,17 +329,22 @@ function OpenPalette({ onClose, initialScope = 'all', onOpenChannelDirectory }: 
     if (recent.length) sections.push({ key: 'recent', title: `${t('search.palette.recent')} ${recent.length}`, rows: recent });
   } else if (q) {
     if (scope === 'all') {
-      const shown = named.filter((c) => allChannels || !isPutAway(c));
-      const rows = (allChannels ? shown : shown.slice(0, NAME_LIMIT)).map((c) => channelRow(c, tagOf(c)));
-      if (rows.length || named.length) {
+      // 보관하거나 숨긴 채널만 맞으면 접어 둘 것이 없다 — 접으면 찾은 것이 있는데 「없다」고 말하게 된다.
+      const onlyPutAway = named.length > 0 && named.every(isPutAway);
+      const expanded = allChannels || onlyPutAway;
+      const shown = named.filter((c) => expanded || !isPutAway(c));
+      const rows = (expanded ? shown : shown.slice(0, NAME_LIMIT)).map((c) => channelRow(c, tagOf(c)));
+      if (named.length) {
         sections.push({
           key: 'channels', title: t('search.palette.channels'), rows,
           after: (
             <div className="flex flex-wrap items-center">
-              <LinkButton testId="search-all-channels" pressed={allChannels} onClick={() => { setAllChannels((v) => !v); setActiveIndex(0); }}>
-                {allChannels ? t('search.palette.myChannels') : t('search.palette.allChannels')}
-              </LinkButton>
-              {allChannels && directoryButton}
+              {!onlyPutAway && (
+                <LinkButton testId="search-all-channels" pressed={allChannels} onClick={() => { setAllChannels((v) => !v); setActiveIndex(0); }}>
+                  {allChannels ? t('search.palette.myChannels') : t('search.palette.allChannels')}
+                </LinkButton>
+              )}
+              {expanded && directoryButton}
             </div>
           ),
         });
@@ -392,6 +397,8 @@ function OpenPalette({ onClose, initialScope = 'all', onOpenChannelDirectory }: 
       // Tab 으로 버튼(범위·더 보기)에 가 있으면 Enter 는 그 버튼의 것이다.
       if (e.target instanceof Element && e.target.closest('button')) return;
       e.preventDefault();
+      // 낱말을 고친 직후에는 앞 낱말의 글이 아직 서 있다 — 새 답이 오기 전에는 그 줄을 열지 않는다.
+      if (searched !== q && rows[active].key.startsWith('message:')) return;
       pick(rows[active], e.metaKey || e.ctrlKey);
     }
   };
@@ -436,7 +443,9 @@ function OpenPalette({ onClose, initialScope = 'all', onOpenChannelDirectory }: 
                 ? t('search.palette.placeholderScoped', { name: activeName })
                 : t('search.palette.placeholderAll')}
             aria-label={t('search.palette.input')}
-            className="min-w-0 flex-1 bg-transparent text-name text-fg placeholder-fg-subtle focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent text-name text-fg placeholder-fg-subtle"
+            /* 커서가 자리를 알려 준다. `outline-none` 유틸리티는 전역 `:focus-visible`(index.css)에 져서 인라인으로 막는다. */
+            style={{ outline: 'none' }}
           />
           {!q && <kbd aria-hidden="true" className="shrink-0 rounded-sm border border-border px-1.5 font-sans text-meta text-fg-muted">⌘K</kbd>}
           <button type="button" onClick={onClose} className="shrink-0 rounded-row px-1.5 py-0.5 text-link hover:bg-surface-hover">

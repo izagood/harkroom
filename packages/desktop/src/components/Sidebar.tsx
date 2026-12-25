@@ -185,7 +185,7 @@ function UnreadCounts({ mentions, unread, name, testId }: { mentions: number; un
     <span className="flex shrink-0 items-center gap-1.5">
       {mentions > 0 && (
         <span data-testid={`unread-${testId}`} role="img" aria-label={t('sidebar.channel.mentions', { count: mentions, name })}
-          className="rounded-full bg-danger px-1.5 text-meta font-semibold text-fg-on-strong">
+          className="rounded-full bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">
           @ {mentions}
         </span>
       )}
@@ -1087,8 +1087,8 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
   /**
    * 섹션 하나(136) — 머리(▾/▸·이름·hover 때 ＋·⋯)와 그 안 채널. 시안 v1 흐름 ①④⑤⑥.
    *
-   * **접힌 묶음**(대화 쪽 11판): 안의 줄은 모두 숨기고, 머리가 안의 수를 더해 말한다 — `@ N` 은 나를 부른 것,
-   * 옆의 수는 안 읽은 글이다. 부른 말은 숨은 채 사라지지 않고 머리에서 읽힌다.
+   * **접힌 묶음**(대화 쪽 11판): 지금 보는 채널 한 줄만 남기고 숨기며, 머리가 숨은 채널의 수를 더해 말한다 —
+   * `@ N` 은 나를 부른 것, 옆의 수는 안 읽은 글이다. 부른 말은 숨은 채 사라지지 않고 머리에서 읽힌다.
    */
   const countsOf = (id: string) => ({
     mentions: notifyLevelOf(channelPrefs[id]) === 'none' ? 0
@@ -1097,7 +1097,8 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
   });
   const sectionBlock = (group: (typeof groupedChannels)[number], index: number, rows: ChannelSectionRow[]) => {
     const sec = group.row!;
-    const total = group.channels.map((c) => countsOf(c.channel.id))
+    const shown = sec.collapsed ? group.channels.filter((c) => c.channel.id === activeChannelId) : group.channels;
+    const total = group.channels.filter((c) => !shown.includes(c)).map((c) => countsOf(c.channel.id))
       .reduce((sum, c) => ({ mentions: sum.mentions + c.mentions, unread: sum.unread + c.unread }), { mentions: 0, unread: 0 });
     const loud = sec.collapsed && (total.mentions > 0 || total.unread > 0);
     const toggle = () => { void getController().setSectionCollapsed(sec.id, !sec.collapsed).catch(() => {}); };
@@ -1230,7 +1231,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
             className="px-6 py-0.5 text-meta text-fg-subtle"
           >{t('sidebar.section.empty')}</p>
         )}
-        {!sec.collapsed && group.channels.map((item) => channelRow(item.channel))}
+        {shown.map((item) => channelRow(item.channel))}
       </div>
     );
   };

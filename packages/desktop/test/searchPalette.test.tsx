@@ -132,6 +132,32 @@ describe('SearchPalette', () => {
     }, { timeout: 1000 });
   });
 
+  it('보관한 채널만 맞으면 접지 않고 바로 보인다 — 「없다」고 하지 않는다', async () => {
+    (mockController.api.search as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [], hasMore: false });
+    useAppStore.getState().set({ channels: [chan('c9', 'oldplan', null, 'public', { archivedAt: '2026-01-01T00:00:00.000Z' })] });
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('찾을 낱말'), { target: { value: 'oldplan' } });
+    expect(screen.getByTestId('search-channel-c9').textContent).toContain('보관됨');
+    await waitFor(() => expect(screen.queryByTestId('search-loading')).toBeNull(), { timeout: 1000 });
+    expect(screen.queryByTestId('search-empty')).toBeNull();
+    expect(screen.queryByTestId('search-all-channels')).toBeNull();
+    expect(screen.getByTestId('search-channel-directory')).toBeTruthy();
+  });
+
+  it('낱말을 고친 직후의 Enter 는 앞 낱말의 글을 열지 않는다', async () => {
+    (mockController.api.search as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [msg('m1', 'c1', 1, 'Hello world', 'u2')], hasMore: false });
+    const onClose = vi.fn();
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={onClose} />);
+    const input = screen.getByLabelText('찾을 낱말');
+    fireEvent.change(input, { target: { value: 'hello' } });
+    await screen.findByTestId('search-result', {}, { timeout: 1000 });
+    fireEvent.change(input, { target: { value: 'hello w' } });
+    fireEvent.keyDown(document, { key: 'Enter' });
+    expect(onClose).not.toHaveBeenCalled();
+    // 새 답이 오면 Enter 가 다시 연다.
+    await waitFor(() => { fireEvent.keyDown(document, { key: 'Enter' }); expect(onClose).toHaveBeenCalled(); }, { timeout: 1500 });
+  });
+
   it('검색이 실패하면 사용자에게 오류가 보인다 — 조용히 삼키지 않는다', async () => {
     (mockController.api.search as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('서버 오류'));
 

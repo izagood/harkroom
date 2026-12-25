@@ -21,7 +21,6 @@ export function SidebarFind({ onOpen }: { onOpen: () => void }) {
       >
         <SearchGlyph />
         <span className="min-w-0 flex-1 truncate">{t('sidebar.find.placeholder')}</span>
-        <kbd aria-hidden="true" className="shrink-0 font-sans text-meta">⌘K</kbd>
       </button>
     </div>
   );

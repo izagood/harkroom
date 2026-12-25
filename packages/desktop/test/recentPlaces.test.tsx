@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SearchPalette } from '../src/components/SearchPalette';
-import { RECENT_PLACES_MAX, recentPlacesStorage } from '../src/lib/prefs';
+import { lastChannelScope, RECENT_PLACES_MAX, recentPlacesStorage } from '../src/lib/prefs';
 import { useActiveStore } from '../src/state/communities';
 import * as windowActions from '../src/lib/windowActions';
 import { Controller, setController } from '../src/state/controller';
@@ -9,7 +9,7 @@ import { usePrefsStore } from '../src/state/prefsStore';
 import { acc, chan, fakeApi, msg } from './helpers/fakeApi';
 
 /** 최근 간 곳(⌘K 빈칸) — 기기에는 id 만 두고, 이름은 그릴 때 읽는다. */
-const SCOPE = 'https://a.example.com|acct-1';
+const SCOPE = lastChannelScope('https://a.example.com', 'acct-1')!;
 const raw = () => localStorage.getItem('harkroom.recentPlaces');
 
 function setup(overrides: Parameters<typeof fakeApi>[0] = {}) {
@@ -72,6 +72,17 @@ describe('간 곳을 적는다', () => {
     await controller.logout();
     expect(raw()).toBeNull();
   });
+
+  it('스레드를 여는 중에 로그아웃하면, 늦게 끝난 열기가 지운 목록을 다시 적지 않는다', async () => {
+    const { controller } = setup();
+    let release!: () => void;
+    vi.spyOn(controller, 'openChannel').mockReturnValue(new Promise<void>((r) => { release = r; }));
+    const opening = controller.openThread('m1', { channelId: 'c2' });
+    await controller.logout();
+    release();
+    await opening;
+    expect(raw()).toBeNull();
+  });
 });
 
 describe('빈칸의 찾기 창', () => {
@@ -103,6 +114,32 @@ describe('빈칸의 찾기 창', () => {
     expect(openThread).toHaveBeenCalledWith('m7', { channelId: 'c2' });
     fireEvent.keyDown(document, { key: 'Enter' });
     expect(openMessage).toHaveBeenCalledWith('q1', undefined);
+  });
+
+  it('간 스레드의 첫 글이 고쳐지면 새 제목으로, 지워지면 줄이 빠진다', async () => {
+    recentPlacesStorage.push(SCOPE, { c: 'c2', t: 'm-live' });
+    const { controller } = setup({ message: vi.fn(async () => msg('m-live', 'c2', 7, '옛 제목', 'u1')) as never });
+    const event = (e: unknown) => act(() => (controller as unknown as { handleEvent: (e: unknown) => void }).handleEvent(e));
+    open();
+    expect((await screen.findByTestId('search-recent-m-live')).textContent).toContain('옛 제목');
+    event({ type: 'message.updated', message: msg('m-live', 'c2', 7, '새 제목', 'u1') });
+    expect(screen.getByTestId('search-recent-m-live').textContent).toContain('새 제목');
+    event({ type: 'message.deleted', channelId: 'c2', messageId: 'm-live' });
+    expect(screen.queryByTestId('search-recent-m-live')).toBeNull();
+  });
+
+  it('세션이 끝나면 받아 둔 첫 글을 버린다 — 다시 열면 새로 묻는다', async () => {
+    recentPlacesStorage.push(SCOPE, { c: 'c2', t: 'm-end' });
+    const message = vi.fn(async () => msg('m-end', 'c2', 7, '첫 글', 'u1'));
+    const { controller } = setup({ message: message as never });
+    open();
+    await screen.findByTestId('search-recent-m-end');
+    cleanup();
+    controller.stop();
+    setup({ message: message as never });
+    open();
+    await screen.findByTestId('search-recent-m-end');
+    expect(message).toHaveBeenCalledTimes(2);
   });
 
   it('간 곳도 기다리는 것도 없으면 그렇다고 말한다', async () => {

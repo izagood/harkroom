@@ -65,7 +65,7 @@ describe('사이드바 섹션 표 (136)', () => {
     expect(screen.getByTestId('add-section')).toBeTruthy();
   });
 
-  it('접힌 묶음: 안의 줄은 모두 숨고 머리가 수를 더한다 — @ 는 나를 부른 것만, 알림 끈 채널의 부름은 뺀다', () => {
+  it('접힌 묶음: 지금 보는 채널만 남고 머리가 숨은 채널의 수를 더한다 — @ 는 나를 부른 것만, 알림 끈 채널의 부름은 뺀다', () => {
     setController(new Controller(fakeApi()));
     const entry = (id: number, channelId: string, reason: string) =>
       ({ id, channelId, reason, readAt: null }) as unknown as InboxEntry;
@@ -81,9 +81,11 @@ describe('사이드바 섹션 표 (136)', () => {
     });
     mount();
     const toggle = screen.getByTestId('section-toggle-s1');
-    expect(document.querySelectorAll('[data-channel-row]')).toHaveLength(0);
-    expect(screen.getByTestId('unread-section-s1').textContent).toBe('@ 2');
-    expect(screen.getByTestId('unread-count-section-s1').textContent).toBe('9');
+    expect([...document.querySelectorAll<HTMLElement>('[data-channel-row]')].map((el) => el.dataset.channelRow)).toEqual(['c1']);
+    // 보이는 줄(c1)의 수는 그 줄이 말한다 — 머리는 숨은 c2·c3 만 더한다.
+    expect(screen.getByTestId('unread-c1').textContent).toBe('@ 1');
+    expect(screen.getByTestId('unread-section-s1').textContent).toBe('@ 1');
+    expect(screen.getByTestId('unread-count-section-s1').textContent).toBe('8');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     // 펼치면 수는 줄마다 서고 머리에서는 빠진다.
     fireEvent.click(toggle);
