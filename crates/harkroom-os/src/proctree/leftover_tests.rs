@@ -32,7 +32,8 @@ fn harness_like(trap: bool) -> (Child, i32) {
     } else {
         "echo $$; exec sleep 60"
     };
-    let mut c = Command::new("/bin/sh")
+    // 리눅스의 `sh`(dash)는 터미널이 없으면 `set -m` 을 끈다 — 명령이 같은 그룹에 남아 이 시험의 꼴이 안 된다.
+    let mut c = Command::new("/bin/bash")
         .args([
             "-c",
             &format!(
