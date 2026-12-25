@@ -354,6 +354,7 @@ TESTS=(
   delegation_on
   delegation_close_by_id
   self_serve
+  grant_key
   piece_verdict
   exec_combo
   exec_credential
