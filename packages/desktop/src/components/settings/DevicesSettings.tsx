@@ -215,6 +215,13 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   const hereId = local.kind === 'registered' ? local.operatorId : null;
   const here = list?.find((o) => o.id === hereId) ?? null;
   const others = list?.filter((o) => o.id !== here?.id) ?? [];
+  // 어느 것이 이 기기인지 아직 모르면 목록을 세우지 않고, 끝내 모르면 「다른 기기」라고 부르지 않는다 — 자기 기기를
+  // 남의 것으로 알고 지울 수 있다.
+  const hereChecking = localAvailable && local.kind === 'checking';
+  const hereUnknown = localAvailable && (local.kind === 'unknown' || (local.kind === 'registered' && local.operatorId === null));
+  /** 등록된 적 없는 것이 확실할 때만 묻지 않고 등록한다. 아니면 앞 등록이 바뀔 수 있어 먼저 묻는다. */
+  const askOrRegister = () => { if (local.kind === 'none') void registerHere(); else setConfirmingAgain(true); };
+  const registerFailed = !startFailed && (registerError !== null || (startupIssue?.kind === 'register' && !isRegistered));
   const assigned = (id: string) => agents?.filter((a) => !a.deleted && a.assignment?.operatorId === id) ?? null;
 
   const rowProps = (op: OperatorView) => ({
@@ -232,9 +239,9 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
           <Button testId="device-retry-start" disabled={busy} onClick={() => void retryStart()}>{t(busy ? 'devices.restarting' : 'devices.restart')}</Button>
         </ErrorBand>
       )}
-      {!startFailed && (registerError || (startupIssue?.kind === 'register' && local.kind !== 'registered')) && (
+      {registerFailed && (
         <ErrorBand testId="device-register-failed" title={t('devices.registerFailed')} note={registerError ?? startupIssue?.reason ?? ''}>
-          {canRegister && <Button testId="device-register-retry" disabled={busy} onClick={() => void registerHere()}>{t(busy ? 'devices.registering' : 'devices.again')}</Button>}
+          {canRegister && <Button testId="device-register-retry" disabled={busy || hereChecking} onClick={askOrRegister}>{t(busy ? 'devices.registering' : 'devices.retry')}</Button>}
         </ErrorBand>
       )}
       {done && done.kind !== 'kept' && (
@@ -252,9 +259,9 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
             : here ? (
               <DeviceRow key={here.id} {...rowProps(here)} isHere extraItems={canRegister ? [againItem] : []} />
             ) : local.kind === 'registered' ? (
-              // 등록 기록은 있는데 목록에서 못 찾았다(목록을 못 읽었거나 지워졌다) — 이름을 지어내지 않는다.
-              <SettingRow label={t('devices.registeredUnknown')} note={operators === null ? t('devices.loading') : t('devices.registeredUnknownNote')}>
-                {canRegister && operators !== null && <Button testId="device-register-again" disabled={busy} onClick={() => setConfirmingAgain(true)}>{t('devices.again.open')}</Button>}
+              // 등록 기록은 있는데 목록에 없다 — 이름을 지어내지 않는다. 목록을 못 읽은 것이면 빠졌다고 말하지도, 다시 등록을 권하지도 않는다.
+              <SettingRow label={t('devices.registeredUnknown')} note={t(operators === null ? 'devices.loading' : operators === 'error' ? 'devices.registeredUnread' : 'devices.registeredUnknownNote')}>
+                {canRegister && list && <Button testId="device-register-again" disabled={busy} onClick={() => setConfirmingAgain(true)}>{t('devices.again.open')}</Button>}
               </SettingRow>
             ) : local.kind === 'checking' ? <SettingRow label={t('devices.checking')} />
               : (
@@ -262,12 +269,12 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
                   label={t(local.kind === 'none' ? 'devices.notRegistered' : 'devices.unknown')}
                   note={[
                     local.kind === 'unknown' ? local.reason : null,
-                    canRegister ? t('devices.notRegisteredNote') : me?.role === 'guest' ? t('devices.guestNote') : t('devices.noCapNote'),
-                  ].filter(Boolean).join(' · ')}
+                    canRegister ? (startFailed ? null : t('devices.notRegisteredNote')) : me?.role === 'guest' ? t('devices.guestNote') : t('devices.noCapNote'),
+                  ].filter(Boolean).join(' · ') || undefined}
                 >
-                  {/* 시작하지 못했으면 등록도 같은 까닭으로 실패한다 — 위의 [다시 시작]만 둔다. */}
-                  {canRegister && !startFailed && (
-                    <Button variant="solid" testId="device-register" disabled={busy} onClick={() => void registerHere()}>
+                  {/* 시작·등록이 실패했으면 위 띠의 단추만 둔다 — 같은 일을 하는 단추가 둘이 되지 않게. */}
+                  {canRegister && !startFailed && !registerFailed && (
+                    <Button variant="solid" testId="device-register" disabled={busy} onClick={askOrRegister}>
                       {t(busy ? 'devices.registering' : 'devices.register')}
                     </Button>
                   )}
@@ -277,16 +284,16 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
         <ThisDeviceRows />
       </SettingBox>
 
-      {operators === null && <p className="text-fg-muted" data-testid="devices-loading">{t('devices.loading')}</p>}
+      {(operators === null || (list && hereChecking)) && <p className="text-fg-muted" data-testid="devices-loading">{t('devices.loading')}</p>}
       {operators === 'error' && (
         <ErrorBand testId="devices-failed" title={t('devices.listFailed')} note={t('devices.listFailedNote')}>
           <Button onClick={() => { setOperators(null); reload(); }}>{t('devices.retry')}</Button>
         </ErrorBand>
       )}
-      {list && (
+      {list && !hereChecking && (
         <SettingBox
-          title={others.length > 0 ? `${t(seesAll ? 'devices.others' : 'devices.myOthers')} ${others.length}` : undefined}
-          hint={`${t('devices.hint')} ${t(seesAll ? 'devices.hintAll' : 'devices.hintMine')}`}
+          title={others.length > 0 ? `${t(hereUnknown ? 'devices.registeredList' : seesAll ? 'devices.others' : 'devices.myOthers')} ${others.length}` : undefined}
+          hint={`${hereUnknown && others.length > 0 ? `${t('devices.maybeHere')} ` : ''}${t('devices.hint')} ${t(seesAll ? 'devices.hintAll' : 'devices.hintMine')}`}
         >
           {others.length === 0
             ? <p className="px-3.5 py-3 text-fg-muted" data-testid="devices-none">{t('devices.none')}</p>
@@ -296,13 +303,14 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
 
       {confirmingAgain && (
         <ConfirmDialog
-          title={t('devices.again.title')}
+          title={t(isRegistered ? 'devices.again.title' : 'devices.register.title')}
           detail={(() => {
+            if (!isRegistered) return t('devices.register.body');
             const n = here ? assigned(here.id)?.length : undefined;
             return n === undefined ? t('devices.again.body') : t('devices.again.bodyCount', { n });
           })()}
           detailKind="note"
-          confirmLabel={t(busy ? 'devices.registering' : 'devices.again')}
+          confirmLabel={t(busy ? 'devices.registering' : isRegistered ? 'devices.again' : 'devices.register')}
           cancelLabel={t('devices.cancel')}
           busy={busy}
           onConfirm={() => void registerHere()}
@@ -457,7 +465,7 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
             {agents && disk && ' · '}
             {disk && (disk.level === 'ok' ? diskText : (
               <span data-testid={`operator-disk-${op.id}`} data-level={disk.level}>
-                <Mark kind="attention">{diskText}</Mark> {t(disk.level === 'low' ? 'devices.diskLow' : 'devices.diskTight')}
+                <Mark kind="attention">{diskText}</Mark> {t(disk.level === 'low' ? 'devices.diskLow' : 'devices.diskTight')} {t(isHere ? 'devices.diskFreeHere' : 'devices.diskFreeThere')}
               </span>
             ))}
           </div>
@@ -637,6 +645,7 @@ function DeviceDetail({ op, caps, agents, seesAll, isHere, lines, onRemoveLine, 
       )}
       <h4 className={head}>{t('devices.hostname')}</h4>
       <p className="text-fg-muted"><span data-testid={`operator-hostname-${op.id}`}>{op.name}</span> — {t('devices.hostnameNote')}</p>
+      {isHere && <p className="mt-2 text-meta text-fg-muted" data-testid="device-remove-elsewhere">{t('devices.removeElsewhere')}</p>}
     </div>
   );
 }

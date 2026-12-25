@@ -144,6 +144,20 @@ describe('작업 폴더 정리 화면', () => {
     fireEvent.click(screen.getByTestId('cleanup-unowned-select-all'));
     expect(screen.getByTestId('cleanup-unowned-list-selected').textContent).toBe('고른 0개 지울 예정에 넣기');
   });
+  it('전체 선택은 접힌 줄까지 펴고, 묶음을 다녀와도 고른 줄이 숨지 않는다', async () => {
+    const ledger: CleanupLedger = { ...LEDGER, items: [...LEDGER.items.filter((i) => i.state !== 'unowned'),
+      ...Array.from({ length: 27 }, (_, i) => item({ path: `/tmp/o${i}`, thread: null, state: 'unowned', pr: null, branch: null }))] };
+    (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: vi.fn(async () => ({ settings: { enabled: true, graceDays: 7 }, ledger, running: false })) };
+    render(<WorkspaceCleanupPanel now={NOW} />);
+    await openList('unowned');
+    expect(screen.getAllByTestId('cleanup-unowned')).toHaveLength(20);
+    fireEvent.click(screen.getByTestId('cleanup-unowned-select-all'));
+    expect(screen.getAllByTestId('cleanup-unowned')).toHaveLength(27);
+    expect(screen.queryByTestId('cleanup-more')).toBeNull();
+    await openList('kept'); await openList('unowned');
+    expect(screen.getAllByTestId('cleanup-unowned')).toHaveLength(27);
+  });
+
   it('지금 정리: 확인 창에 개수·용량, 확인하면 삭제 예정인 것만 deleteNow 로 하나씩 → 「지움 n · 막힘 m」, 주인 모름·보존은 안 보낸다', async () => {
     let ledger: CleanupLedger = { ...LEDGER, items: [...LEDGER.items, item({ path: '/wt/b', thread: T('r-b') })] };
     const invoke = vi.fn(async (cmd: string, args?: { path?: string; action?: string }) => {

@@ -154,7 +154,9 @@ export function WorkspaceCleanupPanel({ onGoToThread, onWarnCount, now: nowProp 
   };
   const buckets = (Object.keys(sizes) as Bucket[]).filter((b) => sizes[b] > 0);
   const bucket = chosen && buckets.includes(chosen) ? chosen : buckets[0] ?? null;
-  const shown = <T,>(rows: T[]): T[] => (showAll ? rows : rows.slice(0, ROWS_SHOWN));
+  // 고른 줄은 언제나 보인다 — 접힌 줄이 골라져 있으면 무엇을 지울 예정에 넣는지 모른 채 누르게 된다.
+  const expanded = showAll || (bucket === 'unowned' && (model?.unowned.slice(ROWS_SHOWN).some((u) => selected.has(u.path)) ?? false));
+  const shown = <T,>(rows: T[]): T[] => (expanded ? rows : rows.slice(0, ROWS_SHOWN));
   const shownRows = shown(bucket === 'stuck' ? stuckRows : bucket === 'due' ? dueRows : bucket === 'kept' ? model?.kept ?? [] : []);
   const shownEvents = bucket === 'recent' ? shown(model?.events ?? []) : [];
 
@@ -383,7 +385,7 @@ export function WorkspaceCleanupPanel({ onGoToThread, onWarnCount, now: nowProp 
               <label className="flex items-center gap-2 text-fg">
                 <input type="checkbox" className="accent-accent" data-testid="cleanup-unowned-select-all" checked={allPicked}
                   ref={(el) => { if (el) el.indeterminate = picked.length > 0 && !allPicked; }}
-                  disabled={busy} onChange={() => setSelected(allPicked ? new Set() : new Set(unownedPaths))} />
+                  disabled={busy} onChange={() => { setShowAll(true); setSelected(allPicked ? new Set() : new Set(unownedPaths)); }} />
                 {t('cleanup.select.all')}
               </label>
               <button type="button" className={ROW_BUTTON} disabled={busy || !me || picked.length === 0} data-testid="cleanup-unowned-list-selected"
@@ -425,7 +427,7 @@ export function WorkspaceCleanupPanel({ onGoToThread, onWarnCount, now: nowProp 
               {e.bytes !== null && <span className="text-meta text-fg-muted"> {formatBytes(e.bytes)}</span>}
             </p>
           ))}
-          {!showAll && sizes[bucket] > ROWS_SHOWN && (
+          {!expanded && sizes[bucket] > ROWS_SHOWN && (
             <button type="button" data-testid="cleanup-more" className="w-full px-3.5 py-2.5 text-left text-link hover:bg-surface-hover" onClick={() => setShowAll(true)}>
               {t('cleanup.more', { n: sizes[bucket] - ROWS_SHOWN })}
             </button>

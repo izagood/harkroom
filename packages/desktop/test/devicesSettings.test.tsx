@@ -225,6 +225,59 @@ describe('이 기기', () => {
     expect(screen.getByTestId('this-device').textContent).toContain('socket closed');
   });
 
+  it('확인하는 동안에는 다른 기기 목록을 세우지 않는다 — 이 기기가 남의 것으로 보이지 않게', async () => {
+    (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: () => new Promise(() => {}), metadata: { currentWindow: { label: 'main' } } };
+    const c = fakeController([op('op-7', 'this-mac')]);
+    render(<DevicesSettings />);
+    await waitFor(() => expect(c.operators).toHaveBeenCalled());
+    expect((await screen.findByTestId('devices-loading')).textContent).toBe('읽는 중…');
+    expect(screen.queryByTestId('device-op-7')).toBeNull();
+  });
+
+  it('등록 여부를 모르면 「등록된 기기」라고 부르고, 등록은 먼저 묻는다', async () => {
+    const invoke = tauri(new Error('socket closed'));
+    fakeController([op('op-7', 'this-mac')]);
+    render(<DevicesSettings />);
+    await screen.findByTestId('device-op-7');
+    expect(document.body.textContent).toContain('등록된 기기 1');
+    expect(document.body.textContent).toContain('이 기기가 이 안에 있을 수 있다');
+    expect(document.body.textContent).not.toContain('다른 기기 1');
+    fireEvent.click(screen.getByTestId('device-register'));
+    expect(screen.getByRole('dialog').textContent).toContain('이미 등록된 기기면');
+    expect(invoke.mock.calls.map((c) => c[0])).not.toContain('operator_register');
+    fireEvent.click(screen.getByTestId('confirm-ok'));
+    await waitFor(() => expect(invoke.mock.calls.map((c) => c[0])).toContain('operator_register'));
+  });
+
+  it('목록을 못 읽었으면 이 기기가 빠졌다고 하지 않고 다시 등록을 권하지 않는다', async () => {
+    tauri(true);
+    const c = fakeController();
+    c.operators.mockRejectedValue(new Error('500'));
+    render(<DevicesSettings />);
+    await screen.findByTestId('devices-failed');
+    await waitFor(() => expect(screen.getByTestId('this-device').textContent).toContain('기기 목록을 읽지 못해'));
+    expect(screen.queryByTestId('device-register-again')).toBeNull();
+  });
+
+  it('등록에 실패한 띠가 있으면 등록 단추는 띠의 [다시 시도] 하나다', async () => {
+    tauri(false);
+    useAppStore.getState().set({ operatorStartupIssue: { kind: 'register', reason: '403' } });
+    fakeController();
+    render(<DevicesSettings />);
+    await waitFor(() => expect(screen.getByTestId('this-device').dataset.state).toBe('none'));
+    expect(screen.getByTestId('device-register-retry').textContent).toBe('다시 시도');
+    expect(screen.queryByTestId('device-register')).toBeNull();
+  });
+
+  it('디스크가 모자라면 다른 기기는 그 컴퓨터에서 비우라고 한다', async () => {
+    tauri(true);
+    const status = { disk: { freeBytes: 1024 ** 3, totalBytes: 500 * 1024 ** 3 } } as unknown as OperatorView['status'];
+    fakeController([op('op-7', 'this-mac', { online: true, status }), op('op-2', 'other', { online: true, status })]);
+    render(<DevicesSettings />);
+    await waitFor(() => expect(within(screen.getByTestId('this-device')).getByTestId('operator-disk-op-7').textContent).toContain('「폴더 정리」에서 끝난 일의'));
+    expect(screen.getByTestId('operator-disk-op-2').textContent).toContain('그 컴퓨터의 하크룸에서');
+  });
+
   it('시작하지 못했으면 사유와 [다시 시작]만 — 등록 단추는 없다', async () => {
     tauri(false);
     useAppStore.getState().set({ operatorStartupIssue: { kind: 'start', reason: 'node 를 못 찾았다' } });
