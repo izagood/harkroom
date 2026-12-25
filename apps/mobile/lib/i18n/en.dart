@@ -647,6 +647,48 @@ class StringsEn implements Strings {
   @override
   String get agentsMine => 'Mine';
   @override
+  String get requestedTag => 'You asked';
+  @override
+  String get requestedMine => 'You asked for this';
+  @override
+  String get requestedWorking => 'Working';
+  @override
+  String get requestedMixed => 'Running together with someone else’s request, so it can’t be stopped separately right now';
+  @override
+  String get requestedStop => 'Stop';
+  @override
+  String get requestedKeep => 'Keep running';
+  @override
+  String get requestedConfirmMine => 'This stops only what you asked for in this thread, including its scheduled follow-ups.';
+  @override
+  String get requestedConfirmOthers => 'Work requested by the agent’s owner or anyone else keeps running. Work already handed to other agents may run to the end.';
+  @override
+  String get requestedStopping => 'Stopping…';
+  @override
+  String get requestedLate => 'Not stopped yet. The request was sent.';
+  @override
+  String get requestedStopAgain => 'Stop again';
+  @override
+  String get requestedStopped => 'Stopped. Work requested by others keeps running.';
+  @override
+  String get requestedEnded => 'It had already finished.';
+  @override
+  String get requestedOffline => 'Couldn’t stop it. The device running this agent is not connected.';
+  @override
+  String get requestedOutdated => 'The app on the device running this agent is too old to stop work. The owner needs to update it.';
+  @override
+  String get requestedDenied => 'You can’t stop this right now. The agent’s owner can.';
+  @override
+  String get requestedUnsent => 'Couldn’t send the stop request.';
+  @override
+  String get requestedRetry => 'Try again';
+  @override
+  String requestedMinutes(String n) => '$n min';
+  @override
+  String requestedMore(String n) => 'Show $n more';
+  @override
+  String requestedConfirmTitle(String name) => 'Stop what you asked @$name to do?';
+  @override
   String get dmsEmpty => 'No direct messages yet.';
   @override
   String get sectionStarred => 'Starred';

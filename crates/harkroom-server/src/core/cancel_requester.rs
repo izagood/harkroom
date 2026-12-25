@@ -12,6 +12,7 @@
 use super::relay::Session;
 use serde_json::Value;
 use sqlx::PgPool;
+use std::collections::HashMap;
 
 /// 감사 줄의 `detail.via` — 이 길로 멈춘 줄. 턴 끝 판정은 이 줄을 멈춘 사람이 시킨 턴에만 취소로 읽는다.
 pub const VIA: &str = "requester";
@@ -55,19 +56,41 @@ pub fn leases_allow(live: i64, mine: i64, sessions: usize) -> bool {
     live > 0 && live == mine && sessions as i64 <= live
 }
 
-/// `me` 가 이 세션의 턴을 시킨 본인인가. `peers` 는 그 에이전트의 도는 세션 전부(이 세션 포함).
-pub async fn is_requester(
+/// 이 세션과 `me` 의 사이. 멈추기 문과 화면 목록이 같은 판정을 쓴다([`standing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// 내가 시킨 턴인지 알 수 없거나 아니다.
+    No,
+    /// 내가 시킨 턴이 그 자리에서 돌지만 다른 턴과 가를 수 없다 — 멈추기는 거절한다.
+    Mixed,
+    /// 내가 시킨 턴이다 — 멈출 수 있다.
+    Mine,
+}
+
+/// 임대로 하는 판정(순수) — `after` 는 세션이 가장 이른 임대보다 앞서지 않는가.
+pub fn standing_of(live: i64, mine: i64, sessions: usize, after: bool) -> Standing {
+    if !after || mine <= 0 {
+        Standing::No
+    } else if leases_allow(live, mine, sessions) {
+        Standing::Mine
+    } else {
+        Standing::Mixed
+    }
+}
+
+/// `peers` 는 그 에이전트의 도는 세션 전부(이 세션 포함).
+pub async fn standing(
     pool: &PgPool,
     me: &str,
     session: &Session,
     peers: &[Session],
-) -> Result<bool, sqlx::Error> {
+) -> Result<Standing, sqlx::Error> {
     let Some(at) = place(session) else {
-        return Ok(false);
+        return Ok(Standing::No);
     };
     // 러너가 적은 값이다. 없거나 꼴이 틀리면 임대와 앞뒤를 가릴 수 없다.
     let Some(started) = super::relay_live::iso_instant(field(session, "startedAt")) else {
-        return Ok(false);
+        return Ok(Standing::No);
     };
     let sessions = peers.iter().filter(|s| place(s) == Some(at)).count();
     let (live, mine, after): (i64, i64, bool) = sqlx::query_as(LEASES_SQL)
@@ -78,7 +101,54 @@ pub async fn is_requester(
         .bind(started)
         .fetch_one(pool)
         .await?;
-    Ok(after && leases_allow(live, mine, sessions))
+    Ok(standing_of(live, mine, sessions, after))
+}
+
+/// `me` 가 이 세션의 턴을 시킨 본인인가.
+pub async fn is_requester(
+    pool: &PgPool,
+    me: &str,
+    session: &Session,
+    peers: &[Session],
+) -> Result<bool, sqlx::Error> {
+    Ok(standing(pool, me, session, peers).await? == Standing::Mine)
+}
+
+/// `$1` 이 시킨 살아 있는 임대의 자리(에이전트, 채널, 스레드) — 목록이 세션마다 묻지 않게 먼저 거른다.
+pub const PLACES_SQL: &str = "select distinct agent_id::text, channel_id::text, thread_root_id::text \
+       from secret_turn_lease \
+      where $1::uuid = principal_account_id and thread_root_id is not null \
+        and ended_at is null and expires_at > now()";
+
+/// `candidates`(남의 에이전트의 보이는 세션) 가운데 내가 시킨 것 — 세션 id → 멈출 수 있는가. `all` 은 도는 세션 전부다.
+pub async fn requested(
+    pool: &PgPool,
+    me: &str,
+    candidates: &[&Session],
+    all: &[Session],
+) -> Result<HashMap<String, bool>, sqlx::Error> {
+    let mut out = HashMap::new();
+    if !candidates.iter().any(|s| place(s).is_some()) {
+        return Ok(out);
+    }
+    let places: Vec<(String, String, String)> =
+        sqlx::query_as(PLACES_SQL).bind(me).fetch_all(pool).await?;
+    for s in candidates {
+        let Some(at) = place(s) else { continue };
+        if !places
+            .iter()
+            .any(|p| (p.0.as_str(), p.1.as_str(), p.2.as_str()) == at)
+        {
+            continue;
+        }
+        match standing(pool, me, s, all).await? {
+            Standing::No => {}
+            v => {
+                out.insert(field(s, "sessionId").to_owned(), v == Standing::Mine);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// 위임 `ids` 가운데 `who` 가 시킨 것만 남긴다(순서 유지).
@@ -111,6 +181,20 @@ mod tests {
         assert!(!leases_allow(1, 0, 1), "남이 시켰거나 빈 임대");
         assert!(!leases_allow(2, 1, 1), "섞이면 어느 세션인지 모른다");
         assert!(!leases_allow(1, 1, 2), "임대를 모르는 세션이 섞였다");
+    }
+
+    #[test]
+    fn the_list_and_the_door_share_one_judgement() {
+        assert_eq!(standing_of(1, 1, 1, true), Standing::Mine);
+        assert_eq!(standing_of(2, 1, 2, true), Standing::Mixed);
+        assert_eq!(standing_of(1, 1, 2, true), Standing::Mixed);
+        assert_eq!(standing_of(1, 0, 1, true), Standing::No);
+        assert_eq!(standing_of(0, 0, 1, true), Standing::No);
+        assert_eq!(
+            standing_of(1, 1, 1, false),
+            Standing::No,
+            "임대보다 먼저 시작했다"
+        );
     }
 
     #[test]

@@ -254,6 +254,11 @@ class ApiClient {
           .map(AgentActivity.fromJson)
           .toList(growable: false);
 
+  /// 내가 시킨 턴 하나를 멈추게 한다. 202 는 접수일 뿐이고, 끝은 목록에서 사라지는 것으로 안다.
+  Future<void> stopAgentSession(String sessionId) async {
+    await _send('POST', '/agent-sessions/${Uri.encodeComponent(sessionId)}/cancel');
+  }
+
   /// 앞으로 올 에이전트 깨움들(같은 범위).
   Future<List<AgentWake>> agentWakes() async =>
       _list(_obj(await _send('GET', '/agent-wakes?scope=visible'))['wakes'])

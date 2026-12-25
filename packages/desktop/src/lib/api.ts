@@ -1,4 +1,5 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from './memoryCleanupSettings';
+import type { AgentActivityView as VisibleTurn } from '@harkroom/shared';
 import type { AgentActivityView, AgentStateView } from './agentStates';
 import type {
   AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
@@ -709,6 +710,15 @@ export class ApiClient {
    */
   async agentSessions(): Promise<AgentSessionView[]> {
     const res = await this.req<{ sessions: AgentSessionView[] }>('GET', '/agent-sessions');
+    return res.sessions;
+  }
+
+  /**
+   * 볼 수 있는 채널에서 도는 턴 전부 — 남의 에이전트 것도 온다. 내가 시킨 턴에는 `requested`·`canStop` 이 실린다
+   * (작성창 위 「내가 시킨 일」 줄의 재료). 칸을 모르는 옛 서버면 그 줄이 안 설 뿐이다.
+   */
+  async visibleTurns(): Promise<VisibleTurn[]> {
+    const res = await this.req<{ sessions: VisibleTurn[] }>('GET', '/agent-sessions?scope=visible');
     return res.sessions;
   }
 

@@ -23,6 +23,7 @@ import 'mention_button.dart';
 import 'message_feed.dart';
 import 'message_list_screen.dart';
 import 'message_tile.dart';
+import 'requested_turns.dart';
 import 'search_screen.dart';
 import 'thread_plan_sheet.dart';
 import 'attachments.dart';
@@ -744,6 +745,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
               ],
               ),
             ),
+            RequestedTurns(rootId: widget.rootId),
             // **스레드의 작성칸은 자기 키를 쓴다** — 채널에서 고른 사진이 답글에
             // 딸려 가지 않게.
             // 스레드 화면에도 `@` 후보 줄을 둔다 — 없던 동안 스레드 안에서는 모델을 고를 길이 없었다.

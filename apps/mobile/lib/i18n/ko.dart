@@ -651,6 +651,48 @@ class StringsKo implements Strings {
   @override
   String get agentsMine => '내 것';
   @override
+  String get requestedTag => '내가 시킴';
+  @override
+  String get requestedMine => '내가 시킨 일';
+  @override
+  String get requestedWorking => '작업 중';
+  @override
+  String get requestedMixed => '다른 사람이 시킨 일과 함께 돌고 있어 지금은 따로 멈출 수 없다';
+  @override
+  String get requestedStop => '멈추기';
+  @override
+  String get requestedKeep => '그대로 두기';
+  @override
+  String get requestedConfirmMine => '이 스레드에서 내가 시킨 일만 멈춘다. 내가 시켜서 걸린 예약도 함께 멈춘다.';
+  @override
+  String get requestedConfirmOthers => '에이전트 소유자나 다른 사람이 시킨 일은 계속된다. 다른 에이전트에게 이미 넘긴 일은 끝까지 돌 수 있다.';
+  @override
+  String get requestedStopping => '멈추는 중…';
+  @override
+  String get requestedLate => '아직 멈추지 않았다. 멈추라는 말은 전했다.';
+  @override
+  String get requestedStopAgain => '다시 멈추기';
+  @override
+  String get requestedStopped => '멈췄다. 다른 사람이 시킨 일은 계속된다.';
+  @override
+  String get requestedEnded => '멈추기 전에 이미 끝났다.';
+  @override
+  String get requestedOffline => '에이전트가 도는 기기가 연결돼 있지 않아 멈추지 못했다.';
+  @override
+  String get requestedOutdated => '에이전트가 도는 기기의 앱이 옛 판이라 멈출 수 없다. 소유자가 앱을 업데이트해야 한다.';
+  @override
+  String get requestedDenied => '지금은 이 일을 멈출 수 없다. 에이전트 소유자는 멈출 수 있다.';
+  @override
+  String get requestedUnsent => '멈추라는 말을 전하지 못했다.';
+  @override
+  String get requestedRetry => '다시 시도';
+  @override
+  String requestedMinutes(String n) => '$n분째';
+  @override
+  String requestedMore(String n) => '$n개 더 보기';
+  @override
+  String requestedConfirmTitle(String name) => '@$name에게 시킨 일을 멈출까?';
+  @override
   String get dmsEmpty => '아직 DM 이 없다.';
   @override
   String get sectionStarred => '즐겨찾기';

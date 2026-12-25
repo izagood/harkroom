@@ -13,6 +13,7 @@
 library;
 
 
+import 'dart:async' show StreamController;
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 
@@ -1341,6 +1342,10 @@ class AppState extends ChangeNotifier {
         final rootId = event['rootId'];
         if (channelId is! String || rootId is! String) return;
         _applyThreadStatus(channelId, rootId, ThreadStatusMark.fromJson(event['statusReaction']));
+      case 'thread.turns.changed':
+        // 값 없는 신호다. 그 스레드를 보고 있는 화면(「내가 시킨 일」 줄)만 다시 읽는다.
+        final rootId = event['rootId'];
+        if (rootId is String) _threadTurns.add(rootId);
       case 'thread.plan.changed':
         // 계획판. 칩은 이벤트 값 그대로(청중 기준). 판은 여기서 받지 않는다 — 루트 행 rev 가 바뀌면 띠가 받는다(데스크톱 R1).
         final channelId = event['channelId'];
@@ -1720,6 +1725,29 @@ class AppState extends ChangeNotifier {
   final List<AgentActivity> agentActivity = [];
   final List<AgentWake> agentWakes = [];
   LoadState agentsLoad = LoadState.loading;
+
+  final _threadTurns = StreamController<String>.broadcast();
+
+  /// 도는 턴이 생기거나 사라진 스레드의 뿌리 id.
+  Stream<String> get threadTurnsChanged => _threadTurns.stream;
+
+  /// 볼 수 있는 채널에서 도는 턴 전부. 못 읽으면 null — 「없다」와 가른다.
+  Future<List<AgentActivity>?> visibleTurns() async {
+    final gen = _generation;
+    try {
+      final got = await _api?.agentActivity();
+      return gen == _generation ? got : null;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// 내가 시킨 턴을 멈추게 한다. 실패는 그대로 던진다 — 까닭은 줄이 말한다.
+  Future<void> stopRequestedTurn(String sessionId) async {
+    final api = _api;
+    if (api == null) throw NetworkError('not connected');
+    await api.stopAgentSession(sessionId);
+  }
 
   /// 에이전트 탭을 채운다. 소켓이 알려 주지 않으므로 **탭을 열 때와 당겨 새로 고칠 때** 읽는다.
   Future<void> loadAgents() async {
@@ -3191,6 +3219,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _ws?.close();
     _api?.close();
+    _threadTurns.close();
     super.dispose();
   }
 }

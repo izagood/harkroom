@@ -268,6 +268,22 @@ impl Env {
             .as_u16()
     }
 
+    /// `GET /agent-sessions?scope=visible` 의 줄 — 이 시험의 에이전트 것만.
+    async fn seen(&self, me: &Account) -> Vec<Value> {
+        let mut r = Self::req(me);
+        *r.uri_mut() = "/agent-sessions?scope=visible".parse().unwrap();
+        let res = relay_routes::list(State(self.core.clone()), r).await;
+        assert_eq!(res.status().as_u16(), 200);
+        let b = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        let rows = v["sessions"].as_array().unwrap().iter();
+        rows.filter(|x| x["agentAccountId"] == self.agent.as_str())
+            .cloned()
+            .collect()
+    }
+
     fn stops(&self) -> usize {
         cancels(&self.frames)
     }
@@ -467,6 +483,43 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
         e.wake(r, Some(&owner)).await,
         e.wake(r, None).await,
     ];
+
+    // ── 목록 ── 내가 시킨 턴에만 표지가 서고, 문이 통과시킬 때만 세션 id 가 실린다.
+    let rows = e.seen(&ask).await;
+    assert_eq!(rows.len(), 11);
+    let at_root = &roots;
+    let in_root = |i: usize| {
+        rows.iter()
+            .filter(move |r| r["threadRootId"] == at_root[i].as_str())
+    };
+    for r in &rows {
+        assert_eq!(r["owned"], json!(false));
+        assert_eq!(r.get("sessionId").is_some(), r["canStop"] == json!(true));
+        assert!(r.get("workId").is_none());
+    }
+    for (i, sid) in [(0, "s1"), (8, "s9"), (9, "s10")] {
+        let r = in_root(i).next().unwrap();
+        assert_eq!(
+            (&r["requested"], &r["sessionId"]),
+            (&json!(true), &json!(sid))
+        );
+    }
+    for i in [2, 4] {
+        assert!(in_root(i).all(|r| r["requested"] == json!(true) && r["canStop"] == json!(false)));
+    }
+    for i in [1, 3, 5, 6, 7] {
+        assert!(in_root(i).all(|r| r.get("requested").is_none() && r.get("canStop").is_none()));
+    }
+    for r in e.seen(&oth).await {
+        assert!(r.get("requested").is_none() && r.get("sessionId").is_none());
+    }
+    // 소유자·admin 의 줄에는 표지가 서지 않는다.
+    for me in [&own, &adm] {
+        for r in e.seen(me).await {
+            assert!(r["owned"] == json!(true) && r.get("requested").is_none());
+            assert!(r.get("sessionId").is_some());
+        }
+    }
 
     // ── 거절 ──
     assert_eq!(e.cancel(&oth, "s1").await, 403, "다른 사람");
