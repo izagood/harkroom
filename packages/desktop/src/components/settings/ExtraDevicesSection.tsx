@@ -343,7 +343,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
           <div className="mt-1.5 flex flex-col gap-1">
             {choices.map((c, i) => (
               <label key={c.id} className="flex min-w-0 items-center gap-2 text-fg">
-                <input ref={i === 0 ? firstLineRef : undefined} type="radio" name={`device-line-${agentId}`} className="accent-accent" value={c.id}
+                <input ref={i === 0 ? firstLineRef : undefined} type="radio" name={`device-line-${agentId}`} className="app-radio" value={c.id}
                   checked={line === c.id} disabled={off} onChange={() => setLine(c.id)} />
                 <span className="min-w-0 [overflow-wrap:anywhere]">{c.name}</span>
               </label>

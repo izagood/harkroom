@@ -41,10 +41,11 @@ function RowState({ value, disabled }: { value: AgentStateView; disabled: boolea
   const label = value.state === 'working' && value.liveTurns > 1
     ? t('agents.list.workingOn', { count: value.liveTurns })
     : t(value.reason === 'disconnected' ? 'agents.detail.disconnected' : STATE_LABEL[value.state]);
+  const fixText = fix && !resting ? [t(FIX_SHORT[fix.code] ?? 'agents.fix.other')] : [];
   const parts = [
-    // 연결은 되는데 고칠 것이 있으면 고칠 것이 먼저다.
-    ...(value.state === 'ready' && fix ? [] : [label]),
-    ...(fix && !resting ? [t(FIX_SHORT[fix.code] ?? 'agents.fix.other')] : []),
+    // 연결은 되는데 고칠 것이 있으면 고칠 것만 적는다. 일하는 중인데 새 일이 막혔으면 `✗` 가 막힌 까닭에 붙게 그것을 앞에 둔다.
+    ...(value.state === 'ready' && fix ? fixText
+      : isBlocked(value) && value.state !== 'offline' ? [...fixText, label] : [label, ...fixText]),
     ...(resting && disabled ? [t('agents.list.disabled')] : []),
   ];
   const look = isBlocked(value) ? { mark: '✗', tone: 'text-warning' }

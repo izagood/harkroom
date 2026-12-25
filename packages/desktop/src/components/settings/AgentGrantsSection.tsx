@@ -577,7 +577,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
                 : 'border-border bg-surface';
               return (
                 <label key={k} className={`mt-1.5 flex items-start gap-2 rounded-row border px-2 py-1.5 ${box}`} data-testid={`agent-grants-kind-${k}`}>
-                  <input type="radio" name={`repo-kind-${agent.id}`} className={`mt-0.5 ${k === 'merge' ? 'accent-warning' : 'accent-accent'}`}
+                  <input type="radio" name={`repo-kind-${agent.id}`} className="app-radio mt-0.5"
                     checked={on} onChange={() => setRepoKind(k)} aria-label={k === 'read' ? t('agents.grants.kind.read') : t('agents.grants.kind.merge')} />
                   <span>
                     <span className="font-semibold">{k === 'read' ? t('agents.grants.kind.read') : t('agents.grants.kind.merge')}</span>

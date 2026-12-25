@@ -600,3 +600,25 @@ button:disabled,
   clip-path: polygon(14% 44%, 0 59%, 39% 96%, 100% 20%, 85% 7%, 38% 66%);
 }
 .app-check:disabled { opacity: 0.5; }
+
+/* 동그란 고르기 단추. 체크 칸과 같은 까닭으로 직접 그린다 — 안 고르면 빈 동그라미, 고르면 파란 테두리에 가운데 점이다. */
+.app-radio {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--app-fg-muted);
+  border-radius: 50%;
+  background-color: transparent;
+}
+.app-radio:checked { border-color: var(--app-link); }
+.app-radio:checked::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--app-link);
+}
+.app-radio:disabled { opacity: 0.5; }

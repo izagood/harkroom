@@ -57,6 +57,11 @@ describe('AgentList', () => {
     expect(busy.textContent).toContain('●일하는 중');
   });
 
+  it('일하는 중인데 새 일이 막혔으면 막힌 까닭을 앞에 적는다', () => {
+    show([agent('a-busy')], [st('a-busy', 'working', { liveTurns: 1, attention: [{ code: 'no_connection' }] })]);
+    expect(screen.getByTestId('agent-card-a-busy').textContent).toContain('✗쓸 수 있는 AI 연결 없음 · 일하는 중');
+  });
+
   it('거르고, 이름으로 찾고, 없으면 없다고 말한다', () => {
     const { onPick } = show(agents, states);
     fireEvent.click(screen.getByTestId('agent-filter-working'));
