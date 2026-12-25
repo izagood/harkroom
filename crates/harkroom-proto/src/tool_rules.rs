@@ -56,8 +56,9 @@ pub(crate) static INTERPRETER_VERSIONED: LazyLock<Regex> = LazyLock::new(|| {
 static SHELL_SYNTAX: LazyLock<Regex> = LazyLock::new(|| re(r"[;&|`<>\n\r]|\$\(|\$\{"));
 static MCP_TOOL: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^mcp__[a-z0-9_-]+__[a-z0-9_-]+$"));
 static POS_FLAG: LazyLock<Regex> = LazyLock::new(|| re(r"^-[A-Za-z]$|^--[a-z-]+$"));
+/// `gh api` 의 쓰기 옵션. 값을 받는 다른 짧은 옵션의 값은 보지 않는다. TS `GH_WRITE_FLAG` 와 같은 식이다.
 static GH_WRITE_FLAG: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^(-X|--method)|^-[fF]|^--(field|raw-field|input)"));
+    LazyLock::new(|| re(r"^--(method|field|raw-field|input)|^-[^-=qHtp]*[XfF]"));
 static PROTECTED_REF: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)(^|[:+])(main|master|head)$|refs/heads/|^:"));
 static MAIN_PART: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(main|master|head)$"));
