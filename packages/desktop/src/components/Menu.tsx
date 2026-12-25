@@ -1,8 +1,10 @@
-import { Fragment, useState, useRef, useEffect, useCallback, useLayoutEffect, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { Fragment, useId, useState, useRef, useEffect, useCallback, useLayoutEffect, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useHostDocument, viewOf } from '../lib/hostDocument';
 
 export interface MenuItem {
   label: string;
+  /** 라벨 아래 흐린 한 줄. 접근성 이름에는 넣지 않고 설명으로 읽힌다. */
+  detail?: string;
   onSelect: () => void;
   disabled?: boolean;
   /**
@@ -178,6 +180,7 @@ const MENU_ITEM_FOCUS = 'outline-none focus-visible:outline-solid focus-visible:
 export function Menu({ renderTrigger, items, placement = 'top', openOnContextMenu = false, header, className = '' }: MenuProps) {
   // 새 창 안이면 그 창의 문서를 듣는다(`lib/hostDocument`).
   const hostDoc = useHostDocument();
+  const detailId = useId();
   const [open, setOpen] = useState(false);
   const [openAt, setOpenAt] = useState<MenuPosition | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -422,6 +425,7 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
             <button
               ref={(el) => { itemRefs.current[index] = el; }}
               role="menuitem"
+              aria-describedby={item.detail ? `${detailId}-${index}` : undefined}
               disabled={item.disabled}
               onClick={() => { if (!item.disabled) { item.onSelect(); close(); } }}
               onKeyDown={(e) => onMenuKeyDown(e, index)}
@@ -433,7 +437,10 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
                   : 'text-fg-muted hover:bg-surface-hover hover:text-fg'
               }`}
             >
-              <span className={item.checkable ? "before:invisible before:content-['✓_']" : undefined}>{item.label}</span>
+              <span className={item.checkable ? "before:invisible before:content-['✓_']" : undefined}>
+                {item.label}
+                {item.detail && <span id={`${detailId}-${index}`} aria-hidden="true" className="block max-w-72 text-meta text-fg-muted">{item.detail}</span>}
+              </span>
               {item.shortcut && (
                 <span aria-hidden="true" className="ml-auto text-meta text-fg-subtle">{item.shortcut}</span>
               )}

@@ -151,8 +151,8 @@ async function openCommunitySettingsInApp(handle: string) {
   expect(screen.getByTestId('me-row').textContent).toContain(handle);
   fireEvent.click(screen.getByTestId('me-row'));
   fireEvent.click(await screen.findByRole('menuitem', { name: '설정' }));
-  fireEvent.click(await screen.findByRole('button', { name: '커뮤니티 목록' }));
-  expect(await screen.findByRole('heading', { name: '커뮤니티 목록' })).toBeTruthy();
+  fireEvent.click(await screen.findByRole('button', { name: '참여한 커뮤니티' }));
+  expect(await screen.findByRole('heading', { name: '참여한 커뮤니티' })).toBeTruthy();
 }
 
 beforeEach(() => {
@@ -168,6 +168,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
 });
+
+/** [+ 커뮤니티 추가] 메뉴에서 한 줄을 고른다. */
+const pickAdd = (name: string) => {
+  fireEvent.click(screen.getByTestId('community-add-menu'));
+  fireEvent.click(screen.getByRole('menuitem', { name }));
+};
+/** 커뮤니티 줄의 ⋯ 메뉴에서 한 줄을 고른다. */
+const pickMore = (row: HTMLElement, name: string) => {
+  fireEvent.click(within(row).getByTestId(/^community-more-/));
+  fireEvent.click(within(row).getByRole('menuitem', { name }));
+};
 
 /** 전환 팝오버를 **고정으로** 연다(타일 클릭). */
 const openSwitcher = () => {
@@ -459,12 +470,12 @@ describe('커뮤니티 추가 (#165 결정 3)', () => {
     await openCommunitySettingsInApp('me-a');
     expect(wsSpy.count).toBe(1);
 
-    fireEvent.click(screen.getByRole('button', { name: '커뮤니티 추가' }));
+    pickAdd('다른 커뮤니티에 로그인');
     expect(await screen.findByText('다른 커뮤니티에 로그인')).toBeTruthy();
 
     // **설정 화면이 그대로 서 있다.** `phase` 를 `connect` 로 되돌렸다면 이 화면 자체가
     // 사라지고 접속 화면 하나만 남는다 — 그것이 이 이슈가 막는 결함이다.
-    expect(screen.getByRole('heading', { name: '커뮤니티 목록' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '참여한 커뮤니티' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '취소' }));
     await waitFor(() => expect(screen.queryByText('다른 커뮤니티에 로그인')).toBeNull());
@@ -506,8 +517,8 @@ describe('커뮤니티 추가 (#165 결정 3)', () => {
     storeSessions([{ accountId: 'acct-a', baseUrl: 'https://a.example', handle: 'me-a' }]);
     vi.stubGlobal('fetch', serverFetch());
 
-    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '커뮤니티 추가' }));
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
+    pickAdd('다른 커뮤니티에 로그인');
     fireEvent.change(screen.getByLabelText('서버 주소'), { target: { value: 'https://b.example' } });
     fireEvent.change(screen.getByLabelText('로그인 ID'), { target: { value: 'me-b' } });
     fireEvent.change(screen.getByLabelText('비밀번호'), { target: { value: 'pw123456' } });
@@ -536,8 +547,8 @@ describe('커뮤니티 추가 (#165 결정 3)', () => {
     storeSessions([{ accountId: 'acct-a', baseUrl: 'https://a.example', handle: 'me-a' }]);
     vi.stubGlobal('fetch', serverFetch());
 
-    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '커뮤니티 추가' }));
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
+    pickAdd('다른 커뮤니티에 로그인');
     // 같은 서버 = 같은 계정(acct-a) 이다.
     fireEvent.change(screen.getByLabelText('서버 주소'), { target: { value: 'https://a.example' } });
     fireEvent.change(screen.getByLabelText('로그인 ID'), { target: { value: 'me-a' } });
@@ -641,16 +652,15 @@ describe('커뮤니티 만들기 — 설정 › Communities', () => {
     await openCommunitySettingsInApp('me-a');
     expect(wsSpy.count).toBe(1);
 
-    // 「커뮤니티 추가」 옆에 「커뮤니티 만들기」가 선다.
-    const row = screen.getByTestId('community-create-row');
-    fireEvent.click(within(row).getByRole('button', { name: '커뮤니티 만들기' }));
-    const dialog = await screen.findByRole('dialog', { name: '커뮤니티 만들기' });
+    // [+ 커뮤니티 추가]를 누르면 로그인과 만들기가 함께 선다.
+    pickAdd('새 커뮤니티 만들기');
+    const dialog = await screen.findByRole('dialog', { name: '새 커뮤니티 만들기' });
     // 로그인 폼이 아니라 만들기 폼으로 바로 열린다. 빈 폼에서 돌아갈 「로그인」은 없다 — 나가는 길은 취소다.
     expect(within(dialog).getByLabelText('커뮤니티 만드는 서비스 주소')).toBeTruthy();
     expect(within(dialog).queryByLabelText('서버 주소')).toBeNull();
     expect(within(dialog).queryByRole('button', { name: '로그인으로 돌아가기' })).toBeNull();
     // 설정 화면은 그대로 서 있다(phase 를 connect 로 되돌리지 않았다).
-    expect(screen.getByRole('heading', { name: '커뮤니티 목록' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '참여한 커뮤니티' })).toBeTruthy();
 
     fillCreate(dialog);
     await claim(dialog);
@@ -678,16 +688,16 @@ describe('커뮤니티 만들기 — 설정 › Communities', () => {
     seed(a, 'me-a', true);
     vi.stubGlobal('fetch', createFetch({ recoveryKey: KEY }));
 
-    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} />);
-    fireEvent.click(within(screen.getByTestId('community-create-row')).getByRole('button', { name: '커뮤니티 만들기' }));
-    const dialog = await screen.findByRole('dialog', { name: '커뮤니티 만들기' });
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
+    pickAdd('새 커뮤니티 만들기');
+    const dialog = await screen.findByRole('dialog', { name: '새 커뮤니티 만들기' });
     fillCreate(dialog);
     expect((await within(dialog).findByTestId('recovery-key-value')).textContent).toBe(KEY);
 
     // 바깥(겹창 배경)을 누르고 Esc 를 쳐도 그대로다. 취소 버튼도 없다.
     fireEvent.click(dialog.parentElement!);
     fireEvent.keyDown(dialog, { key: 'Escape' });
-    expect(screen.getByRole('dialog', { name: '커뮤니티 만들기' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '새 커뮤니티 만들기' })).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: '취소' })).toBeNull();
 
     fireEvent.click(within(dialog).getByRole('checkbox'));
@@ -697,8 +707,8 @@ describe('커뮤니티 만들기 — 설정 › Communities', () => {
     fireEvent.keyDown(dialog, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-    fireEvent.click(within(screen.getByTestId('community-create-row')).getByRole('button', { name: '커뮤니티 만들기' }));
-    const again = await screen.findByRole('dialog', { name: '커뮤니티 만들기' });
+    pickAdd('새 커뮤니티 만들기');
+    const again = await screen.findByRole('dialog', { name: '새 커뮤니티 만들기' });
     expect(await within(again).findByText(NEW)).toBeTruthy();
     expect(await within(again).findByRole('button', { name: '관리자 계정 만들기' })).toBeTruthy();
     // 키는 다시 나오지 않는다(R1).
@@ -711,8 +721,8 @@ describe('커뮤니티 만들기 — 설정 › Communities', () => {
     pendingWorkspace.write({ gateUrl: GATE, jobId: 'job-n', claimToken: 'claim_n', url: NEW, name: 'new' });
     vi.stubGlobal('fetch', createFetch());
 
-    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '커뮤니티 추가' }));
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
+    pickAdd('다른 커뮤니티에 로그인');
     const dialog = await screen.findByRole('dialog', { name: '커뮤니티 추가' });
     expect(within(dialog).getByLabelText('서버 주소')).toBeTruthy();
     expect(within(dialog).queryByText(NEW)).toBeNull();
@@ -731,9 +741,9 @@ describe('커뮤니티 제거 (#165 결정 4)', () => {
       { accountId: 'acct-b', baseUrl: 'https://b.example', handle: 'me-b' },
     ]);
 
-    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} />);
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
     const row = screen.getByTestId(`community-row-${b.id}`);
-    fireEvent.click(within(row).getByRole('button', { name: '빼기' }));
+    pickMore(row, '이 기기에서 빼기…');
 
     // 확인 단계다 — 문구가 "이 기기에서만 빠진다" 를 말하고, 아직 아무것도 안 했다.
     expect(screen.getByText(/서버에는 그대로 남는다/)).toBeTruthy();
@@ -763,9 +773,9 @@ describe('커뮤니티 제거 (#165 결정 4)', () => {
     ]);
     expect(useCommunityRegistry.getState().activeId).toBe(a.id);
 
-    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} />);
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
     const row = screen.getByTestId(`community-row-${a.id}`);
-    fireEvent.click(within(row).getByRole('button', { name: '빼기' }));
+    pickMore(row, '이 기기에서 빼기…');
     fireEvent.click(screen.getByRole('button', { name: '이 기기에서 빼기' }));
 
     await waitFor(() => expect(useCommunityRegistry.getState().entries).toHaveLength(1));
@@ -780,12 +790,39 @@ describe('커뮤니티 제거 (#165 결정 4)', () => {
     await openCommunitySettingsInApp('me-a');
 
     const row = screen.getByTestId(`community-row-${useCommunityRegistry.getState().activeId}`);
-    fireEvent.click(within(row).getByRole('button', { name: '빼기' }));
+    pickMore(row, '이 기기에서 빼기…');
     fireEvent.click(screen.getByRole('button', { name: '이 기기에서 빼기' }));
 
     // 그때는 정말 세션이 없다 — 여기서만 `phase` 가 `connect` 로 돌아간다.
     expect(await screen.findByText('서버 주소')).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: '커뮤니티 목록' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '참여한 커뮤니티' })).toBeNull();
+  });
+});
+
+describe('커뮤니티 줄의 연결 상태 (설정 10판)', () => {
+  it('로그인이 끊긴 줄은 [다시 로그인]만 권하고, 누르면 그 커뮤니티로 옮긴 뒤 설정을 닫는다', async () => {
+    const { a, b } = await twoCommunities();
+    seed(a, 'me-a', true);
+    seed(b, 'me-b', false);
+    useCommunityRegistry.getState().setSignedOut(b.id, true);
+    const onLeave = vi.fn();
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={onLeave} />);
+
+    const row = screen.getByTestId(`community-row-${b.id}`);
+    expect(screen.getByTestId(`community-state-${b.id}`).textContent).toContain('로그인이 끊김');
+    expect(within(row).queryByRole('button', { name: '전환' })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: '다시 로그인' }));
+    await waitFor(() => expect(onLeave).toHaveBeenCalledTimes(1));
+    expect(useCommunityRegistry.getState().activeId).toBe(b.id);
+  });
+
+  it('끊긴 줄은 스스로 다시 붙는 중이라고 말한다 — 옆 줄로 새지 않는다', async () => {
+    const { a, b } = await twoCommunities();
+    seed(a, 'me-a', true);
+    seed(b, 'me-b', false);
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
+    expect(screen.getByTestId(`community-state-${a.id}`).textContent).toContain('연결됨');
+    expect(screen.getByTestId(`community-state-${b.id}`).textContent).toContain('스스로 다시 붙는 중');
   });
 });
 
@@ -799,9 +836,9 @@ describe('커뮤니티 표시 이름 (#165 결정 2)', () => {
       { accountId: 'acct-b', baseUrl: 'https://b.example', handle: 'me-b' },
     ]);
 
-    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} />);
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
     const row = screen.getByTestId(`community-row-${b.id}`);
-    fireEvent.click(within(row).getByRole('button', { name: '이름 바꾸기' }));
+    pickMore(row, '이름 바꾸기');
     fireEvent.change(screen.getByLabelText(/이 기기에서 보일 이름/), {
       target: { value: 'Work' },
     });
@@ -856,12 +893,12 @@ describe('커뮤니티 목록의 서버 버전 (#693)', () => {
       { accountId: 'acct-b', baseUrl: 'https://b.example', handle: 'me-b' },
     ]);
 
-    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} />);
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
     expect(within(screen.getByTestId(`community-version-${a.id}`)).getByText(`서버 v${__APP_VERSION__}`)).toBeTruthy();
     const rowB = screen.getByTestId(`community-row-${b.id}`);
     expect(within(rowB).getByTestId('server-version-incompatible')).toBeTruthy();
     // 커밋도 그 줄에 선다 — `git log` 로 따질 수 있는 유일한 값이다.
-    expect(within(rowB).getByText('빌드 bd06243')).toBeTruthy();
+    expect(within(rowB).getByTestId('server-version-incompatible').title).toContain('빌드 bd06243');
     // 그리고 **A 는 고장이 아니다** — 한 줄의 사정이 옆 줄로 새지 않는다.
     expect(within(screen.getByTestId(`community-row-${a.id}`)).queryByTestId('server-version-incompatible')).toBeNull();
   });
@@ -883,7 +920,7 @@ describe('커뮤니티 목록의 서버 버전 (#693)', () => {
       { accountId: 'acct-b', baseUrl: 'https://b.example', handle: 'me-b' },
     ]);
 
-    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} />);
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
     // A: 아직 안 물어봤다.
     expect(within(screen.getByTestId(`community-row-${a.id}`)).getByTestId('server-version-unknown')).toBeTruthy();
     // B: 물어봤고, 서버가 말하지 못했다.
