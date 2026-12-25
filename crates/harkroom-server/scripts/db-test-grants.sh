@@ -337,6 +337,7 @@ TESTS=(
   delegation_same_step
   delegation_thread
   principal_shadow
+  assign_principal
   delegation_shadow
   delegation_on
   delegation_close_by_id

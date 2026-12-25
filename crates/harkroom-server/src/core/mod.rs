@@ -45,6 +45,7 @@ pub mod ask_bundle_resolve;
 pub mod ask_reply_close;
 pub mod ask_step_wake;
 pub mod ask_sync;
+pub mod assign_principal;
 pub mod attachment_download;
 pub mod attachment_preview;
 pub mod attachment_store;
