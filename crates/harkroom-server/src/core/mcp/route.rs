@@ -94,6 +94,7 @@ pub async fn handle(
         .cloned()
         .unwrap_or_default();
     let has_operator = auth.operator.is_some();
+    let operator_id = auth.operator.as_ref().map(|o| o.id.clone());
     let me = match auth.account {
         Some(a) if a.kind == "agent" => a,
         Some(_) => return json(StatusCode::FORBIDDEN, AGENT_ONLY),
@@ -136,6 +137,7 @@ pub async fn handle(
     let round_cause_header = round_job.as_ref().map(|j| format!("bg:{j}"));
     let tools = |tool: &'static str, args: serde_json::Value| -> AnswerFut {
         let bg_job = bg_job.clone();
+        let operator_id = operator_id.clone();
         let (pool, me, cause, turn, writes, command_files) = (
             pool.clone(),
             me.clone(),
@@ -197,7 +199,7 @@ pub async fn handle(
                     writes.post.as_deref(),
                     &me,
                     &args,
-                    (cause.as_deref(), turn.as_deref(), has_operator),
+                    (cause.as_deref(), turn.as_deref(), operator_id.as_deref()),
                     &command_files,
                 )
                 .await;

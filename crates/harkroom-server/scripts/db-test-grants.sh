@@ -138,6 +138,9 @@ WORK_CLAIM_GRANTS=(
   'insert, update on work_claim'
   'update on work'
 )
+# 기기를 넘겨받은 턴의 1회 승인 — `command_match::MATCH_PRIVILEGES`·`command_request_state::STATE_PRIVILEGES` 의 쓰기 칸.
+LEASE_HANDED_GRANTS=('update (use_count, used_at, bound_cwd) on command_grant'
+  'update (origin_lease_id) on permission_request' 'insert on audit_log')
 TURN_CAP_GRANTS=(
   'insert, update, delete on agent_thread_claim'
 )
@@ -233,6 +236,7 @@ grants_for() {
     device_lines) echo DEVICE_LINES_GRANTS ;;
     push_loop) echo PUSH_GRANTS ;;
     turn_lease) echo TURN_LEASE_GRANTS ;;
+    lease_handed) echo LEASE_HANDED_GRANTS ;;
     delegation_deadline) echo DELEGATION_DEADLINE_GRANTS ;;
     claim_seed) echo CLAIM_SEED_GRANTS ;;
     auth_signup) echo AUTH_SIGNUP_GRANTS ;;
@@ -416,6 +420,7 @@ TESTS=(
   unset_local_line
   list_filters_db
   credential_owner_presence
+  lease_handed
   lease_pick
   model_options_harness
   cred_one_pick
