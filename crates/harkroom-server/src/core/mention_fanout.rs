@@ -10,6 +10,7 @@
 use super::invoke_gate::{self, Ctx, Via};
 use super::mention_calls::{CHANNEL_MENTION_HANDLE, Resolved};
 use super::mention_parse::TargetKind;
+use super::wake_origin::Stamp;
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::collections::HashSet;
@@ -63,6 +64,8 @@ pub struct Post<'a> {
     pub channel_id: &'a str,
     pub author_id: &'a str,
     pub message_id: &'a str,
+    /// 이 글로 깨우는 에이전트의 깨움 행에 적을 출처와 일.
+    pub stamp: &'a Stamp,
 }
 
 /// TS `insertInboxMany` — 중복 제거 → 차단한 사람 빼고 넣기 → 푸시 줄 → (mention·thread_reply 면) 숨긴 채널 되살리기 → `notified` 에 더함.
@@ -73,6 +76,7 @@ pub async fn insert_inbox_many(
     reason: &str,
     notified: &mut HashSet<String>,
     team_id: Option<&str>,
+    stamp: &Stamp,
 ) -> Result<(), sqlx::Error> {
     let mut ids: Vec<String> = vec![];
     for id in account_ids {
@@ -112,7 +116,7 @@ pub async fn insert_inbox_many(
             .await?;
     }
     let got: Vec<String> = inserted.into_iter().map(|(_, a)| a).collect();
-    super::wake_write::along(conn, message_id, &got).await?;
+    super::wake_write::along(conn, message_id, &got, stamp).await?;
     if s.reveal_reasons.iter().any(|r| r == reason) {
         sqlx::query(s.reveal_hidden.as_str())
             .bind(&got)
@@ -176,6 +180,7 @@ pub async fn fan_out_mention(
         reason,
         notified,
         team_id,
+        post.stamp,
     )
     .await
 }
@@ -221,6 +226,7 @@ pub async fn fan_out_calls(
             reason,
             notified,
             team.as_deref(),
+            post.stamp,
         )
         .await?;
     }

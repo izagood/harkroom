@@ -3,6 +3,7 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 //! - `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 쓰기는 그 역할(`WAKE_ONLY_ON_GRANTS`)로 돈다.
 use harkroom_server::core::wake_only::{self, WAKE_ONLY_ON_PRIVILEGES};
+use harkroom_server::core::wake_origin::{Stamp, WakeOrigin};
 use harkroom_server::core::wake_write::write_mode;
 use sqlx::PgPool;
 
@@ -45,7 +46,15 @@ async fn write_site(w: &PgPool, msg: &str, rows: &[(&str, &str)]) -> Vec<i64> {
         ids.push(id);
     }
     let accounts: Vec<String> = rows.iter().map(|(a, _)| (*a).to_owned()).collect();
-    write_mode(&mut tx, msg, &accounts, true).await.unwrap();
+    write_mode(
+        &mut tx,
+        msg,
+        &accounts,
+        &Stamp::unknown(WakeOrigin::HumanReply),
+        true,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     ids
 }

@@ -11,7 +11,7 @@
 //! - 이중 실행: 평소엔 문지기(이름 `permission.expire`)가 한쪽만 돌린다. 그 아래에서도 행 단위 `skip locked` + `status = 'pending'`
 //!   이 한 요청을 한 번만 만료하고(감사·깨움도 한 번), 카드 닫기는 `closedAt is null` 조건이라 두 번 써지지 않는다.
 use super::{GateResult, run_gated};
-use crate::core::ask_sync::{announce_updated, sync_ask_mirrors, wake_asker};
+use crate::core::ask_sync::{AskWake, announce_updated, sync_ask_mirrors, wake_asker};
 use crate::write::{AuditEntry, record_audit};
 use serde_json::json;
 use sqlx::PgPool;
@@ -126,7 +126,15 @@ async fn follow_up(pool: &PgPool, r: &Expired) -> Result<(), sqlx::Error> {
     sync_ask_mirrors(&mut conn, LABEL, card).await?;
     if r.closed_card {
         // 행위자는 서버다 — 빈 값이라 자기 깨움 거름에 걸리지 않는다.
-        wake_asker(&mut conn, LABEL, Some(&r.agent_id), "", card, "ask_closed").await;
+        wake_asker(
+            &mut conn,
+            LABEL,
+            Some(&r.agent_id),
+            "",
+            card,
+            AskWake::Closed,
+        )
+        .await;
     }
     Ok(())
 }
@@ -207,7 +215,7 @@ async fn stale_ask_follow_up(pool: &PgPool, r: &StaleAsk) -> Result<(), sqlx::Er
         Some(&r.asker_id),
         "",
         &r.card_message_id,
-        "ask_closed",
+        AskWake::Closed,
     )
     .await;
     Ok(())

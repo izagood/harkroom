@@ -209,6 +209,9 @@ USE_GRANT_WRITE_GRANTS=("${USE_GRANT_REVOKE_GRANTS[@]}"
   'update (suspended_at) on account_grant'
 )
 
+# 깨움의 출처·일 잇기(280): 깨움 쓰기 + 임대 내기 + 예약 넣기.
+WAKE_ORIGIN_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WAKE_ONLY_ON_GRANTS[@]}" 'insert on agent_wake')
+
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
@@ -240,6 +243,7 @@ grants_for() {
     objective) echo WORK_GRANTS ;;
     piece_verdict) echo PIECE_VERDICT_GRANTS ;;
     wake_write) echo WAKE_WRITE_GRANTS ;;
+    wake_origin) echo WAKE_ORIGIN_GRANTS ;;
     wake_source) echo WAKE_WRITE_GRANTS ;;
     wake_only) echo WAKE_ONLY_GRANTS ;;
     wake_only_on) echo WAKE_ONLY_ON_GRANTS ;;
@@ -343,6 +347,7 @@ TESTS=(
   measure
   device_allow
   wake_write
+  wake_origin
   work_route
   self_split
   agent_call_team

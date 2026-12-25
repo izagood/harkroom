@@ -522,7 +522,13 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
                 .bind(mid)
                 .execute(&mut *tx)
                 .await?;
-            super::wake_write::along_one(&mut tx, mid, &account).await?;
+            super::wake_write::along_one(
+                &mut tx,
+                mid,
+                &account,
+                &super::wake_origin::Stamp::unknown(super::wake_origin::WakeOrigin::PrWatch),
+            )
+            .await?;
             for lead in &leads {
                 if !super::msg_read::channel_visible(w, lead, &ch).await? {
                     continue;
@@ -532,7 +538,15 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
                     .bind(mid)
                     .execute(&mut *tx)
                     .await?;
-                super::wake_write::along_one(&mut tx, mid, lead).await?;
+                super::wake_write::along_one(
+                    &mut tx,
+                    mid,
+                    lead,
+                    &super::wake_origin::Stamp::unknown(
+                        super::wake_origin::WakeOrigin::PrWatchLead,
+                    ),
+                )
+                .await?;
             }
             tx.commit().await?;
         }

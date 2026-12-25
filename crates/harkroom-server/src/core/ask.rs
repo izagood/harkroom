@@ -12,7 +12,7 @@
 //!   (SAVEPOINT — 답은 남는다).
 //! - 이벤트 순서는 TS 그대로: 거울 경로는 원본 `message.updated` → 거울 맞추기(묶음 → 거울마다 깨움·`message.updated`) →
 //!   라우트가 돌려줄 행의 `message.updated`(거울 맞추기가 이미 보낸 것과 겹쳐도 TS 처럼 한 번 더).
-use super::ask_sync::{announce_updated, sync_ask_mirrors, wake_asker};
+use super::ask_sync::{AskWake, announce_updated, sync_ask_mirrors, wake_asker};
 use super::audience::audience_for;
 use super::msg_read::{channel_visible, is_uuid, message_by_id};
 use crate::auth::RequireAccount;
@@ -336,7 +336,7 @@ async fn answer_ask_row(
         _ => false,
     };
     if !woken && !quiet {
-        wake_asker(conn, LABEL, author.as_deref(), actor, id, "ask_answered").await;
+        wake_asker(conn, LABEL, author.as_deref(), actor, id, AskWake::Answered).await;
     }
     // V4 — 카드가 계획 단계에 이어져 있으면 그 단계의 담당도(스위치). 「목적 닫기」 답이면 건너뛴다.
     if !quiet {
@@ -406,7 +406,7 @@ async fn close_ask_row(
     let Some(author) = author else {
         return Ok(None);
     };
-    wake_asker(conn, LABEL, author.as_deref(), actor, id, "ask_closed").await;
+    wake_asker(conn, LABEL, author.as_deref(), actor, id, AskWake::Closed).await;
     message_by_id(&mut *conn, id).await
 }
 
