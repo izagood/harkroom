@@ -197,8 +197,8 @@ describe('W4 mandate line card', () => {
     // #1713 nit 1: 기한을 쓴다 — 살아 있으면 「{date}까지 허락함」, 지났으면 「7일 허락 끝남」.
     ['까지 허락함 · alice', { options: ['approve_new_mandate', 'deny'], pr: { status: 'granted', mandate: undefined, grantExpiresAt: '2999-11-09T00:00:00.000Z' }, ask: { answeredWith: 'approve_new_mandate', answeredBy: ME } }],
     ['7일 허락 끝남 · alice', { options: ['approve_new_mandate', 'deny'], pr: { status: 'granted', mandate: undefined, grantExpiresAt: '2020-11-09T00:00:00.000Z' }, ask: { answeredWith: 'approve_new_mandate', answeredBy: ME } }],
-    // t1: 「이번 턴만」 결과 머리.
-    ['이번 턴만 허락함 · alice', { options: ['approve_mandate', 'approve_turn', 'deny'], pr: { status: 'granted', lineId: 'l-t1' }, ask: { answeredWith: 'approve_turn', answeredBy: ME } }],
+    // t1: 「이번 실행만 허락」 결과 머리.
+    ['이번 실행만 허락함 · alice', { options: ['approve_mandate', 'approve_turn', 'deny'], pr: { status: 'granted', lineId: 'l-t1' }, ask: { answeredWith: 'approve_turn', answeredBy: ME } }],
     ['위임장을 만들고 더함 · alice', { options: ['approve_new_mandate', 'deny'], pr: { status: 'granted', mandate: undefined, grantExpiresAt: '2026-11-09T00:00:00.000Z', lineId: 'line-1' }, ask: { answeredWith: 'approve_new_mandate', answeredBy: ME } }],
   ])('answered line card head says the result: %s', (head, opts) => {
     render(<AskCard message={card(opts as Parameters<typeof card>[0])} />);
@@ -208,13 +208,17 @@ describe('W4 mandate line card', () => {
     expect(screen.queryByTestId('mandate-ended')).toBeNull();
     expect(screen.getByTestId('mandate-line')).toBeTruthy();
   });
-  it('t1: [이번 턴만] only when the server offers it, as the secondary button with its tooltip; answered turn card has no [줄 빼기]', () => {
+  it('t1: [이번 실행만 허락] only when the server offers it, as the first and primary button with its tooltip; answered turn card has no [줄 빼기]', () => {
     const line = { cap: 'tool', scope: 'x', limits: { approve_mandate: { untilMs: 7 * 86_400_000 }, approve_turn: { turn: true } } };
     render(<AskCard message={card({ options: ['approve_mandate', 'approve_turn', 'deny'], pr: { line } })} />);
     const btn = screen.getByTestId('ask-option-approve_turn');
-    expect(btn.textContent).toBe('이번 턴만');
-    expect(btn.getAttribute('title')).toBe('이 턴이 끝나면 다시 묻는다(최대 1시간)');
-    expect(btn.className).toContain('border');
+    expect(btn.textContent).toBe('이번 실행만 허락');
+    expect(btn.getAttribute('title')).toBe('이 실행이 끝나면 다시 묻는다(최대 1시간)');
+    // 좁은 허락이 주 버튼이고 오래 가는 허락은 그 뒤의 보통 버튼이다(스레드 시안 6판).
+    const standing = screen.getByTestId('ask-option-approve_mandate');
+    expect(btn.className).toContain('bg-accent');
+    expect(standing.className).not.toContain('bg-accent');
+    expect(btn.compareDocumentPosition(standing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // 열린 카드는 주 버튼(standing)의 칩만 — 「이 턴 끝까지」는 섞이지 않는다.
     expect(screen.getByTestId('mandate-line').textContent).not.toContain('이 턴 끝까지');
     cleanup();
@@ -369,12 +373,12 @@ describe('W4 mandate line card', () => {
     const { unmount } = render(<AskCard message={card({ ask: { prompt: '권한을 줄까?' } })} />);
     expect(screen.getByTestId('ask-card').textContent).toContain('위임장에 줄을 더할까? · alice 차례');
     expect(screen.getByTestId('ask-card').textContent).not.toContain('권한을 줄까?');
-    expect(screen.getByTestId('ask-card').textContent).not.toContain('골라 줘');
+    expect(screen.getByTestId('ask-card').textContent).not.toContain('질문');
     unmount();
     usePrefsStore.getState().setLocale('en');
     const a = render(<AskCard message={card({ ask: { prompt: '권한을 줄까?' } })} />);
     expect(screen.getByTestId('ask-card').textContent).toContain("Add a line to the mandate? · alice's turn");
-    expect(screen.getByTestId('ask-card').textContent).not.toContain('Pick one');
+    expect(screen.getByTestId('ask-card').textContent).not.toContain('Question');
     expect(screen.getByTestId('ask-card').textContent).not.toContain('권한을 줄까?');
     a.unmount();
     render(<AskCard message={card({ options: ['approve_new_mandate', 'deny'], ask: { prompt: '권한을 줄까?' }, pr: { mandate: undefined, line: { cap: 'tool', scope: 'x', limits: { approve_new_mandate: { untilMs: 1 } } } } })} />);
@@ -418,7 +422,7 @@ describe('W4 mandate line card', () => {
     usePrefsStore.getState().setLocale('en');
     const plain = { ...card({ ask: { prompt: 'Which one?' } }), meta: { kind: 'ask', ask: { options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], to: { kind: 'human' }, prompt: 'Which one?' } } } as unknown as MessageRow;
     render(<AskCard message={plain} />);
-    expect(screen.getByTestId('ask-card').textContent).toContain('Pick one');
+    expect(screen.getByTestId('ask-card').textContent).toContain('Question');
     expect(screen.getByTestId('ask-card').textContent).toContain('Which one?');
   });
 });

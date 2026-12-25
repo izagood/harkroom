@@ -175,11 +175,6 @@ const ALLOWED: { file: string; contains: string; why: string }[] = [
     why: '같은 쌍 — 비밀 받을 에이전트 고르기의 h-5 얼굴',
   },
   {
-    file: 'components/ThreadParticipants.tsx',
-    contains: '<Identity account={a} className="h-5 w-5 text-[10px]"',
-    why: '같은 쌍 — h-5 상자에는 10px 글리프',
-  },
-  {
     file: 'components/ThreadModelRow.tsx',
     contains: '<Identity account={a} className="mt-px h-5 w-5 shrink-0 text-[10px]"',
     why: '같은 쌍 — 에이전트 표 패널 행의 h-5 얼굴',

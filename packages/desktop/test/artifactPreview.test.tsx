@@ -319,19 +319,12 @@ describe('the preview panel', () => {
   });
 });
 
-// designer 수정 1: 미리보기가 열린 동안 내용 칸은 둘(누른 칸 + 미리보기), 닫으면 그대로 돌아온다.
+// 채널 카드의 미리보기가 열린 동안만 스레드·터미널을 접는다. 스레드 카드는 스레드의 옆 칸이 그린다.
 describe('which panes stay beside the preview', () => {
-  it('keeps everything when no preview is open', () => {
-    expect(previewLayout(null, true)).toEqual({ hideMain: false, hideThread: false, hideTerminal: false, fillPreview: false });
-  });
-  it('keeps the thread and folds the channel when the card was in the thread', () => {
-    expect(previewLayout('thread', true)).toEqual({ hideMain: true, hideThread: false, hideTerminal: true, fillPreview: true });
-  });
-  it('keeps the channel and folds the thread when the card was in the channel', () => {
-    expect(previewLayout('channel', true)).toEqual({ hideMain: false, hideThread: true, hideTerminal: true, fillPreview: false });
-  });
-  it('keeps the channel when the thread the card came from has since closed', () => {
-    expect(previewLayout('thread', false).hideMain).toBe(false);
+  it('folds the thread and terminal only for a card in the channel', () => {
+    expect(previewLayout(null)).toEqual({ hideThread: false, hideTerminal: false });
+    expect(previewLayout('thread')).toEqual({ hideThread: false, hideTerminal: false });
+    expect(previewLayout('channel')).toEqual({ hideThread: true, hideTerminal: true });
   });
 });
 
