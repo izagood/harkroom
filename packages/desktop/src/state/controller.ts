@@ -1094,6 +1094,7 @@ export class Controller {
         const prev = (store.messages[e.message.channelId] ?? []).find((m) => m.id === e.message.id);
         store.upsertMessages(e.message.channelId, [keepUiState(prev, e.message)]);
         evictRefPreview(e.message.id);
+        if (store.savedIds.includes(e.message.id)) store.set({ savedEdit: e.message });
         break;
       }
       case 'message.deleted': {
@@ -1109,6 +1110,8 @@ export class Controller {
          */
         const gone = (store.messages[e.channelId] ?? []).find((m) => m.id === e.messageId);
         store.removeMessage(e.channelId, e.messageId);
+        // 저장 화면은 글의 사본을 따로 들고 있다 — 이 신호를 받아 본문을 치운다.
+        store.set({ goneMessageIds: [...store.goneMessageIds.slice(-199), e.messageId] });
         evictRefPreview(e.messageId);
         if (gone?.threadRootId) {
           store.bumpThreadCounts(e.channelId, gone.threadRootId, -1, countsAsReply(gone.kind));
@@ -4075,7 +4078,7 @@ export class Controller {
   /** 사이드바 배지(open 개수)와 `⋯` 메뉴 문구(담겼는가)를 한 왕복으로 갱신한다. */
   async loadSavedSummary(): Promise<{ openCount: number; messageIds: string[] }> {
     const summary = await this.api.savedSummary();
-    this.store.getState().set({ savedCount: summary.openCount, savedIds: summary.messageIds });
+    this.store.getState().set({ savedCount: summary.openCount ?? 0, savedIds: summary.messageIds ?? [] });
     return summary;
   }
 

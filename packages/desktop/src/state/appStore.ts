@@ -279,6 +279,13 @@ export interface AppState {
    */
   savedChange: { seq: number; messageId: string; state: 'open' | 'done' | null; row?: SavedMessageRow } | null;
   /**
+   * 이 세션에서 지워졌다고 들은 글 id(최근 것만). 저장 화면은 글의 사본을 들고 있어 채널 줄을 빼는
+   * 것만으로는 본문이 남는다 — 이 목록을 보고 바로 치운다. 한 묶음에 여럿이 와도 잃지 않게 목록이다.
+   */
+  goneMessageIds: string[];
+  /** 저장해 둔 글이 고쳐졌다 — 저장 화면이 들고 있는 사본을 새 글로 바꾼다. */
+  savedEdit: MessageRow | null;
+  /**
    * 채널별 멤버 목록. channelId → members. **키가 없는 것과 빈 배열은 다르다** —
    * 없으면 "아직 안 받았다", 빈 배열이면 "정말 아무도 없다"다. 조회 실패를 빈 배열로
    * 채우면 그 구분이 사라져 나가기 경고가 조용히 꺼진다.
@@ -602,7 +609,7 @@ const initial = {
   history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], openedGates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
   ownSendIds: {}, sendsInFlight: {},
   highlightedMessageId: null, highlightIn: null, channelRevealSeq: 0,
-  runnerStates: {}, daemonRunners: {}, appVersion: null, savedIds: [], savedCount: 0, savedChange: null,
+  runnerStates: {}, daemonRunners: {}, appVersion: null, savedIds: [], savedCount: 0, savedChange: null, goneMessageIds: [] as string[], savedEdit: null,
   linkPreviewReadyAt: {}, skillsRevision: 0, operatorsRevision: 0,
 };
 

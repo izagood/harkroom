@@ -2379,7 +2379,7 @@ export const ko = {
   'message.copyLink': '링크 복사',
   'message.copyLinkFailed': '링크를 복사하지 못했다. 직접 복사해라: {link}',
   'message.save': '나중에 보기로 담기',
-  'message.unsave': '담은 것 빼기',
+  'message.unsave': '저장 풀기',
   // 연쇄 깊이 상한에 막힌 호출(4단계) — 근거는 `en.ts` 의 같은 자리에 있다.
   'message.chainCapped': '{handles} 를 부르지 않았다 — 멘션 연쇄가 상한({limit}홉)에 닿았다. 이 에이전트의 소유자가 카드에서 [계속]을 누르거나 사람이 한 줄 쓰면 이어 간다.',
   'message.chainCappedNoCard': '{handles} 를 부르지 않았다 — 멘션 연쇄가 상한({limit}홉)에 닿았다. 이어 가려면 사람이 한 줄 쓰면 된다.',
@@ -2875,7 +2875,10 @@ export const ko = {
   'threadStatus.tip.waitingWake': '{time}에 다시 본다',
   'threadStatus.someone': '에이전트',
   'threadStatus.aria': '스레드 상태: {sentence}',
-  'saved.unavailable': '이 채널을 볼 수 없어 내용을 보여 줄 수 없다',
+  'saved.unavailable': '볼 수 없는 글',
+  'saved.unavailableWhy': '글이 있는 채널을 볼 권한이 없다',
+  'saved.unavailableTitle': '이 글을 볼 수 없다',
+  'saved.unavailableDetail': '글이 있는 채널을 볼 권한이 없어졌다. 본문과 쓴 사람은 보이지 않는다. 채널에 다시 들어가면 여기에서 다시 읽을 수 있다.',
 
   // 스레드 머리 아래 「맡긴 일」 칩 줄.
   'thread.delegations.handedOff': '맡긴 일',
@@ -3028,14 +3031,24 @@ export const ko = {
   'search.palette.unnamedChannel': '이름 없는 채널',
 
   // ---------------------------------------------------------------------------
-  // saved — **원래 문구 그대로다.** 접근 이름 하나만 갈렸다: `할 것으로 되돌리기` 는
-  // 그대로 두되 영어가 `Put back on the list` 인 이유가 `en.ts` 표에 있다.
+  // saved — 「저장」 화면(목록 + 읽기 칸). 탭은 할 일 / 끝낸 것.
   // ---------------------------------------------------------------------------
 
-  'saved.deleted': '삭제된 메시지',
-  'saved.emptyDone': '완료된 메시지가 없다',
-  'saved.emptyOpen': '저장된 메시지가 없다',
-  'saved.label': '저장된 메시지',
+  'saved.deleted': '지워진 글',
+  'saved.deletedWhy': '본문을 더는 볼 수 없다',
+  'saved.deletedTitle': '이 글은 지워졌다',
+  'saved.deletedDetail': '본문과 쓴 사람을 더는 볼 수 없다. 저장 목록에는 이 줄만 남아 있다.',
+  'saved.empty': '저장한 글이 없다',
+  'saved.emptyHint': '글 위에서 「저장」을 누르면 여기에 모인다.',
+  'saved.emptyDone': '끝낸 것이 없다',
+  'saved.emptyOpen': '할 일이 없다',
+  'saved.hiddenChannel': '볼 수 없는 채널',
+  'saved.label': '저장한 글',
+  'saved.me': '나',
+  'saved.noneSelected': '고른 글이 없다',
+  'saved.openThread': '스레드에서 열기 →',
+  'saved.readFailed': '글을 불러오지 못했다',
+  'saved.savedOn': '{date}에 저장',
   // myTurn — 「내 차례」 화면(s219).
   'myTurn.title': '내 차례',
   'myTurn.sidebar': '내 차례',
@@ -3055,14 +3068,19 @@ export const ko = {
   'myTurn.loadFailed': '불러오지 못했다 — {reason}',
   'myTurn.retry': '다시 시도',
   'myTurn.answerFailed': '답하지 못했다 — {reason}',
-  'saved.listFailed': '불러오지 못했다 — {reason}',
+  'saved.listFailed': '저장한 글을 불러오지 못했다',
   'saved.loading': '불러오는 중…',
-  'saved.markDone': '완료로 표시',
-  'saved.markOpen': '할 것으로 되돌리기',
-  'saved.moveFailed': '옮기지 못해 되돌렸다 — {reason}',
+  'saved.markDone': '끝냄으로 표시',
+  'saved.markOpen': '할 일로 되돌리기',
+  'saved.moveDoneFailed': '「끝낸 것」으로 옮기지 못해 되돌렸다',
+  'saved.moveOpenFailed': '「할 일」로 옮기지 못해 되돌렸다',
+  'saved.moveFailed': '저장한 글을 옮기지 못해 되돌렸다 — {reason}',
   'saved.retry': '다시 시도',
-  'saved.tabDone': '완료',
-  'saved.tabOpen': '할 것',
+  'saved.tabCount': '{label} {count}',
+  'saved.tabDone': '끝낸 것',
+  'saved.tabOpen': '할 일',
+  'saved.unsave': '저장 풀기',
+  'saved.unsaveFailed': '저장을 풀지 못했다 — {reason}',
 
   // ---------------------------------------------------------------------------
   // status — **원래 문구 그대로다.** 값 셋(`available`·`away`·`dnd`)은 안 옮긴다
@@ -3242,7 +3260,6 @@ export const ko = {
   'chat.mentionSuggestions': '멘션 후보',
   'chat.edit.save': '저장',
   'chat.edit.cancel': '취소',
-  'chat.saved': '저장한 메시지',
   'chat.replyPlaceholder': '답글…',
   'chat.terminalMenu': '터미널 ▾',
   'chat.wake.again': '다시 본다',
@@ -3794,7 +3811,7 @@ export const ko = {
   'rail.nav.label': '주 목록',
   'rail.cell.withCount': '{name} — {count}',
   'rail.cell.unreadMentions': '안 읽은 멘션·DM {count}개',
-  'rail.cell.saved': '담아 둔 메시지 {count}개',
+  'rail.cell.saved': '저장한 글 {count}개',
   'rail.cell.home': '홈',
   'rail.cell.homeName': '홈',
   'rail.cell.dm': 'DM',

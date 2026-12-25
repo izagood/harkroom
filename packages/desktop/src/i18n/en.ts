@@ -4560,7 +4560,10 @@ export const en = {
   'threadStatus.tip.waitingWake': 'checks back at {time}',
   'threadStatus.someone': 'An agent',
   'threadStatus.aria': 'Thread status: {sentence}',
-  'saved.unavailable': 'You no longer have access to this channel',
+  'saved.unavailable': 'Hidden message',
+  'saved.unavailableWhy': 'you can no longer see its channel',
+  'saved.unavailableTitle': "You can't see this message",
+  'saved.unavailableDetail': 'You no longer have access to its channel, so its text and author are hidden. If you rejoin the channel, you can read it here again.',
 
   /**
    * 채널 요약의 말 슬롯 — **"누가 누구를 기다린다"**. `waitChain.link` 와 **같은 문장**을
@@ -4798,38 +4801,41 @@ export const en = {
   'search.palette.unnamedChannel': 'unnamed channel',
 
   // ---------------------------------------------------------------------------
-  // saved — **화면 이름이다.** `components/SavedMessages.tsx` 의 오버레이(#219).
+  // saved — 「저장」 화면(목록 + 읽기 칸, #219).
   //
-  // ## 영어를 새로 설계한 자리
-  //
-  // | 한국어 | 영어 | 왜 |
-  // |---|---|---|
-  // | 할 것 / 완료 | `To do` / `Done` | **탭 두 칸이 한 축에 선다.** 값 집합은 `open`/`done` 인데 그것을 그대로 쓰면(`Open`/`Done`) `Open` 이 "열려 있다"로도 "열어라"로도 읽힌다 — 이 목록이 담는 것은 상태가 아니라 **내가 미뤄 둔 일**이다 |
-  // | 완료로 표시 / 할 것으로 되돌리기 | `Mark as done` / `Put back on the list` | 뒤엣것이 `Mark as to do` 가 아닌 이유: 그 버튼이 하는 일은 표시를 바꾸는 것이 아니라 **완료 탭에서 할 것 탭으로 옮기는 것**이고(서버가 행을 옮긴다), 사람이 보는 결과가 그 이동이다 |
-  // | 삭제된 메시지 | `Deleted message` | 자리는 남고 본문은 없다(#219 결정 3) — 그 사실의 이름이다 |
-  // | 저장된 메시지가 없다 / 완료된 메시지가 없다 | `Nothing saved yet` / `Nothing done yet` | 탭마다 다른 문장인 것이 요점이다. 하나로 묶으면 완료 탭에서 "저장한 것이 없다"고 말해 거짓이 된다 |
-  // | 불러오지 못했다 | `The list did not arrive` | 머리말의 그 문장이다 |
-  //
-  // ## 사전에 **안** 넣은 것
-  //
-  // - **`Saved`** — 이미 영어다(`just me` 는 `sidebar.dm.justMe` 로 옮겼다, P3-i)
-  // - **`#{channel}` · `@{handle}` · 본문 미리보기 · 시각** — 데이터다
-  // - **`✓` · `↺` · `✕`** — 기호다. 접근 이름은 아래 둘이 진다
+  // - `To do` / `Done`: 값 이름(`open`/`done`)을 그대로 쓰면 `Open` 이 「열어라」로도 읽힌다.
+  // - `Put back on the list`: 표시를 바꾸는 것이 아니라 「할 일」로 **옮기는** 일이다.
+  // - 볼 수 없는 글은 채널 이름도 말하지 않는다(`Hidden channel`).
   // ---------------------------------------------------------------------------
 
   'saved.deleted': 'Deleted message',
+  'saved.deletedWhy': 'its text is gone',
+  'saved.deletedTitle': 'This message was deleted',
+  'saved.deletedDetail': 'Its text and author can no longer be shown. Only this line is left in your saved list.',
+  'saved.empty': 'Nothing saved yet',
+  'saved.emptyHint': 'Choose “Save” on a message and it is kept here.',
   'saved.emptyDone': 'Nothing done yet',
-  'saved.emptyOpen': 'Nothing saved yet',
+  'saved.emptyOpen': 'Nothing to do',
+  'saved.hiddenChannel': 'Hidden channel',
   'saved.label': 'Saved messages',
-  'saved.listFailed': 'The list did not arrive — {reason}',
+  'saved.me': 'You',
+  'saved.noneSelected': 'No message selected',
+  'saved.openThread': 'Open in thread →',
+  'saved.readFailed': "Couldn't load the message",
+  'saved.savedOn': 'Saved {date}',
+  'saved.listFailed': "Couldn't load your saved messages",
   'saved.loading': 'Loading…',
   'saved.markDone': 'Mark as done',
-  /** **표시가 아니라 이동이다** — 서버가 행을 다른 탭으로 옮기고, 사람이 보는 것이 그것이다. */
   'saved.markOpen': 'Put back on the list',
-  'saved.moveFailed': "Couldn't move it, so it's back — {reason}",
+  'saved.moveDoneFailed': "Couldn't move it to “Done”, so it's back",
+  'saved.moveOpenFailed': "Couldn't move it to “To do”, so it's back",
+  'saved.moveFailed': "Couldn't move the saved message, so it's back — {reason}",
   'saved.retry': 'Try again',
+  'saved.tabCount': '{label} {count}',
   'saved.tabDone': 'Done',
   'saved.tabOpen': 'To do',
+  'saved.unsave': 'Unsave',
+  'saved.unsaveFailed': "Couldn't unsave it — {reason}",
 
   // ---------------------------------------------------------------------------
   // myTurn — 「내 차례」 화면(s219). 여러 스레드에 걸친 열린 카드 모음.
@@ -5096,7 +5102,6 @@ export const en = {
   'chat.mentionSuggestions': 'Mention suggestions',
   'chat.edit.save': 'Save',
   'chat.edit.cancel': 'Cancel',
-  'chat.saved': 'Saved',
   'chat.replyPlaceholder': 'Reply…',
   'chat.terminalMenu': 'Terminal ▾',
   'chat.wake.again': 'will check again',
