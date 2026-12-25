@@ -4195,7 +4195,8 @@ async fn main() {
             ),
         }
     }
-    // 시킨 사람 잇기 그림자 — 임대·에이전트 글의 그림자 칸에 새 값을 적는다(265). 칸·권한이 없으면 꺼진 채 적지 않는다(읽는 판정 없음).
+    // 시킨 사람 잇기 — 임대·에이전트 글의 옆 칸에 새 값을 적는다(265·276). 칸·권한이 없으면 꺼진 채 적지 않고, 스위치
+    // `HARKROOM_PRINCIPAL_ASK` 를 켜도 지금 값 그대로다.
     if let Some(w) = &post_write {
         use harkroom_server::core::principal_shadow;
         match write::missing_in(w, principal_shadow::SHADOW_PRIVILEGES, &[]).await {

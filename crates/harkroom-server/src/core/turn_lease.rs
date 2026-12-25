@@ -604,6 +604,19 @@ pub async fn issue_gated(
     .bind(s.ttl_ms as f64 / 1000.0)
     .fetch_one(&mut *tx)
     .await?;
+    // 시킨 사람 잇기 — 새 값을 한 번 계산해, 스위치가 켜진 갈래는 임대의 값으로 쓰고 아래에서 옆 칸에 적는다. 꺼져 있으면 지금 값 그대로다.
+    let decided = super::principal_shadow::decide(
+        &mut tx,
+        agent_id,
+        cause_message_id,
+        principal_id.as_deref(),
+    )
+    .await;
+    let lease_principal = super::principal_shadow::effective(
+        &decided,
+        super::principal_shadow::Apply::for_agent(agent_id),
+        principal_id.as_deref(),
+    );
     let lease_id: String = sqlx::query_scalar(s.insert.as_str())
         .bind(sha256_hex(&token))
         .bind(agent_id)
@@ -614,21 +627,21 @@ pub async fn issue_gated(
         .bind(&now)
         .bind(&expires_at)
         .bind(mandate_id.as_deref())
-        .bind(principal_id.as_deref())
+        .bind(lease_principal.as_deref())
         .bind(reissue.as_ref().map(|r| r.old_lease_id.as_str()))
         .fetch_one(&mut *tx)
         .await?;
     // W1 — 원인 글 깨움 행에 찍힌 위임 id 가 하나뿐이면 임대로 옮긴다(찍기만, 읽는 곳은 W2). 실패해도 임대는 나간다(저장점).
     super::delegation_thread::copy_to_lease(&mut tx, &lease_id, agent_id, cause_message_id).await;
-    // 시킨 사람 잇기 그림자 — 새 값을 옆 칸에 적기만 한다(읽는 판정 없음). 실패해도 임대는 나간다(저장점).
-    let principal_shadow = super::principal_shadow::stamp_lease(
-        &mut tx,
-        &lease_id,
-        agent_id,
-        cause_message_id,
-        principal_id.as_deref(),
-    )
-    .await;
+    // 시킨 사람 잇기 — 계산한 값을 옆 칸에 적는다. 실패해도 임대는 나간다(저장점).
+    let noted = match &decided {
+        super::principal_shadow::Decided::Known(d)
+            if super::principal_shadow::stamp_lease(&mut tx, &lease_id, d).await =>
+        {
+            Some(d)
+        }
+        _ => None,
+    };
     // X3a(D10) — 이 턴의 자격 줄을 여기서 한 번 고르고 같은 tx 에서 임대에 적는다. 고르기가 실패해도 임대는 나간다(저장점).
     let pick = if super::lease_pick::lease_pick_enabled() {
         Some(Box::new(
@@ -679,13 +692,13 @@ pub async fn issue_gated(
         detail: Some(serde_json::json!({ "reissue": reissue.is_some(), "rewake": rewake })),
     });
     // 시킨 사람 잇기 그림자 측정 — 새 값이 지금 값과 달랐나. 기록만.
-    if let Some(n) = principal_shadow {
+    if let Some(d) = noted {
         super::measure::record(super::measure::principal_shadow_event(
             agent_id,
             (&channel_id, &thread_root_id),
             &lease_id,
-            n.branch,
-            n.differs,
+            d.branch,
+            d.value.as_deref() != principal_id.as_deref(),
         ));
     }
     // V10a 측정 — 이 에이전트의 살아 있는 임대 수(병렬). 커밋 뒤 요청 밖에서 읽고 적는다.
