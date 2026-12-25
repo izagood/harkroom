@@ -599,7 +599,12 @@ async fn delete_follows_disable() {
     let (w2, got) = hello(&w.base, tok2).await;
     assert!(ids(&got, "assign").contains(bot), "{got:?}");
     drop((w1, w2));
-    assert!(remove_agent(pool, bot, "boss").await.unwrap().is_some());
+    assert!(
+        remove_agent(pool, bot, "boss", None)
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(open(pool, bot).await, (0, 0, 0, 0, 0));
     assert_eq!(open(pool, peer).await, (1, 1, 1, 1, 1));
     // 지우면 배정·허용 줄이 없다.
@@ -627,7 +632,12 @@ async fn delete_follows_disable() {
     // ── 기기 여럿이 붙어 있을 때 지운다 ──
     let (mut w1, _) = hello(&w.base, tok1).await;
     let (mut w2, _) = hello(&w.base, tok2).await;
-    assert!(remove_agent(pool, lead, "boss").await.unwrap().is_some());
+    assert!(
+        remove_agent(pool, lead, "boss", None)
+            .await
+            .unwrap()
+            .is_some()
+    );
     for ws in [&mut w1, &mut w2] {
         let f = quiet(ws).await;
         assert_eq!(ids(&f, "unassign"), vec![lead.clone()], "{f:?}");

@@ -71,6 +71,7 @@ pub async fn drop_if_orphan(
     else {
         return Ok(false);
     };
+    super::use_grant_revoke::drop_secret(tx, &secret_id).await?;
     for (sql, a, b) in [
         (LINE_DELETE_SQL, credential_id, link_id.as_str()),
         (LINK_DELETE_SQL, link_id.as_str(), secret_id.as_str()),

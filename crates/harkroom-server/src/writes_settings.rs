@@ -541,12 +541,20 @@ pub async fn delete_mcp_server(
         Ok(p) => p,
         Err(r) => return r,
     };
-    let n = match sqlx::query("delete from mcp_server where name = $1")
-        .bind(&name)
-        .execute(pool)
-        .await
-    {
-        Ok(r) => r.rows_affected(),
+    let deleted = async {
+        let mut tx = pool.begin().await?;
+        crate::core::use_grant_revoke::drop_mcp_server(&mut tx, &name).await?;
+        let n = sqlx::query("delete from mcp_server where name = $1")
+            .bind(&name)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(n)
+    }
+    .await;
+    let n = match deleted {
+        Ok(n) => n,
         Err(e) => return internal(e),
     };
     if n == 0 {

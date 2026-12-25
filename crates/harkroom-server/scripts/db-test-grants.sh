@@ -195,6 +195,11 @@ GRANT_DELEGATE_GRANTS=(
   'usage on sequence event_outbox_id_seq'
 )
 
+# 사용 허용 정리(`core/use_grant_revoke.rs` USE_GRANT_REVOKE_PRIVILEGES).
+USE_GRANT_REVOKE_GRANTS=(
+  'select, update (secret_ids, api_connector_ids, mcp_servers, updated_at, revoked_at, revoked_by) on agent_use_grant'
+)
+
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
@@ -248,6 +253,7 @@ grants_for() {
     ui_check) echo UI_CHECK_GRANTS ;;
     grant_delegate_daily_cap) echo GRANT_DELEGATE_GRANTS ;;
     turn_end_judge | late_judge | light_work) echo TURN_END_JUDGE_GRANTS ;;
+    use_grant_revoke) echo USE_GRANT_REVOKE_GRANTS ;;
     bg_round) echo BG_ROUND_GRANTS ;;
     *) echo '' ;;
   esac
@@ -433,6 +439,7 @@ TESTS=(
   switch_value
   switch_trial
   use_grant_schema
+  use_grant_revoke
 )
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env

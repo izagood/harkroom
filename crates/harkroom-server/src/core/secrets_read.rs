@@ -145,11 +145,17 @@ pub async fn delete_secret(
         Ok(s) => s,
         Err(r) => return r,
     };
-    if let Err(e) = sqlx::query("delete from secret where id = $1::uuid")
-        .bind(&id)
-        .execute(&st.write)
-        .await
-    {
+    let deleted = async {
+        let mut tx = st.write.begin().await?;
+        super::use_grant_revoke::drop_secret(&mut tx, &id).await?;
+        sqlx::query("delete from secret where id = $1::uuid")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await
+    }
+    .await;
+    if let Err(e) = deleted {
         return internal(e);
     }
     let ip = crate::writes_settings::ip_of(&parts, &st.trust);
@@ -226,15 +232,22 @@ pub async fn revoke_grant(
     if !crate::lists::is_zod_uuid(&grant_id) {
         return no_such_grant();
     }
-    let row: Option<(String, Option<String>)> = match sqlx::query_as(
-        "delete from secret_grant where id = $1::uuid and secret_id = $2::uuid \
-         returning agent_id::text, channel_id::text",
-    )
-    .bind(&grant_id)
-    .bind(&id)
-    .fetch_optional(&st.write)
-    .await
-    {
+    let deleted = async {
+        let mut tx = st.write.begin().await?;
+        super::use_grant_revoke::drop_secret_grant(&mut tx, &grant_id, &id).await?;
+        let row = sqlx::query_as(
+            "delete from secret_grant where id = $1::uuid and secret_id = $2::uuid \
+             returning agent_id::text, channel_id::text",
+        )
+        .bind(&grant_id)
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(row)
+    }
+    .await;
+    let row: Option<(String, Option<String>)> = match deleted {
         Ok(r) => r,
         Err(e) => return internal(e),
     };
