@@ -40,6 +40,10 @@ export interface MenuItem {
    * 남고, 값을 고르면 닫힌다. → 로 펼치고 ← 로 접는다.
    */
   options?: MenuOption[];
+  /**
+   * 이 줄은 **묶음 이름**이다 — 누를 수 없고 화살표도 건너뛰며, `options` 가 늘 펼쳐져 있다(스레드 ⋯ 의 「보이는 글」).
+   */
+  heading?: boolean;
 }
 
 /** 펼친 줄 안에서 하나만 고르는 값. */
@@ -233,9 +237,9 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
   useEffect(() => { if (!open) setExpanded(null); }, [open]);
   const lines: MenuLine[] = items.flatMap((item): MenuLine[] => [
     { item },
-    ...(item.options && item.label === expanded ? item.options.map((option) => ({ item, option })) : []),
+    ...(item.options && (item.heading || item.label === expanded) ? item.options.map((option) => ({ item, option })) : []),
   ]);
-  const enabledIndexes = lines.flatMap(({ item }, i) => (item.disabled ? [] : [i]));
+  const enabledIndexes = lines.flatMap(({ item, option }, i) => (item.disabled || (item.heading && !option) ? [] : [i]));
 
   // 열리면 첫 활성 항목으로 포커스를 옮긴다 — 키보드로 연 사람이 곧바로 ↑/↓ 를 쓸 수 있어야
   // 하고, Escape·화살표 처리가 메뉴 안의 포커스에 달려 있다.
@@ -482,6 +486,9 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
             {index > 0 && item.separatorBefore && (
               <div role="separator" className="my-1 border-t border-border" />
             )}
+            {item.heading ? (
+              <div role="presentation" className="px-3 pb-0.5 pt-1.5 text-meta font-semibold text-fg-muted">{item.label}</div>
+            ) : (
             <button
               ref={(el) => { itemRefs.current[index] = el; }}
               role="menuitem"
@@ -518,6 +525,7 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
                 <span aria-hidden="true" className="ml-auto text-meta text-fg-subtle">{item.shortcut}</span>
               )}
             </button>
+            )}
             </Fragment>
           )))}
         </div>

@@ -6668,6 +6668,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_secret_device(&pool).await;
             enable_thread_home(&pool).await;
             enable_gate_shadow(&pool).await;
+            check_grant_key(&pool).await;
             enable_work_route(&pool).await;
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
@@ -6707,8 +6708,21 @@ async fn check_relation_read(pool: &sqlx::PgPool) {
 }
 
 /// 사용 허용 정리(`core/use_grant_revoke.rs`)의 권한을 기록한다. 모자라도 라우트는 그대로 뜬다 — 고칠 줄이 있는 요청만 오류로 되돌아간다.
+/// 허용 쓰기(`core/use_grant_write.rs`)는 정리 권한까지 다 있을 때만 켠다.
 async fn check_use_grant_revoke(pool: &sqlx::PgPool) {
     use harkroom_server::core::use_grant_revoke::USE_GRANT_REVOKE_PRIVILEGES;
+    use harkroom_server::core::use_grant_write;
+    match use_grant_write::missing(pool).await {
+        Ok(m) if m.is_empty() => {
+            use_grant_write::enable();
+            eprintln!("front: use grant write on");
+        }
+        Ok(m) => eprintln!("front: use grant write off — missing {m:?}"),
+        Err(e) => eprintln!(
+            "front: use grant write off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
     match write::missing_in(pool, USE_GRANT_REVOKE_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => eprintln!("front: use grant revoke on"),
         Ok(m) => eprintln!("front: use grant revoke — missing privileges {m:?}"),
@@ -7290,6 +7304,18 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: device allow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: device allow off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 7일 도구 허가를 시킨 사람별로 가를 수 있는가(`core/grant_key.rs`) — 기본 키와 칸 권한. 모자라면 스위치를 켜도 가르지 않는다.
+async fn check_grant_key(pool: &sqlx::PgPool) {
+    match harkroom_server::core::grant_key::check(pool).await {
+        Ok(m) if m.is_empty() => eprintln!("front: grant key ready"),
+        Ok(m) => eprintln!("front: grant key off — missing {m:?}"),
+        Err(e) => eprintln!(
+            "front: grant key off — check failed ({})",
             db_trace::kind(&e)
         ),
     }

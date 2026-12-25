@@ -68,11 +68,29 @@ fn quote(s: &str) -> String {
 }
 
 /// DB 오류 → TS 의 오류 처리기와 같은 500 꼴. 원문은 싣지 않는다(앞단 `auth::layer` 와 같은 원칙).
+/// 잠금을 정해진 시간 안에 못 잡았나(55P03 lock_not_available).
+pub(crate) fn is_lock_timeout(e: &sqlx::Error) -> bool {
+    e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03")
+}
+
+/// DB 오류의 답 — 잠금을 못 잡은 것이면 503 `busy`(`retry-after`), 그 밖은 500.
 pub(crate) fn internal(e: sqlx::Error) -> Response {
     eprintln!(
         "front: directory query failed: {}",
         crate::db_trace::kind(&e)
     );
+    if is_lock_timeout(&e) {
+        let mut r = json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy",
+            "another change is in progress; try again shortly",
+        );
+        r.headers_mut().insert(
+            header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("2"),
+        );
+        return r;
+    }
     json_err(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",

@@ -952,3 +952,20 @@ fn skill_use_report_is_wired_to_the_makers_bundle() {
     report(&["deploy".to_string()]).unwrap();
     assert_eq!(l.saw("/skills/usage"), 1);
 }
+
+/// 세션 정보의 `causeMessageId` 는 이 멘션의 글 id 다 — 턴 임대를 청할 때 내는 값(`acquire_lease(target.mention_id)`)과 같아야
+/// 서버가 세션과 임대를 잇는다.
+#[test]
+fn the_session_carries_the_mention_id_the_lease_is_asked_with() {
+    let (mut m, _link, _root) = maker("cause");
+    let relay = crate::relay_session::RelaySessions::new(None, Box::new(|_| {}));
+    m.set_relay(Arc::clone(&relay));
+    let t = target(1, None, "u1");
+    let slot = crate::turn_attempt_account::LiveSlot::default();
+    let _h =
+        <RunnerMaker<_> as CallMaker<_, Sink>>::open_relay(&m, &slot, &t, AgentHarness::ClaudeCode)
+            .unwrap();
+    let info = relay.announce().remove(0);
+    assert_eq!(info["causeMessageId"], t.mention_id.as_str());
+    assert_eq!(info["mode"], "mention");
+}

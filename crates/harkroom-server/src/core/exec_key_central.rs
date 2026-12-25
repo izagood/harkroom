@@ -247,7 +247,8 @@ pub const KEPT_REVOKE_SQL: &str = "delete from secret_grant g \
       using exec_credential c, exec_key_link k, secret s \
       where c.id = $3::uuid and c.kind = 'key' and k.id = c.key_link_id and k.kept \
         and s.id = k.secret_id and s.exec_entered and s.owner_account_id = $1::uuid \
-        and g.secret_id = s.id and g.agent_id = $2::uuid";
+        and g.secret_id = s.id and g.agent_id = $2::uuid \
+      returning g.secret_id::text";
 
 /// 그 줄을 목록에 둔 에이전트와 그 주인 — id 순(잠금 순서).
 const HOLDERS_SQL: &str = "select a.agent_id::text, g.owner_account_id::text from agent_exec_credential a \
@@ -540,13 +541,17 @@ pub async fn revoke_kept(
     if !enabled() {
         return Ok(());
     }
-    sqlx::query(KEPT_REVOKE_SQL)
+    let secrets: Vec<String> = sqlx::query_scalar(KEPT_REVOKE_SQL)
         .bind(actor)
         .bind(agent_id)
         .bind(credential_id)
-        .execute(tx)
-        .await
-        .map(|_| ())
+        .fetch_all(&mut *tx)
+        .await?;
+    // 줄 하나는 비밀 하나를 가리킨다 — 채널마다 준 부여가 여럿이면 같은 id 가 되풀이된다.
+    if let Some(secret) = secrets.first() {
+        super::use_grant_revoke::drop_secret_of_agent(tx, secret, agent_id).await?;
+    }
+    Ok(())
 }
 
 /// 값만 새 판으로 — 줄·부여·목록은 그대로다. `seal` 은 판 번호가 정해진 뒤 한 번 불린다.
@@ -586,6 +591,7 @@ pub async fn delete(
     let actor = actor(account, auth)?;
     uuid(credential_id, "credentialId")?;
     let mut tx = pool.begin().await?;
+    super::use_grant_revoke::lock(&mut tx).await?;
     // 남의 키의 에이전트 목록을 잠그지 않도록 주인부터 본다.
     sqlx::query(OWNED_SQL)
         .bind(actor)
@@ -617,6 +623,7 @@ pub async fn delete(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ComboError::Forbidden)?;
+    super::use_grant_revoke::drop_secret(&mut tx, &secret_id).await?;
     sqlx::query(UNLIST_ALL_SQL)
         .bind(credential_id)
         .execute(&mut *tx)

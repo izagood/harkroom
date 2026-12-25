@@ -207,47 +207,6 @@ export function planStartClean(res: { skipped: unknown[]; failed: unknown[]; not
   return res.skipped.length === 0 && res.failed.length === 0 && res.notNotified.length === 0;
 }
 
-/** 패널 크기(R15). 전역 하나만 기억한다 — 크기는 창에 대한 취향이지 스레드의 성질이 아니다. */
-export const PLAN_PANEL_DEFAULT = { w: 440, h: 600 };
-export const PLAN_PANEL_MIN = { w: 360, h: 320 };
-const SIZE_KEY = 'harkroom.threadPlan.size';
-export function clampPlanSize(size: { w: number; h: number }, box: { w: number; h: number }): { w: number; h: number } {
-  const maxW = Math.max(PLAN_PANEL_MIN.w, box.w - 32);
-  const maxH = Math.max(PLAN_PANEL_MIN.h, box.h - 72);
-  return {
-    w: Math.min(maxW, Math.max(PLAN_PANEL_MIN.w, Math.round(size.w))),
-    h: Math.min(maxH, Math.max(PLAN_PANEL_MIN.h, Math.round(size.h))),
-  };
-}
-/** 「⤢ 넓게」 = 칸 폭 60%(기본 폭보다 좁아지지는 않는다) × 최대 높이. */
-export function widePlanSize(box: { w: number; h: number }): { w: number; h: number } {
-  return clampPlanSize({ w: Math.max(box.w * 0.6, PLAN_PANEL_DEFAULT.w), h: box.h }, box);
-}
-/** 이 칸에서 「넓게」가 기본보다 실제로 커지는가 — 작은 새 창에서는 기본이 이미 칸을 다 채운다. */
-export function planCanWiden(box: { w: number; h: number }): boolean {
-  const wide = widePlanSize(box);
-  const base = clampPlanSize(PLAN_PANEL_DEFAULT, box);
-  return wide.w > base.w || wide.h > base.h;
-}
-/**
- * 크기는 메인 창과 새 창을 따로 기억한다 — 작은 새 창에서 맞춘 크기가 메인 창의 패널을 줄이지 않게.
- * 새 창끼리는 하나를 같이 쓴다(스레드 창은 크기가 비슷하다).
- */
-export type PlanSizeScope = 'main' | 'window';
-const sizeKey = (scope: PlanSizeScope) => (scope === 'main' ? SIZE_KEY : `${SIZE_KEY}.window`);
-export function loadPlanSize(scope: PlanSizeScope = 'main'): { w: number; h: number } | null {
-  try {
-    const v = JSON.parse(localStorage.getItem(sizeKey(scope)) ?? 'null') as { w?: unknown; h?: unknown } | null;
-    return v && typeof v.w === 'number' && typeof v.h === 'number' ? { w: v.w, h: v.h } : null;
-  } catch { return null; }
-}
-export function savePlanSize(size: { w: number; h: number } | null, scope: PlanSizeScope = 'main'): void {
-  try {
-    if (size) localStorage.setItem(sizeKey(scope), JSON.stringify(size));
-    else localStorage.removeItem(sizeKey(scope));
-  } catch { /* 저장 못 해도 이번 화면은 그 크기로 돈다 */ }
-}
-
 /** 그룹 머리의 표지·수. 막힘이 먼저고, 내 단계가 있으면 내 차례, 그 밖은 서버 파생 상태다. */
 export function groupFacts(plan: ThreadPlanView, g: PlanGroup, me: string | null): {
   kind: PlanRowKind; done: number; total: number; active: number; mine: number;

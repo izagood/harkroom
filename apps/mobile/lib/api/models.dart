@@ -12,6 +12,7 @@
 library;
 
 import 'thread_plan.dart';
+import 'thread_title.dart';
 
 /// `null` 도 아니고 문자열도 아닌 것이 올 수 있다 — JSON 은 무엇이든 담는다.
 String _str(Object? v, [String fallback = '']) => v is String ? v : fallback;
@@ -336,6 +337,7 @@ class MessageRow {
     this.status,
     this.planProgress,
     this.planProgressKnown = false,
+    this.threadTitle,
     this.ui,
     this.uiOrigin,
     this.cardUi,
@@ -410,6 +412,10 @@ class MessageRow {
   /// 키가 있고 null 이면 「계획 없음」이라 지운다(데스크톱 `keepThreadFacts` 와 같은 규칙).
   final bool planProgressKnown;
 
+  /// 스레드 제목 두 칸(루트에만, 마이그 250). 목록 행([planProgressKnown] 이 참인 행)에서 null 이면 「제목 없음」,
+  /// 그 밖의 행(실시간·쓰기 응답)에서 null 이면 「모른다」다 — 앞 값은 상태층이 지킨다.
+  final ThreadTitle? threadTitle;
+
   /// 스레드 답글인데 **채널에도 보이라고** 올린 것(#231). 채널 화면은 루트와 이것만 그린다.
   final bool alsoInChannel;
 
@@ -439,6 +445,7 @@ class MessageRow {
         status: status,
         planProgress: planProgress,
         planProgressKnown: planProgressKnown,
+        threadTitle: threadTitle,
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
@@ -468,6 +475,7 @@ class MessageRow {
         status: next,
         planProgress: planProgress,
         planProgressKnown: planProgressKnown,
+        threadTitle: threadTitle,
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
@@ -497,6 +505,37 @@ class MessageRow {
         status: status,
         planProgress: next,
         planProgressKnown: known,
+        threadTitle: threadTitle,
+        ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
+        uiState: uiState,
+        lane: lane,
+        work: work,
+      );
+
+  /// 스레드 제목을 갈아 끼운 사본(`thread.title.changed`·앞 값 지키기).
+  MessageRow withThreadTitle(ThreadTitle? next) => MessageRow(
+        id: id,
+        seq: seq,
+        channelId: channelId,
+        threadRootId: threadRootId,
+        authorId: authorId,
+        body: body,
+        kind: kind,
+        meta: meta,
+        createdAt: createdAt,
+        editedAt: editedAt,
+        reactions: reactions,
+        attachments: attachments,
+        replyCount: replyCount,
+        alsoInChannel: alsoInChannel,
+        participantIds: participantIds,
+        lastReplyAt: lastReplyAt,
+        status: status,
+        planProgress: planProgress,
+        planProgressKnown: planProgressKnown,
+        threadTitle: next,
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
@@ -548,6 +587,7 @@ class MessageRow {
       status: status,
       planProgress: planProgress,
       planProgressKnown: planProgressKnown,
+      threadTitle: threadTitle,
       ui: ui,
       uiOrigin: uiOrigin,
       cardUi: cardUi,
@@ -603,6 +643,7 @@ class MessageRow {
       status: status,
       planProgress: planProgress,
       planProgressKnown: planProgressKnown,
+      threadTitle: threadTitle,
       ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
@@ -647,6 +688,7 @@ class MessageRow {
         status: ThreadStatusMark.fromJson(j['statusReaction']),
         planProgress: PlanProgressMark.fromJson(j['planProgress']),
         planProgressKnown: j.containsKey('planProgress'),
+        threadTitle: ThreadTitle.fromJson(j['threadTitle']),
         lane: const ['human', 'work'].contains(j['lane']) ? j['lane']! as String : null,
         work: j['work'] is Map ? Map<String, Object?>.from(j['work']! as Map) : null,
         ui: j['ui'] is List ? List<Object?>.unmodifiable(j['ui']! as List) : null,
