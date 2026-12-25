@@ -965,7 +965,7 @@ async fn the_ladder_tells_the_lead_once_a_streak_then_asks_a_person() {
         e.says(&t, "{\"kind\":\"failure\"}").await;
         if waits {
             assert!(
-                schedule(&st, &e.ch, &t.cause, &e.agent, Wait::Until(0))
+                schedule(&st, &e.ch, &t.cause, &e.agent, Wait::Until(0), None)
                     .await
                     .unwrap()
             );
