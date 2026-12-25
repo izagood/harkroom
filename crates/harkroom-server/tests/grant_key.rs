@@ -469,7 +469,7 @@ async fn two_people_hold_the_same_rule() {
     assert_eq!(listed["grants"].as_array().unwrap().len(), 2, "{listed}");
 
     let trust = Arc::new(TrustProxy::None);
-    // 화면에서 기한을 고치면 두 줄에 다 닿는다.
+    // 화면에서 기한을 줄이면 두 줄에 다 닿는다.
     let soon = one(
         &e.pool,
         "select to_char((now() + interval '2 days') at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"')",
@@ -480,19 +480,29 @@ async fn two_people_hold_the_same_rule() {
         write: e.pool.clone(),
         trust: trust.clone(),
     });
-    let body = json!({ "capability": "tool.allow", "scope": e.scope(), "expiresAt": soon });
-    let r = put_grants(
-        State(give),
-        e.as_alice(),
-        Path(e.agent.clone()),
-        ConnectInfo("127.0.0.1:9".parse().unwrap()),
-        axum::http::Request::put("/")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(body.to_string()))
-            .unwrap(),
+    let put = || async {
+        let body = json!({ "capability": "tool.allow", "scope": e.scope(), "expiresAt": soon });
+        let r = put_grants(
+            State(give.clone()),
+            e.as_alice(),
+            Path(e.agent.clone()),
+            ConnectInfo("127.0.0.1:9".parse().unwrap()),
+            axum::http::Request::put("/")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(r.status(), 200);
+    };
+    exec(
+        &e.pool,
+        "update account_grant set granted_by = $2::uuid where account_id = $1::uuid and principal_id = $2::uuid",
+        &[&e.agent, &e.bob],
     )
-    .await;
-    assert_eq!(r.status(), 200);
+    .await
+    .unwrap();
+    put().await;
     let far: i64 = sqlx::query_scalar(
         "select count(*) from account_grant where account_id = $1::uuid and expires_at > now() + interval '3 days'",
     )
@@ -511,6 +521,22 @@ async fn two_people_hold_the_same_rule() {
     .await
     .unwrap();
     assert_eq!(e.rules(&tb).await, yes);
+    // 다시 주어도 만료된 남의 줄은 살아나지 않고 준 사람도 그대로다 — 다시 켜면 그 사람의 턴에 통하지 않는다.
+    put().await;
+    let (dead, by): (bool, String) = sqlx::query_as(
+        "select expires_at < now(), granted_by::text from account_grant where account_id = $1::uuid and principal_id = $2::uuid",
+    )
+    .bind(&e.agent)
+    .bind(&e.bob)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert!(dead, "만료된 줄이 되살아났다");
+    assert_eq!(by, e.bob);
+    e.switch("on").await;
+    assert_eq!(e.rules(&tb).await, no);
+    assert_eq!(e.rules(&ta).await, yes);
+    e.switch("off").await;
     let st = Arc::new(AccountGrantRevokeState {
         write: e.pool.clone(),
         trust,

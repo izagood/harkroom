@@ -66,9 +66,10 @@ pub const GIVE_FOR_PRINCIPAL_SQL: &str = "insert into account_grant (account_id,
                write_needs_human_cause = excluded.write_needs_human_cause, \
                suspended_at = null, suspend_reason = null";
 
-/// 같은 도구 규칙의 모든 줄을 방금 준 값으로 맞춘다.
-const SAME_RULE_SQL: &str = "update account_grant set granted_by = $3::uuid, granted_at = now(), expires_at = $4::timestamptz \
-     where account_id = $1::uuid and capability = 'tool.allow' and scope = $2";
+/// 같은 도구 규칙의 다른 줄 가운데 방금 준 기한($3)보다 오래 사는 것만 그 기한으로 줄인다 — 늘리거나 준 사람을 바꾸지 않는다.
+const SAME_RULE_SQL: &str = "update account_grant set expires_at = $3::timestamptz \
+     where account_id = $1::uuid and capability = 'tool.allow' and scope = $2 \
+       and (expires_at is null or expires_at > $3::timestamptz)";
 
 pub struct AccountGrantGiveState {
     pub write: PgPool,
@@ -722,13 +723,12 @@ pub async fn put_grants(
     if let Err(e) = q.execute(&st.write).await {
         return internal(e);
     }
-    // 가르지 않을 때도 시킨 사람별 줄이 남아 있을 수 있다 — 화면에서 고친 기한이 같은 규칙의 모든 줄에 닿게 한다.
+    // 가르지 않을 때도 시킨 사람별 줄이 남아 있을 수 있다 — 화면에서 줄인 기한보다 오래 사는 줄이 없게 한다.
     if cap == "tool.allow"
         && principal.is_none()
         && let Err(e) = sqlx::query(SAME_RULE_SQL)
             .bind(&id)
             .bind(&scope)
-            .bind(&me.id)
             .bind(&expires)
             .execute(&st.write)
             .await

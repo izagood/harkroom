@@ -3,6 +3,7 @@
 //!
 //! - 옛 키 줄(표지 없음)·풀·로컬 줄은 건드리지 않는다 — 목록에서만 빠진다(지금 동작 그대로).
 //! - 다른 에이전트 목록이 그 줄을 쓰고 있으면 목록에서만 뺀다.
+//! - 한곳에서 넣은 키(`exec_key_link.kept`, 272)는 마지막 목록에서 빠져도 남는다 — 지우기는 [`super::exec_key_central`] 이 한다.
 //! - 비밀 주인이 빼는 사람일 때만 지운다(에이전트 주인 = 비밀 주인이 「키 넣기」의 불변식이다).
 //! - 켜는 곳은 `main.rs` — [`KEY_REMOVE_PRIVILEGES`] 가 다 있을 때만. 꺼져 있으면 빼기는 옛 동작(목록에서만)이다.
 use sqlx::{Postgres, Transaction};
@@ -41,6 +42,7 @@ pub const ORPHAN_SQL: &str = "select k.id::text, s.id::text from exec_credential
        join exec_key_link k on k.id = c.key_link_id \
        join secret s on s.id = k.secret_id \
       where c.id = $2::uuid and c.kind = 'key' and s.exec_entered and s.owner_account_id = $1::uuid \
+        and not k.kept \
         and not exists (select 1 from agent_exec_credential a where a.credential_id = c.id)";
 
 /// ① 키 줄 — 연결이 줄을 `restrict` 로 붙들고 있어 줄부터 지운다.
@@ -71,6 +73,7 @@ pub async fn drop_if_orphan(
     else {
         return Ok(false);
     };
+    super::use_grant_revoke::drop_secret(tx, &secret_id).await?;
     for (sql, a, b) in [
         (LINE_DELETE_SQL, credential_id, link_id.as_str()),
         (LINK_DELETE_SQL, link_id.as_str(), secret_id.as_str()),
@@ -190,6 +193,7 @@ mod tests {
     #[test]
     fn only_entered_lines_owned_by_the_actor_and_unlisted_are_dropped() {
         assert!(ORPHAN_SQL.contains("s.exec_entered"));
+        assert!(ORPHAN_SQL.contains("not k.kept"));
         assert!(ORPHAN_SQL.contains("s.owner_account_id = $1::uuid"));
         assert!(ORPHAN_SQL.contains("not exists (select 1 from agent_exec_credential"));
         assert!(SECRET_DELETE_SQL.contains("exec_entered"));

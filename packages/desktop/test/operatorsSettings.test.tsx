@@ -128,14 +128,14 @@ describe('오퍼레이터 능력(스펙 §3)', () => {
 
 describe('이 머신 등록은 이 페이지에 없다 (UX ⑥b-2)', () => {
   afterEach(() => { delete (globalThis as Record<string, unknown>).__TAURI_INTERNALS__; });
-  /** 이 머신 등록은 설정 › 이 기기 › 이 머신의 오퍼레이터로 옮겼다 — 여기엔 다른 머신의 코드 발급만. */
+  /** 이 머신 등록은 설정 › 실행 환경 › 이 머신의 오퍼레이터로 옮겼다 — 여기엔 다른 머신의 코드 발급만. */
   it('Tauri 표면이 있어도 이 머신 등록 버튼은 없고, 그 자리를 안내한다', async () => {
     (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: vi.fn(), metadata: { currentWindow: { label: 'main' } } };
     fakeController();
     render(<OperatorsSettings />);
     await screen.findByText('등록 코드 발급');
     expect(screen.queryByText('이 머신을 등록')).toBeNull();
-    expect(screen.getByText(/이 기기 › 이 머신의 오퍼레이터/)).toBeTruthy();
+    expect(screen.getByText(/실행 환경 › 이 머신의 오퍼레이터/)).toBeTruthy();
   });
   it('새 자리로 가는 버튼이 있다(onOpenSection 을 받으면)', async () => {
     (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: vi.fn(), metadata: { currentWindow: { label: 'main' } } };

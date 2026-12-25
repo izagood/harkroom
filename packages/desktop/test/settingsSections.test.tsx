@@ -24,7 +24,7 @@ describe('ProfileSettings', () => {
   it('offers no editable field, and says why', () => {
     render(<ProfileSettings onSignOut={vi.fn()} />);
     expect(screen.queryByRole('textbox')).toBeNull();
-    expect(screen.getByTestId('profile-readonly-note')).toBeTruthy();
+    expect(screen.getByText(/cannot be changed from the app yet/)).toBeTruthy();
   });
 
   it('signs out on request', () => {

@@ -26,7 +26,7 @@ describe('목록 화면 7개가 넓은 꼴을 쓴다', () => {
     ['SkillsSettings.tsx', 'list', 'skills-grid-'],
     ['AutomationsSettings.tsx', 'list', 'automations-grid'],
     ['SecretsSettings.tsx', 'list', 'secrets-list'],
-    ['CommunitySettings.tsx', 'cards', 'communities-columns'],
+    ['CommunitySettings.tsx', 'page', 'community-add-menu'],
     ['WorkspaceCleanupSettings.tsx', 'list', 'cleanup-columns'],
   ])('%s', (file, layout, testId) => {
     const s = read(file);
