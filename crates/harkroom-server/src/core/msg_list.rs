@@ -990,6 +990,79 @@ async fn attach_thread_title(
     Ok(())
 }
 
+/// 글 하나(`GET /messages/{id}`)에 목록과 같은 `threadTitle` 을 단다 — 제목은 머리 글에만 있으므로 답글·제목 없는 글은 그대로다.
+pub(crate) async fn attach_title_of(
+    pool: &PgPool,
+    id: &str,
+    body: &mut String,
+) -> Result<(), sqlx::Error> {
+    let got: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "select agent_title, manual_title from thread_title where thread_root_id = $1::uuid \
+         and (agent_title is not null or manual_title is not null)",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some((agent, manual)) = got {
+        let t = super::thread_title::TitleRow { agent, manual }.to_json();
+        put_key(body, "threadTitle", &t);
+    }
+    Ok(())
+}
+
+/// 작업 기록 줄 — 답글 수(`thread_stat.human_reply_count`)가 **세지 않는** 줄이다(마이그 239 의 여집합: 진행·깨움 줄과 작업 로그 칸).
+/// 뿌리마다 `(thread_root_id, seq)` 색인의 양 끝에서 첫 줄만 짚는다 — 스레드를 통째로 읽지 않는다.
+const WORK_LOG_SQL: &str = "select r.id::text, f.at, l.at from unnest($1::uuid[]) r(id) \
+     cross join lateral (select to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') as at from message m \
+       where m.thread_root_id = r.id and m.deleted_at is null \
+         and (m.kind in ('progress', 'wake') or coalesce(m.lane, 'human') = 'work') order by m.seq limit 1) f \
+     cross join lateral (select to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') as at from message m \
+       where m.thread_root_id = r.id and m.deleted_at is null \
+         and (m.kind in ('progress', 'wake') or coalesce(m.lane, 'human') = 'work') order by m.seq desc limit 1) l";
+
+/// 채널 목록의 머리 행에 `workLog: { firstAt, lastAt }` — 작업 기록의 처음·끝 시각. 기록이 있는 머리에만 단다
+/// (활동 수 > 답글 수). 그 밖의 머리는 묻지도 않는다.
+async fn attach_work_log(pool: &PgPool, rows: &mut [Row]) -> Result<(), sqlx::Error> {
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|r| r.is_root)
+        .filter(|r| {
+            serde_json::from_str::<Value>(&r.body).is_ok_and(|v| {
+                v["activityCount"].as_i64().unwrap_or(0) > v["replyCount"].as_i64().unwrap_or(0)
+            })
+        })
+        .map(|r| r.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let got: HashMap<String, (String, String)> =
+        sqlx::query_as::<_, (String, String, String)>(WORK_LOG_SQL)
+            .bind(&ids)
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .map(|(id, first, last)| (id, (first, last)))
+            .collect();
+    for r in rows.iter_mut() {
+        if let Some((first, last)) = got.get(&r.id) {
+            put_key(
+                &mut r.body,
+                "workLog",
+                &serde_json::json!({ "firstAt": first, "lastAt": last }),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 채널 최신 쪽을 REST 가 주는 모양 그대로(작업 기록 시각까지) — DB 시험이 쓴다. 가시성은 부른 쪽이 본다.
+pub async fn latest_rest_rows(pool: &PgPool, channel: &str) -> Result<Vec<String>, sqlx::Error> {
+    let mut rows = fetch_rows(pool, channel, &Query::default()).await?;
+    attach_work_log(pool, &mut rows).await?;
+    Ok(rows.into_iter().map(|r| r.body).collect())
+}
+
 /// TS `readListRow` — 목록에 보이는 모양 그대로 한 행(자리표시자 포함, 머리면 `planProgress` 까지). 목록에서 사라졌으면 None.
 /// 지우기(`msg_delete.rs`)가 「지운 자리가 남았나」를 판정 규칙을 다시 쓰지 않고 묻는 길이다.
 pub(crate) async fn read_list_row(
@@ -1336,10 +1409,16 @@ pub async fn list_messages(
         );
     }
 
-    let rows = match fetch_rows(pool, &id, &q).await {
+    let mut rows = match fetch_rows(pool, &id, &q).await {
         Ok(r) => r,
         Err(e) => return internal(e),
     };
+    // 채널 본문 줄에만 — 스레드 창은 기록을 직접 그리고, MCP 읽기는 이 칸을 쓰지 않는다.
+    if q.thread.is_none()
+        && let Err(e) = attach_work_log(pool, &mut rows).await
+    {
+        return internal(e);
+    }
 
     // hasMore — 스레드는 그 스레드 답글로만(since·around 면 false), 채널은 첫 행 seq 로(피드면 본문에 설 줄로).
     let has_more = if let Some(t) = q.thread.as_deref() {
