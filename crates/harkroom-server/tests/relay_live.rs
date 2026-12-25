@@ -805,3 +805,104 @@ async fn turn_signal_follows_session_rows() {
     assert!(errors.lock().unwrap().is_empty(), "{}", timeline_dump());
     mark("signal: end");
 }
+
+/// r2 — 공개 채널에서는 멤버가 아닌 에이전트의 턴도 남는다. 비공개 채널과 DM 은 멤버일 때만이고, 스레드 뿌리는 늘 그 채널의 글이어야 한다.
+#[tokio::test]
+async fn public_channel_records_non_member_turns() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(w) => PgPool::connect(&w).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let tag = format!("rp{}", std::process::id());
+    let human = account(&admin, &format!("{tag}-h"), "human").await;
+    let agent = account(&admin, &format!("{tag}-a"), "agent").await;
+    let op: String = sqlx::query_scalar(
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'op', md5(random()::text)) returning id::text",
+    )
+    .bind(&human)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    // (채널, 그 채널의 글) — 에이전트는 어디에도 멤버가 아니다.
+    let mut spots = vec![];
+    for (name, kind, visibility) in [
+        ("pub", "standard", "public"),
+        ("pub2", "standard", "public"),
+        ("priv", "standard", "private"),
+        ("dm", "dm", "private"),
+        // 종류가 DM 이면 공개로 적혀 있어도 공개 채널이 아니다.
+        ("dm2", "dm", "public"),
+    ] {
+        let c: String = sqlx::query_scalar(
+            "insert into channel(name, kind, visibility) values ($1, $2, $3) returning id::text",
+        )
+        .bind(format!("{tag}-{name}"))
+        .bind(kind)
+        .bind(visibility)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        let m: String = sqlx::query_scalar(
+            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'hi', 'user') returning id::text",
+        )
+        .bind(&c)
+        .bind(&human)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        spots.push((c, m));
+    }
+    let [public, public2, private, dm, dm2] = &spots[..] else {
+        unreachable!()
+    };
+    let errors = Arc::new(Mutex::new(vec![]));
+    let live = SessionLive::start(write, opts(None, errors.clone()))
+        .await
+        .unwrap();
+    let missing = "00000000-0000-4000-8000-000000000998".to_string();
+    for (id, channel, thread) in [
+        ("p-thread", &public.0, Some(&public.1)),
+        ("p-top", &public.0, None),
+        ("x-other-public-thread", &public.0, Some(&public2.1)),
+        ("x-private-thread", &public.0, Some(&private.1)),
+        ("x-private", &private.0, Some(&private.1)),
+        ("x-dm", &dm.0, Some(&dm.1)),
+        ("x-dm-public", &dm2.0, Some(&dm2.1)),
+        ("x-no-channel", &missing, None),
+    ] {
+        live.started(
+            &op,
+            "r1",
+            &agent,
+            &session(id, channel, thread.map(String::as_str)),
+        );
+    }
+    live.flush().await;
+    let ids = |r: Vec<(String, String, String)>| r.into_iter().map(|x| x.0).collect::<Vec<_>>();
+    assert_eq!(ids(rows(&admin, &agent).await), ["p-thread", "p-top"]);
+
+    // 비공개 채널도 멤버가 되면 남는다.
+    sqlx::query("insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)")
+        .bind(&private.0)
+        .bind(&agent)
+        .execute(&admin)
+        .await
+        .unwrap();
+    live.started(
+        &op,
+        "r1",
+        &agent,
+        &session("p-joined", &private.0, Some(&private.1)),
+    );
+    live.flush().await;
+    assert_eq!(
+        ids(rows(&admin, &agent).await),
+        ["p-joined", "p-thread", "p-top"]
+    );
+    assert!(errors.lock().unwrap().is_empty());
+}
