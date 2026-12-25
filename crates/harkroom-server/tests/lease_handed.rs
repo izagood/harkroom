@@ -470,3 +470,107 @@ async fn card_approved_before_the_new_device_asks_or_mid_move() {
     assert!(adopt(&f.pool, &f.write, &h, &r2, &d).await);
     assert!(!adopt(&f.pool, &f.write, &h, &r2, &d).await, "이미 옮김");
 }
+
+/// 판정기 스위치를 바꿔 가며 같은 물음을 던진다 — 상태·본문·DB 결과가 같고 1회 승인은 한 번만 쓰인다.
+#[tokio::test]
+async fn judge_shadow_never_changes_the_answer() {
+    let Some(f) = fx().await else { return };
+    harkroom_server::core::measure::enable(f.pool.clone());
+    let mut results = Vec::new();
+    for value in ["off", "shadow"] {
+        sqlx::query(
+            "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', $1) \
+             on conflict (key, scope) do update set value = excluded.value",
+        )
+        .bind(value)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        harkroom_server::core::switches::reload(&f.pool)
+            .await
+            .unwrap();
+        let lease = f.lease(value, &f.op1, None).await;
+        let ask = async |command: &str, digest: &str| {
+            let st = Arc::new(MatchState {
+                read: f.pool.clone(),
+                write: f.write.clone(),
+            });
+            let b = json!({ "leaseId": lease, "token": format!("tok-{value}"), "command": command, "cwd": "/w",
+                "files": [{ "path": FILE, "sha256": digest }] });
+            let mut v = body(match_route(State(st), f.who(&f.op1), req(b)).await).await;
+            // 승인 id 만 회차마다 다르다.
+            if let Some(o) = v.as_object_mut() {
+                o.remove("grantId");
+            }
+            v
+        };
+        let mut got = vec![ask(CMD, &sha('a')).await];
+        let once = f.approve(&f.request(&lease, &sha('a')).await, true).await;
+        got.push(ask(CMD, &sha('b')).await);
+        got.push(ask("kubectl get pods", &sha('a')).await);
+        got.push(ask(CMD, &sha('a')).await);
+        got.push(ask(CMD, &sha('a')).await);
+        let hour = f.approve(&f.request(&lease, &sha('a')).await, false).await;
+        got.push(ask(CMD, &sha('a')).await);
+        got.push(ask(CMD, &sha('a')).await);
+        assert_eq!(
+            got.iter().map(|v| v["allow"] == true).collect::<Vec<_>>(),
+            [false, false, false, true, false, true, true],
+            "{value}"
+        );
+        let mut rows = Vec::new();
+        for g in [&once, &hour] {
+            let row: (i32, bool, Option<String>) = sqlx::query_as(
+                "select use_count::int4, used_at is not null, bound_cwd from command_grant where id = $1::uuid",
+            )
+            .bind(g)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+            rows.push(row);
+        }
+        assert_eq!((rows[0].0, rows[1].0), (1, 2), "{value}");
+        let audits: i64 = sqlx::query_scalar(
+            "select count(*)::int8 from audit_log where action = 'permission.command_used' \
+                and detail->>'grantId' in ($1, $2)",
+        )
+        .bind(&once)
+        .bind(&hour)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        results.push((got, rows, audits));
+        // 임대와 1시간 승인이 다음 회차에 남지 않게 한다.
+        f.set(&lease, "ended_at = now()").await;
+        sqlx::query("delete from command_grant where id in ($1::uuid, $2::uuid)")
+            .bind(&once)
+            .bind(&hour)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        // 기록은 답 뒤의 떼어 놓은 작업이다 — `shadow` 는 다 쌓일 때까지, `off` 는 잠깐 기다려 하나도 없는지 본다.
+        let want = if value == "off" { 0 } else { 7 };
+        let mut n = -1;
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            n = sqlx::query_scalar::<_, i64>(
+                "select count(*)::int8 from measure_event where kind = 'judge.shadow'",
+            )
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+            if n == want {
+                break;
+            }
+        }
+        assert_eq!(n, want, "{value}");
+    }
+    assert_eq!(results[0], results[1]);
+    let odd: i64 = sqlx::query_scalar(
+        "select count(*)::int8 from measure_event where kind = 'judge.shadow' and detail->>'branch' in ('looser', 'stricter')",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(odd, 0);
+}

@@ -352,6 +352,7 @@ pub const REGISTRY: &[Switch] = &[
     LIGHT_WORK,
     DELEGATION_CLOSE_BY_ID,
     OWNER_MEMORY,
+    JUDGE,
 ];
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴은 에이전트 기억을 싣지도 읽지도 쓰지도 않고, 밤 정리는 소유자 쪽 글만 본다(`owner_memory`).
@@ -360,6 +361,16 @@ pub const REGISTRY: &[Switch] = &[
 pub const OWNER_MEMORY: Switch = Switch {
     key: "HARKROOM_OWNER_MEMORY",
     values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// 실행 판정기 입구(`judge`). `shadow` 이면 명령 승인을 찾는 길이 답한 뒤 새 판정을 옆에서 내고 다른 수와 걸린 시간만 적는다
+/// (`judge_shadow`) — 답은 그대로다. 새 판정으로 답하는 값은 아직 없고, 뒤에 더해지면 권한을 넓힐 수 있어 등급은 카드다.
+/// 주체는 턴을 도는 에이전트다.
+pub const JUDGE: Switch = Switch {
+    key: "HARKROOM_JUDGE",
+    values: &["off", "shadow"],
     default: "off",
     grade: Grade::Card,
 };
@@ -626,7 +637,11 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 28);
+        assert_eq!(REGISTRY.len(), 29);
+        assert_eq!(JUDGE.key, "HARKROOM_JUDGE");
+        assert_eq!(JUDGE.values, ["off", "shadow"]);
+        assert_eq!(JUDGE.default, "off");
+        assert_eq!(JUDGE.grade, Grade::Card);
         assert_eq!(OWNER_MEMORY.key, "HARKROOM_OWNER_MEMORY");
         assert_eq!(OWNER_MEMORY.default, "off");
         assert_eq!(OWNER_MEMORY.grade, Grade::Card);

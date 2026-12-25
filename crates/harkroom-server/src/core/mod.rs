@@ -144,6 +144,8 @@ pub mod invite_mail;
 pub mod invites_write;
 pub mod invoke_gate;
 pub mod join_page;
+pub mod judge;
+pub mod judge_shadow;
 pub mod key_budget;
 pub mod late_report;
 pub mod leak_guard;
