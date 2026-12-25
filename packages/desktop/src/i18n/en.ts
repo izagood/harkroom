@@ -1684,7 +1684,7 @@ export const en = {
   'agents.shared.previewFailed': 'Couldn\'t count the secret grants this would suspend. Saving may suspend some.',
   'agents.shared.counting': 'Counting the secret grants this would suspend. You can save once it\'s done.',
   'agents.shared.countingShort': 'Counting secret grants',
-  'agents.shared.unseen': 'Check the new shared instructions to save',
+  'agents.shared.unseen': 'Review the new shared instructions before saving',
   'agents.shared.unseenGoto': 'Show new text',
   'agents.shared.oneWay': 'Once saved, only the owner can turn it back on.',
   'agents.shared.changed': 'The shared instructions changed to revision {n} in the meantime. Check the new text below, then save.',

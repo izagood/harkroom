@@ -60,12 +60,28 @@ function fakeScreen() {
   });
   return {
     watched: () => [...live].map((o) => o.el?.textContent),
-    show: (ratio: number) => act(async () => {
-      for (const o of [...live]) o.cb([{ isIntersecting: ratio > 0, intersectionRatio: ratio, intersectionRect: { height: 100 * ratio } } as IntersectionObserverEntry], null as unknown as IntersectionObserver);
+    show: (ratio: number, height = 100 * ratio) => act(async () => {
+      for (const o of [...live]) o.cb([{ target: o.el!, isIntersecting: ratio > 0, intersectionRatio: ratio, intersectionRect: { height } } as unknown as IntersectionObserverEntry], null as unknown as IntersectionObserver);
     }),
   };
 }
 const conflict8 = () => new ApiError(409, 'revision_conflict', 'x', { error: {}, current: current(8, '새 규칙') });
+/** 상자를 스크롤되는 칸에 넣고 그 칸의 보이는 높이를 정한다 — jsdom 은 크기를 재지 않는다. */
+function pane(height: number) {
+  const el = screen.getByTestId('shared-receive').parentElement!;
+  el.style.overflowY = 'auto';
+  Object.defineProperty(el, 'clientHeight', { configurable: true, value: height });
+}
+/** 세는 사이 8판이 저장돼 새 글을 기다리는 화면. */
+async function waiting() {
+  show(agent(), { previewSharedInstructions: vi.fn().mockRejectedValueOnce(conflict8()).mockResolvedValue(counted(8)) });
+  await field();
+  await screen.findByTestId('shared-receive');
+  fireEvent.click(sw());
+  await screen.findByTestId('shared-newer');
+  await act(async () => {});
+  expect(saveButton().disabled).toBe(true);
+}
 const counted = (revision: number) => ({ token: 't', revision, receivers: 1, agents: 1, grantsKept: 0, grantsSuspended: 0, affected: [] });
 
 beforeEach(() => {
@@ -269,6 +285,86 @@ describe('에이전트 화면의 공통 지시문 받기', () => {
     await view.show(1);
     await save();
     await waitFor(() => expect(c.updateAgent).toHaveBeenLastCalledWith(ID, expect.objectContaining({ sharedInstructionsRevision: 8 })));
+  });
+
+  it('프로필 탭에서 저장이 409 로 거절되면 상자의 같은 자리에서 까닭을 말한다', async () => {
+    const view = fakeScreen();
+    show(agent(), {
+      previewSharedInstructions: vi.fn(async (n: number) => counted(n)),
+      updateAgent: vi.fn().mockRejectedValueOnce(conflict8()),
+    });
+    await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.click(sw());
+    await save();
+    expect((await screen.findByTestId('shared-newer')).textContent).toBe('! 그 사이 공통 지시문이 8판으로 바뀌었습니다. 아래 새 글을 확인하고 저장하세요.');
+    // 새 글이 보여 잠금이 풀려도 까닭은 남는다.
+    await view.show(1);
+    expect(saveButton().disabled).toBe(false);
+    expect(screen.getByTestId('shared-newer')).toBeTruthy();
+    fireEvent.click(sw());
+    fireEvent.click(sw());
+    expect(screen.queryByTestId('shared-newer')).toBeNull();
+  });
+
+  it('접힌 글은 본 것으로 치지 않는다. 「새 글 보기」가 글을 펴고 글 가운데로 옮긴다', async () => {
+    const view = fakeScreen();
+    const scrolled: { el: Element; arg: unknown }[] = [];
+    Element.prototype.scrollIntoView = function (this: Element, arg?: unknown) { scrolled.push({ el: this, arg }); };
+    try {
+      await waiting();
+      fireEvent.click(screen.getByRole('button', { name: /저장하면 실리는 글 · 8판/ }));
+      expect(screen.queryByTestId('shared-receive-body')).toBeNull();
+      expect(view.watched()).toEqual([]);
+      await view.show(1);
+      expect(saveButton().disabled).toBe(true);
+      scrolled.length = 0;
+      fireEvent.click(screen.getByRole('button', { name: '새 글 보기' }));
+      const body = screen.getByTestId('shared-receive-body');
+      expect(scrolled).toEqual([{ el: body.parentElement, arg: { block: 'center' } }]);
+      expect(view.watched()).toEqual(['새 규칙']);
+      await view.show(1);
+      expect(saveButton().disabled).toBe(false);
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
+  it.each([
+    ['80px 만 넘는다', 0.3, 80, 600, true],
+    ['80px 에도 절반에도 못 미친다', 0.49, 79, 600, false],
+    ['절반만 넘는다', 0.5, 30, 600, true],
+    ['낮은 칸을 80% 채웠다', 0.2, 50, 62, true],
+    ['낮은 칸을 80% 못 채웠다', 0.2, 49, 62, false],
+    ['칸을 다 채워도 두 줄이 안 된다', 0.13, 39, 39, false],
+  ])('보인 만큼으로 가른다: %s', async (_name, ratio, height, panePx, seen) => {
+    const view = fakeScreen();
+    await waiting();
+    pane(panePx);
+    await view.show(ratio, height);
+    expect(saveButton().disabled).toBe(!seen);
+  });
+
+  it('다시 읽을 때 판이 바뀌어 있어도 새 글이 보인 뒤에만 켠다', async () => {
+    const view = fakeScreen();
+    const c = show(agent({ sharedInstructions: true }), {
+      previewSharedInstructions: vi.fn(async (n: number) => counted(n)),
+      sharedInstructions: vi.fn()
+        .mockResolvedValueOnce({ current: current(7, SHARED), maxLength: 4000, canEdit: true, canRedact: true, writable: true })
+        .mockResolvedValue({ current: current(8, '새 규칙'), maxLength: 4000, canEdit: true, canRedact: true, writable: true }),
+    });
+    await field();
+    await screen.findByTestId('shared-receive');
+    // 끄고 저장하면 화면이 공통 글을 다시 읽는다. 그때 8판이 와 있다.
+    fireEvent.click(sw());
+    await save();
+    await waitFor(() => expect(c.sharedInstructions).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    fireEvent.click(sw());
+    await waitFor(() => expect(view.watched()).toEqual(['새 규칙']));
+    expect(saveButton().disabled).toBe(true);
+    await view.show(1);
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
   });
 
   it('새 판이 빈 글이면 상자가 보인 뒤에 저장한다. 끄는 저장은 새 글을 기다리지 않는다', async () => {
