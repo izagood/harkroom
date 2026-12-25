@@ -74,7 +74,7 @@ export const MAX_SIDEBAR_WIDTH = 480;
  * 만들던 폭, 터미널은 `w-[38rem]`(608px). 기능이 들어오면서 레이아웃이 조용히 달라지면
  * 사람은 폭 조절이 아니라 "화면이 망가졌다"를 먼저 본다.
  */
-export const DEFAULT_THREAD_WIDTH = 711;
+export const DEFAULT_THREAD_WIDTH = 780;
 export const MIN_THREAD_WIDTH = 400;
 /**
  * 스레드의 상한은 **거의 걸리지 않도록** 크게 둔다. 실질 상한은 이 상수가 아니라 대화에
@@ -276,22 +276,7 @@ const saveWidth = (key: string, width: number, min: number, max: number): void =
   } catch { /* 저장 불가 환경 허용 */ }
 };
 
-/** 스레드 작업 서랍(R2-b)을 열어 둘지 — 보는 사람마다의 편의라 이 기기에만 둔다. 한 번도 안 골랐으면 열림이다. */
-const THREAD_WORK_DRAWER_KEY = 'harkroom.threadWorkDrawer';
-
 export const paneStorage = {
-  loadWorkDrawerOpen(): boolean {
-    try {
-      return localStorage.getItem(THREAD_WORK_DRAWER_KEY) !== '0';
-    } catch {
-      return true;
-    }
-  },
-  saveWorkDrawerOpen(open: boolean): void {
-    try {
-      localStorage.setItem(THREAD_WORK_DRAWER_KEY, open ? '1' : '0');
-    } catch { /* 저장 불가 환경 허용 */ }
-  },
   loadThreadWidth(): number {
     return loadWidth(THREAD_WIDTH_KEY, DEFAULT_THREAD_WIDTH, MIN_THREAD_WIDTH, MAX_THREAD_WIDTH);
   },

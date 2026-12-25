@@ -8,8 +8,8 @@ import { useThreadTitle } from '../lib/useThreadTitle';
 const MAX_MANUAL = 80;
 
 /**
- * 스레드 머리의 큰 제목 한 줄(시안 B안) — 머리말 줄 아래. 제목은 `useThreadTitle` 이 고른다
- * (사람 > 계획판 목표 > 에이전트 > 첫 글 규칙). 사람이 고치지 않은 제목에는 「자동」 칩을 단다.
+ * 스레드 머리의 제목(시안 6판) — 머리 줄 맨 앞. 제목은 `useThreadTitle` 이 고른다
+ * (사람 > 계획판 목표 > 에이전트 > 첫 글 규칙). 사람이 고치지 않은 제목은 도움말이 「자동」이라고 말한다.
  *
  * 고치기: 제목 클릭 · ✎(hover) · F2 → 입력칸. Enter 저장, Esc 취소. 비우고 저장하거나 「자동으로」를 누르면
  * 사람 제목을 지워 자동 제목으로 돌아간다. 고친 제목은 참여자 모두에게 같은 값이다(개인 별칭 아님).
@@ -60,10 +60,10 @@ export function ThreadTitleLine({ channelId, rootId }: { channelId: string | nul
 
   if (editing) {
     return (
-      <div ref={editRef} className="flex items-center gap-2 border-b border-border px-4 py-1.5" data-testid="thread-title-edit">
+      <div ref={editRef} className="flex min-w-0 flex-1 items-center gap-2" data-testid="thread-title-edit">
         <input
           ref={inputRef}
-          className="min-w-0 flex-1 rounded-row border border-border bg-surface px-2 py-0.5 text-body font-semibold"
+          className="min-w-0 flex-1 rounded-row border border-border bg-surface px-2 py-0.5 text-name font-semibold"
           value={draft}
           maxLength={MAX_MANUAL}
           disabled={busy}
@@ -108,24 +108,19 @@ export function ThreadTitleLine({ channelId, rootId }: { channelId: string | nul
       ref={boxRef}
       tabIndex={0}
       data-testid="thread-title"
-      className="group flex min-w-0 items-center gap-2 border-b border-border px-4 py-1.5 outline-none focus-visible:bg-surface-sunken"
+      data-auto={title ? title.source !== 'manual' : undefined}
+      className="group flex min-w-[64px] items-center gap-1 rounded-row outline-none focus-visible:bg-surface-sunken"
       onKeyDown={(e) => { if (e.key === 'F2' && channelId) { e.preventDefault(); start(); } }}
     >
       <button
-        className="min-w-0 truncate text-left text-body font-semibold text-fg disabled:cursor-default"
-        title={title?.text}
+        className="min-w-0 truncate text-left text-name font-bold text-fg disabled:cursor-default"
+        title={title && title.source !== 'manual' ? `${title.text}\n${t('threadTitle.autoHint')}` : title?.text}
         disabled={!channelId}
         onClick={start}
       >
         {/* 제목을 아직 못 골랐으면(루트 못 받음) 빈 줄로 높이만 — 머리말의 「스레드」와 겹치지 않게(designer n4). */}
         {title?.text ?? '\u00a0'}
       </button>
-      {title && title.source !== 'manual' && (
-        <span className="shrink-0 rounded-full border border-border px-1.5 text-meta leading-4 text-fg-subtle"
-          title={t('threadTitle.autoHint')} data-testid="thread-title-auto">
-          {t('threadTitle.auto')}
-        </span>
-      )}
       {channelId && (
         <button className="shrink-0 rounded-row px-1 text-fg-subtle opacity-0 hover:bg-surface-sunken focus:opacity-100 group-hover:opacity-100"
           title={t('threadTitle.edit')} aria-label={t('threadTitle.edit')} onClick={start}>

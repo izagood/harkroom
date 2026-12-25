@@ -1,0 +1,154 @@
+import type { ReactNode } from 'react';
+import { useActiveStore } from '../state/communities';
+import { setLaneView, useLaneView, type LaneView } from '../lib/laneView';
+import type { HeadExceptions } from '../lib/threadHead';
+import { useT } from '../i18n/useT';
+import type { MessageKey } from '../i18n';
+import { Menu, type MenuItem } from './Menu';
+import { ActionButton, IconButton } from './ui/ActionButton';
+import { CrossGlyph, DotGlyph, LockGlyph, MoreGlyph, QuestionGlyph, WarnGlyph } from './ui/glyphs';
+import { StateChip, type ChipState } from './ui/StateChip';
+
+/** 이보다 좁으면 「상세」가 ⋯ 메뉴로 들어간다. 제목·상태·계획·⋯·✕ 는 어느 폭에서나 남는다. */
+export const DETAIL_IN_MENU_BELOW = 470;
+
+export const CHIP_LABEL: Record<ChipState, MessageKey> = {
+  sent: 'thread.chip.sent',
+  working: 'thread.chip.working',
+  waiting: 'thread.chip.waiting',
+  'my-turn': 'thread.chip.myTurn',
+  stuck: 'thread.chip.stuck',
+  done: 'thread.chip.done',
+  unknown: 'thread.chip.unknown',
+};
+
+const VIEWS: readonly { view: LaneView; label: MessageKey; detail: MessageKey }[] = [
+  { view: 'chat', label: 'thread.view.chat', detail: 'thread.view.chat.detail' },
+  { view: 'all', label: 'thread.view.all', detail: 'thread.view.all.detail' },
+  { view: 'results', label: 'thread.view.results', detail: 'thread.view.results.detail' },
+];
+
+/**
+ * 스레드 머리 한 줄(시안 6판) — 제목 · 상태 · 어디의 스레드인지 · 얼굴 · 상세 · 계획 · ⋯ · ✕.
+ * 폭이 줄면 덜 급한 것부터 빠진다: ≤820 채널·글 수 → ≤600 얼굴 → ≤470 「상세」가 메뉴 안으로.
+ */
+export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, plan, menu, onClose }: {
+  title: ReactNode;
+  chip: { state: ChipState; label: string } | null;
+  /** 「# 채널 · 글 n개」. */
+  place: string;
+  faces: ReactNode;
+  detail: { open: boolean; onToggle: () => void };
+  detailInMenu: boolean;
+  plan: ReactNode;
+  /** 「보이는 글」·「상세」 뒤에 오는 항목들. */
+  menu: readonly MenuItem[];
+  onClose: () => void;
+}) {
+  const t = useT();
+  const meId = useActiveStore((s) => s.me?.id ?? null);
+  const view = useLaneView(meId);
+  const items: MenuItem[] = [
+    {
+      label: t('thread.view.title'),
+      heading: true,
+      onSelect: () => {},
+      options: VIEWS.map((v) => ({
+        label: t(v.label), detail: t(v.detail), checked: view === v.view, onSelect: () => setLaneView(meId, v.view),
+      })),
+    },
+    ...(detailInMenu
+      ? [{ label: t('thread.detail.title'), detail: t('thread.detail.menuHint'), separatorBefore: true, onSelect: detail.onToggle }]
+      : []),
+    ...menu,
+  ];
+  return (
+    <header data-testid="thread-header" className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border pl-5 pr-3.5">
+      {title}
+      {chip && (
+        // 이름이 든 칩은 길어질 수 있다 — 줄의 절반을 넘지 않게 상자가 막고, 넘치면 칩이 말줄임한다.
+        <span className="flex max-w-1/2 shrink-0"><StateChip state={chip.state} label={chip.label} testId="thread-state" /></span>
+      )}
+      <span data-testid="thread-place" className="min-w-0 max-w-1/3 shrink truncate text-sub text-fg-muted @max-[820px]:hidden">{place}</span>
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        <span className="mr-1 flex @max-[600px]:hidden">{faces}</span>
+        {!detailInMenu && (
+          <ActionButton variant="quiet" size="sm" data-testid="thread-detail-toggle" aria-expanded={detail.open} onClick={detail.onToggle}>
+            {t('thread.detail.title')}
+            <span aria-hidden="true">{detail.open ? '⌃' : '⌄'}</span>
+          </ActionButton>
+        )}
+        {plan}
+        <div className="relative">
+          <Menu
+            placement="bottom"
+            className="right-0 w-[272px]"
+            items={items}
+            renderTrigger={({ ref, onContextMenu: _none, ...props }) => (
+              <IconButton {...props} ref={ref} label={t('thread.menu')} data-testid="thread-menu"><MoreGlyph /></IconButton>
+            )}
+          />
+        </div>
+        <IconButton label={t('thread.close')} data-testid="thread-close" onClick={onClose}><CrossGlyph size={16} width={1.75} /></IconButton>
+      </div>
+    </header>
+  );
+}
+
+/**
+ * 「확인할 것」 줄 — 사람이 볼 예외가 있을 때만 선다. 잘 도는 스레드에는 이 줄이 없다.
+ * 종류는 색이 아니라 모양과 낱말로 가른다(점·자물쇠·✕·물음표, 막힘과 모름은 점선).
+ */
+export function ThreadExceptions({ value, stale, planUndisposed, onGo, onDetail, onPlan }: {
+  value: HeadExceptions;
+  /** 하네스가 바뀌어 듣지 않는 모델 지정 수 — 「상세」에서 다시 고른다. */
+  stale: number;
+  planUndisposed: number;
+  onGo?: () => void;
+  onDetail: () => void;
+  onPlan: () => void;
+}) {
+  const t = useT();
+  if (!value.asks && !value.permissions && !value.blocked && !value.unknown && !stale && !planUndisposed) return null;
+  const box = 'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap';
+  return (
+    <div data-testid="thread-exceptions" className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border bg-surface-sunken px-5 py-1.5 text-sub">
+      <span className="shrink-0 font-semibold text-fg-muted">{t('thread.check.title')}</span>
+      {value.asks > 0 && (
+        <span data-testid="thread-check-asks" data-count={value.asks} className={`${box} font-semibold text-state-turn`}>
+          <DotGlyph />{t('thread.check.asks', { n: value.asks })}
+        </span>
+      )}
+      {value.permissions > 0 && (
+        <span data-testid="thread-check-permissions" data-count={value.permissions} className={`${box} font-semibold text-state-active`}>
+          <LockGlyph />{t('thread.check.permissions', { n: value.permissions })}
+        </span>
+      )}
+      {value.blocked > 0 && (
+        <span data-testid="thread-check-blocked" data-count={value.blocked} className={`${box} rounded-row border border-dashed border-danger px-1.5 font-semibold text-danger`}>
+          <CrossGlyph />{t('thread.check.blocked', { n: value.blocked })}
+        </span>
+      )}
+      {value.unknown && (
+        <span data-testid="thread-check-unknown" className={`${box} rounded-row border border-dashed border-border-strong px-1.5 text-fg-muted`}>
+          <QuestionGlyph />{t('thread.chip.unknown')}
+        </span>
+      )}
+      {stale > 0 && (
+        <button type="button" data-testid="thread-check-stale" className={`${box} rounded-row text-warning hover:underline`} onClick={onDetail}>
+          <WarnGlyph size={14} />{t('thread.check.stale', { n: stale })}
+        </button>
+      )}
+      {planUndisposed > 0 && (
+        <button type="button" data-testid="thread-check-plan" className={`${box} rounded-row text-warning hover:underline`} onClick={onPlan}>
+          <WarnGlyph size={14} />{t('thread.check.plan', { n: planUndisposed })}
+        </button>
+      )}
+      {onGo && (
+        <button type="button" data-testid="thread-check-go" className="ml-auto shrink-0 rounded-row text-link hover:underline" onClick={onGo}>
+          {t('thread.check.go')} <span aria-hidden="true">↓</span>
+        </button>
+      )}
+    </div>
+  );
+}

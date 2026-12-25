@@ -27,6 +27,12 @@ export const BangGlyph = ({ size = 12, width = 3 }: Props) => <Glyph size={size}
 export const QuestionGlyph = ({ size = 12, width = 2.5 }: Props) => <Glyph size={size} width={width}><path d="M8.5 9a3.5 3.5 0 1 1 5 3.2c-1 .5-1.5 1.2-1.5 2.3M12 18.5h.01" /></Glyph>;
 /** 점선 원 — 기다림·모름. */
 export const DashedCircleGlyph = ({ size = 12, width = 2 }: Props) => <Glyph size={size} width={width}><circle cx="12" cy="12" r="8.5" strokeDasharray="3 3.7" /></Glyph>;
+/** 자물쇠 — 허락. */
+export const LockGlyph = ({ size = 13, width = 2 }: Props) => <Glyph size={size} width={width}><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></Glyph>;
+/** 가로 점 셋 — 더 보기. */
+export const MoreGlyph = ({ size = 18, width = 2.5 }: Props) => <Glyph size={size} width={width}><path d="M6 12h.01M12 12h.01M18 12h.01" /></Glyph>;
+/** 줄 셋 — 계획. */
+export const ListGlyph = ({ size = 14, width = 2 }: Props) => <Glyph size={size} width={width}><path d="M5 7h14M5 12h14M5 17h9" /></Glyph>;
 /** 채운 점 — 내 차례. */
 export const DotGlyph = ({ size = 12 }: Props) => <Glyph size={size}><circle cx="12" cy="12" r="6" fill="currentColor" /></Glyph>;
 /** 경고 세모 — 불러오지 못함. */

@@ -58,7 +58,7 @@ describe('ThreadPanel', () => {
     expect(input.value).toBe('root message');
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(screen.queryByTestId('thread-title-edit')).toBeNull();
-    expect(screen.getByTestId('thread-title-auto')).toBeTruthy();
+    expect(screen.getByTestId('thread-title').getAttribute('data-auto')).toBe('true');
     expect(screen.queryByRole('alert')).toBeNull();
     // 닫히면 포커스가 제목 줄로 돌아온다(designer n2).
     expect(document.activeElement).toBe(screen.getByTestId('thread-title'));
@@ -71,7 +71,7 @@ describe('ThreadPanel', () => {
     fireEvent.change(box, { target: { value: 'on it' } });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(c.reply).toHaveBeenCalledWith('on it', [], 'c1', 'm1', false);
-    fireEvent.click(screen.getByRole('button', { name: '×' }));
+    fireEvent.click(screen.getByTestId('thread-close'));
     expect(c.closeThread).toHaveBeenCalled();
   });
 

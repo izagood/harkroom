@@ -32,6 +32,12 @@ function fakeWin() {
   return win;
 }
 
+/** 메인 패널의 ⋯ 메뉴에서 새 창으로 떼어 낸다. */
+const popOut = () => {
+  fireEvent.click(screen.getAllByTestId('thread-menu')[0]!);
+  fireEvent.click(screen.getByRole('menuitem', { name: '스레드를 새 창으로 열기' }));
+};
+
 const fakeController = () => {
   const c = {
     reply: vi.fn(async () => undefined),
@@ -84,7 +90,9 @@ describe('스레드 창', () => {
     expect(c.loadThreadForWindow).toHaveBeenCalledWith('c1', 'm1');
     expect(popup.title).toBe('root line — #room');
     // 스레드 창 안에는 ⧉ 가 없다 — 이미 창이다.
-    expect(within(popup.body).queryByTestId('thread-pop-out')).toBeNull();
+    act(() => { within(popup.body).getByTestId('thread-menu').click(); });
+    expect(popup.body.querySelector('[role="menu"]')).toBeTruthy();
+    expect(popup.body.querySelector('[role="menu"]')!.textContent).not.toContain('스레드를 새 창으로 열기');
   });
 
   it('스레드 창의 패널은 창 높이에 묶인다 — 세로 칸에서 내용 높이로 자라면 목록이 스크롤되지 않는다', async () => {
@@ -117,7 +125,7 @@ describe('스레드 창', () => {
     const c = fakeController();
     render(<><ThreadPanel /><AppWindowsHost /></>);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '쓰다 만 답글' } });
-    fireEvent.click(screen.getByTestId('thread-pop-out'));
+    popOut();
     expect(c.closeThread).toHaveBeenCalled();
     const popup = wins[0]!.document;
     // createHTMLDocument 는 defaultView 가 없어 role 조회가 안 된다 — 요소를 직접 찾는다.
@@ -129,7 +137,7 @@ describe('스레드 창', () => {
     fakeController();
     render(<><ThreadPanel /><AppWindowsHost /></>);
     act(() => { openAppWindow({ kind: 'thread', channelId: 'c1', rootId: 'm1' }); });
-    fireEvent.click(screen.getAllByTestId('thread-pop-out')[0]!);
+    popOut();
     expect(wins).toHaveLength(1);
     expect(wins[0]!.focus).toHaveBeenCalled();
   });
@@ -147,7 +155,7 @@ describe('스레드 창', () => {
     fakeController();
     for (let i = 0; i < MAX_APP_WINDOWS; i++) openAppWindow({ kind: 'thread', channelId: 'c1', rootId: `r${i}` });
     render(<ThreadPanel />);
-    fireEvent.click(screen.getByTestId('thread-pop-out'));
+    popOut();
     expect(wins).toHaveLength(MAX_APP_WINDOWS);
     expect(useAppStore.getState().notices.at(-1)?.text ?? null).toContain('8개');
     expect(useAppStore.getState().threadRootId).toBe('m1');

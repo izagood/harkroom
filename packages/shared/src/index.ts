@@ -1725,7 +1725,7 @@ export function readWakeMeta(meta: Record<string, unknown> | null | undefined): 
 }
 
 /** 서버가 쓴 권한 카드 칸(`permissionRequest`·`permissionMirror`)이 있는 meta 인가. 에이전트는 이 칸을 쓸 수 없다. */
-function isPermissionCardMeta(meta: Record<string, unknown>): boolean {
+export function isPermissionCardMeta(meta: Record<string, unknown>): boolean {
   const pr = meta.permissionRequest;
   const mirror = meta.permissionMirror as { rootId?: unknown } | undefined;
   return (!!pr && typeof pr === 'object') || (!!mirror && typeof mirror === 'object' && typeof mirror.rootId === 'string');

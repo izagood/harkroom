@@ -61,12 +61,12 @@ describe('버튼', () => {
     expect(loadThreadPlan).toHaveBeenCalledTimes(0);
   });
 
-  it('닫힌 채로 막힘이 보이고, 판을 못 받아도 행 값으로 선다', () => {
+  it('닫힌 채로 막힘을 이름에 싣고, 판을 못 받아도 행 값으로 선다', () => {
     plans = {};
     render(<ThreadPlanButton rootId="r1" progress={row} />);
     expect(button().textContent).toContain('Plan 2/10');
-    expect(screen.getByTestId('plan-button-blocked').textContent).toBe('· 2 blocked');
-    expect(within(button()).getByTestId('plan-mark').getAttribute('data-kind')).toBe('blocked');
+    // 막힘 수는 머리의 「확인할 것」 줄이 보인다. 버튼은 읽는 이름으로만 말한다.
+    expect(button().getAttribute('aria-label')).toContain('2 blocked');
     expect(loadThreadPlan).toHaveBeenCalledTimes(1);
   });
 

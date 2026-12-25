@@ -81,7 +81,7 @@ describe('창마다 따로 보는 자리 (windowView)', () => {
     const c = fakeController();
     const view = windowView();
     render(<WindowViewProvider value={view}><ThreadPanel /></WindowViewProvider>);
-    fireEvent.click(screen.getByRole('button', { name: '×' }));
+    fireEvent.click(screen.getByTestId('thread-close'));
     expect(view.closeThread).toHaveBeenCalled();
     expect(c.closeThread).not.toHaveBeenCalled();
     expect(useAppStore.getState().threadRootId).toBe('m1');

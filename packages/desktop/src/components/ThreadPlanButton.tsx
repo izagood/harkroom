@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
 import type { ThreadPlanProgress, ThreadPlanView } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import {
-  clampPlanSize, loadPlanOpen, loadPlanSize, PLAN_PANEL_DEFAULT, planButtonKind, planCanWiden, planTone, savePlanOpen, savePlanSize, widePlanSize, type PlanSizeScope,
+  clampPlanSize, loadPlanOpen, loadPlanSize, PLAN_PANEL_DEFAULT, planCanWiden, planTone, savePlanOpen, savePlanSize, widePlanSize, type PlanSizeScope,
 } from '../lib/threadPlan';
-import { PlanBody, PlanMark, usePlanSync } from './PlanBody';
+import { ListGlyph } from './ui/glyphs';
+import { PlanBody, usePlanSync } from './PlanBody';
 import { appWindowKey, useAppWindows } from '../lib/appWindows';
 import { openWindow } from '../lib/windowActions';
 import { useHostDocument, viewOf } from '../lib/hostDocument';
@@ -12,17 +14,19 @@ import { useT } from '../i18n/useT';
 import { useWindowKey } from '../state/windowView';
 
 /**
- * 스레드 계획판 — 오른쪽 아래 떠 있는 버튼과 그 자리에서 펼치는 패널(개선 시안 v3 W4~W8, V1~V4).
+ * 스레드 계획판 — 머리의 버튼과 글 위에 펼치는 패널(개선 시안 v3 W4~W8, V1~V4).
  *
  * - **부를 길은 루트 행의 `planProgress` 뿐이다**(serverSurfaceGated) — 옛 서버나 계획 없는 스레드에서는 버튼이 없고 GET 도 없다.
  * - 판을 받는 곳은 이 버튼 하나다(architect R1). 루트 행의 rev 가 들고 있는 판과 다르면 받는다(R3).
  * - 칩은 판을 받은 뒤 **개인 진행률**(GET)을 쓴다(R2). 채널 목록 칩은 청중 값 그대로다.
  * - 펼침은 모달이 아니다: 피드를 읽고 답을 쓸 수 있다. ✕·버튼·Esc 로 닫고 피드를 눌러도 닫히지 않는다. 스레드별로 기억한다(D4).
  */
-export function ThreadPlanButton({ rootId, progress, onOpenChange }: {
+export function ThreadPlanButton({ rootId, progress, onOpenChange, panelHost = null }: {
   rootId: string;
   progress: ThreadPlanProgress | null | undefined;
   onOpenChange?: (open: boolean) => void;
+  /** 패널이 설 상자(글 목록 자리). 버튼은 머리에 있고 패널은 글 위에 선다. 없으면 버튼 옆에 그린다. */
+  panelHost?: HTMLElement | null;
 }) {
   const t = useT();
   const plan = useActiveStore((s) => s.threadPlans[rootId]);
@@ -58,7 +62,7 @@ export function ThreadPlanButton({ rootId, progress, onOpenChange }: {
 
   return (
     <>
-      {isOpen && plan && <PlanPanel plan={plan} onClose={() => setOpen(false)} />}
+      {isOpen && plan && (panelHost ? createPortal(<PlanPanel plan={plan} onClose={() => setOpen(false)} />, panelHost) : <PlanPanel plan={plan} onClose={() => setOpen(false)} />)}
       <button
         type="button"
         data-testid="plan-button"
@@ -72,15 +76,14 @@ export function ThreadPlanButton({ rootId, progress, onOpenChange }: {
           setOpen(!open);
         }}
         onKeyDown={(e) => { if (e.key === 'Escape' && isOpen) { e.stopPropagation(); setOpen(false); } }}
-        className={`absolute bottom-3 right-4 inline-flex h-9 max-w-[calc(100%-32px)] items-center gap-2 whitespace-nowrap rounded-full border pl-2 pr-3 text-meta font-semibold text-fg shadow-float ${popped ? 'border-dashed border-state-active' : 'border-border'} ${isOpen ? 'bg-surface-sunken' : 'bg-surface-raised hover:bg-surface-sunken'}`}
+        className="inline-flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-row border border-border-strong bg-surface-raised px-2.5 text-sub font-semibold text-fg hover:bg-surface-hover aria-expanded:bg-surface-hover"
       >
-        <PlanMark kind={planButtonKind(counts)} />
+        <ListGlyph />
         <span className="truncate">{t('plan.chip', { done: counts.done, total: counts.total })}</span>
         <ProgressBar done={counts.done} total={counts.total} />
-        {counts.blocked > 0 && <span data-testid="plan-button-blocked" className="text-state-stuck">{t('plan.chip.blocked', { n: counts.blocked })}</span>}
         {popped
           ? <span data-testid="plan-button-popped" className="text-state-active">⧉ {t('window.inWindow')}</span>
-          : <span aria-hidden="true" className="text-fg-subtle">{isOpen ? '⌄' : '⌃'}</span>}
+          : null}
       </button>
     </>
   );
@@ -89,8 +92,8 @@ export function ThreadPlanButton({ rootId, progress, onOpenChange }: {
 function ProgressBar({ done, total }: { done: number; total: number }) {
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
   return (
-    <span aria-hidden="true" className="relative h-1 w-9 shrink-0 overflow-hidden rounded-full bg-surface-sunken outline outline-1 outline-border">
-      <span className="absolute inset-y-0 left-0 bg-success" style={{ width: `${pct}%` }} />
+    <span aria-hidden="true" className="relative h-1 w-11 shrink-0 overflow-hidden @max-[600px]:hidden rounded-full bg-surface-sunken outline outline-1 outline-border">
+      <span className="absolute inset-y-0 left-0 bg-state-active" style={{ width: `${pct}%` }} />
     </span>
   );
 }

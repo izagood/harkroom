@@ -91,16 +91,16 @@ describe('새 창 안의 터미널', () => {
     expect(useAppStore.getState().terminalTarget).toBeNull();
   });
 
-  it('스레드 창: 참여자 메뉴로 연 터미널이 창을 채우고, 닫으면 같은 스레드가 돌아온다', async () => {
+  it('스레드 창: 머리 ⋯ 메뉴로 연 터미널이 창을 채우고, 닫으면 같은 스레드가 돌아온다', async () => {
     fakeController();
     render(<AppWindowsHost />);
     act(() => { openAppWindow({ kind: 'thread', channelId: 'c2', rootId: 's1' }); });
     const popup = wins[0]!.document.body;
-    await waitFor(() => expect(within(popup).getByTestId('terminal-picker')).toBeTruthy());
+    await waitFor(() => expect(within(popup).getByTestId('thread-menu')).toBeTruthy());
     const pane = within(popup).getByTestId('thread-pane');
     const body = within(popup).getByTestId('thread-window-body');
-    click(within(popup).getByTestId('terminal-picker'));
-    click(within(popup).getByTestId('terminal-open-bot'));
+    click(within(popup).getByTestId('thread-menu'));
+    click(within(popup.querySelector<HTMLElement>('[role="menu"]')!).getByText('터미널 보기').closest('button')!);
     await waitFor(() => expect(within(popup).getByTestId('terminal-panel')).toBeTruthy());
     expect(useAppStore.getState().terminalTarget).toBeNull();
     expect(document.querySelector('[data-testid="terminal-panel"]')).toBeNull();
