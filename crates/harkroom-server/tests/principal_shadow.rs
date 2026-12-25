@@ -955,6 +955,32 @@ async fn a_line_or_work_shared_by_two_askers_names_neither() {
     let n = t.agent_line("wake", nudge(&work), "wake").await;
     carried(&t, &n, None, "loop").await;
 
+    // 일 배정의 시킨 사람도 임대와 같은 계산이다 — 켜진 갈래(예약·목적 다시 알림)는 새 값, 꺼진 갈래(카드 답)는 지금 값.
+    let t = thread(&env, &alice).await;
+    let work = work_in(&t).await;
+    let mut lines = vec![];
+    for (meta, reason) in [
+        ("{\"kind\":\"wake\",\"wake\":{}}".to_owned(), "wake"),
+        (nudge(&work), "wake"),
+        (card("2999-01-01T00:00:00Z"), "ask_answered"),
+    ] {
+        let kind = if reason == "wake" { "wake" } else { "user" };
+        let m = t.agent_line(kind, meta, reason).await;
+        t.stamp(&m, &t.root).await;
+        lines.push(m);
+    }
+    let read = harkroom_server::core::assign_principal::principals(&pool, &t.agent, &lines)
+        .await
+        .unwrap();
+    let mut got = vec![];
+    for m in &lines {
+        let l = t.lease_for(m).await;
+        got.push(lease(&pool, &l).await.0);
+        assert_eq!(read[m], *got.last().unwrap(), "{m}");
+    }
+    // 카드 답이 작업에 섞여 목적 다시 알림은 비고, 예약은 건 사람을 잇는다.
+    assert_eq!(got, [Some(alice.clone()), None, Some(bob.clone())]);
+
     // PR 감시 구독 — 다시 건 턴을 모르면 비우고, 모르는 턴이 먼저 건 것도 나중 턴의 값으로 채우지 않는다.
     const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let t = thread(&env, &alice).await;

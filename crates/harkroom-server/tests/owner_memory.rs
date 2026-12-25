@@ -1,4 +1,4 @@
-//! 소유자 쪽 기억 지키기(`HARKROOM_OWNER_MEMORY`)를 실제 스키마에서 본다: 기억 도구는 이름 앞머리로 전부 · 시킨 사람을 모르면 그대로 ·
+//! 소유자 쪽 기억 지키기(`HARKROOM_OWNER_MEMORY`)를 실제 스키마에서 본다: 기억 도구는 이름 앞머리로 전부 · 시킨 사람을 모르면 남이 부른 스레드에서만 닫힘 ·
 //! 폴 줄의 칸 · 밤 정리의 후보와 입력 · 회차가 스레드를 직접 읽는 길 · 꺼져 있으면 예전 그대로.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use axum::body::Body;
@@ -221,8 +221,11 @@ async fn memory_tools_and_poll_follow_who_asked() {
     env.turn(&mine, &mine, &alice).await;
     let theirs = env.post(&bob, "x", "").await;
     env.turn(&theirs, &theirs, &bob).await;
-    let unknown = env.post(&bob, "x", "").await;
+    // 시킨 사람을 모르는 턴 — 소유자의 글뿐인 스레드와, 남의 글이 있는 스레드.
+    let unknown = env.post(&alice, "x", "").await;
     env.turn(&unknown, &unknown, "").await;
+    let doubtful = env.post(&bob, "x", "").await;
+    env.turn(&doubtful, &doubtful, "").await;
     let set = json!({"slug":"mem/a","value":"SAVED","kind":"topic"});
 
     // 꺼짐 — 누가 시켰든 예전 그대로.
@@ -258,8 +261,10 @@ async fn memory_tools_and_poll_follow_who_asked() {
         _ => json!({}),
     };
     for t in &tools {
-        let r = env.call(Some(&theirs), t, args(t)).await;
-        assert!(r.contains(CODE), "{t}: {r}");
+        for no in [&theirs, &doubtful] {
+            let r = env.call(Some(no), t, args(t)).await;
+            assert!(r.contains(CODE), "{t}: {r}");
+        }
         for ok in [Some(mine.as_str()), Some(unknown.as_str()), None] {
             // 쓰는 도구는 값을 바꾸니 읽기만 본다.
             if matches!(*t, "memory.get" | "memory.list" | "memory.search") {
@@ -305,6 +310,40 @@ async fn memory_tools_and_poll_follow_who_asked() {
     let m = env.post(&env.agent, "x", "").await;
     env.wake(&m, "wake").await;
     assert_eq!(env.withheld(&m).await, None);
+
+    // 모르는 부름 — 남이 부른 적 있는 스레드에서만 싣지 않는다. 도구도 임대가 없을 때 같은 답이다.
+    for (root, want) in [(&mine, None), (&theirs, Some(json!(true)))] {
+        let m = env.post(&env.agent, "x", root).await;
+        env.wake(&m, "wake").await;
+        assert_eq!(env.withheld(&m).await, want);
+        let r = env
+            .call(Some(&m), "memory.get", json!({"slug":"mem/a"}))
+            .await;
+        assert_eq!(r.contains(CODE), want.is_some(), "{r}");
+    }
+    // 임대 없는 턴 — 원인 글에서 시킨 사람을 읽는다. 소유자가 시킨 일은 남이 부른 스레드에서도 열린다.
+    for (who, root, closed) in [
+        (&alice, &theirs, false),
+        (&bob, &mine, true),
+        (&bob, &String::new(), true),
+    ] {
+        let m = env.post(who, "x", root).await;
+        env.wake(&m, "mention").await;
+        let r = env
+            .call(Some(&m), "memory.get", json!({"slug":"mem/a"}))
+            .await;
+        assert_eq!(r.contains(CODE), closed, "{r}");
+        assert_eq!(env.withheld(&m).await.is_some(), closed);
+    }
+    // 없는 글을 원인으로 대면 판정하지 못해 닫는다.
+    let r = env
+        .call(
+            Some("00000000-0000-4000-8000-000000000000"),
+            "memory.get",
+            json!({"slug":"mem/a"}),
+        )
+        .await;
+    assert!(!r.contains("SAVED") && r.contains("internal"), "{r}");
 }
 
 #[tokio::test]
@@ -314,20 +353,36 @@ async fn nightly_distill_reads_only_the_owner_side() {
         return;
     };
     let (env, alice, bob) = setup(&url).await;
-    // ① 소유자만 부른 스레드 — bob 은 글만 썼다. ② bob 이 부른 스레드. ③ 시킨 사람을 모르는 턴 + bob 의 글. ④ 모르는 턴 + 소유자 글뿐.
+    // ① 소유자만 부른 스레드 — bob 은 글만 썼다. ② bob 이 부른 스레드. ③ 시킨 사람을 모르는 턴 + bob 의 글. ④ 모르는 턴 + 소유자 글과
+    // 소유자의 다른 에이전트 글. ⑤ 모르는 턴 + 소유자가 다른 에이전트의 글.
     let mut roots = vec![];
     for (i, asker) in [&alice, &bob].into_iter().enumerate() {
         let r = env.post(asker, &format!("ASK{i}"), "").await;
         env.turn(&r, &r, asker).await;
         roots.push(r);
     }
-    for i in 2..4 {
+    for i in 2..5 {
         let r = env.post(&alice, &format!("ASK{i}"), "").await;
         env.turn(&r, &r, "").await;
         roots.push(r);
     }
     env.post(&bob, "BOB_SAID", &roots[0]).await;
     env.post(&bob, "BOB_SAID", &roots[2]).await;
+    for (handle, owner, root) in [("om_ours", &alice, 3), ("om_theirs", &bob, 4)] {
+        let peer = one(
+            &env.pool,
+            "insert into account(handle, display_name, kind) values ($1, 'p', 'agent') returning id::text",
+            &[handle],
+        )
+        .await;
+        exec(
+            &env.pool,
+            "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+            &[&peer, owner],
+        )
+        .await;
+        env.post(&peer, "PEER_SAID", &roots[root]).await;
+    }
     for r in &roots {
         env.post(&env.agent, "REPORT", r).await;
         env.done(r).await;
@@ -351,8 +406,8 @@ async fn nightly_distill_reads_only_the_owner_side() {
         v
     };
     assert_eq!(queued(true).await, sorted(&[0, 3]));
-    // 끈 채 넣은 회차에는 넷이 다 들어 있다 — 집을 때 다시 거른다.
-    assert_eq!(queued(false).await, sorted(&[0, 1, 2, 3]));
+    // 끈 채 넣은 회차에는 다섯이 다 들어 있다 — 집을 때 다시 거른다.
+    assert_eq!(queued(false).await, sorted(&[0, 1, 2, 3, 4]));
 
     let noon_kst = 1_794_754_800_000 + 12 * 3_600_000;
     let claim = async |owner_only: bool| {
@@ -375,7 +430,9 @@ async fn nightly_distill_reads_only_the_owner_side() {
         ours.contains("ASK0") && ours.contains("ASK3") && ours.contains("REPORT"),
         "{ours}"
     );
-    for gone in ["BOB_SAID", "ASK1", "ASK2", &roots[1], &roots[2]] {
+    for gone in [
+        "BOB_SAID", "ASK1", "ASK2", "ASK4", &roots[1], &roots[2], &roots[4],
+    ] {
         assert!(!ours.contains(gone), "{gone}: {ours}");
     }
 
@@ -388,6 +445,7 @@ async fn nightly_distill_reads_only_the_owner_side() {
         (1, "message.read", true),
         (1, "thread.note", true),
         (2, "thread.plan", true),
+        (4, "message.read", true),
         (1, "memory.get", false),
     ] {
         let r = refuse_round_read(

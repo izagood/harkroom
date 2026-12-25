@@ -635,7 +635,13 @@ async fn batch(
             .zip(ids.iter().zip(&roots))
             .map(|(e, (id, root))| {
                 let e = assigned.append(e, id, root);
-                if withhold && owner_memory::withheld(assigned.principal(id), owner.as_deref()) {
+                if withhold
+                    && owner_memory::withheld(
+                        assigned.principal(id),
+                        assigned.called_by_others(root),
+                        owner.as_deref(),
+                    )
+                {
                     crate::core::inbox_list::append_key(e, owner_memory::WITHHELD_FIELD, "true")
                 } else {
                     e

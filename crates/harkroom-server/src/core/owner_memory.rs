@@ -1,7 +1,7 @@
 //! 소유자 쪽 기억 지키기 — 스위치 `HARKROOM_OWNER_MEMORY`([`super::switches::OWNER_MEMORY`], 기본 꺼짐).
 //!
 //! 켜면 셋이 달라진다. 시킨 사람은 발급 때 임대에 적은 지금 값(`secret_turn_lease.principal_account_id`)으로 읽고, 비어 있으면
-//! 「모름」이라 예전 그대로 둔다. 에이전트가 이어 부른 일은 그 값이 처음 시킨 사람이라 소유자의 다른 에이전트를 거쳐도 소유자 쪽이다.
+//! 「모름」이다. 모르는 턴은 소유자 아닌 사람에게 불린 적이 있는 스레드에서만 소유자가 시키지 않은 것으로 본다. 에이전트가 이어 부른 일은 그 값이 처음 시킨 사람이라 소유자의 다른 에이전트를 거쳐도 소유자 쪽이다.
 //!
 //! 1. 소유자 아닌 사람이 시킨 턴은 `memory.*` 도구를 쓰지 못한다([`refuse`]) — 읽기·쓰기 모두, 이름 앞머리로 가른다.
 //! 2. 그런 부름의 폴 줄에는 [`WITHHELD_FIELD`] 가 실린다([`withheld`]) — 러너는 그 턴의 프롬프트에 기억을 싣지 않는다.
@@ -24,28 +24,53 @@ pub fn on(agent: &str) -> bool {
     super::switches::read_for(&super::switches::OWNER_MEMORY, Some(agent)) == "on"
 }
 
-/// 이 원인 글로 난 임대 가운데 시킨 사람이 적혀 있고 소유자가 아닌 것이 있는가. `$1` 에이전트 · `$2` 원인 글.
-const ASKED_BY_OTHER_SQL: &str = "select exists (select 1 from secret_turn_lease l \
-       left join agent_config c on c.account_id = l.agent_id \
-      where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid \
-        and l.principal_account_id is not null \
-        and l.principal_account_id is distinct from c.owner_account_id)";
+/// 이 원인 글로 난 임대마다 시킨 사람이 소유자인가 — 비어 있으면 `null`(모름). `$1` 에이전트 · `$2` 원인 글.
+const LEASES_SQL: &str = "select (case when l.principal_account_id is not null \
+              then l.principal_account_id is not distinct from c.owner_account_id end) \
+       from secret_turn_lease l left join agent_config c on c.account_id = l.agent_id \
+      where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid";
+
+/// 원인 글이 선 스레드의 머리.
+const ROOT_SQL: &str =
+    "select coalesce(m.thread_root_id, m.id)::text from message m where m.id = $1::uuid";
+
+/// 원인 글 `cause` 의 턴에 기억을 닫을 것인가. 임대에 적힌 시킨 사람을 먼저 보고, 임대가 없으면 원인 글에서 발급과 같은 계산으로 읽는다.
+/// 그래도 모르면 그 스레드가 소유자 아닌 사람에게 불린 적이 있는가로 정한다.
+async fn closed_for(pool: &PgPool, agent: &str, cause: &str) -> sqlx::Result<bool> {
+    let leases: Vec<Option<bool>> = sqlx::query_scalar(LEASES_SQL)
+        .bind(agent)
+        .bind(cause)
+        .fetch_all(pool)
+        .await?;
+    if leases.contains(&Some(false)) {
+        return Ok(true);
+    }
+    if leases.is_empty() {
+        let mut read =
+            super::assign_principal::principals(pool, agent, &[cause.to_owned()]).await?;
+        if let Some(p) = read.remove(&cause.to_ascii_lowercase()).flatten() {
+            return Ok(owner(pool, agent).await.as_deref() != Some(p.as_str()));
+        }
+    } else if !leases.contains(&None) {
+        return Ok(false);
+    }
+    let root: String = sqlx::query_scalar(ROOT_SQL)
+        .bind(cause)
+        .fetch_one(pool)
+        .await?;
+    Ok(!called_by_others(pool, agent, &[root]).await?.is_empty())
+}
 
 /// 기억 도구를 거절할 답 — 거절할 것이 없으면 `None`. 스위치는 부르는 쪽이 본다.
 pub async fn refuse(pool: &PgPool, agent: &str, cause: Option<&str>, tool: &str) -> Option<String> {
     if !tool.starts_with("memory.") {
         return None;
     }
-    let read = sqlx::query_scalar::<_, bool>(ASKED_BY_OTHER_SQL)
-        .bind(agent)
-        .bind(cause?)
-        .fetch_one(pool)
-        .await;
-    match read {
+    match closed_for(pool, agent, cause?).await {
         Ok(false) => None,
         Ok(true) => Some(refusal(
             CODE,
-            "이 턴은 에이전트 소유자가 시킨 일이 아니라 기억을 읽거나 쓸 수 없다 — 기억 없이 일하고 다시 부르지 마라",
+            "이 턴은 에이전트 소유자가 시킨 일로 확인되지 않아 기억을 읽거나 쓸 수 없다 — 기억 없이 일하고 다시 부르지 마라",
         )),
         Err(_) => Some(lookup_failed()),
     }
@@ -119,10 +144,15 @@ pub async fn called_by_others(
 }
 
 /// 폴 줄에 [`WITHHELD_FIELD`] 를 실을 것인가(순수). `principal` 의 바깥 `None` 은 못 읽음, 안쪽 `None` 은 「모름」이다.
-pub fn withheld(principal: Option<Option<&str>>, owner: Option<&str>) -> bool {
+/// 모르면 그 스레드가 남에게 불린 적이 있는가(`others`, `None` 은 못 읽음)로 정한다.
+pub fn withheld(
+    principal: Option<Option<&str>>,
+    others: Option<bool>,
+    owner: Option<&str>,
+) -> bool {
     match principal {
         None => true,
-        Some(None) => false,
+        Some(None) => others.unwrap_or(true),
         Some(p) => p != owner,
     }
 }
@@ -145,12 +175,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_stays_and_unread_closes() {
-        assert!(!withheld(Some(None), Some("a")));
-        assert!(!withheld(Some(Some("a")), Some("a")));
-        assert!(withheld(Some(Some("b")), Some("a")));
-        assert!(withheld(Some(Some("b")), None));
-        assert!(withheld(None, Some("a")));
+    fn unknown_follows_the_thread_and_unread_closes() {
+        let a = Some("a");
+        assert!(!withheld(Some(None), Some(false), a));
+        assert!(withheld(Some(None), Some(true), a));
+        assert!(withheld(Some(None), None, a));
+        assert!(!withheld(Some(a), Some(true), a));
+        assert!(withheld(Some(Some("b")), Some(false), a));
+        assert!(withheld(Some(Some("b")), Some(false), None));
+        assert!(withheld(None, Some(false), a));
     }
 
     #[test]
