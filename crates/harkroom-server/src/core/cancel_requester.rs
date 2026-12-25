@@ -3,10 +3,11 @@
 //! - 여는 것은 멈추기 하나다. 터미널 열기·붙기의 문([`super::relay_routes::Door::OwnerOnly`])은 이 모듈을 부르지 않는다.
 //! - 시킨 사람은 턴 임대의 `principal_account_id`(서버가 발급 때 적은 값)로만 읽는다. 세션에는 임대 id 가 없으므로 그 에이전트·
 //!   채널·스레드의 살아 있는 임대로 잇는다([`leases_allow`]): 살아 있는 임대가 **전부** 나의 것이고, 그 자리에서 도는 멘션 세션이
-//!   임대보다 많지 않을 때만이다. 시킨 사람이 빈 임대·남의 임대가 하나라도 섞였거나 임대가 없으면 거절한다.
+//!   임대보다 많지 않고, 이 세션이 가장 이른 임대가 선 뒤에 시작했을 때만이다(시작 시각을 못 읽으면 거절). 시킨 사람이 빈 임대·남의 임대가 하나라도 섞였거나 임대가 없으면 거절한다.
 //! - 멘션 턴만이다. 사람이 연 터미널(`mode` 가 `mention` 이 아닌 세션)과 스레드 없는 세션은 거절한다.
 //! - 정리도 그 사람이 시킨 것만 닫는다: 위임은 위임 글을 쓴 사람(사람 글) 또는 위임 글에 옮겨 적힌 시킨 사람이 나인 것
 //!   ([`DELEGATIONS_SQL`]), 예약은 예약 줄에 옮겨 적힌 시킨 사람이 나인 것([`WAKES_COND`]). 빈 값은 남의 것으로 보고 남긴다.
+//! - 멈춤은 이 턴에서 끝난다 — 넘긴 일의 담당 턴까지 전하는 [`super::cancel_down`] 은 소유자·admin 의 멈춤에만 부른다.
 //! - 이 모듈은 그 칸을 읽기만 한다. 값을 왼쪽에 두고 견주는 것은 칸에 적는 문장(`칸 = $n`)을 찾는 가드(`ledger_mandate`)와 가르려는 것이다.
 use super::relay::Session;
 use serde_json::Value;
@@ -15,8 +16,10 @@ use sqlx::PgPool;
 /// 감사 줄의 `detail.via` — 이 길로 멈춘 줄. 턴 끝 판정은 이 줄을 멈춘 사람이 시킨 턴에만 취소로 읽는다.
 pub const VIA: &str = "requester";
 
-/// `$1` 에이전트 · `$2` 채널 · `$3` 스레드 · `$4` 나 — (살아 있는 임대 수, 그 가운데 내가 시킨 수).
-pub const LEASES_SQL: &str = "select count(*)::int8, count(*) filter (where $4::uuid = principal_account_id)::int8 \
+/// `$1` 에이전트 · `$2` 채널 · `$3` 스레드 · `$4` 나 · `$5` 세션이 시작한 때 —
+/// (살아 있는 임대 수, 그 가운데 내가 시킨 수, 세션이 가장 이른 임대보다 앞서지 않는가).
+pub const LEASES_SQL: &str = "select count(*)::int8, count(*) filter (where $4::uuid = principal_account_id)::int8, \
+            coalesce(min(created_at) <= $5::timestamptz, false) \
        from secret_turn_lease \
       where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid \
         and ended_at is null and expires_at > now()";
@@ -62,15 +65,20 @@ pub async fn is_requester(
     let Some(at) = place(session) else {
         return Ok(false);
     };
+    // 러너가 적은 값이다. 없거나 꼴이 틀리면 임대와 앞뒤를 가릴 수 없다.
+    let Some(started) = super::relay_live::iso_instant(field(session, "startedAt")) else {
+        return Ok(false);
+    };
     let sessions = peers.iter().filter(|s| place(s) == Some(at)).count();
-    let (live, mine): (i64, i64) = sqlx::query_as(LEASES_SQL)
+    let (live, mine, after): (i64, i64, bool) = sqlx::query_as(LEASES_SQL)
         .bind(at.0)
         .bind(at.1)
         .bind(at.2)
         .bind(me)
+        .bind(started)
         .fetch_one(pool)
         .await?;
-    Ok(leases_allow(live, mine, sessions))
+    Ok(after && leases_allow(live, mine, sessions))
 }
 
 /// 위임 `ids` 가운데 `who` 가 시킨 것만 남긴다(순서 유지).

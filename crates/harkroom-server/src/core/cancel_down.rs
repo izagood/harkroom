@@ -106,31 +106,6 @@ pub struct Led {
     pub scoped: bool,
     /// 작업을 세션이 아니라 턴 임대로 찾았다(측정 줄에 적는다).
     pub by_lease: bool,
-    /// 시킨 본인이 멈췄으면 그 사람 — 아래로도 그 사람이 시킨 위임만 닫는다.
-    pub only: Option<String>,
-}
-
-impl Led {
-    /// 시킨 본인의 멈춤이면(`who`) 그 사람이 시킨 위임만 남긴다. 못 읽으면 아무것도 남기지 않는다.
-    pub async fn only_for(mut self, write: &PgPool, who: Option<&str>) -> Led {
-        let Some(who) = who else {
-            return self;
-        };
-        self.only = Some(who.to_owned());
-        let ids = std::mem::take(&mut self.ids);
-        if ids.is_empty() {
-            return self;
-        }
-        let kept = async {
-            let mut conn = write.acquire().await?;
-            super::cancel_requester::only_theirs(&mut conn, ids, who).await
-        };
-        self.ids = kept.await.unwrap_or_else(|e| {
-            log_err("read", &e);
-            Vec::new()
-        });
-        self
-    }
 }
 
 /// 닫힌 위임의 작업 행 — (작업 id, 담당, 위임 id, 작업의 스레드). 위임이 실제로 닫혔고 그 담당의 의무가 `canceled` 일 때만 나온다.
@@ -319,7 +294,6 @@ pub async fn led_open(
         ids,
         scoped,
         by_lease,
-        only: None,
     }
 }
 
@@ -413,27 +387,14 @@ pub async fn close_below(
     t: &Target,
     cause_wakes: bool,
 ) -> Result<(Vec<String>, usize), sqlx::Error> {
-    close_below_for(write, t, cause_wakes, None).await
-}
-
-/// [`close_below`] 와 같되 `only` 가 있으면 그 사람이 시킨 위임만 닫는다.
-async fn close_below_for(
-    write: &PgPool,
-    t: &Target,
-    cause_wakes: bool,
-    only: Option<&str>,
-) -> Result<(Vec<String>, usize), sqlx::Error> {
     let (work, lead, delegation, thread) = (&t.0, &t.1, &t.2, &t.3);
     let mut tx = write.begin().await?;
-    let mut ids: Vec<String> = sqlx::query_scalar(CHILDREN_SQL)
+    let ids: Vec<String> = sqlx::query_scalar(CHILDREN_SQL)
         .bind(delegation)
         .bind(lead)
         .bind(MAX_ROWS)
         .fetch_all(&mut *tx)
         .await?;
-    if let Some(who) = only {
-        ids = super::cancel_requester::only_theirs(&mut tx, ids, who).await?;
-    }
     let mut out = Preempted::default();
     for d in &ids {
         super::turn_settle::close_led(&mut tx, d, &mut out).await?;
@@ -495,7 +456,6 @@ pub async fn run(
         }
         return 0;
     }
-    let only = led.only;
     let mut frontier = led.ids;
     let mut sent = 0;
     for depth in 1..=MAX_DEPTH {
@@ -562,7 +522,7 @@ pub async fn run(
         // 담당의 턴이 돌든 안 돌든 작업 행마다 아래를 닫는다 — 손자 턴은 돌고 있을 수 있다.
         let mut next = Vec::new();
         for t in &targets {
-            match close_below_for(write, t, cause_wakes, only.as_deref()).await {
+            match close_below(write, t, cause_wakes).await {
                 Ok((ids, by_cause)) => {
                     next.extend(ids);
                     if by_cause > 0 {
