@@ -2002,8 +2002,8 @@ export interface AgentModelOptions {
   effort: string | null;
   models?: HarnessModel[];
   /**
-   * 다른 에이전트가 이 에이전트를 부르며 고를 수 있는 (모델·effort)(087, 결정 3·9·11). 소유자가 켠다.
-   * 비면 못 고른다. 옛 서버(0.3.113 전)는 싣지 않는다.
+   * 다른 에이전트가 이 에이전트를 부르며 고를 수 있던 (모델·effort). 그 기능은 걷었다 — 지금 서버는 늘 빈 목록을 싣고
+   * 앱은 그리지 않는다. 옛 서버의 답에만 값이 있다.
    */
   pickable?: AgentPickableModel[];
   /**
@@ -2021,7 +2021,7 @@ export interface AgentHarnessModelOption {
   models?: HarnessModel[];
 }
 
-/** 허용 목록 한 줄 — 서버 `agent_pickable_models` jsonb 의 모양 그대로. `efforts` 가 비면 effort 는 못 고른다. */
+/** `AgentModelOptions.pickable` 한 줄 — 옛 서버의 답에만 있다. */
 export interface AgentPickableModel {
   model: string;
   efforts: string[];
