@@ -125,7 +125,7 @@ pub const KIND_CLAIM_OTHER_OPERATOR: &str = "claim.other_operator";
 /// `told`(밀려난 기기가 늘리기를 물어 「넘어갔다」고 답함, `ref_id` 는 옛 임대). `held`·`told` 는 같은 열쇠마다 1분에 한 번.
 pub const KIND_LEASE_HANDOVER: &str = "lease.handover";
 
-/// 시킨 사람(principal) 잇기 그림자 — 임대 하나에 한 줄. `detail.branch`(`same`·`ask`·`wake`·`loop`·`followup`) ·
+/// 시킨 사람(principal) 잇기 그림자 — 임대 하나에 한 줄. `detail.branch`(`same`·`ask`·`wake`·`loop`·`followup`·`call`) ·
 /// `detail.differs`(새 값이 지금 값과 다른가), `value` 는 다르면 1·같으면 0, `ref_id` 는 임대. 판정에는 쓰지 않는다.
 pub const KIND_PRINCIPAL_SHADOW: &str = "principal.shadow";
 

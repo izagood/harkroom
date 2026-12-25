@@ -100,7 +100,8 @@ pub const OPERATOR_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_presence", "SELECT"),
     ("agent_presence", "INSERT"),
     ("agent_presence", "UPDATE"),
-    // r2 — 세션 쓰기의 멤버십·스레드 뿌리 확인(같은 INSERT 안의 exists).
+    // r2 — 세션 쓰기의 공개 채널·멤버십·스레드 뿌리 확인(같은 INSERT 안의 exists).
+    ("channel", "SELECT"),
     ("channel_member", "SELECT"),
     ("message", "SELECT"),
 ];
@@ -483,7 +484,7 @@ mod tests {
                 "agent_presence {p}"
             );
         }
-        for t in ["channel_member", "message"] {
+        for t in ["channel", "channel_member", "message"] {
             assert!(OPERATOR_PRIVILEGES.contains(&(t, "SELECT")), "{t} SELECT");
         }
     }

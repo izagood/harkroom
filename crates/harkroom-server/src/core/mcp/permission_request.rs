@@ -83,6 +83,11 @@ const INTERPRETERS: &[&str] = &[
     "chronic",
     "doppler",
     "op",
+    "noglob",
+    "nocorrect",
+    "coproc",
+    "-",
+    "xcrun",
 ];
 /// shared `INTERPRETER_VERSIONED` 의 머리(소문자 — 판정 앞에 머리를 소문자로 바꾼다).
 const INTERPRETER_VERSIONED: &[&str] = &[
@@ -848,12 +853,13 @@ pub async fn accept(
     st: Option<&crate::core::msg_post::PostState>,
     me: &Account,
     args: &Value,
-    (cause, turn, operator): (Option<&str>, Option<&str>, bool),
+    (cause, turn, operator_id): (Option<&str>, Option<&str>, Option<&str>),
     command_files: &crate::core::permission_command::Header,
 ) -> Option<String> {
     use crate::core::msg_post::{iso_ms, now_ms};
     use crate::core::permission_card as pc;
     use crate::core::permission_command as pcmd;
+    let operator = operator_id.is_some();
     let a = parse(args)?;
     let st = st?;
     if me.kind != "agent" {
@@ -966,6 +972,33 @@ pub async fn accept(
             .await
             .ok()?
     };
+    // 기기를 넘겨받은 턴이면 앞 기기의 임대에 묶인 1회 승인도 이미 있는 것으로 답한다(쓰는 것은 `match` 가 한다).
+    let digests = files.as_deref().map(pcmd::canonical_digests_json);
+    let handed = match (bind_turn, operator_id) {
+        (Some(c), Some(op)) if live.is_none() => {
+            crate::core::lease_handed::of_turn(read, &me.id, c, op).await
+        }
+        _ => None,
+    };
+    let handed = handed.as_ref().zip(digests.as_deref());
+    let handed_once = || async {
+        let (h, d) = handed?;
+        crate::core::lease_handed::live_once(
+            read,
+            h,
+            &me.id,
+            a.channel_id,
+            thread,
+            &target,
+            &now_iso,
+            d,
+        )
+        .await
+    };
+    let live = match live {
+        None => handed_once().await.map(Some),
+        l => l,
+    };
     if let Some(exp) = live {
         let exp = exp.map(iso_ms);
         return Some(super::respond::text_result(&if files.is_some() {
@@ -991,6 +1024,15 @@ pub async fn accept(
         .await
         .ok()?;
     if let Some((id, card)) = pending {
+        // 앞 기기가 세운 카드면 이 턴으로 옮겨 묶는다. 그 사이 승인됐으면 옮겨지지 않으니 승인을 한 번 더 본다.
+        if let Some((h, d)) = handed
+            && !crate::core::lease_handed::adopt(read, &st.write, h, &id, d).await
+            && let Some(exp) = handed_once().await
+        {
+            return Some(super::respond::text_result(
+                &command_already_granted_result(Some(&iso_ms(exp))),
+            ));
+        }
         return Some(super::respond::text_result(&existing_result(
             &id,
             card.as_deref(),
@@ -1089,7 +1131,7 @@ pub async fn accept(
             expires: &expires_iso,
         },
         owner: owner.as_deref(),
-        file_digests: files.as_deref().map(pcmd::canonical_digests_json),
+        file_digests: digests.clone(),
         bind_turn: bind_turn.map(|c| (me.id.as_str(), c, now_iso.as_str())),
         request_id: std::sync::OnceLock::new(),
         closes_old: std::sync::OnceLock::new(),
