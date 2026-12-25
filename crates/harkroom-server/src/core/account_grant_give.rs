@@ -47,6 +47,29 @@ pub const ACCOUNT_GRANT_GIVE_PRIVILEGES: &[(&str, &str)] = &[
     ("audit_log.detail", "INSERT"),
 ];
 
+/// 허가 한 줄 쓰기 — 있으면 덮는다.
+pub const GIVE_SQL: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause, limits, delegate_depth, write_needs_human_cause) \
+         values ($1::uuid, $2, $3, $4::uuid, $5::timestamptz, $6, $7::jsonb, $8, $9) \
+         on conflict on constraint account_grant_pkey do update \
+           set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, \
+               allow_agent_cause = excluded.allow_agent_cause, limits = excluded.limits, \
+               delegate_depth = excluded.delegate_depth, parent_grant_id = null, \
+               write_needs_human_cause = excluded.write_needs_human_cause, \
+               suspended_at = null, suspend_reason = null";
+/// [`GIVE_SQL`] 의 시킨 사람 판($10, [`super::grant_key`]).
+pub const GIVE_FOR_PRINCIPAL_SQL: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause, limits, delegate_depth, write_needs_human_cause, principal_id) \
+         values ($1::uuid, $2, $3, $4::uuid, $5::timestamptz, $6, $7::jsonb, $8, $9, $10::uuid) \
+         on conflict on constraint account_grant_pkey do update \
+           set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, \
+               allow_agent_cause = excluded.allow_agent_cause, limits = excluded.limits, \
+               delegate_depth = excluded.delegate_depth, parent_grant_id = null, \
+               write_needs_human_cause = excluded.write_needs_human_cause, \
+               suspended_at = null, suspend_reason = null";
+
+/// 같은 도구 규칙의 모든 줄을 방금 준 값으로 맞춘다.
+const SAME_RULE_SQL: &str = "update account_grant set granted_by = $3::uuid, granted_at = now(), expires_at = $4::timestamptz \
+     where account_id = $1::uuid and capability = 'tool.allow' and scope = $2";
+
 pub struct AccountGrantGiveState {
     pub write: PgPool,
     pub trust: Arc<TrustProxy>,
@@ -656,7 +679,8 @@ pub async fn put_grants(
         "select to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), limits, \
                 write_needs_human_cause, delegate_depth, allow_agent_cause, suspended_at is not null, \
                 granted_by::text, parent_grant_id::text \
-           from account_grant where account_id = $1::uuid and capability = $2 and scope = $3",
+           from account_grant where account_id = $1::uuid and capability = $2 and scope = $3 \
+          order by account_grant.expires_at desc nulls first limit 1",
     )
     .bind(&id)
     .bind(cap)
@@ -676,27 +700,38 @@ pub async fn put_grants(
         0
     };
     let after_wnh = api && b.write_needs_human_cause.unwrap_or(false);
-    if let Err(e) = sqlx::query(
-        "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause, limits, delegate_depth, write_needs_human_cause) \
-         values ($1::uuid, $2, $3, $4::uuid, $5::timestamptz, $6, $7::jsonb, $8, $9) \
-         on conflict (account_id, capability, scope) do update \
-           set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, \
-               allow_agent_cause = excluded.allow_agent_cause, limits = excluded.limits, \
-               delegate_depth = excluded.delegate_depth, parent_grant_id = null, \
-               write_needs_human_cause = excluded.write_needs_human_cause, \
-               suspended_at = null, suspend_reason = null",
-    )
-    .bind(&id)
-    .bind(cap)
-    .bind(&scope)
-    .bind(&me.id)
-    .bind(&expires)
-    .bind(allow_v)
-    .bind(limits.as_ref().map(Value::to_string))
-    .bind(i32::try_from(delegate_depth).unwrap_or(0))
-    .bind(after_wnh)
-    .execute(&st.write)
-    .await
+    // 시킨 사람별로 가를 때 설정 화면에서 준 도구 허가는 준 사람 자신의 일에 쓰는 줄이다.
+    let principal = (cap == "tool.allow" && super::grant_key::on(&id)).then_some(me.id.as_str());
+    let q = match principal {
+        Some(_) => GIVE_FOR_PRINCIPAL_SQL,
+        None => GIVE_SQL,
+    };
+    let mut q = sqlx::query(q)
+        .bind(&id)
+        .bind(cap)
+        .bind(&scope)
+        .bind(&me.id)
+        .bind(&expires)
+        .bind(allow_v)
+        .bind(limits.as_ref().map(Value::to_string))
+        .bind(i32::try_from(delegate_depth).unwrap_or(0))
+        .bind(after_wnh);
+    if let Some(p) = principal {
+        q = q.bind(p);
+    }
+    if let Err(e) = q.execute(&st.write).await {
+        return internal(e);
+    }
+    // 가르지 않을 때도 시킨 사람별 줄이 남아 있을 수 있다 — 화면에서 고친 기한이 같은 규칙의 모든 줄에 닿게 한다.
+    if cap == "tool.allow"
+        && principal.is_none()
+        && let Err(e) = sqlx::query(SAME_RULE_SQL)
+            .bind(&id)
+            .bind(&scope)
+            .bind(&me.id)
+            .bind(&expires)
+            .execute(&st.write)
+            .await
     {
         return internal(e);
     }

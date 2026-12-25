@@ -385,34 +385,38 @@ pub const INSERT_COMMAND_GRANT: &str = "insert into command_grant (agent_id, cha
 /// TS 의 account_grant upsert — 소유자 승인(`byUser = false`)이라 늘 덮는다(`allow_agent_cause` 는 끈다).
 pub const UPSERT_TOOL_GRANT: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
      values ($1::uuid, 'tool.allow', $2, $3::uuid, $4::timestamptz, false) \
-     on conflict (account_id, capability, scope) do update \
+     on conflict on constraint account_grant_pkey do update \
        set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false";
 
 /// merge 7일 승인의 account_grant upsert — capability 만 다르고 [`UPSERT_TOOL_GRANT`] 와 같다(소유자 승인이라 늘 덮는다).
 pub const UPSERT_MERGE_GRANT: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
      values ($1::uuid, 'repo.merge', $2, $3::uuid, $4::timestamptz, false) \
-     on conflict (account_id, capability, scope) do update \
+     on conflict on constraint account_grant_pkey do update \
        set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false";
 
 /// P3 B4b — 소유자가 아닌 사람의 7일 승인 upsert(TS 와 같은 `where`): **살아 있는** grant 는 덮지 않는다(security 9 — 재승인으로
-/// 기한을 늘리거나 소유자의 grant 를 제 이름으로 바꾸지 않는다). 덮지 않았으면 줄이 돌아오지 않는다. $5 결정 시각.
+/// 기한을 늘리거나 소유자의 grant 를 제 이름으로 바꾸지 않는다). 시킨 사람별 줄([`super::grant_key`])이
+/// 남아 있을 수 있어 같은 규칙의 살아 있는 줄이 하나라도 있으면 쓰지 않는다. 덮지 않았으면 줄이 돌아오지 않는다. $5 결정 시각.
 pub const UPSERT_TOOL_GRANT_BY_USER: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
-     values ($1::uuid, 'tool.allow', $2, $3::uuid, $4::timestamptz, false) \
-     on conflict (account_id, capability, scope) do update \
+     select $1::uuid, 'tool.allow', $2, $3::uuid, $4::timestamptz, false \
+      where not exists (select 1 from account_grant o where o.account_id = $1::uuid and o.capability = 'tool.allow' and o.scope = $2 \
+        and (o.expires_at is null or o.expires_at > $5::timestamptz)) \
+     on conflict on constraint account_grant_pkey do update \
        set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false \
        where account_grant.expires_at is not null and account_grant.expires_at <= $5::timestamptz \
      returning 1";
 /// [`UPSERT_TOOL_GRANT_BY_USER`] 의 merge 판(capability 만 다르다).
 pub const UPSERT_MERGE_GRANT_BY_USER: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
      values ($1::uuid, 'repo.merge', $2, $3::uuid, $4::timestamptz, false) \
-     on conflict (account_id, capability, scope) do update \
+     on conflict on constraint account_grant_pkey do update \
        set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false \
        where account_grant.expires_at is not null and account_grant.expires_at <= $5::timestamptz \
      returning 1";
 /// 덮지 않은 grant 의 기한 — 카드·요청 줄·줄 기한에 그 값을 쓴다(TS 와 같음, 기한 없는 grant 면 새 기한을 그대로 둔다).
 pub const KEPT_GRANT_EXPIRES: &str = "select expires_at::text, \
      to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
-     from account_grant where account_id = $1::uuid and capability = $2 and scope = $3";
+     from account_grant where account_id = $1::uuid and capability = $2 and scope = $3 \
+     order by account_grant.expires_at desc nulls first limit 1";
 /// TS `decidePermissionRequest` 의 `agentOwner`(소유자가 아닌 사람이 위임장을 세울 때 그 주인).
 pub const AGENT_OWNER_SQL: &str =
     "select owner_account_id::text from agent_config where account_id = $1::uuid";
@@ -773,6 +777,7 @@ pub async fn approve_write(
             args,
             expires.as_deref(),
             &now,
+            None,
         )
         .await?
         {
@@ -786,22 +791,42 @@ pub async fn approve_write(
             return Ok(ApproveOutcome::HandToTs);
         };
         let scope = format!("tool:{ch}:{target}");
+        // 시킨 사람별로 가를 때만 그 사람을 읽어 줄에 적는다(꺼져 있으면 새 칸을 건드리지 않는다).
+        let principal: Option<String> = if super::grant_key::on(args.agent_id) {
+            Some(
+                sqlx::query_scalar(super::grant_key::REQUEST_PRINCIPAL_SQL)
+                    .bind(args.request_id)
+                    .fetch_one(&mut *conn)
+                    .await?,
+            )
+        } else {
+            None
+        };
         if as_owner {
-            sqlx::query(UPSERT_TOOL_GRANT)
-                .bind(args.agent_id)
-                .bind(&scope)
-                .bind(args.actor_id)
-                .bind(expires.as_deref())
-                .execute(&mut *conn)
-                .await?;
+            let mut q = sqlx::query(match &principal {
+                Some(_) => super::grant_key::UPSERT_TOOL_GRANT,
+                None => UPSERT_TOOL_GRANT,
+            })
+            .bind(args.agent_id)
+            .bind(&scope)
+            .bind(args.actor_id)
+            .bind(expires.as_deref());
+            if let Some(p) = &principal {
+                q = q.bind(p);
+            }
+            q.execute(&mut *conn).await?;
         } else if let Some(kept) = upsert_grant_by_user(
             conn,
-            UPSERT_TOOL_GRANT_BY_USER,
+            match &principal {
+                Some(_) => super::grant_key::UPSERT_TOOL_GRANT_BY_USER,
+                None => UPSERT_TOOL_GRANT_BY_USER,
+            },
             "tool.allow",
             &scope,
             args,
             expires.as_deref(),
             &now,
+            principal.as_deref(),
         )
         .await?
         {
@@ -968,6 +993,7 @@ pub async fn approve_write(
 
 /// P3 B4b — 소유자가 아닌 사람의 7일 grant(TS `kept` 갈래). 살아 있는 grant 를 덮지 않았으면 그 grant 의 기한(`timestamptz` 글자,
 /// ISO)을 돌려준다 — 호출자가 카드·요청 줄·줄 기한에 쓴다. 기한 없는 grant 면 `None`(TS 와 같이 새 기한을 그대로 둔다).
+#[allow(clippy::too_many_arguments)]
 async fn upsert_grant_by_user(
     conn: &mut PgConnection,
     sql: &'static str,
@@ -976,24 +1002,32 @@ async fn upsert_grant_by_user(
     args: ApproveArgs<'_>,
     expires: Option<&str>,
     now: &str,
+    principal: Option<&str>,
 ) -> sqlx::Result<Option<(String, String)>> {
-    let wrote: Option<i32> = sqlx::query_scalar(sql)
+    let mut q = sqlx::query_scalar(sql)
         .bind(args.agent_id)
         .bind(scope)
         .bind(args.actor_id)
         .bind(expires)
-        .bind(now)
-        .fetch_optional(&mut *conn)
-        .await?;
+        .bind(now);
+    if let Some(p) = principal {
+        q = q.bind(p);
+    }
+    let wrote: Option<i32> = q.fetch_optional(&mut *conn).await?;
     if wrote.is_some() {
         return Ok(None);
     }
-    let kept: Option<(Option<String>, Option<String>)> = sqlx::query_as(KEPT_GRANT_EXPIRES)
-        .bind(args.agent_id)
-        .bind(capability)
-        .bind(scope)
-        .fetch_optional(&mut *conn)
-        .await?;
+    let mut q = sqlx::query_as(match principal {
+        Some(_) => super::grant_key::KEPT_GRANT_EXPIRES,
+        None => KEPT_GRANT_EXPIRES,
+    })
+    .bind(args.agent_id)
+    .bind(capability)
+    .bind(scope);
+    if let Some(p) = principal {
+        q = q.bind(p);
+    }
+    let kept: Option<(Option<String>, Option<String>)> = q.fetch_optional(&mut *conn).await?;
     Ok(match kept {
         Some((Some(e), Some(iso))) => Some((e, iso)),
         _ => None,

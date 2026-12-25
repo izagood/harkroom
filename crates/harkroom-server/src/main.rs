@@ -6595,6 +6595,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_thread_home(&pool).await;
             enable_gate_shadow(&pool).await;
             enable_relation_shadow(&pool).await;
+            check_grant_key(&pool).await;
             enable_work_route(&pool).await;
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
@@ -7187,6 +7188,18 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: device allow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: device allow off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 7일 도구 허가를 시킨 사람별로 가를 수 있는가(`core/grant_key.rs`) — 기본 키와 칸 권한. 모자라면 스위치를 켜도 가르지 않는다.
+async fn check_grant_key(pool: &sqlx::PgPool) {
+    match harkroom_server::core::grant_key::check(pool).await {
+        Ok(m) if m.is_empty() => eprintln!("front: grant key ready"),
+        Ok(m) => eprintln!("front: grant key off — missing {m:?}"),
+        Err(e) => eprintln!(
+            "front: grant key off — check failed ({})",
             db_trace::kind(&e)
         ),
     }
