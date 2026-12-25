@@ -56,10 +56,11 @@ describe('띠', () => {
     expect(screen.getByTestId('agent-halt-work').textContent).toBe('Working in a conversation you cannot see · 3 min so far');
     expect(screen.queryByText('Open thread')).toBeNull();
   });
-  it('사용 중지만 했으면 10분 기다림 대신 쉬게 하기를 알려 준다', () => {
+  it('사용 중지만 했으면 기다리지 않고 멈춘다고 말한다 — 쉬게 하기를 시키지 않는다', () => {
     halt({ ...base, state: 'stopping', reason: 'disabled' }, activity(thread));
     const text = screen.getByTestId('agent-halt-band').textContent;
-    expect(text).toContain('To stop the current work, use Pause.');
+    expect(text).toContain('does not wait for the work to finish');
+    expect(text).not.toContain('Pause');
     expect(text).not.toContain('10 minutes');
   });
   it('아직 못 받았으면 몇 분째인지와 기기로 가는 길', () => {

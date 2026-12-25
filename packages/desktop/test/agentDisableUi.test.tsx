@@ -131,7 +131,7 @@ describe('사용 중지한 에이전트', () => {
 });
 
 describe('#251 끄기는 확인 단계를 거친다', () => {
-  // 회귀선 4. 확인 문구는 **두 사실**을 다 말해야 한다: PAT 가 전부 폐기된다, 다시 켤 때
+  // 회귀선 4. 확인 문구는 **세 사실**을 다 말해야 한다: PAT 가 전부 폐기된다, 하던 일이 기다리지 않고 멈춘다, 다시 켤 때
   // PAT 는 필요 없다(옛 문구의 「새로 발급해야 한다」는 발급이 닫혀 틀린 지시다 — c4f4dab4).
   // 그리고 확인 **전에는 요청이 나가지 않는다** — 나가면 확인 단계가 장식이다.
   it('첫 클릭은 요청을 보내지 않고 확인 문구를 띄운다', async () => {
@@ -145,7 +145,7 @@ describe('#251 끄기는 확인 단계를 거친다', () => {
 
     const box = screen.getByRole('dialog');
     expect(box.textContent).toContain('접속 토큰이 모두 지워진다');
-    expect(box.textContent).toContain('멈추려면 「쉬게 하기」도 누른다');
+    expect(box.textContent).toContain('끝나기를 기다리지 않고 멈춘다');
     expect(box.textContent).toContain('새 토큰은 필요 없다');
   });
 

@@ -1386,7 +1386,7 @@ export const en = {
   'agents.disable.enableFailed': 'The agent is still disabled',
   'agents.disable.headingDisabled': 'This agent is disabled',
   'agents.disable.noteDisabled': 'It does not answer calls. Its settings and memory are kept, and enabling it again needs no new token.',
-  'agents.disable.warning': 'It can no longer be called, and every access token is revoked. Work already under way may not stop right away; to stop it, also use Pause. You can enable it again at any time without a new token.',
+  'agents.disable.warning': 'It can no longer be called, and current work stops without waiting to finish. Work it was given, work it handed to others, and scheduled work are closed, its access to secrets is suspended, and every access token is revoked. Enabling it again does not bring these back; it starts with new calls, without a new token. To stop it for a while, use Pause.',
 
   'agents.delete.warning': 'It can no longer be called, its current work stops, and it leaves every team. Its memory is deleted too. Messages it wrote stay in the channels. To stop it for a while, use Pause.',
   'agents.delete.confirmPrompt': 'Type {handle} to confirm',
@@ -1857,8 +1857,8 @@ export const en = {
   'agents.state.resting': 'Resting',
   'agents.state.offline': 'Not connected',
   'agents.state.unknown': 'Not confirmed',
-  'agents.halt.disabled': 'Disabled, with work still under way',
-  'agents.halt.disabledNote': 'It takes no new calls. To stop the current work, use Pause.',
+  'agents.halt.disabled': 'Disabled, stopping the current work',
+  'agents.halt.disabledNote': 'It does not wait for the work to finish. If the device is disconnected, the work stops when it reconnects. Nothing else to press.',
   'agents.halt.stopping': 'Rests once the current work is done',
   'agents.halt.stoppingNote': 'Waits up to 10 minutes, then shuts it down if the work is still going. Requests from people while it rests pile up and start when you put it back to work.',
   'agents.halt.restarting': 'Restarts once the current work is done',
@@ -6620,8 +6620,8 @@ export const en = {
   // 명령은 번역하지 않는다 — 그대로 칠 글자다. 문장과 키를 나눈 것은 화면이 따로 코드 칸에 그리기 때문이다.
   'agents.assignment.notCapableCmd': 'harkroom-operator agent add {id} --base-url {baseUrl}',
   'agents.assignment.note':
-    'Assigning tells that operator to start the runner; reassigning lets the old runner finish its turn first. '
-    + 'The operator must also list this agent in its own config — both sides have to agree.',
+    'The device you assign runs this agent. If you move it to another device, the previous one finishes its current work first. '
+    + 'The device must also have this agent in its own settings.',
 
   'invite.busy': 'Minting…',
   'invite.create': 'Mint an invite token',

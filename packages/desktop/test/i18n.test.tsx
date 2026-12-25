@@ -890,6 +890,14 @@ describe('에이전트 설정 — 옮기면서 사실을 잃지 않는다', () =
     }
   });
 
+  /** 사용 중지는 기다리지 않고 멈추고, 닫힌 일·예약·비밀 허락은 다시 켜도 돌아오지 않는다 — 누르기 전에 말한다. */
+  it('사용 중지 안내가 두 언어 모두 멈춤과 돌아오지 않는 것을 말한다', () => {
+    expect(ko['agents.disable.warning']).toContain('기다리지 않고 멈춘다');
+    expect(ko['agents.disable.warning']).toContain('돌아오지 않고');
+    expect(en['agents.disable.warning']).toContain('stops without waiting');
+    expect(en['agents.disable.warning']).toContain('does not bring these back');
+  });
+
   it('옛 토큰 확인창 제목이 영어 단수를 맞게 쓴다', () => {
     const tEn = translator('en');
     expect(tEn('agents.pat.revokeAllTitle', { count: 1 })).toBe('Revoke the old token?');

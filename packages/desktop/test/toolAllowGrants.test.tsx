@@ -4,7 +4,7 @@
  * 끄는가, 목록이 카드 7일 줄·상한 밖 위험 줄을 표시하고 [30일로] 가 같은 scope 로 다시 PUT 하는가다.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import type { AgentView, ChannelRow, GrantRow } from '@harkroom/shared';
 import { AgentGrantsSection } from '../src/components/settings/AgentGrantsSection';
 import { WarnBadges } from '../src/components/settings/ToolAllowGrants';
@@ -201,6 +201,14 @@ describe('명령 허용 줄', () => {
       await waitFor(() => expect(c.deleteGrant).toHaveBeenCalledTimes(1));
       expect(c.deleteGrant).toHaveBeenCalledWith('agent-1', 'tool.allow', `tool:${CH}:${READ_RULE}`);
       expect((await screen.findByTestId('tool-allow-expired-kept')).textContent).toContain('만료된 지 하루가 안 된 1개는 남겼다');
+      // 하나를 직접 거두면 그 수는 틀린 말이 된다 — 안내를 지운다.
+      fireEvent.click(screen.getByText('보기'));
+      const row = within(screen.getByTestId('tool-allow-expired')).getAllByTestId(`agent-tool-allow-${READ_RULE}`)[0]!;
+      fireEvent.click(within(row).getByText('거두기'));
+      fireEvent.click(screen.getByTestId('confirm-ok'));
+      await waitFor(() => expect(c.deleteGrant).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.queryByTestId('tool-allow-expired-kept')).toBeNull());
+      expect(screen.getByTestId('tool-allow-expired')).toBeTruthy();
     });
   });
 });

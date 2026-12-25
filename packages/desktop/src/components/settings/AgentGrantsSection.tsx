@@ -505,7 +505,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
         <>
           <div className="mt-2 text-meta font-medium text-fg-muted">{t('toolAllow.heading')}</div>
           <ToolAllowRows rows={toolGrants} canGrant={canGrant} canRevoke={canRevoke} off={!!off}
-            onRenew={(g) => void run(async () => { await renewToolAllow(agent.id, g); })} onRevoke={setRevoking}
+            onRenew={(g) => void run(async () => { await renewToolAllow(agent.id, g); setKeptExpired(0); })} onRevoke={setRevoking}
             kept={keptExpired}
             onClear={() => void run(async () => { setKeptExpired(0); setKeptExpired(await clearExpiredToolAllows(agent.id)); })} />
         </>
@@ -702,7 +702,11 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
           onConfirm={() => {
             const g = revoking;
             setRevoking(null);
-            void run(() => getController().deleteGrant(agent.id, g.capability, g.scope));
+            void run(async () => {
+              await getController().deleteGrant(agent.id, g.capability, g.scope);
+              // 만료된 줄이 바뀌었으니 「N개는 남겼다」의 수는 이제 틀리다(다시 주기도 같다).
+              if (g.capability === TOOL_CAP) setKeptExpired(0);
+            });
           }}
         />
       )}
