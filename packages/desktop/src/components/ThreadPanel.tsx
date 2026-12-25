@@ -11,6 +11,8 @@ import { getController } from '../state/controller';
 import { useHighlightedId, useWindowView } from '../state/windowView';
 import { openWindow } from '../lib/windowActions';
 import { MessageItem } from './MessageItem';
+import { useThreadTitle } from '../lib/useThreadTitle';
+import { ThreadTitleLine } from './ThreadTitleLine';
 import { ProgressRow } from './ProgressRow';
 import { groupProgress } from '../lib/progressGroup';
 import { AgentExchange } from './AgentExchange';
@@ -569,7 +571,16 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   // 스레드 패널에서 연 그림은 이 스레드(루트+답글)의 그림을 넘긴다(그림 넘겨 보기 사양 1).
   const gallery = useMemo<GalleryScope | null>(() => (threadRootId ? { kind: 'thread', rootId: threadRootId } : null), [threadRootId]);
 
+  const threadTitleNow = useThreadTitle(activeChannelId, threadRootId, 120);
+
   if (!threadRootId) return null;
+
+  /** 계획 단계를 묻는 중이면 그 단계 링크를 붙인다 — 지금 보내는 글도, 예약하는 글도 같다. */
+  const askBody = (typed: string): string => {
+    if (!planAsk) return typed;
+    const stepTitle = useActiveStore.getState().threadPlans[threadRootId]?.doc.steps.find((x) => x.id === planAsk.stepId)?.title ?? '';
+    return withAskLink(typed, threadRootId, planAsk.stepId, stepTitle);
+  };
 
   // 옛/새 경계 줄은 한 번만 — 목록을 그리는 동안 처음 표지 글이 든 자리에서 켠다(아래 map).
   let boundaryDrawn = false;
@@ -610,8 +621,9 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         minRoomLeft={paneReserve}
         onWidth={onPaneWidth}
       />}
-      <header className="flex items-center border-b border-border px-4 py-2">
-        <span className="font-semibold">{t('thread.title')}</span>
+      {/* 머리말 줄(시안 B안) — 작은 「스레드」 + 상태 배지 + 컨트롤. 제목은 그 아래 큰 한 줄(ThreadTitleLine). */}
+      <header className="flex items-center px-4 pt-2 pb-0.5">
+        <span className="text-meta font-medium text-fg-subtle">{t('thread.title')}</span>
         {/* `null` 은 '아직 아무 말도 못 봤다' — 그때는 배지를 그리지 않는다(`threadState`). */}
         {/* 끊긴 동안(경계 줄이 서는 동안)의 「끝남」은 「모름」이다(designer s1) — `done` 은 '남은 일이 없다'는
             주장이라 최신 줄을 봐야만 할 수 있고, 경계 줄은 「이 아래는 모른다」고 말한다. 둘이 반대 말을 하면
@@ -654,6 +666,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           ×
         </button>
       </header>
+      <ThreadTitleLine channelId={activeChannelId} rootId={threadRootId} />
       {/* 이어 가기 띠(C8) — 머리 바로 아래, 진행 띠보다 위: 「어디서 왔나」는 상태보다 먼저 읽힌다.
           앞 스레드가 있으면 「이어 옴」(+ 이음 풀기), 이어 간 스레드가 있으면 「다음 스레드로 이어짐」. 제목은 받아 둔 머리 글에서만 뽑는다. */}
       <ThreadContinuationBands rootId={threadRootId} view={continuation.view} titleOf={continuationTitleOf} openedAtOf={continuationOpenedAtOf}
@@ -852,9 +865,15 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           scopeKey={`thread:${threadRootId}`}
           focusRequest={planAsk?.focus}
           // 스레드도 그 채널 안이다 — 채널이 부르는 에이전트는 스레드 답글에서도 불린다(#173).
-          // `channelId` 가 아니라 이쪽으로 넘기는 이유는 Composer 의 prop 주석에 있다:
-          // 예약 표면은 스레드 뿌리를 못 실어서 답글을 채널 본문으로 내보낸다.
           autoMentionChannelId={activeChannelId ?? undefined}
+          // 답글 예약(시안 6판). 채널만 넘기면 예약한 답글이 채널 본문으로 나간다 — 뿌리를 늘 함께 넘긴다.
+          channelId={activeChannelId ?? undefined}
+          reply={{
+            threadRootId,
+            title: threadTitleNow?.text ?? null,
+            bodyFor: (typed) => askBody(typed),
+            onScheduled: () => { setAlsoInChannel(false); if (planAsk) getController().clearPlanAsk(threadRootId); },
+          }}
           placeholder={planAsk ? t('plan.ask.hint') : t('chat.replyPlaceholder')}
           // 이 체크박스를 켜면 말이 채널에도 나간다 — 보내는 글에 딸린 선택이라 입력 상자 안 본문 아래·동작줄 위에 둔다(입력창 개편 P3 시안).
           // 읽고 정하는 자리라 본문단이다(앱 기본값 13px 이라 크기를 안 적는다).
@@ -891,8 +910,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           onSend={(typed, attachmentIds, agentModels) => {
             // 단계에 대해 묻는 중이면 링크를 붙여 보낸다. 실패하면 초안처럼 띠도 남는다.
             const ask = planAsk;
-            const stepTitle = ask && threadRootId ? useActiveStore.getState().threadPlans[threadRootId]?.doc.steps.find((x) => x.id === ask.stepId)?.title ?? '' : '';
-            const body = ask && threadRootId ? withAskLink(typed, threadRootId, ask.stepId, stepTitle) : typed;
+            const body = askBody(typed);
             return Promise.resolve(            (agentModels?.length
               ? getCommunityController(communityId).reply(body, attachmentIds, activeChannelId ?? undefined, threadRootId, alsoInChannel, agentModels)
               : getCommunityController(communityId).reply(body, attachmentIds, activeChannelId ?? undefined, threadRootId, alsoInChannel))

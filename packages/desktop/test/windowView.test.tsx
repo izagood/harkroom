@@ -63,7 +63,7 @@ describe('창마다 따로 보는 자리 (windowView)', () => {
   it('스레드 창은 메인 창의 스레드가 아니라 자기 스레드를 그린다', () => {
     fakeController();
     render(<WindowViewProvider value={windowView()}><ThreadPanel /></WindowViewProvider>);
-    expect(screen.getByText('side root')).toBeTruthy();
+    expect(screen.getAllByText('side root')).toHaveLength(2); // 머리 제목 + 본문
     expect(screen.getByText('side reply')).toBeTruthy();
     expect(screen.queryByText('main reply')).toBeNull();
   });

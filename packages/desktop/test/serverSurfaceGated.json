@@ -10,6 +10,7 @@
   "DELETE /threads/:p/continuation": "0.5.517",
   "GET /accounts/agent-states": "0.5.595",
   "GET /accounts/agents/:p/activity": "0.5.595",
+  "DELETE /threads/:p/title": "0.5.459",
   "GET /accounts/agents/:p/allowed-operators": "0.5.230",
   "GET /accounts/agents/:p/harnesses": "0.5.405",
   "GET /accounts/agents/:p/memory-cleanup": "0.5.87",
@@ -66,5 +67,6 @@
   "PUT /exec/agents/:p/keys/:p/value": "0.5.327",
   "PUT /settings/memory-cleanup": "0.5.87",
   "PUT /shared-instructions": "0.5.590",
-  "PUT /shared-instructions/receivers": "0.5.597"
+  "PUT /shared-instructions/receivers": "0.5.597",
+  "PUT /threads/:p/title": "0.5.459"
 }

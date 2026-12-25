@@ -696,6 +696,14 @@ export const en = {
   'thread.continue.unlinkConfirm': 'Unlink',
   'thread.continue.unlinkFailed': 'Could not unlink: {code}',
   'thread.continue.unlinkUnavailable': 'This server cannot unlink threads yet (server grants needed)',
+  'threadTitle.auto': 'Auto',
+  'threadTitle.autoHint': 'Title set automatically. Once set, it stays — click to edit',
+  'threadTitle.edit': 'Edit title (F2)',
+  'threadTitle.editLabel': 'Thread title',
+  'threadTitle.placeholder': 'Leave empty to use the automatic title',
+  'threadTitle.oldServer': "The server doesn't support this yet",
+  'threadTitle.useAuto': 'Use automatic',
+  'threadTitle.saveFailed': "Couldn't save",
   // 답글이 하나도 없는 스레드를 열었을 때. 이 줄이 없으면 패널에 머리말 하나만 서서
   // **눌린 것이 맞는지** 화면이 말하지 않는다(툴바의 스레드 칸이 상시 노출이 된 뒤로
   // 이 상태가 흔해졌다 — 전에는 답글이 있는 스레드만 열 수 있었다).
@@ -3045,6 +3053,13 @@ export const en = {
   'composer.schedule.summaryFailed': ' · {count} failed',
   'composer.schedule.timeLabel': 'Send at',
   'composer.schedule.title': 'Schedule this message',
+  'composer.schedule.replyTo': 'Goes out as a reply in this thread · “{title}”',
+  'composer.schedule.replyToThis': 'Goes out as a reply in this thread',
+  'composer.schedule.replyNote': 'Posted in this thread under your name at the time you pick. It is not posted to the channel. Messages with files cannot be scheduled.',
+  'composer.schedule.replyMark': 'Thread reply',
+  'composer.schedule.replies': { one: '{count} scheduled reply', other: '{count} scheduled replies' },
+  'composer.schedule.replyAt': 'goes to this thread {time}',
+  'composer.schedule.cancelReply': 'Cancel',
 
   /** 첨부만 있고 글이 없을 때 대기 줄이 무엇을 보내는지 말한다. **여기는 복수형이 갈린다.** */
   'composer.send.attachmentsOnly': {

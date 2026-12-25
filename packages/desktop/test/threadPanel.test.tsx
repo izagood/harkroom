@@ -44,9 +44,24 @@ describe('ThreadPanel', () => {
   it('shows root and replies only, in seq order', () => {
     fakeController();
     render(<ThreadPanel />);
-    expect(screen.getByText('root message')).toBeTruthy();
+    // 루트 첫 줄은 머리의 규칙 제목(ThreadTitleLine)과 본문에 두 번 선다.
+    expect(screen.getAllByText('root message')).toHaveLength(2);
     expect(screen.getByText('a reply')).toBeTruthy();
     expect(screen.queryByText('unrelated')).toBeNull();
+  });
+
+  it('자동 제목을 고치지 않고 Enter 면 저장하지 않고 닫는다(사람 제목으로 잠그지 않음)', () => {
+    fakeController();
+    render(<ThreadPanel />);
+    fireEvent.click(screen.getAllByText('root message')[0]!);
+    const input = screen.getByTestId('thread-title-edit').querySelector('input')!;
+    expect(input.value).toBe('root message');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.queryByTestId('thread-title-edit')).toBeNull();
+    expect(screen.getByTestId('thread-title-auto')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    // 닫히면 포커스가 제목 줄로 돌아온다(designer n2).
+    expect(document.activeElement).toBe(screen.getByTestId('thread-title'));
   });
 
   it('replies on Enter and closes on ×', () => {
