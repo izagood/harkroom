@@ -193,7 +193,7 @@ const NESTED_SUBCOMMANDS: Record<string, Record<string, { exec: readonly string[
 
 /** (첫 낱말, 하위 명령) — 원격 상태를 바꾼다. */
 const MUTATE_SUBCOMMANDS: Record<string, readonly string[]> = {
-  kubectl: ['delete', 'apply', 'patch', 'edit', 'replace', 'scale', 'drain', 'cordon', 'uncordon', 'rollout', 'annotate', 'label', 'create', 'set', 'taint'],
+  kubectl: ['delete', 'apply', 'patch', 'edit', 'replace', 'scale', 'drain', 'cordon', 'uncordon', 'rollout', 'annotate', 'label', 'create', 'set', 'taint', 'autoscale', 'expose'],
   helm: ['install', 'upgrade', 'uninstall', 'rollback', 'delete', 'test'],
   git: ['push'],
   gh: ['api', 'workflow', 'release', 'repo', 'secret', 'variable', 'label', 'issue'],
