@@ -126,7 +126,8 @@ pub const KIND_CLAIM_OTHER_OPERATOR: &str = "claim.other_operator";
 pub const KIND_LEASE_HANDOVER: &str = "lease.handover";
 
 /// 시킨 사람(principal) 잇기 그림자 — 임대 하나에 한 줄. `detail.branch`(`same`·`ask`·`wake`·`loop`·`followup`·`call`) ·
-/// `detail.differs`(새 값이 지금 값과 다른가), `value` 는 다르면 1·같으면 0, `ref_id` 는 임대. 판정에는 쓰지 않는다.
+/// `detail.differs`(새 값이 지금 값과 다른가), `value` 는 다르면 1·같으면 0, `ref_id` 는 임대. 견주는 지금 값은
+/// 스위치와 무관하게 골든 문장의 값이다 — 새 값을 쓰기 시작한 뒤에도 같은 뜻으로 센다.
 pub const KIND_PRINCIPAL_SHADOW: &str = "principal.shadow";
 
 /// 시킨 사람 잇기 그림자 한 줄(순수).

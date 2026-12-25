@@ -322,6 +322,17 @@ pub const LIGHT_WORK: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// 시킨 사람 잇기(카드 답) — `on` 이면 내가 세운 카드의 답으로 깬 턴의 임대에, 답한 사람이 아니라 **카드를 세운 턴을 시킨 사람**을
+/// 적는다(`principal_shadow::effective`). 그 값을 모르면 비운다. 카드의 승인·선택을 누가 했는지는 카드의 답 칸이 그대로 말한다.
+/// 임대의 시킨 사람은 부름·위임장 판정의 근거라 등급은 카드다. 쓰기 역할에 `principal_shadow::SHADOW_PRIVILEGES` 가 없으면 켜도
+/// 지금 값 그대로다. 끄면 다음 임대부터 원복된다. 주체는 임대를 받는 에이전트다.
+pub const PRINCIPAL_ASK: Switch = Switch {
+    key: "HARKROOM_PRINCIPAL_ASK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -334,6 +345,7 @@ pub const REGISTRY: &[Switch] = &[
     REPORT_ACK,
     WORK_COST,
     LEASE_HANDOVER,
+    PRINCIPAL_ASK,
     QUOTA_WAIT,
     STALL_LADDER,
     WAKE_LOOP_LADDER,
@@ -626,7 +638,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 28);
+        assert_eq!(REGISTRY.len(), 29);
+        assert_eq!(PRINCIPAL_ASK.key, "HARKROOM_PRINCIPAL_ASK");
+        assert_eq!(PRINCIPAL_ASK.default, "off");
+        assert_eq!(PRINCIPAL_ASK.grade, Grade::Card);
         assert_eq!(OWNER_MEMORY.key, "HARKROOM_OWNER_MEMORY");
         assert_eq!(OWNER_MEMORY.default, "off");
         assert_eq!(OWNER_MEMORY.grade, Grade::Card);
