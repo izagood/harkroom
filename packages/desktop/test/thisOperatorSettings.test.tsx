@@ -64,7 +64,7 @@ describe('이 머신의 오퍼레이터 (UX ⑥b-2)', () => {
     fakeController();
     render(<ThisOperatorSettings />);
     expect(screen.queryByText('이 머신을 등록')).toBeNull();
-    expect(screen.getByTestId('this-operator-unavailable').textContent).toContain('에이전트 › 오퍼레이터');
+    expect(screen.getByTestId('this-operator-unavailable').textContent).toContain('실행 환경 › 오퍼레이터');
   });
 
   it('등록 권한이 없으면 버튼 대신 권한이 필요하다고 말한다', () => {

@@ -127,14 +127,29 @@ where
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ComboError::Forbidden)?;
+    let done = bump(&mut tx, actor, &secret_id, seal).await?;
+    tx.commit().await?;
+    Ok(done)
+}
+
+/// 새 판을 세우고 옛 판을 폐기한다 — 비밀 줄을 잠그고 주인을 본 tx 에서만 부른다. 부른 쪽이 commit 한다.
+pub(crate) async fn bump<F>(
+    tx: &mut sqlx::PgConnection,
+    actor: &str,
+    secret_id: &str,
+    seal: F,
+) -> Result<Replaced, ComboError>
+where
+    F: FnOnce(&str, i32) -> SealedVersion + Send,
+{
     let have: i32 = sqlx::query_scalar(MAX_VERSION_SQL)
-        .bind(&secret_id)
+        .bind(secret_id)
         .fetch_one(&mut *tx)
         .await?;
     let version = have.checked_add(1).ok_or(ComboError::Conflict)?;
-    let s = seal(&secret_id, version);
+    let s = seal(secret_id, version);
     sqlx::query(VERSION_INSERT_SQL)
-        .bind(&secret_id)
+        .bind(secret_id)
         .bind(version)
         .bind(&s.sealed)
         .bind(s.size_bytes)
@@ -142,16 +157,35 @@ where
         .execute(&mut *tx)
         .await?;
     sqlx::query(REVOKE_OLD_SQL)
-        .bind(&secret_id)
+        .bind(secret_id)
         .bind(version)
         .execute(&mut *tx)
         .await?;
     sqlx::query(TOUCH_SQL)
-        .bind(&secret_id)
+        .bind(secret_id)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
     Ok(Replaced { version })
+}
+
+/// 값 하나를 그 판으로 봉인한다.
+pub(crate) fn seal_text(
+    keyring: &crate::secrets::keyring::SecretKeyring,
+    value: &[u8],
+    secret_id: &str,
+    version: i32,
+) -> SealedVersion {
+    SealedVersion {
+        sealed: keyring.seal(
+            value,
+            &crate::secrets::keyring::SecretAad {
+                secret_id,
+                version: version.into(),
+                kind: crate::secrets::keyring::SecretKind::Text,
+            },
+        ),
+        size_bytes: value.len() as i32,
+    }
 }
 
 /// 요청 본문 — `{ "value": "…" }` 하나뿐. 모르는 칸은 거절한다.
@@ -198,18 +232,7 @@ pub async fn replace_route(
     let Some(value) = value_of(&raw) else {
         return fail(ComboError::Invalid("value"));
     };
-    let keyring = &st.keyring;
-    let seal = |secret_id: &str, version: i32| SealedVersion {
-        sealed: keyring.seal(
-            &value,
-            &crate::secrets::keyring::SecretAad {
-                secret_id,
-                version: version.into(),
-                kind: crate::secrets::keyring::SecretKind::Text,
-            },
-        ),
-        size_bytes: value.len() as i32,
-    };
+    let seal = |secret_id: &str, version: i32| seal_text(&st.keyring, &value, secret_id, version);
     match replace(&st.write, &me, &auth, &agent_id, &credential_id, seal).await {
         Ok(done) => {
             let ip = crate::writes_settings::ip_of(&parts, &st.trust);

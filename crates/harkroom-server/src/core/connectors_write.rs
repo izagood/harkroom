@@ -81,6 +81,7 @@ pub async fn delete_connector(
     let scope = format!("connector:{id}");
     let r: Result<Vec<String>, sqlx::Error> = async {
         let mut tx = st.write.begin().await?;
+        super::use_grant_revoke::drop_connector(&mut tx, &id).await?;
         let removed: Vec<String> = sqlx::query_scalar(DELETE_GRANTS_SQL)
             .bind(&scope)
             .fetch_all(&mut *tx)
