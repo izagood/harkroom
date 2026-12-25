@@ -703,7 +703,7 @@ export const en = {
   // 답글이 하나도 없는 스레드를 열었을 때. 이 줄이 없으면 패널에 머리말 하나만 서서
   // **눌린 것이 맞는지** 화면이 말하지 않는다(툴바의 스레드 칸이 상시 노출이 된 뒤로
   // 이 상태가 흔해졌다 — 전에는 답글이 있는 스레드만 열 수 있었다).
-  'thread.empty': 'No replies yet. Start the thread with the first reply.',
+  'thread.empty': "No replies yet",
   // 채널·스레드 새 창(designer 판 3). `window.limit` 의 {count} 는 `MAX_APP_WINDOWS`.
   'window.openThread': 'Open thread in new window',
   'window.openArtifact': 'Open preview in new window',
@@ -5197,6 +5197,11 @@ export const en = {
   'thread.noResponse.titleHeld': "Couldn't load new replies",
   'thread.noResponse.detail': 'The server is not responding.',
   'thread.noResponse.retry': 'Try again',
+  'thread.running.detail': "Details",
+  'thread.running.label': "Working",
+  'thread.noResponse.safe': "The server isn’t responding. What you wrote is still there",
+  'thread.loading': "Loading messages",
+  'thread.empty.detail': "Replies will show up here",
   // Thread header (design rev. 6)
   'thread.chip.sent': 'Delivered',
   'thread.chip.working': 'Working',
@@ -7048,7 +7053,7 @@ export const en = {
   'mandateCard.result.denied': "{who} denied",
   'mandateCard.result.added': "{who} added this to the mandate",
   'mandateCard.result.addedElsewhere': "{who} added this to the original thread's mandate",
-  'mandateCard.turn': "This turn only",
+  'mandateCard.turn': "Allow this run only",
   'mandateCard.turnTitle': "Asks again when this turn ends (1 hour at most)",
   'mandateCard.limit.turn': "Until this turn ends",
   'mandateCard.result.turn': "{who} allowed it for this turn",

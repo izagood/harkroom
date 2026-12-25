@@ -557,16 +557,15 @@ export const projectionBannerStorage = {
 const COMPOSER_TOOLBAR_KEY = 'harkroom.composerToolbar';
 
 /**
- * 입력창 서식 도구줄을 켤지(입력창 개편 P2, 결정 3). 기본은 **켬** — Slack 은 기본 끔이지만
- * 마크다운을 모르는 사람에게 「이 칸은 서식이 된다」를 처음부터 보여 주려는 것이다.
- * Aa 로 끄면 **이 기기에서** 기억한다(설정은 기기의 속성만 담는다 — `design.md`).
+ * 입력창 서식 도구줄을 켤지. 기본은 **끔** — 시안 6판에서 「Aa」 를 눌렀을 때만 서도록 바꿨다(그전에는 늘 켜져 있었다).
+ * 켜거나 끄면 **이 기기에서** 기억한다(설정은 기기의 속성만 담는다 — `design.md`).
  */
 export const composerToolbarStorage = {
   load(): boolean {
     try {
-      return localStorage.getItem(COMPOSER_TOOLBAR_KEY) !== 'off';
+      return localStorage.getItem(COMPOSER_TOOLBAR_KEY) === 'on';
     } catch {
-      return true;
+      return false;
     }
   },
   save(on: boolean): void {

@@ -4,6 +4,7 @@ import { getController } from '../state/controller';
 import { useState, type ReactNode } from 'react';
 import { useLocale, useT } from '../i18n/useT';
 import { ApiError } from '../lib/api';
+import { ActionButton } from './ui/ActionButton';
 import { ConfirmDialog } from './ConfirmDialog';
 import type { Translate } from '../i18n';
 import { messageLinkFromMeta } from '../lib/link';
@@ -245,7 +246,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const line = src.line;
   const status = typeof src.request?.status === 'string' ? src.request.status : null;
   const onceAvailable = !!line?.limits.approve_once;
-  // t1(designer A안): 서버가 선택지를 실을 때만 [이번 턴만]을 그린다 — 흐린 버튼은 두지 않는다.
+  // t1(designer A안): 서버가 선택지를 실을 때만 [이번 실행만 허락]을 그린다 — 흐린 버튼은 두지 않는다.
   const turnAvailable = optionIds.includes('approve_turn');
   const standing = optionIds.find((id) => STANDING.includes(id)) ?? null;
   // 소유자를 모르면 **소유자가 아니라고 본다** — 버튼 없이 읽기 전용(「소유자만」 줄)으로 그린다.
@@ -324,7 +325,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       return <p className="text-fg" data-testid="mandate-ended" data-state="once">✓ {t('mandateCard.ended.once')}{used ? ` · gh ${used}` : ''}</p>;
     }
     if (status === 'obsolete') return null; // PermissionOncePanel 이 머지·닫힘 줄을 그린다.
-    // t1: 「이번 턴만」은 그 턴이 끝나면 저절로 빠진다 — [줄 빼기]를 두지 않는다.
+    // t1: 「이번 실행만 허락」은 그 턴이 끝나면 저절로 빠진다 — [줄 빼기]를 두지 않는다.
     if (answeredWith === 'approve_turn') return headSaysResult ? null : <p className="text-fg" data-testid="mandate-ended" data-state="turn">✓ {t('mandateCard.ended.turn')}</p>;
     if (status === 'granted' || (answeredWith && STANDING.includes(answeredWith))) {
       const mandateEnded = typeof (src.mandate as { endedAt?: unknown } | null)?.endedAt === 'string';
@@ -372,38 +373,34 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       )}
       {pending && canChoose && canDecide && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
+          {/* 좁은 허락이 먼저다(시안 6판) — 이번 실행만이 있으면 그것이 주 버튼이고, 오래 가는 허락은 그 옆이다. */}
+          {turnAvailable && (
+            <ActionButton variant="primary" data-testid="ask-option-approve_turn" onClick={() => answer('approve_turn')}
+              title={t('mandateCard.turnTitle')} aria-label={`${t('mandateCard.turn')} — ${t('mandateCard.turnTitle')}`}>
+              {t('mandateCard.turn')}
+            </ActionButton>
+          )}
           {standing && (
-            <button type="button" data-testid={`ask-option-${standing}`} onClick={() => answer(standing)}
-              className="rounded bg-accent px-2.5 py-1 text-body font-medium text-fg-on-strong">
+            <ActionButton variant={turnAvailable ? 'normal' : 'primary'} data-testid={`ask-option-${standing}`} onClick={() => answer(standing)}>
               {t(standing === 'approve_new_mandate'
                 ? (elsewhere ? 'mandateCard.approveNewElsewhere' : 'mandateCard.approveNew')
                 : (elsewhere ? 'mandateCard.approveMandateElsewhere' : 'mandateCard.approveMandate'))}
-            </button>
-          )}
-          {turnAvailable && (
-            <button type="button" data-testid="ask-option-approve_turn" onClick={() => answer('approve_turn')}
-              title={t('mandateCard.turnTitle')} aria-label={`${t('mandateCard.turn')} — ${t('mandateCard.turnTitle')}`}
-              className={standing ? SECONDARY : PRIMARY}>
-              {t('mandateCard.turn')}
-            </button>
+            </ActionButton>
           )}
           {onceAvailable && !onceByPanel && (
-            <button type="button" data-testid="ask-option-approve_once" onClick={() => answer('approve_once')}
-              className={standing ? SECONDARY : PRIMARY}>
+            <ActionButton variant={standing || turnAvailable ? 'normal' : 'primary'} data-testid="ask-option-approve_once" onClick={() => answer('approve_once')}>
               {line?.limits.approve_once?.ciOverride ? t('mandateCard.onceCi') : t('mandateCard.once')}
-            </button>
+            </ActionButton>
           )}
           {onceByPanel && (
-            <button type="button" data-testid="ask-option-approve_once" data-once-panel disabled={once.busy} onClick={() => void once.submit()}
-              className={`${standing ? SECONDARY : PRIMARY} disabled:opacity-60`}>
+            <ActionButton variant={standing || turnAvailable ? 'normal' : 'primary'} data-testid="ask-option-approve_once" data-once-panel busy={once.busy} onClick={() => void once.submit()}>
               {once.ci || line?.limits.approve_once?.ciOverride ? t('mandateCard.onceCi') : t('mandateCard.once')}
-            </button>
+            </ActionButton>
           )}
           {optionIds.includes('deny') && (
-            <button type="button" data-testid="ask-option-deny" aria-label={t('mandateCard.denyAria')} onClick={() => answer('deny')}
-              className="rounded-sm px-1 py-0.5 text-meta text-fg-subtle underline underline-offset-2 hover:bg-surface-hover hover:text-fg-muted">
+            <ActionButton variant="quiet" data-testid="ask-option-deny" aria-label={t('mandateCard.denyAria')} onClick={() => answer('deny')}>
               {t('mandateCard.deny')}
-            </button>
+            </ActionButton>
           )}
           {decideHere?.trailing && <span className="ml-auto">{decideHere.trailing}</span>}
         </div>

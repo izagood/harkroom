@@ -198,9 +198,9 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
         canChoose ? CARD_FRAME[permission ? 'permission' : 'question'] : 'border border-border-agent bg-surface-agent'
       }`}
     >
-      <div className="flex items-baseline gap-2 px-3 pt-2">
+      <div className="flex flex-wrap items-baseline gap-x-2 px-3 pt-2">
         <span
-          className={canChoose ? `${CARD_KIND} min-w-0 shrink ${permission ? 'text-state-active' : 'text-state-turn'}` : 'text-meta font-semibold text-fg-agent'}
+          className={canChoose ? `${CARD_KIND} max-w-full ${permission ? 'text-state-active' : 'text-state-turn'}` : 'text-meta font-semibold text-fg-agent'}
         >
           {canChoose && (permission ? <LockGlyph /> : <QuestionGlyph size={14} />)}
           {head}

@@ -1,7 +1,7 @@
 // A3-2 — 끊긴 동안의 스레드 패널(designer 시안 ②④⑥). 패널이 「받아 둔 것만 그리고 있다」는 것을
 // **말하는지** 잰다: 말하지 않으면 못 받은 답글이 「없는 것」·「끝남」으로 읽힌다(design.md §4).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { setController, type Controller } from '../src/state/controller';
 import { ThreadPanel } from '../src/components/ThreadPanel';
@@ -106,5 +106,28 @@ describe('끊긴 동안의 스레드 패널 (A3-2)', () => {
     const empty = screen.getByTestId('thread-no-response').textContent ?? '';
     expect(empty).toMatch(/Couldn't load replies/);
     expect(empty).not.toMatch(/new replies/);
+  });
+
+  it('받는 중이면 뼈대를 세우고 「답글 없음」이라 하지 않는다. 오래 안 오면 접는다', () => {
+    vi.useFakeTimers();
+    try {
+      fakeController();
+      useAppStore.getState().set({ messages: { c1: [root] }, threadFetch: null });
+      render(<ThreadPanel />);
+      expect(screen.getByTestId('thread-loading')).toBeTruthy();
+      expect(screen.queryByTestId('thread-empty')).toBeNull();
+      expect(screen.queryByTestId('thread-state')).toBeNull();
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(screen.queryByTestId('thread-loading')).toBeNull();
+      expect(screen.getByTestId('thread-empty')).toBeTruthy();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('답글이 정말 없으면 바로 빈 화면이다', () => {
+    fakeController();
+    useAppStore.getState().set({ messages: { c1: [{ ...root, replyCount: 0 }] }, threadFetch: null });
+    render(<ThreadPanel />);
+    expect(screen.queryByTestId('thread-loading')).toBeNull();
+    expect(screen.getByTestId('thread-empty').textContent).toContain('No replies yet');
   });
 });

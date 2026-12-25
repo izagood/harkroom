@@ -22,6 +22,9 @@ import { foldLoopWakes } from '../lib/loopWake';
 import { credFoldKeyHiding, foldCredFailovers } from '../lib/credFailoverFold';
 import { LoopFoldRow } from './LoopFoldRow';
 import { ThreadPlanButton } from './ThreadPlanButton';
+import { ThreadRunningLines } from './ThreadRunningLines';
+import { ChatGlyph } from './ui/glyphs';
+import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
 import { SIDE_WIDTH, ThreadSide, useThreadSide } from './ThreadSide';
 import { PlanAskBar } from './PlanRefChip';
 import { withAskLink } from '../lib/planRef';
@@ -65,6 +68,9 @@ import { tokenLabel } from '../lib/workCost';
 const NO_WORK: WorkRow[] = [];
 const NO_TURNS: ThreadTurn[] = [];
 const NO_WAKES: AgentWakeView[] = [];
+
+/** 답글을 이만큼 기다려도 안 오면 「읽는 중」을 접는다. */
+const THREAD_LOADING_MAX_MS = 10_000;
 
 export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_CHANNEL_WIDTH }: {
   /** 멘션 이동(#279). 스레드의 멘션도 대화의 멘션과 같게 동작해야 한다. */
@@ -198,6 +204,18 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const unfetchedEmpty = fetchHere !== null && replies === 0;
   const rootRow = thread.find((m) => m.id === threadRootId);
   const boundaryAt = offlineSince ?? (thread.length > 0 ? Date.parse(thread[thread.length - 1]!.createdAt) : null);
+  /*
+    아직 받는 중인가. 스토어에 따로 적힌 값이 없어 받은 것으로 안다: 머리 글이 없거나, 답글이 있다는데 하나도 안 왔다.
+    수가 틀릴 수 있으니(지워진 답글 등) 잠시 뒤에는 기다림을 접는다 — 뼈대가 영영 서 있지 않게.
+  */
+  const [waitedFor, setWaitedFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!threadRootId) return;
+    const timer = setTimeout(() => setWaitedFor(threadRootId), THREAD_LOADING_MAX_MS);
+    return () => { clearTimeout(timer); setWaitedFor(null); };
+  }, [threadRootId]);
+  const loading = replies === 0 && fetchHere === null && link === 'online' && waitedFor !== threadRootId
+    && (!rootRow || (rootRow.replyCount ?? 0) > 0);
   const retry = () => { void getCommunityController(communityId).retryThread(); };
 
   const state = useMemo(() => threadState({
@@ -577,7 +595,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     return withAskLink(typed, threadRootId, planAsk.stepId, stepTitle);
   };
 
-  const chipState = headChip({ progress: stripShown ? progress : null, state, unsure: stale, unfetched: unfetchedEmpty });
+  // 받는 중에는 상태를 말하지 않는다 — 머리 글만 보고 「끝남」이라 하면 틀린 말이 된다.
+  const chipState = loading ? null : headChip({ progress: stripShown ? progress : null, state, unsure: stale, unfetched: unfetchedEmpty });
   const awaitedHandle = chipState === 'waiting' && stripShown ? accounts[awaitedAccount(workItems) ?? '']?.handle : undefined;
   const place = [
     alsoChannel ? `# ${alsoChannel.name}` : alsoDm ? t('thread.alsoDmTarget') : null,
@@ -822,8 +841,12 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         })}
         {/* 답글이 하나도 없는 스레드 — 머리 하나만 서 있으면 "열렸다"가 아니라 "빈 화면"으로
             읽힌다. 머리는 목록에 포함되므로 길이 1 이 곧 '답글 없음'이다. */}
-        {thread.length <= 1 && !unfetchedEmpty && (
-          <p data-testid="thread-empty" className="px-4 py-2 text-meta text-fg-subtle">{t('thread.empty')}</p>
+        {loading && <div className="px-5 py-3"><LoadingState testId="thread-loading" label={t('thread.loading')} shape="messages" /></div>}
+        {thread.length <= 1 && !unfetchedEmpty && !loading && (
+          <EmptyState testId="thread-empty" icon={<ChatGlyph />} title={t('thread.empty')} detail={t('thread.empty.detail')} />
+        )}
+        {stripShown && (
+          <ThreadRunningLines items={workItems} onDetail={(id) => openTerminals.find((x) => x.id === id)?.open ?? null} />
         )}
         {/* ② 받아 둔 답글의 끝. 그 아래는 비어 있는 것이 아니라 **모른다.** */}
         {replies > 0 && stale && fetchHere !== 'noResponse' && (
@@ -845,13 +868,17 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           </div>
         )}
         {/* ⑥ 소켓은 붙어 있는데 이 조회만 답이 없다 — 앱 띠 없이 이 패널 안에서만 말한다. */}
-        {fetchHere === 'noResponse' && (
+        {fetchHere === 'noResponse' && replies === 0 && (
+          <ErrorState testId="thread-no-response" title={t('thread.noResponse')} detail={t('thread.noResponse.safe')}
+            action={<ActionButton size="sm" data-testid="thread-retry" onClick={retry}>{t('thread.noResponse.retry')}</ActionButton>} />
+        )}
+        {fetchHere === 'noResponse' && replies > 0 && (
           <div data-testid="thread-no-response" role="alert"
             className="mx-4 my-2 flex items-center gap-2 rounded-row border border-border px-3 py-2 text-meta text-fg-muted">
             {/* 둘째 줄이 원인을 말한다(designer n1) — 없으면 끊김(④)과 구분되지 않는다. 받아 둔 답글이 있으면
                 못 불러온 것은 「새」 답글이다(n5). */}
             <span className="flex-1">
-              <span className="block text-fg">{t(replies > 0 ? 'thread.noResponse.titleHeld' : 'thread.noResponse')}</span>
+              <span className="block text-fg">{t('thread.noResponse.titleHeld')}</span>
               <span className="block">{t('thread.noResponse.detail')}</span>
             </span>
             {/* 앱 띠의 [다시]와 같은 동작이니 같은 모양이다(designer n2). */}

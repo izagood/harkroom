@@ -37,6 +37,8 @@ export const ListGlyph = ({ size = 14, width = 2 }: Props) => <Glyph size={size}
 export const DotGlyph = ({ size = 12 }: Props) => <Glyph size={size}><circle cx="12" cy="12" r="6" fill="currentColor" /></Glyph>;
 /** 경고 세모 — 불러오지 못함. */
 export const WarnGlyph = ({ size = 16, width = 1.5 }: Props) => <Glyph size={size} width={width}><path d="M12 4.5 3.5 19h17Z" /><path d="M12 10.5v4M12 16.8h.01" /></Glyph>;
+/** 대화 — 빈 스레드. */
+export const ChatGlyph = ({ size = 28, width = 1.5 }: Props) => <Glyph size={size} width={width}><path d="M5 5h14a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 17h-7l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 5 5Z" /></Glyph>;
 /** 도는 바퀴 — **버튼 안에서만** 쓴다. 칸을 기다릴 때는 `LoadingState` 의 뼈대다. */
 export const SpinnerGlyph = ({ size = 14 }: Props) => (
   <span className="inline-flex shrink-0 animate-spin motion-reduce:animate-none">
