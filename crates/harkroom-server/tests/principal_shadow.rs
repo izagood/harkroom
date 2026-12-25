@@ -1,6 +1,7 @@
 //! 시킨 사람 잇기 그림자 — 임대와 에이전트 글의 그림자 칸에 새 값이 적히는지, 지금 값은 그대로인지 실제 스키마에서 본다:
 //! 켜기 전에는 적지 않음 · 사람이 직접 부른 턴은 `same` · 그 턴이 쓴 글에 옮겨 적힘 · 내 카드의 답으로 깬 턴은 카드를 세운 턴의 값 ·
 //! 내가 건 예약 줄로 깬 턴은 건 턴의 값 · 넘긴 일의 보고로 깬 턴은 내가 맡은 열린 작업의 목적 글에서 · 목적 다시 알림 줄은 그 작업에서 ·
+//! 에이전트가 부른 턴은 부른 글에 적힌 값이고 그 아래 턴까지 이어짐 ·
 //! 쓰지 못하게 된 계정은 비움 · 다른 수 세기.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::principal_shadow::{
@@ -114,6 +115,7 @@ async fn shadow_value_is_written_beside_the_current_one() {
     const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
     let agent = one(&pool, AGENT, &["ps_rs_agent"]).await;
     let helper = one(&pool, AGENT, &["ps_rs_helper"]).await;
+    let third = one(&pool, AGENT, &["ps_rs_third"]).await;
     let op = one(
         &pool,
         "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5(random()::text)) returning id::text",
@@ -126,7 +128,7 @@ async fn shadow_value_is_written_beside_the_current_one() {
         &["ps-rs", &alice],
     )
     .await;
-    for m in [&alice, &bob, &agent, &helper] {
+    for m in [&alice, &bob, &agent, &helper, &third] {
         exec(
             &pool,
             "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
@@ -211,6 +213,56 @@ async fn shadow_value_is_written_beside_the_current_one() {
     let from_wake = env.agent_line("user", "{}".into(), "").await;
     env.stamp(&from_wake, &line).await;
     assert_eq!(post_shadow(&pool, &from_wake).await, Some(alice.clone()));
+
+    // ④-2 예약으로 깬 턴이 다른 에이전트를 부르면: 지금 값은 비고, 새 값은 부른 글에 적힌 사람. 불린 턴이 쓴 글과 그 글로
+    // 부른 아래 턴까지 이어진다.
+    exec(&pool, WAKE, &[&helper, &from_wake, "mention"]).await;
+    let called = Env {
+        pool: pool.clone(),
+        ch: ch.clone(),
+        root: root.clone(),
+        op: env.op.clone(),
+        agent: helper.clone(),
+    };
+    let c1 = called.lease_for(&from_wake).await;
+    assert_eq!(
+        lease(&pool, &c1).await,
+        (None, Some(alice.clone()), Some("call".into()))
+    );
+    let from_helper = called.agent_line("user", "{}".into(), "").await;
+    called.stamp(&from_helper, &from_wake).await;
+    assert_eq!(post_shadow(&pool, &from_helper).await, Some(alice.clone()));
+    exec(&pool, WAKE, &[&third, &from_helper, "mention"]).await;
+    let below = Env {
+        pool: pool.clone(),
+        ch: ch.clone(),
+        root: root.clone(),
+        op: env.op.clone(),
+        agent: third.clone(),
+    };
+    let c2 = below.lease_for(&from_helper).await;
+    assert_eq!(
+        lease(&pool, &c2).await,
+        (None, Some(alice.clone()), Some("call".into()))
+    );
+    // 그림자 칸이 빈 부른 글(이 판 전의 글)은 지금 칸을 읽는다 — 두 값이 같다.
+    let old_call = env.agent_line("user", "{}".into(), "").await;
+    exec(
+        &pool,
+        "update message set principal_account_id = $2::uuid where id = $1::uuid",
+        &[&old_call, &alice],
+    )
+    .await;
+    exec(&pool, WAKE, &[&helper, &old_call, "mention"]).await;
+    let c3 = called.lease_for(&old_call).await;
+    assert_eq!(
+        lease(&pool, &c3).await,
+        (
+            Some(alice.clone()),
+            Some(alice.clone()),
+            Some("call".into())
+        )
+    );
 
     // ⑤ 넘긴 일의 보고로 깬 턴: 같은 스레드에서 내가 맡은 열린 작업의 목적 글(bob 의 글)에서 읽는다.
     let ask = sqlx::query_scalar::<_, String>(
