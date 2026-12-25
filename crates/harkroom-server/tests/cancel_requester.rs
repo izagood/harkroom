@@ -522,8 +522,13 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
             (&json!(true), &json!(sid))
         );
     }
-    for i in [2, 4] {
-        assert!(in_root(i).all(|r| r["requested"] == json!(true) && r["canStop"] == json!(false)));
+    // 섞인 자리(2)와 붐비는 자리(4) — 4 의 `s5b` 는 원인 글이 없어 어느 임대의 세션인지 모르므로 표지가 없다.
+    for (i, unmarked) in [(2, 0), (4, 1)] {
+        let (marked, bare): (Vec<_>, Vec<_>) =
+            in_root(i).partition(|r| r.get("requested").is_some());
+        assert_eq!((marked.len(), bare.len()), (1, unmarked));
+        assert!(marked[0]["requested"] == json!(true) && marked[0]["canStop"] == json!(false));
+        assert!(bare.iter().all(|r| r.get("canStop").is_none()));
     }
     for i in [1, 3, 5, 6, 7] {
         assert!(in_root(i).all(|r| r.get("requested").is_none() && r.get("canStop").is_none()));
