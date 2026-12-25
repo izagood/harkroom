@@ -279,9 +279,17 @@ pub fn is_plain_mention(entry: &Value, mention: &Value) -> bool {
     if !matches!(reason, "mention" | "thread_reply" | "dm") {
         return false;
     }
-    if ["team", "delegation", "delegatedBy", "viaEdit", "startedIn"]
-        .iter()
-        .any(|k| truthy(entry.get(*k)))
+    // `memoryWithheld` — 기억을 싣지 않을 부름은 다른 부름과 한 턴으로 묶지 않는다.
+    if [
+        "team",
+        "delegation",
+        "delegatedBy",
+        "viaEdit",
+        "startedIn",
+        "memoryWithheld",
+    ]
+    .iter()
+    .any(|k| truthy(entry.get(*k)))
     {
         return false;
     }

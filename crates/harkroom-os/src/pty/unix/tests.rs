@@ -259,3 +259,36 @@ fn child_without_term_gets_terminal_defaults() {
         "{out:?}"
     );
 }
+
+/// 하네스가 다른 그룹에서 돌리던 명령 — 하네스가 신호에 바로 죽어도(codex 꼴) 러너가 끄면 함께 끝나고, 스스로 끝난 턴에서는 둔다.
+#[test]
+fn killed_harness_takes_its_commands_along() {
+    let alive = |pid: i32| crate::proctree::process_alive(pid);
+    for how in ["term", "kill", "group", "none"] {
+        let script = if how == "none" {
+            "set -m; /bin/sleep 61 & echo PID=$!=; /bin/sleep 0.3"
+        } else {
+            "set -m; /bin/sleep 61 & echo PID=$!=; wait"
+        };
+        let (h, rx, p) = run("/bin/sh", &["-c", script], 80, 24);
+        let mut out = String::new();
+        while out.matches('=').count() < 2 {
+            out += &String::from_utf8_lossy(&rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        }
+        let cmd: i32 = out.split('=').nth(1).unwrap().parse().unwrap();
+        assert!(alive(cmd));
+        match how {
+            "term" => h.kill(false),
+            "kill" => h.kill(true),
+            "group" => assert!(h.kill_group()),
+            _ => {}
+        }
+        p.wait().unwrap();
+        // 부모가 1 로 바뀐 뒤 거두어질 틈.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(alive(cmd), how == "none", "{how}");
+        if how == "none" {
+            crate::proctree::signal_sent(cmd, libc::SIGKILL);
+        }
+    }
+}

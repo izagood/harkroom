@@ -74,3 +74,11 @@ describe('lane_setup 문장', () => {
     expect(text).not.toMatch(/\{action\}|셸|shell/i);
   });
 });
+
+describe('relay_unavailable 문장', () => {
+  it.each(['ko', 'en'] as const)('%s: 자기 문장이 있다(알 수 없음으로 접지 않는다)', (locale) => {
+    const t = translator(locale);
+    expect(laneCodeKey('relay_unavailable')).toBe('lane.code.relay_unavailable');
+    expect(laneCodeText(t, 'relay_unavailable')).not.toBe(t('lane.code.unknown'));
+  });
+});

@@ -686,6 +686,52 @@ fn prepare_pins_memory_and_recall_into_prompt() {
     assert!(sys.contains("CORE_MEMORY_TEXT"), "지시문에 core");
 }
 
+/// 서버가 싣지 말라고 한 부름 — 목록·core·recall·하네스 메모리 알림이 모두 없고, recall 은 묻지도 않는다.
+#[test]
+fn prepare_leaves_memory_out_when_withheld() {
+    use crate::memory_cache::MemoryRead;
+    let w = world("withheld");
+    let asked = std::cell::Cell::new(0);
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let mut p = parts(&w, &store, &stale, false);
+    p.system.memory = MemoryContext::Read(MemoryRead {
+        core: Some("CORE_MEMORY_TEXT".into()),
+        slugs: vec!["mem/deploy".into()],
+        ..MemoryRead::default()
+    });
+    p.recall_search = Some(Box::new(|_, _| {
+        asked.set(asked.get() + 1);
+        Err("unused".into())
+    }));
+    let mem = crate::harness_memory::claude_memory_dir(None, &p.home, "/ws/new", "projects");
+    std::fs::create_dir_all(&mem).unwrap();
+    std::fs::write(
+        mem.join("HARNESS_NOTE_FILE.md"),
+        "---\ndescription: d\n---\nbody",
+    )
+    .unwrap();
+    let mut t = target();
+    t.memory_withheld = true;
+    p.prepare(&t, None, true, "t-1").unwrap();
+    let file = crate::turn_files::system_prompt_path(&p.state_dir, &p.key);
+    let all = format!(
+        "{}{}",
+        p.prompt().unwrap(),
+        std::fs::read_to_string(file).unwrap()
+    );
+    for gone in [
+        "CORE_MEMORY_TEXT",
+        "mem/deploy",
+        "<memory>",
+        "HARNESS_NOTE_FILE",
+    ] {
+        assert!(!all.contains(gone), "{gone}");
+    }
+    assert!(all.contains("THREAD_BODY_TEXT"));
+    assert_eq!(asked.get(), 0);
+}
+
 /// T4d: TUI 턴은 주입 확인을 건다(정본 `confirmDelivery`, 15초) — exec 턴은 주입 자체가 없다.
 #[test]
 fn attempt_pty_options_ask_delivery_confirmation() {

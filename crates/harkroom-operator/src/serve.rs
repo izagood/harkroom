@@ -1101,8 +1101,19 @@ pub fn spawn_server_link(
             adopted.len(),
             rejected.len()
         );
-        for line in &rejected {
+        for line in adopted.iter().chain(&rejected) {
             eprintln!("  {line}");
+        }
+        // 러너가 먼저 죽었을 때 걷을 하위 프로세스를 적는다 — 러너가 있는 동안 계속(없으면 아무것도 읽지 않는다).
+        #[cfg(unix)]
+        {
+            let below_runners = std::sync::Arc::clone(&state.runners);
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    below_runners.note_below();
+                }
+            });
         }
         let poll_runners = std::sync::Arc::clone(&state.runners);
         std::thread::spawn(move || {

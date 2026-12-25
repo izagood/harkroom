@@ -41,7 +41,8 @@ use shared::{
 
 pub use crate::opencode_home::LANE_REPLY_INSTRUCTIONS as CODEX_LANE_DEVELOPER_INSTRUCTIONS;
 pub use crate::turn_env::{
-    lane_test_home_env, provider_lane_argv_only_keys, provider_lane_fixed_env, provider_lane_keys,
+    LANE_LOCAL_ENV, lane_test_home_env, provider_lane_argv_only_keys, provider_lane_fixed_env,
+    provider_lane_keys,
 };
 pub use crate::turn_files::{
     CODEX_LANE_BASE_URL_ENV, CODEX_LANE_KEY_ENV, CODEX_LANE_PROVIDER, codex_lane_args,
@@ -779,8 +780,16 @@ impl ProviderLane {
         if value.is_empty() || value.contains(['\r', '\n', '\0']) {
             return fail("bad_value");
         }
+        let local = is_local_base(&base_url);
+        // 이 기기 안 주소면 표지를 함께 싣는다(하네스 env 를 짓는 `child_env` 가 읽고 버린다).
+        let marked = |mut env: BTreeMap<String, String>| {
+            if local {
+                env.insert(LANE_LOCAL_ENV.to_owned(), "1".to_owned());
+            }
+            env
+        };
         let pair = |a: &str, av: String, b: &str, bv: String| {
-            BTreeMap::from([(a.to_owned(), av), (b.to_owned(), bv)])
+            marked(BTreeMap::from([(a.to_owned(), av), (b.to_owned(), bv)]))
         };
         if uses_codex_key {
             return Ok(pair(
@@ -827,10 +836,10 @@ impl ProviderLane {
                     key_path: &real_str,
                 },
             )?;
-            return Ok(BTreeMap::from([(
+            return Ok(marked(BTreeMap::from([(
                 name_env.to_owned(),
                 file.to_string_lossy().into_owned(),
-            )]));
+            )])));
         }
         let env = pair(
             "ANTHROPIC_BASE_URL",
@@ -840,6 +849,15 @@ impl ProviderLane {
         );
         Ok(with_custom(env, model.as_deref(), &extra_env))
     }
+}
+
+/// 정규화한 주소([`normalize_provider_base_url`])가 이 기기 안을 가리키는가.
+fn is_local_base(base_url: &str) -> bool {
+    let Some(rest) = base_url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split(['/', ':']).next().unwrap_or("");
+    matches!(host, "127.0.0.1" | "localhost")
 }
 
 /// claude-code 커스텀 키 줄: 모델 칸은 손으로 띄울 때와 같은 env 셋으로, 추가 env 는 그다음에(같은 이름이면 추가 env 가 이긴다).

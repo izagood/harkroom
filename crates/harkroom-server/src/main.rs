@@ -6594,6 +6594,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_secret_device(&pool).await;
             enable_thread_home(&pool).await;
             enable_gate_shadow(&pool).await;
+            enable_relation_shadow(&pool).await;
             enable_work_route(&pool).await;
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
@@ -7200,6 +7201,30 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: device allow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: device allow off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 관계 함수 그림자(`core/relation_shadow.rs`) — 함수 둘과 읽기 권한이 다 있을 때만. 견주기만 하고 판정은 그대로다.
+async fn enable_relation_shadow(pool: &sqlx::PgPool) {
+    use harkroom_server::core::relation_shadow;
+    let check = async {
+        let mut missing =
+            write::missing_in(pool, relation_shadow::RELATION_PRIVILEGES, &[]).await?;
+        if !relation_shadow::has_functions(pool).await? {
+            missing.push("agent_use_relation / agent_use_items".into());
+        }
+        Ok::<_, sqlx::Error>(missing)
+    };
+    match check.await {
+        Ok(m) if m.is_empty() => {
+            relation_shadow::enable(pool.clone());
+            eprintln!("front: relation shadow on");
+        }
+        Ok(m) => eprintln!("front: relation shadow off — missing {m:?}"),
+        Err(e) => eprintln!(
+            "front: relation shadow off — privilege check failed ({})",
             db_trace::kind(&e)
         ),
     }

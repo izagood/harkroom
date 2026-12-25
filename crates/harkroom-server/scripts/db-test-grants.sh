@@ -138,6 +138,9 @@ WORK_CLAIM_GRANTS=(
   'insert, update on work_claim'
   'update on work'
 )
+# 기기를 넘겨받은 턴의 1회 승인 — `command_match::MATCH_PRIVILEGES`·`command_request_state::STATE_PRIVILEGES` 의 쓰기 칸.
+LEASE_HANDED_GRANTS=('update (use_count, used_at, bound_cwd) on command_grant'
+  'update (origin_lease_id) on permission_request' 'insert on audit_log')
 TURN_CAP_GRANTS=(
   'insert, update, delete on agent_thread_claim'
 )
@@ -208,7 +211,7 @@ BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message'
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
-    operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
+    operator|relay_live|turn_settle|turn_cancel|cancel_requester) echo OPERATOR_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
     mandate_idle) echo MANDATE_IDLE_GRANTS ;;
@@ -238,6 +241,7 @@ grants_for() {
     device_lines) echo DEVICE_LINES_GRANTS ;;
     push_loop) echo PUSH_GRANTS ;;
     turn_lease) echo TURN_LEASE_GRANTS ;;
+    lease_handed) echo LEASE_HANDED_GRANTS ;;
     delegation_deadline) echo DELEGATION_DEADLINE_GRANTS ;;
     claim_seed) echo CLAIM_SEED_GRANTS ;;
     auth_signup) echo AUTH_SIGNUP_GRANTS ;;
@@ -295,6 +299,7 @@ TESTS=(
   relay_live
   turn_settle
   turn_cancel
+  cancel_requester
   health
   scheduled
   stale
@@ -344,6 +349,7 @@ TESTS=(
   delegation_thread
   principal_shadow
   assign_principal
+  owner_memory
   delegation_shadow
   delegation_on
   delegation_close_by_id
@@ -422,6 +428,7 @@ TESTS=(
   unset_local_line
   list_filters_db
   credential_owner_presence
+  lease_handed
   lease_pick
   model_options_harness
   cred_one_pick
@@ -440,6 +447,7 @@ TESTS=(
   switch_trial
   use_grant_schema
   use_grant_revoke
+  use_relation
 )
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
