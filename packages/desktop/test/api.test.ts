@@ -81,8 +81,11 @@ describe('ApiClient', () => {
     const fn = stubFetch(200, {});
     const api = new ApiClient('http://x:3400', 'tok');
 
-    await api.approveSkill('a/b');
-    expect((fn.mock.calls[0]! as unknown as [string])[0]).toBe('http://x:3400/skills/a%2Fb/approve');
+    await api.approveSkill('a/b', '본문');
+    const [approveUrl, approveInit] = fn.mock.calls[0]! as unknown as [string, RequestInit];
+    expect(approveUrl).toBe('http://x:3400/skills/a%2Fb/approve');
+    // 사람이 본 본문이 함께 간다 — 서버가 지금 본문과 견준다.
+    expect(JSON.parse(String(approveInit.body))).toEqual({ body: '본문' });
 
     await api.disableSkill('a/b');
     const [url, init] = fn.mock.calls[1]! as unknown as [string, RequestInit];

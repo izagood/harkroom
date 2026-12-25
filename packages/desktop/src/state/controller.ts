@@ -4206,9 +4206,9 @@ export class Controller {
     return this.api.getSkill(slug);
   }
 
-  /** 스킬 승인(#311). admin 전용. */
-  approveSkill(slug: string): Promise<WorkspaceSkillView> {
-    return this.api.approveSkill(slug);
+  /** 스킬 승인(#311). admin 전용. `body` 는 사람이 화면에서 본 본문이다. */
+  approveSkill(slug: string, body: string): Promise<WorkspaceSkillView> {
+    return this.api.approveSkill(slug, body);
   }
 
   /** 스킬 비활성화/거부(#311). admin 전용. */

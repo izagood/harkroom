@@ -223,10 +223,11 @@ macro_rules! skill_row {
     };
 }
 
-/// TS `approveSkill` — 아직 승인 안 된 것만.
+/// 아직 승인 안 됐고, 지금 본문이 사람이 본 본문(`$3`)과 같은 것만. 비교와 승인이 한 UPDATE 라 그 사이에 새 제안이 끼지
+/// 못한다 — 겹친 제안이 먼저 커밋되면 Postgres 가 새 행으로 `where` 를 다시 본다.
 const APPROVE_SQL: &str = concat!(
     "with u as (update workspace_skill set approved_by = $2::uuid, approved_at = now() \
-       where slug = $1 and approved_at is null returning *) \
+       where slug = $1 and approved_at is null and body = $3 returning *) \
      select row_to_json(x)::text from (select ",
     skill_row!(),
     " from u s) x"
@@ -240,19 +241,39 @@ const DISABLE_SQL: &str = concat!(
     " from u s) x"
 );
 
+/// 스킬에 하는 일 — 승인은 사람이 본 본문을 함께 든다.
 #[derive(Clone, Copy)]
-enum SkillOp {
-    Approve,
+pub enum SkillOp<'a> {
+    Approve { seen_body: &'a str },
     Disable,
 }
 
-/// `POST /skills/{slug}/approve` — `agent.privileged`. 이미 승인됐으면 409.
+/// 승인하려는 본문이 사람이 본 것과 다르다(읽는 사이 다시 제안됐다).
+pub const SKILL_CHANGED: &str = "skill_changed";
+/// 본 본문을 보내지 않는 옛 앱의 승인 — 무엇을 읽었는지 알 수 없어 거절한다. 옛 앱은 이 글을 그대로 보인다.
+const SKILL_APPROVE_UPDATE_MESSAGE: &str = "이 앱은 읽은 내용을 함께 보내지 않아 승인하지 않았다. 앱을 업데이트한 뒤 다시 승인한다. (Not approved, because this app doesn’t send the text you read. Update the app, then approve again.)";
+
+/// 승인 요청의 `{ body }` — 사람이 화면에서 본 본문. 칸이 없으면 `None`(옛 앱), 글자가 아니면 400.
+pub fn parse_seen_body(body: &Body) -> Result<Option<&str>, &'static str> {
+    match body {
+        Body::None => Ok(None),
+        Body::Json(Value::Object(o)) => match o.get("body") {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s)),
+            Some(_) => Err("body must be a string"),
+        },
+        _ => Err("expected object"),
+    }
+}
+
+/// `POST /skills/{slug}/approve` `{ body }` — `agent.privileged`. 이미 승인됐으면 409 `already_approved`, 본문이 본 것과
+/// 다르면 409 `skill_changed`, 본 본문이 없으면 409 `app_update_required`.
 pub async fn approve_skill(
     State(st): State<AppState>,
     Path(slug): Path<String>,
     req: Request,
 ) -> Response {
-    skill_op(st, slug, req, SkillOp::Approve).await
+    skill_op(st, slug, req, true).await
 }
 
 /// `DELETE /skills/{slug}` — `agent.privileged`. 이미 비활성이면 409.
@@ -261,17 +282,32 @@ pub async fn disable_skill(
     Path(slug): Path<String>,
     req: Request,
 ) -> Response {
-    skill_op(st, slug, req, SkillOp::Disable).await
+    skill_op(st, slug, req, false).await
 }
 
-async fn skill_op(st: AppState, slug: String, req: Request, op: SkillOp) -> Response {
-    let (_, RequireAccount(_, auth), _) = match body_then::<RequireAccount>(req).await {
+async fn skill_op(st: AppState, slug: String, req: Request, approve: bool) -> Response {
+    let (body, RequireAccount(_, auth), _) = match body_then::<RequireAccount>(req).await {
         Ok(v) => v,
         Err(r) => return r,
     };
     let me = match crate::perm::require_cap(&st.pool, &auth, "agent.privileged", None).await {
         Ok(a) => a,
         Err(r) => return r,
+    };
+    let op = if approve {
+        match parse_seen_body(&body) {
+            Ok(Some(seen_body)) => SkillOp::Approve { seen_body },
+            Ok(None) => {
+                return json_err(
+                    StatusCode::CONFLICT,
+                    crate::core::owner_ask::UPDATE_REQUIRED,
+                    SKILL_APPROVE_UPDATE_MESSAGE,
+                );
+            }
+            Err(m) => return bad(m),
+        }
+    } else {
+        SkillOp::Disable
     };
     let pool = match write_pool(&st) {
         Ok(p) => p,
@@ -284,17 +320,17 @@ async fn skill_op(st: AppState, slug: String, req: Request, op: SkillOp) -> Resp
     }
 }
 
-type SkillReject = (StatusCode, &'static str, &'static str);
+pub type SkillReject = (StatusCode, &'static str, &'static str);
 
 /// TS `approveSkill`·`disableSkill` + `emitEvent({ type: 'skill.approved' | 'skill.disabled', skill })` — 같은 트랜잭션.
-async fn run_skill_op(
+pub async fn run_skill_op(
     pool: &PgPool,
     slug: &str,
     actor: &str,
-    op: SkillOp,
+    op: SkillOp<'_>,
 ) -> Result<Result<String, SkillReject>, sqlx::Error> {
     let (sql, ty, already) = match op {
-        SkillOp::Approve => (
+        SkillOp::Approve { .. } => (
             APPROVE_SQL,
             "skill.approved",
             ("already_approved", "skill already approved"),
@@ -308,20 +344,26 @@ async fn run_skill_op(
     let mut tx = pool.begin().await?;
     let q = sqlx::query_scalar::<_, String>(sql).bind(slug);
     let q = match op {
-        SkillOp::Approve => q.bind(actor),
+        SkillOp::Approve { seen_body } => q.bind(actor).bind(seen_body),
         SkillOp::Disable => q,
     };
     let row: Option<String> = q.fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
         tx.rollback().await?;
-        let exists: Option<i32> =
-            sqlx::query_scalar("select 1 from workspace_skill where slug = $1")
-                .bind(slug)
-                .fetch_optional(pool)
-                .await?;
-        return Ok(Err(match exists {
-            None => (StatusCode::NOT_FOUND, "not_found", "skill not found"),
-            Some(_) => (StatusCode::CONFLICT, already.0, already.1),
+        let approved: Option<bool> = sqlx::query_scalar(
+            "select approved_at is not null from workspace_skill where slug = $1",
+        )
+        .bind(slug)
+        .fetch_optional(pool)
+        .await?;
+        return Ok(Err(match (approved, op) {
+            (None, _) => (StatusCode::NOT_FOUND, "not_found", "skill not found"),
+            (Some(false), SkillOp::Approve { .. }) => (
+                StatusCode::CONFLICT,
+                SKILL_CHANGED,
+                "the skill was proposed again with different text — read it again before approving",
+            ),
+            (Some(_), _) => (StatusCode::CONFLICT, already.0, already.1),
         }));
     };
     let skill: Value = serde_json::from_str(&row).unwrap_or(Value::Null);
@@ -578,6 +620,23 @@ pub async fn delete_mcp_server(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn approval_without_the_seen_body_is_an_old_app() {
+        assert_eq!(parse_seen_body(&Body::None), Ok(None));
+        assert_eq!(parse_seen_body(&Body::Json(json!({}))), Ok(None));
+        assert_eq!(
+            parse_seen_body(&Body::Json(json!({ "body": "x" }))),
+            Ok(Some("x"))
+        );
+        // 빈 글자는 「본 본문이 없다」가 아니다 — 서버의 본문과 견줘 `skill_changed` 로 떨어진다.
+        assert_eq!(
+            parse_seen_body(&Body::Json(json!({ "body": "" }))),
+            Ok(Some(""))
+        );
+        assert!(parse_seen_body(&Body::Json(json!({ "body": null }))).is_err());
+        assert!(parse_seen_body(&Body::Text("x".into())).is_err());
+    }
+
     #[test]
     fn mcp_server_inputs_follow_zod() {
         assert!(is_mcp_name("a") && is_mcp_name("gh-01"));
