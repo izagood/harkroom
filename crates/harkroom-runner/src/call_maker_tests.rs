@@ -186,6 +186,7 @@ fn target(n: u8, wake: Option<TargetWake>, author: &str) -> MentionTarget {
         work_id: None,
         principal_account_id: None,
         thread_called_by_others: None,
+        memory_withheld: false,
     }
 }
 

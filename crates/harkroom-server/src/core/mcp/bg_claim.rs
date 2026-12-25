@@ -231,6 +231,20 @@ fn digest_sql() -> &'static str {
     })
 }
 
+/// [`digest_sql`] 에서 사람 글을 에이전트 소유자의 글로만 좁힌 문장(`owner_memory`).
+fn digest_owner_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let from = "a.kind = 'human'\n       where t.kind = 'user'";
+        assert_eq!(digest_sql().matches(from).count(), 1);
+        digest_sql().replacen(
+            from,
+            "a.kind = 'human'\n         and a.id = (select c.owner_account_id from agent_config c where c.account_id = $1::uuid)\n       where t.kind = 'user'",
+            1,
+        )
+    })
+}
+
 /// 일감 입력 중 Rust 가 TS 와 같은 글자로 낼 수 있는 꼴 — 키가 `threadIds`·`digests` 뿐이고 `threadIds` 는 uuid 글자의 배열.
 /// TS 는 `{ ...job.input }` 에서 `digests` 를 지우고(distill 이면 끝에 다시 단다) 나머지 키를 jsonb 순서로 낸다 — 남는 키가
 /// `threadIds` 하나뿐이면 순서가 갈릴 일이 없다. 그 밖은 `None`(→ 트랜잭션을 되돌리고 TS 가 집는다).
@@ -305,6 +319,20 @@ pub async fn claim(
     now_ms: i64,
     background: bool,
 ) -> Option<String> {
+    let owner_only = crate::core::owner_memory::on(me);
+    claim_with(read, write, me, now_ms, background, owner_only).await
+}
+
+/// [`claim`] 의 본체. `owner_only` 면 증류 입력에서 소유자 아닌 사람에게 불린 적이 있는 스레드를 빼고(넣은 뒤에 불렸을 수 있다)
+/// 사람 글은 소유자의 것만 싣는다.
+pub async fn claim_with(
+    read: &sqlx::PgPool,
+    write: &sqlx::PgPool,
+    me: &str,
+    now_ms: i64,
+    background: bool,
+    owner_only: bool,
+) -> Option<String> {
     use super::respond::text_result;
     let windowed = background && in_window(now_ms);
     let mut tx = write.begin().await.ok()?;
@@ -321,11 +349,22 @@ pub async fn claim(
     };
     let input: serde_json::Value = serde_json::from_str(&input).ok()?;
     let input_json = if kind == "distill" {
-        let threads = input_threads(&input)?; // None 이면 tx 가 떨어지며 되돌려진다
+        let mut threads = input_threads(&input)?; // None 이면 tx 가 떨어지며 되돌려진다
+        if owner_only && let Some(t) = threads.as_mut() {
+            let out = crate::core::owner_memory::called_by_others(read, me, t)
+                .await
+                .ok()?;
+            t.retain(|x| !out.iter().any(|o| o.eq_ignore_ascii_case(x)));
+        }
+        let sql = if owner_only {
+            digest_owner_sql()
+        } else {
+            digest_sql()
+        };
         let mut d = vec![];
         for t in threads.iter().flatten() {
             // 글자는 골든 조각과 상수뿐이다(사용자 값은 자리표로만).
-            let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(digest_sql()))
+            let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(me)
                 .bind(t)
                 .fetch_all(read)
