@@ -2497,7 +2497,7 @@ export function Composer({
               </button>
               <button
                 type="button"
-                className="rounded-row bg-accent px-3 py-1 font-medium text-fg-on-strong hover:bg-accent-hover disabled:bg-border"
+                className="rounded-row bg-fg px-3 py-1 font-medium text-surface hover:opacity-90 disabled:bg-border"
                 onClick={handleSchedule}
                 disabled={isScheduling || !scheduleDateTime || (scheduleMin !== '' && scheduleDateTime < scheduleMin)}
               >

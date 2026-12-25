@@ -4238,7 +4238,7 @@ export const en = {
    * 머리글은 **누가 답해야 하는지**를 말한다 — 그것이 이 카드가 답하는 유일한 질문이다.
    * 넷이 한 축에 선다: 내가 · 그 에이전트가 · 사람 아무나 · 이미 끝났다.
    */
-  'speech.ask.pickOne': 'Pick one',
+  'speech.ask.pickOne': 'Question',
   'speech.ask.agentPicks': '{name} picks',
   'speech.ask.personPicks': 'A person picks',
   'speech.ask.decided': 'Decided',
@@ -4423,6 +4423,12 @@ export const en = {
   'speech.progress.collapse': 'Collapse',
 
   /** 보고의 세 구획. **한 축에 선다** — 무엇을 했나 · 무엇이 바뀌었나 · 무엇이 남았나. */
+  'speech.ask.permission': 'Permission request',
+  'speech.ask.permissionHint': 'work continues once you allow it',
+  'speech.ask.pickHint': 'your pick is sent right away',
+  'speech.report.title': 'Completion report',
+  'speech.report.filesCount': { one: '{count} file changed', other: '{count} files changed' },
+  'speech.report.took': 'took {time}',
   'speech.report.checks': 'Checked',
   'speech.report.files': 'Files changed',
   'speech.report.remaining': 'Left to do',

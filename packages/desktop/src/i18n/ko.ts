@@ -2644,7 +2644,7 @@ export const ko = {
   // 라벨이 아니라 발화라서, `~합니다` 로 올리면 카드가 폼처럼 읽힌다.
   // ---------------------------------------------------------------------------
 
-  'speech.ask.pickOne': '골라 줘',
+  'speech.ask.pickOne': '질문',
   // 조사 표기를 쓴다 — handle 은 영문도 한글도 온다(`codex 가` · `민수가`).
   'speech.ask.agentPicks': '{name:이가} 고른다',
   'speech.ask.personPicks': '사람이 고른다',
@@ -2808,6 +2808,12 @@ export const ko = {
   'speech.progress.expand': { other: '{count}줄 펼치기' },
   'speech.progress.collapse': '접기',
 
+  'speech.ask.permission': '허락 요청',
+  'speech.ask.permissionHint': '허락해야 이어서 할 수 있어',
+  'speech.ask.pickHint': '고르면 바로 답이 전해져',
+  'speech.report.title': '완료 보고',
+  'speech.report.filesCount': { other: '바뀐 파일 {count}개' },
+  'speech.report.took': '걸린 시간 {time}',
   'speech.report.checks': '확인한 것',
   'speech.report.files': '바뀐 파일',
   'speech.report.remaining': '남은 것',

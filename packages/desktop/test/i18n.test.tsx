@@ -1075,13 +1075,13 @@ describe('여덟 가지 말 — 카드가 두 언어로 말한다', () => {
   it('선택 카드가 영어로 뜨고, 한국어로 바꾸면 따라온다', () => {
     const row = seedRow();
     render(<MessageItem message={{ ...row, meta: askMeta({ kind: 'human' }) }} />);
-    expect(screen.getByTestId('ask-card').textContent).toContain('Pick one');
+    expect(screen.getByTestId('ask-card').textContent).toContain('Question');
 
     cleanup();
     speak('ko');
     const ko1 = seedRow();
     render(<MessageItem message={{ ...ko1, meta: askMeta({ kind: 'human' }) }} />);
-    expect(screen.getByTestId('ask-card').textContent).toContain('골라 줘');
+    expect(screen.getByTestId('ask-card').textContent).toContain('질문');
   });
 
   /**

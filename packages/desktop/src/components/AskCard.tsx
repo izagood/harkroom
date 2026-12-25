@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, readAskMeta, readLoopStall, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
+import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames } from '../lib/accountNames';
 import { getController } from '../state/controller';
@@ -12,6 +12,8 @@ import { CardMessageLink } from './CardMessageLink';
 import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
 import { stallChoiceText } from '../lib/stallChoice';
 import { useDecideCheck } from './useDecideCheck';
+import { CARD_FRAME, CARD_KIND } from './ui/cardFrame';
+import { LockGlyph, QuestionGlyph } from './ui/glyphs';
 import { serverCardClose } from '../lib/cardClose';
 import { askHoldable } from '../lib/askHold';
 import { HoldLine } from './HoldLine';
@@ -174,6 +176,11 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const standingDate = standing?.date ?? '';
   const resultHead = resultKey ? t(resultKey, { who: answeredByName ?? t('common.someone'), date: standingDate }) : null;
 
+  const permission = isPermissionCardMeta(message.meta ?? {});
+  const head = resultHead ?? (lineHead && !answered && !closed ? lineHead
+    : permission && canChoose ? t('speech.ask.permission')
+      : headline(ask.to, myId, accounts, answered, closed, t, closedReason));
+
   /* 폭 상한을 여기서 다시 두지 않는다 — 부모(`MessageItem` 의 본문 열)가 이미 상한을 쥐고
      있고, 여기 `max-w-prose`(65ch)를 남기면 열을 넓혀도 이 카드만 옛 폭에 남아 한 화면에
      폭이 둘 선다(`messageWidth.test.tsx`). */
@@ -184,18 +191,23 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
       data-answered={answered}
       data-closed={closed}
       data-closed-reason={closed && !answered ? (closedReason ?? 'declined') : undefined}
-      className={`mt-1.5 rounded-card border ${
+      data-kind={permission ? 'permission' : 'question'}
+      className={`mt-1.5 rounded-card ${
         // 강조는 **답을 기다리는 내 차례**에만 간다. 답이 끝난 카드는 기록이므로 강조를
         // 거둔다 — 안 그러면 끝난 스레드가 계속 나를 부른다.
-        canChoose ? 'border-state-turn bg-accent-surface' : 'border-border-agent bg-surface-agent'
+        canChoose ? CARD_FRAME[permission ? 'permission' : 'question'] : 'border border-border-agent bg-surface-agent'
       }`}
     >
       <div className="flex items-baseline gap-2 px-3 pt-2">
         <span
-          className={`text-meta font-semibold ${canChoose ? 'text-state-turn' : 'text-fg-agent'}`}
+          className={canChoose ? `${CARD_KIND} min-w-0 shrink ${permission ? 'text-state-active' : 'text-state-turn'}` : 'text-meta font-semibold text-fg-agent'}
         >
-          {resultHead ?? (lineHead && !answered && !closed ? lineHead : headline(ask.to, myId, accounts, answered, closed, t, closedReason))}
+          {canChoose && (permission ? <LockGlyph /> : <QuestionGlyph size={14} />)}
+          {head}
         </span>
+        {canChoose && (
+          <span className="min-w-0 text-sub text-fg-muted">· {t(permission ? 'speech.ask.permissionHint' : 'speech.ask.pickHint')}</span>
+        )}
         {answered && answeredByName && !resultHead && (
           <span className="text-meta text-fg-subtle">{t(written ? 'speech.ask.writtenBy' : 'speech.ask.answeredBy', { name: answeredByName })}</span>
         )}
