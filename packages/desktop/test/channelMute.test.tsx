@@ -136,7 +136,7 @@ describe('음소거된 채널의 미읽음 배지', () => {
       openChannel: vi.fn(), startDm: vi.fn(), logout: vi.fn(),
       setChannelNotifyLevel: vi.fn(), toggleChannelStar: vi.fn(),
     } as unknown as Controller);
-    render(<Sidebar panel="home" onOpenChannelDirectory={vi.fn()} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<Sidebar panel="home" onOpenSearch={vi.fn()} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
   };
 
   beforeEach(() => {
@@ -161,7 +161,7 @@ describe('음소거된 채널의 미읽음 배지', () => {
 
   it('음소거하지 않은 채널의 배지는 그대로다', () => {
     renderSidebar();
-    expect(screen.getByTestId('unread-c2').textContent).toBe('1');
+    expect(screen.getByTestId('unread-c2').textContent).toBe('@ 1');
   });
 
   // 끄는 것은 알림과 배지이지 채널이 아니다. 목록에서 지우면 사용자는 새 대화가 있다는

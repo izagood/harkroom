@@ -1338,7 +1338,12 @@ async fn deleting_an_agent_unassigns_it() {
     .await
     .unwrap();
 
-    assert!(remove_agent(&pool, &agent, "boss").await.unwrap().is_some());
+    assert!(
+        remove_agent(&pool, &agent, "boss", None)
+            .await
+            .unwrap()
+            .is_some()
+    );
     let (f, _) = until_frame(&mut ws, "unassign").await;
     assert_eq!(f["agentId"], json!(agent), "{f}");
     assert_eq!(
@@ -1354,7 +1359,12 @@ async fn deleting_an_agent_unassigns_it() {
             .unwrap();
     assert_eq!(left, 0, "assignment row removed");
     // 이미 지운 에이전트 — 다시 알리지 않는다.
-    assert!(remove_agent(&pool, &agent, "boss").await.unwrap().is_none());
+    assert!(
+        remove_agent(&pool, &agent, "boss", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     ws.close(None).await.unwrap();
     for (sql, id) in [

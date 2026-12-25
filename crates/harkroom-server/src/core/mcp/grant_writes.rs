@@ -78,6 +78,7 @@ async fn grant_revoke(write: &PgPool, me: &Account, args: &Value) -> Option<Stri
     // 지우기와 이벤트는 한 트랜잭션(이벤트가 실패하면 지우기도 되돌아간다 — 「거뒀는데 화면은 모른다」가 없게).
     let r: Result<Option<String>, sqlx::Error> = async {
         let mut tx = write.begin().await?;
+        crate::core::use_grant_revoke::drop_api_grant(&mut tx, grant).await?;
         let target: Option<String> = sqlx::query_scalar(REVOKE_DELEGATION_SQL)
             .bind(grant)
             .bind(&me.id)

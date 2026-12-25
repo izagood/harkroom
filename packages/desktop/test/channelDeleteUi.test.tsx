@@ -46,7 +46,7 @@ const seed = (isAdmin: boolean) => {
 };
 
 const sidebar = () => render(
-  <SidebarWithSheet panel="home" onOpenChannelDirectory={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+  <SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
     collapsed={false} onToggleCollapse={vi.fn()} />,
 );
 
@@ -79,7 +79,7 @@ describe('채널 삭제 UI (#155)', () => {
     const menu = screen.getByRole('menu');
     // 채널 묶음은 서 있는데(채널 설정…) 삭제만 없다 — 편집·보관은 채널 설정 시트로 옮겼다(UX ⑦b).
     expect(within(menu).getByText('채널 설정…')).toBeTruthy();
-    expect(within(menu).queryByText('삭제')).toBeNull();
+    expect(within(menu).queryByText('삭제…')).toBeNull();
   });
 
   it('보관된 채널에는 삭제 항목이 있다', () => {
@@ -87,7 +87,7 @@ describe('채널 삭제 UI (#155)', () => {
     fakeController();
     sidebar();
 
-    expect(within(openArchivedMenu()).getByText('삭제')).toBeTruthy();
+    expect(within(openArchivedMenu()).getByText('삭제…')).toBeTruthy();
   });
 
   // admin 만 지울 수 있다(`requireAdmin`). 비활성 항목이 아니라 부재여야 한다.
@@ -96,7 +96,7 @@ describe('채널 삭제 UI (#155)', () => {
     fakeController();
     sidebar();
 
-    expect(within(openArchivedMenu()).queryByText('삭제')).toBeNull();
+    expect(within(openArchivedMenu()).queryByText('삭제…')).toBeNull();
   });
 
   it('삭제는 확인 단계를 거치고, 확인 문구가 지울 메시지 수를 말한다', async () => {
@@ -104,7 +104,7 @@ describe('채널 삭제 UI (#155)', () => {
     const c = fakeController();
     sidebar();
 
-    fireEvent.click(within(openArchivedMenu()).getByText('삭제'));
+    fireEvent.click(within(openArchivedMenu()).getByText('삭제…'));
 
     // 첫 클릭으로는 지우지 않는다.
     expect(c.deleteChannel).not.toHaveBeenCalled();
@@ -123,7 +123,7 @@ describe('채널 삭제 UI (#155)', () => {
     const c = fakeController();
     sidebar();
 
-    fireEvent.click(within(openArchivedMenu()).getByText('삭제'));
+    fireEvent.click(within(openArchivedMenu()).getByText('삭제…'));
     const panel = await screen.findByTestId('delete-c2');
     fireEvent.click(within(panel).getByText('취소'));
 
@@ -141,7 +141,7 @@ describe('채널 삭제 UI (#155)', () => {
     c.channelDeleteInfo.mockImplementation(async () => { throw new Error('끊겼다'); });
     sidebar();
 
-    fireEvent.click(within(openArchivedMenu()).getByText('삭제'));
+    fireEvent.click(within(openArchivedMenu()).getByText('삭제…'));
 
     const panel = await screen.findByTestId('delete-c2');
     expect((await within(panel).findByRole('alert')).textContent).toContain('끊겼다');
@@ -156,7 +156,7 @@ describe('채널 삭제 UI (#155)', () => {
     c.deleteChannel.mockImplementation(async () => { throw new Error('서버가 거절했다'); });
     sidebar();
 
-    fireEvent.click(within(openArchivedMenu()).getByText('삭제'));
+    fireEvent.click(within(openArchivedMenu()).getByText('삭제…'));
     const panel = await screen.findByTestId('delete-c2');
     await waitFor(() => within(panel).getByText('정말 삭제'));
     fireEvent.click(within(panel).getByText('정말 삭제'));

@@ -4,7 +4,7 @@ import { getController } from '../state/controller';
 import { unreadMentionCount } from '../state/unread';
 import { Identity, StatusMark } from './Identity';
 import { Menu } from './Menu';
-import { StatusPicker } from './StatusPicker';
+import { LABEL_KEY, StatusPicker } from './StatusPicker';
 import { CommunitySwitcher } from './CommunitySwitcher';
 import { TOP_BAR_BG, TOP_BAR_H, macTopBarMinHeight } from '../lib/platform';
 import { AgentsIcon, CollabIcon, DmIcon, HomeIcon, SavedIcon } from './RailIcons';
@@ -171,6 +171,9 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
    * 닫는 쪽**이라야 메뉴 항목의 이름과 패널의 존재가 갈리지 않는다(`StatusPicker` 주석).
    */
   const [statusOpen, setStatusOpen] = useState(false);
+  // 메뉴 「상태 바꾸기」 오른쪽의 지금 값 — 적어 둔 문구가 먼저, 기본 상태(대화 가능)는 정한 것이 아니다.
+  const statusValue = me?.statusText
+    || (me && me.status !== 'available' ? t(LABEL_KEY[me.status]) : t('rail.me.statusUnset'));
 
   /**
    * 숫자 단축키(문서: "숫자 단축키가 레일 순서를 그대로 따른다"). `⌘1`~`⌘4` 다 —
@@ -294,7 +297,7 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
         */}
         <div className="relative w-full px-1 pb-1">
           <Menu
-            className="left-0"
+            className="left-0 w-[272px]"
             header={<MeMenuHeader />}
             renderTrigger={(props) => (
               <button
@@ -319,9 +322,9 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
             )}
             items={[
               { label: t('rail.me.profile'), onSelect: () => onOpenSettings('profile') },
-              { label: t('rail.me.status'), onSelect: () => setStatusOpen(true) },
+              { label: t('rail.me.status'), value: statusValue, onSelect: () => setStatusOpen(true) },
               { label: t('rail.me.settings'), shortcut: '⌘,', onSelect: () => onOpenSettings() },
-              { label: t('rail.me.signOut'), onSelect: () => { getController().logout(); onLogout(); } },
+              { label: t('rail.me.signOut'), separatorBefore: true, onSelect: () => { getController().logout(); onLogout(); } },
             ]}
           />
           {/* 상태 고르기는 메뉴 항목이 **여는 것**이다. 레일 안에 두면 62px 에 눌려 입력칸이

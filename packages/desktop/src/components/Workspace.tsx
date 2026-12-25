@@ -354,7 +354,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
       )}
       <Sidebar
         panel={railPanel}
-        onOpenChannelDirectory={() => setChannelDirectoryOpen(true)}
+        onOpenSearch={() => { setSearchInitialScope('all'); setSearchOpen(true); }}
         /* 에이전트 격자의 카드가 여는 곳. 신호는 `#279` 의 `onOpenSettings(section, targetId)`
            를 **재사용**한다 — 프로필의 `에이전트 설정` 버튼과 본문 멘션이 이미 그것으로 같은
            자리를 열고 있으므로, 새 신호를 만들면 같은 문에 손잡이가 셋이 된다. */
@@ -513,7 +513,9 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
           <ArtifactPanel fill={fillPreview} />
         </div>
       </div>
-      <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope} />
+      {/* 커뮤니티가 바뀌면 새로 선다 — 앞 커뮤니티의 결과·스레드 id 를 새 서버에 들고 가지 않는다. */}
+      <SearchPalette key={activeEntry?.id} open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope}
+        onOpenChannelDirectory={() => setChannelDirectoryOpen(true)} />
       <ChannelSettingsSheet />
       {profileAccountId && (
         <Profile
