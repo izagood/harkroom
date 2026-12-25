@@ -162,8 +162,23 @@ fn exec_subcommands(head: &str) -> Option<&'static [&'static str]> {
 fn mutate_subcommands(head: &str) -> Option<&'static [&'static str]> {
     Some(match head {
         "kubectl" => &[
-            "delete", "apply", "patch", "edit", "replace", "scale", "drain", "cordon", "uncordon",
-            "rollout", "annotate", "label", "create", "set", "taint",
+            "delete",
+            "apply",
+            "patch",
+            "edit",
+            "replace",
+            "scale",
+            "drain",
+            "cordon",
+            "uncordon",
+            "rollout",
+            "annotate",
+            "label",
+            "create",
+            "set",
+            "taint",
+            "autoscale",
+            "expose",
         ],
         "helm" => &[
             "install",

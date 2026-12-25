@@ -125,6 +125,14 @@ describe('validateToolRule — 받는 것', () => {
     expect(has('Bash(docker --context compose compose exec:*)', 'executes_in_workload')).toBe(true);
   });
 
+  it('kubectl expose·autoscale 도 원격 상태를 바꾼다 — 읽기에는 달지 않는다', () => {
+    for (const sub of ['expose deployment web --port 80', 'autoscale deployment web --max 5']) {
+      expect(validateExactCommand(`kubectl --kubeconfig /tmp/k --context ops ${sub}`), sub).toMatchObject({ ok: true, warnings: ['mutates_remote', 'reads_file'] });
+    }
+    expect(validateToolRule('Bash(kubectl --context ops expose:*)')).toMatchObject({ ok: true, warnings: ['mutates_remote'] });
+    expect(validateToolRule('Bash(kubectl --context ops get:*)')).toMatchObject({ ok: true, warnings: [] });
+  });
+
   it('컨테이너 도구의 상태를 바꾸는 하위 명령에 원격 변경 경고를 단다', () => {
     for (const r of ['Bash(docker --context remote rm box:*)', 'Bash(docker compose -f app.yml up:*)', 'Bash(docker compose down:*)',
       'Bash(podman stop box:*)', 'Bash(docker-compose -f app.yml rm:*)', 'Bash(podman-compose up:*)']) {
