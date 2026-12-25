@@ -1104,6 +1104,17 @@ pub fn spawn_server_link(
         for line in adopted.iter().chain(&rejected) {
             eprintln!("  {line}");
         }
+        // 러너가 먼저 죽었을 때 걷을 하위 프로세스를 적는다 — 러너가 있는 동안 계속(없으면 아무것도 읽지 않는다).
+        #[cfg(unix)]
+        {
+            let below_runners = std::sync::Arc::clone(&state.runners);
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    below_runners.note_below();
+                }
+            });
+        }
         let poll_runners = std::sync::Arc::clone(&state.runners);
         std::thread::spawn(move || {
             // 채택·회수는 위 `adopt_orphans` 에서만 생긴다 — 다 끝나면 이 스레드도 끝낸다(영원히 2초마다 깨지 않는다).
