@@ -12,7 +12,8 @@ export const STOP_DONE_MS = 5_000;
 /** 네 줄부터는 이만큼만 보이고 나머지는 접는다. */
 const SHOWN = 3;
 
-type Action = { turn: RequestedTurn; phase: StopPhase };
+/** `sending` — 서버의 답을 아직 못 받았다. 그동안 턴이 사라져도 멈춘 것인지 이미 끝난 것인지 모른다. */
+type Action = { turn: RequestedTurn; phase: StopPhase; sending?: boolean };
 
 /**
  * 스레드 작성창 위의 「내가 시킨 일」 줄 — 남의 에이전트에게 시킨 일을 그 자리에서 멈춘다(시안: 계획 s79).
@@ -52,20 +53,23 @@ export function RequestedTurns({ read, rootId, handleOf, stop }: {
   // 새로 읽은 목록에서 멈추라고 한 턴이 사라졌는지 본다. 못 읽은 동안에는 아무 말도 바꾸지 않는다.
   useEffect(() => {
     if (!rows) return;
-    for (const { turn, phase } of Object.values(actions)) {
-      if (phase === 'stopped' || phase === 'ended' || stillRunning(rows, rootId, turn)) continue;
+    for (const { turn, phase, sending } of Object.values(actions)) {
+      if (sending || phase === 'stopped' || phase === 'ended' || stillRunning(rows, rootId, turn)) continue;
       if (phase === 'stopping' || phase === 'late') settle(turn, 'stopped');
       else drop(turn.agentId);
     }
   }, [rows, rootId, actions, settle, drop]);
 
   const send = useCallback(async (turn: RequestedTurn) => {
-    settle(turn, 'stopping');
+    setActions((a) => ({ ...a, [turn.agentId]: { turn, phase: 'stopping', sending: true } }));
     after(turn.agentId, STOP_LATE_MS, () => {
-      setActions((a) => (a[turn.agentId]?.phase === 'stopping' ? { ...a, [turn.agentId]: { turn, phase: 'late' } } : a));
+      setActions((a) => (a[turn.agentId]?.phase === 'stopping' ? { ...a, [turn.agentId]: { ...a[turn.agentId]!, phase: 'late' } } : a));
     });
     const phase = stopOutcome(await Promise.allSettled(turn.sessionIds.map((id) => stop(id))));
-    if (phase !== 'stopping' && timers.current.has(turn.agentId)) settle(turn, phase);
+    if (!timers.current.has(turn.agentId)) return;
+    if (phase !== 'stopping') settle(turn, phase);
+    // 접수됐다 — 이제부터 목록에서 사라지면 「멈췄다」다. 그 사이 30초가 지났으면 「아직」은 그대로 둔다.
+    else setActions((a) => (a[turn.agentId] ? { ...a, [turn.agentId]: { turn, phase: a[turn.agentId]!.phase } } : a));
   }, [after, settle, stop]);
 
   const live = rows ? requestedTurns(rows, rootId) : [];
@@ -73,11 +77,12 @@ export function RequestedTurns({ read, rootId, handleOf, stop }: {
     ...Object.values(actions),
     ...live.filter((l) => !actions[l.agentId]).map((turn) => ({ turn, phase: null })),
   ].sort((a, b) => a.turn.startedAt.localeCompare(b.turn.startedAt));
-  if (lines.length === 0) return null;
+  // 확인 창은 줄이 다 사라져도 남는다 — 묻던 것을 말없이 거두면 나중에 다른 일 앞에서 다시 뜬다.
+  if (lines.length === 0 && !confirm) return null;
   const shown = all || lines.length <= SHOWN ? lines : lines.slice(0, SHOWN);
 
   return (
-    <div data-testid="requested-turns" aria-live="polite" className="shrink-0">
+    <div data-testid="requested-turns" className="shrink-0">
       {shown.map(({ turn, phase }) => (
         <Line
           key={turn.agentId}
@@ -148,7 +153,8 @@ function Line({ turn, phase, handle, onStop, onAgain }: {
       <Mark phase={phase} mixed={mixed} />
       <span className="min-w-0 flex-1 break-keep [overflow-wrap:anywhere]">
         <span className="font-semibold text-fg-agent">@{handle}</span>{' '}
-        <span className={bad ? 'text-fg' : 'text-fg-muted'}>{text}</span>
+        {/* 누른 뒤의 상태만 읽어 준다 — 분이 바뀔 때마다 읽지 않는다. */}
+        <span aria-live={phase === null ? 'off' : 'polite'} className={bad ? 'text-fg' : 'text-fg-muted'}>{text}</span>
       </span>
       {phase === null && !mixed && (
         <button

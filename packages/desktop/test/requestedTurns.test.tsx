@@ -68,6 +68,32 @@ describe('내가 시킨 일 줄', () => {
     expect(phase('a')).toBeNull();
   });
 
+  it('확인 창을 연 채 그 일이 끝나도 창이 남고, 누르면 「이미 끝났다」 — 나중의 다른 일 앞에 다시 뜨지 않는다', async () => {
+    let answer: (e: unknown) => void = () => {};
+    stop.mockImplementation(() => new Promise((_ok, no) => { answer = no; }));
+    const v = render(ui([row('a')]));
+    fireEvent.click(screen.getByTestId('requested-turn-stop-a'));
+    v.rerender(ui([]));
+    expect(phase('a')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByTestId('confirm-ok')); });
+    // 답이 오기 전에는 목록에 없어도 「멈췄다」고 하지 않는다.
+    expect(phase('a')).toBe('stopping');
+    await act(async () => { answer(new ApiError(404, 'not_found', 'x')); });
+    expect(phase('a')).toBe('ended');
+    await pass(STOP_DONE_MS);
+    v.rerender(ui([row('b')]));
+    expect(phase('b')).toBe('working');
+    expect(screen.queryByTestId('confirm-ok')).toBeNull();
+  });
+
+  it('누른 뒤의 상태만 읽어 준다', async () => {
+    render(ui([row('a')]));
+    const live = () => screen.getByTestId('requested-turn-a').querySelector('[aria-live]')?.getAttribute('aria-live');
+    expect(live()).toBe('off');
+    await press('a');
+    expect(live()).toBe('polite');
+  });
+
   it('30초가 지나도 남아 있으면 [다시 멈추기]', async () => {
     render(ui([row('a')]));
     await press('a');

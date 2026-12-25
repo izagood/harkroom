@@ -791,7 +791,7 @@ export class ApiClient {
    * `runner_outdated`) — 사람이 할 일이 다르므로 문구를 뭉치지 않는다.
    */
   cancelAgentSession(sessionId: string): Promise<{ ok: true }> {
-    return this.req('POST', `/agent-sessions/${sessionId}/cancel`);
+    return this.req('POST', `/agent-sessions/${encodeURIComponent(sessionId)}/cancel`);
   }
 
   /**

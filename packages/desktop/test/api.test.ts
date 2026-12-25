@@ -29,6 +29,15 @@ describe('ApiClient', () => {
     await expect(api.channels()).rejects.toBeInstanceOf(ApiError);
   });
 
+  it('그만두기는 세션 id 를 경로 한 칸에 담는다', async () => {
+    const fn = stubFetch(202, { ok: true });
+    await new ApiClient('http://x:3400', 'tok').cancelAgentSession('a/../b?c=1#d');
+    const [url, init] = fn.mock.calls[0]! as unknown as [string, RequestInit];
+    expect(init.method).toBe('POST');
+    expect(new URL(url).pathname).toBe('/agent-sessions/a%2F..%2Fb%3Fc%3D1%23d/cancel');
+    expect(new URL(url).search).toBe('');
+  });
+
   it('builds message query and idempotency header', async () => {
     const fn = stubFetch(201, { id: 'm1', seq: 1, channelId: 'c1', threadRootId: null, authorId: 'a', body: 'hi', kind: 'user', meta: {}, createdAt: 'now' });
     const api = new ApiClient('http://x:3400', 'tok');
