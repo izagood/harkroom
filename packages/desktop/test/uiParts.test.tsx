@@ -38,12 +38,13 @@ describe('상태 표시', () => {
     expect(chip.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
   });
 
-  it('긴 이름은 칸 안에서 글자만 줄고 전체는 도움말로 보인다', () => {
+  it('긴 이름은 칸 안에서 글자만 줄고, 긴 제목 옆에서는 줄지 않는다', () => {
     const label = '아주긴이름의에이전트-example-operator 답 기다림';
     render(<StateChip state="waiting" label={label} />);
     const chip = screen.getByTestId('state-chip');
     expect(chip.className).toMatch(/\bmax-w-full\b/);
-    expect(chip.className).not.toMatch(/\bshrink-0\b/);
+    // 줄어드는 칩이면 긴 제목과 한 줄에 섰을 때 「막힘」 같은 짧은 글자까지 잘린다.
+    expect(chip.className).toMatch(/\bshrink-0\b/);
     expect(chip.title).toBe(label);
     expect(screen.getByText(label).className).toContain('truncate');
     expect(chip.querySelector('svg')?.getAttribute('class')).toContain('shrink-0');
@@ -59,6 +60,13 @@ describe('버튼', () => {
     expect(onClick).not.toHaveBeenCalled();
     expect(button.getAttribute('aria-busy')).toBe('true');
     expect(button.className).toContain('bg-accent');
+  });
+
+  it.each(['primary', 'solid', 'normal', 'quiet', 'danger', 'danger-solid'] as const)('%s 버튼은 도는 중에 마우스를 올려도 바뀌지 않는다', (variant) => {
+    render(<ActionButton variant={variant} busy>보내기</ActionButton>);
+    const hovers = screen.getByRole('button').className.split(' ').filter((c) => c.includes('hover:'));
+    expect(hovers).toHaveLength(1);
+    expect(hovers[0]).toMatch(/^enabled:not-aria-disabled:hover:/);
   });
 
   it('도는 중이 되어도 포커스를 잃지 않고 폼을 제출하지 않는다', () => {

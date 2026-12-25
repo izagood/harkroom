@@ -13,12 +13,12 @@ import { SpinnerGlyph } from './glyphs';
 export type ActionVariant = 'primary' | 'solid' | 'normal' | 'quiet' | 'danger' | 'danger-solid';
 
 const TONE: Record<ActionVariant, string> = {
-  primary: 'border-accent bg-accent font-semibold text-fg-on-strong enabled:hover:bg-accent-hover',
-  solid: 'border-fg bg-fg font-semibold text-surface enabled:hover:opacity-90',
-  normal: 'border-border-strong bg-surface-raised font-semibold text-fg enabled:hover:bg-surface-hover',
-  quiet: 'border-transparent font-medium text-fg-muted enabled:hover:bg-surface-hover',
-  danger: 'border-danger-border bg-surface-raised font-semibold text-danger enabled:hover:bg-danger-surface',
-  'danger-solid': 'border-danger bg-danger font-semibold text-fg-on-strong enabled:hover:bg-danger-hover',
+  primary: 'border-accent bg-accent font-semibold text-fg-on-strong enabled:not-aria-disabled:hover:bg-accent-hover',
+  solid: 'border-fg bg-fg font-semibold text-surface enabled:not-aria-disabled:hover:opacity-90',
+  normal: 'border-border-strong bg-surface-raised font-semibold text-fg enabled:not-aria-disabled:hover:bg-surface-hover',
+  quiet: 'border-transparent font-medium text-fg-muted enabled:not-aria-disabled:hover:bg-surface-hover',
+  danger: 'border-danger-border bg-surface-raised font-semibold text-danger enabled:not-aria-disabled:hover:bg-danger-surface',
+  'danger-solid': 'border-danger bg-danger font-semibold text-fg-on-strong enabled:not-aria-disabled:hover:bg-danger-hover',
 };
 /** 못 누를 때는 종류와 상관없이 한 모양이다 — 흐린 주황은 「눌러도 되는 주황」과 헷갈린다. */
 const OFF = 'border-transparent bg-surface-hover font-semibold text-fg-subtle';

@@ -8,6 +8,7 @@ import {
  * 필수다. 흑백으로 봐도, 적록색약이어도 갈려야 한다. 초록은 쓰지 않는다(빨강·주황과 한 줄에 선다).
  *
  * - `StateChip` — 스레드의 상태. 테두리가 있는 알약. 칸보다 길면 글자만 말줄임하고 전체는 `title` 로 보인다.
+ *   긴 제목과 한 줄에 서도 줄어들지 않는다 — 줄어드는 쪽은 제목이다.
  * - `StateMark` — 에이전트·연결·설정 줄의 상태. 테두리 없이 표식 + 글자.
  *
  * 낱말은 부르는 화면이 사전에서 꺼내 준다. 여기에 기본 낱말을 두면 화면마다 다른 말
@@ -39,7 +40,7 @@ export function StateChip({ state, label, testId = 'state-chip' }: { state: Chip
       data-testid={testId}
       data-state={state}
       title={label}
-      className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 text-meta font-semibold ${tone}`}
+      className={`inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2 text-meta font-semibold ${tone}`}
     >
       {mark}
       <span className="truncate">{label}</span>
