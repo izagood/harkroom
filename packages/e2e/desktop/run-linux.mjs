@@ -117,6 +117,13 @@ const OPEN_THREAD = `
 const REQUESTED_PHASE = `
   return document.querySelector('[data-testid="requested-turn-' + arguments[0] + '"]')?.getAttribute('data-phase') ?? null;`;
 
+/** 사이드바에서 그 채널을 연다 — 첫 로그인에는 마지막 채널이 없어 앱이 채널을 고르지 않은 채 선다. */
+const OPEN_CHANNEL = `
+  const el = document.querySelector('[data-channel-row="' + arguments[0] + '"]');
+  if (!el) return false;
+  el.click();
+  return true;`;
+
 const CLICK_TESTID = `
   const el = document.querySelector('[data-testid="' + arguments[0] + '"]');
   if (!el) return false;
@@ -250,6 +257,7 @@ async function main() {
     .filter((s) => s.agentAccountId === agentId && s.threadRootId === headId);
   const running = await until('멈출 수 있는 내 턴', async () => (await mineHere()).find((s) => s.requested && s.canStop && s.sessionId), 120_000);
   if (running.owned) throw new Error('남의 에이전트 줄에 owned 가 실렸다');
+  await until('채널 열기', () => wd.exec(OPEN_CHANNEL, [general.id]), 30_000);
   await until('스레드 열기', () => wd.exec(OPEN_THREAD, [longJob]), 30_000);
   const phase = () => wd.exec(REQUESTED_PHASE, [agentId]);
   await until('「내가 시킨 일」 줄', async () => (await phase()) === 'working', 45_000, 500);
