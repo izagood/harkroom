@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { ApiError } from '../src/lib/api';
 import { canSwitchReceive, changedLines, type SharedPreview, type SharedRevision } from '../src/lib/sharedInstructions';
 import { SharedInstructionsSettings } from '../src/components/settings/SharedInstructionsSettings';
+import { GrantImpact } from '../src/components/settings/sharedInstructionsParts';
 import { guardedLeave } from '../src/components/settings/pendingEdits';
 import { useActiveStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -264,7 +265,7 @@ describe('받는 에이전트 고르기', () => {
     fireEvent.click(sw(/reviewer/));
     expect(sw(/reviewer/).checked).toBe(false);
     expect(sw(/reviewer/).disabled).toBe(false);
-    expect(rowOf(/reviewer/)).not.toContain('주인만 켤 수 있음');
+    expect(rowOf(/reviewer/)).not.toContain('책임자만 켤 수 있음');
     fireEvent.click(sw(/reviewer/));
     expect(sw(/reviewer/).checked).toBe(true);
     expect(screen.queryByRole('button', { name: /명으로 저장/ })).toBeNull();
@@ -275,9 +276,33 @@ describe('받는 에이전트 고르기', () => {
     expect([sw(/writer/).checked, sw(/reviewer/).checked, sw(/planner/).checked]).toEqual([true, true, false]);
     expect(screen.queryByRole('button', { name: /명으로 저장/ })).toBeNull();
     expect(sw(/planner/).disabled).toBe(true);
-    expect(rowOf(/planner/)).toContain('주인 doyun · 주인만 켤 수 있음');
-    expect(document.getElementById(sw(/planner/).getAttribute('aria-describedby')!)!.textContent).toContain('주인만 켤 수 있음');
+    expect(rowOf(/planner/)).toContain('책임자 doyun · 책임자만 켤 수 있음');
+    expect(document.getElementById(sw(/planner/).getAttribute('aria-describedby')!)!.textContent).toContain('책임자만 켤 수 있음');
     expect(c.previewSharedInstructions).not.toHaveBeenCalled();
+  });
+
+  it('끄는 에이전트 가운데 내가 되켤 수 없는 수를 저장 직전에 말한다. 없으면 말하지 않는다', async () => {
+    fake();
+    render(<SharedInstructionsSettings />);
+    await box();
+    press('고르기');
+    press('모두 끄기');
+    press('0명으로 저장');
+    // 끄는 것은 둘이고, 그중 남의 것은 하나다.
+    expect((await screen.findByTestId('shared-pick-one-way')).textContent).toBe('! 저장하면 끄는 에이전트 가운데 1명은 책임자만 다시 켤 수 있습니다.');
+    press('취소');
+    fireEvent.click(screen.getByRole('switch', { name: /reviewer/ }));
+    press('1명으로 저장');
+    await screen.findByRole('dialog', { name: '받는 에이전트를 바꿀까요?' });
+    expect(screen.queryByTestId('shared-pick-one-way')).toBeNull();
+  });
+
+  it('영어에서 멈출 허락이 하나면 it, 여럿이면 them 이다', async () => {
+    usePrefsStore.getState().setLocale('en');
+    const { rerender } = render(<GrantImpact preview={preview({ grantsSuspended: 1 })} />);
+    expect(screen.getByTestId('shared-grants-suspended').textContent).toContain('Someone else gave it, so they have to approve it again.');
+    rerender(<GrantImpact preview={preview({ grantsSuspended: 2 })} />);
+    expect(screen.getByTestId('shared-grants-suspended').textContent).toContain('Someone else gave them, so they have to approve them again.');
   });
 
   it('쓰던 글이 있는데 고르는 사이 새 판이 저장되면 글과 고른 것을 둘 다 남긴다', async () => {

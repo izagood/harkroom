@@ -247,7 +247,7 @@ describe('키 바꾸기(K5)', () => {
     fireEvent.click(await screen.findByTestId('exec-key-replace-open-k1'));
     fireEvent.change(screen.getByLabelText('새 키'), { target: { value: KEY } });
     fireEvent.click(screen.getByText('바꾸기'));
-    expect((await screen.findByTestId('exec-key-replace-failed')).textContent).toBe('바꾸지 못했다 — 옛 키가 그대로다 (에이전트 주인만 할 수 있다) — 키를 다시 붙여 넣는다');
+    expect((await screen.findByTestId('exec-key-replace-failed')).textContent).toBe('바꾸지 못했다 — 옛 키가 그대로다 (에이전트 책임자만 할 수 있다) — 키를 다시 붙여 넣는다');
   });
 
   it('키 연결을 못 읽는 주인(모름)에게도 단추는 선다 — 옛 줄이면 서버가 거절한다', async () => {

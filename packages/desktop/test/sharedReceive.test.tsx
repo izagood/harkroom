@@ -48,12 +48,32 @@ const saveButton = () => screen.getByRole('button', { name: '저장' }) as HTMLB
 /** 허락을 다 셀 때까지 저장이 잠긴다 — 풀리면 누른다. */
 const save = async () => { await waitFor(() => expect(saveButton().disabled).toBe(false)); fireEvent.click(saveButton()); };
 
+/** 화면에 들어왔는지를 시험이 정한다 — jsdom 에는 IntersectionObserver 가 없다. */
+function fakeScreen() {
+  const live = new Set<{ cb: IntersectionObserverCallback; el: Element | null }>();
+  vi.stubGlobal('IntersectionObserver', class {
+    private me: { cb: IntersectionObserverCallback; el: Element | null };
+    constructor(cb: IntersectionObserverCallback) { this.me = { cb, el: null }; live.add(this.me); }
+    observe(el: Element) { this.me.el = el; }
+    unobserve() {}
+    disconnect() { live.delete(this.me); }
+  });
+  return {
+    watched: () => [...live].map((o) => o.el?.textContent),
+    show: (ratio: number) => act(async () => {
+      for (const o of [...live]) o.cb([{ isIntersecting: ratio > 0, intersectionRatio: ratio, intersectionRect: { height: 100 * ratio } } as IntersectionObserverEntry], null as unknown as IntersectionObserver);
+    }),
+  };
+}
+const conflict8 = () => new ApiError(409, 'revision_conflict', 'x', { error: {}, current: current(8, '새 규칙') });
+const counted = (revision: number) => ({ token: 't', revision, receivers: 1, agents: 1, grantsKept: 0, grantsSuspended: 0, affected: [] });
+
 beforeEach(() => {
   resetCommunityRegistry();
   usePrefsStore.getState().setLocale('ko');
   useActiveStore.getState().set({ me: acc('u1', 'haneul', 'human', true) });
 });
-afterEach(() => { cleanup(); setController(null as unknown as Controller); usePrefsStore.getState().setLocale('system'); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); setController(null as unknown as Controller); usePrefsStore.getState().setLocale('system'); });
 
 describe('에이전트 화면의 공통 지시문 받기', () => {
   it('공통 글은 따로 읽기 전용으로 보이고, 에이전트 지시문 칸에는 섞이지 않는다', async () => {
@@ -191,6 +211,84 @@ describe('에이전트 화면의 공통 지시문 받기', () => {
     expect(c.previewSharedInstructions).toHaveBeenLastCalledWith(8, expect.anything());
     await save();
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalledWith(ID, expect.objectContaining({ sharedInstructionsRevision: 8 })));
+  });
+
+  it('다른 탭에 있는 동안 판이 바뀌면, 새 글이 화면에 보일 때까지 저장하지 않는다', async () => {
+    const view = fakeScreen();
+    let no!: (e: unknown) => void;
+    const c = show(agent(), { previewSharedInstructions: vi.fn()
+      .mockImplementationOnce(() => new Promise((_ok, fail) => { no = fail; })).mockResolvedValue(counted(8)) }, { onOpen: vi.fn() });
+    await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.click(sw());
+    fireEvent.click(screen.getByRole('tab', { name: /권한/ }));
+    // 세는 동안에는 다른 탭에서도 까닭이 단추 옆에 있다.
+    expect(screen.getByTestId('agent-save-blocked').textContent).toBe('비밀 허락 세는 중');
+    await act(async () => { no(conflict8()); });
+    expect(c.previewSharedInstructions).toHaveBeenLastCalledWith(8, expect.anything());
+    expect(screen.getByTestId('agent-save-blocked').textContent).toContain('확인하면 저장할 수 있습니다');
+    expect(saveButton().disabled).toBe(true);
+    expect(view.watched()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: '새 글 보기' }));
+    expect(screen.getByRole('tab', { name: /프로필/ }).getAttribute('aria-selected')).toBe('true');
+    expect(view.watched()).toEqual(['새 규칙']);
+    // 끄트머리만 걸친 것은 본 것이 아니다.
+    await view.show(0.1);
+    expect(saveButton().disabled).toBe(true);
+    // 떠날 때 묻는 창에 가린 동안도 아니고, 그 창의 저장도 지나가지 못한다.
+    fireEvent.click(screen.getByRole('button', { name: '공통 지시문에서 고치기' }));
+    expect(view.watched()).toEqual([]);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^저장/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(c.updateAgent).not.toHaveBeenCalled();
+    await view.show(1);
+    expect(saveButton().disabled).toBe(false);
+    expect(screen.queryByTestId('agent-save-blocked')).toBeNull();
+    await save();
+    await waitFor(() => expect(c.updateAgent).toHaveBeenCalledWith(ID, expect.objectContaining({ sharedInstructionsRevision: 8 })));
+  });
+
+  it('저장이 409 로 거절된 뒤에도 새 글이 화면에 보일 때까지 다시 저장하지 않는다', async () => {
+    const view = fakeScreen();
+    const c = show(agent(), {
+      previewSharedInstructions: vi.fn(async (n: number) => counted(n)),
+      updateAgent: vi.fn().mockRejectedValueOnce(conflict8()).mockImplementation(async (_i: string, p: Partial<AgentView>) => ({ ...agent(), ...p })),
+    });
+    await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.click(sw());
+    fireEvent.click(screen.getByRole('tab', { name: /권한/ }));
+    await save();
+    await screen.findByText(/8판으로 바뀌어 저장하지 않았다/);
+    await waitFor(() => expect(screen.getByTestId('agent-save-blocked').textContent).toContain('새 글 보기'));
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.click(saveButton());
+    expect(c.updateAgent).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '새 글 보기' }));
+    expect(saveButton().disabled).toBe(true);
+    await view.show(1);
+    await save();
+    await waitFor(() => expect(c.updateAgent).toHaveBeenLastCalledWith(ID, expect.objectContaining({ sharedInstructionsRevision: 8 })));
+  });
+
+  it('새 판이 빈 글이면 상자가 보인 뒤에 저장한다. 끄는 저장은 새 글을 기다리지 않는다', async () => {
+    const view = fakeScreen();
+    show(agent(), { previewSharedInstructions: vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'revision_conflict', 'x', { error: {}, current: current(8, '') })).mockResolvedValue(counted(8)) });
+    await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.click(sw());
+    await waitFor(() => expect(view.watched()).toHaveLength(1));
+    expect(saveButton().disabled).toBe(true);
+    await view.show(1);
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    cleanup();
+    show(agent({ sharedInstructions: true }), { previewSharedInstructions: vi.fn().mockRejectedValueOnce(conflict8()).mockResolvedValue(counted(8)) });
+    await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.click(sw());
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    expect(screen.queryByTestId('agent-save-blocked')).toBeNull();
   });
 
   it('주인과 받기를 한 번에 바꾸는 저장은 보내지 않고 까닭을 말한다', async () => {

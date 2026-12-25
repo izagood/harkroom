@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentView } from '@harkroom/shared';
 import {
   canSwitchReceive, conflictOf, type SharedInstructionsView, type SharedPreview, type SharedReceiver, type SharedRevision,
@@ -12,6 +12,8 @@ import { FoldChevron, GrantImpact, Notice, SharedText } from './sharedInstructio
 export interface SharedReceive {
   view: SharedInstructionsView;
   row: SharedReceiver;
+  /** 화면을 연 뒤 판이 바뀌었고, 새 글이 아직 화면에 보인 적이 없다. 켜는 저장은 보인 뒤에만 된다. */
+  unseen: boolean;
 }
 
 /**
@@ -19,7 +21,7 @@ export interface SharedReceive {
  * null 이고, 그때 화면은 아무것도 그리지 않는다 — 지시문 칸은 전과 같다.
  */
 export function useSharedReceive(agent: AgentView | null): {
-  shared: SharedReceive | null; reload: () => void; adopt: (current: SharedRevision) => void;
+  shared: SharedReceive | null; reload: () => void; adopt: (current: SharedRevision) => void; markSeen: (revision: number) => void;
 } {
   const [state, setState] = useState<{ agentId: string; shared: SharedReceive } | null>(null);
   const [turn, setTurn] = useState(0);
@@ -31,22 +33,32 @@ export function useSharedReceive(agent: AgentView | null): {
       const c = getController();
       const [view, list] = await Promise.all([c.sharedInstructions(), c.sharedInstructionsReceivers()]);
       const row = list.agents.find((r) => r.agentId === id);
-      if (live) setState(view.writable && row ? { agentId: id, shared: { view, row } } : null);
+      if (!live) return;
+      setState((s) => {
+        if (!view.writable || !row) return null;
+        const before = s?.agentId === id ? s.shared : null;
+        const unseen = before !== null && (before.unseen || before.view.current.revision !== view.current.revision);
+        return { agentId: id, shared: { view, row, unseen } };
+      });
     })().catch(() => { if (live) setState(null); });
     return () => { live = false; };
   }, [id, turn]);
   const reload = useCallback(() => setTurn((n) => n + 1), []);
   const adopt = useCallback((current: SharedRevision) => {
-    setState((s) => (s ? { ...s, shared: { ...s.shared, view: { ...s.shared.view, current } } } : s));
+    setState((s) => (s ? { ...s, shared: { ...s.shared, unseen: true, view: { ...s.shared.view, current } } } : s));
   }, []);
-  return { shared: state && state.agentId === id ? state.shared : null, reload, adopt };
+  const markSeen = useCallback((revision: number) => {
+    setState((s) => (s && s.shared.unseen && s.shared.view.current.revision === revision
+      ? { ...s, shared: { ...s.shared, unseen: false } } : s));
+  }, []);
+  return { shared: state && state.agentId === id ? state.shared : null, reload, adopt, markSeen };
 }
 
 /**
  * 지시문 칸 위의 「공통 지시문 받기」. 스위치는 **초안**이다 — 지시문과 같은 저장 단추로 한 요청에 간다.
  * 함께 실리는 글은 여기서 읽기만 한다. 에이전트 지시문 칸에는 섞지 않는다.
  */
-export function SharedReceiveBox({ agent, shared, value, onChange, definitionChanged, onCounting, onNewer, onOpenShared }: {
+export function SharedReceiveBox({ agent, shared, value, onChange, definitionChanged, onCounting, onNewer, visible, onSeen, reveal, onOpenShared }: {
   agent: AgentView; shared: SharedReceive;
   /** 초안의 값. null 은 「아직 안 정함」이고, 그때 실제로 받는지는 서버가 알려 준 `row.receives` 다. */
   value: boolean | null;
@@ -57,6 +69,12 @@ export function SharedReceiveBox({ agent, shared, value, onChange, definitionCha
   onCounting: (counting: boolean) => void;
   /** 세는 사이 새 판이 저장됐다. */
   onNewer: (current: SharedRevision) => void;
+  /** 이 상자가 있는 탭이 열려 있고 묻는 창에 가리지 않았는가. */
+  visible: boolean;
+  /** 바뀐 판의 글이 실제로 화면에 들어왔다. */
+  onSeen: (revision: number) => void;
+  /** 늘어날 때마다 글을 펴고 이 상자로 옮겨 간다(저장 바의 「새 글 보기」). */
+  reveal: number;
   onOpenShared?: () => void;
 }) {
   const t = useT();
@@ -72,10 +90,40 @@ export function SharedReceiveBox({ agent, shared, value, onChange, definitionCha
   const [previewFailed, setPreviewFailed] = useState(false);
   const [newer, setNewer] = useState<number | null>(null);
   const textId = useId();
+  const boxRef = useRef<HTMLElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
+  const revealed = useRef(reveal);
+  const [scrolling, setScrolling] = useState(false);
   const { revision, body } = view.current;
 
   // 켜면 이 에이전트에게는 전부 새 글이다 — 펼쳐서 보인 채로 저장하게 한다. 그 사이 판이 바뀌면 접어 뒀어도 새 글을 다시 편다.
   useLayoutEffect(() => { setOpen(changed && on); }, [changed, on, revision, agent.id]);
+  useEffect(() => {
+    if (reveal === revealed.current) return;
+    revealed.current = reveal;
+    setOpen(true);
+    setScrolling(true);
+  }, [reveal]);
+  // 글이 펴진 뒤에 옮긴다. 상자 머리가 아니라 **글**로 간다 — 낮은 창에서 머리만 보이면 잠금이 풀리지 않는다.
+  useEffect(() => {
+    if (!scrolling) return;
+    setScrolling(false);
+    (body === '' ? boxRef.current : textRef.current)?.scrollIntoView?.({ block: 'center' });
+  }, [scrolling, body]);
+  // 새 글이 **화면에 들어온 때**에만 봤다고 친다. 다른 탭·스크롤 밖·접힌 채·묻는 창 뒤는 본 것이 아니다.
+  // 빈 글로 바뀌었으면 펼칠 글이 없으니 「아직 쓴 글이 없습니다」가 있는 상자를 본다.
+  const watching = shared.unseen && visible && on && (open || body === '');
+  useEffect(() => {
+    const el = body === '' ? boxRef.current : textRef.current;
+    if (!watching || !el) return;
+    if (typeof IntersectionObserver === 'undefined') { onSeen(revision); return; }
+    const io = new IntersectionObserver((entries) => {
+      // 아주 낮은 창에서는 글의 절반이 한 번에 안 들어온다 — 몇 줄(80px)이 보이면 본 것으로 친다.
+      if (entries.some((e) => e.isIntersecting && (e.intersectionRatio >= 0.5 || e.intersectionRect.height >= 80))) onSeen(revision);
+    }, { threshold: [0.1, 0.2, 0.3, 0.4, 0.5] });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [watching, revision, body, onSeen]);
   useEffect(() => { setNewer(null); }, [changed, on, agent.id]);
   useEffect(() => {
     setPreview(null);
@@ -106,7 +154,7 @@ export function SharedReceiveBox({ agent, shared, value, onChange, definitionCha
   const oneWay = changed && !on && !canSwitchReceive(me, agent.ownerAccountId, true);
   const grants = preview ? preview.grantsKept + preview.grantsSuspended : 0;
   return (
-    <section data-testid="shared-receive" className="divide-y divide-border rounded-row border border-border">
+    <section ref={boxRef} data-testid="shared-receive" className="divide-y divide-border rounded-row border border-border">
       <div className="flex items-center gap-4 px-3 py-2">
         <div className="min-w-0 flex-1">
           <div className="font-medium text-fg">{t('agents.shared.title')}</div>
@@ -144,7 +192,7 @@ export function SharedReceiveBox({ agent, shared, value, onChange, definitionCha
               <button type="button" className="text-link underline" onClick={onOpenShared}>{t('agents.shared.edit')}</button>
             )}
           </div>
-          <div id={textId}>{open && body !== '' && <SharedText testId="shared-receive-body" body={body} />}</div>
+          <div id={textId} ref={textRef}>{open && body !== '' && <SharedText testId="shared-receive-body" body={body} />}</div>
         </div>
       )}
       {changed && (oneWay || counting || previewFailed || grants > 0) && (

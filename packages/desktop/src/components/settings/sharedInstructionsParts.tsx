@@ -35,7 +35,7 @@ export function GrantImpact({ preview }: { preview: Pick<SharedPreview, 'grantsK
     <>
       {stopped > 0 && (
         <Notice tone="warning" testId="shared-grants-suspended">
-          <b className="font-semibold">! {t('sharedIns.grants.suspended', { count: stopped })}</b> {t('sharedIns.grants.suspendedWhy')}
+          <b className="font-semibold">! {t('sharedIns.grants.suspended', { count: stopped })}</b> {t('sharedIns.grants.suspendedWhy', { count: stopped })}
           <span className="mt-1 block text-meta text-fg-muted">{t('sharedIns.grants.agents', { names })}</span>
         </Notice>
       )}

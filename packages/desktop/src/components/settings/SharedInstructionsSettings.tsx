@@ -522,6 +522,8 @@ function ReceiverPicker({ current, receivers, onClose, onNewer, onDone }: {
 
   if (asked) {
     const turningOn = changes.filter((c) => c.receive).length;
+    // 끄고 나면 내가 되켤 수 없는 에이전트 — 저장하기 전에 말한다.
+    const oneWay = receivers.filter((r) => want[r.agentId] === false && !canSwitchReceive(me, r.ownerAccountId, true)).length;
     return (
       <Sheet
         title={t('sharedIns.pick.askTitle')}
@@ -536,6 +538,7 @@ function ReceiverPicker({ current, receivers, onClose, onNewer, onDone }: {
       >
         {asked.stale && <Notice tone="warning" testId="shared-stale"><b className="font-semibold">! {t('sharedIns.stale')}</b></Notice>}
         <p className="text-fg-muted">{t('sharedIns.pick.askNote', { on: turningOn, off: changes.length - turningOn })}</p>
+        {oneWay > 0 && <p data-testid="shared-pick-one-way" className="text-meta text-warning">! {t('sharedIns.pick.oneWay', { count: oneWay })}</p>}
         {turningOn > 0 && (
           <div className="overflow-hidden rounded-row border border-border">
             <p className="border-b border-border px-3 py-1.5 text-meta font-medium text-fg">{t('sharedIns.pick.fullText', { n: current.revision })}</p>
