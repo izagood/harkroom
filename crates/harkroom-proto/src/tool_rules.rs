@@ -256,7 +256,7 @@ fn nested_subcommands(head: &str) -> Option<&'static [Nested]> {
     })
 }
 
-const GH_READ_ACTIONS: &[&str] = &["list", "view", "status", "diff", "checks"];
+pub(crate) const GH_READ_ACTIONS: &[&str] = &["list", "view", "status", "diff", "checks"];
 
 fn gh_write_actions(sub: &str) -> Option<&'static [&'static str]> {
     Some(match sub {
@@ -421,7 +421,7 @@ const GIT_FLAG_OPTS: &[&str] = &[
     "--no-advice",
 ];
 
-fn git_global_opt_known(w: &str) -> bool {
+pub(crate) fn git_global_opt_known(w: &str) -> bool {
     if GIT_VALUE_OPTS.contains(&w) || GIT_FLAG_OPTS.contains(&w) {
         return true;
     }
@@ -431,7 +431,7 @@ fn git_global_opt_known(w: &str) -> bool {
     }
 }
 
-fn git_subcommand_at(words: &[&str]) -> Option<usize> {
+pub(crate) fn git_subcommand_at(words: &[&str]) -> Option<usize> {
     let mut i = 1;
     while i < words.len() {
         let w = words[i];
@@ -502,7 +502,7 @@ fn check_git(words: &[&str], prefix: bool) -> Option<&'static str> {
         .then_some("merge_bypass")
 }
 
-fn runs_arbitrary(head: &str, sub: Option<&str>, words: &[&str]) -> bool {
+pub(crate) fn runs_arbitrary(head: &str, sub: Option<&str>, words: &[&str]) -> bool {
     const ARB: &[&str] = &[
         "awk", "gawk", "sed", "make", "just", "ssh", "tmux", "screen", "rsync", "parallel", "vim",
         "vi", "nvim", "emacs", "java", "sqlite3", "tar",
@@ -528,7 +528,7 @@ fn runs_arbitrary(head: &str, sub: Option<&str>, words: &[&str]) -> bool {
     PKG.contains(&head) && matches!(sub, Some("run" | "exec" | "x" | "dlx" | "test" | "install"))
 }
 
-fn subcommand_of<'a>(words: &[&'a str]) -> Option<&'a str> {
+pub(crate) fn subcommand_of<'a>(words: &[&'a str]) -> Option<&'a str> {
     let mut i = 1;
     while i < words.len() {
         let w = words[i];
