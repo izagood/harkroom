@@ -15,7 +15,7 @@ import { fakeApi } from './helpers/fakeApi';
 const HOUR = 3_600_000;
 const NOW = Date.now();
 const use = (can: RowUse['can'], limitedUntil: number | null = null): RowUse =>
-  ({ can, limitedUntil, someDeviceLimited: false, deviceOff: false, soleDevice: null });
+  ({ can, limitedUntil, someDeviceLimited: false, deviceOff: false, deviceUnknown: false, soleDevice: null });
 
 describe('deviceLive', () => {
   it('붙어 있거나 2분 안에 보였으면 켜짐, 둘 다 아니면 꺼짐, 목록에 없으면 모름', () => {
@@ -60,7 +60,13 @@ describe('rowUse', () => {
   });
   it('한도 정보가 없거나 기기를 모르면 maybe', () => {
     expect(run({ devices: [ok('a')], known: false }).can).toBe('maybe');
-    expect(run({ devices: [ok('a')], hidden: ['a'] }).can).toBe('maybe');
+    expect(run({ devices: [ok('a')], hidden: ['a'] })).toMatchObject({ can: 'maybe', deviceUnknown: true });
+    // 켜진 기기가 하나라도 확실하면 기기를 탓하지 않는다. 한도 표지나 「한도 모름」이 먼저다.
+    expect(run({ devices: [ok('a'), ok('b')], hidden: ['a'] })).toMatchObject({ can: 'yes', deviceUnknown: false });
+    expect(run({ devices: [ok('a')], hidden: ['a'], mark: 5 })).toMatchObject({ limitedUntil: 5, deviceUnknown: false });
+    expect(run({ devices: [ok('a')], hidden: ['a'], known: false }).deviceUnknown).toBe(false);
+    // 맡은 기기는 모두 꺼졌고 다른 기기에 연결이 살아 있다 — 단계는 모르지만 줄은 「끊김」이다.
+    expect(run({ devices: [ok('a')], off: ['a'], presence: [{ operatorId: 'z', usable: 1 }] })).toMatchObject({ can: 'maybe', deviceOff: true });
   });
   it('이 에이전트가 돌지 않는 기기에만 있는 연결은 서버가 기다린다 — 못 쓴다고 하지 않는다', () => {
     const devices = [no('a', 'no_pool')];
@@ -123,7 +129,7 @@ describe('넘어감 알림 화면', () => {
   const at = (h: number) => clock(NOW + h * HOUR, 'ko');
   const quota = (h: number) => ({ reason: 'quota', until: iso(h) });
   type L = { kind?: ExecCredentialRow['kind']; limit?: ExecLineStatus['limit']; on?: string[]; why?: string };
-  const setup = (tiers: Record<string, L>[], o: { limits?: boolean; ops?: string[]; off?: string[]; localUsage?: LocalUsage; failLines?: boolean } = {}) => {
+  const setup = (tiers: Record<string, L>[], o: { limits?: boolean; ops?: string[]; off?: string[]; localUsage?: LocalUsage; failLines?: boolean; failOps?: boolean } = {}) => {
     const all = tiers.flatMap((g) => Object.entries(g));
     const ops = o.ops ?? ['a'];
     const rows = all.map(([id, l], i): ExecCredentialRow => ({
@@ -139,7 +145,7 @@ describe('넘어감 알림 화면', () => {
     const api = fakeApi({
       execCredentials: vi.fn(async () => rows), agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: rows })),
       agentExecCredentialTierGroups: vi.fn(async () => tiers.map((g) => Object.keys(g))), agentExecLines: lines,
-      operators: vi.fn(async () => ops.map((id) => ({ id, name: id, label: null, ownerAccountId: 'u1', online: !o.off?.includes(id), lastSeenAt: iso(-1) })) as unknown as OperatorView[]),
+      operators: vi.fn(async () => { if (o.failOps) throw new Error('x'); return ops.map((id) => ({ id, name: id, label: null, ownerAccountId: 'u1', online: !o.off?.includes(id), lastSeenAt: iso(-1) })) as unknown as OperatorView[]; }),
     } as never);
     setController(new Controller(api));
     render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit localUsage={o.localUsage} />);
@@ -204,12 +210,19 @@ describe('넘어감 알림 화면', () => {
     expect(state('p1')).toBe('기기 연결 끊김');
     expect(notice()!.textContent).toContain('지금은 2단계를 쓴다 · 연결 「p2」1단계 연결을 지금 쓸 수 없다. 1단계 연결을 다시 쓸 수 있게 되면');
   });
+  it('기기 목록을 못 읽으면 알림과 줄이 같은 말을 한다', async () => {
+    setup([{ p1: {} }, { k1: { kind: 'key' } }], { failOps: true });
+    await ready();
+    expect(notice()!.textContent).toBe('?지금 몇 단계를 쓰는지 모름일부 연결을 지금 쓸 수 있는지 확인할 수 없다. 다음 단계로 넘어가 있을 수도 있다.');
+    expect(state('p1')).toBe('기기 상태 모름');
+    expect(state('k1')).toBe('기기 상태 모름');
+  });
   it('이 기기의 사용률은 덧붙이기만 한다 — 100% 를 써도 표지가 없으면 한도라고 하지 않는다', async () => {
     const localUsage = (operatorId: string): LocalUsage => ({ operatorId, of: () => ({ spent: { by: 'weekly', until: NOW + 50 * HOUR }, leftPct: 0 }) });
     setup([{ p1: { limit: quota(3) } }, { p2: {} }], { localUsage: localUsage('a') });
     await ready();
     expect(state('p1')).toBe(`주간 한도를 다 씀 · ${at(50)}에 풀림`);
-    expect(state('p2')).toBe('쓸 수 있음 · 한도 0% 남음');
+    expect(state('p2')).toBe('쓸 수 있음');
     expect(notice()!.getAttribute('data-kind')).toBe('over');
     cleanup();
     setup([{ p1: { limit: quota(3) } }, { p2: {} }], { localUsage: localUsage('other') });

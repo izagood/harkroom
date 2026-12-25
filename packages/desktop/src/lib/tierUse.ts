@@ -37,6 +37,8 @@ export interface RowUse {
   someDeviceLimited: boolean;
   /** 쓸 수 있는 기기가 모두 꺼져 있다. */
   deviceOff: boolean;
+  /** 한도 표지는 없지만, 쓸 수 있는 기기 가운데 켜진 것이 확실한 기기가 없고 모르는 기기가 있다. */
+  deviceUnknown: boolean;
   /** 이 줄을 쓸 수 있는 기기가 하나뿐이면 그 기기. 이 기기의 사용률을 붙여도 되는지 가른다. */
   soleDevice: string | null;
 }
@@ -53,7 +55,7 @@ export function rowUse({ row, status, broken, markUntil, limitsKnown, live }: {
   live: (operatorId: string) => boolean | null;
 }): RowUse {
   const out = (can: RowUse['can'], over: Partial<RowUse> = {}): RowUse =>
-    ({ can, limitedUntil: null, someDeviceLimited: false, deviceOff: false, soleDevice: null, ...over });
+    ({ can, limitedUntil: null, someDeviceLimited: false, deviceOff: false, deviceUnknown: false, soleDevice: null, ...over });
 
   const listed = status?.devices ?? [];
   const usable = listed.filter((d) => d.usable).map((d) => d.operatorId);
@@ -67,7 +69,7 @@ export function rowUse({ row, status, broken, markUntil, limitsKnown, live }: {
 
   if (usable.length === 0) return out(away.length > 0 && listed.length > 0 ? 'maybe' : broken || listed.length > 0 ? 'no' : 'maybe');
   const on = usable.filter((id) => live(id) !== false);
-  if (on.length === 0) return away.length > 0 ? out('maybe') : out('no', { deviceOff: true });
+  if (on.length === 0) return out(away.length > 0 ? 'maybe' : 'no', { deviceOff: true });
   const soleDevice = usable.length === 1 && away.length === 0 ? usable[0]! : null;
   if (!limitsKnown) return out('maybe', { soleDevice });
 
@@ -79,7 +81,7 @@ export function rowUse({ row, status, broken, markUntil, limitsKnown, live }: {
     const sure = row.kind === 'key' || (row.kind === 'local' && !!row.operatorId) || holders.size <= 1;
     return sure ? out('no', { limitedUntil: markUntil, soleDevice }) : out('maybe', { someDeviceLimited: true });
   }
-  return out(on.some((id) => live(id) === true) ? 'yes' : 'maybe', { soleDevice });
+  return on.some((id) => live(id) === true) ? out('yes', { soleDevice }) : out('maybe', { deviceUnknown: true, soleDevice });
 }
 
 /** 다시 써 볼 때와 그 단계(0부터). */

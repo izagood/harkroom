@@ -636,15 +636,17 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           const { mark, state: base, use } = facts.get(row.id)!;
           const fresh = row.id === freshId;
           const state = use.limitedUntil !== null ? 'limit' : base !== 'ok' ? base
-            : use.someDeviceLimited ? 'deviceLimit' : use.deviceOff ? 'deviceOff' : 'ok';
+            : use.someDeviceLimited ? 'deviceLimit' : use.deviceOff ? 'deviceOff' : use.deviceUnknown ? 'deviceUnknown' : 'ok';
           // 이 기기에서만 쓰는 줄일 때만 이 기기의 사용률이 그 줄의 사용률이다.
           const usage = use.soleDevice !== null && use.soleDevice === localUsage?.operatorId
             ? localUsage.of(row, rowHarness(row) ?? harness) : null;
-          const pct = usage?.leftPct ?? null;
+          // 0% 는 적지 않는다 — 「쓸 수 있음」과 앞뒤가 안 맞게 읽힌다(막혔는지는 서버 표지가 정한다).
+          const pct = usage?.leftPct || null;
           const stateBadge = <RowStateMark id={row.id} {...(
             state === 'limit' && mark ? { state, look: 'rest' as const, text: limitText(t, mark, usage?.spent ?? null, now, locale) }
               : state === 'deviceLimit' ? { state, look: 'rest' as const, text: t('execCred.limit.someDevice') }
                 : state === 'deviceOff' ? { state, look: 'rest' as const, text: t('execCred.state.deviceOff') }
+                  : state === 'deviceUnknown' ? { state, look: 'unknown' as const, text: t('execCred.state.deviceUnknown') }
                   : state === 'ok' ? (pct !== null
                     ? { state, look: 'good' as const, text: t('execCred.state.okLeft', { pct }) }
                     : data.limitsKnown ? { state, look: 'good' as const, text: t('execCred.state.ok') }
@@ -738,7 +740,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 <div className="min-w-0 flex-1 basis-64 space-y-1">
                   <PoolCard harness={rowHarness(row) ?? harness} name={name} devices={poolDevices} thisDeviceId={runsOnOperatorId}
                     accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now} nameExtra={inUseTag}
-                    actions={<>{canRenamePool(row, data.myOperators) && <PoolRowName row={row} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</>} />
+                    // 상태와 버튼은 한 묶음이다 — 이름이 길면 갈라지지 않고 함께 아랫줄로 내려간다.
+                    actions={<div data-testid={`exec-credential-actions-${row.id}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{canRenamePool(row, data.myOperators) && <PoolRowName row={row} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</div>} />
                   {extraLines}
                 </div>
               ) : (
