@@ -179,6 +179,7 @@ const DELETE_CONNECTOR_GRANTS_SQL: &str = "delete from account_grant \
 /// `deleteHumanAccount`. 계정이 없으면(이미 지웠거나 사람이 아님) TS 처럼 오류(500)다.
 pub async fn delete_human_account(pool: &PgPool, id: &str) -> Result<Outcome, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    super::use_grant_revoke::lock(&mut tx).await?;
     let role: Option<String> = sqlx::query_scalar(
         "select role from account where id = $1::uuid and kind = 'human' and deleted_at is null",
     )
