@@ -256,7 +256,7 @@ export function useOperatorLinkCard(view: OperatorLinkView, onOpenSettings: (sec
         </button>
         <button type="button" data-testid="op-link-details"
           className="rounded-row px-2 py-1 text-meta text-fg-muted hover:bg-surface-hover"
-          onClick={() => onOpenSettings('this-operator')}>
+          onClick={() => onOpenSettings('operators')}>
           {t('opLink.details')}
         </button>
         <button type="button" data-testid="op-link-later"

@@ -53,7 +53,7 @@ import { AgentMemoryCleanup } from './AgentMemoryCleanup';
 import { openWindow } from '../../lib/windowActions';
 import { fallbackState, type AgentFix, type AgentStateView, type AgentThreadRef } from '../../lib/agentStates';
 import { AgentMoreActions } from './AgentMoreActions';
-import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, usePolled } from './AgentStateView';
+import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, useDisableStopsWork, usePolled } from './AgentStateView';
 import { canSeeAgentConfig } from '../../lib/agentConfigGate';
 // 팀 묶음(`docs/desktop-agent-cards.html` 4단계). 카드가 `AgentGrid` 를 재사용하지 않은
 // 근거는 `TeamGrid` 머리 주석에 있다 — 요지는 `AgentGridPlace` 가 못 박은 것이다:
@@ -559,6 +559,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const [errorCommand, setErrorCommand] = useState<{ forError: string; command: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
+  const disableStops = useDisableStopsWork();
   const extraOn = useExtraHarnesses();
   const myId = useActiveStore((s) => s.me?.id);
   // 만들기 문은 역할이 아니라 **능력**을 본다 — 서버(`POST /accounts/agents`·`POST /teams`)가 `requireCap` 이라
@@ -2014,7 +2015,13 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     return (
       <div ref={gridRef} className="relative h-full min-h-0 overflow-y-auto bg-surface-raised">
         <div className="mx-auto w-full max-w-[1000px] space-y-4 px-6 py-5">
-        <h2 className="text-name font-semibold">{t('agents.list.title')}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-name font-semibold">{t('agents.list.title')}</h2>
+          {/* 기본값은 관리자만 읽고 고친다(서버 requireAdmin) — 다른 사람에게는 열 것이 없다. */}
+          {isAdmin && onOpenSection && (
+            <Button testId="agent-defaults-open" onClick={() => onOpenSection('agent-defaults')}>{t('settings.nav.agent-defaults')}</Button>
+          )}
+        </div>
         {groupTabs}
         {error && <p role="alert" className="text-meta text-danger">{error}</p>}
         {createLaneFailure && (
@@ -2133,11 +2140,12 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               )}
             </div>
             {/* 관리자만. 이 자리에는 늘 지금 할 수 있는 조작 하나만 서고(#493), 드문 것은 ⋯ 안에 있다.
-                사용 중지한 에이전트는 아래 안내 줄에서 다시 켠다 — 사용 중지 뒤에도 쉬게 하기는 남긴다. */}
+                사용 중지한 에이전트는 아래 안내 줄에서 다시 켠다. 사용 중지가 하던 일까지 멈추므로 쉬게 하기는
+                숨긴다 — 멈추지 않는 옛 서버에서만 남긴다. */}
             {selected && isAdmin && (
               <div data-testid="agent-header-actions" className="ml-auto flex shrink-0 items-center gap-2">
                 {restartSent && <span className="text-meta text-fg-muted" role="status">{t('agents.restart.sent')}</span>}
-                {(!selected.disabled || !selected.stopRequestedAt) && (
+                {(!selected.disabled || (!disableStops && !selected.stopRequestedAt)) && (
                   <button
                     data-testid="agent-rest-toggle"
                     className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-hover disabled:opacity-50"
@@ -2229,7 +2237,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 onOpenDevices={() => setDetailTab('run')}
               />
             </>)}
-            {/* #171 의 '새 에이전트 기본값' 편집 절은 **설정 › Agent defaults 로 옮겼다**
+            {/* #171 의 '새 에이전트 기본값' 편집 절은 **별도 화면으로 옮겼다**(에이전트 목록에서 연다)
                 (identity 문서 원칙 04). 개별 에이전트를 고치는 이 화면에 워크스페이스 전체에
                 걸리는 값이 앉아 있으면 지금 무엇을 고치고 있는지가 사라진다.
                 읽기는 여기 남는다 — 새 에이전트 초안(`emptyDraft`)을 채우는 서식이기 때문이다. */}

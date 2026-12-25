@@ -1335,6 +1335,17 @@ export interface MessageRow {
    * 화면은 키가 없는 갱신이 오면 앞서 받은 값을 지킨다.
    */
   planProgress?: ThreadPlanProgress | null;
+  /**
+   * 스레드 제목(마이그 250) — 루트에만. 에이전트가 처음 한 번 적은 제목(`agent`, 고정)과 사람이 고친 제목(`manual`).
+   * 보이는 제목은 「manual > 계획판 목표 > agent > 첫 글 규칙 제목」 순으로 화면이 고른다. **키가 없으면 모른다**
+   * (제목 없는 루트·답글 행·옛 서버) — 화면은 키가 없는 갱신이 오면 앞서 받은 값을 지킨다.
+   */
+  threadTitle?: ThreadTitle | null;
+  /**
+   * 작업 기록(답글 수에 안 드는 줄)의 처음·끝 시각. 채널 목록(`GET /channels/:id/messages`)의 머리 행에만, 기록이 있을 때만 실린다 —
+   * 웹소켓으로 오는 행에는 없으니 앱은 앞 값을 지킨다.
+   */
+  workLog?: { firstAt: string; lastAt: string };
   /** 스레드 답을 채널에도 함께 올린다(#231). threadRootId 가 없으면 이 값은 항상 false 다. */
   alsoInChannel: boolean;
   /**
@@ -1719,7 +1730,7 @@ export function readWakeMeta(meta: Record<string, unknown> | null | undefined): 
 }
 
 /** 서버가 쓴 권한 카드 칸(`permissionRequest`·`permissionMirror`)이 있는 meta 인가. 에이전트는 이 칸을 쓸 수 없다. */
-function isPermissionCardMeta(meta: Record<string, unknown>): boolean {
+export function isPermissionCardMeta(meta: Record<string, unknown>): boolean {
   const pr = meta.permissionRequest;
   const mirror = meta.permissionMirror as { rootId?: unknown } | undefined;
   return (!!pr && typeof pr === 'object') || (!!mirror && typeof mirror === 'object' && typeof mirror.rootId === 'string');
@@ -2682,6 +2693,11 @@ export interface DmView {
    * `routes/directoryRoutes.ts` 의 `GET /dms` 주석에 있다.
    */
   lastMessageAt: string | null;
+  /**
+   * `lastMessageAt` 의 그 글 — 앞부분(300자까지, 멘션 토큰 그대로)과 쓴 계정. `kind` 가 progress·wake 면 작업 기록 줄이다.
+   * 첨부만 있는 글은 `text` 가 빈 글자다. 말이 없으면 `null`, 옛 서버면 없다.
+   */
+  lastMessage?: { id: string; authorId: string; kind: string; text: string } | null;
 }
 
 /**
@@ -3107,6 +3123,8 @@ export interface ScheduledMessageView {
   sentMessageId: string | null;
   failedReason: string | null;
   canceledAt: string | null;
+  /** 답글 예약이 걸린 스레드의 정해 둔 제목. 없으면 `null`, 옛 서버면 없다. */
+  threadTitle?: { agent: string | null; manual: string | null } | null;
 }
 
 /**
@@ -3372,7 +3390,15 @@ export type WsServerEvent =
    * 없으면 「모른다」다(옛 서버·판정이 꺼진 서버).
    */
   | { type: 'thread.plan.changed'; channelId: string; rootId: string; rev: number | null;
-      progress: (import('./planGraph.js').PlanProgress & { undisposed?: number }) | null; audience: 'all' | string[] };
+      progress: (import('./planGraph.js').PlanProgress & { undisposed?: number }) | null; audience: 'all' | string[] }
+  /** 스레드 제목이 바뀌었다(마이그 250) — 에이전트가 처음 적었거나 사람이 고쳤거나 비웠다. 둘 다 없으면 `title` 이 null. */
+  | { type: 'thread.title.changed'; channelId: string; rootId: string; title: ThreadTitle | null; audience: 'all' | string[] };
+
+/** 스레드 제목 두 칸(마이그 250) — 에이전트가 한 번 적은 것과 사람이 고친 것. */
+export interface ThreadTitle {
+  agent: string | null;
+  manual: string | null;
+}
 
 /** 채널 목록 행에 싣는 계획 진행률 — 진행률에 판 번호를 붙여 열린 패널이 다시 읽을지 견준다. */
 export type ThreadPlanProgress = import('./planGraph.js').PlanProgress & {
@@ -3697,6 +3723,8 @@ export interface AgentWakeView {
    * "기다리는 것이 없다"고 거짓말한다).
    */
   reason: string | null;
+  /** 그 스레드의 정해 둔 제목. 없거나 **보는 사람이 그 채널을 볼 수 없으면** `null`, 옛 서버면 없다. */
+  threadTitle?: { agent: string | null; manual: string | null } | null;
 }
 
 /**
@@ -4447,7 +4475,22 @@ export function installHint(binary: string | undefined | null): string | null {
 export type CollabProposalState =
   | 'needs_decision' | 'check_failed' | 'open' | 'accepted' | 'rejected' | 'unknown';
 
-export interface CollabEvidence { oid: string; summary: string; actorKeyId: string | null }
+/** 아래 `?` 칸은 더 새 서버만 준다 — 없으면 「모름」으로 읽는다. 시각은 avcs 기록에 낸 쪽이 적은 값이다. */
+export interface CollabEvidence {
+  oid: string; summary: string; actorKeyId: string | null;
+  /** `unit_test`·`lint`·`custom:…` 등. 모르는 값도 그대로 온다. */
+  kind?: string;
+  /** `pass`·`fail`·`partial`·`not_run`. 모르는 값도 그대로 온다. */
+  result?: string;
+  createdAt?: string | null;
+}
+
+export interface CollabFileChange {
+  path: string;
+  change: 'put' | 'edit' | 'delete' | 'rename';
+  /** 이름을 바꾼 작업의 옛 경로. */
+  fromPath: string | null;
+}
 
 export interface CollabOp {
   oid: string;
@@ -4457,6 +4500,10 @@ export interface CollabOp {
   blockedReason: string | null;
   effects?: { changesBehavior: boolean; breaksPublicApi: boolean };
   evidence: CollabEvidence[];
+  /** 정책 규칙이 막은 작업인가 — 사람이 거부한 것과 갈린다. 까닭은 `blockedReason`. */
+  blockedByRule?: boolean;
+  createdAt?: string | null;
+  files?: CollabFileChange[];
 }
 
 export interface CollabProposal {
@@ -4465,10 +4512,22 @@ export interface CollabProposal {
   ownerKeyId: string | null;
   lastLogIndex: number;
   ops: CollabOp[];
-  decisions: { oid: string; reason: string; decidedByKeyId: string | null }[];
+  decisions: {
+    oid: string; reason: string; decidedByKeyId: string | null;
+    decidedAt?: string | null; chosenOps?: string[]; rejectedOps?: string[];
+  }[];
   state: CollabProposalState;
-  conflicts: { id: string; key: string; reason: string }[];
+  conflicts: {
+    id: string; key: string; reason: string;
+    /** `concurrent_write`(규칙이 우열을 못 가림)·`needs_human`(규칙상, 또는 같은 줄이 겹쳐 사람이 정함). */
+    kind?: string;
+    /** 고를 후보 수. 1 이면 겹친 상대가 없다. */
+    optionCount?: number;
+  }[];
   effects: { changesBehavior: boolean; breaksPublicApi: boolean } | null;
+  createdAt?: string | null;
+  /** 작업 하나라도 규칙에 막혔는가. 이름을 고르는 순서는 `needs_decision` → 이 칸 → 나머지 `state`. */
+  blockedByRule?: boolean;
 }
 
 export interface CollabRepoView {

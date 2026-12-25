@@ -873,6 +873,7 @@ fn relay_cancel_between_attempts_blocks_next() {
                 channel_id: "c".into(),
                 thread_root_id: Some("t".into()),
                 work_id: None,
+                cause_message_id: None,
                 harness: "claude-code".into(),
                 mode: None,
                 accepts_input: true,

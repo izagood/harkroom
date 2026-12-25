@@ -1099,6 +1099,10 @@ pub async fn allow_remove_drop(
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
+    // 비밀이나 그 부여까지 지울 수 있을 때만 — 에이전트 지우기와 같은 순서(허용 잠금 → 목록 잠금)로 잡는다.
+    if super::exec_key_remove::enabled() || super::exec_key_central::enabled() {
+        super::use_grant_revoke::lock(&mut tx).await?;
+    }
     sqlx::query(ALLOW_LOCK_SQL)
         .bind(agent_id)
         .execute(&mut *tx)

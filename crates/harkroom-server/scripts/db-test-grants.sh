@@ -203,6 +203,15 @@ USE_GRANT_REVOKE_GRANTS=(
   'select, update (secret_ids, api_connector_ids, mcp_servers, updated_at, revoked_at, revoked_by) on agent_use_grant'
 )
 
+# 사용 허용 쓰기(`core/use_grant_write.rs`) — 정리 권한에 더해. `account_grant` 의 update 는 거둘 부여를 잠그는 데 쓴다.
+USE_GRANT_WRITE_GRANTS=("${USE_GRANT_REVOKE_GRANTS[@]}"
+  'insert, update (stage, memory, expires_at, granted_by) on agent_use_grant'
+  'update (suspended_at) on account_grant'
+)
+
+# 깨움의 출처·일 잇기(280): 깨움 쓰기 + 임대 내기 + 예약 넣기.
+WAKE_ORIGIN_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WAKE_ONLY_ON_GRANTS[@]}" 'insert on agent_wake')
+
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
@@ -234,6 +243,7 @@ grants_for() {
     objective) echo WORK_GRANTS ;;
     piece_verdict) echo PIECE_VERDICT_GRANTS ;;
     wake_write) echo WAKE_WRITE_GRANTS ;;
+    wake_origin) echo WAKE_ORIGIN_GRANTS ;;
     wake_source) echo WAKE_WRITE_GRANTS ;;
     wake_only) echo WAKE_ONLY_GRANTS ;;
     wake_only_on) echo WAKE_ONLY_ON_GRANTS ;;
@@ -258,6 +268,7 @@ grants_for() {
     grant_delegate_daily_cap) echo GRANT_DELEGATE_GRANTS ;;
     turn_end_judge | late_judge | light_work) echo TURN_END_JUDGE_GRANTS ;;
     use_grant_revoke) echo USE_GRANT_REVOKE_GRANTS ;;
+    use_grant_write) echo USE_GRANT_WRITE_GRANTS ;;
     bg_round) echo BG_ROUND_GRANTS ;;
     *) echo '' ;;
   esac
@@ -321,6 +332,7 @@ TESTS=(
   disposal_db
   thread_fact_db
   thread_title_db
+  conversation_values
   db_retry
   db_trace
   db_trace_roles
@@ -335,6 +347,7 @@ TESTS=(
   measure
   device_allow
   wake_write
+  wake_origin
   work_route
   self_split
   agent_call_team
@@ -349,12 +362,14 @@ TESTS=(
   delegation_thread
   principal_shadow
   assign_principal
+  owner_ask
   owner_memory
   principal_read
   delegation_shadow
   delegation_on
   delegation_close_by_id
   self_serve
+  grant_key
   piece_verdict
   exec_combo
   exec_credential
@@ -449,6 +464,7 @@ TESTS=(
   switch_trial
   use_grant_schema
   use_grant_revoke
+  use_grant_write
   use_relation
 )
 

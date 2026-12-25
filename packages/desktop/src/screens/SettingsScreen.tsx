@@ -9,7 +9,7 @@ import { AppearanceSettings } from '../components/settings/AppearanceSettings';
 import { CommunitySettings } from '../components/settings/CommunitySettings';
 import { HandleGroupsSettings } from '../components/settings/HandleGroupsSettings';
 import { InviteSettings } from '../components/settings/InviteSettings';
-import { OperatorsSettings } from '../components/settings/OperatorsSettings';
+import { DevicesSettings } from '../components/settings/DevicesSettings';
 import { IntegrationsSettings } from '../components/settings/IntegrationsSettings';
 import { NotificationSettings } from '../components/settings/NotificationSettings';
 import { ProfileSettings } from '../components/settings/ProfileSettings';
@@ -17,10 +17,9 @@ import { SkillsSettings } from '../components/settings/SkillsSettings';
 import { AutomationsSettings } from '../components/settings/AutomationsSettings';
 import { SecretsSettings } from '../components/settings/SecretsSettings';
 import { UpdatesSettings } from '../components/settings/UpdatesSettings';
-import { ThisOperatorSettings } from '../components/settings/ThisOperatorSettings';
-import { WorkspaceCleanupSettings, useCleanupWarnCount } from '../components/settings/WorkspaceCleanupSettings';
+import { useCleanupWarnCount } from '../components/settings/WorkspaceCleanupSettings';
 import { getController } from '../state/controller';
-import { DEFAULT_SECTION, SETTINGS_GROUPS, isSectionId, navKey, workspaceEditable, type SectionId } from '../components/settings/sections';
+import { DEFAULT_SECTION, SETTINGS_GROUPS, navKey, navSectionOf, sectionFrom, workspaceEditable, type SectionId } from '../components/settings/sections';
 import { useActiveStore, useCommunityRegistry } from '../state/communities';
 import { WindowDragStrip } from '../components/WindowDragStrip';
 import { guardedLeave } from '../components/settings/pendingEdits';
@@ -46,9 +45,8 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
    * 띠가 섹션 자리에 `MouseEvent` 를 흘렸다). 부르는 쪽을 고치는 것으로는 **다음** 배선
    * 실수를 막지 못하므로, 이 화면이 모르는 섹션을 기본 섹션으로 되돌린다.
    */
-  const [section, setSection] = useState<SectionId>(
-    isSectionId(initialSection) ? initialSection : DEFAULT_SECTION,
-  );
+  const [start] = useState(() => sectionFrom(initialSection));
+  const [section, setSection] = useState<SectionId>(start.section);
   /** 다른 섹션에서 에이전트 하나를 가리켜 연 경우(Provider accounts 의 「계정 풀을 쓰지 않는 에이전트」 줄). */
   const [agentTarget, setAgentTarget] = useState<string | undefined>(undefined);
   const openAgent = (id: string) => { setAgentTarget(id); setSection('agents'); };
@@ -105,14 +103,14 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
                     key={item.id}
                     data-testid={`settings-nav-${item.id}`}
                     className={`flex w-full items-center rounded-card px-2 py-1.5 text-left
-                      ${section === item.id ? 'bg-surface-raised font-semibold text-fg' : 'text-fg-muted hover:bg-surface-hover'}`}
-                    aria-current={section === item.id ? 'page' : undefined}
+                      ${navSectionOf(section) === item.id ? 'bg-surface-raised font-semibold text-fg' : 'text-fg-muted hover:bg-surface-hover'}`}
+                    aria-current={navSectionOf(section) === item.id ? 'page' : undefined}
                     onClick={() => guardedLeave(() => setSection(item.id))}
                   >
                     {t(navKey(item.id))}
                     {/* ⚠ 가 있을 때만 붙인다 — 늘 숫자를 달면 소음이 된다(시안 v3). */}
-                    {item.id === 'workspace-cleanup' && cleanupWarn > 0 && (
-                      <span className="ml-auto text-meta text-warning" data-testid="settings-nav-cleanup-warn">⚠ {cleanupWarn}</span>
+                    {item.id === 'operators' && cleanupWarn > 0 && (
+                      <span className="ml-auto text-meta font-medium text-accent" data-testid="settings-nav-cleanup-warn" aria-label={t('devices.tab.stuck', { n: cleanupWarn })}>! {cleanupWarn}</span>
                     )}
                   </button>
                 ))}
@@ -134,17 +132,19 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           {section === 'agents' && <AgentsSettings targetId={agentTarget ?? targetId} onOpenSection={setSection} />}
           {section === 'claude-accounts' && <ProviderAccountsSettings onOpenAgent={openAgent} />}
           {section === 'shared-instructions' && <SharedInstructionsSettings />}
-          {section === 'agent-defaults' && <AgentDefaultsSettings />}
+          {section === 'agent-defaults' && <AgentDefaultsSettings onBack={() => setSection('agents')} />}
           {section === 'workspace' && <WorkspaceSettings />}
-          {section === 'operators' && <OperatorsSettings onOpenSection={setSection} />}
+          {section === 'operators' && (
+            <DevicesSettings
+              onOpenSection={setSection}
+              initialTab={start.section === 'operators' ? start.tab : undefined}
+              onGoToThread={(channelId, rootId) => { onBack(); void getController().openThread(rootId, { channelId }); }}
+            />
+          )}
           {section === 'integrations' && <IntegrationsSettings />}
           {section === 'handle-groups' && <HandleGroupsSettings />}
           {section === 'invite' && <InviteSettings />}
           {section === 'updates' && <UpdatesSettings />}
-          {section === 'this-operator' && <ThisOperatorSettings onOpenSection={setSection} />}
-          {section === 'workspace-cleanup' && (
-            <WorkspaceCleanupSettings onGoToThread={(channelId, rootId) => { onBack(); void getController().openThread(rootId, { channelId }); }} />
-          )}
           {section === 'skills' && <SkillsSettings targetId={targetId} />}
           {section === 'automations' && <AutomationsSettings onOpenMessage={(messageId) => { onBack(); void getController().openMessage(messageId); }} />}
           {section === 'secrets' && <SecretsSettings targetId={targetId} onOpenAgent={openAgent} />}

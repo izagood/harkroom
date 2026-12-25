@@ -10,6 +10,7 @@
   "DELETE /threads/:p/continuation": "0.5.517",
   "GET /accounts/agent-states": "0.5.595",
   "GET /accounts/agents/:p/activity": "0.5.595",
+  "DELETE /threads/:p/title": "0.5.459",
   "GET /accounts/agents/:p/allowed-operators": "0.5.230",
   "GET /accounts/agents/:p/harnesses": "0.5.405",
   "GET /accounts/agents/:p/memory-cleanup": "0.5.87",
@@ -27,6 +28,7 @@
   "GET /exec/key-links": "0.5.143",
   "GET /inbox/today/open": "0.4.445",
   "GET /invites": "0.4.276",
+  "GET /owner-approvals/:p": "0.5.626",
   "GET /settings/memory-cleanup": "0.5.87",
   "GET /shared-instructions": "0.5.590",
   "GET /shared-instructions/receivers": "0.5.597",
@@ -51,6 +53,7 @@
   "POST /messages/:p/ui-action": "0.5.178",
   "POST /messages/:p/ui-check": "0.5.202",
   "POST /messages/previews": "0.5.462",
+  "POST /owner-approvals/:p/approve": "0.5.626",
   "POST /secrets/:p/grants/:p/reapprove": "0.4.202",
   "POST /shared-instructions/preview": "0.5.597",
   "POST /shared-instructions/revert": "0.5.590",
@@ -66,5 +69,6 @@
   "PUT /exec/agents/:p/keys/:p/value": "0.5.327",
   "PUT /settings/memory-cleanup": "0.5.87",
   "PUT /shared-instructions": "0.5.590",
-  "PUT /shared-instructions/receivers": "0.5.597"
+  "PUT /shared-instructions/receivers": "0.5.597",
+  "PUT /threads/:p/title": "0.5.459"
 }

@@ -2,15 +2,19 @@
 //!
 //! - 새 값은 임대를 넣기 **앞**에 한 번만 계산한다([`decide`]). 옆 칸에 적는 값과 스위치가 켜졌을 때 임대에 쓰는 값이 같은 계산이다
 //!   ([`effective`]). 스위치가 꺼져 있으면 임대의 값은 골든 `turn_lease_cause` 가 정한 지금 값 그대로다.
-//! - 스위치 [`PRINCIPAL_ASK`](super::switches::PRINCIPAL_ASK) 는 `ask` 갈래만 바꾼다. 나머지 갈래는 켜도 지금 값이다.
+//! - 스위치는 둘이다: [`PRINCIPAL_ASK`](super::switches::PRINCIPAL_ASK) 는 `ask`, [`PRINCIPAL_WAKE`](super::switches::PRINCIPAL_WAKE)
+//!   는 `wake`·`loop`·`followup` 갈래만 바꾼다. 나머지 갈래는 켜도 지금 값이다.
 //! - 켜져 있는데 계산이 실패하면 값을 비운다(모름) — 지금 값으로 떨어지지 않는다.
 //! - 새 값이 지금 값과 갈리는 갈래는 다섯이다. 그 밖(사람이 직접 부름·그림 버튼·자동 진행)은 지금 값 그대로(`same`).
 //!   - `ask` — 내가 세운 카드의 답으로 깬 턴: 카드를 세운 턴의 값(카드 글에 적힌 값). 누가 어떻게 답했는지(대신 답·일괄 답·답 없이
 //!     닫힘)는 보지 않는다 — 답한 사람을 근거로 삼는 판정은 카드의 답 칸을 따로 읽는다. 서버가 세운 멈춤 카드는 쓴 턴이 없어서 그
 //!     카드가 가리키는 내 열린 작업의 목적 글에서 읽는다.
 //!   - `wake` — 내가 건 예약 줄로 깬 턴: 예약을 건 턴의 값(예약 줄에 적힌 값).
-//!   - `loop` — 목적 다시 알림 줄로 깬 턴: 그 줄이 가리키는 내 작업의 목적 글에서 읽는다.
-//!   - `followup` — 넘긴 일의 보고로 깬 턴: 같은 스레드에서 내가 맡은 열린 작업의 목적 글에서 읽는다.
+//!     서버가 쓰는 예약 줄은 쓴 턴이 없어서 따로 옮겨 적는다: 사용 한도 대기 줄은 한도에 걸린 턴의 임대에서([`stamp_wait_line`]),
+//!     PR 감시 줄은 감시를 걸 때 구독에 적어 둔 값에서([`stamp_watch`]·[`stamp_watch_line`]). 남이 쓴 줄로 깬 턴은 비운다.
+//!   - `loop` — 목적 다시 알림 줄로 깬 턴: 그 줄이 가리키는, 같은 스레드의 내 **열린** 작업의 목적 글에서 읽는다.
+//!   - `followup` — 넘긴 일의 결말·소식으로 깬 턴(`delegation_done`·`delegation_update`): 원인 글이 내가 쓴 위임 글이므로 그 글에
+//!     적힌 값이다. 같은 스레드에 시킨 사람이 다른 일이 여럿 열려 있어도 보고가 온 그 위임의 값만 읽는다.
 //!   - `call` — 에이전트가 쓴 글로 깬 턴(위 갈래가 아닐 때): 그 글을 쓴 턴의 값(글에 적힌 값).
 //! - 글에 적힌 값은 계산 표지(`shadow_principal_branch`)가 있으면 그림자 칸 그대로다(비었으면 모름). 표지가 없는 글(이 판 전의 글)만
 //!   그림자 칸, 없으면 지금 칸을 읽는다([`noted_value`]). 목적 글이 사람 글이면 그 사람이다.
@@ -37,10 +41,27 @@ pub const SHADOW_PRIVILEGES: &[(&str, &str)] = &[
     ("work", "SELECT"),
 ];
 
+/// PR 감시 구독에 적고 읽는 데 더 드는 권한(277). 없으면 감시 줄에만 적지 않는다.
+pub const WATCH_PRIVILEGES: &[(&str, &str)] = &[
+    ("pr_watch_subscriber", "SELECT"),
+    ("pr_watch_subscriber.shadow_principal_id", "UPDATE"),
+    ("pr_watch_subscriber.shadow_principal_branch", "UPDATE"),
+];
+
 /// 갈래 이름 — 임대의 `shadow_principal_branch` 와 측정 줄의 `detail.branch`.
 pub const BRANCHES: &[&str] = &["same", "ask", "wake", "loop", "followup", "call"];
 
 static READY: AtomicBool = AtomicBool::new(false);
+static WATCH_READY: AtomicBool = AtomicBool::new(false);
+
+/// 기동 때 [`SHADOW_PRIVILEGES`] 와 [`WATCH_PRIVILEGES`] 가 다 있으면 켠다.
+pub fn enable_watch() {
+    WATCH_READY.store(true, Ordering::Relaxed);
+}
+
+fn watch_ready() -> bool {
+    ready() && WATCH_READY.load(Ordering::Relaxed)
+}
 
 /// 기동 때 [`SHADOW_PRIVILEGES`] 가 다 있으면 켠다.
 pub fn enable() {
@@ -94,23 +115,21 @@ fn build_shadow_sql() -> String {
                when 'call' then {noted} \
                when 'loop' then (select {source} \
                     from work k join message os on os.id = k.source_message_id join account oa on oa.id = os.author_id \
-                   where k.assignee_account_id = $1::uuid and os.deleted_at is null and k.id::text = b.loop_work \
-                   limit 1) \
-               when 'followup' then (select {source} \
-                    from work k join message os on os.id = k.source_message_id join account oa on oa.id = os.author_id \
                    where k.assignee_account_id = $1::uuid and k.closed_at is null and os.deleted_at is null \
-                     and k.channel_id = b.channel_id and k.thread_root_id = b.root_id \
+                     and k.id::text = b.loop_work and k.channel_id = b.channel_id and k.thread_root_id = b.root_id \
                      and os.channel_id = b.channel_id and coalesce(os.thread_root_id, os.id) = k.thread_root_id \
-                   order by k.created_at desc limit 1) \
+                   limit 1) \
+               when 'followup' then (case when b.author_id = $1::uuid then {noted} end) \
                end)) as id \
-         from (select m.channel_id, coalesce(m.thread_root_id, m.id) as root_id, \
+         from (select m.author_id, m.channel_id, coalesce(m.thread_root_id, m.id) as root_id, \
                       m.shadow_principal_id, m.shadow_principal_branch, m.principal_account_id, \
                       m.meta->'loopStall'->>'workId' as stall_work, \
                       m.meta->'wake'->'loop'->>'workId' as loop_work, \
                       (case \
                          when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then null \
                          when exists (select 1 from wake fw where fw.state <> 'canceled' and fw.account_id = $1::uuid \
-                                       and fw.message_id = m.id and fw.reason = 'delegation_followup') then 'followup' \
+                                       and fw.message_id = m.id and fw.reason in ('delegation_done', 'delegation_update', 'delegation_followup')) \
+                           then 'followup' \
                          when exists (select 1 from wake lw where lw.state <> 'canceled' and lw.account_id = $1::uuid \
                                        and lw.message_id = m.id and lw.reason = 'wake') \
                            then (case when m.author_id <> $1::uuid then 'wake_other' \
@@ -135,6 +154,34 @@ pub const POST_STAMP_SQL: &str = "update message m set shadow_principal_id = x.i
                 and l.expires_at > $4::timestamptz and l.shadow_principal_branch is not null \
               order by l.created_at desc limit 1) x \
       where m.id = $1::uuid";
+
+/// 서버가 세운 사용 한도 대기 줄 `$1` 에, 한도에 걸린 턴(에이전트 `$2`·원인 글 `$3`)의 가장 새 임대 값을 옮겨 적는다. 실패를 알릴 때는
+/// 그 턴의 임대가 막 끝났을 수 있어서 끝난 지 10분까지 본다. 줄과 같은 채널·스레드의 임대만이다.
+pub const WAIT_LINE_STAMP_SQL: &str = "update message m set shadow_principal_id = x.id, shadow_principal_branch = x.branch \
+       from (select l.shadow_principal_id as id, l.shadow_principal_branch as branch, l.channel_id, l.thread_root_id, l.ended_at \
+               from secret_turn_lease l where l.agent_id = $2::uuid and l.cause_message_id = $3::uuid \
+              order by l.created_at desc limit 1) x \
+      where m.id = $1::uuid and m.author_id = $2::uuid and x.branch is not null \
+        and m.channel_id = x.channel_id and m.thread_root_id = x.thread_root_id \
+        and (x.ended_at is null or x.ended_at > now() - interval '10 minutes')";
+
+/// 구독 (감시 `$1`, 에이전트 `$2`, 스레드 `$3`)에 감시를 건 턴의 값을 적는다 — 원인 글 `$4` 로 받은 살아 있는 임대에서, 원인 글이 없으면 임대
+/// `$5` 에서. 이미 다른 값이 적혀 있으면 어느 일의 감시인지 모르므로 비우고 표지만 남긴다.
+pub const WATCH_STAMP_SQL: &str = "update pr_watch_subscriber s set \
+            shadow_principal_id = case when s.shadow_principal_branch is null or s.shadow_principal_id = x.id then x.id end, \
+            shadow_principal_branch = x.branch \
+       from (select l.shadow_principal_id as id, l.shadow_principal_branch as branch from secret_turn_lease l \
+              where l.agent_id = $2::uuid and l.ended_at is null and l.expires_at > now() \
+                and (case when $4::uuid is not null then l.cause_message_id = $4::uuid else l.id = $5::uuid end) \
+              order by l.created_at desc limit 1) x \
+      where s.watch_id = $1::uuid and s.account_id = $2::uuid and s.thread_root_id = $3::uuid and x.branch is not null";
+
+/// 구독 (감시 `$2`, 에이전트 `$3`, 스레드 `$4`)에 적어 둔 값을 감시 줄 `$1` 로 옮긴다. 계산하지 않은 구독은 0줄.
+pub const WATCH_LINE_STAMP_SQL: &str = "update message m set shadow_principal_id = s.shadow_principal_id, \
+            shadow_principal_branch = s.shadow_principal_branch \
+       from pr_watch_subscriber s \
+      where m.id = $1::uuid and m.author_id = $3::uuid and s.watch_id = $2::uuid and s.account_id = $3::uuid \
+        and s.thread_root_id = $4::uuid and s.shadow_principal_branch is not null";
 
 /// 그림자 칸이 찬 임대 가운데 임대의 값과 다른 줄 수 — 갈래별. `$1` 시각 뒤에 낸 임대만. 스위치가 켜진 갈래는 두 칸이 같아서 0 이다 —
 /// 켠 뒤에 골든의 값과 갈린 수는 측정 줄(`principal.shadow`)의 `differs` 로 센다.
@@ -165,6 +212,7 @@ pub enum Decided {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Apply {
     pub ask: bool,
+    pub wake: bool,
 }
 
 impl Apply {
@@ -172,16 +220,19 @@ impl Apply {
     pub fn for_agent(agent_id: &str) -> Apply {
         Apply {
             ask: super::switches::read_for(&super::switches::PRINCIPAL_ASK, Some(agent_id)) == "on",
+            wake: super::switches::read_for(&super::switches::PRINCIPAL_WAKE, Some(agent_id))
+                == "on",
         }
     }
 
     fn any(self) -> bool {
-        self.ask
+        self.ask || self.wake
     }
 
     fn covers(self, branch: &str) -> bool {
         match branch {
             "ask" => self.ask,
+            "wake" | "loop" | "followup" => self.wake,
             _ => false,
         }
     }
@@ -329,6 +380,100 @@ pub async fn stamp_post(
     }
 }
 
+/// 저장점 안에서 한 문장 — 실패는 로그 한 줄로 삼키고 그 문장만 되돌린다.
+async fn guarded(
+    conn: &mut PgConnection,
+    what: &str,
+    q: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+) {
+    use sqlx::Connection;
+    let Ok(mut sp) = conn.begin().await else {
+        eprintln!("principal shadow: {what} skipped (savepoint)");
+        return;
+    };
+    match q.execute(&mut *sp).await {
+        Ok(_) => {
+            if sp.commit().await.is_err() {
+                eprintln!("principal shadow: {what} skipped (release)");
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "principal shadow: {what} skipped ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            );
+            let _ = sp.rollback().await;
+        }
+    }
+}
+
+/// 사용 한도 대기 줄에 한도에 걸린 턴의 값을 적는다. 꺼져 있거나 원인 글을 모르면 아무것도 하지 않는다 — 그 줄로 깬 턴은 빈 값이다.
+pub async fn stamp_wait_line(
+    conn: &mut PgConnection,
+    line_id: &str,
+    agent_id: &str,
+    cause_message_id: Option<&str>,
+) {
+    let Some(cause) = cause_message_id.filter(|_| ready()) else {
+        return;
+    };
+    let q = sqlx::query(WAIT_LINE_STAMP_SQL)
+        .bind(line_id)
+        .bind(agent_id)
+        .bind(cause);
+    guarded(conn, "wait line", q).await;
+}
+
+/// 감시를 건 턴 — 원인 글(도구로 건 감시)이나 임대(머지 래퍼가 건 큐 감시)로 찾는다.
+#[derive(Debug, Clone, Copy)]
+pub enum WatchTurn<'a> {
+    Cause(&'a str),
+    Lease(&'a str),
+}
+
+/// PR 감시 구독에 감시를 건 턴의 값을 적는다. 꺼져 있거나 턴을 모르면 아무것도 하지 않는다.
+pub async fn stamp_watch(
+    conn: &mut PgConnection,
+    watch_id: &str,
+    agent_id: &str,
+    thread_root_id: &str,
+    turn: Option<WatchTurn<'_>>,
+) {
+    let Some(turn) = turn.filter(|_| watch_ready()) else {
+        return;
+    };
+    let (cause, lease) = match turn {
+        WatchTurn::Cause(c) => (Some(c), None),
+        WatchTurn::Lease(l) => (None, Some(l)),
+    };
+    let q = sqlx::query(WATCH_STAMP_SQL)
+        .bind(watch_id)
+        .bind(agent_id)
+        .bind(thread_root_id)
+        .bind(cause)
+        .bind(lease);
+    guarded(conn, "watch", q).await;
+}
+
+/// 구독에 적어 둔 값을 감시 줄로 옮긴다. 꺼져 있으면 아무것도 하지 않는다.
+pub async fn stamp_watch_line(
+    conn: &mut PgConnection,
+    line_id: &str,
+    watch_id: &str,
+    agent_id: &str,
+    thread_root_id: &str,
+) {
+    if !watch_ready() {
+        return;
+    }
+    let q = sqlx::query(WATCH_LINE_STAMP_SQL)
+        .bind(line_id)
+        .bind(watch_id)
+        .bind(agent_id)
+        .bind(thread_root_id);
+    guarded(conn, "watch line", q).await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,7 +515,13 @@ mod tests {
     #[test]
     fn statements_only_touch_the_shadow_columns() {
         let col = concat!("principal_", "account_id");
-        for sql in [LEASE_STAMP_SQL, POST_STAMP_SQL] {
+        for sql in [
+            LEASE_STAMP_SQL,
+            POST_STAMP_SQL,
+            WAIT_LINE_STAMP_SQL,
+            WATCH_LINE_STAMP_SQL,
+            WATCH_STAMP_SQL,
+        ] {
             assert!(sql.starts_with("update "), "{sql}");
             assert!(!sql.contains(&format!("set {col}")), "{sql}");
             assert!(!sql.contains(&format!(", {col} =")), "{sql}");
@@ -452,7 +603,7 @@ mod tests {
             read,
             &[
                 "when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then null",
-                "fw.reason = 'delegation_followup') then 'followup'",
+                "'delegation_followup')) then 'followup'",
                 "lw.reason = 'wake')",
                 "when m.kind = 'system' and m.meta ? 'planAuto' then null",
                 "when m.meta ? 'ask' and m.author_id = $1::uuid then 'ask'",
@@ -471,7 +622,9 @@ mod tests {
                 value: value.map(str::to_owned),
             })
         };
-        let (off, ask) = (Apply::default(), Apply { ask: true });
+        let off = Apply::default();
+        let ask = Apply { ask: true, ..off };
+        let wake = Apply { wake: true, ..off };
         let now = Some("now");
         assert_eq!(
             effective(&known("ask", Some("new")), off, now).as_deref(),
@@ -489,6 +642,22 @@ mod tests {
                 "{b}"
             );
         }
+        for b in ["wake", "loop", "followup"] {
+            assert_eq!(
+                effective(&known(b, Some("new")), wake, now).as_deref(),
+                Some("new"),
+                "{b}"
+            );
+            assert_eq!(effective(&known(b, None), wake, now), None, "{b}");
+        }
+        for b in ["same", "ask", "call"] {
+            assert_eq!(
+                effective(&known(b, Some("new")), wake, now).as_deref(),
+                now,
+                "{b}"
+            );
+        }
+        assert_eq!(effective(&Decided::Failed, wake, now), None);
         assert_eq!(effective(&Decided::Failed, ask, now), None);
         assert_eq!(effective(&Decided::Failed, off, now).as_deref(), now);
         assert_eq!(effective(&Decided::Off, ask, now).as_deref(), now);

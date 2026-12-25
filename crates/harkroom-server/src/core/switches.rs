@@ -333,6 +333,16 @@ pub const PRINCIPAL_ASK: Switch = Switch {
     grade: Grade::Card,
 };
 
+/// 시킨 사람 잇기(다시 깬 턴) — `on` 이면 예약 줄·목적 다시 알림·넘긴 일의 결말과 소식으로 깬 턴의 임대에, 처음 그 일을 시킨 사람을
+/// 적는다(`principal_shadow::effective`). 남이 쓴 줄이거나 그 값을 모르면 비운다. 등급이 카드인 까닭·권한·끄기는
+/// [`PRINCIPAL_ASK`] 와 같다. 자동 진행 줄은 켠 사람의 값이 줄에 이미 적혀 있어 이 스위치와 무관하다. 주체는 임대를 받는 에이전트다.
+pub const PRINCIPAL_WAKE: Switch = Switch {
+    key: "HARKROOM_PRINCIPAL_WAKE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -346,6 +356,7 @@ pub const REGISTRY: &[Switch] = &[
     WORK_COST,
     LEASE_HANDOVER,
     PRINCIPAL_ASK,
+    PRINCIPAL_WAKE,
     QUOTA_WAIT,
     STALL_LADDER,
     WAKE_LOOP_LADDER,
@@ -365,7 +376,19 @@ pub const REGISTRY: &[Switch] = &[
     DELEGATION_CLOSE_BY_ID,
     OWNER_MEMORY,
     PRINCIPAL_READ,
+    GRANT_PRINCIPAL,
+    OWNER_ASK,
 ];
+
+/// `on` 이면 소유자 아닌 사람이 시킨 턴이 소유자의 비밀을 읽거나 외부 API 를 부를 때 소유자의 확인을 받는다(`owner_ask`).
+/// 시킨 사람을 모르는 턴은 카드 답으로 깬 것만 막고 나머지는 그대로다. 함께 켜야 하는 다른 스위치([`PRINCIPAL_ASK`])가 있어
+/// 등급은 카드다. 주체는 비밀·연결을 쓰는 에이전트다.
+pub const OWNER_ASK: Switch = Switch {
+    key: "HARKROOM_OWNER_ASK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴은 에이전트 기억을 싣지도 읽지도 쓰지도 않고, 밤 정리는 소유자 쪽 글만 본다(`owner_memory`).
 /// 시킨 사람을 모르는 턴은 그대로다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다. 함께 켜야 하는 다른 스위치가 있어
@@ -382,6 +405,17 @@ pub const OWNER_MEMORY: Switch = Switch {
 /// 함께 켜야 하는 다른 스위치가 있어 등급은 카드다. 주체는 읽는 에이전트다.
 pub const PRINCIPAL_READ: Switch = Switch {
     key: "HARKROOM_PRINCIPAL_READ",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 7일 도구 허가가 그 일을 시킨 사람의 턴에만 통한다(`grant_key`). 시킨 사람을 모르는 턴과, 시킨 사람이 적히지 않은 허가는
+/// 서로 맞지 않는다 — 켜기 전에 있던 허가를 먼저 옮겨 적지 않으면 전부 다시 묻는다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로
+/// 원복된다. 기본 키와 권한이 갖춰지지 않았으면 켜도 꺼진 것과 같다(기동 로그 `grant key off`). 이관이 앞서야 해서 등급은 카드다.
+/// 주체는 허가를 받은 에이전트다.
+pub const GRANT_PRINCIPAL: Switch = Switch {
+    key: "HARKROOM_GRANT_PRINCIPAL",
     values: &["off", "on"],
     default: "off",
     grade: Grade::Card,
@@ -649,13 +683,22 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 30);
+        assert_eq!(REGISTRY.len(), 33);
+        assert_eq!(PRINCIPAL_WAKE.key, "HARKROOM_PRINCIPAL_WAKE");
+        assert_eq!(PRINCIPAL_WAKE.default, "off");
+        assert_eq!(PRINCIPAL_WAKE.grade, Grade::Card);
+        assert_eq!(GRANT_PRINCIPAL.key, "HARKROOM_GRANT_PRINCIPAL");
+        assert_eq!(GRANT_PRINCIPAL.default, "off");
+        assert_eq!(GRANT_PRINCIPAL.grade, Grade::Card);
         assert_eq!(PRINCIPAL_ASK.key, "HARKROOM_PRINCIPAL_ASK");
         assert_eq!(PRINCIPAL_ASK.default, "off");
         assert_eq!(PRINCIPAL_ASK.grade, Grade::Card);
         assert_eq!(OWNER_MEMORY.key, "HARKROOM_OWNER_MEMORY");
         assert_eq!(OWNER_MEMORY.default, "off");
         assert_eq!(OWNER_MEMORY.grade, Grade::Card);
+        assert_eq!(OWNER_ASK.key, "HARKROOM_OWNER_ASK");
+        assert_eq!(OWNER_ASK.default, "off");
+        assert_eq!(OWNER_ASK.grade, Grade::Card);
         assert_eq!(
             DELEGATION_CLOSE_BY_ID.key,
             "HARKROOM_DELEGATION_CLOSE_BY_ID"

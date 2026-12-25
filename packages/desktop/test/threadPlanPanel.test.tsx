@@ -23,10 +23,8 @@ vi.mock('../src/state/communities', () => ({
   useActiveStore: (sel: (s: unknown) => unknown) => sel({ threadPlans: plans, accounts, channelMembers: {}, me: { id: 'me', kind: meKind, handle: 'owner' } }),
 }));
 
-import { ThreadPlanButton } from '../src/components/ThreadPlanButton';
+import { PlanInThread } from './helpers/planInThread';
 import { ApiError } from '../src/lib/api';
-import { JumpToLatestPill } from '../src/components/JumpToLatestPill';
-import { HostDocumentContext } from '../src/lib/hostDocument';
 import { resetAppWindowsForTest, setWindowOpener, useAppWindows } from '../src/lib/appWindows';
 import { clearPlanOpenKeys, loadPlanFolds, loadPlanOpen, savePlanFold, savePlanOpen } from '../src/lib/threadPlan';
 import rules from './fixtures/planRules.json';
@@ -54,39 +52,36 @@ afterEach(() => { cleanup(); plans = {}; accounts = {}; vi.unstubAllGlobals(); }
 describe('버튼', () => {
   it('진행률이 없거나 단계가 0개면 그리지도 받지도 않는다', () => {
     plans = {};
-    const { rerender } = render(<ThreadPlanButton rootId="r1" progress={null} />);
+    const { rerender } = render(<PlanInThread rootId="r1" progress={null} />);
     expect(screen.queryByTestId('plan-button')).toBeNull();
-    rerender(<ThreadPlanButton rootId="r1" progress={{ ...row, done: 0, total: 0, rev: 1 }} />);
+    rerender(<PlanInThread rootId="r1" progress={{ ...row, done: 0, total: 0, rev: 1 }} />);
     expect(screen.queryByTestId('plan-button')).toBeNull();
     expect(loadThreadPlan).toHaveBeenCalledTimes(0);
   });
 
-  it('닫힌 채로 막힘이 보이고, 판을 못 받아도 행 값으로 선다', () => {
+  it('닫힌 채로 막힘을 이름에 싣고, 판을 못 받아도 행 값으로 선다', () => {
     plans = {};
-    render(<ThreadPlanButton rootId="r1" progress={row} />);
+    render(<PlanInThread rootId="r1" progress={row} />);
     expect(button().textContent).toContain('Plan 2/10');
-    expect(screen.getByTestId('plan-button-blocked').textContent).toBe('· 2 blocked');
-    expect(within(button()).getByTestId('plan-mark').getAttribute('data-kind')).toBe('blocked');
+    // 막힘 수는 머리의 「확인할 것」 줄이 보인다. 버튼은 읽는 이름으로만 말한다.
+    expect(button().getAttribute('aria-label')).toContain('2 blocked');
     expect(loadThreadPlan).toHaveBeenCalledTimes(1);
   });
 
   it('rev 가 같으면 버튼은 다시 받지 않고, 다르면 받는다. 열린 본문은 설 때 한 번 받는다(멈춤? 표시는 rev 없이 바뀐다)', () => {
-    const { rerender } = render(<ThreadPlanButton rootId="r1" progress={row} />);
+    const { rerender } = render(<PlanInThread rootId="r1" progress={row} />);
     expect(loadThreadPlan).toHaveBeenCalledTimes(1);
-    rerender(<ThreadPlanButton rootId="r1" progress={row} />);
+    rerender(<PlanInThread rootId="r1" progress={row} />);
     expect(loadThreadPlan).toHaveBeenCalledTimes(1);
-    rerender(<ThreadPlanButton rootId="r1" progress={{ ...row, rev: 1 }} />);
+    rerender(<PlanInThread rootId="r1" progress={{ ...row, rev: 1 }} />);
     expect(loadThreadPlan).toHaveBeenCalledTimes(2);
   });
 
-  it('계획이 있으면 열린 채 시작하고, 닫으면 그 스레드는 닫힘을 기억한다. ✕·버튼·Esc 로 닫는다. 부모에게 알린다', () => {
-    const onOpenChange = vi.fn();
-    const { unmount } = render(<ThreadPlanButton rootId="r1" progress={row} onOpenChange={onOpenChange} />);
+  it('계획이 있으면 열린 채 시작하고, 닫으면 그 스레드는 닫힘을 기억한다. ✕·버튼·Esc 로 닫는다.', () => {
+    const { unmount } = render(<PlanInThread rootId="r1" progress={row} />);
     expect(screen.getByTestId('plan-panel')).toBeTruthy();
-    expect(onOpenChange).toHaveBeenLastCalledWith(true);
-    fireEvent.click(screen.getByTestId('plan-panel-close'));
+    fireEvent.click(screen.getByTestId('thread-side-close'));
     expect(screen.queryByTestId('plan-panel')).toBeNull();
-    expect(onOpenChange).toHaveBeenLastCalledWith(false);
     fireEvent.click(button());
     expect(screen.getByTestId('plan-panel')).toBeTruthy();
     fireEvent.click(button());
@@ -100,12 +95,12 @@ describe('버튼', () => {
     expect(screen.queryByTestId('plan-panel')).toBeNull();
     // 닫아 둔 스레드는 다시 와도 닫힌 채다.
     unmount();
-    const again = render(<ThreadPlanButton rootId="r1" progress={row} />);
+    const again = render(<PlanInThread rootId="r1" progress={row} />);
     expect(screen.queryByTestId('plan-panel')).toBeNull();
     // 연 스레드는 다시 와도 열린 채다.
     fireEvent.click(button());
     again.unmount();
-    render(<ThreadPlanButton rootId="r1" progress={row} />);
+    render(<PlanInThread rootId="r1" progress={row} />);
     expect(screen.getByTestId('plan-panel')).toBeTruthy();
   });
 
@@ -159,11 +154,10 @@ describe('패널', () => {
   });
 
   it('머리와 목록이 갈려 있어 목록만 스크롤한다', () => {
-    const panel = openPanel_();
+    openPanel_();
     expect(within(screen.getByTestId('plan-head')).getByTestId('plan-chips')).toBeTruthy();
     expect(screen.getByTestId('plan-list').className).toContain('overflow-y-auto');
     expect(within(screen.getByTestId('plan-list')).queryByTestId('plan-chips')).toBeNull();
-    expect(panel.style.width).toBe('440px');
   });
 
   it('진행은 글자로도 말한다, 내 차례·사람 꼬리표', () => {
@@ -210,7 +204,7 @@ describe('패널', () => {
     expect(document.querySelector('[data-node="s3"]')).not.toBeNull();
   });
 
-  it('막힌 까닭: 앞 단계로 가고, 글로 가면 패널을 접고, 연결이 없으면 그렇게 말한다', () => {
+  it('막힌 까닭: 앞 단계로 가고, 글로 가고(곁에 선 패널은 그대로), 연결이 없으면 그렇게 말한다', () => {
     openPanel_();
     fireEvent.click(screen.getAllByTestId('plan-why-toggle')[0]!);
     fireEvent.click(screen.getAllByTestId('plan-why-dep')[0]!);
@@ -219,7 +213,7 @@ describe('패널', () => {
     expect(screen.getByTestId('plan-why-none').textContent).toBe('Nothing linked');
     fireEvent.click(screen.getByTestId('plan-why-goto'));
     expect(openMessage).toHaveBeenCalledWith('c-1');
-    expect(screen.queryByTestId('plan-panel')).toBeNull();
+    expect(screen.getByTestId('plan-panel')).toBeTruthy();
   });
 
   it('내 차례 줄의 「막힌 n건」은 그 막힌 단계의 까닭을 편다', () => {
@@ -491,7 +485,8 @@ describe('줄 누르기', () => {
     expect(openMessage).not.toHaveBeenCalled();
     fireEvent.click(r);
     expect(openMessage).toHaveBeenCalledWith('m-1');
-    expect(screen.queryByTestId('plan-panel')).toBeNull();
+    // 곁에 선 칸은 글을 가리지 않으니 그대로 둔다.
+    expect(screen.getByTestId('plan-panel')).toBeTruthy();
   });
 
   it('Enter 로도 간다', () => {
@@ -518,92 +513,6 @@ describe('줄 누르기', () => {
 });
 
 /** jsdom 의 PointerEvent 는 좌표를 싣지 않는다 — 같은 이름의 MouseEvent 로 민다. */
-const drag = (testId: string, from: [number, number], to: [number, number]) => {
-  const at = (type: string, [clientX, clientY]: [number, number]) => new MouseEvent(type, { bubbles: true, clientX, clientY, buttons: 1 });
-  act(() => {
-    screen.getByTestId(testId).dispatchEvent(at('pointerdown', from));
-    window.dispatchEvent(at('pointermove', to));
-    window.dispatchEvent(at('pointerup', to));
-  });
-};
-
-describe('새 창(포털)의 크기 조절', () => {
-  let frame: HTMLIFrameElement;
-  const at = (view: Window, type: string, clientX: number, clientY: number) => new (view as Window & typeof globalThis).MouseEvent(type, { bubbles: true, clientX, clientY, buttons: 1 });
-  const openInWindow = () => {
-    manyReady();
-    frame = document.createElement('iframe');
-    document.body.appendChild(frame);
-    const doc = frame.contentDocument!;
-    const host = doc.createElement('div');
-    doc.body.appendChild(host);
-    render(<HostDocumentContext.Provider value={doc}><ThreadPlanButton rootId="r1" progress={{ ...plans.r1!.progress, rev: plans.r1!.rev }} /></HostDocumentContext.Provider>, { container: host });
-    return { doc, view: frame.contentWindow!, panel: doc.querySelector<HTMLElement>('[data-testid="plan-panel"]')! };
-  };
-  afterEach(() => { frame?.remove(); });
-
-  it('끌기는 그 창의 포인터를 듣고, 메인 창의 포인터에는 움직이지 않는다', () => {
-    const { doc, view, panel } = openInWindow();
-    act(() => { doc.querySelector('[data-testid="plan-resize-corner"]')!.dispatchEvent(at(view, 'pointerdown', 500, 500)); });
-    act(() => { window.dispatchEvent(new MouseEvent('pointermove', { clientX: 100, clientY: 100 })); });
-    expect(panel.style.width).toBe('440px');
-    act(() => { view.dispatchEvent(at(view, 'pointermove', 400, 450)); view.dispatchEvent(at(view, 'pointerup', 400, 450)); });
-    expect([panel.style.width, panel.style.height]).toEqual(['540px', '650px']);
-    // 뗀 뒤에는 어느 창에서 움직여도 그대로다.
-    act(() => { view.dispatchEvent(at(view, 'pointermove', 100, 100)); window.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50, buttons: 1 })); });
-    expect([panel.style.width, panel.style.height]).toEqual(['540px', '650px']);
-  });
-
-  it('새 창에서 눌렀다 떼면 메인 창 위를 움직여도 따라오지 않는다', () => {
-    const { doc, view, panel } = openInWindow();
-    act(() => {
-      doc.querySelector('[data-testid="plan-resize-corner"]')!.dispatchEvent(at(view, 'pointerdown', 500, 500));
-      view.dispatchEvent(at(view, 'pointerup', 500, 500));
-      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 100, clientY: 100, buttons: 0 }));
-    });
-    expect(panel.style.width).toBe('440px');
-    expect(localStorage.getItem('harkroom.threadPlan.size.window')).toBeNull();
-  });
-
-  it('뗀 것을 놓쳐도 버튼 없는 움직임이나 창 포커스 잃음에서 끌기가 끝난다', () => {
-    const { doc, view, panel } = openInWindow();
-    const corner = doc.querySelector('[data-testid="plan-resize-corner"]')!;
-    act(() => {
-      corner.dispatchEvent(at(view, 'pointerdown', 500, 500));
-      view.dispatchEvent(at(view, 'pointermove', 400, 450));
-    });
-    expect(panel.style.width).toBe('540px');
-    const Mouse = (view as Window & typeof globalThis).MouseEvent;
-    act(() => { view.dispatchEvent(new Mouse('pointermove', { clientX: 100, clientY: 100, buttons: 0 })); });
-    expect(panel.style.width).toBe('540px');
-    act(() => { view.dispatchEvent(at(view, 'pointermove', 100, 100)); });
-    expect(panel.style.width).toBe('540px');
-    expect(JSON.parse(localStorage.getItem('harkroom.threadPlan.size.window')!)).toEqual({ w: 540, h: 650 });
-    act(() => {
-      corner.dispatchEvent(at(view, 'pointerdown', 500, 500));
-      view.dispatchEvent(at(view, 'pointermove', 480, 500));
-      view.dispatchEvent(new (view as Window & typeof globalThis).Event('blur'));
-      view.dispatchEvent(at(view, 'pointermove', 100, 100));
-    });
-    expect(panel.style.width).toBe('560px');
-  });
-
-  it('새 창의 크기는 따로 기억해 메인 창의 기억을 건드리지 않고, 두 번 누르면 새 창 것만 지운다', () => {
-    localStorage.setItem('harkroom.threadPlan.size', JSON.stringify({ w: 900, h: 700 }));
-    const { doc, view, panel } = openInWindow();
-    expect(panel.style.width).toBe('440px');
-    act(() => {
-      doc.querySelector('[data-testid="plan-resize-corner"]')!.dispatchEvent(at(view, 'pointerdown', 500, 500));
-      view.dispatchEvent(at(view, 'pointermove', 400, 450));
-      view.dispatchEvent(at(view, 'pointerup', 400, 450));
-    });
-    expect(JSON.parse(localStorage.getItem('harkroom.threadPlan.size.window')!)).toEqual({ w: 540, h: 650 });
-    expect(JSON.parse(localStorage.getItem('harkroom.threadPlan.size')!)).toEqual({ w: 900, h: 700 });
-    fireEvent.doubleClick(doc.querySelector('[data-testid="plan-resize-corner"]')!);
-    expect(localStorage.getItem('harkroom.threadPlan.size.window')).toBeNull();
-    expect(localStorage.getItem('harkroom.threadPlan.size')).not.toBeNull();
-  });
-});
 
 describe('계획판 새 창으로 띄우기', () => {
   const popupWin = () => ({ closed: false, focus: vi.fn(), document: document.implementation.createHTMLDocument('p'), addEventListener: () => undefined, removeEventListener: () => undefined, close() { (this as { closed: boolean }).closed = true; } });
@@ -646,59 +555,34 @@ describe('계획판 새 창으로 띄우기', () => {
   });
 });
 
-describe('크기·관리 에이전트', () => {
-  it('왼쪽 위를 끌면 커지고 기기에 하나만 기억한다. 두 번 누르면 기본', () => {
-    const panel = openPanel_();
-    expect(panel.style.width).toBe('440px');
-    drag('plan-resize-corner', [500, 500], [400, 450]);
-    expect(panel.style.width).toBe('540px');
-    expect(panel.style.height).toBe('650px');
-    expect(JSON.parse(localStorage.getItem('harkroom.threadPlan.size')!)).toEqual({ w: 540, h: 650 });
-    fireEvent.doubleClick(screen.getByTestId('plan-resize-corner'));
-    expect(panel.style.width).toBe('440px');
-    expect(localStorage.getItem('harkroom.threadPlan.size')).toBeNull();
+describe('대화를 덮는 폭(960 미만)', () => {
+  it('닫힌 채 시작하고, 열어도 그 스레드의 기억을 바꾸지 않는다', () => {
+    const { unmount } = render(<PlanInThread rootId="r1" progress={row} paneWidth={780} />);
+    expect(screen.queryByTestId('plan-panel')).toBeNull();
+    fireEvent.click(button());
+    expect(screen.getByTestId('thread-side').getAttribute('data-mode')).toBe('cover');
+    fireEvent.click(screen.getByTestId('thread-side-close'));
+    expect(screen.queryByTestId('plan-panel')).toBeNull();
+    expect(loadPlanOpen('r1')).toBe(true);
+    unmount();
+    render(<PlanInThread rootId="r1" progress={row} paneWidth={960} />);
+    expect(screen.getByTestId('thread-side').getAttribute('data-mode')).toBe('docked');
+    expect(screen.getByTestId('plan-panel')).toBeTruthy();
   });
 
-  it('저장값이 칸보다 커도 보이는 크기에서 끌기 시작한다. 누르기만 하면 저장하지 않는다', () => {
-    localStorage.setItem('harkroom.threadPlan.size', JSON.stringify({ w: 2000, h: 2000 }));
-    const panel = openPanel_();
-    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width: 800, height: 600 } as DOMRect);
-    drag('plan-resize-corner', [500, 500], [500, 500]);
-    drag('plan-resize-corner', [500, 500], [530, 530]);
-    expect([panel.style.width, panel.style.height]).toEqual(['770px', '570px']);
-    localStorage.removeItem('harkroom.threadPlan.size');
-    act(() => {
-      const el = screen.getByTestId('plan-resize-corner');
-      el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 1, clientY: 1 }));
-      window.dispatchEvent(new MouseEvent('pointerup', { clientX: 1, clientY: 1 }));
-    });
-    expect(localStorage.getItem('harkroom.threadPlan.size')).toBeNull();
+  it('글로 가면 대화가 보이게 비킨다', () => {
+    render(<PlanInThread rootId="r1" progress={row} paneWidth={780} />);
+    fireEvent.click(button());
+    fireEvent.click(screen.getAllByTestId('plan-why-toggle')[0]!);
+    fireEvent.click(screen.getAllByTestId('plan-why-dep')[0]!);
+    fireEvent.click(screen.getAllByTestId('plan-why-toggle')[1]!);
+    fireEvent.click(screen.getByTestId('plan-why-goto'));
+    expect(openMessage).toHaveBeenCalledWith('c-1');
+    expect(screen.queryByTestId('plan-panel')).toBeNull();
   });
+});
 
-  it('메인 창에서도 뗀 뒤에는 움직여도 크기가 그대로다', () => {
-    const panel = openPanel_();
-    drag('plan-resize-corner', [500, 500], [400, 450]);
-    act(() => { window.dispatchEvent(new MouseEvent('pointermove', { clientX: 100, clientY: 100, buttons: 1 })); });
-    expect([panel.style.width, panel.style.height]).toEqual(['540px', '650px']);
-  });
-
-  it('왼쪽 가장자리는 폭만, 위 가장자리는 높이만', () => {
-    const panel = openPanel_();
-    drag('plan-resize-left', [500, 500], [450, 100]);
-    expect([panel.style.width, panel.style.height]).toEqual(['490px', '600px']);
-    drag('plan-resize-top', [500, 500], [100, 450]);
-    expect([panel.style.width, panel.style.height]).toEqual(['490px', '650px']);
-  });
-
-  it('넓게/기본 버튼', () => {
-    const panel = openPanel_();
-    fireEvent.click(screen.getByTestId('plan-size-toggle'));
-    expect(panel.style.width).not.toBe('440px');
-    expect(screen.getByTestId('plan-size-toggle').textContent).toBe('⤡ Default');
-    fireEvent.click(screen.getByTestId('plan-size-toggle'));
-    expect(panel.style.width).toBe('440px');
-  });
-
+describe('관리 에이전트', () => {
   it('관리 에이전트를 보이고 바꾸거나 비운다', async () => {
     accounts.lead = { id: 'lead', handle: 'lead', kind: 'agent' };
     plans = { r1: view({ doc: { ...base.doc, managerId: 'lead' } }) };
@@ -717,29 +601,15 @@ describe('크기·관리 에이전트', () => {
     const src = '33333333-3333-4333-8333-333333333333';
     const step = (base.doc.steps as Array<{ id: string; title: string }>)[0]!;
     plans = { r1: view({ auto: { until: step.id, sourceMessageId: src, by: 'other', at: new Date().toISOString() } }) };
-    const { unmount } = render(<ThreadPlanButton rootId="r1" progress={row} />);
+    const { unmount } = render(<PlanInThread rootId="r1" progress={row} />);
     const line = screen.getByTestId('plan-auto');
     expect(screen.getByTestId('plan-auto-until').textContent).toBe(`${step.id} ${step.title}`);
     expect(line.textContent).toContain('pat');
     expect(screen.getByTestId('plan-auto-source').getAttribute('href')).toBe(`harkroom://message/${src}`);
     unmount();
     plans = { r1: view({ auto: null }) };
-    render(<ThreadPlanButton rootId="r1" progress={row} />);
+    render(<PlanInThread rootId="r1" progress={row} />);
     expect(screen.queryByTestId('plan-auto')).toBeNull();
-  });
-});
-
-describe('최신 답글 알약', () => {
-  it('계획판 버튼 자리를 비킨다', () => {
-    const p = { label: 'l', newLabel: (c: string) => c, ariaLabel: 'a', ariaNewLabel: (n: number) => String(n), count: 0, onClick: () => {}, testId: 'jump' };
-    render(<JumpToLatestPill {...p} placement="abovePlan" />);
-    expect(screen.getByTestId('jump').className).toContain('bottom-14');
-    cleanup();
-    render(<JumpToLatestPill {...p} placement="besidePlan" />);
-    expect(screen.getByTestId('jump').className).toContain('right-56');
-    cleanup();
-    render(<JumpToLatestPill {...p} />);
-    expect(screen.getByTestId('jump').className).toContain('bottom-3 right-4');
   });
 });
 
@@ -788,6 +658,6 @@ describe('그룹 접기 기억', () => {
 });
 
 function openPanel_() {
-  render(<ThreadPlanButton rootId="r1" progress={row} />);
+  render(<PlanInThread rootId="r1" progress={row} />);
   return openPanel();
 }

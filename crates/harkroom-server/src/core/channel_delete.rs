@@ -108,6 +108,7 @@ enum Outcome {
 /// TS `deleteChannel` 의 트랜잭션 부분. 판정 갈래는 rollback(트랜잭션을 버리면 sqlx 가 되돌린다).
 async fn delete_tx(pool: &PgPool, id: &str) -> Result<Outcome, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    super::use_grant_revoke::lock(&mut tx).await?;
     let row = sqlx::query(LOCK_CHANNEL)
         .bind(id)
         .fetch_optional(&mut *tx)

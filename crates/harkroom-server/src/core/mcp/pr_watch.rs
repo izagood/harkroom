@@ -41,6 +41,8 @@ pub const PR_WATCH_PRIVILEGES: &[(&str, &str)] = &[
     ("audit_log", "INSERT"),
 ];
 
+use crate::core::principal_shadow::WatchTurn;
+
 struct Sql {
     grant: String,
     member: String,
@@ -221,6 +223,7 @@ async fn write<'c>(
     me: &str,
     a: &Args,
     source: &str,
+    turn: Option<WatchTurn<'_>>,
 ) -> Result<Written<'c>, sqlx::Error> {
     let s = sql();
     let mut tx = pool.begin().await?;
@@ -244,6 +247,8 @@ async fn write<'c>(
         .bind(source)
         .execute(&mut *tx)
         .await?;
+    // 시킨 사람 잇기 — 감시 줄은 이 턴이 끝난 뒤에 서므로 지금 구독에 적어 둔다. 실패해도 감시는 걸린다(저장점).
+    crate::core::principal_shadow::stamp_watch(&mut tx, &id, me, &a.thread, turn).await;
     Ok(Written {
         tx,
         id,
@@ -252,8 +257,13 @@ async fn write<'c>(
     })
 }
 
-/// `pr.watch` 하나의 답. `None` 이면 TS 가 답한다.
-pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String> {
+/// `pr.watch` 하나의 답. `None` 이면 TS 가 답한다. `cause` 는 오퍼레이터가 실은 이 턴의 원인 글이다(시킨 사람 옮겨 적기에만 쓴다).
+pub async fn answer(
+    pool: &PgPool,
+    me: &Account,
+    args: &Value,
+    cause: Option<&str>,
+) -> Option<String> {
     let a = parse(args)?;
     match pre_checks(pool, &me.id, &a).await.ok()? {
         Pre::Refuse(r) => return Some(r),
@@ -264,7 +274,9 @@ pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String>
         id,
         created,
         exp_ms,
-    } = write(pool, &me.id, &a, "manual").await.ok()?;
+    } = write(pool, &me.id, &a, "manual", cause.map(WatchTurn::Cause))
+        .await
+        .ok()?;
     // 커밋이 실패하면 쓰였는지 모른다 — TS 로 넘기지 않는다(넘기면 두 번 걸 수 있다).
     if tx.commit().await.is_err() {
         return Some(err("internal", "the write failed; it was not retried"));
@@ -281,6 +293,7 @@ pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String>
 /// 다시 보지 않는다(방금 N1 관문이 봤다) — 모양(저장소·head·번호)과 채널 멤버·스레드 머리만 본다.
 /// `Ok(Ok(id))` 면 감시를 걸었다, `Ok(Err(code))` 면 아무것도 안 쓴 갈래(`bad_request`·`forbidden`)다 — 호출부가 그
 /// 코드를 감사 줄로 남긴다(앞판은 조용히 버려 감시가 안 걸린 것을 알 길이 없었다). 오류도 호출부가 삼킨다(실패해도 보고는 남는다).
+#[allow(clippy::too_many_arguments)]
 pub async fn auto_watch_on_queued(
     pool: &PgPool,
     agent: &str,
@@ -289,6 +302,7 @@ pub async fn auto_watch_on_queued(
     head: &str,
     channel: &str,
     thread: &str,
+    lease: Option<&str>,
 ) -> Result<Result<String, &'static str>, sqlx::Error> {
     let repo = repo.trim().to_lowercase();
     let head_ok = head.len() == 40 && head.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
@@ -316,7 +330,8 @@ pub async fn auto_watch_on_queued(
     if member.is_none() {
         return Ok(Err("forbidden"));
     }
-    let Written { tx, id, .. } = write(pool, agent, &a, "merge_queue").await?;
+    let Written { tx, id, .. } =
+        write(pool, agent, &a, "merge_queue", lease.map(WatchTurn::Lease)).await?;
     tx.commit().await?;
     Ok(Ok(id))
 }

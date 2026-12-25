@@ -9,8 +9,7 @@ const read = (f: string) => readFileSync(join(SRC, f), 'utf8');
 describe('카드형 화면이 꼴을 쓴다', () => {
   it.each([
     ['UpdatesSettings.tsx', 'layout="narrow"', 'updates-new-version'],
-    ['AgentDefaultsSettings.tsx', 'layout="form"', 'layout="form"'],
-    ['ThisOperatorSettings.tsx', 'layout="form"', 'layout="form"'],
+    ['AgentDefaultsSettings.tsx', 'layout="narrow"', 'default-model-open'],
     ['ProviderAccountsSettings.tsx', 'layout="list"', 'provider-tab-panel'],
     ['HandleGroupsSettings.tsx', '@container/settings', 'group-detail-columns'],
   ])('%s', (file, layout, marker) => {

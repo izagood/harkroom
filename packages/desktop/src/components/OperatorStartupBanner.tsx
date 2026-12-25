@@ -3,8 +3,8 @@ import type { SectionId } from './settings/sections';
 import { useT } from '../i18n/useT';
 import type { OperatorStartupIssue } from '../state/appStore';
 
-/** 고치는 문이 지목하는 자리 — 설정 › 이 기기 › 이 기기의 오퍼레이터. */
-export const OPERATOR_STARTUP_SECTION: SectionId = 'this-operator';
+/** 고치는 문이 지목하는 자리 — 설정 › 실행 기기. */
+export const OPERATOR_STARTUP_SECTION: SectionId = 'operators';
 
 /**
  * 이 머신의 오퍼레이터를 **세우지 못했거나 등록하지 못한** 것을 화면 위쪽 띠로 말한다.

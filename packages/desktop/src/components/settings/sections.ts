@@ -29,7 +29,10 @@ import { hasCapability } from '../../lib/capabilities';
  * 그 한 줄이 **두 화면에 각각** 있다: `TeamDetail` 의 `team-mention-note`(팀 → 집합)와
  * `HandleGroupsSettings` 의 목록 머리(집합 → 팀).
  */
-export type SectionId = 'workspace' | 'profile' | 'notifications' | 'appearance' | 'communities' | 'agents' | 'shared-instructions' | 'agent-defaults' | 'operators' | 'integrations' | 'claude-accounts' | 'handle-groups' | 'invite' | 'updates' | 'skills' | 'automations' | 'gallery' | 'this-operator' | 'secrets' | 'workspace-cleanup';
+export type SectionId = 'workspace' | 'profile' | 'notifications' | 'appearance' | 'communities' | 'agents' | 'shared-instructions' | 'agent-defaults' | 'operators' | 'integrations' | 'claude-accounts' | 'handle-groups' | 'invite' | 'updates' | 'skills' | 'automations' | 'gallery' | 'secrets';
+
+/** 「실행 기기」 안의 탭. */
+export type DevicesTab = 'devices' | 'cleanup';
 
 /**
  * 목차 한 줄의 **이름은 사전 키 하나다**(UX ④ H5). 전에는 목차가 영어 문자열(`Appearance`)을,
@@ -48,10 +51,8 @@ export const navKey = (id: SectionId): MessageKey => `settings.nav.${id}` as Mes
  * - 커뮤니티 — 모든 멤버에게 걸린다(관리자가 고친다).
  *
  * `messages` 는 없어졌다 — 그 한 줄(보내기 취소)이 `appearance`(화면과 메시지)로 들어갔다. 유니온에서
- * 지웠으므로 옛 id 를 부르는 배선은 컴파일에서 막힌다.
- *
- * **아직 새 모습으로 안 옮긴 화면은 이름과 줄을 그대로 둔다.** 시안에서는 오퍼레이터·이 머신·작업 폴더
- * 정리가 「실행 기기」 한 장으로 합쳐지지만, 이름이 내용보다 먼저 바뀌면 이름이 약속한 것이 페이지에 없다.
+ * 지웠으므로 옛 id 를 부르는 배선은 컴파일에서 막힌다. `this-operator`·`workspace-cleanup` 도 같은 까닭으로
+ * 유니온에서 지웠다 — 밖에서 옛 값이 오면 `sectionFrom` 이 「실행 기기」의 맞는 탭으로 연다.
  */
 export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'workspace'; titleKey: MessageKey; items: { id: SectionId }[] }[] = [
   {
@@ -70,10 +71,8 @@ export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'works
     titleKey: 'settings.group.agents',
     items: [
       { id: 'agents' },
-      // 여러 에이전트가 함께 받는 글. 이미 있는 에이전트에도 걸리므로 새로 만들 때만 쓰는 기본값보다 앞이다.
+      // 여러 에이전트가 함께 받는 글. 이미 있는 에이전트에도 걸리므로 별도 줄이다.
       { id: 'shared-instructions' },
-      // 한 에이전트의 설정이 아니라 커뮤니티 전체에 걸리는 값이라 별도 줄이다(#171).
-      { id: 'agent-defaults' },
       { id: 'skills' },
       { id: 'automations' },
       /**
@@ -87,10 +86,8 @@ export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'works
     id: 'runtime',
     titleKey: 'settings.group.runtime',
     items: [
-      // 등록된 기기 목록 → 이 기기 → 이 기기의 작업 폴더. 시안의 「실행 기기」 한 장이 될 셋이라 붙여 둔다.
+      // 실행 기기 — 등록된 기기, 이 기기, 폴더 정리가 한 장이다. id 는 바깥 배선 때문에 `operators` 그대로다.
       { id: 'operators' },
-      { id: 'this-operator' },
-      { id: 'workspace-cleanup' },
       { id: 'claude-accounts' },
     ],
   },
@@ -109,7 +106,16 @@ export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'works
 ];
 
 /**
- * 문자열이 **정말 목차의 항목인가**. 밖에서 온 값(딴 화면의 배선, 저장된 설정)을
+ * 목차에 줄이 없고 **다른 줄 안에서 여는** 화면 → 그 줄(설정 10판). 새 에이전트 기본값은 에이전트 목록에서 연다.
+ * id 는 유니온에 남긴다 — 이 자리로 바로 오던 배선이 그대로 열려야 한다.
+ */
+export const SUBPAGES: Partial<Record<SectionId, SectionId>> = { 'agent-defaults': 'agents' };
+
+/** 이 화면이 열렸을 때 목차에서 켜질 줄. */
+export const navSectionOf = (id: SectionId): SectionId => SUBPAGES[id] ?? id;
+
+/**
+ * 문자열이 **정말 목차의 항목인가**(또는 그 안에서 여는 화면인가). 밖에서 온 값(딴 화면의 배선, 저장된 설정)을
  * 섹션 자리에 앉히기 전에 이것을 통과해야 한다 — 통과 못 한 값이 그대로 앉으면
  * `SettingsScreen` 의 모든 분기가 거짓이 되어 본문이 통째로 빈다(실측 2026-09-07:
  * 투영 띠가 `MouseEvent` 를 흘려 설정 화면에 아무것도 안 나왔다).
@@ -118,8 +124,20 @@ export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'works
  * 더할 때 한쪽만 고쳐진다.
  */
 export function isSectionId(value: unknown): value is SectionId {
-  return typeof value === 'string'
-    && SETTINGS_GROUPS.some((g) => g.items.some((i) => i.id === value));
+  return typeof value === 'string' && (Object.hasOwn(SUBPAGES, value)
+    || SETTINGS_GROUPS.some((g) => g.items.some((i) => i.id === value)));
+}
+
+/** 합쳐져 없어진 화면의 옛 id → 새 화면의 자리. */
+const MERGED: Record<string, { section: SectionId; tab: DevicesTab }> = {
+  'this-operator': { section: 'operators', tab: 'devices' },
+  'workspace-cleanup': { section: 'operators', tab: 'cleanup' },
+};
+
+/** 밖에서 온 값이 가리키는 자리. 옛 id 는 합쳐진 화면으로, 모르는 값은 기본 자리로. */
+export function sectionFrom(value: unknown): { section: SectionId; tab?: DevicesTab } {
+  if (typeof value === 'string' && Object.hasOwn(MERGED, value)) return MERGED[value]!;
+  return { section: isSectionId(value) ? value : DEFAULT_SECTION };
 }
 
 /** 아무 말도 없을 때 서는 자리. `SettingsScreen` 의 기본값과 **같은 한 벌**이다. */

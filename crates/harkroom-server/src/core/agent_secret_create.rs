@@ -879,6 +879,12 @@ async fn gate(
     if !cause_by_owner(&lease.cause()) {
         return Ok(deny(CreateDenial::CauseNotOwner, Some(&lease)).await);
     }
+    if super::owner_ask::work_of(&st.write, &who.agent_id, &lease.id)
+        .await?
+        .hides()
+    {
+        return Ok(deny(CreateDenial::CauseNotOwner, Some(&lease)).await);
+    }
     if !st.limiter.take(&who.agent_id, now.max(0) as u64) {
         return Ok(deny(CreateDenial::RateLimited, Some(&lease)).await);
     }

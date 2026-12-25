@@ -433,10 +433,12 @@ async fn send_notice(
             .bind(&message)
             .execute(&mut *tx)
             .await?;
+        let stamp =
+            super::wake_origin::Stamp::unknown(super::wake_origin::WakeOrigin::DelegationUpdate);
         if fresh {
-            super::wake_write::along_fresh(&mut tx, &message, &lead).await?;
+            super::wake_write::along_fresh(&mut tx, &message, &lead, &stamp).await?;
         } else {
-            super::wake_write::along_one(&mut tx, &message, &lead).await?;
+            super::wake_write::along_one(&mut tx, &message, &lead, &stamp).await?;
         }
         let out = super::wake_preempt::Preempted {
             woke: vec![lead],

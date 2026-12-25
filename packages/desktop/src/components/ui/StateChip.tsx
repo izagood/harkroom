@@ -49,7 +49,7 @@ export function StateChip({ state, label, testId = 'state-chip' }: { state: Chip
 }
 
 /** 움직이는 점 셋. 움직임을 줄이라고 한 기기에서는 멈춘 점 셋이다 — 그래도 모양은 남는다. */
-function WorkingDots() {
+export function WorkingDots() {
   return (
     <span aria-hidden="true" className="inline-flex shrink-0 gap-0.5">
       {[0, 200, 400].map((delay) => (

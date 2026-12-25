@@ -14,10 +14,10 @@ describe('설정 목차 다섯 묶음 (설정 10판)', () => {
     expect(SETTINGS_GROUPS.map((g) => g.id)).toEqual(['me', 'app', 'agents', 'runtime', 'workspace']);
     expect(byGroup.me).toEqual(['profile', 'secrets']);
     expect(byGroup.app).toEqual(['notifications', 'appearance', 'communities', 'updates']);
-    expect(byGroup.runtime).toEqual(['operators', 'this-operator', 'workspace-cleanup', 'claude-accounts']);
+    expect(byGroup.runtime).toEqual(['operators', 'claude-accounts']);
     expect(byGroup.workspace).toEqual(['workspace', 'invite', 'handle-groups', 'integrations']);
     expect(byGroup.agents!.filter((id) => id !== 'gallery'))
-      .toEqual(['agents', 'shared-instructions', 'agent-defaults', 'skills', 'automations']);
+      .toEqual(['agents', 'shared-instructions', 'skills', 'automations']);
   });
 
   /** 한 줄이 두 묶음에 서거나 빠지면 그 페이지로 가는 길이 둘이거나 없다. */

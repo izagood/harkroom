@@ -4,6 +4,7 @@
 //! - `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 쓰기는 그 역할(같이 쓰기 권한 + inbox 읽음 칸)로 돈다.
 use harkroom_server::core::inbox_list::{InboxQuery, list_inbox};
 use harkroom_server::core::wake_only::{alone, mark_read};
+use harkroom_server::core::wake_origin::{Stamp, WakeOrigin};
 use harkroom_server::core::wake_source::WAKE_SOURCE_PRIVILEGES;
 use harkroom_server::core::wake_write::write_now;
 use sqlx::PgPool;
@@ -95,15 +96,25 @@ async fn wake_source_serves_only_open_wake_rows() {
             continue;
         }
         let mut tx = w.begin().await.unwrap();
-        write_now(&mut tx, m, std::slice::from_ref(&agent))
-            .await
-            .unwrap();
+        write_now(
+            &mut tx,
+            m,
+            std::slice::from_ref(&agent),
+            &Stamp::unknown(WakeOrigin::HumanReply),
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
     }
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &theirs_msg, std::slice::from_ref(&other))
-        .await
-        .unwrap();
+    write_now(
+        &mut tx,
+        &theirs_msg,
+        std::slice::from_ref(&other),
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     let left: i64 = sqlx::query_scalar(
         "select count(*) from inbox where account_id = any(array[$1::uuid, $2::uuid])",

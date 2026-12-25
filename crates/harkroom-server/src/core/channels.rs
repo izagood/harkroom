@@ -103,7 +103,15 @@ fn sql() -> &'static Sql {
         auto_mentions: rows_sql(frag("list_channel_auto_mentions"), &["createdAt"]),
         doc: rows_sql(frag("channel_doc"), &["updatedAt"]),
         scheduled: rows_sql(
-            frag("list_scheduled"),
+            // 스레드 제목 — 이 길은 채널 가시성을 먼저 보고(`gated`), 머리 글이 **그 채널의 것**일 때만 싣는다.
+            &format!(
+                "select s.*, (select json_build_object('agent', tt.agent_title, 'manual', tt.manual_title) \
+                   from thread_title tt join message r on r.id = tt.thread_root_id \
+                  where tt.thread_root_id = s.\"threadRootId\" and r.channel_id = $1::uuid and r.deleted_at is null \
+                    and (tt.agent_title is not null or tt.manual_title is not null)) as \"threadTitle\" \
+                 from ({}) s order by s.\"sendAt\"",
+                frag("list_scheduled")
+            ),
             &["sendAt", "createdAt", "canceledAt"],
         ),
         // TS `toPin` — 평평한 행(메시지 칸 + pinnedBy·pinnedAt)을 `{ messageId, channelId, pinnedBy, pinnedAt, message }` 로.

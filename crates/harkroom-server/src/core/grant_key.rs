@@ -1,0 +1,180 @@
+//! 7일 도구 허가를 **시킨 사람**에 묶는 열쇠 — 스위치 `HARKROOM_GRANT_PRINCIPAL`([`super::switches::GRANT_PRINCIPAL`], 기본 꺼짐).
+//!
+//! 칸은 마이그레이션 278 이 더했다(`account_grant.principal_id`·`repo`·`repo_path`). 꺼져 있으면 이 칸들을 읽지도 쓰지도 않는다 —
+//! 같은 규칙이 두 줄이어도(켰다가 끈 뒤) 어느 줄로든 통한다.
+//!
+//! 켜면:
+//! - 도구 허가 요청을 낼 때 그 턴을 시킨 사람을 요청 줄에 적고([`STAMP_REQUEST_SQL`]), 승인하면 허가 줄로 옮긴다.
+//! - 턴에 싣는 규칙과 「이미 허가됨」 판정은 그 턴을 시킨 사람의 줄만 본다([`MATCH`]). 시킨 사람을 모르는 턴에는 맞는 줄이 없고,
+//!   시킨 사람이 적히지 않은 줄(표지 값)은 아무 턴에도 맞지 않는다.
+//! - 위치가 적힌 줄은 지금 위치를 아는 판정이 붙기 전까지 맞지 않는다.
+//!
+//! 머지·API·사람 권한 줄은 이 열쇠를 쓰지 않는다(278 의 check 가 막는다).
+//!
+//! 스위치를 켜도 [`check`] 가 통과하지 않았으면 꺼진 것과 같다 — 기본 키에 이 칸들이 들어 있어야 두 사람의 줄이 서로 덮지 않는다.
+use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 「적히지 않음」 표지 — 기본 키에 null 을 둘 수 없어서 쓰는 고정 값.
+pub const UNSET: &str = "00000000-0000-0000-0000-000000000000";
+
+static READY: AtomicBool = AtomicBool::new(false);
+
+/// 이 에이전트의 도구 허가를 시킨 사람으로 가르는가.
+pub fn on(agent: &str) -> bool {
+    READY.load(Ordering::Relaxed)
+        && super::switches::read_for(&super::switches::GRANT_PRINCIPAL, Some(agent)) == "on"
+}
+
+/// 켰을 때 드는 칸.
+pub const GRANT_KEY_PRIVILEGES: &[(&str, &str)] = &[
+    ("account_grant.principal_id", "SELECT"),
+    ("account_grant.repo", "SELECT"),
+    ("account_grant.repo_path", "SELECT"),
+    ("account_grant.principal_id", "INSERT"),
+    ("permission_request.principal_account_id", "SELECT"),
+    ("permission_request.principal_account_id", "UPDATE"),
+    ("secret_turn_lease.principal_account_id", "SELECT"),
+    ("secret_turn_lease.agent_id", "SELECT"),
+    ("secret_turn_lease.operator_id", "SELECT"),
+    ("secret_turn_lease.cause_message_id", "SELECT"),
+    ("secret_turn_lease.ended_at", "SELECT"),
+    ("secret_turn_lease.expires_at", "SELECT"),
+    ("secret_turn_lease.created_at", "SELECT"),
+];
+
+/// 기본 키의 칸들(이름순).
+const PKEY_SQL: &str = "select coalesce(array_agg(a.attname::text order by a.attname::text), '{}') \
+     from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = any(c.conkey) \
+     where c.conname = 'account_grant_pkey' and c.conrelid = 'account_grant'::regclass";
+
+/// 기본 키가 이 열쇠를 담고 있는가(순수).
+pub fn pkey_holds_key(cols: &[String]) -> bool {
+    ["principal_id", "repo", "repo_path"]
+        .iter()
+        .all(|k| cols.iter().any(|c| c == k))
+}
+
+/// 기동 때 한 번(쓰기 풀) — 모자란 것들. 비었으면 켤 수 있다.
+pub async fn check(pool: &PgPool) -> sqlx::Result<Vec<String>> {
+    let mut missing = crate::write::missing_in(pool, GRANT_KEY_PRIVILEGES, &[]).await?;
+    let cols: Vec<String> = sqlx::query_scalar(PKEY_SQL).fetch_one(pool).await?;
+    if !pkey_holds_key(&cols) {
+        missing.push("account_grant_pkey (principal_id, repo, repo_path)".into());
+    }
+    READY.store(missing.is_empty(), Ordering::Relaxed);
+    Ok(missing)
+}
+
+/// 켰을 때 읽는 문장에 붙는 조건. `$N` 자리는 [`matching`] 이 채운다.
+const MATCH: &str = "principal_id = $N::uuid and principal_id <> '00000000-0000-0000-0000-000000000000' \
+     and repo = '' and repo_path = ''";
+
+/// `where account_id = $1::uuid` 로 시작하는 `account_grant` 읽기에 [`MATCH`] 를 끼운다. `n` 은 시킨 사람을 묶을 자리 번호.
+pub fn matching(sql: &str, n: u8) -> String {
+    let head = "where account_id = $1::uuid";
+    let out = sql.replacen(
+        head,
+        &format!("{head} and {}", MATCH.replace("$N", &format!("${n}"))),
+        1,
+    );
+    assert_ne!(out, sql, "account_grant 읽기 문장의 꼴이 바뀌었다");
+    out
+}
+
+/// 그 턴을 시킨 사람 — 이 원인으로 난 살아 있는 임대의 값. `$1` 에이전트 · `$2` 원인 글 · `$3` 오퍼레이터(null 이면 안 본다).
+const TURN_PRINCIPAL_SQL: &str = "select l.principal_account_id::text from secret_turn_lease l \
+      where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and ($3::uuid is null or l.operator_id = $3::uuid) \
+        and l.ended_at is null and l.expires_at > now() \
+      order by l.created_at desc limit 1";
+
+/// 임대가 없거나 비어 있으면 `None`(모름).
+pub async fn turn_principal(
+    pool: &PgPool,
+    agent: &str,
+    cause: Option<&str>,
+    operator: Option<&str>,
+) -> sqlx::Result<Option<String>> {
+    let Some(cause) = cause else { return Ok(None) };
+    Ok(sqlx::query_scalar::<_, Option<String>>(TURN_PRINCIPAL_SQL)
+        .bind(agent)
+        .bind(cause)
+        .bind(operator)
+        .fetch_optional(pool)
+        .await?
+        .flatten())
+}
+
+/// 요청 줄($1)에 시킨 사람을 적는다(요청을 넣는 tx 안). 값은 인자로 받지 않고 그 턴의 임대에서 읽는다 — 고르는 줄은
+/// [`TURN_PRINCIPAL_SQL`] 과 같다. `$2` 에이전트 · `$3` 원인 글 · `$4` 오퍼레이터.
+pub const STAMP_REQUEST_SQL: &str = "update permission_request set principal_account_id = ( \
+       select l.principal_account_id from secret_turn_lease l \
+        where l.agent_id = $2::uuid and l.cause_message_id = $3::uuid and ($4::uuid is null or l.operator_id = $4::uuid) \
+          and l.ended_at is null and l.expires_at > now() \
+        order by l.created_at desc limit 1) \
+     where id = $1::uuid";
+
+/// 승인하는 요청의 시킨 사람 — 모르면 표지 값.
+pub const REQUEST_PRINCIPAL_SQL: &str = "select coalesce(principal_account_id, '00000000-0000-0000-0000-000000000000')::text \
+     from permission_request where id = $1::uuid";
+
+/// 켰을 때의 7일 도구 승인(소유자) — [`super::decide_approve::UPSERT_TOOL_GRANT`] 에 시킨 사람($5)만 더한다.
+pub const UPSERT_TOOL_GRANT: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause, principal_id) \
+     values ($1::uuid, 'tool.allow', $2, $3::uuid, $4::timestamptz, false, $5::uuid) \
+     on conflict on constraint account_grant_pkey do update \
+       set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false";
+
+/// 켰을 때의 7일 도구 승인(소유자가 아닌 사람) — 같은 사람의 살아 있는 줄은 덮지 않는다. $5 결정 시각 · $6 시킨 사람.
+pub const UPSERT_TOOL_GRANT_BY_USER: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause, principal_id) \
+     values ($1::uuid, 'tool.allow', $2, $3::uuid, $4::timestamptz, false, $6::uuid) \
+     on conflict on constraint account_grant_pkey do update \
+       set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false \
+       where account_grant.expires_at is not null and account_grant.expires_at <= $5::timestamptz \
+     returning 1";
+
+/// 켰을 때 덮지 않은 줄의 기한 — [`super::decide_approve::KEPT_GRANT_EXPIRES`] 의 그 사람 판($4 시킨 사람).
+pub const KEPT_GRANT_EXPIRES: &str = "select expires_at::text, \
+     to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
+     from account_grant where account_id = $1::uuid and capability = $2 and scope = $3 \
+       and principal_id = $4::uuid and repo = '' and repo_path = ''";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unset_is_the_marker_every_statement_uses() {
+        assert!(MATCH.contains(UNSET));
+        assert!(REQUEST_PRINCIPAL_SQL.contains(UNSET));
+        assert!(include_str!("../../migrations/278_account_grant_key_columns.sql").contains(UNSET));
+    }
+
+    #[test]
+    fn needs_the_wide_primary_key() {
+        let c = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(!pkey_holds_key(&c(&["account_id", "capability", "scope"])));
+        assert!(!pkey_holds_key(&c(&["account_id", "principal_id"])));
+        assert!(pkey_holds_key(&c(&[
+            "account_id",
+            "capability",
+            "principal_id",
+            "repo",
+            "repo_path",
+            "scope"
+        ])));
+    }
+
+    /// 골든 문장 둘에 조건이 바깥 `where` 에 붙는다.
+    #[test]
+    fn match_lands_on_the_outer_where() {
+        for (k, n) in [("grant_tool_allows", 5), ("grant_tool_reach", 3)] {
+            let q = matching(crate::core::channels::frag(k), n);
+            assert!(
+                q.contains(&format!(
+                    "where account_id = $1::uuid and principal_id = ${n}::uuid"
+                )),
+                "{k}"
+            );
+        }
+    }
+}

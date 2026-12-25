@@ -70,7 +70,8 @@ describe('#231 스레드 답을 채널에도 함께 올린다', () => {
   it('채널에도 올렸어도 스레드 뷰에서 사라지지 않는다', () => {
     fakeController();
     render(<ThreadPanel />);
-    expect(screen.getByText('root message')).toBeTruthy();
+    // 루트 첫 줄은 머리의 규칙 제목(ThreadTitleLine)과 본문에 두 번 선다.
+    expect(screen.getAllByText('root message')).toHaveLength(2);
     expect(screen.getByText('thread answer')).toBeTruthy();
   });
 
