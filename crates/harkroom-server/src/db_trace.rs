@@ -22,6 +22,7 @@ use std::str::FromStr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 /// 이보다 오래 걸린 문장·잠금만 적는다(sqlx 의 느린 문장 기준도 기본 1초다).
 pub const SLOW: Duration = Duration::from_secs(1);
@@ -476,6 +477,7 @@ const WATCH_LIMIT: Duration = Duration::from_secs(4);
 const BUSY_EVERY: Duration = Duration::from_secs(10);
 
 /// 잠금을 기다리는 연결과 막은 연결. `query`(문장 원문) 칸은 읽지 않는다. 다른 역할의 연결은 이름·pid 만 보인다(권한).
+/// `$1` 이 있으면 그 역할의 대기만 — 읽기 쪽 감시가 쓰기 쪽과 같은 줄을 두 번 적지 않게.
 const WAITS_SQL: &str = "\
 select w.pid as pid, w.application_name as work, w.wait_event as lock, w.query_id as qid,
   (extract(epoch from coalesce(l.waitstart, w.query_start)) * 1000)::bigint as since,
@@ -488,17 +490,24 @@ left join lateral (select k.waitstart, k.classid, k.objsubid, k.locktype, k.rela
   where k.pid = w.pid and not k.granted limit 1) l on true
 left join lateral unnest(pg_blocking_pids(w.pid)) bp(pid) on true
 left join pg_stat_activity b on b.pid = bp.pid
-where w.wait_event_type = 'Lock' and w.datname = current_database()
+where w.wait_event_type = 'Lock' and w.datname = current_database() and ($1::text is null or w.usename = $1)
 order by ms desc nulls last limit 60";
 
-/// 서버 풀의 연결마다 지금(쉬는 연결이면 마지막으로) 빌려 간 작업. 루프 풀은 도는 것만.
+/// 서버 풀의 연결마다 지금(쉬는 연결이면 마지막으로) 빌려 간 작업. 루프 풀은 도는 것만. `$1` 은 [`WAITS_SQL`] 과 같다.
+/// `role` 은 거르는 데만 쓰고 적지 않는다.
 const BUSY_SQL: &str = "\
-select pid, application_name as work, state, wait_event_type || ':' || wait_event as wait, query_id as qid,
+select pid, usename::text as role, application_name as work, state, wait_event_type || ':' || wait_event as wait, query_id as qid,
   (extract(epoch from clock_timestamp() - xact_start) * 1000)::bigint as ms
 from pg_stat_activity
 where datname = current_database() and pid <> pg_backend_pid() and application_name like 'hk-%'
+  and ($1::text is null or usename = $1)
   and (application_name like 'hk-read%' or application_name like 'hk-write%' or state <> 'idle')
 order by xact_start asc nulls last limit 30";
+
+/// 이 연결이 역할 `$1` 의 연결 상태를 볼 수 있는가 — PostgreSQL 이 `pg_stat_activity` 를 가리는 기준과 같다.
+const SEES_SQL: &str = "\
+select pg_has_role(current_user, 'pg_read_all_stats', 'usage')
+  or coalesce((select pg_has_role(current_user, r.oid, 'usage') from pg_roles r where r.rolname = $1), false)";
 
 /// 기다린 시간이 이 값을 넘을 때마다 한 번씩 적는다. 그 뒤로는 5분마다.
 fn next_mark(ms: i64) -> i64 {
@@ -528,12 +537,13 @@ fn num(v: Option<i64>) -> String {
     v.map_or_else(|| "-".into(), |n| n.to_string())
 }
 
-/// 한 번 훑어 적을 줄을 낸다. `seen` 은 (기다리는 pid, 기다리기 시작한 때) → 다음에 적을 시각.
+/// 한 번 훑어 적을 줄을 낸다. `only` 가 있으면 그 역할의 대기만 본다. `seen` 은 (기다리는 pid, 기다리기 시작한 때) → 다음에 적을 시각.
 async fn sweep_waits(
     c: &mut PgConnection,
     seen: &mut HashMap<WaitKey, Waiting>,
+    only: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query(WAITS_SQL).fetch_all(c).await?;
+    let rows = sqlx::query(WAITS_SQL).bind(only).fetch_all(c).await?;
     let mut waits: Vec<Seen> = vec![];
     for r in &rows {
         let ms: i64 = r.try_get::<Option<i64>, _>("ms")?.unwrap_or(0);
@@ -618,10 +628,20 @@ async fn sweep_waits(
     Ok(())
 }
 
-async fn log_busy(c: &mut PgConnection, why: &str) -> Result<(), sqlx::Error> {
-    for r in sqlx::query(BUSY_SQL).fetch_all(c).await? {
-        // 다른 역할(읽기 풀)의 연결은 state 가 안 보인다 — `hidden`. 풀이 바닥난 때면 이름은 지금 쥔 작업이다.
+/// `only` 가 있으면 그 역할의 연결만 적는다. `elsewhere` 는 다른 감시가 적는 역할 — 상태가 안 보이는 그 역할의 줄은 건너뛴다.
+async fn log_busy(
+    c: &mut PgConnection,
+    why: &str,
+    only: Option<&str>,
+    elsewhere: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    for r in sqlx::query(BUSY_SQL).bind(only).fetch_all(c).await? {
+        // 다른 역할의 연결은 state 가 안 보인다 — `hidden`. 풀이 바닥난 때면 이름은 지금 쥔 작업이다.
         let state: Option<String> = r.try_get("state")?;
+        let role: Option<String> = r.try_get("role")?;
+        if state.is_none() && elsewhere.is_some() && role.as_deref() == elsewhere {
+            continue;
+        }
         emit(
             "pool busy",
             &format!(
@@ -642,14 +662,73 @@ fn full(p: &PgPool) -> bool {
     p.num_idle() == 0 && p.size() >= p.options().get_max_connections()
 }
 
-async fn open_watch(url: &str) -> Result<PgConnection, sqlx::Error> {
-    let o = options(url, "hk-watch")?.options([("statement_timeout", "2s")]);
+async fn open_watch(url: &str, name: &str) -> Result<PgConnection, sqlx::Error> {
+    let o = options(url, name)?.options([("statement_timeout", "2s")]);
     PgConnection::connect_with(&o).await
 }
 
-/// 잠금 대기와 풀 고갈을 지켜본다. **풀 밖의 전용 연결 하나**를 쥐므로 풀이 바닥나도 적히고, 풀의 몫을 줄이지 않는다.
+/// 한 번 훑은 결과를 적고(바뀔 때만) 끊겼는지 돌려준다. `who` 는 줄 앞에 붙는 말.
+fn settle(
+    who: &str,
+    was_down: bool,
+    got: Result<Result<PgConnection, sqlx::Error>, tokio::time::error::Elapsed>,
+    conn: &mut Option<PgConnection>,
+) -> bool {
+    // 실패·시한이면 연결을 버리고 다시 붙는다.
+    let failed = match got {
+        Ok(Ok(c)) => {
+            *conn = Some(c);
+            None
+        }
+        Ok(Err(e)) => Some(kind(&e)),
+        Err(_) => Some("timeout"),
+    };
+    if let (Some(why), false) = (failed, was_down) {
+        emit("watch", &format!("{who}off cause={why}"));
+    } else if failed.is_none() && was_down {
+        emit("watch", &format!("{who}on again"));
+    }
+    failed.is_some()
+}
+
+/// 두 감시가 주고받는 것. 읽기 쪽이 끊겨도 쓰기 쪽은 기다리지 않는다.
+struct Shared {
+    /// 읽기 역할 — 주소에서 읽는다. 적지 않는다.
+    role: String,
+    /// 쓰기 쪽이 읽기 역할의 상태를 못 본다 — 읽기 쪽 연결이 필요하다.
+    need: watch::Sender<bool>,
+    /// `pool busy` 를 적을 때마다 그 까닭.
+    busy: watch::Sender<&'static str>,
+    /// 읽기 쪽이 살아 있다 — 아니면 쓰기 쪽이 읽기 연결도 `hidden` 으로 적는다.
+    up: AtomicBool,
+}
+
+/// 잠금 대기와 풀 고갈을 지켜본다. **풀 밖의 전용 연결**을 쥐므로 풀이 바닥나도 적히고, 풀의 몫을 줄이지 않는다.
 /// 읽기만 하고(통계 뷰), DB 가 막히면 문장 시한 2초로 물러난다. `pools` 는 고갈을 볼 요청 풀 — 연결을 빌리지 않고 수만 읽는다.
-pub async fn watch(url: String, pools: Vec<(&'static str, PgPool)>) {
+///
+/// 연결은 `url`(쓰기 역할) 하나이고, 그 역할이 `read_url` 역할의 연결 상태를 못 볼 때만 `read_url` 로 **하나 더** 쥔다 —
+/// PostgreSQL 은 다른 역할의 상태·잠금 대기를 가리므로 역할마다 자기 것을 본다. 두 역할이 같으면 더 쥐지 않는다.
+pub async fn watch(url: String, read_url: Option<String>, pools: Vec<(&'static str, PgPool)>) {
+    let shared = read_url.and_then(|u| {
+        let role = options(&u, "hk-watch-read").ok()?.get_username().to_owned();
+        let s = Shared {
+            role,
+            need: watch::Sender::new(false),
+            busy: watch::Sender::new(""),
+            up: AtomicBool::new(false),
+        };
+        Some((u, s))
+    });
+    let main = watch_main(&url, &pools, shared.as_ref().map(|(_, s)| s));
+    match &shared {
+        Some((u, s)) => {
+            tokio::join!(main, watch_read(u, s));
+        }
+        None => main.await,
+    }
+}
+
+async fn watch_main(url: &str, pools: &[(&'static str, PgPool)], read: Option<&Shared>) {
     let mut conn: Option<PgConnection> = None;
     let mut seen = HashMap::new();
     let mut full_ticks = 0u32;
@@ -666,9 +745,22 @@ pub async fn watch(url: String, pools: Vec<(&'static str, PgPool)>) {
         let round = async {
             let mut c = match conn.take() {
                 Some(c) => c,
-                None => open_watch(&url).await?,
+                None => {
+                    let mut c = open_watch(url, "hk-watch").await?;
+                    if let Some(r) = read {
+                        // 묻지 못하면 예전처럼 이 연결 하나로 돈다.
+                        let sees: Result<bool, _> = sqlx::query_scalar(SEES_SQL)
+                            .bind(&r.role)
+                            .fetch_one(&mut c)
+                            .await;
+                        if let Ok(sees) = sees {
+                            r.need.send_replace(!sees);
+                        }
+                    }
+                    c
+                }
             };
-            sweep_waits(&mut c, &mut seen).await?;
+            sweep_waits(&mut c, &mut seen, None).await?;
             if busy_at.is_none_or(|t| t.elapsed() >= BUSY_EVERY) {
                 let timed_out = POOL_TIMED_OUT.swap(false, Ordering::Relaxed);
                 let why = match (timed_out, full_pool) {
@@ -681,26 +773,66 @@ pub async fn watch(url: String, pools: Vec<(&'static str, PgPool)>) {
                 };
                 if let Some(why) = why {
                     busy_at = Some(Instant::now());
-                    log_busy(&mut c, why).await?;
+                    let other = read.filter(|r| r.up.load(Ordering::Relaxed));
+                    if let Some(r) = other {
+                        r.busy.send_replace(why);
+                    }
+                    log_busy(&mut c, why, None, other.map(|r| r.role.as_str())).await?;
                 }
             }
             Ok::<_, sqlx::Error>(c)
         };
-        // 실패·시한이면 연결을 버리고 다시 붙는다.
-        let failed = match tokio::time::timeout(WATCH_LIMIT, round).await {
-            Ok(Ok(c)) => {
-                conn = Some(c);
-                None
+        let got = tokio::time::timeout(WATCH_LIMIT, round).await;
+        down = settle("", down, got, &mut conn);
+    }
+}
+
+/// 읽기 역할의 연결만 본다. 쓰기 쪽이 필요하다고 할 때까지 붙지 않는다.
+async fn watch_read(url: &str, s: &Shared) {
+    let mut need = s.need.subscribe();
+    let mut busy = s.busy.subscribe();
+    let mut conn: Option<PgConnection> = None;
+    let mut seen = HashMap::new();
+    let mut down = false;
+    loop {
+        if !*need.borrow_and_update() {
+            // 권한이 바뀌어 쓰기 쪽이 다 보게 됐으면 연결을 놓는다.
+            conn = None;
+            s.up.store(false, Ordering::Relaxed);
+            if need.changed().await.is_err() {
+                return;
             }
-            Ok(Err(e)) => Some(kind(&e)),
-            Err(_) => Some("timeout"),
-        };
-        if let (Some(why), false) = (failed, down) {
-            emit("watch", &format!("off cause={why}"));
-        } else if failed.is_none() && down {
-            emit("watch", "on again");
+            continue;
         }
-        down = failed.is_some();
+        let rest = match (down, &conn) {
+            (true, _) => WATCH_RETRY,
+            // 처음 붙을 때는 쉬지 않는다 — 그 사이의 `pool busy` 가 `hidden` 으로 남지 않게.
+            (false, None) => Duration::ZERO,
+            (false, Some(_)) => WATCH_EVERY,
+        };
+        let why = tokio::select! {
+            () = tokio::time::sleep(rest) => None,
+            r = busy.changed(), if !down => r.ok().map(|()| *busy.borrow_and_update()),
+        };
+        if down {
+            // 끊긴 사이의 부름은 쓰기 쪽이 이미 `hidden` 으로 적었다 — 다시 붙은 뒤 늦게 적지 않는다.
+            busy.mark_unchanged();
+        }
+        let round = async {
+            let mut c = match conn.take() {
+                Some(c) => c,
+                None => open_watch(url, "hk-watch-read").await?,
+            };
+            // 풀이 바닥난 순간의 상태가 먼저다.
+            if let Some(why) = why {
+                log_busy(&mut c, why, Some(&s.role), None).await?;
+            }
+            sweep_waits(&mut c, &mut seen, Some(&s.role)).await?;
+            Ok::<_, sqlx::Error>(c)
+        };
+        let got = tokio::time::timeout(WATCH_LIMIT, round).await;
+        down = settle("read ", down, got, &mut conn);
+        s.up.store(!down, Ordering::Relaxed);
     }
 }
 

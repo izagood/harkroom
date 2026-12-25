@@ -304,6 +304,7 @@ TESTS=(
   thread_title_db
   db_retry
   db_trace
+  db_trace_roles
   deny_accounts
   agent_codex_sandbox
   shared_instructions
