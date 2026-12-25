@@ -186,7 +186,7 @@ pub trait AdoptPorts {
 }
 
 /// TS `adoptOrphans`(run.ts) — 새 장부 + 개명 전 장부를 훑어 고아를 채택하고 낡은 세대·회수 중 러너는 회수한다.
-/// 같은 pid 가 둘에 있으면 새 장부가 이긴다. 돌려주는 것은 채택한 agentId 들과 사람이 읽을 거절 사유 줄들.
+/// 같은 pid 가 둘에 있으면 새 장부가 이긴다. 돌려주는 것은 사람이 읽을 채택 줄들(러너마다 agent·pid)과 거절 사유 줄들.
 ///
 /// **링크 secret 은 그 줄의 `incarnation_id` 와 짝지어서만 적는다**(security ②) — 빈 secret 줄은 링크를 열지 않는다.
 pub fn adopt_orphans(
@@ -234,7 +234,7 @@ pub fn adopt_orphans(
             continue;
         }
         expect(&entry);
-        adopted.push(entry.agent_id);
+        adopted.push(describe_verdict(&entry, &Verdict::Adopt));
     }
     let lines = plan
         .rejected

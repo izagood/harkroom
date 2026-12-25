@@ -1101,7 +1101,7 @@ pub fn spawn_server_link(
             adopted.len(),
             rejected.len()
         );
-        for line in &rejected {
+        for line in adopted.iter().chain(&rejected) {
             eprintln!("  {line}");
         }
         let poll_runners = std::sync::Arc::clone(&state.runners);

@@ -366,10 +366,7 @@ impl ServerState {
                 launch,
                 Arc::new(move |exit| {
                     if let Some(st) = me.upgrade() {
-                        eprintln!(
-                            "러너 종료: agent={} code={:?} signal={:?}",
-                            exit.agent_id, exit.code, exit.signal
-                        );
+                        eprintln!("{}", exit.log_line());
                         st.broadcast_event("runnerExit", exit.to_json());
                         // 서버 링크(배정 조정기·`runner.exited`)에도 알린다(TS run.ts onExit 의 communities 고리).
                         if let Some(hook) = st.on_runner_exit.get() {
