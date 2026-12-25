@@ -97,6 +97,7 @@ async fn stall_leaves_names_not_values() {
     assert_eq!(call(Method::GET, "/broken").await.unwrap(), 500);
     let watch = tokio::spawn(db_trace::watch(
         url.clone(),
+        None,
         vec![("write_pool_full", pool.clone())],
     ));
     let holder = call(Method::POST, "/holder");

@@ -96,10 +96,11 @@ async fn main() {
         std::process::exit(1);
     }
     let write = open_write_pool().await;
-    // 잠금 대기·풀 고갈 감시 — 풀 밖의 전용 연결 하나(쓰기 역할). 풀이 바닥난 때에도 적으려고 따로 쥔다.
+    // 잠금 대기·풀 고갈 감시 — 풀 밖의 전용 연결(쓰기 역할 하나, 그 역할이 읽기 연결의 상태를 못 보면 읽기 역할로 하나 더). 풀이 바닥난 때에도 적으려고 따로 쥔다.
     if let (Some(w), Ok(url)) = (&write, std::env::var("DATABASE_WRITE_URL")) {
         tokio::spawn(db_trace::watch(
             url,
+            Some(db.clone()),
             vec![
                 ("read_pool_full", pool.clone()),
                 ("write_pool_full", w.clone()),
@@ -8034,10 +8035,10 @@ const WRITE_POOL_CONNECTIONS: u32 = 4;
 ///
 /// | 역할 | 몫 | 파드 1 | 파드 2 |
 /// |---|---|---|---|
-/// | 읽기(`DATABASE_URL`) | 읽기 풀 4 + core outbox 리스너 1 | 5 | 10 |
+/// | 읽기(`DATABASE_URL`) | 읽기 풀 4 + core outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 6 | 12 |
 /// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 17 + sweep 3 + 루프 outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 26 | 52 |
-// 파드 2 대에서도 읽기 역할 한도(운영 12) 안 — 읽기 풀 + core 리스너 1. 늘리면 컴파일이 멈춘다.
-const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 1) <= 12);
+// 파드 2 대에서도 12 까지 — 읽기 풀 + core 리스너 1 + 감시 1. 읽기 역할 한도(운영 14)에 2 를 남긴다. 늘리면 컴파일이 멈춘다.
+const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 2) <= 12);
 // 검색은 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·목록 읽기가 돈다(검색 지연이 로그인 확인까지 막은 12-04 사건).
 const _: () = assert!(
     (harkroom_server::core::mcp::search::SEARCH_CONCURRENCY as u32) < READ_POOL_CONNECTIONS
