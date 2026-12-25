@@ -7,6 +7,7 @@
 //!   감사 `agent.deleted {handle, revokedPats}` → 204.
 //! - K2c: 같은 tx 에서 이 에이전트만 쓰던 「키 넣기」 줄의 키(비밀)를 같이 지운다(`exec_key_remove::drop_for_agent`) —
 //!   그 권한이 없으면 건너뛴다. 감사에 `keysDeleted`(수)만 더한다.
+//! - 같은 tx 에서 이 에이전트의 사용 허용 줄을 거둔다([`super::use_grant_revoke`]).
 //! - 쓰기 권한은 [`AGENT_DELETE_PRIVILEGES`] — 없으면 `main.rs` 가 이 줄을 붙이지 않아 TS 에 남는다.
 use super::attachment_store::LocalStorage;
 use crate::auth::Auth;
@@ -136,7 +137,11 @@ impl Removed {
 }
 
 /// `deleteAgentAccount` — 없거나 이미 지웠으면 `None`.
-async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>, sqlx::Error> {
+async fn delete_agent_account(
+    pool: &PgPool,
+    id: &str,
+    by_id: Option<&str>,
+) -> Result<Option<Removed>, sqlx::Error> {
     let handle: Option<String> = sqlx::query_scalar(
         "select handle from account where id = $1::uuid and kind = 'agent' and deleted_at is null",
     )
@@ -193,6 +198,7 @@ async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>
     ] {
         sqlx::query(sql).bind(id).execute(&mut *tx).await?;
     }
+    super::use_grant_revoke::revoke_agent(&mut tx, id, by_id).await?;
     // K2c — 이 에이전트만 쓰던 「키 넣기」 줄은 키(비밀)까지 같이 지운다. 다른 목록이 쓰는 줄은 남는다.
     let keys_deleted = super::exec_key_remove::drop_for_agent(&mut tx, id).await?;
     tx.commit().await?;
@@ -206,14 +212,16 @@ async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>
     }))
 }
 
-/// 에이전트를 지우고 사용 중지와 같은 길로 거둔다([`super::agent_disable::withdraw`]) — `by` 는 지운 사람의 handle.
+/// 에이전트를 지우고 사용 중지와 같은 길로 거둔다([`super::agent_disable::withdraw`]) — `by` 는 지운 사람의 handle,
+/// `by_id` 는 그 계정 id(거둔 사용 허용 줄에 적는다).
 /// 없거나 이미 지웠으면 `None`.
 pub async fn remove_agent(
     pool: &PgPool,
     id: &str,
     by: &str,
+    by_id: Option<&str>,
 ) -> Result<Option<Removed>, sqlx::Error> {
-    let removed = delete_agent_account(pool, id).await?;
+    let removed = delete_agent_account(pool, id, by_id).await?;
     if let Some(r) = &removed {
         // 허용 줄이 있는 기기까지 거두므로, 허용 표 맞추기(그 줄들을 지운다)는 그 뒤다.
         super::agent_disable::withdraw(pool, id, by, r.operator_ids.clone()).await;
@@ -268,7 +276,7 @@ async fn delete_and_record(
     actor: &crate::auth::Account,
     ip: Option<String>,
 ) -> Result<bool, sqlx::Error> {
-    let Some(removed) = remove_agent(&st.write, id, &actor.handle).await? else {
+    let Some(removed) = remove_agent(&st.write, id, &actor.handle, Some(&actor.id)).await? else {
         return Ok(false);
     };
     super::avatar_write::release_files(&st.write, &st.storage, removed.avatar_ids).await;

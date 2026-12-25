@@ -147,6 +147,18 @@ export function shortStampLabel(iso: string, locale: Locale, now: Date = new Dat
 }
 
 /**
+ * 목록 줄에 서는 **말로 읽는 날짜** — 오늘은 시각, 올해는 `12월 19일`, 그 밖은 해까지(`2025년 12월 19일`).
+ * 폭이 `shortStampLabel` 보다 조금 넓은 자리에 쓴다. 정확한 도장은 `title` 의 `stampLabel` 이 진다.
+ */
+export function monthDayLabel(iso: string, locale: Locale, now: Date = new Date()): string {
+  const d = new Date(iso);
+  if (keyOf(d) === keyOf(now)) return new Intl.DateTimeFormat(locale, TIME_PARTS).format(d);
+  return new Intl.DateTimeFormat(locale, {
+    month: 'short', day: 'numeric', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' as const }),
+  }).format(d);
+}
+
+/**
  * 기간 이름표 `{from}–{to}` 의 두 시각(작업 로그 띠, 시안 s350 ④).
  * - 앞뒤가 같은 오전·오후면 **뒤쪽의 오전·오후를 뺀다**(`오전 12:10–02:16`) — 같은 말이 두 번 서면
  *   읽는 사람이 둘을 견주게 된다(designer #2954 n3). 12시간제가 아닌 언어는 그대로다.

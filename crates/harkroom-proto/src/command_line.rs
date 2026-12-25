@@ -530,6 +530,7 @@ fn git_names_program(sub: &str, args: &[&str]) -> bool {
             || match sub {
                 "rebase" => short(a, 'x') || is_long_opt(a, "--exec", "--ex"),
                 "grep" => short(a, 'O') || is_long_opt(a, "--open-files-in-pager", "--op"),
+                "ls-remote" => is_long_opt(a, "--upload-pack", "--u"),
                 _ => false,
             }
     })
@@ -1048,6 +1049,9 @@ mod tests {
             ("git grep --open-files-in-pager=less x", Longest::OnceOrTurn),
             ("git difftool -x ls", Longest::OnceOrTurn),
             ("git fetch --upload-pack=x origin", Longest::OnceOrTurn),
+            ("git ls-remote --u=x origin", Longest::OnceOrTurn),
+            ("git ls-remote --up x origin", Longest::OnceOrTurn),
+            ("git ls-remote --heads origin", Longest::SevenDays),
             ("git fetch ext::x", Longest::OnceOrTurn),
             ("git p", Longest::OnceOrTurn),
             ("git filter-branch x", Longest::OnceOrTurn),

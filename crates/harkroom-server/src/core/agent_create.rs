@@ -826,18 +826,21 @@ async fn patch_native(
     }
     let r: Result<(), sqlx::Error> = async {
         if let Some(names) = &names {
-            sqlx::query("delete from agent_mcp_server where agent_id = $1::uuid and not (name = any($2::text[]))")
+            let mut tx = write.begin().await?;
+            let detached: Vec<String> = sqlx::query_scalar("delete from agent_mcp_server where agent_id = $1::uuid and not (name = any($2::text[])) returning name")
                 .bind(id)
                 .bind(names)
-                .execute(write)
+                .fetch_all(&mut *tx)
                 .await?;
+            super::use_grant_revoke::detach_mcp_servers(&mut tx, id, &detached).await?;
             for n in names {
                 sqlx::query("insert into agent_mcp_server (agent_id, name) values ($1::uuid, $2) on conflict do nothing")
                     .bind(id)
                     .bind(n)
-                    .execute(write)
+                    .execute(&mut *tx)
                     .await?;
             }
+            tx.commit().await?;
         }
         for (key, sql) in [
             (
@@ -972,7 +975,7 @@ async fn patch_native(
         }
     } else {
         let r = if m.contains_key("ownerAccountId") {
-            save_with_owner(write, id, m).await
+            save_with_owner(write, id, m, &me.id).await
         } else {
             upsert_config(write, id, m).await
         };
@@ -1152,8 +1155,13 @@ async fn save_with_receive(
 }
 
 /// 주인 칸이 실린 저장 — 주인이 실제로 바뀌면 공통 지시문 받기를 같은 트랜잭션에서 되돌린다. 받기 저장과 같은 잠금으로 줄을 세워,
-/// 앞 주인의 「켬」이 새 주인에게 넘어간 뒤에 쓰이지 않게 한다.
-async fn save_with_owner(write: &PgPool, id: &str, m: &Map<String, Value>) -> sqlx::Result<()> {
+/// 앞 주인의 「켬」이 새 주인에게 넘어간 뒤에 쓰이지 않게 한다. 바뀌었으면 사용 허용 줄도 같은 트랜잭션에서 거둔다.
+async fn save_with_owner(
+    write: &PgPool,
+    id: &str,
+    m: &Map<String, Value>,
+    by: &str,
+) -> sqlx::Result<()> {
     let mut tx = write.begin().await?;
     sqlx::query(super::shared_instructions::LOCK_SQL)
         .execute(&mut *tx)
@@ -1165,6 +1173,8 @@ async fn save_with_owner(write: &PgPool, id: &str, m: &Map<String, Value>) -> sq
     .fetch_optional(&mut *tx)
     .await?;
     upsert_config(&mut *tx, id, m).await?;
+    let old_owner = before.as_ref().and_then(|(o, _)| o.as_deref());
+    super::use_grant_revoke::revoke_on_new_owner(&mut tx, id, old_owner, Some(by)).await?;
     if let Some(b) = before {
         super::shared_instructions_apply::reset_on_new_owner(&mut tx, id, b).await?;
     }
