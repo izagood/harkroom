@@ -17,6 +17,8 @@ afterEach(() => usePrefsStore.getState().setLocale('system'));
 
 let mockController: ReturnType<typeof vi.fn> & { openChannel: ReturnType<typeof vi.fn>; openThread: ReturnType<typeof vi.fn>; openMessage: ReturnType<typeof vi.fn>; api: ReturnType<typeof fakeApi> };
 
+const noDirectory = vi.fn();
+
 /** 스코프 없음. 셋을 매번 손으로 적으면 무엇이 달라졌는지 읽히지 않는다. */
 const GLOBAL_SCOPE = { channelId: null, threadRootId: null, offset: 0 };
 
@@ -70,9 +72,9 @@ afterEach(() => {
 describe('SearchPalette', () => {
   it('단축키(외부)로 열고 Escape 로 닫는다', () => {
     const onClose = vi.fn();
-    render(<SearchPalette open={true} onClose={onClose} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={onClose} />);
 
-    expect(screen.getByLabelText('검색어 입력')).toBeTruthy();
+    expect(screen.getByLabelText('찾을 낱말')).toBeTruthy();
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(onClose).toHaveBeenCalled();
@@ -81,9 +83,9 @@ describe('SearchPalette', () => {
   it('질문을 넣으면 api.search 가 그 질문으로 불린다', async () => {
     (mockController.api.search as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [], hasMore: false });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
 
-    const input = screen.getByLabelText('검색어 입력');
+    const input = screen.getByLabelText('찾을 낱말');
     fireEvent.change(input, { target: { value: 'hello' } });
 
     await waitFor(() => {
@@ -100,16 +102,16 @@ describe('SearchPalette', () => {
       hasMore: false,
     });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
 
-    const input = screen.getByLabelText('검색어 입력');
+    const input = screen.getByLabelText('찾을 낱말');
     fireEvent.change(input, { target: { value: 'hello' } });
 
     await waitFor(() => {
-      expect(screen.getByText('@bot')).toBeTruthy();
+      expect(screen.getByTestId('search-result').textContent).toContain('bot');
       // 본문은 찾은 낱말에서 갈라져 그려진다 — 줄 전체 글자로 본다.
       expect(screen.getByTestId('search-result').textContent).toContain('Hello world');
-      expect(screen.getByText('general')).toBeTruthy();
+      expect(screen.getByText('#general')).toBeTruthy();
     }, { timeout: 1000 });
     // 찾은 낱말 강조(대소문자 무시)와 시각.
     expect(screen.getAllByTestId('search-hit').map((m) => m.textContent)).toEqual(['Hello']);
@@ -119,25 +121,23 @@ describe('SearchPalette', () => {
   it('결과가 0건이면 "없다"가 보인다 — 빈 화면이 아니다', async () => {
     (mockController.api.search as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [], hasMore: false });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
 
-    const input = screen.getByLabelText('검색어 입력');
+    const input = screen.getByLabelText('찾을 낱말');
     fireEvent.change(input, { target: { value: 'nonexistent' } });
 
     await waitFor(() => {
-      // **어투를 `~다` 로 맞췄고 범위를 말한다.** 이 팔레트는 메시지만 뒤지므로
-      // (채널·사람은 사이드바 찾기 줄이 한다) 그 범위가 문장에 있어야 한다.
-      // 재는 것은 문구가 아니라 **빈 결과를 사람에게 말하는가** 이므로 그대로 잰다.
-      expect(screen.getByText('맞는 메시지가 없다')).toBeTruthy();
+      // 무엇으로 찾았는지까지 말한다 — 재는 것은 **빈 결과를 사람에게 말하는가** 이다.
+      expect(screen.getByText('「nonexistent」로 찾은 것이 없다')).toBeTruthy();
     }, { timeout: 1000 });
   });
 
   it('검색이 실패하면 사용자에게 오류가 보인다 — 조용히 삼키지 않는다', async () => {
     (mockController.api.search as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('서버 오류'));
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
 
-    const input = screen.getByLabelText('검색어 입력');
+    const input = screen.getByLabelText('찾을 낱말');
     fireEvent.change(input, { target: { value: 'error' } });
 
     await waitFor(() => {
@@ -154,9 +154,9 @@ describe('SearchPalette', () => {
       hasMore: false,
     });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
 
-    const input = screen.getByLabelText('검색어 입력');
+    const input = screen.getByLabelText('찾을 낱말');
     fireEvent.change(input, { target: { value: 'hello' } });
 
     await waitFor(() => {
@@ -183,9 +183,9 @@ describe('SearchPalette', () => {
       hasMore: false,
     });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
 
-    const input = screen.getByLabelText('검색어 입력');
+    const input = screen.getByLabelText('찾을 낱말');
     fireEvent.change(input, { target: { value: 'reply' } });
 
     await waitFor(() => {
@@ -228,9 +228,9 @@ describe('SearchPalette', () => {
       hasMore: false,
     });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
 
-    const input = screen.getByLabelText('검색어 입력');
+    const input = screen.getByLabelText('찾을 낱말');
     fireEvent.change(input, { target: { value: 'test' } });
 
     await waitFor(() => {
@@ -267,8 +267,8 @@ describe('SearchPalette', () => {
       .mockImplementationOnce(() => new Promise((res, rej) => { resolveOld = res; rejectOld = rej; }))
       .mockResolvedValueOnce({ messages: [msg('m2', 'c1', 2, 'persona new', 'u2')], hasMore: false });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
-    const input = screen.getByLabelText('검색어 입력');
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
+    const input = screen.getByLabelText('찾을 낱말');
 
     fireEvent.change(input, { target: { value: 'pers' } });
     await waitFor(() => expect(search).toHaveBeenCalledTimes(1), { timeout: 1000 });
@@ -290,15 +290,15 @@ describe('SearchPalette', () => {
 
     vi.useFakeTimers();
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
 
-    const input = screen.getByLabelText('검색어 입력');
+    const input = screen.getByLabelText('찾을 낱말');
 
     fireEvent.change(input, { target: { value: 'a' } });
     fireEvent.change(input, { target: { value: 'ab' } });
     fireEvent.change(input, { target: { value: 'abc' } });
 
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(1000);
 
     vi.useRealTimers();
 
@@ -314,11 +314,12 @@ describe('SearchPalette', () => {
     useAppStore.getState().set({ activeChannelId: 'c1' });
     (mockController.api.search as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [], hasMore: false });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
 
+    // 빈칸은 빠른 이동이라 범위가 없다 — 낱말을 넣으면 범위 줄이 선다.
+    expect(screen.queryByTestId('search-scope-all')).toBeNull();
+    fireEvent.change(screen.getByLabelText('찾을 낱말'), { target: { value: 'hello' } });
     expect(screen.getByTestId('search-scope-all').getAttribute('aria-pressed')).toBe('true');
-
-    fireEvent.change(screen.getByLabelText('검색어 입력'), { target: { value: 'hello' } });
 
     await waitFor(() => {
       expect(mockController.api.search).toHaveBeenCalledWith('hello', GLOBAL_SCOPE);
@@ -329,9 +330,9 @@ describe('SearchPalette', () => {
     useAppStore.getState().set({ activeChannelId: 'c1' });
     (mockController.api.search as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [], hasMore: false });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
 
-    fireEvent.change(screen.getByLabelText('검색어 입력'), { target: { value: 'hello' } });
+    fireEvent.change(screen.getByLabelText('찾을 낱말'), { target: { value: 'hello' } });
     await waitFor(() => {
       expect(mockController.api.search).toHaveBeenCalledWith('hello', GLOBAL_SCOPE);
     }, { timeout: 1000 });
@@ -351,14 +352,14 @@ describe('SearchPalette', () => {
   });
 
   it('열려 있는 채널이 없으면 스코프 줄 자체가 없다', () => {
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
     expect(screen.queryByTestId('search-scope-channel')).toBeNull();
   });
 
   /** 스레드 칸은 스레드가 열려 있을 때만 선다 — 없는 자리를 회색으로 남기지 않는다. */
   it('스레드가 닫혀 있으면 스레드 칸이 없다', () => {
     useAppStore.getState().set({ activeChannelId: 'c1' });
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
     expect(screen.queryByTestId('search-scope-thread')).toBeNull();
   });
 
@@ -366,10 +367,10 @@ describe('SearchPalette', () => {
     useAppStore.getState().set({ activeChannelId: 'c1', threadRootId: 'm1' });
     (mockController.api.search as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [], hasMore: false });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} initialScope="thread" />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} initialScope="thread" />);
     expect(screen.getByTestId('search-scope-thread').getAttribute('aria-pressed')).toBe('true');
 
-    fireEvent.change(screen.getByLabelText('검색어 입력'), { target: { value: 'hello' } });
+    fireEvent.change(screen.getByLabelText('찾을 낱말'), { target: { value: 'hello' } });
     await waitFor(() => {
       // 스레드 스코프에도 채널을 함께 보낸다 — 서버의 403 판정이 채널 단위다.
       expect(mockController.api.search).toHaveBeenCalledWith(
@@ -387,8 +388,8 @@ describe('SearchPalette', () => {
       .mockResolvedValueOnce({ messages: [msg('m1', 'c1', 1, 'First', 'u1')], hasMore: true })
       .mockResolvedValueOnce({ messages: [msg('m2', 'c1', 2, 'Second', 'u1')], hasMore: false });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText('검색어 입력'), { target: { value: 'hello' } });
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('찾을 낱말'), { target: { value: 'hello' } });
 
     await waitFor(() => expect(screen.getByTestId('search-more')).toBeTruthy(), { timeout: 1000 });
     fireEvent.click(screen.getByTestId('search-more'));
@@ -407,11 +408,11 @@ describe('SearchPalette', () => {
     useAppStore.getState().set({ activeChannelId: 'c1' });
     (mockController.api.search as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [], hasMore: false });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} initialScope="channel" />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} initialScope="channel" />);
 
     expect(screen.getByTestId('search-scope-channel').getAttribute('aria-pressed')).toBe('true');
 
-    fireEvent.change(screen.getByLabelText('검색어 입력'), { target: { value: 'hello' } });
+    fireEvent.change(screen.getByLabelText('찾을 낱말'), { target: { value: 'hello' } });
 
     await waitFor(() => {
       expect(mockController.api.search).toHaveBeenCalledWith('hello', { channelId: 'c1', threadRootId: null, offset: 0 });
@@ -422,11 +423,12 @@ describe('SearchPalette', () => {
     useAppStore.getState().set({ activeChannelId: 'c1' });
     (mockController.api.search as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [], hasMore: false });
 
-    render(<SearchPalette open={true} onClose={vi.fn()} initialScope="all" />);
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} initialScope="all" />);
 
+    // 빈칸은 빠른 이동이라 범위가 없다 — 낱말을 넣으면 범위 줄이 선다.
+    expect(screen.queryByTestId('search-scope-all')).toBeNull();
+    fireEvent.change(screen.getByLabelText('찾을 낱말'), { target: { value: 'hello' } });
     expect(screen.getByTestId('search-scope-all').getAttribute('aria-pressed')).toBe('true');
-
-    fireEvent.change(screen.getByLabelText('검색어 입력'), { target: { value: 'hello' } });
 
     await waitFor(() => {
       expect(mockController.api.search).toHaveBeenCalledWith('hello', GLOBAL_SCOPE);
@@ -440,13 +442,13 @@ describe('SearchPalette', () => {
     // 존재한다. 지금은 문구가 달라 우연히 통과하지만, 문구를 손대는 순간 어느 팔레트를
     // 집었는지 모르게 되므로 하나씩 내리고 확인한다.
     const scopedRender = render(
-      <SearchPalette open={true} onClose={vi.fn()} initialScope="channel" />,
+      <SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} initialScope="channel" />,
     );
-    expect(screen.getByPlaceholderText('이 채널에서 찾기 (general)')).toBeTruthy();
+    expect(screen.getByPlaceholderText('#general 안에서 찾기')).toBeTruthy();
     scopedRender.unmount();
 
-    render(<SearchPalette open={true} onClose={vi.fn()} initialScope="all" />);
-    expect(screen.getByPlaceholderText('전체에서 찾기')).toBeTruthy();
+    render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} initialScope="all" />);
+    expect(screen.getByPlaceholderText('채널 · 사람 · 에이전트 · 글 찾기')).toBeTruthy();
   });
 
   // 팔레트는 Workspace 에 계속 마운트된 채 open 만 뒤집힌다. useState 초기값은 마운트
@@ -455,8 +457,8 @@ describe('SearchPalette', () => {
   it('닫았다 다시 열면 그때의 initialScope 를 반영한다', () => {
     useAppStore.getState().set({ activeChannelId: 'c1' });
 
-    const view = render(<SearchPalette open={false} onClose={vi.fn()} initialScope="all" />);
-    view.rerender(<SearchPalette open={true} onClose={vi.fn()} initialScope="channel" />);
+    const view = render(<SearchPalette onOpenChannelDirectory={noDirectory} open={false} onClose={vi.fn()} initialScope="all" />);
+    view.rerender(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} initialScope="channel" />);
 
     expect(
       screen.getByTestId('search-scope-channel').getAttribute('aria-pressed'),
@@ -469,11 +471,12 @@ describe('SearchPalette', () => {
   it('열려 있는 동안 initialScope 가 바뀌어도 손으로 고른 스코프를 덮지 않는다', () => {
     useAppStore.getState().set({ activeChannelId: 'c1' });
 
-    const view = render(<SearchPalette open={true} onClose={vi.fn()} initialScope="all" />);
+    const view = render(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} initialScope="all" />);
+    fireEvent.change(screen.getByLabelText('찾을 낱말'), { target: { value: 'hello' } });
     fireEvent.click(screen.getByTestId('search-scope-channel'));
     expect(screen.getByTestId('search-scope-channel').getAttribute('aria-pressed')).toBe('true');
 
-    view.rerender(<SearchPalette open={true} onClose={vi.fn()} initialScope="all" />);
+    view.rerender(<SearchPalette onOpenChannelDirectory={noDirectory} open={true} onClose={vi.fn()} initialScope="all" />);
     expect(screen.getByTestId('search-scope-channel').getAttribute('aria-pressed')).toBe('true');
   });
 });

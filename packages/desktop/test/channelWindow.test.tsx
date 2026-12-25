@@ -46,7 +46,7 @@ const fakeController = () => {
 };
 
 const sidebar = () => render(
-  <Sidebar panel="home" onOpenChannelDirectory={vi.fn()}
+  <Sidebar panel="home" onOpenSearch={vi.fn()}
     onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />,
 );
 
@@ -94,12 +94,12 @@ describe('채널 창', () => {
     expect(wins[0]!.focus).toHaveBeenCalled();
   });
 
-  it('우클릭 메뉴 맨 위 「채널을 새 창으로 열기」', () => {
+  it('우클릭 메뉴 맨 위 「새 창으로 열기」', () => {
     fakeController();
     sidebar();
     fireEvent.contextMenu(screen.getByRole('button', { name: /side/ }));
     const first = within(screen.getByRole('menu')).getAllByRole('menuitem')[0]!;
-    expect(first.textContent).toContain('채널을 새 창으로 열기');
+    expect(first.textContent).toContain('새 창으로 열기');
     fireEvent.click(first);
     expect(useAppWindows.getState().entries.map((e) => e.key)).toEqual(['channel-c2']);
   });

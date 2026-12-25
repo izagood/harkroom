@@ -709,7 +709,6 @@ export const en = {
   'window.blocked': 'Could not open a new window.',
   'window.threadGone': 'This thread is gone — it was deleted, or you can no longer see it.',
   'window.loading': 'Loading…',
-  'window.openChannel': 'Open channel in new window',
   'window.inWindow': 'Open in a separate window',
   'window.pin': 'Keep on top',
   'window.unpin': 'Stop keeping on top',
@@ -2305,6 +2304,7 @@ export const en = {
   'sidebar.channel.private': 'Private channel',
   'sidebar.channel.privateOption': 'Private (members only)',
   'sidebar.channel.unread': '{count} unread in {name}',
+  'sidebar.channel.mentions': { one: '{count} mention in {name}', other: '{count} mentions in {name}' },
 
   'sidebar.delete.cancel': 'Cancel',
   'sidebar.delete.confirm': 'Delete for good',
@@ -2340,43 +2340,8 @@ export const en = {
   'sidebar.edit.title': 'Edit {name}',
   'sidebar.edit.topicPlaceholder': 'topic (optional)',
 
-  // ---------------------------------------------------------------------------
-  // find — 사이드바 맨 위의 찾기 줄(`components/SidebarFind.tsx`).
-  //
-  // **새 영역을 열지 않았다.** 그 컴포넌트는 파일만 갈렸을 뿐 `Sidebar.tsx` 가 자기
-  // 껍데기 안에서 그리는 한 줄이고(그 파일 주석: *"이 줄은 `Sidebar` 의 공용 껍데기에
-  // 산다"*), 위 머리말의 *"한 화면 = 한 영역"* 이 그대로 걸린다. `sidebarFind` 를 따로
-  // 열면 같은 화면이 두 영역으로 갈려, 다음 사람이 사이드바의 말을 찾을 때 두 곳을 본다.
-  //
-  // ## 종류 글자 셋 중 **둘은 새로 안 만들었다**
-  //
-  // `KIND_LABEL` 이 `채널`·`사람`·`에이전트` 셋을 낸다. 뒤의 둘은 `sidebar.members
-  // .kindHuman`·`kindAgent` 가 **이미 같은 화면에서 같은 뜻으로** 쓰고 있다 — 이름 옆에
-  // 붙어 *"이것이 사람인가 에이전트인가"* 에 답하는 꼬리표다. 승격 기준(위 머리말)이
-  // *"글자가 같다"* 가 아니라 *"뜻이 하나다"* 인데 여기는 뜻도 하나라, 새 키를 만들면
-  // 한 화면이 같은 말을 두 벌 들고 그중 하나만 고쳐지는 날이 온다.
-  //
-  // 그래서 **`kindChannel` 하나만** 이 덩어리에 선다. `common` 으로 올리지 않은 이유는
-  // 머리말의 그 규칙이다 — 부르는 화면이 아직 사이드바 하나다.
-  // ---------------------------------------------------------------------------
-
-  /** 이 줄이 못 하는 일(보관·생성순·아직 안 들어간 채널)로 가는 다음 걸음. */
-  'sidebar.find.allChannels': 'Search all channels',
-  /** 종류 꼬리표 중 채널. 나머지 둘은 `sidebar.members.kind*` 를 그대로 쓴다(위 머리말). */
-  'sidebar.find.kindChannel': 'Channel',
-  /** 입력칸의 접근 이름. 무엇이 걸리는지는 아래 placeholder 가 말한다. */
-  'sidebar.find.label': 'Search',
-  /**
-   * **아무것도 안 걸렸다.** `No results` 로 두지 않는 이유는 이 줄이 서는 순간이 사람이
-   * 글자를 이미 친 뒤라서다 — 그때 답해야 하는 것은 "결과가 0이다"라는 집계가 아니라
-   * **"그런 것이 없다"** 는 사실이다(`grid.search.noMatch` 와 같은 축).
-   */
-  'sidebar.find.none': 'Nothing matches',
-  /**
-   * **무엇이 걸리는지를 placeholder 가 말한다** — 그 컴포넌트 주석이 이것을 유일한
-   * 자리로 지목했다: 안 적으면 이 칸은 채널만 걸리던 옛 돋보기로 읽힌다.
-   */
-  'sidebar.find.placeholder': 'Channels · people · agents',
+  /** 사이드바 맨 위 줄 — 찾기 창(`search.palette.*`)을 여는 버튼의 글자다. 무엇이 걸리는지를 말한다. */
+  'sidebar.find.placeholder': 'Search channels, people, agents',
 
   'sidebar.members.adminBadge': 'Community admin',
   /** 채널 역할이 아니라 계정 속성이다 — 원래 `title` 이 그것을 말하고 있었다. */
@@ -2451,7 +2416,9 @@ export const en = {
   'sidebar.menu.archive': 'Archive',
   'sidebar.menu.copyId': 'Copy channel ID',
   'sidebar.menu.copyName': 'Copy channel name',
-  'sidebar.menu.delete': 'Delete',
+  'sidebar.menu.openWindow': 'Open in new window',
+  'sidebar.menu.archivedNote': 'archived',
+  'sidebar.menu.delete': 'Delete…',
   'sidebar.menu.edit': 'Edit channel',
   'sidebar.menu.settings': 'Channel settings…',
   'sidebar.menu.hide': 'Hide',
@@ -2487,8 +2454,11 @@ export const en = {
   // ---------------------------------------------------------------------------
 
   'sidebar.notify.all': 'Everything',
+  'sidebar.notify.title': 'Notifications',
+  'sidebar.notify.allDetail': 'Notify on every new message',
+  'sidebar.notify.mentionsDetail': 'Notify on mentions and DMs',
+  'sidebar.notify.noneDetail': 'Never notify for this channel',
   /** `{level}` 에 아래 셋 중 하나가 들어간다. `{check}` 는 지금 고른 것 앞의 `✓ `. */
-  'sidebar.notify.item': '{check}Notify: {level}',
   'sidebar.notify.mentions': 'Only mentions',
   'sidebar.notify.none': 'Nothing',
 
@@ -2520,7 +2490,6 @@ export const en = {
   'sidebar.section.createPlaceholder': 'New section name · Enter to create · Esc to cancel',
   'sidebar.section.nameTaken': 'A section with that name already exists',
   'sidebar.section.failed': "Couldn't update the section",
-  'sidebar.section.unreadHidden': 'This collapsed section has unread channels',
   'sidebar.section.renameName': 'New name for the section',
   'sidebar.section.renamePlaceholder': 'New name',
   'sidebar.section.renameSubmit': 'Rename',
@@ -4725,52 +4694,63 @@ export const en = {
   'channelDirectory.sortName': 'By name',
 
   // ---------------------------------------------------------------------------
-  // search — **화면 이름이다.** `components/SearchPalette.tsx`(⌘K)의 겹창.
+  // search — `components/SearchPalette.tsx`(⌘K·사이드바 찾기 줄)의 겹창.
   //
-  // `sidebar.find` 와 **다른 영역인 것이 요점이다.** 그 파일의 표가 둘을 갈랐다:
-  // 이것은 메시지 **본문**을 서버 전문검색으로 뒤지고, 사이드바 줄은 이름을 스토어에서
-  // 훑는다. 물음이 다르므로 어휘도 갈린다 — `Nothing matches`(이름이 안 걸렸다)와
-  // `No messages matched`(그 말을 한 메시지가 없다)는 다른 사실이다.
+  // 이름(채널·사람·에이전트)과 글을 한 창에서 찾고, 낱말이 없으면 답을 기다리는 곳과 최근에
+  // 간 곳을 보인다. 그래서 빈 결과는 `messages` 가 아니라 무엇으로 찾았는지(`{query}`)를 말한다.
   //
-  // ## 영어를 새로 설계한 자리
-  //
-  // | 한국어 | 영어 | 왜 |
-  // |---|---|---|
-  // | 검색 결과가 없습니다 | `No messages matched` | **무엇을 못 찾았는지** 말한다. 이 팔레트는 메시지만 뒤지므로(채널·사람은 사이드바 줄이 한다) 그 범위를 문장이 지녀야 한다 |
-  // | 검색 중... | `Searching…` | |
-  // | 검색 실패 | `The search did not go through` | 머리말의 규율이다 — `Search failed` 는 동작을 탓하고, 이 줄이 말할 것은 **결과가 안 왔다**는 상태다 |
-  // | 전체에서 찾기 | `Search everything` | `sidebar.notify.all` 이 이미 `Everything` 으로 「전부」의 축을 정했다 |
-  // | 이 채널에서 찾기 ({name}) | `Search this channel ({name})` | **`이 채널`을 안 버린다.** `Search in {name}` 으로 줄이면 그 이름이 **지금 보고 있는 곳**이라는 사실이 사라지고, 사람은 그것을 아무 채널의 이름으로 읽는다 — 좁히는 것이 사람의 명시적 선택이라는 이 팔레트의 규약(그 파일 주석 · `#221`)이 그 한 마디에 걸려 있다 |
-  // | 이 채널에서만 ({name}) | `Only this channel ({name})` | 같은 이유로 `이 채널`이 남는다. 위 placeholder 와 **다른 낱말**인 것도 그대로다 — 하나는 지금 무엇을 하는지이고 하나는 무엇을 켜는지다 |
-  // | 스레드 | `In a thread` | 결과 줄의 꼬리표다. `Thread` 한 낱말은 그 메시지가 스레드 **자체**로 읽힌다 — 이것은 그 메시지가 스레드 안에 있다는 표시다 |
-  // | ↑↓ 이동 · Enter 선택 · Esc 닫기 | `↑↓ move` · `Enter open` · `Esc close` | 키 이름은 안 옮긴다(실제 키다). 동사만 옮긴다 — `Enter` 가 하는 일은 고르기가 아니라 **여는 것**이다(그 핸들러가 채널·스레드를 연다) |
-  // | 이름 없는 채널 | `unnamed channel` | 이름이 `null` 인 채널이다. **"없다"를 말하는 것**이지 자리표시가 아니다 |
-  //
-  // ## 사전에 **안** 넣은 것
-  //
-  // - **`DM` · `@{handle}` · `↑↓` · `Enter` · `Esc` · `⌘K`** — 고유어·이름·실제 키다
+  // - 실패는 `Search failed` 가 아니라 결과가 안 왔다는 상태로 적는다.
+  // - `Enter` 는 고르기가 아니라 **여는 것**이다.
+  // - `DM`·`↑↓`·`Enter`·`Esc`·`⌘K` 는 실제 이름·키라 사전에 넣지 않는다.
   // ---------------------------------------------------------------------------
 
-  'search.palette.empty': 'No messages matched',
+  'search.palette.empty': 'Nothing matches “{query}”',
+  'search.palette.emptyDetail': 'Try fewer or different words.',
+  'search.palette.widen': 'Search everything',
+  'search.palette.retry': 'Try again',
+  'search.palette.close': 'Close',
+  'search.palette.waiting': 'Waiting for your answer',
+  'search.palette.recent': 'Recent places',
+  'search.palette.waitingPermission': { one: '{count} permission', other: '{count} permissions' },
+  'search.palette.waitingAsk': { one: '{count} question', other: '{count} questions' },
+  'search.palette.waitingBlocked': '{count} blocked',
+  'search.palette.waitingLoading': 'Loading what is waiting for you…',
+  'search.palette.waitingFailed': 'Couldn’t load what is waiting for you',
+  'search.palette.waitingFailedDetail': 'You can still type to search.',
+  'search.palette.quickEmpty': 'No recent places yet',
+  'search.palette.quickEmptyDetail': 'Type to search channels, people, agents and messages.',
+  'search.palette.threadIn': 'Thread in {name}',
+  'search.palette.threadOnly': 'Only messages in the thread “{title}”.',
+  'search.palette.channels': 'Channels',
+  'search.palette.people': 'People and agents',
+  'search.palette.messages': 'Messages',
+  'search.palette.allChannels': 'Show all channels, including archived and hidden',
+  'search.palette.myChannels': 'Show only my channels',
+  'search.palette.directory': 'Open the channel directory',
+  'search.palette.tagArchived': 'Archived',
+  'search.palette.tagHidden': 'Hidden',
+  'search.palette.tagNotJoined': 'Not joined',
   'search.palette.failed': 'The search did not go through',
   'search.palette.hintClose': 'Esc close',
   /** **`open` 이다** — 이 키가 하는 일은 고르기가 아니라 그 채널·스레드를 여는 것이다. */
   'search.palette.hintOpen': 'Enter open',
   'search.palette.hintMove': '↑↓ move',
+  'search.palette.hintType': 'Type to search messages too',
+  'search.palette.hintWindow': '⌘Enter open in new window',
   'search.palette.input': 'Search terms',
-  'search.palette.label': 'Search messages',
+  'search.palette.label': 'Search',
   'search.palette.loading': 'Searching…',
-  'search.palette.more': 'Load more results',
-  'search.palette.placeholderAll': 'Search everything',
+  'search.palette.more': 'Load more messages',
+  'search.palette.placeholderAll': 'Search channels, people, agents, messages',
   'search.palette.placeholderThread': 'Search this thread',
   /** **`this channel` 을 안 버린다** — 그 이름이 지금 보는 곳이라는 사실이 빠지면 안 된다. */
-  'search.palette.placeholderScoped': 'Search this channel ({name})',
+  'search.palette.placeholderScoped': 'Search in {name}',
   'search.palette.results': 'Search results',
   /** 체크박스 라벨 — placeholder 와 **다른 낱말이어야 한다**(위 표). */
   'search.palette.scopeAll': 'Everything',
   'search.palette.scopeGroup': 'Search scope',
-  'search.palette.scopeLabel': 'In this channel ({name})',
-  'search.palette.scopeThread': 'This thread',
+  'search.palette.scopeLabel': 'In {name}',
+  'search.palette.scopeThread': 'In this thread',
   /** 그 메시지가 스레드 **안에 있다**는 표시다 — 스레드 자체가 아니다. */
   'search.palette.thread': 'In a thread',
   'search.palette.unnamedChannel': 'unnamed channel',
@@ -5586,7 +5566,7 @@ export const en = {
   'community.compat.bannerDismiss': 'Dismiss',
   'rail.community.label': 'Switch community',
   'rail.community.connected': 'connected',
-  'rail.community.disconnected': 'disconnected',
+  'rail.community.disconnected': 'not connected',
   'rail.community.signedOut': 'sign-in needed',
   'relogin.title': 'Signed out of {name}',
   'relogin.body': 'Your session expired or was signed out elsewhere. Enter your password to pick up where you left off.',
@@ -5607,14 +5587,21 @@ export const en = {
   'rail.community.tile': '{name} — {state}',
   /** 전환 팝오버(`CommunitySwitcher`)의 머리·아래 두 줄. */
   'rail.community.title': 'Communities',
+  'rail.community.here': 'You are here',
+  'rail.community.turns': '{count} waiting for you',
+  'rail.community.turnsUnknown': 'waiting items unknown',
+  'rail.community.reconnect': 'Reconnect',
+  'rail.community.reconnectFor': 'Reconnect to {name}',
+  'rail.community.reconnecting': 'Connecting…',
   'rail.community.add': 'Add community',
-  'rail.community.manage': 'Manage communities…',
+  'rail.community.manage': 'Manage communities',
   /** 타일 이름 뒤에 다른 커뮤니티의 수를 붙인다 — `{tile}` 은 위 `rail.community.tile` 문장이다. */
   'rail.community.tileOthers': { one: '{tile}, {count} unread mention or DM in other communities', other: '{tile}, {count} unread mentions and DMs in other communities' },
   'rail.me.menu': 'Your account menu',
   'rail.me.menuFor': '{handle} — your account menu',
   'rail.me.profile': 'Your profile',
   'rail.me.status': 'Change your status',
+  'rail.me.statusUnset': 'Not set',
   'rail.me.settings': 'Settings',
   'rail.me.signOut': 'Sign out',
   'rail.nav.label': 'Main navigation',

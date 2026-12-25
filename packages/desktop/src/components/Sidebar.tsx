@@ -1,6 +1,7 @@
 import { useMemo, useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useActiveStore, useCommunityRegistry } from '../state/communities';
+import { isMentionOrDm } from '../state/unread';
 import type { AppState } from '../state/appStore';
 import { getController, type Controller } from '../state/controller';
 import { openChannelFrom, popOutChannel } from '../lib/windowActions';
@@ -71,6 +72,11 @@ const NOTIFY_LEVEL_KEY: Record<NotifyLevel, MessageKey> = {
   all: 'sidebar.notify.all',
   mentions: 'sidebar.notify.mentions',
   none: 'sidebar.notify.none',
+};
+const NOTIFY_DETAIL_KEY: Record<NotifyLevel, MessageKey> = {
+  all: 'sidebar.notify.allDetail',
+  mentions: 'sidebar.notify.mentionsDetail',
+  none: 'sidebar.notify.noneDetail',
 };
 
 /**
@@ -168,6 +174,31 @@ function UnreadBadge({ channelId, notifyLevel }: { channelId: string; notifyLeve
   );
 }
 
+/**
+ * 채널 줄·접힌 묶음 머리의 수(대화 쪽 11판): `@ N` 은 **나를 부른 것만**, 옆의 숫자는 안 읽은 글 전부다.
+ * 부른 것은 색이 아니라 `@` 글자가 말한다. 알림을 끈 채널의 부름은 세지 않는다(#229) — 재는 쪽(`countsOf`)이 뺀다.
+ */
+function UnreadCounts({ mentions, unread, name, testId }: { mentions: number; unread: number; name: string; testId: string }) {
+  const t = useT();
+  if (!mentions && !unread) return null;
+  return (
+    <span className="flex shrink-0 items-center gap-1.5">
+      {mentions > 0 && (
+        <span data-testid={`unread-${testId}`} role="img" aria-label={t('sidebar.channel.mentions', { count: mentions, name })}
+          className="rounded-full bg-danger px-1.5 text-meta font-semibold text-fg-on-strong">
+          @ {mentions}
+        </span>
+      )}
+      {unread > 0 && (
+        <span data-testid={`unread-count-${testId}`} role="img" aria-label={t('sidebar.channel.unread', { count: unread, name })}
+          className="text-meta font-medium text-fg-muted">
+          {unread}
+        </span>
+      )}
+    </span>
+  );
+}
+
 /*
  * 사이드바가 `messages` 에서 실제로 쓰는 것은 둘뿐이다 — DM 줄의 「마지막으로 들어온 말 시각」과
  * 채널 메뉴의 「마지막 seq」. 스토어 전체나 `messages` 통째를 구독하면 입력 중 표시·접속 상태·
@@ -200,7 +231,7 @@ function selectDmLiveAt(s: AppState): Record<string, string | null> {
 }
 
 export function Sidebar({
-  panel, onOpenChannelDirectory, onOpenAgentConfig, onOpenProfile,
+  panel, onOpenSearch, onOpenAgentConfig, onOpenProfile,
   onOpenProjectionSettings, onOpenClaudeReauth, collapsed, onToggleCollapse, footer,
 }: {
   /**
@@ -225,14 +256,10 @@ export function Sidebar({
    * 메뉴에 적힌 단축키가 참이어야 한다는 규칙(#488 A1)이 그것을 요구한다.
    */
   /**
-   * 채널 디렉터리 모달을 연다(#180). **옵셔널이 아니다** — 여기서 기본값을 공급하면
-   * 배선을 잊은 화면에서도 버튼이 그려지고 눌러도 아무 일이 없다(design.md §4).
-   *
-   * **부르는 자리가 바뀌었다**(#488 A · 찾기가 맨 위로): `Channels` 라벨 옆 10px 돋보기가
-   * 아니라 맨 위 찾기 줄의 "모든 채널에서 찾기" 다. prop 은 그대로 남는다 — 디렉터리가
-   * 하는 일(보관 채널 · 생성순 · 아직 안 들어간 채널)은 찾기 줄이 못 한다.
+   * 찾기 창(`SearchPalette`)을 연다 — ⌘K 와 같은 창이다. **옵셔널이 아니다**: 배선을 잊은 화면에서도 줄이
+   * 그려지고 눌러도 아무 일이 없게 두지 않는다(design.md §4). 채널 디렉터리는 그 창 안에서 간다.
    */
-  onOpenChannelDirectory: () => void;
+  onOpenSearch: () => void;
   /**
    * 에이전트 칸에서 카드를 누르면 **그 에이전트의 설정**이 열린다(`onPick` 주석에 근거).
    *
@@ -1060,19 +1087,19 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
   /**
    * 섹션 하나(136) — 머리(▾/▸·이름·hover 때 ＋·⋯)와 그 안 채널. 시안 v1 흐름 ①④⑤⑥.
    *
-   * **접힌 섹션(D4)**: 나를 부른 말(인박스 배지)이 있는 채널과 지금 보는 채널은 접혀도 남는다 —
-   * 접는 것은 소음을 줄이려는 것이지 부른 말을 숨기려는 것이 아니다. 점만 있는(안 읽음만 있는)
-   * 채널은 숨기고, 그런 채널이 하나라도 숨었으면 머리에 점을 찍는다.
+   * **접힌 묶음**(대화 쪽 11판): 안의 줄은 모두 숨기고, 머리가 안의 수를 더해 말한다 — `@ N` 은 나를 부른 것,
+   * 옆의 수는 안 읽은 글이다. 부른 말은 숨은 채 사라지지 않고 머리에서 읽힌다.
    */
+  const countsOf = (id: string) => ({
+    mentions: notifyLevelOf(channelPrefs[id]) === 'none' ? 0
+      : inboxUnread.filter((e) => e.channelId === id && !e.readAt && isMentionOrDm(e)).length,
+    unread: reads[id]?.unread ?? 0,
+  });
   const sectionBlock = (group: (typeof groupedChannels)[number], index: number, rows: ChannelSectionRow[]) => {
     const sec = group.row!;
-    const mentions = (id: string) => inboxUnread.some((e) => e.channelId === id && !e.readAt);
-    const visible = sec.collapsed
-      ? group.channels.filter((i) => mentions(i.channel.id) || i.channel.id === activeChannelId)
-      : group.channels;
-    const hiddenUnread = sec.collapsed && group.channels.some(
-      (i) => !visible.includes(i) && (reads[i.channel.id]?.unread ?? 0) > 0,
-    );
+    const total = group.channels.map((c) => countsOf(c.channel.id))
+      .reduce((sum, c) => ({ mentions: sum.mentions + c.mentions, unread: sum.unread + c.unread }), { mentions: 0, unread: 0 });
+    const loud = sec.collapsed && (total.mentions > 0 || total.unread > 0);
     const toggle = () => { void getController().setSectionCollapsed(sec.id, !sec.collapsed).catch(() => {}); };
     const startRename = () => { renameSubmitted.current = false; setSectionRenameFor(sec.id); setSectionRenameDraft(sec.name); };
     const submitRename = () => {
@@ -1141,20 +1168,13 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
           data-testid={`section-toggle-${sec.id}`}
           aria-expanded={!sec.collapsed}
           title={sec.name}
-          className={`flex min-w-0 flex-1 items-center gap-1 py-1 text-left text-meta font-medium ${hiddenUnread ? 'text-fg' : 'text-fg-muted'}`}
+          className={`flex min-w-0 flex-1 items-center gap-1 py-1 text-left text-meta ${loud ? 'font-semibold text-fg' : 'font-medium text-fg-muted'}`}
           onClick={toggle}
           onDoubleClick={startRename}
         >
           <SectionChevron open={!sec.collapsed} />
           <span className="truncate">{sec.name}</span>
-          {hiddenUnread && (
-            <span
-              data-testid={`section-dot-${sec.id}`}
-              role="img"
-              aria-label={t('sidebar.section.unreadHidden')}
-              className="ml-1 h-1.5 w-1.5 shrink-0 rounded-full bg-fg-subtle"
-            />
-          )}
+          {sec.collapsed && <UnreadCounts {...total} name={sec.name} testId={`section-${sec.id}`} />}
         </button>
         <span className="hidden shrink-0 items-center gap-0.5 text-fg-subtle group-hover:flex group-focus-within:flex">
           {canCreateChannel && (
@@ -1210,7 +1230,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
             className="px-6 py-0.5 text-meta text-fg-subtle"
           >{t('sidebar.section.empty')}</p>
         )}
-        {visible.map((item) => channelRow(item.channel))}
+        {!sec.collapsed && group.channels.map((item) => channelRow(item.channel))}
       </div>
     );
   };
@@ -1283,6 +1303,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
     const pref = channelPrefs[ch.id];
     const notifyLevel = notifyLevelOf(pref);
     const isStarred = !!pref?.starredAt;
+    const counts = countsOf(ch.id);
     if (deletingChannelId === ch.id) {
       return (
         <div key={ch.id} data-testid={`delete-${ch.id}`} className="mt-1 rounded-row border border-danger bg-surface-raised p-1">
@@ -1327,7 +1348,8 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
         {ch.visibility === 'private'
           ? <span className="text-fg-subtle" aria-label={t('sidebar.channel.private')} title={t('sidebar.channel.private')}>🔒</span>
           : <span className="text-fg-subtle">#</span>}
-        {ch.name}
+        <span className={`truncate ${counts.unread || counts.mentions ? 'font-semibold' : ''}`}>{ch.name}</span>
+        <UnreadCounts {...counts} name={ch.name ?? ''} testId={ch.id} />
         {ch.repo && <span className="rounded-sm bg-surface-raised px-1 text-meta text-fg-muted">{ch.repo}</span>}
         {/* 오른쪽 상태 묶음. `ml-auto` 는 **여기 한 번만** 있다 — 안의 둘이 각자 갖고
             있으면 남은 여백이 둘로 갈려 점이 줄 한가운데에 선다(`ChannelUnreadDot` 주석). */}
@@ -1336,8 +1358,6 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
           {poppedChannels.has(ch.id) && (
             <span data-testid={`channel-popped-${ch.id}`} className="text-meta text-fg-subtle" title={t('window.inWindow')} aria-label={t('window.inWindow')}>⧉</span>
           )}
-          <ChannelUnreadDot channelId={ch.id} name={ch.name ?? ''} />
-          <UnreadBadge channelId={ch.id} notifyLevel={notifyLevel} />
         </span>
       </button>
     );
@@ -1376,7 +1396,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
       [
       // 맨 위는 「채널을 새 창으로 열기」(판 3 C1). 이미 띄웠으면 그 창을 앞으로 가져온다. 묶음을 새로
       // 만들지 않고 첫 묶음(이 채널을 내 목록에서 다루기)의 머리에 둔다 — 다섯 묶음 사양(UX ⑦a)을 지킨다.
-      { label: t('window.openChannel'), onSelect: () => { void popOutChannel(ch.id); } },
+      { label: t('sidebar.menu.openWindow'), shortcut: '⧉', onSelect: () => { void popOutChannel(ch.id); } },
       ...(lastSeq > 0 ? [{
         // 마지막 메시지부터 미읽음 — 결과는 미읽음 1, 즉 "이 채널 다시 보라"는 표시다.
         // 특정 메시지를 골라 그 지점부터 미읽음으로 만드는 것은 #179 다.
@@ -1429,17 +1449,18 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
       [
       // 음소거 토글 하나가 아니라 세 수준을 나란히 둔다(#224). 켬/끔 스위치와 수준을 같이
       // 두면 "음소거 껐는데 왜 아직 조용하지"가 생긴다 — 여기가 유일한 조작 자리다.
-      ...NOTIFY_LEVELS.map((level) => ({
-        // `✓ ` 는 **화면의 것이다** — 사전에 넣으면 켠 것과 안 켠 것이 각각 사전 항목이
-        // 되어 항목 수가 두 배가 된다(그리고 두 항목이 갈라진다).
-        label: t('sidebar.notify.item', {
-          check: notifyLevel === level ? '✓ ' : '',
-          level: t(NOTIFY_LEVEL_KEY[level]),
-        }),
-        onSelect: () => void getController().setChannelNotifyLevel(ch.id, level),
-        // 고르지 않은 줄에도 ✓ 폭의 빈 칸 — 세 줄의 글자 시작이 가지런하다(designer ⑦a).
-        checkable: notifyLevel !== level,
-      })),
+      // 줄은 하나고 지금 값을 말한다 — 누르면 그 자리에서 세 수준이 펼쳐진다(대화 쪽 11판).
+      {
+        label: t('sidebar.notify.title'),
+        value: t(NOTIFY_LEVEL_KEY[notifyLevel]),
+        onSelect: () => {},
+        options: NOTIFY_LEVELS.map((level) => ({
+          label: t(NOTIFY_LEVEL_KEY[level]),
+          detail: t(NOTIFY_DETAIL_KEY[level]),
+          checked: notifyLevel === level,
+          onSelect: () => void getController().setChannelNotifyLevel(ch.id, level),
+        })),
+      },
       ],
       [
       { label: t('sidebar.menu.members'), onSelect: () => void openMembers(ch.id) },
@@ -1582,12 +1603,18 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
               {...props}
               tabIndex={-1}
               onClick={() => { if (props['aria-expanded']) onClick(); }}
-              className="flex flex-1 items-center"
+              className={`flex min-w-0 flex-1 items-center rounded-row ${props['aria-expanded'] ? 'ring-1 ring-state-active' : ''}`}
             >
               {ChannelButton}
             </div>
           )}
           items={menuItems}
+          header={(
+            <div className="truncate text-meta font-semibold text-fg-muted">
+              {ch.visibility === 'private' ? '🔒' : '#'} {ch.name}{isArchived && ` · ${t('sidebar.menu.archivedNote')}`}
+            </div>
+          )}
+          className="w-[252px]"
           placement="bottom"
           openOnContextMenu
         />
@@ -1771,7 +1798,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
         왜 레일이 아니라 여기인지는 `SidebarFind.tsx` 주석에 있다(레일 문서가 다섯째 칸을
         막았고, 찾기는 애초에 칸이 아니다).
       */}
-      <SidebarFind onOpenChannelDirectory={onOpenChannelDirectory} />
+      <SidebarFind onOpen={onOpenSearch} />
       {/*
         `aria-label` 이 붙었다. 이 화면에는 이제 `nav` 가 둘이다(레일의 `주 목록`) — 이름
         없는 랜드마크가 섞여 있으면 스크린리더의 랜드마크 목록에 "navigation" 이 두 개

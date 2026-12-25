@@ -17,7 +17,7 @@ import { sessionStore } from '../lib/session';
 import { getFileSaver, type SaveTarget } from '../lib/fileSaver';
 import { isSaveBusy, UNKNOWN_TOTAL_STEP, type AttachmentSaveState } from '../lib/attachmentSaveProgress';
 import { markBoot } from '../lib/bootTimings';
-import { lastChannelScope, lastChannelStorage, operatorAutoRegisteredStorage } from '../lib/prefs';
+import { lastChannelScope, lastChannelStorage, operatorAutoRegisteredStorage, recentPlacesStorage } from '../lib/prefs';
 import { silentNotifier, type NotificationTarget, type Notifier } from '../lib/notify';
 import { anyAppWindowFocused } from '../lib/appWindows';
 import { bodyRecipients, displayBody } from '../lib/mention';
@@ -852,6 +852,15 @@ export class Controller {
     if (this.lastChannelScope) lastChannelStorage.save(this.lastChannelScope, channelId);
   }
 
+  /** 최근 간 곳(⌘K 빈칸)에 적는다 — id 만. 뒤로·앞으로 이동은 새로 간 것이 아니라 적지 않는다. */
+  private rememberPlace(channelId: string, threadRootId?: string): void {
+    if (!this.lastChannelScope) return;
+    recentPlacesStorage.push(this.lastChannelScope, threadRootId ? { c: channelId, t: threadRootId } : { c: channelId });
+  }
+
+  /** 「다시 연결」 — 다음 재시도를 기다리지 않고 지금 붙는다. 이미 붙었거나 붙는 중이면 아무 일도 없다. */
+  reconnectNow(): void { this.ws?.reconnect?.(); }
+
   stop(): void {
     this.stopped = true;
     // 이 세션이 받아 둔 그림·링크 카드를 비운다(#1286 security n1, `lib/sessionEnd.ts`).
@@ -1059,8 +1068,10 @@ export class Controller {
     clearPlanOpenKeys();
     // 마지막 채널도 키체인과 같은 수명이다 — 계정이 떠난 뒤 *어디를 보고 있었나*만 남을 이유가 없다.
     // 한 계정만 떠나면 그 scope 만, 전체 로그아웃(`sessionStore.clear()`)이면 통째로 지운다.
-    if (accountId) { if (this.lastChannelScope) lastChannelStorage.remove(this.lastChannelScope); }
-    else if (accountId === undefined) lastChannelStorage.clear();
+    // 최근 간 곳도 같다.
+    if (accountId) {
+      if (this.lastChannelScope) { lastChannelStorage.remove(this.lastChannelScope); recentPlacesStorage.remove(this.lastChannelScope); }
+    } else if (accountId === undefined) { lastChannelStorage.clear(); recentPlacesStorage.clear(); }
     this.store.getState().reset();
   }
 
@@ -1754,6 +1765,8 @@ export class Controller {
       ...(opts.reveal === false ? {} : { channelRevealSeq: store.channelRevealSeq + 1 }),
     });
     this.rememberChannel(channelId);
+    // `reveal: false` 는 스레드로 가는 길에 채널을 옮긴 것이다 — 간 곳은 그 스레드 하나로 적힌다.
+    if (opts.reveal !== false) this.rememberPlace(channelId);
     // 투영된 system 메시지는 사용자가 그 채널을 보고 있지 않아도 WS로 들어와 maxSeq를 올린다.
     // 그 상태에서 증분 조회를 하면 backlog 전체가 건너뛰어져 채널이 거의 비어 보인다 —
     // 그래서 처음 여는 채널은 히스토리를 통째로 받는다(since=0 → 서버가 최신 N개를 준다).
@@ -1934,6 +1947,7 @@ export class Controller {
       else { try { await opening; } catch { /* 아래가 가른다 */ } }
     }
     this.store.getState().pushHistory({ channelId, threadRootId: rootId });
+    this.rememberPlace(channelId, rootId);
     this.store.getState().set({ threadRootId: rootId, threadFetch: null });
     let page;
     try {
@@ -4322,6 +4336,19 @@ export function isCredentialRejection(err: unknown): boolean {
 /** 복원 재시도 간격. 마지막 값에서 멈춰 그 간격으로 계속 시도한다. */
 const RESTORE_RETRY_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000, 60_000];
 
+/** 복원 재시도를 기다리는 커뮤니티의 「지금 시도」(엔트리 id 별). 붙거나 그만두면 빠진다. */
+const waitingRestores = new Map<string, () => void>();
+
+/**
+ * 끊긴 커뮤니티의 「다시 연결」(커뮤니티 메뉴). 기동 복원이 다음 차례를 기다리는 중이면 그것을 지금 돌리고,
+ * 세션이 있으면 소켓을 지금 다시 건다. 어느 쪽이든 원래 있던 재시도를 앞당길 뿐이라 두 번 붙지 않는다.
+ */
+export function reconnectCommunity(id: string): void {
+  const now = waitingRestores.get(id);
+  if (now) { now(); return; }
+  useCommunityRegistry.getState().entries.find((e) => e.id === id)?.controller?.reconnectNow();
+}
+
 export interface RestoreHandle {
   /** 복원을 그만둔다 — 재시도 타이머를 끄고, 붙은 컨트롤러를 끝내고, 엔트리를 뺀다. */
   cancel(): void;
@@ -4379,6 +4406,7 @@ export function restoreCommunitySession(opts: {
 
   const attempt = async (n: number): Promise<void> => {
     timer = null;
+    waitingRestores.delete(entry.id);
     if (!alive()) return;
     const controller = new Controller(
       opts.makeApi ? opts.makeApi() : new ApiClient(opts.baseUrl, opts.token),
@@ -4405,6 +4433,10 @@ export function restoreCommunitySession(opts: {
         return;
       }
       timer = setTimeout(() => { void attempt(n + 1); }, delays[Math.min(n, delays.length - 1)]);
+      waitingRestores.set(entry.id, () => {
+        if (timer) clearTimeout(timer);
+        void attempt(n + 1);
+      });
     }
   };
 
@@ -4414,6 +4446,7 @@ export function restoreCommunitySession(opts: {
       cancelled = true;
       if (timer) clearTimeout(timer);
       timer = null;
+      waitingRestores.delete(entry.id);
       current?.stop();
       current = null;
       drop();
@@ -4507,7 +4540,7 @@ export async function removeCommunity(id: string): Promise<{ empty: boolean }> {
   if (entry.accountId) await sessionStore.remove(entry.accountId);
   // 키체인에서 뺀 커뮤니티의 마지막 채널 기억도 지운다 — 같은 수명이다(`clearLocal`).
   const scope = lastChannelScope(entry.baseUrl, entry.accountId);
-  if (scope) lastChannelStorage.remove(scope);
+  if (scope) { lastChannelStorage.remove(scope); recentPlacesStorage.remove(scope); }
   if (registry.entries.length > 1) {
     useCommunityRegistry.getState().remove(id);
     return { empty: false };

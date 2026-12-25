@@ -58,6 +58,7 @@ const TERMINAL_WIDTH_KEY = 'harkroom.terminalWidth';
 const PREVIEW_WIDTH_KEY = 'harkroom.previewWidth';
 const LAST_WORKSPACE_URL_KEY = 'harkroom.lastWorkspaceUrl';
 const LAST_CHANNEL_KEY = 'harkroom.lastChannel';
+const RECENT_PLACES_KEY = 'harkroom.recentPlaces';
 const AUTO_REGISTERED_KEY = 'harkroom.operatorAutoRegistered';
 
 export const MIN_SIDEBAR_WIDTH = 200;
@@ -465,6 +466,52 @@ export const operatorAutoRegisteredStorage = {
 function communityKeyOf(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
 }
+
+/** 최근 간 곳 하나 — 채널이면 `c` 뿐이고, 스레드면 뿌리 글 id 가 `t` 에 같이 선다. */
+export interface RecentPlace { c: string; t?: string }
+
+/** 기억하는 최근 간 곳 수. 화면에는 이 중 지금 볼 수 있는 앞쪽 몇만 선다. */
+export const RECENT_PLACES_MAX = 12;
+
+/**
+ * 커뮤니티·계정마다 **최근 간 곳**(⌘K 를 빈칸으로 열었을 때의 목록). 새것이 앞이다.
+ *
+ * 담는 것은 **id 뿐**이다 — 이름·제목·본문은 그릴 때 스토어에서 읽는다. 기기에 글이 남지 않고, 이름이
+ * 바뀌거나 볼 수 없게 된 곳은 저절로 새 이름이 되거나 빠진다. 열쇠와 수명은 `lastChannelStorage` 와 같다.
+ */
+export const recentPlacesStorage = {
+  load(scope: string): RecentPlace[] {
+    try {
+      const list = (JSON.parse(localStorage.getItem(RECENT_PLACES_KEY) ?? '{}') as Record<string, unknown>)[scope];
+      if (!Array.isArray(list)) return [];
+      return list.flatMap((p: Partial<RecentPlace> | null): RecentPlace[] =>
+        !p || typeof p.c !== 'string' || !p.c ? []
+          : typeof p.t === 'string' && p.t ? [{ c: p.c, t: p.t }] : [{ c: p.c }]);
+    } catch {
+      return [];
+    }
+  },
+  push(scope: string, place: RecentPlace): void {
+    try {
+      const map = JSON.parse(localStorage.getItem(RECENT_PLACES_KEY) ?? '{}') as Record<string, RecentPlace[]>;
+      const rest = recentPlacesStorage.load(scope).filter((p) => p.c !== place.c || p.t !== place.t);
+      map[scope] = [place, ...rest].slice(0, RECENT_PLACES_MAX);
+      localStorage.setItem(RECENT_PLACES_KEY, JSON.stringify(map));
+    } catch { /* 저장 불가 환경 허용 */ }
+  },
+  remove(scope: string): void {
+    try {
+      const map = JSON.parse(localStorage.getItem(RECENT_PLACES_KEY) ?? '{}') as Record<string, unknown>;
+      if (!(scope in map)) return;
+      delete map[scope];
+      if (Object.keys(map).length === 0) localStorage.removeItem(RECENT_PLACES_KEY);
+      else localStorage.setItem(RECENT_PLACES_KEY, JSON.stringify(map));
+    } catch { /* noop */ }
+  },
+  clear(): void {
+    try { localStorage.removeItem(RECENT_PLACES_KEY); } catch { /* noop */ }
+  },
+};
 
 /** `lastChannelStorage` 의 열쇠. 계정 id 가 비면(옛 단일 세션 이관분) 기억하지 않는다. */
 export function lastChannelScope(baseUrl: string, accountId: string): string | null {

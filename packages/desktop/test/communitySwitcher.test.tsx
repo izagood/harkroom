@@ -69,7 +69,8 @@ function countingWs() {
  * 부르는지가 이 이슈의 결정 4 그 자체다.
  */
 const fakeController = (baseUrl: string) => ({
-  api: { baseUrl },
+  api: { baseUrl, inboxTodayOpen: vi.fn(async () => ({ items: [], truncated: false, counts: null, seenAt: null })) },
+  reconnectNow: vi.fn(),
   openChannel: vi.fn(), startDm: vi.fn(), logout: vi.fn(), stop: vi.fn(),
   createChannel: vi.fn(), updateChannel: vi.fn(), goBack: vi.fn(), goForward: vi.fn(),
   setChannelNotifyLevel: vi.fn(), toggleChannelStar: vi.fn(),
@@ -212,12 +213,12 @@ describe('커뮤니티 전환기 — 레일 하나 + 팝오버 (#165, 2026-09-30
     expect(within(pop).getByTestId(`community-tile-${a.id}`).textContent).toContain('a.example');
     // 상태를 색·점으로만 말하지 않는다.
     expect(within(pop).getByLabelText('a.example — 연결됨')).toBeTruthy();
-    expect(within(pop).getByLabelText('b.example — 연결 끊김')).toBeTruthy();
+    expect(within(pop).getByLabelText('b.example — 연결 안 됨')).toBeTruthy();
     expect(screen.getByTestId(`community-tile-${a.id}`).getAttribute('aria-current')).toBe('true');
     expect(screen.getByTestId(`community-tile-${b.id}`).getAttribute('aria-current')).toBeNull();
     // 단축키는 등록 순서를 따른다.
-    expect(screen.getByTestId(`community-tile-${a.id}`).textContent).toContain('⌥⌘1');
-    expect(screen.getByTestId(`community-tile-${b.id}`).textContent).toContain('⌥⌘2');
+    expect(screen.getByTestId(`community-tile-${a.id}`).textContent).toContain('지금 여기');
+    expect(screen.getByTestId(`community-tile-${b.id}`).getAttribute('aria-keyshortcuts')).toBe('Alt+Meta+2');
   });
 
   it('2b. 하나뿐이면 팝오버에 행 하나와 「커뮤니티 추가」 — 단축키 숫자는 없다', async () => {
@@ -416,11 +417,54 @@ describe('커뮤니티 전환기 — 레일 하나 + 팝오버 (#165, 2026-09-30
     expect(screen.getByTestId('rail-community-mark').getAttribute('aria-label'))
       .toBe('a.example — 연결됨, 다른 커뮤니티에 안 읽은 멘션·DM 3개');
 
+  });
+
+  it('6b. 다른 커뮤니티의 내 차례는 메뉴를 열 때 한 번 묻고 그 줄에 적는다 — 지금 커뮤니티는 묻지 않는다', async () => {
+    const { a, b } = await twoCommunities();
+    const ca = seed(a, 'me-a', true);
+    const cb = seed(b, 'me-b', true);
+    vi.mocked(cb.api.inboxTodayOpen).mockResolvedValue({ items: [{}, {}, {}], truncated: false, counts: null, seenAt: null } as never);
+    renderWorkspace();
+    expect(cb.api.inboxTodayOpen).not.toHaveBeenCalled();
+    const before = vi.mocked(ca.api.inboxTodayOpen).mock.calls.length;
+
     openSwitcher();
-    expect(screen.getByTestId(`community-count-${b.id}`).textContent).toBe('3');
-    // 지금 커뮤니티 행에는 수를 안 적는다.
-    expect(screen.queryByTestId(`community-count-${a.id}`)).toBeNull();
-    expect(screen.getByTestId(`community-tile-${b.id}`).getAttribute('aria-label')).toContain('안 읽은 멘션·DM 3개');
+    expect((await screen.findByTestId(`community-turns-${b.id}`)).textContent).toContain('내 차례 3');
+    expect(screen.getByTestId(`community-tile-${b.id}`).getAttribute('aria-label')).toContain('내 차례 3');
+    expect(cb.api.inboxTodayOpen).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(ca.api.inboxTodayOpen).mock.calls.length).toBe(before);
+    expect(screen.queryByTestId(`community-turns-${a.id}`)).toBeNull();
+  });
+
+  it('6c. 내 차례를 못 받으면 0 처럼 비우지 않고 모른다고 적고, 길이 없는 옛 서버(404)면 아무 말도 안 한다', async () => {
+    const { a, b } = await twoCommunities();
+    seed(a, 'me-a', true);
+    const cb = seed(b, 'me-b', true);
+    vi.mocked(cb.api.inboxTodayOpen).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce({ status: 404 });
+    renderWorkspace();
+    openSwitcher();
+    expect((await screen.findByTestId(`community-turns-${b.id}`)).textContent).toContain('내 차례 확인 안 됨');
+    fireEvent.click(screen.getByTestId('rail-community-mark'));
+    openSwitcher();
+    await waitFor(() => expect(cb.api.inboxTodayOpen).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId(`community-turns-${b.id}`)).toBeNull();
+  });
+
+  it('6d. 끊긴 줄의 [다시 연결]은 그 커뮤니티만 다시 붙인다 — 화면은 안 옮기고 메뉴도 안 닫힌다', async () => {
+    const { a, b } = await twoCommunities();
+    const ca = seed(a, 'me-a', true);
+    const cb = seed(b, 'me-b', false);
+    renderWorkspace();
+    openSwitcher();
+    expect(screen.queryByTestId(`community-reconnect-${a.id}`)).toBeNull();
+    const button = screen.getByTestId(`community-reconnect-${b.id}`);
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect((cb as unknown as { reconnectNow: unknown }).reconnectNow).toHaveBeenCalledTimes(1);
+    expect((ca as unknown as { reconnectNow: unknown }).reconnectNow).not.toHaveBeenCalled();
+    expect(button.textContent).toBe('연결하는 중');
+    expect(useCommunityRegistry.getState().activeId).toBe(a.id);
+    expect(cb.api.inboxTodayOpen).not.toHaveBeenCalled();
   });
 
   it('8. 끊긴 커뮤니티의 행에만 상태 표시가 붙고, 로그아웃 안내에 옛 문구가 없다', async () => {
@@ -434,7 +478,7 @@ describe('커뮤니티 전환기 — 레일 하나 + 팝오버 (#165, 2026-09-30
 
     openSwitcher();
     // "셋 중 하나가 끊겼다" 를 전역 하나로 뭉개지 않는다 — 끊긴 것에만 붙고, 글자로 적는다.
-    expect(screen.getByTestId(`community-offline-${b.id}`).textContent).toBe('연결 끊김');
+    expect(screen.getByTestId(`community-offline-${b.id}`).textContent).toBe('연결 안 됨');
     expect(screen.queryByTestId(`community-offline-${a.id}`)).toBeNull();
 
     cleanup();
