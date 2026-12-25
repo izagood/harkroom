@@ -7,6 +7,7 @@ import { Logo } from '../components/Logo';
 import { RecoveryKeyStep } from '../components/RecoveryKeyStep';
 import { ConnectUpdateBanner } from '../components/ConnectUpdateBanner';
 import { lastWorkspaceUrlStorage } from '../lib/prefs';
+import { serverAddressReason, type AddressReason } from '../lib/serverAddress';
 import { PASSWORD_MAX_LENGTH } from '@harkroom/shared';
 import { JoinWithInviteForm } from '../components/JoinWithInviteForm';
 import { ForgotPasswordGuide, ResetWithCodeForm } from '../components/PasswordReset';
@@ -63,10 +64,14 @@ export function ConnectScreen(props: ConnectScreenProps) {
   /** 저장된 커뮤니티가 있을 때 첫 실행 링크 셋(초대·관리자 만들기·호스티드)은 이 한 줄 뒤에 접혀 있다. */
   const [showNew, setShowNew] = useState(false);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const addressRef = useRef<HTMLInputElement>(null);
+  /** 로그인을 눌렀을 때 주소 칸이 못 쓰는 주소였던 까닭. 그 칸을 고치면 지운다. */
+  const [addressProblem, setAddressProblem] = useState<AddressReason | null>(null);
   /** 저장된 줄 하나를 고른다 — 주소·ID 를 채운다. 누른 것이면 비밀번호로 포커스를 옮긴다(방향키는 줄에 남긴다). */
   const pickSaved = (id: string, toPassword: boolean) => {
     const e = saved.find((x) => x.id === id);
-    if (!e) return;
+    if (!e || busy) return;
+    setAddressProblem(null);
     setPickedId(id); setBaseUrl(e.baseUrl); setLoginId(e.loginId ?? ''); setError(null);
     if (toPassword) passwordRef.current?.focus();
   };
@@ -251,10 +256,13 @@ export function ConnectScreen(props: ConnectScreenProps) {
   };
 
   const submit = async () => {
-    setBusy(true);
     setError(null);
+    const reason = serverAddressReason(baseUrl);
+    setAddressProblem(reason);
+    if (reason) { addressRef.current?.focus(); return; }
+    setBusy(true);
     try {
-      const api = new ApiClient(baseUrl);
+      const api = new ApiClient(baseUrl.trim());
       if (authMode === 'bootstrap') await api.bootstrap(loginId, handle, displayName || handle, password);
       // 계정 생성 라우트는 세션을 주지 않는다(`{ id }` 만) — 만든 자격증명으로 이어서
       // 로그인한다. 그래서 가입 성공이 곧 로그인 상태가 된다.
@@ -277,7 +285,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
     }
   };
 
-  const field = 'w-full rounded-row border border-border bg-field px-3 py-2 text-fg placeholder-fg-subtle';
+  const field = 'w-full rounded-row border border-border bg-field px-3 py-2 text-fg placeholder-fg-subtle read-only:bg-surface-sunken read-only:text-fg-muted';
   /**
    * 새 비밀번호를 **정하는** 자리(첫 관리자·호스팅 클레임)에서 서버 상한을 넘었는가. 칸에 maxLength 를
    * 걸면 붙여 넣은 값이 말없이 잘리므로 문구로 알리고 제출을 막는다. 로그인은 정해 둔 것을 대는 자리라 보지 않는다.
@@ -392,19 +400,19 @@ export function ConnectScreen(props: ConnectScreenProps) {
                   <p className="break-keep text-meta text-fg-subtle">{t('connect.create.readyNote')}</p>
                   <label className="block text-meta font-medium">
                     {t('connect.field.loginId')}
-                    <input className={field} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
+                    <input className={field} readOnly={busy} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
                   </label>
                   <label className="block text-meta font-medium">
                     {t('connect.field.handle')}
-                    <input className={field} value={handle} onChange={(e) => setHandle(e.target.value)} />
+                    <input className={field} readOnly={busy} value={handle} onChange={(e) => setHandle(e.target.value)} />
                   </label>
                   <label className="block text-meta font-medium">
                     {t('connect.field.displayName')}
-                    <input className={field} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+                    <input className={field} readOnly={busy} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
                   </label>
                   <label className="block text-meta font-medium">
                     {t('connect.field.password')}
-                    <input className={field} type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+                    <input className={field} readOnly={busy} type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
                   </label>
                 </>
               ) : (
@@ -425,6 +433,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                   {t('connect.field.gateUrl')}
                   <input
                     className={field}
+              readOnly={busy}
                     value={gateUrl}
                     onChange={(e) => setGateUrl(e.target.value)}
                     placeholder="https://gate.…"
@@ -439,17 +448,17 @@ export function ConnectScreen(props: ConnectScreenProps) {
               </div>
               <label className="block text-meta font-medium">
                 {t('connect.field.communityName')}
-                <input className={field} value={wsName} onChange={(e) => setWsName(e.target.value)} placeholder="my-team" />
+                <input className={field} readOnly={busy} value={wsName} onChange={(e) => setWsName(e.target.value)} placeholder="my-team" />
               </label>
               <label className="block text-meta font-medium">
                 {t('connect.field.inviteCode')}
-                <input className={field} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} />
+                <input className={field} readOnly={busy} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} />
               </label>
               {/* 이메일은 **복구 경로**다. 계정에는 이메일이 없으므로(설계상) 비밀번호를
                   잃었을 때 본인 확인에 쓸 것이 이것뿐이다. */}
               <label className="block text-meta font-medium">
                 {t('connect.field.email')}
-                <input className={field} type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+                <input className={field} readOnly={busy} type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
               </label>
             </>
           )
@@ -483,28 +492,42 @@ export function ConnectScreen(props: ConnectScreenProps) {
             ))}
           </div>
         )}
-        <label className="block text-meta font-medium">
-          {t('connect.field.serverUrl')}
-          <input className={field} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
-        </label>
+        <div>
+          <label className="block text-meta font-medium">
+            {t('connect.field.serverUrl')}
+            <input
+              ref={addressRef}
+              className={field}
+              readOnly={busy}
+              value={baseUrl}
+              onChange={(e) => { setBaseUrl(e.target.value); setAddressProblem(null); }}
+              aria-invalid={addressProblem !== null}
+              aria-describedby="connect-address-problem"
+            />
+          </label>
+          {/* 라벨 밖에 둔다 — 안에 두면 칸의 이름이 까닭까지 삼킨다. */}
+          <p id="connect-address-problem" role="alert" className={addressProblem ? 'mt-1 break-keep text-meta text-danger' : undefined}>
+            {addressProblem && <><span aria-hidden="true">✗ </span>{t(addressProblem === 'empty' ? 'connect.join.baseUrl.empty' : 'connect.address.scheme')}</>}
+          </p>
+        </div>
         {authMode === 'signin' ? (
           <label className="block text-meta font-medium">
             {t('connect.field.loginId')}
-            <input className={field} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
+            <input className={field} readOnly={busy} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
           </label>
         ) : (
           <>
             <label className="block text-meta font-medium">
               {t('connect.field.loginId')}
-              <input className={field} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
+              <input className={field} readOnly={busy} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
             </label>
             <label className="block text-meta font-medium">
               {t('connect.field.handle')}
-              <input className={field} value={handle} onChange={(e) => setHandle(e.target.value)} />
+              <input className={field} readOnly={busy} value={handle} onChange={(e) => setHandle(e.target.value)} />
             </label>
             <label className="block text-meta font-medium">
               {t('connect.field.displayName')}
-              <input className={field} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+              <input className={field} readOnly={busy} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
             </label>
           </>
         )}
@@ -515,7 +538,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
         <div className="relative">
           <label className="block text-meta font-medium">
             {t('connect.field.password')}
-            <input ref={passwordRef} className={field} type="password" value={password} onChange={(e) => setPassword(e.target.value)} data-testid="connect-password" />
+            <input ref={passwordRef} className={field} readOnly={busy} type="password" value={password} onChange={(e) => setPassword(e.target.value)} data-testid="connect-password" />
           </label>
           {authMode === 'signin' && (
             <button type="button" data-testid="connect-forgot" className="absolute right-0 top-0 text-meta font-normal text-accent hover:underline"

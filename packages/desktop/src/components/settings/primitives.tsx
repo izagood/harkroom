@@ -496,12 +496,14 @@ export function Segmented({ value, onChange, options, label, wrap = false }: {
  * 버튼 한 벌. **`danger` 를 따로 두는 것이 요점**이다 — 되돌릴 수 없는 조작이 보통 버튼과
  * 같게 생기면 사람이 그것을 구별할 수단이 색밖에 없고, 색은 테마에 따라 흐려진다.
  */
-export function Button({ children, onClick, variant = 'secondary', disabled, type = 'button', ariaLabel, ariaBusy, testId }: {
+export function Button({ children, onClick, variant = 'secondary', disabled, ariaDisabled, type = 'button', ariaLabel, ariaBusy, testId }: {
   children: ReactNode;
   onClick?(): void;
   /** `solid` 는 검정 채움 — 설정 10판의 주 버튼. 주황(`primary`)은 아직 안 옮긴 화면의 것이다. */
   variant?: 'primary' | 'solid' | 'secondary' | 'danger';
   disabled?: boolean;
+  /** 잠깐 잠글 때 — `disabled` 와 달리 키보드 포커스를 잃지 않는다. 누름을 무시하는 것은 `onClick` 의 몫이다. */
+  ariaDisabled?: boolean;
   type?: 'button' | 'submit';
   /**
    * 보이는 글자와 **접근성 이름을 가를 때만** 쓴다. 같은 글자의 버튼이 여러 개 서는
@@ -528,7 +530,8 @@ export function Button({ children, onClick, variant = 'secondary', disabled, typ
       onClick={onClick}
       aria-label={ariaLabel}
       aria-busy={ariaBusy || undefined}
-      className={`rounded-row px-3 py-1.5 text-body font-medium disabled:opacity-50 ${tone}`}
+      aria-disabled={ariaDisabled || undefined}
+      className={`rounded-row px-3 py-1.5 text-body font-medium disabled:opacity-50 aria-disabled:opacity-50 ${tone}`}
     >
       {children}
     </button>

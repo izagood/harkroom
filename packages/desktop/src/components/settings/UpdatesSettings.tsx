@@ -74,7 +74,12 @@ export function UpdatesSettings() {
       : <><Mark kind="ok">{t('settings.updates.latest')}</Mark>{` · ${t('settings.updates.checkedAt', { time })}`}</>;
   }
   // 실패는 실패라고 적는다. 원문을 붙여 사람이 원인을 직접 볼 수 있게 한다.
-  else if (status.kind === 'failed') { newVersion = <Mark kind="off">{t('settings.updates.failed')}</Mark>; failureLine = status.reason === 'notRestarted' ? t('update.notRestarted') : status.message; }
+  // 다시 시작되지 않은 것은 설치 **뒤**의 일이라 「설치하지 못했다」를 붙이지 않는다.
+  else if (status.kind === 'failed') {
+    const restart = status.reason === 'notRestarted';
+    newVersion = <Mark kind="off">{t(restart ? 'update.notRestarted' : status.during === 'install' ? 'settings.updates.installFailed' : 'settings.updates.checkFailed')}</Mark>;
+    if (!restart) failureLine = status.message;
+  }
   else newVersion = checking ? t('settings.updates.checking') : t('settings.updates.notChecked');
 
   return (

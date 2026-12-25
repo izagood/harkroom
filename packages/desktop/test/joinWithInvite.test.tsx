@@ -118,6 +118,32 @@ describe('초대 코드로 들어가기', () => {
     await waitFor(() => expect(calls.filter((c) => c.path === '/auth/register')).toHaveLength(2));
   });
 
+  it('https:// 없이 넣은 주소는 보내지 않고 그 칸에서 알려 준다', () => {
+    const calls = server(() => json({ id: 'u9' }, 201));
+    open();
+    fill();
+    const address = screen.getByLabelText('Community address');
+    fireEvent.change(address, { target: { value: 'community.example.com' } });
+    join();
+    expect(calls).toEqual([]);
+    expect(screen.getByText(/Enter the full address, starting with https:\/\//)).toBeTruthy();
+    expect(document.activeElement).toBe(address);
+  });
+
+  it('답을 기다리는 동안 칸을 잠그고, 거절되면 푼다', async () => {
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((r) => { answer = r; })));
+    open();
+    fill();
+    join();
+    const boxes = () => [...screen.getByTestId('join-form').querySelectorAll('input')];
+    expect(boxes()).toHaveLength(6);
+    expect(boxes().every((b) => b.readOnly)).toBe(true);
+    answer(reject('invalid_invite'));
+    await waitFor(() => expect(boxes().some((b) => b.readOnly)).toBe(false));
+    expect(document.activeElement).toBe(box('invite'));
+  });
+
   it('칸을 가리지 않는 실패는 버튼 위 한 줄로 말한다', async () => {
     server(() => reject('internal', 500));
     open();
@@ -136,7 +162,7 @@ describe('초대 코드로 들어가기', () => {
     const onConnected = open();
     fill();
     join();
-    expect(await screen.findByText('Your account was created. Press Join again to sign in. Could not reach the server')).toBeTruthy();
+    expect(await screen.findByText('Your account was created, but signing in failed. Could not reach the server. Press Join again to sign in.')).toBeTruthy();
     down = false;
     join();
     await waitFor(() => expect(onConnected).toHaveBeenCalled());
@@ -153,6 +179,9 @@ describe('joinFieldReason — 서버 조건과 같다', () => {
     ['displayName', '가'.repeat(64), undefined], ['displayName', '가'.repeat(65), 'connect.join.tooLong'],
     ['password', '1234567', 'connect.join.tooShort'], ['password', 'p'.repeat(128), undefined],
     ['password', 'p'.repeat(129), 'connect.join.tooLong'],
+    ['baseUrl', 'community.example.com', 'connect.address.scheme'], ['baseUrl', 'localhost:3400', 'connect.address.scheme'],
+    ['baseUrl', 'https://', 'connect.address.scheme'], ['baseUrl', ' ', 'connect.join.baseUrl.empty'],
+    ['baseUrl', 'http://localhost:3400', undefined], ['baseUrl', ' https://community.example.com/ ', undefined],
   ] as const)('%s %s', (id, value, key) => {
     expect(joinFieldReason(id, value)?.key).toBe(key);
   });

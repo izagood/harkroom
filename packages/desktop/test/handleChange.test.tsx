@@ -59,6 +59,19 @@ describe('#271 불리는 이름 바꾸기', () => {
     expect(setHandle).toHaveBeenCalledWith('fizzy');
   });
 
+  it('Esc 는 취소이고 포커스는 [바꾸기]로 돌아간다 — Enter 는 적용하지 않는다', () => {
+    const setHandle = mount();
+    typeNewHandle('fizzy');
+    const input = screen.getByPlaceholderText('새 이름');
+    input.focus();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(setHandle).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByPlaceholderText('새 이름')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '바꾸기' }));
+    expect(setHandle).not.toHaveBeenCalled();
+  });
+
   it('대문자는 **보내기 전에** 막는다 — 서버 400 을 받아 뭉개지 않는다', () => {
     const setHandle = mount();
     typeNewHandle('Fizzy');
