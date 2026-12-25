@@ -121,7 +121,7 @@ describe('OperatorStartupBanner', () => {
     const { rerender } = render(<OperatorStartupBanner onOpenSettings={open} />);
     expect(screen.getByTestId('operator-startup-reason').textContent).toBe(NODE_MISSING);
     fireEvent.click(screen.getByTestId('operator-startup-open-settings'));
-    expect(open).toHaveBeenCalledWith('this-operator');
+    expect(open).toHaveBeenCalledWith('operators');
     fireEvent.click(screen.getByTestId('operator-startup-dismiss'));
     expect(screen.queryByTestId('strip-operator-startup')).toBeNull();
     // 사유가 바뀌면 다시 선다.

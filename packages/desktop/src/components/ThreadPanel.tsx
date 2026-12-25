@@ -3,7 +3,6 @@ import { copyWithChipHrefsInList } from '../lib/chipCopy';
 import { GalleryScopeContext } from './Attachments';
 import { hideMyPressLinesUnderCards } from '../lib/cardPressLine';
 import type { GalleryScope } from '../lib/imageGallery';
-import { LaneViewSwitch } from './LaneViewSwitch';
 import { ThreadResults } from './ThreadResults';
 import { useLaneView } from '../lib/laneView';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
@@ -11,6 +10,8 @@ import { getController } from '../state/controller';
 import { useHighlightedId, useWindowView } from '../state/windowView';
 import { openWindow } from '../lib/windowActions';
 import { MessageItem } from './MessageItem';
+import { useThreadTitle } from '../lib/useThreadTitle';
+import { ThreadTitleLine } from './ThreadTitleLine';
 import { ProgressRow } from './ProgressRow';
 import { groupProgress } from '../lib/progressGroup';
 import { AgentExchange } from './AgentExchange';
@@ -20,19 +21,28 @@ import { laneBoundaryId } from '../lib/laneBoundary';
 import { foldLoopWakes } from '../lib/loopWake';
 import { credFoldKeyHiding, foldCredFailovers } from '../lib/credFailoverFold';
 import { LoopFoldRow } from './LoopFoldRow';
-import { ThreadStateBadge, UnknownThreadStateBadge } from './ThreadStateBadge';
 import { ThreadPlanButton } from './ThreadPlanButton';
+import { ThreadRunningLines } from './ThreadRunningLines';
+import { ChatGlyph } from './ui/glyphs';
+import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
+import { SIDE_WIDTH, ThreadSide, useThreadSide } from './ThreadSide';
 import { PlanAskBar } from './PlanRefChip';
 import { withAskLink } from '../lib/planRef';
 import { planTone, planUndisposedCount } from '../lib/threadPlan';
 import { threadState } from '../lib/threadState';
 import { WaitChainLine } from './WaitChain';
 import { waitChain } from '../lib/waitChain';
-import { ThreadParticipants } from './ThreadParticipants';
+import { ThreadParticipants, useThreadTerminals } from './ThreadParticipants';
+import { CHIP_LABEL, DETAIL_IN_MENU_BELOW, ThreadExceptions, ThreadHeader } from './ThreadHeader';
+import { awaitedAccount, headChip, headExceptions } from '../lib/threadHead';
+import { useElementWidth } from '../lib/useElementWidth';
+import { copyText } from '../lib/clipboard';
+import type { MenuItem } from './Menu';
+import { ActionButton } from './ui/ActionButton';
 import { DelegationChips } from './DelegationChips';
 import { threadDelegations } from '../lib/delegationDisplay';
-import { ThreadModelCollapsed, ThreadModelRow } from './ThreadModelRow';
-import { ThreadContinueButton, ThreadContinuationBands, useThreadContinuation } from './ThreadContinuation';
+import { ThreadModelRow } from './ThreadModelRow';
+import { ThreadContinueDialog, ThreadContinuationBands, useThreadContinuation } from './ThreadContinuation';
 import { useThreadCredentialRows } from './ThreadCredentialChips';
 import { Composer } from './Composer';
 import { PaneResizer } from './PaneResizer';
@@ -43,22 +53,25 @@ import { JumpToLatestPill } from './JumpToLatestPill';
 import { distanceFromBottom, isNearBottom } from '../lib/stickyBottom';
 import { appendedFromHere } from '../lib/ownSends';
 import type { SectionId } from './settings/sections';
-import type { AgentWakeView, MessageRow } from '@harkroom/shared';
+import { isPermissionCardMeta, messagePermalink, type AgentWakeView, type MessageRow } from '@harkroom/shared';
 import { useLocale, useT } from '../i18n/useT';
 import { stampLabel } from '../lib/day';
-import { hasLiveWork, isIdle, threadProgress, type ThreadTurn } from '../lib/threadProgress';
+import { isIdle, threadProgress, type ThreadTurn } from '../lib/threadProgress';
 import { useThreadRead, useThreadTurns } from '../lib/threadTurns';
 import { threadTitle, useAgentWakes } from '../lib/agentTurns';
-import { firstMyTurnMessageId, flattenWork, threadWorkItems, type WorkRow } from '../lib/threadWork';
+import { flattenWork, threadWorkItems, type WorkRow } from '../lib/threadWork';
 import { ThreadWorkDrawer } from './ThreadWorkDrawer';
 import { WorkCostSection } from './WorkCostSection';
 import { useWorkCost } from '../lib/useWorkCost';
-import { ThreadProgressStrip } from './ThreadProgressStrip';
+import { tokenLabel } from '../lib/workCost';
 
 // 빈 재료는 같은 배열을 돌려쓴다 — 그릴 때마다 새 배열이면 서랍의 줄을 매번 다시 고른다.
 const NO_WORK: WorkRow[] = [];
 const NO_TURNS: ThreadTurn[] = [];
 const NO_WAKES: AgentWakeView[] = [];
+
+/** 답글을 이만큼 기다려도 안 오면 「읽는 중」을 접는다. */
+const THREAD_LOADING_MAX_MS = 10_000;
 
 export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_CHANNEL_WIDTH }: {
   /** 멘션 이동(#279). 스레드의 멘션도 대화의 멘션과 같게 동작해야 한다. */
@@ -119,13 +132,17 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     : alsoDm
       ? { parts: t('thread.alsoSendToDm', { conversation: '\uE000' }).split('\uE000'), target: t('thread.alsoDmTarget') }
       : null;
-  // 접힌 `모델 · 모두 기본` 칩을 눌러 연 줄(결정 10). 스레드를 바꾸면 다시 접는다.
-  const [modelsOpen, setModelsOpen] = useState(false);
+  // 「상세」(모델·AI 연결·맡긴 일·실행). 스레드를 바꾸면 다시 접는다.
+  const [detailOpen, setDetailOpen] = useState(false);
   // 에이전트 표 패널(4명 이상) — 요약 칩과 아바타 `+N` 이 같이 연다.
   const [agentsPanelOpen, setAgentsPanelOpen] = useState(false);
-  // 계획판 버튼이 서 있는가·패널이 열렸는가 — 「최신 답글」 알약이 그 자리를 비킨다(W5).
-  const [planOpen, setPlanOpen] = useState(false);
-  useEffect(() => { setModelsOpen(false); setAgentsPanelOpen(false); }, [threadRootId]);
+  // 폭에 따라 머리 항목을 옮기고 옆 칸의 자리를 정하려고 재는 이 패널.
+  const [paneEl, setPaneEl] = useState<HTMLElement | null>(null);
+  const measured = useElementWidth(paneEl);
+  // 작업 목록(작업별 비용 포함)은 「상세」에서 연다 — 글 칸을 좁히므로 저절로 서지 않는다.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [continueOpen, setContinueOpen] = useState(false);
+  useEffect(() => { setDetailOpen(false); setAgentsPanelOpen(false); setDrawerOpen(false); setContinueOpen(false); }, [threadRootId]);
 
   /**
    * 패널 폭. 사이드바와 같은 모양으로 **바꿀 때마다 저장**한다 — 드래그가 끝날 때
@@ -188,6 +205,18 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const unfetchedEmpty = fetchHere !== null && replies === 0;
   const rootRow = thread.find((m) => m.id === threadRootId);
   const boundaryAt = offlineSince ?? (thread.length > 0 ? Date.parse(thread[thread.length - 1]!.createdAt) : null);
+  /*
+    아직 받는 중인가. 스토어에 따로 적힌 값이 없어 받은 것으로 안다: 머리 글이 없거나, 답글이 있다는데 하나도 안 왔다.
+    수가 틀릴 수 있으니(지워진 답글 등) 잠시 뒤에는 기다림을 접는다 — 뼈대가 영영 서 있지 않게.
+  */
+  const [waitedFor, setWaitedFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!threadRootId) return;
+    const timer = setTimeout(() => setWaitedFor(threadRootId), THREAD_LOADING_MAX_MS);
+    return () => { clearTimeout(timer); setWaitedFor(null); };
+  }, [threadRootId]);
+  const loading = replies === 0 && fetchHere === null && link === 'online' && waitedFor !== threadRootId
+    && (!rootRow || (rootRow.replyCount ?? 0) > 0);
   const retry = () => { void getCommunityController(communityId).retryThread(); };
 
   const state = useMemo(() => threadState({
@@ -274,20 +303,6 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   );
   // 첫 답 전(`checking`)에는 옛 판정(`legacyRunning`)으로 센다 — 띠가 늦게 서며 머리가 한 번 바뀌는 깜박임을 없앤다.
   const stripShown = !stale && !unfetchedEmpty && thread.length > 0 && agentInvolved;
-  const stripIdle = isIdle(progress);
-  // 서랍을 열어 둘지는 이 기기의 선택이다. 띠가 비면(일이 없으면) 서랍은 스스로 물러난다 — 선택은 그대로 남는다.
-  const [drawerOpen, setDrawer] = useState(() => paneStorage.loadWorkDrawerOpen());
-  /*
-    「오늘 끝」만 남은 스레드에서도 서랍은 물러난다 — 볼 일이 없는데 글 칸을 좁히지 않는다. 다만 그 상태에서 사람이
-    여닫이를 눌러 직접 연 것은 그대로 둔다(이 스레드를 보는 동안만 — 기기의 선택과 따로 든다).
-  */
-  /*
-    `peek` 는 기기의 선택이 「열림」인 채 물러나 있던 서랍을 잠깐 연 것이다 — 다시 닫아도 기기의 선택은 그대로다(다음 스레드에서
-    일이 돌면 서랍은 전처럼 선다). `own` 은 그 열기가 기기의 선택까지 바꾼 것이라, 닫으면 선택도 같이 닫힌다.
-  */
-  const [drawerHeld, setDrawerHeld] = useState<false | 'peek' | 'own'>(false);
-  useEffect(() => { setDrawerHeld(false); }, [threadRootId]);
-  const liveWork = hasLiveWork(progress);
   /*
     작업별 비용(V9b). 끝난 작업까지 읽는 길은 위 작업 읽기와 따로 두고 되풀이하지 않는다 — 스레드를 열 때·서랍이 설 때·
     도는 턴이 줄었을 때만 읽는다(`useWorkCost`). 에이전트가 낀 적 없는 스레드는 묻지 않는다.
@@ -296,27 +311,27 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     async (root: string): Promise<unknown> => getCommunityController(communityId).api.threadWorkAll(root),
     [communityId],
   );
-  const [drawerUp, setDrawerUp] = useState(false);
-  const costRead = useWorkCost(canAsk && agentInvolved ? askCost : null, threadRootId ?? '', drawerUp, turns.kind === 'known' ? turns.turns.length : null);
-  // 비용 기록이 있으면 일이 다 끝난 스레드에도 서랍을 남긴다 — 끝난 일의 비용을 볼 길이 그것뿐이다.
-  const hasCost = costRead.kind === 'known' && costRead.value.total !== null;
-  const drawerShown = drawerOpen && (!stripIdle || hasCost) && (liveWork || drawerHeld !== false);
-  useEffect(() => { setDrawerUp(stripShown && drawerShown); }, [stripShown, drawerShown]);
-  const setDrawerOpen = useCallback((open: boolean) => {
-    if (!liveWork && drawerOpen && (open || drawerHeld === 'peek')) {
-      setDrawerHeld(open ? 'peek' : false);
-      return;
-    }
-    setDrawer(open);
-    setDrawerHeld(open && !liveWork ? 'own' : false);
-    paneStorage.saveWorkDrawerOpen(open);
-  }, [liveWork, drawerOpen, drawerHeld]);
+  const drawerShown = stripShown && drawerOpen;
+  const costRead = useWorkCost(canAsk && agentInvolved ? askCost : null, threadRootId ?? '', drawerShown, turns.kind === 'known' ? turns.turns.length : null);
   // 누른 창이 간다(`WindowView.openMessage`) — 새 창의 칩이 메인을 옮기지 않는다.
   const openWorkMessage = useCallback(
     (id: string) => { void view.openMessage(id).catch(() => {}); },
     [view],
   );
-  const myTurnMessageId = firstMyTurnMessageId(workItems);
+  const exceptions = headExceptions(progress, workItems, (id) => isPermissionCardMeta(thread.find((m) => m.id === id)?.meta ?? {}));
+  const terminals = useThreadTerminals(thread);
+  // 이 스레드에 올라온 가장 최근 미리보기 — 옆 칸의 「미리보기」 탭과 ⋯ 메뉴가 연다.
+  const latestPreview = useMemo(() => {
+    for (let i = thread.length - 1; i >= 0; i -= 1) {
+      const found = thread[i]!.attachments?.findLast((a) => a.artifact);
+      if (found) return found;
+    }
+    return null;
+  }, [thread]);
+  const side = useThreadSide({ rootId: threadRootId ?? '', progress: planProgress, paneWidth: measured, terminals, latestPreview });
+  const covered = side.active !== null && !side.docked;
+  const headWidth = measured === null ? null : measured - (side.active !== null && side.docked ? SIDE_WIDTH : 0);
+  const staleModels = useActiveStore((s) => (threadRootId ? s.threadAgentModels[threadRootId] : undefined))?.filter((m) => m.stale).length ?? 0;
 
   /**
    * 대기 사슬(Task 7). 상태 배지가 "무엇인가"를 말한다면 이 줄은 **"왜"** 를 말한다 —
@@ -580,7 +595,73 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   // 스레드 패널에서 연 그림은 이 스레드(루트+답글)의 그림을 넘긴다(그림 넘겨 보기 사양 1).
   const gallery = useMemo<GalleryScope | null>(() => (threadRootId ? { kind: 'thread', rootId: threadRootId } : null), [threadRootId]);
 
+  const threadTitleNow = useThreadTitle(activeChannelId, threadRootId, 120);
+
   if (!threadRootId) return null;
+
+  /** 계획 단계를 묻는 중이면 그 단계 링크를 붙인다 — 지금 보내는 글도, 예약하는 글도 같다. */
+  const askBody = (typed: string): string => {
+    if (!planAsk) return typed;
+    const stepTitle = useActiveStore.getState().threadPlans[threadRootId]?.doc.steps.find((x) => x.id === planAsk.stepId)?.title ?? '';
+    return withAskLink(typed, threadRootId, planAsk.stepId, stepTitle);
+  };
+
+  // 받는 중에는 상태를 말하지 않는다 — 머리 글만 보고 「끝남」이라 하면 틀린 말이 된다.
+  const chipState = loading ? null : headChip({ progress: stripShown ? progress : null, state, unsure: stale, unfetched: unfetchedEmpty,
+    planBlocked: planProgress?.blocked ?? 0, noReplies: replies === 0 });
+  const awaitedHandle = chipState === 'waiting' && stripShown ? accounts[awaitedAccount(workItems) ?? '']?.handle : undefined;
+  const place = [
+    alsoChannel ? `# ${alsoChannel.name}` : alsoDm ? t('thread.alsoDmTarget') : null,
+    unfetchedEmpty ? null : t('thread.head.count', { count: thread.length }),
+  ].filter(Boolean).join(' · ');
+  const copyLink = async () => {
+    const url = messagePermalink(threadRootId);
+    // 이 패널이 그려진 창의 클립보드로 쓴다(`lib/clipboard`). 실패하면 링크 글자를 알림에 실어 손으로 옮길 길을 남긴다.
+    if (await copyText(url, null, paneEl?.ownerDocument.defaultView ?? undefined) !== 'copied') {
+      useActiveStore.getState().pushNotice(t('message.copyLinkFailed', { link: url }));
+    }
+  };
+  const oneTerminal = terminals.length === 1 ? terminals[0]! : null;
+  const openTerminals = terminals.filter((x) => !x.blocked);
+  const menu: MenuItem[] = [
+    ...(terminals.length > 0 ? [{
+      label: t('thread.menu.terminal'),
+      separatorBefore: true,
+      disabled: openTerminals.length === 0,
+      detail: openTerminals.length === 0 ? t('agents.lane.terminalBlocked') : undefined,
+      onSelect: () => oneTerminal?.open(),
+      options: openTerminals.length > 0 && !oneTerminal
+        ? openTerminals.map((x) => ({ label: `@${x.handle}`, checked: x.current, onSelect: x.open }))
+        : undefined,
+    }] : []),
+    ...(latestPreview ? [{ label: t('thread.menu.preview'), separatorBefore: terminals.length === 0, onSelect: () => side.select('preview') }] : []),
+    // 이어 가기(C8) — 옛 서버(라우트 없음)면 없다. 이미 앞 스레드가 있어도 이 스레드에서 다시 이어 갈 수 있다.
+    ...(continuation.supported && activeChannelId
+      ? [{ label: t('thread.menu.continue'), separatorBefore: true, onSelect: () => setContinueOpen(true) }] : []),
+    // 새 창으로 떼어 낸다 — **옮긴다**(W1): 창이 열리면 이 패널은 닫는다. 초안은 키가 `thread:<뿌리>` 라 따라간다.
+    ...(!fill && activeChannelId ? [{
+      label: t('window.openThread'),
+      separatorBefore: !continuation.supported,
+      onSelect: () => {
+        const opened = openWindow({ kind: 'thread', channelId: activeChannelId, rootId: threadRootId });
+        if (opened.kind === 'opened' || opened.kind === 'focused') view.closeThread();
+      },
+    }] : []),
+    { label: t('thread.menu.copyLink'), separatorBefore: fill && !continuation.supported, onSelect: () => { void copyLink(); } },
+  ];
+  const costTotal = costRead.kind === 'known' ? costRead.value.total : null;
+  const runFacts = stripShown ? [
+    progress.running === null ? t('thread.progress.runningUnknown') : progress.running > 0 ? t('thread.progress.running', { n: progress.running }) : null,
+    progress.waitingUnknown ? t('thread.progress.waitingUnknown') : progress.waiting > 0 ? t('thread.progress.waiting', { n: progress.waiting }) : null,
+    progress.doneToday > 0 ? t('thread.progress.doneToday', { n: progress.doneToday }) : null,
+    isIdle(progress) ? t('thread.progress.idle') : null,
+    // 빈 스레드는 「언제 끝났는지」를 함께 말한다 — 완료 보고가 없던 스레드는 마지막 답의 시각으로 대신한다.
+    !isIdle(progress) ? null
+      : progress.lastDoneAt != null ? t('thread.progress.lastDone', { time: stampLabel(progress.lastDoneAt, locale) })
+        : progress.lastReplyAt != null ? t('thread.progress.lastReply', { time: stampLabel(progress.lastReplyAt, locale) }) : null,
+    costTotal ? t('thread.detail.turns', { count: costTotal.turns }) : null,
+    costTotal ? t('thread.detail.tokens', { value: tokenLabel(costTotal.weighted, locale) }) : null,
+  ].filter((x): x is string => x !== null) : [];
 
   // 옛/새 경계 줄은 한 번만 — 목록을 그리는 동안 처음 표지 글이 든 자리에서 켠다(아래 map).
   let boundaryDrawn = false;
@@ -607,7 +688,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       /* `ChannelPane` 과 같은 이유로 붙은 손잡이다(그 파일의 주석) — 인박스가 자리가 되면서
          한 줄의 형제가 셋이 되었고, 그 순서를 재는 회귀선이 생겼다. */
       data-testid="thread-pane"
-      className={`@container relative flex flex-col bg-surface-raised ${fill ? 'min-h-0 min-w-0 flex-1' : 'border-l border-border'}`}
+      ref={setPaneEl}
+      className={`relative flex bg-surface-raised ${fill ? 'min-h-0 min-w-0 flex-1' : 'border-l border-border'}`}
       /* 상한은 `paneMaxWidth` 가 적는다(그 함수의 주석) — 터미널과 **같은 결함**을 여기서도
          막는다: 넓은 창에서 고른 폭이 좁은 창에서 그대로 서면 대화가 폭 0 으로 밀린다. */
       style={fill ? undefined : { width: paneWidth, minWidth: paneMin, maxWidth: paneMaxWidth(paneMin, paneReserve) }}
@@ -621,77 +703,69 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         minRoomLeft={paneReserve}
         onWidth={onPaneWidth}
       />}
-      <header className="flex items-center border-b border-border px-4 py-2">
-        <span className="font-semibold">{t('thread.title')}</span>
-        {/* `null` 은 '아직 아무 말도 못 봤다' — 그때는 배지를 그리지 않는다(`threadState`). */}
-        {/* 끊긴 동안(경계 줄이 서는 동안)의 「끝남」은 「모름」이다(designer s1) — `done` 은 '남은 일이 없다'는
-            주장이라 최신 줄을 봐야만 할 수 있고, 경계 줄은 「이 아래는 모른다」고 말한다. 둘이 반대 말을 하면
-            안 된다. 나머지 상태는 그대로다 — 받아 둔 줄 안에 근거(미답 카드·실패 줄)가 보이고, running 은
-            '마지막으로 알던 사실'을 유지하는 규약이다. */}
-        {/* 띠가 서면 배지는 물러난다(R2, 시안 D2) — 상태는 머리 아래 띠가 칸마다 말한다. */}
-        {!stripShown && (unfetchedEmpty || (stale && state === 'done')
-          ? <UnknownThreadStateBadge className="ml-2" />
-          : state && <ThreadStateBadge state={state} className="ml-2" />)}
-        {/* 참여자 줄과 터미널 선택자는 **헤더**다 — 세션이 (에이전트, 스레드)당 하나이므로
-            문이 달릴 자리가 여기다(규칙 06). */}
-        <div className="ml-auto flex items-center gap-2">
-          <LaneViewSwitch withResults />
-          <ThreadModelCollapsed rootId={threadRootId} expanded={modelsOpen} onToggle={() => setModelsOpen((v) => !v)}
-            credentialPinned={(credentials.rows ?? []).length > 0} />
-          <ThreadParticipants messages={thread} live={live} onMore={() => { setModelsOpen(true); setAgentsPanelOpen(true); }} />
-        </div>
-        {/* 이어 가기(C8) — 어느 스레드에나 같은 규칙. 옛 서버(라우트 없음)면 그리지 않는다. 이미 앞 스레드가 있어도 이 스레드에서 다시 이어 갈 수 있다. */}
-        {continuation.supported && activeChannelId && (
-          <ThreadContinueButton channelId={activeChannelId} rootId={threadRootId} onDone={() => { void continuation.reload(); }} />
-        )}
-        {/* ⧉ 새 창으로 떼어 낸다(판 3 주 진입점, × 왼쪽). **옮긴다**(W1): 창이 열리면 이 패널은 닫는다 —
-            그래야 패널에서 바로 다른 스레드를 연다. 초안은 키가 `thread:<뿌리>` 라 창으로 따라간다(③). */}
-        {!fill && activeChannelId && (
-          <button
-            data-testid="thread-pop-out"
-            className="ml-2 rounded-row px-2 text-fg-subtle hover:bg-surface-sunken"
-            title={t('window.openThread')}
-            aria-label={t('window.openThread')}
-            onClick={() => {
-              const r = openWindow({ kind: 'thread', channelId: activeChannelId, rootId: threadRootId });
-              if (r.kind === 'opened' || r.kind === 'focused') view.closeThread();
-            }}
-          >
-            ⧉
-          </button>
-        )}
-        <button className="ml-2 rounded-row px-2 text-fg-subtle hover:bg-surface-sunken"
-          onClick={() => view.closeThread()}>
-          ×
-        </button>
-      </header>
+      {/* 대화 칸. 옆 칸이 덮는 동안에도 **마운트한 채** 감춘다 — 내리면 스크롤 자리와 쓰던 답글의 선택을 잃는다.
+          `inert` 라 감춘 동안 포커스를 받지 않는다. */}
+      <div data-testid="thread-body" inert={covered} aria-hidden={covered || undefined}
+        className={`@container flex min-h-0 min-w-0 flex-1 flex-col ${covered ? 'invisible' : ''}`}>
+      <ThreadHeader
+        title={<ThreadTitleLine channelId={activeChannelId} rootId={threadRootId} />}
+        chip={chipState && {
+          state: chipState,
+          label: awaitedHandle ? t('thread.chip.awaiting', { handle: awaitedHandle }) : t(CHIP_LABEL[chipState]),
+        }}
+        place={place}
+        faces={<ThreadParticipants messages={thread} live={live} onMore={() => { setDetailOpen(true); setAgentsPanelOpen(true); }} />}
+        detail={{ open: detailOpen, onToggle: () => setDetailOpen((v) => !v) }}
+        detailInMenu={headWidth !== null && headWidth <= DETAIL_IN_MENU_BELOW}
+        // 루트 행에 `planProgress` 가 있을 때만 선다 — 옛 서버·계획 없는 스레드는 아무것도 그리지 않는다.
+        plan={<ThreadPlanButton panel={side.plan} visible={side.active === 'plan'} onToggle={side.togglePlan} />}
+        menu={menu}
+        onClose={() => view.closeThread()}
+      />
+      {activeChannelId && (
+        <ThreadContinueDialog channelId={activeChannelId} rootId={threadRootId} open={continueOpen} onOpenChange={setContinueOpen}
+          onDone={() => { void continuation.reload(); }} />
+      )}
       {/* 이어 가기 띠(C8) — 머리 바로 아래, 진행 띠보다 위: 「어디서 왔나」는 상태보다 먼저 읽힌다.
           앞 스레드가 있으면 「이어 옴」(+ 이음 풀기), 이어 간 스레드가 있으면 「다음 스레드로 이어짐」. 제목은 받아 둔 머리 글에서만 뽑는다. */}
       <ThreadContinuationBands rootId={threadRootId} view={continuation.view} titleOf={continuationTitleOf} openedAtOf={continuationOpenedAtOf}
         onChanged={() => { void continuation.reload(); }} />
       {stripShown && (
-        <ThreadProgressStrip
-          progress={progress}
-          plan={planShown && planProgress ? { done: planProgress.done, total: planProgress.total, undisposed: planUndisposedCount(planProgress) } : null}
-          onMyTurn={myTurnMessageId ? () => openWorkMessage(myTurnMessageId) : undefined}
-          drawer={{ open: drawerShown, onToggle: () => setDrawerOpen(!drawerShown), whenIdle: hasCost }}
+        <ThreadExceptions
+          value={exceptions}
+          stale={staleModels}
+          planUndisposed={planShown && planProgress ? planUndisposedCount(planProgress) : 0}
+          onGo={exceptions.firstMessageId ? () => openWorkMessage(exceptions.firstMessageId!) : undefined}
+          onDetail={() => setDetailOpen(true)}
+          onPlan={() => side.select('plan')}
+          onBlocked={exceptions.blockedInPlan && side.canOpen.plan ? () => side.select('plan') : undefined}
         />
       )}
-      {/* 「맡긴 일」 칩 줄(위임 재설계 v1 P6) — 머리 바로 아래. 위임이 없으면 줄이 없다. */}
-      <DelegationChips
-        rootId={threadRootId}
-        summaries={delegationSummaries}
-        onOpenMessage={(id) => { void view.openMessage(id).catch(() => {}); }}
-      />
-      {/* 사슬은 헤더 **바로 아래**다 — "무엇을 기다리는가"는 대화를 읽기 전에 알아야 한다. */}
-      {/* 모델 줄은 사슬보다 **위**다 — 이 스레드가 어떤 비용으로 도는지가 기다림보다 먼저 정해진다. */}
-      {activeChannelId && (
-        <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded={modelsOpen}
-          credentials={credentials.rows} onCredentialChanged={credentials.reload}
-          panelOpen={agentsPanelOpen} onPanelOpenChange={setAgentsPanelOpen} />
+      {detailOpen && (
+        <section data-testid="thread-detail" aria-label={t('thread.detail.title')} className="border-b border-border bg-surface-sunken py-1 text-sub">
+          {activeChannelId && (
+            <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded
+              credentials={credentials.rows} onCredentialChanged={credentials.reload}
+              panelOpen={agentsPanelOpen} onPanelOpenChange={setAgentsPanelOpen} />
+          )}
+          {/* 「맡긴 일」 칩 줄(위임 재설계 v1 P6). 위임이 없으면 줄이 없다. */}
+          <DelegationChips rootId={threadRootId} summaries={delegationSummaries} onOpenMessage={openWorkMessage} />
+          <div data-testid="thread-detail-run" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-5 py-1.5">
+            <span className="text-fg-muted">{t('thread.detail.run')}</span>
+            <span className="text-fg">{runFacts.length > 0 ? runFacts.join(' · ') : t('thread.detail.noRun')}</span>
+            {stripShown && (
+              // 작업 목록은 글 칸 옆에 서므로 좁은 칸에는 없다.
+              <span className="ml-auto hidden @[700px]:flex">
+                <ActionButton size="sm" variant="quiet" data-testid="thread-work-toggle" aria-expanded={drawerShown} onClick={() => setDrawerOpen(!drawerShown)}>
+                  {t(drawerShown ? 'thread.work.close' : 'thread.work.open')}
+                </ActionButton>
+              </span>
+            )}
+          </div>
+        </section>
       )}
-      {/* 띠가 서는 동안 「…의 답을 기다린다」 줄은 뺀다 — 같은 사실을 띠의 내 차례·기다림 칸이 말하고, 누구를 기다리는지는
-          서랍의 줄이 말한다. 교착만은 남긴다: 사람만 풀 수 있고 띠에는 그 칸이 없다. */}
+      {/* 사슬은 머리 바로 아래다 — "무엇을 기다리는가"는 대화를 읽기 전에 알아야 한다. 에이전트가 낀 스레드에서는 상태 칩이
+          말하므로 교착만 남긴다: 사람만 풀 수 있고 다른 자리에는 그 사실이 없다. */}
       {(!stripShown || chain.end === 'deadlock') && <WaitChainLine chain={chain} />}
       {/* 글 목록과 작업 서랍이 나란히 선다(R2-b). 서랍은 넓은 폭에서만 보인다 — 좁으면 이 줄은 글 목록 하나다. */}
       <div className="flex min-h-0 flex-1">
@@ -713,6 +787,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         onCopy={copyWithChipHrefsInList}
         className="flex-1 overflow-y-auto py-2"
       >
+        {/* 글과 답글 칸은 960px 까지만 — 넓은 창에서 한 줄이 끝없이 길어지지 않게 가운데에 세운다(시안 6판). */}
+        <div className="mx-auto w-full max-w-[960px]">
         {/* 채널과 **같은 함수**로 접는다 — 두 곳이 다른 판정을 쓰면 같은 대화가 자리마다
             다르게 보인다(`lib/progressGroup`·`lib/agentExchange`). 순서도 채널과 같아야 한다:
             진행을 먼저 접고 그 위에 주고받기를 접는다. */}
@@ -778,8 +854,12 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         })}
         {/* 답글이 하나도 없는 스레드 — 머리 하나만 서 있으면 "열렸다"가 아니라 "빈 화면"으로
             읽힌다. 머리는 목록에 포함되므로 길이 1 이 곧 '답글 없음'이다. */}
-        {thread.length <= 1 && !unfetchedEmpty && (
-          <p data-testid="thread-empty" className="px-4 py-2 text-meta text-fg-subtle">{t('thread.empty')}</p>
+        {loading && <div className="px-5 py-3"><LoadingState testId="thread-loading" label={t('thread.loading')} shape="messages" /></div>}
+        {thread.length <= 1 && !unfetchedEmpty && !loading && (
+          <EmptyState testId="thread-empty" icon={<ChatGlyph />} title={t('thread.empty')} detail={t('thread.empty.detail')} />
+        )}
+        {stripShown && (
+          <ThreadRunningLines items={workItems} onDetail={(id) => openTerminals.find((x) => x.id === id)?.open ?? null} />
         )}
         {/* ② 받아 둔 답글의 끝. 그 아래는 비어 있는 것이 아니라 **모른다.** */}
         {replies > 0 && stale && fetchHere !== 'noResponse' && (
@@ -801,13 +881,17 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           </div>
         )}
         {/* ⑥ 소켓은 붙어 있는데 이 조회만 답이 없다 — 앱 띠 없이 이 패널 안에서만 말한다. */}
-        {fetchHere === 'noResponse' && (
+        {fetchHere === 'noResponse' && replies === 0 && (
+          <ErrorState testId="thread-no-response" title={t('thread.noResponse')} detail={t('thread.noResponse.safe')}
+            action={<ActionButton size="sm" data-testid="thread-retry" onClick={retry}>{t('thread.noResponse.retry')}</ActionButton>} />
+        )}
+        {fetchHere === 'noResponse' && replies > 0 && (
           <div data-testid="thread-no-response" role="alert"
             className="mx-4 my-2 flex items-center gap-2 rounded-row border border-border px-3 py-2 text-meta text-fg-muted">
             {/* 둘째 줄이 원인을 말한다(designer n1) — 없으면 끊김(④)과 구분되지 않는다. 받아 둔 답글이 있으면
                 못 불러온 것은 「새」 답글이다(n5). */}
             <span className="flex-1">
-              <span className="block text-fg">{t(replies > 0 ? 'thread.noResponse.titleHeld' : 'thread.noResponse')}</span>
+              <span className="block text-fg">{t('thread.noResponse.titleHeld')}</span>
               <span className="block">{t('thread.noResponse.detail')}</span>
             </span>
             {/* 앱 띠의 [다시]와 같은 동작이니 같은 모양이다(designer n2). */}
@@ -820,16 +904,10 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         {/* 바닥 표식. 관찰자 보정이 지켜보는 대상이라 회귀선이 집을 손잡이가 필요하다
             (채널의 `channel-bottom` 과 같다). */}
         <div ref={bottomRef} data-testid="thread-bottom" />
+        </div>
       </div>
-      {/* 계획판 버튼(W5). 루트 행에 `planProgress` 가 있을 때만 선다 — 옛 서버·계획 없는 스레드는 아무것도 그리지 않는다. */}
-      <ThreadPlanButton
-        rootId={threadRootId}
-        progress={planProgress}
-        onOpenChange={setPlanOpen}
-      />
       {(jumpVisible || tailMissing) && (
         <JumpToLatestPill
-          placement={planShown ? (planOpen ? 'besidePlan' : 'abovePlan') : 'corner'}
           testId="thread-jump-to-latest"
           label={t('thread.jumpLatest')}
           newLabel={(count) => t('thread.jumpLatest.new', { count })}
@@ -841,7 +919,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         />
       )}
       </div>
-      {stripShown && drawerShown && (
+      {drawerShown && (
         <ThreadWorkDrawer
           items={workItems}
           work={workRead.kind === 'off' ? 'off' : workRead.kind === 'unknown' ? 'unknown' : 'ok'}
@@ -867,14 +945,21 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         />
       )}
       <div className="border-t border-border p-3">
+        <div className="mx-auto w-full max-w-[960px]">
         <PlanAskBar rootId={threadRootId} />
         <Composer
           scopeKey={`thread:${threadRootId}`}
           focusRequest={planAsk?.focus}
           // 스레드도 그 채널 안이다 — 채널이 부르는 에이전트는 스레드 답글에서도 불린다(#173).
-          // `channelId` 가 아니라 이쪽으로 넘기는 이유는 Composer 의 prop 주석에 있다:
-          // 예약 표면은 스레드 뿌리를 못 실어서 답글을 채널 본문으로 내보낸다.
           autoMentionChannelId={activeChannelId ?? undefined}
+          // 답글 예약(시안 6판). 채널만 넘기면 예약한 답글이 채널 본문으로 나간다 — 뿌리를 늘 함께 넘긴다.
+          channelId={activeChannelId ?? undefined}
+          reply={{
+            threadRootId,
+            title: threadTitleNow?.text ?? null,
+            bodyFor: (typed) => askBody(typed),
+            onScheduled: () => { setAlsoInChannel(false); if (planAsk) getController().clearPlanAsk(threadRootId); },
+          }}
           placeholder={planAsk ? t('plan.ask.hint') : t('chat.replyPlaceholder')}
           // 이 체크박스를 켜면 말이 채널에도 나간다 — 보내는 글에 딸린 선택이라 입력 상자 안 본문 아래·동작줄 위에 둔다(입력창 개편 P3 시안).
           // 읽고 정하는 자리라 본문단이다(앱 기본값 13px 이라 크기를 안 적는다).
@@ -911,15 +996,17 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           onSend={(typed, attachmentIds, agentModels) => {
             // 단계에 대해 묻는 중이면 링크를 붙여 보낸다. 실패하면 초안처럼 띠도 남는다.
             const ask = planAsk;
-            const stepTitle = ask && threadRootId ? useActiveStore.getState().threadPlans[threadRootId]?.doc.steps.find((x) => x.id === ask.stepId)?.title ?? '' : '';
-            const body = ask && threadRootId ? withAskLink(typed, threadRootId, ask.stepId, stepTitle) : typed;
+            const body = askBody(typed);
             return Promise.resolve(            (agentModels?.length
               ? getCommunityController(communityId).reply(body, attachmentIds, activeChannelId ?? undefined, threadRootId, alsoInChannel, agentModels)
               : getCommunityController(communityId).reply(body, attachmentIds, activeChannelId ?? undefined, threadRootId, alsoInChannel))
             ).then((res) => { if (ask && threadRootId) getController().clearPlanAsk(threadRootId); return res; });
           }}
         />
+        </div>
       </div>
+      </div>
+      <ThreadSide side={side} />
     </section>
     </GalleryScopeContext.Provider>
   );

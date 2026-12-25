@@ -144,13 +144,7 @@ async fn codex_pool_line_is_listed_and_pickable_on_the_line_harness_board() {
         );
     }
 
-    // ── 하네스별 줄(OTHERS_SQL): 기본 하네스 밖 codex 한 줄. 칸에 값이 있어도 모델·effort 는 비운다(하네스별 기본값을 걷었다).
-    run(
-        p,
-        "update agent_harness set model = 'gpt-5', effort = 'high' where agent_id = $1::uuid and harness = 'codex'",
-        &[&bot],
-    )
-    .await;
+    // ── 하네스별 줄(OTHERS_SQL): 기본 하네스 밖 codex 한 줄. 모델·effort 는 비운다(하네스별 기본값을 걷었다).
     let others: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(OTHERS_SQL)
         .bind(&bot)
         .bind("claude-code")

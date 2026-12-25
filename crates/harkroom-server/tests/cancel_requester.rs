@@ -1,7 +1,7 @@
 //! 턴을 시킨 본인의 멈추기(`core/cancel_requester.rs`)를 라우트(`POST /agent-sessions/{id}/cancel`)로 실제 스키마에서 본다:
 //! 시킨 본인은 되고, 다른 사람·시킨 사람이 빈 턴·섞인 스레드·사람이 연 터미널은 403, 소유자·admin 은 그대로 된다.
 //! 시킨 본인이 멈추면 그 사람이 시킨 위임과 예약만 닫히고, 소유자가 시킨 것과 시킨 사람이 빈 것은 남는다.
-//! 임대보다 먼저 시작했거나 시작 시각을 못 읽는 세션은 403. 아래로 전하는 멈춤(스위치 둘을 켠 채)은 소유자·admin 의 멈춤에만 돈다.
+//! 세션은 실제 러너처럼 임대보다 먼저 시작했고, 임대와는 원인 글 id 로 잇는다. 그 id 가 없거나 깨졌거나 산 임대의 것이 아니면 403. 아래로 전하는 멈춤(스위치 둘을 켠 채)은 소유자·admin 의 멈춤에만 돈다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use axum::extract::{Path, Request, State};
 use harkroom_server::auth::{Account, Auth};
@@ -15,6 +15,7 @@ use sqlx::PgPool;
 use std::sync::{Arc, Mutex};
 
 struct Handed {
+    asked: String,
     top: String,
     below: String,
     delegation: String,
@@ -106,7 +107,7 @@ impl Env {
             "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
                                            created_at, expires_at, principal_account_id) \
              values (gen_random_uuid()::text, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, \
-                     now() - interval '1 minute', now() + interval '5 minutes', $6::uuid) returning id::text",
+                     now(), now() + interval '5 minutes', $6::uuid) returning id::text",
         )
         .bind(agent)
         .bind(&self.operator)
@@ -180,10 +181,22 @@ impl Env {
             .unwrap()
     }
 
-    /// 멘션 임대가 선 뒤(지금) 시작한 세션 하나.
+    /// 임대가 서기 전에 시작한 세션 하나(러너의 순서) — 원인 글은 [`Env::caused`] 로 싣는다.
     fn session(&self, sid: &str, agent: &str, root: &str, mode: &str) -> Value {
         json!({ "sessionId": sid, "agentAccountId": agent, "channelId": self.channel, "threadRootId": root,
                 "harness": "claude", "mode": mode, "startedAt": self.now, "acceptsInput": true })
+    }
+
+    /// 세션에 이 임대의 원인 글 id 를 싣는다.
+    async fn caused(&self, mut session: Value, lease: &str) -> Value {
+        let cause = one(
+            &self.admin,
+            "select cause_message_id::text from secret_turn_lease where id = $1::uuid",
+            &[lease],
+        )
+        .await;
+        session["causeMessageId"] = json!(cause);
+        session
     }
 
     /// 그 에이전트의 도는 세션을 알린다.
@@ -222,7 +235,7 @@ impl Env {
 
     /// `asker` 가 시킨 턴이 담당에게 일을 넘겼고, 담당은 그 작업으로 **소유자가 시킨** 턴을 돌리며 예약도 걸어 둔 스레드.
     async fn handed(&self, root: &str, asker: &str, owner: &str) -> Handed {
-        self.lease(root, Some(asker)).await;
+        let asked = self.lease(root, Some(asker)).await;
         let top = self.work(root, &self.agent, None, None).await;
         let delegation = self
             .given(root, &self.agent, &self.helper, Some(asker))
@@ -243,6 +256,7 @@ impl Env {
         .await;
         self.wake_row(&self.helper, &bare, "").await;
         Handed {
+            asked,
             top,
             below,
             delegation,
@@ -412,35 +426,10 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
         roots.push(e.post(&owner, None, None).await);
     }
     // s1 시킨 본인 · s2 시킨 사람이 빔 · s3 두 사람이 섞임 · s4 임대 하나에 터미널 하나 · s5 멘션 둘에 임대 하나
-    // s6 임대보다 먼저 시작 · s7 시작 시각 없음 · s8 시작 시각이 깨짐 · s9·s10 담당에게 일을 넘긴 턴
+    // s6 끝난 임대의 원인 글 · s7 원인 글 없음(옛 러너) · s8 원인 글이 깨짐 · s9·s10 담당에게 일을 넘긴 턴
     let at = |sid: &str, i: usize, mode: &str| e.session(sid, &agent, &roots[i], mode);
-    let mut early = at("s6", 5, "mention");
-    early["startedAt"] = json!("2026-12-01T00:00:00.000Z");
-    let mut unknown = at("s7", 6, "mention");
-    unknown.as_object_mut().unwrap().remove("startedAt");
-    let mut broken = at("s8", 7, "mention");
-    broken["startedAt"] = json!("x");
     let by_asker = e.handed(&roots[8], &asker, &owner).await;
     let by_owner = e.handed(&roots[9], &asker, &owner).await;
-    let (mut s9, mut s10) = (at("s9", 8, "mention"), at("s10", 9, "mention"));
-    s9["workId"] = json!(by_asker.top);
-    s10["workId"] = json!(by_owner.top);
-    e.running(
-        &agent,
-        vec![
-            at("s1", 0, "mention"),
-            at("s2", 1, "mention"),
-            at("s3", 2, "mention"),
-            at("s4", 3, "interactive"),
-            at("s5", 4, "mention"),
-            at("s5b", 4, "mention"),
-            early,
-            unknown,
-            broken,
-            s9,
-            s10,
-        ],
-    );
     let mut below = [
         e.session("h9", &helper, &roots[8], "mention"),
         e.session("h10", &helper, &roots[9], "mention"),
@@ -458,13 +447,42 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
     .await
     .unwrap();
     let mine = e.lease(&roots[0], Some(&asker)).await;
-    e.lease(&roots[1], None).await;
-    e.lease(&roots[2], Some(&asker)).await;
+    let blank = e.lease(&roots[1], None).await;
+    let mixed = e.lease(&roots[2], Some(&asker)).await;
     e.lease(&roots[2], Some(&owner)).await;
-    e.lease(&roots[3], Some(&asker)).await;
-    for root in &roots[4..8] {
+    let term = e.lease(&roots[3], Some(&asker)).await;
+    let crowded = e.lease(&roots[4], Some(&asker)).await;
+    let gone = e.lease(&roots[5], Some(&asker)).await;
+    sqlx::query("update secret_turn_lease set ended_at = now() where id = $1::uuid")
+        .bind(&gone)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    for root in &roots[5..8] {
         e.lease(root, Some(&asker)).await;
     }
+    let mut broken = at("s8", 7, "mention");
+    broken["causeMessageId"] = json!("x");
+    let mut s9 = e.caused(at("s9", 8, "mention"), &by_asker.asked).await;
+    let mut s10 = e.caused(at("s10", 9, "mention"), &by_owner.asked).await;
+    s9["workId"] = json!(by_asker.top);
+    s10["workId"] = json!(by_owner.top);
+    e.running(
+        &agent,
+        vec![
+            e.caused(at("s1", 0, "mention"), &mine).await,
+            e.caused(at("s2", 1, "mention"), &blank).await,
+            e.caused(at("s3", 2, "mention"), &mixed).await,
+            e.caused(at("s4", 3, "interactive"), &term).await,
+            e.caused(at("s5", 4, "mention"), &crowded).await,
+            at("s5b", 4, "mention"),
+            e.caused(at("s6", 5, "mention"), &gone).await,
+            at("s7", 6, "mention"),
+            broken,
+            s9,
+            s10,
+        ],
+    );
 
     // 이 에이전트가 넘긴 일·맡은 일·예약 — 시킨 사람이 나, 소유자, 모름.
     let r = roots[0].as_str();
@@ -527,9 +545,9 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
     assert_eq!(e.cancel(&ask, "s3").await, 403, "소유자의 턴이 섞인 스레드");
     assert_eq!(e.cancel(&ask, "s4").await, 403, "사람이 연 터미널");
     assert_eq!(e.cancel(&ask, "s5").await, 403, "임대보다 세션이 많음");
-    assert_eq!(e.cancel(&ask, "s6").await, 403, "임대보다 먼저 시작함");
-    assert_eq!(e.cancel(&ask, "s7").await, 403, "시작 시각이 없음");
-    assert_eq!(e.cancel(&ask, "s8").await, 403, "시작 시각이 깨짐");
+    assert_eq!(e.cancel(&ask, "s6").await, 403, "끝난 임대의 원인 글");
+    assert_eq!(e.cancel(&ask, "s7").await, 403, "원인 글이 없음");
+    assert_eq!(e.cancel(&ask, "s8").await, 403, "원인 글이 깨짐");
     assert_eq!(e.cancel(&ask, "none").await, 404);
     assert_eq!(e.stops(), 0, "거절은 신호를 보내지 않는다");
     for d in led.iter().chain(&held) {

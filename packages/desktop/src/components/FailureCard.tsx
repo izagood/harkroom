@@ -1,3 +1,5 @@
+import { CARD_FRAME, CARD_KIND } from './ui/cardFrame';
+import { CrossGlyph } from './ui/glyphs';
 import { isAccountRank, isPoolRank, readFailureMeta, type MessageRow } from '@harkroom/shared';
 import { accountChipOf } from '../lib/accountChip';
 import { useActiveStore } from '../state/communities';
@@ -119,12 +121,13 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
       data-retryable={failure.retryable}
       data-gate={turnCard || undefined}
       data-code={folderTrust || slowStart ? failure.code : undefined}
-      className={`mt-1.5 rounded-card border ${turnCard ? 'border-state-turn bg-accent-surface'
-        : slowStart ? 'border-border bg-surface-raised'
-        : 'border-state-stuck bg-danger-surface'}`}
+      className={`mt-1.5 rounded-card ${turnCard ? CARD_FRAME.question
+        : slowStart ? 'border border-border bg-surface-raised'
+        : CARD_FRAME.stuck}`}
     >
       <div className="flex items-baseline gap-2 px-3 pt-2">
-        <span className={`text-meta font-semibold ${turnCard ? 'text-state-turn' : slowStart ? 'text-state-running' : 'text-state-stuck'}`}>
+        <span className={`${CARD_KIND} ${turnCard ? 'text-state-turn' : slowStart ? 'text-state-running' : 'text-danger'}`}>
+          {!turnCard && !slowStart && <CrossGlyph size={14} />}
           {gate ? t('gate.card.title')
             : folderTrust ? t('gate.folderTrust.title')
             : slowStart ? t('slowStart.title')

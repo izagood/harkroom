@@ -1,9 +1,11 @@
 //! 턴을 시킨 본인의 멈추기 — `POST /agent-sessions/{id}/cancel` 을 소유자·admin 이 아닌 계정이 불렀을 때의 판정과 정리 범위.
 //!
 //! - 여는 것은 멈추기 하나다. 터미널 열기·붙기의 문([`super::relay_routes::Door::OwnerOnly`])은 이 모듈을 부르지 않는다.
-//! - 시킨 사람은 턴 임대의 `principal_account_id`(서버가 발급 때 적은 값)로만 읽는다. 세션에는 임대 id 가 없으므로 그 에이전트·
-//!   채널·스레드의 살아 있는 임대로 잇는다([`leases_allow`]): 살아 있는 임대가 **전부** 나의 것이고, 그 자리에서 도는 멘션 세션이
-//!   임대보다 많지 않고, 이 세션이 가장 이른 임대가 선 뒤에 시작했을 때만이다(시작 시각을 못 읽으면 거절). 시킨 사람이 빈 임대·남의 임대가 하나라도 섞였거나 임대가 없으면 거절한다.
+//! - 시킨 사람은 턴 임대의 `principal_account_id`(서버가 발급 때 적은 값)로만 읽는다. 세션과 임대는
+//!   러너가 세션에 실은 원인 글 id(`causeMessageId`, 임대를 청할 때 낸 것과 같은 값)로 잇는다: 그 글로 난 살아 있는 임대가 나의 것이어야 한다.
+//!   칸이 없거나(옛 러너) 꼴이 틀리면 거절한다. 세션은 임대보다 먼저 열리므로 시각으로는 잇지 않는다.
+//! - 같은 에이전트·채널·스레드의 살아 있는 임대가 **전부** 나의 것이고 그 자리에서 도는 멘션 세션이 임대보다 많지 않을 때만이다
+//!   ([`leases_allow`]). 시킨 사람이 빈 임대·남의 임대가 하나라도 섞였거나 임대가 없으면 거절한다.
 //! - 멘션 턴만이다. 사람이 연 터미널(`mode` 가 `mention` 이 아닌 세션)과 스레드 없는 세션은 거절한다.
 //! - 정리도 그 사람이 시킨 것만 닫는다: 위임은 위임 글을 쓴 사람(사람 글) 또는 위임 글에 옮겨 적힌 시킨 사람이 나인 것
 //!   ([`DELEGATIONS_SQL`]), 예약은 예약 줄에 옮겨 적힌 시킨 사람이 나인 것([`WAKES_COND`]). 빈 값은 남의 것으로 보고 남긴다.
@@ -17,10 +19,10 @@ use std::collections::HashMap;
 /// 감사 줄의 `detail.via` — 이 길로 멈춘 줄. 턴 끝 판정은 이 줄을 멈춘 사람이 시킨 턴에만 취소로 읽는다.
 pub const VIA: &str = "requester";
 
-/// `$1` 에이전트 · `$2` 채널 · `$3` 스레드 · `$4` 나 · `$5` 세션이 시작한 때 —
-/// (살아 있는 임대 수, 그 가운데 내가 시킨 수, 세션이 가장 이른 임대보다 앞서지 않는가).
+/// `$1` 에이전트 · `$2` 채널 · `$3` 스레드 · `$4` 나 · `$5` 세션의 원인 글 —
+/// (살아 있는 임대 수, 그 가운데 내가 시킨 수, 그 원인 글로 난 임대가 내가 시킨 것인가).
 pub const LEASES_SQL: &str = "select count(*)::int8, count(*) filter (where $4::uuid = principal_account_id)::int8, \
-            coalesce(min(created_at) <= $5::timestamptz, false) \
+            coalesce(bool_or(cause_message_id = $5::uuid and $4::uuid = principal_account_id), false) \
        from secret_turn_lease \
       where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid \
         and ended_at is null and expires_at > now()";
@@ -67,9 +69,9 @@ pub enum Standing {
     Mine,
 }
 
-/// 임대로 하는 판정(순수) — `after` 는 세션이 가장 이른 임대보다 앞서지 않는가.
-pub fn standing_of(live: i64, mine: i64, sessions: usize, after: bool) -> Standing {
-    if !after || mine <= 0 {
+/// 임대로 하는 판정(순수) — `linked` 는 이 세션의 원인 글로 난 임대가 내가 시킨 것인가.
+pub fn standing_of(live: i64, mine: i64, sessions: usize, linked: bool) -> Standing {
+    if !linked || mine <= 0 {
         Standing::No
     } else if leases_allow(live, mine, sessions) {
         Standing::Mine
@@ -88,20 +90,21 @@ pub async fn standing(
     let Some(at) = place(session) else {
         return Ok(Standing::No);
     };
-    // 러너가 적은 값이다. 없거나 꼴이 틀리면 임대와 앞뒤를 가릴 수 없다.
-    let Some(started) = super::relay_live::iso_instant(field(session, "startedAt")) else {
+    // 러너가 적은 값이다. 없거나 꼴이 틀리면 어느 임대의 세션인지 모른다.
+    let cause = field(session, "causeMessageId");
+    if !super::channels::is_uuid(cause) {
         return Ok(Standing::No);
-    };
+    }
     let sessions = peers.iter().filter(|s| place(s) == Some(at)).count();
-    let (live, mine, after): (i64, i64, bool) = sqlx::query_as(LEASES_SQL)
+    let (live, mine, linked): (i64, i64, bool) = sqlx::query_as(LEASES_SQL)
         .bind(at.0)
         .bind(at.1)
         .bind(at.2)
         .bind(me)
-        .bind(started)
+        .bind(cause)
         .fetch_one(pool)
         .await?;
-    Ok(standing_of(live, mine, sessions, after))
+    Ok(standing_of(live, mine, sessions, linked))
 }
 
 /// `me` 가 이 세션의 턴을 시킨 본인인가.
@@ -193,7 +196,7 @@ mod tests {
         assert_eq!(
             standing_of(1, 1, 1, false),
             Standing::No,
-            "임대보다 먼저 시작했다"
+            "이 세션의 임대가 내가 시킨 것이 아니다"
         );
     }
 

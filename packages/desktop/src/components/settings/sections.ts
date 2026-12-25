@@ -29,7 +29,10 @@ import { hasCapability } from '../../lib/capabilities';
  * 그 한 줄이 **두 화면에 각각** 있다: `TeamDetail` 의 `team-mention-note`(팀 → 집합)와
  * `HandleGroupsSettings` 의 목록 머리(집합 → 팀).
  */
-export type SectionId = 'workspace' | 'profile' | 'notifications' | 'messages' | 'appearance' | 'communities' | 'agents' | 'shared-instructions' | 'agent-defaults' | 'operators' | 'integrations' | 'claude-accounts' | 'handle-groups' | 'invite' | 'updates' | 'skills' | 'automations' | 'gallery' | 'this-operator' | 'secrets' | 'workspace-cleanup';
+export type SectionId = 'workspace' | 'profile' | 'notifications' | 'appearance' | 'communities' | 'agents' | 'shared-instructions' | 'agent-defaults' | 'operators' | 'integrations' | 'claude-accounts' | 'handle-groups' | 'invite' | 'updates' | 'skills' | 'automations' | 'gallery' | 'secrets';
+
+/** 「실행 기기」 안의 탭. */
+export type DevicesTab = 'devices' | 'cleanup';
 
 /**
  * 목차 한 줄의 **이름은 사전 키 하나다**(UX ④ H5). 전에는 목차가 영어 문자열(`Appearance`)을,
@@ -39,62 +42,29 @@ export type SectionId = 'workspace' | 'profile' | 'notifications' | 'messages' |
 export const navKey = (id: SectionId): MessageKey => `settings.nav.${id}` as MessageKey;
 
 /**
- * 목차는 **"누구에게 적용되나"** 로 묶는다(UX ⑥a, designer 사양). 묶음 이름이 곧 적용 범위다.
- * 전에는 `개인`·`앱` 둘이었는데, 이 기기 설정(연결·커뮤니티)이 `개인` 에, 이 기기(업데이트)와
- * 워크스페이스 전체(초대·스킬)가 `앱` 에 섞여 있어 페이지를 열어야 범위를 알았다(L2).
+ * 목차 다섯 묶음(설정 10판, 2026-12-25). 앞의 네 묶음(나 · 이 기기 · 커뮤니티 · 에이전트)에서 바뀐 것:
  *
- * - 나 — 내 계정에만 걸린다.
- * - 이 기기 — 이 앱이 깔린 기기에만 걸린다(다른 기기·다른 사람과 무관).
- * - 워크스페이스 — 모든 멤버에게 걸린다(관리자가 고친다).
- * - 에이전트 — 에이전트를 만들고 돌리는 것.
+ * - 나 — 내 계정에 걸린다.
+ * - 이 앱 — 이 기기에 깔린 앱에만 걸린다. 알림과 화면은 기기에 저장되는 값이라 「나」에서 왔다.
+ * - 에이전트 — 에이전트가 무엇을 받고 어떻게 일하나.
+ * - 실행 환경 — 에이전트가 **어디서, 무엇으로** 도나(기기·작업 폴더·AI 연결).
+ * - 커뮤니티 — 모든 멤버에게 걸린다(관리자가 고친다).
  *
- * **줄 이름과 페이지는 이 단계에서 바꾸지 않는다** — 사양의 새 이름("일반"·"멤버와 초대"·"그룹"·
- * "연동")은 그 페이지가 실제로 합쳐지는 ⑥b·⑩a 에서 바꾼다. 이름이 내용보다 먼저 바뀌면 이름이
- * 약속한 것이 페이지에 없다.
+ * `messages` 는 없어졌다 — 그 한 줄(보내기 취소)이 `appearance`(화면과 메시지)로 들어갔다. 유니온에서
+ * 지웠으므로 옛 id 를 부르는 배선은 컴파일에서 막힌다. `this-operator`·`workspace-cleanup` 도 같은 까닭으로
+ * 유니온에서 지웠다 — 밖에서 옛 값이 오면 `sectionFrom` 이 「실행 기기」의 맞는 탭으로 연다.
  */
-export const SETTINGS_GROUPS: { id: 'me' | 'device' | 'workspace' | 'agents'; titleKey: MessageKey; items: { id: SectionId }[] }[] = [
+export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'workspace'; titleKey: MessageKey; items: { id: SectionId }[] }[] = [
   {
     id: 'me',
     titleKey: 'settings.group.me',
-    items: [
-      { id: 'profile' },
-      { id: 'notifications' },
-      { id: 'messages' },
-      { id: 'appearance' },
-      // 비밀과 API(외부 API 권한 C안 P1, designer v3 ①): 비밀은 서버에서 개인 소유라 「나」 묶음이다(D1).
-      { id: 'secrets' },
-    ],
+    // 비밀은 서버에서 개인 소유라 「나」 묶음이다(외부 API 권한 C안 D1).
+    items: [{ id: 'profile' }, { id: 'secrets' }],
   },
   {
-    id: 'device',
-    titleKey: 'settings.group.device',
-    items: [
-      // `Connection`(지금 붙은 서버 하나)은 커뮤니티로 흡수됐다(UX ⑥b-3). 커뮤니티 줄마다 이미
-      // 주소·연결 상태·서버 버전이 있었다 — 같은 사실이 두 페이지에 살았다. 로그아웃은 프로필 한 곳이다.
-      { id: 'communities' },
-      { id: 'updates' },
-      // 이 머신을 오퍼레이터로 등록하는 자리(UX ⑥b-2). 오퍼레이터 **목록**은 워크스페이스 전체의 것이라
-      // 에이전트 묶음에 남고, "이 머신" 은 이 기기에만 걸리므로 여기다(designer 사양 ⑥).
-      { id: 'this-operator' },
-      // 작업 폴더 정리(스레드 9e909150). 폴더와 디스크는 이 기기의 것이라 이 묶음이다(designer D1).
-      { id: 'workspace-cleanup' },
-    ],
-  },
-  {
-    id: 'workspace',
-    titleKey: 'settings.group.workspace',
-    items: [
-      // 워크스페이스 자체의 설정 — 지금은 커뮤니티 레일에 걸리는 아이콘 하나다(owner/admin 이 바꾼다).
-      { id: 'workspace' },
-      // 멤버와 초대(UX ⑥b-5): 초대 토큰 + Directory 의 사람 목록. id 는 바깥 배선 때문에 `invite` 그대로다.
-      { id: 'invite' },
-      // `Teams` 가 여기 있었다. 지금은 `Agents` 안의 묶음이다 — 근거는 위 `SectionId` 주석.
-      // 사람 묶음(집합)은 워크스페이스 전체에 걸리므로 이 묶음이다(⑩a 에서 팀과 "그룹" 으로 합친다).
-      { id: 'handle-groups' },
-      // 연동(UX ⑥b-4): avcs 투영 + MCP 서버 이름 목록(스펙 2026-09-20 §6). 둘 다 워크스페이스 전체에
-      // 걸리는 바깥 연결이다 — 투영은 서버가 돌리고, MCP 정의는 오퍼레이터 머신에 있다.
-      { id: 'integrations' },
-    ],
+    id: 'app',
+    titleKey: 'settings.group.app',
+    items: [{ id: 'notifications' }, { id: 'appearance' }, { id: 'communities' }, { id: 'updates' }],
   },
   {
     id: 'agents',
@@ -103,26 +73,36 @@ export const SETTINGS_GROUPS: { id: 'me' | 'device' | 'workspace' | 'agents'; ti
       { id: 'agents' },
       // 여러 에이전트가 함께 받는 글. 이미 있는 에이전트에도 걸리므로 새로 만들 때만 쓰는 기본값보다 앞이다.
       { id: 'shared-instructions' },
-      // #171 · identity 문서 원칙 04: **개별 에이전트의 설정이 아니다.** 한 에이전트를
-      // 고치는 화면 안에 워크스페이스 전체에 걸리는 값이 앉아 있으면 지금 무엇을 고치고
-      // 있는지가 사라진다 — 그래서 목차의 별도 항목으로 두고 Agents 바로 뒤에 세운다.
+      // 한 에이전트의 설정이 아니라 커뮤니티 전체에 걸리는 값이라 별도 줄이다(#171).
       { id: 'agent-defaults' },
-      // 계정 풀은 **기기 로컬 자원**이지만(이 기기의 디렉터리와 자격증명) 에이전트를 돌리는 데만
-      // 쓰인다 — 찾는 사람은 에이전트 쪽에서 찾는다. 2026-09-28: 하네스별 계정을 한 화면에 모았다.
-      { id: 'claude-accounts' },
-      // 스펙 2026-09-20 §3: 에이전트를 **어디서** 돌릴지. 등록·배정 목록이다.
-      { id: 'operators' },
       { id: 'skills' },
-      // 자동화(064): 만든 사람 이름으로 반복해서 글을 올린다. 에이전트에게 맡기는 반복 요청이라
-      // 스킬 옆에 둔다 — 둘 다 "에이전트가 매번 같은 일을 하게" 하는 자리다.
       { id: 'automations' },
       /**
-       * 컴포넌트 갤러리(Task 11). **개발 빌드에서만** 목차에 선다(UX ⑥a, designer L1) — 배포본의
-       * 설정 목차에 개발자용 화면이 섞여 있었다. 화면 자체는 지우지 않는다: 숨긴 화면은 곧 깨지고
-       * 깨진 것을 아무도 모르기 때문이다(그 화면이 지키려는 것이 어휘 그 자체다) — 그래서
-       * `gallery.test.tsx` 가 계속 그것을 그린다.
+       * 컴포넌트 갤러리(Task 11). **개발 빌드에서만** 목차에 선다(UX ⑥a, designer L1). 화면 자체는 지우지
+       * 않는다: 숨긴 화면은 곧 깨지고 깨진 것을 아무도 모른다 — 그래서 `gallery.test.tsx` 가 계속 그린다.
        */
       ...(import.meta.env.DEV ? [{ id: 'gallery' as const }] : []),
+    ],
+  },
+  {
+    id: 'runtime',
+    titleKey: 'settings.group.runtime',
+    items: [
+      // 실행 기기 — 등록된 기기, 이 기기, 폴더 정리가 한 장이다. id 는 바깥 배선 때문에 `operators` 그대로다.
+      { id: 'operators' },
+      { id: 'claude-accounts' },
+    ],
+  },
+  {
+    id: 'workspace',
+    titleKey: 'settings.group.workspace',
+    items: [
+      { id: 'workspace' },
+      // 멤버와 초대(UX ⑥b-5). id 는 바깥 배선 때문에 `invite` 그대로다.
+      { id: 'invite' },
+      // 사람 묶음. 에이전트 묶음(팀)은 `agents` 안에 있다 — 근거는 위 `SectionId` 주석.
+      { id: 'handle-groups' },
+      { id: 'integrations' },
     ],
   },
 ];
@@ -139,6 +119,18 @@ export const SETTINGS_GROUPS: { id: 'me' | 'device' | 'workspace' | 'agents'; ti
 export function isSectionId(value: unknown): value is SectionId {
   return typeof value === 'string'
     && SETTINGS_GROUPS.some((g) => g.items.some((i) => i.id === value));
+}
+
+/** 합쳐져 없어진 화면의 옛 id → 새 화면의 자리. */
+const MERGED: Record<string, { section: SectionId; tab: DevicesTab }> = {
+  'this-operator': { section: 'operators', tab: 'devices' },
+  'workspace-cleanup': { section: 'operators', tab: 'cleanup' },
+};
+
+/** 밖에서 온 값이 가리키는 자리. 옛 id 는 합쳐진 화면으로, 모르는 값은 기본 자리로. */
+export function sectionFrom(value: unknown): { section: SectionId; tab?: DevicesTab } {
+  if (typeof value === 'string' && Object.hasOwn(MERGED, value)) return MERGED[value]!;
+  return { section: isSectionId(value) ? value : DEFAULT_SECTION };
 }
 
 /** 아무 말도 없을 때 서는 자리. `SettingsScreen` 의 기본값과 **같은 한 벌**이다. */

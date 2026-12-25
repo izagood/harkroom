@@ -74,6 +74,15 @@ fn first_str(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// 글자 배열 칸 — 배열이 아니거나 글자가 아닌 것은 버린다.
+fn strs(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().map(str::to_owned))
+        .collect()
+}
+
 /// TS `referencedOp`.
 fn referenced_op(obj: &Value) -> Option<String> {
     match s(&obj["type"]) {
@@ -102,6 +111,55 @@ struct Entry {
     summary: String,
     /// `(changesBehavior, breaksPublicApi)` — operation 이 `effects` 를 선언했을 때만.
     effects: Option<(bool, bool)>,
+    /// avcs 기록의 `createdAt` 그대로(낸 쪽이 적은 시각이다). 없으면 `None`.
+    created_at: Option<String>,
+    detail: Detail,
+}
+
+/// 타입마다 더 읽는 칸.
+#[derive(Debug, Clone, PartialEq)]
+enum Detail {
+    None,
+    /// operation — 바뀐 파일. avcs 의 작업 하나는 파일 하나만 바꾼다(`note` 는 없음)라 상한을 두지 않는다.
+    File(FileChange),
+    Evidence {
+        for_ops: Vec<String>,
+        kind: String,
+        result: String,
+    },
+    Decision {
+        chosen: Vec<String>,
+        rejected: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct FileChange {
+    /// `put`·`edit`·`delete`·`rename`.
+    change: &'static str,
+    path: String,
+    /// 이름을 바꾼 작업의 옛 경로.
+    from: Option<String>,
+}
+
+/// avcs `OperationBody` — 경로가 없으면 `target.entityId`(avcs `keysOf` 와 같다). 모르는 종류·`note` 는 `None`.
+fn file_change(op: &Value) -> Option<FileChange> {
+    let body = &op["body"];
+    let target = || opt(s(&op["target"]["entityId"]));
+    let change = match s(&body["kind"]) {
+        "put_file" => "put",
+        "edit_file" => "edit",
+        "delete_file" => "delete",
+        "rename_file" => "rename",
+        _ => return None,
+    };
+    Some(FileChange {
+        change,
+        path: opt(s(&body["path"])).or_else(target)?,
+        from: (change == "rename")
+            .then(|| opt(s(&body["fromPath"])).or_else(target))
+            .flatten(),
+    })
 }
 
 /// TS `toEntries` — 조립이 쓰는 타입만. `intent_of_op` 는 op → intent.
@@ -155,6 +213,19 @@ fn to_entry(
         ),
         _ => return None,
     };
+    let detail = match kind {
+        Kind::Intent => Detail::None,
+        Kind::Operation => file_change(obj).map_or(Detail::None, Detail::File),
+        Kind::Evidence => Detail::Evidence {
+            for_ops: strs(&obj["forOps"]),
+            kind: s(&obj["kind"]).to_owned(),
+            result: s(&obj["result"]).to_owned(),
+        },
+        Kind::Decision => Detail::Decision {
+            chosen: strs(&obj["chosenOps"]),
+            rejected: strs(&obj["rejectedOps"]),
+        },
+    };
     Some(Entry {
         log_index,
         oid: oid.to_owned(),
@@ -163,6 +234,8 @@ fn to_entry(
         intent_oid,
         summary,
         effects,
+        created_at: opt(s(&obj["createdAt"])),
+        detail,
     })
 }
 
@@ -414,6 +487,17 @@ struct Op {
     blocked: Value,
     effects: Option<(bool, bool)>,
     evidence: Vec<Value>,
+    created_at: Option<String>,
+    file: Option<FileChange>,
+}
+
+impl Op {
+    /// 규칙이 막은 작업인가. avcs 는 정책 규칙이 막을 때만 `blockedReasons` 를 적는다 — 사람의 결정으로 거부된 작업과
+    /// 자동 판정에서 밀린 작업은 `rejected` 이지만 까닭이 없다. 저장소 멤버가 아닌 쪽의 변경(`quarantined`)은 까닭이
+    /// 있어도 먼저 검토를 기다리는 것이라 여기 들지 않는다.
+    fn blocked_by_rule(&self) -> bool {
+        self.status == "rejected" && self.blocked.as_str().is_some_and(|b| !b.is_empty())
+    }
 }
 
 struct Proposal {
@@ -421,6 +505,7 @@ struct Proposal {
     title: String,
     owner: Option<String>,
     last_log_index: i64,
+    created_at: Option<String>,
     ops: Vec<Op>,
     decisions: Vec<Value>,
     conflicts: Vec<Value>,
@@ -501,6 +586,7 @@ fn build(
                 title: e.summary.clone(),
                 owner: e.actor_key_id.clone(),
                 last_log_index: e.log_index,
+                created_at: e.created_at.clone(),
                 ops: vec![],
                 decisions: vec![],
                 conflicts: vec![],
@@ -522,35 +608,70 @@ fn build(
         };
         let p = &mut props[i];
         p.last_log_index = p.last_log_index.max(e.log_index);
-        match e.kind {
-            Kind::Operation => {
-                op_index.insert(e.oid.clone(), (i, p.ops.len()));
-                p.ops.push(Op {
-                    oid: e.oid.clone(),
-                    purpose: e.summary.clone(),
-                    actor: e.actor_key_id.clone(),
-                    status: or_null(statuses, &e.oid),
-                    blocked: or_null(blocked, &e.oid),
-                    effects: e.effects,
-                    evidence: vec![],
-                });
-            }
-            Kind::Evidence => {
-                // 제안의 마지막 op 에 붙인다(TS 와 같다).
-                if let Some(host) = p.ops.last_mut() {
-                    host.evidence.push(json!({
+        if e.kind == Kind::Operation {
+            op_index.insert(e.oid.clone(), (i, p.ops.len()));
+            p.ops.push(Op {
+                oid: e.oid.clone(),
+                purpose: e.summary.clone(),
+                actor: e.actor_key_id.clone(),
+                status: or_null(statuses, &e.oid),
+                blocked: or_null(blocked, &e.oid),
+                effects: e.effects,
+                evidence: vec![],
+                created_at: e.created_at.clone(),
+                file: match &e.detail {
+                    Detail::File(f) => Some(f.clone()),
+                    _ => None,
+                },
+            });
+        }
+    }
+
+    // 검증·결정은 작업을 다 세운 뒤에 붙인다 — 로그에서 가리키는 작업보다 먼저 나와도 제자리를 찾는다.
+    for e in entries {
+        match &e.detail {
+            // 검증은 `forOps` 가 가리키는 작업마다 붙는다. 가리키는 작업이 목록에 없으면 싣지 않는다 — 다른 작업에
+            // 붙이면 그 작업이 검증된 것처럼 읽힌다.
+            Detail::Evidence {
+                for_ops,
+                kind,
+                result,
+            } => {
+                let mut seen = HashSet::new();
+                for (pi, oi) in for_ops.iter().filter_map(|o| op_index.get(o).copied()) {
+                    if !seen.insert((pi, oi)) {
+                        continue;
+                    }
+                    let p = &mut props[pi];
+                    p.last_log_index = p.last_log_index.max(e.log_index);
+                    p.ops[oi].evidence.push(json!({
                         "oid": e.oid, "summary": e.summary, "actorKeyId": e.actor_key_id,
+                        "kind": kind, "result": result, "createdAt": e.created_at,
                     }));
                     keys.extend(e.actor_key_id.clone());
                 }
             }
-            Kind::Decision => {
-                p.decisions.push(json!({
-                    "oid": e.oid, "reason": e.summary, "decidedByKeyId": e.actor_key_id,
-                }));
-                keys.extend(e.actor_key_id.clone());
+            // 결정은 고른 작업과 버린 작업이 든 제안마다 한 번씩 붙는다 — 고른 것 없이 거절만 한 결정도 그 제안에 선다.
+            Detail::Decision { chosen, rejected } => {
+                let mut seen = HashSet::new();
+                for (pi, _) in chosen
+                    .iter()
+                    .chain(rejected)
+                    .filter_map(|o| op_index.get(o).copied())
+                {
+                    if !seen.insert(pi) {
+                        continue;
+                    }
+                    let p = &mut props[pi];
+                    p.last_log_index = p.last_log_index.max(e.log_index);
+                    p.decisions.push(json!({
+                        "oid": e.oid, "reason": e.summary, "decidedByKeyId": e.actor_key_id,
+                        "decidedAt": e.created_at, "chosenOps": chosen, "rejectedOps": rejected,
+                    }));
+                    keys.extend(e.actor_key_id.clone());
+                }
             }
-            Kind::Intent => {}
+            Detail::None | Detail::File(_) => {}
         }
     }
 
@@ -564,11 +685,20 @@ fn build(
                 continue;
             }
             let mut m = Map::new();
-            for k in ["id", "key", "reason"] {
+            // `kind`: `concurrent_write`(규칙이 우열을 못 가림)·`needs_human`(규칙상, 또는 같은 줄이 겹쳐 사람이 정함).
+            for k in ["id", "key", "reason", "kind"] {
                 if let Some(v) = c.get(k) {
                     m.insert(k.to_owned(), v.clone());
                 }
             }
+            // 고를 후보 수 — 1 이면 겹친 상대 없이 사람이 정할 일이다. 후보는 모두 이 저장소의 작업이다.
+            let options: HashSet<&str> = c["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|o| o["opOid"].as_str())
+                .collect();
+            m.insert("optionCount".into(), json!(options.len()));
             props[pi].conflicts.push(Value::Object(m));
         }
     }
@@ -584,11 +714,20 @@ fn build(
                 effects_json((declared.iter().any(|e| e.0), declared.iter().any(|e| e.1)))
             };
             keys.extend(p.owner.clone());
+            // 작업 하나라도 규칙에 막혔는가. `state` 는 그대로 둔다 — 이미 깔린 앱은 모르는 상태 값에 문구가 없다.
+            // 화면이 이름을 고르는 순서: `needs_decision`(사람이 지금 고를 것이 있다) → 이 칸 → 나머지 `state`.
+            let blocked_by_rule = p.ops.iter().any(Op::blocked_by_rule);
             let ops: Vec<Value> = p
                 .ops
                 .into_iter()
                 .map(|o| {
                     keys.extend(o.actor.clone());
+                    let by_rule = o.blocked_by_rule();
+                    let files: Vec<Value> = o
+                        .file
+                        .into_iter()
+                        .map(|f| json!({ "path": f.path, "change": f.change, "fromPath": f.from }))
+                        .collect();
                     let mut m = Map::new();
                     m.insert("oid".into(), json!(o.oid));
                     m.insert("purpose".into(), json!(o.purpose));
@@ -599,6 +738,9 @@ fn build(
                         m.insert("effects".into(), effects_json(e));
                     }
                     m.insert("evidence".into(), Value::Array(o.evidence));
+                    m.insert("blockedByRule".into(), json!(by_rule));
+                    m.insert("createdAt".into(), json!(o.created_at));
+                    m.insert("files".into(), Value::Array(files));
                     Value::Object(m)
                 })
                 .collect();
@@ -612,6 +754,8 @@ fn build(
                 "state": state,
                 "conflicts": p.conflicts,
                 "effects": effects,
+                "createdAt": p.created_at,
+                "blockedByRule": blocked_by_rule,
             });
             (state_order(state), p.last_log_index, v)
         })
@@ -955,7 +1099,7 @@ mod tests {
         assert_eq!(p[0]["state"], "needs_decision");
         assert_eq!(
             p[0]["conflicts"],
-            json!([{"id": "c1", "key": "file:a", "reason": "r"}])
+            json!([{"id": "c1", "key": "file:a", "reason": "r", "kind": "k", "optionCount": 2}])
         );
         assert_eq!(p[0]["ops"][0]["blockedReason"], "why");
         assert_eq!(p[1]["state"], "open");
@@ -964,6 +1108,174 @@ mod tests {
         let (p, _) = build(&es, Some(&r2), &mut BTreeSet::new());
         assert_eq!(p[0]["intentOid"], "intent_b", "open 이 accepted 보다 위");
         assert_eq!(p[1]["state"], "accepted");
+    }
+
+    #[test]
+    fn details_land_on_the_ops_they_name() {
+        let es = entries(
+            &[
+                (
+                    "intent_a",
+                    json!({"type": "intent", "title": "A", "createdAt": "2026-01-01T00:00:00Z"}),
+                ),
+                ("intent_b", json!({"type": "intent", "title": "B"})),
+                // 가리키는 작업보다 로그에 먼저 나온 검증.
+                (
+                    "evidence_1",
+                    json!({"type": "evidence", "forOps": ["operation_1", "operation_3", "operation_1", "gone"],
+                           "producedBy": {"id": "k3"}, "kind": "unit_test", "result": "partial",
+                           "detail": "not sent", "createdAt": "2026-01-03T00:00:00Z"}),
+                ),
+                (
+                    "operation_1",
+                    json!({"type": "operation", "intentOid": "intent_a", "createdAt": "2026-01-02T00:00:00Z",
+                           "body": {"kind": "edit_file", "path": "a.rs"}}),
+                ),
+                (
+                    "operation_2",
+                    json!({"type": "operation", "intentOid": "intent_a",
+                           "body": {"kind": "rename_file", "fromPath": "b.rs", "path": "c.rs"}}),
+                ),
+                (
+                    "operation_3",
+                    json!({"type": "operation", "intentOid": "intent_b", "target": {"entityId": "d.rs"},
+                           "body": {"kind": "delete_file"}}),
+                ),
+                (
+                    "operation_4",
+                    json!({"type": "operation", "intentOid": "intent_b", "body": {"kind": "note"}}),
+                ),
+                // 고른 것 없이 거절만 한 결정.
+                (
+                    "decision_1",
+                    json!({"type": "decision", "chosenOps": [], "rejectedOps": ["operation_3", "operation_4"],
+                           "decidedBy": {"id": "k9"}, "reason": "no", "createdAt": "2026-01-04T00:00:00Z"}),
+                ),
+                // 두 제안에 걸친 결정.
+                (
+                    "decision_2",
+                    json!({"type": "decision", "chosenOps": ["operation_1"], "rejectedOps": ["operation_3"],
+                           "decidedBy": {"id": "k1"}, "reason": "pick"}),
+                ),
+                (
+                    "evidence_2",
+                    json!({"type": "evidence", "forOps": ["gone"], "kind": "lint", "result": "pass"}),
+                ),
+            ],
+            &[],
+        );
+        let mut keys = BTreeSet::new();
+        let (p, _) = build(&es, None, &mut keys);
+        let by = |id: &str| {
+            p.as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["intentOid"] == id)
+                .unwrap()
+                .clone()
+        };
+        let (a, b) = (by("intent_a"), by("intent_b"));
+        assert_eq!(a["createdAt"], "2026-01-01T00:00:00Z");
+        assert_eq!(b["createdAt"], Value::Null);
+        assert_eq!(a["ops"][0]["createdAt"], "2026-01-02T00:00:00Z");
+        assert_eq!(
+            a["ops"][0]["files"],
+            json!([{"path": "a.rs", "change": "edit", "fromPath": null}])
+        );
+        assert_eq!(
+            a["ops"][1]["files"],
+            json!([{"path": "c.rs", "change": "rename", "fromPath": "b.rs"}])
+        );
+        assert_eq!(
+            b["ops"][0]["files"],
+            json!([{"path": "d.rs", "change": "delete", "fromPath": null}])
+        );
+        assert_eq!(b["ops"][1]["files"], json!([]));
+        let ev = json!([{"oid": "evidence_1", "summary": "unit_test partial", "actorKeyId": "k3",
+                         "kind": "unit_test", "result": "partial", "createdAt": "2026-01-03T00:00:00Z"}]);
+        assert_eq!(a["ops"][0]["evidence"], ev);
+        assert_eq!(b["ops"][0]["evidence"], ev);
+        assert_eq!(
+            a["ops"][1]["evidence"],
+            json!([]),
+            "마지막 작업에 붙지 않는다"
+        );
+        assert_eq!(b["ops"][1]["evidence"], json!([]));
+        assert_eq!(a["decisions"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            b["decisions"][0],
+            json!({"oid": "decision_1", "reason": "no", "decidedByKeyId": "k9",
+                   "decidedAt": "2026-01-04T00:00:00Z", "chosenOps": [],
+                   "rejectedOps": ["operation_3", "operation_4"]})
+        );
+        assert_eq!(b["decisions"][1]["oid"], "decision_2");
+        assert_eq!(keys.into_iter().collect::<Vec<_>>(), ["k1", "k3", "k9"]);
+    }
+
+    #[test]
+    fn rule_block_is_told_apart_from_a_rejection() {
+        let es = entries(
+            &[
+                ("intent_a", json!({"type": "intent", "title": "A"})),
+                (
+                    "operation_1",
+                    json!({"type": "operation", "intentOid": "intent_a"}),
+                ),
+                (
+                    "operation_2",
+                    json!({"type": "operation", "intentOid": "intent_a"}),
+                ),
+            ],
+            &[],
+        );
+        let look = |statuses: Value, blocked: Value, conflicts: Value| {
+            let r = reduced_of(
+                &json!({"statuses": statuses, "blockedReasons": blocked, "conflicts": conflicts}),
+                None,
+            )
+            .unwrap();
+            let p = build(&es, Some(&r), &mut BTreeSet::new()).0[0].clone();
+            (
+                p["state"].as_str().unwrap().to_owned(),
+                p["blockedByRule"].as_bool().unwrap(),
+                p["ops"][0]["blockedByRule"].as_bool().unwrap(),
+            )
+        };
+        let mixed = json!({"operation_1": "rejected", "operation_2": "accepted"});
+        let all = json!({"operation_1": "rejected", "operation_2": "rejected"});
+        let why = json!({"operation_1": "rule x: missing trusted unit_test=pass"});
+        // 작업 하나만 막혀도 제안이 막힘이다. `state` 는 옛 앱이 아는 값 그대로다.
+        assert_eq!(
+            look(mixed.clone(), why.clone(), json!([])),
+            ("open".into(), true, true)
+        );
+        assert_eq!(
+            look(all.clone(), why.clone(), json!([])),
+            ("rejected".into(), true, true)
+        );
+        // 사람이 거부했거나 자동 판정에서 밀린 것은 까닭이 없다.
+        assert_eq!(
+            look(all, json!({}), json!([])),
+            ("rejected".into(), false, false)
+        );
+        // 멤버가 아닌 쪽의 변경은 까닭이 있어도 「검토 기다림」이다.
+        assert_eq!(
+            look(
+                json!({"operation_1": "quarantined", "operation_2": "accepted"}),
+                why.clone(),
+                json!([])
+            ),
+            ("check_failed".into(), false, false)
+        );
+        // 충돌과 겹치면 둘 다 보인다 — 화면은 `needs_decision` 을 먼저 고른다.
+        assert_eq!(
+            look(
+                mixed,
+                why,
+                json!([{"id": "c", "key": "file:a", "kind": "needs_human", "options": [{"opOid": "operation_2"}]}])
+            ),
+            ("needs_decision".into(), true, true)
+        );
     }
 
     #[test]

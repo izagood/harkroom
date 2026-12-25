@@ -1418,6 +1418,33 @@ abstract class Strings {
   /// 스레드 화면 제목.
   String get threadTitle;
 
+  /// 머리 제목을 누르면 고치기 시트가 열린다는 안내(접근성).
+  String get threadTitleEditTooltip;
+
+  /// 제목 고치기 시트의 머리.
+  String get threadTitleSheetTitle;
+
+  /// 고치기 시트의 도움말 — 지금 제목이 자동으로 붙은 것이다.
+  String get threadTitleHelperAuto;
+
+  /// 고치기 시트의 도움말 — 지금 제목을 사람이 정했다.
+  String get threadTitleHelperManual;
+
+  /// 고치기 시트의 도움말 — 제목이 없어 채널 이름이 보인다.
+  String get threadTitleHelperNone;
+
+  /// 제목 저장.
+  String get threadTitleSave;
+
+  /// 사람이 정한 제목을 비우고 자동 제목으로.
+  String get threadTitleUseAuto;
+
+  /// 고치기 취소.
+  String get threadTitleCancel;
+
+  /// 제목을 저장하지 못했다.
+  String get threadTitleSaveFailed;
+
   /// 스레드 작성칸.
   String get threadReplyHint;
 
@@ -2236,6 +2263,15 @@ Map<String, String> stringsToMap(Strings s) => {
       'bundleSkipFailed': s.bundleSkipFailed,
       'bundleSomeone': s.bundleSomeone,
       'threadTitle': s.threadTitle,
+      'threadTitleEditTooltip': s.threadTitleEditTooltip,
+      'threadTitleSheetTitle': s.threadTitleSheetTitle,
+      'threadTitleHelperAuto': s.threadTitleHelperAuto,
+      'threadTitleHelperManual': s.threadTitleHelperManual,
+      'threadTitleHelperNone': s.threadTitleHelperNone,
+      'threadTitleSave': s.threadTitleSave,
+      'threadTitleUseAuto': s.threadTitleUseAuto,
+      'threadTitleCancel': s.threadTitleCancel,
+      'threadTitleSaveFailed': s.threadTitleSaveFailed,
       'threadReplyHint': s.threadReplyHint,
       'threadRepliesZero': s.threadRepliesZero,
       'threadRepliesOne': s.threadRepliesOne,

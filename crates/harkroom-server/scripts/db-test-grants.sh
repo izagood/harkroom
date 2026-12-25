@@ -198,6 +198,17 @@ GRANT_DELEGATE_GRANTS=(
   'usage on sequence event_outbox_id_seq'
 )
 
+# 사용 허용 정리(`core/use_grant_revoke.rs` USE_GRANT_REVOKE_PRIVILEGES).
+USE_GRANT_REVOKE_GRANTS=(
+  'select, update (secret_ids, api_connector_ids, mcp_servers, updated_at, revoked_at, revoked_by) on agent_use_grant'
+)
+
+# 사용 허용 쓰기(`core/use_grant_write.rs`) — 정리 권한에 더해. `account_grant` 의 update 는 거둘 부여를 잠그는 데 쓴다.
+USE_GRANT_WRITE_GRANTS=("${USE_GRANT_REVOKE_GRANTS[@]}"
+  'insert, update (stage, memory, expires_at, granted_by) on agent_use_grant'
+  'update (suspended_at) on account_grant'
+)
+
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
@@ -252,6 +263,8 @@ grants_for() {
     ui_check) echo UI_CHECK_GRANTS ;;
     grant_delegate_daily_cap) echo GRANT_DELEGATE_GRANTS ;;
     turn_end_judge | late_judge | light_work) echo TURN_END_JUDGE_GRANTS ;;
+    use_grant_revoke) echo USE_GRANT_REVOKE_GRANTS ;;
+    use_grant_write) echo USE_GRANT_WRITE_GRANTS ;;
     bg_round) echo BG_ROUND_GRANTS ;;
     *) echo '' ;;
   esac
@@ -348,6 +361,7 @@ TESTS=(
   delegation_on
   delegation_close_by_id
   self_serve
+  grant_key
   piece_verdict
   exec_combo
   exec_credential
@@ -413,6 +427,7 @@ TESTS=(
   search_custom_plan
   exec_line_status
   exec_key_enter
+  exec_key_central
   exec_key_remove
   exec_key_replace
   exec_key_guard
@@ -440,6 +455,8 @@ TESTS=(
   switch_value
   switch_trial
   use_grant_schema
+  use_grant_revoke
+  use_grant_write
   use_relation
 )
 

@@ -49,9 +49,13 @@ describe('ReportCard — 읽기 조판', () => {
 
     expect(screen.getByTestId('report-card')).toBeTruthy();
     expect(screen.getByText('연속 미응답만 끊는다')).toBeTruthy();
-    expect(screen.getByText('ws/heartbeat.test.ts')).toBeTruthy();
     expect(screen.getByText('lint 를 다시 부를지')).toBeTruthy();
-    expect(screen.getByText('6분 40초')).toBeTruthy();
+    // 바뀐 파일은 접혀 있고, 접힌 줄이 수와 걸린 시간을 말한다(시안 6판).
+    expect(screen.queryByTestId('report-files')).toBeNull();
+    const more = screen.getByTestId('report-more');
+    expect(more.textContent).toContain('바뀐 파일 2개 · 걸린 시간 6분 40초');
+    fireEvent.click(more);
+    expect(screen.getByText('ws/heartbeat.test.ts')).toBeTruthy();
   });
 
   /**
@@ -66,8 +70,8 @@ describe('ReportCard — 읽기 조판', () => {
       durationMs: 400_000,
     }))} />);
 
-    expect(screen.getByText('6m 40s')).toBeTruthy();
-    expect(screen.queryByText('6분 40초')).toBeNull();
+    expect(screen.getByText('took 6m 40s')).toBeTruthy();
+    expect(screen.queryByText(/6분 40초/)).toBeNull();
   });
 
   it('없는 묶음은 그리지 않는다 — 0 은 자리를 차지하지 않는다', () => {

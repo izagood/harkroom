@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
 import { useActiveStore as useAppStore, useCommunityRegistry, resetCommunityRegistry } from '../src/state/communities';
 import { setController, type Controller } from '../src/state/controller';
 import { SettingsScreen } from '../src/screens/SettingsScreen';
+import { SETTINGS_GROUPS, navKey } from '../src/components/settings/sections';
+import { en } from '../src/i18n/en';
 import { acc } from './helpers/fakeApi';
 import { usePrefsStore } from '../src/state/prefsStore';
 
@@ -13,6 +15,13 @@ beforeEach(() => {
   setController({ listAgents: vi.fn(async () => []) } as unknown as Controller);
 });
 afterEach(() => cleanup());
+
+/** 무엇을 물어도 답이 오지 않는 컨트롤러 — 어느 섹션이든 「읽는 중」으로 선다. */
+function silentController(): Controller {
+  const never = () => new Promise(() => undefined);
+  const deaf = (extra: object = {}) => new Proxy(extra, { get: (t, k) => (k in t ? (t as Record<PropertyKey, unknown>)[k] : k === 'then' ? undefined : never) });
+  return deaf({ api: deaf() }) as unknown as Controller;
+}
 
 describe('SettingsScreen', () => {
   it('opens on Profile and switches sections from the nav', () => {
@@ -46,7 +55,7 @@ describe('SettingsScreen', () => {
    * "모양" 이었다 — 사람은 제대로 왔는지 한 번 더 읽어야 했다. 이제 둘이 같은 키라 갈라질 수
    * 없지만, 그 약속이 두 언어에서 다 지켜지는지 **본래 결함이 난 자리**로 잰다.
    */
-  it.each([['ko', '모양과 언어'], ['en', 'Appearance & language']] as const)(
+  it.each([['ko', '화면과 메시지'], ['en', 'Appearance & messages']] as const)(
     '목차 이름과 페이지 제목이 같다 (%s)', (locale, name) => {
       usePrefsStore.getState().setLocale(locale);
       try {
@@ -91,6 +100,41 @@ describe('SettingsScreen', () => {
     useAppStore.getState().set({ me: null });
     render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
     expect(screen.queryByTestId('settings-group-readonly')).toBeNull();
+  });
+
+  /**
+   * **목차의 모든 줄이 제 화면을 연다**(설정 10판에서 묶음을 다시 짰다). 줄은 남았는데 렌더 분기가 빠지면
+   * 본문이 빈다 — 누른 줄마다 같은 이름의 제목이 정확히 하나 서는지 본다.
+   */
+  it('목차의 모든 줄이 같은 이름의 화면을 연다', () => {
+    setController(silentController());
+    render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+    for (const id of SETTINGS_GROUPS.flatMap((g) => g.items.map((i) => i.id))) {
+      const nav = screen.getByTestId(`settings-nav-${id}`);
+      fireEvent.click(nav);
+      expect(nav.getAttribute('aria-current'), id).toBe('page');
+      const main = document.querySelector('main')!;
+      expect(main.textContent!.length, id).toBeGreaterThan(0);
+      if (id !== 'agents') expect(within(main).getAllByRole('heading', { name: en[navKey(id)] as string }), id).toHaveLength(1);
+    }
+  });
+
+  /** 앱의 다른 자리(카드·배너·메뉴·딥링크)가 부르는 섹션 id 전부. 하나라도 목차에서 빠지면 프로필이 대신 열린다. */
+  it.each(['agents', 'secrets', 'claude-accounts', 'operators', 'communities', 'integrations', 'skills', 'shared-instructions', 'profile'] as const)(
+    '다른 곳에서 %s 로 바로 열 수 있다', (id) => {
+      setController(silentController());
+      render(<SettingsScreen initialSection={id} onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+      expect(screen.getByTestId(`settings-nav-${id}`).getAttribute('aria-current')).toBe('page');
+      expect(document.querySelector('main')!.textContent!.length).toBeGreaterThan(0);
+    },
+  );
+
+  /** 합쳐진 화면의 옛 자리 — 저장된 값이나 옛 배선이 들고 와도 「실행 기기」의 맞는 탭이 열린다. */
+  it.each([['this-operator', 'Devices'], ['workspace-cleanup', 'Folder cleanup']])('옛 자리 %s 는 실행 기기의 %s 탭으로 열린다', (old, tab) => {
+    setController(silentController());
+    render(<SettingsScreen initialSection={old as never} onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+    expect(screen.getByTestId('settings-nav-operators').getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('radio', { checked: true }).textContent).toContain(tab);
   });
 
   it('returns to the app', () => {

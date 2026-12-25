@@ -29,7 +29,7 @@ const replies = (): MessageRow[] =>
 const isBox = (el: Element) => (el as HTMLElement).dataset?.testid === 'thread-scroll';
 const box = () => screen.getByTestId('thread-scroll');
 /** 상자 안의 메시지 줄(MessageItem 의 바깥 div). */
-const rowEls = (b: Element) => Array.from(b.children).filter((c) => c.classList.contains('group')) as HTMLElement[];
+const rowEls = (b: Element) => Array.from(b.firstElementChild!.children).filter((c) => c.classList.contains('group')) as HTMLElement[];
 const tops = new WeakMap<Element, number>();
 
 const saved: Array<[object, string, PropertyDescriptor | undefined]> = [];
