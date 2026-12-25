@@ -14,6 +14,8 @@ import { SidebarToggleIcon } from './SidebarToggleIcon';
 import { ChannelPane } from './ChannelPane';
 import { MyTurnPane } from './MyTurnPane';
 import { AgentTower } from './AgentTower';
+import { SavedReader } from './SavedReader';
+import { SavedListProvider } from '../state/savedList';
 import { Notice } from './Notice';
 import { SaveToast } from './SaveToast';
 import { AttentionStack } from './AuthWarningCards';
@@ -104,7 +106,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    * 첫 실행을 따로 건너뛰지 않는다 — 건너뛰는 장치(ref)가 하나 더 있는 편이 더 틀리기 쉽다.
    */
   useEffect(() => {
-    setRailPanel((p) => (p === 'agents' ? 'home' : p));
+    setRailPanel((p) => (p === 'agents' || p === 'saved' ? 'home' : p));
     useActiveStore.getState().set({ myTurnOpen: false });
   }, [channelRevealSeq]);
 
@@ -306,6 +308,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
     );
   }
   return (
+    /* 저장 화면은 사이드바의 목록과 본문의 읽기 칸이 **같은 목록**을 본다 — 둘의 공통 부모가 여기다. */
+    <SavedListProvider active={railPanel === 'saved'}>
     <div className="flex h-full text-body">
       {/*
         레일은 **사이드바 밖**이다(정본 문서 1단계): 사이드바 안에 넣으면 사이드바를 접는
@@ -466,6 +470,16 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
                 void getController().openMessage(rootId);
               }}
             />
+          ) : railPanel === 'saved' ? (
+            <SavedReader
+              onOpenThread={(messageId) => {
+                // 관제탑과 같은 까닭으로 칸을 먼저 되돌린다 — 이 칸이 본문을 쥔 채면 채널이 가려진다.
+                setRailPanel('home');
+                void getController().openMessage(messageId);
+              }}
+              onOpenProfile={handleOpenProfile}
+              onOpenSettings={onOpenSettings}
+            />
           ) : myTurnOpen ? (
             <MyTurnPane
               onOpenThread={(messageId) => {
@@ -508,5 +522,6 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
       )}
       <ChannelDirectory open={channelDirectoryOpen} onClose={() => setChannelDirectoryOpen(false)} />
     </div>
+    </SavedListProvider>
   );
 }
