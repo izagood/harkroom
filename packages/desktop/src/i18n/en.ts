@@ -5022,6 +5022,7 @@ export const en = {
   'connect.join.tooLong': 'Too long. Use up to {max} characters (now {count}).',
   'connect.join.fixOne': 'Couldn’t join. {count} field needs fixing.',
   'connect.join.fixMany': 'Couldn’t join. {count} fields need fixing.',
+  'connect.join.created': 'Your account was created. Press Join again to sign in.',
   'connect.join.busy': 'Joining…',
   'connect.submit.createAdmin': 'Create admin account',
   'connect.submit.waiting': 'Waiting…',

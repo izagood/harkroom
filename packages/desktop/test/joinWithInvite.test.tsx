@@ -104,6 +104,20 @@ describe('초대 코드로 들어가기', () => {
     await waitFor(() => expect(onConnected).toHaveBeenCalled());
   });
 
+  it.each([
+    ['invalid_invite', 'invite'], ['login_id_taken', 'loginId'], ['handle_taken', 'handle'],
+  ] as const)('다른 서버가 %s 로 거절했으면, 주소만 고쳐도 다시 보낸다', async (code, field) => {
+    const calls = server(() => reject(code));
+    open();
+    fill();
+    join();
+    await waitFor(() => expect(problem(field)).not.toBe(''));
+    fireEvent.change(screen.getByLabelText('Community address'), { target: { value: 'http://localhost:3401' } });
+    expect(problem(field)).toBe('');
+    join();
+    await waitFor(() => expect(calls.filter((c) => c.path === '/auth/register')).toHaveLength(2));
+  });
+
   it('칸을 가리지 않는 실패는 버튼 위 한 줄로 말한다', async () => {
     server(() => reject('internal', 500));
     open();
@@ -122,7 +136,7 @@ describe('초대 코드로 들어가기', () => {
     const onConnected = open();
     fill();
     join();
-    expect(await screen.findByText('Could not reach the server')).toBeTruthy();
+    expect(await screen.findByText('Your account was created. Press Join again to sign in. Could not reach the server')).toBeTruthy();
     down = false;
     join();
     await waitFor(() => expect(onConnected).toHaveBeenCalled());

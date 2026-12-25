@@ -3168,6 +3168,7 @@ export const ko = {
   'connect.join.tooLong': '{max}자까지 쓸 수 있다. 지금 {count}자다.',
   'connect.join.fixOne': '들어가지 못했다. 고칠 칸이 {count}개 있다.',
   'connect.join.fixMany': '들어가지 못했다. 고칠 칸이 {count}개 있다.',
+  'connect.join.created': '계정은 만들어졌다. 다시 누르면 로그인한다.',
   'connect.join.busy': '들어가는 중…',
   'connect.submit.createAdmin': '관리자 계정 만들기',
   'connect.submit.waiting': '기다리는 중…',

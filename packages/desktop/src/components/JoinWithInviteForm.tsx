@@ -84,7 +84,7 @@ function JoinField({ label, optional = false, hint, problem, inputRef, ...input 
         aria-required={!optional}
         aria-invalid={problem !== null}
         aria-describedby={`${id}-problem${hint ? ` ${id}-hint` : ''}`}
-        className={`w-full rounded-row border bg-field px-3 py-2 text-fg placeholder-fg-subtle ${problem ? 'border-accent ring-1 ring-inset ring-accent' : 'border-border'}`}
+        className={`join-field w-full rounded-row border bg-field px-3 py-2 text-fg placeholder-fg-subtle ${problem ? 'border-accent ring-1 ring-inset ring-accent' : 'border-border'}`}
       />
       <div id={`${id}-problem`} role="alert" className={problem ? 'mt-1' : undefined}>{problem && <Problem>{problem}</Problem>}</div>
       {hint && <p id={`${id}-hint`} className="mt-1 break-keep text-meta text-fg-muted">{hint}</p>}
@@ -109,7 +109,7 @@ export function JoinWithInviteForm({ initialBaseUrl, initialLoginId, onSignedIn,
     baseUrl: initialBaseUrl, invite: '', loginId: initialLoginId, handle: '', displayName: '', password: '',
   });
   const [checked, setChecked] = useState(false);
-  /** 서버가 거절한 칸. 그 칸을 고치면 지운다. */
+  /** 서버가 거절한 칸. 그 칸을 고치면 지운다. 주소를 고치면 모두 지운다 — 다른 서버의 판정이라 새 주소에는 맞지 않는다. */
   const [rejected, setRejected] = useState<Partial<Record<FieldId, MessageKey>>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -134,7 +134,7 @@ export function JoinWithInviteForm({ initialBaseUrl, initialLoginId, onSignedIn,
     inputRef: refs[id],
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
       setValues((v) => ({ ...v, [id]: e.target.value }));
-      setRejected((r) => ({ ...r, [id]: undefined }));
+      setRejected((r) => (id === 'baseUrl' ? {} : { ...r, [id]: undefined }));
       setError(null);
     },
   });
@@ -146,6 +146,7 @@ export function JoinWithInviteForm({ initialBaseUrl, initialLoginId, onSignedIn,
     const first = ORDER.find((id) => rejected[id] || joinFieldReason(id, values[id]));
     if (first) { refs[first].current?.focus(); return; }
     setBusy(true);
+    let created = false;
     try {
       const { loginId, handle, password } = values;
       const api = new ApiClient(values.baseUrl.trim());
@@ -154,6 +155,7 @@ export function JoinWithInviteForm({ initialBaseUrl, initialLoginId, onSignedIn,
         await api.register(loginId, handle, values.displayName.trim() || handle, password, values.invite.trim());
         joined.current = account;
       }
+      created = true;
       const { token } = await api.login(loginId, password);
       await onSignedIn(api, token, loginId);
     } catch (err) {
@@ -161,7 +163,10 @@ export function JoinWithInviteForm({ initialBaseUrl, initialLoginId, onSignedIn,
       if (field) {
         setRejected({ [field[0]]: field[1] });
         refs[field[0]].current?.focus();
-      } else setError(signInErrorText(err, t));
+      } else {
+        const text = signInErrorText(err, t);
+        setError(created ? `${t('connect.join.created')} ${text}` : text);
+      }
     } finally {
       setBusy(false);
     }
