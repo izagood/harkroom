@@ -3,7 +3,7 @@
  *
  * - **단계 그룹(P4, 서버 `GET …/credential-tiers`)**: 단계 고르기가 켜진 서버가 그룹을 답하면, 단계(Tier)를 위에서부터
  *   차례로 쌓인 그룹으로 그린다. 그룹 안에는 풀·API 키·로컬 줄을 섞어 담고, 그룹 안 순서는 없다(서버가 점수로 고른다, D1).
- *   단계 머리에는 이름·줄 수·↑↓·⋯ 만 둔다 — 기기 이름·「지금 쓰는 단계」는 그리지 않는다(평소엔 1단계가 쓰인다).
+ *   단계 머리에는 이름·줄 수·↑↓·⋯ 만 둔다. 뒤 단계로 넘어갔거나 넘어갔는지 모르면 단계들 위에 알림이 선다(`lib/tierUse.ts`).
  *   빈 단계는 화면에서만 있다 — 저장하면 서버가 빼고 1..n 으로 다시 매긴다(D2). 줄 옮기기는 끌어다 놓기 또는 줄의 「옮기기」.
  *   쓰기는 그 에이전트의 소유자만(관리자도 못 함) — 그 밖의 사람에게는 같은 그룹을 읽기로만 그린다.
  * - 그룹 답이 없으면(꺼짐 409·옛 서버 404·소유자·관리자 아님 403·실패) 지금처럼 **순서 있는 목록 하나**로 그린다 —
@@ -47,6 +47,8 @@ import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type Exec
 import { operatorNameOf } from '../../lib/operatorName';
 import { useLocale, useT } from '../../i18n/useT';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
+import { deviceLive, rowUse, tierUse, type RowUse, type TierUse } from '../../lib/tierUse';
+import type { LocalUsage } from '../../lib/localUsage';
 
 /** 한도 표지로 그릴 것 — 까닭 갈래와 풀리는 때. */
 export interface LimitMark { reason: 'quota' | 'keyCap' | 'other'; until: Date }
@@ -151,6 +153,10 @@ type Loaded = {
   /** 줄 상태(AG1) — 줄 id → 기기별 판정. 옛 서버·읽을 수 없는 사람·읽기 실패면 null 이고 그 칸은 그리지 않는다. */
   lines: ReadonlyMap<string, ExecLineStatus> | null;
   opNames: ReadonlyMap<string, string>;
+  /** 기기 목록 — 꺼진 기기를 가른다. 못 읽었으면 비어 있고 그 기기는 모르는 것이다. */
+  ops: ReadonlyMap<string, OperatorView>;
+  /** 서버가 한도 표지를 읽었나(`limits: true`). 거짓이면 「한도 없음」이 아니라 「모름」이다. */
+  limitsKnown: boolean;
   /** 기기마다 쓸 줄이 하나도 없나(AG1 답의 `devices[].newThread.blocked`) — 답이 없으면 null. */
   deviceBlocked: ReadonlyMap<string, boolean> | null;
   /**
@@ -207,6 +213,9 @@ export function rowHarness(row: Pick<ExecCredentialRow, 'harness' | 'harnesses'>
   return row.harnesses.length === 1 ? row.harnesses[0]! : null;
 }
 
+/** 화면이 열려 있는 동안 줄 상태를 다시 읽는 간격 — 「지금은 2단계를 쓴다」가 풀린 뒤에도 남지 않게. */
+export const LINE_STATUS_POLL_MS = 60_000;
+
 /** 이 하네스로 쓸 수 있는 줄인가 — `harnesses` 가 비면(로컬) 어느 하네스든 된다. */
 export function credentialFitsHarness(row: Pick<ExecCredentialRow, 'harnesses'>, harness: string): boolean {
   return row.harnesses.length === 0 || row.harnesses.includes(harness);
@@ -262,10 +271,81 @@ export function poolDevicesOf(status: ExecLineStatus | undefined, opNames: Reado
   return status.devices.map((d) => ({ operatorId: d.operatorId, name: opNames.get(d.operatorId) ?? '', state: d.state!, reason: d.why }));
 }
 
-export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions, localExtra, devices, runsOnOperatorId = null }: {
+/** 줄 상태의 모양 — 색만으로 가르지 않게 기호가 다르다. */
+const LOOK = {
+  good: { glyph: '✓', text: 'text-link', mark: 'text-link' },
+  rest: { glyph: '–', text: 'text-fg-muted', mark: 'rounded-sm bg-border-strong text-fg' },
+  unknown: { glyph: '?', text: 'text-fg-muted', mark: 'rounded-full border border-dashed border-fg-muted text-fg-muted' },
+  warn: { glyph: '!', text: 'text-warning', mark: 'rounded-full border border-warning-border text-warning' },
+  bad: { glyph: '✕', text: 'text-danger', mark: 'text-danger' },
+  over: { glyph: '↓', text: 'text-link', mark: 'rounded-full bg-link text-fg-on-strong' },
+} as const;
+
+function Mark({ look }: { look: keyof typeof LOOK }) {
+  return (
+    <span aria-hidden className={`inline-flex h-4 w-4 shrink-0 items-center justify-center text-meta font-bold leading-none ${LOOK[look].mark}`}>
+      {LOOK[look].glyph}
+    </span>
+  );
+}
+
+function RowStateMark({ id, state, look, text }: { id: string; state: string; look: keyof typeof LOOK; text: string }) {
+  return (
+    <span className={`inline-flex items-center gap-1 text-meta font-normal ${LOOK[look].text}`}>
+      <Mark look={look} />
+      <span data-testid={`exec-credential-state-${id}`} data-state={state}>{text}</span>
+    </span>
+  );
+}
+
+/** 한도를 다 쓴 줄의 문구. 서버의 때는 24시간에서 잘릴 수 있어 「풀림」이 아니라 「다시 써 봄」이다. 이 기기에서 잰 것이 있으면 종류와 풀리는 때를 적는다. */
+function limitText(t: ReturnType<typeof useT>, mark: LimitMark, spent: { by: 'session' | 'weekly'; until: number } | null, now: number, locale: string): string {
+  if (mark.reason === 'keyCap') return t('execCred.limit.keyCap', { time: limitUntilText(mark.until, now, locale) });
+  if (spent) return t(spent.by === 'weekly' ? 'execCred.limit.weekly' : 'execCred.limit.session', { time: clock(spent.until, locale, now) });
+  return t('execCred.limit.reached', { time: limitUntilText(mark.until, now, locale) });
+}
+
+/** 넘어감 알림(에이전트 설정 8판) — 뒤 단계를 쓰는 중 · 쓸 수 있는 연결이 없음 · 모름. 넘어가지 않은 것이 확실하면 부르지 않는다. */
+function TierUseNotice({ use, name, now }: { use: TierUse; name: string | null; now: number }) {
+  const t = useT();
+  const locale = useLocale();
+  const retryVars = 'retry' in use && use.retry ? { time: clock(use.retry.at, locale, now), m: use.retry.tier + 1 } : null;
+  let title: string;
+  let lines: string[];
+  if (use.kind === 'over') {
+    const n = use.tier + 1;
+    const front = use.tier === 1 ? t('execCred.using.frontOne') : t('execCred.using.frontMany', { last: use.tier });
+    title = name !== null ? t('execCred.using.titleOne', { n, name }) : t('execCred.using.titleMany', { n });
+    lines = [
+      ...(name === null ? [t('execCred.using.picks', { n, count: use.count })] : []),
+      t(use.allLimited ? 'execCred.using.whyLimit' : 'execCred.using.whyOther', { front }),
+      retryVars ? t('execCred.using.nextRetry', { ...retryVars, n }) : t('execCred.using.nextBack', { front }),
+    ];
+  } else if (use.kind === 'none') {
+    title = t('execCred.using.noneTitle');
+    lines = [retryVars ? t('execCred.using.noneRetry', retryVars) : t('execCred.using.noneCheck')];
+  } else {
+    title = t('execCred.using.unknownTitle');
+    lines = [t('execCred.using.unknownBody')];
+  }
+  return (
+    <div role="status" data-testid="exec-tier-notice" data-kind={use.kind}
+      className="flex items-start gap-2.5 rounded-row border border-border bg-surface-sunken px-3 py-2">
+      <span className="mt-0.5 inline-flex"><Mark look={use.kind === 'over' ? 'over' : use.kind === 'none' ? 'warn' : 'unknown'} /></span>
+      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+        <p className="text-body font-semibold text-fg">{title}</p>
+        <p className="text-meta text-fg-muted">{lines.join(' ')}</p>
+      </div>
+    </div>
+  );
+}
+
+export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions, localExtra, devices, runsOnOperatorId = null, localUsage }: {
   agentId: string; harness: string; canEdit: boolean;
   /** 이 에이전트가 도는 기기(배정 기기) — 맨 위 띠와 풀 카드의 「이 기기」 테가 이것이다. 없으면 띠는 「배정된 기기가 없다」. */
   runsOnOperatorId?: string | null;
+  /** 이 기기에서 잰 사용률 — 줄 상태에 한도 종류·풀리는 때·남은 비율을 덧붙이는 데만 쓴다. */
+  localUsage?: LocalUsage;
   /**
    * 목록을 읽거나 고칠 때마다 지금 쓰이는 줄의 종류(`execHeadKind`)와 기기 설정이 쓰이는 정도(`execLaneUse`)를 알린다.
    * 못 읽으면 둘 다 null — 부모는 모르는 것으로 다룬다.
@@ -312,7 +392,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const [showHidden, setShowHidden] = useState(false);
 
   const myId = useActiveStore((s) => s.me?.id ?? null);
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    loadSeq.current += 1;
     try {
       const api = getController().api;
       // 오퍼레이터 목록은 연필을 세울지 정하는 데만 쓴다 — 못 읽으면 연필만 빠지고 자격 칸은 그대로 선다.
@@ -332,13 +414,42 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
       const deviceBlocked = status ? new Map(status.devices.map((d) => [d.operatorId, !!d.newThread.blocked])) : null;
       const keyLines = await readKeyLines(mine.credentials);
-      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, deviceBlocked, keyLines, groups, lineHarness: mine.lineHarness === true });
+      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, ops: new Map(ops.map((o) => [o.id, o])), limitsKnown: status?.limits === true, deviceBlocked, keyLines, groups, lineHarness: mine.lineHarness === true });
     } catch {
       setData('error');
     }
     setEmptyTiers(0);
   }, [agentId, myId]);
   useEffect(() => { setData(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setReplacing(null); setRemoving(null); void load(); }, [load]);
+  // 줄 상태·기기 상태만 조용히 다시 읽는다. 목록·단계·고치던 것은 건드리지 않는다. 그 사이 목록을 새로 읽었으면 버린다.
+  useEffect(() => {
+    const poll = async () => {
+      const seq = loadSeq.current;
+      const api = getController().api;
+      const [mine, ops, status] = await Promise.all([
+        api.agentExecCredentials(agentId).catch(() => null),
+        api.operators().catch(() => null),
+        api.agentExecLines(agentId).catch(() => null),
+      ]);
+      if (seq !== loadSeq.current) return;
+      setData((d) => {
+        if (d === null || d === 'error') return d;
+        const fresh = new Map((mine?.credentials ?? []).map((r) => [r.id, r]));
+        return {
+          ...d,
+          allowed: d.allowed.map((r) => fresh.get(r.id) ?? r),
+          ops: new Map((ops ?? []).map((o) => [o.id, o])),
+          // 못 읽었으면 기기 칩은 두고 한도만 모르는 것으로 돌린다 — 옛 표지로 「지금」을 말하지 않는다.
+          lines: status ? new Map(status.lines.map((l) => [l.id, l])) : d.lines,
+          limitsKnown: status?.limits === true,
+        };
+      });
+    };
+    const id = setInterval(() => { if (!document.hidden) void poll(); }, LINE_STATUS_POLL_MS);
+    const onVisible = () => { if (!document.hidden) void poll(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
+  }, [agentId]);
   // 방금 넣은 줄은 목록 끝에 선다 — 목록이 길면 화면 밖이라 그 줄을 화면 안으로 들인다(강조는 줄의 테두리가 한다).
   const freshShown = freshId !== null && data !== null && data !== 'error' && data.allowed.some((r) => r.id === freshId);
   useEffect(() => {
@@ -489,6 +600,19 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const removingRow = removing ? ordered.find((r) => r.id === removing) : undefined;
         const removingIdx = removingRow ? ordered.indexOf(removingRow) : -1;
         const now = Date.now();
+        const live = (id: string) => deviceLive(data.ops.get(id), now);
+        const factOf = (row: ExecCredentialRow): { mark: LimitMark | null; state: RowState; use: RowUse } => {
+          const status = data.lines?.get(row.id);
+          const mark = data.limitsKnown ? limitMark(status, now) : null;
+          const state = rowState(row, status, false, fitsRow(row));
+          return { mark, state, use: rowUse({ row, status, broken: state !== 'ok', markUntil: mark?.until.getTime() ?? null, limitsKnown: data.limitsKnown, live }) };
+        };
+        const facts = new Map(ordered.map((r) => [r.id, factOf(r)]));
+        // 일할 기기가 없으면 「지금 쓰는」 단계도 없다 — 맨 위 띠가 그 사실을 말한다.
+        const noDevices = data.lines !== null && [...data.lines.values()].every((l) => l.devices.length === 0);
+        const using = groups && !noDevices
+          ? tierUse(groups.map((g) => g.map((id) => ({ id, use: facts.get(id)!.use })))) : null;
+        const inUse = 'inline-flex items-center whitespace-nowrap rounded-row bg-state-active-surface px-1.5 text-meta font-semibold text-link';
         const iconBtn = 'inline-flex min-h-7 min-w-7 items-center justify-center rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
         const linkBtn = 'min-h-7 px-1.5 text-meta text-link hover:underline';
         const canDrag = canEdit && !!groups && !busy;
@@ -509,28 +633,28 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           const keyLine = row.kind === 'key' ? data.keyLines.get(row.id) : undefined;
           // 「넣기」 줄만 값을 바꿀 수 있다. 모르는 키 줄(연결을 못 읽는 주인)에도 단추는 선다 — 옛 줄이면 서버가 거절한다.
           const canReplace = row.kind === 'key' && keyLine?.entered !== false;
-          const mark = limitMark(status, now);
-          const state = rowState(row, status, mark !== null, fits);
+          const { mark, state: base, use } = facts.get(row.id)!;
           const fresh = row.id === freshId;
-          const stateText = state === 'limit' && mark
-            ? t(mark.reason === 'keyCap' ? 'execCred.limit.keyCap' : mark.reason === 'other' ? 'execCred.limit.other' : row.kind === 'key' ? 'execCred.limit.quotaKey' : 'execCred.limit.quota',
-              { until: limitUntilText(mark.until, now, locale) })
-            : state === 'loggedOut' ? t('execCred.state.loggedOut')
-              : state === 'noGrant' ? t('execCred.state.noGrant')
-                : state === 'notInstalled' ? t('execCred.state.notInstalled')
-                : state === 'unusable' ? t('execCred.unusable') : t('execCred.state.ok');
-          // 배지 색: 쓸 수 있음 = 초록 점만 · 한도·로그인 끊김 = 경고(다음 단계로 넘어가는 까닭) · 못 씀 = 위험.
-          const stateTone = state === 'ok' ? 'border-border text-fg-muted'
-            : state === 'unusable' || state === 'noGrant' ? 'border-danger-border bg-danger-surface text-danger'
-              : 'border-warning-border bg-warning-surface text-warning';
-          const dot = state === 'ok' ? 'bg-success' : state === 'unusable' || state === 'noGrant' ? 'bg-danger' : 'bg-warning';
-          const stateBadge = (
-            <span data-testid={`exec-credential-state-${row.id}`} data-state={state}
-              className={`inline-flex items-center gap-1 rounded-row border px-1.5 text-meta font-normal ${stateTone}`}>
-              <span aria-hidden className={`inline-block h-1.5 w-1.5 rounded-full ${dot}`} />
-              {stateText}
-            </span>
-          );
+          const state = use.limitedUntil !== null ? 'limit' : base !== 'ok' ? base
+            : use.someDeviceLimited ? 'deviceLimit' : use.deviceOff ? 'deviceOff' : 'ok';
+          // 이 기기에서만 쓰는 줄일 때만 이 기기의 사용률이 그 줄의 사용률이다.
+          const usage = use.soleDevice !== null && use.soleDevice === localUsage?.operatorId
+            ? localUsage.of(row, rowHarness(row) ?? harness) : null;
+          const pct = usage?.leftPct ?? null;
+          const stateBadge = <RowStateMark id={row.id} {...(
+            state === 'limit' && mark ? { state, look: 'rest' as const, text: limitText(t, mark, usage?.spent ?? null, now, locale) }
+              : state === 'deviceLimit' ? { state, look: 'rest' as const, text: t('execCred.limit.someDevice') }
+                : state === 'deviceOff' ? { state, look: 'rest' as const, text: t('execCred.state.deviceOff') }
+                  : state === 'ok' ? (pct !== null
+                    ? { state, look: 'good' as const, text: t('execCred.state.okLeft', { pct }) }
+                    : data.limitsKnown ? { state, look: 'good' as const, text: t('execCred.state.ok') }
+                      : { state: 'limitUnknown', look: 'unknown' as const, text: t('execCred.state.limitUnknown') })
+                    : state === 'loggedOut' ? { state, look: 'warn' as const, text: t('execCred.state.loggedOut') }
+                      : state === 'notInstalled' ? { state, look: 'warn' as const, text: t('execCred.state.notInstalled') }
+                        : { state, look: 'bad' as const, text: t(state === 'noGrant' ? 'execCred.state.noGrant' : 'execCred.unusable') }
+          )} />;
+          const inUseTag = using?.kind === 'over' && using.only === row.id
+            ? <span data-testid={`exec-credential-in-use-${row.id}`} className={inUse}>{t('execCred.using.row')}</span> : null;
           // P3 — 풀 줄은 기기 상태를 싣는 서버면 공용 풀 카드(접힘)로 그린다. 「이 기기」 = 에이전트가 도는 기기.
           const poolDevices = row.kind === 'pool' ? poolDevicesOf(status, data.opNames) : null;
           /** 줄 아래 늘 보이는 줄들 — 하네스 불일치·못 쓰는 까닭·고정 스레드 수. 풀 카드로 그려도 접힘과 상관없이 남는다. */
@@ -613,7 +737,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               {poolDevices ? (
                 <div className="min-w-0 flex-1 basis-64 space-y-1">
                   <PoolCard harness={rowHarness(row) ?? harness} name={name} devices={poolDevices} thisDeviceId={runsOnOperatorId}
-                    accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now}
+                    accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now} nameExtra={inUseTag}
                     actions={<>{canRenamePool(row, data.myOperators) && <PoolRowName row={row} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</>} />
                   {extraLines}
                 </div>
@@ -627,6 +751,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   {isLegacyLocal(row) && hasDeviceLogins && (
                     <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
                   )}
+                  {inUseTag}
                   {stateBadge}
                 </div>
                 <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
@@ -683,12 +808,15 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               role="group" aria-label={name}
               onDragOver={canDrag ? onDragOver : undefined} onDragLeave={canDrag ? () => setDropOn(null) : undefined} onDrop={canDrag ? onDrop : undefined}
               className={`rounded-row border ${dropOn === k ? 'border-accent' : 'border-border'}`}>
-              {/* 단계 머리는 이름·줄 수·↑↓·⋯ 만이다 — 기기 이름·「지금 쓰는 단계」는 두지 않는다(시안 v3 ③-1). */}
+              {/* 단계 머리는 이름·줄 수·↑↓·⋯ 다. 「지금 쓰는 단계」는 뒤 단계로 넘어갔을 때만 붙는다(에이전트 설정 8판). */}
               <div className="flex flex-wrap items-center gap-2 border-b border-border bg-surface-sunken px-3 py-1.5">
                 <span className="text-body font-semibold text-fg">{name}</span>
                 <span data-testid={`exec-tier-count-${k + 1}`} className="text-meta text-fg-subtle">
                   {draft ? t('execCred.tier.empty') : t('execCred.tier.rows', { count: rows.length })}
                 </span>
+                {using?.kind === 'over' && using.only === null && using.tier === k && (
+                  <span data-testid={`exec-tier-in-use-${k + 1}`} className={inUse}>{t('execCred.using.tier')}</span>
+                )}
                 <span className="flex-1" />
                 {canEdit && (
                   <span className="relative flex items-center gap-0.5">
@@ -779,6 +907,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             )}
             {groups && ordered.length > 0 && (
               <div data-testid="exec-credentials-tiers" className="space-y-2">
+                {using && (
+                  <TierUseNotice use={using} now={now}
+                    name={using.kind === 'over' && using.only !== null ? rowName(allowedById.get(using.only)!) : null} />
+                )}
                 {groups.map((g, k) => tierBox(g, k))}
                 {Array.from({ length: emptyTiers }, (_, m) => tierBox([], groups.length + m))}
                 {canEdit && (
