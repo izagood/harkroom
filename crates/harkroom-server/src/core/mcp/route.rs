@@ -145,6 +145,18 @@ pub async fn handle(
             command_files.clone(),
         );
         Box::pin(async move {
+            // 소유자 쪽 기억 지키기 — 어느 답보다 먼저 본다. 회차는 시킨 사람이 없으니 입력 스레드 읽기만 가린다.
+            if crate::core::owner_memory::on(&me.id) {
+                use crate::core::owner_memory::{refuse, refuse_round_read};
+                let refused = if bg_job.is_some() {
+                    refuse_round_read(&pool, &me.id, tool, &args).await
+                } else {
+                    refuse(&pool, &me.id, cause.as_deref(), tool).await
+                };
+                if refused.is_some() {
+                    return refused;
+                }
+            }
             // 백그라운드 회차의 기억 쓰기 — 상한 예약·변경 기록을 감싼다. 다른 답보다 먼저 본다(회차 글 cause 는 uuid 라 보통 쓰기 길이 먼저 집을 수 있다). 권한이 없으면 답하지 않는다(감싸기 없이 쓰지 않는다).
             if let Some(job) = bg_job
                 .as_deref()

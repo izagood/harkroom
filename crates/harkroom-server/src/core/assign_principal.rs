@@ -1,5 +1,5 @@
 //! 일 배정(`inbox.poll` 의 에이전트 줄)에 싣는 두 칸 — 이 부름을 시킨 사람과, 이 스레드가 소유자 아닌 사람에게 불린 적이 있는가.
-//! **실어 나르기만 한다** — 서버의 어떤 판정도 이 모듈의 값을 읽지 않는다.
+//! 여기서는 실어 나르기만 한다 — 이 값으로 판정하는 곳은 [`super::owner_memory`](기본 꺼짐) 하나다.
 //!
 //! - [`PRINCIPAL_FIELD`]: 임대를 발급할 때와 **같은 문장**(골든 `turn_lease_cause`)으로 읽은 지금 값이다. 그림자 칸
 //!   (`shadow_principal_id`)은 읽지 않는다. 정하지 못하면 `null` 이고 「모름」이라는 뜻이다 — 소유자로 읽지 않는다.
@@ -33,22 +33,36 @@ fn principal_sql() -> &'static str {
     })
 }
 
+/// 에이전트 `agent` 가 스레드 `root` 에서 소유자(`owner`) 아닌 사람에게 불린 적이 있는가 — [`OTHERS_FIELD`] 의 SQL 식.
+/// 인자는 모두 SQL 식(자리표·칸 이름)이다 — 값을 끼우지 않는다. 안쪽 별칭(`ol`·`op`·`oh`·`oha`)은 부르는 문장의 별칭과 겹치면 안 된다.
+pub fn others_expr(agent: &str, root: &str, owner: &str) -> String {
+    format!(
+        "(exists (select 1 from secret_turn_lease ol \
+                 where ol.agent_id = {agent} and ol.thread_root_id = {root} \
+                   and ol.principal_account_id is not null and ol.principal_account_id is distinct from {owner}) \
+        or ((exists (select 1 from secret_turn_lease ol \
+                      where ol.agent_id = {agent} and ol.thread_root_id = {root} and ol.principal_account_id is null) \
+             or exists (select 1 from message op \
+                         where op.thread_root_id = {root} and op.author_id = {agent} and op.kind = 'user' \
+                           and op.created_at < coalesce((select min(ol.created_at) from secret_turn_lease ol \
+                                 where ol.agent_id = {agent} and ol.thread_root_id = {root}), 'infinity'::timestamptz))) \
+            and exists (select 1 from message oh join account oha on oha.id = oh.author_id and oha.kind = 'human' \
+                         where (oh.thread_root_id = {root} or oh.id = {root}) and oh.kind = 'user' \
+                           and oh.author_id is distinct from {owner})))"
+    )
+}
+
 /// 스레드마다 [`OTHERS_FIELD`] 값. `$1` 에이전트 · `$2` 스레드 머리 id 들.
-pub const OTHERS_SQL: &str = "select t.root::text, \
-        exists (select 1 from secret_turn_lease l \
-                 where l.agent_id = $1::uuid and l.thread_root_id = t.root \
-                   and l.principal_account_id is not null and l.principal_account_id is distinct from o.id) \
-        or ((exists (select 1 from secret_turn_lease l \
-                      where l.agent_id = $1::uuid and l.thread_root_id = t.root and l.principal_account_id is null) \
-             or exists (select 1 from message p \
-                         where p.thread_root_id = t.root and p.author_id = $1::uuid and p.kind = 'user' \
-                           and p.created_at < coalesce((select min(l.created_at) from secret_turn_lease l \
-                                 where l.agent_id = $1::uuid and l.thread_root_id = t.root), 'infinity'::timestamptz))) \
-            and exists (select 1 from message h join account ha on ha.id = h.author_id and ha.kind = 'human' \
-                         where (h.thread_root_id = t.root or h.id = t.root) and h.kind = 'user' \
-                           and h.author_id is distinct from o.id)) \
-   from unnest($2::uuid[]) as t(root) \
-   cross join (select (select c.owner_account_id from agent_config c where c.account_id = $1::uuid) as id) o";
+pub fn others_sql() -> &'static str {
+    static S: OnceLock<String> = OnceLock::new();
+    S.get_or_init(|| {
+        format!(
+            "select t.root::text, {} from unnest($2::uuid[]) as t(root) \
+             cross join (select (select c.owner_account_id from agent_config c where c.account_id = $1::uuid) as id) o",
+            others_expr("$1::uuid", "t.root", "o.id")
+        )
+    })
+}
 
 /// 한 폴의 글·스레드에 대해 읽은 값.
 #[derive(Debug, Default)]
@@ -58,6 +72,11 @@ pub struct Assigned {
 }
 
 impl Assigned {
+    /// 그 글의 시킨 사람. 바깥 `None` 은 읽지 못함, 안쪽 `None` 은 「모름」이다.
+    pub fn principal(&self, message_id: &str) -> Option<Option<&str>> {
+        self.principals.get(message_id).map(Option::as_deref)
+    }
+
     /// 줄 하나(JSON 객체 글자)의 끝에 두 칸을 붙인다. 읽지 못한 값의 칸은 붙이지 않는다.
     pub fn append(&self, entry: String, message_id: &str, root: &str) -> String {
         let mut out = entry;
@@ -86,7 +105,7 @@ pub async fn read(pool: &PgPool, agent: &str, messages: &[String], roots: &[Stri
             .bind(agent)
             .bind(&messages)
             .fetch_all(pool),
-        sqlx::query_as::<_, (String, bool)>(OTHERS_SQL)
+        sqlx::query_as::<_, (String, bool)>(others_sql())
             .bind(agent)
             .bind(&roots)
             .fetch_all(pool),
@@ -119,7 +138,7 @@ mod tests {
         let s = principal_sql();
         assert!(s.contains("i.message_id = x.id"));
         assert!(!s.contains("$3"), "{s}");
-        assert!(!s.contains("shadow_principal") && !OTHERS_SQL.contains("shadow_principal"));
+        assert!(!s.contains("shadow_principal") && !others_sql().contains("shadow_principal"));
     }
 
     #[test]
