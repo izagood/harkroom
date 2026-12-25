@@ -4461,7 +4461,22 @@ export function installHint(binary: string | undefined | null): string | null {
 export type CollabProposalState =
   | 'needs_decision' | 'check_failed' | 'open' | 'accepted' | 'rejected' | 'unknown';
 
-export interface CollabEvidence { oid: string; summary: string; actorKeyId: string | null }
+/** 아래 `?` 칸은 더 새 서버만 준다 — 없으면 「모름」으로 읽는다. 시각은 avcs 기록에 낸 쪽이 적은 값이다. */
+export interface CollabEvidence {
+  oid: string; summary: string; actorKeyId: string | null;
+  /** `unit_test`·`lint`·`custom:…` 등. 모르는 값도 그대로 온다. */
+  kind?: string;
+  /** `pass`·`fail`·`partial`·`not_run`. 모르는 값도 그대로 온다. */
+  result?: string;
+  createdAt?: string | null;
+}
+
+export interface CollabFileChange {
+  path: string;
+  change: 'put' | 'edit' | 'delete' | 'rename';
+  /** 이름을 바꾼 작업의 옛 경로. */
+  fromPath: string | null;
+}
 
 export interface CollabOp {
   oid: string;
@@ -4471,6 +4486,10 @@ export interface CollabOp {
   blockedReason: string | null;
   effects?: { changesBehavior: boolean; breaksPublicApi: boolean };
   evidence: CollabEvidence[];
+  /** 정책 규칙이 막은 작업인가 — 사람이 거부한 것과 갈린다. 까닭은 `blockedReason`. */
+  blockedByRule?: boolean;
+  createdAt?: string | null;
+  files?: CollabFileChange[];
 }
 
 export interface CollabProposal {
@@ -4479,10 +4498,22 @@ export interface CollabProposal {
   ownerKeyId: string | null;
   lastLogIndex: number;
   ops: CollabOp[];
-  decisions: { oid: string; reason: string; decidedByKeyId: string | null }[];
+  decisions: {
+    oid: string; reason: string; decidedByKeyId: string | null;
+    decidedAt?: string | null; chosenOps?: string[]; rejectedOps?: string[];
+  }[];
   state: CollabProposalState;
-  conflicts: { id: string; key: string; reason: string }[];
+  conflicts: {
+    id: string; key: string; reason: string;
+    /** `concurrent_write`(규칙이 우열을 못 가림)·`needs_human`(규칙상, 또는 같은 줄이 겹쳐 사람이 정함). */
+    kind?: string;
+    /** 고를 후보 수. 1 이면 겹친 상대가 없다. */
+    optionCount?: number;
+  }[];
   effects: { changesBehavior: boolean; breaksPublicApi: boolean } | null;
+  createdAt?: string | null;
+  /** 작업 하나라도 규칙에 막혔는가. 이름을 고르는 순서는 `needs_decision` → 이 칸 → 나머지 `state`. */
+  blockedByRule?: boolean;
 }
 
 export interface CollabRepoView {
