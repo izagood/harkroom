@@ -53,7 +53,7 @@ import { AgentMemoryCleanup } from './AgentMemoryCleanup';
 import { openWindow } from '../../lib/windowActions';
 import { fallbackState, type AgentFix, type AgentStateView, type AgentThreadRef } from '../../lib/agentStates';
 import { AgentMoreActions } from './AgentMoreActions';
-import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, usePolled } from './AgentStateView';
+import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, useDisableStopsWork, usePolled } from './AgentStateView';
 import { canSeeAgentConfig } from '../../lib/agentConfigGate';
 // 팀 묶음(`docs/desktop-agent-cards.html` 4단계). 카드가 `AgentGrid` 를 재사용하지 않은
 // 근거는 `TeamGrid` 머리 주석에 있다 — 요지는 `AgentGridPlace` 가 못 박은 것이다:
@@ -557,6 +557,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const [errorCommand, setErrorCommand] = useState<{ forError: string; command: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
+  const disableStops = useDisableStopsWork();
   const extraOn = useExtraHarnesses();
   const myId = useActiveStore((s) => s.me?.id);
   // 만들기 문은 역할이 아니라 **능력**을 본다 — 서버(`POST /accounts/agents`·`POST /teams`)가 `requireCap` 이라
@@ -2131,11 +2132,12 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               )}
             </div>
             {/* 관리자만. 이 자리에는 늘 지금 할 수 있는 조작 하나만 서고(#493), 드문 것은 ⋯ 안에 있다.
-                사용 중지한 에이전트는 아래 안내 줄에서 다시 켠다 — 사용 중지 뒤에도 쉬게 하기는 남긴다. */}
+                사용 중지한 에이전트는 아래 안내 줄에서 다시 켠다. 사용 중지가 하던 일까지 멈추므로 쉬게 하기는
+                숨긴다 — 멈추지 않는 옛 서버에서만 남긴다. */}
             {selected && isAdmin && (
               <div data-testid="agent-header-actions" className="ml-auto flex shrink-0 items-center gap-2">
                 {restartSent && <span className="text-meta text-fg-muted" role="status">{t('agents.restart.sent')}</span>}
-                {(!selected.disabled || !selected.stopRequestedAt) && (
+                {(!selected.disabled || (!disableStops && !selected.stopRequestedAt)) && (
                   <button
                     data-testid="agent-rest-toggle"
                     className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-hover disabled:opacity-50"

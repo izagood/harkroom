@@ -12,7 +12,7 @@ import { AGENT_BUCKETS, bucketOf, type AgentBucket, type AgentStateView } from '
 import { lastTurnAgo } from '../../lib/lastTurn';
 import { dateTimeText } from '../../lib/localeText';
 import { Identity } from '../Identity';
-import { STATE_LABEL, STATE_LOOK } from './AgentStateView';
+import { stateLabel, STATE_LOOK, useDisableStopsWork } from './AgentStateView';
 import { Button } from './primitives';
 
 /** 접어 둔 묶음이 처음에 보이는 줄 수. 고칠 것은 접지 않는다. */
@@ -35,12 +35,13 @@ const FIX_SHORT: Record<string, MessageKey> = {
 
 function RowState({ value, disabled }: { value: AgentStateView; disabled: boolean }) {
   const t = useT();
+  const disableStops = useDisableStopsWork();
   const fix = value.attention[0];
   if (value.state === 'ready' && !fix) return null;
   const resting = value.state === 'resting';
   const label = value.state === 'working' && value.liveTurns > 1
     ? t('agents.list.workingOn', { count: value.liveTurns })
-    : t(value.reason === 'disconnected' ? 'agents.detail.disconnected' : STATE_LABEL[value.state]);
+    : t(stateLabel(value, disableStops));
   const parts = [
     // 연결은 되는데 고칠 것이 있으면 고칠 것이 먼저다.
     ...(value.state === 'ready' && fix ? [] : [label]),

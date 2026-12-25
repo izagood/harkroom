@@ -8,13 +8,14 @@ import { useLocale, useT } from '../../i18n/useT';
 import type { MessageKey, Translate } from '../../i18n';
 import { agoLabel } from '../../lib/time';
 import { isRouteMissing } from '../../lib/threadTurns';
+import { useActiveStore } from '../../state/communities';
 import {
-  bucketOf, minutesSince, type AgentActivityView, type AgentFix, type AgentState, type AgentStateView, type AgentThreadRef,
+  bucketOf, disableStopsWork, minutesSince, type AgentActivityView, type AgentFix, type AgentState, type AgentStateView, type AgentThreadRef,
 } from '../../lib/agentStates';
 
 export const AGENT_STATE_POLL_MS = 15_000;
 
-export const STATE_LABEL: Record<AgentState, MessageKey> = {
+const STATE_LABEL: Record<AgentState, MessageKey> = {
   working: 'agents.state.working',
   ready: 'agents.state.ready',
   stopping: 'agents.state.stopping',
@@ -35,14 +36,27 @@ export const STATE_LOOK: Record<AgentState, { mark: string; tone: string }> = {
   unknown: { mark: '?', tone: 'text-fg-muted' },
 };
 
+/** 연결된 서버가 사용 중지할 때 하던 일을 멈추는가. */
+export function useDisableStopsWork(): boolean {
+  return useActiveStore((s) => disableStopsWork(s.serverVersion?.version));
+}
+
+/** 상세 머리와 목록 줄이 함께 쓰는 상태 글. 사용 중지는 마치기를 기다리지 않으므로 쉬게 하기와 다르게 말한다. */
+export function stateLabel(value: AgentStateView, disableStops: boolean): MessageKey {
+  // 이 앱이 서버와 끊긴 것이면 「그래서 모른다」까지 말한다.
+  if (value.reason === 'disconnected') return 'agents.detail.disconnected';
+  if (disableStops && value.state === 'stopping' && value.reason === 'disabled') return 'agents.state.disabling';
+  return STATE_LABEL[value.state];
+}
+
 export function AgentStateText({ value }: { value: AgentStateView }) {
   const t = useT();
+  const disableStops = useDisableStopsWork();
   const look = STATE_LOOK[value.state];
   return (
     <span data-testid="agent-state" data-state={value.state} className={`inline-flex items-center gap-1.5 font-medium ${look.tone}`}>
       <span aria-hidden className="w-3 text-center">{look.mark}</span>
-      {/* 이 앱이 서버와 끊긴 것이면 「그래서 모른다」까지 말한다. */}
-      {t(value.reason === 'disconnected' ? 'agents.detail.disconnected' : STATE_LABEL[value.state])}
+      {t(stateLabel(value, disableStops))}
     </span>
   );
 }
@@ -107,15 +121,16 @@ export function AgentHaltBand({ value, activity, now, onOpenThread, onOpenDevice
   onOpenDevices: () => void;
 }) {
   const t = useT();
+  const disableStops = useDisableStopsWork();
   const { state } = value;
   if (state !== 'stopping' && state !== 'restarting' && state !== 'stop_pending') return null;
   const late = minutesSince(value.since, now);
   // 사용 중지만 하고 쉬게 하기는 누르지 않은 때다 — 10분 기다림은 쉬게 하기의 것이라 여기서 말하지 않는다.
   const disabledOnly = state === 'stopping' && value.reason === 'disabled';
-  const title = disabledOnly ? t('agents.halt.disabled') : state === 'stopping' ? t('agents.halt.stopping')
+  const title = disabledOnly ? t(disableStops ? 'agents.halt.disabled' : 'agents.halt.disabledOld') : state === 'stopping' ? t('agents.halt.stopping')
     : state === 'restarting' ? t('agents.halt.restarting')
       : late === null ? t('agents.halt.pending') : t('agents.halt.pendingFor', { count: String(late) });
-  const note = disabledOnly ? t('agents.halt.disabledNote') : state === 'stopping' ? t('agents.halt.stoppingNote')
+  const note = disabledOnly ? t(disableStops ? 'agents.halt.disabledNote' : 'agents.halt.disabledNoteOld') : state === 'stopping' ? t('agents.halt.stoppingNote')
     : state === 'restarting' ? t('agents.halt.restartingNote')
       : value.reason === 'device_offline' ? t('agents.halt.pendingOffline') : t('agents.halt.pendingNote');
   const work = activity && state !== 'stop_pending' ? workLine(activity, now, t) : null;

@@ -4,7 +4,7 @@
  * 이 길이 없는 옛 서버(404)에서는 다시 묻지 않고, 화면은 이미 있던 값(생존 신호·쉬기 요청 시각)으로 같은 상태 글을 만든다
  * ({@link fallbackState}). 그때 확정할 수 없는 것은 아는 척하지 않는다.
  */
-import type { AgentView } from '@harkroom/shared';
+import { compareRelease, type AgentView } from '@harkroom/shared';
 
 export type AgentState =
   | 'working' | 'ready' | 'stopping' | 'stop_pending' | 'restarting' | 'resting' | 'offline' | 'unknown';
@@ -65,6 +65,14 @@ export function fallbackState(
   }
   if (online === null) return view('unknown', 'disconnected');
   return online ? view('ready') : view('offline', 'device_offline');
+}
+
+/** 사용 중지가 하던 일을 기다리지 않고 멈추기 시작한 서버 릴리스(#3274). */
+export const DISABLE_STOPS_SINCE = '0.5.600';
+
+/** 이보다 낮거나 판을 모르는 서버에서는 사용 중지해도 하던 일이 이어질 수 있다 — 「멈춘다」고 말하지 않는다. */
+export function disableStopsWork(version: string | null | undefined): boolean {
+  return !!version && (compareRelease(version, DISABLE_STOPS_SINCE) ?? -1) >= 0;
 }
 
 /** 시작한 지 몇 분째인가. 시계가 어긋나도 0 아래로 가지 않는다. */
