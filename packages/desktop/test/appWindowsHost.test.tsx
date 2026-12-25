@@ -207,14 +207,14 @@ describe('계획판 창', () => {
     return c;
   };
 
-  it('본문이 창을 채우고 제목은 「계획 · #채널 · 목표 첫 줄」, 손잡이·넓게·✕는 없다', async () => {
+  it('본문이 창을 채우고 제목은 「계획 · #채널 · 목표 첫 줄」, ⧉·✕는 없다', async () => {
     usePrefsStore.getState().setLocale('en');
     withPlan();
     await openPlan();
     const popup = wins[0]!.document;
     await waitFor(() => expect(popup.querySelector('[data-testid="plan-window"]')).toBeTruthy());
     expect(popup.title).toBe('Plan · #room · 0.5 묶음');
-    for (const id of ['plan-resize-corner', 'plan-size-toggle', 'plan-panel-close', 'plan-pop-out']) {
+    for (const id of ['thread-side-close', 'plan-pop-out']) {
       expect(popup.querySelector(`[data-testid="${id}"]`)).toBeNull();
     }
     expect(popup.querySelector('[data-testid="window-pin"]')).toBeTruthy();

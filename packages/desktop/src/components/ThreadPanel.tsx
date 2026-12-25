@@ -22,6 +22,7 @@ import { foldLoopWakes } from '../lib/loopWake';
 import { credFoldKeyHiding, foldCredFailovers } from '../lib/credFailoverFold';
 import { LoopFoldRow } from './LoopFoldRow';
 import { ThreadPlanButton } from './ThreadPlanButton';
+import { SIDE_WIDTH, ThreadSide, useThreadSide } from './ThreadSide';
 import { PlanAskBar } from './PlanRefChip';
 import { withAskLink } from '../lib/planRef';
 import { planTone, planUndisposedCount } from '../lib/threadPlan';
@@ -128,10 +129,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const [detailOpen, setDetailOpen] = useState(false);
   // 에이전트 표 패널(4명 이상) — 요약 칩과 아바타 `+N` 이 같이 연다.
   const [agentsPanelOpen, setAgentsPanelOpen] = useState(false);
-  // 계획 패널이 열렸는가 — 「최신 답글」 알약이 그 자리를 비킨다(W5).
-  const [planOpen, setPlanOpen] = useState(false);
-  // 계획 패널이 설 상자(글 목록 자리)와, 폭에 따라 머리 항목을 옮기려고 재는 이 패널.
-  const [listBox, setListBox] = useState<HTMLDivElement | null>(null);
+  // 폭에 따라 머리 항목을 옮기고 옆 칸의 자리를 정하려고 재는 이 패널.
   const [paneEl, setPaneEl] = useState<HTMLElement | null>(null);
   const measured = useElementWidth(paneEl);
   // 작업 목록(작업별 비용 포함)은 「상세」에서 연다 — 글 칸을 좁히므로 저절로 서지 않는다.
@@ -293,6 +291,17 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   );
   const exceptions = headExceptions(progress, workItems, (id) => isPermissionCardMeta(thread.find((m) => m.id === id)?.meta ?? {}));
   const terminals = useThreadTerminals(thread);
+  // 이 스레드에 올라온 가장 최근 미리보기 — 옆 칸의 「미리보기」 탭과 ⋯ 메뉴가 연다.
+  const latestPreview = useMemo(() => {
+    for (let i = thread.length - 1; i >= 0; i -= 1) {
+      const found = thread[i]!.attachments?.findLast((a) => a.artifact);
+      if (found) return found;
+    }
+    return null;
+  }, [thread]);
+  const side = useThreadSide({ rootId: threadRootId ?? '', progress: planProgress, paneWidth: measured, terminals, latestPreview });
+  const covered = side.active !== null && !side.docked;
+  const headWidth = measured === null ? null : measured - (side.active !== null && side.docked ? SIDE_WIDTH : 0);
   const staleModels = useActiveStore((s) => (threadRootId ? s.threadAgentModels[threadRootId] : undefined))?.filter((m) => m.stale).length ?? 0;
 
   /**
@@ -594,6 +603,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         ? openTerminals.map((x) => ({ label: `@${x.handle}`, checked: x.current, onSelect: x.open }))
         : undefined,
     }] : []),
+    ...(latestPreview ? [{ label: t('thread.menu.preview'), separatorBefore: terminals.length === 0, onSelect: () => side.select('preview') }] : []),
     // 이어 가기(C8) — 옛 서버(라우트 없음)면 없다. 이미 앞 스레드가 있어도 이 스레드에서 다시 이어 갈 수 있다.
     ...(continuation.supported && activeChannelId
       ? [{ label: t('thread.menu.continue'), separatorBefore: true, onSelect: () => setContinueOpen(true) }] : []),
@@ -648,7 +658,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
          한 줄의 형제가 셋이 되었고, 그 순서를 재는 회귀선이 생겼다. */
       data-testid="thread-pane"
       ref={setPaneEl}
-      className={`@container relative flex flex-col bg-surface-raised ${fill ? 'min-h-0 min-w-0 flex-1' : 'border-l border-border'}`}
+      className={`relative flex bg-surface-raised ${fill ? 'min-h-0 min-w-0 flex-1' : 'border-l border-border'}`}
       /* 상한은 `paneMaxWidth` 가 적는다(그 함수의 주석) — 터미널과 **같은 결함**을 여기서도
          막는다: 넓은 창에서 고른 폭이 좁은 창에서 그대로 서면 대화가 폭 0 으로 밀린다. */
       style={fill ? undefined : { width: paneWidth, minWidth: paneMin, maxWidth: paneMaxWidth(paneMin, paneReserve) }}
@@ -662,6 +672,10 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         minRoomLeft={paneReserve}
         onWidth={onPaneWidth}
       />}
+      {/* 대화 칸. 옆 칸이 덮는 동안에도 **마운트한 채** 감춘다 — 내리면 스크롤 자리와 쓰던 답글의 선택을 잃는다.
+          `inert` 라 감춘 동안 포커스를 받지 않는다. */}
+      <div data-testid="thread-body" inert={covered} aria-hidden={covered || undefined}
+        className={`@container flex min-h-0 min-w-0 flex-1 flex-col ${covered ? 'invisible' : ''}`}>
       <ThreadHeader
         title={<ThreadTitleLine channelId={activeChannelId} rootId={threadRootId} />}
         chip={chipState && {
@@ -671,9 +685,9 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         place={place}
         faces={<ThreadParticipants messages={thread} live={live} onMore={() => { setDetailOpen(true); setAgentsPanelOpen(true); }} />}
         detail={{ open: detailOpen, onToggle: () => setDetailOpen((v) => !v) }}
-        detailInMenu={measured !== null && measured <= DETAIL_IN_MENU_BELOW}
+        detailInMenu={headWidth !== null && headWidth <= DETAIL_IN_MENU_BELOW}
         // 루트 행에 `planProgress` 가 있을 때만 선다 — 옛 서버·계획 없는 스레드는 아무것도 그리지 않는다.
-        plan={<ThreadPlanButton rootId={threadRootId} progress={planProgress} onOpenChange={setPlanOpen} panelHost={listBox} />}
+        plan={<ThreadPlanButton panel={side.plan} visible={side.active === 'plan'} onToggle={side.togglePlan} />}
         menu={menu}
         onClose={() => view.closeThread()}
       />
@@ -692,7 +706,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           planUndisposed={planShown && planProgress ? planUndisposedCount(planProgress) : 0}
           onGo={exceptions.firstMessageId ? () => openWorkMessage(exceptions.firstMessageId!) : undefined}
           onDetail={() => setDetailOpen(true)}
-          onPlan={() => { if (!planOpen) paneEl?.querySelector<HTMLButtonElement>('[data-testid="plan-button"]')?.click(); }}
+          onPlan={() => side.select('plan')}
         />
       )}
       {detailOpen && (
@@ -724,7 +738,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       {/* 글 목록과 작업 서랍이 나란히 선다(R2-b). 서랍은 넓은 폭에서만 보인다 — 좁으면 이 줄은 글 목록 하나다. */}
       <div className="flex min-h-0 flex-1">
       {/* 알약이 목록 위에 뜨려면 목록을 감싸는 기준 상자가 필요하다 — 작성창 위 오른쪽(시안 #5). */}
-      <div ref={setListBox} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {/* 「결과물」 보기(s132 D) — 글 목록 위를 덮는다. 목록은 그대로 두어 「자리로」로 돌아오면 스크롤·펼침이 그대로다. */}
       {resultsView && activeChannelId && (
         <div className="absolute inset-0 z-10 flex flex-col bg-surface">
@@ -854,7 +868,6 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       </div>
       {(jumpVisible || tailMissing) && (
         <JumpToLatestPill
-          placement={planOpen ? 'besidePlan' : 'corner'}
           testId="thread-jump-to-latest"
           label={t('thread.jumpLatest')}
           newLabel={(count) => t('thread.jumpLatest.new', { count })}
@@ -943,6 +956,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         />
         </div>
       </div>
+      </div>
+      <ThreadSide side={side} />
     </section>
     </GalleryScopeContext.Provider>
   );

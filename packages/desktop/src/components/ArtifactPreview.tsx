@@ -3,7 +3,7 @@ import { useHostDocument } from '../lib/hostDocument';
 import type { AttachmentRow } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
-import { useIsMainWindow, useWindowPreview, useWindowView } from '../state/windowView';
+import { useIsMainWindow, useWindowPreview, useWindowView, type PreviewFrom } from '../state/windowView';
 import { ApiError } from '../lib/api';
 import { useT } from '../i18n/useT';
 import { formatSize, useSaveButtonLabel } from './Attachments';
@@ -86,7 +86,7 @@ const FIT_LABEL = {
  * 닫는다(창 전체 → 패널 → 닫힘). 머리줄·아래 줄은 **iframe 밖에서 앱이 그린다** — 페이지가 앱 화면을 흉내
  * 내도 머리줄은 진짜라는 것이 보여야 한다.
  */
-export function ArtifactPanel({ fill = false, windowed }: {
+export function ArtifactPanel({ fill = false, windowed, place: slot, shown = true }: {
   /** 곁의 내용 칸이 고정 폭(스레드)일 때 남는 폭을 미리보기가 채운다(`Workspace.tsx` 수정 1). */
   fill?: boolean;
   /**
@@ -95,7 +95,15 @@ export function ArtifactPanel({ fill = false, windowed }: {
    * 닫기는 OS(빨간 단추·⌘W)가 맡는다. 메인 패널의 가게 값(`artifactPreview`)·칸 바뀜 닫기·Esc 는 보지 않는다.
    */
   windowed?: { attachment: AttachmentRow; actions: ReactNode };
+  /**
+   * 어느 칸의 카드를 그리나. 스레드 카드는 스레드의 옆 칸(`thread`)이, 채널 카드는 채널 곁(`channel`)이 맡는다 — 두 패널이
+   * 함께 떠 있어도 한 장만 그려지게. 옆 칸 안이면 ⧉·× 는 옆 칸 머리가 갖는다.
+   */
+  place?: PreviewFrom;
+  /** 옆 칸의 다른 탭에 가려 있으면 `false` — 보이지 않는 미리보기가 Esc 로 닫히지 않게. */
+  shown?: boolean;
 } = {}) {
+  const embedded = slot === 'thread';
   // 새 창 안이면 그 창의 문서를 듣는다(`lib/hostDocument`).
   const hostDoc = useHostDocument();
   const t = useT();
@@ -104,7 +112,7 @@ export function ArtifactPanel({ fill = false, windowed }: {
   const view = useWindowView();
   const inMain = useIsMainWindow();
   const closePreview = preview.close;
-  const attachment = windowed ? windowed.attachment : preview.attachment;
+  const attachment = windowed ? windowed.attachment : slot && preview.from !== slot ? null : preview.attachment;
   // 저장 중(저장 창·받는 중)이면 [저장…]을 다시 못 누르고, 받는 동안은 칩과 같은 %를 말한다(designer #1475 n1).
   const save = useSaveButtonLabel(attachment?.id);
   const channelId = view.channelId;
@@ -199,6 +207,8 @@ export function ArtifactPanel({ fill = false, windowed }: {
     if (attachment) { wasOpen.current = true; return; }
     if (!wasOpen.current) return;
     wasOpen.current = false;
+    // 다른 칸의 카드로 바뀐 것이다 — 닫힌 것이 아니니 포커스는 그 칸의 패널 몫이다.
+    if (preview.attachment) return;
     const o = opener;
     opener = null;
     if (o?.byKeyboard && o.el.isConnected) { o.el.focus(); return; }
@@ -219,6 +229,9 @@ export function ArtifactPanel({ fill = false, windowed }: {
     if (openedAt.current === null) { openedAt.current = place; return; }
     if (openedAt.current !== place) closePreview();
   }, [attachment, place, closePreview]);
+  // 스레드를 닫으면 그 옆 칸도 함께 사라져 위 효과가 돌지 못한다 — 남아 있는 채널 쪽 패널이 닫는다.
+  const orphaned = slot === 'channel' && preview.from === 'thread' && !view.threadRootId;
+  useEffect(() => { if (orphaned) closePreview(); }, [orphaned, closePreview]);
 
   // 보이는 폭은 저장된 숫자와 다를 수 있다(끈 적 없으면 CSS 기본 폭, fill 이면 남는 폭) — 끌기의 원점은 보이는
   // 폭이어야 손잡이가 바로 따라온다.
@@ -234,7 +247,7 @@ export function ArtifactPanel({ fill = false, windowed }: {
   const dragWidth = Math.max(MIN_PREVIEW_WIDTH, fill ? Math.max(width ?? 0, measured) : (width ?? measured));
 
   useEffect(() => {
-    if (!attachment || windowed) return;
+    if (!attachment || windowed || !shown) return;
     // 페이지 안을 한 번 누르면 키 입력은 교차 origin iframe 으로 가고 Esc 는 앱에 오지 않는다 — 막을 길이 없다.
     // 그때 닫는 길은 머리줄의 ×다. 시험은 "프레임에 포커스가 없을 때"를 전제로 한다.
     const onKey = (e: KeyboardEvent) => {
@@ -247,7 +260,7 @@ export function ArtifactPanel({ fill = false, windowed }: {
     };
     hostDoc.addEventListener('keydown', onKey);
     return () => hostDoc.removeEventListener('keydown', onKey);
-  }, [attachment, expanded, openedLarge, closePreview]);
+  }, [attachment, shown, expanded, openedLarge, closePreview]);
 
   /*
     ⌘+/⌘−/⌘0 은 **새 창·⤢ 창 전체에서만** 미리보기 배율이다(designer 결정 표 #5). 옆 패널에서는 지금처럼 앱 배율이다 —
@@ -363,14 +376,14 @@ export function ArtifactPanel({ fill = false, windowed }: {
         : expanded
         ? 'fixed inset-0 z-40 flex flex-col bg-surface'
         : fill
-          ? 'relative flex flex-1 flex-col border-l border-border bg-surface'
+          ? `relative flex min-w-0 flex-1 flex-col bg-surface ${embedded ? '' : 'border-l border-border'}`
           : 'relative flex flex-col border-l border-border bg-surface'}
       /*
         폭은 사람이 끄는 값이다(스레드·터미널과 같은 손잡이). 왼쪽에 남길 자리는 곁의 칸이 무엇이냐로 갈린다 —
         채널이면 대화의 하한, 스레드(fill)면 스레드의 하한. fill 일 때는 남는 폭을 채우되 끈 폭보다 좁아지지
         않는다(`minWidth`) — 그래야 끌어 넓힌 만큼 스레드가 줄어든다. 창이 좁아지면 `paneMaxWidth` 가 이긴다.
       */
-      style={expanded || windowed ? undefined : fill
+      style={expanded || windowed || embedded ? undefined : fill
         ? { minWidth: `min(${width ?? MIN_PREVIEW_WIDTH}px, ${paneMaxWidth(MIN_PREVIEW_WIDTH, MIN_THREAD_WIDTH)})` }
         : {
           width: width ?? PREVIEW_DEFAULT_CSS,
@@ -378,7 +391,7 @@ export function ArtifactPanel({ fill = false, windowed }: {
           maxWidth: paneMaxWidth(MIN_PREVIEW_WIDTH, MIN_CHANNEL_WIDTH),
         }}
     >
-      {!expanded && !windowed && (
+      {!expanded && !windowed && !embedded && (
         <PaneResizer
           label={t('artifact.panel.resize')}
           width={dragWidth}
@@ -465,7 +478,7 @@ export function ArtifactPanel({ fill = false, windowed }: {
             스크롤 위치가 그 잘림을 받지 못하고 옛 값에 남는다 — 글이 위로 밀리고 아래가 비거나(차이가 작을 때),
             목록이 통째로 빈다(클 때). 스크롤하면 다시 맞는다. WKWebView 탐침에서 같은 작업이면 3/3 어긋났고 한 프레임
             미루면 3/3 맞았다(웹 3610 · 화면 3821 → 3610). */}
-        {!windowed && channelId && (
+        {!windowed && !embedded && channelId && (
           <button
             type="button"
             className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-row text-body text-fg-muted hover:bg-surface-sunken"
@@ -480,7 +493,7 @@ export function ArtifactPanel({ fill = false, windowed }: {
         )}
         {windowed ? (
           <div className="flex shrink-0 items-center gap-1 text-meta" data-testid="artifact-window-actions">{windowed.actions}</div>
-        ) : (
+        ) : (!embedded || expanded) && (
           <button
             type="button"
             className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-row text-name leading-none text-fg-muted hover:bg-surface-sunken"
