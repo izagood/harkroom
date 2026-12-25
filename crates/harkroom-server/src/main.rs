@@ -96,6 +96,7 @@ async fn main() {
         std::process::exit(1);
     }
     let write = open_write_pool().await;
+    check_relation_read(&pool).await;
     // 잠금 대기·풀 고갈 감시 — 풀 밖의 전용 연결(쓰기 역할 하나, 그 역할이 읽기 연결의 상태를 못 보면 읽기 역할로 하나 더). 풀이 바닥난 때에도 적으려고 따로 쥔다.
     if let (Some(w), Ok(url)) = (&write, std::env::var("DATABASE_WRITE_URL")) {
         tokio::spawn(db_trace::watch(
@@ -4251,11 +4252,26 @@ async fn main() {
         }
     }
     // 시킨 사람 잇기 — 임대·에이전트 글의 옆 칸에 새 값을 적는다(265·276). 칸·권한이 없으면 꺼진 채 적지 않고, 스위치
-    // `HARKROOM_PRINCIPAL_ASK` 를 켜도 지금 값 그대로다.
+    // `HARKROOM_PRINCIPAL_ASK`·`HARKROOM_PRINCIPAL_WAKE` 를 켜도 지금 값 그대로다.
     if let Some(w) = &post_write {
         use harkroom_server::core::principal_shadow;
         match write::missing_in(w, principal_shadow::SHADOW_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => principal_shadow::enable(),
+            Ok(m) if m.is_empty() => {
+                principal_shadow::enable();
+                // PR 감시 구독 칸(277)은 따로 본다 — 없으면 감시 줄에만 적지 않는다.
+                match write::missing_in(w, principal_shadow::WATCH_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => principal_shadow::enable_watch(),
+                    Ok(m) => {
+                        eprintln!(
+                            "front: principal shadow (pr watch) off — missing privileges {m:?}"
+                        )
+                    }
+                    Err(e) => eprintln!(
+                        "front: principal shadow (pr watch) off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
+            }
             Ok(m) => eprintln!("front: principal shadow off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: principal shadow off — privilege check failed ({})",
@@ -6635,7 +6651,7 @@ fn require_grants(v: Option<&str>) -> bool {
     matches!(v, Some("1" | "true"))
 }
 
-/// `DATABASE_WRITE_URL` 이 있으면 쓰기 풀([`WRITE_POOL_CONNECTIONS`])을 연다. 연결이 안 되거나 [`write::REQUIRED_PRIVILEGES`] 중 빠진 것이 있으면
+/// `DATABASE_WRITE_URL` 이 있으면 쓰기 풀([`WRITE_POOL_CONNECTIONS`])을 연다. 연결이 안 되거나 [`write::REQUIRED_PRIVILEGES`]·관계 함수의 권한 중 빠진 것이 있으면
 /// 쓰는 줄을 켜지 않는다(`None`) — 반쯤 되는 쓰기보다 TS 로 넘기는 편이 안전하다. 읽는 줄은 그대로 뜬다.
 async fn open_write_pool() -> Option<sqlx::PgPool> {
     let url = std::env::var("DATABASE_WRITE_URL")
@@ -6659,7 +6675,13 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             return None;
         }
     };
-    match write::missing_privileges(&pool).await {
+    // 호출 게이트가 관계 함수로 판정한다(`core/use_relation.rs`) — 함수나 읽기 권한이 없으면 부름이 모두 오류가 되므로 여기서 같이 본다.
+    let missing = async {
+        let mut m = write::missing_privileges(&pool).await?;
+        m.extend(harkroom_server::core::use_relation::missing(&pool).await?);
+        Ok::<_, sqlx::Error>(m)
+    };
+    match missing.await {
         Ok(m) if m.is_empty() => {
             eprintln!("front: write pool on");
             enable_measure(&pool).await;
@@ -6673,7 +6695,6 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_secret_device(&pool).await;
             enable_thread_home(&pool).await;
             enable_gate_shadow(&pool).await;
-            enable_relation_shadow(&pool).await;
             check_grant_key(&pool).await;
             enable_work_route(&pool).await;
             enable_objective(&pool).await;
@@ -6694,6 +6715,22 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             );
             None
         }
+    }
+}
+
+/// 관계 함수를 읽기 풀에서도 부를 수 있나 — 그림 단추·체크와 `agent.call` 의 앞 판정은 읽기 역할로 호출 게이트를 부른다.
+/// 쓰기 풀의 확인([`open_write_pool`])은 쓰기 역할만 본다.
+async fn check_relation_read(pool: &sqlx::PgPool) {
+    match harkroom_server::core::use_relation::missing(pool).await {
+        Ok(m) if m.is_empty() => eprintln!("front: relation read on"),
+        Ok(m) => {
+            eprintln!("front: relation read — read role is missing privileges {m:?}");
+            refuse_missing_grants(&m);
+        }
+        Err(e) => eprintln!(
+            "front: relation read — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
     }
 }
 
@@ -7306,30 +7343,6 @@ async fn check_grant_key(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: grant key off — missing {m:?}"),
         Err(e) => eprintln!(
             "front: grant key off — check failed ({})",
-            db_trace::kind(&e)
-        ),
-    }
-}
-
-/// 관계 함수 그림자(`core/relation_shadow.rs`) — 함수 둘과 읽기 권한이 다 있을 때만. 견주기만 하고 판정은 그대로다.
-async fn enable_relation_shadow(pool: &sqlx::PgPool) {
-    use harkroom_server::core::relation_shadow;
-    let check = async {
-        let mut missing =
-            write::missing_in(pool, relation_shadow::RELATION_PRIVILEGES, &[]).await?;
-        if !relation_shadow::has_functions(pool).await? {
-            missing.push("agent_use_relation / agent_use_items".into());
-        }
-        Ok::<_, sqlx::Error>(missing)
-    };
-    match check.await {
-        Ok(m) if m.is_empty() => {
-            relation_shadow::enable(pool.clone());
-            eprintln!("front: relation shadow on");
-        }
-        Ok(m) => eprintln!("front: relation shadow off — missing {m:?}"),
-        Err(e) => eprintln!(
-            "front: relation shadow off — privilege check failed ({})",
             db_trace::kind(&e)
         ),
     }

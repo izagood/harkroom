@@ -856,6 +856,12 @@ pub async fn answer_fail(
     let hook = awaiting.map(|account| GateNotify { account });
     // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)을 의무 고르기에만 넘긴다.
     let duty_cause = f.mention_id.clone();
+    // 한도 대기 줄에 적을 「시킨 사람」을 찾는 원인 글 — 오퍼레이터를 거친 요청만. 원인 헤더가 있으면 그것뿐이고, 없을 때(러너가
+    // 스스로 올린 실패)만 `mentionId` 다.
+    let wait_cause = cause
+        .map(str::to_owned)
+        .or_else(|| f.mention_id.clone())
+        .filter(|_| operator);
     // s245 W-B — 기다리면 풀리는 실패(키 하루 상한·풀리는 때를 실은 한도)는 의무를 닫지 않고, 글이 선 뒤 대기 줄을 세운다.
     // 스레드 밖 글은 대기 줄을 세울 자리가 없어 지금처럼 닫는다.
     // 스위치가 `shadow` 면 같은 판정을 측정 한 줄로만 남기고 지금처럼 닫는다(대기 줄·예약 없음).
@@ -912,7 +918,7 @@ pub async fn answer_fail(
             Ok(false) => return Some(err("forbidden", "not a member of this dm channel")),
             Err(_) => return None,
         }
-        match schedule_line(st, &channel, root, &me.id, *w).await {
+        match schedule_line(st, &channel, root, &me.id, *w, wait_cause.as_deref()).await {
             Ok(Scheduled::Posted(row)) => {
                 if let Some(out) = posted_result(&row, &[], "") {
                     crate::core::measure::record(on_event(
@@ -959,14 +965,16 @@ pub async fn answer_fail(
     {
         use crate::core::quota_wait::{Handled, on_event, schedule};
         let (w, handled) = match wait {
-            Some((w, _)) => match schedule(st, &channel, &root, &me.id, w).await {
-                Ok(true) => (Some(w), Handled::Waited),
-                Ok(false) => (Some(w), Handled::AlreadyWaiting),
-                Err(e) => {
-                    eprintln!("message.fail: quota wait line for {root} failed: {e}");
-                    (Some(w), Handled::LineFailed)
+            Some((w, _)) => {
+                match schedule(st, &channel, &root, &me.id, w, wait_cause.as_deref()).await {
+                    Ok(true) => (Some(w), Handled::Waited),
+                    Ok(false) => (Some(w), Handled::AlreadyWaiting),
+                    Err(e) => {
+                        eprintln!("message.fail: quota wait line for {root} failed: {e}");
+                        (Some(w), Handled::LineFailed)
+                    }
                 }
-            },
+            }
             None => (None, Handled::Closed),
         };
         crate::core::measure::record(on_event(&me.id, &channel, &root, w, handled, wait_trial));

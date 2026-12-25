@@ -333,6 +333,16 @@ pub const PRINCIPAL_ASK: Switch = Switch {
     grade: Grade::Card,
 };
 
+/// 시킨 사람 잇기(다시 깬 턴) — `on` 이면 예약 줄·목적 다시 알림·넘긴 일의 결말과 소식으로 깬 턴의 임대에, 처음 그 일을 시킨 사람을
+/// 적는다(`principal_shadow::effective`). 남이 쓴 줄이거나 그 값을 모르면 비운다. 등급이 카드인 까닭·권한·끄기는
+/// [`PRINCIPAL_ASK`] 와 같다. 자동 진행 줄은 켠 사람의 값이 줄에 이미 적혀 있어 이 스위치와 무관하다. 주체는 임대를 받는 에이전트다.
+pub const PRINCIPAL_WAKE: Switch = Switch {
+    key: "HARKROOM_PRINCIPAL_WAKE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -346,6 +356,7 @@ pub const REGISTRY: &[Switch] = &[
     WORK_COST,
     LEASE_HANDOVER,
     PRINCIPAL_ASK,
+    PRINCIPAL_WAKE,
     QUOTA_WAIT,
     STALL_LADDER,
     WAKE_LOOP_LADDER,
@@ -650,7 +661,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 30);
+        assert_eq!(REGISTRY.len(), 31);
+        assert_eq!(PRINCIPAL_WAKE.key, "HARKROOM_PRINCIPAL_WAKE");
+        assert_eq!(PRINCIPAL_WAKE.default, "off");
+        assert_eq!(PRINCIPAL_WAKE.grade, Grade::Card);
         assert_eq!(GRANT_PRINCIPAL.key, "HARKROOM_GRANT_PRINCIPAL");
         assert_eq!(GRANT_PRINCIPAL.default, "off");
         assert_eq!(GRANT_PRINCIPAL.grade, Grade::Card);

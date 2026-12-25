@@ -494,7 +494,7 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         let input = PostBody {
             body,
             attachment_ids: Vec::new(),
-            thread_root: Some(thread),
+            thread_root: Some(thread.clone()),
             also_in_channel: false,
         };
         let origin = Origin {
@@ -515,6 +515,8 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         if let Some(mid) = message.get("id").and_then(Value::as_str) {
             // 한 트랜잭션 — inbox 줄과 깨움 행(스위치가 켜져 있을 때)이 같이 선다.
             let mut tx = w.begin().await?;
+            // 시킨 사람 잇기 — 감시를 걸 때 구독에 적어 둔 값을 줄로 옮긴다(실패해도 깨움은 선다).
+            super::principal_shadow::stamp_watch_line(&mut tx, mid, &id, &account, &thread).await;
             sqlx::query(WAKE_SQL)
                 .bind(&account)
                 .bind(mid)

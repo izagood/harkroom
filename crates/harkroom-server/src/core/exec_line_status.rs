@@ -650,17 +650,23 @@ pub fn answer(m: &Material, device_gate: bool) -> Value {
     })
 }
 
-/// 답의 한 줄에 쓸 수 있다고 판정된 기기가 하나라도 있나(순수).
-fn any_device_usable(line: &Value) -> bool {
-    line["devices"]
-        .as_array()
-        .is_some_and(|ds| ds.iter().any(|d| d["usable"] == true))
+/// 답의 한 줄에 그 표지를 실을까(순수). 키 줄은 언제나 싣는다(키 한도는 키에 붙는다). 그 밖의 줄은 이 답에서 쓸 수 있다고
+/// 판정된 기기 가운데 하나에 걸리는([`limit_hits`]) 표지만 싣는다.
+fn mark_shows(line: &Value, mark: &LimitRow) -> bool {
+    let kind = line["kind"].as_str().unwrap_or_default();
+    line_unbound(kind, None)
+        || line["devices"].as_array().is_some_and(|ds| {
+            ds.iter()
+                .filter(|d| d["usable"] == true)
+                .filter_map(|d| d["operatorId"].as_str())
+                .any(|d| limit_hits(kind, None, mark.operator_id.as_deref(), d))
+        })
 }
 
 /// 답에 한도 표지를 얹는다(순수). `limits` 가 `None` 이면 표지를 읽지 않은 것이다 — `limits: false` 만 적는다(「한도 없음」과
 /// 가른다). 읽었으면 `limits: true` 와, 표지가 선 줄마다 `limit: { reason, until }`(until 은 UTC ISO). 모르는 까닭·답에 없는
-/// 줄의 표지는 싣지 않는다. 풀 줄은 쓸 수 있는 기기가 하나도 없으면 표지를 싣지 않는다 — 쓰지도 못하는 풀의 한도 시각은 보는
-/// 사람에게 알릴 것이 아니다(데스크톱 `limitMark` 와 같은 조건). 판정 칸(`devices[].usable`·`newThread`)은 건드리지 않는다.
+/// 줄의 표지는 싣지 않는다. 로컬·풀 줄은 쓸 수 있는 기기에 걸리는 표지만 싣는다([`mark_shows`]) — 쓸 수 있는 기기가 하나도
+/// 없으면 싣지 않는다. 판정 칸(`devices[].usable`·`newThread`)은 건드리지 않는다.
 pub fn with_limits(mut answer: Value, limits: Option<&[LimitRow]>) -> Value {
     answer["limits"] = Value::Bool(limits.is_some());
     let Some(limits) = limits else {
@@ -668,12 +674,10 @@ pub fn with_limits(mut answer: Value, limits: Option<&[LimitRow]>) -> Value {
     };
     if let Some(lines) = answer["lines"].as_array_mut() {
         for l in lines {
-            if l["kind"] == "pool" && !any_device_usable(l) {
-                continue;
-            }
             let hit = limits.iter().find(|r| {
                 l["id"].as_str() == Some(r.credential_id.as_str())
                     && super::cred_limit::Limit::from_tag(&r.reason).is_some()
+                    && mark_shows(l, r)
             });
             if let Some(r) = hit {
                 l["limit"] = json!({
@@ -1250,11 +1254,14 @@ mod tests {
             for i in 0..2 {
                 assert_eq!(v["lines"][i]["devices"], plain["lines"][i]["devices"]);
             }
-            let usable = |i: usize| any_device_usable(&v["lines"][i]);
+            let usable = |i: usize| {
+                let ds = v["lines"][i]["devices"].as_array().unwrap();
+                ds.iter().any(|d| d["usable"] == true)
+            };
             let has = |i: usize| v["lines"][i].get("limit").is_some();
             ((usable(0), has(0)), (usable(1), has(1)))
         };
-        // 부여 없는 키 줄은 어느 기기에서도 못 쓰지만 표지는 그대로 싣는다 — 가리는 것은 풀 줄뿐이다.
+        // 부여 없는 키 줄은 어느 기기에서도 못 쓰지만 표지는 그대로 싣는다 — 키 한도는 키에 붙는다.
         let mut pool = named("pool", "line-pool");
         pool.operator_id = Some(D1.into());
         pool.operator_live = true;
@@ -1272,6 +1279,53 @@ mod tests {
         // 기기가 아예 없어도 같다.
         off.devices.clear();
         assert_eq!(marked(&off), ((false, false), (false, true)));
+    }
+
+    #[test]
+    fn device_bound_lines_carry_only_marks_that_hit_a_usable_device() {
+        const D3: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let mut pool = line("pool");
+        pool.operator_id = Some(D1.into());
+        pool.operator_live = true;
+        pool.owner_added = true;
+        pool.pool_harness = Some("claude-code".into());
+        pool.pool_name = Some("main".into());
+        // 로컬은 D1 만, 풀도 D1 만 쓸 수 있다. 키는 아무 데서도 못 쓴다.
+        let mut m = mat(vec![line("local"), pool, line("key")]);
+        m.devices[1].usable = false;
+        let plain = answer(&m, true);
+        let mark = |id: &str, op: Option<&str>, until_ms: i64| LimitRow {
+            credential_id: id.into(),
+            reason: "quota".into(),
+            until_ms,
+            operator_id: op.map(Into::into),
+        };
+        let (early, late) = (1_796_396_400_000, 1_796_400_000_000);
+        let until = |rows: &[LimitRow]| -> Vec<Value> {
+            let v = with_limits(plain.clone(), Some(rows));
+            assert_eq!(v["devices"], plain["devices"]);
+            (0..3)
+                .map(|i| v["lines"][i]["limit"]["until"].clone())
+                .collect()
+        };
+        let iso = |ms: i64| Value::from(crate::core::msg_post::iso_ms(ms));
+        let ids = ["line-local", "line-pool", "line-key"];
+        // 목록에 없는 기기(D3)·목록에 있지만 못 쓰는 기기(D2)의 표지는 로컬·풀 줄에 안 실린다. 키 줄은 기기를 안 가린다.
+        for op in [D2, D3] {
+            let rows = ids.map(|id| mark(id, Some(op), early));
+            assert_eq!(until(&rows), [Value::Null, Value::Null, iso(early)]);
+        }
+        // 쓸 수 있는 기기의 표지는 실린다 — 다른 기기의 표지가 앞에 있어도 그 표지가 아니라 이것이다.
+        let rows = [
+            mark("line-local", Some(D3), early),
+            mark("line-pool", Some(D2), early),
+            mark("line-local", Some(D1), late),
+            mark("line-pool", Some(D1), late),
+        ];
+        assert_eq!(until(&rows), [iso(late), iso(late), Value::Null]);
+        // 기기가 안 적힌 표지는 모든 기기에 걸린다.
+        let rows = ids.map(|id| mark(id, None, early));
+        assert_eq!(until(&rows), [iso(early), iso(early), iso(early)]);
     }
 
     #[test]

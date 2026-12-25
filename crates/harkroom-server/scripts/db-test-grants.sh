@@ -332,6 +332,7 @@ TESTS=(
   disposal_db
   thread_fact_db
   thread_title_db
+  conversation_values
   db_retry
   db_trace
   db_trace_roles
