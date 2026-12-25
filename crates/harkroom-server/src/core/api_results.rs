@@ -266,10 +266,19 @@ async fn report(st: &PostState, agent: &str, operator: &str, b: &ResultBody) -> 
         .fetch_optional(w)
         .await?;
     let name = name.unwrap_or_else(|| b.connector.clone());
+    // 소유자 아닌 사람이 시킨 일이면 스레드에 연결 이름·경로를 남기지 않는다(감사에는 남는다).
+    let hide = super::owner_ask::work_of(w, agent, &lease_id)
+        .await?
+        .hides();
+    let (shown_name, shown_path) = if hide {
+        ("API", "…")
+    } else {
+        (name.as_str(), path.as_str())
+    };
     let (body, i18n) = result_line(
-        &name,
+        shown_name,
         b.method,
-        &path,
+        shown_path,
         b.status,
         b.error.as_deref(),
         root.as_ref().map(|(i, h)| (i.as_str(), h.as_str())),
@@ -278,7 +287,7 @@ async fn report(st: &PostState, agent: &str, operator: &str, b: &ResultBody) -> 
     meta.insert(
         "apiCall".into(),
         json!({
-            "connectorId": connector_id, "method": b.method, "path": path, "status": b.status,
+            "connectorId": (!hide).then_some(&connector_id), "method": b.method, "path": shown_path, "status": b.status,
             "durationMs": b.duration_ms, "bytes": b.bytes, "error": b.error,
         }),
     );

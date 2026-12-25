@@ -1,11 +1,13 @@
 import 'dart:math' as math;
 
+import 'owner_ask_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 
 import '../api/agent_meta.dart';
 import '../api/models.dart';
+import '../api/owner_ask.dart';
 import '../api/thread_plan.dart';
 import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
@@ -80,7 +82,8 @@ class MessageTile extends StatelessWidget {
     final t = context.t;
     final k = context.tokens;
     final author = app.accounts[message.authorId];
-    final body = permissionCardBody(displayBody(message, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t), message.meta, t: t).trim();
+    final ownerAsk = OwnerAsk.read(message.meta);
+    final body = ownerAsk != null ? ownerAskBody(ownerAsk, app, t) : permissionCardBody(displayBody(message, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t), message.meta, t: t).trim();
     final denied = _deniedHandles(message.meta);
     // 본문 없는 글은 첨부가 곧 말이라 강조 안에 넣는다. 카드가 있으면 넣지 않는다 — 넣으면
     // 카드 → 첨부 순서가 뒤집힌다(security n2).

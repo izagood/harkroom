@@ -200,6 +200,7 @@ pub mod operator_pools;
 pub mod operator_rest;
 pub mod operator_restart;
 pub mod operator_stop;
+pub mod owner_ask;
 pub mod owner_memory;
 pub mod password_reset_use;
 pub mod path_wait;

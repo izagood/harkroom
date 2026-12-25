@@ -1006,6 +1006,15 @@ pub fn routes(
             "/agents/{id}/permission-requests/{requestId}/approve-once",
             super::decide_routes::approve_once_merge_route,
         )
+        // 소유자 확인 카드(비밀·외부 API)의 내용과 허락.
+        .get(
+            "/owner-approvals/{messageId}",
+            super::owner_ask::detail_route,
+        )
+        .post(
+            "/owner-approvals/{messageId}/approve",
+            super::owner_ask::approve_route,
+        )
         // 그 밖의 낱말 — TS zod 처럼 400(고정 경로가 먼저 맞는다).
         .post(
             "/agents/{id}/permission-requests/{requestId}/{decision}",

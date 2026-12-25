@@ -4060,6 +4060,11 @@ export class Controller {
   listAllowedOperators(agentId: string) { return this.api.listAllowedOperators(agentId); }
   addAllowedOperator(agentId: string, operatorId: string, credentialId?: string) { return this.api.addAllowedOperator(agentId, operatorId, credentialId); }
   removeAllowedOperator(agentId: string, operatorId: string) { return this.api.removeAllowedOperator(agentId, operatorId); }
+  ownerApproval(messageId: string) { return this.api.ownerApproval(messageId); }
+  /** 소유자 확인 카드의 허락 — 거절 까닭을 돌려준다(null 이면 됐다). */
+  approveOwnerApproval(messageId: string, channelId: string, digest: string) {
+    return this.sendAskAnswer(messageId, channelId, () => this.api.approveOwnerApproval(messageId, digest));
+  }
   approvePermissionOnce(agentId: string, requestId: string, body: { ghUser?: string; relaxChecks: boolean; number: number; headSha: string; failedChecks?: string[] }) {
     return this.api.approvePermissionOnce(agentId, requestId, body);
   }

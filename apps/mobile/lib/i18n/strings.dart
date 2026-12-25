@@ -57,6 +57,47 @@ abstract class Strings {
   /// 다시 해 보기.
   String get commonRetry;
 
+  // ── 소유자 확인 카드(비밀·외부 API) ──
+  String ownerAskTitleSecret(String agent, String owner);
+  String ownerAskTitleApi(String agent);
+  String ownerAskOwnerTitleSecret(String agent);
+  String ownerAskOwnerTitleApi(String agent);
+  String ownerAskBodySecret(String asker, String owner);
+  String ownerAskBodyApi(String asker, String owner);
+  String ownerAskBadge(String owner);
+  String ownerAskWaiting(String owner);
+  String get ownerAskAskedBy;
+  String get ownerAskSecret;
+  String get ownerAskConnection;
+  String get ownerAskAddress;
+  String get ownerAskLimit;
+  String get ownerAskLimitOnce;
+  String get ownerAskPrivateSecret;
+  String get ownerAskPrivateApi;
+  String get ownerAskLockedSecret;
+  String get ownerAskLockedApi;
+  String get ownerAskLoadFailedSecret;
+  String get ownerAskLoadFailedApi;
+  String get ownerAskWhyOffline;
+  String get ownerAskWhyServer;
+  String ownerAskWhyUnknown(String code);
+  String get ownerAskChangedHands;
+  String get ownerAskContentChanged;
+  String ownerAskSendFailed(String why);
+  String get ownerAskWarnSecret;
+  String ownerAskHidden(int count);
+  String get ownerAskUnnamed;
+  String get ownerAskAllow;
+  String get ownerAskDeny;
+  String ownerAskAllowed(String who, String time, String until);
+  String ownerAskAllowedUsed(String who, String time);
+  String ownerAskUsedSecret(String time);
+  String ownerAskUsedApi(String time);
+  String get ownerAskDeniedSecret;
+  String get ownerAskDeniedApi;
+  String get ownerAskExpired;
+  String get ownerAskRanOut;
+
   // ── P2 ───────────────────────────────────────────────────────────────
   /// 파일 고르기 버튼의 접근성 이름.
   String get attachmentAdd;
@@ -2587,4 +2628,43 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardPressFailed': s.cardPressFailed,
       'a2uiValuesHint': s.a2uiValuesHint,
       'a2uiTimeOutOfRange': s.a2uiTimeOutOfRange('{min}', '{max}'),
+      'ownerAskTitleSecret': s.ownerAskTitleSecret('a', 'o'),
+      'ownerAskTitleApi': s.ownerAskTitleApi('a'),
+      'ownerAskOwnerTitleSecret': s.ownerAskOwnerTitleSecret('a'),
+      'ownerAskOwnerTitleApi': s.ownerAskOwnerTitleApi('a'),
+      'ownerAskBodySecret': s.ownerAskBodySecret('a', 'o'),
+      'ownerAskBodyApi': s.ownerAskBodyApi('a', 'o'),
+      'ownerAskBadge': s.ownerAskBadge('o'),
+      'ownerAskWaiting': s.ownerAskWaiting('o'),
+      'ownerAskAskedBy': s.ownerAskAskedBy,
+      'ownerAskSecret': s.ownerAskSecret,
+      'ownerAskConnection': s.ownerAskConnection,
+      'ownerAskAddress': s.ownerAskAddress,
+      'ownerAskLimit': s.ownerAskLimit,
+      'ownerAskLimitOnce': s.ownerAskLimitOnce,
+      'ownerAskPrivateSecret': s.ownerAskPrivateSecret,
+      'ownerAskPrivateApi': s.ownerAskPrivateApi,
+      'ownerAskLockedSecret': s.ownerAskLockedSecret,
+      'ownerAskLockedApi': s.ownerAskLockedApi,
+      'ownerAskLoadFailedSecret': s.ownerAskLoadFailedSecret,
+      'ownerAskLoadFailedApi': s.ownerAskLoadFailedApi,
+      'ownerAskWhyOffline': s.ownerAskWhyOffline,
+      'ownerAskWhyServer': s.ownerAskWhyServer,
+      'ownerAskWhyUnknown': s.ownerAskWhyUnknown('c'),
+      'ownerAskChangedHands': s.ownerAskChangedHands,
+      'ownerAskContentChanged': s.ownerAskContentChanged,
+      'ownerAskSendFailed': s.ownerAskSendFailed('w'),
+      'ownerAskWarnSecret': s.ownerAskWarnSecret,
+      'ownerAskHidden': s.ownerAskHidden(2),
+      'ownerAskUnnamed': s.ownerAskUnnamed,
+      'ownerAskAllow': s.ownerAskAllow,
+      'ownerAskDeny': s.ownerAskDeny,
+      'ownerAskAllowed': s.ownerAskAllowed('w', 't', 'u'),
+      'ownerAskAllowedUsed': s.ownerAskAllowedUsed('w', 't'),
+      'ownerAskUsedSecret': s.ownerAskUsedSecret('t'),
+      'ownerAskUsedApi': s.ownerAskUsedApi('t'),
+      'ownerAskDeniedSecret': s.ownerAskDeniedSecret,
+      'ownerAskDeniedApi': s.ownerAskDeniedApi,
+      'ownerAskExpired': s.ownerAskExpired,
+      'ownerAskRanOut': s.ownerAskRanOut,
     };

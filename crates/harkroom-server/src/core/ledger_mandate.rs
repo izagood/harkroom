@@ -601,7 +601,8 @@ mod tests {
             })
             .collect();
         writers.sort();
-        assert_eq!(writers, ["src/core/msg_post.rs"]);
+        // owner_ask 는 자기 표(owner_use_approval)에만 적고, 값은 임대 칸을 서버가 읽은 것이다(`WORK_SQL`). 글·임대에는 적지 않는다.
+        assert_eq!(writers, ["src/core/msg_post.rs", "src/core/owner_ask.rs"]);
         // R5 nit(#2649): 누름 도장 문장은 정의(msg_post)를 빼면 ui_action 에서만 부른다.
         let stamp = concat!("UI_ACTION_", "STAMP_SQL");
         let mut stampers: Vec<String> = files
