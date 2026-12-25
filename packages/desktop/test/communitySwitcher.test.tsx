@@ -632,7 +632,7 @@ describe('커뮤니티 만들기 — 설정 › Communities', () => {
   const fillCreate = (dialog: HTMLElement) => {
     fireEvent.change(within(dialog).getByLabelText('커뮤니티 만드는 서비스 주소'), { target: { value: GATE } });
     fireEvent.change(within(dialog).getByLabelText('커뮤니티 이름'), { target: { value: 'new' } });
-    fireEvent.change(within(dialog).getByLabelText('초대 코드'), { target: { value: 'hrg_ok' } });
+    fireEvent.change(within(dialog).getByLabelText('만들기 코드'), { target: { value: 'hrg_ok' } });
     fireEvent.change(within(dialog).getByLabelText('이메일'), { target: { value: 'me@example.com' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '커뮤니티 만들기' }));
   };
@@ -732,6 +732,34 @@ describe('커뮤니티 만들기 — 설정 › Communities', () => {
 });
 
 describe('커뮤니티 제거 (#165 결정 4)', () => {
+  it('확인창이 주소와 로그인 ID 로 대상을 가르고, 암호화되지 않은 주소는 그대로 보인다', async () => {
+    const a = await community('https://a.example', 'acct-a', true);
+    const b = await startCommunitySession({
+      baseUrl: 'http://b.example', token: 't-b', accountId: 'acct-b', label: null, loginId: 'hana', active: false,
+      api: fakeApi({ baseUrl: 'http://b.example' }), makeWs: countingWs().makeWs,
+    });
+    seed(a, 'me-a', true);
+    seed(b, 'me-b', true);
+
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
+    expect(screen.getByTestId(`community-version-${a.id}`).textContent).toMatch(/^a\.example/);
+    expect(screen.getByTestId(`community-version-${b.id}`).textContent).toMatch(/^http:\/\/b\.example/);
+
+    pickMore(screen.getByTestId(`community-row-${b.id}`), '이 기기에서 빼기…');
+    expect(screen.getByTestId('community-remove-target').textContent).toBe('http://b.example · hana');
+  });
+
+  it('상태·버튼·[⋯]는 한 묶음에 선다 — 좁은 창에서 하나만 떨어지지 않는다', async () => {
+    const { a, b } = await twoCommunities();
+    seed(a, 'me-a', true);
+    seed(b, 'me-b', true);
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
+    const actions = within(screen.getByTestId(`community-actions-${b.id}`));
+    expect(actions.getByTestId(`community-state-${b.id}`)).toBeTruthy();
+    expect(actions.getByTestId(`community-more-${b.id}`)).toBeTruthy();
+    expect(actions.getAllByRole('button')).toHaveLength(2);
+  });
+
   it('6. 확인 전에는 아무 일도 없고, 제거는 logout() 을 부르지 않는다', async () => {
     const { a, b } = await twoCommunities();
     seed(a, 'me-a', true);
