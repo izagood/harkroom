@@ -384,9 +384,12 @@ pub async fn handle(
             {
                 return r;
             }
+            // `pr.watch` 는 원인 글을 시킨 사람 옮겨 적기에 쓴다 — 오퍼레이터를 거친 요청의 헤더만 받는다.
+            let c = cause
+                .as_deref()
+                .filter(|_| has_operator || tool != "pr.watch");
             if let Some(r) =
-                super::writes::answer(&pool, &writes, &me, tool, &args, runner, cause.as_deref())
-                    .await
+                super::writes::answer(&pool, &writes, &me, tool, &args, runner, c).await
             {
                 return r;
             }
