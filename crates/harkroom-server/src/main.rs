@@ -978,6 +978,61 @@ async fn main() {
         }
         None => None,
     };
+    // 키를 한곳에서 넣고 다루기(`/exec/keys*`). 권한·키링이 다 있을 때만 — 없으면 이 길만 안 붙는다(404).
+    let exec_key_central = match &exec_credential {
+        Some(w) => {
+            use harkroom_server::core::exec_key_central as k;
+            match write::missing_in(w, &k::privileges(), &[]).await {
+                Ok(m) if m.is_empty() => {
+                    match harkroom_server::core::exec_key_enter::load_state(
+                        w.clone(),
+                        state.trust.clone(),
+                    )
+                    .await
+                    {
+                        Ok(Some(st)) => {
+                            k::enable();
+                            Some(st)
+                        }
+                        Ok(None) => {
+                            eprintln!(
+                                "front: exec key central off — secret store has no usable key"
+                            );
+                            None
+                        }
+                        Err(e) => {
+                            eprintln!("front: exec key central off — {e}");
+                            None
+                        }
+                    }
+                }
+                Ok(m) => {
+                    eprintln!("front: exec key central off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: exec key central off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    // 비밀 목록의 `connections` 칸 — 읽기 풀이 연결 표를 읽을 수 있을 때만. 없으면 그 칸만 빠진다.
+    {
+        use harkroom_server::core::exec_key_central as k;
+        match write::missing_in(&state.pool, k::CONNECTIONS_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => k::enable_connections(),
+            Ok(m) => eprintln!("front: secret connections off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: secret connections off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // K3 — 「키 넣기」 비밀의 지킴(이름으로 못 꺼냄·넣는 사람 좁히기·주인이 고칠 때 정지 안 함). 권한이 없으면 셋 다 옛 동작이다.
     if let Some(w) = &state.write {
         use harkroom_server::core::exec_key_guard as k;
@@ -5156,6 +5211,17 @@ async fn main() {
         if let Some(st) = exec_key_enter {
             let xc =
                 harkroom_server::core::exec_key_enter::routes(st, auth.clone(), state.cors.clone());
+            core_routes.router = core_routes.router.merge(xc.router);
+            core_routes.http.extend(xc.http);
+            core_routes.sockets.extend(xc.sockets);
+        }
+        // 키를 한곳에서 넣고 다루기. 권한·키링이 다 있을 때만.
+        if let Some(st) = exec_key_central {
+            let xc = harkroom_server::core::exec_key_central::routes(
+                st,
+                auth.clone(),
+                state.cors.clone(),
+            );
             core_routes.router = core_routes.router.merge(xc.router);
             core_routes.http.extend(xc.http);
             core_routes.sockets.extend(xc.sockets);
