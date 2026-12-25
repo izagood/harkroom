@@ -333,20 +333,26 @@ pub async fn open_body(
     counts: bool,
 ) -> Result<Value, sqlx::Error> {
     // TS `getSeenAt` — 밀리초 ISO 와 epoch 밀리초.
-    let seen: Option<(String, i64)> = sqlx::query_as(concat!(
+    // epoch 는 「카드만 봤고 목록 전체를 본 적은 없음」이다(마이그 273).
+    let cursor: Option<(String, i64, String)> = sqlx::query_as(concat!(
         "select ",
         crate::iso!("seen_at"),
-        ", floor(extract(epoch from seen_at) * 1000)::bigint from inbox_view_cursor where account_id = $1::uuid"
+        ", floor(extract(epoch from seen_at) * 1000)::bigint, seen_cards::text from inbox_view_cursor where account_id = $1::uuid"
     ))
     .bind(account)
     .fetch_optional(pool)
     .await?;
+    let cards: SeenCards = cursor
+        .as_ref()
+        .and_then(|c| serde_json::from_str(&c.2).ok())
+        .unwrap_or_default();
+    let seen = cursor.filter(|c| c.1 > 0).map(|c| (c.0, c.1));
     let rows: Vec<OpenRow> = sqlx::query_as(open_rows_sql(counts))
         .bind(account)
         .bind(human)
         .fetch_all(pool)
         .await?;
-    let mut body = build_open(&rows, seen.as_ref());
+    let mut body = build_open(&rows, seen.as_ref(), &cards);
     if let Some(items) = body["items"].as_array_mut() {
         let mut conn = pool.acquire().await?;
         attach_threads(&mut conn, items).await?;
@@ -488,7 +494,10 @@ fn ask_options(meta: &Value) -> Value {
     )
 }
 
-fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
+/// 카드 글 id → 본 때(epoch 밀리초).
+type SeenCards = std::collections::HashMap<String, i64>;
+
+fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>, cards: &SeenCards) -> Value {
     let mut status_by_root = std::collections::HashMap::new();
     let (mut running, mut waiting) = (0, 0);
     for r in rows.iter().filter(|r| r.0 == "st") {
@@ -515,7 +524,10 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
         if k == "st" && (r.10.as_deref() != Some("stuck") || fail_roots.contains(root.as_str())) {
             continue;
         }
-        let is_new = seen.is_none_or(|(_, s)| ms > *s);
+        // 막힌 스레드 줄은 머리 글 id 로 본다 — 본 뒤에 다시 막히면(시각이 더 새로우면) 다시 새것이다.
+        let card = if k == "st" { Some(root) } else { id.as_ref() };
+        let is_new = seen.is_none_or(|(_, s)| ms > *s)
+            && card.and_then(|c| cards.get(c)).is_none_or(|s| ms > *s);
         let mut o = serde_json::Map::new();
         let push_base = |o: &mut serde_json::Map<String, Value>| {
             o.insert("threadRootId".into(), json!(root));
@@ -763,7 +775,7 @@ fn done_version_sql() -> &'static str {
     })
 }
 
-const DEFAULT_SINCE: &str = "select to_char(coalesce((select seen_at from inbox_view_cursor where account_id = $1::uuid),
+const DEFAULT_SINCE: &str = "select to_char(coalesce((select nullif(seen_at, 'epoch'::timestamptz) from inbox_view_cursor where account_id = $1::uuid),
                        (date_trunc('day', now() at time zone 'utc') - interval '1 day') at time zone 'utc') at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
 
 fn done_rows_sql() -> &'static str {
@@ -928,6 +940,11 @@ pub async fn put_seen(
         Ok(RequireAccount(me, _)) => me,
         Err(r) => return r,
     };
+    if let Body::Json(Value::Object(o)) = &body
+        && let Some(cards) = o.get("cards")
+    {
+        return put_seen_cards(&st, &me.id, cards, o.contains_key("upTo")).await;
+    }
     let up_to = match &body {
         Body::Json(Value::Object(o)) => o.get("upTo"),
         _ => None,
@@ -961,6 +978,85 @@ pub async fn put_seen(
         Ok(seen) => crate::directory::json_ok(json!({ "seenAt": seen }).to_string()),
         Err(e) => internal(e),
     }
+}
+
+/// 한 번에 받는 카드 수 — 목록이 싣는 최대([`TODAY_OPEN_MAX`])와 같다.
+const SEEN_CARDS_MAX: usize = TODAY_OPEN_MAX;
+
+/// `PUT /inbox/today/seen { cards: [글 id…] }` — 그 카드들만 「봤음」으로 둔다(목록 전체를 본 시각 `upTo` 와 같이 보내지 않는다).
+async fn put_seen_cards(
+    st: &crate::routes::AppState,
+    account: &str,
+    cards: &Value,
+    with_up_to: bool,
+) -> Response {
+    let ids: Option<Vec<String>> = cards.as_array().and_then(|a| {
+        a.iter()
+            .map(|v| v.as_str().filter(|s| crate::lists::is_zod_uuid(s)))
+            .map(|v| v.map(str::to_owned))
+            .collect()
+    });
+    let ids = match ids {
+        Some(ids) if !with_up_to && (1..=SEEN_CARDS_MAX).contains(&ids.len()) => ids,
+        _ => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "cards must be 1 to 200 message ids, without upTo",
+            );
+        }
+    };
+    let Some(write) = st.write.as_ref() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "internal error",
+        );
+    };
+    match mark_cards_seen(write, account, &ids).await {
+        Ok(()) => crate::directory::json_ok(json!({ "ok": true }).to_string()),
+        Err(e) => internal(e),
+    }
+}
+
+/// 볼 수 있는 글만 적는다. 볼 수 없거나 없는 id 는 조용히 빠진다 — 있는지 없는지를 알려 주지 않는다. 시험이 부르려고 `pub`.
+pub async fn mark_cards_seen(
+    pool: &PgPool,
+    account: &str,
+    ids: &[String],
+) -> Result<(), sqlx::Error> {
+    static S: OnceLock<String> = OnceLock::new();
+    let sql = S.get_or_init(|| {
+        let vis = &frags().vis;
+        format!(
+            "with add as (
+       select jsonb_object_agg(m.id::text, floor(extract(epoch from now()) * 1000)::bigint) as cards
+         from message m join channel c on c.id = m.channel_id
+        where m.id = any($2::uuid[]) and {vis}
+     )
+     insert into inbox_view_cursor as v (account_id, seen_at, seen_cards)
+       select $1::uuid, 'epoch'::timestamptz, add.cards from add where add.cards is not null
+     on conflict (account_id) do update set updated_at = now(), seen_cards = (
+       select jsonb_object_agg(x.key, x.value) from (
+         select e.key, e.value from jsonb_each(v.seen_cards || excluded.seen_cards) e
+          where e.value::bigint > extract(epoch from now() - interval '30 days') * 1000
+          order by e.value::bigint desc limit 1000) x)"
+        )
+    });
+    let mut tx = pool.begin().await?;
+    let done = sqlx::query(sql.as_str())
+        .bind(account)
+        .bind(ids)
+        .execute(&mut *tx)
+        .await?;
+    if done.rows_affected() > 0 {
+        crate::write::emit_event(
+            &mut tx,
+            &json!({ "type": "inbox.updated", "accountId": account }),
+        )
+        .await?;
+    }
+    tx.commit().await
 }
 
 /// TS `markSeen` + `emitEvent` — 돌려주는 값은 밀리초 ISO(UTC) 의 seenAt.
@@ -1074,7 +1170,7 @@ mod tests {
                 json!({ "kind": "ask", "ask": ask, "mergeDenial": { "repo": "o/r", "number": 1 } }),
             ),
         ];
-        let out = build_open(&rows, None);
+        let out = build_open(&rows, None, &SeenCards::new());
         let item = |id: &str| {
             out["items"]
                 .as_array()
