@@ -120,7 +120,7 @@ describe('SettingsScreen', () => {
   });
 
   /** 앱의 다른 자리(카드·배너·메뉴·딥링크)가 부르는 섹션 id 전부. 하나라도 목차에서 빠지면 프로필이 대신 열린다. */
-  it.each(['agents', 'secrets', 'claude-accounts', 'this-operator', 'operators', 'communities', 'integrations', 'skills', 'shared-instructions', 'profile'] as const)(
+  it.each(['agents', 'secrets', 'claude-accounts', 'operators', 'communities', 'integrations', 'skills', 'shared-instructions', 'profile'] as const)(
     '다른 곳에서 %s 로 바로 열 수 있다', (id) => {
       setController(silentController());
       render(<SettingsScreen initialSection={id} onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
@@ -128,6 +128,14 @@ describe('SettingsScreen', () => {
       expect(document.querySelector('main')!.textContent!.length).toBeGreaterThan(0);
     },
   );
+
+  /** 합쳐진 화면의 옛 자리 — 저장된 값이나 옛 배선이 들고 와도 「실행 기기」의 맞는 탭이 열린다. */
+  it.each([['this-operator', 'Devices'], ['workspace-cleanup', 'Folder cleanup']])('옛 자리 %s 는 실행 기기의 %s 탭으로 열린다', (old, tab) => {
+    setController(silentController());
+    render(<SettingsScreen initialSection={old as never} onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+    expect(screen.getByTestId('settings-nav-operators').getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('radio', { checked: true }).textContent).toContain(tab);
+  });
 
   it('returns to the app', () => {
     const onBack = vi.fn();
