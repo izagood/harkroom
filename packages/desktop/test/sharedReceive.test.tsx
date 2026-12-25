@@ -1,0 +1,231 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { AgentView } from '@harkroom/shared';
+import { ApiError } from '../src/lib/api';
+import { AgentsSettings } from '../src/components/settings/AgentsSettings';
+import { resetCommunityRegistry, useActiveStore } from '../src/state/communities';
+import { usePrefsStore } from '../src/state/prefsStore';
+import { setController, type Controller } from '../src/state/controller';
+import { acc } from './helpers/fakeApi';
+
+const SHARED = '- 답은 결론부터 쓴다.';
+const OWN = '글을 다듬는다.\n- 답은 결론부터 쓴다.';
+const ID = 'a1';
+const agent = (over: Partial<AgentView> = {}) => ({
+  id: ID, handle: 'writer', displayName: 'writer', kind: 'agent', isAdmin: false, disabled: false, deleted: false,
+  instructions: OWN, harness: 'claude-code', model: null, effort: null, workingDir: null, mentionPermission: 'auto',
+  ownerAccountId: 'u1', invokeScope: 'community', credentialScope: 'none', invokers: [], delegates: [], mcpServers: [],
+  assignment: null, runnerVersion: null, stopRequestedAt: null, stopAckedAt: null, lastTurnAt: null, avatarAttachmentId: null,
+  sharedInstructions: false, ...over,
+} as unknown as AgentView);
+const current = (revision: number, body: string) => ({
+  revision, body, authorId: 'u1', authorHandle: 'haneul', authorDisplayName: '하늘', revertedFrom: null, createdAt: '2026-01-02T03:04:05.000Z', redactedAt: null,
+});
+
+function show(a: AgentView, over: Record<string, unknown> = {}, opts: { writable?: boolean; onOpen?: (s: string) => void } = {}) {
+  const calls = {
+    listAgents: vi.fn(async () => [a]),
+    updateAgent: vi.fn(async (_id: string, p: Partial<AgentView>): Promise<AgentView> => ({ ...a, ...p })),
+    sharedInstructions: vi.fn(async () => ({ current: current(7, SHARED), maxLength: 4000, canEdit: true, canRedact: true, writable: opts.writable ?? true })),
+    sharedInstructionsReceivers: vi.fn(async () => ({ revision: 7, agents: [
+      { agentId: ID, handle: a.handle, displayName: a.displayName, ownerAccountId: a.ownerAccountId, setting: a.sharedInstructions ?? null, receives: a.sharedInstructions === true },
+    ] })),
+    previewSharedInstructions: vi.fn(async () => ({ token: 't', revision: 7, receivers: 1, agents: 1, grantsKept: 2, grantsSuspended: 1, affected: [
+      { agentId: ID, handle: a.handle, displayName: a.displayName, ownerAccountId: 'u1', mine: true, receivesBefore: false, receivesAfter: true, grantsKept: 2, grantsSuspended: 1 },
+    ] })),
+    ...over,
+  };
+  setController({
+    listPats: vi.fn(async () => []), agentMemory: vi.fn(async () => []),
+    agentDefaults: vi.fn(async () => ({ harness: 'claude-code', model: null, effort: null })), ...calls,
+  } as unknown as Controller);
+  render(<AgentsSettings targetId={`${ID}#profile`} {...(opts.onOpen ? { onOpenSection: opts.onOpen } : {})} />);
+  return calls;
+}
+const field = async () => { const el = await screen.findByLabelText('에이전트 지시문') as HTMLTextAreaElement; await act(async () => {}); return el; };
+const sw = () => screen.getByRole('switch', { name: '공통 지시문 받기' }) as HTMLInputElement;
+const saveButton = () => screen.getByRole('button', { name: '저장' }) as HTMLButtonElement;
+/** 허락을 다 셀 때까지 저장이 잠긴다 — 풀리면 누른다. */
+const save = async () => { await waitFor(() => expect(saveButton().disabled).toBe(false)); fireEvent.click(saveButton()); };
+
+beforeEach(() => {
+  resetCommunityRegistry();
+  usePrefsStore.getState().setLocale('ko');
+  useActiveStore.getState().set({ me: acc('u1', 'haneul', 'human', true) });
+});
+afterEach(() => { cleanup(); setController(null as unknown as Controller); usePrefsStore.getState().setLocale('system'); });
+
+describe('에이전트 화면의 공통 지시문 받기', () => {
+  it('공통 글은 따로 읽기 전용으로 보이고, 에이전트 지시문 칸에는 섞이지 않는다', async () => {
+    show(agent({ sharedInstructions: true, instructions: '글을 다듬는다.' }));
+    const el = await field();
+    fireEvent.click(await screen.findByRole('button', { name: /지금 실리는 글 · 7판/ }));
+    const body = screen.getByTestId('shared-receive-body');
+    expect(body.textContent).toBe(SHARED);
+    expect(body.querySelector('textarea, input')).toBeNull();
+    expect(el.value).toBe('글을 다듬는다.');
+    expect(screen.queryByTestId('agent-save-bar')).toBeNull();
+  });
+
+  it('지시문과 받기를 PATCH 한 요청으로 저장한다', async () => {
+    const c = show(agent());
+    const el = await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.change(el, { target: { value: '글을 다듬는다.' } });
+    fireEvent.click(sw());
+    // 켜면 전문이 펼쳐진 채다.
+    expect(screen.getByTestId('shared-receive-body').textContent).toBe(SHARED);
+    expect(screen.getByTestId('agent-save-count').textContent).toContain('2');
+    expect((await screen.findByTestId('shared-strict')).textContent).toContain('최대 3개');
+    await save();
+    await waitFor(() => expect(c.updateAgent).toHaveBeenCalledTimes(1));
+    const patch = c.updateAgent.mock.calls[0]![1];
+    expect(patch).toMatchObject({ instructions: '글을 다듬는다.', sharedInstructions: true, sharedInstructionsRevision: 7 });
+    expect('ownerAccountId' in patch).toBe(false);
+    await waitFor(() => expect(screen.queryByTestId('agent-save-bar')).toBeNull());
+  });
+
+  it('받기를 안 건드린 저장에는 받기 칸을 싣지 않는다', async () => {
+    const c = show(agent());
+    fireEvent.change(await field(), { target: { value: '다른 글' } });
+    await save();
+    await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
+    const patch = c.updateAgent.mock.calls[0]![1];
+    expect('sharedInstructions' in patch || 'sharedInstructionsRevision' in patch).toBe(false);
+    expect('ownerAccountId' in patch).toBe(true);
+  });
+
+  it('스위치를 제자리로 돌리면 바뀐 것이 없다. 「아직 안 정함」도 그대로다', async () => {
+    show(agent({ sharedInstructions: null }));
+    await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.click(sw());
+    expect(screen.getByTestId('agent-save-bar')).toBeTruthy();
+    expect((await screen.findByTestId('shared-grants-suspended')).textContent).toContain('1개가 멈춥니다');
+    fireEvent.click(sw());
+    expect(screen.queryByTestId('agent-save-bar')).toBeNull();
+  });
+
+  it('그 사이 새 판이 저장됐으면 고친 것을 두고 새 글을 보인다', async () => {
+    const c = show(agent(), {
+      updateAgent: vi.fn().mockRejectedValueOnce(new ApiError(409, 'revision_conflict', 'x', { error: {}, current: current(8, '새 규칙') }))
+        .mockImplementation(async (_i: string, p: Partial<AgentView>) => ({ ...agent(), ...p })),
+    });
+    const el = await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.change(el, { target: { value: '내가 고친 글' } });
+    fireEvent.click(sw());
+    // 접어 뒀어도 판이 바뀌면 새 글을 다시 편다.
+    fireEvent.click(screen.getByRole('button', { name: /저장하면 실리는 글 · 7판/ }));
+    expect(screen.queryByTestId('shared-receive-body')).toBeNull();
+    await save();
+    expect(await screen.findByText(/8판으로 바뀌어 저장하지 않았다/)).toBeTruthy();
+    expect(el.value).toBe('내가 고친 글');
+    expect(sw().checked).toBe(true);
+    expect(screen.getByTestId('shared-receive-body').textContent).toBe('새 규칙');
+    await save();
+    await waitFor(() => expect(c.updateAgent).toHaveBeenLastCalledWith(ID, expect.objectContaining({ sharedInstructionsRevision: 8 })));
+  });
+
+  it('주인이 아닌 관리자는 켤 수 없고 끌 수는 있다', async () => {
+    show(agent({ ownerAccountId: 'u2' }));
+    await field();
+    await screen.findByTestId('shared-receive');
+    expect(sw().disabled).toBe(true);
+    expect(screen.getByTestId('shared-receive').textContent).toContain('책임자만');
+    cleanup();
+    show(agent({ ownerAccountId: 'u2', sharedInstructions: true }));
+    await field();
+    await screen.findByTestId('shared-receive');
+    expect(sw().disabled).toBe(false);
+    expect(screen.queryByTestId('shared-one-way')).toBeNull();
+    fireEvent.click(sw());
+    expect(screen.getByTestId('shared-one-way').textContent).toContain('저장하면 책임자만 다시 켤 수 있습니다');
+    // 저장 전이면 다시 켜서 되돌릴 수 있다.
+    expect(sw().checked).toBe(false);
+    expect(sw().disabled).toBe(false);
+  });
+
+  it('내 에이전트를 끌 때는 주인만 다시 켤 수 있다는 말을 하지 않는다', async () => {
+    show(agent({ sharedInstructions: true }));
+    await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.click(sw());
+    await screen.findByTestId('shared-grants-suspended');
+    expect(screen.queryByTestId('shared-one-way')).toBeNull();
+  });
+
+  it('멈출 허락을 세는 동안 저장을 막는다. 세지 못하면 그 사실을 말하고 푼다', async () => {
+    let fail!: (e: unknown) => void;
+    const c = show(agent(), { previewSharedInstructions: vi.fn(() => new Promise((_ok, no) => { fail = no; })) }, { onOpen: vi.fn() });
+    await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.click(sw());
+    expect(saveButton().disabled).toBe(true);
+    expect(screen.getByTestId('shared-counting').textContent).toContain('세는 중');
+    // 떠날 때 묻는 창의 저장도 지나가지 못한다.
+    fireEvent.click(screen.getByRole('button', { name: '공통 지시문에서 고치기' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^저장/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(c.updateAgent).not.toHaveBeenCalled();
+    // 제자리로 돌리면 바로 풀린다 — 다른 칸은 저장할 수 있다.
+    fireEvent.click(sw());
+    fireEvent.change(screen.getByLabelText('에이전트 지시문'), { target: { value: 'x' } });
+    expect(saveButton().disabled).toBe(false);
+    fireEvent.click(sw());
+    expect(saveButton().disabled).toBe(true);
+    await act(async () => { fail(new Error('x')); });
+    expect(saveButton().disabled).toBe(false);
+    expect(screen.getByTestId('shared-receive').textContent).toContain('세지 못했습니다');
+  });
+
+  it('세는 사이 새 판이 저장됐으면 새 글을 펴 보이고 그 판으로 다시 센다', async () => {
+    const ok = { token: 't', revision: 8, receivers: 1, agents: 1, grantsKept: 0, grantsSuspended: 0, affected: [] };
+    const c = show(agent(), { previewSharedInstructions: vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'revision_conflict', 'x', { error: {}, current: current(8, '새 규칙') })).mockResolvedValue(ok) });
+    await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.click(sw());
+    expect((await screen.findByTestId('shared-newer')).textContent).toContain('8판으로 바뀌었습니다');
+    expect(screen.getByTestId('shared-receive-body').textContent).toBe('새 규칙');
+    expect(c.previewSharedInstructions).toHaveBeenLastCalledWith(8, expect.anything());
+    await save();
+    await waitFor(() => expect(c.updateAgent).toHaveBeenCalledWith(ID, expect.objectContaining({ sharedInstructionsRevision: 8 })));
+  });
+
+  it('주인과 받기를 한 번에 바꾸는 저장은 보내지 않고 까닭을 말한다', async () => {
+    const c = show(agent());
+    await field();
+    await screen.findByTestId('shared-receive');
+    fireEvent.click(sw());
+    fireEvent.click(screen.getByRole('tab', { name: /권한/ }));
+    fireEvent.change(await screen.findByLabelText('책임자'), { target: { value: '' } });
+    await save();
+    expect(await screen.findByText(/한 번에 바꿀 수 없다/)).toBeTruthy();
+    expect(c.updateAgent).not.toHaveBeenCalled();
+  });
+
+  it('고치러 가는 길은 저장 안 한 것이 있으면 먼저 묻는다', async () => {
+    const onOpen = vi.fn();
+    show(agent({ sharedInstructions: true }), {}, { onOpen });
+    const el = await field();
+    fireEvent.click(await screen.findByRole('button', { name: '공통 지시문에서 고치기' }));
+    expect(onOpen).toHaveBeenCalledWith('shared-instructions');
+    fireEvent.change(el, { target: { value: 'x' } });
+    fireEvent.click(screen.getByRole('button', { name: '공통 지시문에서 고치기' }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('서버가 이 칸을 모르거나 켜지 않았으면 그리지 않는다', async () => {
+    const old = show(agent({ sharedInstructions: undefined }));
+    expect((await field()).value).toBe(OWN);
+    expect(old.sharedInstructions).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('shared-receive')).toBeNull();
+    cleanup();
+    const off = show(agent(), {}, { writable: false });
+    await field();
+    await waitFor(() => expect(off.sharedInstructionsReceivers).toHaveBeenCalled());
+    expect(screen.queryByTestId('shared-receive')).toBeNull();
+  });
+});

@@ -75,6 +75,8 @@ import { AGENT_DETAIL_TABS, parseAgentTarget, type AgentDetailTab } from './agen
 import { ConfirmDialog } from '../ConfirmDialog';
 import { operatorNameOf, operatorPickerLabels } from '../../lib/operatorName';
 import { ImmediateBadge, PendingEditsContext, setLeaveGuard, type PendingHandlers, type RegisterPending } from './pendingEdits';
+import { SharedReceiveBox, useSharedReceive } from './SharedReceiveBox';
+import { conflictOf } from '../../lib/sharedInstructions';
 import { errorText } from '../../lib/errorText';
 import { useProviderLane } from '../../lib/useProviderLane';
 import { CreateLaneFailure, CreateModelConnectionField, createLaneFailed, createLaneSelection, LANE_HARNESSES, LANE_ONLY_HARNESSES, laneModelRaw, ModelConnectionStatus, type CreateLaneDraft, type CreateLaneSecret } from './ModelConnectionField';
@@ -193,6 +195,8 @@ interface Draft {
   workingDir: string;
   mentionPermission: MentionPermission;
   ownerAccountId: string | null;
+  /** 공통 지시문 받기. 지시문과 같은 초안이라 한 요청으로 저장된다. null 은 「아직 안 정함」. */
+  sharedInstructions: boolean | null;
 }
 
 /**
@@ -204,7 +208,7 @@ const emptyDraft = (defaults: AgentDefaults): Draft => ({
   handle: '', instructions: '',
   harness: defaults.harness as AgentConfig['harness'],
   model: defaults.model ?? '', effort: defaults.effort ?? '', workingDir: '',
-  mentionPermission: 'auto', ownerAccountId: null,
+  mentionPermission: 'auto', ownerAccountId: null, sharedInstructions: null,
 });
 
 const draftOf = (a: AgentView): Draft => ({
@@ -216,6 +220,7 @@ const draftOf = (a: AgentView): Draft => ({
   workingDir: a.workingDir ?? '',
   mentionPermission: a.mentionPermission,
   ownerAccountId: a.ownerAccountId,
+  sharedInstructions: a.sharedInstructions ?? null,
 });
 
 /** 만들었다는 팝업이 머무는 시간. 읽고 닫을 새도 없이 사라지지 않을 만큼만. */
@@ -235,7 +240,7 @@ const DETAIL_TAB_LABEL = {
  * 점(바뀐 것이 있는 탭)도 이 표를 읽는다.
  */
 const DRAFT_FIELD_TAB = {
-  handle: 'profile', instructions: 'profile',
+  handle: 'profile', instructions: 'profile', sharedInstructions: 'profile',
   harness: 'run', model: 'run', effort: 'run',
   workingDir: 'permissions', mentionPermission: 'permissions', ownerAccountId: 'permissions',
 } as const satisfies Record<keyof Draft, AgentDetailTab>;
@@ -567,6 +572,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     return pick?.handle ?? null;
   });
   const creating = draft !== null && !selected;
+  const { shared, reload: reloadShared, adopt: adoptShared } = useSharedReceive(selected);
+  /** 받기를 바꿔 멈출 비밀 허락을 세는 중 — 다 셀 때까지 저장하지 않는다. */
+  const [countingGrants, setCountingGrants] = useState(false);
   // [API key] 를 고를 때만 읽는다(API 키만 되는 하네스는 처음부터) — 계정 풀로 만드는 대부분은 비밀 목록을 부르지 않는다.
   const needsLaneSecrets = creating && (createLane.mode === 'apiKey' || LANE_ONLY_HARNESSES.includes(draft?.harness ?? ''));
   useEffect(() => {
@@ -1498,18 +1506,44 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
       setError(t('agents.create.invalidName'));
       return false;
     }
+    const receive = draft.sharedInstructions !== draftOf(selected).sharedInstructions ? draft.sharedInstructions : null;
+    const ownerChanged = draft.ownerAccountId !== selected.ownerAccountId;
+    // 받기는 주인이 읽고 켜는 것이라, 주인이 바뀌는 저장에 함께 실을 수 없다(서버도 거절한다).
+    if (receive !== null && ownerChanged) {
+      setError(t('agents.shared.ownerToo'));
+      return false;
+    }
+    // 저장 바의 단추는 잠겨 있다. 떠날 때 묻는 창의 「저장」이 여기로 온다.
+    if (countingGrants) {
+      setError(t('agents.shared.counting'));
+      return false;
+    }
     setBusy(true);
     try {
+      const { ownerAccountId, ...config } = configPatch(draft);
       const updated = await getController().updateAgent(selected.id, {
         // 바뀐 때만 싣는다. 늘 실으면 이름 말고 다른 것을 고치러 온 저장이 전부
         // 이름 변경 감사·WS 이벤트를 끌고 다닌다.
         ...(draft.handle !== selected.handle ? { handle: draft.handle } : {}),
-        ...configPatch(draft),
+        ...config,
+        ...(receive !== null && shared
+          ? { sharedInstructions: receive, sharedInstructionsRevision: shared.view.current.revision }
+          : ownerAccountId === undefined ? {} : { ownerAccountId }),
       });
       setSelected(updated);
+      // 주인이 바뀌면 서버가 받기를 「아직 안 정함」으로 되돌린다 — 초안이 옛 값을 들고 「바뀐 것 1개」로 남지 않게 한다.
+      setDraft((d) => (d ? { ...d, sharedInstructions: updated.sharedInstructions ?? null } : d));
+      if (receive !== null || ownerChanged) reloadShared();
       reload();
       return true;
     } catch (e) {
+      // 읽은 판이 아닌 새 글이 실릴 뻔했다 — 초안은 두고 새 글을 보인다.
+      const newer = receive !== null ? conflictOf(e)?.current : undefined;
+      if (newer) {
+        adoptShared(newer);
+        setError(t('agents.shared.newer', { n: newer.revision }));
+        return false;
+      }
       // 이름 충돌은 **고칠 수 있는 실패**다. "저장하지 못했다"로 뭉뚱그리면 사람은
       // 무엇을 고쳐야 할지 모른 채 같은 이름으로 다시 누른다.
       setError(e instanceof ApiError && e.code === 'handle_taken'
@@ -2317,6 +2351,20 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     {selected ? t('agents.profile.renameNote') : t('agents.profile.handleNote')}
                   </span>
                 </label>
+
+                {selected && shared && (
+                  <SharedReceiveBox
+                    agent={selected}
+                    shared={shared}
+                    value={draft.sharedInstructions}
+                    onChange={(next) => setDraft({ ...draft, sharedInstructions: next })}
+                    definitionChanged={draft.instructions !== selected.instructions || draft.harness !== selected.harness
+                      || draft.workingDir !== (selected.workingDir ?? '')}
+                    onCounting={setCountingGrants}
+                    onNewer={adoptShared}
+                    {...(onOpenSection ? { onOpenShared: () => guardLeave(() => onOpenSection('shared-instructions')) } : {})}
+                  />
+                )}
 
                 <label className={label}>
                   {t('agents.profile.instructions')}
@@ -3415,7 +3463,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               )}
               <Button
                 variant="primary"
-                disabled={busy || draft === null}
+                disabled={busy || draft === null || (selected !== null && countingGrants)}
+                ariaBusy={selected !== null && countingGrants}
                 onClick={() => void (selected ? saveAll() : submit())}
               >
                 {selected ? t('agents.detail.save') : t('agents.detail.submitNew')}

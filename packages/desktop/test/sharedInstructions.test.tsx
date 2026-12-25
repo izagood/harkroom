@@ -160,7 +160,7 @@ describe('저장', () => {
     press('바뀐 곳 보고 저장');
     const dlg = await screen.findByRole('dialog', { name: '3판과 내 글 비교' });
     expect(within(dlg).getByTestId('shared-diff').textContent).toBe('− 삭제남의 줄+ 추가내 줄');
-    expect(dlg.textContent).toContain('이어서 고치면 내 글이 남습니다. 3판에서 살릴 줄은 직접 옮겨 적으세요.');
+    expect(dlg.textContent).toContain('이어서 고치면 내 글이 남습니다. 3판에서 살릴 줄(「삭제」로 표시된 줄)은 직접 옮겨 적으세요.');
     press('내 글로 이어서 고치기');
     expect(el.value).toBe('첫 줄\n내 줄');
     press('바뀐 곳 보고 저장');
