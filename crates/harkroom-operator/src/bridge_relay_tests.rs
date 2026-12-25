@@ -206,9 +206,18 @@ fn a_relayed_turn_gets_a_temporary_key_and_the_lane_secret_stays_closed() {
         } else {
             &["lane-key", "alias"]
         };
+        let asked = || {
+            let urls = lock(&server.urls);
+            urls.iter()
+                .filter(|u| u.ends_with(crate::turn_secrets::REVEAL_PATH))
+                .count()
+        };
         for name in closed {
+            let before = asked();
             let r = secret_mount(&h, name);
             assert_eq!(r["error"]["code"], "lane_secret", "{name}: {r}");
+            // 아는 이름이면 서버에 묻지 않는다. 다른 이름은 답을 보고 안다.
+            assert_eq!(asked() - before, usize::from(*name == "alias"), "{name}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), key, "{name}");
         }
         // 다른 비밀은 전처럼 꺼낸다.

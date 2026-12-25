@@ -546,7 +546,10 @@ fn one_lease_cannot_take_every_connection() {
         assert_eq!(status_line(&mut c), "HTTP/1.1 100");
         held.push(c);
     }
-    assert_eq!(status_line(&mut send(p, &head(&a2.key))), "HTTP/1.1 429");
+    let mut over = send(p, &head(&a2.key));
+    assert_eq!(status_line(&mut over), "HTTP/1.1 429");
+    // 거절하는 동안에도 확인한 자리는 제 몫만 쥔다.
+    assert_eq!(relay.conns.load(Ordering::SeqCst), LEASE_CONN_MAX);
     assert_eq!(status_line(&mut send(p, &head(&b.key))), "HTTP/1.1 100");
     // 놓으면 다시 받는다.
     drop(held);
@@ -637,16 +640,59 @@ fn a_connection_that_never_got_a_thread_gives_its_place_back() {
     let relay = ModelRelay::start().unwrap();
     let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let addr = l.local_addr().unwrap();
-    for _ in 0..CONN_MAX + 1 {
+    for _ in 0..WAIT_MAX + 1 {
         let _c = TcpStream::connect(addr).unwrap();
         let (conn, _) = l.accept().unwrap();
         relay.accept(conn, &|_| {
             Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
         });
     }
-    assert_eq!(relay.conns.load(Ordering::SeqCst), 0);
-    // 자리가 남아 있어 503 이 아니라 판정까지 간다.
+    assert!(lock(&relay.waiting).is_empty());
+    // 자리가 남아 있어 판정까지 간다.
     let s = call(relay.port(), "POST", "/v1/messages", &bearer("hkr_x")).0;
     assert_eq!(s, 401);
+    relay.shutdown();
+}
+
+#[test]
+fn unverified_and_verified_connections_use_separate_places() {
+    let relay = ModelRelay::start().unwrap();
+    let p = relay.port();
+    let up = "https://api.example";
+    let head = |key: &str| {
+        format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: 127.0.0.1:{p}\r\n{}\r\nexpect: 100-continue\r\ncontent-length: 5\r\n\r\n",
+            bearer(key)
+        )
+    };
+    // 열쇠 없이 머리도 다 안 보내는 연결로 확인 전 자리를 다 채운다.
+    let mut idle: Vec<_> = (0..WAIT_MAX).map(|_| send(p, "POST ")).collect();
+    let full = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        lock(&relay.waiting).len() == WAIT_MAX
+    });
+    assert!(full);
+    // 그래도 열쇠가 맞는 연결은 확인한 자리를 끝까지 채울 수 있다.
+    let mut held = Vec::new();
+    for i in 0..CONN_MAX {
+        let lease = format!("lease-{}", i / LEASE_CONN_MAX);
+        let k = relay.issue(&lease, up, REAL_A.into()).unwrap().key;
+        let mut c = send(p, &head(&k));
+        assert_eq!(status_line(&mut c), "HTTP/1.1 100", "{i}");
+        held.push(c);
+    }
+    // 자리를 내준 것은 가장 오래된, 확인 전 연결이다.
+    assert_eq!(status_line(&mut idle[0]), "UnexpectedEof");
+    // 확인한 자리가 다 차면 열쇠가 맞아도 503, 확인 전 판정(401)은 그대로 돈다.
+    let k = relay.issue("lease-more", up, REAL_B.into()).unwrap().key;
+    assert_eq!(status_line(&mut send(p, &head(&k))), "HTTP/1.1 503");
+    assert_eq!(status_line(&mut send(p, &head("hkr_x"))), "HTTP/1.1 401");
+    // 놓으면 다시 받는다.
+    drop(held);
+    let ok = (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        status_line(&mut send(p, &head(&k))) == "HTTP/1.1 100"
+    });
+    assert!(ok);
     relay.shutdown();
 }

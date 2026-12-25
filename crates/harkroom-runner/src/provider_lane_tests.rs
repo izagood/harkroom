@@ -765,3 +765,41 @@ fn unmeasured_notice_drops_at_sign() {
     let n = lane_unmeasured_notice(AgentHarness::Opencode, Some("@@@"), &[]);
     assert!(n.contains("판을 읽지 못함"), "{n}");
 }
+
+/// 주소가 이 기기 안이면 하네스와 상관없이 표지를 싣고, 표지는 하네스 env 를 지을 때 직접 붙는 이름으로 바뀐다.
+#[test]
+fn a_local_address_is_marked_for_every_harness() {
+    for h in [
+        AgentHarness::ClaudeCode,
+        AgentHarness::Codex,
+        AgentHarness::Opencode,
+        AgentHarness::Kilo,
+        AgentHarness::Omp,
+        AgentHarness::Pi,
+    ] {
+        for (base, local) in [
+            ("http://127.0.0.1:4567/anthropic", true),
+            ("http://localhost:4567", true),
+            ("https://127.0.0.1.example", false),
+            ("https://gateway.example", false),
+        ] {
+            let t = setup("tok-123\n");
+            let mut d = deps(ok(lane_at(base, &t.path)), &t.secrets_dir);
+            d.state_dir = Some(t.root.path().join("state"));
+            let codex_home = t.root.path().join("codex");
+            fs::create_dir_all(&codex_home).unwrap();
+            d.codex_home = Some(codex_home.clone());
+            let lane = ProviderLane::new(d).env_for("m1", h).unwrap();
+            assert_eq!(lane.contains_key(LANE_LOCAL_ENV), local, "{h:?} {base}");
+
+            let xdg = t.root.path().join("xdg");
+            let mut i = crate::turn_env::ChildEnvInput::new(h);
+            i.codex_home = Some(&codex_home);
+            i.opencode_home = crate::adapter::uses_xdg_home(h).then_some(xdg.as_path());
+            i.provider_env = Some(&lane);
+            let env = crate::turn_env::child_env(&i, &BTreeMap::new(), t.root.path()).unwrap();
+            assert_eq!(env.contains_key("NO_PROXY"), local, "{h:?} {base}");
+            assert!(!env.contains_key(LANE_LOCAL_ENV));
+        }
+    }
+}
