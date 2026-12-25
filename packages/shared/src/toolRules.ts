@@ -77,6 +77,8 @@ const INTERPRETERS = new Set([
   // security F2: 남의 명령을 감싸 돌리는 것들.
   'caffeinate', 'stdbuf', 'unbuffer', 'chroot', 'setsid', 'flock', 'busybox', 'strace', 'ltrace', 'gdb', 'lldb', 'expect',
   'ionice', 'taskset', 'pkexec', 'runuser', 'systemd-run', 'launchctl', 'arch', 'chronic', 'doppler', 'op',
+  // 셸이 앞붙임으로 읽는 낱말 — 뒤가 실제 명령이다.
+  'noglob', 'nocorrect', 'coproc', '-', 'xcrun',
 ]);
 
 /** 규칙 본문에 허락하는 글자. 쉼표는 없다 — `--allowedTools` 가 쉼표로 규칙을 가를 수 있다(F1). */
@@ -122,6 +124,12 @@ function checkGh(words: readonly string[], prefix: boolean): ToolRuleRefusal | n
   return null;
 }
 
+/** `git push` 뒤에 둘 수 있는 옵션 — 값을 따로 받지 않는 것만. */
+const PUSH_FLAGS = new Set([
+  '-u', '--set-upstream', '-f', '--force', '--force-with-lease', '-n', '--dry-run', '-v', '--verbose', '-q', '--quiet',
+  '-d', '--delete', '--tags', '--follow-tags', '--atomic', '--no-verify', '--porcelain', '--progress',
+]);
+
 /**
  * `git push` 로 main 에 바로 넣는 길(security F4) — 에이전트 토큰은 repo 스코프라 main 에 push 하면 머지와 같다. 그래서:
  * - `git push` **접두 규칙은 거절**(뒤에 무엇이든 붙는다).
@@ -131,14 +139,75 @@ function checkGh(words: readonly string[], prefix: boolean): ToolRuleRefusal | n
 function checkGitPush(words: readonly string[], prefix: boolean): ToolRuleRefusal | null {
   if (!positionals(words).includes('push')) return null;
   if (prefix) return 'merge_bypass';
-  if (words.some((w) => /^--(all|mirror)$/.test(w))) return 'merge_bypass';
-  // push 뒤의 옵션은 값을 받지 않는 것으로 본다(`-u`·`-f`·`--force-with-lease`) — 남는 첫 낱말이 원격, 그 뒤가 refspec.
+  // push 뒤의 옵션은 아래 목록의 글자 그대로만 받는다 — 모두 값을 따로 받지 않아서 원격·refspec 자리를 그대로 셀 수 있다.
+  if (words.slice(words.indexOf('push') + 1).some((w) => w.startsWith('-') && !PUSH_FLAGS.has(w) && !w.startsWith('--force-with-lease='))) return 'merge_bypass';
+  // 남는 첫 낱말이 원격, 그 뒤가 refspec.
   const after = words.slice(words.indexOf('push') + 1).filter((w) => !w.startsWith('-'));
   const refs = after.slice(1);
   if (refs.length === 0) return 'merge_bypass';
   const protectedRef = /(^|[:+])(main|master|head)$|refs\/heads\/|^:/i;
   // `@` 는 HEAD 의 다른 이름이다(security F4a) — `@`·`@:x` 모두 현재 브랜치(main 일 수 있다)를 민다.
-  return refs.some((r) => r.includes('@') || protectedRef.test(r) || r.split(':').some((part) => /^(main|master|head)$/i.test(part))) ? 'merge_bypass' : null;
+  // refspec 의 각 쪽은 앞머리(`heads/`)와 마지막 조각까지 본다.
+  const protectedPart = (part: string): boolean => {
+    const p = part.replace(/^\++/, '').toLowerCase();
+    if (p === '') return true;
+    return /^(main|master|head)$/.test(p) || p.startsWith('heads/') || /^(main|master|head)$/.test(p.split('/').pop()!);
+  };
+  return refs.some((r) => r.includes('@') || protectedRef.test(r) || r.split(':').some(protectedPart)) ? 'merge_bypass' : null;
+}
+
+/** git 의 전역 옵션 가운데 값을 띄어 받는 것 — 하위 명령 자리를 찾을 때 그 값을 건너뛴다. */
+const GIT_VALUE_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--attr-source', '--shallow-file']);
+
+/** git 의 전역 옵션 가운데 값을 받지 않는 것. 접두 규칙은 여기와 `GIT_VALUE_OPTS`(`=` 꼴 포함)에 있는 옵션만 앞에 둘 수 있다. */
+const GIT_FLAG_OPTS = new Set([
+  '-p', '-P', '--paginate', '--no-pager', '--no-replace-objects', '--bare', '--literal-pathspecs', '--glob-pathspecs',
+  '--noglob-pathspecs', '--icase-pathspecs', '--no-optional-locks', '--no-lazy-fetch', '--no-advice',
+]);
+
+function gitGlobalOptKnown(w: string): boolean {
+  if (GIT_VALUE_OPTS.has(w) || GIT_FLAG_OPTS.has(w)) return true;
+  const eq = w.indexOf('=');
+  return eq > 0 && w.startsWith('--') && GIT_VALUE_OPTS.has(w.slice(0, eq));
+}
+
+/** git 하위 명령의 자리(없으면 -1). */
+function gitSubcommandAt(words: readonly string[]): number {
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i]!;
+    if (!w.startsWith('-')) return i;
+    if (GIT_VALUE_OPTS.has(w)) i++;
+  }
+  return -1;
+}
+
+/**
+ * git 규칙의 꼴. push 판정은 `checkGitPush` 한 곳에 두고, 여기서는 그 앞을 맞춘다:
+ * - 접두 규칙은 하위 명령 자리를 고정해야 받고, 그 앞에는 아는 전역 옵션만 둘 수 있다. `subtree` 접두는 받지 않는다.
+ * - 하위 명령이 `push` 면 그 자리부터 `checkGitPush` 에 넘긴다. 하위 명령 뒤의 `push` 낱말은 받지 않는다.
+ * - 원격에 직접 쓰는 저수준 명령과 별칭 설정은 받지 않는다.
+ */
+function checkGit(words: readonly string[], prefix: boolean): ToolRuleRefusal | null {
+  const lower = words.map((w) => w.toLowerCase());
+  if (lower.slice(1).some((w) => w === 'send-pack' || w === 'http-push')) return 'merge_bypass';
+  const at = gitSubcommandAt(words);
+  const globals = lower.slice(1, at < 0 ? lower.length : at);
+  if (globals.some((w) => /(^|=)alias\./.test(w))) return 'merge_bypass';
+  if (at >= 0 && lower[at] === 'config' && lower.slice(at + 1).some((w) => w.startsWith('alias.'))) return 'merge_bypass';
+  if (prefix) {
+    if (at < 0) return 'too_broad';
+    for (let i = 1; i < at; i++) {
+      if (words[i]!.startsWith('-') && !gitGlobalOptKnown(words[i]!)) return 'too_broad';
+    }
+    if (lower[at] === 'subtree') return 'merge_bypass';
+  }
+  if (at < 0) return null;
+  if (lower[at] === 'push') {
+    // push 앞에는 설정을 바꾸는 전역 옵션을 두지 않는다.
+    if (words.slice(1, at).some((w) => w === '-c' || w === '--config-env' || w.startsWith('--config-env='))) return 'merge_bypass';
+    return checkGitPush(['git', 'push', ...words.slice(at + 1)], prefix);
+  }
+  return lower.indexOf('push', at + 1) >= 0 ? 'merge_bypass' : null;
 }
 
 /** 경고(n5): 인자로 임의 명령을 돌릴 수 있는 도구 — 받되 카드에 띠를 단다. */
@@ -285,6 +354,8 @@ export function validateToolRule(input: string): ToolRuleVerdict {
   const words = body.split(/\s+/);
   const head = words[0]!.split('/').pop()!.toLowerCase();
   if (INTERPRETERS.has(head) || INTERPRETER_VERSIONED.test(head)) return { ok: false, code: 'interpreter' };
+  // `git-` 로 시작하는 실행 파일은 받지 않는다.
+  if (head.startsWith('git-')) return { ok: false, code: 'merge_bypass' };
   if (/harkroom-operator/i.test(body)) return { ok: false, code: 'operator_wrapper' };
   const sub = subcommandOf(words);
   if (prefix && words.length < 2) return { ok: false, code: 'too_broad' };
@@ -293,8 +364,8 @@ export function validateToolRule(input: string): ToolRuleVerdict {
     if (gh) return { ok: false, code: gh };
   }
   if (head === 'git') {
-    const push = checkGitPush(words, prefix);
-    if (push) return { ok: false, code: push };
+    const git = checkGit(words, prefix);
+    if (git) return { ok: false, code: git };
   }
 
   const warnings: ToolRuleWarning[] = [];
