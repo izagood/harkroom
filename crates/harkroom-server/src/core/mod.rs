@@ -215,6 +215,7 @@ pub mod principal_shadow;
 pub mod quota_wait;
 pub mod raster_probe;
 pub mod ref_previews;
+pub mod relation_shadow;
 pub mod relay;
 pub mod relay_attention;
 pub mod relay_link;

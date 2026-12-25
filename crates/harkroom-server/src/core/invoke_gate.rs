@@ -221,21 +221,25 @@ pub async fn has_reply_grant(
     .await
 }
 
-/// TS `mayInvoke`.
-pub async fn may_invoke(
+/// 관계 함수 그림자([`super::relation_shadow`])에 회신권 앞의 답을 넘긴다. 판정에는 쓰지 않는다.
+fn note(facts: &AgentFacts, ctx: &Ctx<'_>, related: bool) {
+    if matches!(ctx.via, Via::Mention | Via::Team) {
+        super::relation_shadow::note(
+            &facts.agent_id,
+            ctx.caller_id,
+            ctx.channel_id,
+            &facts.invoke_scope,
+            related,
+        );
+    }
+}
+
+/// 범위(owner·list·channel)와 대리 호출자 — 회신권을 보기 전까지의 답.
+async fn related(
     conn: &mut PgConnection,
     facts: &AgentFacts,
     ctx: &Ctx<'_>,
 ) -> Result<bool, sqlx::Error> {
-    if facts.off {
-        return Ok(false);
-    }
-    if facts.invoke_scope == "community" {
-        return Ok(true);
-    }
-    if ctx.via != Via::Mention && ctx.via != Via::Team {
-        return Ok(false);
-    }
     if passes_scope(
         conn,
         &facts.invoke_scope,
@@ -259,6 +263,30 @@ pub async fn may_invoke(
         )
         .await?
     {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// TS `mayInvoke`.
+pub async fn may_invoke(
+    conn: &mut PgConnection,
+    facts: &AgentFacts,
+    ctx: &Ctx<'_>,
+) -> Result<bool, sqlx::Error> {
+    if facts.off {
+        return Ok(false);
+    }
+    if facts.invoke_scope == "community" {
+        note(facts, ctx, true);
+        return Ok(true);
+    }
+    if ctx.via != Via::Mention && ctx.via != Via::Team {
+        return Ok(false);
+    }
+    let related = related(conn, facts, ctx).await?;
+    note(facts, ctx, related);
+    if related {
         return Ok(true);
     }
     match (ctx.via, ctx.reply_grant_thread_id) {
