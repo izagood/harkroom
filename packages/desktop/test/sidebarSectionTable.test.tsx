@@ -21,7 +21,7 @@ const section = (id: string, name: string, position: number, o: Partial<ChannelS
 
 const mount = () => render(
   <Sidebar panel="home"
-    onOpenChannelDirectory={() => {}}
+    onOpenSearch={() => {}}
     onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
     collapsed={false} onToggleCollapse={vi.fn()}
   />,
@@ -65,22 +65,34 @@ describe('사이드바 섹션 표 (136)', () => {
     expect(screen.getByTestId('add-section')).toBeTruthy();
   });
 
-  it('접힌 섹션(D4): 부른 말이 있는 채널만 남기고, 안 읽음만 있는 채널이 숨으면 머리에 점', () => {
+  it('접힌 묶음: 지금 보는 채널만 남고 머리가 숨은 채널의 수를 더한다 — @ 는 나를 부른 것만, 알림 끈 채널의 부름은 뺀다', () => {
     setController(new Controller(fakeApi()));
-    const entry = { id: 'e1', channelId: 'c1', readAt: null } as unknown as InboxEntry;
+    const entry = (id: number, channelId: string, reason: string) =>
+      ({ id, channelId, reason, readAt: null }) as unknown as InboxEntry;
     useAppStore.getState().set({
       channels: [chan('c1', 'rcms'), chan('c2', 'cmdb'), chan('c3', 'icp')],
       channelSections: [section('s1', '회사', 0, { collapsed: true })],
       channelPrefs: {
-        c1: pref('c1', { sectionId: 's1' }), c2: pref('c2', { sectionId: 's1' }), c3: pref('c3', { sectionId: 's1' }),
+        c1: pref('c1', { sectionId: 's1' }), c2: pref('c2', { sectionId: 's1' }), c3: pref('c3', { sectionId: 's1', notifyLevel: 'none' }),
       },
-      unread: [entry],
-      reads: { c2: { unread: 3 } } as never,
+      unread: [entry(1, 'c1', 'mention'), entry(2, 'c2', 'mention'), entry(3, 'c2', 'thread_reply'), entry(4, 'c3', 'mention')],
+      reads: { c1: { unread: 1 }, c2: { unread: 3 }, c3: { unread: 5 } } as never,
+      activeChannelId: 'c1',
     });
     mount();
-    expect(order()).toEqual(['[회사]', '#rcms']);
-    expect(screen.getByTestId('section-dot-s1')).toBeTruthy();
-    expect(screen.getByTestId('section-toggle-s1').getAttribute('aria-expanded')).toBe('false');
+    const toggle = screen.getByTestId('section-toggle-s1');
+    expect([...document.querySelectorAll<HTMLElement>('[data-channel-row]')].map((el) => el.dataset.channelRow)).toEqual(['c1']);
+    // 보이는 줄(c1)의 수는 그 줄이 말한다 — 머리는 숨은 c2·c3 만 더한다.
+    expect(screen.getByTestId('unread-c1').textContent).toBe('@ 1');
+    expect(screen.getByTestId('unread-section-s1').textContent).toBe('@ 1');
+    expect(screen.getByTestId('unread-count-section-s1').textContent).toBe('8');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // 펼치면 수는 줄마다 서고 머리에서는 빠진다.
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId('unread-section-s1')).toBeNull();
+    expect(screen.getByTestId('unread-c1').textContent).toBe('@ 1');
+    expect(screen.queryByTestId('unread-c3')).toBeNull();
+    expect(screen.getByTestId('unread-count-c3').textContent).toBe('5');
   });
 
   it('머리를 누르면 바로 접히고(낙관적) 서버에 collapsed 를 보낸다', async () => {
@@ -108,9 +120,9 @@ describe('사이드바 섹션 표 (136)', () => {
     });
     mount();
     fireEvent.click(screen.getByTestId('section-menu-s1'));
-    fireEvent.click(await screen.findByText('섹션 삭제 — 채널 1개는 「채널」로'));
+    fireEvent.click(await screen.findByText('묶음 삭제 — 채널 1개는 「채널」로'));
     const undo = await screen.findByTestId('section-undo');
-    expect(within(undo).getByText(/「회사」 섹션을 지웠습니다/)).toBeTruthy();
+    expect(within(undo).getByText(/「회사」 묶음을 지웠습니다/)).toBeTruthy();
     fireEvent.click(screen.getByTestId('section-undo-button'));
     await waitFor(() => expect(api.createChannelSection).toHaveBeenCalledWith({ name: '회사', position: 0, channelIds: ['c1'] }));
   });
@@ -126,7 +138,7 @@ describe('사이드바 섹션 표 (136)', () => {
     mount();
     const row = screen.getAllByRole('button').find((b) => (b.textContent ?? '').startsWith('#rcms'))!;
     fireEvent.contextMenu(row);
-    fireEvent.click(await screen.findByText('섹션으로 옮기기…'));
+    fireEvent.click(await screen.findByText('묶음으로 옮기기…'));
     fireEvent.click(screen.getByTestId('section-pick-c1-s2'));
     await waitFor(() => expect(api.updateChannelPref).toHaveBeenCalledWith('c1', { sectionId: 's2' }));
   });
@@ -170,7 +182,7 @@ describe('사이드바 섹션 표 — 검토 후속 (designer s1·s2·n1, securi
     seed();
     mount();
     fireEvent.click(screen.getByTestId('section-menu-s1'));
-    fireEvent.click(await screen.findByText('섹션 삭제 — 채널 1개는 「채널」로'));
+    fireEvent.click(await screen.findByText('묶음 삭제 — 채널 1개는 「채널」로'));
     const undo = await screen.findByTestId('section-undo');
     expect(undo.closest('nav')).toBeNull();
     const footer = screen.getByTestId('section-footer');
@@ -186,7 +198,7 @@ describe('사이드바 섹션 표 — 검토 후속 (designer s1·s2·n1, securi
     mount();
     const row = screen.getAllByRole('button').find((b) => (b.textContent ?? '').startsWith('#rcms'))!;
     fireEvent.contextMenu(row);
-    fireEvent.click(await screen.findByText('섹션으로 옮기기…'));
+    fireEvent.click(await screen.findByText('묶음으로 옮기기…'));
     fireEvent.click(screen.getByTestId('section-pick-c1-s2'));
     await waitFor(() => expect(api.updateChannelSection).toHaveBeenCalledWith('s2', { collapsed: false }));
     expect(useAppStore.getState().channelSections!.find((s) => s.id === 's2')!.collapsed).toBe(false);
@@ -215,7 +227,7 @@ describe('사이드바 섹션 표 — 검토 후속 (designer s1·s2·n1, securi
     seed();
     mount();
     fireEvent.click(screen.getByTestId('section-menu-s1'));
-    fireEvent.click(await screen.findByText('섹션 삭제 — 채널 1개는 「채널」로'));
+    fireEvent.click(await screen.findByText('묶음 삭제 — 채널 1개는 「채널」로'));
     await screen.findByTestId('section-undo');
 
     const reg = useCommunityRegistry.getState();
@@ -374,9 +386,9 @@ describe('사이드바 섹션 표 — 끌어 옮기기 (S3)', () => {
     mount();
     const row = screen.getAllByRole('button').find((b) => (b.textContent ?? '').startsWith('#rcms'))!;
     fireEvent.contextMenu(row);
-    await screen.findByText('섹션으로 옮기기…');
-    expect(screen.queryByText('섹션: 개인')).toBeNull();
-    fireEvent.click(screen.getByText('섹션으로 옮기기…'));
+    await screen.findByText('묶음으로 옮기기…');
+    expect(screen.queryByText('묶음: 개인')).toBeNull();
+    fireEvent.click(screen.getByText('묶음으로 옮기기…'));
     const current = screen.getByTestId('section-pick-c1-s1') as HTMLButtonElement;
     expect(current.disabled).toBe(true);
     expect(current.textContent).toContain('✓');

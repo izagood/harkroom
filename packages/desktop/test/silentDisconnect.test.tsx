@@ -59,7 +59,7 @@ const fakeController = () => {
 
 const renderSidebar = () => render(
   <Sidebar panel="dm"
-    onOpenChannelDirectory={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+    onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
     collapsed={false} onToggleCollapse={vi.fn()}
   />,
 );

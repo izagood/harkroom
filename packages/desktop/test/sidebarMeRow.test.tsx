@@ -55,7 +55,7 @@ const mount = (props: Partial<{ onOpenSettings: (section?: SectionId) => void; o
         onLogout={props.onLogout ?? (() => {})}
       />
       <Sidebar panel="home"
-        onOpenChannelDirectory={() => {}}
+        onOpenSearch={() => {}}
         onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
         collapsed={false}
         onToggleCollapse={vi.fn()}
@@ -75,11 +75,11 @@ const mountBothPanels = () =>
   render(
     <>
       <Sidebar panel="home"
-        onOpenChannelDirectory={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+        onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
         collapsed={false} onToggleCollapse={vi.fn()}
       />
       <Sidebar panel="dm"
-        onOpenChannelDirectory={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+        onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
         collapsed={false} onToggleCollapse={vi.fn()}
       />
     </>,
@@ -194,10 +194,10 @@ describe('A1 · 내 자리가 얼굴을 갖고 눌린다', () => {
 
     fireEvent.click(screen.getByTestId('me-row'));
     const names = screen.getAllByRole('menuitem').map((el) => el.textContent);
-    expect(names).toEqual(['내 프로필', '상태 바꾸기', '설정⌘,', '로그아웃']);
+    expect(names).toEqual(['내 프로필', '상태 바꾸기정하지 않음', '설정⌘,', '로그아웃']);
   });
 
-  it('메뉴에 아이콘을 두지 않는다 — 오른쪽 `⌘,` 만 남는다', () => {
+  it('메뉴에 아이콘을 두지 않는다 — 오른쪽에는 지금 상태와 `⌘,` 만 선다', () => {
     /*
       문서: "한 줄짜리 항목들에 붙는 12px 글리프는 정보가 아니라 장식이다. 오른쪽 `⌘,` 만
       남는데 그건 가르치는 정보다."
@@ -211,7 +211,9 @@ describe('A1 · 내 자리가 얼굴을 갖고 눌린다', () => {
     fireEvent.click(screen.getByTestId('me-row'));
     const hidden = screen.getAllByRole('menuitem')
       .flatMap((el) => [...el.querySelectorAll('[aria-hidden="true"]')].map((h) => h.textContent));
-    expect(hidden).toEqual(['⌘,']);
+    // 「상태 바꾸기」의 지금 값은 장식이 아니라 정보다(대화 쪽 11판) — 이름이 아니라 설명으로 읽힌다.
+    expect(hidden).toEqual(['정하지 않음', '⌘,']);
+    expect(screen.getByRole('menuitem', { name: '상태 바꾸기' }).getAttribute('aria-description')).toBe('정하지 않음');
   });
 
   it('`설정` 옆의 `⌘,` 가 참이다 — 그 단축키가 실제로 설정을 연다', () => {
