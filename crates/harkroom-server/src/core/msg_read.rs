@@ -148,6 +148,10 @@ pub async fn get_message(
         );
     }
     let mut body = body;
+    // 머리 글이면 정해 둔 스레드 제목도 — 위에서 채널 가시성을 본 뒤에만 읽는다.
+    if let Err(e) = super::msg_list::attach_title_of(pool.as_ref(), &id, &mut body).await {
+        return internal(e);
+    }
     super::card_ui::attach(&mut body);
     if super::ui_check::switch_on()
         && let Ok(mut conn) = pool.acquire().await

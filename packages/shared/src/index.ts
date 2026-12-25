@@ -1341,6 +1341,11 @@ export interface MessageRow {
    * (제목 없는 루트·답글 행·옛 서버) — 화면은 키가 없는 갱신이 오면 앞서 받은 값을 지킨다.
    */
   threadTitle?: ThreadTitle | null;
+  /**
+   * 작업 기록(답글 수에 안 드는 줄)의 처음·끝 시각. 채널 목록(`GET /channels/:id/messages`)의 머리 행에만, 기록이 있을 때만 실린다 —
+   * 웹소켓으로 오는 행에는 없으니 앱은 앞 값을 지킨다.
+   */
+  workLog?: { firstAt: string; lastAt: string };
   /** 스레드 답을 채널에도 함께 올린다(#231). threadRootId 가 없으면 이 값은 항상 false 다. */
   alsoInChannel: boolean;
   /**
@@ -2688,6 +2693,11 @@ export interface DmView {
    * `routes/directoryRoutes.ts` 의 `GET /dms` 주석에 있다.
    */
   lastMessageAt: string | null;
+  /**
+   * `lastMessageAt` 의 그 글 — 앞부분(300자까지, 멘션 토큰 그대로)과 쓴 계정. `kind` 가 progress·wake 면 작업 기록 줄이다.
+   * 첨부만 있는 글은 `text` 가 빈 글자다. 말이 없으면 `null`, 옛 서버면 없다.
+   */
+  lastMessage?: { id: string; authorId: string; kind: string; text: string } | null;
 }
 
 /**
@@ -3113,6 +3123,8 @@ export interface ScheduledMessageView {
   sentMessageId: string | null;
   failedReason: string | null;
   canceledAt: string | null;
+  /** 답글 예약이 걸린 스레드의 정해 둔 제목. 없으면 `null`, 옛 서버면 없다. */
+  threadTitle?: { agent: string | null; manual: string | null } | null;
 }
 
 /**
@@ -3711,6 +3723,8 @@ export interface AgentWakeView {
    * "기다리는 것이 없다"고 거짓말한다).
    */
   reason: string | null;
+  /** 그 스레드의 정해 둔 제목. 없거나 **보는 사람이 그 채널을 볼 수 없으면** `null`, 옛 서버면 없다. */
+  threadTitle?: { agent: string | null; manual: string | null } | null;
 }
 
 /**
