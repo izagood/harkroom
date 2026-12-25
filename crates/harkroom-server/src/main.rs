@@ -6686,8 +6686,21 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
 }
 
 /// 사용 허용 정리(`core/use_grant_revoke.rs`)의 권한을 기록한다. 모자라도 라우트는 그대로 뜬다 — 고칠 줄이 있는 요청만 오류로 되돌아간다.
+/// 허용 쓰기(`core/use_grant_write.rs`)는 정리 권한까지 다 있을 때만 켠다.
 async fn check_use_grant_revoke(pool: &sqlx::PgPool) {
     use harkroom_server::core::use_grant_revoke::USE_GRANT_REVOKE_PRIVILEGES;
+    use harkroom_server::core::use_grant_write;
+    match use_grant_write::missing(pool).await {
+        Ok(m) if m.is_empty() => {
+            use_grant_write::enable();
+            eprintln!("front: use grant write on");
+        }
+        Ok(m) => eprintln!("front: use grant write off — missing {m:?}"),
+        Err(e) => eprintln!(
+            "front: use grant write off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
     match write::missing_in(pool, USE_GRANT_REVOKE_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => eprintln!("front: use grant revoke on"),
         Ok(m) => eprintln!("front: use grant revoke — missing privileges {m:?}"),
