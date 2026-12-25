@@ -577,7 +577,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
                 : 'border-border bg-surface';
               return (
                 <label key={k} className={`mt-1.5 flex items-start gap-2 rounded-row border px-2 py-1.5 ${box}`} data-testid={`agent-grants-kind-${k}`}>
-                  <input type="radio" name={`repo-kind-${agent.id}`} className={`mt-0.5 ${k === 'merge' ? 'accent-warning' : 'accent-accent'}`}
+                  <input type="radio" name={`repo-kind-${agent.id}`} className="app-radio mt-0.5"
                     checked={on} onChange={() => setRepoKind(k)} aria-label={k === 'read' ? t('agents.grants.kind.read') : t('agents.grants.kind.merge')} />
                   <span>
                     <span className="font-semibold">{k === 'read' ? t('agents.grants.kind.read') : t('agents.grants.kind.merge')}</span>
@@ -617,7 +617,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
             {t('agents.grants.expiry')}
             <select
               aria-label={t('agents.grants.expiry')}
-              className="rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+              className="app-select rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
               disabled={off}
               value={expiry}
               onChange={(e) => setExpiry(e.target.value as Expiry)}
@@ -718,7 +718,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
                 <select
                   aria-label={t('agents.grants.expiry')}
                   data-testid="agent-grant-upgrade-expiry"
-                  className="rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+                  className="app-select rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
                   value={upgradeExpiry}
                   onChange={(e) => setUpgradeExpiry(e.target.value as Expiry | 'keep')}
                 >

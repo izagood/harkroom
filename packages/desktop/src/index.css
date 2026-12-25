@@ -558,3 +558,67 @@ button:disabled,
 .composer-cm .cm-md-url { color: var(--color-fg-muted); }
 /* 인용 색은 줄 장식(`>` 로 시작하는 줄)에 둔다 — 문법의 인용 구간은 뒤의 평문 줄까지 품는다(게으른 이음). */
 .composer-cm .cm-md-quoteline { border-left: 2px solid var(--color-border); padding-left: 0.5rem; color: var(--color-fg-muted); }
+
+/*
+  고르기 칸(`select`). macOS WebKit 은 기본 모양의 `select` 에 안쪽 여백을 주지 않아 글자 높이로 납작해진다
+  (실제 앱에서 입력 칸 35px, 고르기 칸 17px). 기본 모양을 끄고 화살표를 직접 그린다.
+*/
+.app-select {
+  appearance: none;
+  min-height: calc(var(--spacing) * 8);
+  padding-right: calc(var(--spacing) * 7);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--app-fg-muted) 50%),
+    linear-gradient(135deg, var(--app-fg-muted) 50%, transparent 50%);
+  background-position: right 14px center, right 9px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+.app-select:disabled { opacity: 0.5; }
+
+/*
+  체크 칸. 기본 모양은 다크에서도 하얗게 채워져 안 고른 칸이 고른 것처럼 보였다.
+  안 고르면 빈 테두리, 고르면 파랑에 체크 표시다 — 색만으로 가르지 않는다.
+*/
+.app-check {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--app-fg-muted);
+  border-radius: 4px;
+  background-color: transparent;
+}
+.app-check:checked { border-color: var(--app-link); background-color: var(--app-link); }
+.app-check:checked::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background-color: var(--app-fg-on-strong);
+  clip-path: polygon(14% 44%, 0 59%, 39% 96%, 100% 20%, 85% 7%, 38% 66%);
+}
+.app-check:disabled { opacity: 0.5; }
+
+/* 동그란 고르기 단추. 체크 칸과 같은 까닭으로 직접 그린다 — 안 고르면 빈 동그라미, 고르면 파란 테두리에 가운데 점이다. */
+.app-radio {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--app-fg-muted);
+  border-radius: 50%;
+  background-color: transparent;
+}
+.app-radio:checked { border-color: var(--app-link); }
+.app-radio:checked::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--app-link);
+}
+.app-radio:disabled { opacity: 0.5; }

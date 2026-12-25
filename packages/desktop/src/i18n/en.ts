@@ -1650,6 +1650,7 @@ export const en = {
   'agents.profile.handleNote': 'This is what you call in a channel with @name.',
   'agents.profile.renameNote': 'Mentions in past messages, and its work and sessions, all follow the new name.',
   'agents.detail.handleTaken': 'That name is already taken',
+  'agents.profile.instructionsCount': '{count} characters',
   'agents.profile.instructionsPlaceholder': 'Write what this agent does.',
   'agents.profile.note': 'How it looks in a channel, and what it does.',
   'agents.profile.title': 'Profile',

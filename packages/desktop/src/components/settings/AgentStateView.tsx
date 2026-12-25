@@ -9,7 +9,7 @@ import type { MessageKey, Translate } from '../../i18n';
 import { agoLabel } from '../../lib/time';
 import { isRouteMissing } from '../../lib/threadTurns';
 import {
-  bucketOf, minutesSince, type AgentActivityView, type AgentFix, type AgentState, type AgentStateView, type AgentThreadRef,
+  bucketOf, isBlocking, minutesSince, orderedFixes, type AgentActivityView, type AgentFix, type AgentState, type AgentStateView, type AgentThreadRef,
 } from '../../lib/agentStates';
 
 export const AGENT_STATE_POLL_MS = 15_000;
@@ -66,11 +66,11 @@ export function AgentFixBand({ value, onOpen }: { value: AgentStateView; onOpen:
   if (value.attention.length === 0 || bucketOf(value) === 'resting') return null;
   return (
     <section data-testid="agent-fix-band" aria-label={t('agents.fix.heading')} className="rounded-row border border-warning-border bg-warning-surface">
-      {value.attention.map((f) => {
+      {orderedFixes(value).map((f) => {
         const tab = f.code === 'old_tokens' ? 'permissions' : 'run';
         return (
           <div key={f.code} className="flex items-center gap-3 border-t border-warning-border px-3 py-2 first:border-t-0">
-            <span aria-hidden className="font-semibold text-warning">!</span>
+            <span aria-hidden className="font-semibold text-warning">{isBlocking(f) ? '✗' : '!'}</span>
             <span className="min-w-0 flex-1 text-body text-fg">{fixText(f, t)}</span>
             {/* 옛 버전은 머리의 ⋯ › 다시 시작으로 고친다 — 갈 탭이 없다. */}
             {f.code !== 'old_version' && (
