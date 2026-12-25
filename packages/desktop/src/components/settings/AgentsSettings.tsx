@@ -572,7 +572,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     return pick?.handle ?? null;
   });
   const creating = draft !== null && !selected;
-  const { shared, reload: reloadShared, adopt: adoptShared } = useSharedReceive(selected);
+  const { shared, reload: reloadShared, adopt: adoptShared, markSeen: markSharedSeen } = useSharedReceive(selected);
+  /** 저장 바의 「새 글 보기」를 누른 횟수 — 늘면 상자가 글을 펴고 화면에 들어온다. */
+  const [revealShared, setRevealShared] = useState(0);
   /** 받기를 바꿔 멈출 비밀 허락을 세는 중 — 다 셀 때까지 저장하지 않는다. */
   const [countingGrants, setCountingGrants] = useState(false);
   // [API key] 를 고를 때만 읽는다(API 키만 되는 하네스는 처음부터) — 계정 풀로 만드는 대부분은 비밀 목록을 부르지 않는다.
@@ -1382,6 +1384,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     ]
     : [];
   const draftChanges = draftTabs.length;
+  // 켜는 저장은 그 글이 실리게 하는 것이라, 판이 바뀌었으면 새 글이 화면에 보인 뒤에만 한다. 끄는 저장은 막지 않는다.
+  const unseenShared = selected !== null && draft !== null && shared !== null && shared.unseen
+    && draft.sharedInstructions === true && draftOf(selected).sharedInstructions !== true;
   const pendingTotal = draftChanges + Object.values(pendingCounts).reduce((a, b) => a + b, 0);
   /** 바뀐 것이 있는 탭 — 탭 이름 옆에 점을 찍는다(designer n1). */
   const pendingTabs = new Set<AgentDetailTab>([
@@ -1516,6 +1521,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     // 저장 바의 단추는 잠겨 있다. 떠날 때 묻는 창의 「저장」이 여기로 온다.
     if (countingGrants) {
       setError(t('agents.shared.counting'));
+      return false;
+    }
+    if (unseenShared && shared) {
+      setError(t('agents.shared.changed', { n: shared.view.current.revision }));
       return false;
     }
     setBusy(true);
@@ -2362,6 +2371,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       || draft.workingDir !== (selected.workingDir ?? '')}
                     onCounting={setCountingGrants}
                     onNewer={adoptShared}
+                    visible={detailTab === 'profile' && leaving === null}
+                    onSeen={markSharedSeen}
+                    reveal={revealShared}
                     {...(onOpenSection ? { onOpenShared: () => guardLeave(() => onOpenSection('shared-instructions')) } : {})}
                   />
                 )}
@@ -3434,7 +3446,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               data-testid={selected ? 'agent-save-bar' : undefined}
               className="border-t border-border"
             >
-            <SettingsWrap layout="cards" className="max-w-[1080px]! flex items-center gap-2 py-3">
+            <SettingsWrap layout="cards" className="max-w-[1080px]! flex flex-wrap items-center gap-2 py-3">
               {selected && (
                 <span data-testid="agent-save-count" className="text-meta text-fg-muted">
                   {t('agents.detail.pendingCount', { n: String(pendingTotal) })}
@@ -3445,7 +3457,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               {selected && saveFailed && (
                 <span role="alert" data-testid="agent-save-failed" className="flex items-center gap-1 text-meta text-danger">
                   {t('agents.detail.saveFailedCount', { n: String(saveFailed.n) })}
-                  {saveFailed.tab !== detailTab && (
+                  {saveFailed.tab !== detailTab && !(unseenShared && saveFailed.tab === 'profile') && (
                     <button
                       data-testid="agent-save-failed-goto"
                       className="rounded-row px-1 underline hover:bg-surface-hover"
@@ -3463,12 +3475,27 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               )}
               <Button
                 variant="primary"
-                disabled={busy || draft === null || (selected !== null && countingGrants)}
+                disabled={busy || draft === null || (selected !== null && (countingGrants || unseenShared))}
                 ariaBusy={selected !== null && countingGrants}
                 onClick={() => void (selected ? saveAll() : submit())}
               >
                 {selected ? t('agents.detail.save') : t('agents.detail.submitNew')}
               </Button>
+              {/* 저장이 잠긴 까닭. 상자는 프로필 탭에만 있어, 다른 탭에서도 읽히게 단추 옆에 짧게 적는다. */}
+              {selected && (unseenShared || countingGrants) && (
+                <span role="status" data-testid="agent-save-blocked" className={`min-w-0 text-meta ${unseenShared ? 'text-warning' : 'text-fg-muted'}`}>
+                  {unseenShared ? `! ${t('agents.shared.unseen')}` : t('agents.shared.countingShort')}
+                  {unseenShared && (
+                    <button
+                      type="button"
+                      className="ml-1 rounded-row px-1 underline hover:bg-surface-hover"
+                      onClick={() => { setDetailTab('profile'); setRevealShared((n) => n + 1); }}
+                    >
+                      {t('agents.shared.unseenGoto')}
+                    </button>
+                  )}
+                </span>
+              )}
               {/* 만들기 단추가 하는 일이 늘었다 — API 키로 만들 때만 네 단계를 미리 보인다(n19 designer ④). */}
               {!selected && draft !== null && runHere && typeof localOperator === 'object' && localOperator !== null
                 && LANE_HARNESSES.includes(draft.harness) && (createLane.mode === 'apiKey' || LANE_ONLY_HARNESSES.includes(draft.harness)) && (
