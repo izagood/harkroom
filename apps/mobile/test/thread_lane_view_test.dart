@@ -40,12 +40,15 @@ String? _rootLane = 'human';
 /// 원글 작성자 — 옛 접기 시험은 에이전트끼리 주고받는 스레드(원글도 에이전트)로 본다.
 var _rootAuthor = 'me-1';
 
+/// 채널 보관 시각 — 있으면 보관된 채널이다.
+String? _archivedAt;
+
 final DateTime _t0 = DateTime.utc(2026, 10, 13, 0, 5);
 
 MockClient _client() => MockClient((req) async {
       final path = req.url.path;
       if (path == '/auth/me') return _json({'id': 'me-1', 'handle': 'me', 'displayName': '나', 'isAdmin': false});
-      if (path == '/channels') return _json({'channels': [{'id': 'c1', 'name': 'task', 'kind': 'standard'}]});
+      if (path == '/channels') return _json({'channels': [{'id': 'c1', 'name': 'task', 'kind': 'standard', 'archivedAt': ?_archivedAt}]});
       if (path == '/accounts') {
         return _json({
           'accounts': [
@@ -257,6 +260,23 @@ void main() {
     await tester.tapAt(Offset(r.center.dx, r.top + 3));
     await tester.pump();
     expect(app.laneViewAll, isTrue);
+  });
+
+  testWidgets('머리 제목은 누르면 고치기 시트가 열리고, 보관된 채널에서는 눌리지 않는다', (tester) async {
+    _replies = _short();
+    await _open(tester);
+    await tester.tap(find.byKey(const Key('thread-title')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const Key('thread-title-field')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    _archivedAt = '2026-10-14T00:00:00.000Z';
+    addTearDown(() => _archivedAt = null);
+    await _open(tester);
+    expect(find.byKey(const Key('thread-title-text')), findsOneWidget);
+    expect(find.byKey(const Key('thread-title-edit')), findsNothing);
+    expect(find.byKey(const Key('thread-title')), findsNothing);
   });
 
   testWidgets('작업 로그 띠는 펼치면 한 줄 목록이고, 줄을 누르면 그 자리에서 본문이 열린다', (tester) async {

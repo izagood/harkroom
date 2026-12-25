@@ -137,6 +137,16 @@ void main() {
       expect(ruleThreadTitle('[a](harkroom://message/x) b'), 'a b');
     });
 
+    test('닫는 괄호 없는 링크가 되풀이돼도 금방 끝난다', () {
+      final body = '[a](harkroom://' * 533;
+      ruleThreadTitle(body);
+      final watch = Stopwatch()..start();
+      for (var i = 0; i < 10; i++) {
+        ruleThreadTitle(body);
+      }
+      expect(watch.elapsedMilliseconds, lessThan(100));
+    });
+
     test('서버 본문의 `<@계정id>` 는 displayBody 를 거쳐 앞 이름으로 걷힌다', () {
       const id = '00000000-0000-4000-8000-000000000001';
       final row = MessageRow.fromJson({..._rootRow(), 'body': '<@$id> 요청 정리해 줘'});
@@ -168,9 +178,9 @@ void main() {
     test('사람 > 계획판 목표 > 에이전트 > 규칙', () {
       const both = ThreadTitle(agent: '에이전트 제목', manual: '사람 제목');
       var e = effectiveThreadTitle(title: both, planGoal: '목표', rootBody: '첫 글');
-      expect((e.text, e.source, e.isAuto), ('사람 제목', ThreadTitleSource.manual, false));
+      expect((e.text, e.source), ('사람 제목', ThreadTitleSource.manual));
       e = effectiveThreadTitle(title: const ThreadTitle(agent: '에이전트 제목'), planGoal: '목표\n둘째 줄', rootBody: '첫 글');
-      expect((e.text, e.source, e.isAuto), ('목표', ThreadTitleSource.plan, true));
+      expect((e.text, e.source), ('목표', ThreadTitleSource.plan));
       e = effectiveThreadTitle(title: const ThreadTitle(agent: '에이전트 제목'), planGoal: '  ', rootBody: '첫 글');
       expect((e.text, e.source), ('에이전트 제목', ThreadTitleSource.agent));
       e = effectiveThreadTitle(rootBody: '@x 첫 글');
@@ -237,14 +247,62 @@ void main() {
           home: Scaffold(body: child),
         );
 
-    testWidgets('자동 제목이면 「자동」 표지, 사람 제목이면 없다', (tester) async {
+    testWidgets('고칠 수 있으면 연필과 44 높이의 누르는 자리, 못 고치면 둘 다 없다', (tester) async {
       final app = AppState(sessions: SessionStore.inMemory());
-      await tester.pumpWidget(host(app, ThreadTitleHeader(title: '제목', subtitle: '# general', auto: true, onTap: () {})));
+      var taps = 0;
+      await tester.pumpWidget(host(app, Center(child: ThreadTitleHeader(title: '제목', subtitle: '# general', onTap: () => taps++))));
       expect(find.text('제목'), findsOneWidget);
       expect(find.text('# general'), findsOneWidget);
-      expect(find.text('자동'), findsOneWidget);
-      await tester.pumpWidget(host(app, ThreadTitleHeader(title: '제목', subtitle: '# general', auto: false, onTap: () {}), locale: 'en'));
-      expect(find.text('Auto'), findsNothing);
+      expect(find.text('자동'), findsNothing);
+      expect(tester.getSize(find.byKey(const Key('thread-title-edit'))).width, 14);
+      expect(tester.getSize(find.byKey(const Key('thread-title'))).height, greaterThanOrEqualTo(44));
+      await tester.tap(find.byKey(const Key('thread-title-edit')));
+      expect(taps, 1);
+      await tester.pumpWidget(host(app, const Center(child: ThreadTitleHeader(title: '제목', subtitle: '# general', onTap: null))));
+      expect(find.byKey(const Key('thread-title-edit')), findsNothing);
+      expect(find.byKey(const Key('thread-title')), findsNothing);
+    });
+
+    testWidgets('시트 — 도움말은 자동·사람·없음마다 다르고, 칸은 줄바꿈 없이 늘어나며 「완료」로 저장한다', (tester) async {
+      final s = _Server();
+      late AppState app;
+      await tester.runAsync(() async {
+        (app, _) = await _boot(s);
+      });
+      Future<void> open(ThreadTitle? current, String shown) async {
+        await tester.pumpWidget(host(app, Builder(builder: (context) => TextButton(
+              onPressed: () => openThreadTitleSheet(context, channelId: 'c1', rootId: _root, current: current, shown: shown),
+              child: const Text('open'),
+            ))));
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> cancel() async {
+        await tester.tap(find.byKey(const Key('thread-title-cancel')));
+        await tester.pumpAndSettle();
+      }
+
+      await open(const ThreadTitle(agent: 'a', manual: '사람 제목'), '사람 제목');
+      expect(find.text('비우면 자동 제목으로 돌아가요'), findsOneWidget);
+      await cancel();
+      await open(null, '');
+      expect(find.text('제목을 정하면 채널 이름 대신 보여요'), findsOneWidget);
+
+      final field = find.byKey(const Key('thread-title-field'));
+      final one = tester.getSize(field).height;
+      await tester.enterText(field, '가나다라 마바사아 ' * 8);
+      await tester.pump();
+      expect(tester.getSize(field).height, greaterThan(one), reason: '긴 제목은 칸이 늘어난다');
+      await tester.enterText(field, '앞줄\n뒷줄');
+      await tester.pump();
+      await tester.runAsync(() async {
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      });
+      await tester.pumpAndSettle();
+      expect((s.titleCalls.last.$1, (s.titleCalls.last.$2! as Map)['title']), ('PUT', '앞줄 뒷줄'));
+      expect(field, findsNothing, reason: '저장되면 닫힌다');
     });
 
     testWidgets('시트 — 「자동으로」는 사람 제목이 있을 때만, 저장은 PUT 으로 간다', (tester) async {
@@ -264,7 +322,7 @@ void main() {
 
       await open(const ThreadTitle(agent: 'a'));
       expect(find.byKey(const Key('thread-title-auto-reset')), findsNothing);
-      expect(find.text('한 번 정하면 그대로예요'), findsOneWidget);
+      expect(find.text('자동으로 붙은 제목이에요. 고치면 그 제목으로 고정돼요'), findsOneWidget);
       await tester.tap(find.byKey(const Key('thread-title-cancel')));
       await tester.pumpAndSettle();
 

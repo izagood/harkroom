@@ -43,9 +43,6 @@ class EffectiveThreadTitle {
 
   final String? text;
   final ThreadTitleSource source;
-
-  /// 사람이 정한 제목이 아니다(「자동」 표지를 단다).
-  bool get isAuto => source != ThreadTitleSource.manual;
 }
 
 /// 「사람 > 계획판 목표 > 에이전트 > 첫 글 규칙 제목」 순으로 고른다.
@@ -66,7 +63,8 @@ EffectiveThreadTitle effectiveThreadTitle({ThreadTitle? title, String? planGoal,
 
 final _leadMarks = RegExp(r'^(?:[>\-*\s]|#+(?=\s))+');
 // 글자 칸에 `[`·`]`·줄바꿈을 넣지 않는다 — 넣으면 `]` 없는 긴 줄에서 여는 괄호마다 줄 끝까지 되돌아가 제곱으로 느려진다.
-final _harkroomMdLink = RegExp(r'\[([^\[\]\n]*)\]\(harkroom://[^)\s]*\)');
+// 주소 칸의 `(` 도 같은 까닭으로 뺀다 — 닫는 괄호 없는 링크가 되풀이되면 링크마다 줄 끝까지 간다.
+final _harkroomMdLink = RegExp(r'\[([^\[\]\n]*)\]\(harkroom://[^()\s]*\)');
 final _harkroomBare = RegExp(r'harkroom://\S+');
 final _boldOrCode = RegExp(r'\*\*|`');
 final _leadMentions = RegExp(r'^(?:\s*@[A-Za-z0-9_-]+[\s,:]*)+');

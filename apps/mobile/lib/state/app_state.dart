@@ -1491,14 +1491,19 @@ class AppState extends ChangeNotifier {
   }
 
   /// 사람이 스레드 제목을 정한다. 빈 글자면 비운다(자동 제목으로). 받은 값을 바로 싣는다 — 실패는 던진다.
+  /// 답을 기다리는 사이 커뮤니티가 바뀌었으면 버린다.
   Future<void> setThreadTitle(String channelId, String rootId, String title) async {
+    final gen = _generation;
     final next = await _api!.setThreadTitle(rootId, title);
+    if (gen != _generation) return;
     _applyThreadTitle(channelId, rootId, next);
   }
 
   /// 사람이 정한 제목을 비워 자동 제목으로 돌아간다. 실패는 던진다.
   Future<void> clearThreadTitle(String channelId, String rootId) async {
+    final gen = _generation;
     final next = await _api!.clearThreadTitle(rootId);
+    if (gen != _generation) return;
     _applyThreadTitle(channelId, rootId, next);
   }
 

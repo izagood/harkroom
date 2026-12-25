@@ -589,16 +589,19 @@ class StringsEn implements Strings {
   String get threadTitle => 'Thread';
 
   @override
-  String get threadTitleAuto => 'Auto';
-
-  @override
   String get threadTitleEditTooltip => 'Edit thread title';
 
   @override
   String get threadTitleSheetTitle => 'Thread title';
 
   @override
-  String get threadTitleHelper => 'Once set, it stays';
+  String get threadTitleHelperAuto => 'Added automatically. Edit it to keep your own';
+
+  @override
+  String get threadTitleHelperManual => 'Clear it to go back to automatic';
+
+  @override
+  String get threadTitleHelperNone => 'Shown instead of the channel name';
 
   @override
   String get threadTitleSave => 'Save';

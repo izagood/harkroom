@@ -7,22 +7,20 @@ import '../state/app_scope.dart';
 import '../state/app_state.dart';
 import '../ui/tokens.dart';
 
-/// 스레드 머리 제목(시안 B) — 첫 줄은 보이는 제목, 둘째 줄은 「# 채널」. 자동 제목이면 옅은 「자동」 표지를 단다.
-/// 누르면 고치기 시트가 열린다.
+/// 스레드 머리 제목 — 첫 줄은 보이는 제목, 둘째 줄은 「# 채널」. 고칠 수 있으면 제목 끝에 옅은 연필이 붙고,
+/// 누르면 고치기 시트가 열린다. 자동 제목인지는 머리가 아니라 시트의 도움말이 알린다(좁은 폰에서 제목 자리를 지킨다).
 class ThreadTitleHeader extends StatelessWidget {
   const ThreadTitleHeader({
     super.key,
     required this.title,
     required this.subtitle,
-    required this.auto,
     required this.onTap,
   });
 
   final String title;
   final String? subtitle;
 
-  /// 사람이 정한 제목이 아니다 — 「자동」 표지.
-  final bool auto;
+  /// null 이면 고칠 수 없다(루트를 아직 모름·보관된 채널) — 연필도 없다.
   final VoidCallback? onTap;
 
   @override
@@ -39,40 +37,37 @@ class ThreadTitleHeader extends StatelessWidget {
           style: TextStyle(fontSize: HarkroomType.name, fontWeight: FontWeight.w600, color: k.fg),
         ),
       ),
-      if (auto) ...[
-        const SizedBox(width: 6),
-        Container(
-          key: const Key('thread-title-auto'),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-          decoration: BoxDecoration(
-            border: Border.all(color: k.border),
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(t.threadTitleAuto, style: TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted)),
-        ),
+      if (onTap != null) ...[
+        const SizedBox(width: 4),
+        Icon(Icons.edit_outlined, key: const Key('thread-title-edit'), size: 14, color: k.fgMuted),
       ],
     ]);
     final sub = subtitle;
-    final body = sub == null || sub.isEmpty
-        ? head
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              head,
-              Text(
-                sub,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted),
-              ),
-            ],
-          );
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        head,
+        if (sub != null && sub.isNotEmpty)
+          Text(
+            sub,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted),
+          ),
+      ],
+    );
     if (onTap == null) return body;
     return Semantics(
       button: true,
       hint: t.threadTitleEditTooltip,
-      child: InkWell(key: const Key('thread-title'), onTap: onTap, child: body),
+      child: InkWell(
+        key: const Key('thread-title'),
+        onTap: onTap,
+        // 누르는 자리는 44(HIG) 이상 — 두 줄 글자만으로는 34 다.
+        child: ConstrainedBox(constraints: const BoxConstraints(minHeight: HarkroomSize.row), child: body),
+      ),
     );
   }
 }
@@ -116,6 +111,12 @@ class _ThreadTitleSheetState extends State<_ThreadTitleSheet> {
   String _initial() {
     final s = widget.current?.manual ?? widget.shown;
     return s.runes.length > threadTitleMaxLength ? String.fromCharCodes(s.runes.take(threadTitleMaxLength)) : s;
+  }
+
+  /// 지금 제목이 어떤 것인지에 맞춘 도움말 — 사람이 정함 / 없음(채널 이름이 보임) / 자동.
+  String _helper(Strings t) {
+    if (widget.current?.manual != null) return t.threadTitleHelperManual;
+    return widget.shown.isEmpty ? t.threadTitleHelperNone : t.threadTitleHelperAuto;
   }
 
   @override
@@ -175,9 +176,16 @@ class _ThreadTitleSheetState extends State<_ThreadTitleSheet> {
             enabled: !_busy,
             maxLength: threadTitleMaxLength,
             maxLengthEnforcement: MaxLengthEnforcement.enforced,
+            // 긴 제목이 다 보이게 세 줄까지 는다. 글자 칸은 `text` 로 둔다 — 여러 줄 자판은 「완료」 대신 줄바꿈을 넣는다.
+            minLines: 1,
+            maxLines: 3,
+            keyboardType: TextInputType.text,
             textInputAction: TextInputAction.done,
+            // 붙여 넣은 줄바꿈은 빈칸으로 — 제목은 한 줄 글이다.
+            inputFormatters: [FilteringTextInputFormatter.deny(RegExp(r'[\r\n]+'), replacementString: ' ')],
             decoration: InputDecoration(
-              helperText: t.threadTitleHelper,
+              helperText: _helper(t),
+              helperMaxLines: 2,
               errorText: _failed ? t.threadTitleSaveFailed : null,
             ),
             onSubmitted: _busy

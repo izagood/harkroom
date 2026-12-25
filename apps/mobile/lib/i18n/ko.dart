@@ -593,16 +593,19 @@ class StringsKo implements Strings {
   String get threadTitle => '스레드';
 
   @override
-  String get threadTitleAuto => '자동';
-
-  @override
   String get threadTitleEditTooltip => '스레드 제목 고치기';
 
   @override
   String get threadTitleSheetTitle => '스레드 제목';
 
   @override
-  String get threadTitleHelper => '한 번 정하면 그대로예요';
+  String get threadTitleHelperAuto => '자동으로 붙은 제목이에요. 고치면 그 제목으로 고정돼요';
+
+  @override
+  String get threadTitleHelperManual => '비우면 자동 제목으로 돌아가요';
+
+  @override
+  String get threadTitleHelperNone => '제목을 정하면 채널 이름 대신 보여요';
 
   @override
   String get threadTitleSave => '저장';
