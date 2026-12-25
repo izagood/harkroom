@@ -559,6 +559,61 @@
    }
   },
   {
+   "input": "Bash(gh api -i repos/o/r/pulls)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(gh api -i repos/o/r/pulls)",
+    "kind": "bash_exact",
+    "warnings": [
+     "uses_github_account"
+    ]
+   }
+  },
+  {
+   "input": "Bash(gh api -q.files repos/o/r/pulls/1)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(gh api -q.files repos/o/r/pulls/1)",
+    "kind": "bash_exact",
+    "warnings": [
+     "uses_github_account"
+    ]
+   }
+  },
+  {
+   "input": "Bash(gh api -iq.files repos/o/r/pulls/1)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(gh api -iq.files repos/o/r/pulls/1)",
+    "kind": "bash_exact",
+    "warnings": [
+     "uses_github_account"
+    ]
+   }
+  },
+  {
+   "input": "Bash(gh api -HX-Trace:1 repos/o/r/pulls)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(gh api -HX-Trace:1 repos/o/r/pulls)",
+    "kind": "bash_exact",
+    "warnings": [
+     "uses_github_account"
+    ]
+   }
+  },
+  {
+   "input": "Bash(gh api -pfoo repos/o/r/pulls)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(gh api -pfoo repos/o/r/pulls)",
+    "kind": "bash_exact",
+    "warnings": [
+     "uses_github_account"
+    ]
+   }
+  },
+  {
    "input": "Bash(gh issue list:*)",
    "want": {
     "ok": true,
@@ -942,6 +997,26 @@
     "warnings": [
      "executes_in_workload"
     ]
+   }
+  },
+  {
+   "input": "Bash(kubectl --context ops expose:*)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(kubectl --context ops expose:*)",
+    "kind": "bash_prefix",
+    "warnings": [
+     "mutates_remote"
+    ]
+   }
+  },
+  {
+   "input": "Bash(kubectl --context ops get:*)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(kubectl --context ops get:*)",
+    "kind": "bash_prefix",
+    "warnings": []
    }
   },
   {
@@ -1681,6 +1756,20 @@
    }
   },
   {
+   "input": "Bash(git -C repo push:*)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git -C repo push origin)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
    "input": "Bash(nocorrect git status)",
    "want": {
     "ok": false,
@@ -2348,20 +2437,6 @@
     "ok": false,
     "code": "too_broad"
    }
-  },
-  {
-   "input": "Bash(git -C repo push:*)",
-   "want": {
-    "ok": false,
-    "code": "merge_bypass"
-   }
-  },
-  {
-   "input": "Bash(git -C repo push origin)",
-   "want": {
-    "ok": false,
-    "code": "merge_bypass"
-   }
   }
  ],
  "exact": [
@@ -2412,6 +2487,27 @@
    "want": {
     "ok": false,
     "code": "bad_chars"
+   }
+  },
+  {
+   "input": "kubectl expose·autoscale 도 원격 상태를 바꾼다 — 읽기에는 달지 않는다",
+   "want": {
+    "ok": false,
+    "code": "bad_chars"
+   }
+  },
+  {
+   "input": "expose deployment web --port 80",
+   "want": {
+    "ok": false,
+    "code": "unsupported_head"
+   }
+  },
+  {
+   "input": "autoscale deployment web --max 5",
+   "want": {
+    "ok": false,
+    "code": "unsupported_head"
    }
   },
   {
