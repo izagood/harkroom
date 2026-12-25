@@ -42,6 +42,12 @@ THREAD_DECISION_GRANTS=('select, insert, update on thread_decision')
 THREAD_FACT_GRANTS=('select, insert, update on thread_fact' 'select, insert, delete on thread_continuation')
 # 스레드 자동 제목 — `thread_title::THREAD_TITLE_PRIVILEGES`(+ 이벤트 수열).
 THREAD_TITLE_GRANTS=('select, insert, update on thread_title' 'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
+# 가입 표면 — `core::auth_signup::AUTH_SIGNUP_PRIVILEGES`(칸 단위 그대로).
+AUTH_SIGNUP_GRANTS=('select (id, kind), insert (handle, login_id, display_name, kind, is_admin, role, password_hash) on account'
+  'select (id), insert (name, topic, kind, repo, visibility, created_by) on channel' 'select (handle) on handle_group'
+  'select (token_hash, used_by, revoked_at, expires_at), update (used_by) on invite'
+  'select (token_hash, used_at), update (used_at, used_by) on claim_token'
+  'insert (action, actor_id, actor_handle, target, ip, detail) on audit_log')
 # 공통 지시문 — `shared_instructions::SHARED_INSTRUCTIONS_PRIVILEGES`.
 SHARED_INSTRUCTIONS_GRANTS=('select, insert on shared_instructions_revision'
   'update (body, redacted_at, redacted_by) on shared_instructions_revision' 'insert on audit_log'
@@ -229,6 +235,7 @@ grants_for() {
     turn_lease) echo TURN_LEASE_GRANTS ;;
     delegation_deadline) echo DELEGATION_DEADLINE_GRANTS ;;
     claim_seed) echo CLAIM_SEED_GRANTS ;;
+    auth_signup) echo AUTH_SIGNUP_GRANTS ;;
     hook_debounce) echo HOOK_DEBOUNCE_GRANTS ;;
     thread_status) echo THREAD_STATUS_GRANTS ;;
     work) echo WORK_COST_GRANTS ;;
@@ -291,6 +298,7 @@ TESTS=(
   ui_action
   automation_grant
   claim_seed
+  auth_signup
   automation_sweep
   hook_debounce
   thread_status
