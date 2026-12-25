@@ -103,6 +103,31 @@ describe('AgentDefaultsSettings', () => {
     expect(screen.getByTestId('default-model-open').textContent).toContain('sonnet-x');
   });
 
+  /** 모델 목록이 길면 페이지 맨 아래는 화면 밖이다 — 실패는 누른 칸 안에 서고 그리로 옮겨 간다. */
+  it('모델 저장이 실패하면 펼친 칸 맨 위에 한 번만 말하고 그리로 옮긴다', async () => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+    try {
+      const c = fakeController();
+      c.updateAgentDefaults.mockRejectedValue(new Error('boom'));
+      render(<AgentDefaultsSettings />);
+      await openModels();
+      const pick = () => fireEvent.click(screen.getByRole('button', { name: /그때 쓰는 AI 연결이 정한 모델/ }));
+      pick();
+      const alert = await screen.findByRole('alert');
+      expect(screen.getByTestId('default-model-panel').firstElementChild!.contains(alert)).toBe(true);
+      expect(scrolled).toHaveLength(1);
+      expect(scrolled[0]!.contains(alert)).toBe(true);
+      // 다시 눌러 또 실패해도 다시 보인다.
+      pick();
+      await waitFor(() => expect(scrolled).toHaveLength(2));
+      // 칸을 접으면 실패는 원래 자리에 남는다.
+      fireEvent.click(screen.getByTestId('default-model-open'));
+      expect(screen.queryByTestId('default-model-panel')).toBeNull();
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+    } finally { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView; }
+  });
+
   it('이 기기가 알려 준 목록에서 고르면 그 서비스와 함께 저장한다', async () => {
     vi.stubGlobal('__TAURI_INTERNALS__', {
       transformCallback: () => 1,

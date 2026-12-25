@@ -385,6 +385,15 @@ export function AutomationsSettings({ onOpenMessage }: {
   ));
 
   const startNew = () => { setEditingId(null); setDraft({ ...emptyDraft(), channelId: targets[0]?.value ?? '' }); };
+  /** 고치는 칸은 목록 **위**에 선다 — 아래쪽 줄에서 열면 화면 밖이라, 열 때마다 그리로 옮기고 이름 칸에 커서를 둔다. */
+  const formRef = useRef<HTMLElement>(null);
+  const [editTurn, setEditTurn] = useState(0);
+  const startEdit = (a: AutomationView) => { setEditingId(a.id); setDraft(triggerToDraft(a)); setEditTurn((n) => n + 1); };
+  useEffect(() => {
+    if (editTurn === 0) return;
+    formRef.current?.scrollIntoView?.({ block: 'start' });
+    formRef.current?.querySelector('input')?.focus({ preventScroll: true });
+  }, [editTurn]);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   /** 고른 값을 커서 자리에 넣고, 이어 칠 수 있게 커서를 그 뒤에 둔다. */
   const insertVar = (name: string) => {
@@ -530,7 +539,7 @@ export function AutomationsSettings({ onOpenMessage }: {
                 items={[
                   { label: t(running ? 'automations.row.running' : 'automations.row.runNow'), disabled: running, onSelect: () => startRun(a),
                     ...(a.trigger.kind !== 'schedule' ? { detail: t('automations.row.manualHint') } : {}) },
-                  { label: t('automations.row.edit'), onSelect: () => { setEditingId(a.id); setDraft(triggerToDraft(a)); } },
+                  { label: t('automations.row.edit'), onSelect: () => startEdit(a) },
                   { label: t('automations.row.history'), onSelect: () => openDetails(a.id) },
                   { label: t('automations.row.deleteMenu'), onSelect: () => setConfirmDelete(a.id), tone: 'danger' as const, separatorBefore: true },
                 ]}
@@ -570,7 +579,7 @@ export function AutomationsSettings({ onOpenMessage }: {
       )}
 
       {draft && (
-        <section data-testid="automation-form" className={`mb-6 ${box}`}>
+        <section ref={formRef} data-testid="automation-form" className={`mb-6 scroll-mt-4 ${box}`}>
           <FormRow label={t('automations.form.name')}>
             <TextInput ariaLabel={t('automations.form.name')} value={draft.name} onChange={(name) => setDraft({ ...draft, name })}
               placeholder={t('automations.form.namePlaceholder')} />
@@ -746,19 +755,21 @@ function FormRow({ label, hint, children }: { label: string; hint?: string; chil
 function IssuedKey({ ingress, baseUrl, onClose }: { ingress: AutomationIngressIssued; baseUrl: string; onClose(): void }) {
   const t = useT();
   const ref = useRef<HTMLPreElement>(null);
-  const [copied, setCopied] = useState(false);
+  /** 복사한 **글**을 든다 — 키를 다시 받으면 글이 달라져 「복사했다」가 저절로 풀린다. */
+  const [copiedText, setCopiedText] = useState<string | null>(null);
   const text = [
     ingress.githubPath ? `GitHub webhook URL: ${baseUrl}${ingress.githubPath}` : null,
     ingress.githubPath ? `Secret: ${ingress.key}` : null,
     `curl -X POST ${baseUrl}${ingress.genericPath} -H 'Authorization: Bearer ${ingress.key}' -H 'Content-Type: application/json' -d '{}'`,
   ].filter(Boolean).join('\n');
+  const copied = copiedText === text;
   return (
     <div data-testid="automation-ingress-key" className="mt-3 space-y-2 rounded-row border border-accent p-3">
       <p className="break-keep font-medium text-fg">{t('automations.ingress.onceWarning')}</p>
       <pre ref={ref} className="whitespace-pre-wrap break-all rounded-row bg-surface-sunken p-2 text-meta text-fg">{text}</pre>
       <div className="flex flex-wrap gap-2">
         {/* 복사하지 못해 글자만 골라진 때는 「복사했다」고 하지 않는다. */}
-        <Button variant="solid" onClick={() => void copyText(text, ref.current).then((r) => setCopied(r === 'copied'))}>
+        <Button variant="solid" onClick={() => void copyText(text, ref.current).then((r) => setCopiedText(r === 'copied' ? text : null))}>
           {copied ? t('automations.ingress.copied') : t('automations.ingress.copy')}
         </Button>
         <Button onClick={onClose}>{t('automations.ingress.close')}</Button>

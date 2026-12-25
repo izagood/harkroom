@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentDefaults, OperatorCapabilities } from '@harkroom/shared';
 import { useExtraHarnesses } from '../../lib/extraHarnesses';
 import { modelServiceName, modelServices } from '../../lib/modelServices';
@@ -77,7 +77,7 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
               <SettingRow
                 label={t('defaults.field.model')}
                 note={t('defaults.field.modelNote')}
-                below={picking ? <ModelPanel current={defaults} saving={saving} onPick={pickModel} /> : undefined}
+                below={picking ? <ModelPanel current={defaults} saving={saving} failed={state === 'failed'} onPick={pickModel} /> : undefined}
               >
                 <button type="button" data-testid="default-model-open" aria-expanded={picking}
                   aria-label={`${t('defaults.field.model')}: ${modelText(defaults, t('defaults.field.byDefault'))}`}
@@ -96,7 +96,8 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
                 </select>
               </SettingRow>
             </SettingBox>
-            <SaveStatus state={state} failedLabel={t('defaults.field.saveFailed')} />
+            {/* 모델 칸이 펼쳐져 있으면 실패는 그 칸 안에 선다 — 이 자리는 긴 목록에 밀려 화면 밖이다. */}
+            {!(picking && state === 'failed') && <SaveStatus state={state} failedLabel={t('defaults.field.saveFailed')} />}
           </>
         )}
       </SettingsPage>
@@ -133,8 +134,17 @@ function useLocalModels(): { caps: Caps | 'error' | null; reload(): void } {
   return { caps, reload: () => setTurn((n) => n + 1) };
 }
 
-function ModelPanel({ current, saving, onPick }: {
-  current: AgentDefaults; saving: boolean; onPick(harness: string, model: string | null): void;
+/** 펼친 모델 칸 맨 위의 저장 실패. 목록 아래쪽에서 눌렀어도 보이게 설 때 그리로 옮긴다. */
+function PickFailed() {
+  const t = useT();
+  const ref = useRef<HTMLDivElement>(null);
+  // jsdom 에는 scrollIntoView 가 없다.
+  useEffect(() => { ref.current?.scrollIntoView?.({ block: 'center' }); }, []);
+  return <div ref={ref}><SaveStatus state="failed" failedLabel={t('defaults.field.saveFailed')} /></div>;
+}
+
+function ModelPanel({ current, saving, failed: saveFailed, onPick }: {
+  current: AgentDefaults; saving: boolean; failed: boolean; onPick(harness: string, model: string | null): void;
 }) {
   const t = useT();
   const services = modelServices(useExtraHarnesses());
@@ -150,14 +160,16 @@ function ModelPanel({ current, saving, onPick }: {
     <button key={key} type="button" aria-pressed={on} disabled={saving} onClick={pick}
       className={`flex w-full items-baseline gap-2 px-3 py-2 text-left hover:bg-surface-hover disabled:opacity-50 ${on ? 'font-semibold' : ''}`}>
       <span aria-hidden className="w-4 shrink-0 text-state-active">{on ? '✓' : ''}</span>
-      <span className="min-w-0 break-all text-fg">{text}</span>
-      {note && <span className="text-meta font-normal text-fg-muted">{note}</span>}
+      {/* 자리가 모자라면 옆 설명이 먼저 줄어든다 — 짧은 이름이 글자 가운데서 끊기지 않게. */}
+      <span className={`break-all text-fg ${note ? 'max-w-[70%] shrink-0' : 'min-w-0'}`}>{text}</span>
+      {note && <span className="min-w-0 break-keep text-meta font-normal text-fg-muted [overflow-wrap:anywhere]">{note}</span>}
     </button>
   );
   const box = 'divide-y divide-border overflow-hidden rounded-row border border-border';
 
   return (
     <div data-testid="default-model-panel" className="space-y-3 rounded-row bg-surface-sunken p-3">
+      {saveFailed && <PickFailed />}
       <div className={`${box} bg-surface-raised`}>
         {option('default', current.model === null, t('defaults.field.byDefault'), t('defaults.model.byDefaultNote'), () => onPick(FALLBACK_HARNESS, null))}
       </div>

@@ -218,9 +218,9 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
 
   const chip = (id: SkillGroupId | null, text: string) => (
     <button key={id ?? 'all'} type="button" aria-pressed={only === id} data-testid={`skill-filter-${id ?? 'all'}`}
-      className={`rounded-full border px-3 py-1 text-meta ${only === id ? 'border-accent bg-accent-surface font-semibold text-accent-text' : 'border-border text-fg-muted hover:bg-surface-hover'}`}
+      className={`rounded-row border px-3 py-1.5 ${only === id ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border bg-surface-raised text-fg hover:bg-surface-hover'}`}
       onClick={() => setOnly(id)}>
-      {text}
+      {only === id && <span aria-hidden="true" className="text-state-active">✓ </span>}{text}
     </button>
   );
 

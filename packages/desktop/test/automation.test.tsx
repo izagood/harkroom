@@ -211,6 +211,55 @@ describe('설정 › Automations 목록 — 최신이 위, 기본 접힘', () =>
   });
 });
 
+describe('설정 › 자동화 — 고치기와 부르는 키', () => {
+  const hook = {
+    id: 'a1', ownerId: 'u1', channelId: 'c1', name: '배포 알림', body: '본문', trigger: { kind: 'webhook' },
+    enabled: true, nextAt: null, pausedReason: null, consecutiveFailures: 0, ingressEnabledAt: '2026-10-01T00:00:00.000Z',
+    debounceSec: null, proposedBy: null, approvedAt: '2026-10-01T00:00:00.000Z',
+    createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z',
+  } as AutomationView;
+
+  it('고치기를 누르면 고치는 칸으로 옮겨 가고 이름 칸에 커서가 선다', async () => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+    try {
+      setController({ api: { listAutomations: vi.fn(async () => [hook]) } } as unknown as Controller);
+      render(<AutomationsSettings />);
+      fireEvent.click(await screen.findByTestId('automation-more'));
+      fireEvent.click(screen.getByRole('menuitem', { name: translator('ko')('automations.row.edit') }));
+      const form = screen.getByTestId('automation-form');
+      await waitFor(() => expect(scrolled).toContain(form));
+      expect(document.activeElement).toBe(form.querySelector('input'));
+      expect((document.activeElement as HTMLInputElement).value).toBe('배포 알림');
+    } finally { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView; }
+  });
+
+  it('복사한 뒤 키를 다시 받으면 「복사했다」가 풀린다 — 클립보드에는 못 쓰는 앞 키가 있다', async () => {
+    const writeText = vi.fn(async (_: string) => undefined);
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    try {
+      let n = 0;
+      setController({ api: {
+        baseUrl: 'https://c.example.com', listAutomations: vi.fn(async () => [hook]),
+        getAutomation: vi.fn(async () => ({ automation: hook, runs: [] })),
+        issueAutomationIngress: vi.fn(async () => ({ key: `key-${n += 1}`, genericPath: '/hooks/a1', githubPath: null })),
+      } } as unknown as Controller);
+      const t = translator('ko');
+      render(<AutomationsSettings />);
+      fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+      const reissue = () => fireEvent.click(screen.getByRole('button', { name: t('automations.ingress.reissue') }));
+      reissue();
+      await waitFor(() => expect(screen.getByTestId('automation-ingress-key').textContent).toContain('key-1'));
+      fireEvent.click(screen.getByRole('button', { name: t('automations.ingress.copy') }));
+      expect(await screen.findByRole('button', { name: t('automations.ingress.copied') })).toBeTruthy();
+      reissue();
+      await waitFor(() => expect(screen.getByTestId('automation-ingress-key').textContent).toContain('key-2'));
+      expect(screen.getByRole('button', { name: t('automations.ingress.copy') })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: t('automations.ingress.copied') })).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+});
+
 /** 승인 전에는 아무것도 돌지 않는다 — 제안 줄에는 켜기·돌리기가 없고, 승인 단추만 승인 요청을 보낸다. */
 describe('설정 › 자동화 — 승인을 기다리는 제안', () => {
   const proposal = {
