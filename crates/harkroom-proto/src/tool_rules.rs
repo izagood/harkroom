@@ -56,8 +56,9 @@ pub(crate) static INTERPRETER_VERSIONED: LazyLock<Regex> = LazyLock::new(|| {
 static SHELL_SYNTAX: LazyLock<Regex> = LazyLock::new(|| re(r"[;&|`<>\n\r]|\$\(|\$\{"));
 static MCP_TOOL: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^mcp__[a-z0-9_-]+__[a-z0-9_-]+$"));
 static POS_FLAG: LazyLock<Regex> = LazyLock::new(|| re(r"^-[A-Za-z]$|^--[a-z-]+$"));
+/// `gh api` 의 쓰기 옵션. 값을 받는 다른 짧은 옵션의 값은 보지 않는다. TS `GH_WRITE_FLAG` 와 같은 식이다.
 static GH_WRITE_FLAG: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^(-X|--method)|^-[fF]|^--(field|raw-field|input)"));
+    LazyLock::new(|| re(r"^--(method|field|raw-field|input)|^-[^-=qHtp]*[XfF]"));
 static PROTECTED_REF: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)(^|[:+])(main|master|head)$|refs/heads/|^:"));
 static MAIN_PART: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(main|master|head)$"));
@@ -127,6 +128,11 @@ pub(crate) const INTERPRETERS: &[&str] = &[
     "chronic",
     "doppler",
     "op",
+    "noglob",
+    "nocorrect",
+    "coproc",
+    "-",
+    "xcrun",
 ];
 
 const CONTAINER_MUTATE: &[&str] = &[
@@ -162,8 +168,23 @@ fn exec_subcommands(head: &str) -> Option<&'static [&'static str]> {
 fn mutate_subcommands(head: &str) -> Option<&'static [&'static str]> {
     Some(match head {
         "kubectl" => &[
-            "delete", "apply", "patch", "edit", "replace", "scale", "drain", "cordon", "uncordon",
-            "rollout", "annotate", "label", "create", "set", "taint",
+            "delete",
+            "apply",
+            "patch",
+            "edit",
+            "replace",
+            "scale",
+            "drain",
+            "cordon",
+            "uncordon",
+            "rollout",
+            "annotate",
+            "label",
+            "create",
+            "set",
+            "taint",
+            "autoscale",
+            "expose",
         ],
         "helm" => &[
             "install",
@@ -236,7 +257,7 @@ fn nested_subcommands(head: &str) -> Option<&'static [Nested]> {
     })
 }
 
-const GH_READ_ACTIONS: &[&str] = &["list", "view", "status", "diff", "checks"];
+pub(crate) const GH_READ_ACTIONS: &[&str] = &["list", "view", "status", "diff", "checks"];
 
 fn gh_write_actions(sub: &str) -> Option<&'static [&'static str]> {
     Some(match sub {
@@ -314,6 +335,28 @@ pub(crate) fn check_gh(words: &[&str], prefix: bool) -> Option<&'static str> {
     None
 }
 
+const PUSH_FLAGS: &[&str] = &[
+    "-u",
+    "--set-upstream",
+    "-f",
+    "--force",
+    "--force-with-lease",
+    "-n",
+    "--dry-run",
+    "-v",
+    "--verbose",
+    "-q",
+    "--quiet",
+    "-d",
+    "--delete",
+    "--tags",
+    "--follow-tags",
+    "--atomic",
+    "--no-verify",
+    "--porcelain",
+    "--progress",
+];
+
 pub(crate) fn check_git_push(words: &[&str], prefix: bool) -> Option<&'static str> {
     if !positionals(words).iter().any(|w| w == "push") {
         return None;
@@ -321,10 +364,13 @@ pub(crate) fn check_git_push(words: &[&str], prefix: bool) -> Option<&'static st
     if prefix {
         return Some("merge_bypass");
     }
-    if words.iter().any(|w| *w == "--all" || *w == "--mirror") {
+    let at = words.iter().position(|w| *w == "push")?;
+    // push 뒤의 옵션은 목록의 글자 그대로만 받는다 — 모두 값을 따로 받지 않아서 원격·refspec 자리를 그대로 셀 수 있다.
+    if words[at + 1..].iter().any(|w| {
+        w.starts_with('-') && !PUSH_FLAGS.contains(w) && !w.starts_with("--force-with-lease=")
+    }) {
         return Some("merge_bypass");
     }
-    let at = words.iter().position(|w| *w == "push")?;
     let after: Vec<&str> = words[at + 1..]
         .iter()
         .copied()
@@ -335,15 +381,129 @@ pub(crate) fn check_git_push(words: &[&str], prefix: bool) -> Option<&'static st
         return Some("merge_bypass");
     }
     refs.iter()
-        .any(|r| {
-            r.contains('@')
-                || PROTECTED_REF.is_match(r)
-                || r.split(':').any(|p| MAIN_PART.is_match(p))
-        })
+        .any(|r| r.contains('@') || PROTECTED_REF.is_match(r) || r.split(':').any(protected_part))
         .then_some("merge_bypass")
 }
 
-fn runs_arbitrary(head: &str, sub: Option<&str>, words: &[&str]) -> bool {
+/// refspec 의 한쪽 — 앞머리(`heads/`)와 마지막 조각까지 본다.
+fn protected_part(part: &str) -> bool {
+    let p = part.trim_start_matches('+').to_lowercase();
+    p.is_empty()
+        || MAIN_PART.is_match(&p)
+        || p.starts_with("heads/")
+        || MAIN_PART.is_match(p.rsplit('/').next().unwrap_or(""))
+}
+
+const GIT_VALUE_OPTS: &[&str] = &[
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
+    "--attr-source",
+    "--shallow-file",
+];
+
+const GIT_FLAG_OPTS: &[&str] = &[
+    "-p",
+    "-P",
+    "--paginate",
+    "--no-pager",
+    "--no-replace-objects",
+    "--bare",
+    "--literal-pathspecs",
+    "--glob-pathspecs",
+    "--noglob-pathspecs",
+    "--icase-pathspecs",
+    "--no-optional-locks",
+    "--no-lazy-fetch",
+    "--no-advice",
+];
+
+pub(crate) fn git_global_opt_known(w: &str) -> bool {
+    if GIT_VALUE_OPTS.contains(&w) || GIT_FLAG_OPTS.contains(&w) {
+        return true;
+    }
+    match w.find('=') {
+        Some(eq) if eq > 0 && w.starts_with("--") => GIT_VALUE_OPTS.contains(&&w[..eq]),
+        _ => false,
+    }
+}
+
+pub(crate) fn git_subcommand_at(words: &[&str]) -> Option<usize> {
+    let mut i = 1;
+    while i < words.len() {
+        let w = words[i];
+        if !w.starts_with('-') {
+            return Some(i);
+        }
+        if GIT_VALUE_OPTS.contains(&w) {
+            i += 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// TS `checkGit` — 접두 규칙은 하위 명령 자리를 고정해야 받고, 하위 명령이 `push` 면 그 자리부터 `check_git_push` 로 넘긴다.
+fn check_git(words: &[&str], prefix: bool) -> Option<&'static str> {
+    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    if lower[1..]
+        .iter()
+        .any(|w| w == "send-pack" || w == "http-push")
+    {
+        return Some("merge_bypass");
+    }
+    let at = git_subcommand_at(words);
+    let end = at.unwrap_or(lower.len());
+    if lower[1..end]
+        .iter()
+        .any(|w| w.starts_with("alias.") || w.contains("=alias."))
+    {
+        return Some("merge_bypass");
+    }
+    if let Some(at) = at
+        && lower[at] == "config"
+        && lower[at + 1..].iter().any(|w| w.starts_with("alias."))
+    {
+        return Some("merge_bypass");
+    }
+    if prefix {
+        let Some(at) = at else {
+            return Some("too_broad");
+        };
+        if words[1..at]
+            .iter()
+            .any(|w| w.starts_with('-') && !git_global_opt_known(w))
+        {
+            return Some("too_broad");
+        }
+        if lower[at] == "subtree" {
+            return Some("merge_bypass");
+        }
+    }
+    let at = at?;
+    if lower[at] == "push" {
+        // push 앞에는 설정을 바꾸는 전역 옵션을 두지 않는다.
+        if words[1..at]
+            .iter()
+            .any(|w| *w == "-c" || *w == "--config-env" || w.starts_with("--config-env="))
+        {
+            return Some("merge_bypass");
+        }
+        let mut tail = vec!["git", "push"];
+        tail.extend_from_slice(&words[at + 1..]);
+        return check_git_push(&tail, prefix);
+    }
+    lower[at + 1..]
+        .iter()
+        .any(|w| w == "push")
+        .then_some("merge_bypass")
+}
+
+pub(crate) fn runs_arbitrary(head: &str, sub: Option<&str>, words: &[&str]) -> bool {
     const ARB: &[&str] = &[
         "awk", "gawk", "sed", "make", "just", "ssh", "tmux", "screen", "rsync", "parallel", "vim",
         "vi", "nvim", "emacs", "java", "sqlite3", "tar",
@@ -369,7 +529,7 @@ fn runs_arbitrary(head: &str, sub: Option<&str>, words: &[&str]) -> bool {
     PKG.contains(&head) && matches!(sub, Some("run" | "exec" | "x" | "dlx" | "test" | "install"))
 }
 
-fn subcommand_of<'a>(words: &[&'a str]) -> Option<&'a str> {
+pub(crate) fn subcommand_of<'a>(words: &[&'a str]) -> Option<&'a str> {
     let mut i = 1;
     while i < words.len() {
         let w = words[i];
@@ -456,6 +616,9 @@ pub fn validate_tool_rule(input: &str) -> ToolRuleVerdict {
     if INTERPRETERS.contains(&head) || INTERPRETER_VERSIONED.is_match(head) {
         return Refused("interpreter");
     }
+    if head.starts_with("git-") {
+        return Refused("merge_bypass");
+    }
     if body.to_lowercase().contains("harkroom-operator") {
         return Refused("operator_wrapper");
     }
@@ -469,7 +632,7 @@ pub fn validate_tool_rule(input: &str) -> ToolRuleVerdict {
         return Refused(c);
     }
     if head == "git"
-        && let Some(c) = check_git_push(&words, prefix)
+        && let Some(c) = check_git(&words, prefix)
     {
         return Refused(c);
     }

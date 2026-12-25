@@ -25,7 +25,7 @@ pub const GRANT_DELEGATE_PRIVILEGES: &[(&str, &str)] = &[
     ("audit_log.actor_id", "INSERT"),
     ("audit_log.target", "INSERT"),
     ("audit_log.detail", "INSERT"),
-    // 새 위임(TS `insert … on conflict (account_id, capability, scope) do update … returning id`).
+    // 새 위임(TS `insert … on conflict on constraint account_grant_pkey do update … returning id`).
     ("account_grant.id", "SELECT"),
     ("account_grant.account_id", "SELECT"),
     ("account_grant.capability", "SELECT"),
@@ -119,7 +119,7 @@ pub async fn cause_woke(read: &sqlx::PgPool, agent: &str, cause: &str) -> sqlx::
 const UPSERT_SQL: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, limits, delegate_depth, \
        write_needs_human_cause, parent_grant_id, suspended_at, suspend_reason) \
      values ($1::uuid, 'api.call', $2, $3::uuid, $4::timestamptz, $5::jsonb, $6, $7, $8::uuid, $9::timestamptz, 'pending_approval') \
-     on conflict (account_id, capability, scope) do update \
+     on conflict on constraint account_grant_pkey do update \
        set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, limits = excluded.limits, \
            delegate_depth = excluded.delegate_depth, write_needs_human_cause = excluded.write_needs_human_cause, \
            parent_grant_id = excluded.parent_grant_id, suspended_at = excluded.suspended_at, suspend_reason = excluded.suspend_reason \

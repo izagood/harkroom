@@ -7,7 +7,7 @@ import { stampLabel } from '../lib/day';
 import { ConfirmDialog } from './ConfirmDialog';
 
 /**
- * 스레드 이어 가기(C8) — 머리의 「이어 가기」 버튼과 머리 아래 띠 두 가지.
+ * 스레드 이어 가기(C8) — 머리 ⋯ 메뉴의 「새 스레드로 이어가기」와 머리 아래 띠 두 가지.
  *
  * - 버튼: 같은 채널에 새 최상위 글(「<옛 스레드 링크> 에서 이어 간다」)을 올리고, 그 글을 머리로 `POST /threads/{새}/continuation`
  *   으로 잇고, 새 스레드를 연다. 이음은 서버가 에이전트 길(MCP `thread.continue`)과 **같은 함수**로 적는다(같은 채널만·한 번만).
@@ -47,18 +47,20 @@ function isContinueError(code: string): code is ContinueError {
   return (CONTINUE_ERRORS as readonly string[]).includes(code);
 }
 
-export function ThreadContinueButton({ channelId, rootId, onDone }: {
-  channelId: string; rootId: string; onDone: () => void;
+/** 잇기 확인창. 입구는 머리의 ⋯ 메뉴다 — 이 컴포넌트는 늘 서 있어서 실패 뒤 닫아도 올린 글(`posted`)을 기억한다. */
+export function ThreadContinueDialog({ channelId, rootId, open: confirm, onOpenChange: setConfirm, onDone }: {
+  channelId: string; rootId: string; open: boolean; onOpenChange: (open: boolean) => void; onDone: () => void;
 }) {
   const t = useT();
   const view = useWindowView();
-  const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 이미 올린 새 스레드 머리. 글은 올라갔는데 잇기가 실패하면 여기 남는다 — 다시 누르면 **잇기만** 다시 부르고
   // 새 글을 또 올리지 않는다(고아 글이 쌓이지 않게). 다른 스레드로 옮겨 가면(rootId 가 바뀌면) 버린다.
   const [posted, setPosted] = useState<string | null>(null);
-  useEffect(() => { setPosted(null); setError(null); setConfirm(false); }, [rootId, channelId]);
+  useEffect(() => { setPosted(null); setError(null); setConfirm(false); }, [rootId, channelId, setConfirm]);
+  // 다시 열 때 앞 실패 문장을 걷는다.
+  useEffect(() => { if (confirm) setError(null); }, [confirm]);
   const run = async () => {
     setBusy(true);
     setError(null);
@@ -90,20 +92,8 @@ export function ThreadContinueButton({ channelId, rootId, onDone }: {
     setConfirm(false);
     view.openThread(id);
   };
-  const label = t('thread.continue.button');
   return (
     <>
-      <button
-        data-testid="thread-continue"
-        className="ml-2 shrink-0 whitespace-nowrap rounded-row px-2 text-meta text-fg-muted hover:bg-surface-sunken"
-        title={t('thread.continue.hint')}
-        aria-label={label}
-        onClick={() => { setError(null); setConfirm(true); }}
-      >
-        {/* U+FE0E(글자 표시) — 없으면 macOS 가 ↪ 를 파란 이모지 상자로 그린다. 좁은 머리(448px 미만)에서는 화살표만 남긴다. */}
-        <span aria-hidden>{'\u21AA\uFE0E'}</span>
-        <span className="hidden @md:inline"> {label}</span>
-      </button>
       {confirm && (
         <ConfirmDialog
           // 글은 올라갔는데 잇지 못한 상태면 제목도 그 상황을 말한다 — 「이어 갈까?」를 다시 묻지 않는다.

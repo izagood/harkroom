@@ -1,9 +1,10 @@
-//! 에이전트가 다른 에이전트의 모델·자격을 고르던 기능을 걷은 뒤 — 마이그레이션 270 과 임대 모델 차례(`core/lease_model.rs`)를
+//! 에이전트가 다른 에이전트의 모델·자격을 고르던 기능을 걷은 뒤 — 마이그레이션 270·274 와 임대 모델 차례(`core/lease_model.rs`)를
 //! 실제 스키마에서 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::core::lease_model;
 use sqlx::PgPool;
 
 const M270: &str = include_str!("../migrations/270_drop_agent_set_thread_picks.sql");
+const M274: &str = include_str!("../migrations/274_drop_agent_model_picks.sql");
 
 async fn one(p: &PgPool, sql: &str, args: &[&str]) -> String {
     let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()));
@@ -164,12 +165,49 @@ async fn agent_set_rows_go_and_human_rows_stay() {
     assert_eq!(w.model(p, &by_human, "claude-code").await, "pinned");
     assert_eq!(w.model(p, &by_agent, "claude-code").await, "own-model");
 
-    // 하네스별 기본 모델·effort 칸에 값이 남아 있어도 기본 하네스 밖 턴은 그 값을 쓰지 않는다.
+    // 기본 하네스 밖 턴에는 모델·effort 를 싣지 않는다.
     run(
         p,
-        "insert into agent_harness(agent_id, harness, position, model, effort) values ($1::uuid, 'codex', 2, 'per-harness', 'high')",
+        "insert into agent_harness(agent_id, harness, position) values ($1::uuid, 'codex', 2)",
         &[&w.bot],
     )
     .await;
     assert_eq!(w.lease(p, &by_agent, "codex").await, None);
+
+    // 274 — 값이 든 옛 칸·표를 되살려 놓고 돌린다. 칸·표만 사라지고 줄과 에이전트 기본값·사람 지정은 남는다. 두 번 돌아도 같다.
+    const OLD: &str = "select concat_ws(',', \
+         (select string_agg(table_name || '.' || column_name, ',' order by table_name, column_name) from information_schema.columns \
+           where table_schema = 'public' and (table_name, column_name) in \
+             (('agent_config', 'agent_pickable_models'), ('agent_harness', 'model'), ('agent_harness', 'effort'))), \
+         to_regclass('public.thread_agent_pick_count')::text)";
+    assert_eq!(one(p, OLD, &[]).await, "", "틀 DB 는 274 까지 돌았다");
+    sqlx::raw_sql(
+        "alter table agent_config add column agent_pickable_models jsonb not null default '[]'; \
+         alter table agent_harness add column model text, add column effort text; \
+         update agent_harness set model = 'per-harness', effort = 'high'; \
+         create table thread_agent_pick_count (thread_root_id uuid primary key references message(id) on delete cascade, n int not null default 0); \
+         insert into thread_agent_pick_count(thread_root_id, n) select id, 1 from message",
+    )
+    .execute(p)
+    .await
+    .unwrap();
+    assert_ne!(one(p, OLD, &[]).await, "");
+    for _ in 0..2 {
+        for sql in harkroom_server::migrate::split_statements(M274) {
+            run(p, &sql, &[]).await;
+        }
+        assert_eq!(one(p, OLD, &[]).await, "");
+        assert_eq!(
+            one(
+                p,
+                "select string_agg(harness || ':' || position, ',' order by position) from agent_harness where agent_id = $1::uuid",
+                &[&w.bot],
+            )
+            .await,
+            "claude-code:1,codex:2"
+        );
+        assert_eq!(w.model(p, &by_human, "claude-code").await, "pinned");
+        assert_eq!(w.model(p, &by_agent, "claude-code").await, "own-model");
+        assert_eq!(w.lease(p, &by_agent, "codex").await, None);
+    }
 }

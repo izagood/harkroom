@@ -1,21 +1,23 @@
 /**
- * 설정 › 이 기기 › **작업 폴더 정리**(스레드 9e909150, designer 시안 v3 확정판).
+ * 설정 › 실행 기기 › **폴더 정리** 탭(설정 10판).
  *
- * 원장은 이 기기 오퍼레이터의 것이다(`operator/src/workspaceCleanup.ts`). 이 화면은 읽고, 켜고 끄고, N일을 바꾸고, 보존·되돌리기·
- * 삭제 예정에 넣기(하나씩·골라서 여러 개)를 한다. 지우기는 언제나 지우기 직전 검사(`check`)를 거친다 — 회차가 기한에 지우거나,
- * 사람이 확인 창을 지나 「지금 정리」로 삭제 예정인 것만 당겨 지운다(jaebin 10-24, 처음 시안 D3 의 「바로 지우기 없음」을 바꿈).
- * 주인 모름은 지금 정리할 수 없다 — 먼저 삭제 예정에 넣어야 한다.
+ * 원장은 이 기기 오퍼레이터의 것이다(`operator/src/workspaceCleanup.ts`). 이 화면은 읽고, 켜고 끄고, 기다리는 날을 바꾸고,
+ * 남겨 두기·지울 예정에 넣기(하나씩·골라서 여러 개)를 한다. 지우기는 언제나 지우기 직전 검사(`check`)를 거친다 — 회차가
+ * 기한에 지우거나, 사람이 확인 창을 지나 「지금 지우기」로 지울 예정인 것만 당겨 지운다. 주인 모름은 바로 지울 수 없다 —
+ * 먼저 지울 예정에 넣어야 한다.
  *
- * 줄이 칸을 옮겨 가도 스크롤 자리를 지킨다(`rowAnchor.ts`) — WKWebView 에는 스크롤 앵커링이 없다.
+ * 목록은 한 번에 한 묶음만 선다(칩). 줄이 묶음을 옮겨 가도 스크롤 자리를 지킨다(`rowAnchor.ts`) — WKWebView 에는 스크롤
+ * 앵커링이 없다.
  *
- * 보존·넣기는 확인 창 없이 바로 된다 — 되돌릴 수 있는 일이다. ⚠ 이유는 툴팁이 아니라 글로 쓴다. `turn-running` 은 ⚠ 가 아니라
- * 「미룸」이다(사람이 할 일이 없고 곧 풀린다 — 이것까지 세면 목차의 ⚠ 숫자가 늘 떠 있어 아무도 보지 않게 된다).
+ * 남겨 두기·넣기는 확인 창 없이 바로 된다 — 되돌릴 수 있는 일이다. 지우지 못한 까닭은 툴팁이 아니라 글로 쓴다.
+ * `turn-running` 은 지우지 못함이 아니라 미룸이다(사람이 할 일이 없고 곧 풀린다 — 이것까지 세면 목차의 숫자가 늘 떠 있어
+ * 아무도 보지 않게 된다).
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CleanupBlockReason, CleanupItem } from '@harkroom/shared/workspaceCleanup';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
-import { useT } from '../../i18n/useT';
+import { useLocale, useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n';
 import {
   actWorkspaceCleanup, getWorkspaceCleanup, hasOperatorLocalSurface, setWorkspaceCleanupSettings,
@@ -24,7 +26,8 @@ import {
 import { buildCleanupModel, dueTodayIf, formatBytes, isWarn, nextSweepAt, type DeferReason, type ThreadRow } from '../../lib/workspaceCleanupView';
 import { captureRowAnchor, restoreRowAnchor, ROW_ANCHOR_ATTR, type RowAnchor } from '../../lib/rowAnchor';
 import { ConfirmDialog } from '../ConfirmDialog';
-import { SettingsColumns, SettingsGroup, SettingsPage, Toggle } from './primitives';
+import { Button } from './primitives';
+import { Mark, SettingBox, SettingRow, SwitchRow } from './rows';
 import { errorText } from '../../lib/errorText';
 import type { ApiClient } from '../../lib/api';
 import { onceQueue, type OnceQueue } from '../../lib/onceQueue';
@@ -45,15 +48,23 @@ const TITLE_REQUESTS = 4;
 const fmtTime = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 /** 화면에 보이는 경로는 홈을 `~` 로 줄인다(복사는 원래 경로). */
 const shortPath = (p: string) => p.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
-const fmtDay = (iso: string) => { const d = new Date(iso); return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`; };
+/** 처음에 세우는 줄 수. 나머지는 「N개 더 보기」 하나로 편다. */
+const ROWS_SHOWN = 20;
+type Bucket = 'stuck' | 'due' | 'kept' | 'unowned' | 'recent';
 
-export function WorkspaceCleanupSettings({ onGoToThread, now: nowProp }: {
+const ROW_BUTTON = 'shrink-0 rounded-row border border-border px-2.5 py-1.5 font-medium text-fg hover:bg-surface-hover disabled:opacity-50';
+
+export function WorkspaceCleanupPanel({ onGoToThread, onWarnCount, now: nowProp }: {
   /** 스레드로 간다 — 설정을 닫고 그 스레드를 연다. 없으면 링크 대신 글이다. */
   onGoToThread?: (channelId: string, threadRootId: string) => void;
+  /** 지금 그린 「지우지 못함」 수 — 탭의 숫자가 이 목록과 어긋나지 않게 알린다. */
+  onWarnCount?: (n: number) => void;
   /** 시험용 시계. */
   now?: Date;
 } = {}) {
   const t = useT();
+  const locale = useLocale();
+  const fmtDay = (iso: string) => new Date(iso).toLocaleDateString(locale, { month: 'short', day: 'numeric' });
   const me = useActiveStore((s) => s.me);
   const channels = useActiveStore((s) => s.channels);
   const accounts = useActiveStore((s) => s.accounts);
@@ -113,7 +124,7 @@ export function WorkspaceCleanupSettings({ onGoToThread, now: nowProp }: {
   const [nowResult, setNowResult] = useState<{ deleted: number; blocked: number; handed: number; failed: number } | null>(null);
   const cleanNow = () => {
     if (!me || typeof view !== 'object') return;
-    const paths = view.ledger.items.filter((i) => i.state === 'listed' || i.state === 'blocked').map((i) => i.path);
+    const paths = dueRows.flatMap((r) => r.parts.map((p) => p.path));
     void run(async () => {
       const r = { deleted: 0, blocked: 0, handed: 0, failed: 0 };
       let v: WorkspaceCleanupView = view;
@@ -130,14 +141,29 @@ export function WorkspaceCleanupSettings({ onGoToThread, now: nowProp }: {
   };
 
   const model = useMemo(() => (typeof view === 'object' ? buildCleanupModel(view.ledger, now, view.live ?? null) : null), [view, now]);
+  const stuckRows = model?.listed.filter((r) => r.tone === 'warn') ?? [];
+  const dueRows = model?.listed.filter((r) => r.tone !== 'warn') ?? [];
+  const warnCount = model?.warnCount ?? null;
+  useEffect(() => { if (warnCount !== null) onWarnCount?.(warnCount); }, [warnCount, onWarnCount]);
+
+  // 빈 묶음은 칩을 세우지 않는다. 고른 묶음이 비면 남은 첫 묶음으로 간다.
+  const [chosen, setChosen] = useState<Bucket | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const sizes: Record<Bucket, number> = {
+    stuck: stuckRows.length, due: dueRows.length, kept: model?.kept.length ?? 0, unowned: model?.unowned.length ?? 0, recent: model?.events.length ?? 0,
+  };
+  const buckets = (Object.keys(sizes) as Bucket[]).filter((b) => sizes[b] > 0);
+  const bucket = chosen && buckets.includes(chosen) ? chosen : buckets[0] ?? null;
+  // 고른 줄은 언제나 보인다 — 접힌 줄이 골라져 있으면 무엇을 지울 예정에 넣는지 모른 채 누르게 된다.
+  const expanded = showAll || (bucket === 'unowned' && (model?.unowned.slice(ROWS_SHOWN).some((u) => selected.has(u.path)) ?? false));
+  const shown = <T,>(rows: T[]): T[] => (expanded ? rows : rows.slice(0, ROWS_SHOWN));
+  const shownRows = shown(bucket === 'stuck' ? stuckRows : bucket === 'due' ? dueRows : bucket === 'kept' ? model?.kept ?? [] : []);
+  const shownEvents = bucket === 'recent' ? shown(model?.events ?? []) : [];
 
   // 스레드 첫 줄 — 줄의 제목. 목록에 보이는 스레드만, 화면을 연 동안 한 번씩, `TITLE_REQUESTS` 개씩 읽는다. `model` 은 그릴 때마다
   // 새로 만들어지므로(`now`) 이 effect 도 그때마다 돈다 — 이미 물은 것을 거르는 일은 줄(`onceQueue`)이 한다.
   const [titles, setTitles] = useState<Record<string, string>>({});
-  const rootIds = useMemo(() => [...new Set([
-    ...[...(model?.listed ?? []), ...(model?.kept ?? [])].flatMap((r) => (r.thread ? [r.thread.threadRootId] : [])),
-    ...(model?.events.slice(0, 10) ?? []).flatMap((e) => (e.thread ? [e.thread.threadRootId] : [])),
-  ])], [model]);
+  const rootIds = [...new Set([...shownRows, ...shownEvents].flatMap((r) => (r.thread ? [r.thread.threadRootId] : [])))];
   const titleQueue = useRef<{ api: ApiClient; queue: OnceQueue } | null>(null);
   useEffect(() => {
     const api = getController().api;
@@ -156,21 +182,19 @@ export function WorkspaceCleanupSettings({ onGoToThread, now: nowProp }: {
     }
     titleQueue.current.queue.add(rootIds.filter((id) => titles[id] === undefined));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rootIds]);
+  }, [rootIds.join()]);
   // 화면을 닫으면 아직 안 보낸 것은 버린다.
   useEffect(() => () => { titleQueue.current?.queue.stop(); titleQueue.current = null; }, []);
 
-  if (!available) {
-    return <SettingsPage section="workspace-cleanup" description={t('settings.desc.workspace-cleanup')}>
-      <p className="text-meta text-fg-muted" data-testid="cleanup-unavailable">{t('cleanup.unavailable')}</p>
-    </SettingsPage>;
-  }
-  if (view === 'loading' || view === 'error' || !model) {
-    return <SettingsPage section="workspace-cleanup" description={t('settings.desc.workspace-cleanup')}>
-      {view === 'error'
-        ? <p role="alert" className="text-meta text-danger" data-testid="cleanup-load-error">{t('cleanup.loadFailed')}</p>
-        : <p className="text-meta text-fg-subtle" data-testid="cleanup-loading">{t('cleanup.loading')}</p>}
-    </SettingsPage>;
+  if (!available) return <p className="text-fg-muted" data-testid="cleanup-unavailable">{t('cleanup.unavailable')}</p>;
+  if (view === 'loading') return <p className="text-fg-muted" data-testid="cleanup-loading">{t('cleanup.loading')}</p>;
+  if (view === 'error' || !model) {
+    return (
+      <div role="alert" data-testid="cleanup-load-error" className="flex flex-wrap items-center gap-3 rounded-card border border-accent bg-surface-raised px-3.5 py-3">
+        <span className="min-w-0 flex-[1_1_260px] break-keep"><span aria-hidden="true" className="mr-1.5 text-accent">✕</span>{t('cleanup.loadFailed')}</span>
+        <Button onClick={() => { setView('loading'); void load(); }}>{t('cleanup.retry')}</Button>
+      </div>
+    );
   }
 
   const { settings, ledger } = view;
@@ -179,98 +203,82 @@ export function WorkspaceCleanupSettings({ onGoToThread, now: nowProp }: {
   const next = nextSweepAt(ledger);
   /** 계정 id → 보일 이름. 모르면 null(id 를 화면에 내지 않는다). */
   const whoOf = (id: string | null) => (id ? (id === me?.id ? me?.handle : accounts[id]?.handle) ?? null : null);
-  const threadTitle = (rootId: string) => titles[rootId] ?? t('cleanup.threadTitle', { id: rootId.slice(0, 8) });
+  const threadTitle = (rootId: string) => (titles[rootId] ? t('cleanup.quoted', { title: titles[rootId] }) : t('cleanup.threadTitle', { id: rootId.slice(0, 8) }));
   const channelName = (id: string) => channels.find((c) => c.id === id)?.name ?? null;
-  const daysLeft = (iso: string | null): { text: string; today: boolean } => {
-    if (!iso) return { text: '', today: false };
+  const dueText = (iso: string | null): string => {
+    if (!iso) return '';
     const ms = Date.parse(iso) - now.getTime();
-    if (ms <= 0) return { text: t('cleanup.dueNow'), today: true };
+    if (ms <= 0) return t('cleanup.dueNow');
     const d = new Date(iso);
-    if (d.toDateString() === now.toDateString()) return { text: t('cleanup.dueToday', { time: fmtTime(next && next > d ? next : d) }), today: true };
-    return { text: t('cleanup.dueIn', { n: Math.ceil(ms / DAY), date: fmtDay(iso) }), today: false };
+    if (d.toDateString() === now.toDateString()) return t('cleanup.dueToday', { time: fmtTime(next && next > d ? next : d) });
+    return t('cleanup.dueIn', { n: Math.ceil(ms / DAY), date: fmtDay(iso) });
   };
   const setDays = (n: number) => { void run(() => setWorkspaceCleanupSettings({ graceDays: n })); };
   const dueIfLower = (n: number) => (n < settings.graceDays ? dueTodayIf(ledger, n, now) : 0);
 
   const partLabel = (p: CleanupItem) => t(p.kind === 'worktree' ? 'cleanup.part.worktree' : 'cleanup.part.threadDir');
+  const copyPath = (path: string) => <Button onClick={() => void navigator.clipboard?.writeText(path)}>{t('cleanup.copyPath')}</Button>;
+  const goTo = (row: ThreadRow) => (row.thread && onGoToThread
+    ? <Button onClick={() => onGoToThread(row.thread!.channelId, row.thread!.threadRootId)}>{t('cleanup.goToThread')}</Button> : null);
 
   // 줄을 그리는 함수다 — 컴포넌트(<Row/>)로 두면 안 된다. 이 함수는 렌더마다 새로 만들어지므로, 컴포넌트로 쓰면 React 는 렌더마다
-  // 다른 형(type)으로 보고 삭제 예정·보존 줄을 **전부 지웠다 다시 붙인다**. 체크박스 하나만 눌러도 위쪽 줄 백여 개가 문서에서
-  // 빠졌다 들어오고, WKWebView 는 그 사이 짧아진 문서에 맞춰 scrollTop 을 잘라 화면이 위로 튀었다(10-25 실물, 탐침 재현).
+  // 다른 형(type)으로 보고 줄을 **전부 지웠다 다시 붙인다**. WKWebView 는 그 사이 짧아진 문서에 맞춰 scrollTop 을 잘라 화면이
+  // 위로 튄다.
   const renderRow = (row: ThreadRow, kept?: boolean) => {
     const isOpen = open.has(row.key);
     const first = row.parts[0]!;
-    const due = daysLeft(row.deleteAfter);
+    const warn = row.tone === 'warn';
     const chan = row.thread ? channelName(row.thread.channelId) : null;
+    const who = whoOf(row.actedBy);
     // 제목은 스레드 첫 줄이다 — 사람은 경로로 일을 기억하지 않는다. 못 읽었으면(지워진 글·권한) 짧은 id 로.
-    const title = row.thread ? threadTitle(row.thread.threadRootId) : shortPath(first.path);
+    const title = row.thread ? threadTitle(row.thread.threadRootId) : t('cleanup.folder', { name: shortPath(first.path) });
+    // 꺼져 있으면 「미룸」의 까닭도 사실이 아니다 — 지우지 못한 까닭만 남긴다.
+    const reason = warn && row.blockReason ? t(REASON_KEY[row.blockReason])
+      : off ? null
+        : row.tone === 'deleting' ? t('cleanup.deletingNote')
+          : row.deferReason ? t(DEFER_KEY[row.deferReason]) : null;
+    const due = off ? t('cleanup.offNoDelete')
+      : row.tone === 'deferred' ? t(row.deferReason === 'runner-off' ? 'cleanup.runnerOffWaiting' : 'cleanup.deferred')
+        : row.tone === 'deleting' ? t('cleanup.deleting') : dueText(row.deleteAfter);
     return (
-      <div key={row.key} className={`px-4 py-3 ${row.tone === 'warn' ? 'bg-warning-surface first:rounded-t-compose last:rounded-b-compose' : ''}`} data-testid="cleanup-row" data-tone={row.tone} data-anchor-key={row.key}>
-        <div className="flex items-start gap-3">
-          <button className="min-w-0 flex-1 text-left" aria-expanded={isOpen}
-            onClick={() => setOpen((s) => { const n = new Set(s); if (n.has(row.key)) n.delete(row.key); else n.add(row.key); return n; })}>
-            <span className="flex min-w-0 font-medium text-fg">
-              <span className="truncate">{title}</span>
-              {chan ? <span className="shrink-0 whitespace-pre font-normal text-fg-subtle"> · #{chan}</span> : null}
-            </span>
-            <span className="mt-0.5 block text-meta text-fg-subtle">
-              {row.prNumber !== null ? t(`cleanup.pr.${row.prState ?? 'open'}` as MessageKey, { n: row.prNumber }) : t('cleanup.pr.none')}
-              {' · '}{row.parts.map(partLabel).join(' · ')}{' · '}{formatBytes(row.sizeNow)}
-              {/* 주인 모름을 청소기가 넣은 줄 — 사람이 넣은 것(actedBy)과 스레드 줄과 구별한다. */}
-              {!kept && !row.thread && row.actedBy === null ? <>{' · '}<span data-testid="cleanup-unowned-auto">{t('cleanup.part.unownedAuto')}</span></> : null}
-              {kept && row.actedAt ? <> {' · '}<span data-testid="cleanup-kept-by">{whoOf(row.actedBy) ? t('cleanup.keptBy', { who: whoOf(row.actedBy)!, date: fmtDay(row.actedAt) }) : t('cleanup.keptAuto', { date: fmtDay(row.actedAt) })}</span></> : null}
-            </span>
-          </button>
-          {!kept && (
-            <span className={`shrink-0 text-meta ${row.tone === 'warn' ? 'text-warning' : off ? 'text-fg-subtle' : row.tone === 'deferred' ? 'text-fg-muted' : due.today ? 'font-medium text-accent' : 'text-fg-muted'}`} data-testid="cleanup-due">
-              {row.tone === 'warn' ? t('cleanup.stopped') : off ? t('cleanup.offNoDelete') : row.tone === 'deferred' ? t(row.deferReason === 'runner-off' ? 'cleanup.runnerOffWaiting' : 'cleanup.deferred') : row.tone === 'deleting' ? t('cleanup.deleting') : due.text}
+      <div key={row.key} className="flex flex-wrap items-center gap-2 px-3.5 py-3" data-testid="cleanup-row" data-tone={row.tone} data-anchor-key={row.key}>
+        <button type="button" className="min-w-0 flex-[1_1_260px] break-keep text-left [overflow-wrap:anywhere]" aria-expanded={isOpen}
+          onClick={() => setOpen((s) => { const n = new Set(s); if (n.has(row.key)) n.delete(row.key); else n.add(row.key); return n; })}>
+          <span className="font-medium text-fg">{title}</span>{' '}
+          <span className="text-meta text-fg-muted">
+            {[
+              chan ? `#${chan}` : null,
+              row.prNumber !== null ? t(`cleanup.pr.${row.prState ?? 'open'}` as MessageKey, { n: row.prNumber }) : t('cleanup.pr.none'),
+              ...row.parts.map(partLabel),
+              formatBytes(row.sizeNow),
+            ].filter(Boolean).join(' · ')}
+            {/* 주인 모름을 청소기가 넣은 줄 — 사람이 넣은 것(actedBy)과 스레드 줄과 구별한다. */}
+            {!kept && !row.thread && row.actedBy === null && <> · <span data-testid="cleanup-unowned-auto">{t('cleanup.part.unownedAuto')}</span></>}
+            {kept && row.actedAt && <> · <span data-testid="cleanup-kept-by">{who ? t('cleanup.keptBy', { who, date: fmtDay(row.actedAt) }) : t('cleanup.keptAuto', { date: fmtDay(row.actedAt) })}</span></>}
+          </span>
+          {reason && (
+            <span className="mt-1 flex flex-wrap items-center gap-x-2 text-meta text-fg-muted" data-testid="cleanup-reason">
+              {warn && <Mark kind="attention">{t('cleanup.stuck')}</Mark>}<span>{reason}</span>
             </span>
           )}
-          <button className="shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken disabled:opacity-50"
-            disabled={busy || !me} data-testid={kept ? 'cleanup-unkeep' : 'cleanup-keep'}
-            onClick={(e) => { const from = e.currentTarget; for (const p of row.parts) act(p.path, kept ? 'unkeep' : 'keep', from); }}>
-            {t(kept ? 'cleanup.unkeep' : 'cleanup.keep')}
-          </button>
-        </div>
-        {/* 꺼져 있으면 「미룸」의 이유("다음 정리 때 다시 본다"·"러너가 다시 붙으면 지운다")도 사실이 아니다 — ⚠ 만 남긴다. */}
-        {/* 오른쪽 칸은 짧게 두고(제목이 잘리지 않게, designer n1) 긴 설명은 이유 줄 자리로. */}
-        {row.tone === 'deleting' && !off && (
-          <p className="mt-2 text-meta text-fg-muted" data-testid="cleanup-deleting-note">{t('cleanup.deletingNote')}</p>
-        )}
-        {row.deferReason && !off && (
-          <p className="mt-2 text-meta text-fg-muted" data-testid="cleanup-reason">{t(DEFER_KEY[row.deferReason])}</p>
-        )}
-        {row.blockReason && !(off && !isWarn(row.blockReason)) && (
-          <p className={`mt-2 text-meta ${isWarn(row.blockReason) ? 'text-warning' : 'text-fg-muted'}`} data-testid="cleanup-reason">
-            {isWarn(row.blockReason) ? '⚠ ' : ''}{t(REASON_KEY[row.blockReason])}
-            {isWarn(row.blockReason) && (
-              <span className="ml-2">
-                {/* Finder 로 여는 것은 새 프로세스 실행 자리라(#431 회귀선) 이번에는 경로 복사로 둔다 — 후속 후보. */}
-                <button className="underline" onClick={() => void navigator.clipboard?.writeText(first.path)}>{t('cleanup.copyPath')}</button>
-                {row.thread && onGoToThread && <> · <button className="underline" onClick={() => onGoToThread(row.thread!.channelId, row.thread!.threadRootId)}>{t('cleanup.goToThread')}</button></>}
-              </span>
-            )}
-          </p>
-        )}
+        </button>
+        {!kept && !warn && <span className="shrink-0 text-meta text-fg-muted" data-testid="cleanup-due">{due}</span>}
+        {warn && copyPath(first.path)}
+        {goTo(row)}
+        <button type="button" className={ROW_BUTTON} disabled={busy || !me} data-testid={kept ? 'cleanup-unkeep' : 'cleanup-keep'}
+          onClick={(e) => { const from = e.currentTarget; for (const p of row.parts) act(p.path, kept ? 'unkeep' : 'keep', from); }}>
+          {t(kept ? 'cleanup.list' : 'cleanup.keep')}
+        </button>
         {isOpen && (
-          <ul className="mt-2 space-y-1 text-meta text-fg-muted" data-testid="cleanup-parts">
+          <ul className="min-w-0 basis-full space-y-1 text-meta text-fg-muted" data-testid="cleanup-parts">
             {row.parts.map((p) => (
-              <li key={p.path} className="flex gap-2">
-                <span className="w-24 shrink-0 text-fg-subtle">{partLabel(p)}</span>
-                <span className="min-w-0 flex-1 truncate font-mono">{shortPath(p.path)}</span>
+              <li key={p.path} className="flex flex-wrap gap-x-2">
+                <span className="shrink-0">{partLabel(p)}</span>
+                <span className="min-w-0 flex-1 break-all font-mono">{shortPath(p.path)}</span>
                 <span>{formatBytes(p.sizeNow)}</span>
+                {p.branch && <span className="basis-full break-all">{t('cleanup.branch', { name: p.branch })}</span>}
               </li>
             ))}
-            {row.parts.filter((p) => p.branch).map((p) => (
-              <li key={`b:${p.path}`} className="flex gap-2">
-                <span className="w-24 shrink-0 text-fg-subtle">{t('cleanup.part.branch')}</span>
-                <span className="min-w-0 flex-1 truncate font-mono">{p.branch}</span>
-              </li>
-            ))}
-            {row.parts.some((p) => p.kind === 'threadDir') && <li className="text-fg-subtle">{t('cleanup.memoryKept')}</li>}
-            {row.thread && onGoToThread && (
-              <li><button className="underline" onClick={() => onGoToThread(row.thread!.channelId, row.thread!.threadRootId)}>{t('cleanup.goToThread')}</button></li>
-            )}
           </ul>
         )}
       </div>
@@ -278,14 +286,6 @@ export function WorkspaceCleanupSettings({ onGoToThread, now: nowProp }: {
   };
 
   const firstRun = !settings.enabled && ledger.lastSweepAt === null;
-  // 0 인 칸은 소음이라 뺀다(designer n7).
-  const { totals } = model;
-  const summary = [
-    totals.listedCount > 0 ? t('cleanup.summary.listed', { n: totals.listedCount, size: formatBytes(totals.listedBytes) }) : null,
-    totals.keptCount > 0 ? t('cleanup.summary.kept', { n: totals.keptCount }) : null,
-    totals.unownedCount > 0 ? t('cleanup.summary.unowned', { n: totals.unownedCount, size: formatBytes(totals.unownedBytes) }) : null,
-    model.freedLast7Days > 0 ? t('cleanup.summary.freed', { size: formatBytes(model.freedLast7Days) }) : null,
-  ].filter((x): x is string => x !== null);
   const graceWarnN = off ? 0 : dueIfLower(settings.graceDays - 1);
   // 고른 것은 지금도 주인 모름인 것만 센다(그 사이 회차가 넣었거나 지웠을 수 있다).
   const unownedPaths = model.unowned.map((u) => u.path);
@@ -301,151 +301,148 @@ export function WorkspaceCleanupSettings({ onGoToThread, now: nowProp }: {
     setSelected((s) => { const n = new Set(s); for (const r of range) { if (on) n.add(r); else n.delete(r); } return n; });
     lastPick.current = i;
   };
-  const nowItems = ledger.items.filter((i) => i.state === 'listed' || i.state === 'blocked');
-  const nowBytes = nowItems.reduce((a, i) => a + (i.sizeNow ?? 0), 0);
+  const dueBytes = dueRows.reduce((a, r) => a + (r.sizeNow ?? 0), 0);
+  const chipText: Record<Bucket, string> = {
+    stuck: `! ${t('cleanup.stuck')} ${sizes.stuck}`,
+    due: `${t('cleanup.chip.due')} ${sizes.due} · ${formatBytes(dueBytes)}`,
+    kept: `${t('cleanup.chip.kept')} ${sizes.kept}`,
+    unowned: `${t('cleanup.chip.unowned')} ${sizes.unowned} · ${formatBytes(model.totals.unownedBytes)}`,
+    recent: t('cleanup.recent'),
+  };
+  const hint = bucket === 'due' ? t('cleanup.memoryKept') : bucket === 'kept' ? t('cleanup.keptHint') : undefined;
 
   return (
-    <SettingsPage section="workspace-cleanup" description={t('settings.desc.workspace-cleanup')} layout="list">
-      {/* 한국어 설명이 낱말 중간에서 끊기지 않게(designer n3). 경로·제목은 truncate 라 영향 없다. */}
-      <div className="break-keep">
-      <div className="mb-6 text-meta text-fg-muted" data-testid="cleanup-summary">
-        {summary.length > 0 && <p data-testid="cleanup-summary-line">{summary.join(' · ')}</p>}
-        <p className={`${summary.length > 0 ? 'mt-1 ' : ''}text-fg-subtle`} data-testid="cleanup-next">
+    <div className="break-keep">
+      {/* 확인 창이 떠 있으면 같은 오류를 그 창이 보인다. */}
+      {error && !nowConfirm && <p role="alert" className="mb-3.5 text-danger" data-testid="cleanup-error">{error}</p>}
+      <SettingBox hint={(
+        <span data-testid="cleanup-next">
           {off ? t('cleanup.nextOff') : next ? t('cleanup.next', { time: fmtTime(next) }) : t('cleanup.nextUnknown')}
-        </p>
-      </div>
-
-      {error && <p role="alert" className="mb-4 text-meta text-danger" data-testid="cleanup-error">{error}</p>}
-
-      {/* 정리할 목록이 주 칸, 규칙·최근 기록이 곁 칸(시안 v1 list). 900 미만에서는 목록 → 규칙 → 기록 순으로 쌓인다. */}
-      <SettingsColumns
-        testId="cleanup-columns"
-        main={(
+          {model.freedLast7Days > 0 && ` · ${t('cleanup.freed', { size: formatBytes(model.freedLast7Days) })}`}
+          {firstRun && <span className="block" data-testid="cleanup-first-run">{t('cleanup.firstRun', { n: model.totals.unownedCount })}</span>}
+        </span>
+      )}>
+        <SwitchRow label={t('cleanup.enabled')} note={t(settings.enabled ? 'cleanup.enabledOn' : 'cleanup.enabledOff')}
+          checked={settings.enabled} disabled={busy} onChange={(v) => void run(() => setWorkspaceCleanupSettings({ enabled: v }))} />
+        <SettingRow label={t('cleanup.graceDays')} note={(
           <>
+            {t('cleanup.graceDaysHint')}
+            {graceWarnN > 0 && <> <Mark kind="attention" testId="cleanup-grace-warn">{t('cleanup.graceWarn', { n: graceWarnN })}</Mark></>}
+          </>
+        )}>
+          <div className="flex items-center gap-1" data-testid="cleanup-grace">
+            <button type="button" className="size-8 rounded-row border border-border hover:bg-surface-hover disabled:opacity-50" aria-label={t('cleanup.graceLess')}
+              disabled={busy || settings.graceDays <= 1} onClick={() => setDays(settings.graceDays - 1)}>−</button>
+            <span className="w-12 text-center tabular-nums" data-testid="cleanup-grace-value">{t('cleanup.days', { n: settings.graceDays })}</span>
+            <button type="button" className="size-8 rounded-row border border-border hover:bg-surface-hover disabled:opacity-50" aria-label={t('cleanup.graceMore')}
+              disabled={busy || settings.graceDays >= 30} onClick={() => setDays(settings.graceDays + 1)}>+</button>
+          </div>
+        </SettingRow>
+      </SettingBox>
+
+      {/* 마지막 줄까지 지우면 묶음이 사라진다 — 결과는 목록 밖에 둬야 남는다. */}
+      {nowResult && (
+        <p className="mb-3 text-meta text-fg-muted" role="status" data-testid="cleanup-now-result">
+          {t('cleanup.now.result', { deleted: nowResult.deleted, blocked: nowResult.blocked })}
+          {nowResult.handed > 0 ? t('cleanup.now.handed', { n: nowResult.handed }) : ''}
+          {nowResult.failed > 0 ? t('cleanup.now.failed', { n: nowResult.failed }) : ''}
+        </p>
+      )}
+      {stuckRows.length + dueRows.length === 0 && (
+        <div className="mb-3.5 rounded-card border border-border bg-surface-raised px-3.5 py-6 text-center text-fg-muted" data-testid="cleanup-empty">
+          <p className="font-medium text-fg">{t('cleanup.empty')}</p>
+          <p>{t('cleanup.emptyNote')}</p>
+        </div>
+      )}
+      {buckets.length > 0 && (
+        <div role="group" aria-label={t('cleanup.lists')} className="mb-2.5 flex flex-wrap gap-2">
+          {buckets.map((b) => (
+            <button key={b} type="button" aria-pressed={b === bucket} data-testid={`cleanup-chip-${b}`}
+              className={`rounded-row border px-3 py-1.5 ${b === bucket ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border bg-surface-raised text-fg hover:bg-surface-hover'}`}
+              onClick={() => { setChosen(b); setShowAll(false); }}>
+              {b === bucket && <span aria-hidden="true" className="text-state-active">✓ </span>}{chipText[b]}
+            </button>
+          ))}
+        </div>
+      )}
+      {bucket && (
+        <SettingBox hint={hint}>
+          {bucket === 'due' && !off && (
+            <div className="flex flex-wrap items-center gap-2 px-3.5 py-2.5 text-meta text-fg-muted">
+              <span className="min-w-0 flex-[1_1_260px]">{t('cleanup.dueRule')}</span>
+              <button type="button" className={ROW_BUTTON} disabled={busy || !me} data-testid="cleanup-now"
+                onClick={() => { setNowResult(null); setError(null); setNowConfirm(true); }}>{t('cleanup.now')}</button>
+            </div>
+          )}
+          {shownRows.map((r) => renderRow(r, bucket === 'kept'))}
+          {bucket === 'unowned' && (
+            // 여러 줄을 굴리며 고른 뒤 다시 맨 위로 올라가지 않게 붙는다.
+            <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-t-card bg-surface-raised px-3.5 py-2.5 text-meta text-fg-muted" data-testid="cleanup-unowned-bulk" data-anchor-key="unowned-bulk">
+              <span className="min-w-0 flex-[1_1_260px]">
+                {model.ownersPending && <span className="block" data-testid="cleanup-owners-pending">{t('cleanup.ownersPending')}</span>}
+                {t('cleanup.unownedHint', { days: settings.graceDays })}
+              </span>
+              <label className="flex items-center gap-2 text-fg">
+                <input type="checkbox" className="accent-accent" data-testid="cleanup-unowned-select-all" checked={allPicked}
+                  ref={(el) => { if (el) el.indeterminate = picked.length > 0 && !allPicked; }}
+                  disabled={busy} onChange={() => { setShowAll(true); setSelected(allPicked ? new Set() : new Set(unownedPaths)); }} />
+                {t('cleanup.select.all')}
+              </label>
+              <button type="button" className={ROW_BUTTON} disabled={busy || !me || picked.length === 0} data-testid="cleanup-unowned-list-selected"
+                onClick={(e) => listSelected(e.currentTarget.closest(`[${ROW_ANCHOR_ATTR}]`))}>{t('cleanup.bulkList', { n: picked.length })}</button>
+            </div>
+          )}
+          {bucket === 'unowned' && shown(model.unowned).map((u, i) => (
+            <div key={u.path} className="flex flex-wrap items-center gap-2 px-3.5 py-3" data-testid="cleanup-unowned" data-anchor-key={u.path}>
+              {/* shift 를 누른 채 누르면 앞서 누른 줄부터 여기까지. onChange 는 shift 를 모른다 — onClick 으로 받는다. */}
+              <input type="checkbox" className="shrink-0 accent-accent" data-testid="cleanup-unowned-select" aria-label={t('cleanup.select.row', { path: shortPath(u.path) })}
+                checked={selected.has(u.path)} disabled={busy} onChange={() => {}} onClick={(e) => pick(i, e.shiftKey)} />
+              {/* 이름·설명을 눌러도 고른다 — 체크박스만 노리지 않게. 단추는 따로다. */}
+              <span className={`min-w-0 flex-[1_1_240px] select-none [overflow-wrap:anywhere] ${busy ? '' : 'cursor-pointer'}`} data-testid="cleanup-unowned-pick" onClick={(e) => { if (!busy) pick(i, e.shiftKey); }}>
+                <span className="font-medium text-fg">{t('cleanup.folder', { name: shortPath(u.path) })}</span>{' '}
+                <span className="text-meta text-fg-muted">
+                  {[
+                    u.branch ? t('cleanup.branch', { name: u.branch }) : t('cleanup.detached'),
+                    u.pr ? t(`cleanup.pr.${u.pr.state}` as MessageKey, { n: u.pr.number }) : t('cleanup.pr.unknown'),
+                    u.lastModifiedAt ? t('cleanup.lastModified', { date: fmtDay(u.lastModifiedAt) }) : null,
+                    formatBytes(u.sizeNow),
+                  ].filter(Boolean).join(' · ')}
+                </span>
+                {isWarn(u.blockReason) && (
+                  <span className="mt-1 flex flex-wrap items-center gap-x-2 text-meta text-fg-muted" data-testid="cleanup-unowned-warn">
+                    <Mark kind="attention">{t('cleanup.unownedWarn')}</Mark><span>{t('cleanup.unownedWarnNote')}</span>
+                  </span>
+                )}
+              </span>
+              {copyPath(u.path)}
+              <button type="button" className={ROW_BUTTON} disabled={busy || !me} data-testid="cleanup-unowned-keep" onClick={(e) => act(u.path, 'keep', e.currentTarget)}>{t('cleanup.keep')}</button>
+              <button type="button" className={ROW_BUTTON} disabled={busy || !me} data-testid="cleanup-unowned-list" onClick={(e) => act(u.path, 'list', e.currentTarget)}>{t('cleanup.list')}</button>
+            </div>
+          ))}
+          {shownEvents.map((e, i) => (
+            <p key={`${e.at}-${i}`} className="px-3.5 py-2.5 [overflow-wrap:anywhere]" data-testid="cleanup-event">
+              <span className="text-fg-muted">{fmtDay(e.at)} {fmtTime(new Date(e.at))} · </span>
+              <span className="font-medium text-fg">{t(`cleanup.event.${e.action}` as MessageKey)}</span>
+              {' · '}{e.thread ? threadTitle(e.thread.threadRootId) : shortPath(e.path)}
+              {e.bytes !== null && <span className="text-meta text-fg-muted"> {formatBytes(e.bytes)}</span>}
+            </p>
+          ))}
+          {!expanded && sizes[bucket] > ROWS_SHOWN && (
+            <button type="button" data-testid="cleanup-more" className="w-full px-3.5 py-2.5 text-left text-link hover:bg-surface-hover" onClick={() => setShowAll(true)}>
+              {t('cleanup.more', { n: sizes[bucket] - ROWS_SHOWN })}
+            </button>
+          )}
+        </SettingBox>
+      )}
       {nowConfirm && (
         <ConfirmDialog
-          title={t('cleanup.now.title', { n: nowItems.length })}
-          detail={t('cleanup.now.detail', { n: nowItems.length, size: formatBytes(nowBytes) })}
+          title={t('cleanup.now.title', { n: dueRows.length, size: formatBytes(dueBytes) })}
+          detail={t('cleanup.now.detail')}
           detailKind="note"
           confirmLabel={t('cleanup.now.confirm')} cancelLabel={t('cleanup.now.cancel')} danger busy={busy} error={error}
           onConfirm={cleanNow} onCancel={() => setNowConfirm(false)} />
       )}
-      {/* 「지금 지우기」는 이 칸(삭제 예정)만 지운다 — 칸 제목 줄에 둬 무엇을 지우는지 보이게(designer s1). 0개·꺼짐이면 없다. */}
-      <SettingsGroup title={t('cleanup.listedTitle', { n: model.totals.listedCount, warn: model.warnCount })}
-        action={(!off && nowItems.length > 0) || nowResult ? (
-          <span className="flex shrink-0 items-center gap-3">
-            {nowResult && (
-              <span className="text-meta text-fg-muted" role="status" data-testid="cleanup-now-result">
-                {t('cleanup.now.result', { deleted: nowResult.deleted, blocked: nowResult.blocked })}
-                {nowResult.handed > 0 ? t('cleanup.now.handed', { n: nowResult.handed }) : ''}
-                {nowResult.failed > 0 ? t('cleanup.now.failed', { n: nowResult.failed }) : ''}
-              </span>
-            )}
-            {!off && nowItems.length > 0 && (
-              <button className="shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken disabled:opacity-50"
-                disabled={busy || !me} data-testid="cleanup-now" onClick={() => { setNowResult(null); setNowConfirm(true); }}>{t('cleanup.now')}</button>
-            )}
-          </span>
-        ) : undefined}>
-        {model.listed.length === 0
-          ? <p className="px-4 py-6 text-center text-fg-subtle" data-testid="cleanup-empty">{t('cleanup.empty')}</p>
-          : model.listed.map((r) => renderRow(r))}
-      </SettingsGroup>
-
-      {model.kept.length > 0 && (
-        <SettingsGroup title={t('cleanup.keptTitle', { n: model.kept.length })}>
-          {model.kept.map((r) => renderRow(r, true))}
-        </SettingsGroup>
-      )}
-
-      {model.unowned.length > 0 && (
-        <SettingsGroup title={t('cleanup.unownedTitle', { n: model.unowned.length })}>
-          {model.ownersPending && <p className="px-4 pt-2 text-meta text-fg-muted" data-testid="cleanup-owners-pending">{t('cleanup.ownersPending')}</p>}
-          <p className="px-4 py-2 text-meta text-fg-subtle">{t('cleanup.unownedHint', { days: settings.graceDays })}</p>
-          {/* 38개를 굴리며 고른 뒤 다시 맨 위로 올라가지 않게 칸 안에서 붙는다(designer s2). */}
-          <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-surface-raised px-4 py-2" data-testid="cleanup-unowned-bulk" data-anchor-key="unowned-bulk">
-            <label className="flex min-w-0 flex-1 items-center gap-2 text-meta text-fg-muted">
-              <input type="checkbox" className="accent-accent" data-testid="cleanup-unowned-select-all" checked={allPicked}
-                ref={(el) => { if (el) el.indeterminate = picked.length > 0 && !allPicked; }}
-                disabled={busy} onChange={() => setSelected(allPicked ? new Set() : new Set(unownedPaths))} />
-              {t('cleanup.select.all')}
-            </label>
-            <button className="shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken disabled:opacity-50"
-              disabled={busy || !me || picked.length === 0} data-testid="cleanup-unowned-list-selected"
-              onClick={(e) => listSelected(e.currentTarget.closest(`[${ROW_ANCHOR_ATTR}]`))}>{t('cleanup.bulkList', { n: picked.length })}</button>
-          </div>
-          {model.unowned.map((u, i) => (
-            <div key={u.path} className="px-4 py-3" data-testid="cleanup-unowned" data-anchor-key={u.path}>
-              <div className="flex items-start gap-3">
-                {/* shift 를 누른 채 누르면 앞서 누른 줄부터 여기까지(designer n2). onChange 는 shift 를 모른다 — onClick 으로 받는다. */}
-                <input type="checkbox" className="mt-1 shrink-0 accent-accent" data-testid="cleanup-unowned-select" aria-label={t('cleanup.select.row', { path: shortPath(u.path) })}
-                  checked={selected.has(u.path)} disabled={busy} onChange={() => {}} onClick={(e) => pick(i, e.shiftKey)} />
-                {/* 경로·메타를 눌러도 고른다 — 체크박스만 노리지 않게. 버튼(보존·넣기)은 따로다. */}
-                <span className={`min-w-0 flex-1 select-none ${busy ? '' : 'cursor-pointer'}`} data-testid="cleanup-unowned-pick" onClick={(e) => { if (!busy) pick(i, e.shiftKey); }}>
-                  <span className="block truncate font-mono text-fg">{shortPath(u.path)}</span>
-                  <span className="mt-0.5 block text-meta text-fg-subtle">
-                    {u.branch ? t('cleanup.branch', { name: u.branch }) : t('cleanup.detached', { sha: (u.headSha ?? '').slice(0, 7) })}
-                    {' · '}{u.pr ? t(`cleanup.pr.${u.pr.state}` as MessageKey, { n: u.pr.number }) : t('cleanup.pr.unknown')}
-                    {u.lastModifiedAt ? <>{' · '}{t('cleanup.lastModified', { date: fmtDay(u.lastModifiedAt) })}</> : null}
-                    {' · '}{formatBytes(u.sizeNow)}
-                  </span>
-                </span>
-                <button className="shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken disabled:opacity-50"
-                  disabled={busy || !me} data-testid="cleanup-unowned-keep" onClick={(e) => act(u.path, 'keep', e.currentTarget)}>{t('cleanup.keep')}</button>
-                <button className="shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken disabled:opacity-50"
-                  disabled={busy || !me} data-testid="cleanup-unowned-list" onClick={(e) => act(u.path, 'list', e.currentTarget)}>{t('cleanup.list')}</button>
-              </div>
-              {u.blockReason && isWarn(u.blockReason) && (
-                <p className="mt-2 text-meta text-warning" data-testid="cleanup-unowned-warn">⚠ {t('cleanup.unownedWarn')}</p>
-              )}
-            </div>
-          ))}
-        </SettingsGroup>
-      )}
-
-          </>
-        )}
-        side={(
-          <>
-      <SettingsGroup title={t('cleanup.rules')}>
-        <Toggle label={t('cleanup.enabled')} description={t(settings.enabled ? 'cleanup.enabledOn' : 'cleanup.enabledOff')}
-          checked={settings.enabled} disabled={busy} onChange={(v) => void run(() => setWorkspaceCleanupSettings({ enabled: v }))} />
-        <div className="px-4 py-3">
-          <div className="flex items-center gap-4">
-            <span className="min-w-0 flex-1">
-              <span className="block font-medium text-fg">{t('cleanup.graceDays')}</span>
-              <span className="mt-0.5 block text-fg-subtle">{t('cleanup.graceDaysHint')}</span>
-            </span>
-            <div className="flex items-center gap-1" data-testid="cleanup-grace">
-              <button className="h-6 w-6 rounded-row border border-border disabled:opacity-50" aria-label={t('cleanup.graceLess')}
-                disabled={busy || settings.graceDays <= 1} onClick={() => setDays(settings.graceDays - 1)}>−</button>
-              <span className="w-12 text-center tabular-nums" data-testid="cleanup-grace-value">{t('cleanup.days', { n: settings.graceDays })}</span>
-              <button className="h-6 w-6 rounded-row border border-border disabled:opacity-50" aria-label={t('cleanup.graceMore')}
-                disabled={busy || settings.graceDays >= 30} onClick={() => setDays(settings.graceDays + 1)}>+</button>
-            </div>
-          </div>
-          {graceWarnN > 0 && (
-            <p className="mt-2 text-meta text-fg-subtle" data-testid="cleanup-grace-warn">{t('cleanup.graceWarn', { n: graceWarnN })}</p>
-          )}
-        </div>
-      </SettingsGroup>
-      {firstRun && <p className="-mt-6 mb-8 text-meta text-fg-subtle" data-testid="cleanup-first-run">{t('cleanup.firstRun', { n: model.totals.unownedCount })}</p>}
-
-      {model.events.length > 0 && (
-        <SettingsGroup title={t('cleanup.recent')}>
-          {model.events.slice(0, 10).map((e, i) => (
-            <p key={`${e.at}-${i}`} className="px-4 py-2 text-meta text-fg-muted" data-testid="cleanup-event">
-              <span className="mr-2 text-fg-subtle">{fmtDay(e.at)} {fmtTime(new Date(e.at))}</span>
-              {t(`cleanup.event.${e.action}` as MessageKey, { name: e.thread ? threadTitle(e.thread.threadRootId) : shortPath(e.path), size: formatBytes(e.bytes) })}
-            </p>
-          ))}
-        </SettingsGroup>
-      )}
-          </>
-        )}
-      />
-      </div>
-    </SettingsPage>
+    </div>
   );
 }
 

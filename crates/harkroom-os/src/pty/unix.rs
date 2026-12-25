@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::proctree::leftover::{Descendants, LEFTOVER_TERM_GRACE, ProcTable};
+
 use super::{ExecutableNotFound, PtyExit, SpawnError, SpawnSpec, pty_env_defaults};
 
 fn is_executable(p: &Path) -> bool {
@@ -43,7 +45,12 @@ struct State {
     /// waitid(WNOWAIT) 로 끝남을 본 뒤에 선다 — 이 뒤로는 kill 을 쏘지 않는다(회수 뒤 pid 재사용 방지).
     exited: bool,
     kill_escalation_armed: bool,
+    /// 끄기로 한 뒤 하네스 아래에서 본 프로세스들 — 하네스가 끝나면 남은 것을 걷는다. 끄지 않은 턴은 `None`(건드리지 않는다).
+    below: Option<Descendants>,
 }
+
+/// 끄는 동안 하위 프로세스를 다시 적는 간격 — 종료 신호 뒤 새로 뜬 명령까지 잡는다.
+const BELOW_POLL: Duration = Duration::from_millis(200);
 
 /// PTY 조작 손잡이(정본 `PtyControls`). 복제해 여러 곳(사람 입력·회수·시간 한도)이 쥔다. **전부 끝난 뒤엔 no-op 이고
 /// 던지지 않는다** — 정본 `PtyWriter` 주석의 규율.
@@ -82,6 +89,23 @@ impl PtyHandle {
         unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &ws) };
     }
 
+    /// 지금 하네스 아래의 프로세스를 적는다(앞서 적은 것에 더한다). 끝났으면 `false`.
+    fn note_below(&self) -> bool {
+        let table = ProcTable::read();
+        let Ok(mut s) = self.state.lock() else {
+            return false;
+        };
+        if s.exited {
+            return false;
+        }
+        match s.below.as_mut() {
+            Some(d) => d.extend(&table),
+            // 자식은 아직 회수 전이라 이 번호는 우리 하네스다.
+            None => s.below = Descendants::of(self.pid, &table),
+        }
+        true
+    }
+
     fn signal(&self, sig: libc::c_int) -> bool {
         let Ok(s) = self.state.lock() else {
             return false;
@@ -98,11 +122,15 @@ impl PtyHandle {
     /// 물러나기 유예 뒤의 강제 종료 — 이 PTY 의 **프로세스 그룹**에 SIGKILL 한다(러너 자신의 그룹이면 안 보낸다).
     /// 보냈으면 `true`. Windows 는 같은 자리에서 그 턴의 Job 을 끝낸다(pid 로 다시 열지 않는다).
     pub fn kill_group(&self) -> bool {
+        self.note_below();
         crate::proctree::kill_process_group(self.pid as u32) == crate::proctree::KillGroup::Sent
     }
 
     /// 정본 `terminate`: SIGTERM 은 부탁이라 유예(`kill_grace`) 뒤 SIGKILL 로 승격한다. 승격 타이머는 한 번만 세운다.
+    ///
+    /// 하네스가 다른 그룹에서 돌리던 명령은 이 신호가 닿지 않는다 — 보내기 전에 적어 두고 [`PtyProcess::wait`] 이 걷는다.
     pub fn kill(&self, sigkill: bool) {
+        self.note_below();
         if sigkill {
             self.signal(libc::SIGKILL);
             return;
@@ -119,7 +147,17 @@ impl PtyHandle {
         }
         let me = self.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(me.kill_grace);
+            let until = std::time::Instant::now() + me.kill_grace;
+            loop {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                std::thread::sleep(left.min(BELOW_POLL));
+                if !me.note_below() {
+                    return;
+                }
+            }
             me.signal(libc::SIGKILL);
         });
     }
@@ -134,6 +172,7 @@ pub struct PtyProcess {
 
 impl PtyProcess {
     /// 자식이 끝날 때까지 막는다. 회수 전에 `exited` 를 세워 그 뒤의 kill·write·resize 를 막는다.
+    /// 러너가 끈 하네스면 남은 하위 명령까지 걷고 돌아온다(남은 것이 있을 때만 최대 1.3초).
     pub fn wait(mut self) -> io::Result<PtyExit> {
         let pid = self.handle.pid;
         loop {
@@ -155,8 +194,14 @@ impl PtyProcess {
                 return Err(e);
             }
         }
-        if let Ok(mut s) = self.handle.state.lock() {
+        let below = self.handle.state.lock().ok().and_then(|mut s| {
             s.exited = true;
+            s.below.take()
+        });
+        if let Some(mut d) = below
+            && let Some(l) = d.sweep(LEFTOVER_TERM_GRACE).log_line("하네스가 끝난 뒤")
+        {
+            eprintln!("{l}");
         }
         let status = self.child.wait()?;
         use std::os::unix::process::ExitStatusExt;
@@ -276,6 +321,7 @@ pub fn spawn_pty(spec: &SpawnSpec<'_>, kill_grace: Duration) -> Result<PtyProces
         state: Arc::new(Mutex::new(State {
             exited: false,
             kill_escalation_armed: false,
+            below: None,
         })),
         kill_grace,
     };

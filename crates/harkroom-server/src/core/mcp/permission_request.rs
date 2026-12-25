@@ -83,6 +83,11 @@ const INTERPRETERS: &[&str] = &[
     "chronic",
     "doppler",
     "op",
+    "noglob",
+    "nocorrect",
+    "coproc",
+    "-",
+    "xcrun",
 ];
 /// shared `INTERPRETER_VERSIONED` 의 머리(소문자 — 판정 앞에 머리를 소문자로 바꾼다).
 const INTERPRETER_VERSIONED: &[&str] = &[
@@ -429,7 +434,13 @@ const OWNER_SQL: &str = "select c.owner_account_id::text from account a join age
 /// TS `openPermissionRequest` 의 「이미 있는 grant」.
 pub(crate) const LIVE_GRANT_SQL: &str = "select (extract(epoch from expires_at) * 1000)::bigint from account_grant \
      where account_id = $1::uuid and capability = $2 and scope = $3 and (expires_at is null or expires_at > $4::timestamptz) \
-     limit 1";
+     order by account_grant.expires_at desc nulls first limit 1";
+
+/// [`LIVE_GRANT_SQL`] 의 시킨 사람 판($5) — 모르면(null) 맞는 줄이 없다.
+fn live_grant_of_principal_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| crate::core::grant_key::matching(LIVE_GRANT_SQL, 5))
+}
 
 /// TS `openPermissionRequest` 의 「이미 기다리는 요청」(거절에서 오지 않은 요청 — `denial` 이 null).
 pub(crate) const PENDING_SQL: &str = "select id::text, card_message_id::text from permission_request \
@@ -848,12 +859,13 @@ pub async fn accept(
     st: Option<&crate::core::msg_post::PostState>,
     me: &Account,
     args: &Value,
-    (cause, turn, operator): (Option<&str>, Option<&str>, bool),
+    (cause, turn, operator_id): (Option<&str>, Option<&str>, Option<&str>),
     command_files: &crate::core::permission_command::Header,
 ) -> Option<String> {
     use crate::core::msg_post::{iso_ms, now_ms};
     use crate::core::permission_card as pc;
     use crate::core::permission_command as pcmd;
+    let operator = operator_id.is_some();
     let a = parse(args)?;
     let st = st?;
     if me.kind != "agent" {
@@ -944,6 +956,20 @@ pub async fn accept(
         None => None,
     };
     let thread = args.get("threadRootId")?.as_str()?;
+    // 도구 허가를 시킨 사람별로 가르는가 — 켜져 있으면 그 사람의 줄만 「이미 허가됨」이고, 새 요청에 그 사람을 적는다.
+    let by_principal = a.kind == Kind::Tool && crate::core::grant_key::on(&me.id);
+    let principal: Option<String> = if by_principal {
+        crate::core::grant_key::turn_principal(
+            read,
+            &me.id,
+            cause.filter(|_| operator),
+            operator_id,
+        )
+        .await
+        .ok()?
+    } else {
+        None
+    };
     let live: Option<Option<i64>> = if scope_ready.is_some() {
         None
     } else if files.is_some() {
@@ -957,14 +983,46 @@ pub async fn accept(
             .await
             .ok()?
     } else {
-        sqlx::query_scalar(LIVE_GRANT_SQL)
-            .bind(&me.id)
-            .bind(cap)
-            .bind(&scope)
-            .bind(&now_iso)
-            .fetch_optional(read)
-            .await
-            .ok()?
+        let mut q = sqlx::query_scalar(if by_principal {
+            live_grant_of_principal_sql()
+        } else {
+            LIVE_GRANT_SQL
+        })
+        .bind(&me.id)
+        .bind(cap)
+        .bind(&scope)
+        .bind(&now_iso);
+        if by_principal {
+            q = q.bind(principal.as_deref());
+        }
+        q.fetch_optional(read).await.ok()?
+    };
+    // 기기를 넘겨받은 턴이면 앞 기기의 임대에 묶인 1회 승인도 이미 있는 것으로 답한다(쓰는 것은 `match` 가 한다).
+    let digests = files.as_deref().map(pcmd::canonical_digests_json);
+    let handed = match (bind_turn, operator_id) {
+        (Some(c), Some(op)) if live.is_none() => {
+            crate::core::lease_handed::of_turn(read, &me.id, c, op).await
+        }
+        _ => None,
+    };
+    let handed = handed.as_ref().zip(digests.as_deref());
+    let handed_once = || async {
+        let (h, d) = handed?;
+        crate::core::lease_handed::live_once(
+            read,
+            h,
+            &me.id,
+            a.channel_id,
+            thread,
+            &target,
+            &now_iso,
+            d,
+        )
+        .await
+    };
+    let live = match live {
+        None => handed_once().await.map(Some),
+        l => l,
     };
     if let Some(exp) = live {
         let exp = exp.map(iso_ms);
@@ -991,6 +1049,15 @@ pub async fn accept(
         .await
         .ok()?;
     if let Some((id, card)) = pending {
+        // 앞 기기가 세운 카드면 이 턴으로 옮겨 묶는다. 그 사이 승인됐으면 옮겨지지 않으니 승인을 한 번 더 본다.
+        if let Some((h, d)) = handed
+            && !crate::core::lease_handed::adopt(read, &st.write, h, &id, d).await
+            && let Some(exp) = handed_once().await
+        {
+            return Some(super::respond::text_result(
+                &command_already_granted_result(Some(&iso_ms(exp))),
+            ));
+        }
         return Some(super::respond::text_result(&existing_result(
             &id,
             card.as_deref(),
@@ -1089,8 +1156,11 @@ pub async fn accept(
             expires: &expires_iso,
         },
         owner: owner.as_deref(),
-        file_digests: files.as_deref().map(pcmd::canonical_digests_json),
+        file_digests: digests.clone(),
         bind_turn: bind_turn.map(|c| (me.id.as_str(), c, now_iso.as_str())),
+        principal_of: cause
+            .filter(|_| by_principal && operator)
+            .map(|c| (me.id.as_str(), c, operator_id)),
         request_id: std::sync::OnceLock::new(),
         closes_old: std::sync::OnceLock::new(),
     };
@@ -1129,6 +1199,9 @@ struct RequestHook<'a> {
     file_digests: Option<String>,
     /// `(에이전트, 원인 글, 지금)` — 있으면 같은 tx 에서 요청을 그 턴 임대에 묶는다([`BIND_TURN_SQL`]).
     bind_turn: Option<(&'a str, &'a str, &'a str)>,
+    /// `(에이전트, 원인 글, 오퍼레이터)` — 도구 허가를 시킨 사람별로 가를 때만. 그 턴의 임대에서 시킨 사람을 읽어 요청 줄에 적는다
+    /// ([`crate::core::grant_key::STAMP_REQUEST_SQL`]).
+    principal_of: Option<(&'a str, &'a str, Option<&'a str>)>,
     request_id: std::sync::OnceLock<String>,
     /// 이 tx 에서 대체한 옛 요청에 카드가 붙어 있었나 — 커밋 뒤 [`close_superseded_cards`] 를 부를지.
     closes_old: std::sync::OnceLock<bool>,
@@ -1158,6 +1231,15 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
                     .bind(agent)
                     .bind(cause)
                     .bind(now)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            if let Some((agent, cause, operator)) = self.principal_of {
+                sqlx::query(crate::core::grant_key::STAMP_REQUEST_SQL)
+                    .bind(&request_id)
+                    .bind(agent)
+                    .bind(cause)
+                    .bind(operator)
                     .execute(&mut **tx)
                     .await?;
             }

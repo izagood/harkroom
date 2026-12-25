@@ -5,6 +5,7 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
 import { AgentsSettings } from '../src/components/settings/AgentsSettings';
+import { DISABLE_STOPS_SINCE } from '../src/lib/agentStates';
 import { Composer } from '../src/components/Composer';
 import { AccountRow } from '../src/components/AccountRow';
 import type { ApiClient } from '../src/lib/api';
@@ -50,10 +51,13 @@ const fakeController = (agents: AgentView[], pats: PatView[] = []) => {
 // 그 문구가 지키는 것은 언어가 아니라 **그 언어로 표현된 규율**이다(`#619`·사이드바 PR 이
 // 세운 방식과 같다). 영어가 원본이 되면서 기본값이 영어가 됐으므로, 한국어를 재려면
 // 한국어라고 말해야 한다. 두 언어로 다 뜨는지는 `i18n.test.tsx` 가 잰다.
+const onServer = (version: string | null) => useAppStore.getState().set({ serverVersion: { version, commit: null, startedAt: '' } });
+
 beforeEach(() => {
   usePrefsStore.getState().setLocale('ko');
   useAppStore.getState().reset();
   useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
+  onServer(DISABLE_STOPS_SINCE);
 });
 afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('system'); });
 
@@ -103,12 +107,14 @@ describe('사용 중지한 에이전트', () => {
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
     expect(within(screen.getByTestId('agent-reenable-card')).getByRole('button', { name: '다시 쓰기' })).toBeTruthy();
-    expect(screen.getByTestId('agent-rest-toggle').textContent).toBe('쉬게 하기');
+    // 사용 중지가 하던 일까지 멈추므로 쉬게 하기를 함께 권하지 않는다.
+    expect(screen.queryByTestId('agent-rest-toggle')).toBeNull();
     fireEvent.click(screen.getByTestId('agent-more'));
     expect(screen.getAllByRole('menuitem').map((x) => x.textContent)).toEqual(['사진 바꾸기', '삭제…']);
   });
 
-  it('사용 중지 뒤에도 쉬게 할 수 있고, 이미 쉬게 했으면 다시 일하게 하기를 권하지 않는다', async () => {
+  it('하던 일을 멈추지 않는 옛 서버에서는 사용 중지 뒤에도 쉬게 할 수 있고, 이미 쉬게 했으면 다시 일하게 하기를 권하지 않는다', async () => {
+    onServer('0.5.599');
     const off = agent('rusalka', { disabled: true });
     const requestAgentStop = vi.fn(async () => ({ ...off, stopRequestedAt: '2026-12-25T00:00:00Z' }));
     setController({ ...fakeController([off]), requestAgentStop } as unknown as Controller);
@@ -131,9 +137,20 @@ describe('사용 중지한 에이전트', () => {
 });
 
 describe('#251 끄기는 확인 단계를 거친다', () => {
-  // 회귀선 4. 확인 문구는 **두 사실**을 다 말해야 한다: PAT 가 전부 폐기된다, 다시 켤 때
+  // 회귀선 4. 확인 문구는 **세 사실**을 다 말해야 한다: PAT 가 전부 폐기된다, 하던 일이 기다리지 않고 멈춘다, 다시 켤 때
   // PAT 는 필요 없다(옛 문구의 「새로 발급해야 한다」는 발급이 닫혀 틀린 지시다 — c4f4dab4).
   // 그리고 확인 **전에는 요청이 나가지 않는다** — 나가면 확인 단계가 장식이다.
+  it.each(['0.5.599', null])('옛 서버이거나 판을 모르면(%s) 멈춘다고 말하지 않는다', async (version) => {
+    onServer(version);
+    fakeController([agent('rusalka')]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    askDisable();
+    const text = screen.getByRole('dialog').textContent;
+    expect(text).toContain('멈추려면 「쉬게 하기」도 누른다');
+    expect(text).not.toContain('기다리지 않고 멈춘다');
+  });
+
   it('첫 클릭은 요청을 보내지 않고 확인 문구를 띄운다', async () => {
     const c = fakeController([agent('rusalka')]);
     render(<AgentsSettings />);
@@ -145,8 +162,8 @@ describe('#251 끄기는 확인 단계를 거친다', () => {
 
     const box = screen.getByRole('dialog');
     expect(box.textContent).toContain('접속 토큰이 모두 지워진다');
-    expect(box.textContent).toContain('멈추려면 「쉬게 하기」도 누른다');
-    expect(box.textContent).toContain('새 토큰은 필요 없다');
+    expect(box.textContent).toContain('끝나기를 기다리지 않고 멈춘다');
+    expect(box.textContent).toContain('새 토큰을 만들 필요는 없다');
   });
 
   it('확인을 누르면 그때 비활성화 요청이 나간다', async () => {

@@ -95,6 +95,8 @@ export interface PoolCardProps {
   collapsed?: boolean;
   /** 사용량 막대의 복귀 시각 계산 기준. */
   nowMs: number;
+  /** 풀 이름 바로 뒤에 붙일 표(「지금 쓰는 연결」). */
+  nameExtra?: ReactNode;
   /** 머리줄 오른쪽 동작(편집·더하기·이동 등) — 화면마다 다르다. */
   actions?: ReactNode;
   /** 기기 줄 뒤에 붙일 것(쓰는 에이전트 수 등). */
@@ -107,7 +109,7 @@ export interface PoolCardProps {
 
 export function PoolCard({
   harness, name, isDefault = false, devices, thisDeviceId, accounts, usageKnown, usageLoading = false,
-  collapsed = false, nowMs, actions, deviceExtra, children, accountsKnown = true,
+  collapsed = false, nowMs, nameExtra, actions, deviceExtra, children, accountsKnown = true,
 }: PoolCardProps) {
   const t = useT();
   const loggedOut = accounts.filter((a) => a.loggedOut).length;
@@ -123,6 +125,7 @@ export function PoolCard({
         <CredentialKindBadge kind="pool" />
         <HarnessChip harness={harness} />
         <span data-testid="pool-card-name" className="min-w-0 truncate text-body font-semibold text-fg">{name}</span>
+        {nameExtra}
         {isDefault && <span className="text-meta text-fg-subtle">{t('poolCard.default')}</span>}
         {accountsKnown && (
           <span data-testid="pool-card-summary" className="text-meta text-fg-subtle">

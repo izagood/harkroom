@@ -10,7 +10,7 @@
 //! - 소유자 보기 `POST /secrets/:id/reveal` 은 `secret_reveal.rs` 가 맡는다(같은 기동 키 확인). 에이전트 줄은 `agent_secret_create.rs`(generate·import)·`agent_secret_reveal.rs`.
 use crate::auth::{Account, RequireAccount};
 use crate::core::content_scan::scan_write;
-use crate::core::secrets_read::{SECRET_SQL, load};
+use crate::core::secrets_read::load;
 use crate::directory::{internal, json_err, json_ok};
 use crate::secrets::keyring::{SecretAad, SecretKeyring};
 use crate::secrets::leak::needles_for;
@@ -90,7 +90,8 @@ const REVOKE_OLD_SQL: &str = "update secret_version set sealed = null, revoked_a
 const TOUCH_SQL: &str = "update secret set updated_at = now() where id = $1::uuid";
 /// TS `GET /secrets` — `SECRET_COLS` + 지금 판의 kid(`split_part(sealed, '.', 2)`). 값 자체는 고르지 않는다. admin 은 모두, 아니면 내 것.
 /// `execEntered` 는 실행 줄의 「키 넣기」로 만든 비밀의 표지다(230). `pub` 은 DB 시험(`tests/exec_key_enter.rs`)이 같은 문장을 돌리려는 것이다.
-pub const LIST_SQL: &str = "select json_build_object(\
+pub const LIST_SQL: &str = concat!(
+    "select json_build_object(\
        'id', s.id, 'name', s.name, 'kind', s.kind, 'filename', s.filename, 'description', s.description, \
        'ownerAccountId', s.owner_account_id, \
        'expiresAt', to_char(s.expires_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
@@ -100,12 +101,21 @@ pub const LIST_SQL: &str = "select json_build_object(\
        'grantCount', (select count(*)::int from secret_grant g where g.secret_id = s.id), \
        'createdByAgentId', s.created_by_agent_id, 'createdCauseMessageId', s.created_cause_message_id, \
        'valueSetByAgentId', (select a.id from account a where a.id = v.created_by and a.kind = 'agent'), \
-       'execEntered', s.exec_entered)::text, \
+       'execEntered', s.exec_entered",
+    crate::core::exec_key_central::secret_connections!(),
+    ")::text, \
        v.sealed_kid \
      from secret s left join lateral ( \
        select version, size_bytes, created_by, split_part(sealed, '.', 2) as sealed_kid from secret_version \
         where secret_id = s.id and revoked_at is null order by version desc limit 1) v on true \
-     where $1::boolean or s.owner_account_id = $2::uuid order by s.name";
+     where $1::boolean or s.owner_account_id = $2::uuid order by s.name"
+);
+
+/// 지금 쓸 [`LIST_SQL`] — 읽기 풀에 연결 표 권한이 없으면 `connections` 칸을 뺀다.
+fn list_sql() -> &'static str {
+    static BARE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    super::exec_key_central::connections_sql(LIST_SQL, &BARE)
+}
 
 pub struct SecretWritesState {
     read: PgPool,
@@ -375,7 +385,7 @@ fn scan_hits_secret(text: &str) -> bool {
 
 #[allow(clippy::result_large_err)]
 async fn secret_json(read: &PgPool, id: &str) -> Result<String, Response> {
-    let row: Option<(String, String, String)> = sqlx::query_as(SECRET_SQL)
+    let row: Option<(String, String, String)> = sqlx::query_as(super::secrets_read::secret_sql())
         .bind(id)
         .fetch_optional(read)
         .await
@@ -742,7 +752,7 @@ pub async fn list(
     if me.kind == "agent" {
         return agent_refused();
     }
-    let rows: Vec<(String, Option<String>)> = match sqlx::query_as(LIST_SQL)
+    let rows: Vec<(String, Option<String>)> = match sqlx::query_as(list_sql())
         .bind(me.is_admin)
         .bind(&me.id)
         .fetch_all(&st.read)

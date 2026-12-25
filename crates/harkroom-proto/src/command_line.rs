@@ -11,13 +11,19 @@
 //! | 첫 조각이 승인됐고 뒤 조각이 모두 보기 목록 | 전체를 연다 |
 //! | 일찍 끝나는 보기 조각(`head`·`grep -q`·`-m`·`jq`) | 첫 조각이 「읽기만」일 때만 |
 //! | 「읽기만」 라벨 | 승인을 대신하지 않는다. 카드 없이 여는 데 쓰려면 목록을 따로 만들고 보안 검토를 다시 받는다 |
-//! | 머지·push 직접 실행 | 래퍼로만 한다. 승인으로 열지 않는다(하네스와 무관) |
+//! | 머지·push 직접 실행(하위 명령 자리로 판정) | 래퍼로만 한다. 승인으로 열지 않는다(하네스와 무관) |
+//! | 첫 낱말과 무관하게 뒤에 `git … push` 꼴이 든 줄 | 1회·이번 턴까지만 |
+//! | `gh api` 쓰기(래퍼로만인 것은 빼고) | 1회·이번 턴까지만 |
+//! | 하위 명령 자리를 확정하지 못한 `git`·`gh` | 1회·이번 턴까지만 |
 //!
 //! 하나라도 어긋나면 거절이 아니라 지금처럼 검문이나 카드로 간다. 목록을 넓히는 변경은 보안
 //! 검토를 받는다.
 
 use crate::readonly_command::{Os, is_readonly, jq_filter_ok, words};
-use crate::tool_rules::{INTERPRETER_VERSIONED, INTERPRETERS, check_gh, check_git_push};
+use crate::tool_rules::{
+    GH_READ_ACTIONS, INTERPRETER_VERSIONED, INTERPRETERS, check_gh, git_global_opt_known,
+    git_subcommand_at, runs_arbitrary, subcommand_of,
+};
 
 /// 한 줄에 둘 수 있는 가장 긴 승인.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,12 +263,38 @@ const SEVEN_DAY_PROGRAMS: &[(&str, &[&str])] = &[
 ];
 
 /// 파일의 코드를 실행하지만 7일을 두지 않는 프로그램. 다른 명령을 감싸는 프로그램은
-/// `tool_rules` 의 목록을 같이 쓴다(아래 `wraps`).
+/// `tool_rules` 의 목록을 같이 쓰고(아래 `wraps`), `runs_arbitrary` 가 고르는 것도 여기에 더해진다.
+/// 이름 끝의 판 번호(`pip3.12`)는 떼고도 맞춰 본다.
 const ONCE_PROGRAMS: &[&str] = &[
-    "npm", "pnpm", "yarn", "cargo", "go", "pip", "pip3", "uv", "pipx", "brew", ".", "source",
-    "gmake", "task", "rake", "bundle", "poetry", "pipenv", "pdm", "hatch", "tox", "nox", "pytest",
-    "tsx", "ts-node", "gradlew", "mvnw", "corepack",
+    "npm", "pnpm", "yarn", "cargo", "go", "pip", "uv", "pipx", "brew", ".", "source", "gmake",
+    "task", "rake", "bundle", "poetry", "pipenv", "pdm", "hatch", "tox", "nox", "pytest", "tsx",
+    "ts-node", "gradlew", "mvnw", "corepack", "pypy", "dotnet", "swift", "sbt", "ant",
 ];
+
+/// `push` 라는 낱말이 인자(경로·검색어·가지 이름·자기 하위 명령)로만 쓰이는 git 하위 명령.
+/// 여기 없는 하위 명령은 줄에 `push` 낱말이 있으면 push 로 친다.
+const GIT_PUSH_WORD_IS_ARG: &[&str] = &[
+    "stash",
+    "log",
+    "shortlog",
+    "show",
+    "diff",
+    "blame",
+    "status",
+    "branch",
+    "tag",
+    "checkout",
+    "switch",
+    "restore",
+    "add",
+    "commit",
+    "rev-parse",
+    "rev-list",
+    "ls-files",
+];
+
+/// `merge` 라는 낱말이 인자로만 쓰이는 gh 읽기: 아래 묶음의 `GH_READ_ACTIONS`, 그리고 `gh search`.
+const GH_READ_GROUPS: &[&str] = &["pr", "issue", "run", "repo", "release", "workflow", "label"];
 
 fn base(word: &str) -> String {
     word.rsplit('/').next().unwrap_or("").to_lowercase()
@@ -273,24 +305,105 @@ fn wraps(head: &str) -> bool {
     INTERPRETERS.contains(&head) || INTERPRETER_VERSIONED.is_match(head)
 }
 
+fn is_push_word(w: &str) -> bool {
+    ["push", "send-pack", "http-push"]
+        .iter()
+        .any(|p| w.eq_ignore_ascii_case(p))
+}
+
+/// git 하위 명령의 자리. 모르는 전역 옵션이 앞에 있거나 하위 명령이 없으면 `None`.
+fn git_subcommand(words: &[&str]) -> Option<usize> {
+    let at = git_subcommand_at(words)?;
+    words[1..at]
+        .iter()
+        .all(|w| !w.starts_with('-') || git_global_opt_known(w))
+        .then_some(at)
+}
+
+/// 설정을 줄에서 바꾸는 git 옵션인가.
+fn sets_git_config(w: &str) -> bool {
+    w == "-c" || w.starts_with("--config-env")
+}
+
+fn git_pushes(words: &[&str]) -> bool {
+    if !words[1..].iter().any(|w| is_push_word(w)) {
+        return false;
+    }
+    match git_subcommand(words) {
+        Some(at) => {
+            !GIT_PUSH_WORD_IS_ARG.contains(&words[at])
+                || words[1..at].iter().any(|w| sets_git_config(w))
+        }
+        None => true,
+    }
+}
+
+/// gh 의 묶음과 동작(`pr`, `list`). 앞에 `-R`·`--repo` 말고 다른 옵션이 있으면 거기서 멈춘다.
+fn gh_subcommand<'a>(words: &[&'a str]) -> (Option<&'a str>, Option<&'a str>) {
+    let mut found = Vec::new();
+    let mut i = 1;
+    while i < words.len() && found.len() < 2 {
+        let w = words[i];
+        i += 1;
+        if matches!(w, "-R" | "--repo") {
+            i += 1;
+        } else if w.starts_with("-R") || w.starts_with("--repo=") {
+            continue;
+        } else if w.starts_with('-') {
+            break;
+        } else {
+            found.push(w);
+        }
+    }
+    (found.first().copied(), found.get(1).copied())
+}
+
+fn gh_only_reads(words: &[&str]) -> bool {
+    match gh_subcommand(words) {
+        (Some("search"), Some(_)) => true,
+        (Some(group), Some(action)) => {
+            GH_READ_GROUPS.contains(&group) && GH_READ_ACTIONS.contains(&action)
+        }
+        _ => false,
+    }
+}
+
+/// `gh api` 쓰기인가.
+fn gh_api_writes(words: &[&str]) -> bool {
+    check_gh(words, false) == Some("gh_api_write")
+}
+
 fn direct_merge_or_push(argv: &[String]) -> bool {
     let words: Vec<&str> = argv.iter().map(String::as_str).collect();
     let any = |part: &str| words[1..].iter().any(|w| w.to_lowercase().contains(part));
     match base(words[0]).as_str() {
-        "git" => {
-            words[1..]
-                .iter()
-                .any(|w| matches!(*w, "push" | "send-pack"))
-                || check_git_push(&words, true).is_some()
-        }
+        "git" => git_pushes(&words),
         "gh" => {
-            let verdict = check_gh(&words, false);
-            verdict == Some("merge_bypass")
-                || any("graphql")
-                || (verdict.is_some() && (any("git/") || any("contents/")))
+            any("graphql")
+                || (check_gh(&words, false) == Some("merge_bypass") && !gh_only_reads(&words))
+                || (gh_api_writes(&words) && (any("git/") || any("contents/")))
         }
         _ => false,
     }
+}
+
+/// 낱말들 안에 `git … push` 꼴이 있는가. 따옴표로 묶인 낱말은 풀어서 보고, 하위 명령 자리는 따지지 않는다.
+fn mentions_git_push(argv: &[String]) -> bool {
+    let mut git = false;
+    for word in argv {
+        let plain: String = word
+            .chars()
+            .filter(|c| !matches!(c, '\'' | '"' | '\\'))
+            .collect();
+        for t in plain.split(|c: char| !(c.is_alphanumeric() || "-_./".contains(c))) {
+            let t = base(t);
+            if (git && is_push_word(&t)) || t.strip_prefix("git-").is_some_and(is_push_word) {
+                return true;
+            }
+            git |= t == "git";
+        }
+    }
+    false
 }
 
 /// 머지·push 를 직접 하는 조각인가. 감싸는 프로그램 뒤에 놓인 것도 본다.
@@ -319,14 +432,30 @@ fn longest_for(argv: &[String]) -> Longest {
         return Longest::OnceOrTurn;
     }
     let rest = &argv[1..];
-    // 설정을 줄에서 바꾸는 git 은 하위 명령의 뜻을 믿을 수 없다.
-    if prog == "git"
-        && rest
-            .iter()
-            .any(|a| a == "-c" || a.starts_with("--config-env"))
-    {
+    // 첫 낱말이 git 이면 그 자신의 push 는 위에서 하위 명령 자리로 갈랐다 — 여기서는 뒤 낱말만 본다.
+    if mentions_git_push(if prog == "git" { rest } else { argv }) {
         return Longest::OnceOrTurn;
     }
+    let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let run_sub = match prog {
+        "git" => {
+            // 설정을 줄에서 바꾸는 git 은 하위 명령의 뜻을 믿을 수 없다.
+            let Some(at) = git_subcommand(&words) else {
+                return Longest::OnceOrTurn;
+            };
+            if rest.iter().any(|a| sets_git_config(a)) {
+                return Longest::OnceOrTurn;
+            }
+            Some(words[at])
+        }
+        "gh" => {
+            if gh_subcommand(&words).0.is_none() || gh_api_writes(&words) {
+                return Longest::OnceOrTurn;
+            }
+            None
+        }
+        _ => subcommand_of(&words),
+    };
     // 실행 직전에 새 코드를 받아 오는 꼴.
     let fetches = match prog {
         "go" => rest.iter().any(|a| a.contains('@')),
@@ -340,7 +469,12 @@ fn longest_for(argv: &[String]) -> Longest {
     {
         return Longest::SevenDaysExact;
     }
-    if fetches || ONCE_PROGRAMS.contains(&prog) {
+    let unversioned = prog.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if fetches
+        || ONCE_PROGRAMS.contains(&prog)
+        || ONCE_PROGRAMS.contains(&unversioned)
+        || runs_arbitrary(prog, run_sub, &words)
+    {
         return Longest::OnceOrTurn;
     }
     Longest::SevenDays
@@ -559,6 +693,171 @@ mod tests {
         for (line, want) in cases {
             assert_eq!(longest_approval(line, Os::Mac), want, "{line}");
         }
+    }
+
+    fn assert_longest(cases: &[(&str, Longest)]) {
+        for (line, want) in cases {
+            assert_eq!(longest_approval(line, Os::Mac), *want, "{line}");
+        }
+    }
+
+    #[test]
+    fn gh_api_쓰기는_1회_이번_턴까지만() {
+        assert_longest(&[
+            (
+                "gh api -X POST repos/o/r/issues/1/comments -f body=x",
+                Longest::OnceOrTurn,
+            ),
+            (
+                "gh api --method=DELETE repos/o/r/labels/x",
+                Longest::OnceOrTurn,
+            ),
+            ("gh api repos/o/r/issues -f title=x", Longest::OnceOrTurn),
+            (
+                "gh api repos/o/r/issues --input a.json",
+                Longest::OnceOrTurn,
+            ),
+            (
+                "gh api -X PUT repos/o/r/contents/a.txt -f message=x",
+                Longest::WrapperOnly,
+            ),
+            (
+                "gh api -X DELETE repos/o/r/git/refs/heads/x",
+                Longest::WrapperOnly,
+            ),
+            ("gh api repos/o/r/issues", Longest::SevenDays),
+            ("gh api -i repos/o/r/contents/a.txt", Longest::SevenDays),
+            ("gh api repos/o/r/issues -q .title", Longest::SevenDays),
+        ]);
+    }
+
+    #[test]
+    fn 머지와_push_는_하위_명령_자리로_가른다() {
+        assert_longest(&[
+            ("git stash push", Longest::SevenDays),
+            ("git -C /w stash push -m x", Longest::SevenDays),
+            ("git --no-pager log --grep push", Longest::SevenDays),
+            ("git log --grep push", Longest::SevenDays),
+            ("git checkout push", Longest::SevenDays),
+            ("gh pr list --search merge", Longest::SevenDays),
+            ("gh pr -R o/r view merge-fix", Longest::SevenDays),
+            ("gh search prs merge", Longest::SevenDays),
+            ("git --no-pager push", Longest::WrapperOnly),
+            ("git -P push", Longest::WrapperOnly),
+            ("git -C dir push", Longest::WrapperOnly),
+            ("git -c k=v push", Longest::WrapperOnly),
+            ("git --git-dir=/w/.git push", Longest::WrapperOnly),
+            (
+                "git --git-dir /w/.git --work-tree /w push",
+                Longest::WrapperOnly,
+            ),
+            ("git send-pack", Longest::WrapperOnly),
+            ("git -C stash push", Longest::WrapperOnly),
+            ("git --unknown stash push", Longest::WrapperOnly),
+            ("git --unknown push", Longest::WrapperOnly),
+            ("git -c k=v stash push", Longest::WrapperOnly),
+            ("git subtree push --prefix=x origin y", Longest::WrapperOnly),
+            ("git lfs push origin x", Longest::WrapperOnly),
+            ("git submodule foreach git push", Longest::WrapperOnly),
+            ("git config alias.p push", Longest::WrapperOnly),
+            ("git x push", Longest::WrapperOnly),
+            ("git grep -Ogit push", Longest::WrapperOnly),
+            ("gh pr -R o/r merge 1", Longest::WrapperOnly),
+            ("gh pr --unknown list merge", Longest::WrapperOnly),
+            ("gh -R o/r pr merge 1", Longest::WrapperOnly),
+            ("gh pr comment 1 --body merge", Longest::WrapperOnly),
+            ("gh workflow run merge.yml", Longest::WrapperOnly),
+            ("env git push", Longest::WrapperOnly),
+            ("sudo -u x git push", Longest::WrapperOnly),
+            ("xargs -n 1 git push", Longest::WrapperOnly),
+            ("noglob git push", Longest::WrapperOnly),
+            ("nocorrect git push", Longest::WrapperOnly),
+            ("coproc git push", Longest::WrapperOnly),
+            ("- git push", Longest::WrapperOnly),
+            ("env git stash push", Longest::OnceOrTurn),
+            ("noglob git stash push", Longest::OnceOrTurn),
+            ("noglob make test", Longest::OnceOrTurn),
+            ("git -c alias.p=push p", Longest::OnceOrTurn),
+            ("ssh h git push", Longest::OnceOrTurn),
+            ("ssh h \"git push\"", Longest::OnceOrTurn),
+            ("parallel git push ::: a", Longest::OnceOrTurn),
+            ("tmux new -d \"git push\"", Longest::OnceOrTurn),
+            ("docker run img git push", Longest::OnceOrTurn),
+            (
+                "docker run img /usr/bin/git -C /w push",
+                Longest::OnceOrTurn,
+            ),
+            (
+                "docker run img git --no-pager send-pack x",
+                Longest::OnceOrTurn,
+            ),
+            ("docker run img git stash push", Longest::OnceOrTurn),
+            ("kubectl exec p -- git push", Longest::OnceOrTurn),
+            (
+                "kubectl exec p -- sh -c \"cd /w; git push\"",
+                Longest::OnceOrTurn,
+            ),
+            ("foo git push", Longest::OnceOrTurn),
+            ("make git push", Longest::OnceOrTurn),
+            ("git rebase -x \"git push\" main", Longest::OnceOrTurn),
+            ("git-push origin x", Longest::OnceOrTurn),
+            ("kubectl exec p -- git status", Longest::SevenDays),
+            ("docker push r/x", Longest::SevenDays),
+        ]);
+    }
+
+    #[test]
+    fn 설정이나_실행_경로를_바꾸는_git_은_7일을_두지_않는다() {
+        assert_longest(&[
+            ("git -c push.default=upstream push", Longest::WrapperOnly),
+            (
+                "git -c push.default=upstream push origin x",
+                Longest::WrapperOnly,
+            ),
+            ("git -c push.default=upstream status", Longest::OnceOrTurn),
+            (
+                "git --config-env=push.default=X status",
+                Longest::OnceOrTurn,
+            ),
+            ("git --exec-path=/w status", Longest::OnceOrTurn),
+            ("git --exec-path=/w push", Longest::WrapperOnly),
+            ("git --exec-path=/w stash push", Longest::WrapperOnly),
+            ("git --exec-path /w status", Longest::OnceOrTurn),
+            ("git --unknown status", Longest::OnceOrTurn),
+            ("git", Longest::OnceOrTurn),
+            ("git --no-pager config k v", Longest::OnceOrTurn),
+            ("git -C /w --no-pager status", Longest::SevenDays),
+        ]);
+    }
+
+    #[test]
+    fn 코드를_실행하는_프로그램은_7일_목록만_7일이다() {
+        assert_longest(&[
+            ("java -jar a.jar", Longest::OnceOrTurn),
+            ("dotnet run", Longest::OnceOrTurn),
+            ("swift run", Longest::OnceOrTurn),
+            ("sbt test", Longest::OnceOrTurn),
+            ("ant build", Longest::OnceOrTurn),
+            ("pypy x.py", Longest::OnceOrTurn),
+            ("pypy3 x.py", Longest::OnceOrTurn),
+            ("pypy3.10 x.py", Longest::OnceOrTurn),
+            ("pip3 install x", Longest::OnceOrTurn),
+            ("pip3.12 install x", Longest::OnceOrTurn),
+            ("awk 1 a.txt", Longest::OnceOrTurn),
+            ("ssh h ls", Longest::OnceOrTurn),
+            ("parallel ls", Longest::OnceOrTurn),
+            ("tmux ls", Longest::OnceOrTurn),
+            ("rsync a b", Longest::OnceOrTurn),
+            ("tar xf a.tar", Longest::OnceOrTurn),
+            ("find . -name x", Longest::OnceOrTurn),
+            ("git config k v", Longest::OnceOrTurn),
+            ("cargo -q test", Longest::OnceOrTurn),
+            ("make test", Longest::SevenDaysExact),
+            ("just build", Longest::SevenDaysExact),
+            ("npm run build", Longest::SevenDaysExact),
+            ("go test ./...", Longest::SevenDaysExact),
+            ("cargo build", Longest::SevenDaysExact),
+        ]);
     }
 
     #[test]

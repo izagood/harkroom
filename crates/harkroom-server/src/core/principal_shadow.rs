@@ -1,13 +1,19 @@
-//! 시킨 사람(principal) 잇기 그림자 — 임대와 에이전트 글에 **새 값을 옆 칸에 적기만** 한다(마이그레이션 265). 읽는 판정은 없다.
+//! 시킨 사람(principal) 잇기 — 임대와 에이전트 글에 새 값을 옆 칸에 적고(마이그레이션 265·276), 스위치가 켜진 갈래는 임대의 값으로 쓴다.
 //!
-//! - 지금 값(`principal_account_id`)과 그것을 정하는 골든 `turn_lease_cause` 는 건드리지 않는다. 이 모듈은 임대 발급 뒤에 같은
-//!   원인 글을 한 번 더 읽어 새 값을 계산하고, 임대의 그림자 칸에 적고, 지금 값과 다른지를 돌려준다(측정 한 줄).
-//! - 새 값이 지금 값과 갈리는 갈래는 넷이다. 그 밖(사람이 직접 부름·에이전트의 부름·그림 버튼·자동 진행)은 지금 값 그대로(`same`).
-//!   - `ask` — 내가 세운 카드의 답으로 깬 턴: 카드를 세운 턴의 값(카드 글에 적힌 값).
+//! - 새 값은 임대를 넣기 **앞**에 한 번만 계산한다([`decide`]). 옆 칸에 적는 값과 스위치가 켜졌을 때 임대에 쓰는 값이 같은 계산이다
+//!   ([`effective`]). 스위치가 꺼져 있으면 임대의 값은 골든 `turn_lease_cause` 가 정한 지금 값 그대로다.
+//! - 스위치 [`PRINCIPAL_ASK`](super::switches::PRINCIPAL_ASK) 는 `ask` 갈래만 바꾼다. 나머지 갈래는 켜도 지금 값이다.
+//! - 켜져 있는데 계산이 실패하면 값을 비운다(모름) — 지금 값으로 떨어지지 않는다.
+//! - 새 값이 지금 값과 갈리는 갈래는 다섯이다. 그 밖(사람이 직접 부름·그림 버튼·자동 진행)은 지금 값 그대로(`same`).
+//!   - `ask` — 내가 세운 카드의 답으로 깬 턴: 카드를 세운 턴의 값(카드 글에 적힌 값). 누가 어떻게 답했는지(대신 답·일괄 답·답 없이
+//!     닫힘)는 보지 않는다 — 답한 사람을 근거로 삼는 판정은 카드의 답 칸을 따로 읽는다. 서버가 세운 멈춤 카드는 쓴 턴이 없어서 그
+//!     카드가 가리키는 내 열린 작업의 목적 글에서 읽는다.
 //!   - `wake` — 내가 건 예약 줄로 깬 턴: 예약을 건 턴의 값(예약 줄에 적힌 값).
 //!   - `loop` — 목적 다시 알림 줄로 깬 턴: 그 줄이 가리키는 내 작업의 목적 글에서 읽는다.
 //!   - `followup` — 넘긴 일의 보고로 깬 턴: 같은 스레드에서 내가 맡은 열린 작업의 목적 글에서 읽는다.
-//! - 글에 적힌 값은 그림자 칸이 먼저고, 없으면(이 판 전의 글) 지금 칸이다. 목적 글이 사람 글이면 그 사람이다.
+//!   - `call` — 에이전트가 쓴 글로 깬 턴(위 갈래가 아닐 때): 그 글을 쓴 턴의 값(글에 적힌 값).
+//! - 글에 적힌 값은 계산 표지(`shadow_principal_branch`)가 있으면 그림자 칸 그대로다(비었으면 모름). 표지가 없는 글(이 판 전의 글)만
+//!   그림자 칸, 없으면 지금 칸을 읽는다([`noted_value`]). 목적 글이 사람 글이면 그 사람이다.
 //! - 새 값도 지금 값처럼 살아 있는 사람 계정일 때만 남는다.
 //! - 꺼짐: 기동 때 [`SHADOW_PRIVILEGES`] 가 다 있어야 켠다([`enable`]). 칸이 없는 DB·권한이 모자란 역할이면 아무 문장도 돌지 않는다.
 //!   켜져 있어도 문장마다 savepoint 로 감싸 실패가 임대 발급·글 쓰기로 번지지 않는다(로그 한 줄).
@@ -22,6 +28,8 @@ pub const SHADOW_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.shadow_principal_branch", "UPDATE"),
     ("message.shadow_principal_id", "SELECT"),
     ("message.shadow_principal_id", "UPDATE"),
+    ("message.shadow_principal_branch", "SELECT"),
+    ("message.shadow_principal_branch", "UPDATE"),
     ("secret_turn_lease", "SELECT"),
     ("message", "SELECT"),
     ("account", "SELECT"),
@@ -30,7 +38,7 @@ pub const SHADOW_PRIVILEGES: &[(&str, &str)] = &[
 ];
 
 /// 갈래 이름 — 임대의 `shadow_principal_branch` 와 측정 줄의 `detail.branch`.
-pub const BRANCHES: &[&str] = &["same", "ask", "wake", "loop", "followup"];
+pub const BRANCHES: &[&str] = &["same", "ask", "wake", "loop", "followup", "call"];
 
 static READY: AtomicBool = AtomicBool::new(false);
 
@@ -44,30 +52,51 @@ pub fn ready() -> bool {
     READY.load(Ordering::Relaxed)
 }
 
+/// 글 `t` 에 적힌 값 — 계산 표지가 있으면 그 값 그대로(빈 값은 모름), 없으면 옛 글이라 지금 칸까지 본다.
+fn noted_value(t: &str) -> String {
+    format!(
+        "(case when {t}.shadow_principal_branch is not null then {t}.shadow_principal_id \
+               else coalesce({t}.shadow_principal_id, {t}.principal_account_id) end)"
+    )
+}
+
 /// 목적 글 `os`(작성자 `oa`)에서 읽는 값 — 사람이 직접 쓴 글이면 그 사람, 에이전트 글이면 글에 적힌 값.
-const SOURCE_VALUE: &str = "case when oa.kind = 'human' and os.kind = 'user' and not (os.meta ? 'automation') then os.author_id \
-          when oa.kind = 'agent' then coalesce(os.shadow_principal_id, os.principal_account_id) end";
+fn source_value() -> String {
+    format!(
+        "case when oa.kind = 'human' and os.kind = 'user' and not (os.meta ? 'automation') then os.author_id \
+          when oa.kind = 'agent' then {} end",
+        noted_value("os")
+    )
+}
 
 /// 에이전트 `$1`·원인 글 `$2` 의 갈래와 새 값. 갈래가 null 이면 지금 값 그대로인 갈래다(`same`).
 ///
-/// 갈래를 고르는 순서는 지금 값을 정하는 문장과 같다: 그림 버튼 → 예약·후속 보고 깨움 → 자동 진행 → 내 카드 → 나머지.
+/// 갈래를 고르는 순서는 지금 값을 정하는 문장과 같다: 그림 버튼 → 예약·후속 보고 깨움 → 자동 진행 → 내 카드 → 에이전트 글 → 나머지.
 pub fn shadow_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(build_shadow_sql)
 }
 
 fn build_shadow_sql() -> String {
+    let source = source_value();
+    let noted = noted_value("b");
     format!(
         "select b.branch, \
            (select h.id::text from account h \
              where h.kind = 'human' and h.deleted_at is null and h.disabled_at is null and h.id = (case b.branch \
-               when 'ask' then coalesce(b.shadow_principal_id, b.principal_account_id) \
-               when 'wake' then coalesce(b.shadow_principal_id, b.principal_account_id) \
-               when 'loop' then (select {SOURCE_VALUE} \
+               when 'ask' then (case when b.stall_work is null then {noted} else (select {source} \
+                    from work k join message os on os.id = k.source_message_id join account oa on oa.id = os.author_id \
+                   where k.assignee_account_id = $1::uuid and k.closed_at is null and os.deleted_at is null \
+                     and k.id::text = b.stall_work and k.channel_id = b.channel_id and k.thread_root_id = b.root_id \
+                     and os.channel_id = b.channel_id and coalesce(os.thread_root_id, os.id) = k.thread_root_id \
+                   limit 1) end) \
+               when 'wake' then {noted} \
+               when 'call' then {noted} \
+               when 'loop' then (select {source} \
                     from work k join message os on os.id = k.source_message_id join account oa on oa.id = os.author_id \
                    where k.assignee_account_id = $1::uuid and os.deleted_at is null and k.id::text = b.loop_work \
                    limit 1) \
-               when 'followup' then (select {SOURCE_VALUE} \
+               when 'followup' then (select {source} \
                     from work k join message os on os.id = k.source_message_id join account oa on oa.id = os.author_id \
                    where k.assignee_account_id = $1::uuid and k.closed_at is null and os.deleted_at is null \
                      and k.channel_id = b.channel_id and k.thread_root_id = b.root_id \
@@ -75,7 +104,8 @@ fn build_shadow_sql() -> String {
                    order by k.created_at desc limit 1) \
                end)) as id \
          from (select m.channel_id, coalesce(m.thread_root_id, m.id) as root_id, \
-                      m.shadow_principal_id, m.principal_account_id, \
+                      m.shadow_principal_id, m.shadow_principal_branch, m.principal_account_id, \
+                      m.meta->'loopStall'->>'workId' as stall_work, \
                       m.meta->'wake'->'loop'->>'workId' as loop_work, \
                       (case \
                          when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then null \
@@ -87,6 +117,7 @@ fn build_shadow_sql() -> String {
                                       when m.meta->'wake' ? 'loop' then 'loop' else 'wake' end) \
                          when m.kind = 'system' and m.meta ? 'planAuto' then null \
                          when m.meta ? 'ask' and m.author_id = $1::uuid then 'ask' \
+                         when exists (select 1 from account ca where ca.id = m.author_id and ca.kind = 'agent') then 'call' \
                          else null end) as branch \
                  from message m where m.id = $2::uuid and m.deleted_at is null) b"
     )
@@ -96,26 +127,73 @@ fn build_shadow_sql() -> String {
 pub const LEASE_STAMP_SQL: &str = "update secret_turn_lease set shadow_principal_id = $2::uuid, shadow_principal_branch = $3 \
       where id = $1::uuid";
 
-/// 에이전트 `$2` 가 원인 `$3` 으로 받은 살아 있는(`$4` 시각) 임대의 새 값을 글 `$1` 에 옮겨 적는다. 계산하지 않은 임대·빈 값은 0줄.
-pub const POST_STAMP_SQL: &str = "update message m set shadow_principal_id = x.id \
-       from (select l.shadow_principal_id as id from secret_turn_lease l \
+/// 에이전트 `$2` 가 원인 `$3` 으로 받은 살아 있는(`$4` 시각) 임대의 새 값과 갈래를 글 `$1` 에 옮겨 적는다. 계산하지 않은 임대는 0줄이고,
+/// 계산했는데 빈 값이면 갈래만 적힌다.
+pub const POST_STAMP_SQL: &str = "update message m set shadow_principal_id = x.id, shadow_principal_branch = x.branch \
+       from (select l.shadow_principal_id as id, l.shadow_principal_branch as branch from secret_turn_lease l \
               where l.agent_id = $2::uuid and l.cause_message_id = $3::uuid and l.ended_at is null \
                 and l.expires_at > $4::timestamptz and l.shadow_principal_branch is not null \
               order by l.created_at desc limit 1) x \
-      where m.id = $1::uuid and x.id is not null";
+      where m.id = $1::uuid";
 
-/// 그림자 칸이 찬 임대 가운데 지금 값과 다른 줄 수 — 갈래별. `$1` 시각 뒤에 낸 임대만.
+/// 그림자 칸이 찬 임대 가운데 임대의 값과 다른 줄 수 — 갈래별. `$1` 시각 뒤에 낸 임대만. 스위치가 켜진 갈래는 두 칸이 같아서 0 이다 —
+/// 켠 뒤에 골든의 값과 갈린 수는 측정 줄(`principal.shadow`)의 `differs` 로 센다.
 pub const COUNT_SQL: &str = "select shadow_principal_branch as branch, count(*)::int8 as leases, \
             count(*) filter (where shadow_principal_id is distinct from principal_account_id)::int8 as differ \
        from secret_turn_lease \
       where shadow_principal_branch is not null and created_at > $1::timestamptz \
       group by 1 order by 1";
 
-/// 임대 하나의 결과 — 측정 줄에 싣는다.
+/// 임대 하나의 계산 — 갈래와 새 값.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Noted {
+pub struct Decision {
     pub branch: &'static str,
-    pub differs: bool,
+    pub value: Option<String>,
+}
+
+/// [`decide`] 의 결말.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decided {
+    /// 꺼져 있다(칸·권한 없음) — 지금 값 그대로다.
+    Off,
+    /// 켜져 있는데 못 읽었다.
+    Failed,
+    Known(Decision),
+}
+
+/// 어느 갈래의 새 값을 임대에 쓰나(스위치).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Apply {
+    pub ask: bool,
+}
+
+impl Apply {
+    /// 이 에이전트의 임대에 켜진 것. 시험 범위는 임대를 받는 에이전트 계정이다.
+    pub fn for_agent(agent_id: &str) -> Apply {
+        Apply {
+            ask: super::switches::read_for(&super::switches::PRINCIPAL_ASK, Some(agent_id)) == "on",
+        }
+    }
+
+    fn any(self) -> bool {
+        self.ask
+    }
+
+    fn covers(self, branch: &str) -> bool {
+        match branch {
+            "ask" => self.ask,
+            _ => false,
+        }
+    }
+}
+
+/// 임대에 적을 값(순수) — 켜진 갈래면 새 값(빈 값 포함), 아니면 지금 값. 켜진 것이 있는데 계산을 못 했으면 비운다.
+pub fn effective(decided: &Decided, apply: Apply, current: Option<&str>) -> Option<String> {
+    match decided {
+        Decided::Known(d) if apply.covers(d.branch) => d.value.clone(),
+        Decided::Failed if apply.any() => None,
+        _ => current.map(str::to_owned),
+    }
 }
 
 /// 갈래 글자와 계산한 값, 지금 값 → (적을 갈래, 적을 값)(순수). 갈래가 없거나 모르는 글자면 지금 값 그대로(`same`)다 —
@@ -135,50 +213,71 @@ pub fn resolve(
     }
 }
 
-/// 갓 낸 임대 `lease_id` 에 새 값을 계산해 적는다. `current` 는 그 임대에 적힌 지금 값. 꺼져 있거나 실패하면 `None`.
-pub async fn stamp_lease(
+/// 원인 글로 깰 턴의 갈래와 새 값을 읽는다 — 임대를 넣기 앞에 한 번. `current` 는 지금 문장이 정한 값이다. 읽기만 하고, 실패는 저장점
+/// 안에 가둔다.
+pub async fn decide(
     conn: &mut PgConnection,
-    lease_id: &str,
     agent_id: &str,
     cause_message_id: &str,
     current: Option<&str>,
-) -> Option<Noted> {
+) -> Decided {
     use sqlx::Connection;
     if !ready() {
-        return None;
+        return Decided::Off;
     }
     let Ok(mut sp) = conn.begin().await else {
-        eprintln!("principal shadow: lease skipped (savepoint)");
-        return None;
+        eprintln!("principal shadow: read skipped (savepoint)");
+        return Decided::Failed;
     };
-    let run = async {
-        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(shadow_sql())
-            .bind(agent_id)
-            .bind(cause_message_id)
-            .fetch_optional(&mut *sp)
-            .await?;
-        let Some((branch, computed)) = row else {
-            return Ok::<_, sqlx::Error>(None);
-        };
-        let (branch, value) = resolve(branch.as_deref(), computed, current);
-        sqlx::query(LEASE_STAMP_SQL)
-            .bind(lease_id)
-            .bind(value.as_deref())
-            .bind(branch)
-            .execute(&mut *sp)
-            .await?;
-        Ok(Some(Noted {
-            branch,
-            differs: value.as_deref() != current,
-        }))
-    };
-    match run.await {
-        Ok(noted) => {
+    let row = sqlx::query_as::<_, (Option<String>, Option<String>)>(shadow_sql())
+        .bind(agent_id)
+        .bind(cause_message_id)
+        .fetch_optional(&mut *sp)
+        .await;
+    match row {
+        Ok(Some((branch, computed))) => {
             if sp.commit().await.is_err() {
-                eprintln!("principal shadow: lease skipped (release)");
-                return None;
+                eprintln!("principal shadow: read skipped (release)");
+                return Decided::Failed;
             }
-            noted
+            let (branch, value) = resolve(branch.as_deref(), computed, current);
+            Decided::Known(Decision { branch, value })
+        }
+        Ok(None) => {
+            let _ = sp.rollback().await;
+            Decided::Failed
+        }
+        Err(e) => {
+            eprintln!(
+                "principal shadow: read skipped ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            );
+            let _ = sp.rollback().await;
+            Decided::Failed
+        }
+    }
+}
+
+/// 갓 낸 임대 `lease_id` 의 그림자 칸에 [`decide`] 의 값을 적는다. 적었으면 `true`. 실패해도 임대는 나간다(저장점).
+pub async fn stamp_lease(conn: &mut PgConnection, lease_id: &str, d: &Decision) -> bool {
+    use sqlx::Connection;
+    let Ok(mut sp) = conn.begin().await else {
+        eprintln!("principal shadow: lease skipped (savepoint)");
+        return false;
+    };
+    let r = sqlx::query(LEASE_STAMP_SQL)
+        .bind(lease_id)
+        .bind(d.value.as_deref())
+        .bind(d.branch)
+        .execute(&mut *sp)
+        .await;
+    match r {
+        Ok(_) => {
+            let ok = sp.commit().await.is_ok();
+            if !ok {
+                eprintln!("principal shadow: lease skipped (release)");
+            }
+            ok
         }
         Err(e) => {
             eprintln!(
@@ -186,7 +285,7 @@ pub async fn stamp_lease(
                 e.as_database_error().map_or("io", |_| "db")
             );
             let _ = sp.rollback().await;
-            None
+            false
         }
     }
 }
@@ -254,7 +353,7 @@ mod tests {
 
     #[test]
     fn carried_branches_take_the_computed_value_even_when_empty() {
-        for b in ["ask", "wake", "loop", "followup"] {
+        for b in ["ask", "wake", "loop", "followup", "call"] {
             assert_eq!(
                 resolve(Some(b), Some("x".into()), Some("a")),
                 (b, Some("x".into()))
@@ -301,12 +400,107 @@ mod tests {
         assert!(POST_STAMP_SQL.contains("l.shadow_principal_branch is not null"));
     }
 
+    /// 계산한 글은 그 값 그대로 읽는다 — 비었으면 모름이고 지금 칸으로 떨어지지 않는다. 글에서 읽는 자리는 모두 같은 식이다.
+    #[test]
+    fn a_computed_empty_value_never_falls_back_to_the_current_column() {
+        let read = shadow_sql();
+        for t in ["b", "os"] {
+            assert!(read.contains(&noted_value(t)), "{t}");
+        }
+        let mut rest = read.to_owned();
+        for t in ["b", "os"] {
+            rest = rest.replace(&noted_value(t), "");
+        }
+        assert!(!rest.contains("coalesce(b.shadow") && !rest.contains("coalesce(os.shadow"));
+        assert!(!rest.contains("os.principal_"));
+        // 옮겨 적기는 빈 값도 갈래와 함께 적는다.
+        assert!(POST_STAMP_SQL.contains("shadow_principal_branch = x.branch"));
+        assert!(!POST_STAMP_SQL.contains("x.id is not null"));
+    }
+
+    /// 갈래를 고르는 순서가 지금 값을 정하는 골든과 같다 — 한쪽만 바뀌면 여기서 깨진다.
+    #[test]
+    fn branches_are_picked_in_the_same_order_as_the_current_statement() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../golden/sql_fragments.json")).unwrap();
+        let golden = v["turn_lease_cause"].as_str().unwrap();
+        let golden = &golden[golden.find("(case\n").expect("principal case")
+            ..golden.find("as \"principalId\"").expect("principal end")];
+        let order = |sql: &str, marks: &[&str]| {
+            let mut last = 0;
+            for m in marks {
+                let at = sql[last..].find(m).unwrap_or_else(|| panic!("{m}")) + last;
+                last = at + m.len();
+            }
+        };
+        order(
+            golden,
+            &[
+                "when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck']",
+                "iw.reason in ('wake', 'delegation_followup')) then null",
+                "when m.kind = 'system' and m.meta ? 'planAuto'",
+                "when m.meta ? 'ask' and m.author_id = i.account_id",
+                "when a.kind = 'human' and m.kind = 'user'",
+                "when a.kind = 'agent' then m.principal_account_id",
+                "else null end)",
+            ],
+        );
+        assert_eq!(golden.matches("\n  when ").count(), 6);
+        let read = shadow_sql();
+        let read = &read[read.find("(case when m.kind").expect("branch case")..];
+        order(
+            read,
+            &[
+                "when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then null",
+                "fw.reason = 'delegation_followup') then 'followup'",
+                "lw.reason = 'wake')",
+                "when m.kind = 'system' and m.meta ? 'planAuto' then null",
+                "when m.meta ? 'ask' and m.author_id = $1::uuid then 'ask'",
+                "ca.kind = 'agent') then 'call'",
+                "else null end) as branch",
+            ],
+        );
+    }
+
+    /// 스위치가 켜진 갈래만 새 값을 쓴다. 비었으면 빈 채로 쓰고, 못 읽었으면 비운다.
+    #[test]
+    fn only_switched_branches_use_the_new_value() {
+        let known = |branch, value: Option<&str>| {
+            Decided::Known(Decision {
+                branch,
+                value: value.map(str::to_owned),
+            })
+        };
+        let (off, ask) = (Apply::default(), Apply { ask: true });
+        let now = Some("now");
+        assert_eq!(
+            effective(&known("ask", Some("new")), off, now).as_deref(),
+            now
+        );
+        assert_eq!(
+            effective(&known("ask", Some("new")), ask, now).as_deref(),
+            Some("new")
+        );
+        assert_eq!(effective(&known("ask", None), ask, now), None);
+        for b in ["same", "wake", "loop", "followup", "call"] {
+            assert_eq!(
+                effective(&known(b, Some("new")), ask, now).as_deref(),
+                now,
+                "{b}"
+            );
+        }
+        assert_eq!(effective(&Decided::Failed, ask, now), None);
+        assert_eq!(effective(&Decided::Failed, off, now).as_deref(), now);
+        assert_eq!(effective(&Decided::Off, ask, now).as_deref(), now);
+    }
+
     #[test]
     fn off_until_enabled_privileges_cover_both_tables() {
         for t in [
             "secret_turn_lease.shadow_principal_id",
             "secret_turn_lease.shadow_principal_branch",
             "message.shadow_principal_id",
+            "message.shadow_principal_branch",
         ] {
             assert!(SHADOW_PRIVILEGES.contains(&(t, "UPDATE")), "{t}");
         }

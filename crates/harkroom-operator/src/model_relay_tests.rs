@@ -5,6 +5,16 @@ use std::sync::mpsc;
 const REAL_A: &str = "sk-fake-real-key-AAAA";
 const REAL_B: &str = "sk-fake-real-key-BBBB";
 
+/// 요청 하나를 본문까지 읽는다(가짜 서버용).
+fn read_whole(c: &mut TcpStream) -> Option<Request> {
+    let until = Instant::now() + Duration::from_secs(5);
+    let (req, early) = read_head(c, until)?;
+    if let BodyLen::Is(n) = req.body_len() {
+        read_body(c, &req, early, n, until)?;
+    }
+    Some(req)
+}
+
 /// 가짜 모델 서버 — 받은 요청 머리를 통째로 채널에 넣고, SSE 두 조각을 사이를 두고 흘린다.
 fn fake_upstream() -> (u16, mpsc::Receiver<String>) {
     let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -15,7 +25,7 @@ fn fake_upstream() -> (u16, mpsc::Receiver<String>) {
             let Ok(mut c) = c else { return };
             let tx = tx.clone();
             std::thread::spawn(move || {
-                let Some(req) = read_request(&mut c) else {
+                let Some(req) = read_whole(&mut c) else {
                     return;
                 };
                 let head = req
@@ -78,9 +88,9 @@ fn off_by_default_opens_nothing() {
     // 이 시험 프로세스는 환경 값을 켜지 않았다 — 띄우기를 불러도 중계는 없다.
     if std::env::var(ENV_SWITCH).is_err() {
         start_process_if_enabled();
-        assert!(process().is_none());
+        assert!(process().is_off());
         // 꺼져 있을 때 지우기는 아무 일도 하지 않는다.
-        revoke_leases(&["l1".to_string()]);
+        process().revoke_leases(&["l1".to_string()]);
     }
 }
 
@@ -404,4 +414,285 @@ fn usage_scan_reads_both_shapes() {
     let mut s = UsageScan::default();
     s.feed(b"data: [DONE]\n\nnot json\n");
     assert_eq!(s.finish(), (0, 0));
+}
+
+#[test]
+fn failing_to_open_the_port_is_not_the_same_as_off() {
+    let fail = || Err(std::io::Error::from(std::io::ErrorKind::AddrInUse));
+    assert!(mode_from(false, || panic!("꺼짐이면 열지 않는다")).is_off());
+    let failed = mode_from(true, fail);
+    assert!(matches!(failed, RelayMode::Failed));
+    // 값이 든 답은 닫히고, 값이 없는 답은 그대로다.
+    let run = |mode: &RelayMode, status: u16, text: &str| {
+        relay_answer(
+            mode,
+            &std::cell::Cell::new(false),
+            "l",
+            (status, text.to_string()),
+            &|_| Some("https://api.example".into()),
+            &|| true,
+        )
+    };
+    let text = r#"{"secret":{"id":"s1"},"valueBase64":"c2stZmFrZQ=="}"#;
+    assert_eq!(run(&failed, 200, text), (502, SWAP_FAILED_BODY.to_string()));
+    let none = r#"{"kind":"none"}"#;
+    assert_eq!(run(&failed, 200, none), (200, none.to_string()));
+    assert_eq!(run(&RelayMode::Off, 200, text), (200, text.to_string()));
+}
+
+fn quick() -> Limits {
+    Limits {
+        head: Duration::from_millis(400),
+        body: Duration::from_millis(400),
+    }
+}
+
+fn send(port: u16, text: &str) -> TcpStream {
+    let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c.write_all(text.as_bytes()).unwrap();
+    c
+}
+
+fn status_line(c: &mut TcpStream) -> String {
+    let mut buf = [0u8; 12];
+    match c.read_exact(&mut buf) {
+        Ok(()) => String::from_utf8_lossy(&buf).into_owned(),
+        Err(e) => format!("{:?}", e.kind()),
+    }
+}
+
+#[test]
+fn refusals_do_not_wait_for_the_body() {
+    let relay = ModelRelay::start().unwrap();
+    let p = relay.port();
+    let a = relay
+        .issue("l", "https://api.example", REAL_A.into())
+        .unwrap();
+    let head = |method: &str, path: &str, key: &str| {
+        format!(
+            "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1:{p}\r\n{}\r\ncontent-length: 1000000\r\n\r\n",
+            bearer(key)
+        )
+    };
+    // 본문을 한 글자도 보내지 않아도 곧바로 거절 답이 온다.
+    for (text, want) in [
+        (head("POST", "/v1/messages", "hkr_x"), "HTTP/1.1 401"),
+        (head("POST", "/v1/files", &a.key), "HTTP/1.1 404"),
+        (head("GET", "/v1/messages", &a.key), "HTTP/1.1 405"),
+    ] {
+        let started = Instant::now();
+        assert_eq!(status_line(&mut send(p, &text)), want);
+        assert!(started.elapsed() < Duration::from_secs(2), "{want}");
+    }
+    // 본문을 다 보내는 쪽도 거절 답을 읽는다.
+    let mut c = send(p, &head("POST", "/v1/messages", "hkr_x"));
+    c.write_all(&vec![b'a'; 1_000_000]).unwrap();
+    assert_eq!(status_line(&mut c), "HTTP/1.1 401");
+    relay.shutdown();
+}
+
+#[test]
+fn slow_requests_hit_a_total_deadline() {
+    let relay = ModelRelay::start_with(quick(), None).unwrap();
+    let p = relay.port();
+    let a = relay
+        .issue("l", "https://api.example", REAL_A.into())
+        .unwrap();
+    let head = format!(
+        "POST /v1/messages HTTP/1.1\r\nhost: 127.0.0.1:{p}\r\n{}\r\ncontent-length: 1000\r\n\r\n",
+        bearer(&a.key)
+    );
+    // 100ms 마다 한 글자씩 — 읽기 한 번은 늘 짧지만 전체는 한도를 넘는다.
+    for first in ["POST /v1/messages HTTP/1.1\r\nx: ", head.as_str()] {
+        let mut c = send(p, first);
+        let mut w = c.try_clone().unwrap();
+        let drip = std::thread::spawn(move || {
+            for _ in 0..30 {
+                if w.write_all(b"a").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let started = Instant::now();
+        assert_eq!(status_line(&mut c), "HTTP/1.1 400");
+        assert!(started.elapsed() < Duration::from_millis(2000));
+        drop(c);
+        drip.join().unwrap();
+    }
+    relay.shutdown();
+}
+
+#[test]
+fn one_lease_cannot_take_every_connection() {
+    let relay = ModelRelay::start().unwrap();
+    let p = relay.port();
+    let up = "https://api.example";
+    let a = relay.issue("lease-a", up, REAL_A.into()).unwrap();
+    // 같은 임대의 다른 열쇠도 같은 수에 든다.
+    let a2 = relay.issue("lease-a", up, REAL_A.into()).unwrap();
+    let b = relay.issue("lease-b", up, REAL_B.into()).unwrap();
+    let head = |key: &str| {
+        format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: 127.0.0.1:{p}\r\n{}\r\nexpect: 100-continue\r\ncontent-length: 5\r\n\r\n",
+            bearer(key)
+        )
+    };
+    // 자리를 쥔 연결은 100 을 받고 본문을 기다린다.
+    let mut held = Vec::new();
+    for _ in 0..LEASE_CONN_MAX {
+        let mut c = send(p, &head(&a.key));
+        assert_eq!(status_line(&mut c), "HTTP/1.1 100");
+        held.push(c);
+    }
+    let mut over = send(p, &head(&a2.key));
+    assert_eq!(status_line(&mut over), "HTTP/1.1 429");
+    // 거절하는 동안에도 확인한 자리는 제 몫만 쥔다.
+    assert_eq!(relay.conns.load(Ordering::SeqCst), LEASE_CONN_MAX);
+    assert_eq!(status_line(&mut send(p, &head(&b.key))), "HTTP/1.1 100");
+    // 놓으면 다시 받는다.
+    drop(held);
+    let ok = (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        status_line(&mut send(p, &head(&a.key))) == "HTTP/1.1 100"
+    });
+    assert!(ok);
+    relay.shutdown();
+}
+
+/// 받은 첫 줄을 적고 502 로 답하는 가짜 프록시.
+fn fake_proxy() -> (ureq::Proxy, mpsc::Receiver<String>) {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { return };
+            let mut got = Vec::new();
+            let mut buf = [0u8; 8192];
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                match c.read(&mut buf) {
+                    Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&got).into_owned());
+            let _ = c.write_all(b"HTTP/1.1 502 no\r\ncontent-length: 0\r\n\r\n");
+        }
+    });
+    (
+        ureq::Proxy::new(&format!("http://127.0.0.1:{port}")).unwrap(),
+        rx,
+    )
+}
+
+#[test]
+fn a_local_upstream_never_goes_through_a_proxy() {
+    let (up, seen) = fake_upstream();
+    let (proxy, proxied) = fake_proxy();
+    let relay = ModelRelay::start_with(Limits::default(), Some(proxy)).unwrap();
+    let p = relay.port();
+    let a = relay
+        .issue("l", &format!("http://127.0.0.1:{up}"), REAL_A.into())
+        .unwrap();
+    assert_eq!(call(p, "POST", "/v1/messages", &bearer(&a.key)).0, 200);
+    assert!(seen.recv_timeout(Duration::from_secs(5)).is_ok());
+    assert!(proxied.recv_timeout(Duration::from_millis(300)).is_err());
+    // https 위쪽은 프록시를 따르되 터널만 청한다 — 프록시가 보는 글에 키가 없다.
+    let b = relay
+        .issue("l", "https://api.example", REAL_B.into())
+        .unwrap();
+    assert_eq!(call(p, "POST", "/v1/messages", &bearer(&b.key)).0, 502);
+    let got = proxied.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(got.starts_with("CONNECT api.example:443"), "{got}");
+    assert!(!got.contains(REAL_B) && !got.contains(KEY_PREFIX));
+    relay.shutdown();
+}
+
+#[test]
+fn a_cut_upstream_stream_is_not_closed_as_complete() {
+    for head in [
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n",
+        "HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nhello",
+    ] {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let up = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            read_whole(&mut c);
+            c.write_all(head.as_bytes()).unwrap();
+        });
+        let relay = ModelRelay::start().unwrap();
+        let a = relay
+            .issue("l", &format!("http://127.0.0.1:{up}"), REAL_A.into())
+            .unwrap();
+        let (s, text) = call(relay.port(), "POST", "/v1/messages", &bearer(&a.key));
+        assert_eq!(s, 200);
+        assert!(text.contains("hello"));
+        assert!(!text.ends_with("0\r\n\r\n"), "{text:?}");
+        relay.shutdown();
+    }
+}
+
+#[test]
+fn a_connection_that_never_got_a_thread_gives_its_place_back() {
+    let relay = ModelRelay::start().unwrap();
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = l.local_addr().unwrap();
+    for _ in 0..WAIT_MAX + 1 {
+        let _c = TcpStream::connect(addr).unwrap();
+        let (conn, _) = l.accept().unwrap();
+        relay.accept(conn, &|_| {
+            Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+        });
+    }
+    assert!(lock(&relay.waiting).is_empty());
+    // 자리가 남아 있어 판정까지 간다.
+    let s = call(relay.port(), "POST", "/v1/messages", &bearer("hkr_x")).0;
+    assert_eq!(s, 401);
+    relay.shutdown();
+}
+
+#[test]
+fn unverified_and_verified_connections_use_separate_places() {
+    let relay = ModelRelay::start().unwrap();
+    let p = relay.port();
+    let up = "https://api.example";
+    let head = |key: &str| {
+        format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: 127.0.0.1:{p}\r\n{}\r\nexpect: 100-continue\r\ncontent-length: 5\r\n\r\n",
+            bearer(key)
+        )
+    };
+    // 열쇠 없이 머리도 다 안 보내는 연결로 확인 전 자리를 다 채운다.
+    let mut idle: Vec<_> = (0..WAIT_MAX).map(|_| send(p, "POST ")).collect();
+    let full = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        lock(&relay.waiting).len() == WAIT_MAX
+    });
+    assert!(full);
+    // 그래도 열쇠가 맞는 연결은 확인한 자리를 끝까지 채울 수 있다.
+    let mut held = Vec::new();
+    for i in 0..CONN_MAX {
+        let lease = format!("lease-{}", i / LEASE_CONN_MAX);
+        let k = relay.issue(&lease, up, REAL_A.into()).unwrap().key;
+        let mut c = send(p, &head(&k));
+        assert_eq!(status_line(&mut c), "HTTP/1.1 100", "{i}");
+        held.push(c);
+    }
+    // 자리를 내준 것은 가장 오래된, 확인 전 연결이다.
+    assert_eq!(status_line(&mut idle[0]), "UnexpectedEof");
+    // 확인한 자리가 다 차면 열쇠가 맞아도 503, 확인 전 판정(401)은 그대로 돈다.
+    let k = relay.issue("lease-more", up, REAL_B.into()).unwrap().key;
+    assert_eq!(status_line(&mut send(p, &head(&k))), "HTTP/1.1 503");
+    assert_eq!(status_line(&mut send(p, &head("hkr_x"))), "HTTP/1.1 401");
+    // 놓으면 다시 받는다.
+    drop(held);
+    let ok = (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        status_line(&mut send(p, &head(&k))) == "HTTP/1.1 100"
+    });
+    assert!(ok);
+    relay.shutdown();
 }

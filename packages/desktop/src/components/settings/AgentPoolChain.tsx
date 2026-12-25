@@ -338,7 +338,7 @@ export function AgentPoolChain({
       )}
       {!locked && addable.length > 0 && (
         <select
-          className="rounded-md border border-border bg-surface px-2 py-1 text-meta text-fg-muted"
+          className="app-select rounded-md border border-border bg-surface px-2 py-1 text-meta text-fg-muted"
           aria-label={t('agents.run.poolChain.add')}
           data-testid="agent-pool-chain-add"
           disabled={!ready}

@@ -10,6 +10,8 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+#[cfg(unix)]
+pub mod leftover;
 pub(crate) mod tree;
 #[cfg(unix)]
 pub use tree::exited_unreaped;

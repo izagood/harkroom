@@ -571,7 +571,7 @@ describe('툴바 여덟 칸 (2026-09-09)', () => {
 
     const save = screen.getByTestId('toolbar-save');
     expect(save.getAttribute('aria-pressed')).toBe('true');
-    expect(save.getAttribute('aria-label')).toBe('담은 것 빼기');
+    expect(save.getAttribute('aria-label')).toBe('저장 풀기');
   });
 
   /**

@@ -11,26 +11,32 @@ import {
   removeCommunity, setCommunityLabel, startCommunitySession, switchCommunity,
 } from '../../state/controller';
 import { ConnectScreen } from '../../screens/ConnectScreen';
-import { SettingsColumns, SettingsGroup, SettingsPage } from './primitives';
+import { ConfirmDialog } from '../ConfirmDialog';
+import { initialOf } from '../CommunitySwitcher';
+import { Menu } from '../Menu';
+import { Button, SettingsPage } from './primitives';
+import { Mark, SettingBox, Tag } from './rows';
 
 /**
  * 커뮤니티 목록·추가·제거·이름(#165 결정 6).
  *
  * **이 저장소에서 처음으로 쓰기가 있는 설정 패널이다.** 그래서 입력·검증·저장 중 표시·실패
  * 문구를 여기 한 곳에 모으고, 확인 단계는 이미 있는 모양(`Sidebar` 의 채널 삭제, `MessageItem`
- * 의 '정말 삭제')을 따른 **인라인 확인**이다 — `window.confirm` 은 Tauri 웹뷰에서 막힐 수
+ * 의 '정말 삭제')을 따른 확인창(`ConfirmDialog`)이다 — `window.confirm` 은 Tauri 웹뷰에서 막힐 수
  * 있어 이 저장소가 쓰지 않는다.
  *
  * **낙관적 갱신을 하지 않는다.** 추가는 로그인 왕복 + WS 연결이고 실패가 흔하다. 먼저 목록에
  * 넣고 나중에 지우면, 실패한 커뮤니티가 잠깐 정상으로 보였다가 이유 없이 사라진다.
  */
-export function CommunitySettings({ onCommunitiesEmpty }: {
+export function CommunitySettings({ onCommunitiesEmpty, onLeave }: {
   /**
    * 마지막 커뮤니티를 뺐다 — 그때는 정말 세션이 없으므로 `App` 이 `phase` 를 `connect` 로
    * 돌린다. **옵셔널이 아니다**: 기본값을 여기서 공급하면 배선을 잊은 화면에서 마지막
    * 커뮤니티를 뺀 사람이 아무것도 없는 워크스페이스에 갇힌다.
    */
   onCommunitiesEmpty(): void;
+  /** 설정을 닫고 앱으로 — 「다시 로그인」 칸은 앱 본문에 선다(`ReloginPanel`). */
+  onLeave(): void;
 }) {
   const t = useT();
   const entries = useCommunityRegistry((r) => r.entries);
@@ -142,17 +148,33 @@ export function CommunitySettings({ onCommunitiesEmpty }: {
     setOverlay(null);
   };
 
+  const removing = entries.find((e) => e.id === removingId) ?? null;
+
   return (
     <SettingsPage
       section="communities"
       description={t('settings.desc.communities')}
-      layout="cards"
+      layout="page"
+      action={(
+        <div className="relative">
+          <Menu
+            placement="bottom"
+            className="right-0"
+            items={[
+              { label: t('community.manage.addTitle'), detail: t('community.manage.addNote'), onSelect: () => { setOverlay('add'); setAddError(null); } },
+              { label: t('community.manage.create'), detail: t('community.manage.createNote'), onSelect: () => { setOverlay('create'); setAddError(null); } },
+            ]}
+            renderTrigger={(p) => (
+              <button {...p} type="button" data-testid="community-add-menu"
+                className="rounded-row border border-fg bg-fg px-3 py-1.5 font-medium text-surface hover:opacity-90">
+                + {t('community.manage.add')}
+              </button>
+            )}
+          />
+        </div>
+      )}
     >
-      {/* 커뮤니티 목록이 주 칸, 「커뮤니티 추가」가 곁 칸(시안 v1). 900 미만에서는 목록 → 추가 순으로 쌓인다. */}
-      <SettingsColumns
-        testId="communities-columns"
-        main={(
-      <SettingsGroup>
+      <SettingBox hint={entries.length === 1 ? t('community.manage.onlyOne') : undefined}>
         {entries.map((entry) => (
           <CommunityRow
             key={entry.id}
@@ -162,63 +184,49 @@ export function CommunitySettings({ onCommunitiesEmpty }: {
             renaming={renamingId === entry.id}
             labelDraft={labelDraft}
             renameError={renamingId === entry.id ? renameError : null}
-            removing={removingId === entry.id}
-            removeError={removingId === entry.id ? removeError : null}
             onStartRename={() => startRename(entry)}
             onLabelDraft={setLabelDraft}
             onSaveRename={() => void saveRename(entry)}
             onCancelRename={() => { setRenamingId(null); setRenameError(null); }}
             onSwitch={() => { void switchCommunity(entry.id); }}
+            onRelogin={() => { void switchCommunity(entry.id).then(onLeave, () => undefined); }}
             onStartRemove={() => { setRemovingId(entry.id); setRemoveError(null); }}
-            onConfirmRemove={() => void confirmRemove(entry)}
-            onCancelRemove={() => { setRemovingId(null); setRemoveError(null); }}
           />
         ))}
-      </SettingsGroup>
-        )}
-        side={(
-      <SettingsGroup>
-        <div className="flex items-center gap-4 px-4 py-3">
-          <span className="min-w-0 flex-1">
-            <span className="block font-medium text-fg">{t('community.manage.addTitle')}</span>
-            <span className="mt-0.5 block break-keep text-fg-subtle">{t('community.manage.addNote')}</span>
-          </span>
-          <button
-            className="shrink-0 rounded-card border border-border px-3 py-1.5 font-medium hover:bg-surface"
-            onClick={() => { setOverlay('add'); setAddError(null); }}
-          >
-            {t('community.manage.add')}
-          </button>
-        </div>
-        {/* 만들기는 최초 진입에만 있었다 — 이미 들어와 있는 사람은 로그아웃해야 만들 수 있었다.
-            같은 겹창이 `start="create"` 로 열린다(흐름은 최초 진입의 것 그대로). */}
-        <div className="flex items-center gap-4 px-4 py-3" data-testid="community-create-row">
-          <span className="min-w-0 flex-1">
-            <span className="block font-medium text-fg">{t('community.manage.createTitle')}</span>
-            <span className="mt-0.5 block break-keep text-fg-subtle">{t('community.manage.createNote')}</span>
-          </span>
-          <button
-            className="shrink-0 rounded-card border border-border px-3 py-1.5 font-medium hover:bg-surface"
-            onClick={() => { setOverlay('create'); setAddError(null); }}
-          >
-            {t('community.manage.create')}
-          </button>
-        </div>
-        {/* 겹창이 열려 있는 동안은 여기 적지 않는다 — 겹창이 이 자리를 덮으므로, 로그인에
-            성공했는데 화면에 아무 일도 일어나지 않은 것처럼 보인다. 그때의 자리는 겹창 안이다. */}
-        {addError && !addOpen && (
-          <p role="alert" className="px-4 py-2 text-danger">{addError}</p>
-        )}
-      </SettingsGroup>
-        )}
-      />
+      </SettingBox>
+      {/* 겹창이 열려 있는 동안은 여기 적지 않는다 — 겹창이 이 자리를 덮는다. 그때의 자리는 겹창 안이다. */}
+      {addError && !addOpen && <p role="alert" className="text-danger">{addError}</p>}
+
+      {/* **확인 전에는 아무 일도 일어나지 않는다.** 이 기기의 목록에서만 빼는 일이지만, 다시 넣으려면 로그인해야 한다. */}
+      {removing && (
+        <ConfirmDialog
+          title={t('community.manage.removeTitle', { label: communityLabel(removing) })}
+          detailKind="note"
+          detail={(
+            <>
+              {/* 이름이 없는 두 계정이 같은 서버에 있으면 제목이 똑같다 — 주소와 로그인 ID 로 가른다. */}
+              <span data-testid="community-remove-target" className="mb-1 block font-medium text-fg">
+                {[shownAddress(removing.baseUrl), removing.loginId].filter(Boolean).join(' · ')}
+              </span>
+              {t('community.manage.removeConfirm')}
+            </>
+          )}
+          confirmLabel={busyId === removing.id ? t('community.manage.removing') : t('community.manage.removeFromDevice')}
+          cancelLabel={t('community.manage.keep')}
+          danger
+          busy={busyId === removing.id}
+          error={removeError}
+          onConfirm={() => void confirmRemove(removing)}
+          onCancel={() => { if (busyId !== removing.id) { setRemovingId(null); setRemoveError(null); } }}
+        />
+      )}
 
       {/* 접속 화면을 **겹창 안에서** 재사용한다(#165 결정 3). `phase` 를 `connect` 로
           되돌려 같은 화면을 띄우면 다른 커뮤니티들의 라이브 연결이 화면과 함께 사라진다 —
           `phase` 는 세션 상태이지 뷰가 아니다(docs/design.md §설정). */}
       {addOpen && (
         <div
-          className="fixed inset-0 z-40 flex items-start justify-center bg-black/60 p-8"
+          className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/60 p-8"
           onClick={closeOverlay}
         >
           <div
@@ -254,8 +262,11 @@ export function CommunitySettings({ onCommunitiesEmpty }: {
 const TONE_CLASS: Record<'danger' | 'warning' | 'muted', string> = {
   danger: 'font-medium text-danger',
   warning: 'text-warning',
-  muted: 'text-fg-subtle',
+  muted: 'text-fg-muted',
 };
+
+/** 보이는 주소. `https://` 만 뗀다 — `http://` 는 암호화되지 않은 연결이라 그대로 보여야 한다. */
+const shownAddress = (baseUrl: string): string => baseUrl.replace(/^https:\/\//, '');
 
 /**
  * 커뮤니티 한 줄. 연결 상태는 **자기 스토어에서** 읽는다 — 활성 커뮤니티의 값을 모든 줄에
@@ -269,159 +280,104 @@ function CommunityRow(props: {
   renaming: boolean;
   labelDraft: string;
   renameError: string | null;
-  removing: boolean;
-  removeError: string | null;
   onStartRename(): void;
   onLabelDraft(next: string): void;
   onSaveRename(): void;
   onCancelRename(): void;
   onSwitch(): void;
+  onRelogin(): void;
   onStartRemove(): void;
-  onConfirmRemove(): void;
-  onCancelRemove(): void;
 }) {
   const { entry, active, busy } = props;
   const connected = useStore(entry.store, (s) => s.connected);
   // **자기 스토어에서** 읽는다 — `connected` 와 같은 이유다(#166). 활성 커뮤니티의 버전을
   // 모든 줄에 쓰면 "셋 중 하나만 낡았다" 가 목록 전체에 대한 거짓말이 된다.
   const serverVersion = useStore(entry.store, (s) => s.serverVersion);
+  const iconUrl = useStore(entry.store, (s) => s.workspaceIconUrl);
   const label = communityLabel(entry);
   const t = useT();
   const ago = useAgo();
   const version = serverVersionLine({ server: serverVersion, appVersion: __APP_VERSION__, ago, t });
 
+  /** 기동 시각·커밋은 늘 볼 것이 아니라 버전 글자의 도움말로 둔다. */
+  const versionTitle = [
+    version.started && t('community.version.started', { ago: version.started }),
+    version.commit && t('community.version.commit', { commit: version.commit }),
+  ].filter(Boolean).join(' · ');
+
   return (
-    <div className="px-4 py-3" data-testid={`community-row-${entry.id}`}>
-      <div className="flex items-center gap-4">
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2 font-medium text-fg">
+    <div className="flex items-start gap-x-2.5 px-3.5 py-3" data-testid={`community-row-${entry.id}`}>
+      <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-card bg-surface-hover font-semibold text-fg">
+        {iconUrl ? <img src={iconUrl} alt="" className="h-full w-full object-cover" /> : initialOf(label)}
+      </span>
+      {/* 그림 옆 전부가 한 칸이다 — 자리가 모자라 내려간 것도 이름과 같은 왼쪽 선에 선다. */}
+      <div className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-2">
+        <div className="min-w-0 flex-[1_1_200px] [overflow-wrap:anywhere]">
+          <div className="flex flex-wrap items-center gap-x-2 font-medium text-fg">
             {label}
-            {active && (
-              <span className="rounded-sm bg-accent-surface px-1 text-meta text-accent">{t('community.manage.viewing')}</span>
-            )}
-          </span>
-          <span className="mt-0.5 flex items-center gap-2 text-fg-subtle">
-            <span className="min-w-0 truncate font-mono text-meta">{entry.baseUrl || '—'}</span>
-            <span className={`h-2 w-2 shrink-0 rounded-full ${connected ? 'bg-success' : 'bg-danger'}`} />
-            <span data-testid={`community-state-${entry.id}`}>
-              {connected ? t('connection.connected') : t('connection.disconnected')}
-            </span>
-          </span>
-          {/* 버전은 **연결 상태와 같은 줄에 두지 않는다.** 그 줄은 이미 주소·점·상태로
-              차 있고, 좁은 창에서 셋이 겹치면 제일 먼저 잘리는 것이 새로 붙은 값이다.
-              한 줄을 더 쓰는 값이기도 하다 — 버전·기동 시각·커밋 셋이 각각 다른 질문에
-              답하므로(`ServerVersion` 주석) 나란히 세워야 뜻이 산다. */}
-          <span
-            className="mt-0.5 flex flex-wrap items-center gap-x-2 text-meta"
-            data-testid={`community-version-${entry.id}`}
-          >
-            {/* 고장은 고장 색으로, 주의는 주의 색으로. 둘을 한 색으로 그리면 "지금
-                재배포해야 하는 서버"가 "그냥 좀 뒤처진 서버" 사이에 묻힌다. */}
-            <span
-              className={TONE_CLASS[version.tone]}
-              data-testid={version.testid}
-            >
-              {version.text}
-            </span>
-            {version.started && (
-              <span className="text-fg-muted">{t('community.version.started', { ago: version.started })}</span>
-            )}
-            {version.commit && (
-              <span className="font-mono text-fg-muted">
-                {t('community.version.commit', { commit: version.commit })}
-              </span>
-            )}
-          </span>
-          {/* 사정이 있을 때만 선다. 정상일 때 매번 한 줄을 더 쓰면 목록이 읽기 어려워진다.
-              **고장일 때는 이 줄이 할 일을 적는 자리**라 흐리게 두지 않는다. */}
+            {active && <Tag tone="now">{t('community.manage.viewing')}</Tag>}
+          </div>
+          <div className="text-meta text-fg-muted" data-testid={`community-version-${entry.id}`}>
+            {shownAddress(entry.baseUrl) || '—'}
+            {' · '}
+            {/* 고장은 고장 색, 주의는 주의 색. 한 색이면 "지금 고쳐야 하는 서버"가 "좀 뒤처진 서버" 사이에 묻힌다. */}
+            <span className={TONE_CLASS[version.tone]} data-testid={version.testid} title={versionTitle || undefined}>{version.text}</span>
+          </div>
+          {/* 사정이 있을 때만 선다. 고장일 때는 할 일을 적는 자리라 흐리게 두지 않는다. */}
           {version.detail && (
-            <span
-              className={`mt-0.5 block text-meta ${version.tone === 'danger' ? 'text-danger' : 'text-fg-muted'}`}
-            >
-              {version.detail}
-            </span>
+            <div className={`text-meta ${version.tone === 'danger' ? 'text-danger' : 'text-fg-muted'}`}>{version.detail}</div>
           )}
-        </span>
-        {!active && (
-          <button
-            className="shrink-0 rounded-card border border-border px-3 py-1.5 font-medium hover:bg-surface"
-            onClick={props.onSwitch}
-          >
-            {t('community.manage.switch')}
-          </button>
-        )}
-        <button
-          className="shrink-0 rounded-card border border-border px-3 py-1.5 font-medium hover:bg-surface"
-          onClick={props.onStartRename}
-        >
-          {t('community.manage.rename')}
-        </button>
-        <button
-          className="shrink-0 rounded-card border border-border px-3 py-1.5 font-medium text-danger hover:bg-surface"
-          onClick={props.onStartRemove}
-        >
-          {t('community.manage.remove')}
-        </button>
-      </div>
-
-      {props.renaming && (
-        <div className="mt-2">
-          <label className="block text-fg-subtle" htmlFor={`community-name-${entry.id}`}>
-            {t('community.manage.renameNote')}
-          </label>
-          <div className="mt-1 flex items-center gap-2">
-            <input
-              id={`community-name-${entry.id}`}
-              className="min-w-0 flex-1 rounded-row border border-border bg-field px-2 py-1"
-              value={props.labelDraft}
-              placeholder={entry.baseUrl || 'community'}
-              onChange={(e) => props.onLabelDraft(e.target.value)}
+          {entry.signedOut && <div className="text-meta text-fg-muted">{t('community.manage.signedOutNote')}</div>}
+        </div>
+        {/* 상태·버튼·[⋯]는 한 묶음이다 — 좁으면 **함께** 내려간다. 하나만 떨어지면 어느 줄의 것인지 흐려진다. */}
+        <div data-testid={`community-actions-${entry.id}`} className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2">
+          {/* 로그인이 끊긴 것은 연결 끊김보다 먼저다 — 기다려도 풀리지 않는다. */}
+          <Mark testId={`community-state-${entry.id}`} kind={entry.signedOut ? 'attention' : connected ? 'ok' : 'off'}>
+            {entry.signedOut ? t('community.manage.signedOut') : connected ? t('connection.connected') : t('community.manage.reconnecting')}
+          </Mark>
+          {entry.signedOut
+            ? <Button variant="solid" onClick={props.onRelogin}>{t('community.manage.relogin')}</Button>
+            : !active && <Button onClick={props.onSwitch}>{t('community.manage.switch')}</Button>}
+          <div className="relative">
+            <Menu
+              placement="bottom"
+              className="right-0"
+              items={[
+                { label: t('community.manage.rename'), detail: t('community.manage.renameDetail'), onSelect: props.onStartRename },
+                { label: t('community.manage.removeOpen'), onSelect: props.onStartRemove, tone: 'danger', separatorBefore: true },
+              ]}
+              renderTrigger={(p) => (
+                <button {...p} type="button" data-testid={`community-more-${entry.id}`} aria-label={t('community.manage.more', { label })}
+                  className="rounded-row border border-border px-2.5 py-1.5 font-medium text-fg hover:bg-surface-hover">
+                  ⋯
+                </button>
+              )}
             />
-            <button
-              className="shrink-0 rounded-card border border-border px-3 py-1.5 font-medium hover:bg-surface disabled:opacity-50"
-              disabled={busy}
-              onClick={props.onSaveRename}
-            >
-              {busy ? t('community.manage.saving') : t('community.manage.save')}
-            </button>
-            <button
-              className="shrink-0 rounded-card px-3 py-1.5 text-fg-muted hover:bg-surface"
-              onClick={props.onCancelRename}
-            >
-              {t('community.manage.cancel')}
-            </button>
           </div>
-          {props.renameError && (
-            <p role="alert" className="mt-1 text-danger">{props.renameError}</p>
-          )}
         </div>
-      )}
 
-      {/* 확인 단계. **확인 전에는 아무 일도 일어나지 않는다** — 제거는 이 기기의 목록에서만
-          빼는 일이지만, 다시 넣으려면 서버 주소와 자격증명이 다시 필요하다. */}
-      {props.removing && (
-        <div className="mt-2 rounded-card border border-border bg-surface p-3">
-          <p className="break-keep text-fg">{t('community.manage.removeConfirm', { label })}</p>
-          {props.removeError && (
-            <p role="alert" className="mt-1 text-danger">{props.removeError}</p>
-          )}
-          <div className="mt-2 flex items-center gap-2">
-            <button
-              className="rounded-card border border-border px-3 py-1.5 font-medium text-danger hover:bg-surface-hover disabled:opacity-50"
-              disabled={busy}
-              onClick={props.onConfirmRemove}
-            >
-              {busy ? t('community.manage.removing') : t('community.manage.removeFromDevice')}
-            </button>
-            <button
-              className="rounded-card px-3 py-1.5 text-fg-muted hover:bg-surface-hover"
-              onClick={props.onCancelRemove}
-            >
-              {t('community.manage.keep')}
-            </button>
+        {props.renaming && (
+          <div className="min-w-0 basis-full">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                aria-label={t('community.manage.renameLabel')}
+                aria-describedby={`community-name-note-${entry.id}`}
+                autoFocus
+                className="w-64 max-w-full rounded-row border border-border-strong bg-field px-2.5 py-1.5"
+                value={props.labelDraft}
+                placeholder={entry.baseUrl || 'community'}
+                onChange={(e) => props.onLabelDraft(e.target.value)}
+              />
+              <Button onClick={props.onCancelRename}>{t('community.manage.cancel')}</Button>
+              <Button variant="solid" disabled={busy} onClick={props.onSaveRename}>
+                {busy ? t('community.manage.saving') : t('community.manage.save')}
+              </Button>
+              <span id={`community-name-note-${entry.id}`} className="text-meta text-fg-muted">{t('community.manage.renameNote')}</span>
+            </div>
+            {props.renameError && <p role="alert" className="mt-1 text-danger">{props.renameError}</p>}
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

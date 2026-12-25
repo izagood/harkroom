@@ -69,9 +69,18 @@ impl TreeChild {
         #[cfg(unix)]
         {
             let pid = self.child.id() as libc::pid_t;
+            // 다른 그룹에서 도는 하위 명령은 그룹 신호가 닿지 않는다 — 끄기 전에 적고, 끈 뒤 남은 것을 걷는다.
+            let below = super::leftover::Descendants::of(pid, &super::leftover::ProcTable::read());
             // SAFETY: killpg 는 신호만 보낸다. 우리가 띄운 자식이 우두머리인 그룹이고, 아직 회수 전이라 번호가 살아 있다.
             if pid <= 0 || unsafe { libc::killpg(pid, libc::SIGKILL) } != 0 {
                 let _ = self.child.kill();
+            }
+            if let Some(mut d) = below.filter(|d| !d.is_empty())
+                && let Some(l) = d
+                    .sweep(super::leftover::LEFTOVER_TERM_GRACE)
+                    .log_line("도우미가 끝난 뒤")
+            {
+                eprintln!("{l}");
             }
         }
         #[cfg(windows)]

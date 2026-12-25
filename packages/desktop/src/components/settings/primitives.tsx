@@ -3,7 +3,7 @@ import { useT } from '../../i18n/useT';
 import { navKey, type SectionId } from './sections';
 
 /** 섹션 한 장의 껍데기 — 제목·설명·본문. 섹션마다 다시 만들면 여백이 어긋난다. */
-export function SettingsPage({ section, description, width = 'default', layout, children }: {
+export function SettingsPage({ section, description, width = 'default', layout, action, children }: {
   /**
    * 이 페이지가 **목차의 어느 줄인가**. 제목은 그 줄과 같은 사전 키에서 나온다(`navKey`) —
    * 제목을 따로 받으면 목차 이름과 페이지 제목이 다시 갈라진다(UX ④ H5: "Appearance" 를
@@ -15,13 +15,15 @@ export function SettingsPage({ section, description, width = 'default', layout, 
    * 정렬·컨테이너를 맡는다. 아직 옵트인이다 — 화면을 하나씩 옮기는 PR 에서 붙이고, 다 옮기면
    * `width` 갈래를 지운다. 기본값을 바로 바꾸지 않은 것은 이 PR 의 보이는 변화를 0 으로 두려고다.
    */
-  layout?: SettingsLayout; children: ReactNode;
+  layout?: SettingsLayout;
+  /** 제목 줄 오른쪽의 주 버튼(「+ 커뮤니티 추가」). `layout` 을 준 화면에서만 선다. */
+  action?: ReactNode; children: ReactNode;
 }) {
 
   if (layout) {
     return (
       <SettingsWrap layout={layout} className="py-10">
-        <SettingsHeader section={section} description={description} measure />
+        <SettingsHeader section={section} description={description} measure action={action} />
         {children}
       </SettingsWrap>
     );
@@ -64,6 +66,8 @@ export function SettingsPage({ section, description, width = 'default', layout, 
 /**
  * 설정 화면의 꼴 셋(설정 폭 시안 v1, designer · 소유자 승인).
  *
+ * - `narrow` — 설정 10판의 짧은 화면(프로필·알림·화면과 메시지·업데이트). 상한 760px.
+ * - `page` — 설정 10판의 목록 화면. 상한 1024px.
  * - `form` — 한 줄에 한 필드를 쌓는 짧은 폼. 상한 880px.
  * - `cards` — 카드 여러 장. 상한 1680px, 칸은 `SettingsColumns` 가 본문 폭으로 나눈다.
  * - `list` — 줄마다 값이 여럿인 목록·표. 상한 2200px, 표·격자로 채운다.
@@ -72,10 +76,12 @@ export function SettingsPage({ section, description, width = 'default', layout, 
  * **칸 수**를 늘린다 — 라벨과 값 사이는 `KvRow` 가 지킨다. 상한을 넘는 창에서는 **가운데**에
  * 선다(남는 폭이 오른쪽에 몰리면 덜 그려진 화면으로 읽힌다 — 소유자가 첨부한 개요 탭이 그랬다).
  */
-export type SettingsLayout = 'form' | 'cards' | 'list';
+export type SettingsLayout = 'narrow' | 'page' | 'form' | 'cards' | 'list';
 
 /** 꼴별 상한. px 로 적는다 — 규칙이 px 로 정해졌고, `--spacing` 척도를 따라 커지면 안 되는 값이다. */
 export const SETTINGS_LAYOUT_MAX: Record<SettingsLayout, string> = {
+  narrow: 'max-w-[760px]',
+  page: 'max-w-[1024px]',
   form: 'max-w-[880px]',
   cards: 'max-w-[1680px]',
   list: 'max-w-[2200px]',
@@ -229,15 +235,19 @@ export function DangerZone({ title, testId, children }: {
  * `SettingsPage` 를 못 쓰는 두 칸 화면(목록 + 상세: 핸들 그룹)도 이것을 위에 얹는다. 머리가
  * 화면마다 달랐다(M2) — 어떤 화면은 17px 제목, 어떤 화면은 15px 칸 제목만 있었다.
  */
-export function SettingsHeader({ section, description, className = '', measure = false }: {
+export function SettingsHeader({ section, description, className = '', measure = false, action }: {
   section: SectionId; description?: ReactNode; className?: string;
   /** 부제를 68ch 에서 끊는다(규칙 ⑤). `layout` 으로 넓힌 화면만 켠다 — 640px 화면은 이미 그 안이다. */
   measure?: boolean;
+  action?: ReactNode;
 }) {
   const t = useT();
   return (
     <div className={className}>
-      <h2 className="text-title font-semibold text-fg">{t(navKey(section))}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-title font-semibold text-fg">{t(navKey(section))}</h2>
+        {action}
+      </div>
       <p className={measure ? 'mt-1 mb-8 max-w-[68ch] text-fg-subtle' : 'mt-1 mb-8 text-fg-subtle'}>{description ?? ''}</p>
     </div>
   );
@@ -352,7 +362,7 @@ export function Switch({ id, checked, disabled, onChange, ariaLabel, ariaDescrib
       className={`${className} h-5 w-9 shrink-0 cursor-pointer appearance-none rounded-full bg-fg-subtle
                  transition before:block before:h-4 before:w-4 before:translate-x-0.5
                  before:translate-y-0.5 before:rounded-full before:bg-white before:transition
-                 checked:bg-accent checked:before:translate-x-4 disabled:cursor-default`}
+                 checked:bg-state-active checked:before:translate-x-4 disabled:cursor-default`}
     />
   );
 }
@@ -486,10 +496,11 @@ export function Segmented({ value, onChange, options, label, wrap = false }: {
  * 버튼 한 벌. **`danger` 를 따로 두는 것이 요점**이다 — 되돌릴 수 없는 조작이 보통 버튼과
  * 같게 생기면 사람이 그것을 구별할 수단이 색밖에 없고, 색은 테마에 따라 흐려진다.
  */
-export function Button({ children, onClick, variant = 'secondary', disabled, type = 'button', ariaLabel, ariaBusy }: {
+export function Button({ children, onClick, variant = 'secondary', disabled, type = 'button', ariaLabel, ariaBusy, testId }: {
   children: ReactNode;
   onClick?(): void;
-  variant?: 'primary' | 'secondary' | 'danger';
+  /** `solid` 는 검정 채움 — 설정 10판의 주 버튼. 주황(`primary`)은 아직 안 옮긴 화면의 것이다. */
+  variant?: 'primary' | 'solid' | 'secondary' | 'danger';
   disabled?: boolean;
   type?: 'button' | 'submit';
   /**
@@ -501,15 +512,18 @@ export function Button({ children, onClick, variant = 'secondary', disabled, typ
   ariaLabel?: string;
   /** 누른 일이 끝나기를 기다리는 동안(잠금과 함께) 켠다. */
   ariaBusy?: boolean;
+  testId?: string;
 }) {
   const tone = {
     primary: 'bg-accent text-fg-on-strong hover:bg-accent-hover',
+    solid: 'border border-fg bg-fg text-surface hover:opacity-90',
     secondary: 'border border-border bg-surface-raised text-fg hover:bg-surface-hover',
     danger: 'border border-danger-border text-danger hover:bg-danger-surface',
   }[variant];
   return (
     <button
       type={type}
+      data-testid={testId}
       disabled={disabled}
       onClick={onClick}
       aria-label={ariaLabel}

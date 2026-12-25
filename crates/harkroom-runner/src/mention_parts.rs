@@ -1100,6 +1100,18 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
         target: &MentionTarget,
     ) -> crate::memory_pin::MemoryPlan {
         let s = &prepared.session;
+        // 서버가 싣지 말라고 한 턴 — 기억을 못 읽은 턴과 같은 지시문으로 돈다(고정도 건드리지 않는다).
+        if target.memory_withheld {
+            return crate::memory_pin::plan_memory(
+                &self.state_dir,
+                &self.key,
+                s.rec.session_id.as_deref(),
+                s.is_first_turn,
+                &MemoryContext::Unavailable,
+                None,
+                s.fresh_wake,
+            );
+        }
         let query = recall_query(
             &prepared.fed.thread,
             s.rec.last_fed_seq,
@@ -1270,7 +1282,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         let plan_refs = self.plan_ref_lines_for(&prepared, target, &plan_state);
         // 하네스 파일 메모리 수확 알림(정본 U5 `planHarnessMemoryNotice`) — 그 자리를 아는 하네스만(claude). 깨움 세션은 싣지 않는다.
         let harness_notice = match crate::adapter::file_memory_dir_under_config(self.harness) {
-            Some(root) if !prepared.session.fresh_wake => {
+            Some(root) if !prepared.session.fresh_wake && !target.memory_withheld => {
                 let dir = crate::harness_memory::claude_memory_dir(
                     acc.config_dir.as_deref(),
                     &self.home,

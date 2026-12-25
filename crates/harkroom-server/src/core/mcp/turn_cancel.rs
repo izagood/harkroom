@@ -232,7 +232,7 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
         if confirmed || !acks {
             hub.unwatch_late(sid);
             hub.forget_cancel_ack(sid);
-            (rc.settle)(a.thread.to_owned(), agent.clone(), work.clone()).await;
+            (rc.settle)(a.thread.to_owned(), agent.clone(), work.clone(), None).await;
         } else {
             settle_later(
                 hub.clone(),

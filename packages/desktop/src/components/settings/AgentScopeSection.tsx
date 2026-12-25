@@ -104,7 +104,7 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
           {t('agents.scope.invoke')}
           <select
             aria-label={t('agents.scope.invoke')}
-            className="rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+            className="app-select rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
             disabled={off}
             value={agent.invokeScope}
             onChange={(e) => {
@@ -119,7 +119,7 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
           {t('agents.scope.credential')}
           <select
             aria-label={t('agents.scope.credential')}
-            className="rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+            className="app-select rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
             disabled={off}
             value={agent.credentialScope}
             onChange={(e) => {
@@ -152,7 +152,7 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
           <div className="mt-2 flex items-center gap-2">
             <select
               aria-label={t('agents.scope.addInvoker')}
-              className="rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+              className="app-select rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
               disabled={off}
               value={pick}
               onChange={(e) => setPick(e.target.value)}
@@ -204,7 +204,7 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
           <div className="mt-2 flex items-center gap-2">
             <select
               aria-label={t('agents.scope.addDelegate')}
-              className="rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+              className="app-select rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
               disabled={off || delegateCandidates.length === 0}
               value={pickDelegate}
               onChange={(e) => setPickDelegate(e.target.value)}

@@ -78,8 +78,7 @@ describe('UpdatesSettings — 사유를 지어내지 않는다', () => {
     fireEvent.click(screen.getByRole('button', { name: /check now/i }));
 
     await waitFor(() => {
-      // 「최신」이 아니라 「그 채널에 더 새 판 없음」 — Stable 보다 앞서 있어도 참인 말이다(시안 v1 #5).
-      expect(screen.getByRole('status').textContent).toMatch(/nothing newer on Stable/);
+      expect(screen.getByRole('status').textContent).toMatch(/up to date · checked/i);
     });
   });
 });
@@ -144,8 +143,10 @@ describe('UpdatesSettings — 유효한 안내는 남아 있다(대조군)', () 
     render(<UpdatesSettings />);
     const text = document.body.textContent ?? '';
     expect(text).toMatch(/agents/i);
-    expect(text).toMatch(/daemon/i);
+    expect(text).toMatch(/not interrupted/i);
     expect(text).toMatch(/restart/i);
+    // 사람에게 보이는 말은 「daemon」이 아니다.
+    expect(text).not.toMatch(/daemon/i);
   });
 
   /**
@@ -158,7 +159,7 @@ describe('UpdatesSettings — 유효한 안내는 남아 있다(대조군)', () 
     setAppUpdater(stub());
     render(<UpdatesSettings />);
     const text = document.body.textContent ?? '';
-    expect(text).toMatch(/drafts are kept/i);
+    expect(text).toMatch(/unsent messages are kept/i);
     expect(text).not.toMatch(/drafts and open threads are not preserved/i);
   });
 
@@ -319,11 +320,11 @@ describe('UpdatesSettings — 앱 언어를 따른다', () => {
       setAppUpdater(stub({ check: vi.fn(async () => null) }));
       render(<UpdatesSettings />);
       expect(screen.getByText('지금 버전')).toBeTruthy();
-      expect(screen.getByText('새 버전 · Stable')).toBeTruthy();
-      expect(document.body.textContent).toContain('업데이트를 설치하면 harkroom 이 다시 시작한다');
+      expect(screen.getByText('새 버전')).toBeTruthy();
+      expect(document.body.textContent).toContain('설치하면 하크룸이 다시 시작한다');
       fireEvent.click(screen.getByRole('button', { name: '지금 확인' }));
       const label = new Date(at).toLocaleTimeString('ko', { hour: '2-digit', minute: '2-digit' });
-      await waitFor(() => expect(screen.getByTestId('updates-new-version').textContent).toBe(`없음 — Stable에 더 새 판 없음 · ${label} 확인`));
+      await waitFor(() => expect(screen.getByTestId('updates-new-version').textContent).toBe(`✓최신이다 · ${label}에 확인`));
       expect(document.body.textContent).not.toMatch(/Current version|Check now|nothing newer|Installing an update|Release channel/);
     } finally {
       now.mockRestore();
@@ -349,7 +350,7 @@ describe('UpdatesSettings — 앱 언어를 따른다', () => {
       setAppUpdater(stub({ check: vi.fn(async () => null) }));
       render(<UpdatesSettings />);
       fireEvent.click(screen.getByRole('button', { name: 'Check now' }));
-      await waitFor(() => expect(screen.getByTestId('updates-new-version').textContent).toMatch(/nothing newer on Stable · checked/));
+      await waitFor(() => expect(screen.getByTestId('updates-new-version').textContent).toMatch(/Up to date · checked/));
       expect(screen.getByTestId('updates-new-version').textContent).not.toMatch(/[오전후]/);
     } finally {
       now.mockRestore();
@@ -365,13 +366,12 @@ describe('UpdatesSettings — 받을 판', () => {
   const withSurface = () => { (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}; };
   afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
 
-  it('기본은 꺼짐(Stable)이고, 새 버전 줄은 Stable 에 묻는다고 적는다', async () => {
+  it('기본은 꺼짐(Stable)이고, Stable 에 묻는다', async () => {
     const updater = stub();
     setAppUpdater(updater);
     render(<UpdatesSettings />);
-    const sw = screen.getByRole('switch', { name: 'Get Ludicrous builds' }) as HTMLInputElement;
+    const sw = screen.getByRole('switch', { name: 'Get new builds first' }) as HTMLInputElement;
     expect(sw.checked).toBe(false);
-    expect(screen.getByText('New version · Stable')).toBeTruthy();
     expect(screen.queryByTestId('updates-ludicrous-warn')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /check now/i }));
     await waitFor(() => expect(updater.check).toHaveBeenCalledWith('stable'));
@@ -382,11 +382,10 @@ describe('UpdatesSettings — 받을 판', () => {
     const updater = stub({ check: vi.fn(async (channel: string) => (channel === 'ludicrous' ? { version: '9.9.11' } : null)) });
     setAppUpdater(updater);
     render(<UpdatesSettings />);
-    fireEvent.click(screen.getByRole('switch', { name: 'Get Ludicrous builds' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Get new builds first' }));
     await waitFor(() => expect(updater.check).toHaveBeenCalledWith('ludicrous'));
     expect(localStorage.getItem('harkroom.updateChannel')).toBe('ludicrous');
     await waitFor(() => expect(screen.getByTestId('updates-new-version').textContent).toContain('9.9.11'));
-    expect(screen.getByText('New version · Ludicrous')).toBeTruthy();
     expect(screen.getByTestId('updates-ludicrous-warn').textContent).toContain('stay installed after you turn it off');
     expect(screen.getByRole('button', { name: /restart to install/i })).toBeTruthy();
   });
@@ -399,10 +398,10 @@ describe('UpdatesSettings — 받을 판', () => {
     // 표면이 있으면 화면이 서자마자 한 번 묻는다.
     render(<UpdatesSettings />);
     await waitFor(() => expect(screen.getByRole('button', { name: /restart to install/i })).toBeTruthy());
-    fireEvent.click(screen.getByRole('switch', { name: 'Get Ludicrous builds' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Get new builds first' }));
     expect(screen.queryByRole('button', { name: /restart to install/i })).toBeNull();
     await waitFor(() => expect(updater.check).toHaveBeenLastCalledWith('stable'));
-    await waitFor(() => expect(screen.getByTestId('updates-new-version').textContent).toMatch(/nothing newer on Stable/));
+    await waitFor(() => expect(screen.getByTestId('updates-new-version').textContent).toMatch(/up to date/i));
   });
 
   it('Ludicrous 에서 받은 판을 쓰다가 끄면 낮은 판으로 내려가지 않는다고 그 판 번호로 알린다', () => {
@@ -412,6 +411,15 @@ describe('UpdatesSettings — 받을 판', () => {
     const note = screen.getByTestId('updates-ahead-note').textContent ?? '';
     expect(note).toContain(`${__APP_VERSION__} came from Ludicrous`);
     expect(note).toContain(`newer than ${__APP_VERSION__}`);
+  });
+
+  it('Stable 보다 앞선 판을 쓰는 동안은 「최신」이라고 하지 않는다', async () => {
+    localStorage.setItem('harkroom.updateInstalledChannel', 'ludicrous');
+    setAppUpdater(stub());
+    render(<UpdatesSettings />);
+    fireEvent.click(screen.getByRole('button', { name: /check now/i }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/nothing newer on Stable/i));
+    expect(screen.getByRole('status').textContent).not.toMatch(/up to date/i);
   });
 
   it('그 안내는 Stable 에서 받은 판이거나 Ludicrous 를 켜 둔 동안에는 서지 않는다', () => {
@@ -437,7 +445,7 @@ describe('UpdatesSettings — 받을 판', () => {
     fireEvent.click(screen.getByRole('button', { name: /check now/i }));
     await waitFor(() => expect(screen.getByRole('button', { name: /restart to install/i })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: /restart to install/i }));
-    await waitFor(() => expect((screen.getByRole('switch', { name: 'Get Ludicrous builds' }) as HTMLInputElement).disabled).toBe(true));
+    await waitFor(() => expect((screen.getByRole('switch', { name: 'Get new builds first' }) as HTMLInputElement).disabled).toBe(true));
   });
 });
 
@@ -453,15 +461,15 @@ describe('UpdatesSettings — 스위치가 설명을 읽어 준다', () => {
   it('꺼져 있으면 설명 한 줄만', () => {
     setAppUpdater(stub());
     render(<UpdatesSettings />);
-    const text = describedText(screen.getByRole('switch', { name: 'Get Ludicrous builds' }));
-    expect(text).toBe('Get the newest build as soon as it ships. Less tested than Stable. When off, you only get Stable (tested) builds.');
+    const text = describedText(screen.getByRole('switch', { name: 'Get new builds first' }));
+    expect(text).toBe('Get the newest build as soon as it ships. Less tested. When off, you only get tested (Stable) builds.');
   });
 
   it('켜져 있으면 설명 + 경고 줄(표지 ⚠ 는 빼고 읽는다)', () => {
     localStorage.setItem('harkroom.updateChannel', 'ludicrous');
     setAppUpdater(stub());
     render(<UpdatesSettings />);
-    const sw = screen.getByRole('switch', { name: 'Get Ludicrous builds' });
+    const sw = screen.getByRole('switch', { name: 'Get new builds first' });
     const ids = (sw.getAttribute('aria-describedby') ?? '').split(' ');
     expect(ids).toHaveLength(2);
     expect(document.getElementById(ids[1] ?? "")?.getAttribute('data-testid')).toBe('updates-ludicrous-warn');
@@ -472,7 +480,7 @@ describe('UpdatesSettings — 스위치가 설명을 읽어 준다', () => {
     localStorage.setItem('harkroom.updateInstalledChannel', 'ludicrous');
     setAppUpdater(stub());
     render(<UpdatesSettings />);
-    const text = describedText(screen.getByRole('switch', { name: 'Get Ludicrous builds' }));
+    const text = describedText(screen.getByRole('switch', { name: 'Get new builds first' }));
     expect(text).toContain(`${__APP_VERSION__} came from Ludicrous`);
     expect(text).not.toContain('<없는 id');
   });
