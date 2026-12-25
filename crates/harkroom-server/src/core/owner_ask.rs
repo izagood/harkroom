@@ -8,7 +8,8 @@
 //! - 카드 글·카드 데이터·알림에는 비밀 이름·연결 이름·주소를 싣지 않는다. 소유자의 앱이 [`detail_route`] 로 따로 읽는다.
 //! - 허락은 소유자의 사람 세션이 [`approve_route`] 로만 한다. 화면에 보인 내용의 해시를 함께 보내야 하고, 지금 내용과 다르면
 //!   거절한다. 버튼 답·묶음·거울·글 승인 길은 이 두 종류를 허락하지 못한다([`is_kind`]). 거절은 예전 길이 받되 소유자만 된다.
-//! - 시킨 사람을 모르면 예전 그대로 두고 센다([`render`]). 다만 카드 답으로 깬 턴인데 모르면 막는다.
+//! - 시킨 사람을 모르면 예전 그대로 두고 센다([`render`]). 다만 카드 답으로 깬 턴인데 모르거나, 소유자의 일이라는 값이 카드를 세운
+//!   턴에서 이어진 것인지 확인되지 않으면 막는다([`traced`]).
 use super::ask::{AskState, ok_json};
 use super::decide_approve as da;
 use super::decide_core as dc;
@@ -34,7 +35,7 @@ pub const REQUIRED: &str = "owner_approval_required";
 pub const DENIED: &str = "owner_denied";
 /// 기다리는 카드가 너무 많다 — 새 카드를 세우지 않는다.
 pub const TOO_MANY: &str = "too_many_owner_requests";
-/// 카드 답으로 깬 턴인데 시킨 사람을 모른다.
+/// 카드 답으로 깬 턴인데 시킨 사람을 모르거나 확인하지 못했다.
 pub const ASKER_UNKNOWN: &str = "asker_unknown";
 /// 소유자가 시키지 않은 턴의 쓰기 호출(GET 이 아닌 메서드).
 pub const WRITE_CLOSED: &str = "owner_only_method";
@@ -112,6 +113,20 @@ type WorkRow = (
     bool,
 );
 
+/// 카드 답으로 깬 임대의 시킨 사람이 답한 사람이 아니라 카드를 세운 턴에서 이어진 값인가(`principal_shadow`). 잇기가 돌지 않으면 아니다.
+async fn traced(pool: &PgPool, lease: &str) -> sqlx::Result<bool> {
+    if !super::principal_shadow::ready() {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "select coalesce(shadow_principal_branch <> 'same' and shadow_principal_id = principal_account_id, false) \
+           from secret_turn_lease where id = $1::uuid",
+    )
+    .bind(lease)
+    .fetch_one(pool)
+    .await
+}
+
 /// 임대 하나를 가른다. 임대는 부르는 쪽이 이미 확인했다. 읽지 못하면 오류다(통과로 읽지 않는다).
 pub async fn work_of(pool: &PgPool, agent: &str, lease: &str) -> sqlx::Result<Work> {
     if !on(agent) {
@@ -136,7 +151,11 @@ pub async fn read_work(pool: &PgPool, agent: &str, lease: &str) -> sqlx::Result<
         });
     };
     if owner.as_deref() == Some(principal.as_str()) {
-        return Ok(Work::Open);
+        return Ok(if by_card && !traced(pool, lease).await? {
+            Work::Blocked
+        } else {
+            Work::Open
+        });
     }
     let (Some(owner), Some(channel), Some(thread)) = (owner, channel, thread) else {
         return Ok(Work::Blocked);
@@ -301,6 +320,8 @@ fn subject(name: &str) -> &'static str {
     }
 }
 
+const BODY_HEAD: &str = "권한 요청 · ";
+
 /// 본문 — 누가 봐도 되는 말만. 알림은 첫 줄을 쓴다.
 fn card_body(kind: &str, asker: &str, owner: &str) -> String {
     let (asker, owner) = (plain(asker), plain(owner));
@@ -310,12 +331,18 @@ fn card_body(kind: &str, asker: &str, owner: &str) -> String {
         "외부 API를 부르려 한다".to_owned()
     };
     format!(
-        "권한 요청 · {asker}{} 시킨 일이 {what}\n소유자 {owner}만 카드에서 내용을 보고 정한다. 내용이 안 보이면 앱을 업데이트해야 한다.",
+        "{BODY_HEAD}{asker}{} 시킨 일이 {what}\n소유자 {owner}만 카드에서 내용을 보고 정한다. 내용이 안 보이면 앱을 업데이트해야 한다.",
         subject(&asker)
     )
 }
 
-fn card_meta(a: &Asked, kind: &str, now: &str, expires: &str) -> Map<String, Value> {
+/// 묶음 카드의 줄이 물음으로 쓰는 글 — 본문 첫 줄에서 머리말을 뺀 것.
+fn card_prompt(body: &str) -> &str {
+    let line = body.lines().next().unwrap_or_default();
+    line.strip_prefix(BODY_HEAD).unwrap_or(line)
+}
+
+fn card_meta(a: &Asked, kind: &str, body: &str, now: &str, expires: &str) -> Map<String, Value> {
     let Value::Object(m) = json!({
         "kind": "ask",
         "ask": {
@@ -324,7 +351,7 @@ fn card_meta(a: &Asked, kind: &str, now: &str, expires: &str) -> Map<String, Val
                 { "id": "deny", "label": "거절" },
             ],
             "to": { "kind": "human" },
-            "prompt": "소유자가 카드에서 내용을 보고 정한다",
+            "prompt": card_prompt(body),
         },
         "permissionRequest": {
             "requestId": "", "agentId": a.agent, "ownerAccountId": a.owner, "askerAccountId": a.principal,
@@ -464,8 +491,10 @@ pub async fn raise(st: Option<&PostState>, a: &Asked, w: &Want) -> sqlx::Result<
         .await?
         .to_json();
     let is_dm = super::msg_post::channel_is_dm(pool, &a.channel).await?;
+    let body = card_body(w.kind, &asker, &owner);
+    let meta = card_meta(a, w.kind, &body, &now, &expires);
     let input = PostBody {
-        body: card_body(w.kind, &asker, &owner),
+        body,
         attachment_ids: Vec::new(),
         thread_root: Some(a.thread.clone()),
         also_in_channel: false,
@@ -480,7 +509,7 @@ pub async fn raise(st: Option<&PostState>, a: &Asked, w: &Want) -> sqlx::Result<
     let origin = Origin {
         // 원인을 이어야 이 카드의 답으로 깬 턴이 처음 시킨 사람을 잃지 않는다.
         chain_cause: a.cause.as_deref(),
-        meta: card_meta(a, w.kind, &now, &expires),
+        meta,
         server_notice: true,
         no_mentions: true,
         before_commit: Some(&hook),
@@ -852,6 +881,10 @@ mod tests {
         assert_eq!(
             card_body("secret", "민호", "다온").lines().next(),
             Some("권한 요청 · 민호가 시킨 일이 다온의 비밀 하나를 읽으려 한다")
+        );
+        assert_eq!(
+            card_prompt(&card_body("api", "지훈", "o")),
+            "지훈이 시킨 일이 외부 API를 부르려 한다"
         );
         let b = card_body("api", "지훈\n@all", "o");
         assert!(!b.contains('@'));

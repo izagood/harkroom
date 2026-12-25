@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { MessageRow } from '@harkroom/shared';
 import { ApiError, type OwnerApprovalView } from '../lib/api';
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
+import { CardFrame } from './CardUi';
 
 /**
  * 소유자 확인 카드 — 소유자 아닌 사람이 시킨 일이 소유자의 비밀을 읽거나 외부 API 를 부르려 할 때 선다.
@@ -37,51 +38,55 @@ function nameOf(accounts: Names, id: string | null, t: Translate): string {
   return a?.displayName || a?.handle || t('common.someone');
 }
 
-/** 본문 — 서버가 쓴 한국어 글 대신 앱 언어로. 카드가 따로 말하는 「앱을 업데이트」 안내는 뺀다. */
-export function ownerAskBody(ask: OwnerAsk, accounts: Names, t: Translate): string {
-  return t(`ownerAsk.body.${ask.kind}`, { asker: nameOf(accounts, ask.askerId, t), owner: nameOf(accounts, ask.ownerId, t) });
-}
-
 /** 내용이 보인 뒤 허락이 풀리기까지. */
 const UNLOCK_MS = 500;
 
-type Load = { state: 'loading' } | { state: 'ready'; view: OwnerApprovalView } | { state: 'gone' } | { state: 'failed'; status: number; code: string };
+type Load = { state: 'loading' } | { state: 'ready'; view: OwnerApprovalView } | { state: 'failed'; status: number; code: string };
 
 function whyText(status: number, code: string, t: Translate): string {
   if (status === 0) return typeof navigator !== 'undefined' && navigator.onLine === false ? t('ownerAsk.why.offline') : t('ownerAsk.why.server');
   return status >= 502 && status <= 504 ? t('ownerAsk.why.server') : t('ownerAsk.why.unknown', { code });
 }
 
+/** 시킨 사람 — 표시 이름은 겹칠 수 있어 핸들을 같이 적는다. */
+function Person({ accounts, id }: { accounts: Names; id: string }) {
+  const t = useT();
+  const handle = Object.hasOwn(accounts, id) ? accounts[id]?.handle : undefined;
+  return <>{nameOf(accounts, id, t)}{handle && <span className="text-fg-muted"> @{handle}</span>}</>;
+}
+
 export function OwnerAskCard({ message, ask }: { message: MessageRow; ask: OwnerAsk }) {
   const t = useT();
   const accounts = useActiveStore((s) => s.accounts);
-  const isOwner = useActiveStore((s) => s.me?.id === ask.ownerId && s.me?.kind === 'human');
+  const mine = useActiveStore((s) => s.me?.id === ask.ownerId && s.me?.kind === 'human');
+  /** 서버가 이 사람의 것이 아니라고 했다(소유자나 권한이 바뀜) — 다른 사람의 화면으로 그린다. */
+  const [gone, setGone] = useState(false);
+  const isOwner = mine && !gone;
   const pending = ask.status === 'pending';
   const agent = nameOf(accounts, ask.agentId, t);
   const owner = nameOf(accounts, ask.ownerId, t);
+  const asker = <Person accounts={accounts} id={ask.askerId} />;
   return (
-    <section
-      data-testid="owner-ask-card" data-status={ask.status} data-owner={isOwner}
-      className={`mt-1.5 rounded-card border px-3 py-2 ${pending && isOwner ? 'border-state-turn bg-accent-surface' : 'border-border-agent bg-surface-agent'}`}
-    >
-      <div className="flex flex-wrap items-baseline gap-x-2">
+    <CardFrame origin="server_grant" ownerName={owner}>
+      <section data-testid="owner-ask-card" data-status={ask.status} data-owner={isOwner}>
         <h4 className="text-body font-semibold text-fg">{t(`ownerAsk.${isOwner ? 'ownerTitle' : 'title'}.${ask.kind}`, { agent, owner })}</h4>
-        {pending && <span className="text-meta text-fg-muted">🔒 {t('ownerAsk.badge', { owner })}</span>}
-      </div>
-      {isOwner
-        ? <OwnerPart message={message} ask={ask} pending={pending} asker={nameOf(accounts, ask.askerId, t)} />
-        : (
-          <>
-            <Rows rows={[[t('ownerAsk.askedBy'), nameOf(accounts, ask.askerId, t)]]} />
-            {pending && <p data-testid="owner-ask-waiting" className="mt-1.5 text-meta text-fg-muted">{t('ownerAsk.waiting', { owner })}</p>}
-          </>
-        )}
-      {!pending && <Result ask={ask} who={nameOf(accounts, ask.decidedBy, t)} />}
-    </section>
+        {isOwner
+          ? <OwnerPart message={message} ask={ask} pending={pending} asker={asker} onGone={() => setGone(true)} />
+          : (
+            <>
+              <Rows rows={[[t('ownerAsk.askedBy'), asker]]} />
+              {pending && (gone
+                ? <p role="status" data-testid="owner-ask-gone" className="mt-1.5 text-meta text-fg">{t('ownerAsk.changedHands')}</p>
+                : <p data-testid="owner-ask-waiting" className="mt-1.5 text-meta text-fg-muted">{t('ownerAsk.waiting', { owner })}</p>)}
+            </>
+          )}
+        {!pending && <Result ask={ask} who={nameOf(accounts, ask.decidedBy, t)} />}
+      </section>
+    </CardFrame>
   );
 }
 
-function Rows({ rows }: { rows: [string, React.ReactNode][] }) {
+function Rows({ rows }: { rows: [string, ReactNode][] }) {
   return (
     <dl className="mt-1.5 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-body">
       {rows.map(([k, v]) => (
@@ -107,13 +112,15 @@ function Address({ view }: { view: OwnerApprovalView }) {
   );
 }
 
-function OwnerPart({ message, ask, pending, asker }: { message: MessageRow; ask: OwnerAsk; pending: boolean; asker: string }) {
+function OwnerPart({ message, ask, pending, asker, onGone }: { message: MessageRow; ask: OwnerAsk; pending: boolean; asker: ReactNode; onGone: () => void }) {
   const t = useT();
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [unlocked, setUnlocked] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [round, setRound] = useState(0);
+  const goneRef = useRef(onGone);
+  goneRef.current = onGone;
   const reload = useCallback(() => setRound((n) => n + 1), []);
 
   useEffect(() => {
@@ -123,7 +130,7 @@ function OwnerPart({ message, ask, pending, asker }: { message: MessageRow; ask:
       (view) => { if (alive) setLoad({ state: 'ready', view }); },
       (e: unknown) => {
         if (!alive) return;
-        if (e instanceof ApiError && e.status === 403) setLoad({ state: 'gone' });
+        if (e instanceof ApiError && e.status === 403) goneRef.current();
         else setLoad({ state: 'failed', status: e instanceof ApiError ? e.status : 0, code: e instanceof ApiError ? e.code : 'failed' });
       },
     );
@@ -144,13 +151,13 @@ function OwnerPart({ message, ask, pending, asker }: { message: MessageRow; ask:
     setBusy(false);
     if (!err || err.code === 'already_decided' || err.code === 'already_answered' || err.code === 'request_expired') return;
     if (err.code === 'content_changed') { setNote(t('ownerAsk.contentChanged')); reload(); return; }
-    if (err.code === 'owner_changed' || err.status === 403) { setLoad({ state: 'gone' }); return; }
+    if (err.code === 'owner_changed' || err.status === 403) { onGone(); return; }
     setNote(t('ownerAsk.sendFailed', { why: whyText(err.status, err.code, t) }));
   };
 
   const ready = load.state === 'ready' ? load.view : null;
   const slot = load.state === 'loading' ? <span className="text-fg-muted">{t('ownerAsk.loading')}</span> : '—';
-  const rows: [string, React.ReactNode][] = [[t('ownerAsk.askedBy'), asker]];
+  const rows: [string, ReactNode][] = [[t('ownerAsk.askedBy'), asker]];
   if (ask.kind === 'secret') rows.push([t('ownerAsk.secret'), ready ? <span className="font-mono">{ready.name}</span> : slot]);
   else {
     rows.push([t('ownerAsk.connection'), ready ? <span className="font-mono">{ready.name}</span> : slot]);
@@ -171,8 +178,7 @@ function OwnerPart({ message, ask, pending, asker }: { message: MessageRow; ask:
           <button type="button" data-testid="owner-ask-retry" onClick={reload} className="rounded-sm px-1 underline underline-offset-2 hover:bg-surface-hover">{t('common.retry')}</button>
         </p>
       )}
-      {pending && load.state === 'gone' && <p role="status" data-testid="owner-ask-gone" className="mt-1.5 text-meta text-fg">{t('ownerAsk.changedHands')}</p>}
-      {pending && load.state !== 'gone' && (
+      {pending && (
         <>
           {ask.kind === 'secret' && <p className="mt-1.5 text-meta text-fg">⚠ {t('ownerAsk.warnSecret')}</p>}
           <div className="mt-2 flex flex-wrap items-center gap-2 text-body">
@@ -205,10 +211,11 @@ function Result({ ask, who }: { ask: OwnerAsk; who: string }) {
   };
   const ranOut = ask.grantExpiresAt !== null && Date.parse(ask.grantExpiresAt) <= Date.now();
   const text =
-    ask.status === 'denied' ? t(`ownerAsk.denied.${ask.kind}`)
+    ask.status === 'denied' ? t(`ownerAsk.denied.${ask.kind}`, { who, time: at(ask.decidedAt) })
     : ask.status !== 'granted' ? t('ownerAsk.expired')
     : ask.usedAt ? `${t('ownerAsk.allowedUsed', { who, time: at(ask.decidedAt) })} · ${t(`ownerAsk.used.${ask.kind}`, { time: at(ask.usedAt) })}`
     : ranOut ? t('ownerAsk.ranOut')
     : t('ownerAsk.allowed', { who, time: at(ask.decidedAt), until: at(ask.grantExpiresAt) });
-  return <p role="status" data-testid="owner-ask-result" className="mt-1.5 text-meta text-fg">{ask.status === 'granted' ? '✓ ' : ''}{text}</p>;
+  const mark = ask.status === 'denied' ? '✕' : ask.status === 'granted' && (ask.usedAt || !ranOut) ? '✓' : '⏱';
+  return <p role="status" data-testid="owner-ask-result" className="mt-1.5 text-meta text-fg">{mark} {text}</p>;
 }

@@ -2,7 +2,7 @@ import { BlockedCard } from './BlockedCard';
 import { SecretNoticeAction } from './SecretNoticeAction';
 import { MergeDenialPanel } from './MergeDenialPanel';
 import { PermissionOncePanel } from './PermissionOncePanel';
-import { OwnerAskCard, ownerAskBody, readOwnerAsk } from './OwnerAskCard';
+import { OwnerAskCard, readOwnerAsk } from './OwnerAskCard';
 import { readCardSource } from './MandateLineBody';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
@@ -215,7 +215,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 보이고, 한 줄 안에서 이름과 아바타가 서로 다른 사람을 가리킨다.
    */
   const ownerAsk = readOwnerAsk(message.meta);
-  const shownBody = ownerAsk ? ownerAskBody(ownerAsk, accounts, t) : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
+  // 소유자 확인 카드는 카드가 다 말한다 — 서버가 옛 앱과 알림에 쓴 본문은 그리지 않는다.
+  const shownBody = ownerAsk ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
   /**
    * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.

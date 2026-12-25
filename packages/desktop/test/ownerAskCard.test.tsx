@@ -5,11 +5,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, act, waitFor } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
-import { OwnerAskCard, ownerAskBody, readOwnerAsk } from '../src/components/OwnerAskCard';
+import { OwnerAskCard, readOwnerAsk } from '../src/components/OwnerAskCard';
 import { setController, type Controller } from '../src/state/controller';
 import { resetCommunityRegistry, useActiveStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
-import { translator } from '../src/i18n';
 import { ApiError } from '../src/lib/api';
 import { acc } from './helpers/fakeApi';
 
@@ -32,7 +31,7 @@ function setup(over: Record<string, unknown> = {}) {
 const show = (m: MessageRow) => render(<OwnerAskCard message={m} ask={readOwnerAsk(m.meta)!} />);
 const allow = () => screen.getByTestId('owner-ask-allow') as HTMLButtonElement;
 const me = (id: string) => useActiveStore.getState().set({
-  me: acc(id, id), accounts: { own: acc('own', 'jo'), ask: acc('ask', '민호'), 'agent-1': acc('agent-1', 'builder', 'agent') },
+  me: acc(id, id), accounts: { own: acc('own', 'jo'), ask: { ...acc('ask', 'minho'), displayName: '민호' }, 'agent-1': acc('agent-1', 'builder', 'agent') },
 });
 
 beforeEach(() => {
@@ -109,26 +108,34 @@ describe('OwnerAskCard', () => {
     show(card());
     await waitFor(() => screen.getByTestId('owner-ask-gone'));
     expect(screen.queryByTestId('owner-ask-allow')).toBeNull();
+    expect(screen.queryByTestId('owner-ask-waiting')).toBeNull();
+    const text = screen.getByTestId('owner-ask-card').textContent ?? '';
+    expect(text).toContain('jo의 비밀 하나를');
+    expect(text).not.toContain('—');
   });
 
   it.each([
-    [{ status: 'denied' }, '거절함 · 값을 열지 않았다'],
-    [{ status: 'expired' }, '만료됨'],
-    [{ status: 'granted', decidedBy: 'own', grantExpiresAt: '2000-01-01T00:00:00Z' }, '허락한 1시간이 지남'],
-    [{ status: 'granted', decidedBy: 'own', grantExpiresAt: '2999-01-01T00:00:00Z' }, '한 번 쓸 수 있다'],
-    [{ status: 'granted', decidedBy: 'own', grantExpiresAt: '2000-01-01T00:00:00Z', usedAt: '2000-01-01T00:00:00Z' }, '값을 읽었다'],
+    [{ status: 'denied', decidedBy: 'own', decidedAt: '2026-12-25T13:31:00Z' }, /^✕ 거절함 · jo · .*\d+:31 · 값을 열지 않았다$/],
+    [{ status: 'expired' }, /^⏱ 만료됨/],
+    [{ status: 'granted', decidedBy: 'own', grantExpiresAt: '2000-01-01T00:00:00Z' }, /^⏱ 허락한 1시간이 지남/],
+    [{ status: 'granted', decidedBy: 'own', grantExpiresAt: '2999-01-01T00:00:00Z' }, /^✓ .*한 번 쓸 수 있다$/],
+    [{ status: 'granted', decidedBy: 'own', grantExpiresAt: '2000-01-01T00:00:00Z', usedAt: '2000-01-01T00:00:00Z' }, /^✓ .*값을 읽었다$/],
   ])('끝난 카드 %j', async (over, text) => {
     me('ask');
     setup();
     show(card(over));
-    expect(screen.getByTestId('owner-ask-result').textContent).toContain(text);
+    expect(screen.getByTestId('owner-ask-result').textContent).toMatch(text);
     expect(screen.queryByTestId('owner-ask-waiting')).toBeNull();
   });
 
-  it('본문은 앱 언어로 적는다', () => {
-    const accounts = useActiveStore.getState().accounts;
-    const ask = readOwnerAsk(card().meta)!;
-    expect(ownerAskBody(ask, accounts, translator('ko'))).toContain('민호가 시킨 일이 jo의 비밀 하나를 읽으려 한다');
-    expect(ownerAskBody(ask, accounts, translator('en'))).toContain("a task from 민호 wants to read one of jo's secrets");
+  it('서버 승인 틀 안에 서고 시킨 사람의 핸들을 같이 보인다', () => {
+    me('ask');
+    setup();
+    show(card());
+    const frame = screen.getByTestId('card-frame');
+    expect(frame.dataset.origin).toBe('server_grant');
+    expect(screen.getByTestId('card-seal').textContent).toContain('서버 승인');
+    expect(screen.getByTestId('card-caption').textContent).toContain('소유자 jo만');
+    expect(screen.getByTestId('owner-ask-card').textContent).toContain('민호 @minho');
   });
 });

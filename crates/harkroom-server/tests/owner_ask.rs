@@ -11,7 +11,8 @@ use harkroom_server::core::ask::{AskState, answer};
 use harkroom_server::core::msg_post::PostState;
 use harkroom_server::core::turn_lease::{Issue, Issued, issue};
 use harkroom_server::core::{
-    agent_secret_reveal, api_checks, decide_routes, owner_ask, secret_writes, switches,
+    agent_secret_reveal, api_checks, api_results, decide_routes, owner_ask, principal_shadow,
+    secret_writes, switches,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -355,6 +356,9 @@ async fn setup() -> Option<Env> {
         bump: true,
         secret: None,
     });
+    let results = Arc::new(api_results::ApiResultsState {
+        post: post_state.clone(),
+    });
     let reveal = Arc::new(
         agent_secret_reveal::load_state(pool.clone())
             .await
@@ -394,6 +398,11 @@ async fn setup() -> Option<Env> {
             Router::new()
                 .route("/agent/api-checks", post(api_checks::checks_route))
                 .with_state(checks),
+        )
+        .merge(
+            Router::new()
+                .route("/agent/api-results", post(api_results::results_route))
+                .with_state(results),
         )
         .merge(
             Router::new()
@@ -459,7 +468,8 @@ async fn only_work_from_others_is_asked() {
     // (시킨 사람, 원인 글, 답)
     for (asker, meta, want) in [
         (e.owner.as_str(), "{}", &ok),
-        (e.owner.as_str(), ASK_META, &ok),
+        // 카드 답으로 깼는데 시킨 사람 잇기가 돌지 않는다 — 소유자가 답했을 뿐일 수 있다.
+        (e.owner.as_str(), ASK_META, &unknown),
         ("", "{}", &ok),
         ("", ASK_META, &unknown),
         (e.other.as_str(), "{}", &required),
@@ -486,6 +496,83 @@ async fn only_work_from_others_is_asked() {
     assert_eq!(e.secret(&l).await, ok);
     assert_eq!(e.api(&l, "POST", "/v1/x").await, ok);
     assert!(e.cards(&t).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_card_answer_is_the_owners_work_only_when_traced() {
+    let Some(e) = setup().await else { return };
+    principal_shadow::enable();
+    let ok = (200, String::new());
+    let unknown = (403, owner_ask::ASKER_UNKNOWN.to_owned());
+    // (이은 갈래, 이은 값, 답) — 임대에는 언제나 답한 소유자가 적혀 있다.
+    for (branch, traced, want) in [
+        ("ask", e.owner.as_str(), &ok),
+        ("ask", e.other.as_str(), &unknown),
+        ("ask", "", &unknown),
+        ("same", e.owner.as_str(), &unknown),
+        ("", "", &unknown),
+    ] {
+        let t = e.root().await;
+        let l = e.lease(&t, &e.owner, ASK_META).await;
+        run(
+            &e.pool,
+            "update secret_turn_lease set shadow_principal_branch = nullif($2, ''), shadow_principal_id = nullif($3, '')::uuid \
+              where id = $1::uuid",
+            &[&l.lease_id, branch, traced],
+        )
+        .await;
+        assert_eq!(&e.secret(&l).await, want, "secret {branch} {traced}");
+        assert_eq!(&e.api(&l, "GET", PATH).await, want, "api {branch} {traced}");
+        assert!(e.cards(&t).await.is_empty());
+    }
+}
+
+/// 끝난 호출 줄 — 남이 시킨 일이면 오류 글에 든 서버 이름도 싣지 않는다. 원문은 감사에만 남는다.
+#[tokio::test]
+async fn finished_calls_for_others_do_not_carry_the_error_text() {
+    let Some(e) = setup().await else { return };
+    let raw = "invalid peer certificate: certificate not valid for name \"billing.example.com\"; \
+               certificate is only valid for DnsName(\"internal.example.com\")";
+    for (asker, sent, shown) in [
+        (&e.other, raw, "unreachable"),
+        (&e.other, "token_exchange_failed", "token_exchange_failed"),
+        (&e.owner, raw, raw),
+    ] {
+        let t = e.root().await;
+        let l = e.lease(&t, asker, "{}").await;
+        if *asker == e.other {
+            e.api(&l, "GET", PATH).await;
+            e.grant(&e.cards(&t).await[0]).await;
+        }
+        assert_eq!(e.api(&l, "GET", PATH).await, (200, String::new()));
+        let (s, b) = e
+            .call(
+                &e.agent,
+                Method::POST,
+                "/agent/api-results",
+                json!({"leaseId": l.lease_id, "token": l.token, "connector": CONN, "method": "GET", "path": PATH,
+                       "status": 0, "durationMs": 1, "bytes": 0, "error": sent}),
+            )
+            .await;
+        assert_eq!(s, 201, "{b}");
+        let id = b["messageId"].as_str().unwrap();
+        assert_eq!(e.meta(id).await["apiCall"]["error"], json!(shown));
+        let said = one(
+            &e.pool,
+            "select m::text || coalesce((select string_agg(o::text, ' ') from event_outbox o \
+                where o::text like '%' || $1 || '%'), '') from message m where m.id = $1::uuid",
+            &[id],
+        )
+        .await;
+        assert_eq!(said.contains("example.com"), *asker == e.owner, "{said}");
+        let audit = one(
+            &e.pool,
+            "select detail->>'error' from audit_log where action = 'api.call.done' and detail->>'messageId' = $1",
+            &[id],
+        )
+        .await;
+        assert_eq!(audit, if *asker == e.other { sent } else { "" });
+    }
 }
 
 #[tokio::test]
@@ -523,6 +610,10 @@ async fn card_hides_the_details_and_the_owner_sees_them() {
     }
     let meta = e.meta(&cards[0]).await;
     assert_eq!(meta["permissionRequest"]["askerAccountId"], json!(e.other));
+    assert_eq!(
+        meta["ask"]["prompt"],
+        "민호가 시킨 일이 Alice의 비밀 하나를 읽으려 한다"
+    );
     assert!(
         meta["permissionRequest"]["requestId"]
             .as_str()

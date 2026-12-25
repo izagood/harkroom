@@ -2245,15 +2245,6 @@ class StringsKo implements Strings {
   String ownerAskOwnerTitleApi(String agent) => '${_iga(agent)} 네 연결로 외부 API를 부르려 한다';
 
   @override
-  String ownerAskBodySecret(String asker, String owner) => '권한 요청 · ${_iga(asker)} 시킨 일이 $owner의 비밀 하나를 읽으려 한다\n소유자 $owner만 카드에서 내용을 보고 정한다.';
-
-  @override
-  String ownerAskBodyApi(String asker, String owner) => '권한 요청 · ${_iga(asker)} 시킨 일이 외부 API를 부르려 한다\n소유자 $owner만 카드에서 내용을 보고 정한다.';
-
-  @override
-  String ownerAskBadge(String owner) => '소유자 $owner만 정한다';
-
-  @override
   String ownerAskWaiting(String owner) => '소유자 $owner의 결정을 기다린다';
 
   @override
@@ -2291,9 +2282,6 @@ class StringsKo implements Strings {
 
   @override
   String get ownerAskLoadFailedApi => '연결과 주소를 불러오지 못했다';
-
-  @override
-  String get ownerAskWhyOffline => '인터넷 연결이 끊겼다';
 
   @override
   String get ownerAskWhyServer => '서버가 답하지 않았다';
@@ -2338,10 +2326,10 @@ class StringsKo implements Strings {
   String ownerAskUsedApi(String time) => '$time에 불렀다 · 허락 끝';
 
   @override
-  String get ownerAskDeniedSecret => '거절함 · 값을 열지 않았다';
+  String ownerAskDeniedSecret(String who, String time) => '거절함 · $who · $time · 값을 열지 않았다';
 
   @override
-  String get ownerAskDeniedApi => '거절함 · 외부 API를 부르지 않았다';
+  String ownerAskDeniedApi(String who, String time) => '거절함 · $who · $time · 외부 API를 부르지 않았다';
 
   @override
   String get ownerAskExpired => '만료됨 · 답이 없어 닫혔다 · 에이전트가 다시 청해야 한다';

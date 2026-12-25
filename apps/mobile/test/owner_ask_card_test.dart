@@ -134,6 +134,8 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.byKey(const Key('owner-ask-gone-m1')), findsOneWidget);
+    expect(find.text('builder가 jo의 비밀 하나를 읽으려 한다'), findsOneWidget);
+    expect(find.text('—', findRichText: true), findsNothing);
     expect(find.byKey(const Key('owner-ask-allow-m1')), findsNothing);
   });
 
@@ -142,18 +144,18 @@ void main() {
           'requestId': 'r', 'kind': 'api', 'name': 'billing', 'digest': 'd2', 'method': 'GET',
           'url': 'https://api.example.com/v1/x', 'query': ['customer', null],
         });
-    await show(tester, {'kind': 'api', 'status': 'denied'});
+    await show(tester, {'kind': 'api', 'status': 'denied', 'decidedBy': 'me-1', 'decidedAt': '2026-12-25T13:31:00'});
     expect(find.text('GET https://api.example.com/v1/x?customer=•••&(이름 없는 칸)=•••', findRichText: true), findsOneWidget);
-    expect(find.text('거절함 · 외부 API를 부르지 않았다'), findsOneWidget);
+    expect(find.text('✕ 거절함 · jo · 13:31 · 외부 API를 부르지 않았다'), findsOneWidget);
     expect(find.byKey(const Key('owner-ask-allow-m1')), findsNothing);
     await tester.pump(const Duration(milliseconds: 600));
   });
 
-  testWidgets('본문은 앱 언어와 받침을 따른다', (tester) async {
-    final app = await show(tester, {});
-    final ask = OwnerAsk.read(row({})['meta']! as Map<String, Object?>)!;
-    expect(ownerAskBody(ask, app, stringsFor('ko')), contains('지훈이 시킨 일이 jo의 비밀 하나를 읽으려 한다'));
-    expect(ownerAskBody(ask, app, stringsFor('en')), contains("a task from 지훈 wants to read one of jo's secrets"));
-    await tester.pump(const Duration(milliseconds: 600));
+  testWidgets('서버 승인 틀 안에 서고 시킨 사람의 핸들을 같이 보인다', (tester) async {
+    await show(tester, {'ownerAccountId': 'own-2'});
+    expect(find.byKey(const Key('card-seal-header')), findsOneWidget);
+    expect(find.text('③ 서버 승인'), findsOneWidget);
+    expect(find.text('권한을 연다 · 소유자 kim만'), findsOneWidget);
+    expect(find.text('지훈 @mh', findRichText: true), findsOneWidget);
   });
 }

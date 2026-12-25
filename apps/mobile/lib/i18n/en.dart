@@ -2246,15 +2246,6 @@ class StringsEn implements Strings {
   String ownerAskOwnerTitleApi(String agent) => '$agent wants to call an external API with your connection';
 
   @override
-  String ownerAskBodySecret(String asker, String owner) => 'Permission request · a task from $asker wants to read one of $owner\'s secrets\nOnly the owner $owner can decide, after seeing the details on the card.';
-
-  @override
-  String ownerAskBodyApi(String asker, String owner) => 'Permission request · a task from $asker wants to call an external API\nOnly the owner $owner can decide, after seeing the details on the card.';
-
-  @override
-  String ownerAskBadge(String owner) => 'Only the owner $owner decides';
-
-  @override
   String ownerAskWaiting(String owner) => 'Waiting for the owner $owner to decide';
 
   @override
@@ -2292,9 +2283,6 @@ class StringsEn implements Strings {
 
   @override
   String get ownerAskLoadFailedApi => 'Couldn\'t load the connection and address';
-
-  @override
-  String get ownerAskWhyOffline => 'You\'re offline';
 
   @override
   String get ownerAskWhyServer => 'The server didn\'t respond';
@@ -2340,10 +2328,10 @@ class StringsEn implements Strings {
   String ownerAskUsedApi(String time) => 'called at $time · approval used up';
 
   @override
-  String get ownerAskDeniedSecret => 'Denied · the value was not read';
+  String ownerAskDeniedSecret(String who, String time) => 'Denied · $who · $time · the value was not read';
 
   @override
-  String get ownerAskDeniedApi => 'Denied · the API was not called';
+  String ownerAskDeniedApi(String who, String time) => 'Denied · $who · $time · the API was not called';
 
   @override
   String get ownerAskExpired => 'Expired · closed without an answer · the agent has to ask again';

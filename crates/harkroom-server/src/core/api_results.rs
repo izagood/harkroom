@@ -208,6 +208,19 @@ pub fn result_line(
     (body, json!({ "key": key, "args": args }))
 }
 
+/// 카드 데이터에 실을 오류 글. 이름을 가리는 일이면 정한 코드만 싣고 나머지는 `unreachable` 하나로 바꾼다.
+fn shown_error(hide: bool, error: Option<&str>) -> Option<&str> {
+    match error {
+        Some(e) if hide => Some(
+            ["token_exchange_failed", "bad_url", "origin_mismatch"]
+                .into_iter()
+                .find(|c| *c == e)
+                .unwrap_or("unreachable"),
+        ),
+        e => e,
+    }
+}
+
 /// 라우트 상태 — 시스템 줄은 글 경로를 탄다.
 pub struct ApiResultsState {
     pub post: PostState,
@@ -288,7 +301,7 @@ async fn report(st: &PostState, agent: &str, operator: &str, b: &ResultBody) -> 
         "apiCall".into(),
         json!({
             "connectorId": (!hide).then_some(&connector_id), "method": b.method, "path": shown_path, "status": b.status,
-            "durationMs": b.duration_ms, "bytes": b.bytes, "error": b.error,
+            "durationMs": b.duration_ms, "bytes": b.bytes, "error": shown_error(hide, b.error.as_deref()),
         }),
     );
     meta.insert("i18n".into(), i18n);
@@ -322,6 +335,13 @@ async fn report(st: &PostState, agent: &str, operator: &str, b: &ResultBody) -> 
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    let mut detail = json!({
+        "method": b.method, "path": path, "status": b.status, "durationMs": b.duration_ms,
+        "bytes": b.bytes, "operatorId": operator, "leaseId": lease_id, "messageId": message_id,
+    });
+    if hide && let Some(e) = &b.error {
+        detail["error"] = json!(e);
+    }
     record_audit(
         w,
         AuditEntry {
@@ -330,10 +350,7 @@ async fn report(st: &PostState, agent: &str, operator: &str, b: &ResultBody) -> 
             actor_handle: None,
             target: Some(&scope),
             ip: None,
-            detail: json!({
-                "method": b.method, "path": path, "status": b.status, "durationMs": b.duration_ms,
-                "bytes": b.bytes, "operatorId": operator, "leaseId": lease_id, "messageId": message_id,
-            }),
+            detail,
         },
     )
     .await;

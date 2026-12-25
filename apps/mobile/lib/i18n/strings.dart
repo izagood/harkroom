@@ -62,9 +62,6 @@ abstract class Strings {
   String ownerAskTitleApi(String agent);
   String ownerAskOwnerTitleSecret(String agent);
   String ownerAskOwnerTitleApi(String agent);
-  String ownerAskBodySecret(String asker, String owner);
-  String ownerAskBodyApi(String asker, String owner);
-  String ownerAskBadge(String owner);
   String ownerAskWaiting(String owner);
   String get ownerAskAskedBy;
   String get ownerAskSecret;
@@ -78,7 +75,6 @@ abstract class Strings {
   String get ownerAskLockedApi;
   String get ownerAskLoadFailedSecret;
   String get ownerAskLoadFailedApi;
-  String get ownerAskWhyOffline;
   String get ownerAskWhyServer;
   String ownerAskWhyUnknown(String code);
   String get ownerAskChangedHands;
@@ -93,8 +89,8 @@ abstract class Strings {
   String ownerAskAllowedUsed(String who, String time);
   String ownerAskUsedSecret(String time);
   String ownerAskUsedApi(String time);
-  String get ownerAskDeniedSecret;
-  String get ownerAskDeniedApi;
+  String ownerAskDeniedSecret(String who, String time);
+  String ownerAskDeniedApi(String who, String time);
   String get ownerAskExpired;
   String get ownerAskRanOut;
 
@@ -2632,9 +2628,6 @@ Map<String, String> stringsToMap(Strings s) => {
       'ownerAskTitleApi': s.ownerAskTitleApi('a'),
       'ownerAskOwnerTitleSecret': s.ownerAskOwnerTitleSecret('a'),
       'ownerAskOwnerTitleApi': s.ownerAskOwnerTitleApi('a'),
-      'ownerAskBodySecret': s.ownerAskBodySecret('a', 'o'),
-      'ownerAskBodyApi': s.ownerAskBodyApi('a', 'o'),
-      'ownerAskBadge': s.ownerAskBadge('o'),
       'ownerAskWaiting': s.ownerAskWaiting('o'),
       'ownerAskAskedBy': s.ownerAskAskedBy,
       'ownerAskSecret': s.ownerAskSecret,
@@ -2648,7 +2641,6 @@ Map<String, String> stringsToMap(Strings s) => {
       'ownerAskLockedApi': s.ownerAskLockedApi,
       'ownerAskLoadFailedSecret': s.ownerAskLoadFailedSecret,
       'ownerAskLoadFailedApi': s.ownerAskLoadFailedApi,
-      'ownerAskWhyOffline': s.ownerAskWhyOffline,
       'ownerAskWhyServer': s.ownerAskWhyServer,
       'ownerAskWhyUnknown': s.ownerAskWhyUnknown('c'),
       'ownerAskChangedHands': s.ownerAskChangedHands,
@@ -2663,8 +2655,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'ownerAskAllowedUsed': s.ownerAskAllowedUsed('w', 't'),
       'ownerAskUsedSecret': s.ownerAskUsedSecret('t'),
       'ownerAskUsedApi': s.ownerAskUsedApi('t'),
-      'ownerAskDeniedSecret': s.ownerAskDeniedSecret,
-      'ownerAskDeniedApi': s.ownerAskDeniedApi,
+      'ownerAskDeniedSecret': s.ownerAskDeniedSecret('w', 't'),
+      'ownerAskDeniedApi': s.ownerAskDeniedApi('w', 't'),
       'ownerAskExpired': s.ownerAskExpired,
       'ownerAskRanOut': s.ownerAskRanOut,
     };

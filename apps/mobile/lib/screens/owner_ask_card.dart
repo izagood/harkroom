@@ -16,13 +16,6 @@ String _name(AppState app, Strings t, String? id) {
   return a.displayName.isNotEmpty ? a.displayName : a.handle;
 }
 
-/// 본문 — 서버가 쓴 한국어 글 대신 앱 언어로.
-String ownerAskBody(OwnerAsk ask, AppState app, Strings t) {
-  final asker = _name(app, t, ask.askerId);
-  final owner = _name(app, t, ask.ownerId);
-  return ask.secret ? t.ownerAskBodySecret(asker, owner) : t.ownerAskBodyApi(asker, owner);
-}
-
 /// 소유자 확인 카드. 소유자의 화면만 내용을 따로 받아 그리고, 이 위젯 밖에 두지 않는다.
 /// 허락은 **보인 내용의 해시**와 함께만 보내고, 내용이 보인 뒤 0.5초 지나야 눌린다. 거절은 언제나 된다.
 class OwnerAskCard extends StatefulWidget {
@@ -93,8 +86,8 @@ class _OwnerAskCardState extends State<OwnerAskCard> {
   }
 
   String _why(Strings t, Object e) {
-    if (e is! ApiError) return t.ownerAskWhyOffline;
-    return e.status == 0 || (e.status >= 502 && e.status <= 504) ? t.ownerAskWhyServer : t.ownerAskWhyUnknown(e.code);
+    // 연결이 끊긴 것인지 서버가 죽은 것인지 가릴 수 없다 — 아는 만큼만 말한다.
+    return e is! ApiError || e.status == 0 || (e.status >= 502 && e.status <= 504) ? t.ownerAskWhyServer : t.ownerAskWhyUnknown(e.code);
   }
 
   Future<void> _press(Future<void> Function(AppState app) send) async {
@@ -124,20 +117,24 @@ class _OwnerAskCardState extends State<OwnerAskCard> {
     }
   }
 
-  String _result(BuildContext context, Strings t, String who) {
+  /// (표지, 글)
+  (String, String) _result(BuildContext context, Strings t, String who) {
     final ask = widget.ask;
     String at(DateTime? d) => d == null
         ? ''
         : MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(d.toLocal()), alwaysUse24HourFormat: true);
-    if (ask.status == 'denied') return ask.secret ? t.ownerAskDeniedSecret : t.ownerAskDeniedApi;
-    if (ask.status != 'granted') return t.ownerAskExpired;
+    if (ask.status == 'denied') {
+      final time = at(ask.decidedAt);
+      return ('✕', ask.secret ? t.ownerAskDeniedSecret(who, time) : t.ownerAskDeniedApi(who, time));
+    }
+    if (ask.status != 'granted') return ('⏱', t.ownerAskExpired);
     if (ask.usedAt != null) {
       final used = ask.secret ? t.ownerAskUsedSecret(at(ask.usedAt)) : t.ownerAskUsedApi(at(ask.usedAt));
-      return '✓ ${t.ownerAskAllowedUsed(who, at(ask.decidedAt))} · $used';
+      return ('✓', '${t.ownerAskAllowedUsed(who, at(ask.decidedAt))} · $used');
     }
     final until = ask.grantExpiresAt;
-    if (until != null && !until.isAfter(DateTime.now())) return t.ownerAskRanOut;
-    return '✓ ${t.ownerAskAllowed(who, at(ask.decidedAt), at(until))}';
+    if (until != null && !until.isAfter(DateTime.now())) return ('⏱', t.ownerAskRanOut);
+    return ('✓', t.ownerAskAllowed(who, at(ask.decidedAt), at(until)));
   }
 
   InlineSpan _address(OwnerApprovalView v, Strings t) {
@@ -158,12 +155,16 @@ class _OwnerAskCardState extends State<OwnerAskCard> {
     final theme = Theme.of(context);
     final ask = widget.ask;
     final id = widget.message.id;
-    final isOwner = app.me?.id == ask.ownerId;
+    // 소유자나 권한이 바뀌었으면 다른 사람의 화면으로 그린다.
+    final isOwner = app.me?.id == ask.ownerId && !_gone;
     final agent = _name(app, t, ask.agentId);
     final owner = _name(app, t, ask.ownerId);
     final small = theme.textTheme.bodySmall;
     final muted = small?.copyWith(color: tok.fgMuted);
+    const mono = TextStyle(fontFamily: 'Menlo', fontFamilyFallback: ['Courier']);
     final v = _view;
+    final handle = app.accounts[ask.askerId]?.handle;
+    final (mark, result) = _result(context, t, _name(app, t, ask.decidedBy));
 
     Widget row(String label, InlineSpan value) => Padding(
           padding: const EdgeInsets.only(top: 6),
@@ -172,7 +173,7 @@ class _OwnerAskCardState extends State<OwnerAskCard> {
             children: [Text(label, style: muted), Text.rich(value, style: theme.textTheme.bodyMedium)],
           ),
         );
-    final slot = TextSpan(text: _failed == null && !_gone ? t.commonLoading : '—');
+    final slot = TextSpan(text: _failed == null ? t.commonLoading : '—');
     final title = isOwner
         ? (ask.secret ? t.ownerAskOwnerTitleSecret(agent) : t.ownerAskOwnerTitleApi(agent))
         : (ask.secret ? t.ownerAskTitleSecret(agent, owner) : t.ownerAskTitleApi(agent));
@@ -182,21 +183,48 @@ class _OwnerAskCardState extends State<OwnerAskCard> {
       key: Key('owner-ask-$id'),
       width: double.infinity,
       margin: const EdgeInsets.only(top: 6),
-      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: tok.surface,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: theme.dividerColor),
+        color: tok.surfaceRaised,
+        borderRadius: BorderRadius.circular(HarkroomRadius.row),
+        border: Border.all(color: tok.warningBorder),
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 서버 승인 카드의 봉인 머리와 배지 — 에이전트가 그린 카드와 가르는 표시다(`CardUiView` 와 같은 꼴).
+          Container(
+            key: const Key('card-seal-header'),
+            color: tok.warningSurface,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Text(t.cardSealHeader, style: TextStyle(color: tok.warning, fontWeight: FontWeight.w600)),
+          ),
+          Padding(padding: const EdgeInsets.all(10), child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Container(
+                key: const Key('card-grade-badge'),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(color: tok.surfaceSunken, borderRadius: BorderRadius.circular(HarkroomRadius.sm)),
+                child: Text(t.cardGradeGrant, style: TextStyle(fontSize: 12, color: tok.fgMuted)),
+              ),
+              Text(t.cardCaptionGrant(owner), key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: tok.fgMuted)),
+            ],
+          ),
+          const SizedBox(height: 8),
           Text(title, style: theme.textTheme.titleSmall),
-          if (ask.pending) Text('🔒 ${t.ownerAskBadge(owner)}', style: muted),
-          row(t.ownerAskAskedBy, TextSpan(text: _name(app, t, ask.askerId))),
+          row(t.ownerAskAskedBy, TextSpan(children: [
+            TextSpan(text: _name(app, t, ask.askerId)),
+            if (handle != null) TextSpan(text: ' @$handle', style: TextStyle(color: tok.fgMuted)),
+          ])),
           if (isOwner) ...[
-            row(ask.secret ? t.ownerAskSecret : t.ownerAskConnection, v == null ? slot : TextSpan(text: v.name)),
-            if (!ask.secret) row(t.ownerAskAddress, v == null ? slot : _address(v, t)),
+            row(ask.secret ? t.ownerAskSecret : t.ownerAskConnection, v == null ? slot : TextSpan(text: v.name, style: mono)),
+            if (!ask.secret) row(t.ownerAskAddress, v == null ? slot : TextSpan(style: mono, children: [_address(v, t)])),
             if (ask.pending) row(t.ownerAskLimit, TextSpan(text: t.ownerAskLimitOnce)),
             if (v != null && v.query.isNotEmpty) Text(t.ownerAskHidden(v.query.length), style: muted),
             if (v != null) Text(ask.secret ? t.ownerAskPrivateSecret : t.ownerAskPrivateApi, style: muted),
@@ -214,11 +242,7 @@ class _OwnerAskCardState extends State<OwnerAskCard> {
                 child: Text(t.commonRetry),
               ),
             ],
-            if (ask.pending && _gone) ...[
-              const SizedBox(height: 6),
-              Text(t.ownerAskChangedHands, key: Key('owner-ask-gone-$id'), style: small),
-            ],
-            if (ask.pending && !_gone) ...[
+            if (ask.pending) ...[
               if (ask.secret) ...[const SizedBox(height: 6), Text('⚠ ${t.ownerAskWarnSecret}', style: small)],
               const SizedBox(height: 10),
               if (v == null) ...[
@@ -253,12 +277,17 @@ class _OwnerAskCardState extends State<OwnerAskCard> {
             ],
           ] else if (ask.pending) ...[
             const SizedBox(height: 6),
-            Text(t.ownerAskWaiting(owner), key: Key('owner-ask-waiting-$id'), style: muted),
+            if (_gone)
+              Text(t.ownerAskChangedHands, key: Key('owner-ask-gone-$id'), style: small)
+            else
+              Text(t.ownerAskWaiting(owner), key: Key('owner-ask-waiting-$id'), style: muted),
           ],
           if (!ask.pending) ...[
             const SizedBox(height: 6),
-            Text(_result(context, t, _name(app, t, ask.decidedBy)), key: Key('owner-ask-result-$id'), style: small),
+            Text('$mark $result', key: Key('owner-ask-result-$id'), style: small),
           ],
+        ],
+      )),
         ],
       ),
     );
