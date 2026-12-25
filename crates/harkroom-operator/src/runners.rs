@@ -119,6 +119,8 @@ impl LedgerBinding {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunnerExit {
     pub agent_id: String,
+    /// 기기 기록(`log_line`)에만 쓴다 — 앱·서버로 가는 `to_json` 에는 싣지 않는다.
+    pub pid: i32,
     pub incarnation_id: String,
     pub code: Option<i32>,
     pub signal: Option<String>,
@@ -136,6 +138,19 @@ impl RunnerExit {
             "tailLines": self.tail_lines,
         })
     }
+
+    /// 오퍼레이터 기록에 남기는 종료 한 줄. 러너 로그 꼬리는 넣지 않는다(글 내용이 섞일 수 있다).
+    pub fn log_line(&self) -> String {
+        format!(
+            "러너 종료: agent={} pid={} code={:?} signal={:?}",
+            self.agent_id, self.pid, self.code, self.signal
+        )
+    }
+}
+
+/// 강제 종료를 실제로 보냈을 때 기록에 남기는 한 줄.
+fn force_kill_line(agent_id: &str, pid: i32) -> String {
+    format!("강제 종료: agent={agent_id} pid={pid} — 유예가 지나도 살아 있어 SIGKILL 을 보냈다")
 }
 
 #[derive(Debug, PartialEq)]
@@ -526,6 +541,7 @@ impl RunnerTable {
             if let Some(id) = r.incarnation_id {
                 (self.on_exit)(RunnerExit {
                     agent_id: r.agent_id,
+                    pid: r.pid,
                     incarnation_id: id,
                     code: None,
                     signal: None,
@@ -665,6 +681,7 @@ impl RunnerTable {
         self.save_locked(&table);
         drop(table);
 
+        let pid = record.pid;
         // 종료를 지켜보는 스레드. wait 가 자식을 거두므로 좀비가 남지 않는다.
         let me = Arc::clone(self);
         let agent = agent_id.to_string();
@@ -691,6 +708,7 @@ impl RunnerTable {
             // 꼬리를 **읽고 나서** 알린다 — 코드만 실린 통지가 먼저 가면 앱이 그 순간 사유를 단정한다(TS #473).
             (me.on_exit)(RunnerExit {
                 agent_id: agent,
+                pid,
                 incarnation_id,
                 code,
                 signal,
@@ -764,16 +782,26 @@ impl RunnerTable {
             self.forget_reused(agent_id, &inc);
             return false;
         }
+        let pid = record.pid;
         // Windows 채택 러너: 위 대조와 끝내기 사이에 pid 로 다시 열지 않는다 — 연 손잡이로 시작 시각을 한 번 더 맞추고
         // 그 손잡이로 끝낸다(security #3092 nit 1). 내 자식은 waiter 가 `Child` 를 쥔 채 표 잠금 안에서만 기록을 빼므로
         // 기록이 보이는 동안 번호가 재사용되지 않는다.
         #[cfg(windows)]
-        if record.adopted {
-            return record.boot_time_sec.is_some_and(|b| {
-                harkroom_os::proctree::terminate_process_if_started(record.pid, b)
-            });
+        let sent = if record.adopted {
+            record
+                .boot_time_sec
+                .is_some_and(|b| harkroom_os::proctree::terminate_process_if_started(pid, b))
+        } else {
+            pid_kill(pid)
+        };
+        #[cfg(unix)]
+        let sent = pid_kill(pid);
+        // 신호는 표 잠금 안에서 보내고, 기록은 잠금을 놓은 뒤 쓴다.
+        drop(table);
+        if sent {
+            eprintln!("{}", force_kill_line(agent_id, pid));
         }
-        pid_kill(record.pid)
+        sent
     }
 
     /// 채택한 러너가 아직 그 프로세스인가 — 신호 **직전**에 커널 시작 시각을 `ps` 로 다시 읽어 장부 값과 맞춘다.
@@ -808,6 +836,7 @@ impl RunnerTable {
             );
             (self.on_exit)(RunnerExit {
                 agent_id: r.agent_id,
+                pid: r.pid,
                 incarnation_id: r.incarnation_id,
                 code: None,
                 signal: None,
@@ -937,6 +966,7 @@ impl RunnerTable {
             (self.on_exit)(RunnerExit {
                 tail_lines: tail_of(r.log_path.as_deref()),
                 agent_id: r.agent_id,
+                pid: r.pid,
                 incarnation_id: r.incarnation_id,
                 code: None,
                 signal: None,
@@ -1859,6 +1889,25 @@ mod tests {
         child.wait().unwrap();
     }
 
+    /// 기록 줄에는 pid·신호 이름이 남고 러너 로그 꼬리는 남지 않는다. 앱·서버로 가는 칸은 그대로다.
+    #[test]
+    fn log_lines_carry_pid_and_signal_but_not_the_tail() {
+        let e = RunnerExit {
+            agent_id: "a1".into(),
+            pid: 4242,
+            incarnation_id: "inc-1".into(),
+            code: None,
+            signal: Some("SIGKILL".into()),
+            tail_lines: vec!["tail-text".into()],
+        };
+        assert_eq!(
+            e.log_line(),
+            "러너 종료: agent=a1 pid=4242 code=None signal=Some(\"SIGKILL\")"
+        );
+        assert!(e.to_json().get("pid").is_none());
+        assert!(force_kill_line("a1", 4242).starts_with("강제 종료: agent=a1 pid=4242 "));
+    }
+
     #[test]
     fn own_child_is_signalled_without_boot_recheck() {
         // 내 자식은 wait 로 죽음을 아니 pid 재사용 틈이 없다 — 대조 없이(못 읽어도) 보낸다.
@@ -1868,6 +1917,7 @@ mod tests {
         let e = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(e.incarnation_id, r.incarnation_id);
         assert_eq!(e.signal.as_deref(), Some("SIGKILL"));
+        assert_eq!(e.pid, r.pid);
     }
 
     #[test]
