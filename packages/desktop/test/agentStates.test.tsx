@@ -28,6 +28,12 @@ describe('묶음과 옛 서버의 상태', () => {
     expect(bucketOf({ ...base, state: 'restarting' })).toBe('working');
     expect(bucketOf({ ...base, state: 'unknown' })).toBe('ready');
   });
+  it('일하는 에이전트는 손볼 것만 있으면 일하는 중에, 새 일이 막혔으면 고칠 것에 둔다', () => {
+    const minor = [{ code: 'old_tokens', count: 2 }, { code: 'old_version' }];
+    for (const state of ['working', 'stopping', 'restarting'] as const) expect(bucketOf({ ...base, state, attention: minor })).toBe('working');
+    expect(bucketOf({ ...base, state: 'working', attention: [...minor, { code: 'no_connection' }] })).toBe('fix');
+    expect(bucketOf({ ...base, state: 'offline' })).toBe('fix');
+  });
   it('모르는 것을 연결 안 됨이라고 하지 않는다', () => {
     const a = { id: 'a', disabled: false, stopRequestedAt: null, stopAckedAt: null };
     expect(fallbackState(a, null).state).toBe('unknown');
@@ -106,6 +112,11 @@ describe('띠', () => {
     expect(screen.getByText('5 old access tokens are still active')).toBeTruthy();
     fireEvent.click(screen.getByText('View in Permissions'));
     expect(open).toHaveBeenCalledWith('permissions');
+  });
+  it('일을 못 하는 것은 ✗ 로 위에, 손볼 것은 ! 로 아래에 적는다', () => {
+    render(<AgentFixBand value={{ ...base, attention: [{ code: 'old_tokens', count: 5 }, { code: 'no_connection' }] }} onOpen={vi.fn()} />);
+    const marks = [...screen.getByTestId('agent-fix-band').querySelectorAll('[aria-hidden]')].map((e) => e.textContent);
+    expect(marks).toEqual(['✗', '!']);
   });
   it('상태는 색 말고 글자로도 읽힌다', () => {
     render(<AgentStateText value={{ ...base, state: 'offline' }} />);

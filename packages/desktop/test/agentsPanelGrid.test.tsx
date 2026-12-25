@@ -56,7 +56,7 @@ const renderAgentsPanel = (
   doors: { onOpenAgentConfig?: (id: string) => void; onOpenProfile?: (id: string) => void } = {},
 ) =>
   render(
-    <Sidebar panel="agents" onOpenChannelDirectory={() => {}}
+    <Sidebar panel="agents" onOpenSearch={() => {}}
       onOpenAgentConfig={doors.onOpenAgentConfig ?? (() => {})}
       onOpenProfile={doors.onOpenProfile ?? (() => {})}
       collapsed={false} onToggleCollapse={vi.fn()} />,

@@ -182,28 +182,26 @@ export const en = {
   'notifications.threadReplyNote': 'A reply lands in a thread you are part of.',
   'notifications.dm': 'Direct messages',
   'notifications.dmNote': 'Someone messages you directly.',
+  'notifications.perChannel': 'To set this per channel, right-click the channel name and pick under Notifications.',
   'notifications.group.content': 'Content',
   'notifications.preview': 'Show message preview',
-  'notifications.previewNote': 'Off keeps the message text off your lock screen — you still see who wrote it and where.',
-  'messages.undo.title': 'Undo send',
-  'messages.undo.label': 'Hold a message before it goes out',
-  'messages.undo.note': 'harkroom keeps the message on this device for that long. Undo it and nothing was ever sent — no message, no mention, no agent woken. Once the window closes there is no way back.',
+  'notifications.previewNote': 'Off keeps the message text off your lock screen. You still see who wrote it and where.',
+  'messages.undo.label': 'Undo send',
+  'messages.undo.note': 'Holds each message on this device for the time you pick. Undo within it and nothing is sent, and no agent wakes up. After that there is no way back.',
   'messages.undo.off': 'Off',
   'messages.undo.seconds': '{n}s',
   'messages.undo.offNote': 'Off sends every message the moment you press Enter.',
   'profile.displayName': 'Display name',
-  'profile.accountType': 'Account type',
+  'profile.displayNameNote': 'Set when the account is created. It cannot be changed from the app yet',
+  'profile.account': 'Account',
   'profile.kindAgent': 'Agent',
   'profile.kindPerson': 'Person',
-  'profile.role': 'Role',
   'profile.roleAdmin': 'Administrator',
-  'profile.readonlyNote': 'You can change your profile photo and your handle here. Your display name and login ID are set when the account is created and cannot be changed from the app yet.',
   'profile.signOut': 'Sign out',
   'profile.signOutNote': 'Signs out on this device. Every community added on this device is removed; your other devices stay signed in.',
   'connection.projectionRunning': 'Projection is running',
   'connection.projection': 'Status',
   'connection.connected': 'Connected',
-  'connection.disconnected': 'Disconnected',
   // 끊김 띠(A3, designer 시안 ①·③). 「저장된 내용」은 디스크에 남는 것처럼 읽혀서 피했다(D1) — 메모리에 받아 둔 것뿐이다.
   'link.offline.title': 'Disconnected from the server',
   'link.offline.detail': 'only what was already loaded is shown. New messages load when it reconnects.',
@@ -310,8 +308,8 @@ export const en = {
   'cleanup.event.revived': "New turn arrived, removed from the list · {name}",
   'cleanup.event.blocked': "Stopped before deleting ⚠ · {name}",
   'cleanup.event.deleted': "Deleted · {name} · {size}",
-  'settings.desc.this-operator': "Register this machine as an operator so agents can run here. The list of registered machines is under Agents › Operators.",
-  'thisOperator.unavailable': "Registering this machine only works in the desktop app. Register other machines from Agents › Operators with a code.",
+  'settings.desc.this-operator': 'Register this machine as an operator so agents can run here. The list of registered machines is under Where agents run › Operators.',
+  'thisOperator.unavailable': 'Registering this machine only works in the desktop app. Register other machines from Where agents run › Operators with a code.',
   'thisOperator.noCap': "Registering this machine needs the operator registration permission. Ask an admin.",
   'thisOperator.noServer': "The server address is unknown",
   'thisOperator.statusChecking': 'Checking registration…',
@@ -334,14 +332,14 @@ export const en = {
   'operators.openThisOperator': "Open this machine's operator",
   'settings.back': 'Back to app',
   'settings.group.me': 'You',
-  'settings.group.device': 'This device',
+  'settings.group.app': 'This app',
+  'settings.group.runtime': 'Where agents run',
   'settings.group.workspace': 'Community',
   'settings.group.readOnly': 'read-only',
   'settings.group.agents': 'Agents',
   'settings.nav.profile': 'Profile',
   'settings.nav.notifications': 'Notifications',
-  'settings.nav.messages': 'Messages',
-  'settings.nav.appearance': 'Appearance & language',
+  'settings.nav.appearance': 'Appearance & messages',
   'settings.nav.communities': 'Communities',
   'settings.nav.workspace': 'General',
   'settings.nav.agents': 'List',
@@ -456,14 +454,13 @@ export const en = {
   'settings.nav.skills': 'Skills',
   'settings.nav.automations': 'Automations',
   'settings.nav.gallery': 'Component gallery',
-  'settings.desc.communities': 'The harkroom servers this device knows. Each one keeps its own channels, messages and connection.',
+  'settings.desc.communities': 'The communities you are in on this device. Each one has its own channels and messages.',
   'settings.desc.integrations': 'Where the community connects to outside tools — the avcs projection, and the MCP servers agents may attach.',
   'integrations.projection': 'avcs projection',
   'integrations.mcp': 'MCP servers',
-  'settings.desc.messages': 'These choices live on this device only.',
-  'settings.desc.notifications': 'harkroom only notifies you while its window is in the background.',
-  'settings.desc.profile': 'Who you are signed in as on this server.',
-  'settings.desc.updates': 'How this app gets to a newer version.',
+  'settings.desc.notifications': 'harkroom only notifies you while its window is in the background. Applies to this device only.',
+  'settings.desc.profile': 'How other people in this community see you.',
+  'settings.desc.updates': 'Move this app to a newer version.',
 
   // providerUsage — 공급자 API 사용률 막대·토글(2단계). 2026-09-28.
   'providerUsage.session': '5-hour',
@@ -527,8 +524,10 @@ export const en = {
   // 찾는 사람이 영어 화면에서 자기 언어를 못 찾는다.
   // ---------------------------------------------------------------------------
 
-  'appearance.colorMode': 'Color mode',
-  'appearance.description': 'Pick colors, language and text size. Applies to this device only.',
+  'appearance.colorMode': 'Color',
+  'appearance.description': 'Pick colors, language, text size and how messages are sent. Applies to this device only.',
+  'appearance.group.screen': 'Screen',
+  'appearance.group.message': 'Messages',
   'appearance.language': 'Language',
   /** `{name}` 은 `LOCALE_NAMES` 의 값이다 — 그 언어로 적힌 이름이라 번역하지 않는다. */
   'appearance.languageOption': 'Use {name}',
@@ -542,10 +541,10 @@ export const en = {
    * 확대/축소. **`Zoom` 한 낱말이다** — `Text size` 로 적으면 글자만 커진다는 약속이 되고,
    * 실제로는 여백·아이콘·패널 폭이 함께 커진다(`lib/zoom.ts`).
    */
-  'appearance.zoom': 'Zoom',
+  'appearance.zoom': 'Text size',
   /** 기본값 칸에 붙는 꼬리. 앞의 숫자와 한 줄에 서므로 낱말 하나로 짧게 둔다. */
-  'appearance.zoomDefault': 'Default',
-  'appearance.zoomHint': 'You can also press Cmd +/- to change the zoom level, or Cmd 0 to reset it.',
+  'appearance.zoomDefault': 'default',
+  'appearance.zoomHint': 'You can also press ⌘ + and ⌘ −, or ⌘ 0 to reset.',
   /** `{percent}` 은 눈금 숫자다. 라벨의 `70%` 만으로는 스크린리더가 무엇의 70% 인지 말하지 못한다. */
   'appearance.zoomOption': 'Zoom to {percent}%',
 
@@ -709,7 +708,6 @@ export const en = {
   'window.blocked': 'Could not open a new window.',
   'window.threadGone': 'This thread is gone — it was deleted, or you can no longer see it.',
   'window.loading': 'Loading…',
-  'window.openChannel': 'Open channel in new window',
   'window.inWindow': 'Open in a separate window',
   'window.pin': 'Keep on top',
   'window.unpin': 'Stop keeping on top',
@@ -909,7 +907,8 @@ export const en = {
    * 사진 지우기의 확인·취소. **이름 바꾸기의 것과 한 키로 못 묶는다** — 되돌리는 대상이
    * 다르고(`en.ts` 의 `Cancel` 판단), 실제로 문구가 갈릴 수 있는 자리다.
    */
-  'profileAvatar.photo': 'Profile photo',
+  'profileAvatar.photo': 'Photo',
+  'profileAvatar.none': 'No photo yet. The first letter of your name is shown instead.',
   'profileAvatar.upload': 'Upload',
   'profileAvatar.remove': 'Remove',
   'profileAvatar.removeCancel': 'Cancel',
@@ -923,12 +922,13 @@ export const en = {
   'profileName.apply': 'Apply',
   'profileName.empty': 'Enter a new name',
   'profileName.cancel': 'Cancel',
-  'profileName.confirm': 'Confirm',
   /** 되돌릴 수 없는 조작이라 **두 사실**을 붙여 둔다 — 과거에 미치는 범위와 되돌림 여부. */
   'profileName.effectPast': 'Mentions in past messages will show the new name too.',
-  'profileName.effectPermanent': 'This change cannot be undone.',
+  'profileName.effectPermanent': 'This cannot be undone',
   'profileName.failed': 'The name was not changed',
   'profileName.heading': 'Handle',
+  'profileName.note': 'People call you by this name in channels',
+  'profileName.rule': '2 to 32 lowercase letters, digits, underscores or hyphens.',
   'profileName.input': 'New name',
   /** 규칙을 나열한다 — `Invalid name` 은 무엇을 고쳐야 하는지 말하지 않는다. */
   'profileName.start': 'Change',
@@ -1273,7 +1273,7 @@ export const en = {
   'opLink.do.label': 'To do:',
   'opLink.do.network': 'Turn Wi-Fi or your VPN (Tailscale, etc.) off and on again.',
   'opLink.do.wait': 'Wait a moment. If it keeps happening, check the server status.',
-  'opLink.do.auth': 'Register the operator again in Settings › This device › Operator.',
+  'opLink.do.auth': 'Register the operator again in Settings › Where agents run › This machine\'s operator.',
   'opLink.do.other': 'Try again in a moment.',
   'opLink.retryNow': 'Retry now',
   'opLink.details': 'Details',
@@ -1652,6 +1652,7 @@ export const en = {
   'agents.profile.handleNote': 'This is what you call in a channel with @name.',
   'agents.profile.renameNote': 'Mentions in past messages, and its work and sessions, all follow the new name.',
   'agents.detail.handleTaken': 'That name is already taken',
+  'agents.profile.instructionsCount': '{count} characters',
   'agents.profile.instructionsPlaceholder': 'Write what this agent does.',
   'agents.profile.note': 'How it looks in a channel, and what it does.',
   'agents.profile.title': 'Profile',
@@ -1790,6 +1791,7 @@ export const en = {
   'lane.code.combo_pool_unknown': 'Didn\'t start the turn: the account pool this thread\'s execution combo uses isn\'t in the operator settings on this device — check the account pool in agent settings and call again',
   'lane.code.key_cap': 'Didn\'t start the turn: this API key reached its daily usage cap — nothing to fix in settings. The cap resets at midnight Korea time (KST)',
   'lane.code.sandbox_missing': 'Didn\'t start the turn: this device has no bubblewrap (bwrap), so the API key turn can\'t be isolated — run sudo apt-get install -y bubblewrap on this device, then call again',
+  'lane.code.relay_unavailable': 'Didn\'t start the turn: the model relay on this device isn\'t available — restart the operator and call again. If it stops again, check the API address and key in agent settings',
   'lane.code.combo_refused': 'Didn\'t start the turn: the operator refused this thread\'s execution combo — check the thread\'s execution combo and the agent settings, then call again',
   'lane.code.harness_version.join': ' or ',
   'lane.code.bad_model': 'Model name is empty or has characters it can\'t use — under [Customize for this agent], enter the model name exactly as the gateway takes it (e.g. ExampleOrg/example-model)',
@@ -2310,6 +2312,7 @@ export const en = {
   'sidebar.channel.private': 'Private channel',
   'sidebar.channel.privateOption': 'Private (members only)',
   'sidebar.channel.unread': '{count} unread in {name}',
+  'sidebar.channel.mentions': { one: '{count} mention in {name}', other: '{count} mentions in {name}' },
 
   'sidebar.delete.cancel': 'Cancel',
   'sidebar.delete.confirm': 'Delete for good',
@@ -2345,43 +2348,8 @@ export const en = {
   'sidebar.edit.title': 'Edit {name}',
   'sidebar.edit.topicPlaceholder': 'topic (optional)',
 
-  // ---------------------------------------------------------------------------
-  // find — 사이드바 맨 위의 찾기 줄(`components/SidebarFind.tsx`).
-  //
-  // **새 영역을 열지 않았다.** 그 컴포넌트는 파일만 갈렸을 뿐 `Sidebar.tsx` 가 자기
-  // 껍데기 안에서 그리는 한 줄이고(그 파일 주석: *"이 줄은 `Sidebar` 의 공용 껍데기에
-  // 산다"*), 위 머리말의 *"한 화면 = 한 영역"* 이 그대로 걸린다. `sidebarFind` 를 따로
-  // 열면 같은 화면이 두 영역으로 갈려, 다음 사람이 사이드바의 말을 찾을 때 두 곳을 본다.
-  //
-  // ## 종류 글자 셋 중 **둘은 새로 안 만들었다**
-  //
-  // `KIND_LABEL` 이 `채널`·`사람`·`에이전트` 셋을 낸다. 뒤의 둘은 `sidebar.members
-  // .kindHuman`·`kindAgent` 가 **이미 같은 화면에서 같은 뜻으로** 쓰고 있다 — 이름 옆에
-  // 붙어 *"이것이 사람인가 에이전트인가"* 에 답하는 꼬리표다. 승격 기준(위 머리말)이
-  // *"글자가 같다"* 가 아니라 *"뜻이 하나다"* 인데 여기는 뜻도 하나라, 새 키를 만들면
-  // 한 화면이 같은 말을 두 벌 들고 그중 하나만 고쳐지는 날이 온다.
-  //
-  // 그래서 **`kindChannel` 하나만** 이 덩어리에 선다. `common` 으로 올리지 않은 이유는
-  // 머리말의 그 규칙이다 — 부르는 화면이 아직 사이드바 하나다.
-  // ---------------------------------------------------------------------------
-
-  /** 이 줄이 못 하는 일(보관·생성순·아직 안 들어간 채널)로 가는 다음 걸음. */
-  'sidebar.find.allChannels': 'Search all channels',
-  /** 종류 꼬리표 중 채널. 나머지 둘은 `sidebar.members.kind*` 를 그대로 쓴다(위 머리말). */
-  'sidebar.find.kindChannel': 'Channel',
-  /** 입력칸의 접근 이름. 무엇이 걸리는지는 아래 placeholder 가 말한다. */
-  'sidebar.find.label': 'Search',
-  /**
-   * **아무것도 안 걸렸다.** `No results` 로 두지 않는 이유는 이 줄이 서는 순간이 사람이
-   * 글자를 이미 친 뒤라서다 — 그때 답해야 하는 것은 "결과가 0이다"라는 집계가 아니라
-   * **"그런 것이 없다"** 는 사실이다(`grid.search.noMatch` 와 같은 축).
-   */
-  'sidebar.find.none': 'Nothing matches',
-  /**
-   * **무엇이 걸리는지를 placeholder 가 말한다** — 그 컴포넌트 주석이 이것을 유일한
-   * 자리로 지목했다: 안 적으면 이 칸은 채널만 걸리던 옛 돋보기로 읽힌다.
-   */
-  'sidebar.find.placeholder': 'Channels · people · agents',
+  /** 사이드바 맨 위 줄 — 찾기 창(`search.palette.*`)을 여는 버튼의 글자다. 무엇이 걸리는지를 말한다. */
+  'sidebar.find.placeholder': 'Search channels, people, agents',
 
   'sidebar.members.adminBadge': 'Community admin',
   /** 채널 역할이 아니라 계정 속성이다 — 원래 `title` 이 그것을 말하고 있었다. */
@@ -2456,7 +2424,9 @@ export const en = {
   'sidebar.menu.archive': 'Archive',
   'sidebar.menu.copyId': 'Copy channel ID',
   'sidebar.menu.copyName': 'Copy channel name',
-  'sidebar.menu.delete': 'Delete',
+  'sidebar.menu.openWindow': 'Open in new window',
+  'sidebar.menu.archivedNote': 'archived',
+  'sidebar.menu.delete': 'Delete…',
   'sidebar.menu.edit': 'Edit channel',
   'sidebar.menu.settings': 'Channel settings…',
   'sidebar.menu.hide': 'Hide',
@@ -2492,8 +2462,11 @@ export const en = {
   // ---------------------------------------------------------------------------
 
   'sidebar.notify.all': 'Everything',
+  'sidebar.notify.title': 'Notifications',
+  'sidebar.notify.allDetail': 'Notify on every new message',
+  'sidebar.notify.mentionsDetail': 'Notify on mentions and DMs',
+  'sidebar.notify.noneDetail': 'Never notify for this channel',
   /** `{level}` 에 아래 셋 중 하나가 들어간다. `{check}` 는 지금 고른 것 앞의 `✓ `. */
-  'sidebar.notify.item': '{check}Notify: {level}',
   'sidebar.notify.mentions': 'Only mentions',
   'sidebar.notify.none': 'Nothing',
 
@@ -2525,7 +2498,6 @@ export const en = {
   'sidebar.section.createPlaceholder': 'New section name · Enter to create · Esc to cancel',
   'sidebar.section.nameTaken': 'A section with that name already exists',
   'sidebar.section.failed': "Couldn't update the section",
-  'sidebar.section.unreadHidden': 'This collapsed section has unread channels',
   'sidebar.section.renameName': 'New name for the section',
   'sidebar.section.renamePlaceholder': 'New name',
   'sidebar.section.renameSubmit': 'Rename',
@@ -2797,7 +2769,27 @@ export const en = {
   'execCred.tier.move': "Move",
   'execCred.tier.moveAria': "Move {name} to another tier",
   'execCred.tier.moveNew': "New tier",
-  'execCred.state.ok': "Usable",
+  'execCred.state.ok': "Available",
+  'execCred.state.okLeft': "Available · {pct}% left",
+  'execCred.state.limitUnknown': "Limit unknown",
+  'execCred.state.deviceOff': "Device disconnected",
+  'execCred.state.deviceUnknown': "Device status unknown",
+  'execCred.using.row': "↓ In use",
+  'execCred.using.tier': "↓ Tier in use",
+  'execCred.using.frontOne': "Tier 1",
+  'execCred.using.frontMany': "Tiers 1–{last}",
+  'execCred.using.titleOne': "Now using Tier {n} · “{name}”",
+  'execCred.using.titleMany': "Now using Tier {n}",
+  'execCred.using.picks': "Picks one of {count} Tier {n} connections each time.",
+  'execCred.using.whyLimit': "All {front} connections have reached their limits.",
+  'execCred.using.whyOther': "{front} connections can’t be used right now.",
+  'execCred.using.nextRetry': "Tier {m} will be tried again at {time}. If it’s still at its limit, Tier {n} is used again.",
+  'execCred.using.nextBack': "Goes back to the earlier tier once {front} can be used again.",
+  'execCred.using.noneTitle': "No connection can be used right now",
+  'execCred.using.noneRetry': "Tier {m} will be tried again at {time}.",
+  'execCred.using.noneCheck': "Check each connection’s status below.",
+  'execCred.using.unknownTitle': "Tier in use: unknown",
+  'execCred.using.unknownBody': "Can’t tell whether some connections can be used right now. A later tier may be in use.",
   'execCred.state.loggedOut': "Logged out",
   'execCred.state.notInstalled': "Not installed on any device",
   'execCred.why.harnessNotInstalled': "No device has this line's harness installed",
@@ -2843,10 +2835,11 @@ export const en = {
   'execCred.device.ok': "Usable on {name}",
   'execCred.device.no': "Not usable on {name} — {why}",
   'execCred.humanPins': "Preferred in {n} thread(s)",
-  'execCred.limit.quota': "Subscription limit — until {until}",
-  'execCred.limit.quotaKey': "Usage limit — until {until}",
-  'execCred.limit.keyCap': "Daily key cap — until {until}",
-  'execCred.limit.other': "Limit — until {until}",
+  'execCred.limit.reached': "Limit reached · retry at {time}",
+  'execCred.limit.weekly': "Weekly limit reached · resets at {time}",
+  'execCred.limit.session': "5-hour limit reached · resets at {time}",
+  'execCred.limit.keyCap': "Daily limit reached · resets at {time}",
+  'execCred.limit.someDevice': "Limit reached on a device",
   'execCred.why.deviceUnusable': "The device was revoked or cannot run this agent",
   'execCred.why.harnessMismatch': "The harness does not match",
   'execCred.why.otherDevice': "It is another device's subscription pool",
@@ -3365,11 +3358,13 @@ export const en = {
    * `{time}` 은 화면이 앱 언어로 낸 시각이다 — 이 사전은 시각을 제 손으로 적지 않는다.
    */
   'settings.updates.current': 'Current version',
+  'settings.updates.new': 'New version',
+  'settings.updates.latest': 'Up to date',
+  'settings.updates.checkedAt': 'checked {time}',
   /** 「새 버전」 줄의 라벨 — 어느 채널에서 찾는지를 붙인다. `{channel}` 은 Stable·Ludicrous(고유명, 번역 안 함). */
-  'settings.updates.newOn': 'New version · {channel}',
-  'settings.updates.availableChecked': '{version} · checked {time}',
+  'settings.updates.availableChecked': '{version} is available · checked {time}',
   'settings.updates.installingVersion': '{version} · downloading and installing…',
-  'settings.updates.upToDate': 'None — nothing newer on {channel} · checked {time}',
+  'settings.updates.upToDate': 'Nothing newer on {channel} · checked {time}',
   /** 「최신」 과 절대 합치지 않는다 — 원문은 아랫줄에 따로 선다(`UpdatesSettings.tsx` 머리말). */
   'settings.updates.failed': 'Could not complete',
   'settings.updates.recheckFailed': 'Re-check failed {time}: {message}',
@@ -3378,11 +3373,11 @@ export const en = {
   'settings.updates.checkNow': 'Check now',
   /** 받을 판(Stable / Ludicrous) 카드 — 시안 v1. */
   'settings.updates.channelGroup': 'Release channel',
-  'settings.updates.ludicrous': 'Get Ludicrous builds',
-  'settings.updates.ludicrousNote': 'Get the newest build as soon as it ships. Less tested than Stable. When off, you only get Stable (tested) builds.',
-  'settings.updates.ludicrousWarn': 'Builds installed while this is on stay installed after you turn it off.',
+  'settings.updates.ludicrous': 'Get new builds first',
+  'settings.updates.ludicrousNote': 'Get the newest build as soon as it ships. Less tested. When off, you only get tested (Stable) builds.',
+  'settings.updates.ludicrousWarn': 'Builds installed while this is on stay installed after you turn it off. Once a tested build is newer than that, you get those again.',
   'settings.updates.aheadNote': '{version} came from Ludicrous. harkroom won’t downgrade: it stays on this build and picks up Stable again once Stable ships something newer than {version}.',
-  'settings.updates.restartNote': 'Installing an update restarts harkroom. That does not disturb your agents: they are owned by a background daemon that outlives the app, and harkroom re-attaches to it on launch. Unsent drafts are kept across a restart; which thread you had open is not.',
+  'settings.updates.restartNote': 'Installing restarts harkroom. Work your agents are doing is not interrupted, and unsent messages are kept. Open threads have to be opened again.',
 
   'projection.banner.stalled': 'Projection has been stalled for {ago}',
   /**
@@ -4543,7 +4538,10 @@ export const en = {
   'threadStatus.tip.waitingWake': 'checks back at {time}',
   'threadStatus.someone': 'An agent',
   'threadStatus.aria': 'Thread status: {sentence}',
-  'saved.unavailable': 'You no longer have access to this channel',
+  'saved.unavailable': 'Hidden message',
+  'saved.unavailableWhy': 'you can no longer see its channel',
+  'saved.unavailableTitle': "You can't see this message",
+  'saved.unavailableDetail': 'You no longer have access to its channel, so its text and author are hidden. If you rejoin the channel, you can read it here again.',
 
   /**
    * 채널 요약의 말 슬롯 — **"누가 누구를 기다린다"**. `waitChain.link` 와 **같은 문장**을
@@ -4730,89 +4728,103 @@ export const en = {
   'channelDirectory.sortName': 'By name',
 
   // ---------------------------------------------------------------------------
-  // search — **화면 이름이다.** `components/SearchPalette.tsx`(⌘K)의 겹창.
+  // search — `components/SearchPalette.tsx`(⌘K·사이드바 찾기 줄)의 겹창.
   //
-  // `sidebar.find` 와 **다른 영역인 것이 요점이다.** 그 파일의 표가 둘을 갈랐다:
-  // 이것은 메시지 **본문**을 서버 전문검색으로 뒤지고, 사이드바 줄은 이름을 스토어에서
-  // 훑는다. 물음이 다르므로 어휘도 갈린다 — `Nothing matches`(이름이 안 걸렸다)와
-  // `No messages matched`(그 말을 한 메시지가 없다)는 다른 사실이다.
+  // 이름(채널·사람·에이전트)과 글을 한 창에서 찾고, 낱말이 없으면 답을 기다리는 곳과 최근에
+  // 간 곳을 보인다. 그래서 빈 결과는 `messages` 가 아니라 무엇으로 찾았는지(`{query}`)를 말한다.
   //
-  // ## 영어를 새로 설계한 자리
-  //
-  // | 한국어 | 영어 | 왜 |
-  // |---|---|---|
-  // | 검색 결과가 없습니다 | `No messages matched` | **무엇을 못 찾았는지** 말한다. 이 팔레트는 메시지만 뒤지므로(채널·사람은 사이드바 줄이 한다) 그 범위를 문장이 지녀야 한다 |
-  // | 검색 중... | `Searching…` | |
-  // | 검색 실패 | `The search did not go through` | 머리말의 규율이다 — `Search failed` 는 동작을 탓하고, 이 줄이 말할 것은 **결과가 안 왔다**는 상태다 |
-  // | 전체에서 찾기 | `Search everything` | `sidebar.notify.all` 이 이미 `Everything` 으로 「전부」의 축을 정했다 |
-  // | 이 채널에서 찾기 ({name}) | `Search this channel ({name})` | **`이 채널`을 안 버린다.** `Search in {name}` 으로 줄이면 그 이름이 **지금 보고 있는 곳**이라는 사실이 사라지고, 사람은 그것을 아무 채널의 이름으로 읽는다 — 좁히는 것이 사람의 명시적 선택이라는 이 팔레트의 규약(그 파일 주석 · `#221`)이 그 한 마디에 걸려 있다 |
-  // | 이 채널에서만 ({name}) | `Only this channel ({name})` | 같은 이유로 `이 채널`이 남는다. 위 placeholder 와 **다른 낱말**인 것도 그대로다 — 하나는 지금 무엇을 하는지이고 하나는 무엇을 켜는지다 |
-  // | 스레드 | `In a thread` | 결과 줄의 꼬리표다. `Thread` 한 낱말은 그 메시지가 스레드 **자체**로 읽힌다 — 이것은 그 메시지가 스레드 안에 있다는 표시다 |
-  // | ↑↓ 이동 · Enter 선택 · Esc 닫기 | `↑↓ move` · `Enter open` · `Esc close` | 키 이름은 안 옮긴다(실제 키다). 동사만 옮긴다 — `Enter` 가 하는 일은 고르기가 아니라 **여는 것**이다(그 핸들러가 채널·스레드를 연다) |
-  // | 이름 없는 채널 | `unnamed channel` | 이름이 `null` 인 채널이다. **"없다"를 말하는 것**이지 자리표시가 아니다 |
-  //
-  // ## 사전에 **안** 넣은 것
-  //
-  // - **`DM` · `@{handle}` · `↑↓` · `Enter` · `Esc` · `⌘K`** — 고유어·이름·실제 키다
+  // - 실패는 `Search failed` 가 아니라 결과가 안 왔다는 상태로 적는다.
+  // - `Enter` 는 고르기가 아니라 **여는 것**이다.
+  // - `DM`·`↑↓`·`Enter`·`Esc`·`⌘K` 는 실제 이름·키라 사전에 넣지 않는다.
   // ---------------------------------------------------------------------------
 
-  'search.palette.empty': 'No messages matched',
+  'search.palette.empty': 'Nothing matches “{query}”',
+  'search.palette.emptyDetail': 'Try fewer or different words.',
+  'search.palette.widen': 'Search everything',
+  'search.palette.retry': 'Try again',
+  'search.palette.close': 'Close',
+  'search.palette.waiting': 'Waiting for your answer',
+  'search.palette.recent': 'Recent places',
+  'search.palette.waitingPermission': { one: '{count} permission', other: '{count} permissions' },
+  'search.palette.waitingAsk': { one: '{count} question', other: '{count} questions' },
+  'search.palette.waitingBlocked': '{count} blocked',
+  'search.palette.waitingLoading': 'Loading what is waiting for you…',
+  'search.palette.waitingFailed': 'Couldn’t load what is waiting for you',
+  'search.palette.waitingFailedDetail': 'You can still type to search.',
+  'search.palette.quickEmpty': 'No recent places yet',
+  'search.palette.quickEmptyDetail': 'Type to search channels, people, agents and messages.',
+  'search.palette.threadIn': 'Thread in {name}',
+  'search.palette.threadOnly': 'Only messages in the thread “{title}”.',
+  'search.palette.channels': 'Channels',
+  'search.palette.people': 'People and agents',
+  'search.palette.messages': 'Messages',
+  'search.palette.allChannels': 'Show all channels, including archived and hidden',
+  'search.palette.myChannels': 'Show only my channels',
+  'search.palette.directory': 'Open the channel directory',
+  'search.palette.tagArchived': 'Archived',
+  'search.palette.tagHidden': 'Hidden',
+  'search.palette.tagNotJoined': 'Not joined',
   'search.palette.failed': 'The search did not go through',
   'search.palette.hintClose': 'Esc close',
   /** **`open` 이다** — 이 키가 하는 일은 고르기가 아니라 그 채널·스레드를 여는 것이다. */
   'search.palette.hintOpen': 'Enter open',
   'search.palette.hintMove': '↑↓ move',
+  'search.palette.hintType': 'Type to search messages too',
+  'search.palette.hintWindow': '⌘Enter open in new window',
   'search.palette.input': 'Search terms',
-  'search.palette.label': 'Search messages',
+  'search.palette.label': 'Search',
   'search.palette.loading': 'Searching…',
-  'search.palette.more': 'Load more results',
-  'search.palette.placeholderAll': 'Search everything',
+  'search.palette.more': 'Load more messages',
+  'search.palette.placeholderAll': 'Search channels, people, agents, messages',
   'search.palette.placeholderThread': 'Search this thread',
   /** **`this channel` 을 안 버린다** — 그 이름이 지금 보는 곳이라는 사실이 빠지면 안 된다. */
-  'search.palette.placeholderScoped': 'Search this channel ({name})',
+  'search.palette.placeholderScoped': 'Search in {name}',
   'search.palette.results': 'Search results',
   /** 체크박스 라벨 — placeholder 와 **다른 낱말이어야 한다**(위 표). */
   'search.palette.scopeAll': 'Everything',
   'search.palette.scopeGroup': 'Search scope',
-  'search.palette.scopeLabel': 'In this channel ({name})',
-  'search.palette.scopeThread': 'This thread',
+  'search.palette.scopeLabel': 'In {name}',
+  'search.palette.scopeThread': 'In this thread',
   /** 그 메시지가 스레드 **안에 있다**는 표시다 — 스레드 자체가 아니다. */
   'search.palette.thread': 'In a thread',
   'search.palette.unnamedChannel': 'unnamed channel',
 
   // ---------------------------------------------------------------------------
-  // saved — **화면 이름이다.** `components/SavedMessages.tsx` 의 오버레이(#219).
+  // saved — 「저장」 화면(목록 + 읽기 칸, #219).
   //
-  // ## 영어를 새로 설계한 자리
-  //
-  // | 한국어 | 영어 | 왜 |
-  // |---|---|---|
-  // | 할 것 / 완료 | `To do` / `Done` | **탭 두 칸이 한 축에 선다.** 값 집합은 `open`/`done` 인데 그것을 그대로 쓰면(`Open`/`Done`) `Open` 이 "열려 있다"로도 "열어라"로도 읽힌다 — 이 목록이 담는 것은 상태가 아니라 **내가 미뤄 둔 일**이다 |
-  // | 완료로 표시 / 할 것으로 되돌리기 | `Mark as done` / `Put back on the list` | 뒤엣것이 `Mark as to do` 가 아닌 이유: 그 버튼이 하는 일은 표시를 바꾸는 것이 아니라 **완료 탭에서 할 것 탭으로 옮기는 것**이고(서버가 행을 옮긴다), 사람이 보는 결과가 그 이동이다 |
-  // | 삭제된 메시지 | `Deleted message` | 자리는 남고 본문은 없다(#219 결정 3) — 그 사실의 이름이다 |
-  // | 저장된 메시지가 없다 / 완료된 메시지가 없다 | `Nothing saved yet` / `Nothing done yet` | 탭마다 다른 문장인 것이 요점이다. 하나로 묶으면 완료 탭에서 "저장한 것이 없다"고 말해 거짓이 된다 |
-  // | 불러오지 못했다 | `The list did not arrive` | 머리말의 그 문장이다 |
-  //
-  // ## 사전에 **안** 넣은 것
-  //
-  // - **`Saved`** — 이미 영어다(`just me` 는 `sidebar.dm.justMe` 로 옮겼다, P3-i)
-  // - **`#{channel}` · `@{handle}` · 본문 미리보기 · 시각** — 데이터다
-  // - **`✓` · `↺` · `✕`** — 기호다. 접근 이름은 아래 둘이 진다
+  // - `To do` / `Done`: 값 이름(`open`/`done`)을 그대로 쓰면 `Open` 이 「열어라」로도 읽힌다.
+  // - `Put back on the list`: 표시를 바꾸는 것이 아니라 「할 일」로 **옮기는** 일이다.
+  // - 볼 수 없는 글은 채널 이름도 말하지 않는다(`Hidden channel`).
   // ---------------------------------------------------------------------------
 
   'saved.deleted': 'Deleted message',
+  'saved.deletedWhy': 'its text is gone',
+  'saved.deletedTitle': 'This message was deleted',
+  'saved.deletedDetail': 'Its text and author can no longer be shown. Only this line is left in your saved list.',
+  'saved.empty': 'Nothing saved yet',
+  'saved.emptyHint': 'Choose “Save” on a message and it is kept here.',
   'saved.emptyDone': 'Nothing done yet',
-  'saved.emptyOpen': 'Nothing saved yet',
+  'saved.emptyOpen': 'Nothing to do',
+  'saved.hiddenChannel': 'Hidden channel',
   'saved.label': 'Saved messages',
-  'saved.listFailed': 'The list did not arrive — {reason}',
+  'saved.me': 'You',
+  'saved.noneSelected': 'No message selected',
+  'saved.openThread': 'Open in thread →',
+  'saved.readFailed': "Couldn't load the message",
+  'saved.savedOn': 'Saved {date}',
+  'saved.listFailed': "Couldn't load your saved messages",
   'saved.loading': 'Loading…',
   'saved.markDone': 'Mark as done',
-  /** **표시가 아니라 이동이다** — 서버가 행을 다른 탭으로 옮기고, 사람이 보는 것이 그것이다. */
   'saved.markOpen': 'Put back on the list',
-  'saved.moveFailed': "Couldn't move it, so it's back — {reason}",
+  'saved.moveDoneFailed': "Couldn't move it to “Done”, so it's back",
+  'saved.moveOpenFailed': "Couldn't move it to “To do”, so it's back",
+  'saved.moveFailed': "Couldn't move the saved message, so it's back — {reason}",
   'saved.retry': 'Try again',
+  'saved.tabCount': '{label} {count}',
   'saved.tabDone': 'Done',
   'saved.tabOpen': 'To do',
+  'saved.unsave': 'Unsave',
+  'saved.unsaveFailed': "Couldn't unsave it — {reason}",
 
   // ---------------------------------------------------------------------------
   // myTurn — 「내 차례」 화면(s219). 여러 스레드에 걸친 열린 카드 모음.
@@ -4953,24 +4965,32 @@ export const en = {
   // | {version} 기동 | `Started {ago}` | 버전이 안 바뀌는 재배포에서는 이것만 달라진다 |
   // | 이 앱이 요구하는 버전보다 낮다 | `older than this app requires` | **고장이다.** '뒤처졌다'와 같은 말로 적으면 둘이 뭉개진다 — 앞은 지금 재배포해야 하는 것이고 뒤는 안 해도 되는 것이다 |
   // 설정 › 커뮤니티 목록·추가·이름·빼기(i18n P3-c, 2026-10-10).
-  'community.manage.addTitle': 'Add a community',
-  'community.manage.addNote': 'Sign in to another harkroom server. The communities you are already in stay connected.',
+  'community.manage.addTitle': 'Sign in to another community',
+  'community.manage.addNote': 'The communities you are already in stay connected',
   'community.manage.add': 'Add community',
-  'community.manage.createTitle': 'Create a community',
-  'community.manage.createNote': 'Start a new hosted community with an invite code.',
-  'community.manage.create': 'Create community',
+  'community.manage.createNote': 'You need a setup code',
+  'community.manage.create': 'Create a new community',
   'community.manage.alreadyAdded': 'This community is already on this device.',
   'community.manage.sessionFailed': 'Signed in, but starting the session failed.',
   'community.manage.viewing': 'Viewing',
+  'community.manage.onlyOne': 'To join another community, press [+ Add community].',
+  'community.manage.reconnecting': 'Disconnected · reconnecting on its own',
+  'community.manage.signedOut': 'Signed out',
+  'community.manage.signedOutNote': 'Retrying will not help. Sign in again to pick up where you left off.',
+  'community.manage.relogin': 'Sign in again',
+  'community.manage.more': 'More for {label}',
+  'community.manage.renameLabel': 'Name on this device',
+  'community.manage.renameDetail': 'Only shown on this device',
+  'community.manage.removeOpen': 'Remove from this device…',
+  'community.manage.removeTitle': 'Remove {label} from this device?',
   'community.manage.switch': 'Switch to',
   'community.manage.rename': 'Rename',
-  'community.manage.remove': 'Remove',
-  'community.manage.renameNote': 'Display name on this device. Leave it empty to use the server host name.',
+  'community.manage.renameNote': 'Leave it empty to use the address as the name.',
   'community.manage.renameFailed': 'Could not save the name.',
   'community.manage.saving': 'Saving…',
   'community.manage.save': 'Save',
   'community.manage.cancel': 'Cancel',
-  'community.manage.removeConfirm': 'Remove {label} from this device? It stays on the server — your session there is not signed out, and other devices keep working. You will need to sign in again to add it back.',
+  'community.manage.removeConfirm': 'It stays on the server. You are not signed out there, and other devices keep working. You will need to sign in again to add it back.',
   'community.manage.removing': 'Removing…',
   'community.manage.removeFromDevice': 'Remove from this device',
   'community.manage.keep': 'Keep it',
@@ -4983,7 +5003,7 @@ export const en = {
   'connect.gate.failed': 'Provisioning failed.',
   'connect.gate.working': 'Working… ({status})',
   'connect.gate.unreachable': 'Could not reach the provisioning service. Check the service URL — it is the service that creates communities, not the new community\'s address.',
-  'connect.gate.invalidInvite': 'That invite code cannot be used. Ask for a new one.',
+  'connect.gate.invalidInvite': 'That setup code cannot be used. Ask for a new one.',
   'connect.gate.nameTaken': 'That name is already taken. Try another.',
   'connect.gate.atCapacity': 'The service is at capacity right now. Try again later.',
   'connect.gate.unreachableShort': 'Could not reach the provisioning service',
@@ -5000,21 +5020,48 @@ export const en = {
   'connect.field.password': 'Password',
   'connect.field.gateUrl': 'Provisioning service URL',
   'connect.field.gateUrlLooksLikeCommunity': 'This looks like the new community\'s own address — it does not exist yet. Enter the service that creates communities.',
-  'connect.field.gateUrlHint': 'The service that creates communities — not your new community\'s address. It comes with your invite code.',
+  'connect.field.gateUrlHint': 'The service that creates communities — not your new community\'s address. It comes with your setup code.',
   'connect.field.communityName': 'Community name',
-  'connect.field.inviteCode': 'Invite code',
+  'connect.field.inviteCode': 'Setup code',
   'connect.field.email': 'Email',
   'connect.field.serverUrl': 'Server URL',
-  'connect.field.inviteToken': 'Invite token',
+  'connect.join.title': 'Join with an invite code',
+  'connect.join.intro': 'Create your account in this community with the invite code you were given. The setup code for creating a new community does not go here.',
+  'connect.join.required': 'Required',
+  'connect.join.optional': 'Optional',
+  'connect.join.baseUrl': 'Community address',
+  'connect.join.baseUrl.empty': 'Enter the community address.',
+  'connect.join.invite': 'Invite code',
+  'connect.join.invite.empty': 'Enter your invite code.',
+  'connect.join.invite.rejected': 'This invite code can’t be used. It may be wrong, already used, canceled, or expired. Ask the person who invited you for a new one.',
+  'connect.join.invite.hint': 'The code from your invite email or from the person who invited you. It starts with hrki_.',
+  'connect.join.loginId.empty': 'Enter a login ID.',
+  'connect.join.loginId.chars': 'Some characters aren’t allowed. Use letters, numbers, _ and -.',
+  'connect.join.loginId.taken': 'This login ID is already taken. Enter a different one.',
+  'connect.join.loginId.hint': '2–32 characters: letters, numbers, _ and -. You use it to sign in.',
+  'connect.join.handle.empty': 'Enter a handle.',
+  'connect.join.handle.chars': 'Some characters aren’t allowed. Use lowercase letters, numbers, _ and -.',
+  'connect.join.handle.reserved': 'Handles can’t start with deleted-. Enter a different one.',
+  'connect.join.handle.taken': 'This handle is already taken. Enter a different one.',
+  'connect.join.handle.hint': '2–32 characters: lowercase letters, numbers, _ and -. Others mention you with it, like @haneul.',
+  'connect.join.displayName.hint': 'Up to {max} characters. If you leave it blank, your handle is used.',
+  'connect.join.password.empty': 'Enter a password.',
+  'connect.join.password.hint': '{min}–{max} characters.',
+  'connect.join.tooShort': 'Too short. Use at least {min} characters (now {count}).',
+  'connect.join.tooLong': 'Too long. Use up to {max} characters (now {count}).',
+  'connect.join.fixOne': 'Couldn’t join. {count} field needs fixing.',
+  'connect.join.fixMany': 'Couldn’t join. {count} fields need fixing.',
+  'connect.join.created': 'Your account was created. Press Join again to sign in.',
+  'connect.join.busy': 'Joining…',
   'connect.submit.createAdmin': 'Create admin account',
   'connect.submit.waiting': 'Waiting…',
   'connect.submit.createCommunity': 'Create community',
   'connect.submit.signIn': 'Sign in',
   'connect.submit.createAccount': 'Create account',
-  'connect.submit.join': 'Join with invite',
-  'connect.alt.join': 'Have an invite token? Join this community',
+  'connect.submit.join': 'Join',
+  'connect.alt.join': 'Have an invite code? Join this community',
   'connect.alt.bootstrap': 'First run? Create the admin account',
-  'connect.alt.create': 'Have an invite code? Create a hosted community',
+  'connect.alt.create': 'Have a setup code? Create a hosted community',
   'connect.alt.discard': 'Discard and go back to sign in',
   'connect.alt.discardRestart': 'Discard and start over',
   'connect.alt.back': 'Back to sign in',
@@ -5052,7 +5099,6 @@ export const en = {
   'chat.mentionSuggestions': 'Mention suggestions',
   'chat.edit.save': 'Save',
   'chat.edit.cancel': 'Cancel',
-  'chat.saved': 'Saved',
   'chat.replyPlaceholder': 'Reply…',
   'chat.terminalMenu': 'Terminal ▾',
   'chat.wake.again': 'will check again',
@@ -5431,7 +5477,7 @@ export const en = {
   /** 서버가 까닭을 숨긴 실패(500). `{what}` 은 부른 자리가 아는 「무엇이 안 됐나」다. */
   'apiError.internal': 'Something went wrong on the server. Try again in a moment.',
   'apiError.internalWith': '{what} — something went wrong on the server. Try again in a moment.',
-  'apiError.invalid_invite': 'That invite token is wrong or already used.',
+  'apiError.invalid_invite': 'That invite code is wrong, already used, canceled, or expired.',
   'apiError.already_bootstrapped': 'This workspace already has a person\'s account.',
   'apiError.handle_taken': 'That handle is already taken.',
   'apiError.name_taken': 'That name is already taken.',
@@ -5591,7 +5637,7 @@ export const en = {
   'community.compat.bannerDismiss': 'Dismiss',
   'rail.community.label': 'Switch community',
   'rail.community.connected': 'connected',
-  'rail.community.disconnected': 'disconnected',
+  'rail.community.disconnected': 'not connected',
   'rail.community.signedOut': 'sign-in needed',
   'relogin.title': 'Signed out of {name}',
   'relogin.body': 'Your session expired or was signed out elsewhere. Enter your password to pick up where you left off.',
@@ -5612,14 +5658,21 @@ export const en = {
   'rail.community.tile': '{name} — {state}',
   /** 전환 팝오버(`CommunitySwitcher`)의 머리·아래 두 줄. */
   'rail.community.title': 'Communities',
+  'rail.community.here': 'You are here',
+  'rail.community.turns': '{count} waiting for you',
+  'rail.community.turnsUnknown': 'waiting items unknown',
+  'rail.community.reconnect': 'Reconnect',
+  'rail.community.reconnectFor': 'Reconnect to {name}',
+  'rail.community.reconnecting': 'Connecting…',
   'rail.community.add': 'Add community',
-  'rail.community.manage': 'Manage communities…',
+  'rail.community.manage': 'Manage communities',
   /** 타일 이름 뒤에 다른 커뮤니티의 수를 붙인다 — `{tile}` 은 위 `rail.community.tile` 문장이다. */
   'rail.community.tileOthers': { one: '{tile}, {count} unread mention or DM in other communities', other: '{tile}, {count} unread mentions and DMs in other communities' },
   'rail.me.menu': 'Your account menu',
   'rail.me.menuFor': '{handle} — your account menu',
   'rail.me.profile': 'Your profile',
   'rail.me.status': 'Change your status',
+  'rail.me.statusUnset': 'Not set',
   'rail.me.settings': 'Settings',
   'rail.me.signOut': 'Sign out',
   'rail.nav.label': 'Main navigation',
@@ -5779,7 +5832,7 @@ export const en = {
   'operators.registerHereNote': 'This machine runs an operator. One click mints a code and hands it to that operator, which registers itself and connects right away.',
   'operators.registerHereDone': 'Registered: {name}. Assign agents to it under Agents › the agent › Where it runs.',
   'operators.registerHereFailed': 'This machine was not registered: {reason}',
-  'operators.registerElsewhereNote': 'Register this machine under Settings › This device › This machine\'s operator. To register a different machine, mint a code here and run the command there within five minutes.',
+  'operators.registerElsewhereNote': 'Register this machine under Settings › Where agents run › This machine\'s operator. To register a different machine, mint a code here and run the command there within five minutes.',
   'operators.registerFailed': 'The code was not minted',
   'operators.codeWarning': 'This code is on screen only now — leave this view and it is gone',
   'operators.codeNextStep': 'Run this on the machine within five minutes. It asks for a name and keeps its own token.',

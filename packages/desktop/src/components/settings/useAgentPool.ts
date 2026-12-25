@@ -39,7 +39,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { poolChainState, type PoolChainState } from '@harkroom/shared/claudePoolChain';
+import { poolChainState, type PoolChainEntry, type PoolChainState } from '@harkroom/shared/claudePoolChain';
 import type { ClaudeUsageEntry } from '@harkroom/shared/claudeUsage';
 
 import {
@@ -77,6 +77,8 @@ export interface AgentPoolState {
    * 잴 풀이 없으면 `null`. 사용량을 못 읽은 계정은 "모름"이지 소진이 아니다.
    */
   state: PoolChainState | null;
+  /** 이 기기의 풀 하나를 같은 식으로 잰 것. 이 기기에 없거나 아직 못 읽었으면 null. */
+  entryOf(pool: string): PoolChainEntry | null;
   /**
    * 풀 순서를 통째로 바꾼다. 빈 목록이면 배정을 **지운다**(키 삭제 — 데몬은 빈 목록을 거절한다).
    * 에이전트 id 가 없으면(만들기 화면) 데몬에 쓰지 않고 기억만 한다 — 적는 것은 `createAgent` 다.
@@ -195,6 +197,11 @@ export function useAgentPool(agentId: string | null): AgentPoolState {
     [snap, chainKey, usage],
   );
 
+  const entryOf = useCallback((pool: string): PoolChainEntry | null => {
+    const entry = snap ? agentPoolChainState(snap, [pool], usage, Date.now())?.entries[0] : undefined;
+    return entry && entry.status !== 'missing' ? entry : null;
+  }, [snap, usage]);
+
   return {
     available,
     ready: snap !== null,
@@ -202,6 +209,7 @@ export function useAgentPool(agentId: string | null): AgentPoolState {
     chain,
     defaultPool: snap?.defaultPool ?? null,
     state,
+    entryOf,
     setChain,
     error,
   };

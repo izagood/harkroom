@@ -137,6 +137,7 @@ async fn delete_tx(pool: &PgPool, id: &str) -> Result<Outcome, sqlx::Error> {
         .fetch_one(&mut *tx)
         .await?;
     let attachment_count = storage_keys.len();
+    super::use_grant_revoke::drop_channel_secret_grants(&mut tx, id).await?;
     for &q in DELETES {
         sqlx::query(q).bind(id).execute(&mut *tx).await?;
     }

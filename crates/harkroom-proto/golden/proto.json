@@ -131,6 +131,7 @@
    "credential_blocked",
    "key_cap",
    "sandbox_missing",
+   "relay_unavailable",
    "unknown"
   ]
  },

@@ -14,6 +14,8 @@ import { SidebarToggleIcon } from './SidebarToggleIcon';
 import { ChannelPane } from './ChannelPane';
 import { MyTurnPane } from './MyTurnPane';
 import { AgentTower } from './AgentTower';
+import { SavedReader } from './SavedReader';
+import { SavedListProvider } from '../state/savedList';
 import { Notice } from './Notice';
 import { SaveToast } from './SaveToast';
 import { AttentionStack } from './AuthWarningCards';
@@ -104,7 +106,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    * 첫 실행을 따로 건너뛰지 않는다 — 건너뛰는 장치(ref)가 하나 더 있는 편이 더 틀리기 쉽다.
    */
   useEffect(() => {
-    setRailPanel((p) => (p === 'agents' ? 'home' : p));
+    setRailPanel((p) => (p === 'agents' || p === 'saved' ? 'home' : p));
     useActiveStore.getState().set({ myTurnOpen: false });
   }, [channelRevealSeq]);
 
@@ -115,6 +117,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    */
   const handleRailPanel = useCallback((next: RailPanel) => {
     setRailPanel(next);
+    // 스레드에서 연 미리보기는 본문을 접는다(`hideMain`) — 두면 읽기 칸이 안 서고, 글을 골라도 아무 일도 안 일어난다.
+    if (next === 'saved' && useActiveStore.getState().artifactPreview) getController().closeArtifactPreview();
     if (next === 'saved' && sidebarCollapsed) {
       setSidebarCollapsed(false);
       sidebarStorage.saveCollapsed(false);
@@ -306,6 +310,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
     );
   }
   return (
+    /* 저장 화면은 사이드바의 목록과 본문의 읽기 칸이 **같은 목록**을 본다 — 둘의 공통 부모가 여기다. */
+    <SavedListProvider active={railPanel === 'saved'}>
     <div className="flex h-full text-body">
       {/*
         레일은 **사이드바 밖**이다(정본 문서 1단계): 사이드바 안에 넣으면 사이드바를 접는
@@ -348,7 +354,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
       )}
       <Sidebar
         panel={railPanel}
-        onOpenChannelDirectory={() => setChannelDirectoryOpen(true)}
+        onOpenSearch={() => { setSearchInitialScope('all'); setSearchOpen(true); }}
         /* 에이전트 격자의 카드가 여는 곳. 신호는 `#279` 의 `onOpenSettings(section, targetId)`
            를 **재사용**한다 — 프로필의 `에이전트 설정` 버튼과 본문 멘션이 이미 그것으로 같은
            자리를 열고 있으므로, 새 신호를 만들면 같은 문에 손잡이가 셋이 된다. */
@@ -466,6 +472,16 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
                 void getController().openMessage(rootId);
               }}
             />
+          ) : railPanel === 'saved' ? (
+            <SavedReader
+              onOpenThread={(messageId) => {
+                // 관제탑과 같은 까닭으로 칸을 먼저 되돌린다 — 이 칸이 본문을 쥔 채면 채널이 가려진다.
+                setRailPanel('home');
+                void getController().openMessage(messageId);
+              }}
+              onOpenProfile={handleOpenProfile}
+              onOpenSettings={onOpenSettings}
+            />
           ) : myTurnOpen ? (
             <MyTurnPane
               onOpenThread={(messageId) => {
@@ -497,7 +513,9 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
           <ArtifactPanel fill={fillPreview} />
         </div>
       </div>
-      <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope} />
+      {/* 커뮤니티가 바뀌면 새로 선다 — 앞 커뮤니티의 결과·스레드 id 를 새 서버에 들고 가지 않는다. */}
+      <SearchPalette key={activeEntry?.id} open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope}
+        onOpenChannelDirectory={() => setChannelDirectoryOpen(true)} />
       <ChannelSettingsSheet />
       {profileAccountId && (
         <Profile
@@ -508,5 +526,6 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
       )}
       <ChannelDirectory open={channelDirectoryOpen} onClose={() => setChannelDirectoryOpen(false)} />
     </div>
+    </SavedListProvider>
   );
 }

@@ -101,6 +101,13 @@ function positionals(words: readonly string[]): string[] {
   return out;
 }
 
+/** `gh api` 의 쓰기 옵션. 값을 받는 다른 짧은 옵션의 값은 보지 않는다. Rust `GH_WRITE_FLAG` 와 같은 식이다. */
+const GH_WRITE_FLAG = /^--(method|field|raw-field|input)|^-[^-=qHtp]*[XfF]/;
+
+function ghApiWrites(words: readonly string[], pos: readonly string[]): boolean {
+  return words.some((w) => GH_WRITE_FLAG.test(w)) || pos.some((w) => w.toLowerCase() === 'graphql');
+}
+
 /**
  * gh 는 머지 deny(`gh pr merge:*` 접두)를 옆으로 도는 길이 많다(security F3) — `gh -R o/r pr merge`, `gh api …/merge -X PUT`,
  * `gh api graphql`(mergePullRequest), `-XPUT` 붙여 쓰기. 그래서 gh 는 따로 좁게 본다:
@@ -116,9 +123,7 @@ function checkGh(words: readonly string[], prefix: boolean): ToolRuleRefusal | n
   if (pos[0] === 'repo' && pos[1] === 'sync') return 'merge_bypass';
   if (pos[0] === 'api') {
     if (prefix) return 'gh_api_write';
-    const writes = words.some((w) => /^(-X|--method)/.test(w) || /^-[fF]/.test(w) || /^--(field|raw-field|input)/.test(w))
-      || pos.some((w) => w.toLowerCase() === 'graphql');
-    return writes ? 'gh_api_write' : null;
+    return ghApiWrites(words, pos) ? 'gh_api_write' : null;
   }
   if (prefix && pos.length < 2) return 'too_broad';
   return null;
@@ -315,8 +320,7 @@ function ghMutates(words: readonly string[], prefix: boolean): boolean {
   if (!hits(MUTATE_SUBCOMMANDS, 'gh', pos[0] ?? null)) return false;
   if (pos[0] === 'api') {
     if (prefix) return true;
-    return words.some((w) => /^(-X|--method)/.test(w) || /^-[fF]/.test(w) || /^--(field|raw-field|input)/.test(w))
-      || pos.some((w) => w.toLowerCase() === 'graphql');
+    return ghApiWrites(words, pos);
   }
   return prefix || !GH_READ_ACTIONS.has(pos[1] ?? '');
 }

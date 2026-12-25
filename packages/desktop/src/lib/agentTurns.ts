@@ -28,13 +28,14 @@
  * 서버가 러너별 릴레이 연결 여부를 내주면 그때 "끊겼다"를 단언할 수 있고, 그것은 이
  * 단계의 범위가 아니다.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { AgentSessionView, AgentWakeView, MessageRow } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import { getCommunityController, useCommunityRegistry } from '../state/communities';
 import { bodyWithHandles } from './mention';
 import { errorTextNow } from './errorText';
 import { ruleTitleFromText } from './threadTitle';
+import { onSessionEnd, sessionNumber } from './sessionEnd';
 
 export type AgentTurnsSnapshot =
   /** 첫 답이 아직 안 왔다. 빈 목록과 **다르다.** */
@@ -205,35 +206,67 @@ export function groupTurnsByThread(turns: readonly AgentSessionView[]): AgentTur
  * 한 채널에서 두 스레드가 돌면 두 묶음이 **똑같은 이름**으로 서서, 무엇을 멈추는지 보고
  * 누르라는 규칙(확인 겹창을 스레드 단위에 두지 않은 근거)이 성립하지 않았다.
  *
- * 캐시는 **모듈 단위**다: 목록은 5초마다 새로 오지만 스레드 루트의 첫 줄은 바뀌지 않는다
- * (수정되면 다음에 칸을 다시 열 때 따라온다). 못 받은 id 도 기억한다 — 권한이 없거나
+ * 캐시는 **모듈 단위**다: 목록은 5초마다 새로 오지만 스레드 루트의 첫 줄은 거의 바뀌지 않는다.
+ * 고침·삭제 이벤트가 오면 그 줄만 바꾸고(`noteThreadRoot`), 세션이 끝나면 그 세션이 받은 것을 뺀다.
+ * 못 받은 id 도 기억한다 — 권한이 없거나
  * 지워진 메시지를 5초마다 다시 묻지 않기 위해서다.
  */
-const roots = new Map<string, MessageRow | null>();
+const roots = new Map<string, { row: MessageRow | null; session: number }>();
+/** 묻는 중인 id → 그 요청의 표. 답이 왔을 때 표가 바뀌었으면(그 사이 고침·삭제·세션 끝) 버린다. */
+const rootsInFlight = new Map<string, { session: number }>();
+const rootListeners = new Set<() => void>();
+let rootsVersion = 0;
+
+function rootsChanged(): void {
+  rootsVersion += 1;
+  for (const fn of rootListeners) fn();
+}
+
+function subscribeRoots(fn: () => void): () => void {
+  rootListeners.add(fn);
+  return () => { rootListeners.delete(fn); };
+}
+
+onSessionEnd((n) => {
+  for (const [id, entry] of [...roots]) if (entry.session === n) roots.delete(id);
+  for (const [id, ticket] of [...rootsInFlight]) if (ticket.session === n) rootsInFlight.delete(id);
+  rootsChanged();
+});
+
+/** 실시간으로 고쳐졌거나(`row`) 지워진(`null`) 글 — 받아 두었거나 묻는 중인 것만 바꾼다. */
+export function noteThreadRoot(id: string, row: MessageRow | null): void {
+  const session = roots.get(id)?.session ?? rootsInFlight.get(id)?.session;
+  if (session === undefined) return;
+  rootsInFlight.delete(id);
+  roots.set(id, { row, session });
+  rootsChanged();
+}
 
 export function useThreadRoots(rootIds: readonly (string | null)[]): Map<string, MessageRow> {
   // 의존성은 **id 목록의 값**이어야 한다 — 배열 자체는 렌더마다 새로 만들어지므로
   // 그것을 의존성에 두면 5초마다 같은 루트를 다시 묻는다.
   const key = [...new Set(rootIds.filter((id): id is string => !!id))].sort().join(',');
-  const [, bump] = useState(0);
+  useSyncExternalStore(subscribeRoots, () => rootsVersion);
   useEffect(() => {
     const ids = key ? key.split(',') : [];
-    const missing = ids.filter((id) => !roots.has(id));
+    const missing = ids.filter((id) => !roots.has(id) && !rootsInFlight.has(id));
     if (!missing.length) return;
-    let disposed = false;
-    void (async () => {
-      const api = getController().api;
-      await Promise.all(missing.map(async (id) => {
-        try { roots.set(id, await api.message(id)); } catch { roots.set(id, null); }
-      }));
-      if (!disposed) bump((n) => n + 1);
-    })();
-    return () => { disposed = true; };
+    const controller = getController();
+    const session = sessionNumber(controller);
+    void Promise.all(missing.map(async (id) => {
+      const ticket = { session };
+      rootsInFlight.set(id, ticket);
+      let row: MessageRow | null = null;
+      try { row = await controller.api.message(id); } catch { /* 못 받은 것도 `null` 로 적는다 */ }
+      if (rootsInFlight.get(id) !== ticket) return;
+      rootsInFlight.delete(id);
+      roots.set(id, { row, session });
+    })).then(rootsChanged);
   }, [key]);
 
   const known = new Map<string, MessageRow>();
   for (const id of key ? key.split(',') : []) {
-    const row = roots.get(id);
+    const row = roots.get(id)?.row;
     if (row) known.set(id, row);
   }
   return known;

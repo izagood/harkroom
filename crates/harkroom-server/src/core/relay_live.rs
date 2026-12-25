@@ -62,7 +62,7 @@ fn rank(v: Option<&Value>, max: i64) -> Option<i32> {
 
 /// ISO 8601(날짜 + 시각 + 시간대) 꼴만 받는다. TS `Date.parse` 는 더 너그럽지만 러너는 `toISOString()` 을 보낸다 —
 /// 그 밖의 꼴은 null(없는 것을 있다고 하지 않는다). Postgres `timestamptz` 가 틀린 날짜(2월 30일)를 거절하지 않도록 범위도 본다.
-fn iso_instant(s: &str) -> Option<String> {
+pub(crate) fn iso_instant(s: &str) -> Option<String> {
     let b = s.as_bytes();
     if b.len() < 20 || b.len() > 35 {
         return None;

@@ -41,11 +41,29 @@ export interface AgentActivityView extends AgentStateView {
 export const AGENT_BUCKETS = ['fix', 'working', 'ready', 'resting'] as const;
 export type AgentBucket = (typeof AGENT_BUCKETS)[number];
 
-/** 쉬는 에이전트는 고칠 것이 있어도 「쉬는 중」에 둔다 — 지금 막힌 일이 없다. */
+/** 새 일을 시작하지 못하게 막는 것. 나머지(옛 토큰·옛 버전)는 손볼 것이지만 일은 한다. */
+const BLOCKING = new Set(['no_device', 'device_offline', 'refused', 'no_connection']);
+export const isBlocking = (f: AgentFix): boolean => BLOCKING.has(f.code);
+
+/** 막는 것을 앞으로 옮긴 고칠 것. 화면이 나중에 더한 값은 서버의 순서를 따르지 않는다. */
+export function orderedFixes(s: AgentStateView): AgentFix[] {
+  return [...s.attention.filter(isBlocking), ...s.attention.filter((f) => !isBlocking(f))];
+}
+
+/** 불러도 새 일을 시작하지 못하는가. 화면은 이때 `✗`, 손볼 것만 있으면 `!` 를 쓴다. */
+export function isBlocked(s: AgentStateView): boolean {
+  return s.state !== 'resting' && (s.state === 'offline' || s.attention.some(isBlocking));
+}
+
+/**
+ * 쉬는 에이전트는 고칠 것이 있어도 「쉬는 중」에 둔다 — 지금 막힌 일이 없다.
+ * 일하는 에이전트는 손볼 것만 있으면 「일하는 중」에 둔다 — 새 일이 막혔을 때만 「고칠 것」이 먼저다.
+ */
 export function bucketOf(s: AgentStateView): AgentBucket {
   if (s.state === 'resting') return 'resting';
-  if (s.attention.length > 0 || s.state === 'offline') return 'fix';
+  if (isBlocked(s)) return 'fix';
   if (s.state === 'working' || s.state === 'stopping' || s.state === 'restarting') return 'working';
+  if (s.attention.length > 0) return 'fix';
   return 'ready';
 }
 

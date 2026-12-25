@@ -226,6 +226,8 @@ async fn match_grant(
     }
     let digests = canonical_digests(&b.files).to_string();
     let cwd = bound_cwd(b.cwd.as_deref());
+    // 기기를 넘겨받은 임대면 앞 기기의 임대에 묶인 1회 승인도 본다. 나머지 판정(기한·지문·준 사람)은 문장 그대로다.
+    let handed = super::lease_handed::handed_from(&st.read, &b.lease_id).await;
     let mut tx = st.write.begin().await?;
     let hit: Option<(String, bool)> = sqlx::query_as(sql().update.as_str())
         .bind(agent)
@@ -236,6 +238,7 @@ async fn match_grant(
         .bind(&digests)
         .bind(cwd)
         .bind(&b.lease_id)
+        .bind(&handed)
         .fetch_optional(&mut *tx)
         .await?;
     let Some((grant_id, single_use)) = hit else {

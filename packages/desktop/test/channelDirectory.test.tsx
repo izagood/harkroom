@@ -36,7 +36,7 @@ const fakeController = () => {
 const sidebarProps = {
   onOpenAgentConfig: () => {},
   onOpenProfile: () => {},
-  onOpenChannelDirectory: () => {},
+  onOpenSearch: () => {},
   onLogout: () => {},
   onOpenSettings: () => {},
   collapsed: false,
@@ -68,46 +68,7 @@ describe('ChannelDirectory (#180)', () => {
     });
   };
 
-  /**
-   * **입구가 옮겨졌다**(#488 A · 찾기가 맨 위로). 이 묶음이 지키려던 것은 "10px 돋보기가
-   * 있다"가 아니라 **사이드바에서 디렉터리로 가는 길이 있고 그것이 배선돼 있다**였다 —
-   * 그 요구는 그대로 남고, 길이 `Channels` 라벨 옆 돋보기에서 맨 위 찾기 줄의
-   * "모든 채널에서 찾기"로 갔다. 그래서 단언을 뒤집지 않고 **같은 사실을 새 자리에서**
-   * 다시 잰다.
-   *
-   * 그 줄은 글자를 친 뒤에만 선다(`SidebarFind` 주석: 평소에도 세워 두면 없앤 돋보기를
-   * 이름만 바꿔 되살린다). 그래서 여기 헬퍼가 먼저 찾아본다.
-   */
-  const openDirectoryFromSidebar = () => {
-    fireEvent.change(screen.getByTestId('sidebar-find'), { target: { value: 'gen' } });
-    fireEvent.click(screen.getByTestId('sidebar-find-all-channels'));
-  };
-
-  describe('1. 사이드바에서 디렉터리로 가는 길이 있고 누르면 모달이 뜬다', () => {
-    it('찾기 줄 안에 디렉터리로 가는 길이 있다', () => {
-      fakeController();
-      setup([chan('c1', 'general')]);
-      render(<Sidebar panel="home" {...sidebarProps} />);
-      fireEvent.change(screen.getByTestId('sidebar-find'), { target: { value: 'gen' } });
-      expect(screen.getByTestId('sidebar-find-all-channels')).toBeTruthy();
-    });
-
-    it('없어진 것은 10px 돋보기다 — 찾기를 시작하는 자리가 둘이 되지 않는다', () => {
-      fakeController();
-      setup([chan('c1', 'general')]);
-      render(<Sidebar panel="home" {...sidebarProps} />);
-      expect(screen.queryByRole('button', { name: '채널 찾기' })).toBeNull();
-    });
-
-    it('그 길이 넘겨받은 콜백을 부른다', () => {
-      const onOpenChannelDirectory = vi.fn();
-      fakeController();
-      setup([chan('c1', 'general')]);
-      render(<Sidebar panel="home" {...sidebarProps} onOpenChannelDirectory={onOpenChannelDirectory} />);
-      openDirectoryFromSidebar();
-      expect(onOpenChannelDirectory).toHaveBeenCalled();
-    });
-
+  describe('1. 디렉터리 모달', () => {
     it('모달이 열리면 채널 목록이 보인다', () => {
       fakeController();
       setup([chan('c1', 'general'), chan('c2', 'dev')]);
@@ -340,13 +301,12 @@ describe('채널 디렉터리 — Workspace 배선 (#180)', () => {
     });
   });
 
-  /**
-   * 사이드바에서 디렉터리를 여는 그 길. **자리가 옮겨졌다**(#488 A) — 위 묶음의 같은
-   * 이름 헬퍼와 같은 이유이고, 근거는 그쪽 주석에 있다.
-   */
+  /** 디렉터리로 가는 길은 찾기 창 안에 있다 — 낱말을 넣고 「모든 채널 보기」를 펼친 다음 걸음이다. */
   const openDirectoryFromSidebar = () => {
-    fireEvent.change(screen.getByTestId('sidebar-find'), { target: { value: 'gen' } });
-    fireEvent.click(screen.getByTestId('sidebar-find-all-channels'));
+    fireEvent.click(screen.getByTestId('sidebar-find'));
+    fireEvent.change(screen.getByLabelText('찾을 낱말'), { target: { value: 'gen' } });
+    fireEvent.click(screen.getByTestId('search-all-channels'));
+    fireEvent.click(screen.getByTestId('search-channel-directory'));
   };
 
   it('사이드바의 길이 모달을 열고, 행을 누르면 그 채널이 열리며 모달이 닫힌다', async () => {

@@ -322,6 +322,17 @@ pub const LIGHT_WORK: Switch = Switch {
     grade: Grade::Auto,
 };
 
+/// 시킨 사람 잇기(카드 답) — `on` 이면 내가 세운 카드의 답으로 깬 턴의 임대에, 답한 사람이 아니라 **카드를 세운 턴을 시킨 사람**을
+/// 적는다(`principal_shadow::effective`). 그 값을 모르면 비운다. 카드의 승인·선택을 누가 했는지는 카드의 답 칸이 그대로 말한다.
+/// 임대의 시킨 사람은 부름·위임장 판정의 근거라 등급은 카드다. 쓰기 역할에 `principal_shadow::SHADOW_PRIVILEGES` 가 없으면 켜도
+/// 지금 값 그대로다. 끄면 다음 임대부터 원복된다. 주체는 임대를 받는 에이전트다.
+pub const PRINCIPAL_ASK: Switch = Switch {
+    key: "HARKROOM_PRINCIPAL_ASK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
 /// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
 pub const REGISTRY: &[Switch] = &[
     WAIT_BASIS,
@@ -334,6 +345,7 @@ pub const REGISTRY: &[Switch] = &[
     REPORT_ACK,
     WORK_COST,
     LEASE_HANDOVER,
+    PRINCIPAL_ASK,
     QUOTA_WAIT,
     STALL_LADDER,
     WAKE_LOOP_LADDER,
@@ -351,7 +363,18 @@ pub const REGISTRY: &[Switch] = &[
     NO_AGENT_DM_WAKE,
     LIGHT_WORK,
     DELEGATION_CLOSE_BY_ID,
+    OWNER_MEMORY,
 ];
+
+/// `on` 이면 소유자 아닌 사람이 시킨 턴은 에이전트 기억을 싣지도 읽지도 쓰지도 않고, 밤 정리는 소유자 쪽 글만 본다(`owner_memory`).
+/// 시킨 사람을 모르는 턴은 그대로다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다. 함께 켜야 하는 다른 스위치가 있어
+/// 등급은 카드다. 주체는 기억을 가진 에이전트다.
+pub const OWNER_MEMORY: Switch = Switch {
+    key: "HARKROOM_OWNER_MEMORY",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// V8 덧붙임 — 닫기를 찍힌 위임 id 로(`delegation_shadow::plan_close`). `on` 이면 에이전트의 글이 의무를 닫는 두 자리(결과 글 ·
 /// 닫는 조건이 `reply` 인 의무의 첫 답글)에서, 이 턴을 깨운 글에 찍힌 위임이 작성자가 담당인 **열린 의무 하나**를 주면 그 의무만 닫는다.
@@ -615,7 +638,13 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 27);
+        assert_eq!(REGISTRY.len(), 29);
+        assert_eq!(PRINCIPAL_ASK.key, "HARKROOM_PRINCIPAL_ASK");
+        assert_eq!(PRINCIPAL_ASK.default, "off");
+        assert_eq!(PRINCIPAL_ASK.grade, Grade::Card);
+        assert_eq!(OWNER_MEMORY.key, "HARKROOM_OWNER_MEMORY");
+        assert_eq!(OWNER_MEMORY.default, "off");
+        assert_eq!(OWNER_MEMORY.grade, Grade::Card);
         assert_eq!(
             DELEGATION_CLOSE_BY_ID.key,
             "HARKROOM_DELEGATION_CLOSE_BY_ID"
