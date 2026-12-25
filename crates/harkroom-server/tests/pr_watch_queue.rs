@@ -119,25 +119,25 @@ async fn queue_watch_without_member_row_or_grant() {
 
     // 못 보는 채널·답글(머리 아님)·틀린 모양은 걸지 않고 까닭을 돌려준다.
     assert_eq!(
-        auto_watch_on_queued(&admin, &queuer, "o/r", 7, HEAD, &closed, &hidden)
+        auto_watch_on_queued(&admin, &queuer, "o/r", 7, HEAD, &closed, &hidden, None)
             .await
             .unwrap(),
         Err("forbidden")
     );
     assert_eq!(
-        auto_watch_on_queued(&admin, &queuer, "o/r", 7, HEAD, &open, &call)
+        auto_watch_on_queued(&admin, &queuer, "o/r", 7, HEAD, &open, &call, None)
             .await
             .unwrap(),
         Err("forbidden")
     );
     assert_eq!(
-        auto_watch_on_queued(&admin, &queuer, "o/r", 7, "short", &open, &thread)
+        auto_watch_on_queued(&admin, &queuer, "o/r", 7, "short", &open, &thread, None)
             .await
             .unwrap(),
         Err("bad_request")
     );
     // 공개 채널의 스레드 머리 — 멤버 행이 없어도 걸린다.
-    let watch = auto_watch_on_queued(&admin, &queuer, "O/R", 7, HEAD, &open, &thread)
+    let watch = auto_watch_on_queued(&admin, &queuer, "O/R", 7, HEAD, &open, &thread, None)
         .await
         .unwrap()
         .expect("감시가 걸린다");
@@ -201,7 +201,7 @@ async fn queue_watch_without_member_row_or_grant() {
         .execute(&admin)
         .await
         .unwrap();
-    let again = auto_watch_on_queued(&admin, &queuer, "o/r", 8, HEAD, &open, &thread)
+    let again = auto_watch_on_queued(&admin, &queuer, "o/r", 8, HEAD, &open, &thread, None)
         .await
         .unwrap()
         .unwrap();
@@ -224,7 +224,7 @@ async fn queue_watch_without_member_row_or_grant() {
         .execute(&admin)
         .await
         .unwrap();
-    let third = auto_watch_on_queued(&admin, &queuer, "o/r", 10, HEAD, &open, &thread)
+    let third = auto_watch_on_queued(&admin, &queuer, "o/r", 10, HEAD, &open, &thread, None)
         .await
         .unwrap()
         .unwrap();
@@ -286,7 +286,7 @@ async fn queue_watch_without_member_row_or_grant() {
             .unwrap(),
         Err("not_found")
     );
-    let renewed = auto_watch_on_queued(&admin, &queuer, "o/r", 10, HEAD, &open, &thread)
+    let renewed = auto_watch_on_queued(&admin, &queuer, "o/r", 10, HEAD, &open, &thread, None)
         .await
         .unwrap()
         .expect("다시 넣으면 새 감시");
@@ -341,7 +341,7 @@ async fn many_open_watches_per_account() {
     .await;
     let thread = root(&admin, &open, &human).await;
     for n in 1..=25_i64 {
-        let r = auto_watch_on_queued(&admin, &watcher, "o/many", n, HEAD, &open, &thread)
+        let r = auto_watch_on_queued(&admin, &watcher, "o/many", n, HEAD, &open, &thread, None)
             .await
             .unwrap();
         assert!(r.is_ok(), "watch #{n}: {r:?}");

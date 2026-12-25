@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ruleTitleFromText } from '../src/lib/threadTitle';
+import { effectiveThreadTitle, ruleTitleFromText } from '../src/lib/threadTitle';
 
 describe('규칙 제목 — 첫 글에서 무엇을 걷어내나', () => {
   it('부른 이름과 harkroom:// 링크를 걷어낸다', () => {
@@ -23,6 +23,25 @@ describe('규칙 제목 — 첫 글에서 무엇을 걷어내나', () => {
     expect(ruleTitleFromText('@murmur')).toBe('@murmur');
   });
 
+  it('링크가 섞여 걷을 것뿐이면 null — 날것 링크를 제목에 세우지 않는다', () => {
+    expect(ruleTitleFromText('@a harkroom://message/x')).toBeNull();
+  });
+
+  it('마크다운 링크는 글자만 남긴다', () => {
+    expect(ruleTitleFromText('[이 글](harkroom://message/x) 검토 부탁')).toBe('이 글 검토 부탁');
+  });
+
+  it('줄 머리 #채널 은 남기고 `# ` 머리표만 걷는다', () => {
+    expect(ruleTitleFromText('#task 채널 정리')).toBe('#task 채널 정리');
+    expect(ruleTitleFromText('## 로그인 버그')).toBe('로그인 버그');
+  });
+
+  it('이모지를 반쪽으로 자르지 않는다', () => {
+    const t = ruleTitleFromText('😀'.repeat(10), 5)!;
+    expect(Array.from(t)).toHaveLength(5);
+    expect(t).toBe('😀😀😀😀…');
+  });
+
   it('빈 본문은 null', () => {
     expect(ruleTitleFromText('  \n ')).toBeNull();
   });
@@ -31,5 +50,29 @@ describe('규칙 제목 — 첫 글에서 무엇을 걷어내나', () => {
     const t = ruleTitleFromText('가'.repeat(100), 60)!;
     expect(t).toHaveLength(60);
     expect(t.endsWith('…')).toBe(true);
+  });
+});
+
+describe('md 링크 정규식 — 되돌아가지 않는다', () => {
+  it('`]` 없는 긴 `[` 줄도 금방 끝난다', () => {
+    const t0 = performance.now();
+    ruleTitleFromText('['.repeat(8000));
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect(ruleTitleFromText('[a](harkroom://message/x) b')).toBe('a b');
+  });
+});
+
+describe('보이는 제목 — 고르는 순서', () => {
+  it('사람 > 계획판 목표 > 에이전트 > 규칙', () => {
+    expect(effectiveThreadTitle({ manual: '사람', goal: '목표', agent: '에이전트', rule: '규칙' })).toEqual({ text: '사람', source: 'manual' });
+    expect(effectiveThreadTitle({ manual: null, goal: '목표', agent: '에이전트', rule: '규칙' })).toEqual({ text: '목표', source: 'plan' });
+    expect(effectiveThreadTitle({ goal: ' ', agent: '에이전트', rule: '규칙' })).toEqual({ text: '에이전트', source: 'agent' });
+    expect(effectiveThreadTitle({ rule: '규칙' })).toEqual({ text: '규칙', source: 'rule' });
+    expect(effectiveThreadTitle({})).toBeNull();
+  });
+
+  it('계획판 목표는 첫 줄만, max 에서 자른다', () => {
+    expect(effectiveThreadTitle({ goal: '\n로그인 고치기\n자세한 설명' })?.text).toBe('로그인 고치기');
+    expect(effectiveThreadTitle({ goal: '가'.repeat(100) }, 60)?.text).toHaveLength(60);
   });
 });

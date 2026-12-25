@@ -96,6 +96,7 @@ async fn main() {
         std::process::exit(1);
     }
     let write = open_write_pool().await;
+    check_relation_read(&pool).await;
     // 잠금 대기·풀 고갈 감시 — 풀 밖의 전용 연결(쓰기 역할 하나, 그 역할이 읽기 연결의 상태를 못 보면 읽기 역할로 하나 더). 풀이 바닥난 때에도 적으려고 따로 쥔다.
     if let (Some(w), Ok(url)) = (&write, std::env::var("DATABASE_WRITE_URL")) {
         tokio::spawn(db_trace::watch(
@@ -978,6 +979,61 @@ async fn main() {
         }
         None => None,
     };
+    // 키를 한곳에서 넣고 다루기(`/exec/keys*`). 권한·키링이 다 있을 때만 — 없으면 이 길만 안 붙는다(404).
+    let exec_key_central = match &exec_credential {
+        Some(w) => {
+            use harkroom_server::core::exec_key_central as k;
+            match write::missing_in(w, &k::privileges(), &[]).await {
+                Ok(m) if m.is_empty() => {
+                    match harkroom_server::core::exec_key_enter::load_state(
+                        w.clone(),
+                        state.trust.clone(),
+                    )
+                    .await
+                    {
+                        Ok(Some(st)) => {
+                            k::enable();
+                            Some(st)
+                        }
+                        Ok(None) => {
+                            eprintln!(
+                                "front: exec key central off — secret store has no usable key"
+                            );
+                            None
+                        }
+                        Err(e) => {
+                            eprintln!("front: exec key central off — {e}");
+                            None
+                        }
+                    }
+                }
+                Ok(m) => {
+                    eprintln!("front: exec key central off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: exec key central off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    // 비밀 목록의 `connections` 칸 — 읽기 풀이 연결 표를 읽을 수 있을 때만. 없으면 그 칸만 빠진다.
+    {
+        use harkroom_server::core::exec_key_central as k;
+        match write::missing_in(&state.pool, k::CONNECTIONS_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => k::enable_connections(),
+            Ok(m) => eprintln!("front: secret connections off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: secret connections off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // K3 — 「키 넣기」 비밀의 지킴(이름으로 못 꺼냄·넣는 사람 좁히기·주인이 고칠 때 정지 안 함). 권한이 없으면 셋 다 옛 동작이다.
     if let Some(w) = &state.write {
         use harkroom_server::core::exec_key_guard as k;
@@ -4195,11 +4251,27 @@ async fn main() {
             ),
         }
     }
-    // 시킨 사람 잇기 그림자 — 임대·에이전트 글의 그림자 칸에 새 값을 적는다(265). 칸·권한이 없으면 꺼진 채 적지 않는다(읽는 판정 없음).
+    // 시킨 사람 잇기 — 임대·에이전트 글의 옆 칸에 새 값을 적는다(265·276). 칸·권한이 없으면 꺼진 채 적지 않고, 스위치
+    // `HARKROOM_PRINCIPAL_ASK`·`HARKROOM_PRINCIPAL_WAKE` 를 켜도 지금 값 그대로다.
     if let Some(w) = &post_write {
         use harkroom_server::core::principal_shadow;
         match write::missing_in(w, principal_shadow::SHADOW_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => principal_shadow::enable(),
+            Ok(m) if m.is_empty() => {
+                principal_shadow::enable();
+                // PR 감시 구독 칸(277)은 따로 본다 — 없으면 감시 줄에만 적지 않는다.
+                match write::missing_in(w, principal_shadow::WATCH_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => principal_shadow::enable_watch(),
+                    Ok(m) => {
+                        eprintln!(
+                            "front: principal shadow (pr watch) off — missing privileges {m:?}"
+                        )
+                    }
+                    Err(e) => eprintln!(
+                        "front: principal shadow (pr watch) off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
+            }
             Ok(m) => eprintln!("front: principal shadow off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: principal shadow off — privilege check failed ({})",
@@ -5160,6 +5232,17 @@ async fn main() {
             core_routes.http.extend(xc.http);
             core_routes.sockets.extend(xc.sockets);
         }
+        // 키를 한곳에서 넣고 다루기. 권한·키링이 다 있을 때만.
+        if let Some(st) = exec_key_central {
+            let xc = harkroom_server::core::exec_key_central::routes(
+                st,
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(xc.router);
+            core_routes.http.extend(xc.http);
+            core_routes.sockets.extend(xc.sockets);
+        }
         // K2b — 키 바꾸기. 권한·키링이 다 있을 때만.
         if let Some(st) = exec_key_replace {
             let xc = harkroom_server::core::exec_key_replace::routes(
@@ -5314,6 +5397,14 @@ async fn main() {
             core_routes.sockets.extend(sr.sockets);
         }
         if let Some(st) = agent_secret_reveal {
+            let st = match &post_write {
+                Some(w) => st.with_post(harkroom_server::core::msg_post::PostState {
+                    read: state.pool.clone(),
+                    write: w.clone(),
+                    implicit_ok,
+                }),
+                None => st,
+            };
             let ar = harkroom_server::core::agent_secret_reveal::routes(
                 st,
                 auth.clone(),
@@ -6556,7 +6647,7 @@ fn require_grants(v: Option<&str>) -> bool {
     matches!(v, Some("1" | "true"))
 }
 
-/// `DATABASE_WRITE_URL` 이 있으면 쓰기 풀([`WRITE_POOL_CONNECTIONS`])을 연다. 연결이 안 되거나 [`write::REQUIRED_PRIVILEGES`] 중 빠진 것이 있으면
+/// `DATABASE_WRITE_URL` 이 있으면 쓰기 풀([`WRITE_POOL_CONNECTIONS`])을 연다. 연결이 안 되거나 [`write::REQUIRED_PRIVILEGES`]·관계 함수의 권한 중 빠진 것이 있으면
 /// 쓰는 줄을 켜지 않는다(`None`) — 반쯤 되는 쓰기보다 TS 로 넘기는 편이 안전하다. 읽는 줄은 그대로 뜬다.
 async fn open_write_pool() -> Option<sqlx::PgPool> {
     let url = std::env::var("DATABASE_WRITE_URL")
@@ -6580,7 +6671,13 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             return None;
         }
     };
-    match write::missing_privileges(&pool).await {
+    // 호출 게이트가 관계 함수로 판정한다(`core/use_relation.rs`) — 함수나 읽기 권한이 없으면 부름이 모두 오류가 되므로 여기서 같이 본다.
+    let missing = async {
+        let mut m = write::missing_privileges(&pool).await?;
+        m.extend(harkroom_server::core::use_relation::missing(&pool).await?);
+        Ok::<_, sqlx::Error>(m)
+    };
+    match missing.await {
         Ok(m) if m.is_empty() => {
             eprintln!("front: write pool on");
             enable_measure(&pool).await;
@@ -6594,10 +6691,12 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_secret_device(&pool).await;
             enable_thread_home(&pool).await;
             enable_gate_shadow(&pool).await;
+            check_grant_key(&pool).await;
             enable_work_route(&pool).await;
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
             enable_ledger_mandate(&pool).await;
+            check_use_grant_revoke(&pool).await;
             Some(pool)
         }
         Ok(m) => {
@@ -6612,6 +6711,48 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             );
             None
         }
+    }
+}
+
+/// 관계 함수를 읽기 풀에서도 부를 수 있나 — 그림 단추·체크와 `agent.call` 의 앞 판정은 읽기 역할로 호출 게이트를 부른다.
+/// 쓰기 풀의 확인([`open_write_pool`])은 쓰기 역할만 본다.
+async fn check_relation_read(pool: &sqlx::PgPool) {
+    match harkroom_server::core::use_relation::missing(pool).await {
+        Ok(m) if m.is_empty() => eprintln!("front: relation read on"),
+        Ok(m) => {
+            eprintln!("front: relation read — read role is missing privileges {m:?}");
+            refuse_missing_grants(&m);
+        }
+        Err(e) => eprintln!(
+            "front: relation read — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 사용 허용 정리(`core/use_grant_revoke.rs`)의 권한을 기록한다. 모자라도 라우트는 그대로 뜬다 — 고칠 줄이 있는 요청만 오류로 되돌아간다.
+/// 허용 쓰기(`core/use_grant_write.rs`)는 정리 권한까지 다 있을 때만 켠다.
+async fn check_use_grant_revoke(pool: &sqlx::PgPool) {
+    use harkroom_server::core::use_grant_revoke::USE_GRANT_REVOKE_PRIVILEGES;
+    use harkroom_server::core::use_grant_write;
+    match use_grant_write::missing(pool).await {
+        Ok(m) if m.is_empty() => {
+            use_grant_write::enable();
+            eprintln!("front: use grant write on");
+        }
+        Ok(m) => eprintln!("front: use grant write off — missing {m:?}"),
+        Err(e) => eprintln!(
+            "front: use grant write off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+    match write::missing_in(pool, USE_GRANT_REVOKE_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => eprintln!("front: use grant revoke on"),
+        Ok(m) => eprintln!("front: use grant revoke — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: use grant revoke — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
     }
 }
 
@@ -7186,6 +7327,18 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: device allow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: device allow off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 7일 도구 허가를 시킨 사람별로 가를 수 있는가(`core/grant_key.rs`) — 기본 키와 칸 권한. 모자라면 스위치를 켜도 가르지 않는다.
+async fn check_grant_key(pool: &sqlx::PgPool) {
+    match harkroom_server::core::grant_key::check(pool).await {
+        Ok(m) if m.is_empty() => eprintln!("front: grant key ready"),
+        Ok(m) => eprintln!("front: grant key off — missing {m:?}"),
+        Err(e) => eprintln!(
+            "front: grant key off — check failed ({})",
             db_trace::kind(&e)
         ),
     }

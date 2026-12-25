@@ -1079,6 +1079,7 @@ async fn report_failed(
             &head_sha,
             &channel,
             &thread_root,
+            Some(&lease_id),
         )
         .await;
         // 감시가 안 걸렸으면 까닭을 감사 줄로 남긴다 — 머지돼도 아무도 깨우지 않는 큐 넣기를 뒤에서 찾을 수 있게.

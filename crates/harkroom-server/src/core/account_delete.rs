@@ -10,6 +10,7 @@
 //!   → 지워진 `api.call` 부여를 받았던 계정마다 `grant.changed` → 감사 `account.deleted`(handle 없이) → 204.
 //! - API 연결을 지울 때는 그 연결의 `api.call` 부여(scope `connector:<id>`)도 같이 지운다 — `DELETE /connectors/{id}`
 //!   ([`super::connectors_write`])와 같은 정리다. 남은 부여는 연결이 없어 쓸 수 없지만 누가 무엇을 받았는지가 남는다.
+//! - 내가 대상인 사용 허용 줄은 거두고, 지우는 비밀·API 연결은 남의 허용 줄에서도 뺀다([`super::use_grant_revoke`]).
 //! - 계정은 행을 지우지 않고 표시만 하므로(soft delete) `account_block` 의 FK cascade 가 돌지 않는다. 최소 보관 원칙에 따라
 //!   **내가 건 차단**(`blocker_id = 나`)은 지운다. 남이 나를 차단한 행은 그 사람의 데이터라 남긴다. 신고 행도 남긴다.
 //! - **오퍼레이터 소켓**: TS 는 같은 프로세스의 허브를 불러 끊는다. 오퍼레이터 코어가 Rust 로 온 뒤로는 TS 허브가 비어
@@ -178,6 +179,7 @@ const DELETE_CONNECTOR_GRANTS_SQL: &str = "delete from account_grant \
 /// `deleteHumanAccount`. 계정이 없으면(이미 지웠거나 사람이 아님) TS 처럼 오류(500)다.
 pub async fn delete_human_account(pool: &PgPool, id: &str) -> Result<Outcome, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    super::use_grant_revoke::lock(&mut tx).await?;
     let role: Option<String> = sqlx::query_scalar(
         "select role from account where id = $1::uuid and kind = 'human' and deleted_at is null",
     )
@@ -263,6 +265,8 @@ pub async fn delete_human_account(pool: &PgPool, id: &str) -> Result<Outcome, sq
     ] {
         sqlx::query(sql).bind(id).execute(&mut *tx).await?;
     }
+    super::use_grant_revoke::revoke_person(&mut tx, id, Some(id)).await?;
+    super::use_grant_revoke::drop_owned_items(&mut tx, id).await?;
     let mut grant_changed_accounts: Vec<String> = sqlx::query_scalar(DELETE_CONNECTOR_GRANTS_SQL)
         .bind(id)
         .fetch_all(&mut *tx)

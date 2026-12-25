@@ -74,7 +74,7 @@ const mountSidebar = (panel: 'home' | 'dm' | 'agents') =>
   render(
     <Sidebar
       panel={panel}
-      onOpenChannelDirectory={vi.fn()}
+      onOpenSearch={vi.fn()}
       onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
       collapsed={false}
       onToggleCollapse={vi.fn()}

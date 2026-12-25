@@ -1,5 +1,5 @@
 import type { AutomationMessageMeta, AutomationTrigger } from '@harkroom/shared';
-import type { Translate } from '../i18n';
+import type { MessageKey, Translate } from '../i18n';
 
 /**
  * 자동화가 쓴 메시지의 `meta.automation`(064). 모양이 어긋나면 null — 이름줄 칩은
@@ -20,22 +20,65 @@ export function weekdayName(dow: number, locale: string): string {
   return new Date(Date.UTC(2023, 0, 1 + dow)).toLocaleDateString(locale || undefined, { weekday: 'short', timeZone: 'UTC' });
 }
 
-/** 트리거 한 줄 요약. "매주 월 09:00 (Asia/Seoul)" · "GitHub izagood/harkroom push → main". */
-export function describeTrigger(trigger: AutomationTrigger, locale: string, t: Translate): string {
+const GITHUB_EVENT: Record<string, MessageKey> = {
+  push: 'automations.event.push',
+  'pull_request.merged': 'automations.event.prMerged',
+  'release.published': 'automations.event.release',
+  'workflow_run.completed': 'automations.event.workflow',
+};
+const GITHUB_CHANGE: Record<string, MessageKey> = {
+  added: 'automations.change.added', modified: 'automations.change.modified', removed: 'automations.change.removed',
+};
+
+/**
+ * 트리거 한 줄 요약. "매주 월 09:00" · "example-org/app · 릴리스 게시 · main".
+ * 시간대는 **`hereTz` 와 다를 때만** 적는다 — 같은 곳의 시각에는 군말이고, 다르면 빼면 안 된다.
+ */
+export function describeTrigger(trigger: AutomationTrigger, locale: string, t: Translate, hereTz?: string): string {
   if (trigger.kind === 'webhook') return t('automations.trigger.webhook');
   if (trigger.kind === 'github') {
-    const branch = trigger.branch ? ` → ${trigger.branch}` : '';
+    const branch = trigger.branch ? ` · ${trigger.branch}` : '';
     const paths = trigger.paths?.length ? ` · ${trigger.paths.join(', ')}` : '';
-    const change = trigger.change && trigger.change !== 'any' ? ` (${trigger.change})` : '';
-    return t('automations.trigger.github', { repo: trigger.repo, event: trigger.event, rest: `${branch}${paths}${change}` });
+    const changeKey = trigger.change ? GITHUB_CHANGE[trigger.change] : undefined;
+    const change = changeKey ? ` (${t(changeKey)})` : '';
+    const eventKey = GITHUB_EVENT[trigger.event];
+    return t('automations.trigger.github', { repo: trigger.repo, event: eventKey ? t(eventKey) : trigger.event, rest: `${branch}${paths}${change}` });
   }
-  const tail = `${trigger.time} (${trigger.tz})`;
+  const tail = trigger.tz === hereTz ? trigger.time : `${trigger.time} (${trigger.tz})`;
   if (trigger.freq === 'daily') return t('automations.trigger.daily', { at: tail });
   if (trigger.freq === 'weekly') {
     const days = trigger.weekdays.map((d) => weekdayName(d, locale)).join(', ');
     return t('automations.trigger.weekly', { days, at: tail });
   }
   return t('automations.trigger.monthly', { day: trigger.monthDay, at: tail });
+}
+
+/**
+ * 본문에 넣을 수 있는 값. 이름은 서버가 실제로 채우는 것만 싣는다(`automation_hooks.rs`) —
+ * 없는 이름은 `{{…}}` 글자 그대로 올라간다.
+ */
+export function insertableVars(kind: AutomationTrigger['kind'], event: string): { name: string; label: MessageKey }[] {
+  const dates: { name: string; label: MessageKey }[] = [
+    { name: 'date', label: 'automations.vars.date' },
+    { name: 'yesterday', label: 'automations.vars.yesterday' },
+    { name: 'lastWeek', label: 'automations.vars.lastWeek' },
+    { name: 'lastWeek.start', label: 'automations.vars.lastWeekStart' },
+    { name: 'lastWeek.end', label: 'automations.vars.lastWeekEnd' },
+  ];
+  if (kind === 'schedule') return dates;
+  const grouped: { name: string; label: MessageKey }[] = [
+    { name: 'events', label: 'automations.vars.events' },
+    { name: 'events.count', label: 'automations.vars.count' },
+  ];
+  if (kind === 'webhook') return [...dates, { name: 'payload.', label: 'automations.vars.payload' }, ...grouped];
+  const own: { name: string; label: MessageKey }[] = event === 'push'
+    ? [{ name: 'files', label: 'automations.vars.files' }, { name: 'author', label: 'automations.vars.author' }, { name: 'commit.message', label: 'automations.vars.commit' }]
+    : event === 'pull_request.merged'
+      ? [{ name: 'pr.title', label: 'automations.vars.prTitle' }, { name: 'pr.url', label: 'automations.vars.prUrl' }, { name: 'author', label: 'automations.vars.author' }]
+      : event === 'release.published'
+        ? [{ name: 'release.tag', label: 'automations.vars.releaseTag' }, { name: 'release.url', label: 'automations.vars.releaseUrl' }, { name: 'author', label: 'automations.vars.author' }]
+        : [{ name: 'workflow.name', label: 'automations.vars.workflowName' }, { name: 'workflow.conclusion', label: 'automations.vars.workflowResult' }];
+  return [...dates, ...own, ...grouped];
 }
 
 /** 이 기기의 tz. 만들기 폼의 기본값이다. */

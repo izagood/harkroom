@@ -248,7 +248,9 @@ fn open_rows_sql(counts: bool) -> &'static str {
          from fails f join message m on m.id = f.id
        union all
        select 'perm', p.card_message_id, p.thread_root_id, p.channel_id, p.agent_id, p.created_at, pm.meta,
-              left(p.target, {TEXT_MAX}), p.kind, p.reason, p.id
+              left(coalesce(case when p.kind in ('secret', 'api') then
+                (select split_part(m.body, chr(10), 1) from message m where m.id = p.card_message_id) end, p.target), {TEXT_MAX}),
+              p.kind, p.reason, p.id
          from perms p
          left join message pm on pm.id = p.card_message_id and pm.channel_id = p.channel_id and pm.deleted_at is null
        union all

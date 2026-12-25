@@ -593,6 +593,33 @@ class StringsKo implements Strings {
   String get threadTitle => '스레드';
 
   @override
+  String get threadTitleEditTooltip => '스레드 제목 고치기';
+
+  @override
+  String get threadTitleSheetTitle => '스레드 제목';
+
+  @override
+  String get threadTitleHelperAuto => '자동으로 붙은 제목이에요. 고치면 그 제목으로 고정돼요';
+
+  @override
+  String get threadTitleHelperManual => '비우면 자동 제목으로 돌아가요';
+
+  @override
+  String get threadTitleHelperNone => '제목을 정하면 채널 이름 대신 보여요';
+
+  @override
+  String get threadTitleSave => '저장';
+
+  @override
+  String get threadTitleUseAuto => '자동으로';
+
+  @override
+  String get threadTitleCancel => '취소';
+
+  @override
+  String get threadTitleSaveFailed => '제목을 저장하지 못했어요';
+
+  @override
   String get threadReplyHint => '스레드에 답글';
 
   @override
@@ -2204,4 +2231,116 @@ class StringsKo implements Strings {
         'expires' => '기한',
         _ => field,
       };
+
+  @override
+  String ownerAskTitleSecret(String agent, String owner) => '${_iga(agent)} $owner의 비밀 하나를 읽으려 한다';
+
+  @override
+  String ownerAskTitleApi(String agent) => '${_iga(agent)} 외부 API를 부르려 한다';
+
+  @override
+  String ownerAskOwnerTitleSecret(String agent) => '${_iga(agent)} 네 비밀 값을 읽으려 한다';
+
+  @override
+  String ownerAskOwnerTitleApi(String agent) => '${_iga(agent)} 네 연결로 외부 API를 부르려 한다';
+
+  @override
+  String ownerAskWaiting(String owner) => '소유자 $owner의 결정을 기다린다';
+
+  @override
+  String get ownerAskAskedBy => '시킨 사람';
+
+  @override
+  String get ownerAskSecret => '비밀';
+
+  @override
+  String get ownerAskConnection => '연결';
+
+  @override
+  String get ownerAskAddress => '주소';
+
+  @override
+  String get ownerAskLimit => '범위';
+
+  @override
+  String get ownerAskLimitOnce => '1시간 안에 한 번';
+
+  @override
+  String get ownerAskPrivateSecret => '비밀 이름은 너에게만 보인다';
+
+  @override
+  String get ownerAskPrivateApi => '연결과 주소는 너에게만 보인다';
+
+  @override
+  String get ownerAskLockedSecret => '비밀 이름이 보이면 허락할 수 있다';
+
+  @override
+  String get ownerAskLockedApi => '연결과 주소가 보이면 허락할 수 있다';
+
+  @override
+  String get ownerAskLoadFailedSecret => '비밀 이름을 불러오지 못했다';
+
+  @override
+  String get ownerAskLoadFailedApi => '연결과 주소를 불러오지 못했다';
+
+  @override
+  String get ownerAskWhyServer => '서버가 답하지 않았다';
+
+  @override
+  String ownerAskWhyUnknown(String code) => '까닭을 알 수 없다 ($code)';
+
+  @override
+  String get ownerAskChangedHands => '이제 이 카드를 정할 수 없다 · 소유자나 권한이 바뀌었다';
+
+  @override
+  String get ownerAskContentChanged => '허락하지 않았다. 내용을 다시 불러왔으니 확인하고 다시 누른다.';
+
+  @override
+  String ownerAskSendFailed(String why) => '보내지 못했다 · $why';
+
+  @override
+  String get ownerAskWarnSecret => '허락하면 이 일이 값을 읽고, 읽은 값은 되돌릴 수 없다';
+
+  @override
+  String ownerAskHidden(int count) => '가린 값이 있음 · $count개 · 질의는 칸 이름만 보인다';
+
+  @override
+  String get ownerAskUnnamed => '(이름 없는 칸)';
+
+  @override
+  String get ownerAskAllow => '이번 한 번 허락';
+
+  @override
+  String get ownerAskDeny => '거절';
+
+  @override
+  String ownerAskAllowed(String who, String time, String until) => '이번 한 번 허락함 · $who · $time · $until까지 한 번 쓸 수 있다';
+
+  @override
+  String ownerAskAllowedUsed(String who, String time) => '이번 한 번 허락함 · $who · $time';
+
+  @override
+  String ownerAskUsedSecret(String time) => '$time에 값을 읽었다';
+
+  @override
+  String ownerAskUsedApi(String time) => '$time에 불렀다 · 허락 끝';
+
+  @override
+  String ownerAskDeniedSecret(String who, String time) => '거절함 · $who · $time · 값을 열지 않았다';
+
+  @override
+  String ownerAskDeniedApi(String who, String time) => '거절함 · $who · $time · 외부 API를 부르지 않았다';
+
+  @override
+  String get ownerAskExpired => '만료됨 · 답이 없어 닫혔다 · 에이전트가 다시 청해야 한다';
+
+  @override
+  String get ownerAskRanOut => '허락한 1시간이 지남 · 쓰지 않고 끝났다 · 에이전트가 다시 청해야 한다';
+}
+
+/// 이름 + 주격 조사 — 받침 있는 한글이면 「이」, 아니면(영문·숫자 포함) 「가」.
+String _iga(String name) {
+  final last = name.isEmpty ? 0 : name.runes.last;
+  final closed = last >= 0xAC00 && last <= 0xD7A3 && (last - 0xAC00) % 28 != 0;
+  return '$name${closed ? '이' : '가'}';
 }

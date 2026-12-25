@@ -54,6 +54,26 @@ export function useSharedReceive(agent: AgentView | null): {
   return { shared: state && state.agentId === id ? state.shared : null, reload, adopt, markSeen };
 }
 
+/** 글이 스크롤되는 칸의 보이는 높이. 창이 더 낮으면 창 높이다. */
+function paneHeight(el: Element): number {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    if (/^(auto|scroll)$/.test(getComputedStyle(p).overflowY)) return Math.min(p.clientHeight, window.innerHeight);
+  }
+  return window.innerHeight;
+}
+
+/**
+ * 새 글을 봤다고 칠 만큼 보였는가: 글의 절반, 또는 몇 줄(80px). 칸이 낮아 80px 이 들어올 수 없으면 칸의 80% 를 채운 때다.
+ * 그때도 두 줄(40px)은 보여야 한다 — 칸이 그보다 낮으면 창을 키워야 풀린다.
+ */
+function shownEnough(e: IntersectionObserverEntry): boolean {
+  if (!e.isIntersecting) return false;
+  const height = e.intersectionRect.height;
+  return e.intersectionRatio >= 0.5 || height >= 80 || (height >= 40 && height >= paneHeight(e.target) * 0.8);
+}
+/** 2% 마다 알린다. 성기면 기준을 넘고도 다음 눈금에 닿지 않아 잠긴 채로 남는다. */
+const SHOWN_STEPS = Array.from({ length: 26 }, (_, i) => i / 50);
+
 /**
  * 지시문 칸 위의 「공통 지시문 받기」. 스위치는 **초안**이다 — 지시문과 같은 저장 단추로 한 요청에 간다.
  * 함께 실리는 글은 여기서 읽기만 한다. 에이전트 지시문 칸에는 섞지 않는다.
@@ -118,13 +138,19 @@ export function SharedReceiveBox({ agent, shared, value, onChange, definitionCha
     if (!watching || !el) return;
     if (typeof IntersectionObserver === 'undefined') { onSeen(revision); return; }
     const io = new IntersectionObserver((entries) => {
-      // 아주 낮은 창에서는 글의 절반이 한 번에 안 들어온다 — 몇 줄(80px)이 보이면 본 것으로 친다.
-      if (entries.some((e) => e.isIntersecting && (e.intersectionRatio >= 0.5 || e.intersectionRect.height >= 80))) onSeen(revision);
-    }, { threshold: [0.1, 0.2, 0.3, 0.4, 0.5] });
+      if (entries.some(shownEnough)) onSeen(revision);
+    }, { threshold: SHOWN_STEPS });
     io.observe(el);
     return () => io.disconnect();
   }, [watching, revision, body, onSeen]);
   useEffect(() => { setNewer(null); }, [changed, on, agent.id]);
+  // 세는 사이든 저장이 409 로 거절된 때든, 보고 있던 판이 바뀌면 같은 자리에서 말한다.
+  const shownRevision = useRef(revision);
+  useEffect(() => {
+    if (shownRevision.current === revision) return;
+    shownRevision.current = revision;
+    setNewer(revision);
+  }, [revision]);
   useEffect(() => {
     setPreview(null);
     setPreviewFailed(false);
@@ -135,10 +161,8 @@ export function SharedReceiveBox({ agent, shared, value, onChange, definitionCha
       .catch((e: unknown) => {
         if (!live) return;
         const current = conflictOf(e)?.current;
-        if (current && current.revision !== revision) {
-          setNewer(current.revision);
-          onNewer(current);
-        } else setPreviewFailed(true);
+        if (current && current.revision !== revision) onNewer(current);
+        else setPreviewFailed(true);
       });
     return () => { live = false; };
   }, [changed, on, revision, agent.id, onNewer]);

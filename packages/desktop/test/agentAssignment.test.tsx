@@ -82,7 +82,7 @@ describe('에이전트 배정', () => {
     setup(agent(), []);
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /alpha/ })).click();
-    await screen.findByText(/등록된 기기가 없다\. 먼저 설정의 「오퍼레이터」에서/);
+    await screen.findByText(/등록된 기기가 없다\. 먼저 설정의 「실행 기기」에서/);
     expect(screen.queryByLabelText('돌릴 기기')).toBeNull();
   });
 

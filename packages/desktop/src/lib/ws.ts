@@ -34,6 +34,11 @@ export interface WsHandle {
    * 이미 멈춘 사람이 입력 중으로 보인다. 수명이 몇 초인 신호는 버리는 것이 맞다.
    */
   send(payload: unknown): void;
+  /**
+   * 재시도를 기다리는 중이면 지금 붙는다(「다시 연결」). 이미 붙었거나 붙는 중이면 아무 일도 없다.
+   * 옵셔널인 것은 시험용 가짜 때문이다 — `connectWs` 는 늘 준다.
+   */
+  reconnect?(): void;
 }
 
 /** 연결 시도마다 새로 받아야 하는 단기 1회용 티켓. 재사용하면 서버가 거절한다. */
@@ -66,9 +71,11 @@ export function connectWs(baseUrl: string, getTicket: TicketProvider, cb: WsCall
   let retryMs = 1000;
   let ws: WebSocket | null = null;
 
+  /** 기다리는 재시도. null 이면 붙었거나 붙는 중이라 앞당길 것이 없다. */
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
   const retry = () => {
     if (closed) return;
-    setTimeout(open, retryMs);
+    retryTimer = setTimeout(open, retryMs);
     retryMs = Math.min(retryMs * 2, 15_000);
   };
 
@@ -79,6 +86,7 @@ export function connectWs(baseUrl: string, getTicket: TicketProvider, cb: WsCall
   };
 
   const open = async () => {
+    retryTimer = null;
     if (closed) return;
     let ticket: string;
     try {
@@ -161,6 +169,12 @@ export function connectWs(baseUrl: string, getTicket: TicketProvider, cb: WsCall
 
   return {
     close() { closed = true; ws?.close(); },
+    reconnect() {
+      if (closed || !retryTimer) return;
+      clearTimeout(retryTimer);
+      retryMs = 1000;
+      void open();
+    },
     send(payload) {
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
     },

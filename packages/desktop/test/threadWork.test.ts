@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentWakeView, MessageRow } from '@harkroom/shared';
-import { firstMyTurnMessageId, flattenWork, threadWorkItems, type ThreadWorkInput } from '../src/lib/threadWork';
+import { flattenWork, threadWorkItems, type ThreadWorkInput } from '../src/lib/threadWork';
 import { threadProgress } from '../src/lib/threadProgress';
 
 const NOW = new Date(2026, 10, 24, 10, 0, 0).getTime();
@@ -56,7 +56,6 @@ describe('threadWorkItems', () => {
     const items = build({ messages: [mine, theirs] });
     expect(items[0]).toMatchObject({ group: 'myTurn', title: 'merge #1?', messageId: mine.id, detail: { kind: 'ask', awaitingId: null } });
     expect(items[1]).toMatchObject({ group: 'waiting', title: theirs.body, detail: { kind: 'ask', awaitingId: 'other' } });
-    expect(firstMyTurnMessageId(items)).toBe(mine.id);
   });
 
   it('풀린 실패는 줄이 없고, 내 앞의 계정 관문 실패는 내 차례다', () => {
@@ -83,6 +82,12 @@ describe('threadWorkItems', () => {
     expect(fromWork[0]).toMatchObject({ group: 'running', title: 'ship the drawer', actorId: 'agent', at: TODAY });
     expect(build({ messages: [progress], turns })[0]!.title).toBe('building');
     expect(build({ turns })[0]!.title).toBeNull();
+  });
+
+  it('앞 턴의 진행 글은 새 턴의 제목이 아니다 — 시작 시각을 모를 때도 쓰지 않는다', () => {
+    const old = row({ kind: 'progress', body: 'old job', createdAt: YESTERDAY });
+    expect(build({ messages: [old], turns: [{ agentAccountId: 'agent', startedAt: TODAY }] })[0]).toMatchObject({ title: null, messageId: null });
+    expect(build({ messages: [old], turns: [{ agentAccountId: 'agent', startedAt: null }] })[0]!.title).toBeNull();
   });
 
   it('도는 턴·예약을 못 읽었으면 0 줄이 아니라 「모름」 줄이 선다', () => {

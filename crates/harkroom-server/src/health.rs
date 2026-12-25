@@ -272,6 +272,7 @@ pub async fn metrics(State(state): State<AppState>, _: RequireMetricsReader) -> 
     crate::core::work_frame_cap::render(&mut out);
     crate::core::chat_lane::render(&mut out);
     crate::core::message_work::render(&mut out);
+    crate::core::owner_ask::render(&mut out);
     let size = pool.size();
     let idle = pool.num_idle() as u32;
     gauge(

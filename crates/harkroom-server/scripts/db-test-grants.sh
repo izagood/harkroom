@@ -42,6 +42,12 @@ THREAD_DECISION_GRANTS=('select, insert, update on thread_decision')
 THREAD_FACT_GRANTS=('select, insert, update on thread_fact' 'select, insert, delete on thread_continuation')
 # 스레드 자동 제목 — `thread_title::THREAD_TITLE_PRIVILEGES`(+ 이벤트 수열).
 THREAD_TITLE_GRANTS=('select, insert, update on thread_title' 'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
+# 가입 표면 — `core::auth_signup::AUTH_SIGNUP_PRIVILEGES`(칸 단위 그대로).
+AUTH_SIGNUP_GRANTS=('select (id, kind), insert (handle, login_id, display_name, kind, is_admin, role, password_hash) on account'
+  'select (id), insert (name, topic, kind, repo, visibility, created_by) on channel' 'select (handle) on handle_group'
+  'select (token_hash, used_by, revoked_at, expires_at), update (used_by) on invite'
+  'select (token_hash, used_at), update (used_at, used_by) on claim_token'
+  'insert (action, actor_id, actor_handle, target, ip, detail) on audit_log')
 # 공통 지시문 — `shared_instructions::SHARED_INSTRUCTIONS_PRIVILEGES`.
 SHARED_INSTRUCTIONS_GRANTS=('select, insert on shared_instructions_revision'
   'update (body, redacted_at, redacted_by) on shared_instructions_revision' 'insert on audit_log'
@@ -132,6 +138,9 @@ WORK_CLAIM_GRANTS=(
   'insert, update on work_claim'
   'update on work'
 )
+# 기기를 넘겨받은 턴의 1회 승인 — `command_match::MATCH_PRIVILEGES`·`command_request_state::STATE_PRIVILEGES` 의 쓰기 칸.
+LEASE_HANDED_GRANTS=('update (use_count, used_at, bound_cwd) on command_grant'
+  'update (origin_lease_id) on permission_request' 'insert on audit_log')
 TURN_CAP_GRANTS=(
   'insert, update, delete on agent_thread_claim'
 )
@@ -189,6 +198,17 @@ GRANT_DELEGATE_GRANTS=(
   'usage on sequence event_outbox_id_seq'
 )
 
+# 사용 허용 정리(`core/use_grant_revoke.rs` USE_GRANT_REVOKE_PRIVILEGES).
+USE_GRANT_REVOKE_GRANTS=(
+  'select, update (secret_ids, api_connector_ids, mcp_servers, updated_at, revoked_at, revoked_by) on agent_use_grant'
+)
+
+# 사용 허용 쓰기(`core/use_grant_write.rs`) — 정리 권한에 더해. `account_grant` 의 update 는 거둘 부여를 잠그는 데 쓴다.
+USE_GRANT_WRITE_GRANTS=("${USE_GRANT_REVOKE_GRANTS[@]}"
+  'insert, update (stage, memory, expires_at, granted_by) on agent_use_grant'
+  'update (suspended_at) on account_grant'
+)
+
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
@@ -197,7 +217,7 @@ BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message'
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
-    operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
+    operator|relay_live|turn_settle|turn_cancel|cancel_requester) echo OPERATOR_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
     mandate_idle) echo MANDATE_IDLE_GRANTS ;;
@@ -227,8 +247,10 @@ grants_for() {
     device_lines) echo DEVICE_LINES_GRANTS ;;
     push_loop) echo PUSH_GRANTS ;;
     turn_lease) echo TURN_LEASE_GRANTS ;;
+    lease_handed) echo LEASE_HANDED_GRANTS ;;
     delegation_deadline) echo DELEGATION_DEADLINE_GRANTS ;;
     claim_seed) echo CLAIM_SEED_GRANTS ;;
+    auth_signup) echo AUTH_SIGNUP_GRANTS ;;
     hook_debounce) echo HOOK_DEBOUNCE_GRANTS ;;
     thread_status) echo THREAD_STATUS_GRANTS ;;
     work) echo WORK_COST_GRANTS ;;
@@ -241,6 +263,8 @@ grants_for() {
     ui_check) echo UI_CHECK_GRANTS ;;
     grant_delegate_daily_cap) echo GRANT_DELEGATE_GRANTS ;;
     turn_end_judge | late_judge | light_work) echo TURN_END_JUDGE_GRANTS ;;
+    use_grant_revoke) echo USE_GRANT_REVOKE_GRANTS ;;
+    use_grant_write) echo USE_GRANT_WRITE_GRANTS ;;
     bg_round) echo BG_ROUND_GRANTS ;;
     *) echo '' ;;
   esac
@@ -282,6 +306,7 @@ TESTS=(
   relay_live
   turn_settle
   turn_cancel
+  cancel_requester
   health
   scheduled
   stale
@@ -291,6 +316,7 @@ TESTS=(
   ui_action
   automation_grant
   claim_seed
+  auth_signup
   automation_sweep
   hook_debounce
   thread_status
@@ -302,6 +328,7 @@ TESTS=(
   disposal_db
   thread_fact_db
   thread_title_db
+  conversation_values
   db_retry
   db_trace
   db_trace_roles
@@ -329,10 +356,14 @@ TESTS=(
   delegation_same_step
   delegation_thread
   principal_shadow
+  assign_principal
+  owner_ask
+  owner_memory
   delegation_shadow
   delegation_on
   delegation_close_by_id
   self_serve
+  grant_key
   piece_verdict
   exec_combo
   exec_credential
@@ -398,6 +429,7 @@ TESTS=(
   search_custom_plan
   exec_line_status
   exec_key_enter
+  exec_key_central
   exec_key_remove
   exec_key_replace
   exec_key_guard
@@ -407,6 +439,7 @@ TESTS=(
   unset_local_line
   list_filters_db
   credential_owner_presence
+  lease_handed
   lease_pick
   model_options_harness
   cred_one_pick
@@ -423,6 +456,10 @@ TESTS=(
   agent_harness
   switch_value
   switch_trial
+  use_grant_schema
+  use_grant_revoke
+  use_grant_write
+  use_relation
 )
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env

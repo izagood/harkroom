@@ -88,6 +88,7 @@ async fn decide(write: &PgPool, grant: &str, human: &str, approve: bool) -> sqlx
             .execute(&mut *tx)
             .await?;
     } else {
+        super::use_grant_revoke::drop_api_grant(&mut tx, grant).await?;
         sqlx::query(DECLINE_SQL)
             .bind(grant)
             .execute(&mut *tx)

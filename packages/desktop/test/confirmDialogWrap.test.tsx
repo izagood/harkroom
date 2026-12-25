@@ -17,6 +17,6 @@ describe('ConfirmDialog 줄바꿈', () => {
 
   it('삭제 확인 제목은 조사를 이름 끝 글자에 기대지 않는다', () => {
     expect(ko['mcpServers.confirmTitle']).toBe("'{name}' MCP 서버를 삭제할까?");
-    expect(ko['operators.confirmTitle']).toBe("'{name}' 오퍼레이터를 삭제할까?");
+    expect(ko['devices.remove.title']).toBe("'{name}' 기기를 지울까?");
   });
 });

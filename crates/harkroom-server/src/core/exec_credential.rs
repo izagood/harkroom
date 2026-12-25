@@ -218,7 +218,8 @@ macro_rules! credential_json {
 /// - 풀 줄 `usable` = 폐기 안 된 기기에 「있음」 줄이 하나라도 있나(`credential_presence`) — `c.operator_id`(첫 기기)를 안 읽는다.
 /// - `presenceDevices` = 그 풀이 있는 살아 있는 기기 수(풀 줄을 주인·관리자가 볼 때만, 나머지는 null — `operatorId` 처럼 남에게는
 ///   기기 정보를 숨긴다) · `mine` = 보는 사람이 줄의 주인인가.
-/// - `presence` = 그 풀이 있는 살아 있는 기기마다 `{operatorId, usable}`(usable = 쓸 수 있는 계정 수, 보고 전 null · 0 = 로그아웃).
+/// - `presence` = 그 풀이 있는 살아 있는 기기마다 `{operatorId, usable, accounts}`(usable = 쓸 수 있는 계정 수, 보고 전 null · 0 = 로그아웃 ·
+///   accounts = 그 풀의 전체 계정 수, 보고 전 null · 서버가 32 에서 자른다).
 ///   `presenceDevices` 와 같은 가림 — 풀 줄을 주인·관리자가 볼 때만, 나머지는 null.
 ///
 /// 꺼짐·그림자는 [`credential_json`] 그대로다(`owner_account_id` 읽기 권한은 [`super::cred_tier::CRED_TIER_PRIVILEGES`] 에만 있다).
@@ -234,7 +235,7 @@ macro_rules! credential_json_tier {
             then (select count(*) from credential_presence pp \
             join operator po on po.id = pp.operator_id and po.revoked_at is null where pp.credential_id = c.id) end, \
        'presence', case when c.kind = 'pool' and ($2::boolean or c.owner_account_id = $1::uuid) \
-            then coalesce((select json_agg(json_build_object('operatorId', pp.operator_id, 'usable', pp.usable) \
+            then coalesce((select json_agg(json_build_object('operatorId', pp.operator_id, 'usable', pp.usable, 'accounts', pp.capacity) \
                  order by pp.operator_id) from credential_presence pp \
             join operator po on po.id = pp.operator_id and po.revoked_at is null where pp.credential_id = c.id), '[]'::json) end, \
        'usable', case c.kind \
@@ -1098,6 +1099,10 @@ pub async fn allow_remove_drop(
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
+    // 비밀이나 그 부여까지 지울 수 있을 때만 — 에이전트 지우기와 같은 순서(허용 잠금 → 목록 잠금)로 잡는다.
+    if super::exec_key_remove::enabled() || super::exec_key_central::enabled() {
+        super::use_grant_revoke::lock(&mut tx).await?;
+    }
     sqlx::query(ALLOW_LOCK_SQL)
         .bind(agent_id)
         .execute(&mut *tx)
@@ -1116,6 +1121,7 @@ pub async fn allow_remove_drop(
     if n == 0 {
         return Err(ComboError::Forbidden);
     }
+    super::exec_key_central::revoke_kept(&mut tx, actor, agent_id, credential_id).await?;
     let dropped = super::exec_key_remove::drop_if_orphan(&mut tx, actor, credential_id).await?;
     tx.commit().await?;
     Ok(dropped)

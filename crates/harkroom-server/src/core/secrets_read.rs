@@ -54,6 +54,7 @@ macro_rules! iso {
 }
 
 /// TS `SECRET_COLS`·`SECRET_FROM` 그대로 — 지금 판은 version·size·created_by 만(sealed 는 고르지 않는다).
+/// `connections` 는 그 비밀을 키로 쓰는 연결들(이름·주소·공급자)이다 — 없으면 빈 배열.
 /// `execEntered` 는 실행 줄의 「키 넣기」로 만든 비밀의 표지다(230) — 화면이 「실행 줄에서 만듦」을 가려 그린다.
 pub const SECRET_SQL: &str = concat!(
     "select json_build_object(",
@@ -70,12 +71,19 @@ pub const SECRET_SQL: &str = concat!(
     "'createdByAgentId', s.created_by_agent_id, 'createdCauseMessageId', s.created_cause_message_id, ",
     "'valueSetByAgentId', (select a.id from account a where a.id = v.created_by and a.kind = 'agent'), ",
     "'execEntered', s.exec_entered",
+    crate::core::exec_key_central::secret_connections!(),
     ")::text, s.owner_account_id::text, s.name ",
     "from secret s left join lateral (",
     "select version, size_bytes, created_by from secret_version ",
     "where secret_id = s.id and revoked_at is null order by version desc limit 1) v on true ",
     "where s.id = $1::uuid"
 );
+
+/// 지금 쓸 [`SECRET_SQL`] — 읽기 풀에 연결 표 권한이 없으면 `connections` 칸을 뺀다.
+pub(crate) fn secret_sql() -> &'static str {
+    static BARE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    super::exec_key_central::connections_sql(SECRET_SQL, &BARE)
+}
 
 /// 소유자 또는 admin 이 볼 수 있는 비밀(json, 소유자 id, 이름).
 pub(crate) struct Loaded {
@@ -102,7 +110,7 @@ pub(crate) async fn load(read: &PgPool, me: &Account, id: &str) -> Result<Loaded
             "params: invalid",
         ));
     }
-    let row: Option<(String, String, String)> = match sqlx::query_as(SECRET_SQL)
+    let row: Option<(String, String, String)> = match sqlx::query_as(secret_sql())
         .bind(id)
         .fetch_optional(read)
         .await
@@ -145,11 +153,17 @@ pub async fn delete_secret(
         Ok(s) => s,
         Err(r) => return r,
     };
-    if let Err(e) = sqlx::query("delete from secret where id = $1::uuid")
-        .bind(&id)
-        .execute(&st.write)
-        .await
-    {
+    let deleted = async {
+        let mut tx = st.write.begin().await?;
+        super::use_grant_revoke::drop_secret(&mut tx, &id).await?;
+        sqlx::query("delete from secret where id = $1::uuid")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await
+    }
+    .await;
+    if let Err(e) = deleted {
         return internal(e);
     }
     let ip = crate::writes_settings::ip_of(&parts, &st.trust);
@@ -226,15 +240,22 @@ pub async fn revoke_grant(
     if !crate::lists::is_zod_uuid(&grant_id) {
         return no_such_grant();
     }
-    let row: Option<(String, Option<String>)> = match sqlx::query_as(
-        "delete from secret_grant where id = $1::uuid and secret_id = $2::uuid \
-         returning agent_id::text, channel_id::text",
-    )
-    .bind(&grant_id)
-    .bind(&id)
-    .fetch_optional(&st.write)
-    .await
-    {
+    let deleted = async {
+        let mut tx = st.write.begin().await?;
+        super::use_grant_revoke::drop_secret_grant(&mut tx, &grant_id, &id).await?;
+        let row = sqlx::query_as(
+            "delete from secret_grant where id = $1::uuid and secret_id = $2::uuid \
+             returning agent_id::text, channel_id::text",
+        )
+        .bind(&grant_id)
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(row)
+    }
+    .await;
+    let row: Option<(String, Option<String>)> = match deleted {
         Ok(r) => r,
         Err(e) => return internal(e),
     };

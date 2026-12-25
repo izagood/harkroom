@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AutomationGithubTrigger, AutomationIngressIssued, AutomationLastRun, AutomationRunView, AutomationTrigger, AutomationView } from '@harkroom/shared';
 import { getController, type Controller } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { Button, Field, Segmented, Select, SettingsGrid, SettingsPage, Switch, TextInput } from './primitives';
+import { copyText } from '../../lib/clipboard';
+import { Menu } from '../Menu';
+import { Button, Select, SettingsPage, Switch, TextInput } from './primitives';
+import { ChoiceSeg, ConfirmBand, EmptyBox, LoadError, Mark, Skeleton } from './rows';
 import { useLocale, useT } from '../../i18n/useT';
 import {
-  describeTrigger, localTimeZone, RERUN_CONFIRM_MS, runErrorText, runStatusText, runTime, runTriggerText,
+  describeTrigger, insertableVars, localTimeZone, RERUN_CONFIRM_MS, runErrorText, runStatusText, runTime, runTriggerText,
   unfilledManualVars, weekdayName,
 } from '../../lib/automation';
 import { ApiError } from '../../lib/api';
@@ -19,8 +22,8 @@ import { ApiError } from '../../lib/api';
  *
  * 만든 사람만 본다(서버가 `owner_id` 로 거른다). 남의 자동화가 이 목록에 없는 것은 결함이 아니다.
  *
- * 목록은 **최신이 위**이고 카드는 **접힌 채** 선다 — 이름·켜기 토글·일정 한 줄만 보이고, 본문과
- * 버튼은 눌러 펼쳐야 보인다. 서버는 `created_at` 오름차순으로 주므로 정렬은 여기서 한다
+ * 승인을 기다리는 제안은 내 자동화와 **따로** 위에 선다(설정 10판). 목록은 **최신이 위**이고 줄은 **접힌 채**
+ * 선다 — 본문·밖에서 부르는 키·이력은 펼쳐야 보이고, 돌리기·고치기·삭제는 줄의 ⋯ 에 있다. 서버는 `created_at` 오름차순으로 주므로 정렬은 여기서 한다
  * (옛 서버에도 그대로 듣는다).
  */
 
@@ -105,15 +108,22 @@ export function AutomationsSettings({ onOpenMessage }: {
   const [items, setItems] = useState<AutomationView[] | 'error' | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [runsFor, setRunsFor] = useState<{ id: string; runs: AutomationRunView[] } | null>(null);
+  /** 펼친 줄의 실행 이력. 없으면 아직 읽는 중이다. */
+  const [runs, setRuns] = useState<Record<string, AutomationRunView[] | 'error'>>({});
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   /** 펼친 카드 id. 기본은 전부 접힘이고, 다시 불러와도(reload) 펼친 것은 그대로 둔다. */
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const toggleExpanded = (id: string) => setExpanded((prev) => {
-    const next = new Set(prev);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
-  });
+  const loadRuns = async (id: string) => {
+    try {
+      const got = await getController().api.getAutomation(id);
+      setRuns((prev) => ({ ...prev, [id]: got.runs }));
+    } catch { setRuns((prev) => ({ ...prev, [id]: 'error' })); }
+  };
+  const openDetails = (id: string) => { setExpanded((prev) => new Set(prev).add(id)); void loadRuns(id); };
+  const toggleExpanded = (id: string) => {
+    if (!expanded.has(id)) { openDetails(id); return; }
+    setExpanded((prev) => { const next = new Set(prev); next.delete(id); return next; });
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** 방금 받은 수신 키. **이 화면을 떠나면 다시 볼 수 없다** — 서버가 원문을 남기지 않는다. */
@@ -164,14 +174,6 @@ export function AutomationsSettings({ onOpenMessage }: {
     if (ok) { setDraft(null); setEditingId(null); }
   };
 
-  const openRuns = async (id: string) => {
-    if (runsFor?.id === id) { setRunsFor(null); return; }
-    try {
-      const { runs } = await getController().api.getAutomation(id);
-      setRunsFor({ id, runs });
-    } catch (e) { setError(reason(e, t('automations.runs.loadFailed'))); }
-  };
-
   /**
    * 이 화면에서 넣은 회차의 시각. 10분 확인의 기준을 `lastRun` 에만 두면 옛 서버(lastRun 없음)에서
    * 확인이 아예 안 떠 「4분 뒤 또 누름」이 그대로 난다 — 그래서 여기서 넣은 것도 기억한다.
@@ -198,14 +200,14 @@ export function AutomationsSettings({ onOpenMessage }: {
       if (!alive.current) return;
       try {
         // 누를 때의 컨트롤러로 묻는다 — 기다리는 사이 커뮤니티를 바꾸면 다른 서버에 묻게 된다.
-        const { runs } = await ctl.api.getAutomation(id);
-        const r = runs.find((x) => x.id === runId);
+        const { runs: latest } = await ctl.api.getAutomation(id);
+        const r = latest.find((x) => x.id === runId);
         if (r && r.status !== 'pending') {
           if (r.status === 'sent' && localRuns.current[id]) localRuns.current[id] = { ...localRuns.current[id]!, messageId: r.messageId };
           setRun(id, r.status === 'sent'
             ? { phase: 'sent', runId, at: r.finishedAt ?? r.createdAt, messageId: r.messageId }
             : { phase: 'failed', runId, code: r.error ?? r.status });
-          setRunsFor((prev) => (prev?.id === id ? { id, runs } : prev));
+          setRuns((prev) => ({ ...prev, [id]: latest }));
           reload();
           return;
         }
@@ -263,29 +265,30 @@ export function AutomationsSettings({ onOpenMessage }: {
   /** 최신이 위. ISO 문자열이라 사전순 비교가 곧 시간순이다. 같으면 id 로 고정해 순서가 튀지 않게 한다. */
   const rows = useMemo(() => (Array.isArray(items) ? [...items] : [])
     .sort((x, y) => (y.createdAt > x.createdAt ? 1 : y.createdAt < x.createdAt ? -1 : y.id.localeCompare(x.id))), [items]);
-  const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString(locale || undefined) : '—');
+  const proposals = rows.filter((a) => !a.approvedAt);
+  const mine = rows.filter((a) => a.approvedAt);
+  const hereTz = localTimeZone();
+  const summary = (a: AutomationView) => `${describeTrigger(a.trigger, locale, t, hereTz)} → ${targetLabel(a.channelId)}`;
 
-  /** 카드 머리 「마지막 실행」 줄. 방금 이 화면에서 돌린 회차가 있으면 그것이 더 새것이다. */
-  const lastRunLine = (a: AutomationView) => {
-    const last: AutomationLastRun | null | undefined = a.lastRun;
-    const st = runState[a.id];
-    if (st?.phase === 'pending' && !last) return null;
-    if (last === undefined) return null; // 옛 서버 — 줄을 세우지 않는다
-    if (last === null) {
-      return <div data-testid="automation-last-run" className="mt-1 pl-5 text-meta text-fg-subtle">{t('automations.row.neverRun')}</div>;
+  /** 줄 오른쪽의 상태 한 마디. 서버가 멈춘 것이 마지막 실행보다 먼저다. */
+  const rowStatus = (a: AutomationView): ReactNode => {
+    if (!a.enabled && a.pausedReason) {
+      return <Mark kind="attention" testId="automation-paused">{t('automations.row.paused', { reason: runErrorText(a.pausedReason, t) })}</Mark>;
     }
-    const dot = last.status === 'sent' ? 'bg-success' : last.status === 'failed' ? 'bg-danger' : last.status === 'pending' ? 'bg-warning motion-safe:animate-pulse' : 'bg-fg-subtle';
+    const last: AutomationLastRun | null | undefined = a.lastRun;
+    if (last === undefined) return null; // 옛 서버 — 모르는 것을 「없다」로 적지 않는다
+    if (last === null) {
+      if (runState[a.id]?.phase === 'pending') return null;
+      return <span data-testid="automation-last-run" className="text-meta text-fg-muted">{t('automations.row.neverRun')}</span>;
+    }
+    const at = runTime(last.createdAt, locale);
     return (
-      <div data-testid="automation-last-run" className={`mt-1 flex flex-wrap items-center gap-1.5 pl-5 text-meta ${last.status === 'failed' ? 'text-danger' : 'text-fg-subtle'}`}>
-        <span aria-hidden className={`inline-block h-2 w-2 rounded-full ${dot}`} />
-        <span>{t('automations.row.lastRun', {
-          at: runTime(last.createdAt, locale), trigger: runTriggerText(last.triggerKind, t), status: runStatusText(last.status, t),
-        })}</span>
-        {last.status === 'sent' && last.messageId && onOpenMessage && <>
-          <span aria-hidden>·</span>
-          {openMessageLink(last.messageId, t('automations.row.openMessage'), 'automation-last-run-open')}
-        </>}
-      </div>
+      <span data-testid="automation-last-run" className="flex flex-wrap items-center gap-x-2 text-meta text-fg-muted">
+        {last.status === 'sent' ? <Mark kind="ok">{t('automations.row.posted', { at })}</Mark>
+          : last.status === 'failed' ? <Mark kind="off">{t('automations.row.lastFailed', { at })}{last.error ? ` · ${runErrorText(last.error, t)}` : ''}</Mark>
+            : <span>{at} · {runStatusText(last.status, t)}</span>}
+        {last.status === 'sent' && openMessageLink(last.messageId, t('automations.row.openMessage'), 'automation-last-run-open')}
+      </span>
     );
   };
 
@@ -338,7 +341,7 @@ export function AutomationsSettings({ onOpenMessage }: {
         <span className="min-w-0 flex-1">{t('automations.run.slow')}
           <span className="block text-meta text-fg-muted">{t('automations.run.slowSub')}</span></span>
         <button type="button" className="text-accent hover:underline"
-          onClick={() => { if (runsFor?.id !== a.id) void openRuns(a.id); }}>{t('automations.run.openHistory')}</button>
+          onClick={() => openDetails(a.id)}>{t('automations.run.openHistory')}</button>
         {dismiss}
       </div>
     );
@@ -350,298 +353,427 @@ export function AutomationsSettings({ onOpenMessage }: {
     const recent = recentRun(a);
     const vars = unfilledManualVars(a.body, a.trigger);
     return (
-      <div role="dialog" aria-modal="false" data-testid="automation-run-confirm"
-        className="mt-2 max-w-[420px] rounded-card border border-border bg-surface p-3 shadow-lg">
-        {recent && <>
-          <div className="font-semibold text-fg">{t('automations.confirm.recent', {
+      <ConfirmBand testId="automation-run-confirm" actions={<>
+        {recent && openMessageLink(recent.messageId, t('automations.confirm.openRecent', { at: runTime(recent.createdAt, locale) }), 'automation-confirm-open')}
+        <Button onClick={() => setConfirmRun(null)}>{t('automations.confirm.cancel')}</Button>
+        <Button variant="solid" onClick={() => void doRun(a)}>
+          {recent ? t('automations.confirm.again') : t('automations.confirm.sendAnyway')}
+        </Button>
+      </>}>
+        {recent && <p>
+          <b className="font-semibold">{t('automations.confirm.recent', {
             ago: Math.max(1, Math.round((Date.now() - Date.parse(recent.createdAt)) / 60_000)), at: runTime(recent.createdAt, locale),
-          })}</div>
-          <div className="mb-2 text-meta text-fg-muted">{t('automations.confirm.recentSub')}
-            {recent.messageId && onOpenMessage && <> {openMessageLink(recent.messageId, t('automations.confirm.openRecent', { at: runTime(recent.createdAt, locale) }), 'automation-confirm-open')}</>}
-          </div>
-        </>}
-        {vars.length > 0 && <>
-          <div className="font-semibold text-fg">{t('automations.confirm.vars')}</div>
-          <div className="mb-2 text-meta text-fg-muted">{t('automations.confirm.varsSub', { vars: vars.map((v) => `{{${v}}}`).join(' · ') })}</div>
-        </>}
-        <div className="flex flex-wrap gap-2">
-          <Button onClick={() => setConfirmRun(null)}>{t('automations.confirm.cancel')}</Button>
-          <Button variant="primary" onClick={() => void doRun(a)}>
-            {recent ? t('automations.confirm.again') : t('automations.confirm.sendAnyway')}
-          </Button>
-        </div>
+          })}</b> {t('automations.confirm.recentSub')}
+        </p>}
+        {vars.length > 0 && <p>
+          <b className="font-semibold">{t('automations.confirm.vars')}</b> {t('automations.confirm.varsSub', { vars: vars.map((v) => `{{${v}}}`).join(' · ') })}
+        </p>}
+      </ConfirmBand>
+    );
+  };
+
+  const deleteConfirm = (a: AutomationView) => (confirmDelete !== a.id ? null : (
+    <ConfirmBand testId="automation-delete-confirm" actions={<>
+      <Button onClick={() => setConfirmDelete(null)}>{t('automations.form.cancel')}</Button>
+      <Button variant="danger" disabled={busy}
+        onClick={() => void act(() => getController().api.deleteAutomation(a.id), t('automations.row.deleteFailed')).then(() => setConfirmDelete(null))}>
+        {t('automations.row.confirmDelete')}
+      </Button>
+    </>}>
+      <p>{t('automations.row.deleteNote')}</p>
+    </ConfirmBand>
+  ));
+
+  const startNew = () => { setEditingId(null); setDraft({ ...emptyDraft(), channelId: targets[0]?.value ?? '' }); };
+  /** 고치는 칸은 목록 **위**에 선다 — 아래쪽 줄에서 열면 화면 밖이라, 열 때마다 그리로 옮기고 이름 칸에 커서를 둔다. */
+  const formRef = useRef<HTMLElement>(null);
+  const [editTurn, setEditTurn] = useState(0);
+  const startEdit = (a: AutomationView) => { setEditingId(a.id); setDraft(triggerToDraft(a)); setEditTurn((n) => n + 1); };
+  useEffect(() => {
+    if (editTurn === 0) return;
+    formRef.current?.scrollIntoView?.({ block: 'start' });
+    formRef.current?.querySelector('input')?.focus({ preventScroll: true });
+  }, [editTurn]);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  /** 고른 값을 커서 자리에 넣고, 이어 칠 수 있게 커서를 그 뒤에 둔다. */
+  const insertVar = (name: string) => {
+    if (!draft) return;
+    const el = bodyRef.current;
+    const from = el?.selectionStart ?? draft.body.length;
+    const to = el?.selectionEnd ?? from;
+    const token = `{{${name}}}`;
+    setDraft({ ...draft, body: draft.body.slice(0, from) + token + draft.body.slice(to) });
+    // 받은 값은 이름을 사람이 채운다 — `{{payload.|}}` 에 커서를 둔다.
+    const caret = from + token.length - (name.endsWith('.') ? 2 : 0);
+    requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(caret, caret); });
+  };
+
+  const AREA = 'w-full rounded-row border border-border bg-field px-3 py-2 text-fg placeholder-fg-subtle';
+  const heading = 'mb-1 text-meta font-semibold text-fg-muted';
+  const box = 'divide-y divide-border rounded-card border border-border bg-surface-raised';
+
+  /** 밖에서 부르기 — GitHub·다른 서비스 자동화에만. */
+  const ingress = (a: AutomationView) => (a.trigger.kind === 'schedule' ? null : (
+    <div data-testid="automation-ingress">
+      <div className={heading}>{t('automations.detail.outside')}</div>
+      <div className="flex flex-wrap items-center gap-2">
+        {a.ingressEnabledAt
+          ? <Mark kind="ok">{t('automations.ingress.on')}</Mark>
+          : <span className="text-meta text-fg-muted">{t('automations.ingress.off')}</span>}
+        <Button onClick={() => void issue(a.id)}>
+          {a.ingressEnabledAt ? t('automations.ingress.reissue') : t('automations.ingress.enable')}
+        </Button>
+        {a.ingressEnabledAt && (
+          <Button onClick={() => void act(async () => {
+            await getController().api.revokeAutomationIngress(a.id);
+            if (issued?.id === a.id) setIssued(null);
+          }, t('automations.ingress.issueFailed'))}>{t('automations.ingress.disable')}</Button>
+        )}
+      </div>
+      {issued?.id === a.id && <IssuedKey ingress={issued.ingress} baseUrl={baseUrl} onClose={() => setIssued(null)} />}
+      <p className="mt-2 break-keep text-meta text-fg-muted">
+        {t('automations.ingress.keyNote')}{a.trigger.kind === 'github' && <> {t('automations.ingress.githubHint')}</>}
+      </p>
+    </div>
+  ));
+
+  const history = (a: AutomationView) => {
+    const list = runs[a.id];
+    return (
+      <div>
+        <div className={heading}>{t('automations.row.history')}</div>
+        {list === undefined && <p role="status" className="text-meta text-fg-muted">{t('automations.list.loading')}</p>}
+        {list === 'error' && <p role="alert" className="text-meta text-danger">{t('automations.runs.loadFailed')}</p>}
+        {Array.isArray(list) && (
+          <table data-testid="automation-runs" className="w-full text-meta">
+            <tbody>
+              {list.length === 0 && <tr><td className="text-fg-muted">{t('automations.runs.empty')}</td></tr>}
+              {list.map((r) => (
+                <tr key={r.id} data-testid="automation-run-row"
+                  className={`border-t border-border first:border-t-0${runState[a.id]?.runId === r.id ? ' bg-surface-sunken' : ''}`}>
+                  <td className="whitespace-nowrap py-1 pr-3 text-fg-muted">{runTime(r.createdAt, locale)}</td>
+                  <td className="py-1 pr-3">
+                    {runTriggerText(r.triggerKind, t)}
+                    {r.initiatedBy && (
+                      // 에이전트가 돌린 회차(082). 원인 메시지는 링크 글자로 hover 에 둔다.
+                      <span data-testid="automation-run-initiator" className="ml-1 text-fg-muted"
+                        title={r.causeMessageId ? t('automations.runs.causeTooltip', { link: `harkroom://message/${r.causeMessageId}` }) : undefined}
+                      >{t('automations.runs.byAgent', { who: `@${accounts[r.initiatedBy]?.handle ?? '…'}` })}</span>
+                    )}
+                  </td>
+                  <td className={`py-1 pr-3 ${r.status === 'failed' ? 'text-danger' : 'text-fg'}`}>{runStatusText(r.status, t)}</td>
+                  <td className="py-1 pr-3">{r.status === 'sent' ? openMessageLink(r.messageId, t('automations.row.openMessage'), 'automation-run-open-row') : null}</td>
+                  <td className="py-1 text-fg-muted">{r.error ? runErrorText(r.error, t) : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
     );
   };
 
-  return (
-    <SettingsPage section="automations" description={t('automations.subtitle')} layout="list">
-      <div className="mb-6 flex items-center gap-2">
-        <Button variant="primary" disabled={draft !== null}
-          onClick={() => { setEditingId(null); setDraft({ ...emptyDraft(), channelId: targets[0]?.value ?? '' }); }}>
-          {t('automations.list.new')}
-        </Button>
-        {items === null && <span className="text-fg-subtle">{t('automations.list.loading')}</span>}
-      </div>
+  const bodyText = (a: AutomationView) => <pre className="whitespace-pre-wrap break-words rounded-row bg-surface-sunken p-2.5 text-body text-fg">{a.body}</pre>;
 
-      {items === 'error' && (
-        <p role="alert" className="mb-6 rounded-card border border-danger-border bg-danger-surface p-3 text-danger">
-          {t('automations.list.loadFailed')}
-        </p>
-      )}
+  /** 제안 한 줄. 승인은 **한 번 누름**이고 본문은 승인 전에 펼쳐 볼 수 있다. 돌리기·고치기는 승인한 뒤의 일이다. */
+  const proposalRow = (a: AutomationView) => {
+    const open = expanded.has(a.id);
+    const who = accounts[a.proposedBy ?? '']?.handle;
+    return (
+      <li key={a.id} data-testid="automation-row" className="space-y-2.5 px-3.5 py-3">
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2">
+          <div data-testid="automation-proposal" className="min-w-0 flex-[1_1_320px] break-keep [overflow-wrap:anywhere]">
+            <div className="font-medium text-fg">{a.name}</div>
+            <div data-testid="automation-summary" className="text-meta text-fg-muted">
+              {t('automations.proposal.by', { who: `@${who ?? '…'}` })} · {summary(a)}
+            </div>
+            <div className="text-meta text-fg-muted">{t('automations.proposal.pending')}</div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" aria-expanded={open} data-testid="automation-toggle-details"
+              className="rounded-row border border-border bg-surface-raised px-3 py-1.5 text-body font-medium text-fg hover:bg-surface-hover"
+              onClick={() => setExpanded((prev) => { const next = new Set(prev); if (open) next.delete(a.id); else next.add(a.id); return next; })}>
+              {t(open ? 'automations.proposal.hide' : 'automations.proposal.show')}
+            </button>
+            <Button variant="danger" disabled={busy || confirmDelete === a.id} onClick={() => setConfirmDelete(a.id)}>{t('automations.row.delete')}</Button>
+            <Button variant="solid" disabled={busy}
+              onClick={() => void act(() => getController().api.approveAutomation(a.id), t('automations.proposal.approveFailed'))}>
+              {t('automations.proposal.approve')}
+            </Button>
+          </div>
+        </div>
+        {deleteConfirm(a)}
+        {open && <div data-testid="automation-details">{bodyText(a)}</div>}
+      </li>
+    );
+  };
+
+  const automationRow = (a: AutomationView) => {
+    const open = expanded.has(a.id);
+    const running = runState[a.id]?.phase === 'pending';
+    return (
+      <li key={a.id} data-testid="automation-row" className="space-y-2.5 px-3.5 py-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <div className="flex min-w-0 flex-[1_1_320px] items-center gap-3">
+            <button type="button" data-testid="automation-toggle-details" aria-label={t('automations.row.details', { name: a.name })}
+              aria-expanded={open} aria-controls={`automation-details-${a.id}`}
+              className="w-5 shrink-0 rounded-sm text-fg-muted hover:text-fg" onClick={() => toggleExpanded(a.id)}>
+              <span aria-hidden>{open ? '▾' : '▸'}</span>
+            </button>
+            <Switch testId="automation-enabled" ariaLabel={t('automations.row.toggle', { name: a.name })} checked={a.enabled} disabled={busy}
+              onChange={(on) => void act(() => getController().api.updateAutomation(a.id, { enabled: on }), t('automations.form.saveFailed'))} />
+            <div className="min-w-0 break-keep [overflow-wrap:anywhere]">
+              <div data-testid="automation-name" className="font-medium text-fg">{a.name}</div>
+              <div data-testid="automation-summary" className="text-meta text-fg-muted">
+                {summary(a)}
+                {a.enabled ? (a.nextAt ? ` · ${t('automations.row.next', { at: runTime(a.nextAt, locale) })}` : '') : ` · ${t('automations.row.off')}`}
+              </div>
+            </div>
+          </div>
+          <div className="ml-auto flex items-center gap-3">
+            {rowStatus(a)}
+            <div className="relative">
+              <Menu
+                placement="bottom"
+                className="right-0"
+                items={[
+                  { label: t(running ? 'automations.row.running' : 'automations.row.runNow'), disabled: running, onSelect: () => startRun(a),
+                    ...(a.trigger.kind !== 'schedule' ? { detail: t('automations.row.manualHint') } : {}) },
+                  { label: t('automations.row.edit'), onSelect: () => startEdit(a) },
+                  { label: t('automations.row.history'), onSelect: () => openDetails(a.id) },
+                  { label: t('automations.row.deleteMenu'), onSelect: () => setConfirmDelete(a.id), tone: 'danger' as const, separatorBefore: true },
+                ]}
+                renderTrigger={(p) => (
+                  <button {...p} type="button" data-testid="automation-more" aria-label={t('automations.row.more', { name: a.name })}
+                    className="rounded-row border border-border px-2.5 py-1.5 font-medium text-fg hover:bg-surface-hover">
+                    ⋯
+                  </button>
+                )}
+              />
+            </div>
+          </div>
+        </div>
+        {deleteConfirm(a)}
+        {runConfirm(a)}
+        {runResult(a)}
+        {open && (
+          <div id={`automation-details-${a.id}`} data-testid="automation-details" className="space-y-3 pl-8">
+            <div><div className={heading}>{t('automations.form.body')}</div>{bodyText(a)}</div>
+            {ingress(a)}
+            {history(a)}
+          </div>
+        )}
+      </li>
+    );
+  };
+
+  const newButton = <Button variant="solid" onClick={startNew}>+ {t('automations.list.new')}</Button>;
+
+  return (
+    <SettingsPage section="automations" description={t('automations.subtitle')} layout="page"
+      action={Array.isArray(items) && !draft ? newButton : undefined}>
+      {items === null && <Skeleton label={t('automations.list.loading')} />}
+      {items === 'error' && <LoadError title={t('automations.list.loadFailed')} note={t('automations.list.loadFailedNote')} onRetry={() => { setItems(null); reload(); }} />}
       {error && (
         <p role="alert" className="mb-6 rounded-card border border-danger-border bg-danger-surface p-3 text-danger">{error}</p>
       )}
 
       {draft && (
-        <section data-testid="automation-form" className="mb-8 max-w-[880px] space-y-4 rounded-compose border border-border bg-surface-raised p-4">
-          <Field label={t('automations.form.name')}>
-            <TextInput value={draft.name} onChange={(name) => setDraft({ ...draft, name })}
+        <section ref={formRef} data-testid="automation-form" className={`mb-6 scroll-mt-4 ${box}`}>
+          <FormRow label={t('automations.form.name')}>
+            <TextInput ariaLabel={t('automations.form.name')} value={draft.name} onChange={(name) => setDraft({ ...draft, name })}
               placeholder={t('automations.form.namePlaceholder')} />
-          </Field>
-          <Field label={t('automations.form.target')} hint={t('automations.form.targetHint')}>
-            <Select value={draft.channelId} onChange={(channelId) => setDraft({ ...draft, channelId })} options={targets} />
-          </Field>
-          <Field label={t('automations.form.body')} hint={t('automations.form.bodyHint')}>
-            <textarea
-              className="w-full rounded-row border border-border bg-field px-3 py-2 text-fg placeholder-fg-subtle"
+          </FormRow>
+          <FormRow label={t('automations.form.target')} hint={t('automations.form.targetHint')}>
+            <Select ariaLabel={t('automations.form.target')} value={draft.channelId} onChange={(channelId) => setDraft({ ...draft, channelId })} options={targets} />
+          </FormRow>
+          <FormRow label={t('automations.form.body')}>
+            <textarea ref={bodyRef} aria-label={t('automations.form.body')} className={AREA}
               rows={3} value={draft.body} placeholder={t('automations.form.bodyPlaceholder')}
               onChange={(e) => setDraft({ ...draft, body: e.target.value })}
             />
-          </Field>
-          <Segmented
-            label={t('automations.form.kind')}
-            value={draft.kind}
-            onChange={(kind) => setDraft({ ...draft, kind: kind as Kind })}
-            options={[
-              { value: 'schedule', label: t('automations.kind.schedule') },
-              { value: 'github', label: t('automations.kind.github') },
-              { value: 'webhook', label: t('automations.kind.webhook') },
-            ]}
-          />
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Menu
+                  placement="bottom"
+                  className="left-0"
+                  items={insertableVars(draft.kind, draft.event).map((v) => ({
+                    label: t(v.label), detail: v.name.endsWith('.') ? `{{${v.name}…}}` : `{{${v.name}}}`, onSelect: () => insertVar(v.name),
+                  }))}
+                  renderTrigger={(p) => (
+                    <button {...p} type="button" data-testid="automation-insert-var"
+                      className="rounded-row border border-border px-3 py-1.5 font-medium text-fg hover:bg-surface-hover">
+                      {t('automations.vars.insert')}
+                    </button>
+                  )}
+                />
+              </div>
+              <span className="text-meta text-fg-muted">{t('automations.form.bodyHint')}</span>
+            </div>
+          </FormRow>
+          <FormRow label={t('automations.form.kind')}>
+            <ChoiceSeg<Kind>
+              label={t('automations.form.kind')}
+              value={draft.kind}
+              onChange={(kind) => setDraft({ ...draft, kind })}
+              options={[
+                { value: 'schedule', label: t('automations.kind.schedule') },
+                { value: 'github', label: t('automations.kind.github') },
+                { value: 'webhook', label: t('automations.kind.webhook') },
+              ]}
+            />
+          </FormRow>
+          {draft.kind === 'schedule' && (
+            <FormRow label={t('automations.form.freq')}>
+              <ChoiceSeg<Freq>
+                label={t('automations.form.freq')}
+                value={draft.freq}
+                onChange={(freq) => setDraft({ ...draft, freq })}
+                options={[
+                  { value: 'daily', label: t('automations.freq.daily') },
+                  { value: 'weekly', label: t('automations.freq.weekly') },
+                  { value: 'monthly', label: t('automations.freq.monthly') },
+                ]}
+              />
+            </FormRow>
+          )}
+          {draft.kind === 'schedule' && draft.freq === 'weekly' && (
+            <FormRow label={t('automations.form.weekdays')}>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('automations.form.weekdays')}>
+                {[1, 2, 3, 4, 5, 6, 0].map((d) => {
+                  const on = draft.weekdays.includes(d);
+                  return (
+                    <button key={d} type="button" aria-pressed={on} data-testid={`weekday-${d}`}
+                      className={`rounded-full border px-3 py-1 ${on ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border text-fg-muted hover:bg-surface-hover'}`}
+                      onClick={() => setDraft({
+                        ...draft,
+                        weekdays: on ? draft.weekdays.filter((x) => x !== d) : [...draft.weekdays, d].sort(),
+                      })}
+                    >{on && <span aria-hidden>✓ </span>}{weekdayName(d, locale)}</button>
+                  );
+                })}
+              </div>
+            </FormRow>
+          )}
+          {draft.kind === 'schedule' && draft.freq === 'monthly' && (
+            <FormRow label={t('automations.form.monthDay')} hint={t('automations.form.monthDayHint')}>
+              <div className="max-w-24"><TextInput ariaLabel={t('automations.form.monthDay')} value={draft.monthDay} onChange={(monthDay) => setDraft({ ...draft, monthDay })} /></div>
+            </FormRow>
+          )}
+          {draft.kind === 'schedule' && (
+            <FormRow label={t('automations.form.time')}>
+              <div className="flex flex-wrap gap-2">
+                <div className="w-28"><TextInput ariaLabel={t('automations.form.time')} value={draft.time} onChange={(time) => setDraft({ ...draft, time })} placeholder="09:00" /></div>
+                <div className="w-56"><TextInput ariaLabel={t('automations.form.tz')} value={draft.tz} onChange={(tz) => setDraft({ ...draft, tz })} placeholder="Europe/Berlin" /></div>
+              </div>
+            </FormRow>
+          )}
           {draft.kind === 'github' && (
             <>
-              <Field label={t('automations.form.repo')}>
-                <TextInput value={draft.repo} onChange={(repo) => setDraft({ ...draft, repo })} placeholder="izagood/harkroom" />
-              </Field>
-              <Field label={t('automations.form.event')}>
-                <Select value={draft.event} onChange={(event) => setDraft({ ...draft, event: event as GhEvent })} options={[
+              <FormRow label={t('automations.form.repo')} hint={t('automations.form.githubKeyNote')}>
+                <TextInput ariaLabel={t('automations.form.repo')} value={draft.repo} onChange={(repo) => setDraft({ ...draft, repo })} placeholder="example-org/app" />
+              </FormRow>
+              <FormRow label={t('automations.form.event')}>
+                <Select ariaLabel={t('automations.form.event')} value={draft.event} onChange={(event) => setDraft({ ...draft, event: event as GhEvent })} options={[
                   { value: 'push', label: t('automations.event.push') },
                   { value: 'pull_request.merged', label: t('automations.event.prMerged') },
                   { value: 'release.published', label: t('automations.event.release') },
                   { value: 'workflow_run.completed', label: t('automations.event.workflow') },
                 ]} />
-              </Field>
-              <Field label={t('automations.form.branch')}>
-                <TextInput value={draft.branch} onChange={(branch) => setDraft({ ...draft, branch })} placeholder="main" />
-              </Field>
-              {draft.event === 'push' && (
-                <>
-                  <Field label={t('automations.form.paths')} hint={t('automations.form.pathsHint')}>
-                    <textarea className="w-full rounded-row border border-border bg-field px-3 py-2 text-fg placeholder-fg-subtle"
-                      rows={2} value={draft.paths} placeholder="packages/agent/src/adapters/*.ts"
-                      onChange={(e) => setDraft({ ...draft, paths: e.target.value })} />
-                  </Field>
-                  <Field label={t('automations.form.change')}>
-                    <Select value={draft.change} onChange={(change) => setDraft({ ...draft, change: change as GhChange })} options={[
-                      { value: 'any', label: t('automations.change.any') },
-                      { value: 'added', label: t('automations.change.added') },
-                      { value: 'modified', label: t('automations.change.modified') },
-                      { value: 'removed', label: t('automations.change.removed') },
-                    ]} />
-                  </Field>
-                </>
-              )}
+              </FormRow>
+              <FormRow label={t('automations.form.scope')}>
+                <div className="space-y-2">
+                  <TextInput ariaLabel={t('automations.form.branch')} value={draft.branch} onChange={(branch) => setDraft({ ...draft, branch })} placeholder={t('automations.form.branch')} />
+                  {draft.event === 'push' && (
+                    <>
+                      <Select ariaLabel={t('automations.form.change')} value={draft.change} onChange={(change) => setDraft({ ...draft, change: change as GhChange })} options={[
+                        { value: 'any', label: t('automations.change.any') },
+                        { value: 'added', label: t('automations.change.added') },
+                        { value: 'modified', label: t('automations.change.modified') },
+                        { value: 'removed', label: t('automations.change.removed') },
+                      ]} />
+                      <textarea aria-label={t('automations.form.paths')} className={AREA} rows={2} value={draft.paths} placeholder={t('automations.form.paths')}
+                        onChange={(e) => setDraft({ ...draft, paths: e.target.value })} />
+                    </>
+                  )}
+                </div>
+              </FormRow>
             </>
           )}
-          {draft.kind === 'webhook' && <p className="text-meta text-fg-subtle">{t('automations.form.webhookHint')}</p>}
+          {draft.kind === 'webhook' && (
+            <FormRow label={t('automations.form.howToCall')}><p className="break-keep text-meta text-fg-muted">{t('automations.form.webhookHint')}</p></FormRow>
+          )}
           {draft.kind !== 'schedule' && (
-            <Field label={t('automations.form.debounce')} hint={t('automations.form.debounceHint')}>
-              <TextInput value={draft.debounce} onChange={(debounce) => setDraft({ ...draft, debounce })} placeholder="600" />
-            </Field>
+            <FormRow label={t('automations.form.debounce')} hint={t('automations.form.debounceHint')}>
+              <div className="max-w-24"><TextInput ariaLabel={t('automations.form.debounce')} value={draft.debounce} onChange={(debounce) => setDraft({ ...draft, debounce })} placeholder="0" /></div>
+            </FormRow>
           )}
-          {draft.kind === 'schedule' && <Segmented
-            label={t('automations.form.freq')}
-            value={draft.freq}
-            onChange={(freq) => setDraft({ ...draft, freq: freq as Freq })}
-            options={[
-              { value: 'daily', label: t('automations.freq.daily') },
-              { value: 'weekly', label: t('automations.freq.weekly') },
-              { value: 'monthly', label: t('automations.freq.monthly') },
-            ]}
-          />}
-          {draft.kind === 'schedule' && draft.freq === 'weekly' && (
-            <div className="flex flex-wrap gap-1" role="group" aria-label={t('automations.form.weekdays')}>
-              {[1, 2, 3, 4, 5, 6, 0].map((d) => {
-                const on = draft.weekdays.includes(d);
-                return (
-                  <button key={d} type="button" aria-pressed={on} data-testid={`weekday-${d}`}
-                    className={`rounded-row border px-2 py-1 ${on ? 'border-accent bg-accent-surface text-accent' : 'border-border text-fg-muted'}`}
-                    onClick={() => setDraft({
-                      ...draft,
-                      weekdays: on ? draft.weekdays.filter((x) => x !== d) : [...draft.weekdays, d].sort(),
-                    })}
-                  >{weekdayName(d, locale)}</button>
-                );
-              })}
-            </div>
-          )}
-          {draft.kind === 'schedule' && draft.freq === 'monthly' && (
-            <Field label={t('automations.form.monthDay')} hint={t('automations.form.monthDayHint')}>
-              <TextInput value={draft.monthDay} onChange={(monthDay) => setDraft({ ...draft, monthDay })} />
-            </Field>
-          )}
-          {draft.kind === 'schedule' && <div className="grid grid-cols-2 gap-4">
-            <Field label={t('automations.form.time')}>
-              <TextInput value={draft.time} onChange={(time) => setDraft({ ...draft, time })} placeholder="09:00" />
-            </Field>
-            <Field label={t('automations.form.tz')}>
-              <TextInput value={draft.tz} onChange={(tz) => setDraft({ ...draft, tz })} placeholder="Europe/Berlin" />
-            </Field>
-          </div>}
-          <div className="flex gap-2">
-            <Button variant="primary" disabled={!canSave || busy} onClick={() => void save()}>
+          <div className="flex justify-end gap-2 px-3.5 py-3">
+            <Button onClick={() => { setDraft(null); setEditingId(null); }}>{t('automations.form.cancel')}</Button>
+            <Button variant="solid" disabled={!canSave || busy} onClick={() => void save()}>
               {editingId ? t('automations.form.update') : t('automations.form.create')}
             </Button>
-            <Button onClick={() => { setDraft(null); setEditingId(null); }}>{t('automations.form.cancel')}</Button>
           </div>
         </section>
       )}
 
       {Array.isArray(items) && rows.length === 0 && !draft && (
-        <p className="text-fg-subtle">{t('automations.list.empty')}</p>
+        <EmptyBox testId="automations-empty" title={t('automations.list.empty')} note={t('automations.list.emptyNote')} />
       )}
 
-      {/* 자동화 하나가 카드 하나 — 넓은 창에서 2·3단 격자(시안 v1 list). 만들기 폼은 form 상한 880 을 지킨다. */}
-      <SettingsGrid as="ul" testId="automations-grid">
-        {rows.map((a) => (
-          <li key={a.id} data-testid="automation-row" className="rounded-compose border border-border bg-surface-raised p-4">
-            <div className="flex items-start gap-3">
-              <button type="button" data-testid="automation-toggle-details"
-                aria-expanded={expanded.has(a.id)} aria-controls={`automation-details-${a.id}`}
-                title={expanded.has(a.id) ? t('automations.row.collapse') : t('automations.row.expand')}
-                className="flex min-w-0 flex-1 items-start gap-2 rounded-row text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-                onClick={() => toggleExpanded(a.id)}>
-                <span aria-hidden className={`mt-0.5 inline-block w-3 shrink-0 text-fg-subtle transition-transform ${expanded.has(a.id) ? 'rotate-90' : ''}`}>▸</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-semibold text-fg">⚡ {a.name}</span>
-                  <span data-testid="automation-summary" className="block truncate text-meta text-fg-muted">
-                    {describeTrigger(a.trigger, locale, t)} → {targetLabel(a.channelId)}
-                    <span className="text-fg-subtle"> · {a.enabled
-                      ? t('automations.row.next', { at: fmt(a.nextAt) })
-                      : a.pausedReason
-                        ? t('automations.row.paused', { reason: runErrorText(a.pausedReason, t) })
-                        : t('automations.row.off')}</span>
-                  </span>
-                  {!a.approvedAt && (
-                    <span data-testid="automation-proposal" className="mt-1 block text-meta text-warning">
-                      {t('automations.proposal.pending', { who: `@${accounts[a.proposedBy ?? '']?.handle ?? '…'}` })}
-                    </span>
-                  )}
-                </span>
-              </button>
-              {!a.approvedAt ? (
-                <Button variant="primary" disabled={busy}
-                  onClick={() => void act(() => getController().api.approveAutomation(a.id), t('automations.proposal.approveFailed'))}>
-                  {t('automations.proposal.approve')}
-                </Button>
-              ) : <label className="flex items-center gap-2 text-meta text-fg-muted">
-                <Switch testId="automation-enabled" checked={a.enabled} disabled={busy}
-                  onChange={(on) => void act(() => getController().api.updateAutomation(a.id, { enabled: on }), t('automations.form.saveFailed'))} />
-                {t('automations.row.enabled')}
-              </label>}
-            </div>
-            {lastRunLine(a)}
-            {expanded.has(a.id) && <div id={`automation-details-${a.id}`} data-testid="automation-details">
-              <pre className="mt-3 whitespace-pre-wrap rounded-row bg-surface p-2 text-meta text-fg-muted">{a.body}</pre>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Button disabled={runState[a.id]?.phase === 'pending'} ariaBusy={runState[a.id]?.phase === 'pending'} onClick={() => startRun(a)}>
-                  {runState[a.id]?.phase === 'pending'
-                    ? <span className="inline-flex items-center gap-1.5"><span aria-hidden="true" className="h-3 w-3 shrink-0 rounded-full border-2 border-current border-r-transparent animate-spin motion-reduce:hidden" /><span aria-hidden="true" className="hidden motion-reduce:inline">⋯</span>{t('automations.row.running')}</span>
-                    : t('automations.row.runNow')}
-                </Button>
-                <Button onClick={() => { setEditingId(a.id); setDraft(triggerToDraft(a)); }}>{t('automations.row.edit')}</Button>
-                <Button onClick={() => void openRuns(a.id)}>{t('automations.row.history')}</Button>
-                {confirmDelete === a.id ? (
-                  <>
-                    <Button variant="danger" disabled={busy}
-                      onClick={() => void act(() => getController().api.deleteAutomation(a.id), t('automations.row.deleteFailed')).then(() => setConfirmDelete(null))}>
-                      {t('automations.row.confirmDelete')}
-                    </Button>
-                    <Button onClick={() => setConfirmDelete(null)}>{t('automations.form.cancel')}</Button>
-                  </>
-                ) : (
-                  <Button onClick={() => setConfirmDelete(a.id)}>{t('automations.row.delete')}</Button>
-                )}
-              </div>
-              {a.trigger.kind !== 'schedule' && confirmRun !== a.id && unfilledManualVars(a.body, a.trigger).length === 0 && (
-                <p data-testid="automation-manual-hint" className="mt-2 text-meta text-fg-muted">{t('automations.row.manualHint')}</p>
-              )}
-              {runConfirm(a)}
-              {runResult(a)}
-              {a.trigger.kind !== 'schedule' && (
-                <div data-testid="automation-ingress" className="mt-3 rounded-row border border-border p-3 text-meta">
-                  <div className="mb-2 text-fg-muted">
-                    {a.ingressEnabledAt ? t('automations.ingress.on') : t('automations.ingress.off')}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button onClick={() => void issue(a.id)}>
-                      {a.ingressEnabledAt ? t('automations.ingress.reissue') : t('automations.ingress.enable')}
-                    </Button>
-                    {a.ingressEnabledAt && (
-                      <Button onClick={() => void act(async () => {
-                        await getController().api.revokeAutomationIngress(a.id);
-                        if (issued?.id === a.id) setIssued(null);
-                      }, t('automations.ingress.issueFailed'))}>{t('automations.ingress.disable')}</Button>
-                    )}
-                  </div>
-                  {issued?.id === a.id && (
-                    <div data-testid="automation-ingress-key" className="mt-3 space-y-1">
-                      <p className="text-warning">{t('automations.ingress.onceWarning')}</p>
-                      <pre className="whitespace-pre-wrap break-all rounded-row bg-surface p-2 text-fg">{[
-                        issued.ingress.githubPath ? `GitHub webhook URL: ${baseUrl}${issued.ingress.githubPath}` : null,
-                        issued.ingress.githubPath ? `Secret: ${issued.ingress.key}` : null,
-                        `curl -X POST ${baseUrl}${issued.ingress.genericPath} -H 'Authorization: Bearer ${issued.ingress.key}' -H 'Content-Type: application/json' -d '{}'`,
-                      ].filter(Boolean).join('\n')}</pre>
-                      {issued.ingress.githubPath && <p className="text-fg-subtle">{t('automations.ingress.githubHint')}</p>}
-                    </div>
-                  )}
-                </div>
-              )}
-              {runsFor?.id === a.id && (
-                <table data-testid="automation-runs" className="mt-3 w-full text-meta">
-                  <tbody>
-                    {runsFor.runs.length === 0 && (
-                      <tr><td className="text-fg-subtle">{t('automations.runs.empty')}</td></tr>
-                    )}
-                    {runsFor.runs.map((r) => (
-                      <tr key={r.id} data-testid="automation-run-row"
-                        className={`border-t border-border${runState[a.id]?.runId === r.id ? ' bg-surface-sunken' : ''}`}>
-                        <td className="py-1 pr-3 text-fg-muted">{runTime(r.createdAt, locale)}</td>
-                        <td className="py-1 pr-3">
-                          {runTriggerText(r.triggerKind, t)}
-                          {r.initiatedBy && (
-                            // 에이전트가 돌린 회차(082). 원인 메시지는 링크 글자로 hover 에 둔다 —
-                            // 설정 화면에서 채널로 건너가는 길은 이 화면에 아직 없다.
-                            <span
-                              data-testid="automation-run-initiator"
-                              className="ml-1 text-fg-muted"
-                              title={r.causeMessageId ? t('automations.runs.causeTooltip', { link: `harkroom://message/${r.causeMessageId}` }) : undefined}
-                            >{t('automations.runs.byAgent', { who: `@${accounts[r.initiatedBy]?.handle ?? '…'}` })}</span>
-                          )}
-                        </td>
-                        <td className={`py-1 pr-3 ${r.status === 'failed' ? 'text-danger' : r.status === 'sent' ? 'text-success' : 'text-fg'}`}>{runStatusText(r.status, t)}</td>
-                        <td className="py-1 pr-3">{r.status === 'sent' ? openMessageLink(r.messageId, t('automations.row.openMessage'), 'automation-run-open-row') : null}</td>
-                        <td className="py-1 text-fg-subtle">{r.error ? runErrorText(r.error, t) : ''}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>}
-          </li>
-        ))}
-      </SettingsGrid>
+      {/* 승인을 기다리는 제안은 내 자동화와 섞지 않는다 — 켜진 것처럼 읽히면 안 된다. */}
+      {proposals.length > 0 && (
+        <section data-testid="automation-proposals" className="mb-6">
+          <h3 className="mb-2 text-body font-semibold text-fg">{t('automations.proposal.heading')} <span className="font-normal text-fg-muted">{proposals.length}</span></h3>
+          <ul className={box}>{proposals.map(proposalRow)}</ul>
+        </section>
+      )}
+      {mine.length > 0 && (
+        <section data-testid="automations-mine" className="mb-6">
+          <h3 className="mb-2 text-body font-semibold text-fg">{t('automations.list.mine')} <span className="font-normal text-fg-muted">{mine.length}</span></h3>
+          <ul className={box}>{mine.map(automationRow)}</ul>
+        </section>
+      )}
     </SettingsPage>
+  );
+}
+
+/** 만들기 칸의 한 줄 — 왼쪽에 이름, 오른쪽에 칸. 본문이 좁으면 이름이 위로 올라간다. */
+function FormRow({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="grid gap-x-4 gap-y-1.5 px-3.5 py-3 @min-[620px]/settings:grid-cols-[130px_minmax(0,1fr)]">
+      <div className="break-keep font-medium text-fg @min-[620px]/settings:pt-1.5">{label}</div>
+      <div className="min-w-0">
+        {children}
+        {hint && <p className="mt-1.5 break-keep text-meta text-fg-muted">{hint}</p>}
+      </div>
+    </div>
+  );
+}
+
+/** 방금 받은 키. 닫으면 사라진다 — 서버가 원문을 남기지 않아 다시 보여 줄 수 없다. */
+function IssuedKey({ ingress, baseUrl, onClose }: { ingress: AutomationIngressIssued; baseUrl: string; onClose(): void }) {
+  const t = useT();
+  const ref = useRef<HTMLPreElement>(null);
+  /** 복사한 **글**을 든다 — 키를 다시 받으면 글이 달라져 「복사했다」가 저절로 풀린다. */
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+  const text = [
+    ingress.githubPath ? `GitHub webhook URL: ${baseUrl}${ingress.githubPath}` : null,
+    ingress.githubPath ? `Secret: ${ingress.key}` : null,
+    `curl -X POST ${baseUrl}${ingress.genericPath} -H 'Authorization: Bearer ${ingress.key}' -H 'Content-Type: application/json' -d '{}'`,
+  ].filter(Boolean).join('\n');
+  const copied = copiedText === text;
+  return (
+    <div data-testid="automation-ingress-key" className="mt-3 space-y-2 rounded-row border border-accent p-3">
+      <p className="break-keep font-medium text-fg">{t('automations.ingress.onceWarning')}</p>
+      <pre ref={ref} className="whitespace-pre-wrap break-all rounded-row bg-surface-sunken p-2 text-meta text-fg">{text}</pre>
+      <div className="flex flex-wrap gap-2">
+        {/* 복사하지 못해 글자만 골라진 때는 「복사했다」고 하지 않는다. */}
+        <Button variant="solid" onClick={() => void copyText(text, ref.current).then((r) => setCopiedText(r === 'copied' ? text : null))}>
+          {copied ? t('automations.ingress.copied') : t('automations.ingress.copy')}
+        </Button>
+        <Button onClick={onClose}>{t('automations.ingress.close')}</Button>
+      </div>
+    </div>
   );
 }

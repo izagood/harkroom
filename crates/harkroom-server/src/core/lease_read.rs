@@ -27,6 +27,8 @@ pub struct LeaseRow {
     /// 이 턴의 원인이 그림 버튼 누름 줄(R5)이다 — principal 이 생긴 길(`principalVia = 'ui_action'`). 서버가 만든 줄의 meta 에서
     /// 읽으므로 에이전트가 꾸밀 수 없다. 머지·권한·비밀 쓰기는 이것이 참이면 `ui_action_not_authority` 로 거절한다(조건 2′, Q2 v1).
     pub cause_ui_action: bool,
+    /// 이 턴을 시킨 사람 — 발급 때 적은 지금 값. `None` 은 「모름」이다(소유자로 읽지 않는다). 아직 읽는 판정이 없다.
+    pub principal_account_id: Option<String>,
 }
 
 impl LeaseRow {
@@ -68,7 +70,7 @@ fn read_lease_sql() -> &'static str {
             "select t.id::text, t.\"agentId\"::text, t.\"operatorId\"::text, t.\"channelId\"::text, \
              t.\"threadRootId\"::text, t.expired, t.ended, t.\"causeMessageId\"::text, t.\"mandateId\"::text, \
              t.\"causeKind\", t.\"causeAskAuthorId\"::text, t.\"askAnsweredBy\", t.\"askAnswererKind\", \
-             t.\"askAnswererOwnsAgent\", t.\"causeUiAction\" from ({}) t",
+             t.\"askAnswererOwnsAgent\", t.\"causeUiAction\", t.\"principalAccountId\"::text from ({}) t",
             crate::core::channels::frag("grant_read_lease")
         )
     })
@@ -107,6 +109,7 @@ pub async fn read_lease(
         ask_answerer_kind: r.try_get(12)?,
         ask_answerer_owns_agent: r.try_get(13)?,
         cause_ui_action: r.try_get(14)?,
+        principal_account_id: r.try_get(15)?,
     }))
 }
 
@@ -137,7 +140,8 @@ const READ_CREATE_LEASE_SQL: &str = "select l.id::text, l.agent_id::text, l.oper
             case when m.meta ? 'ask' and m.meta->'ask'->>'mirrorOf' is null and m.meta->'ask'->>'answeredVia' is null \
                  then m.author_id::text end as cause_ask_author_id, \
             m.meta->'ask'->>'answeredBy' as ask_answered_by, ans.kind as ask_answerer_kind, \
-            coalesce(m.meta ?| array['uiAction', 'uiCheck'], false) as cause_ui_action \
+            coalesce(m.meta ?| array['uiAction', 'uiCheck'], false) as cause_ui_action, \
+            l.principal_account_id::text as principal_account_id \
        from secret_turn_lease l \
        left join agent_config c on c.account_id = l.agent_id \
        left join account o on o.id = c.owner_account_id \
@@ -166,6 +170,8 @@ pub struct CreateLease {
     pub ask_answerer_kind: Option<String>,
     /// 원인이 그림 버튼 누름 줄(R5)이다 — [`LeaseRow::cause_ui_action`] 과 같다.
     pub cause_ui_action: bool,
+    /// 이 턴을 시킨 사람 — [`LeaseRow::principal_account_id`] 와 같다.
+    pub principal_account_id: Option<String>,
 }
 
 impl CreateLease {
@@ -215,6 +221,7 @@ pub async fn read_create_lease(
         ask_answered_by: r.try_get(13)?,
         ask_answerer_kind: r.try_get(14)?,
         cause_ui_action: r.try_get(15)?,
+        principal_account_id: r.try_get(16)?,
     }))
 }
 

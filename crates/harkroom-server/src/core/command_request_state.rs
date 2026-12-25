@@ -6,6 +6,8 @@
 //! - 요청은 **그 임대의 채널·스레드**에서 **그 에이전트**가 세운 kind=command 요청만 보인다. 남의 요청·다른 스레드는 `unknown`.
 //! - **그 턴만**(mig 252): 처음 묻는 임대가 요청을 차지한다(`origin_lease_id`, 비어 있을 때만). 다른 임대가 물으면 `unknown`.
 //!   승인은 그 칸을 grant 의 `lease_id` 로 옮기고, 다른 임대의 `match`·grant 목록에는 안 보인다.
+//!   예외는 기기를 넘겨받은 임대 하나다([`super::lease_handed`]): 기다리는 카드는 `permission.request` 가 파일 지문을 대조한 뒤
+//!   새 임대로 옮겨 묶고, 이미 허락된 1회 승인은 `match` 가 쓴다. 이 길은 지문을 받지 않으므로 앞 임대의 줄을 바로 열지 않는다.
 //! - 허락이면 그 자리에서 grant 를 **소모**한다(1회짜리 `used_at`) — hook 의 allow 가 그 한 번이다. 이미 소모됐으면 `used`.
 //! - 답은 상태 낱말 하나(`pending`·`granted`·`used`·`denied`·`expired`·`unknown`)뿐이다. 카드 본문·결정한 사람은 싣지 않는다.
 //! - 답할 시한(`expires_at`)이 지난 pending 은 `expired` 로 읽는다(쓸기가 아직 안 돈 줄).
