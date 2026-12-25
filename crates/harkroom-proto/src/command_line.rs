@@ -13,6 +13,8 @@
 //! | 「읽기만」 라벨 | 승인을 대신하지 않는다. 카드 없이 여는 데 쓰려면 목록을 따로 만들고 보안 검토를 다시 받는다 |
 //! | 머지·push 직접 실행(하위 명령 자리로 판정) | 래퍼로만 한다. 승인으로 열지 않는다(하네스와 무관) |
 //! | 첫 낱말과 무관하게 뒤에 `git … push` 꼴이 든 줄 | 1회·이번 턴까지만 |
+//! | 첫 낱말과 무관하게 뒤에 `gh … merge`·`gh … api` 꼴이 든 줄 | 1회·이번 턴까지만 |
+//! | 7일 목록에 없는 git 하위 명령, 다른 프로그램을 지정하는 git 옵션 | 1회·이번 턴까지만 |
 //! | `gh api` 쓰기(래퍼로만인 것은 빼고) | 1회·이번 턴까지만 |
 //! | 하위 명령 자리를 확정하지 못한 `git`·`gh` | 1회·이번 턴까지만 |
 //!
@@ -266,9 +268,90 @@ const SEVEN_DAY_PROGRAMS: &[(&str, &[&str])] = &[
 /// `tool_rules` 의 목록을 같이 쓰고(아래 `wraps`), `runs_arbitrary` 가 고르는 것도 여기에 더해진다.
 /// 이름 끝의 판 번호(`pip3.12`)는 떼고도 맞춰 본다.
 const ONCE_PROGRAMS: &[&str] = &[
-    "npm", "pnpm", "yarn", "cargo", "go", "pip", "uv", "pipx", "brew", ".", "source", "gmake",
-    "task", "rake", "bundle", "poetry", "pipenv", "pdm", "hatch", "tox", "nox", "pytest", "tsx",
-    "ts-node", "gradlew", "mvnw", "corepack", "pypy", "dotnet", "swift", "sbt", "ant",
+    "npm",
+    "pnpm",
+    "yarn",
+    "cargo",
+    "go",
+    "pip",
+    "uv",
+    "pipx",
+    "brew",
+    ".",
+    "source",
+    "gmake",
+    "task",
+    "rake",
+    "bundle",
+    "poetry",
+    "pipenv",
+    "pdm",
+    "hatch",
+    "tox",
+    "nox",
+    "pytest",
+    "tsx",
+    "ts-node",
+    "gradlew",
+    "mvnw",
+    "corepack",
+    "pypy",
+    "dotnet",
+    "swift",
+    "sbt",
+    "ant",
+    "mawk",
+    "nawk",
+    "nix",
+    "mise",
+    "conda",
+    "hyperfine",
+];
+
+/// 7일을 둘 수 있는 git 하위 명령. 여기 없는 이름(별칭일 수 있다)은 1회·이번 턴까지만이다.
+const GIT_SEVEN_DAY_SUBS: &[&str] = &[
+    "add",
+    "blame",
+    "branch",
+    "cat-file",
+    "checkout",
+    "cherry-pick",
+    "clean",
+    "commit",
+    "count-objects",
+    "describe",
+    "diff",
+    "diff-index",
+    "diff-tree",
+    "fetch",
+    "for-each-ref",
+    "grep",
+    "log",
+    "ls-files",
+    "ls-remote",
+    "ls-tree",
+    "merge",
+    "merge-base",
+    "mv",
+    "name-rev",
+    "pull",
+    "rebase",
+    "reflog",
+    "remote",
+    "reset",
+    "restore",
+    "rev-list",
+    "rev-parse",
+    "revert",
+    "rm",
+    "shortlog",
+    "show",
+    "show-ref",
+    "stash",
+    "status",
+    "switch",
+    "tag",
+    "worktree",
 ];
 
 /// `push` 라는 낱말이 인자(경로·검색어·가지 이름·자기 하위 명령)로만 쓰이는 git 하위 명령.
@@ -387,16 +470,23 @@ fn direct_merge_or_push(argv: &[String]) -> bool {
     }
 }
 
+/// 낱말 하나를 따옴표를 풀고 잘라 프로그램·하위 명령으로 읽을 수 있는 조각들.
+fn plain_tokens(word: &str) -> Vec<String> {
+    let plain: String = word
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '\\'))
+        .collect();
+    plain
+        .split(|c: char| !(c.is_alphanumeric() || "-_./".contains(c)))
+        .map(base)
+        .collect()
+}
+
 /// 낱말들 안에 `git … push` 꼴이 있는가. 따옴표로 묶인 낱말은 풀어서 보고, 하위 명령 자리는 따지지 않는다.
 fn mentions_git_push(argv: &[String]) -> bool {
     let mut git = false;
     for word in argv {
-        let plain: String = word
-            .chars()
-            .filter(|c| !matches!(c, '\'' | '"' | '\\'))
-            .collect();
-        for t in plain.split(|c: char| !(c.is_alphanumeric() || "-_./".contains(c))) {
-            let t = base(t);
+        for t in plain_tokens(word) {
             if (git && is_push_word(&t)) || t.strip_prefix("git-").is_some_and(is_push_word) {
                 return true;
             }
@@ -404,6 +494,45 @@ fn mentions_git_push(argv: &[String]) -> bool {
         }
     }
     false
+}
+
+/// 낱말들 안에 `gh … merge`·`gh … api` 꼴(래퍼로만인 다른 gh 꼴 포함)이 있는가. 읽는 법은 [`mentions_git_push`] 와 같다.
+fn mentions_gh_write(argv: &[String]) -> bool {
+    let mut gh = false;
+    for word in argv {
+        for t in plain_tokens(word) {
+            if gh
+                && (t.contains("merge")
+                    || t.contains("graphql")
+                    || matches!(t.as_str(), "api" | "alias" | "extension" | "ext" | "sync"))
+            {
+                return true;
+            }
+            gh |= t == "gh";
+        }
+    }
+    false
+}
+
+/// 긴 옵션 `full` 을 줄여 적은 것까지 맞춘다(`min` 글자부터).
+fn is_long_opt(arg: &str, full: &str, min: &str) -> bool {
+    let name = arg.split('=').next().unwrap_or("");
+    name.starts_with(min) && full.starts_with(name)
+}
+
+/// 다른 프로그램을 지정해 실행하는 git 옵션이 있는가.
+fn git_names_program(sub: &str, args: &[&str]) -> bool {
+    let short = |a: &str, c: char| a.starts_with('-') && !a.starts_with("--") && a.contains(c);
+    args.iter().any(|a| {
+        is_long_opt(a, "--exec", "--exe")
+            || is_long_opt(a, "--upload-pack", "--upl")
+            || a.contains("ext::")
+            || match sub {
+                "rebase" => short(a, 'x') || is_long_opt(a, "--exec", "--ex"),
+                "grep" => short(a, 'O') || is_long_opt(a, "--open-files-in-pager", "--op"),
+                _ => false,
+            }
+    })
 }
 
 /// 머지·push 를 직접 하는 조각인가. 감싸는 프로그램 뒤에 놓인 것도 본다.
@@ -432,8 +561,10 @@ fn longest_for(argv: &[String]) -> Longest {
         return Longest::OnceOrTurn;
     }
     let rest = &argv[1..];
-    // 첫 낱말이 git 이면 그 자신의 push 는 위에서 하위 명령 자리로 갈랐다 — 여기서는 뒤 낱말만 본다.
-    if mentions_git_push(if prog == "git" { rest } else { argv }) {
+    // 첫 낱말이 git·gh 면 그 자신의 push·머지는 위에서 하위 명령 자리로 갈랐다 — 여기서는 뒤 낱말만 본다.
+    if mentions_git_push(if prog == "git" { rest } else { argv })
+        || mentions_gh_write(if prog == "gh" { rest } else { argv })
+    {
         return Longest::OnceOrTurn;
     }
     let words: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -444,6 +575,11 @@ fn longest_for(argv: &[String]) -> Longest {
                 return Longest::OnceOrTurn;
             };
             if rest.iter().any(|a| sets_git_config(a)) {
+                return Longest::OnceOrTurn;
+            }
+            if !GIT_SEVEN_DAY_SUBS.contains(&words[at])
+                || git_names_program(words[at], &words[at + 1..])
+            {
                 return Longest::OnceOrTurn;
             }
             Some(words[at])
@@ -845,6 +981,12 @@ mod tests {
             ("pip3.12 install x", Longest::OnceOrTurn),
             ("awk 1 a.txt", Longest::OnceOrTurn),
             ("ssh h ls", Longest::OnceOrTurn),
+            ("mawk 1 a.txt", Longest::OnceOrTurn),
+            ("nawk 1 a.txt", Longest::OnceOrTurn),
+            ("nix run x", Longest::OnceOrTurn),
+            ("mise exec x", Longest::OnceOrTurn),
+            ("conda run x", Longest::OnceOrTurn),
+            ("hyperfine ls", Longest::OnceOrTurn),
             ("parallel ls", Longest::OnceOrTurn),
             ("tmux ls", Longest::OnceOrTurn),
             ("rsync a b", Longest::OnceOrTurn),
@@ -857,6 +999,63 @@ mod tests {
             ("npm run build", Longest::SevenDaysExact),
             ("go test ./...", Longest::SevenDaysExact),
             ("cargo build", Longest::SevenDaysExact),
+        ]);
+    }
+
+    #[test]
+    fn 뒤에_놓인_gh_머지와_api_는_7일을_두지_않는다() {
+        assert_longest(&[
+            ("docker exec c gh pr merge 1", Longest::OnceOrTurn),
+            ("kubectl exec p -- gh pr merge 1", Longest::OnceOrTurn),
+            ("docker exec c gh -R o/r pr merge 1", Longest::OnceOrTurn),
+            ("docker exec c /usr/bin/gh pr merge 1", Longest::OnceOrTurn),
+            (
+                "docker exec c gh api -X DELETE repos/o/r/labels/x",
+                Longest::OnceOrTurn,
+            ),
+            ("docker exec c gh api graphql", Longest::OnceOrTurn),
+            ("docker exec c gh alias set x y", Longest::OnceOrTurn),
+            ("docker exec c gh repo sync o/r", Longest::OnceOrTurn),
+            ("ssh h \"gh pr merge 1\"", Longest::OnceOrTurn),
+            (
+                "kubectl exec p -- sh -c \"cd /w; gh pr merge 1\"",
+                Longest::OnceOrTurn,
+            ),
+            ("make gh pr merge", Longest::OnceOrTurn),
+            ("git commit -m \"gh pr merge\"", Longest::OnceOrTurn),
+            // 이미 더 닫힌 줄은 그대로다.
+            ("env gh pr merge 1", Longest::WrapperOnly),
+            ("gh pr merge 1", Longest::WrapperOnly),
+            // 머지·api 가 아닌 gh 와 이름만 비슷한 것은 그대로다.
+            ("docker exec c gh pr list", Longest::SevenDays),
+            ("gh api repos/o/r/issues", Longest::SevenDays),
+            ("kubectl get pods -n api", Longest::SevenDays),
+            ("docker logs merge", Longest::SevenDays),
+        ]);
+    }
+
+    #[test]
+    fn 프로그램을_지정하거나_모르는_git_은_7일을_두지_않는다() {
+        assert_longest(&[
+            ("git bisect run make test", Longest::OnceOrTurn),
+            ("git submodule foreach ls", Longest::OnceOrTurn),
+            ("git rebase -x ls main", Longest::OnceOrTurn),
+            ("git rebase -ix ls main", Longest::OnceOrTurn),
+            ("git rebase --exec ls main", Longest::OnceOrTurn),
+            ("git rebase --ex=ls main", Longest::OnceOrTurn),
+            ("git grep -O x", Longest::OnceOrTurn),
+            ("git grep -nOless x", Longest::OnceOrTurn),
+            ("git grep --open-files-in-pager=less x", Longest::OnceOrTurn),
+            ("git difftool -x ls", Longest::OnceOrTurn),
+            ("git fetch --upload-pack=x origin", Longest::OnceOrTurn),
+            ("git fetch ext::x", Longest::OnceOrTurn),
+            ("git p", Longest::OnceOrTurn),
+            ("git filter-branch x", Longest::OnceOrTurn),
+            ("git rebase main", Longest::SevenDays),
+            ("git rebase -X ours main", Longest::SevenDays),
+            ("git grep -n x", Longest::SevenDays),
+            ("git diff --exit-code", Longest::SevenDays),
+            ("git fetch origin", Longest::SevenDays),
         ]);
     }
 
