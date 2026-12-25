@@ -83,6 +83,11 @@ const INTERPRETERS: &[&str] = &[
     "chronic",
     "doppler",
     "op",
+    "noglob",
+    "nocorrect",
+    "coproc",
+    "-",
+    "xcrun",
 ];
 /// shared `INTERPRETER_VERSIONED` 의 머리(소문자 — 판정 앞에 머리를 소문자로 바꾼다).
 const INTERPRETER_VERSIONED: &[&str] = &[

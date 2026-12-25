@@ -13,8 +13,9 @@
 //! - r1b 쓰기가 실패한 세션은 표시해 두고 다음 박동에 다시 쓴다(되살리기 중의 실패도 같다).
 //! - r3 지우는 범위는 **그 러너**다. 같은 에이전트의 러너는 여럿일 수 있다(다른 기기, 같은 기기의 다른 러너) —
 //!   announce·러너 물러남은 그 (오퍼레이터, 러너)가 알린 세션만 지운다. 다른 러너의 행은 건드리지 않는다.
-//! - r2 `channel_id`·`thread_root_id` 는 러너가 보낸 값이다 — **그 에이전트가 그 채널의 멤버이고 스레드 뿌리가 그 채널의 글일 때만**
-//!   쓴다(같은 INSERT 안의 `exists`). 아니면 행이 없다(없는 것을 있다고 하지 않는다).
+//! - r2 `channel_id`·`thread_root_id` 는 러너가 보낸 값이다 — **그 채널이 공개 채널이거나 에이전트가 그 멤버이고, 스레드 뿌리가 그 채널의
+//!   글일 때만** 쓴다(같은 INSERT 안의 `exists`). 공개 채널에서는 멤버가 아닌 에이전트도 불려 일하고 답을 쓴다. 비공개 채널과 DM 은
+//!   멤버일 때만이다. 아니면 행이 없다(없는 것을 있다고 하지 않는다).
 //!
 //! 쓰기는 일꾼 하나가 들어온 순서대로 한다(started 뒤의 ended 가 먼저 닿으면 유령 행이 남는다). 실패는 기록만 하고 릴레이를 막지 않는다.
 //! 로그에는 세션 id·에이전트 id 도 남기지 않는다 — 무엇을 하다 실패했는지(`what`)와 오류만.
@@ -215,7 +216,7 @@ enum Wrote {
     New,
     /// 행이 이미 있었다(고쳤거나, 되살리기에서 자리가 차 있었다).
     Had,
-    /// 멤버가 아니거나 남의 주인이라 안 쓰였다.
+    /// 공개 채널도 멤버도 아니거나 남의 주인이라 안 쓰였다.
     No,
 }
 
@@ -225,7 +226,9 @@ macro_rules! write_sql_head {
    (session_id, agent_account_id, operator_id, channel_id, thread_root_id, harness, mode, started_at,
     status, claude_pool_rank, claude_account_rank, hub_epoch, updated_at)
  select $1, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8::timestamptz, 'running', $9, $10, $11::uuid, now()
-  where exists (select 1 from channel_member m where m.channel_id = $4::uuid and m.account_id = $2::uuid)
+  where exists (select 1 from channel c where c.id = $4::uuid
+      and ((c.kind = 'standard' and c.visibility = 'public')
+        or exists (select 1 from channel_member m where m.channel_id = c.id and m.account_id = $2::uuid)))
     and ($5::uuid is null or exists (select 1 from message t where t.id = $5::uuid and t.channel_id = $4::uuid))"
     };
 }
@@ -314,7 +317,7 @@ impl Worker {
                 self.retry.remove(&sid);
             }
             Ok(Wrote::No) => {
-                // r2 멤버가 아니거나 남의 주인이다 — 이 허브가 든 세션이 아니다.
+                // r2 공개 채널도 멤버도 아니거나 남의 주인이다 — 이 허브가 든 세션이 아니다.
                 self.retry.remove(&sid);
                 if self.mine.get(&sid).is_some_and(|x| x.agent == m.agent) {
                     self.mine.remove(&sid);

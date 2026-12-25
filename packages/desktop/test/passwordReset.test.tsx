@@ -246,7 +246,7 @@ describe('발급 창', () => {
 });
 
 describe('로그인 화면', () => {
-  it('새 비밀번호를 정하는 자리(초대 가입)는 상한을 넘으면 문구로 막는다 — 로그인은 보지 않는다', () => {
+  it('새 비밀번호를 정하는 자리(첫 관리자)는 상한을 넘으면 문구로 막는다 — 로그인은 보지 않는다', () => {
     render(<ConnectScreen onConnected={vi.fn()} />);
     const pw = screen.getByTestId('connect-password') as HTMLInputElement;
     expect(pw.hasAttribute('maxlength')).toBe(false);
@@ -254,9 +254,9 @@ describe('로그인 화면', () => {
     fireEvent.change(pw, { target: { value: long } });
     // 로그인: 정해 둔 것을 대는 자리라 문구가 없다.
     expect(screen.queryByTestId('connect-password-too-long')).toBeNull();
-    fireEvent.click(screen.getByText('초대 토큰으로 이 커뮤니티에 들어가기'));
+    fireEvent.click(screen.getByText('처음 쓰는 서버 — 관리자 계정 만들기'));
     expect(screen.getByTestId('connect-password-too-long').textContent).toBe(`비밀번호는 ${PASSWORD_MAX_LENGTH}자를 넘을 수 없다.`);
-    expect((screen.getByRole('button', { name: '초대로 들어가기' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '계정 만들기' }) as HTMLButtonElement).disabled).toBe(true);
     // 상한 안으로 줄이면 문구가 사라진다.
     fireEvent.change(screen.getByTestId('connect-password'), { target: { value: 'z'.repeat(PASSWORD_MAX_LENGTH) } });
     expect(screen.queryByTestId('connect-password-too-long')).toBeNull();

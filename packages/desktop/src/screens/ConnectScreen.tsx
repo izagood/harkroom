@@ -8,6 +8,7 @@ import { RecoveryKeyStep } from '../components/RecoveryKeyStep';
 import { ConnectUpdateBanner } from '../components/ConnectUpdateBanner';
 import { lastWorkspaceUrlStorage } from '../lib/prefs';
 import { PASSWORD_MAX_LENGTH } from '@harkroom/shared';
+import { JoinWithInviteForm } from '../components/JoinWithInviteForm';
 import { ForgotPasswordGuide, ResetWithCodeForm } from '../components/PasswordReset';
 import { useT } from '../i18n/useT';
 import { communityLabel, useCommunityRegistry } from '../state/communities';
@@ -85,12 +86,11 @@ export function ConnectScreen(props: ConnectScreenProps) {
   const [handle, setHandle] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
-  const [inviteToken, setInviteToken] = useState('');
   /**
    * 이 화면이 다루는 세 경우(#120). 불리언 하나로는 표현되지 않는다:
    * - `signin`: 이미 계정이 있다 (`add` 모드에서 기본이자 사실상 유일한 시작점이다)
    * - `bootstrap`: **첫 사람**. 사람 계정이 이미 있으면 서버가 409 로 막는다
-   * - `register`: **초대받은 사람**. admin 이 발급한 토큰이 필요하다
+   * - `register`: **초대받은 사람**. 칸별 조건·거절은 `JoinWithInviteForm` 이 맡는다
    *
    * 서버에 "지금 부트스트랩이 가능한가"를 묻는 표면이 없어서(`POST /bootstrap` 을 실제로
    * 불러 봐야 409 를 안다) 사용자가 고르게 둔다 — 추측해서 잘못된 폼을 보여주면 그게 더 나쁘다.
@@ -256,8 +256,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
     try {
       const api = new ApiClient(baseUrl);
       if (authMode === 'bootstrap') await api.bootstrap(loginId, handle, displayName || handle, password);
-      if (authMode === 'register') await api.register(loginId, handle, displayName || handle, password, inviteToken.trim());
-      // 계정 생성 라우트는 둘 다 세션을 주지 않는다(`{ id }` 만) — 만든 자격증명으로 이어서
+      // 계정 생성 라우트는 세션을 주지 않는다(`{ id }` 만) — 만든 자격증명으로 이어서
       // 로그인한다. 그래서 가입 성공이 곧 로그인 상태가 된다.
       const { token } = await api.login(loginId, password);
       // 토큰을 **여기서** 클라이언트에 싣는다. `login()` 은 토큰을 돌려주기만 하므로,
@@ -280,17 +279,17 @@ export function ConnectScreen(props: ConnectScreenProps) {
 
   const field = 'w-full rounded-row border border-border bg-field px-3 py-2 text-fg placeholder-fg-subtle';
   /**
-   * 새 비밀번호를 **정하는** 자리(첫 관리자·초대 가입·호스팅 클레임)에서 서버 상한을 넘었는가. 칸에 maxLength 를
+   * 새 비밀번호를 **정하는** 자리(첫 관리자·호스팅 클레임)에서 서버 상한을 넘었는가. 칸에 maxLength 를
    * 걸면 붙여 넣은 값이 말없이 잘리므로 문구로 알리고 제출을 막는다. 로그인은 정해 둔 것을 대는 자리라 보지 않는다.
    */
   const passwordTooLong = authMode !== 'signin' && password.length > PASSWORD_MAX_LENGTH;
-  /** 코드로 비밀번호를 바꾼 뒤의 로그인 — `submit` 의 뒷부분과 같은 길(토큰 싣기 → me → 주소 적기 → 올려 보내기). */
-  const signedInWithReset = async (api: ApiClient, token: string) => {
+  /** 코드로 비밀번호를 바꾼 뒤나 초대로 가입한 뒤의 로그인 — `submit` 의 뒷부분과 같은 길(토큰 싣기 → me → 주소 적기 → 올려 보내기). */
+  const signedInWith = async (api: ApiClient, token: string, asLoginId: string) => {
     api.setToken(token);
     const me = await api.me();
     lastWorkspaceUrlStorage.save(api.baseUrl);
-    if (props.mode === 'add') await props.onAdded(api.baseUrl, token, me.id, me.handle, loginId);
-    else await props.onConnected(api.baseUrl, token, me.id, me.handle, loginId);
+    if (props.mode === 'add') await props.onAdded(api.baseUrl, token, me.id, me.handle, asLoginId);
+    else await props.onConnected(api.baseUrl, token, me.id, me.handle, asLoginId);
   };
   // `add` 는 겹창 안에서 그려진다 — 화면 전체를 차지하는 껍데기는 겹창이 이미 갖고 있고,
   // 여기서 창 높이(`h-full`)를 또 두면 모달 안에 빈 화면 하나가 더 생긴다.
@@ -308,13 +307,27 @@ export function ConnectScreen(props: ConnectScreenProps) {
           <p className="truncate font-mono text-meta text-fg-subtle">{baseUrl}</p>
           {recover === 'guide'
             ? <ForgotPasswordGuide onHaveCode={() => setRecover('code')} onBack={() => setRecover(null)} />
-            : <ResetWithCodeForm baseUrl={baseUrl} initialLoginId={loginId} onSignedIn={signedInWithReset} onBack={() => setRecover('guide')} />}
+            : <ResetWithCodeForm baseUrl={baseUrl} initialLoginId={loginId} onSignedIn={(api, token) => signedInWith(api, token, loginId)} onBack={() => setRecover('guide')} />}
           {props.mode === 'add' && (
             <button type="button" className="w-full rounded-row border border-border py-1.5 text-meta font-medium hover:bg-surface" onClick={props.onCancel}>
               {t('connect.cancel')}
             </button>
           )}
         </div>
+      </div>
+    );
+  }
+  if (authMode === 'register') {
+    // 칸마다 설명이 붙어 창보다 길 수 있다 — 첫 실행 화면은 여기서, 겹창은 겹창이 스크롤한다.
+    return (
+      <div className={adding ? 'flex justify-center' : 'flex h-full overflow-y-auto bg-surface-sunken p-4'}>
+        <JoinWithInviteForm
+          initialBaseUrl={baseUrl}
+          initialLoginId={loginId}
+          onSignedIn={signedInWith}
+          onBack={() => { setAuthMode('signin'); setError(null); }}
+          onCancel={props.mode === 'add' ? props.onCancel : undefined}
+        />
       </div>
     );
   }
@@ -495,17 +508,6 @@ export function ConnectScreen(props: ConnectScreenProps) {
             </label>
           </>
         )}
-        {authMode === 'register' && (
-          <label className="block text-meta font-medium">
-            {t('connect.field.inviteToken')}
-            <input
-              className={field}
-              value={inviteToken}
-              onChange={(e) => setInviteToken(e.target.value)}
-              placeholder="muri_…"
-            />
-          </label>
-        )}
         {/* 링크는 비밀번호 라벨 오른쪽(시안 ①) — 아래 「다른 길」 목록에 넣으면 초대·관리자 만들기 사이에 묻힌다.
             **label 밖에 둔다**(designer #1410 s1): label 안 input 앞에 버튼이 있으면 label 이 그 버튼에 붙어, 「비밀번호」를
             누르면 되찾기가 열리고 칸은 이름을 잃는다. DOM 에서는 칸 **뒤**에 두고 자리만 라벨 줄 오른쪽으로 올린다 —
@@ -539,8 +541,6 @@ export function ConnectScreen(props: ConnectScreenProps) {
             busy
             // 서버 상한을 넘은 새 비밀번호는 보내지 않는다 — 서버의 400 원문이 그대로 뜬다.
             || passwordTooLong
-            // 초대 가입은 토큰 없이 보내면 서버가 400 을낸다 — 보내기 전에 막는다.
-            || (authMode === 'register' && inviteToken.trim() === '')
             // 만들기도 같다: 네 칸이 다 있어야 gate 가 받는다.
             || (authMode === 'create' && !pending
               && (gateUrl.trim() === '' || wsName.trim() === '' || inviteCode.trim() === '' || email.trim() === ''))
@@ -551,7 +551,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
         >
           {authMode === 'create'
             ? (pending ? (claimable ? t('connect.submit.createAdmin') : t('connect.submit.waiting')) : t('connect.submit.createCommunity'))
-            : authMode === 'signin' ? t('connect.submit.signIn') : authMode === 'bootstrap' ? t('connect.submit.createAccount') : t('connect.submit.join')}
+            : authMode === 'signin' ? t('connect.submit.signIn') : t('connect.submit.createAccount')}
         </button>
         )}
         {authMode === 'signin' && saved.length > 0 && !showNew ? (

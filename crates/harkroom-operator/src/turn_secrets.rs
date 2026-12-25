@@ -16,6 +16,8 @@ use serde_json::{Map, Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// 비밀 값을 꺼내는 서버 길.
+pub const REVEAL_PATH: &str = "/agent/secrets/reveal";
 pub const SECRET_MOUNT_TOOL: &str = "secret.mount";
 pub const SECRET_GENERATE_TOOL: &str = "secret.generate";
 pub const SECRET_IMPORT_TOOL: &str = "secret.import";
@@ -202,7 +204,7 @@ fn write_value(
 fn mount(cx: &Ctx<'_>, name: &str) -> Outcome {
     let mut b = Map::new();
     b.insert("name".into(), Value::String(name.into()));
-    let (status, text) = match (cx.post)("/agent/secrets/reveal", with_lease(cx.lease, b)) {
+    let (status, text) = match (cx.post)(REVEAL_PATH, with_lease(cx.lease, b)) {
         Ok(r) => r,
         Err(_) => return Err(err("unavailable", "the server could not be reached")),
     };

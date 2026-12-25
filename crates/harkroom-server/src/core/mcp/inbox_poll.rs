@@ -618,6 +618,16 @@ async fn batch(
             }
         }
     }
+    // 시킨 사람·「남이 부른 적 있는 스레드」 — 실어 나르기만 한다. 못 읽으면 그 칸 없이 답한다(받는 쪽은 모름으로 읽는다).
+    if agent {
+        let roots: Vec<String> = rows.iter().map(|r| r.root.clone()).collect();
+        let assigned = crate::core::assign_principal::read(pool, &me.id, &ids, &roots).await;
+        entries = entries
+            .into_iter()
+            .zip(ids.iter().zip(&roots))
+            .map(|(e, (id, root))| assigned.append(e, id, root))
+            .collect();
+    }
     let msgs: Vec<String> = sqlx::query_scalar::<_, String>(messages_sql())
         .bind(&ids)
         .fetch_all(pool)

@@ -287,7 +287,10 @@ fn adopt_orphans_adopts_local_retires_stale_and_pairs_secret_with_incarnation() 
         Some("0.4.498"),
         &ports,
     );
-    assert_eq!(adopted, vec!["a1", "a4"]);
+    assert_eq!(
+        adopted,
+        vec!["채택: agent=a1 pid=10", "채택: agent=a4 pid=40"]
+    );
     let log = ports.log.into_inner().unwrap();
     assert_eq!(
         log,
@@ -329,7 +332,10 @@ fn adopt_orphans_prefers_fresh_ledger_over_legacy_for_same_pid() {
         Some("0.4.498"),
         &ports,
     );
-    assert_eq!(adopted, vec!["a1", "b1"]);
+    assert_eq!(
+        adopted,
+        vec!["채택: agent=a1 pid=10", "채택: agent=b1 pid=11"]
+    );
     assert!(lines.is_empty(), "{lines:?}");
     let log = ports.log.into_inner().unwrap();
     assert!(log.contains(&"expect inc-10 a1 s3cret-value".to_string()));

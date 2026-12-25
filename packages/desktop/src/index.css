@@ -486,6 +486,11 @@ body {
   outline-offset: 2px;
 }
 
+/* 가입 창의 틀린 칸도 안쪽 테두리가 주황 2px 라 안쪽 링과 겹친다 — 틀린 칸이 여럿일 때 지금 칸을 알 수 있게 바깥에 띄운다. */
+.join-field[aria-invalid='true']:focus-visible {
+  outline-offset: 2px;
+}
+
 /* 구분선을 끄는 동안 iframe 이 마우스를 삼키지 않게 한다(`PaneResizer`). */
 body[data-pane-dragging] iframe {
   pointer-events: none;

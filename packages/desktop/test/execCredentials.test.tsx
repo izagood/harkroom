@@ -111,7 +111,7 @@ describe('AgentExecCredentials', () => {
         { id: 'op-2', name: 'linux-b', label: null, ownerAccountId: 'u1', online: true },
       ] as unknown as OperatorView[]),
       agentExecLines: vi.fn(async (): Promise<ExecLinesView> => ({
-        configured: true, harness: 'claude-code', deviceGate: false,
+        configured: true, harness: 'claude-code', deviceGate: false, limits: true,
         lines: [{ id: 'pool a', kind: 'pool', position: 0, isDefault: true, humanPins: 0,
           devices: [{ operatorId: 'op-1', usable: true, state: 'present' }, { operatorId: 'op-2', usable: false, why: 'logged_out', state: 'loggedOut' }] }],
         devices: [],
@@ -140,7 +140,7 @@ describe('AgentExecCredentials', () => {
       execCredentials: vi.fn(async () => [codexPool, cred('router key', 'key', { harnesses: ['codex'] }), LOCAL]),
       agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [codexPool], lineHarness: true })),
       agentExecLines: vi.fn(async (): Promise<ExecLinesView> => ({
-        configured: true, harness: 'claude-code', deviceGate: false,
+        configured: true, harness: 'claude-code', deviceGate: false, limits: true,
         lines: [{ id: 'codex pool', kind: 'pool', position: 0, isDefault: true, humanPins: 0,
           devices: [{ operatorId: 'op-1', usable: false, why: 'harness_not_installed' }] }],
         devices: [{ operatorId: 'op-1', assigned: true, usable: true, newThread: {} }],
@@ -202,7 +202,7 @@ describe('AgentExecCredentials', () => {
         { id: 'op-2', name: 'linux-b', label: null, ownerAccountId: 'u2', online: true },
       ] as unknown as OperatorView[]),
       agentExecLines: vi.fn(async (): Promise<ExecLinesView> => ({
-        configured: true, harness: 'claude-code', deviceGate: true,
+        configured: true, harness: 'claude-code', deviceGate: true, limits: true,
         lines: [
           { id: 'team key', kind: 'key', position: 0, isDefault: true, humanPins: 2, grant: { scope: 'none', suspendReason: null },
             devices: [{ operatorId: 'op-1', usable: false, why: 'not_granted' }, { operatorId: 'op-2', usable: false, why: 'not_granted' }] },
@@ -234,7 +234,7 @@ describe('AgentExecCredentials', () => {
     expect(screen.queryByText('지금 씀')).toBeNull();
   });
 
-  it('한도 표지(RT9): 한도에 걸린 줄에 「구독 한도 — hh:mm까지」를 달고, 남의 기기 풀 줄·지난 표지는 그리지 않는다', async () => {
+  it('한도 표지(RT9): 한도에 걸린 줄에 「한도를 다 씀 · hh:mm에 다시 써 봄」를 달고, 남의 기기 풀 줄·지난 표지는 그리지 않는다', async () => {
     const soon = new Date(Date.now() + 60 * 60 * 1000);
     const until = soon.toISOString();
     const api = fakeApi({
@@ -273,12 +273,12 @@ describe('AgentExecCredentials', () => {
     expect(mark.getAttribute('data-state')).toBe('limit');
     const hhmm = soon.toLocaleTimeString('ko', { hour: '2-digit', minute: '2-digit', hour12: false });
     const text = limitUntilText(soon, Date.now(), 'ko');
-    expect(mark.textContent).toBe(`구독 한도 — ${text}까지`);
+    expect(mark.textContent).toBe(`한도를 다 씀 · ${text}에 다시 써 봄`);
     expect(text).toContain(hhmm);
-    expect(screen.getByTestId('exec-credential-state-team key').textContent).toBe(`키 하루 상한 — ${text}까지`);
+    expect(screen.getByTestId('exec-credential-state-team key').textContent).toBe(`하루 한도를 다 씀 · ${text}에 풀림`);
     // 남의 기기 풀 줄은 한도 시각을 내지 않는다 — 어느 기기에서도 못 쓰는 줄로만 보인다. 지난 표지는 그리지 않는다.
     expect(screen.getByTestId('exec-credential-state-pool theirs').getAttribute('data-state')).toBe('unusable');
-    expect(screen.getByTestId('exec-credential-state-pool theirs').textContent).not.toContain('까지');
+    expect(screen.getByTestId('exec-credential-state-pool theirs').textContent).not.toContain('한도');
     expect(screen.getByTestId('exec-credential-state-local-1').getAttribute('data-state')).toBe('ok');
   });
 
