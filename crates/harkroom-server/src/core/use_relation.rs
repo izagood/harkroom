@@ -2,7 +2,7 @@
 //! ([`super::invoke_gate::may_invoke`])가 이 답으로 판정한다.
 //!
 //! - 판정은 [`Relation::allows`] 와 `reason` 으로만 읽는다. `stage`·`items` 를 읽는 판정은 아직 없다.
-//! - 함수는 부른 역할의 권한으로 읽는다. 쓰기 풀은 [`missing`] 이 비어야 열린다(`main.rs`).
+//! - 함수는 부른 역할의 권한으로 읽는다. 기동 때 읽기·쓰기 역할 둘 다 [`missing`] 으로 보고, 쓰기 풀은 비어야 열린다(`main.rs`).
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 
@@ -30,7 +30,7 @@ pub async fn has_functions(pool: &PgPool) -> sqlx::Result<bool> {
     sqlx::query_scalar(FUNCTIONS_SQL).fetch_one(pool).await
 }
 
-/// 모자란 권한·함수. 비어 있어야 쓰기 풀을 연다.
+/// 이 풀의 역할에 모자란 권한·함수.
 pub async fn missing(pool: &PgPool) -> sqlx::Result<Vec<String>> {
     let mut out = crate::write::missing_in(pool, RELATION_PRIVILEGES, &[]).await?;
     if !has_functions(pool).await? {

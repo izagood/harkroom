@@ -96,6 +96,7 @@ async fn main() {
         std::process::exit(1);
     }
     let write = open_write_pool().await;
+    check_relation_read(&pool).await;
     // 잠금 대기·풀 고갈 감시 — 풀 밖의 전용 연결(쓰기 역할 하나, 그 역할이 읽기 연결의 상태를 못 보면 읽기 역할로 하나 더). 풀이 바닥난 때에도 적으려고 따로 쥔다.
     if let (Some(w), Ok(url)) = (&write, std::env::var("DATABASE_WRITE_URL")) {
         tokio::spawn(db_trace::watch(
@@ -6686,6 +6687,22 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             );
             None
         }
+    }
+}
+
+/// 관계 함수를 읽기 풀에서도 부를 수 있나 — 그림 단추·체크와 `agent.call` 의 앞 판정은 읽기 역할로 호출 게이트를 부른다.
+/// 쓰기 풀의 확인([`open_write_pool`])은 쓰기 역할만 본다.
+async fn check_relation_read(pool: &sqlx::PgPool) {
+    match harkroom_server::core::use_relation::missing(pool).await {
+        Ok(m) if m.is_empty() => eprintln!("front: relation read on"),
+        Ok(m) => {
+            eprintln!("front: relation read — read role is missing privileges {m:?}");
+            refuse_missing_grants(&m);
+        }
+        Err(e) => eprintln!(
+            "front: relation read — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
     }
 }
 
