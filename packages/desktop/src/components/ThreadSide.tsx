@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { AttachmentRow, ThreadPlanProgress } from '@harkroom/shared';
 import { useWindowPreview, useWindowTerminal, useWindowView } from '../state/windowView';
 import { openWindow } from '../lib/windowActions';
@@ -97,6 +97,45 @@ const TABS = [
   { tab: 'preview', label: 'thread.side.preview', none: 'thread.side.preview.none' },
 ] as const;
 
+/**
+ * 옆 칸이 대화를 덮는 동안의 포커스. 뒤의 대화는 `inert` 라 그대로 두면 포커스가 사라지고 Esc 도 닿지 않는다.
+ * 덮으면 옆 칸으로 옮기고, 닫으면 연 자리로 돌려준다. 곁에 설 때는 대화를 계속 쓰므로 건드리지 않는다.
+ */
+function useCoverFocus(ref: { readonly current: HTMLElement | null }, covering: boolean, active: SideTab | null) {
+  const opener = useRef<HTMLElement | null>(null);
+  const last = useRef<SideTab | null>(null);
+  if (active !== null) last.current = active;
+  // 그리자마자 적어 둔다 — 브라우저는 `inert` 가 된 자리의 포커스를 곧 거둔다.
+  useLayoutEffect(() => {
+    if (!covering) return;
+    const now = ref.current?.ownerDocument.activeElement;
+    opener.current = now && 'focus' in now && now !== now.ownerDocument.body && !ref.current!.contains(now) ? now as HTMLElement : null;
+  }, [covering, ref]);
+  const was = useRef(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || was.current === covering) return;
+    was.current = covering;
+    const doc = el.ownerDocument;
+    if (covering) {
+      if (!el.contains(doc.activeElement)) el.focus({ preventScroll: true });
+      return;
+    }
+    if (active !== null) return;
+    const from = opener.current;
+    opener.current = null;
+    // 대화의 다른 곳이 이미 포커스를 받았으면 뺏지 않는다.
+    const now = doc.activeElement;
+    if (now && now !== doc.body && !el.contains(now)) return;
+    // 미리보기 카드로 열었으면 돌려주는 일은 `ArtifactPanel` 이 한다(마우스로 연 카드에는 테두리를 남기지 않는다).
+    if (from?.closest('[data-testid="artifact-card"]')) return;
+    if (from?.isConnected) { from.focus({ preventScroll: true }); return; }
+    // WebKit 은 마우스로 누른 버튼에 포커스를 주지 않고, 메뉴에서 열었으면 그 항목은 사라졌다 — 머리의 버튼으로 간다.
+    const id = last.current === 'plan' ? 'plan-button' : 'thread-menu';
+    el.parentElement?.querySelector<HTMLElement>(`[data-testid="${id}"]`)?.focus({ preventScroll: true });
+  }, [covering, active, ref]);
+}
+
 export function ThreadSide({ side }: { side: ThreadSideState }) {
   const t = useT();
   const view = useWindowView();
@@ -113,15 +152,29 @@ export function ThreadSide({ side }: { side: ThreadSideState }) {
   const popOut = active === 'plan' ? { run: plan.popOut, label: t('plan.window.open'), testId: 'plan-pop-out' }
     : active === 'preview' && preview.attachment ? { run: popPreview, label: t('window.openArtifact'), testId: 'artifact-pop-out' }
       : null;
+  const ref = useRef<HTMLElement>(null);
+  useCoverFocus(ref, active !== null && !docked, active);
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    // 미리보기의 Esc 는 그 패널이 받는다(창 전체로 펼친 것부터 접는다). 터미널 안의 Esc 는 터미널 입력이다.
+    if (active === 'preview' || (e.target as Element).closest('[data-testid="terminal-host"]')) return;
+    if (docked && active !== 'plan') return;
+    e.stopPropagation();
+    if (docked) plan.close(); else side.close();
+  };
   return (
     <aside
+      ref={ref}
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
       data-testid="thread-side"
       data-mode={docked ? 'docked' : 'cover'}
       aria-label={t('thread.side.label')}
       hidden={active === null}
       // 덮을 때도 z 를 주지 않는다 — 쌓임 칸이 생기면 미리보기의 ⤢(창 전체)가 이 칸 안에 갇힌다. 뒤의 대화는 부모가 감춘다.
       className={active === null ? 'hidden' : `flex min-h-0 flex-col bg-surface-raised ${docked ? 'shrink-0 border-l border-border' : 'absolute inset-0'}`}
-      style={docked ? { width: SIDE_WIDTH } : undefined}
+      // 칸 자체가 받는 포커스에는 테두리를 그리지 않는다 — 마우스로 열어도 화면 전체에 선이 선다. 안의 버튼은 그대로 그린다.
+      style={{ outline: 'none', ...(docked ? { width: SIDE_WIDTH } : {}) }}
     >
       <div className="flex h-[52px] shrink-0 items-center gap-2 border-b border-border pl-3 pr-3.5">
         <div role="tablist" aria-label={t('thread.side.label')} className="flex shrink-0 rounded-row bg-surface-sunken p-0.5 text-sub">
@@ -153,7 +206,6 @@ export function ThreadSide({ side }: { side: ThreadSideState }) {
         <div
           data-testid="plan-panel"
           tabIndex={-1}
-          onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); plan.close(); } }}
           className="flex min-h-0 flex-1 flex-col text-body"
         >
           {/* 글로 갈 때 대화를 덮고 있었으면 비킨다. 곁에 서 있으면 가리지 않으니 그대로 둔다. */}

@@ -2477,6 +2477,8 @@ export function Composer({
             )}
             <input
               type="datetime-local"
+              // 답글 창의 Esc 는 이 창 안에 포커스가 있어야 닿는다.
+              autoFocus={!!reply}
               aria-label={t('composer.schedule.timeLabel')}
               className="mb-3 w-full rounded-row border border-border bg-field px-3 py-2"
               value={scheduleDateTime}

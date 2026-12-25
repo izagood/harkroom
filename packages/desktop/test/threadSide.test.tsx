@@ -9,7 +9,7 @@ vi.mock('../src/state/communities', () => {
   const state = () => ({ threadPlans: plans, accounts: {}, gates: [], openedGates: [], set: () => {}, me: { id: 'me', kind: 'human', handle: 'me' } });
   return { useActiveStore: Object.assign((sel: (s: unknown) => unknown) => sel(state()), { getState: state }) };
 });
-vi.mock('../src/components/TerminalPanel', () => ({ TerminalPanel: () => <div data-testid="terminal-panel" /> }));
+vi.mock('../src/components/TerminalPanel', () => ({ TerminalPanel: () => <div data-testid="terminal-panel"><div data-testid="terminal-host" /></div> }));
 vi.mock('../src/components/ArtifactPreview', () => ({ ArtifactPanel: ({ shown }: { shown: boolean }) => <div data-testid="artifact" data-shown={shown} /> }));
 
 import { ThreadPlanButton } from '../src/components/ThreadPlanButton';
@@ -104,5 +104,44 @@ describe('스레드 옆 칸', () => {
     fireEvent.click(tab('preview'));
     expect(preview.attachment?.id).toBe('p1');
     expect(preview.from).toBe('thread');
+  });
+
+  it('좁아서 대화를 덮으면 포커스가 옆 칸으로 가고, Esc·✕로 닫으면 연 버튼으로 돌아온다', () => {
+    render(<Pane width={780} />);
+    const side = screen.getByTestId('thread-side');
+    const button = screen.getByTestId('plan-button');
+    for (const close of [() => fireEvent.keyDown(document.activeElement!, { key: 'Escape' }), () => fireEvent.click(screen.getByTestId('thread-side-close'))]) {
+      button.focus();
+      fireEvent.click(button);
+      expect(side.contains(document.activeElement)).toBe(true);
+      close();
+      expect(isShown()).toBe(false);
+      expect(document.activeElement).toBe(button);
+    }
+    // WebKit 은 마우스로 누른 버튼에 포커스를 주지 않는다 — 그래도 버튼으로 돌아온다.
+    button.blur();
+    fireEvent.click(button);
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('덮는 터미널은 누구 것인지 고르는 동안과 탭 줄에서 Esc 로 닫히고, 터미널 안의 Esc 는 터미널이 갖는다', () => {
+    render(<Pane width={780} agents={['bot', 'ann']} />);
+    fireEvent.click(screen.getByTestId('plan-button'));
+    fireEvent.click(tab('terminal'));
+    fireEvent.keyDown(tab('terminal'), { key: 'Escape' });
+    expect(isShown()).toBe(false);
+    act(() => terminal.open({ agentAccountId: 'bot', channelId: 'c1', threadRootId: 'r1' }));
+    fireEvent.keyDown(screen.getByTestId('terminal-host'), { key: 'Escape' });
+    expect(terminal.target).not.toBeNull();
+    fireEvent.keyDown(tab('terminal'), { key: 'Escape' });
+    expect(terminal.target).toBeNull();
+    expect(isShown()).toBe(false);
+  });
+
+  it('곁에 서는 옆 칸은 포커스를 가져가지 않는다', () => {
+    render(<Pane />);
+    expect(isShown()).toBe(true);
+    expect(document.activeElement).toBe(document.body);
   });
 });

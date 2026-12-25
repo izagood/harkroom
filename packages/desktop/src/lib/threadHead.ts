@@ -12,19 +12,27 @@ export function headChip(input: {
   unsure: boolean;
   /** 답글을 하나도 못 받았다 — 셀 재료가 없다. */
   unfetched: boolean;
+  /** `progress.blocked` 가운데 계획의 막힌 단계 수. 도는 일이 있으면 이것만으로는 「막힘」이라 하지 않는다. */
+  planBlocked: number;
+  /** 답글이 하나도 없다 — 시작도 안 한 일을 「끝남」이라 하지 않는다. */
+  noReplies: boolean;
 }): ChipState | null {
-  const { progress: p, state, unsure, unfetched } = input;
+  const { progress: p, state, unsure, unfetched, planBlocked, noReplies } = input;
+  const done = noReplies ? null : 'done';
   if (unfetched) return 'unknown';
   if (p) {
     if (p.myTurn > 0) return 'my-turn';
+    // 실패 글로 막힌 것은 도는 일보다 먼저다. 계획 단계만 막혔으면 도는 일이 먼저고, 막힘은 「확인할 것」 줄이 말한다.
+    if (p.blocked > planBlocked) return 'stuck';
+    if (p.running !== null && p.running > 0) return 'working';
     if (p.blocked > 0) return 'stuck';
     if (p.running === null) return 'unknown';
-    if (p.running > 0) return 'working';
     if (p.waiting > 0) return 'waiting';
-    return p.waitingUnknown ? 'unknown' : 'done';
+    return p.waitingUnknown ? 'unknown' : done;
   }
   if (state === null) return null;
   if (state === 'done' && unsure) return 'unknown';
+  if (state === 'done') return done;
   return state === 'running' ? 'working' : state;
 }
 
@@ -41,6 +49,8 @@ export interface HeadExceptions {
   /** 내 허락을 기다리는 카드. */
   permissions: number;
   blocked: number;
+  /** 막힌 것이 모두 계획 단계라 갈 글이 없다 — 「막힘 N」이 계획을 연다. */
+  blockedInPlan: boolean;
   /** 도는 일이나 예약을 못 읽었다 — 0 으로 말하지 않는다. */
   unknown: boolean;
   /** 「첫 번째로 가기」가 갈 글. 갈 곳을 모르면 `null`. */
@@ -50,11 +60,13 @@ export interface HeadExceptions {
 export function headExceptions(progress: ThreadProgress, items: readonly DrawerItem[], isPermission: (messageId: string) => boolean): HeadExceptions {
   const mine = items.filter((i) => i.group === 'myTurn');
   const permissions = mine.filter((i) => i.messageId != null && isPermission(i.messageId)).length;
-  const first = [...mine, ...items.filter((i) => i.group === 'blocked')].find((i) => i.messageId != null);
+  const blocked = items.filter((i) => i.group === 'blocked');
+  const first = [...mine, ...blocked].find((i) => i.messageId != null);
   return {
     asks: Math.max(0, progress.myTurn - permissions),
     permissions,
     blocked: progress.blocked,
+    blockedInPlan: progress.blocked > 0 && blocked.length > 0 && blocked.every((i) => i.detail.kind === 'planBlocked'),
     unknown: progress.running === null || progress.waitingUnknown,
     firstMessageId: first?.messageId ?? null,
   };

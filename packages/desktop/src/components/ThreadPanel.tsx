@@ -596,7 +596,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   };
 
   // 받는 중에는 상태를 말하지 않는다 — 머리 글만 보고 「끝남」이라 하면 틀린 말이 된다.
-  const chipState = loading ? null : headChip({ progress: stripShown ? progress : null, state, unsure: stale, unfetched: unfetchedEmpty });
+  const chipState = loading ? null : headChip({ progress: stripShown ? progress : null, state, unsure: stale, unfetched: unfetchedEmpty,
+    planBlocked: planProgress?.blocked ?? 0, noReplies: replies === 0 });
   const awaitedHandle = chipState === 'waiting' && stripShown ? accounts[awaitedAccount(workItems) ?? '']?.handle : undefined;
   const place = [
     alsoChannel ? `# ${alsoChannel.name}` : alsoDm ? t('thread.alsoDmTarget') : null,
@@ -726,6 +727,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           onGo={exceptions.firstMessageId ? () => openWorkMessage(exceptions.firstMessageId!) : undefined}
           onDetail={() => setDetailOpen(true)}
           onPlan={() => side.select('plan')}
+          onBlocked={exceptions.blockedInPlan && side.canOpen.plan ? () => side.select('plan') : undefined}
         />
       )}
       {detailOpen && (

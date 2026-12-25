@@ -99,7 +99,7 @@ export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, 
  * 「확인할 것」 줄 — 사람이 볼 예외가 있을 때만 선다. 잘 도는 스레드에는 이 줄이 없다.
  * 종류는 색이 아니라 모양과 낱말로 가른다(점·자물쇠·✕·물음표, 막힘과 모름은 점선).
  */
-export function ThreadExceptions({ value, stale, planUndisposed, onGo, onDetail, onPlan }: {
+export function ThreadExceptions({ value, stale, planUndisposed, onGo, onDetail, onPlan, onBlocked }: {
   value: HeadExceptions;
   /** 하네스가 바뀌어 듣지 않는 모델 지정 수 — 「상세」에서 다시 고른다. */
   stale: number;
@@ -107,6 +107,8 @@ export function ThreadExceptions({ value, stale, planUndisposed, onGo, onDetail,
   onGo?: () => void;
   onDetail: () => void;
   onPlan: () => void;
+  /** 막힌 것이 계획 단계뿐일 때 「막힘 N」이 하는 일. 없으면 누를 수 없는 표지다. */
+  onBlocked?: () => void;
 }) {
   const t = useT();
   if (!value.asks && !value.permissions && !value.blocked && !value.unknown && !stale && !planUndisposed) return null;
@@ -124,7 +126,13 @@ export function ThreadExceptions({ value, stale, planUndisposed, onGo, onDetail,
           <LockGlyph />{t('thread.check.permissions', { n: value.permissions })}
         </span>
       )}
-      {value.blocked > 0 && (
+      {value.blocked > 0 && onBlocked && (
+        <button type="button" data-testid="thread-check-blocked" data-count={value.blocked} title={t('plan.button.open')} onClick={onBlocked}
+          className={`${box} rounded-row border border-dashed border-danger px-1.5 font-semibold text-danger hover:underline`}>
+          <CrossGlyph />{t('thread.check.blocked', { n: value.blocked })}
+        </button>
+      )}
+      {value.blocked > 0 && !onBlocked && (
         <span data-testid="thread-check-blocked" data-count={value.blocked} className={`${box} rounded-row border border-dashed border-danger px-1.5 font-semibold text-danger`}>
           <CrossGlyph />{t('thread.check.blocked', { n: value.blocked })}
         </span>

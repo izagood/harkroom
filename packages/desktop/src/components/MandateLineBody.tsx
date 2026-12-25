@@ -189,8 +189,6 @@ export function LineBox({ line, show, omitPr = false, warnings = [] }: { line: P
 }
 
 const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve'];
-const PRIMARY = 'rounded bg-accent px-2.5 py-1 text-body font-medium text-fg-on-strong';
-const SECONDARY = 'rounded border border-border bg-surface-raised px-2.5 py-1 text-body text-fg hover:bg-surface-hover';
 
 /**
  * 줄 상자와 버튼. `canChoose` 는 `AskCard` 가 정한다(내 차례이고 열려 있음).

@@ -44,6 +44,8 @@ describe('답글 예약', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '내일 볼 것' } });
     openLater();
     expect(screen.getByTestId('schedule-reply-target').textContent).toContain('배포 점검');
+    // 시각 칸에 포커스가 서야 Esc 가 창에 닿는다.
+    expect(document.activeElement).toBe(screen.getByLabelText('예약 시각'));
     expect(screen.getByRole('dialog').textContent).toContain('채널에 새 글로 올라가지 않는다');
     fireEvent.click(screen.getByRole('button', { name: '예약' }));
     await waitFor(() => expect(api.scheduleMessage).toHaveBeenCalledWith('c1', '내일 볼 것!', expect.any(String), 'r1'));
