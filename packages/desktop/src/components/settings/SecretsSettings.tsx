@@ -8,12 +8,12 @@ import { useLocale, useT } from '../../i18n/useT';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu, type MenuItem } from '../Menu';
 import { Button, Field, Segmented, SettingsPage, TextInput } from './primitives';
-import { ConnectorsSection } from './ConnectorsSection';
 import { SecretAgentPicker } from './SecretAgentPicker';
 import { Identity } from '../Identity';
 import { downloadSecretFile, RevealPanel, RevealToast, UnlockDialog, UnlockHeader, useRevealSupported, type Ticket, type UnlockState } from './SecretReveal';
 import { errorText } from '../../lib/errorText';
 import { lineOfSecret } from '../../lib/lineSecrets';
+import type { SectionId } from './sections';
 
 /**
  * 설정 › 나 › **비밀과 API** — 비밀 절(외부 API 권한 C안 P1, 스레드 07519d86 · designer v3 ①).
@@ -62,7 +62,7 @@ async function fileToBase64(f: File): Promise<string> {
   return btoa(bin);
 }
 
-export function SecretsSettings({ targetId, onOpenAgent }: { targetId?: string; onOpenAgent?: (agentId: string) => void } = {}) {
+export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targetId?: string; onOpenAgent?: (agentId: string) => void; onOpenSection?: (id: SectionId) => void } = {}) {
   const t = useT();
   const locale = useLocale();
   const me = useActiveStore((s) => s.me);
@@ -378,8 +378,13 @@ export function SecretsSettings({ targetId, onOpenAgent }: { targetId?: string; 
       )}
       {toast && <RevealToast text={toast} onDone={() => setToast(null)} />}
 
-      {/* API 연결(P4b, designer v3 ②) — 비밀을 가리키므로 같은 페이지, 비밀 절 아래(D1). */}
-      {typeof state === 'object' && <ConnectorsSection secrets={secrets} enabled={state.enabled} onChanged={load} />}
+      {/* API 연결은 「외부 도구」로 옮겼다(설정 10판). 여기 있던 것을 찾는 사람에게 갈 곳만 말한다. */}
+      {onOpenSection && (
+        <p className="mt-8 text-meta text-fg-muted" data-testid="connectors-moved">
+          {t('connectors.moved')}{' '}
+          <button type="button" className="font-medium text-fg underline" onClick={() => onOpenSection('integrations')}>{t('connectors.movedOpen')}</button>
+        </p>
+      )}
 
       {deleting && (
         <ConfirmDialog

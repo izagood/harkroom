@@ -7,7 +7,6 @@ import { WorkspaceSettings } from '../components/settings/WorkspaceSettings';
 import { GallerySettings } from '../components/settings/GallerySettings';
 import { AppearanceSettings } from '../components/settings/AppearanceSettings';
 import { CommunitySettings } from '../components/settings/CommunitySettings';
-import { HandleGroupsSettings } from '../components/settings/HandleGroupsSettings';
 import { InviteSettings } from '../components/settings/InviteSettings';
 import { DevicesSettings } from '../components/settings/DevicesSettings';
 import { IntegrationsSettings } from '../components/settings/IntegrationsSettings';
@@ -89,7 +88,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
                   {/* 워크스페이스 묶음에서 **아무것도 고칠 수 없으면** 읽기 전용이라고 머리에서 먼저 말한다
                       (UX ⑥b, designer). 페이지마다 이미 막고 있지만 들어가 보기 전에는 몰랐다.
                       판정은 `isAdmin` 하나가 아니라 **서버가 실제로 보는 능력**이다
-                      (`workspaceEditable`) — 멤버도 초대·집합·MCP 능력을 따로 받을 수 있어, `isAdmin`
+                      (`workspaceEditable`) — 멤버도 초대·그룹·외부 도구 능력을 따로 받을 수 있어, `isAdmin`
                       으로만 가르면 고칠 수 있는 사람에게 "읽기 전용" 이라고 거짓말한다.
                       화면 표시일 뿐이다 — 권한 경계는 서버의 requireAdmin·requireCap 이다.
                       **`me` 를 아직 모르면 붙이지 않는다**(designer) — 모를 때 붙이면 관리자에게도
@@ -141,13 +140,12 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
               onGoToThread={(channelId, rootId) => { onBack(); void getController().openThread(rootId, { channelId }); }}
             />
           )}
-          {section === 'integrations' && <IntegrationsSettings />}
-          {section === 'handle-groups' && <HandleGroupsSettings />}
-          {section === 'invite' && <InviteSettings />}
+          {section === 'integrations' && <IntegrationsSettings onOpenSection={setSection} />}
+          {section === 'invite' && <InviteSettings initialTab={start.section === 'invite' ? start.tab : undefined} />}
           {section === 'updates' && <UpdatesSettings />}
           {section === 'skills' && <SkillsSettings targetId={targetId} />}
           {section === 'automations' && <AutomationsSettings onOpenMessage={(messageId) => { onBack(); void getController().openMessage(messageId); }} />}
-          {section === 'secrets' && <SecretsSettings targetId={targetId} onOpenAgent={openAgent} />}
+          {section === 'secrets' && <SecretsSettings targetId={targetId} onOpenAgent={openAgent} onOpenSection={setSection} />}
           {section === 'gallery' && <GallerySettings />}
         </main>
       </div>

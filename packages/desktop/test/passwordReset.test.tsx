@@ -71,39 +71,41 @@ describe('누가 누구에게', () => {
     setServer('0.4.113');
     const { unmount } = render(<InviteSettings />);
     await waitFor(() => expect(screen.getByTestId('members-list')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     expect(screen.queryByTestId('reset-code-open-m1')).toBeNull();
     unmount();
     setServer('0.4.122');
     render(<InviteSettings />);
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     expect(await screen.findByTestId('reset-code-open-m1')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('member-toggle-o1'));
     expect(screen.queryByTestId('reset-code-open-o1')).toBeNull();
+    fireEvent.click(screen.getByTestId('member-toggle-a1'));
     expect(screen.queryByTestId('reset-code-open-a1')).toBeNull();
   });
 });
 
-describe('멤버와 초대의 로그인 ID(관리자만)', () => {
-  it('관리자·새 서버면 줄마다 로그인 ID 를 보인다', async () => {
+describe('멤버와 그룹의 로그인 ID(관리자만)', () => {
+  it('관리자·새 서버면 펼친 줄에 로그인 ID 를 보인다', async () => {
     const c = setup({ loginIds: vi.fn(async () => ({ m1: 'member-login-1' })) });
     useActiveStore.getState().set({ me: admin, accounts: { a1: admin, m1: member } });
     setServer('0.4.184');
     render(<InviteSettings />);
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     expect((await screen.findByTestId('member-login-id-m1')).textContent).toContain('member-login-1');
     expect(c.loginIds).toHaveBeenCalled();
   });
 
-  it('긴 로그인 ID 는 @handle 뒤에서 잘리고 title 로 전체를 보인다(designer s1·n1) — 사람이 늘면 다시 읽는다(n2)', async () => {
+  it('긴 로그인 ID 도 자르지 않고 줄을 바꿔 다 보인다 — 사람이 늘면 다시 읽는다(n2)', async () => {
     const long = 'l'.repeat(64);
     const c = setup({ loginIds: vi.fn(async () => ({ m1: long })) });
     useActiveStore.getState().set({ me: admin, accounts: { a1: admin, m1: member } });
     setServer('0.4.184');
     render(<InviteSettings />);
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     const value = await screen.findByTestId('member-login-id-value-m1');
-    expect(value.className).toContain('truncate');
-    expect(value.getAttribute('title')).toBe(long);
-    // 줄 끝 동작 칸이 아니라 @handle 뒤에 있다.
-    const row = screen.getByTestId('directory-row-m1');
-    const handle = within(row).getByText('@minji');
-    expect(handle.compareDocumentPosition(value) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(value.textContent).toBe(long);
+    expect(value.parentElement!.className).toContain('overflow-wrap:anywhere');
     const calls = c.loginIds.mock.calls.length;
     act(() => { useActiveStore.getState().set({ accounts: { a1: admin, m1: member, m2: member2 } }); });
     await waitFor(() => expect(c.loginIds.mock.calls.length).toBeGreaterThan(calls));
@@ -129,6 +131,7 @@ describe('멤버와 초대의 로그인 ID(관리자만)', () => {
     setServer('0.4.184');
     render(<InviteSettings />);
     await waitFor(() => expect(screen.getByTestId('members-list')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     expect(screen.queryByTestId('member-login-id-m1')).toBeNull();
   });
 });
@@ -196,6 +199,7 @@ describe('발급 창', () => {
     useActiveStore.getState().set({ me: owner, accounts: { o1: owner, m1: member } });
     setServer('0.4.122');
     render(<InviteSettings />);
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     return screen.findByRole('button', { name: 'minji의 비밀번호 재설정 코드' });
   });
 

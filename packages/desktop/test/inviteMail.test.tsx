@@ -50,8 +50,8 @@ describe('초대 메일 칸', () => {
   it('옛 서버(0.4.280 미만)에서는 지금 흐름만 — 목록·메일을 부르지 않는다', async () => {
     const c = fake();
     useAppStore.getState().set({ serverVersion: { version: '0.4.279', commit: null, startedAt: '' } });
-    render(<InviteSettings />);
-    expect(screen.getByRole('button', { name: '초대 토큰 발급' })).toBeTruthy();
+    render(<InviteSettings initialTab="invites" />);
+    expect(screen.getByRole('button', { name: '초대 코드 만들기' })).toBeTruthy();
     expect(screen.queryByTestId('invite-email-input')).toBeNull();
     expect(c.invites).not.toHaveBeenCalled();
     expect(c.inviteMailStatus).not.toHaveBeenCalled();
@@ -59,15 +59,15 @@ describe('초대 메일 칸', () => {
 
   it('메일이 꺼진 서버: 그 사실을 말하고 토큰 발급을 주 동작으로 보인다(c1)', async () => {
     fake({ mail: 'off' });
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     expect(await screen.findByTestId('invite-mail-off')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '초대 토큰 발급' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '초대 코드 만들기' })).toBeTruthy();
     expect(screen.queryByTestId('invite-email-input')).toBeNull();
   });
 
   it('쉼표로 칩을 만들고, 틀린 주소는 빨간 칩으로 남긴 채 맞는 주소에만 보낸다', async () => {
     const c = fake();
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     const input = await screen.findByTestId('invite-email-input');
     fireEvent.change(input, { target: { value: 'a@example.com, B@Example.com,nope ' } });
     expect(screen.getByTestId('invite-chip-a@example.com')).toBeTruthy();
@@ -86,7 +86,7 @@ describe('초대 메일 칸', () => {
 
   it('일부 실패: 실패한 주소만 칩으로 되돌리고, 성공한 사람에게 다시 보내지 않는다(c2)', async () => {
     const c = fake();
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     const input = await screen.findByTestId('invite-email-input');
     fireEvent.change(input, { target: { value: 'ok@example.com,bad@example.com,' } });
     await act(async () => { fireEvent.click(screen.getByTestId('invite-mail-send')); });
@@ -99,7 +99,7 @@ describe('초대 메일 칸', () => {
 
   it('메일이 실패한 초대는 곧바로 거두고, 서버가 준 토큰은 화면에 남기지 않는다(jaebin 카드 8e864edd)', async () => {
     const c = fake();
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     fireEvent.change(await screen.findByTestId('invite-email-input'), { target: { value: 'bad@example.com,' } });
     await act(async () => { fireEvent.click(screen.getByTestId('invite-mail-send')); });
     expect(c.revokeInvite).toHaveBeenCalledWith('x');
@@ -110,13 +110,13 @@ describe('초대 메일 칸', () => {
     expect(screen.queryByTestId('invite-mail-withdraw-failed')).toBeNull();
   });
 
-  it('거두기까지 실패하면 그 사실과 할 일([취소])을 말한다 — 토큰은 여전히 안 보인다', async () => {
+  it('거두기까지 실패하면 그 사실과 할 일([초대 취소])을 말한다 — 토큰은 여전히 안 보인다', async () => {
     const c = fake();
     c.revokeInvite.mockRejectedValueOnce(new ApiError(500, 'internal', 'boom'));
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     fireEvent.change(await screen.findByTestId('invite-email-input'), { target: { value: 'bad@example.com,' } });
     await act(async () => { fireEvent.click(screen.getByTestId('invite-mail-send')); });
-    expect((await screen.findByTestId('invite-mail-withdraw-failed')).textContent).toContain('[취소]');
+    expect((await screen.findByTestId('invite-mail-withdraw-failed')).textContent).toContain('[초대 취소]');
     // 하나도 거두지 못했으니 「거뒀다」 문장은 서지 않는다(designer s1).
     expect(screen.getByTestId('invite-mail-failed').textContent).not.toContain('거뒀다');
     expect(document.body.textContent).not.toContain('hrki_x');
@@ -130,7 +130,7 @@ describe('초대 메일 칸', () => {
       c.invites.mockResolvedValue([]);
       return { id: 'new2', expiresAt: '', mail: 'failed' as const, token: 'hrki_t2' } as never;
     });
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     await screen.findByTestId('invite-row-p1');
     fireEvent.change(screen.getByTestId('invite-email-input'), { target: { value: 'again@example.com,' } });
     await act(async () => { fireEvent.click(screen.getByTestId('invite-mail-send')); });
@@ -142,7 +142,7 @@ describe('초대 메일 칸', () => {
   it('줄의 [다시 보내기]가 메일에 실패하면 새 초대를 거두고 주소를 칩으로 돌린다', async () => {
     const c = fake({ invites: [row({ id: 'old', email: 'retry@example.com', mailStatus: 'failed', lastSentAt: '2026-10-01T00:00:00Z' })] });
     c.resendInvite.mockResolvedValueOnce({ id: 'new1', expiresAt: '', mail: 'failed' as const, token: 'hrki_secret' } as never);
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     const b = await screen.findByTestId('invite-resend-old');
     await act(async () => { fireEvent.click(b); });
     expect(c.revokeInvite).toHaveBeenCalledWith('new1');
@@ -152,7 +152,7 @@ describe('초대 메일 칸', () => {
 
   it('이미 초대 중인 주소는 「초대 중」 칩이고, 보내기가 다시 보내기가 된다', async () => {
     const c = fake({ invites: [row({ id: 'p1', email: 'again@example.com', mailStatus: 'sent', lastSentAt: '2026-10-01T00:00:00Z' })] });
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     await screen.findByTestId('invite-row-p1');
     fireEvent.change(screen.getByTestId('invite-email-input'), { target: { value: 'again@example.com,' } });
     expect(screen.getByTestId('invite-chip-again@example.com').textContent).toContain('초대 중');
@@ -164,7 +164,7 @@ describe('초대 메일 칸', () => {
   it('서버가 mail_disabled 로 거절하면 지금 흐름으로 물러난다', async () => {
     const c = fake();
     c.sendInvite.mockRejectedValueOnce(new ApiError(409, 'mail_disabled', 'off'));
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     fireEvent.change(await screen.findByTestId('invite-email-input'), { target: { value: 'x@example.com,' } });
     await act(async () => { fireEvent.click(screen.getByTestId('invite-mail-send')); });
     expect(await screen.findByTestId('invite-mail-off')).toBeTruthy();
@@ -179,15 +179,15 @@ describe('초대 메일 칸', () => {
       row({ id: 'fail', email: 'f@example.com', mailStatus: 'failed' }),
       row({ id: 'tok' }),
     ] });
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     await screen.findByTestId('invite-row-used');
     const ids = Array.from(document.querySelectorAll('[data-testid^="invite-row-"]')).map((e) => e.getAttribute('data-testid'));
     expect(ids).toEqual(['invite-row-fail', 'invite-row-exp', 'invite-row-sent', 'invite-row-tok', 'invite-row-used']);
-    expect(screen.getByTestId('invite-status-fail').textContent).toBe('보내지 못함');
+    expect(screen.getByTestId('invite-status-fail').textContent).toContain('보내지 못함');
     // 실패 줄 아랫줄은 실패 시각만 — 「보냄」·「남음」을 쓰지 않는다(designer s1).
     expect(screen.getByTestId('invite-row-fail').textContent).toContain('보내지 못함');
     expect(screen.getByTestId('invite-row-fail').textContent).not.toMatch(/보냄|남음/);
-    expect(screen.getByTestId('invite-status-used').textContent).toBe('가입함');
+    expect(screen.getByTestId('invite-status-used').textContent).toContain('가입함');
     expect(screen.getByTestId('invite-row-used').textContent).toContain('@newbie');
     expect(screen.getByTestId('invite-resend-exp').textContent).toBe('새로 보내기');
     // 토큰으로 낸 초대는 다시 보낼 수 없고 취소만 된다.
@@ -202,7 +202,7 @@ describe('초대 메일 칸', () => {
     const c = fake({ invites: [row({ id: 'old2', email: 'stuck@example.com', mailStatus: 'failed', lastSentAt: '2026-10-01T00:00:00Z' })] });
     c.resendInvite.mockResolvedValueOnce({ id: 'new3', expiresAt: '', mail: 'failed' as const } as never);
     c.revokeInvite.mockRejectedValueOnce(new ApiError(500, 'internal', 'boom'));
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     const b = await screen.findByTestId('invite-resend-old2');
     await act(async () => { fireEvent.click(b); });
     const msg = screen.getByTestId('invite-list').textContent ?? '';
@@ -212,7 +212,7 @@ describe('초대 메일 칸', () => {
 
   it('방금 보낸 초대는 1분 동안 다시 보내기가 잠긴다', async () => {
     fake({ invites: [row({ id: 'fresh', email: 'n@example.com', mailStatus: 'sent', lastSentAt: new Date().toISOString() })] });
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     const b = await screen.findByTestId('invite-resend-fresh') as HTMLButtonElement;
     expect(b.disabled).toBe(true);
     expect(b.title).toContain('1분');
@@ -220,7 +220,7 @@ describe('초대 메일 칸', () => {
 
   it('취소를 누르면 서버에 거두고 목록을 다시 읽는다', async () => {
     const c = fake({ invites: [row({ id: 'tok' })] });
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     const b = await screen.findByTestId('invite-revoke-tok');
     await act(async () => { fireEvent.click(b); });
     expect(c.revokeInvite).toHaveBeenCalledWith('tok');
@@ -231,8 +231,24 @@ describe('초대 메일 칸', () => {
     const c = fake();
     const me = baseAcc('u2', 'plain', 'human', false);
     useAppStore.getState().set({ me, accounts: { u2: me } });
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
     expect(screen.queryByTestId('invite-list')).toBeNull();
+    expect(c.invites).not.toHaveBeenCalled();
+  });
+
+  it('탭에 「확인 필요」 수를 달되, 초대 권한이 있을 때만 묻는다', async () => {
+    const invites = [row({ id: 'f', email: 'f@example.com', mailStatus: 'failed' }), row({ id: 'e', status: 'expired', email: 'e@example.com' }), row({ id: 'p' })];
+    const c = fake({ invites });
+    const { unmount } = render(<InviteSettings />);
+    expect(await screen.findByRole('radio', { name: /초대 · ! 확인 필요 2/ })).toBeTruthy();
+    // 받는 사람 주소는 초대 탭을 열기 전에는 화면에 없다.
+    expect(document.body.textContent).not.toContain('f@example.com');
+    unmount();
+    c.invites.mockClear();
+    const me = baseAcc('u2', 'plain', 'human', false);
+    useAppStore.getState().set({ me, accounts: { u2: me } });
+    render(<InviteSettings />);
+    expect(screen.getByRole('radio', { name: /초대/ }).textContent).not.toContain('!');
     expect(c.invites).not.toHaveBeenCalled();
   });
 });

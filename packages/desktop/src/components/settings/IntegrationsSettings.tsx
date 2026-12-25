@@ -1,77 +1,84 @@
+import { useCallback, useEffect, useState } from 'react';
 import { useActiveStore } from '../../state/communities';
-import { BANNER_TEXT_TONE, projectionBanner } from '../../lib/projectionBanner';
+import { getController } from '../../state/controller';
+import type { SecretView } from '../../lib/api';
+import { projectionBanner } from '../../lib/projectionBanner';
 import { useAgo, useT } from '../../i18n/useT';
-import { ReadonlyRow, SettingsGroup, SettingsPage } from './primitives';
+import { SettingsPage } from './primitives';
+import { LoadError, Mark, SettingBox, SettingRow, Skeleton } from './rows';
+import { ConnectorsSection } from './ConnectorsSection';
 import { ProjectionUrl } from './ProjectionUrl';
 import { McpServersSection } from './McpServersSettings';
+import type { SectionId } from './sections';
 
 /**
- * 설정 › 워크스페이스 › **연동**(UX ⑥b-4). 워크스페이스가 바깥 도구와 잇는 두 가지를 한 페이지에 둔다:
+ * 설정 › 커뮤니티 › **외부 도구**(설정 10판). 에이전트가 바깥을 쓰게 하는 세 가지를 한 장에 둔다:
  *
- * 1. **avcs 투영** — 전에는 이 기기 묶음의 `Connection` 에 있었다. 투영 띠(`ProjectionBanner`)와
- *    Collab 의 [avcs 연결 설정 열기] 가 이 페이지를 지목한다(②의 두 버튼 목적지).
- * 2. **MCP 서버** — 전에는 따로 한 페이지(`mcp-servers`)였다.
+ * 1. **도구(MCP)** — 이름은 커뮤니티가, 주소와 로그인은 기기가 갖는다.
+ * 2. **API 연결** — 「비밀과 API」에서 옮겨 왔다. 키는 여전히 거기 있고, 여기서는 고르기만 한다.
+ * 3. **변경 제안 연결(avcs)** — 관리자만. 투영 띠(`ProjectionBanner`)의 [설정 열기] 가 이 페이지를 지목한다.
  *
- * 둘 다 "모든 멤버에게 걸리는 바깥 연결" 이라 같은 묶음·같은 페이지다.
+ * 누가 무엇을 하는지는 절마다 서버가 정한다: 도구 이름은 `agent.privileged`, API 연결은 **만든 사람**(지우기는
+ * 관리자도), avcs 주소는 `requireAdmin`.
  */
+
 /**
- * 투영이 지금 어떤 사정인가를 **이 화면에서** 말한다(`Connection` 에서 옮겨 왔다 — UX ⑥b-4).
+ * 투영이 지금 어떤 사정인가. 사정을 가르는 것은 `projectionBanner()` 한 벌이다 — 이 칸은 세 번째 판정자가 아니라
+ * 세 번째 독자다. `null` 은 "정상" 이고, 그때만 이 칸이 자기 말을 쓴다.
  *
- * ## 왜 여기인가
- *
- * 화면 위쪽 띠(`ProjectionBanner`)가 고장을 말하면서 `설정 열기` 를 내민다. 그 문 뒤에
- * 투영에 대한 말이 한 마디도 없으면 문은 열리지만 **아무 일도 없는 항목**이 된다
- * (`docs/design.md` §4). 실제로 그랬다(실측 2026-09-07): 띠를 눌러 들어온 설정 화면에
- * 투영이라는 낱말이 없었다.
- *
- * **연동** 이 그 방인 이유: 투영은 서버가 avcs 를 향해 돌리는 것이고, 모든 멤버의 Collab 이 그것을
- * 읽는다 — 이 기기 하나의 설정(`Connection`)이 아니라 워크스페이스 전체의 것이다(UX ⑥b-4,
- * designer 사양 ⑥ "연동(avcs 투영 · MCP 서버)").
- *
- * ## 판정은 다시 하지 않는다
- *
- * 사정을 가르는 것은 `projectionBanner()` 한 벌이다(그 파일의 주석: 두 자리가 각자
- * 판정하면 반드시 갈라진다). 이 행은 **세 번째 판정자가 아니라 세 번째 독자**다.
- * `null` 은 "정상" 이라는 뜻이고, 그때만 이 행이 자기 문장을 쓴다 — 정상과 고장이 같은
- * 말이면 이 행은 아무것도 알려 주지 않는다.
+ * 관리자가 아니면 주소 칸은 없지만, **고장이 났을 때의 까닭은 보인다**: 화면 위쪽 띠가 멤버에게도 이 페이지를
+ * 열어 주므로, 여기 한 마디도 없으면 열린 문 뒤가 빈다.
  */
-function ProjectionRow() {
+function AvcsBox() {
+  const t = useT();
+  const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
   const status = useActiveStore((s) => s.projectionStatus);
   const error = useActiveStore((s) => s.projectionStatusError);
-  const t = useT();
   const banner = projectionBanner({ status, error, ago: useAgo(), t });
-
-  // 정상이다. 서버가 저장소 이름을 주지 않으므로 돌고 있다는 것만 말한다.
-  //
-  // **꺼짐은 상태 한 마디다**(designer ②-a). 설명("Collab 이 비어 있다")은 띠와 Collab 카드가
-  // 이미 한다 — 이 줄까지 그 문장을 주황으로 되풀이하면, 바로 아래 주소 칸의 상태 줄과 같은
-  // 말을 두 번 한다. 고칠 곳은 이 줄 아래 칸이므로 이 줄은 회색 "꺼짐" 이면 된다.
-  const value = banner === null
-    ? <span data-testid="projection-row">{t('connection.projectionRunning')}</span>
-    : banner.testid === 'projection-unconfigured'
-      ? <span data-testid="projection-row" className="text-fg-muted">{t('projection.row.off')}</span>
-      : (
-      <span data-testid="projection-row" className={BANNER_TEXT_TONE[banner.tone]}>
-        {banner.text}
-        {/* 원문은 길 수 있다. 잘라 보여 주되 `title` 로 전문을 남긴다 — 띠와 같은 규칙. */}
-        {banner.detail && <span className="ml-2 opacity-80" title={banner.detail}>{banner.detail}</span>}
-      </span>
-    );
-
-  return <ReadonlyRow label={t('connection.projection')} value={value} />;
+  if (!isAdmin && (banner === null || !banner.strip)) return null;
+  const off = banner?.testid === 'projection-unconfigured';
+  return (
+    <SettingBox title={t('integrations.projection')}>
+      <SettingRow
+        label={t('connection.projection')}
+        note={banner && !off ? (
+          <span>{banner.text}{banner.detail && <span className="ml-1 [overflow-wrap:anywhere]">{banner.detail}</span>}</span>
+        ) : t('connection.projectionNote')}
+      >
+        <span data-testid="projection-row">
+          {banner === null ? <Mark kind="ok">{t('connection.projectionRunning')}</Mark>
+            : off ? <span className="text-meta text-fg-muted"><span aria-hidden>– </span>{t('projection.row.off')}</span>
+              : <Mark kind="attention">{t('projection.row.trouble')}</Mark>}
+        </span>
+      </SettingRow>
+      {isAdmin ? <ProjectionUrl /> : <p className="px-3.5 py-3 text-meta text-fg-muted">{t('projection.adminOnly')}</p>}
+    </SettingBox>
+  );
 }
 
-export function IntegrationsSettings() {
+/**
+ * API 연결 절은 **키로 고를 내 비밀 목록**이 있어야 선다 — 이름을 모르면 어느 키인지 말할 수 없다. 못 읽었으면
+ * 빈 절 대신 그 사실과 [다시 시도] 를 세운다.
+ */
+function Connectors({ onOpenSection }: { onOpenSection?: (id: SectionId) => void }) {
+  const t = useT();
+  const [state, setState] = useState<{ enabled: boolean; secrets: SecretView[] } | 'loading' | 'error'>('loading');
+  const load = useCallback(async () => {
+    try { setState(await getController().listSecrets()); } catch { setState('error'); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  if (state === 'loading') return <Skeleton label={t('secrets.loading')} rows={2} />;
+  if (state === 'error') return <LoadError title={t('connectors.listFailed')} note={t('connectors.listFailedNote')} onRetry={() => { setState('loading'); void load(); }} />;
+  return <ConnectorsSection secrets={state.secrets} enabled={state.enabled} onChanged={load} onOpenSecrets={onOpenSection && (() => onOpenSection('secrets'))} />;
+}
+
+export function IntegrationsSettings({ onOpenSection }: { onOpenSection?: (id: SectionId) => void } = {}) {
   const t = useT();
   return (
-    <SettingsPage section="integrations" description={t('settings.desc.integrations')}>
-      <SettingsGroup title={t('integrations.projection')}>
-        {/* #488 A3-a 후속: 투영 띠의 `설정 열기` 가 지목하는 자리다. */}
-        <ProjectionRow />
-        {/* 무엇을 바라볼 것인가. admin 이 아니면 이 조각이 스스로 null 을 그린다. */}
-        <ProjectionUrl />
-      </SettingsGroup>
+    <SettingsPage section="integrations" description={t('settings.desc.integrations')} layout="page">
       <McpServersSection />
+      <Connectors onOpenSection={onOpenSection} />
+      <AvcsBox />
     </SettingsPage>
   );
 }

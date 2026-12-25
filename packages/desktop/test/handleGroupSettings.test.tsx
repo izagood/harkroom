@@ -3,15 +3,15 @@ import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/re
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
-import { HandleGroupsSettings } from '../src/components/settings/HandleGroupsSettings';
+import { HandleGroupsPanel } from '../src/components/settings/HandleGroupsSettings';
 import { Composer } from '../src/components/Composer';
 import { acc, grp, fakeApi, fakeWsFactory } from './helpers/fakeApi';
 
 /**
- * 핸들 집합 설정 화면(#285).
+ * 그룹 탭(#285).
  *
  * 목록은 **스토어**에서 온다 — `GET /handle-groups` 는 admin 전용이라 비-admin 이
- * 읽기 전용 목록을 보려면 그 길밖에 없다(`HandleGroupsSettings` 의 주석). 그래서 이
+ * 읽기 전용 목록을 보려면 그 길밖에 없다(`HandleGroupsPanel` 의 주석). 그래서 이
  * 파일의 준비는 `set({ groups })` 이고, 화면이 목록 조회를 부르지 않는 것도 단언한다.
  */
 const seed = (isAdmin: boolean) => {
@@ -46,21 +46,23 @@ function mount(overrides: Partial<Parameters<typeof fakeApi>[0]> = {}) {
     ...overrides,
   });
   setController(new Controller(api, fakeWsFactory().makeWs));
-  render(<HandleGroupsSettings />);
+  render(<HandleGroupsPanel />);
   return api as ReturnType<typeof fakeApi> & Record<string, ReturnType<typeof vi.fn>>;
 }
 
 const openGroup = async () => {
-  fireEvent.click(screen.getByTestId('group-row-oncall'));
-  await waitFor(() => expect(screen.getByRole('heading', { name: '@oncall' })).toBeTruthy());
+  fireEvent.click(screen.getByTestId('group-toggle-oncall'));
+  await screen.findByTestId('group-members');
 };
+const openMenu = () => fireEvent.click(screen.getByTestId('group-more-oncall'));
 
-describe('핸들 집합 설정 화면 (#285)', () => {
+describe('그룹 탭 (#285)', () => {
   it('1. 만들기가 생성 라우트를 부르고 목록(스토어)에 반영된다', async () => {
     const api = mount();
 
-    fireEvent.change(screen.getByLabelText('집합 핸들'), { target: { value: 'release' } });
-    fireEvent.change(screen.getByLabelText('집합 표시 이름'), { target: { value: 'Release' } });
+    fireEvent.click(screen.getByRole('button', { name: '+ 새 그룹' }));
+    fireEvent.change(screen.getByLabelText('부르는 이름'), { target: { value: 'release' } });
+    fireEvent.change(screen.getByLabelText('표시 이름'), { target: { value: 'Release' } });
     fireEvent.click(screen.getByText('만들기'));
 
     await waitFor(() => expect(api.createHandleGroup).toHaveBeenCalledWith({
@@ -78,6 +80,9 @@ describe('핸들 집합 설정 화면 (#285)', () => {
     await openGroup();
 
     fireEvent.change(screen.getByLabelText('구성원 추가'), { target: { value: 'u1' } });
+    // 고르는 것만으로는 더하지 않는다.
+    expect(api.addHandleGroupMembers).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '추가' }));
     await waitFor(() => expect(api.addHandleGroupMembers).toHaveBeenCalledWith('g1', ['u1']));
     // 수는 추측(±1)이 아니라 라우트가 준 명단의 길이다.
     await waitFor(() => expect(useAppStore.getState().groups[0]!.memberCount).toBe(2));
@@ -98,13 +103,12 @@ describe('핸들 집합 설정 화면 (#285)', () => {
 
   it('1c. 삭제는 한 번 더 물은 뒤에 라우트를 부르고 목록에서 사라진다', async () => {
     const api = mount();
-    await openGroup();
-
-    fireEvent.click(screen.getByText('집합 삭제'));
+    openMenu();
+    fireEvent.click(screen.getByText('그룹 지우기…'));
     // 첫 누름은 확인 단계일 뿐이다 — 여기서 라우트가 가면 확인이 확인이 아니다.
     expect(api.deleteHandleGroup).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByText('정말 지운다'));
+    fireEvent.click(screen.getByRole('button', { name: '그룹 지우기' }));
     await waitFor(() => expect(api.deleteHandleGroup).toHaveBeenCalledWith('g1'));
     await waitFor(() => expect(useAppStore.getState().groups).toHaveLength(0));
   });
@@ -118,10 +122,9 @@ describe('핸들 집합 설정 화면 (#285)', () => {
     expect(screen.getByText('On-call')).toBeTruthy();
 
     // 편집 수단은 **없다.** 비활성 버튼으로 두면 눌러 보고 나서야 알게 된다.
-    expect(screen.queryByLabelText('집합 핸들')).toBeNull();
-    expect(screen.queryByText('만들기')).toBeNull();
-    expect(screen.queryByText('집합 삭제')).toBeNull();
-    expect(screen.queryByText('이름 바꾸기')).toBeNull();
+    expect(screen.queryByLabelText('부르는 이름')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByText(/구성원 명단은 관리자만 본다/)).toBeTruthy();
     expect(screen.queryByLabelText('구성원 추가')).toBeNull();
 
     // 구성원 명단 라우트도 admin 전용이다 — 부르면 403 이 사유로 화면에 뜬다.
@@ -135,8 +138,7 @@ describe('핸들 집합 설정 화면 (#285)', () => {
       updateHandleGroup: vi.fn(async (_id: string, patch: { displayName: string }) =>
         grp('g1', 'oncall', patch.displayName, 1)),
     });
-    await openGroup();
-
+    openMenu();
     fireEvent.click(screen.getByText('이름 바꾸기'));
     fireEvent.change(screen.getByLabelText('새 표시 이름'), { target: { value: 'Pager duty' } });
     fireEvent.click(screen.getByText('저장'));
@@ -157,10 +159,10 @@ describe('핸들 집합 설정 화면 (#285)', () => {
   it('명단을 못 받으면 사유가 보이고 상세는 열리지 않는다 — "없다"와 "못 읽었다"는 다르다', async () => {
     mount({ getHandleGroup: vi.fn(async () => { throw new Error('nope'); }) });
 
-    fireEvent.click(screen.getByTestId('group-row-oncall'));
+    fireEvent.click(screen.getByTestId('group-toggle-oncall'));
 
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('nope'));
     // 구성원 0 명으로 열리면 "명단이 비었다"로 읽힌다.
-    expect(screen.queryByText('구성원 (0)')).toBeNull();
+    expect(screen.queryByTestId('group-members')).toBeNull();
   });
 });

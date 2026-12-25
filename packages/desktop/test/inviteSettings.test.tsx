@@ -34,27 +34,51 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 
+/** 첫 탭의 이름 — 고른 탭 앞에 붙는 ✓ 는 뺀다. */
+const peopleTab = () => screen.getAllByRole('radio')[0]!.textContent!.replace('✓', '').trim();
+
 describe('InviteSettings', () => {
-  it('초대 발급은 admin 에게만 열린다 — 일반 사용자에게는 초대 묶음만 닫히고 멤버 목록은 보인다', () => {
-    fakeController();
+  it('초대 권한이 없으면 까닭만 말한다 — 만들기도, 보낸 초대 조회도 없다. 멤버 목록은 그대로 보인다', () => {
+    const c = { ...fakeController(), invites: vi.fn(async () => []), inviteMailStatus: vi.fn(async () => 'on') };
+    setController(c as unknown as Controller);
     const me = acc('u1', 'user', false);
-    useAppStore.getState().set({ me, accounts: { u1: me } });
+    useAppStore.getState().set({ me, accounts: { u1: me }, serverVersion: { version: '0.5.600', commit: null, startedAt: '' } });
     render(<InviteSettings />);
-    // **`관리자` 가 `admin` 으로 바뀌었다** — 이 저장소는 그 값을 옮기지 않는다
-    // (`agents` 영역 머리말의 고유어 규율). 재는 것은 낱말이 아니라 **admin 이 아닌
-    // 사람에게 초대가 닫혀 있다고 말하는가** 이므로, 그 사실을 그대로 잰다.
-    expect(screen.getByText(/초대 권한이 있는 사람만 발급할 수 있다/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /초대 토큰 발급/ })).toBeNull();
     // UX ⑥b-5: 전에는 페이지 전체가 닫혔다. 목록은 `GET /accounts`(모두에게 열림)의 것이라 닫을 이유가 없다.
     expect(screen.getByTestId('members-list').textContent).toContain('@user');
+    fireEvent.click(screen.getByRole('radio', { name: /초대/ }));
+    expect(screen.getByText(/「사람 초대」 권한을 받은 사람만 한다/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /초대 코드/ })).toBeNull();
+    expect(c.invites).not.toHaveBeenCalled();
+    expect(c.inviteMailStatus).not.toHaveBeenCalled();
   });
 
-  it('admin 이 아니어도 member.invite 능력이 있으면 발급 버튼이 선다 — 서버 판정과 같다', () => {
+  it('손님에게는 초대할 수 없다고 말한다', () => {
+    fakeController();
+    const me = { ...acc('u1', 'user', false), role: 'guest' as const };
+    useAppStore.getState().set({ me, accounts: { u1: me } });
+    render(<InviteSettings initialTab="invites" />);
+    expect(screen.getByTestId('members-invite').textContent).toContain('손님은 초대할 수 없다');
+    expect(screen.queryByRole('button', { name: /초대 코드/ })).toBeNull();
+  });
+
+  it('admin 이 아니어도 member.invite 능력이 있으면 만들기 단추가 선다 — 서버 판정과 같다', () => {
     fakeController();
     const me = { ...acc('u1', 'user', false), capabilities: ['member.invite' as const] };
     useAppStore.getState().set({ me, accounts: { u1: me } });
-    render(<InviteSettings />);
-    expect(screen.getByRole('button', { name: /초대 토큰 발급/ })).toBeTruthy();
+    render(<InviteSettings initialTab="invites" />);
+    expect(screen.getByRole('button', { name: '초대 코드 만들기' })).toBeTruthy();
+  });
+
+  it('탭을 옮기면 만든 초대 코드가 화면에서 사라지고, 돌아와도 다시 보이지 않는다', async () => {
+    fakeController('hrki_once');
+    render(<InviteSettings initialTab="invites" />);
+    fireEvent.click(screen.getByRole('button', { name: '초대 코드 만들기' }));
+    expect(await screen.findByText('hrki_once')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: /그룹/ }));
+    expect(document.body.textContent).not.toContain('hrki_once');
+    fireEvent.click(screen.getByRole('radio', { name: /초대/ }));
+    expect(document.body.textContent).not.toContain('hrki_once');
   });
 
   it('멤버 목록은 사람만 이름순으로 싣는다 — 에이전트는 에이전트 › 목록의 것이다', async () => {
@@ -72,7 +96,7 @@ describe('InviteSettings', () => {
     const list = screen.getByTestId('members-list');
     const rows = [...list.querySelectorAll('[data-testid^="directory-row-"]')].map((el) => el.getAttribute('data-testid'));
     expect(rows).toEqual(['directory-row-u2', 'directory-row-u1']);
-    expect(screen.getByText('멤버 (2)')).toBeTruthy();
+    expect(screen.getByRole('radio', { name: /멤버 2/ })).toBeTruthy();
     // 열 때 한 번 새로 받는다 — 스로틀에 걸리면 묻지도 않고 끝나므로 force 다(Directory 와 같다).
     await waitFor(() => expect(c.refreshAccounts).toHaveBeenCalledWith({ force: true }));
   });
@@ -82,11 +106,10 @@ describe('InviteSettings', () => {
     const c = { createInvite: vi.fn(async () => 't'), refreshAccounts: vi.fn(() => new Promise<void>((r) => { resolve = r; })) };
     setController(c as unknown as Controller);
     render(<InviteSettings />);
-    expect(screen.getByText('멤버')).toBeTruthy();
-    expect(screen.queryByText('멤버 (0)')).toBeNull();
-    resolve();
+    expect(peopleTab()).toBe('멤버');
+        resolve();
     // 다 받은 뒤에도 비었으면 그때는 0 이 사실이다.
-    expect(await screen.findByText('멤버 (0)')).toBeTruthy();
+    await waitFor(() => expect(peopleTab()).toBe('멤버 0'));
   });
 
   it('조회가 실패하고 목록이 비었으면 제목에 숫자를 달지 않는다', async () => {
@@ -94,9 +117,8 @@ describe('InviteSettings', () => {
     setController(c as unknown as Controller);
     render(<InviteSettings />);
     await screen.findByRole('alert');
-    expect(screen.getByText('멤버')).toBeTruthy();
-    expect(screen.queryByText('멤버 (0)')).toBeNull();
-  });
+    expect(peopleTab()).toBe('멤버');
+      });
 
   it('멤버 줄에는 종류 칩(HUMAN)을 달지 않는다 — 사람만 싣는 목록이다', () => {
     fakeController();
@@ -124,9 +146,9 @@ describe('InviteSettings', () => {
 
   it('admin이 초대 버튼을 누르면 createInvite가 호출되고 토큰이 화면에 보인다', async () => {
     const c = fakeController('muri_abc123');
-    render(<InviteSettings />);
+    render(<InviteSettings initialTab="invites" />);
 
-    fireEvent.click(screen.getByRole('button', { name: '초대 토큰 발급' }));
+    fireEvent.click(screen.getByRole('button', { name: '초대 코드 만들기' }));
 
     // **토큰 렌더까지 `waitFor` 안에서 기다린다.** 호출만 기다린 뒤 화면을 동기로 단언하면
     // 느린 러너에서 튄다 — 호출은 이미 됐지만 프로미스 해소 뒤의 리렌더가 아직 안 왔다.
@@ -143,8 +165,8 @@ describe('InviteSettings', () => {
     };
     setController(c as unknown as Controller);
 
-    render(<InviteSettings />);
-    fireEvent.click(screen.getByRole('button', { name: '초대 토큰 발급' }));
+    render(<InviteSettings initialTab="invites" />);
+    fireEvent.click(screen.getByRole('button', { name: '초대 코드 만들기' }));
 
     // 위와 같은 이유로 오류 문구도 `waitFor` 안에서 기다린다.
     await waitFor(() => {
@@ -160,11 +182,11 @@ describe('InviteSettings', () => {
     const c = { createInvite: vi.fn(async () => `muri_${++n}`), refreshAccounts: vi.fn(async () => {}) };
     setController(c as unknown as Controller);
 
-    render(<InviteSettings />);
-    fireEvent.click(screen.getByRole('button', { name: /초대 토큰 발급/ }));
+    render(<InviteSettings initialTab="invites" />);
+    fireEvent.click(screen.getByRole('button', { name: /초대 코드 만들기/ }));
     await waitFor(() => expect(screen.getByText('muri_1')).toBeTruthy());
 
-    const again = screen.getByRole('button', { name: /새 토큰 발급/ });
+    const again = screen.getByRole('button', { name: /새 초대 코드 만들기/ });
     expect((again as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(again);
 

@@ -42,7 +42,8 @@ export function SettingRow({ label, note, lead, children, below, testId, labelId
 }
 
 /** 켜고 끄는 줄. 글을 눌러도 켜지고, 설명은 스위치에 이어 읽힌다. */
-export function SwitchRow({ label, suffix, note, describedBy = [], checked, disabled, onChange }: {
+export function SwitchRow({ label, suffix, note, describedBy = [], checked, disabled, onChange, testId }: {
+  testId?: string;
   label: string;
   /** 이름 뒤에 흐리게 붙는 말(「(Ludicrous)」). 접근성 이름에는 넣지 않는다. */
   suffix?: string;
@@ -55,7 +56,7 @@ export function SwitchRow({ label, suffix, note, describedBy = [], checked, disa
         <span className="block font-medium text-fg">{label}{suffix && <span className="font-normal text-fg-muted"> {suffix}</span>}</span>
         <span id={noteId} className="block text-meta text-fg-muted">{note}</span>
       </span>
-      <Switch ariaLabel={label} ariaDescribedBy={[noteId, ...describedBy].join(' ')} checked={checked} disabled={disabled} onChange={onChange} />
+      <Switch testId={testId} ariaLabel={label} ariaDescribedBy={[noteId, ...describedBy].join(' ')} checked={checked} disabled={disabled} onChange={onChange} />
     </label>
   );
 }
@@ -169,5 +170,15 @@ export function ConfirmBand({ children, actions, testId, label }: { children: Re
       <div className="min-w-0 flex-[1_1_260px] break-keep text-fg">{children}</div>
       {actions}
     </div>
+  );
+}
+
+/** 줄을 펼치는 ▸. 펼친 칸의 id 를 `controls` 로 잇는다. */
+export function Chevron({ open, label, onToggle, controls, testId }: { open: boolean; label: string; onToggle(): void; controls?: string; testId?: string }) {
+  return (
+    <button type="button" data-testid={testId} aria-expanded={open} aria-controls={open ? controls : undefined} aria-label={label}
+      className="size-6 shrink-0 rounded-row text-fg-muted hover:bg-surface-hover" onClick={onToggle}>
+      <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+    </button>
   );
 }

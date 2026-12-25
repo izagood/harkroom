@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { compareRelease, type InviteView } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useLocale, useT } from '../../i18n/useT';
 import { ApiError } from '../../lib/api';
 import { errorText } from '../../lib/errorText';
-import { SettingsGroup } from './primitives';
+import { useActiveStore } from '../../state/communities';
+import { copyText, type CopyOutcome } from '../../lib/clipboard';
+import { Button } from './primitives';
+import { LoadError, Mark, SettingBox, SettingRow, Skeleton } from './rows';
 
 /**
  * 초대 메일·보낸 초대 목록이 다 든 서버 판(#1612 목록·취소 0.4.276, #1614 메일 0.4.278, #1620 재발송 보강 0.4.280).
@@ -36,28 +39,48 @@ function rowKind(i: InviteView): RowKind {
 }
 
 const KIND_ORDER: Record<RowKind, number> = { sending: 0, failed: 1, expired: 2, sent: 3, pending: 4, used: 5 };
-const KIND_CLASS: Record<RowKind, string> = {
-  sending: 'bg-warning-surface text-warning',
-  sent: 'bg-surface-raised text-link',
-  pending: 'bg-surface-raised text-fg-muted',
-  used: 'bg-success-surface text-success',
-  failed: 'bg-danger-surface text-danger',
-  expired: 'bg-surface-raised text-fg-subtle',
-};
+const ROW_BTN = 'rounded-row border border-border bg-surface-raised px-2.5 py-1 font-medium text-fg hover:bg-surface-hover disabled:opacity-50';
 const isTodo = (k: RowKind) => k === 'failed' || k === 'expired';
+
+/** 목록에 싣는 초대 — 취소된 것과 오래전에 가입한 것은 뺀다. 탭의 「확인 필요」 수도 이것으로 센다. */
+function listed(invites: InviteView[], now: number): { invite: InviteView; kind: RowKind }[] {
+  return invites
+    .filter((i) => i.status !== 'revoked')
+    .filter((i) => i.status !== 'used' || now - Date.parse(i.createdAt) < USED_KEEP_MS)
+    .map((i) => ({ invite: i, kind: rowKind(i) }));
+}
+const todoCount = (invites: InviteView[]): number => listed(invites, Date.now()).filter((r) => isTodo(r.kind)).length;
+
+/**
+ * 「초대」 탭에 붙는 「확인 필요」 수. **초대 권한이 있을 때만 묻는다** — 목록에는 받는 사람 주소가 있고, 권한이 없으면
+ * 서버도 거절한다. 못 읽으면 0 이다(탭 표시 하나가 빠질 뿐, 실패는 초대 탭이 말한다).
+ */
+export function useInviteTodo(on: boolean): [number, (n: number) => void] {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (!on) { setN(0); return; }
+    let alive = true;
+    void Promise.resolve().then(() => getController().invites()).then((rows) => { if (alive) setN(todoCount(rows)); }, () => undefined);
+    return () => { alive = false; };
+  }, [on]);
+  return [n, setN];
+}
 
 /**
  * 토큰을 화면에 한 번 보여 주는 지금 흐름. 메일이 꺼진 서버·옛 서버에서는 이것이 주 동작이고, 메일이 켜진 서버에서는
- * 「메일 없이 토큰만 발급」 아래로 접힌다(시안 1). `primary` 가 아니면 버튼을 낮춘다.
+ * 「메일 없이 초대 코드만 만들기」 단추 하나로 선다. `primary` 가 아니면 버튼을 낮춘다.
  */
 export function TokenInvite({ primary, onMinted }: { primary: boolean; onMinted?: () => void }) {
   const t = useT();
   const [token, setToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState<CopyOutcome | null>(null);
+  const code = useRef<HTMLElement>(null);
 
   const createInvite = async () => {
     setError(null);
+    setCopied(null);
     setToken(null);
     setBusy(true);
     try {
@@ -74,38 +97,24 @@ export function TokenInvite({ primary, onMinted }: { primary: boolean; onMinted?
   return (
     <>
       {token && (
-        <div className="mb-4 rounded-row border border-warning-border bg-warning-surface p-3">
-          {/* 크기를 안 적어 본문단 13px 을 물려받는다 — "지금 안 적으면 다시 못 본다"는
-              **놓치면 되돌릴 수 없는** 문장이다. 아래 토큰 자체는 등폭 11px 이라 이 경고와
-              값이 두 단으로 갈린다. */}
-          <div className="font-semibold text-warning">
-            {t('invite.tokenWarning')}
-          </div>
-          <code className="mt-1 block break-all rounded-row bg-surface-raised p-2 text-meta">{token}</code>
-          <div className="mt-2 text-meta text-warning">
-            {t('invite.tokenNextStep')}
+        <div className="mb-3 rounded-card border border-border-strong bg-surface-raised px-3.5 py-3" data-testid="invite-code">
+          <div className="font-semibold text-fg">{t('invite.tokenWarning')}</div>
+          <code ref={code} className="mt-1 block break-all rounded-row bg-surface-sunken p-2 text-fg">{token}</code>
+          <p className="mt-2 break-keep text-meta text-fg-muted">{t('invite.tokenNextStep')}</p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button variant="solid" onClick={() => { void copyText(token, code.current).then(setCopied); }}>{t('invite.code.copy')}</Button>
+            <Button onClick={() => { setToken(null); setCopied(null); }}>{t('invite.code.close')}</Button>
+            {copied && <span role="status" className="text-meta text-fg-muted">{t(copied === 'copied' ? 'invite.code.copied' : copied === 'selected' ? 'invite.code.selected' : 'invite.code.copyFailed')}</span>}
           </div>
         </div>
       )}
-
-      {error && (
-        <div className="mb-4 rounded-row border border-danger-border bg-danger-surface p-3">
-          <p className="text-meta text-danger">{error}</p>
-        </div>
-      )}
-
-      <button
-        className={primary
-          ? 'rounded-row bg-accent px-4 py-2 font-medium text-fg-on-strong disabled:opacity-50'
-          : 'rounded-row border border-border-strong px-3 py-1 text-fg disabled:opacity-50'}
-        // 토큰이 하나 나왔다고 버튼을 잠그지 않는다 — 초대는 여러 사람에게 하는 일이고,
-        // 토큰은 한 번 쓰면 소진되므로 두 번째 사람에게는 새 토큰이 필요하다. 다시 누르면
-        // 앞 토큰은 화면에서 사라지므로(다시 볼 수 없다) 그 사실을 라벨로 알린다.
-        disabled={busy}
-        onClick={() => void createInvite()}
-      >
-        {busy ? t('invite.busy') : token ? t('invite.createAgain') : t('invite.create')}
-      </button>
+      {error && <p role="alert" className="mb-3 text-meta text-danger">{error}</p>}
+      {/* 코드가 하나 나왔다고 버튼을 잠그지 않는다 — 초대는 여러 사람에게 하는 일이고, 코드는 한 번 쓰면
+          소진되므로 두 번째 사람에게는 새 코드가 필요하다. 다시 누르면 앞 코드는 화면에서 사라지므로
+          (다시 볼 수 없다) 그 사실을 라벨로 알린다. */}
+      <Button variant={primary ? 'solid' : 'secondary'} disabled={busy} onClick={() => void createInvite()}>
+        {busy ? t('invite.busy') : token ? t('invite.createAgain') : primary ? t('invite.create') : t('invite.mail.tokenOnly')}
+      </Button>
     </>
   );
 }
@@ -113,10 +122,11 @@ export function TokenInvite({ primary, onMinted }: { primary: boolean; onMinted?
 /**
  * 초대 칸(서버 0.4.280~). 메일이 켜진 서버면 이메일 칩 입력 + [초대 메일 보내기], 토큰 발급은 접어 남긴다.
  * 꺼진 서버면 그 사실을 말하고 지금 흐름을 그대로 보인다. 어느 쪽이든 「보낸 초대」 목록이 아래에 선다 —
- * 화면에 한 번 보였던 토큰도 여기서 거둔다(#1612).
+ * 화면에 한 번 보였던 코드도 여기서 거둔다(#1612).
  */
-export function InviteMailPanel({ lead }: { lead?: ReactNode } = {}) {
+export function InviteMailPanel({ onTodo }: { onTodo?: (n: number) => void } = {}) {
   const t = useT();
+  const accounts = useActiveStore((s) => s.accounts);
   const locale = useLocale();
   const lang: 'ko' | 'en' = locale === 'ko' ? 'ko' : 'en';
   const [mail, setMail] = useState<'loading' | 'on' | 'off'>('loading');
@@ -140,13 +150,15 @@ export function InviteMailPanel({ lead }: { lead?: ReactNode } = {}) {
 
   const reload = useCallback(async () => {
     try {
-      setInvites(await getController().invites());
+      const rows = await getController().invites();
+      setInvites(rows);
+      onTodo?.(todoCount(rows));
       setListError(null);
     } catch (e) {
       setListError(errorText(e, t));
     }
     setNow(Date.now());
-  }, [t]);
+  }, [t, onTodo]);
   useEffect(() => { void reload(); }, [reload]);
 
   // 다시 보내기의 1분 잠금이 풀리는 것을 보이려고 30초마다 시계를 다시 읽는다.
@@ -251,11 +263,7 @@ export function InviteMailPanel({ lead }: { lead?: ReactNode } = {}) {
   };
 
   const rows = useMemo(() => {
-    const list = (invites ?? [])
-      // 취소된 초대(사람이 거뒀거나 다시 보내기로 바뀐 것)는 싣지 않는다 — 살아 있는 것과 손볼 것만 본다.
-      .filter((i) => i.status !== 'revoked')
-      .filter((i) => i.status !== 'used' || now - Date.parse(i.createdAt) < USED_KEEP_MS)
-      .map((i) => ({ invite: i, kind: rowKind(i) }));
+    const list = listed(invites ?? [], now);
     list.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || Date.parse(b.invite.createdAt) - Date.parse(a.invite.createdAt));
     return list;
   }, [invites, now]);
@@ -269,6 +277,11 @@ export function InviteMailPanel({ lead }: { lead?: ReactNode } = {}) {
   const goodCount = chips.filter(isEmail).length + (draft.trim() && isEmail(draft.trim().toLowerCase()) ? 1 : 0);
   const date = (iso: string) => new Date(iso).toLocaleDateString(locale, { month: '2-digit', day: '2-digit' });
   const subFor = (i: InviteView, kind: RowKind): string => {
+    // 누가 보냈는지 앞에 적는다 — 목록은 초대 권한이 있는 사람 모두에게 같다.
+    const from = accounts[i.createdBy.id]?.displayName || `@${i.createdBy.handle}`;
+    return `${from} · ${whenFor(i, kind)}`;
+  };
+  const whenFor = (i: InviteView, kind: RowKind): string => {
     if (kind === 'used') return t('invite.sub.joined', { handle: i.usedBy?.handle ?? '' });
     if (kind === 'expired') return i.expiresAt ? t('invite.sub.expiredAt', { date: date(i.expiresAt) }) : '';
     // 보내지 못한 줄에 「보냄 · N일 남음」을 쓰면 상태 칩과 어긋난다(designer s1) — 실패 시각만 쓴다.
@@ -278,22 +291,18 @@ export function InviteMailPanel({ lead }: { lead?: ReactNode } = {}) {
     const days = Math.floor((Date.parse(i.expiresAt) - now) / 86_400_000);
     return `${when} · ${days >= 1 ? t('invite.sub.daysLeft', { days: String(days) }) : t('invite.sub.hoursLeft')}`;
   };
-  const btn = 'rounded-row border border-border-strong px-2 py-0.5 text-meta text-fg hover:bg-surface-hover disabled:opacity-50';
-
   return (
     <>
-      <SettingsGroup title={t('members.invite.title')}>
-        <div className="px-4 py-3" data-testid="members-invite">
-          {lead}
-          {mail === 'off' && (
-            <div className="mb-3 rounded-row border border-warning-border bg-warning-surface p-3 text-meta text-warning" data-testid="invite-mail-off">
-              {t('invite.mail.off')} <span className="text-fg-subtle">{t('invite.mail.offOwner')}</span>
-            </div>
-          )}
-          {mail === 'off' && <TokenInvite primary onMinted={() => void reload()} />}
-
+      <div data-testid="members-invite">
+        {mail === 'loading' && <Skeleton label={t('common.loading')} rows={1} />}
+        {mail === 'off' && (
+          <SettingBox>
+            <div data-testid="invite-mail-off"><SettingRow label={t('invite.mail.off')} note={t('invite.mail.offOwner')} below={<TokenInvite primary onMinted={() => void reload()} />} /></div>
+          </SettingBox>
+        )}
           {mail === 'on' && (
-            <>
+            <SettingBox>
+              <div className="px-3.5 py-3">
               <label className="mb-1 block font-semibold" htmlFor="invite-email-input">{t('invite.mail.label')}</label>
               <input
                 id="invite-email-input"
@@ -359,55 +368,53 @@ export function InviteMailPanel({ lead }: { lead?: ReactNode } = {}) {
                 </div>
               )}
 
-              <button
-                className="mt-3 w-full rounded-row bg-accent px-4 py-2 font-medium text-fg-on-strong disabled:opacity-50"
-                data-testid="invite-mail-send"
-                disabled={sending.length > 0 || (chips.length > 0 && goodCount === 0)}
-                onClick={() => void send()}
-              >
-                {sending.length > 0
-                  ? t('invite.mail.sending')
-                  : goodCount > 1 ? t('invite.mail.sendMany', { count: String(goodCount) }) : t('invite.mail.send')}
-              </button>
-
-              <div className="my-3 h-px bg-border" />
-              <details data-testid="invite-token-only">
-                <summary className="cursor-pointer text-meta text-fg-subtle">{t('invite.mail.tokenOnly')}</summary>
-                <p className="my-2 text-meta text-fg-subtle">{t('invite.mail.tokenOnlyNote')}</p>
-                <TokenInvite primary={false} onMinted={() => void reload()} />
-              </details>
-            </>
+              <div className="mt-3 flex flex-wrap items-start gap-2">
+                <Button
+                  variant="solid"
+                  testId="invite-mail-send"
+                  disabled={sending.length > 0 || (chips.length > 0 && goodCount === 0)}
+                  onClick={() => void send()}
+                >
+                  {sending.length > 0
+                    ? t('invite.mail.sending')
+                    : goodCount > 0 ? t('invite.mail.sendMany', { count: String(goodCount) }) : t('invite.mail.send')}
+                </Button>
+                <div data-testid="invite-token-only" className="min-w-0"><TokenInvite primary={false} onMinted={() => void reload()} /></div>
+              </div>
+              </div>
+            </SettingBox>
           )}
-        </div>
-      </SettingsGroup>
+      </div>
 
-      <SettingsGroup title={`${t('invite.list.title')}${invites ? ` ${counts.all}` : ''}`}>
-        <div className="px-4 py-2" data-testid="invite-list">
+      <h3 className="mb-1 text-body font-semibold text-fg">{t('invite.list.title')}{invites && <span className="font-normal text-fg-muted"> {counts.all}</span>}</h3>
+      <p className="mb-2 break-keep text-meta text-fg-muted">{t('invite.list.shared')}</p>
+      <div data-testid="invite-list">
           {rowMessage && (
             <p role={rowMessage.kind === 'ok' ? 'status' : 'alert'}
-              className={`mb-2 rounded-row p-2 text-meta ${rowMessage.kind === 'ok' ? 'bg-success-surface text-success' : 'bg-danger-surface text-danger'}`}>
-              {rowMessage.text}
+              className={`mb-2 text-meta ${rowMessage.kind === 'ok' ? 'text-fg' : 'text-danger'}`}>
+              {rowMessage.kind === 'ok' && <span aria-hidden>✓ </span>}{rowMessage.text}
             </p>
           )}
-          {listError && <p role="alert" className="text-meta text-danger">{t('invite.list.failed')}: {listError}</p>}
-          {!invites && !listError && <p className="text-meta text-fg-subtle">{t('invite.list.loading')}</p>}
-          {invites && rows.length === 0 && sending.length === 0 && <p className="text-meta text-fg-subtle">{t('invite.list.empty')}</p>}
+          {listError && <LoadError title={t('invite.list.failed')} note={listError} onRetry={() => void reload()} />}
+          {!invites && !listError && <Skeleton label={t('invite.list.loading')} rows={2} />}
+          {invites && rows.length === 0 && sending.length === 0 && <p className="text-fg-muted">{t('invite.list.empty')}</p>}
           {invites && rows.length > 0 && (
-            <div className="mb-1.5 flex flex-wrap gap-1" role="group" aria-label={t('invite.list.filterLabel')}>
+            <div className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label={t('invite.list.filterLabel')}>
               {(['all', 'todo', 'used'] as const).map((f) => (
                 <button key={f} type="button" aria-pressed={filter === f} data-testid={`invite-filter-${f}`}
                   onClick={() => setFilter(f)}
-                  className={`rounded-full border px-2 text-meta ${filter === f ? 'border-border-strong bg-surface-raised text-fg' : 'border-border text-fg-subtle'}`}>
+                  className={`rounded-full border px-3 py-0.5 ${filter === f ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border text-fg-muted'}`}>
+                  {filter === f && <span aria-hidden>✓ </span>}
                   {t(f === 'all' ? 'invite.list.filterAll' : f === 'todo' ? 'invite.list.filterTodo' : 'invite.list.filterUsed', { count: String(counts[f]) })}
                 </button>
               ))}
             </div>
           )}
-          <ul>
+          <ul className={shown.length + sending.length > 0 ? 'divide-y divide-border rounded-card border border-border bg-surface-raised' : ''}>
             {sending.map((email) => (
-              <li key={`sending-${email}`} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 border-t border-border py-2 first:border-t-0">
-                <span className="truncate font-medium" title={email}>{email}</span>
-                <span className={`whitespace-nowrap rounded-full px-1.5 text-meta font-semibold ${KIND_CLASS.sending}`}>{t('invite.status.sending')}</span>
+              <li key={`sending-${email}`} className="flex flex-wrap items-center gap-3 px-3.5 py-3">
+                <span className="min-w-0 flex-1 font-medium text-fg [overflow-wrap:anywhere]">{email}</span>
+                <span className="text-meta text-fg-muted">{t('invite.status.sending')}</span>
               </li>
             ))}
             {shown.map(({ invite: i, kind }) => {
@@ -417,41 +424,39 @@ export function InviteMailPanel({ lead }: { lead?: ReactNode } = {}) {
               const canResend = !!i.email && kind !== 'used' && mail === 'on';
               const wait = !!i.lastSentAt && now - Date.parse(i.lastSentAt) < RESEND_GAP_MS;
               return (
-                <li key={i.id} data-testid={`invite-row-${i.id}`}
-                  className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 border-t border-border py-2 first:border-t-0">
-                  <span className="truncate font-medium" title={who}>{who}</span>
-                  <span className={`whitespace-nowrap rounded-full px-1.5 text-meta font-semibold ${KIND_CLASS[kind]}`} data-testid={`invite-status-${i.id}`}>
-                    {t(`invite.status.${kind}`)}
+                <li key={i.id} data-testid={`invite-row-${i.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3">
+                  <div className="min-w-0 flex-[1_1_220px] [overflow-wrap:anywhere]">
+                    <div className="font-medium text-fg">{who}</div>
+                    <div className="text-meta text-fg-muted">{subFor(i, kind)}{kind === 'failed' && ` · ${t('invite.sub.checkAddress')}`}</div>
+                  </div>
+                  <span data-testid={`invite-status-${i.id}`}>
+                    {kind === 'used' ? <Mark kind="ok">{t('invite.status.used')}</Mark>
+                      : isTodo(kind) ? <Mark kind="attention">{t(`invite.status.${kind}`)}</Mark>
+                        : <span className="text-meta text-fg-muted"><span aria-hidden>– </span>{t(`invite.status.${kind}`)}</span>}
                   </span>
-                  <span className="col-span-2 flex flex-wrap items-center gap-1.5 text-meta text-fg-subtle">
-                    <span>{subFor(i, kind)}</span>
-                    {(canResend || live) && (
-                      <span className="ml-auto flex items-center gap-1">
-                        {canResend && (
-                          <button type="button" className={btn} data-testid={`invite-resend-${i.id}`}
-                            disabled={rowBusy === i.id || wait}
-                            title={wait ? t('invite.action.resendWait') : undefined}
-                            onClick={() => void act(i, 'resend')}>
-                            {kind === 'expired' ? t('invite.action.sendNew') : t('invite.action.resend')}
-                          </button>
-                        )}
-                        {live && (
-                          <button type="button" className={btn} data-testid={`invite-revoke-${i.id}`}
-                            disabled={rowBusy === i.id}
-                            aria-label={t('invite.action.revokeLabel', { who })}
-                            onClick={() => void act(i, 'revoke')}>
-                            {t('invite.action.revoke')}
-                          </button>
-                        )}
-                      </span>
-                    )}
-                  </span>
+                  {(canResend || live) && <span className="flex gap-2">
+                  {canResend && (
+                    <button type="button" className={ROW_BTN} data-testid={`invite-resend-${i.id}`}
+                      disabled={rowBusy === i.id || wait}
+                      title={wait ? t('invite.action.resendWait') : undefined}
+                      onClick={() => void act(i, 'resend')}>
+                      {kind === 'expired' || kind === 'failed' ? t('invite.action.sendNew') : t('invite.action.resend')}
+                    </button>
+                  )}
+                  {live && (
+                    <button type="button" className={ROW_BTN} data-testid={`invite-revoke-${i.id}`}
+                      disabled={rowBusy === i.id}
+                      aria-label={t('invite.action.revokeLabel', { who })}
+                      onClick={() => void act(i, 'revoke')}>
+                      {t('invite.action.revoke')}
+                    </button>
+                  )}
+                  </span>}
                 </li>
               );
             })}
           </ul>
-        </div>
-      </SettingsGroup>
+      </div>
     </>
   );
 }
