@@ -84,16 +84,20 @@ afterEach(() => {
 });
 
 describe('1. 세 묶음으로 나뉜다', () => {
-  it('대기 중·승인됨·비활성이 각각 자기 항목을 갖는다', async () => {
+  it('승인 대기·쓰는 중·끈 것이 각각 자기 항목을 갖는다', async () => {
     signIn(true);
     fakeController();
     render(<SkillsSettings />);
 
     await screen.findByText('pending-one');
     // 제목에 개수가 붙는다 — 셋이 한 묶음에 몰려 있으면 여기서 갈린다.
-    expect(screen.getByText('대기 중 (1)')).toBeTruthy();
-    expect(screen.getByText('승인됨 (1)')).toBeTruthy();
-    expect(screen.getByText('비활성 (1)')).toBeTruthy();
+    expect(screen.getByTestId('skills-group-pending').textContent).toContain('승인 대기 1');
+    expect(screen.getByTestId('skills-group-approved').textContent).toContain('쓰는 중 1');
+    expect(screen.getByTestId('skills-group-disabled').textContent).toContain('끈 것 1');
+    // 거르면 그 묶음만 남는다.
+    fireEvent.click(screen.getByTestId('skill-filter-approved'));
+    expect(screen.queryByText('pending-one')).toBeNull();
+    fireEvent.click(screen.getByTestId('skill-filter-all'));
     expect(screen.getByText('approved-one')).toBeTruthy();
     expect(screen.getByText('disabled-one')).toBeTruthy();
   });
@@ -119,7 +123,7 @@ describe('2. 비-admin 에게 컨트롤이 렌더되지 않는다', () => {
     expect(screen.getByText('approved-one')).toBeTruthy();
 
     // 눌러도 403 이 나는 버튼을 보여 주면, 사람은 자기가 뭘 잘못했다고 생각한다.
-    for (const label of ['승인', '거부', '비활성화']) {
+    for (const label of ['승인', '거부', '끄기…']) {
       expect(screen.queryByRole('button', { name: label })).toBeNull();
     }
     // 비활성 상태로도 존재하지 않는다.
@@ -134,7 +138,7 @@ describe('2. 비-admin 에게 컨트롤이 렌더되지 않는다', () => {
     await screen.findByText('pending-one');
     expect(screen.getByRole('button', { name: '승인' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '거부' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '비활성화' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '끄기…' })).toBeTruthy();
   });
 });
 
@@ -164,20 +168,17 @@ describe('3. 승인은 확인을 거친다 — `window.confirm` 이 아니다', 
   });
 
   /**
-   * **확인 문구는 실제로 일어나는 일을 말해야 한다.** 이 문구는 "승인하면 모든 에이전트가
-   * 이 스킬을 **시스템 프롬프트로** 읽는다"였다. 실제로 일어나는 일은 러너가 본문을
-   * `SKILL.md` 로 깔고(`mentionTurn.ts::syncSkills`) 하네스가 그 파일을 필요할 때 읽는
-   * 것이며, 프롬프트에 상주하는 것은 이름·설명뿐이다. 승인하는 사람이 "본문 전체가 언제나
-   * 모두의 프롬프트에 들어간다"고 읽으면 승인 판단이 실제보다 무거워진다.
-   *
-   * 아래 거부·비활성 문구를 둘로 가른 것과 **같은 이유**다: 확인 문구가 한 번 사실과
-   * 어긋나면 다음 문구도 읽히지 않는다. 그래서 옛 표현이 돌아오는 것까지 막는다.
+   * **확인 문구는 실제로 일어나는 일을 말해야 한다.** 옛 문구는 "모든 에이전트가 이 스킬을 시스템 프롬프트로
+   * 읽는다"였는데, 실제로는 러너가 본문을 파일로 깔고 에이전트가 **필요할 때** 읽는다. 본문 전체가 언제나
+   * 모두에게 들어간다고 읽히면 승인 판단이 실제보다 무거워진다. 도구 이름은 적지 않는다(소유자 결정 2026-12-25).
    */
-  it('승인 문구는 실제 동작(스킬 파일로 깔린다)을 말한다 — 시스템 프롬프트라고 하지 않는다', () => {
+  it('승인 문구는 「필요할 때 읽고 따른다」고 말한다 — 시스템 프롬프트라고도, 도구 이름으로도 말하지 않는다', () => {
+    expect(approveConfirmText(ko)).toContain('필요할 때');
+    expect(approveConfirmText(en)).toContain('when needed');
     for (const t of [ko, en]) {
-      expect(approveConfirmText(t)).toContain('SKILL.md');
-      expect(approveConfirmText(t)).not.toContain('시스템 프롬프트');
-      expect(approveConfirmText(t)).not.toContain('system prompt');
+      for (const text of [approveConfirmText(t), rejectConfirmText(t), disableConfirmText(t), t('skills.group.subtitle'), t('skills.usage.staleHint')]) {
+        expect(text).not.toMatch(/시스템 프롬프트|system prompt|하네스|harness|claude|codex|opencode/i);
+      }
     }
     // 승인이 **모두에게** 미치는 일이라는 사실은 그대로 남는다 — 그것이 게이트의 이유다.
     expect(approveConfirmText(ko)).toContain('모든 에이전트');
@@ -231,11 +232,11 @@ describe('3-b. 거부·비활성도 확인을 거친다(#325)', () => {
     render(<SkillsSettings />);
     await screen.findByText('approved-one');
 
-    fireEvent.click(screen.getByRole('button', { name: '비활성화' }));
+    fireEvent.click(screen.getByRole('button', { name: '끄기…' }));
     expect(c.disableSkill).not.toHaveBeenCalled();
     expect(screen.getByText(disableConfirmText(ko))).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '비활성화 확인' }));
+    fireEvent.click(screen.getByRole('button', { name: '끄기 확인' }));
     await waitFor(() => expect(c.disableSkill).toHaveBeenCalledWith('approved-one'));
   });
 
@@ -252,7 +253,7 @@ describe('3-b. 거부·비활성도 확인을 거친다(#325)', () => {
     expect(c.disableSkill).not.toHaveBeenCalled();
   });
 
-  it('거부와 비활성의 문구가 다르다 — 미승인에는 지울 파일이 없다', async () => {
+  it('거부와 비활성의 문구가 다르다 — 미승인에는 지울 것이 없다', async () => {
     // 한 문구를 둘에 돌려 쓰면, 승인된 적 없는 스킬을 거부하는 사람에게 "파일을
     // 삭제한다"고 경고하게 된다. 일어나지 않는 일이다.
     signIn(true);
@@ -262,10 +263,10 @@ describe('3-b. 거부·비활성도 확인을 거친다(#325)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '거부' }));
     expect(screen.queryByText(disableConfirmText(ko))).toBeNull();
-    expect(screen.getByText(rejectConfirmText(ko)).textContent).not.toContain('파일');
+    expect(screen.getByText(rejectConfirmText(ko)).textContent).not.toContain('지워진다');
 
-    fireEvent.click(screen.getByRole('button', { name: '비활성화' }));
-    expect(screen.getByText(disableConfirmText(ko)).textContent).toContain('파일');
+    fireEvent.click(screen.getByRole('button', { name: '끄기…' }));
+    expect(screen.getByText(disableConfirmText(ko)).textContent).toContain('지워진다');
   });
 
   it('승인 확인을 열면 거부 확인이 닫힌다 — 취소 버튼이 둘씩 뜨지 않는다', async () => {
@@ -298,14 +299,14 @@ describe('4. 승인하면 그 항목이 승인됨으로 옮겨간다', () => {
 
     render(<SkillsSettings />);
     await screen.findByText('pending-one');
-    expect(screen.getByText('대기 중 (1)')).toBeTruthy();
+    expect(screen.getByTestId('skills-group-pending').textContent).toContain('승인 대기 1');
 
     fireEvent.click(screen.getByRole('button', { name: '승인' }));
     fireEvent.click(screen.getByRole('button', { name: '승인 확인' }));
 
     // 서버가 정본이다. 화면이 자기 배열만 옮기면, 승인이 실패했는데도 옮겨간 것처럼 보인다.
-    await waitFor(() => expect(screen.getByText('승인됨 (1)')).toBeTruthy());
-    expect(screen.getByText('대기 중 (0)')).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('skills-group-approved').textContent).toContain('쓰는 중 1'));
+    expect(screen.queryByTestId('skills-group-pending')).toBeNull();
     expect(c.listSkills).toHaveBeenCalledTimes(2);
   });
 
@@ -494,8 +495,8 @@ describe('스킬 사용 기록·검사 표시', () => {
     expect((await screen.findByTestId('skill-usage-approved-one')).textContent).toContain('3번 쓰임');
     expect(screen.queryByTestId('skill-stale-approved-one')).toBeNull();
     expect(screen.getByTestId('skill-usage-idle-one').textContent).toContain('아직 쓴 기록이 없다');
-    expect(screen.getByTestId('skill-stale-idle-one').textContent).toBe('안 쓰는 후보');
-    expect(screen.getByTestId('skill-stale-idle-one').getAttribute('title')).toContain('Claude Code 에이전트 기준');
+    expect(screen.getByTestId('skill-stale-idle-one').textContent).toBe('30일 동안 안 쓰임');
+    expect(screen.getByTestId('skill-stale-idle-one').getAttribute('title')).toContain('실제보다 적게 보일 수 있다');
     expect(screen.queryByTestId('skill-usage-old-server')).toBeNull();
   });
 

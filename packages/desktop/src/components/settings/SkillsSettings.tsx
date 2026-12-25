@@ -5,10 +5,11 @@ import { skillGroupOf, type SkillGroupId, type SkillUsageView, type WorkspaceSki
 type SkillRow = WorkspaceSkillView & Partial<SkillUsageView>;
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { SettingsGrid, SettingsPage } from './primitives';
+import { Button, SettingsPage } from './primitives';
+import { ConfirmBand, EmptyBox, LoadError, Mark, Skeleton } from './rows';
 import { useAgo, useLocale, useT } from '../../i18n/useT';
 import { dateTimeText } from '../../lib/localeText';
-import type { Translate } from '../../i18n';
+import type { MessageKey, Translate } from '../../i18n';
 
 /**
  * 워크스페이스 스킬 승인 화면(#311). `#140` 이 만든 라우트·모델 위에 얹는다.
@@ -27,16 +28,11 @@ import type { Translate } from '../../i18n';
  * `AgentsSettings.tsx` 는 건드리지 않는다 — 레이아웃만 다른 별개의 절이다.
  */
 
-/**
- * 세 칸의 이름과 빈 목록. **모듈 상수였다가 함수가 됐다** — 상수는 모듈이 처음 읽힐 때
- * 한 번만 만들어지므로 그때의 언어로 굳고, 언어를 바꿔도 이 세 칸만 옛 언어로 남는다.
- * 화면이 `t()` 를 지나도 그런 자리는 안 바뀐다는 것이 `i18n.test.tsx` 머리말의 경고이고,
- * 여기가 실제로 그 모양이었다.
- */
-const groups = (t: Translate): { id: SkillGroupId; title: string; empty: string }[] => [
-  { id: 'pending', title: t('skills.group.pending'), empty: t('skills.group.pendingEmpty') },
-  { id: 'approved', title: t('skills.group.approved'), empty: t('skills.group.approvedEmpty') },
-  { id: 'disabled', title: t('skills.group.disabled'), empty: t('skills.group.disabledEmpty') },
+/** 세 묶음의 이름. 상수로 문구를 굳히지 않는다 — 언어를 바꾸면 함께 바뀌어야 한다. */
+const GROUPS: { id: SkillGroupId; title: MessageKey }[] = [
+  { id: 'pending', title: 'skills.group.pending' },
+  { id: 'approved', title: 'skills.group.approved' },
+  { id: 'disabled', title: 'skills.group.disabled' },
 ];
 
 /**
@@ -68,6 +64,7 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   const [expandedSlug, setExpandedSlug] = useState<string | null>(targetId ?? null);
   const [confirmingApprove, setConfirmingApprove] = useState<string | null>(null);
   const [confirmingDisable, setConfirmingDisable] = useState<string | null>(null);
+  const [only, setOnly] = useState<SkillGroupId | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
@@ -106,218 +103,164 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   };
 
   const rows = Array.isArray(skills) ? skills : [];
-  const handleOf = (accountId: string) => accounts[accountId]?.handle ?? accountId;
+  const handleOf = (accountId: string) => accounts[accountId]?.handle ?? null;
+  const proposer = (accountId: string) => {
+    const handle = handleOf(accountId);
+    return handle ? t('skills.proposedBy', { handle }) : t('skills.proposedByGone');
+  };
+  const byGroup = (id: SkillGroupId) => rows.filter((s) => skillGroupOf(s) === id);
+  const shown = GROUPS.filter((g) => (only === null ? byGroup(g.id).length > 0 : g.id === only));
+
+  const row = (skill: SkillRow, group: SkillGroupId) => {
+    const open = expandedSlug === skill.slug;
+    const waiting = busy === skill.slug;
+    return (
+      <div key={skill.slug} data-testid={`skill-row-${skill.slug}`} className="space-y-2.5 px-3.5 py-3">
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2">
+          <div className="min-w-0 flex-[1_1_320px] break-keep [overflow-wrap:anywhere]">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-mono font-medium text-fg">{skill.slug}</span>
+              {group === 'approved' && skill.staleCandidate && (
+                <span data-testid={`skill-stale-${skill.slug}`} title={t('skills.usage.staleHint')}
+                  className="whitespace-nowrap rounded-sm bg-warning-surface px-1.5 text-meta font-semibold text-warning">
+                  {t('skills.usage.stale')}
+                </span>
+              )}
+            </div>
+            <div className="text-meta text-fg-muted">
+              <span>{proposer(skill.proposedBy)}</span>
+              {/* 상대 시각으로(UX ④c). 전체 시각은 올려 두면 보인다. */}
+              <span title={dateTimeText(skill.proposedAt, locale)}> · {ago(new Date(skill.proposedAt).getTime())}</span>
+              {/* 사용 기록(서버 081, D3). 승인된 것만 — 깔려야 쓰인다. 옛 서버는 필드가 없다. */}
+              {group === 'approved' && typeof skill.useCount === 'number' && (
+                <span data-testid={`skill-usage-${skill.slug}`}> · {skill.lastUsedAt
+                  ? t('skills.usage.count', { n: skill.useCount, ago: ago(new Date(skill.lastUsedAt).getTime()) })
+                  : t('skills.usage.never')}</span>
+              )}
+            </div>
+            {/* 쓰기 검사(서버 080)에 걸린 제안 — 승인 전에 본문을 보라고 남긴 표시. */}
+            {skill.flaggedAt && (
+              <div data-testid={`skill-flagged-${skill.slug}`} role="note" className="mt-1 flex flex-wrap items-center gap-x-2 text-meta text-fg">
+                <Mark kind="attention">{t('skills.flagged.label')}</Mark>
+                <span>{t('skills.flagged', { reason: skill.flagReason ?? '' })}</span>
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" aria-expanded={open}
+              className="rounded-row border border-border bg-surface-raised px-3 py-1.5 text-body font-medium text-fg hover:bg-surface-hover"
+              onClick={() => setExpandedSlug(open ? null : skill.slug)}>
+              {open ? t('skills.row.fold') : t('skills.row.unfold')}
+            </button>
+            {/*
+              **컨트롤은 admin 에게만 렌더한다 — 비활성 버튼이 아니라 부재다.** 서버가 `requireAdmin` 으로
+              막으므로, 비-admin 에게 눌리는 버튼을 보여 주면 누를 때마다 403 을 받는 죽은 버튼이 된다.
+              목록 자체는 `GET /skills` 가 `requireAccount` 라 로그인한 사람 모두가 본다.
+              두 확인이 동시에 열리면 어느 쪽을 취소하는지 알 수 없어 하나만 열어 둔다.
+            */}
+            {isAdmin && group !== 'disabled' && (
+              <Button variant={group === 'approved' ? 'danger' : 'secondary'} disabled={waiting || confirmingDisable === skill.slug}
+                onClick={() => { setConfirmingApprove(null); setConfirmingDisable(skill.slug); }}>
+                {group === 'pending' ? t('skills.row.reject') : t('skills.row.disable')}
+              </Button>
+            )}
+            {isAdmin && group === 'pending' && (
+              <Button variant="solid" disabled={waiting || confirmingApprove === skill.slug}
+                onClick={() => { setConfirmingDisable(null); setConfirmingApprove(skill.slug); }}>
+                {t('skills.row.approve')}
+              </Button>
+            )}
+            {!isAdmin && group === 'pending' && <span className="text-meta text-fg-muted">{t('skills.row.waiting')}</span>}
+          </div>
+        </div>
+
+        {isAdmin && confirmingApprove === skill.slug && (
+          <ConfirmBand actions={<>
+            <Button disabled={waiting} onClick={() => setConfirmingApprove(null)}>{t('skills.confirm.cancel')}</Button>
+            <Button variant="solid" disabled={waiting}
+              onClick={() => void run(skill.slug, () => getController().approveSkill(skill.slug), t('skills.row.approveFailed'))}>
+              {t('skills.confirm.approveStart')}
+            </Button>
+          </>}>
+            <p>{approveConfirmText(t)}</p>
+          </ConfirmBand>
+        )}
+        {isAdmin && confirmingDisable === skill.slug && (
+          <ConfirmBand actions={<>
+            <Button disabled={waiting} onClick={() => setConfirmingDisable(null)}>{t('skills.confirm.cancel')}</Button>
+            <Button variant="danger" disabled={waiting}
+              onClick={() => void run(skill.slug, () => getController().disableSkill(skill.slug),
+                group === 'pending' ? t('skills.row.rejectFailed') : t('skills.row.disableFailed'))}>
+              {group === 'pending' ? t('skills.row.confirmReject') : t('skills.row.confirmDisable')}
+            </Button>
+          </>}>
+            <p>{group === 'pending' ? rejectConfirmText(t) : disableConfirmText(t)}</p>
+          </ConfirmBand>
+        )}
+
+        {/*
+          **본문은 해석하지 않는다.** 스킬 본문은 이 저장소에서 가장 레버리지가 큰 프롬프트 인젝션
+          표면이다(#140 의 결정). 마크다운·HTML 로 그리면 `**굵게**` 는 굵은 글자가 되고 `<script>` 는
+          사라져, 승인하는 사람이 보는 것과 에이전트가 읽는 것이 달라진다. `<pre>` 안에 원문 그대로,
+          텍스트 노드로만 둔다.
+        */}
+        {open && (
+          <pre data-testid={`skill-body-${skill.slug}`}
+            /* 등폭 본문단 12px — `test/typeScale.test.ts` 의 `ALLOWED` 가 근거를 적어 뒀다. */
+            className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-row border border-border bg-surface p-3 font-mono text-[12px] text-fg"
+          >
+            {skill.body}
+          </pre>
+        )}
+      </div>
+    );
+  };
+
+  const chip = (id: SkillGroupId | null, text: string) => (
+    <button key={id ?? 'all'} type="button" aria-pressed={only === id} data-testid={`skill-filter-${id ?? 'all'}`}
+      className={`rounded-full border px-3 py-1 text-meta ${only === id ? 'border-accent bg-accent-surface font-semibold text-accent-text' : 'border-border text-fg-muted hover:bg-surface-hover'}`}
+      onClick={() => setOnly(id)}>
+      {text}
+    </button>
+  );
 
   return (
     <SettingsPage
       section="skills"
       description={t('skills.group.subtitle')}
-      layout="list"
+      layout="page"
+      // 못 읽었을 때는 오류 칸의 [다시 시도]가 같은 일을 한다.
+      action={Array.isArray(skills) ? <Button onClick={reload}>{t('skills.list.refresh')}</Button> : undefined}
     >
-      <div className="mb-6 flex items-center gap-2">
-        <button
-          className="rounded-card border border-border px-3 py-1.5 font-medium text-fg hover:bg-surface-hover
-                     disabled:opacity-50"
-          onClick={reload}
-          // 불러오는 중에만 막는다. 실패했을 때야말로 다시 눌러야 하므로 그때는 열어 둔다.
-          disabled={skills === null}
-        >
-          {t('skills.list.refresh')}
-        </button>
-        {skills === null && <span className="text-fg-subtle">{t('skills.list.loading')}</span>}
-      </div>
-
-      {skills === 'error' && (
-        <p role="alert" className="mb-6 rounded-card border border-danger-border bg-danger-surface p-3 text-danger">
-          {t('skills.list.loadFailed')}
-        </p>
-      )}
+      {skills === null && <Skeleton label={t('skills.list.loading')} />}
+      {skills === 'error' && <LoadError title={t('skills.list.loadFailed')} note={t('skills.list.loadFailedNote')} onRetry={reload} />}
       {error && (
         <p role="alert" className="mb-6 rounded-card border border-danger-border bg-danger-surface p-3 text-danger">
           {error}
         </p>
       )}
 
-      {groups(t).map((group) => {
-        const items = rows.filter((s) => skillGroupOf(s) === group.id);
-        return (
-          <section key={group.id} className="mb-8">
-            <h3 className="mb-2 text-body font-semibold text-fg-subtle">
-              {group.title} ({items.length})
-            </h3>
-            {/* 스킬 하나가 카드 하나 — 넓은 창에서 2·3단 격자(시안 v1 list). */}
-            <SettingsGrid testId={`skills-grid-${group.id}`}>
-              {items.length === 0 && <p className="rounded-compose border border-border bg-surface-raised px-4 py-3 text-fg-subtle">{group.empty}</p>}
-
-              {items.map((skill) => (
-                <div key={skill.slug} className="rounded-compose border border-border bg-surface-raised px-4 py-3">
-                  <div className="flex items-start gap-4">
-                    <div className="min-w-0 flex-1">
-                      <span className="font-mono font-medium text-fg">{skill.slug}</span>
-                      <span className="ml-2 text-fg-muted">{t('skills.proposedBy', { handle: handleOf(skill.proposedBy) })}</span>
-                      {/* 상대 시각으로(UX ④c). 전체 시각은 올려 두면 보인다. */}
-                      <span className="ml-2 text-fg-subtle" title={dateTimeText(skill.proposedAt, locale)}>
-                        {ago(new Date(skill.proposedAt).getTime())}
-                      </span>
-                      {/* 사용 기록(서버 081, D3). 승인된 것만 — 깔려야 쓰인다. 옛 서버는 필드가 없다. */}
-                      {group.id === 'approved' && typeof skill.useCount === 'number' && (
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-meta text-fg-subtle" data-testid={`skill-usage-${skill.slug}`}>
-                          <span>
-                            {skill.lastUsedAt
-                              ? t('skills.usage.count', { n: skill.useCount, ago: ago(new Date(skill.lastUsedAt).getTime()) })
-                              : t('skills.usage.never')}
-                          </span>
-                          {skill.staleCandidate && (
-                            <span
-                              data-testid={`skill-stale-${skill.slug}`}
-                              className="rounded-sm bg-warning-surface px-1 text-warning"
-                              title={t('skills.usage.staleHint')}
-                            >
-                              {t('skills.usage.stale')}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {/* 쓰기 검사(서버 080)에 걸린 제안 — 승인 전에 본문을 보라고 남긴 표시. */}
-                      {skill.flaggedAt && (
-                        <p data-testid={`skill-flagged-${skill.slug}`} role="note" className="mt-1 text-meta text-warning">
-                          {t('skills.flagged', { reason: skill.flagReason ?? '' })}
-                        </p>
-                      )}
-                    </div>
-
-                    {/*
-                      **컨트롤은 admin 에게만 렌더한다 — 비활성 버튼이 아니라 부재다.**
-                      서버가 `requireAdmin` 으로 막으므로, 비-admin 에게 눌리는 버튼을
-                      보여 주면 누를 때마다 403 을 받는 죽은 버튼이 된다. 목록 자체는
-                      `GET /skills` 가 `requireAccount` 라 로그인한 사람 모두가 본다.
-                    */}
-                    {isAdmin && (
-                      <div className="flex shrink-0 items-center gap-2">
-                        {group.id === 'pending' && confirmingApprove !== skill.slug && (
-                          <button
-                            className="rounded-card border border-border px-3 py-1.5 font-medium text-fg
-                                       hover:bg-surface-hover disabled:opacity-50"
-                            disabled={busy === skill.slug}
-                            onClick={() => {
-                              // 두 확인이 동시에 열리면 경고 상자와 t('skills.confirm.cancel') 버튼이 둘씩 뜬다 —
-                              // 어느 쪽을 취소하는지 사람이 알 수 없다. 하나만 열어 둔다.
-                              setConfirmingDisable(null);
-                              setConfirmingApprove(skill.slug);
-                            }}
-                          >
-                            {t('skills.row.approve')}
-                          </button>
-                        )}
-                        {group.id !== 'disabled' && (
-                          <button
-                            className="rounded-card border border-danger-border px-3 py-1.5 font-medium text-danger
-                                       hover:bg-danger-surface disabled:opacity-50"
-                            disabled={busy === skill.slug || confirmingDisable === skill.slug}
-                            onClick={() => {
-                              setConfirmingApprove(null);
-                              setConfirmingDisable(skill.slug);
-                            }}
-                          >
-                            {group.id === 'pending' ? t('skills.row.reject') : t('skills.row.disable')}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {isAdmin && confirmingApprove === skill.slug && (
-                    <div className="mt-2 rounded-card border border-warning-border bg-warning-surface p-3">
-                      <p className="text-warning">{approveConfirmText(t)}</p>
-                      <div className="mt-2 flex items-center gap-2">
-                        <button
-                          className="rounded-card bg-accent px-3 py-1.5 font-medium text-fg-on-strong
-                                     hover:bg-accent-hover disabled:opacity-50"
-                          disabled={busy === skill.slug}
-                          onClick={() => void run(
-                            skill.slug,
-                            () => getController().approveSkill(skill.slug),
-                            t('skills.row.approveFailed'),
-                          )}
-                        >
-                          {t('skills.confirm.approveStart')}
-                        </button>
-                        <button
-                          className="rounded-card border border-border px-3 py-1.5 font-medium text-fg
-                                     hover:bg-surface-hover disabled:opacity-50"
-                          disabled={busy === skill.slug}
-                          onClick={() => setConfirmingApprove(null)}
-                        >
-                          {t('skills.confirm.cancel')}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  {isAdmin && confirmingDisable === skill.slug && (
-                    <div className="mt-2 rounded-card border border-warning-border bg-warning-surface p-3">
-                      <p className="text-warning">
-                        {group.id === 'pending' ? rejectConfirmText(t) : disableConfirmText(t)}
-                      </p>
-                      <div className="mt-2 flex items-center gap-2">
-                        <button
-                          className="rounded-card bg-danger px-3 py-1.5 font-medium text-fg-on-strong
-                                     hover:bg-danger-hover disabled:opacity-50"
-                          disabled={busy === skill.slug}
-                          onClick={() => void run(
-                            skill.slug,
-                            () => getController().disableSkill(skill.slug),
-                            group.id === 'pending' ? t('skills.row.rejectFailed') : t('skills.row.disableFailed'),
-                          )}
-                        >
-                          {group.id === 'pending' ? t('skills.row.confirmReject') : t('skills.row.confirmDisable')}
-                        </button>
-                        <button
-                          className="rounded-card border border-border px-3 py-1.5 font-medium text-fg
-                                     hover:bg-surface-hover disabled:opacity-50"
-                          disabled={busy === skill.slug}
-                          onClick={() => setConfirmingDisable(null)}
-                        >
-                          {t('skills.confirm.cancel')}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <button
-                    className="mt-2 text-fg-muted hover:text-fg"
-                    aria-expanded={expandedSlug === skill.slug}
-                    onClick={() => setExpandedSlug(expandedSlug === skill.slug ? null : skill.slug)}
-                  >
-                    {expandedSlug === skill.slug ? t('skills.row.fold') : t('skills.row.unfold')}
-                  </button>
-
-                  {/*
-                    **본문은 해석하지 않는다.** 스킬 본문은 이 저장소에서 가장 레버리지가
-                    큰 프롬프트 인젝션 표면이다(#140 의 결정). 마크다운·HTML 로 그리면
-                    `**굵게**` 는 굵은 글자가 되고 `<script>` 는 사라져, 승인하는 사람이
-                    보는 것과 에이전트가 읽는 것이 달라진다 — 승인 게이트의 값이 그 순간
-                    사라진다. `<pre>` 안에 원문 그대로, 텍스트 노드로만 둔다.
-                  */}
-                  {expandedSlug === skill.slug && (
-                    <pre
-                      data-testid={`skill-body-${skill.slug}`}
-                      /* 스킬 본문은 **읽는 글자**이므로 본문단이고, 등폭이라 한 단 내린
-                         12px 이다 — 이 저장소의 등폭 보정(`ReportCard`·`Profile` 의
-                         `font-mono text-[12px]`)과 같은 규칙이다. 등폭은 같은 pt 에서
-                         산세리프보다 크게 보여 13px 로 두면 옆의 13px 본문보다 커 보인다.
-                         `test/typeScale.test.ts` 의 `ALLOWED` 가 그 근거를 적어 뒀다. */
-                      className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card
-                                 border border-border bg-surface p-3 font-mono text-[12px] text-fg"
-                    >
-                      {skill.body}
-                    </pre>
-                  )}
-                </div>
-              ))}
-            </SettingsGrid>
-          </section>
-        );
-      })}
+      {Array.isArray(skills) && rows.length === 0 && <EmptyBox testId="skills-empty" title={t('skills.empty.title')} note={t('skills.empty.note')} />}
+      {rows.length > 0 && (
+        <>
+          <div className="mb-5 flex flex-wrap gap-2">
+            {chip(null, `${t('skills.filter.all')} ${rows.length}`)}
+            {GROUPS.map((g) => chip(g.id, `${t(g.title)} ${byGroup(g.id).length}`))}
+          </div>
+          {shown.map((g) => {
+            const items = byGroup(g.id);
+            return (
+              <section key={g.id} data-testid={`skills-group-${g.id}`} className="mb-6">
+                <h3 className="mb-2 text-body font-semibold text-fg">{t(g.title)} <span className="font-normal text-fg-muted">{items.length}</span></h3>
+                {items.length === 0
+                  ? <p className="text-fg-muted">{t('skills.group.none')}</p>
+                  : <div className="divide-y divide-border rounded-card border border-border bg-surface-raised">{items.map((s) => row(s, g.id))}</div>}
+              </section>
+            );
+          })}
+          <p className="break-keep px-0.5 text-meta text-fg-muted">{t('skills.footnote')}</p>
+        </>
+      )}
     </SettingsPage>
   );
 }

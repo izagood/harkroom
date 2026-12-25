@@ -137,6 +137,20 @@ describe('SettingsScreen', () => {
     expect(screen.getByRole('radio', { checked: true }).textContent).toContain(tab);
   });
 
+  it('옛 자리 agent-defaults 는 기본값 화면을 열고, 목차는 「에이전트」가 켜지며 목록으로 돌아간다', async () => {
+    useAppStore.getState().set({ me: acc('u1', 'me', 'human', true) });
+    setController(silentController());
+    render(<SettingsScreen initialSection="agent-defaults" onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+    expect(screen.queryByTestId('settings-nav-agent-defaults')).toBeNull();
+    expect(screen.getByTestId('settings-nav-agents').getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('heading', { name: en[navKey('agent-defaults')] as string })).toBeTruthy();
+    fireEvent.click(screen.getByTestId('agent-defaults-back'));
+    expect(screen.queryByTestId('agent-defaults-back')).toBeNull();
+    // 목록 안의 단추로 다시 연다.
+    fireEvent.click(await screen.findByTestId('agent-defaults-open'));
+    expect(screen.getByTestId('agent-defaults-back')).toBeTruthy();
+  });
+
   it('returns to the app', () => {
     const onBack = vi.fn();
     render(<SettingsScreen onBack={onBack} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);

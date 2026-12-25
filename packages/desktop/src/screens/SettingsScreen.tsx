@@ -19,7 +19,7 @@ import { SecretsSettings } from '../components/settings/SecretsSettings';
 import { UpdatesSettings } from '../components/settings/UpdatesSettings';
 import { useCleanupWarnCount } from '../components/settings/WorkspaceCleanupSettings';
 import { getController } from '../state/controller';
-import { DEFAULT_SECTION, SETTINGS_GROUPS, navKey, sectionFrom, workspaceEditable, type SectionId } from '../components/settings/sections';
+import { DEFAULT_SECTION, SETTINGS_GROUPS, navKey, navSectionOf, sectionFrom, workspaceEditable, type SectionId } from '../components/settings/sections';
 import { useActiveStore, useCommunityRegistry } from '../state/communities';
 import { WindowDragStrip } from '../components/WindowDragStrip';
 import { guardedLeave } from '../components/settings/pendingEdits';
@@ -103,8 +103,8 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
                     key={item.id}
                     data-testid={`settings-nav-${item.id}`}
                     className={`flex w-full items-center rounded-card px-2 py-1.5 text-left
-                      ${section === item.id ? 'bg-surface-raised font-semibold text-fg' : 'text-fg-muted hover:bg-surface-hover'}`}
-                    aria-current={section === item.id ? 'page' : undefined}
+                      ${navSectionOf(section) === item.id ? 'bg-surface-raised font-semibold text-fg' : 'text-fg-muted hover:bg-surface-hover'}`}
+                    aria-current={navSectionOf(section) === item.id ? 'page' : undefined}
                     onClick={() => guardedLeave(() => setSection(item.id))}
                   >
                     {t(navKey(item.id))}
@@ -132,7 +132,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           {section === 'agents' && <AgentsSettings targetId={agentTarget ?? targetId} onOpenSection={setSection} />}
           {section === 'claude-accounts' && <ProviderAccountsSettings onOpenAgent={openAgent} />}
           {section === 'shared-instructions' && <SharedInstructionsSettings />}
-          {section === 'agent-defaults' && <AgentDefaultsSettings />}
+          {section === 'agent-defaults' && <AgentDefaultsSettings onBack={() => setSection('agents')} />}
           {section === 'workspace' && <WorkspaceSettings />}
           {section === 'operators' && (
             <DevicesSettings

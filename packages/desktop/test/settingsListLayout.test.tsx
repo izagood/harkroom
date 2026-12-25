@@ -23,8 +23,8 @@ describe('목록 화면들가 넓은 꼴을 쓴다', () => {
   it.each([
     ['InviteSettings.tsx', 'list', 'members-columns'],
     ['DevicesSettings.tsx', 'page', 'this-device'],
-    ['SkillsSettings.tsx', 'list', 'skills-grid-'],
-    ['AutomationsSettings.tsx', 'list', 'automations-grid'],
+    ['SkillsSettings.tsx', 'page', 'skills-group-'],
+    ['AutomationsSettings.tsx', 'page', 'automations-mine'],
     ['SecretsSettings.tsx', 'list', 'secrets-list'],
     ['CommunitySettings.tsx', 'page', 'community-add-menu'],
   ])('%s', (file, layout, testId) => {
