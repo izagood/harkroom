@@ -2,12 +2,12 @@
 //!
 //!   GET  /agent-sessions                내가 볼 수 있는 진행 중 세션(`?scope=visible` 은 채널 가시성으로 넓힌다)
 //!   POST /agent-sessions/{id}/attach     소유자 본인만 → 1회용 attach 티켓(보기·입력)
-//!   POST /agent-sessions/{id}/cancel     소유자·admin 판정 → 러너에 중단을 넘긴다(202)
+//!   POST /agent-sessions/{id}/cancel     소유자·admin·그 턴을 시킨 본인 → 러너에 중단을 넘긴다(202)
 //!   POST /agent-sessions/interactive     소유자 본인만 → 러너가 인터랙티브 PTY 를 연다 → 티켓
 //!   GET  /agent-attach?ticket=…          뷰어 WS. Origin(4403)을 티켓 소모보다 먼저 본다
 //!
 //! 인가는 `check_owner_or_admin` 의 판정을 문마다 [`Door`] 로 거른다 — 터미널(열기·붙기)은 소유자 본인만, 멈추기는
-//! 소유자·admin. 감사에는 사건·세션 id 만 남기고 PTY 바이트·
+//! 소유자·admin, 그리고 그 턴을 시킨 본인([`super::cancel_requester`] — 정리도 그 사람이 시킨 것만). 감사에는 사건·세션 id 만 남기고 PTY 바이트·
 //! 입력 바이트는 남기지 않는다(입력은 detach 행의 `inputBytes` 합 하나). 뷰어 소켓은 `/ws` 와 같은 자격증명 재검증(4401)과
 //! ping/pong 을 받는다. `/agent-wakes` 는 `agent_wakes_read.rs`(S5.4), `/threads/{id}/report-wakes` 도 `agent_wakes_read.rs`.
 use super::relay::{CancelOutcome, INTERACTIVE_OPEN_TIMEOUT, InteractiveOutcome, Session};
@@ -36,8 +36,12 @@ use tokio::sync::mpsc;
 pub const MAX_VIEWER_FRAME: usize = 1024 * 1024;
 
 /// 중단 뒤 그 스레드의 위임 의무·예약을 닫는 손잡이(TS `settleCanceledTurn`). 던지지 않는다.
-pub type SettleCancel =
-    Arc<dyn Fn(String, String, String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+/// (스레드, 에이전트, 작업, 시킨 본인) — 마지막 칸이 있으면 그 사람이 시킨 것만 닫는다.
+pub type SettleCancel = Arc<
+    dyn Fn(String, String, String, Option<String>) -> Pin<Box<dyn Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// attach 티켓이 운반하는 것 — 인가 결정만(쓰기 차례는 허브가 산다).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,6 +433,31 @@ async fn gate(core: &RelayCore, me: &Account, sid: &str, door: Door) -> Result<S
     }
 }
 
+/// 멈추기의 문 — 소유자·admin 이 아니면 그 턴을 시킨 본인인지 본다. 참이면 시킨 본인으로 지난 것이라 정리도 그 사람 것만이다.
+#[allow(clippy::result_large_err)]
+async fn cancel_gate(
+    core: &RelayCore,
+    me: &Account,
+    sid: &str,
+) -> Result<(Session, bool), Response> {
+    let refused = match gate(core, me, sid, CANCEL_DOOR).await {
+        Ok(s) => return Ok((s, false)),
+        Err(r) if r.status() == StatusCode::FORBIDDEN => r,
+        Err(r) => return Err(r),
+    };
+    let hub = core.link.relay();
+    let Some(session) = hub.get_session(sid) else {
+        return Err(not_found_session());
+    };
+    let agent = str_of(&session, "agentAccountId").unwrap_or("").to_owned();
+    let peers = hub.list_sessions(Some(&[agent]));
+    match super::cancel_requester::is_requester(&core.pool, &me.id, &session, &peers).await {
+        Ok(true) => Ok((session, true)),
+        Ok(false) => Err(refused),
+        Err(_) => Err(internal()),
+    }
+}
+
 #[allow(clippy::result_large_err)] // 거절이 곧 axum 응답이다(write.rs 와 같은 수용).
 fn me_and_hash(parts: &axum::http::request::Parts) -> Result<(Account, String), Response> {
     let auth = parts.extensions.get::<Auth>().cloned().unwrap_or_default();
@@ -519,8 +548,8 @@ pub async fn cancel(
             "authentication required",
         );
     };
-    let session = match gate(&core, &me, &id, CANCEL_DOOR).await {
-        Ok(s) => s,
+    let (session, requester) = match cancel_gate(&core, &me, &id).await {
+        Ok(v) => v,
         Err(r) => return r,
     };
     let sid = str_of(&session, "sessionId").unwrap_or("").to_owned();
@@ -552,34 +581,45 @@ pub async fn cancel(
         &agent,
         // 정리·아래로 전하기보다 먼저 적는다 — 턴 끝 판정은 임대가 끝난 직후에 이 줄을 읽는다.
         // 스레드까지 적는다 — 턴 끝 판정이 같은 채널의 다른 스레드 턴과 가른다.
-        json!({
-            "sessionId": sid, "channelId": channel,
-            "threadRootId": session.get("threadRootId").cloned().unwrap_or(Value::Null),
-        }),
+        {
+            let mut d = json!({
+                "sessionId": sid, "channelId": channel,
+                "threadRootId": session.get("threadRootId").cloned().unwrap_or(Value::Null),
+            });
+            if requester {
+                d["via"] = Value::from(super::cancel_requester::VIA);
+            }
+            d
+        },
     )
     .await;
     if let Some(thread) = str_of(&session, "threadRootId") {
         // P2a D1 — 러너가 세션에 작업을 실었으면(C) 그 작업 범위로만 정리한다. 없으면 '' = 옛 동작.
         let work = str_of(&session, "workId").unwrap_or("").to_owned();
-        // 신호 E — 켜져 있으면 닫히기 전에 넘긴 미결 위임을 읽어 두고, 정리 뒤 그 담당의 턴까지 멈춤을 전한다.
-        // 세션에 작업이 없으면 서버가 살아 있는 턴 임대로 찾는다 — 정리 **전**이어야 임대와 작업이 열려 있다.
-        let ch = str_of(&session, "channelId").unwrap_or("");
-        let led = super::cancel_down::led_open(&core.write, &agent, ch, thread, &work).await;
-        (core.settle)(thread.to_owned(), agent.clone(), work).await;
-        let ip = ip_of(&parts, &core.trust);
-        super::cancel_down::run(
-            core.link.relay(),
-            &core.write,
-            super::cancel_down::By {
-                id: &me.id,
-                handle: &me.handle,
-                ip: ip.as_deref(),
-            },
-            &agent,
-            thread,
-            led,
-        )
-        .await;
+        if requester {
+            // 시킨 본인의 멈춤은 이 턴에서 끝난다 — 담당의 턴까지 전하지 않는다.
+            (core.settle)(thread.to_owned(), agent, work, Some(me.id.clone())).await;
+        } else {
+            // 신호 E — 켜져 있으면 닫히기 전에 넘긴 미결 위임을 읽어 두고, 정리 뒤 그 담당의 턴까지 멈춤을 전한다.
+            // 세션에 작업이 없으면 서버가 살아 있는 턴 임대로 찾는다 — 정리 **전**이어야 임대와 작업이 열려 있다.
+            let ch = str_of(&session, "channelId").unwrap_or("");
+            let led = super::cancel_down::led_open(&core.write, &agent, ch, thread, &work).await;
+            (core.settle)(thread.to_owned(), agent.clone(), work, None).await;
+            let ip = ip_of(&parts, &core.trust);
+            super::cancel_down::run(
+                core.link.relay(),
+                &core.write,
+                super::cancel_down::By {
+                    id: &me.id,
+                    handle: &me.handle,
+                    ip: ip.as_deref(),
+                },
+                &agent,
+                thread,
+                led,
+            )
+            .await;
+        }
     }
     let mut r = json_ok(json!({ "ok": true }).to_string());
     *r.status_mut() = StatusCode::ACCEPTED;

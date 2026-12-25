@@ -374,7 +374,18 @@ pub const REGISTRY: &[Switch] = &[
     NO_AGENT_DM_WAKE,
     LIGHT_WORK,
     DELEGATION_CLOSE_BY_ID,
+    OWNER_MEMORY,
 ];
+
+/// `on` 이면 소유자 아닌 사람이 시킨 턴은 에이전트 기억을 싣지도 읽지도 쓰지도 않고, 밤 정리는 소유자 쪽 글만 본다(`owner_memory`).
+/// 시킨 사람을 모르는 턴은 그대로다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다. 함께 켜야 하는 다른 스위치가 있어
+/// 등급은 카드다. 주체는 기억을 가진 에이전트다.
+pub const OWNER_MEMORY: Switch = Switch {
+    key: "HARKROOM_OWNER_MEMORY",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// V8 덧붙임 — 닫기를 찍힌 위임 id 로(`delegation_shadow::plan_close`). `on` 이면 에이전트의 글이 의무를 닫는 두 자리(결과 글 ·
 /// 닫는 조건이 `reply` 인 의무의 첫 답글)에서, 이 턴을 깨운 글에 찍힌 위임이 작성자가 담당인 **열린 의무 하나**를 주면 그 의무만 닫는다.
@@ -638,13 +649,16 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 29);
+        assert_eq!(REGISTRY.len(), 30);
         assert_eq!(PRINCIPAL_WAKE.key, "HARKROOM_PRINCIPAL_WAKE");
         assert_eq!(PRINCIPAL_WAKE.default, "off");
         assert_eq!(PRINCIPAL_WAKE.grade, Grade::Card);
         assert_eq!(PRINCIPAL_ASK.key, "HARKROOM_PRINCIPAL_ASK");
         assert_eq!(PRINCIPAL_ASK.default, "off");
         assert_eq!(PRINCIPAL_ASK.grade, Grade::Card);
+        assert_eq!(OWNER_MEMORY.key, "HARKROOM_OWNER_MEMORY");
+        assert_eq!(OWNER_MEMORY.default, "off");
+        assert_eq!(OWNER_MEMORY.grade, Grade::Card);
         assert_eq!(
             DELEGATION_CLOSE_BY_ID.key,
             "HARKROOM_DELEGATION_CLOSE_BY_ID"

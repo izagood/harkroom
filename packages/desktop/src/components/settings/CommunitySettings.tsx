@@ -218,7 +218,7 @@ export function CommunitySettings({ onCommunitiesEmpty }: {
           `phase` 는 세션 상태이지 뷰가 아니다(docs/design.md §설정). */}
       {addOpen && (
         <div
-          className="fixed inset-0 z-40 flex items-start justify-center bg-black/60 p-8"
+          className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/60 p-8"
           onClick={closeOverlay}
         >
           <div

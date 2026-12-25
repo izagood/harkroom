@@ -80,7 +80,9 @@ describe('validateToolRule — 받는 것', () => {
 
   it('gh 읽기(정확 규칙의 list·view·status·diff·checks, GET api)에는 mutates_remote 를 달지 않는다 · 접두·쓰기는 그대로', () => {
     for (const r of ['Bash(gh issue list -R cli/cli --limit 3)', 'Bash(gh issue view 1 -R cli/cli)', 'Bash(gh release view v1 -R o/r)',
-      'Bash(gh repo view o/r)', 'Bash(gh workflow list -R o/r)', 'Bash(gh api repos/o/r/pulls)', 'Bash(gh api repos/o/r/pulls --jq .)']) {
+      'Bash(gh repo view o/r)', 'Bash(gh workflow list -R o/r)', 'Bash(gh api repos/o/r/pulls)', 'Bash(gh api repos/o/r/pulls --jq .)',
+      'Bash(gh api -i repos/o/r/pulls)', 'Bash(gh api -q.files repos/o/r/pulls/1)', 'Bash(gh api -iq.files repos/o/r/pulls/1)',
+      'Bash(gh api -HX-Trace:1 repos/o/r/pulls)', 'Bash(gh api -pfoo repos/o/r/pulls)']) {
       const v = validateToolRule(r);
       expect(v.ok && v.warnings, r).toEqual(['uses_github_account']);
     }

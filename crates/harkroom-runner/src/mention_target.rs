@@ -118,6 +118,8 @@ pub struct MentionTarget {
     pub principal_account_id: Option<String>,
     /// 이 스레드가 소유자 아닌 사람에게 불린 적이 있는가(`threadCalledByOthers`). `None` 은 「모름」(칸을 모르는 옛 서버 포함).
     pub thread_called_by_others: Option<bool>,
+    /// 서버가 이 턴에 기억을 싣지 말라고 했다(`memoryWithheld`). 칸이 없으면 싣는다. 판정은 서버가 한다.
+    pub memory_withheld: bool,
 }
 
 /// 정리 회차 글의 inbox 사유.
@@ -241,6 +243,7 @@ pub fn build_mention_target(
             .filter(|s| !s.is_empty())
             .map(str::to_string),
         thread_called_by_others: entry.get("threadCalledByOthers").and_then(Value::as_bool),
+        memory_withheld: entry.get("memoryWithheld").and_then(Value::as_bool) == Some(true),
     }
 }
 
