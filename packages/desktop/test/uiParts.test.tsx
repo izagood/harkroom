@@ -1,0 +1,91 @@
+// 화면들이 함께 쓰는 부품 — 상태 칩 · 버튼 · 빈 화면/오류/읽는 중.
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ActionButton, IconButton } from '../src/components/ui/ActionButton';
+import { EmptyState, ErrorState, LOADING_DELAY_MS, LoadingState } from '../src/components/ui/PaneState';
+import { StateChip, StateMark, type ChipState, type MarkState } from '../src/components/ui/StateChip';
+
+afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+const CHIPS: ChipState[] = ['sent', 'working', 'waiting', 'my-turn', 'stuck', 'done', 'unknown'];
+const MARKS: MarkState[] = ['working', 'ready', 'resting', 'ok', 'failed', 'attention', 'unknown', 'none'];
+
+/** 색 유틸리티를 지운 모습. 이것이 겹치면 두 상태는 **색으로만** 갈린다. */
+function withoutColor(el: HTMLElement): string {
+  return el.outerHTML
+    .replace(/ data-state="[^"]*"/g, '')
+    .replace(/(?<![\w-])(?:bg|text|border)-(?:fg|surface|accent|danger|border|state)[a-z-]*/g, (c) => (c.startsWith('bg-') ? 'bg' : ''))
+    .replace(/\s+/g, ' ');
+}
+
+describe('상태 표시', () => {
+  it('스레드 상태는 색을 지워도 모두 다르게 생겼다', () => {
+    const looks = CHIPS.map((s) => { const v = render(<StateChip state={s} label="x" />); const l = withoutColor(v.getByTestId('state-chip')); v.unmount(); return l; });
+    expect(new Set(looks).size).toBe(CHIPS.length);
+  });
+
+  it('에이전트·연결 상태는 색을 지워도 모두 다르게 생겼다', () => {
+    const looks = MARKS.map((s) => { const v = render(<StateMark state={s} label="x" />); const l = withoutColor(v.getByTestId('state-mark')); v.unmount(); return l; });
+    expect(new Set(looks).size).toBe(MARKS.length);
+  });
+
+  it('낱말이 보이고 그림은 읽히지 않는다', () => {
+    render(<StateChip state="stuck" label="막힘" />);
+    const chip = screen.getByTestId('state-chip');
+    expect(chip.textContent).toBe('막힘');
+    expect(chip.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+  });
+});
+
+describe('버튼', () => {
+  it('도는 중에는 잠기고 다시 눌리지 않는다', () => {
+    const onClick = vi.fn();
+    render(<ActionButton variant="primary" busy onClick={onClick}>보내기</ActionButton>);
+    const button = screen.getByRole('button', { name: '보내기' });
+    fireEvent.click(button);
+    expect(onClick).not.toHaveBeenCalled();
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.className).toContain('bg-accent');
+  });
+
+  it('못 누를 때는 종류와 상관없이 같은 모양이다', () => {
+    render(<><ActionButton variant="primary" disabled>가</ActionButton><ActionButton variant="danger" disabled>나</ActionButton></>);
+    const [a, b] = screen.getAllByRole('button');
+    expect(a!.className).toBe(b!.className);
+  });
+
+  it('폼 안에서 저절로 제출하지 않는다', () => {
+    render(<><ActionButton>가</ActionButton><IconButton label="더 보기"><i /></IconButton></>);
+    for (const b of screen.getAllByRole('button')) expect(b.getAttribute('type')).toBe('button');
+    expect(screen.getByRole('button', { name: '더 보기' })).toBeTruthy();
+  });
+});
+
+describe('빈 화면 · 오류 · 읽는 중', () => {
+  it('빈 화면은 무엇이 없는지와 언제 생기는지를 함께 보인다', () => {
+    render(<EmptyState title="아직 답글이 없어" detail="일을 시작하면 여기에 보여." action={<ActionButton>부르기</ActionButton>} />);
+    expect(screen.getByText('아직 답글이 없어')).toBeTruthy();
+    expect(screen.getByText('일을 시작하면 여기에 보여.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '부르기' })).toBeTruthy();
+  });
+
+  it.each(['pane', 'box'] as const)('오류 원문은 접혀 있고 눌러야 보인다 (%s)', (frame) => {
+    render(<ErrorState frame={frame} title="글을 불러오지 못했어" raw={{ label: '오류 원문 보기', text: 'internal' }} />);
+    expect(screen.getByRole('alert').textContent).toContain('글을 불러오지 못했어');
+    expect(screen.queryByText('internal')).toBeNull();
+    const toggle = screen.getByRole('button', { name: '오류 원문 보기' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    expect(screen.getByText('internal').id).toBe(toggle.getAttribute('aria-controls'));
+  });
+
+  it('0.3초 안에 오면 뼈대를 그리지 않는다', () => {
+    vi.useFakeTimers();
+    render(<LoadingState label="글을 불러오는 중" shape="messages" />);
+    act(() => { vi.advanceTimersByTime(LOADING_DELAY_MS - 1); });
+    expect(screen.getByRole('status').childElementCount).toBe(0);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.getByRole('status').textContent).toBe('글을 불러오는 중');
+    expect(screen.getByRole('status').querySelectorAll('.animate-skeleton').length).toBeGreaterThan(0);
+  });
+});
