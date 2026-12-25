@@ -121,6 +121,7 @@ pub mod exec_combo;
 pub mod exec_combo_routes;
 pub mod exec_credential;
 pub mod exec_credential_routes;
+pub mod exec_key_central;
 pub mod exec_key_enter;
 pub mod exec_key_guard;
 pub mod exec_key_remove;

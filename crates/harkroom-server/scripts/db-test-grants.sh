@@ -397,6 +397,7 @@ TESTS=(
   search_custom_plan
   exec_line_status
   exec_key_enter
+  exec_key_central
   exec_key_remove
   exec_key_replace
   exec_key_guard
