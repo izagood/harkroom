@@ -203,7 +203,7 @@ BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message'
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
-    operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
+    operator|relay_live|turn_settle|turn_cancel|cancel_requester) echo OPERATOR_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
     mandate_idle) echo MANDATE_IDLE_GRANTS ;;
@@ -289,6 +289,7 @@ TESTS=(
   relay_live
   turn_settle
   turn_cancel
+  cancel_requester
   health
   scheduled
   stale
