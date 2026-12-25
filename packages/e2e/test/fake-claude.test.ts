@@ -166,6 +166,22 @@ describe('fake claude', () => {
     }
   });
 
+  it('keeps working without posting when asked to hold, until it is stopped', async () => {
+    const t = startTurn();
+    try {
+      await until(() => /❯\u00a0/.test(t.screen()));
+      t.p.stdin.write(`\x1b[200~${PROMPT} e2e-hold-turn\x1b[201~\r`);
+      const logFile = join(t.env.CLAUDE_CONFIG_DIR, 'fake-claude.log');
+      await until(() => /hold: waiting/.test(readFileSync(logFile, 'utf8')));
+      expect(transcript(t.env.CLAUDE_CONFIG_DIR).map((r) => r.type)).toEqual(['user']);
+      expect(readFileSync(t.env.MOCK_CALLS, 'utf8')).not.toMatch(/tools\/call/);
+      t.p.kill('SIGTERM');
+      expect(await t.exited).toBe(0);
+    } finally {
+      t.p.kill('SIGKILL');
+    }
+  });
+
   it('does not write end_turn and exits 1 when message.post fails', async () => {
     const t = startTurn({ MOCK_POST_ERROR: '1' });
     try {
