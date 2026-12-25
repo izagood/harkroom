@@ -5397,6 +5397,14 @@ async fn main() {
             core_routes.sockets.extend(sr.sockets);
         }
         if let Some(st) = agent_secret_reveal {
+            let st = match &post_write {
+                Some(w) => st.with_post(harkroom_server::core::msg_post::PostState {
+                    read: state.pool.clone(),
+                    write: w.clone(),
+                    implicit_ok,
+                }),
+                None => st,
+            };
             let ar = harkroom_server::core::agent_secret_reveal::routes(
                 st,
                 auth.clone(),

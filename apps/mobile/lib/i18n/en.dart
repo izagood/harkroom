@@ -2232,4 +2232,110 @@ class StringsEn implements Strings {
         'expires' => 'Expires',
         _ => field,
       };
+
+  @override
+  String ownerAskTitleSecret(String agent, String owner) => '$agent wants to read one of $owner\'s secrets';
+
+  @override
+  String ownerAskTitleApi(String agent) => '$agent wants to call an external API';
+
+  @override
+  String ownerAskOwnerTitleSecret(String agent) => '$agent wants to read the value of your secret';
+
+  @override
+  String ownerAskOwnerTitleApi(String agent) => '$agent wants to call an external API with your connection';
+
+  @override
+  String ownerAskWaiting(String owner) => 'Waiting for the owner $owner to decide';
+
+  @override
+  String get ownerAskAskedBy => 'Asked by';
+
+  @override
+  String get ownerAskSecret => 'Secret';
+
+  @override
+  String get ownerAskConnection => 'Connection';
+
+  @override
+  String get ownerAskAddress => 'Address';
+
+  @override
+  String get ownerAskLimit => 'Limit';
+
+  @override
+  String get ownerAskLimitOnce => 'Once, within 1 hour';
+
+  @override
+  String get ownerAskPrivateSecret => 'Only you can see the secret\'s name';
+
+  @override
+  String get ownerAskPrivateApi => 'Only you can see the connection and address';
+
+  @override
+  String get ownerAskLockedSecret => 'You can allow this after the secret\'s name is shown';
+
+  @override
+  String get ownerAskLockedApi => 'You can allow this after the connection and address are shown';
+
+  @override
+  String get ownerAskLoadFailedSecret => 'Couldn\'t load the secret\'s name';
+
+  @override
+  String get ownerAskLoadFailedApi => 'Couldn\'t load the connection and address';
+
+  @override
+  String get ownerAskWhyServer => 'The server didn\'t respond';
+
+  @override
+  String ownerAskWhyUnknown(String code) => 'Unknown reason ($code)';
+
+  @override
+  String get ownerAskChangedHands => 'You can no longer decide this card · the owner or access changed';
+
+  @override
+  String get ownerAskContentChanged => 'Not allowed. The details were reloaded, so check them and press again.';
+
+  @override
+  String ownerAskSendFailed(String why) => 'Not sent · $why';
+
+  @override
+  String get ownerAskWarnSecret => 'If you allow this, the task reads the value. That can\'t be undone.';
+
+  @override
+  String ownerAskHidden(int count) =>
+      '$count hidden ${count == 1 ? 'value' : 'values'} · only query field names are shown';
+
+  @override
+  String get ownerAskUnnamed => '(unnamed field)';
+
+  @override
+  String get ownerAskAllow => 'Allow just this once';
+
+  @override
+  String get ownerAskDeny => 'Deny';
+
+  @override
+  String ownerAskAllowed(String who, String time, String until) => 'Allowed just this once · $who · $time · can be used once until $until';
+
+  @override
+  String ownerAskAllowedUsed(String who, String time) => 'Allowed just this once · $who · $time';
+
+  @override
+  String ownerAskUsedSecret(String time) => 'value read at $time';
+
+  @override
+  String ownerAskUsedApi(String time) => 'called at $time · approval used up';
+
+  @override
+  String ownerAskDeniedSecret(String who, String time) => 'Denied · $who · $time · the value was not read';
+
+  @override
+  String ownerAskDeniedApi(String who, String time) => 'Denied · $who · $time · the API was not called';
+
+  @override
+  String get ownerAskExpired => 'Expired · closed without an answer · the agent has to ask again';
+
+  @override
+  String get ownerAskRanOut => 'The 1-hour approval ran out · never used · the agent has to ask again';
 }

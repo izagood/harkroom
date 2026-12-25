@@ -357,6 +357,7 @@ TESTS=(
   delegation_thread
   principal_shadow
   assign_principal
+  owner_ask
   owner_memory
   delegation_shadow
   delegation_on

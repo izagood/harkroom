@@ -9,6 +9,7 @@ import 'api_error.dart';
 import 'content_type.dart';
 import 'ask.dart';
 import 'models.dart';
+import 'owner_ask.dart';
 import 'thread_plan.dart';
 import 'thread_title.dart';
 import 'thread_results.dart';
@@ -654,6 +655,14 @@ class ApiClient {
   /// 이 채널에서 이 에이전트의 권한 카드를 내가 정할 수 있나(서버 0.4.315~, P1). 화면은 판정하지 않고 이 값으로 버튼을 그린다.
   Future<DecideCheck> decideCheck(String agentId, String channelId) async =>
       DecideCheck.fromJson(_obj(await _send('GET', '/agents/$agentId/decide-check?channelId=${Uri.encodeQueryComponent(channelId)}')));
+
+  /// 소유자 확인 카드의 내용 — 소유자의 사람 세션에만 온다. 저장하지 않는다.
+  Future<OwnerApprovalView> ownerApproval(String messageId) async =>
+      OwnerApprovalView.fromJson(_obj(await _send('GET', '/owner-approvals/$messageId')));
+
+  /// 이번 한 번 허락. [digest] 는 화면에 보인 내용의 것이다 — 그 사이 바뀌었으면 409 `content_changed`.
+  Future<MessageRow> approveOwnerApproval(String messageId, String digest) async =>
+      MessageRow.fromJson(_obj(await _send('POST', '/owner-approvals/$messageId/approve', body: {'digest': digest})));
 
   Future<MessageRow> answerAsk(String channelId, String messageId, String optionId) async {
     final res = await _send(

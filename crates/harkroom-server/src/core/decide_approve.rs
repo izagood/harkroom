@@ -1290,6 +1290,17 @@ async fn approve_attempt(
     }
     let v = may_decide_for_locked(&mut tx, &agent, args.actor_id, channel.as_deref()).await?;
     let locked = lock_request(&mut tx, args.request_id).await?;
+    // 소유자 확인 카드의 허락은 `owner_ask::approve` 하나뿐이다 — 버튼 답·묶음·거울·글 승인은 모두 여기서 멈춘다.
+    if locked
+        .as_ref()
+        .is_some_and(|l| super::owner_ask::is_kind(&l.kind))
+    {
+        return Ok(Some(refused(
+            409,
+            super::owner_ask::UPDATE_REQUIRED,
+            super::owner_ask::UPDATE_REQUIRED_MESSAGE,
+        )));
+    }
     let shape = Shape {
         option: args.option,
         kind: "",
