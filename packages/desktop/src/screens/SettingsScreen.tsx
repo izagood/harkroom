@@ -12,7 +12,6 @@ import { InviteSettings } from '../components/settings/InviteSettings';
 import { OperatorsSettings } from '../components/settings/OperatorsSettings';
 import { IntegrationsSettings } from '../components/settings/IntegrationsSettings';
 import { NotificationSettings } from '../components/settings/NotificationSettings';
-import { MessageSettings } from '../components/settings/MessageSettings';
 import { ProfileSettings } from '../components/settings/ProfileSettings';
 import { SkillsSettings } from '../components/settings/SkillsSettings';
 import { AutomationsSettings } from '../components/settings/AutomationsSettings';
@@ -75,7 +74,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
     <div className="flex h-full flex-col bg-surface-sunken text-body">
       <WindowDragStrip />
       <div className="flex min-h-0 flex-1">
-        <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-surface">
+        <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-surface-sunken">
           <button
             data-testid="settings-back"
             className="flex items-center gap-2 px-4 py-4 text-left font-medium text-fg-muted hover:text-fg"
@@ -87,7 +86,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           <nav className="flex-1 overflow-y-auto px-2 pb-4">
             {SETTINGS_GROUPS.map((g) => (
               <div key={g.id} className="mb-4">
-                <div className="px-2 pb-1 text-meta uppercase tracking-wide text-fg-subtle">
+                <div className="px-2 pb-1 text-meta tracking-wide text-fg-subtle">
                   {t(g.titleKey)}
                   {/* 워크스페이스 묶음에서 **아무것도 고칠 수 없으면** 읽기 전용이라고 머리에서 먼저 말한다
                       (UX ⑥b, designer). 페이지마다 이미 막고 있지만 들어가 보기 전에는 몰랐다.
@@ -98,7 +97,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
                       **`me` 를 아직 모르면 붙이지 않는다**(designer) — 모를 때 붙이면 관리자에게도
                       설정을 열 때마다 "읽기 전용" 이 잠깐 떴다가 사라진다. */}
                   {g.id === 'workspace' && me && !workspaceEditable(me) && (
-                    <span data-testid="settings-group-readonly" className="ml-1 normal-case tracking-normal">· {t('settings.group.readOnly')}</span>
+                    <span data-testid="settings-group-readonly" className="ml-1 tracking-normal">· {t('settings.group.readOnly')}</span>
                   )}
                 </div>
                 {g.items.map((item) => (
@@ -106,7 +105,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
                     key={item.id}
                     data-testid={`settings-nav-${item.id}`}
                     className={`flex w-full items-center rounded-card px-2 py-1.5 text-left
-                      ${section === item.id ? 'bg-surface-hover font-medium text-fg' : 'text-fg-muted hover:bg-surface-sunken'}`}
+                      ${section === item.id ? 'bg-surface-raised font-semibold text-fg' : 'text-fg-muted hover:bg-surface-hover'}`}
                     aria-current={section === item.id ? 'page' : undefined}
                     onClick={() => guardedLeave(() => setSection(item.id))}
                   >
@@ -126,12 +125,11 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           </div>
         </aside>
 
-        <main key={communityId} className="min-w-0 flex-1 overflow-y-auto">
+        <main key={communityId} className="min-w-0 flex-1 overflow-y-auto bg-surface">
           {section === 'profile' && <ProfileSettings onSignOut={onSignOut} />}
           {section === 'notifications' && <NotificationSettings />}
-          {section === 'messages' && <MessageSettings />}
           {section === 'appearance' && <AppearanceSettings />}
-          {section === 'communities' && <CommunitySettings onCommunitiesEmpty={onCommunitiesEmpty} />}
+          {section === 'communities' && <CommunitySettings onCommunitiesEmpty={onCommunitiesEmpty} onLeave={onBack} />}
           {/* AgentsSettings 는 자체 2단 레이아웃이라 SettingsPage 여백을 쓰지 않는다. */}
           {section === 'agents' && <AgentsSettings targetId={agentTarget ?? targetId} onOpenSection={setSection} />}
           {section === 'claude-accounts' && <ProviderAccountsSettings onOpenAgent={openAgent} />}
