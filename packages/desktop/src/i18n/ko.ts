@@ -1021,7 +1021,9 @@ export const ko = {
   'agents.disable.enableFailed': '다시 쓰게 하지 못했다 — 에이전트는 그대로 사용 중지 상태다',
   'agents.disable.headingDisabled': '사용 중지한 에이전트다',
   'agents.disable.noteDisabled': '불러도 일하지 않는다. 설정과 기억은 그대로 있고, 다시 쓸 때 새 토큰은 필요 없다.',
-  'agents.disable.warning': '새로 부를 수 없고 접속 토큰이 모두 지워진다. 이미 하던 일은 바로 멈추지 않을 수 있으니, 멈추려면 「쉬게 하기」도 누른다. 언제든 다시 쓸 수 있고, 그때 새 토큰은 필요 없다.',
+  'agents.disable.warning': '더는 부를 수 없고, 하던 일은 끝나기를 기다리지 않고 멈춘다. 맡은 일과 맡긴 일, 예약이 닫히고, 비밀 허락이 정지되고, 접속 토큰이 모두 지워진다. 다시 써도 이것들은 돌아오지 않지만, 새 토큰을 만들 필요는 없다. 잠시만 멈추려면 「쉬게 하기」를 쓴다.',
+  // 「…Old」 셋은 사용 중지해도 하던 일이 이어지는 옛 서버(`disableStopsWork`)에서만 보인다.
+  'agents.disable.warningOld': '새로 부를 수 없고 접속 토큰이 모두 지워진다. 이미 하던 일은 바로 멈추지 않을 수 있으니, 멈추려면 「쉬게 하기」도 누른다. 언제든 다시 쓸 수 있고, 그때 새 토큰은 필요 없다.',
 
   'agents.delete.warning': '더는 부를 수 없고, 하던 일이 멈추고, 모든 팀에서 빠진다. 기억도 지워진다. 이 에이전트가 쓴 글은 채널에 남는다. 잠시만 멈추려면 「쉬게 하기」를 쓴다.',
   'agents.delete.confirmPrompt': '확인하려면 {handle} 을 그대로 입력한다',
@@ -1466,13 +1468,16 @@ export const ko = {
   'agents.state.working': '일하는 중',
   'agents.state.ready': '부를 수 있음',
   'agents.state.stopping': '하던 일을 마치는 중 · 끝나면 쉰다',
+  'agents.state.disabling': '하던 일을 멈추는 중',
   'agents.state.stopPending': '쉬라는 말을 아직 못 받음',
   'agents.state.restarting': '하던 일을 마치는 중 · 끝나면 다시 시작',
   'agents.state.resting': '쉬는 중',
   'agents.state.offline': '연결 안 됨',
   'agents.state.unknown': '확인 안 됨',
-  'agents.halt.disabled': '사용 중지했고, 하던 일이 남아 있다',
-  'agents.halt.disabledNote': '새로 부를 수는 없다. 하던 일을 멈추려면 「쉬게 하기」를 누른다.',
+  'agents.halt.disabled': '사용 중지했고, 하던 일을 멈추는 중이다',
+  'agents.halt.disabledOld': '사용 중지했고, 하던 일이 남아 있다',
+  'agents.halt.disabledNote': '하던 일이 끝나기를 기다리지 않는다. 기기 연결이 끊겨 있으면 다시 연결될 때 멈춘다. 따로 누를 것은 없다.',
+  'agents.halt.disabledNoteOld': '새로 부를 수는 없다. 하던 일을 멈추려면 「쉬게 하기」를 누른다.',
   'agents.halt.stopping': '하던 일을 마치면 쉰다',
   'agents.halt.stoppingNote': '10분까지 기다리고, 그래도 안 끝나면 끈다. 쉬는 동안 사람이 부른 일은 쌓였다가 다시 일하게 하면 시작한다.',
   'agents.halt.restarting': '하던 일을 마치면 다시 시작한다',
@@ -4895,8 +4900,8 @@ export const ko = {
   // 명령은 번역하지 않는다 — 그대로 칠 글자다. 문장과 키를 나눈 것은 화면이 따로 코드 칸에 그리기 때문이다.
   'agents.assignment.notCapableCmd': 'harkroom-operator agent add {id} --base-url {baseUrl}',
   'agents.assignment.note':
-    '배정하면 그 오퍼레이터가 러너를 띄운다. 다른 곳으로 옮기면 옛 러너는 진행 중인 턴을 마치고 물러난다. '
-    + '오퍼레이터 쪽 설정에도 이 에이전트가 있어야 한다 — 양쪽이 동의해야 돈다.',
+    '배정하면 그 기기가 이 에이전트를 돌린다. 다른 기기로 옮기면 앞 기기는 하던 일을 마치고 물러난다. '
+    + '그 기기의 설정에도 이 에이전트가 있어야 한다.',
 
   'invite.busy': '발급 중…',
   'invite.create': '초대 토큰 발급',

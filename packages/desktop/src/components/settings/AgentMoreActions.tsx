@@ -9,6 +9,7 @@ import { useT } from '../../i18n/useT';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu, type MenuItem } from '../Menu';
 import { Overlay } from '../Overlay';
+import { useDisableStopsWork } from './AgentStateView';
 import { Button } from './primitives';
 
 export function AgentMoreActions({ handle, disabled, canRestart, busy, error, onRestart, onPhoto, onDisable, onDelete }: {
@@ -25,6 +26,7 @@ export function AgentMoreActions({ handle, disabled, canRestart, busy, error, on
   onDelete: () => Promise<boolean>;
 }) {
   const t = useT();
+  const disableStops = useDisableStopsWork();
   const [asking, setAsking] = useState<'disable' | 'delete' | null>(null);
   const [typed, setTyped] = useState('');
   /** 창을 열기 전에 난 오류를 이 창의 실패로 읽지 않게, 누른 뒤의 것만 보인다. */
@@ -61,7 +63,7 @@ export function AgentMoreActions({ handle, disabled, canRestart, busy, error, on
         <ConfirmDialog
           title={t('agents.disable.title', { handle })}
           detailKind="note"
-          detail={t('agents.disable.warning')}
+          detail={t(disableStops ? 'agents.disable.warning' : 'agents.disable.warningOld')}
           confirmLabel={t('agents.disable.confirm')}
           cancelLabel={t('agents.disable.cancel')}
           danger
