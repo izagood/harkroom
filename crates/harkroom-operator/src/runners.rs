@@ -414,7 +414,13 @@ impl RunnerTable {
         let table = ProcTable::read();
         let mut orphaned = Vec::new();
         {
+            // 잠금 순서는 표 → 회수 중 → 아래다. 표를 쥔 채 넣어, 그사이 끝나 버린 러너의 줄이 되살아나지 않게 한다.
+            let listed = self.table();
+            let retiring = self.retiring_set().boot_times();
             let mut below = self.below();
+            roots.retain(|(pid, _)| {
+                retiring.contains_key(pid) || listed.values().any(|r| r.pid == *pid)
+            });
             for (pid, b) in below.iter_mut() {
                 b.tree.refresh(&table);
                 if b.tree.root_alive(&table) {
@@ -445,11 +451,22 @@ impl RunnerTable {
         self.below.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// 끝난 러너가 남긴 하위 프로세스를 걷는다 — 막히므로 따로 스레드에서. **러너가 끝난 것을 본 뒤에만** 부른다.
+    /// 끝난 러너가 남긴 하위 프로세스를 걷는다 — 막히므로 따로 스레드에서.
+    ///
+    /// 러너가 **아직 살아 있으면 아무것도 하지 않고** 적어 둔 것도 둔다. 시작 시각을 한 번 못 읽은 것만으로도 러너는 표에서
+    /// 빠지는데(`forget_reused`·`finish_reaped`), 그때 걷으면 남은 턴을 끝내는 중인 러너의 일이 끊긴다. 그런 러너가 정말 끝나면
+    /// [`Self::note_below`] 가 [`BELOW_ORPHAN_TICKS`] 뒤에 걷는다.
     #[cfg(unix)]
     fn sweep_below(&self, pid: i32) {
-        let Some(mut b) = self.below().remove(&pid) else {
-            return;
+        let now = ProcTable::read();
+        let mut b = {
+            let mut below = self.below();
+            match below.get(&pid) {
+                Some(b) if !b.tree.root_alive(&now) => {}
+                _ => return,
+            }
+            let Some(b) = below.remove(&pid) else { return };
+            b
         };
         std::thread::spawn(move || {
             // 러너가 죽으면 PTY 가 닫혀 하네스가 스스로 정리한다(claude·pi·omp) — 그 틈을 준 뒤 남은 것만 끈다.
@@ -2151,6 +2168,53 @@ mod tests {
         t.note_below();
         signal_sent(pid, libc::SIGKILL);
         rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(gone_within(cmd, Duration::from_secs(5)));
+        assert!(t.below().is_empty());
+    }
+
+    /// 회수 중 러너의 시작 시각을 한 번 못 읽어 표에서 빠져도, 살아 있는 그 러너의 명령은 끄지 않는다(security #3306).
+    /// 그 러너가 정말 끝나면 뒤 주기가 걷는다.
+    #[test]
+    fn unreadable_boot_time_never_sweeps_a_live_runner() {
+        use std::io::BufRead;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static BLIND: AtomicBool = AtomicBool::new(false);
+        let (t, _rx, _s) = ledgered("sleep 30", |_| (!BLIND.load(Ordering::SeqCst)).then_some(7));
+        let mut old = {
+            let _g = crate::fork_guard();
+            Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "trap '' TERM; set -m; /bin/sleep 63 >/dev/null & echo $!; while :; do wait; done",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let mut line = String::new();
+        std::io::BufReader::new(old.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let cmd: i32 = line.trim().parse().unwrap();
+        let pid = old.id() as i32;
+        assert!(t.retire(&orphan("a1", pid)));
+        t.note_below();
+        assert!(t.below().contains_key(&pid));
+        BLIND.store(true, Ordering::SeqCst);
+        t.poll_adopted();
+        assert!(t.retiring_set().is_empty(), "표에서는 빠졌다");
+        assert!(pid_alive(pid));
+        assert!(
+            !gone_within(cmd, Duration::from_secs(3)),
+            "살아 있는 러너의 명령은 둔다"
+        );
+        old.kill().unwrap();
+        old.wait().unwrap();
+        for _ in 0..BELOW_ORPHAN_TICKS {
+            t.note_below();
+        }
         assert!(gone_within(cmd, Duration::from_secs(5)));
         assert!(t.below().is_empty());
     }
