@@ -2015,7 +2015,13 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     return (
       <div ref={gridRef} className="relative h-full min-h-0 overflow-y-auto bg-surface-raised">
         <div className="mx-auto w-full max-w-[1000px] space-y-4 px-6 py-5">
-        <h2 className="text-name font-semibold">{t('agents.list.title')}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-name font-semibold">{t('agents.list.title')}</h2>
+          {/* 기본값은 관리자만 읽고 고친다(서버 requireAdmin) — 다른 사람에게는 열 것이 없다. */}
+          {isAdmin && onOpenSection && (
+            <Button testId="agent-defaults-open" onClick={() => onOpenSection('agent-defaults')}>{t('settings.nav.agent-defaults')}</Button>
+          )}
+        </div>
         {groupTabs}
         {error && <p role="alert" className="text-meta text-danger">{error}</p>}
         {createLaneFailure && (
@@ -2231,7 +2237,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 onOpenDevices={() => setDetailTab('run')}
               />
             </>)}
-            {/* #171 의 '새 에이전트 기본값' 편집 절은 **설정 › Agent defaults 로 옮겼다**
+            {/* #171 의 '새 에이전트 기본값' 편집 절은 **별도 화면으로 옮겼다**(에이전트 목록에서 연다)
                 (identity 문서 원칙 04). 개별 에이전트를 고치는 이 화면에 워크스페이스 전체에
                 걸리는 값이 앉아 있으면 지금 무엇을 고치고 있는지가 사라진다.
                 읽기는 여기 남는다 — 새 에이전트 초안(`emptyDraft`)을 채우는 서식이기 때문이다. */}

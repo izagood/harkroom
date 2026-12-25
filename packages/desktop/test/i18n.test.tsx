@@ -1792,7 +1792,10 @@ describe('설정 화면 넷 — 언어를 바꾸면 따라온다', () => {
       accounts: { [ME]: acc(ME, 'me', 'human', true) },
     });
     setController({
-      listSkills: vi.fn(async () => []),
+      listSkills: vi.fn(async () => [{
+        slug: 'one', body: 'b', proposedBy: ME, proposedAt: '2026-10-01T00:00:00.000Z',
+        approvedBy: null, approvedAt: null, disabledAt: null,
+      }]),
       agentDefaults: vi.fn(async (): Promise<AgentDefaults> => (
         { harness: 'claude-code', model: null, effort: null }
       )),
@@ -1806,61 +1809,45 @@ describe('설정 화면 넷 — 언어를 바꾸면 따라온다', () => {
   it('스킬 세 칸의 이름이 언어를 따라온다 — 모듈 상수로 굳지 않는다', async () => {
     asAdmin();
     render(<SkillsSettings />);
-    await waitFor(() => expect(screen.getByText(/^Pending \(/)).toBeTruthy());
-    expect(screen.getByText(/^Approved \(/)).toBeTruthy();
-    expect(screen.getByText(/^Disabled \(/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/^Waiting for approval \d/)).toBeTruthy());
+    expect(screen.getByText(/^In use \d/)).toBeTruthy();
+    expect(screen.getByText(/^Off \d/)).toBeTruthy();
     // 굳은 상수가 남아 있으면 이 줄이 잡는다.
-    expect(screen.queryByText(/^대기 중 \(/)).toBeNull();
+    expect(screen.queryByText(/^승인 대기 \d/)).toBeNull();
 
     cleanup();
     speak('ko');
     asAdmin();
     render(<SkillsSettings />);
-    await waitFor(() => expect(screen.getByText(/^대기 중 \(/)).toBeTruthy());
-    expect(screen.queryByText(/^Pending \(/)).toBeNull();
+    await waitFor(() => expect(screen.getByText(/^승인 대기 \d/)).toBeTruthy());
+    expect(screen.queryByText(/^Waiting for approval \d/)).toBeNull();
   });
 
   /**
    * 확인 문구 셋도 `export` 상수였다. **회귀선 열한 곳이 그것을 import 해서 쓰므로**
    * 지우지 못하고 번역기를 인자로 받는 함수로 바꿨다(`lastTurnLabel` 의 선례).
    *
-   * 그 셋이 **각각 다른 일**을 말하는 것도 함께 잰다(#325): 거부에는 파일 이야기가
-   * 없고 비활성화에는 있다 — 없는 일을 경고하면 확인 문구를 아무도 안 읽는다.
+   * 그 셋이 **각각 다른 일**을 말하는 것도 함께 잰다(#325): 거부에는 지운다는 말이
+   * 없고 끄기에는 있다 — 없는 일을 경고하면 확인 문구를 아무도 안 읽는다.
    */
   it('확인 문구 셋이 두 언어 모두 각각 다른 일을 말한다', () => {
-    expect(en['skills.confirm.reject']).not.toContain('file');
-    expect(en['skills.confirm.disable']).toContain('file');
-    expect(ko['skills.confirm.reject']).not.toContain('파일');
-    expect(ko['skills.confirm.disable']).toContain('파일');
+    expect(en['skills.confirm.reject']).not.toContain('removes');
+    expect(en['skills.confirm.disable']).toContain('removes');
+    expect(ko['skills.confirm.reject']).not.toContain('지워진다');
+    expect(ko['skills.confirm.disable']).toContain('지워진다');
   });
 
   it('에이전트 기본값 화면이 언어를 따라온다', async () => {
     asAdmin();
     render(<AgentDefaultsSettings />);
-    await waitFor(() => expect(screen.getAllByLabelText('Default harness').length).toBeGreaterThan(0));
-    expect(screen.getAllByLabelText('Default model').length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.getAllByLabelText('Thinking effort').length).toBeGreaterThan(0));
+    expect(screen.getAllByLabelText(/^Model/).length).toBeGreaterThan(0);
 
     cleanup();
     speak('ko');
     asAdmin();
     render(<AgentDefaultsSettings />);
-    await waitFor(() => expect(screen.getAllByLabelText('기본 harness').length).toBeGreaterThan(0));
-  });
-
-  /**
-   * **`harness`·`model`·`effort` 는 두 언어 모두 그대로 선다.** API 필드 이름이자
-   * 설정 파일에 적히는 값이라, 화면이 다른 이름을 쓰면 사람이 둘을 못 잇는다
-   * (`sidebar.notify` 가 `all`/`mentions`/`none` 을 안 옮긴 것과 같은 규칙).
-   */
-  it('기본값 화면의 필드 이름은 두 언어 모두 안 옮긴다', () => {
-    for (const [key, word] of [
-      ['defaults.field.harness', 'harness'],
-      ['defaults.field.model', 'model'],
-      ['defaults.field.effort', 'effort'],
-    ] as [keyof typeof en, string][]) {
-      expect(en[key], `en.${key}`).toContain(word);
-      expect(ko[key], `ko.${key}`).toContain(word);
-    }
+    await waitFor(() => expect(screen.getAllByLabelText('생각 깊이').length).toBeGreaterThan(0));
   });
 
   /**

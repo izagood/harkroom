@@ -110,13 +110,20 @@ describe('lib/automation', () => {
     expect(s).toBe('매주 월 09:00 (Asia/Seoul)');
   });
 
+  it('describeTrigger — 이 기기와 같은 시간대면 이름을 빼고, 다르면 남긴다', () => {
+    const t = translator('ko');
+    const tr = { kind: 'schedule', freq: 'daily', time: '09:00', tz: 'Asia/Seoul' } as const;
+    expect(describeTrigger(tr, 'ko', t, 'Asia/Seoul')).toBe('매일 09:00');
+    expect(describeTrigger(tr, 'ko', t, 'Europe/Berlin')).toBe('매일 09:00 (Asia/Seoul)');
+  });
+
   it('describeTrigger — GitHub 어댑터 추가 트리거', () => {
     const t = translator('ko');
     const s = describeTrigger({
       kind: 'github', repo: 'izagood/harkroom', event: 'push', branch: 'main',
       paths: ['packages/agent/src/adapters/*.ts'], change: 'added',
     }, 'ko', t);
-    expect(s).toBe('GitHub izagood/harkroom push → main · packages/agent/src/adapters/*.ts (added)');
+    expect(s).toBe(`izagood/harkroom · ${t('automations.event.push')} · main · packages/agent/src/adapters/*.ts (${t('automations.change.added')})`);
   });
 });
 
@@ -150,7 +157,6 @@ describe('설정 › Automations 실행 이력의 실행자(082)', () => {
     } as unknown as Controller);
     render(<AutomationsSettings />);
     fireEvent.click(await screen.findByTestId('automation-toggle-details'));
-    fireEvent.click(await screen.findByText(translator('ko')('automations.row.history')));
     await waitFor(() => expect(screen.getByTestId('automation-runs')).toBeTruthy());
     const marks = screen.getAllByTestId('automation-run-initiator');
     expect(marks).toHaveLength(1);
@@ -180,11 +186,11 @@ describe('설정 › Automations 목록 — 최신이 위, 기본 접힘', () =>
     } as unknown as Controller);
     render(<AutomationsSettings />);
     await waitFor(() => expect(screen.getAllByTestId('automation-row')).toHaveLength(3));
-    expect(screen.getAllByTestId('automation-row').map((r) => r.textContent?.match(/⚡ (첫째|둘째|셋째)/)?.[1]))
+    expect(screen.getAllByTestId('automation-name').map((r) => r.textContent))
       .toEqual(['셋째', '둘째', '첫째']);
   });
 
-  it('카드는 접힌 채 이름·토글·일정만 보이고, 누르면 본문과 버튼이 펼쳐진다', async () => {
+  it('줄은 접힌 채 이름·토글·일정만 보이고, 누르면 본문이 펼쳐진다', async () => {
     useAppStore.getState().set({ accounts: { u1: acc('u1', 'alice') } });
     setController({
       api: { listAutomations: vi.fn(async () => [make('a1', '주간 보고', '2026-10-01T00:00:00.000Z', '본문-비밀')]) },
@@ -195,14 +201,107 @@ describe('설정 › Automations 목록 — 최신이 위, 기본 접힘', () =>
     expect(screen.getByTestId('automation-enabled')).toBeTruthy();
     expect(screen.getByTestId('automation-summary').textContent).toContain('09:00');
     expect(screen.queryByText('본문-비밀')).toBeNull();
-    expect(screen.queryByText(translator('ko')('automations.row.runNow'))).toBeNull();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('본문-비밀')).toBeTruthy();
-    expect(screen.getByText(translator('ko')('automations.row.runNow'))).toBeTruthy();
 
     fireEvent.click(toggle);
     expect(screen.queryByText('본문-비밀')).toBeNull();
+  });
+});
+
+describe('설정 › 자동화 — 고치기와 부르는 키', () => {
+  const hook = {
+    id: 'a1', ownerId: 'u1', channelId: 'c1', name: '배포 알림', body: '본문', trigger: { kind: 'webhook' },
+    enabled: true, nextAt: null, pausedReason: null, consecutiveFailures: 0, ingressEnabledAt: '2026-10-01T00:00:00.000Z',
+    debounceSec: null, proposedBy: null, approvedAt: '2026-10-01T00:00:00.000Z',
+    createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z',
+  } as AutomationView;
+
+  it('고치기를 누르면 고치는 칸으로 옮겨 가고 이름 칸에 커서가 선다', async () => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+    try {
+      setController({ api: { listAutomations: vi.fn(async () => [hook]) } } as unknown as Controller);
+      render(<AutomationsSettings />);
+      fireEvent.click(await screen.findByTestId('automation-more'));
+      fireEvent.click(screen.getByRole('menuitem', { name: translator('ko')('automations.row.edit') }));
+      const form = screen.getByTestId('automation-form');
+      await waitFor(() => expect(scrolled).toContain(form));
+      expect(document.activeElement).toBe(form.querySelector('input'));
+      expect((document.activeElement as HTMLInputElement).value).toBe('배포 알림');
+    } finally { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView; }
+  });
+
+  it('복사한 뒤 키를 다시 받으면 「복사했다」가 풀린다 — 클립보드에는 못 쓰는 앞 키가 있다', async () => {
+    const writeText = vi.fn(async (_: string) => undefined);
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    try {
+      let n = 0;
+      setController({ api: {
+        baseUrl: 'https://c.example.com', listAutomations: vi.fn(async () => [hook]),
+        getAutomation: vi.fn(async () => ({ automation: hook, runs: [] })),
+        issueAutomationIngress: vi.fn(async () => ({ key: `key-${n += 1}`, genericPath: '/hooks/a1', githubPath: null })),
+      } } as unknown as Controller);
+      const t = translator('ko');
+      render(<AutomationsSettings />);
+      fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+      const reissue = () => fireEvent.click(screen.getByRole('button', { name: t('automations.ingress.reissue') }));
+      reissue();
+      await waitFor(() => expect(screen.getByTestId('automation-ingress-key').textContent).toContain('key-1'));
+      fireEvent.click(screen.getByRole('button', { name: t('automations.ingress.copy') }));
+      expect(await screen.findByRole('button', { name: t('automations.ingress.copied') })).toBeTruthy();
+      reissue();
+      await waitFor(() => expect(screen.getByTestId('automation-ingress-key').textContent).toContain('key-2'));
+      expect(screen.getByRole('button', { name: t('automations.ingress.copy') })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: t('automations.ingress.copied') })).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+/** 승인 전에는 아무것도 돌지 않는다 — 제안 줄에는 켜기·돌리기가 없고, 승인 단추만 승인 요청을 보낸다. */
+describe('설정 › 자동화 — 승인을 기다리는 제안', () => {
+  const proposal = {
+    id: 'p1', ownerId: 'u1', channelId: 'c1', name: '릴리스 알림', body: '제안-본문',
+    trigger: { kind: 'schedule', freq: 'daily', time: '09:00', tz: 'Asia/Seoul' },
+    enabled: false, nextAt: null, pausedReason: null, consecutiveFailures: 0, ingressEnabledAt: null,
+    debounceSec: null, proposedBy: 'g1', approvedAt: null,
+    createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z',
+  } as AutomationView;
+  const setup = () => {
+    const api = {
+      listAutomations: vi.fn(async () => [proposal]), approveAutomation: vi.fn(async () => proposal),
+      deleteAutomation: vi.fn(async () => undefined), updateAutomation: vi.fn(), runAutomation: vi.fn(),
+    };
+    useAppStore.getState().set({ accounts: { u1: acc('u1', 'alice'), g1: acc('g1', 'helper', 'agent') } });
+    setController({ api } as unknown as Controller);
+    render(<AutomationsSettings />);
+    return api;
+  };
+
+  it('내 자동화와 따로 서고, 켜기·돌리기 없이 누가 제안했는지 보인다', async () => {
+    setup();
+    expect((await screen.findByTestId('automation-proposals')).textContent).toContain('@helper');
+    expect(screen.queryByTestId('automations-mine')).toBeNull();
+    expect(screen.queryByTestId('automation-enabled')).toBeNull();
+    expect(screen.queryByTestId('automation-more')).toBeNull();
+  });
+
+  it('내용 보기는 승인하지 않고, 승인 단추만 그 제안을 승인한다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+    expect(screen.getByText('제안-본문')).toBeTruthy();
+    expect(api.approveAutomation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: translator('ko')('automations.proposal.approve') }));
+    await waitFor(() => expect(api.approveAutomation).toHaveBeenCalledWith('p1'));
+  });
+
+  it('삭제는 확인을 누른 뒤에만 나간다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByRole('button', { name: '삭제' }));
+    expect(api.deleteAutomation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '삭제 확인' }));
+    await waitFor(() => expect(api.deleteAutomation).toHaveBeenCalledWith('p1'));
   });
 });

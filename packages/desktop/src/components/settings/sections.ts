@@ -71,10 +71,8 @@ export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'works
     titleKey: 'settings.group.agents',
     items: [
       { id: 'agents' },
-      // 여러 에이전트가 함께 받는 글. 이미 있는 에이전트에도 걸리므로 새로 만들 때만 쓰는 기본값보다 앞이다.
+      // 여러 에이전트가 함께 받는 글. 이미 있는 에이전트에도 걸리므로 별도 줄이다.
       { id: 'shared-instructions' },
-      // 한 에이전트의 설정이 아니라 커뮤니티 전체에 걸리는 값이라 별도 줄이다(#171).
-      { id: 'agent-defaults' },
       { id: 'skills' },
       { id: 'automations' },
       /**
@@ -108,7 +106,16 @@ export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'works
 ];
 
 /**
- * 문자열이 **정말 목차의 항목인가**. 밖에서 온 값(딴 화면의 배선, 저장된 설정)을
+ * 목차에 줄이 없고 **다른 줄 안에서 여는** 화면 → 그 줄(설정 10판). 새 에이전트 기본값은 에이전트 목록에서 연다.
+ * id 는 유니온에 남긴다 — 이 자리로 바로 오던 배선이 그대로 열려야 한다.
+ */
+export const SUBPAGES: Partial<Record<SectionId, SectionId>> = { 'agent-defaults': 'agents' };
+
+/** 이 화면이 열렸을 때 목차에서 켜질 줄. */
+export const navSectionOf = (id: SectionId): SectionId => SUBPAGES[id] ?? id;
+
+/**
+ * 문자열이 **정말 목차의 항목인가**(또는 그 안에서 여는 화면인가). 밖에서 온 값(딴 화면의 배선, 저장된 설정)을
  * 섹션 자리에 앉히기 전에 이것을 통과해야 한다 — 통과 못 한 값이 그대로 앉으면
  * `SettingsScreen` 의 모든 분기가 거짓이 되어 본문이 통째로 빈다(실측 2026-09-07:
  * 투영 띠가 `MouseEvent` 를 흘려 설정 화면에 아무것도 안 나왔다).
@@ -117,8 +124,8 @@ export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'works
  * 더할 때 한쪽만 고쳐진다.
  */
 export function isSectionId(value: unknown): value is SectionId {
-  return typeof value === 'string'
-    && SETTINGS_GROUPS.some((g) => g.items.some((i) => i.id === value));
+  return typeof value === 'string' && (Object.hasOwn(SUBPAGES, value)
+    || SETTINGS_GROUPS.some((g) => g.items.some((i) => i.id === value)));
 }
 
 /** 합쳐져 없어진 화면의 옛 id → 새 화면의 자리. */
