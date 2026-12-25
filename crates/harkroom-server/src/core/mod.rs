@@ -275,6 +275,7 @@ pub mod turn_settle;
 pub mod typing;
 pub mod ui_action;
 pub mod ui_check;
+pub mod use_grant_revoke;
 pub mod wake_cause;
 pub mod wake_deliver;
 pub mod wake_only;
