@@ -1,12 +1,12 @@
-import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react';
+import type { ButtonHTMLAttributes, MouseEvent, ReactNode, Ref } from 'react';
 import { SpinnerGlyph } from './glyphs';
 
 /**
  * 새 화면의 버튼. `settings/primitives` 의 `Button` 과 이름을 가른 것은 그것이 옛 모습(높이·글자)을
  * 그대로 지켜야 하기 때문이다 — 설정 화면을 새 모습으로 옮기는 PR 이 하나씩 이것으로 갈아탄다.
  *
- * - `primary` 주황 채움 — 「내가 할 것」. **한 화면에 하나.**
- * - `solid` 검정 채움 — 설정 화면의 주 버튼(설정 시안).
+ * - `primary` 주황 채움 — 스레드에서 **내 차례인 카드에 답하는 버튼에만** 쓴다. 한 화면에 하나.
+ * - `solid` 검정 채움 — 그 밖의 모든 화면의 주 버튼.
  * - `normal` 테두리 · `quiet` 글자만.
  * - `danger` 빨간 글자 + 테두리 — 되돌릴 수 없는 일의 입구. `danger-solid` 는 확인창의 마지막 버튼.
  */
@@ -25,24 +25,31 @@ const OFF = 'border-transparent bg-surface-hover font-semibold text-fg-subtle';
 
 type Native = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className' | 'style' | 'children'>;
 
-export function ActionButton({ variant = 'normal', size = 'md', busy = false, icon, disabled, type = 'button', children, ref, ...rest }: Native & {
+export function ActionButton({ variant = 'normal', size = 'md', busy = false, icon, disabled, type = 'button', onClick, children, ref, ...rest }: Native & {
   variant?: ActionVariant;
   /** `md` 32px · `sm` 28px. */
   size?: 'md' | 'sm';
-  /** 누른 일이 도는 중 — 두 번 눌리지 않게 잠그고 바퀴를 돌린다. 모양은 흐려지지 않는다. */
+  /**
+   * 누른 일이 도는 중 — 두 번 눌리지 않게 잠그고 바퀴를 돌린다. 모양은 흐려지지 않는다.
+   * `disabled` 가 아니라 `aria-disabled` 로 잠근다: `disabled` 가 되면 키보드로 누른 사람이 포커스를 잃는다.
+   */
   busy?: boolean;
   icon?: ReactNode;
   children: ReactNode;
   ref?: Ref<HTMLButtonElement>;
 }) {
+  // 폼의 제출 버튼이어도 막힌다 — Enter 로 내는 제출도 이 버튼의 클릭을 거친다.
+  const swallow = (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); };
   return (
     <button
       {...rest}
       ref={ref}
       type={type}
-      disabled={disabled || busy}
+      disabled={disabled}
+      aria-disabled={busy || undefined}
       aria-busy={busy || undefined}
-      className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-row border ${
+      onClick={busy ? swallow : onClick}
+      className={`action-button inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-row border ${
         size === 'sm' ? 'h-[28px] px-2.5 text-sub' : 'h-[32px] px-3.5 text-body'
       } ${disabled && !busy ? OFF : TONE[variant]}`}
     >

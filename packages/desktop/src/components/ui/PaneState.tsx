@@ -45,6 +45,7 @@ export function EmptyState({ title, detail, icon, action, frame = 'pane', testId
 export function ErrorState({ title, detail, action, raw, frame = 'pane', testId = 'error-state' }: {
   title: string;
   detail?: ReactNode;
+  /** 버튼은 `size="sm"` 으로 준다 — 옆에 서는 「오류 원문」 버튼과 높이가 맞는다. */
   action?: ReactNode;
   raw?: { label: string; text: string };
   frame?: Frame;

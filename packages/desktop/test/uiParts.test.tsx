@@ -1,4 +1,6 @@
 // 화면들이 함께 쓰는 부품 — 상태 칩 · 버튼 · 빈 화면/오류/읽는 중.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionButton, IconButton } from '../src/components/ui/ActionButton';
@@ -35,6 +37,17 @@ describe('상태 표시', () => {
     expect(chip.textContent).toBe('막힘');
     expect(chip.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
   });
+
+  it('긴 이름은 칸 안에서 글자만 줄고 전체는 도움말로 보인다', () => {
+    const label = '아주긴이름의에이전트-example-operator 답 기다림';
+    render(<StateChip state="waiting" label={label} />);
+    const chip = screen.getByTestId('state-chip');
+    expect(chip.className).toMatch(/\bmax-w-full\b/);
+    expect(chip.className).not.toMatch(/\bshrink-0\b/);
+    expect(chip.title).toBe(label);
+    expect(screen.getByText(label).className).toContain('truncate');
+    expect(chip.querySelector('svg')?.getAttribute('class')).toContain('shrink-0');
+  });
 });
 
 describe('버튼', () => {
@@ -46,6 +59,29 @@ describe('버튼', () => {
     expect(onClick).not.toHaveBeenCalled();
     expect(button.getAttribute('aria-busy')).toBe('true');
     expect(button.className).toContain('bg-accent');
+  });
+
+  it('도는 중이 되어도 포커스를 잃지 않고 폼을 제출하지 않는다', () => {
+    const onSubmit = vi.fn((e: { preventDefault(): void }) => e.preventDefault());
+    const form = (busy: boolean) => <form onSubmit={onSubmit}><ActionButton type="submit" busy={busy}>저장</ActionButton></form>;
+    const { rerender } = render(form(false));
+    const button = screen.getByRole('button', { name: '저장' });
+    button.focus();
+    fireEvent.click(button);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    rerender(form(true));
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(button);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('채운 버튼에서도 포커스 링이 묻히지 않게 바깥에 선다', () => {
+    render(<ActionButton variant="primary">답하기</ActionButton>);
+    expect(screen.getByRole('button').classList.contains('action-button')).toBe(true);
+    const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+    expect(css).toMatch(/\.action-button:focus-visible\s*\{\s*outline-offset:\s*2px;/);
   });
 
   it('못 누를 때는 종류와 상관없이 같은 모양이다', () => {

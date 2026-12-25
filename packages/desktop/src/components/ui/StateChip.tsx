@@ -7,7 +7,7 @@ import {
  * 상태를 말하는 두 벌. **어느 쪽도 색만으로 말하지 않는다** — 모양이 종류마다 다르고 `label` 이
  * 필수다. 흑백으로 봐도, 적록색약이어도 갈려야 한다. 초록은 쓰지 않는다(빨강·주황과 한 줄에 선다).
  *
- * - `StateChip` — 스레드의 상태. 테두리가 있는 알약.
+ * - `StateChip` — 스레드의 상태. 테두리가 있는 알약. 칸보다 길면 글자만 말줄임하고 전체는 `title` 로 보인다.
  * - `StateMark` — 에이전트·연결·설정 줄의 상태. 테두리 없이 표식 + 글자.
  *
  * 낱말은 부르는 화면이 사전에서 꺼내 준다. 여기에 기본 낱말을 두면 화면마다 다른 말
@@ -38,10 +38,11 @@ export function StateChip({ state, label, testId = 'state-chip' }: { state: Chip
     <span
       data-testid={testId}
       data-state={state}
-      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-meta font-semibold ${tone}`}
+      title={label}
+      className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 text-meta font-semibold ${tone}`}
     >
       {mark}
-      {label}
+      <span className="truncate">{label}</span>
     </span>
   );
 }
@@ -49,7 +50,7 @@ export function StateChip({ state, label, testId = 'state-chip' }: { state: Chip
 /** 움직이는 점 셋. 움직임을 줄이라고 한 기기에서는 멈춘 점 셋이다 — 그래도 모양은 남는다. */
 function WorkingDots() {
   return (
-    <span aria-hidden="true" className="inline-flex gap-0.5">
+    <span aria-hidden="true" className="inline-flex shrink-0 gap-0.5">
       {[0, 200, 400].map((delay) => (
         <span
           key={delay}

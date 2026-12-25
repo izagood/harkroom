@@ -492,6 +492,10 @@ body {
 .artifact-card:focus-visible {
   outline-offset: 2px;
 }
+/* 주황·빨강으로 채운 버튼 안쪽의 주황 링은 배경에 묻힌다 — 새 버튼(`ActionButton`)은 종류와 상관없이 링을 바깥에 띄운다. */
+.action-button:focus-visible {
+  outline-offset: 2px;
+}
 
 /* 구분선을 끄는 동안 iframe 이 마우스를 삼키지 않게 한다(`PaneResizer`). */
 body[data-pane-dragging] iframe {
