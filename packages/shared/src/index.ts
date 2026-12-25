@@ -2188,7 +2188,7 @@ export interface InboxTodayOpenItem {
   /** permission 의 이유 */
   reason?: string | null;
   /** ask 의 선택지. 옛 머지 거절 카드(`mergeDenial`)는 언제나 빈 배열이다 — 그 결정은 스레드의 카드에서 한다. */
-  options?: { id: string; label: string }[];
+  options?: { id: string; label: string; recommended?: true }[];
   /** ask 일 때만, 옛 머지 거절 카드면 true(아니면 칸이 없다). 권한 결정이라 목록에서 바로 답하지 않는다. */
   mergeDenial?: true;
   createdAt: string;
@@ -2196,6 +2196,21 @@ export interface InboxTodayOpenItem {
   /** UTC 달력 날짜 차(정수). 버전 태그가 UTC 날짜를 품어 날이 바뀌면 태그도 바뀐다. */
   ageDays: number;
   staleHint: 'thread_done' | 'newer_card' | null;
+  // 아래 칸은 옛 서버의 답에는 없다 — 없으면 「모름」이다.
+  /** 적어 둔 스레드 제목(목록 행의 `threadTitle` 과 같다). 적은 것이 없으면 칸이 없다. */
+  threadTitle?: { agent: string | null; manual: string | null };
+  /** 스레드 첫 글의 앞 120자. 제목이 없을 때 쓴다. 첫 글이 지워졌으면 칸이 없다. */
+  threadExcerpt?: string;
+  /** permission 일 때만 — 권한 카드 글의 `meta.permissionRequest`(붙은 파일의 미리 보기만 뺐다). 카드 글이 없으면 칸이 없다. */
+  permissionRequest?: Record<string, unknown>;
+  /** permission 일 때만 — 그 카드의 선택지. */
+  permissionOptions?: { id: string; label: string; recommended?: true }[];
+  /** blocked 가운데 실패 글일 때만. `code` 는 러너가 붙인 표지, `retryable` 은 다시 부르면 풀릴 수 있나. 적히지 않았으면 null. */
+  failure?: { code: string | null; retryable: boolean | null };
+  /** 실패 글일 때만 — 내가 지금 이 스레드에서 이 에이전트를 부를 수 있나. 까닭은 싣지 않는다. */
+  canInvoke?: boolean;
+  /** 실패 글일 때만 — 그 뒤 내가 이 에이전트를 불렀다가 호출 범위에 막힌 마지막 때. 막힌 적이 없으면 칸이 없다. */
+  callDeniedAt?: string;
 }
 export interface InboxTodayOpen {
   items: InboxTodayOpenItem[];

@@ -218,6 +218,16 @@ fn open_ctes(counts: bool) -> String {
     )
 }
 
+/// 실패 글 `f` 뒤에 **보는 사람 자신**(`$1`)이 그 스레드에서 그 에이전트를 불렀다가 호출 범위에 막힌 마지막 때(없으면 null).
+/// 막힌 부름은 에이전트를 깨우지 않아 실패 줄이 그대로 남는다 — 화면이 「부르지 못했다」를 그릴 근거다. 남의 막힌 부름은 싣지 않는다.
+const DENIED_AT: &str = concat!(
+    "select ",
+    crate::iso!("max(d.created_at)"),
+    " from message d join account fa on fa.id = f.author_id \
+      where d.thread_root_id = f.root and d.seq > f.seq and d.author_id = $1::uuid and d.deleted_at is null \
+        and jsonb_typeof(d.meta->'mentionDenied') = 'array' and d.meta->'mentionDenied' ? fa.handle"
+);
+
 /// 행마다 JS 가 `Date` 로 읽어 쓰는 값(밀리초로 버림)을 SQL 에서 미리 낸다: ISO 글자·epoch 밀리초·UTC 날짜 차.
 fn open_rows_sql(counts: bool) -> &'static str {
     static ITEMS: OnceLock<String> = OnceLock::new();
@@ -232,14 +242,15 @@ fn open_rows_sql(counts: bool) -> &'static str {
               null::text as status, null::text as reason, null::uuid as perm_id
          from asks a join message m on m.id = a.id
        union all
-       select 'fail', f.id, f.root, f.channel_id, f.author_id, f.created_at, null,
+       select 'fail', f.id, f.root, f.channel_id, f.author_id, f.created_at, f.meta,
               left(coalesce(nullif(f.meta->'failure'->>'reason', ''), nullif(f.meta->'failure'->>'what', ''), {body}), {TEXT_MAX}),
-              null, null, null
+              null, ({DENIED_AT}), null
          from fails f join message m on m.id = f.id
        union all
-       select 'perm', p.card_message_id, p.thread_root_id, p.channel_id, p.agent_id, p.created_at, null,
+       select 'perm', p.card_message_id, p.thread_root_id, p.channel_id, p.agent_id, p.created_at, pm.meta,
               left(p.target, {TEXT_MAX}), p.kind, p.reason, p.id
          from perms p
+         left join message pm on pm.id = p.card_message_id and pm.channel_id = p.channel_id and pm.deleted_at is null
        union all
        select 'st', null, s.root_id, m.channel_id, m.author_id, s.updated_at, null,
               left(coalesce(s.reason, ''), {TEXT_MAX}), s.status, null, null
@@ -307,7 +318,7 @@ pub async fn open(
     };
     // 태그는 **답 자체**의 지문이다. 전에는 같은 무거운 조회로 서명을 먼저 구하고 본문을 또 읽었다 — 읽기가 두 배였고, 서명에
     // 없는 것(시스템 글에 풀어 쓴 이름 등)이 바뀌면 304 가 옛 답을 남겼다. 이제 조회는 한 번이고, 같으면 보내지만 않는다.
-    let etag = etag_for(&me.id, &format!("open3|{body}"));
+    let etag = etag_for(&me.id, &format!("open4|{body}"));
     if not_modified(&headers, &etag) {
         return with_tag(StatusCode::NOT_MODIFIED.into_response(), &etag);
     }
@@ -336,10 +347,145 @@ pub async fn open_body(
         .fetch_all(pool)
         .await?;
     let mut body = build_open(&rows, seen.as_ref());
+    if let Some(items) = body["items"].as_array_mut() {
+        let mut conn = pool.acquire().await?;
+        attach_threads(&mut conn, items).await?;
+        attach_can_invoke(&mut conn, account, items).await?;
+    }
     if !counts {
         body["counts"] = Value::Null;
     }
     Ok(body)
+}
+
+/// 스레드 제목(마이그 250)과 첫 글 앞부분 — 목록 읽기의 `threadTitle` 과 같은 모양이고, 제목이 없으면 `threadTitle` 칸이 없다.
+/// 줄은 모두 보는 사람에게 보이는 채널의 것이고 머리 글은 그 줄과 **같은 채널**일 때만 읽는다. 지워진 머리는 둘 다 싣지 않는다.
+async fn attach_threads(
+    conn: &mut sqlx::PgConnection,
+    items: &mut [Value],
+) -> Result<(), sqlx::Error> {
+    let mut roots: Vec<String> = items
+        .iter()
+        .filter_map(|i| i["threadRootId"].as_str().map(str::to_owned))
+        .collect();
+    roots.sort_unstable();
+    roots.dedup();
+    if roots.is_empty() {
+        return Ok(());
+    }
+    type Head = (String, String, String, Option<String>, Option<String>);
+    let got: Vec<Head> = sqlx::query_as(
+        "select r.id::text, r.channel_id::text, left(r.body, 120), tt.agent_title, tt.manual_title \
+           from message r left join thread_title tt on tt.thread_root_id = r.id \
+          where r.id = any($1::uuid[]) and r.deleted_at is null",
+    )
+    .bind(&roots)
+    .fetch_all(&mut *conn)
+    .await?;
+    let heads: std::collections::HashMap<String, Head> =
+        got.into_iter().map(|h| (h.0.clone(), h)).collect();
+    for i in items {
+        let Some((_, channel, excerpt, agent, manual)) =
+            i["threadRootId"].as_str().and_then(|r| heads.get(r))
+        else {
+            continue;
+        };
+        if i["channelId"] != json!(channel) {
+            continue;
+        }
+        i["threadExcerpt"] = json!(excerpt);
+        if agent.is_some() || manual.is_some() {
+            i["threadTitle"] = crate::core::thread_title::TitleRow {
+                agent: agent.clone(),
+                manual: manual.clone(),
+            }
+            .to_json();
+        }
+    }
+    Ok(())
+}
+
+/// 실패 줄마다 「보는 사람이 그 에이전트를 지금 부를 수 있나」(`canInvoke`) — 실제로 글을 올릴 때와 **같은 판정**
+/// ([`crate::core::invoke_gate::may_invoke`])이고 답만 싣는다(범위·소유자·명단은 싣지 않는다). 쓴 이가 에이전트가 아니면 칸이 없다.
+/// (에이전트, 채널)마다 한 번만 재고, 막힌 것만 스레드의 답글 허락을 더 본다.
+async fn attach_can_invoke(
+    conn: &mut sqlx::PgConnection,
+    account: &str,
+    items: &mut [Value],
+) -> Result<(), sqlx::Error> {
+    use crate::core::invoke_gate::{Ctx, Via, has_reply_grant, invoke_facts, may_invoke};
+    let is_fail = |i: &Value| i["kind"] == "blocked" && i.get("failure").is_some();
+    let mut agents: Vec<String> = items
+        .iter()
+        .filter(|i| is_fail(i))
+        .filter_map(|i| i["authorId"].as_str().map(str::to_owned))
+        .collect();
+    agents.sort_unstable();
+    agents.dedup();
+    let facts = invoke_facts(conn, &agents).await?;
+    let mut seen: std::collections::HashMap<(String, String), bool> =
+        std::collections::HashMap::new();
+    for i in items.iter_mut().filter(|i| is_fail(i)) {
+        let (Some(agent), Some(channel), Some(root)) = (
+            i["authorId"].as_str().map(str::to_owned),
+            i["channelId"].as_str().map(str::to_owned),
+            i["threadRootId"].as_str().map(str::to_owned),
+        ) else {
+            continue;
+        };
+        let Some(f) = facts.get(&agent) else { continue };
+        let key = (agent, channel);
+        let open = match seen.get(&key) {
+            Some(v) => *v,
+            None => {
+                let ctx = Ctx {
+                    caller_id: account,
+                    channel_id: &key.1,
+                    via: Via::Mention,
+                    reply_grant_thread_id: None,
+                };
+                let v = may_invoke(conn, f, &ctx).await?;
+                seen.insert(key.clone(), v);
+                v
+            }
+        };
+        let ok = open || (!f.off && has_reply_grant(conn, account, &key.0, &root).await?);
+        i["canInvoke"] = json!(ok);
+    }
+    Ok(())
+}
+
+/// 권한 카드의 값 — 카드 글의 `meta.permissionRequest` 에서 파일 내용(미리 보기)만 뺀 것. 목록은 30초마다 읽히고,
+/// 붙은 파일이 있는 카드는 스레드에서 정한다. 카드 글이 없으면(옛 요청·지워짐) `None`.
+fn permission_card(meta: &Value) -> Option<(Value, Value)> {
+    let mut pr = meta
+        .get("permissionRequest")
+        .filter(|v| v.is_object())?
+        .clone();
+    if let Some(files) = pr.get_mut("files").and_then(Value::as_array_mut) {
+        for f in files.iter_mut().filter_map(Value::as_object_mut) {
+            f.remove("preview");
+        }
+    }
+    Some((pr, ask_options(meta)))
+}
+
+/// 카드의 선택지 — id·이름, 추천이면 `recommended: true`.
+fn ask_options(meta: &Value) -> Value {
+    let opts = meta.pointer("/ask/options").and_then(Value::as_array);
+    Value::Array(
+        opts.into_iter()
+            .flatten()
+            .map(|x| {
+                let mut o =
+                    json!({ "id": js_string(x.get("id")), "label": js_string(x.get("label")) });
+                if x.get("recommended") == Some(&Value::Bool(true)) {
+                    o["recommended"] = json!(true);
+                }
+                o
+            })
+            .collect(),
+    )
 }
 
 fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
@@ -381,31 +527,24 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
             o.insert("ageDays".into(), json!(age));
         };
         let message_id: Option<String>;
+        let meta: Value =
+            r.8.as_deref()
+                .and_then(|m| serde_json::from_str(m).ok())
+                .unwrap_or(Value::Null);
         if k == "ask" {
             message_id = id.clone();
             o.insert("kind".into(), json!("ask"));
             o.insert("messageId".into(), json!(id));
             push_base(&mut o);
-            let meta: Value =
-                r.8.as_deref()
-                    .and_then(|m| serde_json::from_str(m).ok())
-                    .unwrap_or(Value::Null);
             // 옛 머지 거절 카드는 권한 결정이다 — 목록은 선택지를 싣지 않고 표지만 싣는다. 선택지가 없으면
             // 이미 깔린 화면도 바로 답하기 단추를 그리지 않고 스레드로 보낸다(거기에 저장소·PR·head 칸이 있다).
             let merge_denial = meta.get("mergeDenial").is_some();
-            let opts: Vec<Value> = if merge_denial {
-                vec![]
+            let opts = if merge_denial {
+                json!([])
             } else {
-                meta.pointer("/ask/options")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .map(|x| json!({ "id": js_string(x.get("id")), "label": js_string(x.get("label")) }))
-                            .collect()
-                    })
-                    .unwrap_or_default()
+                ask_options(&meta)
             };
-            o.insert("options".into(), Value::Array(opts));
+            o.insert("options".into(), opts);
             if merge_denial {
                 o.insert("mergeDenial".into(), json!(true));
             }
@@ -427,6 +566,10 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
             o.insert("permissionRequestId".into(), json!(r.12));
             push_base(&mut o);
             o.insert("reason".into(), json!(r.11));
+            if let Some((card, options)) = permission_card(&meta) {
+                o.insert("permissionRequest".into(), card);
+                o.insert("permissionOptions".into(), options);
+            }
             o.insert(
                 "staleHint".into(),
                 if done(root) {
@@ -445,6 +588,17 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
             o.insert("kind".into(), json!("blocked"));
             o.insert("messageId".into(), json!(mid));
             push_base(&mut o);
+            if k == "fail" {
+                // `code` 가 없는 실패(에이전트가 글로만 적은 것)는 null 이다.
+                let f = &meta["failure"];
+                o.insert(
+                    "failure".into(),
+                    json!({ "code": f["code"].as_str(), "retryable": f["retryable"].as_bool() }),
+                );
+                if let Some(at) = &r.11 {
+                    o.insert("callDeniedAt".into(), json!(at));
+                }
+            }
             o.insert(
                 "staleHint".into(),
                 if done(root) {
