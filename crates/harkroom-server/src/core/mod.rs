@@ -281,6 +281,7 @@ pub mod use_grant_write;
 pub mod wake_cause;
 pub mod wake_deliver;
 pub mod wake_only;
+pub mod wake_origin;
 pub mod wake_preempt;
 pub mod wake_redeliver;
 pub mod wake_source;

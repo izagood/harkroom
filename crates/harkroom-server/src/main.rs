@@ -4263,6 +4263,18 @@ async fn main() {
             ),
         }
     }
+    // 권한용 일 잇기(280) — 깨움·예약·임대에 정확히 아는 일을 적는다(읽는 판정 없음). 권한이 없으면 출처만 적고 일은 비운다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::wake_origin;
+        match write::missing_in(w, wake_origin::AUTH_WORK_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => wake_origin::enable(),
+            Ok(m) => eprintln!("front: wake work link off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: wake work link off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // W2·V8 — 찍힌 위임 id 를 읽는다(스위치 `HARKROOM_DELEGATION_THREAD`: `shadow` 견주기만 · `on` update 자리만 씀). 권한이 없으면 꺼진다.
     if let Some(w) = &post_write {
         use harkroom_server::core::delegation_shadow;

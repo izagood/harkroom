@@ -1013,6 +1013,9 @@ impl msg_post::BeforeCommit for GateNotify {
                 "thread_reply",
                 &mut seen,
                 None,
+                &crate::core::wake_origin::Stamp::unknown(
+                    crate::core::wake_origin::WakeOrigin::AgentCall,
+                ),
             )
             .await?;
             Ok(None)
