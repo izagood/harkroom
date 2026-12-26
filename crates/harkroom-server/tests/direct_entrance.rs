@@ -89,6 +89,26 @@ async fn server(db: &Env, n: u8, recheck: Duration) -> Server {
     server_with(db, n, "one", NO_RELAY, recheck).await
 }
 
+/// 이벤트를 듣기 시작할 때까지 기다린다. 그 전에 낸 이벤트는 사라진다(운영에서는 주기 확인이 메운다).
+async fn heard(db: &Env, events: &Hub) {
+    let mut rx = events.subscribe();
+    let ev = serde_json::json!({ "type": "grant.changed", "accountId": "00000000-0000-0000-0000-000000000000", "audience": "all" });
+    for _ in 0..50 {
+        let mut w = db.write.acquire().await.unwrap();
+        harkroom_server::write::emit_event(&mut w, &ev)
+            .await
+            .unwrap();
+        drop(w);
+        if tokio::time::timeout(Duration::from_millis(200), rx.recv())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    panic!("이벤트를 듣지 못한다");
+}
+
 /// `n` 은 비밀 키, `name` 은 `/which` 가 답하는 이름이다(같은 키의 서버 둘을 가른다).
 async fn server_with(
     db: &Env,
@@ -99,6 +119,7 @@ async fn server_with(
 ) -> Server {
     let events = Hub::new();
     spawn_outbox_listener(db.pool.clone(), db.url.clone(), events.clone());
+    heard(db, &events).await;
     let core = OperatorCore::new(
         db.pool.clone(),
         db.write.clone(),
@@ -151,6 +172,10 @@ async fn device(key: &SecretKey) -> Endpoint {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .secret_key(key.clone())
+        // 이 기계의 다른 주소로 길이 옮겨 가지 않게 묶는다 — 감사에 남는 주소가 늘 127.0.0.1 이다.
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
         .bind()
         .await
         .unwrap()
