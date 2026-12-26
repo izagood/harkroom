@@ -8,7 +8,7 @@ import { ThreadExceptions } from '../src/components/ThreadHeader';
 import { usePrefsStore } from '../src/state/prefsStore';
 
 const progress = (p: Partial<ThreadProgress> = {}): ThreadProgress => ({
-  myTurn: 0, blocked: 0, running: 0, waiting: 0, waitingUnknown: false, doneToday: 0, lastDoneAt: null, lastReplyAt: null, ...p,
+  myTurn: 0, blocked: 0, running: 0, waiting: 0, waitingUnknown: false, stopped: false, doneToday: 0, lastDoneAt: null, lastReplyAt: null, ...p,
 });
 const chip = (p: Partial<ThreadProgress>, extra: { planBlocked?: number; noReplies?: boolean } = {}) =>
   headChip({ progress: progress(p), state: 'done', unsure: false, unfetched: false, planBlocked: 0, noReplies: false, ...extra });
@@ -26,6 +26,18 @@ describe('상태 칩', () => {
   });
   it('실패 글로 막힌 것은 도는 일보다 먼저다', () => {
     expect(chip({ blocked: 3, running: 1 }, { planBlocked: 2 })).toBe('stuck');
+  });
+  it('사람이 멈췄으면 「끝남」 대신 「멈춤」 — 도는 일·기다림이 있으면 그쪽이 먼저다', () => {
+    expect(chip({ stopped: true })).toBe('stopped');
+    expect(chip({ stopped: true, running: 1 })).toBe('working');
+    expect(chip({ stopped: true, waiting: 1 })).toBe('waiting');
+  });
+  it('연결이 끊기면 「멈춤」도 「끝남」처럼 「상태 확인 안 됨」이다', () => {
+    const cut = (state: 'done' | 'stopped', unsure: boolean) =>
+      headChip({ progress: null, state, unsure, unfetched: false, planBlocked: 0, noReplies: false });
+    expect(cut('stopped', true)).toBe('unknown');
+    expect(cut('done', true)).toBe('unknown');
+    expect(cut('stopped', false)).toBe('stopped');
   });
   it('답글이 없으면 「끝남」을 말하지 않는다 — 도는 일·기다림은 그대로 말한다', () => {
     expect(chip({}, { noReplies: true })).toBeNull();

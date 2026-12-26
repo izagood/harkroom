@@ -8,6 +8,7 @@
 //! 답 도구가 스레드 글을 올리면, 처분 안 된 사람 말이 남았을 때 결과에 `undisposed {count, ids}` 와 힌트를 싣는다(강제 거절 없음 · 설계 결정 3).
 //! 셈은 [`SINCE`] 뒤 글만 — 그 전 글은 EC10 되채움 몫이다(설계 결정 12).
 use super::thread_decision::{self, Add};
+use crate::core::turn_principal::Side;
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
@@ -123,6 +124,24 @@ pub async fn undisposed(read: &PgPool, root: &str) -> sqlx::Result<(usize, Vec<S
     Ok((n, ids.into_iter().take(IDS_MAX).collect()))
 }
 
+/// [`undisposed`] 가운데 이 턴이 처분해도 되는 말만.
+async fn undisposed_own(
+    read: &PgPool,
+    root: &str,
+    side: &Side,
+) -> sqlx::Result<(usize, Vec<String>)> {
+    if matches!(side, Side::Off | Side::Owner(_)) {
+        return undisposed(read, root).await;
+    }
+    let ids: Vec<String> = sqlx::query_scalar(UNDISPOSED_SQL)
+        .bind(root)
+        .bind(SINCE)
+        .fetch_all(read)
+        .await?;
+    let ids = crate::core::turn_principal::own_words(read, side, ids).await?;
+    Ok((ids.len(), ids.into_iter().take(IDS_MAX).collect()))
+}
+
 /// EC6 — 처분 안 된 사람 말 id 전부(원문 창이 자리를 먼저 준다). DB 오류면 `None`.
 pub async fn undisposed_ids(
     read: &PgPool,
@@ -162,6 +181,7 @@ pub async fn after(
     me: &crate::auth::Account,
     root: Option<&str>,
     d: &Disposal,
+    side: &Side,
     resp: String,
 ) -> String {
     if me.kind != "agent" || is_refusal(&resp) {
@@ -174,7 +194,7 @@ pub async fn after(
         for a in &d.decisions {
             out.push(match write {
                 None => json!({ "error": { "code": "unavailable" } }),
-                Some(w) => match thread_decision::write(w, me, root, a).await {
+                Some(w) => match thread_decision::write(w, me, root, a, side).await {
                     Ok(Ok(w)) if w.duplicate => {
                         json!({ "id": w.id, "superseded": w.superseded, "duplicate": true })
                     }
@@ -187,7 +207,7 @@ pub async fn after(
         add.insert("decisions".into(), Value::Array(out));
     }
     let mut hint_text = None;
-    if let Ok((n, ids)) = undisposed(read, root).await
+    if let Ok((n, ids)) = undisposed_own(read, root, side).await
         && n > 0
     {
         add.insert("undisposed".into(), json!({ "count": n, "ids": ids }));

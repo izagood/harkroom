@@ -3446,6 +3446,18 @@ async fn main() {
                             eprintln!("front: work-scoped thread note off — privilege check failed")
                         }
                     }
+                    // 시킨 사람별 메모(마이그 289 표). 권한이 없으면 그 턴들의 메모만 닫힌다.
+                    match write::missing_in(w, n::TURN_NOTE_PRIVILEGES, &[]).await {
+                        Ok(tm) if tm.is_empty() => n::enable_turn_note(),
+                        Ok(tm) => {
+                            eprintln!(
+                                "front: per-asker thread note off — missing privileges {tm:?}"
+                            )
+                        }
+                        Err(_) => {
+                            eprintln!("front: per-asker thread note off — privilege check failed")
+                        }
+                    }
                     Some(w.clone())
                 }
                 Ok(m) => {
@@ -4285,6 +4297,17 @@ async fn main() {
             Err(e) => eprintln!(
                 "front: principal shadow off — privilege check failed ({})",
                 e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
+    // 소유자 확인(`HARKROOM_OWNER_ASK`)이 쓰는 권한 — 모자라면 켰을 때 카드를 세우거나 읽지 못하므로 미리 적는다.
+    if let Some(w) = &post_write {
+        match harkroom_server::core::owner_ask::missing(w, &state.pool).await {
+            Ok(m) if m.is_empty() => {}
+            Ok(m) => eprintln!("front: owner approval not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: owner approval not ready — privilege check failed ({})",
+                db_trace::kind(&e)
             ),
         }
     }

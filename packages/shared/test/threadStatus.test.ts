@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { decideThreadStatus, THREAD_STATUS_EMOJI, type ThreadStatusFacts } from '../src/threadStatus.js';
+import { decideThreadStatus, isStoppedStatus, THREAD_STATUS_EMOJI, THREAD_STATUS_STOPPED, type ThreadStatusFacts } from '../src/threadStatus.js';
 
 const base: ThreadStatusFacts = {
   humanAsk: null, failure: null, deniedMention: null, agentWait: null, openWake: null,
@@ -46,6 +46,15 @@ describe('decideThreadStatus — 위에서부터 이긴다', () => {
     expect(decideThreadStatus(f({ failure: slow, humanAsk: { askerId: 'bot', prompt: 'q' } }), live)?.status).toBe('my-turn');
     // 깨움이 열려 있으면 그쪽 사유가 앞선다.
     expect(decideThreadStatus(f({ failure: slow, openWake: { accountId: 'bot', wakeAt: 't' } }), live)?.reason).toBe('t');
+  });
+  it('사람이 멈춘 것(canceled)은 막힘도 끝남도 아니라 멈춤이다 — 열린 것이 있으면 그쪽이 앞선다', () => {
+    const stopped = { accountId: 'bot', what: '멈춤', code: 'canceled' };
+    const d = decideThreadStatus(f({ failure: stopped }), live);
+    expect(d).toEqual({ status: 'done', accountId: 'bot', reason: THREAD_STATUS_STOPPED });
+    expect(isStoppedStatus(d)).toBe(true);
+    expect(isStoppedStatus(decideThreadStatus(f({}), live))).toBe(false);
+    expect(decideThreadStatus(f({ failure: stopped, openWake: { accountId: 'bot', wakeAt: 't' } }), live)?.status).toBe('waiting');
+    expect(decideThreadStatus(f({ failure: stopped, pendingMention: { agentId: 'bot' } }), live)?.status).toBe('received');
   });
   it('마지막 말이 진행인데 러너가 죽었으면 막힘, 모르면 도는 중', () => {
     const progress = f({ last: { kind: 'progress', authorId: 'bot', authorIsAgent: true } });

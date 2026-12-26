@@ -1,4 +1,4 @@
-//! `harkroom-operator` — `merge`(A1)·`serve`(A2, 앱 소켓 서버)·`mcp-bridge`(s21b-2b)·`api`(3d-3a)·`hook`(3d-3b-2a)·`register`(P1a)·`doctor`(L1a, 기기 점검)·`account`(L1a, 터미널 계정 로그인)·`update`(M1, 스스로 판 올리기)·`agent`(L1c, 돌릴 에이전트 목록)·`git-credential`(턴 셸의 git 자격 도우미)만 한다.
+//! `harkroom-operator` — `merge`(A1)·`serve`(A2, 앱 소켓 서버)·`mcp-bridge`(s21b-2b)·`api`(3d-3a)·`hook`(3d-3b-2a)·`register`(P1a)·`doctor`(L1a, 기기 점검)·`account`(L1a, 터미널 계정 로그인)·`update`(M1, 스스로 판 올리기)·`agent`(L1c, 돌릴 에이전트 목록)·`git-credential`(턴 셸의 git 자격 도우미)·`direct`(서버와 바로 잇는 길의 시험판)만 한다.
 //! 나머지는 TS 오퍼레이터가 맡는다.
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -212,6 +212,14 @@ fn main() {
             );
             std::process::exit(code);
         }
+        Some("direct") => {
+            let code = harkroom_operator::direct_cli::direct_main(
+                &args[1..],
+                &|k| std::env::var(k).ok(),
+                &mut std::io::stdout(),
+            );
+            std::process::exit(code);
+        }
         Some("serve") => {
             let (line, exit) =
                 harkroom_operator::serve::serve_main(&args[1..], std::env::var("HOME").ok());
@@ -220,7 +228,7 @@ fn main() {
         }
         other => {
             eprintln!(
-                "harkroom-operator: {} is not implemented yet (only `merge`, `push`, `api`, `hook`, `mcp-bridge`, `register`, `doctor`, `update`, `account`, `agent`, `git-credential`, `serve` and `--version`)",
+                "harkroom-operator: {} is not implemented yet (only `merge`, `push`, `api`, `hook`, `mcp-bridge`, `register`, `doctor`, `update`, `account`, `agent`, `git-credential`, `direct`, `serve` and `--version`)",
                 other.unwrap_or("(none)")
             );
             std::process::exit(2);

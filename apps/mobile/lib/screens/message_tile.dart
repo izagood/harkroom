@@ -1124,6 +1124,7 @@ class DayDivider extends StatelessWidget {
 /// 자른다. ⏳ 의 이유는 기다리는 상대의 id 나 깨움 시각(ISO)이라 이름·시각으로 바꾸고, 못 바꾸면 뺀다.
 String threadStatusSentence(ThreadStatusMark s, Strings t, String? Function(String id) nameOf) {
   final label = switch (s.status) {
+    'done' when s.stopped => t.threadStatusStopped,
     'received' => t.threadStatusReceived,
     'running' => t.threadStatusRunning,
     'waiting' => t.threadStatusWaiting,

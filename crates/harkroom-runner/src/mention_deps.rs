@@ -97,7 +97,7 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
         opts: &FailOpts,
     ) -> Result<(), String> {
         self.mcp
-            .fail(channel_id, body, anchor, opts)
+            .fail_or_plain(channel_id, body, anchor, opts)
             .map(|_| ())
             .map_err(|e| e.to_string())
     }

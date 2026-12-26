@@ -97,6 +97,16 @@ pub async fn principals(
         .collect())
 }
 
+/// 글 하나의 값 — [`principals`] 와 같은 계산이다. 줄이 없거나 빈 칸이면 `None`(모름).
+pub async fn principal_of(
+    pool: &PgPool,
+    agent: &str,
+    message: &str,
+) -> sqlx::Result<Option<String>> {
+    let mut read = principals(pool, agent, &[message.to_owned()]).await?;
+    Ok(read.remove(&message.to_ascii_lowercase()).flatten())
+}
+
 /// 에이전트 `agent` 가 스레드 `root` 에서 소유자(`owner`) 아닌 사람에게 불린 적이 있는가 — [`OTHERS_FIELD`] 의 SQL 식.
 /// 인자는 모두 SQL 식(자리표·칸 이름)이다 — 값을 끼우지 않는다. 안쪽 별칭(`ol`·`op`·`oh`·`oha`·`ohc`·`oc`·`oca`)은 부르는 문장의 별칭과 겹치면 안 된다.
 pub fn others_expr(agent: &str, root: &str, owner: &str) -> String {

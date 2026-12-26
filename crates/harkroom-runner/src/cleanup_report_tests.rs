@@ -196,6 +196,7 @@ fn delete_thread_refuses_outside_root_and_symlink() {
         unseen_own_after_seq: None,
         canceled_by: None,
         parked: Default::default(),
+        asker: None,
     };
     store.put("c/in", rec(&ws)).unwrap();
     store.put("c/out", rec(&outside)).unwrap();

@@ -335,9 +335,9 @@ pub fn settle(
         let notice = FailNotice {
             body: FailBody::Canceled,
             retryable: true,
-            what: "사람이 중단해 답하지 않고 턴을 끝냈다".into(),
-            reason: Some("다시 시도하지 않는다 — 이어서 하려면 다시 불러야 한다".into()),
-            code: None,
+            what: crate::fail_text::CANCELED_WHAT.into(),
+            reason: Some(crate::fail_text::CANCELED_REASON.into()),
+            code: Some(crate::fail_text::CANCELED_CODE),
             lane_code: None,
         };
         fail_and_finish(ledger, deps, lead, &notice, "중단");

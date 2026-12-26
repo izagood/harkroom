@@ -1812,6 +1812,7 @@ export interface FailureMeta {
      *   한 번 답하면 그 턴이 이어진다 — `account_gate` 와 같은 결의 🙋(`awaitingAccountId` 의 차례)다. 계정 순번은 싣지 않는다.
      * - `slow_start`: 1분 넘게 입력 칸이 뜨지 않았지만 보이는 물음은 없다. **알림일 뿐** — 사람이 할 일이 없어
      *   🚨 가 아니라 ⏳ 다. 보통 기다리면 이어진다.
+     * - `canceled`: 사람이 그 턴을 멈췄다. 고장이 아니라 사람이 정한 끝이다 — 🚨 가 아니라 「멈춤」으로 센다.
      */
     code?: FailureCode;
     /** `provider_lane` 때만: 허용 목록의 까닭 코드(`PROVIDER_LANE_FAILURE_CODES`). 주소·비밀 이름·경로는 싣지 않는다. */
@@ -1840,7 +1841,7 @@ export interface FailureMeta {
 }
 
 /** `FailureMeta.failure.code` 의 값들. 서버 `message.fail` 입력이 이 목록으로 받는다. */
-export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start'] as const;
+export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start', 'canceled'] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
 

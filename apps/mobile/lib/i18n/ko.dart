@@ -500,6 +500,12 @@ class StringsKo implements Strings {
 
   @override
   String get permOpenOriginal => '원본 카드 열기';
+  @override
+  String permMirrorTitle(String agent) => '권한 요청 · $agent';
+  @override
+  String get permMirrorDecide => '원래 카드가 있는 채널에서 내용을 확인하고 정해 주세요.';
+  @override
+  String get permOpenOriginalCard => '원래 카드 열기';
 
   @override
   String get permMirrorOf => '거울 · 여기서 정해도 원본이 정해진다';
@@ -628,6 +634,8 @@ class StringsKo implements Strings {
 
   @override
   String get bundleSkipLink => '직접 정하는 카드라 일괄에서 뺐다 — 이 줄에서 골라 줘';
+  @override
+  String get bundleSkipInThread => '내용을 보고 정해야 해서 일괄에서 뺐다 — 원 스레드에서 정해 줘';
 
   @override
   String get bundleSkipFailed => '고르지 못했다 — 다시 시도해 줘';
@@ -728,7 +736,7 @@ class StringsKo implements Strings {
   @override
   String get requestedMine => '내가 시킨 일';
   @override
-  String get requestedWorking => '작업 중';
+  String get requestedWorking => '일하는 중';
   @override
   String get requestedMixed => '다른 사람이 시킨 일과 함께 돌고 있어 지금은 따로 멈출 수 없다';
   @override
@@ -1631,6 +1639,8 @@ class StringsKo implements Strings {
   String get threadStatusStuck => '막힘';
   @override
   String get threadStatusDone => '완료';
+  @override
+  String get threadStatusStopped => '멈춤';
   @override
   String get threadStatusSomeone => '에이전트';
   @override

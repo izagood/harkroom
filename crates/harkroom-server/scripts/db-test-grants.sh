@@ -383,6 +383,7 @@ TESTS=(
   owner_ask
   owner_memory
   principal_read
+  turn_principal
   delegation_shadow
   delegation_on
   delegation_close_by_id

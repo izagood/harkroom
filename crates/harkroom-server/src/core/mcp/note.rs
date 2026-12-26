@@ -12,6 +12,7 @@
 //! - 백그라운드 회차의 읽기 전용 관문(`bg_note_read_only`)은 TS `/mcp/admit` 이 이미 봤다([`super::route::serve`]).
 use super::tools::err;
 use crate::auth::Account;
+use crate::core::turn_principal::Side;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -33,6 +34,21 @@ pub const WORK_NOTE_PRIVILEGES: &[(&str, &str)] = &[
     ("thread_work_note", "UPDATE"),
     ("thread_work_note", "DELETE"),
 ];
+
+/// 시킨 사람별 메모 표(마이그 289)의 권한. 없으면 소유자 아닌 사람이 시킨 턴·모르는 턴의 메모가 `unavailable` 로 닫힌다.
+pub const TURN_NOTE_PRIVILEGES: &[(&str, &str)] = &[
+    ("thread_turn_note", "SELECT"),
+    ("thread_turn_note", "INSERT"),
+    ("thread_turn_note", "UPDATE"),
+    ("thread_turn_note", "DELETE"),
+];
+
+static TURN_NOTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 시킨 사람별 메모를 켠다(기동 때 [`TURN_NOTE_PRIVILEGES`] 가 다 있을 때 한 번).
+pub fn enable_turn_note() {
+    TURN_NOTE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 
 static WORK_NOTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -217,6 +233,7 @@ pub async fn answer(
     me: &Account,
     args: &Value,
     cause: Option<&str>,
+    side: &Side,
 ) -> Option<String> {
     // SDK 는 핸들러 앞에서 인자를 검사한다 — 사람 계정 거절보다 먼저.
     let (root, body, guard) = match parse(args) {
@@ -229,7 +246,7 @@ pub async fn answer(
     }
     // 쓰기 전 DB 오류만 `Err` 로 온다(아직 아무것도 안 썼다) — 다시 돈다. TS 로는 넘기지 않는다.
     for n in 0..super::db_retry::ATTEMPTS {
-        if let Ok(r) = attempt(read, write, me, root, &body, &guard, cause).await {
+        if let Ok(r) = attempt(read, write, me, root, &body, &guard, cause, side).await {
             return Some(r);
         }
         if let Some(ms) = super::db_retry::GAPS_MS.get(n) {
@@ -240,6 +257,7 @@ pub async fn answer(
 }
 
 /// 한 번 답해 본다. `Err` 는 쓰기 트랜잭션을 열기 전의 DB 오류뿐이다.
+#[allow(clippy::too_many_arguments)]
 async fn attempt(
     read: &PgPool,
     write: &PgPool,
@@ -248,6 +266,7 @@ async fn attempt(
     body: &BodyArg<'_>,
     guard: &Guard,
     cause: Option<&str>,
+    side: &Side,
 ) -> Result<String, sqlx::Error> {
     let channel = match root_channel(read, root).await? {
         Err("not_found") => return Ok(err("not_found", "그런 글이 없다")),
@@ -265,42 +284,56 @@ async fn attempt(
         }
     };
     let key = note_key(read, &me.id, &channel, root, cause).await?;
+    // 소유자 쪽이 아닌 턴의 메모는 다른 표에 둔다 — 이 아래로 소유자 메모에 쓰는 길은 없다.
+    let turn = side.note_key().map(|principal| TurnKey {
+        me: &me.id,
+        root,
+        principal,
+        work: &key,
+        falls_back: matches!(side, Side::Unknown(_)),
+    });
+    if turn.is_some() && !TURN_NOTE.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(err(
+            "unavailable",
+            "this turn's note is not available on this server (missing grants)",
+        ));
+    }
     let text = match body {
-        BodyArg::Read => return read_note(read, write, &me.id, root, &key).await,
+        BodyArg::Read => {
+            return match &turn {
+                Some(t) => read_turn_note(read, write, t).await,
+                None => read_note(read, write, &me.id, root, &key, side).await,
+            };
+        }
         BodyArg::Delete => None,
         BodyArg::Write(s) => Some(*s),
     };
     let flag = text.and_then(|t| crate::core::content_scan::scan_write(&[Some(t)]));
     // 여기부터 쓰기다(security W1) — 오류가 나도 다시 돌거나 TS 로 넘기지 않는다.
-    Ok(
-        match set_note(
-            write,
-            &me.id,
-            root,
-            &key,
-            text,
-            guard,
-            flag.as_ref().map(|f| f.reason.as_str()),
-        )
-        .await
-        {
-            Ok(Set::Conflict(now)) => conflict(now),
-            Ok(Set::Required(now)) => required(now),
-            Ok(Set::Done(at)) => {
-                // TS `{ ok, updatedAt, ...(flag ? { flagged: { reason, rules }, notice } : {}) }` — 그 키 순서.
-                let mut pairs = vec![
-                    ("ok", "true".to_string()),
-                    ("updatedAt", Value::from(at).to_string()),
-                ];
-                if let Some(f) = flag {
-                    pairs.push((
-                        "flagged",
-                        obj(&[
-                            ("reason", Value::from(f.reason.as_str()).to_string()),
-                            ("rules", serde_json::json!(f.rules).to_string()),
-                        ]),
-                    ));
-                    pairs.push((
+    let reason = flag.as_ref().map(|f| f.reason.as_str());
+    let owner_side = matches!(side, Side::Owner(_));
+    let set = match &turn {
+        Some(t) => set_turn_note(write, t, text, guard, reason).await,
+        None => set_note(write, &me.id, root, &key, text, guard, reason, owner_side).await,
+    };
+    Ok(match set {
+        Ok(Set::Conflict(now)) => conflict(now),
+        Ok(Set::Required(now)) => required(now),
+        Ok(Set::Done(at)) => {
+            // TS `{ ok, updatedAt, ...(flag ? { flagged: { reason, rules }, notice } : {}) }` — 그 키 순서.
+            let mut pairs = vec![
+                ("ok", "true".to_string()),
+                ("updatedAt", Value::from(at).to_string()),
+            ];
+            if let Some(f) = flag {
+                pairs.push((
+                    "flagged",
+                    obj(&[
+                        ("reason", Value::from(f.reason.as_str()).to_string()),
+                        ("rules", serde_json::json!(f.rules).to_string()),
+                    ]),
+                ));
+                pairs.push((
                         "notice",
                         Value::from(format!(
                             "저장했지만 쓰기 검사에 걸렸다({}) — 다음 턴에 싣지 않는다. 남의 글을 옮겼거나 비밀 값을 넣었다면 빼고 다시 써라.",
@@ -308,12 +341,11 @@ async fn attempt(
                         ))
                         .to_string(),
                     ));
-                }
-                super::respond::text_result(&obj(&pairs))
             }
-            Err(_) => internal(),
-        },
-    )
+            super::respond::text_result(&obj(&pairs))
+        }
+        Err(_) => internal(),
+    })
 }
 
 /// TS `getThreadNote` + 답 모양. 보관된 메모는 없는 것으로 본다.
@@ -324,6 +356,7 @@ async fn read_note(
     me: &str,
     root: &str,
     key: &str,
+    side: &Side,
 ) -> Result<String, sqlx::Error> {
     // 작업 열쇠가 있으면 그 작업 메모 먼저, 없으면 스레드 메모로 떨어진다(쪼개기 전 메모를 잇는다).
     let mut scope = None;
@@ -335,7 +368,8 @@ async fn read_note(
             .fetch_optional(write)
             .await?;
         if let Some(r) = row {
-            return Ok(note_reply(r, Some("work")));
+            let reference = is_reference(read, write, me, root, key, side).await?;
+            return Ok(note_reply(r, Some("work"), reference));
         }
         scope = Some("thread");
     }
@@ -352,7 +386,181 @@ async fn read_note(
     let Some(r) = row else {
         return Ok(json(serde_json::json!({ "note": null })));
     };
-    Ok(note_reply(r, scope))
+    let reference = is_reference(read, write, me, root, "", side).await?;
+    Ok(note_reply(r, scope, reference))
+}
+
+/// 소유자 턴이 읽는 메모가 누구 일에서 쓰였는지 알 수 없는가 — 표지가 없고, 남이 부른 적 있는 스레드다.
+async fn is_reference(
+    read: &PgPool,
+    write: &PgPool,
+    me: &str,
+    root: &str,
+    work: &str,
+    side: &Side,
+) -> Result<bool, sqlx::Error> {
+    if !matches!(side, Side::Owner(_)) {
+        return Ok(false);
+    }
+    let marked: Option<bool> = if work.is_empty() {
+        sqlx::query_scalar(
+            "select owner_side_at is not distinct from updated_at from thread_note \
+              where account_id = $1::uuid and thread_root_id = $2::uuid",
+        )
+        .bind(me)
+        .bind(root)
+        .fetch_optional(read)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "select owner_side_at is not distinct from updated_at from thread_work_note \
+              where account_id = $1::uuid and thread_root_id = $2::uuid and work_id = $3::uuid",
+        )
+        .bind(me)
+        .bind(root)
+        .bind(work)
+        .fetch_optional(write)
+        .await?
+    };
+    if marked == Some(true) {
+        return Ok(false);
+    }
+    let called = crate::core::owner_memory::called_by_others(read, me, &[root.to_owned()]).await?;
+    Ok(!called.is_empty())
+}
+
+/// 소유자 쪽이 아닌 턴의 메모 열쇠.
+struct TurnKey<'a> {
+    me: &'a str,
+    root: &'a str,
+    principal: String,
+    work: &'a str,
+    /// 제 메모가 없으면 예전 메모를 읽는가(시킨 사람을 모르는 턴만).
+    falls_back: bool,
+}
+
+const TURN_READ_SQL: &str = concat!(
+    "select body, ",
+    iso!(),
+    ", flag_reason from thread_turn_note \
+      where account_id = $1::uuid and thread_root_id = $2::uuid and principal_key = $3 and work_key = $4"
+);
+
+async fn read_turn_note(
+    read: &PgPool,
+    write: &PgPool,
+    t: &TurnKey<'_>,
+) -> Result<String, sqlx::Error> {
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as(TURN_READ_SQL)
+        .bind(t.me)
+        .bind(t.root)
+        .bind(&t.principal)
+        .bind(t.work)
+        .fetch_optional(write)
+        .await?;
+    match row {
+        Some(r) => Ok(note_reply(r, Some("turn"), false)),
+        None if t.falls_back => read_note(read, write, t.me, t.root, t.work, &Side::Off).await,
+        None => Ok(json(serde_json::json!({ "note": null }))),
+    }
+}
+
+/// 판 대조는 **읽기가 보여 준 판**과 한다([`set_work_note`] 와 같은 약속). 쓰기·지우기는 `thread_turn_note` 만 건드린다.
+async fn set_turn_note(
+    write: &PgPool,
+    t: &TurnKey<'_>,
+    body: Option<&str>,
+    guard: &Guard,
+    flag_reason: Option<&str>,
+) -> Result<Set, sqlx::Error> {
+    let mut tx = write.begin().await?;
+    let mut now: Current = sqlx::query_as(concat!(
+        "select ",
+        iso!(),
+        ", body from thread_turn_note where account_id = $1::uuid and thread_root_id = $2::uuid \
+           and principal_key = $3 and work_key = $4 for update"
+    ))
+    .bind(t.me)
+    .bind(t.root)
+    .bind(&t.principal)
+    .bind(t.work)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if now.is_none() && t.falls_back {
+        if !t.work.is_empty() {
+            now = sqlx::query_as(concat!(
+                "select ",
+                iso!(),
+                ", body from thread_work_note where account_id = $1::uuid and thread_root_id = $2::uuid \
+                   and work_id = $3::uuid and archived_at is null for share"
+            ))
+            .bind(t.me)
+            .bind(t.root)
+            .bind(t.work)
+            .fetch_optional(&mut *tx)
+            .await?;
+        }
+        if now.is_none() {
+            now = sqlx::query_as(concat!(
+                "select ",
+                iso!(),
+                ", body from thread_note where account_id = $1::uuid and thread_root_id = $2::uuid \
+                   and archived_at is null for share"
+            ))
+            .bind(t.me)
+            .bind(t.root)
+            .fetch_optional(&mut *tx)
+            .await?;
+        }
+    }
+    let differs = match guard {
+        Guard::Any => {
+            tx.rollback().await?;
+            return Ok(Set::Required(now));
+        }
+        Guard::Expect(want) => *want != now.as_ref().map(|(at, _)| at.clone()),
+        Guard::Never => true,
+    };
+    if differs {
+        tx.rollback().await?;
+        return Ok(Set::Conflict(now));
+    }
+    let at = match body {
+        None => {
+            sqlx::query(
+                "delete from thread_turn_note where account_id = $1::uuid and thread_root_id = $2::uuid \
+                   and principal_key = $3 and work_key = $4",
+            )
+            .bind(t.me)
+            .bind(t.root)
+            .bind(&t.principal)
+            .bind(t.work)
+            .execute(&mut *tx)
+            .await?;
+            None
+        }
+        Some(body) => Some(
+            sqlx::query_scalar::<_, String>(concat!(
+                "insert into thread_turn_note (account_id, thread_root_id, principal_key, work_key, body, flag_reason) \
+                   values ($1::uuid, $2::uuid, $3, $4, $5, $6) \
+                 on conflict (account_id, thread_root_id, principal_key, work_key) do update \
+                   set body = excluded.body, flag_reason = excluded.flag_reason, \
+                       updated_at = greatest(now(), thread_turn_note.updated_at + interval '1 millisecond') \
+                 returning ",
+                iso!()
+            ))
+            .bind(t.me)
+            .bind(t.root)
+            .bind(&t.principal)
+            .bind(t.work)
+            .bind(body)
+            .bind(flag_reason)
+            .fetch_one(&mut *tx)
+            .await?,
+        ),
+    };
+    tx.commit().await?;
+    Ok(Set::Done(at))
 }
 
 /// 작업 메모 읽기 — $1 me, $2 root, $3 work. 보관된 것은 없는 것.
@@ -364,7 +572,11 @@ const WORK_READ_SQL: &str = concat!(
 );
 
 /// 메모 답 모양. `scope` 는 작업 범위가 켜진 턴에서만 붙는다(꺼진 턴의 답은 글자까지 같다).
-fn note_reply((body, at, flag): (String, String, Option<String>), scope: Option<&str>) -> String {
+fn note_reply(
+    (body, at, flag): (String, String, Option<String>),
+    scope: Option<&str>,
+    reference: bool,
+) -> String {
     // TS `{ body, updatedAt, ...(note.flagReason ? { flagged: { reason } } : {}) }` — 그 키 순서. 빈 문자열은 거짓이다.
     let mut pairs = vec![
         ("body", Value::from(body).to_string()),
@@ -375,6 +587,9 @@ fn note_reply((body, at, flag): (String, String, Option<String>), scope: Option<
     }
     if let Some(s) = scope {
         pairs.push(("scope", Value::from(s).to_string()));
+    }
+    if reference {
+        pairs.push(("reference", "true".to_string()));
     }
     super::respond::text_result(&obj(&[("note", obj(&pairs))]))
 }
@@ -389,7 +604,9 @@ enum Set {
     Required(Current),
 }
 
+/// `owner_side` 면 소유자가 시킨 턴이 쓴 판이라는 표지(`owner_side_at` = 그 판의 `updated_at`)를 같은 거래에서 단다.
 /// TS `setThreadNote` — 같은 잠금(`for update`)·같은 비교(밀리초)·같은 문장.
+#[allow(clippy::too_many_arguments)]
 async fn set_note(
     write: &PgPool,
     me: &str,
@@ -398,9 +615,10 @@ async fn set_note(
     body: Option<&str>,
     guard: &Guard,
     flag_reason: Option<&str>,
+    owner_side: bool,
 ) -> Result<Set, sqlx::Error> {
     if !key.is_empty() {
-        return set_work_note(write, me, root, key, body, guard, flag_reason).await;
+        return set_work_note(write, me, root, key, body, guard, flag_reason, owner_side).await;
     }
     let mut tx = write.begin().await?;
     let cur: Option<(String, String, bool)> = sqlx::query_as(concat!(
@@ -452,6 +670,15 @@ async fn set_note(
     .bind(flag_reason)
     .fetch_one(&mut *tx)
     .await?;
+    if owner_side {
+        sqlx::query(
+            "update thread_note set owner_side_at = updated_at where account_id = $1::uuid and thread_root_id = $2::uuid",
+        )
+        .bind(me)
+        .bind(root)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(Set::Done(Some(at)))
 }
@@ -480,6 +707,7 @@ const WORK_DELETE_SQL: &str = "delete from thread_work_note \
 
 /// 작업 범위 쓰기·지우기. 판 대조는 **읽기가 보여 준 판**(작업 메모, 없으면 스레드 메모)과 한다 — 쓰기·지우기는 작업 메모만.
 /// 작업 메모를 지우면 스레드 메모가 다시 보인다. 스레드 메모는 건드리지 않는다(잠그기만).
+#[allow(clippy::too_many_arguments)]
 async fn set_work_note(
     write: &PgPool,
     me: &str,
@@ -488,6 +716,7 @@ async fn set_work_note(
     body: Option<&str>,
     guard: &Guard,
     flag_reason: Option<&str>,
+    owner_side: bool,
 ) -> Result<Set, sqlx::Error> {
     let mut tx = write.begin().await?;
     let work: Option<(String, String, bool)> = sqlx::query_as(WORK_LOCK_SQL)
@@ -540,6 +769,17 @@ async fn set_work_note(
         .bind(flag_reason)
         .fetch_one(&mut *tx)
         .await?;
+    if owner_side {
+        sqlx::query(
+            "update thread_work_note set owner_side_at = updated_at \
+              where account_id = $1::uuid and thread_root_id = $2::uuid and work_id = $3::uuid",
+        )
+        .bind(me)
+        .bind(root)
+        .bind(key)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(Set::Done(Some(at)))
 }
@@ -738,17 +978,24 @@ mod tests {
             json!({"threadRootId": root["threadRootId"], "body": null}),
             json!({"threadRootId": root["threadRootId"], "body": "x"}),
         ] {
-            let r = answer(&dead, &dead, &agent(), &args, None)
+            let r = answer(&dead, &dead, &agent(), &args, None, &Side::Off)
                 .await
                 .expect("answered");
             assert!(r.contains("temporarily_unavailable"), "{r}");
         }
-        let r = answer(&dead, &dead, &agent(), &json!({"threadRootId": "x"}), None)
-            .await
-            .expect("answered");
+        let r = answer(
+            &dead,
+            &dead,
+            &agent(),
+            &json!({"threadRootId": "x"}),
+            None,
+            &Side::Off,
+        )
+        .await
+        .expect("answered");
         assert!(r.contains("Invalid uuid at threadRootId"), "{r}");
         assert_eq!(
-            answer(&dead, &dead, &agent(), &Value::Null, None).await,
+            answer(&dead, &dead, &agent(), &Value::Null, None, &Side::Off).await,
             None
         );
     }

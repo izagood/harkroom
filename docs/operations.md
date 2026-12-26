@@ -457,6 +457,39 @@ UDP 소켓도 열지 않는다.
 - **기록**: 감사의 `operator.direct.connected`·`operator.direct.disconnected`(끊긴 까닭, 직접·릴레이로 오간 바이트). 이 길로 온 요청의
   감사 줄에는 `via: "iroh"` 와 `deviceOperatorId` 가 붙는다. 거절한 시도는 1분에 한 줄로 묶어 서버 로그에 남긴다.
 
+### 6-3-A. 기기에서 재기 (`harkroom-operator direct`, 시험판)
+
+사람이 터미널에서 칠 때만 돈다. 앱과 상주 오퍼레이터의 요청은 지금처럼 https 로 가고, 이 명령은 그 프로세스를 건드리지 않는다.
+
+```
+BIN=/Applications/Harkroom.app/Contents/MacOS/harkroom-operator
+"$BIN" direct register <서버 주소> && "$BIN" direct test <서버 주소> --minutes 10 | tee ~/Desktop/harkroom-direct.jsonl
+```
+
+| 명령 | 하는 일 |
+|---|---|
+| `register` | 기기 키를 만들어 서버에 등록한다. **이것을 칠 때만** 등록한다 — 서버에서 폐기한 기기가 저절로 돌아오지 않는다 |
+| `status` | 이 기기가 등록됐는지, 서버가 직접 연결을 받는지 |
+| `test` | 정한 시간(기본 10분) 동안 직접 연결을 붙들고 5초마다 `/healthz` 를 직접 길과 https 로 하나씩 부른다. 끊기면 다시 붙는다 |
+| `forget` | 서버에서 키를 폐기하고 이 기기의 키 파일을 지운다 |
+
+- **집 밖 망에서 재기**: 휴대폰 핫스팟에 붙인 뒤 `test` 를 친다. 도중에 망을 바꾸면 끊긴 것과 다시 붙은 것이 줄로 남는다.
+- **출력**: 한 줄에 JSON 하나. 토큰·키·IP 는 싣지 않는다. 마지막 `summary` 줄이 요약이다.
+
+| 칸 | 뜻 |
+|---|---|
+| `directMs`·`httpsMs` | 두 길의 응답 시간. 못 받았으면 `directMs` 에 까닭이, `httpsMs` 에 `null` 이 온다 |
+| `cut` 의 `reason` | `left_direct_path`(릴레이만 남아 기기가 닫음)·`timed_out`(상대가 조용해짐)·`server_saw_relay`·`server_revoked`·`server_closed` 등 |
+| `cut` 의 `sinceLastReplyMs` | 마지막 답부터 끊김을 알아채기까지. 5초마다 재므로 실제보다 최대 5초쯤 길게 나온다 |
+| `longestDirectSeconds` | 끊기지 않고 이어진 가장 긴 시간 |
+| `relaySentBytes` | 이 기기가 릴레이로 보낸 바이트. 처음 만나는 악수가 들어가 연결마다 약 17KB 다. 새 요청은 직접 길이 서 있을 때만 보낸다 |
+
+- 이 기기에 듣는 TCP 포트를 열지 않는다. 직접 길이 죽고 릴레이만 남으면 15~20초 뒤 알아채고 연결을 닫는다.
+  **알아채기 전까지는** 이미 보낸 `/healthz` 와 그사이 새로 보낸 `/healthz` 가 릴레이로 나갈 수 있다. 토큰은 싣지 않고, 릴레이는
+  암호화된 것만 본다.
+- 직접 길이 여럿이면 iroh 가 하나로 정리하는 동안 고른 길이 잠깐 빈다. 이때는 최대 1초 기다리고 새 요청을 보내지 않는다. 직접 길이
+  다시 서면 그대로 잇고, 릴레이를 고르거나 1초가 넘으면 닫는다.
+
 ## 7. 관측 지점
 
 문제가 났을 때 먼저 볼 곳:

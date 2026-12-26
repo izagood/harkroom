@@ -1,6 +1,7 @@
 //! 스레드 상태 이모지 감시(`loops::thread_status`, P5)를 실제 Postgres 로 본다 — TS `refreshThreadStatus` 와 같은 행·이벤트인지.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::loops::thread_status::refresh;
+use serde_json::json;
 use sqlx::PgPool;
 
 async fn id(admin: &PgPool, sql: &'static str, bind: &str) -> String {
@@ -146,6 +147,53 @@ async fn thread_status_like_ts() {
     .await
     .unwrap();
     assert_eq!(user_rx, 1);
+
+    // 다른 에이전트의 안 풀린 실패가 있으면 뒤에 선 멈춤이 그것을 가리지 않는다 → 🚨.
+    let other = id(&admin, "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text", "ts_rs_other").await;
+    let fail = say(&admin, &ch, Some(&root), &other, "user").await;
+    mark_failure(&admin, &fail, None).await;
+    let stop = say(&admin, &ch, Some(&root), &agent, "user").await;
+    mark_failure(&admin, &stop, Some("canceled")).await;
+    refresh(&w, &root).await.unwrap().expect("changed");
+    assert_eq!(row(&admin, &root).await.unwrap().0, "stuck");
+    // 그 실패가 풀리면 멈춤만 남는다 → `done` + 사유 `stopped`, 이모지 ⏹️.
+    say(&admin, &ch, Some(&root), &other, "user").await;
+    let got = refresh(&w, &root)
+        .await
+        .unwrap()
+        .expect("changed")
+        .expect("set");
+    assert_eq!(
+        (&got["status"], &got["emoji"], &got["reason"]),
+        (&json!("done"), &json!("⏹️"), &json!("stopped"))
+    );
+    assert_eq!(
+        status_reactions(&admin, &root).await,
+        vec![(agent.clone(), "⏹️".to_string())]
+    );
+    // 멈춘 에이전트가 다시 말하면 보통의 끝남이다.
+    say(&admin, &ch, Some(&root), &agent, "user").await;
+    let got = refresh(&w, &root)
+        .await
+        .unwrap()
+        .expect("changed")
+        .expect("set");
+    assert_eq!(
+        (&got["status"], &got["emoji"]),
+        (&json!("done"), &json!("✅"))
+    );
+}
+
+async fn mark_failure(admin: &PgPool, id: &str, code: Option<&str>) {
+    sqlx::query(
+        "update message set meta = jsonb_build_object('kind', 'failure', 'failure', \
+           jsonb_strip_nulls(jsonb_build_object('retryable', true, 'code', $2::text))) where id = $1::uuid",
+    )
+    .bind(id)
+    .bind(code)
+    .execute(admin)
+    .await
+    .unwrap();
 }
 
 /// 다른 채널의 스레드로 넘기고 보고처만 이 스레드로 둔 위임 — 넘긴 턴이 끝나도(마지막 말이 에이전트 답) ⏳ 이고,

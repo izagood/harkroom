@@ -255,7 +255,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
         <MandateLineBody message={message} src={lined} canChoose={canChoose} optionIds={ask.options.map((o) => o.id)}
           answeredWith={ask.answeredWith ?? null} closedReason={closed && !answered ? (closedReason ?? 'declined') : null}
           supersededBy={ask.supersededBy ?? null} onOpenSettings={onOpenSettings} headSaysResult={resultHead != null}
-          decideTarget={mirrorTarget} cardWork={askWork ? cardWork : null} {...(neutralRevealed && mirrorRoot ? { contextText: cardContextText(mirrorRoot, t) } : {})} />
+          mirrorRoot={mirrorRoot} decideTarget={mirrorTarget} cardWork={askWork ? cardWork : null} {...(neutralRevealed && mirrorRoot ? { contextText: cardContextText(mirrorRoot, t) } : {})} />
       )}
       {!lined && (replied || held) && !pickAnyway && forMe && (
         <div className="px-2 pb-2 pt-1">

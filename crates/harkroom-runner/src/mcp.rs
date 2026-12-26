@@ -178,8 +178,11 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
 
     /// JSON-RPC 메시지 한 개를 링크로 보낸다. 링크·서버의 HTTP 거절은 `status` 를 싣는다(정본 `tagTransportError`) —
     /// `status: 0` 은 링크가 끊긴 것이라 자격 실패가 아니다.
-    fn send(&self, payload: Value) -> Result<Vec<Value>, HarkroomError> {
-        match self.link.request(LinkRequest::Mcp { payload }) {
+    fn send(&self, payload: Value, cause: Option<&str>) -> Result<Vec<Value>, HarkroomError> {
+        match self.link.request(LinkRequest::Mcp {
+            payload,
+            cause: cause.map(str::to_owned),
+        }) {
             RunnerLinkResponse::McpResponse { messages, .. } => Ok(messages),
             RunnerLinkResponse::McpError {
                 status, message, ..
@@ -191,10 +194,17 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
     }
 
     /// 요청 하나 — 같은 id 의 답을 찾는다. JSON-RPC 오류는 SDK 의 `McpError` 문구(`MCP error <code>: <message>`)로 던진다.
-    fn rpc(&self, method: &str, params: Value) -> Result<Value, HarkroomError> {
+    fn rpc(
+        &self,
+        method: &str,
+        params: Value,
+        cause: Option<&str>,
+    ) -> Result<Value, HarkroomError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let messages =
-            self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+        let messages = self.send(
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+            cause,
+        )?;
         let reply = messages
             .into_iter()
             .find(|m| m.get("id").and_then(Value::as_u64) == Some(id))
@@ -222,19 +232,37 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
                 "capabilities": {},
                 "clientInfo": {"name": MCP_CLIENT_NAME, "version": self.version},
             }),
+            None,
         )?;
         if res.get("protocolVersion").and_then(Value::as_str).is_none() {
             return Err(err("initialize: protocolVersion 이 없다".into(), None));
         }
-        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        self.send(
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            None,
+        )?;
         *ready = true;
         Ok(())
     }
 
     /// 정본 `call()` — 도구 하나를 부르고 첫 text 결과를 JSON 으로 푼다. 접속과 호출이 같은 길이라 401 은 어느 쪽에서든 온다.
     pub fn call(&self, name: &str, args: Value) -> Result<Value, HarkroomError> {
+        self.call_for(name, args, None)
+    }
+
+    /// [`Self::call`] — 이 턴의 원인 글을 싣는다. 서버가 그 글에서 시킨 사람을 정한다.
+    pub fn call_for(
+        &self,
+        name: &str,
+        args: Value,
+        cause: Option<&str>,
+    ) -> Result<Value, HarkroomError> {
         self.ensure_initialized()?;
-        let res = self.rpc("tools/call", json!({"name": name, "arguments": args}))?;
+        let res = self.rpc(
+            "tools/call",
+            json!({"name": name, "arguments": args}),
+            cause,
+        )?;
         let text = res
             .get("content")
             .and_then(Value::as_array)
@@ -403,8 +431,13 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
     pub fn read_thread_note(
         &self,
         thread_root_id: &str,
+        cause: Option<&str>,
     ) -> Result<Option<ThreadNote>, HarkroomError> {
-        let v = self.call("thread.note", json!({"threadRootId": thread_root_id}))?;
+        let v = self.call_for(
+            "thread.note",
+            json!({"threadRootId": thread_root_id}),
+            cause,
+        )?;
         let Some(n) = v.get("note").filter(|n| n.is_object()) else {
             return Ok(None);
         };
@@ -428,8 +461,16 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
     }
 
     /// `thread.plan` 그대로. 계획이 없으면 `None`, 모양이 틀리면 오류(부르는 쪽이 이번 턴은 싣지 않는다).
-    pub fn read_thread_plan(&self, thread_root_id: &str) -> Result<Option<Value>, HarkroomError> {
-        let v = self.call("thread.plan", json!({"threadRootId": thread_root_id}))?;
+    pub fn read_thread_plan(
+        &self,
+        thread_root_id: &str,
+        cause: Option<&str>,
+    ) -> Result<Option<Value>, HarkroomError> {
+        let v = self.call_for(
+            "thread.plan",
+            json!({"threadRootId": thread_root_id}),
+            cause,
+        )?;
         let Some(p) = v.get("plan").filter(|p| !p.is_null()) else {
             return Ok(None);
         };
@@ -450,8 +491,13 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
     pub fn read_turn_context(
         &self,
         thread_root_id: &str,
+        cause: Option<&str>,
     ) -> Result<Vec<TurnContextLayer>, HarkroomError> {
-        let v = self.call("turn.context", json!({"threadRootId": thread_root_id}))?;
+        let v = self.call_for(
+            "turn.context",
+            json!({"threadRootId": thread_root_id}),
+            cause,
+        )?;
         split_turn_context(&v).ok_or_else(|| err("turn.context: unexpected shape".into(), None))
     }
 
@@ -656,6 +702,26 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
     ) -> Result<i64, HarkroomError> {
         self.fail_message(channel_id, body, thread_root_id, opts)
             .map(|(seq, _)| seq)
+    }
+
+    /// [`Self::fail`] 과 같되, 새 코드를 모르는 옛 서버가 입력 검증에서 거절하면 옛 칸으로 한 번 더 남긴다. 입력 거절일 때만이다 —
+    /// 끊김 같은 오류에 다시 보내면 이미 선 글이 둘이 된다.
+    pub fn fail_or_plain(
+        &self,
+        channel_id: &str,
+        body: &str,
+        thread_root_id: Option<&str>,
+        opts: &FailOpts,
+    ) -> Result<i64, HarkroomError> {
+        match self.fail(channel_id, body, thread_root_id, opts) {
+            Err(e) if crate::mention_scheduler::is_invalid_tool_input(None, &e.message) => {
+                match crate::turn_io::without_new_code(opts) {
+                    Some(plain) => self.fail(channel_id, body, thread_root_id, &plain),
+                    None => Err(e),
+                }
+            }
+            r => r,
+        }
     }
 
     /// [`Self::fail`] 과 같되 세운 글의 id 도 돌려준다(관문이 풀리면 그 줄에 ✅ 를 단다). 응답에 id 가 없으면 `None`.

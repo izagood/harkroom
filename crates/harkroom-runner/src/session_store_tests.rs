@@ -19,6 +19,7 @@ fn rec() -> SessionRecord {
         unseen_own_after_seq: None,
         canceled_by: None,
         parked: Default::default(),
+        asker: None,
     }
 }
 

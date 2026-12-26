@@ -112,6 +112,7 @@ fn row(id: &str) -> Row {
         stale: false,
         until: "standing".into(),
         answered: false,
+        asker_side: None,
     }
 }
 

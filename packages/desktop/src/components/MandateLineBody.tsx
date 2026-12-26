@@ -278,7 +278,7 @@ const WORK_COLUMNS = 'grid-cols-[4.5rem_minmax(0,1fr)]';
  * 줄 상자와 버튼. `canChoose` 는 `AskCard` 가 정한다(내 차례이고 열려 있음).
  * `onceByPanel` — 원본 머지 거절 카드라 [이번 한 번]은 계정을 실어 `approvePermissionOnce` 로 보낸다(선택지 답이 아니다).
  */
-export function MandateLineBody({ message, src, canChoose, optionIds, answeredWith, closedReason, supersededBy, onOpenSettings, headSaysResult = false, decideHere, decideTarget, contextText, cardWork = null }: {
+export function MandateLineBody({ message, src, canChoose, optionIds, answeredWith, closedReason, supersededBy, onOpenSettings, headSaysResult = false, decideHere, mirrorRoot = null, decideTarget, contextText, cardWork = null }: {
   message: MessageRow; src: CardSource; canChoose: boolean; optionIds: string[];
   answeredWith: string | null; closedReason: string | null; supersededBy: string | null;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
@@ -290,6 +290,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
     once: (body: { ghUser?: string; relaxChecks: boolean; number: number; headSha: string; failedChecks?: string[] }) => Promise<{ approvalExpiresAt?: string }>;
     trailing?: ReactNode;
   };
+  /** 거울 — 이 사람이 읽은 원본(못 읽었으면 null). 내용을 펼치지 못하는 원본이면 원래 카드로 가는 링크를 그린다. */
+  mirrorRoot?: MessageRow | null;
   /** 거울 — 원본을 읽을 수 있으면 그 요청의 (에이전트, 채널). 받으면 소유자 아닌 결정권자에게도 버튼이 선다. */
   decideTarget?: { agentId: string; channelId: string } | null;
   /** 본문이 따로 서지 않는 자리(묶음 줄·중립 거울)에서 줄 상자 밑에 그릴 원본 본문. 평문이다. */
@@ -309,6 +311,12 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
     : typeof src.mirror?.ownerAccountId === 'string' ? src.mirror.ownerAccountId
       : src.mandate?.ownerId ?? null;
   const mirrorHref = messageLinkFromMeta(src.mirror?.rootId);
+  // 원본을 읽을 수 있는 사람에게만 원래 카드로 가는 길을 준다 — 못 보는 사람에게는 눌러도 열리지 않는다.
+  const mirrorAgentId = mirrorRoot ? requestTargetOf(mirrorRoot)?.agentId ?? null : null;
+  const mirrorAgent = useActiveStore((s) => {
+    const a = mirrorAgentId ? s.accounts[mirrorAgentId] : undefined;
+    return a?.displayName || a?.handle || null;
+  }) ?? t('common.someone');
   const supersededHref = messageLinkFromMeta(supersededBy);
   const ownerHandle = useActiveStore((s) => (ownerOf ? s.accounts[ownerOf]?.handle ?? null : null));
   const onceByPanel = !!src.request && src.request.kind === 'merge' && !!src.request.once;
@@ -328,7 +336,13 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   if (src.mirror?.neutral) {
     return (
       <div className="px-3 pb-2 pt-1 text-meta" data-testid="mandate-mirror-neutral">
-        <p className="text-fg-muted">{t('mandateCard.mirrorNeutral')}</p>
+        {mirrorRoot && mirrorHref ? (
+          <>
+            <p className="font-semibold text-fg">{t('mandateCard.mirrorTitle', { agent: mirrorAgent })}</p>
+            {answeredWith == null && closedReason == null && <p className="mt-0.5 text-fg-muted">{t('mandateCard.mirrorDecide')}</p>}
+            <p className="mt-1"><CardMessageLink messageId={src.mirror.rootId} className="text-accent underline" testId="mandate-mirror-link">{t('mandateCard.openOriginalCard')}</CardMessageLink></p>
+          </>
+        ) : <p className="text-fg-muted">{t('mandateCard.mirrorNeutral')}</p>}
       </div>
     );
   }

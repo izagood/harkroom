@@ -19,6 +19,7 @@ export const CHIP_LABEL: Record<ChipState, MessageKey> = {
   'my-turn': 'thread.chip.myTurn',
   stuck: 'thread.chip.stuck',
   done: 'thread.chip.done',
+  stopped: 'thread.chip.stopped',
   unknown: 'thread.chip.unknown',
 };
 

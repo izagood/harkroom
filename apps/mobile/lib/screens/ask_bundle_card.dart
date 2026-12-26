@@ -293,10 +293,11 @@ String _nameOf(AppState app, String? id, Strings t) {
   return a.displayName.isNotEmpty ? a.displayName : a.handle;
 }
 
-String? _skipText(Strings t, String outcome) => switch (outcome) {
+/// [linkOnly] — 줄에 단추 없이 원 스레드 링크만 있다.
+String? _skipText(Strings t, String outcome, {required bool linkOnly}) => switch (outcome) {
       'skipped_irreversible' => t.bundleSkipIrreversible,
       'skipped_no_recommendation' => t.bundleSkipNoRecommendation,
-      'skipped_link' => t.bundleSkipLink,
+      'skipped_link' => linkOnly ? t.bundleSkipInThread : t.bundleSkipLink,
       'failed' => t.bundleSkipFailed,
       _ => null,
     };
@@ -393,7 +394,7 @@ class _BundleRow extends StatelessWidget {
           onPressed: goOriginal,
           child: Text(t.bundleReplyInThread),
         );
-    final skip = result != null && result!.skipped ? _skipText(t, result!.outcome) : null;
+    final skip = result != null && result!.skipped ? _skipText(t, result!.outcome, linkOnly: state is BundleRowLink) : null;
 
     return Column(
       key: Key('ask-bundle-row-${item.rootId}'),

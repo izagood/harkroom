@@ -352,3 +352,32 @@ fn bg_round_reads_the_round_from_meta() {
         &bad
     ));
 }
+
+/// 시킨 사람 칸 — 없거나 소유자·모름이면 서버 문서를 요구하지 않는다. 소유자의 부름만 묶는다.
+#[test]
+fn context_asker_requires_the_server_document_for_others() {
+    let t = |v: Value| {
+        build_mention_target(
+            &json!({ "reason": "mention", "contextAsker": v }),
+            &mention(),
+            "r",
+            &[],
+        )
+    };
+    for (v, required, bundled) in [
+        (Value::Null, false, true),
+        (json!("owner"), false, true),
+        (json!("unknown"), false, false),
+        (json!("unread"), true, false),
+        (json!("u-2"), true, false),
+    ] {
+        assert_eq!(t(v.clone()).context_required(), required, "{v}");
+        let e = json!({ "reason": "mention", "contextAsker": v });
+        let m = json!({ "id": "m", "kind": "user" });
+        assert_eq!(
+            crate::mention_scheduler::is_plain_mention(&e, &m),
+            bundled,
+            "{e}"
+        );
+    }
+}

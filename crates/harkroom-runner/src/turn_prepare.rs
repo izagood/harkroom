@@ -93,6 +93,7 @@ pub fn prepare_turn(
             fresh_record(i.new_workspace_dir.to_string(), i.harness, i.axis, new_id)
         }
     };
+    let rec = crate::turn_prep::separate_asker(rec, t.context_asker.as_deref(), i.axis, new_id);
     let session = choose_turn_session(rec, t.scheduled_wake(), new_id);
     let cursor = session.rec.last_fed_seq;
     let (oldest, latest) = io

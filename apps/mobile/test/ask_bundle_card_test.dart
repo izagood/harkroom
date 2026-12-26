@@ -400,6 +400,18 @@ void main() {
     expect(find.text('남은 1개 추천대로'), findsOneWidget);
   });
 
+  testWidgets('소유자 확인 카드의 줄은 원 스레드 링크뿐이고 빠진 까닭도 원 스레드를 가리킨다', (tester) async {
+    app = _FakeApp({'r1': _root('r1'), 'r2': _perm('r2', pr: const {'kind': 'secret', 'line': null})},
+        const [BundleAcceptResult(rootId: 'r1', outcome: 'answered'), BundleAcceptResult(rootId: 'r2', outcome: 'skipped_link')]);
+    await pump(tester, ['r1', 'r2']);
+    expect(find.byKey(const Key('ask-bundle-link-r2')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('ask-bundle-accept-m-bundle')));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    expect(find.text('내용을 보고 정해야 해서 일괄에서 뺐다 — 원 스레드에서 정해 줘'), findsOneWidget);
+  });
+
   testWidgets('다시 눌러도 같은 줄만 남으면 버튼이 숨는다(s1)', (tester) async {
     app = _FakeApp({'r1': _root('r1')}, const [BundleAcceptResult(rootId: 'r1', outcome: 'skipped_link')]);
     await pump(tester, ['r1']);

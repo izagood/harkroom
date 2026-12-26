@@ -41,6 +41,12 @@ MockClient _client() => MockClient((req) async {
           ],
         });
       }
+      if (path == '/messages/root-owner') {
+        return _json({
+          'id': 'root-owner', 'seq': 1, 'channelId': 'c2', 'threadRootId': null, 'authorId': 'ag1', 'body': '', 'kind': 'user', 'createdAt': '2026-10-21T05:41:00Z',
+          'meta': permMeta(pr: {'kind': 'secret', 'agentId': 'owner-9', 'line': null, 'mandate': null, 'once': null, 'target': ''}),
+        });
+      }
       if (path == '/reads') return _json({'reads': <Object?>[]});
       if (path == '/agents/ag1/decide-check' && decideCheck != null && req.url.queryParameters['channelId'] == 'c1') {
         return _json(decideCheck!);
@@ -438,6 +444,15 @@ void main() {
     expect(find.byKey(const Key('perm-open-original-m1')), findsNothing);
     expect(find.byKey(const Key('perm-mandate-chip')), findsNothing);
     expect(find.byKey(const Key('ask-option-m1-approve_mandate')), findsNothing);
+  });
+
+  testWidgets('소유자 확인 카드의 중립 거울: 원본을 볼 수 있으면 안내와 「원래 카드 열기」, 단추는 없다', (tester) async {
+    await tester.pumpWidget(wrap(app, card(permMeta(mirror: {'rootId': 'root-owner', 'neutral': true}))));
+    await tester.pumpAndSettle();
+    expect(find.text('권한 요청 · bob'), findsOneWidget);
+    expect(find.text('원래 카드가 있는 채널에서 내용을 확인하고 정해 주세요.'), findsOneWidget);
+    expect(find.text('원래 카드 열기'), findsOneWidget);
+    expect(find.byKey(const Key('ask-option-m1-deny')), findsNothing);
   });
 
   testWidgets('영어', (tester) async {

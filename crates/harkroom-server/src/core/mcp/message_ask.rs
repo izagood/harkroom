@@ -568,7 +568,12 @@ async fn neutral_mirror(read: &PgPool, root: &str, channel: &str) -> Option<Neut
             .ok()?;
         audience_sees_root(same, &ra, &ma)
     };
-    if !sees {
+    // 소유자 확인 카드는 원래 카드에서만 정한다 — 원본을 볼 수 있어도 거울은 안내와 링크뿐이다.
+    let owner_only = meta
+        .pointer("/permissionRequest/kind")
+        .and_then(Value::as_str)
+        .is_some_and(crate::core::owner_ask::is_kind);
+    if !sees || owner_only {
         return neutral_mirror_render(root, &meta, handle.as_deref());
     }
     // 같은 카드를 그리는 거울 — 읽을 수 없는 꼴이면 먼저 `None`(→ TS), 소유자·위임장 칩 읽기는 그다음.
