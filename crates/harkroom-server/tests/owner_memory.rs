@@ -443,6 +443,49 @@ async fn memory_tools_and_poll_follow_who_asked() {
             assert_eq!(r.contains(CODE), closed, "{card:?} {asked:?} {leased}: {r}");
         }
     }
+    // 글로 답해 닫힌 카드 — 답한 이는 `closedBy` 에만 적힌다. 카드로 바로 깬 턴, 이 에이전트의 카드 뒤, 다른 에이전트의 카드 뒤가 같다.
+    for (by, reason, closed) in [
+        (&bob, "replied", true),
+        (&alice, "replied", false),
+        (&bob, "declined", false),
+        (&bob, "held", false),
+    ] {
+        for (asker, direct) in [(&env.agent, true), (&env.agent, false), (&peers[0], false)] {
+            let root = env.post(&alice, "x", "").await;
+            let c = env.post(asker, "card", &root).await;
+            exec(
+                &env.pool,
+                "update message set meta = jsonb_build_object('kind', 'ask', 'ask', \
+                   jsonb_build_object('closedReason', $2, 'closedBy', $3)) where id = $1::uuid",
+                &[&c, reason, by],
+            )
+            .await;
+            let m = if direct {
+                c
+            } else {
+                env.post(&peers[0], "x", &root).await
+            };
+            env.wake(&m, "mention").await;
+            assert_eq!(
+                env.withheld(&m).await.is_some(),
+                closed,
+                "{by} {reason} {direct}"
+            );
+            for leased in [false, true] {
+                if leased {
+                    env.turn(&m, &root, "").await;
+                }
+                let r = env
+                    .call(Some(&m), "memory.get", json!({"slug":"mem/a"}))
+                    .await;
+                assert_eq!(
+                    r.contains(CODE),
+                    closed,
+                    "{by} {reason} {direct} {leased}: {r}"
+                );
+            }
+        }
+    }
     // 임대 없는 턴 — 원인 글에서 시킨 사람을 읽는다. 소유자가 시킨 일은 남이 부른 스레드에서도 열린다.
     for (who, root, closed) in [
         (&alice, &theirs, false),
