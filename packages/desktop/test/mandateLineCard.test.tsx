@@ -583,3 +583,115 @@ describe('P3 decide-check: people who can call the agent decide too (designer v2
     expect(screen.queryByTestId('mandate-answer-error')).toBeNull();
   });
 });
+
+describe('일에 더하는 카드', () => {
+  const work = (o: Record<string, unknown> = {}) => ({ visible: true, canAdd: true, why: null, name: '배포 정리', messageId: ROOT, open: true, ...o });
+  const notMine = work({ canAdd: false, why: 'not_requester' });
+  const ended = work({ canAdd: false, why: 'closed', open: false });
+  const hidden = { visible: false, canAdd: false, why: null, name: null, messageId: null, open: null };
+  const line = { cap: 'merge', scope: 'repo:example-org/svc', limits: { approve_work: { untilMs: 604_800_000 }, approve_once: { pr: 404, head: '7b7dd25abc', uses: 1 } } };
+  const pr = { kind: 'merge', mandate: undefined, work: {}, once: { number: 404, headSha: '7b7dd25abc', reason: 'no_mandate_line' }, line };
+  /** `permission.request` 로 미리 청한 카드 — 막힌 PR 이 없어 [이번 한 번]이 없다. */
+  const early = { ...pr, once: undefined, line: { ...line, limits: { approve_work: line.limits.approve_work } } };
+  const show = async (answer: unknown, over: Parameters<typeof card>[0] = {}) => {
+    const cardWork = vi.fn(async () => answer);
+    setController({ answerAsk, closeAsk: vi.fn(), approvePermissionOnce: vi.fn(), getMergeAccounts: vi.fn(async () => ({ operatorId: null, report: null })), api: { message: rootRead, decideCheck, cardWork } } as unknown as Controller);
+    render(<AskCard message={card({ options: ['approve_work', 'deny'], pr, ...over })} />);
+    return cardWork;
+  };
+  const buttons = () => screen.getAllByTestId(/^ask-option-/) as HTMLButtonElement[];
+  const names = () => buttons().map((b) => b.dataset.testid);
+
+  it('이름·적용 범위·기한을 적고, 시킨 사람은 더한다', async () => {
+    const asked = await show(work());
+    await screen.findByTestId('card-work-link');
+    fireEvent.click(screen.getByTestId('ask-option-approve_work'));
+    expect(asked).toHaveBeenCalledWith('agent-1', 'r1');
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(answerAsk).toHaveBeenCalledWith('m1', 'approve_work', 'c1');
+    expect(screen.getByTestId('ask-option-approve_work').textContent).toBe('이 일의 스레드에 더하기 · 최대 7일');
+    expect(screen.getByTestId('card-work-link').textContent).toBe('배포 정리');
+    const applies = screen.getByTestId('card-work-applies').textContent;
+    expect(applies).toContain('이 일의 스레드에 더하기: 이 일이 시작된 스레드에서 내가 시켰거나 시킬 일과 그 아래 전체');
+    expect(applies).toContain('rcms');
+    expect(screen.getByTestId('mandate-line-scope').textContent).toBe('repo:example-org/svc');
+    expect(screen.queryByTestId('mandate-chip')).toBeNull();
+  });
+  it('답을 받기 전에는 허락 버튼이 잠기고, 받은 뒤에도 버튼 자리가 그대로다', async () => {
+    let arrive: (v: unknown) => void = () => {};
+    await show(new Promise((r) => { arrive = r; }));
+    expect(screen.getByTestId('card-work-name').textContent).toBe('어느 일인지 확인하는 중');
+    const before = names();
+    expect(before).toEqual(['ask-option-approve_work', 'ask-option-approve_once', 'ask-option-deny']);
+    expect(buttons().map((b) => b.disabled)).toEqual([true, true, false]);
+    fireEvent.click(buttons()[0]!);
+    expect(answerAsk).not.toHaveBeenCalled();
+    arrive(work());
+    await screen.findByTestId('card-work-link');
+    expect(names()).toEqual(before);
+    expect(buttons().map((b) => b.disabled)).toEqual([false, false, false]);
+  });
+  it('못 불러오면 그렇게 말하고 다시 묻는다 — 그동안에도 [이번 한 번]은 된다', async () => {
+    const asked = await show(work());
+    cleanup();
+    asked.mockRejectedValueOnce(new Error('502'));
+    render(<AskCard message={card({ options: ['approve_work', 'deny'], pr })} />);
+    const retry = await screen.findByTestId('card-work-retry');
+    expect(screen.getByTestId('card-work-name').textContent).toContain('어느 일인지 불러오지 못했다');
+    expect(names()).toEqual(['ask-option-approve_once', 'ask-option-deny']);
+    expect(buttons()[0]!.disabled).toBe(false);
+    fireEvent.click(retry);
+    expect(await screen.findByTestId('card-work-link')).toBeTruthy();
+    expect(names()[0]).toBe('ask-option-approve_work');
+  });
+  it('뿌리를 못 보는 사람에게는 이름도 버튼도 없다', async () => {
+    await show(hidden);
+    await waitFor(() => expect(screen.getByTestId('card-work-name').textContent).toBe('볼 수 없는 채널의 일이라 더할 수 없다'));
+    expect(screen.queryByTestId('card-work-link')).toBeNull();
+    expect(names()).toEqual(['ask-option-approve_once', 'ask-option-deny']);
+  });
+  it('더할 수 없으면 서버가 준 까닭을 적는다', async () => {
+    for (const [answer, text] of [
+      [notMine, '이 일을 시킨 사람만 더할 수 있다'],
+      [ended, '이 일은 끝났거나 멈춰서 더할 수 없다'],
+      [work({ canAdd: false, why: 'not_pending' }), '이 요청은 시한이 지나 더할 수 없다'],
+    ] as const) {
+      await show(answer);
+      expect((await screen.findByTestId('card-work-note')).textContent).toContain(text);
+      expect(names()).toEqual(['ask-option-approve_once', 'ask-option-deny']);
+      expect(screen.queryByTestId('card-work-deny-only')).toBeNull();
+      cleanup();
+    }
+  });
+  it('[거절]만 남는 카드는 까닭과 다음 길을 적고, 네가 정할 수 있다고 하지 않는다', async () => {
+    useActiveStore.getState().set({ serverVersion: { version: '0.4.315' } as never });
+    decideCheck.mockResolvedValue({ viewerCanDecide: true, asOwner: true, decideScope: 'owner', ownerAccountId: ME });
+    for (const [answer, text] of [[notMine, '이 일을 시킨 사람이 정하거나'], [hidden, '이 일을 시킨 사람이 정하거나'], [ended, '[이번 한 번]으로 정할 수도 있다']] as const) {
+      await show(answer, { pr: early });
+      const why = await screen.findByTestId('card-work-deny-only');
+      expect(why.textContent).toContain('여기서는 허락할 수 없다');
+      expect(why.textContent).toContain(text);
+      expect(names()).toEqual(['ask-option-deny']);
+      await waitFor(() => expect(decideCheck).toHaveBeenCalled());
+      expect(screen.getByTestId('ask-card').textContent).toMatch(/^허락 요청· /);
+      expect(screen.getByTestId('ask-card').textContent).not.toContain('네가 정할 수 있다');
+      cleanup();
+    }
+    await show(work(), { pr: early });
+    await waitFor(() => expect(screen.getByTestId('ask-card').textContent).toContain('네가 정할 수 있다'));
+    expect(names()).toEqual(['ask-option-approve_work', 'ask-option-deny']);
+    expect(screen.queryByTestId('card-work-deny-only')).toBeNull();
+  });
+  it('거울에서는 묻지도 더하지도 않는다', async () => {
+    const asked = await show(work(), { mirror: { rootId: ROOT, neutral: false, kind: 'merge', ownerAccountId: ME, line: pr.line, once: pr.once } });
+    expect(screen.getByTestId('card-work-elsewhere')).toBeTruthy();
+    expect(screen.queryByTestId('ask-option-approve_work')).toBeNull();
+    expect(asked).not.toHaveBeenCalled();
+  });
+  it('끝난 카드의 머리는 「이 일의 스레드에 더함」이다', async () => {
+    await show(work({ canAdd: false, why: 'not_pending' }), { ask: { answeredWith: 'approve_work', answeredBy: ME }, pr: { ...pr, status: 'granted', lineId: 'l1', decidedBy: ME } });
+    expect(screen.getByTestId('ask-card').textContent).toContain('이 일의 스레드에 더함 · alice');
+    expect((await screen.findByTestId('card-work-applies')).textContent).toContain('내가 시켰거나');
+    expect(screen.queryByTestId('card-work-note')).toBeNull();
+  });
+});

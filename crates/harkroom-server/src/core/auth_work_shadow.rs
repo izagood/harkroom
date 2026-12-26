@@ -320,6 +320,94 @@ fn has(origins: &Option<String>, one: &str) -> bool {
         .is_some_and(|o| o.split(',').any(|x| x == one))
 }
 
+/// 일 하나가 지금 닿는 곳 — 뿌리와, 그 뿌리의 스레드에 살아 있는 위임장.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reach {
+    pub root: String,
+    /// 뿌리를 시킨, 살아 있는 사람.
+    pub requester: String,
+    /// 사슬의 담당 모두의, 만들 때와 지금의 소유자. 하나로 모이지 않으면 비운다(위임장이 있으면 늘 그 주인이다).
+    pub owner: Option<String>,
+    /// 줄의 유효성(7일 쉼 등)은 보지 않는다. 없으면 비운다.
+    pub mandate: Option<String>,
+}
+
+/// 일 `work` 을 맡은 `agent` 가 어느 위임장에 닿나 — 닫히면 그 까닭. 머지 판정([`judge`])과 권한 카드([`super::card_work`])가
+/// 같은 함수를 쓴다: 카드가 「더할 수 있다」고 하면 판정도 그 위임장을 찾는다. 읽기만 한다.
+pub async fn reach(
+    conn: &mut sqlx::PgConnection,
+    work: &str,
+    agent: &str,
+    seen: &mut Seen,
+) -> sqlx::Result<Result<Reach, Closed>> {
+    let floor: Option<String> = sqlx::query_scalar(FLOOR_SQL).fetch_one(&mut *conn).await?;
+    let chain = sqlx::query(CHAIN_SQL)
+        .bind(work)
+        .bind(floor)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some(c) = chain.as_ref().map(Chain::of).transpose()? else {
+        return Ok(Err(Closed::Broken));
+    };
+    seen.depth = Some(c.depth);
+    let (Some(root), true) = (c.root, c.whole) else {
+        return Ok(Err(Closed::Broken));
+    };
+    seen.root = Some(root.clone());
+    seen.requester = c.requester.clone();
+    seen.other_thread = Some(c.root_thread != c.thread);
+    if !c.fresh {
+        return Ok(Err(Closed::TooOld));
+    }
+    if !c.owned {
+        return Ok(Err(Closed::OwnerUnknown));
+    }
+    if c.assignee.as_deref() != Some(agent) {
+        return Ok(Err(Closed::NotAssignee));
+    }
+    match super::wake_origin::canceled(conn, work).await {
+        Some(false) => {}
+        Some(true) => return Ok(Err(Closed::Canceled)),
+        None => return Ok(Err(Closed::CancelUnknown)),
+    }
+    let (Some(requester), true) = (c.requester, c.requester_live) else {
+        return Ok(Err(Closed::RequesterGone));
+    };
+    let m: Option<MandateFacts> = sqlx::query_as(MANDATE_SQL)
+        .bind(&root)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let (mandate, owner, delegator, ended) = m.unwrap_or_default();
+    seen.mandate = mandate.clone();
+    if ended.is_some() {
+        seen.end_reason = ended;
+        return Ok(Err(Closed::EndedBefore));
+    }
+    let mut owners = c.then_owners.iter().chain(&c.now_owners);
+    let (Some(mandate), Some(owner)) = (mandate, owner) else {
+        let first = owners.next().filter(|o| !o.is_empty()).cloned();
+        let owner = first.filter(|o| owners.all(|x| x == o));
+        return Ok(Ok(Reach {
+            root,
+            requester,
+            owner,
+            mandate: None,
+        }));
+    };
+    if delegator.as_deref() != Some(requester.as_str()) {
+        return Ok(Err(Closed::OtherDelegator));
+    }
+    if owners.any(|o| *o != owner) {
+        return Ok(Err(Closed::OtherOwner));
+    }
+    Ok(Ok(Reach {
+        root,
+        requester,
+        owner: Some(owner),
+        mandate: Some(mandate),
+    }))
+}
+
 async fn decide(pool: &PgPool, f: &MergeFacts, seen: &mut Seen) -> sqlx::Result<Option<Closed>> {
     let lease: Option<LeaseFacts> = sqlx::query_as(LEASE_SQL)
         .bind(&f.lease)
@@ -339,66 +427,17 @@ async fn decide(pool: &PgPool, f: &MergeFacts, seen: &mut Seen) -> sqlx::Result<
     if seen.origins.is_none() || has(&seen.origins, "unrecorded") {
         return Ok(Some(Closed::Unrecorded));
     }
-    let floor: Option<String> = sqlx::query_scalar(FLOOR_SQL).fetch_one(pool).await?;
-    let chain = sqlx::query(CHAIN_SQL)
-        .bind(&work)
-        .bind(floor)
-        .fetch_optional(pool)
-        .await?;
-    let Some(c) = chain.as_ref().map(Chain::of).transpose()? else {
-        return Ok(Some(Closed::Broken));
-    };
-    seen.depth = Some(c.depth);
-    let (Some(root), true) = (c.root, c.whole) else {
-        return Ok(Some(Closed::Broken));
-    };
-    seen.root = Some(root.clone());
-    seen.requester = c.requester;
-    seen.other_thread = Some(c.root_thread != c.thread);
-    if !c.fresh {
-        return Ok(Some(Closed::TooOld));
-    }
-    if !c.owned {
-        return Ok(Some(Closed::OwnerUnknown));
-    }
-    if c.assignee.as_deref() != Some(f.agent.as_str()) {
-        return Ok(Some(Closed::NotAssignee));
-    }
-    let canceled = {
+    let reached = {
         let mut conn = pool.acquire().await?;
-        super::wake_origin::canceled(&mut conn, &work).await
+        reach(&mut conn, &work, &f.agent, seen).await?
     };
-    match canceled {
-        Some(false) => {}
-        Some(true) => return Ok(Some(Closed::Canceled)),
-        None => return Ok(Some(Closed::CancelUnknown)),
-    }
-    if !c.requester_live {
-        return Ok(Some(Closed::RequesterGone));
-    }
-    let m: Option<MandateFacts> = sqlx::query_as(MANDATE_SQL)
-        .bind(&root)
-        .fetch_optional(pool)
-        .await?;
-    let (mandate, owner, delegator, ended) = m.unwrap_or_default();
-    seen.mandate = mandate.clone();
-    if ended.is_some() {
-        seen.end_reason = ended;
-        return Ok(Some(Closed::EndedBefore));
-    }
-    let (Some(mandate), Some(owner)) = (mandate, owner) else {
-        return Ok(Some(Closed::NoMandate));
+    let mandate = match reached {
+        Err(closed) => return Ok(Some(closed)),
+        Ok(Reach { mandate: None, .. }) => return Ok(Some(Closed::NoMandate)),
+        Ok(Reach {
+            mandate: Some(m), ..
+        }) => m,
     };
-    if delegator.is_none() || delegator != seen.requester {
-        return Ok(Some(Closed::OtherDelegator));
-    }
-    if c.then_owners
-        .iter()
-        .chain(&c.now_owners)
-        .any(|o| *o != owner)
-    {
-        return Ok(Some(Closed::OtherOwner));
-    }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);

@@ -10,6 +10,10 @@ export function untilText(ms: number, t: Translate): string {
  * 그 **채널 전체**에 걸리고 위임장이 끝나도 남으므로, 다른 자리에서는 「원 스레드」가 아니라 「원 채널」이라고 적는다.
  */
 export function standingLabel(option: string, limits: PermissionCardLineLimits | undefined, elsewhere: boolean, t: Translate, cap?: string): string {
+  if (option === PERMISSION_CARD_OPTION.approveWork) {
+    const ms = limits?.untilMs;
+    return typeof ms === 'number' && ms > 0 ? t('mandateCard.work.addUpTo', { span: untilText(ms, t) }) : t('mandateCard.work.add');
+  }
   const fresh = option === PERMISSION_CARD_OPTION.approveNewMandate;
   const ms = limits?.untilMs;
   if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) {

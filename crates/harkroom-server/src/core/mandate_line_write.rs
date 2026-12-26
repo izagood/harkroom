@@ -82,6 +82,8 @@ pub enum LineKind {
     /// S5.4 14d — merge 7일 승인(`approve`·`approve_mandate`) — cap `merge`, scope 는 TS `CAPABILITIES.merge.validateScope`,
     /// `until` 은 같은 결정의 기한(grant 를 쓰지 않는 `approve_mandate` 도 그 기한, TS 와 같음).
     MergeStanding,
+    /// [이 일의 스레드에 더하기] — [`LineKind::MergeStanding`] 과 같되 `agent_ids` 는 언제나 청한 에이전트 하나다.
+    MergeWork,
     /// S5.4 15d — 머지 거절 카드의 [이번 한 번] — cap `merge`, limits 는 [`LineArgs::merge_once`](TS `{ pr, head, uses: 1, ghUser, ciOverride }`).
     MergeOnce,
     /// MG3 — 범위 줄. cap `merge`, limits 는 [`LineArgs::merge_once`] 에 실어 온 값 그대로([`super::merge_scope::Limits`]),
@@ -94,7 +96,10 @@ impl LineKind {
     pub fn cap(self) -> &'static str {
         match self {
             LineKind::Command { .. } => "command",
-            LineKind::MergeStanding | LineKind::MergeOnce | LineKind::MergeScope => "merge",
+            LineKind::MergeStanding
+            | LineKind::MergeWork
+            | LineKind::MergeOnce
+            | LineKind::MergeScope => "merge",
             LineKind::Standing | LineKind::Turn => "tool",
         }
     }
@@ -234,12 +239,13 @@ pub async fn add_line_from_request(
                 return Ok(failed(m, cap, "bad_scope", Some(code.to_string())));
             }
         },
-        LineKind::MergeStanding | LineKind::MergeOnce | LineKind::MergeScope => {
-            match super::mandate_lines_read::merge_scope(a.target) {
-                Some(scope) => scope,
-                None => return Ok(failed(m, cap, "bad_scope", Some("bad_repo".to_string()))),
-            }
-        }
+        LineKind::MergeStanding
+        | LineKind::MergeWork
+        | LineKind::MergeOnce
+        | LineKind::MergeScope => match super::mandate_lines_read::merge_scope(a.target) {
+            Some(scope) => scope,
+            None => return Ok(failed(m, cap, "bad_scope", Some("bad_repo".to_string()))),
+        },
         LineKind::Standing | LineKind::Turn => match validate_tool_rule(a.target) {
             ToolRuleVerdict::Ok { rule, .. } => rule,
             ToolRuleVerdict::Refused(code) => {
@@ -278,7 +284,7 @@ pub async fn add_line_from_request(
             };
             json!({ "turnCause": card, "until": hour_iso })
         }
-        LineKind::Standing | LineKind::MergeStanding => {
+        LineKind::Standing | LineKind::MergeStanding | LineKind::MergeWork => {
             let Some(until) = a.until else {
                 return Ok(failed(m, cap, "no_until", None));
             };
@@ -330,7 +336,10 @@ async fn write_line(
         .await?;
     let narrow = match &m_owner {
         Some((o,)) if a.actor_id != o => true,
-        _ => matches!(a.kind, LineKind::Turn | LineKind::MergeScope),
+        _ => matches!(
+            a.kind,
+            LineKind::Turn | LineKind::MergeScope | LineKind::MergeWork
+        ),
     };
     let row: Option<(String, String, bool)> = sqlx::query_as(sql().mandate.as_str())
         .bind(m)

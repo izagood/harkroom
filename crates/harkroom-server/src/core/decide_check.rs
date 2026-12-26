@@ -136,6 +136,10 @@ pub fn routes(
     use crate::route_table::Table;
     let t = Table::<Arc<PgPool>>::new()
         .get("/agents/{id}/decide-check", decide_check)
+        .get(
+            "/agents/{id}/permission-requests/{request}/work",
+            super::card_work::view_route,
+        )
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(
                 auth,
