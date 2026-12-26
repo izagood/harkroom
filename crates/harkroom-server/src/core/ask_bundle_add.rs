@@ -287,7 +287,12 @@ enum Prepared {
 }
 
 /// TS `prepareItems`(+ `checkAskMirror`). 하나라도 거절이면 아무것도 담지 않는다.
-async fn prepare(read: &PgPool, caller: &str, roots: &[&str]) -> sqlx::Result<Prepared> {
+async fn prepare(
+    read: &PgPool,
+    caller: &str,
+    bundle_channel: &str,
+    roots: &[&str],
+) -> sqlx::Result<Prepared> {
     let mut items = Vec::with_capacity(roots.len());
     for root in roots {
         let row: Option<RootRow> = sqlx::query_as(sql().item_root.as_str())
@@ -322,7 +327,13 @@ async fn prepare(read: &PgPool, caller: &str, roots: &[&str]) -> sqlx::Result<Pr
             thread_root.as_deref(),
             author.as_deref(),
         ) {
-            Ok(Some(item)) => items.push(item),
+            Ok(Some(mut item)) => {
+                // 소유자 확인 카드의 물음에는 시킨 사람 이름이 있다 — 다른 채널의 묶음에는 거울과 같은 고정 글만 싣는다.
+                if channel != bundle_channel && super::owner_ask::is_card(&meta) {
+                    item["prompt"] = Value::from(super::owner_ask::MIRROR_PROMPT);
+                }
+                items.push(item);
+            }
             Ok(None) => return refuse("mirror_not_found"),
             Err(()) => return Ok(Prepared::Handoff),
         }
@@ -390,7 +401,7 @@ async fn check(
     if channel != a.channel || thread_root.as_deref().unwrap_or(&id) != a.thread_root {
         return Ok(Err(Refused("bundle_other_thread", None)));
     }
-    let prepared = match prepare(read, me, &a.roots).await? {
+    let prepared = match prepare(read, me, a.channel, &a.roots).await? {
         Prepared::Items(i) => i,
         Prepared::Refused(c, r) => return Ok(Err(Refused(c, Some(r)))),
         Prepared::Handoff => return Ok(Err(Handoff)),
@@ -568,7 +579,7 @@ pub async fn prepare_new(
     if any_ts_only(read, &a.roots).await? {
         return Ok(Err(Handoff));
     }
-    let items = match prepare(read, me, &a.roots).await? {
+    let items = match prepare(read, me, a.channel, &a.roots).await? {
         Prepared::Items(i) => i,
         Prepared::Refused(c, r) => return Ok(Err(Refused(c, Some(r)))),
         Prepared::Handoff => return Ok(Err(Handoff)),
