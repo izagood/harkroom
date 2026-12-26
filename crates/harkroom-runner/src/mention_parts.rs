@@ -336,6 +336,16 @@ impl crate::turn_gate::GateIo for HumanIo<'_> {
     }
 }
 
+/// 스레드 층 묶음 — 계획판 고정 · 메모 고정 · 계획판 상태 · 사람 말 · 부모 계획 · 작업 사실.
+type ThreadPins = (
+    crate::thread_plan_pin::ThreadPlanPlan,
+    crate::thread_note_pin::ThreadNotePlan,
+    crate::thread_plan_pin::ThreadPlanState,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+);
+
 /// `memory.search`(recall 모드) 닫개.
 pub type RecallSearchFn<'a> = Box<
     dyn Fn(&str, &crate::memory_pin::RecallOpts) -> Result<crate::memory_pin::RecallResult, String>
@@ -860,14 +870,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
         &self,
         prepared: &Prepared,
         target: &MentionTarget,
-    ) -> (
-        crate::thread_plan_pin::ThreadPlanPlan,
-        crate::thread_note_pin::ThreadNotePlan,
-        crate::thread_plan_pin::ThreadPlanState,
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-    ) {
+    ) -> Result<ThreadPins, String> {
         use crate::thread_note_pin::ThreadNoteState;
         use crate::thread_plan_pin::ThreadPlanState;
         let s = &prepared.session;
@@ -911,30 +914,37 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             _ => ThreadPlanState::Unavailable,
         };
         let sid = s.rec.session_id.as_deref();
+        // 소유자 아닌 사람의 일이면 로컬 조립을 쓰지 않는다 — 「못 읽음」으로 두면 고정도 건드리지 않고, 아래에서 서버 층만 싣는다.
+        let required = target.context_required();
+        let (local_plan, local_note) = if required {
+            (&ThreadPlanState::Unavailable, &ThreadNoteState::Unavailable)
+        } else {
+            (&plan, &note)
+        };
         let mut plan_pin = crate::thread_plan_pin::plan_thread_plan(
             &self.state_dir,
             &self.key,
             sid,
             s.is_first_turn,
             &self.me_id,
-            &plan,
+            local_plan,
         );
         let mut note_pin = crate::thread_note_pin::plan_thread_note(
             &self.state_dir,
             &self.key,
             sid,
             s.is_first_turn,
-            &note,
+            local_note,
         );
         // s20 TC12b — 전문으로 싣는 층은 서버 턴 맥락 문서의 글자로 바꾼다. 바뀐 판 알림·지워짐 알림은 서버 문서에 없어 로컬 그대로.
-        let full_note = match &note {
+        let full_note = match local_note {
             ThreadNoteState::Note(n) => {
                 !note_pin.lines.is_empty()
                     && note_pin.lines == crate::thread_note_pin::thread_note_lines(n, false)
             }
             _ => false,
         };
-        let full_plan = match &plan {
+        let full_plan = match local_plan {
             ThreadPlanState::Plan(p) => {
                 !plan_pin.lines.is_empty()
                     && plan_pin.lines
@@ -947,6 +957,22 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             (Some(a), Some(read)) => Some(read(a)),
             _ => None,
         };
+        if required {
+            let layers = match &served {
+                Some(Ok(layers)) => layers,
+                Some(Err(e)) => return Err(format!("서버 턴 맥락 문서를 못 받았다: {e}")),
+                None => return Err("서버 턴 맥락 문서를 물을 길이 없다".into()),
+            };
+            let lines = |name: &str| -> Vec<String> {
+                layers
+                    .iter()
+                    .find(|l| l.name == name)
+                    .map(|l| l.text.split('\n').map(str::to_owned).collect())
+                    .unwrap_or_default()
+            };
+            plan_pin.lines = lines("thread-plan");
+            note_pin.lines = lines("thread-note");
+        }
         let mut human: Option<Vec<String>> = None;
         if let Some(Ok(layers)) = &served
             && let Some(l) = layers.iter().find(|l| l.name == "human-words")
@@ -963,7 +989,14 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             Some(Ok(layers)) => crate::mcp::parent_plan_lines(layers),
             _ => Vec::new(),
         };
-        if let (None, Some(a), Some(read)) = (&human, anchor, self.read_messages.as_ref()) {
+        // 서버가 가르는 턴이면 사람 말을 로컬로 조립하지 않는다 — 누구의 말인지 가르는 규칙은 서버에만 있다.
+        let split = target
+            .context_asker
+            .as_deref()
+            .is_some_and(|a| a != "unknown");
+        if let (None, false, Some(a), Some(read)) =
+            (&human, split, anchor, self.read_messages.as_ref())
+        {
             human = self.local_human_words(a, &target.channel_id, read);
         }
         // s99 EC6 — 결정 장부 층은 서버 층만(로컬 조립 없음). 사람 말 층 바로 앞에 싣는다(같은 스레드 공통 층).
@@ -1021,14 +1054,14 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
                 ),
             }
         }
-        (
+        Ok((
             plan_pin,
             note_pin,
             plan,
             human.unwrap_or_default(),
             parent,
             facts,
-        )
+        ))
     }
 
     /// 사람 말 층의 로컬 조립(서버 문서에 그 층이 없을 때 — 옛 서버·거절, 또는 사람 말이 없는 스레드). 못 읽으면 싣지 않는다.
@@ -1278,7 +1311,10 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         // 스레드 계획판·메모(정본 `planThreadPlan`·`planThreadNote`) — 새 세션 전문, 이어받으면 바뀐 때만. 앞머리 차례는
         // 정본과 같다: 기억 → 계획판 → 메모.
         let (plan_pin, note_pin, plan_state, human_lines, parent_lines, facts_lines) =
-            self.plan_thread_pins_for(&prepared, target);
+            self.plan_thread_pins_for(&prepared, target).map_err(|e| {
+                eprintln!("[mentionTurn] {}: {e} — 띄우지 않는다", self.key);
+                fail()
+            })?;
         let plan_refs = self.plan_ref_lines_for(&prepared, target, &plan_state);
         // 하네스 파일 메모리 수확 알림(정본 U5 `planHarnessMemoryNotice`) — 그 자리를 아는 하네스만(claude). 깨움 세션은 싣지 않는다.
         let harness_notice = match crate::adapter::file_memory_dir_under_config(self.harness) {

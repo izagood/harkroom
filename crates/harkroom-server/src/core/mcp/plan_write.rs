@@ -22,6 +22,7 @@ use crate::core::plan_graph::{
     ItemPatch, PlanError, apply_plan_item, diff_derived, plan_seq, plan_texts, validate_plan,
 };
 use crate::core::plan_seats;
+use crate::core::turn_principal::{self, Side};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use std::collections::HashMap;
@@ -140,6 +141,10 @@ const MESSAGES: &[(&str, &str)] = &[
     (
         "invalid_id",
         "id 꼴이 틀렸다(그룹 g1~g9999, 단계 s1~s9999). 번호가 9999 에 닿아 더 더할 수 없으면 thread.plan 으로 읽은 뒤 지우고(plan: null) 새 번호로 다시 세우면 풀린다",
+    ),
+    (
+        "other_asker",
+        "이 턴을 시킨 사람의 일이 아닌 곳에서 쓴 인계 칸이라 바꾸거나 지울 수 없다",
     ),
 ];
 
@@ -698,6 +703,15 @@ fn now_iso() -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// 이 턴이 바꿀 수 없는 인계 칸을 바꾸거나 지운 단계 id(첫 것).
+fn closed_handoff(before: Option<&Value>, after: &Value, side: &Side) -> Option<String> {
+    crate::core::plan_graph::changed_handoffs(before?, after)
+        .into_iter()
+        .find(|(_, mark)| !side.may_edit_handoff(mark.as_deref()))
+        .map(|(id, _)| id)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn write_plan(
     write: &PgPool,
     me: &str,
@@ -706,6 +720,7 @@ async fn write_plan(
     build: Build,
     clear_auto: bool,
     cause: Option<&str>,
+    side: &Side,
 ) -> sqlx::Result<Outcome> {
     let mut tx = write.begin().await?;
     let cur: Option<(String, i64, String, Option<String>, bool)> = sqlx::query_as(LOCK_SQL)
@@ -742,7 +757,14 @@ async fn write_plan(
         } => build_complete_step(
             now.as_ref().map(|n| (&n.doc, n.rev)),
             &step,
-            handoff,
+            // 보고는 이미 섰다 — 바꿀 수 없는 인계 칸이면 덮지 않고 단계만 끝낸다.
+            handoff.filter(|_| {
+                now.as_ref().is_none_or(|n| {
+                    crate::core::plan_graph::handoff_open(&n.doc, &step, |m| {
+                        side.may_edit_handoff(m)
+                    })
+                })
+            }),
             result,
         )
         .map(|d| (Some(d), String::new())),
@@ -758,6 +780,10 @@ async fn write_plan(
             return refuse(r);
         }
         Ok((None, _)) => {
+            if let Some(id) = closed_handoff(before, &Value::Null, side) {
+                tx.rollback().await?;
+                return refuse(Refusal::id(turn_principal::CODE, &id));
+            }
             sqlx::query("delete from thread_plan where root_id = $1::uuid")
                 .bind(root)
                 .execute(&mut *tx)
@@ -779,6 +805,12 @@ async fn write_plan(
     crate::core::plan_graph::settle_holds(before, &mut doc, &stamp);
     // 인계 칸(TC8) — 쓴 이·적은 때는 서버가 찍고, 통째 쓰기가 칸을 주지 않으면 앞 판 인계를 잇는다.
     crate::core::plan_graph::settle_handoffs(before, &mut doc, me, &stamp);
+    // 그 인계를 쓴 턴의 시킨 사람 표지 — 글이 바뀐 때만 새로 찍는다. 다른 사람 일의 인계를 바꾸거나 지우는 판은 거절한다.
+    crate::core::plan_graph::settle_handoff_marks(before, &mut doc, side.label().as_deref());
+    if let Some(id) = closed_handoff(before, &doc, side) {
+        tx.rollback().await?;
+        return refuse(Refusal::id(turn_principal::CODE, &id));
+    }
     // 단계 결과 칸(EC4) — 적은 때는 서버가 찍고, 통째 쓰기가 칸을 주지 않으면 앞 판 결과를 잇는다.
     crate::core::plan_graph::settle_results(before, &mut doc, &stamp);
     let (manager, prev_manager) = settle_manager(&mut doc, before, me);
@@ -1123,8 +1155,22 @@ async fn run(
         Ok(c) => c,
         Err(t) => return Some(t),
     };
+    let Ok(side) = turn_principal::side(read, &me.id, cause).await else {
+        return Some(internal());
+    };
     Some(
-        match write_plan(write, &me.id, root, &channel, build, post.is_some(), cause).await {
+        match write_plan(
+            write,
+            &me.id,
+            root,
+            &channel,
+            build,
+            post.is_some(),
+            cause,
+            &side,
+        )
+        .await
+        {
             Err(_) => internal(),
             Ok(Outcome::ToTs) => return None,
             Ok(Outcome::Written {
@@ -1290,6 +1336,7 @@ pub(crate) async fn write_manager(
             Build::Item(Box::new(patch)),
             clear_auto,
             None,
+            &Side::Off,
         )
         .await?
         {
@@ -1314,7 +1361,18 @@ pub(crate) async fn write_custom(
     f: StartBuild,
 ) -> sqlx::Result<(ManagerWrite, Option<i64>)> {
     Ok(
-        match write_plan(write, me, root, channel, Build::Custom(f), false, None).await? {
+        match write_plan(
+            write,
+            me,
+            root,
+            channel,
+            Build::Custom(f),
+            false,
+            None,
+            &Side::Off,
+        )
+        .await?
+        {
             Outcome::Refused(r) => (
                 ManagerWrite::Refused {
                     code: r.code,
@@ -1357,6 +1415,7 @@ pub(crate) async fn link_plan_card(
         Build::Item(Box::new(patch)),
         false,
         None,
+        &Side::Off,
     )
     .await?;
     Ok(plan_hook_out(match out {
@@ -1370,6 +1429,7 @@ pub(crate) async fn link_plan_card(
 
 /// TS `completePlanStep` + `planHookOut` — `message.report` 의 `planStepId`. 보고가 선 **뒤** 그 단계를 done 으로 바꾸고
 /// 도구 답의 `plan` 칸(JSON 글자)을 돌려준다. 루트·가시성은 부른 쪽이 봤다(그 스레드에 방금 보고를 세웠다).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn complete_plan_step(
     write: &PgPool,
     me: &str,
@@ -1378,13 +1438,14 @@ pub(crate) async fn complete_plan_step(
     step: &str,
     handoff: Option<String>,
     result: Option<String>,
+    side: &Side,
 ) -> sqlx::Result<String> {
     let build = Build::CompleteStep {
         step: step.to_owned(),
         handoff,
         result,
     };
-    let out = write_plan(write, me, root, channel, build, false, None).await?;
+    let out = write_plan(write, me, root, channel, build, false, None, side).await?;
     Ok(plan_hook_out(match out {
         Outcome::Refused(r) => Err(r),
         Outcome::Written { rev, .. } => Ok(rev),
@@ -1407,7 +1468,7 @@ pub(crate) async fn activate_plan_step(
         step: step.to_owned(),
     };
     Ok(
-        match write_plan(write, me, root, channel, build, false, None).await? {
+        match write_plan(write, me, root, channel, build, false, None, &Side::Off).await? {
             Outcome::Written { rev, .. } => Some(rev),
             Outcome::Refused(r) => {
                 if r.code != "unchanged" {
@@ -1447,7 +1508,7 @@ pub(crate) async fn link_plan_group(
         group: group.to_owned(),
         child: child.to_owned(),
     };
-    let out = write_plan(write, me, parent, &channel, build, false, None).await?;
+    let out = write_plan(write, me, parent, &channel, build, false, None, &Side::Off).await?;
     Ok(plan_hook_out(match out {
         Outcome::Refused(r) => Err(r),
         Outcome::Written { rev, .. } => Ok(rev),

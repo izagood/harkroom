@@ -21,6 +21,7 @@ fn rec(harness: AgentHarness) -> SessionRecord {
         unseen_own_after_seq: None,
         canceled_by: None,
         parked: Default::default(),
+        asker: None,
     }
 }
 
@@ -440,4 +441,28 @@ fn adopt_materialized_session_leaves_other_records() {
     assert!(!adopt_materialized_session(&mut r, |_, _| panic!(
         "묻지 않는다"
     )));
+}
+
+/// 시킨 사람이 바뀌면 앞 대화를 잇지 않고 작업 폴더만 잇는다. 서버가 가르지 않으면 그대로다.
+#[test]
+fn another_asker_starts_a_new_session() {
+    let old = SessionRecord {
+        turns_run: 3,
+        last_fed_seq: 9,
+        asker: Some("owner".into()),
+        ..rec(AgentHarness::ClaudeCode)
+    };
+    let sep = |r: &SessionRecord, a: Option<&str>| separate_asker(r.clone(), a, AX, &mut ids());
+    assert_eq!(sep(&old, None), old);
+    assert_eq!(sep(&old, Some("owner")), old);
+    let b = sep(&old, Some("u-2"));
+    assert_ne!(b.session_id, old.session_id);
+    assert_eq!((b.turns_run, b.last_fed_seq), (0, 0));
+    assert_eq!(b.workspace_dir, old.workspace_dir);
+    assert_eq!(b.asker.as_deref(), Some("u-2"));
+    let unmarked = SessionRecord { asker: None, ..old };
+    assert_ne!(
+        sep(&unmarked, Some("owner")).session_id,
+        unmarked.session_id
+    );
 }

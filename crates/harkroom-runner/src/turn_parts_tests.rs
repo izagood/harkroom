@@ -123,6 +123,7 @@ fn attempt_command_sets_only_attempt_fields() {
         unseen_own_after_seq: None,
         canceled_by: None,
         parked: Default::default(),
+        asker: None,
     };
     let session = TurnSession {
         rec: rec.clone(),
@@ -166,6 +167,7 @@ fn account_folder_is_applied_last() {
         unseen_own_after_seq: None,
         canceled_by: None,
         parked: Default::default(),
+        asker: None,
     };
     let session = TurnSession {
         rec: rec.clone(),

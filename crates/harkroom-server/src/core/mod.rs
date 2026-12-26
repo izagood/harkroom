@@ -279,6 +279,7 @@ pub mod turn_context_recent;
 pub mod turn_end_judge;
 pub mod turn_lease;
 pub mod turn_lease_routes;
+pub mod turn_principal;
 pub mod turn_settle;
 pub mod typing;
 pub mod ui_action;

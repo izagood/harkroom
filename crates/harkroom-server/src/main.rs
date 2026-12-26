@@ -3446,6 +3446,18 @@ async fn main() {
                             eprintln!("front: work-scoped thread note off — privilege check failed")
                         }
                     }
+                    // 시킨 사람별 메모(마이그 289 표). 권한이 없으면 그 턴들의 메모만 닫힌다.
+                    match write::missing_in(w, n::TURN_NOTE_PRIVILEGES, &[]).await {
+                        Ok(tm) if tm.is_empty() => n::enable_turn_note(),
+                        Ok(tm) => {
+                            eprintln!(
+                                "front: per-asker thread note off — missing privileges {tm:?}"
+                            )
+                        }
+                        Err(_) => {
+                            eprintln!("front: per-asker thread note off — privilege check failed")
+                        }
+                    }
                     Some(w.clone())
                 }
                 Ok(m) => {

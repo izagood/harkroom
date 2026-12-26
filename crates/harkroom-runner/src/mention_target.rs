@@ -120,6 +120,18 @@ pub struct MentionTarget {
     pub thread_called_by_others: Option<bool>,
     /// 서버가 이 턴에 기억을 싣지 말라고 했다(`memoryWithheld`). 칸이 없으면 싣는다. 판정은 서버가 한다.
     pub memory_withheld: bool,
+    /// 턴 맥락을 시킨 사람별로 가를 때 이 턴이 누구 쪽인가(`contextAsker` — `owner`·`unknown`·계정 id·`unread`). 칸이 없으면
+    /// 예전 그대로다. 판정은 서버가 한다.
+    pub context_asker: Option<String>,
+}
+
+impl MentionTarget {
+    /// 서버가 가른 문서만 실어야 하는 턴인가 — 소유자 아닌 사람의 일이면 로컬 조립을 쓰지 않고, 서버 문서를 못 받으면 띄우지 않는다.
+    pub fn context_required(&self) -> bool {
+        self.context_asker
+            .as_deref()
+            .is_some_and(|a| a != "owner" && a != "unknown")
+    }
 }
 
 /// 정리 회차 글의 inbox 사유.
@@ -244,6 +256,11 @@ pub fn build_mention_target(
             .map(str::to_string),
         thread_called_by_others: entry.get("threadCalledByOthers").and_then(Value::as_bool),
         memory_withheld: entry.get("memoryWithheld").and_then(Value::as_bool) == Some(true),
+        context_asker: entry
+            .get("contextAsker")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
     }
 }
 

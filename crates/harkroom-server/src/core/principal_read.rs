@@ -220,18 +220,20 @@ pub async fn narrowed(
     tool: &str,
     args: &Value,
     askers: &[String],
+    side: &super::turn_principal::Side,
 ) -> Option<Option<String>> {
     use super::mcp::{plan_read, reads2, reads4, search, thread_decision, tools};
     Some(match tool {
         "message.search" => search::answer_for(pool, me, args, askers).await,
         "channel.list" => tools::channel_list(pool, me, args, askers).await,
-        "thread.note.list" => reads2::thread_note_list(pool, me, args, askers).await,
+        "thread.note.list" => reads2::thread_note_list(pool, me, args, askers, side).await,
         "grant.list" => reads4::answer_for(pool, me, tool, args, askers).await,
         "thread.plan" if writes.plan_read && args.get("plan").is_none() => {
             plan_read::answer_for(pool, me, args, askers).await
         }
         "thread.decision" if writes.plan_read => {
-            thread_decision::answer_for(pool, writes.decision.as_ref(), me, args, askers).await
+            thread_decision::answer_for(pool, writes.decision.as_ref(), me, args, askers, side)
+                .await
         }
         _ => return None,
     })

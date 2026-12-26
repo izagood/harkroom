@@ -9,6 +9,7 @@
 //! - 읽기([`read_for`])는 스레드 가시성 검사를 부르는 쪽에 맡긴다. 출처 글이 지워졌으면 그 줄은 빠진다. 비밀 꼴은 가려 싣는다.
 //! - 쓰기 풀은 [`THREAD_FACT_PRIVILEGES`] 가 다 있을 때만 붙는다(`main.rs`).
 use crate::auth::Account;
+use crate::core::turn_principal::{self, Side};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
@@ -47,6 +48,9 @@ const ACTIVE_COUNT_SQL: &str = "select count(*)::int8 from thread_fact \
 /// 뒤집을 옛 줄 잠그기 — 같은 스레드의 것만.
 const LOCK_OLD_SQL: &str = "select id::text, superseded_by is not null from thread_fact \
      where thread_root_id = $1::uuid and id = any($2::uuid[]) for update";
+
+const OLD_PRINCIPALS_SQL: &str = "select m.principal_account_id::text from thread_fact f \
+     join message m on m.id = f.source_message_id where f.thread_root_id = $1::uuid and f.id = any($2::uuid[])";
 
 const INSERT_SQL: &str = "insert into thread_fact (thread_root_id, kind, body, condition, source_message_id, author_id, supersedes) \
      values ($1::uuid, $2, $3, $4, $5::uuid, $6::uuid, $7::uuid[]) returning id::text";
@@ -188,6 +192,7 @@ pub async fn write(
     root: &str,
     source: &str,
     f: &Fact,
+    side: &Side,
 ) -> sqlx::Result<Result<Wrote, &'static str>> {
     let mut tx = w.begin().await?;
     sqlx::query(THREAD_LOCK_SQL)
@@ -214,6 +219,19 @@ pub async fn write(
         }
         if old.iter().any(|(_, done)| *done) {
             return Ok(Err("already_superseded"));
+        }
+        if matches!(side, Side::Others(_) | Side::Unknown(_)) {
+            // 줄의 주체는 출처 보고 글을 쓴 턴의 시킨 사람이다.
+            let who: Vec<Option<String>> = sqlx::query_scalar(OLD_PRINCIPALS_SQL)
+                .bind(root)
+                .bind(&f.supersedes)
+                .fetch_all(&mut *tx)
+                .await?;
+            if who.len() != f.supersedes.len()
+                || !who.iter().all(|p| side.may_replace(p.as_deref()))
+            {
+                return Ok(Err(turn_principal::CODE));
+            }
         }
     }
     let active: i64 = sqlx::query_scalar(ACTIVE_COUNT_SQL)
@@ -267,6 +285,7 @@ pub async fn after(
     me: &Account,
     root: Option<&str>,
     facts: &[Fact],
+    side: &Side,
     resp: String,
 ) -> String {
     if facts.is_empty() || me.kind != "agent" {
@@ -279,7 +298,7 @@ pub async fn after(
     for f in facts {
         out.push(match write_pool {
             None => json!({ "error": { "code": "unavailable" } }),
-            Some(w) => match write(w, me, root, &source, f).await {
+            Some(w) => match write(w, me, root, &source, f, side).await {
                 Ok(Ok(w)) => json!({ "id": w.id, "superseded": w.superseded }),
                 Ok(Err(code)) => json!({ "error": { "code": code } }),
                 Err(_) => json!({ "error": { "code": "internal" } }),

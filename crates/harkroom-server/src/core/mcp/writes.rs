@@ -11,6 +11,7 @@ use crate::auth::Account;
 use crate::core::msg_react::{
     AddOutcome, MAX_REACTIONS_PER_ACTOR, add_reaction, is_emoji, remove_reaction,
 };
+use crate::core::turn_principal;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -304,7 +305,10 @@ pub async fn answer(
         let Some(w) = writes.note.as_ref() else {
             return Some(None);
         };
-        return Some(super::note::answer(read, w, me, args, cause).await);
+        let Ok(side) = turn_principal::side(read, &me.id, cause).await else {
+            return Some(Some(super::db_retry::unavailable("thread.note")));
+        };
+        return Some(super::note::answer(read, w, me, args, cause, &side).await);
     }
     // TC12a — 턴 맥락 문서(읽기 전용). 메모·계획판 읽기를 부른 계정 그대로 다시 쓴다 — 둘 다 Rust 가 답할 때만.
     if tool == "turn.context" {
@@ -318,8 +322,11 @@ pub async fn answer(
         if !writes.plan_read {
             return Some(None);
         }
+        let Ok(side) = turn_principal::side(read, &me.id, cause).await else {
+            return Some(Some(super::db_retry::unavailable("thread.decision")));
+        };
         return Some(
-            super::thread_decision::answer(read, writes.decision.as_ref(), me, args).await,
+            super::thread_decision::answer(read, writes.decision.as_ref(), me, args, &side).await,
         );
     }
     if tool == "thread.title" {

@@ -3,6 +3,7 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI `db-tests` 가 마이그레이션을 다 적용한 DB 를 넘긴다).
 use harkroom_server::auth::Account;
 use harkroom_server::core::mcp::thread_decision::answer;
+use harkroom_server::core::turn_principal::Side;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -156,7 +157,13 @@ async fn ledger_validates_sources_and_reads_spans() {
 
     let call = |who: &Account, args: Value| {
         let (read, w, who) = (read.clone(), w.clone(), who.clone());
-        async move { inner(&answer(&read, Some(&w), &who, &args).await.unwrap()) }
+        async move {
+            inner(
+                &answer(&read, Some(&w), &who, &args, &Side::Off)
+                    .await
+                    .unwrap(),
+            )
+        }
     };
     let add = |src: &str, extra: Value| {
         let mut a = json!({ "kind": "directive", "sourceMessageId": src, "label": "라벨" });
@@ -386,7 +393,13 @@ async fn ledger_accepts_human_answered_cards_only() {
 
     let call = |who: &Account, args: Value| {
         let (read, w, who) = (read.clone(), w.clone(), who.clone());
-        async move { inner(&answer(&read, Some(&w), &who, &args).await.unwrap()) }
+        async move {
+            inner(
+                &answer(&read, Some(&w), &who, &args, &Side::Off)
+                    .await
+                    .unwrap(),
+            )
+        }
     };
     let add = |src: &str| json!({ "threadRootId": root, "add": { "kind": "decision", "sourceMessageId": src, "label": "카드 답" } });
     let code = |v: &Value| v["error"]["code"].as_str().unwrap_or("").to_owned();
@@ -463,6 +476,7 @@ async fn decisions_route_reads_for_viewers_only() {
             Some(&w),
             &a,
             &add(json!({ "start": 0, "end": 7 }), json!({})),
+            &Side::Off,
         )
         .await
         .unwrap(),
@@ -477,6 +491,7 @@ async fn decisions_route_reads_for_viewers_only() {
                 json!({ "start": 9, "end": 18 }),
                 json!({ "supersedes": [first["id"]] }),
             ),
+            &Side::Off,
         )
         .await
         .unwrap(),
@@ -517,9 +532,15 @@ async fn decisions_route_reads_for_viewers_only() {
     assert_eq!(ds[0]["text"], "머지는 관리자가 ");
     assert_eq!(v["omitted"]["superseded"], 1, "{v}");
     let mcp = inner(
-        &answer(&read, Some(&w), &a, &json!({ "threadRootId": root }))
-            .await
-            .unwrap(),
+        &answer(
+            &read,
+            Some(&w),
+            &a,
+            &json!({ "threadRootId": root }),
+            &Side::Off,
+        )
+        .await
+        .unwrap(),
     );
     assert_eq!(v["decisions"], mcp["decisions"]);
 
@@ -568,7 +589,13 @@ async fn ledger_returns_existing_row_for_duplicate() {
 
     let call = |who: &Account, args: Value| {
         let (read, w, who) = (read.clone(), w.clone(), who.clone());
-        async move { inner(&answer(&read, Some(&w), &who, &args).await.unwrap()) }
+        async move {
+            inner(
+                &answer(&read, Some(&w), &who, &args, &Side::Off)
+                    .await
+                    .unwrap(),
+            )
+        }
     };
     let add = |src: &str, kind: &str, span: (u32, u32), extra: Value| {
         let mut a = json!({ "kind": kind, "sourceMessageId": src, "label": "라벨",
@@ -668,7 +695,13 @@ async fn ledger_drops_answered_lines_once_the_raiser_reports() {
 
     let call = |who: &Account, args: Value| {
         let (read, w, who) = (read.clone(), w.clone(), who.clone());
-        async move { inner(&answer(&read, Some(&w), &who, &args).await.unwrap()) }
+        async move {
+            inner(
+                &answer(&read, Some(&w), &who, &args, &Side::Off)
+                    .await
+                    .unwrap(),
+            )
+        }
     };
     let add = |src: &str, until: Option<&str>| {
         let mut a = json!({ "kind": "directive", "sourceMessageId": src, "label": "라벨" });

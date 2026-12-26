@@ -16,6 +16,7 @@
 use super::respond::text_result;
 use super::tools::err;
 use crate::auth::Account;
+use crate::core::turn_principal::{self, Side};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
@@ -134,8 +135,8 @@ const LOCK_OLD_SQL: &str = "select d.id::text, d.superseded_by is not null, \
 
 const INSERT_SQL: &str = concat!(
     "insert into thread_decision (thread_root_id, kind, source_message_id, span_start, span_end, source_edited_at, \
-       label, step_id, author_id, supersedes, lifespan) \
-     values ($1::uuid, $2, $3::uuid, $4, $5, $6::timestamptz, $7, $8, $9::uuid, $10::uuid[], $11) \
+       label, step_id, author_id, supersedes, lifespan, asker_side) \
+     values ($1::uuid, $2, $3::uuid, $4, $5, $6::timestamptz, $7, $8, $9::uuid, $10::uuid[], $11, $12) \
      returning id::text, ",
     crate::iso!("created_at")
 );
@@ -149,6 +150,7 @@ const DUPLICATE_SQL: &str = concat!(
     " from thread_decision \
      where thread_root_id = $1::uuid and source_message_id = $2::uuid and kind = $3 and superseded_by is null \
        and span_start < $5 and $4 < span_end and not (id = any($6::uuid[])) \
+       and (asker_side is null or $7::text is not null) \
      order by created_at, id limit 1"
 );
 
@@ -169,9 +171,18 @@ const LIST_SQL: &str = concat!(
        (m.deleted_at is not null), (m.edited_at is distinct from d.source_edited_at), d.lifespan, \
        (d.lifespan = 'answered' and exists(select 1 from message r \
           where coalesce(r.thread_root_id, r.id) = d.thread_root_id and r.author_id = d.author_id \
-            and r.deleted_at is null and r.meta->>'kind' = 'report' and r.created_at > m.created_at)) \
+            and r.deleted_at is null and r.meta->>'kind' = 'report' and r.created_at > m.created_at)), d.asker_side \
      from thread_decision d join message m on m.id = d.source_message_id \
      where d.thread_root_id = $1::uuid order by d.created_at, d.id"
+);
+
+/// 뒤집을 옛 줄마다 말한 이와, 시킨 사람을 모르는 턴이 올린 줄인지. [`LOCK_OLD_SQL`] 로 잠근 뒤에 읽는다.
+const OLD_SPEAKERS_SQL: &str = concat!(
+    "select ",
+    source_author!(),
+    ", d.asker_side is not null from thread_decision d join message m on m.id = d.source_message_id \
+     join account a on a.id = m.author_id \
+     where d.thread_root_id = $1::uuid and d.id = any($2::uuid[])"
 );
 
 const PLAN_DOC_SQL: &str = "select doc::text from thread_plan where root_id = $1::uuid";
@@ -588,6 +599,7 @@ pub(super) async fn write(
     me: &Account,
     root: &str,
     add: &Add,
+    side: &Side,
 ) -> sqlx::Result<Result<Wrote, &'static str>> {
     let mut tx = w.begin().await?;
     sqlx::query(THREAD_LOCK_SQL)
@@ -602,6 +614,11 @@ pub(super) async fn write(
     let Some((channel, author, body, edited_at, in_thread)) = src else {
         return Ok(Err("invalid_source"));
     };
+    // 소유자 아닌 사람이 시킨 턴은 그 사람 말만 근거로 올린다.
+    if matches!(side, Side::Others(_)) && !side.same(Some(&author)) {
+        return Ok(Err(turn_principal::CODE));
+    }
+    let mark = matches!(side, Side::Unknown(_)).then_some(turn_principal::UNKNOWN);
     if !in_thread {
         let upper: Option<i32> = sqlx::query_scalar(UPPER_SQL)
             .bind(&add.source)
@@ -651,6 +668,20 @@ pub(super) async fn write(
         if old.iter().any(|(_, _, not_newer)| *not_newer) {
             return Ok(Err("supersede_not_newer"));
         }
+        if matches!(side, Side::Others(_) | Side::Unknown(_)) {
+            let speakers: Vec<(Option<String>, bool)> = sqlx::query_as(OLD_SPEAKERS_SQL)
+                .bind(root)
+                .bind(&add.supersedes)
+                .fetch_all(&mut *tx)
+                .await?;
+            // 모르는 턴이 제 표지를 단 줄은 모르는 턴이 고쳐 쓸 수 있다.
+            let ok = |(who, unknown): &(Option<String>, bool)| {
+                side.may_replace(who.as_deref()) || (*unknown && mark.is_some())
+            };
+            if speakers.len() != add.supersedes.len() || !speakers.iter().all(ok) {
+                return Ok(Err(turn_principal::CODE));
+            }
+        }
     }
     let dup: Option<(String, String)> = sqlx::query_as(DUPLICATE_SQL)
         .bind(root)
@@ -659,6 +690,7 @@ pub(super) async fn write(
         .bind(s as i32)
         .bind(e as i32)
         .bind(&add.supersedes)
+        .bind(mark)
         .fetch_optional(&mut *tx)
         .await?;
     if let Some((id, at)) = dup {
@@ -689,6 +721,7 @@ pub(super) async fn write(
         .bind(&me.id)
         .bind(&add.supersedes)
         .bind(&add.until)
+        .bind(mark)
         .fetch_one(&mut *tx)
         .await?;
     if !add.supersedes.is_empty() {
@@ -729,6 +762,8 @@ pub struct Row {
     pub until: String,
     /// C3 — `answered` 줄에 답(올린 에이전트의 완료 보고)이 섰다.
     pub answered: bool,
+    /// 시킨 사람을 모르는 턴이 올린 줄의 표지.
+    pub asker_side: Option<String>,
 }
 
 /// 읽기 결과 — 실을 줄과 빠진 수. `visible` 은 읽는 계정이 근거 채널을 보는지(채널 id → 참/거짓).
@@ -805,6 +840,9 @@ pub fn render(
         if let Some(s) = &r.superseded_by {
             o.insert("supersededBy".into(), json!(s));
         }
+        if let Some(s) = &r.asker_side {
+            o.insert("askerSide".into(), json!(s));
+        }
         o.insert("by".into(), json!(r.by));
         o.insert("at".into(), json!(r.at));
         out.push(Value::Object(o));
@@ -839,6 +877,7 @@ async fn read_rows(read: &PgPool, root: &str) -> sqlx::Result<Vec<Row>> {
                 stale: r.try_get(15)?,
                 until: r.try_get(16)?,
                 answered: r.try_get(17)?,
+                asker_side: r.try_get(18)?,
             })
         })
         .collect()
@@ -850,8 +889,9 @@ pub async fn answer(
     write_pool: Option<&PgPool>,
     me: &Account,
     args: &Value,
+    side: &Side,
 ) -> Option<String> {
-    answer_for(read, write_pool, me, args, &[]).await
+    answer_for(read, write_pool, me, args, &[], side).await
 }
 
 /// [`answer`] — 읽기에서 근거 채널을 `askers` 도 모두 볼 때만 글자를 싣는다. 이 스레드를 보는지는 부르는 쪽이 먼저 본다.
@@ -861,6 +901,7 @@ pub async fn answer_for(
     me: &Account,
     args: &Value,
     askers: &[String],
+    side: &Side,
 ) -> Option<String> {
     let parsed = match parse(args) {
         Ok(a) => a,
@@ -887,7 +928,7 @@ pub async fn answer_for(
                     "the decision ledger is not writable on this server (missing grants)",
                 ));
             };
-            Some(match write(w, me, &root, &add).await {
+            Some(match write(w, me, &root, &add, side).await {
                 Err(_) => internal(),
                 Ok(Err(code)) => refused(code),
                 Ok(Ok(Wrote {
@@ -907,8 +948,31 @@ pub async fn answer_for(
         Args::Read {
             include_superseded, ..
         } => {
-            let v = read_seen_by(read, &me.id, askers, &root, include_superseded).await?;
+            let mut v = read_seen_by(read, &me.id, askers, &root, include_superseded).await?;
+            mark_reference(&mut v, side);
             Some(text_result(&v.to_string()))
+        }
+    }
+}
+
+/// 그 줄이 이 턴을 시킨 사람의 것인가. 글자 없이 수만 세는 줄(`hidden`)은 참이다.
+pub fn is_own(row: &Value, side: &Side) -> bool {
+    if !side.splits() || row.get("hidden").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    row.get("askerSide").is_none() && side.same(row.get("sourceAuthorId").and_then(Value::as_str))
+}
+
+/// 다른 사람 말이 근거인 줄에 `reference: true` 를 단다 — 가르지 않는 턴이면 그대로다.
+fn mark_reference(read: &mut Value, side: &Side) {
+    for r in read
+        .get_mut("decisions")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if !is_own(r, side) {
+            r["reference"] = json!(true);
         }
     }
 }

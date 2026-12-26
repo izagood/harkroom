@@ -377,6 +377,7 @@ pub const REGISTRY: &[Switch] = &[
     OWNER_MEMORY,
     JUDGE,
     PRINCIPAL_READ,
+    TURN_PRINCIPAL,
     GRANT_PRINCIPAL,
     OWNER_ASK,
     RELAY_OTHERS,
@@ -426,6 +427,16 @@ pub const JUDGE: Switch = Switch {
 /// 함께 켜야 하는 다른 스위치가 있어 등급은 카드다. 주체는 읽는 에이전트다.
 pub const PRINCIPAL_READ: Switch = Switch {
     key: "HARKROOM_PRINCIPAL_READ",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 턴 맥락(사람 말·장부·요지판·메모·인계 칸·최근 창·작업 사실)을 시킨 사람별로 가르고, 소유자 아닌 사람이 시킨 턴이 소유자 쪽
+/// 것을 덮지 못한다(`turn_principal`). 시킨 사람을 모르는 턴은 읽기는 그대로, 쓰기는 따로 둔다. 끄면 예전 표·예전 글자로 돌아간다.
+/// 함께 켜야 하는 다른 스위치가 있어 등급은 카드다. 주체는 턴을 도는 에이전트다.
+pub const TURN_PRINCIPAL: Switch = Switch {
+    key: "HARKROOM_TURN_PRINCIPAL",
     values: &["off", "on"],
     default: "off",
     grade: Grade::Card,
@@ -704,7 +715,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 35);
+        assert_eq!(REGISTRY.len(), 36);
         assert_eq!(PRINCIPAL_WAKE.key, "HARKROOM_PRINCIPAL_WAKE");
         assert_eq!(PRINCIPAL_WAKE.default, "off");
         assert_eq!(PRINCIPAL_WAKE.grade, Grade::Card);

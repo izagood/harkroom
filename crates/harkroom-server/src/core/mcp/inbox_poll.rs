@@ -625,7 +625,10 @@ async fn batch(
         // 소유자 아닌 사람이 시킨 부름이면 러너가 기억을 싣지 않게 한 칸을 더한다(스위치가 켜졌을 때만).
         use crate::core::owner_memory;
         let withhold = owner_memory::on(&me.id);
-        let owner = if withhold {
+        // 턴 맥락을 시킨 사람별로 가를 때 러너가 따를 한 칸(스위치가 켜졌을 때만).
+        use crate::core::turn_principal;
+        let split = turn_principal::on(&me.id);
+        let owner = if withhold || split {
             owner_memory::owner(pool, &me.id).await
         } else {
             None
@@ -639,7 +642,15 @@ async fn batch(
             .into_iter()
             .zip(ids.iter().zip(&roots))
             .map(|(e, (id, root))| {
-                let e = assigned.append(e, id, root);
+                let mut e = assigned.append(e, id, root);
+                if split {
+                    let v = turn_principal::wire(assigned.principal(id), owner.as_deref());
+                    e = crate::core::inbox_list::append_key(
+                        e,
+                        turn_principal::ASKER_FIELD,
+                        &Value::from(v).to_string(),
+                    );
+                }
                 if withhold
                     && owner_memory::withheld(
                         assigned.principal(id),
