@@ -12,6 +12,7 @@
 //! - 위임장 줄을 준 사람이 소유자가 아니면 그 사람이 **지금도** 정할 수 있는지 3a 판정(잠그지 않음)으로 다시 본다(TS `mayDecideFor`).
 //! - 오퍼레이터를 거친 에이전트만(사람·에이전트 PAT 는 403). 200 에만 `cache-control: no-store`(TS 와 같이 400·403 에는 없다).
 use super::decide_core::may_decide_for_unlocked;
+use super::decide_stage::{Use, pick};
 use super::mcp::reads4::parse_tool_scope;
 use super::msg_read::is_uuid;
 use crate::auth::{Account, Auth, RequireAccount};
@@ -249,8 +250,8 @@ async fn tool_allows_for(
 ) -> sqlx::Result<Vec<String>> {
     let prefix = format!("tool:{channel}:");
     let mut q = sqlx::query_as(match turn {
-        TurnOf::Any => frag("grant_tool_allows"),
-        TurnOf::Principal(_) => principal_sql().0.as_str(),
+        TurnOf::Any => pick(agent, frag("grant_tool_allows"), Use::OwnerOnly),
+        TurnOf::Principal(_) => pick(agent, principal_sql().0.as_str(), Use::Principal),
     })
     .bind(agent)
     .bind(&prefix)
@@ -277,8 +278,8 @@ async fn tool_reach_for(
     turn: &TurnOf,
 ) -> sqlx::Result<Vec<String>> {
     let mut q = sqlx::query_as(match turn {
-        TurnOf::Any => frag("grant_tool_reach"),
-        TurnOf::Principal(_) => principal_sql().1.as_str(),
+        TurnOf::Any => pick(agent, frag("grant_tool_reach"), Use::OwnerOnly),
+        TurnOf::Principal(_) => pick(agent, principal_sql().1.as_str(), Use::Principal),
     })
     .bind(agent)
     .bind(&n.txt);
@@ -357,10 +358,16 @@ async fn mandate_tool_rules_for(
                 Some(v) => *v,
                 None => {
                     let mut conn = pool.acquire().await?;
-                    let v = may_decide_for_unlocked(&mut conn, agent, &granted_by, Some(channel))
-                        .await?
-                        .ok
-                        .is_some();
+                    let v = may_decide_for_unlocked(
+                        &mut conn,
+                        agent,
+                        &granted_by,
+                        Some(channel),
+                        super::decide_stage::Need::stage(super::decide_stage::STANDING),
+                    )
+                    .await?
+                    .ok
+                    .is_some();
                     still.insert(granted_by.clone(), v);
                     v
                 }
@@ -443,13 +450,14 @@ pub async fn command_grants(
     };
     let run = async {
         let n = now(&pool).await?;
-        let text: String = sqlx::query_scalar(sql().grants.as_str())
-            .bind(&me.id)
-            .bind(q[0].as_deref())
-            .bind(q[1].as_deref())
-            .bind(&n.txt)
-            .fetch_one(&*pool)
-            .await?;
+        let text: String =
+            sqlx::query_scalar(pick(&me.id, sql().grants.as_str(), Use::CommandList))
+                .bind(&me.id)
+                .bind(q[0].as_deref())
+                .bind(q[1].as_deref())
+                .bind(&n.txt)
+                .fetch_one(&*pool)
+                .await?;
         Ok::<_, sqlx::Error>(text)
     };
     let text = match run.await {

@@ -173,14 +173,18 @@ async fn pre_checks(pool: &PgPool, me: &str, a: &Args) -> Result<Pre, sqlx::Erro
         return Ok(Pre::Refuse(denied("forbidden")));
     }
     let (scope, org) = scopes(&a.repo);
-    let grant = sqlx::query(s.grant.as_str())
-        .bind(me)
-        .bind(vec![scope.clone(), org])
-        .bind(&scope)
-        .bind(&a.channel)
-        .bind("repo.merge")
-        .fetch_optional(pool)
-        .await?;
+    let grant = sqlx::query(crate::core::decide_stage::pick(
+        me,
+        s.grant.as_str(),
+        crate::core::decide_stage::Use::OwnerOnly,
+    ))
+    .bind(me)
+    .bind(vec![scope.clone(), org])
+    .bind(&scope)
+    .bind(&a.channel)
+    .bind("repo.merge")
+    .fetch_optional(pool)
+    .await?;
     if grant.is_none() {
         crate::write::record_audit(
             pool,

@@ -231,10 +231,16 @@ async fn with_deciders(
 ) -> sqlx::Result<Vec<Candidate>> {
     let mut out = Vec::with_capacity(rows.len());
     for mut c in rows {
-        c.can_decide = may_decide_for_unlocked(conn, &c.agent_id, actor, Some(&c.channel_id))
-            .await?
-            .ok
-            .is_some();
+        c.can_decide = may_decide_for_unlocked(
+            conn,
+            &c.agent_id,
+            actor,
+            Some(&c.channel_id),
+            super::decide_stage::Need::stage(super::decide_stage::ONCE),
+        )
+        .await?
+        .ok
+        .is_some();
         out.push(c);
     }
     Ok(out)

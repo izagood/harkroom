@@ -106,7 +106,14 @@ async fn check(
     if !exists {
         return Ok(absent());
     }
-    let v = may_decide_for_unlocked(&mut conn, agent, actor, Some(channel)).await?;
+    let v = may_decide_for_unlocked(
+        &mut conn,
+        agent,
+        actor,
+        Some(channel),
+        super::decide_stage::Need::stage(super::decide_stage::ONCE),
+    )
+    .await?;
     let hidden = v.ok.is_none() && !channel_visible_conn(&mut conn, channel, actor).await?;
     let mut b = body(&v, session, hidden);
     // 머지 판정이 일을 보면 표지 없는 옛 머지 카드의 오래 가는 승인은 막힌다 — 화면이 그 버튼을 두지 않게 알린다.

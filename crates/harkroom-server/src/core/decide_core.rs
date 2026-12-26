@@ -17,6 +17,7 @@
 //! 판정 문장은 TS 상수를 골든으로 받는다(`decider_*`). 잠근 뒤에 읽으므로 READ COMMITTED 에서도 잠근 줄의 값은 커밋까지 그대로다.
 //! 교착(40P01)·잠금 실패(55P03)는 호출자가 한 번 다시 하고, 그래도 안 되면 `internal` — **TS 로 넘기지 않는다**(C3b-3 ①-4).
 use super::ask::{read_ask_meta, read_ask_row};
+use super::decide_stage::{self, Need};
 use super::msg_read::is_uuid;
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -165,8 +166,10 @@ pub async fn may_decide_for_locked(
     agent: &str,
     actor: &str,
     channel: Option<&str>,
+    need: Need<'_>,
 ) -> sqlx::Result<Verdict> {
-    decide_with(conn, agent, actor, channel, Checks::default()).await
+    let staged = decide_stage::on(agent).then_some(need);
+    decide_with(conn, agent, actor, channel, Checks::default(), staged).await
 }
 
 /// 같은 판정을 **잠그지 않고** 한다 — `GET /agents/{id}/decide-check`(C3b-3d)가 버튼을 그릴지 볼 때만 쓴다.
@@ -176,12 +179,14 @@ pub async fn may_decide_for_unlocked(
     agent: &str,
     actor: &str,
     channel: Option<&str>,
+    need: Need<'_>,
 ) -> sqlx::Result<Verdict> {
     let checks = Checks {
         lock: false,
         ..Checks::default()
     };
-    decide_with(conn, agent, actor, channel, checks).await
+    let staged = decide_stage::on(agent).then_some(need);
+    decide_with(conn, agent, actor, channel, checks, staged).await
 }
 
 #[cfg(feature = "breakage-tests")]
@@ -192,7 +197,7 @@ pub async fn may_decide_for_with(
     channel: Option<&str>,
     checks: Checks,
 ) -> sqlx::Result<Verdict> {
-    decide_with(conn, agent, actor, channel, checks).await
+    decide_with(conn, agent, actor, channel, checks, None).await
 }
 
 async fn decide_with(
@@ -201,8 +206,13 @@ async fn decide_with(
     actor: &str,
     channel: Option<&str>,
     checks: Checks,
+    // 단계로 정하는 에이전트면 `Some` — 옛 범위 대신 단계와 시킨 사람을 본다.
+    staged: Option<Need<'_>>,
 ) -> sqlx::Result<Verdict> {
     if checks.lock {
+        if staged.is_some() {
+            decide_stage::lock_shared(conn).await?;
+        }
         lock_basis(conn, agent, actor, channel).await?;
     }
     let s = sql();
@@ -251,7 +261,9 @@ async fn decide_with(
     if seen.flatten() != Some(true) {
         return no();
     }
-    let passes = if !checks.scope {
+    let passes = if let Some(need) = staged {
+        need.asked_by(actor) && decide_stage::stage_in(conn, agent, actor, ch).await? >= need.stage
+    } else if !checks.scope {
         true
     } else {
         match scope.as_str() {
@@ -1033,6 +1045,18 @@ pub const DENY_UPDATE_CARD: &str = "update message set meta = jsonb_set(meta, '{
 pub const DENY_AUDIT: &str = "insert into audit_log (action, actor_id, target, detail) \
      values ('permission.denied', $1::uuid, $2, $3::jsonb)";
 
+/// 단계로 정하는 에이전트면 그 카드의 일을 시킨 사람을 읽는다(잠그지 않는다 — 카드의 일은 한 번 적히고 바뀌지 않는다).
+pub(crate) async fn card_asker_if_staged(
+    conn: &mut PgConnection,
+    agent: &str,
+    request: &str,
+) -> sqlx::Result<Option<String>> {
+    if !decide_stage::on(agent) {
+        return Ok(None);
+    }
+    decide_stage::card_asker(conn, request).await
+}
+
 /// 요청 줄을 잠그지 않고 읽는다(잠금 순서 1단계).
 const PEEK_REQUEST: &str =
     "select agent_id::text, channel_id::text from permission_request where id = $1::uuid";
@@ -1056,7 +1080,9 @@ async fn deny_attempt(
     if agent != args.agent_id {
         return Ok(Some(not_found()));
     }
-    let v = may_decide_for_locked(&mut tx, &agent, args.actor_id, channel.as_deref()).await?;
+    let asker = card_asker_if_staged(&mut tx, &agent, args.request_id).await?;
+    let need = Need::card(decide_stage::stage_of("deny"), asker.as_deref());
+    let v = may_decide_for_locked(&mut tx, &agent, args.actor_id, channel.as_deref(), need).await?;
     let locked = lock_request(&mut tx, args.request_id).await?;
     let shape = Shape {
         option: "deny",

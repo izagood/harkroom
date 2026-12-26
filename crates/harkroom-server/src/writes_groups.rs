@@ -313,6 +313,10 @@ async fn members(st: AppState, id: String, req: Request, add: bool) -> Response 
         }
     }
     let mut tx = db!(pool.begin().await);
+    // 묶음에서 빠지면 그 묶음으로 받은 단계도 같이 없어진다 — 카드를 정하는 중이면 끝나기를 기다린다(허용 줄을 고치는 쪽과 같은 잠금).
+    if !add {
+        db!(crate::core::use_grant_revoke::lock(&mut tx).await);
+    }
     let sql = if add {
         "insert into handle_group_member (group_id, account_id) \
          select $1::uuid, a.id from account a where a.id = any($2::uuid[]) and a.kind = 'human' on conflict do nothing"

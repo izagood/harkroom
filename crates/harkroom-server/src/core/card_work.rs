@@ -498,10 +498,16 @@ pub async fn view(
     } else if !pending {
         Some("not_pending")
     } else if !session
-        || may_decide_for_unlocked(conn, agent, viewer, Some(&card_channel))
-            .await?
-            .ok
-            .is_none()
+        || may_decide_for_unlocked(
+            conn,
+            agent,
+            viewer,
+            Some(&card_channel),
+            super::decide_stage::Need::stage(super::decide_stage::STANDING),
+        )
+        .await?
+        .ok
+        .is_none()
     {
         Some("cannot_decide")
     } else {

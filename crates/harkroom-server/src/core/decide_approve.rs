@@ -21,6 +21,7 @@ use super::decide_core::{
     MAX_RESTARTS, Recheck, Shape, after_verdict, audit_detail, has_lock_fn_privilege, lock_request,
     may_decide_for_locked, recheck_locked, retry_lock_once,
 };
+use super::decide_stage::Need;
 use super::mandate_card_thread::{
     MANDATE_CREATED_AUDIT, Made, card_stamp_sql, mandate_delegator, mandate_for_card_thread,
     request_stamp_sql,
@@ -1338,7 +1339,9 @@ async fn approve_attempt(
     if agent != args.agent_id {
         return Ok(Some(not_found()));
     }
-    let v = may_decide_for_locked(&mut tx, &agent, args.actor_id, channel.as_deref()).await?;
+    let asker = super::decide_core::card_asker_if_staged(&mut tx, &agent, args.request_id).await?;
+    let need = Need::card(super::decide_stage::stage_of(args.option), asker.as_deref());
+    let v = may_decide_for_locked(&mut tx, &agent, args.actor_id, channel.as_deref(), need).await?;
     let locked = lock_request(&mut tx, args.request_id).await?;
     // 소유자 확인 카드의 허락은 `owner_ask::approve` 하나뿐이다 — 버튼 답·묶음·거울·글 승인은 모두 여기서 멈춘다.
     if locked

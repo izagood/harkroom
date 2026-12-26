@@ -106,6 +106,9 @@ async fn main() {
     }
     let write = open_write_pool().await;
     check_relation_read(&pool).await;
+    if let Some(w) = &write {
+        check_decide_stage(&pool, w).await;
+    }
     // 잠금 대기·풀 고갈 감시 — 풀 밖의 전용 연결(쓰기 역할 하나, 그 역할이 읽기 연결의 상태를 못 보면 읽기 역할로 하나 더). 풀이 바닥난 때에도 적으려고 따로 쥔다.
     if let (Some(w), Ok(url)) = (&write, std::env::var("DATABASE_WRITE_URL")) {
         tokio::spawn(db_trace::watch(
@@ -6864,6 +6867,18 @@ async fn check_relation_read(pool: &sqlx::PgPool) {
         }
         Err(e) => eprintln!(
             "front: relation read — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 승인 카드를 단계별로 정할 수 있는가(`core/decide_stage.rs`) — 두 역할의 읽기 권한. 모자라면 스위치를 켜도 옛 판정이다.
+async fn check_decide_stage(read: &sqlx::PgPool, write: &sqlx::PgPool) {
+    match harkroom_server::core::decide_stage::check(read, write).await {
+        Ok(m) if m.is_empty() => eprintln!("front: decide stage ready"),
+        Ok(m) => eprintln!("front: decide stage off — missing {m:?}"),
+        Err(e) => eprintln!(
+            "front: decide stage off — check failed ({})",
             db_trace::kind(&e)
         ),
     }

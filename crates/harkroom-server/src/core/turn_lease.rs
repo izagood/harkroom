@@ -802,6 +802,8 @@ async fn automation_mandate_for_cause(
         agent_id,
         &delegator_id,
         Some(&run_channel),
+        // 위임장은 부를 수 있는 사람이면 선다 — 그 안의 줄은 줄마다 다시 본다.
+        super::decide_stage::Need::stage(1),
     )
     .await?;
     if v.ok.is_none() {

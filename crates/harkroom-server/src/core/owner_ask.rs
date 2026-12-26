@@ -759,8 +759,14 @@ pub async fn approve(
     let Some(first) = read_row(&mut tx, card).await? else {
         return no(403, "forbidden", OWNER_ONLY);
     };
-    let v =
-        dc::may_decide_for_locked(&mut tx, &first.agent_id, actor, Some(&first.channel_id)).await?;
+    let v = dc::may_decide_for_locked(
+        &mut tx,
+        &first.agent_id,
+        actor,
+        Some(&first.channel_id),
+        super::decide_stage::Need::card(super::decide_stage::STANDING, None),
+    )
+    .await?;
     if v.ok != Some(true) || first.owner_account_id != actor {
         return no(403, "forbidden", OWNER_ONLY);
     }

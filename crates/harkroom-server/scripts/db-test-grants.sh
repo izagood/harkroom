@@ -319,6 +319,7 @@ TESTS=(
   turn_lease
   inbox_list
   decide_core_db
+  decide_stage
   card_state_db
   no_daily_cap_db
   card_thread_open_db
