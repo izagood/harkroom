@@ -51,6 +51,7 @@ import { RequestedTurns } from './RequestedTurns';
 import { TypingLine } from './TypingLine';
 import { JumpToLatestPill } from './JumpToLatestPill';
 import { distanceFromBottom, isNearBottom } from '../lib/stickyBottom';
+import { noteScrollWrite } from '../lib/scrollResync';
 import { appendedFromHere } from '../lib/ownSends';
 import type { SectionId } from './settings/sections';
 import { isPermissionCardMeta, messagePermalink, type AgentWakeView, type MessageRow } from '@harkroom/shared';
@@ -384,6 +385,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     setJumpVisible(false);
     setNewCount(0);
     bottomRef.current?.scrollIntoView?.({ block: 'nearest' });
+    noteScrollWrite(listRef.current, 'scrollToBottom');
     // 방금 **우리가** 옮긴 자리를 직전 위치로 적어 둔다. 이것이 없으면 다음 스크롤을 재는
     // 기준이 0 으로 남아, 사람이 위로 올린 것을 "내용이 자랐다"로 오해한다.
     const el = listRef.current;
