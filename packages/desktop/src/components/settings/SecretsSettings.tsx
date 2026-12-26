@@ -1,25 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { AccountView } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { ApiError, type SecretAccessView, type SecretGrantView, type SecretView } from '../../lib/api';
+import { ApiError, type ExecKeyRow, type SecretAccessView, type SecretGrantView, type SecretView } from '../../lib/api';
 import type { OperatorView } from '@harkroom/shared';
 import { useLocale, useT } from '../../i18n/useT';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu, type MenuItem } from '../Menu';
-import { Button, Field, Segmented, SettingsPage, TextInput } from './primitives';
+import { Overlay } from '../Overlay';
+import { keyTitle, keyTitles } from './ConnectionKeys';
+import { Button, Field, SettingsPage, TextInput } from './primitives';
+import { Chevron, ChoiceSeg, EmptyBox, LoadError, Mark, RowNote, SettingRow, Skeleton, Tag } from './rows';
 import { SecretAgentPicker } from './SecretAgentPicker';
 import { Identity } from '../Identity';
-import { downloadSecretFile, RevealPanel, RevealToast, UnlockDialog, UnlockHeader, useRevealSupported, type Ticket, type UnlockState } from './SecretReveal';
+import { downloadSecretFile, RevealPanel, RevealToast, UnlockBar, UnlockDialog, useRevealSupported, type Ticket, type UnlockState } from './SecretReveal';
 import { errorText } from '../../lib/errorText';
-import { lineOfSecret } from '../../lib/lineSecrets';
 import type { SectionId } from './sections';
 
 /**
- * 설정 › 나 › **비밀과 API** — 비밀 절(외부 API 권한 C안 P1, 스레드 07519d86 · designer v3 ①).
- *
- * 서버 REST(`secretRoutes.ts`, 085)는 이미 있었고 화면이 없었다. 키를 넣을 곳이 없으면 키는 채팅 평문으로
- * 돌고, 에이전트는 옛 글을 검색해 꺼낸다. 이 화면이 그 자리를 채운다.
+ * 설정 › 나 › **비밀과 API**(설정 10판) — 에이전트에게 이름으로 건네는 비밀을 넣고, 누가 받는지 고치고, 쓴 기록을 본다.
  *
  * 지키는 것:
  * - **값은 소유자만, 잠금을 푼 뒤에만 다시 본다**(114, `SecretReveal.tsx`). 그 밖의 응답에는 값·해시가 없다.
@@ -27,14 +26,16 @@ import type { SectionId } from './sections';
  * - **판정은 전부 서버다.** 부여는 소유자만, 지우기·거두기는 소유자나 admin — 화면은 버튼을 숨기는
  *   편의만 하고 거절은 서버 말을 사람 말로 옮긴다(`AgentGrantsSection` 머리 주석과 같은 이유).
  * - 지우기는 **발급처의 키 폐기가 아니다** — 확인창이 그렇게 말한다.
- *
- * 「쓰는 곳」(designer v3)은 지금은 파일로 받는 에이전트 수다. API 연결(P2)이 붙으면 그 연결 이름이 더해진다.
+ * - 「AI 연결」에서 넣은 키(`execEntered`)는 따로 묶는다. 값 바꾸기·주기·거두기는 그 화면의 일이고 여기서는 보고 지우기만 한다.
  */
 
 type Expiry = 'none' | '30d' | '90d' | 'date';
 /** 줄 위에 여는 것(값 보기·값 바꾸기·만료 바꾸기). 펼침 탭(받는 에이전트·접근 기록)과는 따로 연다. */
 type Panel = { id: string; kind: 'reveal' | 'replace' | 'expiry' } | null;
-type Tab = 'grants' | 'access';
+/** 목록 거르기 — `keys` 는 「AI 연결」에서 넣은 키 묶음이다. */
+type Filter = 'expired' | 'agent' | 'unused' | 'keys';
+/** 처음에 보이는 줄 수. 나머지는 [n개 더 보기]. */
+const FIRST = 20;
 /** 만료가 이만큼 안으로 들어오면 경고색(designer 시안 v1 #3). */
 const SOON_MS = 14 * 86_400_000;
 
@@ -67,13 +68,20 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
   const locale = useLocale();
   const me = useActiveStore((s) => s.me);
   const [state, setState] = useState<{ enabled: boolean; secrets: SecretView[] } | 'loading' | 'error'>('loading');
+  const keysHead = useId();
   const [adding, setAdding] = useState(false);
   const [panel, setPanel] = useState<Panel>(null);
-  const [open, setOpen] = useState<{ id: string; tab: Tab } | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [logOf, setLogOf] = useState<{ id: string; title: string } | null>(null);
   const [helpOn, setHelpOn] = useState(false);
+  const [filter, setFilter] = useState<Filter | null>(null);
+  const [query, setQuery] = useState('');
+  const [showAll, setShowAll] = useState(false);
   const [deleting, setDeleting] = useState<SecretView | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  /** 실패는 누른 자리에 세운다 — `id` 는 그 비밀, 넣기 창이면 null. */
+  const [error, setErrorAt] = useState<{ id: string | null; text: string } | null>(null);
+  const setError = (e: null) => setErrorAt(e);
 
   // ─── 소유자 보기(114): 보관소 단위 잠금 해제 ───
   const revealSupported = useRevealSupported();
@@ -117,243 +125,328 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
     };
   }, [lock]);
 
+  /** 「AI 연결」의 키 줄 — 이름과 쓰는 에이전트를 그 화면과 똑같이 적으려고 읽는다. 못 읽거나 그 길이 없는 서버면 빈 목록. */
+  const [keyRows, setKeyRows] = useState<ExecKeyRow[]>([]);
+  const seq = useRef(0);
   const load = useCallback(async () => {
-    try { setState(await getController().listSecrets()); } catch { setState('error'); }
+    const mine = ++seq.current;
+    try {
+      const next = await getController().listSecrets();
+      const keys = next.secrets.some((s) => s.execEntered === true)
+        ? await Promise.resolve().then(() => getController().api.execKeys()).catch(() => null) : null;
+      if (mine !== seq.current) return;
+      setKeyRows(keys ?? []);
+      setState(next);
+    } catch { if (mine === seq.current) setState('error'); }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); return () => { seq.current += 1; }; }, [load]);
 
   /**
    * 알림 줄 [비밀 보기](designer n3)가 넘긴 비밀 id — 목록이 오면 그 줄로 스크롤하고 잠깐 강조한다. 한 targetId 에 한 번만
    * (`AgentsSettings` 와 같은 이유: 목록은 다시 읽을 때마다 새 배열이다). 없는 id(지워졌거나 남의 것)면 아무것도 안 한다.
    */
   const [flash, setFlash] = useState<string | null>(null);
+  /** 방금 넣은 비밀 — 목록이 오면 그 줄로 간다. 다시 읽기가 실패했으면 [다시 시도]로 목록이 설 때 간다. */
+  const [added, setAdded] = useState<string | null>(null);
+  const focusOnFlash = useRef(false);
   const jumpedFor = useRef<string | null>(null);
-  const rowRefs = useRef(new Map<string, HTMLLIElement>());
+  const rowRefs = useRef(new Map<string, HTMLElement>());
+  /** 거르기·접힌 줄에 가려 있을 수 있다 — 다 펼친 뒤(다음 그리기) 스크롤한다. */
+  const showRow = useCallback((id: string) => { setFilter(null); setQuery(''); setShowAll(true); setFlash(id); }, []);
   useEffect(() => {
     if (!targetId || jumpedFor.current === targetId || typeof state !== 'object') return;
     jumpedFor.current = targetId;
     if (!state.secrets.some((s) => s.id === targetId)) return;
-    rowRefs.current.get(targetId)?.scrollIntoView?.({ block: 'center' });
-    setFlash(targetId);
-  }, [targetId, state]);
+    showRow(targetId);
+  }, [targetId, state, showRow]);
+  useEffect(() => {
+    if (!added || typeof state !== 'object') return;
+    setAdded(null);
+    if (!state.secrets.some((s) => s.id === added)) return;
+    focusOnFlash.current = true;
+    showRow(added);
+  }, [added, state, showRow]);
   // 강조 끄기는 따로 건다 — 위 효과는 목록을 다시 읽을 때마다 다시 돌아 그 정리가 타이머를 지우면 강조가 남는다.
   useEffect(() => {
     if (!flash) return;
+    const row = rowRefs.current.get(flash);
+    row?.scrollIntoView?.({ block: 'center' });
+    // 넣기 창이 닫히며 연 버튼으로 돌려준 포커스를 새 줄로 옮긴다.
+    if (focusOnFlash.current) { focusOnFlash.current = false; row?.querySelector('button')?.focus({ preventScroll: true }); }
     const timer = setTimeout(() => setFlash(null), 2000);
     return () => clearTimeout(timer);
   }, [flash]);
 
-  /**
-   * 실행 줄에서 만든 비밀(AG7, `execEntered`)이 묶인 에이전트와 줄 자리 — 표지·실행 탭 링크·지우기 확인 문구에 쓴다.
-   * 곁들임이라 읽지 못하면 비워 둔다(표지는 에이전트 이름 없이, 확인 문구는 줄 번호 없이).
-   */
-  const accounts = useActiveStore((s) => s.accounts);
-  const [lineInfo, setLineInfo] = useState<Record<string, { agentId: string; position: number | null }>>({});
-  const enteredKey = typeof state === 'object' ? state.secrets.filter((s) => s.execEntered === true).map((s) => s.id).join(',') : '';
+  /** 키 줄에서 못 찾은 키(옛 서버·남의 키)를 쓰는 에이전트 — 부여에서 읽는다. 곁들임이라 읽지 못하면 비워 둔다. */
+  const nameOf = useNames();
+  const [holders, setHolders] = useState<Record<string, string[]>>({});
+  const strayIds = typeof state === 'object'
+    ? state.secrets.filter((s) => s.execEntered === true && !keyRows.some((k) => k.secretId === s.id)).map((s) => s.id).join(',') : '';
   useEffect(() => {
-    if (!enteredKey) { setLineInfo({}); return; }
+    if (!strayIds) { setHolders({}); return; }
     let live = true;
-    const ids = enteredKey.split(',');
-    void Promise.all(ids.map((id) => lineOfSecret(id).catch(() => null))).then((found) => {
-      if (!live) return;
-      const next: Record<string, { agentId: string; position: number | null }> = {};
-      found.forEach((f, i) => { if (f) next[ids[i]!] = f; });
-      setLineInfo(next);
+    const ids = strayIds.split(',');
+    void Promise.all(ids.map((id) => Promise.resolve().then(() => getController().listSecretGrants(id)).catch(() => []))).then((found) => {
+      if (live) setHolders(Object.fromEntries(ids.map((id, i) => [id, found[i]!.map((g) => g.agentId)])));
     });
     return () => { live = false; };
-  }, [enteredKey]);
-  const handleOf = (id: string) => accounts[id]?.handle ?? id.slice(0, 8);
+  }, [strayIds]);
 
   const explain = useExplain();
-  const run = async (fn: () => Promise<void>): Promise<boolean> => {
+  const run = async (id: string | null, fn: () => Promise<void>): Promise<boolean> => {
     setBusy(true); setError(null);
-    try { await fn(); await load(); return true; } catch (e) { setError(explain(e)); return false; } finally { setBusy(false); }
+    try { await fn(); await load(); return true; } catch (e) { setErrorAt({ id, text: explain(e) }); return false; } finally { setBusy(false); }
   };
 
   const secrets = typeof state === 'object' ? state.secrets : [];
+  const enabled = typeof state === 'object' && state.enabled;
   const date = (iso: string) => new Date(iso).toLocaleDateString(locale);
+  const isExpired = (s: SecretView) => s.expiresAt !== null && Date.parse(s.expiresAt) <= Date.now();
+  const connNames = (s: SecretView) => (s.connections ?? []).map((c) => keyTitle({ ...c, name: c.name ?? s.name }, t));
+
+  const plain = secrets.filter((s) => s.execEntered !== true);
+  const entered = secrets.filter((s) => s.execEntered === true);
+  const is: Record<Exclude<Filter, 'keys'>, (s: SecretView) => boolean> = {
+    expired: isExpired,
+    agent: (s) => !!s.valueSetByAgentId,
+    unused: (s) => s.grantCount === 0 && !s.connections?.length,
+  };
+  const chips = ([
+    ['expired', plain.filter(is.expired).length], ['agent', plain.filter(is.agent).length],
+    ['unused', plain.filter(is.unused).length], ['keys', entered.length],
+  ] as [Filter, number][]).filter(([, n]) => n > 0);
+  // 거르던 묶음이 비면(마지막 하나를 지웠으면) 전체로 돌아간다.
+  const only = filter !== null && chips.some(([id]) => id === filter) ? filter : null;
+
+  const titles = keyTitles(keyRows, t);
+  /** 「AI 연결」의 키 한 줄에 적을 것. 그 화면의 목록에서 찾으면 이름까지 같게 적는다. */
+  const keyInfo = (s: SecretView): { title: string; here: boolean; users: string[] } => {
+    const i = keyRows.findIndex((k) => k.secretId === s.id);
+    const ids = i >= 0 ? keyRows[i]!.agentIds : holders[s.id] ?? [];
+    return { title: i >= 0 ? titles[i]! : s.name, here: i >= 0, users: ids.map(nameOf).sort((a, b) => a.localeCompare(b)) };
+  };
+  const q = query.trim().toLowerCase();
+  const hit = (...text: (string | null)[]) => !q || text.some((x) => x?.toLowerCase().includes(q));
+  const shownPlain = only === 'keys' ? [] : plain
+    .filter((s) => (only === null || is[only](s)) && hit(s.name, s.description, s.filename))
+    // 손볼 것(만료됨)이 맨 위. 나머지는 서버가 준 이름순 그대로다.
+    .sort((a, b) => Number(isExpired(b)) - Number(isExpired(a)));
+  const shownKeys = only !== null && only !== 'keys' ? [] : entered.filter((s) => { const k = keyInfo(s); return hit(k.title, s.name, ...k.users); });
+  const visible = showAll || q ? shownPlain : shownPlain.slice(0, FIRST);
+  // 값을 연 줄이 목록에서 빠지면(찾기·거르기·읽기 실패) 값 칸도 닫는다 — 열어 두면 줄이 돌아올 때 새로 생기며
+  // 가린 값을 누르지 않았는데 다시 받아 보인다.
+  const revealGone = panel?.kind === 'reveal' && !visible.some((s) => s.id === panel.id);
+  useEffect(() => { if (revealGone) setPanel((p) => (p?.kind === 'reveal' ? null : p)); }, [revealGone]);
+
+  const deleteDetail = (s: SecretView): string => {
+    if (s.execEntered === true) {
+      const { users } = keyInfo(s);
+      return users.length > 0 ? t('secrets.deleteKeyUsed', { names: users.join(', ') }) : t('secrets.deleteKey');
+    }
+    const conns = connNames(s);
+    return [
+      s.grantCount > 0 ? t('secrets.deleteUsedBy', { n: String(s.grantCount) }) : null,
+      conns.length > 0 ? t('secrets.deleteConns', { names: conns.join(', ') }) : null,
+      t('secrets.deleteDetail'),
+    ].filter(Boolean).join(' ');
+  };
+  const rowRef = (id: string) => (el: HTMLElement | null) => { if (el) rowRefs.current.set(id, el); else rowRefs.current.delete(id); };
+  const errorOf = (id: string) => (error?.id === id ? <RowNote testId="secrets-error">{error.text}</RowNote> : null);
+  const openAdd = () => { setError(null); setAdding(true); };
+  const locked = unlock.until === null;
+
+  /** [값 보기]·[내려받기] — 잠겨 있으면 확인 창 하나(풀리면 이 줄을 바로 연다), 풀려 있으면 바로. */
+  const reveal = (s: SecretView) => {
+    setError(null);
+    if (locked) { setUnlockAsk({ thenId: s.id }); return; }
+    if (s.kind === 'file') {
+      const tk = ticket();
+      void downloadSecretFile(s, tk).then(
+        (ok) => { if (ok) setToast(t('secrets.downloaded', { name: s.filename ?? s.name })); },
+        (e) => {
+          if (!tk.live()) return;
+          if (e instanceof ApiError && e.status === 403) { lock('server'); setUnlockAsk({ thenId: s.id }); } else setErrorAt({ id: s.id, text: explain(e) });
+        },
+      );
+      return;
+    }
+    setPanel(panel?.id === s.id && panel.kind === 'reveal' ? null : { id: s.id, kind: 'reveal' });
+  };
+
+  const secretRow = (s: SecretView): ReactNode => {
+    const expired = isExpired(s);
+    const soon = !expired && s.expiresAt !== null && Date.parse(s.expiresAt) - Date.now() <= SOON_MS;
+    const mine = s.ownerAccountId === me?.id;
+    const shown = panel?.id === s.id ? panel.kind : null;
+    const isOpen = open === s.id;
+    const toggle = () => { setError(null); setOpen(isOpen ? null : s.id); };
+    const bodyId = `secret-body-${s.id}`;
+    const conns = connNames(s);
+    const menu: MenuItem[] = [
+      ...(mine && enabled ? [{ label: t('secrets.replace'), onSelect: () => { setError(null); setPanel({ id: s.id, kind: 'replace' }); } }] : []),
+      // 만료는 메타라 보관소 키 없이도 고친다 — 소유자만(서버도 소유자 아니면 404).
+      ...(mine ? [{ label: t('secrets.changeExpiry'), onSelect: () => { setError(null); setPanel({ id: s.id, kind: 'expiry' }); } }] : []),
+      { label: t('secrets.access'), onSelect: () => setLogOf({ id: s.id, title: s.name }) },
+      { label: t('secrets.deleteMenu'), onSelect: () => setDeleting(s), tone: 'danger', separatorBefore: true },
+    ];
+    const sub = [s.filename, s.description].filter(Boolean).join(' · ');
+    return (
+      <li key={s.id} ref={rowRef(s.id)} data-testid={`secret-${s.name}`} data-flash={flash === s.id || undefined}
+        className={`px-3.5 py-3 transition-colors first:rounded-t-card last:rounded-b-card ${flash === s.id ? 'bg-state-active-surface' : ''}`}>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <div className="flex min-w-0 flex-[1_1_260px] items-start gap-2">
+            <Chevron open={isOpen} label={t('secrets.expandAria', { name: s.name })} onToggle={toggle} controls={bodyId} testId={`secret-expand-${s.name}`} />
+            <div className="min-w-0 flex-1 cursor-pointer" onClick={toggle}>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="min-w-0 font-medium text-fg [overflow-wrap:anywhere]">{s.name}</span>
+                {s.kind === 'file' && <Tag>{t('secrets.kindFile')}</Tag>}
+                <AgentMadeBadge secret={s} />
+              </div>
+              {sub && <div className={`text-meta text-fg-muted ${isOpen ? 'break-keep [overflow-wrap:anywhere]' : 'truncate'}`}>{sub}</div>}
+            </div>
+          </div>
+          <div className="w-44 max-w-full text-meta text-fg-muted">
+            <div data-testid={`secret-used-${s.name}`}>
+              {s.grantCount > 0 ? t('secrets.usedByShort', { n: String(s.grantCount) }) : conns.length > 0 ? t('secrets.usedByConnection') : t('secrets.unused')}
+            </div>
+            <div data-testid={`secret-expiry-${s.name}`} data-soon={soon || undefined}>
+              {expired ? <Mark kind="off">{t('secrets.expired', { when: date(s.expiresAt!) })}</Mark>
+                : soon ? <Mark kind="attention">{t('secrets.until', { when: date(s.expiresAt!) })}</Mark>
+                  : s.expiresAt ? t('secrets.until', { when: date(s.expiresAt) }) : t('secrets.noExpiry')}
+            </div>
+          </div>
+          <div className="ml-auto flex min-w-[min(9rem,100%)] flex-wrap items-center justify-end gap-2 [&_button]:whitespace-nowrap">
+            {mine && enabled && revealSupported && (
+              <Button onClick={() => reveal(s)} disabled={busy} ariaLabel={t(s.kind === 'file' ? 'secrets.downloadAria' : 'secrets.revealAria', { name: s.name })}>
+                {s.kind === 'file' ? t('secrets.download') : t('secrets.reveal')}
+              </Button>
+            )}
+            {/* Menu 는 가장 가까운 positioned 조상에 붙는다 — 여기 relative 가 없으면 페이지 끝으로 날아간다. */}
+            <span className="relative">
+              <Menu placement="bottom" className="right-0" items={menu} renderTrigger={(p) => (
+                <button type="button" {...p} aria-label={t('secrets.moreAria', { name: s.name })} data-testid={`secret-more-${s.name}`} disabled={busy}
+                  className="rounded-row border border-border bg-surface-raised px-2.5 py-1.5 text-body text-fg hover:bg-surface-hover disabled:opacity-50">⋯</button>
+              )} />
+            </span>
+          </div>
+        </div>
+        {(shown || isOpen || error?.id === s.id) && (
+          <div id={bodyId} className="mt-3 space-y-3 sm:pl-8">
+            {shown === 'reveal' && (
+              <RevealPanel secret={s} ticket={ticket} onClose={() => setPanel(null)} onToast={setToast}
+                onLocked={() => { lock('server'); setUnlockAsk({ thenId: s.id }); }} />
+            )}
+            {shown === 'replace' && (
+              <ReplaceForm secret={s} busy={busy} onCancel={() => setPanel(null)}
+                onSubmit={async (body) => { if (await run(s.id, async () => { await getController().replaceSecretValue(s.id, body); })) setPanel(null); }} />
+            )}
+            {shown === 'expiry' && (
+              <ExpiryForm secret={s} busy={busy} onCancel={() => setPanel(null)}
+                onSubmit={async (expiresAt) => { if (await run(s.id, async () => { await getController().patchSecret(s.id, { expiresAt }); })) setPanel(null); }} />
+            )}
+            {errorOf(s.id)}
+            {isOpen && (
+              <div>
+                {conns.length > 0 && <p className="mb-2 break-keep text-meta text-fg-muted" data-testid="secret-connections">{t('secrets.connections', { names: conns.join(', ') })}</p>}
+                {s.valueSetByAgentId && <p className="mb-2 break-keep text-meta text-fg-muted">{t('secrets.valueByAgentTitle', { name: nameOf(s.valueSetByAgentId) })}</p>}
+                <div className="flex flex-wrap items-center gap-x-2 text-fg">
+                  <b className="font-semibold">{t('secrets.tabGrants', { n: String(s.grantCount) })}</b>
+                  <span aria-hidden="true">·</span>
+                  <button type="button" className="underline hover:no-underline" aria-label={t('secrets.accessTitle', { name: s.name })}
+                    onClick={() => setLogOf({ id: s.id, title: s.name })}>{t('secrets.access')}</button>
+                </div>
+                <GrantsPanel secret={s} canGrant={mine && !expired} expiredMine={mine && expired} onChanged={load} onOpenAgent={onOpenAgent} />
+              </div>
+            )}
+          </div>
+        )}
+      </li>
+    );
+  };
+
+  const keyRow = (s: SecretView): ReactNode => {
+    const { title, here, users } = keyInfo(s);
+    const mine = s.ownerAccountId === me?.id;
+    const agentId = holders[s.id]?.[0];
+    return (
+      <div key={s.id} ref={rowRef(s.id)} data-flash={flash === s.id || undefined} className={flash === s.id ? 'bg-state-active-surface' : ''}>
+        <SettingRow testId={`secret-${s.name}`} label={title} below={errorOf(s.id) ?? undefined}
+          note={<><span data-testid={`secret-users-${s.name}`}>{users.length > 0 ? t('aiKeys.usedBy', { names: users.join(', ') }) : t('aiKeys.unused')}</span>
+            {!mine && <> · {t('secrets.keyOwner', { name: nameOf(s.ownerAccountId) })}</>}</>}>
+          {here && onOpenSection && <Button ariaLabel={`${title} — ${t('secrets.openConnections')}`} onClick={() => onOpenSection('claude-accounts')}>{t('secrets.openConnections')}</Button>}
+          {/* 한곳에서 다루는 길이 없는 서버 — 그 키는 에이전트 설정에서 고친다. */}
+          {!here && mine && agentId && onOpenAgent && <Button ariaLabel={`${title} — ${t('secrets.openAgentSettings')}`} onClick={() => onOpenAgent(`${agentId}#run`)}>{t('secrets.openAgentSettings')}</Button>}
+          <Button ariaLabel={`${title} — ${t('secrets.access')}`} onClick={() => setLogOf({ id: s.id, title })}>{t('secrets.access')}</Button>
+          <Button variant="danger" disabled={busy} ariaLabel={t('secrets.deleteLineAria', { name: title })} onClick={() => setDeleting(s)}>{t('secrets.delete')}</Button>
+        </SettingRow>
+      </div>
+    );
+  };
 
   return (
-    <SettingsPage section="secrets" description={<>{t('secrets.description')}{' '}<HelpToggle on={helpOn} onToggle={() => setHelpOn(!helpOn)} /></>} layout="list">
+    <SettingsPage section="secrets" layout="page"
+      description={<>{t('secrets.description')}{' '}<HelpToggle on={helpOn} onToggle={() => setHelpOn(!helpOn)} /></>}
+      action={enabled && secrets.length > 0 ? <Button variant="solid" onClick={openAdd} disabled={busy}>{t('secrets.add')}</Button> : undefined}>
       {helpOn && <SecretsHelp />}
-      {state === 'loading' && <p className="text-meta text-fg-muted">{t('secrets.loading')}</p>}
-      {state === 'error' && <p role="alert" className="text-meta text-danger">{t('secrets.listFailed')}</p>}
+      {state === 'loading' && <Skeleton label={t('secrets.loading')} rows={4} />}
+      {state === 'error' && <LoadError testId="secrets-load-error" title={t('secrets.listFailed')} note={t('secrets.listFailedNote')} onRetry={() => { setState('loading'); void load(); }} />}
       {typeof state === 'object' && !state.enabled && (
-        <p className="mb-3 rounded bg-warning-surface px-3 py-2 text-meta text-warning" data-testid="secrets-disabled">{t('secrets.disabled')}</p>
+        <p className="mb-4 break-keep rounded-card border border-border bg-surface-sunken px-3.5 py-3 text-fg" data-testid="secrets-disabled"><Mark kind="attention">{t('secrets.disabled')}</Mark></p>
       )}
 
       {typeof state === 'object' && (
-        <section className="mt-6" data-testid="secrets">
-          {/* 절 머리는 테두리 없는 제목줄, 테두리는 목록 하나에만(designer 시안 v1 #7). 주 버튼은 「+ 비밀 넣기」 하나(#6). */}
-          <div className="mb-2 flex flex-wrap items-center gap-2.5">
-            <h3 className="text-meta font-semibold text-fg">{t('secrets.heading')}</h3>
-            <span className="text-meta text-fg-subtle">{secrets.length}</span>
-            {revealSupported && state.enabled && secrets.some((x) => x.ownerAccountId === me?.id) && (
-              <UnlockHeader unlock={unlock} onLock={() => lock()} />
-            )}
-            <span className="ml-auto">
-              {state.enabled && !adding && <Button variant="primary" onClick={() => { setAdding(true); setError(null); }} disabled={busy}>{t('secrets.add')}</Button>}
-            </span>
-          </div>
-
-          {adding && (
-            <CreateForm
-              busy={busy}
-              onCancel={() => setAdding(false)}
-              onSubmit={async (body) => { if (await run(async () => { await getController().createSecret(body); })) setAdding(false); }}
-            />
+        <section data-testid="secrets">
+          {revealSupported && state.enabled && plain.some((x) => x.ownerAccountId === me?.id) && (
+            <UnlockBar unlock={unlock} onLock={() => lock()} onUnlock={() => { setError(null); setUnlockAsk({ thenId: null }); }} />
           )}
-
-          {secrets.length === 0 && !adding && <p className="mt-2 text-meta text-fg-subtle" data-testid="secrets-none">{t('secrets.none')}</p>}
-
           {secrets.length > 0 && (
-          // 비밀은 한 줄 격자 목록(비밀과 API 개선 B #1269) — 넓은 창에서는 칸으로 나누지 않고 list 폭을 꽉 채운다.
-          <ul className="divide-y divide-border rounded-card border border-border" data-testid="secrets-list">
-            {secrets.map((s) => {
-              const expiresMs = s.expiresAt === null ? null : Date.parse(s.expiresAt);
-              const expired = expiresMs !== null && expiresMs <= Date.now();
-              const expiringSoon = expiresMs !== null && !expired && expiresMs - Date.now() <= SOON_MS;
-              const mine = s.ownerAccountId === me?.id;
-              const shown = panel?.id === s.id ? panel.kind : null;
-              const tab = open?.id === s.id ? open.tab : null;
-              const setTab = (next: Tab | null) => { setError(null); setOpen(next ? { id: s.id, tab: next } : null); };
-              // 실행 줄에서 만든 비밀(AG7, designer 시안 v3 K7): 여기서는 지우기만 — 값 바꾸기·주기·거두기는 실행 탭 줄에서 한다.
-              const entered = s.execEntered === true;
-              const line = entered ? lineInfo[s.id] : undefined;
-              const firstTab: Tab = entered ? 'access' : 'grants';
-              const locked = unlock.until === null;
-              /** [값 보기]·[내려받기] — 잠겨 있으면 확인 창 하나(풀리면 이 행을 바로 연다), 풀려 있으면 바로. */
-              const reveal = () => {
-                setError(null);
-                if (locked) { setUnlockAsk({ thenId: s.id }); return; }
-                if (s.kind === 'file') {
-                  const tk = ticket();
-                  void downloadSecretFile(s, tk).then(
-                    (ok) => { if (ok) setToast(t('secrets.downloaded', { name: s.filename ?? s.name })); },
-                    (e) => {
-                      if (!tk.live()) return;
-                      if (e instanceof ApiError && e.status === 403) { lock('server'); setUnlockAsk({ thenId: s.id }); } else setError(explain(e));
-                    },
-                  );
-                  return;
-                }
-                setPanel(shown === 'reveal' ? null : { id: s.id, kind: 'reveal' });
-              };
-              const menu: MenuItem[] = [
-                ...(mine && state.enabled ? [{ label: t('secrets.replace'), onSelect: () => { setError(null); setPanel({ id: s.id, kind: 'replace' }); } }] : []),
-                // 만료는 메타라 보관소 키 없이도 고친다 — 소유자만(서버도 소유자 아니면 404).
-                ...(mine ? [{ label: t('secrets.changeExpiry'), onSelect: () => { setError(null); setPanel({ id: s.id, kind: 'expiry' }); } }] : []),
-                { label: t('secrets.access'), onSelect: () => setTab('access') },
-                { label: t('secrets.deleteMenu'), onSelect: () => setDeleting(s), tone: 'danger', separatorBefore: true },
-              ];
-              const sub = [s.filename, s.description].filter(Boolean).join(' · ');
-              return (
-                <li key={s.id} ref={(el) => { if (el) rowRefs.current.set(s.id, el); else rowRefs.current.delete(s.id); }}
-                  className={`text-meta transition-colors first:rounded-t-card last:rounded-b-card ${flash === s.id ? 'bg-accent-surface' : tab ? 'bg-surface-sunken' : ''}`}
-                  data-testid={`secret-${s.name}`} data-flash={flash === s.id || undefined}>
-                  {/* 한 줄 격자: ▸ · 이름(굵게)+설명 · 받는 에이전트 · 만료 · [값 보기] ⋯ (#3). 줄을 누르면 펼친다. */}
-                  <div className={`grid cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2 sm:grid-cols-[16px_minmax(0,1fr)_7.5rem_7.5rem] ${tab ? '' : 'hover:bg-surface-hover'} ${expired ? 'text-fg-subtle' : 'text-fg'}`}
-                    onClick={() => setTab(tab ? null : firstTab)}>
-                    <button type="button" aria-expanded={tab !== null} aria-label={t('secrets.expandAria', { name: s.name })}
-                      data-testid={`secret-expand-${s.name}`}
-                      className={`text-fg-subtle transition-transform ${tab ? 'rotate-90' : ''}`}
-                      onClick={(e) => { e.stopPropagation(); setTab(tab ? null : firstTab); }}>▸</button>
-                    <span className="min-w-0">
-                      <span className="flex min-w-0 items-center gap-x-2">
-                        <span className="min-w-0 truncate font-mono text-body font-semibold" title={s.name}>{s.name}</span>
-                        {s.kind === 'file' && <span className="shrink-0 whitespace-nowrap rounded bg-surface-raised px-1 text-fg-muted">{t('secrets.kindFile')}</span>}
-                        {entered
-                          ? <span className="shrink-0 whitespace-nowrap rounded border border-border px-1 text-fg-muted" data-testid={`secret-line-made-${s.name}`}>
-                              {line ? t('secrets.madeByLine', { handle: handleOf(line.agentId) }) : t('secrets.madeByLineNoAgent')}
-                            </span>
-                          : <span className="shrink-0 whitespace-nowrap"><AgentMadeBadge secret={s} /></span>}
-                      </span>
-                      {sub && <span className="block truncate text-fg-subtle">{sub}</span>}
-                    </span>
-                    {/* 쓰는 곳·만료를 오른쪽 정렬 한 칸에 두 줄로(designer m2) — 열은 맞추면서 이름 칸을 넓게 둔다. */}
-                    <span className="hidden min-w-0 text-right leading-tight sm:block">
-                      <span className="block truncate text-fg-muted" data-testid={`secret-used-${s.name}`}
-                        title={s.grantCount > 0 ? t('secrets.usedBy', { n: String(s.grantCount) }) : undefined}>
-                        {s.grantCount > 0 ? t('secrets.usedByShort', { n: String(s.grantCount) }) : <span className="text-fg-subtle">{t('secrets.unused')}</span>}
-                      </span>
-                      <span className={`block truncate ${expired || expiringSoon ? 'text-warning' : 'text-fg-subtle'}`} data-testid={`secret-expiry-${s.name}`}
-                        data-soon={expiringSoon || undefined}>
-                        {expired
-                          ? t('secrets.expired', { when: date(s.expiresAt as string) })
-                          : s.expiresAt ? t('secrets.until', { when: date(s.expiresAt) }) : t('secrets.noExpiry')}
-                      </span>
-                    </span>
-                    <span className="flex items-center justify-end gap-0.5" onClick={(e) => e.stopPropagation()}>
-                      {entered && (
-                        <SmallButton danger disabled={busy} onClick={() => setDeleting(s)} ariaLabel={t('secrets.deleteLineAria', { name: s.name })}>{t('secrets.delete')}</SmallButton>
-                      )}
-                      {!entered && mine && state.enabled && revealSupported && (
-                        <SmallButton onClick={reveal} disabled={busy} pressed={shown === 'reveal'} className="inline-flex min-w-[5.25rem] items-center justify-center gap-1"
-                          ariaLabel={t(s.kind === 'file' ? 'secrets.downloadAria' : 'secrets.revealAria', { name: s.name })}>
-                          {/* 잠겨 있을 때만 단색 자물쇠(designer n7) — 컬러 이모지는 버튼 사이에서 혼자 튀었다. */}
-                          {locked && <LockGlyph />}
-                          {s.kind === 'file' ? t('secrets.download') : t('secrets.reveal')}
-                        </SmallButton>
-                      )}
-                      {/* Menu 는 가장 가까운 positioned 조상에 붙는다 — 여기 relative 가 없으면 페이지 끝으로 날아간다. */}
-                      {!entered && <span className="relative">
-                      <Menu placement="bottom" className="right-0" items={menu} renderTrigger={(p) => (
-                        <button type="button" {...p} aria-label={t('secrets.moreAria', { name: s.name })} data-testid={`secret-more-${s.name}`}
-                          disabled={busy}
-                          className="h-7 w-7 rounded-row text-body leading-none text-fg-muted hover:bg-surface-hover hover:text-fg disabled:opacity-50">⋯</button>
-                      )} />
-                      </span>}
-                    </span>
-                  </div>
-                  {(shown || tab) && (
-                    <div className="px-3 pb-3 sm:pl-10">
-                      {shown === 'reveal' && (
-                        <RevealPanel secret={s} ticket={ticket} onClose={() => setPanel(null)} onToast={setToast}
-                          onLocked={() => { lock('server'); setUnlockAsk({ thenId: s.id }); }} />
-                      )}
-                      {shown === 'replace' && (
-                        <ReplaceForm secret={s} busy={busy} onCancel={() => setPanel(null)}
-                          onSubmit={async (body) => { if (await run(async () => { await getController().replaceSecretValue(s.id, body); })) setPanel(null); }} />
-                      )}
-                      {shown === 'expiry' && (
-                        <ExpiryForm secret={s} busy={busy} onCancel={() => setPanel(null)}
-                          onSubmit={async (expiresAt) => { if (await run(async () => { await getController().patchSecret(s.id, { expiresAt }); })) setPanel(null); }} />
-                      )}
-                      {tab && entered && (
-                        <>
-                          <p className="text-meta text-fg-muted" data-testid={`secret-line-hint-${s.name}`}>
-                            {t('secrets.lineBoundHint')}
-                            {line && onOpenAgent && <>{' '}<button type="button" className="text-accent hover:underline"
-                              onClick={() => onOpenAgent(`${line.agentId}#run`)}>{t('secrets.openRunTab', { handle: handleOf(line.agentId) })} →</button></>}
-                          </p>
-                          <AccessPanel secret={s} />
-                        </>
-                      )}
-                      {tab && !entered && (
-                        <>
-                          {/* 펼침 탭(D2): 받는 에이전트 / 접근 기록. 버튼 다섯 개가 있던 자리다(#2). */}
-                          <div role="tablist" aria-label={s.name} className={`inline-flex gap-0.5 rounded-row bg-surface p-0.5 ${shown ? 'mt-2' : ''}`}>
-                            {(['grants', 'access'] as const).map((k) => (
-                              <button key={k} type="button" role="tab" aria-selected={tab === k} data-testid={`secret-tab-${k}`}
-                                className={`rounded-row px-2.5 py-0.5 text-meta ${tab === k ? 'bg-surface-raised text-fg' : 'text-fg-muted hover:text-fg'}`}
-                                onClick={() => setTab(k)}>
-                                {k === 'grants' ? t('secrets.tabGrants', { n: String(s.grantCount) }) : t('secrets.access')}
-                              </button>
-                            ))}
-                          </div>
-                          {tab === 'grants' && <GrantsPanel secret={s} canGrant={mine && !expired} expiredMine={mine && expired} onChanged={load} onOpenAgent={onOpenAgent} />}
-                          {tab === 'access' && <AccessPanel secret={s} />}
-                        </>
-                      )}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} aria-label={t('secrets.find')} placeholder={t('secrets.find')} data-testid="secrets-find"
+              className="mb-3 w-full min-h-9 rounded-row border border-border-strong bg-field px-3 py-1.5 text-body text-fg placeholder:text-fg-subtle" />
           )}
-          {error && <p role="alert" className="mt-2 text-meta text-danger" data-testid="secrets-error">{error}</p>}
+          {chips.length > 0 && (
+            <div role="group" aria-label={t('secrets.filter')} className="mb-4 flex flex-wrap gap-2">
+              {([[null, secrets.length], ...chips] as [Filter | null, number][]).map(([id, n]) => (
+                <button key={id ?? 'all'} type="button" aria-pressed={only === id} data-testid={`secret-filter-${id ?? 'all'}`} onClick={() => setFilter(id)}
+                  className={`rounded-full border px-3 py-1 text-meta ${only === id ? 'border-state-active bg-state-active-surface font-semibold text-state-active' : 'border-border text-fg-muted hover:bg-surface-hover'}`}>
+                  {only === id && <span aria-hidden="true">✓ </span>}{t(`secrets.filter.${id ?? 'all'}`)} {n}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {secrets.length === 0 && (
+            <EmptyBox testId="secrets-none" title={t('secrets.none')} note={t('secrets.noneNote')}>
+              {state.enabled && <Button variant="solid" onClick={openAdd}>{t('secrets.add')}</Button>}
+            </EmptyBox>
+          )}
+          {secrets.length > 0 && visible.length + shownKeys.length === 0 && <p role="status" className="mb-6 text-fg-muted" data-testid="secrets-no-match">{t('secrets.noMatch')}</p>}
+          {visible.length > 0 && (
+            <div className="mb-6 rounded-card border border-border bg-surface-raised">
+              <ul className="divide-y divide-border" data-testid="secrets-list">{visible.map(secretRow)}</ul>
+              {visible.length < shownPlain.length && (
+                <button type="button" data-testid="secrets-more" onClick={() => setShowAll(true)}
+                  className="w-full rounded-b-card border-t border-border px-3.5 py-2.5 font-medium text-fg hover:bg-surface-hover">{t('secrets.showMore', { n: String(shownPlain.length - visible.length) })}</button>
+              )}
+            </div>
+          )}
+          {shownKeys.length > 0 && (
+            <section className="mb-6" aria-labelledby={keysHead} data-testid="secret-keys">
+              <h3 id={keysHead} className="text-body font-semibold text-fg">{t('secrets.keysHeading')} <span className="font-normal text-fg-muted">{shownKeys.length}</span></h3>
+              <p className="mb-2 mt-0.5 break-keep text-meta text-fg-muted">{t('secrets.keysNote')}</p>
+              <div className="divide-y divide-border rounded-card border border-border bg-surface-raised">{shownKeys.map(keyRow)}</div>
+            </section>
+          )}
         </section>
+      )}
+
+      {adding && (
+        <Overlay label={t('secrets.addTitle')} onClose={() => { if (!busy) setAdding(false); }} align="center" className="w-[min(560px,calc(100vw-32px))]">
+          <div className="max-h-[calc(100vh-64px)] overflow-y-auto p-5">
+            <h2 className="mb-4 text-title font-semibold text-fg">{t('secrets.addTitle')}</h2>
+            <CreateForm busy={busy} error={error?.id === null ? error.text : null} onCancel={() => setAdding(false)}
+              onSubmit={async (body) => { let id = ''; if (await run(null, async () => { id = (await getController().createSecret(body)).id; })) { setAdding(false); setAdded(id); } }} />
+          </div>
+        </Overlay>
       )}
 
       {unlockAsk && (
@@ -370,7 +463,7 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
               const tk = ticket();
               void downloadSecretFile(target, tk).then(
                 (ok) => { if (ok) setToast(t('secrets.downloaded', { name: target.filename ?? target.name })); },
-                (e) => { if (tk.live()) setError(explain(e)); },
+                (e) => { if (tk.live()) setErrorAt({ id: target.id, text: explain(e) }); },
               );
             }
           }}
@@ -388,32 +481,34 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
 
       {deleting && (
         <ConfirmDialog
-          title={t('secrets.deleteTitle', { name: deleting.name })}
-          detail={deleting.execEntered === true
-            ? (() => {
-                const line = lineInfo[deleting.id];
-                if (!line) return t('secrets.deleteDetailLineNoAgent');
-                return line.position === null
-                  ? t('secrets.deleteDetailLineNoNumber', { handle: handleOf(line.agentId) })
-                  : t('secrets.deleteDetailLine', { handle: handleOf(line.agentId), n: String(line.position + 1) });
-              })()
-            : deleting.grantCount > 0
-              ? t('secrets.deleteDetailUsed', { n: String(deleting.grantCount) })
-              : t('secrets.deleteDetail')}
+          title={t('secrets.deleteTitle', { name: deleting.execEntered === true ? keyInfo(deleting).title : deleting.name })}
+          detail={deleteDetail(deleting)}
           detailKind="note"
           confirmLabel={t('secrets.delete')}
-          cancelLabel={t('secrets.cancel')}
+          cancelLabel={t('secrets.keep')}
           danger
           busy={busy}
           onCancel={() => setDeleting(null)}
           onConfirm={() => {
             const s = deleting;
+            // 「AI 연결」의 키는 그 화면의 지우기와 같은 길로 — 비밀만 지우면 값 없는 연결 줄이 남는다.
+            const key = keyRows.find((k) => k.secretId === s.id);
             setDeleting(null);
             if (panel?.id === s.id) setPanel(null);
-            if (open?.id === s.id) setOpen(null);
-            void run(() => getController().deleteSecret(s.id));
+            if (open === s.id) setOpen(null);
+            void run(s.id, () => (key ? getController().api.deleteExecKey(key.id) : getController().deleteSecret(s.id)));
           }}
         />
+      )}
+      {logOf && (
+        <Overlay label={t('secrets.accessTitle', { name: logOf.title })} onClose={() => setLogOf(null)} align="center" className="w-[min(720px,calc(100vw-32px))]">
+          <div className="flex max-h-[min(640px,calc(100vh-64px))] flex-col p-5" data-testid="secret-access-dialog">
+            <h2 className="text-title font-semibold text-fg [overflow-wrap:anywhere]">{t('secrets.accessTitle', { name: logOf.title })}</h2>
+            <p className="mt-1 break-keep text-meta text-fg-muted">{t('secrets.accessIntro')}</p>
+            <div className="mt-3 min-h-0 flex-1 overflow-auto"><AccessPanel secretId={logOf.id} /></div>
+            <div className="mt-4 flex justify-end"><Button variant="solid" onClick={() => setLogOf(null)}>{t('secrets.close')}</Button></div>
+          </div>
+        </Overlay>
       )}
     </SettingsPage>
   );
@@ -436,7 +531,7 @@ function HelpToggle({ on, onToggle }: { on: boolean; onToggle(): void }) {
 function SecretsHelp() {
   const t = useT();
   return (
-    <ul className="-mt-6 mb-6 list-disc space-y-0.5 rounded-card bg-surface-sunken py-2 pl-7 pr-3 text-meta text-fg-muted" data-testid="secrets-help">
+    <ul className="mb-4 list-disc space-y-0.5 break-keep rounded-card bg-surface-sunken py-2.5 pl-8 pr-3.5 text-meta text-fg-muted" data-testid="secrets-help">
       <li>{t('secrets.help1')}</li>
       <li>{t('secrets.help2')}</li>
       <li>{t('secrets.help3')}</li>
@@ -466,30 +561,9 @@ function useExplain() {
   };
 }
 
-function LockGlyph() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3 w-3 text-fg-muted" fill="none" stroke="currentColor" strokeWidth="1.6">
-      <rect x="3" y="7" width="10" height="7" rx="1.5" />
-      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
-    </svg>
-  );
-}
-
-function SmallButton({ children, onClick, disabled, danger, pressed, ariaLabel, className = '' }: {
-  children: React.ReactNode; onClick(): void; disabled?: boolean; danger?: boolean; pressed?: boolean; ariaLabel?: string; className?: string;
-}) {
-  return (
-    <button
-      type="button"
-      className={`rounded border border-border px-2 py-0.5 text-meta disabled:opacity-50 ${danger ? 'text-fg hover:text-danger' : 'text-fg hover:bg-surface-sunken'} ${pressed ? 'bg-surface-sunken' : ''} ${className}`}
-      disabled={disabled}
-      aria-pressed={pressed}
-      aria-label={ariaLabel}
-      onClick={onClick}
-    >
-      {children}
-    </button>
-  );
+function useNames(): (id: string) => string {
+  const accounts = useActiveStore((s) => s.accounts);
+  return (id) => accounts[id]?.displayName || accounts[id]?.handle || id.slice(0, 8);
 }
 
 /** 값 칸 — 텍스트는 가린 입력, 파일은 고르기. 상위가 받는 것은 서버 몸체 그대로다. */
@@ -525,7 +599,7 @@ function ValueInput({ kind, value, onValue, onFile, disabled }: {
 
 type CreateBody = Parameters<ReturnType<typeof getController>['createSecret']>[0];
 
-function CreateForm({ busy, onSubmit, onCancel }: { busy: boolean; onSubmit(b: CreateBody): Promise<void>; onCancel(): void }) {
+function CreateForm({ busy, error, onSubmit, onCancel }: { busy: boolean; error: string | null; onSubmit(b: CreateBody): Promise<void>; onCancel(): void }) {
   const t = useT();
   const [name, setName] = useState('');
   const [kind, setKind] = useState<'text' | 'file'>('text');
@@ -551,24 +625,24 @@ function CreateForm({ busy, onSubmit, onCancel }: { busy: boolean; onSubmit(b: C
   };
 
   return (
-    <div className="mt-2 space-y-3 rounded border border-border bg-surface-sunken p-3" data-testid="secret-create">
+    <form className="space-y-4" data-testid="secret-create" onSubmit={(e) => { e.preventDefault(); if (!busy && ready) void submit(); }}>
       <Field label={t('secrets.name')} hint={nameBad ? t('secrets.nameBad') : t('secrets.nameHint')} tone={nameBad ? 'warning' : 'muted'}>
         <TextInput value={name} onChange={(v) => setName(v.trim())} placeholder="api-token" disabled={busy} />
       </Field>
       <div>
-        <span className="text-meta text-fg">{t('secrets.kind')}</span>
-        <Segmented label={t('secrets.kind')} value={kind} onChange={(v) => { setKind(v as 'text' | 'file'); setValue(''); setFile(null); }}
+        <span className="mb-1 block font-medium text-fg">{t('secrets.kind')}</span>
+        <ChoiceSeg label={t('secrets.kind')} value={kind} onChange={(v) => { setKind(v as 'text' | 'file'); setValue(''); setFile(null); }}
           options={[{ value: 'text', label: t('secrets.kindText') }, { value: 'file', label: t('secrets.kindFile') }]} />
       </div>
-      <Field label={kind === 'text' ? t('secrets.value') : t('secrets.file')} hint={tooBig ? t('secrets.tooBig') : kind === 'text' ? `${t('secrets.valueHint')} ${t('secrets.multilineHint')}` : t('secrets.valueHint')} tone={tooBig ? 'warning' : 'muted'}>
+      <Field label={kind === 'text' ? t('secrets.value') : t('secrets.file')} hint={tooBig ? t('secrets.tooBig') : kind === 'text' ? `${t('secrets.valueHint')} ${t('secrets.multilineHint')}` : t('secrets.fileHint')} tone={tooBig ? 'warning' : 'muted'}>
         <ValueInput kind={kind} value={value} onValue={setValue} onFile={setFile} disabled={busy} />
       </Field>
       <Field label={t('secrets.descriptionLabel')} hint={t('secrets.descriptionHint')}>
         <TextInput value={description} onChange={setDescription} disabled={busy} />
       </Field>
       <div>
-        <span className="text-meta text-fg">{t('secrets.expiry')}</span>
-        <Segmented label={t('secrets.expiry')} value={expiry} onChange={(v) => setExpiry(v as Expiry)} options={[
+        <span className="mb-1 block font-medium text-fg">{t('secrets.expiry')}</span>
+        <ChoiceSeg label={t('secrets.expiry')} value={expiry} onChange={(v) => setExpiry(v as Expiry)} options={[
           { value: 'none', label: t('secrets.expiryNone') }, { value: '30d', label: t('secrets.expiry30d') },
           { value: '90d', label: t('secrets.expiry90d') }, { value: 'date', label: t('secrets.expiryDate') },
         ]} />
@@ -577,11 +651,12 @@ function CreateForm({ busy, onSubmit, onCancel }: { busy: boolean; onSubmit(b: C
             value={date} onChange={(e) => setDate(e.target.value)} disabled={busy} />
         )}
       </div>
-      <div className="flex gap-2">
-        <Button variant="primary" onClick={() => void submit()} disabled={busy || !ready}>{t('secrets.confirmAdd')}</Button>
+      {error && <RowNote testId="secrets-error">{error} {!hasValue && t('secrets.valueCleared')}</RowNote>}
+      <div className="flex justify-end gap-2">
         <Button onClick={onCancel} disabled={busy}>{t('secrets.cancel')}</Button>
+        <Button type="submit" variant="solid" disabled={busy || !ready} ariaBusy={busy}>{t('secrets.confirmAdd')}</Button>
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -599,13 +674,13 @@ function ReplaceForm({ secret, busy, onSubmit, onCancel }: {
     await onSubmit(body);
   };
   return (
-    <div className="mt-2 space-y-2 rounded border border-border bg-surface-sunken p-2" data-testid="secret-replace">
+    <div className="space-y-3 rounded-row bg-surface-sunken px-3 py-2.5" data-testid="secret-replace">
       <Field label={t('secrets.newValue')} hint={tooBig ? t('secrets.tooBig') : secret.kind === 'text' ? `${t('secrets.replaceHint')} ${t('secrets.multilineHint')}` : t('secrets.replaceHint')} tone={tooBig ? 'warning' : 'muted'}>
         <ValueInput kind={secret.kind} value={value} onValue={setValue} onFile={setFile} disabled={busy} />
       </Field>
-      <div className="flex gap-2">
-        <Button variant="primary" onClick={() => void submit()} disabled={busy || !ready}>{t('secrets.confirmReplace')}</Button>
+      <div className="flex justify-end gap-2">
         <Button onClick={onCancel} disabled={busy}>{t('secrets.cancel')}</Button>
+        <Button variant="solid" onClick={() => void submit()} disabled={busy || !ready}>{t('secrets.confirmReplace')}</Button>
       </div>
     </div>
   );
@@ -631,10 +706,10 @@ function ExpiryForm({ secret, busy, onSubmit, onCancel }: {
     : expiry === 'date' && currentMs !== null && date === localDay(currentMs);
   const ready = !(expiry === 'date' && (!date || date < today)) && !unchanged;
   return (
-    <div className="mt-2 space-y-2 rounded border border-border bg-surface-sunken p-2" data-testid="secret-expiry-form">
+    <div className="space-y-3 rounded-row bg-surface-sunken px-3 py-2.5" data-testid="secret-expiry-form">
       <div>
-        <span className="text-meta text-fg">{t('secrets.expiry')}</span>
-        <Segmented label={t('secrets.expiry')} value={expiry} onChange={(v) => setExpiry(v as Expiry)} options={[
+        <span className="mb-1 block font-medium text-fg">{t('secrets.expiry')}</span>
+        <ChoiceSeg label={t('secrets.expiry')} value={expiry} onChange={(v) => setExpiry(v as Expiry)} options={[
           { value: 'none', label: t('secrets.expiryNone') }, { value: '30d', label: t('secrets.expiry30d') },
           { value: '90d', label: t('secrets.expiry90d') }, { value: 'date', label: t('secrets.expiryDate') },
         ]} />
@@ -644,9 +719,9 @@ function ExpiryForm({ secret, busy, onSubmit, onCancel }: {
         )}
         <p className="mt-1 text-meta text-fg-subtle">{t(expired ? 'secrets.changeExpiryHintExpired' : 'secrets.changeExpiryHint')}</p>
       </div>
-      <div className="flex gap-2">
-        <Button variant="primary" onClick={() => void onSubmit(next)} disabled={busy || !ready}>{t('secrets.confirmExpiry')}</Button>
+      <div className="flex justify-end gap-2">
         <Button onClick={onCancel} disabled={busy}>{t('secrets.cancel')}</Button>
+        <Button variant="solid" onClick={() => void onSubmit(next)} disabled={busy || !ready}>{t('secrets.confirmExpiry')}</Button>
       </div>
     </div>
   );
@@ -659,18 +734,16 @@ function ExpiryForm({ secret, busy, onSubmit, onCancel }: {
  */
 export function AgentMadeBadge({ secret }: { secret: Pick<SecretView, 'createdByAgentId' | 'valueSetByAgentId'> }) {
   const t = useT();
-  const accounts = useActiveStore((s) => s.accounts);
-  const handle = (id: string) => accounts[id]?.handle ?? id.slice(0, 8);
+  const nameOf = useNames();
   if (secret.valueSetByAgentId) {
-    const h = handle(secret.valueSetByAgentId);
     return (
-      <span className="rounded bg-warning-surface px-1 text-warning" data-testid="secret-value-by-agent" title={t('secrets.valueByAgentTitle', { handle: h })}>
-        {t('secrets.valueByAgent', { handle: h })}
+      <span data-testid="secret-value-by-agent" title={t('secrets.valueByAgentTitle', { name: nameOf(secret.valueSetByAgentId) })}>
+        <Mark kind="attention">{t('secrets.valueByAgent')}</Mark>
       </span>
     );
   }
   if (secret.createdByAgentId) {
-    return <span className="rounded border border-border px-1 text-fg-muted" data-testid="secret-by-agent">{t('secrets.byAgent', { handle: handle(secret.createdByAgentId) })}</span>;
+    return <span data-testid="secret-by-agent"><Tag wrap>{t('secrets.byAgent', { name: nameOf(secret.createdByAgentId) })}</Tag></span>;
   }
   return null;
 }
@@ -736,6 +809,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
     try { await fn(); await load(); await onChanged(); } catch (e) { setError(explain(e)); } finally { setBusy(false); }
   };
   const handle = (id: string) => accounts[id]?.handle ?? id.slice(0, 8);
+  const nameOf = useNames();
   const me = useActiveStore((s) => s.me);
   const owner = canGrant || expiredMine;
   useEffect(() => {
@@ -764,7 +838,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
         void onChanged();
       } else {
         const msg = code === 'secret_expired' ? t('secrets.reapproveErrExpired')
-          : code === 'not_assigned' ? t('secrets.reapproveErrNotAssigned', { handle: handle(g.agentId) })
+          : code === 'not_assigned' ? t('secrets.reapproveErrNotAssigned', { name: nameOf(g.agentId) })
           : code === 'agent_disabled' ? t('secrets.reapproveErrDisabled')
           : explain(e);
         setReapproving((r) => r && { ...r, error: msg });
@@ -784,57 +858,51 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
       {rows === 'error' && <p role="alert" className="mt-1 text-meta text-danger">{t('secrets.listFailed')}</p>}
       {Array.isArray(rows) && rows.length === 0 && <p className="mt-1 text-meta text-fg-subtle">{t('secrets.grantsNone')}</p>}
       {Array.isArray(rows) && rows.length > 0 && (
-        <ul className="mt-1 divide-y divide-border">
-          {rows.map((g) => (
-            <li key={g.id} className="group flex flex-wrap items-center gap-x-2.5 gap-y-1 py-1.5 text-meta text-fg" data-testid={`secret-grant-${handle(g.agentId)}`}>
-              {/* 얼굴 + handle, 범위는 칩 둘, 날짜는 오른쪽 작게, [거두기]는 hover·포커스에서(터치는 늘) — designer 시안 v1 #8. */}
-              <Identity account={accounts[g.agentId]} className="h-5 w-5 text-[10px]" variant="avatar" />
-              <span className="font-medium">@{handle(g.agentId)}</span>
-              <span className="rounded-full border border-border px-2 text-fg-muted" data-testid="secret-grant-scope">
-                {g.channelId ? `#${channels.find((c) => c.id === g.channelId)?.name ?? g.channelId.slice(0, 8)}` : t('secrets.allChannels')}
-              </span>
-              <span className="rounded-full border border-border px-2 text-fg-muted" data-testid="secret-grant-machine"
-                title={g.operatorId ? t('secrets.boundOperatorTitle', { handle: handle(g.agentId) }) : t('secrets.anyOperatorWarn')}>
-                {g.operatorId ? t('secrets.boundOperator') : t('secrets.anyOperator')}
-              </span>
-              {g.suspendedAt && (
-                <span className="rounded bg-warning-surface px-1 text-warning" data-testid="secret-grant-paused"
-                  title={t('secrets.pausedAt', { when: new Date(g.suspendedAt).toLocaleString(locale) })}>
-                  {t('secrets.suspended', { reason: pausedReason(t, locale, g) })}
-                </span>
-              )}
-              {!g.suspendedAt && reapproved === g.id && (
-                <span className="rounded bg-success-surface px-1 text-success" data-testid="secret-grant-reapproved">{t('secrets.reapproved')}</span>
-              )}
-              {/* #1156 앞에 생긴 옛 줄: 받는 에이전트의 소유자가 비밀 주인과 다르면 서버가 reveal 을 not_own_agent 로 막는다. */}
-              {accounts[g.agentId] && accounts[g.agentId]!.ownerAccountId !== secret.ownerAccountId && (
-                <span className="rounded bg-danger-surface px-1 text-danger" data-testid={`secret-grant-not-own-${handle(g.agentId)}`}>{t('secrets.notOwnBlocked')}</span>
-              )}
-              {/* 날짜·[다시 허락]·[거두기]는 한 묶음으로 오른쪽에 붙는다 — 좁은 폭에서 버튼만 다음 줄 왼쪽으로 떨어지지 않게(designer n4). */}
-              <span className="ml-auto flex items-center gap-x-2.5">
-                <span className="whitespace-nowrap text-fg-subtle">{t('secrets.grantedOn', { when: new Date(g.grantedAt).toLocaleDateString(locale) })}</span>
-                {/* [다시 허락]: 정지 행에서는 늘 보인다(designer 시안 v1 ①) — 그 행에서 할 일이 이것이라서. 소유자만, 그리고
-                    lastChangedAt 을 싣는 서버(#1521)일 때만 — 옛 서버 앞에서는 「본 것만 승인」을 지킬 수 없다. 꺼진 에이전트는 서버가
-                    409 를 주므로 끄고 아래에 안내한다. */}
-                {g.suspendedAt && owner && g.lastChangedAt !== undefined && !notOwn(g) && (
-                  <button type="button" disabled={busy || agentOff(g)} aria-label={t('secrets.reapproveAria', { handle: handle(g.agentId) })}
-                    title={agentOff(g) ? t('secrets.reapproveDisabledHint') : undefined}
-                    data-testid={`secret-grant-reapprove-${handle(g.agentId)}`}
-                    className="whitespace-nowrap rounded-row border border-warning px-2 py-0.5 font-medium text-warning hover:bg-warning-surface disabled:cursor-not-allowed disabled:opacity-50"
-                    onClick={() => { setError(null); setReapproving({ grant: g, again: false, error: null }); }}>{t('secrets.reapprove')}</button>
-                )}
-                <button type="button" disabled={busy} aria-label={t('secrets.revokeAria', { handle: handle(g.agentId) })}
-                  className="rounded-row px-1.5 py-0.5 text-fg-subtle opacity-0 transition-opacity hover:bg-danger-surface hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:group-hover:opacity-50 [@media(hover:none)]:opacity-100"
-                  onClick={() => setRevoking(g)}>{t('secrets.revoke')}</button>
-              </span>
-              {g.suspendedAt && owner && g.lastChangedAt !== undefined && !notOwn(g) && agentOff(g) && (
-                <span className="basis-full pl-[30px] text-fg-muted" data-testid="secret-grant-off-hint">
-                  {t('secrets.reapproveDisabledHint')}
-                  {onOpenAgent && <> <button type="button" className="text-accent hover:underline" onClick={() => onOpenAgent(g.agentId)}>{t('secrets.openAgentSettings')}</button></>}
-                </span>
-              )}
-            </li>
-          ))}
+        <ul className="divide-y divide-border">
+          {rows.map((g) => {
+            const name = nameOf(g.agentId);
+            const canReapprove = !!g.suspendedAt && owner && g.lastChangedAt !== undefined && !notOwn(g);
+            return (
+              <li key={g.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5" data-testid={`secret-grant-${handle(g.agentId)}`}>
+                <Identity account={accounts[g.agentId]} className="h-5 w-5 text-[10px]" variant="avatar" />
+                <div className="min-w-0 flex-[1_1_220px] break-keep [overflow-wrap:anywhere]">
+                  <div className="font-medium text-fg">{name}</div>
+                  <div className="text-meta text-fg-muted">
+                    <span data-testid="secret-grant-scope">
+                      {g.channelId ? `#${channels.find((c) => c.id === g.channelId)?.name ?? g.channelId.slice(0, 8)}` : t('secrets.allChannels')}
+                    </span>{' · '}
+                    <span data-testid="secret-grant-machine" title={g.operatorId ? t('secrets.boundOperatorTitle', { name }) : t('secrets.anyOperatorWarn')}>
+                      {g.operatorId ? t('secrets.boundOperator') : t('secrets.anyOperator')}
+                    </span>{' · '}
+                    {t('secrets.grantedOn', { when: new Date(g.grantedAt).toLocaleDateString(locale) })}
+                  </div>
+                  {g.suspendedAt && (
+                    <div data-testid="secret-grant-paused" title={t('secrets.pausedAt', { when: new Date(g.suspendedAt).toLocaleString(locale) })}>
+                      <Mark kind="attention">{t('secrets.suspended', { reason: pausedReason(t, locale, g) })}</Mark>
+                    </div>
+                  )}
+                  {!g.suspendedAt && reapproved === g.id && <div role="status" data-testid="secret-grant-reapproved"><Mark kind="ok">{t('secrets.reapproved')}</Mark></div>}
+                  {/* #1156 앞에 생긴 옛 줄: 받는 에이전트의 소유자가 비밀 주인과 다르면 서버가 reveal 을 not_own_agent 로 막는다. */}
+                  {notOwn(g) && <div data-testid={`secret-grant-not-own-${handle(g.agentId)}`}><Mark kind="off">{t('secrets.notOwnBlocked')}</Mark></div>}
+                  {canReapprove && agentOff(g) && (
+                    <div className="text-meta text-fg-muted" data-testid="secret-grant-off-hint">
+                      {t('secrets.reapproveDisabledHint')}
+                      {onOpenAgent && <> <button type="button" className="font-medium text-fg underline" onClick={() => onOpenAgent(g.agentId)}>{t('secrets.openAgentSettings')}</button></>}
+                    </div>
+                  )}
+                </div>
+                <div className="ml-auto flex flex-wrap justify-end gap-2 [&_button]:whitespace-nowrap">
+                  {/* [다시 허락]은 소유자만, 그리고 lastChangedAt 을 싣는 서버(#1521)일 때만 — 옛 서버 앞에서는 「본 것만 승인」을
+                      지킬 수 없다. 꺼진 에이전트는 서버가 409 를 주므로 끄고 까닭을 줄에 적는다. */}
+                  {canReapprove && (
+                    <Button variant="solid" disabled={busy || agentOff(g)} ariaLabel={t('secrets.reapproveAria', { name })} testId={`secret-grant-reapprove-${handle(g.agentId)}`}
+                      onClick={() => { setError(null); setReapproving({ grant: g, again: false, error: null }); }}>{t('secrets.reapprove')}</Button>
+                  )}
+                  <Button disabled={busy} ariaLabel={t('secrets.revokeAria', { name })} onClick={() => setRevoking(g)}>{t('secrets.revoke')}</Button>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
       {canGrant ? (
@@ -848,7 +916,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
             <GrantConfirm
               secret={secret}
               agent={accounts[agentId]}
-              handle={handle}
+              nameOf={nameOf}
               operator={operator}
               onOperator={setOperator}
               busy={busy}
@@ -872,7 +940,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
           again={reapproving.again}
           error={reapproving.error}
           busy={busy}
-          handle={handle}
+          nameOf={nameOf}
           channelName={(id) => channels.find((c) => c.id === id)?.name ?? id.slice(0, 8)}
           onOpenAgent={onOpenAgent}
           onCancel={() => setReapproving(null)}
@@ -881,7 +949,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
       )}
       {revoking && (
         <ConfirmDialog
-          title={t('secrets.revokeTitle', { handle: handle(revoking.agentId), name: secret.name })}
+          title={t('secrets.revokeTitle', { agent: nameOf(revoking.agentId), name: secret.name })}
           detail={t('secrets.revokeDetail')}
           detailKind="note"
           confirmLabel={t('secrets.revoke')}
@@ -902,9 +970,9 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
  * **어느 머신에 묶이는지 이름**(배정이 바뀌었으면 옛 머신은 취소선). 머신 이름은 `GET /operators` 와 에이전트 배정에서 찾고,
  * 못 찾으면 「지금 배정된 머신」으로 쓴다.
  */
-function ReapproveDialog({ secret, grant, again, error, busy, handle, channelName, onOpenAgent, onCancel, onConfirm }: {
+function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelName, onOpenAgent, onCancel, onConfirm }: {
   secret: SecretView; grant: SecretGrantView; again: boolean; error: string | null; busy: boolean;
-  handle(id: string): string; channelName(id: string): string; onOpenAgent?: (agentId: string) => void;
+  nameOf(id: string): string; channelName(id: string): string; onOpenAgent?: (agentId: string) => void;
   onCancel(): void; onConfirm(): void;
 }) {
   const t = useT();
@@ -938,7 +1006,7 @@ function ReapproveDialog({ secret, grant, again, error, busy, handle, channelNam
         </div>
         {fields.length > 0 ? (
           <div className="flex flex-wrap gap-1.5" data-testid="secret-reapprove-fields">
-            {fields.map((f) => <span key={f} className="rounded-full border border-warning px-2 text-warning">{fieldLabel(t, f)}</span>)}
+            {fields.map((f) => <span key={f} className="rounded-sm bg-surface-sunken px-1.5 font-semibold text-fg">{fieldLabel(t, f)}</span>)}
           </div>
         ) : (
           <p className="text-fg-muted" data-testid="secret-reapprove-norecord">
@@ -968,7 +1036,7 @@ function ReapproveDialog({ secret, grant, again, error, busy, handle, channelNam
   );
   return (
     <ConfirmDialog
-      title={t('secrets.reapproveTitle', { handle: handle(grant.agentId), name: secret.name })}
+      title={t('secrets.reapproveTitle', { agent: nameOf(grant.agentId), name: secret.name })}
       detail={detail}
       detailKind="note"
       confirmLabel={t('secrets.reapprove')}
@@ -987,26 +1055,26 @@ function ReapproveDialog({ secret, grant, again, error, busy, handle, channelNam
  * 어느 오퍼레이터든을 고르면 한 줄 덧붙인다. 에이전트가 값을 정한 비밀의 안내(`adoptNote`)·경고(`widenWarn`,
  * security L2)는 그대로 — 그 경고만 주황으로 남는다.
  */
-function GrantConfirm({ secret, agent, handle, operator, onOperator, busy, onCancel, onGive }: {
-  secret: SecretView; agent: AccountView | undefined; handle(id: string): string;
+function GrantConfirm({ secret, agent, nameOf, operator, onOperator, busy, onCancel, onGive }: {
+  secret: SecretView; agent: AccountView | undefined; nameOf(id: string): string;
   operator: 'current' | 'any'; onOperator(v: 'current' | 'any'): void;
   busy: boolean; onCancel(): void; onGive(): void;
 }) {
   const t = useT();
   const agentId = agent?.id ?? '';
-  const h = agent?.handle ?? agentId.slice(0, 8);
+  const h = nameOf(agentId);
   // 「모든 스레드」 강조: 문장을 자리표시로 쪼개 그 낱말만 굵게 — 번역마다 낱말 자리가 달라도 된다.
-  const [before, after] = t('secrets.allChannelsNote', { handle: h, all: '\u0001' }).split('\u0001');
+  const [before, after] = t('secrets.allChannelsNote', { name: h, all: '\u0001' }).split('\u0001');
   const valueBy = secret.valueSetByAgentId;
   const radios = useRef<Partial<Record<'current' | 'any', HTMLButtonElement | null>>>({});
   // 고른 뒤 초점은 세그먼트의 골라진 칸으로(designer n1) — [주기] 로 보내면 Enter 한 번에 줘 버린다.
   useEffect(() => { radios.current[operator]?.focus(); }, [agentId]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <div className="mt-2 rounded-card border border-border bg-surface-sunken px-3 py-2" data-testid="secret-grant-confirm">
+    <div className="mt-2 rounded-row bg-surface-sunken px-3 py-2.5" data-testid="secret-grant-confirm">
       <div className="flex flex-wrap items-center gap-2 text-meta">
         <Identity account={agent} className="h-5 w-5 text-[10px]" variant="avatar" />
-        <span className="font-medium text-fg">{t('secrets.grantTo', { handle: h })}</span>
-        <div role="radiogroup" aria-label={t('secrets.grantOperator')} className="inline-flex gap-0.5 rounded-row bg-surface p-0.5"
+        <span className="font-medium text-fg">{t('secrets.grantTo', { name: h })}</span>
+        <div role="radiogroup" aria-label={t('secrets.grantOperator')} className="inline-flex max-w-full flex-wrap gap-px overflow-hidden rounded-row border border-border-strong bg-border"
           onKeyDown={(e) => {
             // 라디오 묶음은 ←→ 로 옮기고 Tab 한 번에 빠진다(designer n3) — 고른 칸만 tabIndex 0.
             if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
@@ -1018,9 +1086,10 @@ function GrantConfirm({ secret, agent, handle, operator, onOperator, busy, onCan
           {(['current', 'any'] as const).map((v) => (
             <button key={v} ref={(el) => { radios.current[v] = el; }} type="button" role="radio" aria-checked={operator === v} disabled={busy}
               tabIndex={operator === v ? 0 : -1}
-              className={`rounded-row px-2.5 py-0.5 text-meta ${operator === v ? 'bg-surface-raised text-fg' : 'text-fg-muted hover:text-fg'}`}
-              title={v === 'current' ? t('secrets.boundOperatorTitle', { handle: h }) : t('secrets.anyOperatorWarn')}
+              className={`flex-auto px-3 py-1 ${operator === v ? 'bg-state-active-surface font-semibold text-fg ring-2 ring-inset ring-state-active' : 'bg-surface-raised text-fg hover:bg-surface-hover'}`}
+              title={v === 'current' ? t('secrets.boundOperatorTitle', { name: h }) : t('secrets.anyOperatorWarn')}
               onClick={() => onOperator(v)}>
+              {operator === v && <span aria-hidden="true" className="text-state-active">✓ </span>}
               {v === 'current' ? t('secrets.operatorCurrent') : t('secrets.operatorAny')}
             </button>
           ))}
@@ -1037,18 +1106,15 @@ function GrantConfirm({ secret, agent, handle, operator, onOperator, busy, onCan
       )}
       {/* 에이전트가 값을 정한 비밀(security L2): 그 에이전트는 값을 안다 — 다른 에이전트에게 넓히기 전에 말한다. */}
       {valueBy && (
-        <p className="mt-1 text-meta text-fg-subtle" data-testid="secret-adopt-note">{t('secrets.adoptNote', { handle: handle(valueBy) })}</p>
+        <p className="mt-1 text-meta text-fg-subtle" data-testid="secret-adopt-note">{t('secrets.adoptNote', { name: nameOf(valueBy) })}</p>
       )}
       {valueBy && agentId !== valueBy && (
-        <p role="alert" className="mt-1 text-meta text-warning" data-testid="secret-widen-warn">{t('secrets.widenWarn', { handle: handle(valueBy) })}</p>
+        <p role="alert" className="mt-1 text-meta text-warning" data-testid="secret-widen-warn">{t('secrets.widenWarn', { name: nameOf(valueBy) })}</p>
       )}
       {/* 경고를 다 읽은 뒤에 [주기] — 읽는 순서대로 버튼은 맨 끝(security #1266 n3). */}
       <div className="mt-2 flex justify-end gap-2" data-testid="secret-grant-actions">
-        <SmallButton onClick={onCancel} disabled={busy}>{t('secrets.cancel')}</SmallButton>
-        <button type="button" disabled={busy} onClick={onGive}
-          className="rounded-row bg-accent px-2.5 py-0.5 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50">
-          {t('secrets.grant')}
-        </button>
+        <Button onClick={onCancel} disabled={busy}>{t('secrets.cancel')}</Button>
+        <Button variant="solid" onClick={onGive} disabled={busy} ariaBusy={busy}>{t('secrets.grant')}</Button>
       </div>
     </div>
   );
@@ -1097,29 +1163,29 @@ export function foldAccessRows(rows: SecretAccessView[]): AccessRowView[] {
   return out;
 }
 
-function AccessPanel({ secret }: { secret: SecretView }) {
+function AccessPanel({ secretId }: { secretId: string }) {
   const t = useT();
   const locale = useLocale();
-  const accounts = useActiveStore((s) => s.accounts);
+  const nameOf = useNames();
   const channels = useActiveStore((s) => s.channels);
   const meId = useActiveStore((s) => s.me?.id ?? null);
   const [rows, setRows] = useState<SecretAccessView[] | 'loading' | 'error'>('loading');
   /** 누가: 에이전트면 @handle, 사람(소유자 보기)이면 @handle (나). */
   const who = (r: SecretAccessView): string => {
-    if (r.agentId) return `@${accounts[r.agentId]?.handle ?? r.agentId.slice(0, 8)}`;
+    if (r.agentId) return nameOf(r.agentId);
     if (r.actorAccountId) {
-      const h = `@${accounts[r.actorAccountId]?.handle ?? r.actorAccountId.slice(0, 8)}`;
+      const h = nameOf(r.actorAccountId);
       return r.actorAccountId === meId ? t('secrets.accessMe', { who: h }) : h;
     }
     return '—';
   };
   useEffect(() => {
     let live = true;
-    getController().listSecretAccess(secret.id).then((r) => { if (live) setRows(r); }, () => { if (live) setRows('error'); });
+    getController().listSecretAccess(secretId).then((r) => { if (live) setRows(r); }, () => { if (live) setRows('error'); });
     return () => { live = false; };
-  }, [secret.id]);
+  }, [secretId]);
   return (
-    <div className="mt-2 overflow-x-auto" data-testid="secret-access">
+    <div data-testid="secret-access">
       {rows === 'loading' && <p className="text-meta text-fg-muted">{t('secrets.loading')}</p>}
       {rows === 'error' && <p role="alert" className="text-meta text-danger">{t('secrets.listFailed')}</p>}
       {Array.isArray(rows) && rows.length === 0 && <p className="text-meta text-fg-subtle">{t('secrets.accessNone')}</p>}
@@ -1140,8 +1206,8 @@ function AccessPanel({ secret }: { secret: SecretView }) {
                 <td className="pr-3" title={r.ip ?? undefined}>{r.channelId ? `#${channels.find((c) => c.id === r.channelId)?.name ?? r.channelId.slice(0, 8)}` : (r.client ?? '—')}</td>
                 <td>
                   {r.result === 'denied' && r.actorAccountId
-                    ? <span className="rounded bg-warning-surface px-1 text-warning">{accessText(t, r)}{r.count > 1 ? ` ×${r.count}` : ''}</span>
-                    : r.result === 'denied' ? <span className="text-warning" data-testid="secret-access-denied">{accessText(t, r)}</span> : accessText(t, r)}
+                    ? <Mark kind="off">{accessText(t, r)}{r.count > 1 ? ` ×${r.count}` : ''}</Mark>
+                    : r.result === 'denied' ? <Mark kind="off" testId="secret-access-denied">{accessText(t, r)}</Mark> : accessText(t, r)}
                   {r.version !== null ? ` · v${r.version}` : ''}
                 </td>
               </tr>
