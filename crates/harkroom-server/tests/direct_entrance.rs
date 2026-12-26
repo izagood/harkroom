@@ -42,7 +42,12 @@ async fn env() -> Option<Env> {
     };
     let pool = PgPool::connect(&url).await.unwrap();
     let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
-        Ok(w) => PgPool::connect(&w).await.unwrap(),
+        // 시험용 쓰기 역할은 연결이 8개까지다(`db-test-runner.sh`). 풀이 그보다 크면 한꺼번에 쓸 때 멈춘다.
+        Ok(w) => sqlx::postgres::PgPoolOptions::new()
+            .max_connections(6)
+            .connect(&w)
+            .await
+            .unwrap(),
         Err(_) => pool.clone(),
     };
     Some(Env { url, pool, write })
@@ -89,6 +94,26 @@ async fn server(db: &Env, n: u8, recheck: Duration) -> Server {
     server_with(db, n, "one", NO_RELAY, recheck).await
 }
 
+/// 이벤트를 듣기 시작할 때까지 기다린다. 그 전에 낸 이벤트는 사라진다(운영에서는 주기 확인이 메운다).
+async fn heard(db: &Env, events: &Hub) {
+    let mut rx = events.subscribe();
+    let ev = serde_json::json!({ "type": "grant.changed", "accountId": "00000000-0000-0000-0000-000000000000", "audience": "all" });
+    for _ in 0..50 {
+        let mut w = db.write.acquire().await.unwrap();
+        harkroom_server::write::emit_event(&mut w, &ev)
+            .await
+            .unwrap();
+        drop(w);
+        if tokio::time::timeout(Duration::from_millis(200), rx.recv())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    panic!("이벤트를 듣지 못한다");
+}
+
 /// `n` 은 비밀 키, `name` 은 `/which` 가 답하는 이름이다(같은 키의 서버 둘을 가른다).
 async fn server_with(
     db: &Env,
@@ -99,6 +124,7 @@ async fn server_with(
 ) -> Server {
     let events = Hub::new();
     spawn_outbox_listener(db.pool.clone(), db.url.clone(), events.clone());
+    heard(db, &events).await;
     let core = OperatorCore::new(
         db.pool.clone(),
         db.write.clone(),
@@ -151,6 +177,10 @@ async fn device(key: &SecretKey) -> Endpoint {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .secret_key(key.clone())
+        // 이 기계의 다른 주소로 길이 옮겨 가지 않게 묶는다 — 감사에 남는 주소가 늘 127.0.0.1 이다.
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
         .bind()
         .await
         .unwrap()
@@ -553,4 +583,49 @@ async fn a_new_server_with_the_same_key_takes_new_connections_only() {
         .await
         .expect("옛 서버가 내려갔는데 연결이 남았다");
     assert_eq!(which(&c2, "de-roll").await, "new");
+}
+
+/// 직접 길이 둘이면 iroh 가 하나만 남기고 닫는다. 남은 길도 직접이니 끊지 않는다.
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_between_direct_paths_keeps_the_connection() {
+    let Some(db) = env().await else {
+        return;
+    };
+    let mut devices = vec![];
+    for i in 0..40u8 {
+        let name = format!("de-move-{i}");
+        let (_, op) = seed(&db.pool, &name).await;
+        let key = SecretKey::from_bytes(&[100 + i; 32]);
+        allow(&db.pool, &op, &key).await;
+        devices.push((name, key));
+    }
+    let s = server(&db, 8, NEVER).await;
+    let mut to = addr(&s);
+    for b in s.entrance.endpoint.bound_sockets() {
+        if b.is_ipv6() {
+            to = to.with_ip_addr((std::net::Ipv6Addr::LOCALHOST, b.port()).into());
+        }
+    }
+    let mut all = tokio::task::JoinSet::new();
+    for (name, key) in devices {
+        let to = to.clone();
+        all.spawn(async move {
+            // `device` 와 달리 모든 주소에 열어 길이 둘 이상 서게 한다.
+            let ep = Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .secret_key(key)
+                .bind()
+                .await
+                .unwrap();
+            let c = dial(&ep, to).await;
+            let cut = tokio::time::timeout(Duration::from_secs(3), c.closed()).await;
+            if let Ok(e) = cut {
+                return Some(format!("{name}: {e:?}"));
+            }
+            assert_eq!(which(&c, &name).await, "one");
+            None
+        });
+    }
+    let cut: Vec<String> = all.join_all().await.into_iter().flatten().collect();
+    assert!(cut.is_empty(), "끊긴 연결 {}개: {cut:?}", cut.len());
 }
