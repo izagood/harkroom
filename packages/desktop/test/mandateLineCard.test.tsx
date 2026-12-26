@@ -110,6 +110,16 @@ describe('W4 mandate line card', () => {
       const date = `${String(until.getMonth() + 1).padStart(2, '0')}/${String(until.getDate()).padStart(2, '0')}`;
       expect(document.body.textContent).toContain(date);
       expect(screen.queryByTestId('ask-option-approve_once')).toBeNull();
+      expect(screen.getByTestId('week-notes').textContent).toContain('7일 허락하면');
+    });
+    it.each([['approve_once', 'approved_once'], ['approve_turn', 'granted'], ['deny', 'denied']])('ended by %s: the 7-day lines go, the unread warning stays', (answeredWith, status) => {
+      const ask = { answeredWith, answeredBy: ME };
+      const { unmount } = render(<AskCard message={command(RUNS, ME, { status }, ask)} />);
+      expect(screen.queryByTestId('week-notes')).toBeNull();
+      unmount();
+      render(<AskCard message={command({ week: false, noWeek: 'unread', runsFileCode: false, byPrincipal: true }, ME, { status }, ask)} />);
+      expect(screen.getByTestId('week-notes').textContent).toContain('명령을 다 읽지 못했다');
+      expect(screen.getByTestId('week-notes').textContent).not.toContain('7일 허락 없음');
     });
     describe('mirror', () => {
       const mirror = { rootId: ROOT, neutral: false, kind: 'command', ownerAccountId: ME, askerAccountId: 'other', approval: RUNS, line: { cap: 'command', scope: 'npm run build', limits: LIMITS } };
