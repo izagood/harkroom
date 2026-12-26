@@ -273,3 +273,62 @@ describe('서버와 사람에 따라', () => {
     await waitFor(() => expect(api.deleteExecCredential).toHaveBeenCalledWith('studio'));
   });
 });
+
+describe('답을 못 받았을 때와 생길 일을 모를 때', () => {
+  it('서버 답을 못 받으면 저장됐는지 모른다고 말하고 목록을 다시 읽는다 — 그 읽기도 실패해도 말은 남는다', async () => {
+    const api = setup({ enterExecKey: vi.fn(async () => { throw new Error('down'); }) });
+    await openAdd();
+    await screen.findByTestId('ai-key-agent-a1');
+    typeKey();
+    api.execKeys.mockRejectedValue(new Error('down'));
+    fireEvent.click(screen.getByTestId('ai-key-submit'));
+    const said = await screen.findByTestId('ai-key-add-failed');
+    expect(said.textContent).toContain('저장됐는지 모른다');
+    expect(said.textContent).not.toContain('아무것도 바뀌지 않았다');
+    await screen.findByTestId('ai-keys-error');
+    expect(api.execKeys).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('ai-key-add-failed')).toBeTruthy();
+  });
+
+  it('서비스를 바꾸면 적어 둔 키를 비운다', async () => {
+    setup();
+    await openAdd();
+    typeKey();
+    fireEvent.click(screen.getByRole('radio', { name: /Anthropic/ }));
+    expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe(VALUE);
+    fireEvent.click(screen.getByRole('radio', { name: /OpenAI/ }));
+    expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe('');
+  });
+
+  it('생길 일을 못 읽어도 쓰는 에이전트에서 빼기는 되고, 칸을 닫으면 연 버튼으로 포커스가 돌아온다', async () => {
+    const api = setup({
+      execKeys: vi.fn(async () => [key({ agentIds: ['a1', 'a2'] })]),
+      execKeyImpactOfKey: vi.fn(async () => { throw new Error('down'); }),
+    });
+    const line = await screen.findByTestId('ai-key-k1');
+    const edit = within(line).getByRole('button', { name: /쓸 에이전트 고치기/ });
+    fireEvent.click(edit);
+    const form = screen.getByTestId('ai-key-agents-k1');
+    expect(form.contains(document.activeElement)).toBe(true);
+    await screen.findByTestId('ai-key-impact-error');
+    fireEvent.click(box('a2'));
+    fireEvent.click(within(form).getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalledWith('a2', 'k1'));
+    expect(api.giveExecKey).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(edit));
+  });
+
+  it('키 바꾸기는 키 칸에 포커스가 가고 Esc 로 닫히며, 답을 못 받으면 옛 키가 그대로라고 하지 않는다', async () => {
+    setup({ execKeys: vi.fn(async () => [key()]), replaceExecKey: vi.fn(async () => { throw new Error('down'); }) });
+    const open = within(await screen.findByTestId('ai-key-k1')).getByRole('button', { name: /키 바꾸기/ });
+    fireEvent.click(open);
+    const input = within(screen.getByTestId('ai-key-replace-k1')).getByLabelText(/새 키/);
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: VALUE } });
+    fireEvent.submit(screen.getByTestId('ai-key-replace-k1'));
+    await waitFor(() => expect(screen.getByTestId('ai-key-replace-k1').textContent).toContain('바뀌었는지 모른다'));
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByTestId('ai-key-replace-k1')).toBeNull();
+    expect(document.activeElement).toBe(open);
+  });
+});
