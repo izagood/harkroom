@@ -622,6 +622,7 @@ pub async fn cancel(
                 str_of(&session, "threadRootId").unwrap_or(""),
                 str_of(&session, "causeMessageId").unwrap_or(""),
                 &me.id,
+                super::wake_origin::StopVia::Person,
             )
             .await;
         }
