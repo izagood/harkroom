@@ -73,6 +73,20 @@ pub fn current_peer() -> Option<DirectPeer> {
     PEER.try_with(Clone::clone).ok()
 }
 
+/// 웹소켓으로 올라간 뒤의 일은 요청과 다른 task 에서 돈다 — 요청 안에서 `on_upgrade` 에 넘길 일을 이것으로 감싸 상대를 옮긴다.
+pub fn carry_socket<S, F>(
+    run: impl FnOnce(S) -> F + Send + 'static,
+) -> impl FnOnce(S) -> Pin<Box<dyn Future<Output = F::Output> + Send>> + Send + 'static
+where
+    F: Future + Send + 'static,
+{
+    let peer = current_peer();
+    move |socket| match peer {
+        Some(p) => Box::pin(PEER.scope(p, run(socket))),
+        None => Box::pin(run(socket)),
+    }
+}
+
 /// 감사 `detail` 에 기기와 경로를 더한다. 객체가 아닌 값은 그대로 둔다.
 pub fn audit_detail(mut detail: Value) -> Value {
     if let (Some(p), Some(o)) = (current_peer(), detail.as_object_mut()) {
@@ -342,7 +356,7 @@ fn transport() -> QuicTransportConfig {
         .build()
 }
 
-/// `app` 은 https 입구가 쓰는 것과 같은 라우터다. `events` 로 `operator.changed` 를 받아 폐기를 바로 따른다.
+/// `app` 은 https 입구가 쓰는 것과 같은 라우터다. `events` 로 폐기·역할 내림을 바로 따른다([`moves_allow_list`]).
 pub async fn start(
     cfg: Config,
     app: Router,
@@ -394,7 +408,15 @@ pub async fn start(
     Ok(Entrance { endpoint, info })
 }
 
-/// 허용 목록을 따라간다 — `operator.changed` 가 오면 바로, 아니어도 주기마다.
+/// 허용 목록이 바뀌었을 수 있는 이벤트. 키·오퍼레이터 폐기는 `operator.changed`, 소유자의 역할 내림은 `grant.changed` 만 낸다.
+fn moves_allow_list(e: &Value) -> bool {
+    matches!(
+        e.get("type").and_then(Value::as_str),
+        Some("operator.changed" | "grant.changed")
+    )
+}
+
+/// 허용 목록을 따라간다 — [`moves_allow_list`] 가 오면 바로, 아니어도 주기마다.
 async fn follow(
     sh: Arc<Shared>,
     mut events: broadcast::Receiver<Arc<Value>>,
@@ -409,7 +431,7 @@ async fn follow(
             _ = ep.closed() => return,
             _ = tick.tick() => sh.rejects.flush(),
             e = events.recv(), if open => match e {
-                Ok(e) if e.get("type").and_then(Value::as_str) == Some("operator.changed") => {}
+                Ok(e) if moves_allow_list(&e) => {}
                 Ok(_) => continue,
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => { open = false; continue }
@@ -795,6 +817,26 @@ mod tests {
             let b = axum::body::to_bytes(r.into_body(), 1024).await.unwrap();
             assert_eq!(&b[..], b"198.51.100.7", "{trust}");
         }
+    }
+
+    /// 웹소켓처럼 다른 task 로 넘어간 일에도 상대가 남는다. 감싸지 않으면 사라진다.
+    #[tokio::test]
+    async fn peer_is_carried_into_a_spawned_task() {
+        let peer = DirectPeer {
+            operator_id: "op-1".into(),
+            ip: None,
+        };
+        let (bare, carried) = PEER
+            .scope(peer.clone(), async {
+                (
+                    tokio::spawn(async { current_peer() }),
+                    tokio::spawn(carry_socket(|()| async { current_peer() })(())),
+                )
+            })
+            .await;
+        assert_eq!(bare.await.unwrap(), None);
+        assert_eq!(carried.await.unwrap(), Some(peer));
+        assert_eq!(carry_socket(|()| async { current_peer() })(()).await, None);
     }
 
     #[test]

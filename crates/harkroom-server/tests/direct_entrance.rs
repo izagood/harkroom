@@ -1,9 +1,12 @@
-//! 직접 연결 입구(`direct.rs`)를 실제 iroh 연결과 실제 Postgres 로. 중계 없이 이 기계 안의 IP 로만 붙는다.
+//! 직접 연결 입구(`direct.rs`)를 실제 iroh 연결과 실제 Postgres 로. 중계가 필요한 시험은 이 기계 안에 중계 서버를 띄운다.
 //!
 //! - 등록된 기기의 요청이 같은 라우터에 닿고, 감사에 기기·경로가 남는다. 등록 안 된 기기는 붙지 못한다.
 //! - 토큰 검사는 그대로다. 로그인 길은 닫혀 있다.
 //! - 서버가 둘일 때 한쪽에서 폐기하면 **양쪽** 연결이 끊긴다(주기 확인을 끈 채).
-//! - 알림이 없어도 주기 확인이 역할 내림을 따라간다.
+//! - 역할 내림(`grant.changed`)도 바로 끊는다. 알림이 없어도 주기 확인이 따라간다.
+//! - 직접 경로가 죽어 중계만 남으면 서버가 끊는다. 중계로만 붙은 기기의 요청에는 답하지 않는다.
+//! - 등록 안 된 기기가 중계로 오면 악수 전에 버려져 아무 답도 받지 못한다.
+//! - 같은 키로 새 서버가 떠도 옛 서버의 연결은 살고, 새 연결은 새 서버로 간다.
 mod common;
 
 use axum::body::Body;
@@ -12,7 +15,9 @@ use harkroom_server::auth::{AuthPools, hash_token};
 use harkroom_server::core::events::{Hub, spawn_outbox_listener};
 use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::OperatorHub;
-use harkroom_server::direct::{self, ALPN, CLOSE_REVOKED, Config, Entrance};
+use harkroom_server::direct::{
+    self, ALPN, CLOSE_NO_DIRECT, CLOSE_RELAYED, CLOSE_REVOKED, Config, Entrance,
+};
 use http_body_util::BodyExt;
 use iroh::endpoint::{Connection, ConnectionError, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
@@ -77,7 +82,21 @@ struct Server {
     https: String,
 }
 
+/// 닫힌 포트 — 중계 없이 IP 로만 붙는 시험에 준다.
+const NO_RELAY: &str = "http://127.0.0.1:9";
+
 async fn server(db: &Env, n: u8, recheck: Duration) -> Server {
+    server_with(db, n, "one", NO_RELAY, recheck).await
+}
+
+/// `n` 은 비밀 키, `name` 은 `/which` 가 답하는 이름이다(같은 키의 서버 둘을 가른다).
+async fn server_with(
+    db: &Env,
+    n: u8,
+    name: &'static str,
+    relay: &str,
+    recheck: Duration,
+) -> Server {
     let events = Hub::new();
     spawn_outbox_listener(db.pool.clone(), db.url.clone(), events.clone());
     let core = OperatorCore::new(
@@ -95,14 +114,12 @@ async fn server(db: &Env, n: u8, recheck: Duration) -> Server {
             write: Some(db.write.clone()),
         },
         Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
-    );
-    let path = std::env::temp_dir().join(format!("hk-direct-it-{}-{n}", std::process::id()));
+    )
+    .route("/which", axum::routing::get(move || async move { name }));
+    let path = std::env::temp_dir().join(format!("hk-direct-it-{}-{n}-{name}", std::process::id()));
     std::fs::write(&path, hex::encode([n; 32])).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
-    // 닫힌 포트를 중계로 준다 — 이 시험은 중계 없이 IP 로만 붙는다.
-    let cfg = Config::parse(Some("http://127.0.0.1:9"), path.to_str())
-        .unwrap()
-        .unwrap();
+    let cfg = Config::parse(Some(relay), path.to_str()).unwrap().unwrap();
     let _ = std::fs::remove_file(&path);
     let entrance = direct::start(
         cfg,
@@ -294,4 +311,246 @@ async fn periodic_recheck_follows_a_role_drop() {
         .await
         .unwrap();
     closed_with(&c, CLOSE_REVOKED).await;
+}
+
+async fn relay() -> (iroh_relay::server::Server, String) {
+    let mut cfg = iroh_relay::server::ServerConfig::default();
+    cfg.relay = Some(iroh_relay::server::RelayConfig::new(([127, 0, 0, 1], 0)));
+    let s = iroh_relay::server::Server::spawn(cfg).await.unwrap();
+    let url = format!("http://{}", s.http_addr().unwrap());
+    (s, url)
+}
+
+fn via(s: &Server, relay: &str) -> EndpointAddr {
+    EndpointAddr::new(s.entrance.endpoint.id()).with_relay_url(relay.parse().unwrap())
+}
+
+async fn online(s: &Server) {
+    tokio::time::timeout(Duration::from_secs(10), s.entrance.endpoint.online())
+        .await
+        .expect("서버가 중계에 붙지 못했다");
+}
+
+fn relayed(key: &SecretKey, relay: &str) -> iroh::endpoint::Builder {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::custom([relay.parse().unwrap()]))
+        .secret_key(key.clone())
+}
+
+async fn dial(ep: &Endpoint, to: EndpointAddr) -> Connection {
+    tokio::time::timeout(Duration::from_secs(10), ep.connect(to, ALPN))
+        .await
+        .expect("붙는 데 너무 오래 걸린다")
+        .unwrap()
+}
+
+/// 직접 경로가 설 때까지 기다린다.
+async fn until_direct(c: &Connection) {
+    for _ in 0..100 {
+        if direct::direct_addr(c).is_some() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("직접 경로가 서지 않았다");
+}
+
+/// 서버가 직접 경로를 고르기 전이면 503 이다 — 잠깐 되풀이한다.
+async fn which(c: &Connection, token: &str) -> String {
+    for _ in 0..50 {
+        let (s, b) = request(c, token, "GET", "/which").await;
+        if s == 200 {
+            return b;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("답을 받지 못했다");
+}
+
+/// `[::1]` 에서 서버로 가는 UDP 를 나르는 다리. 끊으면(task 를 멈추면) 그 길이 죽는다.
+async fn udp_bridge(
+    to: std::net::SocketAddr,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let front = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+    let back = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+    let at = front.local_addr().unwrap();
+    let h = tokio::spawn(async move {
+        let (mut a, mut b) = (vec![0u8; 65536], vec![0u8; 65536]);
+        let mut client = None;
+        loop {
+            tokio::select! {
+                Ok((n, from)) = front.recv_from(&mut a) => {
+                    client = Some(from);
+                    let _ = back.send_to(&a[..n], to).await;
+                }
+                Ok((n, _)) = back.recv_from(&mut b) => {
+                    if let Some(c) = client { let _ = front.send_to(&b[..n], c).await; }
+                }
+            }
+        }
+    });
+    (at, h)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn role_drop_event_cuts_without_the_periodic_recheck() {
+    let Some(db) = env().await else {
+        return;
+    };
+    let (owner, op) = seed(&db.pool, "de-role").await;
+    let key = SecretKey::from_bytes(&[44; 32]);
+    allow(&db.pool, &op, &key).await;
+    let s = server(&db, 4, NEVER).await;
+    let ep = device(&key).await;
+    let c = connect(&ep, &s).await;
+    assert_eq!(which(&c, "de-role").await, "one");
+    // 역할 라우트가 하는 일 그대로: 역할을 내리고 `grant.changed` 만 낸다.
+    sqlx::query("update account set role = 'member', is_admin = false where id = $1::uuid")
+        .bind(&owner)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let ev = serde_json::json!({ "type": "grant.changed", "accountId": owner, "audience": "all" });
+    let mut w = db.write.acquire().await.unwrap();
+    harkroom_server::write::emit_event(&mut w, &ev)
+        .await
+        .unwrap();
+    closed_with(&c, CLOSE_REVOKED).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn server_cuts_when_only_the_relay_is_left() {
+    let Some(db) = env().await else {
+        return;
+    };
+    let (_, op) = seed(&db.pool, "de-relay").await;
+    let key = SecretKey::from_bytes(&[45; 32]);
+    allow(&db.pool, &op, &key).await;
+    let (_relay, url) = relay().await;
+    let s = server_with(&db, 5, "one", &url, NEVER).await;
+    online(&s).await;
+    let port = s
+        .entrance
+        .endpoint
+        .bound_sockets()
+        .into_iter()
+        .find(|a| a.is_ipv6())
+        .expect("IPv6 소켓이 없다")
+        .port();
+    let (at, bridge) = udp_bridge(([0, 0, 0, 0, 0, 0, 0, 1], port).into()).await;
+    // 기기는 `[::1]` 에만 묶여 다리 말고는 IP 길이 없다.
+    let ep = relayed(&key, &url)
+        .clear_ip_transports()
+        .bind_addr("[::1]:0")
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    let c = dial(&ep, via(&s, &url).with_ip_addr(at)).await;
+    until_direct(&c).await;
+    assert_eq!(direct::direct_addr(&c), Some(at), "다리를 거치지 않았다");
+    assert_eq!(which(&c, "de-relay").await, "one");
+
+    let cut = std::time::Instant::now();
+    bridge.abort();
+    let e = tokio::time::timeout(Duration::from_secs(40), c.closed())
+        .await
+        .expect("중계만 남았는데 끊기지 않았다");
+    eprintln!("cut after {:?}", cut.elapsed());
+    match e {
+        ConnectionError::ApplicationClosed(a) => assert_eq!(a.error_code, CLOSE_RELAYED.into()),
+        e => panic!("다른 까닭으로 끊겼다: {e:?}"),
+    }
+    let mut left = vec![];
+    for _ in 0..150 {
+        left = audit(&db.pool, &op, "operator.direct.disconnected").await;
+        if !left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!("{}", left[0].2);
+    assert_eq!(left[0].2["reason"], "left_direct_path");
+    assert!(left[0].2["relayBytes"].as_u64().unwrap() > 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_only_device_gets_no_answer_and_a_stranger_gets_no_handshake() {
+    let Some(db) = env().await else {
+        return;
+    };
+    let (_, op) = seed(&db.pool, "de-only").await;
+    let key = SecretKey::from_bytes(&[46; 32]);
+    allow(&db.pool, &op, &key).await;
+    let (_relay, url) = relay().await;
+    let s = server_with(&db, 6, "one", &url, NEVER).await;
+    online(&s).await;
+
+    // 등록 안 된 기기: 거절 답도 오지 않는다.
+    let stranger = relayed(&SecretKey::from_bytes(&[47; 32]), &url)
+        .clear_ip_transports()
+        .bind()
+        .await
+        .unwrap();
+    let tried = stranger.connect(via(&s, &url), ALPN);
+    let r = tokio::time::timeout(Duration::from_secs(5), tried).await;
+    assert!(r.is_err(), "등록 안 된 기기가 답을 받았다: {r:?}");
+
+    // 같은 길로 등록된 기기는 악수까지 된다 — 위가 길이 막혀서 그런 것이 아니다. 그래도 요청은 받지 않는다.
+    let ep = relayed(&key, &url)
+        .clear_ip_transports()
+        .bind()
+        .await
+        .unwrap();
+    let c = dial(&ep, via(&s, &url)).await;
+    let (mut send, mut recv) = c.open_bi().await.unwrap();
+    send.write_all(b"GET /which HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = [0u8; 1];
+    let got = tokio::time::timeout(Duration::from_secs(40), recv.read(&mut buf))
+        .await
+        .expect("끊기지 않았다");
+    assert!(got.is_err(), "중계로만 붙은 기기가 답을 받았다: {got:?}");
+    closed_with(&c, CLOSE_NO_DIRECT).await;
+    assert!(
+        audit(&db.pool, &op, "operator.direct.connected")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_server_with_the_same_key_takes_new_connections_only() {
+    let Some(db) = env().await else {
+        return;
+    };
+    let (_, op) = seed(&db.pool, "de-roll").await;
+    let key = SecretKey::from_bytes(&[48; 32]);
+    allow(&db.pool, &op, &key).await;
+    let (_relay, url) = relay().await;
+    let old = server_with(&db, 7, "old", &url, NEVER).await;
+    online(&old).await;
+    // 실제 쓰임과 같게 중계 주소만 준다 — 직접 경로는 중계에서 만나 연다.
+    let ep = relayed(&key, &url).bind().await.unwrap();
+    let c = dial(&ep, via(&old, &url)).await;
+    until_direct(&c).await;
+    assert_eq!(which(&c, "de-roll").await, "old");
+
+    let new = server_with(&db, 7, "new", &url, NEVER).await;
+    online(&new).await;
+    let ep2 = relayed(&key, &url).bind().await.unwrap();
+    let c2 = dial(&ep2, via(&new, &url)).await;
+    until_direct(&c2).await;
+    assert_eq!(which(&c2, "de-roll").await, "new");
+    // 옛 연결은 유휴 한계(15초)를 넘겨도 산다.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(which(&c, "de-roll").await, "old");
+
+    // 옛 서버가 내려가면 그 연결만 끊기고, 다시 붙으면 새 서버다.
+    old.entrance.close().await;
+    tokio::time::timeout(Duration::from_secs(20), c.closed())
+        .await
+        .expect("옛 서버가 내려갔는데 연결이 남았다");
+    assert_eq!(which(&c2, "de-roll").await, "new");
 }

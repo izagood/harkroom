@@ -52,7 +52,7 @@ tokio = { version = "=1.48.0", features = ["macros", "rt-multi-thread", "net", "
 # 서버 ↔ UI 타입(P6)의 TS 생성. 생성 import 의 `.js` 는 아래 `TS_RS_IMPORT_EXTENSION` 참고.
 ts-rs = "=12.0.1"
 # 링크 판정(C3a-3a) — shared `isDrawnLink` 의 `new URL()` 과 같은 WHATWG 파서. 이미 잠금 파일에 있던 판.
-url = "=2.5.8"
+url = "=2.5.9"
 # 비밀 값 열기(S5.3 keyring) — TS `secretKeyring.ts` 의 v2 봉투를 연다. 열기만 하므로 난수(getrandom) 기능은 끄고,
 # 키 스케줄·GHASH 상태를 지우는 `zeroize` 기능을 켠다.
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
@@ -95,4 +95,6 @@ tokio-tungstenite = "=0.29.0"
 # avcs https 시험(`avcs_http`)의 CA·서버 인증서를 실행 때 만든다 — 저장소에 키를 두지 않는다. ring 만.
 rcgen = { version = "=0.13.2", default-features = false, features = ["crypto", "ring"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+# 직접 연결 시험(`direct_entrance`)의 중계 서버 — 이 기계 안에만 띄운다. 배포 바이너리에는 들어가지 않는다.
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "tls-ring"] }
 tokio = { version = "=1.48.0", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
