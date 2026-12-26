@@ -119,6 +119,17 @@ pub fn current_peer() -> Option<DirectPeer> {
     PEER.try_with(Clone::clone).ok()
 }
 
+/// 요청이 시킨 일을 다른 task 로 띄울 때 상대를 옮긴다 — 감싸지 않으면 그 일이 적는 감사에서 기기·경로가 빠진다.
+pub fn carry<F>(job: F) -> Pin<Box<dyn Future<Output = F::Output> + Send>>
+where
+    F: Future + Send + 'static,
+{
+    match current_peer() {
+        Some(p) => Box::pin(PEER.scope(p, job)),
+        None => Box::pin(job),
+    }
+}
+
 /// 웹소켓으로 올라간 뒤의 일은 요청과 다른 task 에서 돈다 — 요청 안에서 `on_upgrade` 에 넘길 일을 이것으로 감싸 상대를 옮긴다.
 pub fn carry_socket<S, F>(
     run: impl FnOnce(S) -> F + Send + 'static,
