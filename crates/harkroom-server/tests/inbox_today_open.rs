@@ -230,3 +230,114 @@ async fn random_threads_match_the_old_query() {
         }
     }
 }
+
+/// 화면이 스레드를 열지 않고 그릴 값 — 제목·추천·실패 표지·부를 수 있나·막힌 부름·권한 카드.
+#[tokio::test]
+async fn items_carry_the_values_the_list_draws() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    // b1 은 내 에이전트(호출 범위 owner), b2 는 남의 에이전트(owner), b3 은 커뮤니티, b4 는 꺼진 커뮤니티 에이전트.
+    exec(&pool, "
+      insert into account(id, handle, display_name, kind, login_id) values
+        ('00000000-0000-0000-0000-0000000000a2', 'other', 'other', 'human', 'other');
+      insert into account(id, handle, display_name, kind, disabled_at) values
+        ('00000000-0000-0000-0000-0000000000b3', 'bot3', 'bot3', 'agent', null),
+        ('00000000-0000-0000-0000-0000000000b4', 'bot4', 'bot4', 'agent', now());
+      insert into agent_config(account_id, owner_account_id, invoke_scope) values
+        ('00000000-0000-0000-0000-0000000000b2', '00000000-0000-0000-0000-0000000000a2', 'owner'),
+        ('00000000-0000-0000-0000-0000000000b3', '00000000-0000-0000-0000-0000000000a2', 'community'),
+        ('00000000-0000-0000-0000-0000000000b4', '00000000-0000-0000-0000-0000000000a2', 'community');
+      update agent_config set invoke_scope = 'owner' where account_id = '00000000-0000-0000-0000-0000000000b1';
+      insert into message(id, channel_id, author_id, body, kind, deleted_at)
+        select ('00000000-0000-0000-0001-00000000000' || g)::uuid, '00000000-0000-0000-0000-0000000000c1',
+               '00000000-0000-0000-0000-0000000000a1', 'root ' || g, 'user', case when g = 6 then now() end from generate_series(1, 6) g;
+      insert into thread_title(thread_root_id, agent_title) values
+        ('00000000-0000-0000-0001-000000000001', 'agent title'), ('00000000-0000-0000-0001-000000000006', 'gone title');
+      insert into message(id, channel_id, thread_root_id, author_id, body, kind, meta) values
+        ('00000000-0000-0000-0002-000000000001', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000001',
+         '00000000-0000-0000-0000-0000000000b1', 'q', 'user',
+         '{\"kind\":\"ask\",\"ask\":{\"prompt\":\"q\",\"options\":[{\"id\":\"a\",\"label\":\"A\",\"recommended\":true},{\"id\":\"b\",\"label\":\"B\"}],\"to\":{\"kind\":\"human\"}}}'),
+        ('00000000-0000-0000-0002-000000000002', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000002',
+         '00000000-0000-0000-0000-0000000000b2', 'f', 'user', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\",\"code\":\"account_gate\",\"retryable\":true}}'),
+        ('00000000-0000-0000-0002-000000000003', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000003',
+         '00000000-0000-0000-0000-0000000000b3', 'f', 'user', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}'),
+        ('00000000-0000-0000-0002-000000000004', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000004',
+         '00000000-0000-0000-0000-0000000000b4', 'f', 'user', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}'),
+        ('00000000-0000-0000-0002-000000000005', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000005',
+         '00000000-0000-0000-0000-0000000000b1', 'card', 'user',
+         '{\"kind\":\"ask\",\"permissionRequest\":{\"kind\":\"command\",\"warnings\":[\"reads_file\"],\"files\":[{\"path\":\"/k\",\"preview\":\"SECRET-ish\"}]},\"ask\":{\"options\":[{\"id\":\"approve_once\",\"label\":\"once\"}],\"to\":{\"kind\":\"human\"}}}'),
+        ('00000000-0000-0000-0002-000000000006', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000006',
+         '00000000-0000-0000-0000-0000000000b1', 'f', 'user', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}');
+      insert into inbox(account_id, message_id, reason)
+        select '00000000-0000-0000-0000-0000000000a1', id, 'mention' from message where thread_root_id is not null;
+      insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, card_message_id, expires_at)
+        values ('00000000-0000-0000-0000-0000000000b1', 'command', 'kubectl x', 'r', '00000000-0000-0000-0000-0000000000c1',
+                '00000000-0000-0000-0001-000000000005', '00000000-0000-0000-0002-000000000005', now() + interval '1 day');
+      -- 스레드 2: 내가 b2 를 불렀다가 막혔다. 스레드 3: 막힌 것은 남이 부른 것이다.
+      insert into message(channel_id, thread_root_id, author_id, body, kind, meta) values
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000002', '00000000-0000-0000-0000-0000000000a1', '@bot2', 'user', '{\"mentionDenied\":[\"bot2\"]}'),
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000003', '00000000-0000-0000-0000-0000000000a2', '@bot3', 'user', '{\"mentionDenied\":[\"bot3\"]}');").await;
+    let get = |body: &Value, n: &str| -> Value {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["threadRootId"].as_str().is_some_and(|r| r.ends_with(n)))
+            .unwrap_or_else(|| panic!("{n} 이 빠졌다: {body}"))
+            .clone()
+    };
+    let body = open_body(&pool, ME, true, true).await.unwrap();
+    let ask = get(&body, "1");
+    assert_eq!(
+        ask["threadTitle"],
+        json!({ "agent": "agent title", "manual": null })
+    );
+    assert_eq!(ask["threadExcerpt"], "root 1");
+    assert_eq!(
+        ask["options"],
+        json!([{ "id": "a", "label": "A", "recommended": true }, { "id": "b", "label": "B" }])
+    );
+    assert!(ask.get("failure").is_none() && ask.get("canInvoke").is_none());
+
+    let denied = get(&body, "2");
+    assert_eq!(
+        denied["failure"],
+        json!({ "code": "account_gate", "retryable": true })
+    );
+    assert_eq!(denied["canInvoke"], false);
+    assert!(denied["callDeniedAt"].is_string());
+    assert!(denied.get("threadTitle").is_none());
+
+    let open = get(&body, "3");
+    assert_eq!(open["failure"], json!({ "code": null, "retryable": null }));
+    assert_eq!(open["canInvoke"], true);
+    assert!(
+        open.get("callDeniedAt").is_none(),
+        "남의 막힌 부름은 싣지 않는다"
+    );
+    assert_eq!(get(&body, "4")["canInvoke"], false, "꺼진 에이전트");
+
+    let perm = get(&body, "5");
+    assert_eq!(perm["permissionRequest"]["kind"], "command");
+    assert_eq!(
+        perm["permissionRequest"]["files"],
+        json!([{ "path": "/k" }])
+    );
+    assert_eq!(
+        perm["permissionOptions"],
+        json!([{ "id": "approve_once", "label": "once" }])
+    );
+
+    let gone = get(&body, "6");
+    assert!(
+        gone.get("threadTitle").is_none() && gone.get("threadExcerpt").is_none(),
+        "지워진 머리"
+    );
+    assert_eq!(gone["canInvoke"], true, "내 에이전트");
+
+    // 한 번 답할 수 있게 한 허락이 있으면 그 스레드에서만 부를 수 있다.
+    exec(&pool, "insert into invoke_reply_grant(granter_id, grantee_id, thread_root_id, expires_at) values
+      ('00000000-0000-0000-0000-0000000000b2', '00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0001-000000000002', now() + interval '1 hour');").await;
+    let again = open_body(&pool, ME, true, true).await.unwrap();
+    assert_eq!(get(&again, "2")["canInvoke"], true);
+}
