@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { AccountView } from '@harkroom/shared';
+import type { AccountView, AgentView } from '@harkroom/shared';
 import { Identity } from '../Identity';
 import type { RunnerState } from '../../lib/runnerLauncher';
 import type { MergeCount } from './AgentGrantsSection';
@@ -11,7 +11,7 @@ import { faceState, isFaceGreyed, isStopping } from '../../lib/faceState';
 // 뒤처짐 판정도 **이미 있는 것을 그대로 쓴다**(`lib/runnerVersions.ts`). 그 규칙
 // (*"모르는 것을 뒤처졌다고 하지 않는다"*)을 칩에서 다시 적으면 일괄 재기동 띠와 카드가
 // 서로 다른 대상을 고르고, 그 어긋남은 조용하다 — 그 모듈 주석이 정확히 그것을 경고한다.
-import { baselineOf, staleRunners, type OperatorVersions } from '../../lib/runnerVersions';
+import { judgeRunner, type OperatorVersions } from '../../lib/runnerVersions';
 // 경과 계산도 한 벌이다. `AgentsSettings.lastTurnLabel` 이 같은 함수 위에 접두만 붙인다 —
 // 이 파일이 그쪽에서 가져올 수 없는 이유(순환)가 `lib/lastTurn.ts` 주석에 있다.
 import { lastTurnAgo } from '../../lib/lastTurn';
@@ -63,10 +63,10 @@ export type AgentCardSubject = AccountView & {
   /** 버전 칩의 값. `null`·`'unknown'` 둘 다 **모른다**다(`runnerVersions.ts` 의 판정). */
   runnerVersion?: string | null;
   /**
-   * 이 에이전트를 돌리는 오퍼레이터(`AgentView.assignment`) — 버전 칩의 **비교 기준**을 여기서
-   * 찾는다. 없으면(사이드바의 계정 목록·미배정) 기준이 없고 칩은 `버전 모름` 이다.
+   * 지금 도는 러너가 뜬 기기와 버전(`AgentView.runnerDevices`) — 버전 칩의 **비교 기준**을 여기서
+   * 찾는다. 없으면(사이드바의 계정 목록·옛 서버) 기준이 없고 칩은 `버전 모름` 이다.
    */
-  assignment?: { operatorId: string } | null;
+  runnerDevices?: AgentView['runnerDevices'];
   /** 다섯 번째 얼굴(종료 요청 중)의 입력. 둘이 함께 와야 뜻이 생긴다 — `isStopping` 참고. */
   stopRequestedAt?: string | null;
   stopAckedAt?: string | null;
@@ -554,29 +554,22 @@ function InfoRow({ label, children }: { label: string; children: React.ReactNode
  * |---|---|---|
  * | **최신** — 자기 오퍼레이터와 같다 | 회색 칩 `v0.1.3` | 없음 |
  * | **뒤처짐** — 자기 오퍼레이터와 다르다 | 주의색 칩 `v0.1.1 · 뒤처짐` | 없음 |
- * | **모름** — 러너나 오퍼레이터의 버전을 모른다·미배정 | 점선 칩 `버전 모름` | 없음 |
+ * | **모름** — 러너나 오퍼레이터의 버전을 모른다·띄운 기기를 모른다 | 점선 칩 `버전 모름` | 없음 |
  *
- * **기준은 보는 앱이 아니라 그 에이전트의 오퍼레이터다**(2026-09-29, `runnerVersions.ts` 머리말).
+ * **기준은 보는 앱이 아니라 그 러너를 띄운 오퍼레이터다**(2026-12-27, `runnerVersions.ts` 머리말).
  * 앱 버전이 기준이던 때는 보는 데스크탑보다 새 러너까지 `· 뒤처짐` 이 떴다.
  *
  * ## 판정을 새로 쓰지 않는다
  *
- * 셋을 가르는 규칙은 `lib/runnerVersions.ts` 의 `staleRunners()` 가 이미 갖고 있고, 그
+ * 셋을 가르는 규칙은 `lib/runnerVersions.ts` 의 `judgeRunner()` 가 이미 갖고 있고, 그
  * 규칙의 핵심이 *"모르는 것을 뒤처졌다고 하지 않는다"* 다 — `null`(한 번도 보고 없음)과
  * `'unknown'`(보고는 왔지만 러너가 `AGENT_VERSION` 을 못 받음)은 원인이 다르지만 이
  * 판정에는 같고, 기준(오퍼레이터 버전)을 모르면 **아무것도 뒤처졌다고 하지 않는다.** 그 모듈 주석이 두 번째 이유를 미리 적어 뒀다: *"읽는 곳이 둘이다(프로필 한
  * 에이전트, 설정의 전체 재기동) — 한 곳에 두지 않으면 두 화면이 서로 다른 대상을 고르고,
  * 그 어긋남은 조용하다."* 이제 읽는 곳이 셋이라 그 경고가 더 무겁다.
  *
- * `staleRunners` 는 목록 판정이라 카드 하나를 물으려면 한 원소 배열로 부른다. 그 대신
- * 여기서 `!==` 비교를 손으로 적으면 **네 번째 규칙 사본**이 생긴다 — 배열 하나 만드는
- * 값이 그것보다 싸다.
- *
- * `live` 에 이 에이전트를 **항상 넣는다**: `staleRunners` 의 `live` 는 *"재기동이 할 일인
- * 대상인가"* 를 가르는 축인데(그 함수 주석: 러너가 없으면 재기동은 할 일이 아니다),
- * 카드의 칩이 답하는 질문은 그것이 아니라 *"서버가 마지막으로 들은 버전이 무엇인가"* 다.
- * 러너가 지금 안 도는 카드도 `runnerVersion` 이 남아 있으면 그 값을 말해야 한다 —
- * 아래 `stale` 여부와 무관하게 칩은 늘 선다.
+ * 카드는 하나를 묻으므로 `staleRunners`(목록) 안쪽의 `judgeRunner` 를 그대로 부른다. 여기서 `!==` 비교를
+ * 손으로 적으면 규칙 사본이 하나 더 생긴다. 러너가 지금 안 도는 카드도 마지막 값을 말한다 — 칩은 늘 선다.
  *
  * ## 재기동이 왜 **얼굴이 아니라 이 칩**에 붙나 (문서)
  *
@@ -591,10 +584,10 @@ function InfoRow({ label, children }: { label: string; children: React.ReactNode
  * 러너는 나를 막지 않는다 — 잘 돌고 있고, 갈아 끼우는 것은 내가 고를 일이다. 그래서
  * `warning` 이고, 실패는 이미 `danger` 라 둘이 섞이지 않는다.
  */
-function VersionChip({ handle, runnerVersion, assignment, operators, restarting }: {
+function VersionChip({ handle, runnerVersion, runnerDevices, operators, restarting }: {
   handle: string;
   runnerVersion: string | null;
-  assignment: { operatorId: string } | null | undefined;
+  runnerDevices: AgentView['runnerDevices'];
   /** 오퍼레이터별 버전(`useOperatorVersions`). `null` 이면 기준을 모른다. */
   operators: OperatorVersions | null;
   /**
@@ -639,19 +632,14 @@ function VersionChip({ handle, runnerVersion, assignment, operators, restarting 
     );
   }
 
-  const { stale, unknown } = staleRunners({
-    agents: [{ id: handle, runnerVersion, assignment }],
-    live: new Set([handle]),
-    operators,
-  });
+  const { verdict, version: judged, baseline } = judgeRunner({ runnerVersion, runnerDevices }, operators);
   // 무엇과 비교했는지를 hover 로 보인다 — 칩만으로는 "누구보다 뒤처졌나"가 안 보인다.
-  const baseline = baselineOf({ assignment }, operators);
   const title = baseline === null ? undefined : t('grid.version.baseline', { version: baseline });
 
   // 점선 칩. `버전 모름` 이라고 **적는 것**이 요점이다 — 칩을 아예 안 그리면 "러너가 없다"와
   // 구분되지 않고, 문서가 이 칩을 만든 이유가 정확히 그것이다(*"없으면 매번 상세를 열어야
   // 한다"*). 점선은 `+` 카드가 이미 쓰는 어휘라 "아직 값이 없다"로 읽힌다.
-  if (unknown.length > 0) {
+  if (verdict === 'unknown') {
     return (
       <span
         data-testid={`agent-version-${handle}`}
@@ -664,20 +652,20 @@ function VersionChip({ handle, runnerVersion, assignment, operators, restarting 
   }
 
   /*
-    **여기부터 `runnerVersion` 은 값이 있다.** 위 `unknown` 갈래가 `null` 과 `'unknown'`
-    을 다 걸러 냈기 때문인데(`runnerVersions.ts` 의 판정), 그 사실은 `staleRunners` 의
-    반환값 안에 있어 타입으로는 흘러나오지 않는다.
+    **여기부터 `judged` 는 값이 있다.** 위 `unknown` 갈래가 `null` 과 `'unknown'`
+    을 다 걸러 냈기 때문인데(`runnerVersions.ts` 의 판정), 그 사실은 `verdict` 에
+    있어 타입으로는 흘러나오지 않는다.
 
     사전을 지나면서 이것이 **드러났다**: 전에는 `{runnerVersion}` 을 그대로 그려 `null`
     이 조용히 빈 칸이 됐고, 지금은 자리표시자 인자라 타입이 막는다. 좁히는 자리를 여기
     한 번 두어 아래 세 갈래가 같은 값을 쓴다 — 갈래마다 `?? ''` 를 적으면 그 셋 중
     하나가 빈 칩을 그리는 날이 온다.
   */
-  const version = runnerVersion ?? '';
+  const version = judged ?? '';
 
   // 최신. **회색 칩으로 조용히 적는다** — 정상에는 표시를 붙이지 않는다는 규칙에서 버전은
   // 예외다(문서: *"'맞다'를 확인하러 오는 값"*). 손잡이는 없다: 갈아 끼울 것이 없다.
-  if (stale.length === 0) {
+  if (verdict === 'current') {
     return (
       <span
         data-testid={`agent-version-${handle}`}
@@ -812,10 +800,10 @@ export function AgentGrid<T extends AgentCardSubject>({
    */
   onStop?(agent: T): void;
   /**
-   * 버전 칩의 **기준** — 오퍼레이터별 버전(`useOperatorVersions`). 카드마다 자기 배정
-   * (`assignment.operatorId`)의 값과 견준다. 설정 화면의 띠(`StaleRunnerBar`)가 같은 값을 읽는다.
+   * 버전 칩의 **기준** — 오퍼레이터별 버전(`useOperatorVersions`). 카드마다 러너가 뜬
+   * 기기(`runnerDevices`)의 값과 견준다. 설정 화면의 띠(`StaleRunnerBar`)가 같은 값을 읽는다.
    *
-   * 기본값 `null` 이 계약이다 — `staleRunners` 가 `null` 을 **"아무것도 뒤처졌다고 하지
+   * 기본값 `null` 이 계약이다 — `judgeRunner` 가 `null` 을 **"아무것도 뒤처졌다고 하지
    * 않는다"** 로 읽으므로(그 함수 주석), 이 prop 을 안 넘기는 호출자(사이드바)에게는
    * 뒤처짐 판정이 애초에 일어나지 않는다. 비교 기준이 없는데 단정하는 것이
    * `docs/design.md` §4 가 금지하는 거짓 신호다.
@@ -1262,7 +1250,7 @@ export function AgentGrid<T extends AgentCardSubject>({
                       <VersionChip
                         handle={a.handle}
                         runnerVersion={a.runnerVersion}
-                        assignment={a.assignment}
+                        runnerDevices={a.runnerDevices}
                         operators={operatorVersions}
                         /* 러너가 갈아 끼워지는 중이라는 사실. 이 격자는 `runnerStates` 를
                            이미 손에 들고 있으므로 새 왕복이 없고, 실행기가 그 값을 스토어에
