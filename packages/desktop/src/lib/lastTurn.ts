@@ -1,15 +1,9 @@
 /**
  * 마지막 활동 시각을 **사람이 읽는 말**로 바꾼다(`#176`).
  *
- * ## 왜 `AgentsSettings.tsx` 에서 여기로 나왔나
+ * ## 왜 `AgentsSettings.tsx` 가 아니라 여기인가
  *
- * `docs/desktop-agent-cards.pdf` 2쪽이 이 값을 **카드에도** 올렸다(`활동  11분 전`).
- * 그때까지 읽는 곳은 상세(`AgentsSettings`)와 프로필(`Profile`) 둘이었고 둘 다 그 파일에서
- * 가져다 썼는데, 카드를 그리는 `settings/AgentGrid.tsx` 는 그럴 수 없다 —
- * `AgentsSettings` 가 `AgentGrid` 를 import 하므로 **순환**이 된다.
- *
- * 순환을 무릅쓰는 것과 계산을 한 벌 더 적는 것 둘 다 답이 아니다. `faceState`·
- * `relaunchGate`·`runnerVersions` 가 같은 자리에서 같은 답을 냈다: **읽는 곳이 둘 이상인
+ * `faceState`·`relaunchGate`·`runnerVersions` 가 같은 자리에서 같은 답을 냈다: **읽는 곳이 둘 이상인
  * 순수 함수는 `lib/` 에 둔다.** 그 세 모듈의 주석이 전부 이유를 같게 적어 뒀다 — 두 벌이
  * 되면 한쪽만 고치는 순간 두 화면이 같은 값을 다르게 말하고, 그 어긋남은 조용하다.
  *

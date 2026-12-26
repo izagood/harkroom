@@ -26,7 +26,7 @@ interface State {
 
 /**
  * 화면 게이트 이름 → 찾는 법. 설정 안에 있는 것은 `settings` 로 그 칸을 열고(⌘, 와 같은 길), 보고 나면 되돌아 나온다.
- * [+ 에이전트 만들기]는 레일 Agents 칸이 아니라 설정 › 에이전트 목록(`AgentGrid`)에만 선다.
+ * [+ 에이전트 만들기]는 레일 Agents 칸이 아니라 설정 › 에이전트 목록(`AgentList`)에만 선다.
  */
 const UI_TARGETS: Record<string, { testId: string; settings?: string; blocked?: string }> = {
   'channel-create': { testId: 'add-channel' },
