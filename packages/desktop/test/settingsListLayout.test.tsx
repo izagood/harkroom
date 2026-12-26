@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { render, screen } from '@testing-library/react';
 import { SettingsGrid } from '../src/components/settings/primitives';
 
-// 설정 폭 PR 3 — 목록 화면 7개는 `layout` 으로 넓히고 줄을 격자·칸으로 나눈다(시안 v1 list).
+// 설정 폭 PR 3 — 목록 화면들는 `layout` 으로 넓히고 줄을 격자·칸으로 나눈다(시안 v1 list).
 const SRC = join(__dirname, '../src/components/settings');
 const read = (f: string) => readFileSync(join(SRC, f), 'utf8');
 
@@ -19,15 +19,14 @@ describe('SettingsGrid', () => {
   });
 });
 
-describe('목록 화면 7개가 넓은 꼴을 쓴다', () => {
+describe('목록 화면들가 넓은 꼴을 쓴다', () => {
   it.each([
-    ['InviteSettings.tsx', 'list', 'members-columns'],
-    ['OperatorsSettings.tsx', 'list', 'operators-grid'],
-    ['SkillsSettings.tsx', 'list', 'skills-grid-'],
-    ['AutomationsSettings.tsx', 'list', 'automations-grid'],
+    ['InviteSettings.tsx', 'page', 'members-list'],
+    ['DevicesSettings.tsx', 'page', 'this-device'],
+    ['SkillsSettings.tsx', 'page', 'skills-group-'],
+    ['AutomationsSettings.tsx', 'page', 'automations-mine'],
     ['SecretsSettings.tsx', 'list', 'secrets-list'],
-    ['CommunitySettings.tsx', 'cards', 'communities-columns'],
-    ['WorkspaceCleanupSettings.tsx', 'list', 'cleanup-columns'],
+    ['CommunitySettings.tsx', 'page', 'community-add-menu'],
   ])('%s', (file, layout, testId) => {
     const s = read(file);
     expect(s).toContain(`layout="${layout}"`);

@@ -144,6 +144,8 @@ pub enum RevealDenial {
     NotOwnAgent,
     /// K3 — 「키 넣기」 비밀을 이름으로 꺼내려 했다.
     ExecEntered,
+    /// 소유자 확인(`owner_ask`)이 준 거절 코드.
+    Owner(&'static str),
 }
 
 impl RevealDenial {
@@ -164,6 +166,7 @@ impl RevealDenial {
             RateLimited => "rate_limited",
             NotOwnAgent => "not_own_agent",
             ExecEntered => "exec_entered",
+            Owner(code) => code,
         }
     }
 
@@ -192,12 +195,19 @@ pub struct AgentSecretRevealState {
     /// 실행 자격 길(`/agent/exec-combo*`)을 같이 붙인다 — 자격 줄(스레드 고정 → 에이전트 기본 → 로컬)로 고른다.
     /// `main.rs` 가 칸 권한을 본 뒤 켠다.
     credential: bool,
+    /// 소유자 확인 카드를 세우는 글 경로(`owner_ask`). 없으면 카드 없이 거절한다.
+    post: Option<crate::core::msg_post::PostState>,
 }
 
 impl AgentSecretRevealState {
     /// 자격 줄 해석을 켠다. 꺼져 있으면 두 길(`/agent/exec-combo*`)을 붙이지 않는다.
     pub fn with_credential(mut self, on: bool) -> Self {
         self.credential = on;
+        self
+    }
+
+    pub fn with_post(mut self, post: crate::core::msg_post::PostState) -> Self {
+        self.post = Some(post);
         self
     }
 }
@@ -212,6 +222,7 @@ pub async fn load_state(write: PgPool) -> Result<AgentSecretRevealState, String>
         mismatch,
         limiter: agent_reveal_limiter(),
         credential: false,
+        post: None,
     })
 }
 
@@ -638,7 +649,46 @@ pub(crate) async fn reveal_with(
     let Some(value) = value else {
         deny!(RevealDenial::Unreadable);
     };
-    log("granted", granted_reason, Some(version)).await?;
+    // 소유자 확인 — 값을 열 수 있을 때만 승인을 쓰고, 승인과 접근 기록을 한 tx 로 남긴다. 실행 자격 길은 보지 않는다.
+    let work = match sel {
+        Sel::Name(_) => super::owner_ask::work_of(&st.write, agent_id, &l.id).await?,
+        Sel::Id(_) => super::owner_ask::Work::Open,
+    };
+    match work {
+        super::owner_ask::Work::Open => log("granted", granted_reason, Some(version)).await?,
+        super::owner_ask::Work::Unknown => {
+            super::owner_ask::passed_unknown();
+            log("granted", granted_reason, Some(version)).await?;
+        }
+        super::owner_ask::Work::Blocked => {
+            deny!(RevealDenial::Owner(super::owner_ask::ASKER_UNKNOWN));
+        }
+        super::owner_ask::Work::Others(asked) => {
+            let want = super::owner_ask::Want::secret(&s.id);
+            let mut tx = st.write.begin().await?;
+            if !super::owner_ask::take(&mut tx, &asked, &want).await? {
+                tx.rollback().await?;
+                drop(value);
+                let code = super::owner_ask::raise(st.post.as_ref(), &asked, &want).await?;
+                deny!(RevealDenial::Owner(code));
+            }
+            sqlx::query(LOG_SQL)
+                .bind(&s.id)
+                .bind(&s.name)
+                .bind(version)
+                .bind(agent_id)
+                .bind(operator_id)
+                .bind(&l.id)
+                .bind(&l.channel_id)
+                .bind(&l.thread_root_id)
+                .bind("granted")
+                .bind(granted_reason)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        }
+    }
     let secret = secret.expect("checked above");
     Ok(Revealed::Ok {
         secret,

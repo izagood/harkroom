@@ -442,7 +442,7 @@ pub async fn answer(
         let Some(write) = writes.pr_watch.as_ref() else {
             return Some(None);
         };
-        return Some(super::pr_watch::answer(write, me, args).await);
+        return Some(super::pr_watch::answer(write, me, args, cause).await);
     }
     if tool == "workitem.upsert" {
         return Some(super::workitem::upsert(me, args));

@@ -152,6 +152,7 @@ pub async fn revoke(
     }
     let r = async {
         let mut tx = st.write.begin().await?;
+        super::use_grant_revoke::drop_api_grant_of(&mut tx, &id, &cap, &scope).await?;
         let n = sqlx::query(
             "delete from account_grant where account_id = $1::uuid and capability = $2 and scope = $3",
         )

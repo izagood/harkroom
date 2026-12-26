@@ -548,6 +548,23 @@ describe('AgentsSettings — 만들 때 계정 풀을 고른다', () => {
     expect(createAgent.mock.calls[0]![1]).toEqual({ localOperator: { baseUrl: 'https://c.test', operatorId: 'op-mac' } });
   });
 
+  /** 기본값 화면에 하네스 칸이 없어도(설정 10판) 함께 저장된 짝이 새 에이전트에 그대로 실린다. */
+  it('기본값의 모델과 그 서비스가 새 에이전트에 짝으로 실린다', async () => {
+    setController({
+      api: { baseUrl: 'https://c.test' },
+      listAgents: vi.fn(async () => []), listPats: vi.fn(async () => []),
+      agentMemory: vi.fn(async () => ({ profile: null, entries: [] })),
+      agentDefaults: vi.fn(async () => ({ harness: 'codex', model: 'gpt-x', effort: 'high' })),
+      createAgent,
+    } as unknown as Controller);
+    await openCreate();
+    const { fireEvent } = await import('@testing-library/react');
+    fireEvent.change(await screen.findByLabelText('에이전트 이름'), { target: { value: 'beta' } });
+    screen.getByRole('button', { name: '에이전트 만들기' }).click();
+    await waitFor(() => expect(createAgent).toHaveBeenCalled());
+    expect(createAgent.mock.calls[0]![0]).toMatchObject({ handle: 'beta', harness: 'codex', model: 'gpt-x', effort: 'high' });
+  });
+
   it('풀 배정만 실패하면 생성 실패라고 말하지 않는다', async () => {
     // 만들어진 것은 만들어진 것이다 — "만들지 못했다"로 적으면 사람은 다시 만들고, 같은
     // 핸들이 둘이 된다. (앞 판본은 여기서 PAT 상자도 봤다 — 생성이 PAT 를 찍던 시절이고,

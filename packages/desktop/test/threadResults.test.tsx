@@ -179,7 +179,7 @@ describe('<ThreadResults>', () => {
   });
 });
 
-describe('<LaneViewSwitch withResults>', () => {
+describe('<LaneViewSwitch>', () => {
   beforeEach(() => {
     usePrefsStore.getState().setLocale('ko');
     useAppStore.getState().reset();
@@ -189,15 +189,7 @@ describe('<LaneViewSwitch withResults>', () => {
   });
   afterEach(() => { cleanup(); });
 
-  it('셋째 칸이 서고 화살표가 셋을 돈다', () => {
-    render(<LaneViewSwitch withResults />);
-    const sw = screen.getByTestId('lane-view-switch');
-    fireEvent.keyDown(sw, { key: 'ArrowLeft' });
-    expect(screen.getByTestId('lane-view-results').getAttribute('aria-checked')).toBe('true');
-    fireEvent.keyDown(sw, { key: 'ArrowRight' });
-    expect(screen.getByTestId('lane-view-chat').getAttribute('aria-checked')).toBe('true');
-  });
-  it('채널 머리(셋째 칸 없음)는 results 를 「대화」로 읽는다', () => {
+  it('채널 머리에는 「결과만」 칸이 없어 results 를 「대화」로 읽는다', () => {
     setLaneView(ME, 'results');
     render(<LaneViewSwitch />);
     expect(screen.queryByTestId('lane-view-results')).toBeNull();

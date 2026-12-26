@@ -199,6 +199,26 @@ impl Produced {
     }
 }
 
+/// 증류 후보 문장. `owner_only` 면 소유자 아닌 사람에게 불린 적이 있는 스레드를 후보에서 뺀다 — 묶음 상한 앞에서 거른다.
+fn distill_sql(owner_only: bool) -> String {
+    let base = frag("bg_distill_candidates");
+    if !owner_only {
+        return base.to_owned();
+    }
+    let from = "where s.status = 'done' and";
+    assert_eq!(base.matches(from).count(), 1);
+    let others = crate::core::assign_principal::others_expr(
+        "p.account_id",
+        "p.root_id",
+        "ac.owner_account_id",
+    );
+    base.replacen(
+        from,
+        &format!("where not {others} and s.status = 'done' and"),
+        1,
+    )
+}
+
 /// TS `produceDistillJobs` — done 으로 24시간 넘게 머문 스레드를 에이전트마다 오래된 순 10개 묶어 하루 1회 넣는다. 창이 끝났으면 넣지 않는다.
 pub async fn produce_distill(
     pool: &PgPool,
@@ -206,13 +226,25 @@ pub async fn produce_distill(
     enabled: bool,
     daily_max: Option<i64>,
 ) -> Result<Produced, sqlx::Error> {
+    let owner_only = crate::core::switches::read(&crate::core::switches::OWNER_MEMORY) == "on";
+    produce_distill_with(pool, tick, enabled, daily_max, owner_only).await
+}
+
+/// [`produce_distill`] 의 본체 — `owner_only` 는 [`distill_sql`].
+pub async fn produce_distill_with(
+    pool: &PgPool,
+    tick: &Tick,
+    enabled: bool,
+    daily_max: Option<i64>,
+    owner_only: bool,
+) -> Result<Produced, sqlx::Error> {
     let mut out = Produced::default();
     if !enabled || tick.kst_hour >= BG_WINDOW_END_KST {
         return Ok(out);
     }
     let rows: Vec<(String, Vec<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select t.account_id::text, t.threads::text[] from ({}) t",
-        frag("bg_distill_candidates")
+        distill_sql(owner_only)
     )))
     .bind(&tick.done_cutoff)
     .bind(DISTILL_MAX_THREADS)

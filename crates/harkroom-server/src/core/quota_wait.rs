@@ -330,6 +330,8 @@ struct WakeRow<'a> {
     agent: &'a str,
     channel: &'a str,
     wake_at: &'a str,
+    /// 한도에 걸린 턴의 원인 글 — 그 턴을 시킨 사람을 줄에 옮겨 적는 데만 쓴다. 모르면 적지 않는다.
+    cause: Option<&'a str>,
 }
 
 impl BeforeCommit for WakeRow<'_> {
@@ -347,6 +349,7 @@ impl BeforeCommit for WakeRow<'_> {
                 .bind(self.wake_at)
                 .execute(&mut **tx)
                 .await?;
+            super::principal_shadow::stamp_wait_line(tx, line_id, self.agent, self.cause).await;
             Ok(None)
         })
     }
@@ -360,9 +363,10 @@ pub async fn schedule(
     thread: &str,
     agent: &str,
     w: Wait,
+    cause: Option<&str>,
 ) -> sqlx::Result<bool> {
     Ok(matches!(
-        schedule_line(st, channel, thread, agent, w).await?,
+        schedule_line(st, channel, thread, agent, w, cause).await?,
         Scheduled::Posted(_)
     ))
 }
@@ -375,6 +379,7 @@ pub async fn schedule_line(
     thread: &str,
     agent: &str,
     w: Wait,
+    cause: Option<&str>,
 ) -> sqlx::Result<Scheduled> {
     let pending: bool = sqlx::query_scalar(PENDING_SQL)
         .bind(agent)
@@ -382,6 +387,9 @@ pub async fn schedule_line(
         .fetch_one(&st.write)
         .await?;
     if pending {
+        // 시킨 사람 잇기 — 걸려 있는 줄이 이 턴의 일까지 잇게 되므로, 두 턴의 값이 다르거나 모르면 줄의 값을 비운다.
+        let mut conn = st.write.acquire().await?;
+        super::principal_shadow::merge_wait_line(&mut conn, agent, thread, cause).await;
         return Ok(Scheduled::AlreadyWaiting);
     }
     let now = now_ms();
@@ -413,6 +421,7 @@ pub async fn schedule_line(
         agent,
         channel,
         wake_at: &wake_at,
+        cause,
     };
     let origin = Origin {
         ui: None,

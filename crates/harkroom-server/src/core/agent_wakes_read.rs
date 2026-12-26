@@ -21,11 +21,17 @@ pub const AGENT_WAKES_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("channel", "SELECT"),
     ("channel_member", "SELECT"),
     ("agent_config", "SELECT"),
+    ("thread_title", "SELECT"),
 ];
 
+/// `{visible}` 자리에 보는 사람의 채널 가시성 술어를 끼운다. 소유자·관리자 범위는 줄을 채널로 거르지 않으므로(자기 에이전트의
+/// 예약은 다 보인다) 스레드 제목은 여기서 따로 가린다 — 볼 수 없는 채널이면 null.
 const BASE: &str = "select w.id, w.account_id, w.channel_id, w.message_id, w.wake_at, \
      coalesce(m.thread_root_id, m.id) as thread_root_id, \
-     case when m.deleted_at is null then m.body else null end as reason \
+     case when m.deleted_at is null then m.body else null end as reason, \
+     case when {visible} then (select json_build_object('agent', tt.agent_title, 'manual', tt.manual_title) from thread_title tt \
+       where tt.thread_root_id = coalesce(m.thread_root_id, m.id) \
+         and (tt.agent_title is not null or tt.manual_title is not null)) end as thread_title \
      from agent_wake w join message m on m.id = w.message_id join channel c on c.id = w.channel_id \
      where w.fired_at is null and w.canceled_at is null";
 
@@ -39,32 +45,35 @@ fn sql(s: Scope) -> &'static str {
     static ALL: OnceLock<String> = OnceLock::new();
     static OWNED: OnceLock<String> = OnceLock::new();
     static VIS: OnceLock<String> = OnceLock::new();
+    let vis = frag("channel_visible_c_p1uuid");
     let build = |extra: String| {
         rows_sql(
-            &format!("{BASE}{extra} order by w.wake_at limit 200"),
+            &format!(
+                "{}{extra} order by w.wake_at limit 200",
+                BASE.replace("{visible}", vis)
+            ),
             &["wake_at"],
         )
     };
     match s {
         Scope::All => ALL.get_or_init(|| build(String::new())),
-        Scope::Owned => OWNED.get_or_init(|| build(" and w.account_id = any($1::uuid[])".into())),
-        Scope::Visible => {
-            VIS.get_or_init(|| build(format!(" and {}", frag("channel_visible_c_p1uuid"))))
-        }
+        Scope::Owned => OWNED.get_or_init(|| build(" and w.account_id = any($2::uuid[])".into())),
+        Scope::Visible => VIS.get_or_init(|| build(format!(" and {vis}"))),
     }
 }
 
 /// 행 → TS `AgentWakeView`(키 순서 그대로). serde_json 은 키를 정렬하므로 손으로 잇는다.
 fn view(r: &Value) -> String {
     format!(
-        "{{\"id\":{},\"agentAccountId\":{},\"channelId\":{},\"threadRootId\":{},\"messageId\":{},\"wakeAt\":{},\"reason\":{}}}",
+        "{{\"id\":{},\"agentAccountId\":{},\"channelId\":{},\"threadRootId\":{},\"messageId\":{},\"wakeAt\":{},\"reason\":{},\"threadTitle\":{}}}",
         r["id"],
         r["account_id"],
         r["channel_id"],
         r["thread_root_id"],
         r["message_id"],
         r["wake_at"],
-        r["reason"]
+        r["reason"],
+        r["thread_title"]
     )
 }
 
@@ -77,6 +86,7 @@ pub async fn agent_wakes(
     let run = async {
         let text: String = if me.is_admin {
             sqlx::query_scalar(sql(Scope::All))
+                .bind(&me.id)
                 .fetch_one(&*pool)
                 .await?
         } else if visible_only {
@@ -90,6 +100,7 @@ pub async fn agent_wakes(
                 return Ok(None);
             }
             sqlx::query_scalar(sql(Scope::Owned))
+                .bind(&me.id)
                 .bind(ids)
                 .fetch_one(&*pool)
                 .await?
@@ -228,11 +239,12 @@ mod tests {
     fn view_keys_in_ts_order() {
         let v = view(&json!({
             "id": "i", "account_id": "a", "channel_id": "c", "thread_root_id": "t",
-            "message_id": "m", "wake_at": "2026-01-01T00:00:00.000Z", "reason": null
+            "message_id": "m", "wake_at": "2026-01-01T00:00:00.000Z", "reason": null,
+            "thread_title": { "agent": "t", "manual": null }
         }));
         assert_eq!(
             v,
-            r#"{"id":"i","agentAccountId":"a","channelId":"c","threadRootId":"t","messageId":"m","wakeAt":"2026-01-01T00:00:00.000Z","reason":null}"#
+            r#"{"id":"i","agentAccountId":"a","channelId":"c","threadRootId":"t","messageId":"m","wakeAt":"2026-01-01T00:00:00.000Z","reason":null,"threadTitle":{"agent":"t","manual":null}}"#
         );
     }
 

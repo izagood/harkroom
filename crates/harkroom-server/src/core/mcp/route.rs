@@ -94,6 +94,7 @@ pub async fn handle(
         .cloned()
         .unwrap_or_default();
     let has_operator = auth.operator.is_some();
+    let operator_id = auth.operator.as_ref().map(|o| o.id.clone());
     let me = match auth.account {
         Some(a) if a.kind == "agent" => a,
         Some(_) => return json(StatusCode::FORBIDDEN, AGENT_ONLY),
@@ -136,6 +137,7 @@ pub async fn handle(
     let round_cause_header = round_job.as_ref().map(|j| format!("bg:{j}"));
     let tools = |tool: &'static str, args: serde_json::Value| -> AnswerFut {
         let bg_job = bg_job.clone();
+        let operator_id = operator_id.clone();
         let (pool, me, cause, turn, writes, command_files) = (
             pool.clone(),
             me.clone(),
@@ -145,6 +147,31 @@ pub async fn handle(
             command_files.clone(),
         );
         Box::pin(async move {
+            // 소유자 쪽 기억 지키기 — 어느 답보다 먼저 본다. 회차는 시킨 사람이 없으니 입력 스레드 읽기만 가린다.
+            if crate::core::owner_memory::on(&me.id) {
+                use crate::core::owner_memory::{refuse, refuse_round_read};
+                let refused = if bg_job.is_some() {
+                    refuse_round_read(&pool, &me.id, tool, &args).await
+                } else {
+                    refuse(&pool, &me.id, cause.as_deref(), tool).await
+                };
+                if refused.is_some() {
+                    return refused;
+                }
+            }
+            // 읽기 범위 — 남이 시킨 턴은 그 사람도 보는 곳만 읽는다. 회차는 시킨 사람이 없다.
+            if bg_job.is_none() && crate::core::principal_read::on(&me.id) {
+                use crate::core::principal_read::{before, narrowed};
+                let askers = match before(&pool, &me.id, cause.as_deref(), tool, &args).await {
+                    Ok(a) => a,
+                    Err(refused) => return Some(refused),
+                };
+                if !askers.is_empty()
+                    && let Some(r) = narrowed(&pool, &writes, &me, tool, &args, &askers).await
+                {
+                    return r;
+                }
+            }
             // 백그라운드 회차의 기억 쓰기 — 상한 예약·변경 기록을 감싼다. 다른 답보다 먼저 본다(회차 글 cause 는 uuid 라 보통 쓰기 길이 먼저 집을 수 있다). 권한이 없으면 답하지 않는다(감싸기 없이 쓰지 않는다).
             if let Some(job) = bg_job
                 .as_deref()
@@ -197,7 +224,7 @@ pub async fn handle(
                     writes.post.as_deref(),
                     &me,
                     &args,
-                    (cause.as_deref(), turn.as_deref(), has_operator),
+                    (cause.as_deref(), turn.as_deref(), operator_id.as_deref()),
                     &command_files,
                 )
                 .await;
@@ -370,9 +397,12 @@ pub async fn handle(
             {
                 return r;
             }
+            // `pr.watch` 는 원인 글을 시킨 사람 옮겨 적기에 쓴다 — 오퍼레이터를 거친 요청의 헤더만 받는다.
+            let c = cause
+                .as_deref()
+                .filter(|_| has_operator || tool != "pr.watch");
             if let Some(r) =
-                super::writes::answer(&pool, &writes, &me, tool, &args, runner, cause.as_deref())
-                    .await
+                super::writes::answer(&pool, &writes, &me, tool, &args, runner, c).await
             {
                 return r;
             }

@@ -61,6 +61,8 @@ struct Sql {
     claim_moved: String,
     end_prior: String,
     insert: String,
+    /// [`Sql::insert`] + `auth_work_id`(마이그레이션 280) — 이을 일을 정확히 알 때만 쓴다.
+    insert_with_work: String,
     end: String,
     renew: String,
     automation_run: String,
@@ -73,6 +75,15 @@ struct Sql {
     inbox_max_age_ms: i64,
     reissue_stale_ms: i64,
     max_reissues: i64,
+}
+
+/// 임대 넣기 문장(골든)에 `auth_work_id` 칸을 더한다. 값은 마지막 자리(`$12`)다.
+fn insert_with_work(golden: &str) -> String {
+    let out = golden
+        .replacen("reissue_of)", "reissue_of, auth_work_id)", 1)
+        .replacen("$11::uuid)", "$11::uuid, $12::uuid)", 1);
+    assert!(out.contains("reissue_of, auth_work_id)") && out.contains("$11::uuid, $12::uuid)"));
+    format!("with x as ({out}) select id::text from x")
 }
 
 fn sql() -> &'static Sql {
@@ -117,6 +128,7 @@ fn sql() -> &'static Sql {
                 "with x as ({}) select id::text from x",
                 frag("turn_lease_insert")
             ),
+            insert_with_work: insert_with_work(&frag("turn_lease_insert")),
             end: frag("turn_lease_end"),
             renew: format!(
                 "with x as ({}) select to_char(x.\"expiresAt\" at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') from x",
@@ -267,6 +279,11 @@ pub fn handover_ok(on: bool, stale: bool, holds_claim: bool, holds_thread_alone:
 /// (그 칸의 GRANT 가 없을 수도 있다).
 fn quota_rewake_enabled() -> bool {
     super::cred_limit::limit_report_enabled() && super::cred_limit::marks_on()
+}
+
+/// 부름당 다시 주기 한도.
+pub(crate) fn max_reissues() -> i64 {
+    sql().max_reissues
 }
 
 /// TS `sha256` — 토큰은 해시만 저장한다.
@@ -604,7 +621,26 @@ pub async fn issue_gated(
     .bind(s.ttl_ms as f64 / 1000.0)
     .fetch_one(&mut *tx)
     .await?;
-    let lease_id: String = sqlx::query_scalar(s.insert.as_str())
+    // 시킨 사람 잇기 — 새 값을 한 번 계산해, 스위치가 켜진 갈래는 임대의 값으로 쓰고 아래에서 옆 칸에 적는다. 꺼져 있으면 지금 값 그대로다.
+    let decided = super::principal_shadow::decide(
+        &mut tx,
+        agent_id,
+        cause_message_id,
+        principal_id.as_deref(),
+    )
+    .await;
+    let lease_principal = super::principal_shadow::effective(
+        &decided,
+        super::principal_shadow::Apply::for_agent(agent_id),
+        principal_id.as_deref(),
+    );
+    // 이 턴이 잇는 일(280, 적기만) — 원인 글의 깨움 행이 모두 같은 일을 가리킬 때만. 모르면 옛 문장 그대로 넣는다(칸은 빈다).
+    let work = super::wake_origin::lease_work(&mut tx, agent_id, cause_message_id).await;
+    let insert = match work {
+        Some(_) => s.insert_with_work.as_str(),
+        None => s.insert.as_str(),
+    };
+    let mut q = sqlx::query_scalar(insert)
         .bind(sha256_hex(&token))
         .bind(agent_id)
         .bind(operator_id)
@@ -614,21 +650,23 @@ pub async fn issue_gated(
         .bind(&now)
         .bind(&expires_at)
         .bind(mandate_id.as_deref())
-        .bind(principal_id.as_deref())
-        .bind(reissue.as_ref().map(|r| r.old_lease_id.as_str()))
-        .fetch_one(&mut *tx)
-        .await?;
+        .bind(lease_principal.as_deref())
+        .bind(reissue.as_ref().map(|r| r.old_lease_id.as_str()));
+    if let Some(w) = work.as_deref() {
+        q = q.bind(w);
+    }
+    let lease_id: String = q.fetch_one(&mut *tx).await?;
     // W1 — 원인 글 깨움 행에 찍힌 위임 id 가 하나뿐이면 임대로 옮긴다(찍기만, 읽는 곳은 W2). 실패해도 임대는 나간다(저장점).
     super::delegation_thread::copy_to_lease(&mut tx, &lease_id, agent_id, cause_message_id).await;
-    // 시킨 사람 잇기 그림자 — 새 값을 옆 칸에 적기만 한다(읽는 판정 없음). 실패해도 임대는 나간다(저장점).
-    let principal_shadow = super::principal_shadow::stamp_lease(
-        &mut tx,
-        &lease_id,
-        agent_id,
-        cause_message_id,
-        principal_id.as_deref(),
-    )
-    .await;
+    // 시킨 사람 잇기 — 계산한 값을 옆 칸에 적는다. 실패해도 임대는 나간다(저장점).
+    let noted = match &decided {
+        super::principal_shadow::Decided::Known(d)
+            if super::principal_shadow::stamp_lease(&mut tx, &lease_id, d).await =>
+        {
+            Some(d)
+        }
+        _ => None,
+    };
     // X3a(D10) — 이 턴의 자격 줄을 여기서 한 번 고르고 같은 tx 에서 임대에 적는다. 고르기가 실패해도 임대는 나간다(저장점).
     let pick = if super::lease_pick::lease_pick_enabled() {
         Some(Box::new(
@@ -679,13 +717,13 @@ pub async fn issue_gated(
         detail: Some(serde_json::json!({ "reissue": reissue.is_some(), "rewake": rewake })),
     });
     // 시킨 사람 잇기 그림자 측정 — 새 값이 지금 값과 달랐나. 기록만.
-    if let Some(n) = principal_shadow {
+    if let Some(d) = noted {
         super::measure::record(super::measure::principal_shadow_event(
             agent_id,
             (&channel_id, &thread_root_id),
             &lease_id,
-            n.branch,
-            n.differs,
+            d.branch,
+            d.value.as_deref() != principal_id.as_deref(),
         ));
     }
     // V10a 측정 — 이 에이전트의 살아 있는 임대 수(병렬). 커밋 뒤 요청 밖에서 읽고 적는다.

@@ -5,7 +5,7 @@ import { ApiError } from '../src/lib/api';
 import { sessionStore, type StoredSessions } from '../src/lib/session';
 import type { connectWs } from '../src/lib/ws';
 import { resetCommunityRegistry, useCommunityRegistry } from '../src/state/communities';
-import { restoreCommunitySession, startCommunitySession } from '../src/state/controller';
+import { reconnectCommunity, restoreCommunitySession, startCommunitySession } from '../src/state/controller';
 import { acc, fakeApi } from './helpers/fakeApi';
 
 /**
@@ -146,6 +146,28 @@ describe('restoreCommunitySession', () => {
     expect(accountIds()).toEqual(['acct-a', 'acct-b']);
     await waitFor(() => expect(makeApi).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(useCommunityRegistry.getState().entries[1]!.controller).not.toBeNull());
+  });
+
+  it('「다시 연결」은 다음 차례를 기다리지 않고 지금 시도한다 — 눌러도 두 번 붙지 않는다', async () => {
+    await withActive();
+    let calls = 0;
+    const makeApi = vi.fn(() => fakeApi({
+      baseUrl: 'https://b.example',
+      me: vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) throw new TypeError('Failed to fetch');
+        return acc('acct-b', 'jb');
+      }),
+    }));
+    // 한 시간 뒤에나 다시 시도한다 — 저절로 붙은 것이 아님을 가른다.
+    restoreCommunitySession({ ...base, makeApi, retryDelaysMs: [3_600_000], onCredentialRejected: vi.fn() });
+    const id = useCommunityRegistry.getState().entries[1]!.id;
+    const controller = () => useCommunityRegistry.getState().entries[1]!.controller;
+    await waitFor(() => expect(controller()).toBeNull());
+    reconnectCommunity(id);
+    reconnectCommunity(id);
+    await waitFor(() => expect(controller()).not.toBeNull());
+    expect(makeApi).toHaveBeenCalledTimes(2);
   });
 
   it('drops the entry and reports it when the server rejects the token', async () => {

@@ -549,3 +549,49 @@ fn git_credential_env_does_not_stack_on_its_own_entries() {
     assert_eq!(env[GIT_CREDENTIAL_AT_ENV], "4");
     assert_eq!(env["GIT_CONFIG_KEY_3"], "user.name");
 }
+
+#[test]
+fn a_local_lane_address_is_reached_directly() {
+    let lane = |local: bool| {
+        let mut m = BTreeMap::from([("ANTHROPIC_AUTH_TOKEN".to_owned(), "k".to_owned())]);
+        if local {
+            m.insert(LANE_LOCAL_ENV.to_owned(), "1".to_owned());
+        }
+        m
+    };
+    let run = |lane: &BTreeMap<String, String>, p: &[(&str, &str)]| {
+        let mut i = ChildEnvInput::new(ClaudeCode);
+        i.provider_env = Some(lane);
+        let env = child_env(&i, &parent(p), Path::new(HOME)).unwrap();
+        assert!(!env.contains_key(LANE_LOCAL_ENV));
+        (
+            env.get("NO_PROXY").cloned(),
+            env.get("no_proxy").cloned(),
+            env.get("HTTP_PROXY").cloned(),
+        )
+    };
+    let s = |v: &str| Some(v.to_owned());
+    let proxy = ("HTTP_PROXY", "http://p.example:1");
+    let both = "127.0.0.1,localhost";
+    let on = lane(true);
+    assert_eq!(run(&on, &[proxy]), (s(both), s(both), s(proxy.1)));
+    // 있던 값은 두 이름 모두에서 지킨다.
+    let kept = s("a.example,127.0.0.1,localhost");
+    for name in ["NO_PROXY", "no_proxy"] {
+        let r = run(&on, &[proxy, (name, "a.example")]);
+        assert_eq!((r.0, r.1), (kept.clone(), kept.clone()), "{name}");
+    }
+    let r = run(
+        &on,
+        &[
+            ("NO_PROXY", "a.example"),
+            ("no_proxy", "b.example, LOCALHOST"),
+        ],
+    );
+    assert_eq!(r.0, kept);
+    assert_eq!(r.1, s("b.example, LOCALHOST,127.0.0.1"));
+    assert_eq!(run(&on, &[("NO_PROXY", "*")]).0, s("*"));
+    // 이 기기 안 주소가 아니면 손대지 않는다.
+    let r = run(&lane(false), &[proxy, ("NO_PROXY", "a.example")]);
+    assert_eq!(r, (s("a.example"), None, s(proxy.1)));
+}

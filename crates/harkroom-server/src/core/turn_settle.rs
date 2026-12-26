@@ -50,6 +50,8 @@ struct Sql {
     as_lead_before: String,
     wakes_before: String,
     wakes_work_before: String,
+    /// 시킨 본인의 멈춤 — 그 사람이 시킨 턴이 건 예약만 닫는다([`super::cancel_requester::WAKES_COND`]).
+    wakes_requester: String,
 }
 
 /// 글 조각의 `anchor` 앞에 조건을 끼운다.
@@ -118,6 +120,11 @@ fn sql() -> &'static Sql {
                 &frag("cancel_wakes_for_turn"),
                 "\n      returning",
                 " and w.work_key in ('', $3) and w.created_at <= $4::timestamptz",
+            ),
+            wakes_requester: insert_before(
+                &frag("cancel_wakes_for_turn"),
+                "\n      returning",
+                super::cancel_requester::WAKES_COND,
             ),
         }
     })
@@ -277,7 +284,13 @@ pub(crate) async fn notify_if_settled(
         .bind(&message)
         .execute(&mut *conn)
         .await?;
-    super::wake_write::along_one(conn, &message, &lead).await?;
+    super::wake_write::along_one(
+        conn,
+        &message,
+        &lead,
+        &super::wake_origin::Stamp::unknown(super::wake_origin::WakeOrigin::DelegationDone),
+    )
+    .await?;
     // W1 — 결말로 위임자를 깨운 행에 그 위임 id 를 찍는다(찍기만).
     super::delegation_thread::stamp_wake(conn, &message, &lead, delegation).await;
     Ok(Some(lead))
@@ -372,12 +385,14 @@ pub(crate) async fn close_cause_wakes(
 
 /// 트랜잭션 안의 본체 — TS `cancelDelegationsFor` 다음 `cancelWakesForTurn`.
 /// `before` 가 있으면(F3 뒤늦은 정리) 그 시각까지 만든 위임·예약만 닫는다 — 기다리는 사이 새로 생긴 일은 산다.
+/// `only` 가 있으면(시킨 본인의 멈춤) 그 사람이 시킨 위임·예약만 닫는다. 둘을 같이 주는 길은 없다.
 async fn settle_in(
     conn: &mut sqlx::PgConnection,
     thread_root: &str,
     agent: &str,
     work: &str,
     before: Option<&str>,
+    only: Option<&str>,
 ) -> Result<Preempted, sqlx::Error> {
     let s = sql();
     let mut out = Preempted::default();
@@ -398,6 +413,10 @@ async fn settle_in(
                 .fetch_all(&mut *conn)
                 .await?
         }
+    };
+    let as_delegate = match only {
+        Some(who) => super::cancel_requester::only_theirs(conn, as_delegate, who).await?,
+        None => as_delegate,
     };
     for d in as_delegate {
         let closed = sqlx::query(s.delegate_item.as_str())
@@ -430,6 +449,10 @@ async fn settle_in(
                 .await?
         }
     };
+    let as_lead = match only {
+        Some(who) => super::cancel_requester::only_theirs(conn, as_lead, who).await?,
+        None => as_lead,
+    };
     for d in as_lead {
         close_led(conn, &d, &mut out).await?;
     }
@@ -443,6 +466,15 @@ async fn settle_in(
         ""
     };
     let wakes: Vec<(Option<Value>, String)> = match (work.is_empty(), before) {
+        _ if only.is_some() => {
+            sqlx::query_as(s.wakes_requester.as_str())
+                .bind(thread_root)
+                .bind(agent)
+                .bind(only)
+                .bind(work)
+                .fetch_all(&mut *conn)
+                .await?
+        }
         (true, None) => {
             sqlx::query_as(s.wakes.as_str())
                 .bind(thread_root)
@@ -506,7 +538,18 @@ pub async fn settle_canceled_turn(
     agent: &str,
     work: &str,
 ) -> Preempted {
-    settle_canceled_turn_before(write, thread_root, agent, work, None).await
+    settle(write, thread_root, agent, work, None, None).await
+}
+
+/// 시킨 본인(`who`)의 멈춤 뒤 정리 — 그 사람이 시킨 위임과 예약만 닫는다([`super::cancel_requester`]).
+pub async fn settle_canceled_turn_of(
+    write: &PgPool,
+    thread_root: &str,
+    agent: &str,
+    work: &str,
+    who: &str,
+) -> Preempted {
+    settle(write, thread_root, agent, work, None, Some(who)).await
 }
 
 /// [`settle_canceled_turn`] 에 기준 시각(`before`, timestamptz 글자)을 더한 꼴 — F3 `turn.cancel` 의 뒤늦은 정리가 쓴다.
@@ -518,6 +561,17 @@ pub async fn settle_canceled_turn_before(
     work: &str,
     before: Option<&str>,
 ) -> Preempted {
+    settle(write, thread_root, agent, work, before, None).await
+}
+
+async fn settle(
+    write: &PgPool,
+    thread_root: &str,
+    agent: &str,
+    work: &str,
+    before: Option<&str>,
+    only: Option<&str>,
+) -> Preempted {
     let work = if crate::core::channels::is_uuid(work) {
         work
     } else {
@@ -525,7 +579,7 @@ pub async fn settle_canceled_turn_before(
     };
     let run = async {
         let mut tx = write.begin().await?;
-        let out = settle_in(&mut tx, thread_root, agent, work, before).await?;
+        let out = settle_in(&mut tx, thread_root, agent, work, before, only).await?;
         announce(&mut tx, &out).await?;
         tx.commit().await?;
         Ok::<_, sqlx::Error>(out)
@@ -545,12 +599,19 @@ pub async fn settle_canceled_turn_before(
 
 /// 릴레이 라우트의 손잡이([`super::relay_routes::SettleCancel`])로 감싼다.
 pub fn settle_hook(write: PgPool) -> super::relay_routes::SettleCancel {
-    std::sync::Arc::new(move |thread: String, agent: String, work: String| {
-        let write = write.clone();
-        Box::pin(async move {
-            settle_canceled_turn(&write, &thread, &agent, &work).await;
-        })
-    })
+    std::sync::Arc::new(
+        move |thread: String, agent: String, work: String, only: Option<String>| {
+            let write = write.clone();
+            Box::pin(async move {
+                match only {
+                    Some(who) => {
+                        settle_canceled_turn_of(&write, &thread, &agent, &work, &who).await
+                    }
+                    None => settle_canceled_turn(&write, &thread, &agent, &work).await,
+                };
+            })
+        },
+    )
 }
 
 #[cfg(test)]

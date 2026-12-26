@@ -196,7 +196,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     expect(screen.queryByTestId('agent-mcp-error')).toBeNull();
   });
 
-  it('켜 둔 줄에 정의가 없으면 빨갛게, 「연동에서 추가 →」 는 연동의 그 줄로 간다', async () => {
+  it('켜 둔 줄에 정의가 없으면 빨갛게, 「외부 도구에서 추가 →」 는 외부 도구의 그 줄로 간다', async () => {
     fakeLocal([{ name: 'slack' }]);
     setupOps();
     const onOpenSection = vi.fn();
@@ -208,7 +208,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     expect(takeMcpFocus()).toEqual({ name: 'github' });
   });
 
-  it('인증이 사람 손을 기다리면 한 낱말 + 「연동에서 다시 인증 →」 — 이 화면에는 인증 버튼이 없다', async () => {
+  it('인증이 사람 손을 기다리면 한 낱말 + 「외부 도구에서 다시 인증 →」 — 이 화면에는 인증 버튼이 없다', async () => {
     fakeLocal([{ name: 'slack', oauth: true, auth: { state: 'rejected', at: Date.now(), agentId: 'agent-tm' } }, { name: 'github', auth: { state: 'ok' } }]);
     setupOps();
     render(<AgentScopeSection agent={agent({ assignment: HERE, mcpServers: ['slack', 'github'], credentialScope: 'personal', invokeScope: 'owner' })}
@@ -216,7 +216,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     const word = await screen.findByTestId('agent-mcp-auth-slack');
     expect(word.textContent).toBe('인증 거부됨');
     expect(word.className).toContain('text-danger');
-    expect(screen.getByTestId('agent-mcp-link-slack').textContent).toBe('연동에서 다시 인증 →');
+    expect(screen.getByTestId('agent-mcp-link-slack').textContent).toBe('외부 도구에서 다시 인증 →');
     expect(screen.queryByTestId('agent-mcp-auth-start-slack')).toBeNull();
     // 정상은 말하지 않는다.
     expect(screen.queryByTestId('agent-mcp-auth-github')).toBeNull();

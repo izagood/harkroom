@@ -274,6 +274,9 @@ async fn edit_in_tx(
                 channel_id: channel,
                 author_id: actor,
                 message_id: message,
+                stamp: &super::wake_origin::Stamp::unknown(
+                    super::wake_origin::WakeOrigin::MessageEdit,
+                ),
             },
             &calls,
             &mut notified,

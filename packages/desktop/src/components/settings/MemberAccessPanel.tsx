@@ -4,12 +4,11 @@ import { getController } from '../../state/controller';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n';
 import { errorText } from '../../lib/errorText';
-import { ConfirmDialog } from '../ConfirmDialog';
-import { RoleChip } from '../AccountRow';
-import { Switch } from './primitives';
+import { Button, Switch } from './primitives';
+import { ChoiceSeg, ConfirmBand } from './rows';
 
 /**
- * 멤버와 초대 › **한 사람의 역할·권한 칸**(designer 시안 B, 스레드 d5e5c5d4).
+ * 멤버와 그룹 › **한 사람의 역할·권한**. 사람 줄을 펼치면 그 아래에 선다(설정 10판).
  *
  * 화면은 서버 규칙을 **비추기만** 한다 — 판정은 서버(`grantRoutes.ts`)가 한다:
  *
@@ -25,16 +24,15 @@ import { Switch } from './primitives';
  */
 export const MEMBER_CAPS: readonly { cap: Capability; label: MessageKey; hint?: MessageKey }[] = [
   { cap: 'agent.create', label: 'members.cap.agentCreate', hint: 'members.cap.agentCreateHint' },
-  { cap: 'channel.create', label: 'members.cap.channelCreate' },
-  { cap: 'team.create', label: 'members.cap.teamCreate' },
+  { cap: 'channel.create', label: 'members.cap.channelCreate', hint: 'members.cap.channelCreateHint' },
+  { cap: 'team.create', label: 'members.cap.teamCreate', hint: 'members.cap.teamCreateHint' },
   { cap: 'member.invite', label: 'members.cap.invite', hint: 'members.cap.inviteHint' },
 ];
 
-const ROLE_OPTIONS: readonly { role: Exclude<Role, 'owner'>; hint: MessageKey }[] = [
-  { role: 'admin', hint: 'members.role.adminHint' },
-  { role: 'member', hint: 'members.role.memberHint' },
-  { role: 'guest', hint: 'members.role.guestHint' },
-];
+export const ROLE_NAME: Record<Role, MessageKey> = {
+  owner: 'members.role.owner', admin: 'members.role.admin', member: 'members.role.member', guest: 'members.role.guest',
+};
+const ROLE_ORDER: readonly Exclude<Role, 'owner'>[] = ['guest', 'member', 'admin'];
 
 /** 이 사람이 이 사람의 역할을 무엇으로 바꿀 수 있나 — 서버 `PUT /accounts/:id/role` 의 규칙을 그대로. */
 export function roleChoices(viewer: AccountView | null, target: AccountView): Set<Exclude<Role, 'owner'>> {
@@ -52,9 +50,7 @@ export function canEditCaps(viewer: AccountView | null, target: AccountView): bo
 
 type GrantState = { kind: 'loading' } | { kind: 'ready'; caps: Set<Capability> } | { kind: 'hidden' } | { kind: 'error' };
 
-export function MemberAccessPanel({ person, me, onBack, testId }: {
-  person: AccountView; me: AccountView | null; onBack(): void; testId: string;
-}) {
+export function MemberAccessPanel({ person, me }: { person: AccountView; me: AccountView | null }) {
   const t = useT();
   const [grants, setGrants] = useState<GrantState>({ kind: 'loading' });
   const [busy, setBusy] = useState<string | null>(null);
@@ -113,123 +109,109 @@ export function MemberAccessPanel({ person, me, onBack, testId }: {
     } finally { setBusy(null); }
   };
 
-  const roleNote = person.role === 'owner' ? null
+  const name = person.displayName || person.handle;
+  /**
+   * 고를 수 있는 역할만 칸으로 낸다 — 못 고르는 칸을 잠가 두지 않고, 왜 없는지를 옆에 적는다. 하나도 못 바꾸면
+   * 지금 역할을 글로만 적는다.
+   */
+  const options = ROLE_ORDER.filter((r) => r === person.role || choices.has(r)).map((r) => ({ value: r, label: t(ROLE_NAME[r]) }));
+  const roleNote = person.role === 'owner' ? t('members.role.ownerFixed')
     : me?.role === 'admin' && person.role === 'admin' ? t('members.role.ownerOnlyAdmin')
       : me?.role === 'admin' ? t('members.role.ownerOnlyPromote')
         : !me?.isAdmin ? t('members.role.readOnly') : null;
+  const heading = 'mb-1 text-meta font-semibold text-fg-muted';
 
   return (
-    <div data-testid={testId} className="divide-y divide-border">
-      <div className="flex items-center justify-between px-4 py-2">
-        <span className="text-meta font-medium text-fg-muted">{t('members.panel.title')}</span>
-        <button type="button" onClick={onBack} className="rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-hover">
-          {t('members.panel.back')}
-        </button>
-      </div>
-      <div className="min-w-0 px-4 py-3">
-        <div className="truncate font-medium text-fg">{person.displayName}</div>
-        <div className="truncate text-meta text-fg-subtle">@{person.handle}</div>
-      </div>
-      {error && (
-        <div className="px-4 py-2">
-          <p role="alert" className="rounded-row border border-danger-border bg-danger-surface p-2 text-meta text-danger">{error}</p>
+    <div data-testid="member-access" className="space-y-4">
+      {error && <p role="alert" className="text-meta text-danger">{error}</p>}
+      <div>
+        <h4 className={heading}>{t('members.role.title')}</h4>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5" aria-busy={busy === 'role' || undefined}>
+          {choices.size > 0 && person.role !== 'owner' ? (
+            <ChoiceSeg<Exclude<Role, 'owner'>>
+              label={t('members.role.of', { name })}
+              value={person.role}
+              options={options}
+              onChange={(role) => {
+                if (busy !== null) return;
+                // 관리자는 전역 권한을 전부 받는다 — 올리기만 한 번 더 묻는다. 내리기·멤버↔손님은 되돌리기 쉽다.
+                if (role === 'admin' && person.role !== 'admin') { setConfirmAdmin(true); return; }
+                setConfirmAdmin(false);
+                if (role !== person.role) void changeRole(role);
+              }}
+            />
+          ) : person.role && <span className="font-medium text-fg">{t(ROLE_NAME[person.role])}</span>}
+          {roleNote && <span className="break-keep text-meta text-fg-muted">{roleNote}</span>}
         </div>
-      )}
-      <fieldset className="px-4 py-3" disabled={busy !== null}>
-        <legend className="float-left mb-1 w-full font-medium text-fg">{t('members.role.title')}</legend>
-        {person.role === 'owner' ? (
-          <div className="clear-left flex items-center gap-2">
-            <RoleChip role="owner" />
-            <span className="text-meta text-fg-subtle">{t('members.role.ownerFixed')}</span>
-          </div>
-        ) : (
-          <div className="clear-left flex flex-col gap-1">
-            {ROLE_OPTIONS.map(({ role, hint }) => {
-              const enabled = choices.has(role);
-              return (
-                <label key={role} className={`flex items-start gap-2 py-0.5 ${enabled ? 'cursor-pointer' : 'opacity-50'}`}>
-                  <input
-                    type="radio"
-                    name={`role-${testId}`}
-                    data-testid={`${testId}-role-${role}`}
-                    className="mt-1 accent-[var(--color-accent)]"
-                    checked={person.role === role}
-                    disabled={!enabled}
-                    onChange={() => {
-                      if (role === person.role) return;
-                      // admin 은 전역 권한을 전부 받는다 — 승격만 한 번 더 묻는다. 내리기·member↔guest 는 되돌리기 쉽다.
-                      if (role === 'admin') setConfirmAdmin(true);
-                      else void changeRole(role);
-                    }}
-                  />
-                  <span className="min-w-0">
-                    <span className="block font-medium text-fg">{role}</span>
-                    <span className="block text-meta text-fg-subtle">{t(hint)}</span>
-                  </span>
-                </label>
-              );
-            })}
-            {roleNote && <p className="mt-1 text-meta text-fg-subtle">{roleNote}</p>}
+        {confirmAdmin && (
+          <div className="mt-2 rounded-card border border-border-strong">
+            <ConfirmBand
+              testId="member-promote"
+              label={t('members.promote.title', { name })}
+              actions={(
+                <>
+                  <Button disabled={busy === 'role'} onClick={() => { setConfirmAdmin(false); setError(null); }}>{t('members.promote.cancel')}</Button>
+                  <Button variant="solid" disabled={busy === 'role'} onClick={() => void changeRole('admin')}>{t('members.promote.confirm')}</Button>
+                </>
+              )}
+            >
+              <b>{t('members.promote.title', { name })}</b> {t('members.promote.body')} {t('members.promote.memberInstead')}
+            </ConfirmBand>
           </div>
         )}
-      </fieldset>
-      <div className="px-4 py-3" data-testid={`${testId}-caps`}>
-        <div className="mb-1 font-medium text-fg">{t('members.cap.title')}</div>
+      </div>
+      <div data-testid="member-access-caps">
+        <h4 className={heading}>{t(me?.id === person.id ? 'members.cap.mine' : 'members.cap.title')}</h4>
         {person.role === 'owner' || person.role === 'admin' ? (
-          <p className="text-meta text-fg-subtle">{t('members.cap.allByRole', { role: person.role })}</p>
+          <p className="text-fg">{canRead ? t('members.cap.allByRole', { role: t(ROLE_NAME[person.role]) }) : t('members.cap.adminOnly')}</p>
         ) : person.role === 'guest' ? (
-          <p className="text-meta text-fg-subtle">{t('members.cap.guestNone')}</p>
+          <p className="break-keep text-fg-muted">{t(me?.isAdmin ? 'members.cap.guestNone' : me?.id === person.id ? 'members.cap.guestMe' : 'members.cap.adminOnly')}</p>
         ) : grants.kind === 'hidden' ? (
-          <p className="text-meta text-fg-subtle">{t('members.cap.adminOnly')}</p>
+          <p className="text-fg-muted">{t('members.cap.adminOnly')}</p>
         ) : grants.kind === 'error' ? (
-          <p role="alert" className="text-meta text-danger">{t('members.cap.loadFailed')}</p>
+          <p role="alert" className="text-danger">{t('members.cap.loadFailed')}</p>
         ) : grants.kind === 'loading' ? (
-          <p className="text-meta text-fg-subtle">{t('common.loading')}</p>
+          <p className="text-fg-muted">{t('common.loading')}</p>
+        ) : !capsEditable ? (
+          // 못 바꾸는 사람에게는 스위치를 잠가 두지 않고 있고 없음을 글로 적는다.
+          <>
+            <ul className="flex flex-wrap gap-x-4 gap-y-1">
+              {MEMBER_CAPS.map(({ cap, label }) => (
+                <li key={cap} data-testid={`member-has-${cap}`} data-on={grants.caps.has(cap)} className={grants.caps.has(cap) ? 'text-fg' : 'text-fg-muted'}>
+                  <span aria-hidden>{grants.caps.has(cap) ? '✓ ' : '– '}</span>{t(label)}{!grants.caps.has(cap) && ` · ${t('members.cap.none')}`}
+                </li>
+              ))}
+              <li className="text-fg"><span aria-hidden>✓ </span>{t('members.cap.operatorRegister')} · {t('members.cap.memberDefault')}</li>
+            </ul>
+            <p className="mt-1 text-meta text-fg-muted">{t('members.cap.askAdmin')}</p>
+          </>
         ) : (
-          <ul className="flex flex-col">
+          <ul className="divide-y divide-border">
             {MEMBER_CAPS.map(({ cap, label, hint }) => (
-              <li key={cap} className="flex items-center gap-3 py-1.5">
-                <span className="min-w-0 flex-1">
-                  <span className="block text-fg">{t(label)}</span>
-                  {hint && <span className="block text-meta text-fg-subtle">{t(hint)}</span>}
+              <li key={cap} className="flex items-center gap-3 py-2">
+                <span className="min-w-0 flex-1 break-keep">
+                  <span className="block font-medium text-fg">{t(label)}</span>
+                  {hint && <span className="block text-meta text-fg-muted">{t(hint)}</span>}
                 </span>
                 <Switch
-                  testId={`${testId}-cap-${cap}`}
+                  testId={`member-access-cap-${cap}`}
                   ariaLabel={t(label)}
                   checked={grants.caps.has(cap)}
-                  disabled={!capsEditable || busy !== null}
+                  disabled={busy !== null}
                   onChange={(on) => void toggleCap(cap, on)}
                 />
               </li>
             ))}
-            <li className="flex items-center gap-3 py-1.5 opacity-60">
-              <span className="min-w-0 flex-1">
-                <span className="block text-fg">{t('members.cap.operatorRegister')}</span>
-                <span className="block text-meta text-fg-subtle">{t('members.cap.memberDefault')}</span>
+            <li className="flex flex-wrap items-center gap-3 py-2">
+              <span className="min-w-0 flex-1 break-keep">
+                <span className="block font-medium text-fg">{t('members.cap.operatorRegister')}</span>
+                <span className="block text-meta text-fg-muted">{t('members.cap.operatorRegisterHint')}</span>
               </span>
-              <Switch ariaLabel={t('members.cap.operatorRegister')} checked disabled onChange={() => {}} />
+              <span className="text-meta font-medium text-fg-muted"><span aria-hidden>✓ </span>{t('members.cap.memberDefault')}</span>
             </li>
           </ul>
         )}
       </div>
-      {confirmAdmin && (
-        <ConfirmDialog
-          title={t('members.promote.title', { handle: person.handle })}
-          detailKind="note"
-          detail={(
-            <>
-              <span className="block">{t('members.promote.body')}</span>
-              <span className="mt-2 block">{t('members.promote.memberInstead')}</span>
-            </>
-          )}
-          confirmLabel={t('members.promote.confirm')}
-          cancelLabel={t('members.promote.cancel')}
-          busy={busy === 'role'}
-          error={error}
-          onConfirm={() => void changeRole('admin')}
-          onCancel={() => { setConfirmAdmin(false); setError(null); }}
-        />
-      )}
     </div>
   );
 }

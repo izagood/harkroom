@@ -3,6 +3,7 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 //! - `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 쓰기는 그 역할(`WAKE_WRITE_PRIVILEGES` + inbox 읽음 칸)로 돈다.
 use harkroom_server::core::wake_only::mark_read;
+use harkroom_server::core::wake_origin::{Stamp, WakeOrigin};
 use harkroom_server::core::wake_write::{
     WAKE_ALONE_SEQUENCES, WAKE_WRITE_PRIVILEGES, write_alone, write_now,
 };
@@ -119,10 +120,18 @@ async fn writes_alone_without_an_inbox_row() {
 
     // 1) 한 행 — inbox 줄은 생기지 않고, 번호는 앞 inbox 줄보다 크다(같은 수열. 옆 시험도 같은 수열을 써서 「바로 다음」은 못 본다).
     let mut tx = w.begin().await.unwrap();
-    let wire = write_alone(&mut tx, &agent, &reply, "mention", Some(&team), true)
-        .await
-        .unwrap()
-        .expect("agent row");
+    let wire = write_alone(
+        &mut tx,
+        &agent,
+        &reply,
+        "mention",
+        Some(&team),
+        true,
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap()
+    .expect("agent row");
     tx.commit().await.unwrap();
     assert!(wire > before, "{wire} {before}");
     type Alone = (
@@ -171,9 +180,14 @@ async fn writes_alone_without_an_inbox_row() {
     let after = inbox(&admin, &agent, &reply, "mention").await;
     assert!(after > wire);
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, std::slice::from_ref(&agent))
-        .await
-        .unwrap();
+    write_now(
+        &mut tx,
+        &reply,
+        std::slice::from_ref(&agent),
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(cols(&admin, after).await.0, Some(after));
     // 단독 행과 같이 쓴 행, 둘 다 열려 있다.
@@ -188,9 +202,17 @@ async fn writes_alone_without_an_inbox_row() {
 
     // 3) 에이전트가 아니거나 글이 없으면 쓰지 않는다.
     let mut tx = w.begin().await.unwrap();
-    let none = write_alone(&mut tx, &human, &reply, "mention", None, false)
-        .await
-        .unwrap();
+    let none = write_alone(
+        &mut tx,
+        &human,
+        &reply,
+        "mention",
+        None,
+        false,
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap();
     assert_eq!(none, None);
     let gone = write_alone(
         &mut tx,
@@ -199,6 +221,7 @@ async fn writes_alone_without_an_inbox_row() {
         "mention",
         None,
         false,
+        &Stamp::unknown(WakeOrigin::HumanReply),
     )
     .await
     .unwrap();
@@ -214,10 +237,18 @@ async fn writes_alone_without_an_inbox_row() {
 
     // 4) 되돌린 트랜잭션에서는 행이 남지 않는다(번호만 건너뛴다 — 수열은 되돌지 않는다).
     let mut tx = w.begin().await.unwrap();
-    let lost = write_alone(&mut tx, &agent, &root, "wake", None, false)
-        .await
-        .unwrap()
-        .unwrap();
+    let lost = write_alone(
+        &mut tx,
+        &agent,
+        &root,
+        "wake",
+        None,
+        false,
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     tx.rollback().await.unwrap();
     let left: i64 = sqlx::query_scalar("select count(*) from wake where wire_id = $1")
         .bind(lost)
@@ -287,17 +318,27 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
 
     // 1) 되돌린 트랜잭션에서는 깨움도 남지 않는다 — 같은 트랜잭션이다.
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, std::slice::from_ref(&agent))
-        .await
-        .unwrap();
+    write_now(
+        &mut tx,
+        &reply,
+        std::slice::from_ref(&agent),
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap();
     tx.rollback().await.unwrap();
     assert!(wakes(&admin, mine).await.is_empty());
 
     // 2) 커밋하면 그 계정 것만 한 줄 — 스레드 뿌리와 작업이 찬다. 다른 계정·사람 줄은 건드리지 않는다.
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, &[agent.clone(), human.clone()])
-        .await
-        .unwrap();
+    write_now(
+        &mut tx,
+        &reply,
+        &[agent.clone(), human.clone()],
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(
         wakes(&admin, mine).await,
@@ -327,9 +368,14 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
     // 3) 다시 불러도 한 줄이다(옮긴 inbox 줄이 없으니 더 쓸 것이 없다). 부르지 않은 계정(theirs)은 깨움이 생기지 않는다 —
     //    빠진 줄을 채우던 거울은 없다.
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, std::slice::from_ref(&agent))
-        .await
-        .unwrap();
+    write_now(
+        &mut tx,
+        &reply,
+        std::slice::from_ref(&agent),
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(wakes(&admin, mine).await.len(), 1);
     assert_eq!(wakes(&admin, mine).await[0].3, Some(work.clone()));
@@ -352,9 +398,14 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
     // 5) 실패는 부른 쪽으로 올라온다(E3-5) — 글 id 가 틀린 꼴이면 오류를 돌려주고, 자기 savepoint 만 되돌려 트랜잭션은 쓸 수 있다.
     let mut tx = w.begin().await.unwrap();
     assert!(
-        write_now(&mut tx, "not-a-uuid", std::slice::from_ref(&agent))
-            .await
-            .is_err()
+        write_now(
+            &mut tx,
+            "not-a-uuid",
+            std::slice::from_ref(&agent),
+            &Stamp::unknown(WakeOrigin::HumanReply)
+        )
+        .await
+        .is_err()
     );
     let alive: i32 = sqlx::query_scalar("select 1")
         .fetch_one(&mut *tx)
@@ -366,9 +417,14 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
     // 6) 트랜잭션 밖에서 불리면 자기 트랜잭션으로 한 묶음을 쓴다(E3-5 — 빠뜨리면 채울 거울이 없다).
     let late = inbox(&admin, &agent, &root, "wake").await;
     let mut c = w.acquire().await.unwrap();
-    write_now(&mut c, &root, std::slice::from_ref(&agent))
-        .await
-        .unwrap();
+    write_now(
+        &mut c,
+        &root,
+        std::slice::from_ref(&agent),
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap();
     let n: i64 = sqlx::query_scalar("select count(*) from wake where wire_id = $1")
         .bind(late)
         .fetch_one(&admin)

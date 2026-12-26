@@ -14,7 +14,7 @@
 //!   (판정 뒤에 이어 도는 [`super::report_ack`] 는 따로다 — 스위치가 켜지면 자기 쓰기 풀로 보고된 위임 의무를 닫는다.)
 //! - 사실은 「그 에이전트 × 그 스레드 × 임대가 선 뒤」 창으로 읽는다 — 턴마다 가르는 열쇠가 글에 없어, 같은 스레드에서 같은
 //!   에이전트의 턴이 겹치면 서로의 글을 같이 본다(근삿값). 겹쳤는지는 판정마다 적는다(`overlap`) — 오판 비율의 윗값이다.
-//! - 취소는 감사 줄(`agent.turn.canceled`)로 읽는다. 스레드가 적힌 줄은 그 스레드의 턴만 취소로 읽고, 스레드가 없는 옛 줄은
+//! - 취소는 감사 줄(`agent.turn.canceled`)로 읽는다. 시킨 본인이 멈춘 줄(`via` = `requester`)은 그 사람이 시킨 턴에만 읽는다. 스레드가 적힌 줄은 그 스레드의 턴만 취소로 읽고, 스레드가 없는 옛 줄은
 //!   채널까지만 가른다. 감사 줄이 임대 끝보다 늦게 적힐 수 있어 판정을 [`SETTLE_DELAY`] 만큼 늦춘다. 새 부름이 밀어낸 턴은 적힌 곳이 없다.
 //! - 임대가 끝내기 없이 만료되거나 다시 주기로 접힌 턴은 이 자리를 지나지 않는다(판정 없음) — 늦은 판정([`late_sweep`])이 켜져 있으면
 //!   그것이 줍고, 아니면 그렇게 남은 뿌리는 [`sweep`] 이 접는다.
@@ -156,7 +156,7 @@ macro_rules! facts_sql {
     ($end:literal, $cond:literal) => {
         concat!(
             "with l as ( \
-       select id, agent_id, channel_id, thread_root_id, cause_message_id, created_at, ",
+       select id, agent_id, channel_id, thread_root_id, cause_message_id, created_at, principal_account_id, ",
             $end,
             " from secret_turn_lease where id = $1::uuid and agent_id = $2::uuid and ",
             $cond,
@@ -178,7 +178,8 @@ macro_rules! facts_sql {
     ", exists (select 1 from mine), \
        exists (select 1 from audit_log a where a.action = 'agent.turn.canceled' and a.target = l.agent_id::text \
                  and a.at >= l.created_at and a.detail->>'channelId' = l.channel_id::text \
-                 and coalesce(a.detail->>'threadRootId', l.thread_root_id::text) = l.thread_root_id::text), \
+                 and coalesce(a.detail->>'threadRootId', l.thread_root_id::text) = l.thread_root_id::text \
+                 and (a.detail->>'via' is distinct from 'requester' or a.actor_id = l.principal_account_id)), \
        exists (select 1 from secret_turn_lease o where o.agent_id = l.agent_id and o.thread_root_id = l.thread_root_id \
                  and o.id <> l.id and o.created_at < l.ended_at and coalesce(o.ended_at, o.expires_at) > l.created_at) \
      from l"

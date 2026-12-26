@@ -114,6 +114,12 @@ pub struct MentionTarget {
     pub bg_round: Option<crate::bg_executor::BgJob>,
     /// P2a C — 서버가 이 턴에 정한 작업(턴 키 `채널/뿌리#작업` 의 작업). 꺼짐·못 정함이면 `None`(스레드 전체).
     pub work_id: Option<String>,
+    /// 이 부름을 시킨 사람(대표 줄의 `principalAccountId`). `None` 은 「모름」 — 소유자로 읽지 않는다. 아직 읽는 판정이 없다.
+    pub principal_account_id: Option<String>,
+    /// 이 스레드가 소유자 아닌 사람에게 불린 적이 있는가(`threadCalledByOthers`). `None` 은 「모름」(칸을 모르는 옛 서버 포함).
+    pub thread_called_by_others: Option<bool>,
+    /// 서버가 이 턴에 기억을 싣지 말라고 했다(`memoryWithheld`). 칸이 없으면 싣는다. 판정은 서버가 한다.
+    pub memory_withheld: bool,
 }
 
 /// 정리 회차 글의 inbox 사유.
@@ -231,6 +237,13 @@ pub fn build_mention_target(
             .then(|| bg_round_of(mention))
             .flatten(),
         work_id: None,
+        principal_account_id: entry
+            .get("principalAccountId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        thread_called_by_others: entry.get("threadCalledByOthers").and_then(Value::as_bool),
+        memory_withheld: entry.get("memoryWithheld").and_then(Value::as_bool) == Some(true),
     }
 }
 

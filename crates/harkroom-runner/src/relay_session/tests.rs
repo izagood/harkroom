@@ -507,3 +507,30 @@ fn session_info_carries_work_id_only_for_work_turns() {
     assert_eq!(with_work.len(), 1);
     assert_eq!(with_work[0]["workId"], "w1");
 }
+
+/// 멘션 턴은 띄운 글의 id 를 `causeMessageId` 로 싣는다(서버가 세션과 턴 임대를 잇는 값). 재접속 알림에도 같은 값이 남고,
+/// 없거나 빈 값이면 칸 자체가 없다.
+#[test]
+fn session_info_carries_the_cause_message_only_when_given() {
+    let (l, sent) = ledger(None);
+    let _a = l.open_session(OpenSessionInput {
+        cause_message_id: Some("m1".into()),
+        ..input()
+    });
+    let _b = l.open_session(input());
+    let _c = l.open_session(OpenSessionInput {
+        cause_message_id: Some(String::new()),
+        ..input()
+    });
+    let frames = sent.lock().unwrap().clone();
+    assert_eq!(frames[0]["session"]["causeMessageId"], "m1");
+    for f in &frames[1..3] {
+        assert!(f["session"].get("causeMessageId").is_none());
+    }
+    let announced = l.announce();
+    let with: Vec<_> = announced
+        .iter()
+        .filter_map(|s| s.get("causeMessageId"))
+        .collect();
+    assert_eq!(with, ["m1"]);
+}

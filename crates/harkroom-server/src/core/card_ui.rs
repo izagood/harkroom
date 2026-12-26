@@ -292,6 +292,14 @@ fn grant_tree(meta: &Value) -> Option<Value> {
 
 /// 서버 투영(Q1). `origin` 이 서버 층일 때만 트리를 짓고, 서버 층 검사를 지나야 돌려준다(B6).
 pub fn project_card_ui(meta: &Value, origin: Option<&str>) -> Option<Value> {
+    // 소유자 확인 카드는 앱이 소유자에게만 내용을 따로 받아 그린다 — 허락 버튼이 있는 공용 트리를 싣지 않는다.
+    if meta
+        .pointer("/permissionRequest/kind")
+        .and_then(Value::as_str)
+        .is_some_and(super::owner_ask::is_kind)
+    {
+        return None;
+    }
     let (tree, usage) = match origin? {
         ORIGIN_SERVER_CHOICE => {
             let t = if meta.get("kind").and_then(Value::as_str) == Some("askBundle") {

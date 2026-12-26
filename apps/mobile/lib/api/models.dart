@@ -12,6 +12,7 @@
 library;
 
 import 'thread_plan.dart';
+import 'thread_title.dart';
 
 /// `null` 도 아니고 문자열도 아닌 것이 올 수 있다 — JSON 은 무엇이든 담는다.
 String _str(Object? v, [String fallback = '']) => v is String ? v : fallback;
@@ -336,6 +337,7 @@ class MessageRow {
     this.status,
     this.planProgress,
     this.planProgressKnown = false,
+    this.threadTitle,
     this.ui,
     this.uiOrigin,
     this.cardUi,
@@ -410,6 +412,10 @@ class MessageRow {
   /// 키가 있고 null 이면 「계획 없음」이라 지운다(데스크톱 `keepThreadFacts` 와 같은 규칙).
   final bool planProgressKnown;
 
+  /// 스레드 제목 두 칸(루트에만, 마이그 250). 목록 행([planProgressKnown] 이 참인 행)에서 null 이면 「제목 없음」,
+  /// 그 밖의 행(실시간·쓰기 응답)에서 null 이면 「모른다」다 — 앞 값은 상태층이 지킨다.
+  final ThreadTitle? threadTitle;
+
   /// 스레드 답글인데 **채널에도 보이라고** 올린 것(#231). 채널 화면은 루트와 이것만 그린다.
   final bool alsoInChannel;
 
@@ -439,6 +445,7 @@ class MessageRow {
         status: status,
         planProgress: planProgress,
         planProgressKnown: planProgressKnown,
+        threadTitle: threadTitle,
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
@@ -468,6 +475,7 @@ class MessageRow {
         status: next,
         planProgress: planProgress,
         planProgressKnown: planProgressKnown,
+        threadTitle: threadTitle,
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
@@ -497,6 +505,37 @@ class MessageRow {
         status: status,
         planProgress: next,
         planProgressKnown: known,
+        threadTitle: threadTitle,
+        ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
+        uiState: uiState,
+        lane: lane,
+        work: work,
+      );
+
+  /// 스레드 제목을 갈아 끼운 사본(`thread.title.changed`·앞 값 지키기).
+  MessageRow withThreadTitle(ThreadTitle? next) => MessageRow(
+        id: id,
+        seq: seq,
+        channelId: channelId,
+        threadRootId: threadRootId,
+        authorId: authorId,
+        body: body,
+        kind: kind,
+        meta: meta,
+        createdAt: createdAt,
+        editedAt: editedAt,
+        reactions: reactions,
+        attachments: attachments,
+        replyCount: replyCount,
+        alsoInChannel: alsoInChannel,
+        participantIds: participantIds,
+        lastReplyAt: lastReplyAt,
+        status: status,
+        planProgress: planProgress,
+        planProgressKnown: planProgressKnown,
+        threadTitle: next,
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
@@ -548,6 +587,7 @@ class MessageRow {
       status: status,
       planProgress: planProgress,
       planProgressKnown: planProgressKnown,
+      threadTitle: threadTitle,
       ui: ui,
       uiOrigin: uiOrigin,
       cardUi: cardUi,
@@ -603,6 +643,7 @@ class MessageRow {
       status: status,
       planProgress: planProgress,
       planProgressKnown: planProgressKnown,
+      threadTitle: threadTitle,
       ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
@@ -647,6 +688,7 @@ class MessageRow {
         status: ThreadStatusMark.fromJson(j['statusReaction']),
         planProgress: PlanProgressMark.fromJson(j['planProgress']),
         planProgressKnown: j.containsKey('planProgress'),
+        threadTitle: ThreadTitle.fromJson(j['threadTitle']),
         lane: const ['human', 'work'].contains(j['lane']) ? j['lane']! as String : null,
         work: j['work'] is Map ? Map<String, Object?>.from(j['work']! as Map) : null,
         ui: j['ui'] is List ? List<Object?>.unmodifiable(j['ui']! as List) : null,
@@ -976,7 +1018,7 @@ class AgentModelOptions {
   }
 }
 
-/// 에이전트가 지금 도는 턴 하나(`GET /agent-sessions?scope=visible`, S7). 읽기 전용이라 세션 id 를 받지 않는다.
+/// 에이전트가 지금 도는 턴 하나(`GET /agent-sessions?scope=visible`, S7). 세션 id 는 **내가 시켜서 멈출 수 있는 줄**에서만 읽는다.
 ///
 /// **옛 서버**(scope 를 모르는 0.3.153 이하)는 소유자·admin 목록을 옛 모양으로 준다 — `owned` 가 없으면
 /// 그 목록은 원래 내 것만이므로 참으로 읽는다.
@@ -988,6 +1030,9 @@ class AgentActivity {
     required this.harness,
     required this.startedAt,
     required this.owned,
+    this.requested = false,
+    this.canStop = false,
+    this.sessionId,
   });
 
   final String agentAccountId;
@@ -997,6 +1042,13 @@ class AgentActivity {
   final DateTime? startedAt;
   final bool owned;
 
+  /// 남의 에이전트에게 내가 시킨 턴인가. 옛 서버는 싣지 않는다(거짓).
+  final bool requested;
+
+  /// 지금 내가 이 턴만 따로 멈출 수 있는가 — 서버 판정. 누를 때 서버가 다시 본다.
+  final bool canStop;
+  final String? sessionId;
+
   static AgentActivity fromJson(Map<String, Object?> j) => AgentActivity(
         agentAccountId: _str(j['agentAccountId']),
         channelId: _str(j['channelId']),
@@ -1004,6 +1056,9 @@ class AgentActivity {
         harness: _str(j['harness']),
         startedAt: j['startedAt'] is String ? DateTime.tryParse(j['startedAt'] as String) : null,
         owned: j['owned'] is bool ? j['owned'] as bool : true,
+        requested: j['requested'] == true,
+        canStop: j['canStop'] == true,
+        sessionId: j['canStop'] == true && j['sessionId'] is String ? j['sessionId'] as String : null,
       );
 }
 

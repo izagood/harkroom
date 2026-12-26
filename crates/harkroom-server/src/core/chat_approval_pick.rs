@@ -151,7 +151,8 @@ type CandidateRow = (
     Option<Value>,
 );
 
-/// TS `CANDIDATE_SQL` 뒤에 조건을 붙인다(정적 문자열 — sqlx `SqlSafeStr`).
+/// TS `CANDIDATE_SQL` 뒤에 조건을 붙인다(정적 문자열 — sqlx `SqlSafeStr`). 소유자 확인 카드(`owner_ask`)는 후보가 아니다 —
+/// 내용을 보고 카드에서만 정한다.
 macro_rules! candidate_sql {
     ($tail:literal) => {
         concat!("select p.card_message_id::text, p.id::text, p.agent_id::text, a.handle, \
@@ -159,7 +160,7 @@ macro_rules! candidate_sql {
        p.denial_id::text, c.owner_account_id::text, m.seq, floor(extract(epoch from m.created_at) * 1000)::bigint, \
        m.meta->'permissionRequest'->'once' \
   from permission_request p \
-  join message m on m.id = p.card_message_id and m.deleted_at is null \
+  join message m on m.id = p.card_message_id and m.deleted_at is null and p.kind not in ('secret', 'api') \
   join account a on a.id = p.agent_id \
   left join agent_config c on c.account_id = p.agent_id \
   left join channel ch on ch.id = p.channel_id ", $tail)
@@ -243,7 +244,8 @@ async fn with_deciders(
 pub async fn owns_pending_request(conn: &mut PgConnection, actor: &str) -> sqlx::Result<bool> {
     let r: Option<i32> = sqlx::query_scalar(
         "select 1 from permission_request p join agent_config c on c.account_id = p.agent_id \
-          where c.owner_account_id = $1::uuid and p.status = 'pending' and p.expires_at > now() limit 1",
+          where c.owner_account_id = $1::uuid and p.status = 'pending' and p.expires_at > now() \
+            and p.kind not in ('secret', 'api') limit 1",
     )
     .bind(actor)
     .fetch_optional(conn)
