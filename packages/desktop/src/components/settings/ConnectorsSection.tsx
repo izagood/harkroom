@@ -174,7 +174,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
                 <div className="min-w-0 flex-[1_1_260px] [overflow-wrap:anywhere]">
                   <div className="flex flex-wrap items-center gap-x-2 font-medium text-fg">
                     <span>{c.name}</span>
-                    {!mine && <Tag>{accounts[c.ownerAccountId] ? t('connectors.madeBy', { name: accounts[c.ownerAccountId]!.displayName || accounts[c.ownerAccountId]!.handle }) : t('connectors.madeByOther')}</Tag>}
+                    {!mine && <Tag wrap>{accounts[c.ownerAccountId] ? t('connectors.madeBy', { name: accounts[c.ownerAccountId]!.displayName || accounts[c.ownerAccountId]!.handle }) : t('connectors.madeByOther')}</Tag>}
                   </div>
                   <div className="text-meta text-fg-muted">
                     {hostOf(c.baseUrl)}

@@ -65,6 +65,7 @@ import { TeamDetail } from './TeamDetail';
 import { AVATAR_ACCEPT, AVATAR_FORMATS } from '../../lib/avatar';
 import { Identity } from '../Identity';
 import { Button, SettingsColumns, SettingsWrap } from './primitives';
+import { EFFORT_LABEL } from './AgentDefaultsSettings';
 import { HelpMark } from './HelpMark';
 import { AvatarAdjustTrigger, AvatarCropHost, AvatarStatus, useAvatarEdit, type AvatarEditInput } from './avatarEdit';
 import { useAgentPool } from './useAgentPool';
@@ -2493,7 +2494,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                         onChange={(e) => setDraft({ ...draft, effort: e.target.value })}
                       >
                         <option value="">{t('agents.run.harnessDefault')}</option>
-                        {EFFORTS.map((e) => <option key={e} value={e}>{e}</option>)}
+                        {EFFORTS.map((e) => <option key={e} value={e}>{t(EFFORT_LABEL[e])}</option>)}
                       </select>
                     </label>
                   </div>

@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import type { AutomationRunView, AutomationView } from '@harkroom/shared';
+import { ApiError } from '../src/lib/api';
 import { setController, type Controller } from '../src/state/controller';
 import { AutomationsSettings } from '../src/components/settings/AutomationsSettings';
 import { useActiveStore as useAppStore } from '../src/state/communities';
@@ -295,6 +296,19 @@ describe('설정 › 자동화 — 승인을 기다리는 제안', () => {
     expect(api.approveAutomation).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: translator('ko')('automations.proposal.approve') }));
     await waitFor(() => expect(api.approveAutomation).toHaveBeenCalledWith('p1'));
+  });
+
+  it('실패는 누른 줄 안에 선다 — 목록 맨 위면 긴 목록에서 화면 밖이다', async () => {
+    const api = setup();
+    api.approveAutomation.mockRejectedValueOnce(new Error('승인하지 못한 까닭'));
+    fireEvent.click(await screen.findByRole('button', { name: translator('ko')('automations.proposal.approve') }));
+    const note = await screen.findByRole('alert');
+    expect(note.textContent).toBe('승인하지 못한 까닭');
+    expect(screen.getByTestId('automation-row').contains(note)).toBe(true);
+    // 서버가 코드만 주면 코드를 그대로 보이지 않는다.
+    api.approveAutomation.mockRejectedValueOnce(new ApiError(403, 'some_code', 'some_code'));
+    fireEvent.click(screen.getByRole('button', { name: translator('ko')('automations.proposal.approve') }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(translator('ko')('automations.proposal.approveFailed')));
   });
 
   it('삭제는 확인을 누른 뒤에만 나간다', async () => {

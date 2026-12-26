@@ -2101,7 +2101,7 @@ describe('투영 — 네 사정이 두 언어 모두 뭉개지지 않는다', ()
     useActiveStore.getState().set({ projectionStatusError: 'boom' });
     speak('en');
     render(<ProjectionBanner />);
-    expect(screen.getByTestId('strip-projection-unreadable').textContent).toContain('could not be read');
+    expect(screen.getByTestId('strip-projection-unreadable').textContent).toContain('could not be checked');
     cleanup();
 
     speak('ko');
