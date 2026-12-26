@@ -16,6 +16,8 @@ type Hook = Box<dyn Fn() + Send + Sync>;
 struct Server {
     urls: Mutex<Vec<String>>,
     combo: bool,
+    /// 자격 답에 싣는 「중계로만」의 시킨 사람.
+    ask: Option<Value>,
     on_value: OnceLock<Hook>,
 }
 
@@ -34,7 +36,8 @@ impl Transport for Server {
                 f();
             }
         };
-        let body = if url.ends_with(crate::turn_secrets::REVEAL_PATH) {
+        let credential = url.ends_with(crate::turn_secrets::COMBO_CREDENTIAL_PATH);
+        let mut body = if url.ends_with(crate::turn_secrets::REVEAL_PATH) {
             hook();
             let v: Value = serde_json::from_slice(&body.unwrap_or_default()).unwrap();
             match v["name"].as_str().unwrap() {
@@ -57,6 +60,9 @@ impl Transport for Server {
         } else {
             json!({"kind":"none"})
         };
+        if let (true, Some(who)) = (credential, &self.ask) {
+            body["relay"] = json!({ "who": who });
+        }
         Ok(crate::forward::HttpReply {
             status: 200,
             content_type: "application/json".into(),
@@ -300,4 +306,121 @@ fn a_lease_that_ends_while_the_server_answers_leaves_no_key() {
         assert!(!dir.join("L1").exists());
         relay.shutdown();
     }
+}
+
+/// 서버가 청할 때만 도는 상태 — 띄운 횟수를 센다.
+fn on_ask(fail: bool) -> (RelayMode, Arc<std::sync::atomic::AtomicUsize>) {
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = Arc::clone(&n);
+    let start = move || {
+        c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if fail {
+            return Err(std::io::Error::from(std::io::ErrorKind::AddrInUse));
+        }
+        ModelRelay::start()
+    };
+    (
+        RelayMode::Asked(crate::model_relay::OnAsk::new(Box::new(start))),
+        n,
+    )
+}
+
+fn started(n: &std::sync::atomic::AtomicUsize) -> usize {
+    n.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn a_turn_the_server_did_not_ask_for_is_the_same_as_off() {
+    for combo in [false, true] {
+        let server = Arc::new(Server {
+            combo,
+            ..Default::default()
+        });
+        let (mode, n) = on_ask(false);
+        let (h, dir) = handler(if combo { "plain-c" } else { "plain" }, &server, mode);
+        let (s, v) = mount(&h);
+        assert_eq!(s, 200);
+        let base = v["lane"]["baseUrl"].as_str().unwrap();
+        assert!(!base.contains("127.0.0.1"), "{base}");
+        let path = PathBuf::from(v["lane"]["path"].as_str().unwrap());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), REAL);
+        let r = secret_mount(&h, "lane-key");
+        assert!(r["path"].is_string(), "{r}");
+        assert_eq!(started(&n), 0, "포트를 열지 않는다");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_turn_the_server_asked_for_only_gets_a_temporary_key() {
+    for combo in [false, true] {
+        for who in [json!("person-b"), Value::Null] {
+            let server = Arc::new(Server {
+                combo,
+                ask: Some(who.clone()),
+                ..Default::default()
+            });
+            let (mode, n) = on_ask(false);
+            let tag = format!("ask-{combo}-{}", who.is_null());
+            let (h, dir) = handler(&tag, &server, mode);
+            let (s, v) = mount(&h);
+            assert_eq!((s, started(&n)), (200, 1));
+            let base = v["lane"]["baseUrl"].as_str().unwrap();
+            assert!(base.starts_with("http://127.0.0.1:"), "{base}");
+            let path = PathBuf::from(v["lane"]["path"].as_str().unwrap());
+            let key = std::fs::read_to_string(&path).unwrap();
+            assert!(key.starts_with(crate::model_relay::KEY_PREFIX));
+            let name = if combo { "combo-key" } else { "lane-key" };
+            assert_eq!(secret_mount(&h, name)["error"]["code"], "lane_secret");
+            let RelayMode::On(relay) = h.relay.for_lease(Some("L1")) else {
+                panic!("청한 임대는 켜져 있다");
+            };
+            assert!(h.relay.for_lease(Some("L2")).is_off());
+            assert_eq!(probe(relay.port(), &key), "HTTP/1.1 404");
+            h.on_notice("r1", "a1", json!({"type":"secret.leaseEnded","cause":"c1"}));
+            assert_eq!(probe(relay.port(), &key), "HTTP/1.1 401");
+            assert!(h.relay.for_lease(Some("L1")).is_off());
+            relay.shutdown();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+#[test]
+fn an_asked_turn_closes_when_the_relay_cannot_start() {
+    for combo in [false, true] {
+        let server = Arc::new(Server {
+            combo,
+            ask: Some(Value::Null),
+            ..Default::default()
+        });
+        let (mode, _) = on_ask(true);
+        let tag = if combo { "ask-fail-c" } else { "ask-fail" };
+        let (h, dir) = handler(tag, &server, mode);
+        let (s, v) = mount(&h);
+        assert_eq!((s, &v["error"]["code"]), (502, &json!("relay_unavailable")));
+        assert!(!dir.join("L1").exists(), "아무것도 쓰지 않는다");
+        assert_eq!(secret_mount(&h, "lane-key")["error"]["code"], "lane_secret");
+    }
+}
+
+#[test]
+fn an_asked_lease_that_ends_meanwhile_leaves_nothing() {
+    let server = Arc::new(Server {
+        combo: true,
+        ask: Some(Value::Null),
+        ..Default::default()
+    });
+    let (mode, _) = on_ask(false);
+    let (h, dir) = handler("ask-race", &server, mode);
+    let weak = Arc::downgrade(&h);
+    let _ = server.on_value.set(Box::new(move || {
+        if let Some(h) = weak.upgrade() {
+            h.on_notice("r1", "a1", json!({"type":"secret.leaseEnded","cause":"c1"}));
+        }
+    }));
+    let (s, v) = mount(&h);
+    assert_eq!((s, &v["error"]["code"]), (502, &json!("lease_invalid")));
+    assert!(h.relay.for_lease(Some("L1")).is_off());
+    assert!(!dir.join("L1").exists());
 }

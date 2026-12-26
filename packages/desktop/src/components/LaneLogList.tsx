@@ -7,6 +7,7 @@ import { firstLine } from '../lib/agentExchange';
 import type { Slot } from '../lib/progressGroup';
 import { dayDividerLabel, localDayKey, stampLabel, timeLabel } from '../lib/day';
 import { useT, useLocale } from '../i18n/useT';
+import { Identity } from './Identity';
 import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
 import type { SectionId } from './settings/sections';
@@ -88,11 +89,16 @@ export function localHourKey(iso: string): string {
  * 첫 줄)이고, 줄을 누르면 그 자리에서 본문이 열린다(두 번째 펼침). 스크롤 자리는 바뀌지 않는다.
  * 진행 묶음은 첫 줄 하나로 선다.
  */
-export function LaneLogList({ items, inThread, viewAll = false, onOpenProfile, onOpenSettings }: {
+export function LaneLogList({ items, inThread, viewAll = false, look = 'thread', onOpenProfile, onOpenSettings }: {
   items: Slot[];
   inThread?: boolean;
   /** 머리 「전체」 보기 — 시간 묶음도 펼치고 「N줄 더」도 걷는다(접힌 줄을 모두 펼친다는 약속, designer #2959 1). */
   viewAll?: boolean;
+  /**
+   * 줄의 모양(대화 쪽 시안 11판). `thread` 스레드 안(시각 · 종류 · 누가 → 누구 · 첫 줄),
+   * `posts` 채널에 선 작업 글(얼굴 · 누가 · 첫 줄 · 시각), `record` 글 아래의 작업 기록(종류 · 누가 · 첫 줄 · 시각).
+   */
+  look?: 'thread' | 'posts' | 'record';
   onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
 }) {
@@ -135,6 +141,7 @@ export function LaneLogList({ items, inThread, viewAll = false, onOpenProfile, o
     const kind = laneRowKind(m);
     const to = readDelegationMeta(m.meta)?.to ?? [];
     const open = openIds.has(m.id);
+    const isSystem = kind === 'system' || kind === 'merge';
     const slot = items[i]!;
     // 줄 시각은 늘 hh:mm — 날이 바뀌는 자리에는 **날짜 구분 줄 하나**를 세운다. 날짜를 줄 시각에
     // 붙이면 subgrid 라서 그 한 줄 폭이 시각 칸 전체를 넓혀 모든 줄이 밀린다(designer #2953 2).
@@ -151,23 +158,49 @@ export function LaneLogList({ items, inThread, viewAll = false, onOpenProfile, o
         </li>
       )}
       <li className="col-span-full grid grid-cols-subgrid" data-testid="lane-log-row" data-kind={kind} data-highlighted={highlightedRow === m.id || undefined}>
-        <button
-          aria-expanded={open}
-          title={stampLabel(m.createdAt, locale)}
-          className={`col-span-full grid min-w-0 grid-cols-subgrid items-center gap-1.5 px-2 py-0.5 text-left text-meta hover:bg-surface-hover ${tone}`}
-          onClick={() => toggle(setOpenIds, m.id)}
-        >
-          <span data-testid="lane-log-stamp" className="shrink-0 tabular-nums text-fg-subtle">{timeLabel(m.createdAt, locale)}</span>
-          <span data-testid="lane-log-kind" className={`justify-self-start truncate rounded px-1 ${KIND_TONE[kind]}`}>{t(KIND_KEY[kind])}</span>
-          <span className="truncate text-fg-muted">
-            {/* 시스템 줄(머지 포함)의 authorId 는 말한 사람이 아니라 **그 줄을 일으킨 계정**이다 — 그 이름을 적으면
-                그 계정이 머지를 말한 것처럼 읽힌다(designer #2954 n2, 시안 「02:11 머지 시스템 #2810 머지됨」). */}
-            {kind === 'system' || kind === 'merge'
-              ? t('speech.lane.systemAuthor')
-              : <>{accounts[m.authorId]?.handle ?? '…'}{to.length > 0 ? ` → ${to.join('·')}` : ''}</>}
-          </span>
-          <span className="min-w-0 truncate text-fg-subtle">{firstLine(displayBody(m, names, groups, teams))}</span>
-        </button>
+        {look === 'thread' ? (
+          <button
+            aria-expanded={open}
+            title={stampLabel(m.createdAt, locale)}
+            className={`col-span-full grid min-w-0 grid-cols-subgrid items-center gap-1.5 px-2 py-0.5 text-left text-meta hover:bg-surface-hover ${tone}`}
+            onClick={() => toggle(setOpenIds, m.id)}
+          >
+            <span data-testid="lane-log-stamp" className="shrink-0 tabular-nums text-fg-subtle">{timeLabel(m.createdAt, locale)}</span>
+            <span data-testid="lane-log-kind" className={`justify-self-start truncate rounded px-1 ${KIND_TONE[kind]}`}>{t(KIND_KEY[kind])}</span>
+            <span className="truncate text-fg-muted">
+              {/* 시스템 줄(머지 포함)의 authorId 는 말한 사람이 아니라 **그 줄을 일으킨 계정**이다 — 그 이름을 적으면
+                  그 계정이 머지를 말한 것처럼 읽힌다(designer #2954 n2, 시안 「02:11 머지 시스템 #2810 머지됨」). */}
+              {kind === 'system' || kind === 'merge'
+                ? t('speech.lane.systemAuthor')
+                : <>{accounts[m.authorId]?.handle ?? '…'}{to.length > 0 ? ` → ${to.join('·')}` : ''}</>}
+            </span>
+            <span className="min-w-0 truncate text-fg-subtle">{firstLine(displayBody(m, names, groups, teams))}</span>
+          </button>
+        ) : (
+          <button
+            aria-expanded={open}
+            title={stampLabel(m.createdAt, locale)}
+            className={`col-span-full grid min-w-0 grid-cols-subgrid items-center gap-2 rounded-row px-1.5 py-1 text-left text-sub text-fg-muted hover:bg-surface-hover ${tone}`}
+            onClick={() => toggle(setOpenIds, m.id)}
+          >
+            {look === 'posts' ? (
+              <span className="flex items-center gap-2">
+                <span aria-hidden="true" className="w-2.5">{open ? '⌄' : '›'}</span>
+                {isSystem
+                  ? <span aria-hidden="true" className="h-5 w-5" />
+                  : <Identity account={accounts[m.authorId]} className="h-5 w-5" variant="avatar" />}
+              </span>
+            ) : (
+              <span data-testid="lane-log-kind" className="min-w-11 rounded-row border border-border-strong px-1 text-center text-meta">{t(KIND_KEY[kind])}</span>
+            )}
+            {/* 이름과 첫 줄은 한 칸이다 — 이름 칸을 따로 두면 긴 이름 하나가 모든 줄의 글 자리를 먹는다. */}
+            <span className="min-w-0 truncate">
+              <b className="font-semibold text-fg">{isSystem ? t('speech.lane.systemAuthor') : accounts[m.authorId]?.handle ?? '…'}</b>
+              {!isSystem && to.length > 0 ? ` → ${to.join(' · ')}` : ''} {firstLine(displayBody(m, names, groups, teams))}
+            </span>
+            <span data-testid="lane-log-stamp" className="tabular-nums text-meta">{timeLabel(m.createdAt, locale)}</span>
+          </button>
+        )}
         {open && (
           <div className="col-span-full min-w-0">
             {slot.kind === 'progress'
@@ -201,7 +234,9 @@ export function LaneLogList({ items, inThread, viewAll = false, onOpenProfile, o
   return (
     // 칸은 목록 전체가 한 grid 이고 줄·버튼은 subgrid 다 — 줄마다 grid 를 두면 날짜가 붙은 줄만
     // 칸이 넓어져 종류 칩·누가 칸이 줄마다 어긋난다(시각 · 종류 · 누가 → 누구 · 첫 줄).
-    <ul data-testid="lane-log-list" className="ml-4 mr-4 grid grid-cols-[max-content_max-content_minmax(0,max-content)_minmax(0,1fr)] border-l-2 border-border-agent">
+    <ul data-testid="lane-log-list" className={look === 'thread'
+      ? 'ml-4 mr-4 grid grid-cols-[max-content_max-content_minmax(0,max-content)_minmax(0,1fr)] border-l-2 border-border-agent'
+      : 'grid grid-cols-[max-content_minmax(0,1fr)_max-content] border-l-2 border-border-strong pl-1.5'}>
       {hours === null
         ? rows.map((_, i) => renderRow(i, 0))
         : hours.map((h, hi) => {

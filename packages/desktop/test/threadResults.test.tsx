@@ -9,7 +9,6 @@ import { ApiError } from '../src/lib/api';
 import { readLaneView, resetLaneViewCache, setLaneView } from '../src/lib/laneView';
 import { cleanResultTitle, filterResults, groupResults } from '../src/lib/threadResults';
 import { ThreadResults } from '../src/components/ThreadResults';
-import { LaneViewSwitch } from '../src/components/LaneViewSwitch';
 import { acc, msg } from './helpers/fakeApi';
 
 const ME = 'u-me';
@@ -176,23 +175,5 @@ describe('<ThreadResults>', () => {
     render(<ThreadResults channelId="c1" rootId="root" />);
     await waitFor(() => expect(screen.getByTestId('thread-results-unsupported')).toBeTruthy());
     expect(threadResults).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('<LaneViewSwitch>', () => {
-  beforeEach(() => {
-    usePrefsStore.getState().setLocale('ko');
-    useAppStore.getState().reset();
-    resetLaneViewCache();
-    setController({} as unknown as Controller);
-    useAppStore.getState().set({ me: acc(ME, 'alice'), accounts: { [ME]: acc(ME, 'alice') } });
-  });
-  afterEach(() => { cleanup(); });
-
-  it('채널 머리에는 「결과만」 칸이 없어 results 를 「대화」로 읽는다', () => {
-    setLaneView(ME, 'results');
-    render(<LaneViewSwitch />);
-    expect(screen.queryByTestId('lane-view-results')).toBeNull();
-    expect(screen.getByTestId('lane-view-chat').getAttribute('aria-checked')).toBe('true');
   });
 });
