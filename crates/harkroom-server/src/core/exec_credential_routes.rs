@@ -162,7 +162,11 @@ pub async fn allow_add(
 ) -> Response {
     let res = xc::allow_add_harness(&st.write, &me, &auth, &agent_id, &credential_id).await;
     // H1(D3) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 집합에 넣고 비밀 부여를 정지했다. 하네스 집합 쓰기(X5b)와 같은 감사.
-    if let Ok(Some(h)) = &res {
+    if let Ok(xc::Added {
+        new_harness: Some(h),
+        ..
+    }) = &res
+    {
         let detail = json!({ "credentialId": credential_id, "added": [h] });
         audit(&st, &parts, &me, "agent.harnesses.auto", &agent_id, detail).await;
         let detail = json!({ "reason": super::agent_harness::SUSPEND_REASON,
@@ -177,9 +181,15 @@ pub async fn allow_add(
         )
         .await;
     }
-    let res = res.map(|_| ());
-    let action = "exec.credential.allow_added";
-    allow_done(&st, &parts, &me, action, &agent_id, &credential_id, res).await
+    match res {
+        Ok(added) => {
+            let detail = json!({ "credentialId": credential_id, "keyGranted": added.key_granted });
+            let action = "exec.credential.allow_added";
+            audit(&st, &parts, &me, action, &agent_id, detail).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => fail(e),
+    }
 }
 
 pub async fn allow_remove(
@@ -189,9 +199,10 @@ pub async fn allow_remove(
     parts: Parts,
 ) -> Response {
     // 「키 넣기」 줄이 어느 목록에도 안 남으면 그 키(비밀)까지 같은 tx 로 지워진다 — 감사에 그 사실만 남긴다(비밀 id·이름 없음).
-    match xc::allow_remove_drop(&st.write, &me, &auth, &agent_id, &credential_id).await {
-        Ok(key_deleted) => {
-            let detail = json!({ "credentialId": credential_id, "keyDeleted": key_deleted });
+    match xc::allow_remove_full(&st.write, &me, &auth, &agent_id, &credential_id).await {
+        Ok(done) => {
+            let detail = json!({ "credentialId": credential_id,
+                "keyDeleted": done.key_deleted, "grantRevoked": done.grant_revoked });
             let action = "exec.credential.allow_removed";
             audit(&st, &parts, &me, action, &agent_id, detail).await;
             StatusCode::NO_CONTENT.into_response()

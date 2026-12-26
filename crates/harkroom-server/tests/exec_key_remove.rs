@@ -3,8 +3,10 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::auth::{Account, Auth, Via};
 use harkroom_server::core::exec_credential as xc;
+use harkroom_server::core::exec_key_central as kc;
 use harkroom_server::core::exec_key_enter as ke;
 use harkroom_server::core::exec_key_remove as kr;
+use harkroom_server::core::secret_device as sd;
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -156,6 +158,10 @@ async fn removing_an_entered_line_deletes_its_key_when_no_list_uses_it() {
         1
     );
 
+    // 「키 넣기」 줄을 다른 목록에 넣으려면 부여를 세울 수 있어야 한다.
+    kc::enable();
+    sd::enable(sd::Mode::On);
+
     // ── 3. 다른 에이전트 목록도 쓰는 줄 — 목록에서만 빠지고, 마지막 목록에서 뺄 때 지워진다.
     let (c, sc) = enter(&pool, &me, &bot, body.clone()).await.unwrap();
     xc::allow_add(&pool, &me, &s, &bot2, &c.credential_id)
@@ -252,9 +258,10 @@ async fn removing_an_entered_line_deletes_its_key_when_no_list_uses_it() {
         one(&pool, LEFT, &[&sg, &g.credential_id]).await,
         "0,0,0,0,0"
     );
+    // 부여 둘 = 지운 에이전트에 남은 것 + 아직 쓰는 bot2 의 것.
     assert_eq!(
         one(&pool, LEFT, &[&sh, &h.credential_id]).await,
-        "1,1,1,1,1"
+        "1,1,2,1,1"
     );
     assert_eq!(
         one(&pool, LEFT, &[&si, &i.credential_id]).await,

@@ -4,9 +4,11 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::auth::{Account, Auth, Via};
 use harkroom_server::core::exec_credential as xc;
+use harkroom_server::core::exec_key_central as kc;
 use harkroom_server::core::exec_key_enter as ke;
 use harkroom_server::core::exec_key_guard as kg;
 use harkroom_server::core::exec_key_remove as kr;
+use harkroom_server::core::secret_device as sd;
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -122,12 +124,24 @@ async fn entered_keys_are_listed_only_by_their_owner_and_survive_the_owners_own_
     kr::enable();
     kr::enable_agent_drop();
 
-    // ── 1. 꺼져 있으면 옛 동작 — 남의 「키 넣기」 줄을 자기 에이전트 목록에 넣을 수 있다.
+    kc::enable();
+    sd::enable(sd::Mode::On);
+
+    // ── 1. 지킴이 꺼져 있어도 남의 「키 넣기」 줄은 못 넣는다(부여를 세울 수 없다). 전에 들어간 줄이 있는 상태에서 본다.
     assert!(!kg::enabled());
     let (a, sa) = enter(&pool, &me, &bot, body.clone()).await.unwrap();
-    xc::allow_add(&pool, &them, &s, &theirs, &a.credential_id)
-        .await
-        .unwrap();
+    assert!(
+        xc::allow_add(&pool, &them, &s, &theirs, &a.credential_id)
+            .await
+            .is_err()
+    );
+    assert_eq!(count(&pool, LISTED, &[&theirs, &a.credential_id]).await, 0);
+    run(
+        &pool,
+        "insert into agent_exec_credential(agent_id, credential_id, position) values ($1::uuid, $2::uuid, 0)",
+        &[&theirs, &a.credential_id],
+    )
+    .await;
     assert_eq!(count(&pool, LISTED, &[&theirs, &a.credential_id]).await, 1);
 
     // ── 2. 그 에이전트를 지우면 남의 줄도 목록에서는 빠진다(비밀은 남는다) — 주인이 빼면 그때 키가 지워진다.
@@ -185,6 +199,10 @@ async fn entered_keys_are_listed_only_by_their_owner_and_survive_the_owners_own_
         0
     );
     xc::allow_add(&pool, &me, &s, &bot2, &b.credential_id)
+        .await
+        .unwrap();
+    // 두 에이전트가 같은 키를 쓴다 — 아래 부여 수는 bot 하나만 보려고 bot2 는 다시 뺀다.
+    xc::allow_remove(&pool, &me, &s, &bot2, &b.credential_id)
         .await
         .unwrap();
     let (c, sc) = enter(&pool, &me, &bot, body.clone()).await.unwrap();
