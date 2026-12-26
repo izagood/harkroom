@@ -907,6 +907,12 @@ impl OnAsk {
         })
     }
 
+    /// 그 임대가 장부에 있나 — 중계 자물쇠를 잡지 않는다(시험이 띄우는 도중에 본다).
+    #[cfg(test)]
+    pub fn lists(&self, lease_id: &str) -> bool {
+        lock(&self.leases).contains(lease_id)
+    }
+
     /// 떠 있는 중계. 없으면 지금 띄운다 — 못 띄우면 `None`(다음 물음에서 다시 해 본다).
     fn ensure(&self) -> Option<Arc<ModelRelay>> {
         let mut r = lock(&self.relay);
@@ -969,6 +975,16 @@ impl RelayMode {
             r.ask(lease_id, who);
         }
         true
+    }
+
+    /// 자격 답을 적고([`Self::note_ask`]) 그 답을 다룰 상태를 고른다 — `(서버가 청했나, 상태)`. 청한 답에 「꺼짐」은 없다:
+    /// 그 사이 장부에서 빠졌으면 [`RelayMode::Failed`] 다.
+    pub fn for_answer(&self, lease_id: &str, status: u16, text: &str) -> (bool, RelayMode) {
+        let asked = self.note_ask(lease_id, status, text);
+        match self.for_lease(Some(lease_id)) {
+            Self::Off if asked => (true, Self::Failed),
+            mode => (asked, mode),
+        }
     }
 
     /// 임대가 끝났거나 쓸려 나갔다 — 그 임시 열쇠를 지운다. 꺼져 있으면 아무 일도 없다. (거두기·「그만두기」도 이 함수를 부르면 된다.)

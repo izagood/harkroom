@@ -29,6 +29,9 @@ export function modeOf(view: Pick<AllowedOperatorsView, 'mode'> | null | undefin
   return view?.mode === 'on' || view?.mode === 'shadow' ? view.mode : 'off';
 }
 
+/** 이 화면에서 기기를 더할 수 있나 — `unknown` = 읽는 중이거나 읽지 못함. */
+export type AddDevicesMode = 'on' | 'off' | 'unknown';
+
 export interface DeviceRow {
   operatorId: string;
   base: boolean;
@@ -76,7 +79,7 @@ export function addRefusalText(err: unknown, t: Translate): string {
 /** 기기를 더할 때 함께 고를 수 있는 실행 줄 하나. 이름은 글자로만 그린다. */
 export interface DeviceLineChoice { id: string; name: string; kind: string }
 
-export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, noLine, lineless, onAddKey, onChanged }: {
+export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, noLine, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest }: {
   agentId: string;
   assignedOperatorId: string | null;
   operators: OperatorView[] | 'error' | null;
@@ -99,6 +102,12 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   onAddKey?: () => void;
   /** 기기를 더하거나 뺀 뒤 — 실행 줄도 함께 바뀌었을 수 있다(AG4). */
   onChanged?: () => void;
+  /** 기기 목록을 못 읽었거나 다시 읽지 못했다 — 켜짐·끊김 대신 「상태 모름」이고, 이름이 없으면 「이름을 불러오지 못함」이다. */
+  statusUnknown?: boolean;
+  /** 기기를 더할 수 있는지 알린다 — 목록의 [+ 기기 더하기] 가 이것으로 선다. */
+  onAddMode?: (mode: AddDevicesMode) => void;
+  /** 이 기기를 고른 채로 더하기를 연다(누를 때마다 `seq` 가 는다). */
+  addRequest?: { operatorId: string; seq: number } | null;
 }) {
   const t = useT();
   const [view, setView] = useState<AllowedOperatorsView | null>(null);
@@ -117,26 +126,52 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   const reload = useCallback(async () => {
     if (!isAdmin) { setView(null); return; }
     try {
-      setView(await getController().listAllowedOperators(agentId));
-    } catch {
+      const v = await getController().listAllowedOperators(agentId);
+      setView(v);
+      onAddMode?.(modeOf(v) === 'on' ? 'on' : 'off');
+    } catch (e) {
+      // 404·403 만 「꺼짐」이다. 서버 오류·끊김은 꺼진 것이 아니라 모르는 것이다.
+      onAddMode?.(e instanceof ApiError && e.status < 500 ? 'off' : 'unknown');
       // 404(꺼짐)·403·옛 서버 — 지금 화면 그대로 둔다.
       setView(null);
     }
-  }, [agentId, isAdmin]);
+  }, [agentId, isAdmin, onAddMode]);
 
   useEffect(() => {
     setView(null); setNotice(null); setMenuFor(null); setMerge(null); setAdding(false); setPick(''); setNeedLine(false); setLine('');
     void reload();
   }, [reload, assignedOperatorId]);
 
-  if (!view || modeOf(view) !== 'on' || !Array.isArray(operators)) return null;
+  const pickDevice = (next: string) => {
+    setPick(next); setLine(''); setNotice(null);
+    // 이 기기에서 쓸 줄이 없는 것을 이미 알면 거절을 기다리지 않고 바로 줄을 고르게 한다.
+    setNeedLine(next !== '' && !!lineless?.(next) && ((lineChoices?.(next) ?? []).length > 0 || !!onAddKey));
+  };
+  const pickRef = useRef<HTMLSelectElement>(null);
+  const requestSeq = addRequest?.seq ?? 0;
+  const seenRequest = useRef(requestSeq);
+  useEffect(() => {
+    if (!addRequest || seenRequest.current === requestSeq) return;
+    seenRequest.current = requestSeq;
+    setAdding(true);
+    pickDevice(addRequest.operatorId);
+    // 더하기 칸이 그려진 다음에 화면 안으로 들인다.
+    const id = setTimeout(() => { pickRef.current?.scrollIntoView?.({ block: 'nearest' }); pickRef.current?.focus(); }, 0);
+    return () => clearTimeout(id);
+    // 누를 때마다 한 번만 연다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestSeq]);
 
-  const rows = deviceRows(view, assignedOperatorId, operators, myId);
-  const labels = operatorPickerLabels(operators);
-  const nameOf = (id: string) => labels.get(id) ?? operatorNameOf(operators.find((o) => o.id === id)) ?? t('agents.assignment.unknownOperator');
+  // 처음부터 못 읽은 기기 목록은 줄째 숨기지 않는다 — 설정은 그대로이고 이름만 모르는 것이다.
+  const list = Array.isArray(operators) ? operators : statusUnknown ? [] : null;
+  if (!view || modeOf(view) !== 'on' || list === null) return null;
+
+  const rows = deviceRows(view, assignedOperatorId, list, myId);
+  const labels = operatorPickerLabels(list);
+  const nameOf = (id: string) => labels.get(id) ?? operatorNameOf(list.find((o) => o.id === id)) ?? t(statusUnknown ? 'execCred.dev.name' : 'agents.assignment.unknownOperator');
   const running = rows.filter((r) => r.effective);
   const online = running.filter((r) => r.online).length;
-  const addable = operators.filter((o) => !o.revokedAt && !rows.some((r) => r.operatorId === o.id));
+  const addable = list.filter((o) => !o.revokedAt && !rows.some((r) => r.operatorId === o.id));
   const off = busy || !!disabled;
   const choices = pick ? (lineChoices?.(pick) ?? []) : [];
 
@@ -211,7 +246,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-meta font-medium text-fg-muted">{t('agents.devices.heading')}</span>
         <span className="text-meta text-fg-subtle" data-testid="agent-extra-devices-count">
-          {t('agents.devices.count', { n: String(running.length), online: String(online) })}
+          {statusUnknown ? t('agents.devices.countOnly', { n: running.length }) : t('agents.devices.count', { n: String(running.length), online: String(online) })}
         </span>
         <button
           type="button"
@@ -228,12 +263,12 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
             <div className="grid grid-cols-[10px_minmax(0,1fr)_auto] items-center gap-2 px-2 py-1.5">
               <span
                 aria-hidden="true"
-                className={`h-2 w-2 rounded-full ${r.online ? 'bg-success' : 'border border-fg-subtle'}`}
+                className={`h-2 w-2 rounded-full ${statusUnknown ? 'border border-dashed border-fg-muted' : r.online ? 'bg-success' : 'border border-fg-subtle'}`}
               />
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate text-meta text-fg" title={nameOf(r.operatorId)}>{nameOf(r.operatorId)}</span>
                 {r.base && <span className="shrink-0 rounded-full bg-success-surface px-1.5 text-meta text-success">{t('agents.devices.base')}</span>}
-                {!r.online && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{t('agents.devices.offline')}</span>}
+                {(statusUnknown || !r.online) && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{statusUnknown ? <><span aria-hidden>? </span>{t('execCred.dev.state')}</> : t('agents.devices.offline')}</span>}
                 {!r.effective && <span className="shrink-0 rounded-full bg-warning-surface px-1.5 text-meta text-warning">{t('agents.devices.notEffective')}</span>}
                 {r.foreign && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{t('agents.devices.notOwner')}</span>}
                 {noLine?.(r.operatorId) && (
@@ -257,7 +292,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
             {menuFor === r.operatorId && (
               <div role="menu" className="mx-2 mb-2 w-fit min-w-[220px] rounded-row border border-border bg-surface text-meta shadow-md">
                 <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-fg hover:bg-surface-sunken disabled:opacity-50"
-                  disabled={!r.online || !r.effective} onClick={() => void restart(r.operatorId)}>
+                  disabled={(!statusUnknown && !r.online) || !r.effective} onClick={() => void restart(r.operatorId)}>
                   {t('agents.devices.restartOne')}
                 </button>
                 <button type="button" role="menuitem" className="block w-full border-t border-border px-3 py-1.5 text-left text-fg hover:bg-surface-sunken"
@@ -309,20 +344,16 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
         ) : (
           <>
             <select
+              ref={pickRef}
               aria-label={t('agents.devices.addPick')}
               className="app-select min-w-0 max-w-full rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
               value={pick}
               disabled={off}
-              onChange={(e) => {
-                const next = e.target.value;
-                setPick(next); setLine(''); setNotice(null);
-                // 이 기기에서 쓸 줄이 없는 것을 이미 알면 거절을 기다리지 않고 바로 줄을 고르게 한다.
-                setNeedLine(next !== '' && !!lineless?.(next) && ((lineChoices?.(next) ?? []).length > 0 || !!onAddKey));
-              }}
+              onChange={(e) => pickDevice(e.target.value)}
             >
               <option value="">{t('agents.devices.addPick')}</option>
               {addable.map((o) => (
-                <option key={o.id} value={o.id}>{labels.get(o.id)}{o.online ? '' : ` (${t('operators.offline')})`}</option>
+                <option key={o.id} value={o.id}>{labels.get(o.id)}{o.online || statusUnknown ? '' : ` (${t('operators.offline')})`}</option>
               ))}
             </select>
             <button type="button" className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"

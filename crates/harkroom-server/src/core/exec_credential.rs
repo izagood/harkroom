@@ -491,17 +491,20 @@ pub const ALLOW_MARK_SQL: &str = concat!(
     " on conflict (agent_id) do nothing"
 );
 
+/// 꺼짐 판의 줄 주인 조건: 줄의 기기(`c.operator_id`)의 주인.
+macro_rules! first_device_owner {
+    () => {
+        "exists (select 1 from operator o where o.id = c.operator_id and o.owner_account_id = $1::uuid)"
+    };
+}
+
 /// 풀 줄은 **그 오퍼레이터의 주인만**, **그 에이전트가 배정된 기기의 것만** 넣는다 — 풀 줄은 오퍼레이터가 올린 이름으로도
 /// 서므로(`operator_pools`), 줄이 있다는 것만으로는 기기 주인이 그 풀을 남의 에이전트에 내놓았다는 뜻이 아니다. 배정 안 된
 /// 기기의 풀은 넣어도 턴마다 막힌다. 키·옛 Local 줄은 에이전트 주인이면 넣는다. 기기 로그인 줄(C4, `local` + 기기)은 풀처럼
 /// **그 기기 주인만** 넣는다 — 남이 넣은 줄은 판정(`allowed`)에서 이미 거짓이라 쓰이지 않지만, 목록에 남의 기기 줄이 서지 않게 넣기에서 막는다.
 macro_rules! allow_add {
     ($device:expr, $extra:expr) => {
-        allow_add!(
-            $device,
-            $extra,
-            "exists (select 1 from operator o where o.id = c.operator_id and o.owner_account_id = $1::uuid)"
-        )
+        allow_add!($device, $extra, first_device_owner!())
     };
     ($device:expr, $extra:expr, $owner:expr) => {
         concat!(
@@ -582,6 +585,76 @@ pub fn allow_add_sql(wide: bool, tier: bool) -> &'static str {
         (true, false) => ALLOW_ADD_GUARDED_SQL,
         (false, true) => ALLOW_ADD_WIDE_SQL,
         (false, false) => ALLOW_ADD_SQL,
+    }
+}
+
+/// 넣기가 거절된 까닭(글자 하나). 넣기 문장([`allow_add`])과 **같은 조각**으로 같은 순서로 묻고, 바인드도 같다.
+/// 앞 조건이 먼저다: 에이전트 주인 → 줄 있음 → 줄 주인 → 풀의 기기. 그래서 `pool_not_on_device` 는 에이전트와 풀이 **둘 다**
+/// 부른 사람 것일 때만 나온다. `other` = 이 넷이 아님(「키 넣기」 줄 주인 조건, 또는 그 사이 상태가 바뀜).
+macro_rules! allow_add_refusal {
+    ($device:expr, $owner:expr) => {
+        concat!(
+            "select case when not ",
+            owns_agent!(),
+            " then 'not_agent_owner' when c.id is null then 'no_credential' \
+              when (c.kind = 'pool' or (c.kind = 'local' and c.operator_id is not null)) and not coalesce(",
+            $owner,
+            ", false) then 'not_credential_owner' \
+              when c.kind = 'pool' and not ",
+            $device,
+            " then 'pool_not_on_device' else 'other' end \
+           from (select $3::uuid as id) w left join exec_credential c on c.id = w.id"
+        )
+    };
+}
+
+/// 거절 까닭 문장 — [`allow_add_sql`] 과 같은 `wide`·`tier` 를 준다.
+pub fn allow_add_refusal_sql(wide: bool, tier: bool) -> &'static str {
+    match (tier, wide) {
+        (true, true) => {
+            allow_add_refusal!(pool_on_run_device_tier!("$2::uuid"), tier_pool_owner!())
+        }
+        (true, false) => {
+            allow_add_refusal!(
+                pool_on_assigned_device_tier!("$2::uuid"),
+                tier_pool_owner!()
+            )
+        }
+        (false, true) => {
+            allow_add_refusal!(pool_on_run_device!("$2::uuid"), first_device_owner!())
+        }
+        (false, false) => {
+            allow_add_refusal!(pool_on_assigned_device!("$2::uuid"), first_device_owner!())
+        }
+    }
+}
+
+/// 거절된 넣기의 까닭을 읽어 서버 로그에 남기고 답할 오류를 고른다. 로그에는 까닭과 id 셋만 싣는다(이름·풀 이름·기기 없음).
+/// 까닭을 못 읽으면 `Forbidden` 이다. 거절된 tx 안에서 부른다 — 부른 쪽이 그 tx 를 버린다.
+async fn allow_add_refused(
+    tx: &mut sqlx::PgConnection,
+    actor: &str,
+    agent_id: &str,
+    credential_id: &str,
+    wide: bool,
+) -> ComboError {
+    let reason = match sqlx::query_scalar::<_, String>(allow_add_refusal_sql(wide, tier_on()))
+        .bind(actor)
+        .bind(agent_id)
+        .bind(credential_id)
+        .fetch_one(&mut *tx)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => format!("unknown({})", crate::db_trace::kind(&e)),
+    };
+    eprintln!(
+        "exec credential: allow add refused reason={reason} agent={agent_id} credential={credential_id} actor={actor}"
+    );
+    if reason == "pool_not_on_device" {
+        ComboError::PoolNotOnDevice
+    } else {
+        ComboError::Forbidden
     }
 }
 
@@ -926,7 +999,8 @@ fn allow_ids(agent_id: &str, credential_id: &str) -> Result<(), ComboError> {
 }
 
 /// 허용 목록에 넣기(있으면 그대로) + 「설정함」 표지. 에이전트 소유자가 아니거나 자격 줄이 없거나, 풀 줄인데 그 오퍼레이터의
-/// 주인이 아니면 `Forbidden` — 그때는 표지도 서지 않는다.
+/// 주인이 아니면 `Forbidden` — 그때는 표지도 서지 않는다. 에이전트도 풀도 내 것인데 풀이 그 에이전트의 기기에 없을 때만
+/// `PoolNotOnDevice` 다. 거절의 까닭은 서버 로그에 남는다([`allow_add_refused`]).
 ///
 /// 넣은 뒤에는 언제나 기본 줄이 하나 있다: 한 번도 설정하지 않은 에이전트의 첫 넣기는 로컬 줄을 맨 앞에 같이 넣고
 /// ([`ALLOW_SEED_LOCAL_SQL`]), 기본이 없으면 맨 앞 줄이 기본이 된다([`ALLOW_PROMOTE_SQL`]). 네 문장은 한 tx 다.
@@ -979,7 +1053,7 @@ async fn allow_add_wide_harness(
     let mut tx = pool.begin().await?;
     let Some(added) = allow_add_in_harness(&mut tx, actor, agent_id, credential_id, wide).await?
     else {
-        return Err(ComboError::Forbidden);
+        return Err(allow_add_refused(&mut tx, actor, agent_id, credential_id, wide).await);
     };
     tx.commit().await?;
     Ok(added)

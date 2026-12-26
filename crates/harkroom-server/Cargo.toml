@@ -41,7 +41,8 @@ serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
 sqlx = { version = "=0.9.0", default-features = false, features = ["postgres", "runtime-tokio"] }
 # 오퍼레이터 직접 연결 입구(`direct`). 기본 기능은 끈다 — 공유기 포트 열기(portmapper)·지표·후양자 키 교환이 빠진다.
-iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+# `unstable-net-report` 는 바깥 주소를 알아냈는지 읽는 데만 쓴다(판이 못 박혀 있어 모르는 새 바뀌지 않는다).
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring", "unstable-net-report"] }
 # iroh 가 쓰는 QUIC. 알려진 취약점(<1.6.0)이 있는 판으로 풀리지 않게 직접 못 박는다.
 futures-core = { version = "=0.3.34", default-features = false }
 noq = { version = "=1.7.0", default-features = false }

@@ -427,6 +427,10 @@ export class ApiClient {
     return this.req<CollabProposalsView>('GET', '/collab/proposals');
   }
 
+  /** 이 카드들을 봤다고 적는다. 카드별 「봤음」을 모르는 옛 서버는 400 이나 404 로 답한다. */
+  inboxTodaySeen(cards: string[]): Promise<void> {
+    return this.req('PUT', '/inbox/today/seen', { cards });
+  }
   /**
    * 「내 차례」(s219) — 여러 스레드에 걸쳐 내가 답해야 하는 열린 카드(질문·권한·막힘).
    * 서버가 묶음·정렬·`staleHint` 를 정한다(`inbox_today.rs`). 화면은 그대로 그린다.
@@ -2051,6 +2055,8 @@ export interface ExecLinesView {
   configured: boolean; harness: string; deviceGate: boolean;
   /** 서버가 한도 표지를 읽었나 — false·없음이면 「한도 없음」이 아니라 「모름」이다. */
   limits?: boolean;
+  /** 계정 풀을 넣을 때 서버가 견주는 기기(배정 ∪ 더한 기기). 옛 서버는 없다 — 그때는 모르는 것이다. */
+  poolDevices?: string[];
   lines: ExecLineStatus[];
   devices: { operatorId: string; assigned: boolean; usable: boolean; newThread: { credentialId?: string | null; local?: boolean; blocked?: string } }[];
 }

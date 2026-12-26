@@ -222,6 +222,18 @@ pub async fn turn_credential(
     lease_id: &str,
     token: &str,
 ) -> sqlx::Result<Answer> {
+    turn_credential_for(st, agent_id, operator_id, lease_id, token, false).await
+}
+
+/// [`turn_credential`] 과 같다. `others` 는 소유자가 시키지 않은 턴인가 — 키 하루 상한만 본다([`super::key_budget::Turn`]).
+pub async fn turn_credential_for(
+    st: &AgentSecretRevealState,
+    agent_id: &str,
+    operator_id: &str,
+    lease_id: &str,
+    token: &str,
+    others: bool,
+) -> sqlx::Result<Answer> {
     let now_ms = super::msg_post::now_ms();
     let now = super::msg_post::iso_ms(now_ms);
     let Some(lease) = read_lease(st, agent_id, operator_id, lease_id, token, &now).await? else {
@@ -242,8 +254,8 @@ pub async fn turn_credential(
         None
     };
     let answer = match leased.as_deref() {
-        Some(id) => turn_leased(st, agent_id, operator_id, lease, id, now_ms, &now).await?,
-        None => turn_chosen(st, agent_id, operator_id, lease, None, now_ms, &now).await?,
+        Some(id) => turn_leased(st, agent_id, operator_id, lease, id, others, now_ms, &now).await?,
+        None => turn_chosen(st, agent_id, operator_id, lease, None, others, now_ms, &now).await?,
     };
     // 임대 값이 있으면 칸은 비지 않았다 — 셈은 빈 칸 길만 센다.
     if leased.is_none() {
@@ -273,12 +285,14 @@ async fn lease_credential(w: &PgPool, lease_id: &str) -> sqlx::Result<Option<Str
 /// - 키는 그 줄로 값 사슬을 지난다.
 /// - 키가 오늘 상한에 닿았으면 표지를 적고 [`turn_chosen`] 으로 다음 키 줄을 고른다 — 그때만 임대 값이 새 줄로 바뀐다(상한
 ///   표지가 그 까닭으로 남는다). 표지를 적지 않는 서버(`cred_limit::marks_on` 거짓)는 상한 답이다.
+#[allow(clippy::too_many_arguments)]
 async fn turn_leased(
     st: &AgentSecretRevealState,
     agent_id: &str,
     operator_id: &str,
     lease: super::agent_secret_reveal::Lease,
     credential_id: &str,
+    others: bool,
     now_ms: i64,
     now: &str,
 ) -> sqlx::Result<Answer> {
@@ -308,14 +322,25 @@ async fn turn_leased(
         channel_id: &channel,
         thread_root_id: &root,
         credential_id: &credential_id,
+        others,
     })
-    .await
+    .await?
         == super::key_budget::Gate::Refuse
     {
         if super::cred_limit::marks_on() {
             super::cred_limit::mark_key_cap(&st.write, &credential_id, now_ms).await?;
             let capped = Some(credential_id);
-            return turn_chosen(st, agent_id, operator_id, lease, capped, now_ms, now).await;
+            return turn_chosen(
+                st,
+                agent_id,
+                operator_id,
+                lease,
+                capped,
+                others,
+                now_ms,
+                now,
+            )
+            .await;
         }
         return Ok(Answer::KeyCap);
     }
@@ -345,6 +370,7 @@ async fn turn_leased(
                 channel_id: &channel,
                 thread_root_id: &root,
                 credential_id: &credential_id,
+                others,
             });
             Answer::CredentialKey {
                 credential_id,
@@ -407,12 +433,14 @@ const LEASE_HARNESS_SQL: &str = "select harness from secret_turn_lease where id 
 /// 키가 오늘 상한에 닿아 거절되면 그 줄에 표지를 적고 **같은 물음에서** 다시 고른다(줄마다 한 번). `capped` 는 부르는 쪽이 이미
 /// 상한으로 거절한 키 줄(임대 값의 키)이다. 다시 고른 줄이 키가 아니거나 이 턴과 하네스가 다르면 상한 답 그대로다 — 이 물음은
 /// 키 방식으로 이미 뜬 러너의 것이라 그 줄로는 돌 수 없다. 표지가 남았으니 다음 턴의 기동 답이 그 줄을 고른다.
+#[allow(clippy::too_many_arguments)]
 async fn turn_chosen(
     st: &AgentSecretRevealState,
     agent_id: &str,
     operator_id: &str,
     lease: super::agent_secret_reveal::Lease,
     capped: Option<String>,
+    others: bool,
     now_ms: i64,
     now: &str,
 ) -> sqlx::Result<Answer> {
@@ -466,7 +494,8 @@ async fn turn_chosen(
                 return Ok(Answer::KeyCap);
             }
         }
-        // KB4 — 스위치가 `on` 이고 이 키가 오늘 상한에 닿았으면(사람이 직접 부른 턴 제외) 값 사슬 앞에서 거절한다.
+        // KB4 — 스위치가 `on` 이고 이 키가 오늘 상한에 닿았으면 값 사슬 앞에서 거절한다(사람이 직접 부른 턴은 제외. 소유자가
+        // 시키지 않은 턴이면 직접 불렀어도 제외하지 않는다).
         // 꺼짐·그림자·상한 없음은 바로 통과한다.
         if super::key_budget::gate(super::key_budget::Turn {
             lease_id: &lease_id,
@@ -474,8 +503,9 @@ async fn turn_chosen(
             channel_id: &channel,
             thread_root_id: &root,
             credential_id: &credential_id,
+            others,
         })
-        .await
+        .await?
             == super::key_budget::Gate::Refuse
         {
             if cred_limit::marks_on() && capped.len() < super::exec_credential::ORDER_MAX {
@@ -524,6 +554,7 @@ async fn turn_chosen(
                     channel_id: &channel,
                     thread_root_id: &root,
                     credential_id: &credential_id,
+                    others,
                 });
                 Answer::CredentialKey {
                     credential_id,
@@ -679,7 +710,8 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
     } else {
         ro::Gate::Plain
     };
-    match turn_credential(&st, &me, &op, &lease_id, &token).await {
+    let others = matches!(gate, ro::Gate::Ask(_));
+    match turn_credential_for(&st, &me, &op, &lease_id, &token, others).await {
         Err(e) => internal(e),
         Ok(Answer::LeaseInvalid) => lease_invalid(),
         Ok(Answer::Secret(d)) => no_store(json_err(

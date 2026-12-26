@@ -4,7 +4,8 @@
 //! 첫 줄에 `hello{role:'runner'}` 를 보낸다. `socket::serve_connection` 이 첫 줄의 `role` 로 갈라 이리로 넘긴다.
 //!
 //! - 인증은 장부 하나다: `expect` 가 spawn 직전에 적고(spawn 마다 새 secret), `forget` 이 지운다. 비교는 상수 시간.
-//! - 턴 열쇠(`turn_keys`)로도 붙는다 — 그 열쇠를 맡긴 러너·범위(kind)에서만. relay 는 어떤 열쇠로도 못 연다.
+//!   이 secret 은 러너 자신의 relay 만 연다.
+//! - 턴 아래의 종류(bridge·hook·wrapper)는 턴 열쇠(`turn_keys`)로만 붙는다 — 그 열쇠를 맡긴 러너·범위(kind)에서만. relay 는 어떤 열쇠로도 못 연다.
 //!   열쇠로 붙은 소켓은 `mcp.request` 만 받고, cause·턴 id 는 장부 값으로 덮는다.
 //! - 이 모듈은 릴레이 프레임을 **해석하지 않는다** — 얕게 type 만 보고 `on_frame` 으로 넘긴다.
 //!
@@ -496,12 +497,16 @@ impl RunnerLinkServer {
         };
         let secret_ok = match (&claim, &entry) {
             (
-                Some(HelloClaim {
-                    secret: Some(got), ..
-                }),
+                Some(
+                    c @ HelloClaim {
+                        secret: Some(got), ..
+                    },
+                ),
                 Some((_, want)),
             ) => {
-                !want.is_empty()
+                // 링크 secret 은 러너 자신의 relay 만 연다. 턴 아래의 종류(bridge·hook·wrapper)는 턴 열쇠로만 붙는다.
+                c.kind == RunnerLinkKind::Relay
+                    && !want.is_empty()
                     && want.len() == got.len()
                     && ct_eq(want.as_bytes(), got.as_bytes())
             }
@@ -540,7 +545,7 @@ impl RunnerLinkServer {
         );
         let line = lock(&self.reject_log).hit(
             &who,
-            &format!("러너 링크 거절: {who} — 모르는 러너이거나 secret 이 다르다"),
+            &format!("러너 링크 거절: {who} — 모르는 러너이거나 자격이 맞지 않다"),
             (self.now)(),
         );
         if let Some(l) = line {
@@ -1059,18 +1064,92 @@ mod tests {
         assert!(!srv.is_linked("r1"));
     }
 
+    /// r1(secret `sec`)이 턴 t1(cause m1)의 열쇠 둘을 맡긴 서버.
+    fn server_with_keys(rec: &Arc<Rec>, bridge: &str, shell: &str) -> Arc<RunnerLinkServer> {
+        let ledger = Arc::new(Mutex::new(TurnKeyLedger::new(|| 0, |_| {})));
+        let srv = RunnerLinkServer::with_options(
+            Arc::clone(rec) as Arc<dyn RunnerLinkHandler>,
+            Some(Arc::clone(&ledger)),
+            1 << 20,
+            Box::new(|| 0),
+        );
+        srv.expect("r1", "a1", "sec");
+        let deposit = RunnerLinkRequest::HttpForward {
+            id: "d".into(),
+            method: "POST".into(),
+            path: crate::turn_keys::TURN_KEYS_PATH.into(),
+            body: Some(
+                json!({"turnId":"t1","cause":"m1","keys":{"bridge":bridge,"shell":shell}})
+                    .to_string(),
+            ),
+            body_base64: None,
+            content_type: None,
+        };
+        let res = lock(&ledger).maybe_handle("r1", &deposit, RunnerLinkKind::Relay);
+        assert!(matches!(
+            res,
+            Some(RunnerLinkResponse::HttpResponse { status: 200, .. })
+        ));
+        srv
+    }
+
+    fn keyed(key: &str, kind: &str) -> Value {
+        json!({"type":"hello","version":1,"role":"runner","runnerId":"r1","turnKey":key,"kind":kind})
+    }
+
+    /// 자격마다 여는 종류: secret 은 relay 만, 턴 열쇠는 자기 범위만.
+    #[test]
+    fn each_credential_opens_only_its_kinds() {
+        let rec = Arc::new(Rec::default());
+        let (bridge, shell) = ("b".repeat(64), "c".repeat(64));
+        let srv = server_with_keys(&rec, &bridge, &shell);
+        let ask = || vec![json!({"type":"mcp.request","id":"q","payload":{}})];
+        for kind in ["bridge", "hook", "wrapper"] {
+            let c = Arc::new(FakeConn::default());
+            let h = hello("r1", "sec", Some(kind));
+            assert!(
+                !srv.run(c.clone(), Cursor::new(Vec::new()), &h, ask(), vec![]),
+                "{kind}"
+            );
+            assert_eq!(
+                c.lines(),
+                vec![json!({"type":"link.rejected","reason":"unknown_runner"})]
+            );
+            assert!(c.destroyed.load(Ordering::SeqCst));
+        }
+        assert!(
+            lock(&rec.requests).is_empty(),
+            "거절한 소켓의 요청은 안 넘긴다"
+        );
+        for h in [
+            hello("r1", "sec", None),
+            hello("r1", "sec", Some("relay")),
+            keyed(&bridge, "bridge"),
+            keyed(&shell, "hook"),
+            keyed(&shell, "wrapper"),
+        ] {
+            let c = Arc::new(FakeConn::default());
+            assert!(
+                srv.run(c.clone(), Cursor::new(Vec::new()), &h, ask(), vec![]),
+                "{h}"
+            );
+            wait_for(|| c.lines().len() == 1);
+            assert_eq!(c.lines()[0]["id"], "q");
+        }
+    }
+
     #[test]
     fn bridge_ignores_non_requests_and_buffered_head_is_kept() {
         let rec = Arc::new(Rec::default());
-        let srv = server(&rec, 1 << 20, Arc::new(AtomicU64::new(0)));
-        srv.expect("r1", "a1", "sec");
+        let key = "b".repeat(64);
+        let srv = server_with_keys(&rec, &key, &"c".repeat(64));
         let c = Arc::new(FakeConn::default());
         let buffered = b"{\"type\":\"mcp.req".to_vec();
         let rest = b"uest\",\"id\":\"q2\",\"payload\":{}}\n{\"type\":\"session.data\"}\n".to_vec();
         srv.run(
             c.clone(),
             Cursor::new(rest),
-            &hello("r1", "sec", Some("bridge")),
+            &keyed(&key, "bridge"),
             vec![],
             buffered,
         );
@@ -1300,7 +1379,7 @@ mod tests {
             assert!(!admit(&h), "죽은 러너의 열쇠로는 못 연다: {h}");
         }
         // secret 으로도 못 붙는다(expected 도 지움).
-        assert!(!admit(&hello("r1", "sec", Some("bridge"))));
+        assert!(!admit(&hello("r1", "sec", None)));
     }
 
     #[test]

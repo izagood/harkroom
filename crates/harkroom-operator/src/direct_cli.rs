@@ -10,15 +10,20 @@
 use crate::forward::Transport;
 use crate::local_agents::LocalAgents;
 use crate::register_cli::{check_url, default_app_data, register_root};
+use harkroom_proto::direct_net::{Candidates, NetSeen};
 use harkroom_roots::{community_root_hash, community_root_key};
 use iroh::endpoint::{Connection, ConnectionError, PortmapperConfig, QuicTransportConfig, presets};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr};
+use iroh::unstable_net_report::{NetReport, Probe};
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr, Watcher,
+};
 use ring::rand::SecureRandom;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 pub const USAGE: &str = "사용법: harkroom-operator direct <register|status|test|forget> <baseUrl> [--minutes <1~120>] [--home <dir>] [--app-data <dir>]";
 /// 서버 `direct::ALPN` 과 같다.
@@ -33,6 +38,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 const CHOOSE_WAIT: Duration = Duration::from_secs(1);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const REPLY_MAX: usize = 64 * 1024;
+/// 서버 `direct::RELAYS_MAX` 와 같다.
+const RELAYS_MAX: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -221,7 +228,8 @@ fn register(api: &Api<'_>, key: &SecretKey) -> Result<(), String> {
 }
 
 /// 붙는 데 필요한 값. 서버가 직접 연결을 켰고 이 기기의 키가 지금 유효할 때만 나온다.
-fn target(view: &Value, mine: &str) -> Result<(EndpointId, RelayUrl), String> {
+/// 릴레이는 하나 이상이다. 옛 서버는 `relayUrl` 하나만 준다.
+fn target(view: &Value, mine: &str) -> Result<(EndpointId, Vec<RelayUrl>), String> {
     if view.get("publicKey").and_then(Value::as_str) != Some(mine) {
         return Err("이 기기 키가 서버에 등록돼 있지 않다(폐기됐거나 다른 키) — `direct register` 로 등록한다".into());
     }
@@ -232,10 +240,18 @@ fn target(view: &Value, mine: &str) -> Result<(EndpointId, RelayUrl), String> {
     let id = get("serverPublicKey")
         .parse()
         .map_err(|_| "서버 공개키의 꼴이 틀렸다")?;
-    let relay = get("relayUrl")
-        .parse()
+    let many = d.get("relayUrls").and_then(Value::as_array);
+    let raw = match many.filter(|a| !a.is_empty()) {
+        Some(a) => a.iter().map(|v| v.as_str().unwrap_or("")).collect(),
+        None => vec![get("relayUrl")],
+    };
+    let relays = raw
+        .into_iter()
+        .take(RELAYS_MAX)
+        .map(str::parse)
+        .collect::<Result<_, _>>()
         .map_err(|_| "릴레이 주소의 꼴이 틀렸다")?;
-    Ok((id, relay))
+    Ok((id, relays))
 }
 
 // ── 직접 연결 ─────────────────────────────────────────────────────────
@@ -298,7 +314,7 @@ fn relay_sent(c: &Connection) -> u64 {
         .sum()
 }
 
-async fn endpoint(key: SecretKey, relay: RelayUrl) -> Result<Endpoint, String> {
+fn builder(key: SecretKey, relays: RelayMode) -> iroh::endpoint::Builder {
     let transport = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(0u32.into())
         .max_concurrent_uni_streams(0u32.into())
@@ -307,17 +323,26 @@ async fn endpoint(key: SecretKey, relay: RelayUrl) -> Result<Endpoint, String> {
         .build();
     Endpoint::builder(presets::Minimal)
         .portmapper_config(PortmapperConfig::Disabled)
-        .relay_mode(RelayMode::custom([relay]))
+        .relay_mode(relays)
         .secret_key(key)
         .transport_config(transport)
+}
+
+async fn endpoint(key: SecretKey, relays: &[RelayUrl]) -> Result<Endpoint, String> {
+    builder(key, RelayMode::custom(relays.iter().cloned()))
         .bind()
         .await
         .map_err(|_| "직접 연결을 준비하지 못했다".into())
 }
 
-/// 붙고 직접 경로가 설 때까지 기다린다. 서지 않으면 닫는다.
-async fn dial(ep: &Endpoint, id: EndpointId, relay: RelayUrl) -> Result<Connection, &'static str> {
-    let to = EndpointAddr::new(id).with_relay_url(relay);
+/// 붙고 직접 경로가 설 때까지 기다린다. 서지 않으면 닫는다. 서버는 릴레이 하나에만 붙어 있고 그것이 바뀔 수 있어 모두로 부른다.
+async fn dial(
+    ep: &Endpoint,
+    id: EndpointId,
+    relays: &[RelayUrl],
+) -> Result<Connection, &'static str> {
+    let relays = relays.iter().cloned().map(TransportAddr::Relay);
+    let to = EndpointAddr::from_parts(id, relays);
     let c = tokio::time::timeout(CONNECT_TIMEOUT, ep.connect(to, ALPN))
         .await
         .map_err(|_| "no_answer")?
@@ -399,7 +424,7 @@ struct Plan {
     base: String,
     minutes: u64,
     id: EndpointId,
-    relay: RelayUrl,
+    relays: Vec<RelayUrl>,
 }
 
 async fn measure(
@@ -419,18 +444,25 @@ async fn measure(
     let end = start + Duration::from_secs(p.minutes * 60);
     let t = || start.elapsed().as_secs();
     let mut n = Tally::default();
+    let net = Net::follow(ep, &p.relays);
     while Instant::now() < end {
+        forget_offered();
         let at = Instant::now();
-        let c = match dial(ep, p.id, p.relay.clone()).await {
+        let c = match dial(ep, p.id, &p.relays).await {
             Ok(c) => c,
             Err(why) => {
                 n.failed_dials += 1;
-                emit(json!({ "event": "connect_failed", "t": t(), "reason": why }));
+                emit(
+                    json!({ "event": "connect_failed", "t": t(), "reason": why, "net": net.view(ep) }),
+                );
                 tokio::time::sleep(RETRY_AFTER).await;
                 continue;
             }
         };
-        emit(json!({ "event": "direct", "t": t(), "tookMs": at.elapsed().as_millis() as u64 }));
+        emit(
+            json!({ "event": "direct", "t": t(), "tookMs": at.elapsed().as_millis() as u64,
+            "net": net.view(ep) }),
+        );
         let up = Instant::now();
         let (why, last_ok, sent) = hold(&c, &https, p, &host, end, start, &mut n, emit).await;
         let held = up.elapsed().as_secs();
@@ -526,6 +558,114 @@ async fn hold(
     }
 }
 
+// ── 망 진단 ───────────────────────────────────────────────────────────
+
+/// 서버가 알려 온 주소 후보의 종류별 개수. iroh 가 값으로 내주지 않아 직접 길을 뚫을 때 내는 사건에서 센다. 주소는 세고 버린다.
+static OFFERED: Mutex<Option<Candidates>> = Mutex::new(None);
+
+fn offered() -> std::sync::MutexGuard<'static, Option<Candidates>> {
+    OFFERED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 새로 붙을 때 앞 연결에서 센 것을 지운다.
+fn forget_offered() {
+    *offered() = None;
+}
+
+/// `{198.51.100.7:4000, [2001:db8::1]:4000}` 꼴의 글에서 종류별로 센다.
+fn count_addrs(text: &str) -> Candidates {
+    let parts = text.split(|c: char| c == '{' || c == '}' || c == ',' || c.is_whitespace());
+    Candidates::of(
+        parts
+            .filter_map(|p| p.parse::<std::net::SocketAddr>().ok())
+            .map(|a| a.ip()),
+    )
+}
+
+/// iroh 의 그 사건 하나만 듣는 구독자. 다른 기록은 받지도 남기지도 않는다.
+struct OfferedEvents;
+
+const OFFERED_EVENT: &str = "iroh::_events::qnt::init";
+
+impl tracing::field::Visit for OfferedEvents {
+    fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+        if f.name() == "remote_candidates" {
+            *offered() = Some(count_addrs(&format!("{v:?}")));
+        }
+    }
+}
+
+impl tracing::Subscriber for OfferedEvents {
+    fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
+        m.is_event() && m.target() == OFFERED_EVENT
+    }
+    fn event(&self, e: &tracing::Event<'_>) {
+        e.record(&mut OfferedEvents);
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// 이 기기가 바깥 주소를 알아냈는지. 서버 `direct::note_report` 와 같은 규칙이다.
+fn note_report(seen: &mut NetSeen, relays: &[RelayUrl], r: &NetReport) {
+    seen.checked = true;
+    seen.public_v4 = r.global_v4.is_some();
+    seen.public_v6 = r.global_v6.is_some();
+    seen.v4_port_varies = r.mapping_varies_by_dest_ipv4;
+    for (probe, url, _) in r.relay_latency.iter() {
+        let Some(at) = relays.iter().position(|u| u == url) else {
+            continue;
+        };
+        match probe {
+            Probe::QadIpv4 => seen.relays[at].udp_v4 = true,
+            Probe::QadIpv6 => seen.relays[at].udp_v6 = true,
+            Probe::Https => seen.relays[at].https = true,
+            _ => {}
+        }
+    }
+}
+
+struct Net(watch::Receiver<NetSeen>);
+
+impl Net {
+    /// iroh 의 망 점검을 따라간다. 이 값을 버리거나 끝점이 닫히면 멈춘다.
+    fn follow(ep: &Endpoint, relays: &[RelayUrl]) -> Self {
+        let (tx, rx) = watch::channel(NetSeen::new(relays.iter().map(|u| u.domain())));
+        let (relays, closed, mut reports) = (relays.to_vec(), ep.closed(), ep.net_report());
+        tokio::spawn(async move {
+            tokio::pin!(closed);
+            let mut now = reports.get();
+            loop {
+                if let Some(r) = &now {
+                    tx.send_modify(|s| note_report(s, &relays, r));
+                }
+                tokio::select! {
+                    _ = &mut closed => return,
+                    () = tx.closed() => return,
+                    r = reports.updated() => match r {
+                        Ok(r) => now = r,
+                        Err(_) => return,
+                    },
+                }
+            }
+        });
+        Self(rx)
+    }
+
+    /// `candidates` 는 이 기기가 내놓은 후보, `received` 는 서버가 알려 온 후보(아직 못 받았으면 `null`)다. IP 값은 없다.
+    fn view(&self, ep: &Endpoint) -> Value {
+        let mine = Candidates::of(ep.addr().ip_addrs().map(|a| a.ip()));
+        let mut v = self.0.borrow().to_json(mine);
+        v["received"] = json!(offered().map(Candidates::to_json));
+        v
+    }
+}
+
 // ── 들머리 ────────────────────────────────────────────────────────────
 
 pub fn direct_main(
@@ -603,20 +743,22 @@ pub fn run(
         }
         Verb::Test => {
             let key = read_key(&file)?.ok_or("기기 키가 없다 — `direct register` 를 먼저 한다")?;
-            let (id, relay) = target(&api.device_key()?, &key.public().to_string())?;
+            let (id, relays) = target(&api.device_key()?, &key.public().to_string())?;
             let plan = Plan {
                 base: a.base_url.trim_end_matches('/').to_owned(),
                 minutes: a.minutes,
                 id,
-                relay: relay.clone(),
+                relays,
             };
+            // 이 프로세스는 이 명령만 돈다. 이미 듣는 곳이 있으면 「받은 후보」 칸만 빈다.
+            let _ = tracing::subscriber::set_global_default(OfferedEvents);
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()
                 .map_err(|e| format!("런타임을 띄우지 못했다: {}", e.kind()))?;
             let sum = rt.block_on(async {
-                let ep = endpoint(key, relay).await?;
+                let ep = endpoint(key, &plan.relays).await?;
                 let sum = measure(&ep, https.clone(), &plan, &mut say).await;
                 let _ = tokio::time::timeout(Duration::from_secs(3), ep.close()).await;
                 Ok::<_, String>(sum)
@@ -682,7 +824,26 @@ mod tests {
         let server = SecretKey::from_bytes(&[2; 32]).public().to_string();
         let direct = json!({ "serverPublicKey": server, "relayUrl": "https://relay.example.com" });
         let ok = json!({ "publicKey": mine, "direct": direct });
-        assert_eq!(target(&ok, &mine).unwrap().0.to_string(), server);
+        let (id, relays) = target(&ok, &mine).unwrap();
+        assert_eq!(id.to_string(), server);
+        // 옛 서버: `relayUrl` 하나.
+        assert_eq!(relays, ["https://relay.example.com".parse().unwrap()]);
+        // 새 서버: `relayUrls` 를 모두, 준 순서대로.
+        let many = |urls: Value| {
+            let mut v = ok.clone();
+            v["direct"]["relayUrls"] = urls;
+            target(&v, &mine)
+        };
+        let two = json!(["https://b.example.com", "https://a.example.com"]);
+        let hosts: Vec<_> = many(two)
+            .unwrap()
+            .1
+            .iter()
+            .map(|r| r.domain().unwrap().to_owned())
+            .collect();
+        assert_eq!(hosts, ["b.example.com", "a.example.com"]);
+        assert_eq!(many(json!([])).unwrap().1, relays);
+        assert!(many(json!(["https://a.example.com", 1])).is_err());
         for bad in [
             json!({ "publicKey": null, "direct": null }),
             json!({ "publicKey": server, "direct": direct }),
@@ -847,7 +1008,7 @@ mod tests {
             base: "https://a.example.com".into(),
             minutes: 1,
             id: server.id(),
-            relay,
+            relays: vec![relay],
         };
         let start = Instant::now();
         let mut n = Tally::default();
@@ -882,5 +1043,154 @@ mod tests {
             "not_direct"
         );
         assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn offered_addresses_are_counted_then_dropped() {
+        let n = count_addrs("{198.51.100.7:4000, 10.0.0.1:1, [2001:db8::1]:4000}");
+        assert_eq!((n.v4_public, n.v4_private, n.v6_global), (1, 1, 1));
+        assert_eq!(count_addrs("{}"), Candidates::default());
+    }
+
+    /// 주소를 묻는 UDP 포트. `Blocked` 는 받기만 하고 답하지 않는다(막힌 망과 같다).
+    enum Udp {
+        Open,
+        Blocked,
+    }
+
+    struct Relay {
+        config: iroh::RelayConfig,
+        _server: iroh_relay::server::Server,
+        _hole: std::net::UdpSocket,
+    }
+
+    /// 이 기계 안의 릴레이. https 로는 늘 붙는다.
+    async fn relay(udp: Udp) -> Relay {
+        use iroh_relay::server::{QuicConfig, Server, testing};
+        let local = std::net::Ipv4Addr::LOCALHOST;
+        let mut cfg = iroh_relay::server::ServerConfig::default();
+        cfg.relay = Some(testing::relay_config());
+        cfg.quic = matches!(udp, Udp::Open).then(|| QuicConfig::new((local, 0)));
+        let server = Server::spawn(cfg).await.unwrap();
+        let hole = std::net::UdpSocket::bind((local, 0)).unwrap();
+        let port = match server.quic_addr() {
+            Some(a) => a.port(),
+            None => hole.local_addr().unwrap().port(),
+        };
+        let url = format!("https://{}", server.https_addr().unwrap());
+        Relay {
+            config: iroh::RelayConfig::new(
+                url.parse().unwrap(),
+                Some(iroh_relay::RelayQuicConfig::new(port)),
+            ),
+            _server: server,
+            _hole: hole,
+        }
+    }
+
+    async fn on(relays: &[&Relay], key: u8) -> Endpoint {
+        let map: iroh::RelayMap = relays.iter().map(|r| r.config.clone()).collect();
+        builder(SecretKey::from_bytes(&[key; 32]), RelayMode::Custom(map))
+            .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap()
+    }
+
+    /// 첫 망 점검이 끝난 뒤 알아낸 것.
+    async fn checked(ep: &Endpoint, relays: &[&Relay]) -> NetSeen {
+        let urls: Vec<_> = relays.iter().map(|r| r.config.url.clone()).collect();
+        let mut net = Net::follow(ep, &urls);
+        let done = net.0.wait_for(|s| s.checked);
+        tokio::time::timeout(Duration::from_secs(20), done)
+            .await
+            .expect("망 점검이 끝나지 않았다")
+            .unwrap()
+            .clone()
+    }
+
+    /// 막힌 릴레이만 쓰면 바깥 주소를 모르고, 되는 릴레이를 하나 더하면 알아내고 직접 붙는다.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_working_relay_is_enough_to_learn_the_address_and_go_direct() {
+        let (blocked, open) = (relay(Udp::Blocked).await, relay(Udp::Open).await);
+
+        let alone = on(&[&blocked], 71).await;
+        let seen = checked(&alone, &[&blocked]).await;
+        assert!(!seen.public_v4, "막힌 릴레이로 주소를 알아냈다: {seen:?}");
+        assert!(seen.relays[0].https && !seen.relays[0].udp_v4, "{seen:?}");
+        alone.close().await;
+
+        let both = [&blocked, &open];
+        let (server, device) = (on(&both, 72).await, on(&both, 73).await);
+        for ep in [&server, &device] {
+            let seen = checked(ep, &both).await;
+            assert!(
+                seen.public_v4,
+                "되는 릴레이가 있는데 주소를 모른다: {seen:?}"
+            );
+            assert!(!seen.relays[0].udp_v4 && seen.relays[1].udp_v4, "{seen:?}");
+        }
+        tokio::time::timeout(Duration::from_secs(10), server.online())
+            .await
+            .unwrap();
+        let sv = server.clone();
+        let accepted = tokio::spawn(async move { sv.accept().await.unwrap().await.unwrap() });
+        let _ = tracing::subscriber::set_global_default(OfferedEvents);
+        let urls = both.map(|r| r.config.url.clone());
+        let c = dial(&device, server.id(), &urls).await.unwrap();
+        assert!(is_direct(&c));
+        let got = offered().expect("서버의 주소 후보를 세지 못했다");
+        assert!(got.v4_public + got.v4_private > 0, "{got:?}");
+
+        let line = Net::follow(&device, &urls).view(&device).to_string();
+        assert!(!line.contains("127.0.0.1"), "기록에 주소가 실렸다: {line}");
+        drop(accepted.await.unwrap());
+    }
+
+    /// 붙지도 못하는 릴레이가 섞여 있어도 살아 있는 릴레이로 붙는다.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dead_relay_in_the_list_does_not_block_the_dial() {
+        let open = relay(Udp::Open).await;
+        let server = on(&[&open], 74).await;
+        tokio::time::timeout(Duration::from_secs(10), server.online())
+            .await
+            .unwrap();
+        let sv = server.clone();
+        tokio::spawn(async move {
+            let mut kept = vec![];
+            while let Some(i) = sv.accept().await {
+                kept.push(i.await);
+            }
+        });
+        let dead: RelayUrl = "https://127.0.0.1:9".parse().unwrap();
+        let map: iroh::RelayMap = [open.config.clone(), dead.clone().into()]
+            .into_iter()
+            .collect();
+        for (i, urls) in [
+            vec![open.config.url.clone()],
+            vec![open.config.url.clone(), dead.clone()],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ep = builder(
+                SecretKey::from_bytes(&[75 + i as u8; 32]),
+                RelayMode::Custom(map.clone()),
+            )
+            .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
+            .bind()
+            .await
+            .unwrap();
+            let at = Instant::now();
+            let r = dial(&ep, server.id(), &urls).await;
+            eprintln!(
+                "dial {} relays: {:?} in {:?}",
+                urls.len(),
+                r.as_ref().map(|_| ()),
+                at.elapsed()
+            );
+            assert!(r.is_ok());
+        }
     }
 }

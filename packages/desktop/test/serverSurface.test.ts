@@ -29,6 +29,7 @@
 // `…/memory-cleanup` 넷도 같다 — 읽기가 404 면 카드를 그리지 않고, 고치기는 읽은 뒤에만 부른다(`memoryCleanupSettings.test.tsx`).
 // `/shared-instructions…`(공통 지시문)도 같다 — 읽기가 404 면 「서버 업데이트가 필요하다」 한 줄로 물러나고, 나머지는 읽은 뒤에만 부른다(`sharedInstructions.test.tsx`).
 // `…/permission-requests/:p/work`(어느 일에 더하는 카드인지)도 같다 — 새 서버가 표지를 단 카드에서만 묻고, 실패하면 이름과 더하기 버튼을 그리지 않는다(`mandateLineCard.test.tsx`).
+// `PUT /inbox/today/seen`(「내 차례」 카드별 봤음)도 같다 — 새로 온 카드가 화면에 머물 때만 부르고, 옛 서버의 400·404 면 그 세션은 다시 보내지 않는다(`myTurn.test.tsx`).
 //
 // **못 잡는 것:** 있던 라우트에 필드를 더하는 것(#797 `PATCH /channels/:id` 의 `name` —
 // 낡은 서버는 zod strip 으로 조용한 200 을 준다). 그건 여전히 PR 작성자 몫이다.

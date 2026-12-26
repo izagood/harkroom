@@ -7,7 +7,7 @@ import { useLocale, useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
 import { isMergeCard, mergePromptText } from '../lib/mergeCardText';
 import { OPTION_WEEK, readApproval } from './CommandApproval';
-import { cardContextText, MandateLineBody, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
+import { cardContextText, MandateLineBody, monthDayTime, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
 import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
 import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
@@ -89,6 +89,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const workReq = message.meta?.permissionRequest as { requestId?: unknown } | undefined;
   const forWork = !!ask?.options.some((o) => o.id === 'approve_work');
   const askWork = forWork && !!workReq && !mirrorRootId;
+  /** 방금 이 화면에서 뺀 시각 — 카드가 새로 오기 전에도 머리가 「뺐다」로 바뀐다. */
+  const [workRevokedHere, setWorkRevokedHere] = useState<string | null>(null);
   const cardWork = useCardWork(askWork && typeof reqMeta?.agentId === 'string' ? reqMeta.agentId : null, askWork && typeof workReq?.requestId === 'string' ? workReq.requestId : null, message.meta);
   if (!ask) return null;
   // W4: 위임장 줄 카드(또는 권한 카드 거울)는 선택지 목록 대신 줄 상자와 버튼을 그린다.
@@ -185,7 +187,10 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
     ? (standing?.key ?? elsewhereResult(lineResultKey(ask.answeredWith ?? null), !!lined.mirror))
     : null;
   const standingDate = standing?.date ?? '';
-  const resultHead = resultKey ? t(resultKey, { who: answeredByName ?? t('common.someone'), date: standingDate }) : null;
+  // 일에 더한 허락을 뺐으면 머리가 그것을 말한다 — 「더함」으로 남으면 허락이 살아 있는 것으로 읽힌다(모바일과 같다).
+  const metaRevokedAt = (message.meta?.permissionRequest as { lineRevokedAt?: unknown } | undefined)?.lineRevokedAt;
+  const workRevokedAt = ask.answeredWith === 'approve_work' ? (typeof metaRevokedAt === 'string' ? metaRevokedAt : workRevokedHere) : null;
+  const resultHead = resultKey && workRevokedAt ? t('mandateCard.work.revoked', { time: monthDayTime(workRevokedAt, locale) }) : resultKey ? t(resultKey, { who: answeredByName ?? t('common.someone'), date: standingDate }) : null;
 
   const permission = isPermissionCardMeta(message.meta ?? {});
   const head = resultHead ?? (lineHead && !answered && !closed ? lineHead
@@ -254,7 +259,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
       {lined && (
         <MandateLineBody message={message} src={lined} canChoose={canChoose} optionIds={ask.options.map((o) => o.id)}
           answeredWith={ask.answeredWith ?? null} closedReason={closed && !answered ? (closedReason ?? 'declined') : null}
-          supersededBy={ask.supersededBy ?? null} onOpenSettings={onOpenSettings} headSaysResult={resultHead != null}
+          supersededBy={ask.supersededBy ?? null} onOpenSettings={onOpenSettings} headSaysResult={resultHead != null} onWorkRevoked={setWorkRevokedHere}
           mirrorRoot={mirrorRoot} decideTarget={mirrorTarget} cardWork={askWork ? cardWork : null} {...(neutralRevealed && mirrorRoot ? { contextText: cardContextText(mirrorRoot, t) } : {})} />
       )}
       {!lined && (replied || held) && !pickAnyway && forMe && (

@@ -234,6 +234,7 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     savedMessages: vi.fn(async (_state: 'open' | 'done') => []),
     savedSummary: vi.fn(async () => ({ openCount: 0, messageIds: [] as string[] })),
     inboxTodayOpen: vi.fn(async () => ({ items: [], truncated: false, counts: { running: 0, waiting: 0 }, seenAt: null })),
+    inboxTodaySeen: vi.fn(async () => undefined),
     saveMessage: vi.fn(),
     updateSavedMessage: vi.fn(),
     unsaveMessage: vi.fn(async () => undefined),
