@@ -329,6 +329,18 @@ describe('AskBundleCard', () => {
     expect(screen.getByTestId('ask-bundle-accept').textContent).toBe('남은 1개 추천대로');
   });
 
+  it('소유자 확인 카드의 줄은 단추 없이 원 스레드 링크뿐이고, 빠진 까닭도 원 스레드를 가리킨다', async () => {
+    newServer();
+    roots = { r1: root('r1'), r2: permRoot('r2', { kind: 'secret', line: undefined, bodyTargetLine: undefined }) };
+    acceptRecommendedBundle.mockResolvedValue([{ rootId: 'r1', outcome: 'answered' }, { rootId: 'r2', outcome: 'skipped_link' }]);
+    render(<MessageItem message={bundleMessage([item('r1'), item('r2')])} />);
+    await waitFor(() => expect(screen.getByTestId('ask-bundle-row-r2').dataset.state).toBe('link'));
+    expect(screen.getByTestId('ask-bundle-link-r2').textContent).toBe('원 스레드에서 정하기 →');
+    expect(screen.queryByTestId('ask-bundle-decide-r2')).toBeNull();
+    await pressAcceptAndWait();
+    await waitFor(() => expect(screen.getByTestId('ask-bundle-skip-r2').textContent).toBe('내용을 보고 정해야 해서 일괄에서 뺐다 — 원 스레드에서 정해 줘'));
+  });
+
   it('다시 눌러도 같은 줄만 남으면 버튼이 숨는다(designer s1)', async () => {
     roots = { r1: root('r1') };
     acceptRecommendedBundle.mockResolvedValue([{ rootId: 'r1', outcome: 'skipped_irreversible' }]);

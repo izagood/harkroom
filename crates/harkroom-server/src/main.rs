@@ -4279,6 +4279,17 @@ async fn main() {
             ),
         }
     }
+    // 소유자 확인(`HARKROOM_OWNER_ASK`)이 쓰는 권한 — 모자라면 켰을 때 카드를 세우거나 읽지 못하므로 미리 적는다.
+    if let Some(w) = &post_write {
+        match harkroom_server::core::owner_ask::missing(w, &state.pool).await {
+            Ok(m) if m.is_empty() => {}
+            Ok(m) => eprintln!("front: owner approval not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: owner approval not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 권한용 일 잇기(280) — 깨움·예약·임대에 정확히 아는 일을 적는다(읽는 판정 없음). 권한이 없으면 출처만 적고 일은 비운다.
     if let Some(w) = &post_write {
         use harkroom_server::core::wake_origin;

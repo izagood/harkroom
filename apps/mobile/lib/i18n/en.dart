@@ -450,6 +450,12 @@ class StringsEn implements Strings {
 
   @override
   String get permOpenOriginal => 'Open the original card';
+  @override
+  String permMirrorTitle(String agent) => 'Permission request · $agent';
+  @override
+  String get permMirrorDecide => 'Check the details and decide in the channel with the original card.';
+  @override
+  String get permOpenOriginalCard => 'Open original card';
 
   @override
   String get permMirrorOf => 'Mirror · deciding here decides the original';
@@ -578,6 +584,8 @@ class StringsEn implements Strings {
 
   @override
   String get bundleSkipLink => 'Left out — decide this one here';
+  @override
+  String get bundleSkipInThread => 'Left out because you need to see the details — decide in the original thread';
 
   @override
   String get bundleSkipFailed => 'Couldn’t pick — try again';

@@ -169,6 +169,18 @@ describe('W4 mandate line card', () => {
     fireEvent.click(screen.getByTestId('ask-option-approve_mandate'));
     expect(answerAsk).toHaveBeenCalledWith('m1', 'approve_mandate', 'c1');
   });
+  it('neutral mirror of an owner approval card: says where to decide and links to the original, no buttons', async () => {
+    rootRead.mockResolvedValue({ ...card({ pr: { kind: 'secret', line: undefined, mandate: undefined, target: '' } }), id: ROOT, channelId: 'c-origin' });
+    render(<AskCard message={card({ mirror: { rootId: ROOT, neutral: true } })} />);
+    const link = await screen.findByTestId('mandate-mirror-link');
+    expect(link.getAttribute('href')).toBe(`harkroom://message/${ROOT}`);
+    expect(screen.getByTestId('mandate-mirror-neutral').textContent).toBe('권한 요청 · rcms원래 카드가 있는 채널에서 내용을 확인하고 정해 주세요.원래 카드 열기');
+    expect(screen.queryByTestId('ask-option-deny')).toBeNull();
+    cleanup();
+    render(<AskCard message={card({ mirror: { rootId: ROOT, neutral: true }, ask: { answeredWith: 'deny', answeredBy: ME } })} />);
+    await screen.findByTestId('mandate-mirror-link');
+    expect(screen.getByTestId('mandate-mirror-neutral').textContent).not.toContain('정해 주세요');
+  });
   it('answered mirror whose original ended as a 7-day grant says the date, not 「added to the mandate」', async () => {
     rootRead.mockResolvedValue({ ...card({ pr: { status: 'granted', grantExpiresAt: '2099-11-09T00:00:00.000Z' } }), id: ROOT });
     const m = card({ mirror: { rootId: ROOT, neutral: false, kind: 'tool', ownerAccountId: ME, line: { cap: 'tool', scope: 'x', limits: {} } }, ask: { answeredWith: 'approve_mandate', answeredBy: ME } });
