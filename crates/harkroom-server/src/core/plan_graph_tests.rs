@@ -1270,3 +1270,31 @@ fn reopening_step_drops_result() {
     let (out, _) = apply_plan_item(Some((&doc, 1)), &p).unwrap();
     assert_eq!(out["steps"][0]["result"]["text"], "a");
 }
+
+#[test]
+fn handoff_marks_follow_the_text_and_never_the_input() {
+    let step = |h: &str, mark: Option<&str>| {
+        let mut s = json!({"id":"s1","title":"t","state":"pending","handoff":h});
+        if let Some(m) = mark {
+            s["handoffFor"] = json!(m);
+        }
+        json!({"steps":[s]})
+    };
+    let prev = step("x", Some("a"));
+    let mut same = step("x", Some("forged"));
+    settle_handoff_marks(Some(&prev), &mut same, Some("b"));
+    assert_eq!(same["steps"][0]["handoffFor"], "a");
+    assert!(changed_handoffs(&prev, &same).is_empty());
+    let mut changed = step("y", Some("a"));
+    settle_handoff_marks(Some(&prev), &mut changed, Some("b"));
+    assert_eq!(changed["steps"][0]["handoffFor"], "b");
+    let want = vec![("s1".to_owned(), Some("a".to_owned()))];
+    assert_eq!(changed_handoffs(&prev, &changed), want);
+    assert_eq!(changed_handoffs(&prev, &json!({"steps":[]})), want);
+    assert_eq!(changed_handoffs(&prev, &Value::Null), want);
+    let mut off = step("y", None);
+    settle_handoff_marks(Some(&prev), &mut off, None);
+    assert!(off["steps"][0].get("handoffFor").is_none());
+    assert!(!handoff_open(&prev, "s1", |m| m == Some("b")));
+    assert!(handoff_open(&prev, "s2", |_| false));
+}

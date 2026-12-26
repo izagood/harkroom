@@ -3,6 +3,7 @@
 use super::respond::{minify, text_result};
 use super::tools::{no_input, opt_int, opt_uuid};
 use crate::auth::Account;
+use crate::core::turn_principal::Side;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -31,6 +32,16 @@ const SECRET_LIST_SQL: &str = "select coalesce(json_agg(t), '[]'::json)::text fr
 
 /// TS `THREAD_NOTE_LIST_MAX`.
 const THREAD_NOTE_LIST_MAX: i64 = 100;
+
+/// 소유자 아닌 사람이 시킨 턴의 메모 목록 — 그 사람 몫(`$5`)만. 자리표는 [`thread_note_sql`] 과 같다.
+fn turn_note_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        thread_note_sql()
+            .replace("from thread_note n", "from thread_turn_note n")
+            .replace("n.archived_at is null", "n.principal_key = $5")
+    })
+}
 
 fn thread_note_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -223,6 +234,7 @@ pub(crate) async fn thread_note_list(
     me: &Account,
     args: &Value,
     askers: &[String],
+    side: &Side,
 ) -> Option<String> {
     args.as_object()?;
     let channel = opt_uuid(args, "channelId")?;
@@ -236,14 +248,23 @@ pub(crate) async fn thread_note_list(
         String,
         Option<String>,
     );
-    let rows: Vec<R> = sqlx::query_as(thread_note_sql())
-        .bind(&me.id)
-        .bind(channel)
-        .bind(limit)
-        .bind(askers)
-        .fetch_all(pool)
-        .await
-        .ok()?;
+    let theirs = match side {
+        Side::Others(_) => side.label(),
+        _ => None,
+    };
+    let q = sqlx::query_as(match theirs {
+        Some(_) => turn_note_sql(),
+        None => thread_note_sql(),
+    })
+    .bind(&me.id)
+    .bind(channel)
+    .bind(limit)
+    .bind(askers);
+    let q = match theirs {
+        Some(p) => q.bind(p),
+        None => q,
+    };
+    let rows: Vec<R> = q.fetch_all(pool).await.ok()?;
     let mut out = String::from("{\"notes\":[");
     for (i, (root, ch, name, root_body, body, at, flag)) in rows.into_iter().enumerate() {
         if i > 0 {
@@ -301,7 +322,7 @@ pub(super) async fn answer(
             Some(text_result(&format!("{{\"secrets\":{}}}", minify(&rows))))
         }
         "memory.revisions" => memory_revisions(pool, me, args).await,
-        "thread.note.list" => thread_note_list(pool, me, args, &[]).await,
+        "thread.note.list" => thread_note_list(pool, me, args, &[], &Side::Off).await,
         _ => None,
     }
 }

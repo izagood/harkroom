@@ -54,7 +54,31 @@ pub fn fresh_record(
         unseen_own_after_seq: None,
         canceled_by: None,
         parked: Default::default(),
+        asker: None,
     }
+}
+
+/// 시킨 사람이 바뀌면 앞 대화를 잇지 않는다 — 세션에는 앞사람 일의 메모·기억이 들어 있다. 작업 폴더는 재사용한다.
+/// `asker` 가 없으면(서버가 가르지 않는다) 기록을 그대로 둔다. 같은 사람이어도 표지 없는 옛 세션은 누구 것인지 몰라 버린다.
+pub fn separate_asker(
+    rec: SessionRecord,
+    asker: Option<&str>,
+    axis: AccountAxis<'_>,
+    new_id: &mut dyn FnMut() -> String,
+) -> SessionRecord {
+    let Some(asker) = asker else {
+        return rec;
+    };
+    if rec.asker.as_deref() == Some(asker) {
+        return rec;
+    }
+    let mut rec = if rec.turns_run == 0 && rec.last_fed_seq == 0 {
+        rec
+    } else {
+        fresh_record(rec.workspace_dir, rec.harness, axis, new_id)
+    };
+    rec.asker = Some(asker.to_owned());
+    rec
 }
 
 /// 정본의 기록 고르기. **계정 축은 계정 풀이 있는 하네스에만 뜻이 있다** — opencode 처럼 풀이 없는

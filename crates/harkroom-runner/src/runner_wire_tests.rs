@@ -34,7 +34,7 @@ impl RunnerLink for &'static Link {
                     body: body.to_string(),
                 }
             }
-            LinkRequest::Mcp { payload } => {
+            LinkRequest::Mcp { payload, .. } => {
                 let id = payload.get("id").cloned();
                 let messages = match (payload["method"].as_str().unwrap(), id) {
                     ("notifications/initialized", None) => vec![],

@@ -1705,6 +1705,12 @@ async fn post_full(
                     }
                     // TS `completePlanStep`(`message.report` 의 `planStepId`).
                     PlanHook::Complete(step, handoff, result) => {
+                        // 누구의 일인지 못 읽으면 인계 칸은 두고 단계만 끝낸다.
+                        use crate::core::turn_principal::{Side, side};
+                        let (plan_side, handoff) = match side(&st.read, &me.id, cause).await {
+                            Ok(s) => (s, handoff),
+                            Err(_) => (Side::Others(Vec::new()), None),
+                        };
                         super::plan_write::complete_plan_step(
                             &st.write,
                             &me.id,
@@ -1713,6 +1719,7 @@ async fn post_full(
                             step,
                             handoff.map(str::to_owned),
                             result.map(str::to_owned),
+                            &plan_side,
                         )
                         .await
                     }

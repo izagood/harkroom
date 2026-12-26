@@ -126,6 +126,8 @@ pub struct LinkClient {
 pub enum LinkRequest {
     Mcp {
         payload: Value,
+        /// 이 요청이 도는 턴의 원인 글 — 서버가 시킨 사람을 정할 때 읽는다. 턴 밖의 요청이면 `None`.
+        cause: Option<String>,
     },
     Http {
         method: String,
@@ -284,12 +286,12 @@ impl LinkClient {
     pub fn request(&self, req: LinkRequest) -> RunnerLinkResponse {
         let id = random_uuid();
         let (kind, req) = match req {
-            LinkRequest::Mcp { payload } => (
+            LinkRequest::Mcp { payload, cause } => (
                 ReqKind::Mcp,
                 RunnerLinkRequest::McpRequest {
                     id: id.clone(),
                     payload,
-                    cause: None,
+                    cause,
                     cwd: None,
                     turn_id: None,
                     command_files: None,

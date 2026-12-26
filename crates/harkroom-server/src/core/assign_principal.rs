@@ -33,6 +33,22 @@ fn principal_sql() -> &'static str {
     })
 }
 
+/// 글 하나의 지금 값 — 임대를 낼 때와 같은 문장이다. 줄이 없거나 빈 칸이면 `None`(모름).
+pub async fn principal_of(
+    pool: &PgPool,
+    agent: &str,
+    message: &str,
+) -> sqlx::Result<Option<String>> {
+    Ok(
+        sqlx::query_as::<_, (String, Option<String>)>(principal_sql())
+            .bind(agent)
+            .bind([message.to_owned()].as_slice())
+            .fetch_optional(pool)
+            .await?
+            .and_then(|r| r.1),
+    )
+}
+
 /// 에이전트 `agent` 가 스레드 `root` 에서 소유자(`owner`) 아닌 사람에게 불린 적이 있는가 — [`OTHERS_FIELD`] 의 SQL 식.
 /// 인자는 모두 SQL 식(자리표·칸 이름)이다 — 값을 끼우지 않는다. 안쪽 별칭(`ol`·`op`·`oh`·`oha`·`oc`·`oca`)은 부르는 문장의 별칭과 겹치면 안 된다.
 pub fn others_expr(agent: &str, root: &str, owner: &str) -> String {

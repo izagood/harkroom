@@ -41,7 +41,7 @@ impl Fake {
 
 impl RunnerLink for &Fake {
     fn request(&self, req: LinkRequest) -> RunnerLinkResponse {
-        let LinkRequest::Mcp { payload } = req else {
+        let LinkRequest::Mcp { payload, .. } = req else {
             panic!("http")
         };
         self.sent.lock().unwrap().push(payload.clone());
@@ -312,16 +312,16 @@ fn note_plan_bg_shapes() {
     ]);
     let c = HarkroomMcpClient::new(&f, "v");
     assert_eq!(
-        c.read_thread_note("r").unwrap(),
+        c.read_thread_note("r", Some("c1")).unwrap(),
         Some(ThreadNote {
             body: "b".into(),
             updated_at: "t".into(),
             flagged: Some("flagged".into())
         })
     );
-    assert_eq!(c.read_thread_note("r").unwrap(), None);
-    assert_eq!(c.read_thread_plan("r").unwrap(), None);
-    assert!(c.read_thread_plan("r").is_err());
+    assert_eq!(c.read_thread_note("r", Some("c1")).unwrap(), None);
+    assert_eq!(c.read_thread_plan("r", Some("c1")).unwrap(), None);
+    assert!(c.read_thread_plan("r", Some("c1")).is_err());
     let j = c.claim_bg().unwrap().unwrap();
     assert_eq!((j.day.as_str(), j.input.clone()), ("", json!({})));
     assert_eq!(c.claim_bg().unwrap(), None);
@@ -338,7 +338,7 @@ struct ThreadServer {
 
 impl RunnerLink for &ThreadServer {
     fn request(&self, req: LinkRequest) -> RunnerLinkResponse {
-        let LinkRequest::Mcp { payload } = req else {
+        let LinkRequest::Mcp { payload, .. } = req else {
             panic!("http")
         };
         let id = payload.get("id").cloned();
@@ -509,9 +509,9 @@ fn turn_context_call_and_old_server_refusal() {
         ok(json!({"error": {"code": "unsupported_call", "message": "no"}})),
     ]);
     let c = HarkroomMcpClient::new(&f, "v");
-    let l = c.read_turn_context("r").unwrap();
+    let l = c.read_turn_context("r", Some("c1")).unwrap();
     assert_eq!(l[0].name, "thread-note");
-    let e = c.read_turn_context("r").unwrap_err();
+    let e = c.read_turn_context("r", Some("c1")).unwrap_err();
     assert!(e.message.contains("unsupported_call"), "{}", e.message);
     let calls = f.tool_calls();
     assert_eq!(calls[0]["name"], "turn.context");

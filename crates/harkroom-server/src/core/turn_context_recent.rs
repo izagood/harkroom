@@ -236,14 +236,17 @@ fn fold_body(body: &str) -> String {
     format!("{}…(접음 — 원문 {n}자)", escape(&cut))
 }
 
-fn entry(row: &RecentRow, stream: &str) -> String {
+fn entry(row: &RecentRow, stream: &str, asked: Asked<'_>) -> String {
+    let by = asked.and_then(|f| f(&row.id)).map_or(String::new(), |p| {
+        format!(" · 참고 — 시킨 사람 {}", escape(&p))
+    });
     let who = if row.handle.is_empty() {
         "?".to_owned()
     } else {
         escape(&row.handle)
     };
     format!(
-        "[seq {} · {stream} · {who} · harkroom://message/{}]\n{}",
+        "[seq {} · {stream} · {who}{by} · harkroom://message/{}]\n{}",
         row.seq,
         row.id,
         fold_body(&row.body)
@@ -253,6 +256,14 @@ fn entry(row: &RecentRow, stream: &str) -> String {
 /// `<recent-window>` 층 — 두 줄기를 seq 차례로 섞어 싣는다. 둘 다 비면 `None`.
 /// 상한을 넘치면 오래된 글부터 빼고, 뺀 수는 그 줄기의 생략 수에 더한다.
 pub fn recent_window_layer(w: &RecentWindow) -> Option<Vec<String>> {
+    recent_window_layer_with(w, None)
+}
+
+/// 글 id → 그 글을 쓴 턴의 시킨 사람 표시. `None` 이면 표시하지 않는다(같은 사람의 일).
+pub type Asked<'a> = Option<&'a dyn Fn(&str) -> Option<String>>;
+
+/// [`recent_window_layer`] — 다른 사람의 일에서 쓴 글에는 머리에 시킨 사람을 적는다.
+pub fn recent_window_layer_with(w: &RecentWindow, asked: Asked<'_>) -> Option<Vec<String>> {
     if w.chat.is_empty() && w.work.is_empty() && w.fail_last.is_none() {
         return None;
     }
@@ -260,17 +271,17 @@ pub fn recent_window_layer(w: &RecentWindow) -> Option<Vec<String>> {
     let mut items: Vec<(i64, bool, String)> = w
         .chat
         .iter()
-        .map(|r| (r.seq, true, entry(r, "채팅")))
+        .map(|r| (r.seq, true, entry(r, "채팅", asked)))
         .chain(
             w.work
                 .iter()
-                .map(|r| (r.seq, false, entry(r, "내 일 로그"))),
+                .map(|r| (r.seq, false, entry(r, "내 일 로그", asked))),
         )
         .collect();
     // 실패 줄은 채팅 칸으로 세지 않는다 — 생략 수에도 들지 않게 줄기 밖(work 쪽 표지)으로 두고 따로 센다.
     let fail_seq = w.fail_last.as_ref().map(|r| r.seq);
     if let Some(f) = &w.fail_last {
-        items.push((f.seq, false, entry(f, "실패(아직 마지막 말)")));
+        items.push((f.seq, false, entry(f, "실패(아직 마지막 말)", asked)));
     }
     items.sort_by_key(|(seq, _, _)| *seq);
     let (mut cut_chat, mut cut_work) = (0i64, 0i64);

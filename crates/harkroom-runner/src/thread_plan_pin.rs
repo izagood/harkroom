@@ -90,6 +90,9 @@ pub struct PlanStep {
     pub handoff_by: Option<String>,
     #[serde(default)]
     pub handoff_at: Option<String>,
+    /// 인계를 쓴 턴의 시킨 사람(서버가 턴 맥락을 가를 때만 온다).
+    #[serde(default)]
+    pub handoff_for: Option<String>,
     /// 단계 결과 칸(EC4) — 끝난(`done`)·뺀(`dropped`) 단계의 한 줄(160자). `at` 은 서버가 찍는다.
     #[serde(default)]
     pub result: Option<StepResult>,
@@ -295,10 +298,17 @@ fn non_empty(s: &Option<String>) -> Option<&str> {
 fn handoff_text(s: &PlanStep, me_id: &str) -> Option<String> {
     let h = non_empty(&s.handoff).filter(|h| !h.trim().is_empty())?;
     let by = who(s.handoff_by.as_deref(), me_id);
-    let meta: Vec<String> = [by, non_empty(&s.handoff_at).unwrap_or("").to_string()]
-        .into_iter()
-        .filter(|x| !x.is_empty())
-        .collect();
+    let asked = non_empty(&s.handoff_for).map_or(String::new(), |f| {
+        format!("참고 — 시킨 사람 {}", one(Some(f)))
+    });
+    let meta: Vec<String> = [
+        by,
+        non_empty(&s.handoff_at).unwrap_or("").to_string(),
+        asked,
+    ]
+    .into_iter()
+    .filter(|x| !x.is_empty())
+    .collect();
     Some(if meta.is_empty() {
         one(Some(h))
     } else {

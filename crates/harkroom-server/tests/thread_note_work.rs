@@ -105,9 +105,16 @@ async fn work_note_is_per_work_and_falls_back_to_thread() {
     let call = |args: Value, cause: Option<String>| {
         let (admin, me) = (admin.clone(), me.clone());
         async move {
-            let out = answer(&admin, &admin, &me, &args, cause.as_deref())
-                .await
-                .expect("rust 가 답한다");
+            let out = answer(
+                &admin,
+                &admin,
+                &me,
+                &args,
+                cause.as_deref(),
+                &harkroom_server::core::turn_principal::Side::Off,
+            )
+            .await
+            .expect("rust 가 답한다");
             let v: Value = serde_json::from_str(&out).unwrap();
             serde_json::from_str::<Value>(v["content"][0]["text"].as_str().unwrap()).unwrap()
         }

@@ -28,6 +28,7 @@ fn target(wake: Option<TargetWake>) -> MentionTarget {
         principal_account_id: None,
         thread_called_by_others: None,
         memory_withheld: false,
+        context_asker: None,
     }
 }
 
@@ -267,7 +268,7 @@ impl RunnerLink for &SlowLink {
                     body,
                 }
             }
-            LinkRequest::Mcp { payload } => {
+            LinkRequest::Mcp { payload, .. } => {
                 let id = payload.get("id").cloned();
                 let messages = match (payload["method"].as_str().unwrap(), id) {
                     ("notifications/initialized", None) => vec![],

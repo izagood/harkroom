@@ -70,7 +70,7 @@ impl RunnerLink for &'static Link {
                     body: body.to_string(),
                 }
             }
-            LinkRequest::Mcp { payload } => {
+            LinkRequest::Mcp { payload, .. } => {
                 let id = payload.get("id").cloned();
                 let messages = match (payload["method"].as_str().unwrap(), id) {
                     ("notifications/initialized", None) => vec![],
@@ -187,6 +187,7 @@ fn target(n: u8, wake: Option<TargetWake>, author: &str) -> MentionTarget {
         principal_account_id: None,
         thread_called_by_others: None,
         memory_withheld: false,
+        context_asker: None,
     }
 }
 
@@ -584,6 +585,7 @@ fn the_work_folder_mark_follows_the_session_record_when_there_is_one() {
                 unseen_own_after_seq: None,
                 canceled_by: None,
                 parked: Default::default(),
+                asker: None,
             },
         )
         .unwrap();
