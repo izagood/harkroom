@@ -65,8 +65,8 @@ function heartbeatInterval(frame: unknown): number | null {
   return Math.min(Math.max(raw, HB_MIN_MS), HB_MAX_MS);
 }
 
-export function connectWs(baseUrl: string, getTicket: TicketProvider, cb: WsCallbacks): WsHandle {
-  const wsBase = `${baseUrl.replace(/\/$/, '').replace(/^http/, 'ws')}/ws`;
+/** `accessUrl` 은 붙을 때마다 다시 묻는다 — 접속 주소가 바뀌면 다음 연결부터 새 주소로 간다. */
+export function connectWs(accessUrl: () => string, getTicket: TicketProvider, cb: WsCallbacks): WsHandle {
   let closed = false;
   let retryMs = 1000;
   let ws: WebSocket | null = null;
@@ -104,6 +104,7 @@ export function connectWs(baseUrl: string, getTicket: TicketProvider, cb: WsCall
     // 발급을 기다리는 사이 명시 종료가 들어왔을 수 있다. 여기서 안 막으면 닫은 뒤에 소켓이 열린다.
     if (closed) return;
 
+    const wsBase = `${accessUrl().replace(/\/$/, '').replace(/^http/, 'ws')}/ws`;
     const sock = new WebSocket(`${wsBase}?ticket=${encodeURIComponent(ticket)}`);
     ws = sock;
     // 수신 감시(좀비 연결). 서버가 끊었는데 앞단이 이쪽 다리를 열어 둔 채 두면 close 가 오지 않는다 —

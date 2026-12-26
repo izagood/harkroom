@@ -186,9 +186,33 @@ export function requestFailureKind(err: unknown): RequestFailureKind | null {
   return err instanceof RequestFailure ? err.kind : null;
 }
 
+/** 접속 주소로 받는 꼴 — 이 기계 안(`127.0.0.1`)의 포트와 실행마다 바뀌는 열쇠 한 칸뿐이다. */
+const LOCAL_ACCESS_URL = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/[A-Za-z0-9_-]{16,}$/;
+
 export class ApiClient {
+  private localAccess: string | null = null;
+
+  /**
+   * `baseUrl` 은 이 커뮤니티의 **열쇠**다 — 저장·대조·공유 링크·화면 표시가 모두 이 값을 쓴다. 실제로 요청을 보내는
+   * 곳은 `accessUrl` 이고, 따로 정하지 않으면 둘은 같다.
+   */
   constructor(public baseUrl: string, private token: string | null = null) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
+  }
+
+  /** 요청·소켓을 보내는 주소. **저장하거나 화면·링크에 내지 않는다** — 그 자리에는 `baseUrl` 을 쓴다. */
+  get accessUrl(): string { return this.localAccess ?? this.baseUrl; }
+
+  /**
+   * 접속 주소만 바꾼다(`null` 이면 `baseUrl` 로 돌아간다). 커뮤니티 열쇠는 그대로다.
+   * 이 기계 안의 주소만 받는다 — 토큰이 실리는 주소라 다른 곳을 가리키게 두지 않는다.
+   */
+  setLocalAccess(url: string | null): void {
+    if (url !== null) {
+      const port = Number(LOCAL_ACCESS_URL.exec(url)?.[1] ?? 0);
+      if (port < 1 || port > 65_535) throw new Error('access address must be a local address');
+    }
+    this.localAccess = url;
   }
 
   setToken(token: string | null): void { this.token = token; this.todayOpen = null; }
@@ -216,7 +240,7 @@ export class ApiClient {
     const abort = method === 'GET' ? new AbortController() : null;
     const timer = abort ? setTimeout(() => abort.abort(), READ_TIMEOUT_MS) : null;
     try {
-      const res = await fetch(`${this.baseUrl}${path}`, {
+      const res = await fetch(`${this.accessUrl}${path}`, {
         method, headers, body: body !== undefined ? JSON.stringify(body) : undefined,
         ...(abort ? { signal: abort.signal } : {}),
         ...(init?.cache ? { cache: init.cache } : {}),
@@ -854,7 +878,7 @@ export class ApiClient {
         if (signal.aborted) { reject(new ApiError(0, 'upload_aborted', 'aborted')); return; }
         signal.addEventListener('abort', () => xhr.abort(), { once: true });
       }
-      xhr.open('POST', `${this.baseUrl}/uploads`);
+      xhr.open('POST', `${this.accessUrl}/uploads`);
       if (this.token) xhr.setRequestHeader('authorization', `Bearer ${this.token}`);
       if (onProgress) {
         xhr.upload.onprogress = (e) => {
@@ -890,7 +914,10 @@ export class ApiClient {
     return this.req('POST', `/attachments/${attachmentId}/preview`);
   }
 
-  /** 서명 경로 → 프레임에 넣을 절대 URL. 서버는 프록시 뒤라 자기 공개 주소를 모른다. */
+  /**
+   * 서명 경로 → 프레임에 넣을 절대 URL. 서버는 프록시 뒤라 자기 공개 주소를 모른다.
+   * 접속 주소가 아니라 `baseUrl` 이다 — 이 URL 은 화면에 남아 복사될 수 있다.
+   */
   previewUrl(path: string): string {
     return `${this.baseUrl}${path}`;
   }
@@ -904,7 +931,7 @@ export class ApiClient {
     id: string,
     opts: { onProgress?: (loaded: number, total: number | null) => void; signal?: AbortSignal } = {},
   ): Promise<Blob> {
-    const res = await fetch(`${this.baseUrl}/attachments/${id}`, {
+    const res = await fetch(`${this.accessUrl}/attachments/${id}`, {
       headers: this.token ? { authorization: `Bearer ${this.token}` } : {},
       signal: opts.signal,
     });
@@ -937,7 +964,7 @@ export class ApiClient {
    * 메시지에 붙지 않은 업로드를 올린 사람에게만 내주고, 아바타는 영원히 메시지에 붙지 않는다.
    */
   async fetchAvatar(accountId: string): Promise<Blob> {
-    const res = await fetch(`${this.baseUrl}/accounts/${accountId}/avatar`, {
+    const res = await fetch(`${this.accessUrl}/accounts/${accountId}/avatar`, {
       headers: this.token ? { authorization: `Bearer ${this.token}` } : {},
       // 주소가 계정마다 **하나**라 사진을 바꿔도 같은 URL 이다. 웹뷰 HTTP 캐시가 옛 응답을 쥐고 있으면 새 첨부 id 로
       // 다시 받아도 옛 바이트가 온다. 캐시는 `Identity` 의 첨부 id 키 메모리 캐시 하나로 충분하다.
@@ -952,7 +979,7 @@ export class ApiClient {
    * **원본이 없으면(옛 사진·옛 서버) null** — 화면은 걸린 아바타를 원본으로 연다.
    */
   async fetchAvatarSource(accountId: string): Promise<{ blob: Blob; meta: AvatarSourceMeta } | null> {
-    const res = await fetch(`${this.baseUrl}/accounts/${accountId}/avatar/source`, {
+    const res = await fetch(`${this.accessUrl}/accounts/${accountId}/avatar/source`, {
       headers: this.token ? { authorization: `Bearer ${this.token}` } : {},
     });
     if (res.status === 404) return null;
@@ -969,7 +996,7 @@ export class ApiClient {
    * 이 라우트가 없는 옛 서버도 404 라 같은 폴백으로 떨어진다.
    */
   async fetchWorkspaceIcon(): Promise<Blob | null> {
-    const res = await fetch(`${this.baseUrl}/workspace/icon`, {
+    const res = await fetch(`${this.accessUrl}/workspace/icon`, {
       headers: this.token ? { authorization: `Bearer ${this.token}` } : {},
     });
     if (res.status === 404) return null;

@@ -4285,6 +4285,17 @@ async fn main() {
         match write::missing_in(w, wake_origin::AUTH_WORK_PRIVILEGES, &[]).await {
             Ok(m) if m.is_empty() => {
                 wake_origin::enable();
+                // 한도 대기의 일 비우기(283)·취소 적기(285) — 없으면 그 쓰기만 빠진다.
+                match write::missing_in(w, wake_origin::MARK_WORK_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => {}
+                    Ok(m) => {
+                        eprintln!("front: wake work link (marks) off — missing privileges {m:?}")
+                    }
+                    Err(e) => eprintln!(
+                        "front: wake work link (marks) unknown — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
                 // PR 감시의 갈래(283)는 따로 본다 — 없으면 감시로 깬 턴의 일만 비운다.
                 match write::missing_in(w, wake_origin::WATCH_WORK_PRIVILEGES, &[]).await {
                     Ok(m) if m.is_empty() => wake_origin::enable_watch(),

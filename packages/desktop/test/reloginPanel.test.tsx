@@ -33,8 +33,8 @@ vi.mock('../src/lib/ws', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/ws')>();
   return {
     ...actual,
-    connectWs: (url: string, _ticket: unknown, cb: WsCallbacks) => {
-      wsSpy.cbs.push({ url, cb });
+    connectWs: (url: () => string, _ticket: unknown, cb: WsCallbacks) => {
+      wsSpy.cbs.push({ url: url(), cb });
       return { close: () => { wsSpy.closed += 1; }, send: () => {} };
     },
   };
@@ -42,7 +42,7 @@ vi.mock('../src/lib/ws', async (importOriginal) => {
 
 function capturingWs() {
   const cbs: WsCallbacks[] = [];
-  const makeWs = ((_url: string, _t: unknown, cb: WsCallbacks) => {
+  const makeWs = ((_url: () => string, _t: unknown, cb: WsCallbacks) => {
     cbs.push(cb);
     return { close: vi.fn(), send: vi.fn() };
   }) as unknown as typeof connectWs;
