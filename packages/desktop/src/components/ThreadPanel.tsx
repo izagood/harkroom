@@ -47,6 +47,7 @@ import { useThreadCredentialRows } from './ThreadCredentialChips';
 import { Composer } from './Composer';
 import { PaneResizer } from './PaneResizer';
 import { paneStorage, paneMaxWidth, MIN_THREAD_WIDTH, MAX_THREAD_WIDTH, MIN_CHANNEL_WIDTH } from '../lib/prefs';
+import { RequestedTurns } from './RequestedTurns';
 import { TypingLine } from './TypingLine';
 import { JumpToLatestPill } from './JumpToLatestPill';
 import { distanceFromBottom, isNearBottom } from '../lib/stickyBottom';
@@ -236,6 +237,16 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   );
   const canAsk = !stale && communityId != null && !!threadRootId;
   const turns = useThreadTurns(canAsk ? askTurns : null, threadRootId ?? '');
+  // 남의 에이전트에게 내가 시킨 일(작성창 위 줄). 같은 신호(`thread.turns.changed`)로 다시 읽는다.
+  const askVisible = useCallback(
+    async () => getCommunityController(communityId).api.visibleTurns(),
+    [communityId],
+  );
+  const visibleTurns = useThreadRead(canAsk ? askVisible : null, threadRootId ?? '');
+  const stopRequested = useCallback(
+    async (sessionId: string) => getCommunityController(communityId).api.cancelAgentSession(sessionId),
+    [communityId],
+  );
   // 예약 목록은 **이 패널의 커뮤니티**에 묻는다 — 지금 보고 있는 커뮤니티가 아니다(스레드 창은 자기 커뮤니티가 따로 있다).
   const wakesSnapshot = useAgentWakes(!stale, communityId);
   const wakesHere = useMemo(
@@ -924,6 +935,15 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       )}
       </div>
       <TypingLine />
+      {threadRootId && (
+        <RequestedTurns
+          key={threadRootId}
+          read={visibleTurns}
+          rootId={threadRootId}
+          handleOf={(id) => accounts[id]?.handle ?? '?'}
+          stop={stopRequested}
+        />
+      )}
       <div className="border-t border-border p-3">
         <div className="mx-auto w-full max-w-[960px]">
         <PlanAskBar rootId={threadRootId} />

@@ -717,6 +717,29 @@ abstract class Strings {
   /// 내 에이전트 표시(owned).
   String get agentsMine;
 
+  /// 「내가 시킨 일」 줄(`RequestedTurns`)과 에이전트 탭의 「내가 시킴」.
+  String get requestedTag;
+  String get requestedMine;
+  String get requestedWorking;
+  String get requestedMixed;
+  String get requestedStop;
+  String get requestedKeep;
+  String get requestedConfirmMine;
+  String get requestedConfirmOthers;
+  String get requestedStopping;
+  String get requestedLate;
+  String get requestedStopAgain;
+  String get requestedStopped;
+  String get requestedEnded;
+  String get requestedOffline;
+  String get requestedOutdated;
+  String get requestedDenied;
+  String get requestedUnsent;
+  String get requestedRetry;
+  String requestedMinutes(String n);
+  String requestedMore(String n);
+  String requestedConfirmTitle(String name);
+
   /// DM 탭이 빌 때.
   String get dmsEmpty;
 
@@ -2120,6 +2143,27 @@ Map<String, String> stringsToMap(Strings s) => {
       'agentsNoneRunning': s.agentsNoneRunning,
       'agentsLoadFailed': s.agentsLoadFailed,
       'agentsMine': s.agentsMine,
+      'requestedTag': s.requestedTag,
+      'requestedMine': s.requestedMine,
+      'requestedWorking': s.requestedWorking,
+      'requestedMixed': s.requestedMixed,
+      'requestedStop': s.requestedStop,
+      'requestedKeep': s.requestedKeep,
+      'requestedConfirmMine': s.requestedConfirmMine,
+      'requestedConfirmOthers': s.requestedConfirmOthers,
+      'requestedStopping': s.requestedStopping,
+      'requestedLate': s.requestedLate,
+      'requestedStopAgain': s.requestedStopAgain,
+      'requestedStopped': s.requestedStopped,
+      'requestedEnded': s.requestedEnded,
+      'requestedOffline': s.requestedOffline,
+      'requestedOutdated': s.requestedOutdated,
+      'requestedDenied': s.requestedDenied,
+      'requestedUnsent': s.requestedUnsent,
+      'requestedRetry': s.requestedRetry,
+      'requestedMinutes': s.requestedMinutes('{n}'),
+      'requestedMore': s.requestedMore('{n}'),
+      'requestedConfirmTitle': s.requestedConfirmTitle('{name}'),
       'dmsEmpty': s.dmsEmpty,
       'sectionStarred': s.sectionStarred,
       'sectionChannels': s.sectionChannels,

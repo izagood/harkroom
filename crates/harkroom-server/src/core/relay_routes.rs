@@ -309,7 +309,9 @@ pub(crate) fn wants_visible(raw: Option<&str>) -> bool {
 }
 
 /// `?scope=visible` 의 한 줄(TS `AgentActivityView`). 남의 에이전트 세션 id 는 싣지 않는다(attach·cancel 손잡이).
-pub fn activity_view(s: &Session, owned: bool) -> Value {
+/// `requested` 는 남의 에이전트에게 내가 시킨 턴일 때만 있고 값은 「지금 멈출 수 있는가」다 — 멈출 수 있을 때만 세션 id 가 실린다.
+/// `owned` 는 소유자 관계만 뜻한다. 누를 때 문이 다시 판정한다.
+pub fn activity_view(s: &Session, owned: bool, requested: Option<bool>) -> Value {
     let mut o = Map::new();
     for k in [
         "agentAccountId",
@@ -327,7 +329,11 @@ pub fn activity_view(s: &Session, owned: bool) -> Value {
         o.insert("mode".into(), m.clone());
     }
     o.insert("owned".into(), Value::Bool(owned));
-    if owned {
+    if let Some(stop) = requested.filter(|_| !owned) {
+        o.insert("requested".into(), Value::Bool(true));
+        o.insert("canStop".into(), Value::Bool(stop));
+    }
+    if owned || requested == Some(true) {
         o.insert(
             "sessionId".into(),
             s.get("sessionId").cloned().unwrap_or(Value::Null),
@@ -380,7 +386,7 @@ pub async fn list(State(core): State<Arc<RelayCore>>, req: Request) -> Response 
                 _ => return internal(),
             }
         };
-        let sessions: Vec<Value> = all
+        let shown: Vec<(&Session, bool)> = all
             .iter()
             .filter(|s| {
                 visible
@@ -391,7 +397,19 @@ pub async fn list(State(core): State<Arc<RelayCore>>, req: Request) -> Response 
                 let mine = owned
                     .as_ref()
                     .is_none_or(|o| str_of(s, "agentAccountId").is_some_and(|a| o.contains(a)));
-                activity_view(s, mine)
+                (s, mine)
+            })
+            .collect();
+        let foreign: Vec<&Session> = shown.iter().filter(|(_, m)| !m).map(|(s, _)| *s).collect();
+        // 못 읽으면 표지 없이 준다 — 목록 자체는 임대와 상관없이 선다.
+        let asked = super::cancel_requester::requested(&core.pool, &me.id, &foreign, &all)
+            .await
+            .unwrap_or_default();
+        let sessions: Vec<Value> = shown
+            .into_iter()
+            .map(|(s, mine)| {
+                let r = str_of(s, "sessionId").and_then(|i| asked.get(i).copied());
+                activity_view(s, mine, r)
             })
             .collect();
         return json_ok(json!({ "sessions": sessions }).to_string());
@@ -1007,15 +1025,30 @@ mod tests {
             s.insert(k.into(), json!(v));
         }
         s.insert("threadRootId".into(), Value::Null);
-        let theirs = activity_view(&s, false);
+        let theirs = activity_view(&s, false, None);
         assert!(
             theirs.get("sessionId").is_none(),
             "남의 세션 id 는 attach·cancel 손잡이라 싣지 않는다"
         );
         assert_eq!(theirs["owned"], json!(false));
-        let mine = activity_view(&s, true);
+        let mine = activity_view(&s, true, None);
         assert_eq!(mine["sessionId"], json!("s1"));
         assert!(mine.get("mode").is_none());
+        assert!(mine.get("requested").is_none());
+        // 내가 시킨 남의 에이전트 턴 — 멈출 수 있을 때만 id 가 실리고, 소유자 칸은 그대로 거짓이다.
+        let can = activity_view(&s, false, Some(true));
+        assert_eq!(
+            (
+                &can["owned"],
+                &can["requested"],
+                &can["canStop"],
+                &can["sessionId"]
+            ),
+            (&json!(false), &json!(true), &json!(true), &json!("s1"))
+        );
+        let cannot = activity_view(&s, false, Some(false));
+        assert_eq!(cannot["canStop"], json!(false));
+        assert!(cannot.get("sessionId").is_none());
     }
 
     #[test]

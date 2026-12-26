@@ -1018,7 +1018,7 @@ class AgentModelOptions {
   }
 }
 
-/// 에이전트가 지금 도는 턴 하나(`GET /agent-sessions?scope=visible`, S7). 읽기 전용이라 세션 id 를 받지 않는다.
+/// 에이전트가 지금 도는 턴 하나(`GET /agent-sessions?scope=visible`, S7). 세션 id 는 **내가 시켜서 멈출 수 있는 줄**에서만 읽는다.
 ///
 /// **옛 서버**(scope 를 모르는 0.3.153 이하)는 소유자·admin 목록을 옛 모양으로 준다 — `owned` 가 없으면
 /// 그 목록은 원래 내 것만이므로 참으로 읽는다.
@@ -1030,6 +1030,9 @@ class AgentActivity {
     required this.harness,
     required this.startedAt,
     required this.owned,
+    this.requested = false,
+    this.canStop = false,
+    this.sessionId,
   });
 
   final String agentAccountId;
@@ -1039,6 +1042,13 @@ class AgentActivity {
   final DateTime? startedAt;
   final bool owned;
 
+  /// 남의 에이전트에게 내가 시킨 턴인가. 옛 서버는 싣지 않는다(거짓).
+  final bool requested;
+
+  /// 지금 내가 이 턴만 따로 멈출 수 있는가 — 서버 판정. 누를 때 서버가 다시 본다.
+  final bool canStop;
+  final String? sessionId;
+
   static AgentActivity fromJson(Map<String, Object?> j) => AgentActivity(
         agentAccountId: _str(j['agentAccountId']),
         channelId: _str(j['channelId']),
@@ -1046,6 +1056,9 @@ class AgentActivity {
         harness: _str(j['harness']),
         startedAt: j['startedAt'] is String ? DateTime.tryParse(j['startedAt'] as String) : null,
         owned: j['owned'] is bool ? j['owned'] as bool : true,
+        requested: j['requested'] == true,
+        canStop: j['canStop'] == true,
+        sessionId: j['canStop'] == true && j['sessionId'] is String ? j['sessionId'] as String : null,
       );
 }
 

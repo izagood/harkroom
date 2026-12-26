@@ -3732,7 +3732,7 @@ export interface AgentWakeView {
  *
  * 공개 범위는 **그 채널을 볼 수 있는가** 하나다(소유자 결정 A, 2026-10-02): 메시지가 보이는 사람에게
  * 그 메시지를 쓰고 있는 턴을 감출 이유가 없고, 판정을 메시지와 같은 술어로 두면 "말은 보이는데
- * 턴은 안 보인다"는 어긋남이 없다. **`sessionId` 는 내 에이전트 줄(`owned`)에만 싣는다**(2026-10-29) — 그만두기를
+ * 턴은 안 보인다"는 어긋남이 없다. **`sessionId` 는 내 에이전트 줄(`owned`)과 내가 시켜서 멈출 수 있는 줄(`canStop`)에만 싣는다** — 그만두기를
  * 모바일에서도 누르려면 id 가 있어야 하고, 그 문의 인가는 여전히 소유자 판정(`checkOwnerOrAdmin`)이다.
  */
 export interface AgentActivityView {
@@ -3745,7 +3745,13 @@ export interface AgentActivityView {
   /** 내가 소유한(또는 admin 인) 에이전트인가 — 화면이 "내 에이전트" 를 가를 때 쓴다. */
   owned: boolean;
   /**
-   * 그만두기 문(`POST /agent-sessions/:id/cancel`)이 받는 세션 id(2026-10-29). **`owned` 일 때만** 실린다 — 남의
+   * 남의 에이전트에게 **내가 시킨** 턴이면 참(그 밖에는 칸이 없다). `owned` 와 함께 참이 되지 않는다. 옛 서버는 싣지 않는다.
+   */
+  requested?: true;
+  /** `requested` 일 때만 — 지금 내가 이 턴만 따로 멈출 수 있는가. 누를 때 서버가 다시 판정한다. */
+  canStop?: boolean;
+  /**
+   * 그만두기 문(`POST /agent-sessions/:id/cancel`)이 받는 세션 id(2026-10-29). **`owned` 이거나 `canStop` 일 때만** 실린다 — 그 밖의 남의
    * 에이전트 세션 id 는 attach·그만두기의 손잡이라 보이는 범위로 넓히지 않는다. 옛 서버는 싣지 않는다.
    */
   sessionId?: string;
