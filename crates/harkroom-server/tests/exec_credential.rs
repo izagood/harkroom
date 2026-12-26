@@ -301,16 +301,21 @@ async fn exec_credential_writes_and_permissions() {
     let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["isDefault"], false);
-    // 풀 줄은 그 에이전트가 배정된 기기의 것만 넣는다 — 배정 전이거나 다른 기기에 배정돼 있으면 Forbidden.
+    // 풀 줄은 그 에이전트가 배정된 기기의 것만 넣는다 — 배정 전이거나 다른 기기에 배정돼 있으면
+    // 둘 다 내 것이라 PoolNotOnDevice. 에이전트 주인이 아닌 사람에게는 같은 상황도 Forbidden 이다.
     assert!(matches!(
         xc::allow_add(&pool, &member, &s, &bot.id, &pool_cred).await,
+        Err(ComboError::PoolNotOnDevice)
+    ));
+    assert!(matches!(
+        xc::allow_add(&pool, &admin, &s, &bot.id, &pool_cred).await,
         Err(ComboError::Forbidden)
     ));
     let spare_op = operator(&pool, "xr-spare-op", &member).await;
     assign(&pool, &bot, &spare_op, &member).await;
     assert!(matches!(
         xc::allow_add(&pool, &member, &s, &bot.id, &pool_cred).await,
-        Err(ComboError::Forbidden)
+        Err(ComboError::PoolNotOnDevice)
     ));
     assign(&pool, &bot, &member_op, &member).await;
     xc::allow_add(&pool, &member, &s, &bot.id, &pool_cred)
