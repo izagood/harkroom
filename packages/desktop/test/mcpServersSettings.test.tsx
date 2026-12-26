@@ -216,7 +216,7 @@ describe('McpServersSettings — 이 맥 칸', () => {
     fake([{ name: 'github', credentialKind: 'community' }]);
     render(<McpServersSection />);
     fireEvent.click(await screen.findByTestId('mcp-cell-menu-github'));
-    fireEvent.click(await screen.findByRole('menuitem', { name: '로그아웃 (이 맥만)' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '로그아웃 (이 맥에 저장된 로그인만 지움)' }));
     await waitFor(() => expect(calls).toContainEqual({ cmd: 'operator_mcp_auth', args: { action: 'forget', name: 'github' } }));
   });
 
