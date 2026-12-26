@@ -766,12 +766,12 @@ mod tests {
         assert!(at.elapsed() >= CHOOSE_WAIT);
     }
 
-    /// `[::1]` 의 UDP 다리. 멈추면 직접 길만 죽고 릴레이는 남는다.
+    /// 기기(`[::1]`)와 서버(`127.0.0.1`)를 잇는 UDP 다리. 멈추면 직접 길만 죽고 릴레이는 남는다.
     async fn bridge(
         to: std::net::SocketAddr,
     ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
         let front = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
-        let back = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+        let back = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let at = front.local_addr().unwrap();
         let h = tokio::spawn(async move {
             let (mut a, mut b) = (vec![0u8; 65536], vec![0u8; 65536]);
@@ -800,16 +800,18 @@ mod tests {
         let relay: RelayUrl = format!("http://{}", rs.http_addr().unwrap())
             .parse()
             .unwrap();
-        let loopback = |key: u8| {
+        // 서버는 IPv4, 기기는 IPv6 에만 붙인다. iroh 는 붙은 뒤 서로의 진짜 주소를 알려 새 길을 뚫는데, 둘이 같은
+        // 주소 체계면 다리를 거치지 않는 직접 길이 서서 다리를 멈춰도 연결이 직접으로 남는다.
+        let loopback = |key: u8, at: &str| {
             Endpoint::builder(presets::Minimal)
                 .portmapper_config(PortmapperConfig::Disabled)
                 .relay_mode(RelayMode::custom([relay.clone()]))
                 .secret_key(SecretKey::from_bytes(&[key; 32]))
                 .clear_ip_transports()
-                .bind_addr("[::1]:0")
+                .bind_addr(at)
                 .unwrap()
         };
-        let server = loopback(61)
+        let server = loopback(61, "127.0.0.1:0")
             .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
@@ -818,6 +820,8 @@ mod tests {
             .await
             .unwrap();
         let (at, wire) = bridge(server.bound_sockets()[0]).await;
+        // 릴레이로 먼저 붙으면 기기는 서버가 알린 주소로만 직접 길을 뚫는다 — 다리 주소도 알려야 다리로 선다.
+        server.add_external_addr(at).await;
         let served = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let (sv, count) = (server.clone(), served.clone());
         tokio::spawn(async move {
@@ -830,7 +834,7 @@ mod tests {
                 let _ = tx.finish();
             }
         });
-        let ep = loopback(62).bind().await.unwrap();
+        let ep = loopback(62, "[::1]:0").bind().await.unwrap();
         let to = EndpointAddr::new(server.id())
             .with_relay_url(relay.clone())
             .with_ip_addr(at);
@@ -842,6 +846,11 @@ mod tests {
             tokio::time::sleep(LOOK_EVERY).await;
         }
         assert!(is_direct(&c), "직접 경로가 서지 않았다");
+        for p in c.paths().iter() {
+            if let TransportAddr::Ip(to) = p.remote_addr() {
+                assert_eq!(*to, at, "다리를 거치지 않는 직접 길이 섰다");
+            }
+        }
 
         let plan = Plan {
             base: "https://a.example.com".into(),
