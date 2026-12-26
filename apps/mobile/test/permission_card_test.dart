@@ -38,15 +38,15 @@ MockClient _client() => MockClient((req) async {
           ],
         });
       }
-      if (path == '/reads') return _json({'reads': <Object?>[]});
-      if (path == '/agents/ag1/decide-check' && decideCheck != null && req.url.queryParameters['channelId'] == 'c1') {
-        return _json(decideCheck!);
-      }
       if (path == '/messages/root-owner') {
         return _json({
           'id': 'root-owner', 'seq': 1, 'channelId': 'c2', 'threadRootId': null, 'authorId': 'ag1', 'body': '', 'kind': 'user', 'createdAt': '2026-10-21T05:41:00Z',
           'meta': permMeta(pr: {'kind': 'secret', 'agentId': 'owner-9', 'line': null, 'mandate': null, 'once': null, 'target': ''}),
         });
+      }
+      if (path == '/reads') return _json({'reads': <Object?>[]});
+      if (path == '/agents/ag1/decide-check' && decideCheck != null && req.url.queryParameters['channelId'] == 'c1') {
+        return _json(decideCheck!);
       }
       if (path.startsWith('/inbox')) return _json({'entries': <Object?>[]});
       return _json({'error': {'code': 'not_found', 'message': path}}, 404);
