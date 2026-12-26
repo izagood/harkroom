@@ -1954,6 +1954,23 @@ async fn record_shadow(
             gh_user: a.gh_user.map(str::to_string),
         }
     });
+    // 일에 묶은 위임장으로 본 판정과도 견준다 — 같은 꼴(요청 밖, 읽기만, 판정은 그대로).
+    super::auth_work_shadow::merge_shadow(|| {
+        let a = merge_action(o);
+        super::auth_work_shadow::MergeFacts {
+            agent: agent.to_string(),
+            channel: lease.channel_id.clone(),
+            thread: lease.thread_root_id.clone(),
+            lease: lease.id.clone(),
+            verdict: chain_verdict.to_string(),
+            approval: via_approval.is_some(),
+            used_line: used_line.map(|l| l.id.clone()),
+            repo: a.repo.to_string(),
+            pr: a.pr,
+            head: a.head.map(str::to_string),
+            gh_user: a.gh_user.map(str::to_string),
+        }
+    });
     // 위임장 강제는 언제나 켬(옛 스위치 `HARKROOM_MANDATE_ENFORCE` 는 걷었다) — 강제 판정의 그림자 기록만 남긴다.
     let origin = shadow_origin(pool, lease)
         .await

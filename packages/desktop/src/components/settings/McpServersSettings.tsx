@@ -490,7 +490,7 @@ export function McpServersSection() {
                   const lit = flash === row.name && flashOp === cell.key;
                   return collapsed ? <div key={cell.key}>{body}</div> : (
                     <div key={cell.key} data-testid={`mcp-cell-${row.name}-${cell.key}`} data-flash={lit ? 'true' : undefined}
-                      className={`grid grid-cols-1 gap-2 rounded-row border px-2.5 py-2 sm:grid-cols-[8.5rem_1fr] ${cell.local ? 'border-border' : 'border-dashed border-border'} ${lit ? 'bg-accent-surface' : cell.local ? 'bg-surface' : 'bg-transparent'}`}>
+                      className={`grid grid-cols-1 gap-2 rounded-row border px-2.5 py-2 md:grid-cols-[8.5rem_1fr] ${cell.local ? 'border-border' : 'border-dashed border-border'} ${lit ? 'bg-accent-surface' : cell.local ? 'bg-surface' : 'bg-transparent'}`}>
                       <span className="flex min-w-0 flex-col text-meta font-semibold text-fg">
                         <span className="truncate" title={cell.label}>
                           {cell.label}

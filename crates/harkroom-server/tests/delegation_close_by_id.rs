@@ -108,8 +108,8 @@ async fn deleg(
 /// 깨움 행에 위임 id 를 찍는다 — (담당, 깨운 글, 위임).
 async fn stamp(pool: &PgPool, mate: &str, message: &str, delegation: &str) {
     sqlx::query(
-        "insert into wake(account_id, message_id, reason, wire_id, state, delegation_id) \
-         values ($1::uuid, $2::uuid, 'delegation', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', $3::uuid)",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state, delegation_id) \
+         values ('delegation', $1::uuid, $2::uuid, 'delegation', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', $3::uuid)",
     )
     .bind(mate)
     .bind(message)

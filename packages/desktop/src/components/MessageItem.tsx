@@ -17,6 +17,7 @@ import { AskCard } from './AskCard';
 import { AskBundleCard } from './AskBundleCard';
 import { ThreadStateBadge } from './ThreadStateBadge';
 import { PlanChip } from './PlanChip';
+import { WorkLogFold } from './WorkLogFold';
 import { threadStateFromFacts, isBlocking, threadStateLabel } from '../lib/threadState';
 import { waitChainFromLinks, chainEnds } from '../lib/waitChain';
 import { FailureCard } from './FailureCard';
@@ -1144,6 +1145,12 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                 )}
                 {lastReplyTime && <span className="text-fg-subtle">{lastReplyTime}</span>}
               </button>
+            )}
+            {/* 작업 기록(시안 11판) — 스레드를 열지 않고 그 자리에서 본다. 기록이 있는 머리 글에만 선다:
+                서버가 시각을 줬거나, 답글 수에 안 드는 줄이 있을 때. */}
+            {!inThread && !message.threadRootId
+              && (message.workLog || (message.activityCount ?? 0) > (message.replyCount ?? 0)) && (
+              <WorkLogFold message={message} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
             )}
             {/* #396: 답글이 없을 때는 본문 아래에 버튼을 두지 않는다 — 답글이 달린 뒤의
                 답글 요약(위 블록)과 같은 자리에 서서 "아직 아무 일도 없는 메시지"가

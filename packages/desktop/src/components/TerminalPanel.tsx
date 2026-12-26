@@ -217,6 +217,13 @@ export function TerminalPanel({ fill = false, embedded = false }: {
   // 훅은 아래 `if (!target) return null` 보다 먼저여야 한다.
   const t = useT();
 
+  /**
+   * 지금 자리의 **마지막** 객체. 같은 자리를 다시 누르면 객체만 바뀌고 아래 effect 는 다시 돌지 않는다 — 정리할 때 effect 가
+   * 쥔 옛 객체를 적으면 돌아왔을 때 알아보지 못한다. effect 로 적으므로 자리가 바뀔 때 정리는 아직 앞 자리의 객체를 본다.
+   */
+  const latestTargetRef = useRef(target);
+  useEffect(() => { latestTargetRef.current = target; }, [target]);
+
   useEffect(() => {
     if (!target) return;
     const cameBack = reattach === 0 && shownTargets.has(target);
@@ -277,7 +284,7 @@ export function TerminalPanel({ fill = false, embedded = false }: {
       setSession(attached);
       setEnding(false);
       setPhase('attached');
-      attach = connectAgentAttach(api.baseUrl, ticket, {
+      attach = connectAgentAttach(api.accessUrl, ticket, {
         onOutput: (bytes) => sink?.write(bytes),
         onStatus: (next) => {
           setState(next);
@@ -409,7 +416,7 @@ export function TerminalPanel({ fill = false, embedded = false }: {
       if (sinkRef.current === sink) sinkRef.current = null;
       attach?.close();
       sink?.dispose();
-      if (reached) shownTargets.add(target);
+      if (reached) shownTargets.add(latestTargetRef.current ?? target);
     };
     // 객체가 아니라 필드 셋을 의존성으로 둔다 — 칩을 누를 때마다 target 은 새 객체인데,
     // 같은 대상을 다시 눌렀다는 이유로 attach 를 끊고 다시 여는 것은 낭비이자 화면 깜빡임이다.

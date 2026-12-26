@@ -199,6 +199,19 @@ describe('W4 mandate line card', () => {
     await vi.waitFor(() => expect(approvePermissionOnce).toHaveBeenCalledWith('agent-1', 'r1', { ghUser: 'remote-b', relaxChecks: false, number: 404, headSha: '7b7dd25abc' }));
     expect(answerAsk).not.toHaveBeenCalled();
   });
+  it('merge card with both buttons: each limit is listed under its own button name, no channel scope', () => {
+    render(<AskCard message={card({ mirror: { rootId: ROOT, neutral: false, kind: 'merge', line: LINE, mandate: MANDATE } })} />);
+    const until = screen.getByTestId('mandate-line-limits').textContent;
+    expect(until).toContain('원 스레드에서 최대 7일 허락: 최대 7일. 위임장이 끝나면 같이 끝난다');
+    expect(until).toContain('이번 한 번: 1회');
+    expect(screen.getAllByTestId('mandate-line-where').map((e) => e.textContent)).toEqual(['이번 한 번: PR #404 · head 7b7dd25']);
+  });
+  it('tool card seen elsewhere: the standing grant says the original channel, not the thread', () => {
+    const line = { cap: 'tool', scope: 'Bash(psql:*)', limits: { approve_mandate: { untilMs: 7 * 86_400_000 } } };
+    render(<AskCard message={card({ mirror: { rootId: ROOT, neutral: false, kind: 'tool', line, mandate: MANDATE } })} />);
+    expect(screen.getByTestId('ask-option-approve_mandate').textContent).toBe('원 채널에서 최대 7일 허락');
+    expect(screen.getByTestId('mandate-line-where').textContent).toBe('원 채널 전체');
+  });
   it('genuine mirror renders the same card incl. [이번 한 번]', () => {
     render(<AskCard message={card({ mirror: { rootId: ROOT, neutral: false, kind: 'merge', line: LINE, mandate: MANDATE, once: { number: 404, headSha: '7b7dd25abc', reason: 'not_granted' } } })} />);
     expect(screen.getByTestId('mandate-mirror-genuine')).toBeTruthy();
@@ -284,7 +297,9 @@ describe('W4 mandate line card', () => {
     // 버튼이 둘이면 어느 버튼의 기한인지 이름을 붙여 줄마다 적는다.
     const until = screen.getByTestId('mandate-line-limits').textContent;
     expect(until).toContain('이번 실행만 허락: 이번 실행이 끝날 때까지, 최대 1시간');
-    expect(until).toContain('최대 7일 허락: 7일');
+    expect(until).toContain('최대 7일 허락: 7일. 위임장이 먼저 끝나도 남는다');
+    // 채널 전체에 걸리는 것은 오래 가는 허락뿐이다.
+    expect(screen.getAllByTestId('mandate-line-where').map((e) => e.textContent)).toEqual(['최대 7일 허락: 이 채널 전체']);
     cleanup();
     render(<AskCard message={card({ options: ['approve_mandate', 'deny'], pr: { line } })} />);
     expect(screen.queryByTestId('ask-option-approve_turn')).toBeNull();

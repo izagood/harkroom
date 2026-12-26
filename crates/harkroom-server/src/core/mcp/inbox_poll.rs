@@ -630,12 +630,23 @@ async fn batch(
         } else {
             None
         };
+        let doubtful = if withhold {
+            owner_memory::doubtful(pool, &me.id, &roots).await.ok()
+        } else {
+            None
+        };
         entries = entries
             .into_iter()
             .zip(ids.iter().zip(&roots))
             .map(|(e, (id, root))| {
                 let e = assigned.append(e, id, root);
-                if withhold && owner_memory::withheld(assigned.principal(id), owner.as_deref()) {
+                if withhold
+                    && owner_memory::withheld(
+                        assigned.principal(id),
+                        doubtful.as_ref().map(|d| d.contains(root)),
+                        owner.as_deref(),
+                    )
+                {
                     crate::core::inbox_list::append_key(e, owner_memory::WITHHELD_FIELD, "true")
                 } else {
                     e

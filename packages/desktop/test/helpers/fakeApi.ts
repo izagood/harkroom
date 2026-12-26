@@ -291,12 +291,14 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     renameSection: vi.fn(async (_oldName: string, _newName: string | null) => ({ prefs: [] })),
     ...overrides,
   };
+  // 접속 주소는 따로 정하지 않으면 열쇠와 같다(`ApiClient.accessUrl`).
+  if (!('accessUrl' in base)) Object.defineProperty(base, 'accessUrl', { get: () => base.baseUrl });
   return base as unknown as ApiClient;
 }
 
 export function fakeWsFactory() {
   const callbacks: { current: import('../../src/lib/ws').WsCallbacks | null } = { current: null };
-  const makeWs = ((_url: string, _getTicket: import('../../src/lib/ws').TicketProvider, cb: import('../../src/lib/ws').WsCallbacks) => {
+  const makeWs = ((_url: () => string, _getTicket: import('../../src/lib/ws').TicketProvider, cb: import('../../src/lib/ws').WsCallbacks) => {
     callbacks.current = cb;
     return { close: vi.fn(), send: vi.fn() };
   }) as typeof import('../../src/lib/ws').connectWs;

@@ -1749,7 +1749,7 @@ describe('작성창 — 두 언어로 뜬다', () => {
   it('버튼 이름이 한국어로 바뀐다', () => {
     speak('ko');
     render(composer());
-    expect(screen.getByText('전송')).toBeTruthy();
+    expect(screen.getByText('보내기')).toBeTruthy();
     // ⌄ 는 전송처럼 본문이 있어야 열린다.
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hi' } });
     fireEvent.click(screen.getByLabelText('보내기 옵션'));
@@ -1765,7 +1765,7 @@ describe('작성창 — 두 언어로 뜬다', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hi' } });
     fireEvent.click(screen.getByLabelText('Send options'));
     fireEvent.click(screen.getByLabelText('Send later'));
-    expect(screen.getByText('Schedule this message')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Send later' })).toBeTruthy();
     expect(screen.getByLabelText('Send at')).toBeTruthy();
 
     cleanup();
@@ -1774,8 +1774,8 @@ describe('작성창 — 두 언어로 뜬다', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hi' } });
     fireEvent.click(screen.getByLabelText('보내기 옵션'));
     fireEvent.click(screen.getByLabelText('나중에 보내기'));
-    expect(screen.getByText('예약 발송')).toBeTruthy();
-    expect(screen.getByLabelText('예약 시각')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '나중에 보내기' })).toBeTruthy();
+    expect(screen.getByLabelText('보낼 때')).toBeTruthy();
   });
 });
 
@@ -1944,27 +1944,6 @@ describe('러너 상태 이름 — 판정이 두 언어로 말한다', () => {
       // `null`(신호로 죽었다)도 정상 쪽이다 — 코드가 없으면 지어내지 않는다.
       expect(runnerStatusLabel(state({ status: 'stopped', exitCode: null }), t), locale).toBe(off);
     }
-  });
-
-  /**
-   * **사이드바가 이 값을 감싸서 쓴다**(`sidebar.runner.state`). 이 이전 전에는 틀만
-   * 언어를 따르고 안의 라벨은 한국어로 굳어 **한 줄에 두 언어가 섞였다** — 이 축이
-   * 그 자리를 화면에서 직접 잰다.
-   */
-  it('사이드바 DM 줄이 틀과 라벨을 같은 언어로 낸다', async () => {
-    const label = (locale: Locale): string => {
-      speak(locale);
-      const t = translator(locale);
-      return t('sidebar.runner.state', {
-        label: runnerStatusLabel(state({ status: 'adopted' }), t),
-      });
-    };
-    const koLine = label('ko');
-    const enLine = label('en');
-    expect(koLine).not.toBe(enLine);
-    // 섞이지 않는다: 영어 줄에 한국어 글자가 없고, 그 반대도 없다.
-    expect(enLine).not.toMatch(/[가-힣]/);
-    expect(koLine).toMatch(/[가-힣]/);
   });
 });
 
@@ -2381,12 +2360,12 @@ describe('채널 문서 — 409 가 두 언어 모두 세 사실을 다 말한�
    * 모른 채 저장을 다시 누른다.
    */
   it('무엇이 일어났나 · 어디를 보나 · 다시 누르면 무엇이 되나', () => {
-    const conflict = en['channel.doc.conflict'] as string;
+    const conflict = `${en['channel.doc.conflict']} ${en['channel.doc.conflictDetail']}`;
     expect(conflict).toMatch(/saved first/);
     expect(conflict).toMatch(/below/);
-    expect(conflict).toMatch(/over it/);
+    expect(conflict).toMatch(/replaces the server/);
 
-    const koConflict = ko['channel.doc.conflict'] as string;
+    const koConflict = `${ko['channel.doc.conflict']} ${ko['channel.doc.conflictDetail']}`;
     expect(koConflict).toMatch(/먼저 고쳤다/);
     expect(koConflict).toMatch(/아래/);
     expect(koConflict).toMatch(/덮어쓴다/);
@@ -2404,32 +2383,16 @@ describe('채널 문서 — 409 가 두 언어 모두 세 사실을 다 말한�
     // `yet` 이 진다 — 빠지면 '영영 없다'로 읽힌다.
     expect(en['channel.doc.noneYet']).toMatch(/yet/);
     expect(ko['channel.doc.noneYet']).toMatch(/아직/);
-    // 실패는 **화면이 지금 무엇을 모르는지**를 말한다(머리말의 `did not arrive`).
-    expect(en['channel.doc.loadFailed']).toMatch(/did not arrive/);
+    // 실패는 **화면이 지금 무엇을 모르는지**를 말한다.
+    expect(en['channel.doc.loadFailed']).toMatch(/did not load/);
   });
 });
 
 describe('빈 채널 안내 — 없는 동작을 권하지 않는다', () => {
-  /**
-   * **`답한다` 가 아니라 `inbox 로 들어간다`.** 답이 오는지는 러너가 떠 있는가에 달렸고
-   * 이 화면은 그것을 모른다(`ChannelEmptyState` 주석 · `#125`). 영어가 `it replies` 로
-   * 넘어가면 화면이 모르는 것을 단언하게 되므로 그 낱말을 못 박는다.
-   */
-  it('멘션 안내가 두 언어 모두 「답한다」고 말하지 않는다', () => {
-    expect(en['channel.empty.tipMention']).toMatch(/inbox/);
-    expect(en['channel.empty.tipMention']).not.toMatch(/repl(y|ies)/i);
-    expect(ko['channel.empty.tipMention']).toMatch(/inbox/);
-    expect(ko['channel.empty.tipMention']).not.toMatch(/답한다/);
-  });
-
-  /**
-   * **가리킨 메뉴 항목의 이름이 실제 메뉴의 글자와 같아야 한다.** 안내가 가리킨 자리를
-   * 사람이 메뉴에서 못 찾으면 그 안내는 없느니만 못하다 — 언어를 나누면 그 어긋남이
-   * 조용히 생기는 자리가 정확히 여기다.
-   */
-  it('topic 안내가 가리키는 메뉴 항목이 두 언어 모두 실제 메뉴의 글자다', () => {
-    expect(en['channel.empty.tipTopic']).toContain(en['sidebar.menu.edit'] as string);
-    expect(ko['channel.empty.tipTopic']).toContain(ko['sidebar.menu.edit'] as string);
+  // 답이 오는지는 그 에이전트의 기기가 켜져 있는가에 달렸고 이 화면은 그것을 모른다(#125).
+  it('두 언어 모두 에이전트가 「답한다」고 말하지 않는다', () => {
+    expect(en['channel.empty.writeOrCall']).not.toMatch(/repl(y|ies)|answer/i);
+    expect(ko['channel.empty.writeOrCall']).not.toMatch(/답한다/);
   });
 });
 

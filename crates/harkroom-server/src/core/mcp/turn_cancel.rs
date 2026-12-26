@@ -171,7 +171,8 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
     let s = |m: &crate::core::relay::Session, k: &str| {
         m.get(k).and_then(Value::as_str).unwrap_or("").to_owned()
     };
-    let targets: Vec<(String, String, String)> = rc
+    // (세션, 에이전트, 작업, 멘션 턴이면 그 원인 글)
+    let targets: Vec<(String, String, String, Option<String>)> = rc
         .link
         .relay()
         .list_sessions(Some(&delegates))
@@ -181,7 +182,15 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
                 && s(x, "threadRootId") == a.thread
                 && a.session.is_none_or(|sid| s(x, "sessionId") == sid)
         })
-        .map(|x| (s(x, "sessionId"), s(x, "agentAccountId"), s(x, "workId")))
+        .map(|x| {
+            let cause = (s(x, "mode") == "mention").then(|| s(x, "causeMessageId"));
+            (
+                s(x, "sessionId"),
+                s(x, "agentAccountId"),
+                s(x, "workId"),
+                cause,
+            )
+        })
         .collect();
     let hub = rc.link.relay();
     // 신호를 보내기 **전에** 기준 시각을 잡는다 — 뒤늦은 정리는 이 시각까지 만든 것만 닫는다.
@@ -194,21 +203,36 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
     let mut failed = Vec::new();
     // 1) 멈춤 신호를 한꺼번에 보낸다(기다림이 팀원 수만큼 늘지 않게).
     let mut sent = Vec::new();
-    for (sid, agent, work) in &targets {
+    for (sid, agent, work, cause) in &targets {
         match hub.cancel_session(sid, &me.handle) {
             // 누르는 사이에 스스로 끝났다 — 원한 결과와 같다(사람의 문과 같은 판단).
             CancelOutcome::NotFound => {}
-            CancelOutcome::Ok => sent.push((sid, agent, work, hub.runner_acks_cancel(sid))),
+            CancelOutcome::Ok => sent.push((sid, agent, work, cause, hub.runner_acks_cancel(sid))),
             other => failed.push(
                 json!({ "sessionId": sid, "agentAccountId": agent, "code": outcome_code(&other) }),
             ),
+        }
+    }
+    // 멈춘 턴의 일을 취소로 적는다 — 확인을 기다리기 전이라 그 턴의 임대로 일을 찾을 수 있다. 못 적어도 멈춤은 그대로 간다.
+    for (_, agent, _, cause, _) in &sent {
+        if let Some(cause) = cause {
+            crate::core::wake_origin::cancel_turn(
+                &rc.write,
+                agent,
+                a.channel,
+                a.thread,
+                cause,
+                &me.id,
+                crate::core::wake_origin::StopVia::Delegator,
+            )
+            .await;
         }
     }
     // 2) 확인응답을 할 줄 아는 러너의 것만 기다린다 — 모두 확인되면 일찍 끝낸다.
     let deadline = tokio::time::Instant::now() + CONFIRM_WAIT;
     while sent
         .iter()
-        .any(|(sid, _, _, acks)| *acks && check(hub, sid).is_none())
+        .any(|(sid, _, _, _, acks)| *acks && check(hub, sid).is_none())
         && tokio::time::Instant::now() < deadline
     {
         tokio::time::sleep(CONFIRM_POLL).await;
@@ -216,7 +240,7 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
     // 3) 판정·정리·감사.
     let mut canceled = Vec::new();
     let mut unconfirmed = false;
-    for (sid, agent, work, acks) in sent {
+    for (sid, agent, work, _, acks) in sent {
         let (confirmed, confirm) = if acks {
             match check(hub, sid) {
                 Some(how) => (true, how),
