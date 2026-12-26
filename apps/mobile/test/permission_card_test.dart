@@ -151,6 +151,42 @@ void main() {
     expect(PermissionCardInfo.read(const {'kind': 'ask'}), isNull);
   });
 
+  Map<String, Object?> commandMeta({required String? asker, bool week = true, String? noWeek, bool runs = true, Map<String, Object?> pr = const {}, Map<String, Object?> ask = const {}}) => permMeta(
+        ask: ask,
+        options: [
+          for (final o in ['approve_once', 'approve_turn', if (week) 'approve_exact_7d', 'deny']) {'id': o, 'label': o},
+        ],
+        pr: {
+          'kind': 'command', 'target': 'npm run build', 'mandate': null, 'once': null, 'askerAccountId': asker,
+          'approval': {'week': week, 'noWeek': noWeek, 'runsFileCode': runs, 'byPrincipal': true},
+          'line': {'cap': 'command', 'scope': 'npm run build', 'limits': {'approve_once': {'uses': 1}}},
+          ...pr,
+        },
+      );
+
+  testWidgets('명령 카드: 좁은 것부터 세 단추, 시킨 사람, 7일 경고 원문', (tester) async {
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'owner-9'))));
+    double dy(String o) => tester.getTopLeft(find.byKey(Key('ask-option-m1-$o'))).dy;
+    expect(dy('approve_once') < dy('approve_turn') && dy('approve_turn') < dy('approve_exact_7d') && dy('approve_exact_7d') < dy('deny'), isTrue);
+    expect(tester.widget(find.byKey(const Key('ask-option-m1-approve_once'))), isA<FilledButton>());
+    expect(find.text('다른 사람'), findsOneWidget);
+    expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsOneWidget);
+    expect(find.textContaining('시킨 일에만 통한다', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('명령 카드: 7일 단추가 없으면 까닭, 시킨 사람을 모르면 모름', (tester) async {
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: null, week: false, noWeek: 'unread', runs: false))));
+    expect(find.byKey(const Key('ask-option-m1-approve_exact_7d')), findsNothing);
+    expect(find.text('모름'), findsOneWidget);
+    expect(find.textContaining('7일 허락 없음', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('명령 카드: 7일로 끝나면 기한을 말한다', (tester) async {
+    final until = DateTime.now().add(const Duration(days: 6));
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until.toUtc().toIso8601String()}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'}))));
+    expect(find.textContaining('까지 허락함'), findsOneWidget);
+  });
+
   test('거울: 위임장이 없어도 서버가 채운 ownerAccountId 로 정할 사람을 안다', () {
     final g = PermissionCardInfo.read(permMeta(mirror: {'rootId': 'root1', 'neutral': false, 'kind': 'command', 'line': _line, 'ownerAccountId': 'owner-x'}))!;
     expect(g.ownerId, 'owner-x');

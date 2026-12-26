@@ -356,6 +356,7 @@ class _BundleRow extends StatelessWidget {
       permOptApproveNewMandate || permOptApproveMandate || 'approve' when perm.grantedWithoutLine => '✓ ${standingResultText(t, who, perm.grantExpiresAt)}',
       permOptDeny => t.permResultDenied(who),
       permOptApproveTurn => '✓ ${t.permResultTurn(who)}',
+      permOptApproveWeek => '✓ ${standingResultText(t, who, perm.grantExpiresAt)}',
       permOptApproveNewMandate => '✓ ${t.permResultNewAddedElsewhere(who)}',
       permOptApproveMandate || 'approve' => '✓ ${t.permResultAddedElsewhere(who)}',
       permOptApproveOnce || 'approve_hour' => '✓ ${t.permResultOnce(who)}',

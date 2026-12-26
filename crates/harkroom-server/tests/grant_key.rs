@@ -626,3 +626,123 @@ async fn pending_request_is_split_by_principal() {
     assert_eq!(find(Some(&e.alice)).await, None);
     assert_eq!(find(None).await.as_ref(), Some(&made[1]));
 }
+
+/// 명령 카드의 [이번 실행만]·[7일](`HARKROOM_JUDGE=on`): 이번 실행은 카드의 답으로 깨어난 턴에만 맞고, 7일은 정확 꼴 한 줄이다.
+/// 꺼져 있으면 두 단추는 쓰기 없이 거절된다.
+#[tokio::test]
+async fn command_card_turn_and_week() {
+    use harkroom_server::core::approval_line;
+    let Some(e) = env().await else { return };
+    let thread = one(&e.pool, "select gen_random_uuid()::text", &[]).await;
+    let decide = async |command: &str, option: &str| -> (String, String, ApproveOutcome) {
+        let card = one(
+            &e.pool,
+            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'card', 'user') returning id::text",
+            &[&e.ch, &e.agent],
+        )
+        .await;
+        let req = one(
+            &e.pool,
+            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, card_message_id, file_digests, expires_at) \
+             values ($1::uuid, 'command', $2, 'r', $3::uuid, $4::uuid, $5::uuid, '[]'::jsonb, now() + interval '1 hour') returning id::text",
+            &[&e.agent, command, &e.ch, &thread, &card],
+        )
+        .await;
+        let out = decide_approve(
+            &e.pool,
+            ApproveArgs {
+                agent_id: &e.agent,
+                request_id: &req,
+                actor_id: &e.alice,
+                option,
+                has_once: false,
+                once: None,
+                bundle_message_id: None,
+                mirror_message_id: None,
+                chat: None,
+            },
+        )
+        .await
+        .unwrap();
+        (req, card, out)
+    };
+    let week = approval_line::OPTION_WEEK;
+    for o in ["approve_turn", week] {
+        let (_, _, out) = decide("npm run build", o).await;
+        assert!(!matches!(out, ApproveOutcome::Granted { .. }), "off {o}");
+    }
+    exec(
+        &e.pool,
+        "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', 'on') \
+         on conflict (key, scope) do update set value = excluded.value",
+        &[],
+    )
+    .await
+    .unwrap();
+    switches::reload(&e.pool).await.unwrap();
+
+    let (_, _, out) = decide("npm run build", week).await;
+    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    let scope = one(
+        &e.pool,
+        "select scope from account_grant where account_id = $1::uuid and capability = 'tool.allow'",
+        &[&e.agent],
+    )
+    .await;
+    assert_eq!(scope, format!("tool:{}:Bash(npm run build)", e.ch));
+    let (_, _, out) = decide("a; b", week).await;
+    assert!(!matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+
+    let (req, card, out) = decide("make test | tail -5", "approve_turn").await;
+    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    let lease = one(
+        &e.pool,
+        "select lease_id::text from command_grant where request_id = $1::uuid and not single_use",
+        &[&req],
+    )
+    .await;
+    assert_eq!(lease, grant_key::UNSET);
+
+    let fragments: Value =
+        serde_json::from_str(include_str!("../golden/sql_fragments.json")).unwrap();
+    // 찾는 문장: 카드가 원인인 임대만 맞는다.
+    let find = approval_line::with_turn_grants(fragments["grant_match_command"].as_str().unwrap());
+    let find = format!("with t as ({find}) select t.id::text, t.\"singleUse\" from t");
+    let hit = async |cause: &str| -> bool {
+        let lease = one(
+            &e.pool,
+            "insert into secret_turn_lease (token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at) \
+             values (md5(random()::text), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour') returning id::text",
+            &[&e.agent, &e.op, cause, &e.ch, &thread],
+        )
+        .await;
+        let now = one(
+            &e.pool,
+            "select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
+            &[],
+        )
+        .await;
+        sqlx::query_as::<_, (String, bool)>(sqlx::AssertSqlSafe(find.clone()))
+            .bind(&e.agent)
+            .bind(&e.ch)
+            .bind(&thread)
+            .bind("make test | tail -5")
+            .bind(now)
+            .bind("[]")
+            .bind("/w")
+            .bind(lease)
+            .bind(Vec::<String>::new())
+            .fetch_optional(&e.pool)
+            .await
+            .unwrap()
+            .is_some()
+    };
+    let other = one(
+        &e.pool,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
+        &[&e.ch, &e.alice],
+    )
+    .await;
+    assert!(!hit(&other).await);
+    assert!(hit(&card).await);
+}

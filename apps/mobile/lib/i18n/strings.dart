@@ -461,6 +461,20 @@ abstract class Strings {
   String permResultStandingUntil(String who, String date);
   String permResultStandingEnded(String who);
   String permResultTurn(String who);
+  String get permApproveWeek;
+  String get permAskerYou;
+  String get permAskerOwner;
+  String get permAskerOther;
+  String get permAskerUnknown;
+  String get permAskerUnseen;
+  String get permUnreadHead;
+  String get permUnreadWhy;
+  String get permWeekHead;
+  String get permWeekRunsFileCode;
+  String get permWeekScopeAnyone;
+  String get permNoWeekHead;
+  String permWeekScopeAsker(String name);
+  String permNoWeekWhy(String code);
   String get permApproveTurn;
   String get permLimitTurn;
   String get permStateTurn;
@@ -2674,6 +2688,18 @@ Map<String, String> stringsToMap(Strings s) => {
       'ownerAskOwnerTitleApi': s.ownerAskOwnerTitleApi('a'),
       'ownerAskWaiting': s.ownerAskWaiting('o'),
       'ownerAskAskedBy': s.ownerAskAskedBy,
+      'permApproveWeek': s.permApproveWeek,
+      'permAskerYou': s.permAskerYou,
+      'permAskerOwner': s.permAskerOwner,
+      'permAskerOther': s.permAskerOther,
+      'permAskerUnknown': s.permAskerUnknown,
+      'permAskerUnseen': s.permAskerUnseen,
+      'permUnreadHead': s.permUnreadHead,
+      'permUnreadWhy': s.permUnreadWhy,
+      'permWeekHead': s.permWeekHead,
+      'permWeekRunsFileCode': s.permWeekRunsFileCode,
+      'permWeekScopeAnyone': s.permWeekScopeAnyone,
+      'permNoWeekHead': s.permNoWeekHead,
       'ownerAskSecret': s.ownerAskSecret,
       'ownerAskConnection': s.ownerAskConnection,
       'ownerAskAddress': s.ownerAskAddress,

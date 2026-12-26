@@ -9,6 +9,31 @@ const String permOptApproveOnce = 'approve_once';
 /// t1: tool 카드의 [이번 턴만](위임장이 있을 때만 서버가 싣는다).
 const String permOptApproveTurn = 'approve_turn';
 const String permOptDeny = 'deny';
+/// 명령 카드의 [이 명령만 7일 허락] — 명령 카드의 `approve` 는 [이번 한 번]이라 따로 둔다.
+const String permOptApproveWeek = 'approve_exact_7d';
+
+/// 7일 단추가 없는 까닭 — 아는 것만.
+const permissionNoWeek = ['unread', 'piped', 'not_listed', 'reads_files', 'asker_unknown'];
+
+/// 명령 카드의 7일 칸(`permissionRequest.approval`). 서버가 실을 때만 있다.
+class CommandApproval {
+  const CommandApproval({required this.week, this.noWeek, this.runsFileCode = false, this.byPrincipal = false});
+  final bool week;
+  final String? noWeek;
+  final bool runsFileCode;
+  final bool byPrincipal;
+
+  static CommandApproval? read(Map<Object?, Object?> pr) {
+    final a = pr['approval'];
+    if (pr['kind'] != 'command' || a is! Map) return null;
+    return CommandApproval(
+      week: a['week'] == true,
+      noWeek: permissionNoWeek.contains(a['noWeek']) ? a['noWeek'] as String : null,
+      runsFileCode: a['runsFileCode'] == true,
+      byPrincipal: a['byPrincipal'] == true,
+    );
+  }
+}
 
 class PermissionCardMandate {
   const PermissionCardMandate({required this.id, required this.name, this.ownerId, this.startedAt, this.ended = false});
@@ -112,7 +137,16 @@ class PermissionCardInfo {
     this.bodyWarningLine,
     this.grantedWithoutLine = false,
     this.grantExpiresAt,
+    this.approval,
+    this.hasAsker = false,
+    this.askerId,
   });
+
+  final CommandApproval? approval;
+
+  /// 서버가 시킨 사람을 실었는가. 실었는데 [askerId] 가 null 이면 모름이다.
+  final bool hasAsker;
+  final String? askerId;
 
   final String? kind;
   final PermissionCardMandate? mandate;
@@ -188,6 +222,9 @@ class PermissionCardInfo {
         bodyWarningLine: pr['bodyWarningLine'] is String ? pr['bodyWarningLine'] as String : null,
         grantedWithoutLine: pr['status'] == 'granted' && pr['kind'] != 'command' && pr['lineId'] == null && pr['grantExpiresAt'] is String,
         grantExpiresAt: pr['grantExpiresAt'] is String ? pr['grantExpiresAt'] as String : null,
+        approval: CommandApproval.read(pr),
+        hasAsker: pr.containsKey('askerAccountId') && (pr['askerAccountId'] == null || pr['askerAccountId'] is String),
+        askerId: pr['askerAccountId'] is String ? pr['askerAccountId'] as String : null,
       );
     }
     final mi = meta['permissionMirror'];

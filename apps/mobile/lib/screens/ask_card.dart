@@ -476,7 +476,12 @@ class _AskCardState extends State<AskCard> {
     // 선택지 — 서버가 실은 순서대로. 머지 거절 카드의 [이번 한 번]은 서버가 선택지에 싣지 않는다(once 칸으로 그린다).
     final ids = [for (final o in ask.options) o.id];
     final hasMandateOpt = ids.contains(permOptApproveMandate) || ids.contains(permOptApproveNewMandate);
-    final order = <String>[
+    // 단추가 셋인 명령 카드는 좁은 것부터 — [이번 한 번]이 주 단추다(designer 시안 v2).
+    final byLine = perm.approval != null;
+    final order = byLine ? <String>[
+      for (final o in const [permOptApproveOnce, permOptApproveTurn, permOptApproveWeek])
+        if (ids.contains(o)) o,
+    ] : <String>[
       if (ids.contains(permOptApproveMandate)) permOptApproveMandate,
       if (ids.contains(permOptApproveNewMandate)) permOptApproveNewMandate,
       // t1(designer A안): 서버가 실을 때만 보조 버튼 [이번 턴만].
@@ -487,6 +492,7 @@ class _AskCardState extends State<AskCard> {
           permOptApproveMandate => elsewhere ? t.permApproveMandateElsewhere : t.permApproveMandate,
           permOptApproveNewMandate => elsewhere ? t.permApproveNewMandateElsewhere : t.permApproveNewMandate,
           permOptApproveTurn => t.permApproveTurn,
+          permOptApproveWeek => t.permApproveWeek,
           permOptApproveOnce => perm.once == null
               ? t.permApproveOnce
               : '${perm.once!.ci ? t.mergeOnceCiButton : t.permApproveOnce} (PR #${perm.once!.number})',
@@ -495,7 +501,7 @@ class _AskCardState extends State<AskCard> {
     // 줄 상자의 한도는 한 선택지의 것만 — 열린 카드는 주 버튼, 끝난 카드는 고른 선택지(데스크톱과 같다).
     // PR·head 는 [이번 한 번]의 한도라 그 선택지일 때만 보인다 — 늘 보이면 [이 위임장 동안]이 PR 하나에 묶인 것처럼 읽힌다.
     final primary = order.isEmpty ? null : order.first;
-    final shown = open ? primary : (ask.answeredWith ?? (perm.status == 'approved_once' ? permOptApproveOnce : null));
+    final shown = open ? (byLine ? null : primary) : (ask.answeredWith ?? (perm.status == 'approved_once' ? permOptApproveOnce : null));
     final shownLimits = shown == null ? null : perm.line?.limits[shown];
     final shownOnce = shown == permOptApproveOnce ? perm.once : null;
 
@@ -541,6 +547,8 @@ class _AskCardState extends State<AskCard> {
       endedText = t.permStateDenied;
     } else if (chose == permOptApproveTurn) {
       endedText = t.permStateTurn;
+    } else if (chose == permOptApproveWeek) {
+      endedText = standingResultText(t, '', perm.grantExpiresAt);
     } else if (s == 'approved_once' || chose == permOptApproveOnce || (s == 'granted' && perm.kind == 'command')) {
       endedText = perm.ghUserUsed != null ? t.permStateOnceGh(perm.ghUserUsed!) : t.permStateOnce;
     } else if (s == 'granted' || chose != null) {
@@ -560,6 +568,7 @@ class _AskCardState extends State<AskCard> {
       final result = switch (chose) {
         permOptDeny => t.permResultDenied(who),
         permOptApproveTurn => t.permResultTurn(who),
+        permOptApproveWeek => standingResultText(t, who, perm.grantExpiresAt),
         permOptApproveNewMandate || permOptApproveMandate || 'approve' when perm.grantedWithoutLine => standingResultText(t, who, perm.grantExpiresAt),
         // 거울에는 grant 기한이 없다 — 원본을 읽었으면 원본으로 같은 판정을 한다.
         permOptApproveNewMandate || permOptApproveMandate || 'approve' when mirrorRoot?.grantedWithoutLine ?? false => standingResultText(t, who, mirrorRoot!.grantExpiresAt),
@@ -573,6 +582,8 @@ class _AskCardState extends State<AskCard> {
       }
     }
     if (endedText != null && perm.decidedViaChat) endedText = '$endedText · ${t.permViaChat}';
+    final askedBy = perm.askerId == null ? null : app.accounts[perm.askerId!];
+    final askerName = perm.askerId == null ? null : askedBy == null ? t.permAskerUnseen : (askedBy.displayName.isNotEmpty ? askedBy.displayName : askedBy.handle);
     final ownerAcc = perm.mandate?.ownerId == null ? null : app.accounts[perm.mandate!.ownerId!];
 
     final body = Padding(
@@ -601,6 +612,21 @@ class _AskCardState extends State<AskCard> {
               const SizedBox(height: 6),
               MandateChip(mandate: perm.mandate!, ownerHandle: ownerAcc?.handle),
             ],
+            if (perm.hasAsker) ...[
+              const SizedBox(height: 6),
+              AskerRow(
+                name: askerName,
+                handle: askedBy?.handle,
+                strong: perm.askerId == null || (perm.askerId != app.me?.id && perm.askerId != ownerId),
+                tag: perm.askerId == null
+                    ? t.permAskerUnknown
+                    : perm.askerId == app.me?.id
+                        ? t.permAskerYou
+                        : perm.askerId == ownerId
+                            ? t.permAskerOwner
+                            : t.permAskerOther,
+              ),
+            ],
             if (perm.line != null && s != 'superseded' && !ask.isSuperseded) ...[
               const SizedBox(height: 8),
               PermissionLineBox(
@@ -608,6 +634,7 @@ class _AskCardState extends State<AskCard> {
                 limits: shownLimits,
                 once: shownOnce,
                 warnings: perm.warnings,
+                notes: weekNotes(t, perm.approval, deciding: owner, askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
               ),
             ],
             if (revealedContext != null && revealedContext.isNotEmpty) ...[

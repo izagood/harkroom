@@ -47,7 +47,10 @@ class MandateChip extends StatelessWidget {
 
 /// 더할 줄 — cap 알약 · 고정폭 scope · 한도 칩.
 class PermissionLineBox extends StatelessWidget {
-  const PermissionLineBox({super.key, required this.line, this.limits, this.once, this.warnings = const []});
+  const PermissionLineBox({super.key, required this.line, this.limits, this.once, this.warnings = const [], this.notes = const []});
+
+  /// 줄 상자 맨 아래의 7일 줄들 — (경고인가, 굵은 머리, 까닭).
+  final List<(bool, String?, String)> notes;
 
   final PermissionCardLine line;
   final PermissionCardLimits? limits;
@@ -139,8 +142,75 @@ class PermissionLineBox extends StatelessWidget {
                 ),
               ),
           ],
+          if (notes.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Divider(height: 1, thickness: 1, color: tok.border),
+            const SizedBox(height: 4),
+            for (final (warn, head, why) in notes)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(warn ? '⚠ ' : '· ', style: theme.textTheme.labelSmall?.copyWith(color: warn ? tok.warning : tok.fgMuted)),
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(children: [
+                          if (head != null) TextSpan(text: '$head — ', style: TextStyle(fontWeight: FontWeight.w600, color: warn ? null : tok.fg)),
+                          TextSpan(text: why),
+                        ]),
+                        style: theme.textTheme.labelSmall?.copyWith(color: warn ? tok.warning : tok.fgMuted),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
         ],
       ),
+    );
+  }
+}
+
+/// 명령 카드의 7일 이야기(designer 시안 v2) — 경고 · 통하는 범위 · 단추가 없는 까닭. 정할 수 없는 사람에게는 못 읽은 명령의 경고만.
+List<(bool, String?, String)> weekNotes(Strings t, CommandApproval? a, {required bool deciding, required bool askedByMe, String? askerName}) {
+  if (a == null) return const [];
+  return [
+    if (a.noWeek == 'unread') (true, t.permUnreadHead, t.permUnreadWhy),
+    if (deciding && a.week && a.runsFileCode) (true, t.permWeekHead, t.permWeekRunsFileCode),
+    if (deciding && a.week && a.byPrincipal && !askedByMe && askerName != null) (false, null, t.permWeekScopeAsker(askerName)),
+    if (deciding && a.week && !a.byPrincipal) (false, null, t.permWeekScopeAnyone),
+    if (deciding && !a.week && a.noWeek != null) (false, t.permNoWeekHead, t.permNoWeekWhy(a.noWeek!)),
+  ];
+}
+
+/// 「시킨 사람 · 이름 @핸들 [표지]」 — 색이 아니라 글자로 가른다.
+class AskerRow extends StatelessWidget {
+  const AskerRow({super.key, this.name, this.handle, required this.tag, required this.strong});
+  final String? name;
+  final String? handle;
+  final String tag;
+  final bool strong;
+
+  @override
+  Widget build(BuildContext context) {
+    final tok = context.tokens;
+    final style = Theme.of(context).textTheme.bodySmall;
+    return Wrap(
+      key: const Key('perm-asker'),
+      spacing: 6,
+      runSpacing: 2,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(context.t.ownerAskAskedBy, style: style?.copyWith(color: tok.fgMuted)),
+        if (name != null) Text(name!, style: style?.copyWith(color: tok.fg)),
+        if (handle != null) Text('@$handle', style: style?.copyWith(color: tok.fgMuted)),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          decoration: BoxDecoration(border: Border.all(color: strong ? tok.fg : tok.border, width: strong ? 1.5 : 1), borderRadius: BorderRadius.circular(4)),
+          child: Text(tag, style: style?.copyWith(color: strong ? tok.fg : tok.fgMuted, fontWeight: strong ? FontWeight.w600 : null)),
+        ),
+      ],
     );
   }
 }

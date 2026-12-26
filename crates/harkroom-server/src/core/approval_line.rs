@@ -154,13 +154,10 @@ pub struct Offer {
 
 /// `asker_known` 은 시킨 사람별로 가를 때(`by_principal`)만 뜻이 있다.
 pub fn offer(command: &str, by_principal: bool, asker_known: bool) -> Offer {
-    let week = week_rule(command).map(|_| ()).and_then(|()| {
-        if by_principal && !asker_known {
-            Err(NoWeek::AskerUnknown)
-        } else {
-            Ok(())
-        }
-    });
+    let week = match week_rule(command) {
+        Ok(_) if by_principal && !asker_known => Err(NoWeek::AskerUnknown),
+        r => r.map(|_| ()),
+    };
     Offer {
         week,
         runs_file_code: week.is_ok() && longest(command) == Longest::SevenDaysExact,
@@ -206,6 +203,61 @@ impl Offer {
     pub fn body_warning(&self) -> Option<String> {
         self.runs_file_code
             .then(|| format!("⚠ {RUNS_FILE_CODE_KO}"))
+    }
+}
+
+/// 요청 줄의 `noted_digests` — 표시에만 쓴다.
+pub const NOTED_SQL: &str =
+    "update permission_request set noted_digests = $2::jsonb where id = $1::uuid";
+/// 없으면 적지 않고 카드는 그대로 세운다.
+pub const NOTED_PRIVILEGES: &[(&str, &str)] = &[("permission_request.noted_digests", "UPDATE")];
+
+/// 오퍼레이터가 잰 `notedFiles` 를 저장 꼴로. 하나라도 꼴이 틀리면 없는 것으로 친다.
+pub fn noted(args: &Value) -> Option<Value> {
+    let a = args.get("notedFiles")?.as_array()?;
+    if a.is_empty() || a.len() > 4 {
+        return None;
+    }
+    let one = |f: &Value| -> Option<Value> {
+        let path = f.get("path")?.as_str()?;
+        let sha = f.get("sha256")?.as_str()?;
+        let ok = path.starts_with('/')
+            && path.len() <= 1024
+            && sha.len() == 64
+            && sha.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+        ok.then(|| json!({ "path": path, "sha256": sha }))
+    };
+    a.iter()
+        .map(one)
+        .collect::<Option<Vec<_>>>()
+        .map(Value::Array)
+}
+
+/// 승인 때 적은 파일과 지금 잰 파일. 승인을 여닫지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Noted {
+    Same,
+    Changed,
+    /// 적지 않았거나, 못 쟀거나, 다른 자리의 파일이다.
+    Unknown,
+}
+
+pub fn compare_noted(then: Option<&Value>, now: Option<&Value>) -> Noted {
+    let paths = |v: &Value| -> Option<Vec<String>> {
+        v.as_array()?
+            .iter()
+            .map(|f| Some(f.get("path")?.as_str()?.to_owned()))
+            .collect()
+    };
+    match (then, now) {
+        (Some(a), Some(b)) if paths(a).is_some_and(|p| !p.is_empty()) && paths(a) == paths(b) => {
+            if a == b {
+                Noted::Same
+            } else {
+                Noted::Changed
+            }
+        }
+        _ => Noted::Unknown,
     }
 }
 
@@ -320,6 +372,27 @@ mod tests {
         // 시킨 사람별로 가르지 않으면 몰라도 7일이 선다.
         assert!(offer("npm run build", false, false).week.is_ok());
         assert!(!offer("kubectl get pods", false, false).runs_file_code);
+    }
+
+    #[test]
+    fn 적어_둔_파일은_같은_자리일_때만_견준다() {
+        let f = |p: &str, c: &str| {
+            noted(&json!({ "notedFiles": [{ "path": p, "sha256": c.repeat(64) }] }))
+        };
+        let a = f("/w/Makefile", "a");
+        assert!(a.is_some());
+        assert_eq!(compare_noted(a.as_ref(), a.as_ref()), Noted::Same);
+        assert_eq!(
+            compare_noted(a.as_ref(), f("/w/Makefile", "b").as_ref()),
+            Noted::Changed
+        );
+        assert_eq!(
+            compare_noted(a.as_ref(), f("/x/Makefile", "a").as_ref()),
+            Noted::Unknown
+        );
+        assert_eq!(compare_noted(a.as_ref(), None), Noted::Unknown);
+        assert_eq!(f("Makefile", "a"), None);
+        assert_eq!(f("/w/Makefile", "Z"), None);
     }
 
     #[test]

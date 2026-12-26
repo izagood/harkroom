@@ -1162,11 +1162,15 @@ pub async fn accept(
                         &offer,
                         pr_meta["reason"].as_str()?,
                     );
+                    pr_meta["bodyTargetLine"] = Value::from(body.target_line);
+                    if let Some(l) = body.warning_line {
+                        pr_meta["bodyWarningLine"] = Value::from(l);
+                    }
                     let mut m = pc::merge_card_meta(pr_meta, false);
                     if let Some(Value::Object(ask)) = m.get_mut("ask") {
                         ask.insert("options".into(), offer.options());
                     }
-                    break 'card (body, m);
+                    break 'card (body.body, m);
                 }
                 let body = pcmd::card_body(
                     &format!("@{}", me.handle),
@@ -1216,6 +1220,24 @@ pub async fn accept(
     if let Some(m) = args.get("model") {
         sub.insert("model".into(), m.clone());
     }
+    // 표시에만 쓰는 파일 해시 — 오퍼레이터가 잰 값만, 쓸 칸이 있을 때만 적는다. 못 적어도 카드는 선다.
+    let noted = match crate::core::approval_line::noted(args) {
+        Some(v)
+            if operator
+                && files.is_some()
+                && crate::core::approval_line::on(&me.id)
+                && crate::write::missing_in(
+                    &st.write,
+                    crate::core::approval_line::NOTED_PRIVILEGES,
+                    &[],
+                )
+                .await
+                .is_ok_and(|m| m.is_empty()) =>
+        {
+            Some(v.to_string())
+        }
+        _ => None,
+    };
     let hook = RequestHook {
         req: pc::NewRequest {
             kind,
@@ -1232,6 +1254,7 @@ pub async fn accept(
         },
         owner: owner.as_deref(),
         file_digests: digests.clone(),
+        noted,
         bind_turn: bind_turn.map(|c| (me.id.as_str(), c, now_iso.as_str())),
         principal_of: cause
             .filter(|_| by_principal && operator)
@@ -1272,6 +1295,8 @@ struct RequestHook<'a> {
     owner: Option<&'a str>,
     /// kind=command 면 요청 줄 `file_digests` 에 둘 꼴(TS `canonicalDigests`, 파일이 없어도 `[]`).
     file_digests: Option<String>,
+    /// 표시에만 쓰는 파일 해시([`crate::core::approval_line::NOTED_SQL`]).
+    noted: Option<String>,
     /// `(에이전트, 원인 글, 지금)` — 있으면 같은 tx 에서 요청을 그 턴 임대에 묶는다([`BIND_TURN_SQL`]).
     bind_turn: Option<(&'a str, &'a str, &'a str)>,
     /// `(에이전트, 원인 글, 오퍼레이터)` — 도구 허가를 시킨 사람별로 가를 때만. 그 턴의 임대에서 시킨 사람을 읽어 요청 줄에 적는다
@@ -1295,6 +1320,13 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
             let request_id = pc::open_request(tx, &self.req).await?;
             if let Some(d) = &self.file_digests {
                 sqlx::query(COMMAND_DIGESTS_SQL)
+                    .bind(&request_id)
+                    .bind(d)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            if let Some(d) = &self.noted {
+                sqlx::query(crate::core::approval_line::NOTED_SQL)
                     .bind(&request_id)
                     .bind(d)
                     .execute(&mut **tx)

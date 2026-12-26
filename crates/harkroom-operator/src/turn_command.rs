@@ -105,6 +105,94 @@ fn bind_turn(req: RunnerLinkRequest) -> RunnerLinkRequest {
     }
 }
 
+/// 명령이 실행할 코드가 적힌 파일(`Makefile`·`package.json`)을 이 연결의 작업 폴더에서 잰다. 서버는 표시에만 쓴다 — 못 재면 빈 목록이고
+/// 요청은 그대로 간다. 파일 자리를 바꾸는 옵션이 있으면 어느 파일인지 모르니 재지 않는다.
+fn noted_files(command: &str, cwd: Option<&str>) -> Vec<Value> {
+    use harkroom_proto::command_line::read_line;
+    use harkroom_proto::readonly_command::Os;
+    const MOVES: &[&str] = &[
+        "-C",
+        "-f",
+        "-w",
+        "-F",
+        "-r",
+        "--directory",
+        "--file",
+        "--makefile",
+        "--prefix",
+        "--dir",
+        "--cwd",
+        "--filter",
+        "--workspace",
+        "--recursive",
+    ];
+    let Some(dir) = cwd.map(std::path::Path::new).filter(|d| d.is_absolute()) else {
+        return vec![];
+    };
+    let os = if cfg!(target_os = "macos") {
+        Os::Mac
+    } else {
+        Os::Linux
+    };
+    let Some(line) = read_line(command, os) else {
+        return vec![];
+    };
+    let words: Vec<&str> = line
+        .segments
+        .first()
+        .map(|s| s.split_ascii_whitespace().collect())
+        .unwrap_or_default();
+    let names: &[&str] = match words.first().copied() {
+        Some("make") => &["GNUmakefile", "makefile", "Makefile"],
+        Some("npm" | "pnpm" | "yarn") => &["package.json"],
+        _ => return vec![],
+    };
+    if words[1..]
+        .iter()
+        .any(|w| MOVES.iter().any(|m| w.starts_with(m)))
+    {
+        return vec![];
+    }
+    let Some(path) = names
+        .iter()
+        .find_map(|n| std::fs::canonicalize(dir.join(n)).ok())
+        .and_then(|p| p.to_str().map(str::to_owned))
+    else {
+        return vec![];
+    };
+    let arg = harkroom_proto::tool_rules::CommandFileArg {
+        path,
+        flag: String::new(),
+        secret: true,
+    };
+    measure_command_files(&[arg], false)
+        .unwrap_or_default()
+        .iter()
+        .map(|d| json!({"path": d.path, "sha256": d.sha256}))
+        .collect()
+}
+
+/// `permission.request`(kind=command) 인자의 `notedFiles` 를 **이 프로세스가 잰 값으로** 덮는다 — 부른 쪽이 적은 값은 언제나 지운다.
+fn put_noted_files(mut req: RunnerLinkRequest) -> RunnerLinkRequest {
+    if let RunnerLinkRequest::McpRequest { payload, cwd, .. } = &mut req
+        && let Some(a) = payload
+            .get_mut("params")
+            .and_then(|p| p.get_mut("arguments"))
+            .and_then(Value::as_object_mut)
+    {
+        a.remove("notedFiles");
+        let noted = a
+            .get("command")
+            .and_then(Value::as_str)
+            .map(|c| noted_files(c, cwd.as_deref()))
+            .unwrap_or_default();
+        if !noted.is_empty() {
+            a.insert("notedFiles".into(), Value::Array(noted));
+        }
+    }
+    req
+}
+
 /// 처리 결과 — 바로 답하거나, (파일 해시를 실어) 서버로 넘기거나, 다음 처리기로.
 #[derive(Debug)]
 pub enum CommandStep {
@@ -272,10 +360,10 @@ pub fn maybe_handle(
     {
         // 판정에 걸리는 명령·파일 없는 명령은 서버가 정확한 거절 코드로 답한다 — 재지 않고 그대로 넘긴다(헤더 없음).
         let ExactCommandVerdict::Ok { files, .. } = validate_exact_command(cmd) else {
-            return CommandStep::Forward(req);
+            return CommandStep::Forward(put_noted_files(req));
         };
         if files.is_empty() {
-            return CommandStep::Forward(req);
+            return CommandStep::Forward(put_noted_files(req));
         }
         let digests = match measure_command_files(&files, true) {
             Ok(d) => d,
@@ -326,6 +414,43 @@ mod tests {
         ));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::canonicalize(d).unwrap()
+    }
+
+    #[test]
+    fn noted_files_are_measured_here_and_only_where_the_file_is_certain() {
+        let d = tmp();
+        let dir = d.to_str().unwrap();
+        std::fs::write(d.join("Makefile"), "test:\n\ttrue\n").unwrap();
+        std::fs::write(d.join("package.json"), "{}").unwrap();
+        for c in ["make test", "npm run build", "make test | tail -5"] {
+            let v = noted_files(c, Some(dir));
+            assert_eq!(v.len(), 1, "{c}");
+            assert!(v[0]["path"].as_str().unwrap().starts_with(dir), "{c}");
+            assert_eq!(v[0]["sha256"].as_str().unwrap().len(), 64);
+        }
+        for c in [
+            "make -C /w test",
+            "make -f/w/M test",
+            "npm --prefix=/w run build",
+            "cd /w && make test",
+            "cargo test",
+        ] {
+            assert!(noted_files(c, Some(dir)).is_empty(), "{c}");
+        }
+        assert!(noted_files("make test", None).is_empty());
+        assert!(noted_files("make test", Some("rel")).is_empty());
+        // 부른 쪽이 적은 값은 남지 않는다.
+        let req = call(
+            "permission.request",
+            json!({"kind": "command", "command": "cargo test", "notedFiles": [{"path": "/x"}]}),
+            "c",
+            None,
+        );
+        let RunnerLinkRequest::McpRequest { payload, .. } = put_noted_files(req) else {
+            panic!()
+        };
+        assert!(payload["params"]["arguments"].get("notedFiles").is_none());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     fn call(name: &str, args: Value, cause: &str, files: Option<&str>) -> RunnerLinkRequest {
