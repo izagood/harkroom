@@ -238,6 +238,8 @@ describe('에이전트 절 — 원격 배정은 그 호스트 박동으로', () 
     expect(missing.textContent).toContain('dev-vm-01');
     expect(missing.className).toContain('text-danger');
     expect(screen.queryByTestId('agent-mcp-unknown-github')).toBeNull();
+    // 괜찮은 줄도 비워 두지 않는다.
+    expect(screen.getByTestId('agent-mcp-row-github').textContent).toMatch(/✓ 준비됨|꺼짐/);
     // n4: 빨간 글 옆 링크는 강조색이 아니다.
     const linkBtn = screen.getByTestId('agent-mcp-link-jira');
     expect(linkBtn.className).toContain('text-fg-muted');
@@ -245,6 +247,26 @@ describe('에이전트 절 — 원격 배정은 그 호스트 박동으로', () 
     fireEvent.click(linkBtn);
     expect(onOpenSection).toHaveBeenCalledWith('integrations');
     expect(takeMcpFocus()).toEqual({ name: 'jira', operatorId: 'op-vm' });
+  });
+
+  it('로그인까지 확인한 도구만 「준비됨」이다', async () => {
+    const mcp = [
+      { name: 'ok', defined: true, transport: 'http', oauth: true, auth: 'ok' },
+      { name: 'pending', defined: true, transport: 'http', oauth: true, auth: 'pending' },
+      { name: 'none', defined: true, transport: 'http', oauth: false, auth: 'none' },
+      { name: 'old', defined: true, transport: 'http', oauth: true },
+      { name: 'cmd', defined: true, transport: 'stdio' },
+    ] as const;
+    setup({
+      rows: mcp.map((m) => ({ name: m.name, credentialKind: 'community' as const })),
+      operators: [op('op-mac', 'mac'), op('op-vm', 'dev-vm-01', { status: { turns: { running: 0, max: null }, mcp: [...mcp], receivedAt: '' } })],
+    });
+    render(<AgentMcpSection agent={agent({ mcpServers: mcp.map((m) => m.name) })} onUpdated={() => {}} />);
+    expect((await screen.findByTestId('agent-mcp-ready-ok')).textContent).toBe('✓ 준비됨');
+    expect(screen.getByTestId('agent-mcp-signingIn-pending').textContent).toBe('로그인 기다리는 중');
+    expect(screen.getByTestId('agent-mcp-configured-none').textContent).toBe('설정됨');
+    expect(screen.getByTestId('agent-mcp-unknown-old').textContent).toBe('상태 모름');
+    expect(screen.getByTestId('agent-mcp-configured-cmd').textContent).toBe('설정됨');
   });
 
   it('박동이 없으면 켠 줄은 「상태 모름」', async () => {

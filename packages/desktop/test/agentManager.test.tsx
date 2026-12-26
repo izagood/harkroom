@@ -466,7 +466,7 @@ describe('에이전트 기억 (#139 3단계)', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect(await screen.findByText('core')).toBeTruthy();
+    expect(await screen.findByText('늘 읽는 기억')).toBeTruthy();
     expect(screen.getByText('앨리스는 러너를 담당한다')).toBeTruthy();
   });
 
@@ -520,15 +520,15 @@ describe('에이전트 기억 (#139 3단계)', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
     fireEvent.click(await screen.findByTestId('agent-tab-memory'));
-    await screen.findByText('core');
+    await screen.findByText('늘 읽는 기억');
 
     expect(screen.queryByLabelText(/기억.*편집|edit.*memory/i)).toBeNull();
     // 접힌 줄이 기본이므로(#139 4단계) 펼쳐야 값이 선다. **펼친 뒤에도 입력이 아니다** —
     // 그것이 이 단정이 지키는 것이고, 접기가 그 자리를 가리지 않는지도 함께 잰다.
-    fireEvent.click(screen.getByRole('button', { name: 'core 펼치기' }));
+    fireEvent.click(screen.getByRole('button', { name: '늘 읽는 기억 펼치기' }));
     // 접힌 줄에도 첫 줄 요약이 서므로 `값` 은 둘이다 — 펼쳐서 나온 쪽이 `pre` 인지를 잰다.
     expect(screen.getByText('값', { selector: 'pre' })).toBeTruthy();
-    expect(screen.queryByRole('textbox', { name: /core/ })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: /기억 본문/ })).toBeNull();
   });
 });
 
@@ -1074,13 +1074,20 @@ describe('상세 머리의 상태와 마지막 활동', () => {
     expect(head()).toContain('일하는 중');
   });
 
-  it('본 적이 없으면 답이 올 때까지 「부를 수 있음」이라고 짐작하지 않고, 못 읽으면 접속으로 말한다', async () => {
+  it('본 적이 없으면 답이 올 때까지 「부를 수 있음」이라고 짐작하지 않고, 못 읽으면 확인 안 됨이라고 한다', async () => {
     let fail: (e: Error) => void = () => {};
     open({ listAgentStates: never, getAgentActivity: () => new Promise((_, no) => { fail = no; }) });
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
     expect(head()).toBe('');
     await act(async () => { fail(new Error('io')); });
-    expect(head()).toContain('부를 수 있음');
+    expect(head()).toContain('확인 안 됨');
+  });
+
+  it('상태를 읽는 길이 없는 옛 서버에서는 접속으로 말한다', async () => {
+    const missing = async () => { throw new ApiError(404, 'not_found', 'Route GET:/x not found'); };
+    open({ listAgentStates: missing, getAgentActivity: missing });
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    await waitFor(() => expect(head()).toContain('부를 수 있음'));
   });
 
   it('마지막 활동이 최근 일한 스레드보다 옛날이 아니다', async () => {

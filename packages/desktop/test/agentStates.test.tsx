@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentView } from '@harkroom/shared';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { AgentFixBand, AgentHaltBand, AgentStateText, usePolled } from '../src/components/settings/AgentStateView';
-import { bucketOf, disableStopsWork, fallbackState, lastActivityAt, minutesSince, withDisabled, type AgentActivityView, type AgentStateView } from '../src/lib/agentStates';
+import { assumedState, bucketOf, disableStopsWork, fallbackState, lastActivityAt, minutesSince, withDisabled, type AgentActivityView, type AgentStateView } from '../src/lib/agentStates';
 import { AgentList } from '../src/components/settings/AgentList';
 import { useActiveStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -43,6 +43,29 @@ describe('묶음과 옛 서버의 상태', () => {
     expect(fallbackState({ ...a, stopRequestedAt: 'x' }, true).state).toBe('stop_pending');
     expect(fallbackState({ ...a, stopRequestedAt: 'x', stopAckedAt: 'y' }, true).state).toBe('stopping');
     expect(fallbackState({ ...a, stopRequestedAt: 'x', stopAckedAt: 'y' }, false).state).toBe('resting');
+  });
+  it('답이 없으면 짐작하지 않는다 — 전에 본 상태를 두고, 본 적이 없으면 비우거나 확인 안 됨이다', () => {
+    const a = { id: 'a', disabled: false, stopRequestedAt: null, stopAckedAt: null };
+    const off = { ...a, disabled: true };
+    const asking = { last: undefined, asking: true, routeMissing: false };
+    const failed = { ...asking, asking: false };
+    for (const agent of [a, off]) {
+      expect(assumedState(agent, true, asking)).toBeNull();
+      expect(assumedState(agent, true, failed)?.state).toBe('unknown');
+      expect(assumedState(agent, null, failed)).toMatchObject({ state: 'unknown', reason: 'disconnected' });
+    }
+    expect(assumedState(a, false, asking)?.state).toBe('offline');
+    const working = { ...base, state: 'working' as const };
+    expect(assumedState(a, true, { ...failed, last: working })).toBe(working);
+    // 옛 서버만 접속과 사용 중지로 말한다.
+    expect(assumedState(a, true, { ...failed, routeMissing: true })?.state).toBe('ready');
+    expect(assumedState(off, true, { ...failed, routeMissing: true })?.state).toBe('resting');
+  });
+  it('다시 일하게 한 에이전트에는 전에 본 쉬는 중을 쓰지 않는다', () => {
+    const a = { id: 'a', disabled: false, stopRequestedAt: null, stopAckedAt: null };
+    const last = { ...base, state: 'resting' as const };
+    expect(assumedState(a, true, { last, asking: true, routeMissing: false })).toBeNull();
+    expect(assumedState({ ...a, disabled: true }, true, { last, asking: true, routeMissing: false })).toBe(last);
   });
   it('쉬게 한 뒤 사용 중지했으면 마치기를 기다린다고 하지 않는다 — 옛 서버는 그대로 둔다', () => {
     const stopping = { ...base, state: 'stopping' as const };

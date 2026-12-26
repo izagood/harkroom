@@ -17,7 +17,7 @@ export function Segmented<T extends string>({ label, value, options, onChange, d
   children?: React.ReactNode;
   testId?: string;
 }) {
-  const seg = (on: boolean) => `rounded px-2 py-1 text-meta disabled:opacity-50 ${on ? 'bg-accent text-fg-on-strong' : 'border border-border text-fg hover:bg-surface-hover'}`;
+  const seg = (on: boolean) => `rounded px-2 py-1 text-meta disabled:opacity-50 border ${on ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border text-fg hover:bg-surface-hover'}`;
   return (
     <div role="radiogroup" aria-label={label} className={`flex flex-wrap items-center gap-2 ${className}`} data-testid={testId}>
       {showLabel && <span>{label}</span>}

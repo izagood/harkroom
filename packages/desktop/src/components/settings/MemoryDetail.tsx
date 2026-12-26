@@ -29,18 +29,23 @@ export function kindLabel(t: Translate, k: Kind): string {
  * `core` 와 목록 줄이 **같은 컴포넌트**를 쓴다 — 두 벌이면 한쪽만 낡는다. core 에는 종류가 없다
  * (매 턴 실리는 자리라 종류로 가르지 않는다).
  */
-export function MemoryDetail({ agentId, entry, onChanged, body }: {
+export function MemoryDetail({ agentId, entry, onChanged, body, editing: editingProp, onEditing }: {
   agentId: string;
   entry: MemoryEntry;
   /** 저장·되돌리기 뒤 목록을 다시 읽게 한다. */
   onChanged: () => void;
   /** 본문을 그리는 모양. 없으면 원문 그대로(`core` 카드). */
   body?: ReactNode;
+  /** 편집 칸을 부모가 여닫을 때(`core` 카드 머리의 [고치기]). 없으면 이 부품이 스스로 여닫는다. */
+  editing?: boolean;
+  onEditing?: (on: boolean) => void;
 }) {
   const t = useT();
   const locale = useLocale();
   const isCore = entry.slug === 'core';
-  const [editing, setEditing] = useState(false);
+  const [ownEditing, setOwnEditing] = useState(false);
+  const editing = editingProp ?? ownEditing;
+  const setEditing = onEditing ?? setOwnEditing;
   const [value, setValue] = useState(entry.value);
   const [description, setDescription] = useState(entry.description ?? '');
   const [kind, setKind] = useState<Kind>(entry.kind ?? 'topic');
@@ -181,13 +186,13 @@ export function MemoryDetail({ agentId, entry, onChanged, body }: {
 
       {!editing && (
         <div className="flex gap-1">
-          <button
+          {editingProp === undefined && <button
             data-testid="memory-edit-start"
             className="rounded-row border border-border px-1.5 text-meta text-fg-muted"
             onClick={() => setEditing(true)}
           >
             {t('agents.memory.edit')}
-          </button>
+          </button>}
           <button
             data-testid="memory-revisions-toggle"
             className="rounded-row border border-border px-1.5 text-meta text-fg-muted"

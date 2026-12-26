@@ -51,7 +51,7 @@ import { kindLabel, MemoryDetail } from './MemoryDetail';
 import { MemoryBody } from './MemoryBody';
 import { AgentMemoryCleanup } from './AgentMemoryCleanup';
 import { openWindow } from '../../lib/windowActions';
-import { fallbackState, lastActivityAt, withDisabled, type AgentFix, type AgentStateView, type AgentThreadRef } from '../../lib/agentStates';
+import { assumedState, lastActivityAt, withDisabled, type AgentFix, type AgentStateView, type AgentThreadRef } from '../../lib/agentStates';
 import { AgentMoreActions } from './AgentMoreActions';
 import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, useDisableStopsWork, usePolled, useAgentStates } from './AgentStateView';
 import { canSeeAgentConfig } from '../../lib/agentConfigGate';
@@ -222,6 +222,9 @@ const draftOf = (a: AgentView): Draft => ({
 
 /** 만들었다는 팝업이 머무는 시간. 읽고 닫을 새도 없이 사라지지 않을 만큼만. */
 export const CREATED_TOAST_MS = 5000;
+
+/** 기억의 종류별 칸이 처음에 보이는 줄 수. */
+const MEMORY_PREVIEW = 10;
 
 /** 탭 이름의 사전 키. 템플릿 문자열로 키를 짓지 않는다 — 사전 검사가 못 잡는다. */
 const DETAIL_TAB_LABEL = {
@@ -533,6 +536,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   /** 상세가 새로 열릴 때 한 번 그쪽으로 옮긴다 — `[[링크]]`·짝 이름으로 넘어갈 때 화면 밖에 열리지 않게. */
   const memPaneScrolled = useRef<string | null>(null);
   const [openGroups, setOpenGroups] = useState<string[]>([]);
+  /** 「늘 읽는 기억」을 고치는 중인 에이전트. 카드 머리의 [고치기]가 바로 편집 칸을 연다. */
+  const [coreEditing, setCoreEditing] = useState<string | null>(null);
   const [memQuery, setMemQuery] = useState('');
   const [memSort, setMemSort] = useState<MemorySort>('recent');
   /**
@@ -630,18 +635,21 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     agents, live: new Set(online), operators: operatorVersions,
   }).stale), [agents, online, operatorVersions]);
   /** 서버가 준 상태(없으면 이미 있던 값으로 만든 것)에, 이 앱이 아는 「옛 버전」을 더한다. */
-  const stateOf = (a: AgentView, served: AgentStateView | undefined): AgentStateView => {
-    const base = withDisabled(served ?? fallbackState(a, connected ? online.includes(a.id) : null), a.disabled, disableStops);
+  const stateOf = (a: AgentView, served: AgentStateView | undefined, asking: boolean, routeMissing: boolean): AgentStateView | null => {
+    const known = served ?? assumedState(a, connected ? online.includes(a.id) : null, { last: lastStates.current.get(a.id), asking, routeMissing });
+    if (!known) return null;
+    const base = withDisabled(known, a.disabled, disableStops);
     const running = base.state === 'ready' || base.state === 'working';
     return running && oldVersion.has(a.id) ? { ...base, attention: [...base.attention, { code: 'old_version' }] } : base;
   };
   const listPending = listing && !polledStates.value && !polledStates.failed;
-  const states = new Map(agents.map((a) => [a.id, stateOf(a, polledStates.value?.get(a.id) ?? (listPending ? lastStates.current.get(a.id) : undefined))] as const));
+  const states = new Map(agents.flatMap((a) => {
+    const s = stateOf(a, polledStates.value?.get(a.id), listPending, polledStates.off);
+    return s ? [[a.id, s] as const] : [];
+  }));
   const ownActivity = selected && activity.value?.agentId === selected.id ? activity.value : null;
   const statePending = askActivity !== null && !ownActivity && !activity.failed;
-  const shownState = selected ? stateOf(selected, ownActivity ?? (statePending ? lastStates.current.get(selected.id) : undefined)) : null;
-  // 받은 적이 없고 아직 묻는 중이면 「부를 수 있음」은 짐작이다 — 답이 올 때까지 적지 않는다.
-  const agentState = selected && statePending && !lastStates.current.has(selected.id) && shownState?.state === 'ready' ? null : shownState;
+  const agentState = selected ? stateOf(selected, ownActivity ?? undefined, statePending, activity.off) : null;
   const lastActive = selected ? lastActivityAt(selected.lastTurnAt, ownActivity) : null;
   const openThreadRef = (th: AgentThreadRef) => openWindow(th.rootId
     ? { kind: 'thread', channelId: th.channelId, rootId: th.rootId }
@@ -941,6 +949,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     )
     : [];
   const memoryVisible = memoryKindSections.flatMap((sec) => sec.rows);
+  /** 긴 칸은 앞의 몇 줄만 보인다. 찾거나 정리 후보로 거른 때와 열어 둔 기억이 뒤쪽에 있을 때는 다 편다. */
+  const moreKey = (kind: string) => `more:${kind}`;
+  const shownRows = (sec: (typeof memoryKindSections)[number]) => {
+    const all = memQuery.trim() !== '' || memoryChipSet !== null || openGroups.includes(moreKey(sec.kind))
+      || sec.rows.length <= MEMORY_PREVIEW + 1
+      || sec.rows.slice(MEMORY_PREVIEW).some((r) => (r.kind === 'item' ? [r.item] : r.group.items)
+        .some((m) => m.slug === memSelected || memPicked.includes(m.slug)));
+    return all ? sec.rows : sec.rows.slice(0, MEMORY_PREVIEW);
+  };
   const memoryActiveSet = new Set(memoryParts?.active.map((m) => m.slug) ?? []);
   /** 상세 칸의 기억. 보관·지우기로 사라졌으면 칸이 닫힌다(없는 것을 그리지 않는다). */
   const memorySelectedEntry = memSelected && memoryAll
@@ -1453,6 +1470,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     setMemCleanup(null);
     setMemCleanupError(null);
     setOpenGroups([]);
+    setCoreEditing(null);
     setMemQuery('');
     setMemSort('recent');
     setMemChip(null);
@@ -2042,6 +2060,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
         <AgentList
           agents={agents}
           states={states}
+          checking={listPending}
           load={agentsLoad}
           /* 방금 만든 에이전트만 강조한다 — 팝업이 떠 있는 동안. */
           selectedId={highlightId}
@@ -2091,7 +2110,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
           {/* 머리·탭·본문·저장 바는 **같은 꼴(cards)의 겹에 각각** 선다(설정 폭 시안 v1 규칙 ②). 선은 바깥이
               창 끝까지 긋고, 글자·단추는 겹이 상한 안에 세운다 — 중지/재시작이 본문 오른쪽 끝에 맞는다
               (전에는 머리만 창 끝까지 가서 넓은 창에서 단추와 본문이 2000px 가까이 떨어졌다). */}
-          <header className="border-b border-border">
+          <header className="@container border-b border-border">
           <SettingsWrap layout="cards" className="max-w-[1080px]! flex items-center gap-3 py-3">
             {/*
               **돌아가는 길**(문서의 목업이 `← 에이전트` 로 그린 것). 한 번에 한 화면이므로
@@ -2099,10 +2118,12 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
             */}
             <button
               data-testid="agent-back"
-              className="rounded-row px-1.5 py-0.5 text-body text-fg-muted hover:bg-surface-hover"
+              className="shrink-0 whitespace-nowrap rounded-row px-1.5 py-0.5 text-body text-fg-muted hover:bg-surface-hover"
+              aria-label={t('agents.detail.back')}
               onClick={() => guardLeave(() => { setView('grid'); setSelected(null); setError(null); })}
             >
-              {t('agents.detail.back')}
+              <span className="@max-[420px]:hidden">{t('agents.detail.back')}</span>
+              <span aria-hidden className="hidden @max-[420px]:inline">←</span>
             </button>
             {selected && <Identity account={selected} className="h-9 w-9 shrink-0" variant="avatar" />}
             <div className="min-w-0">
@@ -3104,17 +3125,14 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                             aria-label={t(
                               openSlugs.includes(memorySplit.core.slug)
                                 ? 'agents.memory.collapse' : 'agents.memory.expand',
-                              { slug: memorySplit.core.slug },
+                              { slug: t('agents.memory.coreTag') },
                             )}
                             onClick={() => setOpenSlugs((prev) => toggleIn(prev, 'core'))}
                           >
                             <span aria-hidden="true" className="flex-none text-meta text-fg-agent">
                               {openSlugs.includes(memorySplit.core.slug) ? '▾' : '▸'}
                             </span>
-                            <span className="flex-none text-meta font-medium">{memorySplit.core.slug}</span>
-                            <span className="flex-none rounded-full border border-border-agent px-1.5 text-meta text-fg-agent">
-                              {t('agents.memory.coreTag')}
-                            </span>
+                            <span className="flex-none text-meta font-medium">{t('agents.memory.coreTag')}</span>
                             {/* core 는 칩에서 빠지므로(lib `cleanupChips`) 걸린 판이면 카드가 직접 말한다. */}
                             {memorySplit.core.flaggedAt && (
                               <span data-testid="memory-flag-badge" className="flex-none rounded-sm bg-warning-surface px-1 text-meta text-warning">
@@ -3125,6 +3143,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                               {memorySummary(memorySplit.core.value)}
                             </span>
                           </button>
+                          {!(coreEditing === selected.id && openSlugs.includes('core')) && (
+                            <button
+                              data-testid="memory-core-edit"
+                              className="flex-none rounded-row border border-border bg-surface px-1.5 text-meta text-fg"
+                              onClick={() => { setCoreEditing(selected.id); setOpenSlugs((prev) => (prev.includes('core') ? prev : [...prev, 'core'])); }}
+                            >
+                              {t('agents.memory.edit')}
+                            </button>
+                          )}
                           {memoryDelete(memorySplit.core.slug, selected.id)}
                         </div>
                         {/* 길이가 곧 매 턴의 비용이다 — 게이지가 그것을 수가 아니라 자리로 말한다. */}
@@ -3152,7 +3179,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                         <div className="mt-1 text-meta text-fg-subtle">{t('agents.memory.coreNote')}</div>
                         {openSlugs.includes(memorySplit.core.slug) && (
                           <div className="mt-1">
-                            <MemoryDetail agentId={selected.id} entry={memorySplit.core} onChanged={() => loadMemories(selected, true)} />
+                            <MemoryDetail agentId={selected.id} entry={memorySplit.core} editing={coreEditing === selected.id} onEditing={(on) => setCoreEditing(on ? selected.id : null)} onChanged={() => loadMemories(selected, true)} />
                           </div>
                         )}
                       </div>
@@ -3364,7 +3391,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                                 <span>{t(`agents.memory.section.${sec.kind}`)}</span>
                                 <span className="ml-auto font-normal">{sec.kind === 'journal' ? `${sec.count} / ${MAX_JOURNAL_MEMORIES_PER_ACCOUNT}` : t('agents.memory.groupCount', { n: sec.count })}</span>
                               </div>
-                          {sec.rows.map((row) => {
+                          {shownRows(sec).map((row) => {
                             if (row.kind === 'item') return memoryRow(row.item, false);
                             const groupKey = `${sec.kind}:${row.group.key}`;
                             const openGroup = memorySearching || openGroups.includes(groupKey);
@@ -3390,6 +3417,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                               </div>
                             );
                           })}
+                          {shownRows(sec).length < sec.rows.length && (
+                            <button
+                              data-testid={`memory-more-${sec.kind}`}
+                              className="block w-full border-t border-border px-2 py-1.5 text-center text-meta font-medium text-link hover:bg-surface-hover"
+                              onClick={() => setOpenGroups((prev) => [...prev, moreKey(sec.kind)])}
+                            >
+                              {t('agents.list.more', { count: sec.rows.length - shownRows(sec).length })}
+                            </button>
+                          )}
                             </div>
                           ))}
                         </div>

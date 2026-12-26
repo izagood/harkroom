@@ -91,11 +91,18 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
             t(`agents.scope.invoke.${agent.invokeScope}`),
             t(`agents.scope.credential.${agent.credentialScope}`),
             ...(agent.invokeScope === 'list' ? [t('agents.scope.summaryInvokers', { count: String(invokers.length) })] : []),
-            ...(delegates.length ? [t('agents.scope.summaryDelegates', { count: String(delegates.length) })] : []),
             // MCP 절도 이 접힘 안이다 — 접힌 채로 몇 개 붙었는지 말한다(designer #1059).
             ...(withMcp && (agent.mcpServers ?? []).length ? [t('agents.scope.summaryMcp', { count: String((agent.mcpServers ?? []).length) })] : []),
           ].join(' · ')}
         </p>
+        {agent.invokeScope === 'owner' && (
+          <p data-testid="agent-scope-agents" className="mt-0.5 text-meta text-fg [overflow-wrap:anywhere]">
+            {t('agents.scope.summaryAgents', {
+              who: agent.trustSiblings ? t('agents.scope.summaryAgentsAll')
+                : delegates.length ? delegates.map((id) => `@${accounts[id]?.handle ?? id}`).join(', ') : t('agents.scope.summaryAgentsNone'),
+            })}
+          </p>
+        )}
       </summary>
       <p className="mt-1 text-meta text-fg-subtle">{t('agents.scope.note')}</p>
 
