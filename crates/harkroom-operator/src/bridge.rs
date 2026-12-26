@@ -673,13 +673,16 @@ impl RunnerLinkHandler for LinkHandler {
         // lane 마운트(TS run.ts 순서: turnSlots → providerLaneMount → turnSecrets). 설정은 부를 때마다 operator.json 에서 읽는다.
         let lane_of = || lane.and_then(|p| p.lane_of(agent_id));
         let swapped = std::cell::Cell::new(false);
+        // 값을 임시 열쇠로 바꾼 중계 — 주소도 이것의 것으로 바꾼다.
+        let through = std::cell::RefCell::new(None);
         let lane_mount = |cause: &str, name: &str| -> Result<std::path::PathBuf, String> {
             let lease = lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause));
             let (Some(lease), Some(root)) = (lease, self.secrets.as_ref()) else {
                 return Err("no_lease".into());
             };
             // 켰는데 못 띄웠으면 값을 청하지 않고 닫는다.
-            if matches!(self.relay, RelayMode::Failed) {
+            let mode = self.relay.for_lease(Some(&lease.lease_id));
+            if matches!(mode, RelayMode::Failed) {
                 return Err("relay_unavailable".into());
             }
             let alive = || self.lease_alive(runner_id, agent_id, cause, &lease.lease_id);
@@ -687,8 +690,9 @@ impl RunnerLinkHandler for LinkHandler {
             let post = |p: &str, body: String| {
                 let r = self.server_post(agent_id, p, body)?;
                 let up = |_: &Value| lane_of().map(|l| l.base_url);
+                *through.borrow_mut() = mode.relay().cloned();
                 Ok(crate::model_relay::relay_answer(
-                    &self.relay,
+                    &mode,
                     &swapped,
                     &lease.lease_id,
                     r,
@@ -712,8 +716,16 @@ impl RunnerLinkHandler for LinkHandler {
                         .and_then(Value::as_str)
                         .and_then(crate::turn_secrets::combo_base_url_ok)
                 };
+                // 서버가 「이 임대는 중계로만」이라 했으면 여기서 적는다 — 이 답의 값부터, 뒤의 로컬 설정 줄까지 그 상태로 간다.
+                if self.relay.note_ask(&lease.lease_id, r.0, &r.1) && !alive() {
+                    self.relay
+                        .revoke_leases(std::slice::from_ref(&lease.lease_id));
+                    return Ok((409, crate::model_relay::LEASE_GONE_BODY.to_string()));
+                }
+                let mode = self.relay.for_lease(Some(&lease.lease_id));
+                *through.borrow_mut() = mode.relay().cloned();
                 Ok(crate::model_relay::relay_answer(
-                    &self.relay,
+                    &mode,
                     &swapped,
                     &lease.lease_id,
                     r,
@@ -724,7 +736,7 @@ impl RunnerLinkHandler for LinkHandler {
             crate::turn_secrets::mount_combo(&lease, root, &post, &|l| eprintln!("{l}"))
         };
         // 값이 임시 열쇠로 바뀐 턴만 주소도 중계 주소로 바꾼다. 꺼져 있으면 `mount` 와 같은 답이다.
-        let rebase = |u: &str| match self.relay.relay().filter(|_| swapped.get()) {
+        let rebase = |u: &str| match through.borrow().as_ref().filter(|_| swapped.get()) {
             Some(r) => r.local_base(u).unwrap_or_else(|| u.to_string()),
             None => u.to_string(),
         };
@@ -760,12 +772,14 @@ impl RunnerLinkHandler for LinkHandler {
         // 비밀 도구(TS turnSecrets — run.ts 순서: turnSlots → providerLaneMount → turnSecrets). 값은 임대 폴더로만 나간다.
         // 중계가 켜졌으면 줄에 쓰는 비밀은 이 길로 꺼내지 않는다.
         let secret_post = |p: &str, body: String| {
-            let lane_name = (!self.relay.is_off())
+            let lease_id = lease.as_ref().map(|l| l.lease_id.as_str());
+            let mode = self.relay.for_lease(lease_id);
+            let lane_name = (!mode.is_off())
                 .then(|| lane_of().map(|l| l.secret_name))
                 .flatten();
             crate::model_relay::guarded_reveal(
-                &self.relay,
-                lease.as_ref().map(|l| l.lease_id.as_str()),
+                &mode,
+                lease_id,
                 lane_name.as_deref(),
                 p,
                 body,

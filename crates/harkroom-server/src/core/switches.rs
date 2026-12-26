@@ -379,6 +379,7 @@ pub const REGISTRY: &[Switch] = &[
     PRINCIPAL_READ,
     GRANT_PRINCIPAL,
     OWNER_ASK,
+    RELAY_OTHERS,
 ];
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴이 소유자의 비밀을 읽거나 외부 API 를 부를 때 소유자의 확인을 받는다(`owner_ask`).
@@ -396,6 +397,15 @@ pub const OWNER_ASK: Switch = Switch {
 /// 등급은 카드다. 주체는 기억을 가진 에이전트다.
 pub const OWNER_MEMORY: Switch = Switch {
     key: "HARKROOM_OWNER_MEMORY",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 소유자 아닌 사람이 시킨 턴(시킨 사람을 모르는 턴 포함)의 API 키 줄은 오퍼레이터의 모델 중계로만 간다(`relay_others`).
+/// 중계를 못 하는 오퍼레이터에게는 그 턴의 키를 주지 않아 턴이 실패할 수 있으므로 등급은 카드다. 주체는 에이전트다.
+pub const RELAY_OTHERS: Switch = Switch {
+    key: "HARKROOM_RELAY_OTHERS",
     values: &["off", "on"],
     default: "off",
     grade: Grade::Card,
@@ -694,7 +704,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 34);
+        assert_eq!(REGISTRY.len(), 35);
         assert_eq!(PRINCIPAL_WAKE.key, "HARKROOM_PRINCIPAL_WAKE");
         assert_eq!(PRINCIPAL_WAKE.default, "off");
         assert_eq!(PRINCIPAL_WAKE.grade, Grade::Card);
@@ -708,6 +718,9 @@ mod tests {
         assert_eq!(PRINCIPAL_ASK.key, "HARKROOM_PRINCIPAL_ASK");
         assert_eq!(PRINCIPAL_ASK.default, "off");
         assert_eq!(PRINCIPAL_ASK.grade, Grade::Card);
+        assert_eq!(RELAY_OTHERS.key, "HARKROOM_RELAY_OTHERS");
+        assert_eq!(RELAY_OTHERS.default, "off");
+        assert_eq!(RELAY_OTHERS.grade, Grade::Card);
         assert_eq!(OWNER_MEMORY.key, "HARKROOM_OWNER_MEMORY");
         assert_eq!(OWNER_MEMORY.default, "off");
         assert_eq!(OWNER_MEMORY.grade, Grade::Card);
