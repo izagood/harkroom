@@ -2203,6 +2203,7 @@ export interface InboxTodayOpenItem {
   /** ask 일 때만, 옛 머지 거절 카드면 true(아니면 칸이 없다). 권한 결정이라 목록에서 바로 답하지 않는다. */
   mergeDenial?: true;
   createdAt: string;
+  /** 목록 전체를 본 때(`seenAt`)보다 새롭고, 이 카드를 따로 본 적도 없다(`PUT /inbox/today/seen { cards: [messageId] }`). */
   isNew: boolean;
   /** UTC 달력 날짜 차(정수). 버전 태그가 UTC 날짜를 품어 날이 바뀌면 태그도 바뀐다. */
   ageDays: number;
