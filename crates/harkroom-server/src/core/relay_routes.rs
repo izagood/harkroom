@@ -603,6 +603,9 @@ pub async fn cancel(
             let mut d = json!({
                 "sessionId": sid, "channelId": channel,
                 "threadRootId": session.get("threadRootId").cloned().unwrap_or(Value::Null),
+                // 취소가 적혔는지 뒤에 견줄 때 쓴다(`auth_work_shadow::STOPS_SQL`).
+                "mode": str_of(&session, "mode").unwrap_or(""),
+                "causeMessageId": session.get("causeMessageId").cloned().unwrap_or(Value::Null),
             });
             if requester {
                 d["via"] = Value::from(super::cancel_requester::VIA);

@@ -84,7 +84,22 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 **취소는 일의 원본으로 읽는다**(285). 사람이 도는 턴을 멈추면 그 턴의 임대에 적힌 일에, 멈춤 카드로 목적을 닫으면 그 목적의 일에 취소한 때와
 사람을 적는다. 턴의 일을 모르거나 그 에이전트가 담당이 아니면 아무 일도 취소하지 않는다. 취소를 적지 못해도 멈춤은 그대로 된다. 멘션 턴의 멈춤에서
 못 적은 까닭은 측정 `auth_work.cancel_unmarked` 의 `detail.branch` 에 남는다. 읽을 때는
-`wake_origin::canceled` 하나가 자기·조상·뿌리와 위임의 취소를 함께 본다. 아직 이 값으로 판정하는 곳은 없다.
+`wake_origin::canceled` 하나가 자기·조상·뿌리와 위임의 취소를 함께 본다. 이 값으로 허락하거나 막는 곳은 아직 없다.
+
+**일로 본 머지 판정은 기록만 한다**(`core/auth_work_shadow.rs`). 머지 판정이 날 때마다, 그 턴의 일에서 뿌리로 올라가 뿌리가 선 스레드의 살아 있는
+위임장으로 줄을 찾으면 어떻게 됐을지를 요청 밖에서 읽어 측정 `auth_work.merge_shadow` 에 남긴다. 실제 판정과 응답은 그대로다.
+
+- `detail.branch`: `both_allow`·`both_deny`(같다), `new_only`(새 판정만 허락), `old_only`(지금 판정만 허락), `approval`(1회 승인이라 견주지 않음),
+  `error`(읽지 못함). `detail.closed` 는 새 판정이 닫은 까닭이고, 모르면 닫는다.
+- `detail.blank` 는 일이 빈 까닭이다. `card_by_called`(글로 불린 에이전트가 세운 카드의 답)·`late_report`(닫혔거나 실패한 위임의 늦은 보고)·
+  `quota_wait`(한도 대기)는 의도한 빈칸이다.
+- 판정을 가르지 않고 따로 세는 사실: `indirectAnswer`·`mirrorAnswer`(일괄·글·거울 답), `othersSpoke`(턴이 선 뒤 다른 사람의 글이 옴),
+  `news`(담당의 소식으로 깬 턴), `olderWatch`(취소된 일보다 먼저 걸린 감시). 앞의 둘은 그 턴을 바로 깨운 답만 본다.
+
+**멈춤과 취소의 견줌.** 측정 `auth_work.cancel_unmarked` 가 0건이어도 모든 멈춤이 적혔다는 뜻은 아니다. `crates/harkroom-server/scripts/auth-work-stops.sql`
+에 기간을 넣어 감사 줄 `agent.turn.canceled` 를 하나씩 견준다. `missing`·`unknown_mode` 가 0이고 `unmarked:not_owner` 밖의 `unmarked:*` 를 하나씩
+설명할 수 있을 때만 빠짐이 없다고 본다. 기간은 감사에 `mode` 를 적는 판이 모두 뜬 뒤부터, 끝은 10분보다 앞선 때로 잡는다. 감사 줄 자체가
+빠진 멈춤은 이 견줌으로도 보이지 않는다.
 
 ## 3. 작업과 끝맺기 — 턴이 끝났다고 일이 끝난 것은 아니다
 
