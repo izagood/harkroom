@@ -212,7 +212,8 @@ USE_GRANT_WRITE_GRANTS=("${USE_GRANT_REVOKE_GRANTS[@]}"
 # 깨움의 출처·일 잇기(280): 깨움 쓰기 + 임대 내기 + 예약 넣기.
 # 권한용 일 장부(281) — `wake_origin::AUTH_WORK_PRIVILEGES`.
 WAKE_ORIGIN_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WAKE_ONLY_ON_GRANTS[@]}" 'insert on agent_wake'
-  'select, insert on auth_work' 'select, insert on auth_work_card' 'update (meta) on message'
+  'select, insert on auth_work' 'select, insert on auth_work_card'
+  'select, insert, update (auth_work_id, armed_at) on pr_watch_work' 'update (meta) on message'
   'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
 
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).

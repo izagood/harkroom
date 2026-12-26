@@ -565,9 +565,13 @@ pub const STALL_SQL: &str = "update work set loop_idle = $3, loop_mark = $4 \
 pub const STALL_PUSH_TO_SQL: &str = "select a.id::text from work w join account a on a.id = w.cause_account_id \
     where w.id = $1::uuid and a.kind = 'human'";
 
-/// 예약 행 — `$1` 담당, `$2` 채널, `$3` 대기 줄, `$4` 깨울 시각(대기 줄 meta 의 `wakeAt` 과 같은 값).
-pub const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at) \
-    values ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz)";
+/// 예약 행 — `$1` 담당, `$2` 채널, `$3` 대기 줄, `$4` 깨울 시각(대기 줄 meta 의 `wakeAt` 과 같은 값), `$5` 이을 일.
+pub const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at, auth_work_id) \
+    values ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz, $5::uuid)";
+
+/// 그 작업의 (목적 글, 낳은 위임) — `$1` 작업. 다시 알림이 이을 일을 견줄 때만 읽는다([`super::wake_origin::recalled`]).
+const GOAL_SQL: &str =
+    "select w.source_message_id::text, w.delegation_id::text from work w where w.id = $1::uuid";
 
 /// [`STATE_SQL`] 이 읽은 것.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1014,11 +1018,13 @@ pub async fn claim(
 }
 
 /// 대기 줄 + 예약 행. 줄이 올라갔으면 `true`.
+#[allow(clippy::too_many_arguments)]
 pub async fn schedule(
     st: &PostState,
     thread: &str,
     agent: &str,
     work_id: &str,
+    lease_id: &str,
     s: &State,
     r: Round,
     undisposed: &[(String, Shape)],
@@ -1028,6 +1034,7 @@ pub async fn schedule(
         thread,
         agent,
         work_id,
+        lease_id,
         s,
         r,
         &undisposed_tail(undisposed),
@@ -1035,12 +1042,14 @@ pub async fn schedule(
     .await
 }
 
-/// [`schedule`] 의 몸통 — 대기 줄 본문 뒤에 붙일 꼬리를 받는다(미처분 단계·닫힌 부름의 보고처 안내).
+/// [`schedule`] 의 몸통 — `lease_id` 는 이 알림을 낳은, 방금 끝난 턴의 임대다(턴 없이 훑어서 부르면 임대가 아닌 글자 — 이을 일이 빈다). 대기 줄 본문 뒤에 붙일 꼬리를 받는다(미처분 단계·닫힌 부름의 보고처 안내).
+#[allow(clippy::too_many_arguments)]
 pub async fn schedule_with_tail(
     st: &PostState,
     thread: &str,
     agent: &str,
     work_id: &str,
+    lease_id: &str,
     s: &State,
     r: Round,
     tail: &str,
@@ -1092,12 +1101,27 @@ pub async fn schedule_with_tail(
     else {
         return Ok(false);
     };
+    let mut conn = st.write.acquire().await?;
+    let goal: Option<(Option<String>, Option<String>)> = sqlx::query_as(GOAL_SQL)
+        .bind(work_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let (source, delegation) = goal.unwrap_or_default();
+    let linked = super::wake_origin::recalled(
+        &mut conn,
+        agent,
+        lease_id,
+        source.as_deref(),
+        delegation.as_deref(),
+    )
+    .await;
     sqlx::query(WAKE_SQL)
         .bind(agent)
         .bind(&s.channel_id)
         .bind(&message)
         .bind(&wake_at)
-        .execute(&st.write)
+        .bind(&linked)
+        .execute(&mut *conn)
         .await?;
     Ok(true)
 }
@@ -1119,6 +1143,7 @@ async fn card_or_recall(
     thread: &str,
     agent: &str,
     work_id: &str,
+    lease_id: &str,
     s: &State,
     r: Round,
     card: Card,
@@ -1129,7 +1154,7 @@ async fn card_or_recall(
         Ok(false) => eprintln!("objective loop: stall card refused"),
         Err(e) => eprintln!("objective loop: stall card failed ({})", kind_of(&e)),
     }
-    schedule(st, thread, agent, work_id, s, r, steps).await?;
+    schedule(st, thread, agent, work_id, lease_id, s, r, steps).await?;
     Ok(false)
 }
 
@@ -1458,6 +1483,7 @@ pub async fn run_opts(
                 &j.thread_root_id,
                 agent_id,
                 &t.work_id,
+                lease_id,
                 &s,
                 r,
                 card,
@@ -1485,6 +1511,7 @@ pub async fn run_opts(
                 &j.thread_root_id,
                 agent_id,
                 &t.work_id,
+                lease_id,
                 &s,
                 r,
                 &undisposed,
@@ -1614,8 +1641,18 @@ async fn wake_only(
         Some((s, Err(Step::Stall(why)))) => {
             let card = if root { Card::Root } else { Card::Delegated };
             let r = held_round(&s, stalled_round(&s, agent_id));
-            let posted =
-                card_or_recall(st, &j.thread_root_id, agent_id, work_id, &s, r, card, &[]).await?;
+            let posted = card_or_recall(
+                st,
+                &j.thread_root_id,
+                agent_id,
+                work_id,
+                lease_id,
+                &s,
+                r,
+                card,
+                &[],
+            )
+            .await?;
             Ok(Some(Noted {
                 step: Step::Stall(why),
                 round: None,
@@ -1671,6 +1708,10 @@ pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
     }
 }
 
+/// 턴 없이 훑어서 부르는 알림이 임대 자리에 적는 글자 — 임대가 아니라 이을 일이 없다.
+const SWEEP_PLAN: &str = "plan.dispose";
+const SWEEP_REPORT_TO: &str = "call.reportTo";
+
 /// 관리자가 그 스레드에서 맡은 열린 뿌리 작업(가장 최근 것).
 pub const ROOT_WORK_SQL: &str = "select id::text from work where parent_id is null and closed_at is null \
       and thread_root_id = $1::uuid and assignee_account_id = $2::uuid order by created_at desc limit 1";
@@ -1701,27 +1742,39 @@ pub async fn sweep_recall(root: &str, manager: &str, steps: &[(String, Shape)]) 
         &st.write,
         &work,
         manager,
-        "plan.dispose",
+        SWEEP_PLAN,
         cfg.stall.then_some(true),
         true,
         false,
     )
     .await;
     let res = match claimed {
-        Ok(Some((s, Ok(r)))) => match schedule(st, root, manager, &work, &s, r, steps).await {
-            Ok(posted) => {
-                if posted {
-                    plan_dispose::note_woken(&st.write, root, steps).await;
+        Ok(Some((s, Ok(r)))) => {
+            match schedule(st, root, manager, &work, SWEEP_PLAN, &s, r, steps).await {
+                Ok(posted) => {
+                    if posted {
+                        plan_dispose::note_woken(&st.write, root, steps).await;
+                    }
+                    Ok(())
                 }
-                Ok(())
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
-        },
+        }
         Ok(Some((s, Err(Step::Stall(_))))) => {
             let r = stalled_round(&s, manager);
-            card_or_recall(st, root, manager, &work, &s, r, Card::Root, steps)
-                .await
-                .map(|_| ())
+            card_or_recall(
+                st,
+                root,
+                manager,
+                &work,
+                SWEEP_PLAN,
+                &s,
+                r,
+                Card::Root,
+                steps,
+            )
+            .await
+            .map(|_| ())
         }
         Ok(_) => Ok(()),
         Err(e) => Err(e),
@@ -1840,7 +1893,7 @@ async fn recall_report_to(
         &st.write,
         work,
         lead,
-        "call.reportTo",
+        SWEEP_REPORT_TO,
         stall.then_some(true),
         false,
         false,
@@ -1848,11 +1901,32 @@ async fn recall_report_to(
     .await?
     {
         Some((s, Ok(r))) => {
-            schedule_with_tail(st, root, lead, work, &s, r, report_to_tail()).await?;
+            schedule_with_tail(
+                st,
+                root,
+                lead,
+                work,
+                SWEEP_REPORT_TO,
+                &s,
+                r,
+                report_to_tail(),
+            )
+            .await?;
         }
         Some((s, Err(Step::Stall(_)))) => {
             let r = stalled_round(&s, lead);
-            card_or_recall(st, root, lead, work, &s, r, Card::Root, &[]).await?;
+            card_or_recall(
+                st,
+                root,
+                lead,
+                work,
+                SWEEP_REPORT_TO,
+                &s,
+                r,
+                Card::Root,
+                &[],
+            )
+            .await?;
         }
         _ => {}
     }

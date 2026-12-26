@@ -83,6 +83,7 @@ async fn world() -> Option<World> {
     };
     let pool = PgPool::connect(&url).await.unwrap();
     wake_origin::enable();
+    wake_origin::enable_watch();
     let a = mk(&pool, "aw-a", "human").await;
     let b = mk(&pool, "aw-b", "human").await;
     let bot = agent(&pool, "aw-bot", &a).await;
@@ -729,4 +730,314 @@ async fn a_piece_for_myself_returns_to_my_own_work() {
     let l = x.lease(&m).await;
     assert_eq!(x.turn(&m).await, Some(root));
     x.end(&l).await;
+}
+
+const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// PR 감시·한도 대기(283) 도우미.
+impl World {
+    /// 임대 `lease` 로 도는 `who` 의 턴이 스레드 `root` 에 PR 감시를 건다.
+    async fn watch(&self, who: &Account, number: i64, root: &str, lease: Option<&str>) -> String {
+        harkroom_server::core::mcp::pr_watch::auto_watch_on_queued(
+            &self.pool, &who.id, "o/r", number, HEAD, &self.ch, root, lease,
+        )
+        .await
+        .unwrap()
+        .expect("감시가 걸린다")
+    }
+
+    async fn merged(&self, who: &Account, watch: &str) {
+        use harkroom_server::core::pr_watch_status::{Status, report_status};
+        let status = Status {
+            state: "MERGED".into(),
+            head: HEAD.into(),
+            ..Status::default()
+        };
+        report_status(&self.st, &who.id, watch, &status)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    /// 그 출처로 `who` 에게 선 깨움들의 일(모름은 `-`) — 정렬해서.
+    async fn works_of(&self, who: &Account, origin: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "select coalesce(auth_work_id::text, '-') from wake \
+              where account_id = $1::uuid and origin = $2 and state <> 'canceled' order by 1",
+        )
+        .bind(&who.id)
+        .bind(origin)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// 사람 글로 턴 하나 — (글, 일, 임대).
+    async fn started(
+        &self,
+        who: &(Account, String),
+        root: Option<&str>,
+    ) -> (String, String, String) {
+        let m = self.say(who, root, "@aw-bot go").await;
+        let w = self.work(&m, &self.bot.id).await.unwrap().0;
+        let l = self.lease(&m).await;
+        (m, w, l)
+    }
+}
+
+fn sorted(v: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = v.iter().map(|s| (*s).to_owned()).collect();
+    v.sort();
+    v
+}
+
+/// A 와 B 가 같은 스레드에서 같은 PR 을 감시하면 소식은 사람마다 한 번씩, 저마다 제 일로 온다. 같은 사람이 다시 걸면 늘지 않는다.
+#[tokio::test]
+async fn one_watch_armed_by_two_people_wakes_once_for_each() {
+    let Some(x) = world().await else { return };
+    let (head, _, l) = x.started(&x.a, None).await;
+    let w = x.watch(&x.bot, 1, &head, Some(&l)).await;
+    x.end(&l).await;
+    let (_, bs, l) = x.started(&x.b, Some(&head)).await;
+    assert_eq!(x.watch(&x.bot, 1, &head, Some(&l)).await, w);
+    x.end(&l).await;
+    // A 의 새 글은 새 뿌리 일이지만 같은 갈래다 — 나중 일로 바뀔 뿐 줄이 늘지 않는다.
+    let (_, a2, l) = x.started(&x.a, Some(&head)).await;
+    assert_eq!(x.watch(&x.bot, 1, &head, Some(&l)).await, w);
+    x.end(&l).await;
+    x.merged(&x.bot, &w).await;
+    assert_eq!(x.works_of(&x.bot, "pr_watch").await, sorted(&[&a2, &bs]));
+}
+
+/// 이 판 앞에 걸린 감시는 빈 일로 한 번 깬다. 그 위에 B 가 다시 걸어도 앞사람의 몫은 B 의 일이 되지 않는다.
+#[tokio::test]
+async fn an_older_watch_stays_unknown() {
+    let Some(x) = world().await else { return };
+    let (head, _, l) = x.started(&x.a, None).await;
+    let old = x.watch(&x.bot, 1, &head, Some(&l)).await;
+    let rearmed = x.watch(&x.bot, 2, &head, Some(&l)).await;
+    x.end(&l).await;
+    sqlx::query("delete from pr_watch_work")
+        .execute(&x.pool)
+        .await
+        .unwrap();
+    x.merged(&x.bot, &old).await;
+    assert_eq!(x.works_of(&x.bot, "pr_watch").await, ["-"]);
+
+    let (_, bs, l) = x.started(&x.b, Some(&head)).await;
+    assert_eq!(x.watch(&x.bot, 2, &head, Some(&l)).await, rearmed);
+    x.end(&l).await;
+    x.merged(&x.bot, &rearmed).await;
+    assert_eq!(
+        x.works_of(&x.bot, "pr_watch").await,
+        sorted(&["-", "-", &bs])
+    );
+
+    // 끝난 임대나 남의 임대, 턴 없이 건 감시도 빈다.
+    let w = x.watch(&x.bot, 3, &head, Some(&l)).await;
+    x.watch(&x.bot, 3, &head, None).await;
+    x.merged(&x.bot, &w).await;
+    assert_eq!(
+        x.works_of(&x.bot, "pr_watch").await,
+        sorted(&["-", "-", "-", &bs])
+    );
+}
+
+/// 취소된 일의 감시 — 소식은 끊기지 않고 취소된 그 일을 단 채 온다(막는 것은 판정의 몫). 위임자는 그 일로 돌아가지 않는다.
+#[tokio::test]
+async fn a_canceled_works_watch_still_names_that_work() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    for canceled in [false, true] {
+        let (head, root, l) = x.started(&x.a, None).await;
+        let m = x
+            .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+            .await;
+        x.end(&l).await;
+        let child = x.stamped(&m, &second, "team_delegated").await.unwrap();
+        let l = x.lease_of(&second, &m).await;
+        let w = x
+            .watch(&second, 10 + i64::from(canceled), &head, Some(&l))
+            .await;
+        x.end(&l).await;
+        if canceled {
+            sqlx::query("update team_delegation_item set outcome = 'canceled', closed_at = now() where delegation_id = $1::uuid")
+                .bind(x.delegation_of(&m).await)
+                .execute(&x.pool)
+                .await
+                .unwrap();
+        }
+        x.merged(&second, &w).await;
+        assert!(x.works_of(&second, "pr_watch").await.contains(&child));
+        let leads = x.works_of(&x.bot, "pr_watch_lead").await;
+        assert_eq!(leads.contains(&root), !canceled, "{leads:?}");
+    }
+}
+
+/// 한도 대기 — 사람마다 하나씩 걸리고 저마다 멈춘 턴의 일로 깬다. 같은 사람이 또 멈추면 이미 걸린 것에 기댄다.
+#[tokio::test]
+async fn a_quota_wait_is_kept_apart_by_who_asked() {
+    use harkroom_server::core::quota_wait::{Scheduled, Wait, schedule_line};
+    let Some(x) = world().await else { return };
+    // 사람 글은 걸린 예약을 앞당겨 울린다 — 세 턴을 먼저 돌리고 나란히 멈춘 것으로 본다.
+    let (head, a1, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    let (by_b, b1, l) = x.started(&x.b, Some(&head)).await;
+    x.end(&l).await;
+    let (again, _, l) = x.started(&x.a, Some(&head)).await;
+    x.end(&l).await;
+    for (cause, posted) in [
+        (Some(&head), true),
+        (Some(&by_b), true),
+        (Some(&again), false),
+        (Some(&by_b), false),
+        (None, true),
+        (None, false),
+    ] {
+        let got = schedule_line(
+            &x.st,
+            &x.ch,
+            &head,
+            &x.bot.id,
+            Wait::KeyCap,
+            cause.map(String::as_str),
+        )
+        .await
+        .unwrap();
+        assert_eq!(matches!(got, Scheduled::Posted(_)), posted, "{cause:?}");
+    }
+
+    let ids: Vec<(String, String)> =
+        sqlx::query_as("select id::text, message_id::text from agent_wake")
+            .fetch_all(&x.pool)
+            .await
+            .unwrap();
+    let mut c = x.pool.acquire().await.unwrap();
+    let mut got = Vec::new();
+    for (id, line) in &ids {
+        let s = wake_origin::reservation(&mut c, id, line).await.unwrap();
+        got.push(s.work().unwrap_or("-").to_owned());
+    }
+    got.sort();
+    assert_eq!(got, sorted(&[&a1, &b1, "-"]));
+}
+
+/// 목적 다시 알림 — 끝난 턴의 일이 그 목적과 같은 갈래일 때만 잇는다. 남의 목적, 턴 없는 알림은 빈다.
+#[tokio::test]
+async fn a_reminder_follows_the_ended_turn_only_for_its_own_goal() {
+    let Some(x) = world().await else { return };
+    let (head, _, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    let (m, a2, l) = x.started(&x.a, Some(&head)).await;
+    x.end(&l).await;
+    let (by_b, _, lb) = x.started(&x.b, Some(&head)).await;
+    x.end(&lb).await;
+    let mut c = x.pool.acquire().await.unwrap();
+    for (lease, goal, want) in [
+        (l.as_str(), Some(head.as_str()), true),
+        (&l, Some(&m), true),
+        (&l, Some(&by_b), false),
+        (&lb, Some(&head), false),
+        (&l, None, false),
+        ("plan.dispose", Some(&head), false),
+    ] {
+        let got = wake_origin::recalled(&mut c, &x.bot.id, lease, goal, None).await;
+        assert_eq!(got, want.then(|| a2.clone()), "{lease} {goal:?}");
+    }
+}
+
+/// 시킨 사람이 같아도 다른 소유자의 에이전트가 낀 사슬은 다른 갈래다.
+#[tokio::test]
+async fn a_chain_through_another_owner_is_another_lane() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.b.0).await;
+    let (head, _, l) = x.started(&x.a, None).await;
+    let direct = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+        .await;
+    let via = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-third", "report")
+        .await;
+    x.end(&l).await;
+    let l = x.lease_of(&third, &via).await;
+    let far = x
+        .call(&third, Some(&via), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    let mut lanes = Vec::new();
+    let mut c = x.pool.acquire().await.unwrap();
+    for m in [&direct, &far] {
+        let w = x.stamped(m, &second, "team_delegated").await.unwrap();
+        lanes.push(wake_origin::lane(&mut c, &w).await.unwrap());
+    }
+    assert_ne!(lanes[0], lanes[1]);
+    assert!(lanes.iter().all(|l| l.starts_with(&x.a.0.id)));
+}
+
+/// 계획 자동 진행은 켠 글의 일을 잇는다. 켠 사람이 아니거나 꺼지면 빈다.
+#[tokio::test]
+async fn auto_progress_follows_the_post_that_turned_it_on() {
+    use harkroom_server::loops::thread_plan_auto::{plan_auto_range_of, wake};
+    let Some(x) = world().await else { return };
+    let (head, root, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    let doc = json!({ "managerId": x.bot.id, "steps": [
+        { "id": "s1", "title": "one", "state": "pending", "dependsOn": [] } ] });
+    let range = Value::Object(plan_auto_range_of(&doc, "s1"));
+    sqlx::query(
+        "insert into thread_plan(root_id, channel_id, doc, auto_until, auto_source, auto_by, auto_at, auto_range) \
+         values ($1::uuid, $2::uuid, $3::jsonb, 's1', $1::uuid, $4::uuid, now(), $5::jsonb)",
+    )
+    .bind(&head)
+    .bind(&x.ch)
+    .bind(doc.to_string())
+    .bind(&x.a.0.id)
+    .bind(range.to_string())
+    .execute(&x.pool)
+    .await
+    .unwrap();
+    wake(&x.st, &head).await.unwrap();
+    assert_eq!(x.works_of(&x.bot, "plan_auto").await, [root]);
+
+    let mut c = x.pool.acquire().await.unwrap();
+    let s = wake_origin::plan_auto(&mut c, Some(&head), &x.b.0.id).await;
+    assert_eq!(s.work(), None);
+    sqlx::query("update thread_plan set auto_until = null")
+        .execute(&x.pool)
+        .await
+        .unwrap();
+    let s = wake_origin::plan_auto(&mut c, Some(&head), &x.a.0.id).await;
+    assert_eq!(s.work(), None);
+}
+
+/// 스위치 시험은 연 턴의 일을 적어 둔다 — 결과 알림은 그 턴이 끝난 뒤에 선다.
+#[tokio::test]
+async fn a_switch_trial_keeps_the_work_of_the_turn_that_opened_it() {
+    use harkroom_server::core::switch_trial::{SPECS, open};
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, root, l) = x.started(&x.a, None).await;
+    let spec = &SPECS[0];
+    let sw = harkroom_server::core::switches::find(spec.key).unwrap();
+    open(
+        &x.pool,
+        sw,
+        spec.target,
+        spec,
+        &second.id,
+        &x.bot.id,
+        &x.ch,
+        &head,
+        Some(&head),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    x.end(&l).await;
+    let got: Option<String> = sqlx::query_scalar("select auth_work_id::text from switch_trial")
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+    assert_eq!(got, Some(root));
 }

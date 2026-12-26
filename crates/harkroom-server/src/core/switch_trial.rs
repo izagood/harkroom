@@ -1201,18 +1201,18 @@ pub const RECENT_OPENS_SQL: &str = "select count(*)::int8 from switch_trial \
 /// 그 계정이 에이전트인가 — `$1` 계정.
 pub const IS_AGENT_SQL: &str =
     "select exists (select 1 from account where id = $1::uuid and kind = 'agent')";
-/// 시험 행 — `$1` 키, `$2` 값, `$3` 시험 계정, `$4` 연 이, `$5` 채널, `$6` 스레드 뿌리, `$7` 기한(초).
+/// 시험 행 — `$1` 키, `$2` 값, `$3` 시험 계정, `$4` 연 이, `$5` 채널, `$6` 스레드 뿌리, `$7` 기한(초), `$8` 연 턴의 일.
 pub const INSERT_TRIAL_SQL: &str = "insert into switch_trial \
-        (key, target, account_id, opened_by, channel_id, thread_root_id, deadline_at) \
-      values ($1, $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, now() + make_interval(secs => $7::int8)) \
+        (key, target, account_id, opened_by, channel_id, thread_root_id, deadline_at, auth_work_id) \
+      values ($1, $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, now() + make_interval(secs => $7::int8), $8::uuid) \
       returning id::text, to_char(deadline_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')";
 /// 시험 범위 줄 — `$1` 키, `$2` 범위(`account:<id>`), `$3` 값, `$4` 적은 이.
 pub const PUT_SCOPED_SQL: &str = "insert into switch_value (key, scope, value, updated_by) \
       values ($1, $2, $3, $4::uuid) \
       on conflict (key, scope) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by";
-/// 열린 시험 — 오래된 것부터. 칸: id · 키 · 값 · 시험 계정 · 연 이 · 채널 · 스레드 뿌리 · 기한이 지났는가.
+/// 열린 시험 — 오래된 것부터. 칸: id · 키 · 값 · 시험 계정 · 연 이 · 채널 · 스레드 뿌리 · 기한이 지났는가 · 연 턴의 일.
 pub const OPEN_TRIALS_SQL: &str = "select id::text, key, target, account_id::text, opened_by::text, channel_id::text, \
-            thread_root_id::text, deadline_at <= now() \
+            thread_root_id::text, deadline_at <= now(), auth_work_id::text \
        from switch_trial where status = 'open' order by opened_at limit $1";
 /// 조건 하나의 잰 값 — `$1` 시험 id, `$2` kind, `$3` detail 칸(없으면 null), `$4` 그 값.
 /// 시험 계정이 시험이 열린 뒤 남긴, 시험 값이 적용된 표지([`TRIAL_MARK`])가 있는 줄만 센다. 시험을 연 이의 줄은 세지 않는다(연 이 = 시험 계정은 열 때도 막는다).
@@ -1253,6 +1253,7 @@ pub async fn open(
     opener: &str,
     channel: &str,
     root: &str,
+    cause: Option<&str>,
 ) -> sqlx::Result<Result<Opened, Refusal>> {
     let account = account.trim().to_ascii_lowercase();
     if account == opener.trim().to_ascii_lowercase() {
@@ -1273,6 +1274,8 @@ pub async fn open(
     if recent >= MAX_OPENS_PER_DAY {
         return Ok(Err(Refusal::TooManyTrials));
     }
+    // 결과 알림은 이 턴이 끝난 뒤에 선다 — 연 턴의 일을 지금 적어 둔다.
+    let work = super::wake_origin::turn_work(&mut tx, opener, cause).await;
     let row: (String, String) = match sqlx::query_as(INSERT_TRIAL_SQL)
         .bind(sw.key)
         .bind(target)
@@ -1281,6 +1284,7 @@ pub async fn open(
         .bind(channel)
         .bind(root)
         .bind(spec.deadline_secs)
+        .bind(&work)
         .fetch_one(&mut *tx)
         .await
     {
@@ -1315,6 +1319,8 @@ pub struct OpenTrial {
     pub channel_id: String,
     pub thread_root_id: String,
     pub expired: bool,
+    /// 시험을 연 턴의 일(`auth_work.id`). 모르면 `None`.
+    pub work: Option<String>,
 }
 
 /// 닫힌 시험 — 결과 줄을 세우는 데 쓴다.
@@ -1370,6 +1376,7 @@ pub async fn judge_open(write: &PgPool, specs: &[Spec]) -> sqlx::Result<Vec<Sett
         String,
         String,
         bool,
+        Option<String>,
     );
     // 시험 행 없이 남은 시험 범위 줄부터 걷는다(시험 행과 그 줄은 한 거래에서 서므로 열리는 중인 시험의 줄은 안 걸린다).
     sqlx::query(SWEEP_ORPHANS_SQL).execute(write).await?;
@@ -1386,6 +1393,7 @@ pub async fn judge_open(write: &PgPool, specs: &[Spec]) -> sqlx::Result<Vec<Sett
         channel_id: r.5,
         thread_root_id: r.6,
         expired: r.7,
+        work: r.8,
     });
     let mut out = Vec::new();
     for t in open {
@@ -1439,9 +1447,9 @@ pub async fn judge_open(write: &PgPool, specs: &[Spec]) -> sqlx::Result<Vec<Sett
     Ok(out)
 }
 
-/// 예약 행 — `$1` 담당, `$2` 채널, `$3` 결과 줄, `$4` 깨울 시각.
-const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at) \
-     values ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz)";
+/// 예약 행 — `$1` 담당, `$2` 채널, `$3` 결과 줄, `$4` 깨울 시각, `$5` 시험을 연 턴의 일.
+const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at, auth_work_id) \
+     values ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz, $5::uuid)";
 
 /// 결과 줄 + 시험을 연 에이전트 깨움. 작성자는 시험을 연 에이전트다(한도 대기 줄과 같은 꼴 — 사람 글 갈래를 타지 않고,
 /// 깨어난 턴은 사람 턴으로 읽히지 않는다). 연 이가 지워졌으면 줄을 세우지 않는다(`false`).
@@ -1492,6 +1500,7 @@ pub async fn notify(st: &PostState, s: &Settled) -> sqlx::Result<bool> {
         .bind(channel)
         .bind(&message)
         .bind(&wake_at)
+        .bind(&s.trial.work)
         .execute(&st.write)
         .await?;
     Ok(true)

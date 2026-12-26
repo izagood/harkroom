@@ -319,9 +319,9 @@ pub const PENDING_SQL: &str = "select exists (select 1 from agent_wake k join me
      where k.account_id = $1::uuid and k.fired_at is null and k.canceled_at is null \
        and coalesce(m.thread_root_id, m.id) = $2::uuid and m.meta->'wake' ? 'quotaWait')";
 
-/// 예약 행 — `$1` 담당, `$2` 채널, `$3` 대기 줄, `$4` 깨울 시각(대기 줄 meta 의 `wakeAt` 과 같은 값).
-const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at) \
-     values ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz)";
+/// 예약 행 — `$1` 담당, `$2` 채널, `$3` 대기 줄, `$4` 깨울 시각(대기 줄 meta 의 `wakeAt` 과 같은 값), `$5` 멈춘 턴의 일.
+const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at, auth_work_id) \
+     values ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz, $5::uuid)";
 
 /// 대기 줄의 커밋 앞 같은 tx 에서 예약 행을 쓴다 — 줄과 예약이 함께 서거나 함께 없다. 예약을 못 쓰면 `Err` 로 올라가
 /// 글 쓰기 tx 가 통째로 되돌려진다(예약 없는 대기 줄이 남으면 그 줄은 아무도 깨우지 않는다). 거절은 하지 않는다.
@@ -332,6 +332,8 @@ struct WakeRow<'a> {
     wake_at: &'a str,
     /// 한도에 걸린 턴의 원인 글 — 그 턴을 시킨 사람을 줄에 옮겨 적는 데만 쓴다. 모르면 적지 않는다.
     cause: Option<&'a str>,
+    /// 멈춘 턴의 일([`super::wake_origin::stopped_work`]).
+    work: Option<&'a str>,
 }
 
 impl BeforeCommit for WakeRow<'_> {
@@ -347,6 +349,7 @@ impl BeforeCommit for WakeRow<'_> {
                 .bind(self.channel)
                 .bind(line_id)
                 .bind(self.wake_at)
+                .bind(self.work)
                 .execute(&mut **tx)
                 .await?;
             super::principal_shadow::stamp_wait_line(tx, line_id, self.agent, self.cause).await;
@@ -381,17 +384,26 @@ pub async fn schedule_line(
     w: Wait,
     cause: Option<&str>,
 ) -> sqlx::Result<Scheduled> {
-    let pending: bool = sqlx::query_scalar(PENDING_SQL)
-        .bind(agent)
-        .bind(thread)
-        .fetch_one(&st.write)
-        .await?;
+    let mut conn = st.write.acquire().await?;
+    let work = super::wake_origin::stopped_work(&mut conn, agent, cause, thread).await;
+    // 대기 줄은 사람별로 하나다 — 다른 사람의 턴이 걸어 둔 줄에 이 턴의 일을 얹지 않는다.
+    let pending: bool =
+        match super::wake_origin::waits_alike(&mut conn, agent, thread, work.as_deref()).await {
+            Some(p) => p,
+            None => {
+                sqlx::query_scalar(PENDING_SQL)
+                    .bind(agent)
+                    .bind(thread)
+                    .fetch_one(&mut *conn)
+                    .await?
+            }
+        };
     if pending {
         // 시킨 사람 잇기 — 걸려 있는 줄이 이 턴의 일까지 잇게 되므로, 두 턴의 값이 다르거나 모르면 줄의 값을 비운다.
-        let mut conn = st.write.acquire().await?;
         super::principal_shadow::merge_wait_line(&mut conn, agent, thread, cause).await;
         return Ok(Scheduled::AlreadyWaiting);
     }
+    drop(conn);
     let now = now_ms();
     // 풀리는 때가 이미 지났으면 하한으로 잘려 1분 뒤다 — 물러서기가 켜져 있으면 최근 같은 줄 수만큼 벌린다.
     let (backoff, backoff_trial) = backoff_for(Some(agent));
@@ -422,6 +434,7 @@ pub async fn schedule_line(
         channel,
         wake_at: &wake_at,
         cause,
+        work: work.as_deref(),
     };
     let origin = Origin {
         ui: None,
