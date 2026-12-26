@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { AccountView } from '@harkroom/shared';
+import type { AccountView, AgentView } from '@harkroom/shared';
 import { Identity } from '../Identity';
 import type { RunnerState } from '../../lib/runnerLauncher';
 import type { MergeCount } from './AgentGrantsSection';
