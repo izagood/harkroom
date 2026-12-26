@@ -85,8 +85,8 @@ async fn thread_status_like_ts() {
     // 사람이 에이전트를 불렀다 → 👀(그 에이전트 이름).
     let root = say(&admin, &ch, None, &human, "user").await;
     sqlx::query(
-        "insert into wake(account_id, message_id, reason, wire_id, state) \
-         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+         values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
     )
     .bind(&agent)
     .bind(&root)

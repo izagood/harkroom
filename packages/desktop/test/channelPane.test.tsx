@@ -74,17 +74,17 @@ describe('ChannelPane', () => {
   it('문서 탭은 대화를 내리지 않고 덮으며, 대화 탭으로 돌아오면 그대로다', async () => {
     fakeController();
     render(<ChannelPane />);
-    const composer = screen.getByPlaceholderText(/메시지 보내기$/);
+    const composer = screen.getByPlaceholderText(/글 쓰기$/);
     expect(screen.getByTestId('channel-view-messages').getAttribute('aria-selected')).toBe('true');
 
     fireEvent.click(screen.getByTestId('channel-view-doc'));
     expect(screen.getByTestId('channel-view-doc').getAttribute('aria-selected')).toBe('true');
     // 작성창은 **남아 있고**(같은 노드), 덮인 상자 안에 있다.
-    expect(screen.getByPlaceholderText(/메시지 보내기$/)).toBe(composer);
+    expect(screen.getByPlaceholderText(/글 쓰기$/)).toBe(composer);
     expect(composer.closest('[inert]')).not.toBeNull();
 
     fireEvent.click(screen.getByTestId('channel-view-messages'));
-    expect(screen.getByPlaceholderText(/메시지 보내기$/)).toBe(composer);
+    expect(screen.getByPlaceholderText(/글 쓰기$/)).toBe(composer);
     expect(composer.closest('[inert]')).toBeNull();
   });
 
@@ -282,7 +282,7 @@ describe('ChannelPane', () => {
   it('keeps the channel prefix on the composer for a standard channel', () => {
     fakeController();
     render(<ChannelPane />);
-    expect(screen.getByPlaceholderText('#general에 메시지 보내기')).toBeTruthy();
+    expect(screen.getByPlaceholderText('#general에 글 쓰기')).toBeTruthy();
   });
 
   it('renders root messages only, resolves author handles', () => {
@@ -302,7 +302,7 @@ describe('ChannelPane', () => {
   it('sends on Enter and clears composer', () => {
     const c = fakeController();
     render(<ChannelPane />);
-    const box = screen.getByPlaceholderText('#general에 메시지 보내기') as HTMLTextAreaElement;
+    const box = screen.getByPlaceholderText('#general에 글 쓰기') as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: 'hi there' } });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(c.send).toHaveBeenCalledWith('hi there', [], 'c1');
@@ -334,7 +334,7 @@ describe('ChannelPane', () => {
   it('ignores whitespace-only input and keeps draft', () => {
     const c = fakeController();
     render(<ChannelPane />);
-    const box = screen.getByPlaceholderText('#general에 메시지 보내기') as HTMLTextAreaElement;
+    const box = screen.getByPlaceholderText('#general에 글 쓰기') as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: '   ' } });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(c.send).not.toHaveBeenCalled();
@@ -345,7 +345,7 @@ describe('ChannelPane', () => {
     const c = fakeController();
     c.send.mockRejectedValueOnce(new Error('send failed'));
     render(<ChannelPane />);
-    const box = screen.getByPlaceholderText('#general에 메시지 보내기') as HTMLTextAreaElement;
+    const box = screen.getByPlaceholderText('#general에 글 쓰기') as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: 'hi there' } });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(c.send).toHaveBeenCalledWith('hi there', [], 'c1');

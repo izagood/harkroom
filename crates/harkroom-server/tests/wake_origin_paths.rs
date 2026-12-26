@@ -278,6 +278,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/quota_wait.rs", 1, 0, 1),
         // 시험 행에 연 턴의 일을 적고, 읽어서 결과 알림의 예약에 옮긴다.
         ("src/core/switch_trial.rs", 3, 0, 2),
+        // 머지 판정의 그림자 — 임대의 일을 읽기만 한다.
+        ("src/core/auth_work_shadow.rs", 2, 0, 0),
         // 같은 글의 깨움에 합칠 때(`MERGE_SQL`) + 권한 목록.
         ("src/core/wake_only.rs", 2, 1, 0),
         // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나, 감시의 갈래(`ARM_WATCH_SQL`) 넣기·바꾸기, 한도 대기의 일 비우기
@@ -502,19 +504,28 @@ fn the_scan_sees_disguised_inserts() {
     );
 }
 
-/// 취소는 사람이 멈추는 두 자리에서만 적는다 — 멈춤 라우트와 멈춤 카드의 닫기.
+/// 취소는 세 자리에서만 적는다 — 사람의 멈춤 라우트, 일을 넘긴 에이전트의 `turn.cancel`, 멈춤 카드의 닫기.
 #[test]
-fn cancel_is_written_from_two_places() {
+fn cancel_is_written_from_three_places() {
     let src = src_flat();
-    for (needle, file) in [
-        ("wake_origin::cancel_turn(", "src/core/relay_routes.rs"),
-        ("wake_origin::cancel_goal(", "src/core/objective_stall.rs"),
+    for (needle, files) in [
+        (
+            "wake_origin::cancel_turn(",
+            &[
+                ("src/core/mcp/turn_cancel.rs", 1),
+                ("src/core/relay_routes.rs", 1),
+            ][..],
+        ),
+        (
+            "wake_origin::cancel_goal(",
+            &[("src/core/objective_stall.rs", 1)][..],
+        ),
     ] {
         let got: BTreeMap<String, usize> = src
             .iter()
             .map(|(n, t)| (n.clone(), t.matches(needle).count()))
             .filter(|(_, c)| *c > 0)
             .collect();
-        assert_eq!(got, table(&[(file, 1)]), "{needle}");
+        assert_eq!(got, table(files), "{needle}");
     }
 }

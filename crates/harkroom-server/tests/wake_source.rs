@@ -295,8 +295,8 @@ async fn reader_wake_statements_prepare_and_follow_wake_rows() {
         let admin = admin.clone();
         async move {
             sqlx::query_scalar::<_, i64>(
-                "insert into wake(account_id, message_id, reason, wire_id, state) \
-                 values ($1::uuid, $2::uuid, 'delegation_update', nextval(pg_get_serial_sequence('inbox', 'id')), $3) returning wire_id",
+                "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+                 values ('delegation_update', $1::uuid, $2::uuid, 'delegation_update', nextval(pg_get_serial_sequence('inbox', 'id')), $3) returning wire_id",
             )
             .bind(who)
             .bind(msg)

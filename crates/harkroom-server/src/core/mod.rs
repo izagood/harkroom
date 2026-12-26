@@ -55,6 +55,7 @@ pub mod auth_light;
 pub mod auth_login;
 pub mod auth_password;
 pub mod auth_signup;
+pub mod auth_work_shadow;
 pub mod automation_approve;
 pub mod automation_create;
 pub mod automation_delete;

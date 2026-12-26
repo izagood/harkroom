@@ -3,12 +3,13 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 use harkroom_server::auth::Account;
 use harkroom_server::core::ask::answer_with_option;
+use harkroom_server::core::auth_work_shadow::{self, MergeFacts, Seen};
 use harkroom_server::core::mcp::message_ask::answer_plain;
-use harkroom_server::core::mcp::msg_post::{answer_call, answer_report};
+use harkroom_server::core::mcp::msg_post::{answer_call, answer_fail, answer_report};
 use harkroom_server::core::msg_post::{PostState, RestState, routes};
 use harkroom_server::core::turn_lease::{Issue, issue};
 use harkroom_server::core::turn_settle::settle_canceled_turn;
-use harkroom_server::core::wake_origin::{self, Unmarked, turn_work};
+use harkroom_server::core::wake_origin::{self, StopVia, Unmarked, turn_work};
 use harkroom_server::loops::delegation_deadline::sweep;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -1274,7 +1275,16 @@ impl World {
 
     /// 사람 A 가 `who` 의 턴(원인 글 `cause`)을 멈췄다.
     async fn stop(&self, who: &Account, root: &str, cause: &str) -> Option<Unmarked> {
-        wake_origin::cancel_turn(&self.pool, &who.id, &self.ch, root, cause, &self.a.0.id).await
+        wake_origin::cancel_turn(
+            &self.pool,
+            &who.id,
+            &self.ch,
+            root,
+            cause,
+            &self.a.0.id,
+            StopVia::Person,
+        )
+        .await
     }
 
     async fn canceled_via(&self, work: &str) -> Option<String> {
@@ -1411,6 +1421,211 @@ async fn a_canceled_delegation_reads_as_canceled() {
         .unwrap();
     assert_eq!(x.canceled(&child).await, None);
     assert_eq!(x.canceled(&head).await, None);
+    // 모름과 취소가 한 사슬에 있으면 취소다.
+    sqlx::query(
+        "update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid",
+    )
+    .bind(&root)
+    .bind(&x.a.0.id)
+    .execute(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(x.canceled(&child).await, Some(true));
+}
+
+/// 에이전트를 끄면 그때까지의 일과 그 아래로 넘긴 일이 취소로 읽힌다. 다시 켜도 그대로이고, 켠 뒤 새로 시킨 일만 살아 있다.
+/// 담당만 꺼도 위임자의 일은 그대로다. 쉬게 하기와 사람 계정은 상관없다.
+#[tokio::test]
+async fn work_from_before_the_agent_was_off_reads_as_canceled() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let set = async |sql: &'static str, id: &str| {
+        sqlx::query(sql).bind(id).execute(&x.pool).await.unwrap();
+    };
+    const OFF: &str = "update account set disabled_at = now() where id = $1::uuid";
+    const ON: &str = "update account set disabled_at = null where id = $1::uuid";
+    let (head, root, l) = x.started(&x.a, None).await;
+    let m = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    let child = x.stamped(&m, &second, "team_delegated").await.unwrap();
+    set(
+        "update agent_config set stop_requested_at = now() where account_id = $1::uuid",
+        &x.bot.id,
+    )
+    .await;
+    set(OFF, &x.a.0.id).await;
+    set(ON, &x.a.0.id).await;
+    assert_eq!(x.canceled(&root).await, Some(false));
+    assert_eq!(x.canceled(&child).await, Some(false));
+
+    set(OFF, &second.id).await;
+    assert_eq!(x.canceled(&child).await, Some(true));
+    assert_eq!(x.canceled(&root).await, Some(false));
+
+    let (_, other, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    set(OFF, &x.bot.id).await;
+    assert_eq!(x.canceled(&other).await, Some(true));
+    // 꺼져 있던 사이에 생긴 일 — 켠 뒤에도 취소다.
+    let between: String = sqlx::query_scalar(
+        "with n as (select gen_random_uuid() as id) \
+         insert into auth_work(id, root_id, requester_account_id, source_message_id, channel_id, thread_root_id, assignee_account_id) \
+         select n.id, n.id, k.requester_account_id, gen_random_uuid(), k.channel_id, k.thread_root_id, k.assignee_account_id \
+           from auth_work k, n where k.id = $1::uuid returning id::text",
+    )
+    .bind(&other)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    set(ON, &x.bot.id).await;
+    set(ON, &second.id).await;
+    for w in [&root, &child, &other, &between] {
+        assert_eq!(x.canceled(w).await, Some(true));
+    }
+    // 같은 값을 다시 쓴 것은 끈 것이 아니다.
+    let (head, fresh, l) = x.started(&x.a, None).await;
+    set(ON, &x.bot.id).await;
+    assert_eq!(x.canceled(&fresh).await, Some(false));
+    // 조상의 담당만 껐다 켜도 아래 일이 취소로 읽힌다.
+    let m = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    let below = x.stamped(&m, &second, "team_delegated").await.unwrap();
+    assert_eq!(x.canceled(&below).await, Some(false));
+    set(OFF, &x.bot.id).await;
+    set(ON, &x.bot.id).await;
+    assert_eq!(x.canceled(&below).await, Some(true));
+    let (_, last, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    assert_eq!(x.canceled(&last).await, Some(false));
+}
+
+/// 끝난 위임의 하위 일은 담당의 글로 끝났을 때만 살아 있다. 위임자의 일은 어느 결말에도 그대로다.
+#[tokio::test]
+async fn a_finished_delegation_is_alive_only_by_the_delegates_own_post() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, root, l) = x.started(&x.a, None).await;
+    let m = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    let child = x.stamped(&m, &second, "team_delegated").await.unwrap();
+    let d = x.delegation_of(&m).await;
+    let post = x.report(&second, &m, &x.ch, &head).await;
+    for (outcome, reason, with_post, without) in [
+        (None, None, false, false),
+        (Some("reported"), None, false, true),
+        (Some("done"), None, false, true),
+        (Some("failed"), None, false, true),
+        (Some("closed"), Some("delegator_close"), false, true),
+        (Some("closed"), Some("superseded"), false, true),
+        (Some("closed"), Some("idle"), false, true),
+        (Some("timeout"), None, true, true),
+        (Some("canceled"), None, true, true),
+    ] {
+        for (by, want) in [(Some(&post), with_post), (None, without)] {
+            sqlx::query(
+                "update team_delegation_item set outcome = $2, closed_reason = $3, closed_by_message_id = $4::uuid \
+                  where delegation_id = $1::uuid",
+            )
+            .bind(&d)
+            .bind(outcome)
+            .bind(reason)
+            .bind(by)
+            .execute(&x.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                x.canceled(&child).await,
+                Some(want),
+                "{outcome:?} {reason:?} {by:?}"
+            );
+            assert_eq!(x.canceled(&root).await, Some(false));
+        }
+    }
+}
+
+/// 위임자가 `turn.cancel` 로 멈춘 턴의 일은 취소로 읽힌다. 위임자의 일은 그대로다.
+#[tokio::test]
+async fn a_turn_stopped_by_its_delegator_reads_as_canceled() {
+    use harkroom_server::core::relay_link::{LinkHooks, RelayLink, db_assign_check};
+    use std::sync::Arc;
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, root, _) = x.started(&x.a, None).await;
+    let m = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+        .await;
+    let child = x.stamped(&m, &second, "team_delegated").await.unwrap();
+    let l = x.lease_of(&second, &m).await;
+
+    let hub = harkroom_server::core::relay::RelayHub::new(None);
+    let link = RelayLink::spawn(
+        hub.clone(),
+        harkroom_server::core::operator_hub::OperatorHub::new(),
+        db_assign_check(x.pool.clone()),
+        LinkHooks::default(),
+    );
+    let rc = harkroom_server::core::relay_routes::RelayCore::new(
+        x.pool.clone(),
+        x.pool.clone(),
+        Arc::new(harkroom_server::trust_proxy::TrustProxy::None),
+        link,
+        None,
+        harkroom_server::core::ws::Timing::from_env(),
+        harkroom_server::core::turn_settle::settle_hook(x.pool.clone()),
+    );
+    let (tx, mut stopped) = tokio::sync::mpsc::unbounded_channel();
+    hub.add_runner(
+        &second.id,
+        Arc::new(move |f: &Value| f["type"] != "session.cancel" || tx.send(()).is_ok()),
+    );
+    let sid = "00000000-0000-4000-8000-000000000016";
+    let frame = |v: Value| hub.on_runner_frame(&second.id, v.as_object().unwrap());
+    frame(
+        json!({ "type": "announce", "caps": ["cancel", "cancel_ack"], "sessions": [{
+        "sessionId": sid, "agentAccountId": second.id, "channelId": x.ch, "threadRootId": head,
+        "harness": "claude", "mode": "mention", "causeMessageId": m, "startedAt": "2026-12-26T00:00:00.000Z" }] }),
+    );
+    let args = json!({ "channelId": x.ch, "threadRootId": head });
+    // 멈춤을 받은 러너의 차례: 끝맺는 글, 턴 끝, 확인.
+    let runner = async {
+        stopped.recv().await.unwrap();
+        let fail = json!({ "channelId": x.ch, "threadRootId": head, "body": "stopped", "retryable": false });
+        let out = answer_fail(&x.st, &second, &fail, Some(&m), None, true)
+            .await
+            .expect("fail not posted");
+        x.last_post(&second, &head, &out).await;
+        x.end(&l).await;
+        frame(json!({ "type": "session.cancel.ack", "sessionId": sid, "reached": true }));
+    };
+    let (out, ()) = tokio::join!(
+        harkroom_server::core::mcp::turn_cancel::answer(&x.pool, &rc, &x.bot, &args),
+        runner
+    );
+    assert!(out.unwrap().contains("confirmed"));
+    let outcome: Option<String> = sqlx::query_scalar(
+        "select outcome from team_delegation_item where delegation_id = $1::uuid",
+    )
+    .bind(x.delegation_of(&m).await)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome.as_deref(),
+        Some("failed"),
+        "끝맺는 글이 의무를 닫았어야 한다"
+    );
+    assert_eq!(x.canceled(&child).await, Some(true));
+    assert_eq!(
+        x.canceled_via(&child).await.as_deref(),
+        Some("delegator_stop")
+    );
+    assert_eq!(x.canceled(&root).await, Some(false));
 }
 
 /// 멈춤 카드로 목적을 닫으면 그 목적의 일과, 카드를 부른 턴의 일이 취소로 읽힌다. 다른 사람이 시킨 턴의 일은 그대로다. 「계속」은 아무것도 적지 않는다.
@@ -1467,5 +1682,437 @@ async fn closing_a_goal_cancels_its_work() {
             x.canceled_via(&root).await.as_deref(),
             closed.then_some("goal_close")
         );
+    }
+}
+
+/// 일에 묶은 위임장으로 본 머지 판정(기록만, `core::auth_work_shadow`) 도우미.
+impl World {
+    async fn run(&self, sql: &'static str, binds: &[&str]) {
+        let mut q = sqlx::query(sql);
+        for b in binds {
+            q = q.bind(*b);
+        }
+        q.execute(&self.pool).await.unwrap();
+    }
+
+    /// A 가 `who` 에게 준 7일 머지 허락.
+    async fn grant(&self, who: &Account) {
+        self.run(
+            "insert into account_grant (account_id, capability, scope, granted_by, expires_at) \
+             values ($1::uuid, 'repo.merge', 'repo:o/r', $2::uuid, now() + interval '7 days')",
+            &[&who.id, &self.a.0.id],
+        )
+        .await;
+    }
+
+    /// 임대 `lease` 로 도는 `who` 의 머지를 새 판정으로 본다 — (닫은 까닭, 사실).
+    async fn judged(&self, who: &Account, lease: &str) -> (Option<&'static str>, Seen) {
+        self.judged_after(who, lease, None).await
+    }
+
+    async fn judged_after(
+        &self,
+        who: &Account,
+        lease: &str,
+        used: Option<&str>,
+    ) -> (Option<&'static str>, Seen) {
+        let (closed, seen) = auth_work_shadow::judge(&self.pool, &facts(who, lease, used))
+            .await
+            .unwrap();
+        (closed.map(|c| c.code()), seen)
+    }
+
+    /// 그 출처로 `who` 에게 가장 나중에 선 깨움의 글.
+    async fn woken_by(&self, who: &Account, origin: &str) -> String {
+        sqlx::query_scalar(
+            "select message_id::text from wake where account_id = $1::uuid and origin = $2 \
+              order by created_at desc limit 1",
+        )
+        .bind(&who.id)
+        .bind(origin)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn stops(&self) -> Vec<(String, i64)> {
+        sqlx::query_as(auth_work_shadow::STOPS_SQL)
+            .bind("2000-01-01T00:00:00Z")
+            .bind("2100-01-01T00:00:00Z")
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+fn facts(who: &Account, lease: &str, used: Option<&str>) -> MergeFacts {
+    MergeFacts {
+        agent: who.id.clone(),
+        channel: None,
+        thread: None,
+        lease: lease.into(),
+        verdict: "no_mandate_line".into(),
+        approval: false,
+        used_line: used.map(str::to_owned),
+        repo: "o/r".into(),
+        pr: Some(7),
+        head: Some(HEAD.into()),
+        gh_user: None,
+    }
+}
+
+/// 사람이 시킨 일의 감시로 깬 턴은 뿌리의 위임장을 찾는다. 멈추면 닫히고, 위임장이 끝나면 뒤에 선 위임장으로 되살아나지 않는다.
+#[tokio::test]
+async fn a_watch_turn_finds_the_mandate_of_its_root() {
+    let Some(x) = world().await else { return };
+    x.grant(&x.bot).await;
+    let (head, root, l) = x.started(&x.a, None).await;
+    let w = x.watch(&x.bot, 50, &head, Some(&l)).await;
+    x.end(&l).await;
+    x.merged(&x.bot, &w).await;
+    let line = x.woken_by(&x.bot, "pr_watch").await;
+    let l = x.lease(&line).await;
+    let (closed, seen) = x.judged(&x.bot, &l).await;
+    assert_eq!(closed, None, "{seen:?}");
+    assert_eq!(seen.root, Some(root.clone()));
+    assert_eq!(seen.requester, Some(x.a.0.id.clone()));
+    assert_eq!(seen.others_spoke, Some(false));
+    assert_eq!(seen.line_named, Some(true));
+    let e = auth_work_shadow::compare(&x.pool, facts(&x.bot, &l, None)).await;
+    let d = e.detail.unwrap();
+    assert_eq!((d["branch"].as_str(), e.value), (Some("new_only"), Some(0)));
+
+    // 턴이 선 뒤 시킨 사람의 글은 세지 않고, 다른 사람의 글은 센다. 판정은 그대로다.
+    x.say(&x.a, Some(&head), "one more thing").await;
+    assert_eq!(x.judged(&x.bot, &l).await.1.others_spoke, Some(false));
+    x.say(&x.b, Some(&head), "hello").await;
+    let (closed, seen) = x.judged(&x.bot, &l).await;
+    assert_eq!((closed, seen.others_spoke), (None, Some(true)));
+
+    // 끝난 위임장 앞에 만든 뿌리는 새 위임장을 얻지 않는다. 끝낸 뒤 시킨 일은 얻는다.
+    x.run(
+        "update mandate set ended_at = now(), end_reason = 'owner' where root_message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    x.run(
+        "insert into mandate (owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id) \
+         values ($1::uuid, $1::uuid, $2::uuid, $3::uuid, $2::uuid)",
+        &[&x.a.0.id, &head, &x.ch],
+    )
+    .await;
+    let (closed, seen) = x.judged(&x.bot, &l).await;
+    assert_eq!(closed, Some("ended_before"));
+    assert_eq!(seen.end_reason.as_deref(), Some("owner"));
+    x.end(&l).await;
+    let (_, _, l) = x.started(&x.a, Some(&head)).await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+}
+
+/// 다른 사람의 글, 글로만 불린 에이전트, 다른 소유자가 낀 사슬은 닫힌다. 같은 소유자에게 넘긴 일은 다른 채널이어도 열린다.
+#[tokio::test]
+async fn a_merge_stays_with_the_people_and_owners_of_the_work() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let theirs = agent(&x.pool, "aw-theirs", &x.b.0).await;
+    for a in [&x.bot, &second, &theirs] {
+        x.grant(a).await;
+    }
+    let (head, _, l) = x.started(&x.a, None).await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+
+    let called = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "none")
+        .await;
+    let l2 = x.lease_of(&second, &called).await;
+    assert_eq!(x.judged(&second, &l2).await.0, Some("not_assignee"));
+    x.end(&l2).await;
+
+    let far: String = sqlx::query_scalar(
+        "insert into channel(name, kind, visibility, created_by) values ('aw-far', 'standard', 'public', $1::uuid) returning id::text",
+    )
+    .bind(&x.a.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let far_head: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'x', 'user', '{}') returning id::text",
+    )
+    .bind(&far)
+    .bind(&x.a.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let given = x
+        .call(&x.bot, Some(&head), &far, &far_head, "aw-second", "report")
+        .await;
+    let l2 = x.lease_of(&second, &given).await;
+    let (closed, seen) = x.judged(&second, &l2).await;
+    assert_eq!(closed, None, "{seen:?}");
+    assert_eq!((seen.depth, seen.other_thread), (Some(2), Some(true)));
+    // 가운데 에이전트의 소유자가 바뀌면 만들 때의 값이 맞아도 닫힌다.
+    x.run(
+        "update agent_config set owner_account_id = $2::uuid where account_id = $1::uuid",
+        &[&x.bot.id, &x.b.0.id],
+    )
+    .await;
+    assert_eq!(x.judged(&second, &l2).await.0, Some("other_owner"));
+    x.run(
+        "update agent_config set owner_account_id = $2::uuid where account_id = $1::uuid",
+        &[&x.bot.id, &x.a.0.id],
+    )
+    .await;
+    x.end(&l2).await;
+
+    let given = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-theirs", "report")
+        .await;
+    let l3 = x.lease_of(&theirs, &given).await;
+    assert_eq!(x.judged(&theirs, &l3).await.0, Some("other_owner"));
+    x.end(&l3).await;
+    x.end(&l).await;
+
+    let (_, _, l) = x.started(&x.b, Some(&head)).await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("other_delegator"));
+}
+
+/// 모르는 값은 닫는다 — 안 적힌 출처, 만들 때의 소유자, 취소를 적기 전에 생긴 일, 끊긴 사슬, 꺼진 시킨 사람.
+#[tokio::test]
+async fn a_merge_is_closed_when_the_work_is_not_fully_known() {
+    let Some(x) = world().await else { return };
+    x.grant(&x.bot).await;
+    let (head, root, l) = x.started(&x.a, None).await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+    for (spoil, restore, want) in [
+        (
+            "update auth_work set created_at = created_at - interval '10 years' where id = $1::uuid",
+            "update auth_work set created_at = created_at + interval '10 years' where id = $1::uuid",
+            "too_old",
+        ),
+        (
+            "update auth_work set assignee_owner_id = null where id = $1::uuid",
+            "update auth_work set assignee_owner_id = (select owner_account_id from agent_config where account_id = assignee_account_id) where id = $1::uuid",
+            "owner_unknown",
+        ),
+        (
+            "update account set disabled_at = now() where id = (select requester_account_id from auth_work where id = $1::uuid)",
+            "update account set disabled_at = null where id = (select requester_account_id from auth_work where id = $1::uuid)",
+            "requester_gone",
+        ),
+        (
+            "update account_grant set scope = 'repo:o/other' where $1::uuid is not null",
+            "update account_grant set scope = 'repo:o/r' where $1::uuid is not null",
+            "no_line",
+        ),
+    ] {
+        x.run(spoil, &[&root]).await;
+        assert_eq!(x.judged(&x.bot, &l).await.0, Some(want));
+        x.run(restore, &[&root]).await;
+        assert_eq!(x.judged(&x.bot, &l).await.0, None, "{want}");
+    }
+    // 한 번짜리 줄 — 지금 판정이 방금 썼으면 쓰기 전으로 본다.
+    x.run(
+        "delete from account_grant where $1::uuid is not null",
+        &[&root],
+    )
+    .await;
+    x.run(
+        "insert into mandate_line (mandate_id, cap, scope, limits, granted_by, via, used_count) \
+         select m.id, 'merge', 'repo:o/r', '{\"uses\": 1}', $2::uuid, 'button', 1 from mandate m where m.root_message_id = $1::uuid",
+        &[&head, &x.a.0.id],
+    )
+    .await;
+    let line: String = sqlx::query_scalar("select id::text from mandate_line")
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("no_line"));
+    let (closed, seen) = x.judged_after(&x.bot, &l, Some(&line)).await;
+    assert_eq!((closed, seen.line_named), (None, Some(false)));
+
+    x.run(
+        "update wake set auth_work_id = null, origin = 'unrecorded' where message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("unrecorded"));
+    x.run(
+        "update wake set origin = 'human_post' where message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    x.run("delete from auth_work where id = $1::uuid", &[&root])
+        .await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("broken"));
+}
+
+/// 일이 빈 턴은 까닭을 이름으로 남긴다. 나중 일이 취소돼 막힌 앞선 감시도 가른다.
+#[tokio::test]
+async fn blank_and_blocked_turns_are_told_apart() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, _, l) = x.started(&x.a, None).await;
+    // A 의 일로 세운 카드에 B 가 답했다.
+    let card = x.ask(&head, &head).await;
+    // 글로 불린 에이전트가 세운 카드에 A 가 답했다.
+    let called = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "none")
+        .await;
+    let l2 = x.lease_of(&second, &called).await;
+    let args = json!({ "channelId": x.ch, "threadRootId": head, "body": "which?",
+        "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }] });
+    let out = answer_plain(
+        &x.pool,
+        Some(&x.st),
+        &second,
+        &args,
+        Some(&called),
+        None,
+        true,
+    )
+    .await
+    .expect("card not posted");
+    let theirs = x.last_post(&second, &head, &out).await;
+    x.end(&l2).await;
+    x.end(&l).await;
+    x.answer(&card, &x.b.0.id).await;
+    let l = x.lease(&card).await;
+    let (closed, seen) = x.judged(&x.bot, &l).await;
+    assert_eq!(
+        (closed, seen.blank.as_deref()),
+        (Some("no_work"), Some("card_other_person"))
+    );
+    x.end(&l).await;
+    x.answer(&theirs, &x.a.0.id).await;
+    let l2 = x.lease_of(&second, &theirs).await;
+    let (_, seen) = x.judged(&second, &l2).await;
+    assert_eq!(seen.blank.as_deref(), Some("card_by_called"));
+    x.end(&l2).await;
+
+    // 같은 갈래의 두 턴이 한 감시를 걸었고, 나중 턴의 일이 취소됐다.
+    let (first, _, l) = x.started(&x.a, Some(&head)).await;
+    let w = x.watch(&x.bot, 60, &head, Some(&l)).await;
+    x.end(&l).await;
+    let (later, work, l) = x.started(&x.a, Some(&head)).await;
+    assert_ne!(first, later);
+    assert_eq!(x.watch(&x.bot, 60, &head, Some(&l)).await, w);
+    assert_eq!(x.stop(&x.bot, &head, &later).await, None);
+    x.end(&l).await;
+    x.merged(&x.bot, &w).await;
+    let line = x.woken_by(&x.bot, "pr_watch").await;
+    let l = x.lease(&line).await;
+    let (closed, seen) = x.judged(&x.bot, &l).await;
+    assert_eq!((closed, seen.work), (Some("canceled"), Some(work)));
+    assert_eq!(seen.older_watch, Some(true));
+}
+
+/// 멈춤의 감사 줄마다 취소·까닭이 있는지 — 되풀이와 터미널은 따로 세고, 아무것도 없는 멘션 턴만 `missing` 이다.
+#[tokio::test]
+async fn stops_are_matched_with_what_was_written() {
+    let Some(x) = world().await else { return };
+    let (head, _, l) = x.started(&x.a, None).await;
+    let stopped = async |sid: &str, mode: &str, cause: &str, via: &str| {
+        let mut d = json!({ "sessionId": sid, "threadRootId": head, "causeMessageId": cause, "mode": mode });
+        if !via.is_empty() {
+            d["via"] = json!(via);
+        }
+        x.run(
+            "insert into audit_log (action, target, detail) values ('agent.turn.canceled', $1, $2::jsonb)",
+            &[&x.bot.id, &d.to_string()],
+        )
+        .await;
+    };
+    stopped("s1", "mention", &head, "").await;
+    assert_eq!(x.stops().await, [("missing".to_owned(), 1)]);
+    assert_eq!(x.stop(&x.bot, &head, &head).await, None);
+    x.end(&l).await;
+    stopped("s1", "mention", &head, "").await;
+    stopped("s2", "terminal", "", "").await;
+    stopped("s3", "mention", &head, "delegator").await;
+    // 일을 모르는 턴 — 까닭이 측정에 남은 것과, 둘 다 없는 것.
+    let lost = "00000000-0000-4000-8000-000000000001";
+    stopped("s4", "mention", lost, "requester").await;
+    harkroom_server::core::measure::record_with(
+        &x.pool,
+        wake_origin::unmarked_event(
+            &x.bot.id,
+            &x.ch,
+            &head,
+            lost,
+            StopVia::Person,
+            Unmarked::NoLease,
+        ),
+    )
+    .await;
+    stopped("s5", "mention", "00000000-0000-4000-8000-000000000002", "").await;
+    let want = [
+        ("by_delegation", 1),
+        ("marked", 1),
+        ("missing", 1),
+        ("repeat", 1),
+        ("terminal", 1),
+        ("unmarked:no_lease", 1),
+    ];
+    assert_eq!(x.stops().await, want.map(|(b, n)| (b.to_owned(), n)));
+}
+
+/// 되풀이는 사람의 멈춤끼리만 센다.
+#[tokio::test]
+async fn repeats_are_counted_among_a_persons_own_stops() {
+    let Some(x) = world().await else { return };
+    let (head, _, _) = x.started(&x.a, None).await;
+    for (via, want) in [
+        ("cancel_down", vec![("by_delegation", 1)]),
+        ("requester", vec![("by_delegation", 1), ("missing", 1)]),
+        (
+            "requester",
+            vec![("by_delegation", 1), ("missing", 1), ("repeat", 1)],
+        ),
+    ] {
+        let d = json!({ "sessionId": "s1", "threadRootId": head, "causeMessageId": head, "mode": "mention", "via": via });
+        x.run(
+            "insert into audit_log (action, target, detail) values ('agent.turn.canceled', $1, $2::jsonb)",
+            &[&x.bot.id, &d.to_string()],
+        )
+        .await;
+        let want: Vec<_> = want.into_iter().map(|(b, n)| (b.to_owned(), n)).collect();
+        assert_eq!(x.stops().await, want, "{via}");
+    }
+}
+
+/// 까닭을 먼저 보고, 취소는 멈춘 때에 가까운 것만 친다.
+#[tokio::test]
+async fn a_mark_counts_only_near_the_stop() {
+    let Some(x) = world().await else { return };
+    let (head, root, _) = x.started(&x.a, None).await;
+    let d = json!({ "sessionId": "s1", "threadRootId": head, "causeMessageId": head, "mode": "mention" });
+    x.run(
+        "insert into audit_log (action, target, detail) values ('agent.turn.canceled', $1, $2::jsonb)",
+        &[&x.bot.id, &d.to_string()],
+    )
+    .await;
+    let cancel_after = async |gap: &str| {
+        x.run(
+            "update auth_work set canceled_at = now() + $2::interval, canceled_by_account_id = requester_account_id, \
+                    canceled_via = 'goal_close' where id = $1::uuid",
+            &[&root, gap],
+        )
+        .await;
+    };
+    cancel_after("1 minute").await;
+    assert_eq!(x.stops().await, [("marked".to_owned(), 1)]);
+    cancel_after("11 minutes").await;
+    assert_eq!(x.stops().await, [("missing".to_owned(), 1)]);
+    cancel_after("1 minute").await;
+    for (via, want) in [
+        (StopVia::Delegator, "marked"),
+        (StopVia::Person, "unmarked:split"),
+    ] {
+        harkroom_server::core::measure::record_with(
+            &x.pool,
+            wake_origin::unmarked_event(&x.bot.id, &x.ch, &head, &head, via, Unmarked::Split),
+        )
+        .await;
+        assert_eq!(x.stops().await, [(want.to_owned(), 1)]);
     }
 }

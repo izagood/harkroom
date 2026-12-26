@@ -32,6 +32,13 @@ describe('상태 칩', () => {
     expect(chip({ stopped: true, running: 1 })).toBe('working');
     expect(chip({ stopped: true, waiting: 1 })).toBe('waiting');
   });
+  it('연결이 끊기면 「멈춤」도 「끝남」처럼 「상태 확인 안 됨」이다', () => {
+    const cut = (state: 'done' | 'stopped', unsure: boolean) =>
+      headChip({ progress: null, state, unsure, unfetched: false, planBlocked: 0, noReplies: false });
+    expect(cut('stopped', true)).toBe('unknown');
+    expect(cut('done', true)).toBe('unknown');
+    expect(cut('stopped', false)).toBe('stopped');
+  });
   it('답글이 없으면 「끝남」을 말하지 않는다 — 도는 일·기다림은 그대로 말한다', () => {
     expect(chip({}, { noReplies: true })).toBeNull();
     expect(chip({ running: 1 }, { noReplies: true })).toBe('working');

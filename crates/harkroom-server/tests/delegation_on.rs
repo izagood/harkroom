@@ -22,8 +22,8 @@ async fn exec(pool: &PgPool, sql: &'static str, binds: &[&str]) {
     q.execute(pool).await.unwrap();
 }
 
-const WAKE: &str = "insert into wake(account_id, message_id, reason, wire_id, state, delegation_id) \
-     values ($1::uuid, $2::uuid, 'delegation', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', \
+const WAKE: &str = "insert into wake(origin, account_id, message_id, reason, wire_id, state, delegation_id) \
+     values ('delegation', $1::uuid, $2::uuid, 'delegation', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', \
              nullif($3, '')::uuid)";
 const MARKED: &str = "select coalesce(string_agg(delegation_id::text, ',' order by delegation_id::text), '') \
        from team_delegation_item where update_pending_message_id = $1::uuid";

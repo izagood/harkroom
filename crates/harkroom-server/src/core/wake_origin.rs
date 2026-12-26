@@ -24,8 +24,8 @@
 //! - 계획 자동 진행([`plan_auto`]): 켠 글이 관리 에이전트에게 세운 뿌리 일. 지금 켜져 있을 때만이다.
 //! - 스위치 시험: 시험을 연 턴의 일을 시험 행에 적어 두고 결과 알림이 잇는다. 자동화는 사람의 일에 잇지 않는다(늘 빈다).
 //! - 취소된 일의 감시·예약은 끊지 않고 그 일을 적은 채 깨운다 — 권한 판정이 그 자리에서 막는다. 취소는 일의 원본에서 읽는다
-//!   ([`canceled`]): 사람이 턴을 멈추거나([`cancel_turn`]) 멈춤 카드로 목적을 닫으면([`cancel_goal`]) 그 일에 적고(285), 위임의 취소는
-//!   그 의무의 결말에 있다. 감시 행은 건드리지 않는다 — 같은 감시를 건 다른 사람의 소식까지 끊긴다.
+//!   ([`canceled`]): 사람이나 일을 넘긴 에이전트가 턴을 멈추거나([`cancel_turn`]) 사람이 멈춤 카드로 목적을 닫으면([`cancel_goal`]) 그 일에 적고(285), 위임의 취소는
+//!   그 의무의 결말에 있다 — 담당의 글 없이 끝난 위임도 취소다. 담당 에이전트를 끄면 다시 켤 때까지 생긴 일이 취소로 읽힌다(287 — 일마다 적지 않고 시각으로 가른다). 감시 행은 건드리지 않는다 — 같은 감시를 건 다른 사람의 소식까지 끊긴다.
 //! - [`Stamp`] 의 칸은 이 모듈만 채운다 — 다른 파일은 여기의 함수로만 일을 얻는다. 일 칸을 쓰는 문장의 자리는
 //!   `tests/wake_origin_paths.rs` 가 센다.
 //! - 남은 위험: 도는 턴에 끼어든 다른 사람의 글은 그 턴의 일을 바꾸지 않는다. 그 글이 낳은 깨움은 따로 제 뿌리를 갖지만, 이미 도는 턴이
@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 macro_rules! origins {
     ($($(#[$doc:meta])* $name:ident = $text:literal),+ $(,)?) => {
-        /// 깨움을 낳은 길. 「안 적힘」(`unrecorded`)은 옛 서버·옛 행만 갖는 DB 기본값이라 여기에 없다.
+        /// 깨움을 낳은 길. 「안 적힘」(`unrecorded`)은 옛 행만 갖는 값이라 여기에 없다(DB 기본값은 284 가 걷었다).
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum WakeOrigin { $($(#[$doc])* $name),+ }
         impl WakeOrigin {
@@ -263,6 +263,9 @@ pub const MARK_WORK_PRIVILEGES: &[(&str, &str)] = &[
     ("auth_work.canceled_via", "UPDATE"),
     ("secret_turn_lease.channel_id", "SELECT"),
     ("team_delegation_item", "SELECT"),
+    // 담당이 꺼져 있던 때(287)를 읽는다.
+    ("account.disabled_at", "SELECT"),
+    ("account.last_off_at", "SELECT"),
 ];
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -497,18 +500,34 @@ pub const CANCEL_WORK_SQL: &str = "update auth_work k \
         set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = $3::text \
       where k.id = $1::uuid and k.canceled_at is null";
 
-/// 일 `$1` 이 취소됐나 — 자기·조상·뿌리 가운데 하나라도 사람이 멈췄거나 그 일을 낳은 위임이 취소로 끝났으면 `true`. 뿌리까지 다 읽고
-/// 하나도 없을 때만 `false`, 일이 없거나 사슬·위임이 끊겨 모르면 null 이다.
+/// 일 `$1` 이 취소됐나 — 자기·조상·뿌리를 하나씩 보고, **하나라도 취소면** `true`, 그다음 하나라도 모르면 null, 뿌리까지 모두 확인됐을 때만
+/// `false` 다. 일이 없으면 null 이다.
+///
+/// 취소: 멈춘 일 · 담당이 지금 꺼져 있거나 마지막으로 꺼져 있던 때(287)까지 생긴 일 · 위임이 `canceled`·`timeout` 으로 끝났거나 담당의 글
+/// (`closed_by_message_id`) 없이 끝난 일. 살아 있음: 열린 위임과, 담당의 글로 끝난 `reported`·`done`·`failed`·`closed`. 모름: 담당 계정이나
+/// 위임 줄이 없거나 모르는 결말이다.
 pub const CANCELED_SQL: &str = "with recursive up as (\
-       select k.id, k.parent_id, k.delegation_id, k.assignee_account_id, k.canceled_at from auth_work k where k.id = $1::uuid \
+       select k.id, k.parent_id, k.delegation_id, k.assignee_account_id, k.canceled_at, k.created_at \
+         from auth_work k where k.id = $1::uuid \
        union \
-       select p.id, p.parent_id, p.delegation_id, p.assignee_account_id, p.canceled_at \
-         from up join auth_work p on p.id = up.parent_id) \
-     select case when bool_or(up.canceled_at is not null or coalesce(i.outcome = 'canceled', false)) then 'true' \
-                 when bool_or(up.parent_id is null) \
-                  and bool_and(up.delegation_id is null or i.delegation_id is not null) then 'false' end \
-       from up left join team_delegation_item i \
-         on i.delegation_id = up.delegation_id and i.delegate_account_id = up.assignee_account_id";
+       select p.id, p.parent_id, p.delegation_id, p.assignee_account_id, p.canceled_at, p.created_at \
+         from up join auth_work p on p.id = up.parent_id), \
+     seen as (\
+       select up.parent_id is null as top, \
+              up.canceled_at is not null as stopped, \
+              case when a.id is null then null \
+                   else a.disabled_at is not null or coalesce(up.created_at <= a.last_off_at, false) end as off, \
+              case when up.delegation_id is null then false \
+                   when i.delegation_id is null then null \
+                   when i.outcome is null then false \
+                   when i.outcome in ('canceled', 'timeout') then true \
+                   when i.outcome in ('reported', 'done', 'failed', 'closed') then i.closed_by_message_id is null end as ended \
+         from up left join account a on a.id = up.assignee_account_id \
+         left join team_delegation_item i \
+           on i.delegation_id = up.delegation_id and i.delegate_account_id = up.assignee_account_id) \
+     select case when bool_or(stopped or off or ended) then 'true' \
+                 when bool_or(top) and bool_and(off is not null and ended is not null) then 'false' end \
+       from seen";
 
 /// 저장점 안에서 일 하나를 읽는다. 꺼져 있거나 실패하면 `None`(실패는 로그 한 줄).
 async fn read(
@@ -982,7 +1001,25 @@ async fn cancel(conn: &mut PgConnection, work: &str, by: &str, via: &str) -> Opt
     write(conn, "cancel", CANCEL_WORK_SQL, &[work, by, via]).await
 }
 
-/// 사람이 멈춘 턴의 일에 취소를 적지 못한 까닭 — 측정 [`KIND_CANCEL_UNMARKED`] 의 `detail.branch`.
+/// 누가 도는 턴을 멈췄나 — `auth_work.canceled_via` 의 값이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopVia {
+    /// 사람의 [그만두기].
+    Person,
+    /// 일을 넘긴 에이전트의 `turn.cancel`(287).
+    Delegator,
+}
+
+impl StopVia {
+    pub const fn code(self) -> &'static str {
+        match self {
+            StopVia::Person => "turn_stop",
+            StopVia::Delegator => "delegator_stop",
+        }
+    }
+}
+
+/// 멈춘 턴의 일에 취소를 적지 못한 까닭 — 측정 [`KIND_CANCEL_UNMARKED`] 의 `detail.branch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unmarked {
     /// 일 잇기가 꺼져 있다([`ready`]).
@@ -1018,7 +1055,8 @@ impl Unmarked {
     }
 }
 
-/// 사람이 멘션 턴을 멈췄는데 그 일에 취소를 적지 못한 한 건 — `ref_id` 는 원인 글, `detail.branch` 는 [`Unmarked`] 의 코드.
+/// 멘션 턴을 멈췄는데 그 일에 취소를 적지 못한 한 건 — `ref_id` 는 원인 글, `detail.branch` 는 [`Unmarked`], `detail.via` 는 [`StopVia`] 의
+/// 코드.
 pub const KIND_CANCEL_UNMARKED: &str = "auth_work.cancel_unmarked";
 
 /// 못 적은 한 건의 측정 줄(순수). 깨진 id 는 비운다 — 줄은 남아야 한다.
@@ -1027,6 +1065,7 @@ pub fn unmarked_event(
     channel: &str,
     thread: &str,
     cause: &str,
+    via: StopVia,
     why: Unmarked,
 ) -> super::measure::Event {
     let id = |v: &str| super::msg_read::is_uuid(v).then(|| v.to_owned());
@@ -1037,11 +1076,11 @@ pub fn unmarked_event(
         thread_root_id: id(thread),
         ref_id: id(cause),
         value: Some(1),
-        detail: Some(serde_json::json!({ "branch": why.code() })),
+        detail: Some(serde_json::json!({ "branch": why.code(), "via": via.code() })),
     }
 }
 
-/// 사람 `by` 가 멈춘 턴의 일을 취소로 적는다([`STOPPED_TURN_SQL`]). 멈춤 신호가 나간 뒤 부른다. `cause` 는 멈춘 세션의 원인 글이다 —
+/// `by` 가 `via` 의 길로 멈춘 턴의 일을 취소로 적는다([`STOPPED_TURN_SQL`]). 멈춤 신호가 나간 뒤 부른다. `cause` 는 멈춘 세션의 원인 글이다 —
 /// 없거나 임대와 맞지 않으면, 또 그 에이전트가 그 일의 담당이 아니면 아무 일도 취소하지 않는다. 던지지 않는다. 적지 못했으면
 /// 까닭을 로그와 측정([`KIND_CANCEL_UNMARKED`])에 남기고 돌려준다. 이미 취소된 일은 적힌 것이다.
 pub async fn cancel_turn(
@@ -1051,12 +1090,13 @@ pub async fn cancel_turn(
     thread: &str,
     cause: &str,
     by: &str,
+    via: StopVia,
 ) -> Option<Unmarked> {
-    let why = mark_turn(pool, agent, channel, thread, cause, by)
+    let why = mark_turn(pool, agent, channel, thread, cause, by, via)
         .await
         .err()?;
     eprintln!("wake origin: stopped turn not marked ({})", why.code());
-    super::measure::record(unmarked_event(agent, channel, thread, cause, why));
+    super::measure::record(unmarked_event(agent, channel, thread, cause, via, why));
     Some(why)
 }
 
@@ -1067,6 +1107,7 @@ async fn mark_turn(
     thread: &str,
     cause: &str,
     by: &str,
+    via: StopVia,
 ) -> Result<(), Unmarked> {
     use super::msg_read::is_uuid;
     if !ready() {
@@ -1099,7 +1140,7 @@ async fn mark_turn(
     if own.is_empty() {
         return Err(Unmarked::NotOwner);
     }
-    cancel(&mut conn, work, by, "turn_stop")
+    cancel(&mut conn, work, by, via.code())
         .await
         .map(|_| ())
         .ok_or(Unmarked::Db)

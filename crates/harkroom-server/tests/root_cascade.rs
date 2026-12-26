@@ -32,8 +32,8 @@ const ITEM: &str = "insert into team_delegation_item(delegation_id, delegate_acc
      values ($1::uuid, $2::uuid, nullif($3, ''), case when $3 = '' then null else now() end)";
 const CHILD: &str = "insert into work(channel_id, thread_root_id, parent_id, root_id, assignee_account_id, delegation_id) \
      values ($1::uuid, $2::uuid, $3::uuid, $3::uuid, $4::uuid, $5::uuid) returning id::text";
-const WAKE: &str = "insert into wake(account_id, message_id, reason, wire_id, state, closed_at) \
-     values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), \
+const WAKE: &str = "insert into wake(origin, account_id, message_id, reason, wire_id, state, closed_at) \
+     values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), \
              case when $3 = 'read' then 'done' else 'pending' end, case when $3 = 'read' then now() else null end)";
 const LEASE: &str = "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at) \
      values (md5(random()::text), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour') returning id::text";

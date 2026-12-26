@@ -46,3 +46,5 @@ export const SpinnerGlyph = ({ size = 14 }: Props) => (
     <Glyph size={size} width={2.5}><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5" /></Glyph>
   </span>
 );
+/** 돋보기 — 찾기. */
+export const SearchGlyph = ({ size = 14, width = 2 }: Props) => <Glyph size={size} width={width}><circle cx="11" cy="11" r="6" /><path d="M15.5 15.5 20 20" /></Glyph>;

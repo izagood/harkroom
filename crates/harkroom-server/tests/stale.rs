@@ -27,8 +27,8 @@ async fn request(admin: &PgPool, ch: &str, human: &str, to: &str, age: &str) -> 
     let m: String = sqlx::query_scalar("insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'hi', 'user', '{}') returning id::text")
         .bind(ch).bind(human).fetch_one(admin).await.unwrap();
     // 에이전트 깨움은 깨움 행에만 있다(E3-5) — 번호는 inbox PK 수열에서 뽑는다(단독 쓰기와 같다).
-    sqlx::query("insert into wake(account_id, message_id, reason, wire_id, state, created_at) \
-                 values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - $3::interval)")
+    sqlx::query("insert into wake(origin, account_id, message_id, reason, wire_id, state, created_at) \
+                 values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - $3::interval)")
         .bind(to).bind(&m).bind(age).execute(admin).await.unwrap();
     m
 }

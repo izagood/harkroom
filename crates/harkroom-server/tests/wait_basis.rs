@@ -353,8 +353,8 @@ async fn waiting_needs_something_to_wait_on() {
     // ⑨ 내 열린 작업으로 라우팅됐는데 아직 안 읽힌 글 — 턴이 곧 뜬다. 선언하는 턴을 부른 글은 뺀다. 읽히면 근거가 사라진다.
     const ROUTED: &str = "insert into work_event(work_id, kind, payload) \
          values ($1::uuid, 'message.routed', jsonb_build_object('messageId', $2::text))";
-    const WAKE: &str = "insert into wake(account_id, message_id, reason, wire_id, state) \
-         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')";
+    const WAKE: &str = "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+         values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')";
     for m in [&cause_a, &cause_b] {
         run(&admin, ROUTED, &[&mine, m]).await;
     }

@@ -180,7 +180,7 @@ pub async fn challenge(
     }
 }
 
-/// `GET /operators/self/device-key` — 지금 등록된 키(없으면 null).
+/// `GET /operators/self/device-key` — 지금 등록된 키(없으면 null)와, 받아 줄 기기에게만 서버의 직접 연결 정보(`direct`).
 pub async fn show(
     State(core): State<Arc<OperatorCore>>,
     RequireOperator(op, auth): RequireOperator,
@@ -188,14 +188,23 @@ pub async fn show(
     if let Err(r) = operator_only(&auth) {
         return r;
     }
-    let key: Result<Option<String>, _> = sqlx::query_scalar(
-        "select public_key from operator_device_key where operator_id = $1::uuid",
-    )
+    let key: Result<Option<(String, bool)>, _> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "select public_key, public_key in (select public_key from ({ALLOWED_SQL}) ok) \
+         from operator_device_key where operator_id = $1::uuid"
+    )))
     .bind(&op.id)
     .fetch_optional(&core.write)
     .await;
     match key {
-        Ok(k) => json_text(json!({ "publicKey": k }).to_string()),
+        Ok(k) => {
+            let direct = k
+                .as_ref()
+                .filter(|(_, allowed)| *allowed)
+                .and(crate::direct::process_info())
+                .map(|i| json!({ "serverPublicKey": i.public_key, "relayUrl": i.relay_url }));
+            let key = k.map(|(key, _)| key);
+            json_text(json!({ "publicKey": key, "direct": direct }).to_string())
+        }
         Err(e) => db_error(e),
     }
 }
