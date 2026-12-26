@@ -16,6 +16,7 @@ import { faceState, isFaceGreyed, type FaceState } from '../lib/faceState';
 import { anyPresenceView, PRESENCE_LABEL } from '../lib/presenceView';
 import { useLocale, useT } from '../i18n/useT';
 import type { Locale } from '../i18n';
+import { DmAvatar } from './DmAvatar';
 import { Identity, StatusMark } from './Identity';
 import { runnerReason, runnerStatusLabel } from './RunnerStatus';
 import { ActionButton } from './ui/ActionButton';
@@ -151,9 +152,13 @@ function DmPicker({ onPicked, onCancel }: { onPicked: () => void; onCancel: () =
           onClick={() => void start(a)}
         >
           <span aria-hidden="true" className="shrink-0"><Identity account={a} className="h-6 w-6" variant="avatar" /></span>
-          <span className="min-w-0 truncate font-semibold text-fg">{a.handle}</span>
-          <Tag>{a.kind === 'agent' ? t('sidebar.dm.tagAgent') : t('sidebar.dm.tagPerson')}</Tag>
-          {opening === a.id && <span role="status" className="ml-auto shrink-0 text-meta text-fg-muted">{t('sidebar.dm.opening')}</span>}
+          <span className="flex min-w-0 flex-1 flex-col items-start">
+            <span title={a.handle} className="max-w-full truncate font-semibold text-fg">{a.handle}</span>
+            {/* 여는 동안에는 꼬리표 자리가 「여는 중」이다 — 옆에 더하면 좁은 목록에서 이름이 사라진다. */}
+            {opening === a.id
+              ? <span role="status" className="text-meta text-fg-muted">{t('sidebar.dm.opening')}</span>
+              : <Tag>{a.kind === 'agent' ? t('sidebar.dm.tagAgent') : t('sidebar.dm.tagPerson')}</Tag>}
+          </span>
         </button>
       ))}
       {shown.length === 0 && <p role="status" className="px-1.5 py-2 text-sub text-fg-muted">{t('sidebar.dm.pickNone')}</p>}
@@ -255,13 +260,11 @@ function DmRow({ entry, onOpenClaudeReauth }: { entry: DmEntry; onOpenClaudeReau
         >
           {/* 이름은 바로 옆에 글자로 서 있다 — 아바타의 접근 이름까지 읽으면 두 번이다(#365). */}
           <span aria-hidden="true" className={isFaceGreyed(face) ? 'block grayscale brightness-[1.7] contrast-[0.55] opacity-90' : 'block'}>
-            {peers.length > 1
-              ? <span className="grid h-6 w-6 place-items-center rounded-avatar bg-fg-subtle text-meta font-semibold text-fg-on-strong">{peers.length}</span>
-              : <Identity account={self ? me ?? undefined : peer} className="h-6 w-6" variant="avatar" />}
+            <DmAvatar peers={peers} accounts={accounts} me={me} />
           </span>
           {stateLabel && <span className="sr-only">{stateLabel}</span>}
         </span>
-        <span className="flex min-w-0 flex-1 flex-col">
+        <span className="@container flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-center gap-1">
             {/* 사람이 고른 상태(자리 비움 등)는 접속 여부와 다른 사실이라 따로 남는다(#186). */}
             <StatusMark account={peer} />
@@ -275,7 +278,9 @@ function DmRow({ entry, onOpenClaudeReauth }: { entry: DmEntry; onOpenClaudeReau
               <span data-testid={`dm-preview-${id}`} className={`min-w-0 flex-1 truncate text-sub ${unread ? 'text-fg' : 'text-fg-muted'}`}>{preview}</span>
               {popped && (
                 <span data-testid={`channel-popped-${id}`} className="shrink-0 whitespace-nowrap text-meta text-fg-muted" title={t('window.inWindow')}>
-                  <span aria-hidden="true">⧉ </span>{t('sidebar.dm.popped')}
+                  <span aria-hidden="true">⧉</span>
+                  {/* 좁으면 표만 남긴다 — 글자까지 두면 안 읽은 수가 칸 밖으로 밀린다. 뜻은 `title` 과 낭독기 글이 말한다. */}
+                  <span className="@max-[240px]:sr-only"> {t('sidebar.dm.popped')}</span>
                 </span>
               )}
               {unread > 0 && (
