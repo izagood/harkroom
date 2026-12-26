@@ -268,7 +268,7 @@ pub fn merge_section(merge: &MergeOpts<'_>) -> Vec<String> {
         &mut out,
         &[
             "그 저장소의 작업 폴더에서 머지처럼 **명령 하나로만** 부른다(`;`·`&&`·파이프 금지). `main`·`master`·기본 브랜치와 force push 는 거절된다.",
-            "거절되면 `error.code` 를 본다 — `unsafe_repo_config` 면 저장소 설정은 고치지 말고, 일반 복제(`--filter`·`--sparse` 없이)를 새로 받아 커밋을 옮긴 뒤 거기서 같은 명령으로 다시 올린다(묻지 않아도 된다). 새 복제에서도 같은 코드면 `error.keys` 를 적어 사람에게 넘긴다. `fetch_origin_first` 면 `git fetch origin` 뒤 같은 명령을 다시 부른다. 그 밖의 코드(`rejected_non_fast_forward`·`protected_branch`·`no_gh_user` 등)는 원인을 고치거나 그 코드를 적어 사람에게 넘긴다 — 다른 꼴의 `git push` 로 돌아가지 않는다.",
+            "거절되면 `error.code` 를 본다 — `unsafe_repo_config` 면 저장소 설정은 고치지 말고, 일반 복제(`--filter`·`--sparse` 없이)를 새로 받아 거기서 `git fetch <옛 폴더> <브랜치>:<브랜치>` 로 커밋을 그대로 가져온 뒤(cherry-pick·am 으로 다시 만들지 않는다) 같은 명령으로 다시 올린다(묻지 않아도 된다). 옮겼으면 `error.keys` 를 보고에 적는다. 새 복제에서도 같은 코드면 `error.keys` 를 적어 사람에게 넘긴다. `fetch_origin_first` 면 `git fetch origin` 뒤 같은 명령을 다시 부른다. 그 밖의 코드(`rejected_non_fast_forward`·`protected_branch`·`no_gh_user` 등)는 원인을 고치거나 그 코드를 적어 사람에게 넘긴다 — 다른 꼴의 `git push` 로 돌아가지 않는다.",
             "",
         ],
     );

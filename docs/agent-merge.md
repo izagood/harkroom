@@ -253,7 +253,7 @@ GitHub 의 `mergeStateStatus: UNSTABLE` 은 「초록이 아닌 체크가 있지
 - **저장소 범위 = 머지 줄(`merge.byScope`)** — 자격은 `git.credential`(머지와 같은 줄·같은 gh 계정)에서만 받는다. 줄이 없으면 `no_gh_user`.
 - **자격은 래퍼가 쥔다** — 토큰은 자식 git 의 env 로만 넘긴다. 앞서 쌓인 자격 도우미는 비운다.
 - **저장소 설정·훅 격리** — 작업 폴더의 저장소 설정은 허용 목록 안의 키만 받는다(밖이면 `unsafe_repo_config`, 걸린 키는 `error.keys`).
-  이때 저장소 설정은 고치지 않는다 — 일반 복제를 새로 받아 커밋을 옮긴 뒤 거기서 다시 올린다.
+  이때 저장소 설정은 고치지 않는다 — 일반 복제를 새로 받아 커밋을 그대로(`git fetch` 로) 가져온 뒤 거기서 다시 올린다.
 - **부분·sparse 복제에서도 올린다** — 빠진 객체를 스스로 더 받지 않고 접속은 https 만 쓴다. 복제한 뒤 원격이 앞서가 필요한 객체가
   모자라면 `fetch_origin_first` — `git fetch origin` 뒤 같은 명령을 다시 부른다.
 - origin 주소는 엄격하게 읽는다. 그 저장소가 아니면 `origin_mismatch`, 로컬 브랜치가 없으면 `no_local_branch`.

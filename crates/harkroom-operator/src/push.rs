@@ -266,7 +266,7 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
         let mut m = serde_json::Map::new();
         m.insert(
             "error".into(),
-            json!({"code": "unsafe_repo_config", "message": "작업 폴더의 저장소 설정에 허용 목록 밖의 키가 있다 — 저장소 설정은 고치지 말고, 일반 복제를 새로 받아 커밋을 옮긴 뒤 거기서 다시 올린다", "keys": bad}),
+            json!({"code": "unsafe_repo_config", "message": "작업 폴더의 저장소 설정에 허용 목록 밖의 키가 있다 — 저장소 설정은 고치지 말고, 일반 복제를 새로 받아 커밋을 그대로(git fetch 로) 가져온 뒤 거기서 다시 올린다", "keys": bad}),
         );
         return out(false, 1, m);
     }
