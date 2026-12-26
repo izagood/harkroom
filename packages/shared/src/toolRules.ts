@@ -176,6 +176,9 @@ function gitGlobalOptKnown(w: string): boolean {
   return eq > 0 && w.startsWith('--') && GIT_VALUE_OPTS.has(w.slice(0, eq));
 }
 
+/** 정확 규칙으로만 받는 git 하위 명령. */
+const GIT_EXACT_ONLY = new Set(['subtree', 'submodule', 'bisect', 'for-each-repo', 'filter-branch', 'lfs', 'svn']);
+
 /** git 하위 명령의 자리(없으면 -1). */
 function gitSubcommandAt(words: readonly string[]): number {
   for (let i = 1; i < words.length; i++) {
@@ -188,7 +191,7 @@ function gitSubcommandAt(words: readonly string[]): number {
 
 /**
  * git 규칙의 꼴. push 판정은 `checkGitPush` 한 곳에 두고, 여기서는 그 앞을 맞춘다:
- * - 접두 규칙은 하위 명령 자리를 고정해야 받고, 그 앞에는 아는 전역 옵션만 둘 수 있다. `subtree` 접두는 받지 않는다.
+ * - 접두 규칙은 하위 명령 자리를 고정해야 받고, 그 앞에는 아는 전역 옵션만 둘 수 있다. `GIT_EXACT_ONLY` 의 접두는 받지 않는다.
  * - 하위 명령이 `push` 면 그 자리부터 `checkGitPush` 에 넘긴다. 하위 명령 뒤의 `push` 낱말은 받지 않는다.
  * - 원격에 직접 쓰는 저수준 명령과 별칭 설정은 받지 않는다.
  */
@@ -204,7 +207,7 @@ function checkGit(words: readonly string[], prefix: boolean): ToolRuleRefusal | 
     for (let i = 1; i < at; i++) {
       if (words[i]!.startsWith('-') && !gitGlobalOptKnown(words[i]!)) return 'too_broad';
     }
-    if (lower[at] === 'subtree') return 'merge_bypass';
+    if (GIT_EXACT_ONLY.has(lower[at]!)) return 'merge_bypass';
   }
   if (at < 0) return null;
   if (lower[at] === 'push') {
@@ -213,6 +216,13 @@ function checkGit(words: readonly string[], prefix: boolean): ToolRuleRefusal | 
     return checkGitPush(['git', 'push', ...words.slice(at + 1)], prefix);
   }
   return lower.indexOf('push', at + 1) >= 0 ? 'merge_bypass' : null;
+}
+
+/** `git rebase` 의 접두 규칙이거나 `--exec` 가 있는 정확 규칙. */
+function gitRebaseExec(words: readonly string[], prefix: boolean): boolean {
+  const at = gitSubcommandAt(words);
+  return at >= 0 && words[at]!.toLowerCase() === 'rebase'
+    && (prefix || words.slice(at + 1).some((w) => w.startsWith('-x') || w.startsWith('--ex')));
 }
 
 /** 경고(n5): 인자로 임의 명령을 돌릴 수 있는 도구 — 받되 카드에 띠를 단다. */
@@ -396,7 +406,7 @@ export function validateToolRule(input: string): ToolRuleVerdict {
   const unpinned = prefix && risky && (sub === null || nestedUnpinned);
   if (unpinned || nestedExec || (risky ? anyIn(EXEC_SUBCOMMANDS[head]) : hits(EXEC_SUBCOMMANDS, head, sub))) warnings.push('executes_in_workload');
   if (unpinned || nestedMutate || (head === 'gh' ? ghMutates(words, prefix) : risky ? anyIn(MUTATE_SUBCOMMANDS[head]) : hits(MUTATE_SUBCOMMANDS, head, sub))) warnings.push('mutates_remote');
-  if (runsArbitrary(head, sub, words)) warnings.push('runs_arbitrary');
+  if (runsArbitrary(head, sub, words) || (head === 'git' && gitRebaseExec(words, prefix))) warnings.push('runs_arbitrary');
   if (prefix && words.length < 3) warnings.push('short_prefix');
   if (head === 'gh') warnings.push('uses_github_account');
   const normalized = `Bash(${words.join(' ')}${prefix ? ':*' : ''})`;

@@ -226,10 +226,59 @@
    }
   },
   {
+   "input": "Bash(git show alias.ts)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git show alias.ts)",
+    "kind": "bash_exact",
+    "warnings": []
+   }
+  },
+  {
+   "input": "Bash(git diff --output=alias.txt)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git diff --output=alias.txt)",
+    "kind": "bash_exact",
+    "warnings": []
+   }
+  },
+  {
+   "input": "Bash(git --git-dir=x status:*)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git --git-dir=x status:*)",
+    "kind": "bash_prefix",
+    "warnings": []
+   }
+  },
+  {
    "input": "Bash(git -C repo push origin feature)",
    "want": {
     "ok": true,
     "rule": "Bash(git -C repo push origin feature)",
+    "kind": "bash_exact",
+    "warnings": [
+     "mutates_remote"
+    ]
+   }
+  },
+  {
+   "input": "Bash(git --no-pager push -u origin feat/x:feat/x)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git --no-pager push -u origin feat/x:feat/x)",
+    "kind": "bash_exact",
+    "warnings": [
+     "mutates_remote"
+    ]
+   }
+  },
+  {
+   "input": "Bash(git -C push push origin feat)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(git -C push push origin feat)",
     "kind": "bash_exact",
     "warnings": [
      "mutates_remote"
@@ -1792,6 +1841,300 @@
   },
   {
    "input": "Bash(noglob ls:*)",
+   "want": {
+    "ok": false,
+    "code": "interpreter"
+   }
+  },
+  {
+   "input": "Bash(git --no-pager push origin main)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git -P push origin main)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git --no-pager push:*)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git --no-pager push origin)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git --literal-pathspecs --no-pager push origin HEAD:main)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git Push origin main)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git send-pack origin feat)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git send-pack:*)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git http-push origin feat)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git -c alias.p=push p origin main)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git --config-env=alias.p=X p origin main)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git --config-env alias.p=X p origin main)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git config alias.p push)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git subtree:*)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git push origin feat:heads/main)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git push origin feat:heads/x)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git push origin feat:x/main)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git push origin +feat:remotes/origin/master)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git push -o x origin)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git push -o x origin feat)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git push --repo x origin)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git push --push-option x origin)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git push --receive-pack x origin feat)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git push --receive-pack=x origin feat)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git push --exec x origin feat)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git -C push push origin)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git --shallow-file push push origin)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git-push origin main)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git-send-pack origin feat)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(/usr/libexec/git-core/git-push origin main)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git-push:*)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git log --grep push)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git stash push)",
+   "want": {
+    "ok": false,
+    "code": "merge_bypass"
+   }
+  },
+  {
+   "input": "Bash(git --no-pager:*)",
+   "want": {
+    "ok": false,
+    "code": "too_broad"
+   }
+  },
+  {
+   "input": "Bash(git -P:*)",
+   "want": {
+    "ok": false,
+    "code": "too_broad"
+   }
+  },
+  {
+   "input": "Bash(git -c x=y:*)",
+   "want": {
+    "ok": false,
+    "code": "too_broad"
+   }
+  },
+  {
+   "input": "Bash(git --shallow-file x:*)",
+   "want": {
+    "ok": false,
+    "code": "too_broad"
+   }
+  },
+  {
+   "input": "Bash(git --exec-path=x log:*)",
+   "want": {
+    "ok": false,
+    "code": "too_broad"
+   }
+  },
+  {
+   "input": "Bash(git --unknown log:*)",
+   "want": {
+    "ok": false,
+    "code": "too_broad"
+   }
+  },
+  {
+   "input": "Bash(noglob git push origin feat)",
+   "want": {
+    "ok": false,
+    "code": "interpreter"
+   }
+  },
+  {
+   "input": "Bash(xcrun git push origin main)",
+   "want": {
+    "ok": false,
+    "code": "interpreter"
+   }
+  },
+  {
+   "input": "Bash(xcrun git:*)",
    "want": {
     "ok": false,
     "code": "interpreter"
