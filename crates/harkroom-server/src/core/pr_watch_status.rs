@@ -476,79 +476,90 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         } else {
             Vec::new()
         };
-        let body = queue_end.unwrap_or_else(|| watch_line.clone());
-        let mut meta = Map::new();
-        let mut pw = json!({
-            "watchId": id, "repo": repo, "number": number, "head": head, "until": until,
-            "state": end.unwrap_or("open"), "status": sum_json, "source": source,
-        });
-        if queued && dequeued {
-            pw["dequeued"] = json!(true);
-            if let Some(r) = &sum.removed {
-                pw["removedReason"] = json!(r);
+        // 감시를 건 사람별로 줄과 깨움을 가른다 — 한 줄에는 한 사람의 일만 실린다. 같은 사람이 여러 번 걸었어도 하나다.
+        let (stamps, lead_stamps) = {
+            let mut c = w.acquire().await?;
+            let stamps = super::wake_origin::watch_stamps(&mut c, &id, &account, &thread).await;
+            let mut lead_stamps = Vec::with_capacity(stamps.len());
+            for s in &stamps {
+                let mut row = Vec::with_capacity(leads.len());
+                for lead in &leads {
+                    row.push(
+                        super::wake_origin::watch_lead(&mut c, s, &account, lead, &thread).await,
+                    );
+                }
+                lead_stamps.push(row);
             }
-        }
-        meta.insert("prWatch".into(), pw);
-        let audience = super::audience::audience_for(w, &ch).await?.to_json();
-        let is_dm = channel_is_dm(w, &ch).await?;
-        let input = PostBody {
-            body,
-            attachment_ids: Vec::new(),
-            thread_root: Some(thread.clone()),
-            also_in_channel: false,
+            (stamps, lead_stamps)
         };
-        let origin = Origin {
-            ui: None,
-            meta,
-            system: true,
-            ..Origin::default()
-        };
-        let out = post_in_tx(
-            st, &ch, &account, true, &input, None, &audience, is_dm, &origin,
-        )
-        .await?;
-        let Outcome::Posted { row, .. } = out else {
-            continue;
-        };
-        let message: Value =
-            serde_json::from_str(&row).map_err(|e| sqlx::Error::Decode(e.into()))?;
-        if let Some(mid) = message.get("id").and_then(Value::as_str) {
-            // 한 트랜잭션 — inbox 줄과 깨움 행(스위치가 켜져 있을 때)이 같이 선다.
-            let mut tx = w.begin().await?;
-            // 시킨 사람 잇기 — 감시를 걸 때 구독에 적어 둔 값을 줄로 옮긴다(실패해도 깨움은 선다).
-            super::principal_shadow::stamp_watch_line(&mut tx, mid, &id, &account, &thread).await;
-            sqlx::query(WAKE_SQL)
-                .bind(&account)
-                .bind(mid)
-                .execute(&mut *tx)
-                .await?;
-            super::wake_write::along_one(
-                &mut tx,
-                mid,
-                &account,
-                &super::wake_origin::Stamp::unknown(super::wake_origin::WakeOrigin::PrWatch),
+        let body = queue_end.unwrap_or_else(|| watch_line.clone());
+        for (nth, stamp) in stamps.iter().enumerate() {
+            let mut meta = Map::new();
+            let mut pw = json!({
+                "watchId": id, "repo": repo, "number": number, "head": head, "until": until,
+                "state": end.unwrap_or("open"), "status": sum_json, "source": source,
+            });
+            if queued && dequeued {
+                pw["dequeued"] = json!(true);
+                if let Some(r) = &sum.removed {
+                    pw["removedReason"] = json!(r);
+                }
+            }
+            meta.insert("prWatch".into(), pw);
+            let audience = super::audience::audience_for(w, &ch).await?.to_json();
+            let is_dm = channel_is_dm(w, &ch).await?;
+            let input = PostBody {
+                body: body.clone(),
+                attachment_ids: Vec::new(),
+                thread_root: Some(thread.clone()),
+                also_in_channel: false,
+            };
+            let origin = Origin {
+                ui: None,
+                meta,
+                system: true,
+                ..Origin::default()
+            };
+            let out = post_in_tx(
+                st, &ch, &account, true, &input, None, &audience, is_dm, &origin,
             )
             .await?;
-            for lead in &leads {
-                if !super::msg_read::channel_visible(w, lead, &ch).await? {
-                    continue;
-                }
+            let Outcome::Posted { row, .. } = out else {
+                continue;
+            };
+            let message: Value =
+                serde_json::from_str(&row).map_err(|e| sqlx::Error::Decode(e.into()))?;
+            if let Some(mid) = message.get("id").and_then(Value::as_str) {
+                // 한 트랜잭션 — inbox 줄과 깨움 행(스위치가 켜져 있을 때)이 같이 선다.
+                let mut tx = w.begin().await?;
+                // 시킨 사람 잇기 — 감시를 걸 때 구독에 적어 둔 값을 줄로 옮긴다(실패해도 깨움은 선다).
+                super::principal_shadow::stamp_watch_line(&mut tx, mid, &id, &account, &thread)
+                    .await;
                 sqlx::query(WAKE_SQL)
-                    .bind(lead)
+                    .bind(&account)
                     .bind(mid)
                     .execute(&mut *tx)
                     .await?;
-                super::wake_write::along_one(
-                    &mut tx,
-                    mid,
-                    lead,
-                    &super::wake_origin::Stamp::unknown(
-                        super::wake_origin::WakeOrigin::PrWatchLead,
-                    ),
-                )
-                .await?;
+                super::wake_write::along_one(&mut tx, mid, &account, stamp).await?;
+                for (l, lead) in leads.iter().enumerate() {
+                    let lead_stamp = &lead_stamps[nth][l];
+                    // 위임자는 자기가 넘긴 일의 줄에서만 깬다. 어느 줄도 그 일이 아니면 첫 줄에서 한 번.
+                    let any = lead_stamps.iter().any(|row| row[l].work().is_some());
+                    if lead_stamp.work().is_none() && (any || nth > 0) {
+                        continue;
+                    }
+                    if !super::msg_read::channel_visible(w, lead, &ch).await? {
+                        continue;
+                    }
+                    sqlx::query(WAKE_SQL)
+                        .bind(lead)
+                        .bind(mid)
+                        .execute(&mut *tx)
+                        .await?;
+                    super::wake_write::along_one(&mut tx, mid, lead, lead_stamp).await?;
+                }
+                tx.commit().await?;
             }
-            tx.commit().await?;
         }
     }
     Ok(Done::Ok(changed, end.unwrap_or("open")))

@@ -182,7 +182,9 @@ fn every_path_that_leads_to_a_wake_is_listed() {
             assert!(
                 // 출처를 직접 적거나, 그 출처를 정하는 `wake_origin` 의 함수를 부른다.
                 text.contains(&format!("WakeOrigin::{o:?}"))
-                    || (*o == DelegationUpdate && text.contains("wake_origin::delegation_news(")),
+                    || (*o == DelegationUpdate && text.contains("wake_origin::delegation_news("))
+                    || (*o == PrWatch && text.contains("wake_origin::watch_stamps("))
+                    || (*o == PrWatchLead && text.contains("wake_origin::watch_lead(")),
                 "{file} no longer names {o:?}"
             );
         }
@@ -271,10 +273,16 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/mcp/turn_wake.rs", 2, 0, 2),
         // 임대 넣기 문장에 칸을 더한다(+ 단언).
         ("src/core/turn_lease.rs", 2, 0, 2),
+        // 예약 넣기 — 목적 다시 알림(끝난 턴의 일)·한도 대기(멈춘 턴의 일).
+        ("src/core/objective_loop.rs", 1, 0, 1),
+        ("src/core/quota_wait.rs", 1, 0, 1),
+        // 시험 행에 연 턴의 일을 적고, 읽어서 결과 알림의 예약에 옮긴다.
+        ("src/core/switch_trial.rs", 3, 0, 2),
         // 같은 글의 깨움에 합칠 때(`MERGE_SQL`) + 권한 목록.
         ("src/core/wake_only.rs", 2, 1, 0),
-        // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나. 나머지는 읽기·권한 목록.
-        ("src/core/wake_origin.rs", 17, 1, 1),
+        // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나, 감시의 갈래(`ARM_WATCH_SQL`) 넣기·바꾸기, 한도 대기의 일 비우기
+        // (`CLEAR_WAIT_SQL`) 하나. 나머지는 읽기·권한 목록.
+        ("src/core/wake_origin.rs", 28, 3, 2),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
         ("src/core/wake_write.rs", 3, 1, 2),
     ];
@@ -295,7 +303,7 @@ fn every_place_that_touches_the_work_column_is_counted() {
     assert!(!golden.contains("auth_work"));
     assert_eq!(
         in_migrations("add column", "auth_work_id"),
-        set(&["280_wake_origin.sql"])
+        set(&["280_wake_origin.sql", "283_auth_work_watch.sql"])
     );
 }
 
@@ -387,6 +395,14 @@ fn the_delegation_chain_has_one_place_each() {
         "parent_delegation_id",
     ] {
         assert!(!home.contains(old), "{old}");
+    }
+}
+
+/// 턴의 일을 다음 깨움에 넘기는 곳은 담당 견줌이 든 `handed_work` 만 부른다 — 견주지 않는 `turn_work` 는 `wake_origin.rs` 안에서만 쓴다.
+#[test]
+fn other_files_hand_on_only_the_assignees_work() {
+    for (name, text) in src_flat() {
+        assert!(!text.contains("wake_origin::turn_work("), "{name}");
     }
 }
 

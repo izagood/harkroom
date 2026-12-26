@@ -4292,7 +4292,20 @@ async fn main() {
     if let Some(w) = &post_write {
         use harkroom_server::core::wake_origin;
         match write::missing_in(w, wake_origin::AUTH_WORK_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => wake_origin::enable(),
+            Ok(m) if m.is_empty() => {
+                wake_origin::enable();
+                // PR 감시의 갈래(283)는 따로 본다 — 없으면 감시로 깬 턴의 일만 비운다.
+                match write::missing_in(w, wake_origin::WATCH_WORK_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => wake_origin::enable_watch(),
+                    Ok(m) => {
+                        eprintln!("front: wake work link (pr watch) off — missing privileges {m:?}")
+                    }
+                    Err(e) => eprintln!(
+                        "front: wake work link (pr watch) off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
+            }
             Ok(m) => eprintln!("front: wake work link off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: wake work link off — privilege check failed ({})",

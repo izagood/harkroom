@@ -373,8 +373,8 @@ async fn schedule_tx(
                 .await?;
         }
     }
-    // 이 턴의 일(280, 적기만) — 예약이 울릴 때 깨움 행이 잇는다. 정확히 모르면 칸을 적지 않는다.
-    let work = crate::core::wake_origin::turn_work(&mut tx, me, cause).await;
+    // 이 턴의 일(280, 적기만) — 예약이 울릴 때 깨움 행이 잇는다. 정확히 모르거나 담당이 아니면 칸을 적지 않는다.
+    let work = crate::core::wake_origin::handed_work(&mut tx, me, cause).await;
     let mut q = sqlx::query_scalar(reserve_sql(!key.is_empty(), work.is_some()))
         .bind(me)
         .bind(&a.channel)
