@@ -496,6 +496,9 @@ abstract class Strings {
 
   /// 권한 카드(W4 위임장).
   String get permOpenOriginal;
+  String permMirrorTitle(String agent);
+  String get permMirrorDecide;
+  String get permOpenOriginalCard;
 
   /// 권한 카드(W4 위임장).
   String get permMirrorOf;
@@ -1446,6 +1449,7 @@ abstract class Strings {
 
   /// 일괄에서 빠진 까닭 — 원 스레드 카드.
   String get bundleSkipLink;
+  String get bundleSkipInThread;
 
   /// 일괄에서 빠진 까닭 — 실패.
   String get bundleSkipFailed;
@@ -2032,6 +2036,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'permViaChat': s.permViaChat,
       'permMirrorNeutral': s.permMirrorNeutral,
       'permOpenOriginal': s.permOpenOriginal,
+      'permMirrorTitle': s.permMirrorTitle('A'),
+      'permMirrorDecide': s.permMirrorDecide,
+      'permOpenOriginalCard': s.permOpenOriginalCard,
       'permMirrorOf': s.permMirrorOf,
       'permLimitCi': s.permLimitCi,
       'mergeOnceCiButton': s.mergeOnceCiButton,
@@ -2299,6 +2306,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'bundleSkipIrreversible': s.bundleSkipIrreversible,
       'bundleSkipNoRecommendation': s.bundleSkipNoRecommendation,
       'bundleSkipLink': s.bundleSkipLink,
+      'bundleSkipInThread': s.bundleSkipInThread,
       'bundleSkipFailed': s.bundleSkipFailed,
       'bundleSomeone': s.bundleSomeone,
       'threadTitle': s.threadTitle,

@@ -435,6 +435,12 @@ class _AskCardState extends State<AskCard> {
     );
   }
 
+  static String _agentName(AppState app, String? id, Strings t) {
+    final a = id == null ? null : app.accounts[id];
+    if (a == null) return t.bundleSomeone;
+    return a.displayName.isNotEmpty ? a.displayName : a.handle;
+  }
+
   /// 권한 카드(W4 위임장, 시안 §5 모바일 375pt) — 칩 · 줄 상자 · 세로로 쌓은 44pt 버튼 · 끝난 상태.
   /// 원본과 진짜 거울은 같은 카드다. 중립 거울은 중립 한 줄과 원본 링크만 그린다.
   Widget _permission(BuildContext context, AppState app, AskMeta ask, PermissionCardInfo perm, PermissionCardInfo? mirrorRoot, String? revealedContext) {
@@ -452,7 +458,19 @@ class _AskCardState extends State<AskCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(t.permMirrorNeutral, key: Key('perm-neutral-$id'), style: theme.textTheme.bodyMedium),
+              // 원본을 읽을 수 있는 사람에게만 원래 카드로 가는 길을 준다 — 못 보는 사람에게는 눌러도 열리지 않는다.
+              if (mirrorRoot == null)
+                Text(t.permMirrorNeutral, key: Key('perm-neutral-$id'), style: theme.textTheme.bodyMedium)
+              else ...[
+                Text(t.permMirrorTitle(_agentName(app, mirrorRoot.agentId, t)), style: theme.textTheme.titleSmall),
+                if (ask.isOpen) Text(t.permMirrorDecide, key: Key('perm-neutral-decide-$id'), style: theme.textTheme.bodyMedium),
+                TextButton(
+                  key: Key('perm-open-original-$id'),
+                  style: TextButton.styleFrom(minimumSize: const Size(0, 44), padding: EdgeInsets.zero),
+                  onPressed: () => openMessageLink(context, perm.mirrorRootId!),
+                  child: Text(t.permOpenOriginalCard),
+                ),
+              ],
             ],
           ),
         ),

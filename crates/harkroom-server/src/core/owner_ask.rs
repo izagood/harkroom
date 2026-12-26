@@ -8,8 +8,9 @@
 //! - 카드 글·카드 데이터·알림에는 비밀 이름·연결 이름·주소를 싣지 않는다. 소유자의 앱이 [`detail_route`] 로 따로 읽는다.
 //! - 허락은 소유자의 사람 세션이 [`approve_route`] 로만 한다. 화면에 보인 내용의 해시를 함께 보내야 하고, 지금 내용과 다르면
 //!   거절한다. 버튼 답·묶음·거울·글 승인 길은 이 두 종류를 허락하지 못한다([`is_kind`]). 거절은 예전 길이 받되 소유자만 된다.
-//! - 시킨 사람을 모르면 예전 그대로 두고 센다([`render`]). 다만 카드 답으로 깬 턴인데 모르거나, 소유자의 일이라는 값이 카드를 세운
-//!   턴에서 이어진 것인지 확인되지 않으면 막는다([`traced`]).
+//! - 소유자의 일로 보는 것은 임대에 적힌 값과 옆 칸에 이은 값(`principal_shadow`)이 모두 소유자일 때다. 이은 값이 없는 임대는 원인이
+//!   소유자가 쓴 글일 때만이다([`mine`]).
+//! - 시킨 사람을 모르면 막는다. 소유자의 자동화가 연 턴이고 그 스레드에 다른 사람이 시킨 자취가 없을 때만 예전 그대로 두고 센다([`render`]).
 use super::ask::{AskState, ok_json};
 use super::decide_approve as da;
 use super::decide_core as dc;
@@ -35,7 +36,7 @@ pub const REQUIRED: &str = "owner_approval_required";
 pub const DENIED: &str = "owner_denied";
 /// 기다리는 카드가 너무 많다 — 새 카드를 세우지 않는다.
 pub const TOO_MANY: &str = "too_many_owner_requests";
-/// 카드 답으로 깬 턴인데 시킨 사람을 모르거나 확인하지 못했다.
+/// 시킨 사람을 모르거나 확인하지 못했다.
 pub const ASKER_UNKNOWN: &str = "asker_unknown";
 /// 소유자가 시키지 않은 턴의 쓰기 호출(GET 이 아닌 메서드).
 pub const WRITE_CLOSED: &str = "owner_only_method";
@@ -66,15 +67,59 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("owner_use_approval.used_lease_id", "UPDATE"),
 ];
 
+/// 카드 내용을 읽는 역할에 드는 칸([`detail_route`]).
+pub const READ_PRIVILEGES: &[(&str, &str)] = &[
+    ("owner_use_approval", "SELECT"),
+    ("permission_request", "SELECT"),
+    ("message", "SELECT"),
+    ("agent_config", "SELECT"),
+    ("secret.id", "SELECT"),
+    ("secret.name", "SELECT"),
+    ("secret.owner_account_id", "SELECT"),
+    ("secret_grant.secret_id", "SELECT"),
+    ("secret_grant.agent_id", "SELECT"),
+    ("secret_grant.channel_id", "SELECT"),
+    ("secret_grant.suspended_at", "SELECT"),
+    ("api_connector.id", "SELECT"),
+    ("api_connector.name", "SELECT"),
+    ("api_connector.owner_account_id", "SELECT"),
+    ("account_grant.account_id", "SELECT"),
+    ("account_grant.capability", "SELECT"),
+    ("account_grant.scope", "SELECT"),
+    ("account_grant.suspended_at", "SELECT"),
+    ("account_grant.expires_at", "SELECT"),
+];
+
+/// 두 역할에 모자란 권한 — 있으면 켜도 카드를 세우거나 읽지 못한다. 기동 때 한 번 적는다.
+pub async fn missing(write: &PgPool, read: &PgPool) -> sqlx::Result<Vec<String>> {
+    let mut out = Vec::new();
+    // 허락은 쓰기 역할이 내용을 다시 읽는다.
+    for (role, pool, list) in [
+        ("write", write, PRIVILEGES),
+        ("write", write, READ_PRIVILEGES),
+        // 카드를 세울 때 요청 줄을 적고, 카드 글에 시킨 사람을 옮겨 적는다.
+        ("write", write, pc::REQUEST_WRITE_PRIVILEGES),
+        ("write", write, super::msg_post::MCP_POST_EXTRA_PRIVILEGES),
+        ("read", read, READ_PRIVILEGES),
+    ] {
+        for m in crate::write::missing_in(pool, list, &[]).await? {
+            out.push(format!("{role}: {m}"));
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 /// 이 턴이 누구의 일인가.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Work {
     /// 예전 그대로 — 꺼짐·소유자의 일.
     Open,
-    /// 시킨 사람을 모른다 — 예전 그대로 두고, 통과시킨 자리에서 [`passed_unknown`] 으로 센다.
+    /// 소유자의 자동화가 연 턴 — 예전 그대로 두고, 통과시킨 자리에서 [`passed_unknown`] 으로 센다.
     Unknown,
     Others(Asked),
-    /// 카드 답으로 깬 턴인데 시킨 사람을 모르거나, 물을 소유자가 없다.
+    /// 시킨 사람을 모르거나 확인하지 못했거나, 물을 소유자가 없다.
     Blocked,
 }
 
@@ -97,12 +142,33 @@ impl Work {
     }
 }
 
-const WORK_SQL: &str = "select l.principal_account_id::text, c.owner_account_id::text, l.channel_id::text, \
-            l.thread_root_id::text, l.cause_message_id::text, \
-            coalesce(m.meta ?| array['ask', 'permissionRequest', 'permissionMirror', 'askBundle'], false) \
-       from secret_turn_lease l left join agent_config c on c.account_id = l.agent_id \
-       left join message m on m.id = l.cause_message_id \
-      where l.id = $1::uuid and l.agent_id = $2::uuid";
+/// 임대 하나와 원인 글. 끝 칸은 시킨 사람이 빈 임대에서만 읽는다 — 이 스레드에 소유자가 아닌 사람이 시킨 자취가 있는가.
+fn work_sql() -> &'static str {
+    static S: OnceLock<String> = OnceLock::new();
+    S.get_or_init(|| {
+        let others = super::assign_principal::others_expr(
+            "l.agent_id",
+            "l.thread_root_id",
+            "c.owner_account_id",
+        );
+        format!(
+            "select l.principal_account_id::text, c.owner_account_id::text, l.channel_id::text, \
+                    l.thread_root_id::text, l.cause_message_id::text, \
+                    l.shadow_principal_branch, l.shadow_principal_id::text, \
+                    coalesce(m.meta ?| array['ask', 'permissionRequest', 'permissionMirror', 'askBundle'], false), \
+                    coalesce(m.author_id = c.owner_account_id, false), \
+                    coalesce(m.meta ? 'automation', false), \
+                    (case when l.principal_account_id is not null then false else {others} \
+                       or exists (select 1 from message t \
+                            where (t.thread_root_id = l.thread_root_id or t.id = l.thread_root_id) \
+                              and (coalesce(t.shadow_principal_id, t.principal_account_id) <> c.owner_account_id \
+                                   or t.meta->'ask'->>'answeredBy' <> c.owner_account_id::text)) end) \
+               from secret_turn_lease l left join agent_config c on c.account_id = l.agent_id \
+               left join message m on m.id = l.cause_message_id \
+              where l.id = $1::uuid and l.agent_id = $2::uuid"
+        )
+    })
+}
 
 type WorkRow = (
     Option<String>,
@@ -110,21 +176,20 @@ type WorkRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<String>,
+    bool,
+    bool,
+    bool,
     bool,
 );
 
-/// 카드 답으로 깬 임대의 시킨 사람이 답한 사람이 아니라 카드를 세운 턴에서 이어진 값인가(`principal_shadow`). 잇기가 돌지 않으면 아니다.
-async fn traced(pool: &PgPool, lease: &str) -> sqlx::Result<bool> {
-    if !super::principal_shadow::ready() {
-        return Ok(false);
+/// 소유자가 적힌 임대가 정말 소유자의 일인가(순수). `branch`·`traced` 는 옆 칸의 갈래와 이은 값이다.
+fn mine(owner: &str, branch: Option<&str>, traced: Option<&str>, card: bool, wrote: bool) -> bool {
+    match branch {
+        Some(b) => traced == Some(owner) && !(card && b == "same"),
+        None => wrote && !card,
     }
-    sqlx::query_scalar(
-        "select coalesce(shadow_principal_branch <> 'same' and shadow_principal_id = principal_account_id, false) \
-           from secret_turn_lease where id = $1::uuid",
-    )
-    .bind(lease)
-    .fetch_one(pool)
-    .await
 }
 
 /// 임대 하나를 가른다. 임대는 부르는 쪽이 이미 확인했다. 읽지 못하면 오류다(통과로 읽지 않는다).
@@ -137,25 +202,31 @@ pub async fn work_of(pool: &PgPool, agent: &str, lease: &str) -> sqlx::Result<Wo
 
 /// [`work_of`] 의 몸통 — 스위치를 보지 않는다(시험이 직접 부른다).
 pub async fn read_work(pool: &PgPool, agent: &str, lease: &str) -> sqlx::Result<Work> {
-    let row: WorkRow = sqlx::query_as(WORK_SQL)
+    let row: WorkRow = sqlx::query_as(work_sql())
         .bind(lease)
         .bind(agent)
         .fetch_one(pool)
         .await?;
-    let (principal, owner, channel, thread, cause, by_card) = row;
+    let (principal, owner, channel, thread, cause, branch, traced, card, wrote, automation, others) =
+        row;
+    let branch = branch.as_deref();
     let Some(principal) = principal else {
-        return Ok(if by_card {
-            Work::Blocked
-        } else {
+        let routine =
+            wrote && automation && !card && !others && matches!(branch, None | Some("same"));
+        return Ok(if routine {
             Work::Unknown
+        } else {
+            Work::Blocked
         });
     };
     if owner.as_deref() == Some(principal.as_str()) {
-        return Ok(if by_card && !traced(pool, lease).await? {
-            Work::Blocked
-        } else {
-            Work::Open
-        });
+        return Ok(
+            if mine(&principal, branch, traced.as_deref(), card, wrote) {
+                Work::Open
+            } else {
+                Work::Blocked
+            },
+        );
     }
     let (Some(owner), Some(channel), Some(thread)) = (owner, channel, thread) else {
         return Ok(Work::Blocked);
@@ -891,6 +962,21 @@ mod tests {
         assert_eq!(b.lines().count(), 2);
         assert_eq!(subject("지훈"), "이");
         assert_eq!(subject("Minho"), "가");
+    }
+
+    #[test]
+    fn the_owners_work_needs_both_values() {
+        let o = Some("o");
+        assert!(mine("o", Some("same"), o, false, false));
+        assert!(mine("o", Some("ask"), o, true, false));
+        assert!(!mine("o", Some("same"), o, true, true));
+        for branch in super::super::principal_shadow::BRANCHES {
+            assert!(!mine("o", Some(branch), Some("x"), false, true));
+            assert!(!mine("o", Some(branch), None, false, true));
+        }
+        assert!(mine("o", None, None, false, true));
+        assert!(!mine("o", None, None, false, false));
+        assert!(!mine("o", None, None, true, true));
     }
 
     #[test]

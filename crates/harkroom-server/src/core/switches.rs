@@ -384,7 +384,7 @@ pub const REGISTRY: &[Switch] = &[
 ];
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴이 소유자의 비밀을 읽거나 외부 API 를 부를 때 소유자의 확인을 받는다(`owner_ask`).
-/// 시킨 사람을 모르는 턴은 카드 답으로 깬 것만 막고 나머지는 그대로다. 함께 켜야 하는 다른 스위치([`PRINCIPAL_ASK`])가 있어
+/// 시킨 사람을 모르는 턴은 막는다(소유자의 자동화만 그대로다). 함께 켜야 하는 다른 스위치([`PRINCIPAL_ASK`]·[`PRINCIPAL_WAKE`])가 있어
 /// 등급은 카드다. 주체는 비밀·연결을 쓰는 에이전트다.
 pub const OWNER_ASK: Switch = Switch {
     key: "HARKROOM_OWNER_ASK",
