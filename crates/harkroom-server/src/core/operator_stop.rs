@@ -176,6 +176,14 @@ pub async fn list_agents(
             None
         }
     };
+    // 지금 도는 러너의 기기와 버전(migration 292). `harnesses` 처럼 못 읽으면 칸을 빼고 목록은 그대로 준다 — 화면은 「버전 모름」이다.
+    let devices = match super::runner_device::current_for(&core.write, &ids).await {
+        Ok(m) => Some(m),
+        Err(e) => {
+            eprintln!("agents list: runner device read failed — {e}");
+            None
+        }
+    };
     let mut out = String::from("{\"agents\":[");
     for (i, (id, view)) in rows.iter().enumerate() {
         if i > 0 {
@@ -194,6 +202,10 @@ pub async fn list_agents(
         if let Some(sets) = &sets {
             out.push_str(",\"harnesses\":");
             out.push_str(&harnesses_json(view, sets.get(id)));
+        }
+        if let Some(devices) = &devices {
+            out.push_str(",\"runnerDevices\":");
+            out.push_str(devices.get(id).map_or("[]", String::as_str));
         }
         out.push_str(",\"runnerRefusal\":");
         out.push_str(&refusal.to_string());

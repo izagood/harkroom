@@ -9,12 +9,19 @@
  * 따라 옮겨지지 않아서, 같은 러너가 어느 데스크탑에서 보느냐에 따라 최신도 되고 뒤처짐도 됐다 —
  * 보는 앱보다 **새** 러너까지 `· 뒤처짐` 이 떴다(`!==` 라 앞뒤가 없다).
  *
- * 이제 기준은 그 에이전트가 배정된 오퍼레이터가 `hello` 로 알린 버전이다(`OperatorView.version`).
- * 정상이면 러너와 오퍼레이터는 같은 값이고, 다른 경우는 **오퍼레이터가 갱신된 뒤에도 옛 러너가
- * adopted 로 남은 때**뿐이다 — 재기동이 할 일인 바로 그 경우다. 그래서 `!==` 가 이제 맞는 비교다.
+ * 정상이면 러너와 그 러너를 띄운 오퍼레이터는 같은 값이고, 다른 경우는 **오퍼레이터가 갱신된 뒤에도
+ * 옛 러너가 adopted 로 남은 때**뿐이다 — 재기동이 할 일인 바로 그 경우다. 그래서 `!==` 가 맞는 비교다.
  *
- * 배정이 없거나 그 오퍼레이터의 버전을 모르면 **모른다**다. 앱 버전으로 물러서지 않는다 — 그
- * 물러섬이 곧 앞의 버그다.
+ * ## 배정된 오퍼레이터가 아니라 **그 러너를 띄운** 오퍼레이터다 (2026-12-27)
+ *
+ * 한동안 기준은 `assignment.operatorId` 였다. 그런데 한 에이전트를 여러 기기에 허용할 수 있게 되면서
+ * 배정된 기기가 꺼져 있고 다른 기기가 러너를 돌리는 때가 생겼고, 최신 러너가 꺼진 기기의 낡은 버전과
+ * 견줘져 「옛 버전」으로 떴다(재시작해도 남았다). 이제 서버가 폴이 온 기기마다 버전을 적고
+ * (`AgentView.runnerDevices`), 여기서는 **같은 기기의** 두 버전만 견준다. 러너가 두 기기에서 함께 돌면
+ * 줄도 둘이라 서로 덮지 않는다.
+ *
+ * 띄운 기기를 모르거나(옛 서버·아직 폴이 없음) 그 기기의 버전을 모르면 **모른다**다. 배정된 기기로도,
+ * 앱 버전으로도 물러서지 않는다 — 그 물러섬이 곧 앞의 두 버그다.
  *
  * ## 왜 이 판정이 필요해졌나
  *
@@ -47,10 +54,10 @@ export interface VersionedAgent {
    */
   runnerVersion: string | null;
   /**
-   * 이 에이전트를 돌리는 오퍼레이터(`AgentView.assignment`). 비교 기준을 여기서 찾는다.
-   * 없거나 `null`(미배정)이면 기준이 없다 — **모른다.**
+   * 지금 도는 러너가 뜬 기기와 버전(`AgentView.runnerDevices`, 최근 것부터). 없거나 비었으면 어느
+   * 기기가 띄웠는지 모른다 — **모른다.**
    */
-  assignment?: { operatorId: string } | null;
+  runnerDevices?: readonly { operatorId: string; version: string }[];
 }
 
 /**
@@ -67,20 +74,40 @@ export function operatorVersionMap(operators: readonly { id: string; version?: s
   return new Map(operators.map((o) => [o.id, o.version ?? null]));
 }
 
+export interface RunnerVerdict {
+  verdict: 'stale' | 'current' | 'unknown';
+  /** 화면에 적을 러너 버전. 판정을 만든 기기의 것이고, 모르면 `null`. */
+  version: string | null;
+  /** 그 버전과 견준 오퍼레이터 버전. 견주지 못했으면 `null`. */
+  baseline: string | null;
+}
+
 /**
- * 이 에이전트의 **비교 기준** — 배정된 오퍼레이터의 버전. 모르면 `null`.
+ * 에이전트 하나의 판정. 기기마다 그 기기의 오퍼레이터 버전과 견준다.
  *
- * `operators` 가 `null` 이면(아직 못 읽음·못 읽었음) 누구의 기준도 모른다. 목록에 없는
- * 오퍼레이터(권한이 없어 안 보이는 남의 기기, 폐기된 기기)도 모른다.
+ * - 한 기기라도 다르다고 **확인되면** 뒤처짐이다 — 다른 기기가 최신이어도 그 옛 러너는 남아 있다.
+ * - 뒤처진 것이 없고 못 견준 기기가 있으면 모른다. `operators` 가 `null` 이거나(못 읽음) 목록에 없는
+ *   오퍼레이터(안 보이는 남의 기기)도 여기 든다.
  */
-export function baselineOf(agent: Pick<VersionedAgent, 'assignment'>, operators: OperatorVersions | null): string | null {
-  const operatorId = agent.assignment?.operatorId;
-  if (!operatorId || !operators) return null;
-  return operators.get(operatorId) ?? null;
+export function judgeRunner(
+  agent: Pick<VersionedAgent, 'runnerVersion' | 'runnerDevices'>,
+  operators: OperatorVersions | null,
+): RunnerVerdict {
+  const known = (v: string | null): string | null => (v === UNKNOWN_RUNNER_VERSION ? null : v);
+  const judged = (agent.runnerDevices ?? []).map((d): RunnerVerdict => {
+    const version = known(d.version);
+    const baseline = operators?.get(d.operatorId) ?? null;
+    const verdict = version === null || baseline === null ? 'unknown' : version === baseline ? 'current' : 'stale';
+    return { verdict, version, baseline };
+  });
+  return judged.find((j) => j.verdict === 'stale')
+    ?? judged.find((j) => j.verdict === 'unknown')
+    ?? judged[0]
+    ?? { verdict: 'unknown', version: known(agent.runnerVersion), baseline: null };
 }
 
 export interface StaleRunners {
-  /** 자기 오퍼레이터와 버전이 **다르다고 확인된** 러너들. 재기동 대상이다. */
+  /** 자기를 띄운 오퍼레이터와 버전이 **다르다고 확인된** 러너들. 재기동 대상이다. */
   stale: string[];
   /**
    * 버전을 **모르는** 러너들 — 러너 버전을 모르거나, 비교할 오퍼레이터 버전을 모른다.
@@ -107,14 +134,9 @@ export function staleRunners(input: {
 
   for (const agent of input.agents) {
     if (!input.live.has(agent.id)) continue;
-    const baseline = baselineOf(agent, input.operators);
-    if (baseline === null
-      || agent.runnerVersion === null
-      || agent.runnerVersion === UNKNOWN_RUNNER_VERSION) {
-      unknown.push(agent.id);
-      continue;
-    }
-    if (agent.runnerVersion !== baseline) stale.push(agent.id);
+    const { verdict } = judgeRunner(agent, input.operators);
+    if (verdict === 'stale') stale.push(agent.id);
+    else if (verdict === 'unknown') unknown.push(agent.id);
   }
 
   return { stale, unknown };

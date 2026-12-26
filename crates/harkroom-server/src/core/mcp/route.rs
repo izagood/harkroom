@@ -444,6 +444,17 @@ pub async fn handle(
             if let Some(r) =
                 super::writes::answer(&pool, &writes, &me, tool, &args, runner, c).await
             {
+                // 어느 기기의 러너가 이 버전으로 도는지 — 러너의 폴만(턴이 부른 폴은 제 버전을 모른다). 화면의 뒤처짐 판정이 읽는다.
+                if let ("inbox.poll", true, true, Some(w), Some(op), Some(v)) = (
+                    tool,
+                    runner,
+                    r.is_some(),
+                    writes.runner_device.as_ref(),
+                    operator_id.as_deref(),
+                    args.get("version").and_then(serde_json::Value::as_str),
+                ) {
+                    crate::core::runner_device::note(w, &me.id, op, v).await;
+                }
                 return r;
             }
             // 회차의 정리 임대는 회차 시한까지만.

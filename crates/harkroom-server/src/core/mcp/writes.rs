@@ -175,6 +175,8 @@ pub struct McpWrites {
     pub automation_run: Option<PgPool>,
     /// `inbox.poll` 의 `version` 기록 — `inbox_poll::RUNNER_VERSION_PRIVILEGES`. 없으면 `version` 이 온 폴은 TS.
     pub runner_version: Option<PgPool>,
+    /// `inbox.poll` 의 `version` 을 기기마다 적기 — `runner_device::RUNNER_DEVICE_PRIVILEGES`. 없으면 그 기록만 없다.
+    pub runner_device: Option<PgPool>,
     /// `inbox.poll` 의 `lease` 임대 — `inbox_poll::INBOX_LEASE_PRIVILEGES`. 없으면 `lease` 가 온 폴은 TS.
     pub inbox_lease: Option<PgPool>,
     /// `inbox.poll` 의 옛 러너 접기·종료 요청 수령(P6-1) — `inbox_poll::INBOX_POLL_WRITE_PRIVILEGES`. 없으면 그 둘은 TS.
