@@ -1,6 +1,8 @@
 //! 단계별로 승인 카드를 정하는 규칙(`core::decide_stage`, 스위치 `HARKROOM_DECIDE_STAGE`)을 실제 스키마에서 본다: 표의 칸마다 되는 경우와
 //! 막히는 경우 · 시킨 사람의 승인은 그 사람의 일에만 · 꺼진 에이전트의 카드는 소유자가 · 모르는 시킨 사람 · 끄면 옛 범위 · 잠금.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+mod common;
+
 use harkroom_server::core::decide_approve::{ApproveArgs, ApproveOutcome, decide_approve};
 use harkroom_server::core::decide_core::{DenyArgs, DenyOutcome, decide_deny};
 use harkroom_server::core::decide_stage::{self as ds, Use};
@@ -433,7 +435,7 @@ async fn deciding_waits_for_a_change_to_the_stages() {
         .await
         .unwrap();
     let (ok, _) = tokio::join!(e.may(&e.bob, "tool", "approve", &e.bob), async {
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        common::someone_waits(&e.pool).await;
         w.commit().await.unwrap();
     });
     assert!(!ok);

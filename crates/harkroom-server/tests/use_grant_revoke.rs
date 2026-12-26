@@ -671,7 +671,7 @@ async fn taking_people_out_of_a_group_waits_for_a_decision() {
         let mut deciding = p.begin().await.unwrap();
         decide_stage::lock_shared(&mut deciding).await.unwrap();
         let ((status, text), left) = tokio::join!(w.call(Method::DELETE, path, body), async {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            common::someone_waits(p).await;
             let left = one(p, LEFT, &[&group]).await;
             deciding.commit().await.unwrap();
             left
