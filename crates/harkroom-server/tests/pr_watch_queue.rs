@@ -8,6 +8,8 @@ use harkroom_server::core::pr_watch_status::{Check, Status, report_status};
 use harkroom_server::core::wake_only::INBOX_SHAPE;
 use sqlx::PgPool;
 
+const M294: &str = include_str!("../migrations/294_pr_watch_wake_backlog.sql");
+const OPERATOR_SQL: &str = "insert into operator(name, owner_account_id, token_hash) values ($1, $2::uuid, md5(random()::text)) returning id::text";
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 async fn one(admin: &PgPool, sql: &'static str, binds: &[&str]) -> String {
@@ -416,8 +418,8 @@ async fn progress_does_not_pile_up_wakes() {
     )
     .await;
     let thread = root(&admin, &ch, &human).await;
-    // 사람 글로 선 깨움 — 감시가 무엇을 하든 남는다.
-    sqlx::query("insert into wake(account_id, message_id, reason, wire_id, origin) values ($1::uuid, $2::uuid, 'mention', 900000001, 'human_post')")
+    // 사람 글로 선 깨움 — 감시가 무엇을 하든 남는다. 번호 0 은 수열이 주는 어느 번호보다 앞이다.
+    sqlx::query("insert into wake(account_id, message_id, reason, wire_id, origin) values ($1::uuid, $2::uuid, 'mention', 0, 'human_post')")
         .bind(&me)
         .bind(&thread)
         .execute(&admin)
@@ -493,8 +495,108 @@ async fn progress_does_not_pile_up_wakes() {
         .await
         .unwrap();
     let merged = send(&a, status("MERGED")).await;
+    // 임대가 살아 있는 깨움(`b` 의 앞 줄)도 같은 감시의 끝 줄이 서도 닫지 않는다.
+    let op = one(&admin, OPERATOR_SQL, &["pp-op", &human]).await;
+    sqlx::query("insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at) \
+                 values (md5(random()::text), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '15 minutes')")
+        .bind(&me)
+        .bind(&op)
+        .bind(&other)
+        .bind(&ch)
+        .bind(&thread)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let closed_b = send(&b, status("CLOSED")).await;
     assert_eq!(
         open_wakes(&admin, &me, &thread).await,
-        [thread.clone(), other, worse, merged]
+        [thread.clone(), other, worse, merged, closed_b]
     );
+}
+
+/// 마이그레이션 294 — 쌓인 진행 깨움을 닫되 감시마다 가장 새 것·끝 줄·쥔 것·임대가 산 것·사람 글은 남긴다. 두 번 돌려도 같다.
+#[tokio::test]
+async fn backlog_migration_keeps_the_newest_and_running() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let human = one(&admin, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", &["bm_human"]).await;
+    let me = agent(&admin, "bm_agent").await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind) values ($1, 'standard') returning id::text",
+        &["bm-open"],
+    )
+    .await;
+    let op = one(&admin, OPERATOR_SQL, &["bm-op", &human]).await;
+    let thread = root(&admin, &ch, &human).await;
+    let elsewhere = root(&admin, &ch, &human).await;
+    sqlx::query("insert into wake(account_id, message_id, reason, wire_id, origin) values ($1::uuid, $2::uuid, 'mention', 900000000, 'human_post')")
+        .bind(&me)
+        .bind(&thread)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let (w1, w2) = (
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+    );
+    let mut ids = Vec::new();
+    for (n, (at, watch, state)) in [
+        (&thread, w1, "open"),
+        (&thread, w1, "open"),
+        (&thread, w1, "open"),
+        (&thread, w1, "open"),
+        (&thread, w1, "done"),
+        (&thread, w2, "open"),
+        (&thread, w2, "open"),
+        (&elsewhere, w2, "open"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let m = one(
+            &admin,
+            "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) values ($1::uuid, $2::uuid, 'pr', 'system', $3::uuid, \
+             jsonb_build_object('prWatch', jsonb_build_object('watchId', $4::text, 'state', $5::text))) returning id::text",
+            &[&ch, &me, at, watch, state],
+        )
+        .await;
+        sqlx::query("insert into wake(account_id, message_id, reason, wire_id, origin, state) values ($1::uuid, $2::uuid, 'wake', $3, 'pr_watch', 'delivered')")
+            .bind(&me)
+            .bind(&m)
+            .bind(900_000_001 + i64::try_from(n).unwrap())
+            .execute(&admin)
+            .await
+            .unwrap();
+        ids.push(m);
+    }
+    // 1 은 러너가 쥐었고 2 는 임대가 살아 있다 — 둘 다 도는 턴의 원인 글이다.
+    sqlx::query("update wake set claimed_by = 'r1', claimed_until = now() + interval '1 minute' where message_id = $1::uuid")
+        .bind(&ids[1])
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query("insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at) \
+                 values (md5(random()::text), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '15 minutes')")
+        .bind(&me)
+        .bind(&op)
+        .bind(&ids[2])
+        .bind(&ch)
+        .bind(&thread)
+        .execute(&admin)
+        .await
+        .unwrap();
+    // 닫히는 것: 감시 1 의 0·3(뒤에 끝 줄 4), 감시 2 의 5(뒤에 6). 다른 스레드의 7 은 그 스레드의 가장 새 것이다.
+    for _ in 0..2 {
+        sqlx::raw_sql(M294).execute(&admin).await.unwrap();
+        let keep = [&thread, &ids[1], &ids[2], &ids[4], &ids[6]];
+        assert_eq!(
+            open_wakes(&admin, &me, &thread).await,
+            keep.map(Clone::clone)
+        );
+        assert_eq!(open_wakes(&admin, &me, &elsewhere).await, [ids[7].clone()]);
+    }
 }
