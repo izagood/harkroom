@@ -482,9 +482,13 @@ BIN=/Applications/Harkroom.app/Contents/MacOS/harkroom-operator
 | `cut` 의 `reason` | `left_direct_path`(릴레이만 남아 기기가 닫음)·`timed_out`(상대가 조용해짐)·`server_saw_relay`·`server_revoked`·`server_closed` 등 |
 | `cut` 의 `sinceLastReplyMs` | 마지막 답부터 끊김을 알아채기까지. 5초마다 재므로 실제보다 최대 5초쯤 길게 나온다 |
 | `longestDirectSeconds` | 끊기지 않고 이어진 가장 긴 시간 |
-| `relaySentBytes` | 이 기기가 릴레이로 보낸 바이트. 처음 만나는 악수가 들어가 연결마다 약 17KB 다. 요청은 직접 길로만 보낸다 |
+| `relaySentBytes` | 이 기기가 릴레이로 보낸 바이트. 처음 만나는 악수가 들어가 연결마다 약 17KB 다. 새 요청은 직접 길이 서 있을 때만 보낸다 |
 
 - 이 기기에 듣는 TCP 포트를 열지 않는다. 직접 길이 죽고 릴레이만 남으면 15~20초 뒤 알아채고 연결을 닫는다.
+  **알아채기 전까지는** 이미 보낸 `/healthz` 와 그사이 새로 보낸 `/healthz` 가 릴레이로 나갈 수 있다. 토큰은 싣지 않고, 릴레이는
+  암호화된 것만 본다.
+- 직접 길이 여럿이면 iroh 가 하나로 정리하는 동안 고른 길이 잠깐 빈다. 이때는 최대 1초 기다리고 새 요청을 보내지 않는다. 직접 길이
+  다시 서면 그대로 잇고, 릴레이를 고르거나 1초가 넘으면 닫는다.
 
 ## 7. 관측 지점
 

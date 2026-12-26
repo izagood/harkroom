@@ -29,6 +29,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const SAMPLE_EVERY: Duration = Duration::from_secs(5);
 /// 경로를 들여다보는 간격 — 릴레이로 바뀐 것을 이만큼 안에 닫는다.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
+/// 고른 길이 닫힌 뒤 다음 길이 정해질 때까지. 서버 `direct::CHOOSE_WAIT` 와 같다.
+const CHOOSE_WAIT: Duration = Duration::from_secs(1);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const REPLY_MAX: usize = 64 * 1024;
 
@@ -238,10 +240,38 @@ fn target(view: &Value, mine: &str) -> Result<(EndpointId, RelayUrl), String> {
 
 // ── 직접 연결 ─────────────────────────────────────────────────────────
 
+/// 지금 나가는 길.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Direct,
+    /// 고른 길이 없다. 고른 길이 닫히면 iroh 가 다음 길을 고르기 전까지 잠깐 이렇다.
+    Choosing,
+    NotDirect,
+}
+
+fn route(c: &Connection) -> Route {
+    match c.paths().iter().find(|p| p.is_selected()) {
+        Some(p) if matches!(p.remote_addr(), TransportAddr::Ip(_)) => Route::Direct,
+        Some(_) => Route::NotDirect,
+        None => Route::Choosing,
+    }
+}
+
 fn is_direct(c: &Connection) -> bool {
-    c.paths()
-        .iter()
-        .any(|p| p.is_selected() && matches!(p.remote_addr(), TransportAddr::Ip(_)))
+    route(c) == Route::Direct
+}
+
+/// 고른 길이 없으면 정해질 때까지 [`CHOOSE_WAIT`] 만 기다린다. 직접 길이 섰는지 돌려준다.
+async fn settled(look: impl Fn() -> Route) -> bool {
+    let until = Instant::now() + CHOOSE_WAIT;
+    loop {
+        match look() {
+            Route::Direct => return true,
+            Route::NotDirect => return false,
+            Route::Choosing if Instant::now() >= until => return false,
+            Route::Choosing => tokio::time::sleep(LOOK_EVERY).await,
+        }
+    }
 }
 
 /// 서버 `direct::CLOSE_*` 와 같은 코드.
@@ -303,14 +333,18 @@ async fn dial(ep: &Endpoint, id: EndpointId, relay: RelayUrl) -> Result<Connecti
     Ok(c)
 }
 
-/// 직접 경로로 `GET <path>`. 직접이 아니면 보내지 않는다.
+/// 직접 경로로 `GET <path>`. 직접이 아니거나 길이 정해지지 않았으면 보내지 않는다.
 async fn get(c: &Connection, host: &str, path: &str) -> Result<(u16, Duration), &'static str> {
-    if !is_direct(c) {
+    if !settled(|| route(c)).await {
         return Err("not_direct");
     }
     let at = Instant::now();
     let work = async {
         let (mut send, mut recv) = c.open_bi().await.map_err(|_| "stream")?;
+        // 스트림을 기다리는 사이 길이 바뀌었을 수 있다. 여는 것만으로는 아무것도 나가지 않는다.
+        if !is_direct(c) {
+            return Err("not_direct");
+        }
         let req = format!("GET {path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\r\n");
         send.write_all(req.as_bytes()).await.map_err(|_| "send")?;
         // 답을 다 읽은 뒤에 닫는다 — 먼저 닫으면 서버의 HTTP/1.1 이 상대가 떠난 것으로 보고 답하지 않는다.
@@ -435,8 +469,11 @@ async fn hold(
                 if let Some(e) = c.close_reason() {
                     return cut_reason(&e);
                 }
-                if !is_direct(c) {
-                    return "left_direct_path";
+                if !settled(|| route(c)).await {
+                    return match c.close_reason() {
+                        Some(e) => cut_reason(&e),
+                        None => "left_direct_path",
+                    };
                 }
                 tokio::time::sleep(LOOK_EVERY).await;
             }
@@ -701,6 +738,32 @@ mod tests {
         ) -> Result<crate::forward::HttpReply, String> {
             Err("off".into())
         }
+    }
+
+    /// 길이 잠깐 비는 것은 릴레이로 바뀐 것이 아니다. 다만 길이 정해지기 전에는 직접이라고 하지 않는다.
+    #[tokio::test]
+    async fn an_empty_choice_is_waited_for_but_a_relay_is_not() {
+        let start = Instant::now();
+        let after = |ms: u64, then: Route| {
+            move || {
+                if start.elapsed() < Duration::from_millis(ms) {
+                    Route::Choosing
+                } else {
+                    then
+                }
+            }
+        };
+        assert!(settled(after(300, Route::Direct)).await);
+        assert!(start.elapsed() >= Duration::from_millis(300));
+        assert!(!settled(after(500, Route::NotDirect)).await);
+        let at = Instant::now();
+        assert!(!settled(|| Route::NotDirect).await);
+        assert!(
+            at.elapsed() < LOOK_EVERY,
+            "릴레이를 고른 것은 기다리지 않는다"
+        );
+        assert!(!settled(|| Route::Choosing).await);
+        assert!(at.elapsed() >= CHOOSE_WAIT);
     }
 
     /// `[::1]` 의 UDP 다리. 멈추면 직접 길만 죽고 릴레이는 남는다.
