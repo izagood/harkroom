@@ -161,7 +161,8 @@ fn a_step_someone_else_closed_keeps_the_line() {
     assert!(line("s1", None) && line("s1", Some("h")));
     assert!(!line("s1", Some("other")) && !line("s1", Some("unknown")));
     assert!(!line("s2", None) && line("s9", None) && !line("s9", Some("other")));
-    assert_eq!(closed_by(&Side::Owner("a".into())), None);
+    assert_eq!(closed_by(&Side::Off), None);
+    assert_eq!(closed_by(&Side::Owner("a".into())).as_deref(), Some("a"));
     assert_eq!(closed_by(&Side::Others(vec![])).as_deref(), Some("unknown"));
     assert_eq!(
         closed_by(&Side::Others(vec!["b".into()])).as_deref(),

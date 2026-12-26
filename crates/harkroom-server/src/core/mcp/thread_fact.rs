@@ -220,7 +220,7 @@ pub async fn write(
         if old.iter().any(|(_, done)| *done) {
             return Ok(Err("already_superseded"));
         }
-        if matches!(side, Side::Others(_) | Side::Unknown(_)) {
+        if !matches!(side, Side::Off) {
             // 줄의 주체는 출처 보고 글을 쓴 턴의 시킨 사람이다.
             let who: Vec<Option<String>> = sqlx::query_scalar(OLD_PRINCIPALS_SQL)
                 .bind(root)
