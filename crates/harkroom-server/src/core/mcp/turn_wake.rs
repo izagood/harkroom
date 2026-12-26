@@ -43,6 +43,8 @@ struct Sql {
     origin_cause: String,
     origin_ok: String,
     insert: String,
+    /// `insert` + `auth_work_id`(280, `$5`) — 이 턴의 일을 정확히 알 때만 쓴다.
+    insert_linked: String,
     replace_watch: String,
 }
 
@@ -63,6 +65,7 @@ fn sql() -> &'static Sql {
             origin_cause: frag("watch_origin_cause"),
             origin_ok: frag("watch_origin_ok"),
             insert: frag("wake_insert"),
+            insert_linked: insert_with_work(&frag("wake_insert"), 5),
             replace_watch: frag("wake_replace_watch"),
         }
     })
@@ -74,6 +77,8 @@ fn sql() -> &'static Sql {
 struct WorkSql {
     open_watch_report_to: String,
     insert: String,
+    /// `insert` + `auth_work_id`(280, `$6`).
+    insert_linked: String,
     replace_watch: String,
 }
 
@@ -99,6 +104,7 @@ fn work_sql() -> &'static WorkSql {
                 " order by m.seq desc",
                 " and w.work_key in ('', $3)",
             ),
+            insert_linked: insert_with_work(&insert, 6),
             insert,
             replace_watch: splice(
                 &g.replace_watch,
@@ -107,6 +113,34 @@ fn work_sql() -> &'static WorkSql {
             ),
         }
     })
+}
+
+/// 예약 넣기 문장에 `auth_work_id` 칸(마이그레이션 280)을 더한다 — `n` 은 그 값의 자리 번호다.
+fn insert_with_work(base: &str, n: usize) -> String {
+    let out = base.replacen(
+        "wake_at, mandate_id",
+        "wake_at, auth_work_id, mandate_id",
+        1,
+    );
+    let out = out.replacen(
+        "$4::timestamptz, (select",
+        &format!("$4::timestamptz, ${n}::uuid, (select"),
+        1,
+    );
+    assert!(
+        out.contains("wake_at, auth_work_id, ") && out.contains(&format!("${n}::uuid, (select"))
+    );
+    out
+}
+
+/// 예약 넣기 문장 — `scoped` 는 작업 열쇠(`work_key`), `linked` 는 이 턴의 일(`auth_work_id`)을 같이 적나. 시험이 같은 문장을 쓴다.
+pub fn reserve_sql(scoped: bool, linked: bool) -> &'static str {
+    match (scoped, linked) {
+        (false, false) => &sql().insert,
+        (false, true) => &sql().insert_linked,
+        (true, false) => &work_sql().insert,
+        (true, true) => &work_sql().insert_linked,
+    }
 }
 
 /// zod 가 받는 인자. 모르는 키는 zod 처럼 버린다.
@@ -311,6 +345,7 @@ async fn pre_checks(
 }
 
 /// 게시 뒤 tx — 예약 행 → 감시 대체·닫힌 시각 → 신호(outbox). 돌려주는 것은 (예약 id, `replaced` 조각들).
+#[allow(clippy::too_many_arguments)]
 async fn schedule_tx(
     st: &PostState,
     me: &str,
@@ -319,6 +354,7 @@ async fn schedule_tx(
     report: Option<&(String, String)>,
     message_id: &str,
     wake_at: &str,
+    cause: Option<&str>,
 ) -> Result<(String, Vec<String>), sqlx::Error> {
     let mut tx = st.write.begin().await?;
     let target = report
@@ -337,24 +373,20 @@ async fn schedule_tx(
                 .await?;
         }
     }
-    let id: String = if key.is_empty() {
-        sqlx::query_scalar(sql().insert.as_str())
-            .bind(me)
-            .bind(&a.channel)
-            .bind(message_id)
-            .bind(wake_at)
-            .fetch_one(&mut *tx)
-            .await?
-    } else {
-        sqlx::query_scalar(work_sql().insert.as_str())
-            .bind(me)
-            .bind(&a.channel)
-            .bind(message_id)
-            .bind(wake_at)
-            .bind(key)
-            .fetch_one(&mut *tx)
-            .await?
-    };
+    // 이 턴의 일(280, 적기만) — 예약이 울릴 때 깨움 행이 잇는다. 정확히 모르면 칸을 적지 않는다.
+    let work = crate::core::wake_origin::turn_work(&mut tx, me, cause).await;
+    let mut q = sqlx::query_scalar(reserve_sql(!key.is_empty(), work.is_some()))
+        .bind(me)
+        .bind(&a.channel)
+        .bind(message_id)
+        .bind(wake_at);
+    if !key.is_empty() {
+        q = q.bind(key);
+    }
+    if let Some(w) = work.as_deref() {
+        q = q.bind(w);
+    }
+    let id: String = q.fetch_one(&mut *tx).await?;
     let mut signal = wake_preempt::Preempted::default();
     let mut replaced = Vec::new();
     if a.watch {
@@ -453,6 +485,8 @@ pub async fn answer(
     let is_dm = msg_post::channel_is_dm(&st.read, &a.channel).await.ok()?;
     let audience = audience_for(&st.read, &a.channel).await.ok()?.to_json();
     let origin = Origin {
+        wake_origin: None,
+        human_session: false,
         lane_cause: None,
         ui: None,
         plan_auto_stamp: None,
@@ -509,8 +543,17 @@ pub async fn answer(
     let message: Value = serde_json::from_str(&row).ok()?;
     let message_id = message.get("id").and_then(Value::as_str)?.to_owned();
     // 여기부터는 대기 줄이 이미 커밋됐다 — TS 로 넘기면 두 번 선다.
-    let Ok((id, replaced)) =
-        schedule_tx(st, &me.id, &a, &key, report.as_ref(), &message_id, &wake_at).await
+    let Ok((id, replaced)) = schedule_tx(
+        st,
+        &me.id,
+        &a,
+        &key,
+        report.as_ref(),
+        &message_id,
+        &wake_at,
+        chain_cause,
+    )
+    .await
     else {
         return Some(err(
             "internal",

@@ -1,21 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { API_METHODS, type ApiAuthKind, type ApiConnectorView, type ApiMethod } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { ApiError, type SecretView } from '../../lib/api';
 import { useT } from '../../i18n/useT';
 import { ConfirmDialog } from '../ConfirmDialog';
-import { Button, Field, Segmented, TextInput } from './primitives';
+import { Button, Field, TextInput } from './primitives';
+import { ChoiceSeg, ConfirmBand, LoadError, Mark, RowNote, Skeleton, Tag } from './rows';
 import { errorText } from '../../lib/errorText';
 
 /**
- * 설정 › 나 › 비밀과 API — **API 연결** 절(외부 API 권한 C안 P4b, designer v3 ②).
+ * 설정 › 커뮤니티 › 외부 도구 — **API 연결** 절(외부 API 권한 C안 P4b). 설정 10판에서 「비밀과 API」에서 옮겨 왔다.
  *
  * 연결은 "어디로(https origin)·어떻게(Bearer/헤더)·무슨 키(내 비밀)·최대 어떤 메서드"다. 에이전트는 연결 이름과 경로만 쓰고,
  * 주소·키는 여기서 정한 대로 오퍼레이터가 붙인다. 판정은 전부 서버(`connectorRoutes.ts`)이고 화면은 서버의 거절을 사람 말로 옮긴다.
  *
  * **주소·인증·키를 바꾸면 그 연결로 준 권한이 멈춘다**(서버가 정지한다). 바꾸기 전에 확인창이 몇 개가 멈추는지 말한다 —
- * 주소가 바뀌면 키가 다른 곳으로 가기 때문이다. 키의 **값**만 바꾸는 것은 비밀 절의 [값 바꾸기]이고 권한을 멈추지 않는다.
+ * 주소가 바뀌면 키가 다른 곳으로 가기 때문이다. 키의 **값**만 바꾸는 것은 「비밀과 API」의 [값 바꾸기]이고 권한을 멈추지 않는다.
  */
 
 type AuthKind = ApiAuthKind;
@@ -58,21 +59,25 @@ const looksHttpsOrigin = (u: string): boolean => {
   try { const x = new URL(u); return x.protocol === 'https:' && (x.pathname === '/' || x.pathname === '') && !x.search && !x.hash && !x.username; } catch { return false; }
 };
 
-export function ConnectorsSection({ secrets, enabled, onChanged }: {
+export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }: {
   /** 키로 고를 수 있는 것 — 내 텍스트 비밀만(서버 규칙과 같다). */
   secrets: SecretView[];
   enabled: boolean;
   onChanged(): Promise<void>;
+  /** 키를 넣는 화면(비밀과 API)으로 간다. */
+  onOpenSecrets?: () => void;
 }) {
   const t = useT();
   const me = useActiveStore((s) => s.me);
+  const accounts = useActiveStore((s) => s.accounts);
   const [rows, setRows] = useState<ApiConnectorView[] | 'loading' | 'error'>('loading');
   const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
   const [confirming, setConfirming] = useState<{ id: string; draft: Draft; grants: number } | null>(null);
   const [deleting, setDeleting] = useState<ApiConnectorView | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  // 실패와 안내는 **누른 자리**에 보인다 — 목록 아래 하나로 두면 긴 목록에서는 화면 밖이다. `id` 는 연결, 만들기는 null.
+  const [error, setError] = useState<{ at: 'form' | 'remove'; id: string | null; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ id: string; text: string } | null>(null);
 
   const load = useCallback(async () => {
     try { setRows(await getController().listConnectors()); } catch { setRows('error'); }
@@ -95,9 +100,9 @@ export function ConnectorsSection({ secrets, enabled, onChanged }: {
     }
     return t('connectors.errFailed', { reason: errorText(err, t) });
   };
-  const run = async (fn: () => Promise<void>): Promise<boolean> => {
+  const run = async (at: 'form' | 'remove', id: string | null, fn: () => Promise<void>): Promise<boolean> => {
     setBusy(true); setError(null); setNotice(null);
-    try { await fn(); await load(); await onChanged(); return true; } catch (e) { setError(explain(e)); return false; } finally { setBusy(false); }
+    try { await fn(); await load(); await onChanged(); return true; } catch (e) { setError({ at, id, text: explain(e) }); return false; } finally { setBusy(false); }
   };
 
   const keyOptions = secrets.filter((s) => s.kind === 'text' && s.ownerAccountId === me?.id);
@@ -115,12 +120,12 @@ export function ConnectorsSection({ secrets, enabled, onChanged }: {
   });
   const save = async (id: string | null, d: Draft) => {
     if (id === null) {
-      if (await run(async () => { await getController().createConnector({ name: d.name, ...body(d) }); })) setEditing(null);
+      if (await run('form', null, async () => { await getController().createConnector({ name: d.name, ...body(d) }); })) setEditing(null);
       return;
     }
-    if (await run(async () => {
+    if (await run('form', id, async () => {
       const r = await getController().patchConnector(id, body(d));
-      if (r.suspendedGrants > 0) setNotice(t('connectors.suspendedNotice', { n: String(r.suspendedGrants) }));
+      if (r.suspendedGrants > 0) setNotice({ id, text: t('connectors.suspendedNotice', { n: String(r.suspendedGrants) }) });
     })) setEditing(null);
   };
   /** 주소·인증·키·토큰 주소·보내는 값이 바뀌면 그 연결의 권한이 멈춘다(서버와 같은 판정) — 권한이 있는 연결이면 확인창을 먼저 띄운다. */
@@ -136,68 +141,84 @@ export function ConnectorsSection({ secrets, enabled, onChanged }: {
   };
 
   const list = Array.isArray(rows) ? rows : [];
+  const errorLine = error && <RowNote className="mt-2" testId="connectors-error">{error.text}</RowNote>;
+  const formError = (id: string | null) => error?.at === 'form' && error.id === id && errorLine;
+  const cancelEdit = () => { setEditing(null); setError(null); };
   return (
-    // 비밀 절과 같은 꼴: 테두리 없는 제목줄 + 목록 하나만 테두리(designer 시안 v1 #7·#10). 주 버튼은 비밀 쪽 하나라 여기는 보조.
-    <section className="mt-8" data-testid="connectors">
-      <div className="mb-2 flex items-center gap-2.5">
-        <h3 className="text-meta font-semibold text-fg">{t('connectors.heading')}</h3>
-        {Array.isArray(rows) && <span className="text-meta text-fg-subtle">{list.length}</span>}
+    <section className="mb-8" data-testid="connectors">
+      <div className="mb-1 flex flex-wrap items-center gap-2.5">
+        <h3 className="text-body font-semibold text-fg">{t('connectors.heading')}{Array.isArray(rows) && <span className="font-normal text-fg-muted"> {list.length}</span>}</h3>
         {enabled && !editing && (
           <span className="ml-auto"><Button onClick={() => { setEditing({ id: null, draft: emptyDraft() }); setError(null); }} disabled={busy}>{t('connectors.add')}</Button></span>
         )}
       </div>
-      {rows === 'loading' && <p className="mt-2 text-meta text-fg-muted">{t('secrets.loading')}</p>}
-      {rows === 'error' && <p role="alert" className="mt-2 text-meta text-danger">{t('connectors.listFailed')}</p>}
-      {/* 빈 상태 한 문단이 무엇이 좋은지 말한다 — 설명 줄과 「아직 없다」 두 줄을 하나로. 목록이 있으면 설명은 한 줄로 남긴다. */}
-      {Array.isArray(rows) && list.length === 0 && !editing && (
-        <p className="rounded-card border border-border px-3.5 py-3 text-meta text-fg-muted" data-testid="connectors-none">{t('connectors.none')}</p>
-      )}
-      {Array.isArray(rows) && list.length > 0 && <p className="mb-2 text-meta text-fg-subtle">{t('connectors.note')}</p>}
+      {/* 관리자는 남의 연결도 보지만 지우기만 된다. 아니면 서버가 내 것만 준다. */}
+      <p className="mb-2 break-keep text-meta text-fg-muted">{t('connectors.note')} {t(me?.isAdmin ? 'connectors.noteAdmin' : 'connectors.noteMine')}</p>
+      {rows === 'loading' && <Skeleton label={t('secrets.loading')} rows={2} />}
+      {rows === 'error' && <LoadError title={t('connectors.listFailed')} note={t('connectors.listFailedNote')} onRetry={() => { setRows('loading'); void load(); }} />}
+      {Array.isArray(rows) && list.length === 0 && !editing && <p className="text-fg-muted" data-testid="connectors-none">{t('connectors.none')}</p>}
 
       {editing?.id === null && (
-        <ConnectorForm draft={editing.draft} creating busy={busy} keyOptions={keyOptions}
-          onChange={(draft) => setEditing({ id: null, draft })} onCancel={() => setEditing(null)} onSubmit={(d) => submit(null, d)} />
+        <ConnectorForm draft={editing.draft} creating busy={busy} onOpenSecrets={onOpenSecrets} keyOptions={keyOptions}
+          error={formError(null)} onChange={(draft) => setEditing({ id: null, draft })} onCancel={cancelEdit} onSubmit={(d) => submit(null, d)} />
       )}
 
-      <ul className={list.length > 0 ? 'divide-y divide-border rounded-card border border-border' : ''}>
+      <ul className={list.length > 0 ? 'mt-2 divide-y divide-border rounded-card border border-border bg-surface-raised' : ''}>
         {list.map((c) => {
           const mine = c.ownerAccountId === me?.id;
           const keyName = secretName(c.secretId);
           const noKey = c.authKind !== 'none' && !c.secretId;
           return (
-            <li key={c.id} className="px-3 py-2 text-meta" data-testid={`connector-${c.name}`}>
-              <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${noKey ? 'text-fg-subtle' : 'text-fg'}`}>
-                <span className="font-mono font-medium">{c.name}</span>
-                <span className="font-mono text-fg-subtle">{c.baseUrl}</span>
-                {c.authKind !== 'none' && keyName && (
-                  <span className="text-fg-subtle">{c.authKind === 'token_exchange'
-                    ? (tokenUrlOrigin(c.tokenUrl ?? '')
-                      ? t('connectors.keyToken', { name: keyName, host: hostOf(tokenUrlOrigin(c.tokenUrl ?? '')!) })
-                      : t('connectors.keyTokenNoHost', { name: keyName }))
-                    : t(c.authKind === 'bearer' ? 'connectors.keyBearer' : 'connectors.keyHeader', { name: keyName, header: c.authHeader ?? '' })}</span>
+            <li key={c.id} className="px-3.5 py-3" data-testid={`connector-${c.name}`}>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <div className="min-w-0 flex-[1_1_260px] [overflow-wrap:anywhere]">
+                  <div className="flex flex-wrap items-center gap-x-2 font-medium text-fg">
+                    <span>{c.name}</span>
+                    {!mine && <Tag>{accounts[c.ownerAccountId] ? t('connectors.madeBy', { name: accounts[c.ownerAccountId]!.displayName || accounts[c.ownerAccountId]!.handle }) : t('connectors.madeByOther')}</Tag>}
+                  </div>
+                  <div className="text-meta text-fg-muted">
+                    {hostOf(c.baseUrl)}
+                    {c.authKind !== 'none' && keyName && ` ${c.authKind === 'token_exchange'
+                      ? (tokenUrlOrigin(c.tokenUrl ?? '')
+                        ? t('connectors.keyToken', { name: keyName, host: hostOf(tokenUrlOrigin(c.tokenUrl ?? '')!) })
+                        : t('connectors.keyTokenNoHost', { name: keyName }))
+                      : t(c.authKind === 'bearer' ? 'connectors.keyBearer' : 'connectors.keyHeader', { name: keyName, header: c.authHeader ?? '' })}`}
+                    {` · ${c.methods.join(' ')} ${t('connectors.grantCount', { n: String(c.grantCount) })}`}
+                  </div>
+                </div>
+                {noKey && <Mark kind="attention">{t('connectors.noKey')}</Mark>}
+                <span className="flex gap-2">
+                {mine && enabled && (
+                  <Button disabled={busy} onClick={() => { setEditing({ id: c.id, draft: fromConnector(c) }); setError(null); }}>{t('connectors.edit')}</Button>
                 )}
-                {noKey && <span className="rounded bg-danger-surface px-1 text-danger">{t('connectors.noKey')}</span>}
-                {c.methods.map((m) => <span key={m} className="rounded border border-border px-1 text-fg-muted">{m}</span>)}
-                <span className="text-fg-subtle">{t('connectors.grantCount', { n: String(c.grantCount) })}</span>
-                <span className="ml-auto flex gap-1">
-                  {mine && enabled && (
-                    <button type="button" className="rounded border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken disabled:opacity-50"
-                      disabled={busy} onClick={() => { setEditing({ id: c.id, draft: fromConnector(c) }); setError(null); }}>{t('connectors.edit')}</button>
-                  )}
-                  <button type="button" className="rounded border border-border px-2 py-0.5 text-meta text-fg hover:text-danger disabled:opacity-50"
-                    disabled={busy} aria-label={t('connectors.deleteAria', { name: c.name })} onClick={() => setDeleting(c)}>{t('connectors.delete')}</button>
+                <Button disabled={busy} ariaLabel={t('connectors.deleteAria', { name: c.name })} onClick={() => { setDeleting(c); setError(null); }}>{t('connectors.delete')}</Button>
                 </span>
               </div>
+              {deleting?.id === c.id && (
+                <div className="mt-2.5">
+                  <ConfirmBand testId="connector-delete-confirm" label={t('connectors.deleteTitle', { name: c.name })} actions={(
+                    <>
+                      <Button disabled={busy} onClick={() => { setDeleting(null); setError(null); }}>{t('connectors.deleteKeep')}</Button>
+                      <Button variant="danger" testId="connector-delete-ok" disabled={busy} onClick={() => { void run('remove', c.id, () => getController().deleteConnector(c.id)).then((ok) => { if (ok) setDeleting(null); }); }}>{t('connectors.delete')}</Button>
+                    </>
+                  )}>
+                    <b>{t('connectors.deleteTitle', { name: c.name })}</b>{' '}
+                    {c.grantCount > 0 && `${t('connectors.deleteDetailUsed', { n: String(c.grantCount) })} `}{t('connectors.deleteDetail')}
+                  </ConfirmBand>
+                  {error?.at === 'remove' && error.id === c.id && errorLine}
+                </div>
+              )}
+              {notice?.id === c.id && <p role="status" className="mt-2 text-meta text-warning" data-testid="connectors-notice">{notice.text}</p>}
               {editing?.id === c.id && (
-                <ConnectorForm draft={editing.draft} busy={busy} keyOptions={keyOptions}
-                  onChange={(draft) => setEditing({ id: c.id, draft })} onCancel={() => setEditing(null)} onSubmit={(d) => submit(c.id, d)} />
+                <ConnectorForm draft={editing.draft} busy={busy} onOpenSecrets={onOpenSecrets} keyOptions={keyOptions}
+                  error={formError(c.id)} onChange={(draft) => setEditing({ id: c.id, draft })} onCancel={cancelEdit} onSubmit={(d) => submit(c.id, d)} />
               )}
             </li>
           );
         })}
       </ul>
-      {notice && <p className="mt-2 text-meta text-warning" data-testid="connectors-notice">{notice}</p>}
-      {error && <p role="alert" className="mt-2 text-meta text-danger" data-testid="connectors-error">{error}</p>}
+      {/* 다시 읽는 사이 그 줄이 없어졌으면 둘 자리가 목록 아래뿐이다. */}
+      {error && error.id !== null && !list.some((c) => c.id === error.id) && errorLine}
 
       {confirming && (
         <ConfirmDialog
@@ -211,23 +232,14 @@ export function ConnectorsSection({ secrets, enabled, onChanged }: {
           onConfirm={() => { const c = confirming; setConfirming(null); void save(c.id, c.draft); }}
         />
       )}
-      {deleting && (
-        <ConfirmDialog
-          title={t('connectors.deleteTitle', { name: deleting.name })}
-          detail={deleting.grantCount > 0 ? t('connectors.deleteDetailUsed', { n: String(deleting.grantCount) }) : t('connectors.deleteDetail')}
-          detailKind="note"
-          confirmLabel={t('connectors.delete')}
-          cancelLabel={t('secrets.cancel')}
-          danger busy={busy}
-          onCancel={() => setDeleting(null)}
-          onConfirm={() => { const c = deleting; setDeleting(null); void run(() => getController().deleteConnector(c.id)); }}
-        />
-      )}
     </section>
   );
 }
 
-function ConnectorForm({ draft, creating = false, busy, keyOptions, onChange, onCancel, onSubmit }: {
+function ConnectorForm({ draft, creating = false, busy, error, keyOptions, onOpenSecrets, onChange, onCancel, onSubmit }: {
+  onOpenSecrets?: () => void;
+  /** 저장이 실패한 까닭 — 단추 바로 아래에 선다. */
+  error?: ReactNode;
   draft: Draft; creating?: boolean; busy: boolean; keyOptions: SecretView[];
   onChange(d: Draft): void; onCancel(): void; onSubmit(d: Draft): void;
 }) {
@@ -263,7 +275,7 @@ function ConnectorForm({ draft, creating = false, busy, keyOptions, onChange, on
         <option value="">{t('connectors.keyPick')}</option>
         {keyOptions.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
       </select>
-      <span className="mt-1 block text-fg-subtle">{t('connectors.keyHint')}</span>
+      <span className="mt-1 block text-fg-muted">{t('connectors.keyHint')}{onOpenSecrets && <> <button type="button" className="font-medium text-fg underline" onClick={onOpenSecrets}>{t('connectors.openSecrets')}</button></>}</span>
     </label>
   );
   const monoInput = 'mt-1 block w-full rounded border bg-field px-2 py-1 font-mono text-meta text-fg';
@@ -278,8 +290,8 @@ function ConnectorForm({ draft, creating = false, busy, keyOptions, onChange, on
         <TextInput value={draft.baseUrl} onChange={(v) => set({ baseUrl: v })} placeholder="https://api.example.internal" disabled={busy} />
       </Field>
       <div>
-        <span className="text-meta text-fg">{t('connectors.auth')}</span>
-        <Segmented wrap label={t('connectors.auth')} value={draft.authKind} onChange={(v) => set({ authKind: v as AuthKind })} options={[
+        <span className="block text-meta text-fg">{t('connectors.auth')}</span>
+        <ChoiceSeg<AuthKind> label={t('connectors.auth')} value={draft.authKind} onChange={(authKind) => set({ authKind })} options={[
           { value: 'bearer', label: t('connectors.authBearer') }, { value: 'header', label: t('connectors.authHeader') },
           { value: 'token_exchange', label: t('connectors.authToken') }, { value: 'none', label: t('connectors.authNone') },
         ]} />
@@ -353,9 +365,10 @@ function ConnectorForm({ draft, creating = false, busy, keyOptions, onChange, on
         <span className="mt-1 block text-meta text-fg-subtle">{t('connectors.methodsHint')}</span>
       </fieldset>
       <div className="flex gap-2">
-        <Button variant="primary" onClick={() => onSubmit(draft)} disabled={busy || !ready}>{creating ? t('connectors.create') : t('connectors.save')}</Button>
+        <Button variant="solid" onClick={() => onSubmit(draft)} disabled={busy || !ready}>{creating ? t('connectors.create') : t('connectors.save')}</Button>
         <Button onClick={onCancel} disabled={busy}>{t('secrets.cancel')}</Button>
       </div>
+      {error}
     </div>
   );
 }

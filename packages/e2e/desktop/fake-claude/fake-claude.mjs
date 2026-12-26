@@ -15,6 +15,7 @@
 //   harness_errors.rs), 프롬프트 머리의 `channelId:`·`threadRootId:` 로 message.post 를 부른다(prompt_turn.rs).
 // - 글이 선 **뒤에만** assistant end_turn + system turn_duration 줄을 쓴다 — 먼저 쓰면 러너가 「끝났는데 말 안 함」으로 거둔다.
 //   그다음 러너의 SIGTERM 을 기다린다(turn_end.rs). 실패하면 end_turn 을 쓰지 않고 1 로 끝낸다.
+// - 프롬프트에 HOLD_MARK 가 있으면 글을 쓰지 않고 계속 도는 척한다 — 사람이 멈출 때까지(SIGTERM) 산다.
 //
 // 진단 기록은 `<설정 폴더>/fake-claude.log` 에 남는다(CI 아티팩트로 올린다). 프롬프트 본문은 길이만 적는다.
 import { spawn } from 'node:child_process';
@@ -25,6 +26,7 @@ import { join } from 'node:path';
 export const VERSION_LINE = '2.1.999 (Claude Code)';
 export const READY_GLYPH = '❯ ';
 export const REPLY_MARK = 'e2e-fake-claude ok';
+export const HOLD_MARK = 'e2e-hold-turn';
 const PASTE_START = '\x1b[200~';
 const PASTE_END = '\x1b[201~';
 const MCP_TIMEOUT_MS = 30_000;
@@ -227,6 +229,10 @@ async function handlePrompt(prompt, mcp, writeRecord) {
   const { channelId, threadRootId } = parseTarget(prompt);
   if (!channelId) throw new Error('no channelId line in prompt');
   if (!mcp) throw new Error('no harkroom MCP server in --mcp-config');
+  if (prompt.includes(HOLD_MARK)) {
+    log('hold: waiting to be stopped');
+    await new Promise(() => {});
+  }
   const turnId = process.env.HARKROOM_TURN_ID ?? '-';
   const result = await mcp.request('tools/call', {
     name: 'message.post',

@@ -1,4 +1,4 @@
-// Task 16 — 워크스페이스 기본값을 설정 목차의 별도 항목으로 분리한다.
+// Task 16 — 워크스페이스 기본값은 에이전트 목록에서 여는 별도 화면이다(설정 10판에서 목차 줄을 뺐다).
 //
 // identity 문서 원칙 04: **개별 에이전트의 설정이 아니다.** 한 에이전트를 고치는 화면 안에
 // 워크스페이스 전체에 걸리는 값이 앉아 있으면 지금 무엇을 고치고 있는지가 화면에서 사라진다
@@ -10,7 +10,7 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { setController, type Controller } from '../src/state/controller';
 import { AgentDefaultsSettings } from '../src/components/settings/AgentDefaultsSettings';
-import { SETTINGS_GROUPS } from '../src/components/settings/sections';
+import { SETTINGS_GROUPS, isSectionId, navSectionOf } from '../src/components/settings/sections';
 import { acc } from './helpers/fakeApi';
 
 const fakeController = () => {
@@ -43,81 +43,134 @@ afterEach(() => {
   usePrefsStore.getState().setLocale('system');
 });
 
-describe('Agent defaults — 목차의 별도 항목이다', () => {
-  it('설정 목차에서 Agents·공통 지시문 다음이다', () => {
-    const app = SETTINGS_GROUPS.find((g) => g.id === 'agents')!;
-    const ids = app.items.map((i) => i.id);
-    expect(ids).toContain('agent-defaults');
-    // 개별 → 이미 있는 에이전트가 함께 받는 글 → 새로 만들 때만 쓰는 값 순서다.
-    expect(ids.slice(0, 3)).toEqual(['agents', 'shared-instructions', 'agent-defaults']);
+describe('새 에이전트 기본값 — 목차에 없고 에이전트 목록에서 연다', () => {
+  it('목차에 줄이 없지만 옛 id 는 이 화면으로 열리고, 켜지는 줄은 「에이전트」다', () => {
+    expect(SETTINGS_GROUPS.flatMap((g) => g.items.map((i) => i.id))).not.toContain('agent-defaults');
+    expect(isSectionId('agent-defaults')).toBe(true);
+    expect(navSectionOf('agent-defaults')).toBe('agents');
+    // 객체에 원래 있는 이름이 화면으로 새지 않는다.
+    expect(isSectionId('toString')).toBe(false);
   });
 });
 
 describe('AgentDefaultsSettings', () => {
-  it('서버가 준 값으로 폼을 채운다', async () => {
+  const openModels = async () => { fireEvent.click(await screen.findByTestId('default-model-open')); };
+
+  it('서버가 준 값을 보이고, 하네스 칸은 없다', async () => {
     fakeController();
     render(<AgentDefaultsSettings />);
-    expect((await screen.findByLabelText('기본 model') as HTMLInputElement).value).toBe('sonnet-x');
-    expect((screen.getByLabelText('기본 effort') as HTMLSelectElement).value).toBe('high');
+    expect((await screen.findByTestId('default-model-open')).textContent).toContain('sonnet-x (Claude)');
+    expect((screen.getByLabelText('생각 깊이') as HTMLSelectElement).value).toBe('high');
+    expect(document.body.textContent).not.toMatch(/harness|하네스|claude-code|codex/i);
   });
 
-  /**
-   * **이 계약이 이 화면의 실질이다**(#171). `AgentsSettings` 에서 옮겨 온 회귀선이다.
-   */
-  it('지금 안 쓰는 하네스는 선택지에 없다 — 이미 기본값이면 「꺼짐」으로 남는다', async () => {
-    const c = fakeController();
-    const labelsOf = () => [...screen.getByRole('radiogroup', { name: '기본 harness' }).querySelectorAll('[role="radio"]')]
-      .map((b) => b.textContent);
-    const first = render(<AgentDefaultsSettings />);
-    await screen.findByLabelText('기본 model');
-    expect(labelsOf()).toEqual(['claude-code', 'codex']);
-    first.unmount();
-
-    c.agentDefaults.mockResolvedValue({ harness: 'pi', model: null, effort: null });
-    render(<AgentDefaultsSettings />);
-    await screen.findByLabelText('기본 model');
-    expect(labelsOf()).toEqual(['claude-code', 'codex', 'pi (꺼짐)']);
-  });
-
-  it('플래그를 켠 서버면 기본 하네스 선택지는 러너가 돌릴 수 있는 전부다 — 따로 적은 목록이 뒤처지지 않는다', async () => {
-    useAppStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
-    fakeController();
-    render(<AgentDefaultsSettings />);
-    await screen.findByLabelText('기본 model');
-    const group = screen.getByRole('radiogroup', { name: '기본 harness' });
-    const labels = [...group.querySelectorAll('[role="radio"]')].map((b) => b.textContent);
-    expect(labels).toEqual(['claude-code', 'codex', 'opencode', 'kilo', 'pi', 'omp']);
-  });
-
-  it('기본 model 을 비우면 명시적 null 을 보낸다 — 키를 빼면 서버가 손대지 않는다', async () => {
+  /** 모델만 저장하면 새 에이전트가 다른 서비스의 모델 이름을 들고 일을 시작하지 못한다. */
+  it('직접 적은 모델은 고른 서비스와 한 번에 저장한다', async () => {
     const c = fakeController();
     render(<AgentDefaultsSettings />);
-
-    // 저장 버튼이 없다(UX ⑤) — 모델 칸은 **떠날 때** 저장한다.
-    const model = await screen.findByLabelText('기본 model');
-    fireEvent.change(model, { target: { value: '' } });
-    fireEvent.blur(model);
-
-    await waitFor(() => expect(c.updateAgentDefaults).toHaveBeenCalled());
-    const patch = c.updateAgentDefaults.mock.calls[0]![0];
-    // undefined 로 보내면 JSON.stringify 가 키를 통째로 버려 '손대지 않음'이 된다.
-    expect(patch.model).toBeNull();
-    expect('model' in patch).toBe(true);
-  });
-
-  /**
-   * **바꾸면 바로 저장하고, 저장했다고 말한다**(UX ⑤ M1). 저장 버튼이 없으니 "들어갔나" 를
-   * 말할 자리는 상태 줄 하나다. 하네스는 고르는 순간 저장된다 — opencode 도 고를 수 있다.
-   */
-  it('하네스를 고르면 바로 저장하고 저장됐다고 말한다 — 켠 서버에는 opencode 도 있다', async () => {
-    useAppStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
-    const c = fakeController();
-    render(<AgentDefaultsSettings />);
-    fireEvent.click(await screen.findByRole('radio', { name: 'opencode' }));
-    await waitFor(() => expect(c.updateAgentDefaults).toHaveBeenCalled());
-    expect(c.updateAgentDefaults.mock.calls[0]![0].harness).toBe('opencode');
+    await openModels();
+    fireEvent.change(screen.getByLabelText('모델 이름 직접 적기'), { target: { value: ' gpt-x ' } });
+    fireEvent.change(screen.getByLabelText('어느 서비스의 모델인가'), { target: { value: 'codex' } });
+    fireEvent.click(screen.getByRole('button', { name: '이 이름으로 정하기' }));
+    await waitFor(() => expect(c.updateAgentDefaults).toHaveBeenCalledWith({ harness: 'codex', model: 'gpt-x' }));
     expect(await screen.findByText('✓ 저장됨')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '기본값 저장' })).toBeNull();
+    expect(screen.queryByTestId('default-model-panel')).toBeNull();
+    expect(screen.getByTestId('default-model-open').textContent).toContain('gpt-x (ChatGPT)');
+  });
+
+  it('「기본값」은 명시적 null 을 보낸다 — 키를 빼면 서버가 손대지 않는다', async () => {
+    const c = fakeController();
+    render(<AgentDefaultsSettings />);
+    await openModels();
+    fireEvent.click(screen.getByRole('button', { name: /그때 쓰는 AI 연결이 정한 모델/ }));
+    await waitFor(() => expect(c.updateAgentDefaults).toHaveBeenCalledWith({ harness: 'claude-code', model: null }));
+  });
+
+  it('생각 깊이만 바꾸면 모델·하네스를 건드리지 않는다', async () => {
+    const c = fakeController();
+    render(<AgentDefaultsSettings />);
+    fireEvent.change(await screen.findByLabelText('생각 깊이'), { target: { value: 'low' } });
+    await waitFor(() => expect(c.updateAgentDefaults).toHaveBeenCalledWith({ effort: 'low' }));
+  });
+
+  it('저장이 실패하면 고른 척하지 않는다', async () => {
+    const c = fakeController();
+    c.updateAgentDefaults.mockRejectedValue(new Error('boom'));
+    render(<AgentDefaultsSettings />);
+    await openModels();
+    fireEvent.click(screen.getByRole('button', { name: /그때 쓰는 AI 연결이 정한 모델/ }));
+    expect(await screen.findByText(/기본값을 저장하지 못했다/)).toBeTruthy();
+    expect(screen.getByTestId('default-model-open').textContent).toContain('sonnet-x');
+  });
+
+  /** 모델 목록이 길면 페이지 맨 아래는 화면 밖이다 — 실패는 누른 칸 안에 서고 그리로 옮겨 간다. */
+  it('모델 저장이 실패하면 펼친 칸 맨 위에 한 번만 말하고 그리로 옮긴다', async () => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+    try {
+      const c = fakeController();
+      c.updateAgentDefaults.mockRejectedValue(new Error('boom'));
+      render(<AgentDefaultsSettings />);
+      await openModels();
+      const pick = () => fireEvent.click(screen.getByRole('button', { name: /그때 쓰는 AI 연결이 정한 모델/ }));
+      pick();
+      const alert = await screen.findByRole('alert');
+      expect(screen.getByTestId('default-model-panel').firstElementChild!.contains(alert)).toBe(true);
+      expect(scrolled).toHaveLength(1);
+      expect(scrolled[0]!.contains(alert)).toBe(true);
+      // 다시 눌러 또 실패해도 다시 보인다.
+      pick();
+      await waitFor(() => expect(scrolled).toHaveLength(2));
+      // 칸을 접으면 실패는 원래 자리에 남는다.
+      fireEvent.click(screen.getByTestId('default-model-open'));
+      expect(screen.queryByTestId('default-model-panel')).toBeNull();
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+    } finally { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView; }
+  });
+
+  it('이 기기가 알려 준 목록에서 고르면 그 서비스와 함께 저장한다', async () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', {
+      transformCallback: () => 1,
+      invoke: vi.fn(async (cmd: string) => (cmd === 'operator_agents_list'
+        ? { communities: [{ baseUrl: 'https://c.example.com', registered: true, operatorId: 'op-1', agents: {} }] } : {})),
+    });
+    try {
+      const c = fakeController();
+      const operatorCapabilities = vi.fn(async () => ({ agentIds: [], harnesses: {
+        'claude-code': { installed: true, loggedIn: true, models: [{ id: 'sonnet-x', label: 'Sonnet X' }] },
+        codex: { installed: true, loggedIn: true, models: [{ id: 'gpt-x' }] },
+      } }));
+      setController({ ...c, api: { baseUrl: 'https://c.example.com' }, operatorCapabilities } as unknown as Controller);
+      render(<AgentDefaultsSettings />);
+      await openModels();
+      const chatgpt = await screen.findByRole('group', { name: 'ChatGPT' });
+      expect(operatorCapabilities).toHaveBeenCalledWith('op-1');
+      expect(screen.queryByTestId('default-model-unread')).toBeNull();
+      expect(screen.getByRole('button', { name: /Sonnet X/ }).getAttribute('aria-pressed')).toBe('true');
+      fireEvent.click(chatgpt.querySelector('button')!);
+      await waitFor(() => expect(c.updateAgentDefaults).toHaveBeenCalledWith({ harness: 'codex', model: 'gpt-x' }));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('이 기기에서 목록을 못 읽으면 그렇게 말하고 직접 적기는 남는다', async () => {
+    fakeController();
+    render(<AgentDefaultsSettings />);
+    await openModels();
+    expect(await screen.findByTestId('default-model-unread')).toBeTruthy();
+    expect(screen.getByLabelText('모델 이름 직접 적기')).toBeTruthy();
+  });
+
+  it('지금 안 쓰는 서비스는 고르기에 없고, 켠 서버에는 있다', async () => {
+    fakeController();
+    const services = () => [...(screen.getByLabelText('어느 서비스의 모델인가') as HTMLSelectElement).options].map((o) => o.text);
+    const first = render(<AgentDefaultsSettings />);
+    await openModels();
+    expect(services()).toEqual(['Claude', 'ChatGPT']);
+    first.unmount();
+    useAppStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
+    render(<AgentDefaultsSettings />);
+    await openModels();
+    expect(services()).toEqual(['Claude', 'ChatGPT', 'opencode', 'kilo', 'pi', 'omp']);
   });
 
   it('조회가 실패하면 오류를 보인다', async () => {
@@ -132,8 +185,8 @@ describe('AgentDefaultsSettings', () => {
     const c = fakeController();
     render(<AgentDefaultsSettings />);
 
-    expect(await screen.findByText(/admin 뿐이다/)).toBeTruthy();
-    expect(screen.queryByLabelText('기본 harness')).toBeNull();
+    expect(await screen.findByText(/관리자만 보고 바꿀 수 있다/)).toBeTruthy();
+    expect(screen.queryByTestId('default-model-open')).toBeNull();
     // 403 이 날 것을 알면서 부르지 않는다 — 붉은 글이 아무 잘못 없이 뜬다.
     expect(c.agentDefaults).not.toHaveBeenCalled();
     expect(screen.queryByRole('alert')).toBeNull();
@@ -147,7 +200,7 @@ describe('AgentDefaultsSettings — 멘션 연쇄 상한 칸은 없다', () => {
   it('admin 에게도 상한 칸·제목이 서지 않는다', async () => {
     fakeController();
     render(<AgentDefaultsSettings />);
-    expect(await screen.findByRole('radiogroup', { name: '기본 harness' })).toBeTruthy();
+    expect(await screen.findByTestId('default-model-open')).toBeTruthy();
     expect(screen.queryByText('멘션 연쇄 상한')).toBeNull();
     expect(screen.queryByLabelText('에이전트끼리 이어 부를 수 있는 홉 수')).toBeNull();
   });

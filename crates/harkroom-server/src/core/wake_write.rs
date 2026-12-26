@@ -16,8 +16,11 @@
 //! - 단독 쓰기([`write_alone`]): inbox 줄 없이 깨움 행 하나를 쓴다. `wire_id` 는 **inbox PK 수열**에서 뽑는다 — 숫자 공간이
 //!   하나라 러너가 쥔 inbox 번호와 겹치지 않는다. 부르는 곳은 아직 없다(뒤 단계). 쓰기 역할에 그 수열의 USAGE 가 있어야 한다
 //!   ([`WAKE_ALONE_SEQUENCES`]).
+//! - 출처와 권한용 일(280): 깨움 행을 넣는 함수는 모두 [`Stamp`] 를 받아 **같은 문장**에서 적는다([`super::wake_origin`]). 이 파일 밖에서
+//!   `wake` 에 넣는 코드는 없어야 하고, 시험이 그것을 본다.
 //! - 읽음: inbox 줄을 읽음으로 바꾸는 자리는 [`READ_CLOSE_SQL`] 한 문장으로 깨움도 같이 닫는다([`mark_read`]).
 //!   실패하면 옛 문장으로 다시 한다 — 읽음 처리는 스위치 때문에 실패하지 않는다.
+use super::wake_origin::Stamp;
 use sqlx::{PgConnection, PgPool};
 
 /// 스위치 환경 변수.
@@ -42,13 +45,13 @@ pub const fn enabled() -> bool {
 
 /// 글 `$1` 로 계정들 `$2` 에게 간 에이전트 inbox 줄 가운데 아직 깨움이 없는 것을 옮긴다. 거울 문장과 같은 모양 + `work_id`.
 pub const ALONG_SQL: &str = "insert into wake (account_id, message_id, channel_id, thread_root_id, work_id, reason, inbox_id, created_at, \
-                        wire_id, team_id, via_edit, stale_notified_at) \
+                        wire_id, team_id, via_edit, stale_notified_at, origin, auth_work_id) \
      select i.account_id, i.message_id, m.channel_id, coalesce(m.thread_root_id, m.id), \
             (select k.id from work k \
               where k.thread_root_id = coalesce(m.thread_root_id, m.id) \
                 and k.assignee_account_id = i.account_id and k.closed_at is null \
               order by k.created_at desc, k.id desc limit 1), \
-            i.reason, i.id, i.created_at, i.id, i.team_id, i.via_edit, i.stale_notified_at \
+            i.reason, i.id, i.created_at, i.id, i.team_id, i.via_edit, i.stale_notified_at, $3::text, $4::uuid \
        from inbox i \
        join account a on a.id = i.account_id and a.kind = 'agent' \
        join message m on m.id = i.message_id \
@@ -58,7 +61,7 @@ pub const ALONG_SQL: &str = "insert into wake (account_id, message_id, channel_i
 
 /// 같은 열쇠의 inbox 줄이 사유를 바꿨으면(위임 줄 바꿔 적기) 깨움의 사유를 맞춘다. 닫힌 깨움도 맞춘다 — 사유는 줄이
 /// 닫힌 뒤에도 판정이 읽는다(부른 사유·후속 보고 검사, [`super::wake_cause`]). 상태·닫힌 시각은 건드리지 않는다.
-pub const REASON_SQL: &str = "update wake w set reason = i.reason \
+pub const REASON_SQL: &str = "update wake w set reason = i.reason, origin = $3::text, auth_work_id = $4::uuid \
        from inbox i \
       where i.id = w.inbox_id and i.message_id = $1::uuid and i.account_id = any($2::uuid[]) \
         and w.reason <> i.reason";
@@ -66,13 +69,13 @@ pub const REASON_SQL: &str = "update wake w set reason = i.reason \
 /// inbox 줄 없이 깨움 행 하나 — 계정 `$1`(에이전트만)·글 `$2`·사유 `$3`·팀 `$4`·수정으로 생김 `$5`. `wire_id` 는 inbox PK
 /// 수열에서 뽑는다(새 수열 금지). `inbox_id` 는 빈다. 작업·채널·스레드 뿌리는 [`ALONG_SQL`] 과 같은 식으로 채운다.
 /// 계정이 에이전트가 아니거나 글이 없으면 0줄이고, 그때는 수열도 쓰지 않는다.
-pub const ALONE_SQL: &str = "insert into wake (account_id, message_id, channel_id, thread_root_id, work_id, reason, wire_id, team_id, via_edit) \
+pub const ALONE_SQL: &str = "insert into wake (account_id, message_id, channel_id, thread_root_id, work_id, reason, wire_id, team_id, via_edit, origin, auth_work_id) \
      select a.id, m.id, m.channel_id, coalesce(m.thread_root_id, m.id), \
             (select k.id from work k \
               where k.thread_root_id = coalesce(m.thread_root_id, m.id) \
                 and k.assignee_account_id = a.id and k.closed_at is null \
               order by k.created_at desc, k.id desc limit 1), \
-            $3::text, nextval(pg_get_serial_sequence('inbox', 'id')::regclass), $4::uuid, $5::bool \
+            $3::text, nextval(pg_get_serial_sequence('inbox', 'id')::regclass), $4::uuid, $5::bool, $6::text, $7::uuid \
        from account a \
        join message m on m.id = $2::uuid \
       where a.id = $1::uuid and a.kind = 'agent' \
@@ -102,6 +105,7 @@ async fn along_inner(
     conn: &mut PgConnection,
     message_id: &str,
     accounts: &[String],
+    stamp: &Stamp,
     alone: bool,
 ) -> Result<(), sqlx::Error> {
     use super::wake_only::{DETACH_SQL, MERGE_SQL};
@@ -110,17 +114,23 @@ async fn along_inner(
         sqlx::query(MERGE_SQL)
             .bind(message_id)
             .bind(accounts)
+            .bind(stamp.origin().as_str())
+            .bind(stamp.work())
             .execute(&mut *conn)
             .await?;
     }
     sqlx::query(ALONG_SQL)
         .bind(message_id)
         .bind(accounts)
+        .bind(stamp.origin().as_str())
+        .bind(stamp.work())
         .execute(&mut *conn)
         .await?;
     sqlx::query(REASON_SQL)
         .bind(message_id)
         .bind(accounts)
+        .bind(stamp.origin().as_str())
+        .bind(stamp.work())
         .execute(&mut *conn)
         .await?;
     if alone {
@@ -140,11 +150,12 @@ pub async fn along(
     conn: &mut PgConnection,
     message_id: &str,
     accounts: &[String],
+    stamp: &Stamp,
 ) -> Result<(), sqlx::Error> {
     if accounts.is_empty() {
         return Ok(());
     }
-    write_now(conn, message_id, accounts).await
+    write_now(conn, message_id, accounts, stamp).await
 }
 
 /// [`along`] 의 몸(시험이 직접 부른다). 쓰기 중단([`super::wake_only::writes`])은 따른다.
@@ -152,8 +163,9 @@ pub async fn write_now(
     conn: &mut PgConnection,
     message_id: &str,
     accounts: &[String],
+    stamp: &Stamp,
 ) -> Result<(), sqlx::Error> {
-    write_mode(conn, message_id, accounts, true).await
+    write_mode(conn, message_id, accounts, stamp, true).await
 }
 
 /// [`write_now`] 의 몸 — `alone` 이면 옮긴 에이전트 inbox 줄을 지운다(E3-4, 시험이 직접 부른다). 한 묶음으로 돈다:
@@ -162,11 +174,12 @@ pub async fn write_mode(
     conn: &mut PgConnection,
     message_id: &str,
     accounts: &[String],
+    stamp: &Stamp,
     alone: bool,
 ) -> Result<(), sqlx::Error> {
     use sqlx::Connection;
     let mut tx = conn.begin().await?;
-    if let Err(e) = along_inner(&mut tx, message_id, accounts, alone).await {
+    if let Err(e) = along_inner(&mut tx, message_id, accounts, stamp, alone).await {
         eprintln!("wake_write: failed ({})", kind_of(&e));
         return Err(e);
     }
@@ -220,6 +233,7 @@ pub async fn write_alone(
     reason: &str,
     team_id: Option<&str>,
     via_edit: bool,
+    stamp: &Stamp,
 ) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar(ALONE_SQL)
         .bind(account)
@@ -227,6 +241,8 @@ pub async fn write_alone(
         .bind(reason)
         .bind(team_id)
         .bind(via_edit)
+        .bind(stamp.origin().as_str())
+        .bind(stamp.work())
         .fetch_optional(conn)
         .await
 }
@@ -236,8 +252,9 @@ pub async fn along_one(
     conn: &mut PgConnection,
     message_id: &str,
     account: &str,
+    stamp: &Stamp,
 ) -> Result<(), sqlx::Error> {
-    write_now(conn, message_id, &[account.to_owned()]).await
+    write_now(conn, message_id, &[account.to_owned()], stamp).await
 }
 
 /// [`along_one`] 과 같되 막 넣은 줄을 있던 깨움에 **합치지 않는다** — 같은 글로 다시 알리는 줄(진전 없음 사다리의 구간마다 한 번)은
@@ -247,17 +264,23 @@ pub async fn along_fresh(
     conn: &mut PgConnection,
     message_id: &str,
     account: &str,
+    stamp: &Stamp,
 ) -> Result<(), sqlx::Error> {
     use sqlx::Connection;
     let accounts = [account.to_owned()];
     let mut tx = conn.begin().await?;
-    for sql in [ALONG_SQL, super::wake_only::DETACH_SQL] {
-        sqlx::query(sql)
-            .bind(message_id)
-            .bind(&accounts[..])
-            .execute(&mut *tx)
-            .await?;
-    }
+    sqlx::query(ALONG_SQL)
+        .bind(message_id)
+        .bind(&accounts[..])
+        .bind(stamp.origin().as_str())
+        .bind(stamp.work())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(super::wake_only::DETACH_SQL)
+        .bind(message_id)
+        .bind(&accounts[..])
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await
 }
 
@@ -320,10 +343,13 @@ mod tests {
     #[test]
     fn four_columns_come_from_the_inbox_row() {
         // `wire_id` 는 inbox 줄의 id 그대로다 — 러너에게 나가던 번호가 바뀌지 않는다.
-        assert!(ALONG_SQL.contains("wire_id, team_id, via_edit, stale_notified_at) "));
         assert!(
-            ALONG_SQL.contains("i.created_at, i.id, i.team_id, i.via_edit, i.stale_notified_at ")
+            ALONG_SQL
+                .contains("wire_id, team_id, via_edit, stale_notified_at, origin, auth_work_id) ")
         );
+        assert!(ALONG_SQL.contains(
+            "i.created_at, i.id, i.team_id, i.via_edit, i.stale_notified_at, $3::text, $4::uuid "
+        ));
     }
 
     #[test]
@@ -345,7 +371,7 @@ mod tests {
         assert!(REASON_SQL.contains("i.message_id = $1::uuid and i.account_id = any($2::uuid[])"));
         // 사유는 닫힌 깨움도 맞춘다(판정이 닫힌 뒤에도 읽는다) — 상태·닫힌 시각은 안 건드린다.
         assert!(!REASON_SQL.contains("state"));
-        assert!(REASON_SQL.starts_with("update wake w set reason = i.reason "));
+        assert!(REASON_SQL.starts_with("update wake w set reason = i.reason, origin = $3::text, "));
         // 지워진 줄의 깨움은 열린 것만 닫는다.
         assert!(
             CANCEL_SQL

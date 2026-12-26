@@ -55,6 +55,9 @@ async fn run(conn: &mut PgConnection, c: &Value) -> Result<String, sqlx::Error> 
         channel_id: &channel,
         author_id: &author,
         message_id: &message_id,
+        stamp: &harkroom_server::core::wake_origin::Stamp::unknown(
+            harkroom_server::core::wake_origin::WakeOrigin::HumanPost,
+        ),
     };
     fan_out_calls(&mut *conn, &post, &r, &mut notified).await?;
     Ok(message_id)

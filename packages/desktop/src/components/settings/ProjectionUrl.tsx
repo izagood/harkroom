@@ -3,6 +3,7 @@ import type { ProjectionConfigView, ProjectionUrlSource } from '@harkroom/shared
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { Button, Field, TextInput } from './primitives';
+import { ConfirmBand } from './rows';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n';
 
@@ -25,7 +26,7 @@ const SOURCE_LABEL: Record<ProjectionUrlSource, MessageKey> = {
  *
  * ## 왜 상태 줄과 별 조각인가
  *
- * 위의 `ProjectionRow` 는 `/projection/status`(모든 로그인 사용자)를 읽어 "투영이 돌고
+ * 위의 상태 줄은 `/projection/status`(모든 로그인 사용자)를 읽어 "투영이 돌고
  * 있는가" 를 말한다. 이 줄은 `/settings/projection`(admin)을 읽어 "무엇을 바라볼 것인가" 를
  * 말한다. **두 사실의 출처가 다르므로** 한 줄에 합치지 않는다 — 합치면 한쪽 조회가
  * 실패했을 때 어느 사실을 못 읽은 것인지 화면이 말할 수 없다.
@@ -42,6 +43,7 @@ export function ProjectionUrl() {
   const [config, setConfig] = useState<ProjectionConfigView | 'error' | null>(null);
   const [draft, setDraft] = useState('');
   const [editing, setEditing] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 훅은 조건 앞에서 부른다 — 아래 `if (!isAdmin) return null` 보다 먼저여야 한다.
@@ -66,6 +68,7 @@ export function ProjectionUrl() {
       setConfig(next);
       setDraft(next.url ?? '');
       setEditing(false);
+      setClearing(false);
       // 상태 줄이 따라오게 한다. 정기 갱신은 60 초 주기라, 그것에 맡기면 방금 켠 투영이
       // 최대 1 분 동안 꺼진 것처럼 보이고 사용자는 저장이 실패했다고 읽는다.
       await getController().refreshProjection();
@@ -75,7 +78,7 @@ export function ProjectionUrl() {
   };
 
   return (
-    <div className="px-4 py-3">
+    <div className="px-3.5 py-3">
       {config === null && <p className="text-meta text-fg-muted">{t('projection.url.loading')}</p>}
       {config === 'error' && (
         <p role="alert" className="text-meta text-danger">{t('projection.url.loadFailed')}</p>
@@ -101,7 +104,7 @@ export function ProjectionUrl() {
                 onChange={setDraft}
               />
             </span>
-            <Button variant="primary" type="submit" disabled={busy || !draft.trim()}>
+            <Button variant="solid" type="submit" disabled={busy || !draft.trim()}>
               {t('projection.url.connect')}
             </Button>
           </form>
@@ -109,8 +112,9 @@ export function ProjectionUrl() {
         </div>
       )}
       {config !== null && config !== 'error' && !editing && config.source !== null && (
-        <div className="flex items-center gap-3">
-          <span data-testid="projection-source" className="min-w-0 flex-1 truncate text-meta text-fg-muted">
+        <div className="flex flex-wrap items-center gap-3">
+          <span data-testid="projection-source" className="min-w-0 flex-[1_1_220px] text-meta text-fg-muted [overflow-wrap:anywhere]">
+            {config.url && <b className="block text-body text-fg">{config.url.replace(/^https?:\/\//, '')}</b>}
             {/* 틀과 출처 이름을 갈라 둔다 — 한국어는 `출처: X` 이고 영어는 `Source: X` 라
                 지금은 어순이 같지만, 이 자리를 조각으로 이어 붙이면 그 어순이 코드에
                 굳는다(`waitChain.link` 가 금지한 그것). 틀이 자리표시자를 받으므로
@@ -122,10 +126,23 @@ export function ProjectionUrl() {
           </Button>
           {/* 앱 값이 없으면 지울 것이 없다. 누를 수 있게 두면 아무 일도 없는 버튼이 된다. */}
           {config.appUrl !== null && (
-            <Button variant="danger" disabled={busy} onClick={() => void commit(null)}>
+            <Button disabled={busy} onClick={() => setClearing(true)}>
               {t('projection.url.clear')}
             </Button>
           )}
+        </div>
+      )}
+      {clearing && config !== null && config !== 'error' && (
+        <div className="mt-2">
+          <ConfirmBand testId="projection-clear-confirm" label={t('projection.url.clearTitle')} actions={(
+            <>
+              <Button disabled={busy} onClick={() => setClearing(false)}>{t('projection.url.clearKeep')}</Button>
+              <Button variant="danger" disabled={busy} onClick={() => void commit(null)}>{t('projection.url.clear')}</Button>
+            </>
+          )}>
+            <b>{t('projection.url.clearTitle')}</b>{' '}
+            {config.envUrl ? t('projection.url.hintFallback', { url: config.envUrl }) : t('projection.url.hintOff')}
+          </ConfirmBand>
         </div>
       )}
       {config !== null && config !== 'error' && editing && (
@@ -148,7 +165,7 @@ export function ProjectionUrl() {
             />
           </Field>
           <div className="flex items-center gap-2">
-            <Button variant="primary" disabled={busy} onClick={() => void commit(draft)}>
+            <Button variant="solid" disabled={busy} onClick={() => void commit(draft)}>
               {t('projection.url.save')}
             </Button>
             <Button disabled={busy} onClick={() => { setEditing(false); setError(null); }}>

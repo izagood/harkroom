@@ -557,7 +557,8 @@ pub fn rust_takes(s: Shape<'_>) -> Option<Decision> {
     let d = option_decision(s.option)?;
     // MG3 — 범위 요청(kind `scope`)과 범위 선택지는 꼴이 어긋나도 전부 Rust 가 받는다: 승인 쓰기의 범위 갈래
     // ([`super::decide_scope::write`])가 줄을 쓰거나 쓰기 없이 거절한다. 다른 길로 넘기지 않는다(허용 방식).
-    if s.kind == "scope" || d == Decision::ApproveScope {
+    // 소유자 확인 카드(`secret`·`api`)도 전부 Rust 가 받는다 — 거절은 쓰고, 허락은 승인 입구가 쓰기 없이 돌려보낸다(`owner_ask`).
+    if s.kind == "scope" || d == Decision::ApproveScope || super::owner_ask::is_kind(s.kind) {
         return Some(d);
     }
     // S5.4 — `once` 는 머지 거절 카드의 [이번 한 번](거절 기록 있음, 15d 부터 위임장이 있어도)에만 쓰기로 이어진다.
@@ -1067,6 +1068,10 @@ async fn deny_attempt(
     let Some(locked) = locked else {
         return Ok(Some(not_found()));
     };
+    // 소유자 확인 카드는 결정권을 나눠 받은 사람도 거절하지 못한다.
+    if super::owner_ask::is_kind(&locked.kind) && !as_owner {
+        return Ok(Some(refused(403, "forbidden", FORBIDDEN_MESSAGE)));
+    }
     // S5.4 12e — 만료면 TS 처럼 tx 를 버리고 그 요청만 만료로 닫은 뒤 409(거절 풀에 만료 칸이 다 있을 때만, 아니면 TS).
     if locked.status == "pending" && locked.expired && super::decide_approve::deny_expire_core_on()
     {

@@ -1,5 +1,6 @@
-import { useId, type KeyboardEvent, type ReactNode } from 'react';
-import { Switch } from './primitives';
+import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useT } from '../../i18n/useT';
+import { Button, Switch } from './primitives';
 
 /**
  * 설정 10판의 줄 부품. 새 모습으로 옮긴 화면만 쓴다 — 아직 안 옮긴 화면은 `primitives` 의
@@ -41,7 +42,8 @@ export function SettingRow({ label, note, lead, children, below, testId, labelId
 }
 
 /** 켜고 끄는 줄. 글을 눌러도 켜지고, 설명은 스위치에 이어 읽힌다. */
-export function SwitchRow({ label, suffix, note, describedBy = [], checked, disabled, onChange }: {
+export function SwitchRow({ label, suffix, note, describedBy = [], checked, disabled, onChange, testId }: {
+  testId?: string;
   label: string;
   /** 이름 뒤에 흐리게 붙는 말(「(Ludicrous)」). 접근성 이름에는 넣지 않는다. */
   suffix?: string;
@@ -54,7 +56,7 @@ export function SwitchRow({ label, suffix, note, describedBy = [], checked, disa
         <span className="block font-medium text-fg">{label}{suffix && <span className="font-normal text-fg-muted"> {suffix}</span>}</span>
         <span id={noteId} className="block text-meta text-fg-muted">{note}</span>
       </span>
-      <Switch ariaLabel={label} ariaDescribedBy={[noteId, ...describedBy].join(' ')} checked={checked} disabled={disabled} onChange={onChange} />
+      <Switch testId={testId} ariaLabel={label} ariaDescribedBy={[noteId, ...describedBy].join(' ')} checked={checked} disabled={disabled} onChange={onChange} />
     </label>
   );
 }
@@ -123,5 +125,73 @@ export function Mark({ kind, children, testId }: { kind: 'ok' | 'off' | 'attenti
       </span>
       {children}
     </span>
+  );
+}
+
+/** 못 읽었다 — 「없다」와 갈라 말하고, 다시 읽는 단추를 바로 옆에 둔다. */
+export function LoadError({ title, note, onRetry, testId }: { title: string; note?: string; onRetry(): void; testId?: string }) {
+  const t = useT();
+  return (
+    <div role="alert" data-testid={testId} className="mb-6 flex flex-wrap items-center gap-3 rounded-card border border-accent bg-surface-raised px-3.5 py-3">
+      <span aria-hidden className="grid size-4 shrink-0 place-items-center rounded-sm bg-accent text-meta font-semibold text-fg-on-strong">✕</span>
+      <div className="min-w-0 flex-1 break-keep">
+        <div className="font-medium text-fg">{title}</div>
+        {note && <div className="text-meta text-fg-muted">{note}</div>}
+      </div>
+      <Button onClick={onRetry}>{t('common.retry')}</Button>
+    </div>
+  );
+}
+
+/** 처음 읽는 동안의 빈 줄. */
+export function Skeleton({ label, rows = 3 }: { label: string; rows?: number }) {
+  return (
+    <div role="status" aria-label={label} className="space-y-2">
+      {Array.from({ length: rows }, (_, n) => <div key={n} className="h-14 animate-pulse rounded-card bg-surface-sunken motion-reduce:animate-none" />)}
+    </div>
+  );
+}
+
+/** 아직 아무것도 없을 때 — 무엇이 생기면 여기 뜨는지까지 말한다. */
+export function EmptyBox({ title, note, children, testId }: { title: string; note: string; children?: ReactNode; testId?: string }) {
+  return (
+    <div data-testid={testId} className="break-keep rounded-card border border-border px-4 py-8 text-center">
+      <div className="font-semibold text-fg">{title}</div>
+      <div className="mt-1 text-meta text-fg-muted">{note}</div>
+      {children && <div className="mt-4">{children}</div>}
+    </div>
+  );
+}
+
+/** 줄 아래 붙는 확인 띠. 무슨 일이 일어나는지 적고, 되돌리는 단추가 앞에 선다. */
+export function ConfirmBand({ children, actions, testId, label }: { children: ReactNode; actions: ReactNode; testId?: string; label?: string }) {
+  return (
+    <div role="group" aria-label={label} data-testid={testId} className="flex flex-wrap items-center gap-2 rounded-row bg-surface-sunken px-3 py-2.5">
+      <div className="min-w-0 flex-[1_1_260px] break-keep text-fg">{children}</div>
+      {actions}
+    </div>
+  );
+}
+
+/**
+ * 누른 자리에 서는 결과 한 줄 — 실패(alert)나 끝남(status). 화면 맨 아래 줄에서 눌렀으면 글이 화면 밖에 서므로, 설 때 보일
+ * 만큼만 화면을 옮긴다(이미 보이면 그대로다).
+ */
+export function RowNote({ children, ok = false, className = '', testId }: { children: ReactNode; ok?: boolean; className?: string; testId?: string }) {
+  const el = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { el.current?.scrollIntoView?.({ block: 'nearest' }); }, []);
+  return (
+    <p ref={el} role={ok ? 'status' : 'alert'} data-testid={testId}
+      className={`scroll-my-4 text-meta [overflow-wrap:anywhere] ${ok ? 'text-fg' : 'text-danger'} ${className}`}>{children}</p>
+  );
+}
+
+/** 줄을 펼치는 ▸. 펼친 칸의 id 를 `controls` 로 잇는다. */
+export function Chevron({ open, label, onToggle, controls, testId }: { open: boolean; label: string; onToggle(): void; controls?: string; testId?: string }) {
+  return (
+    <button type="button" data-testid={testId} aria-expanded={open} aria-controls={open ? controls : undefined} aria-label={label}
+      className="size-6 shrink-0 rounded-row text-fg-muted hover:bg-surface-hover" onClick={onToggle}>
+      <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+    </button>
   );
 }

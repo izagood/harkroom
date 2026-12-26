@@ -9,9 +9,37 @@
 //!   바깥 tx 를 망가뜨리지 않고 그 깨움만 되돌린다.
 use super::audience::audience_on;
 use super::msg_read::message_by_id;
+use super::wake_origin::{Stamp, WakeOrigin};
 use crate::write::emit_event;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
+
+/// 카드 때문에 깨우는 까닭 — 깨움의 사유와 출처가 여기서 함께 정해진다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskWake {
+    /// 카드에 답이 왔다(카드를 세운 쪽).
+    Answered,
+    /// 카드가 답 없이 닫혔다(카드를 세운 쪽).
+    Closed,
+    /// 카드가 걸린 계획 단계의 담당(카드를 세운 쪽이 아니다).
+    Step,
+}
+
+impl AskWake {
+    fn reason(self) -> &'static str {
+        match self {
+            AskWake::Answered | AskWake::Step => "ask_answered",
+            AskWake::Closed => "ask_closed",
+        }
+    }
+    fn origin(self) -> WakeOrigin {
+        match self {
+            AskWake::Answered => WakeOrigin::AskAnswered,
+            AskWake::Closed => WakeOrigin::AskClosed,
+            AskWake::Step => WakeOrigin::AskStep,
+        }
+    }
+}
 
 /// TS `wakeAsker` — 물어본 쪽 inbox 한 줄 + `inbox.updated`. 자기 자신은 깨우지 않는다. 던지지 않는다.
 /// `label` 은 실패 기록의 머리(어느 길에서 깨웠나).
@@ -21,8 +49,9 @@ pub async fn wake_asker(
     asker_id: Option<&str>,
     actor_id: &str,
     message_id: &str,
-    reason: &str,
+    origin: AskWake,
 ) {
+    let reason = origin.reason();
     let Some(asker) = asker_id.filter(|a| !a.is_empty() && *a != actor_id) else {
         return;
     };
@@ -36,7 +65,14 @@ pub async fn wake_asker(
         .bind(reason)
         .execute(&mut *sp)
         .await?;
-        super::wake_write::along_one(&mut sp, message_id, asker).await?;
+        // 답이면 답한 사람을 본다 — 그 일을 시킨 사람의 답일 때만 카드를 세운 턴의 일을 잇는다. 닫힘·단계 담당은 비운다.
+        let stamp = match origin {
+            AskWake::Answered => {
+                super::wake_origin::card_answer(&mut sp, message_id, asker, actor_id).await
+            }
+            AskWake::Closed | AskWake::Step => Stamp::unknown(origin.origin()),
+        };
+        super::wake_write::along_one(&mut sp, message_id, asker, &stamp).await?;
         emit_event(
             &mut sp,
             &json!({ "type": "inbox.updated", "accountId": asker }),
@@ -122,7 +158,7 @@ pub async fn sync_ask_mirrors(
         return Ok(());
     };
     let s = |k: &str| ask.get(k).and_then(Value::as_str).map(str::to_owned);
-    let (rows, reason, actor): (Vec<(String, Option<String>)>, &str, String) =
+    let (rows, reason, actor): (Vec<(String, Option<String>)>, AskWake, String) =
         if let Some(with) = ask.get("answeredWith").filter(|v| !v.is_null()) {
             let with = with
                 .as_str()
@@ -144,7 +180,7 @@ pub async fn sync_ask_mirrors(
             .bind(s("answeredAt"))
             .fetch_all(&mut *conn)
             .await?;
-            (rows, "ask_answered", s("answeredBy").unwrap_or_default())
+            (rows, AskWake::Answered, s("answeredBy").unwrap_or_default())
         } else if let Some(closed_at) = s("closedAt") {
             let rows = sqlx::query_as(
                 "update message set meta = jsonb_set(jsonb_set(jsonb_set(meta::jsonb, \
@@ -161,7 +197,7 @@ pub async fn sync_ask_mirrors(
             .bind(s("closedReason").unwrap_or_else(|| "declined".to_owned()))
             .fetch_all(&mut *conn)
             .await?;
-            (rows, "ask_closed", s("closedBy").unwrap_or_default())
+            (rows, AskWake::Closed, s("closedBy").unwrap_or_default())
         } else {
             return Ok(());
         };

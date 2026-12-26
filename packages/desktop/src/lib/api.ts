@@ -1,9 +1,10 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from './memoryCleanupSettings';
+import type { AgentActivityView as VisibleTurn } from '@harkroom/shared';
 import type { AgentActivityView, AgentStateView } from './agentStates';
 import type {
   AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
-  AgentModelOptions, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage,
+  AgentModelOptions, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage, ThreadTitle,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, MessagePreviewsResponse, AttachmentMetaResponse, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
 import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen } from '@harkroom/shared';
 import type { SharedChange, SharedInstructionsView, SharedPreview, SharedReceiver, SharedRevision, SharedRevisionRow } from './sharedInstructions';
@@ -87,6 +88,12 @@ export interface SecretAccessView {
 export interface SecretRevealView {
   steppedUpUntil: string; name: string; kind: 'text' | 'file'; filename: string | null; version: number;
   value?: string; valueBase64?: string;
+}
+
+/** 소유자 확인 카드의 내용(`GET /owner-approvals/:id`). `query` 는 질의 칸 이름이고 값은 서버가 가린다(이름을 못 보이면 null). */
+export interface OwnerApprovalView {
+  requestId: string; kind: 'secret' | 'api'; name: string; digest: string;
+  method?: string; url?: string; query?: (string | null)[];
 }
 
 /** `GET /agents/:id/decide-check` 응답(P1 #1662). 스위치가 꺼졌으면 범위와 관계없이 `switchOff`. */
@@ -713,6 +720,15 @@ export class ApiClient {
   }
 
   /**
+   * 볼 수 있는 채널에서 도는 턴 전부 — 남의 에이전트 것도 온다. 내가 시킨 턴에는 `requested`·`canStop` 이 실린다
+   * (작성창 위 「내가 시킨 일」 줄의 재료). 칸을 모르는 옛 서버면 그 줄이 안 설 뿐이다.
+   */
+  async visibleTurns(): Promise<VisibleTurn[]> {
+    const res = await this.req<{ sessions: VisibleTurn[] }>('GET', '/agent-sessions?scope=visible');
+    return res.sessions;
+  }
+
+  /**
    * **아직 오지 않은 깨움 예약**(Agents 관제 4단계 — 대기). 세션 목록과 달리 이것은
    * 테이블에서 오므로 **릴레이가 끊겨도 답이 온다** — 화면이 "도는 턴은 모른다"와
    * "기다리는 것은 이만큼"을 한 자리에서 함께 말할 수 있는 근거다.
@@ -781,7 +797,7 @@ export class ApiClient {
    * `runner_outdated`) — 사람이 할 일이 다르므로 문구를 뭉치지 않는다.
    */
   cancelAgentSession(sessionId: string): Promise<{ ok: true }> {
-    return this.req('POST', `/agent-sessions/${sessionId}/cancel`);
+    return this.req('POST', `/agent-sessions/${encodeURIComponent(sessionId)}/cancel`);
   }
 
   /**
@@ -1104,6 +1120,14 @@ export class ApiClient {
    */
   decideCheck(agentId: string, channelId: string): Promise<DecideCheck> {
     return this.req('GET', `/agents/${encodeURIComponent(agentId)}/decide-check?channelId=${encodeURIComponent(channelId)}`);
+  }
+  /** 소유자 확인 카드의 내용 — 소유자의 사람 세션에만 온다. 화면은 저장하지 않는다. */
+  ownerApproval(messageId: string): Promise<OwnerApprovalView> {
+    return this.req('GET', `/owner-approvals/${messageId}`);
+  }
+  /** 이번 한 번 허락. `digest` 는 화면에 보인 내용의 것이다 — 그 사이 바뀌었으면 409 `content_changed`. */
+  approveOwnerApproval(messageId: string, digest: string): Promise<MessageRow> {
+    return this.req('POST', `/owner-approvals/${messageId}/approve`, { digest });
   }
   getMergeAccounts(agentId: string, operatorId?: string): Promise<import('@harkroom/shared/operatorProtocol').MergeAccountsView & { operatorIds?: string[] }> {
     const q = operatorId ? `?operatorId=${encodeURIComponent(operatorId)}` : '';
@@ -1478,6 +1502,13 @@ export class ApiClient {
   async planStart(rootId: string, body: { steps: PlanStartStep[]; ifRev: number; locale: 'ko' | 'en' }): Promise<PlanStartDone>;
   async planStart(rootId: string, body: Record<string, unknown>): Promise<PlanStartPreview | PlanStartDone> {
     return this.req('POST', `/threads/${rootId}/plan/start`, body);
+  }
+  /** 스레드 제목을 사람이 고친다(사람 세션만, 마이그 250). 빈 글자·`null` 은 비움 → 자동 제목으로 돌아간다. */
+  async setThreadTitle(rootId: string, title: string | null): Promise<ThreadTitle | null> {
+    const r = title && title.trim()
+      ? await this.req<{ title: ThreadTitle | null }>('PUT', `/threads/${encodeURIComponent(rootId)}/title`, { title })
+      : await this.req<{ title: ThreadTitle | null }>('DELETE', `/threads/${encodeURIComponent(rootId)}/title`);
+    return r.title;
   }
   /** 관리 에이전트를 바꾸거나 비운다(사람 세션만). */
   async setPlanManager(rootId: string, managerId: string | null): Promise<ThreadPlanView> {
@@ -1911,9 +1942,12 @@ export class ApiClient {
     return this.req<WorkspaceSkillView>('GET', `/skills/${encodeURIComponent(slug)}`);
   }
 
-  /** 스킬 승인(#311). admin 전용. */
-  approveSkill(slug: string): Promise<WorkspaceSkillView> {
-    return this.req('POST', `/skills/${encodeURIComponent(slug)}/approve`);
+  /**
+   * 스킬 승인(#311). admin 전용. `body` 는 **사람이 화면에서 본 본문**이다 — 서버는 지금 본문이 이것과 다르면
+   * 409 `skill_changed` 로 거절한다. 이 칸을 모르는 옛 서버는 비교하지 않고 승인한다.
+   */
+  approveSkill(slug: string, body: string): Promise<WorkspaceSkillView> {
+    return this.req('POST', `/skills/${encodeURIComponent(slug)}/approve`, { body });
   }
 
   /** 스킬 비활성화/거부(#311). admin 전용. */

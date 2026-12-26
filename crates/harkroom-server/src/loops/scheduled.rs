@@ -119,7 +119,10 @@ pub async fn send_one_due(
         Some(&id),
         &audience,
         ch_kind.as_deref() == Some("dm"),
-        &Origin::default(),
+        &Origin {
+            wake_origin: Some(crate::core::wake_origin::WakeOrigin::ScheduledPost),
+            ..Origin::default()
+        },
     )
     .await?;
     let posted = |row: &str| -> Option<String> {

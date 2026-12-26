@@ -128,7 +128,8 @@ void main() {
     for (final hidden in ['돌리는 중이다', '실패 둘 고쳤다']) {
       expect(find.textContaining(hidden), findsNothing, reason: hidden);
     }
-    expect(find.textContaining('원글: 테스트 돌려 줘'), findsOneWidget);
+    // 머리 제목도 원글에서 뽑은 규칙 제목이라 같은 글이 선다 — 피드 안만 센다.
+    expect(find.descendant(of: find.byKey(const Key('thread-feed')), matching: find.textContaining('원글: 테스트 돌려 줘')), findsOneWidget);
     expect(find.textContaining('사람 말: 고마워'), findsOneWidget);
   });
 

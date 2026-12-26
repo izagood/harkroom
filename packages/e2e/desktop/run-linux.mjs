@@ -1,18 +1,21 @@
 // Ubuntu 데스크톱 E2E(s8) 시나리오 — run-linux.sh 가 keyring·tauri-driver 를 띄운 뒤 부른다.
 //
-//   1. 새 서버에 owner 를 /bootstrap 으로 만든다(비밀번호는 회차 난수 — 비밀 없음).
+//   1. 새 서버에 owner(e2e-keeper)를 /bootstrap 으로 만들고, 앱을 쓸 사람(e2e-user)을 초대해 admin 으로 둔다
+//      (비밀번호는 회차 난수 — 비밀 없음).
 //   2. **설치된 앱**을 tauri-driver 로 띄워 로그인 화면에 서버·아이디·비밀번호를 넣고 로그인한다.
 //   3. 앱이 오퍼레이터를 띄워 자동 등록할 때까지(GET /operators online) 기다린다.
 //   4. claude-code 에이전트를 만들고, 이 기기 오퍼레이터의 로컬 목록에 넣고(`harkroom-operator agent add` —
 //      HTTP 길이 없다), 그 오퍼레이터에 배정한다.
 //   5. general 채널에 @에이전트 글을 올리고, 가짜 claude 가 그 스레드에 세운 답글(REPLY_MARK)을 기다린다.
+//   6. 에이전트를 e2e-keeper 에게 넘기고 e2e-user 를 member 로 내린 뒤, e2e-user 가 끝나지 않는 일을 시킨다. 앱에서 그 스레드의
+//      「내가 시킨 일」 [멈추기]를 눌러 진짜 러너의 턴이 멈추고 줄이 「멈췄다」가 되는지 본다.
 //   단계마다 화면을 E2E_OUT/NN-이름.png 로 남긴다(CI 아티팩트). 실패해도 마지막 화면·오퍼레이터 로그를 남긴다.
 import { execFileSync } from 'node:child_process';
 import { randomBytes, createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { REPLY_MARK } from './fake-claude/fake-claude.mjs';
+import { HOLD_MARK, REPLY_MARK } from './fake-claude/fake-claude.mjs';
 import { WebDriver } from './webdriver.mjs';
 
 const server = process.env.E2E_SERVER.replace(/\/$/, '');
@@ -99,6 +102,34 @@ const SUBMIT_LOGIN = `
 
 const HAS_PASSWORD_INPUT = `return !!Array.from(document.querySelectorAll('input[type=password]')).find((i) => i.offsetParent !== null);`;
 
+/** `text` 가 든 글 줄에서 답글 요약 버튼을 눌러 스레드를 연다. */
+const OPEN_THREAD = `
+  const [text] = arguments;
+  const summary = /답글 \\d+개|\\d+ repl/;
+  const bodies = Array.from(document.querySelectorAll('[data-testid="message-body-column"]')).filter((e) => e.textContent.includes(text));
+  for (const b of bodies) {
+    const btn = Array.from(b.querySelectorAll('button')).find((x) => summary.test(x.getAttribute('aria-label') ?? x.textContent));
+    if (btn) { btn.click(); return true; }
+  }
+  return false;`;
+
+/** 그 에이전트의 「내가 시킨 일」 줄 상태(없으면 null). */
+const REQUESTED_PHASE = `
+  return document.querySelector('[data-testid="requested-turn-' + arguments[0] + '"]')?.getAttribute('data-phase') ?? null;`;
+
+/** 사이드바에서 그 채널을 연다 — 첫 로그인에는 마지막 채널이 없어 앱이 채널을 고르지 않은 채 선다. */
+const OPEN_CHANNEL = `
+  const el = document.querySelector('[data-channel-row="' + arguments[0] + '"]');
+  if (!el) return false;
+  el.click();
+  return true;`;
+
+const CLICK_TESTID = `
+  const el = document.querySelector('[data-testid="' + arguments[0] + '"]');
+  if (!el) return false;
+  el.click();
+  return true;`;
+
 function collectOperatorLogs() {
   const root = join(homedir(), '.harkroom-agent', 'c');
   if (!existsSync(root)) return;
@@ -137,10 +168,18 @@ async function main() {
   // 1. 서버·owner
   await until('서버 /healthz', async () => (await fetch(`${server}/healthz`)).ok, 120_000);
   const password = randomBytes(18).toString('base64url');
-  const loginId = 'e2e-owner';
-  await call('POST', '/bootstrap', { handle: loginId, loginId, displayName: 'E2E Owner', password });
+  const keeperLogin = 'e2e-keeper';
+  await call('POST', '/bootstrap', { handle: keeperLogin, loginId: keeperLogin, displayName: 'E2E Keeper', password });
+  const keeper = await call('POST', '/auth/login', { loginId: keeperLogin, password });
+  const keeperId = (await call('GET', '/auth/me', undefined, keeper.token)).id;
+  const loginId = 'e2e-user';
+  const invite = await call('POST', '/invites', {}, keeper.token);
+  const user = await call('POST', '/auth/register', {
+    inviteToken: invite.token, handle: loginId, loginId, displayName: 'E2E User', password,
+  });
+  await call('PUT', `/accounts/${user.id}/role`, { role: 'admin' }, keeper.token);
   const { token } = await call('POST', '/auth/login', { loginId, password });
-  log('owner 시드 끝');
+  log('계정 시드 끝');
 
   // 2. 설치된 앱으로 로그인
   await wd.start(app);
@@ -206,6 +245,32 @@ async function main() {
   log('턴 종료 exitCode=0');
   await sleep(1500);
   await capture('replied');
+
+  // 6. 남의 에이전트에게 시킨 일을 앱에서 멈춘다
+  await call('PATCH', `/accounts/agents/${agentId}`, { ownerAccountId: keeperId }, token);
+  await call('PUT', `/accounts/${user.id}/role`, { role: 'member' }, keeper.token);
+  const longJob = 'e2e long job';
+  const head = await call('POST', `/channels/${general.id}/messages`, { body: longJob }, token);
+  const headId = head.id ?? head.message?.id;
+  await call('POST', `/channels/${general.id}/messages`, { body: `@${handle} ${HOLD_MARK}`, threadRootId: headId }, token);
+  const mineHere = async () => listOf(await call('GET', '/agent-sessions?scope=visible', undefined, token), 'sessions')
+    .filter((s) => s.agentAccountId === agentId && s.threadRootId === headId);
+  const running = await until('멈출 수 있는 내 턴', async () => (await mineHere()).find((s) => s.requested && s.canStop && s.sessionId), 120_000);
+  if (running.owned) throw new Error('남의 에이전트 줄에 owned 가 실렸다');
+  await until('채널 열기', () => wd.exec(OPEN_CHANNEL, [general.id]), 30_000);
+  await until('스레드 열기', () => wd.exec(OPEN_THREAD, [longJob]), 30_000);
+  const phase = () => wd.exec(REQUESTED_PHASE, [agentId]);
+  await until('「내가 시킨 일」 줄', async () => (await phase()) === 'working', 45_000, 500);
+  await capture('requested-working');
+  if (!(await wd.exec(CLICK_TESTID, [`requested-turn-stop-${agentId}`]))) throw new Error('[멈추기]가 없다');
+  await until('확인 창', () => wd.exec(`return !!document.querySelector('[data-testid="confirm-ok"]');`), 10_000, 250);
+  await capture('requested-confirm');
+  await wd.exec(CLICK_TESTID, ['confirm-ok']);
+  // 「멈췄다」는 5초만 선다 — 자주 본다.
+  await until('「멈췄다」', async () => (await phase()) === 'stopped', 60_000, 200);
+  await capture('requested-stopped');
+  if ((await mineHere()).length !== 0) throw new Error('멈췄다고 했는데 턴이 목록에 남아 있다');
+  log('시킨 일 멈추기 끝');
   writeFileSync(join(out, 'result.json'), JSON.stringify({
     ok: true,
     operatorId: operator.id,
@@ -213,6 +278,7 @@ async function main() {
     channelId: general.id,
     rootId: root,
     replyId: reply.id,
+    stoppedRootId: headId,
     serverHash: createHash('sha256').update(server).digest('hex').slice(0, 8),
   }, null, 2));
 }

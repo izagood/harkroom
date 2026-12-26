@@ -250,6 +250,16 @@ async fn poll_and_lease_read_carry_who_asked() {
     env.lease(&a4).await;
     assert_eq!(env.fields(&a4).await, (yes(&alice), Some(json!(true))));
 
+    // ⑤-2 내 카드에 소유자가 아닌 사람이 답한 스레드는 참이다. 소유자가 답한 것은 세지 않는다.
+    let c = env.post(&alice, "user", "{}", "").await;
+    env.wake(&c, "mention").await;
+    env.lease(&c).await;
+    for (who, want) in [(&alice, false), (&bob, true)] {
+        let ask = format!("{{\"ask\":{{\"answeredWith\":\"a\",\"answeredBy\":\"{who}\"}}}}");
+        env.post(&agent, "user", &ask, &c).await;
+        assert_eq!(env.fields(&c).await, (yes(&alice), Some(json!(want))));
+    }
+
     // ⑥ 두 물음을 못 읽어도(표가 없어짐) 폴은 답하고, 못 읽은 칸은 싣지 않는다.
     exec(
         &pool,

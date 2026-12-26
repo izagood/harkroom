@@ -10,7 +10,7 @@
 //! - 깨움은 카드 쓴 이와 같은 꼴이다(같은 글·사유 `ask_answered`, inbox 줄 + 깨움 행). 그 턴이 「사람이 부른 턴」의 권한을
 //!   얻지는 않는다 — 임대 원인 판정은 **자기 카드**에 사람이 답했을 때만 사람 원인으로 친다(`lease_read::cause_by_human`).
 //! - 읽기·판정은 SAVEPOINT 안에서 돈다. 실패는 기록만 하고 삼킨다 — 답은 남는다(깨움 실패를 삼키는 `wake_asker` 와 같은 약속).
-use super::ask_sync::wake_asker;
+use super::ask_sync::{AskWake, wake_asker};
 use super::invoke_gate::{Ctx, Via, invoke_facts, may_invoke};
 use super::measure;
 use super::msg_read::{is_uuid, visible_sql};
@@ -305,7 +305,7 @@ pub async fn after_answer_with(
                 j.assignee.as_deref(),
                 actor,
                 card_id,
-                "ask_answered",
+                AskWake::Step,
             )
             .await;
         }

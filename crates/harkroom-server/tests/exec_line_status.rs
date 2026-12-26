@@ -435,6 +435,41 @@ async fn line_status_reads_the_real_schema_and_judges_like_the_turn_does() {
         line(&plain, &pool_line)["devices"]
     );
     assert_eq!(v["devices"], plain["devices"]);
+    // 그 풀을 쓸 수 있는 기기가 하나도 없으면 표지가 살아 있어도 답에 안 실린다. 다시 쓸 수 있으면 돌아온다.
+    let revoke_a = "update operator set revoked_at = now() where id = $1::uuid";
+    run(&pool, revoke_a, &[&a]).await;
+    assert_eq!(ls::limits(&pool, &bot).await.unwrap().len(), 1);
+    let hidden = ls::with_limits(read(true).await, Some(&marks));
+    assert_eq!(hidden["limits"], true);
+    assert!(line(&hidden, &pool_line).get("limit").is_none());
+    let restore_a = "update operator set revoked_at = null where id = $1::uuid";
+    run(&pool, restore_a, &[&a]).await;
+    let shown = ls::with_limits(read(true).await, Some(&marks));
+    assert_eq!(line(&shown, &pool_line)["limit"]["reason"], "quota");
+    // 로컬 줄은 쓸 수 있는 기기에 걸리는 표지만 실린다 — 회수된 b 의 표지는 안 실리고, a 의 표지는 실린다.
+    for (op, shown) in [(&b, false), (&a, true)] {
+        run(
+            &pool,
+            "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+             values ($1::uuid, $2::uuid, 'quota', now() + interval '1 hour', now())",
+            &[&local, op],
+        )
+        .await;
+        let marks = ls::limits(&pool, &bot).await.unwrap();
+        assert!(
+            marks
+                .iter()
+                .any(|m| m.credential_id == local && m.operator_id.as_ref() == Some(op))
+        );
+        let v = ls::with_limits(read(true).await, Some(&marks));
+        assert_eq!(line(&v, &local).get("limit").is_some(), shown);
+    }
+    run(
+        &pool,
+        "delete from exec_credential_limit where credential_id = $1::uuid",
+        &[&local],
+    )
+    .await;
     // 다른 에이전트의 눈에는 안 보인다(그 에이전트의 목록에 없는 줄).
     assert!(ls::limits(&pool, &owner).await.unwrap().is_empty());
     // 표지가 풀리면(지난 때) 다음 읽기에서 사라진다.

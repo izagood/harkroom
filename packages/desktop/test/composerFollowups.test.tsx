@@ -5,7 +5,7 @@ import { usePrefsStore } from '../src/state/prefsStore';
 import { Composer } from '../src/components/Composer';
 import { Controller, setController } from '../src/state/controller';
 import { acc, fakeApi } from './helpers/fakeApi';
-import { undoSendStorage } from '../src/lib/prefs';
+import { composerToolbarStorage, undoSendStorage } from '../src/lib/prefs';
 
 /*
   입력창 후속(10-23 alice 「f1~f5 한 PR」). 여기서는 입력창(Composer·편집기·도구줄) 몫 — f3 서식 켜짐 표시·조합 중 ⌘B,
@@ -25,6 +25,8 @@ const pressed = (kind: string) => screen.getByTestId(`fmt-${kind}`).getAttribute
 beforeEach(() => {
   usePrefsStore.getState().setLocale('ko');
   undoSendStorage.saveWindowMs(0);
+  // 도구줄은 「Aa」 를 켰을 때만 선다.
+  composerToolbarStorage.save(true);
   useAppStore.getState().reset();
   useAppStore.getState().set({ me: acc('u1', 'me'), accounts: { u1: acc('u1', 'me') } });
   setController(new Controller(fakeApi()));

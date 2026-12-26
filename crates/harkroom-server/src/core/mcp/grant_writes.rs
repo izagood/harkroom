@@ -100,6 +100,12 @@ async fn grant_revoke(write: &PgPool, me: &Account, args: &Value) -> Option<Stri
     let target = match r {
         Ok(Some(t)) => t,
         Ok(None) => return Some(err("not_found", "no such grant given by you")),
+        Err(e) if crate::directory::is_lock_timeout(&e) => {
+            return Some(err(
+                "busy",
+                "another change is in progress; try again shortly",
+            ));
+        }
         Err(_) => return Some(internal()),
     };
     record_audit(

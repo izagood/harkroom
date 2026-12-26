@@ -3,14 +3,13 @@ import { createPortal } from 'react-dom';
 import { useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
 import { WindowViewProvider, useLocalPreview, useLocalTerminal, type WindowView } from '../state/windowView';
-import { previewLayout } from '../lib/previewLayout';
+import { previewLayout, terminalInThread } from '../lib/previewLayout';
 import {
   closeAllAppWindows, closeAppWindow, closeAppWindowOnly, findAppWindow, markAppWindowGone, restoreAppWindows, setAppWindowPinned, setAppWindowScope, setAppWindowPaneWidth,
   channelWindowPaneClamp, channelWindowPaneDefault, CHANNEL_WINDOW_MIN_CHANNEL, CHANNEL_WINDOW_MIN_THREAD, syncRootAttributes,
   useAppWindows, type AppWindowEntry,
 } from '../lib/appWindows';
-import { displayBody } from '../lib/mention';
-import { ruleTitleFromText } from '../lib/threadTitle';
+import { useThreadTitle } from '../lib/useThreadTitle';
 import { planTone, savePlanOpen } from '../lib/threadPlan';
 import { PlanBody, usePlanSync } from './PlanBody';
 import { ThreadPanel } from './ThreadPanel';
@@ -163,34 +162,11 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
       </div>
     );
   }
-  // 스레드 창(420)은 둘을 나란히 둘 폭이 없다 — 미리보기가 열린 동안 창을 덮고, × 로 닫으면 스레드로 돌아온다.
-  // 스레드는 **마운트한 채** 감춘다(designer 2026-12-03): 언마운트하면 스크롤 자리·키보드로 연 카드로의 포커스
-  // 복귀·「채널에도 올리기」 체크를 잃는다. `inert` 라 감춘 동안 포커스·키 입력을 받지 않는다(Esc 는 미리보기 몫).
-  // 터미널도 같다 — 400 폭 아래로는 줄이 접혀서 곁에 둘 수 없으니 창을 덮고, 닫으면 스레드로 돌아온다.
-  // 미리보기가 열리면 터미널은 내린다(메인의 `previewLayout` 이 `hideTerminal` 로 하는 것과 같다).
-  const previewOpen = !!preview.attachment;
-  const terminalOpen = !previewOpen && !!terminal.target;
-  const covered = previewOpen || terminalOpen;
+  // 터미널·미리보기는 스레드 패널의 옆 칸이 그린다(`ThreadSide`) — 이 창은 좁아서 대개 대화를 덮고, ✕ 로 돌아온다.
   return (
     <WindowViewProvider value={view}>
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <div
-          className={`flex min-h-0 min-w-0 flex-1 flex-col ${covered ? 'invisible' : ''}`}
-          inert={covered}
-          aria-hidden={covered || undefined}
-          data-testid="thread-window-body"
-        >
-          <ThreadPanel />
-        </div>
-        {terminalOpen && (
-          <div className="absolute inset-0 flex">
-            <TerminalPanel fill />
-          </div>
-        )}
-        {/* 패널도 늘 마운트한다 — 닫히는 순간의 포커스 정리(`ArtifactPanel` 의 opener 효과)가 돌아야 한다. */}
-        <div className={previewOpen ? 'absolute inset-0 flex' : 'hidden'}>
-          <ArtifactPanel fill />
-        </div>
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-testid="thread-window-body">
+        <ThreadPanel />
       </div>
     </WindowViewProvider>
   );
@@ -281,17 +257,13 @@ function useWindowWhere(channelId: string): string {
 
 /**
  * 창 제목줄: 「스레드 제목 — #채널」. **제목이 앞이다** — OS 창 메뉴·Mission Control 은 앞에서 자르므로
- * 채널이 앞이면 같은 채널의 스레드 창들이 전부 「#task …」로 같아 보인다. 제목은 첫 글의 규칙 제목
- * (`ruleTitleFromText`: 부른 이름·harkroom:// 링크를 걷어냄). DM 이면 상대 이름. 루트를 아직 모르면 「어디」만.
+ * 채널이 앞이면 같은 채널의 스레드 창들이 전부 「#task …」로 같아 보인다. 제목은 `useThreadTitle`
+ * (사람이 고친 제목 > 계획판 목표 > 에이전트가 단 제목 > 첫 글 규칙 제목). DM 이면 상대 이름. 루트를 아직 모르면 「어디」만.
  */
 function useWindowTitle(entry: AppWindowEntry, channelId: string, rootId?: string): void {
   const where = useWindowWhere(channelId);
-  const title = useActiveStore((s) => {
-    if (!rootId) return '';
-    const root = (s.messages[channelId] ?? []).find((m) => m.id === rootId);
-    if (!root) return '';
-    return ruleTitleFromText(displayBody(root, s.accounts, s.groups, s.teams ?? []), 60) ?? '';
-  });
+  // 사람 > 계획판 목표 > 에이전트 > 첫 글 규칙 — 스레드 머리와 같은 고르기(useThreadTitle).
+  const title = useThreadTitle(channelId, rootId, 60)?.text ?? '';
   useEffect(() => {
     entry.win.document.title = title ? `${title} — ${where}` : where;
   }, [entry, where, title]);
@@ -396,7 +368,7 @@ function ChannelWindow({ entry, channelId }: { entry: AppWindowEntry; channelId:
 
   // 이 창의 미리보기 — 메인과 같은 규칙(`previewLayout`)으로 누른 칸 하나만 곁에 남긴다.
   const preview = useLocalPreview();
-  const { hideMain, hideThread, hideTerminal, fillPreview } = previewLayout(preview.from, !!threadRootId);
+  const { hideThread, hideTerminal } = previewLayout(preview.from);
   // 이 창의 터미널 — 메인처럼 스레드 곁 오른쪽 줄에 선다(`WindowView.terminal`).
   const terminal = useLocalTerminal();
 
@@ -426,10 +398,10 @@ function ChannelWindow({ entry, channelId }: { entry: AppWindowEntry; channelId:
   return (
     <WindowViewProvider value={view}>
       <div className="flex min-h-0 min-w-0 flex-1">
-        {!hideMain && <ChannelPane />}
+        <ChannelPane />
         {threadRootId && !hideThread && <ThreadPanel />}
-        {terminal.target && !hideTerminal && <TerminalPanel />}
-        <ArtifactPanel fill={fillPreview} />
+        {terminal.target && !hideTerminal && !terminalInThread(terminal.target, threadRootId) && <TerminalPanel />}
+        <ArtifactPanel place="channel" />
       </div>
       {/* 이 창에서 연 채널 설정 시트는 이 창에 뜬다(판 3 C2). 메인은 이 채널의 시트를 그리지 않는다. */}
       <ChannelSettingsSheet onlyFor={channelId} />

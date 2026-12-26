@@ -159,6 +159,19 @@ pub async fn handle(
                     return refused;
                 }
             }
+            // 읽기 범위 — 남이 시킨 턴은 그 사람도 보는 곳만 읽는다. 회차는 시킨 사람이 없다.
+            if bg_job.is_none() && crate::core::principal_read::on(&me.id) {
+                use crate::core::principal_read::{before, narrowed};
+                let askers = match before(&pool, &me.id, cause.as_deref(), tool, &args).await {
+                    Ok(a) => a,
+                    Err(refused) => return Some(refused),
+                };
+                if !askers.is_empty()
+                    && let Some(r) = narrowed(&pool, &writes, &me, tool, &args, &askers).await
+                {
+                    return r;
+                }
+            }
             // 백그라운드 회차의 기억 쓰기 — 상한 예약·변경 기록을 감싼다. 다른 답보다 먼저 본다(회차 글 cause 는 uuid 라 보통 쓰기 길이 먼저 집을 수 있다). 권한이 없으면 답하지 않는다(감싸기 없이 쓰지 않는다).
             if let Some(job) = bg_job
                 .as_deref()
@@ -384,9 +397,12 @@ pub async fn handle(
             {
                 return r;
             }
+            // `pr.watch` 는 원인 글을 시킨 사람 옮겨 적기에 쓴다 — 오퍼레이터를 거친 요청의 헤더만 받는다.
+            let c = cause
+                .as_deref()
+                .filter(|_| has_operator || tool != "pr.watch");
             if let Some(r) =
-                super::writes::answer(&pool, &writes, &me, tool, &args, runner, cause.as_deref())
-                    .await
+                super::writes::answer(&pool, &writes, &me, tool, &args, runner, c).await
             {
                 return r;
             }

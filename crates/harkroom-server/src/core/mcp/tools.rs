@@ -461,6 +461,25 @@ pub(super) async fn denormalize_marked(pool: &PgPool, rows: &[String]) -> Option
     Some(out)
 }
 
+/// `channel.list` — `askers` 가 있으면 그들도 모두 보는 채널만.
+pub(crate) async fn channel_list(
+    pool: &PgPool,
+    me: &Account,
+    args: &Value,
+    askers: &[String],
+) -> Option<String> {
+    if !no_input(args) {
+        return None;
+    }
+    let rows = if askers.is_empty() {
+        crate::core::channels::list_text(pool, &me.id, false).await
+    } else {
+        crate::core::channels::list_text_for(pool, &me.id, askers).await
+    }
+    .ok()?;
+    Some(text_result(&format!("{{\"channels\":{}}}", minify(&rows))))
+}
+
 /// `workspace.guide` 의 글 — TS `guideFor(mode, { avcs })` 넷을 `golden/mcp_guide.json` 으로 받는다
 /// (`packages/server/test/rustMcpGuideGolden.test.ts` 가 TS 와 같은지 본다).
 fn guide(mode: &str, avcs: bool) -> Option<&'static str> {
@@ -512,15 +531,7 @@ pub async fn answer(
             Some(text_result(&minify(&j)))
         }
         // admin 예외 없음(TS 주석: 이 목록은 곧 message.read 로 이어진다).
-        "channel.list" => {
-            if !no_input(args) {
-                return None;
-            }
-            let rows = crate::core::channels::list_text(pool, &me.id, false)
-                .await
-                .ok()?;
-            Some(text_result(&format!("{{\"channels\":{}}}", minify(&rows))))
-        }
+        "channel.list" => channel_list(pool, me, args, &[]).await,
         "channel.doc" => {
             let id = uuid_arg(args, "channelId")?;
             if !crate::core::channels::visible(pool, &me.id, id)

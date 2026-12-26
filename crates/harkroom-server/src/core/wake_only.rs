@@ -51,15 +51,18 @@ pub const WAKE_ONLY_ON_PRIVILEGES: &[(&str, &str)] = &[
     ("wake.reason", "UPDATE"),
     ("wake.team_id", "UPDATE"),
     ("wake.via_edit", "UPDATE"),
+    ("wake.origin", "UPDATE"),
+    ("wake.auth_work_id", "UPDATE"),
     ("wake.inbox_id", "SELECT"),
 ];
 
 /// 글 `$1` 로 계정들 `$2` 에게 막 넣은 에이전트 inbox 줄 가운데, 같은 (계정, 글)에 inbox 없는 깨움 행이 있고 옛 문장이라면 그 줄을
-/// 바꿔 적었을 사유 짝이면 — 깨움 행의 사유(위임이면 팀도)를 맞추고 그 inbox 줄을 지운다. 옛 바꿔 적기 문장처럼 읽은 줄도 맞춘다
+/// 바꿔 적었을 사유 짝이면 — 깨움 행의 사유(위임이면 팀도)와 출처 `$3`·일 `$4` 를 맞추고 그 inbox 줄을 지운다. 옛 바꿔 적기 문장처럼 읽은 줄도 맞춘다
 /// (`delegate_inbox_convert`·위임 후속은 `read_at` 을 보지 않는다). 갈음으로 닫힌(`canceled`) 깨움은 고르지 않는다.
 pub const MERGE_SQL: &str = "with m as (\
        update wake w set reason = i.reason, \
-              team_id = case when i.reason = 'team_delegated' then i.team_id else w.team_id end \
+              team_id = case when i.reason = 'team_delegated' then i.team_id else w.team_id end, \
+              origin = $3::text, auth_work_id = $4::uuid \
          from inbox i \
          join account a on a.id = i.account_id and a.kind = 'agent' \
         where i.message_id = $1::uuid and i.account_id = any($2::uuid[]) \

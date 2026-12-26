@@ -9,7 +9,9 @@ import 'api_error.dart';
 import 'content_type.dart';
 import 'ask.dart';
 import 'models.dart';
+import 'owner_ask.dart';
 import 'thread_plan.dart';
+import 'thread_title.dart';
 import 'thread_results.dart';
 import 'permission_card.dart' show DecideCheck;
 
@@ -254,6 +256,11 @@ class ApiClient {
           .map(AgentActivity.fromJson)
           .toList(growable: false);
 
+  /// 내가 시킨 턴 하나를 멈추게 한다. 202 는 접수일 뿐이고, 끝은 목록에서 사라지는 것으로 안다.
+  Future<void> stopAgentSession(String sessionId) async {
+    await _send('POST', '/agent-sessions/${Uri.encodeComponent(sessionId)}/cancel');
+  }
+
   /// 앞으로 올 에이전트 깨움들(같은 범위).
   Future<List<AgentWake>> agentWakes() async =>
       _list(_obj(await _send('GET', '/agent-wakes?scope=visible'))['wakes'])
@@ -412,6 +419,14 @@ class ApiClient {
     final res = _obj(await _send('PUT', '/threads/$rootId/plan/manager', body: {'managerId': managerId}));
     return ThreadPlanView.fromJson(res['plan']);
   }
+
+  /// 스레드 제목을 사람이 정한다(빈 글자 = 비우기). 사람 세션만. 바뀐 뒤의 두 칸을 돌려준다(둘 다 없으면 null).
+  Future<ThreadTitle?> setThreadTitle(String rootId, String title) async =>
+      ThreadTitle.fromJson(_obj(await _send('PUT', '/threads/$rootId/title', body: {'title': title}))['title']);
+
+  /// 사람이 정한 제목을 비운다 — 자동 제목으로 돌아간다.
+  Future<ThreadTitle?> clearThreadTitle(String rootId) async =>
+      ThreadTitle.fromJson(_obj(await _send('DELETE', '/threads/$rootId/title'))['title']);
 
   /// s132 E — 스레드 결과물(시안·보고·PR·카드) 한 페이지. 서버 v0.5.429 부터.
   /// [before] 는 역방향 커서(앞 페이지의 `nextBefore`).
@@ -645,6 +660,14 @@ class ApiClient {
   /// 이 채널에서 이 에이전트의 권한 카드를 내가 정할 수 있나(서버 0.4.315~, P1). 화면은 판정하지 않고 이 값으로 버튼을 그린다.
   Future<DecideCheck> decideCheck(String agentId, String channelId) async =>
       DecideCheck.fromJson(_obj(await _send('GET', '/agents/$agentId/decide-check?channelId=${Uri.encodeQueryComponent(channelId)}')));
+
+  /// 소유자 확인 카드의 내용 — 소유자의 사람 세션에만 온다. 저장하지 않는다.
+  Future<OwnerApprovalView> ownerApproval(String messageId) async =>
+      OwnerApprovalView.fromJson(_obj(await _send('GET', '/owner-approvals/$messageId')));
+
+  /// 이번 한 번 허락. [digest] 는 화면에 보인 내용의 것이다 — 그 사이 바뀌었으면 409 `content_changed`.
+  Future<MessageRow> approveOwnerApproval(String messageId, String digest) async =>
+      MessageRow.fromJson(_obj(await _send('POST', '/owner-approvals/$messageId/approve', body: {'digest': digest})));
 
   Future<MessageRow> answerAsk(String channelId, String messageId, String optionId) async {
     final res = await _send(
