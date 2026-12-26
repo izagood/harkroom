@@ -207,6 +207,14 @@ void main() {
     expect(find.textContaining('7일 허락 없음', findRichText: true), findsOneWidget);
   });
 
+  testWidgets('명령 카드: 승인이 파일 내용에 묶이지 않으면 묶인다고 말하지 않는다', (tester) async {
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', week: false, pr: {
+      'approval': {'week': false, 'noWeek': 'reads_files', 'runsFileCode': false, 'byPrincipal': true, 'filesUnchecked': true},
+    }))));
+    expect(find.textContaining('파일 내용은 확인하지 않았다', findRichText: true), findsOneWidget);
+    expect(find.textContaining('지금 내용에 묶인다', findRichText: true), findsNothing);
+  });
+
   testWidgets('명령 카드: 7일로 끝나면 기한을 말한다', (tester) async {
     final until = DateTime.now().add(const Duration(days: 6));
     await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until.toUtc().toIso8601String()}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'}))));

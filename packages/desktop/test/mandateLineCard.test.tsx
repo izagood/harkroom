@@ -104,6 +104,16 @@ describe('W4 mandate line card', () => {
       expect(screen.getByTestId('week-notes').textContent).toContain('명령을 다 읽지 못했다');
       expect(screen.getByTestId('week-notes').textContent).toContain('7일 허락 없음');
     });
+    it('files the approval is not tied to: says so instead of claiming it is', () => {
+      const files = { week: false, noWeek: 'reads_files', runsFileCode: false, byPrincipal: true };
+      const { unmount } = render(<AskCard message={command({ ...files, filesUnchecked: true }, ME)} />);
+      expect(screen.getByTestId('week-notes').textContent).toContain('파일 내용은 확인하지 않았다');
+      expect(screen.getByTestId('week-notes').textContent).not.toContain('지금 내용에 묶인다');
+      unmount();
+      render(<AskCard message={command(files, ME)} />);
+      expect(screen.getByTestId('week-notes').textContent).toContain('지금 내용에 묶인다');
+      expect(screen.getByTestId('week-notes').textContent).not.toContain('확인하지 않았다');
+    });
     it('approved for 7 days: the head says until when', () => {
       const until = new Date(Date.now() + 6 * 86_400_000);
       render(<AskCard message={command(RUNS, ME, { status: 'granted', grantExpiresAt: until.toISOString() }, { answeredWith: 'approve_exact_7d', answeredBy: ME })} />);

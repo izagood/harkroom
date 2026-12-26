@@ -478,6 +478,8 @@ abstract class Strings {
   String get permAskerUnseen;
   String get permUnreadHead;
   String get permUnreadWhy;
+  String get permFilesUncheckedHead;
+  String get permFilesUncheckedWhy;
   String get permWeekHead;
   String get permWeekRunsFileCode;
   String get permWeekScopeAnyone;
@@ -2782,6 +2784,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'permAskerUnseen': s.permAskerUnseen,
       'permUnreadHead': s.permUnreadHead,
       'permUnreadWhy': s.permUnreadWhy,
+      'permFilesUncheckedHead': s.permFilesUncheckedHead,
+      'permFilesUncheckedWhy': s.permFilesUncheckedWhy,
       'permWeekHead': s.permWeekHead,
       'permWeekRunsFileCode': s.permWeekRunsFileCode,
       'permWeekScopeAnyone': s.permWeekScopeAnyone,

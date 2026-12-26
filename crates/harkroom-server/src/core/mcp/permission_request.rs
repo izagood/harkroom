@@ -1156,10 +1156,12 @@ pub async fn accept(
                     pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
                 }
                 if crate::core::approval_line::on(&me.id) {
+                    let measured: Vec<&str> = f.iter().map(|m| m.path.as_str()).collect();
                     let offer = crate::core::approval_line::offer(
                         &target,
                         by_principal,
                         principal.is_some(),
+                        &measured,
                     );
                     pr_meta[crate::core::approval_line::META_KEY] = offer.meta();
                     pr_meta["line"]["limits"] = offer.limits();

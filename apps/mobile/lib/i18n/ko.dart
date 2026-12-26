@@ -417,6 +417,10 @@ class StringsKo implements Strings {
   @override
   String get permUnreadWhy => '무엇이든 바꿀 수 있다고 보고 승인한다';
   @override
+  String get permFilesUncheckedHead => '파일 내용은 확인하지 않았다';
+  @override
+  String get permFilesUncheckedWhy => '승인한 뒤에 파일이 바뀌어도 이 승인으로 실행된다';
+  @override
   String get permWeekHead => '7일 허락하면';
   @override
   String get permWeekRunsFileCode => '이 명령은 파일에 적힌 코드를 실행해. 7일 안에 에이전트가 그 파일을 바꾸면 카드 없이 다른 일이 실행될 수 있어. 머지·push·배포도 포함돼.';
@@ -431,6 +435,7 @@ class StringsKo implements Strings {
         'asker_unknown' => '누가 시킨 일인지 알 수 없다',
         'piped' => '여러 명령을 이은 줄이다',
         'not_listed' => '승인 뒤에 새 코드를 받아 올 수 있는 명령이다',
+        'reads_files_unchecked' => '승인 뒤에 파일이 바뀌면 다른 일을 할 수 있다',
         'reads_files' => '승인이 파일의 지금 내용에 묶인다',
         _ => '무엇이 들었는지 다 알 수 없다',
       };

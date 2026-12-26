@@ -309,10 +309,11 @@ List<(bool, String?, String)> weekNotes(Strings t, CommandApproval? a, {required
   if (a == null) return const [];
   return [
     if (a.noWeek == 'unread') (true, t.permUnreadHead, t.permUnreadWhy),
+    if (a.filesUnchecked) (true, t.permFilesUncheckedHead, t.permFilesUncheckedWhy),
     if (deciding && a.week && a.runsFileCode) (true, t.permWeekHead, t.permWeekRunsFileCode),
     if (deciding && a.week && a.byPrincipal && !askedByMe && askerName != null) (false, null, t.permWeekScopeAsker(askerName)),
     if (deciding && a.week && !a.byPrincipal) (false, null, t.permWeekScopeAnyone),
-    if (deciding && !a.week && a.noWeek != null) (false, t.permNoWeekHead, t.permNoWeekWhy(a.noWeek!)),
+    if (deciding && !a.week && a.noWeek != null) (false, t.permNoWeekHead, t.permNoWeekWhy(a.noWeek == 'reads_files' && a.filesUnchecked ? 'reads_files_unchecked' : a.noWeek!)),
   ];
 }
 

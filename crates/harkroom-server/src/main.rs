@@ -3769,6 +3769,19 @@ async fn main() {
         }
         _ => None,
     };
+    // 이번 실행 승인을 다른 턴에도 맞추는 문장은 표 둘을 더 읽는다 — 권한이 없으면 앞 문장으로 찾는다(`approval_line::turn_on`).
+    if let Some(w) = &match_write {
+        match harkroom_server::core::approval_line::check_turn(w).await {
+            Ok(m) if m.is_empty() => eprintln!("front: command turn grant match on"),
+            Ok(m) => {
+                eprintln!("front: command turn grant match off — missing privileges {m:?}")
+            }
+            Err(e) => eprintln!(
+                "front: command turn grant match off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // C1c-1 — 글 올리기(사람 최상위 글 뼈대). 잠금: 쓰기 풀에 `MESSAGE_POST_PRIVILEGES` 가 다 있을 때만.
     let post_write = match &state.write {
         Some(w) => {
