@@ -486,6 +486,7 @@ pub async fn answer(
     let audience = audience_for(&st.read, &a.channel).await.ok()?.to_json();
     let origin = Origin {
         wake_origin: None,
+        human_session: false,
         lane_cause: None,
         ui: None,
         plan_auto_stamp: None,

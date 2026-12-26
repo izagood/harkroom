@@ -156,10 +156,7 @@ impl World {
 }
 
 fn linked(origin: WakeOrigin, work: &str) -> Stamp {
-    Stamp {
-        origin,
-        work: Some(work.to_owned()),
-    }
+    Stamp::for_test(origin, Some(work))
 }
 
 /// 판올림 중 옛 서버 — 새 칸을 모르는 넣기·고치기가 그대로 통하고 「안 적힘」으로 남는다. null·모르는 출처·출처 없는 일은 거절된다.
@@ -402,12 +399,174 @@ async fn reservations_carry_their_kind_and_work() {
             let got = reservation(&mut c, &id, &line).await.unwrap();
             assert_eq!(
                 got,
-                Stamp {
-                    origin: want,
-                    work: keeps.then(|| a.clone())
-                },
+                Stamp::for_test(want, keeps.then_some(a.as_str())),
                 "{meta}"
             );
         }
     }
+}
+
+impl World {
+    /// 그 글의 깨움이 가리키는 뿌리 일 — (일, 시킨 사람, 담당, 만들 때 소유자).
+    async fn root_of(&self, msg: &str) -> Option<(String, String, String, Option<String>)> {
+        sqlx::query_as(
+            "select k.id::text, k.requester_account_id::text, k.assignee_account_id::text, k.assignee_owner_id::text \
+               from wake w join auth_work k on k.id = w.auth_work_id and k.root_id = k.id and k.parent_id is null \
+                 and k.source_message_id = w.message_id and k.assignee_account_id = w.account_id \
+              where w.message_id = $1::uuid",
+        )
+        .bind(msg)
+        .fetch_optional(&self.admin)
+        .await
+        .unwrap()
+    }
+
+    async fn roots(&self, msg: &str, author: &str) {
+        let mut tx = self.w.begin().await.unwrap();
+        wake_origin::open_roots(&mut tx, msg, author).await;
+        tx.commit().await.unwrap();
+    }
+
+    /// 그 일로 도는 턴이 세운 카드(열린 채).
+    async fn card(&self) -> String {
+        text(
+            &self.admin,
+            "insert into message(channel_id, author_id, body, kind, meta) \
+             values ($1::uuid, $2::uuid, 'q', 'user', '{\"kind\":\"ask\",\"ask\":{\"options\":[]}}'::jsonb) returning id::text",
+            &[&self.ch, &self.agent],
+        )
+        .await
+    }
+
+    async fn answered(&self, card: &str, asker: &str, actor: &str) -> Option<String> {
+        let mut c = self.w.acquire().await.unwrap();
+        let s = wake_origin::card_answer(&mut c, card, asker, actor).await;
+        assert_eq!(s.origin(), WakeOrigin::AskAnswered);
+        s.work().map(str::to_owned)
+    }
+}
+
+/// 뿌리 일은 사람이 쓴 보통 글의 깨움에서만 선다(좁은 쓰기 역할로) — 고친 글·서버 줄·예약 글·자동화·남의 이름·꺼진 계정은 비운다.
+#[tokio::test]
+async fn roots_open_only_for_a_persons_own_post() {
+    let Some(x) = world().await else { return };
+    let off = x.message().await;
+    x.wake(&off, "mention", &Stamp::unknown(WakeOrigin::HumanPost))
+        .await;
+    // 켜지지 않았으면 아무것도 하지 않는다.
+    x.roots(&off, &x.human).await;
+    assert_eq!(x.root_of(&off).await, None);
+    wake_origin::enable();
+
+    sqlx::query(
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+    )
+    .bind(&x.agent)
+    .bind(&x.human)
+    .execute(&x.admin)
+    .await
+    .unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for origin in WakeOrigin::ALL {
+        let m = x.message().await;
+        x.wake(&m, "mention", &Stamp::unknown(*origin)).await;
+        x.roots(&m, &x.human).await;
+        let got = x.root_of(&m).await;
+        let person = matches!(origin, WakeOrigin::HumanPost | WakeOrigin::HumanReply);
+        assert_eq!(got.is_some(), person, "{origin:?}");
+        if let Some((id, who, agent, owner)) = got {
+            assert_eq!((&who, &agent), (&x.human, &x.agent));
+            assert_eq!(owner.as_ref(), Some(&x.human));
+            assert!(seen.insert(id), "each post opens its own root");
+            // 되풀이해도 하나다.
+            x.roots(&m, &x.human).await;
+            let n: i64 = sqlx::query_scalar(
+                "select count(*) from auth_work where source_message_id = $1::uuid",
+            )
+            .bind(&m)
+            .fetch_one(&x.admin)
+            .await
+            .unwrap();
+            assert_eq!(n, 1);
+        }
+    }
+
+    // 출처가 사람 글로 적혔어도 글 행이 아니라고 말하면 세우지 않는다.
+    for spoil in [
+        "update message set kind = 'system' where id = $1::uuid",
+        "update message set deleted_at = now() where id = $1::uuid",
+        "update message set meta = '{\"automation\":{}}'::jsonb where id = $1::uuid",
+        "update message set meta = '{\"uiAction\":{}}'::jsonb where id = $1::uuid",
+        "update message set author_id = (select id from account where handle = 'wo-agent') where id = $1::uuid",
+        "update account set disabled_at = now() where id = (select author_id from message where id = $1::uuid)",
+    ] {
+        let m = x.message().await;
+        x.wake(&m, "mention", &Stamp::unknown(WakeOrigin::HumanPost))
+            .await;
+        sqlx::query(spoil).bind(&m).execute(&x.admin).await.unwrap();
+        x.roots(&m, &x.human).await;
+        assert_eq!(x.root_of(&m).await, None, "{spoil}");
+        // 깨움은 남는다.
+        assert_eq!(x.wakes(&m).await.len(), 1, "{spoil}");
+    }
+}
+
+/// 카드 답 — 카드를 세운 턴의 뿌리를 시킨 사람의 답만 그 일을 잇는다(좁은 쓰기 역할로).
+#[tokio::test]
+async fn a_card_answer_follows_only_the_person_who_asked() {
+    let Some(x) = world().await else { return };
+    wake_origin::enable();
+    let other = text(
+        &x.admin,
+        "insert into account(handle, display_name, kind, login_id) values ('wo-other', 'o', 'human', 'wo-other') returning id::text",
+        &[],
+    )
+    .await;
+    let m = x.message().await;
+    x.wake(&m, "mention", &Stamp::unknown(WakeOrigin::HumanPost))
+        .await;
+    x.roots(&m, &x.human).await;
+    let root = x.root_of(&m).await.unwrap().0;
+    let (lease, work) = x.lease(&m).await;
+    assert_eq!(work.as_deref(), Some(root.as_str()));
+
+    let note = async |card: &str, cause: Option<&str>| {
+        let mut tx = x.w.begin().await.unwrap();
+        wake_origin::note_card(&mut tx, card, &x.agent, cause).await;
+        tx.commit().await.unwrap();
+    };
+    let card = x.card().await;
+    // 아직 적지 않은 카드는 모른다.
+    assert_eq!(x.answered(&card, &x.agent, &x.human).await, None);
+    note(&card, None).await;
+    assert_eq!(x.answered(&card, &x.agent, &x.human).await, None);
+    note(&card, Some(&m)).await;
+    assert_eq!(x.answered(&card, &x.agent, &x.human).await, Some(root));
+    // 다른 사람·빈 행위자·카드를 세운 쪽이 아닌 계정.
+    for (asker, actor) in [
+        (&x.agent, other.as_str()),
+        (&x.agent, x.agent.as_str()),
+        (&x.agent, ""),
+        (&other, x.human.as_str()),
+    ] {
+        assert_eq!(x.answered(&card, asker, actor).await, None);
+    }
+    // 카드가 아닌 글에는 적지 않는다.
+    let plain = x.message().await;
+    note(&plain, Some(&m)).await;
+    // 끝난 턴은 카드에 일을 적지 못한다.
+    x.end(&lease).await;
+    let late = x.card().await;
+    note(&late, Some(&m)).await;
+    let n: i64 = sqlx::query_scalar("select count(*) from auth_work_card")
+        .fetch_one(&x.admin)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    // 가리키는 일이 없으면 닫힌다.
+    sqlx::query("delete from auth_work")
+        .execute(&x.admin)
+        .await
+        .unwrap();
+    assert_eq!(x.answered(&card, &x.agent, &x.human).await, None);
 }
