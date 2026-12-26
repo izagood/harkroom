@@ -51,6 +51,8 @@ pub const RECHECK_EVERY: Duration = Duration::from_secs(60);
 /// 허용 목록을 이만큼 못 읽으면 비우고 모두 끊는다.
 const STALE_MAX: Duration = Duration::from_secs(180);
 
+const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// 끊는 까닭(QUIC 닫기 코드).
 pub const CLOSE_REVOKED: u32 = 1;
 pub const CLOSE_RELAYED: u32 = 2;
@@ -183,16 +185,17 @@ pub fn process_info() -> Option<&'static Info> {
 
 // ── 받지 않는 길 ──────────────────────────────────────────────────────
 
-/// 로그인·가입·첫 주인·비밀번호 재설정은 이 입구로 받지 않는다. 라우터는 경로 글자를 그대로 견주므로(`%` 를 풀지 않는다)
+/// 로그인·가입·첫 주인·비밀번호 재설정·오퍼레이터 등록 코드는 이 입구로 받지 않는다. 라우터는 경로 글자를 그대로 견주므로(`%` 를 풀지 않는다)
 /// 여기서도 그대로 견준다. 코드 발급·폐기 길은 `{id}` 자리에 무엇이 와도 막는다.
 pub fn refused(method: &Method, path: &str) -> bool {
     let _ = method; // 메서드와 상관없이 닫는다.
-    const EXACT: [&str; 5] = [
+    const EXACT: [&str; 6] = [
         "/auth/login",
         "/auth/register",
         "/bootstrap",
         "/claim",
         "/auth/password-reset",
+        "/operators/claim",
     ];
     EXACT.contains(&path)
         || (path.starts_with("/accounts/") && path.ends_with("/password-reset-code"))
@@ -242,10 +245,12 @@ pub async fn dispatch(
 
 type Allowed = Arc<RwLock<HashMap<EndpointId, String>>>;
 
+/// DB 가 답 없이 멈춰도 [`STALE_MAX`] 판정이 돌도록 시한을 둔다.
 async fn load(pool: &PgPool) -> Result<HashMap<EndpointId, String>, sqlx::Error> {
-    let rows: Vec<(String, String)> = sqlx::query_as(crate::core::operator_device_key::ALLOWED_SQL)
-        .fetch_all(pool)
-        .await?;
+    let read = sqlx::query_as(crate::core::operator_device_key::ALLOWED_SQL).fetch_all(pool);
+    let rows: Vec<(String, String)> = tokio::time::timeout(LOAD_TIMEOUT, read)
+        .await
+        .map_err(|_| sqlx::Error::PoolTimedOut)??;
     Ok(rows
         .into_iter()
         .filter_map(|(k, op)| {
@@ -773,6 +778,7 @@ mod tests {
             "/bootstrap",
             "/claim",
             "/auth/password-reset",
+            "/operators/claim",
             "/accounts/x/password-reset-code",
         ] {
             assert!(refused(&Method::POST, p), "{p}");
