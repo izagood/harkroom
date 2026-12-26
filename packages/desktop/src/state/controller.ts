@@ -12,6 +12,7 @@ import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, typ
 import type { AvatarSave } from '../lib/avatarCrop';
 export type { BundleAcceptResult } from '../lib/api';
 import { addRange, coversSeq, type SeqRange } from '../lib/seqCoverage';
+import { followLocalAccess } from '../lib/localAccess';
 import { connectWs, type WsDownReason, type WsHandle } from '../lib/ws';
 import { sessionStore } from '../lib/session';
 import { getFileSaver, type SaveTarget } from '../lib/fileSaver';
@@ -136,6 +137,9 @@ export interface CreateLaneResult {
   reason: string | null;
 }
 
+/** 소켓이 열릴 때 DM 목록을 못 받았으면 이만큼 뒤에 한 번 더 받는다. */
+const DMS_RETRY_MS = 5_000;
+
 export class Controller {
 
   /**
@@ -153,6 +157,7 @@ export class Controller {
     return translator(isLocale(pref) ? pref : detectLocale());
   }
   private ws: WsHandle | null = null;
+  private unfollowDirectRoute: (() => void) | null = null;
   private unreadFetchSeq = 0;
   /** 저장 토스트의 표(`saveToast.id`). 같은 파일을 다시 저장해도 타이머가 다시 돈다. */
   private saveToastSeq = 0;
@@ -184,6 +189,7 @@ export class Controller {
   /** `refreshDms` 가 보낸 차례와 마지막으로 반영한 차례. */
   private dmsSent = 0;
   private dmsLanded = 0;
+  private dmsRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private prefetchedPages = new Map<string, Promise<MessagePage | null>>();
   /**
    * 채널마다 **받아 온 seq 구간**(`lib/seqCoverage`). `loadedChannels` 가 "한 번이라도 열었는가"라면
@@ -544,7 +550,7 @@ export class Controller {
     markBoot('start:request');
     const [me, { accounts, groups, teams }, channels, dmList, leases, unread, reads] = await Promise.all([
       this.api.me(), this.api.accounts(), this.api.channels(),
-      this.fetchDms(), this.api.leases(), this.api.inboxUnread(), this.api.reads(),
+      this.fetchDms().then((r) => r.next), this.api.leases(), this.api.inboxUnread(), this.api.reads(),
     ]);
     // React StrictMode 정리나 재로그인이 위 요청 도중 stop() 할 수 있다. 그 뒤 계속하면
     // 폐기된 컨트롤러가 WS와 러너를 다시 만들며 세션 하나가 둘로 갈라진다.
@@ -607,6 +613,9 @@ export class Controller {
       // 4401 은 티켓 미스일 수도 있다 — 지우기 전에 REST 로 다시 묻는다(ws.ts `credentialStillValid`).
       credentialStillValid: () => this.api.me().then(() => true, (err) => !isCredentialRejection(err)),
     });
+
+    // 이 기계의 오퍼레이터가 서버와 직접 이어지면 그 길로 옮겨 가고, 끊기면 https 로 돌아온다.
+    this.swallow(this.followDirectRoute());
 
     // **daemon 은 여기서 세운다** — 러너를 띄울지 정하기 **전에**(`#431` 2단계 A).
     //
@@ -867,8 +876,21 @@ export class Controller {
   /** 「다시 연결」 — 다음 재시도를 기다리지 않고 지금 붙는다. 이미 붙었거나 붙는 중이면 아무 일도 없다. */
   reconnectNow(): void { this.ws?.reconnect?.(); }
 
+  private async followDirectRoute(): Promise<void> {
+    const off = await followLocalAccess(this.api.baseUrl, (url) => {
+      if (this.stopped) return;
+      try { this.api.setLocalAccess(url); } catch { this.api.setLocalAccess(null); }
+      this.ws?.reroute?.();
+    });
+    if (this.stopped) off();
+    else this.unfollowDirectRoute = off;
+  }
+
   stop(): void {
     this.stopped = true;
+    this.unfollowDirectRoute?.();
+    this.unfollowDirectRoute = null;
+    this.api.setLocalAccess?.(null);
     // 이 세션이 받아 둔 그림·링크 카드를 비운다(#1286 security n1, `lib/sessionEnd.ts`).
     endSession(this);
     this.runnerLauncher.dispose();
@@ -879,6 +901,7 @@ export class Controller {
     this.clearOfflineTimer();
     if (this.unreadRefetchTimer) { clearTimeout(this.unreadRefetchTimer); this.unreadRefetchTimer = null; }
     if (this.leasesRefetchTimer) { clearTimeout(this.leasesRefetchTimer); this.leasesRefetchTimer = null; }
+    this.clearDmsRetry();
   }
 
   /** 꼬리 디바운스: 신호가 올 때마다 예약을 미루고, 마지막 신호 뒤 `EVENT_REFETCH_DEBOUNCE_MS` 에 한 번 부른다. */
@@ -1389,23 +1412,47 @@ export class Controller {
 
   /**
    * `GET /dms` 와 그것을 보낸 차례. 응답이 오는 사이 지워진 글은 빼고 준다 — 스냅숏은 지우기 전 것일 수 있다.
+   * 뺀 글이 있으면 `emptied` 다.
    */
-  private async fetchDms(): Promise<Pick<AppState, 'dms' | 'dmsAsOf'>> {
+  private async fetchDms(): Promise<{ next: Pick<AppState, 'dms' | 'dmsAsOf'>; emptied: boolean }> {
     const dmsAsOf = this.store.getState().liveMark();
     const dms = await this.api.dms();
     const { goneMessageIds, messages } = this.store.getState();
     const gone = (dm: DmView, id: string) => goneMessageIds.includes(id)
       || messages[dm.id]?.some((m) => m.id === id && m.deletedAt);
-    return { dmsAsOf, dms: dms.map((dm) => (dm.lastMessage && gone(dm, dm.lastMessage.id) ? { ...dm, lastMessage: null } : dm)) };
+    const stale = new Set(dms.filter((dm) => dm.lastMessage && gone(dm, dm.lastMessage.id)));
+    return { next: { dmsAsOf, dms: dms.map((dm) => (stale.has(dm) ? { ...dm, lastMessage: null } : dm)) }, emptied: stale.size > 0 };
   }
 
   /** DM 목록을 다시 받는다. 나중에 보낸 것이 먼저 닿았으면 늦게 온 옛 응답은 버린다. */
-  private async refreshDms(): Promise<void> {
+  private async refreshDms(again = true): Promise<void> {
     const n = ++this.dmsSent;
-    const next = await this.fetchDms();
+    const { next, emptied } = await this.fetchDms();
     if (this.stopped || n < this.dmsLanded) return;
     this.dmsLanded = n;
+    this.clearDmsRetry();
     this.store.getState().set(next);
+    // 마지막 글이 빠져 빈 줄이 생겼으면 그 앞의 글을 한 번 더 묻는다. 뒤에 보낸 것이 있으면 그것이 가져온다.
+    if (emptied && again && n === this.dmsSent) await this.refreshDms(false);
+  }
+
+  private clearDmsRetry(): void {
+    if (this.dmsRetryTimer) { clearTimeout(this.dmsRetryTimer); this.dmsRetryTimer = null; }
+  }
+
+  /** 소켓이 열릴 때의 목록 받기. 실패하면 있던 목록을 두고 잠시 뒤 **한 번만** 더 받는다 — 옛 글이 오래 남지 않게. */
+  private async refreshDmsOnOpen(): Promise<void> {
+    this.clearDmsRetry();
+    try {
+      await this.refreshDms();
+    } catch {
+      if (this.stopped) return;
+      this.clearDmsRetry();
+      this.dmsRetryTimer = setTimeout(() => {
+        this.dmsRetryTimer = null;
+        this.swallow(this.refreshDms());
+      }, DMS_RETRY_MS);
+    }
   }
 
   /** 지운 글이 DM 목록의 마지막 글이면 곧바로 치운다. 그 글이 있었으면 `true`. */
@@ -1420,8 +1467,9 @@ export class Controller {
     if (reconnected) refreshThreadRoots(sessionNumber(this));
     const { activeChannelId, messages } = this.store.getState();
     // 끊긴 사이 DM 에 온·고친·지운 글은 소켓으로 오지 않는다 — DM 목록의 마지막 글을 다시 받는다. 아래의 다른
-    // 맞추기가 실패해도 받도록 먼저 보낸다. 실패하면 있던 목록을 둔다.
-    const dms = reconnected ? this.refreshDms().catch(() => undefined) : null;
+    // 맞추기가 실패해도 받도록 먼저 보낸다. 첫 연결에서도 받는다 — 기동 묶음의 목록을 받은 뒤 소켓이 열리기 전에
+    // 지운 글은 신호가 오지 않는다.
+    const dms = this.refreshDmsOnOpen();
     // 첫 페이지가 아직 오지 않은 채널은 건너뛴다 — 그 응답이 최신 창을 덮는다. 여기서 since=0 으로
     // 따로 받으면 기동 직후(복원 채널의 미리 받기보다 소켓이 먼저 열릴 때) 같은 채널에 200행 요청이
     // 하나 더 나가 느린 경로에서 대역을 나눠 쓴다(#1223 S2).
@@ -2998,7 +3046,8 @@ export class Controller {
     const { activeChannelId, threadRootId } = this.store.getState();
     if (!activeChannelId) return;
     const tombstone = await this.api.deleteMessage(activeChannelId, messageId);
-    this.dropDmHead(messageId);
+    // 삭제 신호보다 이 응답이 먼저 오면 신호 쪽은 치울 것이 없다 — 앞의 글은 여기서 다시 묻는다.
+    if (this.dropDmHead(messageId)) this.swallow(this.refreshDms());
     /**
      * 답글이 남은 스레드 머리를 지우면 서버가 **자리표시자 행**을 돌려준다. 그것을 목록에서
      * 빼면 살아 있는 답글로 들어갈 문이 함께 사라진다 — 신고된 결함의 반대 방향이다.

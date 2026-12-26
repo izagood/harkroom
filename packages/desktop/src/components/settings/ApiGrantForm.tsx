@@ -228,7 +228,7 @@ export function ApiGrantForm({ agentId, connectors, initial, existing = null, al
       )}
       <p className="text-fg-subtle">{t('apiGrant.keyNote')}</p>
       <div className="flex gap-2">
-        <button type="button" className="rounded bg-accent px-2 py-1 font-medium text-fg-on-strong disabled:opacity-50" disabled={busy || !ready} onClick={() => void submit()}>{editMode && existing ? t('apiGrant.save') : existing ? t('apiGrant.replace') : t('apiGrant.give')}</button>
+        <button type="button" className="rounded bg-fg px-2 py-1 font-medium text-surface disabled:opacity-50" disabled={busy || !ready} onClick={() => void submit()}>{editMode && existing ? t('apiGrant.save') : existing ? t('apiGrant.replace') : t('apiGrant.give')}</button>
         <button type="button" className="rounded border border-border px-2 py-1 hover:bg-surface disabled:opacity-50" disabled={busy} onClick={onCancel}>{t('secrets.cancel')}</button>
       </div>
       {error && <p role="alert" className="text-danger" data-testid="api-grant-error">{error}</p>}

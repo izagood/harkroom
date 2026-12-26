@@ -207,6 +207,15 @@ const LOCAL_ACCESS_URL = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/[A-Za-z0-9_-]{16,}$/
 /** 응답 시간 한 번을 기다리는 시한 — 읽기 시한(20초)을 쓰면 닿지 않는 서버가 오래 「재는 중」으로 보인다. */
 export const PROBE_TIMEOUT_MS = 5_000;
 
+/**
+ * 직접 길로 보낸 읽기가 답의 머리를 기다리는 시한(ms). 끊기지는 않고 느리기만 한 길은 오퍼레이터의 침묵 감시에 안 걸려,
+ * 이것이 없으면 `READ_TIMEOUT_MS` 를 다 쓰고 https 로 가 보지도 못한 채 실패한다. 몸을 받는 시간은 재지 않는다.
+ */
+export const DIRECT_WAIT_MS = 5_000;
+
+/** 앱 입구가 서버로 아무것도 보내지 않았다는 답 머리. 오퍼레이터 `local_entry.rs` 의 `NOT_SENT` 와 같다. */
+export const NOT_SENT_HEADER = 'x-harkroom-not-sent';
+
 export class ApiClient {
   private localAccess: string | null = null;
   private readonly accessListeners = new Set<() => void>();
@@ -246,16 +255,18 @@ export class ApiClient {
    * 지금 쓰는 길로 `/healthz` 를 한 번 부르고 답을 다 받기까지 걸린 ms 를 낸다. 답이 없거나 실패 답이면 던진다.
    *
    * `req` 를 쓰지 않는다 — 토큰을 실으면 브라우저 엔진이 사전 확인 요청을 하나 더 보내 시간이 는다.
+   * 앱 입구가 못 보내면 다른 읽기처럼 https 로 다시 간다. 그때 값은 두 길에 쓴 시간을 합친 것이고, 그것이 읽기가 실제로 겪는
+   * 시간이다. 그래서 시한도 입구를 기다리는 만큼 길다 — 같으면 https 로 가 보기 전에 「닿지 않음」이 된다.
    */
   async probeResponseTime(signal: AbortSignal): Promise<number> {
     const abort = new AbortController();
     const cancel = (): void => abort.abort();
     if (signal.aborted) cancel();
     signal.addEventListener('abort', cancel);
-    const timer = setTimeout(cancel, PROBE_TIMEOUT_MS);
+    const timer = setTimeout(cancel, PROBE_TIMEOUT_MS + (this.localAccess === null ? 0 : DIRECT_WAIT_MS));
     try {
       const startedAt = performance.now();
-      const res = await fetch(`${this.accessUrl}/healthz`, { cache: 'no-store', signal: abort.signal });
+      const res = await this.fetchVia('/healthz', { cache: 'no-store', signal: abort.signal }, true);
       await res.arrayBuffer();
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return performance.now() - startedAt;
@@ -263,6 +274,41 @@ export class ApiClient {
       clearTimeout(timer);
       signal.removeEventListener('abort', cancel);
     }
+  }
+
+  /**
+   * 요청 하나를 지금 길로 보낸다. 앱 입구로 보냈다가 실패하면 **두 번이 아닐 때만** https 로 다시 보낸다:
+   * - 입구가 보내지 않았다고 답했거나, 직접 연결로는 받지 않는 라우트면 언제나.
+   * - 보낸 뒤 끊겼으면 `replay`(읽기, 또는 서버가 중복을 거르는 쓰기)일 때만. 나머지는 실패로 돌려준다.
+   *
+   * 읽기는 답의 머리가 `DIRECT_WAIT_MS` 안에 안 와도 https 로 다시 보낸다.
+   * 입구로 온 답은 몸까지 다 받고 돌려준다 — 받는 도중 길이 끊긴 것도 여기서 다시 보내려고.
+   */
+  private async fetchVia(path: string, init: RequestInit, replay: boolean): Promise<Response> {
+    const direct = `${this.baseUrl}${path}`;
+    if (this.localAccess === null) return fetch(direct, init);
+    const own = new AbortController();
+    const quit = () => own.abort();
+    if (init.signal?.aborted) quit();
+    init.signal?.addEventListener('abort', quit);
+    const slow = (init.method ?? 'GET') === 'GET' ? setTimeout(quit, DIRECT_WAIT_MS) : undefined;
+    try {
+      const res = await fetch(`${this.localAccess}${path}`, { ...init, signal: own.signal });
+      clearTimeout(slow);
+      if (!res.headers.has(NOT_SENT_HEADER)) {
+        const body = await res.arrayBuffer();
+        const bare = res.status === 204 || res.status === 304;
+        if (res.status !== 403 || !new TextDecoder().decode(body).includes('"direct_not_allowed"')) {
+          return new Response(bare ? null : body, { status: res.status, statusText: res.statusText, headers: res.headers });
+        }
+      }
+    } catch (e) {
+      if (init.signal?.aborted || !replay) throw e;
+    } finally {
+      clearTimeout(slow);
+      init.signal?.removeEventListener('abort', quit);
+    }
+    return fetch(direct, init);
   }
 
   setToken(token: string | null): void { this.token = token; this.todayOpen = null; }
@@ -289,12 +335,14 @@ export class ApiClient {
     // 시한은 본문을 다 읽을 때까지 잰다 — 머리만 오고 본문이 멈추는 것도 같은 '응답 없음'이다.
     const abort = method === 'GET' ? new AbortController() : null;
     const timer = abort ? setTimeout(() => abort.abort(), READ_TIMEOUT_MS) : null;
+    // 서버가 중복을 거르는 것: `idempotency-key` 를 실은 글. 티켓은 두 장 받아도 하나만 쓴다.
+    const replay = method === 'GET' || headers['idempotency-key'] !== undefined || path === '/ws-ticket';
     try {
-      const res = await fetch(`${this.accessUrl}${path}`, {
+      const res = await this.fetchVia(path, {
         method, headers, body: body !== undefined ? JSON.stringify(body) : undefined,
         ...(abort ? { signal: abort.signal } : {}),
         ...(init?.cache ? { cache: init.cache } : {}),
-      });
+      }, replay);
       // 304 는 조건부로 물은 호출(`If-None-Match`)만 받는다 — 본문이 없고, 들고 있던 것을 쓰라는 뜻이다.
       if (res.status === 204 || res.status === 304) return { body: undefined as T, headers: res.headers, status: res.status };
       const json: unknown = await res.json().catch((e: unknown) => {
@@ -932,7 +980,8 @@ export class ApiClient {
         if (signal.aborted) { reject(new ApiError(0, 'upload_aborted', 'aborted')); return; }
         signal.addEventListener('abort', () => xhr.abort(), { once: true });
       }
-      xhr.open('POST', `${this.accessUrl}/uploads`);
+      // 올리기는 늘 https 다 — 끊기면 다시 보낼 수 없고(중복을 거르지 않는다) 진행률을 처음부터 다시 그려야 한다.
+      xhr.open('POST', `${this.baseUrl}/uploads`);
       if (this.token) xhr.setRequestHeader('authorization', `Bearer ${this.token}`);
       if (onProgress) {
         xhr.upload.onprogress = (e) => {
@@ -985,10 +1034,14 @@ export class ApiClient {
     id: string,
     opts: { onProgress?: (loaded: number, total: number | null) => void; signal?: AbortSignal } = {},
   ): Promise<Blob> {
-    const res = await fetch(`${this.accessUrl}/attachments/${id}`, {
+    const init: RequestInit = {
       headers: this.token ? { authorization: `Bearer ${this.token}` } : {},
       signal: opts.signal,
-    });
+    };
+    // 진행률을 그리는 저장은 몸을 조각으로 읽어야 해서 https 로 받는다(`fetchVia` 는 다 받은 뒤 준다).
+    const res = opts.onProgress
+      ? await fetch(`${this.baseUrl}/attachments/${id}`, init)
+      : await this.fetchVia(`/attachments/${id}`, init, true);
     // 404 는 「서버에 없다」로 따로 말한다(controller 의 `attachment.missing` 문구, security #1476 n3 — 전에는 모든 실패가
     // `attachment_failed` 라 그 문구가 한 번도 나오지 않았다). 그 밖은 「불러오지 못했다」.
     if (res.status === 404) throw new ApiError(404, 'attachment_missing', 'HTTP 404');
@@ -1018,12 +1071,12 @@ export class ApiClient {
    * 메시지에 붙지 않은 업로드를 올린 사람에게만 내주고, 아바타는 영원히 메시지에 붙지 않는다.
    */
   async fetchAvatar(accountId: string): Promise<Blob> {
-    const res = await fetch(`${this.accessUrl}/accounts/${accountId}/avatar`, {
+    const res = await this.fetchVia(`/accounts/${accountId}/avatar`, {
       headers: this.token ? { authorization: `Bearer ${this.token}` } : {},
       // 주소가 계정마다 **하나**라 사진을 바꿔도 같은 URL 이다. 웹뷰 HTTP 캐시가 옛 응답을 쥐고 있으면 새 첨부 id 로
       // 다시 받아도 옛 바이트가 온다. 캐시는 `Identity` 의 첨부 id 키 메모리 캐시 하나로 충분하다.
       cache: 'no-store',
-    });
+    }, true);
     if (!res.ok) throw new ApiError(res.status, 'avatar_failed', `HTTP ${res.status}`);
     return res.blob();
   }
@@ -1033,9 +1086,9 @@ export class ApiClient {
    * **원본이 없으면(옛 사진·옛 서버) null** — 화면은 걸린 아바타를 원본으로 연다.
    */
   async fetchAvatarSource(accountId: string): Promise<{ blob: Blob; meta: AvatarSourceMeta } | null> {
-    const res = await fetch(`${this.accessUrl}/accounts/${accountId}/avatar/source`, {
+    const res = await this.fetchVia(`/accounts/${accountId}/avatar/source`, {
       headers: this.token ? { authorization: `Bearer ${this.token}` } : {},
-    });
+    }, true);
     if (res.status === 404) return null;
     if (!res.ok) throw new ApiError(res.status, 'avatar_source_failed', `HTTP ${res.status}`);
     const meta = parseAvatarSource(res.headers.get(AVATAR_SOURCE_HEADER));
@@ -1050,9 +1103,9 @@ export class ApiClient {
    * 이 라우트가 없는 옛 서버도 404 라 같은 폴백으로 떨어진다.
    */
   async fetchWorkspaceIcon(): Promise<Blob | null> {
-    const res = await fetch(`${this.accessUrl}/workspace/icon`, {
+    const res = await this.fetchVia(`/workspace/icon`, {
       headers: this.token ? { authorization: `Bearer ${this.token}` } : {},
-    });
+    }, true);
     if (res.status === 404) return null;
     if (!res.ok) throw new ApiError(res.status, 'workspace_icon_failed', `HTTP ${res.status}`);
     return res.blob();

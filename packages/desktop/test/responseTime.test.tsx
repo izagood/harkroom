@@ -1,7 +1,7 @@
 /** 설정 › 참여한 커뮤니티의 「응답 시간」 — 무엇을 어떻게 재고, 언제 멈추고 다시 재는가. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/react';
-import { ApiClient, PROBE_TIMEOUT_MS } from '../src/lib/api';
+import { ApiClient, DIRECT_WAIT_MS, NOT_SENT_HEADER, PROBE_TIMEOUT_MS } from '../src/lib/api';
 import { REMEASURE_MS, watchResponseTime, type ResponseTime } from '../src/lib/responseTime';
 import { CommunitySettings } from '../src/components/settings/CommunitySettings';
 import { resetCommunityRegistry, useCommunityRegistry } from '../src/state/communities';
@@ -98,6 +98,35 @@ describe('응답 시간 재기', () => {
     api.setLocalAccess(null);
     await pass(REMEASURE_MS);
     expect(calls).toHaveLength(9);
+  });
+
+  it.each([['보내지 않았다고 답함', 'not-sent', 30], ['끊김', 'cut', 30], ['답이 없음', 'hang', DIRECT_WAIT_MS + 30]] as const)(
+    '앱 입구가 %s 이면 https 로 간 시간까지 잰다 — 닿지 않음이 아니다', async (_n, door, ms) => {
+      const urls: string[] = [];
+      vi.stubGlobal('fetch', (url: string, init: RequestInit) => new Promise<Response>((resolve, reject) => {
+        urls.push(url);
+        init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        if (url.startsWith(KEY)) setTimeout(() => resolve(new Response('{}')), 30);
+        else if (door === 'not-sent') resolve(new Response(null, { status: 503, headers: { [NOT_SENT_HEADER]: '1' } }));
+        else if (door === 'cut') reject(new TypeError('Load failed'));
+      }));
+      const api = new ApiClient(KEY);
+      api.setLocalAccess(LOCAL);
+      const { seen, stop } = watch(api);
+      await pass(ms * 4);
+      expect(seen).toEqual([{ state: 'measuring' }, { state: 'measured', ms }]);
+      expect(urls.slice(0, 2)).toEqual([`${LOCAL}/healthz`, `${KEY}/healthz`]);
+      stop();
+    });
+
+  it('앱 입구도 https 도 답이 없으면 닿지 않음이다', async () => {
+    slowFetch('hang');
+    const api = new ApiClient(KEY);
+    api.setLocalAccess(LOCAL);
+    const { seen, stop } = watch(api);
+    await pass(DIRECT_WAIT_MS + PROBE_TIMEOUT_MS);
+    expect(seen.at(-1)).toEqual({ state: 'unreachable' });
+    stop();
   });
 });
 

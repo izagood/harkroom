@@ -270,7 +270,7 @@ async fn match_grant(
     });
     sqlx::query(MATCH_AUDIT)
         .bind(agent)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;

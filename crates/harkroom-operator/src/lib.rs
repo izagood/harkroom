@@ -46,6 +46,7 @@ pub mod community;
 pub mod connect_addr;
 pub mod device_capacity;
 pub mod direct_cli;
+pub mod direct_link;
 pub mod doctor;
 pub mod endpoint;
 pub mod file_lock;

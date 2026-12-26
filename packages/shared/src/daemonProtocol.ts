@@ -246,8 +246,17 @@ export interface DaemonEventMessage {
  * 로그인 출력이 **응답이 아니라 이벤트**인 이유: `claude auth login` 은 URL 을 찍고 사람이
  * 브라우저를 다녀오는 동안 기다린다 — 요청 하나에 대한 답으로 담을 수 없는 길이의 시간이다.
  */
-export const EVENT_NAMES = ['runnerExit', 'claudeLoginOutput', 'codexLoginOutput', 'terminalOutput', 'terminalEnded', 'serverLinkState'] as const;
+export const EVENT_NAMES = ['runnerExit', 'claudeLoginOutput', 'codexLoginOutput', 'terminalOutput', 'terminalEnded', 'serverLinkState', 'localAccess'] as const;
 export type DaemonEventName = (typeof EVENT_NAMES)[number];
+
+/**
+ * `localAccess` 이벤트의 몸 — 이 커뮤니티의 요청을 오퍼레이터의 직접 연결로 보낼 수 있는지. `up` 이 거짓이면 https 로 간다.
+ * 앱(Rust)이 `127.0.0.1` 포트를 쥐고, 받은 접속 하나마다 소켓에 `role: 'local'` hello 로 붙어 바이트를 넘긴다.
+ */
+export interface LocalAccessEvent {
+  baseUrl: string;
+  up: boolean;
+}
 
 /**
  * 오퍼레이터가 서버에 붙지 못한 까닭(안 A). 오퍼레이터가 접속 오류를 이 낱말로 접어 넘기고 **원문 오류는 싣지 않는다**.
