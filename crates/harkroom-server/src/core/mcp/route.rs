@@ -439,10 +439,7 @@ pub async fn handle(
             {
                 return r;
             }
-            // `pr.watch` 는 원인 글을 시킨 사람 옮겨 적기에 쓴다 — 오퍼레이터를 거친 요청의 헤더만 받는다.
-            let c = cause
-                .as_deref()
-                .filter(|_| has_operator || tool != "pr.watch");
+            let c = write_cause(tool, has_operator, cause.as_deref());
             if let Some(r) =
                 super::writes::answer(&pool, &writes, &me, tool, &args, runner, c).await
             {
@@ -614,6 +611,14 @@ pub fn bg_cause(headers: &axum::http::HeaderMap) -> bool {
         return false;
     };
     v.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("bg:")) && is_uuid(&v[3..])
+}
+
+/// 원인 글로 시킨 사람이나 그 턴의 일을 옮겨 적는 도구 — 오퍼레이터를 거친 요청의 헤더만 받는다.
+const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial"];
+
+/// [`super::writes::answer`] 에 넘기는 원인 글.
+fn write_cause<'a>(tool: &str, has_operator: bool, cause: Option<&'a str>) -> Option<&'a str> {
+    cause.filter(|_| has_operator || !OPERATOR_CAUSE_TOOLS.contains(&tool))
 }
 
 const ROUND_LOOKUP_FAILED: &str = r#"{"error":{"code":"bg_round_lookup_failed","message":"could not tell whether this turn is a background round"}}"#;
@@ -1123,6 +1128,19 @@ mod tests {
         assert!(!is_invalid_params(&super::super::respond::text_result(
             "MCP error -32602: x"
         )));
+    }
+
+    /// 원인 글을 옮겨 적는 도구는 오퍼레이터를 거친 요청의 것만 받고, 나머지 쓰기 도구는 그대로다.
+    #[test]
+    fn write_cause_is_operator_only_for_carrying_tools() {
+        let c = Some("00000000-0000-4000-8000-000000000001");
+        for tool in ["pr.watch", "switch.trial"] {
+            assert_eq!(write_cause(tool, false, c), None, "{tool}");
+            assert_eq!(write_cause(tool, true, c), c, "{tool}");
+            assert_eq!(write_cause(tool, true, None), None, "{tool}");
+        }
+        assert_eq!(write_cause("thread.note", false, c), c);
+        assert_eq!(write_cause("thread.note", true, c), c);
     }
 
     /// 넘김 로그는 인자 키 이름만 — 값은 싣지 않는다.
