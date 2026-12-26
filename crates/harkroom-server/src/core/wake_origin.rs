@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 macro_rules! origins {
     ($($(#[$doc:meta])* $name:ident = $text:literal),+ $(,)?) => {
-        /// 깨움을 낳은 길. 「안 적힘」(`unrecorded`)은 옛 서버·옛 행만 갖는 DB 기본값이라 여기에 없다.
+        /// 깨움을 낳은 길. 「안 적힘」(`unrecorded`)은 옛 행만 갖는 값이라 여기에 없다(DB 기본값은 284 가 걷었다).
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum WakeOrigin { $($(#[$doc])* $name),+ }
         impl WakeOrigin {

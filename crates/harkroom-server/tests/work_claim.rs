@@ -923,8 +923,8 @@ async fn unread(admin: &PgPool, (channel, root): &(String, String), by: &str, to
     .unwrap();
     sqlx::query(
         // 에이전트의 안 읽힌 부름은 깨움 행에만 있다(E3-5). 번호는 inbox PK 수열에서 뽑는다.
-        "insert into wake (account_id, message_id, reason, wire_id, state) \
-         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+        "insert into wake (origin, account_id, message_id, reason, wire_id, state) \
+         values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
     )
     .bind(to)
     .bind(&m)

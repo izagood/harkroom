@@ -41,8 +41,8 @@ async fn called(admin: &PgPool, ch: &str, author: &str, agent: &str, age: &str) 
     .await
     .unwrap();
     sqlx::query(
-        "insert into wake(account_id, message_id, reason, wire_id, state, created_at) \
-         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - $3::interval)",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state, created_at) \
+         values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - $3::interval)",
     )
     .bind(agent)
     .bind(&m)
@@ -56,8 +56,8 @@ async fn called(admin: &PgPool, ch: &str, author: &str, agent: &str, age: &str) 
 /// 같은 글로 그 계정을 다시 깨운 깨움 행(지금 시각).
 async fn rewake(admin: &PgPool, account: &str, message: &str, state: &str) {
     sqlx::query(
-        "insert into wake(account_id, message_id, reason, wire_id, state) \
-         values ($1::uuid, $2::uuid, 'delegation_done', nextval(pg_get_serial_sequence('inbox', 'id')), $3)",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+         values ('delegation_done', $1::uuid, $2::uuid, 'delegation_done', nextval(pg_get_serial_sequence('inbox', 'id')), $3)",
     )
     .bind(account)
     .bind(message)
@@ -435,8 +435,8 @@ async fn turn_lease_like_ts() {
     .await
     .unwrap();
     sqlx::query(
-        "insert into wake(account_id, message_id, reason, wire_id, state, created_at) \
-         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state, created_at) \
+         values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
     )
     .bind(&agent)
     .bind(&m_piece)
@@ -726,8 +726,8 @@ async fn in_thread(
     .await
     .unwrap();
     sqlx::query(
-        "insert into wake(account_id, message_id, reason, wire_id, state, created_at) \
-         values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state, created_at) \
+         values ('human_post', $1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
     )
     .bind(agent)
     .bind(&m)

@@ -22,8 +22,8 @@ async fn exec(pool: &PgPool, sql: &'static str, binds: &[&str]) {
 }
 
 /// 찍힌 깨움 행 — `$3` 이 빈 글자면 찍지 않은 행.
-const WAKE: &str = "insert into wake(account_id, message_id, reason, wire_id, state, delegation_id) \
-     values ($1::uuid, $2::uuid, 'delegation', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', \
+const WAKE: &str = "insert into wake(origin, account_id, message_id, reason, wire_id, state, delegation_id) \
+     values ('delegation', $1::uuid, $2::uuid, 'delegation', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', \
              nullif($3, '')::uuid)";
 
 #[tokio::test]

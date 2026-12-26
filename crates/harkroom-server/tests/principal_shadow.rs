@@ -46,8 +46,8 @@ async fn post_shadow(pool: &PgPool, id: &str) -> Option<String> {
         .unwrap()
 }
 
-const WAKE: &str = "insert into wake(account_id, message_id, reason, wire_id, state) \
-     values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')";
+const WAKE: &str = "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+     values ('human_post', $1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')";
 const AGENT_POST: &str = "insert into message(channel_id, author_id, body, kind, meta, thread_root_id) \
      values ($1::uuid, $2::uuid, 'x', $3, $4::jsonb, $5::uuid) returning id::text";
 const NOW: &str = "select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')";
