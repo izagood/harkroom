@@ -1,7 +1,11 @@
 // `node --test .github/scripts/cargo-lock-key.test.mjs` — ci.yml 의 `check` 잡이 부른다.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { cacheKey, withoutAppVersion } from './cargo-lock-key.mjs';
 
 // 지어낸 글이 아니라 지금 저장소의 lock 을 쓴다 — cargo 가 lock 모양을 바꿔 버전을 못 찾게 되면 여기서 드러난다.
@@ -44,4 +48,16 @@ test('레지스트리에서 온 같은 이름의 패키지는 빼지 않는다',
 test('rustc 가 바뀌면 키가 다르고, 줄바꿈(CRLF)만 다르면 같다', () => {
   assert.notEqual(key(lock, 'rustc 1.0.1'), key(lock));
   assert.equal(key(lock.replace(/\n/g, '\r\n')), key(lock));
+});
+
+test('심볼릭 링크가 낀 경로로 불러도 64자 해시를 찍는다', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cargo-lock-key-'));
+  try {
+    symlinkSync(fileURLToPath(new URL('.', import.meta.url)), join(dir, 'scripts'));
+    const lockPath = fileURLToPath(new URL(`../../${path}`, import.meta.url));
+    const out = execFileSync(process.execPath, [join(dir, 'scripts', 'cargo-lock-key.mjs'), lockPath], { encoding: 'utf8' });
+    assert.match(out, /^[0-9a-f]{64}\n$/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

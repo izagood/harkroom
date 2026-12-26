@@ -195,6 +195,7 @@ jobs:
             packages/desktop/src-tauri/Cargo.lock \
             crates/harkroom-operator/Cargo.lock \
             crates/harkroom-runner/Cargo.lock)
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::캐시 키 해시가 비었거나 이상하다: $hash"; exit 1; }
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -209,8 +210,11 @@ jobs:
 
       # 캐시한 target 에는 옛 판의 번들이 들어 있다. deb·AppImage 는 이름에 버전이 박혀 새 것이 덮지 않는다 —
       # 비우지 않으면 두 판이 나란히 남아 아래 검증·업로드가 옛 것을 집는다.
-      - name: 캐시에 든 옛 번들을 비운다
-        run: rm -rf packages/desktop/src-tauri/target/release/bundle
+      # 실행 파일도 지운다 — cargo 는 판마다 따로 만든 것을 이 자리에 놓으므로, 번들에는 이번 판의 것만 들어간다.
+      - name: 캐시에 든 옛 번들과 실행 파일을 비운다
+        run: |
+          rm -rf packages/desktop/src-tauri/target/release/bundle
+          rm -f packages/desktop/src-tauri/target/release/harkroom-desktop
 
       - run: pnpm install --frozen-lockfile
 
@@ -413,6 +417,7 @@ jobs:
         id: cargo-key
         run: |
           hash=$(node .github/scripts/cargo-lock-key.mjs packages/desktop/src-tauri/Cargo.lock)
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::캐시 키 해시가 비었거나 이상하다: $hash"; exit 1; }
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -424,8 +429,11 @@ jobs:
           key: macos-cargo-${{ steps.cargo-key.outputs.hash }}
 
       # 캐시한 target 에는 옛 판의 `.app` 이 들어 있다 — 아래 검증이 이번에 만든 것만 보게 비운다.
-      - name: 캐시에 든 옛 번들을 비운다
-        run: rm -rf packages/desktop/src-tauri/target/release/bundle
+      # 실행 파일도 지운다 — cargo 는 판마다 따로 만든 것을 이 자리에 놓으므로, 번들에는 이번 판의 것만 들어간다.
+      - name: 캐시에 든 옛 번들과 실행 파일을 비운다
+        run: |
+          rm -rf packages/desktop/src-tauri/target/release/bundle
+          rm -f packages/desktop/src-tauri/target/release/harkroom-desktop
 
       - run: pnpm install --frozen-lockfile
 
@@ -609,6 +617,7 @@ jobs:
             crates/harkroom-operator/Cargo.lock \
             crates/harkroom-runner/Cargo.lock \
             packages/desktop/src-tauri/Cargo.lock)
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::캐시 키 해시가 비었거나 이상하다: $hash"; exit 1; }
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

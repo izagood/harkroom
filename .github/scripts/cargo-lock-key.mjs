@@ -13,7 +13,7 @@
 //   번들 파일은 아무도 지우지 않으므로 `ci.yml` 이 캐시를 되돌린 뒤 `target/release/bundle` 을 비운다.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const APP = 'harkroom-desktop';
@@ -40,7 +40,8 @@ export function cacheKey(rustc, locks) {
   return h.digest('hex');
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// 심볼릭 링크가 낀 경로로 불러도 돈다 — 견주지 못해 말없이 끝나면 키가 빈 값이 된다.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const paths = process.argv.slice(2);
   if (paths.length === 0) {
     console.error('쓰는 법: cargo-lock-key.mjs <Cargo.lock>...');
