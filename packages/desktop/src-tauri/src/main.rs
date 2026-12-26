@@ -19,6 +19,7 @@ mod login_path;
 mod mcp_stdio_confirm;
 mod notification;
 mod pinch_zoom;
+mod scroll_sync;
 mod tray;
 mod concealed_clipboard;
 mod update_channel;
@@ -1258,6 +1259,8 @@ fn main() {
             update_channel::app_update_check,
             update_channel::app_update_install,
             concealed_clipboard::clipboard_write_concealed,
+            scroll_sync::scroll_sync_read,
+            scroll_sync::scroll_sync_log,
             pick_save_target,
             write_saved_attachment,
             reveal_saved_attachment,
