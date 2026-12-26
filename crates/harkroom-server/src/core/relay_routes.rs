@@ -614,6 +614,18 @@ pub async fn cancel(
     if let Some(thread) = str_of(&session, "threadRootId") {
         // P2a D1 — 러너가 세션에 작업을 실었으면(C) 그 작업 범위로만 정리한다. 없으면 '' = 옛 동작.
         let work = str_of(&session, "workId").unwrap_or("").to_owned();
+        // 멈춘 턴의 일을 취소로 적는다 — 멘션 턴만이다(사람이 연 터미널은 턴의 임대가 없다).
+        if str_of(&session, "mode") == Some("mention") {
+            super::wake_origin::cancel_turn(
+                &core.write,
+                &agent,
+                str_of(&session, "channelId").unwrap_or(""),
+                thread,
+                str_of(&session, "causeMessageId").unwrap_or(""),
+                &me.id,
+            )
+            .await;
+        }
         if requester {
             // 시킨 본인의 멈춤은 이 턴에서 끝난다 — 담당의 턴까지 전하지 않는다.
             (core.settle)(thread.to_owned(), agent, work, Some(me.id.clone())).await;

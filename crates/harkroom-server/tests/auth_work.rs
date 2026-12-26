@@ -1261,3 +1261,171 @@ async fn a_switch_trial_keeps_the_work_of_the_turn_that_opened_it() {
         .unwrap();
     assert_eq!(got, Some(root));
 }
+
+impl World {
+    async fn canceled(&self, work: &str) -> Option<bool> {
+        let mut c = self.pool.acquire().await.unwrap();
+        wake_origin::canceled(&mut c, work).await
+    }
+
+    /// 사람 A 가 `who` 의 턴(원인 글 `cause`)을 멈췄다.
+    async fn stop(&self, who: &Account, root: &str, cause: &str) {
+        wake_origin::cancel_turn(&self.pool, &who.id, &self.ch, root, cause, &self.a.0.id).await;
+    }
+
+    async fn canceled_via(&self, work: &str) -> Option<String> {
+        sqlx::query_scalar("select canceled_via from auth_work where id = $1::uuid")
+            .bind(work)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+/// 멈춘 뿌리 턴의 감시는 그대로 깨우되 그 일은 취소로 읽힌다 — 아래로 넘긴 일도 같다. 멈춘 뒤 새로 시킨 일은 아니다.
+#[tokio::test]
+async fn a_watch_of_a_stopped_root_turn_reads_as_canceled() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    for ended_first in [false, true] {
+        let (head, root, l) = x.started(&x.a, None).await;
+        let w = x
+            .watch(&x.bot, 30 + i64::from(ended_first), &head, Some(&l))
+            .await;
+        let m = x
+            .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+            .await;
+        let child = x.stamped(&m, &second, "team_delegated").await.unwrap();
+        assert_eq!(x.canceled(&root).await, Some(false));
+        assert_eq!(x.canceled(&child).await, Some(false));
+        if ended_first {
+            x.end(&l).await;
+        }
+        x.stop(&x.bot, &head, &head).await;
+        x.end(&l).await;
+        x.merged(&x.bot, &w).await;
+        assert!(x.works_of(&x.bot, "pr_watch").await.contains(&root));
+        assert_eq!(x.canceled(&root).await, Some(true));
+        assert_eq!(x.canceled(&child).await, Some(true));
+        assert_eq!(x.canceled_via(&root).await.as_deref(), Some("turn_stop"));
+        let (_, again, l) = x.started(&x.a, Some(&head)).await;
+        x.end(&l).await;
+        assert_eq!(x.canceled(&again).await, Some(false));
+    }
+}
+
+/// 일을 모르거나 담당이 아닌 턴의 멈춤은 아무 일도 취소하지 않는다. 오래전에 끝난 턴도 같다.
+#[tokio::test]
+async fn an_unknown_turn_cancels_nothing() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, root, l) = x.started(&x.a, None).await;
+    let borrowed = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "none")
+        .await;
+    x.lease_of(&second, &borrowed).await;
+    assert_eq!(
+        x.turn_of(&second, &borrowed).await.as_ref(),
+        Some(&root),
+        "남의 일을 단 턴이어야 한다"
+    );
+    x.stop(&second, &head, &borrowed).await;
+    x.stop(&x.bot, &head, "").await;
+    x.stop(&x.bot, &head, &borrowed).await;
+    x.stop(&x.bot, &borrowed, &head).await;
+    sqlx::query(
+        "update secret_turn_lease set ended_at = now() - interval '2 minutes' where id = $1::uuid",
+    )
+    .bind(&l)
+    .execute(&x.pool)
+    .await
+    .unwrap();
+    x.stop(&x.bot, &head, &head).await;
+    let touched: i64 =
+        sqlx::query_scalar("select count(*) from auth_work where canceled_at is not null and thread_root_id = $1::uuid")
+            .bind(&head)
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+    assert_eq!(touched, 0);
+}
+
+/// 위임의 취소도 같은 읽기에서 보인다 — 담당의 일만이고 위임자의 일은 아니다. 읽을 줄이 없으면 모름이다.
+#[tokio::test]
+async fn a_canceled_delegation_reads_as_canceled() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, root, l) = x.started(&x.a, None).await;
+    let m = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    let child = x.stamped(&m, &second, "team_delegated").await.unwrap();
+    settle_canceled_turn(&x.pool, &head, &second.id, "").await;
+    assert_eq!(x.canceled(&child).await, Some(true));
+    assert_eq!(x.canceled(&root).await, Some(false));
+    sqlx::query("delete from team_delegation_item where delegation_id = $1::uuid")
+        .bind(x.delegation_of(&m).await)
+        .execute(&x.pool)
+        .await
+        .unwrap();
+    assert_eq!(x.canceled(&child).await, None);
+    assert_eq!(x.canceled(&head).await, None);
+}
+
+/// 멈춤 카드로 목적을 닫으면 그 목적의 일과, 카드를 부른 턴의 일이 취소로 읽힌다. 다른 사람이 시킨 턴의 일은 그대로다. 「계속」은 아무것도 적지 않는다.
+#[tokio::test]
+async fn closing_a_goal_cancels_its_work() {
+    use harkroom_server::core::objective_stall::{OPTION_CLOSE, OPTION_CONTINUE, on_answer};
+    let Some(x) = world().await else { return };
+    for (same_person, option) in [
+        (true, OPTION_CLOSE),
+        (false, OPTION_CLOSE),
+        (true, OPTION_CONTINUE),
+    ] {
+        let (head, root, l) = x.started(&x.a, None).await;
+        x.end(&l).await;
+        let who = if same_person { &x.a } else { &x.b };
+        let (_, last, l) = x.started(who, Some(&head)).await;
+        x.end(&l).await;
+        let goal: String = sqlx::query_scalar(
+            "with n as (select gen_random_uuid() as id) \
+             insert into work (id, root_id, channel_id, thread_root_id, source_message_id, assignee_account_id, title) \
+             select n.id, n.id, $1::uuid, $2::uuid, $2::uuid, $3::uuid, 'goal' from n returning id::text",
+        )
+        .bind(&x.ch)
+        .bind(&head)
+        .bind(&x.bot.id)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        sqlx::query("insert into work_event (work_id, kind, payload) values ($1::uuid, 'loop.stalled', jsonb_build_object('leaseId', $2::text))")
+            .bind(&goal)
+            .bind(&l)
+            .execute(&x.pool)
+            .await
+            .unwrap();
+        let card: String = sqlx::query_scalar(
+            "insert into message (channel_id, author_id, kind, body, thread_root_id) \
+             values ($1::uuid, $2::uuid, 'user', 'stalled', $3::uuid) returning id::text",
+        )
+        .bind(&x.ch)
+        .bind(&x.bot.id)
+        .bind(&head)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        let mut c = x.pool.acquire().await.unwrap();
+        on_answer(&mut c, &card, &goal, option, &x.a.0.id)
+            .await
+            .unwrap();
+        drop(c);
+        let closed = option == OPTION_CLOSE;
+        assert_eq!(x.canceled(&root).await, Some(closed));
+        assert_eq!(x.canceled(&last).await, Some(closed && same_person));
+        assert_eq!(
+            x.canceled_via(&root).await.as_deref(),
+            closed.then_some("goal_close")
+        );
+    }
+}

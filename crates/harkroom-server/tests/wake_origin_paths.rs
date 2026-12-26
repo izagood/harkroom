@@ -282,7 +282,7 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/wake_only.rs", 2, 1, 0),
         // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나, 감시의 갈래(`ARM_WATCH_SQL`) 넣기·바꾸기, 한도 대기의 일 비우기
         // (`CLEAR_WAIT_SQL`) 하나. 나머지는 읽기·권한 목록.
-        ("src/core/wake_origin.rs", 28, 3, 2),
+        ("src/core/wake_origin.rs", 32, 3, 2),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
         ("src/core/wake_write.rs", 3, 1, 2),
     ];
@@ -307,13 +307,21 @@ fn every_place_that_touches_the_work_column_is_counted() {
     );
 }
 
-/// 일 장부에 넣는 문장은 `wake_origin.rs` 에만 있고, 고치거나 지우는 문장은 없다. 시험용 도장은 `src` 에서 쓰지 않는다.
+/// 일 장부에 쓰는 문장은 `wake_origin.rs` 에만 있고, 지우는 문장은 없다. 시험용 도장은 `src` 에서 쓰지 않는다.
 #[test]
 fn only_wake_origin_writes_the_work_ledger() {
     const HOME: &str = "src/core/wake_origin.rs";
     assert_eq!(in_src("insert into", "auth_work"), table(&[(HOME, 2)]));
     assert_eq!(in_src("insert into", "auth_work_card"), table(&[(HOME, 1)]));
-    for verb in ["update", "delete from", "merge into", "copy"] {
+    // 고치기는 취소 적기 하나다(`CANCEL_WORK_SQL`) — 취소 칸 셋만 채우고, 적힌 취소는 바꾸거나 지우지 않는다.
+    assert_eq!(in_src("update", "auth_work"), table(&[(HOME, 1)]));
+    let cancel = harkroom_server::core::wake_origin::CANCEL_WORK_SQL;
+    assert!(cancel.contains(
+        "set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = $3::text "
+    ));
+    assert!(cancel.ends_with("k.canceled_at is null"));
+    assert_eq!(in_src("update", "auth_work_card"), table(&[]));
+    for verb in ["delete from", "merge into", "copy"] {
         for t in ["auth_work", "auth_work_card"] {
             assert_eq!(in_src(verb, t), table(&[]), "{verb} {t}");
         }
@@ -492,4 +500,21 @@ fn the_scan_sees_disguised_inserts() {
         ),
         0
     );
+}
+
+/// 취소는 사람이 멈추는 두 자리에서만 적는다 — 멈춤 라우트와 멈춤 카드의 닫기.
+#[test]
+fn cancel_is_written_from_two_places() {
+    let src = src_flat();
+    for (needle, file) in [
+        ("wake_origin::cancel_turn(", "src/core/relay_routes.rs"),
+        ("wake_origin::cancel_goal(", "src/core/objective_stall.rs"),
+    ] {
+        let got: BTreeMap<String, usize> = src
+            .iter()
+            .map(|(n, t)| (n.clone(), t.matches(needle).count()))
+            .filter(|(_, c)| *c > 0)
+            .collect();
+        assert_eq!(got, table(&[(file, 1)]), "{needle}");
+    }
 }

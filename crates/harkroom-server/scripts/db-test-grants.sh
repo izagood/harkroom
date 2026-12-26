@@ -69,6 +69,8 @@ WAKE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
 WAKE_WRITE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
 # 위임 결말로 팀장을 깨우는 오퍼레이터 쓰기(turn_settle 등)도 같은 같이 쓰기 문장을 탄다.
 OPERATOR_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
+# 멈춘 턴의 일에 취소를 적는 권한(285) — `wake_origin::MARK_WORK_PRIVILEGES`.
+CANCEL_REQUESTER_GRANTS=("${OPERATOR_GRANTS[@]}" 'update (canceled_at, canceled_by_account_id, canceled_via) on auth_work')
 DEVICE_ALLOW_GRANTS=('select, insert, delete on agent_operator_allow')
 # AG4 기기+줄 한 tx — 허용 표 + 실행 자격 길이 쓰는 표(`EXEC_CREDENTIAL_PRIVILEGES` 중 넣기·빼기가 쓰는 것). 읽기는 pg_read_all_data.
 DEVICE_LINES_GRANTS=('select, insert, delete on agent_operator_allow' 'insert, update, delete on agent_exec_credential' 'insert on agent_exec_credential_set')
@@ -213,6 +215,7 @@ USE_GRANT_WRITE_GRANTS=("${USE_GRANT_REVOKE_GRANTS[@]}"
 # 권한용 일 장부(281) — `wake_origin::AUTH_WORK_PRIVILEGES`.
 WAKE_ORIGIN_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WAKE_ONLY_ON_GRANTS[@]}" 'insert on agent_wake'
   'select, insert on auth_work' 'select, insert on auth_work_card'
+  'update (canceled_at, canceled_by_account_id, canceled_via) on auth_work'
   'select, insert, update (auth_work_id, armed_at) on pr_watch_work' 'update (auth_work_id) on agent_wake'
   'update (meta) on message'
   'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
@@ -225,7 +228,8 @@ BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message'
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
-    operator|relay_live|turn_settle|turn_cancel|cancel_requester) echo OPERATOR_GRANTS ;;
+    operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
+    cancel_requester) echo CANCEL_REQUESTER_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
     mandate_idle) echo MANDATE_IDLE_GRANTS ;;

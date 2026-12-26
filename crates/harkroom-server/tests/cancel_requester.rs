@@ -120,6 +120,31 @@ impl Env {
         .unwrap()
     }
 
+    /// 임대에 그 에이전트의 뿌리 일을 단다.
+    async fn with_work(&self, lease: &str) -> String {
+        one(
+            &self.admin,
+            "with n as (select gen_random_uuid() as id), \
+                  l as (update secret_turn_lease set auth_work_id = n.id from n where secret_turn_lease.id = $1::uuid \
+                        returning secret_turn_lease.*) \
+             insert into auth_work (id, root_id, requester_account_id, source_message_id, channel_id, thread_root_id, assignee_account_id) \
+             select auth_work_id, auth_work_id, coalesce(principal_account_id, agent_id), cause_message_id, channel_id, thread_root_id, agent_id \
+               from l returning id::text",
+            &[lease],
+        )
+        .await
+    }
+
+    /// 그 일을 취소한 사람(없으면 빈 글자).
+    async fn canceled_by(&self, work: &str) -> String {
+        one(
+            &self.admin,
+            "select coalesce(canceled_by_account_id::text, '') from auth_work where id = $1::uuid",
+            &[work],
+        )
+        .await
+    }
+
     /// `lead` → `to` 의 열린 위임. 위임 글의 시킨 사람은 `by`.
     async fn given(&self, root: &str, lead: &str, to: &str, by: Option<&str>) -> String {
         let msg = self.post(lead, Some(root), by).await;
@@ -458,6 +483,12 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
         .execute(&e.admin)
         .await
         .unwrap();
+    harkroom_server::core::wake_origin::enable();
+    let [w1, w2, w4] = [
+        e.with_work(&mine).await,
+        e.with_work(&blank).await,
+        e.with_work(&term).await,
+    ];
     for root in &roots[5..8] {
         e.lease(root, Some(&asker)).await;
     }
@@ -558,6 +589,9 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
     for d in led.iter().chain(&held) {
         assert!(e.open(d).await);
     }
+    for w in [&w1, &w2, &w4] {
+        assert_eq!(e.canceled_by(w).await, "", "거절은 일을 취소하지 않는다");
+    }
     // 터미널 붙기는 시킨 본인에게 열리지 않는다.
     let st = relay_routes::attach(State(e.core.clone()), Path("s1".into()), Env::req(&ask))
         .await
@@ -582,6 +616,7 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
     )
     .await;
     assert_eq!(via, "requester");
+    assert_eq!(e.canceled_by(&w1).await, asker);
     assert!(e.judged_canceled(&agent, &mine).await);
     assert!(!e.judged_canceled(&agent, &owners_old).await);
 
@@ -605,6 +640,9 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
     assert_eq!(e.cancel(&adm, "s2").await, 202);
     assert_eq!(e.cancel(&own, "s4").await, 202);
     assert_eq!(e.cancel(&own, "s1").await, 202);
+    assert_eq!(e.canceled_by(&w2).await, other, "admin 의 멈춤");
+    assert_eq!(e.canceled_by(&w4).await, "", "터미널은 턴이 아니다");
+    assert_eq!(e.canceled_by(&w1).await, asker, "처음 멈춘 사람이 남는다");
     for d in led.iter().chain(&held) {
         assert!(!e.open(d).await);
     }
