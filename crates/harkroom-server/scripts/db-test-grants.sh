@@ -436,6 +436,9 @@ TESTS=(
   path_wait
   merge_scope
   text_mention_fanout
+  audience
+  mention_calls
+  mention_fanout
   gate_shadow
   secret_device
   root_cascade
@@ -493,8 +496,3 @@ TESTS=(
   use_relation
   skill_approve_db
 )
-
-# DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
-# (`HARKROOM_AUDIENCE_CHANNELS`·`HARKROOM_MENTION_CASES`·`HARKROOM_FANOUT_CASES`)로 넘겨 답을 맞춰 보던 대조 시험이다. 넘겨 주던
-# 쪽이 TS 백엔드와 함께 없어져서 지금은 언제나 건너뛴다 — 목록에 넣으면 「건너뜀」으로 빨개진다. 혼자 돌게 고치면 위로 옮긴다.
-NOT_LISTED=(audience mention_calls mention_fanout)
