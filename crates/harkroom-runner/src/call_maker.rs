@@ -500,7 +500,9 @@ where
         // 마운트한 비밀을 꼬리·통지·기록에서 가릴 바늘 자리(정본 `secretNeedles(cause)`) — 임대는 부품을 지은 뒤 받으므로 시도
         // 준비 때 묻는다.
         let lease_cause = target.mention_id.clone();
-        let read_cause = target.mention_id.clone();
+        // 서버가 맥락을 가르는 턴에만 싣는다. 정리 회차는 시킨 사람이 없다.
+        let read_cause = (target.context_asker.is_some() && target.bg_round.is_none())
+            .then(|| target.mention_id.clone());
         let (gate_channel, gate_anchor) = (
             target.channel_id.clone(),
             Some(target.thread_root_id.clone()),
@@ -642,19 +644,19 @@ where
             }));
             // 스레드 메모·계획판 읽기(정본 `readThreadNote`·`readThreadPlan`) — 이 에이전트 묶음으로만.
             // 원인 글을 싣는다 — 서버가 시킨 사람별로 가를 때 이 턴이 누구 쪽인지 그 글에서 정한다.
-            let causes: [String; 3] = std::array::from_fn(|_| read_cause.clone());
+            let causes: [Option<String>; 3] = std::array::from_fn(|_| read_cause.clone());
             let [note_cause, plan_cause, context_cause] = causes;
             p.read_note = Some(Box::new(move |root| {
-                mcp.read_thread_note(root, Some(&note_cause))
+                mcp.read_thread_note(root, note_cause.as_deref())
                     .map_err(|e| e.to_string())
             }));
             p.read_plan = Some(Box::new(move |root| {
-                mcp.read_thread_plan(root, Some(&plan_cause))
+                mcp.read_thread_plan(root, plan_cause.as_deref())
                     .map_err(|e| e.to_string())
             }));
             // 서버 턴 맥락 문서(s20 TC12b) — 메모·계획판 전문의 글자를 서버에서 받는다. 실패하면 위 읽기로 로컬 조립.
             p.read_context = Some(Box::new(move |root| {
-                mcp.read_turn_context(root, Some(&context_cause))
+                mcp.read_turn_context(root, context_cause.as_deref())
                     .map_err(|e| e.to_string())
             }));
             // 사람 말 층의 로컬 조립 읽기(s31 TC3) — 서버 문서에 그 층이 없을 때만 쓴다.
