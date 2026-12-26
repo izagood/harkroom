@@ -796,6 +796,95 @@ pub fn waits_off_device(
     }
 }
 
+/// 스레드 임대를 잡으려는 기기.
+#[derive(Debug, Clone, Copy)]
+pub struct ClaimAsk<'a> {
+    pub agent: &'a str,
+    pub channel: &'a str,
+    pub root: &'a str,
+    pub holder: &'a str,
+    pub work: &'a str,
+    pub operator: &'a str,
+}
+
+/// 이 holder 가 이 (스레드, 작업)의 임대 줄을 이미 쥐고 있나 — 도는 턴의 하트비트는 양보하지 않는다.
+const CLAIM_HOLDS_SQL: &str = "select exists (select 1 from agent_thread_claim c \
+      where c.agent_id = $1::uuid and c.channel_id = $2::uuid and c.thread_root_id = $3::uuid \
+        and c.holder = $4 and c.work_key = $5)";
+
+/// 새 스레드 임대를 다른 기기에 양보하나 — 이 기기에는 `T*` 줄이 없고([`waits_off_device`]) 그 줄을 쓸 수 있는, 이 에이전트를
+/// 잡을 자격이 있는 살아 있는 다른 기기가 있을 때만 참이다. 잡게 두면 이 기기의 러너가 턴 자리에서 거절당해 실패 글을 올리고
+/// 요청을 닫아, 쓸 줄이 있는 기기가 받을 일이 없어진다. 그런 기기가 없으면 거짓이다 — 잡고 지금처럼 실패를 알린다.
+/// 읽기만 한다. 자격·부여는 넓히지 않는다(잡기를 줄이기만 한다).
+pub async fn yields_claim(conn: &mut sqlx::PgConnection, ask: ClaimAsk<'_>) -> sqlx::Result<bool> {
+    let holds: bool = sqlx::query_scalar(CLAIM_HOLDS_SQL)
+        .bind(ask.agent)
+        .bind(ask.channel)
+        .bind(ask.root)
+        .bind(ask.holder)
+        .bind(ask.work)
+        .fetch_one(&mut *conn)
+        .await?;
+    if holds {
+        return Ok(false);
+    }
+    let multi = multi_of(Some(Mode::On), harness_pick_enabled());
+    let ch = Some(ask.channel);
+    let Some(rows) = load_with_devices(
+        conn,
+        ask.agent,
+        ask.root,
+        ask.operator,
+        ask.channel,
+        multi,
+        true,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    let pref = load_pref_or_none(conn, ask.agent, ask.root, multi).await?;
+    if waits_off_device(&rows, &pref, ask.operator, ch).is_none() {
+        return Ok(false);
+    }
+    let others: Vec<String> = sqlx::query_scalar(super::work_claim::multi_sql(
+        super::work_claim::OTHER_DEVICES_SQL,
+    ))
+    .bind(ask.agent)
+    .bind(ask.operator)
+    .bind(LIVE_SECS as i32)
+    .fetch_all(&mut *conn)
+    .await?;
+    for other in others {
+        let rows =
+            load_with_devices(conn, ask.agent, ask.root, &other, ask.channel, multi, true).await?;
+        if rows.is_some_and(|r| guide_with(&r, &pref, &other, ch).is_some()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`yields_claim`] — 여러 기기 잡기가 켜졌고([`super::work_claim::multi_device_now`]) 오퍼레이터를 거친 요청일 때만 본다.
+/// 읽기가 실패하면 양보하지 않는다(잡기는 지금 그대로, 턴 발급이 자격을 다시 본다) — 로그 한 줄.
+pub async fn yields_claim_now(pool: &sqlx::PgPool, ask: ClaimAsk<'_>) -> bool {
+    if !super::work_claim::multi_device_now() {
+        return false;
+    }
+    let res = async {
+        let mut conn = pool.acquire().await?;
+        yields_claim(&mut conn, ask).await
+    }
+    .await;
+    res.unwrap_or_else(|e| {
+        eprintln!(
+            "front: thread claim yield read failed — claim let through ({})",
+            crate::db_trace::kind(&e)
+        );
+        false
+    })
+}
+
 /// 기동 답의 단계 고르기 결과([`startup_guide`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum StartupGuide {

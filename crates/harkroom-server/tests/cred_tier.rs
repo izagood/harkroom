@@ -604,6 +604,67 @@ async fn multi_device_claim_opens_only_to_entitled_devices_in_the_first_tier() {
     assert!(got.is_none(), "살아 있는 줄이 있으면 다른 기기는 못 잡는다");
 }
 
+/// 풀이 B 에만 있으면 A 는 스레드 임대를 B 에 양보한다 — B 가 실제로 할 수 있을 때만. B 가 꺼졌거나·허용에서 빠졌거나·쓸 계정이
+/// 없으면 A 가 잡아 지금처럼 실패를 알린다. 이미 쥔 임대의 하트비트는 양보하지 않는다.
+#[tokio::test]
+async fn a_device_without_the_line_yields_the_thread_only_to_one_that_can_run_it() {
+    let Some(pool) = connect().await else { return };
+    let fx = fixture(pool, "yield").await;
+    let p = &fx.pool;
+    let a = operator(p, &fx.owner, "ct-yield-a").await;
+    let b = operator(p, &fx.owner, "ct-yield-b").await;
+    let line = pool_line(p, &fx.owner, &b, "yieldpool").await;
+    presence(p, &line, &b, "1", "1").await;
+    allow(p, &fx.bot, &line, "0", "1", &fx.owner).await;
+    run(
+        p,
+        "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $1::uuid)",
+        &[&fx.bot, &a],
+    )
+    .await;
+    let allow_device = "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid) \
+         on conflict do nothing";
+    run(p, allow_device, &[&fx.bot, &a]).await;
+
+    let yields = |op: String| {
+        let (p, bot, ch, root) = (p.clone(), fx.bot.clone(), fx.ch.clone(), fx.root.clone());
+        async move {
+            let mut conn = p.acquire().await.unwrap();
+            let ask = ct::ClaimAsk {
+                agent: &bot,
+                channel: &ch,
+                root: &root,
+                holder: "ct-holder",
+                work: "",
+                operator: &op,
+            };
+            ct::yields_claim(&mut conn, ask).await.unwrap()
+        }
+    };
+    assert!(!yields(a.clone()).await, "B 가 이 에이전트를 돌릴 수 없다");
+    run(p, allow_device, &[&fx.bot, &b]).await;
+    assert!(yields(a.clone()).await, "B 가 할 수 있다");
+    assert!(!yields(b.clone()).await, "줄이 있는 기기는 잡는다");
+
+    presence(p, &line, &b, "0", "1").await;
+    assert!(!yields(a.clone()).await, "B 에 쓸 계정이 없다");
+    presence(p, &line, &b, "1", "1").await;
+    let seen = "update operator set last_seen_at = now() - $2::interval where id = $1::uuid";
+    run(p, seen, &[&b, "10 minutes"]).await;
+    assert!(!yields(a.clone()).await, "B 가 꺼졌다");
+    run(p, seen, &[&b, "0 seconds"]).await;
+    assert!(yields(a.clone()).await);
+
+    run(
+        p,
+        "insert into agent_thread_claim (agent_id, channel_id, thread_root_id, holder, expires_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'ct-holder', now() + interval '90 seconds')",
+        &[&fx.bot, &fx.ch, &fx.root],
+    )
+    .await;
+    assert!(!yields(a.clone()).await, "이미 쥔 임대의 하트비트");
+}
+
 /// X4b — 반납 알림 받을 기기: 끝난 임대의 풀 줄을 **가진**(있음, 주인 같음, 쓸 수 있음) 살아 있는 기기 가운데 그 에이전트를
 /// 잡을 **자격이 있는** 기기만. 배정 판이면 배정 기기만, 여러 기기 판이면 허용된 다른 기기도. 알림을 안 밝힌 기기·주인 다른 기기·
 /// 계정 0 기기·회수된 기기·끝나지 않은 임대·열린 작업 없음은 알리지 않는다.
