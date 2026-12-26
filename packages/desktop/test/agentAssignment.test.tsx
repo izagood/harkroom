@@ -7,7 +7,7 @@
  * 여기서 재지 않는다.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, within, act } from '@testing-library/react';
 import type { AgentView, OperatorView } from '@harkroom/shared';
 import { AgentsSettings } from '../src/components/settings/AgentsSettings';
 import { setController, type Controller } from '../src/state/controller';
@@ -33,6 +33,8 @@ const op = (id: string, name: string): OperatorView => ({
   id, name, ownerAccountId: ME_ID, createdAt: '2026-09-21T00:00:00Z', lastSeenAt: null, revokedAt: null, online: true, version: null,
 });
 
+const unread = async () => { throw new Error('unread'); };
+
 function setup(a: AgentView, operators: OperatorView[]) {
   const assigned = { agentId: AGENT_ID, operatorId: 'op-1', assignedBy: ME_ID, assignedAt: '2026-09-21T00:00:00Z' };
   const c = {
@@ -43,6 +45,8 @@ function setup(a: AgentView, operators: OperatorView[]) {
     operators: vi.fn(async () => operators),
     assignAgent: vi.fn(async () => assigned),
     unassignAgent: vi.fn(async () => undefined),
+    // 「모델과 연결」 칸이 따로 읽는 것 — 여기서 재지 않으니 못 읽은 것으로 둔다.
+    api: { execCredentials: unread, agentExecCredentials: unread, operators: unread, agentExecLines: unread, agentExecCredentialTierGroups: unread },
   };
   setController(c as unknown as Controller);
   return c;
@@ -65,6 +69,24 @@ describe('에이전트 배정', () => {
     await waitFor(() => expect(c.assignAgent).toHaveBeenCalledWith(AGENT_ID, 'op-1'));
     // 응답의 배정이 화면에 선다 — 목록을 다시 읽지 않아도.
     await waitFor(() => expect(screen.getByTestId('agent-assignment-current').textContent).toContain('alice-mbp'));
+  });
+
+  it('상세를 연 때 끊겨 있던 기기가 다시 붙으면 「끊김」 문구가 걷힌다, 다시 읽지 못하면 있던 값을 둔다', async () => {
+    const a = agent({ assignment: { agentId: AGENT_ID, operatorId: 'op-2', assignedBy: ME_ID, assignedAt: '2026-09-21T00:00:00Z' } });
+    const c = setup(a, [{ ...op('op-2', 'gpu-box'), online: false }]);
+    const signal = () => act(async () => { useActiveStore.getState().set({ operatorsRevision: useActiveStore.getState().operatorsRevision + 1 }); });
+    render(<AgentsSettings />);
+    (await screen.findByRole('button', { name: /alpha/ })).click();
+    fireEvent.click(await screen.findByTestId('agent-tab-run'));
+    const line = () => screen.getByTestId('agent-assignment-current').textContent;
+    await waitFor(() => expect(line()).toContain('새 일을 시작하지 못한다'));
+    c.operators.mockRejectedValueOnce(new Error('offline'));
+    await signal();
+    expect(line()).toContain('새 일을 시작하지 못한다');
+    c.operators.mockResolvedValue([op('op-2', 'gpu-box')]);
+    await signal();
+    await waitFor(() => expect(line()).not.toContain('끊겨'));
+    expect(line()).toContain('gpu-box');
   });
 
   it('배정이 있으면 어느 오퍼레이터인지 보이고, 해제는 unassignAgent 에 닿는다', async () => {

@@ -618,6 +618,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   // '오프라인'으로 그리면 실제로는 잘 돌고 있는 러너를 전부 죽은 것으로 표시한다.
   const online = useActiveStore((s) => s.online);
   const connected = useActiveStore((s) => s.connected);
+  const operatorsRevision = useActiveStore((s) => s.operatorsRevision);
   /** 상태 글·띠의 재료(`lib/agentStates.ts`). 읽는 길이 없는 서버면 이미 있던 값으로 같은 글을 만든다. */
   const activityId = view === 'detail' ? (selected?.id ?? null) : null;
   const askActivity = useMemo(
@@ -1402,6 +1403,18 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    * 옆에 서야 하고, 저장 실패와 같은 자리에 겹치면 어느 조작이 실패했는지 알 수 없다.
    */
   const selectedId = selected?.id ?? null;
+  /** 상세를 연 뒤 기기가 붙거나 끊기면 다시 읽는다 — 열 때 한 번 읽은 「끊김」이 다시 붙은 뒤에도 남지 않게. */
+  const operatorsReadFor = useRef(operatorsRevision);
+  useEffect(() => {
+    if (operatorsReadFor.current === operatorsRevision) return;
+    operatorsReadFor.current = operatorsRevision;
+    if (!selectedId) return;
+    let live = true;
+    void Promise.resolve().then(() => getController().operators())
+      // 다시 읽지 못하면 있던 목록을 둔다 — 고르던 칸이 오류로 바뀌지 않게. 다음 신호에 또 읽는다.
+      .then((rows) => { if (live) setOperators(rows); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [operatorsRevision, selectedId]);
   const applyAvatar = useCallback(
     async (save: AvatarEditInput | null, onProgress?: (f: number) => void): Promise<void> => {
       if (!selectedId) return;

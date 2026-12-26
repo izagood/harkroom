@@ -249,7 +249,7 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     });
     fireEvent.click(await screen.findByText('＋ 기기 더하기'));
     fireEvent.change(screen.getByLabelText('기기 고르기…'), { target: { value: B } });
-    expect((await screen.findByTestId('agent-extra-devices-need-line')).textContent).toContain('linux-b에서 못 쓴다');
+    expect((await screen.findByTestId('agent-extra-devices-need-line')).textContent).toContain('linux-b에서 쓸 수 없다');
     expect(addAllowedOperator).not.toHaveBeenCalled();
     fireEvent.click(screen.getByLabelText('기기 로그인 · 로컬'));
     fireEvent.click(screen.getByText('더하기'));

@@ -589,7 +589,8 @@ export class Controller {
       onEvent: (e) => this.handleEvent(e),
       onOpen: () => {
         markBoot('ws:open');
-        this.store.getState().set({ connected: true });
+        // 끊긴 사이의 `operator.changed` 는 오지 않는다 — 다시 붙으면 기기 켜짐을 읽는 화면들이 목록을 다시 읽게 한다.
+        this.store.getState().set({ connected: true, ...(this.everConnected ? { operatorsRevision: this.store.getState().operatorsRevision + 1 } : {}) });
         this.onLinkUp();
         // 서버 버전은 **소켓이 열릴 때마다** 다시 묻는다(#693). 주기 갱신이 아닌 이유:
         // 이 값은 서버 프로세스가 다시 뜰 때만 바뀌고, 그때 소켓은 **반드시 끊겼다가
