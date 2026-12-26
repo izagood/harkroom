@@ -19,6 +19,8 @@ pub struct AccountAxis<'a> {
 
 /// [`reconcile_record`] 의 결과.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// 턴마다 한 번 만들고 바로 푸는 값이라 상자에 넣지 않는다.
+#[allow(clippy::large_enum_variant)]
 pub enum RecordChoice {
     /// 이 기록으로 턴을 돈다(옛 기록 그대로·풀만 채움·대화만 버리고 작업 폴더 재사용).
     Use(SessionRecord),

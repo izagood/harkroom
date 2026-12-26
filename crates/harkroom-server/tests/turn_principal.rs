@@ -416,7 +416,12 @@ async fn layers_are_kept_apart_by_who_asked() {
         .await
         .unwrap();
     for s in [sb.clone(), Side::Unknown(Some(alice.clone()))] {
-        let r = write(src_b.clone(), fact("over", &[f_a.id.clone()]), s).await;
+        let r = write(
+            src_b.clone(),
+            fact("over", std::slice::from_ref(&f_a.id)),
+            s,
+        )
+        .await;
         assert_eq!(r.err(), Some(CODE));
     }
     let _ = f_b;
