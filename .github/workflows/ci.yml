@@ -612,6 +612,16 @@ jobs:
         run: cargo test --locked --no-fail-fast
 
       # 오퍼레이터 시험(W4·W4b) — 유닉스 소켓·권한 비트·신호·sh 를 재는 시험은 cfg(unix) 로 빠지고, 나머지는 Windows 에서 돌며 막는다.
+      # direct_cli(직접 연결) 시험은 끝난 뒤 따로 돌린다 — 새 Windows 러너에서 이 시험이 처음 돌 때 디스크 쓰기가 잠깐씩 멈춰,
+      # 같이 돌던 설정 쓰기 시험(concurrent_sets)의 잠금 대기가 5초 제한 가까이 늘어난다.
+      # 두 단계는 같은 이름 거르기를 빼기·고르기로 쓴다 — 한쪽만 고치면 빠지거나 두 번 도는 시험이 생긴다.
       - name: harkroom-operator cargo test (windows)
+        id: operator_test
         working-directory: crates/harkroom-operator
-        run: cargo test --locked --no-fail-fast
+        run: cargo test --locked --no-fail-fast -- --skip direct_cli
+
+      # 앞 단계의 시험이 실패해도 돌린다(나누기 전 --no-fail-fast 처럼 실패를 한 번에 본다).
+      - name: harkroom-operator cargo test direct_cli (windows)
+        if: ${{ !cancelled() && steps.operator_test.outcome != 'skipped' }}
+        working-directory: crates/harkroom-operator
+        run: cargo test --locked --no-fail-fast -- direct_cli
