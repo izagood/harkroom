@@ -1259,6 +1259,8 @@ export const en = {
   'skills.group.none': 'No skills here',
   'skills.footnote': 'A skill that is off cannot be turned back on; an agent has to propose it again. Only admins approve, reject or turn off skills.',
   'skills.flagged.label': 'Flagged by the check',
+  'skills.changed.label': 'Text changed',
+  'skills.changed': 'An agent changed the text and proposed it again. Read the new text below before approving.',
   'skills.row.waiting': 'Waiting for an admin',
 
   // ---------------------------------------------------------------------------

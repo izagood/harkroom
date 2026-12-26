@@ -466,6 +466,7 @@ TESTS=(
   use_grant_revoke
   use_grant_write
   use_relation
+  skill_approve_db
 )
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env

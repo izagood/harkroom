@@ -1942,9 +1942,12 @@ export class ApiClient {
     return this.req<WorkspaceSkillView>('GET', `/skills/${encodeURIComponent(slug)}`);
   }
 
-  /** 스킬 승인(#311). admin 전용. */
-  approveSkill(slug: string): Promise<WorkspaceSkillView> {
-    return this.req('POST', `/skills/${encodeURIComponent(slug)}/approve`);
+  /**
+   * 스킬 승인(#311). admin 전용. `body` 는 **사람이 화면에서 본 본문**이다 — 서버는 지금 본문이 이것과 다르면
+   * 409 `skill_changed` 로 거절한다. 이 칸을 모르는 옛 서버는 비교하지 않고 승인한다.
+   */
+  approveSkill(slug: string, body: string): Promise<WorkspaceSkillView> {
+    return this.req('POST', `/skills/${encodeURIComponent(slug)}/approve`, { body });
   }
 
   /** 스킬 비활성화/거부(#311). admin 전용. */
