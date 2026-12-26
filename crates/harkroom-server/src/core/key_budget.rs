@@ -17,6 +17,8 @@
 //! - 켬: 스위치 [`SWITCH_ENV`](`shadow`·`on`, 없으면 꺼짐)이고 [`KEY_BUDGET_PRIVILEGES`] 가 다 있을 때(`main.rs`).
 //!   `on` 은 [`KEY_REFUSE_PRIVILEGES`] 도 있어야 한다 — 없으면 토큰 줄에 키 꼬리표가 붙지 않아 합이 비므로 그림자로 내려간다.
 //! - 거절 판정이 읽지 못하면(DB 오류) **통과**시킨다 — 비용 상한이 턴을 막는 장애가 되지 않게.
+//! - 소유자가 시키지 않은 턴([`Turn::others`] — `HARKROOM_RELAY_OTHERS` 가 켜진 에이전트에서만 참이 된다)은 사람이 직접 불러도
+//!   상한에 닿으면 거절하고, 판정을 읽지 못하면 오류로 돌려준다(상한 답이 아니다 — 표지를 남기지 않고 다시 물을 수 있다).
 use super::measure;
 use serde_json::json;
 use sqlx::PgPool;
@@ -173,6 +175,8 @@ pub struct Turn<'a> {
     pub thread_root_id: &'a str,
     /// 그 턴이 쓸 키의 자격 줄 id.
     pub credential_id: &'a str,
+    /// 소유자가 시키지 않은 턴인가(시킨 사람을 모르는 턴 포함). 참이면 사람이 직접 부른 턴도 상한을 지난다.
+    pub others: bool,
 }
 
 /// 측정 한 줄(순수). `human` 은 사람이 직접 부른 턴인가(못 읽었으면 `None` — 판정에서는 사람 아님으로 본다).
@@ -183,7 +187,18 @@ pub fn event(
     human: Option<bool>,
     enforced: bool,
 ) -> measure::Event {
-    let b = branch(used, cap, human.unwrap_or(false), enforced);
+    let b = branch(used, cap, human.unwrap_or(false) && !t.others, enforced);
+    let mut detail = json!({
+        "branch": b,
+        "used": used,
+        "cap": cap,
+        "humanCaused": human,
+        "credentialId": t.credential_id,
+        "enforced": enforced,
+    });
+    if t.others {
+        detail["others"] = json!(true);
+    }
     measure::Event {
         kind: KIND_KEY_BUDGET,
         account_id: Some(t.agent_id.to_string()),
@@ -191,14 +206,7 @@ pub fn event(
         thread_root_id: Some(t.thread_root_id.to_string()),
         ref_id: Some(t.lease_id.to_string()),
         value: Some(i64::from(matches!(b, "would_refuse" | "refused"))),
-        detail: Some(json!({
-            "branch": b,
-            "used": used,
-            "cap": cap,
-            "humanCaused": human,
-            "credentialId": t.credential_id,
-            "enforced": enforced,
-        })),
+        detail: Some(detail),
     }
 }
 
@@ -232,7 +240,7 @@ pub fn enable(pool: PgPool, mode: Mode) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
     Pass,
-    /// 상한에 닿았고 사람이 직접 부른 턴이 아니다 — 값을 내주지 않는다.
+    /// 상한에 닿았고 통과시킬 턴(사람이 직접 불렀고 [`Turn::others`] 가 아님)이 아니다 — 값을 내주지 않는다.
     Refuse,
 }
 
@@ -243,26 +251,28 @@ pub fn verdict(e: &measure::Event) -> Gate {
 }
 
 /// 키 값 사슬 **앞**에서 부른다(`on` 일 때만 판정한다). 그림자·꺼짐·상한 없음은 바로 통과다.
-/// 판정한 줄은 여기서 적는다 — `on` 에서는 [`turn_key`] 가 또 적지 않는다. 읽지 못하면 통과시킨다.
-pub async fn gate(t: Turn<'_>) -> Gate {
+/// 판정한 줄은 여기서 적는다 — `on` 에서는 [`turn_key`] 가 또 적지 않는다. 읽지 못하면 통과시키되,
+/// 소유자가 시키지 않은 턴이면 그 오류를 돌려준다.
+pub async fn gate(t: Turn<'_>) -> sqlx::Result<Gate> {
     let Some((pool, Mode::On)) = STATE.get() else {
-        return Gate::Pass;
+        return Ok(Gate::Pass);
     };
     let Some(cap) = cap_from_env() else {
-        return Gate::Pass;
+        return Ok(Gate::Pass);
     };
     match observe(pool, t, cap, true).await {
         Ok(e) => {
             let v = verdict(&e);
             measure::record(e);
-            v
+            Ok(v)
         }
+        Err(err) if t.others => Err(err),
         Err(err) => {
             eprintln!(
                 "front: key budget gate skipped ({})",
                 crate::db_trace::kind(&err)
             );
-            Gate::Pass
+            Ok(Gate::Pass)
         }
     }
 }
@@ -284,6 +294,7 @@ pub fn turn_key(t: Turn<'_>) {
         t.thread_root_id.to_string(),
         t.credential_id.to_string(),
     );
+    let others = t.others;
     rt.spawn(async move {
         let t = Turn {
             lease_id: &lease,
@@ -291,6 +302,7 @@ pub fn turn_key(t: Turn<'_>) {
             channel_id: &channel,
             thread_root_id: &root,
             credential_id: &credential,
+            others,
         };
         match observe(pool, t, cap, false).await {
             Ok(e) => measure::record(e),
@@ -312,6 +324,7 @@ mod tests {
         channel_id: "33333333-3333-4333-8333-333333333333",
         thread_root_id: "44444444-4444-4444-8444-444444444444",
         credential_id: "55555555-5555-4555-8555-555555555555",
+        others: false,
     };
 
     #[test]
@@ -354,6 +367,25 @@ mod tests {
         assert_eq!(verdict(&event(T, 9, 10, Some(false), true)), Gate::Pass);
         // 그림자 줄은 거절이 아니다.
         assert_eq!(verdict(&event(T, 12, 10, Some(false), false)), Gate::Pass);
+    }
+
+    #[test]
+    fn a_turn_the_owner_did_not_ask_for_is_refused_even_when_a_person_called_it() {
+        let o = Turn { others: true, ..T };
+        for human in [Some(true), Some(false), None] {
+            let e = event(o, 10, 10, human, true);
+            assert_eq!(verdict(&e), Gate::Refuse, "{human:?}");
+            assert_eq!(e.detail.unwrap()["others"], true);
+            assert_eq!(verdict(&event(o, 9, 10, human, true)), Gate::Pass);
+            // 그림자는 적기만 한다.
+            let e = event(o, 10, 10, human, false);
+            assert_eq!(verdict(&e), Gate::Pass);
+            assert_eq!(e.detail.unwrap()["branch"], "would_refuse");
+        }
+        // 소유자 턴의 줄은 전과 같다.
+        let d = event(T, 10, 10, Some(true), true).detail.unwrap();
+        assert_eq!(d["branch"], "human_pass");
+        assert!(d.get("others").is_none());
     }
 
     #[test]
