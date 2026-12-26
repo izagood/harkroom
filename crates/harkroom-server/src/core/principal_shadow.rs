@@ -281,7 +281,8 @@ impl Apply {
         }
     }
 
-    fn any(self) -> bool {
+    /// 켜진 갈래가 하나라도 있는가.
+    pub fn any(self) -> bool {
         self.ask || self.wake
     }
 

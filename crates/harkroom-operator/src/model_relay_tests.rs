@@ -88,7 +88,8 @@ fn off_by_default_opens_nothing() {
     // 이 시험 프로세스는 환경 값을 켜지 않았다 — 띄우기를 불러도 중계는 없다.
     if std::env::var(ENV_SWITCH).is_err() {
         start_process_if_enabled();
-        assert!(process().is_off());
+        assert!(process().for_lease(Some("l1")).is_off());
+        assert!(process().for_lease(None).is_off());
         // 꺼져 있을 때 지우기는 아무 일도 하지 않는다.
         process().revoke_leases(&["l1".to_string()]);
     }
@@ -694,5 +695,143 @@ fn unverified_and_verified_connections_use_separate_places() {
         status_line(&mut send(p, &head(&k))) == "HTTP/1.1 100"
     });
     assert!(ok);
+    relay.shutdown();
+}
+
+fn json_call(p: u16, key: &str, target: &str, extra: &str, body: &str) -> (u16, String) {
+    let mut c = send(
+        p,
+        &format!(
+            "POST {target} HTTP/1.1\r\nhost: 127.0.0.1:{p}\r\n{}\r\n{extra}content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            bearer(key),
+            body.len()
+        ),
+    );
+    let mut out = String::new();
+    let _ = c.read_to_string(&mut out);
+    (out[9..12].parse().unwrap(), out)
+}
+
+#[test]
+fn asked_leases_go_through_the_header_and_body_rules_and_others_do_not() {
+    let (up, seen) = fake_upstream();
+    let relay = ModelRelay::start().unwrap();
+    let p = relay.port();
+    let base = format!("http://127.0.0.1:{up}");
+    relay.ask("theirs", Some("b"));
+    let theirs = relay.issue("theirs", &base, REAL_A.into()).unwrap().key;
+    let mine = relay.issue("mine", &base, REAL_A.into()).unwrap().key;
+    let extra = "openai-organization: org-x\r\nanthropic-version: 2023-06-01\r\n";
+    let stored = r#"{"previous_response_id":"r"}"#;
+
+    let (s, out) = json_call(p, &theirs, "/v1/messages", extra, stored);
+    assert_eq!(s, 400);
+    assert!(out.contains("relay_body_not_allowed"));
+    assert!(seen.try_recv().is_err(), "위쪽으로 안 갔다");
+    json_call(
+        p,
+        &theirs,
+        "/v1/messages?beta=true&x=1",
+        extra,
+        r#"{"model":"m"}"#,
+    );
+    let got = seen
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .to_lowercase();
+    assert!(got.contains("anthropic-version: 2023-06-01"), "{got}");
+    assert!(!got.contains("org-x") && !got.contains("x=1"), "{got}");
+
+    json_call(p, &mine, "/v1/messages?x=1", extra, stored);
+    let got = seen
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .to_lowercase();
+    assert!(got.contains("org-x") && got.contains("x=1"), "{got}");
+
+    // 크기는 본문을 받기 전에 본다.
+    let big = crate::relay_rules::BODY_MAX + 1;
+    let head = |key: &str| {
+        format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: 127.0.0.1:{p}\r\n{}\r\nexpect: 100-continue\r\ncontent-length: {big}\r\n\r\n",
+            bearer(key)
+        )
+    };
+    assert_eq!(status_line(&mut send(p, &head(&theirs))), "HTTP/1.1 413");
+    assert_eq!(status_line(&mut send(p, &head(&mine))), "HTTP/1.1 100");
+    relay.shutdown();
+}
+
+#[test]
+fn one_person_cannot_take_every_connection() {
+    let relay = ModelRelay::start().unwrap();
+    let p = relay.port();
+    let key = |lease: &str, who: Option<&str>| {
+        relay.ask(lease, who);
+        relay
+            .issue(lease, "https://api.example", REAL_A.into())
+            .unwrap()
+            .key
+    };
+    let head = |key: &str| {
+        format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: 127.0.0.1:{p}\r\n{}\r\nexpect: 100-continue\r\ncontent-length: 5\r\n\r\n",
+            bearer(key)
+        )
+    };
+    let mut held = Vec::new();
+    // 두 사람이 제 몫을 다 채워도 임대 하나 몫은 남는다.
+    for who in ["b", "c"] {
+        for i in 0..PERSON_CONN_MAX {
+            let k = key(&format!("{who}{}", i / LEASE_CONN_MAX), Some(who));
+            let mut c = send(p, &head(&k));
+            assert_eq!(status_line(&mut c), "HTTP/1.1 100", "{who}{i}");
+            held.push(c);
+        }
+        let more = key(&format!("{who}-more"), Some(who));
+        assert_eq!(status_line(&mut send(p, &head(&more))), "HTTP/1.1 429");
+    }
+    let unknown = key("u", None);
+    for i in 0..LEASE_CONN_MAX {
+        let mut c = send(p, &head(&unknown));
+        assert_eq!(status_line(&mut c), "HTTP/1.1 100", "{i}");
+        held.push(c);
+    }
+    relay.shutdown();
+}
+
+#[test]
+fn a_key_moves_to_the_credential_the_server_chose_last() {
+    let relay = ModelRelay::start().unwrap();
+    let up = "https://api.example";
+    let issue = |lease: &str, secret: &str, real: &str| {
+        relay
+            .issue_for(lease, Some(secret), up, real.into())
+            .unwrap()
+            .key
+    };
+    let first = issue("l", "s1", REAL_A);
+    let again = issue("l", "s1", REAL_A);
+    let other = issue("m", "s1", REAL_A);
+    assert!(relay.find(&first).is_some() && relay.find(&again).is_some());
+    let next = issue("l", "s2", REAL_B);
+    assert_eq!(relay.find(&next).unwrap().real, REAL_B.as_bytes());
+    assert!(relay.find(&first).is_none() && relay.find(&again).is_none());
+    assert!(relay.find(&other).is_some(), "다른 임대는 그대로다");
+    relay.shutdown();
+}
+
+#[test]
+fn a_waiting_connection_uses_one_socket() {
+    let relay = ModelRelay::start().unwrap();
+    let _c = send(relay.port(), "POST ");
+    let shared = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        lock(&relay.waiting)
+            .values()
+            .next()
+            .is_some_and(|c| Arc::strong_count(c) == 2)
+    });
+    assert!(shared, "장부와 스레드가 같은 소켓을 나눠 쥔다");
     relay.shutdown();
 }

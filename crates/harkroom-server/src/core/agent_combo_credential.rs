@@ -7,6 +7,7 @@
 //!   그 턴의 정본은 임대 발급 tx 가 고른 값이다(X3a, [`super::lease_pick::pick_for_lease`]).
 //! - `POST /agent/exec-combo/credential` `{leaseId, token}` (턴 답) → 풀이면 이름만, 키면 주소와 값. 임대에 값이 있으면
 //!   그 줄을 **읽기만** 한다(다시 고르지 않고 지금 조건으로 다시 판정만 — [`turn_leased`]).
+//!   소유자가 시키지 않은 턴이면 답에 「중계로만」 칸이 붙을 수 있다([`super::relay_others`]).
 //!   인자는 임대뿐이다. 어느 스레드·자격·비밀인지는 **서버가 임대에서** 고른다 — 본문의 다른 칸(`secretId`·`comboId`·
 //!   `threadRootId`·`baseUrl`·`name`)은 읽지 않는다.
 //! - `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool | local: true}` (한도 알림) → `{ok, marked}`.
@@ -668,6 +669,16 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             "leaseId and token are required",
         );
     };
+    use super::relay_others as ro;
+    let gate = if ro::on(&me) {
+        match ro::gate(&st.write, &me, &op, &lease_id, &json).await {
+            Err(e) => return internal(e),
+            Ok(ro::Gate::Refuse) => return denied_code(ro::CODE),
+            Ok(g) => g,
+        }
+    } else {
+        ro::Gate::Plain
+    };
     match turn_credential(&st, &me, &op, &lease_id, &token).await {
         Err(e) => internal(e),
         Ok(Answer::LeaseInvalid) => lease_invalid(),
@@ -676,7 +687,7 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             d.code(),
             &format!("secret not revealed: {}", d.code()),
         )),
-        Ok(Answer::Chosen(c)) => no_store(json_ok(xc::kind_body(&c))),
+        Ok(Answer::Chosen(c)) => no_store(json_ok(ro::mark(&gate, xc::kind_body(&c)))),
         Ok(Answer::Refused(d)) => denied_code(d.code()),
         Ok(Answer::KeyCap) => denied_code(super::key_budget::KEY_CAP_CODE),
         Ok(Answer::CredentialKey {
@@ -685,11 +696,12 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             model,
             env,
             reveal,
-        }) => no_store(json_ok(
+        }) => no_store(json_ok(ro::mark(
+            &gate,
             xc::key_body(&credential_id, &base_url, model.as_deref(), &env, &reveal)
                 .as_str()
                 .to_owned(),
-        )),
+        ))),
     }
 }
 

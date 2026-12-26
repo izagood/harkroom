@@ -237,14 +237,14 @@ describe('홈 칸이 배지를 대신 받는다', () => {
 });
 
 describe('지운 에이전트', () => {
-  it('에이전트 칸에서 지운 것은 빠지고 꺼 둔 것은 남는다', () => {
+  it('에이전트 칸에서 지운 것은 접혀 있고 꺼 둔 것은 남는다', async () => {
     fakeController();
     const agent = (id: string, extra: object) => ({ ...acc(id, id, 'agent'), ...extra });
     useAppStore.getState().set({ accounts: {
       'live-bot': agent('live-bot', {}), 'off-bot': agent('off-bot', { disabled: true }), 'gone-bot': agent('gone-bot', { deleted: true }),
     } });
     const { container } = mountSidebar('agents');
-    expect(container.textContent).toContain('live-bot');
+    await screen.findByTestId('agent-card-live-bot');
     expect(container.textContent).toContain('off-bot');
     expect(container.textContent).not.toContain('gone-bot');
   });
@@ -483,12 +483,12 @@ describe('축이 실제로 하나 늘었다 — 밀려나던 둘이 세로를 �
    * 3단계의 핵이고, 그것 자체는 `agentsPanelGrid.test.tsx` 가 잠근다. 여기가 재는 것은
    * 문서의 1단계 — *"채널이 서른이어도 에이전트가 밀려나지 않는다"* — 하나다.
    */
-  it('채널이 서른이어도 에이전트 칸은 에이전트만 그린다', () => {
+  it('채널이 서른이어도 에이전트 칸은 에이전트만 그린다', async () => {
     fakeController();
     useAppStore.getState().set({ channels: thirtyChannels() });
     mountSidebar('agents');
 
-    expect(screen.getByTestId('agent-card-codex')).toBeTruthy();
+    expect(await screen.findByTestId('agent-card-codex')).toBeTruthy();
     expect(screen.queryByText('ch-00')).toBeNull();
   });
 

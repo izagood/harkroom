@@ -161,8 +161,25 @@ impl TrustProxy {
     }
 }
 
+/// 주소 단위 요청 수 제한의 키. 직접 연결인데 주소를 모르면 기기로 센다(모르는 기기들이 한 칸을 나눠 쓰지 않게).
+pub fn rate_key(parts: &axum::http::request::Parts, tp: &TrustProxy) -> String {
+    if let Some(ip) = request_ip(parts, tp) {
+        return ip;
+    }
+    parts
+        .extensions
+        .get::<crate::direct::DirectPeer>()
+        .map(|p| format!("device:{}", p.operator_id))
+        .unwrap_or_default()
+}
+
 /// 요청의 클라이언트 주소. `ConnectInfo` 가 없으면(시험 라우터 등) `None`.
+///
+/// 직접 연결 입구로 온 요청이면 그 입구가 실은 주소만 쓴다 — 거기에는 프록시가 없어 `X-Forwarded-For` 를 믿을 까닭이 없다.
 pub fn request_ip(parts: &axum::http::request::Parts, tp: &TrustProxy) -> Option<String> {
+    if let Some(p) = parts.extensions.get::<crate::direct::DirectPeer>() {
+        return p.ip.clone();
+    }
     let peer = parts
         .extensions
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()?

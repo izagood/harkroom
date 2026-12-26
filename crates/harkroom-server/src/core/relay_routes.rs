@@ -795,7 +795,9 @@ pub async fn upgrade(
     let control = one("mode").as_deref() == Some("control");
     ws.max_message_size(MAX_VIEWER_FRAME)
         .max_frame_size(MAX_VIEWER_FRAME)
-        .on_upgrade(move |socket| run(core, socket, origin, ticket, control))
+        .on_upgrade(crate::direct::carry_socket(move |socket| {
+            run(core, socket, origin, ticket, control)
+        }))
 }
 
 async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {

@@ -235,7 +235,7 @@ grants_for() {
   case "$1" in
     operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
     cancel_requester) echo CANCEL_REQUESTER_GRANTS ;;
-    operator_device_key) echo OPERATOR_DEVICE_KEY_GRANTS ;;
+    operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
     mandate_idle) echo MANDATE_IDLE_GRANTS ;;
@@ -300,6 +300,7 @@ TESTS=(
   perm
   operator
   operator_device_key
+  direct_entrance
   loops
   wake
   outbox_listener
@@ -391,6 +392,7 @@ TESTS=(
   exec_combo
   exec_credential
   agent_exec_credential
+  relay_others
   credential_pins
   implicit_mention_obligation
   split_collect

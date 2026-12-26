@@ -180,6 +180,12 @@ fn with_lease(lease: &TurnLease, mut body: Map<String, Value>) -> String {
     Value::Object(out).to_string()
 }
 
+/// 이 오퍼레이터는 서버가 청하면 그 임대를 모델 중계로만 보낸다 — 서버는 이 칸이 없는 물음에 그런 임대의 키를 내주지 않는다.
+/// 청하지 않는 서버·옛 서버는 읽지 않는다.
+fn combo_ask() -> Map<String, Value> {
+    Map::from_iter([("relayReady".to_string(), Value::Bool(true))])
+}
+
 /// 서버가 준 값(`valueBase64`)을 그 임대 폴더에 `<secret id>` 이름의 0600 파일로 쓴다. 값은 쓰고 나서 지운다.
 fn write_value(
     root: &SecretsRoot,
@@ -347,7 +353,7 @@ pub fn mount_combo(
     post: Post<'_>,
     log: &dyn Fn(&str),
 ) -> Result<ComboMount, String> {
-    let (status, text) = match post(COMBO_CREDENTIAL_PATH, with_lease(lease, Map::new())) {
+    let (status, text) = match post(COMBO_CREDENTIAL_PATH, with_lease(lease, combo_ask())) {
         Ok(r) if r.0 != 0 => r,
         _ => return Err("unavailable".into()),
     };
@@ -1247,7 +1253,7 @@ mod tests {
         assert_eq!(p, COMBO_CREDENTIAL_PATH);
         assert_eq!(
             serde_json::from_str::<Value>(&body).unwrap(),
-            json!({"leaseId": "L1", "token": "T1"})
+            json!({"leaseId": "L1", "token": "T1", "relayReady": true})
         );
         let _ = std::fs::remove_dir_all(&b);
     }
