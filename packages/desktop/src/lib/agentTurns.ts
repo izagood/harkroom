@@ -29,7 +29,7 @@
  * 단계의 범위가 아니다.
  */
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import type { ApiClient } from './api';
+import { ApiError, type ApiClient } from './api';
 import type { AgentActivityView, AgentSessionView, AgentWakeView, MessageRow } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import { getCommunityController, useCommunityRegistry } from '../state/communities';
@@ -241,11 +241,13 @@ export function groupTurnsByThread<T extends GroupableTurn>(turns: readonly T[])
  * 못 받은 id 도 기억한다 — 권한이 없거나
  * 지워진 메시지를 5초마다 다시 묻지 않기 위해서다.
  */
-const roots = new Map<string, { row: MessageRow | null; session: number }>();
+const roots = new Map<string, { row: MessageRow | null; session: number; stale?: boolean }>();
 /** 묻는 중인 id → 그 요청의 표. 답이 왔을 때 표가 바뀌었으면(그 사이 고침·삭제·세션 끝) 버린다. */
 const rootsInFlight = new Map<string, { session: number }>();
 const rootListeners = new Set<() => void>();
 let rootsVersion = 0;
+/** 바뀌면 화면이 빠진 것과 낡은 것을 다시 묻는다. */
+let rootsEpoch = 0;
 
 function rootsChanged(): void {
   rootsVersion += 1;
@@ -272,14 +274,31 @@ export function noteThreadRoot(id: string, row: MessageRow | null): void {
   rootsChanged();
 }
 
+/**
+ * 받아 둔 첫 글을 더는 믿을 수 없을 때 — 보이는 것은 다시 묻는다.
+ * - 다시 연결됨(`leftChannelId` 없음): 끊긴 사이의 고침·삭제는 이벤트로 오지 않는다. 답이 올 때까지 앞 글을 둔다.
+ * - 채널에서 빠짐: 그 채널의 글은 곧바로 버린다. 묻는 중이던 답은 빠지기 전의 것일 수 있어 함께 버린다.
+ */
+export function refreshThreadRoots(session: number, leftChannelId?: string): void {
+  for (const [id, entry] of [...roots]) {
+    if (entry.session !== session) continue;
+    if (!leftChannelId) roots.set(id, { ...entry, stale: true });
+    else if (entry.row?.channelId === leftChannelId) roots.delete(id);
+  }
+  for (const [id, ticket] of [...rootsInFlight]) if (ticket.session === session) rootsInFlight.delete(id);
+  rootsEpoch += 1;
+  rootsChanged();
+}
+
 export function useThreadRoots(rootIds: readonly (string | null)[]): Map<string, MessageRow> {
   // 의존성은 **id 목록의 값**이어야 한다 — 배열 자체는 렌더마다 새로 만들어지므로
   // 그것을 의존성에 두면 5초마다 같은 루트를 다시 묻는다.
   const key = [...new Set(rootIds.filter((id): id is string => !!id))].sort().join(',');
   useSyncExternalStore(subscribeRoots, () => rootsVersion);
+  const epoch = rootsEpoch;
   useEffect(() => {
     const ids = key ? key.split(',') : [];
-    const missing = ids.filter((id) => !roots.has(id) && !rootsInFlight.has(id));
+    const missing = ids.filter((id) => (roots.get(id)?.stale ?? !roots.has(id)) && !rootsInFlight.has(id));
     if (!missing.length) return;
     const controller = getController();
     const session = sessionNumber(controller);
@@ -287,12 +306,15 @@ export function useThreadRoots(rootIds: readonly (string | null)[]): Map<string,
       const ticket = { session };
       rootsInFlight.set(id, ticket);
       let row: MessageRow | null = null;
-      try { row = await controller.api.message(id); } catch { /* 못 받은 것도 `null` 로 적는다 */ }
+      try { row = await controller.api.message(id); } catch (err) {
+        // 못 받은 것도 `null` 로 적는다. 다만 다시 묻다가 전송만 실패했으면 앞 글을 둔다.
+        if (!(err instanceof ApiError) || err.status >= 500) row = roots.get(id)?.row ?? null;
+      }
       if (rootsInFlight.get(id) !== ticket) return;
       rootsInFlight.delete(id);
       roots.set(id, { row, session });
     })).then(rootsChanged);
-  }, [key]);
+  }, [key, epoch]);
 
   const known = new Map<string, MessageRow>();
   for (const id of key ? key.split(',') : []) {

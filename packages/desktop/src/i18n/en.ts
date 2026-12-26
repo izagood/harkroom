@@ -1367,7 +1367,7 @@ export const en = {
   'agentTurns.cancelAll': 'Stop all…',
   'agentTurns.cancelAllTitle': 'Stop {n} tasks?',
   'agentTurns.cancelConfirm': 'Stop them',
-  'agentTurns.cancelDetail': 'Only the current work stops. The agents stay, so they work again when you call them. Each stopped task is marked as stopped in its thread.',
+  'agentTurns.cancelDetail': 'The current work stops. Work it handed to other agents may stop too. The agents stay, so they work again when you call them. Each stopped task is marked as stopped in its thread.',
   'agentTurns.cancelKeep': 'Leave them running',
   // 조종 끝내기 — `agentTurns.cancel` 과 **다른 낱말**이어야 한다: 하나는 에이전트의
   // 일을 멈추고, 하나는 사람이 쓰고 있을 수도 있는 터미널을 끊는다.
@@ -5697,6 +5697,7 @@ export const en = {
   'notice.editMentionTooOld': 'Your edit added a mention, but it did not call anyone — the message is more than 24 hours old. Mention them in a new message.',
   'notice.editMentionAgent': 'Your edit added a mention, but edits to an agent message do not call anyone. Mention them in a new message.',
   'notice.pinArchived': 'This channel is archived — it\'s read-only, so nothing new can be pinned.',
+  'notice.stopWorkFailed': 'Could not stop the work — {reason}',
   'notice.pinFailed': 'Could not pin that message. Check your connection and try again.',
   'notice.unpinForbidden': 'Only the person who pinned that message, or an admin, can unpin it.',
   'notice.unpinFailed': 'Could not unpin that message. Check your connection and try again.',

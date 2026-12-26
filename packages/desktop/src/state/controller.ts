@@ -1,6 +1,6 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from '../lib/memoryCleanupSettings';
 import type { AccountStatus, AvatarSourceMeta, AddTeamToChannelResult, AgentModelOptions, AgentModelPick, AgentView, ThreadAgentModelView, ThreadPlanView, AgentTeamMemberRow, AgentTeamRow, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, MessageRow, NotifyLevel, SavedMessageRow, WsServerEvent, WorkspaceSkillView } from '@harkroom/shared';
-import { endSession } from '../lib/sessionEnd';
+import { endSession, sessionNumber } from '../lib/sessionEnd';
 import type { HoldFailure } from '../lib/askHold';
 import { clearPlanOpenKeys } from '../lib/threadPlan';
 import { swapAskMention, type PlanAsk } from '../lib/planRef';
@@ -36,7 +36,7 @@ import { detectLocale, isLocale, translator, type MessageKey, type Translate } f
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
-import { noteThreadRoot } from '../lib/agentTurns';
+import { noteThreadRoot, refreshThreadRoots } from '../lib/agentTurns';
 import { clearRefPreviewsForSession, evictRefPreview, retryFailedRefPreviews } from '../lib/refPreviewCache';
 
 /**
@@ -1296,6 +1296,7 @@ export class Controller {
         // 채널을 목록에서 제거한다. 보고 있던 채널이면 선택을 비우고 안내를 보인다.
         {
           const wasActive = store.activeChannelId === e.channelId;
+          refreshThreadRoots(sessionNumber(this), e.channelId);
           store.set({
             channels: store.channels.filter((c) => c.id !== e.channelId),
             // 받아 둔 줄도 버린다(security n5) — 남기면 인박스·링크로 지워진 채널의 본문이 다시 선다.
@@ -1380,6 +1381,7 @@ export class Controller {
   }
 
   private async reconcile(reconnected: boolean): Promise<void> {
+    if (reconnected) refreshThreadRoots(sessionNumber(this));
     const { activeChannelId, messages } = this.store.getState();
     // 첫 페이지가 아직 오지 않은 채널은 건너뛴다 — 그 응답이 최신 창을 덮는다. 여기서 since=0 으로
     // 따로 받으면 기동 직후(복원 채널의 미리 받기보다 소켓이 먼저 열릴 때) 같은 채널에 200행 요청이
@@ -2059,7 +2061,7 @@ export class Controller {
       }
     }
     if (firstFailure) {
-      this.store.getState().pushNotice(`Could not stop that turn — ${firstFailure}`);
+      this.store.getState().pushNotice(this.t()('notice.stopWorkFailed', { reason: firstFailure }));
     }
     return firstFailure === null;
   }

@@ -3,7 +3,7 @@
  * 상태를 받기 전과 못 받은 뒤를 「없다」로 그리지 않는다.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AccountView } from '@harkroom/shared';
 import { useActiveStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -96,6 +96,49 @@ describe('상태를 못 받았을 때', () => {
     expect(screen.getByTestId('agent-panel-loading')).toBeTruthy();
     expect(screen.queryByTestId('agent-group-fix')).toBeNull();
   });
+});
+
+describe('앱이 서버와 끊겼을 때', () => {
+  const two = [agent('busy'), agent('free'), agent('theirs', { ownerAccountId: 'boss' })];
+  const states = [st('busy', 'working', { liveTurns: 1 }), st('free', 'ready')];
+  const set = (over: Record<string, unknown>) => act(() => { useActiveStore.getState().set(over); });
+
+  it('짧은 끊김에는 마지막 상태를 그대로 둔다', async () => {
+    show(two, states, { online: ['busy', 'free', 'theirs'] });
+    await screen.findByTestId('agent-group-working');
+    set({ connected: false });
+    expect(names('working')).toEqual(['busy']);
+    expect(names('ready')).toEqual(['free']);
+    expect(screen.getByTestId('agent-card-theirs').textContent).toContain('켜짐');
+    expect(screen.queryByTestId('agent-panel-offline')).toBeNull();
+  });
+
+  it('길어지면 「고칠 것」이 아니라 모른다고 하고, 까닭은 한 번만 적는다', async () => {
+    show(two, states, { online: ['busy', 'free', 'theirs'] });
+    await screen.findByTestId('agent-group-working');
+    set({ connected: false, link: 'offline' });
+    expect(screen.queryByTestId('agent-group-fix')).toBeNull();
+    expect(names('unknown')).toEqual(['busy', 'free']);
+    expect(screen.getAllByText('이 앱이 서버와 끊겨 지금 상태를 모른다.')).toHaveLength(1);
+    expect(screen.getByTestId('agent-card-theirs').textContent).toContain('확인 안 됨');
+    set({ connected: true, link: 'online' });
+    await screen.findByTestId('agent-group-working');
+    expect(screen.queryByTestId('agent-panel-offline')).toBeNull();
+  });
+
+  it('한 번도 붙지 못했으면 모두 꺼졌다고 하지 않는다', async () => {
+    show(two, new Error('boom'), { connected: false });
+    await screen.findByTestId('agent-group-unknown');
+    expect(screen.queryByTestId('agent-group-fix')).toBeNull();
+    expect(screen.getByTestId('agent-panel-offline')).toBeTruthy();
+  });
+});
+
+it('일하는 중에 손볼 것이 있으면 몇 곳인지와 손볼 것을 함께 적는다', async () => {
+  show([agent('busy')], [st('busy', 'working', { liveTurns: 1, attention: [{ code: 'old_tokens', count: 1 }] })]);
+  const card = await screen.findByTestId('agent-card-busy');
+  expect(card.textContent).toContain('1곳');
+  expect(card.textContent).toContain('! 옛 접속 토큰');
 });
 
 describe('찾기와 누르기', () => {

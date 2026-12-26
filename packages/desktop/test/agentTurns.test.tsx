@@ -22,11 +22,11 @@ const accounts = {
   a2: acc('a2', 'writer', 'agent', false, { ownerAccountId: 'boss' }),
 };
 
-const show = (snapshot: VisibleTurnsSnapshot | AgentActivityView[], viewer = me) => {
+const show = (snapshot: VisibleTurnsSnapshot | AgentActivityView[], viewer = me, titleOf: (id: string) => string | null = (id) => `제목 ${id}`) => {
   const spies = { onOpenThread: vi.fn(), onStop: vi.fn(async () => true), onOpenTerminal: vi.fn(), onRetry: vi.fn() };
   render(
     <AgentTurns snapshot={Array.isArray(snapshot) ? { kind: 'known', turns: snapshot } : snapshot} accounts={accounts} me={viewer}
-      placeOf={(id) => (id === 'c1' ? '#general' : null)} titleOf={(id) => `제목 ${id}`} now={NOW} {...spies} />,
+      placeOf={(id) => (id === 'c1' ? '#general' : null)} titleOf={titleOf} now={NOW} {...spies} />,
   );
   return spies;
 };
@@ -192,4 +192,13 @@ describe('없다 · 못 받았다 · 읽는 중', () => {
     expect(screen.getByTestId('agent-turns-checking')).toBeTruthy();
     expect(screen.queryByTestId('agent-turns-none')).toBeNull();
   });
+});
+
+it('볼 수 없는 채널의 스레드는 그렇게 적고 누를 수 없다. 멈추기는 남는다', () => {
+  show([
+    { agentAccountId: 'a1', channelId: 'secret', threadRootId: 'rx', harness: 'claude-code', startedAt: new Date(NOW - 60_000).toISOString(), owned: true, sessionId: 'sx' } as AgentActivityView,
+  ], me, () => null);
+  expect(screen.getByTestId('agent-turns-group-secret-rx').textContent).toContain('볼 수 없는 채널의 스레드');
+  expect(screen.queryByTestId('agent-turns-open-rx')).toBeNull();
+  expect(screen.getByTestId('agent-turn-cancel-sx')).toBeTruthy();
 });

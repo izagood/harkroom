@@ -55,16 +55,19 @@ export function AgentWaits({ snapshot, accounts, titleOf, placeOf, onOpenThread,
           const place = placeOf(wake.channelId);
           // 제목도 채널 이름도 없으면 내가 볼 수 없는 곳이다 — 눌러도 열리지 않으니 단추로 두지 않는다.
           const hidden = !title && !place;
+          const where = hidden ? t('agentWaits.hidden') : title ? t('agentWaits.thread', { title }) : t('agentWaits.untitled', { place: place! });
+          const who = accountName(accounts[wake.agentAccountId]) ?? t('agentTurns.someone');
           const body = (
             <>
               <Identity account={accounts[wake.agentAccountId]} variant="avatar" className="h-6 w-6 shrink-0" />
-              <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
-                <span className="max-w-full truncate text-body font-semibold text-fg">{accountName(accounts[wake.agentAccountId]) ?? t('agentTurns.someone')}</span>
-                <span className="min-w-0 max-w-full truncate text-sub text-fg-muted">
-                  {hidden ? t('agentWaits.hidden') : title ? t('agentWaits.thread', { title }) : t('agentWaits.untitled', { place: place! })}
+              {/* 좁으면 시각이 아래 줄로 내려간다 — 어느 스레드인지가 먼저 읽혀야 한다. */}
+              <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5">
+                <span className="flex min-w-0 flex-1 basis-72 flex-wrap items-baseline gap-x-2">
+                  <span className="max-w-full truncate text-body font-semibold text-fg" title={who}>{who}</span>
+                  <span className="min-w-0 max-w-full truncate text-sub text-fg-muted" title={where}>{where}</span>
                 </span>
+                <span data-testid={`agent-wait-when-${wake.id}`} className="shrink-0 whitespace-nowrap text-sub text-fg-muted">{wakeWhen(wake.wakeAt, now, locale, t)}</span>
               </span>
-              <span data-testid={`agent-wait-when-${wake.id}`} className="shrink-0 whitespace-nowrap text-sub text-fg-muted">{wakeWhen(wake.wakeAt, now, locale, t)}</span>
             </>
           );
           const row = 'flex w-full min-w-0 items-center gap-2.5 px-3 py-2 text-left';

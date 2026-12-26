@@ -151,7 +151,7 @@ export function AgentTurns({ snapshot, accounts, me, placeOf, titleOf, onOpenThr
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
                     <span className={`flex min-w-0 flex-1 basis-44 flex-wrap items-center gap-x-2.5 gap-y-1 ${stopping ? 'opacity-60' : ''}`}>
                       <Identity account={account} variant="avatar" className="h-6 w-6 shrink-0" />
-                      <span className="max-w-[calc(100%-2.5rem)] truncate text-body font-semibold text-fg">{accountName(account) ?? t('agentTurns.someone')}</span>
+                      <span className="max-w-[calc(100%-2.5rem)] truncate text-body font-semibold text-fg" title={accountName(account) ?? undefined}>{accountName(account) ?? t('agentTurns.someone')}</span>
                       <span className="shrink-0 whitespace-nowrap text-sub text-fg-muted">
                         {Number.isFinite(startedAt) ? runningLabel(Math.max(0, now - startedAt), locale, t) : t('agentTurns.startUnknown')}
                       </span>
@@ -225,17 +225,19 @@ function ThreadCard({ group, title, place, onOpenThread, children }: {
 }) {
   const t = useT();
   const root = group.threadRootId;
-  const name = title ?? t(root ? 'agentTurns.untitled' : 'agentTurns.noThread');
+  // 제목도 채널 이름도 없으면 내가 볼 수 없는 곳이다(관리자에게는 그런 채널의 일도 온다) — 눌러도 열리지 않는다.
+  const hidden = !!root && !title && !place;
+  const name = title ?? t(hidden ? 'agentWaits.hidden' : root ? 'agentTurns.untitled' : 'agentTurns.noThread');
   return (
     <div data-testid={`agent-turns-group-${group.channelId}-${root ?? 'root'}`} className="rounded-card border border-border bg-surface-raised">
       <div className="flex flex-wrap items-baseline gap-x-2.5 px-3 py-2">
-        {root ? (
+        {root && !hidden ? (
           <button type="button" data-testid={`agent-turns-open-${root}`} onClick={() => onOpenThread(root)}
             className="flex min-w-0 items-baseline gap-1 rounded-sm text-left text-body font-semibold text-fg hover:underline">
-            <span className="truncate">{name}</span>
+            <span className="truncate" title={name}>{name}</span>
             <span aria-hidden="true" className="shrink-0 text-fg-muted">→</span>
           </button>
-        ) : <span className="min-w-0 truncate text-body font-semibold text-fg-muted">{name}</span>}
+        ) : <span className="min-w-0 truncate text-body font-semibold text-fg-muted" title={name}>{name}</span>}
         <span className="min-w-0 truncate text-sub text-fg-muted">
           {[place, t('agentTurns.count', { n: group.turns.length })].filter(Boolean).join(' · ')}
         </span>
