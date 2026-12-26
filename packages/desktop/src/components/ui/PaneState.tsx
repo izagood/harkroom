@@ -42,13 +42,15 @@ export function EmptyState({ title, detail, icon, action, frame = 'pane', testId
  * 못 불러옴. `title` 은 무엇이 안 됐는지, `detail` 은 **내 것이 무사한지**, `action` 은 다음에 누를 것이다.
  * 서버가 준 오류 원문은 앞에 내놓지 않는다 — `raw` 로 주면 접힌 채 선다.
  */
-export function ErrorState({ title, detail, action, raw, frame = 'pane', testId = 'error-state' }: {
+export function ErrorState({ title, detail, action, raw, frame = 'pane', compact = false, testId = 'error-state' }: {
   title: string;
   detail?: ReactNode;
   /** 버튼은 `size="sm"` 으로 준다 — 옆에 서는 「오류 원문」 버튼과 높이가 맞는다. */
   action?: ReactNode;
   raw?: { label: string; text: string };
   frame?: Frame;
+  /** `box` 가 좁은 `@container` 안에 서면 표시·제목·`action` 만 한 줄로 남긴다 — 다른 것 위에 겹쳐 뜰 때 덜 가리게. */
+  compact?: boolean;
   testId?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -57,24 +59,26 @@ export function ErrorState({ title, detail, action, raw, frame = 'pane', testId 
     <div className={`flex flex-wrap items-center gap-2 ${frame === 'pane' ? 'mt-1.5 justify-center' : ''}`}>
       {action}
       {raw && (
-        <ActionButton variant="quiet" size="sm" aria-expanded={open} aria-controls={open ? rawId : undefined} onClick={() => setOpen((v) => !v)}>
-          {raw.label}
-        </ActionButton>
+        <span className={compact ? '@max-xl:hidden' : 'contents'}>
+          <ActionButton variant="quiet" size="sm" aria-expanded={open} aria-controls={open ? rawId : undefined} onClick={() => setOpen((v) => !v)}>
+            {raw.label}
+          </ActionButton>
+        </span>
       )}
     </div>
   );
   const rawText = raw && open && (
-    <pre id={rawId} className="max-h-40 w-full overflow-auto whitespace-pre-wrap rounded-row bg-surface-sunken p-2 text-left font-mono text-meta text-fg-muted [overflow-wrap:anywhere]">
+    <pre id={rawId} className={`max-h-40 w-full overflow-auto whitespace-pre-wrap rounded-row bg-surface-sunken p-2 text-left font-mono text-meta text-fg-muted [overflow-wrap:anywhere] ${compact ? '@max-xl:hidden' : ''}`}>
       {raw.text}
     </pre>
   );
   if (frame === 'box') {
     return (
-      <div role="alert" data-testid={testId} className="flex flex-wrap items-center gap-3 break-keep rounded-card border border-accent bg-accent-surface px-4 py-3 [overflow-wrap:anywhere]">
+      <div role="alert" data-testid={testId} className={`flex flex-wrap items-center gap-3 break-keep rounded-card border border-accent bg-accent-surface px-4 py-3 [overflow-wrap:anywhere] ${compact ? '@max-xl:flex-nowrap @max-xl:py-2' : ''}`}>
         <span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-sm bg-accent text-fg-on-strong"><CrossGlyph /></span>
-        <div className="min-w-0 flex-[1_1_15rem]">
+        <div className={`min-w-0 flex-[1_1_15rem] ${compact ? '@max-xl:basis-0' : ''}`}>
           <p className="font-semibold text-fg">{title}</p>
-          {detail && <div className="text-sub text-fg-muted">{detail}</div>}
+          {detail && <div className={`text-sub text-fg-muted ${compact ? '@max-xl:hidden' : ''}`}>{detail}</div>}
         </div>
         {buttons}
         {rawText}

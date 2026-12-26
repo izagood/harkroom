@@ -3558,7 +3558,7 @@ export const ko = {
   'myTurn.loading': "내 차례를 불러오는 중",
   'myTurn.loadFailed': "내 차례를 불러오지 못했다",
   'myTurn.loadFailedDetail': "기다리는 카드는 서버에 그대로 있다.",
-  'myTurn.loadFailedKept': "아래는 마지막으로 받은 목록이다. 그 뒤에 온 카드는 빠져 있을 수 있다.",
+  'myTurn.loadFailedKept': "지금 보이는 것은 마지막으로 받은 목록이다. 그 뒤에 온 카드는 빠져 있을 수 있다.",
   'myTurn.rawError': "오류 원문",
   'myTurn.retry': "다시 시도",
   'myTurn.callAgain': "다시 부르기",

@@ -95,7 +95,14 @@ describe('변경 제안 — 값 읽기', () => {
 
   it('받은 글에서 방향 바꿈 문자를 지우고 줄바꿈은 남긴다', () => {
     const got = cleanDeep({ files: [{ path: 'a\u202etxt.exe' }], reason: '하나\r\n둘\u202e', count: 2, none: null });
-    expect(got).toEqual({ files: [{ path: 'a txt.exe' }], reason: '하나\n둘 ', count: 2, none: null });
+    expect(got).toEqual({ files: [{ path: 'a‹U+202E›txt.exe' }], reason: '하나\n둘 ', count: 2, none: null });
+  });
+
+  it('경로의 보이지 않는 글자는 적어 보인다 — 그 글자만 다른 파일이 한 줄로 합쳐지지 않는다', () => {
+    const file = (path: string) => ({ path, change: 'edit' as const, fromPath: null });
+    const got = cleanDeep(proposal('p', { ops: [op('o', { files: ['src/a.ts', 'src/\u200ba.ts', 'src/\u202ea.ts', 'src/a.ts'].map(file) })] }));
+    expect(proposalFiles(got)!.map((f) => f.path)).toEqual(['src/a.ts', 'src/‹U+200B›a.ts', 'src/‹U+202E›a.ts']);
+    expect(cleanDeep({ key: 'file:한글 이름.md', title: '\u{1F468}\u200d\u{1F4BB}' })).toEqual({ key: 'file:한글 이름.md', title: '\u{1F468}\u200d\u{1F4BB}' });
   });
 
   it('끝자리는 글자와 숫자로 네 자다', () => expect(keyTail('ed25519:zzza41f==')).toBe('a41f'));
@@ -246,8 +253,14 @@ describe('변경 제안 — 누구의 답인가', () => {
       await act(() => vi.advanceTimersByTimeAsync(20_000));
       expect(screen.getByTestId('collab-detail')).toBeTruthy();
       expect(screen.getByTestId('collab-stale').textContent).toMatch(/새로 받지 못했다 · .+ 기준/);
+      // 머리에 서서 읽던 내용을 밀지 않는다. 시각은 한 번만 적는다.
+      expect(screen.getByTestId('collab-stale').closest('header')).toBeTruthy();
+      expect(document.querySelector('header')!.textContent).not.toContain('에 확인');
+      screen.getByRole('button', { name: '다시 시도' }).focus();
       fireEvent.click(screen.getByRole('button', { name: '다시 시도' }));
       await waitFor(() => expect(screen.queryByTestId('collab-stale')).toBeNull());
+      // 누른 버튼이 사라졌다 — 포커스는 읽던 제안의 제목으로 간다.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: '읽던 것' })));
       await act(() => vi.advanceTimersByTimeAsync(20_000));
       expect(screen.queryByTestId('collab-detail')).toBeNull();
       expect(screen.getByTestId('collab-unknown')).toBeTruthy();

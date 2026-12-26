@@ -82,9 +82,10 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
   const retry = <ActionButton size="sm" onClick={() => void refreshMyTurn()}>{t('myTurn.retry')}</ActionButton>;
 
   const failed = snapshot.kind === 'unknown' && (
-    <ErrorState frame="box" title={t('myTurn.loadFailed')} detail={t(open ? 'myTurn.loadFailedKept' : 'myTurn.loadFailedDetail')}
+    <ErrorState frame="box" compact={!!open} title={t('myTurn.loadFailed')} detail={t(open ? 'myTurn.loadFailedKept' : 'myTurn.loadFailedDetail')}
       action={retry} raw={{ label: t('myTurn.rawError'), text: snapshot.reason }} />
   );
+  const notices = !!open && (!!failed || shown.waiting > 0);
 
   return (
     <main data-testid="my-turn-pane" className="flex min-w-0 flex-1 flex-col bg-surface-raised">
@@ -109,8 +110,9 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
         )}
       </header>
       <div className="relative flex min-h-0 flex-1 flex-col">
-      {/* 아래 여백은 늘 같다 — 겹쳐 뜬 알림에 끝 카드가 가려도 더 내려 볼 수 있고, 알림이 오가도 스크롤이 튀지 않는다. */}
-      <div ref={list} className="min-h-0 flex-1 overflow-y-auto px-5 pb-72 pt-3 [overflow-anchor:none]">
+      {/* 아래 여백은 늘 같다 — 겹쳐 뜬 알림에 끝 카드가 가려도 더 내려 볼 수 있고, 알림이 오가도 스크롤이 튀지 않는다.
+          알림이 떠 있으면 스크롤 여백도 준다 — 키보드로 옮겨 간 버튼이 알림 뒤에 서지 않게. */}
+      <div ref={list} className={`min-h-0 flex-1 overflow-y-auto px-5 pb-72 pt-3 [overflow-anchor:none] ${notices ? 'scroll-pb-72' : ''}`}>
         <div className="flex max-w-[960px] flex-col gap-2.5">
           {snapshot.kind === 'checking' && <LoadingState shape="cards" label={t('myTurn.loading')} />}
           {!open && failed}
@@ -139,8 +141,8 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
           )}
         </div>
       </div>
-      {open && (failed || shown.waiting > 0) && (
-        <div data-testid="my-turn-notices" className="absolute inset-x-5 bottom-3 flex max-w-[960px] flex-col gap-2 [&>*]:shadow-float">
+      {notices && (
+        <div data-testid="my-turn-notices" className="@container absolute inset-x-5 bottom-3 flex max-w-[960px] flex-col gap-2 [&>*]:shadow-float">
           {shown.waiting > 0 && (
             <p role="status" data-testid="my-turn-held" className="rounded-row border border-border-strong bg-surface-raised px-3 py-2 text-sub text-fg-muted">
               {t('myTurn.held', { count: shown.waiting })}

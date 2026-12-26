@@ -5275,7 +5275,7 @@ export const en = {
   'myTurn.loading': "Loading your turn",
   'myTurn.loadFailed': "Could not load your turn",
   'myTurn.loadFailedDetail': "Waiting cards are still safe on the server.",
-  'myTurn.loadFailedKept': "Below is the last list received. Cards that arrived later may be missing.",
+  'myTurn.loadFailedKept': "This is the last list received. Cards that arrived later may be missing.",
   'myTurn.rawError': "Raw error",
   'myTurn.retry': "Try again",
   'myTurn.callAgain': "Call again",
