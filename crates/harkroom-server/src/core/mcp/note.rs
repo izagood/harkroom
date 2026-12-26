@@ -35,7 +35,7 @@ pub const WORK_NOTE_PRIVILEGES: &[(&str, &str)] = &[
     ("thread_work_note", "DELETE"),
 ];
 
-/// 시킨 사람별 메모 표(마이그 281)의 권한. 없으면 소유자 아닌 사람이 시킨 턴·모르는 턴의 메모가 `unavailable` 로 닫힌다.
+/// 시킨 사람별 메모 표(마이그 284)의 권한. 없으면 소유자 아닌 사람이 시킨 턴·모르는 턴의 메모가 `unavailable` 로 닫힌다.
 pub const TURN_NOTE_PRIVILEGES: &[(&str, &str)] = &[
     ("thread_turn_note", "SELECT"),
     ("thread_turn_note", "INSERT"),

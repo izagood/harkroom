@@ -467,6 +467,9 @@ pub(crate) struct Origin<'a> {
     /// 글쓴이는 사람이지만 그 사람이 지금 쓴 글이 아닌 서버 안쪽 글(계획판 「시작」·예약 글)의 깨움 출처. 비면 [`wake_origin_of`] 가
     /// 나머지 칸으로 가른다. 라우트 입력에서는 켜지 않는다.
     pub(crate) wake_origin: Option<WakeOrigin>,
+    /// 사람이 자기 세션으로 지금 쓴 글이다 — 글 쓰기 라우트([`post`])가 인증을 본 뒤에만 켠다. 이 글만 권한용 뿌리 일을 세운다
+    /// ([`super::wake_origin::open_roots`]). 서버 안쪽에서 사람 이름으로 세우는 글은 켜지 않는다.
+    pub(crate) human_session: bool,
 }
 
 /// TS `beforeCommit` 의 거절 — `{ status, code, message }`.
@@ -1162,14 +1165,12 @@ pub(crate) async fn post_tx(
     let mut notified_set: HashSet<String> = HashSet::new();
     // 이 글로 깨우는 에이전트의 깨움 행에 적을 출처와 일(280, 적기만). 에이전트 글이면 그 턴의 일을 잇고, 정확히 모르면 비운다.
     let wake_origin = wake_origin_of(author_is_agent, root, origin);
-    let stamp = Stamp {
-        origin: wake_origin,
-        work: match wake_origin {
-            WakeOrigin::AgentCall => {
-                super::wake_origin::turn_work(&mut tx, author, origin.chain_cause).await
-            }
-            _ => None,
-        },
+    // 사람 글의 일은 깨움을 다 넣은 뒤 [`super::wake_origin::open_roots`] 가 적는다.
+    let stamp = match wake_origin {
+        WakeOrigin::AgentCall => {
+            Stamp::of_turn(&mut tx, wake_origin, author, origin.chain_cause).await
+        }
+        _ => Stamp::unknown(wake_origin),
     };
     mention_fanout::fan_out_calls(
         &mut tx,
@@ -1683,6 +1684,12 @@ pub(crate) async fn post_tx(
         if let Some(r) = message_by_id(&mut *tx, &id).await? {
             row = r;
         }
+    }
+    // 권한용 일(281, 적기만) — 사람이 세션으로 쓴 글이면 깨움마다 새 뿌리 일, 에이전트가 세운 카드면 그 턴의 일.
+    if origin.human_session && !author_is_agent {
+        super::wake_origin::open_roots(&mut tx, &id, author).await;
+    } else if author_is_agent && origin.meta.contains_key("ask") {
+        super::wake_origin::note_card(&mut tx, &id, author, origin.chain_cause).await;
     }
     // 훅(차례 주인 알림 등)이 inbox 를 더 넣었을 수 있다 — 그때는 표가 비어 있어도 DB 에서 읽는다.
     let notified =
@@ -2220,6 +2227,7 @@ pub async fn post(
             defer_inbox_events: chat_apply,
             chat_ask_rust: chat_on && human_session,
             close_asks_after_commit: chat_ask,
+            human_session,
             ..Origin::default()
         },
     )

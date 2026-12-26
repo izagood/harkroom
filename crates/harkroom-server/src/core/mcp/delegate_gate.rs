@@ -556,6 +556,7 @@ async fn write(
         .to_json();
     let origin = Origin {
         wake_origin: None,
+        human_session: false,
         lane_cause: None,
         ui: None,
         plan_auto_stamp: None,

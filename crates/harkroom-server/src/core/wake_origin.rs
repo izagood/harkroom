@@ -1,12 +1,20 @@
-//! 깨움의 출처와 권한용 일(마이그레이션 280) — **적기만** 한다. 이 칸을 읽어 판정하는 곳은 아직 없다.
+//! 깨움의 출처와 권한용 일(마이그레이션 280·281) — **적기만** 한다. 이 칸을 읽어 판정하는 곳은 아직 없다.
 //!
 //! - 깨움 행을 쓰는 함수([`super::wake_write`])는 [`Stamp`] 를 꼭 받는다: 어느 길로 깨웠나([`WakeOrigin`])와, 그 깨움이 잇는 일.
 //! - 일은 **정확히 아는 때만** 적는다. 모르면 비우고(「모름」) 깨움은 그대로 넣는다. 있던 `wake.work_id`·`work.parent_id` 는 근삿값이
 //!   섞여 있어 여기서 읽지 않는다.
 //! - 이 판이 잇는 길: 깨움 → 임대([`lease_work`]) → 그 턴이 부른 에이전트의 깨움·그 턴이 건 예약([`turn_work`]) → 예약이 울린
-//!   깨움([`reservation`]). 하나로 정해지지 않으면 비운다. **첫 값을 넣는 길(사람 글 → 새 뿌리 일)은 뒤 판 몫이라, 그때까지
-//!   일 칸은 늘 빈다.**
-//! - 위임·결말·PR 감시·한도 대기·카드 답은 이을 일을 뒤 판이 정한다 — 지금은 출처만 적는다([`Stamp::unknown`]).
+//!   깨움([`reservation`]). 하나로 정해지지 않으면 비운다.
+//! - **첫 값은 사람 글에서만 나온다**([`open_roots`]): 사람이 세션으로 쓴 글이 에이전트를 깨우면, 깨움마다 새 뿌리 일(`auth_work`)을 세운다.
+//!   글쓴이가 곧 시킨 사람이다. 앞 일에 붙이지 않으므로 다른 사람의 글은 인용·링크가 있어도, 작업 판의 쪼개기 스위치가 꺼져 있어도
+//!   앞 사람의 일이 되지 않는다. 고친 글(`message_edit`)·서버가 쓴 글·예약 글·자동화 글은 뿌리를 세우지 않는다(일은 빈다).
+//! - 카드 답([`card_answer`]): 답한 사람이 그 카드를 세운 턴의 뿌리를 시킨 사람일 때만 그 일을 잇는다. 아니면 비우고, 그 턴의 임대가
+//!   비므로 거기서 나간 부름·예약도 빈다. 답 없이 닫힌 카드와 계획 단계 담당 깨움은 잇지 않는다.
+//! - 위임·결말·PR 감시·한도 대기는 이을 일을 뒤 판이 정한다 — 지금은 출처만 적는다([`Stamp::unknown`]).
+//! - [`Stamp`] 의 칸은 이 모듈만 채운다 — 다른 파일은 여기의 함수로만 일을 얻는다. 일 칸을 쓰는 문장의 자리는
+//!   `tests/wake_origin_paths.rs` 가 센다.
+//! - 남은 위험: 도는 턴에 끼어든 다른 사람의 글은 그 턴의 일을 바꾸지 않는다. 그 글이 낳은 깨움은 따로 제 뿌리를 갖지만, 이미 도는 턴이
+//!   그 글을 읽고 한 부름·예약은 처음 시킨 사람의 일로 적힌다.
 //! - 기동 때 [`AUTH_WORK_PRIVILEGES`] 가 없으면 일은 비우고 출처만 적는다. 읽기는 저장점 안이라 실패가 깨움·임대로 번지지 않는다.
 //! - 새 길을 더할 때: [`WakeOrigin`] 에 갈래를 더하고, `wake_origin_known` 제약을 넓히는 마이그레이션을 쓰고, [`REASONS`] 를 맞춘다.
 //!   빠뜨리면 아래 시험과 `tests/wake_origin.rs` 가 실패한다.
@@ -158,15 +166,43 @@ pub const REASONS: &[(&str, &[WakeOrigin])] = {
 /// 깨움 한 번에 적는 것 — 출처(필수)와 정확히 아는 일.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stamp {
-    pub origin: WakeOrigin,
-    /// 그 깨움이 잇는 일. 정확히 모르면 `None`.
-    pub work: Option<String>,
+    origin: WakeOrigin,
+    /// 그 깨움이 잇는 일(`auth_work.id`). 정확히 모르면 `None`.
+    work: Option<String>,
 }
 
 impl Stamp {
     /// 이을 일을 모른다 — 출처만 적는다.
     pub const fn unknown(origin: WakeOrigin) -> Stamp {
         Stamp { origin, work: None }
+    }
+
+    /// 도는 턴이 낳은 깨움 — 그 턴의 일을 잇는다([`turn_work`]).
+    pub async fn of_turn(
+        conn: &mut PgConnection,
+        origin: WakeOrigin,
+        agent: &str,
+        cause: Option<&str>,
+    ) -> Stamp {
+        let work = turn_work(conn, agent, cause).await;
+        Stamp { origin, work }
+    }
+
+    /// 시험 전용 — 임의의 일을 넣는다. `src` 에서 부르면 `tests/wake_origin_paths.rs` 가 실패한다.
+    #[doc(hidden)]
+    pub fn for_test(origin: WakeOrigin, work: Option<&str>) -> Stamp {
+        Stamp {
+            origin,
+            work: work.map(str::to_owned),
+        }
+    }
+
+    pub const fn origin(&self) -> WakeOrigin {
+        self.origin
+    }
+
+    pub fn work(&self) -> Option<&str> {
+        self.work.as_deref()
     }
 }
 
@@ -181,6 +217,12 @@ pub const AUTH_WORK_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.cause_message_id", "SELECT"),
     ("secret_turn_lease.ended_at", "SELECT"),
     ("secret_turn_lease.expires_at", "SELECT"),
+    ("wake.auth_work_id", "UPDATE"),
+    ("auth_work", "SELECT"),
+    ("auth_work", "INSERT"),
+    ("auth_work_card", "SELECT"),
+    ("auth_work_card", "INSERT"),
+    ("agent_config.owner_account_id", "SELECT"),
 ];
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -219,6 +261,46 @@ pub const RESERVED_KIND_SQL: &str = "select case when m.meta->'wake' ? 'loop' th
              when m.meta ? 'switchTrial' then 'switch_trial' \
              else 'scheduled' end \
        from message m where m.id = $1::uuid";
+
+/// 사람 글 `$1`(글쓴이 `$2`)이 부른 깨움마다 새 뿌리 일을 세우고 그 깨움에 적는다. 부르는 쪽의 말만 믿지 않고 글 행을 다시 본다:
+/// 글쓴이가 살아 있는 사람 계정이고, 보통 글이며, 자동화·그림 누름이 아니다. 출처가 사람 글(`human_post`·`human_reply`)인 깨움만 —
+/// 고친 글·위임으로 바뀐 깨움은 고르지 않는다.
+pub const OPEN_ROOTS_SQL: &str = "with called as materialized (\
+       select w.id as wake_id, w.account_id as agent, m.id as message, m.channel_id as channel, \
+              coalesce(m.thread_root_id, m.id) as thread, m.author_id as author \
+         from message m \
+         join account h on h.id = m.author_id and h.kind = 'human' and h.disabled_at is null and h.deleted_at is null \
+         join wake w on w.message_id = m.id \
+        where m.id = $1::uuid and m.author_id = $2::uuid and m.kind = 'user' and m.deleted_at is null \
+          and not coalesce(m.meta ?| array['automation', 'uiAction', 'uiCheck'], false) \
+          and w.origin in ('human_post', 'human_reply') and w.auth_work_id is null and w.state <> 'canceled'), \
+     fresh as materialized (\
+       select gen_random_uuid() as id, d.* \
+         from (select distinct agent, message, channel, thread, author from called) d), \
+     made as (\
+       insert into auth_work (id, root_id, requester_account_id, source_message_id, channel_id, thread_root_id, \
+                              assignee_account_id, assignee_owner_id) \
+       select f.id, f.id, f.author, f.message, f.channel, f.thread, f.agent, \
+              (select g.owner_account_id from agent_config g where g.account_id = f.agent) \
+         from fresh f \
+       returning id, assignee_account_id) \
+     update wake w set auth_work_id = made.id \
+       from called c join made on made.assignee_account_id = c.agent \
+      where w.id = c.wake_id";
+
+/// 카드 `$1` 을 세운 턴의 일 `$2` 를 적는다. 카드가 아니면(물음 meta 가 없으면) 적지 않는다.
+pub const NOTE_CARD_SQL: &str = "insert into auth_work_card (message_id, auth_work_id) \
+     select m.id, $2::uuid from message m where m.id = $1::uuid and jsonb_typeof(m.meta->'ask') = 'object' \
+     on conflict (message_id) do nothing";
+
+/// 카드 `$1` 의 답으로 카드를 세운 `$2` 가 깰 때 잇는 일 — 답한 `$3` 이 그 뿌리 일을 시킨, 살아 있는 사람일 때만.
+pub const CARD_ANSWER_SQL: &str = "select k.id::text \
+       from auth_work_card c \
+       join message m on m.id = c.message_id and m.author_id = $2::uuid and m.deleted_at is null \
+       join auth_work k on k.id = c.auth_work_id \
+       join auth_work r on r.id = k.root_id and r.parent_id is null \
+       join account h on h.id = r.requester_account_id and h.kind = 'human' and h.disabled_at is null and h.deleted_at is null \
+      where c.message_id = $1::uuid and r.requester_account_id = $3::uuid";
 
 /// 저장점 안에서 일 하나를 읽는다. 꺼져 있거나 실패하면 `None`(실패는 로그 한 줄).
 async fn read(
@@ -294,4 +376,78 @@ pub async fn reservation(
         _ => None,
     };
     Ok(Stamp { origin, work })
+}
+
+/// 저장점 안에서 한 문장을 쓴다. 꺼져 있거나 실패하면 아무것도 남지 않는다(실패는 로그 한 줄) — 깨움은 일 없이 그대로 남는다.
+async fn write(conn: &mut PgConnection, what: &str, sql: &'static str, binds: &[&str]) {
+    use sqlx::Connection;
+    if !ready() {
+        return;
+    }
+    let Ok(mut sp) = conn.begin().await else {
+        eprintln!("wake origin: {what} not written (savepoint)");
+        return;
+    };
+    let mut q = sqlx::query(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    match q.execute(&mut *sp).await {
+        Ok(_) => {
+            if sp.commit().await.is_err() {
+                eprintln!("wake origin: {what} not written (release)");
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "wake origin: {what} not written ({})",
+                crate::db_trace::kind(&e)
+            );
+            let _ = sp.rollback().await;
+        }
+    }
+}
+
+/// 사람이 방금 세션으로 쓴 글의 깨움마다 새 뿌리 일을 세운다([`OPEN_ROOTS_SQL`]). 글과 **같은 트랜잭션**에서, 깨움을 다 넣은 뒤 부른다.
+pub async fn open_roots(conn: &mut PgConnection, message_id: &str, author: &str) {
+    write(conn, "roots", OPEN_ROOTS_SQL, &[message_id, author]).await;
+}
+
+/// 에이전트가 세운 카드에 그 턴의 일을 적는다. 턴의 일을 모르면 적지 않는다. 카드 글과 같은 트랜잭션에서 부른다.
+pub async fn note_card(
+    conn: &mut PgConnection,
+    message_id: &str,
+    agent: &str,
+    cause: Option<&str>,
+) {
+    if let Some(w) = turn_work(conn, agent, cause).await {
+        write(conn, "card", NOTE_CARD_SQL, &[message_id, &w]).await;
+    }
+}
+
+/// 카드에 답이 와 카드를 세운 `asker` 를 깨울 때([`CARD_ANSWER_SQL`]). `actor` 는 서버가 확인한, 답한 계정이다.
+pub async fn card_answer(
+    conn: &mut PgConnection,
+    message_id: &str,
+    asker: &str,
+    actor: &str,
+) -> Stamp {
+    let known = [message_id, asker, actor]
+        .iter()
+        .all(|id| super::msg_read::is_uuid(id));
+    let work = if known {
+        read(
+            conn,
+            "card answer",
+            CARD_ANSWER_SQL,
+            &[message_id, asker, actor],
+        )
+        .await
+    } else {
+        None
+    };
+    Stamp {
+        origin: WakeOrigin::AskAnswered,
+        work,
+    }
 }

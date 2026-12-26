@@ -14,6 +14,7 @@
 //! - 오퍼레이터를 거친 에이전트만(사람·에이전트 PAT 는 403). 403·400 은 DB 를 읽기 전에 낸다. `cache-control: no-store` 는
 //!   200(`lease_invalid` 포함)에만 붙는다 — TS 가 zod 뒤에 헤더를 단다.
 use super::grant_reads::{ok_no_store, through_operator};
+use super::judge_shadow::{Hit, Seen};
 use super::msg_read::is_uuid;
 use crate::auth::{Account, Auth, RequireAccount};
 use crate::directory::{internal, json_err};
@@ -26,6 +27,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Instant;
 
 pub(crate) const FORBIDDEN: &str = "only an agent through its operator can do this";
 const BAD: &str = "leaseId, token and command are required";
@@ -208,7 +210,8 @@ pub(crate) async fn db_now(pool: &PgPool) -> sqlx::Result<String> {
     .await
 }
 
-/// TS `matchCommandGrant` — `{ allow: true, grantId, singleUse }` 또는 `{ allow: false }`.
+/// TS `matchCommandGrant` — `{ allow: true, grantId, singleUse }` 또는 `{ allow: false }`. 둘째 값은 그 답이 본 것이다
+/// ([`super::judge_shadow`] 가 답을 정한 뒤 견주는 데만 쓴다).
 async fn match_grant(
     st: &MatchState,
     agent: &str,
@@ -216,14 +219,15 @@ async fn match_grant(
     thread: Option<&str>,
     b: &MatchBody,
     now: &str,
-) -> sqlx::Result<Value> {
+) -> sqlx::Result<(Value, Seen)> {
     let ExactCommandVerdict::Ok { command, files, .. } = validate_exact_command(&b.command) else {
-        return Ok(json!({ "allow": false }));
+        return Ok((json!({ "allow": false }), Seen::Skipped("command_shape")));
     };
     let want: Vec<String> = files.into_iter().map(|f| f.path).collect();
     if !files_match(&want, &b.files) {
-        return Ok(json!({ "allow": false }));
+        return Ok((json!({ "allow": false }), Seen::Skipped("file_list")));
     }
+    let started = Instant::now();
     let digests = canonical_digests(&b.files).to_string();
     let cwd = bound_cwd(b.cwd.as_deref());
     // 기기를 넘겨받은 임대면 앞 기기의 임대에 묶인 1회 승인도 본다. 나머지 판정(기한·지문·준 사람)은 문장 그대로다.
@@ -241,8 +245,14 @@ async fn match_grant(
         .bind(&handed)
         .fetch_optional(&mut *tx)
         .await?;
+    let took = started.elapsed();
     let Some((grant_id, single_use)) = hit else {
-        return Ok(json!({ "allow": false }));
+        let seen = Seen::Looked {
+            command,
+            hit: None,
+            took,
+        };
+        return Ok((json!({ "allow": false }), seen));
     };
     let detail = json!({
         "grantId": grant_id, "singleUse": single_use, "channelId": channel, "threadRootId": thread,
@@ -254,7 +264,18 @@ async fn match_grant(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(json!({ "allow": true, "grantId": grant_id, "singleUse": single_use }))
+    let seen = Seen::Looked {
+        command,
+        hit: Some(Hit {
+            single_use,
+            has_files: !want.is_empty(),
+        }),
+        took,
+    };
+    Ok((
+        json!({ "allow": true, "grantId": grant_id, "singleUse": single_use }),
+        seen,
+    ))
 }
 
 async fn run(st: &MatchState, me: &Account, auth: &Auth, b: &MatchBody) -> sqlx::Result<Value> {
@@ -276,7 +297,10 @@ async fn run(st: &MatchState, me: &Account, auth: &Auth, b: &MatchBody) -> sqlx:
         return Ok(json!({ "allow": false, "reason": "lease_invalid" }));
     };
     // 채널·스레드가 빈 임대는 TS 처럼 null 을 그대로 묶는다 — 같음 비교가 어떤 줄에도 맞지 않아 `{ allow: false }` 다.
-    match_grant(st, &me.id, channel.as_deref(), thread.as_deref(), b, &now).await
+    let (channel, thread) = (channel.as_deref(), thread.as_deref());
+    let (answer, seen) = match_grant(st, &me.id, channel, thread, b, &now).await?;
+    super::judge_shadow::note(&me.id, channel, thread, seen);
+    Ok(answer)
 }
 
 /// `POST /agent/command-grants/match`.
