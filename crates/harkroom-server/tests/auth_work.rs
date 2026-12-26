@@ -1090,6 +1090,10 @@ async fn only_the_assignee_leaves_work_for_later() {
         assert_eq!(handed.as_deref().unwrap_or("-"), want);
         let ended = wake_origin::recalled(&mut c, &second.id, &l, Some(&head), None).await;
         assert_eq!(ended, None);
+        // 알리는 목적이 자기 일이고 갈래가 같아도, 담당이 아닌 턴은 빈다.
+        let own_goal = x.delegation_of(&given).await;
+        let ended = wake_origin::recalled(&mut c, &second.id, &l, None, Some(&own_goal)).await;
+        assert_eq!(ended.as_deref().unwrap_or("-"), want);
         drop(c);
         let w = x.watch(&second, n, &head, Some(&l)).await;
         x.end(&l).await;
