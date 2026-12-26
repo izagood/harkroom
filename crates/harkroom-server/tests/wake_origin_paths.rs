@@ -180,7 +180,9 @@ fn every_path_that_leads_to_a_wake_is_listed() {
         let text = std::fs::read_to_string(root().join(file)).unwrap();
         for o in *origins {
             assert!(
-                text.contains(&format!("WakeOrigin::{o:?}")),
+                // 출처를 직접 적거나, 그 출처를 정하는 `wake_origin` 의 함수를 부른다.
+                text.contains(&format!("WakeOrigin::{o:?}"))
+                    || (*o == DelegationUpdate && text.contains("wake_origin::delegation_news(")),
                 "{file} no longer names {o:?}"
             );
         }
@@ -301,7 +303,7 @@ fn every_place_that_touches_the_work_column_is_counted() {
 #[test]
 fn only_wake_origin_writes_the_work_ledger() {
     const HOME: &str = "src/core/wake_origin.rs";
-    assert_eq!(in_src("insert into", "auth_work"), table(&[(HOME, 1)]));
+    assert_eq!(in_src("insert into", "auth_work"), table(&[(HOME, 2)]));
     assert_eq!(in_src("insert into", "auth_work_card"), table(&[(HOME, 1)]));
     for verb in ["update", "delete from", "merge into", "copy"] {
         for t in ["auth_work", "auth_work_card"] {
@@ -343,6 +345,49 @@ fn only_the_post_route_opens_roots() {
     let roots = harkroom_server::core::wake_origin::OPEN_ROOTS_SQL;
     assert!(roots.contains("w.origin in ('human_post', 'human_reply')"));
     assert!(!roots.contains("message_edit"));
+}
+
+/// 위임 사슬의 일은 정해진 자리에서만 얻는다 — 하위 일은 의무를 세우는 곳 하나, 위임자의 일로 돌아가는 것은 결말·소식·재촉 하나씩.
+/// 작업 판의 근삿값(`work.parent_id`·`wake.work_id`)과 위임의 부모 위임(`parent_delegation_id`)은 읽지 않는다.
+#[test]
+fn the_delegation_chain_has_one_place_each() {
+    let src = src_flat();
+    for (needle, file) in [
+        ("wake_origin::delegated(", "src/core/delegate_write.rs"),
+        ("wake_origin::delegation_done(", "src/core/turn_settle.rs"),
+        (
+            "wake_origin::delegation_news(",
+            "src/loops/delegation_deadline.rs",
+        ),
+        (
+            "wake_origin::delegation_notice(",
+            "src/core/objective_stall.rs",
+        ),
+    ] {
+        let got: BTreeMap<String, usize> = src
+            .iter()
+            .map(|(n, t)| (n.clone(), t.matches(needle).count()))
+            .filter(|(_, c)| *c > 0)
+            .collect();
+        assert_eq!(got, table(&[(file, 1)]), "{needle}");
+    }
+    // 부모로 넘기는 값은 글을 쓴 턴의 도장에서만 온다.
+    let post = &src["src/core/msg_post.rs"];
+    assert_eq!(post.matches("let turn_work =").count(), 1);
+    assert_eq!(
+        post.matches("wakeorigin::agentcall => stamp.work(), _ => none")
+            .count(),
+        1
+    );
+    let home = &src["src/core/wake_origin.rs"];
+    for old in [
+        "w.work_id",
+        "join work ",
+        "from work ",
+        "parent_delegation_id",
+    ] {
+        assert!(!home.contains(old), "{old}");
+    }
 }
 
 /// 자리 세는 눈 — 쓰기는 세고 별칭 붙은 읽기는 세지 않는다.

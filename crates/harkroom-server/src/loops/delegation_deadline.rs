@@ -211,15 +211,15 @@ pub async fn flush_updates_with(
             .await?;
         }
         // 넣었든 바꿔 적었든 깨움 행을 맞춘다.
-        crate::core::wake_write::along_one(
+        let stamp = crate::core::wake_origin::delegation_news(
             conn,
-            &message,
             &lead,
-            &crate::core::wake_origin::Stamp::unknown(
-                crate::core::wake_origin::WakeOrigin::DelegationUpdate,
-            ),
+            &delegation,
+            &delegate,
+            &message,
         )
-        .await?;
+        .await;
+        crate::core::wake_write::along_one(conn, &message, &lead, &stamp).await?;
         // W1 — update 로 위임자를 깨운 행에 그 위임 id 를 찍는다(찍기만).
         crate::core::delegation_thread::stamp_wake(conn, &message, &lead, &delegation).await;
         sqlx::query(

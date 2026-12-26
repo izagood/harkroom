@@ -1609,6 +1609,11 @@ pub(crate) async fn post_tx(
     }
     // 자기 조각·의무 있는 부름의 의무 — TS 는 의무를 커밋 뒤 다른 tx 로 만들지만(그 사이 실패면 글만 남는다)
     // 여기서는 같은 tx 다. 사슬 상한(TS `beforeCommit`)은 보지 않는다(O1).
+    // 하위 일의 부모(적기만) — 이 글을 쓴 턴의 임대에 적힌 일. 에이전트 글이 아니면 없다.
+    let turn_work = match wake_origin {
+        WakeOrigin::AgentCall => stamp.work(),
+        _ => None,
+    };
     let delegation_id = match (&origin.delegation, v2) {
         (Some(plan), on) => {
             let plan = delegate_write::Plan {
@@ -1628,6 +1633,7 @@ pub(crate) async fn post_tx(
                     root.unwrap_or(&id),
                     author,
                     &plan,
+                    turn_work,
                 )
                 .await?,
             )
@@ -1654,7 +1660,12 @@ pub(crate) async fn post_tx(
                         .map(|(c, r)| (c.as_str(), r.as_str())),
                     parent: call_parent.as_deref(),
                 };
-                Some(delegate_write::create(&mut tx, on, &id, channel, root, author, &plan).await?)
+                Some(
+                    delegate_write::create(
+                        &mut tx, on, &id, channel, root, author, &plan, turn_work,
+                    )
+                    .await?,
+                )
             }
             _ => None,
         },
