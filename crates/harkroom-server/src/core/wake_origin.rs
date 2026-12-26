@@ -10,6 +10,7 @@
 //!   앞 사람의 일이 되지 않는다. 고친 글(`message_edit`)·서버가 쓴 글·예약 글·자동화 글은 뿌리를 세우지 않는다(일은 빈다).
 //! - 카드 답([`card_answer`]): 답한 사람이 그 카드를 세운 턴의 뿌리를 시킨 사람일 때만 그 일을 잇는다. 아니면 비우고, 그 턴의 임대가
 //!   비므로 거기서 나간 부름·예약도 빈다. 답 없이 닫힌 카드와 계획 단계 담당 깨움은 잇지 않는다.
+//! - 에이전트가 쓴 글과 카드는 그 턴의 에이전트가 그 일의 담당일 때만 일을 넘긴다([`handed_work`]).
 //! - 위임([`delegated`], 282): 위임을 건 턴의 일 아래에 담당마다 새 하위 일을 세운다. 채널이 달라도 같다. 턴의 일을 모르면 세우지 않는다.
 //!   그 일의 담당이 넘긴 에이전트가 아니어도(글로 불려 남의 일을 이은 턴) 세우지 않는다 — 세우면 사이에 낀 에이전트가 사슬에서 빠진다.
 //! - 위임의 결말([`delegation_done`])·소식([`delegation_news`])·재촉([`delegation_notice`])으로 깬 위임자는 **위임할 때 적어 둔 자기 일**로
@@ -189,14 +190,14 @@ impl Stamp {
         Stamp { origin, work: None }
     }
 
-    /// 도는 턴이 낳은 깨움 — 그 턴의 일을 잇는다([`turn_work`]).
+    /// 도는 턴이 낳은 깨움 — 그 턴이 넘길 수 있는 일을 잇는다([`handed_work`]).
     pub async fn of_turn(
         conn: &mut PgConnection,
         origin: WakeOrigin,
         agent: &str,
         cause: Option<&str>,
     ) -> Stamp {
-        let work = turn_work(conn, agent, cause).await;
+        let work = handed_work(conn, agent, cause).await;
         Stamp { origin, work }
     }
 
@@ -292,6 +293,10 @@ pub const TURN_WORK_SQL: &str = "select case when count(*) filter (where l.cause
        from secret_turn_lease l \
       where l.agent_id = $1::uuid and l.ended_at is null and l.expires_at > now()";
 
+/// 일 `$1` 의 담당이 `$2` 일 때만 그 일.
+pub const OWN_WORK_SQL: &str = "select k.id::text from auth_work k \
+      where k.id = $1::uuid and k.assignee_account_id = $2::uuid";
+
 /// 예약 `$1`(`agent_wake.id`)의 일 — 예약을 걸 때 적어 둔 값.
 pub const RESERVED_WORK_SQL: &str =
     "select k.auth_work_id::text from agent_wake k where k.id = $1::uuid";
@@ -370,6 +375,7 @@ pub const DONE_WORK_SQL: &str = "select case when count(*) > 0 and count(*) = co
       where d.lead_account_id = $1::uuid and d.id = any(string_to_array($2, ',')::uuid[])";
 
 /// 담당 `$3` 의 소식 글 `$4` 가 위임 `$2` 에 실려 위임자 `$1` 을 깨울 때 돌아갈 일. 글쓴이가 그 담당이고 그 위임의 스레드에 선 글일 때만.
+/// 그 의무가 열려 있거나 보고된 채일 때만 — 멈췄거나 넘긴 쪽이 닫은 뒤의 소식은 비운다.
 /// 소식은 (스레드, 담당)으로 실려 한 글이 여러 위임에 걸릴 수 있다 — 살아 있는 다른 위임의 일이 다르거나 비었으면 비운다.
 pub const NEWS_WORK_SQL: &str = "select k.parent_id::text \
        from team_delegation d \
@@ -377,7 +383,7 @@ pub const NEWS_WORK_SQL: &str = "select k.parent_id::text \
        join auth_work k on k.delegation_id = d.id and k.assignee_account_id = i.delegate_account_id \
        join message m on m.id = $4::uuid and m.author_id = i.delegate_account_id and m.deleted_at is null \
         and coalesce(m.thread_root_id, m.id) = d.thread_root_id \
-      where d.id = $2::uuid and d.lead_account_id = $1::uuid \
+      where d.id = $2::uuid and d.lead_account_id = $1::uuid and (i.outcome is null or i.outcome = 'reported') \
         and not exists (select 1 from team_delegation o \
               join team_delegation_item oi on oi.delegation_id = o.id and oi.delegate_account_id = i.delegate_account_id \
               left join auth_work ok on ok.delegation_id = o.id and ok.assignee_account_id = oi.delegate_account_id \
@@ -511,6 +517,17 @@ pub async fn turn_work(
     read(conn, "turn", TURN_WORK_SQL, &[agent, cause]).await
 }
 
+/// 지금 도는 턴이 다음 깨움·카드에 넘길 수 있는 일 — 그 턴의 일이되 `agent` 가 그 일의 담당일 때만이다([`OWN_WORK_SQL`]).
+/// 담당이 아닌 턴은 일을 넘기지 않는다. 비우는 것은 일 칸뿐이고 깨움은 그대로 나간다.
+pub async fn handed_work(
+    conn: &mut PgConnection,
+    agent: &str,
+    cause: Option<&str>,
+) -> Option<String> {
+    let work = turn_work(conn, agent, cause).await?;
+    read(conn, "own", OWN_WORK_SQL, &[&work, agent]).await
+}
+
 /// 울리는 예약의 출처와 일 — `wake_id` 는 예약 행, `line` 은 대기 줄. 일은 예약을 걸 때 적어 둔 값이다.
 pub async fn reservation(
     conn: &mut PgConnection,
@@ -570,14 +587,14 @@ pub async fn open_roots(conn: &mut PgConnection, message_id: &str, author: &str)
     write(conn, "roots", OPEN_ROOTS_SQL, &[message_id, author]).await;
 }
 
-/// 에이전트가 세운 카드에 그 턴의 일을 적는다. 턴의 일을 모르면 적지 않는다. 카드 글과 같은 트랜잭션에서 부른다.
+/// 에이전트가 세운 카드에 그 턴의 일을 적는다. 넘길 수 있는 일이 없으면([`handed_work`]) 적지 않는다. 카드 글과 같은 트랜잭션에서 부른다.
 pub async fn note_card(
     conn: &mut PgConnection,
     message_id: &str,
     agent: &str,
     cause: Option<&str>,
 ) {
-    if let Some(w) = turn_work(conn, agent, cause).await {
+    if let Some(w) = handed_work(conn, agent, cause).await {
         write(conn, "card", NOTE_CARD_SQL, &[message_id, &w]).await;
     }
 }

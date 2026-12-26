@@ -63,7 +63,7 @@ describe('UpdatesSettings — 사유를 지어내지 않는다', () => {
     fireEvent.click(screen.getByRole('button', { name: /check now/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole('status').textContent).toMatch(/could not complete/i);
+      expect(screen.getByRole('status').textContent).toMatch(/could not check/i);
     });
     // 플러그인이 준 원문을 그대로 보여 준다 — 우리가 원인을 해석하지 않는다.
     expect(screen.getByRole('status').textContent).toContain('network unreachable');
@@ -121,6 +121,7 @@ describe('UpdatesSettings — 확인 → 설치 흐름', () => {
 
     await waitFor(() => {
       expect(screen.getByRole('status').textContent).toContain('signature mismatch');
+      expect(screen.getByRole('status').textContent).toContain('Could not install');
     });
   });
 });
@@ -337,8 +338,9 @@ describe('UpdatesSettings — 앱 언어를 따른다', () => {
     render(<UpdatesSettings />);
     fireEvent.click(screen.getByRole('button', { name: '지금 확인' }));
     fireEvent.click(await screen.findByRole('button', { name: '다시 시작해 설치' }));
-    await waitFor(() => expect(screen.getByTestId('updates-failure').textContent).toBe('설치한 뒤 앱이 다시 시작되지 않았다'));
-    expect(screen.getByRole('status').textContent).toContain('끝내지 못했다');
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('설치한 뒤 앱이 다시 시작되지 않았다'));
+    // 설치는 됐다 — 「설치하지 못했다」를 곁에 두면 두 문장이 어긋난다.
+    expect(screen.getByRole('status').textContent).not.toContain('설치하지 못했다');
     expect(document.body.textContent).not.toMatch(/did not restart/i);
   });
 
