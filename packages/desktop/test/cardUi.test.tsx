@@ -645,7 +645,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
     const hints = () => screen.queryAllByTestId('card-grant-hint').map((p) => p.textContent);
     render(<CardUi ui={full} origin="server_grant" message={msg({ meta: withNotes({ chatApproves: 'approve_once', standingNote: 'mandate_ended' }) })} deps={deps()} fallback={null} />);
     expect(hints()).toEqual([
-      "This thread's mandate has ended — [Start a mandate and allow] starts a new one",
+      "This thread's mandate has ended — allowing for a period starts a new one",
       'Replying "approve" in this thread = [Merge just this once]',
     ]);
     // 결정 줄 아래 전체 폭

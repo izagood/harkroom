@@ -175,7 +175,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     // 원격은 이 맥 목록으로 판정하지 않는다 — 켠 줄은 「상태 모름」, 정의 없음이라고 단언하지 않는다.
     expect(screen.getByTestId('agent-mcp-unknown-github').textContent).toBe('상태 모름');
     expect(screen.queryByTestId('agent-mcp-missing-github')).toBeNull();
-    expect(screen.getByTestId('agent-mcp-remote-hint').textContent).toContain('그 호스트에서 고친다');
+    expect(screen.getByTestId('agent-mcp-remote-hint').textContent).toContain('그 기기에서 고친다');
     cleanup();
     fakeLocal([]);
     setupOps();

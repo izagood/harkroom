@@ -139,14 +139,22 @@ function scopeChips(l: PermissionCardLineLimits | undefined, t: Translate, omitP
 }
 
 /** 언제까지 — 기간·횟수. 「이번 실행만」은 서버 상한(1시간)까지 글자로 말한다. */
-function untilChips(id: string, l: PermissionCardLineLimits | undefined, t: Translate): string[] {
+function untilChips(id: string, l: PermissionCardLineLimits | undefined, cap: string, t: Translate): string[] {
   if (id === 'approve_turn' || l?.turn) return [t('mandateCard.turnUntil')];
   if (!l) return [];
   const out: string[] = [];
   if (l.uses != null) out.push(t('mandateCard.limit.uses', { n: String(l.uses) }));
-  if (l.untilMs != null) out.push(untilText(l.untilMs, t));
+  if (l.untilMs != null) {
+    const span = untilText(l.untilMs, t);
+    // 머지 허락은 위임장과 같이 끝나고, 명령·도구 허락은 위임장이 끝나도 남는다.
+    const key = !MANDATE_STANDING.includes(id) ? null : cap === 'merge' ? 'mandateCard.untilWithMandate' : cap === 'tool' ? 'mandateCard.untilPastMandate' : null;
+    out.push(key ? t(key, { span }) : span);
+  }
   return out;
 }
+
+const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve'];
+const MANDATE_STANDING = ['approve_mandate', 'approve_new_mandate'];
 
 const CAP_LABEL = { tool: 'mandateCard.cap.tool', merge: 'mandateCard.cap.merge', command: 'mandateCard.cap.command', bypass: 'mandateCard.cap.bypass' } as const;
 
@@ -166,11 +174,17 @@ export function MandateChip({ mandate }: { mandate: PermissionCardMandate | null
 }
 
 /** 무엇을·어디까지·언제까지. 버튼이 둘 이상이면 `names` 로 어느 버튼의 기한인지 같이 적는다. */
-export function LineBox({ line, show, names, omitPr = false, warnings = [] }: { line: PermissionCardLine; show: string[]; names?: Readonly<Record<string, string>>; omitPr?: boolean; warnings?: readonly ToolRuleWarning[] }) {
+export function LineBox({ line, show, names, omitPr = false, elsewhere = false, warnings = [] }: { line: PermissionCardLine; show: string[]; names?: Readonly<Record<string, string>>; omitPr?: boolean; elsewhere?: boolean; warnings?: readonly ToolRuleWarning[] }) {
   const t = useT();
   const limitsOf = (id: string) => line.limits[id as keyof PermissionCardLine['limits']];
-  const where = [...new Set(show.flatMap((id) => scopeChips(limitsOf(id), t, omitPr)))];
-  const until = show.map((id) => ({ id, name: names?.[id], text: untilChips(id, limitsOf(id), t).join(' · ') })).filter((x) => x.text);
+  // 버튼마다 닿는 데가 다르다 — 둘 이상이면 어느 버튼의 것인지 이름을 붙인다.
+  const where = show.flatMap((id) => {
+    const chips = scopeChips(limitsOf(id), t, omitPr);
+    if (line.cap === 'tool' && STANDING.includes(id)) chips.push(t(elsewhere ? 'mandateCard.scopeChannelElsewhere' : 'mandateCard.scopeChannel'));
+    const name = names?.[id];
+    return name && chips.length > 0 ? [`${name}: ${chips.join(' · ')}`] : chips;
+  });
+  const until = show.map((id) => ({ id, name: names?.[id], text: untilChips(id, limitsOf(id), line.cap, t).join(' · ') })).filter((x) => x.text);
   const dt = 'text-fg-muted';
   return (
     <div className="mt-1 rounded-row border border-border bg-surface-raised px-2 py-1.5" data-testid="mandate-line" data-cap={line.cap}>
@@ -207,8 +221,6 @@ export function LineBox({ line, show, names, omitPr = false, warnings = [] }: { 
     </div>
   );
 }
-
-const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve'];
 
 /**
  * 줄 상자와 버튼. `canChoose` 는 `AskCard` 가 정한다(내 차례이고 열려 있음).
@@ -273,12 +285,12 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const canDecide = viewerIsOwner || check?.viewerCanDecide === true;
   const pending = answeredWith == null && closedReason == null && (status == null || status === 'pending') && !(onceByPanel && once.done);
   const ended = !pending;
-  // 끝난 카드는 고른 선택지의 한도만, 열린 카드는 주 버튼(없으면 한 번)의 한도를 보인다.
+  // 끝난 카드는 고른 선택지의 한도만, 열린 카드는 서 있는 허락 버튼마다의 한도를 보인다.
   const shownLimits = ended
     ? [answeredWith ?? (status === 'approved_once' ? 'approve_once' : '')].filter(Boolean)
-    : [...(turnAvailable ? ['approve_turn'] : []), ...(standing ? [standing] : onceAvailable ? ['approve_once'] : [])];
+    : [...(turnAvailable ? ['approve_turn'] : []), ...(standing ? [standing] : []), ...(onceAvailable ? ['approve_once'] : [])];
   const elsewhere = !!decideHere || !!src.mirror;
-  const standingName = standing ? standingLabel(standing, line?.limits[standing as keyof PermissionCardLine['limits']], elsewhere, t) : '';
+  const standingName = standing ? standingLabel(standing, line?.limits[standing as keyof PermissionCardLine['limits']], elsewhere, t, line?.cap) : '';
   const onceName = t(once.ci || line?.limits.approve_once?.ciOverride ? 'mandateCard.onceCi' : 'mandateCard.once');
   const limitNames = !ended && [turnAvailable, !!standing, onceAvailable].filter(Boolean).length > 1
     ? { approve_turn: t('mandateCard.turn'), approve_once: onceName, ...(standing ? { [standing]: standingName } : {}) } : undefined;
@@ -386,7 +398,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       )}
       {/* 칩은 소유자에게만 보인다(시안 「남이 볼 때」 — 다른 채널의 위임장이 드러나지 않게). */}
       {viewerIsOwner && <MandateChip mandate={src.mandate} />}
-      {line && <LineBox line={line} show={shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} warnings={cardWarnings(src)} />}
+      {line && <LineBox line={line} show={shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} elsewhere={elsewhere} warnings={cardWarnings(src)} />}
       {contextText && <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-meta text-fg-muted" data-testid="mandate-context">{contextText}</p>}
       {onceByPanel && <OnceCardRows s={once} canAct={canChoose && canPickAccount && once.isOwner} />}
       {onceByPanel && pending && canChoose && canDecide && !canPickAccount && <p className="mt-1 text-meta text-fg-subtle" data-testid="merge-once-operator-picks">{t('mergeOnce.rowAccount')}: {t('mergeOnce.pick')}</p>}
@@ -394,7 +406,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
         <p className="mt-1 text-meta text-fg-subtle" data-testid="mandate-owner-only" data-scope={check?.decideScope ?? undefined}>{waitingText(check, ownerHandle, t)}</p>
       )}
       {pending && canChoose && canDecide && (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
+        // 긴 버튼 이름(영어 「…in the original channel」)은 좁은 칸에서 카드 밖으로 넘치지 않고 두 줄로 접힌다.
+        <div className="mt-2 flex flex-wrap items-center gap-2 [&_.action-button]:h-auto [&_.action-button]:min-h-[32px] [&_.action-button]:max-w-full [&_.action-button]:shrink [&_.action-button]:whitespace-normal">
           {/* 좁은 허락이 먼저다(시안 6판) — 이번 실행만이 있으면 그것이 주 버튼이고, 오래 가는 허락은 그 옆이다. */}
           {turnAvailable && (
             <ActionButton variant="primary" data-testid="ask-option-approve_turn" onClick={() => answer('approve_turn')}
