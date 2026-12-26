@@ -395,6 +395,7 @@ pub fn routes(
     auth: crate::auth::AuthPools,
     cors: Arc<crate::cors::Cors>,
 ) -> crate::route_table::Routes<()> {
+    use super::operator_device_key as device_key;
     use super::operator_rest as rest;
     use crate::route_table::Table;
     let auth_layer = || axum::middleware::from_fn_with_state(auth.clone(), crate::auth::layer);
@@ -403,6 +404,14 @@ pub fn routes(
         .post("/operators/register-codes", rest::register_code)
         .post("/operators/claim", rest::claim)
         .get("/operators/self", rest::self_view)
+        .post(
+            "/operators/self/device-key/challenge",
+            device_key::challenge,
+        )
+        .get("/operators/self/device-key", device_key::show)
+        .put("/operators/self/device-key", device_key::register)
+        .delete("/operators/self/device-key", device_key::remove_self)
+        .delete("/operators/{id}/device-key", device_key::remove_by_id)
         .get("/operators/{id}/capabilities", rest::capabilities)
         .get("/operators/{id}/upgrades", rest::upgrades)
         .patch("/operators/{id}", rest::rename)

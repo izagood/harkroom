@@ -23,6 +23,11 @@ OPERATOR_GRANTS=(
   'insert on event_outbox'
   'usage on sequence event_outbox_id_seq'
 )
+# 기기 키(286) — `operator_device_key::DEVICE_KEY_PRIVILEGES`.
+OPERATOR_DEVICE_KEY_GRANTS=("${OPERATOR_GRANTS[@]}"
+  'select, insert, update, delete on operator_device_key'
+  'select, insert, update, delete on operator_device_challenge'
+)
 WAKE_GRANTS=(
   'update (fired_at) on agent_wake'
   'insert on inbox'
@@ -230,6 +235,7 @@ grants_for() {
   case "$1" in
     operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
     cancel_requester) echo CANCEL_REQUESTER_GRANTS ;;
+    operator_device_key) echo OPERATOR_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
     mandate_idle) echo MANDATE_IDLE_GRANTS ;;
@@ -293,6 +299,7 @@ TESTS=(
   auth
   perm
   operator
+  operator_device_key
   loops
   wake
   outbox_listener
