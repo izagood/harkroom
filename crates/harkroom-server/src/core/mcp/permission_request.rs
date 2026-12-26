@@ -779,7 +779,7 @@ fn accepted_command(
             if crate::core::approval_line::longest(line) == Longest::WrapperOnly {
                 return Err(err(
                     "wrapper_only",
-                    "merging and pushing go through the harkroom-operator wrapper — no approval card opens them",
+                    "merging and pushing go through the harkroom-operator wrapper — no approval card opens them. If the line does other things too, take the push or merge out, run it with the wrapper, and request the rest",
                 ));
             }
             if !crate::core::approval_line::approvable(line) {
@@ -1249,6 +1249,7 @@ pub async fn accept(
             thread,
             denial: None,
             mandate: mandate.as_deref(),
+            asker: by_principal.then_some(principal.as_deref()),
             now: &now_iso,
             expires: &expires_iso,
         },

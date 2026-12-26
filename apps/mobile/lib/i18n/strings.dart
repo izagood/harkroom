@@ -410,6 +410,10 @@ abstract class Strings {
   /// 권한 카드(W4 위임장).
   String get permAskAddLine;
 
+  /// 단추가 셋인 명령 카드의 머리와 [이번 실행만 허락].
+  String get permAskCommand;
+  String get permApproveThisRun;
+
   /// 권한 카드(W4 위임장).
   String get permAskNewMandate;
   String permAskOwnerTurn(String owner);
@@ -2016,6 +2020,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'askFailed': s.askFailed,
       'permMandateChip': s.permMandateChip,
       'permAskAddLine': s.permAskAddLine,
+      'permAskCommand': s.permAskCommand,
+      'permApproveThisRun': s.permApproveThisRun,
       'permAskNewMandate': s.permAskNewMandate,
       'permApproveMandate': s.permApproveMandate,
       'permApproveNewMandate': s.permApproveNewMandate,

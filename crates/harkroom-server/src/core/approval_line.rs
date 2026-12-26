@@ -5,7 +5,7 @@
 //! - 7일은 카드의 명령 그대로만이다([`week_rule`]) — `account_grant` 의 정확 꼴 규칙으로 적는다. 카드를 세울 때와 승인할 때 같은 함수를 쓴다.
 //! - 이번 실행은 `command_grant` 줄이고, 카드의 답으로 깨어난 턴이나 카드를 세운 턴에만 맞는다([`with_turn_grants`]).
 //! - 꺼져 있으면 아무것도 바뀌지 않는다: 카드의 단추도, 받는 줄도, 승인을 찾는 문장도 앞 그대로다.
-use harkroom_proto::command_line::{Longest, longest_approval, read_line};
+use harkroom_proto::command_line::{Longest, cluster_subcommand, longest_approval, read_line};
 use harkroom_proto::readonly_command::Os;
 use harkroom_proto::tool_rules::{RuleKind, ToolRuleVerdict, validate_tool_rule};
 use serde_json::{Value, json};
@@ -48,8 +48,24 @@ fn reads_argument_file(line: &str) -> bool {
     if !matches!(head, "kubectl" | "helm") {
         return false;
     }
+    let sub = cluster_subcommand(&words);
+    let (sub, after) = sub
+        .as_ref()
+        .map_or(("", &[][..]), |(s, rest)| (*s, rest.as_slice()));
     // `kubectl logs -f` 의 `-f` 는 따라 읽기다.
-    let follows = head == "kubectl" && words.contains(&"logs");
+    let follows = head == "kubectl" && sub == "logs";
+    // 묶은 짧은 옵션(`-Rf`) 속의 글자도 본다. 붙여 쓴 값(`-nkube`)도 걸리지만 7일이 빠질 뿐이다.
+    let short = |w: &str, c: char| w.starts_with('-') && !w.starts_with("--") && w.contains(c);
+    // 차트는 레지스트리의 고정 판만 — 폴더와 저장소 이름(`repo/chart`)은 승인 뒤에 바뀔 수 있다.
+    if head == "helm" && matches!(sub, "install" | "upgrade" | "template") {
+        let pinned = after.iter().any(|w| w.starts_with("oci://"))
+            && after
+                .iter()
+                .any(|w| *w == "--version" || w.starts_with("--version="));
+        if !pinned {
+            return true;
+        }
+    }
     words[1..].iter().any(|w| {
         let name = w.split('=').next().unwrap_or("");
         matches!(
@@ -63,9 +79,42 @@ fn reads_argument_file(line: &str) -> bool {
                 | "--from-env-file"
                 | "--env-file"
         ) || w.starts_with('@')
-            || w.starts_with("-k")
-            || (w.starts_with("-f") && !follows)
+            || short(w, 'k')
+            || (short(w, 'f') && !follows)
     })
+}
+
+/// 앞부분 꼴로 청해도 되는 하위 명령인가 — 뒤에 파일을 붙이면 다른 일을 할 수 있는 kubectl·helm 하위 명령은 안 된다.
+fn prefix_takes_no_file(prefix: &str) -> bool {
+    let words: Vec<&str> = prefix.split_ascii_whitespace().collect();
+    if !matches!(words.first(), Some(&("kubectl" | "helm"))) {
+        return true;
+    }
+    match cluster_subcommand(&words) {
+        Some(("rollout", rest)) => {
+            matches!(rest.first(), Some(&("status" | "history")))
+        }
+        Some((sub, _)) => matches!(
+            sub,
+            "get"
+                | "describe"
+                | "logs"
+                | "events"
+                | "top"
+                | "explain"
+                | "api-resources"
+                | "api-versions"
+                | "version"
+                | "cluster-info"
+                | "wait"
+                | "exec"
+                | "status"
+                | "list"
+                | "ls"
+                | "history"
+        ),
+        None => false,
+    }
 }
 
 /// 7일 단추가 없는 까닭.
@@ -137,7 +186,11 @@ pub fn tool_rule_ok(rule: &str) -> bool {
         return true;
     };
     match body.strip_suffix(":*") {
-        Some(prefix) => longest(prefix) == Longest::SevenDays && !reads_argument_file(prefix),
+        Some(prefix) => {
+            longest(prefix) == Longest::SevenDays
+                && !reads_argument_file(prefix)
+                && prefix_takes_no_file(prefix)
+        }
         None => week_rule(body).is_ok(),
     }
 }
@@ -299,6 +352,8 @@ mod tests {
             week_rule("kubectl logs -f web"),
             Ok("Bash(kubectl logs -f web)".into())
         );
+        assert!(week_rule("helm upgrade x oci://r.example/c --version 1.0.0").is_ok());
+        assert!(week_rule("kubectl -n web logs -f app").is_ok());
         for (c, why) in [
             ("npm run build:*", NoWeek::Unread),
             ("make test; x", NoWeek::Unread),
@@ -308,6 +363,14 @@ mod tests {
             ("kubectl apply -f /w/a.yaml", NoWeek::ReadsFiles),
             ("kubectl apply -k /w", NoWeek::ReadsFiles),
             ("helm upgrade x y --values=/w/v.yaml", NoWeek::ReadsFiles),
+            ("kubectl apply -n logs -f /w/a.yaml", NoWeek::ReadsFiles),
+            ("kubectl apply -Rf /w/a", NoWeek::ReadsFiles),
+            ("helm upgrade x /w/chart", NoWeek::ReadsFiles),
+            (
+                "helm upgrade x repo/chart --version 1.0.0",
+                NoWeek::ReadsFiles,
+            ),
+            ("helm upgrade x oci://r.example/c", NoWeek::ReadsFiles),
         ] {
             assert_eq!(week_rule(c), Err(why), "{c}");
         }
@@ -318,7 +381,14 @@ mod tests {
         for c in ["make test | tail -5", "a; b", "(a)", "a > b", "bash x.sh"] {
             assert!(approvable(c), "{c}");
         }
-        for c in ["git push origin x", "gh pr merge 1", " ", "a\nb", "a\u{7}"] {
+        for c in [
+            "git push origin x",
+            "true; git push",
+            "gh pr merge 1",
+            " ",
+            "a\nb",
+            "a\u{7}",
+        ] {
             assert!(!approvable(c), "{c}");
         }
     }
@@ -329,6 +399,8 @@ mod tests {
             "Bash(git status:*)",
             "Bash(npm run build)",
             "Bash(kubectl get pods:*)",
+            "Bash(kubectl -n web rollout status:*)",
+            "Bash(helm list:*)",
             "mcp__github__get_pr",
         ] {
             assert!(tool_rule_ok(r), "{r}");
@@ -340,6 +412,11 @@ mod tests {
             "Bash(kubectl apply -f:*)",
             "Bash(kubectl apply -f /w/a.yaml)",
             "Bash(unknown-tool x:*)",
+            "Bash(kubectl apply:*)",
+            "Bash(kubectl -n web create:*)",
+            "Bash(kubectl rollout restart:*)",
+            "Bash(helm upgrade:*)",
+            "Bash(helm template x:*)",
         ] {
             assert!(!tool_rule_ok(r), "{r}");
         }

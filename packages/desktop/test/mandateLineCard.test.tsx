@@ -85,6 +85,8 @@ describe('W4 mandate line card', () => {
       const ids = screen.getAllByTestId(/^ask-option-/).map((b) => b.dataset.testid);
       expect(ids).toEqual(['ask-option-approve_once', 'ask-option-approve_turn', 'ask-option-approve_exact_7d', 'ask-option-deny']);
       expect(screen.queryByTestId('mandate-line-limits')).toBeNull();
+      expect(document.body.textContent).toContain('허락 요청');
+      expect(document.body.textContent).not.toContain('위임장');
       expect(screen.getByTestId('week-notes').textContent).toBe('⚠7일 허락하면 — 이 명령은 파일에 적힌 코드를 실행해. 7일 안에 에이전트가 그 파일을 바꾸면 카드 없이 다른 일이 실행될 수 있어. 머지·push·배포도 포함돼.');
       expect(screen.getByTestId('asker-tag').textContent).toBe('나');
       fireEvent.click(screen.getByTestId('ask-option-approve_exact_7d'));
@@ -108,6 +110,22 @@ describe('W4 mandate line card', () => {
       const date = `${String(until.getMonth() + 1).padStart(2, '0')}/${String(until.getDate()).padStart(2, '0')}`;
       expect(document.body.textContent).toContain(date);
       expect(screen.queryByTestId('ask-option-approve_once')).toBeNull();
+    });
+    describe('mirror', () => {
+      const mirror = { rootId: ROOT, neutral: false, kind: 'command', ownerAccountId: ME, askerAccountId: 'other', approval: RUNS, line: { cap: 'command', scope: 'npm run build', limits: LIMITS } };
+      const options = ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny'];
+      it('a decider sees who asked, the warning and the same buttons', () => {
+        render(<AskCard message={card({ mirror, options })} />);
+        expect(screen.getByTestId('asker-row').textContent).toContain('다른 사람');
+        expect(screen.getByTestId('week-notes').textContent).toContain('7일 허락하면');
+        expect(screen.getAllByTestId(/^ask-option-/).map((b) => b.dataset.testid)).toEqual(options.map((o) => `ask-option-${o}`));
+      });
+      it('someone who cannot decide does not see who asked', () => {
+        useActiveStore.getState().set({ me: acc('other', 'carol') });
+        render(<AskCard message={card({ mirror, options })} />);
+        expect(screen.queryByTestId('asker-row')).toBeNull();
+        expect(screen.queryByTestId('ask-option-approve_exact_7d')).toBeNull();
+      });
     });
     it('a card without the new fields is drawn as before', () => {
       render(<AskCard message={card({ options: ['approve_once', 'deny'], pr: { kind: 'command', line: { cap: 'command', scope: 'x', limits: { approve_once: { uses: 1 } } } } })} />);

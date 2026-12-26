@@ -143,9 +143,12 @@ class PermissionLineBox extends StatelessWidget {
               ),
           ],
           if (notes.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Divider(height: 1, thickness: 1, color: tok.border),
-            const SizedBox(height: 4),
+            // 위에 경고 목록이 있으면 한 목록으로 잇는다.
+            if (warnings.isEmpty) ...[
+              const SizedBox(height: 6),
+              Divider(height: 1, thickness: 1, color: tok.border),
+              const SizedBox(height: 4),
+            ],
             for (final (warn, head, why) in notes)
               Padding(
                 padding: const EdgeInsets.only(top: 2),

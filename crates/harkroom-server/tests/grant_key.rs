@@ -627,6 +627,63 @@ async fn pending_request_is_split_by_principal() {
     assert_eq!(find(None).await.as_ref(), Some(&made[1]));
 }
 
+/// 새 요청은 같은 사람이 시킨 지난 요청만 대체한다. 가르지 않으면 앞 그대로 모두 대체한다.
+#[tokio::test]
+async fn new_request_supersedes_only_the_same_askers() {
+    use harkroom_server::core::permission_card::{NewRequest, open_request};
+    let Some(e) = env().await else { return };
+    for split in [true, false] {
+        let thread = one(&e.pool, "select gen_random_uuid()::text", &[]).await;
+        let mut old = Vec::new();
+        for who in [Some(e.alice.as_str()), Some(e.bob.as_str()), None] {
+            let id: String = sqlx::query_scalar(
+                "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at, principal_account_id) \
+                 values ($1::uuid, 'command', 'make x', 'r', $2::uuid, $3::uuid, now() - interval '1 hour', $4::uuid) returning id::text",
+            )
+            .bind(&e.agent)
+            .bind(&e.ch)
+            .bind(&thread)
+            .bind(who)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+            old.push(id);
+        }
+        let mut tx = e.pool.begin().await.unwrap();
+        open_request(
+            &mut tx,
+            &NewRequest {
+                kind: "command",
+                agent: &e.agent,
+                target: "make x",
+                reason: "again",
+                warnings: &[],
+                channel: &e.ch,
+                thread: &thread,
+                denial: None,
+                mandate: None,
+                asker: split.then_some(Some(e.bob.as_str())),
+                now: "2098-01-01T00:00:00Z",
+                expires: "2098-01-02T00:00:00Z",
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let mut replaced = Vec::new();
+        for id in &old {
+            let s = one(
+                &e.pool,
+                "select status from permission_request where id = $1::uuid",
+                &[id],
+            )
+            .await;
+            replaced.push(s == "superseded");
+        }
+        assert_eq!(replaced, [!split, true, !split], "split {split}");
+    }
+}
+
 /// 명령 카드의 [이번 실행만]·[7일](`HARKROOM_JUDGE=on`): 이번 실행은 카드의 답으로 깨어난 턴에만 맞고, 7일은 정확 꼴 한 줄이다.
 /// 꺼져 있으면 두 단추는 쓰기 없이 거절된다.
 #[tokio::test]

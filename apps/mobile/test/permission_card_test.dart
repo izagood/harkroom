@@ -170,6 +170,8 @@ void main() {
     expect(dy('approve_once') < dy('approve_turn') && dy('approve_turn') < dy('approve_exact_7d') && dy('approve_exact_7d') < dy('deny'), isTrue);
     expect(tester.widget(find.byKey(const Key('ask-option-m1-approve_once'))), isA<FilledButton>());
     expect(find.text('다른 사람'), findsOneWidget);
+    expect(find.textContaining('허락 요청'), findsOneWidget);
+    expect(find.text('이번 실행만 허락'), findsOneWidget);
     expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsOneWidget);
     expect(find.textContaining('시킨 일에만 통한다', findRichText: true), findsOneWidget);
   });
@@ -185,6 +187,23 @@ void main() {
     final until = DateTime.now().add(const Duration(days: 6));
     await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until.toUtc().toIso8601String()}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'}))));
     expect(find.textContaining('까지 허락함'), findsOneWidget);
+  });
+
+  testWidgets('명령 카드의 거울: 시킨 사람은 정할 수 있는 사람에게만', (tester) async {
+    Map<String, Object?> m(String owner) => permMeta(
+          options: [for (final o in ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny']) {'id': o, 'label': o}],
+          mirror: {
+            'rootId': 'root1', 'neutral': false, 'kind': 'command', 'ownerAccountId': owner, 'askerAccountId': 'owner-9',
+            'approval': {'week': true, 'noWeek': null, 'runsFileCode': true, 'byPrincipal': true},
+            'line': {'cap': 'command', 'scope': 'npm run build', 'limits': <String, Object?>{}},
+          },
+        );
+    await tester.pumpWidget(wrap(app, card(m('me-1'))));
+    expect(find.byKey(const Key('perm-asker')), findsOneWidget);
+    expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsOneWidget);
+    await tester.pumpWidget(wrap(app, card(m('someone'))));
+    await tester.pump();
+    expect(find.byKey(const Key('perm-asker')), findsNothing);
   });
 
   test('거울: 위임장이 없어도 서버가 채운 ownerAccountId 로 정할 사람을 안다', () {

@@ -5,6 +5,7 @@
 //! | 줄 | 정책 |
 //! |---|---|
 //! | 못 읽은 줄 | 1회·이번 턴까지만. 7일은 두지 않는다 |
+//! | 못 읽은 줄의 조각(`;`·`&`·`|`·괄호 등으로 거칠게 나눔)이 머지·push 직접 실행 | 래퍼로만 한다 |
 //! | 파일의 코드를 실행하는 명령(목록) | 7일 승인은 정확 꼴만 둔다. 앞부분 꼴은 받지 않는다 |
 //! | 파일의 코드를 실행하는 명령(목록 밖) | 1회·이번 턴까지만 |
 //! | 다른 명령을 감싸는 프로그램(`tool_rules` 의 목록) | 1회·이번 턴까지만 |
@@ -507,6 +508,7 @@ fn direct_merge_or_push(argv: &[String]) -> bool {
     let words: Vec<&str> = argv.iter().map(String::as_str).collect();
     let any = |part: &str| words[1..].iter().any(|w| w.to_lowercase().contains(part));
     match base(words[0]).as_str() {
+        p if p.strip_prefix("git-").is_some_and(is_push_word) => true,
         "git" => git_pushes(&words),
         "gh" => {
             any("graphql")
@@ -585,11 +587,113 @@ fn git_names_program(sub: &str, args: &[&str]) -> bool {
 
 /// 머지·push 를 직접 하는 조각인가. 감싸는 프로그램 뒤에 놓인 것도 본다.
 fn is_merge_or_push(argv: &[String]) -> bool {
+    // 앞붙은 환경 변수와 셸의 예약어는 프로그램이 아니다.
+    let lead = argv
+        .iter()
+        .take_while(|w| is_assignment(w) || SHELL_WORDS.contains(&w.as_str()))
+        .count();
+    let argv = &argv[lead..];
     let Some(first) = argv.first() else {
         return false;
     };
     direct_merge_or_push(argv)
         || (wraps(&base(first)) && (1..argv.len()).any(|i| direct_merge_or_push(&argv[i..])))
+}
+
+/// 뒤에 명령이 바로 오는 셸 예약어.
+const SHELL_WORDS: &[&str] = &[
+    "!", "{", "if", "then", "elif", "else", "while", "until", "do", "time",
+];
+
+fn is_assignment(w: &str) -> bool {
+    w.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// 못 읽은 줄을 셸의 구분 글자로 거칠게 나눈 조각들. 따옴표는 풀고, 보낼 곳(`> a`)은 뺀다. 여는 데는 쓰지 않고 닫는 데만 쓴다.
+fn rough_segments(line: &str) -> Vec<Vec<String>> {
+    let c: Vec<char> = line.chars().collect();
+    let mut out: Vec<Vec<String>> = vec![Vec::new()];
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    // `$(`·백틱을 한 번 보면 그 뒤로는 큰따옴표 안에서도 나눈다.
+    let mut nested = false;
+    let mut skip_target = false;
+    let mut i = 0;
+    let end_word = |word: &mut Option<String>, out: &mut Vec<Vec<String>>, skip: &mut bool| {
+        if let Some(w) = word.take()
+            && !std::mem::take(skip)
+        {
+            out.last_mut().expect("언제나 하나 이상").push(w);
+        }
+    };
+    while i < c.len() {
+        let x = c[i];
+        i += 1;
+        if quote == Some('\'') {
+            if x == '\'' {
+                quote = None;
+            } else {
+                word.get_or_insert_default().push(x);
+            }
+            continue;
+        }
+        let in_double = quote == Some('"');
+        if x == '\\' {
+            if let Some(n) = c.get(i) {
+                i += 1;
+                if *n != '\n' {
+                    word.get_or_insert_default().push(*n);
+                }
+            }
+            continue;
+        }
+        if x == '"' {
+            quote = if in_double { None } else { Some('"') };
+            word.get_or_insert_default();
+            continue;
+        }
+        if x == '\'' && !in_double {
+            quote = Some('\'');
+            word.get_or_insert_default();
+            continue;
+        }
+        let opens = x == '`' || (x == '$' && c.get(i) == Some(&'('));
+        nested |= opens;
+        if in_double && !nested {
+            word.get_or_insert_default().push(x);
+            continue;
+        }
+        if opens || matches!(x, ';' | '&' | '|' | '(' | ')' | '\n' | '\r') {
+            end_word(&mut word, &mut out, &mut skip_target);
+            skip_target = false;
+            out.push(Vec::new());
+        } else if matches!(x, '<' | '>') {
+            // `2>` 의 숫자는 인자가 아니다.
+            if word.as_deref().is_some_and(is_int) {
+                word = None;
+            }
+            end_word(&mut word, &mut out, &mut skip_target);
+            while c.get(i).is_some_and(|n| matches!(n, '<' | '>' | '&' | '|')) {
+                i += 1;
+            }
+            skip_target = true;
+        } else if x.is_whitespace() {
+            end_word(&mut word, &mut out, &mut skip_target);
+        } else {
+            word.get_or_insert_default().push(x);
+        }
+    }
+    end_word(&mut word, &mut out, &mut skip_target);
+    out
+}
+
+/// 못 읽은 줄의 조각에 머지·push 직접 실행이 있는가.
+fn rough_merge_or_push(line: &str) -> bool {
+    rough_segments(line).iter().any(|s| is_merge_or_push(s))
 }
 
 fn longest_for(argv: &[String], readonly: bool) -> Longest {
@@ -701,7 +805,7 @@ pub fn read_line(line: &str, os: Os) -> Option<Line> {
             _ => tail_is_view = false,
         }
         // 뒤 조각에 숨은 머지·push 도 래퍼로만이다.
-        if words(seg).is_some_and(|(w, _)| is_merge_or_push(&w)) {
+        if words(seg).map_or_else(|| rough_merge_or_push(seg), |(w, _)| is_merge_or_push(&w)) {
             longest = Longest::WrapperOnly;
         }
     }
@@ -717,9 +821,23 @@ pub fn read_line(line: &str, os: Os) -> Option<Line> {
     })
 }
 
-/// 줄에 둘 수 있는 가장 긴 승인. 못 읽은 줄은 1회·이번 턴까지만이다.
+/// 줄에 둘 수 있는 가장 긴 승인. 못 읽은 줄은 1회·이번 턴까지만이고, 그 조각에 머지·push 가 있으면 래퍼로만이다.
 pub fn longest_approval(line: &str, os: Os) -> Longest {
-    read_line(line, os).map_or(Longest::OnceOrTurn, |l| l.longest)
+    match read_line(line, os) {
+        Some(l) => l.longest,
+        None if rough_merge_or_push(line) => Longest::WrapperOnly,
+        None => Longest::OnceOrTurn,
+    }
+}
+
+/// kubectl·helm 의 하위 명령과 그 뒤 낱말들. 다른 프로그램이거나 자리를 못 찾으면 `None`.
+pub fn cluster_subcommand<'a>(words: &[&'a str]) -> Option<(&'a str, Vec<&'a str>)> {
+    if !matches!(words.first(), Some(&("kubectl" | "helm"))) {
+        return None;
+    }
+    let sub = subcommand_of(words)?;
+    let at = words.iter().position(|w| *w == sub)?;
+    Some((sub, words[at + 1..].to_vec()))
 }
 
 #[cfg(test)]
@@ -805,7 +923,7 @@ mod tests {
     #[test]
     fn 못_읽은_줄은_1회_이번_턴까지만() {
         for line in [
-            "make test && git push",
+            "make test && echo push",
             "make test; rm -rf x",
             "make test &",
             "make test || true",
@@ -819,6 +937,60 @@ mod tests {
             assert_eq!(read_line(line, Os::Mac), None, "{line}");
             assert_eq!(
                 longest_approval(line, Os::Linux),
+                Longest::OnceOrTurn,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn 못_읽은_줄의_조각에_든_머지와_push_는_래퍼로만() {
+        for line in [
+            "make test && git push",
+            "true; git push origin x",
+            "a || git push",
+            "a & git push",
+            "(git push)",
+            "{ git push; }",
+            "git push origin $B",
+            "git push > a.txt",
+            "git >a.txt push",
+            "> a.txt git push",
+            "git push 2>&1 && ls",
+            "a | git push $B",
+            "x=$(git push)",
+            "echo \"$(git push)\"",
+            "echo \"$(echo \"a\" && git push)\"",
+            "echo `git push`",
+            "git pu\\sh; a",
+            "\"git\" 'push'; a",
+            "if true; then git push; fi",
+            "A=1 git push; a",
+            "A=1 git push",
+            "env git push; a",
+            "git-push origin x",
+            "/usr/libexec/git-core/git-push origin x",
+            "a; git-send-pack x",
+            "a && gh pr merge 1",
+            "a\ngit push",
+        ] {
+            assert_eq!(
+                longest_approval(line, Os::Mac),
+                Longest::WrapperOnly,
+                "{line}"
+            );
+        }
+        for line in [
+            "echo push; ls",
+            "git stash push && ls",
+            "git commit -m \"a; git push\" && ls",
+            "echo 'git push' > a.txt",
+            "bash -c \"git push\"",
+            "git log > push",
+            "gh pr list > merge",
+        ] {
+            assert_eq!(
+                longest_approval(line, Os::Mac),
                 Longest::OnceOrTurn,
                 "{line}"
             );
@@ -1006,7 +1178,7 @@ mod tests {
             ("foo git push", Longest::OnceOrTurn),
             ("make git push", Longest::OnceOrTurn),
             ("git rebase -x \"git push\" main", Longest::OnceOrTurn),
-            ("git-push origin x", Longest::OnceOrTurn),
+            ("git-push origin x", Longest::WrapperOnly),
             ("kubectl exec p -- git status", Longest::SevenDays),
             ("docker push r/x", Longest::SevenDays),
         ]);

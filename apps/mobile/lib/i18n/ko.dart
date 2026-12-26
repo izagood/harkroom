@@ -347,6 +347,10 @@ class StringsKo implements Strings {
 
   @override
   String get permAskAddLine => '위임장에 줄을 더할까?';
+  @override
+  String get permAskCommand => '허락 요청';
+  @override
+  String get permApproveThisRun => '이번 실행만 허락';
 
   @override
   String get permAskNewMandate => '위임장을 만들고 줄을 더할까?';

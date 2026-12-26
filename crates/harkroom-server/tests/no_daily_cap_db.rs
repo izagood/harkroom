@@ -162,6 +162,7 @@ async fn full_day_of_requests_still_opens() {
             thread: THREAD,
             denial: None,
             mandate: None,
+            asker: None,
             now: NOW,
             expires: "2026-03-03T12:00:00.000Z",
         },

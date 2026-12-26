@@ -6,7 +6,7 @@ import { getController } from '../state/controller';
 import { useLocale, useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
 import { isMergeCard, mergePromptText } from '../lib/mergeCardText';
-import { OPTION_WEEK } from './CommandApproval';
+import { OPTION_WEEK, readApproval } from './CommandApproval';
 import { cardContextText, MandateLineBody, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
 import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
@@ -98,6 +98,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const lineHeadOwnerId = typeof lined?.request?.ownerAccountId === 'string' ? lined.request.ownerAccountId : lined?.mandate?.ownerId ?? null;
   const lineHead = lined?.line && !ciOnce
     ? (() => {
+      // 단추가 셋인 명령 카드는 위임장에 줄을 더하지 않는다.
+      if (readApproval(lined)) return t('speech.ask.permission');
       // r5(designer s1): 소유자 이름을 모르면 「· {owner} 차례」 꼬리 없이(모바일과 같다).
       // designer 시안 v2 ②: 서버 값이 있으면 보는 사람마다 — 정할 수 있으면 「· 네가 정할 수 있다」, 없으면 꼬리 없음.
       // 받기 전·옛 서버는 전처럼 「· {owner} 차례」(소유자면 버튼이 이미 서 있다).

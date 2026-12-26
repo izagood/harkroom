@@ -5,7 +5,7 @@ import type { CardSource } from './MandateLineBody';
 
 /**
  * 명령 승인 카드의 새 칸(designer 시안 v2) — 「시킨 사람」 줄과, 줄 상자 맨 아래에 모은 7일 허락 이야기(경고 · 통하는 범위 · 단추가 없는 까닭).
- * 서버가 `permissionRequest.askerAccountId`·`approval` 을 실을 때만 선다. 거울에는 이 칸들이 오지 않는다.
+ * 서버가 `permissionRequest.askerAccountId`·`approval` 을 실을 때만 선다. 원본을 볼 수 있는 거울에는 `permissionMirror` 로 같은 칸이 온다.
  */
 
 /** 7일 단추의 선택지 id — 명령 카드의 `approve` 는 [이번 한 번]이라 따로 둔다. */
@@ -22,7 +22,8 @@ export interface CommandApproval {
 }
 
 export function readApproval(src: CardSource): CommandApproval | null {
-  const a = src.request?.kind === 'command' ? (src.request.approval as Record<string, unknown> | undefined) : undefined;
+  const from = src.mirror ?? src.request;
+  const a = from?.kind === 'command' ? (from.approval as Record<string, unknown> | undefined) : undefined;
   if (!a || typeof a !== 'object') return null;
   return {
     week: a.week === true,
@@ -34,7 +35,7 @@ export function readApproval(src: CardSource): CommandApproval | null {
 
 /** 시킨 사람 id. `undefined` 는 서버가 싣지 않은 카드, `null` 은 모름. */
 export function readAsker(src: CardSource): string | null | undefined {
-  const v = src.request?.askerAccountId;
+  const v = (src.mirror ?? src.request)?.askerAccountId;
   return v === null || typeof v === 'string' ? v : undefined;
 }
 
@@ -68,7 +69,7 @@ export function AskerRow({ src, ownerId }: { src: CardSource; ownerId: string | 
 }
 
 /** 줄 상자 맨 아래의 줄들. `deciding` 이 거짓이면(정할 수 없는 사람) 7일 이야기는 빼고 못 읽은 명령의 경고만 남긴다. */
-export function WeekNotes({ src, deciding }: { src: CardSource; deciding: boolean }) {
+export function WeekNotes({ src, deciding, joined = false }: { src: CardSource; deciding: boolean; /** 위에 경고 목록이 있으면 한 목록으로 잇는다. */ joined?: boolean }) {
   const t = useT();
   const a = readApproval(src);
   const id = readAsker(src);
@@ -92,7 +93,7 @@ export function WeekNotes({ src, deciding }: { src: CardSource; deciding: boolea
   if (deciding && !a.week && a.noWeek) {
     rows.push(<Row key="none" id="no-week"><b className="font-semibold text-fg">{t('commandCard.noWeek.head')}</b> — {t(`commandCard.noWeek.${a.noWeek}`)}</Row>);
   }
-  return rows.length > 0 ? <ul className="mt-1.5 border-t border-dashed border-border pt-1.5" data-testid="week-notes">{rows}</ul> : null;
+  return rows.length > 0 ? <ul className={joined ? '' : 'mt-1.5 border-t border-dashed border-border pt-1.5'} data-testid="week-notes">{rows}</ul> : null;
 }
 
 function Row({ warn = false, id, children }: { warn?: boolean; id: string; children: ReactNode }) {

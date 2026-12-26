@@ -258,9 +258,9 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const pending = answeredWith == null && closedReason == null && (status == null || status === 'pending') && !(onceByPanel && once.done);
   const ended = !pending;
   // 끝난 카드는 고른 선택지의 한도만, 열린 카드는 주 버튼(없으면 한 번)의 한도를 보인다.
-  const shownLimits = ended
+  const shownLimits = byLine ? [] : ended
     ? [answeredWith ?? (status === 'approved_once' ? 'approve_once' : '')].filter(Boolean)
-    : byLine ? [] : standing ? [standing] : onceAvailable ? ['approve_once'] : [];
+    : standing ? [standing] : onceAvailable ? ['approve_once'] : [];
   const elsewhere = !!decideHere || !!src.mirror;
   // 계정 고르기는 소유자만이다(서버도 소유자가 아니면 계정을 비운다). 소유자 아닌 결정권자에게는 누가 고르는지만 말한다.
   const canPickAccount = check ? check.asOwner : viewerIsOwner;
@@ -365,9 +365,10 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
         </p>
       )}
       {/* 칩은 소유자에게만 보인다(시안 「남이 볼 때」 — 다른 채널의 위임장이 드러나지 않게). */}
-      {viewerIsOwner && <MandateChip mandate={src.mandate} />}
-      <AskerRow src={src} ownerId={ownerOf} />
-      {line && <LineBox line={line} show={shownLimits} omitPr={onceByPanel && !!once.d} warnings={cardWarnings(src)} notes={<WeekNotes src={src} deciding={canDecide} />} />}
+      {viewerIsOwner && !(byLine && !src.mandate) && <MandateChip mandate={src.mandate} />}
+      {/* 거울에서는 정할 수 있는 사람에게만 — 다른 채널에 시킨 사람을 드러내지 않게(designer 시안 v2). */}
+      {(!src.mirror || canDecide) && <AskerRow src={src} ownerId={ownerOf} />}
+      {line && <LineBox line={line} show={shownLimits} omitPr={onceByPanel && !!once.d} warnings={cardWarnings(src)} notes={<WeekNotes src={src} deciding={canDecide} joined={cardWarnings(src).length > 0} />} />}
       {contextText && <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-meta text-fg-muted" data-testid="mandate-context">{contextText}</p>}
       {onceByPanel && <OnceCardRows s={once} canAct={canChoose && canPickAccount && once.isOwner} />}
       {onceByPanel && pending && canChoose && canDecide && !canPickAccount && <p className="mt-1 text-meta text-fg-subtle" data-testid="merge-once-operator-picks">{t('mergeOnce.rowAccount')}: {t('mergeOnce.pick')}</p>}

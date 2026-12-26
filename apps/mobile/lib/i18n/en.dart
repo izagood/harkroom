@@ -343,6 +343,10 @@ class StringsEn implements Strings {
 
   @override
   String get permAskAddLine => 'Add a line to the mandate?';
+  @override
+  String get permAskCommand => 'Permission request';
+  @override
+  String get permApproveThisRun => 'Allow this run only';
 
   @override
   String get permAskNewMandate => 'Start a mandate and add this line?';

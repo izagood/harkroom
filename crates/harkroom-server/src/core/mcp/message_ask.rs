@@ -746,6 +746,23 @@ fn full_mirror_render(
         &warnings,
         &files,
     )?;
+    // 단추가 셋인 명령 카드는 서버가 쓴 대상 줄·경고 줄을 원본 그대로 옮긴다 — 7일 경고가 거울 본문에도 서게.
+    let offer_lines = if kind == "command" && pr.get(crate::core::approval_line::META_KEY).is_some()
+    {
+        let of = |k: &str| pr.get(k).and_then(Value::as_str);
+        Some((of("bodyTargetLine")?, of("bodyWarningLine")))
+    } else {
+        None
+    };
+    let body = match offer_lines {
+        Some((t, w)) => format!(
+            "권한 요청 · {h}\n{t}{}{}\n이유: {}",
+            w.map_or(String::new(), |l| format!("\n{l}")),
+            crate::core::permission_command::files_block(&files),
+            crate::core::permission_card::one_line_reason(reason)
+        ),
+        None => body,
+    };
     let mut m = Map::new();
     m.insert("rootId".into(), Value::from(root));
     m.insert("neutral".into(), Value::Bool(false));
@@ -788,6 +805,21 @@ fn full_mirror_render(
     }
     if let Some(c) = chip {
         m.insert("mandate".into(), c);
+    }
+    // 시킨 사람과 7일 칸은 원본을 볼 수 있는 거울에만 — 7일 단추만 있고 경고가 없는 거울이 서지 않게 함께 옮긴다.
+    for k in [
+        crate::core::grant_key::ASKER_KEY,
+        crate::core::approval_line::META_KEY,
+    ] {
+        if let Some(v) = pr.get(k) {
+            m.insert(k.into(), v.clone());
+        }
+    }
+    if let Some((t, w)) = offer_lines {
+        m.insert("bodyTargetLine".into(), Value::from(t));
+        if let Some(w) = w {
+            m.insert("bodyWarningLine".into(), Value::from(w));
+        }
     }
     Some(NeutralMirror {
         body,
@@ -1376,6 +1408,7 @@ impl crate::core::msg_post::BeforeCommit for DenialRequestHook<'_> {
                     thread: self.thread,
                     denial: Some((self.denial, self.number)),
                     mandate: self.mandate,
+                    asker: None,
                     now: self.now,
                     expires: self.expires,
                 },
@@ -1500,6 +1533,27 @@ mod tests {
         assert!(!denial_needs_push(None, &notified));
         assert!(DENIAL_CARD_PATCH_SQL.contains("'{permissionRequest,requestId}'"));
         assert!(DENIAL_CARD_PATCH_PRIVILEGES.contains(&("message.meta", "UPDATE")));
+    }
+
+    #[test]
+    fn asker_and_week_go_only_to_mirrors_that_see_the_root() {
+        let meta = json!({
+            "permissionRequest": { "kind": "command", "target": "npm test", "reason": "r", "warnings": ["runs_arbitrary"],
+                "line": { "cap": "command" }, "askerAccountId": C, "approval": { "week": true, "runsFileCode": true },
+                "bodyTargetLine": "정확히 이 명령 하나 `npm test`", "bodyWarningLine": "⚠ 7일" },
+            "ask": { "options": [{ "id": "approve_exact_7d", "label": "7" }] }
+        });
+        let r = full_mirror_render(C, &meta, Some("bot"), Some(C), None).unwrap();
+        assert_eq!(r.mirror["askerAccountId"], C);
+        assert_eq!(r.mirror["approval"]["runsFileCode"], true);
+        assert_eq!(r.mirror["bodyWarningLine"], "⚠ 7일");
+        assert_eq!(
+            r.body,
+            "권한 요청 · @bot\n정확히 이 명령 하나 `npm test`\n⚠ 7일\n이유: r"
+        );
+        let n = neutral_mirror_render(C, &meta, Some("bot")).unwrap();
+        assert_eq!(n.mirror, json!({ "rootId": C, "neutral": true }));
+        assert!(!n.body.contains(C) || n.body.matches(C).count() == 1);
     }
 
     #[test]

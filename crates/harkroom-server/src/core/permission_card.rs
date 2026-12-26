@@ -276,6 +276,14 @@ pub const SUPERSEDE_OLDER_SQL: &str = "update permission_request \
         and ($8::int is null or denial_id in (select d.id from merge_denial d where d.scope = $3 and d.pr_number = $8)) \
         and (status = 'expired' or (status = 'pending' and (expires_at <= $7::timestamptz or $8::int is not null)))";
 
+/// [`SUPERSEDE_OLDER_SQL`] 의 시킨 사람 판($9) — 다른 사람이 시킨 옛 요청은 대체하지 않는다.
+fn supersede_older_of_asker_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        format!("{SUPERSEDE_OLDER_SQL} and principal_account_id is not distinct from $9::uuid")
+    })
+}
+
 /// TS `recordAudit({ action: 'permission.requested', actorId: agent, target: agent, detail })`.
 pub const REQUEST_AUDIT_SQL: &str = "insert into audit_log (action, actor_id, target, detail) \
      values ('permission.requested', $1::uuid, $2, $3::jsonb)";
@@ -335,6 +343,8 @@ pub struct NewRequest<'a> {
     pub denial: Option<(&'a str, i64)>,
     /// 요청을 낸 턴의 위임(W4, P6-2b) — 없으면 null.
     pub mandate: Option<&'a str>,
+    /// 허가를 시킨 사람별로 가를 때만 `Some` — 안쪽은 시킨 사람이고 모르면 `None`.
+    pub asker: Option<Option<&'a str>>,
     pub now: &'a str,
     pub expires: &'a str,
 }
@@ -361,17 +371,23 @@ pub async fn open_request(
         .bind(r.mandate)
         .fetch_one(&mut *tx)
         .await?;
-    sqlx::query(SUPERSEDE_OLDER_SQL)
-        .bind(r.agent)
-        .bind(r.kind)
-        .bind(r.target)
-        .bind(r.channel)
-        .bind(r.thread)
-        .bind(&id)
-        .bind(r.now)
-        .bind(r.denial.and_then(|d| i32::try_from(d.1).ok()))
-        .execute(&mut *tx)
-        .await?;
+    let mut older = sqlx::query(if r.asker.is_some() {
+        supersede_older_of_asker_sql()
+    } else {
+        SUPERSEDE_OLDER_SQL
+    })
+    .bind(r.agent)
+    .bind(r.kind)
+    .bind(r.target)
+    .bind(r.channel)
+    .bind(r.thread)
+    .bind(&id)
+    .bind(r.now)
+    .bind(r.denial.and_then(|d| i32::try_from(d.1).ok()));
+    if let Some(asker) = r.asker {
+        older = older.bind(asker);
+    }
+    older.execute(&mut *tx).await?;
     sqlx::query(REQUEST_AUDIT_SQL)
         .bind(r.agent)
         .bind(r.agent)

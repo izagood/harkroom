@@ -195,6 +195,7 @@ class PermissionCardInfo {
   PermissionCardInfo revealedFromRoot(String rootId) => PermissionCardInfo(
         kind: kind, mandate: mandate, line: line, once: once, ownerId: ownerId, agentId: agentId, requestChannelId: requestChannelId,
         mirrorRootId: rootId, bodyTargetLine: bodyTargetLine, warnings: warnings, bodyWarningLine: bodyWarningLine,
+        approval: approval, hasAsker: hasAsker, askerId: askerId,
       );
 
   static PermissionCardInfo? read(Map<String, Object?> meta) {
@@ -245,6 +246,9 @@ class PermissionCardInfo {
         bodyTargetLine: mi['bodyTargetLine'] is String ? mi['bodyTargetLine'] as String : null,
         warnings: orderedPermissionWarnings(mi['warnings']),
         bodyWarningLine: mi['bodyWarningLine'] is String ? mi['bodyWarningLine'] as String : null,
+        approval: CommandApproval.read(mi),
+        hasAsker: mi.containsKey('askerAccountId') && (mi['askerAccountId'] == null || mi['askerAccountId'] is String),
+        askerId: mi['askerAccountId'] is String ? mi['askerAccountId'] as String : null,
       );
     }
     return null;

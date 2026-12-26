@@ -372,6 +372,8 @@ pub fn maybe_handle(
                 return CommandStep::Reply(tool_reply(id, rpc, &v, true));
             }
         };
+        // 서버로 가는 `notedFiles` 는 이 프로세스가 잰 것뿐이다.
+        let req = put_noted_files(req);
         let encoded = STANDARD.encode(serde_json::to_vec(&digests).unwrap_or_default());
         let RunnerLinkRequest::McpRequest {
             id,

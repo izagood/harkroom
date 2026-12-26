@@ -491,7 +491,7 @@ class _AskCardState extends State<AskCard> {
     String label(String o) => switch (o) {
           permOptApproveMandate => elsewhere ? t.permApproveMandateElsewhere : t.permApproveMandate,
           permOptApproveNewMandate => elsewhere ? t.permApproveNewMandateElsewhere : t.permApproveNewMandate,
-          permOptApproveTurn => t.permApproveTurn,
+          permOptApproveTurn => byLine ? t.permApproveThisRun : t.permApproveTurn,
           permOptApproveWeek => t.permApproveWeek,
           permOptApproveOnce => perm.once == null
               ? t.permApproveOnce
@@ -536,7 +536,7 @@ class _AskCardState extends State<AskCard> {
             'switchOff' => t.permDecideBySwitchOff(ownerHandle),
             _ => t.permDecideByOwner(ownerHandle),
           };
-    final head = open ? '${newMandate ? t.permAskNewMandate : t.permAskAddLine}$turnTail' : null;
+    final head = open ? '${byLine ? t.permAskCommand : newMandate ? t.permAskNewMandate : t.permAskAddLine}$turnTail' : null;
 
     String? endedText;
     final s = perm.status;
@@ -612,7 +612,8 @@ class _AskCardState extends State<AskCard> {
               const SizedBox(height: 6),
               MandateChip(mandate: perm.mandate!, ownerHandle: ownerAcc?.handle),
             ],
-            if (perm.hasAsker) ...[
+            // 거울에서는 정할 수 있는 사람에게만(designer 시안 v2).
+            if (perm.hasAsker && (!perm.isMirror || owner)) ...[
               const SizedBox(height: 6),
               AskerRow(
                 name: askerName,
