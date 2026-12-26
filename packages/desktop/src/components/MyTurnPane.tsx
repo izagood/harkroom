@@ -1,184 +1,356 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { InboxTodayOpenItem } from '@harkroom/shared';
-import { useActiveStore } from '../state/communities';
-import { getController } from '../state/controller';
-import { canAnswerInline, groupMyTurn, refreshMyTurn, useMyTurn, type MyTurnKind } from '../lib/myTurn';
+import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
+import {
+  callState, canAnswerInline, canExpand, groupByDay, itemKey, MY_TURN_GROUPS, openOf, refreshMyTurn, shownItems, useMyTurn, type MyTurnDay, type MyTurnKind,
+} from '../lib/myTurn';
+import { clearSend, leaveSends, pruneSends, queueSend, undoSend, useSends, type SendJob, type SendOutcome, type SendState } from '../lib/myTurnSend';
+import { MyTurnPermit, permitSummary, permitTitleKey } from './MyTurnPermit';
+import { useMarkSeen } from './useMarkSeen';
 import { bodyWithHandles } from '../lib/mention';
+import { effectiveThreadTitle, ruleTitleFromText } from '../lib/threadTitle';
 import { shortStampLabel, stampLabel } from '../lib/day';
-import { errorTextNow } from '../lib/errorText';
+import { plainText } from '../lib/plainText';
 import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n';
+import { ActionButton } from './ui/ActionButton';
+import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
+import { CheckGlyph, CrossGlyph, LockGlyph, QuestionGlyph, StopGlyph } from './ui/glyphs';
 
 /**
- * 「내 차례」 가운데 화면(s219, 소유자 2026-12-02 A안). **여러 스레드의 열린 카드 모음만** 그린다 —
- * 시안에 있던 「오늘 끝」 목록·도는 중/기다림 수는 이 판에 넣지 않았다(결정: 모음만).
+ * 「내 차례」 가운데 화면 — 여러 스레드에서 나를 기다리는 질문·허락·막힘을 날짜순으로 모은다.
  *
- * 자리는 `AgentTower` 와 같다: 본문(채널) 자리를 잠시 빌리고, 스레드는 오른쪽 형제 패널로 연다.
+ * 누른 것은 5초 뒤에 보낸다(`lib/myTurnSend`). 허락은 줄을 펼친 뒤에만, 한 번짜리만 고른다. 펼쳤거나 보내기를 기다리는
+ * 동안에는 줄 순서를 얼린다 — 새 카드가 끼어 줄이 밀리면 다른 카드를 허락하게 된다.
+ *
  * 스레드를 여는 순간 본문을 채널로 되돌리는 일은 부르는 쪽(`Workspace`)이 한다.
  */
-
-const GROUP_LABEL: Record<MyTurnKind, MessageKey> = {
-  permission: 'myTurn.group.permission',
-  ask: 'myTurn.group.ask',
-  blocked: 'myTurn.group.blocked',
+const KIND: Record<MyTurnKind, { label: MessageKey; mark: ReactNode; tone: string }> = {
+  ask: { label: 'myTurn.kind.ask', mark: <QuestionGlyph size={13} />, tone: 'bg-accent-surface text-accent-text' },
+  permission: { label: 'myTurn.kind.permission', mark: <LockGlyph size={13} />, tone: 'bg-state-active-surface text-link' },
+  blocked: { label: 'myTurn.kind.blocked', mark: <StopGlyph size={13} />, tone: 'bg-danger-surface text-danger' },
 };
-
-/** 묶음 표지. 색만으로 가르지 않게 글자(! ? ×)를 같이 둔다 — 색각 차이·흑백 캡처에서도 읽힌다. */
-const GROUP_MARK: Record<MyTurnKind, { glyph: string; tone: string }> = {
-  permission: { glyph: '!', tone: 'bg-warning-surface text-warning' },
-  ask: { glyph: '?', tone: 'bg-accent-surface text-accent-text' },
-  blocked: { glyph: '×', tone: 'bg-danger-surface text-danger' },
-};
-
-const STALE_LABEL: Record<'thread_done' | 'newer_card', MessageKey> = {
-  thread_done: 'myTurn.stale.threadDone',
-  newer_card: 'myTurn.stale.newerCard',
-};
+const DAY: Record<MyTurnDay, MessageKey> = { today: 'myTurn.day.today', yesterday: 'myTurn.day.yesterday', earlier: 'myTurn.day.earlier' };
+const STALE: Record<'thread_done' | 'newer_card', MessageKey> = { thread_done: 'myTurn.stale.threadDone', newer_card: 'myTurn.stale.newerCard' };
+const FILTERS = ['all', 'ask', 'permission', 'blocked'] as const;
 
 export function MyTurnPane({ onOpenThread }: {
-  /**
-   * 카드의 스레드로 간다. 인자는 **카드 글 id**(없으면 스레드 머리) — `openMessage` 가 그 글까지
-   * 데려가므로 사람이 스레드 안에서 카드를 다시 찾지 않는다.
-   */
+  /** 카드의 스레드로 간다. 인자는 **카드 글 id**(없으면 스레드 머리)다. */
   onOpenThread: (messageId: string) => void;
 }) {
+  const community = useCommunityRegistry((s) => s.activeId);
+  // 커뮤니티를 바꾸면 떠난 것이다 — 통째로 다시 세워 앞 커뮤니티의 기다림을 끝낸다.
+  return <Pane key={community} community={community} onOpenThread={onOpenThread} />;
+}
+
+function Pane({ community, onOpenThread }: { community: string; onOpenThread: (messageId: string) => void }) {
   const t = useT();
   const snapshot = useMyTurn(true);
+  const sends = useSends(community);
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]>('all');
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const prev = useRef<InboxTodayOpenItem[]>([]);
+
+  const open = openOf(snapshot);
+  const busy = [...sends.values()].some((s) => s.k === 'wait' || s.k === 'sending');
+  const shown = shownItems(prev.current, open?.items ?? [], !!open && prev.current.length > 0 && (openKey !== null || busy), (key) => {
+    const s = sends.get(key);
+    // 부른 것은 에이전트가 움직이면 목록에서 빠지는 것이 끝이다. 답·허락은 무엇을 골랐는지 떠날 때까지 보인다.
+    return !!s && ((s.k === 'sent' && s.job.act !== 'call') || (s.k === 'fail' && s.failure.why === 'ended') || s.k === 'cancelled');
+  });
+  useEffect(() => { if (open) prev.current = shown.items; });
+
+  const loaded = open !== null;
+  useEffect(() => {
+    if (loaded) pruneSends(community, new Set((openOf(snapshot)?.items ?? []).map(itemKey)));
+    // 화면을 연 때 한 번만 치운다 — 그 뒤에 생긴 결과는 떠날 때까지 남긴다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, community]);
+  useEffect(() => () => leaveSends(community), [community]);
+
+  const pending = shown.items.filter((i) => { const k = sends.get(itemKey(i))?.k; return k !== 'sent' && !shown.gone.has(itemKey(i)); });
+  const fresh = pending.filter((i) => i.isNew).length;
+  const counts = Object.fromEntries(MY_TURN_GROUPS.map((k) => [k, pending.filter((i) => i.kind === k).length])) as Record<MyTurnKind, number>;
+  const visible = shown.items.filter((i) => filter === 'all' || i.kind === filter || sends.get(itemKey(i))?.k === 'wait');
+  const retry = <ActionButton size="sm" onClick={() => void refreshMyTurn()}>{t('myTurn.retry')}</ActionButton>;
 
   return (
     <main data-testid="my-turn-pane" className="flex min-w-0 flex-1 flex-col bg-surface-raised">
-      <header className="flex items-center gap-2 border-b border-border px-4 py-2">
-        <h1 className="shrink-0 whitespace-nowrap px-1 text-name font-semibold">{t('myTurn.title')}</h1>
-      </header>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-6 pt-2">
-        {snapshot.kind === 'checking' && (
-          <p className="px-1 py-6 text-meta text-fg-subtle">{t('myTurn.loading')}</p>
-        )}
-        {snapshot.kind === 'unknown' && (
-          <div role="alert" className="mt-3 flex items-center gap-2 rounded-card border border-danger-border bg-danger-surface px-3 py-2 text-meta text-danger">
-            <span className="min-w-0 flex-1">{t('myTurn.loadFailed', { reason: snapshot.reason })}</span>
-            <button className="shrink-0 rounded-row px-2 py-0.5 hover:bg-surface-hover" onClick={() => void refreshMyTurn()}>
-              {t('myTurn.retry')}
-            </button>
-          </div>
-        )}
-        {snapshot.kind === 'known' && snapshot.open.items.length === 0 && (
-          <div data-testid="my-turn-empty" className="grid flex-1 place-items-center py-10 text-center text-fg-muted">
-            <div>
-              <div aria-hidden="true" className="mb-1 text-title text-success">✓</div>
-              <p className="text-body font-semibold text-fg">{t('myTurn.empty')}</p>
-              <p className="mt-1 text-meta">{t('myTurn.emptyHint')}</p>
-            </div>
-          </div>
-        )}
-        {snapshot.kind === 'known' && groupMyTurn(snapshot.open.items).map((group) => (
-          <section key={group.kind} aria-label={t(GROUP_LABEL[group.kind])} className="mt-3">
-            <h2 className="mb-1.5 px-1 text-meta font-semibold text-fg-muted">
-              {t(GROUP_LABEL[group.kind])} · {group.items.length}
-            </h2>
-            <ul className="flex flex-col gap-1.5">
-              {group.items.map((item) => (
-                <MyTurnCard key={`${item.kind}:${item.messageId ?? item.permissionRequestId ?? item.threadRootId}`} item={item} onOpenThread={onOpenThread} />
+      <header className="flex min-h-[47px] flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-5 py-2">
+        <h1 className="shrink-0 whitespace-nowrap text-name font-semibold">{t('myTurn.title')}</h1>
+        {open && shown.items.length > 0 && (
+          <>
+            <span data-testid="my-turn-summary" className="text-sub text-fg-muted">
+              {open.truncated ? t('myTurn.summaryMore', { count: open.items.length }) : t('myTurn.summary', { count: pending.length, fresh })}
+            </span>
+            <div role="group" aria-label={t('myTurn.filterAria')} className="ml-auto flex flex-wrap gap-1.5">
+              {FILTERS.map((f) => (
+                <button key={f} type="button" aria-pressed={filter === f} data-testid={`my-turn-filter-${f}`}
+                  onClick={() => { setFilter(f); setOpenKey(null); }}
+                  className={`whitespace-nowrap rounded-full border px-2.5 py-0.5 text-sub ${filter === f
+                    ? 'border-link bg-state-active-surface font-semibold text-fg' : 'border-border-strong text-fg-muted hover:bg-surface-hover'}`}>
+                  {t(f === 'all' ? 'myTurn.filterAll' : KIND[f].label)} {f === 'all' ? pending.length : counts[f]}
+                </button>
               ))}
-            </ul>
-          </section>
-        ))}
-        {snapshot.kind === 'known' && snapshot.open.truncated && (
-          <p data-testid="my-turn-truncated" className="mt-3 rounded-row border border-dashed border-border-strong px-3 py-2 text-center text-meta text-fg-muted">
-            {t('myTurn.truncated')}
-          </p>
+            </div>
+          </>
         )}
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-7 pt-3">
+        <div className="flex max-w-[960px] flex-col gap-2.5">
+          {snapshot.kind === 'checking' && <LoadingState shape="cards" label={t('myTurn.loading')} />}
+          {snapshot.kind === 'unknown' && (
+            <ErrorState frame="box" title={t('myTurn.loadFailed')} detail={t(open ? 'myTurn.loadFailedKept' : 'myTurn.loadFailedDetail')}
+              action={retry} raw={{ label: t('myTurn.rawError'), text: snapshot.reason }} />
+          )}
+          {shown.waiting > 0 && (
+            <p role="status" data-testid="my-turn-held" className="rounded-row bg-surface-sunken px-3 py-2 text-sub text-fg-muted">
+              {t('myTurn.held', { count: shown.waiting })}
+            </p>
+          )}
+          {snapshot.kind === 'known' && shown.items.length === 0 && (
+            <div data-testid="my-turn-empty"><EmptyState title={t('myTurn.empty')} detail={t('myTurn.emptyHint')} icon={<CheckGlyph size={28} width={1.5} />} /></div>
+          )}
+          {shown.items.length > 0 && visible.length === 0 && <EmptyState title={t('myTurn.emptyKind')} detail={t('myTurn.emptyKindHint')} />}
+          {groupByDay(visible).map((group) => (
+            <section key={group.day} aria-label={t(DAY[group.day])}>
+              <h2 className="px-0.5 pb-1.5 pt-1 text-sub font-semibold text-fg-muted">{t(DAY[group.day])}</h2>
+              <ul className="flex flex-col gap-2.5">
+                {group.items.map((item) => {
+                  const key = itemKey(item);
+                  return (
+                    <Card key={key} community={community} cardKey={key} item={item} send={sends.get(key)} gone={shown.gone.has(key)}
+                      expanded={openKey === key} onExpand={(on) => setOpenKey(on ? key : null)} onOpenThread={onOpenThread} />
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
+          {open?.truncated && (
+            <p data-testid="my-turn-truncated" className="rounded-row bg-surface-sunken px-3 py-2 text-sub text-fg-muted">
+              {t('myTurn.truncated', { count: open.items.length })}
+            </p>
+          )}
+        </div>
       </div>
     </main>
   );
 }
 
-function MyTurnCard({ item, onOpenThread }: { item: InboxTodayOpenItem; onOpenThread: (messageId: string) => void }) {
+function Card({ community, cardKey, item, send, gone, expanded, onExpand, onOpenThread }: {
+  community: string; cardKey: string; item: InboxTodayOpenItem; send: SendState | undefined;
+  /** 얼린 사이 서버 목록에서 빠졌다 — 다른 곳에서 끝났다. */
+  gone: boolean;
+  expanded: boolean; onExpand: (on: boolean) => void; onOpenThread: (messageId: string) => void;
+}) {
   const t = useT();
   const locale = useLocale();
   const accounts = useActiveStore((s) => s.accounts);
   const groups = useActiveStore((s) => s.groups);
   const teams = useActiveStore((s) => s.teams);
   const channel = useActiveStore((s) => s.channels.find((c) => c.id === item.channelId));
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const card = useRef<HTMLLIElement>(null);
+  useMarkSeen(card, community, item);
+  // 누른 버튼은 사라진다 — 키보드로 누른 사람의 자리를 이 카드에 남긴다.
+  const hold = () => card.current?.focus();
 
-  const mark = GROUP_MARK[item.kind];
-  const author = item.authorId ? accounts[item.authorId]?.handle ?? null : null;
-  const channelLabel = channel ? `${channel.visibility === 'private' ? '🔒' : '#'}${channel.name}` : null;
-  // 권한 규칙은 고정폭으로, 줄바꿈을 허락한다 — 긴 kubectl 규칙도 끝까지 읽혀야 승인 여부를 정한다.
-  const isRule = item.kind === 'permission';
-  const question = isRule ? item.question : bodyWithHandles(item.question, accounts, groups, teams ?? undefined);
-  const target = item.messageId ?? item.threadRootId;
+  const handles = (text: string) => plainText(bodyWithHandles(text, accounts, groups, teams ?? undefined));
+  const call = item.kind === 'blocked' ? callState(item) : null;
+  // 막힌 스레드 줄의 쓴 이는 스레드를 연 사람이다 — 멈춘 에이전트라고 적지 않는다.
+  const agent = call === 'no_agent' || !item.authorId ? null : accounts[item.authorId]?.handle ?? null;
+  const who = agent ?? t('common.someone');
+  const place = channel ? `${channel.visibility === 'private' ? '🔒' : '#'}${channel.name}` : null;
+  const thread = effectiveThreadTitle({
+    manual: item.threadTitle?.manual, agent: item.threadTitle?.agent, rule: item.threadExcerpt ? ruleTitleFromText(handles(item.threadExcerpt)) : null,
+  })?.text;
+  const kind = KIND[item.kind];
+  const title = item.kind === 'ask' ? handles(item.question)
+    : item.kind === 'permission' ? t(permitTitleKey(item), { who })
+      : t(call === 'no_agent' ? 'myTurn.blocked.noResult' : call === 'thread' ? 'myTurn.blocked.waits' : 'myTurn.blocked.failed', { who });
 
-  const answer = async (optionId: string) => {
-    if (!item.messageId) return;
-    setBusy(optionId);
-    setError(null);
-    try {
-      await getController().api.answerAsk(item.channelId, item.messageId, optionId);
-    } catch (err) {
-      // 409(먼저 누른 사람이 있다)도 여기로 온다. 문구는 서버 것을 그대로 옮기고, 목록을 다시 받아
-      // 이미 닫힌 카드를 치운다.
-      setError(t('myTurn.answerFailed', { reason: errorTextNow(err) }));
-    } finally {
-      setBusy(null);
-      void refreshMyTurn();
-    }
+  const queue = (job: Omit<SendJob, 'settled'>) => {
+    // 부른 뒤에는 목록을 다시 묻지 않는다 — 에이전트가 움직여야 빠지므로 다음 주기로 충분하다.
+    // 기다리는 동안은 보내기 상태가 줄을 얼린다 — 펼침은 여기서 끝낸다(남으면 보낸 뒤에도 얼어 있다).
+    onExpand(false);
+    queueSend(community, cardKey, job.act === 'call' ? job : { ...job, settled: () => void refreshMyTurn(community) });
+    hold();
+  };
+  const answer = (act: 'answer' | 'deny' | 'permit', optionId: string, label: string) => queue({
+    act, label, run: async (): Promise<SendOutcome> => asOutcome(await getCommunityController(community).answerAsk(item.messageId!, optionId, item.channelId)),
+  });
+  const callAgain = () => {
+    const body = t('speech.failure.retryDraft', { handle: who });
+    // 열쇠를 누를 때 정한다 — 답을 못 받아 다시 보내도 글이 두 번 서지 않는다.
+    const once = crypto.randomUUID();
+    queue({
+      act: 'call', label: t('myTurn.callAgain'), run: async () => {
+        try {
+          const c = getCommunityController(community);
+          const { notified } = await c.api.postMessage(item.channelId, body, item.threadRootId, once);
+          return notified && !notified.truncated && !notified.ids.includes(item.authorId!) ? { ok: false, nocall: true } : { ok: true };
+        } catch (err) {
+          return asOutcome({ status: Number((err as { status?: unknown }).status) || 0, message: err instanceof Error ? err.message : String(err) });
+        }
+      },
+    });
   };
 
+  const target = item.messageId ?? item.threadRootId;
+  const openThread = (label: MessageKey = 'myTurn.openThread') => (
+    <button type="button" onClick={() => onOpenThread(target)} className="rounded-row px-1.5 py-1 text-sub text-link hover:bg-surface-hover">{t(label)}</button>
+  );
+  const inThread = <ActionButton onClick={() => onOpenThread(target)}>{t('myTurn.pickInThread')}</ActionButton>;
+  const sent = send?.k === 'sent';
+
+  const controls = (() => {
+    if (gone) return <><Note>{t('myTurn.gone')}</Note><Buttons>{openThread()}</Buttons></>;
+    if (item.kind === 'ask') {
+      return (
+        <Buttons>
+          {canAnswerInline(item) ? item.options!.map((o) => (
+            <ActionButton key={o.id} variant={o.recommended ? 'solid' : 'normal'} onClick={() => answer('answer', o.id, o.label)}>
+              {plainText(o.label)}
+              {o.recommended && <span className="shrink-0 rounded-full border border-current px-1.5 text-meta font-bold">{t('myTurn.recommended')}</span>}
+            </ActionButton>
+          )) : inThread}
+          {canAnswerInline(item) && openThread()}
+        </Buttons>
+      );
+    }
+    if (item.kind === 'permission') {
+      if (expanded) {
+        return (
+          <MyTurnPermit item={item} who={who} place={place} thread={thread ?? null}
+            choose={{
+              permit: (label, run) => queue({ act: 'permit', label, run }), answer, threadButton: openThread(),
+              pickButton: openThread('myTurn.pickInThread'), close: () => { onExpand(false); hold(); },
+            }} />
+        );
+      }
+      return (
+        <>
+          <Note mono={item.permissionRequest?.kind !== 'merge'}>{permitSummary(item, t)}</Note>
+          <Buttons>
+            {canExpand(item) ? <><ActionButton aria-expanded={false} data-testid="my-turn-expand" onClick={() => onExpand(true)}>{t('myTurn.expand')}</ActionButton>{openThread()}</> : inThread}
+          </Buttons>
+        </>
+      );
+    }
+    const why = call === 'useless' ? 'myTurn.blocked.useless' : call === 'no_agent' ? 'myTurn.blocked.noAgent' : call === 'thread' ? 'myTurn.blocked.thread' : null;
+    return (
+      <>
+        {item.question && <Note>{handles(item.question)}</Note>}
+        {call === 'not_allowed' && item.callDeniedAt ? <Failed title={t('myTurn.nocall')} detail={t('myTurn.nocallDetail', { who })} />
+          : call === 'not_allowed' ? <Small>{t('myTurn.blocked.notAllowed', { who })}</Small> : why && <Small>{t(why)}</Small>}
+        <Buttons>
+          {call === 'can' && agent && <ActionButton onClick={callAgain}>{t('myTurn.callAgain')}</ActionButton>}
+          {openThread()}
+        </Buttons>
+      </>
+    );
+  })();
+
   return (
-    <li
-      data-testid={`my-turn-card-${item.kind}`}
-      data-new={item.isNew || undefined}
-      data-stale={item.staleHint ?? undefined}
-      className={`grid grid-cols-[auto_1fr_auto] items-start gap-x-2.5 gap-y-1 rounded-card border bg-surface px-3 py-2.5 ${
-        item.isNew ? 'border-accent shadow-[inset_3px_0_0_var(--color-accent)]' : 'border-border'
-      } ${item.staleHint ? 'opacity-75' : ''}`}
-    >
-      <span aria-hidden="true" className={`grid h-[22px] w-[22px] place-items-center rounded-row text-meta font-bold ${mark.tone}`}>
-        {mark.glyph}
-      </span>
-      {/* 권한 규칙은 자르지 않는다 — 끝(`:*`·대상 인자)이 잘리면 무엇을 허락하는 카드인지 목록에서 잘못 읽힌다. 질문 글만 두 줄로 줄인다. */}
-      <p className={`min-w-0 text-body font-semibold [overflow-wrap:anywhere] ${isRule ? 'font-mono text-meta' : 'line-clamp-2'}`} title={question}>
-        {item.isNew && <span className="sr-only">{t('myTurn.newMark')} · </span>}
-        {question}
-      </p>
-      <span className="whitespace-nowrap text-meta text-fg-subtle" title={stampLabel(item.createdAt, locale)}>
-        {shortStampLabel(item.createdAt, locale)}
-      </span>
-      <div className="col-start-2 flex min-w-0 flex-wrap items-center gap-1.5 text-meta text-fg-muted">
-        {channelLabel && <span className="truncate">{channelLabel}</span>}
-        {channelLabel && author && <span aria-hidden="true">·</span>}
-        {author && <span>{author}</span>}
-        {item.staleHint && (
-          <span className="rounded-full bg-surface-sunken px-1.5 text-fg-muted">{t(STALE_LABEL[item.staleHint])}</span>
-        )}
+    <li ref={card} tabIndex={-1} data-testid={`my-turn-card-${item.kind}`} data-new={item.isNew || undefined} data-stale={item.staleHint ?? undefined} data-send={send?.k}
+      className={`rounded-card border px-4 pb-3.5 pt-3 [overflow-wrap:anywhere] ${sent || gone ? 'bg-surface' : 'bg-surface-raised'} ${
+        item.isNew && !sent ? 'border-border-strong shadow-[inset_3px_0_0_var(--color-accent)]' : 'border-border'}`}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sub text-fg-muted">
+        <span className="inline-flex items-center gap-1.5 font-semibold text-fg">
+          <span aria-hidden="true" className={`grid size-[18px] place-items-center rounded-sm ${kind.tone}`}>{kind.mark}</span>
+          {t(kind.label)}
+        </span>
+        <span className="min-w-0">{[place, call === 'no_agent' ? t('myTurn.agentUnknown') : agent].filter(Boolean).join(' · ')}</span>
+        {item.isNew && !sent && <span className="whitespace-nowrap rounded-full border border-accent px-1.5 text-meta font-bold text-accent-text">{t('myTurn.newMark')}</span>}
+        {item.staleHint && <span className="whitespace-nowrap rounded-full border border-dashed border-border-strong px-1.5 text-meta font-semibold">{t(STALE[item.staleHint])}</span>}
+        <span className="ml-auto whitespace-nowrap" title={stampLabel(item.createdAt, locale)}>{shortStampLabel(item.createdAt, locale)}</span>
       </div>
-      {item.reason && (
-        <p className="col-span-2 col-start-2 rounded-row bg-surface-sunken px-2 py-1 text-meta text-fg-muted [overflow-wrap:anywhere]">
-          {item.reason}
-        </p>
-      )}
-      <div className="col-span-2 col-start-2 mt-1 flex flex-wrap items-center gap-1.5">
-        {canAnswerInline(item) && item.options!.map((option) => (
-          <button
-            key={option.id}
-            disabled={busy !== null}
-            onClick={() => void answer(option.id)}
-            className="max-w-full truncate rounded-row border border-border bg-surface-raised px-2.5 py-1 text-meta text-fg hover:bg-surface-hover disabled:opacity-50"
-          >
-            {option.label}
-          </button>
-        ))}
-        <button
-          onClick={() => onOpenThread(target)}
-          className="rounded-row px-2 py-1 text-meta text-link hover:bg-surface-hover"
-        >
-          {item.kind === 'ask' && !canAnswerInline(item) && item.options?.length ? t('myTurn.pickInThread') : t('myTurn.openThread')}
-        </button>
-      </div>
-      {error && <p role="alert" className="col-span-2 col-start-2 text-meta text-danger">{error}</p>}
+      <h3 className={`mt-1.5 text-name font-semibold ${sent ? 'text-fg-muted' : 'text-fg'}`}>{title}</h3>
+      {thread && <p className="text-sub text-fg-muted">{t('myTurn.thread', { title: thread })}</p>}
+      {/* 허락은 보내기 전까지 무엇을 허락하는지 보인다. */}
+      {send?.k === 'wait' && send.job.act === 'permit' && <MyTurnPermit item={item} who={who} place={place} thread={thread ?? null} />}
+      <SendArea send={send} who={who} openThread={openThread()} onUndo={() => { undoSend(community, cardKey); if (send?.k === 'wait' && send.job.act === 'permit') onExpand(true); hold(); }}
+        onRetry={() => { if (send?.k === 'fail') { queueSend(community, cardKey, send.job); hold(); } }} onClear={() => clearSend(community, cardKey)}>
+        {controls}
+      </SendArea>
     </li>
+  );
+}
+
+/** 보내기의 지금 모습. 보낼 것이 없으면(또는 되돌렸으면) 카드의 버튼을 그대로 둔다. */
+function SendArea({ send, who, openThread, onUndo, onRetry, onClear, children }: {
+  send: SendState | undefined; who: string; openThread: ReactNode; onUndo: () => void; onRetry: () => void; onClear: () => void; children: ReactNode;
+}) {
+  const t = useT();
+  if (!send) return children;
+  if (send.k === 'undone' || send.k === 'cancelled') {
+    return <>{children}<p role="status" className="mt-2 text-sub text-fg-muted">{t(send.k === 'undone' ? 'myTurn.undone' : 'myTurn.cancelled')}</p></>;
+  }
+  const { act, label } = send.job;
+  if (send.k === 'wait') {
+    return (
+      <div data-testid="my-turn-wait" className="mt-2.5 flex flex-wrap items-center gap-3 rounded-row border border-link bg-state-active-surface px-3 py-2.5">
+        <span aria-hidden="true" className="grid size-[26px] shrink-0 place-items-center rounded-full border-2 border-link text-sub font-bold text-link">{send.left}</span>
+        <div role="status" className="min-w-0 flex-[1_1_220px]">
+          <p className="font-semibold">{t('myTurn.wait', { label: plainText(label) })}</p>
+          <p className="text-sub text-fg-muted">
+            {act === 'call' && `${t('myTurn.waitCall', { who })} `}{t(act === 'permit' ? 'myTurn.waitPermit' : 'myTurn.waitLeave')}
+          </p>
+        </div>
+        <ActionButton size="sm" onClick={onUndo}>{t('myTurn.undo')}</ActionButton>
+      </div>
+    );
+  }
+  if (send.k === 'sending') return <p role="status" className="mt-2.5 text-body text-fg-muted">{t('myTurn.sending')}</p>;
+  if (send.k === 'sent') {
+    return (
+      <div role="status" data-testid="my-turn-sent" className="mt-2.5 flex flex-wrap items-center gap-2 text-body text-fg-muted">
+        <span aria-hidden="true" className="text-link"><CheckGlyph size={16} /></span>
+        <span className="min-w-0 flex-[1_1_200px]">
+          {act === 'call' ? t('myTurn.sent.call', { who })
+            : t(act === 'permit' ? 'myTurn.sent.permit' : act === 'deny' ? 'myTurn.sent.deny' : 'myTurn.sent.answer', { label: plainText(label) })}
+        </span>
+        {openThread}
+      </div>
+    );
+  }
+  if (send.k === 'nocall') return <Failed title={t('myTurn.nocall')} detail={t('myTurn.nocallDetail', { who })} action={openThread} />;
+  const { why, reason } = send.failure;
+  const detail = why === 'ended' ? t(act === 'permit' ? 'myTurn.fail.endedPermit' : 'myTurn.fail.ended')
+    : why === 'unknown' ? t('myTurn.fail.unknown') : reason ?? t('myTurn.fail.refused');
+  return (
+    <Failed detail={detail}
+      title={t(why === 'unknown' ? 'myTurn.fail.titleUnknown' : act === 'permit' ? 'myTurn.fail.titlePermit' : act === 'call' ? 'myTurn.nocall' : 'myTurn.fail.title')}
+      // 허락은 다시 보내지 않는다 — 카드를 다시 펼쳐 지금 값을 보고 고른다.
+      action={<>{why !== 'ended' && <ActionButton size="sm" onClick={act === 'permit' ? onClear : onRetry}>{t(act === 'permit' ? 'myTurn.reopen' : 'myTurn.retry')}</ActionButton>}{openThread}</>} />
+  );
+}
+
+function asOutcome(err: { status: number; code?: string; message: string } | null): SendOutcome {
+  if (!err) return { ok: true };
+  if (err.status === 0 || err.status >= 500) return { ok: false, why: 'unknown' };
+  // 위임장·일 때문에 막힌 409 는 카드가 아직 열려 있다.
+  if ((err.status === 409 && err.code !== 'mandate_unavailable' && err.code !== 'work_closed') || err.status === 404) return { ok: false, why: 'ended' };
+  return { ok: false, why: 'refused', reason: err.message };
+}
+
+/** 긴 이름은 카드 밖으로 넘치지 않고 접힌다. */
+function Buttons({ children }: { children: ReactNode }) {
+  return (
+    <div className="mt-2.5 flex flex-wrap items-center gap-2 [&_.action-button]:h-auto [&_.action-button]:min-h-[32px] [&_.action-button]:max-w-full [&_.action-button]:shrink [&_.action-button]:whitespace-normal [&_.action-button]:py-1 [&_.action-button]:text-left">
+      {children}
+    </div>
+  );
+}
+const Small = ({ children }: { children: ReactNode }) => <p className="mt-2 text-sub text-fg-muted">{children}</p>;
+const Note = ({ children, mono = false }: { children: ReactNode; mono?: boolean }) => (
+  <p className={`mt-2 whitespace-pre-wrap rounded-row bg-surface-sunken px-2.5 py-1.5 text-sub ${mono ? 'font-mono' : ''}`}>{children}</p>
+);
+function Failed({ title, detail, action }: { title: string; detail: ReactNode; action?: ReactNode }) {
+  return (
+    <div role="alert" data-testid="my-turn-failed" className="mt-2.5 flex flex-wrap items-center gap-3 rounded-row border border-accent bg-accent-surface px-3 py-2.5">
+      <span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-sm bg-accent text-fg-on-strong"><CrossGlyph /></span>
+      <div className="min-w-0 flex-[1_1_220px]"><p className="font-semibold">{title}</p><p className="text-sub text-fg-muted">{detail}</p></div>
+      {action}
+    </div>
   );
 }

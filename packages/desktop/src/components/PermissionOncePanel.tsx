@@ -100,7 +100,7 @@ type Reach = Record<string, 'ok' | 'no' | 'unknown'>;
  * `eagerRemote` — 카드 안의 계정 줄은 서버 보고(D1, 서버 조회뿐이라 gh 를 깨우지 않는다)를 펼치기 전에도 읽는다.
  */
 export function useOnceApproval(
-  message: MessageRow | null, eagerRemote = false,
+  message: Pick<MessageRow, 'meta'> | null, eagerRemote = false,
   /** 묶음 줄처럼 다른 길로 보낼 때(`ask-bundle/answer`). 없으면 카드의 `approve-once`. */
   send?: (body: { ghUser?: string; relaxChecks: boolean; number: number; headSha: string; failedChecks?: string[] }) => Promise<{ approvalExpiresAt?: string }>,
 ) {
@@ -372,7 +372,11 @@ export function currentLineOf(report: NonNullable<MergeAccountsView['report']>, 
  * 줄 카드(`MandateLineBody`) 안의 머지 한 번 칸 — PR·head·사유·실패 체크, 계정 줄, [계정 바꾸기…]를 펼친 고르기, 결과·오류.
  * 버튼([이번 한 번] / [CI 실패 무시하고 이번 한 번])은 카드가 그린다 — 한 카드에 한 번 버튼은 하나다.
  */
-export function OnceCardRows({ s, canAct }: { s: OnceApproval; canAct: boolean }) {
+export function OnceCardRows({ s, canAct, noRelax = false }: {
+  s: OnceApproval; canAct: boolean;
+  /** CI 실패 무시를 고르지 못하는 자리(「내 차례」) — 그 선택은 스레드에서만 한다. */
+  noRelax?: boolean;
+}) {
   const t = useT();
   const locale = useLocale();
   const accounts = useActiveStore((st) => st.accounts);
@@ -463,7 +467,7 @@ export function OnceCardRows({ s, canAct }: { s: OnceApproval; canAct: boolean }
                 : <p className="text-fg" data-testid="merge-once-operator-picks">{t('mergeOnce.operatorPicks')}</p>
           )}
           {s.ghUser && s.reach[s.ghUser] !== 'ok' && <p className="text-warning" data-testid="merge-once-unknown">{t('mergeOnce.reachUnknown', { login: s.ghUser })}</p>}
-          {!s.ci && (
+          {!s.ci && !noRelax && (
             <label className="flex items-start gap-2">
               <input type="checkbox" data-testid="merge-once-relax" checked={s.relax} disabled={s.busy} onChange={(e) => s.setRelax(e.target.checked)} className="mt-0.5" />
               <span>{t('mergeOnce.relax')}<span className="block text-fg-subtle">{t('mergeOnce.relaxHint')}</span></span>
@@ -495,14 +499,15 @@ export function OnceCardRows({ s, canAct }: { s: OnceApproval; canAct: boolean }
 
 function OnceError({ code, raw }: { code: string; raw: string }) {
   const t = useT();
-  return (
-    <p role="alert" className="mt-1 text-danger" data-testid="merge-once-error" data-code={code} title={raw}>
-      {code === 'denial_used' || code === 'already_decided' ? t('mergeOnce.errUsed')
-        : code === 'denial_expired' || code === 'request_expired' ? t('mergeOnce.errExpired')
-        : code === 'card_stale' ? t('mergeOnce.errStale')
-        : code === 'head_moved' ? t('mergeOnce.errHeadMoved')
-        : code === 'forbidden' ? t('mergeOnce.errForbidden')
-        : t('mergeOnce.errFailed')}
-    </p>
-  );
+  return <p role="alert" className="mt-1 text-danger" data-testid="merge-once-error" data-code={code} title={raw}>{t(onceErrorKey(code))}</p>;
+}
+
+/** 한 번 승인이 거절된 까닭의 문구 — 모르는 코드면 뭉뚱그린 말이다. */
+export function onceErrorKey(code: string): MessageKey {
+  return code === 'denial_used' || code === 'already_decided' ? 'mergeOnce.errUsed'
+    : code === 'denial_expired' || code === 'request_expired' ? 'mergeOnce.errExpired'
+    : code === 'card_stale' ? 'mergeOnce.errStale'
+    : code === 'head_moved' ? 'mergeOnce.errHeadMoved'
+    : code === 'forbidden' ? 'mergeOnce.errForbidden'
+    : 'mergeOnce.errFailed';
 }
