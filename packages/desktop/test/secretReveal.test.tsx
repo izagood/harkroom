@@ -4,7 +4,7 @@
  * 서버에서 다시 받고 `writeConcealed` 결과에 따라 문구가 갈린다, 429 는 본문 retryAfterSec 로 「n분 뒤」, 잠그기는 DELETE.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
 import { SecretsSettings, foldAccessRows } from '../src/components/settings/SecretsSettings';
 import { setController, type Controller } from '../src/state/controller';
 import { resetCommunityRegistry, useActiveStore } from '../src/state/communities';
@@ -82,6 +82,48 @@ describe('비밀 소유자 보기', () => {
     fireEvent.click(screen.getByTestId('secrets-unlock-submit'));
     await waitFor(() => expect(screen.getByTestId('secrets-unlock-error').textContent).toContain('3분 뒤'));
     expect((screen.getByTestId('secrets-unlock-password') as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it.each([
+    ['찾기', () => fireEvent.change(screen.getByTestId('secrets-find'), { target: { value: 'zzz' } }), () => fireEvent.change(screen.getByTestId('secrets-find'), { target: { value: '' } })],
+    ['거르기', () => fireEvent.click(screen.getByTestId('secret-filter-expired')), () => fireEvent.click(screen.getByTestId('secret-filter-all'))],
+  ])('값을 가린 뒤 %s로 줄이 빠졌다 돌아와도 값을 다시 받지 않는다', async (_, away, back) => {
+    const c = setup({ listSecrets: vi.fn(async () => ({ enabled: true, secrets: [secret('api-token'), secret('old', { expiresAt: '2026-01-01T00:00:00Z' })] })) });
+    setServer('0.4.20');
+    render(<SecretsSettings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'api-token 값 보기' }));
+    fireEvent.change(screen.getByTestId('secrets-unlock-password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByTestId('secrets-unlock-submit'));
+    await screen.findByTestId('secret-reveal-value');
+    fireEvent.click(screen.getByRole('button', { name: '가리기' }));
+    away();
+    expect(screen.queryByTestId('secret-api-token')).toBeNull();
+    back();
+    await screen.findByTestId('secret-api-token');
+    await act(async () => {});
+    expect(screen.queryByTestId('secret-reveal')).toBeNull();
+    expect(document.body.textContent).not.toContain(VALUE);
+    expect(c.revealSecret).toHaveBeenCalledTimes(1);
+  });
+
+  it('값을 연 채 목록 읽기가 실패했다 돌아와도 값을 다시 받지 않는다', async () => {
+    const listSecrets = vi.fn(async () => ({ enabled: true, secrets: [secret('api-token'), secret('b')] }));
+    const c = setup({ listSecrets, deleteSecret: vi.fn(async () => undefined) });
+    setServer('0.4.20');
+    render(<SecretsSettings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'api-token 값 보기' }));
+    fireEvent.change(screen.getByTestId('secrets-unlock-password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByTestId('secrets-unlock-submit'));
+    await screen.findByTestId('secret-reveal-value');
+    listSecrets.mockRejectedValueOnce(new Error('down'));
+    fireEvent.click(screen.getByTestId('secret-more-b'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '지우기…' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '지우기' }));
+    fireEvent.click(within(await screen.findByTestId('secrets-load-error')).getByRole('button', { name: '다시 시도' }));
+    await screen.findByTestId('secret-api-token');
+    await act(async () => {});
+    expect(screen.queryByTestId('secret-reveal')).toBeNull();
+    expect(c.revealSecret).toHaveBeenCalledTimes(1);
   });
 
   it('30초가 지나면 값이 화면에서 사라지고 [다시 보기] 한 줄이 남는다', async () => {

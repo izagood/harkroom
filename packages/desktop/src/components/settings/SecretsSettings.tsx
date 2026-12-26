@@ -146,20 +146,33 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
    * (`AgentsSettings` 와 같은 이유: 목록은 다시 읽을 때마다 새 배열이다). 없는 id(지워졌거나 남의 것)면 아무것도 안 한다.
    */
   const [flash, setFlash] = useState<string | null>(null);
+  /** 방금 넣은 비밀 — 목록이 오면 그 줄로 간다. 다시 읽기가 실패했으면 [다시 시도]로 목록이 설 때 간다. */
+  const [added, setAdded] = useState<string | null>(null);
+  const focusOnFlash = useRef(false);
   const jumpedFor = useRef<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLElement>());
+  /** 거르기·접힌 줄에 가려 있을 수 있다 — 다 펼친 뒤(다음 그리기) 스크롤한다. */
+  const showRow = useCallback((id: string) => { setFilter(null); setQuery(''); setShowAll(true); setFlash(id); }, []);
   useEffect(() => {
     if (!targetId || jumpedFor.current === targetId || typeof state !== 'object') return;
     jumpedFor.current = targetId;
     if (!state.secrets.some((s) => s.id === targetId)) return;
-    // 거르기·접힌 줄에 가려 있을 수 있다 — 다 펼친 뒤(다음 그리기) 스크롤한다.
-    setFilter(null); setQuery(''); setShowAll(true);
-    setFlash(targetId);
-  }, [targetId, state]);
+    showRow(targetId);
+  }, [targetId, state, showRow]);
+  useEffect(() => {
+    if (!added || typeof state !== 'object') return;
+    setAdded(null);
+    if (!state.secrets.some((s) => s.id === added)) return;
+    focusOnFlash.current = true;
+    showRow(added);
+  }, [added, state, showRow]);
   // 강조 끄기는 따로 건다 — 위 효과는 목록을 다시 읽을 때마다 다시 돌아 그 정리가 타이머를 지우면 강조가 남는다.
   useEffect(() => {
     if (!flash) return;
-    rowRefs.current.get(flash)?.scrollIntoView?.({ block: 'center' });
+    const row = rowRefs.current.get(flash);
+    row?.scrollIntoView?.({ block: 'center' });
+    // 넣기 창이 닫히며 연 버튼으로 돌려준 포커스를 새 줄로 옮긴다.
+    if (focusOnFlash.current) { focusOnFlash.current = false; row?.querySelector('button')?.focus({ preventScroll: true }); }
     const timer = setTimeout(() => setFlash(null), 2000);
     return () => clearTimeout(timer);
   }, [flash]);
@@ -220,6 +233,10 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
     .sort((a, b) => Number(isExpired(b)) - Number(isExpired(a)));
   const shownKeys = only !== null && only !== 'keys' ? [] : entered.filter((s) => { const k = keyInfo(s); return hit(k.title, s.name, ...k.users); });
   const visible = showAll || q ? shownPlain : shownPlain.slice(0, FIRST);
+  // 값을 연 줄이 목록에서 빠지면(찾기·거르기·읽기 실패) 값 칸도 닫는다 — 열어 두면 줄이 돌아올 때 새로 생기며
+  // 가린 값을 누르지 않았는데 다시 받아 보인다.
+  const revealGone = panel?.kind === 'reveal' && !visible.some((s) => s.id === panel.id);
+  useEffect(() => { if (revealGone) setPanel((p) => (p?.kind === 'reveal' ? null : p)); }, [revealGone]);
 
   const deleteDetail = (s: SecretView): string => {
     if (s.execEntered === true) {
@@ -427,7 +444,7 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
           <div className="max-h-[calc(100vh-64px)] overflow-y-auto p-5">
             <h2 className="mb-4 text-title font-semibold text-fg">{t('secrets.addTitle')}</h2>
             <CreateForm busy={busy} error={error?.id === null ? error.text : null} onCancel={() => setAdding(false)}
-              onSubmit={async (body) => { if (await run(null, async () => { await getController().createSecret(body); })) setAdding(false); }} />
+              onSubmit={async (body) => { let id = ''; if (await run(null, async () => { id = (await getController().createSecret(body)).id; })) { setAdding(false); setAdded(id); } }} />
           </div>
         </Overlay>
       )}

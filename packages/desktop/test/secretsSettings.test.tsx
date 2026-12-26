@@ -666,6 +666,46 @@ describe('거르기와 찾기', () => {
     await waitFor(() => expect(screen.getByTestId('secret-s-22').getAttribute('data-flash')).toBe('true'));
   });
 
+  const add = async (name: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: '+ 비밀 넣기' }));
+    const form = screen.getByTestId('secret-create');
+    fireEvent.change(within(form).getAllByRole('textbox')[0]!, { target: { value: name } });
+    fireEvent.change(within(form).getByLabelText('값'), { target: { value: 'v' } });
+    fireEvent.click(within(form).getByRole('button', { name: '넣기' }));
+  };
+  /** 새 줄이 보이고, 강조되고, 포커스가 그 줄에 있다. */
+  const landed = async (name: string) => {
+    await waitFor(() => expect(screen.getByTestId(`secret-${name}`).getAttribute('data-flash')).toBe('true'));
+    expect(screen.queryByTestId('secret-create')).toBeNull();
+    expect(screen.getByTestId(`secret-${name}`).contains(document.activeElement)).toBe(true);
+  };
+
+  it('비밀을 넣으면 접힌 줄·찾기·거르기를 풀고 새 줄을 보여 준다', async () => {
+    setup({}, Array.from({ length: 23 }, (_, i) => secret(`s-${String(i).padStart(2, '0')}`, { grantCount: i ? 1 : 0, valueSetByAgentId: i === 1 ? 'agent-1' : null })));
+    render(<SecretsSettings />);
+    await add('z-folded');
+    await landed('z-folded');
+    fireEvent.change(screen.getByTestId('secrets-find'), { target: { value: 's-0' } });
+    await add('z-found');
+    await landed('z-found');
+    expect((screen.getByTestId('secrets-find') as HTMLInputElement).value).toBe('');
+    fireEvent.click(screen.getByTestId('secret-filter-agent'));
+    await add('z-filtered');
+    await landed('z-filtered');
+    expect(screen.getByTestId('secret-filter-all').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('넣은 뒤 목록을 못 읽었으면 다시 읽었을 때 새 줄로 간다', async () => {
+    const fresh = secret('fresh');
+    const listSecrets = vi.fn().mockResolvedValueOnce({ enabled: true, secrets: [secret('a')] }).mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValue({ enabled: true, secrets: [secret('a'), fresh] });
+    setup({ listSecrets, createSecret: vi.fn(async () => fresh) });
+    render(<SecretsSettings />);
+    await add('fresh');
+    fireEvent.click(within(await screen.findByTestId('secrets-load-error')).getByRole('button', { name: '다시 시도' }));
+    await landed('fresh');
+  });
+
   it('목록을 못 읽으면 「없다」고 하지 않고, 다시 시도하면 선다', async () => {
     const listSecrets = vi.fn().mockRejectedValueOnce(new Error('down')).mockResolvedValue({ enabled: true, secrets: [secret('api-token')] });
     setup({ listSecrets });
