@@ -77,7 +77,10 @@ export interface PoolAccount {
 }
 
 export interface PoolCardProps {
-  harness: string;
+  /** 줄의 종류 — 배지와 왼쪽 띠. 에이전트 설정의 연결 줄은 API 키·기기 로그인도 같은 카드로 그린다. */
+  kind?: CredentialKind;
+  /** `null` = 하네스 하나로 정할 수 없는 줄(여럿을 덮는 API 키) — 칩을 그리지 않는다. */
+  harness: string | null;
   /** 풀 이름 — 카드 제목. */
   name: string;
   /** 기본 풀인가(이름 옆 「기본 풀」). */
@@ -86,6 +89,8 @@ export interface PoolCardProps {
   devices: readonly PoolDevice[] | null;
   /** 파란 테로 짚을 「이 기기」. 화면이 정한다 — Run 탭은 에이전트가 도는 기기, Provider accounts 는 이 앱이 도는 기기. */
   thisDeviceId?: string | null;
+  /** 앞 줄이 러너 이야기를 이미 적은 기기(`DeviceChipRow`). */
+  notedAbove?: ReadonlySet<string>;
   accounts: readonly PoolAccount[];
   /** 이 하네스가 사용량 창을 주는가. 거짓이면(예: Kilo) 계정 줄의 막대 자리에 「사용량 모름」. */
   usageKnown: boolean;
@@ -108,7 +113,7 @@ export interface PoolCardProps {
 }
 
 export function PoolCard({
-  harness, name, isDefault = false, devices, thisDeviceId, accounts, usageKnown, usageLoading = false,
+  kind = 'pool', harness, name, isDefault = false, devices, thisDeviceId, notedAbove, accounts, usageKnown, usageLoading = false,
   collapsed = false, nowMs, nameExtra, actions, deviceExtra, children, accountsKnown = true,
 }: PoolCardProps) {
   const t = useT();
@@ -116,14 +121,15 @@ export function PoolCard({
   return (
     <section
       data-testid="pool-card"
-      data-harness={harness}
+      data-harness={harness ?? undefined}
+      data-kind={kind}
       data-collapsed={collapsed ? 'true' : undefined}
       aria-label={name}
-      className={`overflow-hidden rounded-row border border-l-4 border-border bg-surface-raised ${KIND_STRIPE.pool}`}
+      className={`overflow-hidden rounded-row border border-l-4 border-border bg-surface-raised ${KIND_STRIPE[kind]}`}
     >
       <div data-testid="pool-card-head" className="flex flex-wrap items-center gap-2 px-3 pt-2.5 pb-2">
-        <CredentialKindBadge kind="pool" />
-        <HarnessChip harness={harness} />
+        <CredentialKindBadge kind={kind} />
+        {harness !== null && <HarnessChip harness={harness} />}
         <span data-testid="pool-card-name" className="min-w-0 truncate text-body font-semibold text-fg">{name}</span>
         {nameExtra}
         {isDefault && <span className="text-meta text-fg-subtle">{t('poolCard.default')}</span>}
@@ -138,7 +144,7 @@ export function PoolCard({
       </div>
       {(devices !== null || deviceExtra) && (
         <div className="flex flex-wrap items-start gap-2 px-3 pb-2.5">
-          <div className="min-w-0 flex-1">{devices !== null && <DeviceChipRow devices={devices} thisDeviceId={thisDeviceId} />}</div>
+          <div className="min-w-0 flex-1">{devices !== null && <DeviceChipRow devices={devices} thisDeviceId={thisDeviceId} notedAbove={notedAbove} />}</div>
           {deviceExtra}
         </div>
       )}
