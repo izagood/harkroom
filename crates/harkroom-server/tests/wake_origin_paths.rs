@@ -506,19 +506,28 @@ fn the_scan_sees_disguised_inserts() {
     );
 }
 
-/// 취소는 사람이 멈추는 두 자리에서만 적는다 — 멈춤 라우트와 멈춤 카드의 닫기.
+/// 취소는 세 자리에서만 적는다 — 사람의 멈춤 라우트, 일을 넘긴 에이전트의 `turn.cancel`, 멈춤 카드의 닫기.
 #[test]
-fn cancel_is_written_from_two_places() {
+fn cancel_is_written_from_three_places() {
     let src = src_flat();
-    for (needle, file) in [
-        ("wake_origin::cancel_turn(", "src/core/relay_routes.rs"),
-        ("wake_origin::cancel_goal(", "src/core/objective_stall.rs"),
+    for (needle, files) in [
+        (
+            "wake_origin::cancel_turn(",
+            &[
+                ("src/core/mcp/turn_cancel.rs", 1),
+                ("src/core/relay_routes.rs", 1),
+            ][..],
+        ),
+        (
+            "wake_origin::cancel_goal(",
+            &[("src/core/objective_stall.rs", 1)][..],
+        ),
     ] {
         let got: BTreeMap<String, usize> = src
             .iter()
             .map(|(n, t)| (n.clone(), t.matches(needle).count()))
             .filter(|(_, c)| *c > 0)
             .collect();
-        assert_eq!(got, table(&[(file, 1)]), "{needle}");
+        assert_eq!(got, table(files), "{needle}");
     }
 }

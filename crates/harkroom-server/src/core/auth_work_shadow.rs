@@ -58,7 +58,7 @@ pub enum Closed {
     Unrecorded,
     /// 일이나 조상이 없거나, 뿌리까지 닿지 못하거나, 사슬의 뿌리·시킨 사람이 서로 다르다.
     Broken,
-    /// 취소를 적는 판(285)이 돌기 전에 생긴 일이 사슬에 있다.
+    /// 취소를 읽는 범위를 맞춘 판(287)이 돌기 전에 생긴 일이 사슬에 있다.
     TooOld,
     /// 만들 때의 소유자를 모르는 일이 사슬에 있다.
     OwnerUnknown,
@@ -102,9 +102,9 @@ impl Closed {
     }
 }
 
-/// 이보다 앞서 생긴 일은 판정에 쓰지 않는다 — 285 가 이 DB 에 적용된 때. 줄이 없으면 null(닫는다).
+/// 이보다 앞서 생긴 일은 판정에 쓰지 않는다 — 287 이 이 DB 에 적용된 때. 줄이 없으면 null(닫는다).
 pub const FLOOR_SQL: &str = "select max(r.ended_at)::text from schema_migration_run r \
-      where r.name = '285_auth_work_cancel.sql' and r.outcome = 'applied'";
+      where r.name = '287_auth_work_cancel_reach.sql' and r.outcome = 'applied'";
 
 /// 임대 `$1`(에이전트 `$2` 의 것) — 일, 그 턴을 깨운 출처들, 원인이 답을 받은 카드면 일괄·글 답(`answeredVia`)인가와 거울인가.
 pub const LEASE_SQL: &str = "select l.auth_work_id::text, \
@@ -574,6 +574,13 @@ mod tests {
         assert!(!has(&o, "pr_watch"));
         assert!(has(&o, "scheduled"));
         assert!(!has(&None, "scheduled"));
+    }
+
+    #[test]
+    fn the_floor_names_a_real_migration() {
+        let name = FLOOR_SQL.split('\'').nth(1).unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        assert!(dir.join(name).is_file(), "{name}");
     }
 
     #[test]
