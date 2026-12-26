@@ -1,5 +1,6 @@
 import { PERMISSION_CARD_OPTION } from '@harkroom/shared';
 import type { MessageKey, Translate } from '../i18n';
+import { optionLimits, standingLabel } from './mandateLabels';
 
 /**
  * 머지 권한 카드에 서버가 한국어로 적어 보내는 글을 **보는 사람의 앱 언어**로 다시 그린다.
@@ -83,11 +84,11 @@ export function mergePromptText(prompt: string, t: Translate): string {
 }
 
 /** 답한 뒤 상태 줄에 적을 선택지 이름 — 누를 때 본 버튼 이름과 같은 키. 모르는 id 는 `null`(서버 이름 그대로). */
-export function mergeOptionKey(id: string): MessageKey | null {
+export function mergeOptionText(id: string, meta: Record<string, unknown> | undefined, t: Translate): string | null {
   switch (id) {
-    case PERMISSION_CARD_OPTION.approveMandate: return 'mandateCard.approveMandate';
-    case PERMISSION_CARD_OPTION.approveNewMandate: return 'mandateCard.approveNew';
-    case PERMISSION_CARD_OPTION.deny: return 'cardUi.grant.decline';
+    case PERMISSION_CARD_OPTION.approveMandate:
+    case PERMISSION_CARD_OPTION.approveNewMandate: return standingLabel(id, optionLimits(meta, id), false, t);
+    case PERMISSION_CARD_OPTION.deny: return t('cardUi.grant.decline');
     default: return null;
   }
 }

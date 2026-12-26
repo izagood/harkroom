@@ -94,7 +94,7 @@ describe('AskBundleCard', () => {
     expect(screen.getByTestId('mandate-context').textContent).toBe('이유: 로그를 봐야 한다');
     expect(screen.queryByTestId('ask-bundle-accept')).toBeNull();
     const main = await screen.findByTestId('ask-option-approve_new_mandate');
-    expect(main.textContent).toBe('원 스레드로 위임장 만들고 더하기');
+    expect(main.textContent).toBe('원 스레드에 위임장 만들고 최대 7일 허락');
     // 결정권은 묶음 채널이 아니라 요청 채널로 묻는다(R3).
     expect(decideCheck).toHaveBeenCalledWith(SEC, 'c-work');
     fireEvent.click(main);

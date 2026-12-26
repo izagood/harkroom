@@ -96,7 +96,7 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
                   <option value="">{t('defaults.field.byDefault')}</option>
                   {EFFORTS.map((e) => <option key={e} value={e}>{t(EFFORT_LABEL[e])}</option>)}
                   {/* 목록 밖의 저장된 값은 그대로 보인다 — 첫 줄을 고른 척하지 않는다. */}
-                  {defaults.effort && !(EFFORTS as readonly string[]).includes(defaults.effort) && <option value={defaults.effort}>{defaults.effort}</option>}
+                  {defaults.effort && !(EFFORTS as readonly string[]).includes(defaults.effort) && <option value={defaults.effort}>{defaults.effort in EFFORT_LABEL ? t(EFFORT_LABEL[defaults.effort as keyof typeof EFFORT_LABEL]) : defaults.effort}</option>}
                 </select>
               </SettingRow>
             </SettingBox>
@@ -109,8 +109,10 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
   );
 }
 
-const EFFORT_LABEL = {
+/** 에이전트 상세도 같은 말을 쓴다. */
+export const EFFORT_LABEL = {
   low: 'defaults.effort.low', medium: 'defaults.effort.medium', high: 'defaults.effort.high',
+  xhigh: 'defaults.effort.xhigh', max: 'defaults.effort.max',
 } as const;
 
 function modelText(d: AgentDefaults, byDefault: string): string {
