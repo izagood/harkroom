@@ -510,6 +510,96 @@ class StringsEn implements Strings {
   String permLimitUses(int n) => n == 1 ? 'once' : '$n uses';
 
   @override
+  String get permWorkRow => 'Work';
+
+  @override
+  String get permWorkApplies => 'Applies to';
+
+  @override
+  String get permWorkUntilRow => 'Until';
+
+  @override
+  String permWorkUntil(String span) => "Up to $span. Ends with that thread's mandate";
+
+  @override
+  String get permWorkAppliesMine => 'Everything you asked for or will ask for in the thread where this work started, and all work under it';
+
+  @override
+  String get permWorkAppliesTheirs => 'Everything the requester asked for or will ask for in the thread where this work started, and all work under it';
+
+  @override
+  String permWorkAgent(String agent) => 'Only merges by $agent';
+
+  @override
+  String get permWorkAgentUnnamed => 'Only merges by the agent that raised this card';
+
+  @override
+  String get permWorkLoading => 'Checking which work this is';
+
+  @override
+  String get permWorkFailed => "Couldn't load which work this is.";
+
+  @override
+  String get permWorkUnnamed => 'Unnamed work';
+
+  @override
+  String get permWorkHidden => "This work is in a channel you can't see, so you can't add to it";
+
+  @override
+  String get permWorkHiddenEnded => "Work in a channel you can't see";
+
+  @override
+  String get permWorkAdd => "Add to this work's thread";
+
+  @override
+  String permWorkAddUpTo(String span) => "Add to this work's thread, up to $span";
+
+  @override
+  String get permWorkClosed => 'This work ended or was stopped, so nothing can be added. If the person who asked for it asks again in a new message, a new card can add to it';
+
+  @override
+  String get permWorkNotMine => 'Only the person who asked for this work can add to it';
+
+  @override
+  String get permWorkNotPending => 'This request has expired, so nothing can be added';
+
+  @override
+  String get permWorkNone => "Permission can't be added to the work this merge belongs to";
+
+  @override
+  String get permWorkElsewhere => 'Open the original card to see which work this adds to and decide there';
+
+  @override
+  String get permWorkDenyOnly => "You can't allow this here. The person who asked for this work decides, or once a merge is blocked, decide with [Just this once]";
+
+  @override
+  String get permWorkDenyOnlyRequester => "You can't allow this here. The person who asked for this work decides";
+
+  @override
+  String get permWorkDenyOnlyClosed => "You can't allow this here. Once a merge is blocked, you can also decide with [Just this once]";
+
+  @override
+  String get permWorkHead => 'Permission request';
+
+  @override
+  String get permStateAddedWork => "Added to this work's thread";
+
+  @override
+  String get permStateWorkRevoked => 'Permission added with this card removed';
+
+  @override
+  String permResultAddedWork(String who) => "$who added this to this work's thread";
+
+  @override
+  String get permOldMerge => 'This card was raised before merge permission changed. Here you can only allow [Just this once]';
+
+  @override
+  String get permOldMergeDenyOnly => "This card was raised before merge permission changed, so you can't allow it here. Deny it, and decide on the new card when the agent asks again";
+
+  @override
+  String get permOldMergeRefused => "This card was raised before merge permission changed, so it can't give lasting permission. Decide on the new card when the agent asks again";
+
+  @override
   String permLimitDays(int n) => '$n days';
 
   @override

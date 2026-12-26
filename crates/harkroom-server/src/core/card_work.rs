@@ -10,7 +10,7 @@
 //! - 어느 일인지 보이는 원래 카드에서만 더한다 — 거울·묶음·글 답은 [`write`] 가 거절한다.
 //! - 줄의 `agent_ids` 는 언제나 청한 에이전트 하나다([`LineKind::MergeWork`]).
 //! - 하나라도 어긋나면 쓰기 없이 거절한다. 다른 승인 길로 넘기지 않는다.
-use super::auth_work_shadow::{Closed, Reach, Seen, reach};
+use super::auth_work_shadow::{Closed, Reach, Seen, origin_recorded, reach};
 use super::decide_approve::{
     APPROVE_AUDIT, APPROVE_UPDATE_CARD, APPROVE_UPDATE_REQUEST, ApproveArgs, ApproveOutcome,
     MANDATE_LINE_FAILED_STATUS, READ_LOCKED_TARGET, TIMES, TOOL_GRANT_TTL, line_via,
@@ -52,6 +52,8 @@ pub fn merge_on() -> bool {
 pub const NOT_WORK_CARD: &str = "this card was not raised to add to a piece of work";
 pub const ONLY_WORK: &str =
     "this card adds to a piece of work — choose that, this one merge, or deny";
+/// 켜기 전에 선, 표지 없는 머지 카드의 오래 가는 승인.
+pub const OLD_CARD: &str = "this card was raised before merges were judged by work — only this one merge or deny; ask again for a new card";
 pub const WORK_CLOSED: &str =
     "that work can no longer take a permission — it ended, was stopped, or changed hands";
 pub const NOT_REQUESTER: &str =
@@ -152,6 +154,10 @@ pub async fn offer(agent: &str, cause: Option<&str>) -> Offer {
         let Some(work) = super::wake_origin::handed_work(&mut conn, agent, cause).await else {
             return Ok(false);
         };
+        // 출처를 모르는 턴의 머지는 판정이 닫는다 — 더해도 열리지 않으니 권하지 않는다.
+        if !origin_recorded(&mut conn, agent, cause).await? {
+            return Ok(false);
+        }
         Ok::<_, sqlx::Error>(place(&mut conn, &work, agent).await?.is_ok())
     };
     match ok.await {
@@ -205,6 +211,7 @@ pub fn drop_standing(meta: &mut Map<String, Value>) {
 }
 
 /// 머지 카드의 승인이 이 카드의 선택지와 맞나 — 어긋나면 거절. 일 카드의 옛 승인과, 일 카드 아닌 카드의 [이 일의 스레드에 더하기]를 막는다.
+/// 표지 없는 카드는 켜기 전에 선 것이다: 켠 뒤에는 오래 가는 승인을 막고 [이번 한 번]만 받는다.
 pub async fn mismatch(
     conn: &mut PgConnection,
     locked: &LockedRequest,
@@ -226,7 +233,8 @@ pub async fn mismatch(
         (true, Decision::ApproveWork | Decision::ApproveOnce) => None,
         (true, _) => Some(refused(409, "bad_decision", ONLY_WORK)),
         (false, Decision::ApproveWork) => Some(refused(409, "bad_decision", NOT_WORK_CARD)),
-        (false, _) => None,
+        (false, Decision::ApproveOnce) => None,
+        (false, _) => Some(refused(409, "old_card", OLD_CARD)),
     })
 }
 
@@ -433,7 +441,7 @@ pub async fn write(
 
 /// 뿌리를 못 보거나, 요청·카드가 없거나, 꺼져 있을 때의 답 — 셋을 가르지 않는다.
 pub fn hidden() -> Value {
-    json!({ "visible": false, "canAdd": false, "why": null, "name": null, "messageId": null, "open": null })
+    json!({ "visible": false, "canAdd": false, "why": null, "name": null, "messageId": null, "open": null, "canRevoke": false })
 }
 
 /// 보는 사람 `viewer` 에게 이 카드가 말할 것. `session` 은 사람 세션인가 — 아니면 버튼이 없다.
@@ -509,10 +517,24 @@ pub async fn view(
         None => None,
     };
     Ok(json!({
-        "visible": true, "canAdd": why.is_none(), "why": why, "open": open,
+        "visible": true, "canAdd": why.is_none(), "why": why, "open": open, "canRevoke": false,
         "name": super::mcp::permission_request::chip_name(None, body.as_deref()),
         "messageId": body.is_some().then_some(source).flatten().unwrap_or(thread),
     }))
+}
+
+/// 카드를 볼 수 있는 주인에게는 이 카드로 더한 허락을 뺄 수 있다고 덧붙인다 — 뿌리를 못 보거나 머지 판정이 다시 꺼졌어도.
+/// 다른 칸은 그대로 둔다.
+pub async fn with_revoke(
+    mut v: Value,
+    agent: &str,
+    request: &str,
+    viewer: &str,
+) -> sqlx::Result<Value> {
+    if super::work_line_revoke::offered(agent, request, viewer).await? {
+        v["canRevoke"] = json!(true);
+    }
+    Ok(v)
 }
 
 /// `GET /agents/{id}/permission-requests/{request}/work`.
@@ -530,6 +552,10 @@ pub async fn view_route(
             Ok(mut c) => view(&mut c, &agent, &request, &me.id, session).await,
             Err(e) => Err(e),
         },
+    };
+    let v = match v {
+        Ok(v) if session => with_revoke(v, &agent, &request, &me.id).await,
+        v => v,
     };
     match v {
         Ok(v) => (

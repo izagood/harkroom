@@ -35,6 +35,9 @@ class CommandApproval {
   }
 }
 
+/// 머지 카드의 [이 일의 스레드에 더하기] — 카드를 세운 턴의 일이 시작된 스레드의 위임장에 줄을 더한다.
+const String permOptApproveWork = 'approve_work';
+
 class PermissionCardMandate {
   const PermissionCardMandate({required this.id, required this.name, this.ownerId, this.startedAt, this.ended = false});
   final String id;
@@ -140,6 +143,11 @@ class PermissionCardInfo {
     this.approval,
     this.hasAsker = false,
     this.askerId,
+    this.requestId,
+    this.work = false,
+    this.workClosed = false,
+    this.decidedBy,
+    this.lineRevoked = false,
   });
 
   final CommandApproval? approval;
@@ -188,6 +196,19 @@ class PermissionCardInfo {
   /// 서버가 적은 7일 기한(원본만) — 「{date}까지 허락함」에 쓴다(#1713 designer nit 1).
   final String? grantExpiresAt;
 
+  /// 요청 id(원본만) — 어느 일인지 묻는 데 쓴다.
+  final String? requestId;
+
+  /// 머지 판정이 일을 볼 때 선 카드인가(서버 표지 `permissionRequest.work`).
+  final bool work;
+
+  /// 그 표지가 「더할 수 있는 일이 없다」인가.
+  final bool workClosed;
+  final String? decidedBy;
+
+  /// 이 카드로 더한 줄을 주인이 뺐나.
+  final bool lineRevoked;
+
   bool get isMirror => mirrorRootId != null;
 
   /// 거울에서 읽은 원본으로 다시 그린다 — 답·닫힘은 거울의 ask 칸에서 읽으므로 상태는 싣지 않는다.
@@ -226,6 +247,11 @@ class PermissionCardInfo {
         approval: CommandApproval.read(pr),
         hasAsker: pr.containsKey('askerAccountId') && (pr['askerAccountId'] == null || pr['askerAccountId'] is String),
         askerId: pr['askerAccountId'] is String ? pr['askerAccountId'] as String : null,
+        requestId: pr['requestId'] is String ? pr['requestId'] as String : null,
+        work: pr['work'] is Map,
+        workClosed: pr['work'] is Map && (pr['work'] as Map)['closed'] == true,
+        decidedBy: pr['decidedBy'] is String ? pr['decidedBy'] as String : null,
+        lineRevoked: pr['lineRevokedAt'] is String,
       );
     }
     final mi = meta['permissionMirror'];
@@ -269,7 +295,7 @@ List<String> orderedPermissionWarnings(Object? raw) {
 
 /// `GET /agents/:id/decide-check` 응답(P1) — (에이전트, 채널)마다 같다. 보는 사람마다 다르므로 카드 meta 가 아니라 따로 받는다.
 class DecideCheck {
-  const DecideCheck({required this.viewerCanDecide, required this.asOwner, this.decideScope, this.ownerAccountId});
+  const DecideCheck({required this.viewerCanDecide, required this.asOwner, this.decideScope, this.ownerAccountId, this.mergeByWork = false});
 
   final bool viewerCanDecide;
   final bool asOwner;
@@ -278,10 +304,35 @@ class DecideCheck {
   final String? decideScope;
   final String? ownerAccountId;
 
+  /// 머지 판정이 일을 본다 — 표지 없는 옛 머지 카드의 오래 가는 허락은 서버가 거절한다.
+  final bool mergeByWork;
+
   static DecideCheck fromJson(Map<String, Object?> j) => DecideCheck(
         viewerCanDecide: j['viewerCanDecide'] == true,
         asOwner: j['asOwner'] == true,
         decideScope: j['decideScope'] is String ? j['decideScope'] as String : null,
         ownerAccountId: j['ownerAccountId'] is String ? j['ownerAccountId'] as String : null,
+        mergeByWork: j['mergeByWork'] == true,
+      );
+}
+
+/// `GET /agents/:id/permission-requests/:requestId/work` 응답 — 이 카드가 어느 일에 더하는지, 이 사람이 더할 수 있는지.
+/// [visible] 이 거짓이면 그 일의 자리를 볼 수 없는 사람이다(이름·링크·버튼 없음). [why] 는 더할 수 없는 까닭
+/// (`closed`·`not_requester`·`not_pending`·`cannot_decide`)이다. 판정은 누를 때 서버가 다시 한다.
+class CardWork {
+  const CardWork({required this.visible, required this.canAdd, this.why, this.name, this.messageId});
+
+  final bool visible;
+  final bool canAdd;
+  final String? why;
+  final String? name;
+  final String? messageId;
+
+  static CardWork fromJson(Map<String, Object?> j) => CardWork(
+        visible: j['visible'] == true,
+        canAdd: j['canAdd'] == true,
+        why: j['why'] is String ? j['why'] as String : null,
+        name: j['name'] is String ? j['name'] as String : null,
+        messageId: j['messageId'] is String ? j['messageId'] as String : null,
       );
 }
