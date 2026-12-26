@@ -62,7 +62,7 @@ describe('작업 폴더 정리 화면', () => {
     expect((await screen.findAllByTestId('cleanup-row')).map((r) => r.getAttribute('data-tone'))).toEqual(['warn']);
     expect(screen.getByTestId('cleanup-reason').textContent).toContain('지우지 못함');
     expect(screen.getByTestId('cleanup-reason').textContent).toContain('커밋하지 않은 변경이 폴더에 남아 있다');
-    expect(onWarnCount).toHaveBeenLastCalledWith(1);
+    await waitFor(() => expect(onWarnCount).toHaveBeenLastCalledWith(1));
     await openList('due');
     expect(screen.getAllByTestId('cleanup-row').map((r) => r.getAttribute('data-tone'))).toEqual(['deferred', 'listed']);
     expect(screen.getByTestId('cleanup-reason').textContent).toContain('미뤘다');

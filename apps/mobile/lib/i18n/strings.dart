@@ -141,6 +141,7 @@ abstract class Strings {
   String get threadStatusMyTurn;
   String get threadStatusStuck;
   String get threadStatusDone;
+  String get threadStatusStopped;
   String get threadStatusSomeone;
 
   /// 시트(내 스레드 답글): 채널에도 올린다.
@@ -1909,6 +1910,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'threadStatusMyTurn': s.threadStatusMyTurn,
       'threadStatusStuck': s.threadStatusStuck,
       'threadStatusDone': s.threadStatusDone,
+      'threadStatusStopped': s.threadStatusStopped,
       'threadStatusSomeone': s.threadStatusSomeone,
       'messagePostToChannel': s.messagePostToChannel,
       'messageRecallFromChannel': s.messageRecallFromChannel,

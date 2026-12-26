@@ -1586,6 +1586,8 @@ class StringsEn implements Strings {
   @override
   String get threadStatusDone => 'Done';
   @override
+  String get threadStatusStopped => 'Stopped';
+  @override
   String get threadStatusSomeone => 'An agent';
   @override
   String get messagePostToChannel => 'Post to channel';

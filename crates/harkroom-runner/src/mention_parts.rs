@@ -279,6 +279,8 @@ pub struct AfterCtx {
     pub reclaimed: bool,
     /// 하네스 기록 꼬리가 이 턴의 `end_turn` 이었다(정본 `end.finished`).
     pub finished: bool,
+    /// 사람이 이 멘션을 [중단] 했다([`LiveSlot::human_canceled`]) — 하네스가 0 으로 끝나도 「멈췄습니다」로 닫는다.
+    pub human_canceled: bool,
 }
 /// 비밀 마운트 닫개.
 pub type MountFn<'a> = Box<dyn FnMut(&str) -> Result<(), SecretMountError> + 'a>;
@@ -1951,6 +1953,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 had_pty,
                 reclaimed,
                 finished,
+                human_canceled: self.slot.human_canceled(),
             },
         );
         // 성공한 턴만(턴 뒤 IO 까지 끝난 때) — 알린 기억을 저장하고(깨움 세션은 저장하지 않는다) 실은 recall 을 센다(정본

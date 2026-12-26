@@ -417,6 +417,25 @@ class FailureCard extends StatelessWidget {
     final t = context.t;
     final theme = Theme.of(context);
 
+    // 사람이 멈춘 것은 고장이 아니다 — 회색 카드에 「멈춤」 한 줄. 까닭은 바로 위 본문이 말한다(데스크톱과 같다).
+    if (failure.stopped) {
+      return Card(
+        key: Key('failure-${message.id}'),
+        margin: EdgeInsets.zero,
+        color: theme.colorScheme.surfaceContainerHighest,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Icon(Icons.stop_circle_outlined, size: 16, color: theme.colorScheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Text(t.threadStatusStopped, style: theme.textTheme.labelMedium),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Card(
       key: Key('failure-${message.id}'),
       margin: EdgeInsets.zero,

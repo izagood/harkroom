@@ -339,3 +339,22 @@ fn declared_done_does_not_hide_an_off_anchor_answer() {
     .unwrap();
     assert_eq!(io.calls[2], "post c Some(\"root\") 다른 스레드에 답했다");
 }
+
+/// 사람이 멈춘 턴 — 하네스의 끝말을 읽지 않고 고정 문구 하나를 「멈춤」 코드로 남긴다.
+#[test]
+fn stopped_posts_the_canceled_notice_once() {
+    let mut io = Fake::default();
+    apply_after_turn(
+        &plan(SilentPath::Stopped),
+        &facts(NudgeCaller::Human),
+        &mut io,
+    )
+    .unwrap();
+    assert_eq!(
+        io.calls,
+        vec![format!(
+            "fail c Some(\"root\") retry=true mention=Some(\"men\") {}",
+            crate::fail_text::CANCELED_NOTICE
+        )]
+    );
+}

@@ -181,6 +181,7 @@ fn open_ctes(counts: bool) -> String {
   ), fails as (
     select r.* from r
      where $2::boolean and r.meta->>'kind' = 'failure'
+       and r.meta->'failure'->>'code' is distinct from 'canceled'
        and r.created_at > now() - interval '{blocked_age}'
        and not exists (
          select 1 from message x

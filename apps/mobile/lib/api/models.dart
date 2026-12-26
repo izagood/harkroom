@@ -186,6 +186,9 @@ class ThreadStatusMark {
   final String? accountId;
   final String? reason;
 
+  /// 사람이 멈춘 스레드 — `done` 에 사유 `stopped` 로 온다(shared `THREAD_STATUS_STOPPED`).
+  bool get stopped => status == 'done' && reason == 'stopped';
+
   /// 이 리액션 칸이 서버가 단 상태 칸인가 — 상태 이모지이고 주인 에이전트가 들어 있다.
   bool marks(ReactionRow r) =>
       accountId != null && r.emoji == emoji && r.accountIds.contains(accountId);

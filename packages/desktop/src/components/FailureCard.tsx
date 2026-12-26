@@ -1,5 +1,5 @@
 import { CARD_FRAME, CARD_KIND } from './ui/cardFrame';
-import { CrossGlyph } from './ui/glyphs';
+import { CrossGlyph, StopGlyph } from './ui/glyphs';
 import { isAccountRank, isPoolRank, readFailureMeta, type MessageRow } from '@harkroom/shared';
 import { accountChipOf } from '../lib/accountChip';
 import { useActiveStore } from '../state/communities';
@@ -72,6 +72,9 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
   const folderTrust = failure.code === 'folder_trust';
   /* **늦은 시작**: 물음이 보이지 않는 알림일 뿐이다 — 회색 조용한 카드, [터미널 보기] 하나(designer v1 안 A). */
   const slowStart = failure.code === 'slow_start';
+  /* **사람이 멈췄다**: 고장이 아니다 — 회색 조용한 카드에 「멈춤」과 [다시 부르기]만 둔다. 까닭은 바로 위 본문이 말한다. */
+  const stopped = failure.code === 'canceled';
+  const quietCard = slowStart || stopped;
   /*
     **풀렸다**(designer v1 안 2): 작성자 에이전트가 그 글에 ✅ 를 달았으면 관문 셋은 한 줄로 접고 버튼을 다 숨긴다.
     사람의 ✅ 는 풀림의 증거가 아니다 — 작성자만 본다.
@@ -109,7 +112,7 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
     **API 키로 도는 에이전트의 그 밖의 실패**(designer n17) — 키는 받았는데 그 턴이 API 오류 등으로 끝났다. 가장 흔한 원인이 API 주소라
     그 연결을 가리키는 한 줄과 [에이전트 설정 열기]를 붙인다. 이 맥 설정만 안다(터미널 꺼짐과 같은 한계) — 서버 표지는 바꾸지 않는다.
   */
-  const laneAgent = localLane !== null && !lane && !gate && !folderTrust && !slowStart;
+  const laneAgent = localLane !== null && !lane && !gate && !folderTrust && !quietCard;
   const scope = inThread ? `thread:${rootId}` : message.channelId;
 
   /* 폭 상한을 여기서 다시 두지 않는다 — 부모(`MessageItem` 의 본문 열)가 이미 상한을 쥐고
@@ -120,21 +123,23 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
       data-testid="failure-card"
       data-retryable={failure.retryable}
       data-gate={turnCard || undefined}
-      data-code={folderTrust || slowStart ? failure.code : undefined}
+      data-code={folderTrust || quietCard ? failure.code : undefined}
       className={`mt-1.5 rounded-card ${turnCard ? CARD_FRAME.question
-        : slowStart ? 'border border-border bg-surface-raised'
+        : quietCard ? 'border border-border bg-surface-raised'
         : CARD_FRAME.stuck}`}
     >
       <div className="flex items-baseline gap-2 px-3 pt-2">
-        <span className={`${CARD_KIND} ${turnCard ? 'text-state-turn' : slowStart ? 'text-state-running' : 'text-danger'}`}>
-          {!turnCard && !slowStart && <CrossGlyph size={14} />}
+        <span className={`${CARD_KIND} ${turnCard ? 'text-state-turn' : slowStart ? 'text-state-running' : stopped ? 'text-fg-muted' : 'text-danger'}`}>
+          {stopped && <StopGlyph size={14} />}
+          {!turnCard && !quietCard && <CrossGlyph size={14} />}
           {gate ? t('gate.card.title')
             : folderTrust ? t('gate.folderTrust.title')
             : slowStart ? t('slowStart.title')
+            : stopped ? t('speech.stopped.title')
             : lane ? t('agents.lane.failTitle', { handle: author?.handle ?? '' })
             : t('speech.failure.title')}
         </span>
-        {!turnCard && !slowStart && !lane && failure.what && <span className="text-meta text-fg-muted">{failure.what}</span>}
+        {!turnCard && !quietCard && !lane && failure.what && <span className="text-meta text-fg-muted">{failure.what}</span>}
       </div>
       {folderTrust ? (
         <p data-testid="gate-card-line" className="px-3 pt-1 text-body text-fg-muted">{t('gate.folderTrust.line')}</p>
@@ -150,7 +155,7 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
         <p data-testid="lane-failure-line" data-lane-code={failure.laneCode ?? 'unknown'} className="px-3 pt-1 text-body text-fg-muted">
           {laneCodeText(t, failure.laneCode)} · {t('agents.lane.failNoFallback')}
         </p>
-      ) : (
+      ) : !stopped && (
         /* 이유는 **사람이 읽는 말**이다 — 스택트레이스가 아니다. 자세한 것은 터미널이 답한다. */
         failure.reason && <p className="px-3 pt-1 text-body text-fg-muted">{failure.reason}</p>
       )}
@@ -164,7 +169,7 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
           ? (canOpenTerminal(author, me)
             ? <TerminalChip account={author} message={message} variant="primary" />
             : <span data-testid="folder-trust-owner-answers" className="text-meta text-fg-muted">{t('gate.folderTrust.ownerAnswers')}</span>)
-          : !lane && <TerminalChip account={author} message={message} variant={slowStart ? 'secondary' : 'chip'} />}
+          : !lane && !stopped && <TerminalChip account={author} message={message} variant={slowStart ? 'secondary' : 'chip'} />}
         {(lane || laneAgent) && !recallable && onOpenSettings && (
           <button
             type="button"

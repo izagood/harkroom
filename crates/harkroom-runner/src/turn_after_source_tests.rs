@@ -88,6 +88,36 @@ fn own_post_in_this_turn_is_not_silent() {
     assert_eq!(d.plan.post_count, 0);
 }
 
+/// 사람이 멈춘 턴은 하네스가 0 으로 끝나도 「멈췄습니다」다 — 침묵·혼자 꺼짐·하위 에이전트 거둠보다 먼저고, 이미 답했으면 그대로다.
+#[test]
+fn human_stop_without_answer_is_stopped() {
+    let mut c = cfg();
+    c.harness = AgentHarness::Codex;
+    c.target.watch = true;
+    let mut src = after_source(&c);
+    for base in [
+        actx("t", 5, None),
+        actx("t", 5, Some(2)),
+        tui_end(true, false, false, false),
+        tui_end(true, true, false, false),
+    ] {
+        let a = AfterCtx {
+            human_canceled: true,
+            ..base
+        };
+        let p = src(&a, &[]).plan;
+        assert_eq!(p.silent, SilentPath::Stopped);
+        assert!(!p.watch_missed && !p.check_report_promise);
+        assert_eq!(src(&a, &[post(6, "t")]).plan.silent, {
+            let b = AfterCtx {
+                human_canceled: false,
+                ..a.clone()
+            };
+            src(&b, &[post(6, "t")]).plan.silent
+        });
+    }
+}
+
 fn tui_end(had_pty: bool, reclaimed: bool, finished: bool, screen_ended: bool) -> AfterCtx {
     AfterCtx {
         had_pty,

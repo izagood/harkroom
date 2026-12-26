@@ -575,10 +575,12 @@ const RUST_FAILURE_CODES: &[&str] = &[
     "account_gate",
     "folder_trust",
     "slow_start",
+    "canceled",
 ];
 
 /// 사람이 그 터미널에서 한 번 답하면 풀리는 턴 시작 관문 — 차례 주인(`awaitingAccountId`)·🙋 를 받는다.
 /// `slow_start`(물음 없이 시작이 늦다)는 관문이 아니다 — 차례 주인 없이 ⏳ 로 센다(`loops::thread_status`).
+/// `canceled`(사람이 그 턴을 멈췄다)도 관문·막힘이 아니다 — 「멈춤」으로 센다.
 pub fn is_gate_code(c: &str) -> bool {
     matches!(c, "account_gate" | "folder_trust")
 }

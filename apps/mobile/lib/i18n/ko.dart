@@ -682,7 +682,7 @@ class StringsKo implements Strings {
   @override
   String get requestedMine => '내가 시킨 일';
   @override
-  String get requestedWorking => '작업 중';
+  String get requestedWorking => '일하는 중';
   @override
   String get requestedMixed => '다른 사람이 시킨 일과 함께 돌고 있어 지금은 따로 멈출 수 없다';
   @override
@@ -1585,6 +1585,8 @@ class StringsKo implements Strings {
   String get threadStatusStuck => '막힘';
   @override
   String get threadStatusDone => '완료';
+  @override
+  String get threadStatusStopped => '멈춤';
   @override
   String get threadStatusSomeone => '에이전트';
   @override

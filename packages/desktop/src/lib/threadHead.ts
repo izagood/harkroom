@@ -18,7 +18,7 @@ export function headChip(input: {
   noReplies: boolean;
 }): ChipState | null {
   const { progress: p, state, unsure, unfetched, planBlocked, noReplies } = input;
-  const done = noReplies ? null : 'done';
+  const done = noReplies ? null : p?.stopped ? 'stopped' : 'done';
   if (unfetched) return 'unknown';
   if (p) {
     if (p.myTurn > 0) return 'my-turn';
