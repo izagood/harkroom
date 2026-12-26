@@ -314,6 +314,29 @@ pub async fn judge(pool: &PgPool, f: &MergeFacts) -> sqlx::Result<(Option<Closed
     Ok((closed, seen))
 }
 
+/// 깨움의 출처들이 모두 적혀 있나 — 깨움이 없거나 `unrecorded` 가 섞였으면 아니다.
+fn recorded(origins: &Option<String>) -> bool {
+    origins.is_some() && !has(origins, "unrecorded")
+}
+
+/// 원인 글 `$2` 가 에이전트 `$1` 을 깨운 출처들. [`LEASE_SQL`] 의 둘째 칸과 같은 값이다.
+const ORIGINS_SQL: &str = "select string_agg(distinct w.origin, ',' order by w.origin) from wake w \
+      where w.account_id = $1::uuid and w.message_id = $2::uuid and w.state <> 'canceled'";
+
+/// `cause` 로 깬 `agent` 의 턴을 판정이 출처 때문에 닫지 않나([`Closed::Unrecorded`]) — 권한 카드가 같은 물음을 한다.
+pub async fn origin_recorded(
+    conn: &mut sqlx::PgConnection,
+    agent: &str,
+    cause: Option<&str>,
+) -> sqlx::Result<bool> {
+    let origins: Option<String> = sqlx::query_scalar(ORIGINS_SQL)
+        .bind(agent)
+        .bind(cause)
+        .fetch_one(conn)
+        .await?;
+    Ok(recorded(&origins))
+}
+
 fn has(origins: &Option<String>, one: &str) -> bool {
     origins
         .as_deref()
@@ -424,7 +447,7 @@ async fn decide(pool: &PgPool, f: &MergeFacts, seen: &mut Seen) -> sqlx::Result<
         return Ok(Some(Closed::NoWork));
     };
     seen.work = Some(work.clone());
-    if seen.origins.is_none() || has(&seen.origins, "unrecorded") {
+    if !recorded(&seen.origins) {
         return Ok(Some(Closed::Unrecorded));
     }
     let reached = {

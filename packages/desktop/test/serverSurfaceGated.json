@@ -7,6 +7,7 @@
   "DELETE /exec/credentials/:p": "0.5.143",
   "DELETE /invites/:p": "0.4.276",
   "DELETE /mandates/:p/lines/:p": "0.4.200",
+  "DELETE /permission-requests/:p/line": "0.5.642",
   "DELETE /threads/:p/continuation": "0.5.517",
   "DELETE /threads/:p/title": "0.5.459",
   "GET /accounts/agent-states": "0.5.595",
