@@ -1012,7 +1012,7 @@ pub async fn deny_write(
     sqlx::query(DENY_AUDIT)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     Ok(DenyOutcome::Denied {
