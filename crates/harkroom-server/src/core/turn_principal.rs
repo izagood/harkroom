@@ -4,7 +4,7 @@
 //! - 사람 말·결정 장부·요지판: 같은 사람의 것만 본문에, 나머지는 「참고」 구획에.
 //! - 인계 칸·최근 창: 「참고」로 싣고 쓴 턴의 시킨 사람을 같이 적는다.
 //! - 스레드 메모·작업 사실: 다른 사람 일의 것은 뺀다. 메모는 (에이전트, 스레드, 시킨 사람)마다 따로 둔다.
-//! - 쓰기: 소유자 아닌 사람이 시킨 턴은 소유자 쪽 메모·장부 줄·요지판 줄·인계 칸을 덮거나 뒤집지 못한다.
+//! - 쓰기: 다른 사람의 장부 줄·요지판 줄·인계 칸은 덮거나 뒤집지 못한다 — 소유자의 턴도 같다(한 스레드에 소유자가 다른 에이전트가 있을 수 있다).
 //! - 시킨 사람을 모르는 턴: 읽기는 예전 그대로, 쓰기는 소유자 쪽 것을 덮지 않고 따로 둔다.
 //!
 //! 시킨 사람은 서버가 원인 글에서 정한다([`side`]) — 부르는 쪽이 준 이름은 받지 않는다. 읽지 못하면 오류이고, 부르는 쪽은 닫는다.
@@ -12,6 +12,7 @@ use super::principal_read::{Asker, Unknown, asker};
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// 소유자 쪽 것을 덮으려 한 쓰기의 거절 코드.
 pub const CODE: &str = "other_asker";
@@ -60,7 +61,9 @@ impl Side {
     /// 근거의 주체가 `principal` 인 줄을 이 턴이 뒤집어도 되는가.
     pub fn may_replace(&self, principal: Option<&str>) -> bool {
         match self {
-            Side::Off | Side::Owner(_) => true,
+            Side::Off => true,
+            // 주체가 적히지 않은 옛 줄은 소유자의 턴이 고친다.
+            Side::Owner(_) => principal.is_none() || self.same(principal),
             Side::Others(_) => self.same(principal),
             Side::Unknown(owner) => {
                 principal.is_some() && owner.is_some() && principal != owner.as_deref()
@@ -89,11 +92,24 @@ impl Side {
     /// 인계 칸을 이 턴이 바꿔도 되는가. `mark` 는 그 칸을 쓴 턴의 표지(없으면 옛 글), `unmarked` 는 [`unmarked_open`].
     pub fn may_edit_handoff(&self, mark: Option<&str>, unmarked: bool) -> bool {
         match self {
-            Side::Off | Side::Owner(_) => true,
+            Side::Off => true,
+            // 표지가 없거나 「모름」이면 주인이 적히지 않은 글이다 — 소유자의 턴이 고친다.
+            Side::Owner(o) => mark.is_none_or(|m| m == UNKNOWN || m == o),
             Side::Others(_) => mark.is_some() && mark == self.label().as_deref(),
             Side::Unknown(_) => mark.map_or(unmarked, |m| m == UNKNOWN),
         }
     }
+}
+
+/// 이 에이전트의 소유자. 못 읽으면 오류다.
+pub async fn owner_of(pool: &PgPool, agent: &str) -> sqlx::Result<Option<String>> {
+    Ok(sqlx::query_scalar::<_, Option<String>>(
+        "select owner_account_id::text from agent_config where account_id = $1::uuid",
+    )
+    .bind(agent)
+    .fetch_optional(pool)
+    .await?
+    .flatten())
 }
 
 /// 이 턴의 쪽. 꺼졌으면 [`Side::Off`]. 임대가 아직 없으면 임대를 낼 때와 같은 문장으로 원인 글에서 정한다.
@@ -101,13 +117,7 @@ pub async fn side(pool: &PgPool, agent: &str, cause: Option<&str>) -> sqlx::Resu
     if !on(agent) {
         return Ok(Side::Off);
     }
-    let owner: Option<String> = sqlx::query_scalar::<_, Option<String>>(
-        "select owner_account_id::text from agent_config where account_id = $1::uuid",
-    )
-    .bind(agent)
-    .fetch_optional(pool)
-    .await?
-    .flatten();
+    let owner = owner_of(pool, agent).await?;
     let who = match (asker(pool, agent, cause).await?, cause) {
         (Asker::Unknown(Unknown::NoLease), Some(c)) => {
             match super::assign_principal::principal_of(pool, agent, c).await? {
@@ -129,15 +139,43 @@ pub async fn side(pool: &PgPool, agent: &str, cause: Option<&str>) -> sqlx::Resu
     })
 }
 
-/// 소유자 아닌 사람도 이 에이전트에게 일을 시킨 스레드인가. 꺼졌으면 묻지 않고 거짓이다.
+/// 이 스레드에서 에이전트에게 일을 시킨 사람 가운데 `$2` 의 소유자가 아닌 이가 있는가. 어느 에이전트에게 시켰는지는 가리지 않는다.
+/// 근거는 [`super::assign_principal::others_expr`] 와 같다: 임대의 시킨 사람 · 카드의 답한 이 · (시킨 사람을 모르는 턴이 있으면) 소유자 쪽이 아닌 글.
+/// 임대는 원인 글로 잇는다(`cause_message_id` 색인).
+fn shared_sql() -> &'static str {
+    static S: OnceLock<String> = OnceLock::new();
+    S.get_or_init(|| {
+        format!(
+            "with o as (select (select c.owner_account_id from agent_config c where c.account_id = $2::uuid) as id), \
+                  said as (select m.id, m.author_id, m.kind, m.created_at, m.meta from message m \
+                            where m.thread_root_id = $1::uuid or m.id = $1::uuid), \
+                  lease as (select l.agent_id, l.principal_account_id, l.created_at from said s \
+                              join secret_turn_lease l on l.cause_message_id = s.id) \
+             select exists (select 1 from lease l where l.principal_account_id is not null \
+                               and l.principal_account_id is distinct from o.id) \
+                 or exists (select 1 from said s join account a on a.id::text = s.meta->'ask'->>'answeredBy' and a.kind = 'human' \
+                             where a.id is distinct from o.id) \
+                 or ((exists (select 1 from lease l where l.principal_account_id is null) \
+                      or exists (select 1 from said s join account a on a.id = s.author_id and a.kind = 'agent' \
+                                  where s.kind = 'user' and s.created_at < coalesce( \
+                                        (select min(l.created_at) from lease l where l.agent_id = s.author_id), 'infinity'::timestamptz))) \
+                     and {}) \
+               from o",
+            super::assign_principal::others_said_expr("$2::uuid", "$1::uuid", "o.id")
+        )
+    })
+}
+
+/// 이 에이전트의 소유자 아닌 사람도 일을 시킨 스레드인가 — 다른 에이전트에게 시킨 일도 센다. 꺼졌으면 묻지 않고 거짓이다.
 pub async fn shared(pool: &PgPool, agent: &str, root: &str, side: &Side) -> sqlx::Result<bool> {
     if matches!(side, Side::Off) {
         return Ok(false);
     }
-    let roots = [root.to_owned()];
-    Ok(!super::owner_memory::called_by_others(pool, agent, &roots)
-        .await?
-        .is_empty())
+    sqlx::query_scalar(shared_sql())
+        .bind(root)
+        .bind(agent)
+        .fetch_one(pool)
+        .await
 }
 
 /// 표지 없는 옛 인계를 시킨 사람을 모르는 턴이 바꿔도 되는가 — 소유자만 일을 시킨 스레드에서만. 다른 턴은 이 값을 보지 않는다.
@@ -329,8 +367,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_owner_replaces_the_owners_lines() {
-        assert!(Side::Owner("a".into()).may_replace(Some("b")));
+    fn lines_are_replaced_by_their_own_side() {
+        let a = Side::Owner("a".into());
+        assert!(a.may_replace(Some("a")) && a.may_replace(None) && !a.may_replace(Some("b")));
         assert!(!others(&["b"]).may_replace(Some("a")) && others(&["b"]).may_replace(Some("b")));
         let u = Side::Unknown(Some("a".into()));
         assert!(!u.may_replace(Some("a")) && !u.may_replace(None) && u.may_replace(Some("b")));
@@ -345,7 +384,13 @@ mod tests {
         let u = Side::Unknown(None);
         assert!(u.may_edit_handoff(None, true) && !u.may_edit_handoff(None, false));
         assert!(u.may_edit_handoff(Some(UNKNOWN), false) && !u.may_edit_handoff(Some("a"), true));
-        assert!(Side::Owner("a".into()).may_edit_handoff(None, false));
+        let a = Side::Owner("a".into());
+        assert!(
+            [None, Some("a"), Some(UNKNOWN)]
+                .iter()
+                .all(|m| a.may_edit_handoff(*m, false))
+        );
+        assert!(!a.may_edit_handoff(Some("b"), true) && !a.may_edit_handoff(Some("a,b"), true));
     }
 
     #[test]
