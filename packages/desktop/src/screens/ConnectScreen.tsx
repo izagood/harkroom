@@ -116,6 +116,9 @@ export function ConnectScreen(props: ConnectScreenProps) {
    * 호스팅 서비스의 주소는 그 배포 하나의 사정이라 제품 코드가 알 이유가 없다.
    */
   const [gateUrl, setGateUrl] = useState('');
+  const gateRef = useRef<HTMLInputElement>(null);
+  /** 만들기를 눌렀을 때 서비스 주소가 못 쓰는 주소였나. 그 칸을 고치면 지운다. */
+  const [gateProblem, setGateProblem] = useState(false);
   const [wsName, setWsName] = useState('');
   const [inviteCode, setInviteCode] = useState('');
   const [email, setEmail] = useState('');
@@ -199,14 +202,18 @@ export function ConnectScreen(props: ConnectScreenProps) {
 
   /** 워크스페이스를 만들어 달라고 한다. 성공하면 **곧바로 보관**한다. */
   const createWorkspace = async () => {
-    setBusy(true);
     setError(null);
+    // 빈 칸이면 단추가 꺼져 있다 — 여기서 걸리는 것은 `https://` 를 뺀 주소다.
+    const badAddress = serverAddressReason(gateUrl) !== null;
+    setGateProblem(badAddress);
+    if (badAddress) { gateRef.current?.focus(); return; }
+    setBusy(true);
     try {
-      const res = await new GateClient(gateUrl).create({
+      const res = await new GateClient(gateUrl.trim()).create({
         name: wsName.trim(), inviteCode: inviteCode.trim(), email: email.trim(),
       });
       const p: PendingWorkspace = {
-        gateUrl: gateUrl.replace(/\/$/, ''), jobId: res.jobId,
+        gateUrl: gateUrl.trim().replace(/\/$/, ''), jobId: res.jobId,
         claimToken: res.claimToken, url: res.url, name: res.name,
       };
       // **응답을 화면에 그리기 전에 적는다.** 클레임 토큰은 이 응답에만 있고, 여기서
@@ -432,14 +439,19 @@ export function ConnectScreen(props: ConnectScreenProps) {
                 <label className="block text-meta font-medium">
                   {t('connect.field.gateUrl')}
                   <input
+                    ref={gateRef}
                     className={field}
-              readOnly={busy}
+                    readOnly={busy}
                     value={gateUrl}
-                    onChange={(e) => setGateUrl(e.target.value)}
+                    onChange={(e) => { setGateUrl(e.target.value); setGateProblem(false); }}
                     placeholder="https://gate.…"
-                    aria-describedby="gate-url-hint"
+                    aria-invalid={gateProblem}
+                    aria-describedby="gate-url-problem gate-url-hint"
                   />
                 </label>
+                <p id="gate-url-problem" role="alert" className={gateProblem ? 'mt-1 break-keep text-meta text-danger' : undefined}>
+                  {gateProblem && <><span aria-hidden="true">✗ </span>{t('connect.address.scheme')}</>}
+                </p>
                 <p id="gate-url-hint" className="mt-1 break-keep text-meta text-fg-subtle">
                   {looksLikeWorkspaceAddress(gateUrl, wsName)
                     ? t('connect.field.gateUrlLooksLikeCommunity')

@@ -295,7 +295,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
           title={others.length > 0 ? `${t(hereUnknown ? 'devices.registeredList' : seesAll ? 'devices.others' : 'devices.myOthers')} ${others.length}` : undefined}
           hint={`${t('devices.hint')} ${t(seesAll ? 'devices.hintAll' : 'devices.hintMine')}`}
         >
-          {hereUnknown && others.length > 0 && <p data-testid="devices-maybe-here" className="px-3.5 py-3 text-fg"><Mark kind="attention">{t('devices.maybeHere')}</Mark></p>}
+          {hereUnknown && others.length > 0 && <p data-testid="devices-maybe-here" className="px-3.5 py-3 text-fg">{t('devices.maybeHere')}</p>}
           {others.length === 0
             ? <p className="px-3.5 py-3 text-fg-muted" data-testid="devices-none">{t('devices.none')}</p>
             : others.map((op) => <DeviceRow key={op.id} {...rowProps(op)} onRemove={() => askRemove({ op })} />)}
