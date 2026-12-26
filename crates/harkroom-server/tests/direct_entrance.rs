@@ -210,6 +210,16 @@ async fn connect(ep: &Endpoint, s: &Server) -> Connection {
 }
 
 async fn request(c: &Connection, token: &str, method: &str, path: &str) -> (u16, String) {
+    try_request(c, token, method, path).await.unwrap()
+}
+
+/// 요청은 보냈으나 응답을 다 받기 전에 연결이 끊기면 `Err`.
+async fn try_request(
+    c: &Connection,
+    token: &str,
+    method: &str,
+    path: &str,
+) -> hyper::Result<(u16, String)> {
     let (send, recv) = c.open_bi().await.unwrap();
     let io = hyper_util::rt::TokioIo::new(tokio::io::join(recv, send));
     let (mut tx, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
@@ -224,11 +234,10 @@ async fn request(c: &Connection, token: &str, method: &str, path: &str) -> (u16,
         .unwrap();
     let r = tokio::time::timeout(Duration::from_secs(10), tx.send_request(req))
         .await
-        .unwrap()
-        .unwrap();
+        .unwrap()?;
     let status = r.status().as_u16();
-    let b = r.into_body().collect().await.unwrap().to_bytes();
-    (status, String::from_utf8_lossy(&b).into_owned())
+    let b = r.into_body().collect().await?.to_bytes();
+    Ok((status, String::from_utf8_lossy(&b).into_owned()))
 }
 
 async fn closed_with(c: &Connection, code: u32) {
@@ -290,8 +299,10 @@ async fn registered_device_reaches_the_same_router_and_revoke_cuts_every_server(
     }
 
     // 한쪽 서버에, 직접 연결로 폐기를 보낸다 — 두 서버의 연결이 모두 끊긴다.
-    let (s, _) = request(&ca, "de-boss", "DELETE", "/operators/self/device-key").await;
-    assert_eq!(s, 204);
+    // 폐기는 응답을 기다려 주지 않고 끊는다 — 끊기가 응답보다 먼저 닿을 수 있다. 폐기가 됐는지는 아래의 닫기 코드와 감사가 본다.
+    if let Ok((s, _)) = try_request(&ca, "de-boss", "DELETE", "/operators/self/device-key").await {
+        assert_eq!(s, 204);
+    }
     closed_with(&ca, CLOSE_REVOKED).await;
     closed_with(&cb, CLOSE_REVOKED).await;
 
