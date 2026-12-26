@@ -184,6 +184,10 @@ impl PrWatchPoller {
             return;
         };
         let mut body = json!({"state": picked["state"], "headRefOid": picked["headRefOid"], "checks": picked["checks"]});
+        // 머지 상태 — 필수 체크가 다 통과한 때·충돌이 난 때를 서버가 이것으로 안다. 모르는 값은 서버가 버린다.
+        if let Some(m) = picked["mergeStateStatus"].as_str() {
+            body["mergeState"] = json!(m);
+        }
         // 큐 칸 — 큐 정보를 읽었을 때만 싣는다(열린 PR 에서만 읽힌다. 못 읽으면 칸이 없고 서버는 큐 판정을 하지 않는다).
         // 큐를 쓰는 브랜치인데 큐 밖이면 마지막으로 빠진 까닭도 읽어 싣는다 — 빠졌다고 판정하고 줄을 세우는 것은 서버다.
         if let Some(q) = &queue {
@@ -451,7 +455,7 @@ mod tests {
         let body: Value = serde_json::from_str(post.3.as_deref().unwrap()).unwrap();
         assert_eq!(
             body,
-            json!({"state": "OPEN", "headRefOid": SHA, "checks": [{"name": "test", "conclusion": "SUCCESS"}]})
+            json!({"state": "OPEN", "headRefOid": SHA, "mergeState": "CLEAN", "checks": [{"name": "test", "conclusion": "SUCCESS"}]})
         );
         // pr.status 와 같은 gh 길 — 서버가 준 저장소로 `gh pr view`.
         assert!(
@@ -485,6 +489,7 @@ mod tests {
         t.poller.tick();
         let body = posted(&t);
         assert_eq!(body["inQueue"], true);
+        assert_eq!(body["mergeState"], "CLEAN");
         assert!(body.get("queueRemovedReason").is_none());
         assert_eq!(graphql_calls(&t, "REMOVED_FROM_MERGE_QUEUE_EVENT"), 0);
     }
