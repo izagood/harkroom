@@ -433,6 +433,20 @@ describe('W4 mandate line card', () => {
       expect(screen.getByTestId('mandate-ended').textContent).toContain('줄을 뺐다 · 7일 허락은 남음');
     });
 
+    it('merge line added to a mandate: the date is the line\'s own, so nothing claims a grant stays. An old plain approve still leaves one', () => {
+      const future = new Date(Date.now() + 3 * 86_400_000).toISOString();
+      for (const answeredWith of ['approve_mandate', 'approve_new_mandate']) {
+        render(<AskCard message={card({ pr: { status: 'granted', lineId: 'ln1', kind: 'merge', grantExpiresAt: future }, ask: { answeredWith, answeredBy: ME } })} />);
+        fireEvent.click(screen.getByTestId('mandate-line-revoke'));
+        expect(screen.queryByTestId('mandate-revoke-grant-live')).toBeNull();
+        expect(screen.getByRole('dialog').textContent).toContain('에이전트가 다시 묻는다');
+        cleanup();
+      }
+      render(<AskCard message={card({ pr: { status: 'granted', lineId: 'ln1', kind: 'merge', grantExpiresAt: future }, ask: { answeredWith: 'approve', answeredBy: ME } })} />);
+      fireEvent.click(screen.getByTestId('mandate-line-revoke'));
+      expect(screen.getByTestId('mandate-revoke-grant-live')).toBeTruthy();
+    });
+
     it('expired grant or command card: dialog keeps the ask-again sentence, state is plain 「줄을 뺐다」', () => {
       const past = new Date(Date.now() - 60_000).toISOString();
       render(<AskCard message={added({ grantExpiresAt: past })} onOpenSettings={vi.fn()} />);
@@ -774,7 +788,17 @@ describe('일에 더하는 카드', () => {
     expect(document.body.textContent).toContain('다른 허락이 있으면 머지는 계속될 수 있다');
     fireEvent.click(screen.getAllByRole('button', { name: '허락 빼기' }).at(-1)!);
     await waitFor(() => expect(revokeWorkLine).toHaveBeenCalledWith('r1'));
-    expect((await screen.findByTestId('mandate-ended')).textContent).toContain('이 카드로 더한 허락을 뺐다');
+    const revokedLook = async () => {
+      await waitFor(() => expect(screen.getByTestId('ask-card').textContent).toMatch(/^이 카드로 더한 허락을 뺐다 · .*10.*18.*\d/));
+      expect(screen.getByTestId('ask-card').textContent).not.toContain('이 일의 스레드에 더함');
+      for (const id of ['card-work', 'mandate-line-limits', 'mandate-ended', 'mandate-line-revoke']) expect(screen.queryByTestId(id)).toBeNull();
+      expect(screen.getByTestId('mandate-line-scope')).toBeTruthy();
+    };
+    await revokedLook();
+    cleanup();
+    // 다시 연 카드도 같다.
+    await show(work({ canAdd: false, why: 'not_pending' }), { ...added, pr: { ...added.pr, lineRevokedAt: '2026-10-18T06:00:00Z' } });
+    await revokedLook();
     cleanup();
     // 서버가 말하지 않으면 주인에게도 버튼이 없다.
     await show(work({ canAdd: false, why: 'not_pending' }), added);

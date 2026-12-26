@@ -1,7 +1,9 @@
 //! 키 하루 상한(`core::key_budget`, KB3·KB4)을 실제 Postgres 로 본다 — 그 키의 오늘 토큰 줄만, 임대마다 한 줄만 가중해서 더하는지와
 //! 사람이 직접 부른 턴 판정(사람 계정의 사용자 글 · 자동화 아님 · 그 글의 첫 임대).
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
-use harkroom_server::core::key_budget::{Gate, HUMAN_CAUSE_SQL, Turn, USAGE_SQL, observe, verdict};
+use harkroom_server::core::key_budget::{
+    self, Gate, HUMAN_CAUSE_SQL, Turn, USAGE_SQL, observe, verdict,
+};
 use harkroom_server::core::measure::{Event, KIND_QUEUE_WAIT, KIND_TURN_TOKENS, record_with};
 use serde_json::json;
 use sqlx::PgPool;
@@ -110,6 +112,7 @@ async fn usage_sums_todays_weighted_tokens_of_one_key() {
         channel_id: "6b330000-0000-4000-8000-0000000000c1",
         thread_root_id: "6b330000-0000-4000-8000-0000000000d1",
         credential_id: KEY,
+        others: false,
     };
     let e = observe(&pool, turn, 361, false).await.unwrap();
     let d = e.detail.unwrap();
@@ -256,4 +259,28 @@ async fn human_cause_is_a_persons_own_message_and_its_first_lease() {
         .await
         .unwrap();
     assert_eq!(human_caused(l, agent.clone()).await, Some(false));
+}
+
+/// 오늘 쓴 양을 읽지 못할 때 — 소유자 턴은 통과하고, 소유자가 시키지 않은 턴은 상한 답이 아니라 오류다. DB 없이 돈다.
+#[tokio::test]
+async fn an_unreadable_budget_passes_only_the_owners_turn() {
+    // SAFETY: 이 파일의 다른 시험은 상한 env 를 읽지 않는다.
+    unsafe { std::env::set_var(key_budget::CAP_ENV, "1000") };
+    let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
+    pool.close().await;
+    key_budget::enable(pool, key_budget::Mode::On);
+    let turn = Turn {
+        lease_id: "6b330000-0000-4000-8000-0000000000e2",
+        agent_id: AGENT,
+        channel_id: "6b330000-0000-4000-8000-0000000000c1",
+        thread_root_id: "6b330000-0000-4000-8000-0000000000d1",
+        credential_id: KEY,
+        others: false,
+    };
+    assert_eq!(key_budget::gate(turn).await.unwrap(), Gate::Pass);
+    let others = Turn {
+        others: true,
+        ..turn
+    };
+    assert!(key_budget::gate(others).await.is_err());
 }

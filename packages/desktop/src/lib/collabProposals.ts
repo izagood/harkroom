@@ -1,75 +1,102 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import type { CollabFileChange, CollabOp, CollabProposal, CollabProposalsView, CollabRepoView } from '@harkroom/shared';
-import { getController } from '../state/controller';
+import { useCommunityRegistry } from '../state/communities';
+import type { Controller } from '../state/controller';
+import { ApiError } from './api';
 import { errorTextNow } from './errorText';
+import { sessionNumber } from './sessionEnd';
+import { clean } from './systemText';
 
 /**
  * 「변경 제안」 화면이 볼 것을 서버에 물어 오는 자리(`GET /collab/proposals`, `docs/hub-seat.md` 0단계).
  *
- * ## 상태가 셋인 이유 — `agentTurns.ts` 와 같은 규율
+ * `known` 은 물어서 받은 답이고 `unknown` 은 **물었지만 답을 못 받은** 것이다. 둘을 같은 모양으로 그리면
+ * 「제안 없음」이 서고, 사람은 아무도 일하지 않는 줄 안다. `checking` 은 첫 답 전이다.
  *
- * `known` 은 물어서 받은 답이고 `unknown` 은 **물었지만 답을 못 받은** 것이다. 둘을 같은
- * 모양으로 그리면 "제안 없음" 이 서고, 사람은 아무도 일하지 않는 줄 안다 — 그 칸이 하필
- * "내가 무엇을 막고 있나" 에 답하는 자리라 더 나쁘다. `checking` 은 첫 답 전이다.
+ * 폴러는 **세션(커뮤니티의 로그인 하나)마다 하나**다. 답은 물은 세션의 화면에만 선다 — 커뮤니티나 계정을
+ * 바꾸면 앞 목록 대신 `checking` 이 서고 바로 다시 묻는다. 보는 화면이 없어지면 답을 버리고, 늦게 온 답도 버린다.
  *
- * ## 폴러를 모듈에 두는 이유
- *
- * 이 훅을 부르는 곳이 둘이 되면(칸의 요약과 본문) 각자 타이머를 갖는 구조는 같은 요청을 두 번
- * 내고 두 화면이 서로 다른 순간을 보인다. `agentTurns.ts` 가 같은 이유로 이미 이 모양이다.
- *
- * 주기는 그보다 길다(20초). 저 목록은 "지금 도는 턴" 이라 26초짜리도 놓치면 안 되지만,
- * 제안은 사람이 승인하기 전까지 **머무는 것**이라 몇 초의 지연이 거짓을 만들지 않는다.
- * 이 요청은 저장소마다 avcs 를 한 번씩 두드리므로 주기를 짧게 잡는 값이 그쪽에서 든다.
+ * 주기가 긴(20초) 까닭: 제안은 사람이 승인할 때까지 머무는 것이고, 이 요청은 저장소마다 avcs 를 한 번씩 두드린다.
  */
 export type CollabSnapshot =
-  /** 첫 답이 아직 안 왔다. 빈 목록과 **다르다.** */
   | { kind: 'checking' }
-  | { kind: 'known'; view: CollabProposalsView; /** 이 답을 받은 때(이 기기 시계). */ checkedAt: string }
+  | {
+    kind: 'known'; view: CollabProposalsView;
+    /** 이 답을 받은 때(이 기기 시계). */
+    checkedAt: string;
+    /** 그 뒤에 다시 물었다가 실패했다 — `view` 는 앞서 받은 것이다. */
+    failed?: string;
+  }
   /** 물었지만 답을 못 받았다. 사유는 서버·전송이 쓴 문구를 그대로 옮긴다. */
   | { kind: 'unknown'; reason: string };
 
 export const COLLAB_POLL_MS = 20_000;
 
-const listeners = new Set<(snapshot: CollabSnapshot) => void>();
-let shared: CollabSnapshot = { kind: 'checking' };
-let timer: ReturnType<typeof setInterval> | null = null;
+const CHECKING: CollabSnapshot = { kind: 'checking' };
+interface Poll { snapshot: CollabSnapshot; listeners: Set<() => void>; timer: ReturnType<typeof setInterval>; asked: number; shown: number }
+/** 열쇠는 세션 번호다 — 로그인마다 컨트롤러가 새로 서므로 커뮤니티와 계정을 함께 가른다. */
+const polls = new Map<number, Poll>();
 
-async function askOnce(): Promise<void> {
+async function askNow(controller: Controller): Promise<void> {
+  const key = sessionNumber(controller);
+  const poll = polls.get(key);
+  if (!poll) return;
+  const turn = ++poll.asked;
+  let next: CollabSnapshot;
   try {
-    // 컨트롤러에서 그때그때 꺼낸다 — 훅 바깥에 잡아 두면 로그아웃·커뮤니티 전환으로
-    // 클라이언트가 갈릴 때 옛 토큰으로 계속 묻는다(`agentTurns.ts` 와 같은 이유).
-    shared = { kind: 'known', view: await getController().api.collabProposals(), checkedAt: new Date().toISOString() };
+    next = { kind: 'known', view: cleanDeep(await controller.api.collabProposals()), checkedAt: new Date().toISOString() };
   } catch (err) {
-    // 사유를 지어내지 않는다. 화면이 원인을 만들면 사람은 서버 로그를 볼 이유를 잃는다.
-    shared = { kind: 'unknown', reason: errorTextNow(err) };
+    const reason = errorTextNow(err);
+    // 볼 권한이 없다는 답이면 앞서 받은 것도 내린다. 그 밖의 실패는 읽던 것을 지우지 않는다.
+    const refused = err instanceof ApiError && (err.status === 401 || err.status === 403);
+    next = poll.snapshot.kind === 'known' && !refused ? { ...poll.snapshot, failed: reason } : { kind: 'unknown', reason };
   }
-  for (const listener of listeners) listener(shared);
+  // 그사이 화면이 닫혔거나, 뒤에 물은 답이 먼저 섰으면 버린다.
+  if (polls.get(key) !== poll || turn < poll.shown) return;
+  poll.shown = turn;
+  poll.snapshot = next;
+  for (const listener of poll.listeners) listener();
 }
 
-/** [다시 시도] — 다음 주기를 기다리지 않고 지금 묻는다. */
-export const refreshCollabProposals = askOnce;
+function watch(controller: Controller, listener: () => void): () => void {
+  const key = sessionNumber(controller);
+  let poll = polls.get(key);
+  if (!poll) {
+    poll = { snapshot: CHECKING, listeners: new Set(), timer: setInterval(() => { void askNow(controller); }, COLLAB_POLL_MS), asked: 0, shown: 0 };
+    polls.set(key, poll);
+    void askNow(controller);
+  }
+  const mine = poll;
+  mine.listeners.add(listener);
+  return () => {
+    mine.listeners.delete(listener);
+    if (mine.listeners.size) return;
+    clearInterval(mine.timer);
+    polls.delete(key);
+  };
+}
 
-export function useCollabProposals(enabled: boolean): CollabSnapshot {
-  const [snapshot, setSnapshot] = useState<CollabSnapshot>(shared);
-  useEffect(() => {
-    if (!enabled) return;
-    listeners.add(setSnapshot);
-    setSnapshot(shared);
-    if (!timer) {
-      void askOnce();
-      timer = setInterval(() => { void askOnce(); }, COLLAB_POLL_MS);
-    }
-    return () => {
-      listeners.delete(setSnapshot);
-      if (listeners.size || !timer) return;
-      clearInterval(timer);
-      timer = null;
-      // 마지막 구독자가 떠나면 답을 버린다 — 다시 열었을 때 몇 분 전 목록이 먼저 서면
-      // 그것은 "지금 무엇이 막혀 있나" 라는 이 칸의 물음에 거짓으로 답한다.
-      shared = { kind: 'checking' };
-    };
-  }, [enabled]);
-  return enabled ? snapshot : { kind: 'checking' };
+/** 지금 보는 커뮤니티의 세션. 아직 안 붙었으면 `null`. */
+export const useCollabSession = (): Controller | null =>
+  useCommunityRegistry((s) => s.entries.find((e) => e.id === s.activeId)?.controller ?? null);
+
+/** `refresh` 는 [다시 시도] — 다음 주기를 기다리지 않고 지금 묻는다. */
+export function useCollabProposals(session: Controller | null): { snapshot: CollabSnapshot; refresh: () => Promise<void> } {
+  const subscribe = useCallback((fn: () => void) => (session ? watch(session, fn) : () => {}), [session]);
+  const snapshot = useSyncExternalStore(subscribe, () => (session && polls.get(sessionNumber(session))?.snapshot) || CHECKING);
+  const refresh = useCallback(async () => { if (session) await askNow(session); }, [session]);
+  return { snapshot, refresh };
+}
+
+/**
+ * 답의 모든 글에서 제어 문자와 방향 바꿈 문자를 지운다. 제목·경로·까닭은 저장소 밖의 누구나 적을 수 있어서, 두면
+ * 파일 이름을 다른 이름처럼 보이게 할 수 있다. 자리마다 거르면 새 칸에서 빠뜨리므로 받을 때 한 번에 한다. 줄바꿈은 남긴다.
+ */
+export function cleanDeep<T>(value: T): T {
+  if (typeof value === 'string') return value.split(/\r?\n/).map(clean).join('\n') as T;
+  if (Array.isArray(value)) return value.map(cleanDeep) as T;
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cleanDeep(v)])) as T;
+  return value;
 }
 
 /**

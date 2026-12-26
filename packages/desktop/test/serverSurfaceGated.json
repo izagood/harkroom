@@ -76,6 +76,7 @@
   "PUT /exec/keys/:p/agents/:p": "0.5.616",
   "PUT /exec/keys/:p/value": "0.5.616",
   "PUT /settings/memory-cleanup": "0.5.87",
+  "PUT /inbox/today/seen": "0.5.631",
   "PUT /shared-instructions": "0.5.590",
   "PUT /shared-instructions/receivers": "0.5.597",
   "PUT /threads/:p/title": "0.5.459"

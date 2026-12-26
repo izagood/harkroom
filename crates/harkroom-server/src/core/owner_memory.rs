@@ -47,14 +47,27 @@ async fn closed_for(pool: &PgPool, agent: &str, cause: &str) -> sqlx::Result<boo
         return Ok(true);
     }
     if leases.is_empty() {
-        let mut read =
-            super::assign_principal::principals(pool, agent, &[cause.to_owned()]).await?;
-        if let Some(p) = read.remove(&cause.to_ascii_lowercase()).flatten() {
+        if let Some(p) = cause_principal(pool, agent, cause).await? {
             return Ok(owner(pool, agent).await.as_deref() != Some(p.as_str()));
         }
     } else if !leases.contains(&None) {
         return Ok(false);
     }
+    cause_doubtful(pool, agent, cause).await
+}
+
+/// 임대가 없는 원인 글의 시킨 사람 — 발급과 같은 계산이다. `None` 은 「모름」. 읽기 범위([`super::principal_read`])도 같이 쓴다.
+pub async fn cause_principal(
+    pool: &PgPool,
+    agent: &str,
+    cause: &str,
+) -> sqlx::Result<Option<String>> {
+    let mut read = super::assign_principal::principals(pool, agent, &[cause.to_owned()]).await?;
+    Ok(read.remove(&cause.to_ascii_lowercase()).flatten())
+}
+
+/// 원인 글이 선 스레드가 [`doubtful`] 인가. 읽기 범위([`super::principal_read`])도 같이 쓴다.
+pub async fn cause_doubtful(pool: &PgPool, agent: &str, cause: &str) -> sqlx::Result<bool> {
     let root: String = sqlx::query_scalar(ROOT_SQL)
         .bind(cause)
         .fetch_one(pool)
