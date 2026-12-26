@@ -1275,7 +1275,7 @@ pub async fn open(
         return Ok(Err(Refusal::TooManyTrials));
     }
     // 결과 알림은 이 턴이 끝난 뒤에 선다 — 연 턴의 일을 지금 적어 둔다.
-    let work = super::wake_origin::turn_work(&mut tx, opener, cause).await;
+    let work = super::wake_origin::handed_work(&mut tx, opener, cause).await;
     let row: (String, String) = match sqlx::query_as(INSERT_TRIAL_SQL)
         .bind(sw.key)
         .bind(target)

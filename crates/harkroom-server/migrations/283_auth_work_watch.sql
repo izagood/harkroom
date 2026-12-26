@@ -11,6 +11,7 @@
 --   다 빠졌다고 볼 수 없다: 이 값을 읽는 판정은 이 판이 모두 뜨기 전에 만든 감시(`pr_watch.created_at`)가 더는 열려 있지 않을 때 켠다.
 -- 잠금: 새 표 하나, `switch_trial`(작은 표)에 기본값 없는 칸 하나.
 -- GRANT(쓰기 역할): `select, insert, update (auth_work_id, armed_at) on pr_watch_work`. 없으면 감시로 깬 턴의 일만 비운다.
+--   `update (auth_work_id) on agent_wake`: 한도 대기에 다른 일이 기댈 때 예약의 일을 비운다. 없으면 기대지 않고 따로 건다.
 --   `switch_trial` 의 insert 는 표 단위라 새 칸도 덮는다.
 -- 되돌리기: drop table pr_watch_work; alter table switch_trial drop column auth_work_id;
 create table pr_watch_work (

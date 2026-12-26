@@ -3,14 +3,14 @@
 //! - 깨움 행을 쓰는 함수([`super::wake_write`])는 [`Stamp`] 를 꼭 받는다: 어느 길로 깨웠나([`WakeOrigin`])와, 그 깨움이 잇는 일.
 //! - 일은 **정확히 아는 때만** 적는다. 모르면 비우고(「모름」) 깨움은 그대로 넣는다. 있던 `wake.work_id`·`work.parent_id` 는 근삿값이
 //!   섞여 있어 여기서 읽지 않는다.
-//! - 이 판이 잇는 길: 깨움 → 임대([`lease_work`]) → 그 턴이 부른 에이전트의 깨움·그 턴이 건 예약([`turn_work`]) → 예약이 울린
+//! - 이 판이 잇는 길: 깨움 → 임대([`lease_work`]) → 그 턴이 부른 에이전트의 깨움·그 턴이 건 예약([`handed_work`]) → 예약이 울린
 //!   깨움([`reservation`]). 하나로 정해지지 않으면 비운다.
 //! - **첫 값은 사람 글에서만 나온다**([`open_roots`]): 사람이 세션으로 쓴 글이 에이전트를 깨우면, 깨움마다 새 뿌리 일(`auth_work`)을 세운다.
 //!   글쓴이가 곧 시킨 사람이다. 앞 일에 붙이지 않으므로 다른 사람의 글은 인용·링크가 있어도, 작업 판의 쪼개기 스위치가 꺼져 있어도
 //!   앞 사람의 일이 되지 않는다. 고친 글(`message_edit`)·서버가 쓴 글·예약 글·자동화 글은 뿌리를 세우지 않는다(일은 빈다).
 //! - 카드 답([`card_answer`]): 답한 사람이 그 카드를 세운 턴의 뿌리를 시킨 사람일 때만 그 일을 잇는다. 아니면 비우고, 그 턴의 임대가
 //!   비므로 거기서 나간 부름·예약도 빈다. 답 없이 닫힌 카드와 계획 단계 담당 깨움은 잇지 않는다.
-//! - 에이전트가 쓴 글과 카드는 그 턴의 에이전트가 그 일의 담당일 때만 일을 넘긴다([`handed_work`]).
+//! - 에이전트가 쓴 글·카드·예약·감시·한도 대기·목적 다시 알림·스위치 시험은 그 턴의 에이전트가 그 일의 담당일 때만 일을 넘긴다([`handed_work`]).
 //! - 위임([`delegated`], 282): 위임을 건 턴의 일 아래에 담당마다 새 하위 일을 세운다. 채널이 달라도 같다. 턴의 일을 모르면 세우지 않는다.
 //!   그 일의 담당이 넘긴 에이전트가 아니어도(글로 불려 남의 일을 이은 턴) 세우지 않는다 — 세우면 사이에 낀 에이전트가 사슬에서 빠진다.
 //! - 위임의 결말([`delegation_done`])·소식([`delegation_news`])·재촉([`delegation_notice`])으로 깬 위임자는 **위임할 때 적어 둔 자기 일**로
@@ -18,7 +18,8 @@
 //! - PR 감시([`arm_watch`]·[`watch_stamps`], 283): 감시를 건 턴의 일을 **갈래**([`lane`] — 시킨 사람과 사슬의 소유자들)마다 적고, 소식이 오면
 //!   갈래마다 깨움 하나를 세운다. 일을 모르는 턴이 건 몫은 따로 빈 깨움이다. 큐 감시로 같이 깨는 위임자는 그 일을 낳은 위임의 자기 일로
 //!   돌아간다([`watch_lead`]).
-//! - 한도 대기([`stopped_work`]): 멈춘 턴의 일을 예약에 적는다. 대기 줄은 스레드마다 갈래 하나에 하나다([`waits_alike`]).
+//! - 한도 대기([`stopped_work`]): 멈춘 턴의 일을 예약에 적는다. 대기 줄은 스레드마다 갈래 하나에 하나이고, 다른 일이
+//!   기대면 그 예약의 일을 비운다([`lean_on_wait`]).
 //! - 목적 다시 알림([`recalled`]): 방금 끝난 턴의 일이 알리는 목적과 같은 갈래일 때만. 턴 없이 훑어서 부르는 알림은 비운다.
 //! - 계획 자동 진행([`plan_auto`]): 켠 글이 관리 에이전트에게 세운 뿌리 일. 지금 켜져 있을 때만이다.
 //! - 스위치 시험: 시험을 연 턴의 일을 시험 행에 적어 두고 결과 알림이 잇는다. 자동화는 사람의 일에 잇지 않는다(늘 빈다).
@@ -437,7 +438,8 @@ pub const WATCH_LEAD_SQL: &str = "select k.parent_id::text from auth_work k \
       where k.id = $1::uuid and k.assignee_account_id = $2::uuid and (i.outcome is null or i.outcome = 'reported')";
 
 /// 사용 한도로 멈춘 턴(에이전트 `$1`, 원인 글 `$2`, 스레드 `$3`)의 일. 러너는 턴이 끝난 뒤에 실패를 알리기도 해서 끝난 지 10분까지 본다.
-/// 그 에이전트의 살아 있는 임대가 모두 같은 일일 때만 — 원인 글을 잘못 대도 다른 일의 값은 나오지 않는다.
+/// 그 에이전트의 살아 있는 임대가 있으면 모두 같은 일일 때만이다. 살아 있는 임대가 없으면 이 견줌은 거르지 않는다 — 원인 글은
+/// 오퍼레이터를 거친 값만 넘겨야 한다.
 pub const STOPPED_WORK_SQL: &str = "select x.work::text \
        from (select l.auth_work_id as work, l.ended_at, l.expires_at from secret_turn_lease l \
               where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and l.thread_root_id = $3::uuid \
@@ -451,6 +453,11 @@ pub const STOPPED_WORK_SQL: &str = "select x.work::text \
 pub const WAITING_WORKS_SQL: &str = "select k.auth_work_id::text from agent_wake k join message m on m.id = k.message_id \
       where k.account_id = $1::uuid and k.fired_at is null and k.canceled_at is null \
         and coalesce(m.thread_root_id, m.id) = $2::uuid and m.meta->'wake' ? 'quotaWait'";
+
+/// 에이전트 `$1` 이 스레드 `$2` 에 걸어 둔 한도 대기 예약 가운데 일이 `$3` 인 것의 일을 비운다 — 예약은 그대로 울린다.
+pub const CLEAR_WAIT_SQL: &str = "update agent_wake k set auth_work_id = null from message m \
+      where m.id = k.message_id and k.account_id = $1::uuid and k.fired_at is null and k.canceled_at is null \
+        and coalesce(m.thread_root_id, m.id) = $2::uuid and m.meta->'wake' ? 'quotaWait' and k.auth_work_id = $3::uuid";
 
 /// 에이전트 `$1` 의 목적이 가리키는 일 — 넘겨받은 일이면 그 위임 `$3` 의 하위 일, 아니면 목적 글 `$2` 가 세운 뿌리(빈 글자 = 없음).
 pub const GOAL_WORK_SQL: &str = "select k.id::text from auth_work k \
@@ -517,15 +524,20 @@ pub async fn turn_work(
     read(conn, "turn", TURN_WORK_SQL, &[agent, cause]).await
 }
 
-/// 지금 도는 턴이 다음 깨움·카드에 넘길 수 있는 일 — 그 턴의 일이되 `agent` 가 그 일의 담당일 때만이다([`OWN_WORK_SQL`]).
+/// `agent` 가 담당인 일만 남긴다([`OWN_WORK_SQL`]).
+async fn own(conn: &mut PgConnection, agent: &str, work: Option<String>) -> Option<String> {
+    read(conn, "own", OWN_WORK_SQL, &[&work?, agent]).await
+}
+
+/// 지금 도는 턴이 다음 깨움·카드·예약에 넘길 수 있는 일 — 그 턴의 일이되 `agent` 가 그 일의 담당일 때만이다([`OWN_WORK_SQL`]).
 /// 담당이 아닌 턴은 일을 넘기지 않는다. 비우는 것은 일 칸뿐이고 깨움은 그대로 나간다.
 pub async fn handed_work(
     conn: &mut PgConnection,
     agent: &str,
     cause: Option<&str>,
 ) -> Option<String> {
-    let work = turn_work(conn, agent, cause).await?;
-    read(conn, "own", OWN_WORK_SQL, &[&work, agent]).await
+    let work = turn_work(conn, agent, cause).await;
+    own(conn, agent, work).await
 }
 
 /// 울리는 예약의 출처와 일 — `wake_id` 는 예약 행, `line` 은 대기 줄. 일은 예약을 걸 때 적어 둔 값이다.
@@ -723,9 +735,13 @@ pub async fn lane(conn: &mut PgConnection, work: &str) -> Option<String> {
     read(conn, "lane", LANE_SQL, &[work]).await
 }
 
-/// 갈래를 아는 일만 남긴다 — (갈래, 일).
-async fn with_lane(conn: &mut PgConnection, work: Option<String>) -> Option<(String, String)> {
-    let work = work?;
+/// `agent` 가 담당이고 갈래를 아는 일만 남긴다 — (갈래, 일). 담당이 아닌 턴은 비운다([`handed_work`] 와 같은 판정).
+async fn with_lane(
+    conn: &mut PgConnection,
+    agent: &str,
+    work: Option<String>,
+) -> Option<(String, String)> {
+    let work = own(conn, agent, work).await?;
     Some((lane(conn, &work).await?, work))
 }
 
@@ -762,7 +778,7 @@ pub async fn arm_watch(
         Some(WatchTurn::Lease(l)) => lease_id_work(conn, l, agent, true).await,
         None => None,
     };
-    let (lane, work) = with_lane(conn, work).await.unwrap_or_default();
+    let (lane, work) = with_lane(conn, agent, work).await.unwrap_or_default();
     let fresh = if fresh { "true" } else { "false" };
     write(
         conn,
@@ -831,7 +847,7 @@ pub async fn watch_lead(
     }
 }
 
-/// 사용 한도로 멈춘 턴의 일([`STOPPED_WORK_SQL`]). 갈래를 모르면 비운다.
+/// 사용 한도로 멈춘 턴의 일([`STOPPED_WORK_SQL`]). 담당이 아니거나 갈래를 모르면 비운다.
 pub async fn stopped_work(
     conn: &mut PgConnection,
     agent: &str,
@@ -846,12 +862,13 @@ pub async fn stopped_work(
         &[agent, cause, thread],
     )
     .await;
-    with_lane(conn, work).await.map(|(_, w)| w)
+    with_lane(conn, agent, work).await.map(|(_, w)| w)
 }
 
-/// 그 스레드에 이미 걸린 한도 대기 예약 가운데 `work` 와 같은 갈래(둘 다 모름 포함)가 있나. 꺼져 있거나 못 읽으면 `None` — 부르는 쪽이
-/// 스레드마다 하나인 옛 판정으로 본다.
-pub async fn waits_alike(
+/// 멈춘 턴이 그 스레드에 이미 걸린 한도 대기 예약에 기댈 수 있나 — 같은 갈래(둘 다 모름 포함)의 것이 있으면 참이다. 기대는 예약의 일이 이
+/// 턴의 일(`work`)과 다르면 그 예약의 일을 비운다([`CLEAR_WAIT_SQL`]) — 깨움은 남는다. 비우지 못하면 기대지 않는다(따로 건다).
+/// 꺼져 있거나 못 읽으면 `None` — 부르는 쪽이 스레드마다 하나인 옛 판정으로 본다.
+pub async fn lean_on_wait(
     conn: &mut PgConnection,
     agent: &str,
     thread: &str,
@@ -861,21 +878,17 @@ pub async fn waits_alike(
         return None;
     }
     let waiting = read_all(conn, "waiting", WAITING_WORKS_SQL, &[agent, thread]).await?;
-    let mine = match work {
-        Some(w) => Some(lane(conn, w).await?),
-        None => None,
+    if waiting.iter().any(|w| w.as_deref() == work) {
+        return Some(true);
+    }
+    let Some(work) = work else {
+        return Some(false);
     };
-    for w in waiting {
-        let theirs = match &w {
-            Some(w) => match lane(conn, w).await {
-                Some(l) => Some(l),
-                // 갈래를 못 읽은 줄은 「모름」과도 같지 않다.
-                None => continue,
-            },
-            None => None,
-        };
-        if theirs == mine {
-            return Some(true);
+    let mine = lane(conn, work).await?;
+    for theirs in waiting.iter().flatten() {
+        if lane(conn, theirs).await.as_ref() == Some(&mine) {
+            let cleared = write(conn, "wait", CLEAR_WAIT_SQL, &[agent, thread, theirs]).await;
+            return Some(cleared);
         }
     }
     Some(false)
@@ -891,7 +904,7 @@ pub async fn recalled(
     delegation: Option<&str>,
 ) -> Option<String> {
     let ended = lease_id_work(conn, lease, agent, false).await;
-    let (ended_lane, ended) = with_lane(conn, ended).await?;
+    let (ended_lane, ended) = with_lane(conn, agent, ended).await?;
     let goal = read(
         conn,
         "goal",
@@ -899,7 +912,7 @@ pub async fn recalled(
         &[agent, source.unwrap_or(""), delegation.unwrap_or("")],
     )
     .await;
-    let (goal_lane, _) = with_lane(conn, goal).await?;
+    let (goal_lane, _) = with_lane(conn, agent, goal).await?;
     (goal_lane == ended_lane).then_some(ended)
 }
 

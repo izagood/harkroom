@@ -386,9 +386,9 @@ pub async fn schedule_line(
 ) -> sqlx::Result<Scheduled> {
     let mut conn = st.write.acquire().await?;
     let work = super::wake_origin::stopped_work(&mut conn, agent, cause, thread).await;
-    // 대기 줄은 사람별로 하나다 — 다른 사람의 턴이 걸어 둔 줄에 이 턴의 일을 얹지 않는다.
+    // 대기 줄은 사람별로 하나다 — 다른 사람의 턴이 걸어 둔 줄에 이 턴의 일을 얹지 않는다. 일이 다르면 걸린 예약의 일을 비운다.
     let pending: bool =
-        match super::wake_origin::waits_alike(&mut conn, agent, thread, work.as_deref()).await {
+        match super::wake_origin::lean_on_wait(&mut conn, agent, thread, work.as_deref()).await {
             Some(p) => p,
             None => {
                 sqlx::query_scalar(PENDING_SQL)

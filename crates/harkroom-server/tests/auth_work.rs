@@ -899,6 +899,35 @@ impl World {
         .unwrap()
     }
 
+    /// `who` 가 걸어 둔 예약이 울릴 때 이을 일들(모름은 `-`) — 정렬해서.
+    async fn reserved(&self, who: &Account) -> Vec<String> {
+        let ids: Vec<(String, String)> = sqlx::query_as(
+            "select id::text, message_id::text from agent_wake \
+              where account_id = $1::uuid and fired_at is null and canceled_at is null",
+        )
+        .bind(&who.id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap();
+        let mut c = self.pool.acquire().await.unwrap();
+        let mut got = Vec::new();
+        for (id, line) in &ids {
+            let s = wake_origin::reservation(&mut c, id, line).await.unwrap();
+            got.push(s.work().unwrap_or("-").to_owned());
+        }
+        got.sort();
+        got
+    }
+
+    /// `who` 가 원인 글 `cause` 로 돌다 사용 한도로 멈췄다 — 새 대기 줄이 섰나.
+    async fn stalled(&self, who: &Account, root: &str, cause: &str) -> bool {
+        use harkroom_server::core::quota_wait::{Scheduled, Wait, schedule_line};
+        let got = schedule_line(&self.st, &self.ch, root, &who.id, Wait::KeyCap, Some(cause))
+            .await
+            .unwrap();
+        matches!(got, Scheduled::Posted(_))
+    }
+
     /// 사람 글로 턴 하나 — (글, 일, 임대).
     async fn started(
         &self,
@@ -1001,7 +1030,8 @@ async fn a_canceled_works_watch_still_names_that_work() {
     }
 }
 
-/// 한도 대기 — 사람마다 하나씩 걸리고 저마다 멈춘 턴의 일로 깬다. 같은 사람이 또 멈추면 이미 걸린 것에 기댄다.
+/// 한도 대기 — 사람마다 하나씩 걸리고 저마다 멈춘 턴의 일로 깬다. 같은 사람의 다른 일이
+/// 또 멈추면 이미 걸린 것에 기대고, 그 예약의 일은 빈다.
 #[tokio::test]
 async fn a_quota_wait_is_kept_apart_by_who_asked() {
     use harkroom_server::core::quota_wait::{Scheduled, Wait, schedule_line};
@@ -1018,7 +1048,7 @@ async fn a_quota_wait_is_kept_apart_by_who_asked() {
         (Some(&by_b), true),
         (Some(&again), false),
         (Some(&by_b), false),
-        (None, true),
+        // 모르는 턴은 일이 비워진 예약에 기댄다.
         (None, false),
     ] {
         let got = schedule_line(
@@ -1034,19 +1064,82 @@ async fn a_quota_wait_is_kept_apart_by_who_asked() {
         assert_eq!(matches!(got, Scheduled::Posted(_)), posted, "{cause:?}");
     }
 
-    let ids: Vec<(String, String)> =
-        sqlx::query_as("select id::text, message_id::text from agent_wake")
-            .fetch_all(&x.pool)
+    assert_ne!(a1, b1);
+    assert_eq!(x.reserved(&x.bot).await, sorted(&["-", &b1]));
+}
+
+/// 담당이 아닌 턴이 건 감시·한도 대기·예약은 빈다. 깨움은 남고, 담당의 턴이 건 것은 그대로 잇는다.
+#[tokio::test]
+async fn only_the_assignee_leaves_work_for_later() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, _, l) = x.started(&x.a, None).await;
+    let borrowed = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "none")
+        .await;
+    let given = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    let child = x.stamped(&given, &second, "team_delegated").await.unwrap();
+    for (n, cause, want) in [(1, &borrowed, "-"), (2, &given, child.as_str())] {
+        let l = x.lease_of(&second, cause).await;
+        assert!(x.turn_of(&second, cause).await.is_some());
+        let mut c = x.pool.acquire().await.unwrap();
+        let handed = wake_origin::handed_work(&mut c, &second.id, Some(cause)).await;
+        assert_eq!(handed.as_deref().unwrap_or("-"), want);
+        let ended = wake_origin::recalled(&mut c, &second.id, &l, Some(&head), None).await;
+        assert_eq!(ended, None);
+        drop(c);
+        let w = x.watch(&second, n, &head, Some(&l)).await;
+        x.end(&l).await;
+        x.merged(&second, &w).await;
+        assert!(x.stalled(&second, &head, cause).await, "{want}");
+    }
+    assert_eq!(
+        x.works_of(&second, "pr_watch").await,
+        sorted(&["-", &child])
+    );
+    assert_eq!(x.reserved(&second).await, sorted(&["-", &child]));
+}
+
+/// 두 일이 기댄 한도 대기는 어느 쪽 일도 달지 않는다 — 어느 쪽이 먼저 걸어도 대기는 하나이고 일은 빈다.
+#[tokio::test]
+async fn a_quota_wait_shared_by_two_works_carries_neither() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    for canceled_first in [true, false] {
+        let (head, _, l) = x.started(&x.a, None).await;
+        let mut calls = Vec::new();
+        for _ in 0..2 {
+            calls.push(
+                x.call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+                    .await,
+            );
+        }
+        x.end(&l).await;
+        for m in &calls {
+            let l = x.lease_of(&second, m).await;
+            x.end(&l).await;
+        }
+        sqlx::query("update team_delegation_item set outcome = 'canceled', closed_reason = null, closed_at = now() where delegation_id = $1::uuid")
+            .bind(x.delegation_of(&calls[0]).await)
+            .execute(&x.pool)
             .await
             .unwrap();
-    let mut c = x.pool.acquire().await.unwrap();
-    let mut got = Vec::new();
-    for (id, line) in &ids {
-        let s = wake_origin::reservation(&mut c, id, line).await.unwrap();
-        got.push(s.work().unwrap_or("-").to_owned());
+        if !canceled_first {
+            calls.reverse();
+        }
+        let first = x.stamped(&calls[0], &second, "team_delegated").await;
+        assert!(x.stalled(&second, &head, &calls[0]).await);
+        assert_eq!(x.reserved(&second).await, [first.unwrap()]);
+        assert!(!x.stalled(&second, &head, &calls[1]).await);
+        assert_eq!(x.reserved(&second).await, ["-"]);
+        sqlx::query("update agent_wake set canceled_at = now()")
+            .execute(&x.pool)
+            .await
+            .unwrap();
     }
-    got.sort();
-    assert_eq!(got, sorted(&[&a1, &b1, "-"]));
 }
 
 /// 목적 다시 알림 — 끝난 턴의 일이 그 목적과 같은 갈래일 때만 잇는다. 남의 목적, 턴 없는 알림은 빈다.
