@@ -820,11 +820,17 @@ async fn detached_agent_changes_keep_the_device_in_the_audit() {
         .await
         .unwrap();
     let agent: String = sqlx::query_scalar(
-        "insert into account(handle, display_name, kind, owner_account_id) \
-         values ('de-bot', 'de-bot', 'agent', $1::uuid) returning id::text",
+        "insert into account(handle, display_name, kind) values ('de-bot', 'de-bot', 'agent') returning id::text",
     )
-    .bind(&owner)
     .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+    )
+    .bind(&agent)
+    .bind(&owner)
+    .execute(&db.pool)
     .await
     .unwrap();
     let key = SecretKey::from_bytes(&[47; 32]);

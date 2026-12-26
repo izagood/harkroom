@@ -204,6 +204,12 @@ export function requestFailureKind(err: unknown): RequestFailureKind | null {
 /** 접속 주소로 받는 꼴 — 이 기계 안(`127.0.0.1`)의 포트와 실행마다 바뀌는 열쇠 한 칸뿐이다. */
 const LOCAL_ACCESS_URL = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/[A-Za-z0-9_-]{16,}$/;
 
+/**
+ * 직접 길로 보낸 읽기가 답의 머리를 기다리는 시한(ms). 끊기지는 않고 느리기만 한 길은 오퍼레이터의 침묵 감시에 안 걸려,
+ * 이것이 없으면 `READ_TIMEOUT_MS` 를 다 쓰고 https 로 가 보지도 못한 채 실패한다. 몸을 받는 시간은 재지 않는다.
+ */
+export const DIRECT_WAIT_MS = 5_000;
+
 /** 앱 입구가 서버로 아무것도 보내지 않았다는 답 머리. 오퍼레이터 `local_entry.rs` 의 `NOT_SENT` 와 같다. */
 export const NOT_SENT_HEADER = 'x-harkroom-not-sent';
 
@@ -238,13 +244,20 @@ export class ApiClient {
    * - 입구가 보내지 않았다고 답했거나, 직접 연결로는 받지 않는 라우트면 언제나.
    * - 보낸 뒤 끊겼으면 `replay`(읽기, 또는 서버가 중복을 거르는 쓰기)일 때만. 나머지는 실패로 돌려준다.
    *
+   * 읽기는 답의 머리가 `DIRECT_WAIT_MS` 안에 안 와도 https 로 다시 보낸다.
    * 입구로 온 답은 몸까지 다 받고 돌려준다 — 받는 도중 길이 끊긴 것도 여기서 다시 보내려고.
    */
   private async fetchVia(path: string, init: RequestInit, replay: boolean): Promise<Response> {
     const direct = `${this.baseUrl}${path}`;
     if (this.localAccess === null) return fetch(direct, init);
+    const own = new AbortController();
+    const quit = () => own.abort();
+    if (init.signal?.aborted) quit();
+    init.signal?.addEventListener('abort', quit);
+    const slow = (init.method ?? 'GET') === 'GET' ? setTimeout(quit, DIRECT_WAIT_MS) : undefined;
     try {
-      const res = await fetch(`${this.localAccess}${path}`, init);
+      const res = await fetch(`${this.localAccess}${path}`, { ...init, signal: own.signal });
+      clearTimeout(slow);
       if (!res.headers.has(NOT_SENT_HEADER)) {
         const body = await res.arrayBuffer();
         const bare = res.status === 204 || res.status === 304;
@@ -254,6 +267,9 @@ export class ApiClient {
       }
     } catch (e) {
       if (init.signal?.aborted || !replay) throw e;
+    } finally {
+      clearTimeout(slow);
+      init.signal?.removeEventListener('abort', quit);
     }
     return fetch(direct, init);
   }

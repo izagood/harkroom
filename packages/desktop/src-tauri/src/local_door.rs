@@ -17,6 +17,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const CONNS_MAX: usize = 64;
+/// 자리가 다 찼을 때 「보내지 않았다」고 답해 줄 접속의 수. 이것도 넘으면 그냥 끊는다.
+const REFUSALS_MAX: usize = 64;
+/// 답이 끝난 뒤 상대가 닫기를 기다리는 시한.
+const LINGER: Duration = Duration::from_secs(5);
 const HEAD_MAX: usize = 64 * 1024;
 const WAIT: Duration = Duration::from_secs(10);
 const ORIGIN: &str = "tauri://localhost";
@@ -57,13 +61,15 @@ fn listen(to: Operator) -> std::io::Result<String> {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             };
-            if live.fetch_add(1, Ordering::SeqCst) >= CONNS_MAX {
+            let before = live.fetch_add(1, Ordering::SeqCst);
+            if before >= CONNS_MAX + REFUSALS_MAX {
                 live.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
             let (to, here, key, seat) = (to.clone(), here.clone(), key.clone(), live.clone());
             std::thread::spawn(move || {
-                match dial(&to, &here, &key) {
+                let op = (before < CONNS_MAX).then(|| dial(&to, &here, &key));
+                match op.flatten() {
                     Some(op) => carry(tcp, op),
                     None => not_sent(tcp),
                 }
@@ -105,9 +111,11 @@ fn carry(tcp: TcpStream, op: UnixStream) {
     let (Ok(mut from_app), Ok(mut to_op)) = (tcp.try_clone(), op.try_clone()) else {
         return;
     };
+    let (ended, closed) = std::sync::mpsc::channel::<()>();
     let up = std::thread::spawn(move || {
         let _ = std::io::copy(&mut from_app, &mut to_op);
         let _ = to_op.shutdown(Shutdown::Write);
+        drop(ended);
     });
     let (mut to_app, mut from_op) = (&tcp, &op);
     let copied = std::io::copy(&mut from_op, &mut to_app).is_ok();
@@ -116,6 +124,10 @@ fn carry(tcp: TcpStream, op: UnixStream) {
     let whole = copied && (&op).write_all(&[0]).is_ok();
     if whole {
         let _ = tcp.shutdown(Shutdown::Write);
+        // 상대가 닫지 않아도 자리를 놓는다 — 이쪽의 읽기를 깨워 끝낸다.
+        let _ = closed.recv_timeout(LINGER);
+        let _ = op.shutdown(Shutdown::Both);
+        let _ = tcp.shutdown(Shutdown::Read);
     } else {
         reset_on_close(&tcp);
         let _ = op.shutdown(Shutdown::Both);
@@ -276,5 +288,30 @@ mod tests {
         assert!(ask(&url, "GET").unwrap().ends_with("part"));
         assert!(ask(&url, "GET").is_err(), "잘린 답이 온전한 답으로 끝났다");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 답을 받고도 닫지 않는 접속이 자리를 붙들지 못한다.
+    #[test]
+    fn a_peer_that_never_closes_gives_the_seat_back() {
+        let (tcp, op) = {
+            let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let peer = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let (tcp, _) = l.accept().unwrap();
+            let (op, mut far) = UnixStream::pair().unwrap();
+            std::thread::spawn(move || {
+                far.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").unwrap();
+                far.shutdown(Shutdown::Write).unwrap();
+                let _ = std::io::copy(&mut far, &mut std::io::sink());
+            });
+            // 상대는 끝까지 닫지 않는다.
+            std::mem::forget(peer);
+            (tcp, op)
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            carry(tcp, op);
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(LINGER * 3).is_ok(), "자리를 놓지 않았다");
     }
 }

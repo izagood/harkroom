@@ -1,6 +1,6 @@
 /** 직접 연결(앱 입구) ↔ https 를 오갈 때 글이 사라지거나 두 번 올라가지 않는다. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiClient, ApiError, NOT_SENT_HEADER } from '../src/lib/api';
+import { ApiClient, ApiError, DIRECT_WAIT_MS, NOT_SENT_HEADER, READ_TIMEOUT_MS } from '../src/lib/api';
 import { followLocalAccess, LOCAL_ACCESS_EVENT } from '../src/lib/localAccess';
 import { connectWs } from '../src/lib/ws';
 
@@ -61,6 +61,24 @@ describe('요청', () => {
     await (api as unknown as Raw).req('GET', '/x');
     expect(await api.wsTicket()).toBe('tk');
     expect(w.urls.filter((u) => u.startsWith(KEY))).toHaveLength(2);
+  });
+
+  it('끊기지 않고 느리기만 한 길에서 읽기는 https 로 넘어간다. 글이 아닌 쓰기는 기다린다', async () => {
+    vi.useFakeTimers();
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => {
+      urls.push(url);
+      if (!url.startsWith(LOCAL)) return Promise.resolve(new Response('{"ok":1}', { status: 200 }));
+      return new Promise((_, no) => { init.signal!.addEventListener('abort', () => no(new DOMException('x', 'AbortError'))); });
+    }));
+    const api = new ApiClient(KEY, 't');
+    api.setLocalAccess(LOCAL);
+    const read = (api as unknown as Raw).req('GET', '/x');
+    void (api as unknown as Raw).req('PATCH', '/y', {});
+    await vi.advanceTimersByTimeAsync(DIRECT_WAIT_MS);
+    expect(await read).toEqual({ ok: 1 });
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+    expect(urls).toEqual([`${LOCAL}/x`, `${LOCAL}/y`, `${KEY}/x`]);
   });
 
   it('직접 연결이 받지 않는 라우트는 https 로 간다. 다른 403 은 그대로다', async () => {
