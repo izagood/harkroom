@@ -1239,6 +1239,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 lineChoices={lineChoices}
                 noLine={noLine}
                 runnerOf={(id) => data.deviceRunners?.get(id)}
+                whyShownAbove={(id) => data.allowed.some((r) => r.kind === 'pool'
+                  && poolDevicesOf(data.lines?.get(r.id), data.opNames)?.some((d) => d.operatorId === id && d.state === 'present'))}
                 lineless={lineless}
                 onAddKey={canEdit ? () => { setKeyNote(null); setFreshId(null); setAddingKey((n) => n + 1); } : undefined}
                 onChanged={() => void load()}

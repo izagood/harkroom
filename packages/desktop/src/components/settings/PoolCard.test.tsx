@@ -148,7 +148,7 @@ describe('DeviceChipRow — 그 기기의 러너 상태', () => {
     render(<DeviceChipRow devices={on({ state: 'refused', reason: 'local_consent_missing', at: '2026-01-01T00:00:00Z' })} />);
     expect(screen.getByTestId('device-chip').textContent).toBe('✕mac-a· Refused to start');
     const why = screen.getByTestId('device-chip-refused');
-    expect(why.textContent).toContain('mac-a: That device refused to start it');
+    expect(why.textContent).toContain("mac-a: Not in this device's local config");
     expect(why.textContent).not.toContain('local_consent_missing');
     expect(why.getAttribute('title')).toBe('local_consent_missing');
   });
@@ -160,7 +160,18 @@ describe('DeviceChipRow — 그 기기의 러너 상태', () => {
     expect(screen.queryByTestId('device-chip-refused')).toBeNull();
   });
 
-  it('옛 서버(칸 없음)·모름·풀이 없는 기기는 전과 같다', () => {
+  it('꺼진 기기·상태를 모르는 기기는 쓸 수 있는 기기처럼 보이지 않는다', () => {
+    render(<DeviceChipRow devices={[...on({ state: 'offline' }), { operatorId: 'op-b', name: 'mac-b', state: 'present', runner: { state: 'unknown' } }]} />);
+    const [off, unknown] = screen.getAllByTestId('device-chip');
+    expect(off!.textContent).toBe('○mac-a· Offline');
+    expect(unknown!.textContent).toBe('?mac-b· Status unknown');
+    expect(unknown!.className).toContain('border-dashed');
+    expect(off!.className).not.toContain('border-dashed');
+    for (const c of [off!, unknown!]) expect(c.className).not.toContain('text-state-active');
+    expect(off!.getAttribute('aria-label')).toContain('Offline');
+  });
+
+  it('옛 서버(칸 없음)·풀이 없는 기기는 전과 같다', () => {
     const html = (d: PoolDevice[]) => {
       const { container, unmount } = render(<DeviceChipRow devices={d} />);
       const text = container.textContent;
@@ -169,8 +180,6 @@ describe('DeviceChipRow — 그 기기의 러너 상태', () => {
     };
     const plain = html(on());
     expect(plain).toContain('●mac-a');
-    expect(html(on({ state: 'unknown' }))).toBe(plain);
-    expect(html(on({ state: 'offline' }))).toBe(plain);
     expect(html(on({ state: 'refused', reason: 'x' }, 'absent'))).toBe(html(on(undefined, 'absent')));
   });
 });

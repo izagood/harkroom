@@ -21,3 +21,11 @@ export function refusalText(reason: string, t: Translate): string {
   if (reason.startsWith('mcp_server_missing:')) return t('agents.assignment.refusedMcp', { names: reason.slice('mcp_server_missing:'.length) });
   return t('agents.assignment.refusedOther', { reason });
 }
+
+/** 「시작 거절」 칩 바로 아래에 서는 짧은 까닭 — 거절했다는 말은 칩이 이미 한다. 혼자 서는 줄은 `refusalText` 를 쓴다. */
+export function refusalNote(reason: string, t: Translate): string {
+  if (reason === 'personal_on_foreign_operator') return t('deviceChip.refused.personal');
+  if (reason === 'local_consent_missing') return t('deviceChip.refused.consent');
+  if (reason.startsWith('mcp_server_missing:')) return t('deviceChip.refused.mcp', { names: reason.slice('mcp_server_missing:'.length) });
+  return t('deviceChip.refused.other', { reason });
+}

@@ -306,6 +306,34 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     expect(screen.getByTestId('agent-extra-device-refused').textContent).toBe('✕ 시작 거절');
     expect(screen.getByTestId('agent-extra-device-refused').getAttribute('title')).toBe('local_consent_missing');
     expect(screen.getByTestId('agent-extra-device-refused-why').textContent).toContain('로컬 설정');
-    expect(screen.getByTestId('agent-extra-device-missing-mcp').textContent).toContain('jira');
+    expect(screen.getByTestId('agent-extra-device-missing-mcp').textContent).toBe('이 기기에 정의가 없는 MCP를 빼고 돈다 — jira');
+    // 고를 수 있는 모델은 거절한 기기까지 견준 것이라 대수를 줄이지 않고 그렇다고 적는다.
+    expect(screen.getByTestId('agent-extra-devices-model-hint').textContent).toBe('기기 2대(시작을 거절한 기기 포함)가 모두 쓸 수 있는 모델·effort만 고를 수 있다.');
+  });
+
+  it('the default device is offline and the other one refused — nothing runs', async () => {
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={[op(A, 'mac-a', false), op(B, 'mac-b', true)]} isAdmin myId={ME}
+      runnerOf={(id) => (id === B ? { state: 'refused', reason: 'local_consent_missing' } : { state: 'offline' })} />);
+    expect((await screen.findByTestId('agent-extra-devices-count')).textContent).toBe('0대에서 돈다 (0대 켜짐)');
+  });
+
+  it('a device whose runner state is unknown is still counted', async () => {
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME}
+      runnerOf={(id) => (id === B ? { state: 'unknown' } : undefined)} />);
+    expect((await screen.findByTestId('agent-extra-devices-count')).textContent).toBe('2대에서 돈다 (2대 켜짐)');
+  });
+
+  it('keeps only the chip when a pool row above already says why', async () => {
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME} whyShownAbove={() => true}
+      runnerOf={(id) => (id === B ? { state: 'refused', reason: 'local_consent_missing' } : { state: 'running', missingMcp: ['jira'] })} />);
+    expect((await screen.findByTestId('agent-extra-device-refused')).textContent).toBe('✕ 시작 거절');
+    expect(screen.queryByTestId('agent-extra-device-refused-why')).toBeNull();
+    expect(screen.queryByTestId('agent-extra-device-missing-mcp')).toBeNull();
   });
 });
