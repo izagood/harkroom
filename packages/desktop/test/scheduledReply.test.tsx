@@ -72,6 +72,27 @@ describe('답글 예약', () => {
     expect(box.textContent).toContain('스레드 「배포 점검」에');
   });
 
+  it('때는 제목과 따로 서서, 말줄임에 걸리지 않는다', async () => {
+    rows = [view('here', { threadRootId: 'r1', threadTitle: { agent: '아주 긴 스레드 제목', manual: null } })];
+    render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
+    const when = await screen.findByTestId('scheduled-when');
+    expect(when.textContent).toMatch(/에 보낸다$/);
+    expect(when.textContent).not.toContain('제목');
+    expect(when.closest('.truncate')).toBeNull();
+    expect(screen.getByText('스레드 「아주 긴 스레드 제목」에').className).toContain('truncate');
+  });
+
+  it('예약 창은 밖을 누르면 닫히고 쓰던 글은 남는다', () => {
+    render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '내일 볼 것' } });
+    openLater();
+    fireEvent.mouseDown(screen.getByLabelText('보낼 때'));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('내일 볼 것');
+  });
+
   it('답글 칸에서 취소하면 채널 칸의 목록도 다시 받는다', async () => {
     rows = [view('here', { threadRootId: 'r1' })];
     render(<>
@@ -87,6 +108,6 @@ describe('답글 예약', () => {
   it('실패한 답글 예약은 까닭과 함께 답글 칸에 남는다', async () => {
     rows = [view('bad', { threadRootId: 'r1', failedReason: 'channel_archived' })];
     render(<Composer onSend={vi.fn()} scopeKey="thread:r1" channelId="c1" reply={{ threadRootId: 'r1' }} />);
-    expect((await screen.findByTestId('scheduled-replies')).textContent).toContain('channel_archived');
+    expect((await screen.findByTestId('scheduled-replies')).textContent).toContain('보내지 못함: 채널이 보관됐다');
   });
 });

@@ -61,6 +61,7 @@ pub async fn answer(
     write_pool: Option<&PgPool>,
     me: &Account,
     args: &Value,
+    cause: Option<&str>,
 ) -> Option<String> {
     let (key, value, account, root) = match parse(args) {
         Ok(p) => p,
@@ -93,7 +94,10 @@ pub async fn answer(
         ));
     };
     Some(
-        match trial::open(w, sw, target, spec, &account, &me.id, &channel, &root).await {
+        match trial::open(
+            w, sw, target, spec, &account, &me.id, &channel, &root, cause,
+        )
+        .await {
             Err(_) => err("internal", "the write failed; it was not retried"),
             Ok(Err(r)) => return refuse(r),
             Ok(Ok(o)) => text_result(

@@ -132,7 +132,7 @@ describe('연동 — 원격 operator 칸', () => {
     expect(screen.queryByTestId('mcp-cell-slack-op-old')).toBeNull();
     expect(screen.queryByTestId('mcp-cell-slack-op-mac')).toBeNull();
     expect(screen.getByTestId('mcp-remote-state-slack').textContent).toBe('있음');
-    expect(screen.getByTestId('mcp-remote-auth-slack').textContent).toContain('인증됨');
+    expect(screen.getByTestId('mcp-remote-auth-slack').textContent).toContain('로그인됨');
     // 펼쳐지면 머리 ⋯ 가 따로 서고, 안내는 한 번.
     expect(screen.getAllByTestId('mcp-remote-hint')).toHaveLength(1);
   });

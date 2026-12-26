@@ -69,7 +69,11 @@ export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, 
         // 이름이 든 칩은 길어질 수 있다 — 줄의 절반을 넘지 않게 상자가 막고, 넘치면 칩이 말줄임한다.
         <span className="flex max-w-1/2 shrink-0"><StateChip state={chip.state} label={chip.label} testId="thread-state" /></span>
       )}
-      <span data-testid="thread-place" className="min-w-0 max-w-1/3 shrink truncate text-sub text-fg-muted @max-[820px]:hidden">{place}</span>
+      {/* 다 들어가지 않으면 잘린 채 두지 않고 통째로 숨긴다 — 폭이 0 인 첫 조각 뒤에서 둘째 줄로 밀려 상자 밖으로 나간다. */}
+      <span className="flex h-5 min-w-0 flex-1 flex-wrap overflow-hidden text-sub text-fg-muted @max-[820px]:hidden">
+        <span aria-hidden="true" className="h-5 w-px" />
+        <span data-testid="thread-place" className="h-5 whitespace-nowrap leading-5">{place}</span>
+      </span>
       <div className="ml-auto flex shrink-0 items-center gap-1">
         <span className="mr-1 flex @max-[600px]:hidden">{faces}</span>
         {!detailInMenu && (
@@ -129,7 +133,7 @@ export function ThreadExceptions({ value, stale, planUndisposed, onGo, onDetail,
       {value.blocked > 0 && onBlocked && (
         <button type="button" data-testid="thread-check-blocked" data-count={value.blocked} title={t('plan.button.open')} onClick={onBlocked}
           className={`${box} rounded-row border border-dashed border-danger px-1.5 font-semibold text-danger hover:underline`}>
-          <CrossGlyph />{t('thread.check.blocked', { n: value.blocked })}
+          <CrossGlyph />{t('thread.check.blocked', { n: value.blocked })}<span aria-hidden="true">›</span>
         </button>
       )}
       {value.blocked > 0 && !onBlocked && (

@@ -1,6 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, useEffect, useId, type ReactNode } from 'react';
 import { ActionButton } from './ui/ActionButton';
-import { stampLabel } from '../lib/day';
 import { useHostDocument, viewOf } from '../lib/hostDocument';
 import { MAX_MESSAGE_BODY_CHARS, messagePermalink, parseMessagePermalink, type ScheduledMessageView } from '@harkroom/shared';
 import type { AgentModelPick, AttachmentRow } from '@harkroom/shared';
@@ -46,6 +45,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import type { Translate } from '../i18n';
 import { useLocale, useT } from '../i18n/useT';
 import { numberText } from '../lib/localeText';
+import { scheduleFailText, scheduleTimeText } from '../lib/scheduleText';
 import { AgentModelChip } from './AgentModelChip';
 import { formatModelValue, isModelShortcut, picksToSend, setByAgentHandle, threadRowFor, type ModelValue } from '../lib/threadModels';
 
@@ -466,6 +466,7 @@ export function Composer({
   // 다른 작성칸이 이 채널의 예약을 바꾼 횟수 — 내가 바꾼 것은 세지 않는다(`lib/scheduledChange`).
   const composerId = useId();
   const scheduleInputId = useId();
+  const scheduleBoxRef = useRef<HTMLDivElement>(null);
   const [scheduledElsewhere, setScheduledElsewhere] = useState(0);
   useEffect(() => useScheduledChange.subscribe((c) => {
     if (c.channelId === channelId && c.by !== composerId) setScheduledElsewhere((n) => n + 1);
@@ -1638,6 +1639,16 @@ export function Composer({
     setScheduleModalOpen(true);
   };
 
+  // 창 밖을 누르면 닫는다. 쓰던 글은 입력칸에 그대로 있다. 예약을 보내는 동안은 결과를 보여야 하니 두고 본다.
+  useEffect(() => {
+    if (!scheduleModalOpen || isScheduling) return;
+    const onDown = (e: MouseEvent): void => {
+      if (e.target instanceof Node && !scheduleBoxRef.current?.contains(e.target)) setScheduleModalOpen(false);
+    };
+    hostDoc.addEventListener('mousedown', onDown);
+    return () => hostDoc.removeEventListener('mousedown', onDown);
+  }, [scheduleModalOpen, isScheduling, hostDoc]);
+
   const handleSchedule = async () => {
     if (!channelId || !scheduleDateTime || !draft.trim()) return;
     // 예약 표면(`POST /channels/:id/scheduled`)은 `attachmentIds` 를 받지 않는다. 그런데도
@@ -2405,6 +2416,7 @@ export function Composer({
       {scheduleModalOpen && (
         <div className="absolute bottom-full right-0 z-30 mb-2 w-80 max-w-full">
           <div
+            ref={scheduleBoxRef}
             role="dialog"
             aria-label={t('composer.schedule.later')}
             onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setScheduleModalOpen(false); ref.current?.focus(); } }}
@@ -2462,11 +2474,10 @@ function ScheduledList({ inThread, pending, failed, error, onCancel }: {
 }) {
   const t = useT();
   const locale = useLocale();
-  const when = (m: ScheduledMessageView): string => {
-    const time = stampLabel(m.sendAt, locale);
-    if (inThread) return t('composer.schedule.replyAt', { time });
+  // 어디로(스레드 제목)와 언제를 나눠 그린다 — 좁으면 제목만 줄고, 제목이 다 줄어든 뒤에는 때가 두 줄로 접힌다(잘리지 않는다).
+  const toThread = (m: ScheduledMessageView): string | null => {
     const title = m.threadTitle?.manual || m.threadTitle?.agent;
-    return m.threadRootId && title ? t('composer.schedule.toThreadAt', { title, time }) : t('composer.schedule.at', { time });
+    return !inThread && m.threadRootId && title ? t('composer.schedule.toThread', { title }) : null;
   };
   const target = (m: ScheduledMessageView) => !inThread && (
     <span data-testid={m.threadRootId ? 'scheduled-reply-mark' : 'scheduled-channel-mark'} className="shrink-0 rounded-row border border-border-strong px-1.5 text-meta text-fg-muted">
@@ -2485,7 +2496,13 @@ function ScheduledList({ inThread, pending, failed, error, onCancel }: {
           {target(m)}
           <span className="flex min-w-0 flex-1 flex-wrap gap-x-1.5">
             <span className="min-w-0 max-w-full truncate" title={m.body}>「{m.body}」</span>
-            <span className="min-w-0 max-w-full truncate" title={when(m)}>· {when(m)}</span>
+            <span className="flex min-w-0 max-w-full gap-x-1">
+              <span aria-hidden="true">·</span>
+              {toThread(m) && <span className="min-w-0 shrink-[9999] truncate" title={toThread(m)!}>{toThread(m)}</span>}
+              <span data-testid="scheduled-when" className="min-w-0">
+                {t(inThread ? 'composer.schedule.replyAt' : 'composer.schedule.at', { time: scheduleTimeText(m.sendAt, locale) })}
+              </span>
+            </span>
           </span>
           <button type="button" className="shrink-0 rounded-row px-1 text-link hover:underline" onClick={() => onCancel(m.id)}>
             {t('composer.schedule.cancelOne')}
@@ -2496,7 +2513,7 @@ function ScheduledList({ inThread, pending, failed, error, onCancel }: {
         <div key={m.id} className="mt-1 flex items-center gap-2 rounded-row border border-dashed border-danger px-2 py-0.5">
           {target(m)}
           <span className="min-w-0 truncate" title={m.body}>「{m.body}」</span>
-          <span className="shrink-0 font-semibold text-danger">{t('composer.schedule.notSent', { reason: m.failedReason ?? '' })}</span>
+          <span className="shrink-0 font-semibold text-danger">{t('composer.schedule.notSent', { reason: scheduleFailText(m.failedReason, t) })}</span>
         </div>
       ))}
     </div>

@@ -5,7 +5,8 @@ import { useActiveStore } from '../../state/communities';
 import { copyText } from '../../lib/clipboard';
 import { Menu } from '../Menu';
 import { Button, Select, SettingsPage, Switch, TextInput } from './primitives';
-import { ChoiceSeg, ConfirmBand, EmptyBox, LoadError, Mark, Skeleton } from './rows';
+import { ChevronGlyph, ChoiceSeg, ConfirmBand, EmptyBox, LoadError, Mark, RowNote, Skeleton } from './rows';
+import { errorText } from '../../lib/errorText';
 import { useLocale, useT } from '../../i18n/useT';
 import {
   describeTrigger, insertableVars, localTimeZone, RERUN_CONFIRM_MS, runErrorText, runStatusText, runTime, runTriggerText,
@@ -125,7 +126,8 @@ export function AutomationsSettings({ onOpenMessage }: {
     setExpanded((prev) => { const next = new Set(prev); next.delete(id); return next; });
   };
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  /** 실패는 누른 줄에 선다. `id` 가 없으면 만들기·고치기 칸의 것이다. */
+  const [error, setError] = useState<{ id: string | null; text: string } | null>(null);
   /** 방금 받은 수신 키. **이 화면을 떠나면 다시 볼 수 없다** — 서버가 원문을 남기지 않는다. */
   const [issued, setIssued] = useState<{ id: string; ingress: AutomationIngressIssued } | null>(null);
   const baseUrl = getController().api.baseUrl;
@@ -152,12 +154,10 @@ export function AutomationsSettings({ onOpenMessage }: {
   }, [channels, dms, accounts, meId, t]);
   const targetLabel = (id: string) => targets.find((x) => x.value === id)?.label ?? t('automations.row.unknownTarget');
 
-  const reason = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
-
-  const act = async (fn: () => Promise<unknown>, fallback: string) => {
+  const act = async (id: string | null, fn: () => Promise<unknown>, fallback: string) => {
     setError(null);
     setBusy(true);
-    try { await fn(); reload(); return true; } catch (e) { setError(reason(e, fallback)); return false; } finally { setBusy(false); }
+    try { await fn(); reload(); return true; } catch (e) { setError({ id, text: errorText(e, t, fallback) }); return false; } finally { setBusy(false); }
   };
 
   const save = async () => {
@@ -168,6 +168,7 @@ export function AutomationsSettings({ onOpenMessage }: {
       debounceSec: draft.kind !== 'schedule' && Number.isInteger(debounce) && debounce > 0 ? Math.min(debounce, 3600) : null,
     };
     const ok = await act(
+      null,
       () => editingId ? getController().api.updateAutomation(editingId, input) : getController().api.createAutomation(input),
       t('automations.form.saveFailed'),
     );
@@ -228,7 +229,7 @@ export function AutomationsSettings({ onOpenMessage }: {
       // 429 는 서버가 자동화를 껐다는 뜻이다 — 사유 코드로 말하고 목록을 다시 읽어 꺼진 것을 보인다.
       if (e instanceof ApiError && e.code === 'rate_limited') { setRun(a.id, { phase: 'failed', runId: null, code: 'rate_limited' }); reload(); return; }
       setRun(a.id, null);
-      setError(reason(e, t('automations.row.runFailed')));
+      setError({ id: a.id, text: errorText(e, t, t('automations.row.runFailed')) });
       return;
     }
     localRuns.current[a.id] = { createdAt: run.createdAt, messageId: null };
@@ -259,7 +260,7 @@ export function AutomationsSettings({ onOpenMessage }: {
     try {
       setIssued({ id, ingress: await getController().api.issueAutomationIngress(id) });
       reload();
-    } catch (e) { setError(reason(e, t('automations.ingress.issueFailed'))); }
+    } catch (e) { setError({ id, text: errorText(e, t, t('automations.ingress.issueFailed')) }); }
   };
 
   /** 최신이 위. ISO 문자열이라 사전순 비교가 곧 시간순이다. 같으면 id 로 고정해 순서가 튀지 않게 한다. */
@@ -376,7 +377,7 @@ export function AutomationsSettings({ onOpenMessage }: {
     <ConfirmBand testId="automation-delete-confirm" actions={<>
       <Button onClick={() => setConfirmDelete(null)}>{t('automations.form.cancel')}</Button>
       <Button variant="danger" disabled={busy}
-        onClick={() => void act(() => getController().api.deleteAutomation(a.id), t('automations.row.deleteFailed')).then(() => setConfirmDelete(null))}>
+        onClick={() => void act(a.id, () => getController().api.deleteAutomation(a.id), t('automations.row.deleteFailed')).then(() => setConfirmDelete(null))}>
         {t('automations.row.confirmDelete')}
       </Button>
     </>}>
@@ -384,11 +385,13 @@ export function AutomationsSettings({ onOpenMessage }: {
     </ConfirmBand>
   ));
 
-  const startNew = () => { setEditingId(null); setDraft({ ...emptyDraft(), channelId: targets[0]?.value ?? '' }); };
+  const rowError = (a: AutomationView) => error?.id === a.id && <RowNote testId="automation-row-error">{error.text}</RowNote>;
+
+  const startNew = () => { setError(null); setEditingId(null); setDraft({ ...emptyDraft(), channelId: targets[0]?.value ?? '' }); };
   /** 고치는 칸은 목록 **위**에 선다 — 아래쪽 줄에서 열면 화면 밖이라, 열 때마다 그리로 옮기고 이름 칸에 커서를 둔다. */
   const formRef = useRef<HTMLElement>(null);
   const [editTurn, setEditTurn] = useState(0);
-  const startEdit = (a: AutomationView) => { setEditingId(a.id); setDraft(triggerToDraft(a)); setEditTurn((n) => n + 1); };
+  const startEdit = (a: AutomationView) => { setError(null); setEditingId(a.id); setDraft(triggerToDraft(a)); setEditTurn((n) => n + 1); };
   useEffect(() => {
     if (editTurn === 0) return;
     formRef.current?.scrollIntoView?.({ block: 'start' });
@@ -424,7 +427,7 @@ export function AutomationsSettings({ onOpenMessage }: {
           {a.ingressEnabledAt ? t('automations.ingress.reissue') : t('automations.ingress.enable')}
         </Button>
         {a.ingressEnabledAt && (
-          <Button onClick={() => void act(async () => {
+          <Button onClick={() => void act(a.id, async () => {
             await getController().api.revokeAutomationIngress(a.id);
             if (issued?.id === a.id) setIssued(null);
           }, t('automations.ingress.issueFailed'))}>{t('automations.ingress.disable')}</Button>
@@ -497,12 +500,13 @@ export function AutomationsSettings({ onOpenMessage }: {
             </button>
             <Button variant="danger" disabled={busy || confirmDelete === a.id} onClick={() => setConfirmDelete(a.id)}>{t('automations.row.delete')}</Button>
             <Button variant="solid" disabled={busy}
-              onClick={() => void act(() => getController().api.approveAutomation(a.id), t('automations.proposal.approveFailed'))}>
+              onClick={() => void act(a.id, () => getController().api.approveAutomation(a.id), t('automations.proposal.approveFailed'))}>
               {t('automations.proposal.approve')}
             </Button>
           </div>
         </div>
         {deleteConfirm(a)}
+        {rowError(a)}
         {open && <div data-testid="automation-details">{bodyText(a)}</div>}
       </li>
     );
@@ -518,10 +522,10 @@ export function AutomationsSettings({ onOpenMessage }: {
             <button type="button" data-testid="automation-toggle-details" aria-label={t('automations.row.details', { name: a.name })}
               aria-expanded={open} aria-controls={`automation-details-${a.id}`}
               className="w-5 shrink-0 rounded-sm text-fg-muted hover:text-fg" onClick={() => toggleExpanded(a.id)}>
-              <span aria-hidden>{open ? '▾' : '▸'}</span>
+              <ChevronGlyph open={open} />
             </button>
             <Switch testId="automation-enabled" ariaLabel={t('automations.row.toggle', { name: a.name })} checked={a.enabled} disabled={busy}
-              onChange={(on) => void act(() => getController().api.updateAutomation(a.id, { enabled: on }), t('automations.form.saveFailed'))} />
+              onChange={(on) => void act(a.id, () => getController().api.updateAutomation(a.id, { enabled: on }), t('automations.form.saveFailed'))} />
             <div className="min-w-0 break-keep [overflow-wrap:anywhere]">
               <div data-testid="automation-name" className="font-medium text-fg">{a.name}</div>
               <div data-testid="automation-summary" className="text-meta text-fg-muted">
@@ -554,6 +558,7 @@ export function AutomationsSettings({ onOpenMessage }: {
           </div>
         </div>
         {deleteConfirm(a)}
+        {rowError(a)}
         {runConfirm(a)}
         {runResult(a)}
         {open && (
@@ -574,9 +579,6 @@ export function AutomationsSettings({ onOpenMessage }: {
       action={Array.isArray(items) && !draft ? newButton : undefined}>
       {items === null && <Skeleton label={t('automations.list.loading')} />}
       {items === 'error' && <LoadError title={t('automations.list.loadFailed')} note={t('automations.list.loadFailedNote')} onRetry={() => { setItems(null); reload(); }} />}
-      {error && (
-        <p role="alert" className="mb-6 rounded-card border border-danger-border bg-danger-surface p-3 text-danger">{error}</p>
-      )}
 
       {draft && (
         <section ref={formRef} data-testid="automation-form" className={`mb-6 scroll-mt-4 ${box}`}>
@@ -708,8 +710,9 @@ export function AutomationsSettings({ onOpenMessage }: {
               <div className="max-w-24"><TextInput ariaLabel={t('automations.form.debounce')} value={draft.debounce} onChange={(debounce) => setDraft({ ...draft, debounce })} placeholder="0" /></div>
             </FormRow>
           )}
-          <div className="flex justify-end gap-2 px-3.5 py-3">
-            <Button onClick={() => { setDraft(null); setEditingId(null); }}>{t('automations.form.cancel')}</Button>
+          <div className="flex flex-wrap items-center justify-end gap-2 px-3.5 py-3">
+            {error && error.id === null && <RowNote className="mr-auto min-w-0 flex-[1_1_260px]" testId="automation-form-error">{error.text}</RowNote>}
+            <Button onClick={() => { setDraft(null); setEditingId(null); setError(null); }}>{t('automations.form.cancel')}</Button>
             <Button variant="solid" disabled={!canSave || busy} onClick={() => void save()}>
               {editingId ? t('automations.form.update') : t('automations.form.create')}
             </Button>

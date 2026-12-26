@@ -327,7 +327,7 @@ pub async fn answer(
     }
     if tool == "switch.trial" {
         return Some(
-            super::switch_trial::answer(read, writes.switch_trial.as_ref(), me, args).await,
+            super::switch_trial::answer(read, writes.switch_trial.as_ref(), me, args, cause).await,
         );
     }
     if tool == "thread.continue" {

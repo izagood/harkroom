@@ -102,7 +102,7 @@ describe('예약 발송 컴포저 (#222)', () => {
     });
     render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
 
-    expect(await screen.findByText(/channel_archived/)).toBeTruthy();
+    expect(await screen.findByText(/채널이 보관됐다|the channel is archived/)).toBeTruthy();
   });
 
   it('취소 버튼이 취소를 부르고 목록을 다시 읽는다', async () => {

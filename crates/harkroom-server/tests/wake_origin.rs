@@ -358,25 +358,17 @@ async fn work_follows_only_when_it_is_one() {
     assert_eq!(x.turn(&one).await, None);
 }
 
-/// 예약 — 스스로 건 예약만 걸 때의 일을 잇는다. 갈래는 줄의 표지로 가른다.
+/// 예약 — 어느 갈래든 걸 때 적어 둔 일을 잇는다. 갈래는 줄의 표지로 가른다.
 #[tokio::test]
 async fn reservations_carry_their_kind_and_work() {
     let Some(x) = world().await else { return };
     wake_origin::enable();
     let a = x.work().await;
-    for (meta, want, keeps) in [
-        (r#"{"wake":{"reason":"x"}}"#, WakeOrigin::Scheduled, true),
-        (
-            r#"{"wake":{"loop":true}}"#,
-            WakeOrigin::ObjectiveLoop,
-            false,
-        ),
-        (r#"{"wake":{"quotaWait":{}}}"#, WakeOrigin::QuotaWait, false),
-        (
-            r#"{"wake":{},"switchTrial":{}}"#,
-            WakeOrigin::SwitchTrial,
-            false,
-        ),
+    for (meta, want) in [
+        (r#"{"wake":{"reason":"x"}}"#, WakeOrigin::Scheduled),
+        (r#"{"wake":{"loop":true}}"#, WakeOrigin::ObjectiveLoop),
+        (r#"{"wake":{"quotaWait":{}}}"#, WakeOrigin::QuotaWait),
+        (r#"{"wake":{},"switchTrial":{}}"#, WakeOrigin::SwitchTrial),
     ] {
         for scoped in [false, true] {
             let line = x.message().await;
@@ -397,11 +389,7 @@ async fn reservations_carry_their_kind_and_work() {
             let id = q.bind(&a).fetch_one(&x.admin).await.unwrap();
             let mut c = x.w.acquire().await.unwrap();
             let got = reservation(&mut c, &id, &line).await.unwrap();
-            assert_eq!(
-                got,
-                Stamp::for_test(want, keeps.then_some(a.as_str())),
-                "{meta}"
-            );
+            assert_eq!(got, Stamp::for_test(want, Some(a.as_str())), "{meta}");
         }
     }
 }
