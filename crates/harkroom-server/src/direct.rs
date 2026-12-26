@@ -69,6 +69,8 @@ pub struct Timing {
     pub keep_alive: Duration,
     /// 경로 하나의 (유휴 한계, 살아 있음 신호 간격). 비우면 iroh 기본(15초·5초)이다.
     pub path: Option<(Duration, Duration)>,
+    /// 묶을 주소 하나. 비우면 iroh 기본(IPv4·IPv6 모든 주소)이다. 시험이 기기와 닿는 길을 하나로 묶을 때만 준다.
+    pub bind: Option<SocketAddr>,
 }
 
 impl Default for Timing {
@@ -79,6 +81,7 @@ impl Default for Timing {
             idle: Duration::from_secs(15),
             keep_alive: Duration::from_secs(5),
             path: None,
+            bind: None,
         }
     }
 }
@@ -522,13 +525,20 @@ pub async fn start(
         ),
     }
     let public_key = cfg.key.public().to_string();
-    let endpoint = Endpoint::builder(presets::Minimal)
+    let mut builder = Endpoint::builder(presets::Minimal)
         .portmapper_config(PortmapperConfig::Disabled)
         .relay_mode(RelayMode::custom(cfg.relays.clone()))
         .secret_key(cfg.key)
         .alpns(vec![ALPN.to_vec()])
         .transport_config(transport(&timing))
-        .hooks(Gate(allowed.clone()))
+        .hooks(Gate(allowed.clone()));
+    if let Some(a) = timing.bind {
+        builder = builder
+            .clear_ip_transports()
+            .bind_addr(a)
+            .map_err(|e| format!("direct: bad bind address: {e}"))?;
+    }
+    let endpoint = builder
         .bind()
         .await
         .map_err(|e| format!("direct: endpoint did not start: {e}"))?;

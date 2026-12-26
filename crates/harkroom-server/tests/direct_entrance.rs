@@ -413,12 +413,12 @@ async fn which(c: &Connection, token: &str) -> String {
     panic!("답을 받지 못했다");
 }
 
-/// `[::1]` 에서 서버로 가는 UDP 를 나르는 다리. 끊으면(task 를 멈추면) 그 길이 죽는다.
+/// `[::1]` 로 온 UDP 를 `127.0.0.1` 의 서버로 나르는 다리. 끊으면(task 를 멈추면) 그 길이 죽는다.
 async fn udp_bridge(
     to: std::net::SocketAddr,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let front = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
-    let back = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+    let back = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let at = front.local_addr().unwrap();
     let h = tokio::spawn(async move {
         let (mut a, mut b) = (vec![0u8; 65536], vec![0u8; 65536]);
@@ -476,6 +476,9 @@ async fn server_cuts_when_only_the_relay_is_left() {
     // 경로의 유휴 한계만 줄인다(기본 15초) — 다리가 끊긴 것을 서버가 알아채는 시간이다.
     let timing = Timing {
         path: Some((Duration::from_secs(4), Duration::from_secs(1))),
+        // 서버는 IPv4 에만, 기기는 `[::1]` 에만 묶는다. 둘 다 IPv6 에 닿으면 iroh 가 다리를 거치지 않는 직접 길을
+        // 따로 열고(기기가 알린 `[::1]` 주소를 서버가 두드린다), 다리를 끊어도 그 길이 살아 서버가 끊지 않는 게 맞다.
+        bind: Some(([127, 0, 0, 1], 0).into()),
         ..every(NEVER)
     };
     let s = server_with(&db, 5, "one", &url, timing).await;
@@ -485,10 +488,12 @@ async fn server_cuts_when_only_the_relay_is_left() {
         .endpoint
         .bound_sockets()
         .into_iter()
-        .find(|a| a.is_ipv6())
-        .expect("IPv6 소켓이 없다")
+        .find(|a| a.is_ipv4())
+        .expect("IPv4 소켓이 없다")
         .port();
-    let (at, bridge) = udp_bridge(([0, 0, 0, 0, 0, 0, 0, 1], port).into()).await;
+    let (at, bridge) = udp_bridge(([127, 0, 0, 1], port).into()).await;
+    // 첫 악수에서 중계가 이겨도 나중에 다리로 직접 길을 열게, 서버가 다리 주소를 자기 주소로 알린다.
+    s.entrance.endpoint.add_external_addr(at).await;
     // 기기는 `[::1]` 에만 묶여 다리 말고는 IP 길이 없다.
     let ep = relayed(&key, &url)
         .clear_ip_transports()
