@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import type {
-  InboxEntry, AccountView, AgentSessionView, AgentTeamRow, ChannelPrefRow, ChannelRow, HandleGroupRow, MeView, MessageRow, PinRow } from '@harkroom/shared';
+  InboxEntry, AccountView, AgentActivityView, AgentSessionView, AgentTeamRow, ChannelPrefRow, ChannelRow, HandleGroupRow, MeView, MessageRow, PinRow } from '@harkroom/shared';
 import { CAPABILITIES } from '@harkroom/shared';
 import type { ApiClient } from '../../src/lib/api';
 
@@ -262,6 +262,7 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     // "못 물어봤다"(error) 화면 위에서 돌지 않고, "세션을 묻지 않았다" 도 단언할 수 있다.
     // 기본은 **진행 중인 턴이 없는** 상태다 — 세션이 있는 화면은 각 테스트가 덮어쓴다.
     agentSessions: vi.fn(async (): Promise<AgentSessionView[]> => []),
+    visibleTurns: vi.fn(async (): Promise<AgentActivityView[]> => []),
     // 쓰기 차례는 응답이 아니라 attach 뒤 `writer` 프레임이 알린다(스펙 §5-2 결정 2) —
     // 베이스에서는 아무 프레임도 안 오므로 읽기 전용이다. 쓰기를 열려면 테스트가 가짜
     // 소켓으로 `{type:'writer', writer:true}` 를 직접 흘려야 한다.

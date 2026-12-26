@@ -16,6 +16,11 @@ export const PERMISSION_CARD_OPTION = {
   approveTurn: 'approve_turn',
   /** [이 스레드로 위임장 만들고 더하기] — 위임 없는 턴의 요청. */
   approveNewMandate: 'approve_new_mandate',
+  /**
+   * [이 일의 스레드에 더하기] — merge. 카드를 세운 일의 뿌리 위임장에 청한 에이전트의 머지 줄을 더한다. 카드 meta 에는 어느 일인지 싣지 않는다
+   * (`permissionRequest.work` 표지만) — 보는 사람마다 `GET /agents/:id/permission-requests/:requestId/work` 로 묻는다.
+   */
+  approveWork: 'approve_work',
   deny: 'deny',
   /** 옛 id — 7일 승인. 위임이 있으면 `approve_mandate` 와 같다. */
   approveLegacy: 'approve',

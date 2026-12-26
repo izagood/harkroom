@@ -1307,6 +1307,21 @@ async fn open_denial_card(
             note = Some(pc::StandingNote::MandateEnded);
         }
     }
+    // 머지 판정이 일을 보면 오래 가는 선택지는 [이 일의 스레드에 더하기]뿐이다 — 더할 일이 없으면 [이번 한 번]만 남는다.
+    if !once.ci() {
+        use crate::core::card_work::{self, Offer};
+        match card_work::offer(&me.id, cause.filter(|_| operator)).await {
+            Offer::Off => {}
+            Offer::Add => {
+                card_work::mark(&mut meta);
+                note = None;
+            }
+            Offer::Closed => {
+                card_work::drop_standing(&mut meta);
+                note = None;
+            }
+        }
+    }
     pc::set_card_notes(&mut meta, once.ci(), note);
     let card_body = pc::merge_card_body(short, Some(&once), &format!("@{}", me.handle), &why);
     let mut sub = Map::new();

@@ -470,7 +470,7 @@ pub fn line_via(args: ApproveArgs<'_>) -> &'static str {
 /// P3 B4e — 소유자가 아닌 사람의 승인이면 알림 거리(TS `asOwner === false && decision !== 'deny'`, 기한은 `approval ?? grant`).
 /// 요청 줄에 채널·스레드가 없으면(드문 옛 꼴) 알릴 스레드가 없어 만들지 않는다.
 #[allow(clippy::too_many_arguments)]
-fn owner_notice(
+pub(super) fn owner_notice(
     as_owner: bool,
     args: ApproveArgs<'_>,
     kind: &str,
@@ -507,6 +507,10 @@ pub async fn approve_write(
     if let Some(t) = super::card_state::terminal_refusal(&locked.status) {
         return Ok(refused(t.status, t.code, t.message));
     }
+    // 일에 더하는 카드 — 카드의 선택지와 다른 승인을 먼저 막는다. 켜지지 않았으면 아래 길은 그대로다.
+    if let Some(no) = super::card_work::mismatch(conn, locked, decision).await? {
+        return Ok(no);
+    }
     // MG3 — 범위 요청·범위 선택지는 제 갈래에서만 정한다(grant 없이 줄 하나, 소유자의 카드 버튼만).
     if locked.kind == "scope" || decision == Decision::ApproveScope {
         return super::decide_scope::write(conn, locked, args, decision, as_owner).await;
@@ -514,6 +518,9 @@ pub async fn approve_write(
     if locked.expired {
         // TS 는 이 자리에서 카드를 만료로 닫는다 — 그 일은 TS 가 한다(쓰기 전).
         return Ok(ApproveOutcome::HandToTs);
+    }
+    if decision == Decision::ApproveWork {
+        return super::card_work::write(conn, locked, args, as_owner).await;
     }
     // S5.4 — 머지 거절 카드의 [이번 한 번](rust_takes 가 거절 기록 있음·위임장 없음·카드 once 있음만 들인다).
     if decision == Decision::ApproveOnce && locked.kind == "merge" {

@@ -76,6 +76,7 @@ pub mod cancel_down;
 pub mod cancel_requester;
 pub mod card_state;
 pub mod card_ui;
+pub mod card_work;
 pub mod cause_link;
 pub mod channel_auto_mention_doc;
 pub mod channel_create_update;

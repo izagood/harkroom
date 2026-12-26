@@ -13,6 +13,7 @@ import { CardMessageLink } from './CardMessageLink';
 import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
 import { stallChoiceText } from '../lib/stallChoice';
 import { useDecideCheck } from './useDecideCheck';
+import { useCardWork } from './useCardWork';
 import { CARD_FRAME, CARD_KIND } from './ui/cardFrame';
 import { LockGlyph, QuestionGlyph } from './ui/glyphs';
 import { serverCardClose } from '../lib/cardClose';
@@ -84,6 +85,11 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
     mirrorRootId ? mirrorTarget?.agentId ?? null : typeof reqMeta?.agentId === 'string' ? reqMeta.agentId : null,
     mirrorRootId ? mirrorTarget?.channelId ?? null : typeof reqMeta?.channelId === 'string' ? reqMeta.channelId : message.channelId,
   );
+  // 일에 더하는 원본 카드 — 거울에는 `permissionRequest` 가 없어 묻지 않는다.
+  const workReq = message.meta?.permissionRequest as { requestId?: unknown } | undefined;
+  const forWork = !!ask?.options.some((o) => o.id === 'approve_work');
+  const askWork = forWork && !!workReq && !mirrorRootId;
+  const cardWork = useCardWork(askWork && typeof reqMeta?.agentId === 'string' ? reqMeta.agentId : null, askWork && typeof workReq?.requestId === 'string' ? workReq.requestId : null, message.meta);
   if (!ask) return null;
   // W4: 위임장 줄 카드(또는 권한 카드 거울)는 선택지 목록 대신 줄 상자와 버튼을 그린다.
   const lined = revealNeutralMirror(readCardSource(message.meta), mirrorRoot);
@@ -103,6 +109,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
       // r5(designer s1): 소유자 이름을 모르면 「· {owner} 차례」 꼬리 없이(모바일과 같다).
       // designer 시안 v2 ②: 서버 값이 있으면 보는 사람마다 — 정할 수 있으면 「· 네가 정할 수 있다」, 없으면 꼬리 없음.
       // 받기 전·옛 서버는 전처럼 「· {owner} 차례」(소유자면 버튼이 이미 서 있다).
+      // 여기서 허락할 길이 하나도 없으면(더할 수 없고 [이번 한 번]도 없음) 누구 차례라고도, 네가 정할 수 있다고도 하지 않는다.
+      if (forWork && !lined.line?.limits.approve_once && cardWork.work?.canAdd !== true) return t('mandateCard.headNew');
       if (decide) {
         const mine = decide.viewerCanDecide || (!!lineHeadOwnerId && lineHeadOwnerId === myId);
         if (lined.mandate) return mine ? t('mandateCard.headCanDecide') : t('mandateCard.headNoOwner');
@@ -247,7 +255,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
         <MandateLineBody message={message} src={lined} canChoose={canChoose} optionIds={ask.options.map((o) => o.id)}
           answeredWith={ask.answeredWith ?? null} closedReason={closed && !answered ? (closedReason ?? 'declined') : null}
           supersededBy={ask.supersededBy ?? null} onOpenSettings={onOpenSettings} headSaysResult={resultHead != null}
-          decideTarget={mirrorTarget} {...(neutralRevealed && mirrorRoot ? { contextText: cardContextText(mirrorRoot, t) } : {})} />
+          decideTarget={mirrorTarget} cardWork={askWork ? cardWork : null} {...(neutralRevealed && mirrorRoot ? { contextText: cardContextText(mirrorRoot, t) } : {})} />
       )}
       {!lined && (replied || held) && !pickAnyway && forMe && (
         <div className="px-2 pb-2 pt-1">
@@ -452,13 +460,14 @@ export function grantedWithoutLine(request: Record<string, unknown> | null | und
 }
 
 function isStandingAnswer(id: string | null): boolean {
-  return id === 'approve_new_mandate' || id === 'approve_mandate' || id === 'approve';
+  return id === 'approve_new_mandate' || id === 'approve_mandate' || id === 'approve' || id === 'approve_work';
 }
 
 /** r5: 줄 카드에서 고른 선택지 → 결과 머리 키. 모르는 선택지면 null(옛 머리). */
-export function lineResultKey(id: string | null): 'mandateCard.result.denied' | 'mandateCard.result.added' | 'mandateCard.result.once' | 'mandateCard.result.newAdded' | 'mandateCard.result.turn' | null {
+export function lineResultKey(id: string | null): 'mandateCard.result.denied' | 'mandateCard.result.added' | 'mandateCard.result.once' | 'mandateCard.result.newAdded' | 'mandateCard.result.turn' | 'mandateCard.result.addedWork' | null {
   if (id === 'deny') return 'mandateCard.result.denied';
   if (id === 'approve_turn') return 'mandateCard.result.turn';
+  if (id === 'approve_work') return 'mandateCard.result.addedWork';
   if (id === 'approve_new_mandate') return 'mandateCard.result.newAdded';
   if (id === 'approve_mandate' || id === 'approve') return 'mandateCard.result.added';
   if (id === 'approve_once' || id === 'approve_hour') return 'mandateCard.result.once';

@@ -53,7 +53,7 @@ import { AgentMemoryCleanup } from './AgentMemoryCleanup';
 import { openWindow } from '../../lib/windowActions';
 import { fallbackState, type AgentFix, type AgentStateView, type AgentThreadRef } from '../../lib/agentStates';
 import { AgentMoreActions } from './AgentMoreActions';
-import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, useDisableStopsWork, usePolled } from './AgentStateView';
+import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, useDisableStopsWork, usePolled, useAgentStates } from './AgentStateView';
 import { canSeeAgentConfig } from '../../lib/agentConfigGate';
 // 팀 묶음(`docs/desktop-agent-cards.html` 4단계). 카드가 `AgentGrid` 를 재사용하지 않은
 // 근거는 `TeamGrid` 머리 주석에 있다 — 요지는 `AgentGridPlace` 가 못 박은 것이다:
@@ -626,22 +626,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   );
   const activity = usePolled(askActivity);
   const listing = view === 'grid' && group === 'agents' && connected;
-  /** AI 연결까지 보는 조회는 에이전트마다 한 번씩 읽는다. 목록을 열 때만 청하고, 그 답은 다시 열 때까지 이어 쓴다. */
-  const askStates = useMemo(() => {
-    if (!listing) return null;
-    let noConnection: Map<string, AgentFix> | null = null;
-    return async () => {
-      const first = noConnection === null;
-      const { agents: rows } = await getController().listAgentStates(first);
-      const isConn = (f: AgentFix) => f.code === 'no_connection';
-      if (first) noConnection = new Map(rows.flatMap((r) => r.attention.filter(isConn).map((f) => [r.agentId, f] as const)));
-      return new Map(rows.map((r) => {
-        const kept = noConnection?.get(r.agentId);
-        return [r.agentId, kept && !r.attention.some(isConn) ? { ...r, attention: [...r.attention, kept] } : r] as const;
-      }));
-    };
-  }, [listing]);
-  const polledStates = usePolled(askStates);
+  const polledStates = useAgentStates(listing);
   const oldVersion = useMemo(() => new Set(staleRunners({
     agents, live: new Set(online), operators: operatorVersions,
   }).stale), [agents, online, operatorVersions]);
