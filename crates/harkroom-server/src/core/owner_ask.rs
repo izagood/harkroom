@@ -10,7 +10,7 @@
 //!   거절한다. 버튼 답·묶음·거울·글 승인 길은 이 두 종류를 허락하지 못한다([`is_kind`]). 거절은 예전 길이 받되 소유자만 된다.
 //! - 소유자의 일로 보는 것은 임대에 적힌 값과 옆 칸에 이은 값(`principal_shadow`)이 모두 소유자일 때다. 이은 값이 없는 임대는 원인이
 //!   소유자가 쓴 글일 때만이다([`mine`]).
-//! - 시킨 사람을 모르면 막는다. 소유자의 자동화가 연 턴이고 그 스레드에 다른 사람이 시킨 자취가 없을 때만 예전 그대로 두고 센다([`render`]).
+//! - 시킨 사람을 모르면 막는다. 소유자의 자동화가 정한 때에 열었거나 소유자가 직접 돌린 턴이고 그 스레드에 다른 사람이 시킨 자취가 없을 때만 예전 그대로 두고 센다([`render`]).
 use super::ask::{AskState, ok_json};
 use super::decide_approve as da;
 use super::decide_core as dc;
@@ -65,6 +65,18 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("owner_use_approval.expires_at", "UPDATE"),
     ("owner_use_approval.used_at", "UPDATE"),
     ("owner_use_approval.used_lease_id", "UPDATE"),
+    // 자동화 회차인가([`work_sql`]).
+    ("automation_run.automation_id", "SELECT"),
+    ("automation_run.message_id", "SELECT"),
+    ("automation_run.trigger_kind", "SELECT"),
+    ("automation_run.initiated_by", "SELECT"),
+    ("automation.id", "SELECT"),
+    ("automation.owner_id", "SELECT"),
+    ("automation.channel_id", "SELECT"),
+    ("automation.enabled", "SELECT"),
+    ("automation.approved_at", "SELECT"),
+    ("automation.deleted_at", "SELECT"),
+    ("automation.mandate_session_at", "SELECT"),
 ];
 
 /// 카드 내용을 읽는 역할에 드는 칸([`detail_route`]).
@@ -142,7 +154,8 @@ impl Work {
     }
 }
 
-/// 임대 하나와 원인 글. 끝 칸은 시킨 사람이 빈 임대에서만 읽는다 — 이 스레드에 소유자가 아닌 사람이 시킨 자취가 있는가.
+/// 임대 하나와 원인 글. 카드 답과 그림 버튼·체크 목록 줄은 같은 칸으로 읽는다(누른 사람의 말이 아니다). 자동화 칸은 자동화 위임장과 같은
+/// 조건의 회차([`super::turn_lease::automation_run_expr`])이고 그 자동화의 주인이 에이전트의 소유자일 때만 참이다. 끝 칸은 시킨 사람이 빈 임대에서만 읽는다 — 이 스레드에 소유자가 아닌 사람이 시킨 자취가 있는가.
 fn work_sql() -> &'static str {
     static S: OnceLock<String> = OnceLock::new();
     S.get_or_init(|| {
@@ -151,13 +164,14 @@ fn work_sql() -> &'static str {
             "l.thread_root_id",
             "c.owner_account_id",
         );
+        let run = super::turn_lease::automation_run_expr("l.cause_message_id", "l.agent_id");
         format!(
             "select l.principal_account_id::text, c.owner_account_id::text, l.channel_id::text, \
                     l.thread_root_id::text, l.cause_message_id::text, \
                     l.shadow_principal_branch, l.shadow_principal_id::text, \
-                    coalesce(m.meta ?| array['ask', 'permissionRequest', 'permissionMirror', 'askBundle'], false), \
+                    coalesce(m.meta ?| array['ask', 'permissionRequest', 'permissionMirror', 'askBundle', 'uiAction', 'uiCheck'], false), \
                     coalesce(m.author_id = c.owner_account_id, false), \
-                    coalesce(m.meta ? 'automation', false), \
+                    exists (select 1 from ({run}) r where r.\"delegatorId\" = r.\"ownerId\" and r.\"channelId\" = l.channel_id), \
                     (case when l.principal_account_id is not null then false else {others} \
                        or exists (select 1 from message t \
                             where (t.thread_root_id = l.thread_root_id or t.id = l.thread_root_id) \

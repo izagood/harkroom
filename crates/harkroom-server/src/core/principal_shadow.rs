@@ -160,7 +160,7 @@ fn build_shadow_sql() -> String {
                       m.meta->'loopStall'->>'workId' as stall_work, \
                       m.meta->'wake'->'loop'->>'workId' as loop_work, \
                       (case \
-                         when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then null \
+                         when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then 'press' \
                          when exists (select 1 from wake fw where fw.state <> 'canceled' and fw.account_id = $1::uuid \
                                        and fw.message_id = m.id and fw.reason in ('delegation_done', 'delegation_update', 'delegation_followup')) \
                            then 'followup' \
@@ -305,7 +305,8 @@ pub fn effective(decided: &Decided, apply: Apply, current: Option<&str>) -> Opti
 }
 
 /// 갈래 글자와 계산한 값, 지금 값 → (적을 갈래, 적을 값)(순수). 갈래가 없거나 모르는 글자면 지금 값 그대로(`same`)다 —
-/// 내 것이 아닌 예약 줄(`wake_other`)은 이을 턴을 모르므로 지금처럼 비운다.
+/// 내 것이 아닌 예약 줄(`wake_other`)은 이을 턴을 모르므로 지금처럼 비운다. 그림 버튼·체크 목록 줄(`press`)은 임대의 지금 값은 그대로 두고
+/// 이을 값만 비운다.
 pub fn resolve(
     branch: Option<&str>,
     computed: Option<String>,
@@ -313,6 +314,7 @@ pub fn resolve(
 ) -> (&'static str, Option<String>) {
     match branch {
         Some("wake_other") => ("wake", None),
+        Some("press") => ("same", None),
         Some(b) => match BRANCHES.iter().find(|k| **k == b && b != "same") {
             Some(k) => (k, computed),
             None => ("same", current.map(str::to_owned)),
@@ -588,6 +590,11 @@ mod tests {
             resolve(Some("wake_other"), Some("x".into()), None),
             ("wake", None)
         );
+        // 버튼을 누른 것은 말이 아니다 — 이을 값만 비운다.
+        assert_eq!(
+            resolve(Some("press"), Some("x".into()), Some("a")),
+            ("same", None)
+        );
     }
 
     #[test]
@@ -681,7 +688,7 @@ mod tests {
         order(
             read,
             &[
-                "when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then null",
+                "when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then 'press'",
                 "'delegation_followup')) then 'followup'",
                 "lw.reason = 'wake')",
                 "when m.kind = 'system' and m.meta ? 'planAuto' then null",

@@ -77,6 +77,18 @@ struct Sql {
     max_reissues: i64,
 }
 
+/// 원인 글 `cause`·에이전트 `agent`(둘 다 SQL 식)의 자동화 회차 — 자동화 위임장과 같은 골든 조건을 다른 문장 안에 끼운다.
+/// 줄은 `automationId`·`delegatorId`·`ownerId`·`channelId` 다. 안쪽 별칭(`r`·`a`·`m`·`c`)은 식의 별칭과 겹치면 안 된다.
+pub(crate) fn automation_run_expr(cause: &str, agent: &str) -> String {
+    let v: Value = serde_json::from_str(include_str!("../../golden/sql_fragments.json"))
+        .expect("golden/sql_fragments.json");
+    let golden = v["turn_lease_automation_run"]
+        .as_str()
+        .expect("golden fragment turn_lease_automation_run");
+    assert!(golden.contains("$1::uuid") && golden.contains("$2::uuid"));
+    golden.replace("$1::uuid", cause).replace("$2::uuid", agent)
+}
+
 /// 임대 넣기 문장(골든)에 `auth_work_id` 칸을 더한다. 값은 마지막 자리(`$12`)다.
 fn insert_with_work(golden: &str) -> String {
     let out = golden
