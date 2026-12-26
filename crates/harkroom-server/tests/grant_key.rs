@@ -1,4 +1,4 @@
-//! 7일 허가의 열쇠 칸(마이그레이션 278)과 시킨 사람별 도구 허가(`HARKROOM_GRANT_PRINCIPAL`)를 실제 스키마에서 본다:
+//! 7일 허가의 열쇠 칸(마이그레이션 278)·넓은 기본 키(292)와 시킨 사람별 도구 허가(`HARKROOM_GRANT_PRINCIPAL`)를 실제 스키마에서 본다:
 //! 옛 서버의 저장 문장 · 좁은·넓은 기본 키에서 새 저장 문장 · 켜면 시킨 사람의 줄만 · 끄면 두 줄 다 · 읽기·목록·거두기·만료 ·
 //! 머지·API·사람 권한 줄은 한 줄 그대로. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use axum::extract::{ConnectInfo, Path, RawQuery, State};
@@ -19,11 +19,10 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
 
-/// 다음 릴리스의 기본 키 — 제약 이름은 그대로다.
-const WIDE_PKEY: [&str; 2] = [
+/// 292 앞의 기본 키 — 제약 이름은 같다.
+const NARROW_PKEY: [&str; 2] = [
     "alter table account_grant drop constraint account_grant_pkey",
-    "alter table account_grant add constraint account_grant_pkey \
-       primary key (account_id, capability, scope, principal_id, repo, repo_path)",
+    "alter table account_grant add constraint account_grant_pkey primary key (account_id, capability, scope)",
 ];
 /// 앞 릴리스 서버의 저장 문장 꼴.
 const OLD_UPSERT: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
@@ -100,10 +99,8 @@ impl Env {
         .unwrap();
         switches::reload(&self.pool).await.unwrap();
     }
-    async fn widen(&self) {
-        for q in WIDE_PKEY {
-            exec(&self.pool, q, &[]).await.unwrap();
-        }
+    /// 마이그레이션이 만든 기본 키로 켤 수 있다.
+    async fn ready(&self) {
         assert_eq!(
             grant_key::check(&self.pool).await.unwrap(),
             Vec::<String>::new()
@@ -256,11 +253,14 @@ async fn env() -> Option<Env> {
     })
 }
 
-/// 이 판의 스키마: 옛 문장도 새 문장도 돌고, 스위치만 켜서는 갈리지 않는다.
+/// 292 앞의 스키마: 옛 문장도 새 문장도 돌고, 스위치만 켜서는 갈리지 않는다.
 #[tokio::test]
 async fn narrow_key_keeps_everything_as_it_was() {
     let Some(e) = env().await else { return };
     let scope = e.scope();
+    for q in NARROW_PKEY {
+        exec(&e.pool, q, &[]).await.unwrap();
+    }
     exec(&e.pool, OLD_UPSERT, &[&e.agent, &scope, &e.alice])
         .await
         .unwrap();
@@ -273,36 +273,146 @@ async fn narrow_key_keeps_everything_as_it_was() {
     assert_eq!(e.owners().await, vec![grant_key::UNSET.to_owned()]);
     let t = e.turn(&e.bob).await;
     assert_eq!(e.rules(&t).await, (json!([RULE]), json!([RULE])));
-    // 열쇠 칸은 도구 허가에만, 위치는 정한 꼴로만.
-    for (cap, col, val) in [
-        ("repo.merge", "principal_id", e.bob.as_str()),
-        ("tool.allow", "repo_path", "a/b"),
-        ("tool.allow", "repo", "acme/x"),
+}
+
+/// 위치·시킨 사람이 다르면 다른 줄이고, 칸은 정한 허가에 정한 꼴·길이로만 적힌다.
+#[tokio::test]
+async fn wide_key_shape_and_limits() {
+    let Some(e) = env().await else { return };
+    e.ready().await;
+    let put = async |cap: &str, scope: &str, who: &str, repo: &str, path: &str| -> Option<String> {
+        sqlx::query(
+            "insert into account_grant (account_id, capability, scope, granted_by, principal_id, repo, repo_path) \
+             values ($1::uuid, $2, $3, $4::uuid, $5::uuid, $6, $7)",
+        )
+        .bind(&e.agent)
+        .bind(cap)
+        .bind(scope)
+        .bind(&e.alice)
+        .bind(who)
+        .bind(repo)
+        .bind(path)
+        .execute(&e.pool)
+        .await
+        .err()
+        .map(|x| x.as_database_error().and_then(|d| d.code()).map_or(x.to_string(), |c| c.into_owned()))
+    };
+    let (none, bob) = (grant_key::UNSET, e.bob.as_str());
+    let scope = e.scope();
+    // 색인이 줄여 담지 못하게 고르지 않은 글자로 채운다.
+    let noise = |n: usize| -> String {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                char::from(
+                    b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-"
+                        [(x >> 33) as usize % 64],
+                )
+            })
+            .collect()
+    };
+    let wide_rule: String = noise(300)
+        .bytes()
+        .map(|b| char::from_u32(0x1F000 + u32::from(b) * 7).unwrap())
+        .collect();
+    let longest = format!("tool:{}:{wide_rule}", e.ch);
+    for (cap, sc, who, repo, path) in [
+        ("tool.allow", scope.as_str(), none, "", ""),
+        ("tool.allow", &scope, bob, "", ""),
+        ("tool.allow", &scope, bob, "acme/x", "."),
+        ("tool.allow", &scope, bob, "acme/x", "a/b"),
+        ("tool.allow", &scope, bob, "acme/y", "a/b"),
+        ("tool.allow", &scope, bob, "", "/w/a"),
+        ("tool.allow", &longest, bob, &noise(201), &noise(1024)),
+        ("repo.merge", "repo:acme/x", none, "", ""),
+        ("repo.merge", "repo:acme/x", bob, "", ""),
     ] {
-        let q = format!(
-            "insert into account_grant (account_id, capability, scope, granted_by, {col}) values ($1::uuid, $2, 's', $3::uuid, $4{})",
-            if col == "principal_id" { "::uuid" } else { "" }
+        assert_eq!(
+            put(cap, sc, who, repo, path).await,
+            None,
+            "{cap} {repo} {path}"
         );
-        let r = sqlx::query(sqlx::AssertSqlSafe(q))
-            .bind(&e.agent)
-            .bind(cap)
-            .bind(&e.alice)
-            .bind(val)
-            .execute(&e.pool)
-            .await;
-        let code = r
-            .unwrap_err()
-            .as_database_error()
-            .and_then(|d| d.code().map(|c| c.into_owned()));
-        assert_eq!(code.as_deref(), Some("23514"), "{cap} {col}");
+    }
+    assert_eq!(
+        put("tool.allow", &scope, bob, "acme/x", ".")
+            .await
+            .as_deref(),
+        Some("23505")
+    );
+    for (cap, who, repo, path) in [
+        ("api.call", bob, "", ""),
+        ("repo.read", bob, "", ""),
+        ("agent.manage", bob, "", ""),
+        ("repo.merge", none, "acme/x", "."),
+        ("repo.merge", none, "", "/w/a"),
+        ("tool.allow", none, "", "a/b"),
+        ("tool.allow", none, "acme/x", ""),
+        ("tool.allow", none, "acme/x", "/a"),
+        ("tool.allow", none, "acme/x", &noise(1025)),
+        ("tool.allow", none, &noise(202), "."),
+    ] {
+        assert_eq!(
+            put(cap, "s", who, repo, path).await.as_deref(),
+            Some("23514"),
+            "{cap} {repo} {path}"
+        );
     }
 }
 
-/// 넓은 기본 키: 옛 서버의 저장 문장은 실패한다 — 그래서 기본 키는 다음 릴리스에서 바꾼다. 다른 허가는 여전히 한 줄이다.
+/// 위치가 적힌 줄은 스위치가 꺼져 있어도 턴의 규칙·이미 가진 것·남은 기한에 나오지 않고, 위치 없는 승인을 막지도 않는다.
+#[tokio::test]
+async fn located_grant_never_applies_elsewhere_while_off() {
+    use harkroom_server::core::self_serve::read_held;
+    let Some(e) = env().await else { return };
+    e.ready().await;
+    e.switch("off").await;
+    exec(
+        &e.pool,
+        "insert into account_grant (account_id, capability, scope, granted_by, principal_id, repo, repo_path) \
+         values ($1::uuid, 'tool.allow', $2, $3::uuid, $4::uuid, 'acme/x', '.'), ($1::uuid, 'tool.allow', $2, $3::uuid, $4::uuid, '', '/w/a')",
+        &[&e.agent, &e.scope(), &e.alice, &e.bob],
+    )
+    .await
+    .unwrap();
+    let t = e.turn(&e.bob).await;
+    assert_eq!(e.rules(&t).await, (json!([]), json!([])));
+    let held = async || {
+        read_held(&e.pool, &e.agent, &e.ch)
+            .await
+            .unwrap()
+            .tool_rules
+    };
+    assert!(held().await.is_empty());
+    let kept: Option<(Option<String>, Option<String>)> = sqlx::query_as(KEPT_GRANT_EXPIRES)
+        .bind(&e.agent)
+        .bind("tool.allow")
+        .bind(e.scope())
+        .fetch_optional(&e.pool)
+        .await
+        .unwrap();
+    assert!(kept.is_none(), "{kept:?}");
+    let wrote: Option<i32> = sqlx::query_scalar(UPSERT_TOOL_GRANT_BY_USER)
+        .bind(&e.agent)
+        .bind(e.scope())
+        .bind(&e.alice)
+        .bind("2999-01-01T00:00:00Z")
+        .bind("2000-01-01T00:00:00Z")
+        .fetch_optional(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(wrote, Some(1), "위치가 적힌 줄이 위치 없는 승인을 막았다");
+    assert_eq!(e.rules(&t).await, (json!([RULE]), json!([RULE])));
+    assert_eq!(held().await, vec![RULE.to_owned()]);
+}
+
+/// 넓은 기본 키: 옛 서버의 저장 문장은 실패한다 — 그래서 278 다음 릴리스에서 바꿨다. 다른 허가는 여전히 한 줄이다.
 #[tokio::test]
 async fn wide_key_breaks_only_the_old_statement() {
     let Some(e) = env().await else { return };
-    e.widen().await;
+    e.ready().await;
     let r = exec(&e.pool, OLD_UPSERT, &[&e.agent, &e.scope(), &e.alice]).await;
     let code = r
         .unwrap_err()
@@ -379,7 +489,7 @@ async fn wide_key_breaks_only_the_old_statement() {
 #[tokio::test]
 async fn two_people_hold_the_same_rule() {
     let Some(e) = env().await else { return };
-    e.widen().await;
+    e.ready().await;
     // 켜기 전의 줄은 표지 값이다 — 켜면 아무 턴에도 맞지 않는다.
     e.approve(&e.alice).await;
     e.switch("on").await;

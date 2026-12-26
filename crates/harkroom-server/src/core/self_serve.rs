@@ -36,7 +36,7 @@ pub struct Held {
 
 /// 읽기 — 만료 안 된 `repo.merge`·이 채널의 `tool.allow` scope 와, 정지 안 된 비밀 부여(이 채널 또는 채널 무관)의 이름.
 pub const HELD_SQL: &str = "select 'g' as src, scope as v from account_grant \
-      where account_id = $1::uuid and (expires_at is null or expires_at > now()) \
+      where account_id = $1::uuid and (expires_at is null or expires_at > now()) and repo = '' and repo_path = '' \
         and ((capability = 'repo.merge' and left(scope, 5) = 'repo:') \
           or (capability = 'tool.allow' and left(scope, length($3::text)) = $3::text)) \
      union all \
