@@ -308,7 +308,8 @@ pub async fn get_thread_decisions(
     // 질의 `includeSuperseded=1` 이면 뒤집힌 줄·끝난 단계 줄도 싣는다.
     let include = url::form_urlencoded::parse(raw.as_deref().unwrap_or("").as_bytes())
         .any(|(k, v)| k == "includeSuperseded" && include_superseded(Some(&v)));
-    match super::mcp::thread_decision::read_for(pool, &me.id, &root_id, include).await {
+    let side = super::turn_principal::Side::Off;
+    match super::mcp::thread_decision::read_for(pool, &me.id, &root_id, include, &side).await {
         Some(v) => json_ok(v.to_string()),
         None => internal(sqlx::Error::Protocol("thread_decision read failed".into())),
     }

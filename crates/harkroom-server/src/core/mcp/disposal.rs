@@ -102,24 +102,29 @@ pub fn put_meta(meta: &mut Map<String, Value>, d: &Disposal) {
 }
 
 /// 처분 안 된 사람 말 — [`thread_decision`] 의 근거 글과 같은 거름(지워지지 않은 `user` 글 · 자동화 아님 · 사람 계정) + [`SINCE`] 뒤.
-/// 새 것부터. `$1` 스레드, `$2` 시작 때.
+/// 새 것부터. `$1` 스레드, `$2` 시작 때, `$3` 참이면 시킨 사람을 모르는 턴이 올린 줄은 처분으로 세지 않는다.
 pub const UNDISPOSED_SQL: &str = "select m.id::text from message m join account a on a.id = m.author_id \
      where coalesce(m.thread_root_id, m.id) = $1::uuid and m.deleted_at is null and m.kind = 'user' \
        and not jsonb_exists(m.meta, 'automation') and a.kind = 'human' \
        and m.created_at >= $2::timestamptz \
-       and not exists (select 1 from thread_decision d where d.source_message_id = m.id) \
+       and not exists (select 1 from thread_decision d where d.source_message_id = m.id and not ($3 and d.asker_side is not null)) \
        and not exists (select 1 from message r \
              where coalesce(r.thread_root_id, r.id) = $1::uuid and r.deleted_at is null \
                and jsonb_exists(coalesce(r.meta->'disposal'->'noDecision', '[]'::jsonb), m.id::text)) \
      order by m.created_at desc, m.id desc";
 
-/// 처분 안 된 사람 말 (수, 새 것부터 [`IDS_MAX`] 개).
-pub async fn undisposed(read: &PgPool, root: &str) -> sqlx::Result<(usize, Vec<String>)> {
-    let ids: Vec<String> = sqlx::query_scalar(UNDISPOSED_SQL)
+async fn undisposed_rows(read: &PgPool, root: &str, side: &Side) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(UNDISPOSED_SQL)
         .bind(root)
         .bind(SINCE)
+        .bind(side.splits())
         .fetch_all(read)
-        .await?;
+        .await
+}
+
+/// 처분 안 된 사람 말 (수, 새 것부터 [`IDS_MAX`] 개).
+pub async fn undisposed(read: &PgPool, root: &str) -> sqlx::Result<(usize, Vec<String>)> {
+    let ids = undisposed_rows(read, root, &Side::Off).await?;
     let n = ids.len();
     Ok((n, ids.into_iter().take(IDS_MAX).collect()))
 }
@@ -130,14 +135,7 @@ async fn undisposed_own(
     root: &str,
     side: &Side,
 ) -> sqlx::Result<(usize, Vec<String>)> {
-    if matches!(side, Side::Off | Side::Owner(_)) {
-        return undisposed(read, root).await;
-    }
-    let ids: Vec<String> = sqlx::query_scalar(UNDISPOSED_SQL)
-        .bind(root)
-        .bind(SINCE)
-        .fetch_all(read)
-        .await?;
+    let ids = undisposed_rows(read, root, side).await?;
     let ids = crate::core::turn_principal::own_words(read, side, ids).await?;
     Ok((ids.len(), ids.into_iter().take(IDS_MAX).collect()))
 }
@@ -146,13 +144,9 @@ async fn undisposed_own(
 pub async fn undisposed_ids(
     read: &PgPool,
     root: &str,
+    side: &Side,
 ) -> Option<std::collections::HashSet<String>> {
-    let ids: Vec<String> = sqlx::query_scalar(UNDISPOSED_SQL)
-        .bind(root)
-        .bind(SINCE)
-        .fetch_all(read)
-        .await
-        .ok()?;
+    let ids = undisposed_rows(read, root, side).await.ok()?;
     Some(ids.into_iter().collect())
 }
 
