@@ -1,0 +1,251 @@
+/** 설정 › AI 연결의 API 키 — 한곳에서 넣고 주고 바꾸고 지운다. 길이 없는 서버에서는 에이전트를 골라 넣는다. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+import { ProviderAccountsSettings } from '../src/components/settings/ProviderAccountsSettings';
+import { ApiError, type ExecCredentialRow, type ExecKeyImpact, type ExecKeyRow } from '../src/lib/api';
+import type { Controller } from '../src/state/controller';
+import { setController } from '../src/state/controller';
+import { useActiveStore } from '../src/state/communities';
+import { usePrefsStore } from '../src/state/prefsStore';
+import { acc } from './helpers/fakeApi';
+
+const VALUE = 'test-key-value-000';
+const key = (extra: Partial<ExecKeyRow> = {}): ExecKeyRow => ({
+  id: 'k1', name: 'exec-anthropic-1', baseUrl: 'https://api.anthropic.com', provider: 'anthropic', harnesses: ['claude-code'], kept: true, secretId: 's1', agentIds: [], ...extra,
+});
+const hit = (agentId: string, extra: Partial<ExecKeyImpact> = {}): ExecKeyImpact => ({ agentId, has: false, newHarness: null, grantsToSuspend: 0, secretsToSuspend: 0, ...extra });
+const IMPACT = [hit('a1'), hit('a2', { newHarness: 'codex', grantsToSuspend: 4, secretsToSuspend: 3 })];
+
+function setup(over: Record<string, unknown> = {}, { isAdmin = false, agents = [] as unknown[] } = {}) {
+  const api = {
+    baseUrl: 'https://example.com',
+    execCredentials: vi.fn(async () => [] as ExecCredentialRow[]),
+    execKeys: vi.fn(async (): Promise<ExecKeyRow[] | null> => []),
+    execKeyImpactOfProvider: vi.fn(async (_p: string) => IMPACT),
+    execKeyImpactOfKey: vi.fn(async (_id: string) => IMPACT),
+    enterExecKey: vi.fn(async (_p: unknown, _v: string, ids: string[]) => ({ id: 'k9', agents: ids.map((agentId) => ({ agentId, already: false, newHarness: null, grantsSuspended: agentId === 'a2' ? 4 : 0 })) })),
+    enterAgentExecKey: vi.fn(async () => ({ id: 'k9' })),
+    giveExecKey: vi.fn(async (_id: string, agentId: string) => ({ agentId, already: false, newHarness: null, grantsSuspended: 0 })),
+    disallowAgentExecCredential: vi.fn(async () => undefined),
+    replaceExecKey: vi.fn(async () => ({ id: 'k1' })),
+    deleteExecKey: vi.fn(async () => undefined),
+    deleteExecCredential: vi.fn(async () => undefined),
+    ...over,
+  };
+  setController({ api, operators: vi.fn(async () => []), listAgents: vi.fn(async () => agents) } as unknown as Controller);
+  useActiveStore.getState().set({
+    me: { ...acc('u1', 'hana'), isAdmin },
+    accounts: { u1: acc('u1', 'hana'), a1: acc('a1', 'planner'), a2: acc('a2', 'writer') },
+  } as never);
+  render(<ProviderAccountsSettings />);
+  return api;
+}
+const openAdd = async () => {
+  await waitFor(() => { fireEvent.click(screen.getByTestId('ai-add')); expect(screen.getByRole('menuitem', { name: 'API 키 넣기' })).toBeTruthy(); });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'API 키 넣기' }));
+  return screen.findByTestId('ai-key-add');
+};
+const typeKey = () => fireEvent.change(screen.getByLabelText('키'), { target: { value: VALUE } });
+const box = (id: string) => within(screen.getByTestId(`ai-key-agent-${id}`)).getByRole('checkbox');
+
+beforeEach(() => usePrefsStore.getState().setLocale('ko'));
+afterEach(() => { cleanup(); useActiveStore.getState().reset(); usePrefsStore.getState().setLocale('system'); });
+
+describe('키 넣기', () => {
+  it('에이전트를 고르지 않아도 키만 저장한다', async () => {
+    const api = setup();
+    await openAdd();
+    await screen.findByTestId('ai-key-agent-a1');
+    typeKey();
+    expect(screen.getByTestId('ai-key-submit').textContent).toBe('키만 넣기');
+    fireEvent.click(screen.getByTestId('ai-key-submit'));
+    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith('anthropic', VALUE, []));
+    expect((await screen.findByTestId('ai-key-added')).textContent).toContain('아직 쓰는 에이전트가 없다');
+    expect(api.execKeys).toHaveBeenCalledTimes(2);
+  });
+
+  it('처음 쓰는 서비스를 주면 멈출 비밀 수를 먼저 말하고, 고른 에이전트에게 준다', async () => {
+    const api = setup();
+    await openAdd();
+    expect((await screen.findByTestId('ai-key-agent-a2')).textContent).toContain('받은 비밀 3개가 멈춘다');
+    expect(screen.getByTestId('ai-key-agent-a1').textContent).toContain('이미 일한다');
+    expect(screen.queryByTestId('ai-key-stops')).toBeNull();
+    fireEvent.click(box('a2'));
+    expect(screen.getByTestId('ai-key-stops').textContent).toContain('writer');
+    typeKey();
+    expect(screen.getByTestId('ai-key-submit').textContent).toBe('넣고 1명에게 주기');
+    fireEvent.click(screen.getByTestId('ai-key-submit'));
+    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith('anthropic', VALUE, ['a2']));
+    expect((await screen.findByTestId('ai-key-added')).textContent).toContain('비밀 허락 4개가 멈췄다');
+  });
+
+  it('서비스를 바꾸면 다시 묻고, 늦게 온 앞 답을 쓰지 않으며, 답이 오기 전에는 줄 수 없다', async () => {
+    const done: Record<string, (r: ExecKeyImpact[]) => void> = {};
+    setup({ execKeyImpactOfProvider: vi.fn((p: string) => new Promise<ExecKeyImpact[]>((r) => { done[p] = r; })) });
+    await openAdd();
+    fireEvent.click(screen.getByRole('radio', { name: /OpenAI/ }));
+    await act(async () => { done.openai!([hit('a1')]); });
+    await act(async () => { done.anthropic!(IMPACT); });
+    expect(screen.queryByTestId('ai-key-agent-a2')).toBeNull();
+    fireEvent.click(box('a1'));
+    typeKey();
+    fireEvent.click(screen.getByRole('radio', { name: /Anthropic/ }));
+    expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('생길 일을 못 읽으면 고를 수 없고, 키만 저장할 수는 있다', async () => {
+    const api = setup({ execKeyImpactOfProvider: vi.fn(async () => { throw new ApiError(500, 'internal', 'x'); }) });
+    await openAdd();
+    await screen.findByTestId('ai-key-impact-error');
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    typeKey();
+    fireEvent.click(screen.getByTestId('ai-key-submit'));
+    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith('anthropic', VALUE, []));
+  });
+
+  it('거절되면 값을 비우고, 화면에도 까닭에도 값과 서버 문장이 없다', async () => {
+    setup({ enterExecKey: vi.fn(async () => { throw new ApiError(409, 'device_gate_off', `boom ${VALUE}`); }) });
+    await openAdd();
+    typeKey();
+    expect((screen.getByLabelText('키') as HTMLInputElement).type).toBe('password');
+    fireEvent.click(screen.getByTestId('ai-key-submit'));
+    const note = await screen.findByTestId('ai-key-add-failed');
+    expect(note.textContent).toContain('키만 저장할 수는 있다');
+    expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe('');
+    expect(document.body.innerHTML).not.toContain(VALUE);
+    expect(document.body.textContent).not.toContain('boom');
+  });
+
+  it('직접 정한 주소는 관리자에게만 보인다', async () => {
+    setup();
+    await openAdd();
+    expect(screen.queryByRole('radio', { name: /직접 정한 주소/ })).toBeNull();
+    cleanup();
+    const api = setup({}, { isAdmin: true });
+    await openAdd();
+    fireEvent.click(screen.getByRole('radio', { name: /직접 정한 주소/ }));
+    typeKey();
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'http://gw.example.com' } });
+    expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'https://gw.example.com' } });
+    fireEvent.click(screen.getByTestId('ai-key-submit'));
+    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: 'https://gw.example.com' }), VALUE, []));
+  });
+});
+
+describe('저장된 키', () => {
+  it('이름과 쓰는 에이전트를 보이고, 아무도 안 쓰면 그렇게 말한다', async () => {
+    setup({ execKeys: vi.fn(async () => [key({ agentIds: ['a1'] }), key({ id: 'k2', provider: 'custom', baseUrl: 'https://gw.example.com/v1' })]) });
+    expect((await screen.findByTestId('ai-key-k1')).textContent).toMatch(/Anthropic API 키.*planner/);
+    const other = screen.getByTestId('ai-key-k2').textContent!;
+    expect(other).toContain('gw.example.com의 API 키');
+    expect(other).toContain('쓰는 에이전트 없음');
+    expect(document.body.textContent).not.toContain('••••');
+  });
+
+  it('쓸 에이전트를 고치면 더하기를 먼저, 빼기를 나중에 보낸다', async () => {
+    const order: string[] = [];
+    setup({
+      execKeys: vi.fn(async () => [key({ agentIds: ['a1'] })]),
+      execKeyImpactOfKey: vi.fn(async () => [hit('a1', { has: true }), hit('a2')]),
+      giveExecKey: vi.fn(async (_k: string, agentId: string) => { order.push(`give ${agentId}`); return { agentId, already: false, newHarness: null, grantsSuspended: 0 }; }),
+      disallowAgentExecCredential: vi.fn(async (agentId: string, k: string) => { order.push(`drop ${agentId} ${k}`); }),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /쓸 에이전트 고치기/ }));
+    await screen.findByTestId('ai-key-agent-a2');
+    fireEvent.click(box('a1'));
+    fireEvent.click(box('a2'));
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(order).toEqual(['give a2', 'drop a1 k1']));
+    expect((await screen.findByTestId('ai-key-note-k1')).textContent).toContain('바꿨다');
+  });
+
+  it.each([[false, true], [true, false]])('마지막 에이전트에서 뺄 때 키까지 지워지는 것(kept=%s)만 경고한다', async (kept, warns) => {
+    setup({ execKeys: vi.fn(async () => [key({ kept, agentIds: ['a1'] })]), execKeyImpactOfKey: vi.fn(async () => [hit('a1', { has: true })]) });
+    fireEvent.click(await screen.findByRole('button', { name: /쓸 에이전트 고치기/ }));
+    await screen.findByTestId('ai-key-agent-a1');
+    fireEvent.click(box('a1'));
+    expect(!!screen.queryByTestId('ai-key-loses')).toBe(warns);
+  });
+
+  it('중간에 실패하면 어디서 멈췄는지 말하고 목록을 다시 읽는다', async () => {
+    const api = setup({
+      execKeys: vi.fn(async () => [key()]),
+      giveExecKey: vi.fn(async (_k: string, agentId: string) => { if (agentId === 'a2') throw new ApiError(409, 'too_many_keys', 'x'); return { agentId, already: false, newHarness: null, grantsSuspended: 0 }; }),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /에이전트에게 주기/ }));
+    await screen.findByTestId('ai-key-agent-a2');
+    fireEvent.click(box('a1'));
+    fireEvent.click(box('a2'));
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
+    expect((await screen.findByTestId('ai-key-note-k1')).textContent).toContain('writer에서 멈췄다');
+    expect(api.execKeys).toHaveBeenCalledTimes(2);
+  });
+
+  it('바꾸기는 값만 보내고 칸을 비운다 · 지우기는 확인을 거친다', async () => {
+    const api = setup({ execKeys: vi.fn(async () => [key({ agentIds: ['a1'] })]) });
+    fireEvent.click(await screen.findByRole('button', { name: 'Anthropic API 키 키 바꾸기' }));
+    fireEvent.change(screen.getByLabelText(/새 키/), { target: { value: VALUE } });
+    fireEvent.click(screen.getByRole('button', { name: '바꾸기' }));
+    await waitFor(() => expect(api.replaceExecKey).toHaveBeenCalledWith('k1', VALUE));
+    await screen.findByTestId('ai-key-note-k1');
+    expect(document.body.innerHTML).not.toContain(VALUE);
+    fireEvent.click(screen.getByRole('button', { name: 'Anthropic API 키 — 지우기' }));
+    const band = screen.getByTestId('ai-key-delete-k1');
+    expect(band.textContent).toContain('planner');
+    expect(api.deleteExecKey).not.toHaveBeenCalled();
+    fireEvent.click(within(band).getByRole('button', { name: '지우기' }));
+    await waitFor(() => expect(api.deleteExecKey).toHaveBeenCalledWith('k1'));
+  });
+});
+
+describe('서버와 사람에 따라', () => {
+  it('길이 없는 서버: 에이전트를 골라 옛 길로 넣고, 새 길은 하나도 부르지 않는다', async () => {
+    const mine = (id: string, harness: string, ownerAccountId = 'u1') => ({ id, handle: id, harness, ownerAccountId, deleted: false });
+    const api = setup({ execKeys: vi.fn(async () => null) }, { agents: [mine('a1', 'claude-code'), mine('a2', 'codex'), mine('a3', 'claude-code', 'u2')] });
+    expect(await screen.findByTestId('ai-keys-old')).toBeTruthy();
+    await openAdd();
+    const pick = await screen.findByLabelText('쓸 에이전트') as HTMLSelectElement;
+    await waitFor(() => expect([...pick.options].map((o) => o.value)).toEqual(['', 'a1']));
+    typeKey();
+    expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(pick, { target: { value: 'a1' } });
+    fireEvent.click(screen.getByTestId('ai-key-submit'));
+    await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', 'anthropic', VALUE));
+    expect(api.enterExecKey).not.toHaveBeenCalled();
+    expect(api.execKeyImpactOfProvider).not.toHaveBeenCalled();
+  });
+
+  it('손님(403)에게는 키 넣기도 목록도 오류도 없다', async () => {
+    const api = setup({ execKeys: vi.fn(async () => { throw new ApiError(403, 'forbidden', 'x'); }) });
+    await waitFor(() => expect(api.execKeys).toHaveBeenCalled());
+    await act(async () => {});
+    fireEvent.click(screen.getByTestId('ai-add'));
+    expect(screen.queryByRole('menuitem', { name: 'API 키 넣기' })).toBeNull();
+    expect(screen.queryByTestId('ai-keys-error')).toBeNull();
+  });
+
+  it('목록을 못 읽으면 「없다」가 아니라 못 읽었다고 하고 다시 읽는다', async () => {
+    let fail = true;
+    setup({ execKeys: vi.fn(async () => { if (fail) throw new Error('net'); return [key()]; }) });
+    const err = await screen.findByTestId('ai-keys-error');
+    expect(screen.queryByTestId('ai-empty')).toBeNull();
+    fail = false;
+    fireEvent.click(within(err).getByRole('button'));
+    expect(await screen.findByTestId('ai-key-k1')).toBeTruthy();
+  });
+
+  it('다른 기기에만 있는 연결은 내 것만 서고, 그 기기에서 실행할 명령을 준다', async () => {
+    const row = (id: string, mine: boolean): ExecCredentialRow => ({ id, name: id, kind: 'pool', harnesses: ['claude-code'], keyLinkId: null, operatorId: 'op-1', poolName: id, usable: true, mine, presence: [] });
+    const api = setup({ execCredentials: vi.fn(async () => [row('studio', true), row('theirs', false)]) });
+    const line = await screen.findByTestId('ai-remote-studio');
+    expect(screen.queryByTestId('ai-remote-theirs')).toBeNull();
+    fireEvent.click(within(line).getByRole('button', { name: /다른 기기에서 로그인/ }));
+    expect(screen.getByTestId('ai-device-command').textContent).toMatch(/^harkroom-operator account login studio acct-[0-9a-f]{8} --base-url \S*https:\/\/example\.com/);
+    fireEvent.click(within(line).getByRole('button', { name: 'studio 지우기' }));
+    expect(api.deleteExecCredential).not.toHaveBeenCalled();
+    fireEvent.click(within(line).getByRole('button', { name: '지우기' }));
+    await waitFor(() => expect(api.deleteExecCredential).toHaveBeenCalledWith('studio'));
+  });
+});

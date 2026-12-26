@@ -10,7 +10,7 @@ describe('카드형 화면이 꼴을 쓴다', () => {
   it.each([
     ['UpdatesSettings.tsx', 'layout="narrow"', 'updates-new-version'],
     ['AgentDefaultsSettings.tsx', 'layout="narrow"', 'default-model-open'],
-    ['ProviderAccountsSettings.tsx', 'layout="list"', 'provider-tab-panel'],
+    ['ProviderAccountsSettings.tsx', 'layout="page"', 'ai-add'],
     ['IntegrationsSettings.tsx', 'layout="page"', 'projection-row'],
     ['WorkspaceSettings.tsx', 'layout="narrow"', 'workspace-icon-preview'],
   ])('%s', (file, layout, marker) => {

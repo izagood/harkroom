@@ -11,6 +11,7 @@
  */
 import { useEffect, useState } from 'react';
 
+import type { Translate } from '../../i18n';
 import type { ExecCredentialRow } from '../../lib/api';
 import { hasOperatorLocalSurface, listLocalAgents } from '../../lib/operatorLocal';
 import { operatorNameOf } from '../../lib/operatorName';
@@ -21,6 +22,15 @@ export interface PoolDeviceIndex {
   /** 이 하네스(러너 하네스 id)의 그 이름 풀(내 것)이 서버에서 어느 기기에 있나. 모르면 `null`, 보고한 기기가 없으면 빈 배열. */
   devicesOf(runnerHarness: string, poolName: string): PoolDevice[] | null;
   thisDeviceId: string | null;
+  /** 내 풀 줄 가운데 서버가 아는 것 전부. 못 읽었으면 null. */
+  rows: readonly ExecCredentialRow[] | null;
+  devicesOfRow(row: ExecCredentialRow): PoolDevice[] | null;
+  reload(): void;
+}
+
+/** 기기 이름을 쉼표로. 이 앱이 도는 기기는 「이 기기」, 이름을 모르는 것은 「이름 모르는 기기」. */
+export function deviceNames(devices: readonly PoolDevice[], thisDeviceId: string | null, t: Translate): string {
+  return devices.map((d) => (d.operatorId === thisDeviceId ? t('aiConn.thisDevice') : d.name || t('aiConn.unnamedDevice'))).join(', ');
 }
 
 /** 서버 풀 줄 하나의 `presence[]` → 기기 칩. 계정 수 0 = 풀은 있는데 로그인된 계정이 없다. 보고 전(null)은 있음으로 친다(고르기와 같다).
@@ -45,11 +55,13 @@ export function findPoolDevices(
   return row ? poolDevicesOf(row, names) : null;
 }
 
-export function usePoolDevices(): PoolDeviceIndex {
+export function usePoolDevices(enabled = true): PoolDeviceIndex {
+  const [again, setAgain] = useState(0);
   const [rows, setRows] = useState<ExecCredentialRow[] | null>(null);
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [thisDeviceId, setThisDeviceId] = useState<string | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     let live = true;
     let ctl: ReturnType<typeof getController>;
     // 컨트롤러가 아직 없으면(시험·첫 렌더) 칩 줄만 빈다 — 카드는 그대로 선다.
@@ -69,9 +81,12 @@ export function usePoolDevices(): PoolDeviceIndex {
       }).catch(() => {});
     }
     return () => { live = false; };
-  }, []);
+  }, [enabled, again]);
   return {
     thisDeviceId,
+    rows: rows && rows.filter((r) => r.mine === true),
+    devicesOfRow: (row) => poolDevicesOf(row, names),
+    reload: () => setAgain((n) => n + 1),
     devicesOf: (runnerHarness, poolName) => findPoolDevices(rows, names, runnerHarness, poolName),
   };
 }

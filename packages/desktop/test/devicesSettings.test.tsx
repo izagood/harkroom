@@ -125,7 +125,7 @@ describe('기기 목록', () => {
     const caps = screen.getByTestId('operator-caps-op-1').textContent!;
     expect(caps).toContain('ChatGPT · 설치됨, 로그인 안 됨');
     expect(caps).not.toMatch(/claude-code|codex|pi/);
-    expect(caps.includes('kilo')).toBe(extraHarnesses);
+    expect(caps.includes('Kilo')).toBe(extraHarnesses);
     expect(screen.getByTestId('operator-hostname-op-1').textContent).toBe('host-1');
   });
 

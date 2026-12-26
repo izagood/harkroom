@@ -66,7 +66,6 @@ describe('목록', () => {
     render(<ClaudeAccountsSettings />);
     await screen.findByText('work');
     expect(screen.getByText('personal')).toBeTruthy();
-    expect(screen.getByText('aria')).toBeTruthy();
     // 정체가 보여야 사용자가 어느 계정인지 안다 — 이름만으로는 자기가 붙인 별명일 뿐이다.
     expect(screen.getByText(/me@corp\.example/)).toBeTruthy();
     expect(screen.getByText(/Corp/)).toBeTruthy();
@@ -75,7 +74,7 @@ describe('목록', () => {
   it('미로그인 계정을 그 사실과 함께 남긴다 — 목록에서 숨기지 않는다', async () => {
     stubTauri();
     render(<ClaudeAccountsSettings />);
-    await screen.findByText('cedar');
+    await screen.findByText(/cedar/);
     // 숨기면 사용자는 자기가 만든 계정이 사라진 줄 안다. 로그인해야 할 대상이다.
     expect(screen.getByText(/Not signed in/i)).toBeTruthy();
   });
@@ -85,17 +84,9 @@ describe('목록', () => {
     render(<ClaudeAccountsSettings />);
     await screen.findByText('work');
     // 기본 풀에는 설명이 붙고 '기본으로' 버튼이 없다 — 이미 기본이다.
-    expect(screen.getByText(/Default pool/i)).toBeTruthy();
+    expect(screen.getByText('Default')).toBeTruthy();
     const makeDefault = screen.getAllByRole('button', { name: /make default/i });
     expect(makeDefault).toHaveLength(1); // personal 에만 있다
-  });
-
-  it('러너가 재시작해야 반영된다는 사실을 말한다', async () => {
-    // 러너는 풀을 기동 시 1회 읽는다. 안 말하면 사용자는 계정을 추가하고 왜 안 쓰는지 모른다.
-    stubTauri();
-    render(<ClaudeAccountsSettings />);
-    await screen.findByText('work');
-    expect(screen.getByText(/restart/i)).toBeTruthy();
   });
 });
 
@@ -158,7 +149,7 @@ describe('사용량', () => {
   it('트랜스크립트를 세는 옛 경로를 부르지 않고, 토큰 열도 그리지 않는다', async () => {
     stubTauri();
     render(<ClaudeAccountsSettings />);
-    await screen.findByText('aria');
+    await screen.findByTestId('claude-account-work-aria');
     expect(calls.some((c) => c.cmd === 'claude_accounts_usage')).toBe(false);
     expect(screen.queryByText('Cache')).toBeNull();
     expect(screen.queryByText(/transcripts/i)).toBeNull();
@@ -170,15 +161,15 @@ describe('평평한 계정 이전 안내', () => {
     stubTauri({ ...POOLS_SNAPSHOT, strays: ['leftover'] });
     render(<ClaudeAccountsSettings />);
     await screen.findByText(/leftover/);
-    expect(screen.getByText(/Accounts outside any pool/i)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /move into a pool/i })).toBeTruthy();
+    expect(screen.getByText(/Accounts not in a connection/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /move to connection/i })).toBeTruthy();
   });
 
   it('이전 결과가 미로그인이면 다시 로그인하라고 말한다 — 성공했다고 하지 않는다', async () => {
     stubTauri({ ...POOLS_SNAPSHOT, strays: ['leftover'] }, { claude_account_move: { loggedIn: false } });
     render(<ClaudeAccountsSettings />);
     await screen.findByText(/leftover/);
-    fireEvent.click(screen.getByRole('button', { name: /move into a pool/i }));
+    fireEvent.click(screen.getByRole('button', { name: /move to connection/i }));
     await waitFor(() => expect(screen.getByText(/no longer signed in/i)).toBeTruthy());
   });
 });
@@ -193,10 +184,10 @@ describe('삭제', () => {
 
   async function openAccountRemove(): Promise<void> {
     render(<ClaudeAccountsSettings />);
-    await screen.findByText('aria');
+    await screen.findByTestId('claude-account-work-aria');
     // 파괴적 조작은 `⋯` 뒤에 있다 — 색이 아니라 확인 단계가 안전을 지므로 줄에서 내렸다.
-    fireEvent.click(screen.getByRole('button', { name: /actions for account aria/i }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /remove account aria/i }));
+    fireEvent.click(screen.getByRole('button', { name: /actions for account me@corp/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /remove account me@corp/i }));
   }
 
   it('계정 삭제에 확인 단계가 있다 — 자격증명이 사라진다', async () => {
@@ -204,8 +195,8 @@ describe('삭제', () => {
     await openAccountRemove();
     // 한 번 눌러서는 안 지워진다.
     expect(removes('claude_account_remove')).toHaveLength(0);
-    const dialog = screen.getByRole('dialog', { name: 'Remove account aria?' });
-    expect(dialog.textContent).toContain('in pool work');
+    const dialog = screen.getByRole('dialog', { name: 'Remove account me@corp.example?' });
+    expect(dialog.textContent).toContain('in connection work');
     expect(dialog.textContent).toContain('saved sign-in is deleted');
     // 하단 "Confirm" 카드는 더 없다. 버튼 이름은 하는 일이다.
     expect(screen.queryByText('Confirm')).toBeNull();
@@ -252,7 +243,7 @@ describe('삭제', () => {
     await openAccountRemove();
     fireEvent.click(screen.getByTestId('confirm-ok'));
     expect((await screen.findByTestId('confirm-error')).textContent).toBe('keychain locked');
-    expect(screen.getByRole('dialog', { name: 'Remove account aria?' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Remove account me@corp.example?' })).toBeTruthy();
     // 다시 시도할 수 있다.
     expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false);
   });
@@ -261,11 +252,11 @@ describe('삭제', () => {
     stubTauri();
     render(<ClaudeAccountsSettings />);
     await screen.findByText('work');
-    fireEvent.click(screen.getByRole('button', { name: /actions for pool work/i }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /remove pool work/i }));
+    fireEvent.click(screen.getByRole('button', { name: /actions for connection work/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /remove connection work/i }));
     expect(removes('claude_pool_remove')).toHaveLength(0);
-    expect(screen.getByRole('dialog', { name: 'Remove pool work?' }).textContent).toContain('Every account in it');
-    expect(screen.getByTestId('confirm-ok').textContent).toBe('Remove pool');
+    expect(screen.getByRole('dialog', { name: 'Remove connection work?' }).textContent).toContain('Every account in it');
+    expect(screen.getByTestId('confirm-ok').textContent).toBe('Remove connection');
     fireEvent.click(screen.getByTestId('confirm-ok'));
     await waitFor(() => expect(removes('claude_pool_remove')).toEqual([
       { cmd: 'claude_pool_remove', args: { pool: 'work' } },
@@ -337,9 +328,9 @@ describe('다시 로그인', () => {
 
   async function openReauthFromMenu(): Promise<void> {
     render(<ClaudeAccountsSettings />);
-    await screen.findByText('aria');
-    fireEvent.click(screen.getByRole('button', { name: /actions for account aria/i }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /sign in again to aria/i }));
+    await screen.findByTestId('claude-account-work-aria');
+    fireEvent.click(screen.getByRole('button', { name: /actions for account me@corp/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /sign in again to me@corp/i }));
   }
 
   it('⋯ 메뉴에서 묻고, 확인하면 같은 이름으로 reauth 로그인을 띄운다 — 새 이름을 짓지 않는다', async () => {
@@ -347,7 +338,7 @@ describe('다시 로그인', () => {
     await openReauthFromMenu();
     // 확인 전에는 아무것도 띄우지 않는다.
     expect(starts()).toHaveLength(0);
-    const dialog = screen.getByRole('dialog', { name: 'Sign in again to aria?' });
+    const dialog = screen.getByRole('dialog', { name: 'Sign in again to me@corp.example?' });
     // 무엇이 남는가 · 시크릿 창 · 돌던 턴 — 셋을 말한다(alice 2026-10-01: 막지 않고 알린다).
     expect(dialog.textContent).toMatch(/only the sign-in changes/);
     expect(dialog.textContent).toMatch(/private browser window/);
@@ -409,15 +400,17 @@ describe('정체 표시', () => {
     },
   });
 
-  it('줄 첫 칸은 팀이고 계정 이름은 id 로 곁에 선다', async () => {
+  it('줄 첫 칸은 팀이고 메일이 곁에 선다 — 디렉터리 이름은 그리지 않는다', async () => {
     stubTauri({
       ...POOLS_SNAPSHOT,
       pools: [{ name: 'work', accounts: [withLogin('lime', 'Acme-Lychee', ['o1', 'a1'])] }],
     });
     render(<ClaudeAccountsSettings />);
     const row = await screen.findByTestId('claude-account-work-lime');
-    expect(row.firstElementChild?.textContent).toBe('Acme-Lychee');
-    expect(row.textContent).toContain('lime');
+    expect(screen.getByTestId('claude-account-label-work-lime').textContent).toBe('Acme-Lychee');
+    // 메일이 계정을 가른다 — 디렉터리 이름은 메일이 없거나 겹칠 때만 선다.
+    expect(row.textContent).toContain('me@corp.example');
+    expect(row.textContent).not.toContain('lime');
   });
 
   it('같은 풀에 같은 로그인이 둘이면 알린다 — 팀명이 빠져도 uuid 로 가린다', async () => {
@@ -433,7 +426,7 @@ describe('정체 표시', () => {
     render(<ClaudeAccountsSettings />);
     await screen.findByTestId('claude-account-work-lime');
     const dups = screen.getAllByTestId('claude-account-duplicate').map((el) => el.textContent);
-    expect(dups).toEqual(['same sign-in as lychee', 'same sign-in as lime']);
+    expect(dups).toEqual(['!same sign-in as lychee', '!same sign-in as lime']);
   });
 });
 
@@ -460,15 +453,15 @@ describe('풀 만들기', () => {
     stubTauri();
     render(<ClaudeAccountsSettings />);
     await screen.findByText('work');
-    fireEvent.click(screen.getByRole('button', { name: /new pool/i }));
-    fireEvent.change(screen.getByLabelText(/pool name/i), { target: { value: 'client-b' } });
+    fireEvent.click(screen.getByRole('button', { name: /new connection/i }));
+    fireEvent.change(screen.getByLabelText(/connection name/i), { target: { value: 'client-b' } });
     fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
     await waitFor(() => expect(calls.some((c) => c.cmd === 'claude_accounts_configure')).toBe(true));
     const config = calls.find((c) => c.cmd === 'claude_accounts_configure')!.args!.config as Record<string, unknown>;
     expect(config).not.toHaveProperty('assign');
   });
 
-  it('계정 줄에 러너와 같은 점수와 새 배정 제외 여부를 보인다', async () => {
+  it('새 일에서 건너뛰는 계정에 표를 붙이고 점수는 그리지 않는다', async () => {
     const NOW = Date.UTC(2026, 8, 29, 12);
     stubTauri(POOLS_SNAPSHOT, {
       claude_accounts_provider_usage: {
@@ -481,18 +474,16 @@ describe('풀 만들기', () => {
     });
     render(<ClaudeAccountsSettings />);
     const box = await screen.findByTestId('claude-provider-usage-work-aria');
-    const score = within(box).getByTestId('claude-assign-score');
-    // (100 − 50) ÷ 10h = 5.00
-    expect(score.textContent).toContain('5.00%/h');
-    expect(score.textContent).toContain('skipped for new threads');
+    expect(box.textContent).not.toMatch(/score|%\/h/i);
+    expect(screen.getByTestId('claude-account-work-aria').textContent).toContain('Skipped for new work');
   });
 
   it('새 풀 이름을 설정 쓰기로 보낸다 — 그것이 생성 경로다', async () => {
     stubTauri();
     render(<ClaudeAccountsSettings />);
     await screen.findByText('work');
-    fireEvent.click(screen.getByRole('button', { name: /new pool/i }));
-    fireEvent.change(screen.getByLabelText(/pool name/i), { target: { value: 'client-a' } });
+    fireEvent.click(screen.getByRole('button', { name: /new connection/i }));
+    fireEvent.change(screen.getByLabelText(/connection name/i), { target: { value: 'client-a' } });
     fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
     await waitFor(() => {
       const call = calls.find((c) => c.cmd === 'claude_accounts_configure');
@@ -537,7 +528,7 @@ describe('사용량 새로고침', () => {
     const box = await screen.findByTestId('claude-provider-usage-work-aria');
     await waitFor(() => expect(box.textContent).toContain('10%'));
     const ctl = screen.getByTestId('claude-usage-refresh');
-    expect(within(ctl).getByTestId('claude-usage-refresh-updated').textContent).toMatch(/^Updated /);
+    expect(within(ctl).getByTestId('claude-usage-refresh-updated').textContent).toMatch(/^Read at /);
 
     fireEvent.click(within(ctl).getByRole('button', { name: /refresh usage/i }));
     const busy = await within(ctl).findByRole('button', { name: /refreshing/i });
@@ -576,8 +567,8 @@ describe('사용량 새로고침', () => {
     stubUsage(async () => usage(33));
     render(<ClaudeAccountsSettings />);
     await screen.findByTestId('claude-provider-usage-work-aria');
-    fireEvent.click(screen.getByRole('button', { name: /actions for account aria/i }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /refresh usage for aria/i }));
+    fireEvent.click(screen.getByRole('button', { name: /actions for account me@corp/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /refresh usage for me@corp/i }));
     await waitFor(() => expect(screen.getByTestId('claude-provider-usage-work-aria').textContent).toContain('33%'));
     const forced = calls.filter((c) => c.cmd === 'claude_accounts_provider_usage' && c.args?.force);
     expect(forced.map((c) => c.args)).toEqual([{ force: true, account: 'aria', pool: 'work' }]);
@@ -590,7 +581,7 @@ describe('Tauri 표면이 없을 때', () => {
     // 설정이 깨진 줄 안다.
     render(<ClaudeAccountsSettings />);
     expect(screen.getByText(/not available in this build/i)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /new pool/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /new connection/i })).toBeNull();
   });
 });
 
@@ -679,13 +670,12 @@ describe('앱 언어를 따른다', () => {
     stubTauri();
     render(<ClaudeAccountsSettings />);
     await screen.findByText('work');
-    expect(screen.getByText('기본 풀')).toBeTruthy();
+    expect(screen.getByText('기본')).toBeTruthy();
     // 풀 머리는 하네스 공용 풀 카드(P4)의 셈이다.
-    expect(screen.getAllByTestId('pool-card-summary').map((x) => x.textContent)).toContain('계정 1');
-    expect(screen.getAllByText('팀').length).toBeGreaterThan(0);
+    expect(screen.getAllByTestId('connection-summary').some((x) => x.textContent!.startsWith('계정 1개'))).toBe(true);
     expect(screen.getAllByText('계정 추가').length).toBe(2);
-    expect(screen.getByRole('button', { name: 'work 에 계정 추가' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '기본 풀로' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'work 연결에 계정 추가' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'personal — 기본으로 쓰기' })).toBeTruthy();
     expect(screen.getAllByText('로그인 안 됨').length).toBeGreaterThan(0);
     // 배정 기준 줄(ClaudeAssignThresholds)도 같은 화면이다.
     expect(screen.getByRole('button', { name: 'work 배정 기준 고치기' })).toBeTruthy();
@@ -698,7 +688,7 @@ describe('앱 언어를 따른다', () => {
     stubTauri();
     render(<ClaudeAccountsSettings />);
     await screen.findByText('work');
-    expect(screen.getByText('1 account')).toBeTruthy();
+    expect(screen.getByText(/^1 account\b/)).toBeTruthy();
   });
 });
 
@@ -726,12 +716,12 @@ describe('로그인이 풀린 계정 (2026-10-15, 로그인 끊김 경고 ③-2)
     // 표식에 시한이 없다 — 다시 로그인하면 풀린다는 것을 글자로 말한다(security n4).
     expect(lines[0]!.textContent).toMatch(/Signing in again clears this/);
     const row = screen.getByTestId('claude-account-work-aria');
-    expect(within(row).getByTestId('claude-account-signed-out-chip').textContent).toBe('Signed out');
+    expect(within(row).getByTestId('claude-account-signed-out-chip').textContent).toBe('!Signed out');
     // 메일은 지우지 않는다 — 어느 로그인으로 다시 들어갈지가 그 메일이다.
     expect(within(row).getByText('me@corp.example')).toBeTruthy();
     expect(within(screen.getByTestId('claude-account-work-cedar')).queryByTestId('claude-account-signed-out-chip')).toBeNull();
     // 풀 머리(하네스 공용 풀 카드, P4)가 계정 수와 로그아웃 수를 센다 — 러너 표식이 있는 계정만.
-    expect(screen.getByTestId('pool-card-summary').textContent).toBe('3 accounts · 1 logged out');
+    expect(screen.getByTestId('connection-summary').textContent).toMatch(/^3 accounts · 1 signed out/);
   });
 
   it('[Sign in again] 은 기존 확인창을 거친다 — 누르기만으로 로그인을 띄우지 않는다', async () => {
@@ -759,7 +749,7 @@ describe('로그인이 풀린 계정 (2026-10-15, 로그인 끊김 경고 ③-2)
     expect(line.textContent).not.toMatch(/agents skip this account/);
     expect(line.textContent).not.toMatch(/ · \d/);
     // 401 만이면 단정하지 않는다 — 칩은 「확인 필요」, 풀 머리 숫자에도 안 든다(designer q1).
-    expect(within(screen.getByTestId('claude-account-work-cedar')).getByTestId('claude-account-signed-out-chip').textContent).toBe('Check sign-in');
+    expect(within(screen.getByTestId('claude-account-work-cedar')).getByTestId('claude-account-signed-out-chip').textContent).toBe('!Check sign-in');
     expect(screen.queryByTestId('claude-pool-signed-out-work')).toBeNull();
   });
 
