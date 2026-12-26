@@ -1395,7 +1395,6 @@ export const en = {
   // 판단하게 하는 숫자가 그것이다.
   'agentTurns.subline': '{n} running \u00b7 {threads} threads \u00b7 oldest {oldest}',
   'agentTurns.terminal': 'Terminal',
-  'agentTurns.waiting': '⌨ waiting',
   'agentTurns.waitingTitle': 'This turn is waiting for you in the terminal — click to open it',
   'gate.title': '{handle} is waiting in the terminal',
   'gate.open': 'Open terminal',
@@ -1415,8 +1414,8 @@ export const en = {
   'authWarn.s2.notifyBody': 'Claude is signed out — sign in again in Settings › Claude accounts',
   'authWarn.hint': 'Signing in again clears this',
   'authWarn.reauth': 'Sign in again',
-  'authWarn.sidebar.reason': 'Stopped · Claude signed out',
-  'authWarn.sidebar.title': 'Exit code 78 · harness login expired — signing in again clears this',
+  'authWarn.sidebar.reason': 'Stopped · Signed out',
+  'authWarn.sidebar.title': 'Sign in again and it picks up where it left off (exit code 78)',
   'authWarn.sidebar.reauthFor': 'Sign {handle} in again',
   'authWarn.s1.titlePool': 'Every Claude account in pool {pool} is signed out',
   'authWarn.s1.linePool': 'Running on another pool',
@@ -1455,7 +1454,7 @@ export const en = {
   'opLink.chip.retry': 'Reconnecting',
   'opLink.chip.long': 'Stopped · Disconnected',
   'opLink.chip.longTitle': 'This Mac lost the server — click to see the card',
-  'opLink.sidebar.long': 'Stopped · Server disconnected',
+  'opLink.sidebar.long': 'Stopped · Lost connection to the server',
   'opLink.sidebar.retry': 'Reconnecting',
   'authWarn.defaultPool': 'default',
   'notice.dismiss': 'Dismiss notice',
@@ -2496,12 +2495,33 @@ export const en = {
   },
   'sidebar.delete.title': 'Delete {name}',
 
-  /**
-   * DM 목록의 `+` 라벨. **`New DM` 이 아니다** — 그 목록에는 이제 사람과 에이전트가
-   * 함께 서고(레일 2단계), 머리글이 없어 문맥이 목록 자신이다. 붙은 `+` 가 무엇을
-   * 새로 만드는지는 그 자리가 말한다.
-   */
+  'sidebar.dm.title': 'Messages',
   'sidebar.dm.new': 'New',
+  'sidebar.dm.close': 'Close',
+  'sidebar.dm.empty': 'No conversations yet',
+  'sidebar.dm.emptyHint': 'Use New to talk to a person or an agent.',
+  'sidebar.dm.pickTitle': 'Who do you want to talk to?',
+  'sidebar.dm.pickFind': 'Find by name',
+  'sidebar.dm.pickNone': 'No person or agent has that name.',
+  'sidebar.dm.pickHint': 'Pick one to open your conversation with them. If you already have one, it opens that.',
+  'sidebar.dm.opening': 'Opening',
+  'sidebar.dm.openFailed': 'Could not open the conversation. Pick again.',
+  'sidebar.dm.tagAgent': 'Agent',
+  'sidebar.dm.tagPerson': 'Person',
+  'sidebar.dm.tagGroup': { one: '{count} person', other: '{count} people' },
+  'sidebar.dm.tagSelf': 'Notes to self',
+  'sidebar.dm.popped': 'In window',
+  'sidebar.dm.previewMine': 'You: {text}',
+  'sidebar.dm.previewFrom': '{who}: {text}',
+  'sidebar.dm.previewWork': 'Work log · {text}',
+  'sidebar.dm.previewFile': 'Sent a file',
+  'sidebar.dm.gate': 'Waiting for your answer in the terminal',
+  'sidebar.dm.gateGo': 'Answer',
+  'sidebar.dm.linkWhy': 'See why',
+  'sidebar.dm.linkWhyTitle': 'Shows the connection status of this device',
+  'dm.loginNotice.title': '{handle} cannot reply right now',
+  'dm.loginNotice.detail': 'The AI connection “{pool}” is signed out. You can still leave a message.',
+  'dm.loginNotice.detailUnknown': 'Its AI connection is signed out. You can still leave a message.',
   /** 상대가 없는 DM(나에게 보내는 메모 칸)의 이름. 사이드바·Inbox·Saved 가 같은 말을 쓴다. */
   'sidebar.dm.justMe': 'just me',
 
@@ -2644,9 +2664,7 @@ export const en = {
    * 하네스·로그인 사유는 이 앞머리를 안 받는다(그것들은 실패가 아니라 준비 부족이고,
    * 화면이 이미 주의색으로 가른다) — 그 분기는 화면이 진다.
    */
-  'sidebar.runner.launchFailed': 'Did not start — {reason}',
-  /** 아바타 한 칸이 실은 상태를 글자로도 낸다(`#443`). */
-  'sidebar.runner.state': 'Runner: {label}',
+  'sidebar.runner.launchFailed': 'Did not start: {reason}',
 
   'sidebar.section.cancel': 'Cancel',
   'sidebar.section.movePlaceholder': 'Section name',

@@ -1,18 +1,13 @@
 /**
  * **DM 한 목록** — 정본 문서 `docs/desktop-rail.html` 2단계.
  *
- * 문서: *"DM 은 사람과 에이전트를 안 가른다. 한 목록에 최근순으로 섞이고 줄 모양이 같다 —
- * 목록만 봐서는 누가 에이전트인지 알 수 없다. '사람끼리 일하듯'이 컨셉이면 대화 목록이
- * 그것을 가장 먼저 보여주는 자리다."*
- *
- * 그리고 2단계 항목: *"`DIRECT MESSAGES` 와 `AGENTS` 두 묶음을 최근순 한 목록으로. 상태
- * 표현은 아바타 규칙을 그대로 쓴다(「나머지 여덟 곳」 B1)."*
+ * 사람과 에이전트가 한 목록에 최근순으로 섞인다. 대화 쪽 시안 11판부터 에이전트 줄에는 「에이전트」
+ * 꼬리표가 붙고, 줄마다 마지막 글이 선다(그쪽은 `dmList.test.tsx`).
  *
  * ## 이 파일이 재는 세 가지
  *
  * 1. **최근순** — 그리고 실시간 메시지가 그 순서를 고친다
- * 2. **줄 모양이 같다** — 사람 줄과 에이전트 줄의 DOM 이 같은 모양이고, 에이전트에게만
- *    붙는 표시가 없다. 이것이 문서가 원한 **의도한 결과**다
+ * 2. **상태를 말하는 칸은 줄마다 하나다** — 에이전트 줄에 상태 표시가 하나 더 붙지 않는다
  * 3. **상태는 아바타가 말한다** — 그리고 그 판정은 격자와 **같은 함수**(`faceState`)다
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -151,13 +146,8 @@ describe('최근순 한 목록 (docs/desktop-rail.html 2단계)', () => {
   });
 });
 
-describe('줄 모양이 같다 — 목록만 봐서 누가 에이전트인지 알 수 없다', () => {
-  /**
-   * **이것이 이 단계의 의도한 결과다**(문서: *"목록만 봐서는 누가 에이전트인지 알 수
-   * 없다"*). 합치기 전에는 `RunnerStatusDot` 이 에이전트 줄에만 네모난 점을 하나 더
-   * 붙여서, 목록이 합쳐져도 줄만 보면 종류를 알 수 있었다.
-   */
-  it('에이전트 줄에만 붙는 표시가 없다 — 두 줄의 표시 개수가 같다', () => {
+describe('상태를 말하는 칸은 줄마다 하나다 — 종류는 이름 옆 꼬리표가 말한다', () => {
+  it('정상인 에이전트 줄에 상태 표시가 따로 붙지 않는다 — 두 줄의 표시 개수가 같다', () => {
     fakeController();
     useAppStore.getState().set({
       ...사람과에이전트,
@@ -259,7 +249,7 @@ describe('상태는 아바타가 말한다 — B1 의 세 얼굴 (「나머지 �
     expect(face.dataset.face).toBe('failed');
     // 고장이 아니라 **설치가 안 된 것**이라 색이 갈린다(`RunnerStatus.tsx` 의 `TONE`).
     const reason = screen.getByTestId('runner-reason-forge');
-    expect(reason.className).toContain('text-warning');
+    expect(reason.parentElement!.className).toContain('text-warning');
     expect(reason.textContent).toContain('claude 를 찾을 수 없다');
   });
 
@@ -354,7 +344,7 @@ describe('로그인이 풀려 멈춘 에이전트 (2026-10-15 ③-3)', () => {
   const s2 = { kind: 's2' as const, pool: 'work', account: 'aria', total: 1, agentIds: ['forge'], atMs: 1 };
   afterEach(() => { useAuthWarningsStore.setState({ warnings: [] }); takeClaudeReauthRequest(); });
 
-  it('사람 말로 「멈춤 · Claude 로그인 풀림」, 종료 코드는 툴팁에만 — ⚠ 는 줄 옆 형제 버튼이고 그 계정 다시 로그인을 부탁한다', () => {
+  it('사람 말로 「멈춤 · 로그인이 풀렸다」, 종료 코드는 툴팁에만 — [다시 로그인]은 줄 옆 형제 버튼이고 그 계정 다시 로그인을 부탁한다', () => {
     const c = fakeController();
     useAppStore.getState().set({ ...사람과에이전트, dms: [dm('d-forge', 'forge', '2026-09-05T00:00:00.000Z')] });
     useAuthWarningsStore.setState({ warnings: [s2] });
@@ -365,7 +355,7 @@ describe('로그인이 풀려 멈춘 에이전트 (2026-10-15 ③-3)', () => {
         onOpenClaudeReauth={onReauth} />,
     );
     const line = screen.getByTestId('runner-login-forge');
-    expect(line.textContent).toBe('멈춤 · Claude 로그인 풀림');
+    expect(line.textContent).toBe('멈춤 · 로그인이 풀렸다');
     expect(line.textContent).not.toContain('78');
     expect(line.getAttribute('title')).toContain('78');
     const btn = screen.getByTestId('login-reauth-forge');

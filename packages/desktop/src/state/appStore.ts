@@ -105,6 +105,8 @@ export interface AppState {
   teams: AgentTeamRow[] | null;
   channels: ChannelRow[];
   dms: DmView[];
+  /** `dms` 를 받은 `GET /dms` 를 보내기 직전의 `liveMark()`. 이 뒤에 실시간으로 온 글만 `dms` 의 마지막 글을 이긴다. */
+  dmsAsOf: number;
   activeChannelId: string | null;
   threadRootId: string | null;
   messages: Record<string, MessageRow[]>;
@@ -532,6 +534,11 @@ export interface AppState {
   /** 지금까지의 실시간 갱신 차례. 페이지 조회를 보내기 **직전**에 읽어 `upsertMessages` 의 `asOf` 로 준다. */
   liveMark(): number;
   /**
+   * 그 행의 **본문**이 마지막으로 실시간으로 온 차례(없으면 0). 리액션·제목처럼 본문을 싣지 않는 갱신은 세지
+   * 않는다 — 끊긴 사이 고쳐진 옛 본문에 리액션만 붙어도 새 글로 보이면 안 된다.
+   */
+  liveBodyAt(messageId: string): number;
+  /**
    * 스레드 루트의 두 집계를 함께 움직인다(2026-09-09). 예전 이름은 `incrementReplyCount`
    * 였고 **더하기만** 있었다 — 답글을 지워도 그 수가 줄지 않아, 다시 받아오기 전까지
    * 채널이 없는 답글을 셌다.
@@ -603,7 +610,7 @@ export interface AppState {
 export const NO_TEAMS: AgentTeamRow[] = [];
 
 const initial = {
-  me: null, accounts: {}, groups: [], teams: null, channels: [], dms: [], activeChannelId: null, threadRootId: null,
+  me: null, accounts: {}, groups: [], teams: null, channels: [], dms: [], dmsAsOf: 0, activeChannelId: null, threadRootId: null,
   messages: {}, typing: {}, hasMore: {}, firstPageLoading: {}, backfilling: {}, olderFailed: {}, unread: [], reads: {}, dividerSeq: {},
   online: [], terminalTarget: null, channelSheetId: null, myTurnOpen: false, artifactPreview: null, artifactPreviewFrom: null, artifactPreviewExpandSeq: 0, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
   projectionStatus: null, projectionStatusError: null,
@@ -675,6 +682,7 @@ export function createAppStore() {
   let liveSeq = 0;
   const liveTouched = new Map<string, number>();
   const touch = (id: string) => { liveTouched.set(id, ++liveSeq); };
+  const liveBody = new Map<string, number>();
   return create<AppState>((set, get) => ({
     ...initial,
     set: (partial) => {
@@ -708,10 +716,11 @@ export function createAppStore() {
       gates: get().gates.map((g) => (g.sessionId === sessionId ? { ...g, dismissed: true } : g)),
     }),
     liveMark: () => liveSeq,
+    liveBodyAt: (id) => liveBody.get(id) ?? 0,
     upsertMessages: (channelId, rows, asOf) => {
       const byId = new Map((get().messages[channelId] ?? []).map((m) => [m.id, m]));
       for (const r of rows) {
-        if (asOf === undefined) touch(r.id);
+        if (asOf === undefined) { touch(r.id); liveBody.set(r.id, liveSeq); }
         // 페이지를 보낸 뒤에 실시간으로 바뀐(또는 지워진) 행은 그 페이지로 덮지 않는다 — 그 뒤의 변화는 이벤트로
         // 온다. 실시간 행에 비어 오는 스레드 재료(`keepThreadFacts`)만 페이지 것으로 채운다.
         else if ((liveTouched.get(r.id) ?? 0) > asOf) {
