@@ -105,8 +105,14 @@ pub async fn delete_credential(
     Path(id): Path<String>,
     parts: Parts,
 ) -> Response {
+    let agents = if crate::lists::is_zod_uuid(&id) {
+        super::exec_credential_push::agents_of(&st.write, std::slice::from_ref(&id)).await
+    } else {
+        vec![]
+    };
     match xc::delete_credential(&st.write, &me, &auth, &id).await {
         Ok(()) => {
+            super::agent_disable::spawn_push_lines(&st.write, agents, None);
             audit(&st, &parts, &me, "exec.credential.deleted", &id, json!({})).await;
             StatusCode::NO_CONTENT.into_response()
         }
@@ -161,6 +167,9 @@ pub async fn allow_add(
     parts: Parts,
 ) -> Response {
     let res = xc::allow_add_harness(&st.write, &me, &auth, &agent_id, &credential_id).await;
+    if res.is_ok() {
+        super::exec_credential_push::line_changed(&st.write, &agent_id, &credential_id);
+    }
     // H1(D3) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 집합에 넣고 비밀 부여를 정지했다. 하네스 집합 쓰기(X5b)와 같은 감사.
     if let Ok(xc::Added {
         new_harness: Some(h),
@@ -201,6 +210,7 @@ pub async fn allow_remove(
     // 「키 넣기」 줄이 어느 목록에도 안 남으면 그 키(비밀)까지 같은 tx 로 지워진다 — 감사에 그 사실만 남긴다(비밀 id·이름 없음).
     match xc::allow_remove_full(&st.write, &me, &auth, &agent_id, &credential_id).await {
         Ok(done) => {
+            super::exec_credential_push::line_changed(&st.write, &agent_id, &credential_id);
             let detail = json!({ "credentialId": credential_id,
                 "keyDeleted": done.key_deleted, "grantRevoked": done.grant_revoked });
             let action = "exec.credential.allow_removed";

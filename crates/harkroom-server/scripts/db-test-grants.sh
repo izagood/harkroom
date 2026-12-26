@@ -479,6 +479,7 @@ TESTS=(
   message_lane_backfill
   message_lane_not_null
   credential_presence_report
+  pool_change_push
   device_login_lines
   agent_harness
   switch_value
