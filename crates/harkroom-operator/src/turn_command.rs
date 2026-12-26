@@ -36,6 +36,8 @@ fn hook_allowed(name: Option<&str>, args: Option<&Map<String, Value>>) -> bool {
 }
 
 /// `command.state` — 그 턴 임대로 `{leaseId, token, requestId}` 를 서버에 묻고 `{state}` 만 돌려준다. 어느 단계든 실패면 `unknown`.
+/// hook 이 준 명령의 파일을 물을 때마다 여기서 다시 재서 `command`·`files` 로 싣는다. 못 재면 두 칸을 빼고 묻는다 — 서버는 두 칸이 없으면
+/// 허락된 승인을 쓰지 않는다(`changed`).
 fn state(
     args: &Map<String, Value>,
     agent_id: &str,
@@ -54,7 +56,19 @@ fn state(
     let Some(lease) = lease.filter(|l| l.agent_id == agent_id) else {
         return unknown;
     };
-    let body = json!({"leaseId": lease.lease_id, "token": lease.token, "requestId": req});
+    let mut body = json!({"leaseId": lease.lease_id, "token": lease.token, "requestId": req});
+    if let Some(ExactCommandVerdict::Ok { command, files, .. }) = args
+        .get("command")
+        .and_then(Value::as_str)
+        .map(validate_exact_command)
+        && let Ok(digests) = measure_command_files(&files, false)
+    {
+        body["command"] = json!(command);
+        body["files"] = digests
+            .iter()
+            .map(|d| json!({"path": d.path, "sha256": d.sha256}))
+            .collect();
+    }
     let (status, text) = match post(agent_id, STATE_PATH, body.to_string()) {
         Ok(r) => r,
         Err(e) => {
@@ -67,7 +81,9 @@ fn state(
     }
     let r: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     match r.get("state").and_then(Value::as_str) {
-        Some(s @ ("pending" | "granted" | "used" | "denied" | "expired" | "unknown")) => {
+        Some(
+            s @ ("pending" | "granted" | "used" | "changed" | "denied" | "expired" | "unknown"),
+        ) => {
             json!({"state": s})
         }
         _ => unknown,
@@ -857,6 +873,36 @@ mod tests {
             b.2,
             json!({"leaseId": "L1", "token": "T1", "requestId": "R1"})
         );
+        // 명령을 주면 물을 때마다 파일을 다시 잰다. 부른 쪽이 적은 `files` 는 쓰지 않는다. 못 재면 두 칸이 빠진다.
+        let d = tmp();
+        let f = d.join("k");
+        let cmd = format!("kubectl --kubeconfig {} --context rc get pods", f.display());
+        let mut seen = Vec::new();
+        for text in ["one", "two"] {
+            std::fs::write(&f, text).unwrap();
+            run(
+                json!({"requestId": "R1", "command": cmd, "files": [{"path": "/x", "sha256": "0"}]}),
+                RunnerLinkKind::Hook,
+                Some(&l),
+            );
+            let b = bodies.borrow().last().unwrap().2.clone();
+            assert_eq!(b["command"], json!(cmd));
+            assert_eq!(b["files"].as_array().unwrap().len(), 1);
+            assert_eq!(b["files"][0]["path"], json!(f.to_str().unwrap()));
+            seen.push(b["files"][0]["sha256"].clone());
+        }
+        assert_ne!(seen[0], seen[1]);
+        std::fs::remove_dir_all(&d).unwrap();
+        run(
+            json!({"requestId": "R1", "command": cmd}),
+            RunnerLinkKind::Hook,
+            Some(&l),
+        );
+        let b = bodies.borrow().last().unwrap().2.clone();
+        assert!(b.get("command").is_none() && b.get("files").is_none());
+        *answer.borrow_mut() = json!({"state": "changed"}).to_string();
+        let t = run(json!({"requestId": "R1"}), RunnerLinkKind::Hook, Some(&l));
+        assert!(t.contains(r#"{\"state\":\"changed\"}"#), "{t}");
         // 브릿지에서는 hook_only, 서버로 안 나간다.
         let n = bodies.borrow().len();
         assert!(

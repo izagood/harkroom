@@ -714,13 +714,40 @@ const COMMAND_LIVE_SQL: &str = "select (extract(epoch from expires_at) * 1000)::
 const COMMAND_DIGESTS_SQL: &str =
     "update permission_request set file_digests = $2::jsonb where id = $1::uuid";
 
+/// 기다리는 요청(`$1`)이 같은 파일(`$2`)로 세운 것인가.
+const SAME_DIGESTS_SQL: &str =
+    "select file_digests = $2::jsonb from permission_request where id = $1::uuid";
+
+/// 같은 명령을 다른 파일로 청해 기다리는 옛 요청을 새 요청(`$1`)이 대체한다. 승인이 먼저 커밋됐으면 `pending` 이 아니라 잡히지 않는다.
+const SUPERSEDE_CHANGED_SQL: &str = "update permission_request o \
+        set superseded_by = n.id, status = 'superseded', decided_at = coalesce(o.decided_at, $3::timestamptz) \
+       from permission_request n \
+      where n.id = $1::uuid and o.id <> n.id and o.kind = 'command' and n.kind = 'command' \
+        and o.agent_id = n.agent_id and o.target = n.target and o.channel_id = n.channel_id \
+        and o.thread_root_id = n.thread_root_id and o.superseded_by is null and o.status = 'pending' \
+        and o.file_digests is distinct from $2::jsonb";
+
+/// [`SUPERSEDE_CHANGED_SQL`]. `by_asker` 면 다른 사람이 시킨 옛 요청은 대체하지 않는다 — 새 줄에 시킨 사람을 적은 뒤에 부른다.
+pub fn supersede_changed_sql(by_asker: bool) -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if !by_asker {
+        return SUPERSEDE_CHANGED_SQL;
+    }
+    S.get_or_init(|| {
+        format!(
+            "{SUPERSEDE_CHANGED_SQL} and o.principal_account_id is not distinct from n.principal_account_id"
+        )
+    })
+}
+
 /// codex PermissionRequest hook 이 세운 카드(`bindTurn: true`, 오퍼레이터를 거친 부름만)를 **같은 tx 에서** 그 원인의 살아 있는
-/// 턴 임대에 묶는다(mig 252 `origin_lease_id`). 첫 상태 읽기보다 승인이 먼저 커밋돼도 grant 가 스레드 범위로 생기지 않는다
+/// 턴 임대에 묶는다(mig 252 `origin_lease_id`). 부른 오퍼레이터의 임대만이다. 첫 상태 읽기보다 승인이 먼저 커밋돼도 grant 가 스레드 범위로 생기지 않는다
 /// (#3113 security 지적 「차지 창」). 임대를 못 찾으면 칸은 비고 상태 읽기의 차지(CLAIM)가 보조로 남는다. 모델이 MCP 로
 /// `bindTurn` 을 실어도 자기 카드를 자기 턴으로 좁힐 뿐이다.
 const BIND_TURN_SQL: &str = "update permission_request set origin_lease_id = \
        (select l.id from secret_turn_lease l \
          where l.agent_id = $2::uuid and l.cause_message_id = $3::uuid and l.ended_at is null and l.expires_at > $4::timestamptz \
+           and l.operator_id = $5::uuid \
          order by l.created_at desc limit 1) \
      where id = $1::uuid and origin_lease_id is null";
 
@@ -730,6 +757,7 @@ const BIND_TURN_PRIVILEGES: &[(&str, &str)] = &[
     ("permission_request.origin_lease_id", "UPDATE"),
     ("secret_turn_lease.id", "SELECT"),
     ("secret_turn_lease.agent_id", "SELECT"),
+    ("secret_turn_lease.operator_id", "SELECT"),
     ("secret_turn_lease.cause_message_id", "SELECT"),
     ("secret_turn_lease.ended_at", "SELECT"),
     ("secret_turn_lease.expires_at", "SELECT"),
@@ -751,6 +779,7 @@ const COMMAND_READ_PRIVILEGES: &[(&str, &str)] = &[
 /// kind=command 에 더 쓰는 칸.
 const COMMAND_WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("permission_request.id", "SELECT"),
+    ("permission_request.file_digests", "SELECT"),
     ("permission_request.file_digests", "UPDATE"),
 ];
 
@@ -1093,6 +1122,19 @@ pub async fn accept(
         q = q.bind(principal.as_deref());
     }
     let pending: Option<(String, Option<String>)> = q.fetch_optional(read).await.ok()?;
+    // 기다리는 카드의 파일이 지금 잰 것과 다르면 그 카드를 가리키지 않고 새로 묻는다(옛 카드는 새 카드가 대체한다). 견주지 못하면 있던
+    // 카드를 가리킨다 — 승인을 쓸 때 다시 견준다.
+    let pending = match (pending, digests.as_deref()) {
+        (Some((id, card)), Some(d)) => {
+            let same: Result<Option<bool>, _> = sqlx::query_scalar(SAME_DIGESTS_SQL)
+                .bind(&id)
+                .bind(d)
+                .fetch_optional(read)
+                .await;
+            (!matches!(same, Ok(Some(false)))).then_some((id, card))
+        }
+        (p, _) => p,
+    };
     if let Some((id, card)) = pending {
         // 앞 기기가 세운 카드면 이 턴으로 옮겨 묶는다. 그 사이 승인됐으면 옮겨지지 않으니 승인을 한 번 더 본다.
         if let Some((h, d)) = handed
@@ -1269,7 +1311,9 @@ pub async fn accept(
         owner: owner.as_deref(),
         file_digests: digests.clone(),
         noted,
-        bind_turn: bind_turn.map(|c| (me.id.as_str(), c, now_iso.as_str())),
+        bind_turn: bind_turn
+            .zip(operator_id)
+            .map(|(c, op)| (me.id.as_str(), c, now_iso.as_str(), op)),
         principal_of: cause
             .filter(|_| by_principal && operator)
             .map(|c| (me.id.as_str(), c, operator_id)),
@@ -1311,8 +1355,8 @@ struct RequestHook<'a> {
     file_digests: Option<String>,
     /// 표시에만 쓰는 파일 해시([`crate::core::approval_line::NOTED_SQL`]).
     noted: Option<String>,
-    /// `(에이전트, 원인 글, 지금)` — 있으면 같은 tx 에서 요청을 그 턴 임대에 묶는다([`BIND_TURN_SQL`]).
-    bind_turn: Option<(&'a str, &'a str, &'a str)>,
+    /// `(에이전트, 원인 글, 지금, 오퍼레이터)` — 있으면 같은 tx 에서 요청을 그 턴 임대에 묶는다([`BIND_TURN_SQL`]).
+    bind_turn: Option<(&'a str, &'a str, &'a str, &'a str)>,
     /// `(에이전트, 원인 글, 오퍼레이터)` — 도구 허가를 시킨 사람별로 가를 때만. 그 턴의 임대에서 시킨 사람을 읽어 요청 줄에 적는다
     /// ([`crate::core::grant_key::STAMP_REQUEST_SQL`]).
     principal_of: Option<(&'a str, &'a str, Option<&'a str>)>,
@@ -1346,12 +1390,13 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
                     .execute(&mut **tx)
                     .await?;
             }
-            if let Some((agent, cause, now)) = self.bind_turn {
+            if let Some((agent, cause, now, operator)) = self.bind_turn {
                 sqlx::query(BIND_TURN_SQL)
                     .bind(&request_id)
                     .bind(agent)
                     .bind(cause)
                     .bind(now)
+                    .bind(operator)
                     .execute(&mut **tx)
                     .await?;
             }
@@ -1361,6 +1406,14 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
                     .bind(agent)
                     .bind(cause)
                     .bind(operator)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            if let Some(d) = &self.file_digests {
+                sqlx::query(supersede_changed_sql(self.req.asker.is_some()))
+                    .bind(&request_id)
+                    .bind(d)
+                    .bind(self.req.now)
                     .execute(&mut **tx)
                     .await?;
             }
@@ -1404,6 +1457,7 @@ mod tests {
             "l.cause_message_id = $3::uuid",
             "l.ended_at is null",
             "l.expires_at > $4::timestamptz",
+            "l.operator_id = $5::uuid",
             "where id = $1::uuid and origin_lease_id is null",
         ] {
             assert!(q.contains(w), "{w}");
