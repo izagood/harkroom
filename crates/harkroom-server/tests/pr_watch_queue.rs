@@ -449,7 +449,10 @@ async fn progress_does_not_pile_up_wakes() {
         send(&a, s).await;
     }
     assert_eq!(lines(&admin, &thread).await.len(), 3);
-    assert_eq!(open_wakes(&admin, &me, &thread).await, [thread.clone()]);
+    assert_eq!(
+        open_wakes(&admin, &me, &thread).await,
+        std::slice::from_ref(&thread)
+    );
 
     // 다른 감시의 실패 — 깨운다. 이 깨움은 `a` 의 새 줄이 닫지 않는다.
     let other = send(&b, with_checks(&[("x", "FAILURE"), ("y", "QUEUED")])).await;
@@ -539,9 +542,10 @@ async fn backlog_migration_keeps_the_newest_and_running() {
         .execute(&admin)
         .await
         .unwrap();
-    let (w1, w2) = (
+    let (w1, w2, w3) = (
         "11111111-1111-4111-8111-111111111111",
         "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
     );
     let mut ids = Vec::new();
     for (n, (at, watch, state)) in [
@@ -550,6 +554,8 @@ async fn backlog_migration_keeps_the_newest_and_running() {
         (&thread, w1, "open"),
         (&thread, w1, "open"),
         (&thread, w1, "done"),
+        (&thread, w3, "done"),
+        (&thread, w3, "open"),
         (&thread, w2, "open"),
         (&thread, w2, "open"),
         (&elsewhere, w2, "open"),
@@ -589,14 +595,17 @@ async fn backlog_migration_keeps_the_newest_and_running() {
         .execute(&admin)
         .await
         .unwrap();
-    // 닫히는 것: 감시 1 의 0·3(뒤에 끝 줄 4), 감시 2 의 5(뒤에 6). 다른 스레드의 7 은 그 스레드의 가장 새 것이다.
+    // 닫히는 것: 감시 1 의 0·3(뒤에 끝 줄 4), 감시 2 의 7(뒤에 8). 다른 스레드의 9 는 그 스레드의 가장 새 것이다.
+    // 감시 3 은 둘 다 남는다 — 끝 줄 5 는 뒤에 새 줄이 있어도, 6 은 뒤에 다른 감시의 줄이 있어도 닫지 않는다.
     for _ in 0..2 {
         sqlx::raw_sql(M294).execute(&admin).await.unwrap();
-        let keep = [&thread, &ids[1], &ids[2], &ids[4], &ids[6]];
+        let keep = [
+            &thread, &ids[1], &ids[2], &ids[4], &ids[5], &ids[6], &ids[8],
+        ];
         assert_eq!(
             open_wakes(&admin, &me, &thread).await,
             keep.map(Clone::clone)
         );
-        assert_eq!(open_wakes(&admin, &me, &elsewhere).await, [ids[7].clone()]);
+        assert_eq!(open_wakes(&admin, &me, &elsewhere).await, [ids[9].clone()]);
     }
 }
