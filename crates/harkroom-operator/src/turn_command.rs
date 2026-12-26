@@ -873,33 +873,6 @@ mod tests {
             b.2,
             json!({"leaseId": "L1", "token": "T1", "requestId": "R1"})
         );
-        // 명령을 주면 물을 때마다 파일을 다시 잰다. 부른 쪽이 적은 `files` 는 쓰지 않는다. 못 재면 두 칸이 빠진다.
-        let d = tmp();
-        let f = d.join("k");
-        let cmd = format!("kubectl --kubeconfig {} --context rc get pods", f.display());
-        let mut seen = Vec::new();
-        for text in ["one", "two"] {
-            std::fs::write(&f, text).unwrap();
-            run(
-                json!({"requestId": "R1", "command": cmd, "files": [{"path": "/x", "sha256": "0"}]}),
-                RunnerLinkKind::Hook,
-                Some(&l),
-            );
-            let b = bodies.borrow().last().unwrap().2.clone();
-            assert_eq!(b["command"], json!(cmd));
-            assert_eq!(b["files"].as_array().unwrap().len(), 1);
-            assert_eq!(b["files"][0]["path"], json!(f.to_str().unwrap()));
-            seen.push(b["files"][0]["sha256"].clone());
-        }
-        assert_ne!(seen[0], seen[1]);
-        std::fs::remove_dir_all(&d).unwrap();
-        run(
-            json!({"requestId": "R1", "command": cmd}),
-            RunnerLinkKind::Hook,
-            Some(&l),
-        );
-        let b = bodies.borrow().last().unwrap().2.clone();
-        assert!(b.get("command").is_none() && b.get("files").is_none());
         *answer.borrow_mut() = json!({"state": "changed"}).to_string();
         let t = run(json!({"requestId": "R1"}), RunnerLinkKind::Hook, Some(&l));
         assert!(t.contains(r#"{\"state\":\"changed\"}"#), "{t}");
@@ -919,6 +892,49 @@ mod tests {
             run(json!({"requestId": "R1"}), RunnerLinkKind::Hook, Some(&l))
                 .contains(r#"\"unknown\""#)
         );
+    }
+
+    // 명령 파일은 `/` 절대 경로만 잰다 — Windows 에서는 못 재고 두 칸이 빠진다(닫힌 쪽).
+    #[cfg(unix)]
+    #[test]
+    fn command_state_measures_the_command_files_on_every_ask() {
+        let l = lease();
+        let bodies = RefCell::new(Vec::<Value>::new());
+        let post = |_: &str, _: &str, b: String| {
+            bodies.borrow_mut().push(serde_json::from_str(&b).unwrap());
+            Ok((200, json!({"state": "pending"}).to_string()))
+        };
+        let run = |args: Value| {
+            maybe_handle(
+                call(COMMAND_STATE_TOOL, args, "c", None),
+                RunnerLinkKind::Hook,
+                "agent-1",
+                Some(&l),
+                &post,
+                &|_| {},
+            )
+        };
+        // 명령을 주면 물을 때마다 파일을 다시 잰다. 부른 쪽이 적은 `files` 는 쓰지 않는다. 못 재면 두 칸이 빠진다.
+        let d = tmp();
+        let f = d.join("k");
+        let cmd = format!("kubectl --kubeconfig {} --context rc get pods", f.display());
+        let mut seen = Vec::new();
+        for text in ["one", "two"] {
+            std::fs::write(&f, text).unwrap();
+            run(
+                json!({"requestId": "R1", "command": cmd, "files": [{"path": "/x", "sha256": "0"}]}),
+            );
+            let b = bodies.borrow().last().unwrap().clone();
+            assert_eq!(b["command"], json!(cmd));
+            assert_eq!(b["files"].as_array().unwrap().len(), 1);
+            assert_eq!(b["files"][0]["path"], json!(f.to_str().unwrap()));
+            seen.push(b["files"][0]["sha256"].clone());
+        }
+        assert_ne!(seen[0], seen[1]);
+        std::fs::remove_dir_all(&d).unwrap();
+        run(json!({"requestId": "R1", "command": cmd}));
+        let b = bodies.borrow().last().unwrap().clone();
+        assert!(b.get("command").is_none() && b.get("files").is_none());
     }
 
     /// Windows 경로(드라이브·`\\?\` verbatim·`C:/`)의 명령 파일은 판정에서 거절된다 — 확인은 서버에 묻지 않고 막고,
