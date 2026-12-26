@@ -200,7 +200,7 @@ pub struct AgentSecretRevealState {
 }
 
 impl AgentSecretRevealState {
-    /// 자격 줄 해석을 켠다. 꺼져 있으면 두 길(`/agent/exec-combo*`)을 붙이지 않는다.
+    /// 자격 줄 해석을 켠다. 꺼져 있으면 `/agent/exec-combo*` 는 404 다(턴 답 길만 남의 턴에 503 을 낸다).
     pub fn with_credential(mut self, on: bool) -> Self {
         self.credential = on;
         self
@@ -773,9 +773,11 @@ pub fn routes(
 ) -> crate::route_table::Routes<()> {
     use crate::route_table::Table;
     let mut t = Table::<Arc<AgentSecretRevealState>>::new().post("/agent/secrets/reveal", reveal);
-    if st.credential {
-        t = t.merge(crate::core::agent_combo_credential::table());
-    }
+    t = t.merge(if st.credential {
+        crate::core::agent_combo_credential::table()
+    } else {
+        crate::core::agent_combo_credential::table_off()
+    });
     let t = t
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(

@@ -10,13 +10,17 @@ fn used(input: u64, output: u64, read: u64, write: u64) -> Usage {
     }
 }
 
-fn scan(text: &str, clean: bool) -> Usage {
+fn scan_for(text: &str, clean: bool, took: Duration) -> Usage {
     let mut s = UsageScan::default();
     // 조각이 아무 데서나 잘려도 같다.
     for c in text.as_bytes().chunks(7) {
         s.feed(c);
     }
-    s.finish(clean, 1000)
+    s.finish(clean, 1000, took)
+}
+
+fn scan(text: &str, clean: bool) -> Usage {
+    scan_for(text, clean, Duration::ZERO)
 }
 
 const START: &str = r#"data: {"type":"message_start","message":{"usage":{"input_tokens":11,"output_tokens":1,"cache_read_input_tokens":300,"cache_creation_input_tokens":40}}}"#;
@@ -71,6 +75,26 @@ fn a_cut_answer_is_guessed_from_what_was_seen() {
     // 가려진 생각은 끝난 항목의 길이로.
     let hidden = r#"data: {"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"01234567"}}"#;
     assert_eq!(scan(hidden, false).output_tokens, 4);
+}
+
+#[test]
+fn a_cut_answer_costs_at_least_its_time() {
+    let ten = Duration::from_secs(10);
+    // 생각하는 동안에는 글이 안 온다.
+    let got = scan_for(&format!("{START}\n"), false, ten);
+    assert_eq!((got.estimated, got.output_tokens), (1, 3000));
+    assert_eq!(scan_for("", false, ten).output_tokens, 3000);
+    // 받은 글이 더 크면 그 값이다(더하지 않는다).
+    let long = format!(
+        r#"data: {{"type":"content_block_delta","delta":{{"text":"{}"}}}}"#,
+        "x".repeat(8000)
+    );
+    let got = scan_for(&format!("{START}\n{long}\n"), false, ten);
+    assert_eq!(got.output_tokens, 4000);
+    // 끝까지 온 답은 오래 걸려도 그 답이 말한 값이다.
+    let end = r#"data: {"type":"message_delta","delta":{},"usage":{"output_tokens":7}}"#;
+    let got = scan_for(&format!("{START}\n{end}\n"), true, ten);
+    assert_eq!(got, used(11, 7, 300, 40));
 }
 
 #[test]
