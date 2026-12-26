@@ -63,9 +63,8 @@ describe('AgentExecCredentials', () => {
     // 빈 묶음(구독 풀 0)은 그리지 않는다(designer s415 B).
     expect(screen.queryByTestId('exec-credentials-group-pool')).toBeNull();
     // P3 — 종류별 탭(API 키·기기 로그인), 기기 로그인 탭 안 옛 로컬은 「배정 기기」 묶음이다.
-    expect(screen.getByTestId('exec-credentials-tab-key').getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByTestId('exec-credentials-group-local').hidden).toBe(true);
-    fireEvent.click(screen.getByTestId('exec-credentials-tab-local'));
+    expect(screen.getByTestId('exec-credentials-tab-local').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('exec-credentials-group-key').hidden).toBe(true);
     expect(screen.getByTestId('exec-credentials-group-local').hidden).toBe(false);
     expect(screen.getByTestId('exec-credentials-device-group-assigned').textContent).toContain('배정 기기');
     fireEvent.click(screen.getByTestId('exec-credentials-tab-key'));

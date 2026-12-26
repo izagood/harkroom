@@ -78,7 +78,7 @@ describe('CredentialKindBadge', () => {
   it('종류 셋이 서로 다른 글자·색으로 갈린다', () => {
     render(<div>{(['pool', 'key', 'local'] as const).map((k) => <CredentialKindBadge key={k} kind={k} />)}</div>);
     const badges = screen.getAllByTestId('cred-kind-badge');
-    expect(badges.map((b) => b.textContent)).toEqual(['▦Subscription pool', '⚿API key', '▭Device login']);
+    expect(badges.map((b) => b.textContent)).toEqual(['▦Subscription', '⚿API key', '▭Device login']);
     expect(new Set(badges.map((b) => b.className)).size).toBe(3);
   });
 });

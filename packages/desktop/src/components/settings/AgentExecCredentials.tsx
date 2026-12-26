@@ -83,7 +83,7 @@ export function limitUntilText(until: Date, now: number, locale: string): string
   return clock(until.getTime(), locale, now);
 }
 
-const KINDS = ['key', 'pool', 'local'] as const;
+const KINDS = ['pool', 'local', 'key'] as const;
 type Kind = (typeof KINDS)[number];
 
 /** 옛 로컬 줄 — 기기·하네스가 없는 로컬 줄(배정 기기 로그인). C4 기기 로그인 줄은 하네스 하나를 갖는다. */
@@ -651,8 +651,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const hasDeviceLogins = data.all.some((r) => r.kind === 'local' && !isLegacyLocal(r));
         // H7 — 줄 하네스 서버면 모든 줄이 자기 하네스로 산다(흐림 없음). 옛 서버·꺼짐이면 에이전트 하네스와 견준다(지금 그대로).
         const fitsRow = (row: ExecCredentialRow) => data.lineHarness || credentialFitsHarness(row, harness);
-        const lineNames = execLineNames([...data.all, ...data.allowed.filter((r) => !data.all.some((x) => x.id === r.id))], data.opNames);
-        const rowName = (row: ExecCredentialRow) => (isLegacyLocal(row) ? t('execCred.localName') : lineNames.get(row.id) ?? row.name);
+        const lineNames = execLineNames([...data.all, ...data.allowed.filter((r) => !data.all.some((x) => x.id === r.id))], data.opNames, {
+          login: (device) => t('execCred.loginName', { device }), hiddenPool: t('execCred.poolHiddenName'),
+        });
+        const rowName = (row: ExecCredentialRow) => (isLegacyLocal(row) ? t('execCred.localName') : [lineNames.get(row.id)?.base ?? row.name, lineNames.get(row.id)?.tag].filter(Boolean).join(' · '));
         /** 이름 뒤의 서비스 꼬리표. 여러 하네스로 도는 줄(대개 API 키)은 하나로 정할 수 없어 달지 않는다. */
         const rowService = (row: ExecCredentialRow): string | undefined => (row.harnesses.length === 1 ? serviceName(row.harnesses[0]!) : undefined);
         const meta = (row: ExecCredentialRow) => (
@@ -666,7 +668,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             )}
             {row.kind !== 'local' && row.harnesses.length > 0 && !(data.lineHarness && rowHarness(row)) && <span>{t('execCred.harnesses', { list: row.harnesses.join(' · ') })}</span>}
             {row.kind === 'pool' && (row.poolName
-              ? <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
+              // 제목이 이미 풀 이름이면 되풀이하지 않는다.
+              ? lineNames.get(row.id)?.base !== row.poolName && <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
               : <span>{t('execCred.poolHidden')}</span>)}
             {row.kind === 'pool' && typeof row.presenceDevices === 'number' && (
               <span data-testid={`exec-credential-presence-${row.id}`}>{t('execCred.presenceDevices', { n: row.presenceDevices })}</span>
@@ -684,15 +687,22 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const hasLocalRow = ordered.some((r) => isLegacyLocal(r));
         // 기기를 더할 때 함께 넣을 수 있는 줄: 아직 목록에 없고, 쓸 수 있고, 이 하네스에 맞는 것. 풀 줄은 그 기기의 풀만.
         // 최종 판정은 서버다(`usable_on`) — 여기는 고를 거리를 좁힐 뿐이다.
-        // 그 기기에서 못 쓰는 것이 확실한 줄만 뺀다: 다른 기기의 로그인, 그 기기가 보고하지 않았거나 로그인된 계정이 없는 풀.
+        // 그 기기에서 못 쓰는 것이 확실한 줄만 뺀다: 다른 기기의 로그인, 켜져 있는 그 기기가 보고하지 않은 풀.
+        // `presence` 에는 살아 있는 기기만 있다 — 끊긴 기기나 켜졌는지 모르는 기기면 풀을 거르지 않고 서버 판정에 맡긴다.
+        const presenceOn = (r: ExecCredentialRow, operatorId: string) => (r.kind === 'pool' && data.opsState === 'ok' && data.ops.get(operatorId)?.online === true ? r.presence ?? null : null);
         const maybeOn = (r: ExecCredentialRow, operatorId: string): boolean => {
           if (r.kind === 'local') return isLegacyLocal(r) || r.operatorId === operatorId;
           if (r.kind !== 'pool') return true;
-          return r.presence ? r.presence.some((p) => p.operatorId === operatorId && p.usable !== 0) : poolMaybeOn(r, operatorId);
+          const on = presenceOn(r, operatorId);
+          return on ? on.some((p) => p.operatorId === operatorId) : poolMaybeOn(r, operatorId);
         };
         const lineChoices = (operatorId: string) => addable
           .filter((r) => r.usable && fitsRow(r) && maybeOn(r, operatorId))
-          .map((r) => ({ id: r.id, name: rowName(r), kind: r.kind, service: rowService(r) }));
+          .map((r) => ({
+            id: r.id, kind: r.kind, service: rowService(r), tag: lineNames.get(r.id)?.tag,
+            name: isLegacyLocal(r) ? rowName(r) : lineNames.get(r.id)?.base ?? r.name,
+            needsLogin: presenceOn(r, operatorId)?.some((p) => p.operatorId === operatorId && p.usable === 0) === true,
+          }));
         // 그 기기에서 쓸 줄이 하나도 없다(서버 판정) — 그 기기가 일을 못 잡는 설정 실수라 기기 칸에 남긴다(시안 v3 ③-4).
         const noLine = (operatorId: string): boolean => data.deviceBlocked?.get(operatorId) === true;
         // 아직 더하지 않은 기기에서 지금 목록의 줄을 하나라도 쓸 수 있나 — 로컬 줄은 어느 기기든, 풀 줄은 그 기기의 풀만.
