@@ -158,7 +158,7 @@ export function MemoryDetail({ agentId, entry, onChanged, body }: {
           <div className="flex gap-1">
             <button
               data-testid="memory-edit-save"
-              className="rounded-row bg-accent px-2 text-meta text-fg-on-strong disabled:opacity-50"
+              className="rounded-row bg-fg px-2 text-meta text-surface disabled:opacity-50"
               disabled={busy || value.trim() === ''}
               onClick={() => save({ value, description, ...(isCore ? {} : { kind }) })}
             >

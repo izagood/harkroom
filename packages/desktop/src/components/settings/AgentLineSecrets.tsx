@@ -61,7 +61,7 @@ export function AgentLineSecrets({ agentId, onOpenRun }: { agentId: string; onOp
                 </span>
                 <span className="block text-fg-subtle">{meta}</span>
               </span>
-              <button type="button" className="shrink-0 whitespace-nowrap text-accent hover:underline" onClick={onOpenRun}
+              <button type="button" className="shrink-0 whitespace-nowrap text-link hover:underline" onClick={onOpenRun}
                 aria-label={t('agents.lineSecrets.openRunAria', { name: secret.name })}>
                 {blocked ? t('agents.lineSecrets.fixInRun') : t('agents.lineSecrets.openRun')} →
               </button>
