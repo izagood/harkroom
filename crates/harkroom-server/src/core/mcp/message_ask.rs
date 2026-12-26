@@ -1275,7 +1275,7 @@ async fn open_denial_card(
             note = Some(pc::StandingNote::MandateEnded);
         }
     }
-    // 머지 판정이 일을 보면 오래 가는 선택지는 [이 일에 더하기]뿐이다 — 더할 일이 없으면 [이번 한 번]만 남는다.
+    // 머지 판정이 일을 보면 오래 가는 선택지는 [이 일의 스레드에 더하기]뿐이다 — 더할 일이 없으면 [이번 한 번]만 남는다.
     if !once.ci() {
         use crate::core::card_work::{self, Offer};
         match card_work::offer(&me.id, cause.filter(|_| operator)).await {

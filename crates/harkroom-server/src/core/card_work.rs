@@ -1,10 +1,13 @@
-//! 권한 카드의 [이 일에 더하기] — 카드를 세운 턴의 일(`auth_work_card`)이 매달린 **뿌리 일의 위임장**에 머지 줄 하나를 더한다.
+//! 권한 카드의 [이 일의 스레드에 더하기] — 카드를 세운 턴의 일(`auth_work_card`)이 매달린 **뿌리 일의 위임장**에 머지 줄 하나를 더한다.
 //!
 //! - **켬은 하나다.** 머지 판정이 일에 묶인 위임장을 보게 되는 때에만 [`enable_merge`] 를 부른다. 그 전에는 이 카드를 세우지도, 누름을
-//!   받지도 않는다 — 카드가 「이 일 아래 전체」라고 말하는 때와 판정이 그렇게 보는 때가 갈라지지 않는다. 도구 허락은 다른 켬이다.
+//!   받지도 않는다 — 카드가 일의 범위를 말하는 때와 판정이 그렇게 보는 때가 갈라지지 않는다. 도구 허락은 다른 켬이다.
 //! - **판정은 하나다.** 카드를 세울 때·보는 사람마다의 버튼·누를 때 모두 머지 판정과 같은 [`reach`] 를 쓴다.
 //! - **더하는 사람**은 뿌리 일을 시킨 사람, 곧 그 위임장을 맡긴 사람뿐이다. 카드는 누구나 보는 글이라 뿌리의 이름·채널을 싣지 않고,
 //!   볼 수 있는 사람에게만 [`view_route`] 가 준다.
+//! - **범위**는 일 하나가 아니다. 줄은 뿌리 스레드의 위임장에 서므로, 같은 사람이 그 스레드에서 따로 시킨 일과 나중에 시킬 일에도 쓰인다.
+//!   카드의 글이 그렇게 말해야 한다.
+//! - 어느 일인지 보이는 원래 카드에서만 더한다 — 거울·묶음·글 답은 [`write`] 가 거절한다.
 //! - 줄의 `agent_ids` 는 언제나 청한 에이전트 하나다([`LineKind::MergeWork`]).
 //! - 하나라도 어긋나면 쓰기 없이 거절한다. 다른 승인 길로 넘기지 않는다.
 use super::auth_work_shadow::{Closed, Reach, Seen, reach};
@@ -53,6 +56,8 @@ pub const WORK_CLOSED: &str =
     "that work can no longer take a permission — it ended, was stopped, or changed hands";
 pub const NOT_REQUESTER: &str =
     "only the person who asked for the work this card belongs to can add to it";
+pub const ORIGINAL_ONLY: &str =
+    "this can only be added from the original card, where the work it belongs to is shown";
 pub const NOT_REACHABLE: &str = "merge permission is judged by the work a turn belongs to, and this turn has no work that can take one — \
      try the merge, then raise message.ask with the mergeDenialId for this one merge";
 
@@ -159,12 +164,15 @@ pub async fn offer(agent: &str, cause: Option<&str>) -> Offer {
     }
 }
 
-/// 카드 meta 의 오래 가는 선택지를 [이 일에 더하기]로 바꾼다. 위임장 칩은 카드가 선 스레드의 것이라 뺀다.
+/// 카드 meta 의 오래 가는 선택지를 [이 일의 스레드에 더하기]로 바꾼다. 위임장 칩은 카드가 선 스레드의 것이라 뺀다.
 /// `label` 은 옛 앱이 그대로 보이는 글이다 — 뿌리의 이름을 싣지 않는다.
 pub fn mark(meta: &mut Map<String, Value>) {
     drop_standing(meta);
     if let Some(Value::Array(os)) = meta.get_mut("ask").and_then(|a| a.get_mut("options")) {
-        os.insert(0, json!({ "id": OPTION, "label": "이 일에 더하기" }));
+        os.insert(
+            0,
+            json!({ "id": OPTION, "label": "이 일의 스레드에 더하기" }),
+        );
     }
     let Some(Value::Object(pr)) = meta.get_mut("permissionRequest") else {
         return;
@@ -196,7 +204,7 @@ pub fn drop_standing(meta: &mut Map<String, Value>) {
     }
 }
 
-/// 머지 카드의 승인이 이 카드의 선택지와 맞나 — 어긋나면 거절. 일 카드의 옛 승인과, 일 카드 아닌 카드의 [이 일에 더하기]를 막는다.
+/// 머지 카드의 승인이 이 카드의 선택지와 맞나 — 어긋나면 거절. 일 카드의 옛 승인과, 일 카드 아닌 카드의 [이 일의 스레드에 더하기]를 막는다.
 pub async fn mismatch(
     conn: &mut PgConnection,
     locked: &LockedRequest,
@@ -262,13 +270,16 @@ async fn asked(conn: &mut PgConnection, work: &str, actor: &str) -> sqlx::Result
     .await
 }
 
-/// [이 일에 더하기]의 쓰기 — 요청 줄을 잠근 tx 안에서 부른다. 카드의 표지는 [`mismatch`] 가 먼저 봤다. 거절이면 커밋하지 않는다.
+/// [이 일의 스레드에 더하기]의 쓰기 — 요청 줄을 잠근 tx 안에서 부른다. 카드의 표지는 [`mismatch`] 가 먼저 봤다. 거절이면 커밋하지 않는다.
 pub async fn write(
     conn: &mut PgConnection,
     locked: &LockedRequest,
     args: ApproveArgs<'_>,
     as_owner: bool,
 ) -> sqlx::Result<ApproveOutcome> {
+    if args.bundle_message_id.is_some() || args.mirror_message_id.is_some() || args.chat.is_some() {
+        return Ok(refused(409, "bad_decision", ORIGINAL_ONLY));
+    }
     let ready = merge_on() && mandate_core_on() && (as_owner || non_owner_approve_on());
     let (Some(card), true) = (locked.card_message_id.as_deref(), ready) else {
         return Ok(refused(409, "work_closed", WORK_CLOSED));
@@ -360,11 +371,6 @@ pub async fn write(
     if let Some(id) = line.line_id() {
         patch["lineId"] = json!(id);
     }
-    if let Some(v) =
-        super::decide_core::decided_via(args.bundle_message_id, args.mirror_message_id, args.chat)
-    {
-        patch["decidedVia"] = v;
-    }
     sqlx::query(APPROVE_UPDATE_CARD)
         .bind(card)
         .bind(patch.to_string())
@@ -427,7 +433,7 @@ pub async fn write(
 
 /// 뿌리를 못 보거나, 요청·카드가 없거나, 꺼져 있을 때의 답 — 셋을 가르지 않는다.
 pub fn hidden() -> Value {
-    json!({ "visible": false, "canAdd": false, "name": null, "messageId": null, "open": null })
+    json!({ "visible": false, "canAdd": false, "why": null, "name": null, "messageId": null, "open": null })
 }
 
 /// 보는 사람 `viewer` 에게 이 카드가 말할 것. `session` 은 사람 세션인가 — 아니면 버튼이 없다.
@@ -476,13 +482,23 @@ pub async fn view(
     let place = place(conn, &work, agent).await?;
     let open = place.is_ok();
     let mine = place.is_ok_and(|p| p.reach.requester == viewer);
-    let can_add = session
-        && pending
-        && mine
-        && may_decide_for_unlocked(conn, agent, viewer, Some(&card_channel))
+    // 더할 수 없는 까닭 하나 — 화면이 「시킨 사람만」을 시킨 본인에게 말하지 않게 한다.
+    let why = if !open {
+        Some("closed")
+    } else if !mine {
+        Some("not_requester")
+    } else if !pending {
+        Some("not_pending")
+    } else if !session
+        || may_decide_for_unlocked(conn, agent, viewer, Some(&card_channel))
             .await?
             .ok
-            .is_some();
+            .is_none()
+    {
+        Some("cannot_decide")
+    } else {
+        None
+    };
     let body: Option<String> = match source.as_deref() {
         Some(s) => {
             sqlx::query_scalar(SOURCE_SQL)
@@ -493,7 +509,7 @@ pub async fn view(
         None => None,
     };
     Ok(json!({
-        "visible": true, "canAdd": can_add, "open": open,
+        "visible": true, "canAdd": why.is_none(), "why": why, "open": open,
         "name": super::mcp::permission_request::chip_name(None, body.as_deref()),
         "messageId": body.is_some().then_some(source).flatten().unwrap_or(thread),
     }))

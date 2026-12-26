@@ -510,7 +510,7 @@ pub enum Decision {
     ApproveTurn,
     /// MG3 — 범위 카드의 [이 범위 안 머지 허락]. 범위 요청(kind `scope`)에서만 승인이다.
     ApproveScope,
-    /// [이 일에 더하기] — 카드를 세운 일의 뿌리 위임장에 머지 줄 하나([`super::card_work`]).
+    /// [이 일의 스레드에 더하기] — 카드를 세운 일의 뿌리 위임장에 머지 줄 하나([`super::card_work`]).
     ApproveWork,
     Deny,
 }
@@ -561,7 +561,7 @@ pub fn rust_takes(s: Shape<'_>) -> Option<Decision> {
     // MG3 — 범위 요청(kind `scope`)과 범위 선택지는 꼴이 어긋나도 전부 Rust 가 받는다: 승인 쓰기의 범위 갈래
     // ([`super::decide_scope::write`])가 줄을 쓰거나 쓰기 없이 거절한다. 다른 길로 넘기지 않는다(허용 방식).
     // 소유자 확인 카드(`secret`·`api`)도 전부 Rust 가 받는다 — 거절은 쓰고, 허락은 승인 입구가 쓰기 없이 돌려보낸다(`owner_ask`).
-    // [이 일에 더하기]도 모두 Rust 가 받는다 — 머지 요청이 아니면 승인 쓰기가 쓰기 없이 거절한다.
+    // [이 일의 스레드에 더하기]도 모두 Rust 가 받는다 — 머지 요청이 아니면 승인 쓰기가 쓰기 없이 거절한다.
     if s.kind == "scope"
         || matches!(d, Decision::ApproveScope | Decision::ApproveWork)
         || super::owner_ask::is_kind(s.kind)

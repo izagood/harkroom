@@ -13,8 +13,8 @@ import { isMergeCard, mergeBodyLine, mergeBodyText } from '../lib/mergeCardText'
 import { OnceCardRows, useOnceApproval } from './PermissionOncePanel';
 import { CardMessageLink } from './CardMessageLink';
 import { useDecideCheck } from './useDecideCheck';
-import { useCardWork } from './useCardWork';
-import type { CardWork, DecideCheck } from '../lib/api';
+import type { CardWorkState } from './useCardWork';
+import type { DecideCheck } from '../lib/api';
 import type { SectionId } from './settings/sections';
 
 /**
@@ -167,7 +167,7 @@ export function MandateChip({ mandate }: { mandate: PermissionCardMandate | null
 }
 
 /** 무엇을·어디까지·언제까지. 버튼이 둘 이상이면 `names` 로 어느 버튼의 기한인지 같이 적는다. */
-export function LineBox({ line, show, names, omitPr = false, warnings = [] }: { line: PermissionCardLine; show: string[]; names?: Readonly<Record<string, string>>; omitPr?: boolean; warnings?: readonly ToolRuleWarning[] }) {
+export function LineBox({ line, show, names, omitPr = false, columns = 'grid-cols-[auto_minmax(0,1fr)]', warnings = [] }: { line: PermissionCardLine; show: string[]; names?: Readonly<Record<string, string>>; omitPr?: boolean; columns?: string; warnings?: readonly ToolRuleWarning[] }) {
   const t = useT();
   const limitsOf = (id: string) => line.limits[id as keyof PermissionCardLine['limits']];
   const where = [...new Set(show.flatMap((id) => scopeChips(limitsOf(id), t, omitPr)))];
@@ -175,7 +175,7 @@ export function LineBox({ line, show, names, omitPr = false, warnings = [] }: { 
   const dt = 'text-fg-muted';
   return (
     <div className="mt-1 rounded-row border border-border bg-surface-raised px-2 py-1.5" data-testid="mandate-line" data-cap={line.cap}>
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-meta">
+      <dl className={`grid ${columns} items-baseline gap-x-3 gap-y-1 text-meta`}>
         <dt className={dt}>{t('mandateCard.row.what')}</dt>
         <dd>
           <span className={`rounded-row border px-1.5 font-semibold ${CAP_CLASS[line.cap] ?? CAP_CLASS.tool}`} data-testid="mandate-line-cap">{line.cap in CAP_LABEL ? t(CAP_LABEL[line.cap]) : line.cap}</span>
@@ -209,35 +209,53 @@ export function LineBox({ line, show, names, omitPr = false, warnings = [] }: { 
   );
 }
 
-/** 어느 일에 더하나 — 볼 수 있는 사람에게만 이름과 링크. 볼 수 없으면 볼 수 없다는 말만 한다. */
-function WorkBox({ work, agent, ended }: { work: CardWork | null; agent: string; ended: boolean }) {
+/** 어느 일에 더하나 — 볼 수 있는 사람에게만 이름과 링크. 볼 수 없으면 볼 수 없다는 말만 한다. `denyOnly` 면 [거절]만 남은 까닭과 다음 길을 적는다. */
+function WorkBox({ card, agent, ended, mine, denyOnly }: { card: CardWorkState; agent: string; ended: boolean; mine: boolean; denyOnly: boolean }) {
   const t = useT();
+  const { state, work } = card;
   const name = work?.name || t('mandateCard.work.unnamed');
+  const note = ended || !work?.visible || !work.why ? null : WORK_NOTE[work.why];
   return (
-    <div className="mt-1 rounded-row border border-border bg-surface-raised px-2 py-1.5" data-testid="card-work" data-visible={work?.visible ?? undefined}>
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-meta">
+    <div className="mt-1 rounded-row border border-border bg-surface-raised px-2 py-1.5" data-testid="card-work" data-state={state} data-visible={work?.visible ?? undefined}>
+      <dl className={`grid ${WORK_COLUMNS} items-baseline gap-x-3 gap-y-1 text-meta`}>
         <dt className="text-fg-muted">{t('mandateCard.work.row')}</dt>
         <dd className="min-w-0 break-words text-fg" data-testid="card-work-name">
-          {!work ? <span className="text-fg-subtle">…</span>
-            : !work.visible ? <span className="text-fg-muted">{t('mandateCard.work.hidden')}</span>
-              : messageLinkFromMeta(work.messageId)
-                ? <CardMessageLink messageId={work.messageId} className="text-accent underline" testId="card-work-link">{name}</CardMessageLink>
-                : name}
+          {state === 'loading' ? <span className="text-fg-muted" role="status">{t('mandateCard.work.loading')}</span>
+            : !work ? (
+              <span className="text-fg-muted">
+                {t('mandateCard.work.failed')}{' '}
+                <button type="button" data-testid="card-work-retry" onClick={card.retry} className="text-accent underline underline-offset-2">{t('common.retry')}</button>
+              </span>
+            )
+              : !work.visible ? <span className="text-fg-muted">{t(ended ? 'mandateCard.work.hiddenEnded' : 'mandateCard.work.hidden')}</span>
+                : messageLinkFromMeta(work.messageId)
+                  ? <CardMessageLink messageId={work.messageId} className="text-accent underline" testId="card-work-link">{name}</CardMessageLink>
+                  : name}
         </dd>
         {/* 더할 수 있는 사람과 더한 뒤에만 — 버튼 없는 사람에게는 [이번 한 번]의 범위로 읽힌다. */}
         {(ended || work?.canAdd) && <>
         <dt className="text-fg-muted">{t('mandateCard.work.applies')}</dt>
         <dd className="min-w-0 text-fg" data-testid="card-work-applies">
-          {t('mandateCard.work.appliesAll')}
+          {!ended && <b className="font-semibold">{t('mandateCard.work.add')}: </b>}
+          {t(mine ? 'mandateCard.work.appliesMine' : 'mandateCard.work.appliesTheirs')}
           <span className="block text-fg-muted">{t('mandateCard.work.appliesAgent', { agent })}</span>
         </dd>
         </>}
       </dl>
-      {!ended && work?.visible && work.open === false && <p className="mt-1 text-meta text-fg-muted" data-testid="card-work-closed">{t('mandateCard.work.closed')}</p>}
-      {!ended && work?.visible && work.open && !work.canAdd && <p className="mt-1 text-meta text-fg-muted" data-testid="card-work-not-mine">{t('mandateCard.work.notMine')}</p>}
+      {note && <p className="mt-1 text-meta text-fg-muted" data-testid="card-work-note" data-why={work?.why ?? undefined}>{t(note)}</p>}
+      {denyOnly && <p className="mt-1 text-meta text-fg" data-testid="card-work-deny-only">{t(work?.why === 'closed' ? 'mandateCard.work.denyOnlyClosed' : 'mandateCard.work.denyOnly')}</p>}
     </div>
   );
 }
+
+const WORK_NOTE = {
+  closed: 'mandateCard.work.closed',
+  not_requester: 'mandateCard.work.notMine',
+  not_pending: 'mandateCard.work.notPending',
+  cannot_decide: 'mandateCard.errForbidden',
+} as const;
+/** 일 칸과 권한 칸의 값이 같은 자리에서 시작하게 하는 이름표 폭. */
+const WORK_COLUMNS = 'grid-cols-[4.5rem_minmax(0,1fr)]';
 
 const WORK = 'approve_work';
 const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve', WORK];
@@ -246,7 +264,7 @@ const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve', WORK];
  * 줄 상자와 버튼. `canChoose` 는 `AskCard` 가 정한다(내 차례이고 열려 있음).
  * `onceByPanel` — 원본 머지 거절 카드라 [이번 한 번]은 계정을 실어 `approvePermissionOnce` 로 보낸다(선택지 답이 아니다).
  */
-export function MandateLineBody({ message, src, canChoose, optionIds, answeredWith, closedReason, supersededBy, onOpenSettings, headSaysResult = false, decideHere, decideTarget, contextText }: {
+export function MandateLineBody({ message, src, canChoose, optionIds, answeredWith, closedReason, supersededBy, onOpenSettings, headSaysResult = false, decideHere, decideTarget, contextText, cardWork = null }: {
   message: MessageRow; src: CardSource; canChoose: boolean; optionIds: string[];
   answeredWith: string | null; closedReason: string | null; supersededBy: string | null;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
@@ -262,6 +280,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   decideTarget?: { agentId: string; channelId: string } | null;
   /** 본문이 따로 서지 않는 자리(묶음 줄·중립 거울)에서 줄 상자 밑에 그릴 원본 본문. 평문이다. */
   contextText?: string;
+  /** 일에 더하는 **원본** 카드 — `AskCard` 가 물어 준다(머리와 몸이 같은 답을 본다). 거울·묶음 줄에는 없다. */
+  cardWork?: CardWorkState | null;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -287,8 +307,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const [answerError, setAnswerError] = useState<string | null>(null);
   // 일에 더하는 카드 — 원본 카드에서만 묻고 더한다. 거울·묶음 줄에는 어느 일인지도 더하기 버튼도 두지 않는다(원래 카드로 간다).
   const forWork = optionIds.includes(WORK);
-  const workHere = forWork && !!src.request && !decideHere;
-  const work = useCardWork(workHere ? reqAgentId : null, workHere && typeof src.request?.requestId === 'string' ? src.request.requestId : null, message.meta);
+  const workHere = forWork && !!src.request && !decideHere && !!cardWork;
+  const work = workHere ? cardWork.work : null;
   const agentHandle = useActiveStore((s) => (reqAgentId ? s.accounts[reqAgentId]?.handle ?? null : null));
 
   if (src.mirror?.neutral) {
@@ -304,13 +324,17 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   // t1(designer A안): 서버가 선택지를 실을 때만 [이번 실행만 허락]을 그린다 — 흐린 버튼은 두지 않는다.
   const turnAvailable = optionIds.includes('approve_turn');
   const offered = optionIds.find((id) => STANDING.includes(id)) ?? null;
-  const standing = offered === WORK && !(workHere && work?.canAdd) && answeredWith == null ? null : offered;
+  // 받기 전에도 더하기 버튼의 자리는 잡아 둔다(잠근 채) — 답이 온 순간 [이번 한 번]이 있던 자리에 오래 가는 허락이 서면 잘못 누른다.
+  const locked = workHere && cardWork.state === 'loading' && answeredWith == null;
+  const standing = offered === WORK && !locked && !(workHere && work?.canAdd) && answeredWith == null ? null : offered;
   // 소유자를 모르면 **소유자가 아니라고 본다** — 버튼 없이 읽기 전용(「소유자만」 줄)으로 그린다.
   const viewerIsOwner = !!ownerOf && !!me && me.id === ownerOf;
   // 버튼을 그릴 사람. 위임장 칩·줄 빼기·[계정 바꾸기]는 이 값이 아니라 소유자만이다.
   const canDecide = viewerIsOwner || check?.viewerCanDecide === true;
   const pending = answeredWith == null && closedReason == null && (status == null || status === 'pending') && !(onceByPanel && once.done);
   const ended = !pending;
+  // 미리 청한 카드에는 [이번 한 번]이 없다 — 더할 수 없으면 [거절]만 남으므로 까닭과 다음 길을 적는다.
+  const denyOnly = pending && !!work && !work.canAdd && !onceAvailable && work.why !== 'not_pending' && work.why !== 'cannot_decide';
   // 끝난 카드는 고른 선택지의 한도만, 열린 카드는 주 버튼(없으면 한 번)의 한도를 보인다.
   const shownLimits = ended
     ? [answeredWith ?? (status === 'approved_once' ? 'approve_once' : '')].filter(Boolean)
@@ -424,14 +448,15 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       )}
       {/* 칩은 소유자에게만 보인다(시안 「남이 볼 때」 — 다른 채널의 위임장이 드러나지 않게). */}
       {viewerIsOwner && !forWork && !src.request?.work && <MandateChip mandate={src.mandate} />}
-      {workHere && (pending || answeredWith === WORK) && <WorkBox work={work} agent={agentHandle ?? t('common.someone')} ended={ended} />}
+      {workHere && (pending || answeredWith === WORK) && <WorkBox card={cardWork} agent={agentHandle ?? t('common.someone')} ended={ended} denyOnly={denyOnly}
+        mine={ended ? !!me && src.request?.decidedBy === me.id : work?.canAdd === true} />}
       {forWork && !workHere && pending && <p className="text-meta text-fg-muted" data-testid="card-work-elsewhere">{t('mandateCard.work.elsewhere')}</p>}
       {pending && !!(src.request?.work as { closed?: unknown } | undefined)?.closed && <p className="text-meta text-fg-muted" data-testid="card-work-none">{t('mandateCard.work.none')}</p>}
-      {line && <LineBox line={line} show={shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} warnings={cardWarnings(src)} />}
+      {line && <LineBox line={line} show={shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} {...(workHere ? { columns: WORK_COLUMNS } : {})} warnings={cardWarnings(src)} />}
       {contextText && <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-meta text-fg-muted" data-testid="mandate-context">{contextText}</p>}
       {onceByPanel && <OnceCardRows s={once} canAct={canChoose && canPickAccount && once.isOwner} />}
       {onceByPanel && pending && canChoose && canDecide && !canPickAccount && <p className="mt-1 text-meta text-fg-subtle" data-testid="merge-once-operator-picks">{t('mergeOnce.rowAccount')}: {t('mergeOnce.pick')}</p>}
-      {pending && !canDecide && (
+      {pending && !canDecide && !denyOnly && (
         <p className="mt-1 text-meta text-fg-subtle" data-testid="mandate-owner-only" data-scope={check?.decideScope ?? undefined}>{waitingText(check, ownerHandle, t)}</p>
       )}
       {pending && canChoose && canDecide && (
@@ -444,17 +469,17 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
             </ActionButton>
           )}
           {standing && (
-            <ActionButton variant={turnAvailable ? 'normal' : 'primary'} data-testid={`ask-option-${standing}`} onClick={() => answer(standing)}>
+            <ActionButton variant={turnAvailable ? 'normal' : 'primary'} data-testid={`ask-option-${standing}`} disabled={locked} onClick={() => answer(standing)}>
               {standingName}
             </ActionButton>
           )}
           {onceAvailable && !onceByPanel && (
-            <ActionButton variant={standing || turnAvailable ? 'normal' : 'primary'} data-testid="ask-option-approve_once" onClick={() => answer('approve_once')}>
+            <ActionButton variant={standing || turnAvailable ? 'normal' : 'primary'} data-testid="ask-option-approve_once" disabled={locked} onClick={() => answer('approve_once')}>
               {line?.limits.approve_once?.ciOverride ? t('mandateCard.onceCi') : t('mandateCard.once')}
             </ActionButton>
           )}
           {onceByPanel && (
-            <ActionButton variant={standing || turnAvailable ? 'normal' : 'primary'} data-testid="ask-option-approve_once" data-once-panel busy={once.busy} onClick={() => void once.submit()}>
+            <ActionButton variant={standing || turnAvailable ? 'normal' : 'primary'} data-testid="ask-option-approve_once" data-once-panel disabled={locked} busy={once.busy} onClick={() => void once.submit()}>
               {once.ci || line?.limits.approve_once?.ciOverride ? t('mandateCard.onceCi') : t('mandateCard.once')}
             </ActionButton>
           )}

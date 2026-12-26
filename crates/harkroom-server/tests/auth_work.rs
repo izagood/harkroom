@@ -2118,7 +2118,7 @@ async fn a_mark_counts_only_near_the_stop() {
     }
 }
 
-/// 권한 카드의 [이 일에 더하기](`core::card_work`) 도우미.
+/// 권한 카드의 [이 일의 스레드에 더하기](`core::card_work`) 도우미.
 impl World {
     /// 임대 `lease` 로 도는 `who` 의 머지가 막혔고, 그 거절로 카드를 세운다 — (카드, 요청).
     async fn refused_card(
@@ -2173,7 +2173,21 @@ impl World {
 
     /// `actor` 가 `option` 을 누른다 — 거절이면 그 코드, 됐으면 `granted`.
     async fn press(&self, agent: &Account, request: &str, actor: &str, option: &str) -> String {
+        self.press_from(agent, request, actor, option, "card").await
+    }
+
+    /// `from` 은 누른 자리 — `card`(원래 카드)·`bundle`·`mirror`·`chat`.
+    async fn press_from(
+        &self,
+        agent: &Account,
+        request: &str,
+        actor: &str,
+        option: &str,
+        from: &str,
+    ) -> String {
         use harkroom_server::core::decide_approve::{ApproveArgs, ApproveOutcome, decide_approve};
+        use harkroom_server::core::decide_core::ChatVia;
+        let at = |k: &str| (from == k).then_some(request);
         let args = ApproveArgs {
             agent_id: &agent.id,
             request_id: request,
@@ -2181,9 +2195,12 @@ impl World {
             option,
             has_once: false,
             once: None,
-            bundle_message_id: None,
-            mirror_message_id: None,
-            chat: None,
+            bundle_message_id: at("bundle"),
+            mirror_message_id: at("mirror"),
+            chat: at("chat").map(|message_id| ChatVia {
+                message_id,
+                target: None,
+            }),
         };
         match decide_approve(&self.pool, args).await.unwrap() {
             ApproveOutcome::Granted { .. } => "granted".into(),
@@ -2304,9 +2321,19 @@ async fn a_card_of_a_handed_piece_adds_to_the_root() {
     .await;
     let b = x.seen_by(&second, &req, &x.b.0.id).await;
     assert_eq!((&b["visible"], &b["canAdd"]), (&json!(true), &json!(false)));
+    assert_eq!(b["why"], "not_requester");
     // 호출 범위로 정할 수 있는 사람이어도 시킨 사람이 아니면 더하지 못한다.
     let no = x.press(&second, &req, &x.b.0.id, "approve_work").await;
     assert!(matches!(no.as_str(), "not_requester" | "forbidden"), "{no}");
+    // 시킨 사람이어도 어느 일인지 보이지 않는 자리(묶음·거울·글)에서는 더하지 못한다.
+    for from in ["bundle", "mirror", "chat"] {
+        let no = x
+            .press_from(&second, &req, &x.a.0.id, "approve_work", from)
+            .await;
+        assert_eq!(no, "bad_decision", "{from}");
+    }
+    let pending = "select count(*) from permission_request where status = 'pending'";
+    assert_eq!(x.count(pending).await, 1);
     // 옛 승인으로는 이 카드를 정할 수 없다.
     for old in ["approve", "approve_mandate", "approve_new_mandate"] {
         assert_eq!(
@@ -2361,6 +2388,7 @@ async fn a_stopped_or_ended_work_takes_nothing() {
     .await;
     let v = x.seen_by(&x.bot, &req, &x.a.0.id).await;
     assert_eq!((&v["canAdd"], &v["open"]), (&json!(false), &json!(false)));
+    assert_eq!(v["why"], "closed");
     assert_eq!(
         x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
         "work_closed"
@@ -2412,7 +2440,23 @@ async fn adding_starts_a_mandate_on_the_root_thread() {
     assert_eq!(x.judged(&x.bot, &l).await.0, Some("no_mandate"));
     let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
     assert_eq!(options(&x.meta(&card).await), ["approve_work", "deny"]);
-    assert_eq!(x.seen_by(&x.bot, &req, &x.a.0.id).await["canAdd"], true);
+    let v = x.seen_by(&x.bot, &req, &x.a.0.id).await;
+    assert_eq!((&v["canAdd"], &v["why"]), (&json!(true), &Value::Null));
+    // 시한이 지난 요청에서 시킨 본인에게 「시킨 사람만」이라고 말하지 않는다.
+    let until = async |gap: &str| {
+        x.run(
+            "update permission_request set expires_at = now() + $2::interval where id = $1::uuid",
+            &[&req, gap],
+        )
+        .await;
+    };
+    until("-1 minute").await;
+    let v = x.seen_by(&x.bot, &req, &x.a.0.id).await;
+    assert_eq!(
+        (&v["canAdd"], &v["why"]),
+        (&json!(false), &json!("not_pending"))
+    );
+    until("1 hour").await;
     assert_eq!(
         x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
         "granted"

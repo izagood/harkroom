@@ -82,7 +82,7 @@ pub enum LineKind {
     /// S5.4 14d — merge 7일 승인(`approve`·`approve_mandate`) — cap `merge`, scope 는 TS `CAPABILITIES.merge.validateScope`,
     /// `until` 은 같은 결정의 기한(grant 를 쓰지 않는 `approve_mandate` 도 그 기한, TS 와 같음).
     MergeStanding,
-    /// [이 일에 더하기] — [`LineKind::MergeStanding`] 과 같되 `agent_ids` 는 언제나 청한 에이전트 하나다.
+    /// [이 일의 스레드에 더하기] — [`LineKind::MergeStanding`] 과 같되 `agent_ids` 는 언제나 청한 에이전트 하나다.
     MergeWork,
     /// S5.4 15d — 머지 거절 카드의 [이번 한 번] — cap `merge`, limits 는 [`LineArgs::merge_once`](TS `{ pr, head, uses: 1, ghUser, ciOverride }`).
     MergeOnce,
