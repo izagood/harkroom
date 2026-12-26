@@ -115,11 +115,19 @@ pub fn others_expr(agent: &str, root: &str, owner: &str) -> String {
                          where op.thread_root_id = {root} and op.author_id = {agent} and op.kind = 'user' \
                            and op.created_at < coalesce((select min(ol.created_at) from secret_turn_lease ol \
                                  where ol.agent_id = {agent} and ol.thread_root_id = {root}), 'infinity'::timestamptz))) \
-            and exists (select 1 from message oh join account oha on oha.id = oh.author_id \
-                         left join agent_config ohc on ohc.account_id = oha.id \
-                         where (oh.thread_root_id = {root} or oh.id = {root}) and oh.kind = 'user' \
-                           and oh.author_id <> {agent} \
-                           and (case when oha.kind = 'human' then oha.id else ohc.owner_account_id end) is distinct from {owner})))"
+            and {said}))",
+        said = others_said_expr(agent, root, owner)
+    )
+}
+
+/// 스레드 `root` 에 소유자(`owner`)가 아닌 사람, 또는 소유자가 다른 에이전트의 글이 있는가(SQL 식). 인자 규칙은 [`others_expr`] 와 같다.
+pub fn others_said_expr(agent: &str, root: &str, owner: &str) -> String {
+    format!(
+        "exists (select 1 from message oh join account oha on oha.id = oh.author_id \
+                  left join agent_config ohc on ohc.account_id = oha.id \
+                  where (oh.thread_root_id = {root} or oh.id = {root}) and oh.kind = 'user' \
+                    and oh.author_id <> {agent} \
+                    and (case when oha.kind = 'human' then oha.id else ohc.owner_account_id end) is distinct from {owner})"
     )
 }
 
@@ -146,11 +154,6 @@ impl Assigned {
     /// 그 글의 시킨 사람. 바깥 `None` 은 읽지 못함, 안쪽 `None` 은 「모름」이다.
     pub fn principal(&self, message_id: &str) -> Option<Option<&str>> {
         self.principals.get(message_id).map(Option::as_deref)
-    }
-
-    /// 그 스레드가 소유자 아닌 사람에게 불린 적이 있는가. `None` 은 읽지 못함이다.
-    pub fn called_by_others(&self, root: &str) -> Option<bool> {
-        self.others.get(root).copied()
     }
 
     /// 줄 하나(JSON 객체 글자)의 끝에 두 칸을 붙인다. 읽지 못한 값의 칸은 붙이지 않는다.

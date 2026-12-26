@@ -630,6 +630,11 @@ async fn batch(
         } else {
             None
         };
+        let doubtful = if withhold {
+            owner_memory::doubtful(pool, &me.id, &roots).await.ok()
+        } else {
+            None
+        };
         entries = entries
             .into_iter()
             .zip(ids.iter().zip(&roots))
@@ -638,7 +643,7 @@ async fn batch(
                 if withhold
                     && owner_memory::withheld(
                         assigned.principal(id),
-                        assigned.called_by_others(root),
+                        doubtful.as_ref().map(|d| d.contains(root)),
                         owner.as_deref(),
                     )
                 {

@@ -1,4 +1,4 @@
-//! 소유자 쪽 기억 지키기(`HARKROOM_OWNER_MEMORY`)를 실제 스키마에서 본다: 기억 도구는 이름 앞머리로 전부 · 시킨 사람을 모르면 남이 부른 스레드에서만 닫힘 ·
+//! 소유자 쪽 기억 지키기(`HARKROOM_OWNER_MEMORY`)를 실제 스키마에서 본다: 기억 도구는 이름 앞머리로 전부 · 시킨 사람을 모르면 남이 부르거나 글을 쓴 스레드에서만 닫힘 ·
 //! 폴 줄의 칸 · 밤 정리의 후보와 입력 · 회차가 스레드를 직접 읽는 길 · 꺼져 있으면 예전 그대로.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use axum::body::Body;
@@ -321,6 +321,81 @@ async fn memory_tools_and_poll_follow_who_asked() {
             .await;
         assert_eq!(r.contains(CODE), want.is_some(), "{r}");
     }
+    // 모르는 부름이 처음인 스레드 — 앞선 턴이 없어도 글쓴이로 가른다: 자동화가 사람 이름으로 낸 글과, 시킨 사람이 안 적힌 에이전트 글.
+    let mut peers = vec![];
+    for (handle, owner) in [("om_ours", &alice), ("om_theirs", &bob)] {
+        let p = one(
+            &env.pool,
+            "insert into account(handle, display_name, kind) values ($1, 'p', 'agent') returning id::text",
+            &[handle],
+        )
+        .await;
+        exec(
+            &env.pool,
+            "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+            &[&p, owner],
+        )
+        .await;
+        peers.push(p);
+    }
+    for (who, reason, closed) in [
+        (&bob, "automation", true),
+        (&peers[1], "mention", true),
+        (&alice, "automation", false),
+        (&peers[0], "mention", false),
+    ] {
+        let m = env.post(who, "x", "").await;
+        if reason == "automation" {
+            exec(
+                &env.pool,
+                "update message set meta = '{\"automation\":{}}' where id = $1::uuid",
+                &[&m],
+            )
+            .await;
+        }
+        env.wake(&m, reason).await;
+        let asked = harkroom_server::core::assign_principal::principals(
+            &env.pool,
+            &env.agent,
+            std::slice::from_ref(&m),
+        )
+        .await
+        .unwrap();
+        assert_eq!(asked[&m], None, "{reason}");
+        assert_eq!(env.withheld(&m).await.is_some(), closed, "{reason}");
+        let r = env
+            .call(Some(&m), "memory.get", json!({"slug":"mem/a"}))
+            .await;
+        assert_eq!(r.contains(CODE), closed, "{reason}: {r}");
+    }
+    // 깨움이 닫혀 원인을 더 못 읽어도 답은 그대로다 — 소유자의 다른 에이전트가 이어 부른 글은 처음 시킨 사람으로 가른다.
+    for (who, asked, closed) in [
+        (&bob, "", true),
+        (&alice, "", false),
+        (&peers[0], bob.as_str(), true),
+        (&peers[0], alice.as_str(), false),
+    ] {
+        let m = env.post(who, "x", "").await;
+        exec(
+            &env.pool,
+            "update message set principal_account_id = nullif($2, '')::uuid where id = $1::uuid",
+            &[&m, asked],
+        )
+        .await;
+        env.wake(&m, "mention").await;
+        for state in ["pending", "done"] {
+            exec(
+                &env.pool,
+                "update wake set state = $2 where message_id = $1::uuid",
+                &[&m, state],
+            )
+            .await;
+            let r = env
+                .call(Some(&m), "memory.get", json!({"slug":"mem/a"}))
+                .await;
+            assert_eq!(r.contains(CODE), closed, "{state}: {r}");
+        }
+    }
     // 임대 없는 턴 — 원인 글에서 시킨 사람을 읽는다. 소유자가 시킨 일은 남이 부른 스레드에서도 열린다.
     for (who, root, closed) in [
         (&alice, &theirs, false),
@@ -383,6 +458,17 @@ async fn nightly_distill_reads_only_the_owner_side() {
         .await;
         env.post(&peer, "PEER_SAID", &roots[root]).await;
     }
+    // ⑥ 소유자만 불렀고 소유자가 다른 에이전트가 글을 썼다.
+    let r = env.post(&alice, "ASK5", "").await;
+    env.turn(&r, &r, &alice).await;
+    let peer = one(
+        &env.pool,
+        "select id::text from account where handle = 'om_theirs'",
+        &[],
+    )
+    .await;
+    env.post(&peer, "PEER_SAID", &r).await;
+    roots.push(r);
     for r in &roots {
         env.post(&env.agent, "REPORT", r).await;
         env.done(r).await;
@@ -405,9 +491,9 @@ async fn nightly_distill_reads_only_the_owner_side() {
         v.sort();
         v
     };
-    assert_eq!(queued(true).await, sorted(&[0, 3]));
-    // 끈 채 넣은 회차에는 다섯이 다 들어 있다 — 집을 때 다시 거른다.
-    assert_eq!(queued(false).await, sorted(&[0, 1, 2, 3, 4]));
+    assert_eq!(queued(true).await, sorted(&[0, 3, 5]));
+    // 끈 채 넣은 회차에는 여섯이 다 들어 있다 — 집을 때 다시 거른다.
+    assert_eq!(queued(false).await, sorted(&[0, 1, 2, 3, 4, 5]));
 
     let noon_kst = 1_794_754_800_000 + 12 * 3_600_000;
     let claim = async |owner_only: bool| {
@@ -446,6 +532,8 @@ async fn nightly_distill_reads_only_the_owner_side() {
         (1, "thread.note", true),
         (2, "thread.plan", true),
         (4, "message.read", true),
+        (5, "message.read", true),
+        (5, "thread.note", false),
         (1, "memory.get", false),
     ] {
         let r = refuse_round_read(
