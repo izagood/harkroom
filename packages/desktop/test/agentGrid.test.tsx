@@ -10,12 +10,11 @@ import { AgentGrid } from '../src/components/settings/AgentGrid';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { operatorVersionMap } from '../src/lib/runnerVersions';
 
-/** 버전 칩의 기준 — 카드는 `assignment.operatorId` 의 이 버전과 견준다. */
+/** 버전 칩의 기준 — 카드는 `runnerDevices` 의 기기마다 이 버전과 견준다. */
 const OP = 'op-1';
 const opAt = (version: string | null) => operatorVersionMap([{ id: OP, version }]);
-const assigned: Partial<AgentView> = {
-  assignment: { agentId: 'id-alpha', operatorId: OP, assignedBy: 'u-admin', assignedAt: '2026-09-21T00:00:00Z' },
-};
+/** `OP` 가 띄운 러너의 버전. */
+const ranOn = (runnerVersion: string): Partial<AgentView> => ({ runnerVersion, runnerDevices: [{ operatorId: OP, version: runnerVersion }] });
 
 const agent = (handle: string, over: Partial<AgentView> = {}): AgentView => ({
   id: `id-${handle}`, handle, displayName: handle, kind: 'agent', isAdmin: false, role: 'member', assignment: null, invokeScope: 'community', credentialScope: 'none', invokers: [], delegates: [], mcpServers: [],
@@ -487,7 +486,7 @@ describe('AgentGrid — 카드가 올리는 셋 (설정)', () => {
    */
   it('세 줄의 라벨이 고정 폭이다 — 값이 같은 x 에서 시작한다', () => {
     grid({
-      agents: [agent('alpha', { runnerVersion: 'v0.1.3', ...assigned })],
+      agents: [agent('alpha', ranOn('v0.1.3'))],
       operatorVersions: opAt('v0.1.3'),
       online: ['id-alpha'],
     });
@@ -555,7 +554,7 @@ describe('AgentGrid — 카드가 올리는 셋 (설정)', () => {
 
   it('카드 아래에 버튼 줄이 서지 않는다 — 손잡이는 상태 칩과 버전 칩뿐이다', () => {
     grid({
-      agents: [agent('alpha', { runnerVersion: 'v0.1.3', ...assigned })],
+      agents: [agent('alpha', ranOn('v0.1.3'))],
       operatorVersions: opAt('v0.1.3'),
       online: ['id-alpha'],
       onStop: vi.fn(),
@@ -580,7 +579,7 @@ describe('AgentGrid — 카드가 올리는 셋 (설정)', () => {
 describe('AgentGrid — 러너 버전 칩 3종', () => {
   it('최신은 회색 칩이고 손잡이가 없다', () => {
     grid({
-      agents: [agent('alpha', { runnerVersion: 'v0.1.3', ...assigned })],
+      agents: [agent('alpha', ranOn('v0.1.3'))],
       operatorVersions: opAt('v0.1.3'),
       online: ['id-alpha'],
     });
@@ -605,7 +604,7 @@ describe('AgentGrid — 러너 버전 칩 3종', () => {
    */
   it('뒤처진 칩은 감싸이지 않는다 — 쪼개지면 뜻이 흐려지는 원자값이다', () => {
     grid({
-      agents: [agent('alpha', { runnerVersion: 'v0.1.1', ...assigned })],
+      agents: [agent('alpha', ranOn('v0.1.1'))],
       operatorVersions: opAt('v0.1.3'),
       online: ['id-alpha'],
     });
@@ -618,7 +617,7 @@ describe('AgentGrid — 러너 버전 칩 3종', () => {
    */
   it('뒤처진 칩은 강조색을 쓰지 않는다 — 나를 막는 것이 아니다', () => {
     grid({
-      agents: [agent('alpha', { runnerVersion: 'v0.1.1', ...assigned })],
+      agents: [agent('alpha', ranOn('v0.1.1'))],
       operatorVersions: opAt('v0.1.3'),
       online: ['id-alpha'],
     });
@@ -640,7 +639,7 @@ describe('AgentGrid — 러너 버전 칩 3종', () => {
   it('모름은 점선 칩이고 손잡이가 없다', () => {
     for (const runnerVersion of [null, 'unknown']) {
       grid({
-        agents: [agent('alpha', { runnerVersion, ...assigned })],
+        agents: [agent('alpha', { runnerVersion, runnerDevices: runnerVersion ? [{ operatorId: OP, version: runnerVersion }] : [] })],
         operatorVersions: opAt('v0.1.3'),
         online: ['id-alpha'],
       });
@@ -664,10 +663,16 @@ describe('AgentGrid — 러너 버전 칩 3종', () => {
     for (const over of [
       { operatorVersions: null },
       { operatorVersions: opAt(null) },
-      // 미배정 — 기준을 찾을 오퍼레이터가 없다.
-      { operatorVersions: opAt('v0.1.3'), agents: [agent('alpha', { runnerVersion: 'v0.1.1', assignment: null })] },
+      // 띄운 기기를 모른다(옛 서버) — 배정된 기기로 물러서지 않는다.
+      {
+        operatorVersions: opAt('v0.1.3'),
+        agents: [agent('alpha', {
+          runnerVersion: 'v0.1.1',
+          assignment: { agentId: 'id-alpha', operatorId: OP, assignedBy: 'u-admin', assignedAt: '2026-09-21T00:00:00Z' },
+        })],
+      },
     ]) {
-      grid({ agents: [agent('alpha', { runnerVersion: 'v0.1.1', ...assigned })], online: ['id-alpha'], ...over });
+      grid({ agents: [agent('alpha', ranOn('v0.1.1'))], online: ['id-alpha'], ...over });
       const chip = screen.getByTestId('agent-version-alpha');
       expect(chip.dataset.version).toBe('unknown');
       cleanup();
@@ -680,7 +685,7 @@ describe('AgentGrid — 러너 버전 칩 3종', () => {
    */
   it('오퍼레이터와 같은 버전이면 최신이고, hover 로 무엇과 견줬는지 보인다', () => {
     grid({
-      agents: [agent('alpha', { runnerVersion: '0.3.45', ...assigned })],
+      agents: [agent('alpha', ranOn('0.3.45'))],
       operatorVersions: opAt('0.3.45'),
       online: ['id-alpha'],
     });
@@ -689,9 +694,24 @@ describe('AgentGrid — 러너 버전 칩 3종', () => {
     expect(chip.getAttribute('title')).toBe('기준: 오퍼레이터 0.3.45');
   });
 
+  it('배정된 기기가 낡았어도 러너를 띄운 기기와 같은 버전이면 최신이다', () => {
+    grid({
+      agents: [agent('alpha', {
+        runnerVersion: '0.5.2',
+        runnerDevices: [{ operatorId: 'op-2', version: '0.5.2' }],
+        assignment: { agentId: 'id-alpha', operatorId: OP, assignedBy: 'u-admin', assignedAt: '2026-09-21T00:00:00Z' },
+      })],
+      operatorVersions: operatorVersionMap([{ id: OP, version: '0.5.1' }, { id: 'op-2', version: '0.5.2' }]),
+      online: ['id-alpha'],
+    });
+    const chip = screen.getByTestId('agent-version-alpha');
+    expect(chip.dataset.version).toBe('current');
+    expect(chip.getAttribute('title')).toBe('기준: 오퍼레이터 0.5.2');
+  });
+
   it('오퍼레이터가 갱신됐는데 러너가 옛 번들이면 뒤처짐이다', () => {
     grid({
-      agents: [agent('alpha', { runnerVersion: '0.3.44', ...assigned })],
+      agents: [agent('alpha', ranOn('0.3.44'))],
       operatorVersions: opAt('0.3.47'),
       online: ['id-alpha'],
     });
@@ -1165,5 +1185,8 @@ describe('withHarnessSet — 한 줄 답으로 갈 때 하네스 집합 지키�
     expect(withHarnessSet(prev, agent('alpha', { harness: 'codex' })).harnesses).toBeUndefined();
     // 답에 칸이 있으면 그것이 이긴다.
     expect(withHarnessSet(prev, agent('alpha', { harnesses: ['claude-code'] })).harnesses).toEqual(['claude-code']);
+    // 러너가 뜬 기기도 한 줄 답에는 없다 — 하네스가 바뀌어도 들고 간다.
+    const ran = agent('alpha', ranOn('0.5.2'));
+    expect(withHarnessSet(ran, agent('alpha', { harness: 'codex' })).runnerDevices).toEqual(ran.runnerDevices);
   });
 });

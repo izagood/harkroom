@@ -12,8 +12,7 @@
 //!   술어는 TS `channelListVisibleSql` 의 출력 그대로(`golden/sql_fragments.json` 의 `channel_list_visible_c_aid_aadmin`,
 //!   `packages/server/test/rustSqlFragments.test.ts` 가 TS 와 같은지 본다).
 //!
-//! TS 와 같은 답을 내는지는 `tests/audience.rs` 가 실제 스키마에서 공개·비공개·DM·탈퇴자·admin·없는 채널로 본다
-//! (CI `bus-e2e` 의 `rustFrontDb.test.ts` 가 TS 함수의 답과 맞춰 본다). 멤버 목록의 **순서**는 TS 도 정하지 않으므로 비교하지 않는다.
+//! `tests/audience.rs` 가 실제 스키마에서 공개·비공개·DM·나간 사람·admin·없는 채널의 답을 본다. 멤버 목록의 **순서**는 정하지 않는다.
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::OnceLock;

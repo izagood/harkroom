@@ -57,6 +57,8 @@ AUTH_SIGNUP_GRANTS=('select (id, kind), insert (handle, login_id, display_name, 
 SHARED_INSTRUCTIONS_GRANTS=('select, insert on shared_instructions_revision'
   'update (body, redacted_at, redacted_by) on shared_instructions_revision' 'insert on audit_log'
   'insert, update on agent_config' 'update (suspended_at, suspend_reason) on secret_grant')
+# 기기마다의 러너 버전(292) — `runner_device::RUNNER_DEVICE_PRIVILEGES`.
+RUNNER_DEVICE_GRANTS=('select, insert, update on agent_runner_device')
 # X5a 하네스 집합 쓰기 — `for update of c` 가 agent_config UPDATE 칸 하나를 요구한다(시험 끝의 첫 하네스 바꾸기도 이 칸).
 # X5b — 하네스를 더하면 비밀 부여 정지(에이전트 PATCH 와 같은 칸). 키 넣기 예외 길(K3)은 secret 세 칸을 읽는다.
 AGENT_HARNESS_GRANTS=('select, insert, delete on agent_harness' 'update (harness) on agent_config'
@@ -254,6 +256,7 @@ grants_for() {
     thread_title_db) echo THREAD_TITLE_GRANTS ;;
     shared_instructions | shared_instructions_apply) echo SHARED_INSTRUCTIONS_GRANTS ;;
     agent_harness) echo AGENT_HARNESS_GRANTS ;;
+    runner_device) echo RUNNER_DEVICE_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
     objective) echo WORK_GRANTS ;;
     piece_verdict) echo PIECE_VERDICT_GRANTS ;;
@@ -433,6 +436,9 @@ TESTS=(
   path_wait
   merge_scope
   text_mention_fanout
+  audience
+  mention_calls
+  mention_fanout
   gate_shadow
   secret_device
   root_cascade
@@ -481,6 +487,7 @@ TESTS=(
   credential_presence_report
   device_login_lines
   agent_harness
+  runner_device
   switch_value
   switch_trial
   use_grant_schema
@@ -489,8 +496,3 @@ TESTS=(
   use_relation
   skill_approve_db
 )
-
-# DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
-# (`HARKROOM_AUDIENCE_CHANNELS`·`HARKROOM_MENTION_CASES`·`HARKROOM_FANOUT_CASES`)로 넘겨 답을 맞춰 보던 대조 시험이다. 넘겨 주던
-# 쪽이 TS 백엔드와 함께 없어져서 지금은 언제나 건너뛴다 — 목록에 넣으면 「건너뜀」으로 빨개진다. 혼자 돌게 고치면 위로 옮긴다.
-NOT_LISTED=(audience mention_calls mention_fanout)
