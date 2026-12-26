@@ -919,6 +919,7 @@ pub fn spawn_server_link(
             runners: std::sync::Arc::clone(&state.runners),
             link: std::sync::Arc::clone(&bridge.runner_link),
             local: assign_cfg.clone(),
+            pool_default: switches.pool_default.on,
             wake_turn: switches.wake_turn.on,
             extra_harnesses: switches.extra_harnesses.on,
             mcp_registry: operator_dir.join("mcp-servers.json"),
@@ -1533,8 +1534,9 @@ pub fn spawn_server_link(
                 let _ = std::thread::Builder::new()
                     .name("adopted-reap".into())
                     .spawn(move || {
+                        // 자동으로 받은 것은 배정 작업 스레드가 칸과 함께 거둔다(`Job::ReleaseAuto`) — 두 번 신호하지 않는다.
                         crate::community::reap_unassigned_adopted(&|| f.synced_keep(), &t, &|a| {
-                            l(a).is_some()
+                            l(a).is_some_and(|l| !l.auto)
                         });
                     });
             }

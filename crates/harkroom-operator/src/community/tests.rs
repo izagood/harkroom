@@ -11,6 +11,11 @@ struct Fake {
     restarts_seen: Mutex<u32>,
     owner: Mutex<Option<String>>,
     alive: Mutex<bool>,
+    /// 자동으로 받을까의 답.
+    auto: Mutex<Option<LocalAgent>>,
+    released: Mutex<Vec<String>>,
+    alive_at_release: Mutex<Vec<bool>>,
+    auto_ids: Mutex<Vec<String>>,
 }
 
 impl AssignmentDeps for Fake {
@@ -47,6 +52,18 @@ impl AssignmentDeps for Fake {
     fn operator_owner_id(&self) -> Option<String> {
         lock(&self.owner).clone()
     }
+    fn auto_consent(&self, _d: &AgentDefinition, _had: Option<LocalAgent>) -> Option<LocalAgent> {
+        lock(&self.auto).clone()
+    }
+    fn auto_release(&self, agent_id: &str) {
+        // 칸을 지울 때 러너가 이미 신호를 받았는지도 적는다 — 순서가 뒤집히면 이어받은 러너가 남는다.
+        lock(&self.released).push(agent_id.into());
+        lock(&self.alive_at_release).push(*lock(&self.alive));
+        lock(&self.auto_ids).retain(|a| a != agent_id);
+    }
+    fn auto_agents(&self) -> Vec<String> {
+        lock(&self.auto_ids).clone()
+    }
     fn mcp_config(&self, _d: &AgentDefinition) -> Result<String, Vec<String>> {
         Ok("/cfg/mcp.json".into())
     }
@@ -73,6 +90,7 @@ fn def(id: &str, scope: CredentialScope, owner: Option<&str>) -> AgentDefinition
         owner_account_id: owner.map(str::to_string),
         mcp_servers: vec![],
         runner_pool: false,
+        line_pools: vec![],
     }
 }
 
@@ -115,6 +133,13 @@ fn assign_needs_local_consent_then_spawns_with_expected_id() {
         "로컬 설정에 없으면 띄우지 않는다"
     );
     assert!(!frames.is_assigned("a1"));
+    // 거절은 서버에 사유로 남는다 — 화면이 「돈다」로 세지 않게.
+    let told = std::mem::take(&mut *lock(&sent));
+    assert!(matches!(
+        &told[..],
+        [OperatorToServerFrame::RunnerExited { reason: Some(r), agent_id: Some(a), .. }]
+            if r == LOCAL_CONSENT_MISSING && a == "a1"
+    ));
 
     let some = |_: &str| Some(LocalAgent::default());
     frames.on_frame(&assign(def("a1", CredentialScope::Community, None)), &some);
@@ -502,4 +527,156 @@ fn server_pool_mark_turns_the_pool_on_but_never_off() {
     assert!(frames.is_pool("a1"));
     assert!(!frames.is_pool("a2"));
     assert!(frames.is_pool("a3"));
+}
+
+fn line_pool(harness: &str, name: &str) -> harkroom_proto::p2::LinePool {
+    harkroom_proto::p2::LinePool {
+        harness: harness.into(),
+        name: name.into(),
+    }
+}
+
+#[test]
+fn auto_consent_needs_same_owner_and_a_pool_that_is_really_here() {
+    use harkroom_accounts::AccountHarness;
+    let here = |h: AccountHarness, n: &str| h == AccountHarness::Claude && n == "team";
+    let mut d = def("a1", CredentialScope::Community, Some("me"));
+    assert!(!auto_ok(&d, "me", &here), "풀을 안 실은 옛 서버");
+    d.line_pools = vec![line_pool("claude-code", "team")];
+    assert!(auto_ok(&d, "me", &here));
+    assert!(!auto_ok(&d, "other", &here), "기기 주인이 다르다");
+    assert!(!auto_ok(&d, "", &here));
+    assert!(!auto_ok(&d, "me", &|_, _| false), "서버 말만으로는 안 된다");
+    d.owner_account_id = None;
+    assert!(!auto_ok(&d, "me", &here), "주인 없는 에이전트");
+    d.owner_account_id = Some("me".into());
+    d.line_pools = vec![line_pool("codex", "team")];
+    assert!(!auto_ok(&d, "me", &here), "다른 하네스의 같은 이름");
+}
+
+#[test]
+fn auto_consent_runs_until_the_condition_is_gone() {
+    let (f, frames, sent) = setup();
+    let none = |_: &str| None;
+    *lock(&f.auto) = Some(LocalAgent {
+        auto: true,
+        ..Default::default()
+    });
+    let mut d = def("a1", CredentialScope::Community, Some("me"));
+    d.runner_pool = true;
+    frames.on_frame(&assign(d.clone()), &none);
+    assert!(frames.flush(WAIT));
+    assert_eq!(lock(&f.spawns).len(), 1);
+    assert!(frames.is_assigned("a1") && frames.is_pool("a1"));
+    assert!(lock(&sent).is_empty());
+    // 자동으로 받은 칸이 로컬에 있어도 조건을 다시 잰다 — 풀이 빠졌으면 거둔다.
+    *lock(&f.auto) = None;
+    let auto = |_: &str| {
+        Some(LocalAgent {
+            auto: true,
+            ..Default::default()
+        })
+    };
+    frames.on_frame(&assign(d.clone()), &auto);
+    assert!(frames.flush(WAIT));
+    assert!(!frames.is_assigned("a1"));
+    assert_eq!(lock(&sent).len(), 1);
+    // 사람이 넣은 칸은 묻지 않는다.
+    frames.on_frame(&assign(d), &|_: &str| Some(LocalAgent::default()));
+    assert!(frames.flush(WAIT));
+    assert!(frames.is_assigned("a1"));
+    // 배정이 풀리면 자동 칸도 푼다.
+    frames.on_frame(
+        &ServerToOperatorFrame::Unassign {
+            agent_id: "a1".into(),
+            drain: true,
+        },
+        &none,
+    );
+    assert!(frames.flush(WAIT));
+    assert_eq!(lock(&f.released).last().map(String::as_str), Some("a1"));
+}
+
+/// 다시 뜬 오퍼레이터는 배정 집합이 비었어도 앞 러너를 이어받아 있다 — 조건이 사라진 첫 배정에서 그 러너를 내린다.
+#[test]
+fn refusing_the_first_assign_after_a_restart_stops_the_inherited_runner() {
+    let (f, frames, sent) = setup();
+    *lock(&f.alive) = true;
+    let auto = |_: &str| {
+        Some(LocalAgent {
+            auto: true,
+            ..Default::default()
+        })
+    };
+    let d = def("a1", CredentialScope::Community, Some("me"));
+    frames.on_frame(&assign(d.clone()), &auto);
+    assert!(frames.flush(WAIT));
+    assert_eq!(*lock(&f.restarts_seen), 1, "종료 신호를 한 번 보낸다");
+    assert!(!*lock(&f.alive));
+    assert_eq!(lock(&sent).len(), 1);
+    // 러너가 없으면 신호도 없다.
+    frames.on_frame(&assign(d), &auto);
+    assert!(frames.flush(WAIT));
+    assert_eq!(*lock(&f.restarts_seen), 1);
+}
+
+/// 끊긴 사이(오퍼레이터가 다시 뜬 경우 포함) 풀린 자동 배정 — 러너를 먼저 내리고 칸을 지운다.
+#[test]
+fn assign_synced_stops_the_inherited_runner_before_dropping_the_auto_entry() {
+    let (f, frames, _sent) = setup();
+    let none = |_: &str| None;
+    let synced = |ids: &[&str]| ServerToOperatorFrame::AssignSynced {
+        agent_ids: ids.iter().map(|s| s.to_string()).collect(),
+    };
+    *lock(&f.alive) = true;
+    *lock(&f.auto_ids) = vec!["a1".into()];
+    // 묶음에 있으면 그대로 둔다. 모양이 틀린 묶음으로도 거두지 않는다.
+    frames.on_frame(&synced(&["a1"]), &none);
+    frames.reset_synced();
+    frames.on_frame(&synced(&[""]), &none);
+    assert!(frames.flush(WAIT));
+    assert!(lock(&f.released).is_empty());
+    assert_eq!(*lock(&f.restarts_seen), 0);
+
+    frames.on_frame(&synced(&[]), &none);
+    assert!(frames.flush(WAIT));
+    assert_eq!(*lock(&f.restarts_seen), 1);
+    assert_eq!(*lock(&f.released), ["a1"]);
+    assert_eq!(
+        *lock(&f.alive_at_release),
+        [false],
+        "신호가 칸 지우기보다 먼저"
+    );
+}
+
+#[test]
+fn auto_entry_is_written_once_and_a_person_removing_it_sticks() {
+    let root = std::env::temp_dir().join(format!("hkr-auto-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let url = "https://h.example";
+    let la = LocalAgents::new(&root.to_string_lossy(), url);
+    assert!(la.auto_allow("a1").unwrap());
+    assert!(!la.auto_allow("a1").unwrap(), "두 번째는 쓰지 않는다");
+    assert_eq!(la.agent_entry("a1"), Some(json!({ "auto": true })));
+    assert_eq!(la.agent_ids(), ["a1"]);
+    assert_eq!(la.auto_agent_ids(), ["a1"]);
+    assert!(la.auto_release("a1").unwrap());
+    assert!(la.agent_entry("a1").is_none());
+    // 사람이 뺐으면 다시 자동으로 받지 않는다. 다시 넣으면 풀린다.
+    la.auto_allow("a1").unwrap();
+    la.remove(url, "a1").unwrap();
+    assert!(!la.auto_allow("a1").unwrap());
+    assert!(la.agent_entry("a1").is_none());
+    la.set(url, "a1", &Default::default()).unwrap();
+    // 사람이 넣은 칸은 자동으로 풀지 않는다.
+    assert!(la.auto_agent_ids().is_empty());
+    assert!(!la.auto_release("a1").unwrap());
+    assert!(la.agent_entry("a1").is_some());
+    la.remove(url, "a1").unwrap();
+    la.set(url, "a1", &Default::default()).unwrap();
+    assert_eq!(
+        la.read_config().unwrap()["communities"][url].get("autoOff"),
+        None
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
