@@ -54,6 +54,13 @@ pub fn is_kind(kind: &str) -> bool {
     matches!(kind, "secret" | "api")
 }
 
+/// 글의 meta 가 이 종류의 카드인가.
+pub fn is_card(meta: &Value) -> bool {
+    meta.pointer("/permissionRequest/kind")
+        .and_then(Value::as_str)
+        .is_some_and(is_kind)
+}
+
 pub fn on(agent: &str) -> bool {
     super::switches::read_for(&super::switches::OWNER_ASK, Some(agent)) == "on"
 }
@@ -420,6 +427,9 @@ fn card_body(kind: &str, asker: &str, owner: &str) -> String {
         subject(&asker)
     )
 }
+
+/// 거울 카드의 물음 — 원본을 못 보는 곳에도 서므로 이름과 종류를 싣지 않는다.
+pub const MIRROR_PROMPT: &str = "소유자의 허락이 필요한 일이 있다";
 
 /// 묶음 카드의 줄이 물음으로 쓰는 글 — 본문 첫 줄에서 머리말을 뺀 것.
 fn card_prompt(body: &str) -> &str {
