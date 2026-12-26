@@ -12,6 +12,8 @@ mod app_windows;
 mod attachment_save;
 mod community_root;
 mod daemon_client;
+#[cfg(target_os = "macos")]
+mod local_door;
 mod external_link;
 mod fda_probe;
 mod login_item;
@@ -312,6 +314,9 @@ pub const CODEX_LOGIN_EVENT: &str = "harkroom://codex-login";
 /// 접혀 오고(원문 오류 없음), 어느 커뮤니티의 것인지는 몸의 `host` 로 화면이 가린다.
 pub const OPERATOR_LINK_EVENT: &str = "harkroom://operator-link";
 
+/// 앱 입구(직접 연결)의 주소가 서거나 거둬졌다 — `{ baseUrl, url | null }`. 주소에는 열쇠가 들어 있다.
+pub const LOCAL_ACCESS_EVENT: &str = "harkroom://local-access";
+
 /// 자식에게 넘길 `PATH` 를 웹뷰에 **알려 준다** — 만들어 주는 것이 아니다(`#513`).
 ///
 /// ## 왜 이 커맨드가 생겼나 — 출처를 하나로 합치려고
@@ -504,6 +509,12 @@ async fn operator_server_link_get(
         conn.server_link_get()
     })
     .await
+}
+
+/// 앱 입구의 지금 주소(없으면 null). 이미 들은 값만 답한다 — 오퍼레이터를 띄우지 않는다.
+#[tauri::command]
+fn operator_local_access(community: Option<String>) -> Option<String> {
+    daemon_client::local_access(community.as_deref()?)
 }
 
 /// [지금 다시 시도](안 A ③) — 오퍼레이터의 재접속 대기를 건너뛴다. `{retried}` 를 돌려준다.
@@ -1263,6 +1274,7 @@ fn main() {
             reveal_saved_attachment,
             claude_accounts_list,
             operator_server_link_get,
+            operator_local_access,
             operator_server_link_retry_now,
             operator_relay_resync,
             claude_accounts_configure,

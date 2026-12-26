@@ -128,6 +128,35 @@ async fn server_with(db: &Env, n: u8, name: &'static str, relay: &str, timing: T
     server_on(db, n, name, relay, None, timing).await
 }
 
+/// 앱이 부르는 에이전트 라우트.
+fn agent_routes(db: &Env) -> axum::Router {
+    use harkroom_server::core::{agent_create, agent_delete};
+    let auth = || AuthPools {
+        read: db.pool.clone(),
+        write: Some(db.pool.clone()),
+    };
+    let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
+    let trust = Arc::new(harkroom_server::trust_proxy::parse(None).unwrap());
+    let create = agent_create::AgentCreateState {
+        pool: db.pool.clone(),
+        write: Some(db.pool.clone()),
+        patch_write: Some(db.pool.clone()),
+        patch_rename: false,
+        patch_disable: true,
+        patch_codex_sandbox: false,
+        trust: trust.clone(),
+    };
+    let delete = agent_delete::AgentDeleteState {
+        write: db.pool.clone(),
+        storage: harkroom_server::core::attachment_store::LocalStorage::new(std::env::temp_dir())
+            .unwrap(),
+        trust,
+    };
+    agent_create::routes(create, auth(), cors.clone())
+        .router
+        .merge(agent_delete::routes(delete, auth(), cors).router)
+}
+
 async fn server_on(
     db: &Env,
     n: u8,
@@ -155,7 +184,8 @@ async fn server_on(
         },
         Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
     )
-    .route("/which", axum::routing::get(move || async move { name }));
+    .route("/which", axum::routing::get(move || async move { name }))
+    .merge(agent_routes(db));
     let path = std::env::temp_dir().join(format!("hk-direct-it-{}-{n}-{name}", std::process::id()));
     std::fs::write(&path, hex::encode([n; 32])).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
@@ -220,6 +250,17 @@ async fn try_request(
     method: &str,
     path: &str,
 ) -> hyper::Result<(u16, String)> {
+    request_as(c, &format!("hkop_{token}"), method, path, "").await
+}
+
+/// 토큰을 그대로 싣고, `body` 가 있으면 JSON 으로 보낸다.
+async fn request_as(
+    c: &Connection,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: &'static str,
+) -> hyper::Result<(u16, String)> {
     let (send, recv) = c.open_bi().await.unwrap();
     let io = hyper_util::rt::TokioIo::new(tokio::io::join(recv, send));
     let (mut tx, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
@@ -228,9 +269,10 @@ async fn try_request(
         .method(method)
         .uri(path)
         .header("host", "x")
-        .header("authorization", format!("Bearer hkop_{token}"))
+        .header("authorization", format!("Bearer {token}"))
         .header("x-forwarded-for", "203.0.113.9")
-        .body(Body::empty())
+        .header("content-type", "application/json")
+        .body(Body::from(body))
         .unwrap();
     let r = tokio::time::timeout(Duration::from_secs(10), tx.send_request(req))
         .await
@@ -762,4 +804,55 @@ async fn moving_between_direct_paths_keeps_the_connection() {
     }
     let cut: Vec<String> = all.join_all().await.into_iter().flatten().collect();
     assert!(cut.is_empty(), "끊긴 연결 {}개: {cut:?}", cut.len());
+}
+
+/// 에이전트 끄기·켜기·삭제는 요청과 떨어진 task 에서 돈다 — 거기서 적는 감사에도 기기가 남아야 한다.
+#[tokio::test(flavor = "multi_thread")]
+async fn detached_agent_changes_keep_the_device_in_the_audit() {
+    let Some(db) = env().await else {
+        return;
+    };
+    let (owner, op) = seed(&db.pool, "de-agent").await;
+    sqlx::query("insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')")
+        .bind(hash_token("de-agent-sess"))
+        .bind(&owner)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let agent: String = sqlx::query_scalar(
+        "insert into account(handle, display_name, kind, owner_account_id) \
+         values ('de-bot', 'de-bot', 'agent', $1::uuid) returning id::text",
+    )
+    .bind(&owner)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let key = SecretKey::from_bytes(&[47; 32]);
+    allow(&db.pool, &op, &key).await;
+    let s = server(&db, 7, NEVER).await;
+    let ep = device(&key).await;
+    let c = connect(&ep, &s).await;
+    let path = format!("/accounts/agents/{agent}");
+    for (method, body) in [
+        ("PATCH", r#"{"disabled":true}"#),
+        ("PATCH", r#"{"disabled":false}"#),
+        ("DELETE", ""),
+    ] {
+        let (code, text) = request_as(&c, "de-agent-sess", method, &path, body)
+            .await
+            .unwrap();
+        assert!((200..300).contains(&code), "{method} {body}: {code} {text}");
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "select action, detail::text from audit_log where target = $1 or detail->>'agentId' = $1 order by id",
+    )
+    .bind(&agent)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(rows.len() >= 3, "{rows:?}");
+    for (action, detail) in &rows {
+        let d: Value = serde_json::from_str(detail).unwrap();
+        assert_eq!(d["deviceOperatorId"], op.as_str(), "{action} {detail}");
+    }
 }

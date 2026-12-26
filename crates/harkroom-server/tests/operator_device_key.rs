@@ -280,10 +280,21 @@ async fn device_key_register_replace_revoke() {
     let (s, _) = call(&base, Method::DELETE, KEY, "hkop_boss", &[], None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 
+    // 사람이 폐기한 기기는 `auto` 가 있든 없든 돌아오지 못한다.
+    for auto in [false, true] {
+        let n = nonce(&base, "hkop_boss").await;
+        let (_, mut body) = proof(4, &op, &n);
+        body["auto"] = json!(auto);
+        let (s, b) = call(&base, Method::PUT, KEY, "hkop_boss", &[], Some(body)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(b["error"]["code"], "device_key_revoked", "{b}");
+    }
+    let op = operator(&e.pool, &boss, "hkop_boss_again").await;
+
     // 오퍼레이터를 폐기하면 키도 끝나고, 같은 키를 새 오퍼레이터로 다시 등록할 수 있다.
-    let n = nonce(&base, "hkop_boss").await;
+    let n = nonce(&base, "hkop_boss_again").await;
     let (key4, body) = proof(4, &op, &n);
-    let (s, _) = call(&base, Method::PUT, KEY, "hkop_boss", &[], Some(body)).await;
+    let (s, _) = call(&base, Method::PUT, KEY, "hkop_boss_again", &[], Some(body)).await;
     assert_eq!(s, StatusCode::OK);
     let (s, _) = call(
         &base,
@@ -322,6 +333,104 @@ async fn device_key_register_replace_revoke() {
     );
     assert!(audit.iter().all(|(_, d)| d == "{}"), "{audit:?}");
     let _ = op3;
+}
+
+async fn put(base: &str, token: &str, op: &str, seed: u8, auto: bool) -> (StatusCode, String) {
+    let n = nonce(base, token).await;
+    let (_, mut body) = proof(seed, op, &n);
+    if auto {
+        body["auto"] = json!(true);
+    }
+    let (s, b) = call(base, Method::PUT, KEY, token, &[], Some(body)).await;
+    (s, b["error"]["code"].as_str().unwrap_or("").to_owned())
+}
+
+/// 자동 등록은 키를 둔 적이 없는 기기에만 된다. 사람의 폐기는 키가 없어도, 등록과 겹쳐도 이긴다.
+#[tokio::test]
+async fn auto_register_never_brings_back_a_removed_device() {
+    let Some(e) = env().await else { return };
+    let (base, _) = server(&e).await;
+    let (boss, sess) = person(&e.pool, "dk-auto", "owner").await;
+    let refused = |r: &(StatusCode, String), code: &str| assert_eq!(r.1, code, "{r:?}");
+
+    // 처음이면 된다. 감사에 `auto` 가 남는다. 다른 키로 바꾸는 것은 스스로 못 한다.
+    let a = operator(&e.pool, &boss, "hkop_a").await;
+    assert_eq!(put(&base, "hkop_a", &a, 11, true).await.0, StatusCode::OK);
+    refused(
+        &put(&base, "hkop_a", &a, 12, true).await,
+        "auto_register_refused",
+    );
+    let detail: String = sqlx::query_scalar("select detail::text from audit_log where target = $1")
+        .bind(&a)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(detail, r#"{"auto": true}"#);
+
+    // 기기에서 지우면 자동으로는 안 되고 손으로는 된다.
+    let (s, _) = call(&base, Method::DELETE, KEY, "hkop_a", &[], None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    refused(
+        &put(&base, "hkop_a", &a, 11, true).await,
+        "auto_register_refused",
+    );
+    assert_eq!(put(&base, "hkop_a", &a, 11, false).await.0, StatusCode::OK);
+
+    // 키가 없을 때 사람이 폐기해도 남는다. 받아 둔 1회용 값도 쓸 수 없다.
+    let b = operator(&e.pool, &boss, "hkop_b").await;
+    let n = nonce(&base, "hkop_b").await;
+    let by_id = format!("/operators/{b}/device-key");
+    let (s, _) = call(&base, Method::DELETE, &by_id, &sess, &[], None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, body) = proof(13, &b, &n);
+    let (s, _) = call(&base, Method::PUT, KEY, "hkop_b", &[], Some(body)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    refused(
+        &put(&base, "hkop_b", &b, 13, true).await,
+        "device_key_revoked",
+    );
+    refused(
+        &put(&base, "hkop_b", &b, 13, false).await,
+        "device_key_revoked",
+    );
+
+    // 표시를 모르는 옛 서버가 지운 것 — 감사로 안다.
+    let c = operator(&e.pool, &boss, "hkop_c").await;
+    assert_eq!(put(&base, "hkop_c", &c, 14, false).await.0, StatusCode::OK);
+    sqlx::query("delete from operator_device_key where operator_id = $1::uuid")
+        .bind(&c)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    refused(
+        &put(&base, "hkop_c", &c, 14, true).await,
+        "auto_register_refused",
+    );
+    sqlx::query("insert into audit_log (action, actor_handle, target) values ('operator.device_key.revoked', 'x', $1)")
+        .bind(&c)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    refused(
+        &put(&base, "hkop_c", &c, 14, false).await,
+        "device_key_revoked",
+    );
+
+    // 폐기와 등록이 동시에 와도 키가 남지 않는다.
+    for i in 0..8u8 {
+        let token = format!("hkop_race{i}");
+        let d = operator(&e.pool, &boss, &token).await;
+        let n = nonce(&base, &token).await;
+        let (_, mut body) = proof(20 + i, &d, &n);
+        body["auto"] = json!(true);
+        let by_id = format!("/operators/{d}/device-key");
+        let (_, gone) = tokio::join!(
+            call(&base, Method::PUT, KEY, &token, &[], Some(body)),
+            call(&base, Method::DELETE, &by_id, &sess, &[], None),
+        );
+        assert_eq!(gone.0, StatusCode::NO_CONTENT);
+        assert!(!allowed(&e.pool).await.iter().any(|(_, o)| *o == d));
+    }
 }
 
 /// 서버 둘. 한쪽에 붙은 오퍼레이터를 다른 쪽에서 폐기해도 재검증 주기를 기다리지 않고 끊긴다.

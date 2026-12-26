@@ -4,6 +4,9 @@
 //!   계정 삭제가 기기 키도 함께 끝낸다.
 //! - 에이전트로 선 요청(`X-Harkroom-Agent`)은 거절한다 — 러너의 요청도 같은 토큰을 달고 온다.
 //! - 등록은 두 걸음이다: ① 1회용 값을 받는다 ② 그 값에 서명해 공개키와 함께 보낸다. 값은 60초 살고, 맞든 틀리든 한 번 쓰면 사라진다.
+//! - **사람이 폐기한 기기는 그 `operator` 행으로 다시 등록할 수 없다**(`operator.device_key_closed`, migration 292). 기기에서 지운 것은
+//!   손으로 등록하면 풀린다. 자동 등록(`auto`)은 한 번도 키를 둔 적이 없는 기기에만 된다. `auto` 는 보내는 쪽이 적는 값이라 폐기를 막는
+//!   근거로 쓰지 않는다.
 //! - 소유자의 역할이 owner·admin 인 오퍼레이터만 등록한다. 등록된 기기는 서버의 직접 주소를 알 수 있기 때문이다.
 //! - **로그인을 대신하지 않는다.** 유효한 키의 정의는 [`ALLOWED_SQL`] 한 곳이다.
 //! - 등록·교체·폐기는 감사 줄을 남기고 `operator.changed` 를 outbox 로 낸다(다른 서버 프로세스도 받는다).
@@ -57,6 +60,8 @@ pub struct Registration {
     pub public_key: String,
     pub nonce: String,
     pub signature: String,
+    /// 앱이 띄운 오퍼레이터가 스스로 하는 등록.
+    pub auto: bool,
 }
 
 /// `{ publicKey: 소문자 hex 64, nonce: 1~128자, signature: 소문자 hex 128 }`.
@@ -79,6 +84,7 @@ pub fn parse_registration(body: &Body) -> Result<Registration, &'static str> {
         public_key: public_key.to_owned(),
         nonce: nonce.to_owned(),
         signature: signature.to_owned(),
+        auto: o.get("auto").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -202,14 +208,52 @@ pub async fn show(
                 .filter(|(_, allowed)| *allowed)
                 .and(crate::direct::process_info())
                 .map(crate::direct::Info::view);
+            let auto = k.is_none()
+                && crate::direct::process_info().is_some()
+                && match may_auto_register(&core, &op.id).await {
+                    Ok(v) => v,
+                    Err(e) => return db_error(e),
+                };
             let key = k.map(|(key, _)| key);
-            json_text(json!({ "publicKey": key, "direct": direct }).to_string())
+            json_text(
+                json!({ "publicKey": key, "direct": direct, "autoRegister": auto }).to_string(),
+            )
         }
         Err(e) => db_error(e),
     }
 }
 
+/// 이 기기 키의 감사에서 본 것 — (기기 키를 둔 적이 있나, 사람이 폐기한 적이 있나). 폐기 표시가 없던 옛 서버가 지운 것도 여기서 드러난다.
+async fn past(core: &OperatorCore, operator_id: &str) -> Result<(bool, bool), sqlx::Error> {
+    sqlx::query_as(
+        "select count(*) > 0, \
+                coalesce(bool_or(action = 'operator.device_key.revoked' and actor_handle is not null), false) \
+           from audit_log where target = $1 and action in ('operator.device_key.registered', \
+                'operator.device_key.replaced', 'operator.device_key.revoked')",
+    )
+    .bind(operator_id)
+    .fetch_one(&core.pool)
+    .await
+}
+
+/// 스스로 등록해도 되는 기기인가 — 키를 둔 적도 폐기된 적도 없고, 소유자가 지금 owner·admin 이다.
+async fn may_auto_register(core: &OperatorCore, operator_id: &str) -> Result<bool, sqlx::Error> {
+    let open: bool = sqlx::query_scalar(
+        "select exists (select 1 from operator o join account a on a.id = o.owner_account_id \
+          where o.id = $1::uuid and o.device_key_closed is null and o.revoked_at is null \
+            and a.disabled_at is null and a.role in ('owner', 'admin'))",
+    )
+    .bind(operator_id)
+    .fetch_one(&core.write)
+    .await?;
+    Ok(open && !past(core, operator_id).await?.0)
+}
+
 enum Stored {
+    /// 사람이 폐기했다.
+    Closed,
+    /// 스스로 등록할 수 있는 기기가 아니다.
+    NotAuto,
     Same,
     New,
     Replaced,
@@ -221,8 +265,18 @@ async fn store(
     core: &OperatorCore,
     operator_id: &str,
     public_key: &str,
+    auto: bool,
 ) -> Result<Stored, sqlx::Error> {
     let mut tx = core.write.begin().await?;
+    // 폐기(`remove`)도 이 행을 먼저 잠근다 — 둘이 겹쳐도 폐기 뒤에 키가 남지 않는다.
+    let closed: Option<Option<String>> =
+        sqlx::query_scalar("select device_key_closed from operator where id = $1::uuid for update")
+            .bind(operator_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(closed) = closed else {
+        return Ok(Stored::Forbidden);
+    };
     // 폐기된 오퍼레이터가 쥔 채 남은 같은 키는 비운다 — 같은 기기를 다시 등록하는 길이다.
     sqlx::query(
         "delete from operator_device_key k using operator o \
@@ -237,6 +291,17 @@ async fn store(
     .bind(operator_id)
     .fetch_optional(&mut *tx)
     .await?;
+    let (had, by_person) = if before.is_none() && closed.is_none() {
+        past(core, operator_id).await?
+    } else {
+        (false, false)
+    };
+    if by_person || closed.as_deref() == Some("person") {
+        return Ok(Stored::Closed);
+    }
+    if auto && (had || closed.is_some() || before.as_deref().is_some_and(|b| b != public_key)) {
+        return Ok(Stored::NotAuto);
+    }
     let put = sqlx::query(
         "insert into operator_device_key (operator_id, public_key) \
          select o.id, $2 from operator o join account a on a.id = o.owner_account_id \
@@ -257,6 +322,12 @@ async fn store(
             return Ok(Stored::Taken);
         }
         Err(e) => return Err(e),
+    }
+    if closed.is_some() {
+        sqlx::query("update operator set device_key_closed = null where id = $1::uuid")
+            .bind(operator_id)
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
     Ok(match before {
@@ -304,11 +375,25 @@ pub async fn register(
             "the challenge is gone or the signature does not match",
         );
     }
-    let action = match store(&core, &op.id, &reg.public_key).await {
+    let action = match store(&core, &op.id, &reg.public_key, reg.auto).await {
         Ok(Stored::Same) => None,
         Ok(Stored::New) => Some("operator.device_key.registered"),
         Ok(Stored::Replaced) => Some("operator.device_key.replaced"),
         Ok(Stored::Forbidden) => return forbidden(),
+        Ok(Stored::Closed) => {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "device_key_revoked",
+                "a person revoked this device's key; add the device again to use it",
+            );
+        }
+        Ok(Stored::NotAuto) => {
+            return json_err(
+                StatusCode::CONFLICT,
+                "auto_register_refused",
+                "this device cannot register itself",
+            );
+        }
         Ok(Stored::Taken) => {
             return json_err(
                 StatusCode::CONFLICT,
@@ -327,7 +412,11 @@ pub async fn register(
                 actor_handle: None,
                 target: Some(&op.id),
                 ip: ip_of(&parts, &core.trust).as_deref(),
-                detail: json!({}),
+                detail: if reg.auto {
+                    json!({ "auto": true })
+                } else {
+                    json!({})
+                },
             },
         )
         .await;
@@ -336,21 +425,54 @@ pub async fn register(
     json_text(json!({ "publicKey": reg.public_key }).to_string())
 }
 
+/// 키와 남은 1회용 값을 지우고 까닭을 적는다. 사람의 폐기는 키가 없어도 적는다 — 첫 자동 등록 직전의 폐기를 잃지 않게.
+/// 지웠거나(사람이면) 적었으면 참.
+async fn close(core: &OperatorCore, id: &str, person: bool) -> Result<bool, sqlx::Error> {
+    let mut tx = core.write.begin().await?;
+    let found: Option<i32> =
+        sqlx::query_scalar("select 1 from operator where id = $1::uuid for update")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if found.is_none() {
+        return Ok(false);
+    }
+    let gone = sqlx::query("delete from operator_device_key where operator_id = $1::uuid")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        > 0;
+    if !gone && !person {
+        return Ok(false);
+    }
+    sqlx::query("delete from operator_device_challenge where operator_id = $1::uuid")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "update operator set device_key_closed = case when $2 then 'person' \
+           else coalesce(device_key_closed, 'device') end where id = $1::uuid",
+    )
+    .bind(id)
+    .bind(person)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
 async fn remove(
     core: &OperatorCore,
     operator_id: &str,
     actor: (&str, Option<&str>),
     ip: Option<String>,
 ) -> Response {
-    let gone = sqlx::query("delete from operator_device_key where operator_id = $1::uuid")
-        .bind(operator_id)
-        .execute(&core.write)
-        .await;
-    match gone {
-        Ok(r) if r.rows_affected() == 0 => {
+    match close(core, operator_id, actor.1.is_some()).await {
+        Ok(false) => {
             return json_err(StatusCode::NOT_FOUND, "not_found", "no device key");
         }
-        Ok(_) => {}
+        Ok(true) => {}
         Err(e) => return db_error(e),
     }
     record_audit(
@@ -422,6 +544,7 @@ mod tests {
             public_key,
             nonce: nonce.into(),
             signature,
+            auto: false,
         }
     }
 

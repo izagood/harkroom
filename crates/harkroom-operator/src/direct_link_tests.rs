@@ -33,7 +33,7 @@ impl Transport for Https {
     }
 }
 
-type Served = Arc<Mutex<Vec<String>>>;
+pub(crate) type Served = Arc<Mutex<Vec<String>>>;
 
 /// 요청 하나를 읽고 답한다. `/hang` 은 답하지 않고, `/flood` 는 큰 답을 보낸다.
 async fn answer(mut tx: SendStream, mut rx: RecvStream, served: Served) {
@@ -79,11 +79,11 @@ async fn answer(mut tx: SendStream, mut rx: RecvStream, served: Served) {
     let _ = tx.stopped().await;
 }
 
-struct Rig {
+pub(crate) struct Rig {
     relay: iroh_relay::server::Server,
-    wire: tokio::task::JoinHandle<()>,
-    conn: Connection,
-    served: Served,
+    pub(crate) wire: tokio::task::JoinHandle<()>,
+    pub(crate) conn: Connection,
+    pub(crate) served: Served,
     _ends: (Endpoint, Endpoint),
 }
 
@@ -94,7 +94,7 @@ impl Rig {
     }
 }
 
-async fn rig(seed: u8) -> Rig {
+pub(crate) async fn rig(seed: u8) -> Rig {
     let mut cfg = iroh_relay::server::ServerConfig::default();
     cfg.relay = Some(iroh_relay::server::RelayConfig::new(([127, 0, 0, 1], 0)));
     let relay = iroh_relay::server::Server::spawn(cfg).await.unwrap();
@@ -340,6 +340,7 @@ fn an_old_server_or_an_unregistered_device_keeps_https() {
         root: dir,
         token: SharedToken::new("hkop_x"),
         https: https.clone(),
+        announce: None,
     });
     let rt = link.rt.clone();
     let t = DirectTransport::new(link, https.clone(), BASE);
@@ -378,6 +379,7 @@ fn a_revoked_key_is_never_registered_again() {
         root: std::env::temp_dir(),
         token: SharedToken::new("hkop_x"),
         https: https.clone(),
+        announce: None,
     };
     for _ in 0..3 {
         assert_eq!(ask(&s, &file).unwrap_err().1, REFUSED_RECHECK);
@@ -430,4 +432,82 @@ fn a_cut_reply_is_not_a_reply() {
     ] {
         assert!(p(cut).is_err(), "{cut:?}");
     }
+}
+
+/// 첫 등록 — 앱이 띄운 오퍼레이터만, 서버가 `autoRegister` 로 허락할 때만 키를 만들고 `auto` 를 실어 등록한다.
+#[test]
+fn first_registration_needs_the_app_and_the_servers_word() {
+    struct Server {
+        allows: Option<bool>,
+        key: Mutex<Option<String>>,
+        puts: Mutex<Vec<Value>>,
+    }
+    impl Transport for Server {
+        fn send(
+            &self,
+            method: &str,
+            url: &str,
+            _: &[(String, String)],
+            body: Option<Vec<u8>>,
+        ) -> Result<HttpReply, String> {
+            let path = url.strip_prefix(BASE).unwrap();
+            let out = match (method, path) {
+                ("GET", "/operators/self") => json!({ "id": "op-1" }),
+                ("POST", _) => json!({ "nonce": "n" }),
+                ("PUT", _) => {
+                    let v: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+                    *self.key.lock().unwrap() = v["publicKey"].as_str().map(str::to_owned);
+                    self.puts.lock().unwrap().push(v);
+                    json!({})
+                }
+                _ => {
+                    let key = self.key.lock().unwrap().clone();
+                    let mut v = json!({ "publicKey": key, "direct": null });
+                    if let Some(a) = self.allows {
+                        v["autoRegister"] = json!(a && key.is_none());
+                    }
+                    v
+                }
+            };
+            Ok(HttpReply {
+                status: 200,
+                content_type: String::new(),
+                body: out.to_string(),
+            })
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("hk-first-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (n, allows) in [None, Some(false), Some(true)].into_iter().enumerate() {
+        let server = Arc::new(Server {
+            allows,
+            key: Mutex::default(),
+            puts: Mutex::default(),
+        });
+        let mut s = Settings {
+            base_url: BASE.into(),
+            root: dir.clone(),
+            token: SharedToken::new("hkop_x"),
+            https: server.clone(),
+            announce: Some(Arc::new(|_, _| {})),
+        };
+        let file = dir.join(format!("key{n}"));
+        assert_eq!(first_key(&s, &file), Ok(allows == Some(true)));
+        assert_eq!(file.exists(), allows == Some(true));
+        if allows == Some(true) {
+            // 앱이 띄우지 않았으면 허락이 있어도 하지 않는다.
+            let tell = s.announce.take();
+            assert!(ask(&s, &file).is_err());
+            assert!(server.puts.lock().unwrap().is_empty());
+            s.announce = tell;
+            // 등록은 한 번. 직접 정보가 없으니 붙지는 않는다.
+            assert!(ask(&s, &file).is_err());
+            assert!(ask(&s, &file).is_err());
+            let puts = server.puts.lock().unwrap();
+            assert_eq!(puts.len(), 1);
+            assert_eq!(puts[0]["auto"], true);
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

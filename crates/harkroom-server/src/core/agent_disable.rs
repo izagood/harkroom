@@ -177,7 +177,8 @@ async fn push_targets(
 pub(super) async fn detached<T: Send + 'static>(
     job: impl Future<Output = T> + Send + 'static,
 ) -> Option<T> {
-    // DB 로그의 작업 이름은 태스크를 넘지 않는다 — 지금 이름을 들고 간다.
+    // DB 로그의 작업 이름과 직접 연결의 상대(감사에 남는 기기)는 태스크를 넘지 않는다 — 지금 것을 들고 간다.
+    let job = crate::direct::carry(job);
     match tokio::spawn(crate::db_trace::scope(crate::db_trace::work_name(), job)).await {
         Ok(v) => Some(v),
         Err(_) => {

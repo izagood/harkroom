@@ -12,6 +12,7 @@ import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, typ
 import type { AvatarSave } from '../lib/avatarCrop';
 export type { BundleAcceptResult } from '../lib/api';
 import { addRange, coversSeq, type SeqRange } from '../lib/seqCoverage';
+import { followLocalAccess } from '../lib/localAccess';
 import { connectWs, type WsDownReason, type WsHandle } from '../lib/ws';
 import { sessionStore } from '../lib/session';
 import { getFileSaver, type SaveTarget } from '../lib/fileSaver';
@@ -156,6 +157,7 @@ export class Controller {
     return translator(isLocale(pref) ? pref : detectLocale());
   }
   private ws: WsHandle | null = null;
+  private unfollowDirectRoute: (() => void) | null = null;
   private unreadFetchSeq = 0;
   /** 저장 토스트의 표(`saveToast.id`). 같은 파일을 다시 저장해도 타이머가 다시 돈다. */
   private saveToastSeq = 0;
@@ -612,6 +614,9 @@ export class Controller {
       credentialStillValid: () => this.api.me().then(() => true, (err) => !isCredentialRejection(err)),
     });
 
+    // 이 기계의 오퍼레이터가 서버와 직접 이어지면 그 길로 옮겨 가고, 끊기면 https 로 돌아온다.
+    this.swallow(this.followDirectRoute());
+
     // **daemon 은 여기서 세운다** — 러너를 띄울지 정하기 **전에**(`#431` 2단계 A).
     //
     // 러너가 하나도 없어도, 자동 기동 토글이 꺼져 있어도 부른다. daemon 은 러너의
@@ -871,8 +876,21 @@ export class Controller {
   /** 「다시 연결」 — 다음 재시도를 기다리지 않고 지금 붙는다. 이미 붙었거나 붙는 중이면 아무 일도 없다. */
   reconnectNow(): void { this.ws?.reconnect?.(); }
 
+  private async followDirectRoute(): Promise<void> {
+    const off = await followLocalAccess(this.api.baseUrl, (url) => {
+      if (this.stopped) return;
+      try { this.api.setLocalAccess(url); } catch { this.api.setLocalAccess(null); }
+      this.ws?.reroute?.();
+    });
+    if (this.stopped) off();
+    else this.unfollowDirectRoute = off;
+  }
+
   stop(): void {
     this.stopped = true;
+    this.unfollowDirectRoute?.();
+    this.unfollowDirectRoute = null;
+    this.api.setLocalAccess?.(null);
     // 이 세션이 받아 둔 그림·링크 카드를 비운다(#1286 security n1, `lib/sessionEnd.ts`).
     endSession(this);
     this.runnerLauncher.dispose();

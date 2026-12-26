@@ -39,6 +39,11 @@ export interface WsHandle {
    * 옵셔널인 것은 시험용 가짜 때문이다 — `connectWs` 는 늘 준다.
    */
   reconnect?(): void;
+  /**
+   * 접속 주소가 바뀌었다. 붙어 있으면 새 소켓을 **먼저 열고** 나서 갈아탄다 — 갈아타는 사이 끊김이 없다. 새 소켓이 안 열리면
+   * 있던 것을 그대로 쓴다. 다시 붙기를 기다리는 중이면 지금 새 주소로 붙는다.
+   */
+  reroute?(): void;
 }
 
 /** 연결 시도마다 새로 받아야 하는 단기 1회용 티켓. 재사용하면 서버가 거절한다. */
@@ -65,11 +70,23 @@ function heartbeatInterval(frame: unknown): number | null {
   return Math.min(Math.max(raw, HB_MIN_MS), HB_MAX_MS);
 }
 
+/** 앱 입구(127.0.0.1)로 붙었던 소켓이 끊긴 뒤 첫 재시도. */
+const LOCAL_RETRY_MS = 100;
+/** 갈아탈 소켓이 이 안에 안 열리면 있던 것을 그대로 쓴다. */
+const MOVE_TIMEOUT_MS = 10_000;
+const isLocal = (base: string) => base.startsWith('http://127.0.0.1:');
+
 /** `accessUrl` 은 붙을 때마다 다시 묻는다 — 접속 주소가 바뀌면 다음 연결부터 새 주소로 간다. */
 export function connectWs(accessUrl: () => string, getTicket: TicketProvider, cb: WsCallbacks): WsHandle {
   let closed = false;
   let retryMs = 1000;
   let ws: WebSocket | null = null;
+  /** 지금 소켓이 붙은 주소. */
+  let route = '';
+  /** 지금 소켓의 받는 쪽을 뗀다. */
+  let release: () => void = () => undefined;
+  /** 갈아타는 동안 지금 소켓으로 받은 프레임. 갈아타는 중이 아니면 null. */
+  let moving: string[] | null = null;
 
   /** 기다리는 재시도. null 이면 붙었거나 붙는 중이라 앞당길 것이 없다. */
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -104,9 +121,18 @@ export function connectWs(accessUrl: () => string, getTicket: TicketProvider, cb
     // 발급을 기다리는 사이 명시 종료가 들어왔을 수 있다. 여기서 안 막으면 닫은 뒤에 소켓이 열린다.
     if (closed) return;
 
-    const wsBase = `${accessUrl().replace(/\/$/, '').replace(/^http/, 'ws')}/ws`;
-    const sock = new WebSocket(`${wsBase}?ticket=${encodeURIComponent(ticket)}`);
+    const base = accessUrl();
+    wire(socketTo(base, ticket), base);
+  };
+
+  const socketTo = (base: string, ticket: string) => new WebSocket(
+    `${base.replace(/\/$/, '').replace(/^http/, 'ws')}/ws?ticket=${encodeURIComponent(ticket)}`,
+  );
+
+  /** 소켓 하나를 지금 것으로 삼는다. `skip` 은 앞 소켓으로 이미 받은 프레임이다 — 새 소켓으로 또 오면 한 번씩 버린다. */
+  const wire = (sock: WebSocket, base: string, skip: string[] = []) => {
     ws = sock;
+    route = base;
     // 수신 감시(좀비 연결). 서버가 끊었는데 앞단이 이쪽 다리를 열어 둔 채 두면 close 가 오지 않는다 —
     // 무언가를 보내 RST 를 받기 전까지 이벤트 없이 「붙어 있음」으로 남는다(실측 17분). 그래서 받은 프레임의
     // 시각을 재고, 서버 hb 주기의 2.5배 동안 아무것도 못 받으면 이 소켓을 버리고 다시 붙는다.
@@ -136,13 +162,19 @@ export function connectWs(accessUrl: () => string, getTicket: TicketProvider, cb
       }, Math.max(250, Math.floor(intervalMs / 4)));
     };
 
-    sock.onopen = () => { retryMs = 1000; lastRx = Date.now(); cb.onOpen(); };
+    release = () => { stopWatch(); sock.onopen = null; sock.onmessage = null; sock.onclose = null; };
+    // 앱 입구가 끊기면 https 가 바로 있다 — 첫 재시도를 기다리지 않는다.
+    const opened = () => { retryMs = isLocal(base) ? LOCAL_RETRY_MS : 1000; lastRx = Date.now(); cb.onOpen(); };
+    sock.onopen = opened;
     sock.onmessage = (ev) => {
       lastRx = Date.now();
+      const dup = skip.length ? skip.indexOf(String(ev.data)) : -1;
+      if (dup >= 0) { skip.splice(dup, 1); return; }
       let frame: unknown;
       try { frame = JSON.parse(String(ev.data)); } catch { return; /* 비정형 프레임 무시 */ }
       const hb = heartbeatInterval(frame);
       if (hb !== null) { watch(hb); return; }
+      moving?.push(String(ev.data));
       try { cb.onEvent(frame as WsServerEvent); } catch { /* 상태 층 오류가 소켓을 죽이지 않게 */ }
     };
     sock.onclose = (ev) => {
@@ -163,8 +195,39 @@ export function connectWs(accessUrl: () => string, getTicket: TicketProvider, cb
       cb.onDown('network');
       retry();
     };
+    return opened;
   };
 
+  /** 새 주소로 갈아탄다. 새 소켓이 열린 그 자리에서 받는 쪽을 바꾸므로 그 사이 온 프레임은 어느 한쪽으로는 온다. */
+  const move = async () => {
+    const from = ws;
+    const base = accessUrl();
+    const heard: string[] = [];
+    moving = heard;
+    const done = () => {
+      if (moving !== heard) return;
+      moving = null;
+      if (!closed && ws?.readyState === WebSocket.OPEN && accessUrl() !== route && accessUrl() !== base) void move();
+    };
+    try {
+      const ticket = await getTicket();
+      if (closed || ws !== from) { done(); return; }
+      const next = socketTo(base, ticket);
+      const late = setTimeout(() => next.close(), MOVE_TIMEOUT_MS);
+      next.onclose = () => { clearTimeout(late); done(); };
+      next.onopen = () => {
+        clearTimeout(late);
+        // 여는 사이 닫혔거나, 있던 소켓이 끊겨 따로 다시 붙었거나, 주소가 또 바뀌었다.
+        if (closed || ws !== from || accessUrl() !== base) { next.onclose = null; next.close(); done(); return; }
+        release();
+        moving = null;
+        const opened = wire(next, base, heard);
+        setTimeout(() => { heard.length = 0; }, MOVE_TIMEOUT_MS);
+        from?.close();
+        opened();
+      };
+    } catch { done(); }
+  };
 
   void open();
 
@@ -175,6 +238,11 @@ export function connectWs(accessUrl: () => string, getTicket: TicketProvider, cb
       clearTimeout(retryTimer);
       retryMs = 1000;
       void open();
+    },
+    reroute() {
+      if (closed) return;
+      if (retryTimer) { this.reconnect?.(); return; }
+      if (!moving && ws?.readyState === WebSocket.OPEN && accessUrl() !== route) void move();
     },
     send(payload) {
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
