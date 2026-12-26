@@ -2487,6 +2487,17 @@ function ScheduledList({ inThread, pending, failed, error, onCancel }: {
   return (
     <div data-testid={inThread ? 'scheduled-replies' : 'scheduled-list'} className="mb-1.5 max-h-32 overflow-y-auto px-1 text-sub text-fg-muted">
       {error && <p role="alert" className="text-danger">{error}</p>}
+      {/* 못 보낸 것이 먼저다 — 칸이 작아 굴려야 하면 아래쪽은 가려진 채 열린다. */}
+      {failed.map((m) => (
+        <div key={m.id} className="mb-1 flex items-start gap-2 rounded-row border border-dashed border-danger px-2 py-0.5">
+          {target(m)}
+          {/* 좁으면 까닭이 다음 줄로 내려가고, 거기서도 길면 접힌다 — 칸을 넘치지 않는다. */}
+          <span className="flex min-w-0 flex-1 flex-wrap gap-x-2">
+            <span className="min-w-0 max-w-full truncate" title={m.body}>「{m.body}」</span>
+            <span data-testid="scheduled-fail-reason" className="min-w-0 max-w-full break-keep font-semibold text-danger [overflow-wrap:anywhere]">{t('composer.schedule.notSent', { reason: scheduleFailText(m.failedReason, t) })}</span>
+          </span>
+        </div>
+      ))}
       {pending.length > 0 && (
         <p className="font-semibold text-fg">{t(inThread ? 'composer.schedule.replies' : 'composer.schedule.list', { count: pending.length })}</p>
       )}
@@ -2507,16 +2518,6 @@ function ScheduledList({ inThread, pending, failed, error, onCancel }: {
           <button type="button" className="shrink-0 rounded-row px-1 text-link hover:underline" onClick={() => onCancel(m.id)}>
             {t('composer.schedule.cancelOne')}
           </button>
-        </div>
-      ))}
-      {failed.map((m) => (
-        <div key={m.id} className="mt-1 flex items-start gap-2 rounded-row border border-dashed border-danger px-2 py-0.5">
-          {target(m)}
-          {/* 좁으면 까닭이 다음 줄로 내려가고, 거기서도 길면 접힌다 — 칸을 넘치지 않는다. */}
-          <span className="flex min-w-0 flex-1 flex-wrap gap-x-2">
-            <span className="min-w-0 max-w-full truncate" title={m.body}>「{m.body}」</span>
-            <span data-testid="scheduled-fail-reason" className="min-w-0 max-w-full break-keep font-semibold text-danger [overflow-wrap:anywhere]">{t('composer.schedule.notSent', { reason: scheduleFailText(m.failedReason, t) })}</span>
-          </span>
         </div>
       ))}
     </div>

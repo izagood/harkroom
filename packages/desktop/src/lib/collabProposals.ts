@@ -95,9 +95,21 @@ export function useCollabProposals(session: Controller | null): { snapshot: Coll
 export function cleanDeep<T>(value: T): T {
   if (typeof value === 'string') return value.split(/\r?\n/).map(clean).join('\n') as T;
   if (Array.isArray(value)) return value.map(cleanDeep) as T;
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cleanDeep(v)])) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === 'string' && PATH_KEYS.has(k) ? markHidden(v) : cleanDeep(v)])) as T;
+  }
   return value;
 }
+
+/** 파일 경로가 오는 칸. `key` 는 충돌의 자리(`file:경로`)다. */
+const PATH_KEYS = new Set(['path', 'fromPath', 'key']);
+
+/**
+ * 경로의 보이지 않는 글자는 지우지 않고 `‹U+202E›` 로 적는다. 지우면 그 글자만 다른 파일들이 한 줄로 합쳐져
+ * 바뀐 파일 수가 적게 보이고, 두면(폭 없는 글자) 다른 파일과 똑같아 보인다.
+ */
+const markHidden = (path: string): string => path.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+  (c) => `‹U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}›`);
 
 /**
  * 화면에 적는 상태. 서버의 `state` 와 한 칸 다르다: 규칙이 막은 제안은 `state` 가 `rejected`·`open` 으로 와서
