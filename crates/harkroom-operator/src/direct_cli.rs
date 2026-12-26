@@ -11,7 +11,7 @@ use crate::forward::Transport;
 use crate::local_agents::LocalAgents;
 use crate::register_cli::{check_url, default_app_data, register_root};
 use harkroom_roots::{community_root_hash, community_root_key};
-use iroh::endpoint::{Connection, PortmapperConfig, QuicTransportConfig, presets};
+use iroh::endpoint::{Connection, ConnectionError, PortmapperConfig, QuicTransportConfig, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use ring::rand::SecureRandom;
 use serde_json::{Value, json};
@@ -244,6 +244,21 @@ fn is_direct(c: &Connection) -> bool {
         .any(|p| p.is_selected() && matches!(p.remote_addr(), TransportAddr::Ip(_)))
 }
 
+/// 서버 `direct::CLOSE_*` 와 같은 코드.
+fn cut_reason(e: &ConnectionError) -> &'static str {
+    match e {
+        ConnectionError::TimedOut => "timed_out",
+        ConnectionError::ApplicationClosed(a) => match a.error_code.into_inner() {
+            1 => "server_revoked",
+            2 => "server_saw_relay",
+            3 => "server_replaced",
+            4 => "server_saw_no_direct",
+            _ => "server_closed",
+        },
+        _ => "closed",
+    }
+}
+
 /// 지금 열린 경로 가운데 릴레이로 나간 바이트.
 fn relay_sent(c: &Connection) -> u64 {
     c.paths()
@@ -417,8 +432,8 @@ async fn hold(
         // 길을 지켜보는 쪽이 재는 쪽보다 먼저다 — 재는 중에 릴레이로 바뀌어도 바로 닫는다.
         let gone = async {
             loop {
-                if c.close_reason().is_some() {
-                    return "closed";
+                if let Some(e) = c.close_reason() {
+                    return cut_reason(&e);
                 }
                 if !is_direct(c) {
                     return "left_direct_path";
@@ -654,11 +669,155 @@ mod tests {
         );
         let entrance = include_str!("../../harkroom-server/src/direct.rs");
         assert!(entrance.contains(r#"ALPN: &[u8] = b"harkroom/http/1""#));
+        for (name, code, reason) in [
+            ("REVOKED", 1u32, "server_revoked"),
+            ("RELAYED", 2, "server_saw_relay"),
+            ("REPLACED", 3, "server_replaced"),
+            ("NO_DIRECT", 4, "server_saw_no_direct"),
+        ] {
+            assert!(entrance.contains(&format!("CLOSE_{name}: u32 = {code};")));
+            let e = ConnectionError::ApplicationClosed(iroh::endpoint::ApplicationClose {
+                error_code: code.into(),
+                reason: Default::default(),
+            });
+            assert_eq!(cut_reason(&e), reason);
+        }
     }
 
     #[test]
     fn median_of_samples() {
         assert_eq!(median(&mut []), None);
         assert_eq!(median(&mut [9, 1, 5]), Some(5));
+    }
+
+    struct NoHttps;
+    impl Transport for NoHttps {
+        fn send(
+            &self,
+            _: &str,
+            _: &str,
+            _: &[(String, String)],
+            _: Option<Vec<u8>>,
+        ) -> Result<crate::forward::HttpReply, String> {
+            Err("off".into())
+        }
+    }
+
+    /// `[::1]` 의 UDP 다리. 멈추면 직접 길만 죽고 릴레이는 남는다.
+    async fn bridge(
+        to: std::net::SocketAddr,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let front = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+        let back = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+        let at = front.local_addr().unwrap();
+        let h = tokio::spawn(async move {
+            let (mut a, mut b) = (vec![0u8; 65536], vec![0u8; 65536]);
+            let mut client = None;
+            loop {
+                tokio::select! {
+                    Ok((n, from)) = front.recv_from(&mut a) => {
+                        client = Some(from);
+                        let _ = back.send_to(&a[..n], to).await;
+                    }
+                    Ok((n, _)) = back.recv_from(&mut b) => {
+                        if let Some(c) = client { let _ = front.send_to(&b[..n], c).await; }
+                    }
+                }
+            }
+        });
+        (at, h)
+    }
+
+    /// 직접 길이 죽고 릴레이만 남으면 이 기기가 스스로 닫는다. 이 시험의 서버는 끊지 않는다 — 서버 쪽 판정에 기대지 않는지 본다.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closes_when_only_the_relay_is_left() {
+        let mut cfg = iroh_relay::server::ServerConfig::default();
+        cfg.relay = Some(iroh_relay::server::RelayConfig::new(([127, 0, 0, 1], 0)));
+        let rs = iroh_relay::server::Server::spawn(cfg).await.unwrap();
+        let relay: RelayUrl = format!("http://{}", rs.http_addr().unwrap())
+            .parse()
+            .unwrap();
+        let loopback = |key: u8| {
+            Endpoint::builder(presets::Minimal)
+                .portmapper_config(PortmapperConfig::Disabled)
+                .relay_mode(RelayMode::custom([relay.clone()]))
+                .secret_key(SecretKey::from_bytes(&[key; 32]))
+                .clear_ip_transports()
+                .bind_addr("[::1]:0")
+                .unwrap()
+        };
+        let server = loopback(61)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), server.online())
+            .await
+            .unwrap();
+        let (at, wire) = bridge(server.bound_sockets()[0]).await;
+        let served = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (sv, count) = (server.clone(), served.clone());
+        tokio::spawn(async move {
+            let c = sv.accept().await.unwrap().await.unwrap();
+            while let Ok((mut tx, mut rx)) = c.accept_bi().await {
+                let mut b = [0u8; 512];
+                let _ = rx.read(&mut b).await;
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = tx.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+                let _ = tx.finish();
+            }
+        });
+        let ep = loopback(62).bind().await.unwrap();
+        let to = EndpointAddr::new(server.id())
+            .with_relay_url(relay.clone())
+            .with_ip_addr(at);
+        let c = ep.connect(to, ALPN).await.unwrap();
+        for _ in 0..100 {
+            if is_direct(&c) {
+                break;
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+        assert!(is_direct(&c), "직접 경로가 서지 않았다");
+
+        let plan = Plan {
+            base: "https://a.example.com".into(),
+            minutes: 1,
+            id: server.id(),
+            relay,
+        };
+        let start = Instant::now();
+        let mut n = Tally::default();
+        let cut = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            wire.abort();
+        });
+        let https: Arc<dyn Transport> = Arc::new(NoHttps);
+        let end = start + Duration::from_secs(60);
+        let (why, _, _) = hold(
+            &c,
+            &https,
+            &plan,
+            "a.example.com",
+            end,
+            start,
+            &mut n,
+            &mut |_| {},
+        )
+        .await;
+        cut.await.unwrap();
+        eprintln!(
+            "cut noticed after {:?}",
+            start.elapsed() - Duration::from_secs(1)
+        );
+        assert_eq!(why, "left_direct_path", "{:?}", start.elapsed());
+        assert!(!n.direct_ms.is_empty());
+        assert!(c.close_reason().is_some(), "연결을 닫지 않았다");
+        let before = served.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            get(&c, "a.example.com", "/healthz").await.unwrap_err(),
+            "not_direct"
+        );
+        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), before);
     }
 }
