@@ -20,8 +20,8 @@ async fn one(admin: &PgPool, sql: &'static str, args: &[&str]) -> String {
 async fn wake(admin: &PgPool, agent: &str, msg: &str, ch: &str, root: &str, state: &str) -> String {
     one(
         admin,
-        "insert into wake(account_id, message_id, channel_id, thread_root_id, reason, state) \
-         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'mention', $5) returning id::text",
+        "insert into wake(origin, account_id, message_id, channel_id, thread_root_id, reason, state) \
+         values ('human_post', $1::uuid, $2::uuid, $3::uuid, $4::uuid, 'mention', $5) returning id::text",
         &[agent, msg, ch, root, state],
     )
     .await
