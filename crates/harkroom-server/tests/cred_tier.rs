@@ -655,6 +655,55 @@ async fn a_device_without_the_line_yields_the_thread_only_to_one_that_can_run_it
     run(p, seen, &[&b, "0 seconds"]).await;
     assert!(yields(a.clone()).await);
 
+    // B 가 배정을 거절 중이면 서버는 모른다 — 상한까지 아무도 안 잡으면 A 가 잡아 실패를 알린다.
+    let clock = std::sync::Mutex::new(ct::YieldClock::default());
+    let t0 = std::time::Instant::now();
+    let within = |secs: u64| {
+        let (p, bot, ch, root, a) = (
+            p.clone(),
+            fx.bot.clone(),
+            fx.ch.clone(),
+            fx.root.clone(),
+            a.clone(),
+        );
+        let clock = &clock;
+        async move {
+            let mut conn = p.acquire().await.unwrap();
+            let ask = ct::ClaimAsk {
+                agent: &bot,
+                channel: &ch,
+                root: &root,
+                holder: "ct-holder",
+                work: "",
+                operator: &a,
+            };
+            let now = t0 + std::time::Duration::from_secs(secs);
+            ct::yields_claim_within(&mut conn, ask, clock, now)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(within(0).await);
+    assert!(within(119).await);
+    assert!(!within(120).await, "상한이 지나면 A 가 잡는다");
+    assert!(!within(720).await, "드물게 물어도 다시 세지 않는다");
+    // B 가 도는 동안에는 세지 않는다 — 끝난 뒤 새로 2분이다.
+    let other = "insert into agent_thread_claim (agent_id, channel_id, thread_root_id, holder, expires_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'ct-other', now() + interval '90 seconds')";
+    run(p, other, &[&fx.bot, &fx.ch, &fx.root]).await;
+    assert!(within(730).await, "B 가 돌리는 중");
+    run(
+        p,
+        "delete from agent_thread_claim where agent_id = $1::uuid",
+        &[&fx.bot],
+    )
+    .await;
+    assert!(within(1000).await, "B 가 끝난 뒤 새로 센다");
+    assert!(!within(1120).await);
+    clock.lock().unwrap().forget(&fx.bot, &fx.ch, &fx.root);
+    assert!(within(1130).await, "누가 잡은 뒤에는 새로 센다");
+    assert!(within(1130 + 901).await, "오래 안 물었으면 새로 센다");
+
     run(
         p,
         "insert into agent_thread_claim (agent_id, channel_id, thread_root_id, holder, expires_at) \

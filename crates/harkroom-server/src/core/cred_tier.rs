@@ -865,7 +865,90 @@ pub async fn yields_claim(conn: &mut sqlx::PgConnection, ask: ClaimAsk<'_>) -> s
     Ok(false)
 }
 
-/// [`yields_claim`] — 여러 기기 잡기가 켜졌고([`super::work_claim::multi_device_now`]) 오퍼레이터를 거친 요청일 때만 본다.
+/// 양보를 이어 가는 상한. 이 시간이 지나도 아무도 그 스레드를 잡지 않았으면 더 양보하지 않는다 — 양보받을 기기가 배정을 거절 중이거나
+/// 턴 자리가 찼으면 서버는 그것을 모르므로, 물은 기기가 잡아 실패를 알린다(요청이 말없이 남지 않게).
+pub const YIELD_MAX: std::time::Duration = std::time::Duration::from_secs(120);
+/// 이만큼 다시 묻지 않은 양보는 끝난 것으로 보고 새로 센다. 러너가 다시 묻는 가장 긴 간격(pull 물러서기 10분)보다 길어야 한다.
+pub const YIELD_GAP: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// 양보 표에 두는 열쇠 수 상한.
+const YIELDS_MAX: usize = 2048;
+
+/// (에이전트, 채널, 스레드)마다 양보를 시작한 때와 마지막으로 물은 때. 프로세스 메모리다 — 서버가 다시 뜨거나 여럿이면 저마다 새로
+/// 세고, 그래도 저마다 [`YIELD_MAX`] 에서 끝난다.
+#[derive(Debug, Default)]
+pub struct YieldClock(std::collections::HashMap<String, (std::time::Instant, std::time::Instant)>);
+
+impl YieldClock {
+    fn key(agent: &str, channel: &str, root: &str) -> String {
+        format!("{agent}/{channel}/{root}").to_ascii_lowercase()
+    }
+
+    /// 아직 양보해도 되나. 처음 묻는 것이면 여기서부터 센다.
+    fn may_yield(&mut self, key: String, now: std::time::Instant) -> bool {
+        if self.0.len() >= YIELDS_MAX && !self.0.contains_key(&key) {
+            self.0
+                .retain(|_, (_, last)| now.saturating_duration_since(*last) <= YIELD_GAP);
+            if self.0.len() >= YIELDS_MAX {
+                self.0.clear();
+            }
+        }
+        let e = self.0.entry(key).or_insert((now, now));
+        if now.saturating_duration_since(e.1) > YIELD_GAP {
+            e.0 = now;
+        }
+        e.1 = now;
+        now.saturating_duration_since(e.0) < YIELD_MAX
+    }
+
+    /// 누가 그 스레드를 잡았다 — 다음 양보는 새로 센다.
+    pub fn forget(&mut self, agent: &str, channel: &str, root: &str) {
+        self.0.remove(&Self::key(agent, channel, root));
+    }
+}
+
+static YIELDS: std::sync::LazyLock<std::sync::Mutex<YieldClock>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn yields() -> std::sync::MutexGuard<'static, YieldClock> {
+    YIELDS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 스레드 임대가 잡혔다(하트비트 포함) — 그 스레드의 양보 시계를 지운다.
+pub fn claim_held(agent: &str, channel: &str, root: &str) {
+    yields().forget(agent, channel, root);
+}
+
+/// 다른 holder 가 이 스레드에 산 임대를 쥐고 있나 — 다른 기기가 돌리는 중이면 양보 시간을 세지 않는다.
+const CLAIM_BUSY_SQL: &str = "select exists (select 1 from agent_thread_claim c \
+      where c.agent_id = $1::uuid and c.channel_id = $2::uuid and c.thread_root_id = $3::uuid \
+        and c.holder <> $4 and c.expires_at > now())";
+
+/// [`yields_claim`] 에 시간 상한([`YIELD_MAX`])을 씌운 판정.
+pub async fn yields_claim_within(
+    conn: &mut sqlx::PgConnection,
+    ask: ClaimAsk<'_>,
+    clock: &std::sync::Mutex<YieldClock>,
+    now: std::time::Instant,
+) -> sqlx::Result<bool> {
+    if !yields_claim(conn, ask).await? {
+        return Ok(false);
+    }
+    let busy: bool = sqlx::query_scalar(CLAIM_BUSY_SQL)
+        .bind(ask.agent)
+        .bind(ask.channel)
+        .bind(ask.root)
+        .bind(ask.holder)
+        .fetch_one(&mut *conn)
+        .await?;
+    let mut clock = clock.lock().unwrap_or_else(|e| e.into_inner());
+    if busy {
+        clock.forget(ask.agent, ask.channel, ask.root);
+        return Ok(true);
+    }
+    Ok(clock.may_yield(YieldClock::key(ask.agent, ask.channel, ask.root), now))
+}
+
+/// [`yields_claim_within`] — 여러 기기 잡기가 켜졌고([`super::work_claim::multi_device_now`]) 오퍼레이터를 거친 요청일 때만 본다.
 /// 읽기가 실패하면 양보하지 않는다(잡기는 지금 그대로, 턴 발급이 자격을 다시 본다) — 로그 한 줄.
 pub async fn yields_claim_now(pool: &sqlx::PgPool, ask: ClaimAsk<'_>) -> bool {
     if !super::work_claim::multi_device_now() {
@@ -873,7 +956,7 @@ pub async fn yields_claim_now(pool: &sqlx::PgPool, ask: ClaimAsk<'_>) -> bool {
     }
     let res = async {
         let mut conn = pool.acquire().await?;
-        yields_claim(&mut conn, ask).await
+        yields_claim_within(&mut conn, ask, &YIELDS, std::time::Instant::now()).await
     }
     .await;
     res.unwrap_or_else(|e| {

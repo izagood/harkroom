@@ -123,7 +123,7 @@ async fn agent_claim_gate(
 /// `POST /agent/thread-claims` — 잡기·하트비트. 남이 산 임대를 쥐었으면 409(`expiresAt` 실음), 에이전트별 동시 턴 상한
 /// ([`turn_cap`])이 찼으면 409 `agent_turn_cap`, 최소 판 아래 오퍼레이터의 새 잡기면 409 `operator_outdated`
 /// (`thread_home::gate`, 스위치가 켜졌을 때만), 이 기기에 쓸 줄이 없고 다른 기기에 있으면 409 `credential_elsewhere`
-/// (`cred_tier::yields_claim_now`, 여러 기기 잡기가 켜졌을 때만). `cache-control: no-store`.
+/// (`cred_tier::yields_claim_now`, 여러 기기 잡기가 켜졌을 때만, 2분까지). `cache-control: no-store`.
 pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
     let (body, me, operator) = tri!(agent_claim_gate(req).await);
     let Some(mut k) = parse_claim(&body, true) else {
@@ -197,6 +197,7 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
     }
     let mut r = match db!(turn_cap::claim(pool, want, turn_cap::cap_for(want.agent)).await) {
         turn_cap::Outcome::Held(at) => {
+            cred_tier::claim_held(&me.id, &k.channel, &k.root);
             // 그림자: 스레드 집 규칙·최소 판을 요청 밖에서 잰다(응답은 그대로).
             crate::core::thread_home::note(&me.id, &k.channel, &k.root, operator.as_deref());
             // 그림자: 경로가 겹쳐 순서를 기다렸을 것인지 요청 밖에서 잰다(응답은 그대로).
