@@ -120,7 +120,7 @@ function useAvatarUrl(accountId: string | null, attachmentId: string | null): st
  * 4단(11 / 13 / 15 / 17)은 *읽는 글자*의 단이다. 아래 `avatar` 분기의 `text-[10px]` 은
  * 읽는 글자가 아니라 `h-5 w-5` 원을 채우는 그림이고, 크기가 원의 지름에서 따라 나온다.
  * 그래서 호출부도 상자와 글자를 **한 쌍으로** 넘긴다: `h-8`→`text-sm`, `h-5`→`text-[10px]`,
- * `h-4`→`text-[8px]`. `AgentGrid` 의 `face`/`faceText` 가 같은 규칙을 표로 갖고 있다.
+ * `h-4`→`text-[8px]`.
  *
  * 이 쌍을 4단으로 끌어올리면 지름은 그대로인데 글자만 커져 원 안에서 머리글자가 가장자리에
  * 붙는다. 20px 원에 11px 글자는 줄높이 12.96px 로 넘치지는 않지만(실측), 넘치지 않는 것과
