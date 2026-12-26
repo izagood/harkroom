@@ -1,0 +1,414 @@
+/**
+ * 「AI 연결」의 API 키(설정 10판) — 한곳에서 넣고, 쓸 에이전트를 고르고, 바꾸고, 지운다.
+ *
+ * - 서버 길은 `/exec/keys*`(0.5.616~)다. 그 길이 없는 서버(`execKeys()` 가 null)에서는 에이전트 하나를 골라 에이전트마다 넣는 옛 길로
+ *   넣고, 넣은 키의 목록은 그 에이전트의 설정에 있다고 말한다.
+ * - 저장된 키는 주인만 다룬다 — 서버가 내 것만 준다. 남의 키는 관리자에게도 오지 않는다.
+ * - 값: 칸은 `password` 이고 보내는 순간 비운다. 끝 글자도 그리지 않는다. 오류 글에 서버 문장이나 값을 싣지 않는다.
+ * - 처음 쓰는 서비스의 키를 주면 그 에이전트가 받은 비밀 허락이 멈춘다. 몇 개인지 먼저 서버에 묻고, 그 답이 없으면 줄 수 없다.
+ */
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+
+import type { AgentView } from '@harkroom/shared';
+import type { Translate } from '../../i18n';
+import { useT } from '../../i18n/useT';
+import { ApiError, type ExecKeyCustom, type ExecKeyImpact, type ExecKeyRow } from '../../lib/api';
+import { useActiveStore } from '../../state/communities';
+import { getController } from '../../state/controller';
+import { CUSTOM_KEY_HARNESSES, customUrlOk, EXEC_KEY_PROVIDERS, KeyInput, keyFailReason, parseEnvLines, providerLabel, providersFor } from './ExecKeyForms';
+import { Button } from './primitives';
+import { ChoiceSeg, ConfirmBand, Mark, RowNote, SettingRow, Tag } from './rows';
+
+export type KeysState =
+  | { kind: 'loading' } | { kind: 'error' }
+  /** 손님처럼 키를 둘 수 없는 사람 — 넣기도 목록도 그리지 않는다. */
+  | { kind: 'denied' }
+  /** 한곳에서 다루는 길이 없는 서버. */
+  | { kind: 'old' }
+  | { kind: 'ready'; keys: ExecKeyRow[] };
+
+export function useExecKeys(): { state: KeysState; reload(): Promise<void> } {
+  const [state, setState] = useState<KeysState>({ kind: 'loading' });
+  const seq = useRef(0);
+  const reload = useCallback(async () => {
+    const mine = ++seq.current;
+    let next: KeysState;
+    try {
+      const keys = await getController().api.execKeys();
+      next = keys === null ? { kind: 'old' } : { kind: 'ready', keys };
+    } catch (e) {
+      next = { kind: e instanceof ApiError && e.status === 403 ? 'denied' : 'error' };
+    }
+    if (mine === seq.current) setState(next);
+  }, []);
+  useEffect(() => { void reload(); return () => { seq.current += 1; }; }, [reload]);
+  return { state, reload };
+}
+
+/** 줄 이름 — 회사 키는 회사 이름, 직접 정한 주소는 그 호스트. */
+export function keyTitle(k: Pick<ExecKeyRow, 'provider' | 'baseUrl' | 'name'>, t: Translate): string {
+  if (k.provider === 'anthropic' || k.provider === 'openai') return t('aiKeys.titleProvider', { provider: providerLabel(k.provider, t) });
+  try { return t('aiKeys.titleHost', { host: new URL(k.baseUrl).host }); } catch { return k.name; }
+}
+
+/** 서버가 지은 이름(`API key · … · 1a2b3c4d`)의 끝 글자 — 비밀 id 에서 온 것이라 키 값과 무관하다. */
+const keyTag = (k: Pick<ExecKeyRow, 'id' | 'name'>): string => / · ([0-9a-f]{8})$/.exec(k.name)?.[1] ?? k.id.slice(0, 8);
+
+/** 목록 안에서 서로 다른 이름. 같은 제목이 둘 이상일 때만 이름표를 붙인다 — 지우기는 되돌릴 수 없어 어느 키인지 갈려야 한다. */
+export function keyTitles(keys: readonly ExecKeyRow[], t: Translate): string[] {
+  const plain = keys.map((k) => keyTitle(k, t));
+  return keys.map((k, i) => (plain.filter((x) => x === plain[i]).length > 1 ? t('aiKeys.titleTagged', { title: plain[i]!, tag: keyTag(k) }) : plain[i]!));
+}
+
+/** 거절 → 까닭. 한곳에서 다루는 길에서만 나오는 것을 먼저 보고 나머지는 있던 말을 쓴다. */
+function centralFail(err: unknown, t: Translate, custom = false): string {
+  if (err instanceof ApiError) {
+    if (err.code === 'too_many_saved_keys') return t('aiKeys.fail.savedFull');
+    if (err.code === 'device_gate_off') return t('aiKeys.fail.gateOff');
+    if (custom && err.status === 400) return t('execKey.custom.fail.invalid');
+    if (err.status === 403) return t('aiKeys.fail.forbidden');
+    if (err.status === 409 && err.code !== 'too_many_keys') return t('aiKeys.fail.changed');
+  }
+  return keyFailReason(err, t);
+}
+
+function useNames(): (id: string) => string {
+  const accounts = useActiveStore((s) => s.accounts);
+  return (id) => accounts[id]?.displayName || accounts[id]?.handle || id.slice(0, 8);
+}
+
+type Impact = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; rows: ExecKeyImpact[] };
+
+/** `ask` 가 바뀔 때마다 다시 묻는다. 늦게 온 앞 답은 버린다 — 다른 서비스의 수를 보고 고르게 하지 않는다. */
+function useImpact(key: string, ask: () => Promise<ExecKeyImpact[]>): { impact: Impact; retry(): void } {
+  const [got, setGot] = useState<{ key: string; impact: Impact }>({ key, impact: { kind: 'loading' } });
+  const [again, setAgain] = useState(0);
+  const askRef = useRef(ask);
+  askRef.current = ask;
+  useEffect(() => {
+    let live = true;
+    setGot({ key, impact: { kind: 'loading' } });
+    askRef.current().then(
+      (rows) => { if (live) setGot({ key, impact: { kind: 'ready', rows } }); },
+      () => { if (live) setGot({ key, impact: { kind: 'error' } }); },
+    );
+    return () => { live = false; };
+  }, [key, again]);
+  return { impact: got.key === key ? got.impact : { kind: 'loading' }, retry: () => setAgain((n) => n + 1) };
+}
+
+/** 쓸 에이전트 고르기. 처음 쓰는 서비스면 멈출 비밀 수를 줄마다 적고, 고르면 아래에 풀어 쓴다. */
+function AgentChecks({ impact, picked, onToggle, onRetry, disabled, label }: {
+  impact: Impact; picked: ReadonlySet<string>; onToggle(id: string): void; onRetry(): void; disabled: boolean; label: string;
+}) {
+  const t = useT();
+  const nameOf = useNames();
+  if (impact.kind === 'loading') return <p role="status" className="text-meta text-fg-muted">{t('aiKeys.agents.loading')}</p>;
+  if (impact.kind === 'error') {
+    return (
+      <div role="alert" data-testid="ai-key-impact-error" className="flex flex-wrap items-center gap-2 text-meta text-danger">
+        <span>{t('aiKeys.agents.failed')}</span><Button onClick={onRetry}>{t('common.retry')}</Button>
+      </div>
+    );
+  }
+  if (impact.rows.length === 0) return <p className="text-meta text-fg-muted">{t('aiKeys.agents.none')}</p>;
+  const rows = [...impact.rows].sort((a, b) => nameOf(a.agentId).localeCompare(nameOf(b.agentId)));
+  const fresh = rows.filter((r) => r.newHarness !== null && !r.has && picked.has(r.agentId));
+  const stops = fresh.filter((r) => r.secretsToSuspend > 0);
+  return (
+    <>
+      <div role="group" aria-label={label} className="max-h-64 divide-y divide-border overflow-y-auto rounded-row border border-border">
+        {rows.map((r) => (
+          <label key={r.agentId} data-testid={`ai-key-agent-${r.agentId}`} className="flex cursor-pointer flex-wrap items-center gap-x-2.5 gap-y-0.5 px-3 py-2">
+            <input type="checkbox" className="size-4 shrink-0 accent-fg" checked={picked.has(r.agentId)} disabled={disabled} onChange={() => onToggle(r.agentId)} />
+            <span className="min-w-0 font-medium text-fg [overflow-wrap:anywhere]">{nameOf(r.agentId)}</span>
+            {r.newHarness !== null && !r.has && r.secretsToSuspend > 0
+              ? <Mark kind="attention">{t('aiKeys.agents.stops', { count: r.secretsToSuspend })}</Mark>
+              : <span className="text-meta text-fg-muted">{t(r.has ? 'aiKeys.agents.has' : r.newHarness === null ? 'aiKeys.agents.already' : 'aiKeys.agents.first')}</span>}
+          </label>
+        ))}
+      </div>
+      {stops.length > 0 && (
+        <div role="status" data-testid="ai-key-stops" className="mt-2 break-keep rounded-row bg-surface-sunken px-3 py-2">
+          <div className="font-medium text-fg [overflow-wrap:anywhere]">{t('aiKeys.agents.stopsTitle', { names: stops.map((r) => nameOf(r.agentId)).join(', ') })}</div>
+          <div className="text-meta text-fg-muted">{t('aiKeys.agents.stopsNote')}</div>
+        </div>
+      )}
+    </>
+  );
+}
+
+const field = 'mt-1 w-full min-h-9 min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body text-fg placeholder:text-fg-subtle';
+
+function FormRow({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) {
+  return (
+    <div className="grid gap-x-4 gap-y-1 px-3.5 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+      {htmlFor ? <label htmlFor={htmlFor} className="font-medium text-fg">{label}</label> : <span className="font-medium text-fg">{label}</span>}
+      <div className="min-w-0 break-keep">{children}</div>
+    </div>
+  );
+}
+
+type Service = 'anthropic' | 'openai' | 'custom';
+
+/** 넣은 결과 — 부모가 목록 위에 한 줄로 세운다. */
+export interface KeyAdded { title: string; agents: number; suspended: number; agentId?: string }
+
+export function AddKeyPanel({ central, onClose, onAdded }: { central: boolean; onClose(): void; onAdded(done: KeyAdded): void }) {
+  const t = useT();
+  const nameOf = useNames();
+  const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
+  const meId = useActiveStore((s) => s.me?.id);
+  const [service, setService] = useState<Service>('anthropic');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [model, setModel] = useState('');
+  const [envText, setEnvText] = useState('');
+  const [value, setValue] = useState('');
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const root = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    root.current?.scrollIntoView?.({ block: 'nearest' });
+    root.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus({ preventScroll: true });
+  }, []);
+
+  const { impact, retry } = useImpact(central ? service : 'old', () => (central ? getController().api.execKeyImpactOfProvider(service) : Promise.resolve([])));
+
+  // 옛 서버: 에이전트 하나를 고르고, 그 에이전트의 하네스로 쓸 수 있는 서비스만 받는다.
+  const [agents, setAgents] = useState<AgentView[] | null | 'error'>(null);
+  const loadAgents = useCallback(() => {
+    setAgents(null);
+    Promise.resolve().then(() => getController().listAgents()).then(
+      (all) => setAgents(all.filter((a) => a.ownerAccountId === meId && !a.deleted)),
+      () => setAgents('error'),
+    );
+  }, [meId]);
+  useEffect(() => { if (!central) loadAgents(); }, [central, loadAgents]);
+  const fits = Array.isArray(agents)
+    ? agents.filter((a) => (service === 'custom' ? CUSTOM_KEY_HARNESSES.includes(a.harness) : providersFor(a.harness).some((p) => p.id === service)))
+      .sort((a, b) => nameOf(a.id).localeCompare(nameOf(b.id)))
+    : [];
+  const [oneAgent, setOneAgent] = useState('');
+  const target = fits.some((a) => a.id === oneAgent) ? oneAgent : '';
+
+  const custom = service === 'custom';
+  const env = custom ? parseEnvLines(envText) : { env: {} };
+  const badLine = 'badLine' in env ? env.badLine : null;
+  const urlBad = custom && baseUrl.trim() !== '' && !customUrlOk(baseUrl);
+  // 고른 뒤 서비스를 바꾸면 영향이 달라진다 — 새 답이 올 때까지 줄 수 없다.
+  const chosen = impact.kind === 'ready' ? impact.rows.filter((r) => picked.has(r.agentId)).map((r) => r.agentId) : [];
+  const waiting = central && picked.size > 0 && impact.kind !== 'ready';
+  const ready = !busy && value.trim() !== '' && (!custom || (isAdmin && customUrlOk(baseUrl) && badLine === null)) && !waiting && (central || target !== '');
+
+  const toggle = (id: string) => setPicked((cur) => { const next = new Set(cur); if (!next.delete(id)) next.add(id); return next; });
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready || !('env' in env)) return;
+    const sent = value.trim();
+    // 보내는 순간 칸을 비운다 — 되든 안 되든 값이 화면에 남지 않는다.
+    setValue(''); setBusy(true); setFailed(null);
+    const to: string | ExecKeyCustom = custom ? { baseUrl: baseUrl.trim(), model: model.trim() || undefined, env: env.env } : service;
+    const title = keyTitle({ provider: service, baseUrl: baseUrl.trim(), name: '' }, t);
+    try {
+      const api = getController().api;
+      if (central) {
+        const made = await api.enterExecKey(to, sent, chosen);
+        onAdded({ title, agents: made.agents.length, suspended: made.agents.reduce((n, g) => n + g.grantsSuspended, 0) });
+      } else {
+        await api.enterAgentExecKey(target, to, sent);
+        onAdded({ title, agents: 1, suspended: 0, agentId: target });
+      }
+    } catch (err) {
+      setFailed(central ? centralFail(err, t, custom) : keyFailReason(err, t));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form ref={root} data-testid="ai-key-add" onSubmit={(e) => void submit(e)}
+      onKeyDown={(e) => { if (e.key === 'Escape' && !busy) { e.preventDefault(); e.stopPropagation(); onClose(); } }}
+      className="mb-6 divide-y divide-border rounded-card border border-border bg-surface-raised">
+      <h3 className="px-3.5 py-3 font-semibold text-fg">{t('aiKeys.add.title')}</h3>
+      <FormRow label={t('aiKeys.service')}>
+        <ChoiceSeg<Service> label={t('aiKeys.service')} value={service} onChange={(v) => { if (!busy) { setService(v); setFailed(null); } }}
+          options={[
+            ...EXEC_KEY_PROVIDERS.map((p) => ({ value: p.id as Service, label: providerLabel(p.id, t) })),
+            // 직접 정한 주소는 관리자만 — 서버도 거절한다. 못 고르는 단추를 두지 않고 아래에 말로 적는다.
+            ...(isAdmin ? [{ value: 'custom' as Service, label: t('aiKeys.custom') }] : []),
+          ]} />
+        <p className="mt-1.5 text-meta text-fg-muted">{t(custom ? 'aiKeys.customNote' : isAdmin ? 'aiKeys.serviceNote' : 'aiKeys.serviceNoteMember')}</p>
+      </FormRow>
+      {custom && (
+        <>
+          <FormRow label={t('execKey.custom.baseUrl')} htmlFor="ai-key-url">
+            <input id="ai-key-url" type="url" className={field} value={baseUrl} disabled={busy} placeholder="https://" autoComplete="off" spellCheck={false}
+              aria-invalid={urlBad} aria-describedby="ai-key-url-note" onChange={(e) => setBaseUrl(e.target.value)} />
+            <p id="ai-key-url-note" className={`mt-1 text-meta ${urlBad ? 'text-danger' : 'text-fg-muted'}`}>{t(urlBad ? 'execKey.custom.baseUrlBad' : 'aiKeys.customUrlNote')}</p>
+          </FormRow>
+          <FormRow label={t('execKey.custom.model')} htmlFor="ai-key-model">
+            <input id="ai-key-model" className={field} value={model} disabled={busy} autoComplete="off" spellCheck={false} onChange={(e) => setModel(e.target.value)} />
+            <p className="mt-1 text-meta text-fg-muted">{t('execKey.custom.modelHint')}</p>
+          </FormRow>
+          <FormRow label={t('execKey.custom.env')} htmlFor="ai-key-env">
+            <textarea id="ai-key-env" rows={3} className={`font-mono ${field}`} value={envText} disabled={busy} placeholder={t('aiKeys.envPlaceholder')} spellCheck={false}
+              aria-invalid={badLine !== null} onChange={(e) => setEnvText(e.target.value)} />
+            <p className={`mt-1 text-meta ${badLine !== null ? 'text-danger' : 'text-fg-muted'}`}>{badLine !== null ? t('execKey.custom.envBad', { n: String(badLine) }) : t('aiKeys.envNote')}</p>
+          </FormRow>
+        </>
+      )}
+      <FormRow label={t('execKey.key')} htmlFor="ai-key-value">
+        <KeyInput id="ai-key-value" value={value} onChange={setValue} disabled={busy} describedBy="ai-key-value-note" />
+        <p id="ai-key-value-note" className="mt-1 text-meta text-fg-muted">{t('aiKeys.valueNote')}</p>
+      </FormRow>
+      {central ? (
+        <FormRow label={t('aiKeys.agents')}>
+          <AgentChecks impact={impact} picked={picked} onToggle={toggle} onRetry={retry} disabled={busy} label={t('aiKeys.agents')} />
+          <p className="mt-1.5 text-meta text-fg-muted">{t(picked.size > 0 ? 'aiKeys.agents.note' : 'aiKeys.agents.noneNote')}</p>
+        </FormRow>
+      ) : (
+        <FormRow label={t('aiKeys.oneAgent')} htmlFor="ai-key-one-agent">
+          {agents === 'error'
+            ? <div role="alert" className="flex items-center gap-2 text-meta text-danger">{t('aiKeys.agents.failed')} <Button onClick={loadAgents}>{t('common.retry')}</Button></div>
+            : (
+              <select id="ai-key-one-agent" className={field} value={target} disabled={busy || agents === null} onChange={(e) => setOneAgent(e.target.value)}>
+                <option value="">{t(agents === null ? 'aiKeys.agents.loading' : fits.length === 0 ? 'aiKeys.oneAgentNone' : 'aiKeys.oneAgentPick')}</option>
+                {fits.map((a) => <option key={a.id} value={a.id}>{nameOf(a.id)}</option>)}
+              </select>
+            )}
+          <p className="mt-1 text-meta text-fg-muted">{t('aiKeys.oneAgentNote')}</p>
+        </FormRow>
+      )}
+      <div className="flex flex-wrap items-center justify-end gap-2 px-3.5 py-3">
+        {failed && <RowNote testId="ai-key-add-failed" className="mr-auto min-w-0 flex-[1_1_260px]">{t('execKey.add.failed', { reason: failed })}</RowNote>}
+        <Button disabled={busy} onClick={onClose}>{t('execKey.cancel')}</Button>
+        <Button type="submit" variant="solid" disabled={!ready} ariaBusy={busy} testId="ai-key-submit">
+          {!central ? t('execKey.add.submit') : picked.size > 0 ? t('aiKeys.add.give', { count: picked.size }) : t('aiKeys.add.onlyKey')}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** 저장된 키 한 줄. */
+function KeyLine({ k, title, onChanged }: { k: ExecKeyRow; title: string; onChanged(): Promise<void> }) {
+  const t = useT();
+  const nameOf = useNames();
+  const [open, setOpen] = useState<'agents' | 'replace' | 'delete' | null>(null);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const show = (next: typeof open) => { setNote(null); setOpen((cur) => (cur === next ? null : next)); };
+  const users = k.agentIds.map(nameOf).sort((a, b) => a.localeCompare(b));
+  const remove = async () => {
+    setBusy(true); setNote(null);
+    try { await getController().api.deleteExecKey(k.id); await onChanged(); }
+    catch (e) { setNote({ ok: false, text: t('aiKeys.delete.failed', { reason: centralFail(e, t) }) }); setBusy(false); }
+  };
+  const below = open || note ? (
+    <div className="space-y-2">
+      {open === 'agents' && <EditAgents k={k} title={title} onClose={() => setOpen(null)} onDone={(text, ok) => { setNote({ ok, text }); if (ok) setOpen(null); return onChanged(); }} />}
+      {open === 'replace' && <ReplaceValue k={k} title={title} onClose={() => setOpen(null)} onDone={() => { setOpen(null); setNote({ ok: true, text: t('aiKeys.replace.done') }); }} />}
+      {open === 'delete' && (
+        <ConfirmBand label={t('aiKeys.delete.title', { name: title })} testId={`ai-key-delete-${k.id}`} actions={<>
+          <Button disabled={busy} onClick={() => setOpen(null)}>{t('claudeAccounts.removeDialog.keep')}</Button>
+          <Button variant="danger" disabled={busy} ariaBusy={busy} onClick={() => void remove()}>{t('aiKeys.delete')}</Button>
+        </>}>
+          <b>{t('aiKeys.delete.title', { name: title })}</b>{' '}
+          {users.length > 0 ? t('aiKeys.delete.used', { names: users.join(', ') }) : t('aiKeys.delete.unused')}
+        </ConfirmBand>
+      )}
+      {note && <RowNote ok={note.ok} testId={`ai-key-note-${k.id}`}>{note.text}</RowNote>}
+    </div>
+  ) : undefined;
+  return (
+    <SettingRow testId={`ai-key-${k.id}`} below={below}
+      label={<span className="flex flex-wrap items-center gap-1.5"><span>{title}</span><Tag>{t('credKind.key')}</Tag></span>}
+      note={users.length > 0 ? t('aiKeys.usedBy', { names: users.join(', ') }) : t('aiKeys.unusedNote')}>
+      {users.length === 0 && <Mark kind="attention">{t('aiKeys.unused')}</Mark>}
+      <Button variant={users.length === 0 ? 'solid' : 'secondary'} ariaLabel={`${title} — ${t(users.length === 0 ? 'aiKeys.give' : 'aiKeys.edit')}`} onClick={() => show('agents')}>
+        {t(users.length === 0 ? 'aiKeys.give' : 'aiKeys.edit')}
+      </Button>
+      <Button ariaLabel={t('execKey.replace.aria', { name: title })} onClick={() => show('replace')}>{t('execKey.replace.open')}</Button>
+      <Button variant="danger" ariaLabel={`${title} — ${t('aiKeys.delete')}`} onClick={() => show('delete')}>{t('aiKeys.delete')}</Button>
+    </SettingRow>
+  );
+}
+
+function EditAgents({ k, title, onClose, onDone }: { k: ExecKeyRow; title: string; onClose(): void; onDone(text: string, ok: boolean): Promise<void> }) {
+  const t = useT();
+  const nameOf = useNames();
+  const { impact, retry } = useImpact(k.id, () => getController().api.execKeyImpactOfKey(k.id));
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set(k.agentIds));
+  const [busy, setBusy] = useState(false);
+  const toggle = (id: string) => setPicked((cur) => { const next = new Set(cur); if (!next.delete(id)) next.add(id); return next; });
+  const add = [...picked].filter((id) => !k.agentIds.includes(id));
+  const drop = k.agentIds.filter((id) => !picked.has(id));
+  // 에이전트마다 넣은 키는 마지막 에이전트에서 빼면 서버가 키까지 지운다.
+  const losesKey = !k.kept && k.agentIds.length > 0 && picked.size === 0;
+  const save = async () => {
+    setBusy(true);
+    const api = getController().api;
+    let suspended = 0;
+    let at = '';
+    try {
+      // 주기를 먼저 한다 — 빼기를 먼저 하면 옮기는 사이 쓰는 에이전트가 없어져 키가 지워질 수 있다.
+      for (const id of add) { at = id; suspended += (await api.giveExecKey(k.id, id)).grantsSuspended; }
+      for (const id of drop) { at = id; await api.disallowAgentExecCredential(id, k.id); }
+    } catch (e) {
+      await onDone(t('aiKeys.agents.saveFailed', { name: nameOf(at), reason: centralFail(e, t) }), false);
+      setBusy(false);
+      return;
+    }
+    await onDone(suspended > 0 ? t('aiKeys.agents.savedStopped', { count: suspended }) : t('aiKeys.agents.saved'), true);
+  };
+  return (
+    <div data-testid={`ai-key-agents-${k.id}`} className="rounded-row bg-surface-sunken px-3 py-2.5">
+      <div className="mb-2 break-keep text-fg"><b>{t('aiKeys.agents.editTitle', { name: title })}</b> {t(k.agentIds.length > 0 ? 'aiKeys.agents.editNote' : 'aiKeys.agents.giveNote')}</div>
+      <div className="bg-surface-raised"><AgentChecks impact={impact} picked={picked} onToggle={toggle} onRetry={retry} disabled={busy} label={t('aiKeys.agents.editTitle', { name: title })} /></div>
+      {losesKey && <p role="status" data-testid="ai-key-loses" className="mt-2"><Mark kind="attention">{t('aiKeys.agents.losesKey')}</Mark></p>}
+      <div className="mt-2.5 flex justify-end gap-2">
+        <Button disabled={busy} onClick={onClose}>{t('execKey.cancel')}</Button>
+        <Button variant={losesKey ? 'danger' : 'solid'} ariaBusy={busy} disabled={busy || impact.kind !== 'ready' || add.length + drop.length === 0} onClick={() => void save()}>
+          {t(losesKey ? 'aiKeys.agents.saveAndDelete' : 'aiKeys.agents.save')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function ReplaceValue({ k, title, onClose, onDone }: { k: ExecKeyRow; title: string; onClose(): void; onDone(): void }) {
+  const t = useT();
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const id = `ai-key-new-${k.id}`;
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy || value.trim() === '') return;
+    const sent = value.trim();
+    setValue(''); setBusy(true); setFailed(null);
+    try { await getController().api.replaceExecKey(k.id, sent); onDone(); }
+    catch (err) { setFailed(centralFail(err, t)); setBusy(false); }
+  };
+  return (
+    <form data-testid={`ai-key-replace-${k.id}`} onSubmit={(e) => void submit(e)} className="rounded-row bg-surface-sunken px-3 py-2.5">
+      <label htmlFor={id} className="font-medium text-fg">{t('aiKeys.replace.label', { name: title })}</label>
+      <KeyInput id={id} value={value} onChange={setValue} disabled={busy} describedBy={`${id}-note`} />
+      <p id={`${id}-note`} className="mt-1 break-keep text-meta text-fg-muted">{t('aiKeys.replace.note')}</p>
+      {failed && <RowNote>{t('execKey.replace.failed', { reason: failed })}</RowNote>}
+      <div className="mt-2.5 flex justify-end gap-2">
+        <Button disabled={busy} onClick={onClose}>{t('execKey.cancel')}</Button>
+        <Button type="submit" variant="solid" ariaBusy={busy} disabled={busy || value.trim() === ''}>{t('execKey.replace.submit')}</Button>
+      </div>
+    </form>
+  );
+}
+
+export function KeyLines({ keys, onChanged }: { keys: ExecKeyRow[]; onChanged(): Promise<void> }) {
+  const titles = keyTitles(keys, useT());
+  return (
+    <div data-testid="ai-keys" className="mb-4 divide-y divide-border rounded-card border border-border bg-surface-raised">
+      {keys.map((k, i) => <KeyLine key={k.id} k={k} title={titles[i]!} onChanged={onChanged} />)}
+    </div>
+  );
+}

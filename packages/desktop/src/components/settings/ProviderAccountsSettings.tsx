@@ -1,30 +1,45 @@
 /**
- * 설정 > **제공업체 계정**(2026-09-28). 하네스마다 **탭 하나**다(실행 자격 화면 개선 P4, 2026-12-10) — 오퍼레이터 하네스
- * 등록부(`accountsHarnesses`)의 줄마다 같은 풀 UI(`HarnessAccountsSection`, 풀은 하네스와 상관없이 같은 `PoolCard`), 그 뒤에
- * 등록부에 없는 OpenCode(표시만 — 등록부가 그 하네스를 주면 풀 탭이 대신한다). 서버에서 꺼 둔 하네스는 등록부가 줘도 탭을 세우지 않는다. 앞판은 하네스 칸이 세로·격자로 섞여 쌓여 하네스마다 모양이 달라 보였다.
+ * 설정 > **AI 연결**(설정 10판). 구독 계정과 API 키가 한 목록에 선다 — 서비스는 탭이 아니라 거르기다.
  *
- * 한 화면에 모은 이유: 계정은 "이 기기에서 어느 로그인으로 에이전트를 돌리나"라는 **한 질문**
- * 이고, 하네스마다 설정 항목을 따로 두면 사람은 codex 계정을 claude 화면 옆에서 찾지 못한다.
- * 섹션 id 는 `claude-accounts` 그대로다 — 저장된 마지막 섹션·딴 화면의 배선이 그 값을 들고 있다.
+ * - 이 기기의 연결: 오퍼레이터의 등록부(`accountsHarnesses`) 줄마다 `HarnessAccountsSection` 하나. 거르기로 가린 묶음도 떼지 않는다 —
+ *   떼면 로그인 진행과 읽은 값이 사라진다.
+ * - 다른 기기에만 있는 연결: 서버가 아는 내 풀 줄에서 이 기기에 있는 것을 뺀 나머지. 로그인은 그 기기에서 하므로 명령을 준다.
+ * - API 키: `ConnectionKeys`. 한곳에서 다루는 길이 없는 서버에서는 에이전트를 골라 넣는 옛 길로 물러난다.
+ *
+ * 섹션 id 는 `claude-accounts` 그대로다 — 저장된 마지막 섹션·딴 화면의 배선·옛 링크가 그 값을 들고 있다.
  */
-import { useEffect, useState, type KeyboardEvent } from 'react';
+import { CLAUDE_POOL_NAME_PATTERN } from '@harkroom/shared/claudePools';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { useT } from '../../i18n/useT';
-import { FALLBACK_HARNESSES, hasHarnessAccountsSurface, listHarnesses, type HarnessSpec } from '../../lib/harnessAccounts';
-import { HarnessAccountsSection } from './ClaudeAccountsSettings';
+import type { ExecCredentialRow } from '../../lib/api';
+import { hasClaudeAccountsSurface, newClaudeAccountId } from '../../lib/claudeAccounts';
+import { errorText } from '../../lib/errorText';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
-import { harnessName } from './ExecKeyForms';
+import { FALLBACK_HARNESSES, hasHarnessAccountsSurface, listHarnesses, type HarnessSpec } from '../../lib/harnessAccounts';
+import { shellQuote } from '../../lib/operatorRegisterCommand';
+import { useActiveStore } from '../../state/communities';
+import { getController } from '../../state/controller';
+import { Menu } from '../Menu';
+import { HarnessAccountsSection, type AccountsPage, type AccountsSummary } from './ClaudeAccountsSettings';
+import { AddKeyPanel, KeyLines, useExecKeys, type KeyAdded } from './ConnectionKeys';
+import { CopyButton } from './DevicesSettings';
 import { OpenCodeAccountsCard } from './ProviderInfoCards';
-import { SettingsPage } from './primitives';
+import { Button, SettingsPage } from './primitives';
+import { ConfirmBand, EmptyBox, LoadError, Mark, RowNote, SettingRow, Skeleton, Tag } from './rows';
+import { serviceName } from './serviceName';
+import { UsageRefreshControl } from './ProviderUsageBars';
+import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevices';
 
-/** 표시만 하는 탭. 등록부에 같은 하네스가 있으면 세우지 않는다 — 옛 오퍼레이터는 opencode 를 등록부로 주지 않는다. */
-const INFO_TABS = [
-  { id: 'opencode', label: 'OpenCode', Card: OpenCodeAccountsCard },
-] as const;
+/** 원격 로그인 명령(`account login`)이 다루는 서비스. 명령에 서비스 칸이 없다. */
+const REMOTE_LOGIN_HARNESS = 'claude-code';
+const KEYS = 'key';
+
+type Panel = { kind: 'login' } | { kind: 'key' } | { kind: 'device'; pool?: string } | null;
 
 export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agentId: string) => void } = {}) {
   const t = useT();
-  // 등록부는 오퍼레이터가 정본이다(K2). 답이 오기 전·옛 오퍼레이터면 H11a 전과 같은 두 탭(claude·codex)을 그린다.
+  // 등록부는 오퍼레이터가 정본이다. 답이 오기 전·옛 오퍼레이터면 claude·codex 둘을 그린다.
   const [registry, setHarnesses] = useState<readonly HarnessSpec[]>(FALLBACK_HARNESSES);
   useEffect(() => {
     if (!hasHarnessAccountsSurface()) return;
@@ -34,49 +49,268 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   }, []);
   const extraOn = useExtraHarnesses();
   const harnesses = registry.filter((h) => harnessOpen(h.runnerHarness, extraOn));
-  const infoTabs = INFO_TABS.filter((x) => harnessOpen(x.id, extraOn) && !harnesses.some((h) => h.harness === x.id));
-  const tabs: { id: string; label: string }[] = [
-    ...harnesses.map((h) => ({ id: h.harness, label: harnessName(h.runnerHarness) })),
-    ...infoTabs.map(({ id, label }) => ({ id, label })),
+  // 등록부가 OpenCode 를 안 주는 옛 오퍼레이터에서는 「여기서 다루지 않는다」는 안내만 선다.
+  const openCodeInfo = harnessOpen('opencode', extraOn) && !harnesses.some((h) => h.harness === 'opencode');
+  const local = hasClaudeAccountsSurface();
+
+  const devices = usePoolDevices();
+  const { state: keys, reload: reloadKeys } = useExecKeys();
+  const [sums, setSums] = useState<Record<string, AccountsSummary>>({});
+  const onSummary = useCallback((harness: string, next: AccountsSummary) => setSums((cur) => ({ ...cur, [harness]: next })), []);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const [request, setRequest] = useState<AccountsPage['request']>(null);
+  const [panel, setPanel] = useState<Panel>(null);
+  const [filter, setFilter] = useState<string | null>(null);
+  const [added, setAdded] = useState<KeyAdded | null>(null);
+  const open = (next: Panel) => { setAdded(null); setPanel(next); };
+
+  // 이 기기의 목록을 읽기 전·못 읽었을 때는 「다른 기기에만 있다」고 말할 수 없다.
+  const remote = (devices.rows ?? []).filter((row) => {
+    const h = row.harnesses.find((x) => harnessOpen(x, extraOn));
+    if (!h || !row.poolName) return false;
+    const spec = harnesses.find((x) => x.runnerHarness === h);
+    if (!local || !spec) return true;
+    const pools = sums[spec.harness]?.pools;
+    return !!pools && !pools.includes(row.poolName);
+  });
+  const keyRows = keys.kind === 'ready' ? keys.keys : [];
+  const counts = new Map<string, number>();
+  for (const h of harnesses) counts.set(h.runnerHarness, sums[h.harness]?.pools?.length ?? 0);
+  for (const row of remote) for (const h of row.harnesses) if (harnessOpen(h, extraOn)) counts.set(h, (counts.get(h) ?? 0) + 1);
+  const chips = [...counts].filter(([, n]) => n > 0).map(([id, n]) => ({ id, label: serviceName(id), n }));
+  if (keyRows.length > 0) chips.push({ id: KEYS, label: t('credKind.key'), n: keyRows.length });
+  const total = chips.reduce((n, c) => n + c.n, 0);
+  // 고른 것이 사라졌으면(마지막 키를 지움) 전체로 돌아간다.
+  const only = filter !== null && chips.some((c) => c.id === filter) ? filter : null;
+  const shows = (id: string) => only === null || only === id;
+
+  const settled = (!local || harnesses.every((h) => !!sums[h.harness]?.pools)) && keys.kind !== 'loading' && keys.kind !== 'error';
+  const empty = settled && total === 0 && !openCodeInfo;
+
+  const usages = harnesses.map((h) => sums[h.harness]?.usage).filter((u) => !!u);
+  const readAt = usages.flatMap((u) => (u.updatedAtMs === null ? [] : [u.updatedAtMs]));
+
+  const canKeys = keys.kind === 'ready' || keys.kind === 'old';
+  const items = [
+    ...(local ? [{ label: t('aiConn.add.login'), detail: t('aiConn.add.loginNote'), onSelect: () => open({ kind: 'login' }) }] : []),
+    ...(canKeys ? [{ label: t('aiConn.add.key'), detail: t('aiConn.add.keyNote'), onSelect: () => open({ kind: 'key' }) }] : []),
+    { label: t('aiConn.add.device'), detail: t('aiConn.add.deviceNote'), onSelect: () => open({ kind: 'device' }) },
   ];
+
+  return (
+    <SettingsPage section="claude-accounts" description={t('aiConn.subtitle')} layout="page" action={(
+      <div className="flex flex-wrap items-start justify-end gap-2">
+        {local && usages.length > 0 && total > keyRows.length + remote.length && (
+          <UsageRefreshControl
+            testId="ai-usage-refresh"
+            refreshing={usages.some((u) => u.refreshing)}
+            // 가장 오래된 것을 적는다 — 하나라도 낡았으면 그 시각이 정직하다.
+            updatedAtMs={readAt.length > 0 ? Math.min(...readAt) : null}
+            error={usages.find((u) => u.error)?.error ?? null}
+            onRefresh={() => { for (const u of usages) u.refresh(); }}
+          />
+        )}
+        <div className="relative">
+          <Menu placement="bottom" className="right-0" items={items} renderTrigger={(p) => (
+            <button {...p} type="button" data-testid="ai-add" className="rounded-row border border-fg bg-fg px-3 py-1.5 font-medium text-surface hover:opacity-90">+ {t('aiConn.add')}</button>
+          )} />
+        </div>
+      </div>
+    )}>
+      {panel?.kind === 'login' && (
+        <LoginChooser harnesses={harnesses} sums={sums} onClose={() => setPanel(null)}
+          onStart={(harness, pool, create) => { setRequest((cur) => ({ harness, pool, create, n: (cur?.n ?? 0) + 1 })); setFilter(null); setPanel(null); }} />
+      )}
+      {panel?.kind === 'key' && canKeys && (
+        <AddKeyPanel central={keys.kind === 'ready'} onClose={() => setPanel(null)} onAdded={(done) => { setPanel(null); setAdded(done); void reloadKeys(); }} />
+      )}
+      {panel?.kind === 'device' && <OtherDevicePanel key={panel.pool ?? ''} pool={panel.pool} onClose={() => setPanel(null)} />}
+      {added && <Added done={added} onOpenAgent={onOpenAgent} />}
+      <div ref={setSlot} />
+
+      {chips.length > 1 && (
+        <div role="group" aria-label={t('aiConn.filter')} className="mb-4 flex flex-wrap gap-2">
+          {[{ id: null, label: t('aiConn.all'), n: total }, ...chips].map((c) => (
+            <button key={c.id ?? 'all'} type="button" aria-pressed={only === c.id} data-testid={`ai-filter-${c.id ?? 'all'}`} onClick={() => setFilter(c.id)}
+              className={`rounded-full border px-3 py-1 text-meta ${only === c.id ? 'border-state-active bg-state-active-surface font-semibold text-state-active' : 'border-border text-fg-muted hover:bg-surface-hover'}`}>
+              {only === c.id && <span aria-hidden="true">✓ </span>}{c.label} {c.n}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {!local && <p className="mb-4 break-keep text-meta text-fg-muted" data-testid="ai-no-local">{t('aiConn.noLocal')}</p>}
+      {harnesses.map((h) => (
+        <HarnessAccountsSection key={h.harness} spec={h} page={{ loginSlot: slot, request, hidden: !shows(h.runnerHarness), devices, onSummary }} />
+      ))}
+      {remote.filter((r) => only === null || r.harnesses.includes(only)).map((row) => (
+        <RemotePool key={row.id} row={row} devices={devices} onLogin={() => open({ kind: 'device', pool: row.poolName ?? undefined })} />
+      ))}
+
+      {keys.kind === 'loading' && <Skeleton label={t('aiKeys.loading')} rows={1} />}
+      {keys.kind === 'error' && <LoadError testId="ai-keys-error" title={t('aiKeys.loadFailed')} note={t('aiConn.loadFailedNote')} onRetry={() => void reloadKeys()} />}
+      {keys.kind === 'old' && <p className="mb-4 break-keep text-meta text-fg-muted" data-testid="ai-keys-old">{t('aiKeys.oldServer')}</p>}
+      {keyRows.length > 0 && shows(KEYS) && <KeyLines keys={keyRows} onChanged={reloadKeys} />}
+      {openCodeInfo && only === null && <OpenCodeAccountsCard />}
+
+      {empty && (
+        <EmptyBox testId="ai-empty" title={t('aiConn.empty')} note={t('aiConn.emptyNote')}>
+          <div className="flex flex-wrap justify-center gap-2">
+            {items.slice(0, 2).map((i, n) => <Button key={i.label} variant={n === 0 ? 'solid' : 'secondary'} onClick={i.onSelect}>{i.label}</Button>)}
+          </div>
+        </EmptyBox>
+      )}
+      <p className="mt-2 break-keep px-0.5 text-meta text-fg-muted">{t('aiConn.applies')} {t('aiConn.perAgent')}</p>
+    </SettingsPage>
+  );
+}
+
+function Added({ done, onOpenAgent }: { done: KeyAdded; onOpenAgent?: (agentId: string) => void }) {
+  const t = useT();
+  const name = useActiveStore((s) => (done.agentId ? s.accounts[done.agentId]?.displayName || s.accounts[done.agentId]?.handle : undefined));
+  return (
+    <p role="status" data-testid="ai-key-added" className="mb-4 flex flex-wrap items-center gap-2">
+      <Mark kind="ok">{done.agents > 0 ? t('aiKeys.added.given', { name: done.title, count: done.agents }) : t('aiKeys.added.only', { name: done.title })}</Mark>
+      {done.suspended > 0 && <Mark kind="attention">{t('aiKeys.added.stopped', { count: done.suspended })}</Mark>}
+      {done.agentId && onOpenAgent && (
+        <button type="button" className="rounded-row text-meta text-link hover:underline" onClick={() => onOpenAgent(`${done.agentId}#run`)}>{t('aiKeys.added.open', { name: name ?? '' })}</button>
+      )}
+    </p>
+  );
+}
+
+const field = 'w-full min-h-9 min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body text-fg placeholder:text-fg-subtle';
+
+function PanelBox({ title, testId, onClose, onSubmit, actions, children }: {
+  title: string; testId: string; onClose(): void; onSubmit?(e: FormEvent): void; actions: ReactNode; children: ReactNode;
+}) {
+  const root = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    root.current?.scrollIntoView?.({ block: 'nearest' });
+    root.current?.querySelector<HTMLElement>('select, input')?.focus({ preventScroll: true });
+  }, []);
+  return (
+    <form ref={root} aria-label={title} data-testid={testId} onSubmit={(e) => { e.preventDefault(); onSubmit?.(e); }}
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); } }}
+      className="mb-6 divide-y divide-border break-keep rounded-card border border-border bg-surface-raised">
+      <h3 className="px-3.5 py-3 font-semibold text-fg">{title}</h3>
+      {children}
+      <div className="flex flex-wrap items-center justify-end gap-2 px-3.5 py-3">{actions}</div>
+    </form>
+  );
+}
+
+function Line({ label, htmlFor, note, children }: { label: string; htmlFor: string; note?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="grid gap-x-4 gap-y-1 px-3.5 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+      <label htmlFor={htmlFor} className="font-medium text-fg">{label}</label>
+      <div className="min-w-0">{children}{note && <p className="mt-1 text-meta text-fg-muted">{note}</p>}</div>
+    </div>
+  );
+}
+
+/** 어느 서비스의 어느 연결에 넣을지. 고른 뒤의 로그인은 그 묶음이 한다. */
+function LoginChooser({ harnesses, sums, onStart, onClose }: {
+  harnesses: readonly HarnessSpec[]; sums: Record<string, AccountsSummary>; onStart(harness: string, pool: string, create: boolean): void; onClose(): void;
+}) {
+  const t = useT();
+  const id = useId();
+  const [harness, setHarness] = useState(harnesses[0]!.harness);
+  const pools = sums[harness]?.pools ?? null;
+  const named = (pools ?? []).filter((p) => p !== '');
   const [picked, setPicked] = useState<string | null>(null);
-  // 고른 탭이 등록부에서 사라졌으면(옛 오퍼레이터로 돌아감) 첫 탭으로 간다.
-  const tab = picked && tabs.some((x) => x.id === picked) ? picked : tabs[0]!.id;
-  const spec = harnesses.find((h) => h.harness === tab);
-  const InfoCard = infoTabs.find((x) => x.id === tab)?.Card;
-  const onKey = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
-    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-    if (!step) return;
-    e.preventDefault();
-    const next = tabs[(i + step + tabs.length) % tabs.length]!;
-    setPicked(next.id);
-    document.getElementById(`provider-tab-${next.id}`)?.focus();
+  const [name, setName] = useState('');
+  const pool = picked !== null && named.includes(picked) ? picked : named[0] ?? '';
+  const isNew = picked === '' || named.length === 0;
+  const taken = named.includes(name);
+  const ok = pools !== null && (isNew ? CLAUDE_POOL_NAME_PATTERN.test(name) && !taken : pool !== '');
+  return (
+    <PanelBox title={t('aiConn.add.login')} testId="ai-login-chooser" onClose={onClose}
+      onSubmit={() => { if (ok) onStart(harness, isNew ? name : pool, isNew); }}
+      actions={<>
+        <Button onClick={onClose}>{t('claudeAccounts.cancel')}</Button>
+        <Button type="submit" variant="solid" disabled={!ok}>{t('aiConn.startLogin')}</Button>
+      </>}>
+      <Line label={t('aiKeys.service')} htmlFor={`${id}-s`}>
+        <select id={`${id}-s`} className={field} value={harness} onChange={(e) => { setHarness(e.target.value); setPicked(null); }}>
+          {harnesses.map((h) => <option key={h.harness} value={h.harness}>{serviceName(h.runnerHarness)}</option>)}
+        </select>
+      </Line>
+      <Line label={t('aiConn.intoPool')} htmlFor={`${id}-p`} note={t('aiConn.intoPoolNote')}>
+        <select id={`${id}-p`} className={field} value={isNew ? '' : pool} disabled={pools === null} onChange={(e) => setPicked(e.target.value)}>
+          {named.map((p) => <option key={p} value={p}>{p}</option>)}
+          <option value="">{t(pools === null ? 'aiConn.loadingPools' : 'aiConn.newPool')}</option>
+        </select>
+      </Line>
+      {isNew && pools !== null && (
+        <Line label={t('aiConn.newPoolName')} htmlFor={`${id}-n`}
+          note={taken ? <span className="text-danger">{t('aiConn.poolTaken')}</span> : t('claudeAccounts.nameHint')}>
+          <input id={`${id}-n`} className={field} value={name} placeholder="work" autoComplete="off" spellCheck={false} onChange={(e) => setName(e.target.value)} />
+        </Line>
+      )}
+    </PanelBox>
+  );
+}
+
+function OtherDevicePanel({ pool: given, onClose }: { pool?: string; onClose(): void }) {
+  const t = useT();
+  const id = useId();
+  const [pool, setPool] = useState(given ?? '');
+  // 계정 이름은 그 기기에서 폴더를 가리키는 표일 뿐이다 — 사람에게 묻지 않고 지어 준다.
+  const [account] = useState(() => newClaudeAccountId([]));
+  const ok = CLAUDE_POOL_NAME_PATTERN.test(pool);
+  const command = `harkroom-operator account login ${pool} ${account} --base-url ${shellQuote(getController().api?.baseUrl ?? '<server>')}`;
+  return (
+    <PanelBox title={t('aiConn.add.device')} testId="ai-other-device" onClose={onClose} actions={<>
+      <Button onClick={onClose}>{t('devices.close')}</Button>
+      {ok && <CopyButton key={command} text={command} label={t('aiConn.device.copy')} />}
+    </>}>
+      <Line label={t('aiConn.device.pool')} htmlFor={`${id}-p`} note={ok ? t('aiConn.device.poolNote') : t('claudeAccounts.nameHint')}>
+        <input id={`${id}-p`} className={field} value={pool} placeholder="work" autoComplete="off" spellCheck={false} onChange={(e) => setPool(e.target.value)} />
+      </Line>
+      <div className="px-3.5 py-3">
+        <p className="text-fg">{t('aiConn.device.how')}</p>
+        {ok && <code data-testid="ai-device-command" className="mt-2 block break-all rounded-row bg-surface-sunken px-2.5 py-2 font-mono text-meta text-fg">{command}</code>}
+        <p className="mt-2 text-meta text-fg-muted">{t('aiConn.device.claudeOnly')}</p>
+      </div>
+    </PanelBox>
+  );
+}
+
+function RemotePool({ row, devices, onLogin }: { row: ExecCredentialRow; devices: PoolDeviceIndex; onLogin(): void }) {
+  const t = useT();
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const name = row.poolName ?? row.name;
+  const on = devices.devicesOfRow(row);
+  // 가진 기기마다 쓸 계정이 없다 — 이 연결로는 아무도 일하지 못한다.
+  const needsLogin = !!on && on.length > 0 && on.every((d) => d.state === 'loggedOut');
+  const remove = async () => {
+    setBusy(true); setError(null);
+    try { await getController().api.deleteExecCredential(row.id); devices.reload(); }
+    catch (e) { setError(errorText(e, t, t('devices.lines.removeFailed'))); setBusy(false); }
   };
   return (
-    <SettingsPage section="claude-accounts" description={t('providerAccounts.page.subtitle')} layout="list">
-      <div role="tablist" aria-label={t('providerAccounts.tabs.aria')} className="mb-6 flex flex-wrap border-b border-border">
-        {tabs.map((x, i) => (
-          <button
-            key={x.id}
-            type="button"
-            role="tab"
-            id={`provider-tab-${x.id}`}
-            aria-selected={tab === x.id}
-            aria-controls="provider-tab-panel"
-            tabIndex={tab === x.id ? 0 : -1}
-            data-testid={`provider-tab-${x.id}`}
-            onClick={() => setPicked(x.id)}
-            onKeyDown={(e) => onKey(e, i)}
-            className={`border-b-2 px-3 py-2 ${tab === x.id ? 'border-fg font-semibold text-fg' : 'border-transparent text-fg-muted hover:text-fg'}`}
-          >
-            {x.label}
-          </button>
-        ))}
-      </div>
-      <div role="tabpanel" id="provider-tab-panel" aria-labelledby={`provider-tab-${tab}`} data-testid="provider-tab-panel">
-        {spec && <HarnessAccountsSection key={spec.harness} spec={spec} embedded onOpenAgent={onOpenAgent} />}
-        {InfoCard && <InfoCard />}
-      </div>
-    </SettingsPage>
+    <div className="mb-4 rounded-card border border-border bg-surface-raised">
+      <SettingRow testId={`ai-remote-${row.id}`}
+        label={<span className="flex flex-wrap items-center gap-1.5"><span>{name}</span><Tag>{t('aiConn.subscription', { service: row.harnesses.map(serviceName).join(', ') })}</Tag></span>}
+        note={<>{t('aiConn.remote')}{on && ` ${on.length > 0 ? t('aiConn.devices', { names: deviceNames(on, devices.thisDeviceId, t) }) : t('aiConn.remoteNone')}`}</>}
+        below={asking || error ? (
+          <div className="space-y-2">
+            {asking && (
+              <ConfirmBand label={t('devices.lines.confirmTitle', { name })} actions={<>
+                <Button disabled={busy} onClick={() => setAsking(false)}>{t('devices.keep')}</Button>
+                <Button variant="danger" disabled={busy} ariaBusy={busy} onClick={() => void remove()}>{t('devices.remove')}</Button>
+              </>}><b>{t('devices.lines.confirmTitle', { name })}</b> {t('devices.lines.confirmBody')}</ConfirmBand>
+            )}
+            {error && <RowNote>{error}</RowNote>}
+          </div>
+        ) : undefined}>
+        {needsLogin && <Mark kind="attention">{t('aiConn.needsLogin')}</Mark>}
+        {row.harnesses.includes(REMOTE_LOGIN_HARNESS) && <Button variant={needsLogin ? 'solid' : 'secondary'} ariaLabel={`${name} — ${t('aiConn.add.device')}`} onClick={onLogin}>{t('aiConn.add.device')}</Button>}
+        <Button variant="danger" ariaLabel={t('devices.lines.removeAction', { name })} onClick={() => { setError(null); setAsking(true); }}>{t('aiConn.removeLine')}</Button>
+      </SettingRow>
+    </div>
   );
 }
