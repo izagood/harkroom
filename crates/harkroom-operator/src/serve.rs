@@ -818,9 +818,23 @@ pub fn spawn_server_link(
         h
     };
     // 러너 링크·다중화기·서버 전달(s21b-2). 러너 요청은 이 커뮤니티의 오퍼레이터 토큰으로 서버에 넘긴다.
+    // 서버 요청이 가는 길 — 직접 길(iroh)이 있으면 그리로, 없으면 https. 등록하지 않은 기기는 https 뿐이다.
+    let to_server: std::sync::Arc<dyn crate::forward::Transport> = {
+        let https: std::sync::Arc<dyn crate::forward::Transport> =
+            std::sync::Arc::new(crate::forward::UreqTransport::default());
+        let direct = crate::direct_link::DirectLink::start(crate::direct_link::Settings {
+            base_url: base_url.clone(),
+            root: root.to_path_buf(),
+            token: token.clone(),
+            https: https.clone(),
+        });
+        std::sync::Arc::new(crate::direct_link::DirectTransport::new(
+            direct, https, &base_url,
+        ))
+    };
     let bridge = crate::bridge::build_bridge(
         std::sync::Arc::new(link.clone()),
-        std::sync::Arc::new(crate::forward::UreqTransport::default()),
+        to_server.clone(),
         base_url.clone(),
         token.clone(),
         crate::turn_keys::TurnKeyLedger::process(),
@@ -951,7 +965,7 @@ pub fn spawn_server_link(
     crate::pr_watch_poller::PrWatchPoller {
         pr: merge_handlers.pr_status.clone(),
         http: crate::pr_watch_poller::agent_http(
-            std::sync::Arc::new(crate::forward::UreqTransport::default()),
+            to_server.clone(),
             base_url.clone(),
             token.clone(),
         ),
@@ -1579,16 +1593,16 @@ pub fn spawn_server_link(
         lock_claims(&open_claims).on_open();
         // 소유자는 붙을 때마다 새로 읽는다(TS selfOwner) — 그 사이 온 personal assign 은 답을 기다린다.
         owner.begin();
-        let (owner, u, t) = (
+        let (owner, u, t, tr) = (
             std::sync::Arc::clone(&owner),
             self_url.clone(),
             self_token.get(),
+            to_server.clone(),
         );
         let _ = std::thread::Builder::new()
             .name("operators-self".into())
             .spawn(move || {
-                let tr = crate::forward::UreqTransport::default();
-                owner.set(crate::community::read_self(&tr, &u, &t));
+                owner.set(crate::community::read_self(tr.as_ref(), &u, &t));
             });
         // 재접속 사이에 놓친 세션 목록을 다시 낸다(TS community.ts onOpen).
         mux.resync();

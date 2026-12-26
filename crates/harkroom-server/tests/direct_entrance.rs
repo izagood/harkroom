@@ -17,7 +17,8 @@ use harkroom_server::core::events::{Hub, spawn_outbox_listener};
 use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::OperatorHub;
 use harkroom_server::direct::{
-    self, ALPN, CLOSE_NO_DIRECT, CLOSE_RELAYED, CLOSE_REVOKED, Config, Entrance, Timing,
+    self, ALPN, CLOSE_NO_DIRECT, CLOSE_RELAYED, CLOSE_REVOKED, CLOSE_SILENT, Config, Entrance,
+    Timing,
 };
 use http_body_util::BodyExt;
 use iroh::endpoint::{Connection, ConnectionError, presets};
@@ -466,19 +467,33 @@ async fn role_drop_event_cuts_without_the_periodic_recheck() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn server_cuts_when_only_the_relay_is_left() {
+    // 경로의 유휴 한계만 줄인다(기본 15초) — 침묵을 재는 것보다 먼저 길이 버려진다.
+    let timing = Timing {
+        path: (Duration::from_secs(4), Duration::from_secs(1)),
+        ..every(NEVER)
+    };
+    cut_after_the_wire_dies("de-relay", 45, timing, CLOSE_RELAYED, "left_direct_path").await;
+}
+
+/// 길이 버려지기 전에 침묵을 보고 닫는다 — 보내던 답이 중계로 다시 나갈 틈이 없다.
+#[tokio::test(flavor = "multi_thread")]
+async fn server_cuts_a_silent_direct_path_before_it_is_abandoned() {
+    let timing = Timing {
+        cut_after: Duration::from_secs(5),
+        ..every(NEVER)
+    };
+    cut_after_the_wire_dies("de-silent", 90, timing, CLOSE_SILENT, "silent").await;
+}
+
+async fn cut_after_the_wire_dies(name: &str, seed_key: u8, timing: Timing, code: u32, why: &str) {
     let Some(db) = env().await else {
         return;
     };
-    let (_, op) = seed(&db.pool, "de-relay").await;
-    let key = SecretKey::from_bytes(&[45; 32]);
+    let (_, op) = seed(&db.pool, name).await;
+    let key = SecretKey::from_bytes(&[seed_key; 32]);
     allow(&db.pool, &op, &key).await;
     let (_relay, url) = relay().await;
-    // 경로의 유휴 한계만 줄인다(기본 15초) — 다리가 끊긴 것을 서버가 알아채는 시간이다.
-    let timing = Timing {
-        path: Some((Duration::from_secs(4), Duration::from_secs(1))),
-        ..every(NEVER)
-    };
-    let s = server_with(&db, 5, "one", &url, timing).await;
+    let s = server_with(&db, seed_key, "one", &url, timing).await;
     online(&s).await;
     let port = s
         .entrance
@@ -500,7 +515,7 @@ async fn server_cuts_when_only_the_relay_is_left() {
     let c = dial(&ep, via(&s, &url).with_ip_addr(at)).await;
     until_direct(&c).await;
     assert_eq!(direct::direct_addr(&c), Some(at), "다리를 거치지 않았다");
-    assert_eq!(which(&c, "de-relay").await, "one");
+    assert_eq!(which(&c, name).await, "one");
 
     let cut = std::time::Instant::now();
     bridge.abort();
@@ -509,7 +524,7 @@ async fn server_cuts_when_only_the_relay_is_left() {
         .expect("중계만 남았는데 끊기지 않았다");
     eprintln!("cut after {:?}", cut.elapsed());
     match e {
-        ConnectionError::ApplicationClosed(a) => assert_eq!(a.error_code, CLOSE_RELAYED.into()),
+        ConnectionError::ApplicationClosed(a) => assert_eq!(a.error_code, code.into()),
         e => panic!("다른 까닭으로 끊겼다: {e:?}"),
     }
     let mut left = vec![];
@@ -521,7 +536,7 @@ async fn server_cuts_when_only_the_relay_is_left() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     eprintln!("{}", left[0].2);
-    assert_eq!(left[0].2["reason"], "left_direct_path");
+    assert_eq!(left[0].2["reason"], why);
     assert!(left[0].2["relayBytes"].as_u64().unwrap() > 0);
 }
 
@@ -650,7 +665,7 @@ async fn a_new_server_with_the_same_key_takes_new_connections_only() {
     let timing = Timing {
         idle,
         keep_alive: Duration::from_secs(1),
-        path: Some((idle, Duration::from_secs(1))),
+        path: (idle, Duration::from_secs(1)),
         ..every(NEVER)
     };
     let old = server_with(&db, 7, "old", &url, timing.clone()).await;
