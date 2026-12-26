@@ -97,10 +97,11 @@ pub static DEFAULT_READY_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 /// Rust `regex` 는 앞보기(`(?!…)`)가 없어 `[❯›](?! )[^\n]*✔` 를 `[❯›](?:[^\x{a0}\n][^\n]*)?✔` 로 바꿨다 —
 /// 커서 바로 뒤가 NBSP 가 아니고 같은 줄에 `✔` 가 있다는 같은 뜻이고, 맞는 시작 위치도 같다(커서 자리).
 /// `\d` 는 JS 처럼 ASCII 만 보도록 `[0-9]` 로 썼다.
+/// `enter to confirm` 은 대소문자를 가리지 않는다 — claude 2.1.358 의 폴더 신뢰 물음은 소문자이고 선택지에 번호도 없다.
 pub static DEFAULT_GATE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?m)Do you want to (?:proceed|continue)\?|requires confirmation|Press enter to continue|Skip until next version",
-        r"|Enter\s*to\s*(?:confirm|continue)|Connect a provider|MCP\s*server\s*to\s*run\s*tool",
+        r"|(?i:Enter\s*to\s*(?:confirm|continue))|Connect a provider|MCP\s*server\s*to\s*run\s*tool",
         r"|[❯›](?:[^\x{a0}\n][^\n]*)?✔|^\s*[❯›]\s*[0-9]+\.\s",
     ))
     .expect("gate pattern")
@@ -505,6 +506,24 @@ mod tests {
         // 화면을 넘긴 뒤 입력창이 다시 그려지면 관문이 아니다.
         assert!(!looks_like_gate(
             &format!("{raw}\x1b[2J\x1b[40;1HAsk Codex to do anything"),
+            None,
+            None
+        ));
+    }
+
+    /// claude 2.1.358 — 안내가 소문자이고 선택지에 번호가 없다. 못 알아보면 「시작이 늦다」로만 남아 아무도 답하지 않는다.
+    #[test]
+    fn claude_2_1_358_trust_screen_is_a_folder_trust_gate() {
+        let lines = " Accessing workspace:\r\n Quick safety check: Is this a project you created or one you trust?\r\n \u{276f} No, exit\r\n   Yes, I trust this folder\r\n enter to confirm \u{b7} esc to cancel";
+        let moved = "\x1b[2G\u{276f}\x1b[4GNo,\x1b[8Gexit\r\n\x1b[4GYes,\x1b[9GI trust this folder\r\n\x1b[2Genter\x1b[8Gto\x1b[11Gconfirm";
+        for raw in [lines, moved] {
+            assert!(looks_like_gate(raw, None, None), "{raw}");
+            assert!(looks_like_folder_trust(raw), "{raw}");
+            assert!(!looks_ready_for_prompt(raw, None), "{raw}");
+        }
+        // 넘긴 뒤 입력창이 그려지면 관문이 아니다.
+        assert!(!looks_like_gate(
+            &format!("{lines}\n\u{276f}\u{a0}"),
             None,
             None
         ));

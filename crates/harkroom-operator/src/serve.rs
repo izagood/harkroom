@@ -1218,16 +1218,18 @@ pub fn spawn_server_link(
     let pools_sent: std::sync::Arc<std::sync::Mutex<Option<crate::hello::PoolReport>>> =
         std::sync::Arc::default();
     {
-        let (sent, pools_link, home) = (
+        let (sent, pools_link, home, pools_frames) = (
             std::sync::Arc::clone(&pools_sent),
             link.clone(),
             pools_home.clone(),
+            std::sync::Arc::clone(&frames),
         );
         let _ = std::thread::Builder::new()
             .name("account-pools".into())
             .spawn(move || {
                 loop {
-                    std::thread::sleep(Duration::from_secs(30));
+                    // 파일만 읽는다. 서버가 10초 안의 다시 올림을 버리므로 그보다 길게 잡는다.
+                    std::thread::sleep(Duration::from_secs(15));
                     if !pools_link.connected() {
                         continue;
                     }
@@ -1243,6 +1245,8 @@ pub fn spawn_server_link(
                     // 값(풀 이름)은 로그에 적지 않는다.
                     if let Some(f) = f {
                         let _ = pools_link.send(&f);
+                        // 풀이 생겼거나 없어졌으면 받을 수 있는 에이전트도 바뀐다 — 다시 붙기를 기다리지 않는다.
+                        pools_frames.recheck();
                     }
                 }
             });

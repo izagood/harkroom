@@ -225,6 +225,10 @@ pub trait AssignmentDeps: Send + Sync {
     /// 배정이 풀렸다 — 자동으로 받아 둔 칸이면 지운다(사람이 넣은 칸은 그대로).
     fn auto_release(&self, _agent_id: &str) {}
     /// 지금 자동으로 받아 둔 에이전트들(로컬 칸 기준).
+    /// 지금 이 기기의 로컬 설정에서 그 에이전트 칸 — 서버가 다시 보내지 않아도 받을지 다시 잴 때 읽는다.
+    fn local_entry(&self, _agent_id: &str) -> Option<LocalAgent> {
+        None
+    }
     fn auto_agents(&self) -> Vec<String> {
         Vec::new()
     }
@@ -360,6 +364,11 @@ impl AssignmentReconciler {
         self.deps.auto_release(agent_id);
     }
 
+    /// [`AssignmentDeps::local_entry`].
+    pub fn local_entry(&self, agent_id: &str) -> Option<LocalAgent> {
+        self.deps.local_entry(agent_id)
+    }
+
     /// [`AssignmentDeps::auto_agents`].
     pub fn auto_agents(&self) -> Vec<String> {
         self.deps.auto_agents()
@@ -442,8 +451,6 @@ impl AssignmentReconciler {
             );
             // 띄우는 길에 들어섰다 — 반납 표지를 지운다(실패하면 풀 길이 다시 적는다).
             st.parked.remove(&agent_id);
-            st.woke.remove(&agent_id);
-            st.restarting.remove(&agent_id);
             (
                 take_and_cancel(&mut st.respawns, &agent_id),
                 // 회수 중이던 에이전트가 다시 배정됐다 — 예약된 SIGKILL 을 놓는다.
@@ -569,6 +576,9 @@ impl AssignmentReconciler {
             let now = self.deps.now_ms();
             let mut st = self.st();
             st.last_spawn_at.insert(agent_id.clone(), now);
+            // 새로 띄웠을 때만 지운다 — 정의만 다시 온 것(풀 줄이 바뀜)이면 떠 있는 러너가 놓친 깨움·재시작 표지가 남아야 한다.
+            st.woke.remove(&agent_id);
+            st.restarting.remove(&agent_id);
             if let Some(prev) = st.current_runner.get(&agent_id).cloned()
                 && prev != runner_id
             {
