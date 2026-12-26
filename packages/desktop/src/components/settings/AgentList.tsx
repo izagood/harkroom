@@ -18,13 +18,13 @@ import { Button } from './primitives';
 /** 접어 둔 묶음이 처음에 보이는 줄 수. 고칠 것은 접지 않는다. */
 export const LIST_PREVIEW = 8;
 
-const BUCKET_LABEL: Record<AgentBucket, MessageKey> = {
+export const BUCKET_LABEL: Record<AgentBucket, MessageKey> = {
   fix: 'agents.fix.heading',
   working: 'agents.state.working',
   ready: 'agents.state.ready',
   resting: 'agents.state.resting',
 };
-const FIX_SHORT: Record<string, MessageKey> = {
+export const FIX_SHORT: Record<string, MessageKey> = {
   no_device: 'agents.list.fix.noDevice',
   device_offline: 'agents.list.fix.deviceOffline',
   refused: 'agents.list.fix.refused',

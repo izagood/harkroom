@@ -3,12 +3,13 @@
  *
  * 색만으로 상태를 가르지 않는다 — 점·기호·글자를 함께 둔다. 값의 뜻은 `lib/agentStates.ts` 에 있다.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLocale, useT } from '../../i18n/useT';
 import type { MessageKey, Translate } from '../../i18n';
 import { agoLabel } from '../../lib/time';
 import { isRouteMissing } from '../../lib/threadTurns';
 import { useActiveStore } from '../../state/communities';
+import { getController } from '../../state/controller';
 import {
   bucketOf, disableStopsWork, isBlocking, minutesSince, orderedFixes, type AgentActivityView, type AgentFix, type AgentState, type AgentStateView, type AgentThreadRef,
 } from '../../lib/agentStates';
@@ -183,23 +184,26 @@ export function AgentRecentThreads({ threads, now, onOpen }: {
 }
 
 /**
- * 되풀이해 읽는 상태 값. 읽는 길이 없는 서버(404)면 `off` 로 물러나 다시 묻지 않는다.
+ * 되풀이해 읽는 상태 값. 읽는 길이 없는 서버(404)면 `off` 로 물러나 다시 묻지 않는다. `failed` 는 마지막에 물은 것을 못 읽었다는 뜻이다.
  * `ask` 는 고정된 함수여야 한다 — 바뀌면 처음부터 다시 읽고 앞 답은 버린다. `null` 이면 묻지 않는다.
  */
-export function usePolled<T>(ask: (() => Promise<T>) | null, everyMs = AGENT_STATE_POLL_MS): { value: T | null; off: boolean; reload: () => void } {
+export function usePolled<T>(ask: (() => Promise<T>) | null, everyMs = AGENT_STATE_POLL_MS): { value: T | null; off: boolean; failed: boolean; reload: () => void } {
   const [value, setValue] = useState<T | null>(null);
   const [off, setOff] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [round, setRound] = useState(0);
-  useEffect(() => { setValue(null); setOff(false); }, [ask]);
+  useEffect(() => { setValue(null); setOff(false); setFailed(false); }, [ask]);
   useEffect(() => {
     if (!ask) return;
     let alive = true;
     let timer: ReturnType<typeof setInterval> | undefined;
     const read = () => {
       (async () => ask())().then(
-        (v) => { if (alive) setValue(v); },
+        (v) => { if (alive) { setValue(v); setFailed(false); } },
         (err: unknown) => {
-          if (!alive || !isRouteMissing(err)) return; // 한 번 못 읽은 것은 앞 답을 지우지 않는다.
+          if (!alive) return;
+          setFailed(true);
+          if (!isRouteMissing(err)) return; // 한 번 못 읽은 것은 앞 답을 지우지 않는다.
           setOff(true);
           clearInterval(timer);
         },
@@ -209,5 +213,27 @@ export function usePolled<T>(ask: (() => Promise<T>) | null, everyMs = AGENT_STA
     read();
     return () => { alive = false; clearInterval(timer); };
   }, [ask, everyMs, round]);
-  return { value, off, reload: () => setRound((n) => n + 1) };
+  return { value, off, failed, reload: () => setRound((n) => n + 1) };
+}
+
+/**
+ * 목록이 쓰는 상태 요약(에이전트 id → 상태). 내가 설정을 볼 수 있는 에이전트 것만 온다.
+ * AI 연결까지 보는 조회는 에이전트마다 한 번씩 읽는다. 목록을 열 때만 청하고, 그 답은 다시 열 때까지 이어 쓴다.
+ */
+export function useAgentStates(enabled: boolean): { value: Map<string, AgentStateView> | null; failed: boolean } {
+  const ask = useMemo(() => {
+    if (!enabled) return null;
+    let noConnection: Map<string, AgentFix> | null = null;
+    return async () => {
+      const first = noConnection === null;
+      const { agents: rows } = await getController().listAgentStates(first);
+      const isConn = (f: AgentFix) => f.code === 'no_connection';
+      if (first) noConnection = new Map(rows.flatMap((r) => r.attention.filter(isConn).map((f) => [r.agentId, f] as const)));
+      return new Map(rows.map((r) => {
+        const kept = noConnection?.get(r.agentId);
+        return [r.agentId, kept && !r.attention.some(isConn) ? { ...r, attention: [...r.attention, kept] } : r] as const;
+      }));
+    };
+  }, [enabled]);
+  return usePolled(ask);
 }
