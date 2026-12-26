@@ -46,6 +46,8 @@ pub const EXEC_CREDENTIAL_LOOKUP_PRIVILEGES: &[(&str, &str)] = &[
     ("exec_key_link", "SELECT"),
     ("secret.id", "SELECT"),
     ("secret.owner_account_id", "SELECT"),
+    // 넣는 줄이 「키 넣기」로 만든 것인지 본다 — 그러면 부여도 같이 세운다.
+    ("secret.exec_entered", "SELECT"),
     ("agent_config.account_id", "SELECT"),
     ("agent_config.owner_account_id", "SELECT"),
     ("operator.id", "SELECT"),
@@ -1002,6 +1004,8 @@ fn allow_ids(agent_id: &str, credential_id: &str) -> Result<(), ComboError> {
 /// 주인이 아니면 `Forbidden` — 그때는 표지도 서지 않는다. 에이전트도 풀도 내 것인데 풀이 그 에이전트의 기기에 없을 때만
 /// `PoolNotOnDevice` 다. 거절의 까닭은 서버 로그에 남는다([`allow_add_refused`]).
 ///
+/// 「키 넣기」로 만든 줄이 목록에 새로 들면 그 비밀의 부여도 같은 tx 에서 세운다([`allow_add_in_harness`]).
+///
 /// 넣은 뒤에는 언제나 기본 줄이 하나 있다: 한 번도 설정하지 않은 에이전트의 첫 넣기는 로컬 줄을 맨 앞에 같이 넣고
 /// ([`ALLOW_SEED_LOCAL_SQL`]), 기본이 없으면 맨 앞 줄이 기본이 된다([`ALLOW_PROMOTE_SQL`]). 네 문장은 한 tx 다.
 pub async fn allow_add(
@@ -1029,14 +1033,14 @@ pub async fn allow_add_wide(
 }
 
 /// H1 — [`allow_add`] 와 같고, 그 줄의 하네스가 에이전트 하네스 집합에 **새로** 들어갔으면 그 이름을 돌려준다(D3).
-/// 그때 migration 247 트리거가 같은 tx 에서 집합에 넣고 비밀 부여를 정지했다 — 부른 쪽은 감사를 남긴다.
+/// 그때 migration 247 트리거가 같은 tx 에서 집합에 넣고 비밀 부여를 정지했다 — 부른 쪽은 감사를 남긴다. 키 부여를 세웠는지도 돌려준다.
 pub async fn allow_add_harness(
     pool: &PgPool,
     account: &Account,
     auth: &Auth,
     agent_id: &str,
     credential_id: &str,
-) -> Result<Option<String>, ComboError> {
+) -> Result<Added, ComboError> {
     allow_add_wide_harness(pool, account, auth, agent_id, credential_id, wide_devices()).await
 }
 
@@ -1047,16 +1051,42 @@ async fn allow_add_wide_harness(
     agent_id: &str,
     credential_id: &str,
     wide: bool,
-) -> Result<Option<String>, ComboError> {
+) -> Result<Added, ComboError> {
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
-    let Some(added) = allow_add_in_harness(&mut tx, actor, agent_id, credential_id, wide).await?
-    else {
-        return Err(allow_add_refused(&mut tx, actor, agent_id, credential_id, wide).await);
-    };
-    tx.commit().await?;
-    Ok(added)
+    let grant = super::exec_key_central::key_grant(account, auth);
+    match allow_add_in_harness(&mut tx, actor, agent_id, credential_id, wide, grant).await? {
+        Ok(added) => {
+            tx.commit().await?;
+            Ok(added)
+        }
+        Err(AddRefused::Line) => {
+            Err(allow_add_refused(&mut tx, actor, agent_id, credential_id, wide).await)
+        }
+        Err(AddRefused::KeyDenied) => Err(ComboError::Forbidden),
+        Err(AddRefused::KeyGateOff) => Err(ComboError::DeviceGateOff),
+    }
+}
+
+/// 넣은 결과.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Added {
+    /// 새로 집합에 든 하네스.
+    pub new_harness: Option<String>,
+    /// 「키 넣기」 줄이 새로 들어 그 비밀의 부여도 세웠다.
+    pub key_granted: bool,
+}
+
+/// 넣기가 거절된 갈래 — 부른 쪽은 **tx 를 버려야 한다**(줄·심은 로컬 줄이 남지 않게).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddRefused {
+    /// 넣기 문장의 조건(에이전트 주인·줄 있음·풀 줄 조건).
+    Line,
+    /// 「키 넣기」 줄인데 비밀 주인이 아니거나 로그인 세션이 아니다.
+    KeyDenied,
+    /// 「키 넣기」 줄인데 부여를 세울 수 없는 서버 상태다.
+    KeyGateOff,
 }
 
 /// H1 — 넣으려는 줄의 하네스가 집합에 없으면 그 이름(migration 247 `agent_exec_line_new_harness`). 세이브포인트 안에서 묻는다 —
@@ -1088,7 +1118,7 @@ pub(crate) async fn line_new_harness(
 }
 
 /// 넣기의 문장들을 **부른 쪽 tx 안에서** 돈다 — 목록 잠금 → 줄 잠금 → 로컬 심기 → 넣기 → 기본 세우기 → 표지.
-/// `false` 면 넣기가 거절된 것이다(에이전트 주인이 아님·줄 없음·풀 줄 조건) — 부른 쪽은 **tx 를 버려야 한다**(심은 로컬 줄이 남지 않게).
+/// `false` 면 넣기가 거절된 것이다([`AddRefused`]) — 부른 쪽은 **tx 를 버려야 한다**. 키 부여는 세우지 않는다(「키 넣기」 줄은 거절).
 /// `actor` 가 사람이 직접 선 요청인지는 부른 쪽이 본다.
 pub async fn allow_add_in(
     tx: &mut sqlx::PgConnection,
@@ -1097,21 +1127,26 @@ pub async fn allow_add_in(
     credential_id: &str,
     wide: bool,
 ) -> Result<bool, sqlx::Error> {
+    let grant = super::exec_key_central::KeyGrant::Denied;
     Ok(
-        allow_add_in_harness(tx, actor, agent_id, credential_id, wide)
+        allow_add_in_harness(tx, actor, agent_id, credential_id, wide, grant)
             .await?
-            .is_some(),
+            .is_ok(),
     )
 }
 
-/// [`allow_add_in`] — 넣었으면 `Some(새로 집합에 든 하네스)`, 거절이면 `None`.
+/// [`allow_add_in`] 과 같고, 「키 넣기」로 만든 줄이 **새로** 들면 그 비밀의 부여를 같은 tx 에서 세운다. 부여를 세울 수 없으면
+/// (`grant`, 비밀 주인이 아님) 줄도 거절한다 — 부여 없는 줄은 목록에만 있고 쓰이지 못한다. 이미 목록에 있던 줄은 부여를 건드리지
+/// 않는다(거두었거나 멈춘 부여를 되살리지 않는다).
 pub async fn allow_add_in_harness(
     tx: &mut sqlx::PgConnection,
     actor: &str,
     agent_id: &str,
     credential_id: &str,
     wide: bool,
-) -> Result<Option<Option<String>>, sqlx::Error> {
+    grant: super::exec_key_central::KeyGrant,
+) -> Result<Result<Added, AddRefused>, sqlx::Error> {
+    use super::exec_key_central::{ENTERED_LINE_SQL, KeyGrant, grant_in};
     sqlx::query(ALLOW_LOCK_SQL)
         .bind(agent_id)
         .execute(&mut *tx)
@@ -1120,6 +1155,14 @@ pub async fn allow_add_in_harness(
         .bind(credential_id)
         .execute(&mut *tx)
         .await?;
+    // 새로 들 「키 넣기」 줄만 — (비밀 id, 내 비밀인가).
+    let key: Option<(String, bool)> = sqlx::query_as::<_, (String, bool, bool)>(ENTERED_LINE_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(credential_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .and_then(|(secret, mine, listed)| (!listed).then_some((secret, mine)));
     sqlx::query(ALLOW_SEED_LOCAL_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -1133,7 +1176,15 @@ pub async fn allow_add_in_harness(
         .fetch_optional(&mut *tx)
         .await?;
     if hit.is_none() {
-        return Ok(None);
+        return Ok(Err(AddRefused::Line));
+    }
+    if let Some((secret_id, mine)) = &key {
+        match grant {
+            _ if !mine => return Ok(Err(AddRefused::KeyDenied)),
+            KeyGrant::Denied => return Ok(Err(AddRefused::KeyDenied)),
+            KeyGrant::GateOff => return Ok(Err(AddRefused::KeyGateOff)),
+            KeyGrant::Allowed => grant_in(&mut *tx, actor, agent_id, secret_id).await?,
+        }
     }
     sqlx::query(ALLOW_PROMOTE_SQL)
         .bind(actor)
@@ -1145,7 +1196,10 @@ pub async fn allow_add_in_harness(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    Ok(Some(new_harness))
+    Ok(Ok(Added {
+        new_harness,
+        key_granted: key.is_some(),
+    }))
 }
 
 /// 허용 목록에서 빼기. 없던 줄이거나 소유자가 아니면 `Forbidden`. 표지는 건드리지 않는다 — 다 빼면 막힌 상태가 된다.
@@ -1162,7 +1216,7 @@ pub async fn allow_remove(
         .map(|_| ())
 }
 
-/// [`allow_remove`] 와 같고, 그 줄의 키(비밀)까지 지웠으면 `true` 를 돌려준다. 목록 잠금 → 줄 잠금 → 빼기 → 지우기가 한 tx 다.
+/// [`allow_remove`] 와 같고, 그 줄의 키(비밀)까지 지웠으면 `true` 를 돌려준다.
 pub async fn allow_remove_drop(
     pool: &PgPool,
     account: &Account,
@@ -1170,6 +1224,28 @@ pub async fn allow_remove_drop(
     agent_id: &str,
     credential_id: &str,
 ) -> Result<bool, ComboError> {
+    allow_remove_full(pool, account, auth, agent_id, credential_id)
+        .await
+        .map(|r| r.key_deleted)
+}
+
+/// 뺀 결과.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Removed {
+    /// 어느 목록에도 안 남아 키(비밀)까지 지웠다.
+    pub key_deleted: bool,
+    /// 그 에이전트가 받은 그 키의 부여를 거두었다.
+    pub grant_revoked: bool,
+}
+
+/// 허용 목록에서 빼기의 본체 — 목록 잠금 → 줄 잠금 → 빼기 → 그 에이전트의 부여 거두기 → 지우기가 한 tx 다.
+pub async fn allow_remove_full(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    credential_id: &str,
+) -> Result<Removed, ComboError> {
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
@@ -1195,10 +1271,14 @@ pub async fn allow_remove_drop(
     if n == 0 {
         return Err(ComboError::Forbidden);
     }
-    super::exec_key_central::revoke_kept(&mut tx, actor, agent_id, credential_id).await?;
-    let dropped = super::exec_key_remove::drop_if_orphan(&mut tx, actor, credential_id).await?;
+    let grant_revoked =
+        super::exec_key_central::revoke_unlisted(&mut tx, actor, agent_id, credential_id).await?;
+    let key_deleted = super::exec_key_remove::drop_if_orphan(&mut tx, actor, credential_id).await?;
     tx.commit().await?;
-    Ok(dropped)
+    Ok(Removed {
+        key_deleted,
+        grant_revoked,
+    })
 }
 
 /// 기본 자격 정하기 — 허용 목록에 있는 줄만. 두 문장은 한 트랜잭션이다(에이전트당 기본은 많아야 하나).

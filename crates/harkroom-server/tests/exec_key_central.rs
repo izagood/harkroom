@@ -3,12 +3,15 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::auth::{Account, Auth, Via};
 use harkroom_server::core::cred_tier;
+use harkroom_server::core::device_allow as da;
 use harkroom_server::core::exec_combo::ComboError;
 use harkroom_server::core::exec_credential as xc;
 use harkroom_server::core::exec_key_central as kc;
 use harkroom_server::core::exec_key_enter as ke;
 use harkroom_server::core::exec_key_remove as rm;
 use harkroom_server::core::exec_key_replace as rp;
+use harkroom_server::core::exec_line_status as ls;
+use harkroom_server::core::secret_device as sd;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -505,4 +508,279 @@ async fn secrets_name_their_connections_and_pools_tell_all_accounts() {
         .unwrap();
     assert_eq!(row["presence"][0]["usable"], 2);
     assert_eq!(row["presence"][0]["accounts"], 5);
+}
+
+/// 에이전트 목록의 「키 넣기」로 넣는다(남기지 않는 키). (줄 id, 비밀 id).
+async fn enter_on(pool: &PgPool, who: &Account, bot: &str) -> (String, String) {
+    let secret = one(pool, ke::NEW_ID_SQL, &[]).await;
+    let s = ke::Sealed {
+        secret_id: &secret,
+        sealed: "m",
+        size_bytes: 1,
+    };
+    let body = json!({"provider": "anthropic", "value": "sk-x"});
+    let e = ke::enter(pool, who, &session(), bot, &body, s)
+        .await
+        .unwrap();
+    (e.credential_id, secret)
+}
+
+async fn device(pool: &PgPool, owner: &str, name: &str) -> String {
+    one(
+        pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, $2 || '-hash') returning id::text",
+        &[owner, name],
+    )
+    .await
+}
+
+async fn assign(pool: &PgPool, bot: &str, op: &str, by: &str) {
+    run(
+        pool,
+        "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[bot, op, by],
+    )
+    .await;
+}
+
+/// 그 줄이 그 에이전트의 첫 기기에서 쓸 수 있나 — `ok` 또는 까닭 코드(화면이 읽는 답 그대로).
+async fn judged(pool: &PgPool, bot: &str, owner: &str, line: &str) -> String {
+    let m = ls::material(pool, bot, owner, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let v = ls::answer(&m, true);
+    let l = v["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["id"] == line);
+    let d = &l.unwrap()["devices"][0];
+    if d["usable"] == true {
+        "ok".into()
+    } else {
+        d["why"].as_str().unwrap().to_owned()
+    }
+}
+
+/// 정지된 것까지 센 부여 수.
+const GRANTS: &str =
+    "select count(*) from secret_grant where secret_id = $1::uuid and agent_id = $2::uuid";
+const LISTED_ON: &str = "select count(*) from agent_exec_credential where credential_id = $1::uuid and agent_id = $2::uuid";
+
+#[tokio::test]
+async fn adding_a_stored_key_to_another_agent_grants_it_and_removing_takes_it_back() {
+    let Some(pool) = db().await else { return };
+    rm::enable();
+    kc::enable();
+    sd::enable(sd::Mode::On);
+    let owner = human(&pool, "kc-owner").await;
+    let (me, s) = (person(&owner, "member"), session());
+    let first = agent(&pool, "kc-first", &owner, "claude-code").await;
+    let second = agent(&pool, "kc-second", &owner, "claude-code").await;
+    let op = device(&pool, &owner, "kc-op").await;
+    for bot in [&first, &second] {
+        assign(&pool, bot, &op, &owner).await;
+    }
+    let (id, secret) = enter_on(&pool, &me, &first).await;
+    assert_eq!(judged(&pool, &first, &owner, &id).await, "ok");
+
+    // 고치기 전의 모양 — 줄만 있고 부여가 없다. 목록에 있는 줄을 다시 넣어도 부여는 서지 않고, 뺐다가 넣으면 풀린다.
+    run(
+        &pool,
+        "insert into agent_exec_credential(agent_id, credential_id, position, added_by) values ($1::uuid, $2::uuid, 5, $3::uuid)",
+        &[&second, &id, &owner],
+    )
+    .await;
+    assert_eq!(judged(&pool, &second, &owner, &id).await, "not_granted");
+    let again = xc::allow_add_harness(&pool, &me, &s, &second, &id).await;
+    assert!(!again.unwrap().key_granted);
+    assert_eq!(count(&pool, GRANTS, &[&secret, &second]).await, 0);
+    let gone = xc::allow_remove_full(&pool, &me, &s, &second, &id).await;
+    let gone = gone.unwrap();
+    assert!(!gone.key_deleted && !gone.grant_revoked);
+
+    // 넣기 → 부여 하나·쓸 수 있음, 한 번 더 넣어도 하나, 빼기 → 0, 다시 넣기 → 하나.
+    for _ in 0..2 {
+        let added = xc::allow_add_harness(&pool, &me, &s, &second, &id).await;
+        assert!(added.unwrap().key_granted);
+        assert_eq!(count(&pool, GRANTS, &[&secret, &second]).await, 1);
+        assert_eq!(judged(&pool, &second, &owner, &id).await, "ok");
+        let twice = xc::allow_add_harness(&pool, &me, &s, &second, &id).await;
+        assert!(!twice.unwrap().key_granted);
+        assert_eq!(count(&pool, GRANTS, &[&secret, &second]).await, 1);
+
+        run(
+            &pool,
+            "insert into agent_use_grant(agent_id, subject_kind, subject_id, stage, secret_ids) \
+             select x, 'person', $3::uuid, 2, array[$4::uuid] from unnest(array[$1::uuid, $2::uuid]) x \
+              where not exists (select 1 from agent_use_grant g where g.agent_id = x and $4::uuid = any(g.secret_ids))",
+            &[&first, &second, &owner, &secret],
+        )
+        .await;
+        let gone = xc::allow_remove_full(&pool, &me, &s, &second, &id).await;
+        let gone = gone.unwrap();
+        assert!(!gone.key_deleted && gone.grant_revoked);
+        assert_eq!(count(&pool, GRANTS, &[&secret, &second]).await, 0);
+        assert_eq!(count(&pool, ALLOWED, &[&secret, &second]).await, 0);
+        run(
+            &pool,
+            "delete from agent_use_grant where agent_id = $1::uuid",
+            &[&second],
+        )
+        .await;
+        // 같은 키를 쓰는 다른 에이전트는 줄·부여·사용 허용·비밀이 그대로다.
+        assert_eq!(one(&pool, LEFT, &[&secret, &id]).await, "1,1,1,1,1");
+        assert_eq!(count(&pool, LISTED_ON, &[&id, &first]).await, 1);
+        assert_eq!(count(&pool, ALLOWED, &[&secret, &first]).await, 1);
+        assert_eq!(judged(&pool, &first, &owner, &id).await, "ok");
+    }
+
+    // 목록에는 없는데 부여가 남은 에이전트(정지됨)에 넣으면 그 줄을 다시 켠다 — 둘이 되지 않는다.
+    run(
+        &pool,
+        "insert into secret_grant(secret_id, agent_id, granted_by, suspended_at, suspend_reason) \
+         values ($1::uuid, $2::uuid, $3::uuid, now(), 'x')",
+        &[&secret, &second, &owner],
+    )
+    .await;
+    xc::allow_add(&pool, &me, &s, &second, &id).await.unwrap();
+    assert_eq!(count(&pool, GRANTS, &[&secret, &second]).await, 1);
+    assert_eq!(judged(&pool, &second, &owner, &id).await, "ok");
+}
+
+/// 사람이 채널·기기를 골라 따로 준 부여는 목록에서 빼도 남는다.
+#[tokio::test]
+async fn removing_a_key_keeps_grants_a_person_scoped_by_hand() {
+    let Some(pool) = db().await else { return };
+    rm::enable();
+    kc::enable();
+    sd::enable(sd::Mode::On);
+    let owner = human(&pool, "kc-owner").await;
+    let (me, s) = (person(&owner, "member"), session());
+    let first = agent(&pool, "kc-first", &owner, "claude-code").await;
+    let (by_channel, by_device) = (
+        agent(&pool, "kc-ch", &owner, "claude-code").await,
+        agent(&pool, "kc-dev", &owner, "claude-code").await,
+    );
+    let op = device(&pool, &owner, "kc-op").await;
+    let (id, secret) = enter_on(&pool, &me, &first).await;
+    let channel = one(
+        &pool,
+        "insert into channel(name, kind, visibility) values ('kc-room', 'standard', 'public') returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into secret_grant(secret_id, agent_id, channel_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
+        &[&secret, &by_channel, &channel, &owner],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into secret_grant(secret_id, agent_id, operator_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
+        &[&secret, &by_device, &op, &owner],
+    )
+    .await;
+    // (넣은 뒤 부여 수, 뺄 때 거두었나). 기기를 고른 부여는 넣어도 넓히지 않고 그대로 쓴다.
+    for (bot, held, revoked) in [(&by_channel, 2, true), (&by_device, 1, false)] {
+        run(
+            &pool,
+            "insert into agent_use_grant(agent_id, subject_kind, subject_id, stage, secret_ids) \
+             values ($1::uuid, 'person', $2::uuid, 2, array[$3::uuid])",
+            &[bot, &owner, &secret],
+        )
+        .await;
+        xc::allow_add(&pool, &me, &s, bot, &id).await.unwrap();
+        assert_eq!(count(&pool, GRANTS, &[&secret, bot]).await, held);
+        let gone = xc::allow_remove_full(&pool, &me, &s, bot, &id).await;
+        assert_eq!(gone.unwrap().grant_revoked, revoked);
+        assert_eq!(count(&pool, GRANTS, &[&secret, bot]).await, 1);
+        assert_eq!(count(&pool, ALLOWED, &[&secret, bot]).await, 1);
+    }
+    let scoped = "select count(*) from secret_grant where secret_id = $1::uuid and (channel_id is not null or operator_id is not null)";
+    assert_eq!(count(&pool, scoped, &[&secret]).await, 2);
+}
+
+/// 부여를 세울 수 없는 요청은 줄도 남기지 않는다.
+#[tokio::test]
+async fn a_key_line_never_lands_without_its_grant() {
+    let Some(pool) = db().await else { return };
+    rm::enable();
+    kc::enable();
+    let owner = human(&pool, "kc-owner").await;
+    let other = human(&pool, "kc-other").await;
+    let first = agent(&pool, "kc-first", &owner, "claude-code").await;
+    let second = agent(&pool, "kc-second", &owner, "claude-code").await;
+    let theirs = agent(&pool, "kc-theirs", &other, "claude-code").await;
+    let (me, them, s) = (person(&owner, "member"), person(&other, "admin"), session());
+    let (id, secret) = enter_on(&pool, &me, &first).await;
+    let nothing = async |bot: &str| {
+        assert_eq!(count(&pool, GRANTS, &[&secret, bot]).await, 0);
+        let lines = "select count(*) from agent_exec_credential where agent_id = $1::uuid";
+        assert_eq!(count(&pool, lines, &[bot]).await, 0);
+        let marks = "select count(*) from agent_exec_credential_set where agent_id = $1::uuid";
+        assert_eq!(count(&pool, marks, &[bot]).await, 0);
+    };
+
+    // 기기 판정이 꺼져 있다.
+    assert!(matches!(
+        xc::allow_add(&pool, &me, &s, &second, &id).await,
+        Err(ComboError::DeviceGateOff)
+    ));
+    nothing(&second).await;
+    sd::enable(sd::Mode::On);
+
+    // 로그인 세션이 아님(PAT) · 손님 · 비밀 주인이 아님 · 에이전트 주인이 아님.
+    let pat = Auth {
+        via: Some(Via::Pat),
+        ..Auth::default()
+    };
+    let guest = person(&owner, "guest");
+    for (who, auth, bot) in [
+        (&me, &pat, &second),
+        (&guest, &s, &second),
+        (&them, &s, &theirs),
+        (&them, &s, &second),
+        (&me, &s, &theirs),
+    ] {
+        assert!(matches!(
+            xc::allow_add(&pool, who, auth, bot, &id).await,
+            Err(ComboError::Forbidden)
+        ));
+        nothing(bot).await;
+    }
+
+    // 기기 더하기로 줄을 같이 넣는 길도 같다 — 부여를 세울 수 있으면 기기·줄·부여가 함께, 아니면 아무것도 안 선다.
+    let (base, extra) = (
+        device(&pool, &owner, "kc-base").await,
+        device(&pool, &owner, "kc-extra").await,
+    );
+    assign(&pool, &second, &base, &owner).await;
+    let judge = da::Judge::Lines { device_gate: true };
+    let on_extra = "select count(*) from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid";
+    for (grant, refused) in [
+        (kc::KeyGrant::Denied, da::Refusal::LineRefused),
+        (kc::KeyGrant::GateOff, da::Refusal::KeyGateOff),
+    ] {
+        let out =
+            da::add_judged_harness(&pool, &second, &extra, &owner, Some(&id), judge, grant).await;
+        assert_eq!(out.unwrap(), Err(refused));
+        nothing(&second).await;
+        assert_eq!(count(&pool, on_extra, &[&second, &extra]).await, 0);
+    }
+    let out = da::add_judged_harness(
+        &pool,
+        &second,
+        &extra,
+        &owner,
+        Some(&id),
+        judge,
+        kc::key_grant(&me, &s),
+    )
+    .await;
+    assert!(out.unwrap().unwrap().key_granted);
+    assert_eq!(count(&pool, GRANTS, &[&secret, &second]).await, 1);
+    assert_eq!(count(&pool, on_extra, &[&second, &extra]).await, 1);
 }

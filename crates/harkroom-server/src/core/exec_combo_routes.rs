@@ -39,6 +39,8 @@ pub fn status_of(e: &ComboError) -> (StatusCode, &'static str) {
         ComboError::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
         // 상태는 전과 같은 403 이다 — 코드를 모르는 옛 앱은 지금처럼 일반 실패로 읽는다.
         ComboError::PoolNotOnDevice => (StatusCode::FORBIDDEN, "pool_not_on_agent_device"),
+        // 키 넣기 길(`exec_key_enter::enter_route`)과 같은 코드다.
+        ComboError::DeviceGateOff => (StatusCode::CONFLICT, "device_gate_off"),
         ComboError::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
         ComboError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
         ComboError::Conflict => (StatusCode::CONFLICT, "conflict"),
@@ -56,6 +58,11 @@ pub(crate) fn fail(e: ComboError) -> Response {
             status,
             code,
             "the pool is not on a device this agent runs on",
+        ),
+        ComboError::DeviceGateOff => json_err(
+            status,
+            code,
+            "giving a key to an agent needs the device check to be on",
         ),
         ComboError::NotFound => json_err(status, code, "no such item"),
         ComboError::Conflict => json_err(status, code, "name taken or still in use"),
@@ -228,6 +235,10 @@ mod tests {
         );
         assert_eq!(status_of(&ComboError::NotFound).0, StatusCode::NOT_FOUND);
         assert_eq!(status_of(&ComboError::Conflict).0, StatusCode::CONFLICT);
+        assert_eq!(
+            status_of(&ComboError::DeviceGateOff),
+            (StatusCode::CONFLICT, "device_gate_off")
+        );
     }
 
     /// 다른 기기의 풀 거절은 403 그대로이고 코드만 다르다. 문구에 기기·풀 이름을 싣지 않는다.

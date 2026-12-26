@@ -57,6 +57,7 @@ pub const CENTRAL_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_grant.secret_id", "SELECT"),
     ("secret_grant.agent_id", "SELECT"),
     ("secret_grant.channel_id", "SELECT"),
+    ("secret_grant.operator_id", "SELECT"),
     ("secret_grant.suspended_at", "SELECT"),
     ("secret_grant.granted_by", "UPDATE"),
     ("secret_grant.granted_at", "UPDATE"),
@@ -82,7 +83,7 @@ pub fn privileges() -> Vec<(&'static str, &'static str)> {
 
 static ON: AtomicBool = AtomicBool::new(false);
 
-/// `main.rs` 가 [`privileges`] 를 다 본 뒤 켠다 — 목록에서 뺄 때 부여도 거두는 것([`revoke_kept`])이 이것을 본다.
+/// `main.rs` 가 [`privileges`] 를 다 본 뒤 켠다 — 목록에서 뺄 때 부여도 거두는 것([`revoke_unlisted`])·넣을 때 부여를 세우는 것([`key_grant`])이 이것을 본다.
 pub fn enable() {
     ON.store(true, Ordering::Relaxed);
 }
@@ -249,6 +250,25 @@ pub const KEPT_REVOKE_SQL: &str = "delete from secret_grant g \
         and s.id = k.secret_id and s.exec_entered and s.owner_account_id = $1::uuid \
         and g.secret_id = s.id and g.agent_id = $2::uuid \
       returning g.secret_id::text";
+
+/// 에이전트마다 넣은 키(남기지 않는 키)를 목록에서 뺄 때 거두는 부여 — [추가]·키 넣기가 세우는 꼴(모든 채널·기기 안 고름)만이다.
+/// 채널이나 기기를 골라 따로 준 부여는 그대로 둔다. 바인드는 [`KEPT_REVOKE_SQL`] 과 같다.
+pub const ENTERED_REVOKE_SQL: &str = "delete from secret_grant g \
+      using exec_credential c, exec_key_link k, secret s \
+      where c.id = $3::uuid and c.kind = 'key' and k.id = c.key_link_id and not k.kept \
+        and s.id = k.secret_id and s.exec_entered and s.owner_account_id = $1::uuid \
+        and g.secret_id = s.id and g.agent_id = $2::uuid \
+        and g.channel_id is null and g.operator_id is null \
+      returning g.secret_id::text";
+
+const LIVE_GRANT_SQL: &str = "select exists (select 1 from secret_grant \
+      where secret_id = $1::uuid and agent_id = $2::uuid and suspended_at is null)";
+
+/// 「키 넣기」로 만든 줄이면 (비밀 id, 비밀 주인이 `$1` 인가, 이미 `$2` 의 목록에 있나). 그 밖의 줄은 0줄.
+pub const ENTERED_LINE_SQL: &str = "select s.id::text, coalesce(s.owner_account_id = $1::uuid, false), \
+       exists (select 1 from agent_exec_credential a where a.agent_id = $2::uuid and a.credential_id = c.id) \
+       from exec_credential c join exec_key_link k on k.id = c.key_link_id join secret s on s.id = k.secret_id \
+      where c.id = $3::uuid and c.kind = 'key' and s.exec_entered";
 
 /// 그 줄을 목록에 둔 에이전트와 그 주인 — id 순(잠금 순서).
 const HOLDERS_SQL: &str = "select a.agent_id::text, g.owner_account_id::text from agent_exec_credential a \
@@ -531,15 +551,70 @@ pub async fn give(
     Ok(given)
 }
 
-/// 목록에서 뺀 **뒤** 같은 tx 에서 부른다 — 한곳에서 넣은 키면 그 에이전트의 부여를 거둔다. 꺼져 있거나 다른 줄이면 아무것도 안 한다.
-pub async fn revoke_kept(
+/// 이 요청이 목록 넣기와 함께 키 부여를 세울 수 있나 — 조건은 키 넣기·주기 길과 같다. 비밀·에이전트의 주인인지는 tx 안에서 본다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyGrant {
+    Allowed,
+    /// 사람의 로그인 세션이 아니거나 손님이다.
+    Denied,
+    /// 기기 판정이 막는 방식이 아니거나 이 묶음의 권한이 없다([`enabled`]).
+    GateOff,
+}
+
+pub fn key_grant(account: &Account, auth: &Auth) -> KeyGrant {
+    if !may_enter(account, auth) {
+        KeyGrant::Denied
+    } else if !enabled() || !ke::gate_open(super::secret_device::mode()) {
+        KeyGrant::GateOff
+    } else {
+        KeyGrant::Allowed
+    }
+}
+
+/// 목록에 **새로** 넣은 「키 넣기」 줄의 비밀을 그 에이전트에게 준다. 줄을 넣은 뒤에 부른다(까닭은 [`give_in`] 과 같다).
+pub(crate) async fn grant_in(
+    tx: &mut sqlx::PgConnection,
+    actor: &str,
+    agent_id: &str,
+    secret_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(GRANT_GIVE_SQL)
+        .bind(secret_id)
+        .bind(agent_id)
+        .bind(actor)
+        .execute(tx)
+        .await
+        .map(|_| ())
+}
+
+/// 목록에서 뺀 **뒤** 같은 tx 에서 부른다 — 「키 넣기」로 만든 내 키면 그 에이전트의 부여를 거두고 `true`. 한곳에서 넣은 키는 전부,
+/// 에이전트마다 넣은 키는 [추가]·키 넣기가 세우는 꼴만([`ENTERED_REVOKE_SQL`]). 꺼져 있거나 다른 줄이면 아무것도 안 한다.
+pub async fn revoke_unlisted(
     tx: &mut sqlx::PgConnection,
     actor: &str,
     agent_id: &str,
     credential_id: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     if !enabled() {
-        return Ok(());
+        return Ok(false);
+    }
+    let plain: Option<String> = sqlx::query_scalar(ENTERED_REVOKE_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(credential_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if let Some(secret) = plain {
+        // 따로 준 부여가 살아 있으면 사용 허용 줄의 항목은 남긴다.
+        let live: bool = sqlx::query_scalar(LIVE_GRANT_SQL)
+            .bind(&secret)
+            .bind(agent_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if !live {
+            super::use_grant_revoke::drop_secret_of_agent(tx, &secret, agent_id).await?;
+        }
+        return Ok(true);
     }
     let secrets: Vec<String> = sqlx::query_scalar(KEPT_REVOKE_SQL)
         .bind(actor)
@@ -551,7 +626,7 @@ pub async fn revoke_kept(
     if let Some(secret) = secrets.first() {
         super::use_grant_revoke::drop_secret_of_agent(tx, secret, agent_id).await?;
     }
-    Ok(())
+    Ok(!secrets.is_empty())
 }
 
 /// 값만 새 판으로 — 줄·부여·목록은 그대로다. `seal` 은 판 번호가 정해진 뒤 한 번 불린다.
@@ -1140,7 +1215,13 @@ mod tests {
 
     #[test]
     fn every_statement_on_a_saved_key_checks_the_secret_owner() {
-        for sql in [OWNED_SQL, OWNED_FOR_UPDATE_SQL, KEPT_REVOKE_SQL, LIST_SQL] {
+        for sql in [
+            OWNED_SQL,
+            OWNED_FOR_UPDATE_SQL,
+            KEPT_REVOKE_SQL,
+            ENTERED_REVOKE_SQL,
+            LIST_SQL,
+        ] {
             assert!(sql.contains("s.owner_account_id = $1::uuid"), "{sql}");
             assert!(sql.contains("s.exec_entered"), "{sql}");
         }
