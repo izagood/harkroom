@@ -424,3 +424,39 @@ fn an_asked_lease_that_ends_meanwhile_leaves_nothing() {
     assert!(h.relay.for_lease(Some("L1")).is_off());
     assert!(!dir.join("L1").exists());
 }
+
+#[test]
+fn an_asked_answer_is_never_handled_as_off() {
+    for combo in [false, true] {
+        let server = Arc::new(Server {
+            combo,
+            ask: Some(Value::Null),
+            ..Default::default()
+        });
+        // 중계를 띄우는 사이(적은 뒤, 상태를 읽기 전) 다른 스레드가 그 임대를 장부에서 뺀다.
+        let slot: Arc<OnceLock<RelayMode>> = Arc::default();
+        let at = Arc::clone(&slot);
+        let start = move || {
+            let mode = at.get().unwrap().clone();
+            let RelayMode::Asked(book) = &mode else {
+                panic!("청할 때만 도는 상태다");
+            };
+            assert!(book.lists("L1"));
+            let m = mode.clone();
+            std::thread::spawn(move || m.revoke_leases(&["L1".to_string()]));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while book.lists("L1") {
+                assert!(std::time::Instant::now() < until, "장부에서 안 빠졌다");
+                std::thread::yield_now();
+            }
+            ModelRelay::start()
+        };
+        let mode = RelayMode::Asked(crate::model_relay::OnAsk::new(Box::new(start)));
+        let _ = slot.set(mode.clone());
+        let tag = if combo { "ask-gone-c" } else { "ask-gone" };
+        let (h, dir) = handler(tag, &server, mode);
+        let (s, v) = mount(&h);
+        assert_eq!((s, &v["error"]["code"]), (502, &json!("relay_unavailable")));
+        assert!(!dir.join("L1").exists(), "아무것도 쓰지 않는다");
+    }
+}

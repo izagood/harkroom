@@ -29,6 +29,7 @@
 
 import { createEchoLatencyTracker, type EchoLatencyStats } from './terminalLatency';
 import { getExternalOpener } from './openExternal';
+import { viewOf } from './hostDocument';
 
 export interface TerminalSink {
   /** PTY raw 바이트. 디코드는 xterm 의 상태 기계가 한다. */
@@ -668,32 +669,22 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
   };
 
   void (async () => {
-    // 스타일시트를 함께 받는다 — 없으면 xterm 이 셀 크기를 계산하지 못해 화면이 겹친다.
-    // 동적 import 안에 두는 이유는 모듈과 같다: 가짜 sink 를 쓰는 테스트가 이것을 로드하지
-    // 않게 한다(jsdom 은 CSS 를 파싱하지 않지만, Vite 의 CSS 처리 경로 자체를 태우지 않는다).
-    // 두 스타일시트를 함께 받는다(한 번 기다린다).
-    const fontCss = Promise.all([
-      import('@fontsource/nanum-gothic-coding/korean-400.css'),
-      // 굵은 글씨도 받는다 — 없으면 브라우저가 400 을 흉내 내 굵게 그리는데 webgl 에서는 굵기가 안 보였다(캡처).
-      import('@fontsource/nanum-gothic-coding/korean-700.css'),
-    ]);
-    await import('@xterm/xterm/css/xterm.css');
-    // 한글 칸 폭을 맞추는 글꼴(위 `FONT_FAMILY`). `korean-400.css` 는 unicode-range 가 없는 **통짜 한 파일**
+    // 스타일시트(`xterm.css`·글꼴)는 여기서 받지 않는다 — `main.tsx` 가 앱 시작 때 싣는다. 여기서 늦게 받으면
+    // 메인 문서에만 붙어, 그 전에 뗀 새 창의 터미널이 깨진다.
+    // 한글 칸 폭을 맞추는 글꼴(위 `FONT_FAMILY`)의 `korean-400.css` 는 unicode-range 가 없는 **통짜 한 파일**
     // (woff2 ~520KB, 영문 포함)이다 — `400.css` 의 조각(93개)을 쓰면 처음 보는 음절의 조각이 늦게 오고,
     // 그 사이 webgl 아틀라스가 대신 쓴 글꼴의 글리프를 캐시해 버린다.
-    await fontCss;
     const { Terminal } = await import('@xterm/xterm');
     // **글꼴이 실제로 올라온 뒤에** 연다 — xterm 과 `measureCell` 은 연 순간의 글꼴로 셀을 잰다.
     // 늦게 오면 대신 쓴 글꼴 폭으로 칸이 정해져 줄 폭이 어긋난다. 못 받으면(오프라인 웹뷰 등) 그냥 연다.
-    // `document.fonts` 가 없는 곳(jsdom)에서는 기다리지 않는다.
-    if (document.fonts) {
-      try {
-        await Promise.all([
-          document.fonts.load(`${FONT_SIZE}px "${TERMINAL_FONT}"`, '가A'),
-          document.fonts.load(`bold ${FONT_SIZE}px "${TERMINAL_FONT}"`, '가A'),
-        ]);
-      } catch { /* 대신 쓴 글꼴로 연다 */ }
-    }
+    // `fonts` 가 없는 곳(jsdom)에서는 기다리지 않는다. 글꼴은 **문서마다** 따로 올라온다: 칸의 폭은 칸이 놓인 창의
+    // 문서로 재고 높이는 메인의 `OffscreenCanvas` 로 재므로, 새 창이면 둘 다 기다린다.
+    try {
+      await Promise.all([...new Set([document, el.ownerDocument])].flatMap((doc) => (doc.fonts ? [
+        doc.fonts.load(`${FONT_SIZE}px "${TERMINAL_FONT}"`, '가A'),
+        doc.fonts.load(`bold ${FONT_SIZE}px "${TERMINAL_FONT}"`, '가A'),
+      ] : [])));
+    } catch { /* 대신 쓴 글꼴로 연다 */ }
     if (disposed) return;
     const t = new Terminal({
       // 스크롤백은 러너의 ring buffer(256KB)가 재생하는 만큼이면 충분하다 — 여기서 더
@@ -755,8 +746,10 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
     applyFit();
     // jsdom 에는 `ResizeObserver` 가 없다. 없다고 터미널 자체를 못 띄우면 안 되므로,
     // 첫 맞춤만 하고 관찰은 건너뛴다.
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => applyFit());
+    // 관찰자는 **칸이 놓인 창**의 것을 쓴다(`viewOf`) — 메인 창의 관찰자는 새 창 안의 칸이 바뀌어도 울리지 않는다.
+    const Observer = (viewOf(el.ownerDocument) as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    if (Observer) {
+      observer = new Observer(() => applyFit());
       observer.observe(el);
     }
     // **바이트를 먼저 흘리고 그다음에 렌더러를 올린다.** 어느 렌더러가 그리는지는 화면의

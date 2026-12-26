@@ -234,6 +234,7 @@ pub mod relay_link;
 pub mod relay_live;
 pub mod relay_others;
 pub mod relay_routes;
+pub mod relay_usage;
 pub mod release_nudge;
 pub mod report_ack;
 pub mod review_verdict;

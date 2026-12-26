@@ -8,6 +8,8 @@
 //!   `detail.credentialId`)의 **가중 토큰** 합. 비율은 [`WEIGHTS`] — 단가 표 없이 고정 비율이다.
 //!   **임대 하나에 한 줄만** 센다(그 임대의 가장 먼저 적힌 줄) — 한 임대로 줄을 여러 번 보내 같은 키를 쓰는 다른
 //!   에이전트의 턴을 거절시키지 못하게 한다. 도는 중인 턴은 합에 없다(끝나야 줄이 남는다).
+//!   소유자가 시키지 않은 턴은 모델 중계가 센 값을 오퍼레이터가 따로 알린다 — 그 보고가 있는 임대는 러너 줄 대신 그 값을 센다
+//!   ([`USAGE_WITH_RELAY_SQL`]). 이 값은 도는 중에도 는다.
 //! - 상한: [`CAP_ENV`] 하나(모든 키에 같은 값). **없으면 판정 자체를 하지 않는다** — 읽지도 적지도 않는다.
 //! - 측정 [`KIND_KEY_BUDGET`] 한 줄: `detail.branch`([`branch`]) 는 상한 아래면 `pass`, 닿았는데 사람이 직접 부른
 //!   턴이면 `human_pass`(막지 않는다), 아니면 `would_refuse`(그림자)·`refused`(`on`). `value` 는 뒤 둘이면 1.
@@ -17,10 +19,13 @@
 //! - 켬: 스위치 [`SWITCH_ENV`](`shadow`·`on`, 없으면 꺼짐)이고 [`KEY_BUDGET_PRIVILEGES`] 가 다 있을 때(`main.rs`).
 //!   `on` 은 [`KEY_REFUSE_PRIVILEGES`] 도 있어야 한다 — 없으면 토큰 줄에 키 꼬리표가 붙지 않아 합이 비므로 그림자로 내려간다.
 //! - 거절 판정이 읽지 못하면(DB 오류) **통과**시킨다 — 비용 상한이 턴을 막는 장애가 되지 않게.
+//! - 소유자가 시키지 않은 턴([`Turn::others`] — `HARKROOM_RELAY_OTHERS` 가 켜진 에이전트에서만 참이 된다)은 사람이 직접 불러도
+//!   상한에 닿으면 거절하고, 판정을 읽지 못하면 오류로 돌려준다(상한 답이 아니다 — 표지를 남기지 않고 다시 물을 수 있다).
 use super::measure;
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_KEY_BUDGET";
@@ -63,11 +68,10 @@ pub const KEY_REFUSE_PRIVILEGES: &[(&str, &str)] = &[("secret_turn_lease.credent
 /// 상한에 닿은 키를 서버가 거절할 때의 코드 — 러너가 실패 글의 `laneCode` 로 그대로 싣는다.
 pub const KEY_CAP_CODE: &str = "key_cap";
 
-/// 그 키로 오늘(KST 자정부터) 쓴 가중 토큰 — `$1` 자격 줄 id(글자). 언제나 한 줄.
-/// 칸 값은 기록할 때 0..=2e9 의 수로만 들어간다(`measure::turn_tokens_event`).
-/// 임대(`detail.turnLeaseId`)마다 가장 먼저 적힌 한 줄만 더한다 — 키 꼬리표는 임대에서 붙으므로 꼬리표가 있는 줄에는 늘 임대 id 가 있다.
-pub const USAGE_SQL: &str = "select (coalesce(sum(t.w), 0) / 100)::int8 from ( \
-     select distinct on (coalesce(detail->>'turnLeaseId', id::text)) ( \
+/// 러너가 알린 오늘 줄 — 임대마다 가장 먼저 적힌 한 줄의 가중 토큰(100배)과 그 임대.
+macro_rules! runner_lines {
+    () => {
+        "select distinct on (coalesce(detail->>'turnLeaseId', id::text)) detail->>'turnLeaseId' as lease, ( \
          coalesce((detail->>'input')::int8, 0) * 100 \
        + coalesce((detail->>'output')::int8, 0) * 500 \
        + coalesce((detail->>'cacheWrite')::int8, 0) * 125 \
@@ -76,7 +80,49 @@ pub const USAGE_SQL: &str = "select (coalesce(sum(t.w), 0) / 100)::int8 from ( \
       where kind = 'turn.tokens' \
         and created_at >= (date_trunc('day', now() at time zone 'Asia/Seoul') at time zone 'Asia/Seoul') \
         and detail->>'credentialId' = $1 \
-      order by coalesce(detail->>'turnLeaseId', id::text), created_at, id) t";
+      order by coalesce(detail->>'turnLeaseId', id::text), created_at, id"
+    };
+}
+
+/// 그 키로 오늘(KST 자정부터) 쓴 가중 토큰 — `$1` 자격 줄 id(글자). 언제나 한 줄.
+/// 칸 값은 기록할 때 0..=2e9 의 수로만 들어간다(`measure::turn_tokens_event`).
+/// 임대(`detail.turnLeaseId`)마다 가장 먼저 적힌 한 줄만 더한다 — 키 꼬리표는 임대에서 붙으므로 꼬리표가 있는 줄에는 늘 임대 id 가 있다.
+pub const USAGE_SQL: &str = concat!(
+    "select (coalesce(sum(t.w), 0) / 100)::int8 from (",
+    runner_lines!(),
+    ") t"
+);
+
+/// [`USAGE_SQL`] 에 중계가 센 값([`super::relay_usage`])을 합친 것 — 중계 보고가 있는 임대는 중계 값만, 없는 임대는 러너 줄만 센다.
+/// 보고가 있는지는 날짜·비밀을 가리지 않고 임대로 본다(자정을 넘긴 임대의 러너 줄은 임대 전체의 값이다).
+/// 그 표의 권한이 있을 때만 쓴다([`enable_relay_sum`]).
+pub const USAGE_WITH_RELAY_SQL: &str = concat!(
+    "select (( \
+       (select coalesce(sum(t.w), 0) from (",
+    runner_lines!(),
+    ") t \
+          where not exists (select 1 from model_relay_usage r \
+                             where r.lease_id = t.lease::uuid and r.reported_at is not null)) \
+     + (select coalesce(sum(u.input * 100 + u.output * 500 + u.cache_write * 125 + u.cache_read * 10), 0) \
+          from model_relay_usage u \
+         where u.credential_id = $1::uuid and u.day = (now() at time zone 'Asia/Seoul')::date) \
+     ) / 100)::int8"
+);
+
+static RELAY_SUM: AtomicBool = AtomicBool::new(false);
+
+/// 하루 합에 중계가 센 값을 넣는다(기동 때, 표 권한이 다 있을 때만).
+pub fn enable_relay_sum() {
+    RELAY_SUM.store(true, Ordering::Relaxed);
+}
+
+fn usage_sql() -> &'static str {
+    if RELAY_SUM.load(Ordering::Relaxed) {
+        USAGE_WITH_RELAY_SQL
+    } else {
+        USAGE_SQL
+    }
+}
 
 /// 그 임대의 턴을 사람이 직접 불렀는가 — `$1` 임대 id, `$2` 그 임대의 에이전트. 임대가 그 에이전트 것이 아니면 0줄.
 /// 사람 원인 판정은 머지·권한 카드와 같은 꼴이다(살아 있는 사람 계정 · 사용자 글 · 자동화 글 아님).
@@ -173,6 +219,8 @@ pub struct Turn<'a> {
     pub thread_root_id: &'a str,
     /// 그 턴이 쓸 키의 자격 줄 id.
     pub credential_id: &'a str,
+    /// 소유자가 시키지 않은 턴인가(시킨 사람을 모르는 턴 포함). 참이면 사람이 직접 부른 턴도 상한을 지난다.
+    pub others: bool,
 }
 
 /// 측정 한 줄(순수). `human` 은 사람이 직접 부른 턴인가(못 읽었으면 `None` — 판정에서는 사람 아님으로 본다).
@@ -183,7 +231,18 @@ pub fn event(
     human: Option<bool>,
     enforced: bool,
 ) -> measure::Event {
-    let b = branch(used, cap, human.unwrap_or(false), enforced);
+    let b = branch(used, cap, human.unwrap_or(false) && !t.others, enforced);
+    let mut detail = json!({
+        "branch": b,
+        "used": used,
+        "cap": cap,
+        "humanCaused": human,
+        "credentialId": t.credential_id,
+        "enforced": enforced,
+    });
+    if t.others {
+        detail["others"] = json!(true);
+    }
     measure::Event {
         kind: KIND_KEY_BUDGET,
         account_id: Some(t.agent_id.to_string()),
@@ -191,14 +250,7 @@ pub fn event(
         thread_root_id: Some(t.thread_root_id.to_string()),
         ref_id: Some(t.lease_id.to_string()),
         value: Some(i64::from(matches!(b, "would_refuse" | "refused"))),
-        detail: Some(json!({
-            "branch": b,
-            "used": used,
-            "cap": cap,
-            "humanCaused": human,
-            "credentialId": t.credential_id,
-            "enforced": enforced,
-        })),
+        detail: Some(detail),
     }
 }
 
@@ -209,7 +261,7 @@ pub async fn observe(
     cap: i64,
     enforced: bool,
 ) -> sqlx::Result<measure::Event> {
-    let used: i64 = sqlx::query_scalar(USAGE_SQL)
+    let used: i64 = sqlx::query_scalar(usage_sql())
         .bind(t.credential_id)
         .fetch_one(pool)
         .await?;
@@ -232,7 +284,7 @@ pub fn enable(pool: PgPool, mode: Mode) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
     Pass,
-    /// 상한에 닿았고 사람이 직접 부른 턴이 아니다 — 값을 내주지 않는다.
+    /// 상한에 닿았고 통과시킬 턴(사람이 직접 불렀고 [`Turn::others`] 가 아님)이 아니다 — 값을 내주지 않는다.
     Refuse,
 }
 
@@ -243,26 +295,28 @@ pub fn verdict(e: &measure::Event) -> Gate {
 }
 
 /// 키 값 사슬 **앞**에서 부른다(`on` 일 때만 판정한다). 그림자·꺼짐·상한 없음은 바로 통과다.
-/// 판정한 줄은 여기서 적는다 — `on` 에서는 [`turn_key`] 가 또 적지 않는다. 읽지 못하면 통과시킨다.
-pub async fn gate(t: Turn<'_>) -> Gate {
+/// 판정한 줄은 여기서 적는다 — `on` 에서는 [`turn_key`] 가 또 적지 않는다. 읽지 못하면 통과시키되,
+/// 소유자가 시키지 않은 턴이면 그 오류를 돌려준다.
+pub async fn gate(t: Turn<'_>) -> sqlx::Result<Gate> {
     let Some((pool, Mode::On)) = STATE.get() else {
-        return Gate::Pass;
+        return Ok(Gate::Pass);
     };
     let Some(cap) = cap_from_env() else {
-        return Gate::Pass;
+        return Ok(Gate::Pass);
     };
     match observe(pool, t, cap, true).await {
         Ok(e) => {
             let v = verdict(&e);
             measure::record(e);
-            v
+            Ok(v)
         }
+        Err(err) if t.others => Err(err),
         Err(err) => {
             eprintln!(
                 "front: key budget gate skipped ({})",
                 crate::db_trace::kind(&err)
             );
-            Gate::Pass
+            Ok(Gate::Pass)
         }
     }
 }
@@ -284,6 +338,7 @@ pub fn turn_key(t: Turn<'_>) {
         t.thread_root_id.to_string(),
         t.credential_id.to_string(),
     );
+    let others = t.others;
     rt.spawn(async move {
         let t = Turn {
             lease_id: &lease,
@@ -291,6 +346,7 @@ pub fn turn_key(t: Turn<'_>) {
             channel_id: &channel,
             thread_root_id: &root,
             credential_id: &credential,
+            others,
         };
         match observe(pool, t, cap, false).await {
             Ok(e) => measure::record(e),
@@ -312,6 +368,7 @@ mod tests {
         channel_id: "33333333-3333-4333-8333-333333333333",
         thread_root_id: "44444444-4444-4444-8444-444444444444",
         credential_id: "55555555-5555-4555-8555-555555555555",
+        others: false,
     };
 
     #[test]
@@ -357,6 +414,25 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_the_owner_did_not_ask_for_is_refused_even_when_a_person_called_it() {
+        let o = Turn { others: true, ..T };
+        for human in [Some(true), Some(false), None] {
+            let e = event(o, 10, 10, human, true);
+            assert_eq!(verdict(&e), Gate::Refuse, "{human:?}");
+            assert_eq!(e.detail.unwrap()["others"], true);
+            assert_eq!(verdict(&event(o, 9, 10, human, true)), Gate::Pass);
+            // 그림자는 적기만 한다.
+            let e = event(o, 10, 10, human, false);
+            assert_eq!(verdict(&e), Gate::Pass);
+            assert_eq!(e.detail.unwrap()["branch"], "would_refuse");
+        }
+        // 소유자 턴의 줄은 전과 같다.
+        let d = event(T, 10, 10, Some(true), true).detail.unwrap();
+        assert_eq!(d["branch"], "human_pass");
+        assert!(d.get("others").is_none());
+    }
+
+    #[test]
     fn reset_is_the_next_kst_midnight() {
         // 2026-12-04T04:20:08Z(KST 13:20) → 2026-12-04T15:00:00Z(KST 12-05 00:00).
         assert_eq!(next_reset_ms(1_796_358_008_000), 1_796_396_400_000);
@@ -395,6 +471,19 @@ mod tests {
             assert!(
                 USAGE_SQL.contains(&format!("{term} ")) || USAGE_SQL.contains(&format!("{term})")),
                 "{name}"
+            );
+        }
+        // 중계 표의 칸도 같은 비율이다.
+        for (col, name) in [
+            ("input", "input"),
+            ("output", "output"),
+            ("cache_write", "cacheWrite"),
+            ("cache_read", "cacheRead"),
+        ] {
+            let w = WEIGHTS.iter().find(|(n, _)| *n == name).unwrap().1;
+            assert!(
+                USAGE_WITH_RELAY_SQL.contains(&format!("u.{col} * {w}")),
+                "{col}"
             );
         }
     }

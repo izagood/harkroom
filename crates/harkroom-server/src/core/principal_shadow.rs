@@ -3,18 +3,19 @@
 //! - 새 값은 임대를 넣기 **앞**에 한 번만 계산한다([`decide`]). 옆 칸에 적는 값과 스위치가 켜졌을 때 임대에 쓰는 값이 같은 계산이다
 //!   ([`effective`]). 스위치가 꺼져 있으면 임대의 값은 골든 `turn_lease_cause` 가 정한 지금 값 그대로다.
 //! - 스위치는 둘이다: [`PRINCIPAL_ASK`](super::switches::PRINCIPAL_ASK) 는 `ask`, [`PRINCIPAL_WAKE`](super::switches::PRINCIPAL_WAKE)
-//!   는 `wake`·`loop`·`followup` 갈래만 바꾼다. 나머지 갈래는 켜도 지금 값이다.
+//!   는 `wake`·`loop`·`followup` 갈래만 바꾼다. 나머지 갈래는 켜도 지금 값이다(다른 이가 답한 남의 카드로 깬 `call` 만 `ask` 스위치로 비운다).
 //! - 켜져 있는데 계산이 실패하면 값을 비운다(모름) — 지금 값으로 떨어지지 않는다.
 //! - 새 값이 지금 값과 갈리는 갈래는 다섯이다. 그 밖(사람이 직접 부름·그림 버튼·자동 진행)은 지금 값 그대로(`same`).
 //!   - `ask` — 내가 세운 카드의 답으로 깬 턴: 카드를 세운 턴의 값(카드 글에 적힌 값). 답한 이가 그 사람도 에이전트의 소유자도 아니면
 //!     비운다(거울·일괄 답·글로 답한 카드도 같다, 답 없이 닫힌 카드는 잇는다). 서버가 세운 멈춤 카드는 쓴 턴이 없어서 그 카드가
-//!     가리키는 내 열린 작업에서 읽는다(`loop` 와 같은 식). 남이 세운 카드로 깬 턴(`call`)도 답한 이를 같게 본다.
+//!     가리키는 내 열린 작업에서 읽는다(`loop` 와 같은 식). 남이 세운 카드로 깬 턴(`call`)도 답한 이를 같게 보고, `PRINCIPAL_ASK` 가
+//!     켜져 있으면 임대의 값도 비운다([`Decision::other_answered`]).
 //!   - `wake` — 내가 건 예약 줄로 깬 턴: 예약을 건 턴의 값(예약 줄에 적힌 값).
 //!     서버가 쓰는 예약 줄은 쓴 턴이 없어서 따로 옮겨 적는다: 사용 한도 대기 줄은 한도에 걸린 턴의 임대에서([`stamp_wait_line`],
 //!     이미 걸린 줄에 다른 턴이 기대면 [`merge_wait_line`]),
 //!     PR 감시 줄은 감시를 걸 때 구독에 적어 둔 값에서([`stamp_watch`]·[`stamp_watch_line`]). 남이 쓴 줄로 깬 턴은 비운다.
 //!   - `loop` — 목적 다시 알림 줄로 깬 턴: 그 줄이 가리키는, 같은 스레드의 내 **열린** 작업의 목적 글에서 읽는다.
-//!     그 작업에 시킨 사람이 다르거나 모르는 글·카드 답이 섞였으면 비운다([`work_value`]).
+//!     그 작업에 시킨 사람이 다르거나 모르는 글·카드 답·턴이 섞였으면 비운다([`work_value`]).
 //!   - `followup` — 넘긴 일의 결말·소식으로 깬 턴(`delegation_done`·`delegation_update`): 원인 글이 내가 쓴 위임 글이므로 그 글에
 //!     적힌 값이다. 같은 스레드에 시킨 사람이 다른 일이 여럿 열려 있어도 보고가 온 그 위임의 값만 읽는다.
 //!   - `call` — 에이전트가 쓴 글로 깬 턴(위 갈래가 아닐 때): 그 글을 쓴 턴의 값(글에 적힌 값).
@@ -98,21 +99,25 @@ fn source_value(m: &str, a: &str) -> String {
 }
 
 /// 카드(`ask` = 그 글의 `meta.ask`)의 답이 시킨 사람 `value` 를 그대로 잇게 하는가 — 답이 없거나, 답한 이가 그 사람이거나 에이전트의
-/// 소유자 `owner` 일 때만이다. 글로 답해 닫힌 카드(`replied`)는 닫은 이가 답한 이다. 누가 답했는지 모르면 잇지 않는다.
+/// 소유자 `owner` 일 때만이다. 글로 답해 닫힌 카드(`replied`)는 닫은 이가 답한 이고, 그 뒤 새 카드로 대체됐으면 `repliedBy` 다.
+/// 누가 답했는지 모르면 잇지 않는다.
 fn answer_carries(ask: &str, value: &str, owner: &str) -> String {
     format!(
         "(case when {ask}->>'answeredWith' is null and {ask}->>'answeredBy' is null \
-                 and {ask}->>'closedReason' is distinct from 'replied' then true \
-               else coalesce(coalesce({ask}->>'answeredBy', case when {ask}->>'answeredWith' is null then {ask}->>'closedBy' end) \
+                 and {ask}->>'repliedBy' is null and {ask}->>'closedReason' is distinct from 'replied' then true \
+               else coalesce(coalesce({ask}->>'answeredBy', case when {ask}->>'answeredWith' is null \
+                                 then coalesce({ask}->>'repliedBy', {ask}->>'closedBy') end) \
                     in (({value})::text, ({owner})::text), false) end)"
     )
 }
 
 /// 에이전트 `$1` 의 열린 작업 `work`(id 글자 식)의 시킨 사람 — 목적 글에서 읽는다. 그 작업에 시킨 사람이 다르거나 모르는 글이
-/// 붙었거나, 작업이 선 뒤 그 스레드의 내 카드에 다른 이가 답했으면 비운다. 내가 쓴 줄은 계산한 것만 견준다(서버가 쓴 줄에는 값이 없다).
+/// 붙었거나, 작업이 선 뒤 그 스레드의 내 카드에 다른 이가 답했거나, 작업이 선 뒤 그 스레드에서 돈 내 턴(임대)의 시킨 사람이 다르거나 모르면
+/// 비운다. 내가 쓴 줄은 계산한 것만 견준다(서버가 쓴 줄에는 값이 없다).
 fn work_value(work: &str) -> String {
     let (main, routed) = (source_value("os", "oa"), source_value("rm", "ra"));
     let carries = answer_carries("qm.meta->'ask'", &main, "b.owner_id");
+    let turn = noted_value("sl");
     format!(
         "(select {main} \
             from work k join message os on os.id = k.source_message_id join account oa on oa.id = os.author_id \
@@ -126,6 +131,9 @@ fn work_value(work: &str) -> String {
                   where we.work_id = k.id and we.kind = 'message.routed' \
                     and not (rm.author_id = $1::uuid and rm.shadow_principal_branch is null) \
                     and {routed} is distinct from {main}) \
+             and not exists (select 1 from secret_turn_lease sl \
+                  where sl.agent_id = $1::uuid and sl.thread_root_id = k.thread_root_id and sl.created_at >= k.created_at \
+                    and {turn} is distinct from {main}) \
              and not exists (select 1 from message qm \
                   where (qm.thread_root_id = k.thread_root_id or qm.id = k.thread_root_id) \
                     and qm.author_id = $1::uuid and qm.meta ? 'ask' and not {carries} \
@@ -139,7 +147,7 @@ fn work_value(work: &str) -> String {
 /// 에이전트 `$1`·원인 글 `$2` 의 갈래와 새 값. 갈래가 null 이면 지금 값 그대로인 갈래다(`same`).
 ///
 /// 갈래를 고르는 순서는 지금 값을 정하는 문장과 같다: 그림 버튼 → 예약·후속 보고 깨움 → 자동 진행 → 내 카드 → 에이전트 글 → 나머지.
-/// 원인 글이 카드면 갈래와 상관없이 답한 이를 본다([`answer_carries`]).
+/// 원인 글이 카드면 갈래와 상관없이 답한 이를 본다([`answer_carries`]). 남이 세운 카드에 다른 이가 답했으면 갈래가 `call_other` 다.
 pub fn shadow_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(build_shadow_sql)
@@ -149,6 +157,8 @@ fn build_shadow_sql() -> String {
     let noted = noted_value("b");
     let (stall, looped) = (work_value("b.stall_work"), work_value("b.loop_work"));
     let carries = answer_carries("b.ask", "v.id", "b.owner_id");
+    let owner = "(select oc.owner_account_id from agent_config oc where oc.account_id = $1::uuid)";
+    let call_carries = answer_carries("m.meta->'ask'", &noted_value("m"), owner);
     format!(
         "select b.branch, \
            (select h.id::text from account h \
@@ -156,11 +166,11 @@ fn build_shadow_sql() -> String {
          from (select m.author_id, m.channel_id, coalesce(m.thread_root_id, m.id) as root_id, \
                       m.shadow_principal_id, m.shadow_principal_branch, m.principal_account_id, \
                       m.meta->'ask' as ask, \
-                      (select oc.owner_account_id from agent_config oc where oc.account_id = $1::uuid) as owner_id, \
+                      {owner} as owner_id, \
                       m.meta->'loopStall'->>'workId' as stall_work, \
                       m.meta->'wake'->'loop'->>'workId' as loop_work, \
                       (case \
-                         when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then null \
+                         when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then 'press' \
                          when exists (select 1 from wake fw where fw.state <> 'canceled' and fw.account_id = $1::uuid \
                                        and fw.message_id = m.id and fw.reason in ('delegation_done', 'delegation_update', 'delegation_followup')) \
                            then 'followup' \
@@ -170,6 +180,8 @@ fn build_shadow_sql() -> String {
                                       when m.meta->'wake' ? 'loop' then 'loop' else 'wake' end) \
                          when m.kind = 'system' and m.meta ? 'planAuto' then null \
                          when m.meta ? 'ask' and m.author_id = $1::uuid then 'ask' \
+                         when m.meta ? 'ask' and not {call_carries} \
+                              and exists (select 1 from account ca where ca.id = m.author_id and ca.kind = 'agent') then 'call_other' \
                          when exists (select 1 from account ca where ca.id = m.author_id and ca.kind = 'agent') then 'call' \
                          else null end) as branch \
                  from message m where m.id = $2::uuid and m.deleted_at is null) b \
@@ -252,6 +264,25 @@ pub const COUNT_SQL: &str = "select shadow_principal_branch as branch, count(*):
 pub struct Decision {
     pub branch: &'static str,
     pub value: Option<String>,
+    /// 남이 세운 카드로 깬 턴인데 답한 이가 카드에 적힌 시킨 사람도 소유자도 아니다(모름 포함).
+    pub other_answered: bool,
+}
+
+impl Decision {
+    /// [`shadow_sql`] 의 줄과 지금 값에서.
+    pub fn read(branch: Option<&str>, computed: Option<String>, current: Option<&str>) -> Decision {
+        let other_answered = branch == Some("call_other");
+        let (branch, value) = if other_answered {
+            ("call", None)
+        } else {
+            resolve(branch, computed, current)
+        };
+        Decision {
+            branch,
+            value,
+            other_answered,
+        }
+    }
 }
 
 /// [`decide`] 의 결말.
@@ -295,17 +326,20 @@ impl Apply {
     }
 }
 
-/// 임대에 적을 값(순수) — 켜진 갈래면 새 값(빈 값 포함), 아니면 지금 값. 켜진 것이 있는데 계산을 못 했으면 비운다.
+/// 임대에 적을 값(순수) — 켜진 갈래면 새 값(빈 값 포함), 아니면 지금 값. 다른 이가 답한 카드로 깬 `call` 은 카드 답 스위치가 켜져 있으면
+/// 비운다. 켜진 것이 있는데 계산을 못 했으면 비운다.
 pub fn effective(decided: &Decided, apply: Apply, current: Option<&str>) -> Option<String> {
     match decided {
         Decided::Known(d) if apply.covers(d.branch) => d.value.clone(),
+        Decided::Known(d) if apply.ask && d.other_answered => None,
         Decided::Failed if apply.any() => None,
         _ => current.map(str::to_owned),
     }
 }
 
 /// 갈래 글자와 계산한 값, 지금 값 → (적을 갈래, 적을 값)(순수). 갈래가 없거나 모르는 글자면 지금 값 그대로(`same`)다 —
-/// 내 것이 아닌 예약 줄(`wake_other`)은 이을 턴을 모르므로 지금처럼 비운다.
+/// 내 것이 아닌 예약 줄(`wake_other`)은 이을 턴을 모르므로 지금처럼 비운다. 그림 버튼·체크 목록 줄(`press`)은 임대의 지금 값은 그대로 두고
+/// 이을 값만 비운다.
 pub fn resolve(
     branch: Option<&str>,
     computed: Option<String>,
@@ -313,6 +347,7 @@ pub fn resolve(
 ) -> (&'static str, Option<String>) {
     match branch {
         Some("wake_other") => ("wake", None),
+        Some("press") => ("same", None),
         Some(b) => match BRANCHES.iter().find(|k| **k == b && b != "same") {
             Some(k) => (k, computed),
             None => ("same", current.map(str::to_owned)),
@@ -348,8 +383,7 @@ pub async fn decide(
                 eprintln!("principal shadow: read skipped (release)");
                 return Decided::Failed;
             }
-            let (branch, value) = resolve(branch.as_deref(), computed, current);
-            Decided::Known(Decision { branch, value })
+            Decided::Known(Decision::read(branch.as_deref(), computed, current))
         }
         Ok(None) => {
             let _ = sp.rollback().await;
@@ -588,6 +622,20 @@ mod tests {
             resolve(Some("wake_other"), Some("x".into()), None),
             ("wake", None)
         );
+        // 버튼을 누른 것은 말이 아니다 — 이을 값만 비운다.
+        assert_eq!(
+            resolve(Some("press"), Some("x".into()), Some("a")),
+            ("same", None)
+        );
+    }
+
+    /// 다른 이가 답한 남의 카드 — 갈래는 `call` 이고 비운다.
+    #[test]
+    fn a_call_from_a_card_someone_else_answered_is_empty() {
+        let d = Decision::read(Some("call_other"), Some("x".into()), Some("a"));
+        assert_eq!((d.branch, d.value.as_deref()), ("call", None));
+        assert!(d.other_answered);
+        assert!(!Decision::read(Some("call"), None, Some("a")).other_answered);
     }
 
     #[test]
@@ -634,11 +682,11 @@ mod tests {
     #[test]
     fn a_computed_empty_value_never_falls_back_to_the_current_column() {
         let read = shadow_sql();
-        for t in ["b", "os", "rm"] {
+        for t in ["b", "os", "rm", "sl", "m"] {
             assert!(read.contains(&noted_value(t)), "{t}");
         }
         let mut rest = read.to_owned();
-        for t in ["b", "os", "rm"] {
+        for t in ["b", "os", "rm", "sl", "m"] {
             rest = rest.replace(&noted_value(t), "");
         }
         assert!(!rest.contains("coalesce(b.shadow") && !rest.contains("coalesce(os.shadow"));
@@ -681,7 +729,7 @@ mod tests {
         order(
             read,
             &[
-                "when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then null",
+                "when m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] then 'press'",
                 "'delegation_followup')) then 'followup'",
                 "lw.reason = 'wake')",
                 "when m.kind = 'system' and m.meta ? 'planAuto' then null",
@@ -699,6 +747,7 @@ mod tests {
             Decided::Known(Decision {
                 branch,
                 value: value.map(str::to_owned),
+                other_answered: false,
             })
         };
         let off = Apply::default();
@@ -736,6 +785,10 @@ mod tests {
                 "{b}"
             );
         }
+        let other = Decided::Known(Decision::read(Some("call_other"), None, now));
+        assert_eq!(effective(&other, ask, now), None);
+        assert_eq!(effective(&other, wake, now).as_deref(), now);
+        assert_eq!(effective(&other, off, now).as_deref(), now);
         assert_eq!(effective(&Decided::Failed, wake, now), None);
         assert_eq!(effective(&Decided::Failed, ask, now), None);
         assert_eq!(effective(&Decided::Failed, off, now).as_deref(), now);

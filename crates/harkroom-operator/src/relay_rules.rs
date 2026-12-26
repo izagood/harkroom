@@ -133,34 +133,81 @@ pub fn body(raw: &[u8], encoding: Option<&str>, path: &str) -> Result<Vec<u8>, &
     {
         return Err(DENIED);
     }
-    match o.get("tools") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(a)) if a.iter().all(tool_ok) => {}
-        Some(_) => return Err(DENIED),
+    if !tools_ok(o.get("tools")) {
+        return Err(DENIED);
     }
     for k in ["messages", "input", "system", "instructions"] {
         if o.get(k).is_some_and(points_outside) {
             return Err(DENIED);
         }
     }
-    // `input` 의 항목은 종류나 말한 이를 밝혀야 한다.
-    if let Some(Value::Array(items)) = o.get("input")
-        && items
+    // `input` 은 글이거나, 종류나 말한 이를 밝힌 항목들의 배열이다.
+    let input_ok = match o.get("input") {
+        None | Some(Value::Null | Value::String(_)) => true,
+        Some(Value::Array(items)) => items
             .iter()
-            .any(|i| i.is_object() && !i["type"].is_string() && !i["role"].is_string())
+            .all(|i| i.is_object() && (i["type"].is_string() || i["role"].is_string())),
+        Some(_) => false,
+    };
+    if !input_ok {
+        return Err(DENIED);
+    }
+    // 도구를 싣는 `input` 항목에도 맨 위 `tools` 와 같은 규칙을 쓴다.
+    if let Some(Value::Array(items)) = o.get("input")
+        && !items.iter().all(|i| tools_ok(i.get("tools")))
     {
         return Err(DENIED);
+    }
+    // 도구는 항목에만 싣는다 — 그 안의 글 조각에는 없다.
+    for k in ["messages", "input"] {
+        if let Some(Value::Array(items)) = o.get(k)
+            && items.iter().filter_map(|i| i.get("content")).any(has_tools)
+        {
+            return Err(DENIED);
+        }
+    }
+    // 생각 항목의 id 는 내용(`encrypted_content`)이 함께 올 때만 넘긴다.
+    if let Some(Value::Array(items)) = o.get_mut("input") {
+        for i in items.iter_mut().filter_map(Value::as_object_mut) {
+            let empty = i
+                .get("encrypted_content")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty);
+            if empty && i.get("type").and_then(Value::as_str) == Some("reasoning") {
+                i.remove("id");
+            }
+        }
     }
     for k in TOP_DROP {
         o.remove(k);
     }
-    // 적지 않으면 저장이 기본인 길에는 저장하지 않는다고 적고, 다른 길에서는 칸을 뺀다.
-    if path.ends_with("/responses") {
+    // 저장 칸이 있는 두 길에는 저장하지 않는다고 적고, 다른 길에서는 칸을 뺀다.
+    if path.ends_with("/responses") || path.ends_with("/chat/completions") {
         o.insert("store".into(), Value::Bool(false));
     } else {
         o.remove("store");
     }
     serde_json::to_vec(&v).map_err(|_| BAD)
+}
+
+/// 글 조각(과 그 안의 조각)에 `tools` 칸이 있는가.
+fn has_tools(content: &Value) -> bool {
+    match content {
+        Value::Array(a) => a.iter().any(has_tools),
+        Value::Object(o) => {
+            o.get("tools").is_some_and(|t| !t.is_null()) || o.get("content").is_some_and(has_tools)
+        }
+        _ => false,
+    }
+}
+
+/// `tools` 칸 — 없거나, 모두 받는 도구인 배열이어야 한다.
+fn tools_ok(tools: Option<&Value>) -> bool {
+    match tools {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(a)) => a.iter().all(tool_ok),
+        Some(_) => false,
+    }
 }
 
 fn tool_ok(t: &Value) -> bool {
@@ -206,6 +253,9 @@ fn points_outside(v: &Value) -> bool {
                 || o.get("audio")
                     .and_then(|a| a.get("id"))
                     .is_some_and(|i| !i.is_null())
+                // 만든 그림은 내용이 함께 와야 한다.
+                || (kind == "image_generation_call"
+                    && o.get("result").and_then(Value::as_str).is_none_or(str::is_empty))
             {
                 return true;
             }
@@ -305,6 +355,13 @@ mod tests {
             responses(json!({"model":"m"})),
             Ok(json!({"model":"m","store":false}))
         );
+        for path in ["/v1/chat/completions", "/chat/completions"] {
+            for sent in [r#"{"model":"m"}"#, r#"{"model":"m","store":true}"#] {
+                let got: Value =
+                    serde_json::from_slice(&body(sent.as_bytes(), None, path).unwrap()).unwrap();
+                assert_eq!(got, json!({"model":"m","store":false}), "{path}");
+            }
+        }
     }
 
     #[test]
@@ -342,6 +399,91 @@ mod tests {
         let audio = |a: Value| run(json!({"messages":[{"role":"assistant","audio":a}]}));
         assert_eq!(audio(json!({"id":"audio_1"})), Err(DENIED));
         assert!(audio(Value::Null).is_ok());
+    }
+
+    #[test]
+    fn tools_inside_input_items_follow_the_same_rule() {
+        for kind in ["additional_tools", "tool_search_output"] {
+            let item = |tools: Value| {
+                responses(json!({"input":[{"type":kind,"role":"developer","tools":tools}]}))
+            };
+            for t in [
+                json!([{"type":"function","name":"f"}]),
+                json!([{"type":"namespace","name":"n","tools":[{"type":"function","name":"g"}]}]),
+                json!([]),
+                Value::Null,
+            ] {
+                assert!(item(t.clone()).is_ok(), "{kind} {t}");
+            }
+            for t in [
+                json!([{"type":"code_interpreter"}]),
+                json!([{"type":"mcp","connector_id":"c"}]),
+                json!([{"type":"function","name":"f"},{"type":"mcp","connector_id":"c"}]),
+                json!([{"type":"namespace","tools":[{"type":"code_interpreter"}]}]),
+                json!({"type":"code_interpreter"}),
+                json!("x"),
+            ] {
+                assert_eq!(item(t.clone()), Err(DENIED), "{kind} {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn input_is_text_or_a_list_of_items() {
+        let msg = json!({"role":"user","content":"hi"});
+        for input in [msg.clone(), json!([[msg.clone()]]), json!(["hi"]), json!(1)] {
+            assert_eq!(
+                responses(json!({"input":input.clone()})),
+                Err(DENIED),
+                "{input}"
+            );
+        }
+        assert!(responses(json!({"input":null})).is_ok());
+    }
+
+    #[test]
+    fn content_parts_do_not_carry_tools() {
+        let tools = json!([{"type":"function","name":"f"}]);
+        for content in [
+            json!([{"type":"additional_tools","tools":tools}]),
+            json!({"tools":tools}),
+            json!([{"type":"tool_result","content":[{"type":"x","tools":tools}]}]),
+        ] {
+            for k in ["input", "messages"] {
+                let v = json!({k:[{"role":"user","content":content}]});
+                assert_eq!(responses(v.clone()), Err(DENIED), "{v}");
+            }
+        }
+        // 모델이 낸 도구 인자는 그냥 글이다.
+        let args = json!([{"type":"tool_use","name":"n","input":{"tools":["a"]}}]);
+        assert!(run(json!({"messages":[{"role":"assistant","content":args}]})).is_ok());
+    }
+
+    #[test]
+    fn a_reasoning_id_goes_only_with_its_content() {
+        let sent = |v: Value| responses(json!({"input":[v]})).unwrap()["input"][0].clone();
+        let full = json!({"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"e"});
+        assert_eq!(sent(full.clone()), full);
+        for none in [Value::Null, json!("")] {
+            let v = json!({"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":none});
+            let want = json!({"type":"reasoning","summary":[],"encrypted_content":none});
+            assert_eq!(sent(v), want);
+        }
+        let bare = json!({"type":"reasoning","id":"rs_1","summary":[]});
+        assert_eq!(sent(bare), json!({"type":"reasoning","summary":[]}));
+    }
+
+    #[test]
+    fn made_pictures_carry_their_content() {
+        let call = |v: Value| responses(json!({"input":[v]}));
+        for v in [
+            json!({"type":"image_generation_call","id":"ig_1"}),
+            json!({"type":"image_generation_call","id":"ig_1","result":null}),
+            json!({"type":"image_generation_call","id":"ig_1","result":""}),
+        ] {
+            assert_eq!(call(v.clone()), Err(DENIED), "{v}");
+        }
+        assert!(call(json!({"type":"image_generation_call","id":"ig_1","result":"AA"})).is_ok());
     }
 
     #[test]

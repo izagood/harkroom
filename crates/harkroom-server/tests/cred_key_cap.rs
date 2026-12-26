@@ -169,7 +169,7 @@ async fn a_capped_key_moves_to_the_next_key_in_the_same_turn() {
             &[tok, &bot, &op, &root, &ch, leased],
         )
         .await;
-        tag(&cc::turn_credential(&st, &bot, &op, &lease, tok)
+        tag(&cc::turn_credential_as_owner(&st, &bot, &op, &lease, tok)
             .await
             .unwrap())
     };
@@ -214,4 +214,40 @@ async fn a_capped_key_moves_to_the_next_key_in_the_same_turn() {
     )
     .await;
     assert_eq!(turn("ck-3", &a).await, "key_cap");
+
+    // ── 4. 키가 하나뿐이고 상한에 닿아 표지까지 섰을 때, 사람이 직접 부른 턴 — 소유자가 시킨 것이면 그 키로 가고, 아니면 상한 답이다.
+    run(
+        p,
+        "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &b],
+    )
+    .await;
+    let called = async |tok: &str, leased: Option<&str>, others: bool| {
+        let root = one(
+            p,
+            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
+            &[&ch, &owner],
+        )
+        .await;
+        let lease = one(
+            p,
+            "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, credential_id, expires_at) \
+             values (encode(sha256(convert_to($1, 'UTF8')), 'hex'), $2::uuid, $3::uuid, $4::uuid, $5::uuid, $4::uuid, nullif($6, '')::uuid, now() + interval '5 minutes') \
+             returning id::text",
+            &[tok, &bot, &op, &root, &ch, leased.unwrap_or("")],
+        )
+        .await;
+        tag(
+            &cc::turn_credential_for(&st, &bot, &op, &lease, tok, others)
+                .await
+                .unwrap(),
+        )
+    };
+    run(p, "delete from exec_credential_limit", &[]).await;
+    assert_eq!(called("ck-4", Some(&a), true).await, "key_cap");
+    assert_eq!(capped(&a).await, "1", "거절한 턴이 표지를 남겼다");
+    // 표지가 선 뒤에도 — 발급이 그 줄을 적어 뒀든, 비워 둬서 여기서 고르든.
+    assert_eq!(called("ck-5", Some(&a), false).await, "secret:no_value");
+    assert_eq!(called("ck-6", None, false).await, "secret:no_value");
+    assert_eq!(called("ck-7", None, true).await, "key_cap");
 }

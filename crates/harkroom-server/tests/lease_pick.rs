@@ -175,7 +175,7 @@ async fn the_lease_is_the_one_place_a_turn_credential_is_picked() {
     assert_eq!(pinned(&pool, &i1.thread_root_id, &bot).await, None);
 
     // ── 2. 턴 답은 임대 값을 읽는다.
-    let t1 = cc::turn_credential(&st, &bot, &op, &i1.lease_id, &i1.token)
+    let t1 = cc::turn_credential_as_owner(&st, &bot, &op, &i1.lease_id, &i1.token)
         .await
         .unwrap();
     assert_eq!(tag(&t1), format!("pool:{a}"));
@@ -189,7 +189,7 @@ async fn the_lease_is_the_one_place_a_turn_credential_is_picked() {
         &[&i2.lease_id, &b],
     )
     .await;
-    let t2 = cc::turn_credential(&st, &bot, &op, &i2.lease_id, &i2.token)
+    let t2 = cc::turn_credential_as_owner(&st, &bot, &op, &i2.lease_id, &i2.token)
         .await
         .unwrap();
     assert_eq!(tag(&t2), format!("pool:{b}"));
@@ -204,7 +204,7 @@ async fn the_lease_is_the_one_place_a_turn_credential_is_picked() {
         &[&i2.thread_root_id, &bot, &a],
     )
     .await;
-    let t3 = cc::turn_credential(&st, &bot, &op, &i2.lease_id, &i2.token)
+    let t3 = cc::turn_credential_as_owner(&st, &bot, &op, &i2.lease_id, &i2.token)
         .await
         .unwrap();
     assert_eq!(tag(&t3), format!("pool:{b}"));
@@ -224,7 +224,7 @@ async fn the_lease_is_the_one_place_a_turn_credential_is_picked() {
         &[&bot, &b],
     )
     .await;
-    let t4 = cc::turn_credential(&st, &bot, &op, &i3.lease_id, &i3.token)
+    let t4 = cc::turn_credential_as_owner(&st, &bot, &op, &i3.lease_id, &i3.token)
         .await
         .unwrap();
     assert_eq!(tag(&t4), Denial::NotAllowed.code());

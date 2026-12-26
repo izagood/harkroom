@@ -466,6 +466,27 @@ void main() {
     expect(find.byKey(const Key('ask-option-m1-deny')), findsNothing);
   });
 
+  testWidgets('끝난 중립 거울은 상태를 적고, 정하라는 안내는 없다', (tester) async {
+    const closed = '2026-10-21T05:41:00Z';
+    for (final (n, root, ask, want) in [
+      (1, 'root-owner', {'answeredWith': 'deny', 'answeredBy': 'me-1'}, '정해졌다'),
+      (2, 'root-owner', {'closedAt': closed, 'closedReason': 'expired'}, '만료됨 · 에이전트가 다시 청해야 한다'),
+      (3, 'root-owner', {'closedAt': closed, 'closedReason': 'superseded'}, '새 카드로 바뀜'),
+      (4, 'root-owner', {'closedAt': closed, 'closedReason': 'replied'}, '글로 답했다'),
+      (5, 'root1', {'answeredWith': 'deny', 'answeredBy': 'me-1'}, '정해졌다'),
+    ]) {
+      await tester.pumpWidget(wrap(app, card(permMeta(ask: ask, mirror: {'rootId': root, 'neutral': true}), id: 'e$n')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(Key('perm-neutral-ended-e$n'))).data, want);
+      expect(find.byKey(Key('perm-neutral-decide-e$n')), findsNothing);
+      expect(find.byKey(Key('perm-open-original-e$n')), root == 'root-owner' ? findsOneWidget : findsNothing);
+    }
+    await tester.pumpWidget(wrap(app, card(permMeta(mirror: {'rootId': 'root-owner', 'neutral': true}), id: 'e9')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('perm-neutral-ended-e9')), findsNothing);
+    expect(find.byKey(const Key('perm-neutral-decide-e9')), findsOneWidget);
+  });
+
   testWidgets('영어', (tester) async {
     await tester.pumpWidget(wrap(app, card(permMeta()), lang: 'en'));
     expect(find.text('For this mandate'), findsOneWidget);
@@ -685,10 +706,24 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('이 일의 스레드에 더함 · '), findsOneWidget);
       expect(find.byKey(const Key('perm-work-applies')), findsOneWidget);
+      const remove = Key('perm-work-remove-m1');
+      // 서버가 뺄 수 있다고 하지 않은 주인에게는 아무 말도 하지 않는다.
+      expect(find.byKey(remove), findsNothing);
+      for (final (answer, owner, text) in [
+        ({...hidden, 'canRevoke': true}, 'me-1', '허락 빼기는 데스크톱 앱에서 한다'),
+        (work({'canAdd': false, 'why': 'not_pending'}), 'other', '빼는 것은 에이전트 주인만 할 수 있다'),
+      ]) {
+        cardWork = () async => answer;
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(wrap(app, card(meta(ask: ask, pr: {'status': 'granted', 'decidedBy': 'me-1', 'ownerAccountId': owner}))));
+        await tester.pumpAndSettle();
+        expect(tester.widget<Text>(find.byKey(remove)).data, text);
+      }
       await tester.pumpWidget(const SizedBox());
       await tester.pumpWidget(wrap(app, card(meta(ask: ask, pr: {'status': 'granted', 'lineRevokedAt': '2026-12-26T00:00:00Z'}))));
       await tester.pumpAndSettle();
       expect(find.text('이 카드로 더한 허락을 뺐다'), findsOneWidget);
+      expect(find.byKey(remove), findsNothing);
     });
 
     testWidgets('켜기 전에 선 머지 카드에는 [이번 한 번]과 까닭만 남는다', (tester) async {

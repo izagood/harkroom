@@ -467,14 +467,29 @@ fn advisory_name(class: Option<i64>) -> String {
 
 // ── 잠금·풀 감시 ────────────────────────────────────────────────────────────
 
-/// 감시 주기. 평소에는 [`WAITS_SQL`] 한 문장뿐이고, 기다리는 연결이 없으면 `pg_locks` 는 읽지 않는다.
-const WATCH_EVERY: Duration = Duration::from_secs(2);
-/// 붙지 못했을 때 다시 붙기까지.
-const WATCH_RETRY: Duration = Duration::from_secs(10);
+/// 감시의 간격. 운영은 [`Pace::default`] 만 쓴다 — 시험이 줄여 넣는다([`watch_paced`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    /// 감시 주기. 평소에는 [`WAITS_SQL`] 한 문장뿐이고, 기다리는 연결이 없으면 `pg_locks` 는 읽지 않는다.
+    pub every: Duration,
+    /// 붙지 못했을 때 다시 붙기까지.
+    pub retry: Duration,
+    /// `pool busy` 묶음의 최소 간격.
+    pub busy: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            every: Duration::from_secs(2),
+            retry: Duration::from_secs(10),
+            busy: Duration::from_secs(10),
+        }
+    }
+}
+
 /// 한 번 훑기(접속 포함)의 한도 — DB 도 문장 시한 2초로 끊는다.
 const WATCH_LIMIT: Duration = Duration::from_secs(4);
-/// `pool busy` 묶음의 최소 간격.
-const BUSY_EVERY: Duration = Duration::from_secs(10);
 
 /// 잠금을 기다리는 연결과 막은 연결. `query`(문장 원문) 칸은 읽지 않는다. 다른 역할의 연결은 이름·pid 만 보인다(권한).
 /// `$1` 이 있으면 그 역할의 대기만 — 읽기 쪽 감시가 쓰기 쪽과 같은 줄을 두 번 적지 않게.
@@ -709,6 +724,17 @@ struct Shared {
 /// 연결은 `url`(쓰기 역할) 하나이고, 그 역할이 `read_url` 역할의 연결 상태를 못 볼 때만 `read_url` 로 **하나 더** 쥔다 —
 /// PostgreSQL 은 다른 역할의 상태·잠금 대기를 가리므로 역할마다 자기 것을 본다. 두 역할이 같으면 더 쥐지 않는다.
 pub async fn watch(url: String, read_url: Option<String>, pools: Vec<(&'static str, PgPool)>) {
+    watch_paced(url, read_url, pools, Pace::default()).await;
+}
+
+/// [`watch`] 와 같고 간격만 받는다 — 시험용.
+#[doc(hidden)]
+pub async fn watch_paced(
+    url: String,
+    read_url: Option<String>,
+    pools: Vec<(&'static str, PgPool)>,
+    pace: Pace,
+) {
     let shared = read_url.and_then(|u| {
         let role = options(&u, "hk-watch-read").ok()?.get_username().to_owned();
         let s = Shared {
@@ -719,23 +745,28 @@ pub async fn watch(url: String, read_url: Option<String>, pools: Vec<(&'static s
         };
         Some((u, s))
     });
-    let main = watch_main(&url, &pools, shared.as_ref().map(|(_, s)| s));
+    let main = watch_main(&url, &pools, shared.as_ref().map(|(_, s)| s), pace);
     match &shared {
         Some((u, s)) => {
-            tokio::join!(main, watch_read(u, s));
+            tokio::join!(main, watch_read(u, s, pace));
         }
         None => main.await,
     }
 }
 
-async fn watch_main(url: &str, pools: &[(&'static str, PgPool)], read: Option<&Shared>) {
+async fn watch_main(
+    url: &str,
+    pools: &[(&'static str, PgPool)],
+    read: Option<&Shared>,
+    pace: Pace,
+) {
     let mut conn: Option<PgConnection> = None;
     let mut seen = HashMap::new();
     let mut full_ticks = 0u32;
     let mut busy_at: Option<Instant> = None;
     let mut down = false;
     loop {
-        tokio::time::sleep(if down { WATCH_RETRY } else { WATCH_EVERY }).await;
+        tokio::time::sleep(if down { pace.retry } else { pace.every }).await;
         let full_pool = pools.iter().find(|(_, p)| full(p)).map(|(n, _)| *n);
         full_ticks = if full_pool.is_some() {
             full_ticks + 1
@@ -761,7 +792,7 @@ async fn watch_main(url: &str, pools: &[(&'static str, PgPool)], read: Option<&S
                 }
             };
             sweep_waits(&mut c, &mut seen, None).await?;
-            if busy_at.is_none_or(|t| t.elapsed() >= BUSY_EVERY) {
+            if busy_at.is_none_or(|t| t.elapsed() >= pace.busy) {
                 let timed_out = POOL_TIMED_OUT.swap(false, Ordering::Relaxed);
                 let why = match (timed_out, full_pool) {
                     (true, Some(_)) => Some("pool_timeout"),
@@ -788,7 +819,7 @@ async fn watch_main(url: &str, pools: &[(&'static str, PgPool)], read: Option<&S
 }
 
 /// 읽기 역할의 연결만 본다. 쓰기 쪽이 필요하다고 할 때까지 붙지 않는다.
-async fn watch_read(url: &str, s: &Shared) {
+async fn watch_read(url: &str, s: &Shared, pace: Pace) {
     let mut need = s.need.subscribe();
     let mut busy = s.busy.subscribe();
     let mut conn: Option<PgConnection> = None;
@@ -805,10 +836,10 @@ async fn watch_read(url: &str, s: &Shared) {
             continue;
         }
         let rest = match (down, &conn) {
-            (true, _) => WATCH_RETRY,
+            (true, _) => pace.retry,
             // 처음 붙을 때는 쉬지 않는다 — 그 사이의 `pool busy` 가 `hidden` 으로 남지 않게.
             (false, None) => Duration::ZERO,
-            (false, Some(_)) => WATCH_EVERY,
+            (false, Some(_)) => pace.every,
         };
         let why = tokio::select! {
             () = tokio::time::sleep(rest) => None,

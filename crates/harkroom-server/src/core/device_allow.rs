@@ -10,6 +10,8 @@
 //! - 켜는 곳은 `main.rs` 한 군데([`enable`]) — 쓰기 풀에 [`DEVICE_ALLOW_PRIVILEGES`] 가 다 있을 때만. 오퍼레이터 코어 권한 묶음
 //!   (`write::OPERATOR_PRIVILEGES`)에 넣지 않는다: 거기 넣으면 GRANT 가 늦을 때 오퍼레이터 표면 전체가 꺼진다.
 //! - 개인 자격증명 에이전트는 소유자 자신의 기기만 유효하다 — 읽을 때 줄마다 판정한다([`LIST_SQL`] 의 `effective`).
+use super::exec_credential::{AddRefused, Added};
+use super::exec_key_central::KeyGrant;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::OnceLock;
@@ -302,6 +304,8 @@ pub enum Refusal {
     AssignedOperator,
     /// 같이 넣으려던 실행 줄이 거절됐다(에이전트 주인이 아님·줄 없음·풀 줄인데 그 기기 주인이 아님). 기기도 들어가지 않는다.
     LineRefused,
+    /// 같이 넣으려던 줄이 「키 넣기」 줄인데 부여를 세울 수 없는 서버 상태다(기기 판정 꺼짐). 기기도 들어가지 않는다.
+    KeyGateOff,
 }
 
 impl Refusal {
@@ -334,6 +338,11 @@ impl Refusal {
                 S::FORBIDDEN,
                 "credential_not_allowed",
                 "that credential cannot be added to the agent by this account",
+            ),
+            Self::KeyGateOff => (
+                S::CONFLICT,
+                "device_gate_off",
+                "giving a key to an agent needs the device check to be on",
             ),
         }
     }
@@ -400,15 +409,22 @@ pub async fn add_judged(
     credential: Option<&str>,
     judge: Judge,
 ) -> Result<Result<(), Refusal>, sqlx::Error> {
-    Ok(
-        add_judged_harness(pool, agent, operator, by, credential, judge)
-            .await?
-            .map(|_| ()),
+    Ok(add_judged_harness(
+        pool,
+        agent,
+        operator,
+        by,
+        credential,
+        judge,
+        KeyGrant::Denied,
     )
+    .await?
+    .map(|_| ()))
 }
 
 /// H2(security r1) — [`add_judged`] 와 같고, 같이 넣은 실행 줄의 하네스가 에이전트 하네스 집합에 **새로** 들었으면 그 이름을
 /// 돌려준다. 그때 migration 247 트리거가 같은 tx 에서 집합에 넣고 비밀 부여를 정지했다 — 라우트가 감사를 남긴다.
+/// 같이 넣는 줄이 「키 넣기」 줄이면 부여도 세운다 — `grant` 는 그 요청이 부여를 세울 수 있는지다.
 pub async fn add_judged_harness(
     pool: &PgPool,
     agent: &str,
@@ -416,8 +432,9 @@ pub async fn add_judged_harness(
     by: &str,
     credential: Option<&str>,
     judge: Judge,
-) -> Result<Result<Option<String>, Refusal>, sqlx::Error> {
-    let mut new_harness: Option<String> = None;
+    grant: KeyGrant,
+) -> Result<Result<Added, Refusal>, sqlx::Error> {
+    let mut added = Added::default();
     let mut tx = pool.begin().await?;
     let gate = match judge {
         Judge::Legacy if credential.is_some() => return Ok(Err(Refusal::NotFound)),
@@ -450,11 +467,14 @@ pub async fn add_judged_harness(
     .await?;
     if let Some(device_gate) = gate {
         if let Some(cred) = credential {
-            match super::exec_credential::allow_add_in_harness(&mut tx, by, agent, cred, true)
-                .await?
+            match super::exec_credential::allow_add_in_harness(
+                &mut tx, by, agent, cred, true, grant,
+            )
+            .await?
             {
-                None => return Ok(Err(Refusal::LineRefused)),
-                Some(h) => new_harness = h,
+                Err(AddRefused::KeyGateOff) => return Ok(Err(Refusal::KeyGateOff)),
+                Err(_) => return Ok(Err(Refusal::LineRefused)),
+                Ok(a) => added = a,
             }
         }
         // 배정된 기기 자신은 줄을 묻지 않는다(이미 도는 기기다).
@@ -474,7 +494,7 @@ pub async fn add_judged_harness(
         }
     }
     tx.commit().await?;
-    Ok(Ok(new_harness))
+    Ok(Ok(added))
 }
 
 /// AG4 — 뺀 기기의 풀 줄을 그 에이전트의 허용 목록에서 뺀다(그 기기에서만 쓰는 줄이다). `$1` 에이전트 · `$2` 기기.
@@ -663,11 +683,17 @@ pub async fn add_route(
         &me.id,
         credential.as_deref(),
         judge_now(),
+        super::exec_key_central::key_grant(&me, &auth),
     )
     .await;
     // H2(security r1) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 부여를 정지했다. 허용 줄 넣기 라우트와 같은 감사.
-    if let (Ok(Ok(Some(h))), Some(cred)) = (&out, credential.as_deref()) {
-        audit_new_harness(pool, &me, &agent, cred, h).await;
+    if let (Ok(Ok(added)), Some(cred)) = (&out, credential.as_deref()) {
+        if let Some(h) = &added.new_harness {
+            audit_new_harness(pool, &me, &agent, cred, h).await;
+        }
+        if added.key_granted {
+            audit_key_granted(pool, &me, &agent, cred).await;
+        }
     }
     manage_answer(out.map(|r| r.map(|_| ())))
 }
@@ -703,6 +729,27 @@ pub fn withdraw_from(operator: &str, agent: &str) {
 
 pub fn withdraw_frame(agent: &str) -> serde_json::Value {
     serde_json::json!({ "type": "unassign", "agentId": agent, "drain": true })
+}
+
+/// 기기 더하기로 넣은 줄이 키 부여까지 세웠을 때의 감사 — 허용 줄 넣기 라우트와 같은 줄이다.
+async fn audit_key_granted(
+    pool: &PgPool,
+    me: &crate::auth::Account,
+    agent: &str,
+    credential_id: &str,
+) {
+    crate::write::record_audit(
+        pool,
+        crate::write::AuditEntry {
+            action: "exec.credential.allow_added",
+            actor_id: Some(&me.id),
+            actor_handle: Some(&me.handle),
+            target: Some(agent),
+            ip: None,
+            detail: serde_json::json!({ "credentialId": credential_id, "keyGranted": true, "via": "device_allow" }),
+        },
+    )
+    .await;
 }
 
 /// H2(security r1) — 기기 더하기로 넣은 줄이 하네스 집합을 넓혔을 때의 감사 두 줄(`agent.harnesses.auto`·`secret.grant.suspended`).

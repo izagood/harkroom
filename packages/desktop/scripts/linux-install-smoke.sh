@@ -3,8 +3,8 @@
 #
 #   linux-install-smoke.sh <bundle 폴더> <launch-smoke.sh>
 #
-# `linux-desktop-build` 의 앞 단계는 deb 을 **풀어서** 띄운다 — 빌드 러너에는 webkit·gtk 개발 패키지가 이미 깔려
-# 있어서, deb 의 Depends 가 모자라도 그 단계는 초록이다. 여기서는 아무것도 없는 공식 이미지에서
+# 빌드 러너에서 바로 띄우지 않는 까닭: 그 러너에는 webkit·gtk 개발 패키지가 이미 깔려 있어서, deb 의 Depends 가
+# 모자라도 초록이다. 여기서는 아무것도 없는 공식 이미지에서
 #   deb      : `apt-get install ./…deb` 가 Depends 를 스스로 끌어오는가 → 세 실행 파일의 공유 라이브러리가 다 찾아지는가
 #              → bwrap·socat 이 깔렸는가 → 일반 사용자로 띄워 setup 을 지나 10초를 버티는가
 #   AppImage : webkit 을 깔지 않은 다른 빈 컨테이너에서 일반 사용자로 띄워 같은 기동 판정을 지나는가

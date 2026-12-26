@@ -47,14 +47,27 @@ async fn closed_for(pool: &PgPool, agent: &str, cause: &str) -> sqlx::Result<boo
         return Ok(true);
     }
     if leases.is_empty() {
-        let mut read =
-            super::assign_principal::principals(pool, agent, &[cause.to_owned()]).await?;
-        if let Some(p) = read.remove(&cause.to_ascii_lowercase()).flatten() {
+        if let Some(p) = cause_principal(pool, agent, cause).await? {
             return Ok(owner(pool, agent).await.as_deref() != Some(p.as_str()));
         }
     } else if !leases.contains(&None) {
         return Ok(false);
     }
+    cause_doubtful(pool, agent, cause).await
+}
+
+/// 임대가 없는 원인 글의 시킨 사람 — 발급과 같은 계산이다. `None` 은 「모름」. 읽기 범위([`super::principal_read`])도 같이 쓴다.
+pub async fn cause_principal(
+    pool: &PgPool,
+    agent: &str,
+    cause: &str,
+) -> sqlx::Result<Option<String>> {
+    let mut read = super::assign_principal::principals(pool, agent, &[cause.to_owned()]).await?;
+    Ok(read.remove(&cause.to_ascii_lowercase()).flatten())
+}
+
+/// 원인 글이 선 스레드가 [`doubtful`] 인가. 읽기 범위([`super::principal_read`])도 같이 쓴다.
+pub async fn cause_doubtful(pool: &PgPool, agent: &str, cause: &str) -> sqlx::Result<bool> {
     let root: String = sqlx::query_scalar(ROOT_SQL)
         .bind(cause)
         .fetch_one(pool)
@@ -78,7 +91,7 @@ pub async fn refuse(pool: &PgPool, agent: &str, cause: Option<&str>, tool: &str)
 }
 
 /// 스레드마다 남의 글(소유자 아닌 사람, 소유자가 다른 에이전트)이 있는가 — `called` 면 남이 부른 적이 있거나, 남이 시킨 것으로 적힌 줄·시킨 사람을 계산했는데 소유자가 아닌 줄(모름 포함)·소유자가
-/// 아닌 계정이 답한 카드가 있는 스레드도 센다.
+/// 아닌 계정이 답한 카드(고른 답·글로 한 답)가 있는 스레드도 센다.
 /// `$1` 에이전트 · `$2` 스레드 머리들.
 fn others_side_sql(called: bool) -> String {
     use super::assign_principal::{others_expr, others_said_expr};
@@ -90,7 +103,9 @@ fn others_side_sql(called: bool) -> String {
                where (op.thread_root_id = t.root or op.id = t.root) \
                  and ((op.principal_account_id is not null and op.principal_account_id is distinct from o.id) \
                    or (op.shadow_principal_branch is not null and op.shadow_principal_id is distinct from o.id) \
-                   or op.meta->'ask'->>'answeredBy' <> coalesce(o.id::text, '')))",
+                   or op.meta->'ask'->>'answeredBy' <> coalesce(o.id::text, '') \
+                   or op.meta->'ask'->>'repliedBy' <> coalesce(o.id::text, '-') \
+                   or (op.meta->'ask'->>'closedReason' = 'replied' and op.meta->'ask'->>'closedBy' is distinct from o.id::text)))",
             others_expr(args.0, args.1, args.2)
         );
     }

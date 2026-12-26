@@ -6693,7 +6693,7 @@ async fn main() {
                 pool,
                 write,
                 hub.subscribe(),
-                direct::RECHECK_EVERY,
+                direct::Timing::default(),
             )
             .await
             {
@@ -7334,6 +7334,17 @@ async fn enable_key_budget(pool: &sqlx::PgPool) {
                     "unset"
                 }
             );
+            // 중계가 센 값(290)은 표 권한이 있을 때만 합에 넣는다 — 없다고 상한 판정이 꺼지지 않게 따로 본다.
+            use harkroom_server::core::relay_usage::RELAY_USAGE_PRIVILEGES;
+            match write::missing_in(pool, RELAY_USAGE_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => key_budget::enable_relay_sum(),
+                Ok(m) => {
+                    eprintln!("front: key budget without relay usage — missing privileges {m:?}")
+                }
+                Err(_) => {
+                    eprintln!("front: key budget without relay usage — privilege check failed")
+                }
+            }
             key_budget::enable(pool.clone(), mode);
         }
         Ok(m) => eprintln!("front: key budget off — missing privileges {m:?}"),

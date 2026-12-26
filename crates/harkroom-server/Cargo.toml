@@ -37,18 +37,19 @@ webpki-roots = "=1.0.11"
 # avcs 클라이언트(`avcs_http`)의 scheme 별 커넥터 — hyper-util legacy Client 가 받는 Service 트레이트. 이미 잠금 파일에 있던 판.
 tower-service = "=0.3.3"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
 sqlx = { version = "=0.9.0", default-features = false, features = ["postgres", "runtime-tokio"] }
 # 오퍼레이터 직접 연결 입구(`direct`). 기본 기능은 끈다 — 공유기 포트 열기(portmapper)·지표·후양자 키 교환이 빠진다.
-iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+# `unstable-net-report` 는 바깥 주소를 알아냈는지 읽는 데만 쓴다(판이 못 박혀 있어 모르는 새 바뀌지 않는다).
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring", "unstable-net-report"] }
 # iroh 가 쓰는 QUIC. 알려진 취약점(<1.6.0)이 있는 판으로 풀리지 않게 직접 못 박는다.
 futures-core = { version = "=0.3.34", default-features = false }
 noq = { version = "=1.7.0", default-features = false }
 noq-proto = { version = "=1.7.0", default-features = false }
 # 느린 문장 기록(`db_trace`) — sqlx 가 내는 사건을 받는 구독자만 쓴다. 이미 잠금 파일에 있던 판.
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
-tokio = { version = "=1.48.0", features = ["macros", "rt-multi-thread", "net", "signal", "time", "io-util", "sync"] }
+tokio = { version = "=1.51.7", features = ["macros", "rt-multi-thread", "net", "signal", "time", "io-util", "sync"] }
 # 서버 ↔ UI 타입(P6)의 TS 생성. 생성 import 의 `.js` 는 아래 `TS_RS_IMPORT_EXTENSION` 참고.
 ts-rs = "=12.0.1"
 # 링크 판정(C3a-3a) — shared `isDrawnLink` 의 `new URL()` 과 같은 WHATWG 파서. 이미 잠금 파일에 있던 판.
@@ -97,4 +98,4 @@ rcgen = { version = "=0.13.2", default-features = false, features = ["crypto", "
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 # 직접 연결 시험(`direct_entrance`)의 중계 서버 — 이 기계 안에만 띄운다. 배포 바이너리에는 들어가지 않는다.
 iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "tls-ring"] }
-tokio = { version = "=1.48.0", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
+tokio = { version = "=1.51.7", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }

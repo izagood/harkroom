@@ -187,6 +187,10 @@ pub async fn sync_ask_mirrors(
                     '{ask,closedAt}', to_jsonb($2::text)), \
                     '{ask,closedBy}', coalesce(to_jsonb($3::text), 'null'::jsonb)), \
                     '{ask,closedReason}', to_jsonb($4::text)) \
+                  || case when $5::text is null then '{}'::jsonb \
+                     else jsonb_build_object('ask', (meta::jsonb)->'ask' \
+                       || jsonb_build_object('closedAt', $2::text, 'closedBy', $3::text) \
+                       || jsonb_build_object('closedReason', $4::text, 'repliedBy', $5::text)) end \
               where meta->'ask'->>'mirrorOf' = $1 and deleted_at is null \
                 and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null \
               returning id::text, author_id::text",
@@ -195,6 +199,7 @@ pub async fn sync_ask_mirrors(
             .bind(closed_at)
             .bind(s("closedBy"))
             .bind(s("closedReason").unwrap_or_else(|| "declined".to_owned()))
+            .bind(s("repliedBy"))
             .fetch_all(&mut *conn)
             .await?;
             (rows, AskWake::Closed, s("closedBy").unwrap_or_default())

@@ -14,8 +14,11 @@ use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
+/// DB 가 없는 풀. `/ws` 는 스냅숏 전에 에이전트 presence 를 DB 에서 읽고 실패하면 사람 소켓만 낸다 — sqlx 는 거절된 접속을
+/// `acquire_timeout`(기본 30초)까지 다시 시도하므로, 줄이지 않으면 시험마다 첫 스냅숏을 30초 기다린다.
 fn lazy_pool() -> sqlx::PgPool {
     sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(200))
         .connect_lazy("postgres://nobody@127.0.0.1:1/none")
         .unwrap()
 }
@@ -48,6 +51,21 @@ fn ticket(core: &Core) -> String {
     })
 }
 
+/// 큰 이벤트를 **서버가 이 연결을 놓을 때까지** 낸다. 필요한 양은 줄 상한(`SEND_QUEUE`)에 그 기계의 TCP 버퍼를 더한 만큼이라
+/// 기계마다 다르다 — 정해 둔 양을 다 보내지 않고 넘친 순간 멈춘다. 상한이 없어 놓지 않으면 `SEND_QUEUE * 8` 개에서 그친다.
+async fn flood(core: &Core, hub: &Hub) {
+    let big = "x".repeat(64 * 1024);
+    for i in 0..(SEND_QUEUE * 8) {
+        if core.connections.lock().unwrap().is_empty() {
+            return;
+        }
+        hub.emit(json!({ "type": "presence.changed", "accountId": format!("a{i}"), "online": true, "pad": big }));
+        if i % 16 == 0 {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_client_that_does_not_read_is_closed_with_1013() {
     let (base, core, hub) = core_front(Duration::from_secs(60)).await;
@@ -64,13 +82,7 @@ async fn a_client_that_does_not_read_is_closed_with_1013() {
         }
     }
     // 상한보다 훨씬 많이, 크게 — TCP 버퍼가 차서 쓰는 일꾼이 멈추면 줄이 넘친다.
-    let big = "x".repeat(64 * 1024);
-    for i in 0..(SEND_QUEUE * 8) {
-        hub.emit(json!({ "type": "presence.changed", "accountId": format!("a{i}"), "online": true, "pad": big }));
-        if i % 64 == 0 {
-            tokio::task::yield_now().await;
-        }
-    }
+    flood(&core, &hub).await;
     // 이제 읽는다 — 쌓인 프레임 뒤에(또는 먼저) 1013 닫기가 와야 한다.
     let code = tokio::time::timeout(Duration::from_secs(20), async {
         while let Some(m) = client.next().await {
@@ -133,13 +145,7 @@ async fn a_client_that_never_reads_does_not_pin_the_socket_worker() {
     }
     assert_eq!(core.live_socket_workers(), 1);
     // TCP 버퍼를 채우고 줄을 넘긴다 — 이후로 클라이언트는 **끝까지 읽지 않는다**(연결은 쥐고 있다).
-    let big = "x".repeat(64 * 1024);
-    for i in 0..(SEND_QUEUE * 8) {
-        hub.emit(json!({ "type": "presence.changed", "accountId": format!("a{i}"), "online": true, "pad": big }));
-        if i % 64 == 0 {
-            tokio::task::yield_now().await;
-        }
-    }
+    flood(&core, &hub).await;
     let gone = tokio::time::timeout(Duration::from_secs(15), async {
         while core.live_socket_workers() != 0 {
             tokio::time::sleep(Duration::from_millis(50)).await;

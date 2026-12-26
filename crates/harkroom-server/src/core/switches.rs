@@ -323,7 +323,7 @@ pub const LIGHT_WORK: Switch = Switch {
 };
 
 /// 시킨 사람 잇기(카드 답) — `on` 이면 내가 세운 카드의 답으로 깬 턴의 임대에, 답한 사람이 아니라 **카드를 세운 턴을 시킨 사람**을
-/// 적는다(`principal_shadow::effective`). 답한 이가 그 사람도 소유자도 아니거나 그 값을 모르면 비운다. 카드의 승인·선택을 누가 했는지는 카드의 답 칸이 그대로 말한다.
+/// 적는다(`principal_shadow::effective`). 답한 이가 그 사람도 소유자도 아니거나 그 값을 모르면 비운다. 남이 세운 카드로 깬 턴도 답한 이가 그러면 비운다. 카드의 승인·선택을 누가 했는지는 카드의 답 칸이 그대로 말한다.
 /// 임대의 시킨 사람은 부름·위임장 판정의 근거라 등급은 카드다. 쓰기 역할에 `principal_shadow::SHADOW_PRIVILEGES` 가 없으면 켜도
 /// 지금 값 그대로다. 끄면 다음 임대부터 원복된다. 주체는 임대를 받는 에이전트다.
 pub const PRINCIPAL_ASK: Switch = Switch {
@@ -424,7 +424,7 @@ pub const JUDGE: Switch = Switch {
 };
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴의 MCP 읽기가 그 사람에게도 보이는 채널로 좁아지고, 첨부 미리보기 토큰은 내주지 않는다
-/// (`principal_read`). 시킨 사람을 모르는 턴은 그대로 두고 수를 센다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다.
+/// (`principal_read`). 시킨 사람을 모르는 턴은 소유자 쪽만 쓴 스레드에서만 그대로 두고 수를 세며, 아니면 거절한다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다.
 /// 함께 켜야 하는 다른 스위치가 있어 등급은 카드다. 주체는 읽는 에이전트다.
 pub const PRINCIPAL_READ: Switch = Switch {
     key: "HARKROOM_PRINCIPAL_READ",

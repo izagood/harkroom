@@ -6,6 +6,7 @@
 //! - 역할 내림(`grant.changed`)도 바로 끊는다. 알림이 없어도 주기 확인이 따라간다.
 //! - 직접 경로가 죽어 중계만 남으면 서버가 끊는다. 중계로만 붙은 기기의 요청에는 답하지 않는다.
 //! - 등록 안 된 기기가 중계로 오면 악수 전에 버려져 아무 답도 받지 못한다.
+//! - 중계가 둘이면 하나가 죽어도 붙고, 중계 하나만 아는 옛 오퍼레이터도 서버가 있는 중계로 온다.
 //! - 같은 키로 새 서버가 떠도 옛 서버의 연결은 살고, 새 연결은 새 서버로 간다.
 mod common;
 
@@ -16,7 +17,7 @@ use harkroom_server::core::events::{Hub, spawn_outbox_listener};
 use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::OperatorHub;
 use harkroom_server::direct::{
-    self, ALPN, CLOSE_NO_DIRECT, CLOSE_RELAYED, CLOSE_REVOKED, Config, Entrance,
+    self, ALPN, CLOSE_NO_DIRECT, CLOSE_RELAYED, CLOSE_REVOKED, Config, Entrance, Timing,
 };
 use http_body_util::BodyExt;
 use iroh::endpoint::{Connection, ConnectionError, presets};
@@ -28,6 +29,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const NEVER: Duration = Duration::from_secs(3600);
+
+/// 주기 확인만 바꾸고 나머지는 운영 기본값.
+fn every(recheck: Duration) -> Timing {
+    Timing {
+        recheck,
+        ..Timing::default()
+    }
+}
 
 struct Env {
     url: String,
@@ -91,7 +100,7 @@ struct Server {
 const NO_RELAY: &str = "http://127.0.0.1:9";
 
 async fn server(db: &Env, n: u8, recheck: Duration) -> Server {
-    server_with(db, n, "one", NO_RELAY, recheck).await
+    server_with(db, n, "one", NO_RELAY, every(recheck)).await
 }
 
 /// 이벤트를 듣기 시작할 때까지 기다린다. 그 전에 낸 이벤트는 사라진다(운영에서는 주기 확인이 메운다).
@@ -115,12 +124,17 @@ async fn heard(db: &Env, events: &Hub) {
 }
 
 /// `n` 은 비밀 키, `name` 은 `/which` 가 답하는 이름이다(같은 키의 서버 둘을 가른다).
-async fn server_with(
+async fn server_with(db: &Env, n: u8, name: &'static str, relay: &str, timing: Timing) -> Server {
+    server_on(db, n, name, relay, None, timing).await
+}
+
+async fn server_on(
     db: &Env,
     n: u8,
     name: &'static str,
     relay: &str,
-    recheck: Duration,
+    extra: Option<&str>,
+    timing: Timing,
 ) -> Server {
     let events = Hub::new();
     spawn_outbox_listener(db.pool.clone(), db.url.clone(), events.clone());
@@ -145,7 +159,9 @@ async fn server_with(
     let path = std::env::temp_dir().join(format!("hk-direct-it-{}-{n}-{name}", std::process::id()));
     std::fs::write(&path, hex::encode([n; 32])).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
-    let cfg = Config::parse(Some(relay), path.to_str()).unwrap().unwrap();
+    let cfg = Config::parse(Some(relay), extra, path.to_str())
+        .unwrap()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
     let entrance = direct::start(
         cfg,
@@ -153,7 +169,7 @@ async fn server_with(
         db.pool.clone(),
         db.write.clone(),
         events.subscribe(),
-        recheck,
+        timing,
     )
     .await
     .unwrap();
@@ -457,7 +473,12 @@ async fn server_cuts_when_only_the_relay_is_left() {
     let key = SecretKey::from_bytes(&[45; 32]);
     allow(&db.pool, &op, &key).await;
     let (_relay, url) = relay().await;
-    let s = server_with(&db, 5, "one", &url, NEVER).await;
+    // 경로의 유휴 한계만 줄인다(기본 15초) — 다리가 끊긴 것을 서버가 알아채는 시간이다.
+    let timing = Timing {
+        path: Some((Duration::from_secs(4), Duration::from_secs(1))),
+        ..every(NEVER)
+    };
+    let s = server_with(&db, 5, "one", &url, timing).await;
     online(&s).await;
     let port = s
         .entrance
@@ -513,7 +534,12 @@ async fn relay_only_device_gets_no_answer_and_a_stranger_gets_no_handshake() {
     let key = SecretKey::from_bytes(&[46; 32]);
     allow(&db.pool, &op, &key).await;
     let (_relay, url) = relay().await;
-    let s = server_with(&db, 6, "one", &url, NEVER).await;
+    // 직접 경로를 기다리는 시한만 줄인다(기본 30초).
+    let timing = Timing {
+        direct_wait: Duration::from_secs(3),
+        ..every(NEVER)
+    };
+    let s = server_with(&db, 6, "one", &url, timing).await;
     online(&s).await;
 
     // 등록 안 된 기기: 거절 답도 오지 않는다.
@@ -522,8 +548,12 @@ async fn relay_only_device_gets_no_answer_and_a_stranger_gets_no_handshake() {
         .bind()
         .await
         .unwrap();
+    // 중계에 붙은 뒤부터 잰다 — 느린 기계에서 닿지도 못한 채 「답이 없다」로 지나가지 않게.
+    tokio::time::timeout(Duration::from_secs(10), stranger.online())
+        .await
+        .expect("낯선 기기가 중계에 붙지 못했다");
     let tried = stranger.connect(via(&s, &url), ALPN);
-    let r = tokio::time::timeout(Duration::from_secs(5), tried).await;
+    let r = tokio::time::timeout(Duration::from_secs(2), tried).await;
     assert!(r.is_err(), "등록 안 된 기기가 답을 받았다: {r:?}");
 
     // 같은 길로 등록된 기기는 악수까지 된다 — 위가 길이 막혀서 그런 것이 아니다. 그래도 요청은 받지 않는다.
@@ -550,6 +580,62 @@ async fn relay_only_device_gets_no_answer_and_a_stranger_gets_no_handshake() {
     );
 }
 
+/// 첫 중계가 죽어 있으면 서버는 둘째 중계에 붙고, `relayUrl` 하나만 읽는 옛 오퍼레이터에게 그 중계를 알려 준다.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_first_relay_does_not_strand_old_or_new_operators() {
+    let Some(db) = env().await else {
+        return;
+    };
+    // 허용 목록은 서버가 뜰 때 읽는다 — 기기를 먼저 등록한다.
+    let mut devices = vec![];
+    for (n, name) in [(49, "de-old"), (50, "de-new")] {
+        let (_, op) = seed(&db.pool, name).await;
+        let key = SecretKey::from_bytes(&[n; 32]);
+        allow(&db.pool, &op, &key).await;
+        devices.push((name, op, key));
+    }
+    let (_relay, live) = relay().await;
+    let s = server_on(&db, 9, "one", NO_RELAY, Some(&live), every(NEVER)).await;
+    online(&s).await;
+    let view = s.entrance.info.view();
+    let all: Vec<&str> = view["relayUrls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(all.len(), 2);
+    assert_eq!(view["relayUrl"], all[0]);
+    assert_eq!(all[0].trim_end_matches('/'), live);
+
+    // 옛 오퍼레이터는 `relayUrl` 만, 새 오퍼레이터는 `relayUrls` 를 모두 쓴다.
+    for ((name, op, key), relays) in devices.into_iter().zip([&all[..1], &all[..]]) {
+        let urls: Vec<iroh::RelayUrl> = relays.iter().map(|r| r.parse().unwrap()).collect();
+        let ep = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::custom(urls.clone()))
+            .secret_key(key)
+            .bind()
+            .await
+            .unwrap();
+        let to = urls
+            .into_iter()
+            .fold(EndpointAddr::new(s.entrance.endpoint.id()), |a, r| {
+                a.with_relay_url(r)
+            });
+        let c = dial(&ep, to).await;
+        until_direct(&c).await;
+        assert_eq!(which(&c, name).await, "one");
+
+        // 진단은 유무와 개수뿐이다.
+        let detail = &audit(&db.pool, &op, "operator.direct.connected").await[0].2;
+        let net = &detail["net"];
+        assert!(net["publicV4"].is_boolean(), "{detail}");
+        assert_eq!(net["relays"].as_array().unwrap().len(), 2);
+        assert!(net["candidates"]["v4Private"].is_u64());
+        assert!(!net.to_string().contains("127.0.0.1"), "{detail}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_server_with_the_same_key_takes_new_connections_only() {
     let Some(db) = env().await else {
@@ -559,7 +645,15 @@ async fn a_new_server_with_the_same_key_takes_new_connections_only() {
     let key = SecretKey::from_bytes(&[48; 32]);
     allow(&db.pool, &op, &key).await;
     let (_relay, url) = relay().await;
-    let old = server_with(&db, 7, "old", &url, NEVER).await;
+    // 유휴 한계를 줄인다(기본 15초, 신호 5초) — 아래에서 그보다 오래 기다린다.
+    let idle = Duration::from_secs(4);
+    let timing = Timing {
+        idle,
+        keep_alive: Duration::from_secs(1),
+        path: Some((idle, Duration::from_secs(1))),
+        ..every(NEVER)
+    };
+    let old = server_with(&db, 7, "old", &url, timing.clone()).await;
     online(&old).await;
     // 실제 쓰임과 같게 중계 주소만 준다 — 직접 경로는 중계에서 만나 연다.
     let ep = relayed(&key, &url).bind().await.unwrap();
@@ -567,14 +661,14 @@ async fn a_new_server_with_the_same_key_takes_new_connections_only() {
     until_direct(&c).await;
     assert_eq!(which(&c, "de-roll").await, "old");
 
-    let new = server_with(&db, 7, "new", &url, NEVER).await;
+    let new = server_with(&db, 7, "new", &url, timing).await;
     online(&new).await;
     let ep2 = relayed(&key, &url).bind().await.unwrap();
     let c2 = dial(&ep2, via(&new, &url)).await;
     until_direct(&c2).await;
     assert_eq!(which(&c2, "de-roll").await, "new");
-    // 옛 연결은 유휴 한계(15초)를 넘겨도 산다.
-    tokio::time::sleep(Duration::from_secs(20)).await;
+    // 옛 연결은 유휴 한계를 넘겨도 산다.
+    tokio::time::sleep(idle + Duration::from_secs(2)).await;
     assert_eq!(which(&c, "de-roll").await, "old");
 
     // 옛 서버가 내려가면 그 연결만 끊기고, 다시 붙으면 새 서버다.

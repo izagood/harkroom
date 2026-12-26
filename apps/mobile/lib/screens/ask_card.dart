@@ -501,6 +501,18 @@ class _AskCardState extends State<AskCard> {
     final id = widget.message.id;
 
     if (perm.neutral) {
+      // 끝난 거울은 기다리는 카드로 읽히지 않게 상태를 적는다. 무엇으로 정해졌는지는 원본에서만 본다.
+      final ended = ask.isOpen
+          ? null
+          : ask.answeredWith != null
+              ? t.askAnswered
+              : ask.isExpired
+                  ? t.permStateExpired
+                  : ask.isSuperseded
+                      ? t.permStateSuperseded
+                      : ask.isReplied
+                          ? t.askReplied
+                          : t.askClosed;
       return Card(
         key: Key('ask-$id'),
         margin: EdgeInsets.zero,
@@ -510,11 +522,15 @@ class _AskCardState extends State<AskCard> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // 원본을 읽을 수 있는 사람에게만 원래 카드로 가는 길을 준다 — 못 보는 사람에게는 눌러도 열리지 않는다.
-              if (mirrorRoot == null)
-                Text(t.permMirrorNeutral, key: Key('perm-neutral-$id'), style: theme.textTheme.bodyMedium)
-              else ...[
+              if (mirrorRoot == null) ...[
+                Text(t.permMirrorNeutral, key: Key('perm-neutral-$id'), style: theme.textTheme.bodyMedium),
+                if (ended != null) Text(ended, key: Key('perm-neutral-ended-$id'), style: theme.textTheme.bodyMedium),
+              ] else ...[
                 Text(t.permMirrorTitle(_agentName(app, mirrorRoot.agentId, t)), style: theme.textTheme.titleSmall),
-                if (ask.isOpen) Text(t.permMirrorDecide, key: Key('perm-neutral-decide-$id'), style: theme.textTheme.bodyMedium),
+                if (ended != null)
+                  Text(ended, key: Key('perm-neutral-ended-$id'), style: theme.textTheme.bodyMedium)
+                else
+                  Text(t.permMirrorDecide, key: Key('perm-neutral-decide-$id'), style: theme.textTheme.bodyMedium),
                 TextButton(
                   key: Key('perm-open-original-$id'),
                   style: TextButton.styleFrom(minimumSize: const Size(0, 44), padding: EdgeInsets.zero),
@@ -678,6 +694,14 @@ class _AskCardState extends State<AskCard> {
       }
     }
     if (endedText != null && perm.decidedViaChat) endedText = '$endedText · ${t.permViaChat}';
+    final added = workHere && !open && !ended && chose == permOptApproveWork && !perm.lineRevoked;
+    final removeHint = !added
+        ? null
+        : (work?.canRevoke ?? false)
+            ? t.permWorkRemoveOnDesktop
+            : meId != null && perm.decidedBy == meId && perm.ownerId != null && perm.ownerId != meId
+                ? t.permWorkOwnerRemoves
+                : null;
     final askedBy = perm.askerId == null ? null : app.accounts[perm.askerId!];
     final askerName = perm.askerId == null ? null : askedBy == null ? t.permAskerUnseen : (askedBy.displayName.isNotEmpty ? askedBy.displayName : askedBy.handle);
     final ownerAcc = perm.mandate?.ownerId == null ? null : app.accounts[perm.mandate!.ownerId!];
@@ -759,6 +783,11 @@ class _AskCardState extends State<AskCard> {
                 warnings: perm.warnings,
                 notes: weekNotes(t, perm.approval, deciding: owner, askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
               ),
+            ],
+            // 더한 뒤 — 빼는 길. 버튼은 데스크톱에만 있고, 주인이 아니면 더한 사람도 스스로 거둘 수 없다.
+            if (removeHint != null) ...[
+              const SizedBox(height: 8),
+              Text(removeHint, key: Key('perm-work-remove-$id'), style: theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted)),
             ],
             if (revealedContext != null && revealedContext.isNotEmpty) ...[
               const SizedBox(height: 6),

@@ -12,11 +12,13 @@ use axum::extract::ConnectInfo;
 use axum::http::{HeaderName, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_core::Stream;
+use harkroom_proto::direct_net::{Candidates, NetSeen};
 use iroh::endpoint::{
     AfterHandshakeOutcome, Connection, EndpointHooks, Incoming, IncomingAddr, PathEvent,
     PortmapperConfig, QuicTransportConfig, RecvStream, SendStream, presets,
 };
-use iroh::{Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr};
+use iroh::unstable_net_report::{NetReport, Probe};
+use iroh::{Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr, Watcher};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
@@ -29,6 +31,11 @@ use tokio::sync::{Semaphore, broadcast, watch};
 
 /// 중계 주소. 비어 있으면 이 입구가 없다.
 pub const ENV_RELAY: &str = "HARKROOM_DIRECT_RELAY_URL";
+/// 더 쓸 중계 주소들(쉼표로 나눈다). [`ENV_RELAY`] 가 비어 있으면 이것도 보지 않는다. 따로 둔 까닭: 옛 서버로 되돌려도 [`ENV_RELAY`]
+/// 하나로 그대로 뜬다.
+pub const ENV_EXTRA: &str = "HARKROOM_DIRECT_EXTRA_RELAY_URLS";
+/// iroh 는 바깥 주소를 앞 다섯 중계에만 묻는다.
+const RELAYS_MAX: usize = 5;
 /// 서버 비밀 키 파일(소문자 hex 64자).
 pub const ENV_KEY_FILE: &str = "HARKROOM_DIRECT_KEY_FILE";
 /// 한 스트림 = HTTP/1.1 연결 하나.
@@ -43,17 +50,38 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// 답 머리가 나올 때까지. 가장 긴 MCP 긴 폴(25초)보다 길다.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
-/// 이 안에 직접 경로가 서지 않으면 끊는다.
-const DIRECT_WAIT: Duration = Duration::from_secs(30);
 /// 고른 길이 닫힌 뒤 다음 길이 정해질 때까지. 넘으면 직접이 아닌 것으로 보고 끊는다.
 const CHOOSE_WAIT: Duration = Duration::from_secs(1);
-const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
-const KEEP_ALIVE: Duration = Duration::from_secs(5);
-pub const RECHECK_EVERY: Duration = Duration::from_secs(60);
 /// 허용 목록을 이만큼 못 읽으면 비우고 모두 끊는다.
 const STALE_MAX: Duration = Duration::from_secs(180);
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 시험이 줄여 넣을 수 있는 시한. 운영은 [`Timing::default`] 만 쓴다(env 로 바꾸는 길은 없다).
+#[derive(Debug, Clone)]
+pub struct Timing {
+    /// 허용 목록을 다시 읽는 주기.
+    pub recheck: Duration,
+    /// 이 안에 직접 경로가 서지 않으면 끊는다.
+    pub direct_wait: Duration,
+    /// 연결의 유휴 한계와 살아 있음 신호 간격.
+    pub idle: Duration,
+    pub keep_alive: Duration,
+    /// 경로 하나의 (유휴 한계, 살아 있음 신호 간격). 비우면 iroh 기본(15초·5초)이다.
+    pub path: Option<(Duration, Duration)>,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            recheck: Duration::from_secs(60),
+            direct_wait: Duration::from_secs(30),
+            idle: Duration::from_secs(15),
+            keep_alive: Duration::from_secs(5),
+            path: None,
+        }
+    }
+}
 
 /// 끊는 까닭(QUIC 닫기 코드).
 pub const CLOSE_REVOKED: u32 = 1;
@@ -103,19 +131,24 @@ pub fn audit_detail(mut detail: Value) -> Value {
 // ── 설정 ──────────────────────────────────────────────────────────────
 
 pub struct Config {
-    relay: RelayUrl,
+    /// 비지 않는다. 첫째가 [`ENV_RELAY`] 다.
+    relays: Vec<RelayUrl>,
     key: SecretKey,
 }
 
-fn parse_relay(raw: &str) -> Result<RelayUrl, String> {
-    let u = url::Url::parse(raw).map_err(|_| format!("{ENV_RELAY} is not a URL"))?;
+fn parse_relay(name: &str, raw: &str) -> Result<RelayUrl, String> {
+    // 쉼표가 든 호스트도 URL 로는 맞다 — 없는 중계를 조용히 기다리지 않게 여기서 막는다.
+    if raw.contains(',') {
+        return Err(format!("{name} takes one URL; put more in {ENV_EXTRA}"));
+    }
+    let u = url::Url::parse(raw).map_err(|_| format!("{name} is not a URL"))?;
     let local = u.host_str() == Some("127.0.0.1");
     if !(u.scheme() == "https" || (u.scheme() == "http" && local)) {
-        return Err(format!("{ENV_RELAY} must be https"));
+        return Err(format!("{name} must be https"));
     }
     // 중계 토큰·키를 주소에 싣지 않는다.
     if !u.username().is_empty() || u.password().is_some() || u.query().is_some() {
-        return Err(format!("{ENV_RELAY} must not carry credentials or a query"));
+        return Err(format!("{name} must not carry credentials or a query"));
     }
     Ok(RelayUrl::from(u))
 }
@@ -145,24 +178,44 @@ fn read_key(path: &str) -> Result<SecretKey, String> {
 
 impl Config {
     /// 중계 주소가 비면 `Ok(None)` — 키 파일은 열어 보지도 않는다.
-    pub fn parse(relay: Option<&str>, key_file: Option<&str>) -> Result<Option<Self>, String> {
+    pub fn parse(
+        relay: Option<&str>,
+        extra: Option<&str>,
+        key_file: Option<&str>,
+    ) -> Result<Option<Self>, String> {
         let Some(relay) = relay.map(str::trim).filter(|v| !v.is_empty()) else {
             return Ok(None);
         };
-        let relay = parse_relay(relay)?;
+        let mut relays = vec![parse_relay(ENV_RELAY, relay)?];
+        let extra = extra.unwrap_or_default().split(',').map(str::trim);
+        for raw in extra.filter(|v| !v.is_empty()) {
+            let r = parse_relay(ENV_EXTRA, raw)?;
+            if !relays.contains(&r) {
+                relays.push(r);
+            }
+        }
+        if relays.len() > RELAYS_MAX {
+            return Err(format!(
+                "{ENV_RELAY} and {ENV_EXTRA} take {RELAYS_MAX} relays at most"
+            ));
+        }
         let path = key_file
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| format!("{ENV_RELAY} is set but {ENV_KEY_FILE} is not"))?;
         Ok(Some(Self {
-            relay,
+            relays,
             key: read_key(path)?,
         }))
     }
 
     pub fn from_env() -> Result<Option<Self>, String> {
         let get = |k: &str| std::env::var(k).ok();
-        Self::parse(get(ENV_RELAY).as_deref(), get(ENV_KEY_FILE).as_deref())
+        Self::parse(
+            get(ENV_RELAY).as_deref(),
+            get(ENV_EXTRA).as_deref(),
+            get(ENV_KEY_FILE).as_deref(),
+        )
     }
 }
 
@@ -172,7 +225,26 @@ impl Config {
 #[derive(Debug, Clone)]
 pub struct Info {
     pub public_key: String,
-    pub relay_url: String,
+    relays: Vec<RelayUrl>,
+    endpoint: Endpoint,
+}
+
+impl Info {
+    /// 서버가 지금 붙어 있는 중계가 맨 앞이다. **서버는 중계 하나에만 붙어 있고 스스로 고르므로**, `relayUrl` 하나만 읽는 옛
+    /// 오퍼레이터에게는 그것을 줘야 만난다. 새 오퍼레이터는 `relayUrls` 를 모두 쓴다.
+    pub fn view(&self) -> Value {
+        let mut relays = self.relays.clone();
+        let home = self.endpoint.home_relay_status().get();
+        if let Some(at) = home
+            .iter()
+            .find(|s| s.is_connected())
+            .and_then(|s| relays.iter().position(|r| r == s.url()))
+        {
+            relays[..=at].rotate_right(1);
+        }
+        let relays: Vec<String> = relays.iter().map(ToString::to_string).collect();
+        json!({ "serverPublicKey": self.public_key, "relayUrl": relays[0], "relayUrls": relays })
+    }
 }
 
 static PROCESS_INFO: OnceLock<Info> = OnceLock::new();
@@ -183,6 +255,67 @@ pub fn set_process_info(i: Info) {
 
 pub fn process_info() -> Option<&'static Info> {
     PROCESS_INFO.get()
+}
+
+// ── 망 진단 ───────────────────────────────────────────────────────────
+
+/// 이 서버가 바깥 주소를 알아냈는지와 내놓은 주소 후보의 개수. IP 값은 싣지 않는다.
+struct Net {
+    endpoint: Endpoint,
+    seen: watch::Receiver<NetSeen>,
+}
+
+impl Net {
+    fn view(&self) -> Value {
+        self.seen.borrow().to_json(own_candidates(&self.endpoint))
+    }
+}
+
+fn own_candidates(ep: &Endpoint) -> Candidates {
+    Candidates::of(ep.addr().ip_addrs().map(SocketAddr::ip))
+}
+
+fn note_report(seen: &mut NetSeen, relays: &[RelayUrl], r: &NetReport) {
+    seen.checked = true;
+    seen.public_v4 = r.global_v4.is_some();
+    seen.public_v6 = r.global_v6.is_some();
+    seen.v4_port_varies = r.mapping_varies_by_dest_ipv4;
+    for (probe, url, _) in r.relay_latency.iter() {
+        let Some(at) = relays.iter().position(|u| u == url) else {
+            continue;
+        };
+        match probe {
+            Probe::QadIpv4 => seen.relays[at].udp_v4 = true,
+            Probe::QadIpv6 => seen.relays[at].udp_v6 = true,
+            Probe::Https => seen.relays[at].https = true,
+            _ => {}
+        }
+    }
+}
+
+/// iroh 의 망 점검을 따라가고, 알아낸 것이 바뀔 때만 서버 로그에 한 줄 남긴다.
+async fn follow_net(ep: Endpoint, relays: Vec<RelayUrl>, tx: watch::Sender<NetSeen>) {
+    let mut reports = ep.net_report();
+    let mut now = reports.get();
+    loop {
+        if let Some(r) = &now {
+            let changed = tx.send_if_modified(|s| {
+                let was = s.clone();
+                note_report(s, &relays, r);
+                *s != was
+            });
+            if changed {
+                eprintln!("direct: net {}", tx.borrow().to_json(own_candidates(&ep)));
+            }
+        }
+        tokio::select! {
+            _ = ep.closed() => return,
+            r = reports.updated() => match r {
+                Ok(r) => now = r,
+                Err(_) => return,
+            },
+        }
+    }
 }
 
 // ── 받지 않는 길 ──────────────────────────────────────────────────────
@@ -318,6 +451,8 @@ struct Shared {
     seq: AtomicU64,
     pending: Arc<Semaphore>,
     rejects: Rejects,
+    direct_wait: Duration,
+    net: Net,
 }
 
 impl Shared {
@@ -353,14 +488,19 @@ impl Entrance {
     }
 }
 
-fn transport() -> QuicTransportConfig {
-    QuicTransportConfig::builder()
+fn transport(t: &Timing) -> QuicTransportConfig {
+    let mut b = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(STREAMS_PER_CONN.into())
         .max_concurrent_uni_streams(0u32.into())
         .datagram_receive_buffer_size(None)
-        .keep_alive_interval(KEEP_ALIVE)
-        .max_idle_timeout(IDLE_TIMEOUT.try_into().ok())
-        .build()
+        .keep_alive_interval(t.keep_alive)
+        .max_idle_timeout(t.idle.try_into().ok());
+    if let Some((idle, keep_alive)) = t.path {
+        b = b
+            .default_path_max_idle_timeout(idle)
+            .default_path_keep_alive_interval(keep_alive);
+    }
+    b.build()
 }
 
 /// `app` 은 https 입구가 쓰는 것과 같은 라우터다. `events` 로 폐기·역할 내림을 바로 따른다([`moves_allow_list`]).
@@ -370,7 +510,7 @@ pub async fn start(
     pool: PgPool,
     write: PgPool,
     events: broadcast::Receiver<Arc<Value>>,
-    recheck: Duration,
+    timing: Timing,
 ) -> Result<Entrance, String> {
     let allowed: Allowed = Arc::default();
     match load(&pool).await {
@@ -381,20 +521,25 @@ pub async fn start(
             crate::db_trace::kind(&e)
         ),
     }
-    let info = Info {
-        public_key: cfg.key.public().to_string(),
-        relay_url: cfg.relay.to_string(),
-    };
+    let public_key = cfg.key.public().to_string();
     let endpoint = Endpoint::builder(presets::Minimal)
         .portmapper_config(PortmapperConfig::Disabled)
-        .relay_mode(RelayMode::custom([cfg.relay]))
+        .relay_mode(RelayMode::custom(cfg.relays.clone()))
         .secret_key(cfg.key)
         .alpns(vec![ALPN.to_vec()])
-        .transport_config(transport())
+        .transport_config(transport(&timing))
         .hooks(Gate(allowed.clone()))
         .bind()
         .await
         .map_err(|e| format!("direct: endpoint did not start: {e}"))?;
+    let info = Info {
+        public_key,
+        relays: cfg.relays.clone(),
+        endpoint: endpoint.clone(),
+    };
+    let hosts = cfg.relays.iter().map(|u| u.domain());
+    let (tx, seen) = watch::channel(NetSeen::new(hosts));
+    tokio::spawn(follow_net(endpoint.clone(), cfg.relays, tx));
     let shared = Arc::new(Shared {
         app,
         pool,
@@ -404,8 +549,18 @@ pub async fn start(
         seq: AtomicU64::new(0),
         pending: Arc::new(Semaphore::new(PENDING_MAX)),
         rejects: Rejects::default(),
+        direct_wait: timing.direct_wait,
+        net: Net {
+            endpoint: endpoint.clone(),
+            seen,
+        },
     });
-    tokio::spawn(follow(shared.clone(), events, recheck, endpoint.clone()));
+    tokio::spawn(follow(
+        shared.clone(),
+        events,
+        timing.recheck,
+        endpoint.clone(),
+    ));
     let ep = endpoint.clone();
     tokio::spawn(async move {
         while let Some(incoming) = ep.accept().await {
@@ -633,7 +788,7 @@ async fn serve(sh: Arc<Shared>, conn: Connection) {
     let (tx, mut path) = watch::channel(Route::Choosing);
     let paths = tokio::spawn(follow_paths(conn.clone(), tx));
 
-    let first = tokio::time::timeout(DIRECT_WAIT, path.wait_for(|r| r.addr().is_some())).await;
+    let first = tokio::time::timeout(sh.direct_wait, path.wait_for(|r| r.addr().is_some())).await;
     let addr = first.ok().and_then(Result::ok).and_then(|r| r.addr());
     let ip = addr.map(|a| a.ip().to_canonical().to_string());
     let reason = if addr.is_some() {
@@ -642,7 +797,7 @@ async fn serve(sh: Arc<Shared>, conn: Connection) {
             "operator.direct.connected",
             &op,
             ip.clone(),
-            json!({ "path": "direct" }),
+            json!({ "path": "direct", "net": sh.net.view() }),
         )
         .await;
         serve_streams(&sh, &conn, &op, &mut path).await
@@ -676,6 +831,7 @@ async fn serve(sh: Arc<Shared>, conn: Connection) {
             "seconds": started.elapsed().as_secs(),
             "directBytes": bytes.direct,
             "relayBytes": bytes.relay,
+            "net": sh.net.view(),
         }),
     )
     .await;
@@ -770,10 +926,10 @@ mod tests {
     #[test]
     fn no_relay_means_no_entrance() {
         for relay in [None, Some(""), Some("  ")] {
-            assert!(Config::parse(relay, None).unwrap().is_none());
+            assert!(Config::parse(relay, None, None).unwrap().is_none());
             // 키 파일이 틀려도 열어 보지 않는다.
             assert!(
-                Config::parse(relay, Some("/nonexistent"))
+                Config::parse(relay, None, Some("/nonexistent"))
                     .unwrap()
                     .is_none()
             );
@@ -785,18 +941,18 @@ mod tests {
     fn relay_needs_a_closed_key_file() {
         let relay = Some("https://relay.example.com");
         let good = "ab".repeat(32);
-        assert!(Config::parse(relay, None).is_err());
-        assert!(Config::parse(relay, Some("/nonexistent")).is_err());
+        assert!(Config::parse(relay, None, None).is_err());
+        assert!(Config::parse(relay, None, Some("/nonexistent")).is_err());
         let ok = key_file("ok", &format!("{good}\n"), 0o440);
-        assert!(Config::parse(relay, Some(&ok)).unwrap().is_some());
+        assert!(Config::parse(relay, None, Some(&ok)).unwrap().is_some());
         let open = key_file("open", &good, 0o644);
-        assert!(Config::parse(relay, Some(&open)).is_err());
+        assert!(Config::parse(relay, None, Some(&open)).is_err());
         for (n, t) in [
             ("short", "abcd"),
             ("upper", &good.to_uppercase()),
             ("empty", ""),
         ] {
-            let e = Config::parse(relay, Some(&key_file(n, t, 0o400)))
+            let e = Config::parse(relay, None, Some(&key_file(n, t, 0o400)))
                 .err()
                 .unwrap();
             assert!(t.is_empty() || !e.contains(t), "오류 글에 값이 실렸다");
@@ -807,8 +963,41 @@ mod tests {
             "https://relay.example.com/?token=x",
             "relay",
         ] {
-            assert!(Config::parse(Some(bad), Some(&ok)).is_err(), "{bad}");
+            assert!(Config::parse(Some(bad), None, Some(&ok)).is_err(), "{bad}");
+            assert!(Config::parse(relay, Some(bad), Some(&ok)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn more_relays_are_added_after_the_first() {
+        let ok = key_file("more", &"ab".repeat(32), 0o400);
+        let relays = |first: &str, extra: Option<&str>| {
+            Config::parse(Some(first), extra, Some(&ok)).map(|c| {
+                let relays = c.unwrap().relays;
+                relays
+                    .iter()
+                    .map(|r| r.domain().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let one = "https://a.example.com";
+        for none in [None, Some(""), Some(" , ")] {
+            assert_eq!(relays(one, none).unwrap(), ["a.example.com"]);
+        }
+        let extra = Some(" https://b.example.com, https://a.example.com/ ,https://c.example.com,");
+        assert_eq!(
+            relays(one, extra).unwrap(),
+            ["a.example.com", "b.example.com", "c.example.com"]
+        );
+        // 첫 칸에 여럿을 적으면 없는 중계 하나로 읽지 않고 거절한다.
+        assert!(relays("https://a.example.com,https://b.example.com", None).is_err());
+        let many: Vec<_> = (0..5)
+            .map(|i| format!("https://r{i}.example.com"))
+            .collect();
+        assert!(relays(one, Some(&many[..4].join(","))).is_ok());
+        assert!(relays(one, Some(&many.join(","))).is_err());
+        // 첫 칸이 비면 더한 중계가 있어도 꺼져 있다.
+        assert!(Config::parse(None, extra, Some(&ok)).unwrap().is_none());
     }
 
     #[test]

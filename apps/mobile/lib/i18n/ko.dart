@@ -592,6 +592,12 @@ class StringsKo implements Strings {
   String get permStateWorkRevoked => '이 카드로 더한 허락을 뺐다';
 
   @override
+  String get permWorkRemoveOnDesktop => '허락 빼기는 데스크톱 앱에서 한다';
+
+  @override
+  String get permWorkOwnerRemoves => '빼는 것은 에이전트 주인만 할 수 있다';
+
+  @override
   String permResultAddedWork(String who) => '이 일의 스레드에 더함 · $who';
 
   @override

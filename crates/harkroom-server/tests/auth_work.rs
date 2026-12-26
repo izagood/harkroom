@@ -573,6 +573,132 @@ async fn an_unknown_parent_leaves_the_chain_empty() {
     assert_eq!(n, 0);
 }
 
+/// 옆에서 도는 턴 — 다른 스레드의 빈 턴·다른 일의 턴, 같은 스레드에서 겹친 턴이 있어도 부른 턴의 일이 위임 → 결말 → 다음 위임까지
+/// 이어진다. 빈 턴이 건 위임은 옆 턴의 일로 채워지지 않는다.
+#[tokio::test]
+async fn turns_running_beside_do_not_change_the_work() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, root, l) = x.started(&x.a, None).await;
+    // 같은 스레드에서 B 가 부른 턴, 다른 스레드의 다른 일, 다른 스레드의 빈 턴. 끝까지 돈다.
+    let (same, by_b, _) = x.started(&x.b, Some(&head)).await;
+    let (apart, elsewhere, _) = x.started(&x.a, None).await;
+    let (blank, _, bl) = x.started(&x.a, None).await;
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&bl],
+    )
+    .await;
+    for (cause, want) in [
+        (&head, Some(&root)),
+        (&same, Some(&by_b)),
+        (&apart, Some(&elsewhere)),
+        (&blank, None),
+    ] {
+        assert_eq!(x.turn(cause).await.as_ref(), want);
+    }
+
+    let parent = async |call: &str| {
+        let c = x.stamped(call, &second, "team_delegated").await?;
+        x.child(&c).await[0].clone()
+    };
+    let m1 = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    assert_eq!(parent(&m1).await.as_ref(), Some(&root));
+    // 담당에게도 빈 턴이 나란히 돈다.
+    let from_blank = x
+        .call(&x.bot, Some(&blank), &x.ch, &blank, "aw-second", "report")
+        .await;
+    assert_eq!(parent(&from_blank).await, None);
+    x.lease_of(&second, &from_blank).await;
+    let l = x.lease_of(&second, &m1).await;
+    x.report(&second, &m1, &x.ch, &head).await;
+    x.end(&l).await;
+    assert_eq!(
+        x.stamped(&m1, &x.bot, "delegation_done").await.as_ref(),
+        Some(&root)
+    );
+    // 결말로 깬 턴의 다음 위임.
+    let l = x.lease(&m1).await;
+    let m2 = x
+        .call(&x.bot, Some(&m1), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    assert_eq!(parent(&m2).await.as_ref(), Some(&root));
+    // 맞는 임대가 끝난 원인 글이면 옆 턴이 살아 있어도 빈다.
+    let late = x
+        .call(&x.bot, Some(&m1), &x.ch, &head, "aw-second", "report")
+        .await;
+    assert_eq!(parent(&late).await, None);
+}
+
+/// 한도로 멈춘 턴도 제 임대만 본다 — 옆에서 도는 턴이 비었거나 다른 일이어도 그대로이고, 빈 턴·모르는 원인·다른 스레드는 빈다.
+#[tokio::test]
+async fn a_stopped_turn_keeps_its_work_beside_others() {
+    let Some(x) = world().await else { return };
+    let (head, work, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    let (other, _, _) = x.started(&x.a, None).await;
+    let (blank, _, bl) = x.started(&x.a, None).await;
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&bl],
+    )
+    .await;
+    let unknown = x.say(&x.a, Some(&head), "no turn").await;
+    let mut c = x.pool.acquire().await.unwrap();
+    for (cause, thread, want) in [
+        (Some(&head), &head, Some(&work)),
+        (Some(&head), &other, None),
+        (Some(&blank), &blank, None),
+        (Some(&unknown), &head, None),
+        (None, &head, None),
+    ] {
+        let got =
+            wake_origin::stopped_work(&mut c, &x.bot.id, cause.map(String::as_str), thread).await;
+        assert_eq!(got.as_ref(), want, "{cause:?}");
+    }
+    drop(c);
+    // 끝난 지 10분이 넘으면 읽지 않는다.
+    x.run(
+        "update secret_turn_lease set ended_at = now() - interval '11 minutes' where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    let mut c = x.pool.acquire().await.unwrap();
+    let got = wake_origin::stopped_work(&mut c, &x.bot.id, Some(&head), &head).await;
+    assert_eq!(got, None);
+}
+
+/// 한도 실패의 `mentionId` 인자는 턴 표지 없이 러너가 스스로 올린 글에서만 원인 글로 쓴다 — 부른 글이 없는 턴이 적으면 일은 빈다.
+#[tokio::test]
+async fn a_turn_without_a_cause_cannot_name_one() {
+    // 스위치는 처음 읽힐 때 한 번만 읽힌다 — nextest 는 시험마다 프로세스가 따로다.
+    unsafe { std::env::set_var("HARKROOM_QUOTA_WAIT", "on") };
+    let Some(x) = world().await else { return };
+    for (turn, named) in [
+        (Some("00000000-0000-4000-8000-000000000003"), false),
+        (None, true),
+    ] {
+        let (head, work, l) = x.started(&x.a, None).await;
+        x.end(&l).await;
+        let fail = json!({ "channelId": x.ch, "threadRootId": head, "body": "limit", "retryable": true,
+            "waitUntil": "2999-01-01T00:00:00+09:00", "mentionId": head });
+        answer_fail(&x.st, &x.bot, &fail, None, turn, true)
+            .await
+            .expect("failure post");
+        let want = if named { work.as_str() } else { "-" };
+        assert_eq!(x.reserved(&x.bot).await, [want]);
+        x.run(
+            "update agent_wake set canceled_at = now() where account_id = $1::uuid",
+            &[&x.bot.id],
+        )
+        .await;
+    }
+}
+
 /// A 의 스레드에서 B 가 부른 턴의 위임은 B 의 것이다 — A 의 위임이 나란히 열려 있어도.
 #[tokio::test]
 async fn a_delegation_belongs_to_whoever_called_the_turn() {
