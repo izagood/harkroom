@@ -5276,6 +5276,7 @@ export const ko = {
   'agents.assignment.noOperators': '등록된 기기가 없다. 먼저 설정의 「{menu}」에서 등록한다.',
   'agents.assignment.failed': '배정을 저장하지 못했다: {reason}',
   'agents.assignment.refusedPersonal': '그 기기가 시작을 거절했다: 개인 자격증명을 쓰는 에이전트인데 그 기기가 책임자의 것이 아니다.',
+  'agents.assignment.refusedConsent': '그 기기가 시작을 거절했다: 그 기기의 로컬 설정에 이 에이전트가 없고, 자동으로 허용할 조건(같은 책임자·그 기기에 있는 구독 풀)도 맞지 않는다.',
   'agents.assignment.refusedMcp': '그 기기가 시작을 거절했다: 그 기기에 MCP 서버 {names} 의 정의가 없다(operator/mcp-servers.json 또는 ~/.claude.json).',
   'agents.assignment.refusedOther': '그 기기가 시작을 거절했다: {reason}',
   'agents.assignment.notCapable':
@@ -5673,6 +5674,10 @@ export const ko = {
   'deviceChip.state.absent': "없음",
   'deviceChip.state.loggedOut': "로그아웃",
   'deviceChip.state.error': "오류",
+  'deviceChip.run.refused': '시작 거절',
+  'deviceChip.run.running': '도는 중',
+  'deviceChip.run.ready': '부르면 뜸',
+  'deviceChip.missingMcp': '{name}: 이 기기에 정의가 없는 MCP를 빼고 돈다 — {names}',
   'deviceChip.why.noPool': "이 풀을 보고하지 않았다",
   'deviceChip.why.loggedOut': "풀은 있지만 로그인된 계정이 없다",
   'deviceChip.whyLine': "{name}: {why}",

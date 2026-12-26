@@ -85,13 +85,7 @@ import { useProviderLane } from '../../lib/useProviderLane';
 import { CreateLaneFailure, CreateModelConnectionField, createLaneFailed, createLaneSelection, LANE_HARNESSES, LANE_ONLY_HARNESSES, laneModelRaw, ModelConnectionStatus, type CreateLaneDraft, type CreateLaneSecret } from './ModelConnectionField';
 import type { CreateLaneResult } from '../../state/controller';
 import { hasCapability } from '../../lib/capabilities';
-
-/** 오퍼레이터의 거절 사유 코드 → 사람 말. 모르는 코드는 그대로 보인다 — 지어내지 않는다. */
-function refusalText(reason: string, t: Translate): string {
-  if (reason === 'personal_on_foreign_operator') return t('agents.assignment.refusedPersonal');
-  if (reason.startsWith('mcp_server_missing:')) return t('agents.assignment.refusedMcp', { names: reason.slice('mcp_server_missing:'.length) });
-  return t('agents.assignment.refusedOther', { reason });
-}
+import { refusalText } from '../../lib/deviceRunner';
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 

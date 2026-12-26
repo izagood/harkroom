@@ -13,6 +13,7 @@
  */
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/en';
+import { refusalText, type DeviceRunner } from '../../lib/deviceRunner';
 
 export type DeviceState = 'present' | 'absent' | 'loggedOut' | 'error';
 
@@ -24,7 +25,12 @@ export interface PoolDevice {
   state: DeviceState;
   /** 서버 까닭 코드(`no_pool`·`logged_out`·`device_unusable` …). 없으면 상태만 그린다. */
   reason?: string;
+  /** 이 에이전트의 러너가 그 기기에서 어떤가. 없으면(옛 서버·풀 목록 화면) 풀 상태만 그린다. */
+  runner?: DeviceRunner;
 }
+
+/** 풀은 쓸 수 있는데 그 기기가 에이전트 시작을 거절했나 — 풀이 없거나 못 쓰는 기기는 그 까닭이 먼저다. */
+const refusedOn = (d: PoolDevice) => d.state === 'present' && d.runner?.state === 'refused';
 
 const STATE_KEY: Record<DeviceState, MessageKey> = {
   present: 'deviceChip.state.present',
@@ -66,17 +72,24 @@ export function DeviceChip({ device, isThisDevice = false }: { device: PoolDevic
   const stateLabel = t(STATE_KEY[device.state]);
   // 있음·없음은 칩 모양으로 충분하다 — 글자로는 로그아웃·오류만 덧붙인다(시안: 「linux-2 · 로그아웃」).
   const showState = device.state === 'loggedOut' || device.state === 'error';
+  const refused = refusedOn(device);
+  const run = device.state !== 'present' ? null
+    : refused ? t('deviceChip.run.refused')
+      : device.runner?.state === 'running' ? t('deviceChip.run.running')
+        : device.runner?.state === 'ready' ? t('deviceChip.run.ready') : null;
   return (
     <span
       data-testid="device-chip"
       data-state={device.state}
+      data-runner={device.runner?.state}
       data-this-device={isThisDevice ? 'true' : undefined}
-      aria-label={`${name} — ${stateLabel}${isThisDevice ? ` · ${t('deviceChip.thisDevice')}` : ''}`}
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-px text-meta ${STATE_CLASS[device.state]}${isThisDevice ? ' ring-2 ring-link ring-offset-1 ring-offset-surface' : ''}`}
+      aria-label={`${name} — ${stateLabel}${run ? ` · ${run}` : ''}${isThisDevice ? ` · ${t('deviceChip.thisDevice')}` : ''}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-px text-meta ${refused ? STATE_CLASS.loggedOut : STATE_CLASS[device.state]}${isThisDevice ? ' ring-2 ring-link ring-offset-1 ring-offset-surface' : ''}`}
     >
-      <span aria-hidden="true" className="w-3 text-center font-semibold">{STATE_MARK[device.state]}</span>
+      <span aria-hidden="true" className="w-3 text-center font-semibold">{refused ? '✕' : run ? '✓' : STATE_MARK[device.state]}</span>
       <span>{name}</span>
       {showState && <span aria-hidden="true">· {stateLabel}</span>}
+      {run && <span aria-hidden="true">· {run}</span>}
       {isThisDevice && <span aria-hidden="true" className="font-semibold text-link">{t('deviceChip.thisDevice')}</span>}
     </span>
   );
@@ -106,6 +119,32 @@ export function DeviceChipRow({ devices, thisDeviceId }: { devices: readonly Poo
           })}
         </div>
       ))}
+      <DeviceRunnerNotes devices={devices} />
     </div>
+  );
+}
+
+/** 시작을 거절한 기기의 까닭과, MCP 를 빼고 도는 기기의 빠진 이름 — 늘 보이는 줄. 원문 코드는 title 에만 둔다. */
+function DeviceRunnerNotes({ devices }: { devices: readonly PoolDevice[] }) {
+  const t = useT();
+  return (
+    <>
+      {devices.filter((d) => d.state === 'present').map((d) => {
+        const name = d.name || t('execCred.device.unknown');
+        if (refusedOn(d)) {
+          return (
+            <div key={d.operatorId} data-testid="device-chip-refused" title={d.runner?.reason} className="text-meta text-warning [overflow-wrap:anywhere]">
+              {t('deviceChip.whyLine', { name, why: refusalText(d.runner?.reason ?? '', t) })}
+            </div>
+          );
+        }
+        const missing = d.runner?.missingMcp ?? [];
+        return missing.length > 0 && (
+          <div key={d.operatorId} data-testid="device-chip-missing-mcp" className="text-meta text-warning [overflow-wrap:anywhere]">
+            {t('deviceChip.missingMcp', { name, names: missing.join(', ') })}
+          </div>
+        );
+      })}
+    </>
   );
 }

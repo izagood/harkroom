@@ -296,4 +296,16 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     expect(screen.queryByText(/새 스레드:/)).toBeNull();
     expect(screen.getByText('도는 기기')).toBeTruthy();
   });
+
+  it('a device that refused to start is not counted as running, and says why', async () => {
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME}
+      runnerOf={(id) => (id === B ? { state: 'refused', reason: 'local_consent_missing' } : { state: 'running', missingMcp: ['jira'] })} />);
+    expect((await screen.findByTestId('agent-extra-devices-count')).textContent).toBe('1대에서 돈다 (1대 켜짐)');
+    expect(screen.getByTestId('agent-extra-device-refused').textContent).toBe('✕ 시작 거절');
+    expect(screen.getByTestId('agent-extra-device-refused').getAttribute('title')).toBe('local_consent_missing');
+    expect(screen.getByTestId('agent-extra-device-refused-why').textContent).toContain('로컬 설정');
+    expect(screen.getByTestId('agent-extra-device-missing-mcp').textContent).toContain('jira');
+  });
 });

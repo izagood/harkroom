@@ -1,4 +1,5 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from './memoryCleanupSettings';
+import type { DeviceRunner } from './deviceRunner';
 import type { AgentActivityView as VisibleTurn } from '@harkroom/shared';
 import type { AgentActivityView, AgentStateView } from './agentStates';
 import type {
@@ -2058,7 +2059,9 @@ export interface ExecLinesView {
   /** 계정 풀을 넣을 때 서버가 견주는 기기(배정 ∪ 더한 기기). 옛 서버는 없다 — 그때는 모르는 것이다. */
   poolDevices?: string[];
   lines: ExecLineStatus[];
-  devices: { operatorId: string; assigned: boolean; usable: boolean; newThread: { credentialId?: string | null; local?: boolean; blocked?: string } }[];
+  devices: { operatorId: string; assigned: boolean; usable: boolean; newThread: { credentialId?: string | null; local?: boolean; blocked?: string };
+    /** 그 기기에서 러너가 어떤가. 옛 서버는 싣지 않는다. */
+    runner?: DeviceRunner }[];
 }
 /** `baseUrl`·`secretId` 는 같은 연결이 이미 있는지 볼 때만 쓴다(s363 R6). */
 export interface ExecKeyLinkRow { id: string; name: string; baseUrl?: string; secretId?: string | null }

@@ -7135,6 +7135,7 @@ export const en = {
   'agents.assignment.noOperators': 'No device is registered yet. Register one under {menu} in Settings first.',
   'agents.assignment.failed': 'The assignment was not saved: {reason}',
   'agents.assignment.refusedPersonal': 'That device refused to start it: it uses personal credentials and the device is not the owner\u2019s.',
+  'agents.assignment.refusedConsent': 'That device refused to start it: the agent is not in its local config, and it does not meet the conditions for automatic consent (same owner, and a subscription pool present on that device).',
   'agents.assignment.refusedMcp': 'That device refused to start it: no definition for MCP server(s) {names} on it (operator/mcp-servers.json or ~/.claude.json).',
   'agents.assignment.refusedOther': 'That device refused to start it: {reason}',
   'agents.assignment.notCapable':
@@ -7600,6 +7601,10 @@ export const en = {
   'deviceChip.state.absent': "Not present",
   'deviceChip.state.loggedOut': "Logged out",
   'deviceChip.state.error': "Error",
+  'deviceChip.run.refused': 'Refused to start',
+  'deviceChip.run.running': 'Running',
+  'deviceChip.run.ready': 'Starts when called',
+  'deviceChip.missingMcp': '{name}: running without MCP server(s) not defined on this device — {names}',
   'deviceChip.why.noPool': "Has not reported this pool",
   'deviceChip.why.loggedOut': "Pool is present but no account is signed in",
   'deviceChip.whyLine': "{name}: {why}",
