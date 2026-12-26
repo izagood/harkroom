@@ -387,6 +387,9 @@ pub async fn schedule_line(
         .fetch_one(&st.write)
         .await?;
     if pending {
+        // 시킨 사람 잇기 — 걸려 있는 줄이 이 턴의 일까지 잇게 되므로, 두 턴의 값이 다르거나 모르면 줄의 값을 비운다.
+        let mut conn = st.write.acquire().await?;
+        super::principal_shadow::merge_wait_line(&mut conn, agent, thread, cause).await;
         return Ok(Scheduled::AlreadyWaiting);
     }
     let now = now_ms();

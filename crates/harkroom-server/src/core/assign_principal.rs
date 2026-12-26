@@ -5,7 +5,7 @@
 //!   (`shadow_principal_id`)은 읽지 않는다. 정하지 못하면 `null` 이고 「모름」이라는 뜻이다 — 소유자로 읽지 않는다.
 //! - [`OTHERS_FIELD`]: 이 에이전트가 이 스레드에서 소유자가 아닌 사람의 부름으로 턴을 돈 적이 있는가. 시킨 사람을 적어 둔 임대로
 //!   정하고, 적혀 있지 않은 턴이 하나라도 있으면(시킨 사람이 빈 임대, 또는 첫 임대보다 앞선 이 에이전트의 글) 스레드에 소유자가
-//!   아닌 사람의 글이 하나라도 있는가로 넓게 잡는다. 지금 온 부름은 세지 않는다 — 그것은 [`PRINCIPAL_FIELD`] 가 말한다.
+//!   아닌 사람의 글이 하나라도 있는가로 넓게 잡는다. 내 카드(또는 내가 그것으로 깬 카드)에 소유자가 아닌 사람이 답한 것도 센다. 지금 온 부름은 세지 않는다 — 그것은 [`PRINCIPAL_FIELD`] 가 말한다.
 //! - 못 읽으면 두 칸을 **싣지 않는다**(폴은 그대로 답한다). 칸이 없는 것도 받는 쪽에는 「모름」이다.
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -34,12 +34,17 @@ fn principal_sql() -> &'static str {
 }
 
 /// 에이전트 `agent` 가 스레드 `root` 에서 소유자(`owner`) 아닌 사람에게 불린 적이 있는가 — [`OTHERS_FIELD`] 의 SQL 식.
-/// 인자는 모두 SQL 식(자리표·칸 이름)이다 — 값을 끼우지 않는다. 안쪽 별칭(`ol`·`op`·`oh`·`oha`)은 부르는 문장의 별칭과 겹치면 안 된다.
+/// 인자는 모두 SQL 식(자리표·칸 이름)이다 — 값을 끼우지 않는다. 안쪽 별칭(`ol`·`op`·`oh`·`oha`·`oc`·`oca`)은 부르는 문장의 별칭과 겹치면 안 된다.
 pub fn others_expr(agent: &str, root: &str, owner: &str) -> String {
     format!(
         "(exists (select 1 from secret_turn_lease ol \
                  where ol.agent_id = {agent} and ol.thread_root_id = {root} \
                    and ol.principal_account_id is not null and ol.principal_account_id is distinct from {owner}) \
+        or exists (select 1 from message oc join account oca on oca.id::text = oc.meta->'ask'->>'answeredBy' and oca.kind = 'human' \
+                    where (oc.thread_root_id = {root} or oc.id = {root}) and oc.meta ? 'ask' \
+                      and oca.id is distinct from {owner} \
+                      and (oc.author_id = {agent} or exists (select 1 from secret_turn_lease ol \
+                             where ol.agent_id = {agent} and ol.cause_message_id = oc.id))) \
         or ((exists (select 1 from secret_turn_lease ol \
                       where ol.agent_id = {agent} and ol.thread_root_id = {root} and ol.principal_account_id is null) \
              or exists (select 1 from message op \

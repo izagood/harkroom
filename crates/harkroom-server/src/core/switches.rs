@@ -323,7 +323,7 @@ pub const LIGHT_WORK: Switch = Switch {
 };
 
 /// 시킨 사람 잇기(카드 답) — `on` 이면 내가 세운 카드의 답으로 깬 턴의 임대에, 답한 사람이 아니라 **카드를 세운 턴을 시킨 사람**을
-/// 적는다(`principal_shadow::effective`). 그 값을 모르면 비운다. 카드의 승인·선택을 누가 했는지는 카드의 답 칸이 그대로 말한다.
+/// 적는다(`principal_shadow::effective`). 답한 이가 그 사람도 소유자도 아니거나 그 값을 모르면 비운다. 카드의 승인·선택을 누가 했는지는 카드의 답 칸이 그대로 말한다.
 /// 임대의 시킨 사람은 부름·위임장 판정의 근거라 등급은 카드다. 쓰기 역할에 `principal_shadow::SHADOW_PRIVILEGES` 가 없으면 켜도
 /// 지금 값 그대로다. 끄면 다음 임대부터 원복된다. 주체는 임대를 받는 에이전트다.
 pub const PRINCIPAL_ASK: Switch = Switch {
@@ -334,7 +334,7 @@ pub const PRINCIPAL_ASK: Switch = Switch {
 };
 
 /// 시킨 사람 잇기(다시 깬 턴) — `on` 이면 예약 줄·목적 다시 알림·넘긴 일의 결말과 소식으로 깬 턴의 임대에, 처음 그 일을 시킨 사람을
-/// 적는다(`principal_shadow::effective`). 남이 쓴 줄이거나 그 값을 모르면 비운다. 등급이 카드인 까닭·권한·끄기는
+/// 적는다(`principal_shadow::effective`). 남이 쓴 줄이거나, 시킨 사람이 다른 일이 섞였거나, 그 값을 모르면 비운다. 등급이 카드인 까닭·권한·끄기는
 /// [`PRINCIPAL_ASK`] 와 같다. 자동 진행 줄은 켠 사람의 값이 줄에 이미 적혀 있어 이 스위치와 무관하다. 주체는 임대를 받는 에이전트다.
 pub const PRINCIPAL_WAKE: Switch = Switch {
     key: "HARKROOM_PRINCIPAL_WAKE",

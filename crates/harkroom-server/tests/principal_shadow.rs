@@ -184,7 +184,7 @@ async fn shadow_value_is_written_beside_the_current_one() {
     )
     .await;
 
-    // ③ 그 턴이 세운 카드에 그림자 값이 옮겨 적힌다. 카드에 bob 이 답하면: 지금 값은 답한 사람, 새 값은 카드를 세운 턴의 사람.
+    // ③ 그 턴이 세운 카드에 그림자 값이 옮겨 적힌다. 카드에 bob 이 답하면: 지금 값은 답한 사람, 새 값은 비어 있다(시킨 사람이 아니다).
     let card = env
         .agent_line(
             "user",
@@ -197,7 +197,7 @@ async fn shadow_value_is_written_beside_the_current_one() {
     let l1 = env.lease_for(&card).await;
     assert_eq!(
         lease(&pool, &l1).await,
-        (Some(bob.clone()), Some(alice.clone()), Some("ask".into()))
+        (Some(bob.clone()), None, Some("ask".into()))
     );
 
     // ④ 그 턴이 건 예약 줄로 깬 턴: 지금 값은 비고, 새 값은 예약을 건 턴의 사람.
@@ -353,7 +353,7 @@ async fn shadow_value_is_written_beside_the_current_one() {
     );
 }
 
-/// 시험 하나의 채널·사람·에이전트 — alice 가 `agent` 를 부른 스레드.
+/// 시험 하나의 채널·사람·에이전트 — `agent` 의 소유자 alice 가 `agent` 를 부른 스레드.
 async fn env(pool: &PgPool, tag: &str) -> (Env, String, String) {
     const HUMAN: &str = "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text";
     const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
@@ -387,6 +387,12 @@ async fn env(pool: &PgPool, tag: &str) -> (Env, String, String) {
     )
     .await;
     exec(pool, WAKE, &[&agent, &root, "mention"]).await;
+    exec(
+        pool,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&agent, &alice],
+    )
+    .await;
     let env = Env {
         pool: pool.clone(),
         ch,
@@ -397,7 +403,57 @@ async fn env(pool: &PgPool, tag: &str) -> (Env, String, String) {
     (env, alice, bob)
 }
 
-/// 스위치를 켜면 카드 답으로 깬 턴의 임대에 카드를 세운 턴의 사람이 적힌다 — 직접 답·대신 답·거울·일괄·닫힘 모두.
+/// 채널에 사람 하나를 더한다.
+async fn human(pool: &PgPool, env: &Env, handle: &str) -> String {
+    let id = one(
+        pool,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &[handle],
+    )
+    .await;
+    exec(
+        pool,
+        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        &[&env.ch, &id],
+    )
+    .await;
+    id
+}
+
+/// 같은 채널에 `by` 가 에이전트를 부른 새 스레드. 첫 턴의 임대까지 낸다.
+async fn thread(env: &Env, by: &str) -> Env {
+    let root = one(
+        &env.pool,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
+        &[&env.ch, by],
+    )
+    .await;
+    exec(&env.pool, WAKE, &[&env.agent, &root, "mention"]).await;
+    let e = Env {
+        pool: env.pool.clone(),
+        ch: env.ch.clone(),
+        root: root.clone(),
+        op: env.op.clone(),
+        agent: env.agent.clone(),
+    };
+    e.lease_for(&root).await;
+    e
+}
+
+/// 스레드 머리 글이 목적인 열린 작업.
+async fn work_in(env: &Env) -> String {
+    one(
+        &env.pool,
+        "with g as (select gen_random_uuid() as id) \
+         insert into work(id, root_id, channel_id, thread_root_id, assignee_account_id, source_message_id) \
+         select g.id, g.id, $1::uuid, $2::uuid, $3::uuid, $2::uuid from g returning id::text",
+        &[&env.ch, &env.root, &env.agent],
+    )
+    .await
+}
+
+/// 스위치를 켜면 카드 답으로 깬 턴의 임대에 카드를 세운 턴의 사람이 적힌다 — 직접 답·거울·일괄·닫힘 모두. 답한 이가 그 사람도 소유자도
+/// 아니면 비운다.
 /// 계산했는데 빈 카드는 답한 사람으로도 옛 칸으로도 떨어지지 않는다. 다른 갈래는 켜도 지금 값이다.
 #[tokio::test]
 async fn an_answered_card_keeps_who_asked_for_the_work() {
@@ -420,26 +476,77 @@ async fn an_answered_card_keeps_who_asked_for_the_work() {
         (some(&alice), some(&alice), some("same"))
     );
 
-    // 같은 턴이 세운 카드들 — 답의 꼴이 달라도 시킨 사람은 alice 다.
-    for extra in [
-        "",
-        ",\"mirrorOf\":\"11111111-1111-1111-1111-111111111111\"",
-        ",\"answeredVia\":\"bundle_bulk\"",
-        ",\"closedAt\":\"2026-01-01T00:00:00Z\"",
+    // 카드를 세운 턴의 사람(`cause` 의 임대)과 답한 이(`ask` 칸)마다 — 답한 이가 그 사람이거나 소유자일 때만 잇는다.
+    let carol = human(&pool, &env, "pc_ask_carol").await;
+    let by_bob = human_line(&env, &bob).await;
+    env.lease_for(&by_bob).await;
+    let by =
+        |who: &str, extra: &str| format!("\"answeredWith\":\"a\",\"answeredBy\":\"{who}\"{extra}");
+    let mirror = ",\"mirrorOf\":\"11111111-1111-1111-1111-111111111111\"";
+    let bulk = ",\"answeredVia\":\"bundle_bulk\"";
+    let closed = |who: &str, why: &str| {
+        format!(
+            "\"closedAt\":\"2026-01-01T00:00:00Z\",\"closedBy\":\"{who}\",\"closedReason\":\"{why}\""
+        )
+    };
+    let (root, bobs) = (env.root.as_str(), by_bob.as_str());
+    for (cause, ask, want) in [
+        (root, by(&alice, ""), Some(&alice)),
+        (root, by(&alice, mirror), Some(&alice)),
+        (root, by(&bob, ""), None),
+        (root, by(&bob, mirror), None),
+        (root, by(&bob, bulk), None),
+        (root, closed(&bob, "replied"), None),
+        (root, closed(&alice, "replied"), Some(&alice)),
+        (root, closed(&bob, "declined"), Some(&alice)),
+        (root, "\"answeredWith\":\"a\"".to_owned(), None),
+        (bobs, by(&alice, ""), Some(&bob)),
+        (bobs, by(&alice, bulk), Some(&bob)),
+        (bobs, by(&bob, ""), Some(&bob)),
+        (bobs, by(&carol, ""), None),
     ] {
         let card = env
-            .agent_line(
-                "user",
-                format!("{{\"ask\":{{\"answeredBy\":\"{bob}\"{extra}}}}}"),
-                "ask_answered",
-            )
+            .agent_line("user", format!("{{\"ask\":{{{ask}}}}}"), "ask_answered")
             .await;
-        env.stamp(&card, &env.root).await;
+        env.stamp(&card, cause).await;
         let l = env.lease_for(&card).await;
         assert_eq!(
             lease(&pool, &l).await,
-            (some(&alice), some(&alice), some("ask")),
-            "{extra}"
+            (want.cloned(), want.cloned(), some("ask")),
+            "{ask}"
+        );
+        // 그 턴이 쓴 글에도 같은 값이 이어진다.
+        let after = env.agent_line("user", "{}".into(), "").await;
+        env.stamp(&after, &card).await;
+        assert_eq!(post_shadow(&pool, &after).await, want.cloned(), "{ask}");
+    }
+
+    // 다른 에이전트가 세운 카드로 깬 턴도 답한 이를 본다 — 옆 칸이 빈다.
+    let helper = one(
+        &pool,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        &["pc_ask_helper"],
+    )
+    .await;
+    for (who, want) in [(&alice, some(&alice)), (&bob, None)] {
+        let card = env
+            .agent_line(
+                "user",
+                format!("{{\"ask\":{{{}}}}}", by(who, "")),
+                "mention",
+            )
+            .await;
+        env.stamp(&card, &env.root).await;
+        exec(
+            &pool,
+            "update message set author_id = $2::uuid where id = $1::uuid",
+            &[&card, &helper],
+        )
+        .await;
+        let l = env.lease_for(&card).await;
+        assert_eq!(
+            (lease(&pool, &l).await.1, lease(&pool, &l).await.2),
+            (want, some("call"))
         );
     }
 
@@ -474,7 +581,7 @@ async fn an_answered_card_keeps_who_asked_for_the_work() {
     let old = env
         .agent_line(
             "user",
-            format!("{{\"ask\":{{\"answeredBy\":\"{bob}\"}}}}"),
+            format!("{{\"ask\":{{\"answeredBy\":\"{alice}\"}}}}"),
             "ask_answered",
         )
         .await;
@@ -487,32 +594,38 @@ async fn an_answered_card_keeps_who_asked_for_the_work() {
     let l = env.lease_for(&old).await;
     assert_eq!(lease(&pool, &l).await.0, some(&alice));
 
-    // 서버가 세운 멈춤 카드 — 쓴 턴이 없다. 가리키는 열린 작업의 목적 글에서 읽고, 작업이 닫혔으면 비운다.
-    let work = one(
-        &pool,
-        "with g as (select gen_random_uuid() as id) \
-         insert into work(id, root_id, channel_id, thread_root_id, assignee_account_id, source_message_id) \
-         select g.id, g.id, $1::uuid, $2::uuid, $3::uuid, $2::uuid from g returning id::text",
-        &[&env.ch, &env.root, &env.agent],
-    )
-    .await;
-    let stall =
-        format!("{{\"ask\":{{\"answeredBy\":\"{bob}\"}},\"loopStall\":{{\"workId\":\"{work}\"}}}}");
-    let card = env.agent_line("user", stall.clone(), "ask_answered").await;
-    let l = env.lease_for(&card).await;
-    assert_eq!(
-        lease(&pool, &l).await,
-        (some(&alice), some(&alice), some("ask"))
-    );
+    // 서버가 세운 멈춤 카드 — 쓴 턴이 없다. 가리키는 열린 작업의 목적 글에서 읽고, 다른 이가 답했거나 작업이 닫혔으면 비운다.
+    let calm = thread(&env, &alice).await;
+    let work = work_in(&calm).await;
+    let stall = |who: &str| {
+        format!(
+            "{{\"ask\":{{{}}},\"loopStall\":{{\"workId\":\"{work}\"}}}}",
+            by(who, "")
+        )
+    };
+    let card = calm.agent_line("user", stall(&alice), "ask_answered").await;
+    carried(&calm, &card, Some(&alice), "ask").await;
+    let card = calm.agent_line("user", stall(&bob), "ask_answered").await;
+    carried(&calm, &card, None, "ask").await;
+    let calm = thread(&env, &alice).await;
+    let work = work_in(&calm).await;
     exec(
         &pool,
         "update work set state = 'done', closed_at = now() where id = $1::uuid",
         &[&work],
     )
     .await;
-    let card = env.agent_line("user", stall, "ask_answered").await;
-    let l = env.lease_for(&card).await;
-    assert_eq!(lease(&pool, &l).await, (None, None, some("ask")));
+    let card = calm
+        .agent_line(
+            "user",
+            format!(
+                "{{\"ask\":{{{}}},\"loopStall\":{{\"workId\":\"{work}\"}}}}",
+                by(&alice, "")
+            ),
+            "ask_answered",
+        )
+        .await;
+    carried(&calm, &card, None, "ask").await;
 
     // 예약으로 깬 턴은 이 스위치로 바뀌지 않는다 — 새 값은 옆 칸에만 적힌다.
     let line = env
@@ -572,12 +685,6 @@ async fn a_rewoken_turn_keeps_who_asked_for_the_work() {
         .unwrap();
     assert!(missing.is_empty(), "{missing:?}");
     let (env, alice, bob) = env(&pool, "pc_wake").await;
-    exec(
-        &pool,
-        "insert into agent_config(account_id) values ($1::uuid)",
-        &[&env.agent],
-    )
-    .await;
     let st = PostState {
         read: pool.clone(),
         write: pool.clone(),
@@ -721,7 +828,7 @@ async fn a_rewoken_turn_keeps_who_asked_for_the_work() {
         carried(&env, &line, want, "wake").await;
     }
 
-    // 카드 답 갈래는 이 스위치로 바뀌지 않는다.
+    // 카드 답 갈래는 이 스위치로 바뀌지 않는다 — 새 값(답한 이가 시킨 사람이 아니라 빔)은 옆 칸에만 적힌다.
     let card = env
         .agent_line(
             "user",
@@ -733,10 +840,155 @@ async fn a_rewoken_turn_keeps_who_asked_for_the_work() {
     let l = env.lease_for(&card).await;
     assert_eq!(
         lease(&pool, &l).await,
-        (
-            Some(bob.clone()),
-            Some(alice.clone()),
-            Some("ask".to_owned())
-        )
+        (Some(bob.clone()), None, Some("ask".to_owned()))
     );
+}
+
+/// 한 줄·한 작업·한 감시에 시킨 사람이 다른 두 일이 섞이면, 어느 쪽 순서로 섞여도 비운다.
+#[tokio::test]
+async fn a_line_or_work_shared_by_two_askers_names_neither() {
+    use harkroom_server::core::mcp::pr_watch::auto_watch_on_queued;
+    use harkroom_server::core::msg_post::PostState;
+    use harkroom_server::core::principal_shadow::enable_watch;
+    use harkroom_server::core::quota_wait::{Scheduled, Wait, schedule_line};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    // SAFETY: 시험마다 프로세스가 하나이고, 스위치를 읽기 전에 적는다.
+    unsafe { std::env::set_var("HARKROOM_PRINCIPAL_WAKE", "on") };
+    harkroom_server::core::switches::force_all();
+    enable();
+    enable_watch();
+    let pool = PgPool::connect(&url).await.unwrap();
+    let (env, alice, bob) = env(&pool, "pc_mix").await;
+    let st = PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    };
+
+    // 사용 한도 대기 줄 — 먼저 건 턴과 나중에 기댄 턴. 같은 사람이면 남고, 다르거나 모르면 비운다.
+    for (first, then, want) in [
+        (&alice, Some(&alice), Some(&alice)),
+        (&alice, Some(&bob), None),
+        (&bob, Some(&alice), None),
+        (&bob, None, None),
+    ] {
+        let t = thread(&env, first).await;
+        let Scheduled::Posted(row) =
+            schedule_line(&st, &t.ch, &t.root, &t.agent, Wait::KeyCap, Some(&t.root))
+                .await
+                .unwrap()
+        else {
+            panic!("no wait line");
+        };
+        let row: serde_json::Value = serde_json::from_str(&row).unwrap();
+        let line = row["id"].as_str().unwrap();
+        let cause = match then {
+            Some(who) => {
+                let m = human_line(&t, who).await;
+                t.lease_for(&m).await;
+                Some(m)
+            }
+            None => None,
+        };
+        let again = schedule_line(
+            &st,
+            &t.ch,
+            &t.root,
+            &t.agent,
+            Wait::KeyCap,
+            cause.as_deref(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(again, Scheduled::AlreadyWaiting));
+        exec(&pool, WAKE, &[&t.agent, line, "wake"]).await;
+        carried(&t, line, want.map(String::as_str), "wake").await;
+    }
+
+    // 목적 다시 알림 — 작업에 붙은 글마다. 서버가 쓴 내 줄에는 값이 없어서 세지 않는다.
+    const ROUTED: &str = "insert into work_event(work_id, kind, payload) \
+         values ($1::uuid, 'message.routed', jsonb_build_object('messageId', $2::text))";
+    let nudge =
+        |w: &str| format!("{{\"kind\":\"wake\",\"wake\":{{\"loop\":{{\"workId\":\"{w}\"}}}}}}");
+    for (first, then) in [(&alice, &bob), (&bob, &alice)] {
+        let t = thread(&env, first).await;
+        let work = work_in(&t).await;
+        let own = t.agent_line("wake", nudge(&work), "").await;
+        let same = human_line(&t, first).await;
+        for m in [&t.root, &own, &same] {
+            exec(&pool, ROUTED, &[&work, m]).await;
+        }
+        let n = t.agent_line("wake", nudge(&work), "wake").await;
+        carried(&t, &n, Some(first), "loop").await;
+        let other = human_line(&t, then).await;
+        exec(&pool, ROUTED, &[&work, &other]).await;
+        let n = t.agent_line("wake", nudge(&work), "wake").await;
+        carried(&t, &n, None, "loop").await;
+    }
+    // 시킨 사람을 모르는 글이 붙어도, 작업이 선 뒤 내 카드에 다른 이가 답해도 비운다. 작업보다 앞선 답은 세지 않는다.
+    let t = thread(&env, &alice).await;
+    let work = work_in(&t).await;
+    let card = |at: &str| {
+        format!(
+            "{{\"ask\":{{\"answeredWith\":\"a\",\"answeredBy\":\"{bob}\",\"answeredAt\":\"{at}\"}}}}"
+        )
+    };
+    t.agent_line("user", card("2020-01-01T00:00:00Z"), "").await;
+    let n = t.agent_line("wake", nudge(&work), "wake").await;
+    carried(&t, &n, Some(&alice), "loop").await;
+    t.agent_line("user", card("2999-01-01T00:00:00Z"), "").await;
+    let n = t.agent_line("wake", nudge(&work), "wake").await;
+    carried(&t, &n, None, "loop").await;
+    let t = thread(&env, &alice).await;
+    let work = work_in(&t).await;
+    let unknown = t.agent_line("user", "{}".into(), "").await;
+    exec(
+        &pool,
+        "update message set shadow_principal_branch = 'ask' where id = $1::uuid",
+        &[&unknown],
+    )
+    .await;
+    exec(&pool, ROUTED, &[&work, &unknown]).await;
+    let n = t.agent_line("wake", nudge(&work), "wake").await;
+    carried(&t, &n, None, "loop").await;
+
+    // PR 감시 구독 — 다시 건 턴을 모르면 비우고, 모르는 턴이 먼저 건 것도 나중 턴의 값으로 채우지 않는다.
+    const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let t = thread(&env, &alice).await;
+    let known = one(
+        &pool,
+        "select id::text from secret_turn_lease where cause_message_id = $1::uuid",
+        &[&t.root],
+    )
+    .await;
+    for (number, turns, want) in [
+        (
+            11,
+            [Some(known.as_str()), Some(known.as_str())],
+            Some(&alice),
+        ),
+        (12, [Some(known.as_str()), None], None),
+        (13, [None, Some(known.as_str())], None),
+    ] {
+        let mut watch = String::new();
+        for lease in turns {
+            watch =
+                auto_watch_on_queued(&pool, &t.agent, "o/r", number, HEAD, &t.ch, &t.root, lease)
+                    .await
+                    .unwrap()
+                    .expect("감시가 걸린다");
+        }
+        let got: (Option<String>, Option<String>) = sqlx::query_as(
+            "select shadow_principal_id::text, shadow_principal_branch from pr_watch_subscriber where watch_id = $1::uuid",
+        )
+        .bind(&watch)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(got.0, want.cloned(), "{number}");
+        assert!(got.1.is_some(), "{number}");
+    }
 }

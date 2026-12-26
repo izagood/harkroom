@@ -70,7 +70,8 @@ fn sql() -> &'static Sql {
                 "with r as ({}) select r.id::text as id, floor(extract(epoch from r.expires_at) * 1000)::bigint as exp_ms, r.created from r",
                 frag("pr_watch_insert")
             ),
-            subscribe: frag("pr_watch_subscribe"),
+            // 방금 넣은 행인가를 받는다 — 문장 자체는 정본 그대로.
+            subscribe: format!("{} returning (xmax = 0)", frag("pr_watch_subscribe")),
         }
     })
 }
@@ -238,17 +239,17 @@ async fn write<'c>(
     let id: String = w.try_get("id")?;
     let exp_ms: i64 = w.try_get("exp_ms")?;
     let created: bool = w.try_get("created")?;
-    sqlx::query(s.subscribe.as_str())
+    let fresh: bool = sqlx::query_scalar(s.subscribe.as_str())
         .bind(&id)
         .bind(me)
         .bind(&a.channel)
         .bind(&a.thread)
         .bind(a.delegation.as_deref())
         .bind(source)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
     // 시킨 사람 잇기 — 감시 줄은 이 턴이 끝난 뒤에 서므로 지금 구독에 적어 둔다. 실패해도 감시는 걸린다(저장점).
-    crate::core::principal_shadow::stamp_watch(&mut tx, &id, me, &a.thread, turn).await;
+    crate::core::principal_shadow::stamp_watch(&mut tx, &id, me, &a.thread, turn, fresh).await;
     Ok(Written {
         tx,
         id,
