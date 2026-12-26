@@ -221,6 +221,80 @@ describe('내 차례 — 5초 뒤 보내기', () => {
     expect(api.answerAsk).toHaveBeenCalledWith('c1', `cmd-${n}`, 'deny');
   });
 
+  const allowThenAnswer = async () => {
+    fireEvent.click(screen.getByRole('button', { name: '카드 모음만' }));
+    fireEvent.click(screen.getByTestId('my-turn-expand'));
+    fireEvent.click(await screen.findByTestId('my-turn-allow'));
+  };
+
+  it('창이 숨으면 허락은 취소하고 답은 그대로 보낸다', async () => {
+    const { api } = await mount([ask(), tool()]);
+    await allowThenAnswer();
+    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    hidden.mockRestore();
+    expect(screen.getByText('허락을 보내지 않았다. 보내기 전에 취소됐다.')).toBeTruthy();
+    await pass(7_000);
+    expect(vi.mocked(api.answerAsk).mock.calls).toEqual([['c1', `ask-${n}`, 'a']]);
+  });
+
+  it('메인 창 닫기 요청에도 허락을 취소한다 — 앱은 숨기만 하고 화면은 살아 있다', async () => {
+    vi.resetModules();
+    const heard = new Map<string, (e: unknown) => void>();
+    const cbs: ((e: unknown) => void)[] = [];
+    vi.stubGlobal('__TAURI_INTERNALS__', {
+      transformCallback: (cb: (e: unknown) => void) => cbs.push(cb) - 1,
+      invoke: async (_cmd: string, a: { event: string; handler: number; target: unknown }) => {
+        // 창을 콕 집어 들으면 Tauri 가 창 닫기 자체를 막는다.
+        expect(a.target).toEqual({ kind: 'Any' });
+        heard.set(a.event, cbs[a.handler]!);
+        return 1;
+      },
+    });
+    try {
+      const { queueSend } = await import('../src/lib/myTurnSend');
+      const permit = vi.fn(async () => ({ ok: true }) as const), deny = vi.fn(async () => ({ ok: true }) as const);
+      queueSend('close', 'p', { act: 'permit', label: 'x', run: permit });
+      queueSend('close', 'd', { act: 'deny', label: 'x', run: deny });
+      heard.get('tauri://close-requested')!({ payload: null });
+      await pass(7_000);
+      expect(permit).not.toHaveBeenCalled();
+      expect(deny).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('기다리는 사이 카드가 낡으면 허락을 취소하고, 목록에서 빠졌으면 끝났다고 한다', async () => {
+    const card = tool(), other = perm('command', { files: [] }, ['approve_once', 'deny'], { messageId: `cmd-${n}`, permissionRequestId: `pc-${n}` });
+    const { api, setList } = await mount([card, other]);
+    await pass(27_000);
+    for (const i of [0, 0]) {
+      fireEvent.click(screen.getAllByTestId('my-turn-expand')[i]!);
+      fireEvent.click(await screen.findByTestId('my-turn-allow'));
+    }
+    setList([{ ...card, staleHint: 'thread_done' }]);
+    await pass(7_000);
+    expect(api.answerAsk).not.toHaveBeenCalled();
+    expect(screen.getByText('허락을 보내지 않았다. 보내기 전에 취소됐다.')).toBeTruthy();
+    expect(screen.getByTestId('my-turn-failed').textContent).toContain('어떻게 끝났는지는 스레드에서 본다');
+  });
+
+  it('스레드 제목에서도 글자 방향을 바꾸는 문자를 지운다', async () => {
+    await mount([item({ messageId: `t-${n}`, threadTitle: { agent: '배포\u202e 점검', manual: null } })]);
+    expect(screen.getByText('스레드: 배포 점검')).toBeTruthy();
+  });
+
+  it('다른 카드를 펼친 동안에는 보낸 허락의 내용을 남긴다', async () => {
+    await mount([tool(), perm('command', { files: [] }, ['approve_once', 'deny'], { messageId: `cmd-${n}`, permissionRequestId: `pc-${n}` })]);
+    fireEvent.click(screen.getAllByTestId('my-turn-expand')[0]!);
+    fireEvent.click(await screen.findByTestId('my-turn-allow'));
+    fireEvent.click(screen.getByTestId('my-turn-expand'));
+    await pass(6_000);
+    expect(screen.getByTestId('my-turn-sent')).toBeTruthy();
+    expect(screen.getAllByTestId('my-turn-permit')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: '접기' }));
+    await waitFor(() => expect(screen.queryByTestId('my-turn-permit')).toBeNull());
+  });
+
   it('허락은 펼친 뒤에만, 좁은 것만 보인다. 펼친 동안 새 카드는 끼지 않는다', async () => {
     const first = tool();
     const { setList } = await mount([first]);
@@ -239,14 +313,14 @@ describe('내 차례 — 5초 뒤 보내기', () => {
     expect(await screen.findByTestId('my-turn-card-ask')).toBeTruthy();
   });
 
-  it('머지는 화면에 보인 PR 번호와 커밋을 보내고, 이미 끝났으면 허락 안 됨이라고 한다', async () => {
+  it('머지는 화면에 보인 PR 번호와 커밋을 보내고, 이미 끝났으면 결과를 단정하지 않는다', async () => {
     const approvePermissionOnce = vi.fn(async () => { throw new ApiError(409, 'already_decided', 'x'); });
     await mount([perm('merge', { ...once(), requestId: `pm-${n}` }, ['approve_new_mandate', 'deny'], { messageId: `mg-${n}`, permissionRequestId: `pm-${n}` })], { approvePermissionOnce });
     fireEvent.click(screen.getByTestId('my-turn-expand'));
     fireEvent.click(await screen.findByTestId('my-turn-allow'));
     await pass(6_000);
     expect(approvePermissionOnce).toHaveBeenCalledWith('bot', `pm-${n}`, { relaxChecks: false, number: 42, headSha: 'a1b2c3d4e5' });
-    expect((await screen.findByTestId('my-turn-failed')).textContent).toContain('허락 안 됨');
+    expect((await screen.findByTestId('my-turn-failed')).textContent).toBe('이미 끝났다이 요청은 이미 끝났다. 어떻게 끝났는지는 스레드에서 본다.스레드 열기 →');
   });
 
   it('다시 부르기는 그 스레드에 올리고, 깨어나지 않으면 부르지 못했다고 한다', async () => {

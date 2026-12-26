@@ -95,7 +95,7 @@ export function MyTurnPermit({ item, who, place, thread, choose }: {
           <p className="mt-2 flex flex-wrap items-center gap-1.5 text-fg-muted">
             {t('myTurn.permit.why')}<span className="rounded-full border border-border-strong px-1.5 text-meta">{t('myTurn.permit.whyBy')}</span>
           </p>
-          <p>{reason}</p>
+          <p className="whitespace-pre-wrap">{reason}</p>
         </>
       )}
       {choose && <>

@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from 'react';
+import { listenTray } from './tray';
 
 /**
  * 「내 차례」에서 누른 것은 **5초 뒤에** 보낸다 — 답이 가는 순간 에이전트가 일을 시작해 그 뒤에는 거둘 수 없다.
  *
  * 떠날 때의 규칙이 둘로 갈린다. 답·거절·다시 부르기는 바로 보내고(사람이 정한 것을 잃지 않는다), **허락은 취소한다** —
- * 화면을 떠난 것은 허락의 뜻이 아니다. 상태를 모듈에 두는 까닭은 화면이 사라진 뒤에도 결과가 남아야 하기 때문이다.
+ * 화면을 떠난 것은 허락의 뜻이 아니다. 창이 숨거나 최소화돼도 허락은 취소한다(되돌릴 화면이 없다). 상태를 모듈에 두는 까닭은 화면이 사라진 뒤에도 결과가 남아야 하기 때문이다.
  */
 export const SEND_DELAY_SEC = 5;
 /** 이보다 늦게 도는 타이머는 기기가 잠들었던 것이다. 허락은 그 사이 카드가 바뀌었을 수 있어 보내지 않는다. */
@@ -14,7 +15,9 @@ export type SendAct = 'answer' | 'deny' | 'permit' | 'call';
 /** `ended` 카드가 이미 끝났다 · `unknown` 서버의 답을 받지 못했다(갔는지 모른다) · `refused` 서버가 거절했다. */
 export type SendFailure = { why: 'ended' | 'unknown' | 'refused'; reason?: string };
 export type SendOutcome = { ok: true } | { ok: false; nocall: true } | ({ ok: false } & SendFailure);
-export interface SendJob { act: SendAct; label: string; run: () => Promise<SendOutcome>; settled?: () => void }
+export interface SendJob { act: SendAct; label: string; run: () => Promise<SendOutcome>; settled?: () => void;
+  /** 허락을 보내기 직전에 카드를 다시 본다. `stale` 은 취소하고 `ended` 는 이미 끝났다고 말한다. */
+  recheck?: () => 'ok' | 'stale' | 'ended' }
 export type SendState =
   | { k: 'wait'; job: SendJob; left: number }
   | { k: 'sending'; job: SendJob }
@@ -68,7 +71,11 @@ export function queueSend(community: string, key: string, job: SendJob): void {
     if (left > 0) {
       const e = entries.get(community)?.get(key);
       if (e) { e.state = { k: 'wait', job, left }; publish(community); }
-    } else if (job.act === 'permit' && Date.now() - started > STALE_PERMIT_MS) put(community, key, { state: { k: 'cancelled' } });
+      return;
+    }
+    const now = job.recheck?.() ?? 'ok';
+    if (now === 'ended') put(community, key, { state: { k: 'fail', job, failure: { why: 'ended' } } });
+    else if (now === 'stale' || (job.act === 'permit' && Date.now() - started > STALE_PERMIT_MS)) put(community, key, { state: { k: 'cancelled' } });
     else void send(community, key, job);
   }, 1000);
   put(community, key, { state: { k: 'wait', job, left }, timer });
@@ -85,10 +92,12 @@ export function clearSend(community: string, key: string): void {
 
 /** 화면을 떠난다 — 허락은 취소하고 나머지는 지금 보낸다. */
 export function leaveSends(community: string): void {
+  cancelPermits(community);
+  for (const [key, { state }] of [...(entries.get(community) ?? [])]) if (state.k === 'wait') void send(community, key, state.job);
+}
+function cancelPermits(community: string): void {
   for (const [key, { state }] of [...(entries.get(community) ?? [])]) {
-    if (state.k !== 'wait') continue;
-    if (state.job.act === 'permit') put(community, key, { state: { k: 'cancelled' } });
-    else void send(community, key, state.job);
+    if (state.k === 'wait' && state.job.act === 'permit') put(community, key, { state: { k: 'cancelled' } });
   }
 }
 
@@ -103,7 +112,13 @@ let watching = false;
 function watchUnload() {
   if (watching) return;
   watching = true;
-  window.addEventListener('beforeunload', () => { for (const id of [...entries.keys()]) leaveSends(id); });
+  const all = (leave: (community: string) => void) => { for (const id of [...entries.keys()]) leave(id); };
+  window.addEventListener('beforeunload', () => all(leaveSends));
+  // 메인 창의 닫기는 앱을 끝내지 않고 창만 숨기거나 최소화한다 — 위 이벤트가 오지 않는다. 두 신호를 다 듣는다: 윈도우의
+  // 웹뷰는 창이 숨어도 자기가 숨은 줄 모르고, 맥의 최소화·앱 숨기기는 닫기 요청을 거치지 않는다.
+  void listenTray('tauri://close-requested', () => all(leaveSends)).catch(() => undefined);
+  // 다른 창에 다 가려도 온다. 답은 그대로 세고(돌아와 되돌릴 수 있다) 허락만 거둔다.
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') all(cancelPermits); });
 }
 
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };

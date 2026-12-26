@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { InboxTodayOpenItem } from '@harkroom/shared';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
 import {
-  callState, canAnswerInline, canExpand, groupByDay, itemKey, MY_TURN_GROUPS, openOf, refreshMyTurn, shownItems, useMyTurn, type MyTurnDay, type MyTurnKind,
+  callState, canAnswerInline, canExpand, groupByDay, itemKey, MY_TURN_GROUPS, openOf, permitOf, recheckPermit, refreshMyTurn, shownItems, useMyTurn, type MyTurnDay, type MyTurnKind,
 } from '../lib/myTurn';
 import { clearSend, leaveSends, pruneSends, queueSend, undoSend, useSends, type SendJob, type SendOutcome, type SendState } from '../lib/myTurnSend';
 import { MyTurnPermit, permitSummary, permitTitleKey } from './MyTurnPermit';
 import { useMarkSeen } from './useMarkSeen';
+import { useSteadyCards } from './useSteadyCards';
 import { bodyWithHandles } from '../lib/mention';
 import { effectiveThreadTitle, ruleTitleFromText } from '../lib/threadTitle';
 import { shortStampLabel, stampLabel } from '../lib/day';
@@ -21,14 +22,15 @@ import { CheckGlyph, CrossGlyph, LockGlyph, QuestionGlyph, StopGlyph } from './u
  * 「내 차례」 가운데 화면 — 여러 스레드에서 나를 기다리는 질문·허락·막힘을 날짜순으로 모은다.
  *
  * 누른 것은 5초 뒤에 보낸다(`lib/myTurnSend`). 허락은 줄을 펼친 뒤에만, 한 번짜리만 고른다. 펼쳤거나 보내기를 기다리는
- * 동안에는 줄 순서를 얼린다 — 새 카드가 끼어 줄이 밀리면 다른 카드를 허락하게 된다.
+ * 동안에는 줄 순서를 얼리고, 펼친 카드의 화면 위치도 지킨다(`useSteadyCards`) — 밀리면 다른 카드를 허락하게 된다.
+ * 알림과 조회 실패는 목록을 밀지 않게 아래에 겹쳐 띄운다.
  *
  * 스레드를 여는 순간 본문을 채널로 되돌리는 일은 부르는 쪽(`Workspace`)이 한다.
  */
-const KIND: Record<MyTurnKind, { label: MessageKey; mark: ReactNode; tone: string }> = {
-  ask: { label: 'myTurn.kind.ask', mark: <QuestionGlyph size={13} />, tone: 'bg-accent-surface text-accent-text' },
-  permission: { label: 'myTurn.kind.permission', mark: <LockGlyph size={13} />, tone: 'bg-state-active-surface text-link' },
-  blocked: { label: 'myTurn.kind.blocked', mark: <StopGlyph size={13} />, tone: 'bg-danger-surface text-danger' },
+const KIND: Record<MyTurnKind, { label: MessageKey; one: MessageKey; mark: ReactNode; tone: string }> = {
+  ask: { label: 'myTurn.kind.ask', one: 'myTurn.kindOne.ask', mark: <QuestionGlyph size={13} />, tone: 'bg-accent-surface text-accent-text' },
+  permission: { label: 'myTurn.kind.permission', one: 'myTurn.kindOne.permission', mark: <LockGlyph size={13} />, tone: 'bg-state-active-surface text-link' },
+  blocked: { label: 'myTurn.kind.blocked', one: 'myTurn.kindOne.blocked', mark: <StopGlyph size={13} />, tone: 'bg-danger-surface text-danger' },
 };
 const DAY: Record<MyTurnDay, MessageKey> = { today: 'myTurn.day.today', yesterday: 'myTurn.day.yesterday', earlier: 'myTurn.day.earlier' };
 const STALE: Record<'thread_done' | 'newer_card', MessageKey> = { thread_done: 'myTurn.stale.threadDone', newer_card: 'myTurn.stale.newerCard' };
@@ -50,6 +52,7 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('all');
   const [openKey, setOpenKey] = useState<string | null>(null);
   const prev = useRef<InboxTodayOpenItem[]>([]);
+  const drawn = useRef<ReadonlySet<string>>(new Set());
 
   const open = openOf(snapshot);
   const busy = [...sends.values()].some((s) => s.k === 'wait' || s.k === 'sending');
@@ -71,8 +74,17 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
   const pending = shown.items.filter((i) => { const k = sends.get(itemKey(i))?.k; return k !== 'sent' && !shown.gone.has(itemKey(i)); });
   const fresh = pending.filter((i) => i.isNew).length;
   const counts = Object.fromEntries(MY_TURN_GROUPS.map((k) => [k, pending.filter((i) => i.kind === k).length])) as Record<MyTurnKind, number>;
-  const visible = shown.items.filter((i) => filter === 'all' || i.kind === filter || sends.get(itemKey(i))?.k === 'wait');
+  // 펼친 동안에는 거르기에 안 맞게 된 줄(기다림이 끝난 다른 종류)도 빼지 않는다.
+  const visible = shown.items.filter((i) => filter === 'all' || i.kind === filter || sends.get(itemKey(i))?.k === 'wait' || (openKey !== null && drawn.current.has(itemKey(i))));
+  useEffect(() => { drawn.current = new Set(visible.map(itemKey)); });
+  const list = useRef<HTMLDivElement>(null);
+  useSteadyCards(list, openKey);
   const retry = <ActionButton size="sm" onClick={() => void refreshMyTurn()}>{t('myTurn.retry')}</ActionButton>;
+
+  const failed = snapshot.kind === 'unknown' && (
+    <ErrorState frame="box" title={t('myTurn.loadFailed')} detail={t(open ? 'myTurn.loadFailedKept' : 'myTurn.loadFailedDetail')}
+      action={retry} raw={{ label: t('myTurn.rawError'), text: snapshot.reason }} />
+  );
 
   return (
     <main data-testid="my-turn-pane" className="flex min-w-0 flex-1 flex-col bg-surface-raised">
@@ -96,18 +108,12 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
           </>
         )}
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-7 pt-3">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* 아래 여백은 늘 같다 — 겹쳐 뜬 알림에 끝 카드가 가려도 더 내려 볼 수 있고, 알림이 오가도 스크롤이 튀지 않는다. */}
+      <div ref={list} className="min-h-0 flex-1 overflow-y-auto px-5 pb-72 pt-3 [overflow-anchor:none]">
         <div className="flex max-w-[960px] flex-col gap-2.5">
           {snapshot.kind === 'checking' && <LoadingState shape="cards" label={t('myTurn.loading')} />}
-          {snapshot.kind === 'unknown' && (
-            <ErrorState frame="box" title={t('myTurn.loadFailed')} detail={t(open ? 'myTurn.loadFailedKept' : 'myTurn.loadFailedDetail')}
-              action={retry} raw={{ label: t('myTurn.rawError'), text: snapshot.reason }} />
-          )}
-          {shown.waiting > 0 && (
-            <p role="status" data-testid="my-turn-held" className="rounded-row bg-surface-sunken px-3 py-2 text-sub text-fg-muted">
-              {t('myTurn.held', { count: shown.waiting })}
-            </p>
-          )}
+          {!open && failed}
           {snapshot.kind === 'known' && shown.items.length === 0 && (
             <div data-testid="my-turn-empty"><EmptyState title={t('myTurn.empty')} detail={t('myTurn.emptyHint')} icon={<CheckGlyph size={28} width={1.5} />} /></div>
           )}
@@ -120,7 +126,7 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
                   const key = itemKey(item);
                   return (
                     <Card key={key} community={community} cardKey={key} item={item} send={sends.get(key)} gone={shown.gone.has(key)}
-                      expanded={openKey === key} onExpand={(on) => setOpenKey(on ? key : null)} onOpenThread={onOpenThread} />
+                      expanded={openKey === key} otherOpen={openKey !== null && openKey !== key} onExpand={(on) => setOpenKey(on ? key : null)} onOpenThread={onOpenThread} />
                   );
                 })}
               </ul>
@@ -133,15 +139,28 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
           )}
         </div>
       </div>
+      {open && (failed || shown.waiting > 0) && (
+        <div data-testid="my-turn-notices" className="absolute inset-x-5 bottom-3 flex max-w-[960px] flex-col gap-2 [&>*]:shadow-float">
+          {shown.waiting > 0 && (
+            <p role="status" data-testid="my-turn-held" className="rounded-row border border-border-strong bg-surface-raised px-3 py-2 text-sub text-fg-muted">
+              {t('myTurn.held', { count: shown.waiting })}
+            </p>
+          )}
+          {failed}
+        </div>
+      )}
+      </div>
     </main>
   );
 }
 
-function Card({ community, cardKey, item, send, gone, expanded, onExpand, onOpenThread }: {
+function Card({ community, cardKey, item, send, gone, expanded, otherOpen, onExpand, onOpenThread }: {
   community: string; cardKey: string; item: InboxTodayOpenItem; send: SendState | undefined;
   /** 얼린 사이 서버 목록에서 빠졌다 — 다른 곳에서 끝났다. */
   gone: boolean;
-  expanded: boolean; onExpand: (on: boolean) => void; onOpenThread: (messageId: string) => void;
+  expanded: boolean;
+  /** 다른 카드가 펼쳐져 있다 — 이 카드가 줄어 그 카드를 밀지 않게 한다. */
+  otherOpen: boolean; onExpand: (on: boolean) => void; onOpenThread: (messageId: string) => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -160,9 +179,11 @@ function Card({ community, cardKey, item, send, gone, expanded, onExpand, onOpen
   const agent = call === 'no_agent' || !item.authorId ? null : accounts[item.authorId]?.handle ?? null;
   const who = agent ?? t('common.someone');
   const place = channel ? `${channel.visibility === 'private' ? '🔒' : '#'}${channel.name}` : null;
-  const thread = effectiveThreadTitle({
+  const named = effectiveThreadTitle({
     manual: item.threadTitle?.manual, agent: item.threadTitle?.agent, rule: item.threadExcerpt ? ruleTitleFromText(handles(item.threadExcerpt)) : null,
   })?.text;
+  // 에이전트나 사람이 단 제목도 거른다 — 서버는 방향 문자를 지우지 않는다.
+  const thread = named ? plainText(named) : null;
   const kind = KIND[item.kind];
   const title = item.kind === 'ask' ? handles(item.question)
     : item.kind === 'permission' ? t(permitTitleKey(item), { who })
@@ -175,8 +196,10 @@ function Card({ community, cardKey, item, send, gone, expanded, onExpand, onOpen
     queueSend(community, cardKey, job.act === 'call' ? job : { ...job, settled: () => void refreshMyTurn(community) });
     hold();
   };
+  const permit = permitOf(item);
+  const recheck = permit ? () => recheckPermit(community, cardKey, permit) : undefined;
   const answer = (act: 'answer' | 'deny' | 'permit', optionId: string, label: string) => queue({
-    act, label, run: async (): Promise<SendOutcome> => asOutcome(await getCommunityController(community).answerAsk(item.messageId!, optionId, item.channelId)),
+    act, label, ...(act === 'permit' ? { recheck } : {}), run: async (): Promise<SendOutcome> => asOutcome(await getCommunityController(community).answerAsk(item.messageId!, optionId, item.channelId)),
   });
   const callAgain = () => {
     const body = t('speech.failure.retryDraft', { handle: who });
@@ -201,6 +224,10 @@ function Card({ community, cardKey, item, send, gone, expanded, onExpand, onOpen
   );
   const inThread = <ActionButton onClick={() => onOpenThread(target)}>{t('myTurn.pickInThread')}</ActionButton>;
   const sent = send?.k === 'sent';
+  // 허락은 보내기 전까지 무엇을 허락하는지 보인다. 그 사이 다른 카드를 펼쳤으면 그것을 접을 때까지 남긴다.
+  const detailKept = useRef(false);
+  const showDetail = !!send && !expanded && ((send.k === 'wait' && send.job.act === 'permit') || (otherOpen && detailKept.current));
+  useEffect(() => { detailKept.current = showDetail; });
 
   const controls = (() => {
     if (gone) return <><Note>{t('myTurn.gone')}</Note><Buttons>{openThread()}</Buttons></>;
@@ -222,7 +249,7 @@ function Card({ community, cardKey, item, send, gone, expanded, onExpand, onOpen
         return (
           <MyTurnPermit item={item} who={who} place={place} thread={thread ?? null}
             choose={{
-              permit: (label, run) => queue({ act: 'permit', label, run }), answer, threadButton: openThread(),
+              permit: (label, run) => queue({ act: 'permit', label, run, recheck }), answer, threadButton: openThread(),
               pickButton: openThread('myTurn.pickInThread'), close: () => { onExpand(false); hold(); },
             }} />
         );
@@ -251,13 +278,13 @@ function Card({ community, cardKey, item, send, gone, expanded, onExpand, onOpen
   })();
 
   return (
-    <li ref={card} tabIndex={-1} data-testid={`my-turn-card-${item.kind}`} data-new={item.isNew || undefined} data-stale={item.staleHint ?? undefined} data-send={send?.k}
+    <li ref={card} tabIndex={-1} data-card={cardKey} data-testid={`my-turn-card-${item.kind}`} data-new={item.isNew || undefined} data-stale={item.staleHint ?? undefined} data-send={send?.k}
       className={`rounded-card border px-4 pb-3.5 pt-3 [overflow-wrap:anywhere] ${sent || gone ? 'bg-surface' : 'bg-surface-raised'} ${
         item.isNew && !sent ? 'border-border-strong shadow-[inset_3px_0_0_var(--color-accent)]' : 'border-border'}`}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sub text-fg-muted">
         <span className="inline-flex items-center gap-1.5 font-semibold text-fg">
           <span aria-hidden="true" className={`grid size-[18px] place-items-center rounded-sm ${kind.tone}`}>{kind.mark}</span>
-          {t(kind.label)}
+          {t(kind.one)}
         </span>
         <span className="min-w-0">{[place, call === 'no_agent' ? t('myTurn.agentUnknown') : agent].filter(Boolean).join(' · ')}</span>
         {item.isNew && !sent && <span className="whitespace-nowrap rounded-full border border-accent px-1.5 text-meta font-bold text-accent-text">{t('myTurn.newMark')}</span>}
@@ -266,8 +293,7 @@ function Card({ community, cardKey, item, send, gone, expanded, onExpand, onOpen
       </div>
       <h3 className={`mt-1.5 text-name font-semibold ${sent ? 'text-fg-muted' : 'text-fg'}`}>{title}</h3>
       {thread && <p className="text-sub text-fg-muted">{t('myTurn.thread', { title: thread })}</p>}
-      {/* 허락은 보내기 전까지 무엇을 허락하는지 보인다. */}
-      {send?.k === 'wait' && send.job.act === 'permit' && <MyTurnPermit item={item} who={who} place={place} thread={thread ?? null} />}
+      {showDetail && <MyTurnPermit item={item} who={who} place={place} thread={thread ?? null} />}
       <SendArea send={send} who={who} openThread={openThread()} onUndo={() => { undoSend(community, cardKey); if (send?.k === 'wait' && send.job.act === 'permit') onExpand(true); hold(); }}
         onRetry={() => { if (send?.k === 'fail') { queueSend(community, cardKey, send.job); hold(); } }} onClear={() => clearSend(community, cardKey)}>
         {controls}
@@ -315,11 +341,11 @@ function SendArea({ send, who, openThread, onUndo, onRetry, onClear, children }:
   }
   if (send.k === 'nocall') return <Failed title={t('myTurn.nocall')} detail={t('myTurn.nocallDetail', { who })} action={openThread} />;
   const { why, reason } = send.failure;
-  const detail = why === 'ended' ? t(act === 'permit' ? 'myTurn.fail.endedPermit' : 'myTurn.fail.ended')
+  const detail = why === 'ended' ? t('myTurn.fail.ended')
     : why === 'unknown' ? t('myTurn.fail.unknown') : reason ?? t('myTurn.fail.refused');
   return (
     <Failed detail={detail}
-      title={t(why === 'unknown' ? 'myTurn.fail.titleUnknown' : act === 'permit' ? 'myTurn.fail.titlePermit' : act === 'call' ? 'myTurn.nocall' : 'myTurn.fail.title')}
+      title={t(why === 'ended' ? 'myTurn.fail.titleEnded' : why === 'unknown' ? 'myTurn.fail.titleUnknown' : act === 'permit' ? 'myTurn.fail.titlePermit' : act === 'call' ? 'myTurn.nocall' : 'myTurn.fail.title')}
       // 허락은 다시 보내지 않는다 — 카드를 다시 펼쳐 지금 값을 보고 고른다.
       action={<>{why !== 'ended' && <ActionButton size="sm" onClick={act === 'permit' ? onClear : onRetry}>{t(act === 'permit' ? 'myTurn.reopen' : 'myTurn.retry')}</ActionButton>}{openThread}</>} />
   );

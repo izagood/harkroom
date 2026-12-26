@@ -199,6 +199,16 @@ export function permitOf(item: InboxTodayOpenItem): Permit | null {
   }
   return null;
 }
+/** 허락을 보내기 직전에 가장 최근 목록으로 다시 본다 — 기다리는 사이 카드가 낡거나 끝났을 수 있다. */
+export function recheckPermit(communityId: string, key: string, was: Permit): 'ok' | 'stale' | 'ended' {
+  const open = openOf(polls.get(communityId)?.snapshot ?? { kind: 'checking' });
+  if (!open) return 'stale';
+  const item = open.items.find((i) => itemKey(i) === key);
+  // 목록이 잘렸으면 끝난 것이 아니라 뒤로 밀렸을 수 있다.
+  if (!item) return open.truncated ? 'stale' : 'ended';
+  const now = permitOf(item);
+  return now?.optionId === was.optionId && now.merge === was.merge ? 'ok' : 'stale';
+}
 function hasLine(pr: Record<string, unknown>): boolean {
   const line = pr.line as { cap?: unknown; scope?: unknown } | undefined;
   return typeof line?.cap === 'string' && typeof line.scope === 'string';
