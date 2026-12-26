@@ -290,6 +290,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// 자리가 다 차면 끊지 않고, 보내지 않았다고 답한다 — 그래야 앱이 https 로 다시 보낸다.
+    #[test]
+    fn a_full_door_says_nothing_was_sent() {
+        let (dir, to) = operator("full");
+        let op = UnixListener::bind(&to.socket).unwrap();
+        let url = listen(to).unwrap();
+        let here = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        // 오퍼레이터가 받기만 하고 답하지 않아 자리가 모두 묶인다.
+        let held: Vec<_> = (0..CONNS_MAX)
+            .map(|_| (TcpStream::connect(here).unwrap(), op.accept().unwrap()))
+            .collect();
+        let out = ask(&url, "POST").unwrap();
+        assert!(out.starts_with("HTTP/1.1 503 "), "{out}");
+        assert!(out.contains("x-harkroom-not-sent: 1\r\n"));
+        op.set_nonblocking(true).unwrap();
+        assert!(op.accept().is_err(), "오퍼레이터로 넘어갔다");
+        drop(held);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// 답을 받고도 닫지 않는 접속이 자리를 붙들지 못한다.
     #[test]
     fn a_peer_that_never_closes_gives_the_seat_back() {
