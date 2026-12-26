@@ -901,6 +901,8 @@ pub fn spawn_server_link(
             |m| m.oauth(),
         );
         crate::mcp_token_push::start(std::sync::Arc::clone(&oauth), operator_dir.join("mcp"));
+        let missing_mcp = crate::community::MissingMcp::default();
+        let started_missing = std::sync::Arc::clone(&missing_mcp);
         let deps = SystemDeps {
             runners: std::sync::Arc::clone(&state.runners),
             link: std::sync::Arc::clone(&bridge.runner_link),
@@ -910,6 +912,7 @@ pub fn spawn_server_link(
             mcp_registry: operator_dir.join("mcp-servers.json"),
             claude_config: mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf)),
             oauth,
+            missing_mcp: std::sync::Arc::clone(&missing_mcp),
             mcp_dir: operator_dir.join("mcp"),
             // 셸 글(hook 명령·허용 규칙·지시문)에 들어간다 — Windows 드라이브 경로는 `/` 로(Git Bash 가 `\` 를 푼다).
             operator_bin: std::env::current_exe()
@@ -925,6 +928,12 @@ pub fn spawn_server_link(
                 let _ = started_link.send(&OperatorToServerFrame::RunnerStarted {
                     agent_id: agent_id.to_string(),
                     runner_id: runner_id.to_string(),
+                    missing_mcp: started_missing
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get(agent_id)
+                        .cloned()
+                        .unwrap_or_default(),
                 });
                 // 러너 링크의 첫 announce 가 started 를 앞질렀으면 서버가 버렸다 — caps 째로 한 번 더 낸다(relay_mux::reannounce).
                 started_mux.reannounce(runner_id);

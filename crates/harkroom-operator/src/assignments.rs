@@ -211,7 +211,8 @@ pub trait AssignmentDeps: Send + Sync {
     }
     /// 이 오퍼레이터의 소유자 id. 모르면 None — personal 배정은 거절한다.
     fn operator_owner_id(&self) -> Option<String>;
-    /// 하네스 MCP 설정 파일을 쓴다. 정의가 없는 이름이 있으면 `Err(missing)`.
+    /// 하네스 MCP 설정 파일을 쓴다. 정의가 없는 이름은 빼고 쓴다(서버에는 `runner.started.missingMcp` 로 간다). 정의 표를 못 읽었거나
+    /// 파일을 못 썼으면 `Err(이름들)` — 그때만 배정을 거절한다.
     fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, Vec<String>>;
     fn schedule(&self, task: Task, ms: u64) -> Cancel;
     fn log(&self, line: &str);
