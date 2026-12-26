@@ -45,6 +45,8 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
 /// 이 안에 직접 경로가 서지 않으면 끊는다.
 const DIRECT_WAIT: Duration = Duration::from_secs(30);
+/// 고른 길이 닫힌 뒤 다음 길이 정해질 때까지. 넘으면 직접이 아닌 것으로 보고 끊는다.
+const CHOOSE_WAIT: Duration = Duration::from_secs(1);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 pub const RECHECK_EVERY: Duration = Duration::from_secs(60);
@@ -509,6 +511,42 @@ pub fn direct_addr(c: &Connection) -> Option<SocketAddr> {
         })
 }
 
+/// 지금 나가는 길.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Direct(SocketAddr),
+    /// 고른 길이 없다. 고른 길이 닫히면 iroh 가 다음 길을 고르기 전까지 잠깐 이렇다.
+    Choosing,
+    NotDirect,
+}
+
+impl Route {
+    fn of(c: &Connection) -> Self {
+        match c.paths().iter().find(|p| p.is_selected()) {
+            Some(p) => Self::to(p.remote_addr()),
+            None => Self::Choosing,
+        }
+    }
+    fn to(a: &TransportAddr) -> Self {
+        match a {
+            TransportAddr::Ip(a) => Self::Direct(*a),
+            _ => Self::NotDirect,
+        }
+    }
+    fn addr(self) -> Option<SocketAddr> {
+        match self {
+            Self::Direct(a) => Some(a),
+            _ => None,
+        }
+    }
+}
+
+/// 다음 길이 정해질 때까지 [`CHOOSE_WAIT`] 만 기다린다. 직접 길이 아니면 `None`.
+async fn settled(path: &mut watch::Receiver<Route>) -> Option<SocketAddr> {
+    let r = tokio::time::timeout(CHOOSE_WAIT, path.wait_for(|r| *r != Route::Choosing)).await;
+    r.ok()?.ok()?.addr()
+}
+
 /// 경로 종류별로 오간 바이트.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Bytes {
@@ -521,9 +559,9 @@ async fn next<S: Stream + Unpin>(s: &mut S) -> Option<S::Item> {
 }
 
 /// 경로가 바뀔 때마다 `tx` 에 지금 주소를 넣고, 끝나면 경로별 바이트를 돌려준다.
-async fn follow_paths(c: Connection, tx: watch::Sender<Option<SocketAddr>>) -> Bytes {
+async fn follow_paths(c: Connection, tx: watch::Sender<Route>) -> Bytes {
     let mut events = c.path_events();
-    tx.send_replace(direct_addr(&c));
+    tx.send_replace(Route::of(&c));
     let weak = c.weak_handle();
     drop(c);
     let mut n = Bytes::default();
@@ -541,16 +579,13 @@ async fn follow_paths(c: Connection, tx: watch::Sender<Option<SocketAddr>>) -> B
                 }
             }
             PathEvent::Selected { remote_addr, .. } => {
-                tx.send_replace(match remote_addr {
-                    TransportAddr::Ip(a) => Some(a),
-                    _ => None,
-                });
+                tx.send_replace(Route::to(&remote_addr));
                 continue;
             }
             _ => {}
         }
         if let Some(c) = weak.upgrade() {
-            tx.send_replace(direct_addr(&c));
+            tx.send_replace(Route::of(&c));
         }
     }
     n
@@ -595,11 +630,11 @@ async fn serve(sh: Arc<Shared>, conn: Connection) {
     // 목록에 올린 뒤 한 번 더 본다 — 그 사이에 폐기가 지나갔을 수 있다.
     sh.drop_unlisted();
     let started = Instant::now();
-    let (tx, mut path) = watch::channel(None);
+    let (tx, mut path) = watch::channel(Route::Choosing);
     let paths = tokio::spawn(follow_paths(conn.clone(), tx));
 
-    let first = tokio::time::timeout(DIRECT_WAIT, path.wait_for(Option::is_some)).await;
-    let addr = first.ok().and_then(Result::ok).and_then(|a| *a);
+    let first = tokio::time::timeout(DIRECT_WAIT, path.wait_for(|r| r.addr().is_some())).await;
+    let addr = first.ok().and_then(Result::ok).and_then(|r| r.addr());
     let ip = addr.map(|a| a.ip().to_canonical().to_string());
     let reason = if addr.is_some() {
         audit(
@@ -660,14 +695,20 @@ async fn serve_streams(
     sh: &Arc<Shared>,
     conn: &Connection,
     op: &str,
-    path: &mut watch::Receiver<Option<SocketAddr>>,
+    path: &mut watch::Receiver<Route>,
 ) -> &'static str {
     let seen = path.clone();
     loop {
         tokio::select! {
             biased;
-            gone = async { path.wait_for(Option::is_none).await.is_err() } => {
-                if gone || conn.close_reason().is_some() {
+            left = async { path.wait_for(|r| r.addr().is_none()).await.ok().map(|r| *r) } => {
+                if left.is_none() || conn.close_reason().is_some() {
+                    return close_reason(conn);
+                }
+                if left == Some(Route::Choosing) && settled(path).await.is_some() {
+                    continue;
+                }
+                if conn.close_reason().is_some() {
                     return close_reason(conn);
                 }
                 conn.close(CLOSE_RELAYED.into(), b"path is no longer direct");
@@ -688,14 +729,14 @@ async fn serve_streams(
 async fn http(
     sh: Arc<Shared>,
     op: String,
-    path: watch::Receiver<Option<SocketAddr>>,
+    path: watch::Receiver<Route>,
     send: SendStream,
     recv: RecvStream,
 ) {
     let service = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
-        let (app, op, addr) = (sh.app.clone(), op.clone(), *path.borrow());
+        let (app, op, mut path) = (sh.app.clone(), op.clone(), path.clone());
         async move {
-            let r = match addr {
+            let r = match settled(&mut path).await {
                 Some(a) => dispatch(app, req.map(Body::new), &op, a).await,
                 None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             };

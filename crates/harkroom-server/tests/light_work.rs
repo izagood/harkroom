@@ -41,8 +41,8 @@ const ROOT: &str = "insert into message(channel_id, author_id, body, kind) \
      values ($1::uuid, $2::uuid, 'secret body text', 'user') returning id::text";
 const REPLY: &str = "insert into message(channel_id, author_id, body, kind, thread_root_id) \
      values ($1::uuid, $2::uuid, 'secret body text', 'user', $3::uuid) returning id::text";
-const WAKE: &str = "insert into wake(account_id, message_id, reason, wire_id, state) \
-     values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending') returning id::text";
+const WAKE: &str = "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+     values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending') returning id::text";
 
 #[tokio::test]
 async fn light_row_is_made_once_and_closed_by_a_turn_with_nothing_to_wait_for() {

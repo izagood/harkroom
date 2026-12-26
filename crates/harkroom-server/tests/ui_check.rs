@@ -462,7 +462,7 @@ async fn all_done_line_is_not_a_human_cause() {
     .fetch_one(&admin)
     .await
     .unwrap();
-    sqlx::query("insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'ui_action', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')")
+    sqlx::query("insert into wake(origin, account_id, message_id, reason, wire_id, state) values ('ui_action', $1::uuid, $2::uuid, 'ui_action', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')")
         .bind(&agent)
         .bind(&line)
         .execute(&admin)

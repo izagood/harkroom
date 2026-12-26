@@ -61,8 +61,8 @@ async fn called_in(pool: &PgPool, ch: &str, root: &str, author: &str, agent: &st
 async fn woke(pool: &PgPool, agent: &str, m: &str) {
     run(
         pool,
-        "insert into wake(account_id, message_id, reason, wire_id, state, created_at) \
-         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state, created_at) \
+         values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
         &[agent, m],
     )
     .await;

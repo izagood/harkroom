@@ -291,7 +291,7 @@ pub async fn find_line(
     action: &MergeAction<'_>,
     now_ms: i64,
 ) -> sqlx::Result<Option<FoundLine>> {
-    Ok(candidate_lines(pool, mandate, agent, action, now_ms)
+    Ok(candidate_lines(pool, mandate, agent, action, now_ms, None)
         .await?
         .into_iter()
         .next()
@@ -299,6 +299,34 @@ pub async fn find_line(
             id: l.id,
             via: l.via,
         }))
+}
+
+/// [`find_line`] 과 같되, 지금 판정이 방금 쓴 줄 `used` 는 쓰기 전의 횟수로 본다(그림자가 한 번짜리 줄을 놓치지 않게). 둘째 값은 그 줄에
+/// 에이전트가 적혀 있나.
+pub async fn find_line_before(
+    pool: &sqlx::PgPool,
+    mandate: &str,
+    agent: &str,
+    action: &MergeAction<'_>,
+    now_ms: i64,
+    used: Option<&str>,
+) -> sqlx::Result<Option<(FoundLine, bool)>> {
+    Ok(
+        candidate_lines(pool, Some(mandate), agent, action, now_ms, used)
+            .await?
+            .into_iter()
+            .next()
+            .map(|l| {
+                let named = l.agent_ids.is_some();
+                (
+                    FoundLine {
+                        id: l.id,
+                        via: l.via,
+                    },
+                    named,
+                )
+            }),
+    )
 }
 
 /// TS `consumeLine(pool, { mandateId, agentId, cap: 'merge', action, now })` — 후보를 차례로 보며 상시 줄은 그대로,
@@ -313,7 +341,7 @@ pub async fn consume_line(
     let Some(now_txt) = iso(now_ms) else {
         return Ok(None);
     };
-    for l in candidate_lines(pool, mandate, agent, action, now_ms).await? {
+    for l in candidate_lines(pool, mandate, agent, action, now_ms, None).await? {
         if l.read_only {
             return Ok(Some(ConsumedLine {
                 id: l.id,
@@ -347,13 +375,14 @@ fn parse_limits(s: Option<&str>) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// TS `candidateLines` — 맞는 후보 전부(순서 그대로, C-3 까지 거른 것).
+/// TS `candidateLines` — 맞는 후보 전부(순서 그대로, C-3 까지 거른 것). `used` 는 횟수를 하나 덜 센 것으로 볼 줄(판정은 늘 `None`).
 async fn candidate_lines(
     pool: &sqlx::PgPool,
     mandate: Option<&str>,
     agent: &str,
     action: &MergeAction<'_>,
     now_ms: i64,
+    used: Option<&str>,
 ) -> sqlx::Result<Vec<Cand>> {
     let Some(mandate) = mandate else {
         return Ok(vec![]);
@@ -432,7 +461,7 @@ async fn candidate_lines(
                 cap: &l.cap,
                 scope: &l.scope,
                 limits: &l.limits,
-                used_count: l.used_count,
+                used_count: l.used_count - i64::from(used == Some(l.id.as_str())),
                 revoked: false,
             };
             merge_line_matches(&f, action, now_ms)

@@ -4294,6 +4294,17 @@ async fn main() {
         match write::missing_in(w, wake_origin::AUTH_WORK_PRIVILEGES, &[]).await {
             Ok(m) if m.is_empty() => {
                 wake_origin::enable();
+                // 한도 대기의 일 비우기(283)·취소 적기(285) — 없으면 그 쓰기만 빠진다.
+                match write::missing_in(w, wake_origin::MARK_WORK_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => {}
+                    Ok(m) => {
+                        eprintln!("front: wake work link (marks) off — missing privileges {m:?}")
+                    }
+                    Err(e) => eprintln!(
+                        "front: wake work link (marks) unknown — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
                 // PR 감시의 갈래(283)는 따로 본다 — 없으면 감시로 깬 턴의 일만 비운다.
                 match write::missing_in(w, wake_origin::WATCH_WORK_PRIVILEGES, &[]).await {
                     Ok(m) if m.is_empty() => wake_origin::enable_watch(),
@@ -6767,6 +6778,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
             enable_ledger_mandate(&pool).await;
+            enable_auth_work_shadow(&pool).await;
             check_use_grant_revoke(&pool).await;
             Some(pool)
         }
@@ -7565,6 +7577,25 @@ async fn enable_ledger_mandate(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: ledger mandate shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: ledger mandate shadow off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 일에 묶은 위임장으로 본 머지 판정의 기록 — 읽기만 하고 판정은 그대로다. 권한이 모자라면 기록하지 않는다.
+async fn enable_auth_work_shadow(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{auth_work_shadow, mandate_line_match, wake_origin};
+    let mut need = auth_work_shadow::SHADOW_PRIVILEGES.to_vec();
+    need.extend_from_slice(mandate_line_match::MERGE_CHECKS_MANDATE_PRIVILEGES);
+    need.extend_from_slice(wake_origin::AUTH_WORK_PRIVILEGES);
+    match write::missing_in(pool, &need, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: auth work merge shadow on");
+            auth_work_shadow::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: auth work merge shadow off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: auth work merge shadow off — privilege check failed ({})",
             db_trace::kind(&e)
         ),
     }
