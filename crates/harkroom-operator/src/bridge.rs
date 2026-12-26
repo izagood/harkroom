@@ -723,13 +723,13 @@ impl RunnerLinkHandler for LinkHandler {
                         .and_then(crate::turn_secrets::combo_base_url_ok)
                 };
                 // 서버가 「이 임대는 중계로만」이라 했으면 여기서 적는다 — 이 답의 값부터, 뒤의 로컬 설정 줄까지 그 상태로 간다.
-                if self.relay.note_ask(&lease.lease_id, r.0, &r.1) && !alive() {
+                let (asked, mode) = self.relay.for_answer(&lease.lease_id, r.0, &r.1);
+                if asked && !alive() {
                     *chosen.borrow_mut() = Some((lease.lease_id.clone(), RelayMode::Failed));
                     self.relay
                         .revoke_leases(std::slice::from_ref(&lease.lease_id));
                     return Ok((409, crate::model_relay::LEASE_GONE_BODY.to_string()));
                 }
-                let mode = self.relay.for_lease(Some(&lease.lease_id));
                 *chosen.borrow_mut() = Some((lease.lease_id.clone(), mode.clone()));
                 *through.borrow_mut() = mode.relay().cloned();
                 Ok(crate::model_relay::relay_answer(
