@@ -844,6 +844,81 @@ fn canned_upstream(answer: &'static str) -> u16 {
     port
 }
 
+fn wait_for(done: impl Fn() -> bool) {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while !done() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// 머리와 첫 조각을 보내고, 신호가 오면 나머지를 보내는 모델 서버.
+fn two_part_upstream(first: String, rest: String) -> (u16, mpsc::Sender<()>) {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (go, wait) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut c, _) = l.accept().unwrap();
+        read_whole(&mut c);
+        c.write_all(first.as_bytes()).unwrap();
+        let _ = wait.recv_timeout(Duration::from_secs(10));
+        for part in rest.as_bytes().chunks(4096) {
+            if c.write_all(part).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    (port, go)
+}
+
+#[test]
+fn an_answer_already_made_is_read_to_its_usage_after_the_caller_leaves() {
+    let pad = "x".repeat(200_000);
+    let whole =
+        format!(r#"{{"content":"{pad}","usage":{{"input_tokens":3,"output_tokens":100000}}}}"#);
+    // 받는 쪽이 끊거나, 도는 사이 열쇠가 죽거나.
+    for revoke in [false, true] {
+        let (up, go) = two_part_upstream(
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                whole.len(),
+                &whole[..100]
+            ),
+            whole[100..].to_string(),
+        );
+        let relay = ModelRelay::start().unwrap();
+        let p = relay.port();
+        let k = relay
+            .issue("l", &format!("http://127.0.0.1:{up}"), REAL_A.into())
+            .unwrap();
+        let mut c = send(
+            p,
+            &format!(
+                "POST /v1/messages HTTP/1.1\r\nhost: 127.0.0.1:{p}\r\n{}\r\ncontent-length: 2\r\n\r\n{{}}",
+                bearer(&k.key)
+            ),
+        );
+        let mut buf = [0u8; 64];
+        assert!(c.read(&mut buf).unwrap() > 0);
+        if revoke {
+            relay.revoke_lease("l");
+        } else {
+            c.shutdown(std::net::Shutdown::Both).unwrap();
+            drop(c);
+        }
+        go.send(()).unwrap();
+        let want = Usage {
+            requests: 1,
+            input_tokens: 3,
+            output_tokens: 100_000,
+            ..Usage::default()
+        };
+        wait_for(|| relay.usage_of("l") == want);
+        assert_eq!(relay.usage_of("l"), want, "revoke={revoke}");
+        relay.shutdown();
+    }
+}
+
 #[test]
 fn what_an_unfinished_or_refused_answer_costs() {
     // `call` 이 보내는 본문은 27 바이트다.
@@ -887,12 +962,21 @@ fn what_an_unfinished_or_refused_answer_costs() {
             .issue(lease, &format!("http://127.0.0.1:{up}"), REAL_A.into())
             .unwrap();
         call(relay.port(), "POST", path, &bearer(&k.key));
-        // 셈은 답을 다 보낸 뒤에 적힌다.
-        let until = std::time::Instant::now() + Duration::from_secs(3);
-        while relay.usage_of(lease) != want && std::time::Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(relay.usage_of(lease), want, "{lease}");
+        // 셈은 답을 다 보낸 뒤에 적힌다. 어림한 출력은 걸린 시간만큼 더 클 수 있다.
+        let same = |got: Usage| {
+            got.output_tokens >= want.output_tokens
+                && (want.estimated == 1 || got.output_tokens == want.output_tokens)
+                && Usage {
+                    output_tokens: want.output_tokens,
+                    ..got
+                } == want
+        };
+        wait_for(|| same(relay.usage_of(lease)));
+        assert!(
+            same(relay.usage_of(lease)),
+            "{lease} {:?}",
+            relay.usage_of(lease)
+        );
     }
     relay.shutdown();
 }
