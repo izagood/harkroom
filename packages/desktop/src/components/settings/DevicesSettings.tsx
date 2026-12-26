@@ -17,6 +17,7 @@ import type { ExecCredentialRow } from '../../lib/api';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { initialOf } from '../CommunitySwitcher';
 import { Menu, type MenuItem } from '../Menu';
+import { serviceName } from './serviceName';
 import { Button, SettingsPage } from './primitives';
 import { ChevronGlyph, ChoiceSeg, Mark, SettingBox, SettingRow, Tag } from './rows';
 import { navKey, type DevicesTab, type SectionId } from './sections';
@@ -415,7 +416,7 @@ function AddDevicePanel({ onClose }: { onClose(): void }) {
   );
 }
 
-function CopyButton({ text, label }: { text: string; label: string }) {
+export function CopyButton({ text, label }: { text: string; label: string }) {
   const t = useT();
   const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle');
   const copy = async () => {
@@ -662,10 +663,6 @@ function DeviceDetail({ op, caps, agents, seesAll, isHere, lines, onRemoveLine, 
     </div>
   );
 }
-
-/** 사람이 아는 서비스 이름. 모르는 것은 온 이름 그대로 둔다. */
-const SERVICE_NAMES: Record<string, string> = { 'claude-code': 'Claude', codex: 'ChatGPT' };
-const serviceName = (harness: string): string => SERVICE_NAMES[harness] ?? harness;
 
 /** 기기에 묶인 줄만 — 풀 줄과 그 기기의 로그인 줄. 풀 먼저, 서비스·풀 이름 순. */
 export function deviceLines(rows: ExecCredentialRow[], operatorId: string): ExecCredentialRow[] {

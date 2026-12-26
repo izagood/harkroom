@@ -137,7 +137,7 @@ function escCancels(busy: boolean, cancel: () => void) {
 }
 
 /** 키 칸 — 붙여 넣는 순간 가려진다. 브라우저·비밀번호 관리자가 채우거나 기억하지 않게 한다. */
-function KeyInput({ id, value, onChange, disabled, describedBy }: {
+export function KeyInput({ id, value, onChange, disabled, describedBy }: {
   id: string; value: string; onChange: (v: string) => void; disabled: boolean; describedBy: string;
 }) {
   const t = useT();

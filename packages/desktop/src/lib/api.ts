@@ -1634,6 +1634,47 @@ export class ApiClient {
   replaceAgentExecKey(agentId: string, credentialId: string, value: string): Promise<{ id: string }> {
     return this.req('PUT', `/exec/agents/${encodeURIComponent(agentId)}/keys/${encodeURIComponent(credentialId)}/value`, { value });
   }
+  /**
+   * 한곳에서 다루는 API 키(「AI 연결」, 서버 0.5.616~) — 내가 넣은 키 목록. 길이 없는 서버(404)는 null 이고, 화면은 에이전트를 골라
+   * 넣는 옛 길로 물러난다. 아래 다섯은 이 읽기가 답한 뒤에만 부른다. 사람의 로그인 세션만 된다(손님은 403).
+   */
+  async execKeys(): Promise<ExecKeyRow[] | null> {
+    try {
+      return (await this.req<{ keys: ExecKeyRow[] }>('GET', '/exec/keys')).keys;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
+  /** 이 키를 주면 내 에이전트마다 무엇이 멈추나. 아직 안 넣은 키는 공급자(`custom` = 직접 정한 주소)로 묻는다. */
+  async execKeyImpactOfProvider(provider: string): Promise<ExecKeyImpact[]> {
+    return (await this.req<{ agents: ExecKeyImpact[] }>('GET', `/exec/keys/impact?provider=${encodeURIComponent(provider)}`)).agents;
+  }
+  async execKeyImpactOfKey(credentialId: string): Promise<ExecKeyImpact[]> {
+    return (await this.req<{ agents: ExecKeyImpact[] }>('GET', `/exec/keys/impact?credentialId=${encodeURIComponent(credentialId)}`)).agents;
+  }
+  /** 키 저장. `agentIds` 가 비면 저장만 한다. 값은 이 요청 본문으로만 간다 — 답·오류에 돌아오지 않는다. */
+  enterExecKey(provider: string | ExecKeyCustom, value: string, agentIds: string[]): Promise<{ id: string; agents: ExecKeyGiven[] }> {
+    const body: Record<string, unknown> = typeof provider === 'string' ? { provider, value } : { baseUrl: provider.baseUrl, value };
+    if (typeof provider !== 'string') {
+      if (provider.model) body.model = provider.model;
+      if (provider.env && Object.keys(provider.env).length > 0) body.env = provider.env;
+    }
+    if (agentIds.length > 0) body.agentIds = agentIds;
+    return this.req('POST', '/exec/keys', body);
+  }
+  /** 저장된 내 키를 내 에이전트에게 준다. */
+  giveExecKey(credentialId: string, agentId: string): Promise<ExecKeyGiven> {
+    return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/agents/${encodeURIComponent(agentId)}`);
+  }
+  /** 값만 새 판으로. */
+  replaceExecKey(credentialId: string, value: string): Promise<{ id: string }> {
+    return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/value`, { value });
+  }
+  /** 키를 지운다 — 쓰던 에이전트 목록에서도 빠진다. */
+  async deleteExecKey(credentialId: string): Promise<void> {
+    await this.req('DELETE', `/exec/keys/${encodeURIComponent(credentialId)}`);
+  }
   /** 풀 줄 이름 바꾸기(s308 ①) — 그 오퍼레이터의 주인만(관리자도 못 한다). 이름이 겹치면 409. */
   async renameExecCredential(id: string, name: string): Promise<void> {
     await this.req('PATCH', `/exec/credentials/${encodeURIComponent(id)}`, { name });
@@ -2084,5 +2125,14 @@ export interface AllowedOperatorsView {
 }
 
 /** 「키 넣기」 커스텀 줄 — 직접 주소(https)·모델·추가 설정 env(이름 → 값). 비밀은 env 가 아니라 키 칸으로 간다. */
+/** 내가 넣은 API 키 한 줄(`GET /exec/keys`). 값도 끝 글자도 오지 않는다. */
+export interface ExecKeyRow {
+  id: string; name: string; baseUrl: string; provider: string; harnesses: string[];
+  /** 한곳에서 넣은 키 — 마지막 에이전트에서 빼도 남는다. 거짓이면(에이전트마다 넣은 키) 같이 지워진다. */
+  kept: boolean;
+  secretId: string; agentIds: string[];
+}
+export interface ExecKeyImpact { agentId: string; has: boolean; newHarness: string | null; grantsToSuspend: number; secretsToSuspend: number }
+export interface ExecKeyGiven { agentId: string; already: boolean; newHarness: string | null; grantsSuspended: number }
 export interface ExecKeyCustom { baseUrl: string; model?: string; env?: Record<string, string> }
 
