@@ -279,6 +279,17 @@ describe('ChannelPane', () => {
     expect(screen.getByPlaceholderText('bot에게 메시지 보내기')).toBeTruthy();
   });
 
+  it('혼자 쓰는 메모의 글 칸은 빈 이름 대신 「나에게 메모 남기기」다', () => {
+    fakeController();
+    useAppStore.getState().set({
+      dms: [{ id: 'd1', memberIds: ['u1'], lastMessageAt: null }],
+      activeChannelId: 'd1',
+      messages: { d1: [] },
+    });
+    render(<ChannelPane />);
+    expect(screen.getByPlaceholderText('나에게 메모 남기기')).toBeTruthy();
+  });
+
   it('keeps the channel prefix on the composer for a standard channel', () => {
     fakeController();
     render(<ChannelPane />);

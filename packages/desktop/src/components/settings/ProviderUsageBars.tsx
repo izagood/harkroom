@@ -30,7 +30,7 @@ function Bar({ label, w, nowMs }: { label: string; w: ProviderUsageWindow; nowMs
       hour: 'numeric', minute: '2-digit',
     }).format(new Date(w.resetsAtMs));
   return (
-    <div className="min-w-0 flex-1" data-testid="provider-usage-bar">
+    <div className="min-w-[120px] flex-1" data-testid="provider-usage-bar">
       <div className="flex items-baseline justify-between gap-2 text-meta">
         <span className="text-fg-muted">{label}</span>
         <span className="tabular-nums text-fg">{pct}%</span>
@@ -59,7 +59,8 @@ export function ProviderUsageBars({ usage, nowMs }: { usage: ProviderAccountUsag
   }
   if (!usage.session && !usage.weekly) return null;
   return (
-    <div className="flex items-start gap-6" data-testid="provider-usage">
+    // 좁으면 막대가 겹치지 않고 아랫줄로 내려간다.
+    <div className="flex flex-wrap items-start gap-x-6 gap-y-2" data-testid="provider-usage">
       {usage.session && <Bar label={t('providerUsage.session')} w={usage.session} nowMs={nowMs} />}
       {usage.weekly && <Bar label={t('providerUsage.weekly')} w={usage.weekly} nowMs={nowMs} />}
       {usage.extra?.map((x) => <Bar key={x.label} label={x.label} w={x.window} nowMs={nowMs} />)}

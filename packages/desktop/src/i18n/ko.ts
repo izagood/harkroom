@@ -3418,6 +3418,7 @@ export const ko = {
 
   'channel.pane.archived': '보관된 채널이다',
   'channel.pane.composerPlaceholder': '{target}에 글 쓰기',
+  'channel.pane.composerPlaceholderMemo': '나에게 메모 남기기',
   'channel.pane.composerPlaceholderDm': '{target}에게 메시지 보내기',
   'channel.pane.jumpToBottom': '최신 글',
   'channel.pane.jumpNew': '새 글 {count}',

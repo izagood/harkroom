@@ -35,7 +35,7 @@ const VIEWS: readonly { view: LaneView; label: MessageKey; detail: MessageKey }[
  */
 export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, plan, menu, onClose }: {
   title: ReactNode;
-  chip: { state: ChipState; label: string } | null;
+  chip: { state: ChipState; label: string; hint?: string } | null;
   /** 「# 채널 · 글 n개」. */
   place: string;
   faces: ReactNode;
@@ -68,7 +68,7 @@ export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, 
       {title}
       {chip && (
         // 이름이 든 칩은 길어질 수 있다 — 줄의 절반을 넘지 않게 상자가 막고, 넘치면 칩이 말줄임한다.
-        <span className="flex max-w-1/2 shrink-0"><StateChip state={chip.state} label={chip.label} testId="thread-state" /></span>
+        <span className="flex max-w-1/2 shrink-0"><StateChip state={chip.state} label={chip.label} hint={chip.hint} testId="thread-state" /></span>
       )}
       {/* 다 들어가지 않으면 잘린 채 두지 않고 통째로 숨긴다 — 폭이 0 인 첫 조각 뒤에서 둘째 줄로 밀려 상자 밖으로 나간다. */}
       <span className="flex h-5 min-w-0 flex-1 flex-wrap overflow-hidden text-sub text-fg-muted @max-[820px]:hidden">
