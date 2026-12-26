@@ -59,6 +59,7 @@ const FILE_OPTS: &[&str] = &[
     "--env-file",
     "--custom",
     "--kuberc",
+    "--kubeconfig",
 ];
 
 fn is_cluster(words: &[&str]) -> bool {
@@ -122,6 +123,14 @@ fn reads_argument_file(line: &str) -> bool {
         || words[1..]
             .iter()
             .any(|w| w.starts_with('@') || takes_file(w, follows))
+}
+
+/// kubeconfig 를 고른 kubectl·helm 줄인가 — 글자만 본다(이은 줄·따옴표·환경 변수도). 파일을 재는 꼴이 아닌 줄을 닫을 때만 쓴다.
+pub fn picks_kubeconfig(line: &str) -> bool {
+    ["--kubeconfig", "KUBECONFIG="]
+        .iter()
+        .any(|w| line.contains(w))
+        && ["kubectl", "helm"].iter().any(|w| line.contains(w))
 }
 
 /// kubectl·helm 줄인데 하위 명령의 자리를 확실히 모른다.
@@ -538,6 +547,9 @@ mod tests {
             "kubectl debug p --custom=/w/a",
             "kubectl debug p --custom /w/a",
             "kubectl get pods --kuberc /w/a",
+            "kubectl --kubeconfig /k --context ops get pods",
+            "kubectl get pods --kubeconfig=/k",
+            "helm --kubeconfig /k list",
         ] {
             assert_eq!(week_rule(c), Err(NoWeek::ReadsFiles), "{c}");
         }
@@ -567,6 +579,7 @@ mod tests {
             ("KUBECONFIG=/k kubectl apply --filename=/w/a", &[]),
             ("kubectl debug p --custom /w/a --kubeconfig /k", &["/k"]),
             ("kubectl apply -f /w/a -f /w/b", &["/w/a"]),
+            ("kubectl --kubeconfig /k get pods", &[]),
             ("helm upgrade x /w/chart", &[]),
         ] {
             assert!(files_unchecked(c, measured), "{c}");
@@ -629,6 +642,10 @@ mod tests {
             "Bash(kubectl apply -f /w/a.yaml)",
             "Bash(unknown-tool x:*)",
             "Bash(kubectl apply:*)",
+            "Bash(kubectl --kubeconfig /k get:*)",
+            "Bash(kubectl --kubeconfig=/k get:*)",
+            "Bash(helm --kubeconfig /k list:*)",
+            "Bash(kubectl --kubeconfig /k --context ops get pods)",
             "Bash(kubectl -n web create:*)",
             "Bash(kubectl rollout restart:*)",
             "Bash(helm upgrade:*)",

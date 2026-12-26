@@ -782,6 +782,12 @@ fn accepted_command(
                     "merging and pushing go through the harkroom-operator wrapper — no approval card opens them. If the line does other things too, take the push or merge out, run it with the wrapper, and request the rest",
                 ));
             }
+            if crate::core::approval_line::picks_kubeconfig(line) {
+                return Err(err(
+                    "needs_kubeconfig",
+                    "a kubectl/helm command that picks a kubeconfig is approved only on its own, as kubectl --kubeconfig <absolute path> --context <name> … (helm: --kube-context) — no pipe, no `=`, no KUBECONFIG= prefix",
+                ));
+            }
             if !crate::core::approval_line::approvable(line) {
                 return Err(err(
                     "bad_chars",
@@ -1446,6 +1452,16 @@ mod tests {
             size: 1,
             preview: Some("p".into()),
         }]);
+        for line in [
+            "kubectl --kubeconfig=/k/c --context x get pods",
+            "kubectl --kubeconfig ./c --context x get pods",
+            "kubectl --kubeconfig /k/c --context x get pods | tail -5",
+            "KUBECONFIG=/k/c kubectl get pods",
+        ] {
+            let e = accepted_command(line, &same, true).unwrap_err();
+            assert!(e.contains("needs_kubeconfig"), "{line}: {e}");
+        }
+        assert!(accepted_command("kubectl get pods | tail -5", &same, true).is_ok());
         let (cmd, _, f) = accepted_command(kc, &same, false).unwrap().unwrap();
         assert_eq!(cmd, kc);
         assert_eq!(f.len(), 1);
