@@ -365,7 +365,7 @@ void main() {
       expect(find.byKey(const Key('progress-dot-m1')), findsOneWidget);
       final text = _text(tester, find.byKey(const Key('progress-m1')));
       expect(text, contains('작업 · 5분 걸림 — 일'));
-      expect(text, isNot(contains('작업 중')));
+      expect(text, isNot(contains('일하는 중')));
     });
 
     testWidgets('길이를 모르면 「작업 · 끝남」', (tester) async {
@@ -391,7 +391,7 @@ void main() {
       final run = FeedProgressRun([_row(1, 'progress', body: '일', at: _ago(2))]);
       await _pump(tester, (c) => buildFeedItem(c, run));
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
-      expect(_text(tester, find.byKey(const Key('progress-m1'))), contains('작업 중 · 2분째 — 일'));
+      expect(_text(tester, find.byKey(const Key('progress-m1'))), contains('일하는 중 · 2분째 — 일'));
     });
 
     testWidgets('묶음은 접혀서 서고 누르면 원래 순서로 펼친다 — 작성자는 머리에만', (tester) async {

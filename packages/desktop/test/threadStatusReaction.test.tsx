@@ -126,7 +126,7 @@ describe('statusSentence', () => {
     expect(statusSentence(st('waiting', '⏳', 'u2'), accounts, t, 'ko')).toBe('기다림 · someone 답을 기다림');
     expect(statusSentence(st('waiting', '⏳', '2026-10-01T06:30:00.000Z'), accounts, t, 'ko')).toMatch(/^기다림 · \d\d:\d\d에 다시 본다$/);
     expect(statusSentence(st('stuck', '🚨'), accounts, t, 'ko')).toBe('막힘 · harkbot 실패');
-    expect(statusSentence(st('running', '💬'), accounts, t, 'ko')).toBe('작업 중 · harkbot');
+    expect(statusSentence(st('running', '💬'), accounts, t, 'ko')).toBe('일하는 중 · harkbot');
     expect(statusSentence({ ...st('done', '⏹️'), reason: 'stopped' }, accounts, t, 'ko')).toBe('멈춤 · harkbot');
     const long = 'ㄱ'.repeat(120);
     expect(statusSentence(st('stuck', '🚨', long), accounts, t, 'ko')).toBe(`막힘 · harkbot 실패 · ${'ㄱ'.repeat(80)}…`);
