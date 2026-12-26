@@ -3,13 +3,14 @@
  * 로컬 설정의 id 로 고르는가, 등록·다시 등록·이름 바꾸기·지우기가 컨트롤러에 닿는가, 지우기 전에 묻는가.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { render, renderHook, screen, fireEvent, cleanup, waitFor, within, act } from '@testing-library/react';
 import type { OperatorView } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { setController, type Controller } from '../src/state/controller';
 import { DevicesSettings, deviceLines } from '../src/components/settings/DevicesSettings';
 import { ApiError, type ExecCredentialRow } from '../src/lib/api';
 import { acc } from './helpers/fakeApi';
+import { useOwnedOperators } from '../src/lib/mcpRemote';
 import { usePrefsStore } from '../src/state/prefsStore';
 
 const op = (id: string, name: string, extra: Partial<OperatorView> = {}): OperatorView => ({
@@ -377,5 +378,34 @@ describe('기기에 묶인 연결', () => {
     await waitFor(() => expect(screen.getByRole('dialog').querySelector('[role="alert"]')).toBeTruthy());
     fireEvent.click(screen.getByTestId('confirm-ok'));
     await waitFor(() => expect(screen.queryByTestId('operator-line-p-main')).toBeNull());
+  });
+});
+
+describe('기기가 붙거나 끊기면 다시 읽는다', () => {
+  const signal = () => act(async () => { useAppStore.getState().set({ operatorsRevision: useAppStore.getState().operatorsRevision + 1 }); });
+
+  it('「실행 기기」는 새 목록으로 바꾸고, 다시 읽지 못하면 있던 목록을 둔다', async () => {
+    const c = fakeController([op('op-1', 'before-mac')]);
+    render(<DevicesSettings />);
+    await screen.findByText('before-mac');
+    c.operators.mockRejectedValueOnce(new Error('offline'));
+    await signal();
+    expect(screen.getByText('before-mac')).toBeTruthy();
+    c.operators.mockResolvedValue([op('op-1', 'after-mac', { online: true })]);
+    await signal();
+    expect(await screen.findByText('after-mac')).toBeTruthy();
+    expect(screen.queryByText('before-mac')).toBeNull();
+  });
+
+  it('외부 도구 화면의 기기 목록도 다시 읽고, 읽지 못하면 있던 목록을 둔다', async () => {
+    const c = fakeController([op('op-1', 'mac')]);
+    const { result } = renderHook(() => useOwnedOperators());
+    await waitFor(() => expect(result.current?.[0]?.online).toBe(false));
+    c.operators.mockRejectedValueOnce(new Error('offline'));
+    await signal();
+    expect(result.current?.[0]?.online).toBe(false);
+    c.operators.mockResolvedValue([op('op-1', 'mac', { online: true })]);
+    await signal();
+    await waitFor(() => expect(result.current?.[0]?.online).toBe(true));
   });
 });
