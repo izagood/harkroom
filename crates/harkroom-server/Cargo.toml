@@ -23,7 +23,7 @@ regex = { version = "=1.13.1", default-features = false, features = ["std", "uni
 # MCP `grant.list`(S5.3 C4b)의 명령 허용 규칙 판정 — 서버·hook·오퍼레이터가 같은 판정(TS 골든 고정)을 쓴다. 사본을 두지 않는다.
 harkroom-proto = { path = "../harkroom-proto" }
 http-body-util = "=0.1.5"
-hyper = { version = "=1.12.0", features = ["client", "http1", "http2"] }
+hyper = { version = "=1.12.0", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "=0.1.21", features = ["client-legacy", "http1", "http2", "tokio"] }
 # APNs 전송(C5e-1) — HTTP/2 over TLS + ES256 JWT. rustls·ring·webpki-roots 는 오퍼레이터와 같은 판이다(이미 쓰는 판).
 # ring 은 P-256 고정 길이 서명(P1363)을 바로 낸다 — APNs 는 DER 서명을 거절한다.
@@ -40,6 +40,12 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
 sqlx = { version = "=0.9.0", default-features = false, features = ["postgres", "runtime-tokio"] }
+# 오퍼레이터 직접 연결 입구(`direct`). 기본 기능은 끈다 — 공유기 포트 열기(portmapper)·지표·후양자 키 교환이 빠진다.
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+# iroh 가 쓰는 QUIC. 알려진 취약점(<1.6.0)이 있는 판으로 풀리지 않게 직접 못 박는다.
+futures-core = { version = "=0.3.34", default-features = false }
+noq = { version = "=1.7.0", default-features = false }
+noq-proto = { version = "=1.7.0", default-features = false }
 # 느린 문장 기록(`db_trace`) — sqlx 가 내는 사건을 받는 구독자만 쓴다. 이미 잠금 파일에 있던 판.
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 tokio = { version = "=1.48.0", features = ["macros", "rt-multi-thread", "net", "signal", "time", "io-util", "sync"] }

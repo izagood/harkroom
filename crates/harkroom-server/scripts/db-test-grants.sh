@@ -229,7 +229,7 @@ BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message'
 grants_for() {
   case "$1" in
     operator|relay_live|turn_settle|turn_cancel|cancel_requester) echo OPERATOR_GRANTS ;;
-    operator_device_key) echo OPERATOR_DEVICE_KEY_GRANTS ;;
+    operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
     mandate_idle) echo MANDATE_IDLE_GRANTS ;;
@@ -294,6 +294,7 @@ TESTS=(
   perm
   operator
   operator_device_key
+  direct_entrance
   loops
   wake
   outbox_listener

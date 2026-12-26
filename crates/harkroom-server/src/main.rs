@@ -23,6 +23,15 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    // 직접 연결 입구 — 중계 주소가 있는데 키 파일이 틀리면 아무것도 하기 전에 거절한다.
+    let direct_cfg = match harkroom_server::direct::Config::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("front: refusing to start - {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut direct_parts = None;
     // 마이그레이션을 이 프로세스가 돌렸으면 그 DDL 역할로 바로 심는다(`only` Job 도 여기서 심고 끝난다). 아니면 쓰기 풀을 연 뒤 심는다.
     let mut claim_seeded = false;
     match migrate::config(|n| std::env::var(n).ok()) {
@@ -6457,6 +6466,7 @@ async fn main() {
                 op_hub.clone(),
                 harkroom_server::core::operator::OpTiming::from_env(),
             );
+            direct_parts = Some((state.pool.clone(), write.clone(), core.hub.clone()));
             let op = harkroom_server::core::operator::routes(
                 operators,
                 auth.clone(),
@@ -6593,12 +6603,48 @@ async fn main() {
             .0
             .label()
     );
+    // 오퍼레이터 직접 연결 입구 — 중계 주소가 있고 오퍼레이터 표면이 이 프로세스에 섰을 때만.
+    let entrance = match (direct_cfg, direct_parts) {
+        (Some(cfg), Some((pool, write, hub))) => {
+            use harkroom_server::direct;
+            match direct::start(
+                cfg,
+                app.clone(),
+                pool,
+                write,
+                hub.subscribe(),
+                direct::RECHECK_EVERY,
+            )
+            .await
+            {
+                Ok(e) => {
+                    direct::set_process_info(e.info.clone());
+                    eprintln!("front: direct entrance on");
+                    Some(e)
+                }
+                Err(e) => {
+                    eprintln!("front: refusing to start - {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        (Some(_), None) => {
+            eprintln!("front: direct entrance off - operator routes are not on this server");
+            None
+        }
+        (None, _) => None,
+    };
     eprintln!("front: listening on :{port}");
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        if let Some(e) = entrance {
+            e.close().await;
+        }
+    })
     .await
     .expect("serve");
 }
