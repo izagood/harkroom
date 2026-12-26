@@ -224,6 +224,13 @@ fn grant_tree(meta: &Value) -> Option<Value> {
     let mut grants: Vec<&str> = Vec::new();
     let mut account = false;
     if let Some(pr) = meta.get("permissionRequest").filter(|v| v.is_object()) {
+        // 단추가 셋인 명령 카드는 이 그림이 시킨 사람·7일 경고·[이번 한 번]을 말하지 못한다 — 앱의 카드가 그린다.
+        if pr
+            .get(super::approval_line::META_KEY)
+            .is_some_and(Value::is_object)
+        {
+            return None;
+        }
         if let Some(r) = pr
             .get("reason")
             .and_then(Value::as_str)
