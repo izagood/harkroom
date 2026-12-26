@@ -502,6 +502,13 @@ async fn an_answered_card_keeps_who_asked_for_the_work() {
             closed(&env.agent, "superseded")
         )
     };
+    // 답한 이를 남기기 전에 대체된 카드 — 답 글은 있는데 누구의 것인지 안 적혀 있다.
+    let unnoted = |who: &str| {
+        format!(
+            "{},\"replyMessageId\":\"{by_bob}\"",
+            closed(who, "superseded")
+        )
+    };
     let (root, bobs) = (env.root.as_str(), by_bob.as_str());
     for (cause, ask, want) in [
         (root, by(&alice, ""), Some(&alice)),
@@ -514,6 +521,9 @@ async fn an_answered_card_keeps_who_asked_for_the_work() {
         (root, superseded(&bob), None),
         (root, superseded(""), None),
         (root, superseded(&alice), Some(&alice)),
+        (root, unnoted(&env.agent), None),
+        (root, unnoted(&alice), None),
+        (root, closed(&env.agent, "superseded"), Some(&alice)),
         (root, closed(&bob, "declined"), Some(&alice)),
         (root, "\"answeredWith\":\"a\"".to_owned(), None),
         (bobs, by(&alice, ""), Some(&bob)),
@@ -549,6 +559,7 @@ async fn an_answered_card_keeps_who_asked_for_the_work() {
         (format!("{{\"ask\":{{{}}}}}", by(&bob, "")), None),
         (format!("{{\"ask\":{{{}}}}}", closed(&bob, "replied")), None),
         (format!("{{\"ask\":{{{}}}}}", superseded(&bob)), None),
+        (format!("{{\"ask\":{{{}}}}}", unnoted(&env.agent)), None),
         ("{\"ask\":{}}".to_owned(), some(&alice)),
         ("{}".to_owned(), some(&alice)),
     ] {
@@ -569,6 +580,38 @@ async fn an_answered_card_keeps_who_asked_for_the_work() {
         assert_eq!(
             lease(&pool, &l).await,
             (want.clone(), want, some("call")),
+            "{meta}"
+        );
+    }
+
+    // 에이전트가 부른 글의 두 값이 다르면 임대를 비운다 — 카드든 아니든 같다. 옆 칸의 값은 그대로 이어진다.
+    for (meta, noted, now, want) in [
+        ("{}".to_owned(), &bob, &alice, None),
+        ("{}".to_owned(), &alice, &bob, None),
+        ("{}".to_owned(), &bob, &bob, Some(&bob)),
+        (
+            format!("{{\"ask\":{{{}}}}}", by(&bob, "")),
+            &bob,
+            &alice,
+            None,
+        ),
+    ] {
+        let m = env.agent_line("user", meta.clone(), "mention").await;
+        exec(
+            &pool,
+            "update message set author_id = $2::uuid, principal_account_id = $3::uuid, \
+               shadow_principal_id = $4::uuid, shadow_principal_branch = 'ask' where id = $1::uuid",
+            &[&m, &helper, now, noted],
+        )
+        .await;
+        let read = harkroom_server::core::assign_principal::principal_of(&pool, &env.agent, &m)
+            .await
+            .unwrap();
+        assert_eq!(read.as_ref(), want, "{meta}");
+        let l = env.lease_for(&m).await;
+        assert_eq!(
+            lease(&pool, &l).await,
+            (want.cloned(), some(noted), some("call")),
             "{meta}"
         );
     }
