@@ -15,7 +15,7 @@
 #   3. `setup` 끝 표지(`HARKROOM_LAUNCH_SMOKE` 를 켜면 `main.rs` 의 setup 이 찍는다)가 없다 —
 #      살아 있어도 setup 에 못 닿았으면(이벤트 루프 전에 매달림) 확인한 것이 없다.
 #
-# `ci.yml` 의 `macos-build`(서명 전 .app)·`linux-desktop-build`(deb 을 푼 실행 파일)와 `release.yml`(서명한 .app, 공증·업로드 전)이 부른다.
+# `ci.yml` 의 `macos-build`(서명 전 .app)·`linux-desktop-build`(`linux-install-smoke.sh` 를 거쳐 빈 컨테이너 안에서)와 `release.yml`(서명한 .app, 공증·업로드 전)이 부른다.
 set -uo pipefail
 bin="$1"
 secs="${2:-10}"

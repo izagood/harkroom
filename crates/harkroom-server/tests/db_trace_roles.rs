@@ -1,10 +1,10 @@
 //! `db_trace::watch` — 읽기 풀이 쓰기 풀과 **다른 계정**일 때. PostgreSQL 은 다른 역할의 연결 상태를 가리므로, 읽기 역할로 쥔 감시 연결이
 //! 있어야 `pool busy` 의 상태와 읽기의 `lock wait` 가 남는다. 역할 둘을 만들어 실제 DB 로 본다.
 //! `HARKROOM_TEST_DATABASE_URL`(슈퍼유저) 이 없으면 건너뛴다. 줄 모으기(`tap`)가 프로세스에 하나라 시험 하나에서 차례로 본다.
-use harkroom_server::db_trace;
+use harkroom_server::db_trace::{self, Pace};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SECRET: &str = "hunter2-do-not-log";
 
@@ -37,18 +37,51 @@ async fn watchers(admin: &PgPool, role: &str) -> i64 {
     .unwrap()
 }
 
-/// `secs` 동안 감시를 돌리며 나온 줄.
-async fn run(url: &str, read_url: Option<&str>, pool: &PgPool, n: u64) -> Vec<String> {
+/// 줄인 간격(운영 기본은 2초·10초·10초). `every` 는 읽기 감시가 붙는 시간보다 넉넉해야 한다 — 첫 `pool busy` 는 두 번째 훑기에 나온다.
+const PACE: Pace = Pace {
+    every: Duration::from_millis(500),
+    retry: Duration::from_millis(1_500),
+    busy: Duration::from_secs(10),
+};
+
+type Watch = tokio::task::JoinHandle<()>;
+
+fn start(url: &str, read_url: Option<&str>, pool: &PgPool, pace: Pace) -> Watch {
     db_trace::tap();
-    let w = tokio::spawn(db_trace::watch(
+    tokio::spawn(db_trace::watch_paced(
         url.to_owned(),
         read_url.map(str::to_owned),
         vec![("read_pool_full", pool.clone())],
-    ));
-    tokio::time::sleep(secs(n)).await;
+        pace,
+    ))
+}
+
+async fn stop(w: Watch) -> Vec<String> {
     w.abort();
     let _ = w.await;
     db_trace::tapped()
+}
+
+/// `ok` 인 줄이 모일 때까지 기다린다.
+async fn until(what: &str, ok: impl Fn(&[String]) -> bool) {
+    let end = Instant::now() + secs(30);
+    while !ok(&db_trace::tapped()) {
+        assert!(Instant::now() < end, "{what}: {:#?}", db_trace::tapped());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// 그 역할의 감시 연결이 `n` 개가 될 때까지 기다린다.
+async fn until_watchers(admin: &PgPool, role: &str, n: i64) {
+    let end = Instant::now() + secs(30);
+    loop {
+        let now = watchers(admin, role).await;
+        if now == n {
+            return;
+        }
+        assert!(Instant::now() < end, "감시 연결이 {n}개가 아니라 {now}개다");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 fn has(lines: &[String], kind: &str, all: &[&str]) -> bool {
@@ -98,7 +131,14 @@ async fn read_role_is_seen_by_its_own_watch() {
     }));
 
     // ① 쓰기 역할 하나로만 보면 읽기 연결은 `hidden` 이고 잠금 대기가 안 남는다.
-    let one = run(&rw_url, None, &read, 6).await;
+    let w = start(&rw_url, None, &read, PACE);
+    until("쓰기 감시의 pool busy", |l| {
+        has(l, "pool busy", &["/blocked/"])
+    })
+    .await;
+    // 잠금 대기는 1초를 넘겨야 적힌다 — 안 남는 것을 보려면 그보다 오래 더 훑는다.
+    tokio::time::sleep(secs(2)).await;
+    let one = stop(w).await;
     assert!(
         has(&one, "pool busy", &["/blocked/", "state=\"hidden\""]),
         "{one:#?}"
@@ -106,7 +146,16 @@ async fn read_role_is_seen_by_its_own_watch() {
     assert!(!has(&one, "lock wait", &["/blocked/"]), "{one:#?}");
 
     // ② 읽기 역할로 하나 더 보면 실제 상태와 잠금 대기가 남고, 같은 연결을 두 번 적지 않는다.
-    let two = run(&rw_url, Some(&ro_url), &read, 7).await;
+    let w = start(&rw_url, Some(&ro_url), &read, PACE);
+    until("읽기 감시의 줄", |l| {
+        has(l, "pool busy", &["/blocked/"])
+            && has(l, "pool busy", &["/sleeping/"])
+            && has(l, "lock wait", &["/blocked/"])
+    })
+    .await;
+    // 두 번 적는지 보려고 몇 번 더 훑는다.
+    tokio::time::sleep(secs(2)).await;
+    let two = stop(w).await;
     let blocked_busy: Vec<_> = two
         .iter()
         .filter(|l| l.starts_with("db-trace: pool busy ") && l.contains("/blocked/"))
@@ -140,15 +189,19 @@ async fn read_role_is_seen_by_its_own_watch() {
     assert!(!two.iter().any(|l| l.contains("hidden")), "{two:#?}");
 
     // ③ 읽기 감시가 끊기고 다시 못 붙어도 쓰기 감시는 돌고, 읽기 연결은 예전처럼 `hidden` 으로 남는다. 풀리면 다시 붙는다.
+    let pace = Pace {
+        busy: secs(2),
+        ..PACE
+    };
+    let w = start(&rw_url, Some(&ro_url), &read, pace);
+    until_watchers(&admin, &ro, 1).await;
+    until_watchers(&admin, &rw, 1).await;
+    until("끊기 전 읽기 감시", |l| {
+        has(l, "lock wait", &["/blocked/"])
+    })
+    .await;
+    let before = db_trace::tapped();
     db_trace::tap();
-    let w = tokio::spawn(db_trace::watch(
-        rw_url.clone(),
-        Some(ro_url.clone()),
-        vec![("read_pool_full", read.clone())],
-    ));
-    tokio::time::sleep(secs(5)).await;
-    assert_eq!(watchers(&admin, &ro).await, 1);
-    assert_eq!(watchers(&admin, &rw).await, 1);
     sqlx::raw_sql(AssertSqlSafe(format!(
         "alter role {ro} nologin; select pg_terminate_backend(pid) from pg_stat_activity \
          where usename = '{ro}' and application_name like 'hk-watch%'"
@@ -156,8 +209,15 @@ async fn read_role_is_seen_by_its_own_watch() {
     .execute(&admin)
     .await
     .unwrap();
-    tokio::time::sleep(secs(13)).await;
+    until("끊긴 뒤의 줄", |l| {
+        has(l, "watch", &["read off cause="])
+            && has(l, "pool busy", &["/blocked/", "state=\"hidden\""])
+    })
+    .await;
+    // 다시 붙기를 적어도 한 번 실패한다.
+    tokio::time::sleep(pace.retry + secs(1)).await;
     let cut = db_trace::tapped();
+    assert!(!has(&cut, "watch", &["read on again"]), "{cut:#?}");
     assert!(has(&cut, "watch", &["read off cause="]), "{cut:#?}");
     assert!(!has(&cut, "watch off", &[]), "{cut:#?}");
     assert!(
@@ -169,33 +229,35 @@ async fn read_role_is_seen_by_its_own_watch() {
         .execute(&admin)
         .await
         .unwrap();
-    tokio::time::sleep(secs(12)).await;
+    until("다시 붙은 줄", |l| has(l, "watch", &["read on again"])).await;
     assert_eq!(watchers(&admin, &ro).await, 1);
-    w.abort();
-    let _ = w.await;
-    let back = db_trace::tapped();
-    assert!(has(&back, "watch", &["read on again"]), "{back:#?}");
+    let back = stop(w).await;
 
     // ④ 두 주소의 역할이 같으면 감시 연결은 하나뿐이고, 그 하나로 다 보인다.
+    until_watchers(&admin, &ro, 0).await;
+    until_watchers(&admin, &rw, 0).await;
+    let w = start(&ro_url, Some(&ro_url), &read, PACE);
+    until("한 역할 감시의 줄", |l| {
+        has(l, "lock wait", &["/blocked/"]) && has(l, "pool busy", &["/blocked/"])
+    })
+    .await;
+    // 연결을 하나 더 쥔다면 이 사이에 붙는다.
     tokio::time::sleep(secs(1)).await;
-    db_trace::tap();
-    let w = tokio::spawn(db_trace::watch(
-        ro_url.clone(),
-        Some(ro_url.clone()),
-        vec![("read_pool_full", read.clone())],
-    ));
-    tokio::time::sleep(secs(7)).await;
     assert_eq!(watchers(&admin, &ro).await, 1);
-    w.abort();
-    let _ = w.await;
-    let same = db_trace::tapped();
+    let same = stop(w).await;
     assert!(has(&same, "lock wait", &["/blocked/"]), "{same:#?}");
     assert!(
         !has(&same, "pool busy", &["work=\"hk-read", "hidden"]),
         "{same:#?}"
     );
 
-    for l in one.iter().chain(&two).chain(&back).chain(&same) {
+    for l in one
+        .iter()
+        .chain(&two)
+        .chain(&before)
+        .chain(&back)
+        .chain(&same)
+    {
         println!("{l}");
         assert!(!l.contains("hunter2"), "값이 남았다: {l}");
         assert!(

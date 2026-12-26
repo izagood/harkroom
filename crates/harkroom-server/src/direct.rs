@@ -50,17 +50,38 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// 답 머리가 나올 때까지. 가장 긴 MCP 긴 폴(25초)보다 길다.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
-/// 이 안에 직접 경로가 서지 않으면 끊는다.
-const DIRECT_WAIT: Duration = Duration::from_secs(30);
 /// 고른 길이 닫힌 뒤 다음 길이 정해질 때까지. 넘으면 직접이 아닌 것으로 보고 끊는다.
 const CHOOSE_WAIT: Duration = Duration::from_secs(1);
-const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
-const KEEP_ALIVE: Duration = Duration::from_secs(5);
-pub const RECHECK_EVERY: Duration = Duration::from_secs(60);
 /// 허용 목록을 이만큼 못 읽으면 비우고 모두 끊는다.
 const STALE_MAX: Duration = Duration::from_secs(180);
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 시험이 줄여 넣을 수 있는 시한. 운영은 [`Timing::default`] 만 쓴다(env 로 바꾸는 길은 없다).
+#[derive(Debug, Clone)]
+pub struct Timing {
+    /// 허용 목록을 다시 읽는 주기.
+    pub recheck: Duration,
+    /// 이 안에 직접 경로가 서지 않으면 끊는다.
+    pub direct_wait: Duration,
+    /// 연결의 유휴 한계와 살아 있음 신호 간격.
+    pub idle: Duration,
+    pub keep_alive: Duration,
+    /// 경로 하나의 (유휴 한계, 살아 있음 신호 간격). 비우면 iroh 기본(15초·5초)이다.
+    pub path: Option<(Duration, Duration)>,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            recheck: Duration::from_secs(60),
+            direct_wait: Duration::from_secs(30),
+            idle: Duration::from_secs(15),
+            keep_alive: Duration::from_secs(5),
+            path: None,
+        }
+    }
+}
 
 /// 끊는 까닭(QUIC 닫기 코드).
 pub const CLOSE_REVOKED: u32 = 1;
@@ -430,6 +451,7 @@ struct Shared {
     seq: AtomicU64,
     pending: Arc<Semaphore>,
     rejects: Rejects,
+    direct_wait: Duration,
     net: Net,
 }
 
@@ -466,14 +488,19 @@ impl Entrance {
     }
 }
 
-fn transport() -> QuicTransportConfig {
-    QuicTransportConfig::builder()
+fn transport(t: &Timing) -> QuicTransportConfig {
+    let mut b = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(STREAMS_PER_CONN.into())
         .max_concurrent_uni_streams(0u32.into())
         .datagram_receive_buffer_size(None)
-        .keep_alive_interval(KEEP_ALIVE)
-        .max_idle_timeout(IDLE_TIMEOUT.try_into().ok())
-        .build()
+        .keep_alive_interval(t.keep_alive)
+        .max_idle_timeout(t.idle.try_into().ok());
+    if let Some((idle, keep_alive)) = t.path {
+        b = b
+            .default_path_max_idle_timeout(idle)
+            .default_path_keep_alive_interval(keep_alive);
+    }
+    b.build()
 }
 
 /// `app` 은 https 입구가 쓰는 것과 같은 라우터다. `events` 로 폐기·역할 내림을 바로 따른다([`moves_allow_list`]).
@@ -483,7 +510,7 @@ pub async fn start(
     pool: PgPool,
     write: PgPool,
     events: broadcast::Receiver<Arc<Value>>,
-    recheck: Duration,
+    timing: Timing,
 ) -> Result<Entrance, String> {
     let allowed: Allowed = Arc::default();
     match load(&pool).await {
@@ -500,7 +527,7 @@ pub async fn start(
         .relay_mode(RelayMode::custom(cfg.relays.clone()))
         .secret_key(cfg.key)
         .alpns(vec![ALPN.to_vec()])
-        .transport_config(transport())
+        .transport_config(transport(&timing))
         .hooks(Gate(allowed.clone()))
         .bind()
         .await
@@ -522,12 +549,18 @@ pub async fn start(
         seq: AtomicU64::new(0),
         pending: Arc::new(Semaphore::new(PENDING_MAX)),
         rejects: Rejects::default(),
+        direct_wait: timing.direct_wait,
         net: Net {
             endpoint: endpoint.clone(),
             seen,
         },
     });
-    tokio::spawn(follow(shared.clone(), events, recheck, endpoint.clone()));
+    tokio::spawn(follow(
+        shared.clone(),
+        events,
+        timing.recheck,
+        endpoint.clone(),
+    ));
     let ep = endpoint.clone();
     tokio::spawn(async move {
         while let Some(incoming) = ep.accept().await {
@@ -755,7 +788,7 @@ async fn serve(sh: Arc<Shared>, conn: Connection) {
     let (tx, mut path) = watch::channel(Route::Choosing);
     let paths = tokio::spawn(follow_paths(conn.clone(), tx));
 
-    let first = tokio::time::timeout(DIRECT_WAIT, path.wait_for(|r| r.addr().is_some())).await;
+    let first = tokio::time::timeout(sh.direct_wait, path.wait_for(|r| r.addr().is_some())).await;
     let addr = first.ok().and_then(Result::ok).and_then(|r| r.addr());
     let ip = addr.map(|a| a.ip().to_canonical().to_string());
     let reason = if addr.is_some() {
