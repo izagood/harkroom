@@ -9,7 +9,7 @@
 //!   같아야 연다)이다. Rust 가 판정을 따로 하지 않는다.
 //! - 명령 판정은 TS 골든으로 고정한 `harkroom_proto::tool_rules::validate_exact_command`. 파일 자리 경로 집합이 오퍼레이터가 잰
 //!   것과 같아야 하고(크기·겹침·밖의 경로), 해시는 TS `canonicalDigests` 와 같은 꼴(경로 UTF-16 순, `{path, sha256}`)로 비교한다.
-//! - 감사는 grant 쓰기와 **같은 tx** 다. TS 는 커밋 뒤 따로 쓰고 실패를 삼키지만, 여기서는 감사가 실패하면 grant 도 쓰지 않는다
+//! - 감사는 grant 쓰기와 **같은 tx** 다. 승인을 쓴 임대(`leaseId`)도 적는다(넘겨받은 승인은 승인 줄의 임대와 다르다). TS 는 커밋 뒤 따로 쓰고 실패를 삼키지만, 여기서는 감사가 실패하면 grant 도 쓰지 않는다
 //!   (`internal`) — 덜 여는 쪽이다.
 //! - 오퍼레이터를 거친 에이전트만(사람·에이전트 PAT 는 403). 403·400 은 DB 를 읽기 전에 낸다. `cache-control: no-store` 는
 //!   200(`lease_invalid` 포함)에만 붙는다 — TS 가 zod 뒤에 헤더를 단다.
@@ -115,6 +115,28 @@ fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// 잰 파일 목록(16개까지) — 하나라도 꼴이 틀리면 전체가 실패다.
+pub(crate) fn parse_files(v: &Value) -> Option<Vec<FileDigest>> {
+    let a = v.as_array()?;
+    if a.len() > 16 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(a.len());
+    for f in a {
+        let f = f.as_object()?;
+        let path = str_len_ok(f.get("path")?, 1, 1024)?;
+        let sha = f.get("sha256")?.as_str()?;
+        if !is_hex64(sha) {
+            return None;
+        }
+        out.push(FileDigest {
+            path: path.to_owned(),
+            sha256: sha.to_owned(),
+        });
+    }
+    Some(out)
+}
+
 /// zod `matchBody.safeParse(req.body ?? {})`. 객체가 아니면(없는 본문·문자열·배열 포함) 실패. `optional()` 은 키가 없을 때만이고
 /// JSON `null` 은 실패다(zod 와 같다).
 pub fn parse_body(body: Option<&Value>) -> Option<MatchBody> {
@@ -135,26 +157,7 @@ pub fn parse_body(body: Option<&Value>) -> Option<MatchBody> {
     };
     let files = match o.get("files") {
         None => vec![],
-        Some(v) => {
-            let a = v.as_array()?;
-            if a.len() > 16 {
-                return None;
-            }
-            let mut out = Vec::with_capacity(a.len());
-            for f in a {
-                let f = f.as_object()?;
-                let path = str_len_ok(f.get("path")?, 1, 1024)?;
-                let sha = f.get("sha256")?.as_str()?;
-                if !is_hex64(sha) {
-                    return None;
-                }
-                out.push(FileDigest {
-                    path: path.to_owned(),
-                    sha256: sha.to_owned(),
-                });
-            }
-            out
-        }
+        Some(v) => parse_files(v)?,
     };
     let cwd = match o.get("cwd") {
         None => None,
@@ -266,7 +269,7 @@ async fn match_grant(
     };
     let detail = json!({
         "grantId": grant_id, "singleUse": single_use, "channelId": channel, "threadRootId": thread,
-        "commandSha256": sha256_hex(&command), "toolUseId": b.tool_use_id,
+        "commandSha256": sha256_hex(&command), "toolUseId": b.tool_use_id, "leaseId": b.lease_id,
     });
     sqlx::query(MATCH_AUDIT)
         .bind(agent)

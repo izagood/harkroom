@@ -56,6 +56,7 @@ pub const DENY_NO_TURN: &str = "harkroom: could not ask the owner for approval f
 pub const DENY_ASK_FAILED: &str = "harkroom: could not raise an approval card for this command. Do not retry; report with message.fail which command was blocked and why it is needed.";
 pub const DENY_DENIED: &str = "harkroom: the owner declined this command. Do not retry it; report with message.fail what you could not do.";
 pub const DENY_TIMEOUT: &str = "harkroom: the owner did not answer the approval card in time (30 minutes). Do not retry; report with message.fail which command is waiting for approval.";
+pub const DENY_CHANGED: &str = "harkroom: a file this command reads is not the one the owner approved, so the approval was not used. Run the same command once more to ask the owner again.";
 pub const DENY_LOST: &str = "harkroom: the approval for this command is no longer usable from this turn. Do not retry; report with message.fail which command was blocked.";
 
 /// codex `PermissionRequest` hook 의 답 한 줄.
@@ -147,12 +148,16 @@ pub fn decide(
     };
     for _ in 0..POLLS {
         sleep(POLL_MS);
-        let st = reply_json(ask(COMMAND_STATE_TOOL, json!({"requestId": request_id})));
+        let st = reply_json(ask(
+            COMMAND_STATE_TOOL,
+            json!({"requestId": request_id, "command": command}),
+        ));
         match st.as_ref().and_then(|v| v["state"].as_str()) {
             Some("pending") => continue,
             Some("granted") => return decision(true, None),
             Some("denied") => return deny(DENY_DENIED),
             Some("expired") => return deny(DENY_TIMEOUT),
+            Some("changed") => return deny(DENY_CHANGED),
             // used·unknown·링크 실패 — 다른 턴이 차지했거나 임대가 끝났다.
             _ => return deny(DENY_LOST),
         }
@@ -243,7 +248,10 @@ mod tests {
         );
         assert_eq!(
             asked[1],
-            (COMMAND_STATE_TOOL.into(), json!({"requestId": "R1"}))
+            (
+                COMMAND_STATE_TOOL.into(),
+                json!({"requestId": "R1", "command": K})
+            )
         );
         assert_eq!(asked.len(), 3);
         assert_eq!(slept, 2 * POLL_MS);
@@ -255,6 +263,7 @@ mod tests {
         for (state, want) in [
             (Some("denied"), DENY_DENIED),
             (Some("expired"), DENY_TIMEOUT),
+            (Some("changed"), DENY_CHANGED),
             (Some("used"), DENY_LOST),
             (Some("unknown"), DENY_LOST),
             (Some("weird"), DENY_LOST),
