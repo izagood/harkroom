@@ -2418,8 +2418,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
             </div>
 
             <div {...detailPanel('run')}>
-              {/* 실행은 「무엇으로 도나」(주 칸) | 「어디서 도나」(배정·러너, 둘째 칸) 두 칸이다(설정 폭 시안 v1, designer #1256 nit 1 —
-                  2490 에서 880 폼과 머리 단추 사이가 비던 것). 좁으면 지금처럼 위아래로 쌓인다. 칸은 옮기기만 했다. */}
+              {/* 한 줄기다: 모델 → AI 연결 → 기기(에이전트 설정 시안 8판). */}
               <SettingsColumns
                 testId="agent-run-columns"
                 main={<>
@@ -2726,12 +2725,11 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
 
                 </FieldGroup>
                 );
-                // 상세: 도는 자격이 먼저, 모델이 그다음(시안 v3 ①②). 만들기: 하네스를 먼저 골라야 자격 칸이 정해지므로 모델 절이 먼저다.
-                return selected ? <>{linesGroup}{modelGroup}</> : <>{modelGroup}{linesGroup}</>;
+                // 만들기와 상세 모두 모델 → AI 연결 차례다(에이전트 설정 시안 8판). 기기는 그 아래에 이어진다.
+                return <>{modelGroup}{linesGroup}</>;
               })()}
 
-                </>}
-                secondary={selected && (isAdmin || isOwner) ? (<>
+              {selected && (isAdmin || isOwner) && (<>
               {(providerLane.lane || providerLane.pending) && <ModelConnectionStatus lane={providerLane} harness={selected.harness} onRestart={() => void restartRunner()} />}
               {/* 스펙 2026-09-20 §3: **어디서 돌리나.** 앱은 러너를 띄우지 않는다 — 이 고르개가
                   서버에 배정을 쓰면 그 오퍼레이터가 러너를 띄운다. 러너 실행·중지 절 바로 뒤에
@@ -2847,7 +2845,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 </div>
               )}
 
-                </>) : undefined}
+                </>)}
+                </>}
               />
             </div>
 
