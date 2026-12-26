@@ -107,9 +107,10 @@ export function ChoiceSeg<T extends string | number>({ label, describedBy, value
 }
 
 /** 짧은 꼬리표. `now` 는 지금 것(보는 중·관리자)에만. */
-export function Tag({ tone = 'plain', children }: { tone?: 'plain' | 'now'; children: ReactNode }) {
+/** `wrap` — 사람 이름처럼 길이를 모르는 글이면 줄을 바꾼다. */
+export function Tag({ tone = 'plain', wrap = false, children }: { tone?: 'plain' | 'now'; wrap?: boolean; children: ReactNode }) {
   return (
-    <span className={`inline-block shrink-0 whitespace-nowrap rounded-sm px-1.5 text-meta font-semibold ${
+    <span className={`inline-block rounded-sm px-1.5 text-meta font-semibold ${wrap ? 'min-w-0 max-w-full [overflow-wrap:anywhere]' : 'shrink-0 whitespace-nowrap'} ${
       tone === 'now' ? 'bg-state-active-surface text-state-active' : 'bg-surface-sunken text-fg-muted'}`}>
       {children}
     </span>
@@ -186,12 +187,22 @@ export function RowNote({ children, ok = false, className = '', testId }: { chil
   );
 }
 
-/** 줄을 펼치는 ▸. 펼친 칸의 id 를 `controls` 로 잇는다. */
+/** 접힘 화살표. 글자 ▸ 는 글꼴에 따라 점처럼 작아 SVG 를 돌려 쓴다(펼침 = 아래로). */
+export function ChevronGlyph({ open }: { open: boolean }) {
+  return (
+    <svg aria-hidden="true" data-open={open} viewBox="0 0 12 12" width="13" height="13"
+      className={`inline-block shrink-0 align-[-0.1em] ${open ? 'rotate-90' : ''}`}>
+      <path d="M4 1.5 8.5 6 4 10.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** 줄을 펼치는 화살표 버튼. 펼친 칸의 id 를 `controls` 로 잇는다. */
 export function Chevron({ open, label, onToggle, controls, testId }: { open: boolean; label: string; onToggle(): void; controls?: string; testId?: string }) {
   return (
     <button type="button" data-testid={testId} aria-expanded={open} aria-controls={open ? controls : undefined} aria-label={label}
       className="size-6 shrink-0 rounded-row text-fg-muted hover:bg-surface-hover" onClick={onToggle}>
-      <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+      <ChevronGlyph open={open} />
     </button>
   );
 }

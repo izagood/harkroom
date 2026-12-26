@@ -3,19 +3,28 @@
 //! - 깨움 행을 쓰는 함수([`super::wake_write`])는 [`Stamp`] 를 꼭 받는다: 어느 길로 깨웠나([`WakeOrigin`])와, 그 깨움이 잇는 일.
 //! - 일은 **정확히 아는 때만** 적는다. 모르면 비우고(「모름」) 깨움은 그대로 넣는다. 있던 `wake.work_id`·`work.parent_id` 는 근삿값이
 //!   섞여 있어 여기서 읽지 않는다.
-//! - 이 판이 잇는 길: 깨움 → 임대([`lease_work`]) → 그 턴이 부른 에이전트의 깨움·그 턴이 건 예약([`turn_work`]) → 예약이 울린
+//! - 이 판이 잇는 길: 깨움 → 임대([`lease_work`]) → 그 턴이 부른 에이전트의 깨움·그 턴이 건 예약([`handed_work`]) → 예약이 울린
 //!   깨움([`reservation`]). 하나로 정해지지 않으면 비운다.
 //! - **첫 값은 사람 글에서만 나온다**([`open_roots`]): 사람이 세션으로 쓴 글이 에이전트를 깨우면, 깨움마다 새 뿌리 일(`auth_work`)을 세운다.
 //!   글쓴이가 곧 시킨 사람이다. 앞 일에 붙이지 않으므로 다른 사람의 글은 인용·링크가 있어도, 작업 판의 쪼개기 스위치가 꺼져 있어도
 //!   앞 사람의 일이 되지 않는다. 고친 글(`message_edit`)·서버가 쓴 글·예약 글·자동화 글은 뿌리를 세우지 않는다(일은 빈다).
 //! - 카드 답([`card_answer`]): 답한 사람이 그 카드를 세운 턴의 뿌리를 시킨 사람일 때만 그 일을 잇는다. 아니면 비우고, 그 턴의 임대가
 //!   비므로 거기서 나간 부름·예약도 빈다. 답 없이 닫힌 카드와 계획 단계 담당 깨움은 잇지 않는다.
-//! - 에이전트가 쓴 글과 카드는 그 턴의 에이전트가 그 일의 담당일 때만 일을 넘긴다([`handed_work`]).
+//! - 에이전트가 쓴 글·카드·예약·감시·한도 대기·목적 다시 알림·스위치 시험은 그 턴의 에이전트가 그 일의 담당일 때만 일을 넘긴다([`handed_work`]).
 //! - 위임([`delegated`], 282): 위임을 건 턴의 일 아래에 담당마다 새 하위 일을 세운다. 채널이 달라도 같다. 턴의 일을 모르면 세우지 않는다.
 //!   그 일의 담당이 넘긴 에이전트가 아니어도(글로 불려 남의 일을 이은 턴) 세우지 않는다 — 세우면 사이에 낀 에이전트가 사슬에서 빠진다.
 //! - 위임의 결말([`delegation_done`])·소식([`delegation_news`])·재촉([`delegation_notice`])으로 깬 위임자는 **위임할 때 적어 둔 자기 일**로
 //!   돌아간다. 결말은 담당 자신의 글이 닫았을 때만이다 — 멈춤·기한·넘긴 쪽이 닫음은 비운다. 담당의 글에 적힌 일은 보지 않는다.
-//! - PR 감시·한도 대기는 이을 일을 뒤 판이 정한다 — 지금은 출처만 적는다([`Stamp::unknown`]).
+//! - PR 감시([`arm_watch`]·[`watch_stamps`], 283): 감시를 건 턴의 일을 **갈래**([`lane`] — 시킨 사람과 사슬의 소유자들)마다 적고, 소식이 오면
+//!   갈래마다 깨움 하나를 세운다. 일을 모르는 턴이 건 몫은 따로 빈 깨움이다. 큐 감시로 같이 깨는 위임자는 그 일을 낳은 위임의 자기 일로
+//!   돌아간다([`watch_lead`]).
+//! - 한도 대기([`stopped_work`]): 멈춘 턴의 일을 예약에 적는다. 대기 줄은 스레드마다 갈래 하나에 하나이고, 다른 일이
+//!   기대면 그 예약의 일을 비운다([`lean_on_wait`]).
+//! - 목적 다시 알림([`recalled`]): 방금 끝난 턴의 일이 알리는 목적과 같은 갈래일 때만. 턴 없이 훑어서 부르는 알림은 비운다.
+//! - 계획 자동 진행([`plan_auto`]): 켠 글이 관리 에이전트에게 세운 뿌리 일. 지금 켜져 있을 때만이다.
+//! - 스위치 시험: 시험을 연 턴의 일을 시험 행에 적어 두고 결과 알림이 잇는다. 자동화는 사람의 일에 잇지 않는다(늘 빈다).
+//! - 취소된 일의 감시·예약은 끊지 않고 그 일을 적은 채 깨운다 — 취소는 일의 `delegation_id` 로 위임의 결말에서 읽을 수 있고, 권한 판정이
+//!   그때 막는다. 깨운 뒤 취소되는 경우까지 한 자리에서 막고, 감시를 나눠 건 다른 사람의 소식을 끊지 않는다.
 //! - [`Stamp`] 의 칸은 이 모듈만 채운다 — 다른 파일은 여기의 함수로만 일을 얻는다. 일 칸을 쓰는 문장의 자리는
 //!   `tests/wake_origin_paths.rs` 가 센다.
 //! - 남은 위험: 도는 턴에 끼어든 다른 사람의 글은 그 턴의 일을 바꾸지 않는다. 그 글이 낳은 깨움은 따로 제 뿌리를 갖지만, 이미 도는 턴이
@@ -222,6 +231,9 @@ pub const AUTH_WORK_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.cause_message_id", "SELECT"),
     ("secret_turn_lease.ended_at", "SELECT"),
     ("secret_turn_lease.expires_at", "SELECT"),
+    ("secret_turn_lease.id", "SELECT"),
+    ("secret_turn_lease.thread_root_id", "SELECT"),
+    ("secret_turn_lease.created_at", "SELECT"),
     ("wake.auth_work_id", "UPDATE"),
     ("auth_work", "SELECT"),
     ("auth_work", "INSERT"),
@@ -234,7 +246,25 @@ pub const AUTH_WORK_PRIVILEGES: &[(&str, &str)] = &[
     ("team_delegation_item", "SELECT"),
 ];
 
+/// PR 감시를 갈래마다 적는 데 더 드는 권한(283). 없으면 감시로 깬 턴의 일만 비운다.
+pub const WATCH_WORK_PRIVILEGES: &[(&str, &str)] = &[
+    ("pr_watch_work", "SELECT"),
+    ("pr_watch_work", "INSERT"),
+    ("pr_watch_work.auth_work_id", "UPDATE"),
+    ("pr_watch_work.armed_at", "UPDATE"),
+];
+
 static READY: AtomicBool = AtomicBool::new(false);
+static WATCH_READY: AtomicBool = AtomicBool::new(false);
+
+/// 기동 때 [`WATCH_WORK_PRIVILEGES`] 가 다 있으면 켠다([`enable`] 도 켜져 있어야 돈다).
+pub fn enable_watch() {
+    WATCH_READY.store(true, Ordering::Relaxed);
+}
+
+fn watch_ready() -> bool {
+    ready() && WATCH_READY.load(Ordering::Relaxed)
+}
 
 /// 기동 때 [`AUTH_WORK_PRIVILEGES`] 가 다 있으면 켠다.
 pub fn enable() {
@@ -369,6 +399,78 @@ pub const NOTICE_WORK_SQL: &str = "select case when count(*) = count(k.parent_id
        left join auth_work k on k.delegation_id = d.id and k.assignee_account_id = i.delegate_account_id \
       where d.lead_account_id = $1::uuid and d.message_id = $2::uuid";
 
+/// 일 `$1` 의 갈래 — 시킨 사람과, 그 일에서 뿌리까지 든 담당 소유자들(만들 때의 값, 모르면 `?`). 뿌리까지 닿지 못하면 비운다.
+/// 시킨 사람이 같아도 다른 소유자가 낀 사슬은 다른 갈래다 — 한 줄에 얹으면 낀 소유자가 사라진다.
+pub const LANE_SQL: &str = "with recursive up as (\
+       select k.id, k.parent_id, k.requester_account_id, k.assignee_owner_id from auth_work k where k.id = $1::uuid \
+       union \
+       select p.id, p.parent_id, p.requester_account_id, p.assignee_owner_id from up join auth_work p on p.id = up.parent_id) \
+     select case when bool_or(up.parent_id is null) \
+            then max(case when up.id = $1::uuid then up.requester_account_id::text end) || ':' \
+                 || string_agg(distinct coalesce(up.assignee_owner_id::text, '?'), ',') end \
+       from up";
+
+/// 임대 `$1`(에이전트 `$2` 의 것)의 일. `$3` 이 참이면 살아 있는 임대만.
+pub const LEASE_ID_WORK_SQL: &str = "select l.auth_work_id::text from secret_turn_lease l \
+      where l.id = $1::uuid and l.agent_id = $2::uuid \
+        and (not $3::bool or (l.ended_at is null and l.expires_at > now()))";
+
+/// 구독 (감시 `$1`, 에이전트 `$2`, 스레드 `$3`)에 갈래 `$4` 의 일 `$5` 를 적는다(빈 글자 = 모름). 있던 구독(`$6` 거짓)인데 적힌 갈래가
+/// 없으면 앞에 건 턴의 몫으로 「모름」 줄도 남긴다.
+pub const ARM_WATCH_SQL: &str = "insert into pr_watch_work (watch_id, account_id, thread_root_id, lane, auth_work_id) \
+     select $1::uuid, $2::uuid, $3::uuid, $4::text, nullif($5, '')::uuid \
+     union all \
+     select $1::uuid, $2::uuid, $3::uuid, '', null \
+      where not $6::bool and $4::text <> '' and not exists (select 1 from pr_watch_work p \
+              where p.watch_id = $1::uuid and p.account_id = $2::uuid and p.thread_root_id = $3::uuid) \
+     on conflict (watch_id, account_id, thread_root_id, lane) \
+        do update set auth_work_id = excluded.auth_work_id, armed_at = now()";
+
+/// 구독 (감시 `$1`, 에이전트 `$2`, 스레드 `$3`)의 갈래마다 하나 — 그 일(모름이면 null).
+pub const WATCH_WORKS_SQL: &str = "select p.auth_work_id::text from pr_watch_work p \
+      where p.watch_id = $1::uuid and p.account_id = $2::uuid and p.thread_root_id = $3::uuid \
+      order by p.armed_at, p.lane";
+
+/// 감시를 건 일 `$1`(담당 `$2`)을 낳은 위임의 위임자 `$3` 이 돌아갈 일 — 그 위임이 스레드 `$4` 의 것이고 아직 닫히지 않았을 때만.
+pub const WATCH_LEAD_SQL: &str = "select k.parent_id::text from auth_work k \
+       join team_delegation d on d.id = k.delegation_id and d.lead_account_id = $3::uuid and d.thread_root_id = $4::uuid \
+       join team_delegation_item i on i.delegation_id = d.id and i.delegate_account_id = k.assignee_account_id \
+      where k.id = $1::uuid and k.assignee_account_id = $2::uuid and (i.outcome is null or i.outcome = 'reported')";
+
+/// 사용 한도로 멈춘 턴(에이전트 `$1`, 원인 글 `$2`, 스레드 `$3`)의 일. 러너는 턴이 끝난 뒤에 실패를 알리기도 해서 끝난 지 10분까지 본다.
+/// 그 에이전트의 살아 있는 임대가 있으면 모두 같은 일일 때만이다. 살아 있는 임대가 없으면 이 견줌은 거르지 않는다 — 원인 글은
+/// 오퍼레이터를 거친 값만 넘겨야 한다.
+pub const STOPPED_WORK_SQL: &str = "select x.work::text \
+       from (select l.auth_work_id as work, l.ended_at, l.expires_at from secret_turn_lease l \
+              where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and l.thread_root_id = $3::uuid \
+              order by l.created_at desc limit 1) x \
+      where least(coalesce(x.ended_at, x.expires_at), x.expires_at) > now() - interval '10 minutes' \
+        and not exists (select 1 from secret_turn_lease o \
+              where o.agent_id = $1::uuid and o.ended_at is null and o.expires_at > now() \
+                and o.auth_work_id is distinct from x.work)";
+
+/// 에이전트 `$1` 이 스레드 `$2` 에 걸어 둔 한도 대기 예약마다 하나 — 그 일(모름이면 null).
+pub const WAITING_WORKS_SQL: &str = "select k.auth_work_id::text from agent_wake k join message m on m.id = k.message_id \
+      where k.account_id = $1::uuid and k.fired_at is null and k.canceled_at is null \
+        and coalesce(m.thread_root_id, m.id) = $2::uuid and m.meta->'wake' ? 'quotaWait'";
+
+/// 에이전트 `$1` 이 스레드 `$2` 에 걸어 둔 한도 대기 예약 가운데 일이 `$3` 인 것의 일을 비운다 — 예약은 그대로 울린다.
+pub const CLEAR_WAIT_SQL: &str = "update agent_wake k set auth_work_id = null from message m \
+      where m.id = k.message_id and k.account_id = $1::uuid and k.fired_at is null and k.canceled_at is null \
+        and coalesce(m.thread_root_id, m.id) = $2::uuid and m.meta->'wake' ? 'quotaWait' and k.auth_work_id = $3::uuid";
+
+/// 에이전트 `$1` 의 목적이 가리키는 일 — 넘겨받은 일이면 그 위임 `$3` 의 하위 일, 아니면 목적 글 `$2` 가 세운 뿌리(빈 글자 = 없음).
+pub const GOAL_WORK_SQL: &str = "select k.id::text from auth_work k \
+      where k.assignee_account_id = $1::uuid \
+        and case when $3::text <> '' then k.delegation_id = nullif($3, '')::uuid \
+                 else k.parent_id is null and k.source_message_id = nullif($2, '')::uuid end";
+
+/// 스레드 `$1` 의 계획판에 지금 켜져 있는 자동 진행의 근거 글이 관리 에이전트에게 세운 뿌리 일 — 켠 사람이 `$2` 일 때만.
+pub const PLAN_AUTO_WORK_SQL: &str = "select k.id::text from thread_plan p \
+       join auth_work k on k.source_message_id = p.auto_source and k.parent_id is null \
+        and k.requester_account_id = p.auto_by and k.assignee_account_id::text = p.doc->>'managerId' \
+      where p.root_id = $1::uuid and p.auto_until is not null and p.auto_by = $2::uuid";
+
 /// 저장점 안에서 일 하나를 읽는다. 꺼져 있거나 실패하면 `None`(실패는 로그 한 줄).
 async fn read(
     conn: &mut PgConnection,
@@ -422,18 +524,23 @@ pub async fn turn_work(
     read(conn, "turn", TURN_WORK_SQL, &[agent, cause]).await
 }
 
-/// 지금 도는 턴이 다음 깨움·카드에 넘길 수 있는 일 — 그 턴의 일이되 `agent` 가 그 일의 담당일 때만이다([`OWN_WORK_SQL`]).
+/// `agent` 가 담당인 일만 남긴다([`OWN_WORK_SQL`]).
+async fn own(conn: &mut PgConnection, agent: &str, work: Option<String>) -> Option<String> {
+    read(conn, "own", OWN_WORK_SQL, &[&work?, agent]).await
+}
+
+/// 지금 도는 턴이 다음 깨움·카드·예약에 넘길 수 있는 일 — 그 턴의 일이되 `agent` 가 그 일의 담당일 때만이다([`OWN_WORK_SQL`]).
 /// 담당이 아닌 턴은 일을 넘기지 않는다. 비우는 것은 일 칸뿐이고 깨움은 그대로 나간다.
 pub async fn handed_work(
     conn: &mut PgConnection,
     agent: &str,
     cause: Option<&str>,
 ) -> Option<String> {
-    let work = turn_work(conn, agent, cause).await?;
-    read(conn, "own", OWN_WORK_SQL, &[&work, agent]).await
+    let work = turn_work(conn, agent, cause).await;
+    own(conn, agent, work).await
 }
 
-/// 울리는 예약의 출처와 일 — `wake_id` 는 예약 행, `line` 은 대기 줄. 스스로 건 예약만 일을 잇는다.
+/// 울리는 예약의 출처와 일 — `wake_id` 는 예약 행, `line` 은 대기 줄. 일은 예약을 걸 때 적어 둔 값이다.
 pub async fn reservation(
     conn: &mut PgConnection,
     wake_id: &str,
@@ -449,22 +556,20 @@ pub async fn reservation(
         "switch_trial" => WakeOrigin::SwitchTrial,
         _ => WakeOrigin::Scheduled,
     };
-    let work = match origin {
-        WakeOrigin::Scheduled => read(conn, "reservation", RESERVED_WORK_SQL, &[wake_id]).await,
-        _ => None,
-    };
+    let work = read(conn, "reservation", RESERVED_WORK_SQL, &[wake_id]).await;
     Ok(Stamp { origin, work })
 }
 
 /// 저장점 안에서 한 문장을 쓴다. 꺼져 있거나 실패하면 아무것도 남지 않는다(실패는 로그 한 줄) — 깨움은 일 없이 그대로 남는다.
-async fn write(conn: &mut PgConnection, what: &str, sql: &'static str, binds: &[&str]) {
+/// 돌려주는 값은 썼는가.
+async fn write(conn: &mut PgConnection, what: &str, sql: &'static str, binds: &[&str]) -> bool {
     use sqlx::Connection;
     if !ready() {
-        return;
+        return false;
     }
     let Ok(mut sp) = conn.begin().await else {
         eprintln!("wake origin: {what} not written (savepoint)");
-        return;
+        return false;
     };
     let mut q = sqlx::query(sql);
     for b in binds {
@@ -474,7 +579,9 @@ async fn write(conn: &mut PgConnection, what: &str, sql: &'static str, binds: &[
         Ok(_) => {
             if sp.commit().await.is_err() {
                 eprintln!("wake origin: {what} not written (release)");
+                return false;
             }
+            true
         }
         Err(e) => {
             eprintln!(
@@ -482,6 +589,7 @@ async fn write(conn: &mut PgConnection, what: &str, sql: &'static str, binds: &[
                 crate::db_trace::kind(&e)
             );
             let _ = sp.rollback().await;
+            false
         }
     }
 }
@@ -593,5 +701,229 @@ pub async fn delegation_notice(conn: &mut PgConnection, lead: &str, message_id: 
             &[lead, message_id],
         )
         .await,
+    }
+}
+
+/// 여러 줄 읽기 — 저장점 안에서. 실패하면 `None`(로그 한 줄).
+async fn read_all(
+    conn: &mut PgConnection,
+    what: &str,
+    sql: &'static str,
+    binds: &[&str],
+) -> Option<Vec<Option<String>>> {
+    use sqlx::Connection;
+    let mut sp = conn.begin().await.ok()?;
+    let mut q = sqlx::query_scalar::<_, Option<String>>(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    match q.fetch_all(&mut *sp).await {
+        Ok(v) => sp.commit().await.is_ok().then_some(v),
+        Err(e) => {
+            eprintln!(
+                "wake origin: {what} unknown ({})",
+                crate::db_trace::kind(&e)
+            );
+            let _ = sp.rollback().await;
+            None
+        }
+    }
+}
+
+/// 일의 갈래([`LANE_SQL`]) — 같은 갈래의 일만 한 줄에 얹는다.
+pub async fn lane(conn: &mut PgConnection, work: &str) -> Option<String> {
+    read(conn, "lane", LANE_SQL, &[work]).await
+}
+
+/// `agent` 가 담당이고 갈래를 아는 일만 남긴다 — (갈래, 일). 담당이 아닌 턴은 비운다([`handed_work`] 와 같은 판정).
+async fn with_lane(
+    conn: &mut PgConnection,
+    agent: &str,
+    work: Option<String>,
+) -> Option<(String, String)> {
+    let work = own(conn, agent, work).await?;
+    Some((lane(conn, &work).await?, work))
+}
+
+/// 임대 id 로 읽는 일([`LEASE_ID_WORK_SQL`]). uuid 가 아니면(턴 없이 부르는 길) `None`.
+async fn lease_id_work(
+    conn: &mut PgConnection,
+    lease: &str,
+    agent: &str,
+    live: bool,
+) -> Option<String> {
+    if !super::msg_read::is_uuid(lease) {
+        return None;
+    }
+    let live = if live { "true" } else { "false" };
+    read(conn, "lease id", LEASE_ID_WORK_SQL, &[lease, agent, live]).await
+}
+
+/// PR 감시 구독에 감시를 건 턴의 일을 그 갈래로 적는다([`ARM_WATCH_SQL`]). 구독과 같은 트랜잭션에서 부른다. `fresh` 는 구독 행을 방금
+/// 넣었는가다. 거짓을 돌려주면 이 턴의 몫이 적히지 않은 것이다 — 있던 구독이면 앞사람의 일에 얹히므로 부르는 쪽이 되돌려야 한다.
+pub async fn arm_watch(
+    conn: &mut PgConnection,
+    watch: &str,
+    agent: &str,
+    thread: &str,
+    turn: Option<super::principal_shadow::WatchTurn<'_>>,
+    fresh: bool,
+) -> bool {
+    use super::principal_shadow::WatchTurn;
+    if !watch_ready() {
+        return true;
+    }
+    let work = match turn {
+        Some(WatchTurn::Cause(c)) => turn_work(conn, agent, Some(c)).await,
+        Some(WatchTurn::Lease(l)) => lease_id_work(conn, l, agent, true).await,
+        None => None,
+    };
+    let (lane, work) = with_lane(conn, agent, work).await.unwrap_or_default();
+    let fresh = if fresh { "true" } else { "false" };
+    write(
+        conn,
+        "watch",
+        ARM_WATCH_SQL,
+        &[watch, agent, thread, &lane, &work, fresh],
+    )
+    .await
+}
+
+/// 감시 소식으로 구독 하나를 깨울 도장들 — 갈래마다 하나([`WATCH_WORKS_SQL`]). 적힌 갈래가 없으면(옛 구독·꺼짐·못 읽음) 빈 것 하나다.
+/// 빈 목록은 돌려주지 않는다 — 깨움은 늘 선다.
+pub async fn watch_stamps(
+    conn: &mut PgConnection,
+    watch: &str,
+    agent: &str,
+    thread: &str,
+) -> Vec<Stamp> {
+    let works = if watch_ready() {
+        read_all(
+            conn,
+            "watch works",
+            WATCH_WORKS_SQL,
+            &[watch, agent, thread],
+        )
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if works.is_empty() {
+        return vec![Stamp::unknown(WakeOrigin::PrWatch)];
+    }
+    works
+        .into_iter()
+        .map(|work| Stamp {
+            origin: WakeOrigin::PrWatch,
+            work,
+        })
+        .collect()
+}
+
+/// 큐 감시가 끝나 같이 깨는 위임자 `lead` 의 도장([`WATCH_LEAD_SQL`]) — `watch` 는 감시를 건 `agent` 의 도장이다.
+pub async fn watch_lead(
+    conn: &mut PgConnection,
+    watch: &Stamp,
+    agent: &str,
+    lead: &str,
+    thread: &str,
+) -> Stamp {
+    let work = match watch.work() {
+        Some(w) => {
+            read(
+                conn,
+                "watch lead",
+                WATCH_LEAD_SQL,
+                &[w, agent, lead, thread],
+            )
+            .await
+        }
+        None => None,
+    };
+    Stamp {
+        origin: WakeOrigin::PrWatchLead,
+        work,
+    }
+}
+
+/// 사용 한도로 멈춘 턴의 일([`STOPPED_WORK_SQL`]). 담당이 아니거나 갈래를 모르면 비운다.
+pub async fn stopped_work(
+    conn: &mut PgConnection,
+    agent: &str,
+    cause: Option<&str>,
+    thread: &str,
+) -> Option<String> {
+    let cause = cause.filter(|c| super::msg_read::is_uuid(c))?;
+    let work = read(
+        conn,
+        "stopped turn",
+        STOPPED_WORK_SQL,
+        &[agent, cause, thread],
+    )
+    .await;
+    with_lane(conn, agent, work).await.map(|(_, w)| w)
+}
+
+/// 멈춘 턴이 그 스레드에 이미 걸린 한도 대기 예약에 기댈 수 있나 — 같은 갈래(둘 다 모름 포함)의 것이 있으면 참이다. 기대는 예약의 일이 이
+/// 턴의 일(`work`)과 다르면 그 예약의 일을 비운다([`CLEAR_WAIT_SQL`]) — 깨움은 남는다. 비우지 못하면 기대지 않는다(따로 건다).
+/// 꺼져 있거나 못 읽으면 `None` — 부르는 쪽이 스레드마다 하나인 옛 판정으로 본다.
+pub async fn lean_on_wait(
+    conn: &mut PgConnection,
+    agent: &str,
+    thread: &str,
+    work: Option<&str>,
+) -> Option<bool> {
+    if !ready() {
+        return None;
+    }
+    let waiting = read_all(conn, "waiting", WAITING_WORKS_SQL, &[agent, thread]).await?;
+    if waiting.iter().any(|w| w.as_deref() == work) {
+        return Some(true);
+    }
+    let Some(work) = work else {
+        return Some(false);
+    };
+    let mine = lane(conn, work).await?;
+    for theirs in waiting.iter().flatten() {
+        if lane(conn, theirs).await.as_ref() == Some(&mine) {
+            let cleared = write(conn, "wait", CLEAR_WAIT_SQL, &[agent, thread, theirs]).await;
+            return Some(cleared);
+        }
+    }
+    Some(false)
+}
+
+/// 목적 다시 알림이 잇는 일 — 방금 끝난 턴(임대 `lease`)의 일이, 알리는 목적([`GOAL_WORK_SQL`])과 같은 갈래일 때만 그 턴의 일이다.
+/// `source`·`delegation` 은 작업 판의 값이라 **견주기만** 한다. 작업 판의 목적 글은 근삿값일 수 있어 그것만으로는 일을 정하지 않는다.
+pub async fn recalled(
+    conn: &mut PgConnection,
+    agent: &str,
+    lease: &str,
+    source: Option<&str>,
+    delegation: Option<&str>,
+) -> Option<String> {
+    let ended = lease_id_work(conn, lease, agent, false).await;
+    let (ended_lane, ended) = with_lane(conn, agent, ended).await?;
+    let goal = read(
+        conn,
+        "goal",
+        GOAL_WORK_SQL,
+        &[agent, source.unwrap_or(""), delegation.unwrap_or("")],
+    )
+    .await;
+    let (goal_lane, _) = with_lane(conn, agent, goal).await?;
+    (goal_lane == ended_lane).then_some(ended)
+}
+
+/// 계획 자동 진행 줄로 관리 에이전트를 깨울 때([`PLAN_AUTO_WORK_SQL`]). `by` 는 그 줄의 글쓴이(켠 사람)다.
+pub async fn plan_auto(conn: &mut PgConnection, thread: Option<&str>, by: &str) -> Stamp {
+    let work = match thread {
+        Some(t) => read(conn, "plan auto", PLAN_AUTO_WORK_SQL, &[t, by]).await,
+        None => None,
+    };
+    Stamp {
+        origin: WakeOrigin::PlanAuto,
+        work,
     }
 }

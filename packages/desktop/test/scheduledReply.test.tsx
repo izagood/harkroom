@@ -84,6 +84,6 @@ describe('답글 예약', () => {
   it('실패한 답글 예약은 까닭과 함께 답글 칸에 남는다', async () => {
     rows = [view('bad', { threadRootId: 'r1', failedReason: 'channel_archived' })];
     render(<Composer onSend={vi.fn()} scopeKey="thread:r1" channelId="c1" reply={{ threadRootId: 'r1' }} />);
-    expect((await screen.findByTestId('scheduled-replies')).textContent).toContain('channel_archived');
+    expect((await screen.findByTestId('scheduled-replies')).textContent).toContain('보내지 못함: 채널이 보관됐다');
   });
 });

@@ -44,6 +44,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import type { Translate } from '../i18n';
 import { useLocale, useT } from '../i18n/useT';
 import { dateTimeText, numberText } from '../lib/localeText';
+import { scheduleFailText, scheduleTimeText } from '../lib/scheduleText';
 import { AgentModelChip } from './AgentModelChip';
 import { formatModelValue, isModelShortcut, picksToSend, setByAgentHandle, threadRowFor, type ModelValue } from '../lib/threadModels';
 
@@ -2158,7 +2159,7 @@ export function Composer({
                       사람에게는 평범한 줄이다. */}
                   {/* 사유는 **서버가 준 것**이다 — 사전은 그것을 감싸는 앞말만 진다. */}
                   <span className="ml-2 shrink-0">
-                    {t('composer.schedule.notSent', { reason: m.failedReason ?? '' })}
+                    {t('composer.schedule.notSent', { reason: scheduleFailText(m.failedReason, t) })}
                   </span>
                 </div>
               ))}
@@ -2535,7 +2536,7 @@ function ScheduledReplies({ pending, failed, error, onCancel }: {
       {pending.map((m) => (
         <div key={m.id} className="flex items-center gap-2">
           <span className="min-w-0 truncate" title={m.body}>「{m.body}」</span>
-          <span className="shrink-0">· {t('composer.schedule.replyAt', { time: dateTimeText(m.sendAt, locale) })}</span>
+          <span className="shrink-0">· {t('composer.schedule.replyAt', { time: scheduleTimeText(m.sendAt, locale) })}</span>
           <button type="button" className="ml-auto shrink-0 rounded-row px-1 text-link hover:underline" onClick={() => onCancel(m.id)}>
             {t('composer.schedule.cancelReply')}
           </button>
@@ -2544,7 +2545,7 @@ function ScheduledReplies({ pending, failed, error, onCancel }: {
       {failed.map((m) => (
         <div key={m.id} className="mt-1 flex items-center gap-2 rounded-row border border-dashed border-danger px-2 py-0.5">
           <span className="min-w-0 truncate" title={m.body}>「{m.body}」</span>
-          <span className="shrink-0 font-semibold text-danger">{t('composer.schedule.notSent', { reason: m.failedReason ?? '' })}</span>
+          <span className="shrink-0 font-semibold text-danger">{t('composer.schedule.notSent', { reason: scheduleFailText(m.failedReason, t) })}</span>
         </div>
       ))}
     </div>

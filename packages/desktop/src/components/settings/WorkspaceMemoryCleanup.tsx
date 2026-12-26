@@ -4,7 +4,7 @@ import { ApiError } from '../../lib/api';
 import { nextWindow, timeZones, validTime, validTz, type CleanupSchedule } from '../../lib/memoryCleanupSettings';
 import { useLocale, useT } from '../../i18n/useT';
 import { Button, Emphasis } from './primitives';
-import { LoadError, SettingBox, SettingRow, Skeleton, SwitchRow } from './rows';
+import { ChevronGlyph, LoadError, SettingBox, SettingRow, Skeleton, SwitchRow } from './rows';
 
 type Load = CleanupSchedule | 'loading' | 'failed' | 'unsupported';
 
@@ -138,7 +138,7 @@ export function WorkspaceMemoryCleanup({ isAdmin }: { isAdmin: boolean }) {
       </SettingBox>
       <div className="-mt-3 mb-6">
         <button type="button" aria-expanded={how} aria-controls={`${ids}how`} className="rounded-row px-1 py-0.5 text-fg-muted hover:text-fg" onClick={() => setHow((v) => !v)}>
-          <span aria-hidden>{how ? '▾' : '▸'}</span> {t('memoryCleanup.ws.how')}
+          <ChevronGlyph open={how} /> {t('memoryCleanup.ws.how')}
         </button>
         <ul id={`${ids}how`} hidden={!how} className="mt-2 list-disc space-y-0.5 rounded-card border border-border bg-surface-raised py-3 pr-4 pl-8 text-meta text-fg-muted">
           <li>{t('memoryCleanup.f.offline')}</li>
