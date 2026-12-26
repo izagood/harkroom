@@ -611,17 +611,35 @@ pub async fn cancel(
         },
     )
     .await;
+    // 멈춘 턴의 일을 취소로 적는다 — 멘션 턴만이다(사람이 연 터미널은 턴의 임대가 없다). 못 적으면 까닭이 측정에 남는다.
+    // 여기서는 만들기만 한다. 아래 갈래들이 정리 앞에서 기다린다.
+    let mark = async {
+        if str_of(&session, "mode") == Some("mention") {
+            super::wake_origin::cancel_turn(
+                &core.write,
+                &agent,
+                str_of(&session, "channelId").unwrap_or(""),
+                str_of(&session, "threadRootId").unwrap_or(""),
+                str_of(&session, "causeMessageId").unwrap_or(""),
+                &me.id,
+            )
+            .await;
+        }
+    };
     if let Some(thread) = str_of(&session, "threadRootId") {
         // P2a D1 — 러너가 세션에 작업을 실었으면(C) 그 작업 범위로만 정리한다. 없으면 '' = 옛 동작.
         let work = str_of(&session, "workId").unwrap_or("").to_owned();
         if requester {
             // 시킨 본인의 멈춤은 이 턴에서 끝난다 — 담당의 턴까지 전하지 않는다.
+            mark.await;
             (core.settle)(thread.to_owned(), agent, work, Some(me.id.clone())).await;
         } else {
             // 신호 E — 켜져 있으면 닫히기 전에 넘긴 미결 위임을 읽어 두고, 정리 뒤 그 담당의 턴까지 멈춤을 전한다.
             // 세션에 작업이 없으면 서버가 살아 있는 턴 임대로 찾는다 — 정리 **전**이어야 임대와 작업이 열려 있다.
             let ch = str_of(&session, "channelId").unwrap_or("");
             let led = super::cancel_down::led_open(&core.write, &agent, ch, thread, &work).await;
+            // 넘긴 위임을 읽은 뒤에 적는다.
+            mark.await;
             (core.settle)(thread.to_owned(), agent.clone(), work, None).await;
             let ip = ip_of(&parts, &core.trust);
             super::cancel_down::run(
@@ -638,6 +656,8 @@ pub async fn cancel(
             )
             .await;
         }
+    } else {
+        mark.await;
     }
     let mut r = json_ok(json!({ "ok": true }).to_string());
     *r.status_mut() = StatusCode::ACCEPTED;
