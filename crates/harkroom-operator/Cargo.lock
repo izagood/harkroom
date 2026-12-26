@@ -1132,6 +1132,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "tungstenite",
  "ureq",
  "webpki-roots",
