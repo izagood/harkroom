@@ -6,7 +6,7 @@ import { canSeeAgentConfig } from '../lib/agentConfigGate';
 import { Identity, StatusMark } from './Identity';
 import { Overlay } from './Overlay';
 import { emphasize, lastTurnLabel } from './settings/AgentsSettings';
-import { baselineOf, staleRunners, UNKNOWN_RUNNER_VERSION } from '../lib/runnerVersions';
+import { judgeRunner, staleRunners } from '../lib/runnerVersions';
 import { useOperatorVersions } from '../lib/useOperatorVersions';
 import { useT, useLocale } from '../i18n/useT';
 // 화면 밖 순수 함수(`runnerVersionLabel`)는 번역기를 인자로 받는다 — 그 갈림의 근거는
@@ -69,7 +69,7 @@ export function Profile({ accountId, onClose, onOpenSettings }: {
   }, [accountId, canSeeConfig]);
 
   /**
-   * 뒤처짐 판정의 기준 — 이 에이전트가 **배정된 오퍼레이터의 버전**. 오퍼레이터가 러너에
+   * 뒤처짐 판정의 기준 — 이 러너를 **띄운 오퍼레이터의 버전**. 오퍼레이터가 러너에
    * `AGENT_VERSION` 으로 심는 값이 그것이므로, 방금 재기동한 러너가 계속 뒤처진 것으로 보이는
    * 어긋남이 없고, 어느 데스크탑에서 보든 판정이 같다(`runnerVersions.ts` 머리말). 설정을 볼 수
    * 없는 사람에게는 러너 행이 없으므로 읽지 않는다.
@@ -97,8 +97,9 @@ export function Profile({ accountId, onClose, onOpenSettings }: {
    * 쓰는 것과 같은 함수여야 한다: 갈라지면 프로필이 경고하는 대상과 전체 재기동이 고르는
    * 대상이 어긋나고, 사람은 그 어긋남을 알 방법이 없다.
    */
+  const runner = judgeRunner(agent ?? { runnerVersion: null }, operatorVersions);
   const isStale = staleRunners({
-    agents: agent ? [{ id: agent.id, runnerVersion: agent.runnerVersion, assignment: agent.assignment }] : [],
+    agents: agent ? [{ id: agent.id, runnerVersion: agent.runnerVersion, runnerDevices: agent.runnerDevices }] : [],
     live: runnerPresent ? new Set([accountId]) : new Set<string>(),
     operators: operatorVersions,
   }).stale.length > 0;
@@ -172,8 +173,8 @@ export function Profile({ accountId, onClose, onOpenSettings }: {
                   한 문장으로 적는다 — 없는 구분을 화면에 만들지 않는다. */}
               <Row
                 label={t('profile.rows.runnerVersion')}
-                value={runnerVersionLabel(agent.runnerVersion, baselineOf(agent, operatorVersions), t)}
-                mono={agent.runnerVersion !== null && agent.runnerVersion !== UNKNOWN_RUNNER_VERSION}
+                value={runnerVersionLabel(runner.version, runner.baseline, t)}
+                mono={runner.version !== null}
               />
             </>
           )}
@@ -246,7 +247,7 @@ function Row({ label, value, mono = false }: { label: string; value: string; mon
 }
 
 /**
- * 러너 버전 한 줄. 두 사실을 함께 적는다 — 러너의 버전과 **비교 대상**(배정된 오퍼레이터의 버전).
+ * 러너 버전 한 줄. 두 사실을 함께 적는다 — 러너의 버전과 **비교 대상**(그 러너를 띄운 오퍼레이터의 버전).
  * 한쪽만 알면 사람은 "뒤처졌다"를 스스로 확인할 수 없다.
  */
 function runnerVersionLabel(
@@ -254,7 +255,7 @@ function runnerVersionLabel(
   operatorVersion: string | null,
   t: Translate,
 ): string {
-  if (runnerVersion === null || runnerVersion === UNKNOWN_RUNNER_VERSION) {
+  if (runnerVersion === null) {
     // 원인은 둘(환경변수를 못 받았다 / 보고가 없었다)이지만 사람이 할 일은 하나다:
     // 한 번 재기동하면 값이 채워진다. 그래서 구분을 화면에 만들지 않는다.
     return t('profile.rows.runnerVersionUnknown');

@@ -3283,6 +3283,28 @@ async fn main() {
         }
         _ => None,
     };
+    // 기기마다의 러너 버전(migration 292) — 쓰기 풀에 `RUNNER_DEVICE_PRIVILEGES` 가 다 있을 때만. 없으면 화면이 「버전 모름」이다.
+    let runner_device_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::runner_device as a;
+            match write::missing_in(w, a::RUNNER_DEVICE_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: runner device versions off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: runner device versions off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // S5.4 — MCP `inbox.poll` 의 `lease` 임대(TS `leaseInboxEntries`). 쓰기 풀에 `INBOX_LEASE_PRIVILEGES` 가 다 있을 때만 — 아니면 TS.
     let inbox_lease_write = match &state.write {
         Some(w) => {
@@ -6497,6 +6519,7 @@ async fn main() {
                 automation: automation_write,
                 automation_run: automation_run_write,
                 runner_version: runner_version_write,
+                runner_device: runner_device_write,
                 inbox_lease: inbox_lease_write,
                 inbox_poll_write,
                 inbox_hub: Some(core.hub.clone()),
