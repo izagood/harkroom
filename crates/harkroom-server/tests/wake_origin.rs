@@ -336,7 +336,7 @@ async fn origin_is_written_with_the_wake() {
     assert!(rows.iter().any(|r| r.1 == "delegation"), "{rows:?}");
 }
 
-/// 임대 — 원인 글의 깨움이 모두 같은 일을 가리킬 때만 잇는다. 그 턴의 일은 살아 있는 임대가 모두 같은 일일 때만 읽힌다.
+/// 임대 — 원인 글의 깨움이 모두 같은 일을 가리킬 때만 잇는다. 그 턴의 일은 그 원인 글로 받은 살아 있는 임대에서만 읽힌다.
 #[tokio::test]
 async fn work_follows_only_when_it_is_one() {
     let Some(x) = world().await else { return };
@@ -370,21 +370,23 @@ async fn work_follows_only_when_it_is_one() {
         .unwrap();
     let (l2, w2) = x.lease(&other).await;
     assert_eq!(w2, None);
-    // 나란히 도는 턴 하나가 모름이면 둘 다 모른다.
-    assert_eq!(x.turn(&one).await, None);
+    // 다른 스레드에서 모르는 턴이 나란히 돌아도 부른 턴의 일은 그대로다. 모르는 턴은 옆 턴의 일로 채우지 않는다.
+    assert_eq!(x.turn(&one).await.as_deref(), Some(a.as_str()));
     assert_eq!(x.turn(&other).await, None);
     x.end(&l2).await;
     assert_eq!(x.turn(&one).await.as_deref(), Some(a.as_str()));
 
-    // 나란히 도는 턴의 일이 다르면 모른다.
+    // 나란히 도는 턴의 일이 달라도 저마다 제 일이다.
     let diff = x.message().await;
     x.wake(&diff, "mention", &linked(WakeOrigin::AgentCall, &b))
         .await;
     let (l3, w3) = x.lease(&diff).await;
     assert_eq!(w3.as_deref(), Some(b.as_str()));
-    assert_eq!(x.turn(&one).await, None);
-    assert_eq!(x.turn(&diff).await, None);
+    assert_eq!(x.turn(&one).await.as_deref(), Some(a.as_str()));
+    assert_eq!(x.turn(&diff).await.as_deref(), Some(b.as_str()));
     x.end(&l3).await;
+    // 끝난 턴은 아직 도는 옆 턴의 일을 받지 않는다.
+    assert_eq!(x.turn(&diff).await, None);
 
     // 한 글에 깨움이 둘 — 일이 갈리거나 하나가 비면 임대는 빈다.
     for second in [
@@ -401,7 +403,20 @@ async fn work_follows_only_when_it_is_one() {
         x.end(&l).await;
     }
 
-    // 끝난 임대는 읽지 않는다.
+    // 만료된 임대도, 끝난 임대도 읽지 않는다.
+    for (sql, want) in [
+        (
+            "update secret_turn_lease set expires_at = now() - interval '1 second' where id = $1::uuid",
+            None,
+        ),
+        (
+            "update secret_turn_lease set expires_at = now() + interval '5 minutes' where id = $1::uuid",
+            Some(a.as_str()),
+        ),
+    ] {
+        sqlx::query(sql).bind(&l1).execute(&x.admin).await.unwrap();
+        assert_eq!(x.turn(&one).await.as_deref(), want);
+    }
     x.end(&l1).await;
     assert_eq!(x.turn(&one).await, None);
 }
