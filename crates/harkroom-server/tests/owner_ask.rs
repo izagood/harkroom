@@ -170,8 +170,8 @@ impl Env {
         .await;
         run(
             &self.pool,
-            "insert into wake(account_id, message_id, reason, wire_id, state) \
-             values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+            "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+             values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
             &[&self.agent, &m],
         )
         .await;

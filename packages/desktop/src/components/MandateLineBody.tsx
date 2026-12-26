@@ -8,6 +8,7 @@ import { ActionButton } from './ui/ActionButton';
 import { ConfirmDialog } from './ConfirmDialog';
 import type { Translate } from '../i18n';
 import { messageLinkFromMeta } from '../lib/link';
+import { standingLabel, untilText } from '../lib/mandateLabels';
 import { isMergeCard, mergeBodyLine, mergeBodyText } from '../lib/mergeCardText';
 import { OnceCardRows, useOnceApproval } from './PermissionOncePanel';
 import { CardMessageLink } from './CardMessageLink';
@@ -127,22 +128,35 @@ const CAP_CLASS: Record<string, string> = {
   bypass: 'border-danger-border bg-danger-surface text-danger',
 };
 
-function untilText(ms: number, t: Translate): string {
-  return ms >= 86_400_000 ? t('mandateCard.limit.days', { n: String(Math.round(ms / 86_400_000)) }) : t('mandateCard.limit.hours', { n: String(Math.max(1, Math.round(ms / 3_600_000))) });
-}
-
-/** `omitPr` — 카드 안에 PR 줄(`OnceCardRows`)이 따로 서면 PR·head 칩은 같은 말이라 뺀다(g-n1). head 는 어디서나 7자(g-n2). */
-export function limitChips(l: PermissionCardLineLimits | undefined, t: Translate, omitPr = false): string[] {
+/** 어디까지 — 줄이 닿는 PR·커밋. `omitPr`: 카드 안에 PR 줄(`OnceCardRows`)이 따로 서면 같은 말이라 뺀다(g-n1). head 는 어디서나 7자(g-n2). */
+function scopeChips(l: PermissionCardLineLimits | undefined, t: Translate, omitPr: boolean): string[] {
   if (!l) return [];
   const out: string[] = [];
   if (l.pr != null && !omitPr) out.push(`PR #${l.pr}`);
   if (l.head && !omitPr) out.push(`head ${l.head.slice(0, 7)}`);
   if (l.ciOverride) out.push(t('mandateCard.limit.ci'));
-  if (l.uses != null) out.push(t('mandateCard.limit.uses', { n: String(l.uses) }));
-  if (l.untilMs != null) out.push(untilText(l.untilMs, t));
-  if (l.turn) out.push(t('mandateCard.limit.turn'));
   return out;
 }
+
+/** 언제까지 — 기간·횟수. 「이번 실행만」은 서버 상한(1시간)까지 글자로 말한다. */
+function untilChips(id: string, l: PermissionCardLineLimits | undefined, cap: string, t: Translate): string[] {
+  if (id === 'approve_turn' || l?.turn) return [t('mandateCard.turnUntil')];
+  if (!l) return [];
+  const out: string[] = [];
+  if (l.uses != null) out.push(t('mandateCard.limit.uses', { n: String(l.uses) }));
+  if (l.untilMs != null) {
+    const span = untilText(l.untilMs, t);
+    // 머지 허락은 위임장과 같이 끝나고, 명령·도구 허락은 위임장이 끝나도 남는다.
+    const key = !MANDATE_STANDING.includes(id) ? null : cap === 'merge' ? 'mandateCard.untilWithMandate' : cap === 'tool' ? 'mandateCard.untilPastMandate' : null;
+    out.push(key ? t(key, { span }) : span);
+  }
+  return out;
+}
+
+const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve'];
+const MANDATE_STANDING = ['approve_mandate', 'approve_new_mandate'];
+
+const CAP_LABEL = { tool: 'mandateCard.cap.tool', merge: 'mandateCard.cap.merge', command: 'mandateCard.cap.command', bypass: 'mandateCard.cap.bypass' } as const;
 
 export function MandateChip({ mandate }: { mandate: PermissionCardMandate | null }) {
   const t = useT();
@@ -159,20 +173,40 @@ export function MandateChip({ mandate }: { mandate: PermissionCardMandate | null
   );
 }
 
-export function LineBox({ line, show, omitPr = false, warnings = [] }: { line: PermissionCardLine; show: string[]; omitPr?: boolean; warnings?: readonly ToolRuleWarning[] }) {
+/** 무엇을·어디까지·언제까지. 버튼이 둘 이상이면 `names` 로 어느 버튼의 기한인지 같이 적는다. */
+export function LineBox({ line, show, names, omitPr = false, elsewhere = false, warnings = [] }: { line: PermissionCardLine; show: string[]; names?: Readonly<Record<string, string>>; omitPr?: boolean; elsewhere?: boolean; warnings?: readonly ToolRuleWarning[] }) {
   const t = useT();
-  const chips = show.flatMap((id) => limitChips(line.limits[id as keyof PermissionCardLine['limits']], t, omitPr));
+  const limitsOf = (id: string) => line.limits[id as keyof PermissionCardLine['limits']];
+  // 버튼마다 닿는 데가 다르다 — 둘 이상이면 어느 버튼의 것인지 이름을 붙인다.
+  const where = show.flatMap((id) => {
+    const chips = scopeChips(limitsOf(id), t, omitPr);
+    if (line.cap === 'tool' && STANDING.includes(id)) chips.push(t(elsewhere ? 'mandateCard.scopeChannelElsewhere' : 'mandateCard.scopeChannel'));
+    const name = names?.[id];
+    return name && chips.length > 0 ? [`${name}: ${chips.join(' · ')}`] : chips;
+  });
+  const until = show.map((id) => ({ id, name: names?.[id], text: untilChips(id, limitsOf(id), line.cap, t).join(' · ') })).filter((x) => x.text);
+  const dt = 'text-fg-muted';
   return (
     <div className="mt-1 rounded-row border border-border bg-surface-raised px-2 py-1.5" data-testid="mandate-line" data-cap={line.cap}>
-      <div className="flex flex-wrap items-baseline gap-2">
-        <span className={`rounded-row border px-1.5 text-meta font-semibold ${CAP_CLASS[line.cap] ?? CAP_CLASS.tool}`} data-testid="mandate-line-cap">{line.cap}</span>
-        <span className="break-all font-mono text-meta text-fg" data-testid="mandate-line-scope">{line.scope}</span>
-      </div>
-      {chips.length > 0 && (
-        <ul className="mt-1 flex flex-wrap gap-1" data-testid="mandate-line-limits">
-          {[...new Set(chips)].map((c) => <li key={c} className="rounded-row bg-surface-sunken px-1.5 text-meta text-fg-muted">{c}</li>)}
-        </ul>
-      )}
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-meta">
+        <dt className={dt}>{t('mandateCard.row.what')}</dt>
+        <dd>
+          <span className={`rounded-row border px-1.5 font-semibold ${CAP_CLASS[line.cap] ?? CAP_CLASS.tool}`} data-testid="mandate-line-cap">{line.cap in CAP_LABEL ? t(CAP_LABEL[line.cap]) : line.cap}</span>
+        </dd>
+        <dt className={dt}>{t('mandateCard.row.scope')}</dt>
+        <dd className="flex flex-wrap items-baseline gap-1.5">
+          <span className="break-all font-mono text-fg" data-testid="mandate-line-scope">{line.scope}</span>
+          {where.map((c) => <span key={c} className="rounded-row bg-surface-sunken px-1.5 text-fg-muted" data-testid="mandate-line-where">{c}</span>)}
+        </dd>
+        {until.length > 0 && (
+          <>
+            <dt className={dt}>{t('mandateCard.row.until')}</dt>
+            <dd data-testid="mandate-line-limits" className="text-fg">
+              {until.map((x) => <div key={x.id} data-option={x.id}>{x.name && <b className="font-semibold">{x.name}: </b>}{x.text}</div>)}
+            </dd>
+          </>
+        )}
+      </dl>
       {/* H4(designer 시안 v1): 한계 칩 아래 점선 뒤, 「⚠ 머리 — 까닭」 문장 목록. 위험한 것부터, 색은 경고색 하나. */}
       {warnings.length > 0 && (
         <ul className="mt-1.5 border-t border-dashed border-border pt-1.5" data-testid="mandate-line-warnings">
@@ -187,8 +221,6 @@ export function LineBox({ line, show, omitPr = false, warnings = [] }: { line: P
     </div>
   );
 }
-
-const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve'];
 
 /**
  * 줄 상자와 버튼. `canChoose` 는 `AskCard` 가 정한다(내 차례이고 열려 있음).
@@ -267,11 +299,15 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const canDecide = viewerIsOwner || check?.viewerCanDecide === true;
   const pending = answeredWith == null && closedReason == null && (status == null || status === 'pending') && !(onceByPanel && once.done);
   const ended = !pending;
-  // 끝난 카드는 고른 선택지의 한도만, 열린 카드는 주 버튼(없으면 한 번)의 한도를 보인다.
+  // 끝난 카드는 고른 선택지의 한도만, 열린 카드는 서 있는 허락 버튼마다의 한도를 보인다.
   const shownLimits = ended
     ? [answeredWith ?? (status === 'approved_once' ? 'approve_once' : '')].filter(Boolean)
-    : standing ? [standing] : onceAvailable ? ['approve_once'] : [];
+    : [...(turnAvailable ? ['approve_turn'] : []), ...(standing ? [standing] : []), ...(onceAvailable ? ['approve_once'] : [])];
   const elsewhere = !!decideHere || !!src.mirror;
+  const standingName = standing ? standingLabel(standing, line?.limits[standing as keyof PermissionCardLine['limits']], elsewhere, t, line?.cap) : '';
+  const onceName = t(once.ci || line?.limits.approve_once?.ciOverride ? 'mandateCard.onceCi' : 'mandateCard.once');
+  const limitNames = !ended && [turnAvailable, !!standing, onceAvailable].filter(Boolean).length > 1
+    ? { approve_turn: t('mandateCard.turn'), approve_once: onceName, ...(standing ? { [standing]: standingName } : {}) } : undefined;
   // 계정 고르기는 소유자만이다(서버도 소유자가 아니면 계정을 비운다). 소유자 아닌 결정권자에게는 누가 고르는지만 말한다.
   const canPickAccount = check ? check.asOwner : viewerIsOwner;
   const answer = (id: string) => {
@@ -376,7 +412,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       )}
       {/* 칩은 소유자에게만 보인다(시안 「남이 볼 때」 — 다른 채널의 위임장이 드러나지 않게). */}
       {viewerIsOwner && <MandateChip mandate={src.mandate} />}
-      {line && <LineBox line={line} show={shownLimits} omitPr={onceByPanel && !!once.d} warnings={cardWarnings(src)} />}
+      {line && <LineBox line={line} show={shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} elsewhere={elsewhere} warnings={cardWarnings(src)} />}
       {contextText && <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-meta text-fg-muted" data-testid="mandate-context">{contextText}</p>}
       {onceByPanel && <OnceCardRows s={once} canAct={canChoose && canPickAccount && once.isOwner} />}
       {onceByPanel && pending && canChoose && canDecide && !canPickAccount && <p className="mt-1 text-meta text-fg-subtle" data-testid="merge-once-operator-picks">{t('mergeOnce.rowAccount')}: {t('mergeOnce.pick')}</p>}
@@ -384,7 +420,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
         <p className="mt-1 text-meta text-fg-subtle" data-testid="mandate-owner-only" data-scope={check?.decideScope ?? undefined}>{waitingText(check, ownerHandle, t)}</p>
       )}
       {pending && canChoose && canDecide && (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
+        // 긴 버튼 이름(영어 「…in the original channel」)은 좁은 칸에서 카드 밖으로 넘치지 않고 두 줄로 접힌다.
+        <div className="mt-2 flex flex-wrap items-center gap-2 [&_.action-button]:h-auto [&_.action-button]:min-h-[32px] [&_.action-button]:max-w-full [&_.action-button]:shrink [&_.action-button]:whitespace-normal">
           {/* 좁은 허락이 먼저다(시안 6판) — 이번 실행만이 있으면 그것이 주 버튼이고, 오래 가는 허락은 그 옆이다. */}
           {turnAvailable && (
             <ActionButton variant="primary" data-testid="ask-option-approve_turn" onClick={() => answer('approve_turn')}
@@ -394,9 +431,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
           )}
           {standing && (
             <ActionButton variant={turnAvailable ? 'normal' : 'primary'} data-testid={`ask-option-${standing}`} onClick={() => answer(standing)}>
-              {t(standing === 'approve_new_mandate'
-                ? (elsewhere ? 'mandateCard.approveNewElsewhere' : 'mandateCard.approveNew')
-                : (elsewhere ? 'mandateCard.approveMandateElsewhere' : 'mandateCard.approveMandate'))}
+              {standingName}
             </ActionButton>
           )}
           {onceAvailable && !onceByPanel && (

@@ -1,4 +1,4 @@
-import { useCallback, useId, useState } from 'react';
+import { useCallback, useId, useRef, useState } from 'react';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
@@ -6,6 +6,7 @@ import { AVATAR_ACCEPT, AVATAR_FORMATS } from '../../lib/avatar';
 import { Identity } from '../Identity';
 import { Button, SettingsPage } from './primitives';
 import { SettingBox, SettingRow, Tag } from './rows';
+import { useReturnFocus } from './useReturnFocus';
 import { useT } from '../../i18n/useT';
 import { AvatarAdjustTrigger, AvatarCropHost, AvatarStatus, useAvatarEdit, type AvatarEditInput } from './avatarEdit';
 
@@ -77,6 +78,8 @@ function HandleRow() {
   const me = useActiveStore((s) => s.me);
   const [editing, setEditing] = useState(false);
   const hintId = useId();
+  const openerRef = useRef<HTMLSpanElement>(null);
+  useReturnFocus(editing, openerRef);
   const [newHandle, setNewHandle] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -143,6 +146,12 @@ function HandleRow() {
               type="text"
               value={newHandle}
               onChange={(e) => setNewHandle(e.target.value)}
+              onKeyDown={(e) => {
+                // Enter 로는 적용하지 않는다 — 되돌릴 수 없는 일이라 [적용]을 눌러야 한다.
+                if (e.key !== 'Escape' || e.nativeEvent.isComposing || busy) return;
+                e.stopPropagation();
+                cancelEdit();
+              }}
               aria-label={t('profileName.input')}
               aria-describedby={hintId}
               autoFocus
@@ -164,7 +173,7 @@ function HandleRow() {
       {!editing && (
         <>
           <span className="min-w-0 truncate text-fg-muted">@{me?.handle ?? '—'}</span>
-          <Button onClick={startEdit}>{t('profileName.start')}</Button>
+          <span ref={openerRef} className="shrink-0"><Button onClick={startEdit}>{t('profileName.start')}</Button></span>
         </>
       )}
     </SettingRow>

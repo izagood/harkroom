@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
 /**
- * 머리 「대화 / 전체」 스위치(CL-5 ⑥, 시안 s350 D3).
+ * 스레드를 어떻게 볼지(CL-5 ⑥, 시안 s350 D3). 고르는 자리는 스레드 머리의 ⋯ 메뉴다 — 채널은 이 값을 읽지 않는다.
  *
  * - `chat`(기본): 작업 로그·옛 주고받음은 접힌 줄로 둔다 — 사람 칸 글만 펼쳐 읽는다.
  * - `all`: 접힌 줄을 **한 번에 모두** 펼친 지금 모습(디버그·옛 습관용).
@@ -13,9 +13,6 @@ import { useSyncExternalStore } from 'react';
  * 「대화」로 돌아오면 펼친 구간은 모두 접힌다(펼침 상태는 각 접힌 줄의 손 상태와 `all` 의 OR 이다).
  */
 export type LaneView = 'chat' | 'all' | 'results';
-
-/** 스위치의 칸 차례 — 화살표가 이 차례로 돈다. `results`(s132 D)는 스레드 패널에만 선다. */
-export const LANE_VIEWS: readonly LaneView[] = ['chat', 'all', 'results'];
 
 const KEY_PREFIX = 'harkroom.laneView';
 const listeners = new Set<() => void>();

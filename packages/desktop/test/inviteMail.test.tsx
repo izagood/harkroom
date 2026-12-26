@@ -251,6 +251,18 @@ describe('초대 메일 칸', () => {
     expect(note.nextElementSibling).toBe(screen.getByTestId('invite-row-d'));
   });
 
+  it('보기를 바꾸면 앞 보기에서 한 일의 결과 줄은 사라진다', async () => {
+    const c = fake({ invites: [row({ id: 'a' })] });
+    c.revokeInvite.mockRejectedValueOnce(new ApiError(500, 'internal', 'boom'));
+    render(<InviteSettings initialTab="invites" />);
+    const b = await screen.findByTestId('invite-revoke-a');
+    await act(async () => { fireEvent.click(b); });
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('invite-filter-used'));
+    expect(screen.queryByTestId('invite-row-message')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('초대 코드 상자는 두 단추 뒤에 선다 — 메일을 보낸 결과로 읽히지 않게', async () => {
     fake();
     render(<InviteSettings initialTab="invites" />);

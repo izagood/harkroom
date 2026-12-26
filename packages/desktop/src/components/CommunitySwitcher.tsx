@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type Ref } from 'react';
 import { useStore } from 'zustand';
 import { communityLabel, useCommunityRegistry, type CommunityEntry } from '../state/communities';
-import { reconnectCommunity, switchCommunity } from '../state/controller';
+import { switchCommunity } from '../state/controller';
+import { useReconnect } from './useReconnect';
 import { unreadMentionCount } from '../state/unread';
 import { useT } from '../i18n/useT';
 
@@ -384,9 +385,6 @@ function CommunityTile({ ref, entry, others, open, onClick }: {
   );
 }
 
-/** 「다시 연결」을 누른 뒤 이만큼 잠근다 — 그 안에 붙으면 줄이 바뀌고, 아니면 다시 누를 수 있다. */
-const RECONNECT_LOCK_MS = 4_000;
-
 /**
  * 메뉴의 커뮤니티 한 줄(대화 쪽 11판) — 아이콘 · 이름 · 주소(다른 커뮤니티면 내 차례 수) · 단축키.
  * 지금 커뮤니티는 면과 「지금 여기」로, 끊긴 곳은 「연결 안 됨」과 [다시 연결]로 말한다.
@@ -401,12 +399,7 @@ function CommunityRow({ entry, current, shortcut, turns, onSelect }: {
   const t = useT();
   const connected = useStore(entry.store, (s) => s.connected);
   const iconUrl = useStore(entry.store, (s) => s.workspaceIconUrl);
-  const [reconnecting, setReconnecting] = useState(false);
-  useEffect(() => {
-    if (!reconnecting) return;
-    const timer = setTimeout(() => setReconnecting(false), RECONNECT_LOCK_MS);
-    return () => clearTimeout(timer);
-  }, [reconnecting]);
+  const { reconnecting, reconnect } = useReconnect(entry.id);
   const label = communityLabel(entry);
   const host = hostOf(entry);
   const state = communityState(t, entry.signedOut, connected);
@@ -467,7 +460,7 @@ function CommunityRow({ entry, current, shortcut, turns, onSelect }: {
           data-testid={`community-reconnect-${entry.id}`}
           aria-label={t('rail.community.reconnectFor', { name: label })}
           aria-disabled={reconnecting || undefined}
-          onClick={() => { if (!reconnecting) { setReconnecting(true); reconnectCommunity(entry.id); } }}
+          onClick={reconnect}
           className={`shrink-0 rounded-row border border-border-strong bg-surface-raised px-2.5 py-1 text-meta font-semibold hover:bg-surface-hover ${reconnecting ? 'text-fg-subtle' : 'text-fg'} ${FOCUS_RING}`}
         >
           {t(reconnecting ? 'rail.community.reconnecting' : 'rail.community.reconnect')}

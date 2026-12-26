@@ -2,6 +2,7 @@ import { useId, useRef, useState, type InputHTMLAttributes, type RefObject } fro
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@harkroom/shared';
 import { ApiClient, ApiError } from '../lib/api';
 import { signInErrorText } from '../lib/errorText';
+import { serverAddressReason } from '../lib/serverAddress';
 import { useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n';
 
@@ -26,7 +27,11 @@ function lengthReason(value: string, min: number, max: number): Reason | null {
 export function joinFieldReason(id: FieldId, value: string): Reason | null {
   switch (id) {
     case 'baseUrl':
-      return value.trim() ? null : { key: 'connect.join.baseUrl.empty' };
+      switch (serverAddressReason(value)) {
+        case 'empty': return { key: 'connect.join.baseUrl.empty' };
+        case 'scheme': return { key: 'connect.address.scheme' };
+        default: return null;
+      }
     case 'invite':
       return value.trim() ? null : { key: 'connect.join.invite.empty' };
     case 'loginId':
@@ -84,7 +89,7 @@ function JoinField({ label, optional = false, hint, problem, inputRef, ...input 
         aria-required={!optional}
         aria-invalid={problem !== null}
         aria-describedby={`${id}-problem${hint ? ` ${id}-hint` : ''}`}
-        className={`join-field w-full rounded-row border bg-field px-3 py-2 text-fg placeholder-fg-subtle ${problem ? 'border-accent ring-1 ring-inset ring-accent' : 'border-border'}`}
+        className={`join-field w-full rounded-row border bg-field px-3 py-2 text-fg placeholder-fg-subtle read-only:bg-surface-sunken read-only:text-fg-muted ${problem ? 'border-accent ring-1 ring-inset ring-accent' : 'border-border'}`}
       />
       <div id={`${id}-problem`} role="alert" className={problem ? 'mt-1' : undefined}>{problem && <Problem>{problem}</Problem>}</div>
       {hint && <p id={`${id}-hint`} className="mt-1 break-keep text-meta text-fg-muted">{hint}</p>}
@@ -132,6 +137,8 @@ export function JoinWithInviteForm({ initialBaseUrl, initialLoginId, onSignedIn,
     value: values[id],
     problem: problemOf(id),
     inputRef: refs[id],
+    // 보낸 값과 화면의 값이 갈라지지 않게 답이 올 때까지 잠근다. `disabled` 는 포커스를 잃어 쓰지 않는다.
+    readOnly: busy,
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
       setValues((v) => ({ ...v, [id]: e.target.value }));
       setRejected((r) => (id === 'baseUrl' ? {} : { ...r, [id]: undefined }));
@@ -165,7 +172,7 @@ export function JoinWithInviteForm({ initialBaseUrl, initialLoginId, onSignedIn,
         refs[field[0]].current?.focus();
       } else {
         const text = signInErrorText(err, t);
-        setError(created ? `${t('connect.join.created')} ${text}` : text);
+        setError(created ? t('connect.join.createdNoSignIn', { reason: /[.!?…]$/.test(text) ? text : `${text}.` }) : text);
       }
     } finally {
       setBusy(false);

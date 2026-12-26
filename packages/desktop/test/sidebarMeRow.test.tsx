@@ -345,19 +345,12 @@ describe('A2 · `+` 는 그 목록의 첫 칸에 산다', () => {
     expect(add.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('DM 의 `+` 도 같은 모양·같은 자리다', () => {
-    /*
-      예전에는 섹션 머리 오른쪽 끝의 작은 버튼이라 채널의 `+` 와 모양도 자리도 달랐다.
-      **같은 클래스**를 쓰는 것으로 "같은 모양"을 잠근다 — 한쪽만 손대면 여기서 갈라진다.
-    */
+  it('DM 의 「새 대화」는 목록 머리에 선다 — 첫 줄보다 앞이다', () => {
     fakeController();
     useAppStore.getState().set({ dms: [{ id: 'd1', memberIds: ['u1', 'u2'], lastMessageAt: null }] });
-    // 두 `+` 가 서로 다른 칸에 살게 됐다 — 비교하려면 두 칸을 함께 세운다(위 주석).
     mountBothPanels();
-
-    const addChannel = screen.getByTestId('add-channel');
-    const addDm = screen.getByTestId('add-dm');
-    expect(addDm.className).toBe(addChannel.className);
+    const row = screen.getByTestId('dm-face-d1');
+    expect(screen.getByTestId('add-dm').compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('`+` 는 접근성 이름에 들어가지 않는다', () => {
@@ -367,7 +360,7 @@ describe('A2 · `+` 는 그 목록의 첫 칸에 산다', () => {
     mountBothPanels();
 
     expect(screen.getByRole('button', { name: '채널 만들기' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'New' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '새 대화' })).toBeTruthy();
   });
 
   it('admin 이 아니면 채널 `+` 는 없고 DM `+` 는 남는다', () => {

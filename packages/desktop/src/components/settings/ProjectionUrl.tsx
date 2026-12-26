@@ -114,7 +114,7 @@ export function ProjectionUrl() {
       {config !== null && config !== 'error' && !editing && config.source !== null && (
         <div className="flex flex-wrap items-center gap-3">
           <span data-testid="projection-source" className="min-w-0 flex-[1_1_220px] text-meta text-fg-muted [overflow-wrap:anywhere]">
-            {config.url && <b className="block text-body text-fg">{config.url.replace(/^https?:\/\//, '')}</b>}
+            {config.url && <b className="block text-body text-fg">{config.url.replace(/^https:\/\//, '')}</b>}
             {/* 틀과 출처 이름을 갈라 둔다 — 한국어는 `출처: X` 이고 영어는 `Source: X` 라
                 지금은 어순이 같지만, 이 자리를 조각으로 이어 붙이면 그 어순이 코드에
                 굳는다(`waitChain.link` 가 금지한 그것). 틀이 자리표시자를 받으므로

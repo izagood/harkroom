@@ -607,7 +607,7 @@ class StringsKo implements Strings {
   String get threadTitleSheetTitle => '스레드 제목';
 
   @override
-  String get threadTitleHelperAuto => '자동으로 붙은 제목이에요. 고치면 그 제목으로 고정돼요';
+  String get threadTitleHelperAuto => '자동으로 붙은 제목이에요. 고치면 고정돼요';
 
   @override
   String get threadTitleHelperManual => '비우면 자동 제목으로 돌아가요';

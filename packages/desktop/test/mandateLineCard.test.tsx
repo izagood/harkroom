@@ -46,19 +46,19 @@ describe('W4 mandate line card', () => {
   it('open tool card: chip, line box, primary + underlined deny, no option list', () => {
     render(<AskCard message={card()} />);
     expect(screen.getByTestId('mandate-chip').textContent).toContain('M2.7 전환 · alice · 10-21 시작');
-    expect(screen.getByTestId('mandate-line-cap').textContent).toBe('tool');
+    expect(screen.getByTestId('mandate-line-cap').textContent).toBe('명령·도구 쓰기');
     expect(screen.getByTestId('mandate-line-scope').textContent).toBe('Bash(psql:*)');
     expect(screen.getByTestId('mandate-line-limits').textContent).toContain('7일');
-    expect(screen.getByTestId('ask-option-approve_mandate').textContent).toBe('이 위임장 동안');
+    expect(screen.getByTestId('ask-option-approve_mandate').textContent).toBe('최대 7일 허락');
     expect(screen.queryByTestId('ask-option-approve_once')).toBeNull();
     expect(screen.getByTestId('ask-option-deny').getAttribute('aria-label')).toBe('이 요청 거절');
     expect(screen.queryByTestId('ask-decline')).toBeNull();
     fireEvent.click(screen.getByTestId('ask-option-approve_mandate'));
     expect(answerAsk).toHaveBeenCalledWith('m1', 'approve_mandate', 'c1');
   });
-  it('no-mandate turn: [이 스레드로 위임장 만들고 더하기] and 「위임장 없음」', () => {
-    render(<AskCard message={card({ options: ['approve_new_mandate', 'deny'], pr: { mandate: undefined, line: { cap: 'tool', scope: 'x', limits: { approve_new_mandate: { untilMs: 1 } } } } })} />);
-    expect(screen.getByTestId('ask-option-approve_new_mandate').textContent).toBe('이 스레드로 위임장 만들고 더하기');
+  it('no-mandate turn: [위임장 만들고 최대 7일 허락] and 「위임장 없음」', () => {
+    render(<AskCard message={card({ options: ['approve_new_mandate', 'deny'], pr: { mandate: undefined, line: { cap: 'tool', scope: 'x', limits: { approve_new_mandate: { untilMs: 604_800_000 } } } } })} />);
+    expect(screen.getByTestId('ask-option-approve_new_mandate').textContent).toBe('위임장 만들고 최대 7일 허락');
     expect(screen.getByTestId('mandate-chip').textContent).toContain('위임장 없음');
   });
   it('nameless chip falls back to 위임장 · owner · MM-DD 시작', () => {
@@ -100,10 +100,10 @@ describe('W4 mandate line card', () => {
     expect(onceBtn.textContent).toBe('CI 실패 무시하고 이번 한 번');
     expect(screen.getByTestId('merge-once-checks').textContent).toContain('tflint');
     // g-n1/g-n2: PR 줄이 서면 줄 상자에 PR·head 칩이 없고, head 는 7자다.
-    const limits = screen.getByTestId('mandate-line-limits').textContent ?? '';
-    expect(limits).not.toContain('PR #61');
-    expect(limits).not.toContain('head');
-    expect(limits).toContain('CI 무시');
+    const chips = screen.getAllByTestId('mandate-line-where').map((x) => x.textContent);
+    expect(chips).not.toContain('PR #61');
+    expect(chips.join(' ')).not.toContain('head');
+    expect(screen.getByTestId('mandate-line').textContent).toContain('CI 무시');
     expect(screen.getByTestId('merge-once-head').textContent).toBe('3c9e0a1');
     fireEvent.click(onceBtn);
     await vi.waitFor(() => expect(approvePermissionOnce).toHaveBeenCalledWith('agent-1', 'r1', { relaxChecks: true, number: 61, headSha: '3c9e0a1ff', failedChecks: ['tflint'] }));
@@ -136,6 +136,19 @@ describe('W4 mandate line card', () => {
     fireEvent.click(screen.getByTestId('ask-option-approve_once'));
     await vi.waitFor(() => expect(approvePermissionOnce).toHaveBeenCalledWith('agent-1', 'r1', { ghUser: 'remote-b', relaxChecks: false, number: 404, headSha: '7b7dd25abc' }));
     expect(answerAsk).not.toHaveBeenCalled();
+  });
+  it('merge card with both buttons: each limit is listed under its own button name, no channel scope', () => {
+    render(<AskCard message={card({ mirror: { rootId: ROOT, neutral: false, kind: 'merge', line: LINE, mandate: MANDATE } })} />);
+    const until = screen.getByTestId('mandate-line-limits').textContent;
+    expect(until).toContain('원 스레드에서 최대 7일 허락: 최대 7일. 위임장이 끝나면 같이 끝난다');
+    expect(until).toContain('이번 한 번: 1회');
+    expect(screen.getAllByTestId('mandate-line-where').map((e) => e.textContent)).toEqual(['이번 한 번: PR #404 · head 7b7dd25']);
+  });
+  it('tool card seen elsewhere: the standing grant says the original channel, not the thread', () => {
+    const line = { cap: 'tool', scope: 'Bash(psql:*)', limits: { approve_mandate: { untilMs: 7 * 86_400_000 } } };
+    render(<AskCard message={card({ mirror: { rootId: ROOT, neutral: false, kind: 'tool', line, mandate: MANDATE } })} />);
+    expect(screen.getByTestId('ask-option-approve_mandate').textContent).toBe('원 채널에서 최대 7일 허락');
+    expect(screen.getByTestId('mandate-line-where').textContent).toBe('원 채널 전체');
   });
   it('genuine mirror renders the same card incl. [이번 한 번]', () => {
     render(<AskCard message={card({ mirror: { rootId: ROOT, neutral: false, kind: 'merge', line: LINE, mandate: MANDATE, once: { number: 404, headSha: '7b7dd25abc', reason: 'not_granted' } } })} />);
@@ -195,7 +208,7 @@ describe('W4 mandate line card', () => {
     render(<AskCard message={m} />);
     fireEvent.click(await screen.findByTestId('ask-option-approve_mandate'));
     expect(decideCheck).toHaveBeenCalledWith('agent-1', 'c-origin');
-    expect(screen.getByTestId('ask-option-approve_mandate').textContent).toBe('원 스레드 위임장 동안');
+    expect(screen.getByTestId('ask-option-approve_mandate').textContent).toBe('원 스레드 위임장 동안 허락');
     expect(answerAsk).toHaveBeenCalledWith('m1', 'approve_mandate', 'c1');
     expect(screen.queryByTestId('mandate-chip')).toBeNull();
   });
@@ -231,14 +244,18 @@ describe('W4 mandate line card', () => {
     expect(btn.className).toContain('bg-accent');
     expect(standing.className).not.toContain('bg-accent');
     expect(btn.compareDocumentPosition(standing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // 열린 카드는 주 버튼(standing)의 칩만 — 「이 턴 끝까지」는 섞이지 않는다.
-    expect(screen.getByTestId('mandate-line').textContent).not.toContain('이 턴 끝까지');
+    // 버튼이 둘이면 어느 버튼의 기한인지 이름을 붙여 줄마다 적는다.
+    const until = screen.getByTestId('mandate-line-limits').textContent;
+    expect(until).toContain('이번 실행만 허락: 이번 실행이 끝날 때까지, 최대 1시간');
+    expect(until).toContain('최대 7일 허락: 7일. 위임장이 먼저 끝나도 남는다');
+    // 채널 전체에 걸리는 것은 오래 가는 허락뿐이다.
+    expect(screen.getAllByTestId('mandate-line-where').map((e) => e.textContent)).toEqual(['최대 7일 허락: 이 채널 전체']);
     cleanup();
     render(<AskCard message={card({ options: ['approve_mandate', 'deny'], pr: { line } })} />);
     expect(screen.queryByTestId('ask-option-approve_turn')).toBeNull();
     cleanup();
     render(<AskCard message={card({ options: ['approve_mandate', 'approve_turn', 'deny'], pr: { line, status: 'granted', lineId: 'l-t1' }, ask: { answeredWith: 'approve_turn', answeredBy: ME } })} />);
-    expect(screen.getByTestId('mandate-line').textContent).toContain('이 턴 끝까지');
+    expect(screen.getByTestId('mandate-line').textContent).toContain('이번 실행이 끝날 때까지, 최대 1시간');
     expect(screen.queryByTestId('mandate-line-revoke')).toBeNull();
   });
   it('result head in English, chat marker kept after it', () => {
@@ -383,36 +400,36 @@ describe('W4 mandate line card', () => {
 
   it('r3: line card head comes from i18n, not the server ask.prompt (ko/en, with and without mandate)', () => {
     const { unmount } = render(<AskCard message={card({ ask: { prompt: '권한을 줄까?' } })} />);
-    expect(screen.getByTestId('ask-card').textContent).toContain('위임장에 줄을 더할까? · alice 차례');
+    expect(screen.getByTestId('ask-card').textContent).toContain('허락 요청 · alice 차례');
     expect(screen.getByTestId('ask-card').textContent).not.toContain('권한을 줄까?');
     expect(screen.getByTestId('ask-card').textContent).not.toContain('질문');
     unmount();
     usePrefsStore.getState().setLocale('en');
     const a = render(<AskCard message={card({ ask: { prompt: '권한을 줄까?' } })} />);
-    expect(screen.getByTestId('ask-card').textContent).toContain("Add a line to the mandate? · alice's turn");
+    expect(screen.getByTestId('ask-card').textContent).toContain("Permission request · alice's turn");
     expect(screen.getByTestId('ask-card').textContent).not.toContain('Question');
     expect(screen.getByTestId('ask-card').textContent).not.toContain('권한을 줄까?');
     a.unmount();
     render(<AskCard message={card({ options: ['approve_new_mandate', 'deny'], ask: { prompt: '권한을 줄까?' }, pr: { mandate: undefined, line: { cap: 'tool', scope: 'x', limits: { approve_new_mandate: { untilMs: 1 } } } } })} />);
-    expect(screen.getByTestId('ask-card').textContent).toContain("Start a mandate and add this line? · alice's turn");
+    expect(screen.getByTestId('ask-card').textContent).toContain("Permission request · alice's turn");
   });
   it("r5(designer s1): owner handle unknown → head without the 「· owner 차례」 tail (ko/en, mandate and new)", () => {
     const { unmount } = render(<AskCard message={card({ pr: { ownerAccountId: 'ghost', mandate: { ...MANDATE, ownerId: 'ghost' } } })} />);
     const head = () => screen.getByTestId('ask-card').textContent ?? '';
-    expect(head()).toContain('위임장에 줄을 더할까?');
+    expect(head()).toContain('허락 요청');
     expect(head()).not.toContain('차례');
     expect(head()).not.toContain('누군가');
     unmount();
     const b = render(<AskCard message={card({ options: ['approve_new_mandate', 'deny'], pr: { mandate: undefined } })} />);
-    expect(head()).toContain('위임장을 만들고 줄을 더할까? · alice 차례');
+    expect(head()).toContain('허락 요청 · alice 차례');
     b.unmount();
     usePrefsStore.getState().setLocale('en');
     const c = render(<AskCard message={card({ pr: { ownerAccountId: 'ghost', mandate: { ...MANDATE, ownerId: 'ghost' } } })} />);
-    expect(head()).toContain('Add a line to the mandate?');
+    expect(head()).toContain('Permission request');
     expect(head()).not.toContain('turn');
     c.unmount();
     render(<AskCard message={card({ options: ['approve_new_mandate', 'deny'], pr: { ownerAccountId: 'ghost', mandate: undefined } })} />);
-    expect(head()).toContain('Start a mandate and add this line?');
+    expect(head()).toContain('Permission request');
     expect(head()).not.toContain('turn');
   });
   it('r5(designer F1): when the line box is drawn, only the server target line (meta bodyTargetLine) leaves the body', () => {
@@ -506,7 +523,7 @@ describe('P3 decide-check: people who can call the agent decide too (designer v2
     render(<AskCard message={newCard()} />);
     await screen.findByTestId('ask-option-approve_new_mandate');
     expect(decideCheck).toHaveBeenCalledWith('agent-1', 'c1');
-    expect(screen.getByText('위임장을 만들고 줄을 더할까? · 네가 정할 수 있다')).toBeTruthy();
+    expect(screen.getByText('허락 요청 · 네가 정할 수 있다')).toBeTruthy();
     expect(screen.queryByTestId('mandate-owner-only')).toBeNull();
     expect(screen.queryByTestId('mandate-chip')).toBeNull();
     fireEvent.click(screen.getByTestId('ask-option-approve_new_mandate'));
@@ -516,7 +533,7 @@ describe('P3 decide-check: people who can call the agent decide too (designer v2
     useServer({ viewerCanDecide: false, asOwner: false, decideScope: 'list', ownerAccountId: ME });
     render(<AskCard message={newCard()} />);
     await waitFor(() => expect(screen.getByTestId('mandate-owner-only').textContent).toBe('@alice 또는 명단의 사람이 정한다'));
-    expect(screen.getByText('위임장을 만들고 줄을 더할까?')).toBeTruthy();
+    expect(screen.getByText('허락 요청')).toBeTruthy();
     expect(screen.queryByTestId('ask-option-approve_new_mandate')).toBeNull();
   });
   it.each([

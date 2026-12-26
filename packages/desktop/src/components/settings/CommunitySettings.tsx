@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import { useAgo, useT } from '../../i18n/useT';
 import { serverVersionLine } from '../../lib/serverVersionLine';
@@ -14,8 +14,10 @@ import { ConnectScreen } from '../../screens/ConnectScreen';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { initialOf } from '../CommunitySwitcher';
 import { Menu } from '../Menu';
+import { useReconnect } from '../useReconnect';
 import { Button, SettingsPage } from './primitives';
 import { Mark, SettingBox, Tag } from './rows';
+import { useReturnFocus } from './useReturnFocus';
 
 /**
  * 커뮤니티 목록·추가·제거·이름(#165 결정 6).
@@ -295,6 +297,9 @@ function CommunityRow(props: {
   const serverVersion = useStore(entry.store, (s) => s.serverVersion);
   const iconUrl = useStore(entry.store, (s) => s.workspaceIconUrl);
   const label = communityLabel(entry);
+  const { reconnecting, reconnect } = useReconnect(entry.id);
+  const moreRef = useRef<HTMLDivElement>(null);
+  useReturnFocus(props.renaming, moreRef);
   const t = useT();
   const ago = useAgo();
   const version = serverVersionLine({ server: serverVersion, appVersion: __APP_VERSION__, ago, t });
@@ -335,10 +340,17 @@ function CommunityRow(props: {
           <Mark testId={`community-state-${entry.id}`} kind={entry.signedOut ? 'attention' : connected ? 'ok' : 'off'}>
             {entry.signedOut ? t('community.manage.signedOut') : connected ? t('connection.connected') : t('community.manage.reconnecting')}
           </Mark>
+          {/* 스스로 다시 붙지만 기다리는 간격이 길어질 수 있다 — 서버가 돌아온 것을 아는 사람은 바로 붙인다. */}
+          {!entry.signedOut && !connected && (
+            <Button testId={`community-retry-${entry.id}`} ariaLabel={t(reconnecting ? 'community.manage.retryingFor' : 'community.manage.retryFor', { label })}
+              ariaDisabled={reconnecting} onClick={reconnect}>
+              {t(reconnecting ? 'rail.community.reconnecting' : 'community.manage.retry')}
+            </Button>
+          )}
           {entry.signedOut
             ? <Button variant="solid" onClick={props.onRelogin}>{t('community.manage.relogin')}</Button>
             : !active && <Button onClick={props.onSwitch}>{t('community.manage.switch')}</Button>}
-          <div className="relative">
+          <div ref={moreRef} className="relative">
             <Menu
               placement="bottom"
               className="right-0"
@@ -367,6 +379,12 @@ function CommunityRow(props: {
                 value={props.labelDraft}
                 placeholder={entry.baseUrl || 'community'}
                 onChange={(e) => props.onLabelDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  // 한글을 조합하는 중의 Esc 는 그 글자의 것이다.
+                  if (e.key !== 'Escape' || e.nativeEvent.isComposing || busy) return;
+                  e.stopPropagation();
+                  props.onCancelRename();
+                }}
               />
               <Button onClick={props.onCancelRename}>{t('community.manage.cancel')}</Button>
               <Button variant="solid" disabled={busy} onClick={props.onSaveRename}>

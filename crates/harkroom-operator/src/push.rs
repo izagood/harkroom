@@ -13,6 +13,8 @@
 //! - origin 이 그 저장소(github.com/<owner/name>)를 가리킬 때만 — 다른 저장소의 폴더에서 이름만 바꿔 부르지 못한다.
 //! - **저장소 설정·훅 격리** — 작업 폴더의 저장소 설정은 허용 목록 안의 키만 받고(밖이면 `unsafe_repo_config`),
 //!   훅은 돌지 않으며, 시스템·전역 설정과 물려받은 `GIT_*` env 는 읽지 않는다. 자격 도우미는 https://github.com 에만 답한다.
+//! - **부분·sparse 복제에서도 올린다** — 다만 빠진 객체를 스스로 더 받지 않고, 접속은 https 만 쓴다. 올리는 데 필요한 객체가
+//!   모자라면 `fetch_origin_first` 로 끝난다(`git fetch origin` 뒤 다시).
 use crate::local_merge::ExecResult;
 use crate::merge::{LinkEnv, ToolReply, call_operator_tool, is_repo};
 use crate::turn_git_credential::{GIT_CREDENTIAL_HOST, GIT_CREDENTIAL_TOOL, repo_of_path};
@@ -66,21 +68,28 @@ pub fn parse_push_args(argv: &[String]) -> Result<PushArgs, String> {
 }
 
 /// origin URL → 소문자 `owner/name`(github.com 만). https·ssh(`git@github.com:o/n.git`·`ssh://git@github.com/o/n`) 꼴.
+/// 주소 해석은 엄격하게 — 끝 줄바꿈 하나만 떼고, 아는 꼴이 아니면 모두 `None`.
 pub fn repo_of_remote(url: &str) -> Option<String> {
-    let u = url.trim();
-    let rest = u
+    let u = url.strip_suffix('\n').unwrap_or(url);
+    let odd = |c: char| matches!(c, '?' | '#' | '\\') || c.is_whitespace() || c.is_control();
+    if u.contains(odd) {
+        return None;
+    }
+    let (host, path) = if let Some(rest) = u
         .strip_prefix("https://")
         .or_else(|| u.strip_prefix("ssh://"))
-        .map(|r| r.rsplit_once('@').map_or(r, |(_, h)| h))
-        .and_then(|r| r.split_once('/'))
-        .filter(|(h, _)| h.eq_ignore_ascii_case(GIT_CREDENTIAL_HOST))
-        .map(|(_, p)| p.to_string())
-        .or_else(|| {
-            let (h, p) = u.strip_prefix("git@")?.split_once(':')?;
-            h.eq_ignore_ascii_case(GIT_CREDENTIAL_HOST)
-                .then(|| p.to_string())
-        })?;
-    repo_of_path(&rest)
+    {
+        let (authority, path) = rest.split_once('/')?;
+        (
+            authority.split_once('@').map_or(authority, |(_, h)| h),
+            path,
+        )
+    } else {
+        u.strip_prefix("git@")?.split_once(':')?
+    };
+    host.eq_ignore_ascii_case(GIT_CREDENTIAL_HOST)
+        .then(|| repo_of_path(path))
+        .flatten()
 }
 
 /// `git ls-remote --symref <url> HEAD` 출력의 `ref: refs/heads/<b>\tHEAD` → `<b>`.
@@ -128,6 +137,18 @@ fn tail(text: &str, token: &str) -> String {
 
 /// 자식 git 이 훅을 찾는 곳 — 디렉터리가 될 수 없는 경로라 어떤 훅도 놓일 수 없다(만들 폴더도, 그 사이 끼어들 틈도 없다).
 const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+/// 설정 검사 뒤의 모든 git 에 주는 설정 — 훅 없음, 접속은 https 만.
+const GUARD_ARGS: &[&str] = &[
+    "-c",
+    NO_HOOKS,
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "protocol.https.allow=always",
+];
+/// 부분 복제가 남기는 키(값은 받는 방식일 뿐이고, 더 받기는 `GIT_NO_LAZY_FETCH` 로 끈다).
+const PROMISOR_KEY: &str = "remote.origin.promisor";
+const PARTIAL_FILTER_KEY: &str = "remote.origin.partialclonefilter";
 
 /// 작업 폴더의 저장소 설정(local·worktree 범위)에 있어도 되는 키. 실행·URL 바꾸기·프록시·자격과 무관한 것만 둔다.
 const SAFE_KEYS: &[&str] = &[
@@ -137,6 +158,8 @@ const SAFE_KEYS: &[&str] = &[
     "core.logallrefupdates",
     "core.ignorecase",
     "core.precomposeunicode",
+    "core.sparsecheckout",
+    "core.sparsecheckoutcone",
     "remote.origin.url",
     "remote.origin.fetch",
     "extensions.worktreeconfig",
@@ -167,7 +190,10 @@ pub fn unsafe_config_keys(list_z: &str) -> Vec<String> {
                 .is_some_and(|(name, k)| !name.is_empty() && SAFE_BRANCH_KEYS.contains(&k))
         });
         // remote 의 부분 이름은 대소문자를 가린다 — `remote.origin.*` 만.
-        let remote_ok = matches!(key, "remote.origin.url" | "remote.origin.fetch");
+        let remote_ok = matches!(
+            key,
+            "remote.origin.url" | "remote.origin.fetch" | PROMISOR_KEY | PARTIAL_FILTER_KEY
+        );
         let other_ok = !lower.starts_with("remote.") && SAFE_KEYS.contains(&lower.as_str());
         let scope_ok = matches!(scope, "local" | "worktree");
         if !(scope_ok && (branch_ok || remote_ok || other_ok)) {
@@ -175,6 +201,25 @@ pub fn unsafe_config_keys(list_z: &str) -> Vec<String> {
         }
     }
     bad
+}
+
+/// 부분 복제인가 — 같은 출력에서 `remote.origin` 의 부분 복제 키가 하나라도 있는지.
+fn is_partial_clone(list_z: &str) -> bool {
+    list_z.split('\0').any(|kv| {
+        let key = kv.split_once('\n').map_or(kv, |(k, _)| k);
+        matches!(key, PROMISOR_KEY | PARTIAL_FILTER_KEY)
+    })
+}
+
+/// 부분 복제에서 올릴 묶음을 만들 객체가 모자라 git 이 멈췄는가(자식 git 은 `LC_ALL=C` 라 문구가 번역되지 않는다).
+fn lacks_objects(text: &str) -> bool {
+    [
+        "from promisor remote",
+        "lazy fetching disabled",
+        "bad tree object",
+    ]
+    .iter()
+    .any(|m| text.contains(m))
 }
 
 /// 자격 도우미 본문 — git 이 넘긴 `host`·`protocol` 이 github.com·https 일 때만 env 의 값을 낸다.
@@ -221,13 +266,13 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
         let mut m = serde_json::Map::new();
         m.insert(
             "error".into(),
-            json!({"code": "unsafe_repo_config", "message": "작업 폴더의 저장소 설정에 허용 목록 밖의 키가 있다 — 지우거나 사람이 올린다", "keys": bad}),
+            json!({"code": "unsafe_repo_config", "message": "작업 폴더의 저장소 설정에 허용 목록 밖의 키가 있다 — 저장소 설정은 고치지 말고, 일반 복제를 새로 받아 커밋을 그대로(git fetch 로) 가져온 뒤 거기서 다시 올린다", "keys": bad}),
         );
         return out(false, 1, m);
     }
-    // 이 뒤의 git 은 모두 훅 없이 돈다.
+    // 이 뒤의 git 은 모두 훅 없이, https 접속만으로 돈다.
     let git = |args: &[String], env: &[(String, String)]| {
-        let mut full = vec!["-c".to_string(), NO_HOOKS.to_string()];
+        let mut full = s(GUARD_ARGS);
         full.extend_from_slice(args);
         raw_git(&full, env)
     };
@@ -325,15 +370,20 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
     m.insert("branch".into(), json!(a.branch));
     if r.code != 0 {
         let text = format!("{}\n{}", r.stdout, r.stderr);
-        let code = if text.contains("non-fast-forward") || text.contains("[rejected]") {
-            "rejected_non_fast_forward"
+        let (code, message) = if text.contains("non-fast-forward") || text.contains("[rejected]") {
+            ("rejected_non_fast_forward", tail(&text, token))
+        } else if is_partial_clone(&cfg.stdout) && lacks_objects(&text) {
+            (
+                "fetch_origin_first",
+                format!(
+                    "부분 복제에 올리는 데 필요한 객체가 모자란다(복제한 뒤 원격이 앞서간 경우) — `git fetch origin` 뒤 같은 명령을 다시 부른다\n{}",
+                    tail(&text, token)
+                ),
+            )
         } else {
-            "push_failed"
+            ("push_failed", tail(&text, token))
         };
-        m.insert(
-            "error".into(),
-            json!({"code": code, "message": tail(&text, token)}),
-        );
+        m.insert("error".into(), json!({"code": code, "message": message}));
         return out(false, 1, m);
     }
     let head = git(
@@ -350,7 +400,7 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
 }
 
 /// 진짜 git 손잡이 — 턴 셸에서 물려받은 `GIT_*` env(러너가 얹은 설정·도우미, 그 밖의 git 동작 바꾸기)는 모두 걷고,
-/// 시스템·사람 전역 설정을 끈다. 남는 설정은 작업 폴더의 저장소 설정(위 허용 목록으로 거른 것)과 래퍼가 준 `-c` 뿐이다.
+/// 시스템·사람 전역 설정을 끈다. 빠진 객체를 스스로 더 받지 않는다(`GIT_NO_LAZY_FETCH`). 남는 설정은 작업 폴더의 저장소 설정(위 허용 목록으로 거른 것)과 래퍼가 준 `-c` 뿐이다.
 pub fn system_git(args: &[String], env: &[(String, String)]) -> ExecResult {
     system_git_in(None, args, env)
 }
@@ -372,6 +422,8 @@ fn system_git_in(
     }
     c.env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0");
     for (k, v) in env {
         c.env(k, v);
@@ -456,6 +508,38 @@ mod tests {
         assert_eq!(repo_of_remote("/local/path"), None);
     }
 
+    const ODD_ORIGINS: &[&str] = &[
+        "https://other.example/x@github.com/home-me/notes.git",
+        "https://other.example?x@github.com/home-me/notes.git",
+        "https://other.example#x@github.com/home-me/notes.git",
+        "https://other.example\\x@github.com/home-me/notes.git",
+        "ssh://other.example/x@github.com/home-me/notes.git",
+        "https://a@other.example@github.com/home-me/notes.git",
+        "https://github.com:8443/home-me/notes.git",
+        "https://github.com/home-me/notes.git?x",
+        "https://github.com/home-me/notes.git#x",
+        "https://github.com/home-me/no tes.git",
+        " https://github.com/home-me/notes.git",
+        "https://github.com/home-me/notes.git\n\n",
+        "https://github.com/home-me/notes.git\t",
+        "https://github.com\0/home-me/notes.git",
+        "http://github.com/home-me/notes.git",
+        "ext::sh -c x@github.com/home-me/notes.git",
+        "git@other.example:x@github.com:home-me/notes.git",
+    ];
+
+    #[test]
+    fn remote_address_is_read_strictly() {
+        for u in ODD_ORIGINS {
+            assert_eq!(repo_of_remote(u), None, "{u:?}");
+            let mut w = World::new();
+            w.origin = u;
+            let (out, _) = w.run("feat/x");
+            assert_eq!(out["error"]["code"], "origin_mismatch", "{u:?}");
+            assert!(w.asks.borrow().is_empty(), "{u:?}");
+        }
+    }
+
     #[test]
     fn default_branch_parse() {
         assert_eq!(
@@ -507,8 +591,10 @@ mod tests {
                 };
                 if j.starts_with("config --list") {
                     ok(self.config)
-                } else if !j.starts_with("-c core.hooksPath=/dev/null ") {
-                    panic!("훅 격리 없이 부른 git: {j}")
+                } else if !j.starts_with(
+                    "-c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.https.allow=always ",
+                ) {
+                    panic!("격리 없이 부른 git: {j}")
                 } else if j.ends_with("remote get-url origin") {
                     ok(self.origin)
                 } else if j.contains(" rev-parse ") {
@@ -645,6 +731,45 @@ mod tests {
     }
 
     #[test]
+    fn missing_objects_get_their_own_code_only_in_partial_clones() {
+        let partial = "local\0remote.origin.url\nx\0local\0remote.origin.promisor\ntrue\0\
+                       local\0remote.origin.partialclonefilter\nblob:none\0";
+        for (config, push_err, code) in [
+            (
+                partial,
+                "fatal: could not fetch 0123 from promisor remote",
+                "fetch_origin_first",
+            ),
+            (partial, "fatal: bad tree object 0123", "fetch_origin_first"),
+            (partial, "fatal: unable to access", "push_failed"),
+            (
+                partial,
+                " ! [rejected] feat/x -> feat/x (fetch first)",
+                "rejected_non_fast_forward",
+            ),
+            (
+                "local\0core.bare\nfalse\0",
+                "fatal: bad tree object 0123",
+                "push_failed",
+            ),
+        ] {
+            let mut w = World::new();
+            (w.config, w.push_code, w.push_err) = (config, 1, push_err);
+            let (out, exit) = w.run("feat/x");
+            assert_eq!(
+                (exit, out["error"]["code"].as_str()),
+                (1, Some(code)),
+                "{out}"
+            );
+            let hint = out["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("git fetch origin");
+            assert_eq!(hint, code == "fetch_origin_first", "{out}");
+        }
+    }
+
+    #[test]
     fn outside_a_turn_or_bad_args() {
         let (l, e) = push_main(&v(&["a/b", "feat/x"]), None, Duration::from_secs(1));
         assert_eq!(e, 2);
@@ -662,7 +787,9 @@ mod tests {
     fn config_allowlist() {
         let ok = "local\0core.repositoryformatversion\n0\0local\0remote.origin.url\nhttps://github.com/a/b\0\
                   local\0branch.feat/x.y.remote\norigin\0local\0branch.f.merge\nrefs/heads/f\0local\0user.email\nx\0\
-                  worktree\0extensions.worktreeConfig\ntrue\0local\0core.bare\0";
+                  worktree\0extensions.worktreeConfig\ntrue\0local\0core.bare\0\
+                  local\0remote.origin.promisor\ntrue\0local\0remote.origin.partialclonefilter\nblob:none\0\
+                  worktree\0core.sparsecheckout\ntrue\0worktree\0core.sparsecheckoutcone\ntrue\0";
         assert!(
             unsafe_config_keys(ok).is_empty(),
             "{:?}",
@@ -678,6 +805,15 @@ mod tests {
             "local\0remote.origin.pushurl\nx\0",
             "local\0remote.ORIGIN.url\nx\0",
             "local\0remote.evil.url\nx\0",
+            "local\0remote.evil.promisor\ntrue\0",
+            "local\0remote.ORIGIN.promisor\ntrue\0",
+            "local\0remote.origin.Promisor\ntrue\0",
+            "local\0remote.evil.partialclonefilter\nblob:none\0",
+            "local\0remote.origin.uploadpack\nx\0",
+            "local\0remote.origin.vcs\nx\0",
+            "local\0extensions.partialclone\norigin\0",
+            "local\0index.sparse\ntrue\0",
+            "local\0protocol.allow\nalways\0",
             "local\0branch.x.pushremote\nevil\0",
             "command\0user.name\nx\0",
             "global\0core.bare\nfalse\0",
@@ -786,6 +922,17 @@ mod tests {
         work: &std::path::Path,
         bare: &std::path::Path,
     ) -> (Value, i32, std::cell::Cell<usize>) {
+        real_run_with(work, bare, &[], &[])
+    }
+
+    #[cfg(unix)]
+    /// `drop` 의 `-c` 값은 빼고 `extra` env 는 맨 뒤에 얹는다(대조군·표지용).
+    fn real_run_with(
+        work: &std::path::Path,
+        bare: &std::path::Path,
+        drop: &[&str],
+        extra: &[(&str, String)],
+    ) -> (Value, i32, std::cell::Cell<usize>) {
         let asks = std::cell::Cell::new(0usize);
         let git = |args: &[String], env: &[(String, String)]| {
             if args.iter().any(|a| a == "ls-remote") {
@@ -795,17 +942,23 @@ mod tests {
                     stderr: String::new(),
                 };
             }
-            let args: Vec<String> = args
-                .iter()
-                .map(|a| {
-                    if a.starts_with("remote.origin.pushurl=") {
-                        format!("remote.origin.pushurl={}", bare.display())
-                    } else {
-                        a.clone()
-                    }
-                })
-                .collect();
-            system_git_in(Some(work), &args, env)
+            // 받는 쪽이 로컬 폴더라 `file` 만 더 연다.
+            let mut full = Vec::new();
+            if args[0] == "-c" {
+                full.extend(v(&["-c", "protocol.file.allow=always"]));
+            }
+            for a in args {
+                if drop.contains(&a.as_str()) {
+                    full.pop();
+                } else if a.starts_with("remote.origin.pushurl=") {
+                    full.push(format!("remote.origin.pushurl={}", bare.display()));
+                } else {
+                    full.push(a.clone());
+                }
+            }
+            let mut env = env.to_vec();
+            env.extend(extra.iter().map(|(k, x)| (k.to_string(), x.clone())));
+            system_git_in(Some(work), &full, &env)
         };
         let ask = |_: Value| {
             asks.set(asks.get() + 1);
@@ -888,6 +1041,157 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(!none.status.success(), "{k}: 올라가면 안 된다");
+            let _ = std::fs::remove_dir_all(work.parent().unwrap());
+        }
+    }
+
+    #[cfg(unix)]
+    const ORIGIN: &str = "https://github.com/home-me/notes.git";
+
+    #[cfg(unix)]
+    fn commit(dir: &std::path::Path, file: &str, text: &str) {
+        let p = dir.join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+        sh_git(dir, &["add", "."]);
+        sh_git(
+            dir,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "x",
+            ],
+        );
+    }
+
+    #[cfg(unix)]
+    /// 이력이 둘인 원격을 `clone` 인자로 받아 feat/x 에 커밋 하나를 얹은 작업 저장소. (작업, 받는 쪽, 원본)
+    fn cloned(
+        clone: &[&str],
+        origin: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let root = tmpdir("p");
+        let (work, bare, seed) = (
+            root.join("work"),
+            root.join("remote.git"),
+            root.join("seed"),
+        );
+        sh_git(&root, &["init", "-q", "-b", "main", "seed"]);
+        // 옛 판은 다른 파일과 내용이 겹치지 않아야 부분 복제에서 실제로 빠진다.
+        commit(&seed, "d1/a", "old\n");
+        commit(&seed, "d1/a", "2\n");
+        commit(&seed, "d2/b", "1\n");
+        sh_git(&root, &["clone", "-q", "--bare", "seed", "remote.git"]);
+        sh_git(&bare, &["config", "uploadpack.allowFilter", "true"]);
+        sh_git(&bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+        let url = format!("file://{}", bare.display());
+        let mut a = vec!["clone", "-q"];
+        a.extend(clone);
+        a.extend([url.as_str(), "work"]);
+        sh_git(&root, &a);
+        if clone.contains(&"--sparse") {
+            sh_git(&work, &["sparse-checkout", "set", "d1"]);
+        }
+        sh_git(&work, &["checkout", "-q", "-b", "feat/x"]);
+        commit(&work, "d1/a", "3\n");
+        sh_git(&work, &["config", "remote.origin.url", origin]);
+        (work, bare, seed)
+    }
+
+    #[cfg(unix)]
+    fn remote_main_moves(seed: &std::path::Path, bare: &std::path::Path) {
+        commit(seed, "d2/b", "2\n");
+        sh_git(seed, &["push", "-q", bare.to_str().unwrap(), "main"]);
+    }
+
+    #[cfg(unix)]
+    fn has_branch(bare: &std::path::Path) -> bool {
+        let o = sh_git(bare, &["for-each-ref", "refs/heads/feat/x"]);
+        !o.stdout.is_empty()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn partial_and_sparse_clones_push() {
+        for clone in [
+            &["--filter=blob:none"][..],
+            &["--filter=tree:0"],
+            &["--sparse"],
+            &["--filter=blob:none", "--sparse"],
+        ] {
+            let (work, bare, _) = cloned(clone, ORIGIN);
+            let (out, exit, asks) = real_run(&work, &bare);
+            assert_eq!((exit, asks.get()), (0, 1), "{clone:?}: {out}");
+            let got = sh_git(&bare, &["rev-parse", "refs/heads/feat/x"]);
+            assert_eq!(
+                String::from_utf8_lossy(&got.stdout).trim(),
+                out["head"].as_str().unwrap()
+            );
+            let _ = std::fs::remove_dir_all(work.parent().unwrap());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn partial_clone_behind_the_remote_fetches_first() {
+        for filter in ["--filter=blob:none", "--filter=tree:0"] {
+            let (work, bare, seed) = cloned(&[filter], ORIGIN);
+            remote_main_moves(&seed, &bare);
+            let (out, exit, _) = real_run(&work, &bare);
+            assert_eq!(
+                (exit, out["error"]["code"].as_str()),
+                (1, Some("fetch_origin_first")),
+                "{filter}: {out}"
+            );
+            assert!(!has_branch(&bare), "{filter}: 올라가면 안 된다");
+            // 안내대로 받은 뒤에는 올라간다.
+            let url = format!("file://{}", bare.display());
+            sh_git(&work, &["config", "remote.origin.url", &url]);
+            sh_git(&work, &["fetch", "-q", "origin"]);
+            sh_git(&work, &["config", "remote.origin.url", ORIGIN]);
+            let (out, exit, _) = real_run(&work, &bare);
+            assert_eq!(exit, 0, "{filter}: {out}");
+            assert!(has_branch(&bare));
+            let _ = std::fs::remove_dir_all(work.parent().unwrap());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_https_is_used() {
+        const PROTO: &[&str] = &["protocol.allow=never", "protocol.https.allow=always"];
+        let lazy_on = ("GIT_NO_LAZY_FETCH", "0".to_string());
+        // (뺄 설정, 더 받기를 켜나, ssh 가 도나) — 마지막은 시험이 헛돌지 않는지 보는 대조군이다.
+        for (drop, lazy, runs) in [
+            (&[][..], false, false),
+            (PROTO, false, false),
+            (&[], true, false),
+            (PROTO, true, true),
+        ] {
+            let (work, bare, seed) = cloned(
+                &["--filter=blob:none"],
+                "ssh://git@github.com/home-me/notes.git",
+            );
+            remote_main_moves(&seed, &bare);
+            let marker = work.parent().unwrap().join("ssh-ran");
+            let mut extra = vec![(
+                "GIT_SSH_COMMAND",
+                format!("touch '{}'; false", marker.display()),
+            )];
+            if lazy {
+                extra.push(lazy_on.clone());
+            }
+            let (out, exit, _) = real_run_with(&work, &bare, drop, &extra);
+            assert_eq!(exit, 1, "{out}");
+            assert_eq!(marker.exists(), runs, "{drop:?} {lazy}: {out}");
+            assert!(!has_branch(&bare));
             let _ = std::fs::remove_dir_all(work.parent().unwrap());
         }
     }

@@ -433,8 +433,7 @@ async fn send_notice(
             .bind(&message)
             .execute(&mut *tx)
             .await?;
-        let stamp =
-            super::wake_origin::Stamp::unknown(super::wake_origin::WakeOrigin::DelegationUpdate);
+        let stamp = super::wake_origin::delegation_notice(&mut tx, &lead, &message).await;
         if fresh {
             super::wake_write::along_fresh(&mut tx, &message, &lead, &stamp).await?;
         } else {
@@ -448,6 +447,42 @@ async fn send_notice(
     }
     tx.commit().await?;
     Ok(!exists)
+}
+
+/// 카드 `$1` 로 닫은 뿌리 작업 `$2` 의 (담당, 목적 글, 그 카드를 부른 턴의 임대).
+pub const CLOSED_GOAL_SQL: &str = "select m.author_id::text, w.source_message_id::text, \
+       (select e.payload->>'leaseId' from work_event e \
+         where e.work_id = w.id and e.kind = 'loop.stalled' and e.created_at <= m.created_at \
+         order by e.id desc limit 1) \
+     from message m join work w on w.id = $2::uuid and w.assignee_account_id = m.author_id \
+    where m.id = $1::uuid and w.source_message_id is not null";
+
+/// 닫은 목적의 권한용 일에 취소를 적는다([`super::wake_origin::cancel_goal`]). 저장점 안이라 못 읽거나 못 써도 닫기는 그대로 된다.
+async fn note_canceled(conn: &mut PgConnection, card_id: &str, work_id: &str, actor: &str) {
+    use sqlx::Connection;
+    if !super::wake_origin::ready() {
+        return;
+    }
+    let read = async {
+        let mut sp = conn.begin().await?;
+        let row: Option<(String, String, Option<String>)> = sqlx::query_as(CLOSED_GOAL_SQL)
+            .bind(card_id)
+            .bind(work_id)
+            .fetch_optional(&mut *sp)
+            .await?;
+        sp.commit().await?;
+        Ok::<_, sqlx::Error>(row)
+    };
+    match read.await {
+        Ok(Some((agent, source, lease))) => {
+            super::wake_origin::cancel_goal(conn, &agent, &source, lease.as_deref(), actor).await;
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!(
+            "wake origin: closed goal unknown ({})",
+            crate::db_trace::kind(&e)
+        ),
+    }
 }
 
 /// 멈춤 카드에 답이 적힌 뒤(같은 트랜잭션) 부른다. 돌려주는 값은 「담당을 깨울 것인가」 — 닫기면 `false`.
@@ -465,8 +500,9 @@ pub async fn on_answer(
             .bind(actor)
             .fetch_optional(&mut *conn)
             .await?;
-        // F1c-3 그림자 — 이번에 닫았을 때만, 연쇄였다면 무엇이 닫혔을지 센다(읽기만, 스위치 꺼짐이면 읽지도 않는다).
+        // 이번에 닫았을 때만 — 그 목적의 일에 취소를 적고, F1c-3 그림자로 연쇄였다면 무엇이 닫혔을지 센다(읽기만, 스위치 꺼짐이면 읽지도 않는다).
         if let Some(root) = closed {
+            note_canceled(conn, card_id, &root, actor).await;
             super::root_cascade::shadow(conn, super::root_cascade::mode(), &root, actor, card_id)
                 .await;
         }

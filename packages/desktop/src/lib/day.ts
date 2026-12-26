@@ -106,6 +106,13 @@ export function stampLabel(iso: string, locale: Locale, now: Date = new Date()):
   ).format(d);
 }
 
+/** `stampLabel` 과 같되 올해면 연도를 뺀다 — 시각이 둘 서는 좁은 자리(채널의 작업 기록 단추)용. */
+export function stampNoYearLabel(iso: string, locale: Locale, now: Date = new Date()): string {
+  const d = new Date(iso);
+  if (d.getFullYear() !== now.getFullYear() || keyOf(d) === keyOf(now)) return stampLabel(iso, locale, now);
+  return new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric', ...TIME_PARTS }).format(d);
+}
+
 /**
  * 시각만(`오후 11:26`). 작업 로그 한 줄 목록처럼 **줄마다 도장이 서는 자리**는 날짜를 줄마다
  * 되풀이하면 칸 폭을 먹으므로 시각만 쓰고, 날짜는 부르는 자리가 날이 바뀌는 줄에만 붙인다.

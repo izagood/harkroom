@@ -322,7 +322,7 @@ void main() {
 
       await open(const ThreadTitle(agent: 'a'));
       expect(find.byKey(const Key('thread-title-auto-reset')), findsNothing);
-      expect(find.text('자동으로 붙은 제목이에요. 고치면 그 제목으로 고정돼요'), findsOneWidget);
+      expect(find.text('자동으로 붙은 제목이에요. 고치면 고정돼요'), findsOneWidget);
       await tester.tap(find.byKey(const Key('thread-title-cancel')));
       await tester.pumpAndSettle();
 

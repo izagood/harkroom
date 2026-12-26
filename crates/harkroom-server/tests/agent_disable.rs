@@ -150,8 +150,8 @@ async fn call(pool: &PgPool, ch: &str, root: &str, from: &str, to: &str) {
     let m = id(pool, POST, &[ch, root, from]).await;
     run(
         pool,
-        "insert into wake(account_id, message_id, reason, wire_id, state) \
-         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+         values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
         &[to, &m],
     )
     .await;
@@ -452,6 +452,7 @@ async fn disable_and_enable_follow_halt() {
     // ── 일하는 중에 사용 중지 ──
     let (s, v) = req(&base, Method::PATCH, &path, Some(&sess), &set(true)).await;
     assert_eq!((s, &v["disabled"]), (StatusCode::OK, &json!(true)), "{v}");
+    let off = off_since(&pool, bot, "-infinity").await;
     for w in [&mut w1, &mut w2] {
         let f = quiet(w).await;
         assert_eq!(f.len(), 1, "{f:?}");
@@ -519,6 +520,8 @@ async fn disable_and_enable_follow_halt() {
     assert!(admitted(&pool, tok1, bot).await && admitted(&pool, tok2, bot).await);
     call(&pool, &ch, &root, lead, bot).await;
     assert_eq!(open(&pool, bot).await, (0, 0, 0, 1, 1));
+    // 켠 때도 적혔다.
+    off_since(&pool, bot, &off).await;
 
     // ── 이미 쉬는 에이전트: 껐다 켜도 쉰다 ──
     let (s, _) = req(
@@ -606,6 +609,7 @@ async fn delete_follows_disable() {
             .is_some()
     );
     assert_eq!(open(pool, bot).await, (0, 0, 0, 0, 0));
+    off_since(pool, bot, "-infinity").await;
     assert_eq!(open(pool, peer).await, (1, 1, 1, 1, 1));
     // 지우면 배정·허용 줄이 없다.
     run(
@@ -759,6 +763,16 @@ async fn delete_finishes_after_the_request_is_dropped() {
     .await;
     assert_eq!(open(pool, bot).await, (0, 0, 0, 0, 0));
     assert_eq!(open(pool, peer).await, (1, 1, 1, 1, 1));
+}
+
+/// 마지막으로 꺼져 있던 때(287)가 `after` 뒤로 적혔나. 적힌 때를 돌려준다.
+async fn off_since(pool: &PgPool, agent: &str, after: &str) -> String {
+    id(
+        pool,
+        "select last_off_at::text from account where id = $1::uuid and last_off_at > $2::timestamptz",
+        &[agent, after],
+    )
+    .await
 }
 
 async fn wait_true(pool: &PgPool, sql: &'static str, bind: &str) {

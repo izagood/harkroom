@@ -62,7 +62,8 @@ describe('작업 폴더 정리 화면', () => {
     expect((await screen.findAllByTestId('cleanup-row')).map((r) => r.getAttribute('data-tone'))).toEqual(['warn']);
     expect(screen.getByTestId('cleanup-reason').textContent).toContain('지우지 못함');
     expect(screen.getByTestId('cleanup-reason').textContent).toContain('커밋하지 않은 변경이 폴더에 남아 있다');
-    expect(onWarnCount).toHaveBeenLastCalledWith(1);
+    // 줄이 그려진 다음의 effect 에서 부른다 — 느린 기계에서는 줄이 먼저 보인다.
+    await waitFor(() => expect(onWarnCount).toHaveBeenLastCalledWith(1));
     await openList('due');
     expect(screen.getAllByTestId('cleanup-row').map((r) => r.getAttribute('data-tone'))).toEqual(['deferred', 'listed']);
     expect(screen.getByTestId('cleanup-reason').textContent).toContain('미뤘다');
@@ -174,7 +175,7 @@ describe('작업 폴더 정리 화면', () => {
     await openList('due');
     fireEvent.click(screen.getByTestId('cleanup-now'));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('지울 예정 3개(54 MB)를 지금 지울까?'); // 18MB × 3
+    expect(dialog.textContent).toContain('지울 예정 3개(54\u00a0MB)를 지금 지울까?'); // 18MB × 3
     expect(invoke.mock.calls.some((c) => (c[1] as { action?: string } | undefined)?.action === 'deleteNow')).toBe(false); // 확인 전엔 안 보낸다
     fireEvent.click(within(dialog).getByRole('button', { name: '지금 지우기' }));
     await waitFor(() => expect(screen.getByTestId('cleanup-now-result').textContent).toBe('지금 지우기: 지움 1 · 막힘 1 · 실패 1'));
