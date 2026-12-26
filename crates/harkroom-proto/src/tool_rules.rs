@@ -432,6 +432,17 @@ pub(crate) fn git_global_opt_known(w: &str) -> bool {
     }
 }
 
+/// 정확 규칙으로만 받는 git 하위 명령.
+const GIT_EXACT_ONLY: &[&str] = &[
+    "subtree",
+    "submodule",
+    "bisect",
+    "for-each-repo",
+    "filter-branch",
+    "lfs",
+    "svn",
+];
+
 pub(crate) fn git_subcommand_at(words: &[&str]) -> Option<usize> {
     let mut i = 1;
     while i < words.len() {
@@ -480,7 +491,7 @@ fn check_git(words: &[&str], prefix: bool) -> Option<&'static str> {
         {
             return Some("too_broad");
         }
-        if lower[at] == "subtree" {
+        if GIT_EXACT_ONLY.contains(&lower[at].as_str()) {
             return Some("merge_bypass");
         }
     }
@@ -501,6 +512,17 @@ fn check_git(words: &[&str], prefix: bool) -> Option<&'static str> {
         .iter()
         .any(|w| w == "push")
         .then_some("merge_bypass")
+}
+
+/// `git rebase` 의 접두 규칙이거나 `--exec` 가 있는 정확 규칙.
+fn git_rebase_exec(words: &[&str], prefix: bool) -> bool {
+    git_subcommand_at(words).is_some_and(|at| {
+        words[at].eq_ignore_ascii_case("rebase")
+            && (prefix
+                || words[at + 1..]
+                    .iter()
+                    .any(|w| w.starts_with("-x") || w.starts_with("--ex")))
+    })
 }
 
 pub(crate) fn runs_arbitrary(head: &str, sub: Option<&str>, words: &[&str]) -> bool {
@@ -689,7 +711,7 @@ pub fn validate_tool_rule(input: &str) -> ToolRuleVerdict {
     if unpinned || nested_mutate || mutate_hit {
         warnings.push("mutates_remote");
     }
-    if runs_arbitrary(head, sub, &words) {
+    if runs_arbitrary(head, sub, &words) || (head == "git" && git_rebase_exec(&words, prefix)) {
         warnings.push("runs_arbitrary");
     }
     if prefix && words.len() < 3 {
