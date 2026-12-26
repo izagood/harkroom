@@ -1,4 +1,4 @@
-//! 7일 허가의 열쇠 칸(마이그레이션 278)·넓은 기본 키(292)와 시킨 사람별 도구 허가(`HARKROOM_GRANT_PRINCIPAL`)를 실제 스키마에서 본다:
+//! 7일 허가의 열쇠 칸(마이그레이션 278)·넓은 기본 키(293)와 시킨 사람별 도구 허가(`HARKROOM_GRANT_PRINCIPAL`)를 실제 스키마에서 본다:
 //! 옛 서버의 저장 문장 · 좁은·넓은 기본 키에서 새 저장 문장 · 켜면 시킨 사람의 줄만 · 끄면 두 줄 다 · 읽기·목록·거두기·만료 ·
 //! 머지·API·사람 권한 줄은 한 줄 그대로. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use axum::extract::{ConnectInfo, Path, RawQuery, State};
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
 
-/// 292 앞의 기본 키 — 제약 이름은 같다.
+/// 293 앞의 기본 키 — 제약 이름은 같다.
 const NARROW_PKEY: [&str; 2] = [
     "alter table account_grant drop constraint account_grant_pkey",
     "alter table account_grant add constraint account_grant_pkey primary key (account_id, capability, scope)",
@@ -253,7 +253,7 @@ async fn env() -> Option<Env> {
     })
 }
 
-/// 292 앞의 스키마: 옛 문장도 새 문장도 돌고, 스위치만 켜서는 갈리지 않는다.
+/// 293 앞의 스키마: 옛 문장도 새 문장도 돌고, 스위치만 켜서는 갈리지 않는다.
 #[tokio::test]
 async fn narrow_key_keeps_everything_as_it_was() {
     let Some(e) = env().await else { return };
