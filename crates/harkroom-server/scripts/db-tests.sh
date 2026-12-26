@@ -23,7 +23,7 @@ base="${PGADMIN_URL%/*}"
 admin() { psql "$PGADMIN_URL" -v ON_ERROR_STOP=1 -qAt -c "$1"; }
 
 # 새 DB 시험 파일을 만들고 위 목록에 안 넣으면 CI 는 그 시험을 조용히 건너뛴 채 초록이 된다 — 여기서 막는다.
-# (주석이 아닌 줄에서 `HARKROOM_TEST_DATABASE_URL` 을 읽는 `tests/*.rs` 는 TESTS 나 NOT_LISTED 에 있어야 한다.)
+# (주석이 아닌 줄에서 `HARKROOM_TEST_DATABASE_URL` 을 읽는 `tests/*.rs` 는 TESTS 에 있어야 한다.)
 # `grep -q` 를 쓰지 않는다 — 먼저 끝나면 앞 grep 이 SIGPIPE 로 죽고, pipefail 이 그것을 「없다」로 읽는다.
 reads_test_db() { grep -v '^[[:space:]]*//' "$1" | grep 'HARKROOM_TEST_DATABASE_URL' >/dev/null; }
 crates="$(dirname "$here")"
@@ -31,7 +31,7 @@ unlisted=()
 for f in "$here"/tests/*.rs; do
   n="$(basename "$f" .rs)"
   reads_test_db "$f" || continue
-  case " ${TESTS[*]} ${NOT_LISTED[*]} " in *" $n "*) ;; *) unlisted+=("$n") ;; esac
+  case " ${TESTS[*]} " in *" $n "*) ;; *) unlisted+=("$n") ;; esac
 done
 if [ "${#unlisted[@]}" -gt 0 ]; then
   echo "::error::DB 시험인데 scripts/db-test-grants.sh 의 TESTS 에 없다: ${unlisted[*]}"
