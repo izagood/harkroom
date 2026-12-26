@@ -422,7 +422,7 @@ pub const JUDGE: Switch = Switch {
 };
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴의 MCP 읽기가 그 사람에게도 보이는 채널로 좁아지고, 첨부 미리보기 토큰은 내주지 않는다
-/// (`principal_read`). 시킨 사람을 모르는 턴은 그대로 두고 수를 센다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다.
+/// (`principal_read`). 시킨 사람을 모르는 턴은 소유자 쪽만 쓴 스레드에서만 그대로 두고 수를 세며, 아니면 거절한다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다.
 /// 함께 켜야 하는 다른 스위치가 있어 등급은 카드다. 주체는 읽는 에이전트다.
 pub const PRINCIPAL_READ: Switch = Switch {
     key: "HARKROOM_PRINCIPAL_READ",

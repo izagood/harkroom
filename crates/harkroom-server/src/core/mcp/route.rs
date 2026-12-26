@@ -162,10 +162,11 @@ pub async fn handle(
             // 읽기 범위 — 남이 시킨 턴은 그 사람도 보는 곳만 읽는다. 회차는 시킨 사람이 없다.
             if bg_job.is_none() && crate::core::principal_read::on(&me.id) {
                 use crate::core::principal_read::{before, narrowed};
-                let askers = match before(&pool, &me.id, cause.as_deref(), tool, &args).await {
-                    Ok(a) => a,
-                    Err(refused) => return Some(refused),
-                };
+                let askers =
+                    match before(&pool, &me.id, cause.as_deref(), runner, tool, &args).await {
+                        Ok(a) => a,
+                        Err(refused) => return Some(refused),
+                    };
                 if !askers.is_empty()
                     && let Some(r) = narrowed(&pool, &writes, &me, tool, &args, &askers).await
                 {

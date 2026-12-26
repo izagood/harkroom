@@ -561,6 +561,7 @@ pub async fn answer(
         ));
     };
     let wake = json!({ "id": id, "wakeAt": wake_at, "messageId": message_id }).to_string();
+    let replaced = crate::core::principal_read::hide_wakes(&st.read, &me.id, cause, replaced).await;
     let replaced = if replaced.is_empty() {
         String::new()
     } else {
