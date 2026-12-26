@@ -214,8 +214,13 @@ impl Env {
     async fn wake_on(&self, message: &str, reason: &str) {
         run(
             &self.pool,
-            "insert into wake(account_id, message_id, reason, wire_id, state) \
-             values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+            "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+             select case when $3::text = 'wake' then 'scheduled' \
+                         when $3::text = 'delegation_followup' then 'delegation_update' \
+                         when a.kind = 'agent' then 'agent_call' \
+                         else 'human_reply' end, \
+                    $1::uuid, m.id, $3::text, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending' \
+               from message m join account a on a.id = m.author_id where m.id = $2::uuid",
             &[&self.agent, message, reason],
         )
         .await;
