@@ -200,7 +200,7 @@ const ALLOWED: { file: string; contains: string; why: string }[] = [
     why: '같은 등폭 보정(본문 13 / mono 12)',
   },
   {
-    file: 'components/settings/SkillsSettings.tsx',
+    file: 'components/settings/SkillBody.tsx',
     contains: 'border border-border bg-surface p-3 font-mono text-[12px] text-fg',
     why: '같은 등폭 보정 — 스킬 본문은 읽는 글자이고 등폭이라 한 단 내렸다',
   },

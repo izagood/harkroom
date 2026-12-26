@@ -68,6 +68,14 @@ describe('투영 URL 편집 줄', () => {
     expect((await screen.findByTestId('projection-source')).textContent).toContain('앱에서 설정');
   });
 
+  it('https:// 만 떼고 http:// 는 보인다 — 암호화되지 않은 연결인 것을 알 수 있게', async () => {
+    mount({ config: view({ url: 'https://env.example' }) });
+    expect((await screen.findByTestId('projection-source')).textContent).not.toContain('https://');
+    cleanup();
+    mount({ config: view({ url: 'http://env.example' }) });
+    expect((await screen.findByTestId('projection-source')).textContent).toContain('http://env.example');
+  });
+
   it('못 읽으면 그렇게 말한다 — 빈 자리로 두지 않는다', async () => {
     mount({ config: new Error('boom') });
     expect((await screen.findByRole('alert')).textContent).toContain('불러오지 못했다');

@@ -899,6 +899,39 @@ describe('커뮤니티 줄의 연결 상태 (설정 10판)', () => {
 });
 
 describe('커뮤니티 표시 이름 (#165 결정 2)', () => {
+  it('이름 고치는 칸의 Esc 는 취소이고 포커스는 [⋯]로 돌아간다. 다른 줄을 고치러 가면 빼앗지 않는다', async () => {
+    const { a, b } = await twoCommunities();
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
+    pickMore(screen.getByTestId(`community-row-${a.id}`), '이름 바꾸기');
+    const input = screen.getByLabelText('이 기기에서 보일 이름');
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByLabelText('이 기기에서 보일 이름')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId(`community-more-${a.id}`));
+
+    pickMore(screen.getByTestId(`community-row-${a.id}`), '이름 바꾸기');
+    pickMore(screen.getByTestId(`community-row-${b.id}`), '이름 바꾸기');
+    expect(document.activeElement).toBe(within(screen.getByTestId(`community-row-${b.id}`)).getByLabelText('이 기기에서 보일 이름'));
+  });
+
+  it('끊긴 줄에만 [지금 다시 시도]가 서고, 누르면 그 커뮤니티만 바로 다시 붙이며 잠깐 잠긴다', async () => {
+    const { a, b } = await twoCommunities();
+    act(() => { a.store.setState({ connected: true }); b.store.setState({ connected: false }); });
+    const retryB = vi.spyOn(b.controller!, 'reconnectNow').mockImplementation(() => {});
+    const retryA = vi.spyOn(a.controller!, 'reconnectNow').mockImplementation(() => {});
+    render(<CommunitySettings onCommunitiesEmpty={vi.fn()} onLeave={vi.fn()} />);
+    expect(screen.queryByTestId(`community-retry-${a.id}`)).toBeNull();
+    const button = screen.getByTestId(`community-retry-${b.id}`);
+    expect(button.textContent).toBe('지금 다시 시도');
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(retryB).toHaveBeenCalledTimes(1);
+    expect(retryA).not.toHaveBeenCalled();
+    expect(button.textContent).toBe('연결하는 중');
+    act(() => { b.store.setState({ connected: true }); });
+    expect(screen.queryByTestId(`community-retry-${b.id}`)).toBeNull();
+  });
+
   it('9. 이름을 붙이면 타일·목록이 그것을 쓰고 보관본에 남는다. 비우면 호스트로 돌아간다', async () => {
     const { a, b } = await twoCommunities();
     seed(a, 'me-a', true);

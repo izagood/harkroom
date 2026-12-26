@@ -32,6 +32,32 @@ describe('ConnectScreen', () => {
     await waitFor(() => expect(onConnected).toHaveBeenCalledWith('http://localhost:3400', 'tok-9', 'acct_123', 'admin', 'admin'));
   });
 
+  it('https:// 없이 넣은 주소는 보내지 않고 그 칸에서 알려 준다 — 고치면 사라진다', () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    render(<ConnectScreen onConnected={vi.fn()} />);
+    const address = screen.getByLabelText('Server URL') as HTMLInputElement;
+    fireEvent.change(address, { target: { value: 'community.example.com' } });
+    fireEvent.change(screen.getByLabelText('Login ID'), { target: { value: 'kim' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'pw123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(screen.getByText(/Enter the full address/)).toBeTruthy();
+    expect(address.getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(address);
+    fireEvent.change(address, { target: { value: 'https://community.example.com' } });
+    expect(screen.queryByText(/Enter the full address/)).toBeNull();
+  });
+
+  it('로그인 답을 기다리는 동안 칸을 잠근다', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
+    const { container } = render(<ConnectScreen onConnected={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Login ID'), { target: { value: 'kim' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'pw123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect([...container.querySelectorAll('input')].map((i) => i.readOnly)).toEqual([true, true, true]));
+  });
+
   it('shows server error message on failure', async () => {
     vi.stubGlobal('fetch', vi.fn(async () =>
       new Response(JSON.stringify({ error: { code: 'invalid_credentials', message: 'wrong handle or password' } }), { status: 401 })));
