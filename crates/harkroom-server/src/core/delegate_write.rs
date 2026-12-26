@@ -237,6 +237,7 @@ pub(crate) async fn insert_row(
 }
 
 /// 의무 하나와 담당별 항목·부름을 만든다(`kind = 'delegate'`, `team_id` 는 비운다). `v2` 는 위임 스위치(알 때만 이 갈래가 돈다). 돌려주는 것은 위임 id.
+/// `turn_work` 는 이 위임을 건 턴의 권한용 일([`super::wake_origin::turn_work`]) — 모르면 `None`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create(
     conn: &mut PgConnection,
@@ -246,6 +247,7 @@ pub(crate) async fn create(
     thread_root_id: &str,
     lead_id: &str,
     plan: &Plan<'_>,
+    turn_work: Option<&str>,
 ) -> Result<String, sqlx::Error> {
     let s = sql();
     let id = insert_row(
@@ -317,14 +319,10 @@ pub(crate) async fn create(
                 .execute(&mut *conn)
                 .await?;
         }
+        // 권한용 하위 일(282, 적기만) — 넘긴 턴의 일 아래. 모르면 비운다.
+        let stamp = super::wake_origin::delegated(conn, &id, d, turn_work).await;
         // 넣었든 바꿔 적었든 깨움 행을 맞춘다(없으면 넣고, 사유가 바뀌었으면 고친다).
-        super::wake_write::along_one(
-            conn,
-            message_id,
-            d,
-            &super::wake_origin::Stamp::unknown(super::wake_origin::WakeOrigin::Delegation),
-        )
-        .await?;
+        super::wake_write::along_one(conn, message_id, d, &stamp).await?;
         // W1 — 이 깨움을 낳은 위임 id 를 깨움 행에 찍는다(찍기만, 읽는 곳은 W2).
         super::delegation_thread::stamp_wake(conn, message_id, d, &id).await;
     }

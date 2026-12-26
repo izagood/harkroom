@@ -10,7 +10,11 @@
 //!   앞 사람의 일이 되지 않는다. 고친 글(`message_edit`)·서버가 쓴 글·예약 글·자동화 글은 뿌리를 세우지 않는다(일은 빈다).
 //! - 카드 답([`card_answer`]): 답한 사람이 그 카드를 세운 턴의 뿌리를 시킨 사람일 때만 그 일을 잇는다. 아니면 비우고, 그 턴의 임대가
 //!   비므로 거기서 나간 부름·예약도 빈다. 답 없이 닫힌 카드와 계획 단계 담당 깨움은 잇지 않는다.
-//! - 위임·결말·PR 감시·한도 대기는 이을 일을 뒤 판이 정한다 — 지금은 출처만 적는다([`Stamp::unknown`]).
+//! - 위임([`delegated`], 282): 위임을 건 턴의 일 아래에 담당마다 새 하위 일을 세운다. 채널이 달라도 같다. 턴의 일을 모르면 세우지 않는다.
+//!   그 일의 담당이 넘긴 에이전트가 아니어도(글로 불려 남의 일을 이은 턴) 세우지 않는다 — 세우면 사이에 낀 에이전트가 사슬에서 빠진다.
+//! - 위임의 결말([`delegation_done`])·소식([`delegation_news`])·재촉([`delegation_notice`])으로 깬 위임자는 **위임할 때 적어 둔 자기 일**로
+//!   돌아간다. 결말은 담당 자신의 글이 닫았을 때만이다 — 멈춤·기한·넘긴 쪽이 닫음은 비운다. 담당의 글에 적힌 일은 보지 않는다.
+//! - PR 감시·한도 대기는 이을 일을 뒤 판이 정한다 — 지금은 출처만 적는다([`Stamp::unknown`]).
 //! - [`Stamp`] 의 칸은 이 모듈만 채운다 — 다른 파일은 여기의 함수로만 일을 얻는다. 일 칸을 쓰는 문장의 자리는
 //!   `tests/wake_origin_paths.rs` 가 센다.
 //! - 남은 위험: 도는 턴에 끼어든 다른 사람의 글은 그 턴의 일을 바꾸지 않는다. 그 글이 낳은 깨움은 따로 제 뿌리를 갖지만, 이미 도는 턴이
@@ -223,6 +227,10 @@ pub const AUTH_WORK_PRIVILEGES: &[(&str, &str)] = &[
     ("auth_work_card", "SELECT"),
     ("auth_work_card", "INSERT"),
     ("agent_config.owner_account_id", "SELECT"),
+    ("auth_work.delegation_id", "INSERT"),
+    ("wake.reason", "SELECT"),
+    ("team_delegation", "SELECT"),
+    ("team_delegation_item", "SELECT"),
 ];
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -238,10 +246,14 @@ pub fn ready() -> bool {
 }
 
 /// (에이전트 `$1`, 원인 글 `$2`)의 깨움이 잇는 일. 갈음된(`canceled`) 것을 뺀 깨움 행이 **모두 같은 일**을 가리킬 때만 —
-/// 하나라도 비었거나 서로 다르면 비운다.
+/// 하나라도 비었거나 서로 다르면 비운다. 자기에게 넘긴 조각은 위임 글 하나에 담당 깨움과 결말 깨움이 함께 붙는다 — 결말이 났으면
+/// 담당 깨움은 세지 않는다(결말의 일이 비었으면 비운다).
 pub const LEASE_WORK_SQL: &str = "select case when count(*) = count(w.auth_work_id) and count(distinct w.auth_work_id) = 1 \
             then min(w.auth_work_id::text) end \
-       from wake w where w.account_id = $1::uuid and w.message_id = $2::uuid and w.state <> 'canceled'";
+       from wake w where w.account_id = $1::uuid and w.message_id = $2::uuid and w.state <> 'canceled' \
+        and not (w.reason = 'team_delegated' and exists (\
+          select 1 from wake e where e.account_id = w.account_id and e.message_id = w.message_id \
+             and e.reason = 'delegation_done' and e.state <> 'canceled'))";
 
 /// 에이전트 `$1` 이 원인 글 `$2` 로 받은 턴의 일. 그 턴의 살아 있는 임대가 있고, 그 에이전트의 살아 있는 임대가 **모두 같은 일**을
 /// 가리킬 때만 — 나란히 도는 턴의 일이 갈리거나 하나라도 모르면 비운다.
@@ -301,6 +313,55 @@ pub const CARD_ANSWER_SQL: &str = "select k.id::text \
        join auth_work r on r.id = k.root_id and r.parent_id is null \
        join account h on h.id = r.requester_account_id and h.kind = 'human' and h.disabled_at is null and h.deleted_at is null \
       where c.message_id = $1::uuid and r.requester_account_id = $3::uuid";
+
+/// 위임 `$1` 이 담당 `$2` 에게 세우는 하위 일 — 부모 `$3` 은 위임을 건 턴의 일이다. 부모의 담당이 그 위임을 넘긴 에이전트이고 뿌리 행이
+/// 있을 때만 한 줄. 뿌리·시킨 사람은 뿌리에서, 채널·스레드는 위임 글이 선 곳에서 온다.
+pub const OPEN_CHILD_SQL: &str = "insert into auth_work (id, root_id, parent_id, requester_account_id, source_message_id, channel_id, \
+                            thread_root_id, assignee_account_id, assignee_owner_id, delegation_id) \
+     select gen_random_uuid(), r.id, p.id, r.requester_account_id, d.message_id, d.channel_id, d.thread_root_id, \
+            i.delegate_account_id, \
+            (select g.owner_account_id from agent_config g where g.account_id = i.delegate_account_id), d.id \
+       from team_delegation d \
+       join team_delegation_item i on i.delegation_id = d.id and i.delegate_account_id = $2::uuid \
+       join auth_work p on p.id = $3::uuid and p.assignee_account_id = d.lead_account_id \
+       join auth_work r on r.id = p.root_id and r.parent_id is null \
+      where d.id = $1::uuid \
+     returning id::text";
+
+/// 끝난 위임들 `$2`(쉼표로 이은 id — 모아 깨우는 자기 조각이면 여럿)의 위임자 `$1` 이 돌아갈 일. 담당마다 **자기 글로** 닫았고
+/// (`closed_by_message_id` 의 글쓴이 = 담당) 모든 줄의 부모가 같은 일일 때만.
+pub const DONE_WORK_SQL: &str = "select case when count(*) > 0 and count(*) = count(k.parent_id) and count(distinct k.parent_id) = 1 \
+             and count(distinct d.id) = cardinality(string_to_array($2, ',')) \
+             and bool_and(coalesce(i.outcome in ('reported', 'done', 'failed') and m.author_id = i.delegate_account_id, false)) \
+            then min(k.parent_id::text) end \
+       from team_delegation d \
+       join team_delegation_item i on i.delegation_id = d.id \
+       left join message m on m.id = i.closed_by_message_id \
+       left join auth_work k on k.delegation_id = d.id and k.assignee_account_id = i.delegate_account_id \
+      where d.lead_account_id = $1::uuid and d.id = any(string_to_array($2, ',')::uuid[])";
+
+/// 담당 `$3` 의 소식 글 `$4` 가 위임 `$2` 에 실려 위임자 `$1` 을 깨울 때 돌아갈 일. 글쓴이가 그 담당이고 그 위임의 스레드에 선 글일 때만.
+/// 소식은 (스레드, 담당)으로 실려 한 글이 여러 위임에 걸릴 수 있다 — 살아 있는 다른 위임의 일이 다르거나 비었으면 비운다.
+pub const NEWS_WORK_SQL: &str = "select k.parent_id::text \
+       from team_delegation d \
+       join team_delegation_item i on i.delegation_id = d.id and i.delegate_account_id = $3::uuid \
+       join auth_work k on k.delegation_id = d.id and k.assignee_account_id = i.delegate_account_id \
+       join message m on m.id = $4::uuid and m.author_id = i.delegate_account_id and m.deleted_at is null \
+        and coalesce(m.thread_root_id, m.id) = d.thread_root_id \
+      where d.id = $2::uuid and d.lead_account_id = $1::uuid \
+        and not exists (select 1 from team_delegation o \
+              join team_delegation_item oi on oi.delegation_id = o.id and oi.delegate_account_id = i.delegate_account_id \
+              left join auth_work ok on ok.delegation_id = o.id and ok.assignee_account_id = oi.delegate_account_id \
+             where o.lead_account_id = d.lead_account_id and o.thread_root_id = d.thread_root_id and o.id <> d.id \
+               and (oi.outcome is null or oi.outcome = 'reported') and ok.parent_id is distinct from k.parent_id)";
+
+/// 서버가 위임 글 `$2` 로 위임자 `$1` 을 재촉할 때(움직임 없음 등) 돌아갈 일 — 그 글이 세운 담당 줄이 모두 같은 일을 가리킬 때만.
+pub const NOTICE_WORK_SQL: &str = "select case when count(*) = count(k.parent_id) and count(distinct k.parent_id) = 1 \
+            then min(k.parent_id::text) end \
+       from team_delegation d \
+       join team_delegation_item i on i.delegation_id = d.id \
+       left join auth_work k on k.delegation_id = d.id and k.assignee_account_id = i.delegate_account_id \
+      where d.lead_account_id = $1::uuid and d.message_id = $2::uuid";
 
 /// 저장점 안에서 일 하나를 읽는다. 꺼져 있거나 실패하면 `None`(실패는 로그 한 줄).
 async fn read(
@@ -449,5 +510,71 @@ pub async fn card_answer(
     Stamp {
         origin: WakeOrigin::AskAnswered,
         work,
+    }
+}
+
+/// 위임 `delegation` 으로 담당 `delegate` 를 깨울 때 — 위임을 건 턴의 일 `turn` 아래에 하위 일을 세우고 그것을 적는다([`OPEN_CHILD_SQL`]).
+/// `turn` 은 [`Stamp::of_turn`] 이 검증된 임대에서 읽은 값만 준다. 담당 항목을 넣은 뒤, 위임 글과 같은 트랜잭션에서 부른다.
+pub async fn delegated(
+    conn: &mut PgConnection,
+    delegation: &str,
+    delegate: &str,
+    turn: Option<&str>,
+) -> Stamp {
+    let work = match turn {
+        Some(t) => read(conn, "child", OPEN_CHILD_SQL, &[delegation, delegate, t]).await,
+        None => None,
+    };
+    Stamp {
+        origin: WakeOrigin::Delegation,
+        work,
+    }
+}
+
+/// 넘긴 일의 결말로 위임자 `lead` 를 깨울 때([`DONE_WORK_SQL`]). `delegations` 는 이 깨움이 알리는 위임 전부.
+pub async fn delegation_done(conn: &mut PgConnection, lead: &str, delegations: &[String]) -> Stamp {
+    Stamp {
+        origin: WakeOrigin::DelegationDone,
+        work: read(
+            conn,
+            "delegation done",
+            DONE_WORK_SQL,
+            &[lead, &delegations.join(",")],
+        )
+        .await,
+    }
+}
+
+/// 담당의 소식 글로 위임자를 깨울 때([`NEWS_WORK_SQL`]).
+pub async fn delegation_news(
+    conn: &mut PgConnection,
+    lead: &str,
+    delegation: &str,
+    delegate: &str,
+    message_id: &str,
+) -> Stamp {
+    Stamp {
+        origin: WakeOrigin::DelegationUpdate,
+        work: read(
+            conn,
+            "delegation news",
+            NEWS_WORK_SQL,
+            &[lead, delegation, delegate, message_id],
+        )
+        .await,
+    }
+}
+
+/// 서버가 위임 글로 위임자를 재촉할 때([`NOTICE_WORK_SQL`]).
+pub async fn delegation_notice(conn: &mut PgConnection, lead: &str, message_id: &str) -> Stamp {
+    Stamp {
+        origin: WakeOrigin::DelegationUpdate,
+        work: read(
+            conn,
+            "delegation notice",
+            NOTICE_WORK_SQL,
+            &[lead, message_id],
+        )
+        .await,
     }
 }
