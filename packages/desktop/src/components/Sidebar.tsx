@@ -19,7 +19,7 @@ import { SidebarFind } from './SidebarFind';
 import { AgentPanelList } from './AgentPanelList';
 import { DmList } from './DmList';
 import { SavedMessages } from './SavedMessages';
-import { useMyTurn } from '../lib/myTurn';
+import { openOf, useMyTurn } from '../lib/myTurn';
 // 띄울 권한 판정은 `lib/` 하나가 낸다 — 설정 › 에이전트가 같은 판정을 쓴다.
 // 설정 문의 판정도 한 벌이다(`lib/agentConfigGate.ts`) — 프로필·본문 멘션이 같은 함수를
 // 쓴다. 세 곳이 같은 문을 여는데 술어가 세 벌이면 한쪽만 고친 날 문이 어긋난다.
@@ -1790,7 +1790,9 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
 function MyTurnRow({ active, rowClass }: { active: boolean; rowClass: (active: boolean) => string }) {
   const t = useT();
   const snapshot = useMyTurn(true);
-  const count = snapshot.kind === 'known' ? snapshot.open.items.length : 0;
+  // 한 번 못 받았다고 수를 지우지 않는다 — 기다리는 것이 없다는 뜻으로 읽힌다.
+  const open = openOf(snapshot);
+  const count = open?.items.length ?? 0;
   // 옛 서버(길 없음)면 줄을 그리지 않는다 — 눌러도 「불러오지 못했다」만 서는 줄은 죽은 문이다.
   if (snapshot.kind === 'absent') return null;
   return (
@@ -1805,10 +1807,10 @@ function MyTurnRow({ active, rowClass }: { active: boolean; rowClass: (active: b
       {count > 0 && (
         <span
           data-testid="sidebar-my-turn-count"
-          aria-label={t('myTurn.badgeAria', { count })}
+          aria-label={t(open?.truncated ? 'myTurn.badgeAriaMore' : 'myTurn.badgeAria', { count })}
           className="ml-auto shrink-0 rounded-full bg-accent px-1.5 text-meta font-semibold text-fg-on-strong"
         >
-          {count}
+          {count}{open?.truncated ? '+' : ''}
         </span>
       )}
     </button>
