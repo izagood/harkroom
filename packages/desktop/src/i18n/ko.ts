@@ -2125,7 +2125,7 @@ export const ko = {
   'execCred.using.unknownBody': "일부 연결을 지금 쓸 수 있는지 확인할 수 없다. 다음 단계로 넘어가 있을 수도 있다.",
   'execCred.state.loggedOut': "로그인 끊김",
   'execCred.state.notInstalled': "깔린 기기 없음",
-  'execCred.why.harnessNotInstalled': "이 줄의 하네스가 깔린 기기가 없다",
+  'execCred.why.harnessNotInstalled': "이 연결의 하네스가 깔려 있지 않다",
   'execKey.runHarness': "돌 하네스",
   'execKey.runHarnessHint': "이 키 줄은 고른 하네스로 돈다.",
   'execKey.runHarnessNew': "에이전트에 없던 하네스면 하네스가 더해지고 비밀 부여가 다시 확인을 기다린다.",

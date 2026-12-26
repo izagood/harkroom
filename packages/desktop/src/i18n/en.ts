@@ -3058,7 +3058,7 @@ export const en = {
   'execCred.using.unknownBody': "Can’t tell whether some connections can be used right now. A later tier may be in use.",
   'execCred.state.loggedOut': "Logged out",
   'execCred.state.notInstalled': "Not installed on any device",
-  'execCred.why.harnessNotInstalled': "No device has this line's harness installed",
+  'execCred.why.harnessNotInstalled': "This connection's harness is not installed",
   'execKey.runHarness': "Harness to run",
   'execKey.runHarnessHint': "This key line runs with the harness you pick.",
   'execKey.runHarnessNew': "If the agent did not have that harness yet, it is added and secret grants wait to be confirmed again.",
