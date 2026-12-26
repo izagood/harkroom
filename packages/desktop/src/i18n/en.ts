@@ -4177,7 +4177,7 @@ export const en = {
   'cardUi.grant.reapprove': 'Approve again',
   'cardUi.grant.grant_7d': 'Grant for 7 days',
   'cardUi.grant.approve_once': 'Merge just this once',
-  'cardUi.grant.approve_turn': 'This turn only',
+  'cardUi.grant.approve_turn': 'Allow this run only',
   'cardUi.choiceHint': 'Picking one sends it right away',
   'cardUi.status.answered': '✓ {label} {time}',
   'cardUi.grantErr.mandateUnavailable': "A mandate can't be started on this thread — its mandate has ended, or the owner didn't start it. Decide with [Merge just this once].",

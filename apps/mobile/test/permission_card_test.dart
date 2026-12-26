@@ -211,6 +211,32 @@ void main() {
     final until = DateTime.now().add(const Duration(days: 6));
     await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until.toUtc().toIso8601String()}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'}))));
     expect(find.textContaining('까지 허락함'), findsOneWidget);
+    expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('명령 카드: 7일이 아닌 답으로 끝나면 7일 줄이 없고, 못 읽은 명령의 경고는 남는다', (tester) async {
+    for (final (chose, status) in const [('approve_once', 'approved_once'), ('approve_turn', 'granted'), ('deny', 'denied')]) {
+      final ask = {'answeredWith': chose, 'answeredBy': 'me-1'};
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'owner-9', pr: {'status': status}, ask: ask))));
+      expect(find.byKey(const Key('perm-line')), findsOneWidget);
+      expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsNothing, reason: chose);
+      expect(find.textContaining('시킨 일에만 통한다', findRichText: true), findsNothing, reason: chose);
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'owner-9', week: false, noWeek: 'unread', runs: false, pr: {'status': status}, ask: ask))));
+      expect(find.textContaining('명령을 다 읽지 못했다', findRichText: true), findsOneWidget, reason: chose);
+      expect(find.textContaining('7일 허락 없음', findRichText: true), findsNothing, reason: chose);
+    }
+  });
+
+  testWidgets('명령 카드: 무엇을 칸은 사람 말로, 답한 사람을 몰라도 지난 7일 허락은 끝났다고 말한다', (tester) async {
+    Future<void> head(String until, String text, String cap, String lang) async {
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'gone-1'})), lang: lang));
+      expect(tester.widget<Text>(find.byKey(const Key('ask-head-m1'))).data, text);
+      expect(find.descendant(of: find.byKey(const Key('perm-cap')), matching: find.text(cap)), findsOneWidget);
+    }
+
+    await head('2020-11-09T12:00:00.000Z', '7일 허락 끝남', '명령 실행', 'ko');
+    await head('2020-11-09T12:00:00.000Z', '7-day allowance ended', 'Run a command', 'en');
+    await head('2999-11-09T12:00:00.000Z', '7일 허락함', '명령 실행', 'ko');
   });
 
   testWidgets('명령 카드의 거울: 시킨 사람은 정할 수 있는 사람에게만', (tester) async {

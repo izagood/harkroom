@@ -68,7 +68,7 @@ export function AskerRow({ src, ownerId }: { src: CardSource; ownerId: string | 
   );
 }
 
-/** 줄 상자 맨 아래의 줄들. `deciding` 이 거짓이면(정할 수 없는 사람) 7일 이야기는 빼고 못 읽은 명령의 경고만 남긴다. */
+/** 줄 상자 맨 아래의 줄들. `deciding` 이 거짓이면(정할 수 없는 사람 · 7일 아닌 답으로 끝난 카드) 7일 이야기는 빼고 못 읽은 명령의 경고만 남긴다. */
 export function WeekNotes({ src, deciding, joined = false }: { src: CardSource; deciding: boolean; /** 위에 경고 목록이 있으면 한 목록으로 잇는다. */ joined?: boolean }) {
   const t = useT();
   const a = readApproval(src);

@@ -321,7 +321,7 @@ describe('Q4', () => {
     render(<CardUi ui={grantTree} origin="server_grant" message={m} deps={d} fallback={null} />);
     const btns = screen.getAllByTestId('card-grant');
     expect(btns.map((b) => b.dataset.grant)).toEqual(['approve', 'approve_turn', 'decline']);
-    expect(btns[1]!.textContent).toBe('This turn only');
+    expect(btns[1]!.textContent).toBe('Allow this run only');
     // one horizontal row
     expect(screen.getAllByTestId('card-grant-row')).toHaveLength(1);
     await act(async () => { fireEvent.click(btns[1]!); });
