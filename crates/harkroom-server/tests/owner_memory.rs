@@ -4,7 +4,9 @@
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use harkroom_server::auth::{Account, Auth};
+use harkroom_server::core::ask_sync::sync_ask_mirrors;
 use harkroom_server::core::mcp::bg_claim::claim_with;
+use harkroom_server::core::mcp::message_ask::SUPERSEDE_ASK_SQL;
 use harkroom_server::core::mcp::route::{McpState, handle};
 use harkroom_server::core::mcp::{TOOLS, inbox_poll};
 use harkroom_server::core::owner_memory::{CODE, ROUND_CODE, WITHHELD_FIELD, refuse_round_read};
@@ -484,6 +486,56 @@ async fn memory_tools_and_poll_follow_who_asked() {
                     "{by} {reason} {direct} {leased}: {r}"
                 );
             }
+        }
+    }
+    // 글로 답해 닫힌 카드를 새 카드로 대체해도 답한 이는 남는다 — 그 카드의 스레드도, 그때 따라 닫힌 거울 카드의 스레드도 같다.
+    for (by, reason, closed) in [
+        (bob.as_str(), "replied", true),
+        ("", "replied", true),
+        (alice.as_str(), "replied", false),
+        (bob.as_str(), "held", false),
+    ] {
+        let root = env.post(&alice, "x", "").await;
+        let far = env.post(&alice, "x", "").await;
+        let (c, new) = (
+            env.post(&env.agent, "card", &root).await,
+            env.post(&env.agent, "new", &root).await,
+        );
+        let mirror = env.post(&env.agent, "mirror", &far).await;
+        exec(
+            &env.pool,
+            "update message set meta = jsonb_build_object('kind', 'ask', 'ask', jsonb_strip_nulls( \
+               jsonb_build_object('closedAt', '2026-01-01T00:00:00Z', 'closedReason', $2, 'closedBy', nullif($3, '')))) where id = $1::uuid",
+            &[&c, reason, by],
+        )
+        .await;
+        exec(
+            &env.pool,
+            "update message set meta = jsonb_build_object('kind', 'ask', 'ask', jsonb_build_object('mirrorOf', $2)) where id = $1::uuid",
+            &[&mirror, &c],
+        )
+        .await;
+        exec(&env.pool, SUPERSEDE_ASK_SQL, &[&c, &new, &env.agent]).await;
+        let mut conn = env.pool.acquire().await.unwrap();
+        sync_ask_mirrors(&mut conn, "test", &c).await.unwrap();
+        drop(conn);
+        for (card, root) in [(&c, &root), (&mirror, &far)] {
+            let ask: Value =
+                sqlx::query_scalar("select meta->'ask' from message where id = $1::uuid")
+                    .bind(card)
+                    .fetch_one(&env.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(ask["closedReason"], "superseded", "{ask}");
+            assert_eq!(ask["closedBy"], env.agent.as_str(), "{ask}");
+            assert_eq!(
+                ask.get("repliedBy").and_then(Value::as_str),
+                (reason == "replied").then_some(by),
+                "{ask}"
+            );
+            let m = env.post(&peers[0], "x", root).await;
+            env.wake(&m, "mention").await;
+            assert_eq!(env.withheld(&m).await.is_some(), closed, "{by} {reason}");
         }
     }
     // 임대 없는 턴 — 원인 글에서 시킨 사람을 읽는다. 소유자가 시킨 일은 남이 부른 스레드에서도 열린다.

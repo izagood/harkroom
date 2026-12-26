@@ -292,7 +292,13 @@ async fn shadow_value_is_written_beside_the_current_one() {
         (None, Some(alice.clone()), Some("followup".into()))
     );
 
-    // ⑥ 목적 다시 알림 줄: 그 줄이 가리키는 작업의 목적 글에서 읽는다.
+    // ⑥ 목적 다시 알림 줄: 그 줄이 가리키는 작업의 목적 글에서 읽는다. 앞의 턴들은 작업보다 앞선 것으로 둔다.
+    exec(
+        &pool,
+        "update work set created_at = now() where id = $1::uuid",
+        &[&work],
+    )
+    .await;
     let nudge = env
         .agent_line(
             "wake",
@@ -489,6 +495,13 @@ async fn an_answered_card_keeps_who_asked_for_the_work() {
             "\"closedAt\":\"2026-01-01T00:00:00Z\",\"closedBy\":\"{who}\",\"closedReason\":\"{why}\""
         )
     };
+    // 글로 답한 뒤 새 카드로 대체된 카드 — 닫은 이는 에이전트이고 답한 이는 `repliedBy` 다.
+    let superseded = |who: &str| {
+        format!(
+            "{},\"repliedBy\":\"{who}\"",
+            closed(&env.agent, "superseded")
+        )
+    };
     let (root, bobs) = (env.root.as_str(), by_bob.as_str());
     for (cause, ask, want) in [
         (root, by(&alice, ""), Some(&alice)),
@@ -498,6 +511,9 @@ async fn an_answered_card_keeps_who_asked_for_the_work() {
         (root, by(&bob, bulk), None),
         (root, closed(&bob, "replied"), None),
         (root, closed(&alice, "replied"), Some(&alice)),
+        (root, superseded(&bob), None),
+        (root, superseded(""), None),
+        (root, superseded(&alice), Some(&alice)),
         (root, closed(&bob, "declined"), Some(&alice)),
         (root, "\"answeredWith\":\"a\"".to_owned(), None),
         (bobs, by(&alice, ""), Some(&bob)),
@@ -521,32 +537,39 @@ async fn an_answered_card_keeps_who_asked_for_the_work() {
         assert_eq!(post_shadow(&pool, &after).await, want.cloned(), "{ask}");
     }
 
-    // 다른 에이전트가 세운 카드로 깬 턴도 답한 이를 본다 — 옆 칸이 빈다.
+    // 다른 에이전트가 세운 카드로 깬 턴도 답한 이를 본다 — 임대의 값과 옆 칸이 같이 빈다. 답이 없는 카드와 카드가 아닌 글은 그대로다.
     let helper = one(
         &pool,
         "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
         &["pc_ask_helper"],
     )
     .await;
-    for (who, want) in [(&alice, some(&alice)), (&bob, None)] {
-        let card = env
-            .agent_line(
-                "user",
-                format!("{{\"ask\":{{{}}}}}", by(who, "")),
-                "mention",
-            )
-            .await;
+    for (meta, want) in [
+        (format!("{{\"ask\":{{{}}}}}", by(&alice, "")), some(&alice)),
+        (format!("{{\"ask\":{{{}}}}}", by(&bob, "")), None),
+        (format!("{{\"ask\":{{{}}}}}", closed(&bob, "replied")), None),
+        (format!("{{\"ask\":{{{}}}}}", superseded(&bob)), None),
+        ("{\"ask\":{}}".to_owned(), some(&alice)),
+        ("{}".to_owned(), some(&alice)),
+    ] {
+        let card = env.agent_line("user", meta.clone(), "mention").await;
         env.stamp(&card, &env.root).await;
         exec(
             &pool,
-            "update message set author_id = $2::uuid where id = $1::uuid",
-            &[&card, &helper],
+            "update message set author_id = $2::uuid, principal_account_id = $3::uuid where id = $1::uuid",
+            &[&card, &helper, &alice],
         )
         .await;
+        // 일 배정의 값과 임대의 값이 같다.
+        let read = harkroom_server::core::assign_principal::principal_of(&pool, &env.agent, &card)
+            .await
+            .unwrap();
+        assert_eq!(read, want, "{meta}");
         let l = env.lease_for(&card).await;
         assert_eq!(
-            (lease(&pool, &l).await.1, lease(&pool, &l).await.2),
-            (want, some("call"))
+            lease(&pool, &l).await,
+            (want.clone(), want, some("call")),
+            "{meta}"
         );
     }
 
@@ -954,6 +977,37 @@ async fn a_line_or_work_shared_by_two_askers_names_neither() {
     exec(&pool, ROUTED, &[&work, &unknown]).await;
     let n = t.agent_line("wake", nudge(&work), "wake").await;
     carried(&t, &n, None, "loop").await;
+
+    // 작업이 선 뒤 같은 스레드에서 돈 내 턴 — 작업에 붙은 기록이 없어도 시킨 사람이 다르거나 모르면 비운다. 같은 사람의 턴, 작업보다 앞선
+    // 턴, 다른 스레드의 턴은 세지 않는다.
+    for (who, early, want) in [
+        (Some(&alice), false, Some(&alice)),
+        (Some(&bob), false, None),
+        (Some(&bob), true, Some(&alice)),
+        (None, false, None),
+    ] {
+        let t = thread(&env, &alice).await;
+        let work = work_in(&t).await;
+        let far = thread(&env, &bob).await;
+        far.lease_for(&human_line(&far, &bob).await).await;
+        let l = match who {
+            Some(w) => t.lease_for(&human_line(&t, w).await).await,
+            None => {
+                let line = t.agent_line("wake", "{\"kind\":\"wake\",\"wake\":{}}".into(), "wake");
+                t.lease_for(&line.await).await
+            }
+        };
+        if early {
+            exec(
+                &pool,
+                "update secret_turn_lease set created_at = now() - interval '1 day' where id = $1::uuid",
+                &[&l],
+            )
+            .await;
+        }
+        let n = t.agent_line("wake", nudge(&work), "wake").await;
+        carried(&t, &n, want.map(String::as_str), "loop").await;
+    }
 
     // 일 배정의 시킨 사람도 임대와 같은 계산이다 — 켜진 갈래(예약·목적 다시 알림)는 새 값, 꺼진 갈래(카드 답)는 지금 값.
     let t = thread(&env, &alice).await;

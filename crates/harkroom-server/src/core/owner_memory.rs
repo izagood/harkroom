@@ -104,6 +104,7 @@ fn others_side_sql(called: bool) -> String {
                  and ((op.principal_account_id is not null and op.principal_account_id is distinct from o.id) \
                    or (op.shadow_principal_branch is not null and op.shadow_principal_id is distinct from o.id) \
                    or op.meta->'ask'->>'answeredBy' <> coalesce(o.id::text, '') \
+                   or op.meta->'ask'->>'repliedBy' <> coalesce(o.id::text, '-') \
                    or (op.meta->'ask'->>'closedReason' = 'replied' and op.meta->'ask'->>'closedBy' is distinct from o.id::text)))",
             others_expr(args.0, args.1, args.2)
         );
