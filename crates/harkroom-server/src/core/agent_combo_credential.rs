@@ -733,7 +733,7 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
         Ok(Answer::Chosen(c)) if ro::device_key_refused(&gate, &c) => {
             denied_code(ro::DEVICE_KEY_CODE)
         }
-        Ok(Answer::Chosen(c)) => no_store(json_ok(ro::mark(&gate, xc::kind_body(&c)))),
+        Ok(Answer::Chosen(c)) => no_store(json_ok(ro::mark(&gate, None, xc::kind_body(&c)))),
         Ok(Answer::Refused(d)) => denied_code(d.code()),
         Ok(Answer::KeyCap) => denied_code(super::key_budget::KEY_CAP_CODE),
         Ok(Answer::CredentialKey {
@@ -742,12 +742,24 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             model,
             env,
             reveal,
-        }) => no_store(json_ok(ro::mark(
-            &gate,
-            xc::key_body(&credential_id, &base_url, model.as_deref(), &env, &reveal)
-                .as_str()
-                .to_owned(),
-        ))),
+        }) => {
+            // 남은 양을 못 읽으면 값을 내주지 않는다(소유자가 시킨 턴은 읽지 않는다).
+            let left = if others {
+                match super::key_budget::left(&credential_id).await {
+                    Ok(n) => n,
+                    Err(e) => return internal(e),
+                }
+            } else {
+                None
+            };
+            no_store(json_ok(ro::mark(
+                &gate,
+                left,
+                xc::key_body(&credential_id, &base_url, model.as_deref(), &env, &reveal)
+                    .as_str()
+                    .to_owned(),
+            )))
+        }
     }
 }
 

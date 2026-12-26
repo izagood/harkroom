@@ -523,3 +523,49 @@ async fn a_lease_with_its_line_already_written_needs_a_row_too() {
     assert_eq!(s, 500);
     assert!(b.get("kind").is_none(), "{b}");
 }
+
+/// 하루 상한이 걸린 키의 답과 보고의 답에는 오늘 남은 양이 실린다. 소유자 턴의 답은 그대로다.
+#[tokio::test]
+async fn answers_carry_what_is_left_of_the_key_today() {
+    use harkroom_server::core::key_budget;
+    // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
+    unsafe { std::env::set_var(key_budget::CAP_ENV, "1000") };
+    let Some(e) = setup().await else { return };
+    let l = e.lease("t-1", &e.other).await;
+    let (_, b) = e.credential(&l, "t-1").await;
+    assert!(b["relay"].get("left").is_none(), "상한을 안 걸었다: {b}");
+    key_budget::enable(e.pool.clone(), key_budget::Mode::On);
+    key_budget::enable_relay_sum();
+    let mine = e.lease("t-mine", &e.owner).await;
+    assert!(e.credential(&mine, "t-mine").await.1.get("relay").is_none());
+    e.runner_line(&mine, 300).await;
+    let (_, b) = e.credential(&l, "t-1").await;
+    assert_eq!(b["relay"]["left"], 700, "{b}");
+
+    let other = e.lease("t-2", &e.other).await;
+    let row = |lease: &str, input: i64| {
+        json!({
+            "leaseId": lease, "secretId": e.secret, "counterId": COUNTER, "requests": 1, "estimated": 0,
+            "input": input, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+        })
+    };
+    let report = async |rows: Value| {
+        let (s, b) = e
+            .call(&e.bot, relay_usage::PATH, json!({ "rows": rows }))
+            .await;
+        assert_eq!(s, 200, "{b}");
+        b
+    };
+    // 내준 적 없는 임대의 줄은 남은 양도 모른다.
+    let b = report(json!([row(&l, 100), row(&other, 5)])).await;
+    assert_eq!(b, json!({"received": [true, false], "left": [600, null]}));
+    assert_eq!(e.credential(&other, "t-2").await.1["relay"]["left"], 600);
+    // 한 몸의 줄은 다 적은 뒤의 값이고, 넘겨 써도 0 이다.
+    let b = report(json!([row(&l, 200), row(&other, 50)])).await;
+    assert_eq!(b["left"], json!([450, 450]));
+    let b = report(json!([row(&l, 5000)])).await;
+    assert_eq!(b["left"], json!([0]));
+    let l3 = e.lease("t-3", &e.other).await;
+    let (_, b) = e.credential(&l3, "t-3").await;
+    assert_eq!(b["error"]["code"], "key_cap", "{b}");
+}

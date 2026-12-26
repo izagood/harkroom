@@ -14,7 +14,7 @@
 //!   연결 몫([`PERSON_CONN_MAX`])을 더 지난다. 중계를 못 띄우면 `relay_unavailable` 로 닫는다.
 use crate::relay_rules;
 pub use crate::relay_usage::{Counted, Usage};
-use crate::relay_usage::{Ledger, Row, UsageScan, guess_input};
+use crate::relay_usage::{Ledger, Row, To, UsageScan, guess_input};
 use base64::Engine;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -37,6 +37,8 @@ pub const ALLOWED: [&str; 6] = [
     "/responses",
     "/chat/completions",
 ];
+/// 그 키의 오늘 남은 양을 다 써서 거절하는 코드 — 러너가 하네스의 오류 글에서 이 글자를 찾는다(`turn_policy::RELAY_KEY_CAP`).
+pub const KEY_CAP_CODE: &str = "relay_key_cap";
 const HEAD_MAX: usize = 64 * 1024;
 const BODY_MAX: usize = 32 * 1024 * 1024;
 /// 열쇠를 확인한 연결의 자리. 넘으면 503.
@@ -450,9 +452,19 @@ impl ModelRelay {
         self.ledger.counted()
     }
 
-    /// 서버가 그 누적값을 받았다 — 더 늘 수 없는 줄이면 지운다.
-    pub fn usage_received(&self, got: &Counted) {
-        self.ledger.settled(got);
+    /// 그 서버에 보낼 누적값 — 에이전트마다.
+    pub fn usage_pending(&self, server: &str) -> BTreeMap<String, Vec<Counted>> {
+        self.ledger.pending(server)
+    }
+
+    /// 서버의 답 — 받았으면 `left` 는 그 값까지 셈한 그 키의 오늘 남은 양이다. 더 늘 수 없는 줄이면 지운다.
+    pub fn usage_received(&self, got: &Counted, received: bool, left: Option<u64>) {
+        self.ledger.settled(got, received, left);
+    }
+
+    /// 서버가 청한 임대에 키를 내줬다 — 사용량을 알릴 곳과 오늘 남은 양.
+    pub fn granted(&self, lease_id: &str, g: &Grant, to: To) {
+        self.ledger.granted(lease_id, &g.secret_id, to, g.left);
     }
 
     fn find(&self, key: &str) -> Option<Arc<Entry>> {
@@ -568,6 +580,13 @@ impl ModelRelay {
             refuse(conn, 401, "relay_key_invalid");
             return;
         }
+        // 토큰만 세어 주는 길은 모델을 부르지 않는다.
+        let counts = !rest.ends_with("/count_tokens");
+        // 그 키의 오늘 남은 양을 다 썼다. 이미 나간 요청은 끊지 않는다. 하네스가 되풀이하지 않게 429 가 아니라 403 이다.
+        if counts && entry.usage.spent() {
+            refuse(conn, 403, KEY_CAP_CODE);
+            return;
+        }
         let mut url = format!("{}{}", entry.upstream, rest);
         if let Some(q) = query
             .filter(|q| q.bytes().all(|b| b.is_ascii_graphic()))
@@ -598,8 +617,6 @@ impl ModelRelay {
             requests: 1,
             ..Usage::default()
         });
-        // 토큰만 세어 주는 길은 모델을 부르지 않는다.
-        let counts = !rest.ends_with("/count_tokens");
         let sent = if counts { guess_input(&body) } else { 0 };
         let agent = if entry.upstream.starts_with("https://") {
             &self.agent
@@ -877,6 +894,27 @@ pub enum RelayMode {
     Asked(Arc<OnAsk>),
 }
 
+/// 서버의 자격 답에서 사용량에 드는 것 — 어느 비밀인가와 그 키의 오늘 남은 가중 토큰(상한이 없으면 `None`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    pub secret_id: String,
+    pub left: Option<u64>,
+}
+
+impl Grant {
+    /// 답 본문에서 읽는다. 비밀이 없는 답은 `None`.
+    pub fn read(text: &str) -> Option<Self> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        Some(Self {
+            secret_id: v.pointer("/secret/id")?.as_str()?.to_string(),
+            left: v
+                .get(ASK_FIELD)
+                .and_then(|a| a.get("left"))
+                .and_then(Value::as_u64),
+        })
+    }
+}
+
 type Start = Box<dyn Fn() -> std::io::Result<Arc<ModelRelay>> + Send + Sync>;
 
 /// 서버가 청할 때 띄우는 중계와, 청한 임대의 장부.
@@ -918,6 +956,14 @@ impl RelayMode {
         match self {
             Self::On(r) => Some(r),
             _ => None,
+        }
+    }
+
+    /// 떠 있는 중계 — [`RelayMode::Asked`] 면 이미 띄운 것만(여기서 띄우지 않는다).
+    pub fn running(&self) -> Option<Arc<ModelRelay>> {
+        match self {
+            Self::Asked(a) => lock(&a.relay).clone(),
+            m => m.relay().cloned(),
         }
     }
 

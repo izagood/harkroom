@@ -5,6 +5,7 @@
 //! - 장부의 줄은 열쇠보다 오래 산다. 받는 쪽이 [`Ledger::settled`] 로 받았다고 할 때까지 남는다(이 프로세스의 메모리에만).
 use crate::model_relay::lock;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -47,6 +48,18 @@ impl Usage {
 
     pub fn plus(self, o: Self) -> Self {
         self.zip(o, u64::saturating_add)
+    }
+
+    /// 가중 토큰의 100배 — 서버의 하루 상한과 같은 비율(입력 1 · 출력 5 · 캐시 쓰기 1.25 · 캐시 읽기 0.1).
+    fn weighted(self) -> u64 {
+        [
+            (self.input_tokens, 100),
+            (self.output_tokens, 500),
+            (self.cache_write_tokens, 125),
+            (self.cache_read_tokens, 10),
+        ]
+        .iter()
+        .fold(0, |a, (n, w)| a.saturating_add(n.saturating_mul(*w)))
     }
 
     /// 답의 `usage` 칸 하나를 읽는다. 객체가 아니면 `None`.
@@ -259,13 +272,55 @@ pub struct Row {
     secret_id: Option<String>,
     /// 임대가 끝났다.
     closed: AtomicBool,
+    /// 이 줄이 0 부터 세기 시작할 때 붙인 셈 번호.
+    counter_id: String,
     usage: Mutex<Usage>,
+    book: Mutex<Book>,
+}
+
+/// 서버와 맞춘 자리.
+#[derive(Default)]
+struct Book {
+    /// 이 줄을 알릴 곳 — 없으면 알리지 않는다.
+    to: Option<To>,
+    /// 서버가 마지막으로 받은 누적값.
+    got: Usage,
+    /// `got` 까지 셈한 뒤 그 키의 오늘 남은 가중 토큰. 상한이 없으면 `None`.
+    left: Option<u64>,
+    /// 서버가 받지 않는 줄이다 — 다시 보내도 같다.
+    refused: bool,
+}
+
+/// 사용량을 알릴 서버(주소)와 에이전트.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct To {
+    pub server: String,
+    pub agent_id: String,
 }
 
 impl Row {
     pub fn add(&self, u: Usage) {
         let mut mine = lock(&self.usage);
         *mine = mine.plus(u);
+    }
+
+    /// 그 키의 오늘 남은 양을 이 줄이 다 썼는가. 도는 요청과 다른 임대가 그 사이 쓴 양은 다음 알림에서 안다.
+    pub fn spent(&self) -> bool {
+        let now = *lock(&self.usage);
+        let b = lock(&self.book);
+        b.left
+            .is_some_and(|l| now.weighted().saturating_sub(b.got.weighted()) / 100 >= l)
+    }
+
+    /// 보낼 것이 있는가 — 받은 값과 달라졌거나, 다 써서 멈춘 채 살아 있다(자정이 지났거나 상한이 바뀌었을 수 있다).
+    fn pending(&self) -> bool {
+        let changed = *lock(&self.usage) != lock(&self.book).got;
+        changed || (!self.closed.load(Ordering::SeqCst) && self.spent())
+    }
+
+    fn reportable(&self) -> bool {
+        let b = lock(&self.book);
+        b.to.is_some() && !b.refused && self.secret_id.is_some() && !self.counter_id.is_empty()
     }
 }
 
@@ -274,7 +329,22 @@ impl Row {
 pub struct Counted {
     pub lease_id: String,
     pub secret_id: Option<String>,
+    pub counter_id: String,
     pub usage: Usage,
+    /// 임대가 끝난 줄인가.
+    pub closed: bool,
+}
+
+impl Counted {
+    fn of(r: &Arc<Row>) -> Self {
+        Self {
+            lease_id: r.lease_id.clone(),
+            secret_id: r.secret_id.clone(),
+            counter_id: r.counter_id.clone(),
+            closed: r.closed.load(Ordering::SeqCst),
+            usage: *lock(&r.usage),
+        }
+    }
 }
 
 /// (임대, 비밀)마다의 누적 사용량. 오래된 줄이 앞이다.
@@ -301,6 +371,8 @@ impl Ledger {
             lease_id: lease_id.to_string(),
             secret_id: secret_id.map(str::to_string),
             closed: AtomicBool::new(false),
+            counter_id: crate::runners::new_incarnation_id().unwrap_or_default(),
+            book: Mutex::new(Book::default()),
             usage: Mutex::new(Usage::default()),
         });
         rows.push(Arc::clone(&row));
@@ -328,23 +400,58 @@ impl Ledger {
 
     /// 지금 장부에 있는 누적값 전부.
     pub fn counted(&self) -> Vec<Counted> {
-        lock(&self.0)
-            .iter()
-            .map(|r| Counted {
-                lease_id: r.lease_id.clone(),
-                secret_id: r.secret_id.clone(),
-                usage: *lock(&r.usage),
-            })
-            .collect()
+        lock(&self.0).iter().map(Counted::of).collect()
     }
 
-    /// 받는 쪽이 이 값을 받았다 — 임대가 끝났고 그 뒤로 바뀌지 않았으며 도는 요청도 없으면 줄을 지운다.
-    pub fn settled(&self, got: &Counted) {
+    /// 서버가 그 (임대, 비밀)의 키를 내줬다 — 알릴 곳과 오늘 남은 양을 적는다. 줄이 없으면(임대가 그새 끝남) 아무 일도 없다.
+    pub fn granted(&self, lease_id: &str, secret_id: &str, to: To, left: Option<u64>) {
+        for r in lock(&self.0).iter() {
+            if r.lease_id == lease_id && r.secret_id.as_deref() == Some(secret_id) {
+                let mut b = lock(&r.book);
+                b.to = Some(to.clone());
+                b.left = left;
+            }
+        }
+    }
+
+    /// 그 서버에 보낼 누적값 — 에이전트마다. 더 늘지도 보내지도 않을 줄은 여기서 지운다.
+    pub fn pending(&self, server: &str) -> BTreeMap<String, Vec<Counted>> {
+        let mut rows = lock(&self.0);
+        rows.retain(|r| !idle(r) || (r.reportable() && r.pending()));
+        let mut out: BTreeMap<String, Vec<Counted>> = BTreeMap::new();
+        for r in rows.iter().filter(|r| r.reportable() && r.pending()) {
+            let agent = lock(&r.book)
+                .to
+                .as_ref()
+                .filter(|t| t.server == server)
+                .map(|t| t.agent_id.clone());
+            if let Some(a) = agent {
+                out.entry(a).or_default().push(Counted::of(r));
+            }
+        }
+        out
+    }
+
+    /// 받는 쪽의 답 — 받았으면(`received`) 그 값까지 셈한 남은 양 `left` 를 적고, 안 받았으면 그 줄은 다시 보내지 않는다(남은 양은
+    /// 앞서 받은 값에서 계속 준다). 임대가 끝났고 그 뒤로 바뀌지 않았으며 도는 요청도 없으면 줄을 지운다.
+    pub fn settled(&self, got: &Counted, received: bool, left: Option<u64>) {
         lock(&self.0).retain(|r| {
-            r.lease_id != got.lease_id
+            if r.counter_id != got.counter_id
+                || r.lease_id != got.lease_id
                 || r.secret_id != got.secret_id
-                || !idle(r)
-                || *lock(&r.usage) != got.usage
+            {
+                return true;
+            }
+            {
+                let mut b = lock(&r.book);
+                if received {
+                    b.got = got.usage;
+                    b.left = left;
+                } else {
+                    b.refused = true;
+                }
+            }
+            !idle(r) || *lock(&r.usage) != got.usage
         });
     }
 }

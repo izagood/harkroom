@@ -472,7 +472,7 @@ pub struct HarnessTurnError {
     pub kind: HarnessErrorKind,
     /// 하네스의 오류 이름 그대로(codex `codex_error_info` — `usage_limit_exceeded`·`unauthorized`·`other` …). 로그용.
     pub info: String,
-    /// 하네스가 적은 오류 문장(원문). **판정에 쓰지 않는다** — 실패 글로 나갈 때는 가림(`quoted_line`)을 거친다.
+    /// 하네스가 적은 오류 문장(원문). 중계의 하루 상한 코드(`turn_policy::relay_key_cap`) 말고는 **판정에 쓰지 않는다** — 실패 글로 나갈 때는 가림(`quoted_line`)을 거친다.
     pub message: String,
 }
 

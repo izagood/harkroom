@@ -430,3 +430,31 @@ fn opencode_and_kilo_credential_errors_drive_their_own_axis() {
     assert_eq!(c.attempt_end(), AttemptEnd::OtherErr);
     assert!(c.account_failure().is_none());
 }
+
+/// 중계가 도는 중에 하루 상한으로 거절한 턴 — 하네스가 로그인 실패처럼 적어도 계정을 넘기지 않고 `key_cap` 으로 닫는다.
+#[test]
+fn a_relay_cap_ends_the_turn_as_key_cap_and_not_as_a_login_failure() {
+    let claude = err(Some(
+        r#"Failed to authenticate. API Error: 403 {"type":"error","error":{"type":"relay_key_cap","code":"relay_key_cap","message":"relay_key_cap"}}"#,
+    ));
+    let mut codex = err(None);
+    codex.marks.harness_turn_error = Some(crate::harness_records::HarnessTurnError {
+        harness: crate::adapter::AgentHarness::Codex,
+        kind: HarnessErrorKind::Other,
+        info: "other".into(),
+        message: "unexpected status 403 Forbidden: relay_key_cap".into(),
+    });
+    for e in [claude, codex] {
+        assert!(e.account_failure().is_none());
+        assert_eq!(e.attempt_end(), AttemptEnd::OtherErr);
+        match e.into_turn_end() {
+            TurnEnd::ProviderLane { code, recallable } => {
+                assert_eq!((code.as_str(), recallable), ("key_cap", false));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // 코드가 없는 403 은 전과 같다.
+    let e = err(Some("Failed to authenticate. API Error: 403 forbidden"));
+    assert!(e.account_failure().is_some());
+}

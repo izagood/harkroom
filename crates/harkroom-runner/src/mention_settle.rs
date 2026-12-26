@@ -447,7 +447,7 @@ pub fn settle(
                 // 다시 불러도 자정 전에는 같은 자리에서 막힌다 — 풀린 뒤에는 서버의 한도 대기 줄이 이어 준다.
                 (
                     false,
-                    "API 키 하루 상한에 닿아 턴을 띄우지 않았다",
+                    "API 키 하루 상한에 닿아 턴을 진행하지 못했다",
                     "상한은 한국 시각 자정에 풀린다 — 설정은 고칠 것이 없다",
                 )
             } else if code == crate::fail_text::SANDBOX_MISSING_CODE {

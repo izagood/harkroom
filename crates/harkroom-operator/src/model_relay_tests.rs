@@ -309,7 +309,7 @@ fn a_key_belongs_to_one_lease() {
     // 끝난 임대가 쓴 것은 받았다고 할 때까지 남는다.
     assert_eq!(relay.usage_of("lease-a").requests, 1);
     for c in relay.usage_counted() {
-        relay.usage_received(&c);
+        relay.usage_received(&c, true, None);
     }
     assert_eq!(relay.usage_of("lease-a").requests, 0);
     assert_eq!(relay.usage_of("lease-b").requests, 1);
