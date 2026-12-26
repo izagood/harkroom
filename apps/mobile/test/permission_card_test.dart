@@ -25,6 +25,9 @@ final calls = <String>[];
 /// `GET /agents/:id/decide-check` 가 돌려줄 값(채널 c1). null 이면 404 — 받기 전·옛 서버처럼 소유자만 꼴.
 Map<String, Object?>? decideCheck;
 
+/// `GET /messages/root1`(거울의 원본)이 돌려줄 meta. null 이면 404 — 원본을 볼 수 없는 사람.
+Map<String, Object?>? rootMeta;
+
 MockClient _client() => MockClient((req) async {
       final path = req.url.path;
       if (req.method != 'GET') calls.add('${req.method} $path ${req.body}');
@@ -42,6 +45,7 @@ MockClient _client() => MockClient((req) async {
       if (path == '/agents/ag1/decide-check' && decideCheck != null && req.url.queryParameters['channelId'] == 'c1') {
         return _json(decideCheck!);
       }
+      if (path == '/messages/root1' && rootMeta != null) return _json(_row(rootMeta!, 'root1'));
       if (path.startsWith('/inbox')) return _json({'entries': <Object?>[]});
       return _json({'error': {'code': 'not_found', 'message': path}}, 404);
     });
@@ -106,7 +110,7 @@ Map<String, Object?> permMeta({
       'permissionMirror': ?mirror,
     };
 
-MessageRow msg(Map<String, Object?> meta, {String id = 'm1'}) => MessageRow.fromJson({
+Map<String, Object?> _row(Map<String, Object?> meta, String id) => {
       'id': id,
       'seq': 1,
       'channelId': 'c1',
@@ -116,7 +120,9 @@ MessageRow msg(Map<String, Object?> meta, {String id = 'm1'}) => MessageRow.from
       'kind': 'user',
       'meta': meta,
       'createdAt': '2026-10-21T05:41:00Z',
-    });
+    };
+
+MessageRow msg(Map<String, Object?> meta, {String id = 'm1'}) => MessageRow.fromJson(_row(meta, id));
 
 Widget wrap(AppState app, Widget child, {Brightness b = Brightness.light, String lang = 'ko'}) => MaterialApp(
       theme: harkroomTheme(b),
@@ -133,6 +139,7 @@ void main() {
   late AppState app;
   setUp(() async {
     calls.clear();
+    rootMeta = null;
     app = await _open();
   });
   tearDown(() => app.dispose());
@@ -204,6 +211,52 @@ void main() {
     await tester.pumpWidget(wrap(app, card(m('someone'))));
     await tester.pump();
     expect(find.byKey(const Key('perm-asker')), findsNothing);
+  });
+
+  testWidgets('명령 카드의 거울: 7일로 끝나면 원본의 기한을 쓰고, 원본을 못 읽으면 끝났다고 말하지 않는다', (tester) async {
+    const opts = ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny'];
+    const week = {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'};
+    Map<String, Object?> mirror(bool neutral) => permMeta(
+          ask: week,
+          options: [for (final o in opts) {'id': o, 'label': o}],
+          mirror: neutral
+              ? {'rootId': 'root1', 'neutral': true}
+              : {
+                  'rootId': 'root1', 'neutral': false, 'kind': 'command', 'ownerAccountId': 'me-1', 'askerAccountId': 'owner-9',
+                  'approval': {'week': true, 'noWeek': null, 'runsFileCode': true, 'byPrincipal': true},
+                  'line': {'cap': 'command', 'scope': 'npm run build', 'limits': <String, Object?>{}},
+                },
+        );
+    Future<String?> head(Map<String, Object?> meta, String id, {String lang = 'ko'}) async {
+      await tester.pumpWidget(wrap(app, card(meta, id: id), lang: lang));
+      await tester.pumpAndSettle();
+      return tester.widget<Text>(find.byKey(Key('ask-head-$id'))).data;
+    }
+
+    // 원본을 못 읽음(404).
+    expect(await head(mirror(false), 'x1'), '7일 허락함 · alice');
+    expect(await head(mirror(false), 'x1', lang: 'en'), 'alice allowed this for 7 days');
+    // 원본을 읽음 — 진짜 거울과, 원본 내용을 펼친 중립 거울.
+    rootMeta = commandMeta(asker: 'owner-9', pr: {'status': 'granted', 'grantExpiresAt': '2999-11-09T12:00:00.000Z'}, ask: week);
+    await tester.pumpWidget(const SizedBox());
+    expect(await head(mirror(false), 'x2'), '11/09까지 허락함 · alice');
+    await tester.pumpWidget(const SizedBox());
+    expect(await head(mirror(true), 'x3'), '11/09까지 허락함 · alice');
+    // 기한이 정말 지났을 때만 「끝남」.
+    rootMeta = commandMeta(asker: 'owner-9', pr: {'status': 'granted', 'grantExpiresAt': '2020-11-09T12:00:00.000Z'}, ask: week);
+    await tester.pumpWidget(const SizedBox());
+    expect(await head(mirror(false), 'x4'), '7일 허락 끝남 · alice');
+  });
+
+  testWidgets('명령 카드: [이번 실행만 허락]의 결과는 단추와 같은 말', (tester) async {
+    Future<void> head(Map<String, Object?> ask, String text, String lang) async {
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted'}, ask: ask)), lang: lang));
+      expect(tester.widget<Text>(find.byKey(const Key('ask-head-m1'))).data, text);
+    }
+
+    await head({'answeredWith': 'approve_turn', 'answeredBy': 'me-1'}, '이번 실행만 허락함 · alice', 'ko');
+    await head({'answeredWith': 'approve_turn', 'answeredBy': 'me-1'}, 'alice allowed it for this run only', 'en');
+    await head({'answeredWith': 'approve_turn'}, '이번 실행만 허락함', 'ko');
   });
 
   test('거울: 위임장이 없어도 서버가 채운 ownerAccountId 로 정할 사람을 안다', () {

@@ -207,6 +207,18 @@ void main() {
     expect(find.textContaining('위임장을 만들고 더함'), findsNothing);
   });
 
+  testWidgets('접힌 줄: 단추가 셋인 명령 카드는 단추와 같은 말로 끝난다', (tester) async {
+    Map<String, Object?> pr(String? until) => {'status': 'granted', 'kind': 'command', 'approval': {'week': true, 'noWeek': null, 'runsFileCode': false, 'byPrincipal': true}, 'grantExpiresAt': ?until};
+    app = _FakeApp({
+      'r1': _perm('r1', ask: {'answeredWith': 'approve_turn', 'answeredBy': 'me'}, pr: pr(null)),
+      'r2': _perm('r2', ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me'}, pr: pr('2099-11-09T00:00:00.000Z')),
+    }, const [], decide: true);
+    await pump(tester, ['r1', 'r2']);
+    await tester.pump();
+    expect(find.textContaining('이번 실행만 허락함'), findsOneWidget);
+    expect(find.textContaining('까지 허락함'), findsOneWidget);
+  });
+
   testWidgets('권한 줄은 위에서 1개만 펼치고, 나머지는 버튼 없이 대상 한 줄로 서며 눌러야 펼쳐지고, 앞 줄이 끝나면 다음 줄이 펼쳐진다', (tester) async {
     final bigApp = {'r1': _perm('r1'), 'r2': _perm('r2'), 'r3': _perm('r3'), 'r4': _perm('r4')};
     app = _FakeApp(bigApp, const [], decide: true, check: _canDecide);

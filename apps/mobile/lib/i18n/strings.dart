@@ -465,6 +465,10 @@ abstract class Strings {
   String permResultStandingUntil(String who, String date);
   String permResultStandingEnded(String who);
   String permResultTurn(String who);
+  /// 단추가 셋인 명령 카드를 [이번 실행만 허락]으로 끝냈을 때 — 단추와 같은 말을 쓴다.
+  String permResultThisRun(String who);
+  /// 7일로 끝났는데 기한을 모를 때(원본을 못 읽은 거울) — 끝났다고 말하지 않는다.
+  String permResultWeek(String who);
   String get permApproveWeek;
   String get permAskerYou;
   String get permAskerOwner;
@@ -482,6 +486,8 @@ abstract class Strings {
   String get permApproveTurn;
   String get permLimitTurn;
   String get permStateTurn;
+  String get permStateThisRun;
+  String get permStateWeek;
 
   /// 권한 카드(W4 위임장).
   String permResultOnce(String who);
@@ -2029,6 +2035,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'permApproveTurn': s.permApproveTurn,
       'permLimitTurn': s.permLimitTurn,
       'permStateTurn': s.permStateTurn,
+      'permStateThisRun': s.permStateThisRun,
+      'permStateWeek': s.permStateWeek,
       'permDeny': s.permDeny,
       'permOnceOperatorPicks': s.permOnceOperatorPicks,
       'permStateAdded': s.permStateAdded,

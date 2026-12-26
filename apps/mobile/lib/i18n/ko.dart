@@ -397,6 +397,10 @@ class StringsKo implements Strings {
   @override
   String permResultTurn(String who) => '이번 턴만 허락함 · $who';
   @override
+  String permResultThisRun(String who) => '이번 실행만 허락함 · $who';
+  @override
+  String permResultWeek(String who) => '7일 허락함 · $who';
+  @override
   String get permApproveWeek => '이 명령만 7일 허락';
   @override
   String get permAskerYou => '나';
@@ -436,6 +440,10 @@ class StringsKo implements Strings {
   String get permLimitTurn => '이 턴 끝까지';
   @override
   String get permStateTurn => '이번 턴만 허락함';
+  @override
+  String get permStateThisRun => '이번 실행만 허락함';
+  @override
+  String get permStateWeek => '7일 허락함';
 
   @override
   String permResultOnce(String who) => '이번 한 번 허락함 · $who';

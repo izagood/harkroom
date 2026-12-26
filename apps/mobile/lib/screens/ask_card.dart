@@ -546,9 +546,9 @@ class _AskCardState extends State<AskCard> {
     } else if (s == 'denied' || chose == permOptDeny) {
       endedText = t.permStateDenied;
     } else if (chose == permOptApproveTurn) {
-      endedText = t.permStateTurn;
+      endedText = byLine ? t.permStateThisRun : t.permStateTurn;
     } else if (chose == permOptApproveWeek) {
-      endedText = standingResultText(t, '', perm.grantExpiresAt);
+      endedText = t.permStateWeek;
     } else if (s == 'approved_once' || chose == permOptApproveOnce || (s == 'granted' && perm.kind == 'command')) {
       endedText = perm.ghUserUsed != null ? t.permStateOnceGh(perm.ghUserUsed!) : t.permStateOnce;
     } else if (s == 'granted' || chose != null) {
@@ -567,8 +567,9 @@ class _AskCardState extends State<AskCard> {
     if (who != null && !(ended && (s == null || s == 'pending'))) {
       final result = switch (chose) {
         permOptDeny => t.permResultDenied(who),
-        permOptApproveTurn => t.permResultTurn(who),
-        permOptApproveWeek => standingResultText(t, who, perm.grantExpiresAt),
+        permOptApproveTurn => byLine ? t.permResultThisRun(who) : t.permResultTurn(who),
+        // 거울(원본을 펼친 중립 거울 포함)에는 기한이 없다 — 원본의 기한을 쓰고, 못 읽었으면 끝났다고 말하지 않는다.
+        permOptApproveWeek => weekResultText(t, who, perm.grantExpiresAt ?? mirrorRoot?.grantExpiresAt),
         permOptApproveNewMandate || permOptApproveMandate || 'approve' when perm.grantedWithoutLine => standingResultText(t, who, perm.grantExpiresAt),
         // 거울에는 grant 기한이 없다 — 원본을 읽었으면 원본으로 같은 판정을 한다.
         permOptApproveNewMandate || permOptApproveMandate || 'approve' when mirrorRoot?.grantedWithoutLine ?? false => standingResultText(t, who, mirrorRoot!.grantExpiresAt),
@@ -769,6 +770,10 @@ class _AskCardState extends State<AskCard> {
 
   static String? _optionHint(Strings t, AskOption o, LoopStall? stall) => stallChoiceText(t, stall, o.id)?.hint ?? o.hint;
 }
+
+/// [이 명령만 7일 허락]으로 끝난 카드의 머리. 기한을 모르면 「7일 허락함」까지만 말한다.
+String weekResultText(Strings t, String who, String? expiresAt) =>
+    expiresAt == null || DateTime.tryParse(expiresAt) == null ? t.permResultWeek(who) : standingResultText(t, who, expiresAt);
 
 /// #1713 designer nit 1: 「7일」을 박지 않고 기한을 쓴다 — 살아 있으면 「{MM/DD}까지 허락함」, 지났으면 「7일 허락 끝남」. 데스크톱과 같은 꼴.
 String standingResultText(Strings t, String who, String? expiresAt) {

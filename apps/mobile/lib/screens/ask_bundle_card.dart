@@ -355,8 +355,8 @@ class _BundleRow extends StatelessWidget {
       // 위임장 줄 없이 7일 허락으로 끝났으면 위임장에 더했다고 말하지 않는다(원 카드와 같은 판정).
       permOptApproveNewMandate || permOptApproveMandate || 'approve' when perm.grantedWithoutLine => '✓ ${standingResultText(t, who, perm.grantExpiresAt)}',
       permOptDeny => t.permResultDenied(who),
-      permOptApproveTurn => '✓ ${t.permResultTurn(who)}',
-      permOptApproveWeek => '✓ ${standingResultText(t, who, perm.grantExpiresAt)}',
+      permOptApproveTurn => '✓ ${perm.approval != null ? t.permResultThisRun(who) : t.permResultTurn(who)}',
+      permOptApproveWeek => '✓ ${weekResultText(t, who, perm.grantExpiresAt)}',
       permOptApproveNewMandate => '✓ ${t.permResultNewAddedElsewhere(who)}',
       permOptApproveMandate || 'approve' => '✓ ${t.permResultAddedElsewhere(who)}',
       permOptApproveOnce || 'approve_hour' => '✓ ${t.permResultOnce(who)}',

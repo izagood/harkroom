@@ -393,6 +393,10 @@ class StringsEn implements Strings {
   @override
   String permResultTurn(String who) => '$who allowed it for this turn';
   @override
+  String permResultThisRun(String who) => '$who allowed it for this run only';
+  @override
+  String permResultWeek(String who) => '$who allowed this for 7 days';
+  @override
   String get permApproveWeek => 'Allow this exact command for 7 days';
   @override
   String get permAskerYou => 'You';
@@ -432,6 +436,10 @@ class StringsEn implements Strings {
   String get permLimitTurn => 'Until this turn ends';
   @override
   String get permStateTurn => 'Allowed for this turn';
+  @override
+  String get permStateThisRun => 'Allowed for this run only';
+  @override
+  String get permStateWeek => 'Allowed for 7 days';
 
   @override
   String permResultOnce(String who) => '$who allowed it once';
