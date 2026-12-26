@@ -8,6 +8,8 @@
 //!   `detail.credentialId`)의 **가중 토큰** 합. 비율은 [`WEIGHTS`] — 단가 표 없이 고정 비율이다.
 //!   **임대 하나에 한 줄만** 센다(그 임대의 가장 먼저 적힌 줄) — 한 임대로 줄을 여러 번 보내 같은 키를 쓰는 다른
 //!   에이전트의 턴을 거절시키지 못하게 한다. 도는 중인 턴은 합에 없다(끝나야 줄이 남는다).
+//!   소유자가 시키지 않은 턴은 모델 중계가 센 값을 오퍼레이터가 따로 알린다 — 그 보고가 있는 임대는 러너 줄 대신 그 값을 센다
+//!   ([`USAGE_WITH_RELAY_SQL`]). 이 값은 도는 중에도 는다.
 //! - 상한: [`CAP_ENV`] 하나(모든 키에 같은 값). **없으면 판정 자체를 하지 않는다** — 읽지도 적지도 않는다.
 //! - 측정 [`KIND_KEY_BUDGET`] 한 줄: `detail.branch`([`branch`]) 는 상한 아래면 `pass`, 닿았는데 사람이 직접 부른
 //!   턴이면 `human_pass`(막지 않는다), 아니면 `would_refuse`(그림자)·`refused`(`on`). `value` 는 뒤 둘이면 1.
@@ -23,6 +25,7 @@ use super::measure;
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_KEY_BUDGET";
@@ -65,11 +68,10 @@ pub const KEY_REFUSE_PRIVILEGES: &[(&str, &str)] = &[("secret_turn_lease.credent
 /// 상한에 닿은 키를 서버가 거절할 때의 코드 — 러너가 실패 글의 `laneCode` 로 그대로 싣는다.
 pub const KEY_CAP_CODE: &str = "key_cap";
 
-/// 그 키로 오늘(KST 자정부터) 쓴 가중 토큰 — `$1` 자격 줄 id(글자). 언제나 한 줄.
-/// 칸 값은 기록할 때 0..=2e9 의 수로만 들어간다(`measure::turn_tokens_event`).
-/// 임대(`detail.turnLeaseId`)마다 가장 먼저 적힌 한 줄만 더한다 — 키 꼬리표는 임대에서 붙으므로 꼬리표가 있는 줄에는 늘 임대 id 가 있다.
-pub const USAGE_SQL: &str = "select (coalesce(sum(t.w), 0) / 100)::int8 from ( \
-     select distinct on (coalesce(detail->>'turnLeaseId', id::text)) ( \
+/// 러너가 알린 오늘 줄 — 임대마다 가장 먼저 적힌 한 줄의 가중 토큰(100배)과 그 임대.
+macro_rules! runner_lines {
+    () => {
+        "select distinct on (coalesce(detail->>'turnLeaseId', id::text)) detail->>'turnLeaseId' as lease, ( \
          coalesce((detail->>'input')::int8, 0) * 100 \
        + coalesce((detail->>'output')::int8, 0) * 500 \
        + coalesce((detail->>'cacheWrite')::int8, 0) * 125 \
@@ -78,7 +80,49 @@ pub const USAGE_SQL: &str = "select (coalesce(sum(t.w), 0) / 100)::int8 from ( \
       where kind = 'turn.tokens' \
         and created_at >= (date_trunc('day', now() at time zone 'Asia/Seoul') at time zone 'Asia/Seoul') \
         and detail->>'credentialId' = $1 \
-      order by coalesce(detail->>'turnLeaseId', id::text), created_at, id) t";
+      order by coalesce(detail->>'turnLeaseId', id::text), created_at, id"
+    };
+}
+
+/// 그 키로 오늘(KST 자정부터) 쓴 가중 토큰 — `$1` 자격 줄 id(글자). 언제나 한 줄.
+/// 칸 값은 기록할 때 0..=2e9 의 수로만 들어간다(`measure::turn_tokens_event`).
+/// 임대(`detail.turnLeaseId`)마다 가장 먼저 적힌 한 줄만 더한다 — 키 꼬리표는 임대에서 붙으므로 꼬리표가 있는 줄에는 늘 임대 id 가 있다.
+pub const USAGE_SQL: &str = concat!(
+    "select (coalesce(sum(t.w), 0) / 100)::int8 from (",
+    runner_lines!(),
+    ") t"
+);
+
+/// [`USAGE_SQL`] 에 중계가 센 값([`super::relay_usage`])을 합친 것 — 중계 보고가 있는 임대는 중계 값만, 없는 임대는 러너 줄만 센다.
+/// 보고가 있는지는 날짜·비밀을 가리지 않고 임대로 본다(자정을 넘긴 임대의 러너 줄은 임대 전체의 값이다).
+/// 그 표의 권한이 있을 때만 쓴다([`enable_relay_sum`]).
+pub const USAGE_WITH_RELAY_SQL: &str = concat!(
+    "select (( \
+       (select coalesce(sum(t.w), 0) from (",
+    runner_lines!(),
+    ") t \
+          where not exists (select 1 from model_relay_usage r \
+                             where r.lease_id = t.lease::uuid and r.reported_at is not null)) \
+     + (select coalesce(sum(u.input * 100 + u.output * 500 + u.cache_write * 125 + u.cache_read * 10), 0) \
+          from model_relay_usage u \
+         where u.credential_id = $1::uuid and u.day = (now() at time zone 'Asia/Seoul')::date) \
+     ) / 100)::int8"
+);
+
+static RELAY_SUM: AtomicBool = AtomicBool::new(false);
+
+/// 하루 합에 중계가 센 값을 넣는다(기동 때, 표 권한이 다 있을 때만).
+pub fn enable_relay_sum() {
+    RELAY_SUM.store(true, Ordering::Relaxed);
+}
+
+fn usage_sql() -> &'static str {
+    if RELAY_SUM.load(Ordering::Relaxed) {
+        USAGE_WITH_RELAY_SQL
+    } else {
+        USAGE_SQL
+    }
+}
 
 /// 그 임대의 턴을 사람이 직접 불렀는가 — `$1` 임대 id, `$2` 그 임대의 에이전트. 임대가 그 에이전트 것이 아니면 0줄.
 /// 사람 원인 판정은 머지·권한 카드와 같은 꼴이다(살아 있는 사람 계정 · 사용자 글 · 자동화 글 아님).
@@ -217,7 +261,7 @@ pub async fn observe(
     cap: i64,
     enforced: bool,
 ) -> sqlx::Result<measure::Event> {
-    let used: i64 = sqlx::query_scalar(USAGE_SQL)
+    let used: i64 = sqlx::query_scalar(usage_sql())
         .bind(t.credential_id)
         .fetch_one(pool)
         .await?;
@@ -427,6 +471,19 @@ mod tests {
             assert!(
                 USAGE_SQL.contains(&format!("{term} ")) || USAGE_SQL.contains(&format!("{term})")),
                 "{name}"
+            );
+        }
+        // 중계 표의 칸도 같은 비율이다.
+        for (col, name) in [
+            ("input", "input"),
+            ("output", "output"),
+            ("cache_write", "cacheWrite"),
+            ("cache_read", "cacheRead"),
+        ] {
+            let w = WEIGHTS.iter().find(|(n, _)| *n == name).unwrap().1;
+            assert!(
+                USAGE_WITH_RELAY_SQL.contains(&format!("u.{col} * {w}")),
+                "{col}"
             );
         }
     }

@@ -220,7 +220,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
         format!("pool:{pool_line}")
     );
     let i1 = issued(p, &bot, &op, &r1).await;
-    let t1 = cc::turn_credential(&st, &bot, &op, &i1.lease_id, &i1.token)
+    let t1 = cc::turn_credential_as_owner(&st, &bot, &op, &i1.lease_id, &i1.token)
         .await
         .unwrap();
     assert_eq!(
@@ -241,7 +241,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
         format!("pool:{pool_line}")
     );
     let i2 = issued(p, &bot, &op, &r2).await;
-    let t2 = cc::turn_credential(&st, &bot, &op, &i2.lease_id, &i2.token)
+    let t2 = cc::turn_credential_as_owner(&st, &bot, &op, &i2.lease_id, &i2.token)
         .await
         .unwrap();
     assert_eq!(tag(&t2), format!("pool:{pool_line}"));
@@ -265,7 +265,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
     let r3 = called(p, &ch, &owner, &bot).await;
     assert_eq!(startup(&st, &bot, &op, &r3).await, format!("local:{local}"));
     let i3 = issued(p, &bot, &op, &r3).await;
-    let t3 = cc::turn_credential(&st, &bot, &op, &i3.lease_id, &i3.token)
+    let t3 = cc::turn_credential_as_owner(&st, &bot, &op, &i3.lease_id, &i3.token)
         .await
         .unwrap();
     assert_eq!(tag(&t3), format!("local:{local}"));
@@ -284,7 +284,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
         format!("pool:{pool_line}")
     );
     let i4 = issued(p, &bot, &op, &r4).await;
-    let t4 = cc::turn_credential(&st, &bot, &op, &i4.lease_id, &i4.token)
+    let t4 = cc::turn_credential_as_owner(&st, &bot, &op, &i4.lease_id, &i4.token)
         .await
         .unwrap();
     assert_eq!(tag(&t4), format!("pool:{pool_line}"));
@@ -300,7 +300,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
     .await;
     assert_eq!(startup(&st, &bot, &op, &r5).await, format!("local:{local}"));
     let i5 = issued(p, &bot, &op, &r5).await;
-    let t5 = cc::turn_credential(&st, &bot, &op, &i5.lease_id, &i5.token)
+    let t5 = cc::turn_credential_as_owner(&st, &bot, &op, &i5.lease_id, &i5.token)
         .await
         .unwrap();
     assert_eq!(tag(&t5), format!("local:{local}"));
@@ -329,7 +329,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
         "선호가 한도면 지금 쓸 수 있는 것으로"
     );
     let i6 = issued(p, &bot, &op, &c6).await;
-    let t6 = cc::turn_credential(&st, &bot, &op, &i6.lease_id, &i6.token)
+    let t6 = cc::turn_credential_as_owner(&st, &bot, &op, &i6.lease_id, &i6.token)
         .await
         .unwrap();
     assert_eq!(tag(&t6), format!("pool:{pool_line}"));
@@ -414,7 +414,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
         }
         other => panic!("lease pick: {other:?}"),
     }
-    let t9 = cc::turn_credential(&st, &bot, &op, &i9.lease_id, &i9.token)
+    let t9 = cc::turn_credential_as_owner(&st, &bot, &op, &i9.lease_id, &i9.token)
         .await
         .unwrap();
     assert_eq!(tag(&t9), format!("local:{local}"));

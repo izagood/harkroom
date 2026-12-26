@@ -394,6 +394,7 @@ TESTS=(
   exec_credential
   agent_exec_credential
   relay_others
+  relay_usage
   credential_pins
   implicit_mention_obligation
   split_collect
