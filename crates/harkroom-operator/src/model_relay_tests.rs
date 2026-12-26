@@ -162,7 +162,8 @@ fn streams_one_turn_with_the_real_key_only_upstream() {
         Usage {
             requests: 1,
             input_tokens: 11,
-            output_tokens: 7
+            output_tokens: 7,
+            ..Usage::default()
         }
     );
     relay.shutdown();
@@ -305,7 +306,13 @@ fn a_key_belongs_to_one_lease() {
             .contains(REAL_B)
     );
     assert_eq!(relay.usage_of("lease-b").requests, 1);
+    // 끝난 임대가 쓴 것은 받았다고 할 때까지 남는다.
+    assert_eq!(relay.usage_of("lease-a").requests, 1);
+    for c in relay.usage_counted() {
+        relay.usage_received(&c);
+    }
     assert_eq!(relay.usage_of("lease-a").requests, 0);
+    assert_eq!(relay.usage_of("lease-b").requests, 1);
     relay.shutdown();
 }
 
@@ -401,20 +408,6 @@ fn swap_answer_replaces_the_value_and_leaves_other_answers_alone() {
     let empty = format!(r#"{{"valueBase64":"{}"}}"#, b64("a\nb"));
     assert_eq!(swap_answer(&relay, "l", 200, &empty, &up), Err(SwapFailed));
     relay.shutdown();
-}
-
-#[test]
-fn usage_scan_reads_both_shapes() {
-    let mut s = UsageScan::default();
-    s.feed(b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":9}}}\n");
-    assert_eq!(s.finish(), (5, 9));
-    let mut s = UsageScan::default();
-    s.feed(b"{\"usage\":{\"prompt_tokens\":3,");
-    s.feed(b"\"completion_tokens\":4}}");
-    assert_eq!(s.finish(), (3, 4));
-    let mut s = UsageScan::default();
-    s.feed(b"data: [DONE]\n\nnot json\n");
-    assert_eq!(s.finish(), (0, 0));
 }
 
 #[test]
@@ -833,5 +826,73 @@ fn a_waiting_connection_uses_one_socket() {
             .is_some_and(|c| Arc::strong_count(c) == 2)
     });
     assert!(shared, "장부와 스레드가 같은 소켓을 나눠 쥔다");
+    relay.shutdown();
+}
+
+/// 요청을 다 읽고 정해 둔 글만 보낸 뒤 끊는 모델 서버.
+fn canned_upstream(answer: &'static str) -> u16 {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { return };
+            if read_whole(&mut c).is_some() {
+                let _ = c.write_all(answer.as_bytes());
+            }
+        }
+    });
+    port
+}
+
+#[test]
+fn what_an_unfinished_or_refused_answer_costs() {
+    // `call` 이 보내는 본문은 27 바이트다.
+    let guessed = |output_tokens| Usage {
+        requests: 1,
+        estimated: 1,
+        input_tokens: 14,
+        output_tokens,
+        ..Usage::default()
+    };
+    let free = Usage {
+        requests: 1,
+        ..Usage::default()
+    };
+    const CUT: &str = "HTTP/1.1 200 OK\r\ncontent-length: 900\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"0123456789\"}}]}\n\n";
+    const REFUSED: &str = "HTTP/1.1 429 No\r\ncontent-length: 2\r\n\r\n{}";
+    const TOKENS: &str = "HTTP/1.1 200 OK\r\ncontent-length: 19\r\n\r\n{\"input_tokens\":50}";
+    let closed = {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let relay = ModelRelay::start().unwrap();
+    for (lease, up, path, want) in [
+        (
+            "cut",
+            canned_upstream(CUT),
+            "/v1/chat/completions",
+            guessed(5),
+        ),
+        ("silent", canned_upstream(""), "/v1/messages", guessed(0)),
+        ("refused", canned_upstream(REFUSED), "/v1/messages", free),
+        (
+            "count",
+            canned_upstream(TOKENS),
+            "/v1/messages/count_tokens",
+            free,
+        ),
+        ("closed", closed, "/v1/messages", free),
+    ] {
+        let k = relay
+            .issue(lease, &format!("http://127.0.0.1:{up}"), REAL_A.into())
+            .unwrap();
+        call(relay.port(), "POST", path, &bearer(&k.key));
+        // 셈은 답을 다 보낸 뒤에 적힌다.
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while relay.usage_of(lease) != want && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(relay.usage_of(lease), want, "{lease}");
+    }
     relay.shutdown();
 }
