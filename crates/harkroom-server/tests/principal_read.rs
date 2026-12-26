@@ -6,7 +6,7 @@ use axum::extract::{ConnectInfo, State};
 use harkroom_server::auth::{Account, Auth};
 use harkroom_server::core::mcp::route::{McpState, handle};
 use harkroom_server::core::principal_read::{
-    CODE, UNKNOWN_CODE, hide_wakes, refuse_preview, render,
+    CODE, UNKNOWN_CODE, before as before_tool, hide_wakes, refuse_preview, render,
 };
 use harkroom_server::core::switches;
 use http_body_util::BodyExt;
@@ -401,16 +401,6 @@ async fn reads_are_what_agent_and_asker_both_see() {
             );
         }
     }
-    // 임대가 없어도 원인 글에서 시킨 사람을 알면 그 사람을 따른다.
-    for (who, open_all) in [(&alice, true), (&bob, false)] {
-        let m = env.post(&open.ch, who, "x").await;
-        env.wake(&m).await;
-        let r = env
-            .call(Some(&m), "message.read", json!({"channelId": secret.ch}))
-            .await;
-        assert_eq!(!r.contains(CODE), open_all, "{r}");
-        assert!(!r.contains(UNKNOWN_CODE), "{r}");
-    }
 
     // 남 — 둘 다 보는 곳만 읽힌다.
     let t = Some(theirs.as_str());
@@ -528,6 +518,24 @@ async fn reads_are_what_agent_and_asker_both_see() {
         assert_eq!(&env.call(t, tool, args.clone()).await, want, "{tool}");
     }
     assert_eq!(hide(&theirs).await, all, "꺼짐");
+
+    env.switch("on").await;
+    // 임대가 없어도 원인 글에서 시킨 사람을 알면 그 사람을 따른다.
+    for (who, open_all) in [(&alice, true), (&bob, false)] {
+        let m = env.post(&open.ch, who, "x").await;
+        env.wake(&m).await;
+        let r = env
+            .call(Some(&m), "message.read", json!({"channelId": secret.ch}))
+            .await;
+        assert_eq!(!r.contains(CODE), open_all, "{r}");
+        assert!(!r.contains(UNKNOWN_CODE), "{r}");
+    }
+    // 러너가 스스로 하는 요청은 그대로 두고 따로 센다.
+    let r = before_tool(&env.pool, &a, None, true, "inbox.poll", &json!({})).await;
+    assert_eq!(r, Ok(vec![]));
+    let mut m = String::new();
+    render(&mut m);
+    assert!(m.contains("read_runner_total 1\n"), "{m}");
 }
 
 #[tokio::test]

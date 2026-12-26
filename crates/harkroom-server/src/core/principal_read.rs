@@ -236,14 +236,15 @@ async fn refuse(pool: &PgPool, askers: &[String], tool: &str, args: &Value) -> s
     };
     if tool == "message.askBundle" {
         // 글을 세우는 도구라 세울 곳은 보지 않는다 — 사본이 실릴 카드만 본다.
-        for card in args
+        let cards: Vec<&str> = args
             .get("items")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|i| i.get("mirrorOf")?.as_str())
             .filter(|s| super::channels::is_uuid(s))
-        {
+            .collect();
+        for card in cards {
             if let Some(ch) = channel_of(pool, card).await?
                 && !all_see(pool, askers, &ch).await?
             {
