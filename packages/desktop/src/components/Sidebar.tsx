@@ -17,11 +17,9 @@ import { RAIL_W_PX, type RailPanel } from './Rail';
 // 공용 껍데기에 사는 유일한 목록이라, 칸별 묶음을 그리는 이 파일의 본문과 섞을 것이 없다.
 import { SidebarFind } from './SidebarFind';
 import { AgentGrid } from './settings/AgentGrid';
-import { Collab } from './Collab';
 import { DmList } from './DmList';
 import { SavedMessages } from './SavedMessages';
 import { useMyTurn } from '../lib/myTurn';
-import { useCollabProposals, type CollabFilter } from '../lib/collabProposals';
 // 띄울 권한 판정은 `lib/` 하나가 낸다 — 설정 › 에이전트가 같은 판정을 쓴다.
 // 설정 문의 판정도 한 벌이다(`lib/agentConfigGate.ts`) — 프로필·본문 멘션이 같은 함수를
 // 쓴다. 세 곳이 같은 문을 여는데 술어가 세 벌이면 한쪽만 고친 날 문이 어긋난다.
@@ -195,7 +193,7 @@ function selectLastSeqByChannel(s: AppState): Record<string, number> {
 
 export function Sidebar({
   panel, onOpenSearch, onOpenAgentConfig, onOpenProfile,
-  onOpenProjectionSettings, onOpenClaudeReauth, collapsed, onToggleCollapse, footer,
+  onOpenClaudeReauth, collapsed, onToggleCollapse, footer,
 }: {
   /**
    * 목록 **아래**, 흐름 안에 서는 칸(UX ③: 업데이트 알림). 목록은 그 위에서 스크롤하므로
@@ -235,12 +233,6 @@ export function Sidebar({
    * (design.md §4).
    */
   onOpenAgentConfig: (agentId: string) => void;
-  /**
-   * 협업 칸의 빈 상태가 **투영 설정 칸**으로 바로 가는 길(UX ②, H3). `onOpenAgentConfig` 와
-   * 같은 이유로 설정 전체가 아니라 그 칸 하나로 좁혔다. 옵셔널인 이유: 이 버튼이 없어도
-   * 칸은 제 말(서버가 없다)을 한다 — 배너(`ProjectionBanner`)의 설정 문과 같은 규약이다.
-   */
-  onOpenProjectionSettings?: () => void;
   /**
    * 로그인이 풀려 멈춘 에이전트 줄의 ⚠ 버튼이 여는 곳 — 설정 › Claude 계정(2026-10-15, ③-3). 위 둘과 같은 이유로
    * 설정 전체가 아니라 그 칸 하나로 좁혔다. 어느 계정의 다시 로그인 확인창을 열지는 버튼이 먼저 부탁해 둔다
@@ -465,10 +457,6 @@ export function Sidebar({
     [accounts],
   );
 
-  /* 협업 칸도 같은 규칙이다 — 보고 있을 때만 묻는다(저장소마다 avcs 를 한 번씩 두드린다). */
-  const collab = useCollabProposals(panel === 'collab');
-  const [collabFilter, setCollabFilter] = useState<CollabFilter>('open');
-
   // "새 섹션…" 을 고른 채널과 입력 중인 이름(#157). `prompt()` 대신 인라인 입력이다.
   const [sectionEditFor, setSectionEditFor] = useState<string | null>(null);
   const [sectionDraft, setSectionDraft] = useState('');
@@ -549,6 +537,7 @@ export function Sidebar({
 
   // 「내 차례」 화면이 서 있으면 그 줄만 칠한다 — 채널 줄까지 칠하면 지금 무엇을 보는지 말하지 못한다.
   const myTurnActive = useActiveStore((s) => s.myTurnOpen) && panel !== 'agents';
+  const proposalsActive = useActiveStore((s) => s.proposalsOpen) && panel !== 'agents';
   const row = (active: boolean) =>
     `flex w-full items-center gap-1.5 rounded-row px-2 py-1 text-left hover:bg-surface-raised ${active ? 'bg-surface-raised' : ''}`;
 
@@ -999,7 +988,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
       );
     }
     const ChannelButton = (
-      <button key={ch.id} className={row(ch.id === activeChannelId && !myTurnActive)} data-channel-row={ch.id}
+      <button key={ch.id} className={row(ch.id === activeChannelId && !myTurnActive && !proposalsActive)} data-channel-row={ch.id}
         onClick={(e) => openChannelFrom(e, ch.id, () => void getController().openChannel(ch.id))}>
         {/* private 채널은 '#' 대신 자물쇠다. 여기 이 표시가 없으면 사용자는 자기가 쓰는
             글이 전원에게 가는지 멤버에게만 가는지 화면 어디에서도 알 수 없다. */}
@@ -1495,6 +1484,16 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
           기다리는 것이라 수가 늘 보여야 한다. 0 이면 수를 그리지 않는다(0 배지는 소음이다).
         */}
         <MyTurnRow active={myTurnActive} rowClass={row} />
+        {/* 수를 달지 않는다 — 세려면 사이드바가 서 있는 내내 저장소마다 avcs 를 두드려야 한다. */}
+        <button
+          data-testid="sidebar-proposals"
+          aria-current={proposalsActive ? 'page' : undefined}
+          className={`${row(proposalsActive)} mb-1 ${proposalsActive ? 'font-semibold text-accent-text' : ''}`}
+          onClick={() => useActiveStore.getState().set({ proposalsOpen: true, myTurnOpen: false })}
+        >
+          <span aria-hidden="true" className="text-fg-subtle">⇄</span>
+          {t('collab.title')}
+        </button>
         {/*
           즐겨찾기가 **채널 위**에 선다(문서). 채널이 서른이면 매일 보는 셋과 반년째 안 본
           스물일곱이 같은 무게로 줄 서 있고, 이 묶음이 그것을 가른다 — 그 아래는 "가끔 뒤지는
@@ -1739,28 +1738,10 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
           시험이 두 칸을 구별할 수 있다.
         */}
         {/*
-          협업 칸(`docs/desktop-collab.html` 다섯째 칸). 내용은 `Collab.tsx` 에 있다 — 이
-          파일은 이미 충분히 길고, 새 칸을 여기서 펼치면 다음 칸도 여기로 온다.
-        */}
-        {/*
           북마크 칸(소유자, 2026-10-15 — 모달에서 옮겨 왔다). DM 칸과 같은 자리·같은 규칙이다:
           이 칸일 때만 그리므로 목록 조회도 칸을 열 때 돈다.
         */}
         {panel === 'saved' && <SavedMessages />}
-        {panel === 'collab' && (
-          <Collab
-            snapshot={collab}
-            filter={collabFilter}
-            onFilterChange={setCollabFilter}
-            /*
-              avcs actor 키 → harkroom 계정 → handle. 계정을 모르면 **키를 그대로** 보인다
-              (서버가 모르는 키를 `actors` 에 넣지 않는다 — 그것이 외부 작업자다).
-            */
-            handleOf={(accountId) => accounts[accountId]?.handle ?? accountId}
-            onOpenChannel={(channelId) => { void getController().openChannel(channelId); }}
-            onOpenProjectionSettings={onOpenProjectionSettings}
-          />
-        )}
         {/*
           **Agents 칸은 에이전트 목록만 세운다**(UX ⑨a, designer 사양). 여기 있던 "지금 도는 턴"·"기다리는 것"
           요약은 본문 관제탑(`AgentTower`)과 같은 목록이었다 — 이 칸이 열리면 관제탑이 늘 함께 보이므로 같은
@@ -1907,7 +1888,7 @@ function MyTurnRow({ active, rowClass }: { active: boolean; rowClass: (active: b
       data-testid="sidebar-my-turn"
       aria-current={active ? 'page' : undefined}
       className={`${rowClass(active)} mb-1 ${active ? 'font-semibold text-accent-text' : ''}`}
-      onClick={() => useActiveStore.getState().set({ myTurnOpen: true })}
+      onClick={() => useActiveStore.getState().set({ myTurnOpen: true, proposalsOpen: false })}
     >
       <span aria-hidden="true" className="text-fg-subtle">◉</span>
       {t('myTurn.sidebar')}
