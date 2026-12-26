@@ -301,7 +301,9 @@ pub async fn upgrade(
     ws: WebSocketUpgrade,
 ) -> Response {
     let hash = auth.credential_hash.unwrap_or_default();
-    ws.on_upgrade(move |socket| run(core, socket, op.id, hash))
+    ws.on_upgrade(crate::direct::carry_socket(move |socket| {
+        run(core, socket, op.id, hash)
+    }))
 }
 
 async fn run(core: Arc<OperatorCore>, socket: WebSocket, operator_id: String, token_hash: String) {

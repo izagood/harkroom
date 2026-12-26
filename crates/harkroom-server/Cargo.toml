@@ -23,7 +23,7 @@ regex = { version = "=1.13.1", default-features = false, features = ["std", "uni
 # MCP `grant.list`(S5.3 C4b)의 명령 허용 규칙 판정 — 서버·hook·오퍼레이터가 같은 판정(TS 골든 고정)을 쓴다. 사본을 두지 않는다.
 harkroom-proto = { path = "../harkroom-proto" }
 http-body-util = "=0.1.5"
-hyper = { version = "=1.12.0", features = ["client", "http1", "http2"] }
+hyper = { version = "=1.12.0", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "=0.1.21", features = ["client-legacy", "http1", "http2", "tokio"] }
 # APNs 전송(C5e-1) — HTTP/2 over TLS + ES256 JWT. rustls·ring·webpki-roots 는 오퍼레이터와 같은 판이다(이미 쓰는 판).
 # ring 은 P-256 고정 길이 서명(P1363)을 바로 낸다 — APNs 는 DER 서명을 거절한다.
@@ -40,13 +40,19 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
 sqlx = { version = "=0.9.0", default-features = false, features = ["postgres", "runtime-tokio"] }
+# 오퍼레이터 직접 연결 입구(`direct`). 기본 기능은 끈다 — 공유기 포트 열기(portmapper)·지표·후양자 키 교환이 빠진다.
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+# iroh 가 쓰는 QUIC. 알려진 취약점(<1.6.0)이 있는 판으로 풀리지 않게 직접 못 박는다.
+futures-core = { version = "=0.3.34", default-features = false }
+noq = { version = "=1.7.0", default-features = false }
+noq-proto = { version = "=1.7.0", default-features = false }
 # 느린 문장 기록(`db_trace`) — sqlx 가 내는 사건을 받는 구독자만 쓴다. 이미 잠금 파일에 있던 판.
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 tokio = { version = "=1.48.0", features = ["macros", "rt-multi-thread", "net", "signal", "time", "io-util", "sync"] }
 # 서버 ↔ UI 타입(P6)의 TS 생성. 생성 import 의 `.js` 는 아래 `TS_RS_IMPORT_EXTENSION` 참고.
 ts-rs = "=12.0.1"
 # 링크 판정(C3a-3a) — shared `isDrawnLink` 의 `new URL()` 과 같은 WHATWG 파서. 이미 잠금 파일에 있던 판.
-url = "=2.5.8"
+url = "=2.5.9"
 # 비밀 값 열기(S5.3 keyring) — TS `secretKeyring.ts` 의 v2 봉투를 연다. 열기만 하므로 난수(getrandom) 기능은 끄고,
 # 키 스케줄·GHASH 상태를 지우는 `zeroize` 기능을 켠다.
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
@@ -89,4 +95,6 @@ tokio-tungstenite = "=0.29.0"
 # avcs https 시험(`avcs_http`)의 CA·서버 인증서를 실행 때 만든다 — 저장소에 키를 두지 않는다. ring 만.
 rcgen = { version = "=0.13.2", default-features = false, features = ["crypto", "ring"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+# 직접 연결 시험(`direct_entrance`)의 중계 서버 — 이 기계 안에만 띄운다. 배포 바이너리에는 들어가지 않는다.
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "tls-ring"] }
 tokio = { version = "=1.48.0", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
