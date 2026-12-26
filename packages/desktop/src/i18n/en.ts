@@ -3175,7 +3175,7 @@ export const en = {
 
   'composer.schedule.cancel': 'Cancel',
   /** 예약 하나를 무르는 `×` 의 접근 이름. 위 `cancel`(겹창을 닫는 것)과 **다른 일이다.** */
-  'composer.schedule.cancelOne': 'Cancel this scheduled message',
+  'composer.schedule.cancelOne': 'Unschedule',
   'composer.schedule.cancelFailed': 'The scheduled message was not cancelled',
   /**
    * 첨부가 붙으면 예약할 수 없다. **막는 사실과 빠져나갈 길을 함께 준다** — 앞만 적으면
@@ -3215,19 +3215,18 @@ export const en = {
   /** 겹창을 여는 것이 아니라 **거는 것**이다. 눌린 뒤 글자가 바뀐다. */
   'composer.schedule.submit': 'Schedule',
   'composer.schedule.submitting': 'Scheduling…',
-  /** **셀 수 있는 명사가 아니다** — `1 scheduled` 도 `2 scheduled` 도 맞다(위 표). */
-  'composer.schedule.summary': '{count} scheduled',
-  /** 그중 실패한 것. 앞의 요약 뒤에 이어 붙는다. */
-  'composer.schedule.summaryFailed': ' · {count} failed',
   'composer.schedule.timeLabel': 'Send at',
-  'composer.schedule.title': 'Schedule this message',
   'composer.schedule.replyTo': 'Goes out as a reply in this thread · “{title}”',
   'composer.schedule.replyToThis': 'Goes out as a reply in this thread',
   'composer.schedule.replyNote': 'Posted in this thread under your name at the time you pick. It is not posted to the channel. Messages with files cannot be scheduled.',
   'composer.schedule.replyMark': 'Thread reply',
+  'composer.schedule.channelMark': 'This channel',
+  'composer.schedule.channelNote': 'Posted in this channel under your name at the time you pick. Messages with files cannot be scheduled.',
+  'composer.schedule.list': { one: '{count} scheduled message', other: '{count} scheduled messages' },
+  'composer.schedule.at': 'goes out {time}',
+  'composer.schedule.toThread': 'to the thread “{title}”,',
   'composer.schedule.replies': { one: '{count} scheduled reply', other: '{count} scheduled replies' },
   'composer.schedule.replyAt': 'goes to this thread {time}',
-  'composer.schedule.cancelReply': 'Cancel',
 
   /** 첨부만 있고 글이 없을 때 대기 줄이 무엇을 보내는지 말한다. **여기는 복수형이 갈린다.** */
   'composer.send.attachmentsOnly': {
@@ -4637,10 +4636,6 @@ export const en = {
   'thread.result.answered': '✓ answered',
   'thread.result.answeredWith': '✓ answered · {label}',
   'speech.lane.workLog': { one: 'Work log · {count} line', other: 'Work log · {count} lines' },
-  'speech.lane.view.label': 'View',
-  'speech.lane.view.title': 'Chat: work logs stay folded · All: every folded line opens',
-  'speech.lane.view.chat': 'Chat',
-  'speech.lane.view.all': 'All',
   'thread.results.loading': 'Loading results…',
   'thread.results.failed': 'Could not load results',
   'thread.results.unsupported': 'Results need a server update',
@@ -4782,8 +4777,8 @@ export const en = {
    * 409. **세 사실을 다 진다** — 무엇이 일어났나 · 어디를 보나 · 다시 누르면 무엇이 되나.
    * 그 셋이 이 기능의 전부다(내 편집은 편집칸에 그대로 있고 사람이 정한다).
    */
-  'channel.doc.conflict':
-    'Someone else saved first. Read what is there now, below — saving again writes your version over it.',
+  'channel.doc.conflict': 'Someone else saved first',
+  'channel.doc.conflictDetail': 'What you wrote is still in the box below. Compare it with “On the server now”, move over what you need, then save. Saving replaces the server’s version with yours.',
   'channel.doc.edit': 'Edit',
   'channel.doc.editLabel': 'Edit the document',
   /** 서버에 있는 것이 **빈 문자열**이라는 사실이다 — 남의 글이 아니라 그 상태의 이름이다. */
@@ -4791,42 +4786,63 @@ export const en = {
   'channel.doc.heading': 'Document',
   /** **`yet` 이 진다** — 못 읽은 것이 아니라 아무도 아직 안 썼다. 실패는 아래가 말한다. */
   'channel.doc.noneYet': 'No document yet',
-  'channel.doc.loadFailed': 'The document did not arrive: {reason}',
-  'channel.doc.loading': 'Loading…',
-  'channel.doc.placeholder': 'Write down what this channel assumes',
+  'channel.doc.noneYetDetail': 'Write down this channel’s agreements and references, and people and agents read them together.',
+  'channel.doc.write': 'Write a document',
+  'channel.doc.updated': '{who} edited this · {when}',
+  'channel.doc.editing': 'Editing',
+  'channel.doc.hint': 'This channel’s agreements and references',
+  'channel.doc.loadFailed': 'The document did not load',
+  'channel.doc.loading': 'Loading the document',
+  'channel.doc.placeholder': 'Write down this channel’s agreements and references',
   'channel.doc.save': 'Save',
+  'channel.doc.saveAgain': 'Save again',
+  'channel.doc.overwrite': 'Replace with mine',
+  'channel.doc.saveFailedDetail': 'What you wrote is still in the box below. Check your connection and save again.',
   'channel.doc.saveFailed': 'The document was not saved',
   'channel.doc.saving': 'Saving…',
   /** 저장한 사람이 계정 목록에 없을 때. **"없다"가 아니라 "모른다"** 다. */
   'channel.doc.unknownAuthor': 'someone unknown',
   'channel.doc.unknownError': 'unknown error',
   /** 409 뒤에 서는 칸의 제목 — `now` 가 내 편집칸과의 시차를 진다. */
-  'channel.doc.theirs': 'What is on the server now',
+  'channel.doc.theirs': 'On the server now',
 
-  'channel.empty.noMessages': 'No messages yet',
-  'channel.loadingMessages': 'Loading messages…',
-  'channel.empty.noMessagesIn': 'No messages in #{name} yet',
-  /**
-   * **`답한다` 가 아니라 `inbox 로 들어간다`** 다 — 답이 오는지는 러너가 떠 있는가에
-   * 달렸고 이 화면은 그것을 모른다(그 파일 주석).
-   */
-  'channel.empty.tipMention': "Mention an agent like @{handle} and it lands in that agent's inbox.",
-  /**
-   * `"Edit channel"` 은 `sidebar.menu.edit` 의 값과 **같은 글자여야 한다** — 안내가
-   * 가리킨 항목을 사람이 메뉴에서 못 찾으면 그 안내는 없느니만 못하다.
-   */
-  'channel.empty.tipTopic':
-    'Right-click this channel in the sidebar and set a topic with "Edit channel".',
+  'channel.loadingMessages': 'Loading messages',
+  'channel.loadFailed': 'This channel’s messages did not load',
+  'channel.loadFailedDetail': 'Check your connection and try again.',
+  'channel.empty.title': 'No messages yet',
+  'channel.empty.writeOrCall': 'Write the first message below, or call an agent with @.',
+  'channel.empty.write': 'Write the first message below.',
+  'channel.empty.archived': 'This channel is archived, so nothing new can be written.',
+  'channel.workPosts.show': 'Work posts by {names}',
+  'channel.workPosts.showSystem': 'Work posts',
+  'channel.workPosts.hide': 'Hide work posts',
+  'channel.workLog.show': 'Show work log',
+  'channel.workLog.hide': 'Hide work log',
+  'channel.workLog.range': '{from} – {to}',
+  'channel.workLog.loading': 'Loading the work log',
+  'channel.workLog.failed': 'The work log did not load',
+  'channel.workLog.empty': 'There is no work log to show',
+  'channel.workLog.older': 'Show earlier entries',
+  'channel.workLog.olderFailed': 'Earlier entries did not load',
 
-  'channel.files.close': 'Close the file list',
-  'channel.files.empty': 'No files have been shared yet',
-  'channel.files.heading': 'Files',
+  'channel.files.empty': 'No files yet',
+  'channel.files.emptyDetail': 'Files attached to messages gather here.',
+  'channel.files.filter': 'Filter by kind',
+  'channel.files.kind.all': 'All',
+  'channel.files.kind.image': 'Image',
+  'channel.files.kind.doc': 'Doc',
+  'channel.files.kind.data': 'Data',
+  'channel.files.noMatch': 'No files of this kind',
+  'channel.files.noMatchYet': 'None of this kind in the files loaded so far. There may be more further back.',
+  'channel.files.moreFailed': 'More files did not load',
+  'channel.files.openPost': 'Open message',
+  'channel.files.openPostOf': 'Open the message with {name}',
+  'channel.files.unknownAuthor': 'someone unknown',
   'channel.files.label': 'Channel files',
-  'channel.files.loadFailed': 'The file list did not arrive: {reason}',
-  'channel.files.loading': 'Loading…',
+  'channel.files.loadFailed': 'The file list did not load',
+  'channel.files.loading': 'Loading the file list',
   /** 방향이 곧 뜻이다 — 이 목록은 최신순이라 `Load more` 로는 어디로 가는지 모른다. */
-  'channel.files.more': 'Older files',
-  'channel.files.retry': 'Try again',
+  'channel.files.more': 'Show more files',
   'channel.files.unknownError': 'unknown error',
 
   'channel.header.archived': 'Archived',
@@ -4860,10 +4876,10 @@ export const en = {
   'channel.header.messages': 'Messages',
   /** 대화·문서·파일 탭 묶음의 이름(스크린리더가 읽는다). */
   'channel.header.views': 'Channel views',
-  'channel.header.search': 'Search',
-  'channel.header.searchLabel': 'Search this channel',
+  'channel.header.search': 'Find',
+  'channel.header.searchLabel': 'Find in this channel',
   /** 두 진입점의 뜻이 다르므로 `title` 이 그 차이를 적는다(그 자리 주석). */
-  'channel.header.searchTitle': 'Search this channel (⌘K searches everything)',
+  'channel.header.searchTitle': 'Find in this channel (⌘K looks everywhere)',
 
   'channel.pane.archived': 'This channel is archived',
   /** 입력칸의 빈 글. `{target}` 은 `#채널`, `…Dm` 은 상대 이름 — 한국어 조사(에·에게)가 갈려 키가 둘이다. */

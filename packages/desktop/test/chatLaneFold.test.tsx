@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -7,7 +7,6 @@ import { setController, type Controller } from '../src/state/controller';
 import { AgentExchange } from '../src/components/AgentExchange';
 import { groupAgentExchanges, laneParticipants } from '../src/lib/agentExchange';
 import { setLaneView, resetLaneViewCache, laneViewKey } from '../src/lib/laneView';
-import { LaneViewSwitch } from '../src/components/LaneViewSwitch';
 import { groupProgress } from '../src/lib/progressGroup';
 import { acc, msg } from './helpers/fakeApi';
 
@@ -79,7 +78,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
         meta: { kind: 'delegation', delegation: { to: ['codex'], open: [], closeOn: 'report', unreachable: [] } } },
       { ...msg('w2', 'c1', 2, '보고 본문', CODEX), lane: 'work' as const },
     ];
-    render(<AgentExchange messages={rows} lane />);
+    render(<AgentExchange messages={rows} lane inThread />);
     const toggle = screen.getByTestId('agent-exchange-toggle');
     expect(toggle.textContent).toContain('작업 로그 2줄');
     expect(toggle.textContent).not.toContain('주고받음');
@@ -101,7 +100,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
       { ...msg('w2', 'c1', 2, '점프 대상 본문', CODEX), lane: 'work' as const },
     ];
     useAppStore.getState().set({ highlightedMessageId: 'w2' });
-    render(<AgentExchange messages={rows} lane />);
+    render(<AgentExchange messages={rows} lane inThread />);
     const list = screen.getAllByTestId('lane-log-row');
     expect(list[0]!.querySelector('button')!.getAttribute('aria-expanded')).toBe('false');
     expect(list[1]!.querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
@@ -119,7 +118,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
     try {
       const at = (id: string, iso: string, author: string): MessageRow =>
         ({ ...msg(id, 'c1', 1, id, author), createdAt: iso, lane: 'work' as const });
-      render(<AgentExchange messages={[at('y1', '2026-01-05T23:50:00', FORGE), at('t1', '2026-01-06T00:10:00', CODEX)]} lane />);
+      render(<AgentExchange messages={[at('y1', '2026-01-05T23:50:00', FORGE), at('t1', '2026-01-06T00:10:00', CODEX)]} lane inThread />);
       fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
       const days = screen.getAllByTestId('lane-log-day').map((e) => e.textContent ?? '');
       expect(days).toHaveLength(1);
@@ -137,7 +136,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
         meta: { kind: 'delegation', delegation: { to: ['codex'], open: [], closeOn: 'report', unreachable: [] } } },
       { ...msg('k3', 'c1', 3, '그냥 글', CODEX), lane: 'work' as const },
     ];
-    render(<AgentExchange messages={rows} lane />);
+    render(<AgentExchange messages={rows} lane inThread />);
     fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
     const list = screen.getAllByTestId('lane-log-row');
     expect(list.map((r) => r.dataset.kind)).toEqual(['delegation', 'post']);
@@ -154,7 +153,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
       at('d2', '2026-01-05T02:00:00', CODEX),
       at('d3', '2026-01-06T01:00:00', FORGE),
     ];
-    render(<AgentExchange messages={rows} lane />);
+    render(<AgentExchange messages={rows} lane inThread />);
     fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
     const stamps = screen.getAllByTestId('lane-log-stamp').map((e) => e.textContent ?? '');
     for (const s of stamps) expect(s).not.toMatch(/2026/);
@@ -163,7 +162,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
 
   it('칸 접힘의 참여자 칸은 줄어들 수 있고 「작업 로그 N줄」·시각은 남는다', () => {
     const rows = [{ ...msg('w1', 'c1', 1, '글', FORGE), lane: 'work' as const }];
-    render(<AgentExchange messages={rows} lane />);
+    render(<AgentExchange messages={rows} lane inThread />);
     expect(screen.getByTestId('exchange-participants').className).toContain('truncate');
     expect(screen.getByTestId('exchange-participants').className).not.toContain('shrink-0');
   });
@@ -185,7 +184,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
 
     it('띠에 기간과 위임·머지 수를 싣고, 펼치면 시간 묶음이 닫힌 채로 선다', () => {
       // 60줄 · 2분 간격 → 00:10–02:08, 00시·01시·02시 세 묶음
-      render(<AgentExchange messages={longRows(60, 2)} lane />);
+      render(<AgentExchange messages={longRows(60, 2)} lane inThread />);
       const period = screen.getByTestId('lane-period').textContent ?? '';
       expect(period).toContain('1시간 58분');
       expect(period).toContain('위임 18'); // 3의 배수 20개 중 머지 줄(9·39) 둘은 머지
@@ -214,7 +213,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
     });
 
     it('한 묶음이 40줄을 넘으면 20줄 + 「N줄 더」', () => {
-      render(<AgentExchange messages={longRows(55, 1)} lane />);
+      render(<AgentExchange messages={longRows(55, 1)} lane inThread />);
       fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
       fireEvent.click(screen.getAllByTestId('lane-log-hour')[0]!.querySelector('button')!);
       expect(screen.getAllByTestId('lane-log-row')).toHaveLength(20);
@@ -227,7 +226,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
 
     it('강조 점프 대상이 든 묶음은 처음부터 열리고 「더」 뒤에 있어도 그 줄이 그려진다', () => {
       useAppStore.getState().set({ highlightedMessageId: 'l45' });
-      render(<AgentExchange messages={longRows(55, 1)} lane />);
+      render(<AgentExchange messages={longRows(55, 1)} lane inThread />);
       const hours = screen.getAllByTestId('lane-log-hour');
       expect(hours[0]!.dataset.open).toBe('true');
       expect(hours[1]!.dataset.open).toBeUndefined();
@@ -236,7 +235,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
     });
 
     it('50줄 미만은 묶지 않고 띠도 지금 그대로다', () => {
-      render(<AgentExchange messages={longRows(49, 2)} lane />);
+      render(<AgentExchange messages={longRows(49, 2)} lane inThread />);
       expect(screen.queryByTestId('lane-period')).toBeNull();
       fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
       expect(screen.queryAllByTestId('lane-log-hour')).toHaveLength(0);
@@ -248,7 +247,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
   });
 });
 
-describe('대화 / 전체 스위치 (⑥ 시안 s350 D3)', () => {
+describe('스레드의 대화 / 전체 (⑥ 시안 s350 D3 — 고르는 자리는 스레드 ⋯ 메뉴)', () => {
   beforeEach(() => {
     usePrefsStore.getState().setLocale('ko');
     useAppStore.getState().reset();
@@ -268,14 +267,13 @@ describe('대화 / 전체 스위치 (⑥ 시안 s350 D3)', () => {
   ];
 
   it('기본은 「대화」 — 접힌 줄로 선다', () => {
-    render(<><LaneViewSwitch /><AgentExchange messages={rows()} lane /></>);
-    expect(screen.getByTestId('lane-view-chat').getAttribute('aria-checked')).toBe('true');
+    render(<><AgentExchange messages={rows()} lane inThread /></>);
     expect(screen.getByTestId('agent-exchange').getAttribute('data-open')).toBe('false');
   });
 
   it('「전체」를 누르면 접힌 줄이 모두 펼쳐지고, 보는 사람별로 기억한다', () => {
-    render(<><LaneViewSwitch /><AgentExchange messages={rows()} lane /><AgentExchange messages={rows().map((m) => ({ ...m, id: `${m.id}b` }))} lane /></>);
-    fireEvent.click(screen.getByTestId('lane-view-all'));
+    render(<><AgentExchange messages={rows()} lane inThread /><AgentExchange messages={rows().map((m) => ({ ...m, id: `${m.id}b` }))} lane inThread /></>);
+    act(() => setLaneView(ME, 'all'));
     expect(screen.getAllByTestId('agent-exchange').every((el) => el.getAttribute('data-open') === 'true')).toBe(true);
     expect(localStorage.getItem(laneViewKey(ME))).toBe('all');
     // 「전체」에서는 머리말이 접기 버튼이 아니다 — 접기는 스위치 몫
@@ -285,25 +283,25 @@ describe('대화 / 전체 스위치 (⑥ 시안 s350 D3)', () => {
   });
 
   it('「대화」로 돌아오면 손으로 펼친 구간도 접힌다', () => {
-    render(<><LaneViewSwitch /><AgentExchange messages={rows()} lane /></>);
+    render(<><AgentExchange messages={rows()} lane inThread /></>);
     fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
     expect(screen.getByTestId('agent-exchange').getAttribute('data-open')).toBe('true');
-    fireEvent.click(screen.getByTestId('lane-view-all'));
-    fireEvent.click(screen.getByTestId('lane-view-chat'));
+    act(() => setLaneView(ME, 'all'));
+    act(() => setLaneView(ME, 'chat'));
     expect(screen.getByTestId('agent-exchange').getAttribute('data-open')).toBe('false');
     expect(localStorage.getItem(laneViewKey(ME))).toBeNull();
   });
 
   it('기억은 계정마다 따로다', () => {
     setLaneView('someone-else', 'all');
-    render(<AgentExchange messages={rows()} lane />);
+    render(<AgentExchange messages={rows()} lane inThread />);
     expect(screen.getByTestId('agent-exchange').getAttribute('data-open')).toBe('false');
   });
 
   it('「전체」면 긴 띠의 시간 묶음도 펼치고 「N줄 더」 없이 다 그린다(designer #2959 1)', () => {
     const long = Array.from({ length: 55 }, (_, i) => laned(msg(`v${i}`, 'c1', i + 1, `로그 ${i}`, i % 2 ? FORGE : CODEX), 'work'));
-    render(<><LaneViewSwitch /><AgentExchange messages={long} lane /></>);
-    fireEvent.click(screen.getByTestId('lane-view-all'));
+    render(<><AgentExchange messages={long} lane inThread /></>);
+    act(() => setLaneView(ME, 'all'));
     const hours = screen.getAllByTestId('lane-log-hour');
     expect(hours.every((h) => h.dataset.open === 'true')).toBe(true);
     expect(hours.every((h) => h.querySelector('button')!.disabled)).toBe(true);
@@ -311,14 +309,10 @@ describe('대화 / 전체 스위치 (⑥ 시안 s350 D3)', () => {
     expect(screen.queryByTestId('lane-log-more')).toBeNull();
   });
 
-  it('스위치는 켜진 칸만 Tab 에 서고 화살표로 바뀐다(n2)', () => {
-    render(<LaneViewSwitch />);
-    expect(screen.getByTestId('lane-view-chat').tabIndex).toBe(0);
-    expect(screen.getByTestId('lane-view-all').tabIndex).toBe(-1);
-    fireEvent.keyDown(screen.getByTestId('lane-view-switch'), { key: 'ArrowRight' });
-    expect(screen.getByTestId('lane-view-all').getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByTestId('lane-view-all').tabIndex).toBe(0);
-    expect(document.activeElement).toBe(screen.getByTestId('lane-view-all'));
+  it('채널은 스레드에서 고른 「전체」를 따르지 않는다 — 접을 손잡이 없이 다 펼쳐지지 않게', () => {
+    setLaneView(ME, 'all');
+    render(<AgentExchange messages={rows()} lane />);
+    expect(screen.getByTestId('agent-exchange').getAttribute('data-open')).toBe('false');
   });
 });
 
@@ -331,5 +325,39 @@ describe('작업 로그 참여자 순서 (⑥)', () => {
     ];
     expect(laneParticipants(rs)).toEqual([CODEX, FORGE]);
     expect(laneParticipants(rs.slice(0, 2))).toEqual([FORGE, CODEX]);
+  });
+});
+
+describe('채널에 선 작업 글 묶음 (대화 쪽 시안 11판)', () => {
+  beforeEach(() => {
+    usePrefsStore.getState().setLocale('ko');
+    useAppStore.getState().reset();
+    setController({} as unknown as Controller);
+    useAppStore.getState().set({
+      me: acc(ME, 'alice'),
+      accounts: { [ME]: acc(ME, 'alice'), [FORGE]: acc(FORGE, 'forge', 'agent'), [CODEX]: acc(CODEX, 'codex', 'agent') },
+    });
+  });
+  afterEach(() => { cleanup(); });
+
+  it('누구의 작업 글 몇 줄인지로 접고, 줄을 누르면 본문, 「작업 글 접기」로 닫는다', () => {
+    render(<AgentExchange messages={[
+      laned(msg('w1', 'c1', 1, '채널 작업 하나', FORGE), 'work'),
+      laned(msg('w2', 'c1', 2, '채널 작업 둘', CODEX), 'work'),
+    ]} lane />);
+    const fold = screen.getByTestId('agent-exchange-toggle');
+    expect(fold.textContent).toContain('forge · codex의 작업 글');
+    expect(fold.textContent).toContain('2줄 · 마지막');
+    expect(fold.textContent).not.toContain('작업 로그');
+    fireEvent.click(fold);
+    const list = screen.getAllByTestId('lane-log-row');
+    expect(list).toHaveLength(2);
+    expect(list[0]!.textContent).toContain('forge');
+    fireEvent.click(list[0]!.querySelector('button')!);
+    expect(screen.getAllByText('채널 작업 하나').length).toBeGreaterThan(0);
+    const close = screen.getByTestId('agent-exchange-toggle');
+    expect(close.textContent).toBe('작업 글 접기');
+    fireEvent.click(close);
+    expect(screen.queryAllByTestId('lane-log-row')).toHaveLength(0);
   });
 });
