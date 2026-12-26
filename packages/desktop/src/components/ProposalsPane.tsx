@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CollabFileChange, CollabOp, CollabProposal, CollabRepoView } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
-import { getController } from '../state/controller';
+import { getController, type Controller } from '../state/controller';
+import { sessionNumber } from '../lib/sessionEnd';
 import {
   conflictPath, conflictPeers, conflictReason, countFor, decisionOutcome, isSoloDecision, keyTail, matchesFilter, missingCheck,
-  opBlockedByRule, opKind, proposalChecks, proposalFiles, proposalKind, refreshCollabProposals, useCollabProposals, validTime,
+  opBlockedByRule, opKind, proposalChecks, proposalFiles, proposalKind, useCollabProposals, useCollabSession, validTime,
   type CollabFilter, type OpKind, type ProposalKind,
 } from '../lib/collabProposals';
 import { monthDayLabel, stampLabel, timeLabel } from '../lib/day';
@@ -12,6 +13,7 @@ import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n';
 import { Identity } from './Identity';
 import { ActionButton } from './ui/ActionButton';
+import { WarnGlyph } from './ui/glyphs';
 import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
 
 /**
@@ -65,15 +67,23 @@ const FILE: Record<CollabFileChange['change'], { mark: string; label: MessageKey
 const LINK = 'rounded-row text-sub text-state-active hover:underline';
 type Actors = Record<string, string>;
 
+/** 세션이 바뀌면 화면을 새로 세운다 — 고른 제안과 거르개가 다른 커뮤니티로 넘어가지 않게. */
 export function ProposalsPane({ onOpenConnection }: { onOpenConnection: () => void }) {
+  const session = useCollabSession();
+  return <Pane key={session ? sessionNumber(session) : 'none'} session={session} onOpenConnection={onOpenConnection} />;
+}
+
+function Pane({ session, onOpenConnection }: { session: Controller | null; onOpenConnection: () => void }) {
   const t = useT();
   const locale = useLocale();
-  const snapshot = useCollabProposals(true);
+  const { snapshot, refresh } = useCollabProposals(session);
   const isAdmin = useActiveStore((s) => s.me?.isAdmin ?? false);
   const [filter, setFilter] = useState<CollabFilter>('open');
   const [picked, setPicked] = useState<{ repo: string; oid: string } | null>(null);
   /** 자세히 보기에서 돌아왔을 때 포커스를 되돌릴 줄. */
   const [returnTo, setReturnTo] = useState<string | null>(null);
+  /** 겹친 상대에서 건너온 제안 — 누른 단추가 사라지므로 새 제목이 포커스를 받는다. */
+  const [jumpedTo, setJumpedTo] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
 
   const view = snapshot.kind === 'known' ? snapshot.view : null;
@@ -86,7 +96,7 @@ export function ProposalsPane({ onOpenConnection }: { onOpenConnection: () => vo
 
   const retry = async () => {
     setRetrying(true);
-    await refreshCollabProposals();
+    await refresh();
     setRetrying(false);
   };
   const retryButton = <ActionButton size="sm" busy={retrying} onClick={() => void retry()}>{t('collab.retry')}</ActionButton>;
@@ -114,7 +124,8 @@ export function ProposalsPane({ onOpenConnection }: { onOpenConnection: () => vo
     body = (
       <Detail
         key={proposal.intentOid} repo={repo} proposal={proposal} actors={actors}
-        onOpen={(oid) => setPicked({ repo: repo.repo, oid })}
+        focusTitle={jumpedTo === proposal.intentOid}
+        onOpen={(oid) => { setJumpedTo(oid); setPicked({ repo: repo.repo, oid }); }}
       />
     );
   } else {
@@ -148,13 +159,21 @@ export function ProposalsPane({ onOpenConnection }: { onOpenConnection: () => vo
     <main data-testid="proposals-pane" className="flex min-w-0 flex-1 flex-col bg-surface">
       <header className="flex min-h-[47px] items-center gap-2 border-b border-border px-5 py-2">
         {inDetail
-          ? <button type="button" autoFocus data-testid="collab-back" className={LINK} onClick={() => { setReturnTo(picked!.oid); setPicked(null); }}>‹ {t('collab.title')}</button>
+          ? <button type="button" autoFocus data-testid="collab-back" className={LINK} onClick={() => { setReturnTo(picked!.oid); setJumpedTo(null); setPicked(null); }}>‹ {t('collab.title')}</button>
           : <h1 className="text-name font-semibold">{t('collab.title')}</h1>}
         {inDetail && <span className="ml-auto shrink-0 text-meta text-fg-muted">{checked}</span>}
       </header>
       {/* 화면이 바뀌면 맨 위에서 시작한다 — 목록의 스크롤 자리를 물려받으면 제목이 가려진 채 열린다. */}
       <div key={inDetail ? picked!.oid : 'list'} className="min-h-0 flex-1 overflow-y-auto px-5 py-3.5">
-        <div className="max-w-[960px]">{body}</div>
+        <div className="max-w-[960px]">
+          {snapshot.kind === 'known' && snapshot.failed && (
+            <div role="status" data-testid="collab-stale" title={snapshot.failed} className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-row bg-warning-surface px-3 py-1.5 text-sub">
+              <span className="flex min-w-0 items-center gap-1.5 break-keep"><span className="shrink-0 text-warning"><WarnGlyph /></span>{t('collab.stale', { time: timeLabel(snapshot.checkedAt, locale) })}</span>
+              {retryButton}
+            </div>
+          )}
+          {body}
+        </div>
       </div>
     </main>
   );
@@ -246,13 +265,15 @@ function Row({ repo, proposal: p, actors, focus, onFocused, onOpen }: {
   );
 }
 
-function Detail({ repo, proposal: p, actors, onOpen }: {
-  repo: CollabRepoView; proposal: CollabProposal; actors: Actors; onOpen: (oid: string) => void;
+function Detail({ repo, proposal: p, actors, focusTitle, onOpen }: {
+  repo: CollabRepoView; proposal: CollabProposal; actors: Actors; focusTitle: boolean; onOpen: (oid: string) => void;
 }) {
   const t = useT();
   const locale = useLocale();
   const kind = proposalKind(p);
   const at = validTime(p.createdAt);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { if (focusTitle) titleRef.current?.focus(); }, [focusTitle]);
   const { checks, ordered } = proposalChecks(p);
   const files = proposalFiles(p);
   const repeated = new Set(checks.map((c) => c.kind)).size < checks.length;
@@ -265,7 +286,7 @@ function Detail({ repo, proposal: p, actors, onOpen }: {
   return (
     <article data-testid="collab-detail" data-kind={kind}>
       <div className="flex flex-wrap items-center gap-2"><KindChip kind={kind} /><Effects proposal={p} /></div>
-      <h1 className="mt-2 text-title font-semibold leading-snug [overflow-wrap:anywhere]">{p.title}</h1>
+      <h1 ref={titleRef} tabIndex={-1} className="mt-2 text-title font-semibold leading-snug outline-none [overflow-wrap:anywhere]">{p.title}</h1>
       <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sub text-fg-muted">
         <Who actorKey={p.ownerKeyId} actors={actors} role="by" />
         {at && <span>{t('collab.submittedAt', { time: stampLabel(at, locale) })}</span>}
@@ -291,7 +312,7 @@ function Detail({ repo, proposal: p, actors, onOpen }: {
                 {outcome && <span>{t(outcome === 'mixed' ? 'collab.decision.mixed' : `collab.kind.${outcome}`)}</span>}
                 {when && <span>{stampLabel(when, locale)}</span>}
               </div>
-              <p className={`mt-1.5 text-sub [overflow-wrap:anywhere] ${d.reason ? '' : 'text-fg-muted'}`}>{d.reason || t('collab.decision.noReason')}</p>
+              <p className={`mt-1.5 whitespace-pre-line text-sub [overflow-wrap:anywhere] ${d.reason ? '' : 'text-fg-muted'}`}>{d.reason || t('collab.decision.noReason')}</p>
             </div>
           );
         })}
@@ -321,7 +342,7 @@ function Detail({ repo, proposal: p, actors, onOpen }: {
         {p.ops.map((o) => <OpRow key={o.oid} op={o} />)}
       </Section>
 
-      <Section title={files ? t('collab.section.filesCount', { count: files.length }) : t('collab.section.files')}>
+      <Section title={files?.length ? t('collab.section.filesCount', { count: files.length }) : t('collab.section.files')}>
         {!files?.length && <Muted>{t(files ? 'collab.files.none' : 'collab.files.absent')}</Muted>}
         {files?.map((f) => {
           const change = own(FILE, f.change);

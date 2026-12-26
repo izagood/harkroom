@@ -3628,7 +3628,7 @@ export const en = {
   'projection.banner.dismiss': 'Later',
   /** 고치는 문. **띠 안에 붙는다**(문서) — 좁은 칸에서는 이 문이 없었다. */
   'projection.banner.openSettings': 'Set up now',
-  'projection.banner.unconfigured': 'avcs projection is off, so the Proposals screen is empty.',
+  'projection.banner.unconfigured': 'No change server is connected, so the Proposals screen is empty.',
 
   /**
    * 같은 사정이 **리스 목록에** 뜻하는 것. 띠가 "고장났다"를 말하는 동안 이 줄은
@@ -5203,6 +5203,7 @@ export const en = {
   'collab.filter.done': 'Accepted or rejected {count}',
   'collab.filter.all': 'All',
   'collab.checkedAt': 'Checked at {time}',
+  'collab.stale': 'Couldn’t refresh · as of {time}',
   'collab.goChannel': 'Go to #{name} →',
   'collab.goChannels': 'Go to a channel ({count})',
   'collab.whichChannel': 'Which channel?',
@@ -5268,7 +5269,7 @@ export const en = {
   'collab.decision.mixed': 'Partly accepted',
   'collab.checks.none': 'No check has been recorded yet.',
   'collab.checks.selfReported': 'Results are as reported. Harkroom hasn’t verified them.',
-  'collab.checks.order': 'If a check appears more than once, the lower one is newer.',
+  'collab.checks.order': 'Repeated checks are listed by their stated time, which the uploader also wrote.',
   'collab.check.parse': 'Files can be parsed',
   'collab.check.typecheck': 'Type check',
   'collab.check.lint': 'Lint',
