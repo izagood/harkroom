@@ -45,6 +45,135 @@ class MandateChip extends StatelessWidget {
   }
 }
 
+/// 일에 더하는 카드의 「어느 일」을 받은 상태.
+enum CardWorkLoad { loading, failed, ready }
+
+/// 어느 일에 더하나 — 볼 수 있는 사람에게만 이름과 링크를 주고, 볼 수 없으면 볼 수 없다는 말만 한다(데스크톱 `WorkBox` 와 같다).
+class CardWorkBox extends StatelessWidget {
+  const CardWorkBox({
+    super.key,
+    required this.load,
+    required this.work,
+    required this.ended,
+    required this.mine,
+    this.agentHandle,
+    this.span,
+    this.denyOnlyText,
+    required this.onRetry,
+    required this.onOpen,
+  });
+
+  final CardWorkLoad load;
+  final CardWork? work;
+  final bool ended;
+
+  /// 「내가 시켰거나」로 적을 사람인가.
+  final bool mine;
+  final String? agentHandle;
+
+  /// 더하기의 기한(「7일」). 모르면 줄을 그리지 않는다.
+  final String? span;
+
+  /// [거절]만 남았을 때의 까닭과 다음 길.
+  final String? denyOnlyText;
+  final VoidCallback onRetry;
+  final void Function(String messageId) onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final tok = context.tokens;
+    final theme = Theme.of(context);
+    final body = theme.textTheme.bodySmall?.copyWith(color: tok.fg);
+    final muted = theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted);
+    final w = work;
+    final name = w?.name == null || w!.name!.isEmpty ? t.permWorkUnnamed : w.name!;
+    final Widget what = switch (load) {
+      CardWorkLoad.loading => Text(t.permWorkLoading, style: muted),
+      CardWorkLoad.failed => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(t.permWorkFailed, style: muted),
+            TextButton(
+              key: const Key('perm-work-retry'),
+              style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 44)),
+              onPressed: onRetry,
+              child: Text(t.commonRetry),
+            ),
+          ],
+        ),
+      CardWorkLoad.ready when !(w?.visible ?? false) => Text(ended ? t.permWorkHiddenEnded : t.permWorkHidden, style: muted),
+      CardWorkLoad.ready when w!.messageId != null => InkWell(
+          key: const Key('perm-work-link'),
+          onTap: () => onOpen(w.messageId!),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              heightFactor: 1,
+              child: Text(name, style: body?.copyWith(color: tok.accentText, decoration: TextDecoration.underline)),
+            ),
+          ),
+        ),
+      CardWorkLoad.ready => Text(name, style: body),
+    };
+    // 더할 수 있는 사람과 더한 뒤에만 — 버튼 없는 사람에게는 [이번 한 번]의 범위로 읽힌다.
+    final applies = ended || (w?.canAdd ?? false);
+    final note = ended || w == null || !w.visible
+        ? null
+        : switch (w.why) {
+            'closed' => t.permWorkClosed,
+            'not_requester' => t.permWorkNotMine,
+            'not_pending' => t.permWorkNotPending,
+            'cannot_decide' => t.permErrForbidden,
+            _ => null,
+          };
+    Widget row(String label, Widget value) => Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [Text(label, style: theme.textTheme.labelSmall?.copyWith(color: tok.fgMuted)), value],
+          ),
+        );
+    return Container(
+      key: const Key('perm-work'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 4),
+      decoration: BoxDecoration(
+        color: tok.surfaceSunken,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: tok.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          row(t.permWorkRow, what),
+          if (applies)
+            row(
+              ended ? t.permWorkApplies : '${t.permWorkApplies} · ${t.permWorkAdd}',
+              Column(
+                key: const Key('perm-work-applies'),
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(mine ? t.permWorkAppliesMine : t.permWorkAppliesTheirs, style: body),
+                  Text(agentHandle == null ? t.permWorkAgentUnnamed : t.permWorkAgent(agentHandle!), style: muted),
+                ],
+              ),
+            ),
+          if (applies && span != null)
+            row(
+              ended ? t.permWorkUntilRow : '${t.permWorkUntilRow} · ${t.permWorkAdd}',
+              Text(t.permWorkUntil(span!), key: const Key('perm-work-until'), style: body),
+            ),
+          if (note != null) Padding(padding: const EdgeInsets.only(bottom: 6), child: Text(note, key: const Key('perm-work-note'), style: muted)),
+          if (denyOnlyText != null)
+            Padding(padding: const EdgeInsets.only(bottom: 6), child: Text(denyOnlyText!, key: const Key('perm-work-deny-only'), style: body)),
+        ],
+      ),
+    );
+  }
+}
+
 /// 더할 줄 — cap 알약 · 고정폭 scope · 한도 칩.
 class PermissionLineBox extends StatelessWidget {
   const PermissionLineBox({super.key, required this.line, this.limits, this.once, this.warnings = const []});

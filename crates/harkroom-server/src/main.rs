@@ -772,6 +772,29 @@ async fn main() {
         }
         _ => None,
     };
+    // 일에 더한 허락 빼기(`DELETE /permission-requests/{request}/line`). 권한이 모자라면 이 길만 닫고 기동은 막지 않는다 —
+    // 카드도 빼기를 권하지 않는다.
+    let work_line_revoke = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::{perm_card as pc, work_line_revoke as k};
+            let need = [k::WORK_LINE_REVOKE_PRIVILEGES, pc::PERM_CARD_PRIVILEGES].concat();
+            match write::missing_in(w, &need, pc::PERM_CARD_SEQUENCE_PRIVILEGES).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: work line revoke core off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: work line revoke core off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // S5.4 AT6 — 자동화 고치기(`PATCH /automations/{id}`) + 위임 끝 카드 갱신. 두 겹 잠금.
     let automation_patch = match &state.write {
         Some(w) => {
@@ -3446,6 +3469,18 @@ async fn main() {
                             eprintln!("front: work-scoped thread note off — privilege check failed")
                         }
                     }
+                    // 시킨 사람별 메모(마이그 289 표). 권한이 없으면 그 턴들의 메모만 닫힌다.
+                    match write::missing_in(w, n::TURN_NOTE_PRIVILEGES, &[]).await {
+                        Ok(tm) if tm.is_empty() => n::enable_turn_note(),
+                        Ok(tm) => {
+                            eprintln!(
+                                "front: per-asker thread note off — missing privileges {tm:?}"
+                            )
+                        }
+                        Err(_) => {
+                            eprintln!("front: per-asker thread note off — privilege check failed")
+                        }
+                    }
                     Some(w.clone())
                 }
                 Ok(m) => {
@@ -4285,6 +4320,17 @@ async fn main() {
             Err(e) => eprintln!(
                 "front: principal shadow off — privilege check failed ({})",
                 e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
+    // 소유자 확인(`HARKROOM_OWNER_ASK`)이 쓰는 권한 — 모자라면 켰을 때 카드를 세우거나 읽지 못하므로 미리 적는다.
+    if let Some(w) = &post_write {
+        match harkroom_server::core::owner_ask::missing(w, &state.pool).await {
+            Ok(m) if m.is_empty() => {}
+            Ok(m) => eprintln!("front: owner approval not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: owner approval not ready — privilege check failed ({})",
+                db_trace::kind(&e)
             ),
         }
     }
@@ -5210,6 +5256,16 @@ async fn main() {
             core_routes.router = core_routes.router.merge(ml.router);
             core_routes.http.extend(ml.http);
             core_routes.sockets.extend(ml.sockets);
+        }
+        if let Some(write) = work_line_revoke {
+            let wl = harkroom_server::core::work_line_revoke::routes(
+                write,
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(wl.router);
+            core_routes.http.extend(wl.http);
+            core_routes.sockets.extend(wl.sockets);
         }
         // S5.4 AT6 — 자동화 고치기. 권한이 다 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = automation_patch {

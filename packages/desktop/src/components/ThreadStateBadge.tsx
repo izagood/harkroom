@@ -10,7 +10,7 @@ import { useT } from '../i18n/useT';
  * `my-turn` 은 `state-turn`(주황), `stuck` 은 `state-stuck`(빨강)이다. 둘 다 사람을 부르지만
  * **사람이 할 일이 다르다** — "답하면 풀린다"와 "손을 대야 한다".
  *
- * 나머지 셋(`waiting`·`running`·`done`)은 무채색이다. 강조가 다섯에 고르게 뿌려지는 순간
+ * 나머지 넷(`waiting`·`running`·`done`·`stopped`)은 무채색이다. 강조가 다섯에 고르게 뿌려지는 순간
  * "내 차례"라는 신호가 죽는다(규칙 03).
  */
 export function ThreadStateBadge({ state, className = '' }: { state: ThreadState; className?: string }) {
@@ -55,6 +55,7 @@ const TONE: Record<ThreadState, string> = {
   waiting: 'text-fg-muted',
   running: 'text-fg-agent',
   done: 'text-fg-subtle',
+  stopped: 'text-fg-muted',
 };
 
 const DOT: Record<ThreadState, string> = {
@@ -63,4 +64,5 @@ const DOT: Record<ThreadState, string> = {
   waiting: 'bg-state-waiting',
   running: 'bg-state-running',
   done: 'bg-state-done',
+  stopped: 'bg-state-waiting',
 };

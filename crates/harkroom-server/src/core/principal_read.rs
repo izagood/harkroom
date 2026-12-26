@@ -27,7 +27,7 @@ pub const UNKNOWN_CODE: &str = "asker_unknown";
 
 /// 인자가 짚은 채널·스레드·첨부를 시킨 사람도 보는지 먼저 확인하는 도구. `thread.*` 쓰기도 넣는다 — 거절·확인 답에 지금 값
 /// (메모 글·인계 칸·제목)이 실린다. `inbox.poll` 은 에이전트에게 온 모든 글의 목록이라 통째로 거절한다.
-/// `message.askBundle` 은 짚은 카드의 물음·선택지가 묶음 글에 실린다.
+/// `message.askBundle` 은 짚은 카드의 물음·선택지가 묶음 글에 실리고, 묶음을 고치는 부름은 둘 다 묶음 글을 답으로 준다.
 pub const GATED: &[&str] = &[
     "message.read",
     "channel.doc",
@@ -40,6 +40,7 @@ pub const GATED: &[&str] = &[
     "attachment.fetch",
     "inbox.poll",
     "message.askBundle",
+    "message.askBundleResolve",
 ];
 
 /// 답을 시킨 사람도 보는 채널로 좁히는 도구. `thread.plan`·`thread.decision` 은 읽기만 — 다른 스레드에서 온 줄이 섞인다.
@@ -234,18 +235,18 @@ async fn refuse(pool: &PgPool, askers: &[String], tool: &str, args: &Value) -> s
             .and_then(Value::as_str)
             .filter(|s| super::channels::is_uuid(s))
     };
-    if tool == "message.askBundle" {
-        // 글을 세우는 도구라 세울 곳은 보지 않는다 — 사본이 실릴 카드만 본다.
-        let cards: Vec<&str> = args
+    if tool == "message.askBundle" || tool == "message.askBundleResolve" {
+        // 새 묶음을 세울 곳은 보지 않는다 — 사본이 실릴 카드와, 답에 실릴 있던 묶음이 선 곳을 본다.
+        let cards = args
             .get("items")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|i| i.get("mirrorOf")?.as_str())
-            .filter(|s| super::channels::is_uuid(s))
-            .collect();
-        for card in cards {
-            if let Some(ch) = channel_of(pool, card).await?
+            .filter(|s| super::channels::is_uuid(s));
+        let copied: Vec<&str> = id("bundleId").into_iter().chain(cards).collect();
+        for message in copied {
+            if let Some(ch) = channel_of(pool, message).await?
                 && !all_see(pool, askers, &ch).await?
             {
                 return Ok(true);
@@ -351,18 +352,20 @@ pub async fn narrowed(
     tool: &str,
     args: &Value,
     askers: &[String],
+    side: &super::turn_principal::Side,
 ) -> Option<Option<String>> {
     use super::mcp::{plan_read, reads2, reads4, search, thread_decision, tools};
     Some(match tool {
         "message.search" => search::answer_for(pool, me, args, askers).await,
         "channel.list" => tools::channel_list(pool, me, args, askers).await,
-        "thread.note.list" => reads2::thread_note_list(pool, me, args, askers).await,
+        "thread.note.list" => reads2::thread_note_list(pool, me, args, askers, side).await,
         "grant.list" => reads4::answer_for(pool, me, tool, args, askers).await,
         "thread.plan" if writes.plan_read && args.get("plan").is_none() => {
             plan_read::answer_for(pool, me, args, askers).await
         }
         "thread.decision" if writes.plan_read => {
-            thread_decision::answer_for(pool, writes.decision.as_ref(), me, args, askers).await
+            thread_decision::answer_for(pool, writes.decision.as_ref(), me, args, askers, side)
+                .await
         }
         _ => return None,
     })

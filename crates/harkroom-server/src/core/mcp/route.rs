@@ -8,6 +8,7 @@
 //!
 //! 긴 폴(`inbox.poll` 이 서버에서 머무는 것)은 끊기지 않는다 — 상류 클라이언트(`proxy::Upstream`)와 앞단 서버 어디에도 요청 시간
 //! 제한이 없다(TS 쪽 제한이 그대로 정본).
+use crate::core::turn_principal::{self, Side};
 use crate::proxy;
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, State};
@@ -71,6 +72,15 @@ const AGENT_ONLY: &str = r#"{"error":{"code":"agent_only","message":"MCP surface
 /// fastify `FST_ERR_CTP_BODY_TOO_LARGE` 를 TS 오류 처리기(buildServer.ts)가 소문자 code 로 내보낸 꼴.
 const TOO_LARGE: &str =
     r#"{"error":{"code":"fst_err_ctp_body_too_large","message":"Request body is too large"}}"#;
+
+/// 라우트가 시킨 사람을 정해 넘기는 도구. `thread.plan*`·`thread.note`·`turn.context` 는 제 답에서 정한다.
+const SPLIT_TOOLS: &[&str] = &[
+    "message.post",
+    "message.report",
+    "message.ask",
+    "thread.decision",
+    "thread.note.list",
+];
 
 fn json(status: StatusCode, body: &'static str) -> Response<Body> {
     let mut r = Response::new(Body::from(body));
@@ -159,6 +169,31 @@ pub async fn handle(
                     return refused;
                 }
             }
+            // 턴 맥락을 시킨 사람별로 — 이 턴이 누구 쪽인지 서버가 정한다. 못 읽으면 닫는다(꺼졌으면 읽지 않는다).
+            let side = if SPLIT_TOOLS.contains(&tool) {
+                match turn_principal::side(&pool, &me.id, cause.as_deref()).await {
+                    Ok(s) => s,
+                    Err(_) => return Some(super::db_retry::unavailable(tool)),
+                }
+            } else {
+                Side::Off
+            };
+            let mut args = args;
+            if matches!(side, Side::Others(_) | Side::Unknown(_))
+                && let Some(ids) = args.get("noDecision").and_then(serde_json::Value::as_array)
+            {
+                // 다른 사람 말은 이 턴이 처분하지 못한다 — 그 id 만 뺀다. 꼴이 틀린 값은 아래 검사가 거절하게 둔다.
+                let ids: Vec<String> = ids
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                if ids.iter().all(|i| crate::core::channels::is_uuid(i)) {
+                    match turn_principal::own_words(&pool, &side, ids).await {
+                        Ok(own) => args["noDecision"] = serde_json::json!(own),
+                        Err(_) => return Some(super::db_retry::unavailable(tool)),
+                    }
+                }
+            }
             // 읽기 범위 — 남이 시킨 턴은 그 사람도 보는 곳만 읽는다. 회차는 시킨 사람이 없다.
             if bg_job.is_none() && crate::core::principal_read::on(&me.id) {
                 use crate::core::principal_read::{before, narrowed};
@@ -168,10 +203,14 @@ pub async fn handle(
                         Err(refused) => return Some(refused),
                     };
                 if !askers.is_empty()
-                    && let Some(r) = narrowed(&pool, &writes, &me, tool, &args, &askers).await
+                    && let Some(r) =
+                        narrowed(&pool, &writes, &me, tool, &args, &askers, &side).await
                 {
                     return r;
                 }
+            }
+            if tool == "thread.note.list" && matches!(side, Side::Others(_)) {
+                return super::reads2::thread_note_list(&pool, &me, &args, &[], &side).await;
             }
             // 백그라운드 회차의 기억 쓰기 — 상한 예약·변경 기록을 감싼다. 다른 답보다 먼저 본다(회차 글 cause 는 uuid 라 보통 쓰기 길이 먼저 집을 수 있다). 권한이 없으면 답하지 않는다(감싸기 없이 쓰지 않는다).
             if let Some(job) = bg_job
@@ -274,6 +313,7 @@ pub async fn handle(
                     &me,
                     disposal_root.as_deref(),
                     &disposal,
+                    &side,
                     r,
                 )
                 .await;
@@ -351,6 +391,7 @@ pub async fn handle(
                     &me,
                     disposal_root.as_deref(),
                     &facts,
+                    &side,
                     r,
                 )
                 .await;
@@ -361,6 +402,7 @@ pub async fn handle(
                         &me,
                         disposal_root.as_deref(),
                         &disposal,
+                        &side,
                         r,
                     )
                     .await,

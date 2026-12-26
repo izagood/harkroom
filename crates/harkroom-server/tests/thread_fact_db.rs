@@ -3,6 +3,7 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI `db-tests` 가 마이그레이션을 다 적용한 DB 를 넘긴다).
 use harkroom_server::auth::Account;
 use harkroom_server::core::mcp::thread_fact::{self, Fact};
+use harkroom_server::core::turn_principal::Side;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -125,6 +126,7 @@ async fn facts_are_written_after_a_report_and_read_back() {
                 fact("measure", "p95 120ms", Some("로컬 · 표본 50"), &[]),
                 fact("state", "브랜치 올림", None, &[]),
             ],
+            &Side::Off,
             posted(&r1),
         )
         .await,
@@ -142,6 +144,7 @@ async fn facts_are_written_after_a_report_and_read_back() {
         &h,
         Some(&root),
         &[fact("state", "x", None, &[])],
+        &Side::Off,
         posted(&r1),
     )
     .await;
@@ -152,6 +155,7 @@ async fn facts_are_written_after_a_report_and_read_back() {
             &a,
             Some(&root),
             &[fact("state", "x", None, &[])],
+            &Side::Off,
             posted(&r1),
         )
         .await,
@@ -160,9 +164,16 @@ async fn facts_are_written_after_a_report_and_read_back() {
 
     // 남의 글·다른 스레드 글은 출처가 못 된다.
     for (who, src) in [(&b, r1.as_str()), (&a, other.as_str())] {
-        let r = thread_fact::write(&w, who, &root, src, &fact("state", "x", None, &[]))
-            .await
-            .unwrap();
+        let r = thread_fact::write(
+            &w,
+            who,
+            &root,
+            src,
+            &fact("state", "x", None, &[]),
+            &Side::Off,
+        )
+        .await
+        .unwrap();
         assert_eq!(r.unwrap_err(), "invalid_source");
     }
 
@@ -183,6 +194,7 @@ async fn facts_are_written_after_a_report_and_read_back() {
                     &["99999999-9999-4999-8999-999999999999"],
                 ),
             ],
+            &Side::Off,
             posted(&r2),
         )
         .await,
@@ -227,7 +239,15 @@ async fn facts_are_written_after_a_report_and_read_back() {
     assert_eq!(v["omitted"]["sourceDeleted"], 1);
 
     // 조건 없는 measure 는 표가 막는다(도구 관문 밖에서 들어와도).
-    let r = thread_fact::write(&w, &a, &root, &r1, &fact("measure", "x", None, &[])).await;
+    let r = thread_fact::write(
+        &w,
+        &a,
+        &root,
+        &r1,
+        &fact("measure", "x", None, &[]),
+        &Side::Off,
+    )
+    .await;
     assert!(r.is_err());
 }
 
@@ -281,20 +301,41 @@ async fn continued_thread_reads_live_facts_of_the_thread_before_it() {
             .collect()
     };
     let r_old = say(&read, &ch, Some(&old), &a.id, "보고", json!({})).await;
-    let kept = thread_fact::write(&w, &a, &old, &r_old, &fact("state", "앞 1", None, &[]))
-        .await
-        .unwrap()
-        .unwrap();
+    let kept = thread_fact::write(
+        &w,
+        &a,
+        &old,
+        &r_old,
+        &fact("state", "앞 1", None, &[]),
+        &Side::Off,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let r_far = say(&read, &ch2, Some(&far), &a.id, "보고", json!({})).await;
-    thread_fact::write(&w, &a, &far, &r_far, &fact("state", "딴 채널", None, &[]))
-        .await
-        .unwrap()
-        .unwrap();
+    thread_fact::write(
+        &w,
+        &a,
+        &far,
+        &r_far,
+        &fact("state", "딴 채널", None, &[]),
+        &Side::Off,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let r_new = say(&read, &ch, Some(&new), &a.id, "보고", json!({})).await;
-    thread_fact::write(&w, &a, &new, &r_new, &fact("state", "지금 1", None, &[]))
-        .await
-        .unwrap()
-        .unwrap();
+    thread_fact::write(
+        &w,
+        &a,
+        &new,
+        &r_new,
+        &fact("state", "지금 1", None, &[]),
+        &Side::Off,
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     // 잇기 전 — 이 스레드의 줄만.
     let v = thread_fact::read_for(&read, &new, false).await.unwrap();
@@ -324,6 +365,7 @@ async fn continued_thread_reads_live_facts_of_the_thread_before_it() {
         &old,
         &r_old2,
         &fact("state", "앞 2", None, &[kept.id.as_str()]),
+        &Side::Off,
     )
     .await
     .unwrap()

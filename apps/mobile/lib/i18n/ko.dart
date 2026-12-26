@@ -454,12 +454,108 @@ class StringsKo implements Strings {
 
   @override
   String get permOpenOriginal => '원본 카드 열기';
+  @override
+  String permMirrorTitle(String agent) => '권한 요청 · $agent';
+  @override
+  String get permMirrorDecide => '원래 카드가 있는 채널에서 내용을 확인하고 정해 주세요.';
+  @override
+  String get permOpenOriginalCard => '원래 카드 열기';
 
   @override
   String get permMirrorOf => '거울 · 여기서 정해도 원본이 정해진다';
 
   @override
   String permLimitUses(int n) => '$n회';
+
+  @override
+  String get permWorkRow => '어느 일';
+
+  @override
+  String get permWorkApplies => '적용';
+
+  @override
+  String get permWorkUntilRow => '언제까지';
+
+  @override
+  String permWorkUntil(String span) => '최대 $span. 그 스레드의 위임장이 끝나면 같이 끝난다';
+
+  @override
+  String get permWorkAppliesMine => '이 일이 시작된 스레드에서 내가 시켰거나 시킬 일과 그 아래 전체';
+
+  @override
+  String get permWorkAppliesTheirs => '이 일이 시작된 스레드에서 시킨 사람이 시켰거나 시킬 일과 그 아래 전체';
+
+  @override
+  String permWorkAgent(String agent) => '$agent 에이전트가 하는 머지만';
+
+  @override
+  String get permWorkAgentUnnamed => '이 카드를 세운 에이전트가 하는 머지만';
+
+  @override
+  String get permWorkLoading => '어느 일인지 확인하는 중';
+
+  @override
+  String get permWorkFailed => '어느 일인지 불러오지 못했다.';
+
+  @override
+  String get permWorkUnnamed => '이름 없는 일';
+
+  @override
+  String get permWorkHidden => '볼 수 없는 채널의 일이라 더할 수 없다';
+
+  @override
+  String get permWorkHiddenEnded => '볼 수 없는 채널의 일';
+
+  @override
+  String get permWorkAdd => '이 일의 스레드에 더하기';
+
+  @override
+  String permWorkAddUpTo(String span) => '이 일의 스레드에 더하기 · 최대 $span';
+
+  @override
+  String get permWorkClosed => '이 일은 끝났거나 멈춰서 더할 수 없다. 시킨 사람이 새 글로 다시 시키면 새 카드에서 더할 수 있다';
+
+  @override
+  String get permWorkNotMine => '이 일을 시킨 사람만 더할 수 있다';
+
+  @override
+  String get permWorkNotPending => '이 요청은 시한이 지나 더할 수 없다';
+
+  @override
+  String get permWorkNone => '이 머지가 속한 일에는 허락을 더할 수 없다';
+
+  @override
+  String get permWorkElsewhere => '어느 일에 더하는지는 원래 카드에서 보고 정한다';
+
+  @override
+  String get permWorkDenyOnly => '여기서는 허락할 수 없다. 이 일을 시킨 사람이 정하거나, 머지가 막힌 뒤 [이번 한 번]으로 정한다';
+
+  @override
+  String get permWorkDenyOnlyRequester => '여기서는 허락할 수 없다. 이 일을 시킨 사람이 정한다';
+
+  @override
+  String get permWorkDenyOnlyClosed => '여기서는 허락할 수 없다. 머지가 막힌 뒤 [이번 한 번]으로 정할 수도 있다';
+
+  @override
+  String get permWorkHead => '허락 요청';
+
+  @override
+  String get permStateAddedWork => '이 일의 스레드에 더함';
+
+  @override
+  String get permStateWorkRevoked => '이 카드로 더한 허락을 뺐다';
+
+  @override
+  String permResultAddedWork(String who) => '이 일의 스레드에 더함 · $who';
+
+  @override
+  String get permOldMerge => '머지 허락 방식이 바뀌기 전에 선 카드다. 여기서는 [이번 한 번]만 허락할 수 있다';
+
+  @override
+  String get permOldMergeDenyOnly => '머지 허락 방식이 바뀌기 전에 선 카드라 여기서는 허락할 수 없다. 거절한 뒤 에이전트가 다시 청하면 새 카드에서 정한다';
+
+  @override
+  String get permOldMergeRefused => '머지 허락 방식이 바뀌기 전에 선 카드라 오래 가는 허락은 줄 수 없다. 에이전트가 새로 청한 카드에서 정한다';
 
   @override
   String permLimitDays(int n) => '$n일';
@@ -582,6 +678,8 @@ class StringsKo implements Strings {
 
   @override
   String get bundleSkipLink => '직접 정하는 카드라 일괄에서 뺐다 — 이 줄에서 골라 줘';
+  @override
+  String get bundleSkipInThread => '내용을 보고 정해야 해서 일괄에서 뺐다 — 원 스레드에서 정해 줘';
 
   @override
   String get bundleSkipFailed => '고르지 못했다 — 다시 시도해 줘';
@@ -682,7 +780,7 @@ class StringsKo implements Strings {
   @override
   String get requestedMine => '내가 시킨 일';
   @override
-  String get requestedWorking => '작업 중';
+  String get requestedWorking => '일하는 중';
   @override
   String get requestedMixed => '다른 사람이 시킨 일과 함께 돌고 있어 지금은 따로 멈출 수 없다';
   @override
@@ -1585,6 +1683,8 @@ class StringsKo implements Strings {
   String get threadStatusStuck => '막힘';
   @override
   String get threadStatusDone => '완료';
+  @override
+  String get threadStatusStopped => '멈춤';
   @override
   String get threadStatusSomeone => '에이전트';
   @override

@@ -7,7 +7,7 @@ import { Menu } from './Menu';
 import { LABEL_KEY, StatusPicker } from './StatusPicker';
 import { CommunitySwitcher } from './CommunitySwitcher';
 import { TOP_BAR_BG, TOP_BAR_H, macTopBarMinHeight } from '../lib/platform';
-import { AgentsIcon, CollabIcon, DmIcon, HomeIcon, SavedIcon } from './RailIcons';
+import { AgentsIcon, DmIcon, HomeIcon, SavedIcon } from './RailIcons';
 import type { SectionId } from './settings/sections';
 import { useT } from '../i18n/useT';
 import { appChordYields } from '../lib/appChord';
@@ -18,7 +18,7 @@ import type { MessageKey, Translate } from '../i18n';
  * 칸으로 돌아왔는데, 줄을 누르면 오버레이가 닫혀 다음 것을 보려면 다시 열어야 했다. 이제
  * DM 칸처럼 사이드바에 목록(`SavedMessages`)이 서고 본문만 바뀐다.
  */
-export type RailPanel = 'home' | 'dm' | 'agents' | 'saved' | 'collab';
+export type RailPanel = 'home' | 'dm' | 'agents' | 'saved';
 
 /**
  * 레일 폭. **62px 에서 70px 로 넓혔다**(사용자 요청 1·3, 2026-09-08 — "제일 오른쪽 버튼이
@@ -78,16 +78,6 @@ const RAIL_CELLS: RailCell[] = [
   { panel: 'dm', label: 'rail.cell.dm', ariaLabel: 'rail.cell.dmName', Icon: DmIcon, testId: 'rail-dm' },
   { panel: 'agents', label: 'rail.cell.agents', ariaLabel: 'rail.cell.agentsName', Icon: AgentsIcon, testId: 'rail-agents' },
   { panel: 'saved', label: 'rail.cell.savedLabel', ariaLabel: 'rail.cell.savedName', Icon: SavedIcon, testId: 'rail-saved' },
-  /*
-    다섯째 칸(`docs/desktop-collab.html` 「협업 탭 — 레일의 다섯째 칸」). 이 칸이 avcshub 웹의
-    `/[org]/[repo]/proposals` 를 대신한다.
-
-    **끝에 붙인다.** 앞 넷의 자리를 밀면 숫자 단축키가 바뀌어, 손이 기억한 `⌘3` 이 다른 칸을
-    연다 — 새 칸 하나를 위해 쓰던 셋을 흔드는 값이 더 크다.
-
-    라벨은 사전이 진다(위 넷과 같다). 폭 54px 은 언어마다 다시 잰다 — `RailButton` 의 라벨 주석.
-  */
-  { panel: 'collab', label: 'rail.cell.collab', ariaLabel: 'rail.cell.collabName', Icon: CollabIcon, testId: 'rail-collab' },
 ];
 
 /**

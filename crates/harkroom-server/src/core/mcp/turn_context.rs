@@ -21,9 +21,11 @@
 //! 답 모양: `{doc, layers:[{name, chars}]}` — `chars` 는 UTF-16 길이(프롬프트 예산 단위).
 use crate::auth::Account;
 use crate::core::turn_context_doc::{
-    HumanWordsWindow, decisions_layer, facts_layer, human_words_lines_with, parent_plan_layer,
-    thread_note_layer, thread_plan_layer,
+    HumanWordsWindow, decisions_layer, facts_layer, human_row_speaker, human_words_lines_with,
+    parent_plan_layer, thread_note_layer, thread_plan_layer, with_reference,
 };
+use crate::core::turn_context_recent::recent_window_layer_with;
+use crate::core::turn_principal::{self, Split};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -44,6 +46,9 @@ fn inner(result: String) -> Result<Value, String> {
         _ => Err(result),
     }
 }
+
+/// 참고 구획에 싣는 다른 사람 말의 글자 상한(UTF-16).
+const REFERENCE_WORDS_CHARS: usize = 2_000;
 
 /// 사람 말 층 읽기 한 쪽의 쪽 수 상한 — 쪽마다 [`HUMAN_PAGE`] 줄(러너 `human_words_pin::read_rows` 와 같다).
 pub const HUMAN_PAGES: usize = 10;
@@ -107,6 +112,8 @@ pub struct Ec6 {
     pub recent: Option<crate::core::turn_context_recent::RecentWindow>,
     /// 요지판 읽기 답(`{facts, omitted}`). 보조라 못 읽으면 `None`(층 없음).
     pub board: Option<Value>,
+    /// 시킨 사람별 가르기 재료 — 스위치가 꺼졌으면 [`Side::Off`] 라 층이 예전 그대로다.
+    pub split: Split,
 }
 
 /// [`compose_with`] + EC6 — 사람 말 층은 원문 창(6,000자 · 처분 안 된 말 먼저 · 권한·머지 카드 답 한 줄)으로, 그 앞에 결정 장부 층.
@@ -136,7 +143,18 @@ pub fn compose_ec6(
     };
     let mut layers = Vec::new();
     let mut blocks = Vec::new();
-    if let Some(l) = ec6.decisions.as_ref().and_then(decisions_layer) {
+    let split = &ec6.split;
+    let decisions = ec6.decisions.as_ref().and_then(|d| {
+        let (own, rest) = turn_principal::partition(d, "decisions", |r| {
+            super::thread_decision::is_own(r, &split.side)
+        });
+        with_reference(
+            "thread-decisions",
+            decisions_layer(&own),
+            decisions_layer(&rest),
+        )
+    });
+    if let Some(l) = decisions {
         blocks.push(("thread-decisions", l.join("\n")));
     }
     let mut window = HumanWordsWindow::ec6_rooted(ec6.undisposed.as_ref(), child_root);
@@ -146,10 +164,41 @@ pub fn compose_ec6(
             .and_then(Value::as_array)
             .is_some_and(|rows| rows.is_empty())
     });
-    if let Some(l) = human_words_lines_with(&human_rows, &card_rows, &window) {
+    let own_row = |r: &Value| match human_row_speaker(r) {
+        Some(who) => split.side.same(Some(who)),
+        None => split.same_message(r.get("id").and_then(Value::as_str)),
+    };
+    let (human_rows, other_rows): (Vec<Value>, Vec<Value>) =
+        human_rows.into_iter().partition(own_row);
+    let (card_rows, other_cards): (Vec<Value>, Vec<Value>) =
+        card_rows.into_iter().partition(own_row);
+    // 참고 구획은 좁은 창으로 — 처분 표시·장부 힌트 없이.
+    let mut narrow = HumanWordsWindow::ec6_rooted(None, child_root);
+    narrow.max = REFERENCE_WORDS_CHARS;
+    narrow.full = REFERENCE_WORDS_CHARS;
+    let words = with_reference(
+        "human-words",
+        human_words_lines_with(&human_rows, &card_rows, &window),
+        human_words_lines_with(&other_rows, &other_cards, &narrow),
+    );
+    if let Some(l) = words {
         blocks.push(("human-words", l.join("\n")));
     }
-    if let Some(l) = ec6.board.as_ref().and_then(facts_layer) {
+    let board = ec6.board.as_ref().and_then(|b| {
+        let source = |r: &Value| {
+            r.get("sourceMessageId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let (own, mut rest) =
+            turn_principal::partition(b, "facts", |r| split.same_message(source(r).as_deref()));
+        for r in rest["facts"].as_array_mut().into_iter().flatten() {
+            let who = source(r).and_then(|m| split.principal(&m).map(str::to_owned));
+            r["askedBy"] = json!(who.as_deref().unwrap_or("모름"));
+        }
+        with_reference("thread-facts", facts_layer(&own), facts_layer(&rest))
+    });
+    if let Some(l) = board {
         blocks.push(("thread-facts", l.join("\n")));
     }
     let note_v = note.get("note").filter(|n| n.is_object()).map(|n| {
@@ -162,22 +211,30 @@ pub fn compose_ec6(
     if let Some(l) = note_v.as_ref().and_then(thread_note_layer) {
         blocks.push(("thread-note", l.join("\n")));
     }
-    let plan_v = plan.get("plan").filter(|p| p.is_object());
-    if let Some(l) = plan_v.and_then(|p| thread_plan_layer(p, me_id)) {
+    let marked = |p: &Value| {
+        let mut p = p.clone();
+        turn_principal::mark_handoffs(&mut p, &split.side);
+        p
+    };
+    let plan_v = plan.get("plan").filter(|p| p.is_object()).map(marked);
+    if let Some(l) = plan_v.as_ref().and_then(|p| thread_plan_layer(p, me_id)) {
         blocks.push(("thread-plan", l.join("\n")));
     }
     // TC11 — 부모 계획 층은 하나만(같은 채널 부모 중 먼저 이 스레드에 이은 그룹이 보이는 것).
     if let Some(l) = parents
         .iter()
-        .find_map(|(root, p)| parent_plan_layer(p, root, child_root, me_id))
+        .find_map(|(root, p)| parent_plan_layer(&marked(p), root, child_root, me_id))
     {
         blocks.push(("parent-plan", l.join("\n")));
     }
     // EC9 최근 창은 작업 사실 줄 앞 — 작업 사실 줄이 문서 끝이라는 약속(TC9)을 지킨다.
+    let asked = |id: &str| {
+        (!split.same_message(Some(id))).then(|| split.principal(id).unwrap_or("모름").to_owned())
+    };
     if let Some(l) = ec6
         .recent
         .as_ref()
-        .and_then(crate::core::turn_context_recent::recent_window_layer)
+        .and_then(|w| recent_window_layer_with(w, Some(&asked)))
     {
         blocks.push(("recent-window", l.join("\n")));
     }
@@ -217,9 +274,12 @@ pub async fn answer(
             ));
         }
     };
+    let Ok(side) = turn_principal::side(read, &me.id, cause).await else {
+        return Some(super::db_retry::unavailable("turn.context"));
+    };
     let only_root = json!({ "threadRootId": root });
     // 메모 읽기를 먼저 — 사람 계정·없는 글·볼 수 없는 채널 거절이 여기서 난다.
-    let note = super::note::answer(read, note_write, me, &only_root, cause).await?;
+    let note = super::note::answer(read, note_write, me, &only_root, cause, &side).await?;
     let plan = super::plan_read::answer(read, me, &only_root).await?;
     let human = human_rows(read, me, &root).await?;
     // 사실 줄은 앞 읽기가 다 통과했을 때만(가시성은 메모·계획판 읽기가 봤다).
@@ -227,7 +287,12 @@ pub async fn answer(
         (Ok(_), Ok(p)) => match channel_of(read, &root).await {
             Some(ch) => {
                 let pv = p.get("plan").filter(|v| v.is_object());
-                crate::core::turn_context_facts::read_facts(read, &me.id, &root, &ch, pv).await
+                match crate::core::turn_context_facts::read_facts(read, &me.id, &root, &ch, pv)
+                    .await
+                {
+                    Some(f) => turn_principal::filter_work_facts(read, &me.id, &side, f).await,
+                    None => None,
+                }
             }
             None => None,
         },
@@ -247,16 +312,27 @@ pub async fn answer(
         _ => None,
     };
     // EC6 — 장부·처분 셈은 앞 읽기(가시성)가 다 통과했을 때만. 보조 층이라 못 읽으면 빠진다.
-    let ec6 = if human.is_ok() && inner(plan.clone()).is_ok() {
+    let mut ec6 = if human.is_ok() && inner(plan.clone()).is_ok() {
         Ec6 {
             decisions: super::thread_decision::read_for(read, &me.id, &root, false).await,
             undisposed: super::disposal::undisposed_ids(read, &root).await,
             recent: crate::core::turn_context_recent::read_window(read, &me.id, &root).await,
             board: super::thread_fact::read_for(read, &root, false).await,
+            split: Split::default(),
         }
     } else {
         Ec6::default()
     };
+    if side.splits() {
+        let ids = split_ids(&human, &ec6);
+        // 누구의 일인지 못 읽으면 가를 수 없다 — 섞어 싣지 않고 문서를 내지 않는다.
+        let Ok(by_message) = turn_principal::principals(read, &ids).await else {
+            return Some(super::db_retry::unavailable("turn.context"));
+        };
+        ec6.split = Split { side, by_message };
+    } else {
+        ec6.split.side = side;
+    }
     Some(compose_ec6(
         human,
         note,
@@ -268,6 +344,25 @@ pub async fn answer(
         &ec6,
         &me.id,
     ))
+}
+
+/// 시킨 사람을 글에서 읽어야 하는 글 id — 위임 글 · 요지판 출처 · 최근 창.
+fn split_ids(human: &Result<(Vec<Value>, Vec<Value>), String>, ec6: &Ec6) -> Vec<String> {
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let mut ids: Vec<String> = Vec::new();
+    if let Ok((_, cards)) = human {
+        ids.extend(cards.iter().filter_map(|r| text(r, "id")));
+    }
+    if let Some(rows) = ec6.board.as_ref().and_then(|b| b["facts"].as_array()) {
+        ids.extend(rows.iter().filter_map(|r| text(r, "sourceMessageId")));
+    }
+    if let Some(w) = &ec6.recent {
+        let rows = w.chat.iter().chain(&w.work).chain(&w.fail_last);
+        ids.extend(rows.map(|r| r.id.clone()));
+    }
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 /// 메모(`note_at` 에 쓴 것) 뒤로 이 스레드에 **다른 이**가 쓴 글(kind user — 진행·예약·시스템 줄은 TC1 처럼 소음이라 세지 않는다)

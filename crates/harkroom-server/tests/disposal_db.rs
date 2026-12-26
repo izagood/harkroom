@@ -4,6 +4,7 @@
 use harkroom_server::auth::Account;
 use harkroom_server::core::mcp::disposal::{self, Disposal};
 use harkroom_server::core::mcp::thread_decision::answer;
+use harkroom_server::core::turn_principal::Side;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -140,7 +141,7 @@ async fn disposal_counts_and_writes_after_post() {
         { "kind": "decision", "sourceMessageId": "00000000-0000-4000-8000-00000000ffff", "label": "없음" },
     ]});
     let d: Disposal = disposal::parse(&args).unwrap();
-    let out = disposal::after(&read, Some(&w), &a, Some(&root), &d, ok_resp()).await;
+    let out = disposal::after(&read, Some(&w), &a, Some(&root), &d, &Side::Off, ok_resp()).await;
     let v = inner(&out);
     assert!(v["decisions"][0]["id"].is_string(), "{v}");
     assert!(v["decisions"][1]["error"]["code"].is_string(), "{v}");
@@ -155,6 +156,7 @@ async fn disposal_counts_and_writes_after_post() {
         &a,
         Some(&root),
         &Disposal::default(),
+        &Side::Off,
         ok_resp(),
     )
     .await;
@@ -170,7 +172,7 @@ async fn disposal_counts_and_writes_after_post() {
 
     // 사람 계정의 글·거절 답에는 손대지 않는다.
     assert_eq!(
-        disposal::after(&read, Some(&w), &h, Some(&root), &d, ok_resp()).await,
+        disposal::after(&read, Some(&w), &h, Some(&root), &d, &Side::Off, ok_resp()).await,
         ok_resp()
     );
 
@@ -182,6 +184,7 @@ async fn disposal_counts_and_writes_after_post() {
             &a,
             &json!({ "threadRootId": root,
             "add": { "kind": "decision", "sourceMessageId": m3, "label": "관리자 머지" } }),
+            &Side::Off,
         )
         .await
         .unwrap(),
@@ -192,7 +195,7 @@ async fn disposal_counts_and_writes_after_post() {
         .to_owned();
     let back = inner(
         &answer(&read, Some(&w), &a, &json!({ "threadRootId": root,
-            "add": { "kind": "decision", "sourceMessageId": m1, "label": "되돌림", "supersedes": [new_id] } }))
+            "add": { "kind": "decision", "sourceMessageId": m1, "label": "되돌림", "supersedes": [new_id] } }), &Side::Off)
         .await
         .unwrap(),
     );

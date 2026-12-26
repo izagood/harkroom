@@ -293,6 +293,14 @@ pub fn is_plain_mention(entry: &Value, mention: &Value) -> bool {
     {
         return false;
     }
+    // `contextAsker` — 소유자의 부름만 묶는다. 여러 사람의 부름을 한 턴에 섞으면 맥락을 가를 수 없다.
+    if entry
+        .get("contextAsker")
+        .and_then(Value::as_str)
+        .is_some_and(|a| a != "owner")
+    {
+        return false;
+    }
     // 정본 `entry.canceledWakes?.length` — 빈 배열은 거짓.
     if entry
         .get("canceledWakes")

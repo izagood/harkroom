@@ -53,6 +53,9 @@ pub struct SessionRecord {
     /// 옛 레코드·TS 러너는 칸이 없어 빈 표다(그러면 지금처럼 하네스가 바뀔 때 새로 시작한다).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parked: BTreeMap<String, ParkedSession>,
+    /// 이 세션이 누구의 일로 돌았나(서버 `contextAsker`). 다른 사람의 일이 오면 앞 대화를 잇지 않는다. 옛 레코드·가르지 않는 서버는 `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker: Option<String>,
 }
 
 /// [`SessionRecord::parked`] 의 한 칸 — 하네스 하나의 대화 기억.

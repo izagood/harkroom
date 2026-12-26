@@ -270,6 +270,16 @@ async function main() {
   await until('「멈췄다」', async () => (await phase()) === 'stopped', 60_000, 200);
   await capture('requested-stopped');
   if ((await mineHere()).length !== 0) throw new Error('멈췄다고 했는데 턴이 목록에 남아 있다');
+  // 가짜 claude 는 종료 신호에 0 으로 끝난다 — 그래도 「답 없음」이 아니라 「멈췄습니다」 글과 「멈춤」 상태여야 한다.
+  const note = await until('멈춘 뒤 글', async () => {
+    const r = await call('GET', `/channels/${general.id}/messages?thread=${headId}`, undefined, token);
+    return listOf(r, 'messages').find((m) => m.authorId === agentId && m.meta?.kind === 'failure');
+  }, 60_000, 1000);
+  if (note.meta.failure?.code !== 'canceled' || !String(note.body).includes('멈췄습니다')) {
+    throw new Error(`멈춘 뒤 글이 「멈췄습니다」가 아니다: code=${note.meta.failure?.code} body=${note.body}`);
+  }
+  await until('「멈춤」 상태 칩', () => wd.exec(`return !!document.querySelector('[data-testid="thread-state"][data-state="stopped"]');`), 30_000, 500);
+  await capture('stopped-status');
   log('시킨 일 멈추기 끝');
   writeFileSync(join(out, 'result.json'), JSON.stringify({
     ok: true,

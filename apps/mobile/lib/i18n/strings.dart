@@ -141,6 +141,7 @@ abstract class Strings {
   String get threadStatusMyTurn;
   String get threadStatusStuck;
   String get threadStatusDone;
+  String get threadStatusStopped;
   String get threadStatusSomeone;
 
   /// 시트(내 스레드 답글): 채널에도 올린다.
@@ -495,6 +496,9 @@ abstract class Strings {
 
   /// 권한 카드(W4 위임장).
   String get permOpenOriginal;
+  String permMirrorTitle(String agent);
+  String get permMirrorDecide;
+  String get permOpenOriginalCard;
 
   /// 권한 카드(W4 위임장).
   String get permMirrorOf;
@@ -503,6 +507,38 @@ abstract class Strings {
   String permLimitUses(int n);
 
   /// 권한 카드(W4 위임장).
+  // 머지 카드의 [이 일의 스레드에 더하기].
+  String get permWorkRow;
+  String get permWorkApplies;
+  String get permWorkUntilRow;
+  String permWorkUntil(String span);
+  String get permWorkAppliesMine;
+  String get permWorkAppliesTheirs;
+  String permWorkAgent(String agent);
+  String get permWorkAgentUnnamed;
+  String get permWorkLoading;
+  String get permWorkFailed;
+  String get permWorkUnnamed;
+  String get permWorkHidden;
+  String get permWorkHiddenEnded;
+  String get permWorkAdd;
+  String permWorkAddUpTo(String span);
+  String get permWorkClosed;
+  String get permWorkNotMine;
+  String get permWorkNotPending;
+  String get permWorkNone;
+  String get permWorkElsewhere;
+  String get permWorkDenyOnly;
+  String get permWorkDenyOnlyRequester;
+  String get permWorkDenyOnlyClosed;
+  String get permWorkHead;
+  String get permStateAddedWork;
+  String get permStateWorkRevoked;
+  String permResultAddedWork(String who);
+  String get permOldMerge;
+  String get permOldMergeDenyOnly;
+  String get permOldMergeRefused;
+  
   String permLimitDays(int n);
 
   /// 권한 카드(W4 위임장).
@@ -1445,6 +1481,7 @@ abstract class Strings {
 
   /// 일괄에서 빠진 까닭 — 원 스레드 카드.
   String get bundleSkipLink;
+  String get bundleSkipInThread;
 
   /// 일괄에서 빠진 까닭 — 실패.
   String get bundleSkipFailed;
@@ -1909,6 +1946,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'threadStatusMyTurn': s.threadStatusMyTurn,
       'threadStatusStuck': s.threadStatusStuck,
       'threadStatusDone': s.threadStatusDone,
+      'threadStatusStopped': s.threadStatusStopped,
       'threadStatusSomeone': s.threadStatusSomeone,
       'messagePostToChannel': s.messagePostToChannel,
       'messageRecallFromChannel': s.messageRecallFromChannel,
@@ -2025,11 +2063,40 @@ Map<String, String> stringsToMap(Strings s) => {
       'permDecideByListUnnamed': s.permDecideByListUnnamed,
       'permDecideByChannelUnnamed': s.permDecideByChannelUnnamed,
       'permDecideByCommunityUnnamed': s.permDecideByCommunityUnnamed,
+      'permWorkRow': s.permWorkRow,
+      'permWorkApplies': s.permWorkApplies,
+      'permWorkUntilRow': s.permWorkUntilRow,
+      'permWorkAppliesMine': s.permWorkAppliesMine,
+      'permWorkAppliesTheirs': s.permWorkAppliesTheirs,
+      'permWorkAgentUnnamed': s.permWorkAgentUnnamed,
+      'permWorkLoading': s.permWorkLoading,
+      'permWorkFailed': s.permWorkFailed,
+      'permWorkUnnamed': s.permWorkUnnamed,
+      'permWorkHidden': s.permWorkHidden,
+      'permWorkHiddenEnded': s.permWorkHiddenEnded,
+      'permWorkAdd': s.permWorkAdd,
+      'permWorkClosed': s.permWorkClosed,
+      'permWorkNotMine': s.permWorkNotMine,
+      'permWorkNotPending': s.permWorkNotPending,
+      'permWorkNone': s.permWorkNone,
+      'permWorkElsewhere': s.permWorkElsewhere,
+      'permWorkDenyOnly': s.permWorkDenyOnly,
+      'permWorkDenyOnlyRequester': s.permWorkDenyOnlyRequester,
+      'permWorkDenyOnlyClosed': s.permWorkDenyOnlyClosed,
+      'permWorkHead': s.permWorkHead,
+      'permStateAddedWork': s.permStateAddedWork,
+      'permStateWorkRevoked': s.permStateWorkRevoked,
+      'permOldMerge': s.permOldMerge,
+      'permOldMergeDenyOnly': s.permOldMergeDenyOnly,
+      'permOldMergeRefused': s.permOldMergeRefused,
       'permErrForbidden': s.permErrForbidden,
       'permErrMandateUnavailable': s.permErrMandateUnavailable,
       'permViaChat': s.permViaChat,
       'permMirrorNeutral': s.permMirrorNeutral,
       'permOpenOriginal': s.permOpenOriginal,
+      'permMirrorTitle': s.permMirrorTitle('A'),
+      'permMirrorDecide': s.permMirrorDecide,
+      'permOpenOriginalCard': s.permOpenOriginalCard,
       'permMirrorOf': s.permMirrorOf,
       'permLimitCi': s.permLimitCi,
       'mergeOnceCiButton': s.mergeOnceCiButton,
@@ -2297,6 +2364,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'bundleSkipIrreversible': s.bundleSkipIrreversible,
       'bundleSkipNoRecommendation': s.bundleSkipNoRecommendation,
       'bundleSkipLink': s.bundleSkipLink,
+      'bundleSkipInThread': s.bundleSkipInThread,
       'bundleSkipFailed': s.bundleSkipFailed,
       'bundleSomeone': s.bundleSomeone,
       'threadTitle': s.threadTitle,

@@ -157,11 +157,11 @@ pub fn gate_fail_opts(fail: &GateFail) -> FailOpts {
 }
 
 /// 옛 서버가 모르는 새 코드를 옛 칸으로 바꾼 것 — 새 코드가 아니면 `None`(다시 보낼 것이 없다).
-/// 주입 미확인은 코드를 뺀다. 폴더 신뢰·느린 시작은 이 코드들 전에 쓰던 `account_gate` 로 돌린다 — 옛 서버에서는 전과 같게 보인다.
+/// 주입 미확인·사람이 멈춤은 코드를 뺀다. 폴더 신뢰·느린 시작은 이 코드들 전에 쓰던 `account_gate` 로 돌린다 — 옛 서버에서는 전과 같게 보인다.
 pub fn without_new_code(opts: &FailOpts) -> Option<FailOpts> {
     use crate::turn_notice::{FOLDER_TRUST_CODE, INJECT_UNCONFIRMED_CODE, SLOW_START_CODE};
     let code = match opts.code.as_deref()? {
-        INJECT_UNCONFIRMED_CODE => None,
+        INJECT_UNCONFIRMED_CODE | crate::fail_text::CANCELED_CODE => None,
         FOLDER_TRUST_CODE | SLOW_START_CODE => Some("account_gate".to_owned()),
         _ => return None,
     };

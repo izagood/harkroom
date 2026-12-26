@@ -1336,9 +1336,16 @@ async fn note_write_requires_guard() {
     let call = |args: Value| {
         let (admin, me) = (admin.clone(), me.clone());
         async move {
-            let out = answer(&admin, &admin, &me, &args, None)
-                .await
-                .expect("rust 가 답한다");
+            let out = answer(
+                &admin,
+                &admin,
+                &me,
+                &args,
+                None,
+                &harkroom_server::core::turn_principal::Side::Off,
+            )
+            .await
+            .expect("rust 가 답한다");
             let v: Value = serde_json::from_str(&out).unwrap();
             serde_json::from_str::<Value>(v["content"][0]["text"].as_str().unwrap()).unwrap()
         }

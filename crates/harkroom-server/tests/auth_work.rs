@@ -4,6 +4,7 @@
 use harkroom_server::auth::Account;
 use harkroom_server::core::ask::answer_with_option;
 use harkroom_server::core::auth_work_shadow::{self, MergeFacts, Seen};
+use harkroom_server::core::card_work;
 use harkroom_server::core::mcp::message_ask::answer_plain;
 use harkroom_server::core::mcp::msg_post::{answer_call, answer_fail, answer_report};
 use harkroom_server::core::msg_post::{PostState, RestState, routes};
@@ -2115,4 +2116,538 @@ async fn a_mark_counts_only_near_the_stop() {
         .await;
         assert_eq!(x.stops().await, [(want.to_owned(), 1)]);
     }
+}
+
+/// 권한 카드의 [이 일의 스레드에 더하기](`core::card_work`) 도우미.
+impl World {
+    /// 임대 `lease` 로 도는 `who` 의 머지가 막혔고, 그 거절로 카드를 세운다 — (카드, 요청).
+    async fn refused_card(
+        &self,
+        who: &Account,
+        ch: &str,
+        root: &str,
+        cause: &str,
+        lease: &str,
+    ) -> (String, String) {
+        let denial: String = sqlx::query_scalar(
+            "insert into merge_denial(agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, lease_id, expires_at, reason) \
+             values ($1::uuid, 'repo:o/r', 7, $2, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour', 'no_mandate_line') returning id::text",
+        )
+        .bind(&who.id)
+        .bind(HEAD)
+        .bind(ch)
+        .bind(root)
+        .bind(lease)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        let args = json!({ "channelId": ch, "threadRootId": root, "body": "merge?", "mergeDenialId": denial,
+            "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }] });
+        let out = answer_plain(
+            &self.pool,
+            Some(&self.st),
+            who,
+            &args,
+            Some(cause),
+            None,
+            true,
+        )
+        .await
+        .expect("card not raised");
+        sqlx::query_as(
+            "select card_message_id::text, id::text from permission_request where denial_id = $1::uuid",
+        )
+        .bind(&denial)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or_else(|e| panic!("{e}: {out}"))
+    }
+
+    async fn meta(&self, card: &str) -> Value {
+        sqlx::query_scalar("select meta from message where id = $1::uuid")
+            .bind(card)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// `actor` 가 `option` 을 누른다 — 거절이면 그 코드, 됐으면 `granted`.
+    async fn press(&self, agent: &Account, request: &str, actor: &str, option: &str) -> String {
+        self.press_from(agent, request, actor, option, "card").await
+    }
+
+    /// `from` 은 누른 자리 — `card`(원래 카드)·`bundle`·`mirror`·`chat`.
+    async fn press_from(
+        &self,
+        agent: &Account,
+        request: &str,
+        actor: &str,
+        option: &str,
+        from: &str,
+    ) -> String {
+        use harkroom_server::core::decide_approve::{ApproveArgs, ApproveOutcome, decide_approve};
+        use harkroom_server::core::decide_core::ChatVia;
+        let at = |k: &str| (from == k).then_some(request);
+        let args = ApproveArgs {
+            agent_id: &agent.id,
+            request_id: request,
+            actor_id: actor,
+            option,
+            has_once: false,
+            once: None,
+            bundle_message_id: at("bundle"),
+            mirror_message_id: at("mirror"),
+            chat: at("chat").map(|message_id| ChatVia {
+                message_id,
+                target: None,
+            }),
+        };
+        match decide_approve(&self.pool, args).await.unwrap() {
+            ApproveOutcome::Granted { .. } => "granted".into(),
+            ApproveOutcome::Refused { code, .. } => code.into(),
+            ApproveOutcome::HandToTs => "ts".into(),
+        }
+    }
+
+    async fn seen_by(&self, agent: &Account, request: &str, viewer: &str) -> Value {
+        let mut c = self.pool.acquire().await.unwrap();
+        card_work::view(&mut c, &agent.id, request, viewer, true)
+            .await
+            .unwrap()
+    }
+
+    async fn count(&self, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap()
+    }
+
+    async fn switch_on(&self) {
+        use harkroom_server::core::{decide_approve, decide_owner_notice};
+        assert!(decide_approve::check_mandate_core(&self.pool).await);
+        assert!(decide_approve::approve_pool(&self.pool).await.is_some());
+        decide_owner_notice::set_owner_notice_core(true);
+        card_work::enable_merge(self.pool.clone());
+    }
+}
+
+fn options(meta: &Value) -> Vec<&str> {
+    meta["ask"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].as_str().unwrap())
+        .collect()
+}
+
+/// 켜기 전에는 지금까지의 카드 그대로다 — 표지도 새 선택지도 없고, 새 선택지로 답해도 아무것도 쓰지 않는다.
+#[tokio::test]
+async fn a_card_is_unchanged_until_merges_are_judged_by_work() {
+    let Some(x) = world().await else { return };
+    let (head, _, l) = x.started(&x.a, None).await;
+    let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
+    let meta = x.meta(&card).await;
+    assert_eq!(options(&meta), ["approve_mandate", "deny"]);
+    assert!(meta["permissionRequest"].get("work").is_none());
+    assert_eq!(
+        x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
+        "bad_decision"
+    );
+    assert_eq!(x.count("select count(*) from mandate_line").await, 0);
+}
+
+/// 하위 일(다른 채널)의 카드로 뿌리에 더한다. 카드에는 뿌리의 이름·채널이 없고, 뿌리를 시킨 사람만 더하며, 줄은 청한 에이전트만 쓴다.
+#[tokio::test]
+async fn a_card_of_a_handed_piece_adds_to_the_root() {
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    let second = x.agent_named("aw-second").await;
+    // 뿌리는 A 만 보는 채널에서 시작한다.
+    x.run(
+        "update channel set visibility = 'private' where id = $1::uuid",
+        &[&x.ch],
+    )
+    .await;
+    x.run(
+        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid), ($1::uuid, $3::uuid) on conflict do nothing",
+        &[&x.ch, &x.a.0.id, &x.bot.id],
+    )
+    .await;
+    let (head, root, l) = x.started(&x.a, None).await;
+    let far: String = sqlx::query_scalar(
+        "insert into channel(name, kind, visibility, created_by) values ('aw-far', 'standard', 'public', $1::uuid) returning id::text",
+    )
+    .bind(&x.a.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let far_head: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'x', 'user', '{}') returning id::text",
+    )
+    .bind(&far)
+    .bind(&x.b.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let given = x
+        .call(&x.bot, Some(&head), &far, &far_head, "aw-second", "report")
+        .await;
+    let l2 = x.lease_of(&second, &given).await;
+    assert_eq!(x.judged(&second, &l2).await.0, Some("no_line"));
+    let (card, req) = x.refused_card(&second, &far, &far_head, &given, &l2).await;
+    let meta = x.meta(&card).await;
+    assert_eq!(options(&meta), ["approve_work", "deny"]);
+    // `laneOrigin` 은 모든 에이전트 글에 붙는 출처 id 다. 카드가 싣는 두 칸에는 뿌리를 가리키는 값이 없다.
+    for part in [&meta["permissionRequest"], &meta["ask"]] {
+        let text = part.to_string();
+        for id in [&x.ch, &head, &root] {
+            assert!(!text.contains(id.as_str()), "{text}");
+        }
+    }
+
+    // 뿌리를 못 보는 B 에게는 이름도 버튼도 없고, 눌러도 막힌다. 까닭은 뿌리를 드러내지 않는다.
+    let b = x.seen_by(&second, &req, &x.b.0.id).await;
+    assert_eq!(b, card_work::hidden());
+    let a = x.seen_by(&second, &req, &x.a.0.id).await;
+    assert_eq!(
+        (&a["visible"], &a["canAdd"], &a["open"]),
+        (&json!(true), &json!(true), &json!(true))
+    );
+    assert_eq!(a["messageId"], json!(head));
+    assert_eq!(a["name"], json!("go"));
+    // 볼 수는 있어도 시키지 않은 사람에게는 버튼이 없다.
+    x.run(
+        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        &[&x.ch, &x.b.0.id],
+    )
+    .await;
+    let b = x.seen_by(&second, &req, &x.b.0.id).await;
+    assert_eq!((&b["visible"], &b["canAdd"]), (&json!(true), &json!(false)));
+    assert_eq!(b["why"], "not_requester");
+    // 호출 범위로 정할 수 있는 사람이어도 시킨 사람이 아니면 더하지 못한다.
+    let no = x.press(&second, &req, &x.b.0.id, "approve_work").await;
+    assert!(matches!(no.as_str(), "not_requester" | "forbidden"), "{no}");
+    // 시킨 사람이어도 어느 일인지 보이지 않는 자리(묶음·거울·글)에서는 더하지 못한다.
+    for from in ["bundle", "mirror", "chat"] {
+        let no = x
+            .press_from(&second, &req, &x.a.0.id, "approve_work", from)
+            .await;
+        assert_eq!(no, "bad_decision", "{from}");
+    }
+    let pending = "select count(*) from permission_request where status = 'pending'";
+    assert_eq!(x.count(pending).await, 1);
+    // 옛 승인으로는 이 카드를 정할 수 없다.
+    for old in ["approve", "approve_mandate", "approve_new_mandate"] {
+        assert_eq!(
+            x.press(&second, &req, &x.a.0.id, old).await,
+            "bad_decision",
+            "{old}"
+        );
+    }
+    assert_eq!(
+        x.count(
+            "select (select count(*) from mandate_line) + (select count(*) from account_grant)"
+        )
+        .await,
+        0
+    );
+
+    assert_eq!(
+        x.press(&second, &req, &x.a.0.id, "approve_work").await,
+        "granted"
+    );
+    let (at, agents, cap): (String, Vec<String>, String) = sqlx::query_as(
+        "select m.root_message_id::text, l.agent_ids::text[], l.cap from mandate_line l join mandate m on m.id = l.mandate_id",
+    )
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (at, agents, cap.as_str()),
+        (head.clone(), vec![second.id.clone()], "merge")
+    );
+    assert_eq!(x.count("select count(*) from account_grant").await, 0);
+    let meta = x.meta(&card).await;
+    assert_eq!(meta["permissionRequest"]["status"], "granted");
+    assert!(!meta["permissionRequest"].to_string().contains(&x.ch));
+    // 머지 판정이 그 줄을 찾는다. 같은 일의 다른 에이전트는 이 줄을 쓰지 못한다.
+    assert_eq!(x.judged(&second, &l2).await.0, None);
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("no_line"));
+}
+
+/// 카드가 선 뒤 일이 멈췄거나 위임이 끝났으면 버튼이 없고 눌러도 닫힌다. 그런 턴이 새로 세우는 카드에는 [이번 한 번]만 남는다.
+#[tokio::test]
+async fn a_stopped_or_ended_work_takes_nothing() {
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    let (head, root, l) = x.started(&x.a, None).await;
+    let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
+    assert_eq!(options(&x.meta(&card).await), ["approve_work", "deny"]);
+    x.run(
+        "update mandate set ended_at = now(), end_reason = 'owner' where root_message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    let v = x.seen_by(&x.bot, &req, &x.a.0.id).await;
+    assert_eq!((&v["canAdd"], &v["open"]), (&json!(false), &json!(false)));
+    assert_eq!(v["why"], "closed");
+    assert_eq!(
+        x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
+        "work_closed"
+    );
+    assert_eq!(x.count("select count(*) from mandate_line").await, 0);
+    assert_eq!(x.count("select count(*) from mandate").await, 1);
+
+    let (card, _) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
+    let meta = x.meta(&card).await;
+    assert_eq!(options(&meta), ["deny"]);
+    let limits = meta["permissionRequest"]["line"]["limits"]
+        .as_object()
+        .unwrap();
+    assert_eq!(limits.keys().collect::<Vec<_>>(), ["approve_once"]);
+
+    // 새로 시킨 일은 새 위임장을 얻지만, 멈추면 이미 선 카드도 닫힌다.
+    x.end(&l).await;
+    let (m, w, l) = x.started(&x.a, Some(&head)).await;
+    let (_, req) = x.refused_card(&x.bot, &x.ch, &head, &m, &l).await;
+    assert_ne!(w, root);
+    x.run(
+        "update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid",
+        &[&w, &x.a.0.id],
+    )
+    .await;
+    assert_eq!(
+        x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
+        "work_closed"
+    );
+}
+
+/// 뿌리 스레드에 위임장이 없으면 시킨 사람이 더할 때 그 스레드에 세운다. 세운 위임장은 머지 판정이 찾는 것이다.
+#[tokio::test]
+async fn adding_starts_a_mandate_on_the_root_thread() {
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    let (head, _, l) = x.started(&x.a, None).await;
+    x.run(
+        "update message set mandate_id = null where mandate_id is not null",
+        &[],
+    )
+    .await;
+    x.run(
+        "update secret_turn_lease set mandate_id = null where mandate_id is not null",
+        &[],
+    )
+    .await;
+    x.run("delete from mandate", &[]).await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("no_mandate"));
+    let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
+    assert_eq!(options(&x.meta(&card).await), ["approve_work", "deny"]);
+    let v = x.seen_by(&x.bot, &req, &x.a.0.id).await;
+    assert_eq!((&v["canAdd"], &v["why"]), (&json!(true), &Value::Null));
+    // 시한이 지난 요청에서 시킨 본인에게 「시킨 사람만」이라고 말하지 않는다.
+    let until = async |gap: &str| {
+        x.run(
+            "update permission_request set expires_at = now() + $2::interval where id = $1::uuid",
+            &[&req, gap],
+        )
+        .await;
+    };
+    until("-1 minute").await;
+    let v = x.seen_by(&x.bot, &req, &x.a.0.id).await;
+    assert_eq!(
+        (&v["canAdd"], &v["why"]),
+        (&json!(false), &json!("not_pending"))
+    );
+    until("1 hour").await;
+    assert_eq!(
+        x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
+        "granted"
+    );
+    let (at, by): (String, String) = sqlx::query_as(
+        "select root_message_id::text, coalesce(delegator_account_id, owner_account_id)::text from mandate",
+    )
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!((at, by), (head, x.a.0.id.clone()));
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+}
+
+/// 켜기 전에 선 카드에는 표지가 없다 — 켠 뒤에는 오래 가는 승인이 모두 막히고 아무것도 쓰지 않는다.
+#[tokio::test]
+async fn an_older_card_takes_no_standing_approval_once_on() {
+    let Some(x) = world().await else { return };
+    let (head, _, l) = x.started(&x.a, None).await;
+    let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
+    // 켬은 프로세스에 하나라, 켠 시험 뒤에 돌면 카드가 표지를 달고 선다 — 표지를 걷어 옛 카드로 만든다.
+    x.run(
+        "update message set meta = meta #- '{permissionRequest,work}' where id = $1::uuid",
+        &[&card],
+    )
+    .await;
+    x.switch_on().await;
+    for old in ["approve", "approve_mandate", "approve_new_mandate"] {
+        assert_eq!(
+            x.press(&x.bot, &req, &x.a.0.id, old).await,
+            "old_card",
+            "{old}"
+        );
+    }
+    let written =
+        "select (select count(*) from mandate_line) + (select count(*) from account_grant)";
+    assert_eq!(x.count(written).await, 0);
+    let pending = "select count(*) from permission_request where status = 'pending'";
+    assert_eq!(x.count(pending).await, 1);
+    // [이번 한 번]은 이 판정에 걸리지 않는다(값을 싣지 않았으니 그다음 대조에서 멈춘다).
+    assert_ne!(
+        x.press(&x.bot, &req, &x.a.0.id, "approve_once").await,
+        "old_card"
+    );
+}
+
+/// 출처가 안 적힌 깨움이 섞인 턴은 머지 판정이 닫는다 — 그 턴의 카드도 더하기를 권하지 않는다.
+#[tokio::test]
+async fn a_turn_of_unknown_origin_is_offered_nothing_to_add() {
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    let (head, _, l) = x.started(&x.a, None).await;
+    assert_eq!(
+        card_work::offer(&x.bot.id, Some(&head)).await,
+        card_work::Offer::Add
+    );
+    x.run(
+        "insert into wake(account_id, message_id, channel_id, reason, origin) \
+         select account_id, message_id, channel_id, reason, 'unrecorded' from wake where message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("unrecorded"));
+    assert_eq!(
+        card_work::offer(&x.bot.id, Some(&head)).await,
+        card_work::Offer::Closed
+    );
+    let (card, _) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
+    assert_eq!(options(&x.meta(&card).await), ["deny"]);
+}
+
+impl World {
+    /// `bearer` 로 요청 `request` 의 허락을 뺀다 — (상태, 본문).
+    async fn unadd(&self, base: &str, bearer: &str, request: &str) -> (u16, String) {
+        let (s, _, b) = common::send(
+            base,
+            axum::http::Method::DELETE,
+            &format!("/permission-requests/{request}/line"),
+            &[("authorization", bearer)],
+            "",
+        )
+        .await;
+        (s.as_u16(), b)
+    }
+
+    async fn revoke_base(&self) -> String {
+        let r = harkroom_server::core::work_line_revoke::routes(
+            self.pool.clone(),
+            harkroom_server::auth::AuthPools {
+                read: self.pool.clone(),
+                write: Some(self.pool.clone()),
+            },
+            std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        );
+        format!("http://{}", common::serve(r.router).await)
+    }
+}
+
+/// 더한 허락은 주인만 뺀다. 그 밖의 거절은 모두 같은 답이고, 다른 줄은 그대로다. 빼면 다음 머지 판정이 막는다.
+#[tokio::test]
+async fn only_the_owner_takes_back_what_the_card_added() {
+    use harkroom_server::core::work_line_revoke::offered;
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    // 주인(A)이 아닌 B 가 시킨 일 — 더하는 사람과 주인이 다르다.
+    let (head, _, l) = x.started(&x.b, None).await;
+    let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
+    assert_eq!(
+        x.press(&x.bot, &req, &x.b.0.id, "approve_work").await,
+        "granted"
+    );
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+    // 같은 요청 id 를 적은 [이번 한 번] 꼴의 줄과, 같은 위임장의 다른 줄.
+    for (limits, own) in [(r#"{"uses":1}"#, true), ("{}", false)] {
+        sqlx::query(
+            "insert into mandate_line(mandate_id, cap, scope, limits, agent_ids, granted_by, via, request_id) \
+             select mandate_id, cap, 'repo:o/other', $1::jsonb, agent_ids, granted_by, via, case when $2 then request_id end \
+               from mandate_line where request_id = $3::uuid and not (limits ? 'uses')",
+        )
+        .bind(limits)
+        .bind(own)
+        .bind(&req)
+        .execute(&x.pool)
+        .await
+        .unwrap();
+    }
+
+    // 길이 붙기 전에는 카드가 빼기를 권하지 않는다.
+    assert!(!offered(&x.bot.id, &req, &x.a.0.id).await.unwrap());
+    let base = x.revoke_base().await;
+    assert!(offered(&x.bot.id, &req, &x.a.0.id).await.unwrap());
+    assert!(!offered(&x.bot.id, &req, &x.b.0.id).await.unwrap());
+    // 뿌리를 못 보는 주인의 답은 숨김 답과 이 칸만 다르다(머지 판정이 다시 꺼진 때의 답과 같다).
+    let mut want = card_work::hidden();
+    let got = card_work::with_revoke(want.clone(), &x.bot.id, &req, &x.a.0.id)
+        .await
+        .unwrap();
+    want["canRevoke"] = json!(true);
+    assert_eq!(got, want);
+
+    // PAT 는 에이전트 것만 인증된다.
+    let pat = "aw-bot-pat";
+    sqlx::query("insert into pat(account_id, label, token_hash) values ($1::uuid, 'x', $2)")
+        .bind(&x.bot.id)
+        .bind(harkroom_server::auth::hash_token(pat))
+        .execute(&x.pool)
+        .await
+        .unwrap();
+    let none = "00000000-0000-4000-8000-000000000000";
+    let refusals = [
+        x.unadd(&base, &x.b.1, &req).await,
+        x.unadd(&base, &format!("Bearer {pat}"), &req).await,
+        x.unadd(&base, &x.a.1, none).await,
+        x.unadd(&base, &x.a.1, "nope").await,
+    ];
+    assert_eq!(refusals[0].0, 404, "{refusals:?}");
+    assert!(refusals.iter().all(|r| *r == refusals[0]), "{refusals:?}");
+    let live = "select count(*) from mandate_line where revoked_at is null";
+    assert_eq!(x.count(live).await, 3);
+
+    // 카드에 적지 못하면 줄도 그대로 남는다.
+    for sql in [
+        "create function aw_boom() returns trigger language plpgsql as $$ begin raise exception 'boom'; end $$",
+        "create trigger aw_boom before update on message for each row execute function aw_boom()",
+    ] {
+        sqlx::query(sql).execute(&x.pool).await.unwrap();
+    }
+    assert_eq!(x.unadd(&base, &x.a.1, &req).await.0, 500);
+    assert_eq!(x.count(live).await, 3);
+    let audits = "select count(*) from audit_log where action = 'mandate.line.revoked'";
+    assert_eq!(x.count(audits).await, 0);
+    sqlx::query("drop trigger aw_boom on message")
+        .execute(&x.pool)
+        .await
+        .unwrap();
+
+    let (s, b) = x.unadd(&base, &x.a.1, &req).await;
+    assert_eq!(s, 200, "{b}");
+    let mandate: String = sqlx::query_scalar("select id::text from mandate")
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+    assert!(!b.contains(&mandate), "{b}");
+    let meta = x.meta(&card).await;
+    assert!(meta["permissionRequest"]["lineRevokedAt"].is_string());
+    assert!(!meta.to_string().contains(&mandate));
+    assert_eq!(x.count(live).await, 2);
+    assert_eq!(x.count(audits).await, 1);
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("no_line"));
+    assert!(!offered(&x.bot.id, &req, &x.a.0.id).await.unwrap());
+    // 이미 뺐다는 말은 주인에게만 한다.
+    assert_eq!(x.unadd(&base, &x.a.1, &req).await.0, 409);
+    assert_eq!(x.unadd(&base, &x.b.1, &req).await, refusals[0]);
 }

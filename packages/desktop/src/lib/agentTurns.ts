@@ -28,8 +28,9 @@
  * 서버가 러너별 릴레이 연결 여부를 내주면 그때 "끊겼다"를 단언할 수 있고, 그것은 이
  * 단계의 범위가 아니다.
  */
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { AgentSessionView, AgentWakeView, MessageRow } from '@harkroom/shared';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { ApiError, type ApiClient } from './api';
+import type { AgentActivityView, AgentSessionView, AgentWakeView, MessageRow } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import { getCommunityController, useCommunityRegistry } from '../state/communities';
 import { bodyWithHandles } from './mention';
@@ -112,77 +113,106 @@ export type AgentWakesSnapshot =
   | { kind: 'known'; wakes: AgentWakeView[] }
   | { kind: 'unknown'; reason: string };
 
+/** 볼 수 있는 채널에서 지금 하는 일 — 남의 에이전트 것도 온다(`?scope=visible`). */
+export type VisibleTurnsSnapshot =
+  | { kind: 'checking' }
+  | { kind: 'known'; turns: AgentActivityView[] }
+  | { kind: 'unknown'; reason: string };
+
+type Unknown = { kind: 'checking' } | { kind: 'unknown'; reason: string };
+
 /**
  * 폴러는 **커뮤니티마다 하나**다. 모듈에 스냅숏 하나만 두면 커뮤니티를 바꾼 직후 앞 커뮤니티에서 받은
- * 예약 목록이 새 커뮤니티의 화면에 그대로 선다 — 받은 답은 물은 커뮤니티의 것으로만 쓴다.
+ * 목록이 새 커뮤니티의 화면에 그대로 선다 — 받은 답은 물은 커뮤니티의 것으로만 쓴다.
  */
-interface WakePoll {
-  snapshot: AgentWakesSnapshot;
-  listeners: Set<(snapshot: AgentWakesSnapshot) => void>;
-  timer: ReturnType<typeof setInterval>;
-}
-const wakePolls = new Map<string, WakePoll>();
-
-async function askWakes(communityId: string): Promise<void> {
-  const poll = wakePolls.get(communityId);
-  if (!poll) return;
-  let next: AgentWakesSnapshot;
-  try {
-    // 컨트롤러는 물을 때마다 그 커뮤니티의 것을 꺼낸다 — 잡아 두면 로그아웃 뒤 옛 토큰으로 계속 묻는다.
-    next = { kind: 'known', wakes: await getCommunityController(communityId).api.agentWakes() };
-  } catch (err) {
-    next = { kind: 'unknown', reason: errorTextNow(err) };
+function communityPoller<Known>(ask: (api: ApiClient) => Promise<Known>) {
+  type Snapshot = Known | Unknown;
+  interface Poll {
+    snapshot: Snapshot;
+    listeners: Set<(snapshot: Snapshot) => void>;
+    timer: ReturnType<typeof setInterval>;
   }
-  // 묻는 사이 보는 화면이 다 사라졌으면(폴러가 걷혔으면) 늦게 온 답은 버린다.
-  if (wakePolls.get(communityId) !== poll) return;
-  poll.snapshot = next;
-  for (const listener of poll.listeners) listener(next);
+  const polls = new Map<string, Poll>();
+
+  const askNow = async (communityId: string): Promise<void> => {
+    const poll = polls.get(communityId);
+    if (!poll) return;
+    let next: Snapshot;
+    try {
+      // 컨트롤러는 물을 때마다 그 커뮤니티의 것을 꺼낸다 — 잡아 두면 로그아웃 뒤 옛 토큰으로 계속 묻는다.
+      next = await ask(getCommunityController(communityId).api);
+    } catch (err) {
+      next = { kind: 'unknown', reason: errorTextNow(err) };
+    }
+    // 묻는 사이 보는 화면이 다 사라졌으면(폴러가 걷혔으면) 늦게 온 답은 버린다.
+    if (polls.get(communityId) !== poll) return;
+    poll.snapshot = next;
+    for (const listener of poll.listeners) listener(next);
+  };
+
+  const usePoll = (enabled: boolean, key: string): Snapshot => {
+    const [snapshot, setSnapshot] = useState<Snapshot>({ kind: 'checking' });
+    useEffect(() => {
+      const show = (next: Snapshot) => setSnapshot(() => next);
+      show(polls.get(key)?.snapshot ?? { kind: 'checking' });
+      if (!enabled) return;
+      let poll = polls.get(key);
+      if (!poll) {
+        poll = {
+          snapshot: { kind: 'checking' },
+          listeners: new Set(),
+          timer: setInterval(() => { void askNow(key); }, AGENT_TURNS_POLL_MS),
+        };
+        polls.set(key, poll);
+        void askNow(key);
+      }
+      const mine = poll;
+      mine.listeners.add(show);
+      return () => {
+        mine.listeners.delete(show);
+        if (mine.listeners.size) return;
+        clearInterval(mine.timer);
+        if (polls.get(key) === mine) polls.delete(key);
+      };
+    }, [enabled, key]);
+    return enabled ? snapshot : { kind: 'checking' };
+  };
+  return { askNow, usePoll };
 }
+
+const wakePoller = communityPoller(async (api) => ({ kind: 'known' as const, wakes: await api.agentWakes() }));
+const visiblePoller = communityPoller(async (api) => ({ kind: 'known' as const, turns: await api.visibleTurns() }));
 
 /** `communityId` 를 안 주면 지금 보고 있는 커뮤니티다. 스레드 창처럼 자기 커뮤니티가 정해진 화면은 그 id 를 준다. */
 export function useAgentWakes(enabled: boolean, communityId?: string | null): AgentWakesSnapshot {
   const activeId = useCommunityRegistry((s) => s.activeId);
-  const key = communityId ?? activeId;
-  const [snapshot, setSnapshot] = useState<AgentWakesSnapshot>({ kind: 'checking' });
-  useEffect(() => {
-    setSnapshot(wakePolls.get(key)?.snapshot ?? { kind: 'checking' });
-    if (!enabled) return;
-    let poll = wakePolls.get(key);
-    if (!poll) {
-      poll = {
-        snapshot: { kind: 'checking' },
-        listeners: new Set(),
-        timer: setInterval(() => { void askWakes(key); }, AGENT_TURNS_POLL_MS),
-      };
-      wakePolls.set(key, poll);
-      void askWakes(key);
-    }
-    const mine = poll;
-    mine.listeners.add(setSnapshot);
-    return () => {
-      mine.listeners.delete(setSnapshot);
-      if (mine.listeners.size) return;
-      clearInterval(mine.timer);
-      if (wakePolls.get(key) === mine) wakePolls.delete(key);
-    };
-  }, [enabled, key]);
-  return enabled ? snapshot : { kind: 'checking' };
+  return wakePoller.usePoll(enabled, communityId ?? activeId);
 }
 
+/** 「에이전트」 화면이 쓰는 목록. `retry` 는 다음 차례를 기다리지 않고 지금 다시 묻는다. */
+export function useVisibleTurns(): { snapshot: VisibleTurnsSnapshot; retry: () => Promise<void> } {
+  const activeId = useCommunityRegistry((s) => s.activeId);
+  const snapshot = visiblePoller.usePoll(true, activeId);
+  const retry = useCallback(() => visiblePoller.askNow(activeId), [activeId]);
+  return { snapshot, retry };
+}
+
+type GroupableTurn = Pick<AgentActivityView, 'channelId' | 'threadRootId' | 'startedAt'>;
+
 /** 한 스레드에서 도는 턴들. 목록의 묶음 단위가 스레드인 이유는 `AgentTurns` 주석에 있다. */
-export interface AgentTurnGroup {
+export interface AgentTurnGroup<T extends GroupableTurn = AgentActivityView> {
   channelId: string;
   /** 러너가 말하지 않으면 `null` 이다 — 그 묶음은 눌러도 갈 곳이 없다. */
   threadRootId: string | null;
-  turns: AgentSessionView[];
+  turns: T[];
 }
 
 /**
  * 스레드로 묶는다. 순서는 **오래된 턴이 있는 묶음이 먼저** — 폭주는 오래 도는 쪽에서
  * 시작되고, 사람이 먼저 봐야 하는 것이 그것이다. 묶음 안은 시작 순서다.
  */
-export function groupTurnsByThread(turns: readonly AgentSessionView[]): AgentTurnGroup[] {
-  const groups = new Map<string, AgentTurnGroup>();
+export function groupTurnsByThread<T extends GroupableTurn>(turns: readonly T[]): AgentTurnGroup<T>[] {
+  const groups = new Map<string, AgentTurnGroup<T>>();
   for (const turn of turns) {
     const key = `${turn.channelId}/${turn.threadRootId ?? '_root'}`;
     const group = groups.get(key)
@@ -190,7 +220,7 @@ export function groupTurnsByThread(turns: readonly AgentSessionView[]): AgentTur
     group.turns.push(turn);
     groups.set(key, group);
   }
-  const startedAt = (g: AgentTurnGroup): number =>
+  const startedAt = (g: AgentTurnGroup<T>): number =>
     Math.min(...g.turns.map((t) => Date.parse(t.startedAt) || Number.MAX_SAFE_INTEGER));
   for (const group of groups.values()) {
     group.turns.sort((a, b) => (Date.parse(a.startedAt) || 0) - (Date.parse(b.startedAt) || 0));
@@ -211,11 +241,13 @@ export function groupTurnsByThread(turns: readonly AgentSessionView[]): AgentTur
  * 못 받은 id 도 기억한다 — 권한이 없거나
  * 지워진 메시지를 5초마다 다시 묻지 않기 위해서다.
  */
-const roots = new Map<string, { row: MessageRow | null; session: number }>();
+const roots = new Map<string, { row: MessageRow | null; session: number; stale?: boolean }>();
 /** 묻는 중인 id → 그 요청의 표. 답이 왔을 때 표가 바뀌었으면(그 사이 고침·삭제·세션 끝) 버린다. */
 const rootsInFlight = new Map<string, { session: number }>();
 const rootListeners = new Set<() => void>();
 let rootsVersion = 0;
+/** 바뀌면 화면이 빠진 것과 낡은 것을 다시 묻는다. */
+let rootsEpoch = 0;
 
 function rootsChanged(): void {
   rootsVersion += 1;
@@ -242,14 +274,31 @@ export function noteThreadRoot(id: string, row: MessageRow | null): void {
   rootsChanged();
 }
 
+/**
+ * 받아 둔 첫 글을 더는 믿을 수 없을 때 — 보이는 것은 다시 묻는다.
+ * - 다시 연결됨(`leftChannelId` 없음): 끊긴 사이의 고침·삭제는 이벤트로 오지 않는다. 답이 올 때까지 앞 글을 둔다.
+ * - 채널에서 빠짐: 그 채널의 글은 곧바로 버린다. 묻는 중이던 답은 빠지기 전의 것일 수 있어 함께 버린다.
+ */
+export function refreshThreadRoots(session: number, leftChannelId?: string): void {
+  for (const [id, entry] of [...roots]) {
+    if (entry.session !== session) continue;
+    if (!leftChannelId) roots.set(id, { ...entry, stale: true });
+    else if (entry.row?.channelId === leftChannelId) roots.delete(id);
+  }
+  for (const [id, ticket] of [...rootsInFlight]) if (ticket.session === session) rootsInFlight.delete(id);
+  rootsEpoch += 1;
+  rootsChanged();
+}
+
 export function useThreadRoots(rootIds: readonly (string | null)[]): Map<string, MessageRow> {
   // 의존성은 **id 목록의 값**이어야 한다 — 배열 자체는 렌더마다 새로 만들어지므로
   // 그것을 의존성에 두면 5초마다 같은 루트를 다시 묻는다.
   const key = [...new Set(rootIds.filter((id): id is string => !!id))].sort().join(',');
   useSyncExternalStore(subscribeRoots, () => rootsVersion);
+  const epoch = rootsEpoch;
   useEffect(() => {
     const ids = key ? key.split(',') : [];
-    const missing = ids.filter((id) => !roots.has(id) && !rootsInFlight.has(id));
+    const missing = ids.filter((id) => (roots.get(id)?.stale ?? !roots.has(id)) && !rootsInFlight.has(id));
     if (!missing.length) return;
     const controller = getController();
     const session = sessionNumber(controller);
@@ -257,12 +306,15 @@ export function useThreadRoots(rootIds: readonly (string | null)[]): Map<string,
       const ticket = { session };
       rootsInFlight.set(id, ticket);
       let row: MessageRow | null = null;
-      try { row = await controller.api.message(id); } catch { /* 못 받은 것도 `null` 로 적는다 */ }
+      try { row = await controller.api.message(id); } catch (err) {
+        // 못 받은 것도 `null` 로 적는다. 다만 다시 묻다가 전송만 실패했으면 앞 글을 둔다.
+        if (!(err instanceof ApiError) || err.status >= 500) row = roots.get(id)?.row ?? null;
+      }
       if (rootsInFlight.get(id) !== ticket) return;
       rootsInFlight.delete(id);
       roots.set(id, { row, session });
     })).then(rootsChanged);
-  }, [key]);
+  }, [key, epoch]);
 
   const known = new Map<string, MessageRow>();
   for (const id of key ? key.split(',') : []) {

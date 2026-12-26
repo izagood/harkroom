@@ -367,7 +367,8 @@ function BundleRow({ item, state, accounts, t, canPick, canDecide, collapsed, on
       {error && <p role="alert" data-testid={`ask-bundle-error-${item.rootId}`} className="mt-0.5 text-meta text-danger">{error}</p>}
       {result && result.outcome !== 'answered' && result.outcome !== 'resolved' && (
         <p data-testid={`ask-bundle-skip-${item.rootId}`} data-outcome={result.outcome} className="mt-0.5 text-meta text-fg-muted">
-          {t(`speech.bundle.skip.${result.outcome}`)}
+          {/* 이 줄에 단추가 없으면(원 스레드 링크뿐) 「이 줄에서 골라 줘」라고 하지 않는다. */}
+          {t(result.outcome === 'skipped_link' && state.kind === 'link' ? 'speech.bundle.skip.inThread' : `speech.bundle.skip.${result.outcome}`)}
         </p>
       )}
     </li>

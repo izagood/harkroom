@@ -103,10 +103,9 @@ afterEach(() => { cleanup(); });
 describe('레일 네 칸', () => {
   it('칸이 넷이고 순서가 홈 · DM · 에이전트 · 북마크다', () => {
     /*
-      문서: *"칸은 넷 — 홈 · DM · 에이전트 · 북마크"* 에 **협업이 다섯째로 붙었다**
-      (`desktop-collab.html` 「협업 탭 — 레일의 다섯째 칸」). 순서가 계약인 이유는 **숫자
+      문서: *"칸은 넷 — 홈 · DM · 에이전트 · 북마크"* 다. 다섯째였던
+      협업은 홈 칸의 「변경 제안」 줄로 옮겼다(대화 쪽 시안 11판). 순서가 계약인 이유는 **숫자
       단축키가 그 순서를 그대로 따르기** 때문이다 — 순서가 바뀌면 `⌘2` 가 다른 곳을 연다.
-      새 칸을 **끝에** 붙인 이유도 그것이다: 앞을 밀면 손이 기억한 단축키가 전부 어긋난다.
     */
     fakeController();
     mountRail();
@@ -114,7 +113,7 @@ describe('레일 네 칸', () => {
     const scroller = screen.getByTestId('rail-home').parentElement!;
     const order = within(scroller).getAllByRole('button')
       .map((b) => b.getAttribute('data-testid'));
-    expect(order).toEqual(['rail-home', 'rail-dm', 'rail-agents', 'rail-saved', 'rail-collab']);
+    expect(order).toEqual(['rail-home', 'rail-dm', 'rail-agents', 'rail-saved']);
   });
 
   it('첫 칸이 `채널` 이 아니라 `홈` 이다', () => {
@@ -140,7 +139,7 @@ describe('레일 네 칸', () => {
     mountRail();
 
     for (const [testId, label] of [
-      ['rail-home', '홈'], ['rail-dm', 'DM'], ['rail-agents', '에이전트'], ['rail-saved', '저장'], ['rail-collab', '협업'],
+      ['rail-home', '홈'], ['rail-dm', 'DM'], ['rail-agents', '에이전트'], ['rail-saved', '저장'],
     ] as const) {
       expect(screen.getByTestId(testId).textContent).toContain(label);
     }
@@ -238,21 +237,21 @@ describe('홈 칸이 배지를 대신 받는다', () => {
 });
 
 describe('지운 에이전트', () => {
-  it('에이전트 칸에서 지운 것은 빠지고 꺼 둔 것은 남는다', () => {
+  it('에이전트 칸에서 지운 것은 접혀 있고 꺼 둔 것은 남는다', async () => {
     fakeController();
     const agent = (id: string, extra: object) => ({ ...acc(id, id, 'agent'), ...extra });
     useAppStore.getState().set({ accounts: {
       'live-bot': agent('live-bot', {}), 'off-bot': agent('off-bot', { disabled: true }), 'gone-bot': agent('gone-bot', { deleted: true }),
     } });
     const { container } = mountSidebar('agents');
-    expect(container.textContent).toContain('live-bot');
+    await screen.findByTestId('agent-card-live-bot');
     expect(container.textContent).toContain('off-bot');
     expect(container.textContent).not.toContain('gone-bot');
   });
 });
 
 describe('숫자 단축키가 레일 순서를 그대로 따른다', () => {
-  it('⌘1~⌘5 가 레일 순서대로 칸을 연다 — ⌘4 는 북마크 칸', () => {
+  it('⌘1~⌘4 가 레일 순서대로 칸을 연다 — ⌘4 는 북마크 칸', () => {
     fakeController();
     const onPanelChange = vi.fn();
     mountRail({ onPanelChange });
@@ -261,18 +260,17 @@ describe('숫자 단축키가 레일 순서를 그대로 따른다', () => {
     fireEvent.keyDown(document, { key: '2', metaKey: true });
     fireEvent.keyDown(document, { key: '3', metaKey: true });
     fireEvent.keyDown(document, { key: '4', metaKey: true });
-    fireEvent.keyDown(document, { key: '5', metaKey: true });
 
-    expect(onPanelChange.mock.calls.map((c) => c[0])).toEqual(['home', 'dm', 'agents', 'saved', 'collab']);
+    expect(onPanelChange.mock.calls.map((c) => c[0])).toEqual(['home', 'dm', 'agents', 'saved']);
   });
 
   it('없는 칸의 숫자는 아무 일도 하지 않는다', () => {
-    // `⌘6` 으로 여섯 번째 칸을 여는 척하지 않는다 — 칸은 다섯이다(협업이 끝에 붙었다).
+    // `⌘5` 로 다섯 번째 칸을 여는 척하지 않는다 — 칸은 넷이다.
     fakeController();
     const onPanelChange = vi.fn();
     mountRail({ onPanelChange });
 
-    fireEvent.keyDown(document, { key: '6', metaKey: true });
+    fireEvent.keyDown(document, { key: '5', metaKey: true });
     fireEvent.keyDown(document, { key: '0', metaKey: true });
     expect(onPanelChange).not.toHaveBeenCalled();
   });
@@ -485,12 +483,12 @@ describe('축이 실제로 하나 늘었다 — 밀려나던 둘이 세로를 �
    * 3단계의 핵이고, 그것 자체는 `agentsPanelGrid.test.tsx` 가 잠근다. 여기가 재는 것은
    * 문서의 1단계 — *"채널이 서른이어도 에이전트가 밀려나지 않는다"* — 하나다.
    */
-  it('채널이 서른이어도 에이전트 칸은 에이전트만 그린다', () => {
+  it('채널이 서른이어도 에이전트 칸은 에이전트만 그린다', async () => {
     fakeController();
     useAppStore.getState().set({ channels: thirtyChannels() });
     mountSidebar('agents');
 
-    expect(screen.getByTestId('agent-card-codex')).toBeTruthy();
+    expect(await screen.findByTestId('agent-card-codex')).toBeTruthy();
     expect(screen.queryByText('ch-00')).toBeNull();
   });
 

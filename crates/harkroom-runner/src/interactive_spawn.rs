@@ -336,6 +336,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                     unseen_own_after_seq: None,
                     canceled_by: None,
                     parked: Default::default(),
+                    asker: None,
                 }
             }
         };

@@ -206,6 +206,14 @@ describe('FailureCard — 폴더 신뢰·늦은 시작·풀림', () => {
     expect(chip.className).toContain('border-border');
     expect(chip.className).not.toContain('bg-surface-raised');
   });
+  it('사람이 멈춤: 회색 조용한 카드에 「멈춤」과 [다시 부르기]만 — 실패 문구·터미널이 없다', () => {
+    render(<MessageItem message={failMsg(failMeta({ retryable: true, code: 'canceled', what: '러너 문구', reason: '러너 까닭' }))} />);
+    const card = screen.getByTestId('failure-card');
+    expect(card.className).not.toContain('border-danger');
+    expect(card.textContent).toContain('멈춤');
+    expect(card.textContent).not.toContain('러너');
+    expect(within(card).getAllByRole('button').map((b) => b.getAttribute('data-testid'))).toEqual(['failure-retry']);
+  });
   it('작성자 에이전트의 ✅ 면 한 줄로 접고 버튼을 다 숨긴다', () => {
     const cases: [string, string][] = [
       ['account_gate', '설정 확인 — 풀려서 이어졌다'],

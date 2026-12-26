@@ -8,7 +8,7 @@ export function headChip(input: {
   /** 에이전트가 낀 스레드의 칸별 수. 끊겼거나 사람끼리의 스레드면 `null` — 그때는 받아 둔 글의 판정(`state`)을 쓴다. */
   progress: ThreadProgress | null;
   state: ThreadState | null;
-  /** 받아 둔 글만으로 「끝남」이라 말할 수 없는 때(끊김·답글을 못 받음). */
+  /** 받아 둔 글만으로 「끝남」·「멈춤」이라 말할 수 없는 때(끊김·답글을 못 받음). */
   unsure: boolean;
   /** 답글을 하나도 못 받았다 — 셀 재료가 없다. */
   unfetched: boolean;
@@ -18,7 +18,7 @@ export function headChip(input: {
   noReplies: boolean;
 }): ChipState | null {
   const { progress: p, state, unsure, unfetched, planBlocked, noReplies } = input;
-  const done = noReplies ? null : 'done';
+  const done = noReplies ? null : p?.stopped ? 'stopped' : 'done';
   if (unfetched) return 'unknown';
   if (p) {
     if (p.myTurn > 0) return 'my-turn';
@@ -31,7 +31,7 @@ export function headChip(input: {
     return p.waitingUnknown ? 'unknown' : done;
   }
   if (state === null) return null;
-  if (state === 'done' && unsure) return 'unknown';
+  if ((state === 'done' || state === 'stopped') && unsure) return 'unknown';
   if (state === 'done') return done;
   return state === 'running' ? 'working' : state;
 }

@@ -24,7 +24,7 @@ import '../api/models.dart';
 import '../api/owner_ask.dart';
 import '../api/thread_plan.dart';
 import '../api/thread_title.dart';
-import '../api/permission_card.dart' show DecideCheck;
+import '../api/permission_card.dart' show CardWork, DecideCheck;
 import '../api/ws.dart';
 import '../api/ws_socket.dart';
 import '../mention/sticky.dart';
@@ -2939,6 +2939,9 @@ class AppState extends ChangeNotifier {
     }
     return null;
   }
+
+  /// 보는 사람마다 다르고 일이 멈추면 바뀐다 — 받아 두지 않고 카드가 그때마다 묻는다.
+  Future<CardWork> cardWork(String agentId, String requestId) => _api!.cardWork(agentId, requestId);
 
   Future<OwnerApprovalView> ownerApproval(String messageId) => _api!.ownerApproval(messageId);
 

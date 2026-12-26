@@ -136,11 +136,15 @@ impl Env {
     }
 
     async fn switch(&self, value: &str) {
+        self.switch_key("HARKROOM_OWNER_ASK", value).await;
+    }
+
+    async fn switch_key(&self, key: &str, value: &str) {
         run(
             &self.pool,
-            "insert into switch_value (key, scope, value) values ('HARKROOM_OWNER_ASK', 'all', $1) \
+            "insert into switch_value (key, scope, value) values ($1, 'all', $2) \
              on conflict (key, scope) do update set value = excluded.value",
-            &[value],
+            &[key, value],
         )
         .await;
         switches::reload(&self.pool).await.unwrap();
@@ -185,6 +189,94 @@ impl Env {
         )
         .await;
         l
+    }
+
+    /// 글 하나를 두고 에이전트를 깨운 뒤, 서버가 정한 시킨 사람 그대로 임대를 낸다.
+    async fn turn(
+        &self,
+        thread: &str,
+        author: &str,
+        kind: &str,
+        meta: &str,
+        reason: &str,
+    ) -> Issued {
+        let m = one(
+            &self.pool,
+            "insert into message(channel_id, author_id, thread_root_id, body, kind, meta) \
+             values ($1::uuid, $2::uuid, $3::uuid, 'x', $4, $5::jsonb) returning id::text",
+            &[&self.channel, author, thread, kind, meta],
+        )
+        .await;
+        self.wake_on(&m, reason).await;
+        self.issued(&m).await
+    }
+
+    async fn wake_on(&self, message: &str, reason: &str) {
+        run(
+            &self.pool,
+            "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+             select case when $3::text = 'wake' then 'scheduled' \
+                         when $3::text = 'delegation_followup' then 'delegation_update' \
+                         when a.kind = 'agent' then 'agent_call' \
+                         else 'human_reply' end, \
+                    $1::uuid, m.id, $3::text, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending' \
+               from message m join account a on a.id = m.author_id where m.id = $2::uuid",
+            &[&self.agent, message, reason],
+        )
+        .await;
+    }
+
+    async fn issued(&self, cause: &str) -> Issued {
+        match issue(&self.pool, &self.agent, &self.op, cause, None)
+            .await
+            .unwrap()
+        {
+            Issue::Ok(l) => l,
+            o => panic!("expected a lease, got {o:?}"),
+        }
+    }
+
+    /// 그 임대의 턴이 쓴 글(시킨 사람이 옮겨 적힌다)로 다시 깬 턴.
+    async fn next_turn(&self, thread: &str, from: &Issued, reason: &str) -> Issued {
+        let cause = one(
+            &self.pool,
+            "select cause_message_id::text from secret_turn_lease where id = $1::uuid",
+            &[&from.lease_id],
+        )
+        .await;
+        let m = one(
+            &self.pool,
+            "insert into message(channel_id, author_id, thread_root_id, body, kind, meta, principal_account_id) \
+             select $1::uuid, $2::uuid, $3::uuid, 'x', $4, $5::jsonb, l.principal_account_id \
+               from secret_turn_lease l where l.id = $6::uuid returning id::text",
+            &[
+                &self.channel,
+                &self.agent,
+                thread,
+                if reason == "wake" { "wake" } else { "user" },
+                if reason == "wake" { r#"{"kind":"wake","wake":{}}"# } else { "{}" },
+                &from.lease_id,
+            ],
+        )
+        .await;
+        let mut c = self.pool.acquire().await.unwrap();
+        let now = one(&self.pool, "select now()::text", &[]).await;
+        principal_shadow::stamp_post(&mut c, &m, &self.agent, &cause, &now).await;
+        self.wake_on(&m, reason).await;
+        self.issued(&m).await
+    }
+
+    async fn deny(&self, card: &str) {
+        let path = format!("/channels/{}/messages/{card}/ask-answer", self.channel);
+        let (s, b) = self
+            .call(
+                &self.owner,
+                Method::POST,
+                &path,
+                json!({"optionId": "deny"}),
+            )
+            .await;
+        assert_eq!(s, 200, "{b}");
     }
 
     /// (상태, 코드) — 열렸으면 코드가 비어 있다.
@@ -285,7 +377,44 @@ impl Env {
     }
 }
 
+type Privileges<'a> = &'a [(&'static str, &'static str)];
+
+/// 적힌 권한만 가진 역할로 붙은 풀.
+async fn narrow(pool: &PgPool, url: &str, tag: &str, lists: &[Privileges<'_>]) -> PgPool {
+    use std::fmt::Write as _;
+    let role = format!("oa_{tag}_{}", std::process::id());
+    let mut sql = format!(
+        "create role {role} login password '{role}' nosuperuser nobypassrls connection limit 8;"
+    );
+    for (target, privilege) in lists.iter().copied().flatten() {
+        let _ = match target.split_once('.') {
+            Some((table, column)) => {
+                write!(sql, "grant {privilege} ({column}) on {table} to {role};")
+            }
+            None if target.ends_with("_seq") => {
+                write!(sql, "grant {privilege} on sequence {target} to {role};")
+            }
+            None => write!(sql, "grant {privilege} on {target} to {role};"),
+        };
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .unwrap();
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .username(&role)
+        .password(&role);
+    PgPool::connect_with(options).await.unwrap()
+}
+
 async fn setup() -> Option<Env> {
+    setup_with(false).await
+}
+
+/// `limited` 면 쓰기 길과 내용 읽기를 기동 때 확인하는 권한만 가진 역할로 돌린다.
+async fn setup_with(limited: bool) -> Option<Env> {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return None;
@@ -343,14 +472,57 @@ async fn setup() -> Option<Env> {
         &[&agent, &conn, &owner],
     )
     .await;
+    let (write, detail_read) = if limited {
+        use harkroom_server::core::{ask, decide_approve as da, decide_core as dc, msg_post as mp};
+        let write = narrow(
+            &pool,
+            &url,
+            "w",
+            &[
+                mp::MESSAGE_POST_PRIVILEGES,
+                mp::MCP_POST_EXTRA_PRIVILEGES,
+                harkroom_server::core::permission_card::REQUEST_WRITE_PRIVILEGES,
+                mp::MESSAGE_POST_SEQUENCE_PRIVILEGES,
+                ask::ASK_PRIVILEGES,
+                dc::DENY_PRIVILEGES,
+                da::APPROVE_PRIVILEGES,
+                &agent_secret_reveal::privileges(),
+                agent_secret_reveal::AGENT_SECRET_REVEAL_SEQUENCES,
+                api_checks::API_CHECKS_DENY_PRIVILEGES,
+                api_checks::API_CHECKS_ALLOW_PRIVILEGES,
+                principal_shadow::SHADOW_PRIVILEGES,
+                owner_ask::PRIVILEGES,
+                owner_ask::READ_PRIVILEGES,
+            ],
+        )
+        .await;
+        // 글·깨움 쓰기가 드나드는 다른 표는 열어 둔다(그 권한은 그 시험들이 좁혀 본다). 비밀·연결·승인 표는 위에 적힌 칸만이다.
+        run(
+            &pool,
+            "do $$ declare t text; r text := (select rolname from pg_roles where rolname like 'oa\\_w\\_%' \
+               and has_table_privilege(oid, 'owner_use_approval', 'INSERT') and not rolsuper order by oid desc limit 1); \
+             begin for t in select tablename from pg_tables where schemaname = 'public' and tablename not like 'secret%' \
+               and tablename not in ('owner_use_approval', 'api_connector', 'account_grant', 'permission_request') \
+             loop execute format('grant select, insert, update, delete on %I to %I', t, r); end loop; \
+             execute format('grant usage on all sequences in schema public to %I', r); \
+             execute format('grant execute on function permission_decide_lock(uuid, uuid, uuid) to %I', r); end $$",
+            &[],
+        )
+        .await;
+        let read = narrow(&pool, &url, "r", &[owner_ask::READ_PRIVILEGES]).await;
+        assert_eq!(owner_ask::missing(&write, &read).await.unwrap(), [""; 0]);
+        (write, read)
+    } else {
+        (pool.clone(), pool.clone())
+    };
     let post_state = PostState {
         read: pool.clone(),
-        write: pool.clone(),
+        write: write.clone(),
         implicit_ok: true,
     };
     let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
     let checks = Arc::new(api_checks::ChecksState {
-        deny: Some(pool.clone()),
+        deny: Some(write.clone()),
         allow: true,
         card: Some(post_state.clone()),
         bump: true,
@@ -360,7 +532,7 @@ async fn setup() -> Option<Env> {
         post: post_state.clone(),
     });
     let reveal = Arc::new(
-        agent_secret_reveal::load_state(pool.clone())
+        agent_secret_reveal::load_state(write.clone())
             .await
             .unwrap()
             .with_post(post_state),
@@ -372,13 +544,16 @@ async fn setup() -> Option<Env> {
     );
     let ask = Arc::new(AskState {
         read: pool.clone(),
-        write: pool.clone(),
-        deny: Some(pool.clone()),
-        approve: Some(pool.clone()),
+        write: write.clone(),
+        deny: Some(write.clone()),
+        approve: Some(write),
         owner_notice: None,
     });
+    let detail = Arc::new(AskState {
+        read: detail_read,
+        ..AskState::clone(&ask)
+    });
     let asks = Router::new()
-        .route("/owner-approvals/{messageId}", get(owner_ask::detail_route))
         .route(
             "/owner-approvals/{messageId}/approve",
             post(owner_ask::approve_route),
@@ -394,6 +569,11 @@ async fn setup() -> Option<Env> {
         .with_state(ask);
     let (p, o) = (pool.clone(), op.clone());
     let app = asks
+        .merge(
+            Router::new()
+                .route("/owner-approvals/{messageId}", get(owner_ask::detail_route))
+                .with_state(detail),
+        )
         .merge(
             Router::new()
                 .route("/agent/api-checks", post(api_checks::checks_route))
@@ -456,6 +636,7 @@ impl Env {
     }
 }
 
+const AUTOMATION: &str = r#"{"automation":{"id":"a"}}"#;
 const ASK_META: &str =
     r#"{"kind":"ask","ask":{"options":[{"id":"a","label":"a"}],"to":{"kind":"human"}}}"#;
 
@@ -470,7 +651,9 @@ async fn only_work_from_others_is_asked() {
         (e.owner.as_str(), "{}", &ok),
         // 카드 답으로 깼는데 시킨 사람 잇기가 돌지 않는다 — 소유자가 답했을 뿐일 수 있다.
         (e.owner.as_str(), ASK_META, &unknown),
-        ("", "{}", &ok),
+        // 시킨 사람을 모른다 — 소유자의 자동화가 연 턴만 그대로다.
+        ("", "{}", &unknown),
+        ("", AUTOMATION, &ok),
         ("", ASK_META, &unknown),
         (e.other.as_str(), "{}", &required),
     ] {
@@ -879,4 +1062,132 @@ async fn refusals_for_others_do_not_name_the_connection() {
     )
     .await;
     assert!(said.contains(CONN));
+}
+
+/// 좁힌 역할 둘로: 세우기 → 내용 보기 → 허락 → 카드 답으로 깬 턴에서 열기 → 거절. 임대의 시킨 사람은 서버가 정한 그대로다.
+#[tokio::test]
+async fn an_allowed_card_opens_the_secret_in_the_turn_it_wakes() {
+    let Some(e) = setup_with(true).await else {
+        return;
+    };
+    principal_shadow::enable();
+    e.switch_key("HARKROOM_PRINCIPAL_ASK", "on").await;
+    let ok = (200, String::new());
+    let l = e.turn(&e.thread, &e.other, "user", "{}", "mention").await;
+    assert_eq!(e.secret(&l).await.1, owner_ask::REQUIRED);
+    assert_eq!(e.api(&l, "GET", PATH).await.1, owner_ask::REQUIRED);
+    let cards = e.cards(&e.thread).await;
+    assert_eq!(cards.len(), 2);
+    for card in &cards {
+        e.grant(card).await;
+    }
+    let by_card = e.issued(&cards[0]).await;
+    assert_eq!(e.secret(&by_card).await, ok);
+    assert_eq!(e.api(&by_card, "GET", PATH).await, ok);
+    // 거절한 카드로 깬 턴과 그 턴이 부른 턴은 여전히 다른 사람의 일이다.
+    let t = e.root().await;
+    let l = e.turn(&t, &e.other, "user", "{}", "mention").await;
+    e.secret(&l).await;
+    let card = e.cards(&t).await.remove(0);
+    e.deny(&card).await;
+    let by_card = e.issued(&card).await;
+    assert_eq!(e.secret(&by_card).await.1, owner_ask::DENIED);
+    let called = e.next_turn(&t, &by_card, "mention").await;
+    assert_eq!(e.secret(&called).await.1, owner_ask::DENIED);
+    assert_eq!(e.api(&called, "GET", PATH).await.1, owner_ask::REQUIRED);
+}
+
+/// 시킨 사람 잇기 스위치가 꺼져 있어도 소유자의 답·예약·다음 턴으로 열리지 않는다.
+#[tokio::test]
+async fn later_turns_stay_closed_when_the_asker_is_not_confirmed() {
+    let Some(e) = setup().await else { return };
+    principal_shadow::enable();
+    let unknown = (403, owner_ask::ASKER_UNKNOWN.to_owned());
+    let l = e.turn(&e.thread, &e.other, "user", "{}", "mention").await;
+    e.secret(&l).await;
+    let card = e.cards(&e.thread).await.remove(0);
+    e.deny(&card).await;
+    let by_card = e.issued(&card).await;
+    let called = e.next_turn(&e.thread, &by_card, "mention").await;
+    let woken = e.next_turn(&e.thread, &by_card, "wake").await;
+    let followed = e.next_turn(&e.thread, &l, "delegation_followup").await;
+    for (name, l) in [
+        ("card", &by_card),
+        ("called", &called),
+        ("woken", &woken),
+        ("followed", &followed),
+    ] {
+        assert_eq!(e.secret(l).await, unknown, "secret {name}");
+        assert_eq!(e.api(l, "GET", PATH).await, unknown, "api {name}");
+    }
+    assert!(e.cards(&e.thread).await.is_empty());
+    // 소유자가 직접 시킨 턴과, 그 턴이 부른 턴은 그대로다. 예약은 잇기 스위치를 켜야 소유자의 일로 남는다.
+    let t = e.root().await;
+    let mine = e.turn(&t, &e.owner, "user", "{}", "mention").await;
+    assert_eq!(e.secret(&mine).await.0, 200);
+    let called = e.next_turn(&t, &mine, "mention").await;
+    assert_eq!(e.secret(&called).await.0, 200);
+    let woken = e.next_turn(&t, &mine, "wake").await;
+    assert_eq!(e.secret(&woken).await, unknown);
+    e.switch_key("HARKROOM_PRINCIPAL_WAKE", "on").await;
+    let woken = e.next_turn(&t, &mine, "wake").await;
+    assert_eq!(e.secret(&woken).await.0, 200);
+}
+
+/// 다른 사람이 글이나 단추로 답한 카드는 그 사람의 말로 이어지지 않는다.
+#[tokio::test]
+async fn a_card_someone_else_answered_does_not_open_anything() {
+    let Some(e) = setup().await else { return };
+    principal_shadow::enable();
+    e.switch_key("HARKROOM_PRINCIPAL_ASK", "on").await;
+    let unknown = (403, owner_ask::ASKER_UNKNOWN.to_owned());
+    for answer in [
+        json!({"closedAt": "2026-01-01T00:00:00Z", "closedReason": "replied", "closedBy": e.other}),
+        json!({"answeredWith": "a", "answeredBy": e.other}),
+    ] {
+        let t = e.root().await;
+        let mine = e.turn(&t, &e.owner, "user", "{}", "mention").await;
+        let mut ask = json!({"options": [{"id": "a", "label": "a"}], "to": {"kind": "human"}});
+        for (k, v) in answer.as_object().unwrap() {
+            ask[k] = v.clone();
+        }
+        let m = one(
+            &e.pool,
+            "insert into message(channel_id, author_id, thread_root_id, body, kind, meta, principal_account_id, \
+               shadow_principal_id, shadow_principal_branch) \
+             select $1::uuid, $2::uuid, $3::uuid, 'x', 'user', $4::jsonb, l.principal_account_id, \
+                    l.shadow_principal_id, l.shadow_principal_branch \
+               from secret_turn_lease l where l.id = $5::uuid returning id::text",
+            &[
+                &e.channel,
+                &e.agent,
+                &t,
+                &json!({"kind": "ask", "ask": ask}).to_string(),
+                &mine.lease_id,
+            ],
+        )
+        .await;
+        e.wake_on(&m, "mention").await;
+        let l = e.issued(&m).await;
+        assert_eq!(e.secret(&l).await, unknown, "{answer}");
+    }
+}
+
+/// 소유자의 자동화가 연 턴도, 그 스레드에 다른 사람이 시킨 자취가 있으면 막는다.
+#[tokio::test]
+async fn an_automation_in_a_shared_thread_is_not_the_owners_work() {
+    let Some(e) = setup().await else { return };
+    principal_shadow::enable();
+    let routine = e
+        .turn(&e.thread, &e.owner, "user", AUTOMATION, "mention")
+        .await;
+    assert_eq!(e.secret(&routine).await.0, 200);
+    e.turn(&e.thread, &e.other, "user", "{}", "mention").await;
+    let routine = e
+        .turn(&e.thread, &e.owner, "user", AUTOMATION, "mention")
+        .await;
+    assert_eq!(
+        e.secret(&routine).await,
+        (403, owner_ask::ASKER_UNKNOWN.to_owned())
+    );
 }

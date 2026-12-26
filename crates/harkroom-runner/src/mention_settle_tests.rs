@@ -142,6 +142,7 @@ fn canceled_reads_and_settles_even_when_fenced_or_notice_fails() {
         if !fail_err {
             assert_eq!(d.fails.len(), 1);
             assert_eq!(d.fails[0].body, FailBody::Canceled);
+            assert_eq!(d.fails[0].code, Some("canceled"));
         }
         assert_eq!(d.read, vec![vec![3]], "fenced={fenced}");
         assert_eq!((d.fenced, d.lease_released), (0, 1));

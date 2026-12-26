@@ -13,6 +13,7 @@ import { Sidebar } from './Sidebar';
 import { SidebarToggleIcon } from './SidebarToggleIcon';
 import { ChannelPane } from './ChannelPane';
 import { MyTurnPane } from './MyTurnPane';
+import { ProposalsPane } from './ProposalsPane';
 import { AgentTower } from './AgentTower';
 import { SavedReader } from './SavedReader';
 import { SavedListProvider } from '../state/savedList';
@@ -87,6 +88,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    * 클릭이 안 먹은 것으로 읽힌다. 영속하지 않는다(다시 열면 채널에서 시작).
    */
   const myTurnOpen = useActiveStore((s) => s.myTurnOpen);
+  const proposalsOpen = useActiveStore((s) => s.proposalsOpen);
   const setMyTurnOpen = useCallback((open: boolean) => useActiveStore.getState().set({ myTurnOpen: open }), []);
 
   /**
@@ -107,7 +109,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    */
   useEffect(() => {
     setRailPanel((p) => (p === 'agents' || p === 'saved' ? 'home' : p));
-    useActiveStore.getState().set({ myTurnOpen: false });
+    useActiveStore.getState().set({ myTurnOpen: false, proposalsOpen: false });
   }, [channelRevealSeq]);
 
   /**
@@ -360,7 +362,6 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
            자리를 열고 있으므로, 새 신호를 만들면 같은 문에 손잡이가 셋이 된다. */
         onOpenAgentConfig={(agentId) => onOpenSettings('agents', agentId)}
         onOpenClaudeReauth={() => onOpenSettings('claude-accounts')}
-        onOpenProjectionSettings={() => onOpenSettings(PROJECTION_SECTION)}
         /* 설정을 볼 수 없는 사람이 카드를 눌렀을 때. 프로필을 여는 함수는 이미 하나다
            (`handleOpenProfile` — id 를 주면 프로필). */
         onOpenProfile={(accountId) => handleOpenProfile(accountId)}
@@ -491,6 +492,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
                 void getController().openMessage(messageId);
               }}
             />
+          ) : proposalsOpen ? (
+            <ProposalsPane onOpenConnection={() => onOpenSettings(PROJECTION_SECTION)} />
           ) : (
             <ChannelPane
               onOpenSearch={handleOpenSearch}

@@ -485,6 +485,69 @@ pub fn settle_holds(prev: Option<&Value>, doc: &mut Value, now: &str) {
     }
 }
 
+/// 앞 판에서 글이 있던 인계 가운데 새 판에서 글이 바뀌거나 사라진 단계 (id, 앞 판의 표지).
+pub fn changed_handoffs(prev: &Value, doc: &Value) -> Vec<(String, Option<String>)> {
+    let now: HashMap<&str, &Value> = arr(&doc["steps"])
+        .iter()
+        .map(|s| (id_of(s), &s["handoff"]))
+        .collect();
+    arr(&prev["steps"])
+        .iter()
+        .filter(|s| filled(&s["handoff"]) && now.get(id_of(s)) != Some(&&s["handoff"]))
+        .map(|s| {
+            let mark = s["handoffFor"].as_str().map(str::to_owned);
+            (id_of(s).to_owned(), mark)
+        })
+        .collect()
+}
+
+/// 그 단계의 인계를 덮어도 되는가 — 비었으면 언제나 참, 아니면 `may`(앞 판의 표지)가 정한다.
+pub fn handoff_open(doc: &Value, step: &str, may: impl Fn(Option<&str>) -> bool) -> bool {
+    arr(&doc["steps"])
+        .iter()
+        .find(|s| id_of(s) == step && filled(&s["handoff"]))
+        .is_none_or(|s| may(s["handoffFor"].as_str()))
+}
+
+/// 인계를 쓴 턴의 시킨 사람 표지(`handoffFor`) — [`settle_handoffs`] 뒤에 부른다. 글이 그대로면 앞 판 표지를 잇고, 바뀌었으면
+/// `label` 을 찍는다(없으면 칸을 두지 않는다). 입력으로 온 표지는 믿지 않는다.
+pub fn settle_handoff_marks(prev: Option<&Value>, doc: &mut Value, label: Option<&str>) {
+    let was: HashMap<String, (Value, Value)> = prev
+        .map(|p| {
+            arr(&p["steps"])
+                .iter()
+                .filter(|s| filled(&s["handoff"]))
+                .map(|s| {
+                    (
+                        id_of(s).to_owned(),
+                        (s["handoff"].clone(), s["handoffFor"].clone()),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(steps) = doc.get_mut("steps").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for st in steps {
+        let id = id_of(st).to_owned();
+        let Some(o) = st.as_object_mut() else {
+            continue;
+        };
+        o.remove("handoffFor");
+        let Some(text) = o.get("handoff").filter(|h| filled(h)) else {
+            continue;
+        };
+        let mark = match was.get(&id) {
+            Some((old, mark)) if old == text => mark.as_str().map(str::to_owned),
+            _ => label.map(str::to_owned),
+        };
+        if let Some(m) = mark {
+            o.insert("handoffFor".into(), Value::String(m));
+        }
+    }
+}
+
 /// 인계 칸을 서버가 맞춘다(TC8) — [`settle_holds`] 처럼 쓰기 길 하나가 판을 저장하기 전에 부른다.
 /// - 인계 글(`handoff`)이 새로 적혔거나 글자가 바뀌었으면 쓴 이(`handoffBy` = `me`)·적은 때(`handoffAt` = `now`)를 찍는다.
 ///   글자가 그대로면 앞 판의 두 칸을 잇는다. 입력으로 온 `handoffBy`·`handoffAt` 은 믿지 않는다(앞 판 값만 쓴다).

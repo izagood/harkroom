@@ -59,11 +59,14 @@ class ReportNext {
 
 /// 실패. **`retryable` 이 사람이 할 일을 가른다** — 다시 해 보면 되는 것과 손이 필요한 것.
 class FailureMeta {
-  const FailureMeta({this.what, this.reason, required this.retryable});
+  const FailureMeta({this.what, this.reason, required this.retryable, this.stopped = false});
 
   final String? what;
   final String? reason;
   final bool retryable;
+
+  /// 사람이 그 턴을 멈췄다(`code: canceled`) — 고장이 아니다.
+  final bool stopped;
 
   static FailureMeta? read(Map<String, Object?> meta) {
     if (meta['kind'] != 'failure') return null;
@@ -75,6 +78,7 @@ class FailureMeta {
       // 모르면 **다시 해 볼 수 있다고 말하지 않는다** — 헛된 재시도를 권하는 쪽이
       // 손이 필요하다고 말하는 쪽보다 나쁘다.
       retryable: failure['retryable'] == true,
+      stopped: failure['code'] == 'canceled',
     );
   }
 }

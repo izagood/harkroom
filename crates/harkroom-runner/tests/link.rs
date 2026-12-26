@@ -83,6 +83,7 @@ fn hello_then_announce_then_request_roundtrip() {
     let l2 = Arc::clone(&link);
     let h = std::thread::spawn(move || {
         l2.request(LinkRequest::Mcp {
+            cause: None,
             payload: json!({"jsonrpc":"2.0","id":1,"method":"ping"}),
         })
     });
@@ -228,7 +229,12 @@ fn over_long_line_is_skipped() {
     read_json(&mut r);
     read_json(&mut r);
     let l2 = Arc::clone(&link);
-    let h = std::thread::spawn(move || l2.request(LinkRequest::Mcp { payload: json!({}) }));
+    let h = std::thread::spawn(move || {
+        l2.request(LinkRequest::Mcp {
+            payload: json!({}),
+            cause: None,
+        })
+    });
     let id = read_json(&mut r)["id"].as_str().unwrap().to_string();
     let mut w = s;
     let big = "x".repeat(harkroom_runner::link::RUNNER_LINK_MAX_LINE_BYTES + 10);
@@ -318,6 +324,7 @@ fn response_is_delivered_while_a_writer_is_blocked() {
     let l2 = Arc::clone(&link);
     let req = std::thread::spawn(move || {
         l2.request(LinkRequest::Mcp {
+            cause: None,
             payload: json!({"jsonrpc":"2.0","id":1,"method":"ping"}),
         })
     });

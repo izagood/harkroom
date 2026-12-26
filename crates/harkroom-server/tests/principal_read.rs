@@ -468,6 +468,23 @@ async fn reads_are_what_agent_and_asker_both_see() {
             assert_eq!(r.contains(CODE), closed, "{r}");
         }
     }
+    // 있던 묶음을 고치는 부름은 묶음 글을 답으로 준다 — 묶음이 선 곳을 시킨 사람도 봐야 한다.
+    for (bundle, closed) in [(&shared, false), (&secret, true), (&dm, true)] {
+        for (tool, args) in [
+            (
+                "message.askBundle",
+                json!({"channelId": open.ch, "threadRootId": open.root, "body": "b",
+                    "bundleId": bundle.root, "items": [{"mirrorOf": shared.root}]}),
+            ),
+            (
+                "message.askBundleResolve",
+                json!({"bundleId": bundle.root, "rootId": shared.root, "replyMessageId": open.root}),
+            ),
+        ] {
+            let r = env.call(t, tool, args).await;
+            assert_eq!(r.contains(CODE), closed, "{tool}: {r}");
+        }
+    }
     // 접힌 예약 — 걸린 곳이나 보고처를 시킨 사람이 못 보면 id 와 시각만 남는다.
     let wake = |p: &Place, to: Option<&Place>| {
         let mut w = json!({"id": "w", "reason": "why", "wakeAt": "2030-01-02T03:04:05.678Z",

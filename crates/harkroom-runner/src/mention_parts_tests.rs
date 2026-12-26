@@ -1518,3 +1518,42 @@ fn after_reports_skill_uses_of_a_successful_turn() {
     assert_eq!(run("s1", false, true), (false, vec![]), "실패한 턴");
     assert_eq!(run("s2", true, true), (true, vec![]), "부른 스킬 없음");
 }
+
+/// 소유자 아닌 사람의 일은 서버가 가른 문서만 싣는다 — 로컬로 읽은 메모·사람 말은 쓰지 않고, 문서를 못 받으면 띄우지 않는다.
+#[test]
+fn prepare_for_another_asker_uses_only_the_server_document() {
+    let w = world("asker");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let mut p = parts(&w, &store, &stale, false);
+    p.read_note = Some(Box::new(|_| {
+        Ok(Some(crate::mcp::ThreadNote {
+            body: "NOTE_BODY_TEXT".into(),
+            updated_at: "2026-11-14T00:00:00Z".into(),
+            flagged: None,
+        }))
+    }));
+    p.read_plan = Some(Box::new(|_| Ok(Some(plan_value()))));
+    p.read_messages = Some(Box::new(|_| panic!("로컬 조립을 하면 안 된다")));
+    p.read_context = Some(Box::new(|_| {
+        Ok(vec![crate::mcp::TurnContextLayer {
+            name: "thread-plan".into(),
+            text: "<thread-plan>\nSERVER_PLAN_TEXT\n</thread-plan>".into(),
+        }])
+    }));
+    let mut t = target();
+    t.context_asker = Some("u-2".into());
+    p.prepare(&t, None, true, "t-1").unwrap();
+    let prompt = p.prompt().unwrap().to_owned();
+    assert!(prompt.contains("SERVER_PLAN_TEXT"), "{prompt}");
+    assert!(
+        !prompt.contains("NOTE_BODY_TEXT") && !prompt.contains("PLAN_GOAL_TEXT"),
+        "{prompt}"
+    );
+    p.read_context = Some(Box::new(|_| Err("turn.context: unavailable".into())));
+    assert!(p.prepare(&t, None, true, "t-2").is_err());
+    // 소유자의 턴은 문서를 못 받아도 뜨지만, 사람 말은 로컬로 조립하지 않는다.
+    t.context_asker = Some("owner".into());
+    p.prepare(&t, None, true, "t-3").unwrap();
+    assert!(p.prompt().unwrap().contains("NOTE_BODY_TEXT"));
+}
