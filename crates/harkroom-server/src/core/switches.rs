@@ -379,6 +379,7 @@ pub const REGISTRY: &[Switch] = &[
     PRINCIPAL_READ,
     TURN_PRINCIPAL,
     GRANT_PRINCIPAL,
+    DECIDE_STAGE,
     OWNER_ASK,
     RELAY_OTHERS,
 ];
@@ -449,6 +450,16 @@ pub const TURN_PRINCIPAL: Switch = Switch {
 /// 주체는 허가를 받은 에이전트다.
 pub const GRANT_PRINCIPAL: Switch = Switch {
     key: "HARKROOM_GRANT_PRINCIPAL",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 승인 카드를 소유자와 그 일을 시킨 사람만 정하고, 시킨 사람은 허용된 단계만큼만 정한다(`decide_stage`): 2단계는 이번 한 번,
+/// 3단계는 7일까지. 소유자가 아닌 사람이 이미 준 허가도 같은 규칙으로 다시 본다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다.
+/// 허용 줄이 없는 에이전트에서는 소유자만 정하게 되므로 등급은 카드다. 주체는 카드를 세운 에이전트다.
+pub const DECIDE_STAGE: Switch = Switch {
+    key: "HARKROOM_DECIDE_STAGE",
     values: &["off", "on"],
     default: "off",
     grade: Grade::Card,
@@ -716,7 +727,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 36);
+        assert_eq!(REGISTRY.len(), 37);
+        assert_eq!(DECIDE_STAGE.key, "HARKROOM_DECIDE_STAGE");
+        assert_eq!(DECIDE_STAGE.default, "off");
+        assert_eq!(DECIDE_STAGE.grade, Grade::Card);
         assert_eq!(PRINCIPAL_WAKE.key, "HARKROOM_PRINCIPAL_WAKE");
         assert_eq!(PRINCIPAL_WAKE.default, "off");
         assert_eq!(PRINCIPAL_WAKE.grade, Grade::Card);

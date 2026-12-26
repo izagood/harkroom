@@ -370,15 +370,19 @@ async fn holds_grant(
     channel: &str,
 ) -> sqlx::Result<bool> {
     let (scope, org) = scopes(repo);
-    Ok(sqlx::query(grant_sql())
-        .bind(account)
-        .bind(vec![scope.clone(), org])
-        .bind(&scope)
-        .bind(channel)
-        .bind("repo.merge")
-        .fetch_optional(pool)
-        .await?
-        .is_some())
+    Ok(sqlx::query(super::decide_stage::pick(
+        account,
+        grant_sql(),
+        super::decide_stage::Use::OwnerOnly,
+    ))
+    .bind(account)
+    .bind(vec![scope.clone(), org])
+    .bind(&scope)
+    .bind(channel)
+    .bind("repo.merge")
+    .fetch_optional(pool)
+    .await?
+    .is_some())
 }
 
 enum Done {

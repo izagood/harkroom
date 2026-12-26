@@ -89,7 +89,12 @@ pub(crate) async fn answer_for(
     let s = sql();
     let mine = rows_text(pool, s.mine.as_str(), &me.id).await?;
     let given = rows_text(pool, s.given.as_str(), &me.id).await?;
-    let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as(s.rules.as_str())
+    let rows: Vec<(String, Option<String>, bool)> =
+        sqlx::query_as(crate::core::decide_stage::pick(
+            &me.id,
+            s.rules.as_str(),
+            crate::core::decide_stage::Use::Principal,
+        ))
         .bind(&me.id)
         .bind("now")
         .fetch_all(pool)

@@ -160,6 +160,11 @@ async fn decides_as_user(
     if seen.flatten() != Some(true) {
         return Ok(None);
     }
+    if super::decide_stage::on(agent) {
+        // 위임장은 부를 수 있는 사람이면 선다 — 그 안의 줄은 줄마다 다시 본다.
+        let stage = super::decide_stage::stage_in(conn, agent, actor, channel).await?;
+        return Ok(if stage >= 1 { owner } else { None });
+    }
     let passes = match scope.as_str() {
         "community" => true,
         "list" => sqlx::query(s.decider_list.as_str())
