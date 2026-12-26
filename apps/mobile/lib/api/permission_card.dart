@@ -17,11 +17,13 @@ const permissionNoWeek = ['unread', 'piped', 'not_listed', 'reads_files', 'asker
 
 /// 명령 카드의 7일 칸(`permissionRequest.approval`). 서버가 실을 때만 있다.
 class CommandApproval {
-  const CommandApproval({required this.week, this.noWeek, this.runsFileCode = false, this.byPrincipal = false});
+  const CommandApproval({required this.week, this.noWeek, this.runsFileCode = false, this.byPrincipal = false, this.filesUnchecked = false});
   final bool week;
   final String? noWeek;
   final bool runsFileCode;
   final bool byPrincipal;
+  /// 승인이 명령이 읽는 파일의 내용에 묶이지 않는다.
+  final bool filesUnchecked;
 
   static CommandApproval? read(Map<Object?, Object?> pr) {
     final a = pr['approval'];
@@ -31,6 +33,7 @@ class CommandApproval {
       noWeek: permissionNoWeek.contains(a['noWeek']) ? a['noWeek'] as String : null,
       runsFileCode: a['runsFileCode'] == true,
       byPrincipal: a['byPrincipal'] == true,
+      filesUnchecked: a['filesUnchecked'] == true,
     );
   }
 }

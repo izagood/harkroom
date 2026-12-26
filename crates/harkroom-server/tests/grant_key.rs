@@ -760,6 +760,35 @@ async fn command_card_turn_and_week() {
     .await;
     assert_eq!(lease, grant_key::UNSET);
 
+    // 다른 턴에도 맞추는 문장은 권한을 확인한 뒤에만 쓴다 — 임대 표를 못 읽는 역할이면 앞 문장으로 남는다.
+    assert!(!approval_line::turn_on(&e.agent));
+    assert!(approval_line::check_turn(&e.pool).await.unwrap().is_empty());
+    assert!(approval_line::turn_on(&e.agent));
+    let role = format!("turn_ro_{}", std::process::id());
+    for q in [
+        format!("create role {role} login password 'x'"),
+        format!("grant select on permission_request, command_grant to {role}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .execute(&e.pool)
+            .await
+            .unwrap();
+    }
+    let opts = e.pool.connect_options().as_ref().clone();
+    let narrow = PgPool::connect_with(opts.username(&role).password("x"))
+        .await
+        .unwrap();
+    let missing = approval_line::check_turn(&narrow).await.unwrap();
+    assert_eq!(missing.len(), 3, "{missing:?}");
+    assert!(!approval_line::turn_on(&e.agent));
+    narrow.close().await;
+    for q in [format!("drop owned by {role}"), format!("drop role {role}")] {
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .execute(&e.pool)
+            .await
+            .unwrap();
+    }
+
     let fragments: Value =
         serde_json::from_str(include_str!("../golden/sql_fragments.json")).unwrap();
     // 찾는 문장: 카드가 원인인 임대만 맞는다.

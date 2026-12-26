@@ -782,6 +782,12 @@ fn accepted_command(
                     "merging and pushing go through the harkroom-operator wrapper — no approval card opens them. If the line does other things too, take the push or merge out, run it with the wrapper, and request the rest",
                 ));
             }
+            if crate::core::approval_line::picks_kubeconfig(line) {
+                return Err(err(
+                    "needs_kubeconfig",
+                    "a kubectl/helm command that picks a kubeconfig is approved only on its own, as kubectl --kubeconfig <absolute path> --context <name> … (helm: --kube-context) — no pipe, no KUBECONFIG= prefix",
+                ));
+            }
             if !crate::core::approval_line::approvable(line) {
                 return Err(err(
                     "bad_chars",
@@ -1156,10 +1162,12 @@ pub async fn accept(
                     pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
                 }
                 if crate::core::approval_line::on(&me.id) {
+                    let measured: Vec<&str> = f.iter().map(|m| m.path.as_str()).collect();
                     let offer = crate::core::approval_line::offer(
                         &target,
                         by_principal,
                         principal.is_some(),
+                        &measured,
                     );
                     pr_meta[crate::core::approval_line::META_KEY] = offer.meta();
                     pr_meta["line"]["limits"] = offer.limits();
@@ -1444,6 +1452,28 @@ mod tests {
             size: 1,
             preview: Some("p".into()),
         }]);
+        for line in [
+            "kubectl --kubeconfig ./c --context x get pods",
+            "kubectl --kubeconfig /k/c --context x get pods | tail -5",
+            "KUBECONFIG=/k/c kubectl get pods",
+        ] {
+            let e = accepted_command(line, &same, true).unwrap_err();
+            assert!(e.contains("needs_kubeconfig"), "{line}: {e}");
+        }
+        // `=` 로 붙인 꼴도 파일을 잰다 — 잰 것이 맞아야만 받는다.
+        let eq = "kubectl --kubeconfig=/k/c --context x get pods";
+        for (h, want) in [
+            (&Header::Absent, "files_unmeasured"),
+            (&other, "files_mismatch"),
+        ] {
+            let e = accepted_command(eq, h, true).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
+        assert_eq!(
+            accepted_command(eq, &same, true).unwrap().unwrap().2.len(),
+            1
+        );
+        assert!(accepted_command("kubectl get pods | tail -5", &same, true).is_ok());
         let (cmd, _, f) = accepted_command(kc, &same, false).unwrap().unwrap();
         assert_eq!(cmd, kc);
         assert_eq!(f.len(), 1);

@@ -239,7 +239,7 @@ async fn match_grant(
     // 기기를 넘겨받은 임대면 앞 기기의 임대에 묶인 1회 승인도 본다. 나머지 판정(기한·지문·준 사람)은 문장 그대로다.
     let handed = super::lease_handed::handed_from(&st.read, &b.lease_id).await;
     let mut tx = st.write.begin().await?;
-    let hit: Option<(String, bool)> = sqlx::query_as(if super::approval_line::on(agent) {
+    let hit: Option<(String, bool)> = sqlx::query_as(if super::approval_line::turn_on(agent) {
         sql().update_turn.as_str()
     } else {
         sql().update.as_str()
