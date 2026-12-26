@@ -6693,7 +6693,7 @@ async fn main() {
                 pool,
                 write,
                 hub.subscribe(),
-                direct::RECHECK_EVERY,
+                direct::Timing::default(),
             )
             .await
             {

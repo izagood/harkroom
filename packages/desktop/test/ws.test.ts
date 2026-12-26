@@ -15,14 +15,15 @@ class FakeWebSocket {
 beforeEach(() => {
   FakeWebSocket.instances = [];
   vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
-
+  vi.useFakeTimers();
 });
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
-/** 실제 타이머로 도는 재연결을 기다린다 — 티켓 발급이 비동기라 가짜 타이머와 섞이지 않는다. */
-const settle = async (ms = 0) => {
-  await new Promise((r) => setTimeout(r, ms));
-};
+/** 가짜 시계를 `ms` 만큼 돌린다 — 타이머 사이의 티켓 발급·자격증명 확인(프라미스)도 함께 끝난다. */
+const settle = async (ms = 0) => { await vi.advanceTimersByTimeAsync(ms); };
 
 describe('connectWs', () => {
   it('connects with a freshly issued ticket and dispatches events', async () => {
@@ -136,8 +137,6 @@ describe('connectWs', () => {
 // 자격증명이 죽은 것과 네트워크가 끊긴 것은 같은 상태가 아니다 — 네트워크는 돌아오지만
 // 폐기된 세션은 돌아오지 않는다. 구분하지 않으면 사용자는 빨간 점과 영구 재연결만 본다.
 describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', () => {
-  const settleReal = async (ms = 0) => { await new Promise((r) => setTimeout(r, ms)); };
-
   it('reports a credential failure and stops retrying when the ticket is rejected', async () => {
     let issued = 0;
     const downs: string[] = [];
@@ -146,7 +145,7 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
       throw Object.assign(new Error('unauthorized'), { status: 401 });
     }, { onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason) });
 
-    await settleReal(1200);
+    await settle(1200);
 
     expect(downs).toEqual(['credential']);
     expect(issued).toBe(1); // 재시도하지 않는다
@@ -160,10 +159,10 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
     const handle = connectWs(() => 'http://x:3400', async () => `murt_${++issued}`, {
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
     });
-    await settleReal();
+    await settle();
 
     FakeWebSocket.instances[0]!.close(4401);
-    await settleReal(1200);
+    await settle(1200);
 
     expect(downs).toEqual(['credential']);
     expect(FakeWebSocket.instances).toHaveLength(1);
@@ -179,10 +178,10 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
       credentialStillValid: async () => { checks.push(1); return true; },
     });
-    await settleReal();
+    await settle();
 
     FakeWebSocket.instances[0]!.close(4401);
-    await settleReal(1200);
+    await settle(1200);
 
     expect(checks).toHaveLength(1);
     expect(downs).toEqual(['network']);
@@ -197,10 +196,10 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
       credentialStillValid: async () => false,
     });
-    await settleReal();
+    await settle();
 
     FakeWebSocket.instances[0]!.close(4401);
-    await settleReal(1200);
+    await settle(1200);
 
     expect(downs).toEqual(['credential']);
     expect(FakeWebSocket.instances).toHaveLength(1);
@@ -213,10 +212,10 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
       credentialStillValid: async () => { throw new Error('offline'); },
     });
-    await settleReal();
+    await settle();
 
     FakeWebSocket.instances[0]!.close(4401);
-    await settleReal(1200);
+    await settle(1200);
 
     expect(downs).toEqual(['network']);
     expect(FakeWebSocket.instances).toHaveLength(2);
@@ -228,10 +227,10 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
     const handle = connectWs(() => 'http://x:3400', async () => 'murt_a', {
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
     });
-    await settleReal();
+    await settle();
 
     FakeWebSocket.instances[0]!.close(4403);
-    await settleReal(1200);
+    await settle(1200);
 
     expect(downs).toEqual(['origin']);
     expect(FakeWebSocket.instances).toHaveLength(1);
@@ -245,10 +244,10 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
     const handle = connectWs(() => 'http://x:3400', async () => `murt_${++issued}`, {
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
     });
-    await settleReal();
+    await settle();
 
     FakeWebSocket.instances[0]!.close(1006);
-    await settleReal(1200);
+    await settle(1200);
 
     expect(downs).toEqual(['network']);
     expect(FakeWebSocket.instances).toHaveLength(2);
@@ -264,7 +263,7 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
       throw new Error('network down');
     }, { onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason) });
 
-    await settleReal(1200);
+    await settle(1200);
 
     expect(downs[0]).toBe('network');
     expect(issued).toBeGreaterThan(1);
@@ -275,8 +274,6 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
 // 좀비 연결: 서버가 끊었는데 앞단이 이쪽 다리를 열어 둔 채 두면 close 가 오지 않는다(실측 17분).
 // 서버 hb 를 한 번 받은 뒤로 주기의 2.5배 동안 아무 프레임도 없으면 스스로 버리고 새 티켓으로 다시 붙어야 한다.
 describe('connectWs — receive watchdog (app heartbeat)', () => {
-  afterEach(() => { vi.useRealTimers(); });
-
   const hb = (intervalMs: number) => ({ data: JSON.stringify({ type: 'hb', intervalMs }) });
 
   it('abandons a silent socket and reconnects within a minute when hb stops (20s server interval)', async () => {
@@ -287,7 +284,6 @@ describe('connectWs — receive watchdog (app heartbeat)', () => {
       onEvent: (e) => events.push(e), onOpen: () => {}, onDown: (r) => downs.push(r),
     });
     await settle();
-    vi.useFakeTimers();
     const ws1 = FakeWebSocket.instances[0]!;
     ws1.onopen?.();
     ws1.onmessage?.(hb(20_000));
@@ -313,7 +309,6 @@ describe('connectWs — receive watchdog (app heartbeat)', () => {
       onEvent: () => {}, onOpen: () => {}, onDown: () => {},
     });
     await settle();
-    vi.useFakeTimers();
     const ws1 = FakeWebSocket.instances[0]!;
     ws1.onopen?.();
     ws1.onmessage?.(hb(20_000));
@@ -332,7 +327,6 @@ describe('connectWs — receive watchdog (app heartbeat)', () => {
       onEvent: () => {}, onOpen: () => {}, onDown: () => {},
     });
     await settle();
-    vi.useFakeTimers();
     const ws1 = FakeWebSocket.instances[0]!;
     ws1.onopen?.();
     await vi.advanceTimersByTimeAsync(30 * 60_000);
@@ -347,7 +341,6 @@ describe('connectWs — receive watchdog (app heartbeat)', () => {
       onEvent: () => {}, onOpen: () => {}, onDown: (r) => downs.push(r),
     });
     await settle();
-    vi.useFakeTimers();
     const ws1 = FakeWebSocket.instances[0]!;
     ws1.onopen?.();
     ws1.onmessage?.(hb(20_000));
@@ -362,7 +355,6 @@ describe('connectWs — receive watchdog (app heartbeat)', () => {
       onEvent: () => {}, onOpen: () => {}, onDown: () => {},
     });
     await settle();
-    vi.useFakeTimers();
     const ws1 = FakeWebSocket.instances[0]!;
     ws1.onopen?.();
     ws1.onmessage?.(hb(0)); // → 1초로 묶인다: 2.5초 안에 프레임이 없으면 끊는 것이 정상
