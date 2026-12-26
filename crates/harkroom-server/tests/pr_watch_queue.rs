@@ -426,7 +426,7 @@ async fn progress_does_not_pile_up_wakes() {
     let watch = |n: i32| {
         let (admin, me, ch, thread) = (admin.clone(), me.clone(), ch.clone(), thread.clone());
         async move {
-            auto_watch_on_queued(&admin, &me, "o/pp", n, HEAD, &ch, &thread, None)
+            auto_watch_on_queued(&admin, &me, "o/pp", n.into(), HEAD, &ch, &thread, None)
                 .await
                 .unwrap()
                 .unwrap()
