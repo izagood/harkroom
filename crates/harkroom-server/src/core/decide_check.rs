@@ -1,5 +1,6 @@
 //! S5.3 C3b-3d — `GET /agents/{id}/decide-check`: 이 사람이 이 채널에서 이 에이전트의 권한·머지 카드를 정할 수 있나(버튼을 그릴지).
 //! TS `permissionRequestRoutes.ts` 와 같은 응답 네 칸(`viewerCanDecide`·`asOwner`·`decideScope`·`ownerAccountId`)을 낸다.
+//! 머지 판정이 일을 보기 시작한 서버만 `mergeByWork: true` 를 더 싣는다.
 //!
 //! - **읽기만 한다.** 판정은 3a 코어의 같은 판정 SQL(골든 `decider_*`)을 **잠그지 않고** 돌린다([`may_decide_for_unlocked`]) —
 //!   버튼을 그릴지 보는 값이고, 실제 결정 때 결정 길이 tx 안에서 잠그고 다시 판정한다. 읽기 풀만 쓰므로 새 GRANT 가 없다.
@@ -107,7 +108,12 @@ async fn check(
     }
     let v = may_decide_for_unlocked(&mut conn, agent, actor, Some(channel)).await?;
     let hidden = v.ok.is_none() && !channel_visible_conn(&mut conn, channel, actor).await?;
-    Ok(body(&v, session, hidden))
+    let mut b = body(&v, session, hidden);
+    // 머지 판정이 일을 보면 표지 없는 옛 머지 카드의 오래 가는 승인은 막힌다 — 화면이 그 버튼을 두지 않게 알린다.
+    if super::card_work::merge_on() {
+        b["mergeByWork"] = json!(true);
+    }
+    Ok(b)
 }
 
 /// `GET /agents/{id}/decide-check?channelId=`.

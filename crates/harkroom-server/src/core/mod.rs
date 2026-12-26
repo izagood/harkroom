@@ -300,6 +300,7 @@ pub mod work_claim;
 pub mod work_claim_frames;
 pub mod work_cost;
 pub mod work_frame_cap;
+pub mod work_line_revoke;
 pub mod work_run;
 pub mod work_shadow;
 pub mod workdir_note;

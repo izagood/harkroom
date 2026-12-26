@@ -4,7 +4,7 @@ import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/re
 import type { MessageRow } from '@harkroom/shared';
 import { AskCard } from '../src/components/AskCard';
 import { bodyForLineCard } from '../src/components/MandateLineBody';
-import { setController, type Controller } from '../src/state/controller';
+import { getController, setController, type Controller } from '../src/state/controller';
 import { resetCommunityRegistry, useActiveStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { acc } from './helpers/fakeApi';
@@ -626,6 +626,8 @@ describe('일에 더하는 카드', () => {
     const applies = screen.getByTestId('card-work-applies').textContent;
     expect(applies).toContain('이 일의 스레드에 더하기: 이 일이 시작된 스레드에서 내가 시켰거나 시킬 일과 그 아래 전체');
     expect(applies).toContain('rcms');
+    expect(screen.getByTestId('card-work-applies').className).toContain('break-keep');
+    expect(screen.getByTestId('mandate-line-limits').textContent).toContain('최대 7일. 그 스레드의 위임장이 끝나면 같이 끝난다');
     expect(screen.getByTestId('mandate-line-scope').textContent).toBe('repo:example-org/svc');
     expect(screen.queryByTestId('mandate-chip')).toBeNull();
   });
@@ -650,11 +652,16 @@ describe('일에 더하는 카드', () => {
     render(<AskCard message={card({ options: ['approve_work', 'deny'], pr })} />);
     const retry = await screen.findByTestId('card-work-retry');
     expect(screen.getByTestId('card-work-name').textContent).toContain('어느 일인지 불러오지 못했다');
-    expect(names()).toEqual(['ask-option-approve_once', 'ask-option-deny']);
-    expect(buttons()[0]!.disabled).toBe(false);
+    // 저절로 다시 조회돼 성공해도 첫 자리의 버튼이 바뀌지 않게, 더하기는 잠근 채 제자리에 둔다.
+    const order = ['ask-option-approve_work', 'ask-option-approve_once', 'ask-option-deny'];
+    expect(names()).toEqual(order);
+    expect(buttons().map((b) => b.disabled)).toEqual([true, false, false]);
+    fireEvent.click(buttons()[0]!);
+    expect(answerAsk).not.toHaveBeenCalled();
     fireEvent.click(retry);
     expect(await screen.findByTestId('card-work-link')).toBeTruthy();
-    expect(names()[0]).toBe('ask-option-approve_work');
+    expect(names()).toEqual(order);
+    expect(buttons().map((b) => b.disabled)).toEqual([false, false, false]);
   });
   it('뿌리를 못 보는 사람에게는 이름도 버튼도 없다', async () => {
     await show(hidden);
@@ -693,6 +700,55 @@ describe('일에 더하는 카드', () => {
     await waitFor(() => expect(screen.getByTestId('ask-card').textContent).toContain('네가 정할 수 있다'));
     expect(names()).toEqual(['ask-option-approve_work', 'ask-option-deny']);
     expect(screen.queryByTestId('card-work-deny-only')).toBeNull();
+  });
+  it('더한 허락은 서버가 된다고 한 주인만 빼고, 다른 허락까지 없어졌다고 하지 않는다', async () => {
+    const added = { ask: { answeredWith: 'approve_work', answeredBy: ME }, pr: { ...pr, status: 'granted', lineId: 'l1', decidedBy: ME, grantExpiresAt: new Date(Date.now() + 86_400_000).toISOString() } };
+    const revokeWorkLine = vi.fn(async () => ({ ok: true as const, lineId: 'l1', revokedAt: '2026-10-18T06:00:00Z' }));
+    // 뿌리를 못 보는 주인도 뺄 수 있다.
+    await show({ ...hidden, canRevoke: true }, added);
+    (getController().api as unknown as Record<string, unknown>).revokeWorkLine = revokeWorkLine;
+    fireEvent.click(await screen.findByTestId('mandate-line-revoke'));
+    expect(screen.queryByTestId('mandate-revoke-grant-live')).toBeNull();
+    expect(document.body.textContent).toContain('다른 허락이 있으면 머지는 계속될 수 있다');
+    fireEvent.click(screen.getAllByRole('button', { name: '허락 빼기' }).at(-1)!);
+    await waitFor(() => expect(revokeWorkLine).toHaveBeenCalledWith('r1'));
+    expect((await screen.findByTestId('mandate-ended')).textContent).toContain('이 카드로 더한 허락을 뺐다');
+    cleanup();
+    // 서버가 말하지 않으면 주인에게도 버튼이 없다.
+    await show(work({ canAdd: false, why: 'not_pending' }), added);
+    await screen.findByTestId('card-work-link');
+    expect(screen.queryByTestId('mandate-line-revoke')).toBeNull();
+    cleanup();
+    // 주인이 아닌, 더한 사람.
+    await show(work({ canAdd: false, why: 'not_pending' }), { ...added, pr: { ...added.pr, ownerAccountId: 'other' } });
+    expect((await screen.findByTestId('card-work-owner-removes')).textContent).toBe('빼는 것은 에이전트 주인만 할 수 있다');
+    expect(screen.queryByTestId('mandate-line-revoke')).toBeNull();
+  });
+  it('정할 수 없는 사람에게는 「시킨 사람이 정한다」까지만 적는다', async () => {
+    useActiveStore.getState().set({ serverVersion: { version: '0.4.315' } as never, me: acc('other', 'carol') });
+    decideCheck.mockResolvedValue({ viewerCanDecide: false, asOwner: false, decideScope: 'owner', ownerAccountId: null });
+    await show(hidden, { pr: early });
+    expect((await screen.findByTestId('card-work-deny-only')).textContent).toBe('여기서는 허락할 수 없다. 이 일을 시킨 사람이 정한다');
+  });
+  it('켜기 전에 선 머지 카드에는 [이번 한 번]과 까닭만 남는다', async () => {
+    useActiveStore.getState().set({ serverVersion: { version: '0.4.315' } as never });
+    const old = { ...pr, work: undefined, mandate: MANDATE, line: LINE };
+    const on = { viewerCanDecide: true, asOwner: true, decideScope: 'owner', ownerAccountId: ME, mergeByWork: true };
+    decideCheck.mockResolvedValue(on);
+    await show(null, { options: ['approve_mandate', 'deny'], pr: old });
+    expect((await screen.findByTestId('card-old-merge')).textContent).toContain('[이번 한 번]만');
+    expect(names()).toEqual(['ask-option-approve_once', 'ask-option-deny']);
+    cleanup();
+    await show(null, { options: ['approve_mandate', 'deny'], pr: { ...old, once: undefined, line: { ...LINE, limits: { approve_mandate: LINE.limits.approve_mandate } } } });
+    expect((await screen.findByTestId('card-old-merge')).textContent).toContain('다시 청하면');
+    expect(names()).toEqual(['ask-option-deny']);
+    cleanup();
+    // 켜기 전 서버에서는 지금 그대로다.
+    decideCheck.mockResolvedValue({ ...on, mergeByWork: undefined });
+    await show(null, { options: ['approve_mandate', 'deny'], pr: old });
+    await waitFor(() => expect(decideCheck).toHaveBeenCalled());
+    expect(names()).toEqual(['ask-option-approve_mandate', 'ask-option-approve_once', 'ask-option-deny']);
+    expect(screen.queryByTestId('card-old-merge')).toBeNull();
   });
   it('거울에서는 묻지도 더하지도 않는다', async () => {
     const asked = await show(work(), { mirror: { rootId: ROOT, neutral: false, kind: 'merge', ownerAccountId: ME, line: pr.line, once: pr.once } });
