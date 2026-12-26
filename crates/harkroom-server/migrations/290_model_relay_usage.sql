@@ -1,8 +1,10 @@
--- 모델 중계가 센 사용량 — 오퍼레이터가 알린 누적값을 서버가 (임대, 비밀, KST 날짜)마다 한 줄로 받는다.
+-- 모델 중계가 센 사용량 — 오퍼레이터가 알린 누적값을 서버가 (임대, 비밀, 셈 번호, KST 날짜)마다 한 줄로 받는다.
 --
--- - 줄은 서버가 만든다: 소유자가 시키지 않은 턴(스위치 `HARKROOM_RELAY_OTHERS`)에 키 값을 내줄 때 0 인 줄 하나. 그 줄을 못 만들면
+-- - 줄은 서버가 만든다: 소유자가 시키지 않은 턴(스위치 `HARKROOM_RELAY_OTHERS`)에 키 값을 내줄 때 0 인 줄 하나(셈 번호는 0 으로 찬 uuid). 그 줄을 못 만들면
 --   키를 내주지 않는다. 보고는 이 표에 줄이 있는 (임대, 비밀)만 받는다.
--- - 칸은 그날 쓴 양이다. 오퍼레이터는 임대 처음부터의 누적값을 보내고, 서버가 앞날까지의 합을 뺀 만큼을 오늘 줄에 적는다.
+-- - `counter_id`: 오퍼레이터가 0 부터 세기 시작할 때마다 새로 붙이는 번호. 번호가 다르면 따로 적고 합은 다 더한다 —
+--   오퍼레이터가 다시 떠서 0 부터 세도 앞서 받은 값이 남는다.
+-- - 칸은 그날 쓴 양이다. 오퍼레이터는 그 번호의 누적값을 보내고, 서버가 앞날까지의 합을 뺀 만큼을 오늘 줄에 적는다.
 --   같은 값을 다시 보내거나 순서가 바뀌어도 큰 값만 남는다.
 -- - `reported_at`: 요청이 하나라도 든 보고를 처음 받은 때. 비어 있으면 내주기만 하고 아직 보고가 없다 — 하루 합은 그 임대를
 --   러너가 알린 토큰 줄로 센다. 보고가 있으면 러너 줄 대신 이 값을 센다.
@@ -16,6 +18,7 @@
 create table if not exists model_relay_usage (
   lease_id      uuid not null references secret_turn_lease (id) on delete cascade,
   secret_id     uuid not null,
+  counter_id    uuid not null default '00000000-0000-0000-0000-000000000000',
   day           date not null,
   credential_id uuid not null,
   requests      bigint not null default 0 check (requests >= 0),
@@ -25,6 +28,6 @@ create table if not exists model_relay_usage (
   cache_read    bigint not null default 0 check (cache_read >= 0),
   cache_write   bigint not null default 0 check (cache_write >= 0),
   reported_at   timestamptz,
-  primary key (lease_id, secret_id, day)
+  primary key (lease_id, secret_id, counter_id, day)
 );
 create index if not exists model_relay_usage_credential_day_idx on model_relay_usage (credential_id, day);

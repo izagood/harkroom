@@ -2,10 +2,11 @@
 //!
 //! - 내줄 때([`open`]): 소유자가 시키지 않은 턴에 키 값을 내주기 직전에 (임대, 비밀, 오늘) 0 인 줄을 만든다. 실패하면 부르는 쪽이
 //!   키를 내주지 않는다.
-//! - 받을 때(`POST /agent/model-relay/usage`): 오퍼레이터를 거친 에이전트만. 몸은 임대 처음부터의 **누적값** 줄들이다.
+//! - 받을 때(`POST /agent/model-relay/usage`): 오퍼레이터를 거친 에이전트만. 몸은 셈 번호마다의 **누적값** 줄들이다.
 //!   서버가 내준 (임대, 비밀)이고 그 임대가 이 에이전트·이 오퍼레이터의 것일 때만 받는다. 끝난 임대도 받는다 — 마지막 값은
 //!   임대가 끝난 뒤에 온다.
 //!   앞날까지의 합을 뺀 만큼을 오늘(KST) 줄에 적고 칸마다 큰 값만 남긴다 — 다시 보내도 두 번 더해지지 않는다.
+//!   오퍼레이터는 0 부터 세기 시작할 때마다 새 셈 번호(`counterId`)를 붙인다. 번호가 다른 값은 서로 덮지 않고 다 더해진다.
 //! - 답 `{"received": [참·거짓, …]}` 는 보낸 줄과 같은 순서다. 거짓은 서버가 내준 적 없는 줄이라 다시 보내도 같다.
 //! - 러너 코어 소켓의 전달 목록(오퍼레이터 `forward::REST_ALLOW`)에는 없다 — 오퍼레이터가 직접 부른다.
 //! - 하루 합에 넣는 것은 [`super::key_budget`] 이 한다. **비용 상한이지 보안 경계가 아니다** — 값은 오퍼레이터가 센 것이다.
@@ -43,9 +44,12 @@ const FIELDS: [&str; 6] = [
     "cacheWrite",
 ];
 
+/// 내줄 때 만드는 줄의 셈 번호 — 보고는 이 번호를 쓸 수 없다.
+const NO_COUNTER: &str = "00000000-0000-0000-0000-000000000000";
+
 const OPEN_SQL: &str = "insert into model_relay_usage (lease_id, secret_id, day, credential_id) \
      values ($1::uuid, $2::uuid, (now() at time zone 'Asia/Seoul')::date, $3::uuid) \
-     on conflict (lease_id, secret_id, day) do update set credential_id = excluded.credential_id";
+     on conflict (lease_id, secret_id, counter_id, day) do update set credential_id = excluded.credential_id";
 
 /// 이 (임대, 비밀)의 0 인 줄을 만든다. 이미 있으면 센 값은 두고 자격 줄만 맞춘다.
 pub async fn open(
@@ -67,7 +71,8 @@ pub async fn open(
 const LOCK_SQL: &str =
     "select pg_advisory_xact_lock(hashtextextended('relay-usage:' || $1 || ':' || $2, 0))";
 
-/// 누적값 하나를 오늘 줄에 적는다. `$1` 임대 · `$2` 비밀 · `$3` 에이전트 · `$4` 오퍼레이터 · `$5`~`$10` [`FIELDS`].
+/// 누적값 하나를 오늘 줄에 적는다. `$1` 임대 · `$2` 비밀 · `$3` 에이전트 · `$4` 오퍼레이터 · `$5`~`$10` [`FIELDS`] ·
+/// `$11` 셈 번호.
 /// 내준 줄이 없거나 임대가 그 에이전트·오퍼레이터의 것이 아니면 0줄.
 const REPORT_SQL: &str = "with today as (select (now() at time zone 'Asia/Seoul')::date as day), \
      own as (select r.* from model_relay_usage r join secret_turn_lease l on l.id = r.lease_id \
@@ -76,15 +81,16 @@ const REPORT_SQL: &str = "with today as (select (now() at time zone 'Asia/Seoul'
      past as (select coalesce(sum(requests), 0)::int8 as requests, coalesce(sum(estimated), 0)::int8 as estimated, \
                      coalesce(sum(input), 0)::int8 as input, coalesce(sum(output), 0)::int8 as output, \
                      coalesce(sum(cache_read), 0)::int8 as cache_read, coalesce(sum(cache_write), 0)::int8 as cache_write \
-                from own where day < (select day from today)) \
+                from own where counter_id = $11::uuid and day < (select day from today)) \
      insert into model_relay_usage as u \
-       (lease_id, secret_id, day, credential_id, requests, estimated, input, output, cache_read, cache_write, reported_at) \
-     select $1::uuid, $2::uuid, t.day, (select credential_id from own order by day desc limit 1), \
+       (lease_id, secret_id, counter_id, day, credential_id, requests, estimated, input, output, cache_read, cache_write, reported_at) \
+     select $1::uuid, $2::uuid, $11::uuid, t.day, \
+            (select credential_id from own where counter_id = '00000000-0000-0000-0000-000000000000' order by day desc limit 1), \
             greatest($5 - p.requests, 0), greatest($6 - p.estimated, 0), greatest($7 - p.input, 0), \
             greatest($8 - p.output, 0), greatest($9 - p.cache_read, 0), greatest($10 - p.cache_write, 0), \
             case when $5 > 0 then now() end \
        from today t, past p where exists (select 1 from own) \
-     on conflict (lease_id, secret_id, day) do update set \
+     on conflict (lease_id, secret_id, counter_id, day) do update set credential_id = excluded.credential_id, \
        requests = greatest(u.requests, excluded.requests), estimated = greatest(u.estimated, excluded.estimated), \
        input = greatest(u.input, excluded.input), output = greatest(u.output, excluded.output), \
        cache_read = greatest(u.cache_read, excluded.cache_read), \
@@ -96,11 +102,12 @@ const REPORT_SQL: &str = "with today as (select (now() at time zone 'Asia/Seoul'
 pub struct Row {
     pub lease_id: String,
     pub secret_id: String,
+    pub counter_id: String,
     /// [`FIELDS`] 순서의 누적값.
     pub counts: [i64; 6],
 }
 
-/// `{rows: [{leaseId, secretId, requests, estimated, input, output, cacheRead, cacheWrite}]}`(순수). 셈 칸은 모두 있어야 하고
+/// `{rows: [{leaseId, secretId, counterId, requests, estimated, input, output, cacheRead, cacheWrite}]}`(순수). 셈 칸은 모두 있어야 하고
 /// 0 이상의 정수다 — [`COUNT_MAX`] 보다 크면 자른다. 하나라도 틀리면 몸 전체를 거절한다.
 pub fn parse(v: &Value) -> Option<Vec<Row>> {
     let rows = v.as_object()?.get("rows")?.as_array()?;
@@ -123,6 +130,7 @@ pub fn parse(v: &Value) -> Option<Vec<Row>> {
             Some(Row {
                 lease_id: id(o, "leaseId")?,
                 secret_id: id(o, "secretId")?,
+                counter_id: id(o, "counterId").filter(|c| c != NO_COUNTER)?,
                 counts,
             })
         })
@@ -150,7 +158,11 @@ pub async fn report(
     for n in row.counts {
         q = q.bind(n);
     }
-    let done = q.execute(&mut *tx).await?.rows_affected();
+    let done = q
+        .bind(&row.counter_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
     tx.commit().await?;
     Ok(done > 0)
 }
@@ -165,7 +177,7 @@ pub async fn receive(State(st): State<Arc<AgentSecretRevealState>>, req: Request
         return json_err(
             StatusCode::BAD_REQUEST,
             "bad_request",
-            "rows: 1-200 of {leaseId, secretId, requests, estimated, input, output, cacheRead, cacheWrite}",
+            "rows: 1-200 of {leaseId, secretId, counterId, requests, estimated, input, output, cacheRead, cacheWrite}",
         );
     };
     let mut received = Vec::with_capacity(rows.len());
@@ -186,8 +198,10 @@ mod tests {
     const L: &str = "11111111-1111-4111-8111-11111111111A";
     const S: &str = "22222222-2222-4222-8222-222222222222";
 
+    const C: &str = "33333333-3333-4333-8333-333333333333";
+
     fn row() -> Value {
-        json!({"leaseId": L, "secretId": S, "requests": 1, "estimated": 0, "input": 2, "output": 3, "cacheRead": 4, "cacheWrite": 5})
+        json!({"leaseId": L, "secretId": S, "counterId": C, "requests": 1, "estimated": 0, "input": 2, "output": 3, "cacheRead": 4, "cacheWrite": 5})
     }
 
     #[test]
@@ -199,6 +213,8 @@ mod tests {
         for (k, bad) in [
             ("leaseId", json!("nope")),
             ("secretId", Value::Null),
+            ("counterId", Value::Null),
+            ("counterId", json!(NO_COUNTER)),
             ("requests", json!(-1)),
             ("input", json!(1.5)),
             ("output", json!("3")),

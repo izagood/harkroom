@@ -17,6 +17,8 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 const TOKEN: &str = "hkop_relay-usage";
+const COUNTER: &str = "5b000000-0000-4000-8000-000000000001";
+const AGAIN: &str = "5b000000-0000-4000-8000-000000000002";
 
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
     let mut q = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql.to_owned()));
@@ -239,12 +241,16 @@ impl Env {
 
     /// 보고 한 줄 — `counts` 는 요청·입력·출력.
     async fn report(&self, agent: &str, lease: &str, counts: [i64; 3]) -> Value {
+        self.report_as(COUNTER, agent, lease, counts).await
+    }
+
+    async fn report_as(&self, counter: &str, agent: &str, lease: &str, counts: [i64; 3]) -> Value {
         let (s, b) = self
             .call(
                 agent,
                 relay_usage::PATH,
                 json!({"rows": [{
-                    "leaseId": lease, "secretId": self.secret, "requests": counts[0], "estimated": 0,
+                    "leaseId": lease, "secretId": self.secret, "counterId": counter, "requests": counts[0], "estimated": 0,
                     "input": counts[1], "output": counts[2], "cacheRead": 0, "cacheWrite": 0,
                 }]}),
             )
@@ -253,12 +259,13 @@ impl Env {
         b["received"][0].clone()
     }
 
-    /// 그 임대의 줄 — `날짜 차이:요청/입력/출력`.
+    /// 그 임대가 날마다 쓴 양 — `날짜 차이:요청/입력/출력`(셈 번호는 더한다).
     async fn rows(&self, lease: &str) -> String {
         one(
             &self.pool,
             "select string_agg(((now() at time zone 'Asia/Seoul')::date - day) || ':' || requests || '/' || input || '/' || output, ' ' order by day) \
-               from model_relay_usage where lease_id = $1::uuid",
+               from (select day, sum(requests) requests, sum(input) input, sum(output) output \
+                       from model_relay_usage where lease_id = $1::uuid group by day) t",
             &[lease],
         )
         .await
@@ -362,6 +369,15 @@ async fn reports_are_cumulative_and_only_for_what_was_handed_out() {
     assert_eq!(e.rows(&l).await, "1:3/150/30 0:2/20/1");
     // 오늘 합은 오늘 줄뿐이다: 20 + 1*5.
     assert_eq!(e.used(USAGE_WITH_RELAY_SQL).await, 25);
+
+    // 0 부터 다시 센 값은 새 번호로 온다 — 앞 번호의 값에 더해지고, 그 번호 안에서는 큰 값만 남는다.
+    for c in [[1, 4, 0], [2, 9, 0], [1, 4, 0]] {
+        assert_eq!(e.report_as(AGAIN, &e.bot, &l, c).await, true);
+    }
+    assert_eq!(e.rows(&l).await, "1:3/150/30 0:4/29/1");
+    assert_eq!(e.report(&e.bot, &l, [6, 171, 31]).await, true);
+    assert_eq!(e.rows(&l).await, "1:3/150/30 0:5/30/1");
+    assert_eq!(e.used(USAGE_WITH_RELAY_SQL).await, 35);
 
     // 꼴이 틀리면 400, 사람·토큰 없는 요청은 이 길에 못 선다.
     let (s, _) = e.call(&e.bot, relay_usage::PATH, json!({"rows": []})).await;
