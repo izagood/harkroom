@@ -602,8 +602,33 @@ describe('정지된 부여 다시 허락', () => {
     it('키 목록을 못 읽어도 비밀 목록은 선다', async () => {
       setup({ api: { execKeys: vi.fn(async () => { throw new Error('down'); }) }, listSecretGrants: vi.fn(async () => { throw new Error('down'); }) }, [entered(), secret('api-token')]);
       render(<SecretsSettings />);
-      expect((await screen.findByTestId('secret-exec-key-1')).textContent).toContain('쓰는 에이전트 없음');
+      const line = await screen.findByTestId('secret-exec-key-1');
+      // 못 읽은 것을 「없다」고 적지 않는다.
+      await waitFor(() => expect(line.textContent).toContain('쓰는 에이전트를 확인하지 못했다'));
       expect(screen.getByTestId('secret-api-token')).toBeTruthy();
+    });
+
+    it('키 목록 읽기가 실패한 동안에는 지울 수 없고, 다시 읽으면 연결까지 함께 지운다', async () => {
+      const keys = { ...api(), execKeys: vi.fn(async (): Promise<unknown> => { throw new ApiError(500, 'internal', 'internal error'); }) };
+      const c = setup({ api: keys }, [entered(), secret('api-token')]);
+      render(<SecretsSettings />);
+      const failed = await screen.findByTestId('secret-keys-error');
+      const del = () => within(screen.getByTestId('secret-exec-key-1')).getByRole('button', { name: /지우기/ }) as HTMLButtonElement;
+      expect(del().disabled).toBe(true);
+      keys.execKeys.mockImplementation(async () => [row()]);
+      fireEvent.click(within(failed).getByRole('button'));
+      await waitFor(() => expect(screen.queryByTestId('secret-keys-error')).toBeNull());
+      expect(del().disabled).toBe(false);
+      fireEvent.click(del());
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '지우기' }));
+      await waitFor(() => expect(keys.deleteExecKey).toHaveBeenCalledWith('c1'));
+      expect(c.deleteSecret).not.toHaveBeenCalled();
+    });
+
+    it('남의 키는 원래 연결을 찾을 수 없으므로 읽기 실패와 상관없이 전처럼 지운다', async () => {
+      setup({ api: { execKeys: vi.fn(async () => { throw new Error('down'); }) } }, [entered({ ownerAccountId: 'other-1' })]);
+      render(<SecretsSettings />);
+      expect((within(await screen.findByTestId('secret-exec-key-1')).getByRole('button', { name: /지우기/ }) as HTMLButtonElement).disabled).toBe(false);
     });
   });
 });
@@ -714,5 +739,60 @@ describe('거르기와 찾기', () => {
     expect(screen.queryByTestId('secrets-none')).toBeNull();
     fireEvent.click(within(box).getByRole('button', { name: '다시 시도' }));
     expect(await screen.findByTestId('secret-api-token')).toBeTruthy();
+  });
+});
+
+describe('넣기·바꾸기의 결과', () => {
+  const openAdd = async () => { fireEvent.click(await screen.findByRole('button', { name: '+ 비밀 넣기' })); return screen.getByTestId('secret-create'); };
+
+  it('적은 것이 있으면 바깥을 눌러도 창이 남고, 비어 있으면 닫힌다', async () => {
+    setup();
+    render(<SecretsSettings />);
+    let form = await openAdd();
+    fireEvent.click(screen.getByRole('dialog').parentElement!);
+    expect(screen.queryByTestId('secret-create')).toBeNull();
+    form = await openAdd();
+    fireEvent.change(within(form).getByLabelText('값'), { target: { value: 'v' } });
+    fireEvent.click(screen.getByRole('dialog').parentElement!);
+    expect(screen.getByTestId('secret-create')).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('secret-create')).toBeNull();
+  });
+
+  it('넣은 뒤 목록만 못 읽었으면 비밀은 넣었다고 말한다', async () => {
+    const c = setup();
+    render(<SecretsSettings />);
+    const form = await openAdd();
+    fireEvent.change(within(form).getAllByRole('textbox')[0]!, { target: { value: 'new-one' } });
+    fireEvent.change(within(form).getByLabelText('값'), { target: { value: 'v' } });
+    c.listSecrets.mockRejectedValueOnce(new Error('down'));
+    fireEvent.click(within(form).getByRole('button', { name: '넣기' }));
+    await waitFor(() => expect(screen.getByTestId('secrets-load-error').textContent).toContain('비밀은 넣었다'));
+  });
+
+  it('값 바꾸기: 실패하면 값을 지웠다고, 되면 바꿨다고 말한다', async () => {
+    const c = setup();
+    render(<SecretsSettings />);
+    await menu('api-token', '값 바꾸기');
+    const send = () => {
+      const form = screen.getByTestId('secret-replace');
+      fireEvent.change(within(form).getByLabelText('값'), { target: { value: 'next' } });
+      fireEvent.click(within(form).getByRole('button', { name: '바꾸기' }));
+    };
+    c.replaceSecretValue.mockRejectedValueOnce(new Error('down'));
+    send();
+    expect((await screen.findByTestId('secrets-error')).textContent).toContain('값은 화면에서 지웠으니');
+    await waitFor(() => expect((within(screen.getByTestId('secret-replace')).getByLabelText('값') as HTMLInputElement).disabled).toBe(false));
+    send();
+    expect((await screen.findByTestId('secrets-toast')).textContent).toBe('api-token 값을 바꿨다');
+  });
+
+  it('표시 이름이 겹치는 에이전트는 @handle 로 갈라 적는다', async () => {
+    const accounts = useActiveStore.getState().accounts;
+    useActiveStore.getState().set({ accounts: { ...accounts, 'agent-1': { ...accounts['agent-1']!, displayName: 'Bot' }, 'agent-3': { ...accounts['agent-3']!, displayName: 'Bot' } } });
+    setup();
+    render(<SecretsSettings />);
+    await expand('api-token');
+    expect((await screen.findByTestId('secret-grant-alpha')).textContent).toContain('Bot (@alpha)');
   });
 });

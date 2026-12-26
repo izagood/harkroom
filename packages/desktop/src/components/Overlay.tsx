@@ -39,10 +39,12 @@ const STACK: object[] = [];
  * 연 자리는 **첫 렌더에서** 잡는다. effect 에서 잡으면 늦다 — 자식의 effect 가 먼저 돌아서
  * (예: `ConfirmDialog` 가 취소 버튼에 포커스) 그때의 활성 요소는 이미 겹창 안이다.
  */
-export function Overlay({ label, onClose, children, className = 'w-[42rem]', align = 'start' }: {
+export function Overlay({ label, onClose, onOutside = onClose, children, className = 'w-[42rem]', align = 'start' }: {
   /** 접근성 이름. `role="dialog"` 에는 이름이 있어야 스크린리더가 무엇이 열렸는지 말한다. */
   label: string;
   onClose: () => void;
+  /** 바깥(스크림)을 눌렀을 때. 기본은 `onClose` — 적던 것을 잃을 창만 따로 정한다. */
+  onOutside?: () => void;
   children: ReactNode;
   /** 패널 폭 등 자리별 차이. 스크림·모서리·배경은 공통이다. */
   className?: string;
@@ -125,7 +127,7 @@ export function Overlay({ label, onClose, children, className = 'w-[42rem]', ali
     <div
       className={`fixed inset-0 z-40 flex justify-center bg-black/60 p-8
                   ${align === 'center' ? 'items-center' : 'items-start'}`}
-      onClick={onClose}
+      onClick={onOutside}
     >
       <div
         ref={panelRef}
