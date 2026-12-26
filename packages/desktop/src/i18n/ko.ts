@@ -3418,6 +3418,7 @@ export const ko = {
 
   'channel.pane.archived': '보관된 채널이다',
   'channel.pane.composerPlaceholder': '{target}에 글 쓰기',
+  'channel.pane.composerPlaceholderMemo': '나에게 메모 남기기',
   'channel.pane.composerPlaceholderDm': '{target}에게 메시지 보내기',
   'channel.pane.jumpToBottom': '최신 글',
   'channel.pane.jumpNew': '새 글 {count}',
@@ -3999,6 +4000,7 @@ export const ko = {
   'thread.chip.done': '끝남',
   'thread.chip.stopped': '멈춤',
   'thread.chip.unknown': '상태 확인 안 됨',
+  'thread.chip.unknownShort': '확인 안 됨',
   'thread.head.count': { other: '글 {count}개' },
   'thread.menu': '더 보기',
   'thread.close': '스레드 닫기',

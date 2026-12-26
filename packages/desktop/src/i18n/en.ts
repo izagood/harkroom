@@ -5093,6 +5093,7 @@ export const en = {
   'channel.pane.archived': 'This channel is archived',
   /** 입력칸의 빈 글. `{target}` 은 `#채널`, `…Dm` 은 상대 이름 — 한국어 조사(에·에게)가 갈려 키가 둘이다. */
   'channel.pane.composerPlaceholder': 'Message {target}',
+  'channel.pane.composerPlaceholderMemo': 'Write a note to yourself',
   'channel.pane.composerPlaceholderDm': 'Message {target}',
   'channel.pane.jumpToBottom': 'Latest messages',
   'channel.pane.jumpNew': 'New messages · {count}',
@@ -5184,7 +5185,7 @@ export const en = {
   'search.palette.label': 'Search',
   'search.palette.loading': 'Searching…',
   'search.palette.more': 'Load more messages',
-  'search.palette.placeholderAll': 'Search channels, people, messages',
+  'search.palette.placeholderAll': 'Search everything',
   'search.palette.placeholderThread': 'Search this thread',
   /** **`this channel` 을 안 버린다** — 그 이름이 지금 보는 곳이라는 사실이 빠지면 안 된다. */
   'search.palette.placeholderScoped': 'Search in {name}',
@@ -5769,6 +5770,7 @@ export const en = {
   'thread.chip.done': 'Done',
   'thread.chip.stopped': 'Stopped',
   'thread.chip.unknown': 'Status not confirmed',
+  'thread.chip.unknownShort': 'Unconfirmed',
   'thread.head.count': { one: '{count} message', other: '{count} messages' },
   'thread.menu': 'More',
   'thread.close': 'Close thread',

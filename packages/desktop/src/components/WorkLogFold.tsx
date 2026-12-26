@@ -3,7 +3,7 @@ import type { MessageRow } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
 import { groupProgress } from '../lib/progressGroup';
-import { stampNoYearLabel, timeRangeLabels } from '../lib/day';
+import { dayLabel, localDayKey, stampNoYearLabel, timeLabel, timeRangeLabels } from '../lib/day';
 import type { Locale } from '../i18n';
 import { useLocale, useT } from '../i18n/useT';
 import { LaneLogList } from './LaneLogList';
@@ -207,7 +207,13 @@ export function WorkLogFold({ message, onOpenProfile, onOpenSettings }: {
 
 function rangeText(span: { firstAt: string; lastAt: string }, locale: Locale): { from: string; to: string } {
   // 오늘 안의 기록이면 시각만, 아니면 앞에 날짜를 붙인다 — 「오후 10:49」만으로는 어느 날인지 모른다.
+  const now = new Date();
   const long = Date.parse(span.lastAt) - Date.parse(span.firstAt) > 24 * 60 * 60_000;
+  // 앞은 다른 날인데 끝이 오늘이면 「오늘」을 붙인다 — 시각만 서면 앞에 적힌 날의 시각으로 읽힌다.
+  const endedToday = localDayKey(span.lastAt) === localDayKey(now.toISOString()) && localDayKey(span.firstAt) !== localDayKey(span.lastAt);
+  if (endedToday) {
+    return { from: stampNoYearLabel(span.firstAt, locale), to: `${dayLabel(span.lastAt, locale, now)} ${timeLabel(span.lastAt, locale)}` };
+  }
   return {
     from: stampNoYearLabel(span.firstAt, locale),
     to: long ? stampNoYearLabel(span.lastAt, locale) : timeRangeLabels(span.firstAt, span.lastAt, locale).to,
