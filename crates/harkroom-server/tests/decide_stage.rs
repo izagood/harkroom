@@ -464,7 +464,7 @@ async fn measure_grant_match_command() {
         let lease = e.lease(&e.bob).await;
         let now = one(&e.pool, "select now()::text", &[]).await;
         let mut took = [Vec::new(), Vec::new()];
-        for _ in 0..500 {
+        for _ in 0..100 {
             for (i, sql) in [old, new].into_iter().enumerate() {
                 let mut tx = e.pool.begin().await.unwrap();
                 let t = std::time::Instant::now();
@@ -489,7 +489,7 @@ async fn measure_grant_match_command() {
         for (name, v) in ["old", "new"].into_iter().zip(&mut took) {
             v.sort();
             let who = if by == &e.alice { "owner" } else { "asker" };
-            println!("{who} {name}: p50 {}us p95 {}us", v[250], v[475]);
+            println!("{who} {name}: p50 {}us p95 {}us", v[50], v[95]);
         }
     }
 }

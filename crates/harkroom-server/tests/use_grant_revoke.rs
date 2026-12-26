@@ -9,7 +9,7 @@ use harkroom_server::core::attachment_store::LocalStorage;
 use harkroom_server::core::mcp::grant_writes;
 use harkroom_server::core::{
     account_grant_revoke, agent_create, agent_delete, channel_delete, connectors_write,
-    exec_key_remove, grant_decide, secrets_read, use_grant_revoke,
+    decide_stage, exec_key_remove, grant_decide, secrets_read, use_grant_revoke,
 };
 use harkroom_server::routes::{AppState, MOVED, router};
 use serde_json::json;
@@ -635,4 +635,49 @@ async fn runs_with_the_listed_privileges() {
             .is_err()
     );
     assert_eq!(state(p, &row2).await, "live");
+}
+
+/// 묶음으로 받은 단계가 없어지는 두 길(사람 빼기·묶음 지우기)은 카드를 정하는 쪽의 잠금이 끝나기를 기다린다.
+#[tokio::test]
+async fn taking_people_out_of_a_group_waits_for_a_decision() {
+    let Some(w) = World::new().await else { return };
+    let p = &w.pool;
+    let group = one(
+        p,
+        "insert into handle_group(handle, display_name) values ('ug-crew', 'c') returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        p,
+        "insert into handle_group_member(group_id, account_id) values ($1::uuid, $2::uuid)",
+        &[&group, &w.bob],
+    )
+    .await;
+    const LEFT: &str = "select count(*)::text from handle_group_member where group_id = $1::uuid";
+    let members = format!("/handle-groups/{group}/members");
+    let whole = format!("/handle-groups/{group}");
+    let body = json!({ "accountIds": [w.bob] }).to_string();
+    for (path, body, want) in [
+        (&members, body.as_str(), StatusCode::OK),
+        (&whole, "", StatusCode::NO_CONTENT),
+    ] {
+        run(
+            p,
+            "insert into handle_group_member(group_id, account_id) values ($1::uuid, $2::uuid) on conflict do nothing",
+            &[&group, &w.bob],
+        )
+        .await;
+        let mut deciding = p.begin().await.unwrap();
+        decide_stage::lock_shared(&mut deciding).await.unwrap();
+        let ((status, text), left) = tokio::join!(w.call(Method::DELETE, path, body), async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let left = one(p, LEFT, &[&group]).await;
+            deciding.commit().await.unwrap();
+            left
+        });
+        assert_eq!(left, "1", "{path} did not wait");
+        assert_eq!(status, want, "{path}: {text}");
+        assert_eq!(one(p, LEFT, &[&group]).await, "0", "{path}");
+    }
 }

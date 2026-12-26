@@ -245,6 +245,8 @@ pub async fn delete_group(
     }
     let pool = tri!(write_pool(&st));
     let mut tx = db!(pool.begin().await);
+    // 묶음을 지우면 든 사람도 모두 빠진다 — 사람을 빼는 쪽과 같은 잠금.
+    db!(crate::core::use_grant_revoke::lock(&mut tx).await);
     let n = db!(sqlx::query("delete from handle_group where id = $1::uuid")
         .bind(&id)
         .execute(&mut *tx)
