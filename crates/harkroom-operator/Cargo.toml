@@ -2,7 +2,8 @@
 name = "harkroom-operator"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+# n0-watcher(iroh) 가 1.91 을 요구한다.
+rust-version = "1.91"
 license = "Apache-2.0"
 publish = false
 description = "Rust port of the harkroom operator (S2). A1: `merge` wrapper client. A2: app socket server (hello/ping/listRunners). A3b: runner table (spawn/kill, runnerExit event), operators.json index read. A5a: local agent config (operatorAgent* 4). A5b: merge gh account (operatorMerge* 3). A5c: local MCP definitions (operatorMcp* 4). A5d: remote MCP OAuth (operatorMcpAuth* 3)."
@@ -34,5 +35,16 @@ base64 = "=0.23.1"
 tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "=1.0.11"
+# `direct` 명령(iroh 시험판) — 이 명령 안에서만 런타임을 띄운다. 서버(`harkroom-server`)와 같은 판·같은 기능: 공유기 포트 열기 없음.
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+# iroh 가 쓰는 QUIC. 알려진 취약점(<1.6.0)이 있는 판으로 풀리지 않게 직접 못 박는다.
+noq = { version = "=1.7.0", default-features = false }
+noq-proto = { version = "=1.7.0", default-features = false }
+futures-core = { version = "=0.3.34", default-features = false }
+tokio = { version = "=1.48.0", default-features = false, features = ["rt-multi-thread", "net", "time", "io-util", "sync", "macros"] }
 # s21b-3b 명령 판정(shared toolRules.ts 이식) — harkroom-screen 과 같은 판.
 regex = { version = "=1.13.1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
+
+[dev-dependencies]
+# `direct` 시험의 릴레이 — 이 기계 안에만 띄운다. 배포 바이너리에는 들어가지 않는다.
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "tls-ring"] }
