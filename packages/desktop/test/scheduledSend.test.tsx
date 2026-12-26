@@ -59,7 +59,7 @@ describe('예약 발송 컴포저 (#222)', () => {
     fireEvent.change(textbox, { target: { value: '나중에 보낼 말' } });
     openLater();
 
-    const at = screen.getByLabelText('예약 시각') as HTMLInputElement;
+    const at = screen.getByLabelText('보낼 때') as HTMLInputElement;
     // 열릴 때 **미래**로 채워져야 한다 — 지금으로 채우면 그대로 눌렀을 때 서버가 400 을 준다.
     expect(new Date(at.value).getTime()).toBeGreaterThan(Date.now());
 
@@ -102,8 +102,6 @@ describe('예약 발송 컴포저 (#222)', () => {
     });
     render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
 
-    const toggle = await screen.findByRole('button', { name: /실패 1건/ });
-    fireEvent.click(toggle);
     expect(await screen.findByText(/channel_archived/)).toBeTruthy();
   });
 
@@ -113,7 +111,7 @@ describe('예약 발송 컴포저 (#222)', () => {
     });
     render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
 
-    fireEvent.click(await screen.findByRole('button', { name: /예약 1건/ }));
+    expect((await screen.findByTestId('scheduled-list')).textContent).toContain('예약한 글 1개');
     fireEvent.click(await screen.findByRole('button', { name: '예약 취소' }));
 
     await waitFor(() => expect(api.cancelScheduledMessage).toHaveBeenCalledWith('s2'));
@@ -151,7 +149,7 @@ describe('예약 발송 컴포저 (#222)', () => {
     fireEvent.click(screen.getByRole('button', { name: '예약' }));
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('첨부');
+    expect(alert.textContent).toContain('파일이 붙은 글');
     expect(api.scheduleMessage).not.toHaveBeenCalled();
     // 첨부는 컴포저에 그대로 남는다 — 떼거나 지금 보내는 두 길이 다 열려 있어야 한다.
     expect(screen.getByText(/note\.txt/)).toBeTruthy();
@@ -173,7 +171,7 @@ describe('예약 발송 컴포저 (#222)', () => {
 
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '예약 메시지' } });
     openLater();
-    const at = screen.getByLabelText('예약 시각') as HTMLInputElement;
+    const at = screen.getByLabelText('보낼 때') as HTMLInputElement;
 
     expect(at.min).not.toBe('');
     expect(new Date(at.min).getTime()).toBeGreaterThan(0);
@@ -187,7 +185,7 @@ describe('예약 발송 컴포저 (#222)', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '과거 예약' } });
     openLater();
 
-    const at = screen.getByLabelText('예약 시각') as HTMLInputElement;
+    const at = screen.getByLabelText('보낼 때') as HTMLInputElement;
     const pastValue = new Date(Date.now() - 3600_000).toISOString().slice(0, 16);
     fireEvent.change(at, { target: { value: pastValue } });
 

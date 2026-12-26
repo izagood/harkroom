@@ -650,6 +650,10 @@ export function keepThreadFacts(prev: MessageRow | undefined, next: MessageRow):
   if (next.threadTitle === undefined && prev.threadTitle !== undefined) {
     out = { ...out, threadTitle: prev.threadTitle };
   }
+  // 작업 기록의 처음·끝 시각: 채널 목록 응답에만 실린다. 웹소켓·단건 행에는 키가 없으니 앞 값을 지킨다.
+  if (next.workLog === undefined && prev.workLog !== undefined) {
+    out = { ...out, workLog: prev.workLog };
+  }
   return out;
 }
 

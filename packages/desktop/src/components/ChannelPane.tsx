@@ -1,4 +1,3 @@
-import { LaneViewSwitch } from './LaneViewSwitch';
 import { copyWithChipHrefsInList } from '../lib/chipCopy';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GalleryScopeContext } from './Attachments';
@@ -24,6 +23,9 @@ import { useLocale, useT } from '../i18n/useT';
 import { displayBody } from '../lib/mention';
 import { selectAccountNames } from '../lib/accountNames';
 import { mentionedHandles, mentionedIds } from '@harkroom/shared';
+import { ActionButton } from './ui/ActionButton';
+import { ErrorState, Skeleton } from './ui/PaneState';
+import { SearchGlyph } from './ui/glyphs';
 import type { SectionId } from './settings/sections';
 
 /**
@@ -789,6 +791,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
   }
 
   const isArchived = channel?.archivedAt != null;
+  const nothingLoaded = roots.length === 0 && !!channelHasMore && olderFailed && !olderSkeleton && !backfilling;
   const channelPins = channelPinsRaw ?? [];
 
   return (
@@ -823,16 +826,17 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
         {/* 검색은 ⌘K 로도 열리지만 단축키만으로는 보이지 않는다(#258). 헤더 버튼은
             **지금 보는 대화로 좁힌 채** 열고, ⌘K 는 전역으로 남는다 — 두 진입점이 서로
             다른 뜻을 가지므로 title 에 그 차이를 적는다. DM 에도 같은 버튼이 나온다. */}
-        {/* 「대화 / 전체」 스위치(⑥, 시안 s350 D3) — 머리 오른쪽, 검색 앞. */}
-        <LaneViewSwitch className="ml-auto" />
-        <button
-          className="shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken"
-          onClick={() => onOpenSearch?.(true)}
-          aria-label={t('channel.header.searchLabel')}
-          title={t('channel.header.searchTitle')}
-        >
-          {t('channel.header.search')}
-        </button>
+        <span className="ml-auto shrink-0">
+          <ActionButton
+            size="sm"
+            icon={<SearchGlyph />}
+            onClick={() => onOpenSearch?.(true)}
+            aria-label={t('channel.header.searchLabel')}
+            title={t('channel.header.searchTitle')}
+          >
+            {t('channel.header.search')}
+          </ActionButton>
+        </span>
         {/* ⧉ 채널을 새 창으로(판 3 C1, 채널 머리). 메인에만 있다 — 채널 창은 이미 창이다. 옮긴다(W1). */}
         {windowView.kind === 'main' && (
           <button
@@ -863,8 +867,8 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             data-testid={`channel-view-${value}`}
             onClick={() => setView(value)}
             // 밑줄 탭: 고른 것만 강조색 밑줄. 칩 모양으로 두면 인박스 필터와 헷갈린다.
-            className={`-mb-px border-b-2 px-2 py-1.5 text-meta ${view === value
-              ? 'border-accent font-medium text-fg'
+            className={`-mb-px border-b-2 px-2.5 py-2 text-sub ${view === value
+              ? 'border-accent font-semibold text-fg'
               : 'border-transparent text-fg-muted hover:text-fg'}`}
           >
             {label}
@@ -933,7 +937,16 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
         className="flex-1 overflow-y-auto py-2"
       >
         {/* 뒤채움 중에는 숨긴다 — 곧 그 구간이 채워져 사라질 버튼이다(#1226 designer n2). */}
-        {activeChannelId && channelHasMore && !backfilling && (
+        {/* 한 줄도 못 받은 채 실패했으면 버튼 위 한 줄이 아니라 화면이 말한다(시안 11판). */}
+        {nothingLoaded && (
+          <ErrorState
+            testId="channel-load-failed"
+            title={t('channel.loadFailed')}
+            detail={t('channel.loadFailedDetail')}
+            action={<ActionButton size="sm" onClick={loadOlderPage}>{t('common.retry')}</ActionButton>}
+          />
+        )}
+        {activeChannelId && channelHasMore && !backfilling && !nothingLoaded && (
           // 서버 히스토리 창(최신 N개) 밖으로 밀려난 대화로 돌아가는 유일한 경로다.
           <div className="px-4 py-2 text-center">
             {/* 받는 중(자리표시가 선 동안)에는 **숨기지 않고** 비활성 + 「불러오는 중」으로 바꾼다(#1463 designer
@@ -964,8 +977,15 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           <ChannelEmptyState channel={channel} isArchived={isArchived} />
         )}
         {(roots.length === 0 || holdForBackfill) && waitingFirstWindow && slowFirstPage && (
-          <div className="px-4 py-10 text-center text-meta text-fg-subtle" role="status" data-testid="channel-loading">
-            {t('channel.loadingMessages')}
+          <div role="status" data-testid="channel-loading" className="px-4 py-2">
+            {/* 늦게 세우는 일(400ms)은 `slowFirstPage` 가 이미 한다 — `LoadingState` 를 쓰면 두 번 늦는다. */}
+            <span className="sr-only">{t('channel.loadingMessages')}</span>
+            {[0, 1, 2].map((i) => (
+              <div key={i} aria-hidden="true" className="flex gap-3 py-2.5">
+                <Skeleton className="size-8 shrink-0" />
+                <div className="flex flex-1 flex-col gap-2 pt-1"><Skeleton className="h-3 w-1/4" /><Skeleton className="h-3 w-3/4" /></div>
+              </div>
+            ))}
           </div>
         )}
         {/* 줄들을 한 상자에 담는다 — 높이 변화를 지켜볼 대상이자, 붙잡을 후보의 범위다
@@ -1068,7 +1088,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           "널일 수도 있다" 는 거짓 신호가 남는다. */}
       {view === 'files' && (
         <div className="absolute inset-0 z-10 flex">
-          <ChannelFiles key={activeChannelId} channelId={activeChannelId} onClose={() => setView('messages')} />
+          <ChannelFiles key={activeChannelId} channelId={activeChannelId} />
         </div>
       )}
       {view === 'doc' && channel && (
@@ -1076,7 +1096,6 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           <ChannelDocPanel
             key={activeChannelId}
             channelId={activeChannelId}
-            onClose={() => setView('messages')}
             // 채널 문서의 본문도 멘션을 담는다(#279) — 여기서 신호를 끊으면 같은 `@handle` 이
             // 대화에서는 눌리고 문서에서는 안 눌린다.
             onOpenProfile={onOpenProfile}

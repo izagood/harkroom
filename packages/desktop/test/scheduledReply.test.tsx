@@ -45,7 +45,7 @@ describe('답글 예약', () => {
     openLater();
     expect(screen.getByTestId('schedule-reply-target').textContent).toContain('배포 점검');
     // 시각 칸에 포커스가 서야 Esc 가 창에 닿는다.
-    expect(document.activeElement).toBe(screen.getByLabelText('예약 시각'));
+    expect(document.activeElement).toBe(screen.getByLabelText('보낼 때'));
     expect(screen.getByRole('dialog').textContent).toContain('채널에 새 글로 올라가지 않는다');
     fireEvent.click(screen.getByRole('button', { name: '예약' }));
     await waitFor(() => expect(api.scheduleMessage).toHaveBeenCalledWith('c1', '내일 볼 것!', expect.any(String), 'r1'));
@@ -63,10 +63,13 @@ describe('답글 예약', () => {
   });
 
   it('채널 칸에는 답글 예약도 함께 서고 답글이라고 적는다', async () => {
-    rows = [view('ch'), view('here', { threadRootId: 'r1' })];
+    rows = [view('ch'), view('here', { threadRootId: 'r1', threadTitle: { agent: '배포 점검', manual: null } })];
     render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
-    fireEvent.click(await screen.findByRole('button', { name: /예약 2건/ }));
+    const box = await screen.findByTestId('scheduled-list');
+    expect(box.textContent).toContain('예약한 글 2개');
     expect(screen.getAllByTestId('scheduled-reply-mark')).toHaveLength(1);
+    expect(screen.getAllByTestId('scheduled-channel-mark')).toHaveLength(1);
+    expect(box.textContent).toContain('스레드 「배포 점검」에');
   });
 
   it('답글 칸에서 취소하면 채널 칸의 목록도 다시 받는다', async () => {
@@ -75,10 +78,10 @@ describe('답글 예약', () => {
       <Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />
       <Composer onSend={vi.fn()} scopeKey="thread:r1" channelId="c1" reply={{ threadRootId: 'r1' }} />
     </>);
-    await screen.findByRole('button', { name: /예약 1건/ });
+    await screen.findByTestId('scheduled-list');
     fireEvent.click(within(await screen.findByTestId('scheduled-replies')).getByRole('button', { name: '예약 취소' }));
     await waitFor(() => expect(screen.queryByTestId('scheduled-replies')).toBeNull());
-    await waitFor(() => expect(screen.queryByRole('button', { name: /예약 1건/ })).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('scheduled-list')).toBeNull());
   });
 
   it('실패한 답글 예약은 까닭과 함께 답글 칸에 남는다', async () => {

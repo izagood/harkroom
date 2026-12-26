@@ -8,11 +8,13 @@ import type { SectionId } from './settings/sections';
 import { useLocale, useT } from '../i18n/useT';
 import { dateTimeText } from '../lib/localeText';
 import { errorText } from '../lib/errorText';
+import { monthDayLabel } from '../lib/day';
+import { ActionButton } from './ui/ActionButton';
+import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
+import { WarnGlyph } from './ui/glyphs';
 
 interface ChannelDocPanelProps {
   channelId: string;
-  /** 탭이 된 뒤로 패널 안에는 닫는 버튼이 없다(채널 머리의 [메시지] 탭). 부르는 쪽 호환으로만 남는다. */
-  onClose?: () => void;
   /** 문서 본문의 멘션을 눌렀을 때 갈 곳(#279). `MessageBody` 로 그대로 넘긴다. */
   onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
@@ -46,6 +48,8 @@ export function ChannelDocPanel({ channelId, onOpenProfile, onOpenSettings }: Ch
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** [다시 시도] 를 누른 수 — 늘면 아래 효과가 다시 받는다. */
+  const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
@@ -75,7 +79,7 @@ export function ChannelDocPanel({ channelId, onOpenProfile, onOpenSettings }: Ch
       })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [channelId]);
+  }, [channelId, attempt]);
 
   const startEditing = () => {
     setDraft(doc?.body ?? '');
@@ -91,6 +95,7 @@ export function ChannelDocPanel({ channelId, onOpenProfile, onOpenSettings }: Ch
   };
 
   const save = async () => {
+    if (saving) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -105,7 +110,6 @@ export function ChannelDocPanel({ channelId, onOpenProfile, onOpenSettings }: Ch
         // 조용한 손실을 방향만 바꿔 저지르는 것이다.
         setTheirBody(current?.body ?? '');
         expectedRef.current = expectationOf(current);
-        setSaveError(t('channel.doc.conflict'));
       } else {
         setSaveError(errorText(err, t, t('channel.doc.saveFailed')));
       }
@@ -114,113 +118,103 @@ export function ChannelDocPanel({ channelId, onOpenProfile, onOpenSettings }: Ch
     }
   };
 
+  const conflict = theirBody !== null && saveError === null;
   const updatedByHandle = doc?.updatedBy ? accounts[doc.updatedBy]?.handle ?? null : null;
-  const updatedAtLabel = doc?.updatedAt ? dateTimeText(doc.updatedAt, locale) : null;
+  const hasDoc = !!doc?.body;
 
   return (
-    <aside className="flex h-full w-full min-w-0 flex-col bg-surface">
-      <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-        {/* 패널 제목은 **이름줄단 15px** 이다 — 화면 제목단(17px)은 설정 화면 제목처럼
-            화면 하나를 여는 자리에만 준다. 이 패널은 채널 안에 붙는 곁창이고, 옆의 메타는
-            아랫단 11px 이라 15px 이면 둘 사이 간격이 4px 로 위계가 분명하다. */}
-        <span className="text-name font-semibold">{t('channel.doc.heading')}</span>
-        {/* "누가 언제"는 실제로 저장된 판에만 붙는다. 아직 아무도 쓰지 않은 문서에 지금
-            시각과 내 이름을 붙이면 화면이 거짓말한다. */}
-        {updatedAtLabel && (
-          <span className="truncate text-meta text-fg-subtle">
-            {updatedByHandle ?? t('channel.doc.unknownAuthor')} · {updatedAtLabel}
-          </span>
-        )}
-        {/* "편집" 은 **제목 줄 오른쪽**이다(UX ① 사양). 아래 줄에 있을 때는 좁은 칸에서
-            작성창과 겹쳤다. 못 읽었거나 읽는 중에는 없다 — 못 읽은 문서 위에 쓰면 남의 것을
-            지운다(아래 1번 약속). */}
-        {!editing && !loading && !loadError && (
-          <button
-            className="ml-auto shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken"
-            onClick={startEditing}
-          >
-            {t('channel.doc.edit')}
-          </button>
-        )}
-        {/* [닫기] 가 여기 있었다 — 탭이 된 뒤로는 [메시지] 탭과 같은 동작이라 겹쳤다(designer
-            ①-a). 나가는 길은 채널 머리의 탭 하나다. */}
-      </div>
+    <section aria-label={t('channel.doc.heading')} className="h-full w-full min-w-0 overflow-y-auto bg-surface-raised px-4 py-3">
+      {loading && <LoadingState label={t('channel.doc.loading')} />}
 
-      {loading && <div className="p-3 text-fg-subtle">{t('channel.doc.loading')}</div>}
-
-      {/* 조회 실패는 오류다 — 빈 문서가 아니다(docs/design.md §4). */}
-      {/* 오류 문구는 **읽어야 하는 글자**다 — 색이 danger 라고 아랫단(11px)으로 내리면
-          사람이 무엇이 틀렸는지 읽어야 할 때 가장 작은 글자가 된다. 본문단 13px 이고,
-          앱 기본값이 그 값이라 크기를 안 적는다(아래 saveError 도 같다). */}
-      {loadError && (
-        <div role="alert" className="m-3 rounded-row bg-danger-surface px-2 py-1 text-danger">
-          {t('channel.doc.loadFailed', { reason: loadError })}
-        </div>
+      {/* 조회 실패는 오류다 — 빈 문서가 아니다(docs/design.md §4). 못 읽은 문서 위에는 쓰지 못하게 한다. */}
+      {!loading && loadError !== null && (
+        <ErrorState
+          title={t('channel.doc.loadFailed')}
+          detail={loadError}
+          action={<ActionButton size="sm" onClick={() => setAttempt((n) => n + 1)}>{t('common.retry')}</ActionButton>}
+        />
       )}
 
-      {saveError && (
-        <div role="alert" className="m-3 rounded-row bg-warning-surface px-2 py-1 text-warning">
-          {saveError}
-        </div>
+      {!loading && loadError === null && !editing && !hasDoc && (
+        <EmptyState
+          title={t('channel.doc.noneYet')}
+          detail={t('channel.doc.noneYetDetail')}
+          action={<ActionButton variant="solid" onClick={startEditing}>{t('channel.doc.write')}</ActionButton>}
+        />
       )}
 
-      {!loading && !loadError && (
-        <>
-          <div className="flex-1 overflow-y-auto p-3">
-            {editing ? (
-              <textarea
-                aria-label={t('channel.doc.editLabel')}
-                className="w-full resize-none rounded-row border border-border bg-field p-2 focus:border-border focus:outline-none"
-                rows={12}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder={t('channel.doc.placeholder')}
-              />
-            ) : doc?.body ? (
-              <div className="text-fg">
-                <MessageBody
-                  body={doc.body}
-                  messageId={`channel-doc:${channelId}`}
-                  onOpenProfile={onOpenProfile}
-                  onOpenSettings={onOpenSettings}
-                />
-              </div>
-            ) : (
-              <span className="text-fg-muted">{t('channel.doc.noneYet')}</span>
+      {!loading && loadError === null && (editing || hasDoc) && (
+        <div className="rounded-card border border-border bg-surface-raised px-5 pb-4 pt-3 [overflow-wrap:anywhere]">
+          <div className="flex min-h-[28px] flex-wrap items-center gap-2 text-sub text-fg-muted">
+            {/* "누가 언제"는 실제로 저장된 판에만 붙는다 — 아무도 쓰지 않은 문서에 지금 시각을 붙이면 거짓말이다. */}
+            {doc?.updatedAt && (
+              <span title={dateTimeText(doc.updatedAt, locale)}>
+                {t('channel.doc.updated', {
+                  who: updatedByHandle ?? t('channel.doc.unknownAuthor'),
+                  when: monthDayLabel(doc.updatedAt, locale),
+                })}
+              </span>
             )}
-
-            {/* 409 뒤에만 나온다. 내 편집은 위 편집칸에 그대로 있고 서버에 있는 것은 여기
-                있다 — 둘을 나란히 보고 사람이 정한다. */}
-            {theirBody !== null && (
-              <section className="mt-3 rounded-row border border-warning-border bg-warning-surface p-2">
-                <h3 className="text-meta font-semibold text-warning">{t('channel.doc.theirs')}</h3>
-                {/* 서버에 있는 문서 본문 — 내 편집과 나란히 놓고 읽는 글자다. 본문단이다. */}
-                <pre className="mt-1 whitespace-pre-wrap break-words text-fg">
-                  {theirBody === '' ? t('channel.doc.empty') : theirBody}
-                </pre>
-              </section>
-            )}
+            {editing
+              ? <span className="ml-auto rounded-row border border-border-strong px-2 py-0.5 text-meta">{t('channel.doc.editing')}</span>
+              : <span className="ml-auto"><ActionButton size="sm" onClick={startEditing}>{t('channel.doc.edit')}</ActionButton></span>}
           </div>
 
-          {editing && (
-            <div className="flex gap-2 border-t border-border p-2">
-              <button
-                className="flex-1 rounded-row bg-surface-hover px-3 py-1.5 text-fg hover:bg-border"
-                onClick={cancelEditing}
-              >
-                {t('channel.doc.cancel')}
-              </button>
-              <button
-                className="flex-1 rounded-row bg-accent px-3 py-1.5 text-fg-on-strong hover:bg-accent-hover disabled:opacity-50"
-                onClick={() => void save()}
-                disabled={saving}
-              >
-                {saving ? t('channel.doc.saving') : t('channel.doc.save')}
-              </button>
+          {editing && (conflict || saveError !== null) && (
+            <div role="alert" className="mt-2.5 flex items-start gap-2.5 rounded-row border border-warning-border bg-warning-surface px-3 py-2">
+              <span className="mt-0.5 shrink-0 text-warning"><WarnGlyph /></span>
+              <div className="min-w-0">
+                <p className="font-semibold text-fg">{t(conflict ? 'channel.doc.conflict' : 'channel.doc.saveFailed')}</p>
+                <p className="text-sub text-fg-muted">{t(conflict ? 'channel.doc.conflictDetail' : 'channel.doc.saveFailedDetail')}</p>
+                {!conflict && <p className="text-sub text-fg-muted">{saveError}</p>}
+              </div>
             </div>
           )}
-        </>
+
+          {editing ? (
+            <textarea
+              autoFocus
+              aria-label={t('channel.doc.editLabel')}
+              className="mt-2.5 block min-h-[14rem] w-full resize-y rounded-row border border-border-strong bg-field px-3 py-2.5 font-mono text-sub leading-relaxed"
+              rows={12}
+              value={draft}
+              // 저장이 도는 동안 친 글자는 그 저장에 실리지 않고 창이 닫히며 사라진다 — 그동안은 잠근다.
+              readOnly={saving}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder={t('channel.doc.placeholder')}
+            />
+          ) : (
+            <div className="mt-2 text-fg">
+              <MessageBody
+                body={doc?.body ?? ''}
+                messageId={`channel-doc:${channelId}`}
+                onOpenProfile={onOpenProfile}
+                onOpenSettings={onOpenSettings}
+              />
+            </div>
+          )}
+
+          {/* 409 뒤에만 나온다. 내 글은 위 칸에 그대로 있고 서버의 것은 여기 있다 — 둘을 보고 사람이 정한다. */}
+          {editing && theirBody !== null && (
+            <section className="mt-2.5 rounded-row border border-dashed border-warning-border px-3 py-2">
+              <h3 className="text-sub font-semibold text-warning">{t('channel.doc.theirs')}</h3>
+              <pre className="mt-1 whitespace-pre-wrap font-mono text-sub leading-relaxed text-fg [overflow-wrap:anywhere]">
+                {theirBody === '' ? t('channel.doc.empty') : theirBody}
+              </pre>
+            </section>
+          )}
+
+          {editing && (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <span className="mr-auto text-sub text-fg-muted">{t('channel.doc.hint')}</span>
+              <ActionButton onClick={cancelEditing} disabled={saving}>{t('channel.doc.cancel')}</ActionButton>
+              <ActionButton variant="solid" busy={saving} onClick={() => void save()}>
+                {t(saving ? 'channel.doc.saving' : conflict ? 'channel.doc.overwrite' : saveError !== null ? 'channel.doc.saveAgain' : 'channel.doc.save')}
+              </ActionButton>
+            </div>
+          )}
+        </div>
       )}
-    </aside>
+    </section>
   );
 }
