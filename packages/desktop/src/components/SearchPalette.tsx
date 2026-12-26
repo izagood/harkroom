@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useMemo, type ReactNode } from 'react';
-import type { AccountView, ChannelRow, DmView, InboxTodayOpenItem, MessageRow } from '@harkroom/shared';
+import { isStoppedStatus, type AccountView, type ChannelRow, type DmView, type InboxTodayOpenItem, type MessageRow } from '@harkroom/shared';
 import { displayBody } from '../lib/mention';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
@@ -252,7 +252,7 @@ function OpenPalette({ onClose, initialScope = 'all', onOpenChannelDirectory }: 
         testId: `search-recent-${p.t}`,
         icon: <Tile><ThreadGlyph /></Tile>,
         title,
-        detail: [t('search.palette.threadIn', { name: placeName(p.c) }), state && t(THREAD_STATE_KEY[state])].filter(Boolean).join(' · '),
+        detail: [t('search.palette.threadIn', { name: placeName(p.c) }), state && t(isStoppedStatus(root.statusReaction) ? 'threadStatus.label.stopped' : THREAD_STATE_KEY[state])].filter(Boolean).join(' · '),
         open: () => { void getController().openThread(p.t!, { channelId: p.c }); },
         openInWindow: () => openWindow({ kind: 'thread', channelId: p.c, rootId: p.t! }),
       }];

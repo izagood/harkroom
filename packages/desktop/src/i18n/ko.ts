@@ -939,7 +939,7 @@ export const ko = {
   'agentTurns.accountTitleDefault': '풀이 비어 시스템 기본 로그인으로 돈다',
   // 스레드 작성창 위 「내가 시킨 일」 줄(`RequestedTurns`).
   'requestedTurns.mine': '내가 시킨 일',
-  'requestedTurns.working': '작업 중',
+  'requestedTurns.working': '일하는 중',
   'requestedTurns.minutes': '{n}분째',
   'requestedTurns.mixed': '다른 사람이 시킨 일과 함께 돌고 있어 지금은 따로 멈출 수 없다',
   'requestedTurns.stopAria': '@{name}에게 시킨 일 멈추기',
@@ -2937,6 +2937,7 @@ export const ko = {
   'speech.ask.unknownAgent': '다른 에이전트',
 
   'speech.failure.title': '끝내지 못했다',
+  'speech.stopped.title': '멈춤',
   'speech.failure.callAgain': '다시 부르기',
   'claudeAccounts.title': 'Claude 계정',
   'claudeAccounts.descUnavailable': '에이전트 러너가 쓰는 Claude 계정 풀을 다루는 곳.',
@@ -3122,6 +3123,7 @@ export const ko = {
   'thread.state.waiting': '남을 기다림',
   'thread.state.running': '도는 중',
   'thread.state.done': '끝남',
+  'thread.state.stopped': '멈춤',
 
   'threadStatus.label.received': '받음',
   'threadStatus.label.running': '작업 중',
@@ -3129,6 +3131,7 @@ export const ko = {
   'threadStatus.label.myTurn': '내 차례',
   'threadStatus.label.stuck': '막힘',
   'threadStatus.label.done': '완료',
+  'threadStatus.label.stopped': '멈춤',
   'threadStatus.tip.myTurn': '{who:이가} 묻는다',
   'threadStatus.tip.stuck': '{who} 실패',
   'threadStatus.tip.waitingOn': '{other} 답을 기다림',
@@ -3772,6 +3775,7 @@ export const ko = {
   'thread.chip.myTurn': '내 차례',
   'thread.chip.stuck': '막힘',
   'thread.chip.done': '끝남',
+  'thread.chip.stopped': '멈춤',
   'thread.chip.unknown': '상태 확인 안 됨',
   'thread.head.count': { other: '글 {count}개' },
   'thread.menu': '더 보기',

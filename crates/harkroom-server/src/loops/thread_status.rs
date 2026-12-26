@@ -63,7 +63,20 @@ pub fn status_emoji(status: &str) -> Option<&'static str> {
     })
 }
 
-const STATUS_EMOJIS: [&str; 6] = ["👀", "💬", "⏳", "🙋", "🚨", "✅"];
+/// 사람이 멈춘 스레드의 `done` 사유 — 화면은 이 값으로 「멈춤」을 그린다(shared `THREAD_STATUS_STOPPED`).
+/// 새 상태 값을 두지 않는 까닭: 모르는 상태를 받은 옛 앱은 낱말을 못 찾는다. 사유는 `done` 에서 옛 앱이 읽지 않는다.
+pub const STOPPED_REASON: &str = "stopped";
+const STOPPED_EMOJI: &str = "⏹️";
+
+/// 판정의 이모지 — 멈춘 스레드만 ✅ 대신 ⏹️ 다.
+fn decision_emoji(d: &Decision) -> Option<&'static str> {
+    if d.status == "done" && d.reason.as_deref() == Some(STOPPED_REASON) {
+        return Some(STOPPED_EMOJI);
+    }
+    status_emoji(d.status)
+}
+
+const STATUS_EMOJIS: [&str; 7] = ["👀", "💬", "⏳", "🙋", "🚨", "✅", STOPPED_EMOJI];
 
 struct Sql {
     facts: String,
@@ -161,7 +174,16 @@ pub fn decide(f: &Facts, live: Option<&HashSet<String>>) -> Option<Decision> {
         .failure
         .as_ref()
         .filter(|x| x.get("slow").and_then(Value::as_bool) == Some(true));
-    if let Some(x) = f.failure.as_ref().filter(|_| slow.is_none()) {
+    // 사람이 멈춘 턴(`canceled`)도 막힘이 아니다 — 열린 것이 없을 때 「멈춤」으로 끝난다(맨 아래).
+    let stopped = f
+        .failure
+        .as_ref()
+        .filter(|x| x.get("stopped").and_then(Value::as_bool) == Some(true));
+    if let Some(x) = f
+        .failure
+        .as_ref()
+        .filter(|_| slow.is_none() && stopped.is_none())
+    {
         let gate = x.get("gate").and_then(Value::as_bool) == Some(true);
         return d(
             if gate { "my-turn" } else { "stuck" },
@@ -218,6 +240,9 @@ pub fn decide(f: &Facts, live: Option<&HashSet<String>>) -> Option<Decision> {
     }
     if let Some(m) = &f.pending_mention {
         return d("received", s(m, "agentId"), None);
+    }
+    if let Some(x) = stopped {
+        return d("done", s(x, "accountId"), Some(STOPPED_REASON.to_owned()));
     }
     let last_agent = f.last.as_ref().and_then(|l| {
         (l.get("authorIsAgent").and_then(Value::as_bool) == Some(true))
@@ -294,7 +319,7 @@ pub async fn refresh(pool: &PgPool, root: &str) -> sqlx::Result<Option<Option<Va
     let decision = decide(&facts, Some(&live));
 
     // syncStatusReaction
-    let emoji = decision.as_ref().and_then(|x| status_emoji(x.status));
+    let emoji = decision.as_ref().and_then(decision_emoji);
     let account = decision.as_ref().and_then(|x| x.account_id.clone());
     let changed: Vec<(String, String, String)> = sqlx::query_as(sql().sync.as_str())
         .bind(root)
@@ -341,7 +366,7 @@ pub async fn refresh(pool: &PgPool, root: &str) -> sqlx::Result<Option<Option<Va
             }
         }
         Some(dec) => {
-            let emoji = status_emoji(dec.status).unwrap_or_default();
+            let emoji = decision_emoji(dec).unwrap_or_default();
             let updated: Option<(String,)> = sqlx::query_as(sql().upsert.as_str())
                 .bind(root)
                 .bind(dec.status)
@@ -613,6 +638,37 @@ mod tests {
             ..Facts::default()
         };
         assert_eq!(decide(&g, None).unwrap().status, "stuck");
+    }
+
+    /// 사람이 멈춘 턴(`canceled`)은 🚨 도 ✅ 도 아니다 — 열린 것이 없으면 「멈춤」(⏹️), 있으면 그 기다림이 앞선다.
+    #[test]
+    fn stopped_by_human_is_stopped_not_stuck() {
+        let mut f = Facts {
+            agent_involved: true,
+            last: agent_last("user", "f"),
+            failure: Some(
+                json!({"accountId": "f", "what": "멈춤", "gate": false, "slow": false, "stopped": true}),
+            ),
+            ..Facts::default()
+        };
+        let x = decide(&f, Some(&HashSet::new())).unwrap();
+        assert_eq!(
+            (x.status, x.account_id.as_deref(), x.reason.as_deref()),
+            ("done", Some("f"), Some(STOPPED_REASON))
+        );
+        assert_eq!(decision_emoji(&x), Some("⏹️"));
+        f.open_wake = Some(json!({"accountId": "w", "wakeAt": "t"}));
+        assert_eq!(decide(&f, None).unwrap().status, "waiting");
+        f.open_wake = None;
+        f.pending_mention = Some(json!({"agentId": "a"}));
+        assert_eq!(decide(&f, None).unwrap().status, "received");
+        // 보통의 끝남은 그대로 ✅.
+        let done = Facts {
+            agent_involved: true,
+            last: agent_last("user", "f"),
+            ..Facts::default()
+        };
+        assert_eq!(decision_emoji(&decide(&done, None).unwrap()), Some("✅"));
     }
 
     /// 다른 스레드로 넘기고 보고처만 여기로 둔 열린 위임 → ⏳(위임자·담당). 이 스레드 안의 위임·물음이 먼저고,

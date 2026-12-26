@@ -704,6 +704,26 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
             .map(|(seq, _)| seq)
     }
 
+    /// [`Self::fail`] 과 같되, 새 코드를 모르는 옛 서버가 입력 검증에서 거절하면 옛 칸으로 한 번 더 남긴다. 입력 거절일 때만이다 —
+    /// 끊김 같은 오류에 다시 보내면 이미 선 글이 둘이 된다.
+    pub fn fail_or_plain(
+        &self,
+        channel_id: &str,
+        body: &str,
+        thread_root_id: Option<&str>,
+        opts: &FailOpts,
+    ) -> Result<i64, HarkroomError> {
+        match self.fail(channel_id, body, thread_root_id, opts) {
+            Err(e) if crate::mention_scheduler::is_invalid_tool_input(None, &e.message) => {
+                match crate::turn_io::without_new_code(opts) {
+                    Some(plain) => self.fail(channel_id, body, thread_root_id, &plain),
+                    None => Err(e),
+                }
+            }
+            r => r,
+        }
+    }
+
     /// [`Self::fail`] 과 같되 세운 글의 id 도 돌려준다(관문이 풀리면 그 줄에 ✅ 를 단다). 응답에 id 가 없으면 `None`.
     pub fn fail_message(
         &self,

@@ -15,6 +15,10 @@ void main() {
     expect(threadStatusSentence(mark('running', null), t, nameOf), 'Working · harkbot');
   });
 
+  test('사람이 멈춘 스레드는 끝남이 아니라 멈춤이다', () {
+    expect(threadStatusSentence(mark('done', 'stopped'), t, nameOf), 'Stopped · harkbot');
+  });
+
   test('🙋·🚨 는 이유를 붙이고 80자에서 자른다', () {
     expect(threadStatusSentence(mark('my-turn', '어느 쪽?'), t, nameOf), 'Your turn · harkbot · 어느 쪽?');
     final long = 'x' * 100;

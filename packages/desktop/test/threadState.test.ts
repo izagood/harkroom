@@ -317,6 +317,18 @@ describe('계정 관문 — 차례 주인에게는 내 차례', () => {
     expect(state([coded('slow_start')])).toBe('waiting');
     expect(state([coded('slow_start'), msg('r1', 'c1', 2, '이어서 했다', FORGE)])).toBe('done');
   });
+  it('사람이 멈춘 턴은 막힘도 끝남도 아니라 멈춤 — 사람의 말로는 안 풀리고, 이어서 하면 끝', () => {
+    expect(state([coded('canceled')])).toBe('stopped');
+    expect(state([coded('canceled'), msg('r1', 'c1', 2, '알겠어', ME)])).toBe('stopped');
+    expect(state([coded('canceled'), msg('r1', 'c1', 2, '이어서 했다', FORGE)])).toBe('done');
+  });
+  it('서버 집계로도 멈춤은 멈춤이다 — 상태 리액션의 사유로 안다', () => {
+    const row = { openAskHumanCount: 0, openAskAccountIds: [], failureCount: 1, unresolvedFailureCount: 0, lastKind: 'user' as const, lastAuthorId: FORGE };
+    const reaction = (reason: string | null) => ({ status: 'done' as const, emoji: '⏹️', accountId: FORGE, reason, updatedAt: '2026-01-01T00:00:00Z' });
+    const of = (reason: string | null) => threadStateFromFacts({ row: { ...row, statusReaction: reaction(reason) }, myAccountId: ME, isAgent, live: new Set([FORGE]) });
+    expect(of('stopped')).toBe('stopped');
+    expect(of(null)).toBe('done');
+  });
   it('서버 집계로 판정: openGateAccountIds 에 내가 있으면 my-turn — 옛 서버(칸 없음)는 그대로', () => {
     const row = { openAskHumanCount: 0, openAskAccountIds: [], failureCount: 1, unresolvedFailureCount: 1, lastKind: 'user' as const, lastAuthorId: FORGE };
     expect(threadStateFromFacts({ row: { ...row, openGateAccountIds: [ME] }, myAccountId: ME, isAgent, live: new Set([FORGE]) })).toBe('my-turn');

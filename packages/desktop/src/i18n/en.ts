@@ -4524,6 +4524,7 @@ export const en = {
   'speech.ask.unknownAgent': 'another agent',
 
   'speech.failure.title': 'Could not finish it',
+  'speech.stopped.title': 'Stopped',
   'speech.failure.callAgain': 'Call again',
   // claudeAccounts — 설정 › 제공업체 계정의 Claude 칸(i18n P3, 2026-10-10). 화면의 글을 한 이름공간에 모은다.
   'claudeAccounts.title': 'Claude accounts',
@@ -4753,6 +4754,7 @@ export const en = {
   'thread.state.waiting': 'Waiting on others',
   'thread.state.running': 'Running',
   'thread.state.done': 'Done',
+  'thread.state.stopped': 'Stopped',
 
   // ---------------------------------------------------------------------------
   // 스레드 상태 리액션(D안) — 루트에 하나, 서버가 단다(`shared/threadStatus.ts`).
@@ -4766,6 +4768,7 @@ export const en = {
   'threadStatus.label.myTurn': 'Your turn',
   'threadStatus.label.stuck': 'Stuck',
   'threadStatus.label.done': 'Done',
+  'threadStatus.label.stopped': 'Stopped',
   'threadStatus.tip.myTurn': '{who} asks',
   'threadStatus.tip.stuck': '{who} failed',
   'threadStatus.tip.waitingOn': 'waiting for {other}',
@@ -5542,6 +5545,7 @@ export const en = {
   'thread.chip.myTurn': 'Your turn',
   'thread.chip.stuck': 'Stuck',
   'thread.chip.done': 'Done',
+  'thread.chip.stopped': 'Stopped',
   'thread.chip.unknown': 'Status not confirmed',
   'thread.head.count': { one: '{count} message', other: '{count} messages' },
   'thread.menu': 'More',

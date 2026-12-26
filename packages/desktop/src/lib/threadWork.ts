@@ -103,7 +103,8 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
   for (const m of messages) {
     if (m.kind === 'progress') lastProgress.set(m.authorId, m);
     const fm = readFailureMeta(m.meta);
-    if (fm != null) {
+    // 사람이 멈춘 것(`canceled`)은 사람이 볼 막힘이 아니라 줄을 세우지 않는다 — 같은 에이전트의 앞 실패는 푼다(아래).
+    if (fm != null && fm.code !== 'canceled') {
       failure = m;
       gateMine = (fm.code === 'account_gate' || fm.code === 'folder_trust') && myAccountId != null && fm.awaitingAccountId === myAccountId;
     } else if (failure && (m.kind === 'progress' || m.kind === 'wake' || readReportMeta(m.meta) != null || m.authorId === failure.authorId)) {

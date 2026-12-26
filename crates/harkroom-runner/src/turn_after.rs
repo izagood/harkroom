@@ -146,6 +146,25 @@ pub fn apply_after_turn(
                 },
             )?;
         }
+        SilentPath::Stopped => {
+            io.log(&format!(
+                "[mentionTurn] {}: 사람이 멈춘 턴이 답 없이 끝났다 — 「멈췄습니다」 글을 남긴다",
+                f.key
+            ));
+            io.fail(
+                f.channel_id,
+                crate::fail_text::CANCELED_NOTICE,
+                f.anchor,
+                &FailOpts {
+                    retryable: true,
+                    what: Some(crate::fail_text::CANCELED_WHAT.to_string()),
+                    reason: Some(crate::fail_text::CANCELED_REASON.to_string()),
+                    code: Some(crate::fail_text::CANCELED_CODE.to_string()),
+                    mention_id: Some(f.mention_id.to_string()),
+                    ..FailOpts::default()
+                },
+            )?;
+        }
         SilentPath::WakeAck => {
             let said = io.last_said();
             let line = quoted_line(said.as_deref(), f.pat, f.secrets);
@@ -279,7 +298,7 @@ impl<L: crate::rest::RunnerLink> AfterIo for McpAfterIo<'_, L> {
         opts: &FailOpts,
     ) -> Result<(), String> {
         self.client
-            .fail(channel_id, body, anchor, opts)
+            .fail_or_plain(channel_id, body, anchor, opts)
             .map(|_| ())
             .map_err(|e| e.message)
     }

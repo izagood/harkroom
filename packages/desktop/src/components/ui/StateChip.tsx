@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import {
-  BangGlyph, CheckGlyph, CrossGlyph, DashedCircleGlyph, DashGlyph, DotGlyph, QuestionGlyph,
+  BangGlyph, CheckGlyph, CrossGlyph, DashedCircleGlyph, DashGlyph, DotGlyph, QuestionGlyph, StopGlyph,
 } from './glyphs';
 
 /**
@@ -21,6 +21,7 @@ export type ChipState =
   /** 내 차례 — **답할 사람이 나일 때만**. 남의 답을 기다리면 `waiting` 이다. */ | 'my-turn'
   /** 막힘 */ | 'stuck'
   /** 끝남 */ | 'done'
+  /** 멈춤 — 사람이 멈췄다. 끝까지 한 「끝남」과 가른다. */ | 'stopped'
   /** 상태 확인 안 됨 */ | 'unknown';
 
 const CHIP: Record<ChipState, { tone: string; mark: ReactElement | null }> = {
@@ -30,6 +31,7 @@ const CHIP: Record<ChipState, { tone: string; mark: ReactElement | null }> = {
   'my-turn': { tone: 'border-accent bg-accent text-fg-on-strong', mark: <DotGlyph /> },
   stuck: { tone: 'border-dashed border-danger text-danger', mark: <CrossGlyph /> },
   done: { tone: 'border-border text-fg-muted', mark: <CheckGlyph /> },
+  stopped: { tone: 'border-border text-fg-muted', mark: <StopGlyph /> },
   unknown: { tone: 'border-dashed border-border-strong text-fg-muted', mark: <QuestionGlyph /> },
 };
 
