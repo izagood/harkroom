@@ -7,9 +7,6 @@ const resizes: [number, number][] = [];
 let lastTerm: { options: { fontSize?: number } } | null = null;
 
 vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class { activate(): void {} onContextLoss(): void {} dispose(): void {} } }));
-vi.mock('@xterm/xterm/css/xterm.css', () => ({ default: '' }));
-vi.mock('@fontsource/nanum-gothic-coding/korean-400.css', () => ({ default: '' }));
-vi.mock('@fontsource/nanum-gothic-coding/korean-700.css', () => ({ default: '' }));
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     options: { fontSize?: number };
