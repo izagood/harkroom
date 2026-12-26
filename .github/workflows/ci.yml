@@ -391,7 +391,7 @@ jobs:
     # 릴리스 빌드가 2분 10초였다 — Apple 실리콘 러너가 빠르다). 20분은 그 6배가 넘으므로
     # 의존이 늘거나 러너가 느려져도 여유가 있고, 그러면서도 뭔가 매달렸을 때 macOS 러너를
     # 한 시간씩 태우지 않는다. 실측이 이 숫자의 근거다 — 추측으로 크게 잡지 않는다.
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -420,41 +420,6 @@ jobs:
           [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::캐시 키 해시가 비었거나 이상하다: $hash"; exit 1; }
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
 
-      # ==== 임시(되돌릴 커밋) — 옛 판(0.5.600)으로 만든 캐시를 저장하고, 아래 진짜 단계가 그것을 되돌려 쓰게 한다 ====
-      - name: 임시 — 옛 판 0.5.600 으로 빌드한다
-        run: |
-          set -euo pipefail
-          cd packages/desktop/src-tauri
-          new=$(jq -er .version tauri.conf.json)
-          perl -pi -e "s/^version = \"\Q$new\E\"/version = \"0.5.600\"/" Cargo.toml
-          perl -0pi -e "s/(name = \"harkroom-desktop\"\nversion = )\"\Q$new\E\"/\$1\"0.5.600\"/" Cargo.lock
-          perl -pi -e "s/\"version\": \"\Q$new\E\"/\"version\": \"0.5.600\"/" tauri.conf.json
-          git diff --stat; test "$(git diff --numstat | awk '{a+=$1} END{print a}')" = 3
-          cd "$GITHUB_WORKSPACE"
-          test "$(node .github/scripts/cargo-lock-key.mjs packages/desktop/src-tauri/Cargo.lock)" = "${{ steps.cargo-key.outputs.hash }}"
-          pnpm install --frozen-lockfile
-          pnpm --filter @harkroom/desktop build:sidecar
-          pnpm --filter @harkroom/desktop tauri build --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
-          plist=packages/desktop/src-tauri/target/release/bundle/macos/Harkroom.app/Contents/Info.plist
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = 0.5.600
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            packages/desktop/src-tauri/target
-          key: macos-cargo-${{ steps.cargo-key.outputs.hash }}
-
-      # 새로 체크아웃한 것과 같게 만든다: 빌드 결과를 지우고, 소스를 되돌리고, 파일 시각을 지금으로 바꾼다.
-      - name: 임시 — 작업 폴더를 새 체크아웃 상태로 되돌린다
-        run: |
-          set -euo pipefail
-          git checkout -- . && git clean -ffdxq
-          rm -rf ~/.cargo/registry ~/.cargo/git
-          git ls-files -z | xargs -0 touch -h
-          test ! -e packages/desktop/src-tauri/target
-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -462,11 +427,6 @@ jobs:
             ~/.cargo/git
             packages/desktop/src-tauri/target
           key: macos-cargo-${{ steps.cargo-key.outputs.hash }}
-
-      - name: 임시 — 되돌린 캐시가 옛 판인지 본다
-        run: |
-          v=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' packages/desktop/src-tauri/target/release/bundle/macos/Harkroom.app/Contents/Info.plist)
-          echo "되돌린 캐시의 앱 버전: $v"; test "$v" = 0.5.600
 
       # 캐시한 target 에는 옛 판의 `.app` 이 들어 있다 — 아래 검증이 이번에 만든 것만 보게 비운다.
       # 실행 파일도 지운다 — cargo 는 판마다 따로 만든 것을 이 자리에 놓으므로, 번들에는 이번 판의 것만 들어간다.
