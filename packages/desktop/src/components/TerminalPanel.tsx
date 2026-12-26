@@ -268,7 +268,7 @@ export function TerminalPanel({ fill = false, embedded = false }: {
       setSession(attached);
       setEnding(false);
       setPhase('attached');
-      attach = connectAgentAttach(api.baseUrl, ticket, {
+      attach = connectAgentAttach(api.accessUrl, ticket, {
         onOutput: (bytes) => sink?.write(bytes),
         onStatus: (next) => {
           setState(next);
