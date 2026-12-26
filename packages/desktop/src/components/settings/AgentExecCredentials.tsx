@@ -47,7 +47,8 @@ import type { PoolDevice } from './DeviceChip';
 import { Menu } from '../Menu';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLineStatus } from '../../lib/api';
+import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLinesView, type ExecLineStatus } from '../../lib/api';
+import type { DeviceRunner } from '../../lib/deviceRunner';
 import { operatorNameOf } from '../../lib/operatorName';
 import { useLocale, useT } from '../../i18n/useT';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
@@ -171,6 +172,8 @@ type Loaded = {
   limitsKnown: boolean;
   /** 기기마다 쓸 줄이 하나도 없나(AG1 답의 `devices[].newThread.blocked`) — 답이 없으면 null. */
   deviceBlocked: ReadonlyMap<string, boolean> | null;
+  /** 기기마다 이 에이전트의 러너 상태(`devices[].runner`). 싣지 않는 옛 서버면 빈 표, 답이 없으면 null. */
+  deviceRunners: ReadonlyMap<string, DeviceRunner> | null;
   /**
    * 키 줄 id → 그 줄의 비밀(RT3). `entered` = 「API 키 넣기」로 만든 줄(빼면 키도 지워지고 값을 바꿀 수 있다) ·
    * false = 옛 키 연결 줄(빼도 비밀은 남는다). 표에 없는 키 줄은 모르는 것이다(키 연결·비밀 목록을 못 읽는 사람).
@@ -314,13 +317,16 @@ export function execLaneUse(configured: boolean, allowed: readonly ExecCredentia
   return allowed.some((r) => r.kind === 'local') ? 'pinned' : 'idle';
 }
 
+const blockedOf = (status: ExecLinesView | null) => (status ? new Map(status.devices.map((d) => [d.operatorId, !!d.newThread.blocked])) : null);
+const runnersOf = (status: ExecLinesView | null) => (status ? new Map(status.devices.flatMap((d) => (d.runner ? [[d.operatorId, d.runner] as const] : []))) : null);
+
 /**
  * 줄 상태 답의 기기 판정 → 기기 칩. 서버가 `state` 를 실은 때만(presence 기준 판정 서버) 쓴다 — 옛 서버의 ✓/✕ 로 상태 네 가지를
  * 지어내지 않는다. 기기 이름을 모르면 `noName`(왜 모르는지는 부르는 화면이 안다).
  */
-export function poolDevicesOf(status: ExecLineStatus | undefined, opNames: ReadonlyMap<string, string>, noName = ''): PoolDevice[] | null {
+export function poolDevicesOf(status: ExecLineStatus | undefined, opNames: ReadonlyMap<string, string>, noName = '', runners: ReadonlyMap<string, DeviceRunner> | null = null): PoolDevice[] | null {
   if (!status || status.devices.length === 0 || !status.devices.every((d) => d.state !== undefined)) return null;
-  return status.devices.map((d) => ({ operatorId: d.operatorId, name: opNames.get(d.operatorId) ?? noName, state: d.state!, reason: d.why }));
+  return status.devices.map((d) => ({ operatorId: d.operatorId, name: opNames.get(d.operatorId) ?? noName, state: d.state!, reason: d.why, runner: runners?.get(d.operatorId) }));
 }
 
 /** 줄 상태의 모양 — 색만으로 가르지 않게 기호가 다르다. */
@@ -469,9 +475,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         readGroups(),
       ]);
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
-      const deviceBlocked = status ? new Map(status.devices.map((d) => [d.operatorId, !!d.newThread.blocked])) : null;
       const keyLines = await readKeyLines(mine.credentials);
-      setData((d) => ({ ...opsPart(ops, d === 'error' ? null : d, myId), all, allowed: mine.credentials, configured: mine.configured, lines, poolDevices: status?.poolDevices ?? null, limitsKnown: status?.limits === true, deviceBlocked, keyLines, groups, lineHarness: mine.lineHarness === true }));
+      setData((d) => ({ ...opsPart(ops, d === 'error' ? null : d, myId), all, allowed: mine.credentials, configured: mine.configured, lines, poolDevices: status?.poolDevices ?? null, limitsKnown: status?.limits === true, deviceBlocked: blockedOf(status), deviceRunners: runnersOf(status), keyLines, groups, lineHarness: mine.lineHarness === true }));
       setEmptyTiers(0);
       // 됐는지 몰랐던 저장을 새 목록으로 다시 본다 — 됐으면 지우고, 서버 오류였으면 이제 「안 됐다」가 확실하다.
       const now = { allowed: mine.credentials, groups };
@@ -520,6 +525,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           // 못 읽었으면 기기 칩은 두고 한도만 모르는 것으로 돌린다 — 옛 표지로 「지금」을 말하지 않는다.
           lines: status ? new Map(status.lines.map((l) => [l.id, l])) : d.lines,
           limitsKnown: status?.limits === true,
+          deviceBlocked: status ? blockedOf(status) : d.deviceBlocked,
+          deviceRunners: status ? runnersOf(status) : d.deviceRunners,
         };
       });
     };
@@ -844,7 +851,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           const inUseTag = using?.kind === 'over' && using.only === row.id
             ? <span data-testid={`exec-credential-in-use-${row.id}`} className={inUse}>{t('execCred.using.row')}</span> : null;
           // P3 — 풀 줄은 기기 상태를 싣는 서버면 공용 풀 카드(접힘)로 그린다. 「이 기기」 = 에이전트가 도는 기기.
-          const poolDevices = row.kind === 'pool' ? poolDevicesOf(status, data.opNames, noName) : null;
+          const poolDevices = row.kind === 'pool' ? poolDevicesOf(status, data.opNames, noName, data.deviceRunners) : null;
           /** 줄 아래 늘 보이는 줄들 — 하네스 불일치·못 쓰는 까닭·고정 스레드 수. 풀 카드로 그려도 접힘과 상관없이 남는다. */
           const extraLines = (
             <>
@@ -1266,6 +1273,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 disabled={devices.disabled || busy}
                 lineChoices={lineChoices}
                 noLine={noLine}
+                runnerOf={(id) => data.deviceRunners?.get(id)}
+                whyShownAbove={(id) => data.allowed.some((r) => r.kind === 'pool'
+                  && poolDevicesOf(data.lines?.get(r.id), data.opNames)?.some((d) => d.operatorId === id && d.state === 'present'))}
                 lineless={lineless}
                 onAddKey={canEdit ? () => { setKeyNote(null); setFreshId(null); setAddingKey((n) => n + 1); } : undefined}
                 onChanged={() => void load()}

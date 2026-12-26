@@ -579,6 +579,9 @@ pub fn grant_scope(line: &LineRow) -> Option<(&'static str, Option<&str>)> {
 
 /// 그 기기에서 **새 스레드가 쓸 줄**(순수) — 지금 고르기 규칙 그대로다: 설정한 에이전트는 기본 줄 하나, 한 번도 설정하지 않은
 /// 에이전트는 로컬. 기본 줄이 그 기기에서 막히면 다음 줄로 넘어가지 않는다(한도인 줄을 건너뛰는 것은 단계 고르기 [`super::cred_tier`] 가 따로 한다).
+/// 단계 고르기가 `on` 이면(있음 판, `m.presence`) 기본 표시를 보지 않고 목록 전체에서 고른다 — 그 기기에서 쓸 수 있는 줄이
+/// **하나도 없을 때만** 막힘이고, 까닭은 맨 앞 줄의 것이다. 답의 줄은 목록 순서로 처음 쓸 수 있는 줄이다(점수·한도·앞 단계가
+/// 다른 기기에 살아 있는지는 임대 때 정해진다).
 /// `Ok(Some(id))` 그 줄 · `Ok(None)` 미설정 로컬 · `Err(code)` 막힘.
 pub fn new_thread_line(
     m: &Material,
@@ -591,6 +594,16 @@ pub fn new_thread_line(
         } else {
             Err(Why::DeviceUnusable.code())
         };
+    }
+    if m.presence && !m.lines.is_empty() {
+        let mut first = None;
+        for l in &m.lines {
+            match usable_on(m, l, d, device_gate) {
+                Ok(()) => return Ok(Some(l.id.clone())),
+                Err(w) => first = first.or(Some(w.code())),
+            }
+        }
+        return Err(first.unwrap_or("no_default"));
     }
     let Some(line) = m.lines.iter().find(|l| l.is_default) else {
         return Err("no_default");
@@ -648,6 +661,19 @@ pub fn answer(m: &Material, device_gate: bool) -> Value {
         "configured": m.configured, "harness": m.harness, "deviceGate": device_gate,
         "lines": lines, "devices": devices,
     })
+}
+
+/// 답의 기기마다 `runner`(그 기기에서 러너가 어떤가 — [`super::operator_hub::OperatorHub::runner_on`])를 얹는다(순수).
+/// 판정 칸(`usable`·`newThread`)은 건드리지 않는다.
+pub fn with_runners(mut answer: Value, runner_on: impl Fn(&str) -> Value) -> Value {
+    if let Some(devices) = answer["devices"].as_array_mut() {
+        for d in devices {
+            if let Some(id) = d["operatorId"].as_str() {
+                d["runner"] = runner_on(id);
+            }
+        }
+    }
+    answer
 }
 
 /// 계정 풀을 목록에 넣을 때 서버가 견주는 기기 id — 풀이 이 가운데 하나에 있어야 넣어진다(`exec_credential` 의 넣기 조건과 같다).
@@ -770,6 +796,9 @@ pub async fn read(
     };
     let mut v = with_limits(answer(&m, device_gate), marks.as_deref());
     v["poolDevices"] = pool_devices(&m, super::exec_credential::wide_devices());
+    if let Some(hub) = super::operator_hub::process_hub() {
+        v = with_runners(v, |op| hub.runner_on(op, agent_id));
+    }
     Ok(v)
 }
 
@@ -1184,6 +1213,59 @@ mod tests {
         assert_eq!(new_thread_line(&m, &m.devices[0], true), Err("no_default"));
         m.configured = false;
         assert_eq!(new_thread_line(&m, &m.devices[0], true), Ok(None));
+    }
+
+    /// 단계 고르기 판 — 맨 앞 줄이 그 기기에 없어도 뒤 풀 줄을 쓸 수 있으면 막힘이 아니다(풀 줄 칩의 판정과 같다).
+    #[test]
+    fn new_thread_line_with_tiers_looks_at_every_line() {
+        let pool = |id: &str, on: &[&str]| LineRow {
+            id: id.into(),
+            is_default: false,
+            pool_harness: Some("claude-code".into()),
+            pool_name: Some("main".into()),
+            cred_owner: Some(OWNER.into()),
+            cred_owner_added: true,
+            presence: Some(
+                on.iter()
+                    .map(|d| PresenceRow {
+                        operator_id: (*d).into(),
+                        usable: Some(1),
+                    })
+                    .collect(),
+            ),
+            ..line("pool")
+        };
+        let mut first = pool("p1", &[]);
+        first.is_default = true;
+        let mut m = mat(vec![first, pool("p2", &[D1])]);
+        m.presence = true;
+        let at = |m: &Material, id: &str| {
+            new_thread_line(m, m.devices.iter().find(|d| d.id == id).unwrap(), true)
+        };
+        assert_eq!(at(&m, D1), Ok(Some("p2".into())));
+        assert_eq!(at(&m, D2), Err("no_pool"));
+        // 단계 고르기가 꺼져 있으면 지금 규칙(기본 줄 하나) 그대로다.
+        m.presence = false;
+        assert!(at(&m, D1).is_err());
+        m.presence = true;
+        m.lines.clear();
+        assert_eq!(at(&m, D1), Err("no_default"));
+    }
+
+    #[test]
+    fn runners_are_added_per_device_without_touching_verdicts() {
+        let plain = answer(&mat(vec![line("local")]), true);
+        let v = with_runners(plain.clone(), |op| json!({ "state": op }));
+        for (a, b) in v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(plain["devices"].as_array().unwrap())
+        {
+            assert_eq!(a["runner"]["state"], a["operatorId"]);
+            assert_eq!(a["newThread"], b["newThread"]);
+        }
+        assert_eq!(v["lines"], plain["lines"]);
     }
 
     #[test]
