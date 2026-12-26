@@ -50,6 +50,9 @@ const fakeController = (agents: AgentView[], listFails = false) => {
     )),
     agentMemory: vi.fn(async (): Promise<{ slug: string; value: string; updatedAt: string }[]> => []),
     updateAgent: vi.fn(async (_id: string, _patch: Partial<AgentConfig>) => agents[0]!),
+    // 상태를 읽는 길이 없는 서버 — 이 파일은 접속과 마지막 활동만으로 그리는 쪽을 잰다.
+    listAgentStates: vi.fn(async () => { throw Object.assign(new Error('not found'), { status: 404 }); }),
+    getAgentActivity: vi.fn(async () => { throw Object.assign(new Error('not found'), { status: 404 }); }),
   };
   setController(c as unknown as Controller);
   return c;
@@ -94,7 +97,7 @@ describe('마지막 활동 표시 (#176)', () => {
     fireEvent.click(await screen.findByTestId(`agent-card-${idle.handle}`));
     const idlePresence = await screen.findByTestId(`agent-presence-${idle.id}`);
     expect(idlePresence.dataset.online).toBe('true');
-    expect(idlePresence.textContent).toContain('부를 수 있음');
+    await waitFor(() => expect(idlePresence.textContent).toContain('부를 수 있음'));
     expect(screen.getByTestId(`agent-last-turn-${idle.id}`).textContent).toBe('마지막 활동: 2시간 전');
 
     // 붙어 있는데 오래 쉰 것 / 방금까지 일했는데 지금 없는 것 — 한 필드로 뭉갠 화면은
@@ -118,7 +121,7 @@ describe('마지막 활동 표시 (#176)', () => {
 
     expect((await screen.findByTestId(`agent-last-turn-${fresh.id}`)).textContent).toBe('활동 없음');
     // 온라인 표시는 그대로 살아 있다 — 활동 기록이 없는 것이 러너가 없다는 뜻은 아니다.
-    expect(screen.getByTestId(`agent-presence-${fresh.id}`).textContent).toContain('부를 수 있음');
+    await waitFor(() => expect(screen.getByTestId(`agent-presence-${fresh.id}`).textContent).toContain('부를 수 있음'));
     // harkroom 는 러너 프로세스를 보지 못하므로 이 문구들은 화면이 알 수 없는 것을 단정하는 말이다.
     for (const forbidden of ['죽었', '멈췄', '멈춤', '중단됨', '응답 없음']) {
       expect(document.body.textContent).not.toContain(forbidden);

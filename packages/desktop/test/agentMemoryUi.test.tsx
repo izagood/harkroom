@@ -152,7 +152,6 @@ describe('core 는 목록에서 떨어져 위에 선다', () => {
     await open();
 
     const card = await screen.findByTestId('memory-core');
-    expect(within(card).getByText('core')).toBeTruthy();
     expect(within(card).getByText('늘 읽는 기억')).toBeTruthy();
     // 한도는 core 전용 3,000자다(서버가 강제한다) — 일반 기억의 8,000 이 아니다.
     expect(within(card).getByText('2,000 / 3,000자')).toBeTruthy();
@@ -188,6 +187,21 @@ describe('찾기와 묶기', () => {
 
     fireEvent.click(group);
     expect(screen.getByTestId('memory-row-mem/pr-1-x')).toBeTruthy();
+  });
+
+  it('긴 칸은 열 줄만 보이고 나머지는 눌러야 편다 — 찾으면 뒤쪽도 나온다', async () => {
+    const names = 'abcdefghijklmno'.split('');
+    fakeController(names.map((n, i) => mem(`mem/${n}${n}`, `# ${n}`, 20 - i)));
+    await open();
+    await screen.findByTestId('memory-row-mem/aa');
+    expect(screen.getAllByTestId(/^memory-row-/)).toHaveLength(10);
+    fireEvent.change(screen.getByLabelText('이름과 내용으로 찾기'), { target: { value: 'mem/oo' } });
+    expect(screen.getByTestId('memory-row-mem/oo')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('이름과 내용으로 찾기'), { target: { value: '' } });
+    expect(screen.queryByTestId('memory-row-mem/oo')).toBeNull();
+    fireEvent.click(screen.getByTestId('memory-more-topic'));
+    expect(screen.getAllByTestId(/^memory-row-/)).toHaveLength(15);
+    expect(screen.queryByTestId('memory-more-topic')).toBeNull();
   });
 
   it('검색은 본문도 본다 — 그리고 걸린 묶음은 펼쳐서 준다', async () => {

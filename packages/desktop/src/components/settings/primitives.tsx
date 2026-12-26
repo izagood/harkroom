@@ -479,8 +479,8 @@ export function Segmented({ value, onChange, options, label, wrap = false }: {
             type="button"
             role="radio"
             aria-checked={on}
-            className={`${wrap ? 'flex-auto whitespace-nowrap' : 'flex-1'} rounded-row px-3 py-1.5 text-body font-medium ${
-              on ? 'bg-accent text-fg-on-strong' : 'text-fg-muted hover:bg-surface-hover'
+            className={`${wrap ? 'flex-auto whitespace-nowrap' : 'flex-1'} rounded-row border px-3 py-1.5 text-body font-medium ${
+              on ? 'border-state-active bg-state-active-surface text-fg' : 'border-transparent text-fg-muted hover:bg-surface-hover'
             }`}
             onClick={() => onChange(o.value)}
           >

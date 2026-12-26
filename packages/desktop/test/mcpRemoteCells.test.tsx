@@ -238,6 +238,8 @@ describe('에이전트 절 — 원격 배정은 그 호스트 박동으로', () 
     expect(missing.textContent).toContain('dev-vm-01');
     expect(missing.className).toContain('text-danger');
     expect(screen.queryByTestId('agent-mcp-unknown-github')).toBeNull();
+    // 괜찮은 줄도 비워 두지 않는다.
+    expect(screen.getByTestId('agent-mcp-row-github').textContent).toMatch(/✓ 준비됨|꺼짐/);
     // n4: 빨간 글 옆 링크는 강조색이 아니다.
     const linkBtn = screen.getByTestId('agent-mcp-link-jira');
     expect(linkBtn.className).toContain('text-fg-muted');

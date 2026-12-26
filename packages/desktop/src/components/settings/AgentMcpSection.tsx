@@ -216,8 +216,21 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     <button type="button" className={LINK} data-testid={testid} onClick={() => goIntegrations(name)}>{label}</button>
   );
 
-  /** 줄 끝에 붙는 상태 — 손이 필요할 때만. 정상은 `null`. */
+  /** 줄 끝의 상태. 손이 필요 없어도 적는다 — 비워 두면 괜찮은 것과 모르는 것이 같아 보인다. */
   const status = (row: McpServerRow, on: boolean) => {
+    const problem = trouble(row, on);
+    if (problem) return problem;
+    if (!on) return <span className="text-fg-subtle" data-testid={`agent-mcp-off-${row.name}`}>{t('agents.mcp.stateOff')}</span>;
+    if (where.kind === 'here' && !definedHere(row.name)) {
+      return <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${row.name}`}>{t('agents.mcp.stateUnknown')}</span>;
+    }
+    // 기기를 고르기 전에는 어디에서 볼지 정해지지 않았다 — 아래 안내가 그것을 말한다.
+    if (where.kind === 'none') return null;
+    return <span className="text-success" data-testid={`agent-mcp-ready-${row.name}`}>{t('agents.mcp.stateReady')}</span>;
+  };
+
+  /** 손이 필요하거나 모르는 것. 없으면 `null`. */
+  const trouble = (row: McpServerRow, on: boolean) => {
     if (where.kind === 'here') {
       const here = definedHere(row.name);
       if (here === false) {

@@ -85,6 +85,28 @@ export function fallbackState(
   return online ? view('ready') : view('offline', 'device_offline');
 }
 
+/**
+ * 서버의 답이 없을 때 보일 상태. null 이면 아직 묻는 중이라 말할 것이 없다.
+ *
+ * 접속만으로는 「부를 수 있음」을, 사용 중지만으로는 「쉬는 중」을 확정하지 못한다(도는 일이 남았을 수 있다). 전에 본 상태가
+ * 있으면 그것을 두고, 없으면 묻는 동안은 비우고 못 읽었으면 「확인 안 됨」이다. 상태를 읽는 길이 없는 옛 서버만 짐작한다.
+ */
+export function assumedState(
+  agent: Parameters<typeof fallbackState>[0],
+  online: boolean | null,
+  { last, asking, routeMissing }: { last: AgentStateView | undefined; asking: boolean; routeMissing: boolean },
+): AgentStateView | null {
+  const guess = fallbackState(agent, online);
+  if (routeMissing) return guess;
+  const unsure = guess.state === 'ready' || (guess.state === 'resting' && guess.reason === 'disabled');
+  if (online === null) return unsure ? { ...guess, state: 'unknown', reason: 'disconnected' } : guess;
+  // 그 사이 다시 일하게 했으면 전에 본 「쉬는 중」은 틀린 말이다.
+  const stale = last?.state === 'resting' && !agent.disabled && !agent.stopRequestedAt;
+  if (last && !stale) return last;
+  if (!unsure) return guess;
+  return asking ? null : { ...guess, state: 'unknown', reason: null };
+}
+
 /** 사용 중지가 하던 일을 기다리지 않고 멈추기 시작한 서버 릴리스(#3274). */
 export const DISABLE_STOPS_SINCE = '0.5.600';
 
