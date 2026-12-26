@@ -581,3 +581,48 @@ async fn two_people_hold_the_same_rule() {
     assert!(e.owners().await.is_empty());
     assert_eq!(e.rules(&ta).await, no);
 }
+
+/// 기다리는 요청은 같은 사람의 것만 같은 요청이다 — 다른 사람의 카드를 가리키지 않는다.
+#[tokio::test]
+async fn pending_request_is_split_by_principal() {
+    use harkroom_server::core::mcp::permission_request::PENDING_SQL;
+    let Some(e) = env().await else { return };
+    let thread = one(&e.pool, "select gen_random_uuid()::text", &[]).await;
+    let mut made = Vec::new();
+    for who in [e.bob.as_str(), ""] {
+        let cause = e.turn(who).await;
+        let req = one(
+            &e.pool,
+            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at) \
+             values ($1::uuid, 'tool', $2, 'r', $3::uuid, $4::uuid, now() + interval '1 hour') returning id::text",
+            &[&e.agent, RULE, &e.ch, &thread],
+        )
+        .await;
+        exec(
+            &e.pool,
+            grant_key::STAMP_REQUEST_SQL,
+            &[&req, &e.agent, &cause, &e.op],
+        )
+        .await
+        .unwrap();
+        made.push(req);
+    }
+    let split = grant_key::pending_of_principal(PENDING_SQL, 7);
+    let find = async |who: Option<&str>| -> Option<String> {
+        sqlx::query_as::<_, (String, Option<String>)>(sqlx::AssertSqlSafe(split.clone()))
+            .bind(&e.agent)
+            .bind("tool")
+            .bind(RULE)
+            .bind(&thread)
+            .bind(&e.ch)
+            .bind("2000-01-01T00:00:00Z")
+            .bind(who)
+            .fetch_optional(&e.pool)
+            .await
+            .unwrap()
+            .map(|r| r.0)
+    };
+    assert_eq!(find(Some(&e.bob)).await.as_ref(), Some(&made[0]));
+    assert_eq!(find(Some(&e.alice)).await, None);
+    assert_eq!(find(None).await.as_ref(), Some(&made[1]));
+}

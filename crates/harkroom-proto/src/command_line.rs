@@ -16,6 +16,9 @@
 //! | 첫 낱말과 무관하게 뒤에 `gh … merge`·`gh … api` 꼴이 든 줄 | 1회·이번 턴까지만 |
 //! | 7일 목록에 없는 git 하위 명령, 다른 프로그램을 지정하는 git 옵션 | 1회·이번 턴까지만 |
 //! | `gh api` 쓰기(래퍼로만인 것은 빼고) | 1회·이번 턴까지만 |
+//! | 다른 저장소를 가리키는 git 옵션(`-C`·`--git-dir`·`--work-tree`)이 든 줄 | 1회·이번 턴까지만 |
+//! | 7일 목록에 없는 gh·kubectl·helm·docker 하위 명령, `--` 뒤로 인자를 넘기는 gh | 1회·이번 턴까지만 |
+//! | 7일 목록에도 「읽기만」 목록에도 없는 프로그램 | 1회·이번 턴까지만 |
 //! | 하위 명령 자리를 확정하지 못한 `git`·`gh` | 1회·이번 턴까지만 |
 //!
 //! 하나라도 어긋나면 거절이 아니라 지금처럼 검문이나 카드로 간다. 목록을 넓히는 변경은 보안
@@ -23,8 +26,9 @@
 
 use crate::readonly_command::{Os, is_readonly, jq_filter_ok, words};
 use crate::tool_rules::{
-    GH_READ_ACTIONS, INTERPRETER_VERSIONED, INTERPRETERS, check_gh, git_global_opt_known,
-    git_subcommand_at, runs_arbitrary, subcommand_of,
+    GH_READ_ACTIONS, HELM_FORBIDDEN_FLAGS, HELM_SUBCOMMANDS, INTERPRETER_VERSIONED, INTERPRETERS,
+    KUBECTL_SUBCOMMANDS, check_gh, git_global_opt_known, git_subcommand_at, runs_arbitrary,
+    subcommand_of,
 };
 
 /// 한 줄에 둘 수 있는 가장 긴 승인.
@@ -264,48 +268,86 @@ const SEVEN_DAY_PROGRAMS: &[(&str, &[&str])] = &[
     ("mvn", &[]),
 ];
 
-/// 파일의 코드를 실행하지만 7일을 두지 않는 프로그램. 다른 명령을 감싸는 프로그램은
-/// `tool_rules` 의 목록을 같이 쓰고(아래 `wraps`), `runs_arbitrary` 가 고르는 것도 여기에 더해진다.
-/// 이름 끝의 판 번호(`pip3.12`)는 떼고도 맞춰 본다.
-const ONCE_PROGRAMS: &[&str] = &[
-    "npm",
-    "pnpm",
-    "yarn",
-    "cargo",
-    "go",
-    "pip",
-    "uv",
-    "pipx",
-    "brew",
-    ".",
-    "source",
-    "gmake",
-    "task",
-    "rake",
-    "bundle",
-    "poetry",
-    "pipenv",
-    "pdm",
-    "hatch",
-    "tox",
-    "nox",
-    "pytest",
-    "tsx",
-    "ts-node",
-    "gradlew",
-    "mvnw",
-    "corepack",
-    "pypy",
-    "dotnet",
-    "swift",
-    "sbt",
-    "ant",
-    "mawk",
-    "nawk",
-    "nix",
-    "mise",
-    "conda",
-    "hyperfine",
+/// 하위 명령 없이 이름만으로 7일을 둘 수 있는 프로그램 — 받은 인자를 실행하지 않는 파일 다루기뿐이다.
+/// 여기에도 아래 하위 명령 목록에도 없는 프로그램은 「읽기만」 목록에 드는 줄일 때만 7일이다.
+const PLAIN_SEVEN_DAY_PROGRAMS: &[&str] = &["mkdir", "touch", "cp", "mv", "rm"];
+
+/// 7일을 둘 수 있는 docker 하위 명령. 여기 없는 이름은 플러그인이거나 파일에 적힌 일을 실행한다.
+const DOCKER_SEVEN_DAY_SUBS: &[&str] = &[
+    "ps", "images", "inspect", "logs", "stats", "top", "port", "version", "info", "events",
+    "history", "diff", "pull", "push", "tag", "start", "stop", "restart", "kill", "rm", "rmi",
+    "exec", "cp", "network", "volume",
+];
+
+/// 7일을 둘 수 있는 gh 의 (묶음, 동작). 별칭은 두 낱말로도 만들 수 있어 동작까지 본다. `gh api` 는 따로 가른다.
+const GH_SEVEN_DAY_SUBS: &[(&str, &[&str])] = &[
+    (
+        "pr",
+        &[
+            "checkout",
+            "checks",
+            "close",
+            "comment",
+            "create",
+            "diff",
+            "edit",
+            "list",
+            "lock",
+            "ready",
+            "reopen",
+            "review",
+            "status",
+            "unlock",
+            "update-branch",
+            "view",
+        ],
+    ),
+    (
+        "issue",
+        &[
+            "close", "comment", "create", "delete", "develop", "edit", "list", "lock", "pin",
+            "reopen", "status", "transfer", "unlock", "unpin", "view",
+        ],
+    ),
+    (
+        "run",
+        &[
+            "cancel", "delete", "download", "list", "rerun", "view", "watch",
+        ],
+    ),
+    (
+        "repo",
+        &[
+            "archive",
+            "clone",
+            "create",
+            "delete",
+            "edit",
+            "fork",
+            "list",
+            "rename",
+            "set-default",
+            "unarchive",
+            "view",
+        ],
+    ),
+    (
+        "release",
+        &[
+            "create",
+            "delete",
+            "delete-asset",
+            "download",
+            "edit",
+            "list",
+            "upload",
+            "view",
+        ],
+    ),
+    ("workflow", &["disable", "enable", "list", "run", "view"]),
+    ("label", &["clone", "create", "delete", "edit", "list"]),
+    ("search", &["code", "commits", "issues", "prs", "repos"]),
+    ("cache", &["delete", "list"]),
 ];
 
 /// 7일을 둘 수 있는 git 하위 명령. 여기 없는 이름(별칭일 수 있다)은 1회·이번 턴까지만이다.
@@ -401,6 +443,11 @@ fn git_subcommand(words: &[&str]) -> Option<usize> {
         .iter()
         .all(|w| !w.starts_with('-') || git_global_opt_known(w))
         .then_some(at)
+}
+
+/// 다른 저장소나 작업 폴더를 가리키는 git 옵션인가. 그 저장소의 설정을 따르므로 줄만 보고는 뜻을 정할 수 없다.
+fn points_elsewhere(w: &str) -> bool {
+    w == "-C" || w.starts_with("--git-dir") || w.starts_with("--work-tree")
 }
 
 /// 설정을 줄에서 바꾸는 git 옵션인가.
@@ -545,7 +592,7 @@ fn is_merge_or_push(argv: &[String]) -> bool {
         || (wraps(&base(first)) && (1..argv.len()).any(|i| direct_merge_or_push(&argv[i..])))
 }
 
-fn longest_for(argv: &[String]) -> Longest {
+fn longest_for(argv: &[String], readonly: bool) -> Longest {
     if is_merge_or_push(argv) {
         return Longest::WrapperOnly;
     }
@@ -575,7 +622,9 @@ fn longest_for(argv: &[String]) -> Longest {
             let Some(at) = git_subcommand(&words) else {
                 return Longest::OnceOrTurn;
             };
-            if rest.iter().any(|a| sets_git_config(a)) {
+            if rest.iter().any(|a| sets_git_config(a))
+                || words[1..at].iter().any(|a| points_elsewhere(a))
+            {
                 return Longest::OnceOrTurn;
             }
             if !GIT_SEVEN_DAY_SUBS.contains(&words[at])
@@ -586,7 +635,15 @@ fn longest_for(argv: &[String]) -> Longest {
             Some(words[at])
         }
         "gh" => {
-            if gh_subcommand(&words).0.is_none() || gh_api_writes(&words) {
+            let known = match gh_subcommand(&words) {
+                (Some("api"), _) => !gh_api_writes(&words),
+                (Some(group), Some(action)) => GH_SEVEN_DAY_SUBS
+                    .iter()
+                    .any(|(g, actions)| *g == group && actions.contains(&action)),
+                _ => false,
+            };
+            // `--` 뒤는 gh 가 아니라 다른 프로그램(git)의 인자다.
+            if !known || words.contains(&"--") {
                 return Longest::OnceOrTurn;
             }
             None
@@ -606,15 +663,27 @@ fn longest_for(argv: &[String]) -> Longest {
     {
         return Longest::SevenDaysExact;
     }
-    let unversioned = prog.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    if fetches
-        || ONCE_PROGRAMS.contains(&prog)
-        || ONCE_PROGRAMS.contains(&unversioned)
-        || runs_arbitrary(prog, run_sub, &words)
-    {
+    if fetches || runs_arbitrary(prog, run_sub, &words) {
         return Longest::OnceOrTurn;
     }
-    Longest::SevenDays
+    let known = match prog {
+        // 하위 명령은 위에서 목록으로 갈랐다.
+        "git" | "gh" => true,
+        "kubectl" => run_sub.is_some_and(|s| KUBECTL_SUBCOMMANDS.contains(&s)),
+        "helm" => {
+            run_sub.is_some_and(|s| HELM_SUBCOMMANDS.contains(&s))
+                && !rest
+                    .iter()
+                    .any(|a| HELM_FORBIDDEN_FLAGS.contains(&a.split('=').next().unwrap_or("")))
+        }
+        "docker" => run_sub.is_some_and(|s| DOCKER_SEVEN_DAY_SUBS.contains(&s)),
+        _ => PLAIN_SEVEN_DAY_PROGRAMS.contains(&prog),
+    };
+    if known || readonly {
+        Longest::SevenDays
+    } else {
+        Longest::OnceOrTurn
+    }
 }
 
 /// 줄 전체를 읽는다. 못 읽으면 `None` — 그 줄은 1회·이번 턴까지만이다.
@@ -623,7 +692,7 @@ pub fn read_line(line: &str, os: Os) -> Option<Line> {
     let first = &segments[0];
     let first_readonly = is_readonly(first, os);
     let (argv, _) = words(first)?;
-    let mut longest = longest_for(&argv);
+    let mut longest = longest_for(&argv, first_readonly);
     let mut tail_is_view = true;
     for seg in &segments[1..] {
         match view_segment(seg, os) {
@@ -872,7 +941,7 @@ mod tests {
     fn 머지와_push_는_하위_명령_자리로_가른다() {
         assert_longest(&[
             ("git stash push", Longest::SevenDays),
-            ("git -C /w stash push -m x", Longest::SevenDays),
+            ("git -C /w stash push -m x", Longest::OnceOrTurn),
             ("git --no-pager log --grep push", Longest::SevenDays),
             ("git log --grep push", Longest::SevenDays),
             ("git checkout push", Longest::SevenDays),
@@ -963,7 +1032,7 @@ mod tests {
             ("git --unknown status", Longest::OnceOrTurn),
             ("git", Longest::OnceOrTurn),
             ("git --no-pager config k v", Longest::OnceOrTurn),
-            ("git -C /w --no-pager status", Longest::SevenDays),
+            ("git -C /w --no-pager status", Longest::OnceOrTurn),
         ]);
     }
 
@@ -1060,6 +1129,68 @@ mod tests {
             ("git grep -n x", Longest::SevenDays),
             ("git diff --exit-code", Longest::SevenDays),
             ("git fetch origin", Longest::SevenDays),
+        ]);
+    }
+
+    #[test]
+    fn 다른_저장소를_가리키는_git_은_7일을_두지_않는다() {
+        assert_longest(&[
+            ("git -C /w status", Longest::OnceOrTurn),
+            ("git --git-dir=/w/.git status", Longest::OnceOrTurn),
+            ("git --git-dir /w/.git status", Longest::OnceOrTurn),
+            ("git --work-tree=/w status", Longest::OnceOrTurn),
+            ("git -C /w push", Longest::WrapperOnly),
+            ("git status", Longest::SevenDays),
+            // 하위 명령 뒤의 `-C` 는 다른 뜻이다.
+            ("git diff -C", Longest::SevenDays),
+        ]);
+    }
+
+    #[test]
+    fn 하위_명령이_목록_밖이면_7일을_두지_않는다() {
+        assert_longest(&[
+            ("gh m 1", Longest::OnceOrTurn),
+            ("gh pr mine", Longest::OnceOrTurn),
+            ("gh pr", Longest::OnceOrTurn),
+            ("gh auth token", Longest::OnceOrTurn),
+            ("gh codespace ssh", Longest::OnceOrTurn),
+            ("gh repo clone o/r", Longest::SevenDays),
+            ("gh repo clone o/r -- -u x", Longest::OnceOrTurn),
+            ("gh pr view 1", Longest::SevenDays),
+            ("gh -R o/r run list", Longest::SevenDays),
+            ("kubectl foo", Longest::OnceOrTurn),
+            ("kubectl edit deploy x", Longest::OnceOrTurn),
+            ("kubectl -n x delete pod y", Longest::SevenDays),
+            ("helm secrets view x", Longest::OnceOrTurn),
+            ("helm status x", Longest::SevenDays),
+            ("helm template x --post-renderer y", Longest::OnceOrTurn),
+            ("helm template x --post-renderer=y", Longest::OnceOrTurn),
+            ("docker build .", Longest::OnceOrTurn),
+            ("docker compose up", Longest::OnceOrTurn),
+            ("docker ps", Longest::SevenDays),
+        ]);
+    }
+
+    #[test]
+    fn 목록에_든_프로그램에만_7일을_둔다() {
+        assert_longest(&[
+            ("nix-shell -p x", Longest::OnceOrTurn),
+            ("mamba run x", Longest::OnceOrTurn),
+            ("direnv exec . x", Longest::OnceOrTurn),
+            ("entr x", Longest::OnceOrTurn),
+            ("cmake --build .", Longest::OnceOrTurn),
+            ("ninja", Longest::OnceOrTurn),
+            ("pre-commit run", Longest::OnceOrTurn),
+            ("vitest", Longest::OnceOrTurn),
+            ("hub merge x", Longest::OnceOrTurn),
+            ("unknown-tool x", Longest::OnceOrTurn),
+            ("rg --pre x y", Longest::OnceOrTurn),
+            ("sort --compress-program=x a.txt", Longest::OnceOrTurn),
+            // 「읽기만」 목록에 드는 줄과 파일 다루기는 7일을 둔다.
+            ("rg foo src", Longest::SevenDays),
+            ("ls -la", Longest::SevenDays),
+            ("mkdir -p a/b", Longest::SevenDays),
+            ("rm a.txt", Longest::SevenDays),
         ]);
     }
 

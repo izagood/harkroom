@@ -443,10 +443,16 @@ fn live_grant_of_principal_sql() -> &'static str {
 }
 
 /// TS `openPermissionRequest` 의 「이미 기다리는 요청」(거절에서 오지 않은 요청 — `denial` 이 null).
-pub(crate) const PENDING_SQL: &str = "select id::text, card_message_id::text from permission_request \
+pub const PENDING_SQL: &str = "select id::text, card_message_id::text from permission_request \
      where agent_id = $1::uuid and kind = $2 and target = $3 and thread_root_id = $4::uuid and channel_id = $5::uuid \
        and status = 'pending' and expires_at > $6::timestamptz \
      order by created_at desc limit 1";
+
+/// [`PENDING_SQL`] 의 시킨 사람 판($7).
+fn pending_of_principal_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| crate::core::grant_key::pending_of_principal(PENDING_SQL, 7))
+}
 
 /// TS `closeSupersededCards` 의 옛 요청 읽기.
 pub(crate) const SUPERSEDED_OLD_SQL: &str = "select id::text, status, card_message_id::text from permission_request \
@@ -956,8 +962,10 @@ pub async fn accept(
         None => None,
     };
     let thread = args.get("threadRootId")?.as_str()?;
-    // 도구 허가를 시킨 사람별로 가르는가 — 켜져 있으면 그 사람의 줄만 「이미 허가됨」이고, 새 요청에 그 사람을 적는다.
-    let by_principal = a.kind == Kind::Tool && crate::core::grant_key::on(&me.id);
+    // 허가를 시킨 사람별로 가르는가 — 켜져 있으면 그 사람의 줄만 「이미 허가됨」이고(7일 도구 허가), 기다리는 요청도 그 사람의 것만
+    // 보며, 새 요청과 카드에 그 사람을 적는다.
+    let by_principal =
+        matches!(a.kind, Kind::Tool | Kind::Command) && crate::core::grant_key::on(&me.id);
     let principal: Option<String> = if by_principal {
         crate::core::grant_key::turn_principal(
             read,
@@ -1038,16 +1046,21 @@ pub async fn accept(
         Kind::Command => "command",
         Kind::Scope => "scope",
     };
-    let pending: Option<(String, Option<String>)> = sqlx::query_as(PENDING_SQL)
-        .bind(&me.id)
-        .bind(kind)
-        .bind(&target)
-        .bind(thread)
-        .bind(a.channel_id)
-        .bind(&now_iso)
-        .fetch_optional(read)
-        .await
-        .ok()?;
+    let mut q = sqlx::query_as(if by_principal {
+        pending_of_principal_sql()
+    } else {
+        PENDING_SQL
+    })
+    .bind(&me.id)
+    .bind(kind)
+    .bind(&target)
+    .bind(thread)
+    .bind(a.channel_id)
+    .bind(&now_iso);
+    if by_principal {
+        q = q.bind(principal.as_deref());
+    }
+    let pending: Option<(String, Option<String>)> = q.fetch_optional(read).await.ok()?;
     if let Some((id, card)) = pending {
         // 앞 기기가 세운 카드면 이 턴으로 옮겨 묶는다. 그 사이 승인됐으면 옮겨지지 않으니 승인을 한 번 더 본다.
         if let Some((h, d)) = handed
@@ -1084,7 +1097,7 @@ pub async fn accept(
             (body, ps::card_meta(pr_meta))
         }
         (None, Some(f)) => {
-            let pr_meta = command_request_meta(
+            let mut pr_meta = command_request_meta(
                 &me.id,
                 owner.as_deref(),
                 &target,
@@ -1097,6 +1110,9 @@ pub async fn accept(
                 &expires_iso,
                 chip,
             );
+            if by_principal {
+                pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
+            }
             let body = pcmd::card_body(
                 &format!("@{}", me.handle),
                 &target,
@@ -1111,7 +1127,7 @@ pub async fn accept(
             (body, m)
         }
         (None, None) => {
-            let pr_meta = pc::plain_request_meta(
+            let mut pr_meta = pc::plain_request_meta(
                 kind,
                 &me.id,
                 owner.as_deref(),
@@ -1123,6 +1139,9 @@ pub async fn accept(
                 &expires_iso,
                 chip,
             );
+            if by_principal {
+                pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
+            }
             let shown = pr_meta["target"].as_str()?.to_owned();
             let body = pc::plain_card_body(
                 kind,
