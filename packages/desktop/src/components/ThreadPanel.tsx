@@ -51,7 +51,7 @@ import { RequestedTurns } from './RequestedTurns';
 import { TypingLine } from './TypingLine';
 import { JumpToLatestPill } from './JumpToLatestPill';
 import { distanceFromBottom, isNearBottom } from '../lib/stickyBottom';
-import { noteScrollWrite } from '../lib/scrollResync';
+import { isResyncing, noteScrollWrite, watchScrollResync } from '../lib/scrollResync';
 import { appendedFromHere } from '../lib/ownSends';
 import type { SectionId } from './settings/sections';
 import { isPermissionCardMeta, messagePermalink, type AgentWakeView, type MessageRow } from '@harkroom/shared';
@@ -537,6 +537,12 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     return () => ro.disconnect();
     }, [threadRootId]);
 
+  /** 굴리는 중 새 답글을 따라 내려가면 채널과 똑같이 어긋난다(시험용 WKWebView 실측 31/32, `lib/scrollResync.ts`). */
+  useEffect(() => {
+    const el = listRef.current;
+    return el ? watchScrollResync(el, 'thread') : undefined;
+  }, [threadRootId]);
+
   /**
    * 바닥 여부를 ref 에 담는 이유도 채널과 같다: 이 값은 그리는 데 쓰이지 않으므로 상태로
    * 두면 스크롤 한 번에 패널이 프레임마다 다시 그려진다.
@@ -544,6 +550,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const onListScroll = () => {
     const el = listRef.current;
     if (!el) return;
+    // 맞추기가 민 1px 은 사람의 스크롤이 아니다 — 읽으면 바닥 추종이 꺼진다.
+    if (isResyncing(el)) return;
     const prevTop = lastScrollTopRef.current;
     lastScrollTopRef.current = el.scrollTop;
     const near = isNearBottom(el);

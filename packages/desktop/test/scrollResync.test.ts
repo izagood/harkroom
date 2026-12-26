@@ -100,6 +100,31 @@ describe('멈춘 뒤 다시 맞추기', () => {
     expect(isResyncing(el)).toBe(false);
   });
 
+  it('바닥을 따라가던 중이면 웹 쪽 값이 아니라 바닥에 맞추고, 그 이벤트는 가리지 않는다', async () => {
+    stop = watchScrollResync(el, 'thread', null);
+    const seen: boolean[] = [];
+    wheelTo(1300);
+    el.scrollTop = 1500; noteScrollWrite(el, 'scrollToBottom');
+    wheelTo(1360);
+    await vi.advanceTimersByTimeAsync(SCROLL_IDLE_MS - 1);
+    el.addEventListener('scroll', () => seen.push(isResyncing(el)));
+    writes = [];
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(writes).toEqual([1500]);
+    expect(seen).toEqual([false]);
+  });
+
+  it('따라간 뒤 사람이 위로 굴렸으면 바닥으로 끌어내리지 않는다', async () => {
+    stop = watchScrollResync(el, 'thread', null);
+    wheelTo(1300);
+    el.scrollTop = 1500; noteScrollWrite(el, 'scrollToBottom');
+    top = 1360;
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -20 }));
+    writes = [];
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(writes).toEqual([1359]);
+  });
+
   it('바닥으로 되돌리기 전에 사람이 올렸으면 되돌리지 않는다', async () => {
     stop = watchScrollResync(el, 'channel', null);
     wheelTo(1400);

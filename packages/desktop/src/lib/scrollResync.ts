@@ -53,6 +53,11 @@ export function watchScrollResync(el: HTMLElement, pane: ScrollPane, probe: Scro
   let lastWriter: ScrollWriter | null = null;
   let dirty = false;
   let scrolled = false;
+  /**
+   * 마지막 쓰기가 바닥 따라가기였고 그 뒤로 사람이 위로 굴리지 않았는가. 그러면 맞출 자리는 바닥이다 — 엇갈린
+   * 웹 쪽 값은 새 글만큼 위라, 거기에 맞추면 바닥을 보던 화면이 위로 튄다.
+   */
+  let followEnd = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
   /** 손짓·쓰기마다 오른다. 기다리는 동안 바뀌었으면 그 결과는 낡은 것이다. */
@@ -63,7 +68,8 @@ export function watchScrollResync(el: HTMLElement, pane: ScrollPane, probe: Scro
     timer = setTimeout(() => { timer = null; void settle(); }, SCROLL_IDLE_MS);
   };
 
-  const onUser = () => {
+  const onUser = (e?: Event) => {
+    if (e && (e as WheelEvent).deltaY < 0) followEnd = false;
     const now = performance.now();
     userAt = now;
     epoch += 1;
@@ -86,6 +92,7 @@ export function watchScrollResync(el: HTMLElement, pane: ScrollPane, probe: Scro
       epoch += 1;
       ownTop = el.scrollTop;
       lastWriter = writer;
+      followEnd = writer === 'scrollToBottom';
       if (now - userAt < SCROLL_IDLE_MS) dirty = true;
       if (dirty) arm();
     },
@@ -116,14 +123,16 @@ export function watchScrollResync(el: HTMLElement, pane: ScrollPane, probe: Scro
     if (closed || epoch !== at) return;
     const wrote = dirty;
     const writer = lastWriter;
+    const toEnd = followEnd;
     dirty = false;
     scrolled = false;
     lastWriter = null;
+    followEnd = false;
     if (!wrote) {
       if (ui !== null) probe?.log({ pane, writer, resynced: false, webBefore: web, uiBefore: ui, webAfter: null, uiAfter: null });
       return;
     }
-    await nudge(web, at);
+    await nudge(web, at, toEnd);
     if (!probe || ui === null) return;
     await new Promise((r) => setTimeout(r, AFTER_MS));
     const still = !closed && epoch === at;
@@ -142,8 +151,15 @@ export function watchScrollResync(el: HTMLElement, pane: ScrollPane, probe: Scro
     view.requestAnimationFrame(() => view.requestAnimationFrame(() => { watch.nudging = false; done(); }));
   });
 
-  const nudge = async (web: number, at: number) => {
+  const nudge = async (web: number, at: number, toEnd: boolean) => {
     const atEnd = web >= el.scrollHeight - el.clientHeight - 1;
+    if (toEnd && !atEnd) {
+      // 이 이벤트는 가리지 않는다 — 화면이 「바닥에 있다」를 다시 읽어 바닥 추종을 이어 가야 한다.
+      el.scrollTop = el.scrollHeight;
+      ownTop = el.scrollTop;
+      writeAt = performance.now();
+      return;
+    }
     // **위로** 옮긴다. `scrollTop` 은 소수점을 버린 값이라, 배율이 100% 아래면 +1 이 원래 자리와 같은 점으로
     // 잘려 쓰지 않은 것이 된다(배율 90% 실측: +1 은 34/45 남음, −1 은 0/22). 맨 위에서만 아래로 간다.
     await writeOwn(web > 0 ? web - 1 : 2);
