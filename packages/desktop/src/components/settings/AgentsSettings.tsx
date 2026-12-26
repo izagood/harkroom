@@ -51,7 +51,7 @@ import { kindLabel, MemoryDetail } from './MemoryDetail';
 import { MemoryBody } from './MemoryBody';
 import { AgentMemoryCleanup } from './AgentMemoryCleanup';
 import { openWindow } from '../../lib/windowActions';
-import { fallbackState, type AgentFix, type AgentStateView, type AgentThreadRef } from '../../lib/agentStates';
+import { fallbackState, lastActivityAt, withDisabled, type AgentFix, type AgentStateView, type AgentThreadRef } from '../../lib/agentStates';
 import { AgentMoreActions } from './AgentMoreActions';
 import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, useDisableStopsWork, usePolled, useAgentStates } from './AgentStateView';
 import { canSeeAgentConfig } from '../../lib/agentConfigGate';
@@ -622,19 +622,27 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const activity = usePolled(askActivity);
   const listing = view === 'grid' && group === 'agents' && connected;
   const polledStates = useAgentStates(listing);
+  /** 마지막으로 받은 상태. 목록과 상세를 오가면 새 답이 올 때까지 이것을 보인다 — 접속만 보고 「부를 수 있음」이라고 짐작하지 않는다. */
+  const lastStates = useRef(new Map<string, AgentStateView>());
+  useEffect(() => { polledStates.value?.forEach((s, id) => lastStates.current.set(id, s)); }, [polledStates.value]);
+  useEffect(() => { if (activity.value) lastStates.current.set(activity.value.agentId, activity.value); }, [activity.value]);
   const oldVersion = useMemo(() => new Set(staleRunners({
     agents, live: new Set(online), operators: operatorVersions,
   }).stale), [agents, online, operatorVersions]);
   /** 서버가 준 상태(없으면 이미 있던 값으로 만든 것)에, 이 앱이 아는 「옛 버전」을 더한다. */
   const stateOf = (a: AgentView, served: AgentStateView | undefined): AgentStateView => {
-    const base = served ?? fallbackState(a, connected ? online.includes(a.id) : null);
+    const base = withDisabled(served ?? fallbackState(a, connected ? online.includes(a.id) : null), a.disabled, disableStops);
     const running = base.state === 'ready' || base.state === 'working';
     return running && oldVersion.has(a.id) ? { ...base, attention: [...base.attention, { code: 'old_version' }] } : base;
   };
-  const states = new Map(agents.map((a) => [a.id, stateOf(a, polledStates.value?.get(a.id))] as const));
-  const agentState = selected
-    ? stateOf(selected, activity.value?.agentId === selected.id ? activity.value : undefined)
-    : null;
+  const listPending = listing && !polledStates.value && !polledStates.failed;
+  const states = new Map(agents.map((a) => [a.id, stateOf(a, polledStates.value?.get(a.id) ?? (listPending ? lastStates.current.get(a.id) : undefined))] as const));
+  const ownActivity = selected && activity.value?.agentId === selected.id ? activity.value : null;
+  const statePending = askActivity !== null && !ownActivity && !activity.failed;
+  const shownState = selected ? stateOf(selected, ownActivity ?? (statePending ? lastStates.current.get(selected.id) : undefined)) : null;
+  // 받은 적이 없고 아직 묻는 중이면 「부를 수 있음」은 짐작이다 — 답이 올 때까지 적지 않는다.
+  const agentState = selected && statePending && !lastStates.current.has(selected.id) && shownState?.state === 'ready' ? null : shownState;
+  const lastActive = selected ? lastActivityAt(selected.lastTurnAt, ownActivity) : null;
   const openThreadRef = (th: AgentThreadRef) => openWindow(th.rootId
     ? { kind: 'thread', channelId: th.channelId, rootId: th.rootId }
     : { kind: 'channel', channelId: th.channelId });
@@ -1847,7 +1855,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    * 모양은 목업의 밑줄 탭이다. 고른 칸을 **밑줄과 글자 무게**로 말한다 — 색을 안 쓰므로
    * 예산에 들지 않고, 이 저장소가 이미 쓰는 어휘다.
    */
-  const tab = (id: 'agents' | 'teams', text: string) => (
+  const tab = (id: 'agents' | 'teams', text: string, count: number | null) => (
     <button
       key={id}
       data-testid={`agent-group-${id}`}
@@ -1871,14 +1879,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
       }}
     >
       {text}
+      {count !== null && <span className="ml-1.5 font-normal text-fg-muted">{count}</span>}
     </button>
   );
 
   /** 두 격자가 공유하는 머리 — 제목 · 탭. 묶음을 옮겨도 이 자리가 안 흔들린다. */
   const groupTabs = (
     <div role="tablist" aria-label={t('agents.grid.tablist')} className="mb-4 flex border-b border-border">
-      {tab('agents', t('agents.grid.tabAgents'))}
-      {tab('teams', t('agents.grid.tabTeams'))}
+      {tab('agents', t('agents.grid.tabAgents'), agentsLoad === 'ok' || agents.length > 0 ? agents.length : null)}
+      {tab('teams', t('agents.grid.tabTeams'), teams?.length ?? null)}
     </div>
   );
 
@@ -1946,7 +1955,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               onChange={(e) => { setNewTeamName(e.target.value); setError(null); }}
             />
             <Button
-              variant="primary"
+              variant="solid"
               disabled={busy || !newTeamName.trim()}
               onClick={() => void submitCreateTeam()}
             >
@@ -2095,6 +2104,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
             >
               {t('agents.detail.back')}
             </button>
+            {selected && <Identity account={selected} className="h-9 w-9 shrink-0" variant="avatar" />}
             <div className="min-w-0">
               <h2 className="truncate text-name font-semibold">
                 {selected ? (selected.displayName || selected.handle) : t('agents.detail.titleNew')}
@@ -2111,10 +2121,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   </span>
                   <span
                     data-testid={`agent-last-turn-${selected.id}`}
-                    title={selected.lastTurnAt ? dateTimeText(selected.lastTurnAt, locale) : undefined}
+                    title={lastActive ? dateTimeText(lastActive, locale) : undefined}
                     className="text-fg-subtle"
                   >
-                    {lastTurnLabel(selected.lastTurnAt, Date.now(), locale, t)}
+                    {lastTurnLabel(lastActive, Date.now(), locale, t)}
                   </span>
                   {runnerStates[selected.id]?.status === 'failed' && (
                     <span data-testid={`agent-runner-failed-${selected.id}`} className="whitespace-normal text-danger">
@@ -2258,9 +2268,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
 
             {selected && toolAllowBandFor === selected.id && selected.ownerAccountId === myId && (
               <div role="status" data-testid="agent-tool-allow-band"
-                className="mb-3 flex flex-wrap items-center gap-2 rounded-row border border-accent bg-accent-surface px-3 py-2 text-body text-fg">
+                className="mb-3 flex flex-wrap items-center gap-2 rounded-row border border-state-active bg-state-active-surface px-3 py-2 text-body text-fg">
                 <span className="min-w-0 flex-1">{t('toolAllow.band')}</span>
-                <button className="rounded-row border border-border bg-accent px-2 py-1 text-meta font-medium text-accent-fg"
+                <button className="rounded-row border border-border bg-fg px-2 py-1 text-meta font-medium text-surface"
                   onClick={() => { setToolAllowBandFor(null); setOpenToolAllowFor(selected.id); setDetailTab('permissions'); }}>
                   {t('toolAllow.bandOpen')}
                 </button>
@@ -2728,7 +2738,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   두는 이유: 그 절의 '실행'이 실제로 무엇을 켜는지가 이 배정으로 정해진다. */}
               {selected && (isAdmin || isOwner) && (
                 <div data-testid="agent-assignment-section" data-flash={assignmentFlash || undefined}
-                  className={`rounded-row border p-3 transition-shadow ${assignmentFlash ? 'border-accent ring-2 ring-accent' : 'border-border'}`}>
+                  className={`rounded-row border p-3 transition-shadow ${assignmentFlash ? 'border-state-active ring-2 ring-state-active' : 'border-border'}`}>
                   <div className="text-meta font-medium text-fg-muted">{t('agents.assignment.heading')}</div>
                   <p className="mt-1 max-w-[68ch] text-meta text-fg-subtle" data-testid="agent-assignment-current">
                     {(() => {
@@ -3494,7 +3504,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 </Button>
               )}
               <Button
-                variant="primary"
+                variant="solid"
                 disabled={busy || draft === null || (selected !== null && (countingGrants || unseenShared))}
                 ariaBusy={selected !== null && countingGrants}
                 onClick={() => void (selected ? saveAll() : submit())}

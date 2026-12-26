@@ -93,6 +93,24 @@ export function disableStopsWork(version: string | null | undefined): boolean {
   return !!version && (compareRelease(version, DISABLE_STOPS_SINCE) ?? -1) >= 0;
 }
 
+/**
+ * 쉬게 한 뒤 사용 중지하면 서버는 쉬게 하기의 까닭으로 답한다. 사용 중지가 일을 멈추는 서버에서는 마치기를
+ * 기다리지 않으므로, 멈추는 중이면 사용 중지로 읽는다.
+ */
+export function withDisabled(s: AgentStateView, disabled: boolean, disableStops: boolean): AgentStateView {
+  return disabled && disableStops && s.state === 'stopping' && s.reason !== 'disabled' ? { ...s, reason: 'disabled' } : s;
+}
+
+/**
+ * 마지막 활동 시각. 목록의 `lastTurnAt` 은 화면을 열 때 한 번 읽은 값이라, 되풀이해 읽는 「최근 일한 스레드」가
+ * 더 늦으면 그것을 쓴다 — 한 화면의 두 곳이 다른 시각을 말하지 않게.
+ */
+export function lastActivityAt(lastTurnAt: string | null, activity: Pick<AgentActivityView, 'recentThreads'> | null): string | null {
+  const recent = activity?.recentThreads[0]?.lastAt ?? null;
+  if (recent === null || Number.isNaN(Date.parse(recent))) return lastTurnAt;
+  return lastTurnAt !== null && Date.parse(lastTurnAt) >= Date.parse(recent) ? lastTurnAt : recent;
+}
+
 /** 시작한 지 몇 분째인가. 시계가 어긋나도 0 아래로 가지 않는다. */
 export function minutesSince(iso: string | null, now: number): number | null {
   if (!iso) return null;
