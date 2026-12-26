@@ -486,11 +486,17 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   useEffect(() => { setData(null); setFailed(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setReplacing(null); setRemoving(null); void load(); }, [load]);
   // 줄 상태·기기 상태만 조용히 다시 읽는다. 목록·단계·고치던 것은 건드리지 않는다. 그 사이 목록을 새로 읽었으면 버린다.
   const unsure = failed !== null && (failed.why === 'unknown' || failed.why === 'unknownServer');
+  const operatorsRevision = useActiveStore((s) => s.operatorsRevision);
+  const pollRef = useRef<(() => void) | null>(null);
+  const pollSeq = useRef(0);
   useEffect(() => {
     const poll = async () => {
       // 됐는지 모르는 저장이 있으면 목록째 다시 읽어 답을 낸다.
       if (unsure) { await load(true); return; }
       const seq = loadSeq.current;
+      // 끊김과 다시 붙음이 잇달아 오면 앞 읽기가 늦게 닿을 수 있다 — 마지막에 시작한 읽기만 쓴다.
+      pollSeq.current += 1;
+      const turn = pollSeq.current;
       const api = getController().api;
       const [all, mine, ops, status] = await Promise.all([
         api.execCredentials().catch(() => null),
@@ -498,7 +504,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         api.operators().catch(() => null),
         api.agentExecLines(agentId).catch(() => null),
       ]);
-      if (seq !== loadSeq.current) return;
+      if (seq !== loadSeq.current || turn !== pollSeq.current) return;
       if (all && status) setFailed((f) => (f !== null && deviceSolved(f, all, status.poolDevices) ? null : f));
       setData((d) => {
         if (d === null || d === 'error') return d;
@@ -517,6 +523,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         };
       });
     };
+    pollRef.current = () => { void poll(); };
     const id = setInterval(() => { if (!document.hidden) void poll(); }, LINE_STATUS_POLL_MS);
     const onVisible = () => { if (!document.hidden) void poll(); };
     const onOnline = () => { void poll(); };
@@ -524,6 +531,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     window.addEventListener('online', onOnline);
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); window.removeEventListener('online', onOnline); };
   }, [agentId, myId, unsure, load]);
+  // 기기가 붙거나 끊기면 다음 주기를 기다리지 않고 한 번 읽는다 — 위쪽 「돌릴 기기」와 「도는 기기」가 다르게 말하지 않게.
+  const readForRevision = useRef(operatorsRevision);
+  useEffect(() => {
+    if (readForRevision.current === operatorsRevision) return;
+    readForRevision.current = operatorsRevision;
+    pollRef.current?.();
+  }, [operatorsRevision]);
   // 방금 넣은 줄은 목록 끝에 선다 — 목록이 길면 화면 밖이라 그 줄을 화면 안으로 들인다(강조는 줄의 테두리가 한다).
   const freshShown = freshId !== null && data !== null && data !== 'error' && data.allowed.some((r) => r.id === freshId);
   useEffect(() => {

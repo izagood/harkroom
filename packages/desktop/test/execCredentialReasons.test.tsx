@@ -406,3 +406,40 @@ describe('기기를 더할 때 고르는 연결 목록', () => {
     expect((await box()).textContent).toContain('elsewhere');
   });
 });
+
+describe('기기가 붙거나 끊기면 다음 주기를 기다리지 않고 다시 읽는다', () => {
+  const signal = () => act(async () => { useActiveStore.getState().set({ operatorsRevision: useActiveStore.getState().operatorsRevision + 1 }); });
+  const off = OPS.map((o) => (o.id === 'op-b' ? { ...o, online: false } : o));
+  const openList = async (operators: () => Promise<OperatorView[]>) => {
+    const api = mount({ operators: vi.fn(operators) });
+    fireEvent.click(within(await screen.findByTestId('agent-extra-devices')).getByText('＋ 기기 더하기'));
+    return api;
+  };
+  const choices = () => screen.getByLabelText('기기 고르기…').textContent;
+
+  it('다시 붙으면 「끊김」이 바로 사라지고, 못 읽으면 있던 이름을 둔다', async () => {
+    let read = async () => off;
+    await openList(() => read());
+    expect(choices()).toContain('office-mini (끊김)');
+    read = async () => { throw new Error('x'); };
+    await signal();
+    expect(choices()).toContain('office-mini');
+    read = async () => OPS;
+    await signal();
+    expect(choices()).toContain('office-mini');
+    expect(choices()).not.toContain('끊김');
+  });
+
+  it('끊김과 다시 붙음이 잇달아 오면 늦게 닿은 앞 읽기를 버린다', async () => {
+    let read: () => Promise<OperatorView[]> = async () => OPS;
+    await openList(() => read());
+    let late: (rows: OperatorView[]) => void = () => undefined;
+    read = () => new Promise((resolve) => { late = resolve; });
+    await signal();
+    read = async () => OPS;
+    await signal();
+    await act(async () => { late(off); });
+    expect(choices()).toContain('office-mini');
+    expect(choices()).not.toContain('끊김');
+  });
+});

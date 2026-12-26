@@ -33,6 +33,8 @@ const op = (id: string, name: string): OperatorView => ({
   id, name, ownerAccountId: ME_ID, createdAt: '2026-09-21T00:00:00Z', lastSeenAt: null, revokedAt: null, online: true, version: null,
 });
 
+const unread = async () => { throw new Error('unread'); };
+
 function setup(a: AgentView, operators: OperatorView[]) {
   const assigned = { agentId: AGENT_ID, operatorId: 'op-1', assignedBy: ME_ID, assignedAt: '2026-09-21T00:00:00Z' };
   const c = {
@@ -43,6 +45,8 @@ function setup(a: AgentView, operators: OperatorView[]) {
     operators: vi.fn(async () => operators),
     assignAgent: vi.fn(async () => assigned),
     unassignAgent: vi.fn(async () => undefined),
+    // 「모델과 연결」 칸이 따로 읽는 것 — 여기서 재지 않으니 못 읽은 것으로 둔다.
+    api: { execCredentials: unread, agentExecCredentials: unread, operators: unread, agentExecLines: unread, agentExecCredentialTierGroups: unread },
   };
   setController(c as unknown as Controller);
   return c;
