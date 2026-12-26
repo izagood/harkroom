@@ -1989,7 +1989,7 @@ export const en = {
   'lane.code.lane_setup': 'Stopped: couldn\'t prepare this channel\'s opencode permission settings — call again, and if it stops again, use [{action}] in agent settings',
   'lane.code.turn_key_missing': 'Didn\'t start the API-key turn: this turn\'s connection key was missing — restart the operator and call again',
   'lane.code.combo_pool_unknown': 'Didn\'t start the turn: the account pool this thread\'s execution combo uses isn\'t in the operator settings on this device — check the account pool in agent settings and call again',
-  'lane.code.key_cap': 'Didn\'t start the turn: this API key reached its daily usage cap — nothing to fix in settings. The cap resets at midnight Korea time (KST)',
+  'lane.code.key_cap': 'Couldn\'t run the turn: this API key reached its daily usage cap — nothing to fix in settings. The cap resets at midnight Korea time (KST)',
   'lane.code.sandbox_missing': 'Didn\'t start the turn: this device has no bubblewrap (bwrap), so the API key turn can\'t be isolated — run sudo apt-get install -y bubblewrap on this device, then call again',
   'lane.code.relay_unavailable': 'Didn\'t start the turn: the model relay on this device isn\'t available — restart the operator and call again. If it stops again, check the API address and key in agent settings',
   'lane.code.device_key_owner_only': 'Didn\'t start the turn: an API key set up only on this device isn\'t used for work someone else asked for (or when it\'s unknown who asked) — have the agent\'s owner call it, or have the owner switch to a key saved on the server in agent settings, then call again',

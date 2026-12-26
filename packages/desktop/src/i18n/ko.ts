@@ -1512,7 +1512,7 @@ export const ko = {
   'lane.code.lane_setup': '이 채널에서 opencode 를 띄울 권한 설정을 준비하지 못해 멈췄다 — 다시 불러 보고, 또 멈추면 에이전트 설정에서 [{action}]을 눌러라',
   'lane.code.turn_key_missing': '이 턴의 연결 열쇠를 받지 못해 API 키 연결 턴을 띄우지 않았다 — 오퍼레이터를 다시 띄운 뒤 다시 불러 보라',
   'lane.code.combo_pool_unknown': '이 스레드의 자격이 쓰는 계정 풀이 이 기기의 오퍼레이터 설정에 없어 턴을 띄우지 않았다 — 에이전트 설정에서 계정 풀을 확인한 뒤 다시 불러라',
-  'lane.code.key_cap': '이 API 키의 하루 사용 상한에 닿아 턴을 띄우지 않았다 — 설정은 고칠 것이 없다. 상한은 한국 시각 자정에 풀린다',
+  'lane.code.key_cap': '이 API 키의 하루 사용 상한에 닿아 턴을 진행하지 못했다 — 설정은 고칠 것이 없다. 상한은 한국 시각 자정에 풀린다',
   'lane.code.sandbox_missing': '이 기기에 bubblewrap(bwrap)이 없어 API 키 턴을 격리할 수 없어 띄우지 않았다 — 이 기기에서 sudo apt-get install -y bubblewrap 을 실행한 뒤 다시 불러라',
   'lane.code.relay_unavailable': '이 기기의 모델 중계를 쓸 수 없어 API 키 턴을 띄우지 않았다 — 오퍼레이터를 다시 띄운 뒤 다시 불러라. 또 멈추면 에이전트 설정에서 API 주소와 키를 확인해라',
   'lane.code.device_key_owner_only': '이 기기에만 설정된 API 키는 다른 사람이 시킨 일에 쓰지 않아 턴을 띄우지 않았다(누가 시켰는지 모르는 일도 같다) — 에이전트 소유자가 직접 부르거나, 소유자가 에이전트 설정에서 서버에 저장한 키로 바꾼 뒤 다시 불러라',

@@ -8,7 +8,7 @@
 //!   `detail.credentialId`)의 **가중 토큰** 합. 비율은 [`WEIGHTS`] — 단가 표 없이 고정 비율이다.
 //!   **임대 하나에 한 줄만** 센다(그 임대의 가장 먼저 적힌 줄) — 한 임대로 줄을 여러 번 보내 같은 키를 쓰는 다른
 //!   에이전트의 턴을 거절시키지 못하게 한다. 도는 중인 턴은 합에 없다(끝나야 줄이 남는다).
-//!   소유자가 시키지 않은 턴은 모델 중계가 센 값을 오퍼레이터가 따로 알린다 — 그 보고가 있는 임대는 러너 줄 대신 그 값을 센다
+//!   소유자가 시키지 않은 턴은 모델 중계가 센 값을 오퍼레이터가 따로 알린다 — 그런 임대는 두 값 가운데 큰 쪽을 센다
 //!   ([`USAGE_WITH_RELAY_SQL`]). 이 값은 도는 중에도 는다.
 //! - 상한: [`CAP_ENV`] 하나(모든 키에 같은 값). **없으면 판정 자체를 하지 않는다** — 읽지도 적지도 않는다.
 //! - 측정 [`KIND_KEY_BUDGET`] 한 줄: `detail.branch`([`branch`]) 는 상한 아래면 `pass`, 닿았는데 사람이 직접 부른
@@ -93,16 +93,16 @@ pub const USAGE_SQL: &str = concat!(
     ") t"
 );
 
-/// [`USAGE_SQL`] 에 중계가 센 값([`super::relay_usage`])을 합친 것 — 중계 보고가 있는 임대는 중계 값만, 없는 임대는 러너 줄만 센다.
-/// 보고가 있는지는 날짜·비밀을 가리지 않고 임대로 본다(자정을 넘긴 임대의 러너 줄은 임대 전체의 값이다).
+/// [`USAGE_SQL`] 에 중계가 센 값([`super::relay_usage`])을 합친 것 — 중계 값은 그대로 더하고, 러너 줄은 그 임대의 중계 값보다
+/// 큰 만큼만 더한다. 견주는 중계 값은 날짜·비밀을 가리지 않은 임대 전체의 합이다(자정을 넘긴 임대의 러너 줄은 임대 전체의 값이다).
 /// 그 표의 권한이 있을 때만 쓴다([`enable_relay_sum`]).
 pub const USAGE_WITH_RELAY_SQL: &str = concat!(
     "select (( \
-       (select coalesce(sum(t.w), 0) from (",
+       (select coalesce(sum(greatest(t.w - coalesce( \
+                 (select sum(r.input * 100 + r.output * 500 + r.cache_write * 125 + r.cache_read * 10) \
+                    from model_relay_usage r where r.lease_id = t.lease::uuid), 0), 0)), 0) from (",
     runner_lines!(),
-    ") t \
-          where not exists (select 1 from model_relay_usage r \
-                             where r.lease_id = t.lease::uuid and r.reported_at is not null)) \
+    ") t) \
      + (select coalesce(sum(u.input * 100 + u.output * 500 + u.cache_write * 125 + u.cache_read * 10), 0) \
           from model_relay_usage u \
          where u.credential_id = $1::uuid and u.day = (now() at time zone 'Asia/Seoul')::date) \
@@ -274,6 +274,22 @@ pub async fn observe(
 }
 
 static STATE: OnceLock<(PgPool, Mode)> = OnceLock::new();
+
+/// 그 키의 오늘 남은 가중 토큰(0 이상) — 모델 중계가 도는 중에 스스로 멈추는 데 쓴다. 거절 단계(`on`)이고 상한이 있을 때만 값이 있다.
+/// 중계가 센 값은 [`enable_relay_sum`] 과 상관없이 넣는다 — 이 값을 받는 턴은 그 표에 줄이 있어야 키를 받는다.
+pub async fn left(credential_id: &str) -> sqlx::Result<Option<i64>> {
+    let Some((pool, Mode::On)) = STATE.get() else {
+        return Ok(None);
+    };
+    let Some(cap) = cap_from_env() else {
+        return Ok(None);
+    };
+    let used: i64 = sqlx::query_scalar(USAGE_WITH_RELAY_SQL)
+        .bind(credential_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(Some(cap.saturating_sub(used).max(0)))
+}
 
 /// 판정을 켠다(프로세스에 한 번). 두 번째 부름은 무시한다.
 pub fn enable(pool: PgPool, mode: Mode) {
@@ -481,10 +497,12 @@ mod tests {
             ("cache_read", "cacheRead"),
         ] {
             let w = WEIGHTS.iter().find(|(n, _)| *n == name).unwrap().1;
-            assert!(
-                USAGE_WITH_RELAY_SQL.contains(&format!("u.{col} * {w}")),
-                "{col}"
-            );
+            for t in ["u", "r"] {
+                assert!(
+                    USAGE_WITH_RELAY_SQL.contains(&format!("{t}.{col} * {w}")),
+                    "{t}.{col}"
+                );
+            }
         }
     }
 
