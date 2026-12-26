@@ -100,6 +100,12 @@ export interface OwnerApprovalView {
 export type DecideScope = 'owner' | 'list' | 'channel' | 'community' | 'switchOff';
 export type DecideCheck = { viewerCanDecide: boolean; asOwner: boolean; decideScope: DecideScope | null; ownerAccountId: string | null };
 
+/**
+ * `GET /agents/:id/permission-requests/:requestId/work` — 이 카드가 어느 일에 더하는지, 이 사람이 더할 수 있는지.
+ * `visible` 이 거짓이면 그 일의 자리를 볼 수 없는 사람이다(이름·링크·버튼 없음). `open` 이 거짓이면 그 일이 끝났거나 멈췄다.
+ */
+export type CardWork = { visible: boolean; canAdd: boolean; name: string | null; messageId: string | null; open: boolean | null };
+
 /** 계획판 「시작」에 싣는 단계. 담당이 없는 단계만 `assigneeId` 로 맡길 에이전트를 준다. */
 export interface PlanStartStep { id: string; assigneeId?: string }
 export interface PlanStartPost { to: string; via: 'manager' | 'assignee'; stepIds: string[]; body: string }
@@ -1147,6 +1153,9 @@ export class ApiClient {
    */
   decideCheck(agentId: string, channelId: string): Promise<DecideCheck> {
     return this.req('GET', `/agents/${encodeURIComponent(agentId)}/decide-check?channelId=${encodeURIComponent(channelId)}`);
+  }
+  cardWork(agentId: string, requestId: string): Promise<CardWork> {
+    return this.req('GET', `/agents/${encodeURIComponent(agentId)}/permission-requests/${encodeURIComponent(requestId)}/work`);
   }
   /** 소유자 확인 카드의 내용 — 소유자의 사람 세션에만 온다. 화면은 저장하지 않는다. */
   ownerApproval(messageId: string): Promise<OwnerApprovalView> {

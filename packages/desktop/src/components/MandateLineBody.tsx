@@ -13,7 +13,8 @@ import { isMergeCard, mergeBodyLine, mergeBodyText } from '../lib/mergeCardText'
 import { OnceCardRows, useOnceApproval } from './PermissionOncePanel';
 import { CardMessageLink } from './CardMessageLink';
 import { useDecideCheck } from './useDecideCheck';
-import type { DecideCheck } from '../lib/api';
+import { useCardWork } from './useCardWork';
+import type { CardWork, DecideCheck } from '../lib/api';
 import type { SectionId } from './settings/sections';
 
 /**
@@ -208,7 +209,38 @@ export function LineBox({ line, show, names, omitPr = false, warnings = [] }: { 
   );
 }
 
-const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve'];
+/** 어느 일에 더하나 — 볼 수 있는 사람에게만 이름과 링크. 볼 수 없으면 볼 수 없다는 말만 한다. */
+function WorkBox({ work, agent, ended }: { work: CardWork | null; agent: string; ended: boolean }) {
+  const t = useT();
+  const name = work?.name || t('mandateCard.work.unnamed');
+  return (
+    <div className="mt-1 rounded-row border border-border bg-surface-raised px-2 py-1.5" data-testid="card-work" data-visible={work?.visible ?? undefined}>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-meta">
+        <dt className="text-fg-muted">{t('mandateCard.work.row')}</dt>
+        <dd className="min-w-0 break-words text-fg" data-testid="card-work-name">
+          {!work ? <span className="text-fg-subtle">…</span>
+            : !work.visible ? <span className="text-fg-muted">{t('mandateCard.work.hidden')}</span>
+              : messageLinkFromMeta(work.messageId)
+                ? <CardMessageLink messageId={work.messageId} className="text-accent underline" testId="card-work-link">{name}</CardMessageLink>
+                : name}
+        </dd>
+        {/* 더할 수 있는 사람과 더한 뒤에만 — 버튼 없는 사람에게는 [이번 한 번]의 범위로 읽힌다. */}
+        {(ended || work?.canAdd) && <>
+        <dt className="text-fg-muted">{t('mandateCard.work.applies')}</dt>
+        <dd className="min-w-0 text-fg" data-testid="card-work-applies">
+          {t('mandateCard.work.appliesAll')}
+          <span className="block text-fg-muted">{t('mandateCard.work.appliesAgent', { agent })}</span>
+        </dd>
+        </>}
+      </dl>
+      {!ended && work?.visible && work.open === false && <p className="mt-1 text-meta text-fg-muted" data-testid="card-work-closed">{t('mandateCard.work.closed')}</p>}
+      {!ended && work?.visible && work.open && !work.canAdd && <p className="mt-1 text-meta text-fg-muted" data-testid="card-work-not-mine">{t('mandateCard.work.notMine')}</p>}
+    </div>
+  );
+}
+
+const WORK = 'approve_work';
+const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve', WORK];
 
 /**
  * 줄 상자와 버튼. `canChoose` 는 `AskCard` 가 정한다(내 차례이고 열려 있음).
@@ -253,6 +285,11 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const reqChannelId = src.request && typeof src.request.channelId === 'string' ? src.request.channelId : message.channelId;
   const check = useDecideCheck(src.mirror ? decideTarget?.agentId ?? null : reqAgentId, src.mirror ? decideTarget?.channelId ?? null : reqChannelId);
   const [answerError, setAnswerError] = useState<string | null>(null);
+  // 일에 더하는 카드 — 원본 카드에서만 묻고 더한다. 거울·묶음 줄에는 어느 일인지도 더하기 버튼도 두지 않는다(원래 카드로 간다).
+  const forWork = optionIds.includes(WORK);
+  const workHere = forWork && !!src.request && !decideHere;
+  const work = useCardWork(workHere ? reqAgentId : null, workHere && typeof src.request?.requestId === 'string' ? src.request.requestId : null, message.meta);
+  const agentHandle = useActiveStore((s) => (reqAgentId ? s.accounts[reqAgentId]?.handle ?? null : null));
 
   if (src.mirror?.neutral) {
     return (
@@ -266,7 +303,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const onceAvailable = !!line?.limits.approve_once;
   // t1(designer A안): 서버가 선택지를 실을 때만 [이번 실행만 허락]을 그린다 — 흐린 버튼은 두지 않는다.
   const turnAvailable = optionIds.includes('approve_turn');
-  const standing = optionIds.find((id) => STANDING.includes(id)) ?? null;
+  const offered = optionIds.find((id) => STANDING.includes(id)) ?? null;
+  const standing = offered === WORK && !(workHere && work?.canAdd) && answeredWith == null ? null : offered;
   // 소유자를 모르면 **소유자가 아니라고 본다** — 버튼 없이 읽기 전용(「소유자만」 줄)으로 그린다.
   const viewerIsOwner = !!ownerOf && !!me && me.id === ownerOf;
   // 버튼을 그릴 사람. 위임장 칩·줄 빼기·[계정 바꾸기]는 이 값이 아니라 소유자만이다.
@@ -281,7 +319,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const standingName = standing ? standingLabel(standing, line?.limits[standing as keyof PermissionCardLine['limits']], elsewhere, t) : '';
   const onceName = t(once.ci || line?.limits.approve_once?.ciOverride ? 'mandateCard.onceCi' : 'mandateCard.once');
   const limitNames = !ended && [turnAvailable, !!standing, onceAvailable].filter(Boolean).length > 1
-    ? { approve_turn: t('mandateCard.turn'), approve_once: onceName, ...(standing ? { [standing]: standingName } : {}) } : undefined;
+    ? { approve_turn: t('mandateCard.turn'), approve_once: onceName, ...(standing ? { [standing]: standing === WORK ? t('mandateCard.work.add') : standingName } : {}) } : undefined;
   // 계정 고르기는 소유자만이다(서버도 소유자가 아니면 계정을 비운다). 소유자 아닌 결정권자에게는 누가 고르는지만 말한다.
   const canPickAccount = check ? check.asOwner : viewerIsOwner;
   const answer = (id: string) => {
@@ -359,7 +397,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
             </p>
           : (
             headSaysResult && !canRevoke ? null : <p className="text-fg" data-testid="mandate-ended" data-state="added">
-              {!headSaysResult && <>✓ {t(elsewhere ? 'mandateCard.ended.addedElsewhere' : 'mandateCard.ended.added')}</>}
+              {!headSaysResult && <>✓ {t(answeredWith === WORK ? 'mandateCard.ended.addedWork' : elsewhere ? 'mandateCard.ended.addedElsewhere' : 'mandateCard.ended.added')}</>}
               {canRevoke && (
                 <>
                   {' '}
@@ -385,7 +423,10 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
         </p>
       )}
       {/* 칩은 소유자에게만 보인다(시안 「남이 볼 때」 — 다른 채널의 위임장이 드러나지 않게). */}
-      {viewerIsOwner && <MandateChip mandate={src.mandate} />}
+      {viewerIsOwner && !forWork && !src.request?.work && <MandateChip mandate={src.mandate} />}
+      {workHere && (pending || answeredWith === WORK) && <WorkBox work={work} agent={agentHandle ?? t('common.someone')} ended={ended} />}
+      {forWork && !workHere && pending && <p className="text-meta text-fg-muted" data-testid="card-work-elsewhere">{t('mandateCard.work.elsewhere')}</p>}
+      {pending && !!(src.request?.work as { closed?: unknown } | undefined)?.closed && <p className="text-meta text-fg-muted" data-testid="card-work-none">{t('mandateCard.work.none')}</p>}
       {line && <LineBox line={line} show={shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} warnings={cardWarnings(src)} />}
       {contextText && <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-meta text-fg-muted" data-testid="mandate-context">{contextText}</p>}
       {onceByPanel && <OnceCardRows s={once} canAct={canChoose && canPickAccount && once.isOwner} />}
@@ -491,6 +532,8 @@ function waitingText(check: DecideCheck | null, owner: string | null, t: Transla
 export function answerErrorText(err: { status: number; code: string; message: string }, t: Translate): string | null {
   if (err.code === 'already_answered' || err.code === 'already_decided' || err.code === 'superseded') return null;
   if (err.code === 'mandate_unavailable') return t('mandateCard.errMandateUnavailable');
+  if (err.code === 'work_closed') return t('mandateCard.work.closed');
+  if (err.code === 'not_requester') return t('mandateCard.work.notMine');
   if (err.code === 'forbidden') return t('mandateCard.errForbidden');
   return t('mandateCard.errFailed', { reason: err.message || err.code });
 }

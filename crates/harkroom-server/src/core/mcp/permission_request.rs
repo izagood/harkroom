@@ -559,7 +559,7 @@ fn clip(s: &str) -> String {
 }
 
 /// TS `mandateChipName` 의 순수 부분.
-fn chip_name(title: Option<&str>, body: Option<&str>) -> Option<String> {
+pub(crate) fn chip_name(title: Option<&str>, body: Option<&str>) -> Option<String> {
     use crate::core::permission_card::{js_space, one_line_reason};
     if let Some(t) = title.filter(|t| !t.trim_matches(js_space).is_empty()) {
         return Some(clip(&one_line_reason(t)));
@@ -1063,6 +1063,15 @@ pub async fn accept(
             card.as_deref(),
         )));
     }
+    // 머지 판정이 일을 보면 이 카드도 일에 더한다. 더할 일이 없으면 세우지 않는다 — 눌러도 열리지 않는 카드가 된다.
+    let work = if a.kind == Kind::Merge {
+        crate::core::card_work::offer(&me.id, cause.filter(|_| operator)).await
+    } else {
+        crate::core::card_work::Offer::Off
+    };
+    if work == crate::core::card_work::Offer::Closed {
+        return Some(err("work_not_open", crate::core::card_work::NOT_REACHABLE));
+    }
     let reason = args.get("reason")?.as_str()?;
     let chip = match mandate.as_deref() {
         Some(m) => Some((m, card_mandate_meta(read, m, a.channel_id).await?)),
@@ -1131,7 +1140,11 @@ pub async fn accept(
                 &format!("@{}", me.handle),
                 pr_meta["reason"].as_str()?,
             );
-            (body, pc::plain_card_meta(pr_meta))
+            let mut m = pc::plain_card_meta(pr_meta);
+            if work == crate::core::card_work::Offer::Add {
+                crate::core::card_work::mark(&mut m);
+            }
+            (body, m)
         }
     };
     let mut sub = serde_json::Map::new();

@@ -7,6 +7,10 @@ export function untilText(ms: number, t: Translate): string {
 
 /** 오래 가는 허락 버튼의 이름 — 카드가 기간을 알면 「최대 7일 허락」. 위임장이 먼저 끝나면 허락도 끝나 「최대」다. */
 export function standingLabel(option: string, limits: PermissionCardLineLimits | undefined, elsewhere: boolean, t: Translate): string {
+  if (option === PERMISSION_CARD_OPTION.approveWork) {
+    const ms = limits?.untilMs;
+    return typeof ms === 'number' && ms > 0 ? t('mandateCard.work.addUpTo', { span: untilText(ms, t) }) : t('mandateCard.work.add');
+  }
   const fresh = option === PERMISSION_CARD_OPTION.approveNewMandate;
   const ms = limits?.untilMs;
   if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) {

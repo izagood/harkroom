@@ -449,13 +449,14 @@ export function grantedWithoutLine(request: Record<string, unknown> | null | und
 }
 
 function isStandingAnswer(id: string | null): boolean {
-  return id === 'approve_new_mandate' || id === 'approve_mandate' || id === 'approve';
+  return id === 'approve_new_mandate' || id === 'approve_mandate' || id === 'approve' || id === 'approve_work';
 }
 
 /** r5: 줄 카드에서 고른 선택지 → 결과 머리 키. 모르는 선택지면 null(옛 머리). */
-export function lineResultKey(id: string | null): 'mandateCard.result.denied' | 'mandateCard.result.added' | 'mandateCard.result.once' | 'mandateCard.result.newAdded' | 'mandateCard.result.turn' | null {
+export function lineResultKey(id: string | null): 'mandateCard.result.denied' | 'mandateCard.result.added' | 'mandateCard.result.once' | 'mandateCard.result.newAdded' | 'mandateCard.result.turn' | 'mandateCard.result.addedWork' | null {
   if (id === 'deny') return 'mandateCard.result.denied';
   if (id === 'approve_turn') return 'mandateCard.result.turn';
+  if (id === 'approve_work') return 'mandateCard.result.addedWork';
   if (id === 'approve_new_mandate') return 'mandateCard.result.newAdded';
   if (id === 'approve_mandate' || id === 'approve') return 'mandateCard.result.added';
   if (id === 'approve_once' || id === 'approve_hour') return 'mandateCard.result.once';
