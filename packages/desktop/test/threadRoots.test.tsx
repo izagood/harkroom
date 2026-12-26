@@ -1,7 +1,7 @@
 /** 화면이 스레드 이름으로 쓰는 첫 글. 지키는 것: 다시 연결되면 낡은 글을 다시 받고, 빠진 채널의 글은 남기지 않는다. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
-import { refreshThreadRoots, useThreadRoots } from '../src/lib/agentTurns';
+import { noteThreadRoot, refreshThreadRoots, useThreadRoots } from '../src/lib/agentTurns';
 import { endSession, sessionNumber } from '../src/lib/sessionEnd';
 import { setController, type Controller } from '../src/state/controller';
 import { ApiError } from '../src/lib/api';
@@ -51,4 +51,26 @@ it('채널에서 빠지면 곧바로 버리고, 다른 채널의 것은 둔다',
   message.mockRejectedValue(new ApiError(403, 'forbidden', 'x'));
   refresh('c1');
   expect(result.current).toBeUndefined();
+});
+
+it('다른 세션이 같은 글 id 로 보낸 고침·삭제는 무시하고, 받은 세션의 것만 따른다', async () => {
+  const { result } = await open();
+  const note = (session: number, r: unknown) => act(() => noteThreadRoot(session, 'r1', r as never));
+  const other = sessionNumber({});
+  note(other, row('남의 글'));
+  expect(result.current).toBe('옛 글');
+  note(other, null);
+  expect(result.current).toBe('옛 글');
+  note(sessionNumber(controller), row('고친 글'));
+  expect(result.current).toBe('고친 글');
+});
+
+it('묻는 중에 다른 세션의 이벤트가 와도 기다리던 답을 버리지 않는다', async () => {
+  let answer!: (r: unknown) => void;
+  message.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+  const { result } = renderHook(() => useThreadRoots(['r1']).get('r1')?.body);
+  act(() => noteThreadRoot(sessionNumber({}), 'r1', row('남의 글') as never));
+  expect(result.current).toBeUndefined();
+  answer(row('내 글'));
+  await waitFor(() => expect(result.current).toBe('내 글'));
 });

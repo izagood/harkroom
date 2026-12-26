@@ -23,6 +23,7 @@ import { markBoot } from './lib/bootTimings';
 import { BootNotice, type BootWait } from './components/BootNotice';
 import type { SectionId } from './components/settings/sections';
 import { nowT } from './i18n/useT';
+import { forgetPlaces, lastChannelScope } from './lib/prefs';
 
 /**
  * #166: 세션을 레지스트리를 거쳐 띄운다. `active: true` 는 "화면이 이 커뮤니티를 본다" 는
@@ -220,6 +221,7 @@ export default function App() {
         // 막으려던 바로 그것). 서버가 토큰을 거절했을 때만 **그 커뮤니티 하나**를 뺀다.
         if (isCredentialRejection(err)) {
           await sessionStore.remove(active.accountId);
+          forgetPlaces(lastChannelScope(active.baseUrl, active.accountId));
           if (cancelled) return;
           setConnectError(nowT()('notice.savedSessionExpired'));
         } else {

@@ -2572,7 +2572,7 @@ export const en = {
   'sidebar.edit.topicPlaceholder': 'topic (optional)',
 
   /** 사이드바 맨 위 줄 — 찾기 창(`search.palette.*`)을 여는 버튼의 글자다. 무엇이 걸리는지를 말한다. */
-  'sidebar.find.placeholder': 'Search channels, people, agents',
+  'sidebar.find.placeholder': 'Search everything',
 
   'sidebar.members.adminBadge': 'Community admin',
   /** 채널 역할이 아니라 계정 속성이다 — 원래 `title` 이 그것을 말하고 있었다. */
@@ -5034,7 +5034,7 @@ export const en = {
   'search.palette.label': 'Search',
   'search.palette.loading': 'Searching…',
   'search.palette.more': 'Load more messages',
-  'search.palette.placeholderAll': 'Search channels, people, agents, messages',
+  'search.palette.placeholderAll': 'Search channels, people, messages',
   'search.palette.placeholderThread': 'Search this thread',
   /** **`this channel` 을 안 버린다** — 그 이름이 지금 보는 곳이라는 사실이 빠지면 안 된다. */
   'search.palette.placeholderScoped': 'Search in {name}',

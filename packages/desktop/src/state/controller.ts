@@ -17,7 +17,7 @@ import { sessionStore } from '../lib/session';
 import { getFileSaver, type SaveTarget } from '../lib/fileSaver';
 import { isSaveBusy, UNKNOWN_TOTAL_STEP, type AttachmentSaveState } from '../lib/attachmentSaveProgress';
 import { markBoot } from '../lib/bootTimings';
-import { lastChannelScope, lastChannelStorage, operatorAutoRegisteredStorage, recentPlacesStorage } from '../lib/prefs';
+import { forgetPlaces, lastChannelScope, lastChannelStorage, operatorAutoRegisteredStorage, recentPlacesStorage } from '../lib/prefs';
 import { silentNotifier, type NotificationTarget, type Notifier } from '../lib/notify';
 import { anyAppWindowFocused } from '../lib/appWindows';
 import { bodyRecipients, displayBody } from '../lib/mention';
@@ -1075,7 +1075,7 @@ export class Controller {
     // 한 계정만 떠나면 그 scope 만, 전체 로그아웃(`sessionStore.clear()`)이면 통째로 지운다.
     // 최근 간 곳도 같다.
     if (accountId) {
-      if (this.lastChannelScope) { lastChannelStorage.remove(this.lastChannelScope); recentPlacesStorage.remove(this.lastChannelScope); }
+      forgetPlaces(this.lastChannelScope);
     } else if (accountId === undefined) { lastChannelStorage.clear(); recentPlacesStorage.clear(); }
     this.store.getState().reset();
   }
@@ -1111,7 +1111,7 @@ export class Controller {
         store.upsertMessages(e.message.channelId, [keepUiState(prev, e.message)]);
         if (e.message.deletedAt && this.dropDmHead(e.message.id)) this.swallow(this.refreshDms());
         evictRefPreview(e.message.id);
-        noteThreadRoot(e.message.id, e.message);
+        noteThreadRoot(sessionNumber(this), e.message.id, e.message);
         if (store.savedIds.includes(e.message.id)) store.set({ savedEdit: e.message });
         break;
       }
@@ -1133,7 +1133,7 @@ export class Controller {
         // 그 앞의 글은 서버가 안다 — 받아 둔 줄로 짐작하지 않고 다시 묻는다.
         if (this.dropDmHead(e.messageId)) this.swallow(this.refreshDms());
         evictRefPreview(e.messageId);
-        noteThreadRoot(e.messageId, null);
+        noteThreadRoot(sessionNumber(this), e.messageId, null);
         if (gone?.threadRootId) {
           store.bumpThreadCounts(e.channelId, gone.threadRootId, -1, countsAsReply(gone.kind));
         }
@@ -4487,6 +4487,7 @@ export function restoreCommunitySession(opts: {
       useCommunityRegistry.getState().attachController(entry.id, null);
       if (isCredentialRejection(err)) {
         drop();
+        forgetPlaces(lastChannelScope(opts.baseUrl, opts.accountId));
         opts.onCredentialRejected(opts.accountId);
         return;
       }
@@ -4597,8 +4598,7 @@ export async function removeCommunity(id: string): Promise<{ empty: boolean }> {
   entry.controller?.stop();
   if (entry.accountId) await sessionStore.remove(entry.accountId);
   // 키체인에서 뺀 커뮤니티의 마지막 채널 기억도 지운다 — 같은 수명이다(`clearLocal`).
-  const scope = lastChannelScope(entry.baseUrl, entry.accountId);
-  if (scope) { lastChannelStorage.remove(scope); recentPlacesStorage.remove(scope); }
+  forgetPlaces(lastChannelScope(entry.baseUrl, entry.accountId));
   if (registry.entries.length > 1) {
     useCommunityRegistry.getState().remove(id);
     return { empty: false };

@@ -503,6 +503,13 @@ export function lastChannelScope(baseUrl: string, accountId: string): string | n
   return accountId ? `${baseUrl}|${accountId}` : null;
 }
 
+/** 이 기기에서 떠난 계정이 *어디를 봤나*를 지운다 — 마지막 채널과 최근 간 곳. 보관본에서 계정을 빼는 자리가 부른다. */
+export function forgetPlaces(scope: string | null): void {
+  if (!scope) return;
+  lastChannelStorage.remove(scope);
+  recentPlacesStorage.remove(scope);
+}
+
 /**
  * 스코프별 **멘션 고정**을 기기 로컬에 보관한다(#706).
  *

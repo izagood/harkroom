@@ -265,11 +265,14 @@ onSessionEnd((n) => {
   rootsChanged();
 });
 
-/** 실시간으로 고쳐졌거나(`row`) 지워진(`null`) 글 — 받아 두었거나 묻는 중인 것만 바꾼다. */
-export function noteThreadRoot(id: string, row: MessageRow | null): void {
-  const session = roots.get(id)?.session ?? rootsInFlight.get(id)?.session;
-  if (session === undefined) return;
-  rootsInFlight.delete(id);
+/**
+ * 실시간으로 고쳐졌거나(`row`) 지워진(`null`) 글 — **그 이벤트를 받은 세션이** 받아 두었거나 묻는 중인 것만 바꾼다.
+ * 글 id 만 보면 다른 커뮤니티 서버가 같은 id 로 보낸 이벤트가 이쪽 제목을 바꾼다.
+ */
+export function noteThreadRoot(session: number, id: string, row: MessageRow | null): void {
+  const asking = rootsInFlight.get(id)?.session === session;
+  if (!asking && roots.get(id)?.session !== session) return;
+  if (asking) rootsInFlight.delete(id);
   roots.set(id, { row, session });
   rootsChanged();
 }
