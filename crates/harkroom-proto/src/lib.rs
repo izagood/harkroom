@@ -412,7 +412,13 @@ pub mod p2 {
             pool_harnesses: Option<Vec<String>>,
         },
         #[serde(rename = "runner.started", rename_all = "camelCase")]
-        RunnerStarted { agent_id: String, runner_id: String },
+        RunnerStarted {
+            agent_id: String,
+            runner_id: String,
+            /// 이 기기에 정의가 없어 빼고 띄운 MCP 서버 이름들. 없으면 싣지 않는다 — 옛 서버는 모르는 칸을 버린다.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            missing_mcp: Vec<String>,
+        },
         #[serde(rename = "runner.exited", rename_all = "camelCase")]
         RunnerExited {
             runner_id: String,
@@ -1046,5 +1052,23 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// 정의가 없어 뺀 MCP 이름은 있을 때만 실린다 — 옛 오퍼레이터의 프레임(칸 없음)도 그대로 읽힌다.
+    #[test]
+    fn runner_started_names_missing_mcp_only_when_there_is_one() {
+        let f = |missing: &[&str]| OperatorToServerFrame::RunnerStarted {
+            agent_id: "a".into(),
+            runner_id: "r".into(),
+            missing_mcp: missing.iter().map(|s| s.to_string()).collect(),
+        };
+        let old = json!({"type": "runner.started", "agentId": "a", "runnerId": "r"});
+        assert_eq!(serde_json::to_value(f(&[])).unwrap(), old);
+        assert_eq!(
+            serde_json::from_value::<OperatorToServerFrame>(old).unwrap(),
+            f(&[])
+        );
+        let v = serde_json::to_value(f(&["jira", "slack"])).unwrap();
+        assert_eq!(v["missingMcp"], json!(["jira", "slack"]));
     }
 }

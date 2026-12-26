@@ -53,7 +53,8 @@ export type OperatorToServerFrame =
        * "모른다"로 적는다(빈 문자열 같은 거짓 값을 보내지 않는다).
        */
       version?: string }
-  | { type: 'runner.started'; agentId: string; runnerId: string }
+  /** `missingMcp` — 이 기기에 정의가 없어 빼고 띄운 MCP 서버 이름들. 없으면 싣지 않는다. */
+  | { type: 'runner.started'; agentId: string; runnerId: string; missingMcp?: string[] }
   /**
    * `reason` 은 러너가 아니라 오퍼레이터의 판단이다(배정 거절: personal_on_foreign_operator,
    * mcp_server_missing:<이름>). 그때는 러너가 없었으므로 `agentId` 를 함께 준다 — 서버가 그 사유를

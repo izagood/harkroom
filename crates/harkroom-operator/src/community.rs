@@ -100,6 +100,9 @@ pub fn local_agent_of(entry: &Value, pool_default: bool) -> LocalAgent {
 /// 새로 띄운 러너를 서버에 알리는 자리(agent id, runner id).
 pub type StartedSink = Box<dyn Fn(&str, &str) + Send + Sync>;
 
+/// 에이전트 id → 뺀 MCP 이름들.
+pub type MissingMcp = Arc<Mutex<std::collections::HashMap<String, Vec<String>>>>;
+
 /// TS `runnerDeps` — 실제 러너 표·러너 링크·로컬 설정·MCP 정의에 잇는다.
 pub struct SystemDeps {
     pub runners: Arc<RunnerTable>,
@@ -112,6 +115,8 @@ pub struct SystemDeps {
     pub mcp_registry: PathBuf,
     pub claude_config: Option<PathBuf>,
     pub oauth: Arc<McpOAuth>,
+    /// 에이전트마다 마지막 기동에서 정의가 없어 뺀 MCP 이름 — `on_started` 가 읽는다.
+    pub missing_mcp: MissingMcp,
     /// 하네스 MCP 설정 파일을 쓸 폴더(`<root>/operator/mcp`).
     pub mcp_dir: PathBuf,
     pub operator_bin: String,
@@ -318,9 +323,15 @@ impl AssignmentDeps for SystemDeps {
             &auth.tokens,
             &auth.expired,
         );
+        // 없는 것만 빼고 띄운다 — MCP 하나 때문에 에이전트 전체가 답을 못 하면 안 된다. 빠진 이름은 `runner.started` 가 서버에 싣는다.
         if !built.missing.is_empty() {
-            return Err(built.missing);
+            eprintln!(
+                "이 머신에 정의가 없는 MCP 를 빼고 띄운다: agent={} — {}",
+                definition.handle,
+                built.missing.join(", ")
+            );
         }
+        lock(&self.missing_mcp).insert(definition.agent_id.clone(), built.missing);
         if crate::mcp_config::without_missing_avcs(
             &mut built.mcp_servers,
             self.harness_path.as_deref(),
