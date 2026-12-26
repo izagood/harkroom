@@ -8,7 +8,7 @@ use harkroom_server::core::mcp::msg_post::{answer_call, answer_report};
 use harkroom_server::core::msg_post::{PostState, RestState, routes};
 use harkroom_server::core::turn_lease::{Issue, issue};
 use harkroom_server::core::turn_settle::settle_canceled_turn;
-use harkroom_server::core::wake_origin::{self, turn_work};
+use harkroom_server::core::wake_origin::{self, Unmarked, turn_work};
 use harkroom_server::loops::delegation_deadline::sweep;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -1273,8 +1273,8 @@ impl World {
     }
 
     /// 사람 A 가 `who` 의 턴(원인 글 `cause`)을 멈췄다.
-    async fn stop(&self, who: &Account, root: &str, cause: &str) {
-        wake_origin::cancel_turn(&self.pool, &who.id, &self.ch, root, cause, &self.a.0.id).await;
+    async fn stop(&self, who: &Account, root: &str, cause: &str) -> Option<Unmarked> {
+        wake_origin::cancel_turn(&self.pool, &who.id, &self.ch, root, cause, &self.a.0.id).await
     }
 
     async fn canceled_via(&self, work: &str) -> Option<String> {
@@ -1305,7 +1305,12 @@ async fn a_watch_of_a_stopped_root_turn_reads_as_canceled() {
         if ended_first {
             x.end(&l).await;
         }
-        x.stop(&x.bot, &head, &head).await;
+        assert_eq!(x.stop(&x.bot, &head, &head).await, None);
+        assert_eq!(
+            x.stop(&x.bot, &head, &head).await,
+            None,
+            "이미 적힌 일은 못 적은 것이 아니다"
+        );
         x.end(&l).await;
         x.merged(&x.bot, &w).await;
         assert!(x.works_of(&x.bot, "pr_watch").await.contains(&root));
@@ -1318,7 +1323,7 @@ async fn a_watch_of_a_stopped_root_turn_reads_as_canceled() {
     }
 }
 
-/// 일을 모르거나 담당이 아닌 턴의 멈춤은 아무 일도 취소하지 않는다. 오래전에 끝난 턴도 같다.
+/// 일을 모르거나 담당이 아닌 턴의 멈춤은 아무 일도 취소하지 않는다. 오래전에 끝난 턴도 같다. 까닭은 저마다 다른 코드로 돌아온다.
 #[tokio::test]
 async fn an_unknown_turn_cancels_nothing() {
     let Some(x) = world().await else { return };
@@ -1333,18 +1338,49 @@ async fn an_unknown_turn_cancels_nothing() {
         Some(&root),
         "남의 일을 단 턴이어야 한다"
     );
-    x.stop(&second, &head, &borrowed).await;
-    x.stop(&x.bot, &head, "").await;
-    x.stop(&x.bot, &head, &borrowed).await;
-    x.stop(&x.bot, &borrowed, &head).await;
-    sqlx::query(
-        "update secret_turn_lease set ended_at = now() - interval '2 minutes' where id = $1::uuid",
+    for (who, thread, cause, why) in [
+        (&second, &head, borrowed.as_str(), Unmarked::NotOwner),
+        (&x.bot, &head, "", Unmarked::NoCause),
+        (&x.bot, &head, &borrowed, Unmarked::NoLease),
+        (&x.bot, &borrowed, &head, Unmarked::NoLease),
+        (&x.bot, &String::new(), &head, Unmarked::NoPlace),
+    ] {
+        assert_eq!(x.stop(who, thread, cause).await, Some(why));
+    }
+    // 같은 원인 글의 임대가 둘(막 끝난 것과 도는 것)인데 하나에만 일이 있으면 어느 턴인지 모른다. 둘 다 없으면 일을 모른다.
+    let twin: String = sqlx::query_scalar(
+        "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at, ended_at) \
+         select gen_random_uuid()::text, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at, now() \
+           from secret_turn_lease where id = $1::uuid returning id::text",
     )
     .bind(&l)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    for (lease, why) in [(&twin, Unmarked::Split), (&l, Unmarked::NoWork)] {
+        sqlx::query("update secret_turn_lease set auth_work_id = null where id = $1::uuid")
+            .bind(lease)
+            .execute(&x.pool)
+            .await
+            .unwrap();
+        assert_eq!(x.stop(&x.bot, &head, &head).await, Some(why));
+    }
+    sqlx::query("update secret_turn_lease set auth_work_id = $1::uuid where cause_message_id = $2::uuid and agent_id = $3::uuid")
+        .bind(&root)
+        .bind(&head)
+        .bind(&x.bot.id)
+        .execute(&x.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "update secret_turn_lease set ended_at = now() - interval '2 minutes' where id in ($1::uuid, $2::uuid)",
+    )
+    .bind(&l)
+    .bind(&twin)
     .execute(&x.pool)
     .await
     .unwrap();
-    x.stop(&x.bot, &head, &head).await;
+    assert_eq!(x.stop(&x.bot, &head, &head).await, Some(Unmarked::NoLease));
     let touched: i64 =
         sqlx::query_scalar("select count(*) from auth_work where canceled_at is not null and thread_root_id = $1::uuid")
             .bind(&head)

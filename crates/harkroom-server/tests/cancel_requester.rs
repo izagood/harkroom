@@ -648,4 +648,30 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
     }
     assert!(!e.waiting(&wakes[1]).await && !e.waiting(&wakes[2]).await);
     assert!(e.judged_canceled(&agent, &owners_old).await);
+
+    // ── 취소를 못 적은 멈춤은 까닭이 측정에 남는다 — 터미널과 적힌 멈춤은 남지 않는다 ──
+    harkroom_server::core::measure::enable(e.admin.clone());
+    for sid in ["s2", "s4", "s7", "s8"] {
+        assert_eq!(e.cancel(&own, sid).await, 202);
+    }
+    let unmarked = async || -> Vec<(String, String)> {
+        sqlx::query_as(
+            "select thread_root_id::text, detail->>'branch' from measure_event \
+              where kind = $1 and account_id = $2::uuid order by 1",
+        )
+        .bind(harkroom_server::core::wake_origin::KIND_CANCEL_UNMARKED)
+        .bind(&agent)
+        .fetch_all(&e.admin)
+        .await
+        .unwrap()
+    };
+    let mut want = [roots[6].clone(), roots[7].clone()].map(|r| (r, "no_cause".to_owned()));
+    want.sort();
+    for _ in 0..50 {
+        if unmarked().await.len() >= want.len() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(unmarked().await, want);
 }

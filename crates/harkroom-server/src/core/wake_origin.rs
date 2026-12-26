@@ -483,9 +483,11 @@ pub const PLAN_AUTO_WORK_SQL: &str = "select k.id::text from thread_plan p \
       where p.root_id = $1::uuid and p.auto_until is not null and p.auto_by = $2::uuid";
 
 /// 멈춘 턴(에이전트 `$1`, 채널 `$2`, 스레드 `$3`, 원인 글 `$4`)의 일. 멈춤 신호를 받은 러너가 먼저 끝냈을 수 있어 막 끝난 임대까지 본다.
-/// 고른 임대가 모두 같은 일을 가리킬 때만이다.
-pub const STOPPED_TURN_SQL: &str = "select case when count(*) = count(l.auth_work_id) and count(distinct l.auth_work_id) = 1 \
-            then min(l.auth_work_id::text) end \
+/// 고른 임대가 모두 같은 일을 가리킬 때만이고, 아니면 [`Unmarked`] 의 코드다. 늘 한 줄이라 빈 답은 읽기 실패다.
+pub const STOPPED_TURN_SQL: &str = "select case when count(*) = 0 then 'no_lease' \
+            when count(l.auth_work_id) = 0 then 'no_work' \
+            when count(*) <> count(l.auth_work_id) or count(distinct l.auth_work_id) > 1 then 'split' \
+            else min(l.auth_work_id::text) end \
        from secret_turn_lease l \
       where l.agent_id = $1::uuid and l.channel_id = $2::uuid and l.thread_root_id = $3::uuid and l.cause_message_id = $4::uuid \
         and l.expires_at > now() and (l.ended_at is null or l.ended_at > now() - interval '1 minute')";
@@ -976,12 +978,72 @@ pub async fn plan_auto(conn: &mut PgConnection, thread: Option<&str>, by: &str) 
 }
 
 /// 일 하나에 취소를 적는다([`CANCEL_WORK_SQL`]).
-async fn cancel(conn: &mut PgConnection, work: &str, by: &str, via: &str) {
-    write(conn, "cancel", CANCEL_WORK_SQL, &[work, by, via]).await;
+async fn cancel(conn: &mut PgConnection, work: &str, by: &str, via: &str) -> Option<u64> {
+    write(conn, "cancel", CANCEL_WORK_SQL, &[work, by, via]).await
+}
+
+/// 사람이 멈춘 턴의 일에 취소를 적지 못한 까닭 — 측정 [`KIND_CANCEL_UNMARKED`] 의 `detail.branch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unmarked {
+    /// 일 잇기가 꺼져 있다([`ready`]).
+    Off,
+    /// 세션에 에이전트·채널·스레드 가운데 하나가 없다.
+    NoPlace,
+    /// 세션에 원인 글이 없거나 깨졌다.
+    NoCause,
+    /// 세션과 맞는 임대가 없다.
+    NoLease,
+    /// 임대에 일이 안 적혀 있다.
+    NoWork,
+    /// 맞는 임대들이 같은 일을 가리키지 않는다.
+    Split,
+    /// 그 에이전트가 그 일의 담당이 아니다 — 적지 않는 것이 맞는 경우다.
+    NotOwner,
+    /// 읽거나 쓰지 못했다.
+    Db,
+}
+
+impl Unmarked {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Unmarked::Off => "off",
+            Unmarked::NoPlace => "no_place",
+            Unmarked::NoCause => "no_cause",
+            Unmarked::NoLease => "no_lease",
+            Unmarked::NoWork => "no_work",
+            Unmarked::Split => "split",
+            Unmarked::NotOwner => "not_owner",
+            Unmarked::Db => "db_error",
+        }
+    }
+}
+
+/// 사람이 멘션 턴을 멈췄는데 그 일에 취소를 적지 못한 한 건 — `ref_id` 는 원인 글, `detail.branch` 는 [`Unmarked`] 의 코드.
+pub const KIND_CANCEL_UNMARKED: &str = "auth_work.cancel_unmarked";
+
+/// 못 적은 한 건의 측정 줄(순수). 깨진 id 는 비운다 — 줄은 남아야 한다.
+pub fn unmarked_event(
+    agent: &str,
+    channel: &str,
+    thread: &str,
+    cause: &str,
+    why: Unmarked,
+) -> super::measure::Event {
+    let id = |v: &str| super::msg_read::is_uuid(v).then(|| v.to_owned());
+    super::measure::Event {
+        kind: KIND_CANCEL_UNMARKED,
+        account_id: id(agent),
+        channel_id: id(channel),
+        thread_root_id: id(thread),
+        ref_id: id(cause),
+        value: Some(1),
+        detail: Some(serde_json::json!({ "branch": why.code() })),
+    }
 }
 
 /// 사람 `by` 가 멈춘 턴의 일을 취소로 적는다([`STOPPED_TURN_SQL`]). 멈춤 신호가 나간 뒤 부른다. `cause` 는 멈춘 세션의 원인 글이다 —
-/// 없거나 임대와 맞지 않으면, 또 그 에이전트가 그 일의 담당이 아니면 아무 일도 취소하지 않는다. 던지지 않는다.
+/// 없거나 임대와 맞지 않으면, 또 그 에이전트가 그 일의 담당이 아니면 아무 일도 취소하지 않는다. 던지지 않는다. 적지 못했으면
+/// 까닭을 로그와 측정([`KIND_CANCEL_UNMARKED`])에 남기고 돌려준다. 이미 취소된 일은 적힌 것이다.
 pub async fn cancel_turn(
     pool: &sqlx::PgPool,
     agent: &str,
@@ -989,33 +1051,58 @@ pub async fn cancel_turn(
     thread: &str,
     cause: &str,
     by: &str,
-) {
-    let known = [agent, channel, thread, cause, by]
-        .iter()
-        .all(|id| super::msg_read::is_uuid(id));
-    if !ready() || !known {
-        return;
+) -> Option<Unmarked> {
+    let why = mark_turn(pool, agent, channel, thread, cause, by)
+        .await
+        .err()?;
+    eprintln!("wake origin: stopped turn not marked ({})", why.code());
+    super::measure::record(unmarked_event(agent, channel, thread, cause, why));
+    Some(why)
+}
+
+async fn mark_turn(
+    pool: &sqlx::PgPool,
+    agent: &str,
+    channel: &str,
+    thread: &str,
+    cause: &str,
+    by: &str,
+) -> Result<(), Unmarked> {
+    use super::msg_read::is_uuid;
+    if !ready() {
+        return Err(Unmarked::Off);
     }
-    let mut conn = match pool.acquire().await {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!(
-                "wake origin: cancel not written ({})",
-                crate::db_trace::kind(&e)
-            );
-            return;
-        }
-    };
-    let work = read(
+    if ![agent, channel, thread].iter().all(|id| is_uuid(id)) {
+        return Err(Unmarked::NoPlace);
+    }
+    if !is_uuid(cause) {
+        return Err(Unmarked::NoCause);
+    }
+    let mut conn = pool.acquire().await.map_err(|_| Unmarked::Db)?;
+    let found = read(
         &mut conn,
         "stopped lease",
         STOPPED_TURN_SQL,
         &[agent, channel, thread, cause],
     )
-    .await;
-    if let Some(w) = own(&mut conn, agent, work).await {
-        cancel(&mut conn, &w, by, "turn_stop").await;
+    .await
+    .ok_or(Unmarked::Db)?;
+    let work = match found.as_str() {
+        "no_lease" => return Err(Unmarked::NoLease),
+        "no_work" => return Err(Unmarked::NoWork),
+        "split" => return Err(Unmarked::Split),
+        w => w,
+    };
+    let own = read_all(&mut conn, "own", OWN_WORK_SQL, &[work, agent])
+        .await
+        .ok_or(Unmarked::Db)?;
+    if own.is_empty() {
+        return Err(Unmarked::NotOwner);
     }
+    cancel(&mut conn, work, by, "turn_stop")
+        .await
+        .map(|_| ())
+        .ok_or(Unmarked::Db)
 }
 
 /// 사람 `by` 가 멈춤 카드로 닫은 목적의 일을 취소로 적는다 — 그 목적 글 `source` 가 담당 `agent` 에게 세운 뿌리 일과, 카드를 부른 턴
