@@ -507,6 +507,38 @@ abstract class Strings {
   String permLimitUses(int n);
 
   /// 권한 카드(W4 위임장).
+  // 머지 카드의 [이 일의 스레드에 더하기].
+  String get permWorkRow;
+  String get permWorkApplies;
+  String get permWorkUntilRow;
+  String permWorkUntil(String span);
+  String get permWorkAppliesMine;
+  String get permWorkAppliesTheirs;
+  String permWorkAgent(String agent);
+  String get permWorkAgentUnnamed;
+  String get permWorkLoading;
+  String get permWorkFailed;
+  String get permWorkUnnamed;
+  String get permWorkHidden;
+  String get permWorkHiddenEnded;
+  String get permWorkAdd;
+  String permWorkAddUpTo(String span);
+  String get permWorkClosed;
+  String get permWorkNotMine;
+  String get permWorkNotPending;
+  String get permWorkNone;
+  String get permWorkElsewhere;
+  String get permWorkDenyOnly;
+  String get permWorkDenyOnlyRequester;
+  String get permWorkDenyOnlyClosed;
+  String get permWorkHead;
+  String get permStateAddedWork;
+  String get permStateWorkRevoked;
+  String permResultAddedWork(String who);
+  String get permOldMerge;
+  String get permOldMergeDenyOnly;
+  String get permOldMergeRefused;
+  
   String permLimitDays(int n);
 
   /// 권한 카드(W4 위임장).
@@ -2031,6 +2063,32 @@ Map<String, String> stringsToMap(Strings s) => {
       'permDecideByListUnnamed': s.permDecideByListUnnamed,
       'permDecideByChannelUnnamed': s.permDecideByChannelUnnamed,
       'permDecideByCommunityUnnamed': s.permDecideByCommunityUnnamed,
+      'permWorkRow': s.permWorkRow,
+      'permWorkApplies': s.permWorkApplies,
+      'permWorkUntilRow': s.permWorkUntilRow,
+      'permWorkAppliesMine': s.permWorkAppliesMine,
+      'permWorkAppliesTheirs': s.permWorkAppliesTheirs,
+      'permWorkAgentUnnamed': s.permWorkAgentUnnamed,
+      'permWorkLoading': s.permWorkLoading,
+      'permWorkFailed': s.permWorkFailed,
+      'permWorkUnnamed': s.permWorkUnnamed,
+      'permWorkHidden': s.permWorkHidden,
+      'permWorkHiddenEnded': s.permWorkHiddenEnded,
+      'permWorkAdd': s.permWorkAdd,
+      'permWorkClosed': s.permWorkClosed,
+      'permWorkNotMine': s.permWorkNotMine,
+      'permWorkNotPending': s.permWorkNotPending,
+      'permWorkNone': s.permWorkNone,
+      'permWorkElsewhere': s.permWorkElsewhere,
+      'permWorkDenyOnly': s.permWorkDenyOnly,
+      'permWorkDenyOnlyRequester': s.permWorkDenyOnlyRequester,
+      'permWorkDenyOnlyClosed': s.permWorkDenyOnlyClosed,
+      'permWorkHead': s.permWorkHead,
+      'permStateAddedWork': s.permStateAddedWork,
+      'permStateWorkRevoked': s.permStateWorkRevoked,
+      'permOldMerge': s.permOldMerge,
+      'permOldMergeDenyOnly': s.permOldMergeDenyOnly,
+      'permOldMergeRefused': s.permOldMergeRefused,
       'permErrForbidden': s.permErrForbidden,
       'permErrMandateUnavailable': s.permErrMandateUnavailable,
       'permViaChat': s.permViaChat,

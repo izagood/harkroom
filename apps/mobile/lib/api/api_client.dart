@@ -13,7 +13,7 @@ import 'owner_ask.dart';
 import 'thread_plan.dart';
 import 'thread_title.dart';
 import 'thread_results.dart';
-import 'permission_card.dart' show DecideCheck;
+import 'permission_card.dart' show CardWork, DecideCheck;
 
 /// 서버 REST 클라이언트. 데스크탑 `api.ts` 의 **같은 규약**을 따른다:
 /// `Authorization: Bearer <token>`, JSON 본문, `{ error: { code, message } }` 오류 봉투.
@@ -660,6 +660,10 @@ class ApiClient {
   /// 이 채널에서 이 에이전트의 권한 카드를 내가 정할 수 있나(서버 0.4.315~, P1). 화면은 판정하지 않고 이 값으로 버튼을 그린다.
   Future<DecideCheck> decideCheck(String agentId, String channelId) async =>
       DecideCheck.fromJson(_obj(await _send('GET', '/agents/$agentId/decide-check?channelId=${Uri.encodeQueryComponent(channelId)}')));
+
+  /// 이 머지 카드가 어느 일에 더하는지(서버 0.5.641~). 서버가 표지를 단 카드에서만 묻는다.
+  Future<CardWork> cardWork(String agentId, String requestId) async =>
+      CardWork.fromJson(_obj(await _send('GET', '/agents/$agentId/permission-requests/$requestId/work')));
 
   /// 소유자 확인 카드의 내용 — 소유자의 사람 세션에만 온다. 저장하지 않는다.
   Future<OwnerApprovalView> ownerApproval(String messageId) async =>
