@@ -650,6 +650,16 @@ pub fn answer(m: &Material, device_gate: bool) -> Value {
     })
 }
 
+/// 계정 풀을 목록에 넣을 때 서버가 견주는 기기 id — 풀이 이 가운데 하나에 있어야 넣어진다(`exec_credential` 의 넣기 조건과 같다).
+/// `wide`(기기 더하기 켜짐)면 배정 ∪ 더한 기기, 아니면 배정 기기만. 화면이 [추가]를 미리 끄는 데 쓴다 — 최종 판정은 넣기다.
+pub fn pool_devices(m: &Material, wide: bool) -> Value {
+    m.devices
+        .iter()
+        .filter(|d| d.assigned || (wide && d.allowed))
+        .map(|d| d.id.as_str())
+        .collect()
+}
+
 /// 답의 한 줄에 그 표지를 실을까(순수). 키 줄은 언제나 싣는다(키 한도는 키에 붙는다). 그 밖의 줄은 이 답에서 쓸 수 있다고
 /// 판정된 기기 가운데 하나에 걸리는([`limit_hits`]) 표지만 싣는다.
 fn mark_shows(line: &Value, mark: &LimitRow) -> bool {
@@ -758,7 +768,9 @@ pub async fn read(
     } else {
         None
     };
-    Ok(with_limits(answer(&m, device_gate), marks.as_deref()))
+    let mut v = with_limits(answer(&m, device_gate), marks.as_deref());
+    v["poolDevices"] = pool_devices(&m, super::exec_credential::wide_devices());
+    Ok(v)
 }
 
 #[cfg(test)]
@@ -838,6 +850,19 @@ mod tests {
             devices: vec![dev(D1, OWNER, true), dev(D2, OTHER, false)],
             lines,
         }
+    }
+
+    /// [추가] 를 미리 끄는 근거 — 기기 더하기가 꺼져 있으면 허용 표에 남은 기기는 세지 않는다(넣기도 안 센다).
+    #[test]
+    fn pool_devices_follow_the_add_condition() {
+        let mut m: Material = serde_json::from_value(json!({
+            "harness": "claude-code", "configured": true, "agentOwner": OWNER, "devices": [], "lines": []
+        }))
+        .unwrap();
+        assert_eq!(pool_devices(&m, true), json!([]));
+        m.devices = vec![dev(D1, OWNER, true), dev(D2, OWNER, false)];
+        assert_eq!(pool_devices(&m, false), json!([D1]));
+        assert_eq!(pool_devices(&m, true), json!([D1, D2]));
     }
 
     #[test]

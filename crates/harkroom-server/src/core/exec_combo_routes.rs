@@ -37,6 +37,8 @@ type St = State<Arc<ExecComboState>>;
 pub fn status_of(e: &ComboError) -> (StatusCode, &'static str) {
     match e {
         ComboError::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
+        // 상태는 전과 같은 403 이다 — 코드를 모르는 옛 앱은 지금처럼 일반 실패로 읽는다.
+        ComboError::PoolNotOnDevice => (StatusCode::FORBIDDEN, "pool_not_on_agent_device"),
         ComboError::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
         ComboError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
         ComboError::Conflict => (StatusCode::CONFLICT, "conflict"),
@@ -50,6 +52,11 @@ pub(crate) fn fail(e: ComboError) -> Response {
         ComboError::Db(e) => internal(e),
         ComboError::Invalid(field) => json_err(status, code, &format!("{field}: invalid")),
         ComboError::Forbidden => json_err(status, code, "not allowed"),
+        ComboError::PoolNotOnDevice => json_err(
+            status,
+            code,
+            "the pool is not on a device this agent runs on",
+        ),
         ComboError::NotFound => json_err(status, code, "no such item"),
         ComboError::Conflict => json_err(status, code, "name taken or still in use"),
     }
@@ -221,6 +228,25 @@ mod tests {
         );
         assert_eq!(status_of(&ComboError::NotFound).0, StatusCode::NOT_FOUND);
         assert_eq!(status_of(&ComboError::Conflict).0, StatusCode::CONFLICT);
+    }
+
+    /// 다른 기기의 풀 거절은 403 그대로이고 코드만 다르다. 문구에 기기·풀 이름을 싣지 않는다.
+    #[tokio::test]
+    async fn pool_on_another_device_keeps_403_with_its_own_code() {
+        for (e, code, message) in [
+            (ComboError::Forbidden, "forbidden", "not allowed"),
+            (
+                ComboError::PoolNotOnDevice,
+                "pool_not_on_agent_device",
+                "the pool is not on a device this agent runs on",
+            ),
+        ] {
+            let r = fail(e);
+            assert_eq!(r.status(), StatusCode::FORBIDDEN);
+            let b = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(v, json!({ "error": { "code": code, "message": message } }));
+        }
     }
 
     #[test]

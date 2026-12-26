@@ -366,6 +366,24 @@ async fn add_hits(w: &PgPool, actor: &str, agent: &str, cred: &str, tier: bool) 
     hit.is_some()
 }
 
+/// 넣기가 거절된 까닭.
+async fn refusal(
+    w: &PgPool,
+    actor: &str,
+    agent: &str,
+    cred: &str,
+    wide: bool,
+    tier: bool,
+) -> String {
+    sqlx::query_scalar(ec::allow_add_refusal_sql(wide, tier))
+        .bind(actor)
+        .bind(agent)
+        .bind(cred)
+        .fetch_one(w)
+        .await
+        .unwrap()
+}
+
 /// X6a — 단계 고르기 판(`tier`)은 풀 줄의 기기를 「첫 기기」(`operator_id`)가 아니라 「있음」 줄로, 주인을 줄의 주인으로 본다.
 /// 꺼짐 판은 그대로다. 문장을 직접 고르므로 스위치(프로세스 전역)를 켜지 않는다.
 #[tokio::test]
@@ -405,6 +423,27 @@ async fn tier_variants_read_presence_and_line_owner_off_stays() {
     // 줄 주인이 아니면 켬 판도 거절(에이전트 주인도 아님). 남의 풀도 거절.
     assert!(!add_hits(&w, &other, &bot, &shared, true).await);
     assert!(!add_hits(&w, &owner, &bot, &foreign_pool, true).await);
+
+    // 거절 까닭 — 「기기에 없음」은 에이전트와 풀이 둘 다 부른 사람 것일 때만. 남의 풀은 그 풀이 어디 있든 줄 주인에서 갈린다.
+    let foreign_bot = agent(&admin, "x6-foreign-bot", &other, &first).await;
+    let missing = "00000000-0000-4000-8000-000000000000".to_owned();
+    for wide in [false, true] {
+        for tier in [false, true] {
+            for (actor, bot, cred, want) in [
+                (&owner, &bot, &only_first, "pool_not_on_device"),
+                (&owner, &bot, &foreign_pool, "not_credential_owner"),
+                (&other, &bot, &only_first, "not_agent_owner"),
+                (&other, &bot, &foreign_pool, "not_agent_owner"),
+                (&other, &foreign_bot, &only_first, "not_credential_owner"),
+                (&other, &foreign_bot, &shared, "not_credential_owner"),
+                (&owner, &bot, &missing, "no_credential"),
+            ] {
+                assert!(!add_hits(&w, actor, bot, cred, tier).await);
+                let got = refusal(&w, actor, bot, cred, wide, tier).await;
+                assert_eq!(got, want, "wide={wide} tier={tier}");
+            }
+        }
+    }
 
     // ── 2. 목록: 넣어 둔 줄을 꺼짐 판은 못 쓰는 줄로, 켬 판은 쓸 수 있는 줄 + 있음 기기 수 + 내 것으로 읽는다.
     run(
