@@ -38,8 +38,8 @@ async fn called(pool: &PgPool, ch: &str, author: &str, agent: &str) -> String {
     .await;
     run(
         pool,
-        "insert into wake(account_id, message_id, reason, wire_id, state, created_at) \
-         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state, created_at) \
+         values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
         &[agent, &m],
     )
     .await;

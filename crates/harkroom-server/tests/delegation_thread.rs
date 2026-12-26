@@ -32,8 +32,8 @@ async fn opt(pool: &PgPool, sql: &'static str, binds: &[&str]) -> Option<String>
     q.fetch_one(pool).await.unwrap()
 }
 
-const WAKE: &str = "insert into wake(account_id, message_id, reason, wire_id, state) \
-     values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')";
+const WAKE: &str = "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+     values ('human_post', $1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')";
 const WAKE_D: &str = "select delegation_id::text from wake where account_id = $1::uuid and message_id = $2::uuid \
      order by created_at desc limit 1";
 const LEASE_D: &str = "select delegation_id::text from secret_turn_lease where id = $1::uuid";
