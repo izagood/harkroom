@@ -408,8 +408,10 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   // 7일 승인이면 그 grant 의 기한이다(줄의 `limits.until` 과 같은 값). 명령 카드의 기한은 command_grant(한 번·한 시간)라 뺀다.
   // 설정에서 따로 거둔 뒤인지는 카드가 모른다 — 기한만 본다.
   const grantExpiresAt = typeof src.request?.grantExpiresAt === 'string' ? src.request.grantExpiresAt : null;
-  // 일에 더한 허락은 7일 허락(account_grant)을 만들지 않는다.
-  const grantLive = !addedWork && !!grantExpiresAt && src.request?.kind !== 'command' && status === 'granted'
+  // 일에 더한 허락과 위임장에 더한 머지는 7일 허락(account_grant)을 만들지 않는다 — 머지 카드의 기한은 그 줄의 것이다.
+  // 옛 답 `approve` 로 준 머지는 7일 허락이 따로 남는다.
+  const mergeLineOnly = src.request?.kind === 'merge' && !!answeredWith && MANDATE_STANDING.includes(answeredWith);
+  const grantLive = !addedWork && !mergeLineOnly && !!grantExpiresAt && src.request?.kind !== 'command' && status === 'granted'
     && !(answeredWith && !STANDING.includes(answeredWith)) && new Date(grantExpiresAt).getTime() > Date.now();
   const grantAgentId = typeof src.request?.agentId === 'string' ? src.request.agentId : null;
   const grantDate = (iso: string) => {

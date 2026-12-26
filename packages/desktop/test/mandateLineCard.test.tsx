@@ -433,6 +433,20 @@ describe('W4 mandate line card', () => {
       expect(screen.getByTestId('mandate-ended').textContent).toContain('줄을 뺐다 · 7일 허락은 남음');
     });
 
+    it('merge line added to a mandate: the date is the line\'s own, so nothing claims a grant stays. An old plain approve still leaves one', () => {
+      const future = new Date(Date.now() + 3 * 86_400_000).toISOString();
+      for (const answeredWith of ['approve_mandate', 'approve_new_mandate']) {
+        render(<AskCard message={card({ pr: { status: 'granted', lineId: 'ln1', kind: 'merge', grantExpiresAt: future }, ask: { answeredWith, answeredBy: ME } })} />);
+        fireEvent.click(screen.getByTestId('mandate-line-revoke'));
+        expect(screen.queryByTestId('mandate-revoke-grant-live')).toBeNull();
+        expect(screen.getByRole('dialog').textContent).toContain('에이전트가 다시 묻는다');
+        cleanup();
+      }
+      render(<AskCard message={card({ pr: { status: 'granted', lineId: 'ln1', kind: 'merge', grantExpiresAt: future }, ask: { answeredWith: 'approve', answeredBy: ME } })} />);
+      fireEvent.click(screen.getByTestId('mandate-line-revoke'));
+      expect(screen.getByTestId('mandate-revoke-grant-live')).toBeTruthy();
+    });
+
     it('expired grant or command card: dialog keeps the ask-again sentence, state is plain 「줄을 뺐다」', () => {
       const past = new Date(Date.now() - 60_000).toISOString();
       render(<AskCard message={added({ grantExpiresAt: past })} onOpenSettings={vi.fn()} />);

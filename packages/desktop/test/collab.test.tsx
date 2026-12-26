@@ -3,11 +3,13 @@
  * 모름을 0 으로 그리지 않기, 상태 이름 고르기, 올린 쪽의 말을 확인된 것처럼 적지 않기, 옛 서버에 없는 값을 지어내지 않기.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { CollabOp, CollabProposal, CollabProposalsView, CollabRepoView } from '@harkroom/shared';
+import { ProposalsPane } from '../src/components/ProposalsPane';
 import { Workspace } from '../src/components/Workspace';
-import { conflictReason, countFor, decisionOutcome, keyTail, matchesFilter, missingCheck, proposalChecks, proposalFiles, proposalKind } from '../src/lib/collabProposals';
-import { useActiveStore as useAppStore } from '../src/state/communities';
+import { ApiError } from '../src/lib/api';
+import { cleanDeep, conflictReason, countFor, decisionOutcome, keyTail, matchesFilter, missingCheck, proposalChecks, proposalFiles, proposalKind } from '../src/lib/collabProposals';
+import { useActiveStore as useAppStore, useCommunityRegistry } from '../src/state/communities';
 import { Controller, setController } from '../src/state/controller';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { acc, chan, fakeApi } from './helpers/fakeApi';
@@ -91,6 +93,11 @@ describe('변경 제안 — 값 읽기', () => {
     expect(decisionOutcome(proposal('b', { ops: [op('theirs')] }), { oid: 'd', reason: '', decidedByKeyId: null })).toBeNull();
   });
 
+  it('받은 글에서 방향 바꿈 문자를 지우고 줄바꿈은 남긴다', () => {
+    const got = cleanDeep({ files: [{ path: 'a\u202etxt.exe' }], reason: '하나\r\n둘\u202e', count: 2, none: null });
+    expect(got).toEqual({ files: [{ path: 'a txt.exe' }], reason: '하나\n둘 ', count: 2, none: null });
+  });
+
   it('끝자리는 글자와 숫자로 네 자다', () => expect(keyTail('ed25519:zzza41f==')).toBe('a41f'));
 });
 
@@ -155,8 +162,10 @@ describe('변경 제안 — 화면', () => {
     const detail = await open('하나');
     fireEvent.click(detail.getByRole('button', { name: '「둘」' }));
     expect(within(screen.getByTestId('collab-detail')).getByRole('heading', { level: 1 }).textContent).toBe('둘');
+    expect(document.activeElement?.tagName).toBe('H1');
     fireEvent.click(pane.getByTestId('collab-back'));
     expect(document.activeElement?.textContent).toBe('둘');
+    expect(document.activeElement?.tagName).toBe('BUTTON');
   });
 
   it('옛 서버: 없는 값을 지어내지 않는다', async () => {
@@ -176,5 +185,82 @@ describe('변경 제안 — 화면', () => {
     useAppStore.getState().set({ myTurnOpen: true });
     fireEvent.click(screen.getByTestId('sidebar-proposals'));
     expect(useAppStore.getState().myTurnOpen).toBe(false);
+  });
+});
+
+describe('변경 제안 — 누구의 답인가', () => {
+  const answer = (title: string) => view([repo([proposal(title)])]);
+  const session = (ask: () => Promise<CollabProposalsView>) => new Controller(fakeApi({ collabProposals: ask }));
+  const later = () => { let done!: (v: CollabProposalsView) => void; const wait = new Promise<CollabProposalsView>((r) => { done = r; }); return { wait, done }; };
+  const pane = () => render(<ProposalsPane onOpenConnection={vi.fn()} />);
+  const row = (title: string) => screen.queryByTestId(`collab-row-${title}`);
+
+  it('화면을 닫은 뒤 늦게 온 답은 버린다', async () => {
+    const first = later();
+    const second = later();
+    const ask = vi.fn().mockReturnValueOnce(first.wait).mockReturnValueOnce(second.wait);
+    setController(session(ask));
+    pane().unmount();
+    await act(async () => { first.done(answer('옛것')); });
+    pane();
+    expect(row('옛것')).toBeNull();
+    await act(async () => { second.done(answer('새것')); });
+    expect(row('새것')).toBeTruthy();
+  });
+
+  it('계정이 바뀌면 앞 목록이 곧바로 사라지고 새로 묻는다. 앞 계정의 늦은 답도 서지 않는다', async () => {
+    const slow = later();
+    const mine = vi.fn().mockResolvedValueOnce(answer('앞 계정')).mockReturnValueOnce(slow.wait);
+    setController(session(mine));
+    pane();
+    await waitFor(() => expect(row('앞 계정')).toBeTruthy());
+    const next = later();
+    act(() => setController(session(() => next.wait)));
+    expect(row('앞 계정')).toBeNull();
+    await act(async () => { slow.done(answer('앞 계정')); });
+    expect(row('앞 계정')).toBeNull();
+    await act(async () => { next.done(answer('새 계정')); });
+    expect(row('새 계정')).toBeTruthy();
+  });
+
+  it('커뮤니티를 바꾸면 앞 커뮤니티의 목록이 남지 않는다', async () => {
+    const before = useCommunityRegistry.getState().activeId;
+    setController(session(async () => answer('앞 커뮤니티')));
+    pane();
+    await waitFor(() => expect(row('앞 커뮤니티')).toBeTruthy());
+    const other = useCommunityRegistry.getState().register({ baseUrl: 'https://two.example.com', controller: session(() => new Promise(() => {})) });
+    act(() => useCommunityRegistry.getState().setActive(other.id));
+    expect(row('앞 커뮤니티')).toBeNull();
+    cleanup();
+    act(() => useCommunityRegistry.getState().setActive(before));
+    useCommunityRegistry.getState().remove(other.id);
+  });
+
+  it('다시 묻기가 실패하면 읽던 것을 두고 언제 것인지 말한다. 볼 권한이 없다는 답이면 내린다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const ask = vi.fn().mockResolvedValueOnce(answer('읽던 것')).mockRejectedValueOnce(new Error('down')).mockResolvedValueOnce(answer('읽던 것')).mockRejectedValueOnce(new ApiError(403, 'forbidden', 'forbidden'));
+      setController(session(ask));
+      pane();
+      await open('읽던 것');
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(screen.getByTestId('collab-detail')).toBeTruthy();
+      expect(screen.getByTestId('collab-stale').textContent).toMatch(/새로 받지 못했다 · .+ 기준/);
+      fireEvent.click(screen.getByRole('button', { name: '다시 시도' }));
+      await waitFor(() => expect(screen.queryByTestId('collab-stale')).toBeNull());
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(screen.queryByTestId('collab-detail')).toBeNull();
+      expect(screen.getByTestId('collab-unknown')).toBeTruthy();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('까닭의 줄바꿈을 살리고, 바뀐 파일이 없으면 제목에 수를 적지 않는다', async () => {
+    setController(session(async () => view([repo([proposal('제목', {
+      ops: [op('o', { files: [] })], decisions: [{ oid: 'd', reason: '첫 줄\n둘째 줄', decidedByKeyId: null }],
+    })])])));
+    pane();
+    const detail = await open('제목');
+    expect(detail.getByText(/첫 줄/).className).toContain('whitespace-pre-line');
+    expect(detail.getByRole('heading', { name: '바뀐 파일' })).toBeTruthy();
   });
 });

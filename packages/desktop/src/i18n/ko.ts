@@ -2455,7 +2455,7 @@ export const ko = {
   'projection.banner.unknown': "변경 제안 연결을 확인하는 중…",
   'projection.banner.unreadable': "변경 제안 연결의 상태를 읽지 못했다",
 
-  'projection.banner.unconfigured': 'avcs 투영이 꺼져 있어 「변경 제안」 화면이 비어 있다.',
+  'projection.banner.unconfigured': '변경 관리 서버를 연결하지 않아 「변경 제안」 화면이 비어 있다.',
   'projection.banner.dismiss': '나중에',
   'projection.banner.openSettings': '지금 설정',
 
@@ -3448,6 +3448,7 @@ export const ko = {
   'collab.filter.done': '승인·거부됨 {count}',
   'collab.filter.all': '전부',
   'collab.checkedAt': '{time}에 확인',
+  'collab.stale': '새로 받지 못했다 · {time} 기준',
   'collab.goChannel': '#{name} 채널로 가기 →',
   'collab.goChannels': '채널로 가기 · {count}곳',
   'collab.whichChannel': '어느 채널로 갈까?',
@@ -3513,7 +3514,7 @@ export const ko = {
   'collab.decision.mixed': '일부만 승인됨',
   'collab.checks.none': '아직 검증한 기록이 없다.',
   'collab.checks.selfReported': '올린 쪽이 적은 결과다. 하크룸이 확인한 것은 아니다.',
-  'collab.checks.order': '같은 검사가 여러 번이면 아래가 새것이다.',
+  'collab.checks.order': '같은 검사가 여러 번이면 적힌 시각 순서로 놓는다. 시각도 올린 쪽이 적은 값이다.',
   'collab.check.parse': '파일을 읽을 수 있는지 검사',
   'collab.check.typecheck': '값의 종류 검사',
   'collab.check.lint': '글 꼴 검사',
