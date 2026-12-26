@@ -137,7 +137,8 @@ describe('앞에 붙는 줄은 「내 글 따라가기」가 아니다', () => {
     const v = view();
     expect(v.bottomGap).toBeGreaterThan(0);
     // 붙은 만큼 내려가 **보던 줄이 그 자리**다 — 100 + 100줄.
-    expect(v.top).toBe(100 + 100 * ROW_H);
+    // 멈춘 뒤 맞추기(`lib/scrollResync.ts`)가 1px 위로 옮길 수 있다.
+    expect(Math.abs(v.top - (100 + 100 * ROW_H))).toBeLessThanOrEqual(1);
   });
 
   it('위를 읽는 중에 과거 페이지가 앞에 붙어도(마지막 뿌리가 내 글) 읽던 자리를 지킨다', async () => {
@@ -152,7 +153,8 @@ describe('앞에 붙는 줄은 「내 글 따라가기」가 아니다', () => {
     await flush();
     const v = view();
     expect(v.bottomGap).toBeGreaterThan(0);
-    expect(v.top).toBe(100 + 100 * ROW_H);
+    // 멈춘 뒤 맞추기(`lib/scrollResync.ts`)가 1px 위로 옮길 수 있다.
+    expect(Math.abs(v.top - (100 + 100 * ROW_H))).toBeLessThanOrEqual(1);
   });
 
   it('대조군: 끝에 새로 붙은 내 글(이 기기의 작성칸에서 보낸 것)은 여전히 따라 내려간다', async () => {
