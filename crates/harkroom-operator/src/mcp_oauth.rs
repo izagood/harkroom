@@ -780,6 +780,7 @@ impl McpOAuth {
         }
     }
 
+    /// 흐름을 끝내는 실패는 상태를 적은 **뒤에** 페이지를 보낸다 — 페이지를 본 쪽이 바로 상태를 물어도 `pending` 이 아니다.
     fn handle(&self, stream: &TcpStream, flow: &Arc<Flow>, ex: &Exchange) {
         let Some((target, accept_lang)) = read_request(stream) else {
             return;
@@ -800,8 +801,8 @@ impl McpOAuth {
         }
         let Some(code) = query_get(query, "code") else {
             let e = query_get(query, "error").unwrap_or_else(|| "no_code".into());
-            page(Kind::Denied, Some(&e));
             self.fail(flow, &ex.name, format!("인가 거절: {e}"));
+            page(Kind::Denied, Some(&e));
             return;
         };
         let mut form: Vec<(&str, &str)> = vec![
@@ -818,8 +819,8 @@ impl McpOAuth {
         let body = match token_request(&agent(), &ex.token_endpoint, &form) {
             Ok(b) => b,
             Err(e) => {
-                page(Kind::ExchangeFailed, Some(&e));
                 self.fail(flow, &ex.name, format!("토큰 교환 실패: {e}"));
+                page(Kind::ExchangeFailed, Some(&e));
                 return;
             }
         };
@@ -865,8 +866,8 @@ impl McpOAuth {
                 eprintln!("MCP OAuth: {} 인증됨", ex.name);
             }
             Err(e) => {
-                page(Kind::SaveFailed, None);
                 self.fail(flow, &ex.name, e.message);
+                page(Kind::SaveFailed, None);
             }
         }
     }
@@ -1320,6 +1321,7 @@ mod tests {
                     "/prm" => (200, String::new(), json!({"authorization_servers":[base],"scopes_supported":["a","b"]}).to_string()),
                     "/.well-known/oauth-authorization-server" => (200, String::new(), json!({"authorization_endpoint":format!("{base}/authorize?team=T"),"token_endpoint":format!("{base}/token"),"registration_endpoint":format!("{base}/register")}).to_string()),
                     "/register" => { seen2.lock().unwrap().push(body); (201, String::new(), json!({"client_id":"dyn-1"}).to_string()) }
+                    "/token" if body.contains("&code=bad&") => (400, String::new(), json!({"error":"invalid_grant"}).to_string()),
                     "/token" => { seen2.lock().unwrap().push(body); (200, String::new(), json!({"access_token":"AT","refresh_token":"RT","expires_in":3600}).to_string()) }
                     _ => (404, String::new(), "{}".to_string()),
                 };
@@ -1438,15 +1440,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn denied_timeout_port_in_use_and_broken_store() {
-        let (port, _) = mock_server();
-        let dir =
-            std::env::temp_dir().join(format!("hk-oauth2-{}-{}", std::process::id(), now_ms()));
-        let store = dir.join("secrets").join("mcp-oauth.json");
-        let o = Arc::new(McpOAuth::new(store.clone()));
-        let mcp = format!("http://127.0.0.1:{port}/mcp");
-        let auth = o.start("d", &mcp, Some("fixed"), None).unwrap()["authUrl"]
+    /// 흐름을 시작하고 브라우저처럼 콜백을 부른다.
+    fn callback(o: &Arc<McpOAuth>, name: &str, mcp: &str, answer: &str) -> (u16, String) {
+        let auth = o.start(name, mcp, Some("fixed"), None).unwrap()["authUrl"]
             .as_str()
             .unwrap()
             .to_string();
@@ -1456,16 +1452,33 @@ mod tests {
             .unwrap()
             .replace("localhost", "127.0.0.1");
         let state = query_get(q, "state").unwrap();
-        let (st, body) = get(&format!(
-            "{redirect}?error=access_denied&state={}",
+        get(&format!(
+            "{redirect}?{answer}&state={}",
             form_encode(&state)
-        ));
+        ))
+    }
+
+    #[test]
+    fn denied_timeout_port_in_use_and_broken_store() {
+        let (port, _) = mock_server();
+        let dir =
+            std::env::temp_dir().join(format!("hk-oauth2-{}-{}", std::process::id(), now_ms()));
+        let store = dir.join("secrets").join("mcp-oauth.json");
+        let o = Arc::new(McpOAuth::new(store.clone()));
+        let mcp = format!("http://127.0.0.1:{port}/mcp");
+        let (st, body) = callback(&o, "d", &mcp, "error=access_denied");
         assert_eq!(st, 400);
         assert!(body.contains("access_denied"));
         assert_eq!(
             o.status("d", &mcp, None).unwrap(),
             json!({"state":"error","reason":"인가 거절: access_denied"})
         );
+        // 토큰 교환 실패도 페이지를 받은 때에는 이미 적혀 있다.
+        let (st, _) = callback(&o, "x", &mcp, "code=bad");
+        assert_eq!(st, 400);
+        let v = o.status("x", &mcp, None).unwrap();
+        assert_eq!(v["state"], "error", "{v}");
+        assert!(v["reason"].as_str().unwrap().starts_with("토큰 교환 실패"));
         // 포트가 겹치면 기다리지 않고 거절.
         let busy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let bp = busy.local_addr().unwrap().port();
@@ -1484,6 +1497,9 @@ mod tests {
         std::fs::create_dir_all(store.parent().unwrap()).unwrap();
         std::fs::write(&store, "{not json").unwrap();
         assert!(o.forget("x").is_err());
+        let (st, _) = callback(&o, "w", &mcp, "code=ok");
+        assert_eq!(st, 500);
+        assert_eq!(o.status("w", &mcp, None).unwrap()["state"], "error");
         assert_eq!(std::fs::read_to_string(&store).unwrap(), "{not json");
         let _ = std::fs::remove_dir_all(&dir);
     }
