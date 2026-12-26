@@ -100,14 +100,25 @@ fn source_value(m: &str, a: &str) -> String {
 
 /// 카드(`ask` = 그 글의 `meta.ask`)의 답이 시킨 사람 `value` 를 그대로 잇게 하는가 — 답이 없거나, 답한 이가 그 사람이거나 에이전트의
 /// 소유자 `owner` 일 때만이다. 글로 답해 닫힌 카드(`replied`)는 닫은 이가 답한 이고, 그 뒤 새 카드로 대체됐으면 `repliedBy` 다.
-/// 누가 답했는지 모르면 잇지 않는다.
+/// 누가 답했는지 모르면 잇지 않는다([`reply_unknown`] 포함).
 fn answer_carries(ask: &str, value: &str, owner: &str) -> String {
     format!(
-        "(case when {ask}->>'answeredWith' is null and {ask}->>'answeredBy' is null \
+        "(case when {} then false \
+               when {ask}->>'answeredWith' is null and {ask}->>'answeredBy' is null \
                  and {ask}->>'repliedBy' is null and {ask}->>'closedReason' is distinct from 'replied' then true \
                else coalesce(coalesce({ask}->>'answeredBy', case when {ask}->>'answeredWith' is null \
                                  then coalesce({ask}->>'repliedBy', {ask}->>'closedBy') end) \
-                    in (({value})::text, ({owner})::text), false) end)"
+                    in (({value})::text, ({owner})::text), false) end)",
+        reply_unknown(ask)
+    )
+}
+
+/// 카드(`ask`)가 글로 답한 뒤 대체됐는데 답한 이가 안 적혀 있는가 — `repliedBy` 를 남기기 전에 대체된 카드다. 닫은 이는 대체한 쪽이라
+/// 답한 이로 읽지 않는다.
+pub(super) fn reply_unknown(ask: &str) -> String {
+    format!(
+        "coalesce({ask}->>'closedReason' = 'superseded' and {ask}->>'replyMessageId' is not null \
+           and {ask}->>'repliedBy' is null, false)"
     )
 }
 
@@ -266,6 +277,8 @@ pub struct Decision {
     pub value: Option<String>,
     /// 남이 세운 카드로 깬 턴인데 답한 이가 카드에 적힌 시킨 사람도 소유자도 아니다(모름 포함).
     pub other_answered: bool,
+    /// 에이전트가 부른 턴인데 부른 글에서 계산한 값과 지금 값이 다르다(한쪽만 빈 것 포함).
+    pub call_differs: bool,
 }
 
 impl Decision {
@@ -277,10 +290,12 @@ impl Decision {
         } else {
             resolve(branch, computed, current)
         };
+        let call_differs = branch == "call" && value.as_deref() != current;
         Decision {
             branch,
             value,
             other_answered,
+            call_differs,
         }
     }
 }
@@ -326,12 +341,12 @@ impl Apply {
     }
 }
 
-/// 임대에 적을 값(순수) — 켜진 갈래면 새 값(빈 값 포함), 아니면 지금 값. 다른 이가 답한 카드로 깬 `call` 은 카드 답 스위치가 켜져 있으면
-/// 비운다. 켜진 것이 있는데 계산을 못 했으면 비운다.
+/// 임대에 적을 값(순수) — 켜진 갈래면 새 값(빈 값 포함), 아니면 지금 값. 다른 이가 답한 카드로 깬 `call` 과, 부른 글에서 계산한
+/// 값이 지금 값과 다른 `call` 은 카드 답 스위치가 켜져 있으면 비운다. 켜진 것이 있는데 계산을 못 했으면 비운다.
 pub fn effective(decided: &Decided, apply: Apply, current: Option<&str>) -> Option<String> {
     match decided {
         Decided::Known(d) if apply.covers(d.branch) => d.value.clone(),
-        Decided::Known(d) if apply.ask && d.other_answered => None,
+        Decided::Known(d) if apply.ask && (d.other_answered || d.call_differs) => None,
         Decided::Failed if apply.any() => None,
         _ => current.map(str::to_owned),
     }
@@ -638,6 +653,37 @@ mod tests {
         assert!(!Decision::read(Some("call"), None, Some("a")).other_answered);
     }
 
+    /// 부른 글의 두 값이 다르면 카드 답 스위치가 켜졌을 때만 임대를 비운다. 옆 칸의 값은 그대로 남는다.
+    #[test]
+    fn a_call_whose_two_values_differ_is_empty() {
+        let (ask, wake) = (
+            Apply {
+                ask: true,
+                wake: false,
+            },
+            Apply {
+                ask: false,
+                wake: true,
+            },
+        );
+        for (computed, now, want) in [
+            (Some("a"), Some("a"), Some("a")),
+            (Some("b"), Some("a"), None),
+            (None, Some("a"), None),
+            (Some("a"), None, None),
+            (None, None, None),
+        ] {
+            let d = Decision::read(Some("call"), computed.map(str::to_owned), now);
+            assert_eq!(d.value.as_deref(), computed);
+            let d = Decided::Known(d);
+            assert_eq!(effective(&d, ask, now).as_deref(), want);
+            assert_eq!(effective(&d, wake, now).as_deref(), now);
+            assert_eq!(effective(&d, Apply::default(), now).as_deref(), now);
+        }
+        let same = Decision::read(Some("press"), None, Some("a"));
+        assert!(!same.call_differs);
+    }
+
     #[test]
     fn statements_only_touch_the_shadow_columns() {
         let col = concat!("principal_", "account_id");
@@ -748,6 +794,7 @@ mod tests {
                 branch,
                 value: value.map(str::to_owned),
                 other_answered: false,
+                call_differs: false,
             })
         };
         let off = Apply::default();

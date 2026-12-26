@@ -378,16 +378,32 @@ const LIVE_OTHER_SQL: &str = "select exists (select 1 from secret_turn_lease l \
         and l.principal_account_id is not null \
         and l.principal_account_id is distinct from c.owner_account_id)";
 
-/// 미리보기 토큰을 내주지 않을 것인가. 그 에이전트가 지금 남이 시킨 일을 하나라도 돌고 있으면 내주지 않는다.
+/// 살아 있는 임대 가운데 시킨 사람을 모르는 것의 스레드들. `$1` 에이전트.
+const LIVE_BLANK_SQL: &str = "select distinct l.thread_root_id::text from secret_turn_lease l \
+      where l.agent_id = $1::uuid and l.ended_at is null and l.expires_at > now() \
+        and l.principal_account_id is null";
+
+/// 미리보기 토큰을 내주지 않을 것인가. 그 에이전트가 지금 남이 시킨 일을 하나라도 돌고 있으면 내주지 않는다. 시킨 사람을 모르는 일은
+/// 읽기([`view`])처럼 그 스레드가 [`super::owner_memory::doubtful`] 이면 남의 일로 본다.
 /// 사람 계정·꺼짐은 늘 거짓이다.
 pub async fn refuse_preview(pool: &PgPool, me: &Account) -> sqlx::Result<bool> {
     if me.kind != "agent" || !on(&me.id) {
         return Ok(false);
     }
-    let other: bool = sqlx::query_scalar(LIVE_OTHER_SQL)
+    let mut other: bool = sqlx::query_scalar(LIVE_OTHER_SQL)
         .bind(&me.id)
         .fetch_one(pool)
         .await?;
+    if !other {
+        let blank: Vec<String> = sqlx::query_scalar(LIVE_BLANK_SQL)
+            .bind(&me.id)
+            .fetch_all(pool)
+            .await?;
+        other = !blank.is_empty()
+            && !super::owner_memory::doubtful(pool, &me.id, &blank)
+                .await?
+                .is_empty();
+    }
     if other {
         REFUSED.fetch_add(1, Relaxed);
     } else {

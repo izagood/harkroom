@@ -538,6 +538,25 @@ async fn memory_tools_and_poll_follow_who_asked() {
             assert_eq!(env.withheld(&m).await.is_some(), closed, "{by} {reason}");
         }
     }
+    // 답한 이를 남기기 전에 대체된 카드 — 답 글이 있으면 답한 이를 모르는 것이고, 없으면 답이 없던 카드다.
+    for (reply, closed) in [(bob.as_str(), true), ("", false)] {
+        let root = env.post(&alice, "x", "").await;
+        let c = env.post(&env.agent, "card", &root).await;
+        exec(
+            &env.pool,
+            "update message set meta = jsonb_build_object('kind', 'ask', 'ask', jsonb_strip_nulls( \
+               jsonb_build_object('closedReason', 'superseded', 'closedBy', $2, 'replyMessageId', nullif($3, '')))) where id = $1::uuid",
+            &[&c, &env.agent, reply],
+        )
+        .await;
+        let m = env.post(&peers[0], "x", &root).await;
+        env.wake(&m, "mention").await;
+        assert_eq!(env.withheld(&m).await.is_some(), closed, "{reply}");
+        let r = env
+            .call(Some(&m), "memory.get", json!({"slug":"mem/a"}))
+            .await;
+        assert_eq!(r.contains(CODE), closed, "{reply}: {r}");
+    }
     // 임대 없는 턴 — 원인 글에서 시킨 사람을 읽는다. 소유자가 시킨 일은 남이 부른 스레드에서도 열린다.
     for (who, root, closed) in [
         (&alice, &theirs, false),
