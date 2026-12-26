@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, waitFor, cleanup } from '@testing-library/react';
 import App from '../src/App';
 import { ApiError } from '../src/lib/api';
+import { lastChannelScope, lastChannelStorage, recentPlacesStorage } from '../src/lib/prefs';
 import { sessionStore, type StoredSessions } from '../src/lib/session';
 import type { connectWs } from '../src/lib/ws';
 import { resetCommunityRegistry, useCommunityRegistry } from '../src/state/communities';
@@ -57,6 +58,17 @@ function stubServers(hosts: Record<string, 'ok' | 'down' | 'unauthorized'>) {
   vi.stubGlobal('WebSocket', class { close() {} send() {} addEventListener() {} removeEventListener() {} });
 }
 
+const scopeOf = (x: 'a' | 'b') => lastChannelScope(`https://${x}.example`, `acct-${x}`)!;
+/** 두 계정 모두 어딘가를 보고 있었다. */
+function seedPlaces() {
+  for (const x of ['a', 'b'] as const) {
+    lastChannelStorage.save(scopeOf(x), `c-${x}`);
+    recentPlacesStorage.push(scopeOf(x), { c: `c-${x}`, t: `m-${x}` });
+  }
+}
+const placesOf = (x: 'a' | 'b') => [lastChannelStorage.load(scopeOf(x)), recentPlacesStorage.load(scopeOf(x))];
+const seeded = (x: 'a' | 'b') => [`c-${x}`, [{ c: `c-${x}`, t: `m-${x}` }]];
+
 const accountIds = () => useCommunityRegistry.getState().entries.map((e) => e.accountId);
 
 describe('기동 복원 — App', () => {
@@ -93,6 +105,35 @@ describe('기동 복원 — App', () => {
 
     await waitFor(() => expect(stored().communities.map((c) => c.accountId)).toEqual(['acct-a']));
     expect(accountIds()).toEqual(['acct-a']);
+  });
+
+  it.each([['a', 'b'], ['b', 'a']] as const)('켤 때 %s 의 로그인이 풀려 있으면(401) 그 계정이 본 곳만 지운다', async (gone, kept) => {
+    localStorage.setItem(KEY, JSON.stringify(two));
+    seedPlaces();
+    stubServers({ [`${kept}.example`]: 'ok', [`${gone}.example`]: 'unauthorized' });
+
+    render(<App />);
+
+    await waitFor(() => expect(placesOf(gone)).toEqual([null, []]));
+    expect(recentPlacesStorage.load(scopeOf(kept))).toEqual(seeded(kept)[1]);
+    expect(stored().communities.map((c) => c.accountId)).toEqual([`acct-${kept}`]);
+  });
+
+  it('하나뿐인 커뮤니티가 401 이어도 지운다. 서버가 안 닿은 것이면 둔다', async () => {
+    const one = JSON.stringify({ ...two, communities: two.communities.slice(0, 1) });
+    localStorage.setItem(KEY, one);
+    seedPlaces();
+    stubServers({ 'a.example': 'down' });
+    render(<App />);
+    await screen.findByText(/Could not reach a\.example/);
+    expect(placesOf('a')).toEqual(seeded('a'));
+
+    cleanup();
+    resetCommunityRegistry();
+    stubServers({ 'a.example': 'unauthorized' });
+    render(<App />);
+    await screen.findByText(/expired/);
+    expect(placesOf('a')).toEqual([null, []]);
   });
 
   it('keeps every stored community when the active server is unreachable at boot', async () => {
