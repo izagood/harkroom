@@ -214,9 +214,9 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     render(<AgentScopeSection agent={agent({ assignment: HERE, mcpServers: ['slack', 'github'], credentialScope: 'personal', invokeScope: 'owner' })}
       onUpdated={() => {}} onOpenSection={vi.fn()} />);
     const word = await screen.findByTestId('agent-mcp-auth-slack');
-    expect(word.textContent).toBe('인증 거부됨');
+    expect(word.textContent).toBe('다시 로그인 필요');
     expect(word.className).toContain('text-danger');
-    expect(screen.getByTestId('agent-mcp-link-slack').textContent).toBe('외부 도구에서 다시 인증 →');
+    expect(screen.getByTestId('agent-mcp-link-slack').textContent).toBe('외부 도구에서 다시 로그인 →');
     expect(screen.queryByTestId('agent-mcp-auth-start-slack')).toBeNull();
     // 정상은 말하지 않는다.
     expect(screen.queryByTestId('agent-mcp-auth-github')).toBeNull();

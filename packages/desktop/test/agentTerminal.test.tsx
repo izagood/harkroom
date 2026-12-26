@@ -255,6 +255,34 @@ describe('#337 인터랙티브 열기 — 세션이 없으면 패널이 스스�
     expect(FakeSocket.last).toBeNull();
   });
 
+  it('다른 탭에 다녀온 사이 실행이 끝났으면 저절로 새로 띄우지 않는다 — [터미널 열기]를 눌러야 연다', async () => {
+    let live = [session()];
+    const api = {
+      baseUrl: 'http://localhost:8080',
+      agentSessions: vi.fn(async () => live),
+      attachAgentSession: vi.fn(async () => ({ ticket: 'murt_a', session: session() })),
+      openInteractiveSession: vi.fn(async () => ({ ticket: 'murt_new', session: session() })),
+    };
+    const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    await mountNoSession(api);
+    await flush();
+    expect(api.attachAgentSession).toHaveBeenCalledTimes(1);
+    cleanup();
+    // 아직 돌고 있으면 그대로 다시 붙는다.
+    render(<TerminalPanel fill embedded />);
+    await flush();
+    expect(api.attachAgentSession).toHaveBeenCalledTimes(2);
+    cleanup();
+    live = [];
+    render(<TerminalPanel fill embedded />);
+    await flush();
+    expect(screen.getByTestId('terminal-left')).toBeTruthy();
+    expect(api.openInteractiveSession).not.toHaveBeenCalled();
+    await act(async () => { screen.getByText('터미널 열기').click(); });
+    await flush();
+    expect(api.openInteractiveSession).toHaveBeenCalledTimes(1);
+  });
+
   it('실패 화면에는 다시 열기가 남는다 — 러너를 올린 뒤 누를 자리가 없으면 막다른 길이다', async () => {
     // 자동 열기가 지운 것은 「턴이 없다」는 막다른 길 하나다. 실패는 다르다: 사람이
     // 러너를 올리고 다시 누를 수 있어야 하고, 그 두 번째 시도는 같은 열기 경로를 탄다.

@@ -44,6 +44,8 @@ describe('「막힘 N」', () => {
     const onBlocked = vi.fn();
     const props = { value: inPlan, stale: 0, planUndisposed: 0, onDetail: vi.fn(), onPlan: vi.fn() };
     const { rerender } = render(<ThreadExceptions {...props} onBlocked={onBlocked} />);
+    // 누를 수 있을 때만 끝에 › 가 선다(읽기 이름에는 없다).
+    expect(screen.getByTestId('thread-check-blocked').textContent).toBe('막힘 2›');
     fireEvent.click(screen.getByRole('button', { name: '막힘 2' }));
     expect(onBlocked).toHaveBeenCalledTimes(1);
     rerender(<ThreadExceptions {...props} />);
