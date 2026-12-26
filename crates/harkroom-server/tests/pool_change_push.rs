@@ -235,11 +235,11 @@ async fn devices_learn_pool_changes_without_a_restart() {
     assert_eq!(assigns(&mut one).await, with);
     assert!(assigns(&mut two).await.is_empty());
 
-    // 풀이 아닌 줄은 기기에 알릴 것이 없다.
+    // 풀이 아닌 줄(하나뿐인 「이 기기 로그인」)은 기기에 알릴 것이 없다.
     let key = id(
         &pool,
-        "insert into exec_credential (name, kind, harnesses) values ($1, 'local', array['claude-code']) returning id::text",
-        &[&format!("{tag}-local")],
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
     )
     .await;
     let other = format!("/exec/agents/{bot}/credentials/{key}");
