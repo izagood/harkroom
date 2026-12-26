@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import { useAgo, useT } from '../../i18n/useT';
+import type { ApiClient } from '../../lib/api';
 import { serverVersionLine } from '../../lib/serverVersionLine';
 import { createNotifier } from '../../lib/notify';
 import { sessionStore } from '../../lib/session';
@@ -15,6 +16,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { initialOf } from '../CommunitySwitcher';
 import { Menu } from '../Menu';
 import { useReconnect } from '../useReconnect';
+import { useResponseTime } from '../useResponseTime';
 import { Button, SettingsPage } from './primitives';
 import { Mark, SettingBox, Tag } from './rows';
 import { useReturnFocus } from './useReturnFocus';
@@ -271,6 +273,22 @@ const TONE_CLASS: Record<'danger' | 'warning' | 'muted', string> = {
 const shownAddress = (baseUrl: string): string => baseUrl.replace(/^https:\/\//, '');
 
 /**
+ * 응답 시간 한 줄. 어느 길로 재었는지와 빠르다·느리다는 판정은 적지 않는다(소유자 결정 2026-12-26).
+ * 따로 뗀 까닭은 30초마다 바뀌는 값이 줄 전체를 다시 그리지 않게 하려는 것이다.
+ */
+function ResponseTimeLine({ entryId, api, connected }: { entryId: string; api: ApiClient; connected: boolean }) {
+  const t = useT();
+  const time = useResponseTime(api, connected);
+  return (
+    <div className="text-meta text-fg-muted" data-testid={`community-response-time-${entryId}`}>
+      {time.state === 'measured' ? t('community.manage.responseTime', { ms: time.ms })
+        : time.state === 'measuring' ? t('community.manage.responseTimeMeasuring')
+          : t('community.manage.responseTimeUnreachable')}
+    </div>
+  );
+}
+
+/**
  * 커뮤니티 한 줄. 연결 상태는 **자기 스토어에서** 읽는다 — 활성 커뮤니티의 값을 모든 줄에
  * 쓰면 "셋 중 하나가 끊겼다" 가 목록 전체에 대한 거짓말이 된다(#166 이 커뮤니티별
  * `connected` 를 만든 이유).
@@ -331,6 +349,10 @@ function CommunityRow(props: {
           {/* 사정이 있을 때만 선다. 고장일 때는 할 일을 적는 자리라 흐리게 두지 않는다. */}
           {version.detail && (
             <div className={`text-meta ${version.tone === 'danger' ? 'text-danger' : 'text-fg-muted'}`}>{version.detail}</div>
+          )}
+          {/* 로그인이 끊기면 숨긴다 — 그때 할 일은 「다시 로그인」 하나다. */}
+          {!entry.signedOut && entry.controller && (
+            <ResponseTimeLine entryId={entry.id} api={entry.controller.api} connected={connected} />
           )}
           {entry.signedOut && <div className="text-meta text-fg-muted">{t('community.manage.signedOutNote')}</div>}
         </div>
