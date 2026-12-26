@@ -250,6 +250,11 @@ async fn write<'c>(
         .await?;
     // 시킨 사람 잇기 — 감시 줄은 이 턴이 끝난 뒤에 서므로 지금 구독에 적어 둔다. 실패해도 감시는 걸린다(저장점).
     crate::core::principal_shadow::stamp_watch(&mut tx, &id, me, &a.thread, turn, fresh).await;
+    // 권한용 일 — 건 사람별로 적는다. 있던 구독에 이 턴의 몫을 못 적으면 앞사람의 일에 얹히므로 거래째 되돌린다(앞 감시는 그대로 산다).
+    let armed = crate::core::wake_origin::arm_watch(&mut tx, &id, me, &a.thread, turn, fresh).await;
+    if !armed && !fresh {
+        return Err(sqlx::Error::Protocol("pr watch work not recorded".into()));
+    }
     Ok(Written {
         tx,
         id,

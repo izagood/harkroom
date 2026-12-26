@@ -22,7 +22,9 @@ import { askHoldable } from '../lib/askHold';
 import { HoldLine } from './HoldLine';
 import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
 import { stallChoiceText } from '../lib/stallChoice';
-import { isMergeCard, mergeExpiryText, mergeOptionKey, mergeReasonText } from '../lib/mergeCardText';
+import type { Translate } from '../i18n';
+import { optionLimits, standingLabel } from '../lib/mandateLabels';
+import { isMergeCard, mergeExpiryText, mergeOptionText, mergeReasonText } from '../lib/mergeCardText';
 import { myPressOf } from '../lib/cardPressLine';
 import { isSendEnter } from '../lib/enterSend';
 import { useActiveStore } from '../state/communities';
@@ -149,14 +151,13 @@ function permissionOptionFor(grant: 'approve' | 'decline' | 'reapprove', meta: R
  * 결정 버튼의 이름 — [승인]은 실제로 답할 선택지 이름을 쓴다(옛 줄 카드 `MandateLineBody` 와 같은 키).
  * 같은 「승인」이 위임장 줄(7일)과 이번 한 번으로 갈리던 것을 화면에서 드러낸다.
  */
-export function grantLabelKey(grant: A2uiGrantKind, meta: Record<string, unknown>): string {
+export function grantLabel(grant: A2uiGrantKind, meta: Record<string, unknown>, t: Translate): string {
   // [다시 승인]도 같은 standing 선택지를 답한다 — 서버는 만료 카드에만 싣고 [승인]과 한 카드에 같이 오지 않는다(card_ui.rs).
   if (grant === 'approve' || grant === 'reapprove') {
     const opt = permissionOptionFor(grant, meta);
-    if (opt === PERMISSION_CARD_OPTION.approveMandate) return 'mandateCard.approveMandate';
-    if (opt === PERMISSION_CARD_OPTION.approveNewMandate) return 'mandateCard.approveNew';
+    if (opt === PERMISSION_CARD_OPTION.approveMandate || opt === PERMISSION_CARD_OPTION.approveNewMandate) return standingLabel(opt, optionLimits(meta, opt), false, t);
   }
-  return `cardUi.grant.${grant}`;
+  return t(`cardUi.grant.${grant}`);
 }
 
 /**
@@ -923,7 +924,7 @@ export function GrantButton({ node }: { node: A2uiComponent }) {
         className={`${btnClass(ctx.origin, !primary)}${chosen ? ' disabled:opacity-100' : ''}`}
         onClick={() => press(node)}>
         {chosen && <span aria-hidden="true" className="mr-1 text-success">✓</span>}
-        {t(grantLabelKey(node.grant, ctx.message.meta) as Parameters<typeof t>[0])}
+        {grantLabel(node.grant, ctx.message.meta, t)}
         {/* n5: ✓ 는 그림뿐이라 화면 읽기에는 「고름」을 글로 붙인다. */}
         {chosen && <span data-testid="card-grant-chosen-sr" className="sr-only"> ({t('cardUi.grantChosen')})</span>}
       </button>
@@ -1146,8 +1147,8 @@ function CardStatus({ ask, meta, myId, nameOf: name }: { ask: AskState; meta: Re
   };
   if (ask.answeredWith != null) {
     // 멈춤 카드는 고른 선택지 이름도 앱 사전에서 찾는다(선택지 목록과 같은 글자).
-    const mergeKey = isMergeCard(meta) ? mergeOptionKey(ask.answeredWith) : null;
-    const opt = stallChoiceText(meta, ask.answeredWith, t)?.label ?? (mergeKey ? t(mergeKey) : undefined) ?? ask.options.find((o) => o.id === ask.answeredWith)?.label;
+    const mergeName = isMergeCard(meta) ? mergeOptionText(ask.answeredWith, meta, t) : null;
+    const opt = stallChoiceText(meta, ask.answeredWith, t)?.label ?? (mergeName ?? undefined) ?? ask.options.find((o) => o.id === ask.answeredWith)?.label;
     // 글 「승인」은 이번 한 번(`approve_once`)으로 닫힌다 — ask 선택지에 없으니 grant 이름표로 무엇을 허락했는지 적는다(시안 v1 ⑤).
     const granted = opt === undefined ? grantAnsweredKey(ask.answeredWith) : null;
     if (granted) {

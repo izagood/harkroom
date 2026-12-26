@@ -174,7 +174,7 @@ describe('작업 폴더 정리 화면', () => {
     await openList('due');
     fireEvent.click(screen.getByTestId('cleanup-now'));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('지울 예정 3개(54 MB)를 지금 지울까?'); // 18MB × 3
+    expect(dialog.textContent).toContain('지울 예정 3개(54\u00a0MB)를 지금 지울까?'); // 18MB × 3
     expect(invoke.mock.calls.some((c) => (c[1] as { action?: string } | undefined)?.action === 'deleteNow')).toBe(false); // 확인 전엔 안 보낸다
     fireEvent.click(within(dialog).getByRole('button', { name: '지금 지우기' }));
     await waitFor(() => expect(screen.getByTestId('cleanup-now-result').textContent).toBe('지금 지우기: 지움 1 · 막힘 1 · 실패 1'));
