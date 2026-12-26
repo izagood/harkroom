@@ -5,7 +5,9 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use harkroom_server::auth::{Account, Auth};
 use harkroom_server::core::mcp::route::{McpState, handle};
-use harkroom_server::core::principal_read::{CODE, refuse_preview, render};
+use harkroom_server::core::principal_read::{
+    CODE, UNKNOWN_CODE, before as before_tool, hide_wakes, refuse_preview, render,
+};
 use harkroom_server::core::switches;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -117,6 +119,17 @@ impl Env {
                 principal,
                 if live { "live" } else { "" },
             ],
+        )
+        .await;
+    }
+
+    /// 그 글이 에이전트를 깨운 줄.
+    async fn wake(&self, message: &str) {
+        exec(
+            &self.pool,
+            "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+             values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+            &[&self.agent, message],
         )
         .await;
     }
@@ -311,9 +324,13 @@ async fn reads_are_what_agent_and_asker_both_see() {
     env.turn(&relayed, &open.ch, &alice, false).await;
     let theirs = env.post(&open.ch, &bob, "x").await;
     env.turn(&theirs, &open.ch, &bob, false).await;
-    let blank = env.post(&open.ch, &bob, "x").await;
+    // 모름 — 소유자 쪽만 쓴 스레드의 둘과, 남이 쓴 스레드의 둘.
+    let blank = env.post(&open.ch, &alice, "x").await;
     env.turn(&blank, &open.ch, "", false).await;
-    let no_lease = env.post(&open.ch, &bob, "x").await;
+    let no_lease = env.post(&open.ch, &alice, "x").await;
+    let blank_theirs = env.post(&open.ch, &bob, "x").await;
+    env.turn(&blank_theirs, &open.ch, "", false).await;
+    let no_lease_theirs = env.post(&open.ch, &bob, "x").await;
 
     let sweeps = [
         ("message.search", json!({"query":"needle"})),
@@ -339,7 +356,7 @@ async fn reads_are_what_agent_and_asker_both_see() {
     }
 
     env.switch("on").await;
-    // 소유자 · 소유자의 다른 에이전트 · 모름(원인 글 없음 · 임대 없음 · 빈 칸)은 한 글자도 안 바뀐다.
+    // 소유자 · 소유자의 다른 에이전트 · 소유자 쪽만 쓴 스레드의 모름(원인 글 없음 · 임대 없음 · 빈 칸)은 한 글자도 안 바뀐다.
     for who in [
         Some(mine.as_str()),
         Some(relayed.as_str()),
@@ -372,6 +389,18 @@ async fn reads_are_what_agent_and_asker_both_see() {
         );
     }
     assert!(m.contains("refused_total 0\n"), "{m}");
+    assert!(m.contains("refused_unknown_total 0\n"), "{m}");
+
+    // 남이 쓴 스레드의 모름 — 어디를 짚든 거절한다.
+    for who in [&blank_theirs, &no_lease_theirs] {
+        for (tool, args) in aimed(&open).into_iter().chain(sweeps.iter().cloned()) {
+            let r = env.call(Some(who), tool, args).await;
+            assert!(
+                r.contains(UNKNOWN_CODE) && !r.contains("needle"),
+                "{tool}: {r}"
+            );
+        }
+    }
 
     // 남 — 둘 다 보는 곳만 읽힌다.
     let t = Some(theirs.as_str());
@@ -422,6 +451,64 @@ async fn reads_are_what_agent_and_asker_both_see() {
     }
     let r = env.call(t, "inbox.poll", json!({})).await;
     assert!(r.contains(CODE), "{r}");
+    // 묶음 카드 — 짚은 카드 하나라도 시킨 사람이 못 보는 곳에 있으면 거절한다(새 묶음·더하기 둘 다).
+    for (cards, closed) in [
+        (vec![&shared.root], false),
+        (vec![&shared.root, &secret.root], true),
+        (vec![&dm.root], true),
+    ] {
+        let items: Vec<Value> = cards.iter().map(|c| json!({"mirrorOf": c})).collect();
+        let mut args =
+            json!({"channelId": open.ch, "threadRootId": open.root, "body": "b", "items": items});
+        for more in [false, true] {
+            if more {
+                args["bundleId"] = json!(open.root);
+            }
+            let r = env.call(t, "message.askBundle", args.clone()).await;
+            assert_eq!(r.contains(CODE), closed, "{r}");
+        }
+    }
+    // 있던 묶음을 고치는 부름은 묶음 글을 답으로 준다 — 묶음이 선 곳을 시킨 사람도 봐야 한다.
+    for (bundle, closed) in [(&shared, false), (&secret, true), (&dm, true)] {
+        for (tool, args) in [
+            (
+                "message.askBundle",
+                json!({"channelId": open.ch, "threadRootId": open.root, "body": "b",
+                    "bundleId": bundle.root, "items": [{"mirrorOf": shared.root}]}),
+            ),
+            (
+                "message.askBundleResolve",
+                json!({"bundleId": bundle.root, "rootId": shared.root, "replyMessageId": open.root}),
+            ),
+        ] {
+            let r = env.call(t, tool, args).await;
+            assert_eq!(r.contains(CODE), closed, "{tool}: {r}");
+        }
+    }
+    // 접힌 예약 — 걸린 곳이나 보고처를 시킨 사람이 못 보면 id 와 시각만 남는다.
+    let wake = |p: &Place, to: Option<&Place>| {
+        let mut w = json!({"id": "w", "reason": "why", "wakeAt": "2030-01-02T03:04:05.678Z",
+            "messageId": p.root, "threadRootId": p.root});
+        if let Some(to) = to {
+            w["reportTo"] = json!({"channelId": to.ch, "threadRootId": to.root});
+        }
+        w.to_string()
+    };
+    let bare = r#"{"id":"w","wakeAt":"2030-01-02T03:04:05.678Z"}"#;
+    let all = vec![
+        wake(&shared, None),
+        wake(&shared, Some(&open)),
+        wake(&secret, Some(&open)),
+        wake(&open, Some(&dm)),
+    ];
+    let hide = async |cause: &str| hide_wakes(&env.pool, &a, Some(cause), all.clone()).await;
+    assert_eq!(hide(&mine).await, all);
+    assert_eq!(hide(&blank).await, all);
+    assert_eq!(
+        hide(&theirs).await,
+        [all[0].as_str(), all[1].as_str(), bare, bare]
+    );
+    assert_eq!(hide(&blank_theirs).await, [bare; 4]);
     let r = env
         .call(t, "attachment.fetch", json!({"attachmentId": loose}))
         .await;
@@ -447,6 +534,25 @@ async fn reads_are_what_agent_and_asker_both_see() {
     for ((tool, args), want) in sweeps.iter().zip(&before) {
         assert_eq!(&env.call(t, tool, args.clone()).await, want, "{tool}");
     }
+    assert_eq!(hide(&theirs).await, all, "꺼짐");
+
+    env.switch("on").await;
+    // 임대가 없어도 원인 글에서 시킨 사람을 알면 그 사람을 따른다.
+    for (who, open_all) in [(&alice, true), (&bob, false)] {
+        let m = env.post(&open.ch, who, "x").await;
+        env.wake(&m).await;
+        let r = env
+            .call(Some(&m), "message.read", json!({"channelId": secret.ch}))
+            .await;
+        assert_eq!(!r.contains(CODE), open_all, "{r}");
+        assert!(!r.contains(UNKNOWN_CODE), "{r}");
+    }
+    // 러너가 스스로 하는 요청은 그대로 두고 따로 센다.
+    let r = before_tool(&env.pool, &a, None, true, "inbox.poll", &json!({})).await;
+    assert_eq!(r, Ok(vec![]));
+    let mut m = String::new();
+    render(&mut m);
+    assert!(m.contains("read_runner_total 1\n"), "{m}");
 }
 
 #[tokio::test]

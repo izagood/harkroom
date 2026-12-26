@@ -1679,6 +1679,9 @@ async fn post_full(
                     let folded = fold_wakes_on_report(&st.write, &me.id, root, origin.turn_id)
                         .await
                         .unwrap_or_default();
+                    let folded =
+                        crate::core::principal_read::hide_wakes(&st.read, &me.id, cause, folded)
+                            .await;
                     if folded.is_empty() {
                         String::new()
                     } else {
