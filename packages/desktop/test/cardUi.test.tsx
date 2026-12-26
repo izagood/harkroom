@@ -542,7 +542,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
   it('위임장 없음: [승인] 은 「위임장 만들고 더하기」 이름, 주 버튼 하나, 거절은 맨 끝', () => {
     render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={deps()} fallback={null} />);
     expect(shown()).toEqual([
-      ['approve', 'Start a mandate on this thread and add', true],
+      ['approve', 'Start a mandate and allow', true],
       ['approve_once', 'Merge just this once', false],
       ['decline', 'Decline', false],
     ]);
@@ -550,7 +550,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
 
   it('위임장 살아 있음: 「이 위임장 동안」 이 주 버튼', () => {
     render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={deps()} fallback={null} />);
-    expect(shown()[0]).toEqual(['approve', 'For this mandate', true]);
+    expect(shown()[0]).toEqual(['approve', 'Allow for this mandate', true]);
     expect(shown().filter((r) => r[2])).toHaveLength(1);
   });
 
@@ -600,7 +600,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
     const { rerender } = render(<CardUi ui={full} origin="server_grant" message={m} deps={d} fallback={null} />);
     await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
     expect(shown()).toEqual([
-      ['approve', 'Start a mandate on this thread and add', false],
+      ['approve', 'Start a mandate and allow', false],
       ['approve_once', 'Merge just this once', true],
       ['decline', 'Decline', false],
     ]);
@@ -609,7 +609,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
     expect(shown()[1]).toEqual(['approve_once', 'Merge just this once', true]);
     // 카드 meta 가 다시 오면(새 객체) 처음 상태로
     rerender(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={d} fallback={null} />);
-    expect(shown()[0]).toEqual(['approve', 'Start a mandate on this thread and add', true]);
+    expect(shown()[0]).toEqual(['approve', 'Start a mandate and allow', true]);
     expect(shown().filter((r) => r[2])).toHaveLength(1);
   });
 
@@ -618,7 +618,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
     (d.answerAsk as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 409, code: 'mandate_line_failed' } as never);
     render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={d} fallback={null} />);
     await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
-    expect(shown()[0]).toEqual(['approve', 'For this mandate', true]);
+    expect(shown()[0]).toEqual(['approve', 'Allow for this mandate', true]);
   });
 
   it('n2: 닫힌 카드에서 고른 버튼에 ✓ — 글 승인(approve_once)·standing 답', () => {
@@ -645,7 +645,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
     const hints = () => screen.queryAllByTestId('card-grant-hint').map((p) => p.textContent);
     render(<CardUi ui={full} origin="server_grant" message={msg({ meta: withNotes({ chatApproves: 'approve_once', standingNote: 'mandate_ended' }) })} deps={deps()} fallback={null} />);
     expect(hints()).toEqual([
-      "This thread's mandate has ended — [Start a mandate on this thread and add] starts a new one",
+      "This thread's mandate has ended — allowing for a period starts a new one",
       'Replying "approve" in this thread = [Merge just this once]',
     ]);
     // 결정 줄 아래 전체 폭
@@ -703,7 +703,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
       { id: 're', component: 'GrantButton', grant: 'reapprove' },
     ]);
     render(<CardUi ui={re} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={deps()} fallback={null} />);
-    expect(shown()).toEqual([['reapprove', 'For this mandate', true]]);
+    expect(shown()).toEqual([['reapprove', 'Allow for this mandate', true]]);
     cleanup();
     // 옛 `approve` 선택지뿐이면 일반 이름 그대로
     render(<CardUi ui={re} origin="server_grant" message={msg({ meta: mergeMeta(['approve', 'deny']) })} deps={deps()} fallback={null} />);

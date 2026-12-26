@@ -28,7 +28,7 @@ describe('connectWs', () => {
   it('connects with a freshly issued ticket and dispatches events', async () => {
     const events: unknown[] = [];
     let opens = 0;
-    const handle = connectWs('http://x:3400', async () => 'murt_a&b', {
+    const handle = connectWs(() => 'http://x:3400', async () => 'murt_a&b', {
       onEvent: (e) => events.push(e),
       onOpen: () => { opens += 1; },
       onDown: () => {},
@@ -48,7 +48,7 @@ describe('connectWs', () => {
   // 티켓은 1회용이다 — 재연결 때 앞서 쓴 값을 다시 실으면 서버가 거절한다.
   it('takes a new ticket for each reconnect', async () => {
     let issued = 0;
-    const handle = connectWs('http://x:3400', async () => `murt_${++issued}`, {
+    const handle = connectWs(() => 'http://x:3400', async () => `murt_${++issued}`, {
       onEvent: () => {}, onOpen: () => {}, onDown: () => {},
     });
     await settle();
@@ -63,7 +63,7 @@ describe('connectWs', () => {
   });
 
   it('reconnect() 는 기다리던 재시도를 지금 돌린다 — 소켓은 하나만 늘고, 붙어 있거나 닫힌 뒤에는 아무 일도 없다', async () => {
-    const handle = connectWs('http://x:3400', async () => 'murt', { onEvent: () => {}, onOpen: () => {}, onDown: () => {} });
+    const handle = connectWs(() => 'http://x:3400', async () => 'murt', { onEvent: () => {}, onOpen: () => {}, onDown: () => {} });
     await settle();
     handle.reconnect!();
     await settle();
@@ -87,7 +87,7 @@ describe('connectWs', () => {
   it('treats a failed ticket request as a dropped connection and retries', async () => {
     let attempts = 0;
     let downs = 0;
-    const handle = connectWs('http://x:3400', async () => {
+    const handle = connectWs(() => 'http://x:3400', async () => {
       attempts += 1;
       if (attempts === 1) throw new Error('offline');
       return 'murt_ok';
@@ -104,7 +104,7 @@ describe('connectWs', () => {
   });
 
   it('stops reconnecting after an explicit close', async () => {
-    const handle = connectWs('http://x:3400', async () => 'murt_x', {
+    const handle = connectWs(() => 'http://x:3400', async () => 'murt_x', {
       onEvent: () => {}, onOpen: () => {}, onDown: () => {},
     });
     await settle();
@@ -119,7 +119,7 @@ describe('connectWs', () => {
   // 명시 종료가 티켓 발급 도중에 들어오면, 돌아온 뒤 소켓을 열어선 안 된다.
   it('does not open a socket when closed while the ticket is in flight', async () => {
     let release: (() => void) | null = null;
-    const handle = connectWs('http://x:3400', async () => {
+    const handle = connectWs(() => 'http://x:3400', async () => {
       await new Promise<void>((r) => { release = r; });
       return 'murt_late';
     }, { onEvent: () => {}, onOpen: () => {}, onDown: () => {} });
@@ -141,7 +141,7 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
   it('reports a credential failure and stops retrying when the ticket is rejected', async () => {
     let issued = 0;
     const downs: string[] = [];
-    const handle = connectWs('http://x:3400', async () => {
+    const handle = connectWs(() => 'http://x:3400', async () => {
       issued += 1;
       throw Object.assign(new Error('unauthorized'), { status: 401 });
     }, { onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason) });
@@ -157,7 +157,7 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
   it('treats a 4401 close as a credential failure and does not reconnect', async () => {
     let issued = 0;
     const downs: string[] = [];
-    const handle = connectWs('http://x:3400', async () => `murt_${++issued}`, {
+    const handle = connectWs(() => 'http://x:3400', async () => `murt_${++issued}`, {
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
     });
     await settleReal();
@@ -175,7 +175,7 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
     let issued = 0;
     const downs: string[] = [];
     const checks: number[] = [];
-    const handle = connectWs('http://x:3400', async () => `murt_${++issued}`, {
+    const handle = connectWs(() => 'http://x:3400', async () => `murt_${++issued}`, {
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
       credentialStillValid: async () => { checks.push(1); return true; },
     });
@@ -193,7 +193,7 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
 
   it('gives up as a credential failure when the check confirms the session is dead', async () => {
     const downs: string[] = [];
-    const handle = connectWs('http://x:3400', async () => 'murt_a', {
+    const handle = connectWs(() => 'http://x:3400', async () => 'murt_a', {
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
       credentialStillValid: async () => false,
     });
@@ -209,7 +209,7 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
 
   it('treats a failing check as "not proven dead" and reconnects', async () => {
     const downs: string[] = [];
-    const handle = connectWs('http://x:3400', async () => 'murt_a', {
+    const handle = connectWs(() => 'http://x:3400', async () => 'murt_a', {
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
       credentialStillValid: async () => { throw new Error('offline'); },
     });
@@ -225,7 +225,7 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
 
   it('reports an origin rejection separately and does not reconnect', async () => {
     const downs: string[] = [];
-    const handle = connectWs('http://x:3400', async () => 'murt_a', {
+    const handle = connectWs(() => 'http://x:3400', async () => 'murt_a', {
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
     });
     await settleReal();
@@ -242,7 +242,7 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
   it('keeps reconnecting on an ordinary close', async () => {
     let issued = 0;
     const downs: string[] = [];
-    const handle = connectWs('http://x:3400', async () => `murt_${++issued}`, {
+    const handle = connectWs(() => 'http://x:3400', async () => `murt_${++issued}`, {
       onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason),
     });
     await settleReal();
@@ -259,7 +259,7 @@ describe('connectWs — 자격증명 실패는 재시도로 낫지 않는다', (
   it('retries when the ticket request fails without an auth status', async () => {
     let issued = 0;
     const downs: string[] = [];
-    const handle = connectWs('http://x:3400', async () => {
+    const handle = connectWs(() => 'http://x:3400', async () => {
       issued += 1;
       throw new Error('network down');
     }, { onEvent: () => {}, onOpen: () => {}, onDown: (reason) => downs.push(reason) });
@@ -283,7 +283,7 @@ describe('connectWs — receive watchdog (app heartbeat)', () => {
     let issued = 0;
     const downs: string[] = [];
     const events: unknown[] = [];
-    const handle = connectWs('http://x:3400', async () => `murt_${++issued}`, {
+    const handle = connectWs(() => 'http://x:3400', async () => `murt_${++issued}`, {
       onEvent: (e) => events.push(e), onOpen: () => {}, onDown: (r) => downs.push(r),
     });
     await settle();
@@ -309,7 +309,7 @@ describe('connectWs — receive watchdog (app heartbeat)', () => {
   });
 
   it('keeps a socket that keeps receiving frames (hb or events)', async () => {
-    const handle = connectWs('http://x:3400', async () => 't', {
+    const handle = connectWs(() => 'http://x:3400', async () => 't', {
       onEvent: () => {}, onOpen: () => {}, onDown: () => {},
     });
     await settle();
@@ -328,7 +328,7 @@ describe('connectWs — receive watchdog (app heartbeat)', () => {
 
   // 옛 서버는 hb 를 보내지 않는다 — 그때 감시를 켜면 새 앱이 옛 서버와 계속 끊긴다.
   it('never arms the watchdog against an old server that sends no hb', async () => {
-    const handle = connectWs('http://x:3400', async () => 't', {
+    const handle = connectWs(() => 'http://x:3400', async () => 't', {
       onEvent: () => {}, onOpen: () => {}, onDown: () => {},
     });
     await settle();
@@ -343,7 +343,7 @@ describe('connectWs — receive watchdog (app heartbeat)', () => {
 
   it('stops watching after an explicit close', async () => {
     const downs: string[] = [];
-    const handle = connectWs('http://x:3400', async () => 't', {
+    const handle = connectWs(() => 'http://x:3400', async () => 't', {
       onEvent: () => {}, onOpen: () => {}, onDown: (r) => downs.push(r),
     });
     await settle();
@@ -358,7 +358,7 @@ describe('connectWs — receive watchdog (app heartbeat)', () => {
   });
 
   it('clamps an absurd interval instead of spinning', async () => {
-    const handle = connectWs('http://x:3400', async () => 't', {
+    const handle = connectWs(() => 'http://x:3400', async () => 't', {
       onEvent: () => {}, onOpen: () => {}, onDown: () => {},
     });
     await settle();

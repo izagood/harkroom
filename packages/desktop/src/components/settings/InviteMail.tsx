@@ -255,7 +255,7 @@ export function InviteMailPanel({ onTodo }: { onTodo?: (n: number) => void } = {
       if (kind === 'resend') {
         const r = await getController().resendInvite(row.id, lang);
         if (r.mail === 'sent') {
-          say('ok', t('invite.mail.sentToast', { count: '1' }));
+          say('ok', t('invite.action.resent'));
         } else {
           // 서버는 앞 초대를 이미 취소하고 새 초대를 만들었다 — 새 것도 거두고 주소를 칩으로 돌린다(위 `withdraw`).
           const stuck = !(await withdraw(r.id));
@@ -425,7 +425,7 @@ export function InviteMailPanel({ onTodo }: { onTodo?: (n: number) => void } = {
             <div className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label={t('invite.list.filterLabel')}>
               {(['all', 'todo', 'used'] as const).map((f) => (
                 <button key={f} type="button" aria-pressed={filter === f} data-testid={`invite-filter-${f}`}
-                  onClick={() => setFilter(f)}
+                  onClick={() => { setFilter(f); setRowMessage(null); }}
                   className={`rounded-full border px-3 py-0.5 ${filter === f ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border text-fg-muted'}`}>
                   {filter === f && <span aria-hidden>✓ </span>}
                   {t(f === 'all' ? 'invite.list.filterAll' : f === 'todo' ? 'invite.list.filterTodo' : 'invite.list.filterUsed', { count: String(counts[f]) })}

@@ -23,6 +23,15 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    // 직접 연결 입구 — 중계 주소가 있는데 키 파일이 틀리면 아무것도 하기 전에 거절한다.
+    let direct_cfg = match harkroom_server::direct::Config::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("front: refusing to start - {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut direct_parts = None;
     // 마이그레이션을 이 프로세스가 돌렸으면 그 DDL 역할로 바로 심는다(`only` Job 도 여기서 심고 끝난다). 아니면 쓰기 풀을 연 뒤 심는다.
     let mut claim_seeded = false;
     match migrate::config(|n| std::env::var(n).ok()) {
@@ -3437,7 +3446,7 @@ async fn main() {
                             eprintln!("front: work-scoped thread note off — privilege check failed")
                         }
                     }
-                    // 시킨 사람별 메모(마이그 284 표). 권한이 없으면 그 턴들의 메모만 닫힌다.
+                    // 시킨 사람별 메모(마이그 289 표). 권한이 없으면 그 턴들의 메모만 닫힌다.
                     match write::missing_in(w, n::TURN_NOTE_PRIVILEGES, &[]).await {
                         Ok(tm) if tm.is_empty() => n::enable_turn_note(),
                         Ok(tm) => {
@@ -4295,7 +4304,31 @@ async fn main() {
     if let Some(w) = &post_write {
         use harkroom_server::core::wake_origin;
         match write::missing_in(w, wake_origin::AUTH_WORK_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => wake_origin::enable(),
+            Ok(m) if m.is_empty() => {
+                wake_origin::enable();
+                // 한도 대기의 일 비우기(283)·취소 적기(285) — 없으면 그 쓰기만 빠진다.
+                match write::missing_in(w, wake_origin::MARK_WORK_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => {}
+                    Ok(m) => {
+                        eprintln!("front: wake work link (marks) off — missing privileges {m:?}")
+                    }
+                    Err(e) => eprintln!(
+                        "front: wake work link (marks) unknown — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
+                // PR 감시의 갈래(283)는 따로 본다 — 없으면 감시로 깬 턴의 일만 비운다.
+                match write::missing_in(w, wake_origin::WATCH_WORK_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => wake_origin::enable_watch(),
+                    Ok(m) => {
+                        eprintln!("front: wake work link (pr watch) off — missing privileges {m:?}")
+                    }
+                    Err(e) => eprintln!(
+                        "front: wake work link (pr watch) off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
+            }
             Ok(m) => eprintln!("front: wake work link off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: wake work link off — privilege check failed ({})",
@@ -6469,6 +6502,7 @@ async fn main() {
                 op_hub.clone(),
                 harkroom_server::core::operator::OpTiming::from_env(),
             );
+            direct_parts = Some((state.pool.clone(), write.clone(), core.hub.clone()));
             let op = harkroom_server::core::operator::routes(
                 operators,
                 auth.clone(),
@@ -6605,12 +6639,48 @@ async fn main() {
             .0
             .label()
     );
+    // 오퍼레이터 직접 연결 입구 — 중계 주소가 있고 오퍼레이터 표면이 이 프로세스에 섰을 때만.
+    let entrance = match (direct_cfg, direct_parts) {
+        (Some(cfg), Some((pool, write, hub))) => {
+            use harkroom_server::direct;
+            match direct::start(
+                cfg,
+                app.clone(),
+                pool,
+                write,
+                hub.subscribe(),
+                direct::RECHECK_EVERY,
+            )
+            .await
+            {
+                Ok(e) => {
+                    direct::set_process_info(e.info.clone());
+                    eprintln!("front: direct entrance on");
+                    Some(e)
+                }
+                Err(e) => {
+                    eprintln!("front: refusing to start - {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        (Some(_), None) => {
+            eprintln!("front: direct entrance off - operator routes are not on this server");
+            None
+        }
+        (None, _) => None,
+    };
     eprintln!("front: listening on :{port}");
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        if let Some(e) = entrance {
+            e.close().await;
+        }
+    })
     .await
     .expect("serve");
 }
@@ -6720,6 +6790,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
             enable_ledger_mandate(&pool).await;
+            enable_auth_work_shadow(&pool).await;
             check_use_grant_revoke(&pool).await;
             Some(pool)
         }
@@ -7518,6 +7589,25 @@ async fn enable_ledger_mandate(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: ledger mandate shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: ledger mandate shadow off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 일에 묶은 위임장으로 본 머지 판정의 기록 — 읽기만 하고 판정은 그대로다. 권한이 모자라면 기록하지 않는다.
+async fn enable_auth_work_shadow(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{auth_work_shadow, mandate_line_match, wake_origin};
+    let mut need = auth_work_shadow::SHADOW_PRIVILEGES.to_vec();
+    need.extend_from_slice(mandate_line_match::MERGE_CHECKS_MANDATE_PRIVILEGES);
+    need.extend_from_slice(wake_origin::AUTH_WORK_PRIVILEGES);
+    match write::missing_in(pool, &need, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: auth work merge shadow on");
+            auth_work_shadow::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: auth work merge shadow off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: auth work merge shadow off — privilege check failed ({})",
             db_trace::kind(&e)
         ),
     }

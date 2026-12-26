@@ -1,5 +1,5 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from '../lib/memoryCleanupSettings';
-import type { AccountStatus, AvatarSourceMeta, AddTeamToChannelResult, AgentModelOptions, AgentModelPick, AgentView, ThreadAgentModelView, ThreadPlanView, AgentTeamMemberRow, AgentTeamRow, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, MessageRow, NotifyLevel, SavedMessageRow, WsServerEvent, WorkspaceSkillView } from '@harkroom/shared';
+import type { DmView, AccountStatus, AvatarSourceMeta, AddTeamToChannelResult, AgentModelOptions, AgentModelPick, AgentView, ThreadAgentModelView, ThreadPlanView, AgentTeamMemberRow, AgentTeamRow, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, MessageRow, NotifyLevel, SavedMessageRow, WsServerEvent, WorkspaceSkillView } from '@harkroom/shared';
 import { endSession } from '../lib/sessionEnd';
 import type { HoldFailure } from '../lib/askHold';
 import { clearPlanOpenKeys } from '../lib/threadPlan';
@@ -181,6 +181,9 @@ export class Controller {
    */
   /** 소켓이 열릴 때(`reconcile`) 첫 페이지를 기다리던 채널. 첫 페이지를 넣은 뒤 증분을 한 번 받는다. */
   private reconcileAfterFirstPage = new Set<string>();
+  /** `refreshDms` 가 보낸 차례와 마지막으로 반영한 차례. */
+  private dmsSent = 0;
+  private dmsLanded = 0;
   private prefetchedPages = new Map<string, Promise<MessagePage | null>>();
   /**
    * 채널마다 **받아 온 seq 구간**(`lib/seqCoverage`). `loadedChannels` 가 "한 번이라도 열었는가"라면
@@ -539,16 +542,16 @@ export class Controller {
     const resumeChannelId = this.lastChannelScope ? lastChannelStorage.load(this.lastChannelScope) : null;
     if (resumeChannelId) this.prefetchPage(resumeChannelId);
     markBoot('start:request');
-    const [me, { accounts, groups, teams }, channels, dms, leases, unread, reads] = await Promise.all([
+    const [me, { accounts, groups, teams }, channels, dmList, leases, unread, reads] = await Promise.all([
       this.api.me(), this.api.accounts(), this.api.channels(),
-      this.api.dms(), this.api.leases(), this.api.inboxUnread(), this.api.reads(),
+      this.fetchDms(), this.api.leases(), this.api.inboxUnread(), this.api.reads(),
     ]);
     // React StrictMode 정리나 재로그인이 위 요청 도중 stop() 할 수 있다. 그 뒤 계속하면
     // 폐기된 컨트롤러가 WS와 러너를 다시 만들며 세션 하나가 둘로 갈라진다.
     if (this.stopped) return;
     markBoot('start:done');
     store.set({
-      me, channels, dms, leases, unread,
+      me, channels, ...dmList, leases, unread,
       accounts: Object.fromEntries(accounts.map((a) => [a.id, a])),
       groups,
       // 옛 서버는 `teams` 를 안 싣는다. **그것을 빈 배열로 바꾸지 않는다** — 팀이
@@ -578,7 +581,7 @@ export class Controller {
     // 앱을 열자마자 쌓여 있던 미읽음이 한꺼번에 터지면 알림이 소음이 된다.
     for (const e of unread) this.announced.add(e.id);
     // 장기 토큰은 ApiClient 가 헤더로만 쓴다 — WS URL 에는 단기 티켓만 실린다.
-    this.ws = this.makeWs(this.api.baseUrl, () => {
+    this.ws = this.makeWs(() => this.api.accessUrl, () => {
       const ticket = earlyTicket;
       earlyTicket = null;
       return ticket ?? this.api.wsTicket();
@@ -631,7 +634,7 @@ export class Controller {
     // 위에서 미리 띄운 응답이 오는 대로 찬다. 그 사이 사람이 다른 채널을 눌렀으면 열지 않는다.
     // 목록에 없는 채널(나갔거나 지워졌다)이면 기억을 지우고 받아 둔 것도 버린다.
     if (resumeChannelId) {
-      const known = channels.some((c) => c.id === resumeChannelId) || dms.some((d) => d.id === resumeChannelId);
+      const known = channels.some((c) => c.id === resumeChannelId) || dmList.dms.some((d) => d.id === resumeChannelId);
       if (known && !this.store.getState().activeChannelId) {
         this.swallow(this.openChannel(resumeChannelId));
       } else {
@@ -1106,6 +1109,7 @@ export class Controller {
         // 같은 id 로 덮어쓰면 upsert 가 제자리 교체한다. 이 이벤트에는 `uiState` 가 없어 앞 행의 ✓ 상태를 지킨다.
         const prev = (store.messages[e.message.channelId] ?? []).find((m) => m.id === e.message.id);
         store.upsertMessages(e.message.channelId, [keepUiState(prev, e.message)]);
+        if (e.message.deletedAt && this.dropDmHead(e.message.id)) this.swallow(this.refreshDms());
         evictRefPreview(e.message.id);
         noteThreadRoot(e.message.id, e.message);
         if (store.savedIds.includes(e.message.id)) store.set({ savedEdit: e.message });
@@ -1126,6 +1130,8 @@ export class Controller {
         store.removeMessage(e.channelId, e.messageId);
         // 저장 화면은 글의 사본을 따로 들고 있다 — 이 신호를 받아 본문을 치운다.
         store.set({ goneMessageIds: [...store.goneMessageIds.slice(-199), e.messageId] });
+        // 그 앞의 글은 서버가 안다 — 받아 둔 줄로 짐작하지 않고 다시 묻는다.
+        if (this.dropDmHead(e.messageId)) this.swallow(this.refreshDms());
         evictRefPreview(e.messageId);
         noteThreadRoot(e.messageId, null);
         if (gone?.threadRootId) {
@@ -1379,8 +1385,40 @@ export class Controller {
     store.set({ reads: { ...store.reads, [channelId]: { ...cur, unread: cur.unread + 1 } } });
   }
 
+  /**
+   * `GET /dms` 와 그것을 보낸 차례. 응답이 오는 사이 지워진 글은 빼고 준다 — 스냅숏은 지우기 전 것일 수 있다.
+   */
+  private async fetchDms(): Promise<Pick<AppState, 'dms' | 'dmsAsOf'>> {
+    const dmsAsOf = this.store.getState().liveMark();
+    const dms = await this.api.dms();
+    const { goneMessageIds, messages } = this.store.getState();
+    const gone = (dm: DmView, id: string) => goneMessageIds.includes(id)
+      || messages[dm.id]?.some((m) => m.id === id && m.deletedAt);
+    return { dmsAsOf, dms: dms.map((dm) => (dm.lastMessage && gone(dm, dm.lastMessage.id) ? { ...dm, lastMessage: null } : dm)) };
+  }
+
+  /** DM 목록을 다시 받는다. 나중에 보낸 것이 먼저 닿았으면 늦게 온 옛 응답은 버린다. */
+  private async refreshDms(): Promise<void> {
+    const n = ++this.dmsSent;
+    const next = await this.fetchDms();
+    if (this.stopped || n < this.dmsLanded) return;
+    this.dmsLanded = n;
+    this.store.getState().set(next);
+  }
+
+  /** 지운 글이 DM 목록의 마지막 글이면 곧바로 치운다. 그 글이 있었으면 `true`. */
+  private dropDmHead(messageId: string): boolean {
+    const { dms, set } = this.store.getState();
+    if (!dms.some((d) => d.lastMessage?.id === messageId)) return false;
+    set({ dms: dms.map((d) => (d.lastMessage?.id === messageId ? { ...d, lastMessage: null } : d)) });
+    return true;
+  }
+
   private async reconcile(reconnected: boolean): Promise<void> {
     const { activeChannelId, messages } = this.store.getState();
+    // 끊긴 사이 DM 에 온·고친·지운 글은 소켓으로 오지 않는다 — DM 목록의 마지막 글을 다시 받는다. 아래의 다른
+    // 맞추기가 실패해도 받도록 먼저 보낸다. 실패하면 있던 목록을 둔다.
+    const dms = reconnected ? this.refreshDms().catch(() => undefined) : null;
     // 첫 페이지가 아직 오지 않은 채널은 건너뛴다 — 그 응답이 최신 창을 덮는다. 여기서 since=0 으로
     // 따로 받으면 기동 직후(복원 채널의 미리 받기보다 소켓이 먼저 열릴 때) 같은 채널에 200행 요청이
     // 하나 더 나가 느린 경로에서 대역을 나눠 쓴다(#1223 S2).
@@ -1410,6 +1448,7 @@ export class Controller {
       : null;
     await this.refreshUnread();
     this.store.getState().set({ leases: await this.api.leases() });
+    await dms;
     await thread;
   }
 
@@ -2956,6 +2995,7 @@ export class Controller {
     const { activeChannelId, threadRootId } = this.store.getState();
     if (!activeChannelId) return;
     const tombstone = await this.api.deleteMessage(activeChannelId, messageId);
+    this.dropDmHead(messageId);
     /**
      * 답글이 남은 스레드 머리를 지우면 서버가 **자리표시자 행**을 돌려준다. 그것을 목록에서
      * 빼면 살아 있는 답글로 들어갈 문이 함께 사라진다 — 신고된 결함의 반대 방향이다.
@@ -3644,14 +3684,14 @@ export class Controller {
    */
   async sendDm(accountId: string, body: string): Promise<string> {
     const dm = await this.api.createDm([accountId]);
-    this.store.getState().set({ dms: await this.api.dms() });
+    await this.refreshDms();
     await this.send(body, [], dm.id);
     return dm.id;
   }
 
   async startDm(accountId: string): Promise<void> {
     const dm = await this.api.createDm([accountId]);
-    this.store.getState().set({ dms: await this.api.dms() });
+    await this.refreshDms();
     await this.openChannel(dm.id);
   }
 

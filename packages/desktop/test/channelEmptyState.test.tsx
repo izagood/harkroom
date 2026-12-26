@@ -36,7 +36,7 @@ describe('빈 채널의 다음 걸음', () => {
     render(<ChannelPane />);
 
     expect(screen.getByTestId('channel-empty-state')).toBeTruthy();
-    expect(screen.getByText(/#general 에 아직 메시지가 없다/)).toBeTruthy();
+    expect(screen.getByText('아직 글이 없다')).toBeTruthy();
   });
 
   it('hides the empty state once a message exists', () => {
@@ -58,10 +58,10 @@ describe('빈 채널의 다음 걸음', () => {
     expect(screen.getByText('이전 메시지 불러오기')).toBeTruthy();
   });
 
-  it('names a real agent to mention when one exists', () => {
+  it('offers to call an agent when one exists', () => {
     render(<ChannelPane />);
 
-    expect(screen.getByText(/@bot/)).toBeTruthy();
+    expect(screen.getByText(/@로 에이전트를 부른다/)).toBeTruthy();
   });
 
   it('omits the mention hint when the workspace has no agent', () => {
@@ -70,7 +70,7 @@ describe('빈 채널의 다음 걸음', () => {
     render(<ChannelPane />);
 
     expect(screen.getByTestId('channel-empty-state')).toBeTruthy();
-    expect(screen.queryByText(/멘션/)).toBeNull();
+    expect(screen.queryByText(/에이전트를 부른다/)).toBeNull();
   });
 
   it('omits the mention hint for a disabled agent', () => {
@@ -82,7 +82,7 @@ describe('빈 채널의 다음 걸음', () => {
 
     render(<ChannelPane />);
 
-    expect(screen.queryByText(/@bot/)).toBeNull();
+    expect(screen.queryByText(/에이전트를 부른다/)).toBeNull();
   });
 
   it('omits the mention hint in an archived channel', () => {
@@ -91,26 +91,22 @@ describe('빈 채널의 다음 걸음', () => {
 
     render(<ChannelPane />);
 
-    expect(screen.queryByText(/@bot/)).toBeNull();
+    expect(screen.queryByText(/에이전트를 부른다/)).toBeNull();
   });
 
-  it('omits the topic hint for a non-admin', () => {
-    // `PATCH /channels/:id` 가 requireAdmin 이고 사이드바 '채널 편집'도 admin 전용이다.
-    useAppStore.getState().set({
-      me: acc('u1', 'member', 'human', false),
-      accounts: { u1: acc('u1', 'member', 'human', false), u2: acc('u2', 'bot', 'agent') },
-    });
-
+  it('보관된 채널에서는 쓰라고 하지 않는다', () => {
+    useAppStore.getState().set({ channels: [{ ...chan('c1', 'general'), archivedAt: new Date().toISOString() }] });
     render(<ChannelPane />);
-
-    expect(screen.getByTestId('channel-empty-state')).toBeTruthy();
-    expect(screen.queryByText(/topic/)).toBeNull();
+    expect(screen.getByTestId('channel-empty-state').textContent).toContain('새 글을 쓸 수 없다');
   });
 
-  it('shows the topic hint to an admin', () => {
+  it('한 줄도 못 받고 실패했으면 빈 채널이 아니라 오류와 [다시 시도] 가 선다', () => {
+    useAppStore.getState().set({ messages: { c1: [] }, hasMore: { c1: true }, olderFailed: { c1: true } });
     render(<ChannelPane />);
-
-    expect(screen.getByText(/topic 을 정할 수 있다/)).toBeTruthy();
+    expect(screen.queryByTestId('channel-empty-state')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('이 채널의 글을 불러오지 못했다');
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeTruthy();
+    expect(screen.queryByTestId('load-older')).toBeNull();
   });
 
   it('draws no day divider in an empty channel', () => {

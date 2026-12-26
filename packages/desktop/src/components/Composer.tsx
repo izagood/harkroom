@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, useEffect, useId, type ReactNode } from 'react';
+import { ActionButton } from './ui/ActionButton';
 import { useHostDocument, viewOf } from '../lib/hostDocument';
 import { MAX_MESSAGE_BODY_CHARS, messagePermalink, parseMessagePermalink, type ScheduledMessageView } from '@harkroom/shared';
 import type { AgentModelPick, AttachmentRow } from '@harkroom/shared';
@@ -43,7 +44,8 @@ import { isFileDrag } from '../lib/fileDrag';
 import { ConfirmDialog } from './ConfirmDialog';
 import type { Translate } from '../i18n';
 import { useLocale, useT } from '../i18n/useT';
-import { dateTimeText, numberText } from '../lib/localeText';
+import { numberText } from '../lib/localeText';
+import { scheduleFailText, scheduleTimeText } from '../lib/scheduleText';
 import { AgentModelChip } from './AgentModelChip';
 import { formatModelValue, isModelShortcut, picksToSend, setByAgentHandle, threadRowFor, type ModelValue } from '../lib/threadModels';
 
@@ -429,7 +431,6 @@ export function Composer({
   const [scheduleDateTime, setScheduleDateTime] = useState('');
   const [scheduleMin, setScheduleMin] = useState('');
   const [scheduledMessages, setScheduledMessages] = useState<ScheduledMessageView[]>([]);
-  const [scheduledExpanded, setScheduledExpanded] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [isScheduling, setIsScheduling] = useState(false);
@@ -464,6 +465,8 @@ export function Composer({
 
   // 다른 작성칸이 이 채널의 예약을 바꾼 횟수 — 내가 바꾼 것은 세지 않는다(`lib/scheduledChange`).
   const composerId = useId();
+  const scheduleInputId = useId();
+  const scheduleBoxRef = useRef<HTMLDivElement>(null);
   const [scheduledElsewhere, setScheduledElsewhere] = useState(0);
   useEffect(() => useScheduledChange.subscribe((c) => {
     if (c.channelId === channelId && c.by !== composerId) setScheduledElsewhere((n) => n + 1);
@@ -1636,6 +1639,16 @@ export function Composer({
     setScheduleModalOpen(true);
   };
 
+  // 창 밖을 누르면 닫는다. 쓰던 글은 입력칸에 그대로 있다. 예약을 보내는 동안은 결과를 보여야 하니 두고 본다.
+  useEffect(() => {
+    if (!scheduleModalOpen || isScheduling) return;
+    const onDown = (e: MouseEvent): void => {
+      if (e.target instanceof Node && !scheduleBoxRef.current?.contains(e.target)) setScheduleModalOpen(false);
+    };
+    hostDoc.addEventListener('mousedown', onDown);
+    return () => hostDoc.removeEventListener('mousedown', onDown);
+  }, [scheduleModalOpen, isScheduling, hostDoc]);
+
   const handleSchedule = async () => {
     if (!channelId || !scheduleDateTime || !draft.trim()) return;
     // 예약 표면(`POST /channels/:id/scheduled`)은 `attachmentIds` 를 받지 않는다. 그런데도
@@ -2112,59 +2125,8 @@ export function Composer({
       {/* 예약 줄(#222). **실패한 것도 세어** 연다 — 대기 중인 것이 하나도 남지 않고
           실패만 있을 때 줄 전체가 사라지면, 작성자는 자기 글이 안 나갔다는 것을 영영
           모른다. 목록 조회·취소가 실패한 경우도 여기서 말한다. */}
-      {reply && (pendingScheduled.length > 0 || failedScheduled.length > 0 || listError) && (
-        <ScheduledReplies pending={pendingScheduled} failed={failedScheduled} error={listError} onCancel={(id) => void handleCancelScheduled(id)} />
-      )}
-      {!reply && (pendingScheduled.length > 0 || failedScheduled.length > 0 || listError) && (
-        <div className="mb-1 flex flex-col rounded-row bg-accent-surface px-2 py-1 text-meta text-accent">
-          {listError && <p role="alert" className="text-danger">{listError}</p>}
-          {(pendingScheduled.length > 0 || failedScheduled.length > 0) && (
-            <button
-              type="button"
-              className="flex items-center justify-between text-left"
-              aria-expanded={scheduledExpanded}
-              onClick={() => setScheduledExpanded(!scheduledExpanded)}
-            >
-              <span>
-                {t('composer.schedule.summary', { count: pendingScheduled.length })}
-                {failedScheduled.length > 0
-                  && t('composer.schedule.summaryFailed', { count: failedScheduled.length })}
-              </span>
-              <span aria-hidden="true">{scheduledExpanded ? '▼' : '▶'}</span>
-            </button>
-          )}
-          {scheduledExpanded && (
-            <div className="mt-1 flex flex-col gap-1">
-              {pendingScheduled.map((m) => (
-                <div key={m.id} className="flex items-center justify-between rounded-row bg-surface-raised px-2 py-1 text-fg">
-                  {m.threadRootId && <ReplyMark />}
-                  <span className="min-w-0 flex-1 truncate">{m.body}</span>
-                  <span className="ml-2 shrink-0 text-fg-subtle">{dateTimeText(m.sendAt, locale)}</span>
-                  <button
-                    type="button"
-                    aria-label={t('composer.schedule.cancelOne')}
-                    className="ml-2 rounded-sm px-1 text-danger hover:bg-danger-surface-strong"
-                    onClick={() => void handleCancelScheduled(m.id)}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-              {failedScheduled.map((m) => (
-                <div key={m.id} className="flex items-center justify-between rounded-row bg-danger-surface px-2 py-1 text-danger">
-                  {m.threadRootId && <ReplyMark />}
-                  <span className="min-w-0 flex-1 truncate">{m.body}</span>
-                  {/* 사유는 **글로도** 보여야 한다 — 색만으로 실패를 말하면 색을 못 보는
-                      사람에게는 평범한 줄이다. */}
-                  {/* 사유는 **서버가 준 것**이다 — 사전은 그것을 감싸는 앞말만 진다. */}
-                  <span className="ml-2 shrink-0">
-                    {t('composer.schedule.notSent', { reason: m.failedReason ?? '' })}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+      {(pendingScheduled.length > 0 || failedScheduled.length > 0 || listError) && (
+        <ScheduledList inThread={!!reply} pending={pendingScheduled} failed={failedScheduled} error={listError} onCancel={(id) => void handleCancelScheduled(id)} />
       )}
 
       {/*
@@ -2375,17 +2337,13 @@ export function Composer({
                   : t('composer.send.remaining', { remaining: numberText(-overBy, locale) })}
               </span>
             )}
-            {/* 「전송」│⌄ 는 한 덩어리 split 단추다 — 「나중에 보내기…」가 전송에 딸린 동작임이 보인다(#1431 designer 2). */}
-            <div className="flex items-stretch">
+            {/* [보내기] 와 ⌄ 는 붙어 선 두 단추다(시안 11판). 주황은 내 차례인 카드에만 쓰므로 여기는 검정이다. */}
+            <div className="flex items-stretch gap-1">
               <button
                 type="button"
                 aria-label={t('chat.send')}
                 data-testid="composer-send"
-                className={`flex items-center bg-accent py-1 font-medium text-fg-on-strong hover:bg-accent-hover disabled:bg-border disabled:text-fg-subtle ${
-                  channelId
-                    ? 'rounded-l-full pl-3 pr-2.5 @max-[18rem]/composer:pl-2 @max-[18rem]/composer:pr-1.5'
-                    : 'rounded-full px-3 @max-[18rem]/composer:px-2'
-                }`}
+                className="flex items-center rounded-row bg-fg px-3 py-1 font-medium text-surface hover:opacity-90 disabled:bg-border disabled:text-fg-subtle disabled:opacity-100 @max-[18rem]/composer:px-2"
                 // 여기는 blur 를 막지 않는다 — 전송에 성공하면 초안이 비므로 커서를 보존할
                 // 이유가 없고, 실패하면 사용자가 다시 textarea 를 눌러 이어 쓴다. 반면 위
                 // @·첨부 버튼은 누른 뒤에도 같은 자리에 계속 써야 하므로 막는다.
@@ -2413,7 +2371,7 @@ export function Composer({
                     aria-haspopup="menu"
                     aria-expanded={sendMenu}
                     data-testid="composer-send-options"
-                    className="flex h-full items-center rounded-r-full border-l border-fg-on-strong/30 bg-accent pl-1.5 pr-2.5 text-fg-on-strong @max-[18rem]/composer:pl-1 @max-[18rem]/composer:pr-2 hover:bg-accent-hover disabled:border-surface disabled:bg-border disabled:text-fg-subtle"
+                    className="flex h-full items-center rounded-row border border-border-strong px-1.5 text-fg-muted hover:bg-surface-hover disabled:border-border disabled:text-fg-subtle"
                     // 빈 입력이면 전송과 같이 흐리다 — 메뉴의 유일한 항목(나중에 보내기)도 본문이 있어야 한다.
                     disabled={!draft.trim() || offline}
                     onMouseDown={(e) => e.preventDefault()}
@@ -2456,55 +2414,47 @@ export function Composer({
         </p>
       )}
       {scheduleModalOpen && (
-        <div className={reply
-          ? 'absolute bottom-full right-0 z-30 mb-2 w-80 max-w-full'
-          : 'fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-20'}>
+        <div className="absolute bottom-full right-0 z-30 mb-2 w-80 max-w-full">
           <div
+            ref={scheduleBoxRef}
             role="dialog"
-            aria-label={t(reply ? 'composer.schedule.later' : 'composer.schedule.title')}
-            onKeyDown={(e) => { if (reply && e.key === 'Escape') { e.stopPropagation(); setScheduleModalOpen(false); ref.current?.focus(); } }}
-            className={`${reply ? 'w-full' : 'w-80'} rounded-card bg-surface-raised p-4 shadow-float`}
+            aria-label={t('composer.schedule.later')}
+            onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setScheduleModalOpen(false); ref.current?.focus(); } }}
+            className="w-full rounded-card bg-surface-raised p-4 shadow-float"
           >
-            {/* 겹창 제목은 **이름줄단 15px** — 화면 제목단(17px)은 화면 하나를 여는 자리
-                (설정·로그인)에만 준다. 16px(`text-base`)이었고 4단 밖이었다. */}
-            {reply ? <h3 className="mb-2 font-semibold">{t('composer.schedule.later')}</h3>
-              : <h3 className="mb-3 text-name font-medium">{t('composer.schedule.title')}</h3>}
+            <h3 className="mb-2 font-semibold">{t('composer.schedule.later')}</h3>
             {reply && (
               <p data-testid="schedule-reply-target" className="mb-2 flex gap-1.5 rounded-row border border-border bg-surface-sunken px-2.5 py-1.5 text-sub [overflow-wrap:anywhere]">
                 <span aria-hidden="true" className="shrink-0 font-bold text-state-active">↳</span>
                 <span>{reply.title ? t('composer.schedule.replyTo', { title: reply.title }) : t('composer.schedule.replyToThis')}</span>
               </p>
             )}
+            <label htmlFor={scheduleInputId} className="mb-1 block text-sub text-fg-muted">{t('composer.schedule.timeLabel')}</label>
             <input
               type="datetime-local"
-              // 답글 창의 Esc 는 이 창 안에 포커스가 있어야 닿는다.
-              autoFocus={!!reply}
-              aria-label={t('composer.schedule.timeLabel')}
+              id={scheduleInputId}
+              // Esc 는 이 창 안에 포커스가 있어야 닿는다.
+              autoFocus
               className="mb-3 w-full rounded-row border border-border bg-field px-3 py-2"
               value={scheduleDateTime}
               min={scheduleMin}
               onChange={(e) => setScheduleDateTime(e.target.value)}
             />
-            {reply && <p className="mb-3 text-sub text-fg-muted">{t('composer.schedule.replyNote')}</p>}
+            <p className="mb-3 text-sub text-fg-muted">{t(reply ? 'composer.schedule.replyNote' : 'composer.schedule.channelNote')}</p>
             {scheduleError && (
               <p role="alert" className="mb-3 text-danger">{scheduleError}</p>
             )}
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                className="rounded-row px-3 py-1 text-fg-muted hover:bg-surface-sunken"
-                onClick={() => setScheduleModalOpen(false)}
-              >
-                {t('composer.schedule.cancel')}
-              </button>
-              <button
-                type="button"
-                className="rounded-row bg-fg px-3 py-1 font-medium text-surface hover:opacity-90 disabled:bg-border"
-                onClick={handleSchedule}
-                disabled={isScheduling || !scheduleDateTime || (scheduleMin !== '' && scheduleDateTime < scheduleMin)}
+              <ActionButton size="sm" onClick={() => setScheduleModalOpen(false)}>{t('composer.schedule.cancel')}</ActionButton>
+              <ActionButton
+                size="sm"
+                variant="solid"
+                busy={isScheduling}
+                onClick={() => void handleSchedule()}
+                disabled={!scheduleDateTime || (scheduleMin !== '' && scheduleDateTime < scheduleMin)}
               >
                 {isScheduling ? t('composer.schedule.submitting') : t('composer.schedule.submit')}
-              </button>
+              </ActionButton>
             </div>
           </div>
         </div>
@@ -2513,38 +2463,57 @@ export function Composer({
   );
 }
 
-/** 채널의 예약 목록에서 「이 줄은 스레드 답글」이라는 표지. 제목은 서버 값이 나간 뒤에 더한다. */
-function ReplyMark() {
-  const t = useT();
-  return <span data-testid="scheduled-reply-mark" className="mr-1.5 shrink-0 text-fg-muted"><span aria-hidden="true">↳ </span>{t('composer.schedule.replyMark')}</span>;
-}
-
 /**
- * 답글 칸 위의 예약 줄(스레드 6판). 접지 않는다 — 이 스레드의 예약은 대개 한두 개라 펼치는 한 번이 군더더기다.
- * 많으면 줄 안에서 굴린다. 실패한 예약은 색만이 아니라 점선 테두리와 낱말로 말한다.
+ * 입력칸 위의 예약 줄(스레드 6판 · 대화 쪽 11판). 접지 않는다 — 예약은 대개 한두 개라 펼치는 한 번이 군더더기다.
+ * 많으면 줄 안에서 굴린다. 채널 칸에는 이 채널로 갈 글과 스레드 답글이 함께 있으니 줄마다 **어디로 가는지**를 적는다.
+ * 실패한 예약은 색만이 아니라 점선 테두리와 낱말로 말한다.
  */
-function ScheduledReplies({ pending, failed, error, onCancel }: {
+function ScheduledList({ inThread, pending, failed, error, onCancel }: {
+  inThread: boolean;
   pending: ScheduledMessageView[]; failed: ScheduledMessageView[]; error: string | null; onCancel: (id: string) => void;
 }) {
   const t = useT();
   const locale = useLocale();
+  // 어디로(스레드 제목)와 언제를 나눠 그린다 — 좁으면 제목만 줄고, 제목이 다 줄어든 뒤에는 때가 두 줄로 접힌다(잘리지 않는다).
+  const toThread = (m: ScheduledMessageView): string | null => {
+    const title = m.threadTitle?.manual || m.threadTitle?.agent;
+    return !inThread && m.threadRootId && title ? t('composer.schedule.toThread', { title }) : null;
+  };
+  const target = (m: ScheduledMessageView) => !inThread && (
+    <span data-testid={m.threadRootId ? 'scheduled-reply-mark' : 'scheduled-channel-mark'} className="shrink-0 rounded-row border border-border-strong px-1.5 text-meta text-fg-muted">
+      <span aria-hidden="true">{m.threadRootId ? '↳ ' : '# '}</span>{t(m.threadRootId ? 'composer.schedule.replyMark' : 'composer.schedule.channelMark')}
+    </span>
+  );
   return (
-    <div data-testid="scheduled-replies" className="mb-1.5 max-h-32 overflow-y-auto px-1 text-sub text-fg-muted">
+    <div data-testid={inThread ? 'scheduled-replies' : 'scheduled-list'} className="mb-1.5 max-h-32 overflow-y-auto px-1 text-sub text-fg-muted">
       {error && <p role="alert" className="text-danger">{error}</p>}
-      {pending.length > 0 && <p className="font-semibold text-fg">{t('composer.schedule.replies', { count: pending.length })}</p>}
+      {pending.length > 0 && (
+        <p className="font-semibold text-fg">{t(inThread ? 'composer.schedule.replies' : 'composer.schedule.list', { count: pending.length })}</p>
+      )}
       {pending.map((m) => (
-        <div key={m.id} className="flex items-center gap-2">
-          <span className="min-w-0 truncate" title={m.body}>「{m.body}」</span>
-          <span className="shrink-0">· {t('composer.schedule.replyAt', { time: dateTimeText(m.sendAt, locale) })}</span>
-          <button type="button" className="ml-auto shrink-0 rounded-row px-1 text-link hover:underline" onClick={() => onCancel(m.id)}>
-            {t('composer.schedule.cancelReply')}
+        // 좁으면 때가 다음 줄로 내려간다 — 본문이 0 폭으로 눌리거나 [예약 취소] 가 잘리지 않게.
+        <div key={m.id} className="flex items-start gap-2 py-0.5">
+          {target(m)}
+          <span className="flex min-w-0 flex-1 flex-wrap gap-x-1.5">
+            <span className="min-w-0 max-w-full truncate" title={m.body}>「{m.body}」</span>
+            <span className="flex min-w-0 max-w-full gap-x-1">
+              <span aria-hidden="true">·</span>
+              {toThread(m) && <span className="min-w-0 shrink-[9999] truncate" title={toThread(m)!}>{toThread(m)}</span>}
+              <span data-testid="scheduled-when" className="min-w-0">
+                {t(inThread ? 'composer.schedule.replyAt' : 'composer.schedule.at', { time: scheduleTimeText(m.sendAt, locale) })}
+              </span>
+            </span>
+          </span>
+          <button type="button" className="shrink-0 rounded-row px-1 text-link hover:underline" onClick={() => onCancel(m.id)}>
+            {t('composer.schedule.cancelOne')}
           </button>
         </div>
       ))}
       {failed.map((m) => (
         <div key={m.id} className="mt-1 flex items-center gap-2 rounded-row border border-dashed border-danger px-2 py-0.5">
+          {target(m)}
           <span className="min-w-0 truncate" title={m.body}>「{m.body}」</span>
-          <span className="shrink-0 font-semibold text-danger">{t('composer.schedule.notSent', { reason: m.failedReason ?? '' })}</span>
+          <span className="shrink-0 font-semibold text-danger">{t('composer.schedule.notSent', { reason: scheduleFailText(m.failedReason, t) })}</span>
         </div>
       ))}
     </div>

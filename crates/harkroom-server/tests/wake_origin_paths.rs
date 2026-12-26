@@ -180,7 +180,11 @@ fn every_path_that_leads_to_a_wake_is_listed() {
         let text = std::fs::read_to_string(root().join(file)).unwrap();
         for o in *origins {
             assert!(
-                text.contains(&format!("WakeOrigin::{o:?}")),
+                // 출처를 직접 적거나, 그 출처를 정하는 `wake_origin` 의 함수를 부른다.
+                text.contains(&format!("WakeOrigin::{o:?}"))
+                    || (*o == DelegationUpdate && text.contains("wake_origin::delegation_news("))
+                    || (*o == PrWatch && text.contains("wake_origin::watch_stamps("))
+                    || (*o == PrWatchLead && text.contains("wake_origin::watch_lead(")),
                 "{file} no longer names {o:?}"
             );
         }
@@ -269,10 +273,18 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/mcp/turn_wake.rs", 2, 0, 2),
         // 임대 넣기 문장에 칸을 더한다(+ 단언).
         ("src/core/turn_lease.rs", 2, 0, 2),
+        // 예약 넣기 — 목적 다시 알림(끝난 턴의 일)·한도 대기(멈춘 턴의 일).
+        ("src/core/objective_loop.rs", 1, 0, 1),
+        ("src/core/quota_wait.rs", 1, 0, 1),
+        // 시험 행에 연 턴의 일을 적고, 읽어서 결과 알림의 예약에 옮긴다.
+        ("src/core/switch_trial.rs", 3, 0, 2),
+        // 머지 판정의 그림자 — 임대의 일을 읽기만 한다.
+        ("src/core/auth_work_shadow.rs", 2, 0, 0),
         // 같은 글의 깨움에 합칠 때(`MERGE_SQL`) + 권한 목록.
         ("src/core/wake_only.rs", 2, 1, 0),
-        // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나. 나머지는 읽기·권한 목록.
-        ("src/core/wake_origin.rs", 17, 1, 1),
+        // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나, 감시의 갈래(`ARM_WATCH_SQL`) 넣기·바꾸기, 한도 대기의 일 비우기
+        // (`CLEAR_WAIT_SQL`) 하나. 나머지는 읽기·권한 목록.
+        ("src/core/wake_origin.rs", 33, 3, 2),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
         ("src/core/wake_write.rs", 3, 1, 2),
     ];
@@ -293,17 +305,25 @@ fn every_place_that_touches_the_work_column_is_counted() {
     assert!(!golden.contains("auth_work"));
     assert_eq!(
         in_migrations("add column", "auth_work_id"),
-        set(&["280_wake_origin.sql"])
+        set(&["280_wake_origin.sql", "283_auth_work_watch.sql"])
     );
 }
 
-/// 일 장부에 넣는 문장은 `wake_origin.rs` 에만 있고, 고치거나 지우는 문장은 없다. 시험용 도장은 `src` 에서 쓰지 않는다.
+/// 일 장부에 쓰는 문장은 `wake_origin.rs` 에만 있고, 지우는 문장은 없다. 시험용 도장은 `src` 에서 쓰지 않는다.
 #[test]
 fn only_wake_origin_writes_the_work_ledger() {
     const HOME: &str = "src/core/wake_origin.rs";
-    assert_eq!(in_src("insert into", "auth_work"), table(&[(HOME, 1)]));
+    assert_eq!(in_src("insert into", "auth_work"), table(&[(HOME, 2)]));
     assert_eq!(in_src("insert into", "auth_work_card"), table(&[(HOME, 1)]));
-    for verb in ["update", "delete from", "merge into", "copy"] {
+    // 고치기는 취소 적기 하나다(`CANCEL_WORK_SQL`) — 취소 칸 셋만 채우고, 적힌 취소는 바꾸거나 지우지 않는다.
+    assert_eq!(in_src("update", "auth_work"), table(&[(HOME, 1)]));
+    let cancel = harkroom_server::core::wake_origin::CANCEL_WORK_SQL;
+    assert!(cancel.contains(
+        "set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = $3::text "
+    ));
+    assert!(cancel.ends_with("k.canceled_at is null"));
+    assert_eq!(in_src("update", "auth_work_card"), table(&[]));
+    for verb in ["delete from", "merge into", "copy"] {
         for t in ["auth_work", "auth_work_card"] {
             assert_eq!(in_src(verb, t), table(&[]), "{verb} {t}");
         }
@@ -343,6 +363,57 @@ fn only_the_post_route_opens_roots() {
     let roots = harkroom_server::core::wake_origin::OPEN_ROOTS_SQL;
     assert!(roots.contains("w.origin in ('human_post', 'human_reply')"));
     assert!(!roots.contains("message_edit"));
+}
+
+/// 위임 사슬의 일은 정해진 자리에서만 얻는다 — 하위 일은 의무를 세우는 곳 하나, 위임자의 일로 돌아가는 것은 결말·소식·재촉 하나씩.
+/// 작업 판의 근삿값(`work.parent_id`·`wake.work_id`)과 위임의 부모 위임(`parent_delegation_id`)은 읽지 않는다.
+#[test]
+fn the_delegation_chain_has_one_place_each() {
+    let src = src_flat();
+    for (needle, file) in [
+        ("wake_origin::delegated(", "src/core/delegate_write.rs"),
+        ("wake_origin::delegation_done(", "src/core/turn_settle.rs"),
+        (
+            "wake_origin::delegation_news(",
+            "src/loops/delegation_deadline.rs",
+        ),
+        (
+            "wake_origin::delegation_notice(",
+            "src/core/objective_stall.rs",
+        ),
+    ] {
+        let got: BTreeMap<String, usize> = src
+            .iter()
+            .map(|(n, t)| (n.clone(), t.matches(needle).count()))
+            .filter(|(_, c)| *c > 0)
+            .collect();
+        assert_eq!(got, table(&[(file, 1)]), "{needle}");
+    }
+    // 부모로 넘기는 값은 글을 쓴 턴의 도장에서만 온다.
+    let post = &src["src/core/msg_post.rs"];
+    assert_eq!(post.matches("let turn_work =").count(), 1);
+    assert_eq!(
+        post.matches("wakeorigin::agentcall => stamp.work(), _ => none")
+            .count(),
+        1
+    );
+    let home = &src["src/core/wake_origin.rs"];
+    for old in [
+        "w.work_id",
+        "join work ",
+        "from work ",
+        "parent_delegation_id",
+    ] {
+        assert!(!home.contains(old), "{old}");
+    }
+}
+
+/// 턴의 일을 다음 깨움에 넘기는 곳은 담당 견줌이 든 `handed_work` 만 부른다 — 견주지 않는 `turn_work` 는 `wake_origin.rs` 안에서만 쓴다.
+#[test]
+fn other_files_hand_on_only_the_assignees_work() {
+    for (name, text) in src_flat() {
+        assert!(!text.contains("wake_origin::turn_work("), "{name}");
+    }
 }
 
 /// 자리 세는 눈 — 쓰기는 세고 별칭 붙은 읽기는 세지 않는다.
@@ -431,4 +502,30 @@ fn the_scan_sees_disguised_inserts() {
         ),
         0
     );
+}
+
+/// 취소는 세 자리에서만 적는다 — 사람의 멈춤 라우트, 일을 넘긴 에이전트의 `turn.cancel`, 멈춤 카드의 닫기.
+#[test]
+fn cancel_is_written_from_three_places() {
+    let src = src_flat();
+    for (needle, files) in [
+        (
+            "wake_origin::cancel_turn(",
+            &[
+                ("src/core/mcp/turn_cancel.rs", 1),
+                ("src/core/relay_routes.rs", 1),
+            ][..],
+        ),
+        (
+            "wake_origin::cancel_goal(",
+            &[("src/core/objective_stall.rs", 1)][..],
+        ),
+    ] {
+        let got: BTreeMap<String, usize> = src
+            .iter()
+            .map(|(n, t)| (n.clone(), t.matches(needle).count()))
+            .filter(|(_, c)| *c > 0)
+            .collect();
+        assert_eq!(got, table(files), "{needle}");
+    }
 }

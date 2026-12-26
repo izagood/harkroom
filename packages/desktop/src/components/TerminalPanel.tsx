@@ -71,6 +71,12 @@ function sameSpot(g: GateItem, t: { agentAccountId: string; channelId: string; t
   return g.agentAccountId === t.agentAccountId && g.channelId === t.channelId && g.threadRootId === t.threadRootId;
 }
 
+/**
+ * 한 번 붙었던 자리. 사람이 터미널을 열 때마다 자리 객체는 새로 생기므로, 같은 객체로 다시 붙는 것은 탭을 오갔을 뿐이다 —
+ * 그 사이 실행이 끝났으면 묻지 않고 새 세션을 띄우지 않는다.
+ */
+const shownTargets = new WeakSet<object>();
+
 export function TerminalPanel({ fill = false, embedded = false }: {
   /**
    * 창을 채운다 — 스레드 창(420)처럼 곁에 둘 폭이 없을 때. 폭 손잡이를 그리지 않고 사람이 고른 폭을 쓰지 않는다.
@@ -121,7 +127,7 @@ export function TerminalPanel({ fill = false, embedded = false }: {
    * **'no-session' 은 없어졌다**(2026-09-09). 진행 중인 턴이 없다는 사실이 화면의 종점이
    * 아니게 됐기 때문이다 — 아래 조회 경로가 그 자리에서 바로 인터랙티브 턴을 연다.
    */
-  const [phase, setPhase] = useState<'loading' | 'opening' | 'attached' | 'error'>('loading');
+  const [phase, setPhase] = useState<'loading' | 'opening' | 'attached' | 'error' | 'left'>('loading');
   const [state, setState] = useState<AgentSessionState | null>(null);
   const [error, setError] = useState<string | null>(null);
   /**
@@ -211,8 +217,18 @@ export function TerminalPanel({ fill = false, embedded = false }: {
   // 훅은 아래 `if (!target) return null` 보다 먼저여야 한다.
   const t = useT();
 
+  /**
+   * 지금 자리의 **마지막** 객체. 같은 자리를 다시 누르면 객체만 바뀌고 아래 effect 는 다시 돌지 않는다 — 정리할 때 effect 가
+   * 쥔 옛 객체를 적으면 돌아왔을 때 알아보지 못한다. effect 로 적으므로 자리가 바뀔 때 정리는 아직 앞 자리의 객체를 본다.
+   */
+  const latestTargetRef = useRef(target);
+  useEffect(() => { latestTargetRef.current = target; }, [target]);
+
   useEffect(() => {
     if (!target) return;
+    const cameBack = reattach === 0 && shownTargets.has(target);
+    // 개발 모드의 StrictMode 는 effect 를 한 번 버리고 다시 돈다 — 실제로 붙거나 띄운 자리만 적는다.
+    let reached = false;
     let disposed = false;
     let attach: AttachHandle | null = null;
     let sink: TerminalSink | null = null;
@@ -268,7 +284,7 @@ export function TerminalPanel({ fill = false, embedded = false }: {
       setSession(attached);
       setEnding(false);
       setPhase('attached');
-      attach = connectAgentAttach(api.baseUrl, ticket, {
+      attach = connectAgentAttach(api.accessUrl, ticket, {
         onOutput: (bytes) => sink?.write(bytes),
         onStatus: (next) => {
           setState(next);
@@ -354,6 +370,7 @@ export function TerminalPanel({ fill = false, embedded = false }: {
     // PTY 를 띄운다. 그래서 이 경로를 조회 실패 직후에 자동으로 타도 PTY 가 둘로 늘지 않는다.
     const openInteractive = () => {
       setPhase('opening');
+      reached = true;
       void begin(() => api.openInteractiveSession(target.agentAccountId, target.channelId, target.threadRootId));
     };
     openRef.current = openInteractive;
@@ -377,7 +394,12 @@ export function TerminalPanel({ fill = false, embedded = false }: {
         // 「터미널 보기」를 누른 사람이 원하는 것은 예외 없이 그 터미널이다. 진행 중인
         // 세션에 붙는 위 경로와 여기가 **같은 attach 흐름**으로 수렴하므로, 사람에게는
         // 턴이 돌고 있었는지 여부가 화면 차이로 보이지 않는다(그것이 이 변경의 요점이다).
-        if (!session) { openInteractive(); return; }
+        if (!session) {
+          if (cameBack) setPhase('left');
+          else openInteractive();
+          return;
+        }
+        reached = true;
         await begin(() => api.attachAgentSession(session.sessionId));
       } catch (err) {
         if (disposed) return;
@@ -394,6 +416,7 @@ export function TerminalPanel({ fill = false, embedded = false }: {
       if (sinkRef.current === sink) sinkRef.current = null;
       attach?.close();
       sink?.dispose();
+      if (reached) shownTargets.add(latestTargetRef.current ?? target);
     };
     // 객체가 아니라 필드 셋을 의존성으로 둔다 — 칩을 누를 때마다 target 은 새 객체인데,
     // 같은 대상을 다시 눌렀다는 이유로 attach 를 끊고 다시 여는 것은 낭비이자 화면 깜빡임이다.
@@ -582,6 +605,14 @@ export function TerminalPanel({ fill = false, embedded = false }: {
           앞은 서버의 세션 목록이고 뒤는 러너가 띄우는 PTY 다(뒤가 몇 초 더 걸린다).
           한 문구로 뭉치면 러너가 늦을 때 "확인 중"이 몇 초 멈춰 있는 화면이 된다. */}
       {phase === 'opening' && <p className="px-3 py-2 text-fg-subtle">{t('terminal.session.opening')}</p>}
+      {phase === 'left' && (
+        <div className="px-3 py-2" data-testid="terminal-left">
+          <p className="text-fg-muted">{t('thread.side.terminal.left')}</p>
+          <button type="button" onClick={() => openRef.current?.()} className="mt-2 rounded-row bg-surface-raised px-2 py-1 text-fg hover:bg-surface-hover">
+            {t('terminal.session.open')}
+          </button>
+        </div>
+      )}
       {phase === 'error' && (
         <div className="px-3 py-2">
           {/* 러너가 API 키 연결 에이전트의 터미널을 거절했다(`interactive_unsupported: …`) — 다른 기기에서 도는 lane 에이전트라

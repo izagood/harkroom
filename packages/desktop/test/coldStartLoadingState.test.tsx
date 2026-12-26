@@ -56,7 +56,7 @@ describe('복원 채널의 첫 페이지 대기', () => {
     expect(screen.queryByTestId('channel-empty-state')).toBeNull();
     expect(screen.queryByTestId('channel-loading')).toBeNull();
     await act(async () => { vi.advanceTimersByTime(450); });
-    expect(screen.getByTestId('channel-loading').textContent).toContain('메시지를 불러오는 중');
+    expect(screen.getByTestId('channel-loading').textContent).toContain('글을 불러오는 중');
     vi.useRealTimers();
 
     await act(async () => { page.resolve({ messages: [msg('m1', 'c1', 1, '안녕하세요', 'u2')], hasMore: false }); });

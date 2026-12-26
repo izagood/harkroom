@@ -28,6 +28,8 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
   const [defaults, setDefaults] = useState<AgentDefaults | 'error' | null>(null);
   const [picking, setPicking] = useState(false);
   const [state, setState] = useState<SaveState>('idle');
+  /** 마지막으로 저장한 것이 모델인가 — 실패를 만진 칸 가까이에 세우려고 가른다. */
+  const [savedModel, setSavedModel] = useState(false);
 
   const load = useCallback(() => {
     setDefaults(null);
@@ -37,6 +39,7 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
 
   /** 바꾸면 바로 저장한다(UX ⑤ M1). 화면은 서버가 돌려준 값만 그린다. */
   const commit = async (patch: Partial<AgentDefaults>): Promise<boolean> => {
+    setSavedModel('model' in patch);
     setState('saving');
     try {
       setDefaults(await getController().updateAgentDefaults(patch));
@@ -51,6 +54,7 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
     void commit({ harness, model }).then((ok) => { if (ok) setPicking(false); });
   };
   const saving = state === 'saving';
+  const modelFailed = state === 'failed' && savedModel;
 
   return (
     <>
@@ -77,7 +81,7 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
               <SettingRow
                 label={t('defaults.field.model')}
                 note={t('defaults.field.modelNote')}
-                below={picking ? <ModelPanel current={defaults} saving={saving} failed={state === 'failed'} onPick={pickModel} /> : undefined}
+                below={picking ? <ModelPanel current={defaults} saving={saving} failed={modelFailed} onPick={pickModel} /> : undefined}
               >
                 <button type="button" data-testid="default-model-open" aria-expanded={picking}
                   aria-label={`${t('defaults.field.model')}: ${modelText(defaults, t('defaults.field.byDefault'))}`}
@@ -92,12 +96,12 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
                   <option value="">{t('defaults.field.byDefault')}</option>
                   {EFFORTS.map((e) => <option key={e} value={e}>{t(EFFORT_LABEL[e])}</option>)}
                   {/* 목록 밖의 저장된 값은 그대로 보인다 — 첫 줄을 고른 척하지 않는다. */}
-                  {defaults.effort && !(EFFORTS as readonly string[]).includes(defaults.effort) && <option value={defaults.effort}>{defaults.effort}</option>}
+                  {defaults.effort && !(EFFORTS as readonly string[]).includes(defaults.effort) && <option value={defaults.effort}>{defaults.effort in EFFORT_LABEL ? t(EFFORT_LABEL[defaults.effort as keyof typeof EFFORT_LABEL]) : defaults.effort}</option>}
                 </select>
               </SettingRow>
             </SettingBox>
-            {/* 모델 칸이 펼쳐져 있으면 실패는 그 칸 안에 선다 — 이 자리는 긴 목록에 밀려 화면 밖이다. */}
-            {!(picking && state === 'failed') && <SaveStatus state={state} failedLabel={t('defaults.field.saveFailed')} />}
+            {/* 모델 칸이 펼쳐져 있으면 모델 저장의 실패는 그 칸 안에 선다 — 이 자리는 긴 목록에 밀려 화면 밖이다. */}
+            {!(picking && modelFailed) && <SaveStatus state={state} failedLabel={t('defaults.field.saveFailed')} />}
           </>
         )}
       </SettingsPage>
@@ -105,8 +109,10 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
   );
 }
 
-const EFFORT_LABEL = {
+/** 에이전트 상세도 같은 말을 쓴다. */
+export const EFFORT_LABEL = {
   low: 'defaults.effort.low', medium: 'defaults.effort.medium', high: 'defaults.effort.high',
+  xhigh: 'defaults.effort.xhigh', max: 'defaults.effort.max',
 } as const;
 
 function modelText(d: AgentDefaults, byDefault: string): string {

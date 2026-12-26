@@ -45,8 +45,8 @@ async fn line(
     .await
     .unwrap();
     sqlx::query(
-        "insert into wake(account_id, message_id, reason, wire_id, state) \
-         values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+         values ('human_post', $1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
     )
     .bind(agent)
     .bind(&m)
@@ -433,8 +433,8 @@ async fn press_route_end_to_end() {
 /// 누름 줄 + 같은 줄에 깨움 행을 더 단다(조건 12 순서 시험용).
 async fn extra_inbox(admin: &PgPool, agent: &str, msg: &str, reason: &str) {
     sqlx::query(
-        "insert into wake(account_id, message_id, reason, wire_id, state) \
-         values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+         values ('human_post', $1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
     )
     .bind(agent)
     .bind(msg)

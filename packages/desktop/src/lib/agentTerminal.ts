@@ -84,9 +84,9 @@ function decodeBase64(data: string): Uint8Array {
 }
 
 export function connectAgentAttach(
-  baseUrl: string, ticket: string, cb: AttachCallbacks,
+  accessUrl: string, ticket: string, cb: AttachCallbacks,
 ): AttachHandle {
-  const url = `${baseUrl.replace(/\/$/, '').replace(/^http/, 'ws')}/agent-attach?ticket=${encodeURIComponent(ticket)}`;
+  const url = `${accessUrl.replace(/\/$/, '').replace(/^http/, 'ws')}/agent-attach?ticket=${encodeURIComponent(ticket)}`;
   const socket = new WebSocket(url);
   let closed = false;
 

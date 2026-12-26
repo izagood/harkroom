@@ -108,6 +108,22 @@ describe('ConnectScreen — 호스팅 워크스페이스 만들기', () => {
     expect(document.body.textContent).not.toMatch(/expired|exhausted|already used/i);
   });
 
+  it('https:// 없이 넣은 서비스 주소는 보내지 않고 그 칸에서 알려 준다', () => {
+    const fetched = vi.fn();
+    vi.stubGlobal('fetch', fetched);
+    render(<ConnectScreen onConnected={vi.fn()} />);
+    fillCreateForm();
+    const address = screen.getByDisplayValue(GATE);
+    fireEvent.change(address, { target: { value: 'gate.example.com' } });
+    fetched.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Create community' }));
+    expect(fetched).not.toHaveBeenCalled();
+    expect(screen.getByText(/Enter the full address, starting with https:\/\//)).toBeTruthy();
+    expect(document.activeElement).toBe(address);
+    fireEvent.change(address, { target: { value: GATE } });
+    expect(screen.queryByText(/Enter the full address, starting with https:\/\//)).toBeNull();
+  });
+
   it('이름이 겹치면 다른 이름을 쓰라고 말한다', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(
       JSON.stringify({ error: { code: 'name_taken', message: 'that name is already in use' } }),

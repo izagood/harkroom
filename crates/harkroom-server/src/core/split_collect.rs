@@ -154,6 +154,8 @@ pub(crate) struct Gate {
     pub verdict: Verdict,
     pub lead: String,
     pub message: String,
+    /// 이 깨움에 모은 다른 조각의 위임 id(모을 때만).
+    pub collected: Vec<String>,
 }
 
 /// 닫힌 위임 하나를 판정하고 보류·모음 표지를 적는다. 자기 조각이 아니거나 스위치가 꺼졌으면 `None`(지금 동작 그대로).
@@ -231,6 +233,14 @@ async fn gate_in(
         .filter(|r| r.0 != delegation && r.2.is_some() && r.5 == "held")
         .count();
     let verdict = decide(true, true, open, held);
+    let collected = match verdict {
+        Verdict::Collect => rows
+            .iter()
+            .filter(|r| r.0 != delegation && r.2.is_some())
+            .map(|r| r.0.clone())
+            .collect(),
+        Verdict::Pass | Verdict::Hold => vec![],
+    };
     match verdict {
         Verdict::Pass => {}
         Verdict::Hold => {
@@ -272,6 +282,7 @@ async fn gate_in(
         verdict,
         lead,
         message,
+        collected,
     }))
 }
 

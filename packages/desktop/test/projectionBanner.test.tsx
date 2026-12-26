@@ -66,7 +66,7 @@ describe('띠가 서는 사정', () => {
     });
     mount();
     const t = screen.getByTestId('strip-projection-stalled').textContent ?? '';
-    expect(t).toContain('언제부터인지 알 수 없지만');
+    expect(t).toContain('언제부터인지 모르지만');
     expect(t).not.toMatch(/\d+분 전/);
   });
 

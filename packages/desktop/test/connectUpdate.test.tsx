@@ -114,6 +114,19 @@ describe('ConnectUpdateBanner — 있을 때만 나타난다', () => {
     expect(document.body.textContent).not.toMatch(/latest/i);
   });
 
+  it('설치가 실패하면 확인이 아니라 설치를 못 했다고 적는다', async () => {
+    withSurface();
+    setAppUpdater(stub({
+      check: vi.fn(async () => ({ version: '0.1.10' })),
+      downloadAndInstall: vi.fn(async () => { throw new Error('signature mismatch'); }),
+    }));
+    render(<ConnectUpdateBanner />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Update' }));
+    expect(await screen.findByText('Could not install the update')).toBeTruthy();
+    expect(screen.getByText('signature mismatch')).toBeTruthy();
+    expect(screen.queryByText(/Could not check/)).toBeNull();
+  });
+
   /**
    * **대조군.** 업데이트 표면이 없는 빌드(브라우저 dev·테스트)에서는 배너가 없어야 한다.
    * `check()` 를 부르면 `unavailableUpdater` 가 던지고, 그것을 실패로 적으면 브라우저
