@@ -132,7 +132,8 @@ jobs:
         run: |
           docker compose -p e2e up -d --no-build --wait
           docker image inspect -f '{{.Id}}' "ghcr.io/izagood/harkroom-server:$HARKROOM_SERVER_TAG"
-          curl -fsS http://127.0.0.1:3400/healthz | jq -e '.commit == env.HARKROOM_COMMIT'
+          # compose 의 server 에는 healthcheck 가 없어 --wait 는 마이그레이션이 끝나기 전에 돌아온다 — 응답할 때까지 다시 묻는다.
+          curl -fsS --retry 120 --retry-delay 1 --retry-max-time 120 --retry-all-errors http://127.0.0.1:3400/healthz | jq -e '.commit == env.HARKROOM_COMMIT'
 
       - run: pnpm --filter @harkroom/desktop exec vite build
 
@@ -289,7 +290,8 @@ jobs:
           docker load -i server-image/server-image.tar.gz
           docker compose -p e2e up -d --no-build --wait
           docker image inspect -f '{{.Id}}' "ghcr.io/izagood/harkroom-server:$HARKROOM_SERVER_TAG"
-          curl -fsS http://127.0.0.1:3400/healthz | jq -e '.commit == env.HARKROOM_COMMIT'
+          # compose 의 server 에는 healthcheck 가 없어 --wait 는 마이그레이션이 끝나기 전에 돌아온다 — 응답할 때까지 다시 묻는다.
+          curl -fsS --retry 120 --retry-delay 1 --retry-max-time 120 --retry-all-errors http://127.0.0.1:3400/healthz | jq -e '.commit == env.HARKROOM_COMMIT'
 
       # 앱은 deb 으로 설치한다(Depends 를 apt 가 끌어온다). WebKitWebDriver·Secret Service(gnome-keyring)·xvfb 는 시험 도구다.
       - name: 설치본과 시험 도구를 깐다
