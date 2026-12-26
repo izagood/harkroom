@@ -7,7 +7,9 @@ use harkroom_server::core::mcp::message_ask::answer_plain;
 use harkroom_server::core::mcp::msg_post::{answer_call, answer_report};
 use harkroom_server::core::msg_post::{PostState, RestState, routes};
 use harkroom_server::core::turn_lease::{Issue, issue};
+use harkroom_server::core::turn_settle::settle_canceled_turn;
 use harkroom_server::core::wake_origin::{self, turn_work};
+use harkroom_server::loops::delegation_deadline::sweep;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -704,6 +706,131 @@ async fn a_borrowed_work_does_not_grow_children() {
         .await;
     x.end(&l).await;
     assert_eq!(x.stamped(&m, &second, "team_delegated").await, None);
+}
+
+/// 담당이 아닌 턴은 일을 넘기지 않는다 — 부름과 카드의 일이 비고, 깨움은 남는다. 담당의 턴은 그대로 넘긴다.
+#[tokio::test]
+async fn only_the_assignee_hands_the_work_on() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.b.0).await;
+    let head = x.say(&x.a, None, "@aw-bot start").await;
+    let root = x.work(&head, &x.bot.id).await.unwrap().0;
+    let l = x.lease(&head).await;
+    let hi = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-third", "none")
+        .await;
+    assert_eq!(x.stamped(&hi, &third, "mention").await, Some(root.clone()));
+    let own = x.ask(&head, &head).await;
+    x.end(&l).await;
+
+    let l = x.lease_of(&third, &hi).await;
+    assert_eq!(x.turn_of(&third, &hi).await, Some(root.clone()));
+    let back = x
+        .call(&third, Some(&hi), &x.ch, &head, "aw-bot", "none")
+        .await;
+    // 카드에 적힌 일 — 담당이 세운 것은 있고, 담당이 아닌 턴은 적지 못한다.
+    let noted = "select count(*) from auth_work_card where message_id = $1::uuid";
+    let mut c = x.pool.acquire().await.unwrap();
+    for want in [1i64, 0] {
+        let n: i64 = sqlx::query_scalar(noted)
+            .bind(&own)
+            .fetch_one(&mut *c)
+            .await
+            .unwrap();
+        assert_eq!(n, want);
+        sqlx::query("delete from auth_work_card where message_id = $1::uuid")
+            .bind(&own)
+            .execute(&mut *c)
+            .await
+            .unwrap();
+        wake_origin::note_card(&mut c, &own, &third.id, Some(&hi)).await;
+    }
+    drop(c);
+    x.end(&l).await;
+
+    // 깨움은 섰고 일만 비었다. 그 턴과, 거기서 넘긴 일도 빈다.
+    assert_eq!(x.stamped(&back, &x.bot, "mention").await, None);
+    let l = x.lease(&back).await;
+    assert_eq!(x.turn(&back).await, None);
+    let m = x
+        .call(&x.bot, Some(&back), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    assert_eq!(x.stamped(&m, &second, "team_delegated").await, None);
+}
+
+/// 멈췄거나 넘긴 쪽이 닫은 위임의 소식은 위임자의 일로 돌아가지 않는다 — 소식이 대기 중일 때 멈춰도 그렇다. 깨움은 남는다.
+#[tokio::test]
+async fn news_of_a_stopped_delegation_carries_no_work() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    for stop in [false, true] {
+        let head = x.say(&x.a, None, "@aw-bot start").await;
+        let root = x.work(&head, &x.bot.id).await.unwrap().0;
+        let l = x.lease(&head).await;
+        let m = x
+            .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+            .await;
+        x.end(&l).await;
+        let d = x.delegation_of(&m).await;
+        let news: String = sqlx::query_scalar(
+            "insert into message(channel_id, author_id, kind, body, thread_root_id) \
+             values ($1::uuid, $2::uuid, 'user', 'half way', $3::uuid) returning id::text",
+        )
+        .bind(&x.ch)
+        .bind(&second.id)
+        .bind(&head)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "update team_delegation_item set update_pending_message_id = $2::uuid, \
+                    update_pending_at = now() - interval '2 minutes' where delegation_id = $1::uuid",
+        )
+        .bind(&d)
+        .bind(&news)
+        .execute(&x.pool)
+        .await
+        .unwrap();
+        if stop {
+            settle_canceled_turn(&x.pool, &head, &second.id, "").await;
+        }
+        let outcome: Option<String> = sqlx::query_scalar(
+            "select outcome from team_delegation_item where delegation_id = $1::uuid",
+        )
+        .bind(&d)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        assert_eq!(outcome.as_deref(), stop.then_some("canceled"));
+        sweep(&x.pool, true).await.unwrap();
+        assert_eq!(
+            x.stamped(&news, &x.bot, "delegation_update").await,
+            (!stop).then(|| root.clone())
+        );
+        let mut c = x.pool.acquire().await.unwrap();
+        for (outcome, want) in [
+            (None, true),
+            (Some("reported"), true),
+            (Some("closed"), false),
+            (Some("canceled"), false),
+            (Some("failed"), false),
+        ] {
+            sqlx::query(
+                "update team_delegation_item set outcome = $2, closed_at = case when $2 is not null then now() end, \
+                        closed_reason = case when $2 = 'closed' then 'delegator_close' end \
+                  where delegation_id = $1::uuid",
+            )
+            .bind(&d)
+            .bind(outcome)
+            .execute(&x.pool)
+            .await
+            .unwrap();
+            let s = wake_origin::delegation_news(&mut c, &x.bot.id, &d, &second.id, &news).await;
+            assert_eq!(s.work().is_some(), want, "{outcome:?}");
+        }
+    }
 }
 
 /// 자기에게 넘긴 조각 — 위임 글 하나에 담당 깨움과 결말 깨움이 함께 붙어도 저마다 제 일로 돈다.
