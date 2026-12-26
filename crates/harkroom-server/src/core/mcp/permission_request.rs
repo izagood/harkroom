@@ -785,7 +785,7 @@ fn accepted_command(
             if crate::core::approval_line::picks_kubeconfig(line) {
                 return Err(err(
                     "needs_kubeconfig",
-                    "a kubectl/helm command that picks a kubeconfig is approved only on its own, as kubectl --kubeconfig <absolute path> --context <name> … (helm: --kube-context) — no pipe, no `=`, no KUBECONFIG= prefix",
+                    "a kubectl/helm command that picks a kubeconfig is approved only on its own, as kubectl --kubeconfig <absolute path> --context <name> … (helm: --kube-context) — no pipe, no KUBECONFIG= prefix",
                 ));
             }
             if !crate::core::approval_line::approvable(line) {
@@ -1453,7 +1453,6 @@ mod tests {
             preview: Some("p".into()),
         }]);
         for line in [
-            "kubectl --kubeconfig=/k/c --context x get pods",
             "kubectl --kubeconfig ./c --context x get pods",
             "kubectl --kubeconfig /k/c --context x get pods | tail -5",
             "KUBECONFIG=/k/c kubectl get pods",
@@ -1461,6 +1460,19 @@ mod tests {
             let e = accepted_command(line, &same, true).unwrap_err();
             assert!(e.contains("needs_kubeconfig"), "{line}: {e}");
         }
+        // `=` 로 붙인 꼴도 파일을 잰다 — 잰 것이 맞아야만 받는다.
+        let eq = "kubectl --kubeconfig=/k/c --context x get pods";
+        for (h, want) in [
+            (&Header::Absent, "files_unmeasured"),
+            (&other, "files_mismatch"),
+        ] {
+            let e = accepted_command(eq, h, true).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
+        assert_eq!(
+            accepted_command(eq, &same, true).unwrap().unwrap().2.len(),
+            1
+        );
         assert!(accepted_command("kubectl get pods | tail -5", &same, true).is_ok());
         let (cmd, _, f) = accepted_command(kc, &same, false).unwrap().unwrap();
         assert_eq!(cmd, kc);
