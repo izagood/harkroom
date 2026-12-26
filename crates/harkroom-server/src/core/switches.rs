@@ -394,7 +394,7 @@ pub const OWNER_ASK: Switch = Switch {
 };
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴은 에이전트 기억을 싣지도 읽지도 쓰지도 않고, 밤 정리는 소유자 쪽 글만 본다(`owner_memory`).
-/// 시킨 사람을 모르는 턴은 남이 부른 적이 있거나 남의 글이 있는 스레드에서만 같게 막는다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다. 함께 켜야 하는 다른 스위치가 있어
+/// 시킨 사람을 모르는 턴은 소유자 쪽만 쓴 스레드가 아니면 같게 막는다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다. 함께 켜야 하는 다른 스위치가 있어
 /// 등급은 카드다. 주체는 기억을 가진 에이전트다.
 pub const OWNER_MEMORY: Switch = Switch {
     key: "HARKROOM_OWNER_MEMORY",
@@ -413,11 +413,12 @@ pub const RELAY_OTHERS: Switch = Switch {
 };
 
 /// 실행 판정기 입구(`judge`). `shadow` 이면 명령 승인을 찾는 길이 답한 뒤 새 판정을 옆에서 내고 다른 수와 걸린 시간만 적는다
-/// (`judge_shadow`) — 답은 그대로다. 새 판정으로 답하는 값은 아직 없고, 뒤에 더해지면 권한을 넓힐 수 있어 등급은 카드다.
+/// (`judge_shadow`) — 답은 그대로다. `on` 이면 그 기록에 더해 명령 승인 카드가 어떤 줄이든 받고 이번 실행·7일 단추를 두며, 파일의
+/// 코드를 실행하는 명령의 앞부분 꼴은 도구 카드로도 청하지 못한다(`approval_line`). 권한을 넓힐 수 있어 등급은 카드다.
 /// 주체는 턴을 도는 에이전트다.
 pub const JUDGE: Switch = Switch {
     key: "HARKROOM_JUDGE",
-    values: &["off", "shadow"],
+    values: &["off", "shadow", "on"],
     default: "off",
     grade: Grade::Card,
 };
@@ -723,7 +724,7 @@ mod tests {
         assert_eq!(GRANT_PRINCIPAL.default, "off");
         assert_eq!(GRANT_PRINCIPAL.grade, Grade::Card);
         assert_eq!(JUDGE.key, "HARKROOM_JUDGE");
-        assert_eq!(JUDGE.values, ["off", "shadow"]);
+        assert_eq!(JUDGE.values, ["off", "shadow", "on"]);
         assert_eq!(JUDGE.default, "off");
         assert_eq!(JUDGE.grade, Grade::Card);
         assert_eq!(PRINCIPAL_ASK.key, "HARKROOM_PRINCIPAL_ASK");

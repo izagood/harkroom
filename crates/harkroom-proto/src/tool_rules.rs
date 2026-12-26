@@ -748,7 +748,7 @@ fn is_secret_flag(flag: &str) -> bool {
         || credential_file_flags("helm").contains(&flag)
 }
 
-const KUBECTL_SUBCOMMANDS: &[&str] = &[
+pub(crate) const KUBECTL_SUBCOMMANDS: &[&str] = &[
     "get",
     "describe",
     "logs",
@@ -784,7 +784,7 @@ const KUBECTL_SUBCOMMANDS: &[&str] = &[
     "debug",
     "run",
 ];
-const HELM_SUBCOMMANDS: &[&str] = &[
+pub(crate) const HELM_SUBCOMMANDS: &[&str] = &[
     "status",
     "list",
     "ls",
@@ -798,7 +798,7 @@ const HELM_SUBCOMMANDS: &[&str] = &[
     "test",
 ];
 const HELM_CHART_SUBCOMMANDS: &[&str] = &["install", "upgrade", "template"];
-const HELM_FORBIDDEN_FLAGS: &[&str] = &[
+pub(crate) const HELM_FORBIDDEN_FLAGS: &[&str] = &[
     "--post-renderer",
     "--post-renderer-args",
     "--repo",

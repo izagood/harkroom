@@ -224,6 +224,13 @@ fn grant_tree(meta: &Value) -> Option<Value> {
     let mut grants: Vec<&str> = Vec::new();
     let mut account = false;
     if let Some(pr) = meta.get("permissionRequest").filter(|v| v.is_object()) {
+        // 단추가 셋인 명령 카드는 이 그림이 시킨 사람·7일 경고·[이번 한 번]을 말하지 못한다 — 앱의 카드가 그린다.
+        if pr
+            .get(super::approval_line::META_KEY)
+            .is_some_and(Value::is_object)
+        {
+            return None;
+        }
         // 일에 더하는 카드는 보는 사람마다 다르다(어느 일인지, 버튼이 있는지) — 투영하지 않고 앱의 카드가 그린다.
         if pr.get("work").is_some() {
             return None;

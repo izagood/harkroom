@@ -343,6 +343,10 @@ class StringsEn implements Strings {
 
   @override
   String get permAskAddLine => 'Add a line to the mandate?';
+  @override
+  String get permAskCommand => 'Permission request';
+  @override
+  String get permApproveThisRun => 'Allow this run only';
 
   @override
   String get permAskNewMandate => 'Start a mandate and add this line?';
@@ -389,11 +393,53 @@ class StringsEn implements Strings {
   @override
   String permResultTurn(String who) => '$who allowed it for this turn';
   @override
+  String permResultThisRun(String who) => '$who allowed it for this run only';
+  @override
+  String permResultWeek(String who) => '$who allowed this for 7 days';
+  @override
+  String get permApproveWeek => 'Allow this exact command for 7 days';
+  @override
+  String get permAskerYou => 'You';
+  @override
+  String get permAskerOwner => 'Owner';
+  @override
+  String get permAskerOther => 'Someone else';
+  @override
+  String get permAskerUnknown => 'Unknown';
+  @override
+  String get permAskerUnseen => 'Someone you can’t see';
+  @override
+  String get permUnreadHead => 'Couldn’t read the whole command';
+  @override
+  String get permUnreadWhy => 'approve as if it could change anything';
+  @override
+  String get permWeekHead => 'If you allow 7 days';
+  @override
+  String get permWeekRunsFileCode => 'This command runs code written in files. If the agent changes those files within 7 days, something else can run without a card. That includes merges, pushes, and deploys.';
+  @override
+  String get permWeekScopeAnyone => 'The 7-day approval works no matter who asked';
+  @override
+  String get permNoWeekHead => 'No 7-day option';
+  @override
+  String permWeekScopeAsker(String name) => 'The 7-day approval only works for tasks $name asked for';
+  @override
+  String permNoWeekWhy(String code) => switch (code) {
+        'asker_unknown' => 'it isn’t known who asked for this task',
+        'piped' => 'this line joins several commands',
+        'not_listed' => 'this command can download new code after you approve',
+        'reads_files' => 'approval is tied to the file’s current contents',
+        _ => 'some of what it does is unknown',
+      };
+  @override
   String get permApproveTurn => 'This turn only';
   @override
   String get permLimitTurn => 'Until this turn ends';
   @override
   String get permStateTurn => 'Allowed for this turn';
+  @override
+  String get permStateThisRun => 'Allowed for this run only';
+  @override
+  String get permStateWeek => 'Allowed for 7 days';
 
   @override
   String permResultOnce(String who) => '$who allowed it once';

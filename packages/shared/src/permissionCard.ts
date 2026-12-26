@@ -78,6 +78,9 @@ export interface PermissionMirrorMeta {
   /** H4: 본문 속 서버가 쓴 경고 줄(`⚠ …`) — 경고를 줄 상자에 그리는 화면이 본문에서 이 줄 하나만 뺀다. */
   bodyWarningLine?: string;
   mandate?: PermissionCardMandate;
+  /** 시킨 사람(계정 id, null 은 모름)과 명령 카드의 7일 칸 — 원본을 볼 수 있는 거울에만 원본 값 그대로 온다. */
+  askerAccountId?: string | null;
+  approval?: Record<string, unknown>;
   /** 원본의 1회 승인(계정 비움)으로 머지했을 때 오퍼레이터가 쓴 gh 이름(래퍼 보고) — 머지 보고 뒤 원본과 함께 적힌다. */
   ghUserUsed?: string;
 }

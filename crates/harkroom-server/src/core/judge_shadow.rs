@@ -1,6 +1,6 @@
 //! 새 판정([`super::judge`])을 지금 길의 답 옆에서 견준다 — `POST /agent/command-grants/match` 가 **답을 정한 뒤**에만 돈다.
 //!
-//! - 스위치 [`super::switches::JUDGE`] 가 `shadow` 일 때만. 답은 그대로이고, 떼어 놓은 작업이라 실패·지연이 답에 닿지 않는다.
+//! - 스위치 [`super::switches::JUDGE`] 가 `shadow`·`on` 일 때만. 답은 그대로이고, 떼어 놓은 작업이라 실패·지연이 답에 닿지 않는다.
 //! - 승인을 다시 찾지 않는다. 찾는 문장이 1회 승인을 쓰므로, 지금 길이 찾은 결과([`Seen`])를 그대로 받는다.
 //! - 측정 줄 둘: [`KIND_JUDGE_MATCH`](승인을 찾는 데 걸린 µs)와 [`KIND_JUDGE_SHADOW`](새 판정에 걸린 µs, 갈래, 까닭).
 //!   명령 원문·지문은 싣지 않는다.
@@ -35,7 +35,7 @@ pub struct Hit {
 }
 
 pub fn on(agent: &str) -> bool {
-    super::switches::read_for(&super::switches::JUDGE, Some(agent)) == "shadow"
+    super::switches::read_for(&super::switches::JUDGE, Some(agent)) != "off"
 }
 
 /// 지금 답과 새 답(순수).

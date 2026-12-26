@@ -7,6 +7,8 @@
 //! - 도구 허가 요청을 낼 때 그 턴을 시킨 사람을 요청 줄에 적고([`STAMP_REQUEST_SQL`]), 승인하면 허가 줄로 옮긴다.
 //! - 턴에 싣는 규칙과 「이미 허가됨」 판정은 그 턴을 시킨 사람의 줄만 본다([`MATCH`]). 시킨 사람을 모르는 턴에는 맞는 줄이 없고,
 //!   시킨 사람이 적히지 않은 줄(표지 값)은 아무 턴에도 맞지 않는다.
+//! - 이미 기다리는 요청도 같은 사람의 것만 같은 요청으로 본다([`pending_of_principal`]) — 다른 사람의 카드를 가리키지 않는다.
+//!   카드에는 누가 시킨 일의 허가인지 싣는다([`ASKER_KEY`]).
 //! - 위치가 적힌 줄은 지금 위치를 아는 판정이 붙기 전까지 맞지 않는다.
 //!
 //! 머지·API·사람 권한 줄은 이 열쇠를 쓰지 않는다(278 의 check 가 막는다).
@@ -113,6 +115,22 @@ pub const STAMP_REQUEST_SQL: &str = "update permission_request set principal_acc
           and l.ended_at is null and l.expires_at > now() \
         order by l.created_at desc limit 1) \
      where id = $1::uuid";
+
+/// 카드 meta `permissionRequest` 의 칸 — 이 허가를 낳은 일을 시킨 사람(계정 id). `null` 은 모름, 칸이 없으면 가르지 않는 카드다.
+pub const ASKER_KEY: &str = "askerAccountId";
+
+/// 「이미 기다리는 요청」 읽기를 같은 사람의 요청으로 좁힌다. `n` 은 시킨 사람을 묶을 자리 번호.
+/// 모르는 턴끼리는 같은 요청으로 본다 — 그 카드로는 어느 턴에도 통하는 허가가 나오지 않는다.
+pub fn pending_of_principal(sql: &str, n: u8) -> String {
+    let tail = " order by created_at desc limit 1";
+    let out = sql.replacen(
+        tail,
+        &format!(" and principal_account_id is not distinct from ${n}::uuid{tail}"),
+        1,
+    );
+    assert_ne!(out, sql, "기다리는 요청 읽기 문장의 꼴이 바뀌었다");
+    out
+}
 
 /// 승인하는 요청의 시킨 사람 — 모르면 표지 값.
 pub const REQUEST_PRINCIPAL_SQL: &str = "select coalesce(principal_account_id, '00000000-0000-0000-0000-000000000000')::text \

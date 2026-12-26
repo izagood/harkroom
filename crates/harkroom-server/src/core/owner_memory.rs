@@ -77,7 +77,8 @@ pub async fn refuse(pool: &PgPool, agent: &str, cause: Option<&str>, tool: &str)
     }
 }
 
-/// 스레드마다 남의 글(소유자 아닌 사람, 소유자가 다른 에이전트)이 있는가 — `called` 면 남이 부른 적이 있거나 남이 시킨 것으로 적힌 줄이 있는 스레드도 센다.
+/// 스레드마다 남의 글(소유자 아닌 사람, 소유자가 다른 에이전트)이 있는가 — `called` 면 남이 부른 적이 있거나, 남이 시킨 것으로 적힌 줄·시킨 사람을 계산했는데 소유자가 아닌 줄(모름 포함)·소유자가
+/// 아닌 계정이 답한 카드가 있는 스레드도 센다.
 /// `$1` 에이전트 · `$2` 스레드 머리들.
 fn others_side_sql(called: bool) -> String {
     use super::assign_principal::{others_expr, others_said_expr};
@@ -87,7 +88,9 @@ fn others_side_sql(called: bool) -> String {
         cond = format!(
             "{cond} or {} or exists (select 1 from message op \
                where (op.thread_root_id = t.root or op.id = t.root) \
-                 and op.principal_account_id is not null and op.principal_account_id is distinct from o.id)",
+                 and ((op.principal_account_id is not null and op.principal_account_id is distinct from o.id) \
+                   or (op.shadow_principal_branch is not null and op.shadow_principal_id is distinct from o.id) \
+                   or op.meta->'ask'->>'answeredBy' <> coalesce(o.id::text, '')))",
             others_expr(args.0, args.1, args.2)
         );
     }
@@ -99,7 +102,7 @@ fn others_side_sql(called: bool) -> String {
 }
 
 /// 그 가운데 시킨 사람을 모르는 턴에 기억을 닫을 스레드들 — 남이 부른 적이 있거나, 남의 글 또는 남이 시킨
-/// 것으로 적힌 줄이 있다. 앞선 턴이 있었는지는 묻지 않는다.
+/// 것으로 적힌 줄이 있거나, 시킨 사람을 확인하지 못한 줄·소유자가 답하지 않은 카드가 있다. 앞선 턴이 있었는지는 묻지 않는다.
 /// 폴과 도구가 같이 쓴다.
 pub async fn doubtful(pool: &PgPool, agent: &str, roots: &[String]) -> sqlx::Result<Vec<String>> {
     static S: OnceLock<String> = OnceLock::new();

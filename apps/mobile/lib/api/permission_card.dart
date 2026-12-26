@@ -9,6 +9,32 @@ const String permOptApproveOnce = 'approve_once';
 /// t1: tool 카드의 [이번 턴만](위임장이 있을 때만 서버가 싣는다).
 const String permOptApproveTurn = 'approve_turn';
 const String permOptDeny = 'deny';
+/// 명령 카드의 [이 명령만 7일 허락] — 명령 카드의 `approve` 는 [이번 한 번]이라 따로 둔다.
+const String permOptApproveWeek = 'approve_exact_7d';
+
+/// 7일 단추가 없는 까닭 — 아는 것만.
+const permissionNoWeek = ['unread', 'piped', 'not_listed', 'reads_files', 'asker_unknown'];
+
+/// 명령 카드의 7일 칸(`permissionRequest.approval`). 서버가 실을 때만 있다.
+class CommandApproval {
+  const CommandApproval({required this.week, this.noWeek, this.runsFileCode = false, this.byPrincipal = false});
+  final bool week;
+  final String? noWeek;
+  final bool runsFileCode;
+  final bool byPrincipal;
+
+  static CommandApproval? read(Map<Object?, Object?> pr) {
+    final a = pr['approval'];
+    if (pr['kind'] != 'command' || a is! Map) return null;
+    return CommandApproval(
+      week: a['week'] == true,
+      noWeek: permissionNoWeek.contains(a['noWeek']) ? a['noWeek'] as String : null,
+      runsFileCode: a['runsFileCode'] == true,
+      byPrincipal: a['byPrincipal'] == true,
+    );
+  }
+}
+
 /// 머지 카드의 [이 일의 스레드에 더하기] — 카드를 세운 턴의 일이 시작된 스레드의 위임장에 줄을 더한다.
 const String permOptApproveWork = 'approve_work';
 
@@ -114,12 +140,21 @@ class PermissionCardInfo {
     this.bodyWarningLine,
     this.grantedWithoutLine = false,
     this.grantExpiresAt,
+    this.approval,
+    this.hasAsker = false,
+    this.askerId,
     this.requestId,
     this.work = false,
     this.workClosed = false,
     this.decidedBy,
     this.lineRevoked = false,
   });
+
+  final CommandApproval? approval;
+
+  /// 서버가 시킨 사람을 실었는가. 실었는데 [askerId] 가 null 이면 모름이다.
+  final bool hasAsker;
+  final String? askerId;
 
   final String? kind;
   final PermissionCardMandate? mandate;
@@ -181,6 +216,7 @@ class PermissionCardInfo {
   PermissionCardInfo revealedFromRoot(String rootId) => PermissionCardInfo(
         kind: kind, mandate: mandate, line: line, once: once, ownerId: ownerId, agentId: agentId, requestChannelId: requestChannelId,
         mirrorRootId: rootId, bodyTargetLine: bodyTargetLine, warnings: warnings, bodyWarningLine: bodyWarningLine,
+        approval: approval, hasAsker: hasAsker, askerId: askerId,
       );
 
   static PermissionCardInfo? read(Map<String, Object?> meta) {
@@ -208,6 +244,9 @@ class PermissionCardInfo {
         bodyWarningLine: pr['bodyWarningLine'] is String ? pr['bodyWarningLine'] as String : null,
         grantedWithoutLine: pr['status'] == 'granted' && pr['kind'] != 'command' && pr['lineId'] == null && pr['grantExpiresAt'] is String,
         grantExpiresAt: pr['grantExpiresAt'] is String ? pr['grantExpiresAt'] as String : null,
+        approval: CommandApproval.read(pr),
+        hasAsker: pr.containsKey('askerAccountId') && (pr['askerAccountId'] == null || pr['askerAccountId'] is String),
+        askerId: pr['askerAccountId'] is String ? pr['askerAccountId'] as String : null,
         requestId: pr['requestId'] is String ? pr['requestId'] as String : null,
         work: pr['work'] is Map,
         workClosed: pr['work'] is Map && (pr['work'] as Map)['closed'] == true,
@@ -233,6 +272,9 @@ class PermissionCardInfo {
         bodyTargetLine: mi['bodyTargetLine'] is String ? mi['bodyTargetLine'] as String : null,
         warnings: orderedPermissionWarnings(mi['warnings']),
         bodyWarningLine: mi['bodyWarningLine'] is String ? mi['bodyWarningLine'] as String : null,
+        approval: CommandApproval.read(mi),
+        hasAsker: mi.containsKey('askerAccountId') && (mi['askerAccountId'] == null || mi['askerAccountId'] is String),
+        askerId: mi['askerAccountId'] is String ? mi['askerAccountId'] as String : null,
       );
     }
     return null;

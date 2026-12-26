@@ -411,6 +411,10 @@ abstract class Strings {
   /// 권한 카드(W4 위임장).
   String get permAskAddLine;
 
+  /// 단추가 셋인 명령 카드의 머리와 [이번 실행만 허락].
+  String get permAskCommand;
+  String get permApproveThisRun;
+
   /// 권한 카드(W4 위임장).
   String get permAskNewMandate;
   String permAskOwnerTurn(String owner);
@@ -462,9 +466,29 @@ abstract class Strings {
   String permResultStandingUntil(String who, String date);
   String permResultStandingEnded(String who);
   String permResultTurn(String who);
+  /// 단추가 셋인 명령 카드를 [이번 실행만 허락]으로 끝냈을 때 — 단추와 같은 말을 쓴다.
+  String permResultThisRun(String who);
+  /// 7일로 끝났는데 기한을 모를 때(원본을 못 읽은 거울) — 끝났다고 말하지 않는다.
+  String permResultWeek(String who);
+  String get permApproveWeek;
+  String get permAskerYou;
+  String get permAskerOwner;
+  String get permAskerOther;
+  String get permAskerUnknown;
+  String get permAskerUnseen;
+  String get permUnreadHead;
+  String get permUnreadWhy;
+  String get permWeekHead;
+  String get permWeekRunsFileCode;
+  String get permWeekScopeAnyone;
+  String get permNoWeekHead;
+  String permWeekScopeAsker(String name);
+  String permNoWeekWhy(String code);
   String get permApproveTurn;
   String get permLimitTurn;
   String get permStateTurn;
+  String get permStateThisRun;
+  String get permStateWeek;
 
   /// 권한 카드(W4 위임장).
   String permResultOnce(String who);
@@ -2042,6 +2066,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'askFailed': s.askFailed,
       'permMandateChip': s.permMandateChip,
       'permAskAddLine': s.permAskAddLine,
+      'permAskCommand': s.permAskCommand,
+      'permApproveThisRun': s.permApproveThisRun,
       'permAskNewMandate': s.permAskNewMandate,
       'permApproveMandate': s.permApproveMandate,
       'permApproveNewMandate': s.permApproveNewMandate,
@@ -2049,6 +2075,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'permApproveTurn': s.permApproveTurn,
       'permLimitTurn': s.permLimitTurn,
       'permStateTurn': s.permStateTurn,
+      'permStateThisRun': s.permStateThisRun,
+      'permStateWeek': s.permStateWeek,
       'permDeny': s.permDeny,
       'permOnceOperatorPicks': s.permOnceOperatorPicks,
       'permStateAdded': s.permStateAdded,
@@ -2746,6 +2774,18 @@ Map<String, String> stringsToMap(Strings s) => {
       'ownerAskOwnerTitleApi': s.ownerAskOwnerTitleApi('a'),
       'ownerAskWaiting': s.ownerAskWaiting('o'),
       'ownerAskAskedBy': s.ownerAskAskedBy,
+      'permApproveWeek': s.permApproveWeek,
+      'permAskerYou': s.permAskerYou,
+      'permAskerOwner': s.permAskerOwner,
+      'permAskerOther': s.permAskerOther,
+      'permAskerUnknown': s.permAskerUnknown,
+      'permAskerUnseen': s.permAskerUnseen,
+      'permUnreadHead': s.permUnreadHead,
+      'permUnreadWhy': s.permUnreadWhy,
+      'permWeekHead': s.permWeekHead,
+      'permWeekRunsFileCode': s.permWeekRunsFileCode,
+      'permWeekScopeAnyone': s.permWeekScopeAnyone,
+      'permNoWeekHead': s.permNoWeekHead,
       'ownerAskSecret': s.ownerAskSecret,
       'ownerAskConnection': s.ownerAskConnection,
       'ownerAskAddress': s.ownerAskAddress,

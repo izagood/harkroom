@@ -38,6 +38,7 @@ pub mod agent_wakes_read;
 pub mod api_blocked_card;
 pub mod api_checks;
 pub mod api_results;
+pub mod approval_line;
 pub mod ask;
 pub mod ask_bundle;
 pub mod ask_bundle_add;

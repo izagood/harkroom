@@ -52,6 +52,8 @@ fn frag(k: &str) -> &'static str {
 struct Sql {
     lease: String,
     update: String,
+    /// [`super::approval_line`] 이 켜졌을 때 — 이번 실행 승인을 카드의 답으로 깨어난 턴에도 맞춘다.
+    update_turn: String,
 }
 
 fn sql() -> &'static Sql {
@@ -66,6 +68,10 @@ fn sql() -> &'static Sql {
         update: format!(
             "with t as ({}) select t.id::text, t.\"singleUse\" from t",
             frag("grant_match_command")
+        ),
+        update_turn: format!(
+            "with t as ({}) select t.id::text, t.\"singleUse\" from t",
+            super::approval_line::with_turn_grants(frag("grant_match_command"))
         ),
     })
 }
@@ -233,18 +239,22 @@ async fn match_grant(
     // 기기를 넘겨받은 임대면 앞 기기의 임대에 묶인 1회 승인도 본다. 나머지 판정(기한·지문·준 사람)은 문장 그대로다.
     let handed = super::lease_handed::handed_from(&st.read, &b.lease_id).await;
     let mut tx = st.write.begin().await?;
-    let hit: Option<(String, bool)> = sqlx::query_as(sql().update.as_str())
-        .bind(agent)
-        .bind(channel)
-        .bind(thread)
-        .bind(&command)
-        .bind(now)
-        .bind(&digests)
-        .bind(cwd)
-        .bind(&b.lease_id)
-        .bind(&handed)
-        .fetch_optional(&mut *tx)
-        .await?;
+    let hit: Option<(String, bool)> = sqlx::query_as(if super::approval_line::on(agent) {
+        sql().update_turn.as_str()
+    } else {
+        sql().update.as_str()
+    })
+    .bind(agent)
+    .bind(channel)
+    .bind(thread)
+    .bind(&command)
+    .bind(now)
+    .bind(&digests)
+    .bind(cwd)
+    .bind(&b.lease_id)
+    .bind(&handed)
+    .fetch_optional(&mut *tx)
+    .await?;
     let took = started.elapsed();
     let Some((grant_id, single_use)) = hit else {
         let seen = Seen::Looked {

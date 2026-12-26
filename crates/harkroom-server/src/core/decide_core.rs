@@ -508,6 +508,8 @@ pub enum Decision {
     ApproveOnce,
     ApproveHour,
     ApproveTurn,
+    /// 명령 카드의 [이 명령만 7일 허락](`approval_line`).
+    ApproveWeek,
     /// MG3 — 범위 카드의 [이 범위 안 머지 허락]. 범위 요청(kind `scope`)에서만 승인이다.
     ApproveScope,
     /// [이 일의 스레드에 더하기] — 카드를 세운 일의 뿌리 위임장에 머지 줄 하나([`super::card_work`]).
@@ -524,6 +526,7 @@ pub fn option_decision(option: &str) -> Option<Decision> {
         "approve_once" => Decision::ApproveOnce,
         "approve_hour" => Decision::ApproveHour,
         "approve_turn" => Decision::ApproveTurn,
+        super::approval_line::OPTION_WEEK => Decision::ApproveWeek,
         "approve_scope" => Decision::ApproveScope,
         super::card_work::OPTION => Decision::ApproveWork,
         "deny" => Decision::Deny,
@@ -617,6 +620,8 @@ pub fn rust_takes(s: Shape<'_>) -> Option<Decision> {
         // 0-1 ⑥ — merge 카드의 [이번 턴만]·[1시간]도 TS 는 쓰기 없이 409 `bad_decision` 이다(거절 기록·위임장이 있어도 — 두 거절은
         // 종류만 본다). 승인 쓰기([`super::decide_approve::approve_write`])의 같은 차례 거절이 그대로 답한다.
         (Decision::ApproveTurn | Decision::ApproveHour, "merge") => true,
+        // 명령 카드의 7일 — 스위치가 꺼졌거나 명령 카드가 아니면 쓰기 없이 409 다.
+        (Decision::ApproveWeek, "command" | "tool" | "merge") => !s.has_denial,
         _ => false,
     };
     ok.then_some(d)

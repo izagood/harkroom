@@ -554,7 +554,12 @@ class _AskCardState extends State<AskCard> {
     final work = workHere ? _work : null;
     final workReady = _workLoad == CardWorkLoad.ready;
     final offerWork = workHere && (!workReady || (work?.canAdd ?? false));
-    final order = <String>[
+    // 단추가 셋인 명령 카드는 좁은 것부터 — [이번 한 번]이 주 단추다(designer 시안 v2).
+    final byLine = perm.approval != null;
+    final order = byLine ? <String>[
+      for (final o in const [permOptApproveOnce, permOptApproveTurn, permOptApproveWeek])
+        if (ids.contains(o)) o,
+    ] : <String>[
       if (offerWork) permOptApproveWork,
       if (!oldMerge && ids.contains(permOptApproveMandate)) permOptApproveMandate,
       if (!oldMerge && ids.contains(permOptApproveNewMandate)) permOptApproveNewMandate,
@@ -573,7 +578,8 @@ class _AskCardState extends State<AskCard> {
           permOptApproveWork => workSpan == null ? t.permWorkAdd : t.permWorkAddUpTo(workSpan),
           permOptApproveMandate => elsewhere ? t.permApproveMandateElsewhere : t.permApproveMandate,
           permOptApproveNewMandate => elsewhere ? t.permApproveNewMandateElsewhere : t.permApproveNewMandate,
-          permOptApproveTurn => t.permApproveTurn,
+          permOptApproveTurn => byLine ? t.permApproveThisRun : t.permApproveTurn,
+          permOptApproveWeek => t.permApproveWeek,
           permOptApproveOnce => perm.once == null
               ? t.permApproveOnce
               : '${perm.once!.ci ? t.mergeOnceCiButton : t.permApproveOnce} (PR #${perm.once!.number})',
@@ -582,7 +588,7 @@ class _AskCardState extends State<AskCard> {
     // 줄 상자의 한도는 한 선택지의 것만 — 열린 카드는 주 버튼, 끝난 카드는 고른 선택지(데스크톱과 같다).
     // PR·head 는 [이번 한 번]의 한도라 그 선택지일 때만 보인다 — 늘 보이면 [이 위임장 동안]이 PR 하나에 묶인 것처럼 읽힌다.
     final primary = order.isEmpty ? null : order.first;
-    final shown = open ? primary : (ask.answeredWith ?? (perm.status == 'approved_once' ? permOptApproveOnce : null));
+    final shown = open ? (byLine ? null : primary) : (ask.answeredWith ?? (perm.status == 'approved_once' ? permOptApproveOnce : null));
     // 더하기의 기한은 「어느 일」 칸이 조건까지 적는다 — 줄 상자의 「7일」 칩은 보장된 7일로 읽힌다.
     final shownLimits = shown == null || shown == permOptApproveWork ? null : perm.line?.limits[shown];
     final shownOnce = shown == permOptApproveOnce ? perm.once : null;
@@ -621,7 +627,7 @@ class _AskCardState extends State<AskCard> {
     // 여기서 허락할 길이 하나도 없으면 누구 차례라고도, 네가 정할 수 있다고도 하지 않는다.
     final noWay = open && (forWork || oldMerge) && !order.any((o) => !(o == permOptApproveWork && !workReady));
     final head = open
-        ? '${forWork || oldMerge || perm.work ? t.permWorkHead : newMandate ? t.permAskNewMandate : t.permAskAddLine}${noWay ? '' : turnTail}'
+        ? '${forWork || oldMerge || perm.work ? t.permWorkHead : byLine ? t.permAskCommand : newMandate ? t.permAskNewMandate : t.permAskAddLine}${noWay ? '' : turnTail}'
         : null;
 
     String? endedText;
@@ -634,7 +640,9 @@ class _AskCardState extends State<AskCard> {
     } else if (chose == permOptApproveWork) {
       endedText = perm.lineRevoked ? t.permStateWorkRevoked : t.permStateAddedWork;
     } else if (chose == permOptApproveTurn) {
-      endedText = t.permStateTurn;
+      endedText = byLine ? t.permStateThisRun : t.permStateTurn;
+    } else if (chose == permOptApproveWeek) {
+      endedText = t.permStateWeek;
     } else if (s == 'approved_once' || chose == permOptApproveOnce || (s == 'granted' && perm.kind == 'command')) {
       endedText = perm.ghUserUsed != null ? t.permStateOnceGh(perm.ghUserUsed!) : t.permStateOnce;
     } else if (s == 'granted' || chose != null) {
@@ -653,7 +661,9 @@ class _AskCardState extends State<AskCard> {
     if (who != null && !(ended && (s == null || s == 'pending'))) {
       final result = switch (chose) {
         permOptDeny => t.permResultDenied(who),
-        permOptApproveTurn => t.permResultTurn(who),
+        permOptApproveTurn => byLine ? t.permResultThisRun(who) : t.permResultTurn(who),
+        // 거울(원본을 펼친 중립 거울 포함)에는 기한이 없다 — 원본의 기한을 쓰고, 못 읽었으면 끝났다고 말하지 않는다.
+        permOptApproveWeek => weekResultText(t, who, perm.grantExpiresAt ?? mirrorRoot?.grantExpiresAt),
         permOptApproveWork => perm.lineRevoked ? t.permStateWorkRevoked : t.permResultAddedWork(who),
         permOptApproveNewMandate || permOptApproveMandate || 'approve' when perm.grantedWithoutLine => standingResultText(t, who, perm.grantExpiresAt),
         // 거울에는 grant 기한이 없다 — 원본을 읽었으면 원본으로 같은 판정을 한다.
@@ -676,6 +686,8 @@ class _AskCardState extends State<AskCard> {
             : meId != null && perm.decidedBy == meId && perm.ownerId != null && perm.ownerId != meId
                 ? t.permWorkOwnerRemoves
                 : null;
+    final askedBy = perm.askerId == null ? null : app.accounts[perm.askerId!];
+    final askerName = perm.askerId == null ? null : askedBy == null ? t.permAskerUnseen : (askedBy.displayName.isNotEmpty ? askedBy.displayName : askedBy.handle);
     final ownerAcc = perm.mandate?.ownerId == null ? null : app.accounts[perm.mandate!.ownerId!];
 
     final body = Padding(
@@ -703,6 +715,22 @@ class _AskCardState extends State<AskCard> {
             if (perm.mandate != null && (!elsewhere || viewerIsOwner)) ...[
               const SizedBox(height: 6),
               MandateChip(mandate: perm.mandate!, ownerHandle: ownerAcc?.handle),
+            ],
+            // 거울에서는 정할 수 있는 사람에게만(designer 시안 v2).
+            if (perm.hasAsker && (!perm.isMirror || owner)) ...[
+              const SizedBox(height: 6),
+              AskerRow(
+                name: askerName,
+                handle: askedBy?.handle,
+                strong: perm.askerId == null || (perm.askerId != app.me?.id && perm.askerId != ownerId),
+                tag: perm.askerId == null
+                    ? t.permAskerUnknown
+                    : perm.askerId == app.me?.id
+                        ? t.permAskerYou
+                        : perm.askerId == ownerId
+                            ? t.permAskerOwner
+                            : t.permAskerOther,
+              ),
             ],
             if (workHere && (open || (chose == permOptApproveWork && !perm.lineRevoked))) ...[
               const SizedBox(height: 8),
@@ -737,6 +765,7 @@ class _AskCardState extends State<AskCard> {
                 limits: shownLimits,
                 once: shownOnce,
                 warnings: perm.warnings,
+                notes: weekNotes(t, perm.approval, deciding: owner, askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
               ),
             ],
             // 더한 뒤 — 빼는 길. 버튼은 데스크톱에만 있고, 주인이 아니면 더한 사람도 스스로 거둘 수 없다.
@@ -875,6 +904,10 @@ class _AskCardState extends State<AskCard> {
 
   static String? _optionHint(Strings t, AskOption o, LoopStall? stall) => stallChoiceText(t, stall, o.id)?.hint ?? o.hint;
 }
+
+/// [이 명령만 7일 허락]으로 끝난 카드의 머리. 기한을 모르면 「7일 허락함」까지만 말한다.
+String weekResultText(Strings t, String who, String? expiresAt) =>
+    expiresAt == null || DateTime.tryParse(expiresAt) == null ? t.permResultWeek(who) : standingResultText(t, who, expiresAt);
 
 /// #1713 designer nit 1: 「7일」을 박지 않고 기한을 쓴다 — 살아 있으면 「{MM/DD}까지 허락함」, 지났으면 「7일 허락 끝남」. 데스크톱과 같은 꼴.
 String standingResultText(Strings t, String who, String? expiresAt) {
