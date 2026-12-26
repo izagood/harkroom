@@ -378,9 +378,10 @@ pub const OPEN_CHILD_SQL: &str = "insert into auth_work (id, root_id, parent_id,
 
 /// 끝난 위임들 `$2`(쉼표로 이은 id — 모아 깨우는 자기 조각이면 여럿)의 위임자 `$1` 이 돌아갈 일. 담당마다 **자기 글로** 닫았고
 /// (`closed_by_message_id` 의 글쓴이 = 담당) 모든 줄의 부모가 같은 일일 때만.
+/// 보고한 뒤 위임자가 닫은 몫(`closed`)도 담당의 글이 남아 있어 센다 — 보고 없이 닫힌 몫·멈춤·기한은 그 글이 없거나 결말이 달라 비운다.
 pub const DONE_WORK_SQL: &str = "select case when count(*) > 0 and count(*) = count(k.parent_id) and count(distinct k.parent_id) = 1 \
              and count(distinct d.id) = cardinality(string_to_array($2, ',')) \
-             and bool_and(coalesce(i.outcome in ('reported', 'done', 'failed') and m.author_id = i.delegate_account_id, false)) \
+             and bool_and(coalesce(i.outcome in ('reported', 'done', 'failed', 'closed') and m.author_id = i.delegate_account_id, false)) \
             then min(k.parent_id::text) end \
        from team_delegation d \
        join team_delegation_item i on i.delegation_id = d.id \
