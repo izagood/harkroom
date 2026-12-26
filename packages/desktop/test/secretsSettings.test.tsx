@@ -348,12 +348,15 @@ describe('SecretsSettings', () => {
     expect(screen.queryByTestId('secret-agent-add')).toBeNull();
   });
 
-  it('API 연결 빈 상태는 한 문단으로 무엇이 좋은지 말한다 — 설명 줄은 목록이 있을 때만', async () => {
-    setup({ listConnectors: vi.fn(async () => []) });
-    render(<SecretsSettings />);
-    const none = await screen.findByTestId('connectors-none');
-    expect(none.textContent).toContain('키를 보지 않고도');
-    expect(screen.getByTestId('connectors').textContent).not.toContain('연결 이름과 경로만 쓴다');
+  it('API 연결은 여기에 그리지도 읽지도 않고, 옮긴 자리로 가는 길만 남긴다', async () => {
+    const listConnectors = vi.fn(async () => []);
+    setup({ listConnectors });
+    const open = vi.fn();
+    render(<SecretsSettings onOpenSection={open} />);
+    fireEvent.click(await screen.findByRole('button', { name: '외부 도구 열기' }));
+    expect(open).toHaveBeenCalledWith('integrations');
+    expect(screen.queryByTestId('connectors')).toBeNull();
+    expect(listConnectors).not.toHaveBeenCalled();
   });
 
   it('보관소가 꺼진 서버면 그렇게 말하고 넣기가 없다', async () => {

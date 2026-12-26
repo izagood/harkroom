@@ -364,6 +364,7 @@ TESTS=(
   assign_principal
   owner_ask
   owner_memory
+  principal_read
   delegation_shadow
   delegation_on
   delegation_close_by_id

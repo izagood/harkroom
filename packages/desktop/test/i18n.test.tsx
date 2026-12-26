@@ -2472,12 +2472,12 @@ describe('팀 상세 — 이름의 뜻을 두 언어가 다 말한다', () => {
     const e = en['agents.teams.nameNote'] as string;
     expect(e).toMatch(/namespace/);
     expect(e).toMatch(/every member/);
-    expect(e).toMatch(/Handle Groups/);
+    expect(e).toMatch(/Members & groups/);
 
     const k = ko['agents.teams.nameNote'] as string;
     expect(k).toMatch(/같은 이름 자리/);
     expect(k).toMatch(/전원이 깬다/);
-    expect(k).toMatch(/Handle Groups/);
+    expect(k).toMatch(/멤버와 그룹/);
   });
 
   /**

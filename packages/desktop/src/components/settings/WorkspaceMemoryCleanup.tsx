@@ -3,7 +3,8 @@ import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
 import { nextWindow, timeZones, validTime, validTz, type CleanupSchedule } from '../../lib/memoryCleanupSettings';
 import { useLocale, useT } from '../../i18n/useT';
-import { Button, Emphasis, SettingsGroup, Switch } from './primitives';
+import { Button, Emphasis } from './primitives';
+import { LoadError, SettingBox, SettingRow, Skeleton, SwitchRow } from './rows';
 
 type Load = CleanupSchedule | 'loading' | 'failed' | 'unsupported';
 
@@ -20,6 +21,7 @@ export function WorkspaceMemoryCleanup({ isAdmin }: { isAdmin: boolean }) {
   const [time, setTime] = useState('');
   const [tz, setTz] = useState('');
   const [busy, setBusy] = useState(false);
+  const [how, setHow] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<'bad_time' | 'bad_tz' | 'rejected' | 'failed' | null>(null);
 
@@ -34,23 +36,12 @@ export function WorkspaceMemoryCleanup({ isAdmin }: { isAdmin: boolean }) {
   useEffect(read, [read]);
 
   if (load === 'unsupported') return null;
-  const title = t('memoryCleanup.ws.title');
+  const box = t('memoryCleanup.ws.box');
   if (!isAdmin) {
-    return <SettingsGroup title={title}><p className="px-4 py-3 text-fg-muted">{t('memoryCleanup.ws.adminOnly')}</p></SettingsGroup>;
+    return <SettingBox title={box}><SettingRow label={t('memoryCleanup.ws.title')} note={t('memoryCleanup.ws.adminOnly')} /></SettingBox>;
   }
-  if (load === 'loading') {
-    return <SettingsGroup title={title}><p className="px-4 py-3 text-fg-subtle">{t('memoryCleanup.loading')}</p></SettingsGroup>;
-  }
-  if (load === 'failed') {
-    return (
-      <SettingsGroup title={title}>
-        <div className="space-y-2 px-4 py-3">
-          <p role="alert" className="text-danger">{t('memoryCleanup.ws.loadFailed')}</p>
-          <Button onClick={read}>{t('memoryCleanup.retry')}</Button>
-        </div>
-      </SettingsGroup>
-    );
-  }
+  if (load === 'loading') return <Skeleton label={t('memoryCleanup.loading')} rows={2} />;
+  if (load === 'failed') return <LoadError title={t('memoryCleanup.ws.loadFailed')} note={t('memoryCleanup.ws.loadFailedNote')} onRetry={read} />;
 
   const put = (next: CleanupSchedule, fields: boolean) => {
     const before = load;
@@ -82,83 +73,81 @@ export function WorkspaceMemoryCleanup({ isAdmin }: { isAdmin: boolean }) {
   const timeError = timeBad || error === 'bad_time';
 
   return (
-    <SettingsGroup
-      title={title}
-      action={saved ? <span role="status" className="text-meta text-fg-muted">{t('memoryCleanup.saved')}</span> : undefined}
-    >
-      <label className="flex items-start gap-4 px-4 py-3">
-        <span className="min-w-0 flex-1">
-          <span className="block font-medium text-fg">{title}</span>
-          <span id={`${ids}d`} className="mt-0.5 block text-fg-subtle">
-            {t(load.enabled ? 'memoryCleanup.ws.toggleDesc' : 'memoryCleanup.ws.offDesc')}
-          </span>
-        </span>
-        <Switch
+    <>
+      <SettingBox title={box}>
+        <SwitchRow
           testId="ws-memory-cleanup"
-          ariaLabel={title}
-          ariaDescribedBy={`${ids}d`}
+          label={t('memoryCleanup.ws.title')}
+          note={t('memoryCleanup.ws.toggleDesc')}
           checked={load.enabled}
           disabled={busy}
           onChange={(enabled) => put({ ...load, enabled }, false)}
-          className="mt-0.5"
         />
-      </label>
-      <div className="space-y-2 px-4 py-3">
-        <div className="flex flex-wrap gap-3">
-          <label className="flex flex-col gap-1 text-meta text-fg-muted">
-            {t('memoryCleanup.ws.time')}
-            <input
-              className={`${input(timeError)} w-24`}
-              value={time}
-              aria-invalid={timeError}
-              onChange={(e) => { edited(); setTime(e.target.value.trim()); }}
-            />
-          </label>
-          <label className="flex min-w-44 flex-1 flex-col gap-1 text-meta text-fg-muted">
-            {t('memoryCleanup.ws.tz')}
-            <input
-              className={input(tzError)}
-              value={tz}
-              list={`${ids}z`}
-              aria-invalid={tzError}
-              onChange={(e) => { edited(); setTz(e.target.value.trim()); }}
-            />
-            <span className="text-fg-subtle">{t('memoryCleanup.ws.tzHint')}</span>
-          </label>
-          <datalist id={`${ids}z`}>{timeZones().map((z) => <option key={z} value={z} />)}</datalist>
+        <div className="space-y-2 px-3.5 py-3">
+          <div className="flex flex-wrap items-start gap-3">
+            <label className="flex flex-col gap-1 text-meta text-fg-muted">
+              {t('memoryCleanup.ws.time')}
+              <input
+                className={`${input(timeError)} w-24`}
+                value={time}
+                aria-invalid={timeError}
+                onChange={(e) => { edited(); setTime(e.target.value.trim()); }}
+              />
+            </label>
+            <label className="flex min-w-44 flex-1 flex-col gap-1 text-meta text-fg-muted">
+              {t('memoryCleanup.ws.tz')}
+              <input
+                className={input(tzError)}
+                value={tz}
+                list={`${ids}z`}
+                aria-invalid={tzError}
+                onChange={(e) => { edited(); setTz(e.target.value.trim()); }}
+              />
+              <span>{t('memoryCleanup.ws.tzHint')}</span>
+            </label>
+            <datalist id={`${ids}z`}>{timeZones().map((z) => <option key={z} value={z} />)}</datalist>
+            {dirty && (
+              <span className="mt-6">
+                <Button variant="solid" disabled={busy || timeBad || tzBad} onClick={() => put({ ...load, time, tz }, true)}>
+                  {t('memoryCleanup.save')}
+                </Button>
+              </span>
+            )}
+            {saved && <span role="status" className="mt-7 text-meta text-fg-muted">{t('memoryCleanup.saved')}</span>}
+          </div>
+          {timeBad && <p className="text-meta text-danger">{t('memoryCleanup.ws.timeBad')}</p>}
+          {tzBad && <p className="text-meta text-danger">{t('memoryCleanup.ws.tzBad')}</p>}
+          {error && (
+            <p role="alert" className="text-meta text-danger">
+              {t(error === 'failed' ? 'memoryCleanup.ws.saveFailed' : 'memoryCleanup.ws.saveRejected')}
+            </p>
+          )}
+          {!load.enabled && <p className="text-meta text-fg-muted">{t('memoryCleanup.ws.offFields')}</p>}
+          {next && when && (
+            <p data-testid="ws-memory-cleanup-next" className="text-meta text-fg-muted">
+              <Emphasis
+                part={when}
+                text={next.local
+                  ? t('memoryCleanup.ws.nextOther', { when, local: next.local })
+                  : t('memoryCleanup.ws.next', { when, tz: load.tz })}
+              />{' '}
+              {t('memoryCleanup.f.spread')}
+            </p>
+          )}
         </div>
-        {timeBad && <p className="text-meta text-danger">{t('memoryCleanup.ws.timeBad')}</p>}
-        {tzBad && <p className="text-meta text-danger">{t('memoryCleanup.ws.tzBad')}</p>}
-        {error && (
-          <p role="alert" className="text-meta text-danger">
-            {t(error === 'failed' ? 'memoryCleanup.ag.saveFailed' : 'memoryCleanup.ws.saveRejected')}
-          </p>
-        )}
-        {dirty && (
-          <Button variant="primary" disabled={busy || timeBad || tzBad} onClick={() => put({ ...load, time, tz }, true)}>
-            {t('memoryCleanup.save')}
-          </Button>
-        )}
-        {!load.enabled && <p className="text-meta text-fg-subtle">{t('memoryCleanup.ws.offFields')}</p>}
+      </SettingBox>
+      <div className="-mt-3 mb-6">
+        <button type="button" aria-expanded={how} aria-controls={`${ids}how`} className="rounded-row px-1 py-0.5 text-fg-muted hover:text-fg" onClick={() => setHow((v) => !v)}>
+          <span aria-hidden>{how ? '▾' : '▸'}</span> {t('memoryCleanup.ws.how')}
+        </button>
+        <ul id={`${ids}how`} hidden={!how} className="mt-2 list-disc space-y-0.5 rounded-card border border-border bg-surface-raised py-3 pr-4 pl-8 text-meta text-fg-muted">
+          <li>{t('memoryCleanup.f.offline')}</li>
+          <li>{t('memoryCleanup.f.skip')}</li>
+          <li>{t('memoryCleanup.f.result')}</li>
+          <li>{t('memoryCleanup.f.scope')}</li>
+          <li>{t('memoryCleanup.ws.perAgent')}</li>
+        </ul>
       </div>
-      {next && when && (
-        <p data-testid="ws-memory-cleanup-next" className="px-4 py-2 text-meta text-fg-muted">
-          <Emphasis
-            part={when}
-            text={next.local
-              ? t('memoryCleanup.ws.nextOther', { when, local: next.local })
-              : t('memoryCleanup.ws.next', { when, tz: load.tz })}
-          />
-        </p>
-      )}
-      <ul className="list-disc space-y-0.5 py-2 pr-4 pl-8 text-meta text-fg-muted">
-        <li>{t('memoryCleanup.f.spread')}</li>
-        <li>{t('memoryCleanup.f.offline')}</li>
-        <li>{t('memoryCleanup.f.skip')}</li>
-        <li>{t('memoryCleanup.f.scope')}</li>
-        <li>{t('memoryCleanup.f.result')}</li>
-      </ul>
-      <p className="px-4 py-2 text-meta text-fg-subtle">{t('memoryCleanup.ws.perAgent')}</p>
-    </SettingsGroup>
+    </>
   );
 }

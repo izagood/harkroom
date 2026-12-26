@@ -71,6 +71,17 @@ pub(super) async fn answer(
     tool: &str,
     args: &Value,
 ) -> Option<String> {
+    answer_for(pool, me, tool, args, &[]).await
+}
+
+/// [`answer`] — `askers` 가 있으면 그들이 못 보는 채널의 규칙도 개수로만 센다.
+pub(crate) async fn answer_for(
+    pool: &PgPool,
+    me: &Account,
+    tool: &str,
+    args: &Value,
+    askers: &[String],
+) -> Option<String> {
     // `inputSchema: {}` — 빈 모양이라도 스키마가 있으면 SDK 는 `arguments` 가 객체여야 받는다(없으면 검증 오류 → TS).
     if tool != "grant.list" || !args.is_object() {
         return None;
@@ -94,7 +105,10 @@ pub(super) async fn answer(
         if !visible.contains_key(channel) {
             let v = crate::core::channels::visible(pool, &me.id, channel)
                 .await
-                .ok()?;
+                .ok()?
+                && crate::core::principal_read::all_see(pool, askers, channel)
+                    .await
+                    .ok()?;
             visible.insert(channel.to_owned(), v);
         }
         if !visible[channel] {

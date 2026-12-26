@@ -15,9 +15,21 @@ describe('설정 목차 다섯 묶음 (설정 10판)', () => {
     expect(byGroup.me).toEqual(['profile', 'secrets']);
     expect(byGroup.app).toEqual(['notifications', 'appearance', 'communities', 'updates']);
     expect(byGroup.runtime).toEqual(['operators', 'claude-accounts']);
-    expect(byGroup.workspace).toEqual(['workspace', 'invite', 'handle-groups', 'integrations']);
+    expect(byGroup.workspace).toEqual(['workspace', 'invite', 'integrations']);
     expect(byGroup.agents!.filter((id) => id !== 'gallery'))
       .toEqual(['agents', 'shared-instructions', 'skills', 'automations']);
+  });
+
+  /** 예전 자리로 바로 가던 링크 — 합쳐진 화면의 맞는 탭이 열려야 한다. */
+  it('옛 자리는 합쳐진 화면의 맞는 탭으로 열린다', async () => {
+    const { sectionFrom, isSectionId } = await import('../src/components/settings/sections');
+    expect(sectionFrom('handle-groups')).toEqual({ section: 'invite', tab: 'groups' });
+    expect(sectionFrom('invite')).toEqual({ section: 'invite' });
+    expect(sectionFrom('integrations')).toEqual({ section: 'integrations' });
+    expect(sectionFrom('workspace-cleanup')).toEqual({ section: 'operators', tab: 'cleanup' });
+    expect(isSectionId('handle-groups')).toBe(false);
+    // 객체의 물려받은 이름이 자리로 읽히지 않는다.
+    expect(sectionFrom('constructor')).toEqual(sectionFrom(undefined));
   });
 
   /** 한 줄이 두 묶음에 서거나 빠지면 그 페이지로 가는 길이 둘이거나 없다. */

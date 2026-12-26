@@ -17,22 +17,17 @@ import { hasCapability } from '../../lib/capabilities';
  * 즉 컴파일러가 낡은 배선을 잡아 주지 못한다. 지우면 `SettingsScreen` 의 렌더 분기와
  * 남은 호출부가 **컴파일에서** 막힌다.
  *
- * `handle-groups` 는 **남는다.** 문서가 그 관계를 *"이 문서가 정하지 않는 열린 결정"* 으로
- * 남겼고, 갈라 두기로 정했다 — 팀은 에이전트를 묶고 집합은 사람을 묶으므로(`#570` 이후
- * 남은 차이가 구성원 종류 하나다: `agent_not_allowed` 대 `not_an_agent`) 쓰는 사람과
- * 목적이 다르다. 에이전트 화면에 사람 묶음이 들어오면 그 화면이 무엇에 관한 것인지
- * 흐려진다.
- *
- * 갈라 두기로 정하면 남는 일이 하나 있다 — 문서가 그 선택지를 적어 뒀다: *"갈라 두고 각
- * 화면이 서로를 가리킬지."* 같은 네임스페이스를 쓰므로 `@release` 를 만들려는 사람이 어느
- * 쪽으로 가야 하는지 화면이 말해야 하고, 목차에서 `Teams` 가 사라진 뒤로는 더 그렇다.
- * 그 한 줄이 **두 화면에 각각** 있다: `TeamDetail` 의 `team-mention-note`(팀 → 집합)와
- * `HandleGroupsSettings` 의 목록 머리(집합 → 팀).
+ * 사람 묶음(「그룹」)은 `invite`(멤버와 그룹)의 탭이다(설정 10판). 옛 자리 `handle-groups` 는 `sectionFrom` 이 그
+ * 탭으로 연다. 팀과는 여전히 갈라 둔다 — 팀은 에이전트를, 그룹은 사람을 묶는다(`agent_not_allowed` 대
+ * `not_an_agent`). 이름 자리는 둘이 함께 쓰므로 두 화면이 서로를 가리킨다: `TeamDetail` 의 `team-mention-note` 와
+ * 그룹 탭 머리의 한 줄.
  */
-export type SectionId = 'workspace' | 'profile' | 'notifications' | 'appearance' | 'communities' | 'agents' | 'shared-instructions' | 'agent-defaults' | 'operators' | 'integrations' | 'claude-accounts' | 'handle-groups' | 'invite' | 'updates' | 'skills' | 'automations' | 'gallery' | 'secrets';
+export type SectionId = 'workspace' | 'profile' | 'notifications' | 'appearance' | 'communities' | 'agents' | 'shared-instructions' | 'agent-defaults' | 'operators' | 'integrations' | 'claude-accounts' | 'invite' | 'updates' | 'skills' | 'automations' | 'gallery' | 'secrets';
 
 /** 「실행 기기」 안의 탭. */
 export type DevicesTab = 'devices' | 'cleanup';
+/** 「멤버와 그룹」 안의 탭. */
+export type MembersTab = 'people' | 'invites' | 'groups';
 
 /**
  * 목차 한 줄의 **이름은 사전 키 하나다**(UX ④ H5). 전에는 목차가 영어 문자열(`Appearance`)을,
@@ -51,8 +46,8 @@ export const navKey = (id: SectionId): MessageKey => `settings.nav.${id}` as Mes
  * - 커뮤니티 — 모든 멤버에게 걸린다(관리자가 고친다).
  *
  * `messages` 는 없어졌다 — 그 한 줄(보내기 취소)이 `appearance`(화면과 메시지)로 들어갔다. 유니온에서
- * 지웠으므로 옛 id 를 부르는 배선은 컴파일에서 막힌다. `this-operator`·`workspace-cleanup` 도 같은 까닭으로
- * 유니온에서 지웠다 — 밖에서 옛 값이 오면 `sectionFrom` 이 「실행 기기」의 맞는 탭으로 연다.
+ * 지웠으므로 옛 id 를 부르는 배선은 컴파일에서 막힌다. `this-operator`·`workspace-cleanup`·`handle-groups` 도
+ * 같은 까닭으로 유니온에서 지웠다 — 밖에서 옛 값이 오면 `sectionFrom` 이 합쳐진 화면의 맞는 탭으로 연다.
  */
 export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'workspace'; titleKey: MessageKey; items: { id: SectionId }[] }[] = [
   {
@@ -96,10 +91,8 @@ export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'works
     titleKey: 'settings.group.workspace',
     items: [
       { id: 'workspace' },
-      // 멤버와 초대(UX ⑥b-5). id 는 바깥 배선 때문에 `invite` 그대로다.
+      // 멤버와 그룹 — 사람 목록 · 초대 · 사람 묶음이 한 장이다. id 는 바깥 배선 때문에 `invite` 그대로다.
       { id: 'invite' },
-      // 사람 묶음. 에이전트 묶음(팀)은 `agents` 안에 있다 — 근거는 위 `SectionId` 주석.
-      { id: 'handle-groups' },
       { id: 'integrations' },
     ],
   },
@@ -128,14 +121,21 @@ export function isSectionId(value: unknown): value is SectionId {
     || SETTINGS_GROUPS.some((g) => g.items.some((i) => i.id === value)));
 }
 
+/** 설정 안의 한 자리 — 화면과, 그 화면에 탭이 있으면 어느 탭인지. */
+export type SettingsPlace =
+  | { section: 'operators'; tab?: DevicesTab }
+  | { section: 'invite'; tab?: MembersTab }
+  | { section: Exclude<SectionId, 'operators' | 'invite'>; tab?: undefined };
+
 /** 합쳐져 없어진 화면의 옛 id → 새 화면의 자리. */
-const MERGED: Record<string, { section: SectionId; tab: DevicesTab }> = {
+const MERGED: Record<string, SettingsPlace> = {
   'this-operator': { section: 'operators', tab: 'devices' },
   'workspace-cleanup': { section: 'operators', tab: 'cleanup' },
+  'handle-groups': { section: 'invite', tab: 'groups' },
 };
 
 /** 밖에서 온 값이 가리키는 자리. 옛 id 는 합쳐진 화면으로, 모르는 값은 기본 자리로. */
-export function sectionFrom(value: unknown): { section: SectionId; tab?: DevicesTab } {
+export function sectionFrom(value: unknown): SettingsPlace {
   if (typeof value === 'string' && Object.hasOwn(MERGED, value)) return MERGED[value]!;
   return { section: isSectionId(value) ? value : DEFAULT_SECTION };
 }
@@ -145,8 +145,8 @@ export const DEFAULT_SECTION: SectionId = 'profile';
 
 /**
  * 워크스페이스 묶음에서 **하나라도 고칠 수 있는가**(UX ⑥b 의 읽기 전용 표시). 서버가 그 묶음의
- * 쓰기를 막는 조건과 같아야 한다 — 일반(아이콘)은 `requireAdmin`, 초대는 `member.invite`, 핸들
- * 그룹은 `channel.manage`, MCP 서버는 `agent.privileged`(각 라우트의 preHandler). 묶음에 줄을
+ * 쓰기를 막는 조건과 같아야 한다 — 일반(아이콘)은 `requireAdmin`, 초대는 `member.invite`, 그룹은
+ * `channel.manage`, MCP 서버는 `agent.privileged`(각 라우트의 preHandler). 묶음에 줄을
  * 더하면 여기에도 그 줄의 쓰기 조건을 더한다.
  */
 export function workspaceEditable(me: AccountView | MeView | null | undefined): boolean {
