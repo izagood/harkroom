@@ -256,6 +256,30 @@ pub fn card_line(command: &str) -> Value {
         "limits": { "approve_once": { "untilMs": COMMAND_GRANT_TTL_MS, "uses": 1 } } })
 }
 
+/// 새 단추가 있는 명령 카드의 본문. 명령에 백틱이 있어도 한 덩이로 보이게 감싼다.
+pub fn offer_card_body(
+    agent_handle: &str,
+    command: &str,
+    warnings: &[&str],
+    files: &[MatchedFile],
+    offer: &crate::core::approval_line::Offer,
+    reason: &str,
+) -> String {
+    let warn = crate::core::permission_card::body_warning_line(warnings)
+        .map_or(String::new(), |l| format!("\n{l}"));
+    let code = offer
+        .body_warning()
+        .map_or(String::new(), |l| format!("\n{l}"));
+    let run = command.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(run + 1);
+    let pad = if run > 0 { " " } else { "" };
+    format!(
+        "권한 요청 · {agent_handle}\n정확히 이 명령 하나 {fence}{pad}{command}{pad}{fence}{warn}{code}{}\n이유: {}",
+        files_block(files),
+        crate::core::permission_card::one_line_reason(reason)
+    )
+}
+
 /// TS `permissionCardOptions('command')`.
 pub fn card_options() -> Value {
     json!([{ "id": "approve_once", "label": "이번 한 번" }, { "id": "deny", "label": "거절" }])

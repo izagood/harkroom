@@ -230,6 +230,9 @@ fn rule_message(code: &str) -> &'static str {
         "unsupported_flag" => {
             "helm --post-renderer/--repo/--plugins are not granted as an exact command"
         }
+        "use_command" => {
+            "this command is not granted as a tool rule — request kind \"command\" with the exact command line instead"
+        }
         "chart_not_pinned" => {
             "helm install/upgrade/template need `<release> oci://<chart>` right after the subcommand and --version"
         }
@@ -414,7 +417,13 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
                 )),
             }
         }
-        Kind::Tool => tool_refusal(a.rule?).map(|c| err(c, rule_message(c))),
+        Kind::Tool => tool_refusal(a.rule?)
+            .or_else(|| {
+                (crate::core::approval_line::on(&me.id)
+                    && !crate::core::approval_line::tool_rule_ok(a.rule?.trim()))
+                .then_some("use_command")
+            })
+            .map(|c| err(c, rule_message(c))),
         Kind::Merge => repo_refusal(a.repo?).map(|c| match c {
             "org_wide" => err(
                 c,
@@ -755,6 +764,7 @@ type AcceptedCommand = (
 fn accepted_command(
     command: &str,
     header: &crate::core::permission_command::Header,
+    any_line: bool,
 ) -> Result<Option<AcceptedCommand>, String> {
     use crate::core::permission_command::{Header, files_refusal_message, match_files};
     use harkroom_proto::tool_rules::{ExactCommandVerdict, validate_exact_command};
@@ -762,6 +772,24 @@ fn accepted_command(
         return Ok(None);
     }
     let (cmd, warnings, want) = match validate_exact_command(command) {
+        // 켜져 있으면 셸 문자가 든 줄·kubectl 밖의 명령도 원문 그대로 받는다. 래퍼로만 하는 일은 카드 없이 닫힌다.
+        ExactCommandVerdict::Refused(c) if any_line && c != "dangerous_flag" => {
+            use harkroom_proto::command_line::Longest;
+            let line = command.trim();
+            if crate::core::approval_line::longest(line) == Longest::WrapperOnly {
+                return Err(err(
+                    "wrapper_only",
+                    "merging and pushing go through the harkroom-operator wrapper — no approval card opens them",
+                ));
+            }
+            if !crate::core::approval_line::approvable(line) {
+                return Err(err(
+                    "bad_chars",
+                    "command must be one line without control characters",
+                ));
+            }
+            return Ok(Some((line.to_owned(), Vec::new(), Vec::new())));
+        }
         ExactCommandVerdict::Refused(c) => {
             let m = rule_message(c);
             if m == rule_message("") {
@@ -891,7 +919,11 @@ pub async fn accept(
     let (target, cap, scope, warnings) = if let Some(r) = &scope_ready {
         (r.scope.clone(), "", String::new(), Vec::new())
     } else if a.kind == Kind::Command {
-        match accepted_command(a.command?, command_files) {
+        match accepted_command(
+            a.command?,
+            command_files,
+            crate::core::approval_line::on(&me.id),
+        ) {
             Ok(Some((cmd, w, f))) => {
                 files = Some(f);
                 (cmd, "command", String::new(), w)
@@ -1081,76 +1113,100 @@ pub async fn accept(
         Some(m) => Some((m, card_mandate_meta(read, m, a.channel_id).await?)),
         None => None,
     };
-    let (card_body, meta) = match (&scope_ready, &files) {
-        (Some(r), _) => {
-            use super::permission_scope as ps;
-            let pr_meta = ps::request_meta(
-                &me.id,
-                owner.as_deref(),
-                r,
-                thread,
-                reason,
-                &now_iso,
-                &expires_iso,
-            );
-            let body = ps::card_body(&format!("@{}", me.handle), r, reason);
-            (body, ps::card_meta(pr_meta))
-        }
-        (None, Some(f)) => {
-            let mut pr_meta = command_request_meta(
-                &me.id,
-                owner.as_deref(),
-                &target,
-                a.channel_id,
-                thread,
-                &warnings,
-                f,
-                reason,
-                &now_iso,
-                &expires_iso,
-                chip,
-            );
-            if by_principal {
-                pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
+    let (card_body, meta) = 'card: {
+        match (&scope_ready, &files) {
+            (Some(r), _) => {
+                use super::permission_scope as ps;
+                let pr_meta = ps::request_meta(
+                    &me.id,
+                    owner.as_deref(),
+                    r,
+                    thread,
+                    reason,
+                    &now_iso,
+                    &expires_iso,
+                );
+                let body = ps::card_body(&format!("@{}", me.handle), r, reason);
+                (body, ps::card_meta(pr_meta))
             }
-            let body = pcmd::card_body(
-                &format!("@{}", me.handle),
-                &target,
-                &warnings,
-                f,
-                pr_meta["reason"].as_str()?,
-            );
-            let mut m = pc::merge_card_meta(pr_meta, false);
-            if let Some(Value::Object(ask)) = m.get_mut("ask") {
-                ask.insert("options".into(), pcmd::card_options());
+            (None, Some(f)) => {
+                let mut pr_meta = command_request_meta(
+                    &me.id,
+                    owner.as_deref(),
+                    &target,
+                    a.channel_id,
+                    thread,
+                    &warnings,
+                    f,
+                    reason,
+                    &now_iso,
+                    &expires_iso,
+                    chip,
+                );
+                if by_principal {
+                    pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
+                }
+                if crate::core::approval_line::on(&me.id) {
+                    let offer = crate::core::approval_line::offer(
+                        &target,
+                        by_principal,
+                        principal.is_some(),
+                    );
+                    pr_meta[crate::core::approval_line::META_KEY] = offer.meta();
+                    pr_meta["line"]["limits"] = offer.limits();
+                    let body = pcmd::offer_card_body(
+                        &format!("@{}", me.handle),
+                        &target,
+                        &warnings,
+                        f,
+                        &offer,
+                        pr_meta["reason"].as_str()?,
+                    );
+                    let mut m = pc::merge_card_meta(pr_meta, false);
+                    if let Some(Value::Object(ask)) = m.get_mut("ask") {
+                        ask.insert("options".into(), offer.options());
+                    }
+                    break 'card (body, m);
+                }
+                let body = pcmd::card_body(
+                    &format!("@{}", me.handle),
+                    &target,
+                    &warnings,
+                    f,
+                    pr_meta["reason"].as_str()?,
+                );
+                let mut m = pc::merge_card_meta(pr_meta, false);
+                if let Some(Value::Object(ask)) = m.get_mut("ask") {
+                    ask.insert("options".into(), pcmd::card_options());
+                }
+                (body, m)
             }
-            (body, m)
-        }
-        (None, None) => {
-            let mut pr_meta = pc::plain_request_meta(
-                kind,
-                &me.id,
-                owner.as_deref(),
-                &target,
-                a.channel_id,
-                &warnings,
-                reason,
-                &now_iso,
-                &expires_iso,
-                chip,
-            );
-            if by_principal {
-                pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
+            (None, None) => {
+                let mut pr_meta = pc::plain_request_meta(
+                    kind,
+                    &me.id,
+                    owner.as_deref(),
+                    &target,
+                    a.channel_id,
+                    &warnings,
+                    reason,
+                    &now_iso,
+                    &expires_iso,
+                    chip,
+                );
+                if by_principal {
+                    pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
+                }
+                let shown = pr_meta["target"].as_str()?.to_owned();
+                let body = pc::plain_card_body(
+                    kind,
+                    &shown,
+                    &warnings,
+                    &format!("@{}", me.handle),
+                    pr_meta["reason"].as_str()?,
+                );
+                (body, pc::plain_card_meta(pr_meta))
             }
-            let shown = pr_meta["target"].as_str()?.to_owned();
-            let body = pc::plain_card_body(
-                kind,
-                &shown,
-                &warnings,
-                &format!("@{}", me.handle),
-                pr_meta["reason"].as_str()?,
-            );
-            (body, pc::plain_card_meta(pr_meta))
         }
     };
     let mut sub = serde_json::Map::new();
@@ -1323,7 +1379,7 @@ mod tests {
         const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let kc = "kubectl --kubeconfig /k/c --context x get pods";
         // --kubeconfig 는 파일을 읽는다 — 잰 것이 없으면 files_unmeasured, 다른 경로면 files_mismatch(TS matchFileDigests).
-        let e = accepted_command(kc, &Header::Absent).unwrap_err();
+        let e = accepted_command(kc, &Header::Absent, false).unwrap_err();
         assert!(e.contains("files_unmeasured"), "{e}");
         let other = Header::Digests(vec![Digest {
             path: "/k/x".into(),
@@ -1332,7 +1388,7 @@ mod tests {
             preview: Some("p".into()),
         }]);
         assert!(
-            accepted_command(kc, &other)
+            accepted_command(kc, &other, false)
                 .unwrap_err()
                 .contains("files_mismatch")
         );
@@ -1342,18 +1398,31 @@ mod tests {
             size: 1,
             preview: Some("p".into()),
         }]);
-        let (cmd, _, f) = accepted_command(kc, &same).unwrap().unwrap();
+        let (cmd, _, f) = accepted_command(kc, &same, false).unwrap().unwrap();
         assert_eq!(cmd, kc);
         assert_eq!(f.len(), 1);
         // 정확한 명령 거절은 shared 글자 그대로.
         assert!(
-            accepted_command("ls -l", &Header::Absent)
+            accepted_command("ls -l", &Header::Absent, false)
                 .unwrap_err()
                 .contains("unsupported_head")
         );
         // ASCII 밖·엄격 해독이 못 읽은 헤더는 TS.
-        assert_eq!(accepted_command("kubectl get ü", &Header::Absent), Ok(None));
-        assert_eq!(accepted_command(kc, &Header::ToTs), Ok(None));
+        assert_eq!(
+            accepted_command("kubectl get ü", &Header::Absent, false),
+            Ok(None)
+        );
+        assert_eq!(accepted_command(kc, &Header::ToTs, false), Ok(None));
+        // 켜져 있으면 셸 문자가 든 줄도 원문 그대로 받고, 래퍼로만 하는 일은 카드 없이 닫는다.
+        let line = "make test | tail -5; echo (a) > b";
+        let (cmd, _, f) = accepted_command(line, &Header::Absent, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!((cmd.as_str(), f.len()), (line, 0));
+        for c in ["git push origin x", "gh pr merge 1"] {
+            assert!(accepted_command(c, &Header::Absent, true).is_err(), "{c}");
+        }
+        assert!(accepted_command("x --dangerously-y", &Header::Absent, true).is_err());
     }
 
     #[test]

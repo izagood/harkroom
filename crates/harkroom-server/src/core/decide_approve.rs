@@ -293,6 +293,7 @@ pub const BAD_DECISION_COMMAND_MANDATE: &str =
     "an exact-command request is approved once (or for an hour) — not for a mandate";
 pub const BAD_DECISION_TURN: &str =
     "only a tool request on a mandate thread can be approved for one turn";
+pub const BAD_DECISION_WEEK: &str = "7 days is only for an exact-command request";
 pub const BAD_DECISION_HOUR: &str = "once/hour is only for an exact-command request";
 pub const NOT_ONCE_MESSAGE: &str = "only a card raised from a merge refusal can approve one merge";
 
@@ -321,6 +322,8 @@ pub const NOT_GRANTABLE_MESSAGE: &str =
 
 /// TS `answerOptionId` 후보 — command: `[hour→approve_hour | approve_once, approve_once]`, tool: `[approve, approve_mandate, approve_new_mandate, approve, approve_once]`.
 const ANSWER_HOUR: &[&str] = &["approve_hour", "approve_once"];
+const ANSWER_COMMAND_TURN: &[&str] = &["approve_turn", "approve_once"];
+const ANSWER_WEEK: &[&str] = &[super::approval_line::OPTION_WEEK, "approve_once"];
 const ANSWER_ONCE: &[&str] = &["approve_once", "approve_once"];
 const ANSWER_TOOL: &[&str] = &[
     "approve",
@@ -381,6 +384,11 @@ pub const INSERT_COMMAND_GRANT: &str = "insert into command_grant (agent_id, cha
      select $1::uuid, $2::uuid, $3::uuid, $4, $5, $6::timestamptz, $7::uuid, $8::uuid, $9::timestamptz, r.file_digests, \
      r.origin_lease_id \
      from permission_request r where r.id = $8::uuid returning id::text";
+
+fn insert_turn_grant_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| super::approval_line::insert_turn_grant(INSERT_COMMAND_GRANT))
+}
 
 /// TS 의 account_grant upsert — 소유자 승인(`byUser = false`)이라 늘 덮는다(`allow_agent_cause` 는 끈다).
 pub const UPSERT_TOOL_GRANT: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
@@ -566,7 +574,13 @@ pub async fn approve_write(
         }
         _ => locked,
     };
+    // 명령 카드의 [이번 실행만]·[7일] — 켜져 있을 때만. 꺼지면 이미 선 카드의 그 단추도 쓰기 없이 409 다.
+    let by_line = locked.kind == "command" && super::approval_line::on(args.agent_id);
+    if decision == Decision::ApproveWeek && !by_line {
+        return Ok(refused(409, "bad_decision", BAD_DECISION_WEEK));
+    }
     if decision == Decision::ApproveTurn
+        && !by_line
         && (locked.kind != "tool"
             || locked.mandate_id.is_none()
             || locked.card_message_id.is_none())
@@ -585,7 +599,8 @@ pub async fn approve_write(
             .bind(args.request_id)
             .fetch_one(&mut *conn)
             .await?;
-    let turn = decision == Decision::ApproveTurn;
+    let turn = decision == Decision::ApproveTurn && !by_line;
+    let week = decision == Decision::ApproveWeek;
     // 14d — TS D1: 위임장 있는 merge `approve_mandate` 는 grant 를 쓰지 않는다(줄이 실패하면 결정 전체를 되돌린다).
     // P3 B3 — merge `approve_new_mandate` 도 같다(TS `writesStandingGrant`: merge 는 `approve` 만 grant). 위임장이 없으면 아래에서
     // 세우고, 못 세우면 409 로 끝나므로 여기를 지나 쓰는 길에는 언제나 위임장이 있다.
@@ -600,6 +615,16 @@ pub async fn approve_write(
         ("command", Decision::ApproveOnce | Decision::Approve) => {
             (COMMAND_GRANT_TTL, Some("once"), ANSWER_ONCE)
         }
+        ("command", Decision::ApproveTurn) => (
+            COMMAND_GRANT_TTL,
+            Some(super::approval_line::MODE_TURN),
+            ANSWER_COMMAND_TURN,
+        ),
+        ("command", Decision::ApproveWeek) => (
+            TOOL_GRANT_TTL,
+            Some(super::approval_line::MODE_WEEK),
+            ANSWER_WEEK,
+        ),
         ("tool", Decision::Approve) => (TOOL_GRANT_TTL, None, ANSWER_TOOL),
         // S5.4 12e — merge 7일 승인. 14d — 위임장이 있어도(TS `writesStandingGrant`: `approve` 는 grant + 그 위임장에 merge 줄).
         ("merge", Decision::Approve) => (TOOL_GRANT_TTL, None, ANSWER_TOOL),
@@ -740,24 +765,38 @@ pub async fn approve_write(
 
     let mut command_grant_id: Option<String> = None;
     let mut tool_scope: Option<String> = None;
-    if let Some(mode) = grant_mode {
+    // 7일은 카드를 세울 때와 같은 판정으로 다시 규칙을 짓는다.
+    let rule = if week {
+        match super::approval_line::week_rule(&target) {
+            Ok(r) => r,
+            Err(_) => return Ok(refused(409, "not_grantable", NOT_GRANTABLE_MESSAGE)),
+        }
+    } else {
+        target.clone()
+    };
+    if let Some(mode) = grant_mode.filter(|_| !week) {
         // 승인 시점에 다시 판정한다 — 저장 뒤 판정이 좁아졌으면 열지 않는다(TS 와 같은 조건: ok 이고 정규형이 원문과 같음).
         match validate_exact_command(&target) {
             ExactCommandVerdict::Ok { command, .. } if command == target => {}
+            _ if by_line && super::approval_line::approvable(&target) => {}
             _ => return Ok(refused(409, "not_grantable", NOT_GRANTABLE_MESSAGE)),
         }
-        let id: String = sqlx::query_scalar(INSERT_COMMAND_GRANT)
-            .bind(args.agent_id)
-            .bind(channel_id.as_deref())
-            .bind(thread_root_id.as_deref())
-            .bind(&target)
-            .bind(mode == "once")
-            .bind(expires.as_deref())
-            .bind(args.actor_id)
-            .bind(args.request_id)
-            .bind(&now)
-            .fetch_one(&mut *conn)
-            .await?;
+        let id: String = sqlx::query_scalar(if mode == super::approval_line::MODE_TURN {
+            insert_turn_grant_sql()
+        } else {
+            INSERT_COMMAND_GRANT
+        })
+        .bind(args.agent_id)
+        .bind(channel_id.as_deref())
+        .bind(thread_root_id.as_deref())
+        .bind(&target)
+        .bind(mode == "once")
+        .bind(expires.as_deref())
+        .bind(args.actor_id)
+        .bind(args.request_id)
+        .bind(&now)
+        .fetch_one(&mut *conn)
+        .await?;
         command_grant_id = Some(id);
     } else if locked.kind == "merge" && !line_only {
         // TS: capability `repo.merge`, scope 는 저장한 꼴(`repo:owner/name`) 그대로.
@@ -790,7 +829,7 @@ pub async fn approve_write(
             // 채널 없는 tool 요청은 없다(요청 길이 채널을 요구) — 꼴이 다르면 TS.
             return Ok(ApproveOutcome::HandToTs);
         };
-        let scope = format!("tool:{ch}:{target}");
+        let scope = format!("tool:{ch}:{rule}");
         // 시킨 사람별로 가를 때만 그 사람을 읽어 줄에 적는다(꺼져 있으면 새 칸을 건드리지 않는다).
         let principal: Option<String> = if super::grant_key::on(args.agent_id) {
             Some(
@@ -836,7 +875,11 @@ pub async fn approve_write(
     }
     // C1 — 위임장이 있으면 그 위임장에 줄 하나(TS `addLineFromRequest`, savepoint). [이번 턴만]은 줄이 승인의 전부라 실패하면
     // 결정 전체를 되돌린다(409 `mandate_line_failed`, 커밋하지 않음). 7일 승인·command(C3)는 grant 를 썼으므로 줄만 되돌리고 결정은 남긴다.
-    let line = match mandate_id.as_deref() {
+    // 명령 카드의 [이번 실행만]·[7일]은 grant 한 곳에만 적는다 — 위임장의 명령 줄은 1시간짜리라 뜻이 다르다.
+    let line = match mandate_id
+        .as_deref()
+        .filter(|_| !week && !(by_line && decision == Decision::ApproveTurn))
+    {
         Some(mandate_id) => {
             let out = add_line_from_request(
                 conn,
