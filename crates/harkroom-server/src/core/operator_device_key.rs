@@ -201,7 +201,7 @@ pub async fn show(
                 .as_ref()
                 .filter(|(_, allowed)| *allowed)
                 .and(crate::direct::process_info())
-                .map(|i| json!({ "serverPublicKey": i.public_key, "relayUrl": i.relay_url }));
+                .map(crate::direct::Info::view);
             let key = k.map(|(key, _)| key);
             json_text(json!({ "publicKey": key, "direct": direct }).to_string())
         }
