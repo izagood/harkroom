@@ -8,6 +8,8 @@
 //! - TS 의 `now`(JS `new Date()`)는 DB `now()` 로 본다.
 //! - 시스템 줄이 TS 몫 스레드에 닿으면(`Outcome::ToTs`) 감시는 이미 넘어갔으므로 TS 로 넘기지 않고 그 구독자를 건너뛴다
 //!   (TS `posted.failure` 와 같은 처리). 문서화된 어긋남이다.
+//! - 깨움은 할 일이 생긴 줄에만 건다([`wakes`]). 체크가 도는 진행만 바뀌면 줄은 서지만 깨우지 않는다 — 한 스레드의 턴은 하나씩
+//!   돌아서, 진행마다 깨우면 사람 글·예약이 그 뒤로 밀린다. 새로 깨울 때는 같은 감시의 아직 안 뜬 앞 깨움을 닫는다([`SUPERSEDE_SQL`]).
 //! - fail-closed: 글 경로와 [`PR_WATCH_STATUS_PRIVILEGES`] 가 다 있을 때만 붙는다.
 use super::grant_reads::through_operator;
 use super::msg_post::{Origin, Outcome, PostBody, PostState, channel_is_dm, post_in_tx};
@@ -37,6 +39,12 @@ pub const PR_WATCH_STATUS_PRIVILEGES: &[(&str, &str)] = &[
     ("channel", "SELECT"),
     ("channel_member", "SELECT"),
     ("inbox", "INSERT"),
+    // 같은 감시의 앞 깨움 닫기([`SUPERSEDE_SQL`]).
+    ("wake", "SELECT"),
+    ("wake.state", "UPDATE"),
+    ("wake.closed_at", "UPDATE"),
+    ("message", "SELECT"),
+    ("secret_turn_lease", "SELECT"),
     // 큐 감시 끝 → 위임자 깨움(`LEADS_SQL`). 같은 쓰기 풀이 `pr.watch` 묶음(`PR_WATCH_PRIVILEGES`)에서 이미 받은 SELECT 다.
     ("team_delegation", "SELECT"),
     ("team_delegation_item", "SELECT"),
@@ -97,6 +105,19 @@ const LEADS_SQL: &str = "select distinct d.lead_account_id::text from team_deleg
 const QUEUE_SOURCE: &str = "merge_queue";
 const WAKE_SQL: &str = "insert into inbox (account_id, message_id, reason) values ($1::uuid, $2::uuid, 'wake') on conflict do nothing";
 
+/// 같은 감시의 앞 줄로 선 깨움 가운데 아직 턴이 안 뜬 것을 닫는다 — 새 줄이 지금 상태를 다 싣고 있다.
+/// `$1` 계정 · `$2` 새 줄 · `$3` 스레드 뿌리 · `$4` 감시 · `$5` 일(없으면 null — 감시를 건 사람별로 가른 줄끼리만 갈음한다).
+/// 끝 줄(`state` 가 `open` 이 아닌 것)은 닫지 않는다. 러너가 쥔 것·임대가 살아 있는 것은 도는 턴의 원인 글이라 그대로 둔다.
+pub const SUPERSEDE_SQL: &str = "update wake w set state = 'canceled', closed_at = now() \
+       from message m \
+      where w.account_id = $1::uuid and w.message_id <> $2::uuid and w.state in ('pending', 'delivered') \
+        and w.inbox_id is null and (w.claimed_until is null or w.claimed_until <= now()) \
+        and w.auth_work_id is not distinct from $5::uuid \
+        and m.id = w.message_id and m.thread_root_id = $3::uuid and m.kind = 'system' \
+        and m.meta->'prWatch'->>'watchId' = $4 and m.meta->'prWatch'->>'state' = 'open' \
+        and not exists (select 1 from secret_turn_lease l where l.agent_id = w.account_id \
+                          and l.cause_message_id = w.message_id and l.ended_at is null)";
+
 fn grant_sql() -> &'static str {
     static S: OnceLock<String> = OnceLock::new();
     S.get_or_init(|| {
@@ -115,7 +136,7 @@ pub struct Check {
     pub conclusion: String,
 }
 
-#[derive(Debug, PartialEq, Default)]
+#[derive(Debug, PartialEq, Default, Clone)]
 pub struct Status {
     pub state: String,
     pub head: String,
@@ -318,17 +339,70 @@ pub fn next_state(until: &str, head: &str, sum: &Status) -> Option<&'static str>
     .then_some("done")
 }
 
+/// 실패로 끝난 결론인가 — 줄의 「실패」 수([`line`])와 같은 기준이다.
+fn failed(conclusion: &str) -> bool {
+    CONCLUDED.contains(&conclusion) && !matches!(conclusion, "SUCCESS" | "NEUTRAL" | "SKIPPED")
+}
+
+/// 이 보고로 구독자를 깨울까. 거짓이면 줄만 선다.
+///
+/// 깨우는 것: 감시 끝(머지·닫힘·head 바뀜·큐에서 빠짐이 여기 든다) · PR 상태나 head 가 바뀜 · 큐에 들고 남 · 이름별 실패 수가
+/// 늘어남 · 체크가 모두 끝남. 그 밖(대기 → 도는 중, 하나 더 통과, 다시 돌려 실패가 줄어듦)은 진행일 뿐이다.
+pub fn wakes(last: Option<&Value>, sum: &Status, end: Option<&str>) -> bool {
+    if end.is_some() {
+        return true;
+    }
+    let text = |k: &str| last.and_then(|l| l.get(k)).and_then(Value::as_str);
+    if text("state").is_some_and(|s| s != sum.state) || text("head").is_some_and(|h| h != sum.head)
+    {
+        return true;
+    }
+    let was_queued = last.and_then(|l| l.get("inQueue")).and_then(Value::as_bool);
+    if let (Some(a), Some(b)) = (was_queued, sum.in_queue)
+        && a != b
+    {
+        return true;
+    }
+    let before: Vec<(&str, &str)> = last
+        .and_then(|l| l.get("checks"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| Some((c.get("name")?.as_str()?, c.get("conclusion")?.as_str()?)))
+        .collect();
+    let failures_now = |name: &str| {
+        sum.checks
+            .iter()
+            .filter(|c| c.name == name && failed(&c.conclusion))
+            .count()
+    };
+    let failures_before = |name: &str| {
+        before
+            .iter()
+            .filter(|(n, k)| *n == name && failed(k))
+            .count()
+    };
+    if sum
+        .checks
+        .iter()
+        .any(|c| failures_now(&c.name) > failures_before(&c.name))
+    {
+        return true;
+    }
+    let all_now = !sum.checks.is_empty()
+        && sum
+            .checks
+            .iter()
+            .all(|c| CONCLUDED.contains(&c.conclusion.as_str()));
+    let all_before = !before.is_empty() && before.iter().all(|(_, k)| CONCLUDED.contains(k));
+    all_now && !all_before
+}
+
 /// 시스템 줄 본문(TS 와 글자 하나까지 같게).
 pub fn line(repo: &str, number: i32, sum: &Status, end: Option<&str>, head: &str) -> String {
     let concluded = |c: &Check| CONCLUDED.contains(&c.conclusion.as_str());
     let done = sum.checks.iter().filter(|c| concluded(c)).count();
-    let failing = sum
-        .checks
-        .iter()
-        .filter(|c| {
-            concluded(c) && !matches!(c.conclusion.as_str(), "SUCCESS" | "NEUTRAL" | "SKIPPED")
-        })
-        .count();
+    let failing = sum.checks.iter().filter(|c| failed(&c.conclusion)).count();
     let tail = match end {
         Some("done") => " · 감시 끝",
         Some("gone") if sum.head != head => " · head 가 바뀌어 감시 끝",
@@ -440,6 +514,7 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
     if upd.rows_affected() == 0 || (!changed && end.is_none()) {
         return Ok(Done::Ok(false, "open"));
     }
+    let wake = wakes(last_json.as_ref(), &sum, end);
     let subs: Vec<(String, String, String, String)> =
         sqlx::query_as(SUBS_SQL).bind(&id).fetch_all(w).await?;
     // 같은 감시에 손으로 건 구독이 같이 붙어 있으면 그쪽에는 보통 감시 줄이 간다 — 끝난 까닭은 닫힘이 아니라 큐 빠짐이다.
@@ -529,6 +604,10 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
             };
             let message: Value =
                 serde_json::from_str(&row).map_err(|e| sqlx::Error::Decode(e.into()))?;
+            // 진행만 바뀐 줄은 스레드에 남기고 끝낸다.
+            if !wake {
+                continue;
+            }
             if let Some(mid) = message.get("id").and_then(Value::as_str) {
                 // 한 트랜잭션 — inbox 줄과 깨움 행(스위치가 켜져 있을 때)이 같이 선다.
                 let mut tx = w.begin().await?;
@@ -541,6 +620,14 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
                     .execute(&mut *tx)
                     .await?;
                 super::wake_write::along_one(&mut tx, mid, &account, stamp).await?;
+                sqlx::query(SUPERSEDE_SQL)
+                    .bind(&account)
+                    .bind(mid)
+                    .bind(&thread)
+                    .bind(&id)
+                    .bind(stamp.work())
+                    .execute(&mut *tx)
+                    .await?;
                 for (l, lead) in leads.iter().enumerate() {
                     let lead_stamp = &lead_stamps[nth][l];
                     // 위임자는 자기가 넘긴 일의 줄에서만 깬다. 어느 줄도 그 일이 아니면 첫 줄에서 한 번.
@@ -680,6 +767,75 @@ mod tests {
             )
         );
         assert_eq!(queue_line("o/r", 3, &st("OPEN"), &sha()), None);
+    }
+
+    #[test]
+    fn only_lines_that_need_a_turn_wake() {
+        let st = |checks: &[(&str, &str)]| Status {
+            state: "OPEN".into(),
+            head: sha(),
+            checks: checks
+                .iter()
+                .map(|(n, k)| Check {
+                    name: (*n).into(),
+                    conclusion: (*k).into(),
+                })
+                .collect(),
+            ..Status::default()
+        };
+        let queued = st(&[("a", "QUEUED"), ("b", "QUEUED")]);
+        let running = st(&[("a", "IN_PROGRESS"), ("b", "QUEUED")]);
+        let one_ok = st(&[("a", "SUCCESS"), ("b", "QUEUED")]);
+        let one_bad = st(&[("a", "FAILURE"), ("b", "QUEUED")]);
+        let all_ok = st(&[("a", "SUCCESS"), ("b", "SUCCESS")]);
+        let was = |s: &Status| status_json(s);
+        // 진행뿐 — 첫 보고도, 도는 중으로 바뀐 것도, 하나 더 통과한 것도, 다시 돌려 실패가 사라진 것도.
+        assert!(!wakes(None, &queued, None));
+        assert!(!wakes(Some(&was(&queued)), &running, None));
+        assert!(!wakes(Some(&was(&running)), &one_ok, None));
+        assert!(!wakes(Some(&was(&one_bad)), &running, None));
+        // 이미 알린 실패가 그대로인 채 다른 체크만 움직인 것.
+        let bad_moving = st(&[("a", "FAILURE"), ("b", "IN_PROGRESS")]);
+        assert!(!wakes(Some(&was(&one_bad)), &bad_moving, None));
+        // 새 실패 — 첫 보고에 이미 있던 것, 이름이 같은 체크의 둘째 실패도.
+        assert!(wakes(None, &one_bad, None));
+        assert!(wakes(Some(&was(&running)), &one_bad, None));
+        let twice = st(&[("a", "FAILURE"), ("a", "CANCELLED"), ("b", "QUEUED")]);
+        assert!(wakes(Some(&was(&one_bad)), &twice, None));
+        // 모두 끝남은 한 번만.
+        assert!(wakes(Some(&was(&one_ok)), &all_ok, None));
+        assert!(!wakes(Some(&was(&all_ok)), &all_ok, None));
+        // 감시 끝은 늘.
+        for end in ["done", "gone"] {
+            assert!(wakes(Some(&was(&queued)), &queued, Some(end)));
+        }
+        // PR 상태·head·큐 칸.
+        let mut moved = queued.clone();
+        moved.head = "b".repeat(40);
+        assert!(wakes(Some(&was(&queued)), &moved, None));
+        let mut closed = queued.clone();
+        closed.state = "CLOSED".into();
+        assert!(wakes(Some(&was(&queued)), &closed, None));
+        let (mut q_in, mut q_out) = (queued.clone(), queued.clone());
+        q_in.in_queue = Some(true);
+        q_out.in_queue = Some(false);
+        assert!(wakes(Some(&was(&q_in)), &q_out, None));
+        assert!(!wakes(Some(&was(&queued)), &q_out, None));
+    }
+
+    #[test]
+    fn supersede_keeps_end_lines_running_turns_and_other_work() {
+        for part in [
+            "m.meta->'prWatch'->>'watchId' = $4",
+            "m.meta->'prWatch'->>'state' = 'open'",
+            "w.message_id <> $2::uuid",
+            "m.thread_root_id = $3::uuid",
+            "w.auth_work_id is not distinct from $5::uuid",
+            "w.claimed_until <= now()",
+            "l.ended_at is null",
+        ] {
+            assert!(SUPERSEDE_SQL.contains(part), "{part}");
+        }
     }
 
     #[test]

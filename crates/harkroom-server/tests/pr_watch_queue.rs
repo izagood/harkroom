@@ -4,7 +4,7 @@
 //! 감시가 걸리고(멤버 행만 보던 앞판은 조용히 안 걸었다), 머지되면 🔀 줄 하나와 큐에 넣은 에이전트·그 위임자의 깨움이 서는지 본다.
 use harkroom_server::core::mcp::pr_watch::auto_watch_on_queued;
 use harkroom_server::core::msg_post::PostState;
-use harkroom_server::core::pr_watch_status::{Status, report_status};
+use harkroom_server::core::pr_watch_status::{Check, Status, report_status};
 use sqlx::PgPool;
 
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -171,6 +171,9 @@ async fn queue_watch_without_member_row_or_grant() {
         Ok((true, "open"))
     );
     assert_eq!(wakes(&admin, &lead, &thread).await, 0);
+    // 진행만 알린 줄이다 — 줄은 서고 큐에 넣은 에이전트도 깨우지 않는다.
+    assert_eq!(lines(&admin, &thread).await.len(), 1);
+    assert_eq!(wakes(&admin, &queuer, &thread).await, 0);
     // 머지됨 — 🔀 줄 하나, 큐에 넣은 에이전트와 위임자가 깨어난다. 감시는 끝난다.
     assert_eq!(
         report_status(&st, &queuer, &watch, &status("MERGED"))
@@ -184,7 +187,7 @@ async fn queue_watch_without_member_row_or_grant() {
         Some("🔀 o/r#7 머지됨 · head aaaaaaaaa (머지 큐 감시)")
     );
     assert_eq!(got.len(), 2);
-    assert_eq!(wakes(&admin, &queuer, &thread).await, 2);
+    assert_eq!(wakes(&admin, &queuer, &thread).await, 1);
     assert_eq!(wakes(&admin, &lead, &thread).await, 1);
     assert_eq!(wakes(&admin, &other, &thread).await, 0);
     // 끝난 감시에는 더 보고할 수 없다.
@@ -268,7 +271,8 @@ async fn queue_watch_without_member_row_or_grant() {
             "📤 o/r#10 머지 큐에서 빠짐 — PR 은 열려 있다 · 까닭: FAILED_CHECKS · head aaaaaaaaa (머지 큐 감시)"
         )
     );
-    assert_eq!(wakes(&admin, &queuer, &thread).await, q0 + 1);
+    // 「큐에 듦」으로 선 앞 깨움은 이 줄이 갈음한다 — 하나 닫히고 하나 선다.
+    assert_eq!(wakes(&admin, &queuer, &thread).await, q0);
     assert_eq!(wakes(&admin, &lead, &thread).await, l0 + 1);
     let (state, dequeued): (String, Option<bool>) = sqlx::query_as(
         "select w.state, (m.meta->'prWatch'->>'dequeued')::boolean from pr_watch w, message m \
@@ -355,4 +359,119 @@ async fn many_open_watches_per_account() {
     .await
     .unwrap();
     assert_eq!(open_watches, 25);
+}
+
+/// 보고 하나(열린 PR, 체크 목록).
+fn with_checks(checks: &[(&str, &str)]) -> Status {
+    Status {
+        checks: checks
+            .iter()
+            .map(|(n, k)| Check {
+                name: (*n).into(),
+                conclusion: (*k).into(),
+            })
+            .collect(),
+        ..status("OPEN")
+    }
+}
+
+/// 스레드의 열린 깨움 글 id(오래된 순).
+async fn open_wakes(admin: &PgPool, account: &str, thread: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "select w.message_id::text from wake w join message m on m.id = w.message_id \
+          where w.account_id = $1::uuid and coalesce(m.thread_root_id, m.id) = $2::uuid \
+            and w.state in ('pending', 'delivered') order by w.wire_id",
+    )
+    .bind(account)
+    .bind(thread)
+    .fetch_all(admin)
+    .await
+    .unwrap()
+}
+
+async fn last_line(admin: &PgPool, thread: &str) -> String {
+    one(admin, "select id::text from message where thread_root_id = $1::uuid and kind = 'system' order by seq desc limit 1", &[thread]).await
+}
+
+/// 진행은 깨우지 않고, 새 실패·끝은 깨우며, 새 깨움은 같은 감시의 아직 안 뜬 앞 깨움만 갈음한다.
+#[tokio::test]
+async fn progress_does_not_pile_up_wakes() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let st = PostState {
+        read: admin.clone(),
+        write: admin.clone(),
+        implicit_ok: false,
+    };
+    let human = one(&admin, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", &["pp_human"]).await;
+    let me = agent(&admin, "pp_agent").await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind) values ($1, 'standard') returning id::text",
+        &["pp-open"],
+    )
+    .await;
+    let thread = root(&admin, &ch, &human).await;
+    // 사람 글로 선 깨움 — 감시가 무엇을 하든 남는다.
+    sqlx::query("insert into wake(account_id, message_id, reason, wire_id, origin) values ($1::uuid, $2::uuid, 'mention', 900000001, 'human_post')")
+        .bind(&me)
+        .bind(&thread)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let watch = |n: i32| {
+        let (admin, me, ch, thread) = (admin.clone(), me.clone(), ch.clone(), thread.clone());
+        async move {
+            auto_watch_on_queued(&admin, &me, "o/pp", n, HEAD, &ch, &thread, None)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let (a, b) = (watch(1).await, watch(2).await);
+    let send = async |w: &str, s: Status| {
+        report_status(&st, &me, w, &s).await.unwrap().unwrap();
+        last_line(&admin, &thread).await
+    };
+
+    // 대기 → 도는 중 → 하나 통과: 줄은 셋, 깨움은 없다.
+    for s in [
+        with_checks(&[("x", "QUEUED"), ("y", "QUEUED")]),
+        with_checks(&[("x", "IN_PROGRESS"), ("y", "QUEUED")]),
+        with_checks(&[("x", "SUCCESS"), ("y", "IN_PROGRESS")]),
+    ] {
+        send(&a, s).await;
+    }
+    assert_eq!(lines(&admin, &thread).await.len(), 3);
+    assert_eq!(open_wakes(&admin, &me, &thread).await, [thread.clone()]);
+
+    // 다른 감시의 실패 — 깨운다. 이 깨움은 `a` 의 새 줄이 닫지 않는다.
+    let other = send(&b, with_checks(&[("x", "FAILURE"), ("y", "QUEUED")])).await;
+    // `a` 의 새 실패 — 깨운다. 다시 돌려 진행으로 돌아가면 깨우지 않고, 앞 깨움도 남는다.
+    let bad = send(&a, with_checks(&[("x", "SUCCESS"), ("y", "FAILURE")])).await;
+    send(&a, with_checks(&[("x", "SUCCESS"), ("y", "QUEUED")])).await;
+    assert_eq!(
+        open_wakes(&admin, &me, &thread).await,
+        [thread.clone(), other.clone(), bad.clone()]
+    );
+    // 또 실패 — 앞 깨움을 갈음한다.
+    let worse = send(&a, with_checks(&[("x", "SUCCESS"), ("y", "TIMED_OUT")])).await;
+    assert_eq!(
+        open_wakes(&admin, &me, &thread).await,
+        [thread.clone(), other.clone(), worse.clone()]
+    );
+    // 러너가 쥔 깨움(도는 턴의 원인 글)은 끝 줄이 서도 닫지 않는다.
+    sqlx::query("update wake set claimed_by = 'r1', claimed_until = now() + interval '1 minute' where message_id = $1::uuid")
+        .bind(&worse)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let merged = send(&a, status("MERGED")).await;
+    assert_eq!(
+        open_wakes(&admin, &me, &thread).await,
+        [thread.clone(), other, worse, merged]
+    );
 }
