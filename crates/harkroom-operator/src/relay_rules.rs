@@ -133,10 +133,8 @@ pub fn body(raw: &[u8], encoding: Option<&str>, path: &str) -> Result<Vec<u8>, &
     {
         return Err(DENIED);
     }
-    match o.get("tools") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(a)) if a.iter().all(tool_ok) => {}
-        Some(_) => return Err(DENIED),
+    if !tools_ok(o.get("tools")) {
+        return Err(DENIED);
     }
     for k in ["messages", "input", "system", "instructions"] {
         if o.get(k).is_some_and(points_outside) {
@@ -151,16 +149,31 @@ pub fn body(raw: &[u8], encoding: Option<&str>, path: &str) -> Result<Vec<u8>, &
     {
         return Err(DENIED);
     }
+    // 도구를 싣는 `input` 항목에도 맨 위 `tools` 와 같은 규칙을 쓴다.
+    if let Some(Value::Array(items)) = o.get("input")
+        && !items.iter().all(|i| tools_ok(i.get("tools")))
+    {
+        return Err(DENIED);
+    }
     for k in TOP_DROP {
         o.remove(k);
     }
-    // 적지 않으면 저장이 기본인 길에는 저장하지 않는다고 적고, 다른 길에서는 칸을 뺀다.
-    if path.ends_with("/responses") {
+    // 저장 칸이 있는 두 길에는 저장하지 않는다고 적고, 다른 길에서는 칸을 뺀다.
+    if path.ends_with("/responses") || path.ends_with("/chat/completions") {
         o.insert("store".into(), Value::Bool(false));
     } else {
         o.remove("store");
     }
     serde_json::to_vec(&v).map_err(|_| BAD)
+}
+
+/// `tools` 칸 — 없거나, 모두 받는 도구인 배열이어야 한다.
+fn tools_ok(tools: Option<&Value>) -> bool {
+    match tools {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(a)) => a.iter().all(tool_ok),
+        Some(_) => false,
+    }
 }
 
 fn tool_ok(t: &Value) -> bool {
@@ -206,6 +219,9 @@ fn points_outside(v: &Value) -> bool {
                 || o.get("audio")
                     .and_then(|a| a.get("id"))
                     .is_some_and(|i| !i.is_null())
+                // 만든 그림은 내용이 함께 와야 한다.
+                || (kind == "image_generation_call"
+                    && o.get("result").and_then(Value::as_str).is_none_or(str::is_empty))
             {
                 return true;
             }
@@ -305,6 +321,13 @@ mod tests {
             responses(json!({"model":"m"})),
             Ok(json!({"model":"m","store":false}))
         );
+        for path in ["/v1/chat/completions", "/chat/completions"] {
+            for sent in [r#"{"model":"m"}"#, r#"{"model":"m","store":true}"#] {
+                let got: Value =
+                    serde_json::from_slice(&body(sent.as_bytes(), None, path).unwrap()).unwrap();
+                assert_eq!(got, json!({"model":"m","store":false}), "{path}");
+            }
+        }
     }
 
     #[test]
@@ -342,6 +365,46 @@ mod tests {
         let audio = |a: Value| run(json!({"messages":[{"role":"assistant","audio":a}]}));
         assert_eq!(audio(json!({"id":"audio_1"})), Err(DENIED));
         assert!(audio(Value::Null).is_ok());
+    }
+
+    #[test]
+    fn tools_inside_input_items_follow_the_same_rule() {
+        for kind in ["additional_tools", "tool_search_output"] {
+            let item = |tools: Value| {
+                responses(json!({"input":[{"type":kind,"role":"developer","tools":tools}]}))
+            };
+            for t in [
+                json!([{"type":"function","name":"f"}]),
+                json!([{"type":"namespace","name":"n","tools":[{"type":"function","name":"g"}]}]),
+                json!([]),
+                Value::Null,
+            ] {
+                assert!(item(t.clone()).is_ok(), "{kind} {t}");
+            }
+            for t in [
+                json!([{"type":"code_interpreter"}]),
+                json!([{"type":"mcp","connector_id":"c"}]),
+                json!([{"type":"function","name":"f"},{"type":"mcp","connector_id":"c"}]),
+                json!([{"type":"namespace","tools":[{"type":"code_interpreter"}]}]),
+                json!({"type":"code_interpreter"}),
+                json!("x"),
+            ] {
+                assert_eq!(item(t.clone()), Err(DENIED), "{kind} {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn made_pictures_carry_their_content() {
+        let call = |v: Value| responses(json!({"input":[v]}));
+        for v in [
+            json!({"type":"image_generation_call","id":"ig_1"}),
+            json!({"type":"image_generation_call","id":"ig_1","result":null}),
+            json!({"type":"image_generation_call","id":"ig_1","result":""}),
+        ] {
+            assert_eq!(call(v.clone()), Err(DENIED), "{v}");
+        }
+        assert!(call(json!({"type":"image_generation_call","id":"ig_1","result":"AA"})).is_ok());
     }
 
     #[test]
