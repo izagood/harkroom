@@ -64,6 +64,26 @@ pub const SEARCH_STATEMENT_TIMEOUT_MS: u64 = 5_000;
 /// 바꿀 수 있고 바뀌면 그 연결에서 계속 쓴다. generic plan 에선 `char_length($1) >= 3`·`$n is null or …` 범위 술어가 값으로 접히지 않아
 /// 짧은 낱말도 trigram 색인을 통째로 훑는다.
 pub const SEARCH_TX_SETUP: &str = "select set_config('statement_timeout', '5000', true), set_config('plan_cache_mode', 'force_custom_plan', true)";
+/// [`sql`] 에 「`$11` 의 계정이 모두 그 채널을 본다」를 가시성 술어 바로 뒤에 더한 문장.
+fn sql_for_askers(recent: bool) -> &'static str {
+    static S: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    let s = S.get_or_init(|| {
+        let f = |k: &str| {
+            let seen = crate::core::channels::frag("channel_visible_c_p1uuid")
+                .replace("$1::uuid", "$3::uuid");
+            let g = crate::core::channels::frag(k);
+            assert_eq!(g.matches(&seen).count(), 1, "{k}: 가시성 술어 자리");
+            let both = format!(
+                "{seen} and {}",
+                crate::core::principal_read::all_see_expr(11)
+            );
+            rows_sql(&g.replace(&seen, &both))
+        };
+        (f("search_messages_relevance"), f("search_messages_recent"))
+    });
+    if recent { &s.1 } else { &s.0 }
+}
+
 static SEARCH_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(SEARCH_CONCURRENCY);
 
 /// 검색 문장에 넣는 값 — 골든 문장의 `$1..$10` 순서.
@@ -97,6 +117,15 @@ fn is_statement_timeout(e: &sqlx::Error) -> bool {
 /// 검색 문장을 돌린다 — 동시 상한([`SEARCH_CONCURRENCY`]) 안에서, [`SEARCH_TX_SETUP`] 을 건 트랜잭션 하나로.
 /// REST `GET /search` 와 MCP `message.search` 가 같이 쓴다(DB 시험 `tests/search_custom_plan.rs` 도 부른다).
 pub async fn fetch_rows(pool: &PgPool, b: &Binds<'_>) -> Result<Vec<String>, SearchFail> {
+    fetch_rows_for(pool, b, &[]).await
+}
+
+/// [`fetch_rows`] 를 `askers` 모두가 보는 채널로 좁힌 것. 비어 있으면 같은 문장이다.
+async fn fetch_rows_for(
+    pool: &PgPool,
+    b: &Binds<'_>,
+    askers: &[String],
+) -> Result<Vec<String>, SearchFail> {
     let _permit = match tokio::time::timeout(SEARCH_GATE_WAIT, SEARCH_GATE.acquire()).await {
         Ok(Ok(p)) => p,
         _ => return Err(SearchFail::Busy),
@@ -106,7 +135,12 @@ pub async fn fetch_rows(pool: &PgPool, b: &Binds<'_>) -> Result<Vec<String>, Sea
         .execute(&mut *tx)
         .await
         .map_err(SearchFail::Db)?;
-    let rows = sqlx::query_scalar::<_, String>(sql(b.recent))
+    let text = if askers.is_empty() {
+        sql(b.recent)
+    } else {
+        sql_for_askers(b.recent)
+    };
+    let mut q = sqlx::query_scalar::<_, String>(text)
         .bind(b.query)
         .bind(LIMIT + 1)
         .bind(b.me)
@@ -116,9 +150,11 @@ pub async fn fetch_rows(pool: &PgPool, b: &Binds<'_>) -> Result<Vec<String>, Sea
         .bind(b.authors)
         .bind(b.after)
         .bind(b.before)
-        .bind(b.has_attachment)
-        .fetch_all(&mut *tx)
-        .await;
+        .bind(b.has_attachment);
+    if !askers.is_empty() {
+        q = q.bind(askers);
+    }
+    let rows = q.fetch_all(&mut *tx).await;
     match rows {
         Ok(r) => {
             // 읽기만 했다 — 되돌려도 같다. 실패해도 연결은 풀이 정리한다.
@@ -226,12 +262,25 @@ pub fn zod_datetime_offset(s: &str) -> bool {
 }
 
 pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String> {
+    answer_for(pool, me, args, &[]).await
+}
+
+/// [`answer`] 를 `askers` 모두가 보는 채널로 좁힌 것.
+pub async fn answer_for(
+    pool: &PgPool,
+    me: &Account,
+    args: &Value,
+    askers: &[String],
+) -> Option<String> {
     let a = parse(args)?;
     // 볼 수 없는 채널을 범위로 주면 REST 의 403 과 같은 거절(TS 와 같은 문장).
     if let Some(ch) = a.channel.as_deref()
-        && !crate::core::channels::visible(pool, &me.id, ch)
+        && !(crate::core::channels::visible(pool, &me.id, ch)
             .await
             .ok()?
+            && crate::core::principal_read::all_see(pool, askers, ch)
+                .await
+                .ok()?)
     {
         return Some(err("forbidden", "not a member of this channel"));
     }
@@ -251,7 +300,7 @@ pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String>
         has_attachment: a.has_attachment,
         recent: a.recent,
     };
-    let rows = match fetch_rows(pool, &binds).await {
+    let rows = match fetch_rows_for(pool, &binds, askers).await {
         Ok(r) => r,
         Err(SearchFail::Busy) => {
             return Some(err(

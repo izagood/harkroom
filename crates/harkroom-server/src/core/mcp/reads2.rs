@@ -44,10 +44,11 @@ fn thread_note_sql() -> &'static str {
                join channel c on c.id = m.channel_id \
               where n.account_id = $1::uuid and n.archived_at is null \
                 and ($2::uuid is null or m.channel_id = $2::uuid) \
-                and {} \
+                and {} and {} \
               order by n.updated_at desc \
               limit $3",
-            crate::core::channels::frag("channel_visible_c_p1uuid")
+            crate::core::channels::frag("channel_visible_c_p1uuid"),
+            crate::core::principal_read::all_see_expr(4)
         )
     })
 }
@@ -216,6 +217,59 @@ fn memory_list_text(row: &str, bg_cleanup: bool) -> Option<String> {
     Some(text_result(&format!("{head},\"bgCleanup\":true}}")))
 }
 
+/// `thread.note.list` — `askers` 가 있으면 그들도 모두 보는 채널의 메모만.
+pub(crate) async fn thread_note_list(
+    pool: &PgPool,
+    me: &Account,
+    args: &Value,
+    askers: &[String],
+) -> Option<String> {
+    args.as_object()?;
+    let channel = opt_uuid(args, "channelId")?;
+    let limit = opt_int(args, "limit", 1, THREAD_NOTE_LIST_MAX)?.unwrap_or(50);
+    type R = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+    );
+    let rows: Vec<R> = sqlx::query_as(thread_note_sql())
+        .bind(&me.id)
+        .bind(channel)
+        .bind(limit)
+        .bind(askers)
+        .fetch_all(pool)
+        .await
+        .ok()?;
+    let mut out = String::from("{\"notes\":[");
+    for (i, (root, ch, name, root_body, body, at, flag)) in rows.into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        // TS: `noteFirstLine: r.flag_reason ? '' : …`(빈 글자는 거짓 — 본문을 보인다) · `flagged: r.flag_reason !== null`.
+        let note = if flag.as_deref().is_some_and(|f| !f.is_empty()) {
+            String::new()
+        } else {
+            first_line(&body, 120)?
+        };
+        out.push_str(&format!(
+            "{{\"threadRootId\":{},\"channelId\":{},\"channelName\":{},\"rootFirstLine\":{},\"noteFirstLine\":{},\"flagged\":{},\"updatedAt\":{}}}",
+            Value::from(root),
+            Value::from(ch),
+            name.map_or(Value::Null, Value::from),
+            Value::from(first_line(root_body.as_deref().unwrap_or(""), 80)?),
+            Value::from(note),
+            flag.is_some(),
+            Value::from(at),
+        ));
+    }
+    out.push_str("]}");
+    Some(text_result(&out))
+}
+
 pub(super) async fn answer(
     pool: &PgPool,
     me: &Account,
@@ -247,51 +301,7 @@ pub(super) async fn answer(
             Some(text_result(&format!("{{\"secrets\":{}}}", minify(&rows))))
         }
         "memory.revisions" => memory_revisions(pool, me, args).await,
-        "thread.note.list" => {
-            args.as_object()?;
-            let channel = opt_uuid(args, "channelId")?;
-            let limit = opt_int(args, "limit", 1, THREAD_NOTE_LIST_MAX)?.unwrap_or(50);
-            type R = (
-                String,
-                String,
-                Option<String>,
-                Option<String>,
-                String,
-                String,
-                Option<String>,
-            );
-            let rows: Vec<R> = sqlx::query_as(thread_note_sql())
-                .bind(&me.id)
-                .bind(channel)
-                .bind(limit)
-                .fetch_all(pool)
-                .await
-                .ok()?;
-            let mut out = String::from("{\"notes\":[");
-            for (i, (root, ch, name, root_body, body, at, flag)) in rows.into_iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                // TS: `noteFirstLine: r.flag_reason ? '' : …`(빈 글자는 거짓 — 본문을 보인다) · `flagged: r.flag_reason !== null`.
-                let note = if flag.as_deref().is_some_and(|f| !f.is_empty()) {
-                    String::new()
-                } else {
-                    first_line(&body, 120)?
-                };
-                out.push_str(&format!(
-                    "{{\"threadRootId\":{},\"channelId\":{},\"channelName\":{},\"rootFirstLine\":{},\"noteFirstLine\":{},\"flagged\":{},\"updatedAt\":{}}}",
-                    Value::from(root),
-                    Value::from(ch),
-                    name.map_or(Value::Null, Value::from),
-                    Value::from(first_line(root_body.as_deref().unwrap_or(""), 80)?),
-                    Value::from(note),
-                    flag.is_some(),
-                    Value::from(at),
-                ));
-            }
-            out.push_str("]}");
-            Some(text_result(&out))
-        }
+        "thread.note.list" => thread_note_list(pool, me, args, &[]).await,
         _ => None,
     }
 }

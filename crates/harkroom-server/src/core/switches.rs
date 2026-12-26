@@ -375,6 +375,7 @@ pub const REGISTRY: &[Switch] = &[
     LIGHT_WORK,
     DELEGATION_CLOSE_BY_ID,
     OWNER_MEMORY,
+    PRINCIPAL_READ,
     GRANT_PRINCIPAL,
     OWNER_ASK,
 ];
@@ -394,6 +395,16 @@ pub const OWNER_ASK: Switch = Switch {
 /// 등급은 카드다. 주체는 기억을 가진 에이전트다.
 pub const OWNER_MEMORY: Switch = Switch {
     key: "HARKROOM_OWNER_MEMORY",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 소유자 아닌 사람이 시킨 턴의 MCP 읽기가 그 사람에게도 보이는 채널로 좁아지고, 첨부 미리보기 토큰은 내주지 않는다
+/// (`principal_read`). 시킨 사람을 모르는 턴은 그대로 두고 수를 센다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다.
+/// 함께 켜야 하는 다른 스위치가 있어 등급은 카드다. 주체는 읽는 에이전트다.
+pub const PRINCIPAL_READ: Switch = Switch {
+    key: "HARKROOM_PRINCIPAL_READ",
     values: &["off", "on"],
     default: "off",
     grade: Grade::Card,
@@ -672,7 +683,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 32);
+        assert_eq!(REGISTRY.len(), 33);
         assert_eq!(PRINCIPAL_WAKE.key, "HARKROOM_PRINCIPAL_WAKE");
         assert_eq!(PRINCIPAL_WAKE.default, "off");
         assert_eq!(PRINCIPAL_WAKE.grade, Grade::Card);
