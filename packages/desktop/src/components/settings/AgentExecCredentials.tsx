@@ -54,6 +54,8 @@ import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { poolPlace, saveFailure, type PoolPlace, type SaveFailure } from '../../lib/poolPlace';
 import { deviceLive, rowUse, tierUse, type RowUse, type TierUse } from '../../lib/tierUse';
 import type { LocalUsage } from '../../lib/localUsage';
+import { execLineNames } from '../../lib/execLineName';
+import { serviceName } from './serviceName';
 
 /** 한도 표지로 그릴 것 — 까닭 갈래와 풀리는 때. */
 export interface LimitMark { reason: 'quota' | 'keyCap' | 'other'; until: Date }
@@ -649,7 +651,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const hasDeviceLogins = data.all.some((r) => r.kind === 'local' && !isLegacyLocal(r));
         // H7 — 줄 하네스 서버면 모든 줄이 자기 하네스로 산다(흐림 없음). 옛 서버·꺼짐이면 에이전트 하네스와 견준다(지금 그대로).
         const fitsRow = (row: ExecCredentialRow) => data.lineHarness || credentialFitsHarness(row, harness);
-        const rowName = (row: ExecCredentialRow) => (isLegacyLocal(row) ? t('execCred.localName') : row.name);
+        const lineNames = execLineNames([...data.all, ...data.allowed.filter((r) => !data.all.some((x) => x.id === r.id))], data.opNames);
+        const rowName = (row: ExecCredentialRow) => (isLegacyLocal(row) ? t('execCred.localName') : lineNames.get(row.id) ?? row.name);
+        /** 이름 뒤의 서비스 꼬리표. 여러 하네스로 도는 줄(대개 API 키)은 하나로 정할 수 없어 달지 않는다. */
+        const rowService = (row: ExecCredentialRow): string | undefined => (row.harnesses.length === 1 ? serviceName(row.harnesses[0]!) : undefined);
         const meta = (row: ExecCredentialRow) => (
           <>
             {isLegacyLocal(row) && <span>{t('execCred.localMeta', { harness })}</span>}
@@ -679,16 +684,21 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const hasLocalRow = ordered.some((r) => isLegacyLocal(r));
         // 기기를 더할 때 함께 넣을 수 있는 줄: 아직 목록에 없고, 쓸 수 있고, 이 하네스에 맞는 것. 풀 줄은 그 기기의 풀만.
         // 최종 판정은 서버다(`usable_on`) — 여기는 고를 거리를 좁힐 뿐이다.
+        // 그 기기에서 못 쓰는 것이 확실한 줄만 뺀다: 다른 기기의 로그인, 그 기기가 보고하지 않았거나 로그인된 계정이 없는 풀.
+        const maybeOn = (r: ExecCredentialRow, operatorId: string): boolean => {
+          if (r.kind === 'local') return isLegacyLocal(r) || r.operatorId === operatorId;
+          if (r.kind !== 'pool') return true;
+          return r.presence ? r.presence.some((p) => p.operatorId === operatorId && p.usable !== 0) : poolMaybeOn(r, operatorId);
+        };
         const lineChoices = (operatorId: string) => addable
-          .filter((r) => r.usable && fitsRow(r)
-            && (r.kind !== 'pool' || poolMaybeOn(r, operatorId)))
-          .map((r) => ({ id: r.id, name: `${rowName(r)} · ${kindLabel(r.kind)}`, kind: r.kind }));
+          .filter((r) => r.usable && fitsRow(r) && maybeOn(r, operatorId))
+          .map((r) => ({ id: r.id, name: rowName(r), kind: r.kind, service: rowService(r) }));
         // 그 기기에서 쓸 줄이 하나도 없다(서버 판정) — 그 기기가 일을 못 잡는 설정 실수라 기기 칸에 남긴다(시안 v3 ③-4).
         const noLine = (operatorId: string): boolean => data.deviceBlocked?.get(operatorId) === true;
         // 아직 더하지 않은 기기에서 지금 목록의 줄을 하나라도 쓸 수 있나 — 로컬 줄은 어느 기기든, 풀 줄은 그 기기의 풀만.
         // 키 줄은 기기 주인에 달려 여기서 알 수 없다 → 키 줄이 있으면 「모름」(서버 거절이 줄 고르기를 연다).
         const lineless = (operatorId: string): boolean => ordered.length > 0
-          && !ordered.some((r) => r.kind === 'key' || r.kind === 'local' || (r.kind === 'pool' && poolMaybeOn(r, operatorId)));
+          && !ordered.some((r) => maybeOn(r, operatorId));
         const removingRow = removing ? ordered.find((r) => r.id === removing) : undefined;
         const removingIdx = removingRow ? ordered.indexOf(removingRow) : -1;
         const now = Date.now();
@@ -893,14 +903,14 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   <PoolCard harness={rowHarness(row) ?? harness} name={name} devices={poolDevices} thisDeviceId={runsOnOperatorId}
                     accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now} nameExtra={inUseTag}
                     // 상태와 버튼은 한 묶음이다 — 이름이 길면 갈라지지 않고 함께 아랫줄로 내려간다.
-                    actions={<div data-testid={`exec-credential-actions-${row.id}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{canRenamePool(row, data.myOperators) && <PoolRowName row={row} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</div>} />
+                    actions={<div data-testid={`exec-credential-actions-${row.id}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{canRenamePool(row, data.myOperators) && <PoolRowName row={row} shown={name} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</div>} />
                   {extraLines}
                 </div>
               ) : (
               <div className="min-w-0 flex-1 basis-48">
                 <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
                   {canRenamePool(row, data.myOperators)
-                    ? <PoolRowName row={row} onSaved={load} />
+                    ? <PoolRowName row={row} shown={name} onSaved={load} />
                     : name}
                   <span className={tag}>{kindLabel(row.kind)}</span>
                   {isLegacyLocal(row) && hasDeviceLogins && (
@@ -1121,8 +1131,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     <div className={`min-w-0 flex-1 basis-48 ${dim ? 'opacity-50' : ''}`}>
                       <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
                         {canRenamePool(row, data.myOperators)
-                          ? <PoolRowName row={row} onSaved={load} />
+                          ? <PoolRowName row={row} shown={name} onSaved={load} />
                           : name}
+                        {rowService(row) && <span data-testid={`exec-credential-service-${row.id}`} className={tag}>{rowService(row)}</span>}
                         {isLegacyLocal(row) && hasDeviceLogins && (
                           <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
                         )}
@@ -1268,7 +1279,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
  * 편집 칸은 줄 안에서 늘어나기만 한다(`flex-1`·`max-w-sm`) — `w-full` 이면 뒤의 「풀」 태그가 아랫줄로 밀린다.
  * 실패해도 친 글자는 그대로 둔다(테두리는 danger). 409 는 「같은 이름이 있다」, 그 밖(403·405·네트워크)은 한 줄로 알린다.
  */
-function PoolRowName({ row, onSaved, pencilOnly = false }: { row: ExecCredentialRow; onSaved: () => Promise<unknown>; pencilOnly?: boolean }) {
+/** `shown` = 화면이 부르는 이름(자동 이름이면 풀 이름). 고치기도 그 글자에서 시작한다. */
+function PoolRowName({ row, shown, onSaved, pencilOnly = false }: { row: ExecCredentialRow; shown: string; onSaved: () => Promise<unknown>; pencilOnly?: boolean }) {
   const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1278,7 +1290,7 @@ function PoolRowName({ row, onSaved, pencilOnly = false }: { row: ExecCredential
     if (saving) return;
     const name = raw.trim();
     // 비었거나 바뀐 것이 없으면 요청 없이 닫는다 — 칸 밖을 누를 때마다 감사가 쌓이지 않게.
-    if (name === '' || name === row.name) { cancel(); return; }
+    if (name === '' || name === row.name || name === shown) { cancel(); return; }
     setSaving(true);
     setError(null);
     try {
@@ -1294,14 +1306,14 @@ function PoolRowName({ row, onSaved, pencilOnly = false }: { row: ExecCredential
   if (draft === null) {
     return (
       <span className="group inline-flex min-w-0 items-center gap-1">
-        {!pencilOnly && <span className="min-w-0 truncate">{row.name}</span>}
+        {!pencilOnly && <span className="min-w-0 truncate">{shown}</span>}
         <button
           type="button"
           data-testid={`exec-credential-rename-${row.id}`}
-          aria-label={t('execCred.rename.action', { name: row.name })}
-          title={t('execCred.rename.action', { name: row.name })}
+          aria-label={t('execCred.rename.action', { name: shown })}
+          title={t('execCred.rename.action', { name: shown })}
           className="shrink-0 rounded-row p-0.5 text-fg-subtle opacity-60 hover:bg-surface-sunken hover:opacity-100"
-          onClick={() => { setError(null); setDraft(row.name); }}
+          onClick={() => { setError(null); setDraft(shown); }}
         >
           <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
             <path d="M11.5 2.5l2 2L6 12H4v-2z" />

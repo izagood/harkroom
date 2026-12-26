@@ -77,7 +77,10 @@ export function addRefusalText(err: unknown, t: Translate): string {
 }
 
 /** 기기를 더할 때 함께 고를 수 있는 실행 줄 하나. 이름은 글자로만 그린다. */
-export interface DeviceLineChoice { id: string; name: string; kind: string }
+export interface DeviceLineChoice { id: string; name: string; kind: 'pool' | 'local' | 'key'; service?: string }
+
+/** 고르는 목록의 묶음 순서. */
+const CHOICE_KINDS = ['pool', 'local', 'key'] as const;
 
 export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, noLine, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest }: {
   agentId: string;
@@ -174,6 +177,8 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   const addable = list.filter((o) => !o.revokedAt && !rows.some((r) => r.operatorId === o.id));
   const off = busy || !!disabled;
   const choices = pick ? (lineChoices?.(pick) ?? []) : [];
+  const choiceGroups = CHOICE_KINDS.map((kind) => ({ kind, rows: choices.filter((c) => c.kind === kind) })).filter((g) => g.rows.length > 0);
+  const firstChoice = choiceGroups[0]?.rows[0]?.id;
 
   const notAllowed = async (operatorId: string) => {
     setNotice({ tone: 'warn', text: t('agents.devices.notAllowed', { name: nameOf(operatorId) }) });
@@ -372,12 +377,20 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
           <legend className="sr-only">{t('agents.devices.needLineTitle')}</legend>
           <p role="status" className="max-w-[68ch] text-fg [overflow-wrap:anywhere]">{t('agents.devices.needLine', { name: nameOf(pick) })}</p>
           <div className="mt-1.5 flex flex-col gap-1">
-            {choices.map((c, i) => (
-              <label key={c.id} className="flex min-w-0 items-center gap-2 text-fg">
-                <input ref={i === 0 ? firstLineRef : undefined} type="radio" name={`device-line-${agentId}`} className="app-radio" value={c.id}
-                  checked={line === c.id} disabled={off} onChange={() => setLine(c.id)} />
-                <span className="min-w-0 [overflow-wrap:anywhere]">{c.name}</span>
-              </label>
+            {choiceGroups.map((g) => (
+              <div key={g.kind} role="group" aria-labelledby={`device-line-${agentId}-${g.kind}`} className="mb-1 flex flex-col gap-1" data-testid={`agent-extra-devices-lines-${g.kind}`}>
+                <div id={`device-line-${agentId}-${g.kind}`} className="font-semibold text-fg-muted">
+                  {t(g.kind === 'pool' ? 'execCred.kind.pool' : g.kind === 'local' ? 'agents.devices.lineLogins' : 'execCred.kind.key')}
+                </div>
+                {g.rows.map((c) => (
+                  <label key={c.id} className="flex min-w-0 items-center gap-2 text-fg">
+                    <input ref={c.id === firstChoice ? firstLineRef : undefined} type="radio" name={`device-line-${agentId}`} className="app-radio" value={c.id}
+                      checked={line === c.id} disabled={off} onChange={() => setLine(c.id)} />
+                    <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{c.name}</span>
+                    {c.service && <span className="shrink-0 rounded-row border border-border px-1.5 text-fg-muted">{c.service}</span>}
+                  </label>
+                ))}
+              </div>
             ))}
             {onAddKey && (
               <button type="button" data-testid="agent-extra-devices-add-key" disabled={off}

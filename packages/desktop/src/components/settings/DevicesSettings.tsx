@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode, useRef } from 'react';
 import type { AgentView, OperatorCapabilities, OperatorView } from '@harkroom/shared';
 import { normalizeOperatorLabel } from '@harkroom/shared';
 import { getController } from '../../state/controller';
@@ -94,6 +94,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   const me = useActiveStore((s) => s.me);
   // 앱 기동 때 오퍼레이터를 못 세웠거나 등록하지 못한 사유(`controller.ts::ensureOperatorAndRegister`).
   const startupIssue = useActiveStore((s) => s.operatorStartupIssue);
+  const operatorsRevision = useActiveStore((s) => s.operatorsRevision);
   const localAvailable = hasOperatorLocalSurface();
   /** 모든 기기를 보는 사람인가 — 목록은 서버가 이미 걸렀고, 여기서는 제목과 안내만 가른다. */
   const seesAll = hasCapability(me, 'operator.manage');
@@ -105,8 +106,13 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   const [lines, setLines] = useState<ExecCredentialRow[] | null>(null);
   const [local, setLocal] = useState<LocalStatus>({ kind: 'checking' });
 
-  const reload = useCallback(() => {
+  /** `quiet` = 기기가 붙거나 끊겨 다시 읽는 것 — 못 읽으면 있던 목록을 둔다. 늦게 온 옛 답은 버린다. */
+  const reloadSeq = useRef(0);
+  const reload = useCallback((quiet = false) => {
+    reloadSeq.current += 1;
+    const seq = reloadSeq.current;
     void getController().operators().then((list) => {
+      if (seq !== reloadSeq.current) return;
       setOperators(list);
       for (const op of list) {
         if (!op.online) continue;
@@ -115,7 +121,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
           // 읽는 사이에 끊겼을 수 있다 — 로그인 줄 하나가 비는 것이지 목록의 실패가 아니다.
           .catch(() => undefined);
       }
-    }).catch(() => setOperators('error'));
+    }).catch(() => { if (seq === reloadSeq.current) setOperators((prev) => (quiet && Array.isArray(prev) ? prev : 'error')); });
   }, []);
   /**
    * 기기에 적는 에이전트 수는 **거기에 배정된 에이전트**다(`assignment.operatorId`). 기기의 로컬 설정에 등록된
@@ -142,6 +148,12 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
     }
   }, [t]);
   useEffect(() => { reload(); reloadAgents(); reloadLines(); }, [reload, reloadAgents, reloadLines]);
+  const seenRevision = useRef(operatorsRevision);
+  useEffect(() => {
+    if (seenRevision.current === operatorsRevision) return;
+    seenRevision.current = operatorsRevision;
+    reload(true);
+  }, [operatorsRevision, reload]);
   useEffect(() => { if (localAvailable) void loadLocal(); }, [localAvailable, loadLocal]);
 
   const list = Array.isArray(operators) ? operators : null;
