@@ -2,11 +2,15 @@
 //!
 //! - 머리는 [`HEADERS`]·[`HEADER_PREFIXES`] 에 있는 것만 옮긴다(자격 머리는 중계가 따로 붙인다).
 //! - 본문은 JSON 객체 하나여야 하고, 그 요청 안의 글만으로 답하는 호출만 넘긴다: 공급자 쪽에 저장된 것을 가리키는 칸과
-//!   공급자 쪽에서 도는 도구는 받지 않는다. 넘기는 것은 받은 글자가 아니라 **살핀 값을 다시 적은 글**이다.
+//!   공급자 쪽에서 도는 도구는 받지 않는다. 그림·파일은 본문에 담긴 것(`data:`)만 받는다. 넘기는 것은 받은 글자가 아니라
+//!   **살핀 값을 다시 적은 글**이다 — 처리 등급을 고르는 칸은 빼고, 답은 공급자 쪽에 저장하지 않게 적는다.
 use serde_json::Value;
 
 /// 본문 크기 상한.
 pub const BODY_MAX: usize = 16 * 1024 * 1024;
+
+/// 본문에 든 값의 개수 상한 — 풀기 전에 글자로 센다([`values_over`]).
+const VALUES_MAX: usize = 1_000_000;
 
 /// 옮기는 머리(소문자).
 const HEADERS: [&str; 13] = [
@@ -47,13 +51,14 @@ const TOP_DENY: [&str; 6] = [
     "mcp_servers",
     "background",
 ];
-/// 받는 도구 종류. `type` 이 없는 도구(Anthropic 의 이름 + 꼴)도 받는다.
-const TOOLS: [&str; 6] = [
+/// 본문 맨 위에서 빼고 넘기는 칸 — 처리 등급.
+const TOP_DROP: [&str; 2] = ["service_tier", "speed"];
+/// 받는 도구 종류. `type` 이 없는 도구(Anthropic 의 이름 + 꼴)도 받는다. `shell` 은 [`tool_ok`] 가 따로 본다.
+const TOOLS: [&str; 5] = [
     "custom",
     "function",
     "namespace",
     "local_shell",
-    "shell",
     "apply_patch",
 ];
 /// 이 글자로 시작하는 도구 종류도 받는다(부르는 쪽에서 도는 도구, 그리고 웹 찾기).
@@ -67,6 +72,7 @@ const TOOL_PREFIXES: [&str; 5] = [
 
 const BAD: &str = "relay_body_not_json";
 const DENIED: &str = "relay_body_not_allowed";
+const TOO_MANY: &str = "relay_body_too_many_values";
 
 /// 옮길 머리의 값 — 옮기지 않으면 `None`.
 pub fn header(name: &str, value: &str) -> Option<String> {
@@ -89,13 +95,38 @@ pub fn query_ok(q: &str) -> bool {
     q == "beta=true"
 }
 
-/// 본문을 살피고 넘길 글을 돌려준다. 안 되면 거절 코드.
-pub fn body(raw: &[u8], encoding: Option<&str>) -> Result<Vec<u8>, &'static str> {
+/// JSON 글에 든 값이 `max` 개를 넘는가 — 글자 밖의 여는 괄호와 쉼표를 센다(값 하나마다 적어도 하나). 풀지 않으니 메모리를 쓰지 않는다.
+fn values_over(raw: &[u8], max: usize) -> bool {
+    let (mut n, mut text, mut escaped) = (1usize, false, false);
+    for b in raw {
+        if text {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => text = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => text = true,
+            b'[' | b'{' | b',' => n += 1,
+            _ => {}
+        }
+    }
+    n > max
+}
+
+/// `path`(물음을 뗀 요청 길)로 온 본문을 살피고 넘길 글을 돌려준다. 안 되면 거절 코드.
+pub fn body(raw: &[u8], encoding: Option<&str>, path: &str) -> Result<Vec<u8>, &'static str> {
     if encoding.is_some_and(|e| !e.eq_ignore_ascii_case("identity")) {
         return Err(BAD);
     }
-    let v: Value = serde_json::from_slice(raw).map_err(|_| BAD)?;
-    let o = v.as_object().ok_or(BAD)?;
+    if values_over(raw, VALUES_MAX) {
+        return Err(TOO_MANY);
+    }
+    let mut v: Value = serde_json::from_slice(raw).map_err(|_| BAD)?;
+    let o = v.as_object_mut().ok_or(BAD)?;
     if TOP_DENY
         .iter()
         .any(|k| o.get(*k).is_some_and(|v| !v.is_null()))
@@ -111,6 +142,23 @@ pub fn body(raw: &[u8], encoding: Option<&str>) -> Result<Vec<u8>, &'static str>
         if o.get(k).is_some_and(points_outside) {
             return Err(DENIED);
         }
+    }
+    // `input` 의 항목은 종류나 말한 이를 밝혀야 한다.
+    if let Some(Value::Array(items)) = o.get("input")
+        && items
+            .iter()
+            .any(|i| i.is_object() && !i["type"].is_string() && !i["role"].is_string())
+    {
+        return Err(DENIED);
+    }
+    for k in TOP_DROP {
+        o.remove(k);
+    }
+    // 적지 않으면 저장이 기본인 길에는 저장하지 않는다고 적고, 다른 길에서는 칸을 뺀다.
+    if path.ends_with("/responses") {
+        o.insert("store".into(), Value::Bool(false));
+    } else {
+        o.remove("store");
     }
     serde_json::to_vec(&v).map_err(|_| BAD)
 }
@@ -131,10 +179,23 @@ fn tool_ok(t: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|a| a.iter().all(tool_ok));
     }
+    if kind == "shell" {
+        return o
+            .get("environment")
+            .and_then(|e| e.get("type"))
+            .and_then(Value::as_str)
+            == Some("local");
+    }
     TOOLS.contains(&kind) || TOOL_PREFIXES.iter().any(|p| kind.starts_with(p))
 }
 
-/// 대화 글이 이 요청 밖의 저장된 것을 가리키는가. 모델이 낸 도구 인자(`input`·`arguments`)는 그냥 글이라 들여다보지 않는다.
+/// 이 칸이 주소인가.
+fn is_url_key(k: &str) -> bool {
+    k == "url" || k.ends_with("_url")
+}
+
+/// 대화 글이 이 요청 밖의 것(저장된 것·주소)을 가리키는가. 모델이 낸 도구 인자(`input`·`arguments`)와 웹 찾기의 자취(찾은 곳·인용)는
+/// 그냥 글이라 들여다보지 않는다.
 fn points_outside(v: &Value) -> bool {
     match v {
         Value::Array(a) => a.iter().any(points_outside),
@@ -142,6 +203,20 @@ fn points_outside(v: &Value) -> bool {
             let kind = o.get("type").and_then(Value::as_str).unwrap_or("");
             if matches!(kind, "item_reference" | "container_upload")
                 || o.get("file_id").is_some_and(|f| !f.is_null())
+                || o.get("audio")
+                    .and_then(|a| a.get("id"))
+                    .is_some_and(|i| !i.is_null())
+            {
+                return true;
+            }
+            let cited = matches!(
+                kind,
+                "web_search_result" | "web_search_result_location" | "url_citation"
+            );
+            if !cited
+                && o.iter().any(|(k, v)| {
+                    is_url_key(k) && v.as_str().is_some_and(|u| !u.starts_with("data:"))
+                })
             {
                 return true;
             }
@@ -149,8 +224,12 @@ fn points_outside(v: &Value) -> bool {
                 kind,
                 "tool_use" | "server_tool_use" | "function_call" | "custom_tool_call"
             );
-            o.iter()
-                .any(|(k, v)| !(args && (k == "input" || k == "arguments")) && points_outside(v))
+            o.iter().any(|(k, v)| {
+                let text = (args && (k == "input" || k == "arguments"))
+                    || (kind == "web_search_call" && k == "action")
+                    || (kind == "url_citation" && k == "url_citation");
+                !text && points_outside(v)
+            })
         }
         _ => false,
     }
@@ -162,7 +241,12 @@ mod tests {
     use serde_json::json;
 
     fn run(v: Value) -> Result<Vec<u8>, &'static str> {
-        body(v.to_string().as_bytes(), None)
+        body(v.to_string().as_bytes(), None, "/v1/messages")
+    }
+
+    fn responses(v: Value) -> Result<Value, &'static str> {
+        body(v.to_string().as_bytes(), None, "/v1/responses")
+            .map(|b| serde_json::from_slice(&b).unwrap())
     }
 
     #[test]
@@ -208,9 +292,101 @@ mod tests {
                 {"type":"function_call","name":"n","arguments":"{\"file_id\":\"x\"}"}],
             "tools":[{"type":"function","name":"f"},{"type":"custom","name":"c"},
                 {"type":"namespace","name":"n","tools":[{"type":"function","name":"g"}]}]});
-        for v in [a, o] {
-            assert_eq!(run(v.clone()).unwrap(), v.to_string().into_bytes());
+        assert_eq!(run(a.clone()).unwrap(), a.to_string().into_bytes());
+        assert_eq!(responses(o.clone()), Ok(o));
+    }
+
+    #[test]
+    fn tier_and_storage_are_not_the_callers_choice() {
+        let v = json!({"model":"m","service_tier":"priority","speed":"fast","store":true});
+        assert_eq!(run(v.clone()), Ok(br#"{"model":"m"}"#.to_vec()));
+        assert_eq!(responses(v), Ok(json!({"model":"m","store":false})));
+        assert_eq!(
+            responses(json!({"model":"m"})),
+            Ok(json!({"model":"m","store":false}))
+        );
+    }
+
+    #[test]
+    fn shell_runs_only_where_the_caller_is() {
+        let shell = |env: Value| run(json!({"tools":[{"type":"shell","environment":env}]}));
+        assert!(shell(json!({"type":"local"})).is_ok());
+        for env in [
+            Value::Null,
+            json!({}),
+            json!({"type":null}),
+            json!({"type":"container_auto"}),
+            json!({"type":"container_reference","container_id":"c"}),
+        ] {
+            assert_eq!(shell(env.clone()), Err(DENIED), "{env}");
         }
+        assert_eq!(run(json!({"tools":[{"type":"shell"}]})), Err(DENIED));
+    }
+
+    #[test]
+    fn input_items_say_what_they_are() {
+        for item in [
+            json!({"id":"msg_1"}),
+            json!({"id":"msg_1","type":null}),
+            json!({"id":"msg_1","role":null}),
+        ] {
+            assert_eq!(responses(json!({"input":[item]})), Err(DENIED));
+        }
+        for input in [
+            json!("hi"),
+            json!([{"role":"user","content":"hi"}]),
+            json!([{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"e"}]),
+        ] {
+            assert!(responses(json!({"input":input.clone()})).is_ok(), "{input}");
+        }
+        let audio = |a: Value| run(json!({"messages":[{"role":"assistant","audio":a}]}));
+        assert_eq!(audio(json!({"id":"audio_1"})), Err(DENIED));
+        assert!(audio(Value::Null).is_ok());
+    }
+
+    #[test]
+    fn pictures_and_files_come_inside_the_body() {
+        let part = |p: &Value| run(json!({"messages":[{"role":"user","content":[p]}]}));
+        for at in [
+            "https://x.example/a",
+            "http://10.0.0.1/",
+            "file:///a",
+            " data:,",
+        ] {
+            for p in [
+                json!({"type":"image","source":{"type":"url","url":at}}),
+                json!({"type":"image_url","image_url":{"url":at}}),
+                json!({"type":"input_image","image_url":at}),
+                json!({"type":"input_file","file_url":at}),
+                json!({"type":"tool_result","content":[{"type":"image","source":{"type":"url","url":at}}]}),
+            ] {
+                assert_eq!(part(&p), Err(DENIED), "{p}");
+            }
+        }
+        for p in [
+            json!({"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}),
+            json!({"type":"input_image","image_url":"data:image/png;base64,AA"}),
+            json!({"type":"input_file","file_url":null,"file_data":"data:,a"}),
+            // 웹 찾기의 자취는 주소가 있어도 글이다.
+            json!({"type":"web_search_tool_result","content":[{"type":"web_search_result","url":"https://x.example"}]}),
+            json!({"type":"text","text":"t","citations":[{"type":"web_search_result_location","url":"https://x.example"}]}),
+            json!({"type":"output_text","text":"t","annotations":[{"type":"url_citation","url":"https://x.example"}]}),
+            json!({"type":"text","annotations":[{"type":"url_citation","url_citation":{"url":"https://x.example"}}]}),
+            json!({"type":"web_search_call","action":{"type":"open_page","url":"https://x.example"}}),
+            json!({"type":"tool_use","name":"n","input":{"url":"https://x.example"}}),
+        ] {
+            assert!(part(&p).is_ok(), "{p}");
+        }
+    }
+
+    #[test]
+    fn values_are_counted_before_parsing() {
+        assert!(!values_over(br#"{"a":"[,{\",[","b":[1,2]}"#, 5));
+        assert!(values_over(br#"{"a":"[,{\",[","b":[1,2]}"#, 4));
+        let many = format!("{{\"a\":[{}0]}}", "0,".repeat(VALUES_MAX));
+        assert_eq!(body(many.as_bytes(), None, "/v1/messages"), Err(TOO_MANY));
+        let long = json!({"a": ",".repeat(VALUES_MAX + 1)});
+        assert!(run(long).is_ok());
     }
 
     #[test]
@@ -246,11 +422,11 @@ mod tests {
 
     #[test]
     fn what_is_judged_is_what_is_sent() {
-        assert_eq!(body(b"[]", None), Err(BAD));
-        assert_eq!(body(b"{", None), Err(BAD));
-        assert_eq!(body(b"{}", Some("zstd")), Err(BAD));
+        assert_eq!(body(b"[]", None, ""), Err(BAD));
+        assert_eq!(body(b"{", None, ""), Err(BAD));
+        assert_eq!(body(b"{}", Some("zstd"), ""), Err(BAD));
         // 같은 이름이 두 번이면 살핀 쪽 하나만 간다.
         let twice = br#"{"background":true,"background":null}"#;
-        assert_eq!(body(twice, None).unwrap(), br#"{"background":null}"#);
+        assert_eq!(body(twice, None, "").unwrap(), br#"{"background":null}"#);
     }
 }

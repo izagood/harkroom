@@ -555,7 +555,7 @@ impl ModelRelay {
         let asked = entry.person.is_some();
         let body = if asked {
             let _one = lock(&self.body_gate);
-            match relay_rules::body(&body, req.header("content-encoding")) {
+            match relay_rules::body(&body, req.header("content-encoding"), rest) {
                 Ok(b) => b,
                 Err(code) => {
                     refuse(conn, 400, code);
@@ -565,6 +565,11 @@ impl ModelRelay {
         } else {
             body
         };
+        if entry.dead.load(Ordering::SeqCst) {
+            // 본문을 살필 차례를 기다리는 사이 열쇠가 죽었다.
+            refuse(conn, 401, "relay_key_invalid");
+            return;
+        }
         let mut url = format!("{}{}", entry.upstream, rest);
         if let Some(q) = query
             .filter(|q| q.bytes().all(|b| b.is_ascii_graphic()))

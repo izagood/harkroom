@@ -675,13 +675,19 @@ impl RunnerLinkHandler for LinkHandler {
         let swapped = std::cell::Cell::new(false);
         // 값을 임시 열쇠로 바꾼 중계 — 주소도 이것의 것으로 바꾼다.
         let through = std::cell::RefCell::new(None);
+        // 조합 물음이 고른 (임대, 중계 상태) — 뒤의 로컬 설정 줄은 다시 읽지 않고 이것을 따른다.
+        let chosen = std::cell::RefCell::new(None::<(String, RelayMode)>);
         let lane_mount = |cause: &str, name: &str| -> Result<std::path::PathBuf, String> {
             let lease = lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause));
             let (Some(lease), Some(root)) = (lease, self.secrets.as_ref()) else {
                 return Err("no_lease".into());
             };
             // 켰는데 못 띄웠으면 값을 청하지 않고 닫는다.
-            let mode = self.relay.for_lease(Some(&lease.lease_id));
+            let mode = match chosen.borrow().as_ref() {
+                Some((id, _)) if *id != lease.lease_id => return Err("no_lease".into()),
+                Some((_, mode)) => mode.clone(),
+                None => self.relay.for_lease(Some(&lease.lease_id)),
+            };
             if matches!(mode, RelayMode::Failed) {
                 return Err("relay_unavailable".into());
             }
@@ -718,11 +724,13 @@ impl RunnerLinkHandler for LinkHandler {
                 };
                 // 서버가 「이 임대는 중계로만」이라 했으면 여기서 적는다 — 이 답의 값부터, 뒤의 로컬 설정 줄까지 그 상태로 간다.
                 if self.relay.note_ask(&lease.lease_id, r.0, &r.1) && !alive() {
+                    *chosen.borrow_mut() = Some((lease.lease_id.clone(), RelayMode::Failed));
                     self.relay
                         .revoke_leases(std::slice::from_ref(&lease.lease_id));
                     return Ok((409, crate::model_relay::LEASE_GONE_BODY.to_string()));
                 }
                 let mode = self.relay.for_lease(Some(&lease.lease_id));
+                *chosen.borrow_mut() = Some((lease.lease_id.clone(), mode.clone()));
                 *through.borrow_mut() = mode.relay().cloned();
                 Ok(crate::model_relay::relay_answer(
                     &mode,
