@@ -23,17 +23,11 @@ import { EmptyState } from './ui/PaneState';
 
 const NO_TEAMS: never[] = [];
 
-/** DM 마다 받아 둔 마지막 글(지운 글은 빼고). 행의 참조가 그대로면 다시 그리지 않는다. */
+/** DM 마다 목록을 물은 뒤 실시간으로 온 마지막 글(지운 글은 빼고). 행의 참조가 그대로면 다시 그리지 않는다. */
 function selectDmLive(s: AppState): Record<string, MessageRow | null> {
   const out: Record<string, MessageRow | null> = {};
-  for (const dm of s.dms) out[dm.id] = s.messages[dm.id]?.findLast((m) => !m.deletedAt) ?? null;
+  for (const dm of s.dms) out[dm.id] = s.messages[dm.id]?.findLast((m) => !m.deletedAt && s.liveBodyAt(m.id) > s.dmsAsOf) ?? null;
   return out;
-}
-
-/** 서버가 마지막이라고 준 글이 그 뒤에 지워진 DM. */
-function selectDmGone(s: AppState): string[] {
-  return s.dms.filter(({ id, lastMessage }) => lastMessage
-    && (s.goneMessageIds.includes(lastMessage.id) || s.messages[id]?.some((m) => m.id === lastMessage.id && m.deletedAt))).map((d) => d.id);
 }
 
 /** 오늘은 시각, 어제는 「어제」, 그 앞은 월·일. */
@@ -64,31 +58,33 @@ export function DmList({ onOpenClaudeReauth }: { onOpenClaudeReauth?: () => void
   const accounts = useActiveStore((s) => s.accounts);
   const dms = useActiveStore((s) => s.dms);
   const live = useActiveStore(useShallow(selectDmLive));
-  const gone = useActiveStore(useShallow(selectDmGone));
   const [picking, setPicking] = useState(false);
+  const add = useRef<HTMLButtonElement>(null);
+  // 고르는 칸이 사라지면 그 안의 포커스도 사라진다 — 연 버튼으로 돌려준다.
+  const closePicker = () => { setPicking(false); add.current?.focus(); };
 
   const entries = useMemo<DmEntry[]>(() => dms.map((dm) => {
     const peers = dm.memberIds.filter((id) => id !== me?.id);
     return {
       id: dm.id, peers,
       label: peers.map((id) => accounts[id]?.handle ?? '…').join(', ') || t('sidebar.dm.justMe'),
-      ...dmLast(dm, live[dm.id] ?? null, gone.includes(dm.id)),
+      ...dmLast(dm, live[dm.id] ?? null),
     };
-  }).sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity) || a.id.localeCompare(b.id)), [dms, accounts, me, live, gone, t]);
+  }).sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity) || a.id.localeCompare(b.id)), [dms, accounts, me, live, t]);
 
   return (
     <section aria-label={t('sidebar.dm.title')} data-testid="dm-list">
       <div className="flex items-center gap-2 px-2 pb-2">
         <h2 className="min-w-0 flex-1 truncate text-body font-bold text-fg">{t('sidebar.dm.title')}</h2>
         <ActionButton
-          size="sm" data-testid="add-dm" aria-expanded={picking}
+          ref={add} size="sm" data-testid="add-dm" aria-expanded={picking}
           icon={picking ? undefined : <span aria-hidden="true">+</span>}
           onClick={() => setPicking((v) => !v)}
         >
           {picking ? t('sidebar.dm.close') : t('sidebar.dm.new')}
         </ActionButton>
       </div>
-      {picking ? <DmPicker onDone={() => setPicking(false)} />
+      {picking ? <DmPicker onPicked={() => setPicking(false)} onCancel={closePicker} />
         : entries.length === 0 ? <EmptyState testId="dm-empty" title={t('sidebar.dm.empty')} detail={t('sidebar.dm.emptyHint')} />
           : (
             <ul className="flex flex-col gap-0.5">
@@ -104,7 +100,7 @@ const Tag = ({ children }: { children: ReactNode }) => (
 );
 
 /** 새 대화 상대 고르기. 한 명을 고르면 그 대화가 열린다 — 이미 있으면 있던 대화다. */
-function DmPicker({ onDone }: { onDone: () => void }) {
+function DmPicker({ onPicked, onCancel }: { onPicked: () => void; onCancel: () => void }) {
   const t = useT();
   const me = useActiveStore((s) => s.me);
   const accounts = useActiveStore((s) => s.accounts);
@@ -117,7 +113,7 @@ function DmPicker({ onDone }: { onDone: () => void }) {
 
   const q = query.trim().replace(/^@/, '').toLowerCase();
   const shown = Object.values(accounts)
-    .filter((a) => a.id !== me?.id && !a.deleted)
+    .filter((a) => a.id !== me?.id && !a.deleted && !a.disabled)
     .filter((a) => !q || a.handle.toLowerCase().includes(q) || a.displayName?.toLowerCase().includes(q))
     .sort((a, b) => Number(a.kind === 'agent') - Number(b.kind === 'agent') || a.handle.localeCompare(b.handle));
 
@@ -127,7 +123,7 @@ function DmPicker({ onDone }: { onDone: () => void }) {
     setFailed(null);
     try {
       await getController().startDm(a.id);
-      onDone();
+      onPicked();
     } catch (err) {
       setFailed(errorText(err, t, t('sidebar.dm.openFailed')));
       setOpening(null);
@@ -138,11 +134,12 @@ function DmPicker({ onDone }: { onDone: () => void }) {
     <div
       role="group" aria-labelledby={titleId} data-testid="dm-picker"
       className="mx-0.5 rounded-card border border-border bg-surface-raised p-1.5"
-      onKeyDown={(e) => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.stopPropagation(); onDone(); } }}
+      onKeyDown={(e) => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.stopPropagation(); onCancel(); } }}
     >
       <p id={titleId} className="px-1.5 pb-1.5 pt-0.5 text-sub font-semibold text-fg">{t('sidebar.dm.pickTitle')}</p>
       <input
         ref={input} value={query} onChange={(e) => setQuery(e.target.value)} data-testid="dm-picker-find"
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && q && shown[0]) { e.preventDefault(); void start(shown[0]); } }}
         placeholder={t('sidebar.dm.pickFind')} aria-label={t('sidebar.dm.pickFind')}
         className="mb-1.5 w-full rounded-row border border-border-strong bg-field px-2.5 py-1 text-fg placeholder:text-fg-subtle"
       />
@@ -156,6 +153,7 @@ function DmPicker({ onDone }: { onDone: () => void }) {
           <span aria-hidden="true" className="shrink-0"><Identity account={a} className="h-6 w-6" variant="avatar" /></span>
           <span className="min-w-0 truncate font-semibold text-fg">{a.handle}</span>
           <Tag>{a.kind === 'agent' ? t('sidebar.dm.tagAgent') : t('sidebar.dm.tagPerson')}</Tag>
+          {opening === a.id && <span role="status" className="ml-auto shrink-0 text-meta text-fg-muted">{t('sidebar.dm.opening')}</span>}
         </button>
       ))}
       {shown.length === 0 && <p role="status" className="px-1.5 py-2 text-sub text-fg-muted">{t('sidebar.dm.pickNone')}</p>}
@@ -177,7 +175,7 @@ function SubLine({ tone, testId, title, action, children }: {
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-2 pl-10 pr-2">
       <span className={`flex min-w-0 gap-1 text-sub ${color}`}>
         <span aria-hidden="true" className="shrink-0 font-bold">{mark}</span>
-        <span data-testid={testId} title={title} className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+        <span data-testid={testId} title={title} className="min-w-0 break-keep [overflow-wrap:anywhere]">{children}</span>
       </span>
       {action}
     </div>
@@ -240,6 +238,8 @@ function DmRow({ entry, onOpenClaudeReauth }: { entry: DmEntry; onOpenClaudeReau
         : mine ? t('sidebar.dm.previewMine', { text: body })
           : peers.length > 1 ? t('sidebar.dm.previewFrom', { who: accounts[lastAuthorId(last)]?.handle ?? '…', text: body })
             : body);
+  const tag = self ? t('sidebar.dm.tagSelf')
+    : peers.length > 1 ? t('sidebar.dm.tagGroup', { count: peers.length }) : agentId && t('sidebar.dm.tagAgent');
   const iso = at === null ? null : new Date(at).toISOString();
 
   return (
@@ -265,14 +265,13 @@ function DmRow({ entry, onOpenClaudeReauth }: { entry: DmEntry; onOpenClaudeReau
           <span className="flex min-w-0 items-center gap-1">
             {/* 사람이 고른 상태(자리 비움 등)는 접속 여부와 다른 사실이라 따로 남는다(#186). */}
             <StatusMark account={peer} />
-            <span className={`truncate text-fg ${unread ? 'font-bold' : 'font-semibold'}`}>{label}</span>
-            {self ? <Tag>{t('sidebar.dm.tagSelf')}</Tag>
-              : peers.length > 1 ? <Tag>{t('sidebar.dm.tagGroup', { count: peers.length })}</Tag>
-                : agentId && <Tag>{t('sidebar.dm.tagAgent')}</Tag>}
+            <span title={label} className={`min-w-0 truncate text-fg ${unread ? 'font-bold' : 'font-semibold'}`}>{label}</span>
             {iso && <span className="ml-auto shrink-0 whitespace-nowrap text-meta text-fg-muted" title={stampLabel(iso, locale)}>{whenLabel(iso, locale)}</span>}
           </span>
-          {(preview || popped || unread > 0) && (
+          {(tag || preview || popped || unread > 0) && (
             <span className="flex min-w-0 items-center gap-1.5">
+              {/* 꼬리표가 이름 줄에 있으면 좁은 목록에서 이름이 먼저 잘린다. */}
+              {tag && <Tag>{tag}</Tag>}
               <span data-testid={`dm-preview-${id}`} className={`min-w-0 flex-1 truncate text-sub ${unread ? 'text-fg' : 'text-fg-muted'}`}>{preview}</span>
               {popped && (
                 <span data-testid={`channel-popped-${id}`} className="shrink-0 whitespace-nowrap text-meta text-fg-muted" title={t('window.inWindow')}>

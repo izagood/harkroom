@@ -48,8 +48,9 @@ describe('마지막 글', () => {
   });
 
   it('글자로만 그리고, 300자 끝에 걸린 멘션 토큰 조각은 버린다', () => {
-    setup([dm('d', ['nari'], AT, last('<img src=x onerror=alert(1)> 봐 줘 <@2c8c1910-da9c'))]);
+    setup([dm('d', ['nari'], AT, last(`<img src=x onerror=alert(1)> 봐 줘${' '.repeat(270)}<@2c8c1910-da9c`)), dm('short', ['dan'], AT, last('좋아 <3', 'dan'))]);
     expect(preview('d')).toBe('<img src=x onerror=alert(1)> 봐 줘');
+    expect(preview('short')).toBe('좋아 <3');
     expect(document.querySelector('[data-testid="dm-list"] img')).toBeNull();
   });
 
@@ -72,8 +73,17 @@ describe('마지막 글', () => {
     setup([dm('d', ['nari'], AT, last('비밀 얘기'))]);
     act(() => { store.getState().upsertMessages('d', [msg('m1', 'd', 2, '고친 글', 'nari', { createdAt: '2026-09-05T03:00:00.123Z' })]); });
     expect(preview('d')).toBe('고친 글');
-    act(() => { store.getState().removeMessage('d', 'm1'); store.getState().set({ goneMessageIds: ['m1'] }); });
+    act(() => { store.getState().removeMessage('d', 'm1'); store.getState().set({ dms: [dm('d', ['nari'], AT, null)] }); });
     expect(preview('d')).toBeNull();
+  });
+
+  it('목록을 묻기 전에 받아 둔 글은 서버 값을 못 이긴다 — 그 뒤 리액션이 붙어도', () => {
+    const { upsertMessages, applyReaction, liveMark } = store.getState();
+    upsertMessages('d', [msg('m1', 'd', 2, '고치기 전 비밀', 'nari', { createdAt: '2026-09-05T03:00:00.123Z' })]);
+    setup([dm('d', ['nari'], AT, last('고친 글'))], { dmsAsOf: liveMark() });
+    expect(preview('d')).toBe('고친 글');
+    act(() => { applyReaction('d', 'm1', '👀', 'dan', true); });
+    expect(preview('d')).toBe('고친 글');
   });
 
   it('차례는 두 시각 꼴(Postgres·ISO)이 섞여도 시간순이다', () => {
@@ -94,6 +104,22 @@ describe('새 대화 고르기', () => {
     fireEvent.click(screen.getByRole('button', { name: /forge/ }));
     expect(c.startDm).toHaveBeenCalledWith('forge');
     await waitFor(() => expect(screen.queryByTestId('dm-picker')).toBeNull());
+  });
+
+  it('Enter 는 첫 결과를 열고, Esc 로 닫으면 포커스가 연 버튼으로 돌아온다. 사용 중지한 에이전트는 없다', async () => {
+    const c = setup([], { accounts: { ...accounts, off: { ...acc('off', 'forgotten', 'agent'), disabled: true } } });
+    c.startDm.mockReturnValueOnce(new Promise(() => undefined));
+    fireEvent.click(screen.getByTestId('add-dm'));
+    expect(screen.queryByRole('button', { name: /forgotten/ })).toBeNull();
+    fireEvent.keyDown(screen.getByTestId('dm-picker-find'), { key: 'Escape' });
+    expect(document.activeElement).toBe(screen.getByTestId('add-dm'));
+    fireEvent.click(screen.getByTestId('add-dm'));
+    fireEvent.keyDown(screen.getByTestId('dm-picker-find'), { key: 'Enter' });
+    expect(c.startDm).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByTestId('dm-picker-find'), { target: { value: 'for' } });
+    fireEvent.keyDown(screen.getByTestId('dm-picker-find'), { key: 'Enter' });
+    expect(c.startDm).toHaveBeenCalledWith('forge');
+    expect(screen.getByRole('status').textContent).toBe('여는 중');
   });
 
   it('열지 못하면 고르는 칸이 그대로 남고 까닭을 말한다', async () => {

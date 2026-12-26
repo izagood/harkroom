@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { Controller } from '../src/state/controller';
 import { fakeApi, fakeWsFactory, msg } from './helpers/fakeApi';
+import { dmLast } from '../src/lib/dmList';
 import type { MessageRow } from '@harkroom/shared';
 
 beforeEach(() => useAppStore.getState().reset());
@@ -241,5 +242,73 @@ describe('다시 붙은 뒤 DM 목록 (시안 11판)', () => {
     answer = async () => { throw new Error('offline'); };
     ws.onDown('network'); ws.onOpen(); await flush();
     expect(text()).toBe('새 글');
+  });
+
+  /** 받아 둔 글이 있는 DM 하나. `head` 는 서버가 지금 마지막이라고 말하는 글이다. */
+  async function bootDm() {
+    const { makeWs, callbacks } = fakeWsFactory();
+    const at = (n: number) => `2026-01-01T00:00:0${n}.000Z`;
+    const server = { head: { id: 'm1', authorId: 'u2', kind: 'user', text: 'first' }, at: at(1), held: null as Promise<void> | null };
+    const dms = vi.fn(async () => {
+      const snap = [{ id: 'd1', memberIds: ['u1', 'u2'], lastMessageAt: server.at, lastMessage: { ...server.head } }];
+      await server.held;
+      return snap;
+    });
+    const leases = vi.fn(async () => []);
+    const c = new Controller(fakeApi({ dms: dms as never, leases: leases as never }), makeWs);
+    await c.start();
+    const ws = callbacks.current!;
+    ws.onOpen(); await flush();
+    const come = (id: string, n: number, body: string) => ws.onEvent({ type: 'message.created', message: msg(id, 'd1', n, body, 'u2', { createdAt: at(n) }), audience: 'all' });
+    const shown = () => {
+      const s = useAppStore.getState();
+      const live = s.messages.d1?.findLast((m) => !m.deletedAt && s.liveBodyAt(m.id) > s.dmsAsOf) ?? null;
+      const { last } = dmLast(s.dms[0]!, live);
+      return last && ('row' in last ? last.row.body : last.head.text);
+    };
+    return { ws, server, dms, leases, come, shown, at };
+  }
+
+  it('끊긴 사이 지운 글은 다시 이어지면 목록에 없다 (security 막음 1)', async () => {
+    const { ws, come, shown } = await bootDm();
+    come('m2', 2, 'SECRET');
+    expect(shown()).toBe('SECRET');
+    ws.onDown('network'); ws.onOpen(); await flush();
+    expect(shown()).toBe('first');
+  });
+
+  it('끊긴 사이 고친 글의 옛 본문은 다시 이어지면 목록에 없다 (security 막음 1)', async () => {
+    const { ws, server, come, shown, at } = await bootDm();
+    come('m2', 2, 'SECRET');
+    ws.onDown('network');
+    server.head = { id: 'm2', authorId: 'u2', kind: 'user', text: '고침' }; server.at = at(2);
+    ws.onOpen(); await flush();
+    expect(shown()).toBe('고침');
+    come('m3', 3, '이어진 뒤 온 글');
+    expect(shown()).toBe('이어진 뒤 온 글');
+  });
+
+  it('지운 마지막 글은 200개가 더 지워져도 돌아오지 않고, 늦게 온 목록도 되살리지 않는다', async () => {
+    const { ws, server, dms, shown } = await bootDm();
+    let release!: () => void;
+    server.held = new Promise<void>((r) => { release = r; });
+    ws.onDown('network'); ws.onOpen(); await flush();
+    const before = dms.mock.calls.length;
+    ws.onEvent({ type: 'message.deleted', channelId: 'd1', messageId: 'm1', audience: 'all' } as never);
+    expect(shown()).toBeNull();
+    // 그 앞의 글은 서버에 다시 묻는다.
+    expect(dms.mock.calls.length).toBe(before + 1);
+    release(); await flush();
+    expect(shown()).toBeNull();
+    for (let i = 0; i < 201; i++) ws.onEvent({ type: 'message.deleted', channelId: 'c9', messageId: `x${i}`, audience: 'all' } as never);
+    expect(shown()).toBeNull();
+  });
+
+  it('다른 맞추기가 실패해도 목록은 다시 받는다', async () => {
+    const { ws, server, leases, shown } = await bootDm();
+    leases.mockRejectedValue(new Error('503'));
+    server.head.text = '새 값';
+    ws.onDown('network'); ws.onOpen(); await flush();
+    expect(shown()).toBe('새 값');
   });
 });

@@ -19,19 +19,16 @@ export type DmLast =
   | { head: NonNullable<DmView['lastMessage']> };
 
 /**
- * 마지막 글과 그 시각. 서버 값은 앱을 켤 때·다시 이어질 때만 오므로 **받아 둔 글이 더 늦으면 그것**을 쓴다.
- *
- * 서버가 준 글이 그사이 지워졌으면(`gone`) 그 앞부분을 보이지 않는다 — 받아 둔 앞 글이 있으면 그것을, 없으면
- * 글 줄을 비운다. 시각은 차례를 정하는 값이라 남긴다.
+ * 마지막 글과 그 시각. `live` 는 서버 값을 물은 **뒤에** 실시간으로 온 글만이다(`selectDmLive`) — 그보다 전에 받아 둔
+ * 글은 끊긴 사이 지워졌거나 고쳐졌을 수 있어 서버 값을 이기지 못한다.
  */
-export function dmLast(dm: DmView, live: MessageRow | null, gone: boolean): { at: number | null; last: DmLast | null } {
+export function dmLast(dm: DmView, live: MessageRow | null): { at: number | null; last: DmLast | null } {
   const serverAt = dmTime(dm.lastMessageAt);
   const liveAt = dmTime(live?.createdAt);
-  const head = gone ? null : dm.lastMessage ?? null;
-  if (live && liveAt !== null && (serverAt === null || liveAt >= serverAt || gone || head?.id === live.id)) {
+  if (live && liveAt !== null && (serverAt === null || liveAt >= serverAt || dm.lastMessage?.id === live.id)) {
     return { at: liveAt, last: { row: live } };
   }
-  return { at: serverAt, last: head ? { head } : null };
+  return { at: serverAt, last: dm.lastMessage ? { head: dm.lastMessage } : null };
 }
 
 export const lastAuthorId = (last: DmLast): string => ('row' in last ? last.row.authorId : last.head.authorId);
@@ -47,6 +44,7 @@ export function dmPreview(
   teams?: readonly { id: string; name: string }[],
 ): string {
   if ('row' in last) return savedPreview(displayBody(last.row, accounts, groups, teams));
-  // 서버는 300자에서 자른다 — 그 끝에 걸린 멘션 토큰 조각(`<@2c8c…`)은 버린다.
-  return savedPreview(bodyWithHandles(last.head.text.replace(/<[@!&#]?[^>\s]*$/, ''), accounts, groups, teams));
+  // 서버는 300자에서 자른다 — 그 끝에 걸린 멘션 토큰 조각(`<@2c8c…`)은 버린다. 안 잘린 글의 「<3」은 사람이 쓴 것이다.
+  const { text } = last.head;
+  return savedPreview(bodyWithHandles(text.length >= 300 ? text.replace(/<[@!&#]?[^>\s]*$/, '') : text, accounts, groups, teams));
 }

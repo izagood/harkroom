@@ -1786,6 +1786,7 @@ export const ko = {
   'sidebar.dm.pickFind': '이름으로 찾기',
   'sidebar.dm.pickNone': '그 이름의 사람이나 에이전트가 없다.',
   'sidebar.dm.pickHint': '한 명을 고르면 그 상대와의 대화가 열린다. 이미 대화가 있으면 그 대화로 간다.',
+  'sidebar.dm.opening': '여는 중',
   'sidebar.dm.openFailed': '대화를 열지 못했다. 다시 골라 달라.',
   'sidebar.dm.tagAgent': '에이전트',
   'sidebar.dm.tagPerson': '사람',
