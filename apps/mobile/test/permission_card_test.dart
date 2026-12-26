@@ -577,10 +577,24 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('이 일의 스레드에 더함 · '), findsOneWidget);
       expect(find.byKey(const Key('perm-work-applies')), findsOneWidget);
+      const remove = Key('perm-work-remove-m1');
+      // 서버가 뺄 수 있다고 하지 않은 주인에게는 아무 말도 하지 않는다.
+      expect(find.byKey(remove), findsNothing);
+      for (final (answer, owner, text) in [
+        ({...hidden, 'canRevoke': true}, 'me-1', '허락 빼기는 데스크톱 앱에서 한다'),
+        (work({'canAdd': false, 'why': 'not_pending'}), 'other', '빼는 것은 에이전트 주인만 할 수 있다'),
+      ]) {
+        cardWork = () async => answer;
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(wrap(app, card(meta(ask: ask, pr: {'status': 'granted', 'decidedBy': 'me-1', 'ownerAccountId': owner}))));
+        await tester.pumpAndSettle();
+        expect(tester.widget<Text>(find.byKey(remove)).data, text);
+      }
       await tester.pumpWidget(const SizedBox());
       await tester.pumpWidget(wrap(app, card(meta(ask: ask, pr: {'status': 'granted', 'lineRevokedAt': '2026-12-26T00:00:00Z'}))));
       await tester.pumpAndSettle();
       expect(find.text('이 카드로 더한 허락을 뺐다'), findsOneWidget);
+      expect(find.byKey(remove), findsNothing);
     });
 
     testWidgets('켜기 전에 선 머지 카드에는 [이번 한 번]과 까닭만 남는다', (tester) async {

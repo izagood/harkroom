@@ -534,6 +534,8 @@ abstract class Strings {
   String get permWorkHead;
   String get permStateAddedWork;
   String get permStateWorkRevoked;
+  String get permWorkRemoveOnDesktop;
+  String get permWorkOwnerRemoves;
   String permResultAddedWork(String who);
   String get permOldMerge;
   String get permOldMergeDenyOnly;
@@ -2086,6 +2088,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'permWorkHead': s.permWorkHead,
       'permStateAddedWork': s.permStateAddedWork,
       'permStateWorkRevoked': s.permStateWorkRevoked,
+      'permWorkRemoveOnDesktop': s.permWorkRemoveOnDesktop,
+      'permWorkOwnerRemoves': s.permWorkOwnerRemoves,
       'permOldMerge': s.permOldMerge,
       'permOldMergeDenyOnly': s.permOldMergeDenyOnly,
       'permOldMergeRefused': s.permOldMergeRefused,

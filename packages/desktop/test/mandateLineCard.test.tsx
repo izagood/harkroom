@@ -712,7 +712,17 @@ describe('일에 더하는 카드', () => {
     expect(document.body.textContent).toContain('다른 허락이 있으면 머지는 계속될 수 있다');
     fireEvent.click(screen.getAllByRole('button', { name: '허락 빼기' }).at(-1)!);
     await waitFor(() => expect(revokeWorkLine).toHaveBeenCalledWith('r1'));
-    expect((await screen.findByTestId('mandate-ended')).textContent).toContain('이 카드로 더한 허락을 뺐다');
+    const revokedLook = async () => {
+      await waitFor(() => expect(screen.getByTestId('ask-card').textContent).toMatch(/^이 카드로 더한 허락을 뺐다 · .*10.*18.*\d/));
+      expect(screen.getByTestId('ask-card').textContent).not.toContain('이 일의 스레드에 더함');
+      for (const id of ['card-work', 'mandate-line-limits', 'mandate-ended', 'mandate-line-revoke']) expect(screen.queryByTestId(id)).toBeNull();
+      expect(screen.getByTestId('mandate-line-scope')).toBeTruthy();
+    };
+    await revokedLook();
+    cleanup();
+    // 다시 연 카드도 같다.
+    await show(work({ canAdd: false, why: 'not_pending' }), { ...added, pr: { ...added.pr, lineRevokedAt: '2026-10-18T06:00:00Z' } });
+    await revokedLook();
     cleanup();
     // 서버가 말하지 않으면 주인에게도 버튼이 없다.
     await show(work({ canAdd: false, why: 'not_pending' }), added);
