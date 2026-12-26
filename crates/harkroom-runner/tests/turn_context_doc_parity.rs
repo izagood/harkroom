@@ -23,6 +23,7 @@ fn note_of(n: &Value) -> Option<ThreadNote> {
                 .unwrap_or("flagged")
                 .to_string()
         }),
+        reference: n.get("reference").and_then(Value::as_bool) == Some(true),
     })
 }
 

@@ -704,10 +704,15 @@ fn now_iso() -> String {
 }
 
 /// 이 턴이 바꿀 수 없는 인계 칸을 바꾸거나 지운 단계 id(첫 것).
-fn closed_handoff(before: Option<&Value>, after: &Value, side: &Side) -> Option<String> {
+fn closed_handoff(
+    before: Option<&Value>,
+    after: &Value,
+    side: &Side,
+    unmarked: bool,
+) -> Option<String> {
     crate::core::plan_graph::changed_handoffs(before?, after)
         .into_iter()
-        .find(|(_, mark)| !side.may_edit_handoff(mark.as_deref()))
+        .find(|(_, mark)| !side.may_edit_handoff(mark.as_deref(), unmarked))
         .map(|(id, _)| id)
 }
 
@@ -721,6 +726,7 @@ async fn write_plan(
     clear_auto: bool,
     cause: Option<&str>,
     side: &Side,
+    unmarked: bool,
 ) -> sqlx::Result<Outcome> {
     let mut tx = write.begin().await?;
     let cur: Option<(String, i64, String, Option<String>, bool)> = sqlx::query_as(LOCK_SQL)
@@ -761,7 +767,7 @@ async fn write_plan(
             handoff.filter(|_| {
                 now.as_ref().is_none_or(|n| {
                     crate::core::plan_graph::handoff_open(&n.doc, &step, |m| {
-                        side.may_edit_handoff(m)
+                        side.may_edit_handoff(m, unmarked)
                     })
                 })
             }),
@@ -780,7 +786,7 @@ async fn write_plan(
             return refuse(r);
         }
         Ok((None, _)) => {
-            if let Some(id) = closed_handoff(before, &Value::Null, side) {
+            if let Some(id) = closed_handoff(before, &Value::Null, side, unmarked) {
                 tx.rollback().await?;
                 return refuse(Refusal::id(turn_principal::CODE, &id));
             }
@@ -807,7 +813,7 @@ async fn write_plan(
     crate::core::plan_graph::settle_handoffs(before, &mut doc, me, &stamp);
     // 그 인계를 쓴 턴의 시킨 사람 표지 — 글이 바뀐 때만 새로 찍는다. 다른 사람 일의 인계를 바꾸거나 지우는 판은 거절한다.
     crate::core::plan_graph::settle_handoff_marks(before, &mut doc, side.label().as_deref());
-    if let Some(id) = closed_handoff(before, &doc, side) {
+    if let Some(id) = closed_handoff(before, &doc, side, unmarked) {
         tx.rollback().await?;
         return refuse(Refusal::id(turn_principal::CODE, &id));
     }
@@ -897,6 +903,7 @@ async fn write_plan(
         .bind(me)
         .fetch_one(&mut *tx)
         .await?;
+    super::thread_decision::mark_steps_closed(&mut tx, root, before, &doc, side).await?;
     // 단계 고침 기록(N1) — 이 턴(원인 글)이 고친 단계만. 원인 글이 없는 쓰기(사람 세션·서버 훅)는 어느 일에도 이을 수 없어 적지 않는다.
     if let Some(c) = cause.filter(|c| step_edits_on() && crate::lists::is_zod_uuid(c)) {
         let edited = edited_steps(before, &doc);
@@ -1158,6 +1165,9 @@ async fn run(
     let Ok(side) = turn_principal::side(read, &me.id, cause).await else {
         return Some(internal());
     };
+    let Ok(unmarked) = turn_principal::unmarked_open(read, &me.id, root, &side).await else {
+        return Some(internal());
+    };
     Some(
         match write_plan(
             write,
@@ -1168,6 +1178,7 @@ async fn run(
             post.is_some(),
             cause,
             &side,
+            unmarked,
         )
         .await
         {
@@ -1337,6 +1348,7 @@ pub(crate) async fn write_manager(
             clear_auto,
             None,
             &Side::Off,
+            true,
         )
         .await?
         {
@@ -1370,6 +1382,7 @@ pub(crate) async fn write_custom(
             false,
             None,
             &Side::Off,
+            true,
         )
         .await?
         {
@@ -1416,6 +1429,7 @@ pub(crate) async fn link_plan_card(
         false,
         None,
         &Side::Off,
+        true,
     )
     .await?;
     Ok(plan_hook_out(match out {
@@ -1439,13 +1453,14 @@ pub(crate) async fn complete_plan_step(
     handoff: Option<String>,
     result: Option<String>,
     side: &Side,
+    unmarked: bool,
 ) -> sqlx::Result<String> {
     let build = Build::CompleteStep {
         step: step.to_owned(),
         handoff,
         result,
     };
-    let out = write_plan(write, me, root, channel, build, false, None, side).await?;
+    let out = write_plan(write, me, root, channel, build, false, None, side, unmarked).await?;
     Ok(plan_hook_out(match out {
         Outcome::Refused(r) => Err(r),
         Outcome::Written { rev, .. } => Ok(rev),
@@ -1468,7 +1483,19 @@ pub(crate) async fn activate_plan_step(
         step: step.to_owned(),
     };
     Ok(
-        match write_plan(write, me, root, channel, build, false, None, &Side::Off).await? {
+        match write_plan(
+            write,
+            me,
+            root,
+            channel,
+            build,
+            false,
+            None,
+            &Side::Off,
+            true,
+        )
+        .await?
+        {
             Outcome::Written { rev, .. } => Some(rev),
             Outcome::Refused(r) => {
                 if r.code != "unchanged" {
@@ -1508,7 +1535,18 @@ pub(crate) async fn link_plan_group(
         group: group.to_owned(),
         child: child.to_owned(),
     };
-    let out = write_plan(write, me, parent, &channel, build, false, None, &Side::Off).await?;
+    let out = write_plan(
+        write,
+        me,
+        parent,
+        &channel,
+        build,
+        false,
+        None,
+        &Side::Off,
+        true,
+    )
+    .await?;
     Ok(plan_hook_out(match out {
         Outcome::Refused(r) => Err(r),
         Outcome::Written { rev, .. } => Ok(rev),

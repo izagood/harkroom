@@ -785,6 +785,7 @@ fn prepare_pins_thread_plan_and_note_with_reference_preface() {
             body: "NOTE_BODY_TEXT".into(),
             updated_at: "2026-11-14T00:00:00Z".into(),
             flagged: None,
+            reference: false,
         }))
     }));
     p.read_plan = Some(Box::new(|root| {
@@ -834,6 +835,7 @@ fn prepare_takes_full_layers_from_server_turn_context() {
             body: "NOTE_BODY_TEXT".into(),
             updated_at: "2026-11-14T00:00:00Z".into(),
             flagged: None,
+            reference: false,
         }))
     }));
     p.read_plan = Some(Box::new(|_| Ok(Some(plan_value()))));
@@ -926,6 +928,7 @@ fn prepare_expands_plan_refs_and_harness_memory_notice() {
             body: "NOTE_BODY_TEXT".into(),
             updated_at: "2026-11-14T00:00:00Z".into(),
             flagged: None,
+            reference: false,
         }))
     }));
     p.read_plan = Some(Box::new(move |root| {
@@ -1531,6 +1534,7 @@ fn prepare_for_another_asker_uses_only_the_server_document() {
             body: "NOTE_BODY_TEXT".into(),
             updated_at: "2026-11-14T00:00:00Z".into(),
             flagged: None,
+            reference: false,
         }))
     }));
     p.read_plan = Some(Box::new(|_| Ok(Some(plan_value()))));
