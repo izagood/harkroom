@@ -224,6 +224,10 @@ pub trait AssignmentDeps: Send + Sync {
     }
     /// 배정이 풀렸다 — 자동으로 받아 둔 칸이면 지운다(사람이 넣은 칸은 그대로).
     fn auto_release(&self, _agent_id: &str) {}
+    /// 지금 자동으로 받아 둔 에이전트들(로컬 칸 기준).
+    fn auto_agents(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// 하네스 MCP 설정 파일을 쓴다. 정의가 없는 이름이 있으면 `Err(missing)`.
     fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, Vec<String>>;
     fn schedule(&self, task: Task, ms: u64) -> Cancel;
@@ -354,6 +358,11 @@ impl AssignmentReconciler {
     /// [`AssignmentDeps::auto_release`].
     pub fn auto_release(&self, agent_id: &str) {
         self.deps.auto_release(agent_id);
+    }
+
+    /// [`AssignmentDeps::auto_agents`].
+    pub fn auto_agents(&self) -> Vec<String> {
+        self.deps.auto_agents()
     }
 
     /// 배정이 살아 있을 때만 다시 `on_assign` 하는 예약.

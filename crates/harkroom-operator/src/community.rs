@@ -319,6 +319,10 @@ impl AssignmentDeps for SystemDeps {
             .map(|e| local_agent_of(&e, self.pool_default))
     }
 
+    fn auto_agents(&self) -> Vec<String> {
+        self.local.auto_agent_ids()
+    }
+
     fn auto_release(&self, agent_id: &str) {
         match self.local.auto_release(agent_id) {
             Ok(true) => eprintln!("자동으로 받은 것을 푼다: agent={agent_id}"),
@@ -427,7 +431,8 @@ pub fn schedule_thread(task: Task, ms: u64) -> Cancel {
     Box::new(move || cancelled.store(true, Ordering::SeqCst))
 }
 
-/// 로컬 설정에 없는 에이전트를 자동으로 받는 조건(순수) — 둘 다 이 기기가 스스로 아는 것과 견준다:
+/// 로컬 설정에 없는 에이전트를 자동으로 받는 조건(순수). 서버 버그·잘못된 배정을 거른다 — 주인 값도 풀 이름도
+/// 서버가 아는 값이라, 서버가 뚫린 경우까지 막지는 못한다. 견주는 것:
 /// - 에이전트 주인 = 이 기기 주인. 남의 에이전트는 지금처럼 이 기기에서 사람이 넣어야 한다.
 /// - 서버가 실은 계정 풀(이 기기 주인이 그 에이전트의 실행 줄에 넣은 것) 가운데 하나가 **실제로 이 기기에** 있다.
 pub fn auto_ok(
@@ -450,6 +455,8 @@ enum Job {
     /// 로컬 칸이 없으면(`None`) 작업 스레드가 자동으로 받을지 잰다(기기 주인을 읽느라 기다릴 수 있어 링크 스레드에서 하지 않는다).
     Assign(Box<AgentDefinition>, Option<LocalAgent>),
     Unassign(String, bool),
+    /// 배정 묶음에 없는 자동 칸 — 러너를 내린 뒤 칸을 지운다(칸을 먼저 지우면 이어받은 러너를 거둘 길이 없다).
+    ReleaseAuto(String),
     Restart(String),
     /// 깨움(I1b) — 반납된 풀 에이전트면 러너를 빌려 띄운다.
     Wake(String),
@@ -466,7 +473,7 @@ pub struct AssignmentFrames {
     owners: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
     reconciler: Arc<AssignmentReconciler>,
     /// 회수 기준(s21c-2c-1b-2, TS community.ts `syncedKeep`) — 이번 연결에서 받은 「남길 것」. 못 받았으면 None.
-    synced: Mutex<SyncedState>,
+    synced: Arc<Mutex<SyncedState>>,
 }
 
 #[derive(Default)]
@@ -546,6 +553,8 @@ impl AssignmentFrames {
         let worker_set = Arc::clone(&assigned);
         let owners = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let worker_owners = Arc::clone(&owners);
+        let synced = Arc::new(Mutex::new(SyncedState::default()));
+        let worker_synced = Arc::clone(&synced);
         let _ = std::thread::Builder::new()
             .name("assignments".into())
             .spawn(move || {
@@ -553,7 +562,6 @@ impl AssignmentFrames {
                     match job {
                         Job::Assign(def, local) => {
                             let agent_id = def.agent_id.clone();
-                            let had = lock(&worker_set).contains(&agent_id);
                             let local = match local {
                                 Some(l) if !l.auto => Some(l),
                                 l => worker_rec.auto_consent(&def, l),
@@ -565,10 +573,9 @@ impl AssignmentFrames {
                                 );
                                 lock(&worker_set).remove(&agent_id);
                                 lock(&worker_owners).remove(&agent_id);
-                                if had {
-                                    // 자동으로 받았던 조건이 사라졌다 — 도는 턴을 마치고 내려간다.
-                                    worker_rec.on_unassign(&base_url, &agent_id, true);
-                                }
+                                // 받았던 조건이 사라졌다 — 도는 러너가 있으면 턴을 마치고 내려간다. 배정 집합에 있었는지는
+                                // 보지 않는다: 다시 뜬 오퍼레이터는 집합이 비었어도 앞 오퍼레이터의 러너를 이어받아 있다.
+                                worker_rec.on_unassign(&base_url, &agent_id, true);
                                 send(OperatorToServerFrame::RunnerExited {
                                     runner_id: new_id(),
                                     code: None,
@@ -604,6 +611,17 @@ impl AssignmentFrames {
                             worker_rec.on_unassign(&base_url, &agent_id, drain);
                             worker_rec.auto_release(&agent_id);
                         }
+                        Job::ReleaseAuto(agent_id) => {
+                            // 그 사이 배정이 왔거나 연결이 바뀌었으면 두고, 다음 묶음에서 다시 본다.
+                            let unassigned = matches!(
+                                &lock(&worker_synced).keep,
+                                Some(k) if !k.contains(&agent_id)
+                            );
+                            if unassigned {
+                                worker_rec.on_unassign(&base_url, &agent_id, true);
+                                worker_rec.auto_release(&agent_id);
+                            }
+                        }
                         Job::Flush(done) => {
                             let _ = done.send(());
                         }
@@ -635,7 +653,7 @@ impl AssignmentFrames {
             assigned,
             owners,
             reconciler,
-            synced: Mutex::new(SyncedState::default()),
+            synced,
         })
     }
 
@@ -721,7 +739,7 @@ impl AssignmentFrames {
                     st.keep = Some(keep.clone());
                 }
                 // 끊긴 사이 서버에서 풀린 배정(지운 에이전트 등)은 `Unassign` 을 못 받았다 — 묶음에 없으면 배정 집합에서 뺀다.
-                // 러너는 여기서 건드리지 않는다(회수는 채택 러너 길의 몫). 서버가 다시 `Assign` 을 보내면 그때 다시 든다.
+                // 사람이 넣은 에이전트의 러너는 여기서 건드리지 않는다(회수는 채택 러너 길의 몫). 서버가 다시 `Assign` 을 보내면 그때 다시 든다.
                 let gone: Vec<String> = {
                     let mut set = lock(&self.assigned);
                     let gone: Vec<String> =
@@ -729,8 +747,12 @@ impl AssignmentFrames {
                     set.retain(|a| keep.contains(a));
                     gone
                 };
-                for id in &gone {
-                    self.reconciler.auto_release(id);
+                // 자동으로 받은 것은 배정이 유일한 근거다 — 묶음에 없으면 러너까지 내린다. 다시 뜬 오퍼레이터는 배정 집합이
+                // 비어 있으므로 집합이 아니라 로컬 칸에서 찾는다.
+                for id in self.reconciler.auto_agents() {
+                    if !keep.contains(&id) {
+                        self.push(Job::ReleaseAuto(id));
+                    }
                 }
                 if !gone.is_empty() {
                     lock(&self.owners).retain(|a, _| keep.contains(a));

@@ -401,6 +401,13 @@ impl LocalAgents {
         Ok(put)
     }
 
+    /// 자동으로 받은 칸의 에이전트 id 들.
+    pub fn auto_agent_ids(&self) -> Vec<String> {
+        let mut ids = self.agent_ids();
+        ids.retain(|a| self.agent_entry(a).as_ref().is_some_and(is_auto));
+        ids
+    }
+
     /// 자동으로 받은 칸이면 지운다. 사람이 고친 칸(`auto` 가 없다)은 그대로 둔다. 지웠으면 `true`.
     pub fn auto_release(&self, agent_id: &str) -> Result<bool, DaemonError> {
         if !self.agent_entry(agent_id).as_ref().is_some_and(is_auto) {
