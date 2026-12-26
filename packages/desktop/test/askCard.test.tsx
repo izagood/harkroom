@@ -68,7 +68,7 @@ describe('AskCard — 수신자에 따른 두 얼굴', () => {
     expect(card.dataset.forMe).toBe('true');
     // 배지가 "무엇이 내 일인가"를 말한다.
     expect(screen.getByTestId('audience-badge').dataset.forMe).toBe('true');
-    expect(screen.getByText('골라 줘')).toBeTruthy();
+    expect(screen.getByText('질문')).toBeTruthy();
 
     const option = screen.getByTestId('ask-option-new') as HTMLButtonElement;
     expect(option.disabled).toBe(false);

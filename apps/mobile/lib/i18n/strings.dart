@@ -57,6 +57,43 @@ abstract class Strings {
   /// 다시 해 보기.
   String get commonRetry;
 
+  // ── 소유자 확인 카드(비밀·외부 API) ──
+  String ownerAskTitleSecret(String agent, String owner);
+  String ownerAskTitleApi(String agent);
+  String ownerAskOwnerTitleSecret(String agent);
+  String ownerAskOwnerTitleApi(String agent);
+  String ownerAskWaiting(String owner);
+  String get ownerAskAskedBy;
+  String get ownerAskSecret;
+  String get ownerAskConnection;
+  String get ownerAskAddress;
+  String get ownerAskLimit;
+  String get ownerAskLimitOnce;
+  String get ownerAskPrivateSecret;
+  String get ownerAskPrivateApi;
+  String get ownerAskLockedSecret;
+  String get ownerAskLockedApi;
+  String get ownerAskLoadFailedSecret;
+  String get ownerAskLoadFailedApi;
+  String get ownerAskWhyServer;
+  String ownerAskWhyUnknown(String code);
+  String get ownerAskChangedHands;
+  String get ownerAskContentChanged;
+  String ownerAskSendFailed(String why);
+  String get ownerAskWarnSecret;
+  String ownerAskHidden(int count);
+  String get ownerAskUnnamed;
+  String get ownerAskAllow;
+  String get ownerAskDeny;
+  String ownerAskAllowed(String who, String time, String until);
+  String ownerAskAllowedUsed(String who, String time);
+  String ownerAskUsedSecret(String time);
+  String ownerAskUsedApi(String time);
+  String ownerAskDeniedSecret(String who, String time);
+  String ownerAskDeniedApi(String who, String time);
+  String get ownerAskExpired;
+  String get ownerAskRanOut;
+
   // ── P2 ───────────────────────────────────────────────────────────────
   /// 파일 고르기 버튼의 접근성 이름.
   String get attachmentAdd;
@@ -679,6 +716,29 @@ abstract class Strings {
 
   /// 내 에이전트 표시(owned).
   String get agentsMine;
+
+  /// 「내가 시킨 일」 줄(`RequestedTurns`)과 에이전트 탭의 「내가 시킴」.
+  String get requestedTag;
+  String get requestedMine;
+  String get requestedWorking;
+  String get requestedMixed;
+  String get requestedStop;
+  String get requestedKeep;
+  String get requestedConfirmMine;
+  String get requestedConfirmOthers;
+  String get requestedStopping;
+  String get requestedLate;
+  String get requestedStopAgain;
+  String get requestedStopped;
+  String get requestedEnded;
+  String get requestedOffline;
+  String get requestedOutdated;
+  String get requestedDenied;
+  String get requestedUnsent;
+  String get requestedRetry;
+  String requestedMinutes(String n);
+  String requestedMore(String n);
+  String requestedConfirmTitle(String name);
 
   /// DM 탭이 빌 때.
   String get dmsEmpty;
@@ -1395,6 +1455,33 @@ abstract class Strings {
   /// 스레드 화면 제목.
   String get threadTitle;
 
+  /// 머리 제목을 누르면 고치기 시트가 열린다는 안내(접근성).
+  String get threadTitleEditTooltip;
+
+  /// 제목 고치기 시트의 머리.
+  String get threadTitleSheetTitle;
+
+  /// 고치기 시트의 도움말 — 지금 제목이 자동으로 붙은 것이다.
+  String get threadTitleHelperAuto;
+
+  /// 고치기 시트의 도움말 — 지금 제목을 사람이 정했다.
+  String get threadTitleHelperManual;
+
+  /// 고치기 시트의 도움말 — 제목이 없어 채널 이름이 보인다.
+  String get threadTitleHelperNone;
+
+  /// 제목 저장.
+  String get threadTitleSave;
+
+  /// 사람이 정한 제목을 비우고 자동 제목으로.
+  String get threadTitleUseAuto;
+
+  /// 고치기 취소.
+  String get threadTitleCancel;
+
+  /// 제목을 저장하지 못했다.
+  String get threadTitleSaveFailed;
+
   /// 스레드 작성칸.
   String get threadReplyHint;
 
@@ -2056,6 +2143,27 @@ Map<String, String> stringsToMap(Strings s) => {
       'agentsNoneRunning': s.agentsNoneRunning,
       'agentsLoadFailed': s.agentsLoadFailed,
       'agentsMine': s.agentsMine,
+      'requestedTag': s.requestedTag,
+      'requestedMine': s.requestedMine,
+      'requestedWorking': s.requestedWorking,
+      'requestedMixed': s.requestedMixed,
+      'requestedStop': s.requestedStop,
+      'requestedKeep': s.requestedKeep,
+      'requestedConfirmMine': s.requestedConfirmMine,
+      'requestedConfirmOthers': s.requestedConfirmOthers,
+      'requestedStopping': s.requestedStopping,
+      'requestedLate': s.requestedLate,
+      'requestedStopAgain': s.requestedStopAgain,
+      'requestedStopped': s.requestedStopped,
+      'requestedEnded': s.requestedEnded,
+      'requestedOffline': s.requestedOffline,
+      'requestedOutdated': s.requestedOutdated,
+      'requestedDenied': s.requestedDenied,
+      'requestedUnsent': s.requestedUnsent,
+      'requestedRetry': s.requestedRetry,
+      'requestedMinutes': s.requestedMinutes('{n}'),
+      'requestedMore': s.requestedMore('{n}'),
+      'requestedConfirmTitle': s.requestedConfirmTitle('{name}'),
       'dmsEmpty': s.dmsEmpty,
       'sectionStarred': s.sectionStarred,
       'sectionChannels': s.sectionChannels,
@@ -2192,6 +2300,15 @@ Map<String, String> stringsToMap(Strings s) => {
       'bundleSkipFailed': s.bundleSkipFailed,
       'bundleSomeone': s.bundleSomeone,
       'threadTitle': s.threadTitle,
+      'threadTitleEditTooltip': s.threadTitleEditTooltip,
+      'threadTitleSheetTitle': s.threadTitleSheetTitle,
+      'threadTitleHelperAuto': s.threadTitleHelperAuto,
+      'threadTitleHelperManual': s.threadTitleHelperManual,
+      'threadTitleHelperNone': s.threadTitleHelperNone,
+      'threadTitleSave': s.threadTitleSave,
+      'threadTitleUseAuto': s.threadTitleUseAuto,
+      'threadTitleCancel': s.threadTitleCancel,
+      'threadTitleSaveFailed': s.threadTitleSaveFailed,
       'threadReplyHint': s.threadReplyHint,
       'threadRepliesZero': s.threadRepliesZero,
       'threadRepliesOne': s.threadRepliesOne,
@@ -2551,4 +2668,39 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardPressFailed': s.cardPressFailed,
       'a2uiValuesHint': s.a2uiValuesHint,
       'a2uiTimeOutOfRange': s.a2uiTimeOutOfRange('{min}', '{max}'),
+      'ownerAskTitleSecret': s.ownerAskTitleSecret('a', 'o'),
+      'ownerAskTitleApi': s.ownerAskTitleApi('a'),
+      'ownerAskOwnerTitleSecret': s.ownerAskOwnerTitleSecret('a'),
+      'ownerAskOwnerTitleApi': s.ownerAskOwnerTitleApi('a'),
+      'ownerAskWaiting': s.ownerAskWaiting('o'),
+      'ownerAskAskedBy': s.ownerAskAskedBy,
+      'ownerAskSecret': s.ownerAskSecret,
+      'ownerAskConnection': s.ownerAskConnection,
+      'ownerAskAddress': s.ownerAskAddress,
+      'ownerAskLimit': s.ownerAskLimit,
+      'ownerAskLimitOnce': s.ownerAskLimitOnce,
+      'ownerAskPrivateSecret': s.ownerAskPrivateSecret,
+      'ownerAskPrivateApi': s.ownerAskPrivateApi,
+      'ownerAskLockedSecret': s.ownerAskLockedSecret,
+      'ownerAskLockedApi': s.ownerAskLockedApi,
+      'ownerAskLoadFailedSecret': s.ownerAskLoadFailedSecret,
+      'ownerAskLoadFailedApi': s.ownerAskLoadFailedApi,
+      'ownerAskWhyServer': s.ownerAskWhyServer,
+      'ownerAskWhyUnknown': s.ownerAskWhyUnknown('c'),
+      'ownerAskChangedHands': s.ownerAskChangedHands,
+      'ownerAskContentChanged': s.ownerAskContentChanged,
+      'ownerAskSendFailed': s.ownerAskSendFailed('w'),
+      'ownerAskWarnSecret': s.ownerAskWarnSecret,
+      'ownerAskHidden': s.ownerAskHidden(2),
+      'ownerAskUnnamed': s.ownerAskUnnamed,
+      'ownerAskAllow': s.ownerAskAllow,
+      'ownerAskDeny': s.ownerAskDeny,
+      'ownerAskAllowed': s.ownerAskAllowed('w', 't', 'u'),
+      'ownerAskAllowedUsed': s.ownerAskAllowedUsed('w', 't'),
+      'ownerAskUsedSecret': s.ownerAskUsedSecret('t'),
+      'ownerAskUsedApi': s.ownerAskUsedApi('t'),
+      'ownerAskDeniedSecret': s.ownerAskDeniedSecret('w', 't'),
+      'ownerAskDeniedApi': s.ownerAskDeniedApi('w', 't'),
+      'ownerAskExpired': s.ownerAskExpired,
+      'ownerAskRanOut': s.ownerAskRanOut,
     };

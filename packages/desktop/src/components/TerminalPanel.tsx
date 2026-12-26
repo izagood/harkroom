@@ -71,11 +71,13 @@ function sameSpot(g: GateItem, t: { agentAccountId: string; channelId: string; t
   return g.agentAccountId === t.agentAccountId && g.channelId === t.channelId && g.threadRootId === t.threadRootId;
 }
 
-export function TerminalPanel({ fill = false }: {
+export function TerminalPanel({ fill = false, embedded = false }: {
   /**
    * 창을 채운다 — 스레드 창(420)처럼 곁에 둘 폭이 없을 때. 폭 손잡이를 그리지 않고 사람이 고른 폭을 쓰지 않는다.
    */
   fill?: boolean;
+  /** 스레드의 옆 칸 안 — 닫기는 옆 칸 머리의 ✕ 하나다. */
+  embedded?: boolean;
 } = {}) {
   // **이 창의** 터미널 자리(`useWindowTerminal`) — 새 창에서 연 터미널은 그 창에 선다. 메인은 스토어 그대로다.
   const terminal = useWindowTerminal();
@@ -543,13 +545,13 @@ export function TerminalPanel({ fill = false }: {
         {/* **닫기는 줄지 않는다**(`shrink-0`). 이 줄에서 마지막까지 남아야 하는 것은 이
             버튼 하나다 — 꼬리표(핸들·스코프)는 줄어들거나 말줄임표가 되면 그만이지만,
             이것이 사라지면 패널을 닫을 길이 없어진다. */}
-        <button
+        {!embedded && <button
           onClick={() => terminal.close()}
           className="ml-auto shrink-0 rounded-row px-2 py-0.5 text-fg-muted hover:bg-surface-raised"
           aria-label={t('terminal.header.closeAction')}
         >
           {t('terminal.header.close')}
-        </button>
+        </button>}
       </div>
       {confirmEnd && (
         <ConfirmDialog

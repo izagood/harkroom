@@ -1,13 +1,12 @@
 //! 관계 함수(마이그레이션 275 `agent_use_relation`·`agent_use_items`)를 실제 스키마에서 본다: 소유자·대리·없음 · 사람 줄이 먼저 ·
 //! 나머지는 가장 높은 단계 · 채널 한정 줄이 같은 대상의 전체 줄을 가림 · 만료된 줄은 「없음」으로 자리를 지킴 · 거둔 줄은 빠짐 ·
 //! 지우거나 끈 계정 · 묶음에 든 에이전트 · 항목은 지금 가진 것과 교집합이고 꼴이 어긋나면 없음 ·
-//! 허용 줄이 없을 때의 답이 지금 게이트와 같은가 · 게이트가 답하면 견준 줄이 측정에 남는가.
+//! 허용 줄이 없을 때 게이트의 답이 바꾸기 전과 같은가 · 꺼진 계정의 부름 · 기동 때의 권한 확인.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
-use harkroom_server::core::invoke_gate::{Ctx, Via, invoke_facts, may_invoke};
-use harkroom_server::core::relation_shadow::{
-    RELATION_PRIVILEGES, Relation, enable, has_functions, relation,
+use harkroom_server::core::invoke_gate::{
+    AgentFacts, Ctx, Via, invoke_facts, is_eligible_delegate, may_invoke,
 };
-use harkroom_server::write::missing_in;
+use harkroom_server::core::use_relation::{Relation, missing, relation};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -555,143 +554,203 @@ async fn items_are_what_the_agent_still_has() {
     );
 }
 
-#[tokio::test]
-async fn without_lines_it_agrees_with_the_gate_and_is_measured() {
-    let Some(pool) = pool().await else { return };
-    assert!(has_functions(&pool).await.unwrap());
-    assert!(
-        missing_in(&pool, RELATION_PRIVILEGES, &[])
+/// 관계 함수로 바꾸기 전 게이트의 답(범위·대리 — 회신권 앞까지). 새 게이트와 견주려고 옛 문장을 여기에 남긴다.
+async fn old_answer(pool: &PgPool, f: &AgentFacts, who: &str, ch: &str) -> bool {
+    let has = async |sql: &'static str, a: &str| one(pool, sql, &[a, who]).await == "y";
+    match f.invoke_scope.as_str() {
+        "community" => true,
+        "owner" => {
+            f.owner_account_id.as_deref() == Some(who)
+                || is_eligible_delegate(
+                    &mut pool.acquire().await.unwrap(),
+                    &f.agent_id,
+                    f.owner_account_id.as_deref(),
+                    who,
+                    true,
+                )
+                .await
+                .unwrap()
+        }
+        "list" => {
+            has(
+                "select case when exists (select 1 from agent_invoker where agent_id = $1::uuid and account_id = $2::uuid) then 'y' else 'n' end",
+                &f.agent_id,
+            )
             .await
-            .unwrap()
-            .is_empty()
-    );
+        }
+        "channel" => {
+            !ch.is_empty()
+                && has(
+                    "select case when exists (select 1 from channel_member m join channel c on c.id = m.channel_id \
+                       where m.channel_id = $1::uuid and m.account_id = $2::uuid and c.kind <> 'dm') then 'y' else 'n' end",
+                    ch,
+                )
+                .await
+        }
+        _ => false,
+    }
+}
+
+async fn gate(pool: &PgPool, f: &AgentFacts, who: &str, ch: &str, via: Via) -> bool {
+    gate_in(pool, f, who, ch, via, None).await
+}
+
+async fn gate_in(
+    pool: &PgPool,
+    f: &AgentFacts,
+    who: &str,
+    ch: &str,
+    via: Via,
+    thread: Option<&str>,
+) -> bool {
+    let ctx = Ctx {
+        caller_id: who,
+        channel_id: ch,
+        via,
+        reply_grant_thread_id: thread,
+    };
+    may_invoke(&mut pool.acquire().await.unwrap(), f, &ctx)
+        .await
+        .unwrap()
+}
+
+/// 허용 줄이 없으면 부를 수 있는 사람은 바꾸기 전과 같다. 다른 것은 꺼지거나 지워진 계정이 부를 때(거절)뿐이다.
+#[tokio::test]
+async fn without_lines_the_gate_answers_as_before() {
+    let Some(pool) = pool().await else { return };
     let owner = human(&pool, "ug-owner").await;
     let bob = human(&pool, "ug-bob").await;
     let eve = human(&pool, "ug-eve").await;
     let ch = channel(&pool, "ug-ch", "standard", &owner).await;
     let dm = channel(&pool, "ug-dm", "dm", &owner).await;
+    // 소유자가 든 채널 — 채널 범위 에이전트의 소유자가 부를 수 있는 곳은 여기뿐이다.
+    let own = channel(&pool, "ug-own", "standard", &owner).await;
     for c in [&ch, &dm] {
         join(&pool, c, &bob).await;
     }
+    join(&pool, &own, &owner).await;
+    const LISTED: &str =
+        "insert into agent_invoker(agent_id, account_id) values ($1::uuid, $2::uuid)";
     let mut agents = vec![];
     for (i, scope) in ["community", "owner", "list", "channel"].iter().enumerate() {
         for trust in ["true", "false"] {
             let id = agent(&pool, &format!("ug-a{i}-{trust}"), scope, &owner, trust).await;
             if *scope == "list" {
-                exec(
-                    &pool,
-                    "insert into agent_invoker(agent_id, account_id) values ($1::uuid, $2::uuid)",
-                    &[&id, &bob],
-                )
-                .await;
+                exec(&pool, LISTED, &[&id, &bob]).await;
             }
             agents.push(id);
         }
     }
+    // 소유자가 자기 명단에 든 에이전트.
+    let listed = agent(&pool, "ug-listed", "list", &owner, "false").await;
+    exec(&pool, LISTED, &[&listed, &owner]).await;
+    agents.push(listed.clone());
     let bare = one(&pool, "insert into account(handle, display_name, kind) values ('ug-bare', 'x', 'agent') returning id::text", &[]).await;
-    agents.push(bare);
+    agents.push(bare.clone());
     let stranger = agent(&pool, "ug-stranger", "owner", &eve, "true").await;
     let mut callers = agents.clone();
     callers.extend([owner.clone(), bob.clone(), eve.clone(), stranger]);
     let facts = invoke_facts(&mut pool.acquire().await.unwrap(), &agents)
         .await
         .unwrap();
-    let mut differ = vec![];
-    let mut allowed = 0;
+    let (mut allowed, mut refused, mut kept) = (0, 0, 0);
     for a in &agents {
+        let f = &facts[a];
         for who in callers.iter().filter(|w| *w != a) {
-            for c in [&ch, &dm] {
-                let ctx = Ctx {
-                    caller_id: who,
-                    channel_id: c,
-                    via: Via::Mention,
-                    reply_grant_thread_id: None,
-                };
-                let gate = may_invoke(&mut pool.acquire().await.unwrap(), &facts[a], &ctx)
-                    .await
-                    .unwrap();
-                let r = ask(&pool, a, who, Some(c)).await;
-                allowed += usize::from(gate);
-                if gate != r.allows() {
-                    differ.push((facts[a].invoke_scope.clone(), who == &owner, gate));
+            for c in [ch.as_str(), &dm, &own, ""] {
+                let old = old_answer(&pool, f, who, c).await;
+                for via in [Via::Mention, Via::Team] {
+                    assert_eq!(
+                        gate(&pool, f, who, c, via).await,
+                        old,
+                        "{} {who} {c:?} {via:?}",
+                        f.invoke_scope
+                    );
+                }
+                for via in [Via::Group, Via::ChannelAll, Via::AutoMention] {
+                    assert_eq!(
+                        gate(&pool, f, who, c, via).await,
+                        f.invoke_scope == "community"
+                    );
+                }
+                allowed += usize::from(old);
+                refused += usize::from(!old);
+                // 함수는 소유자로 답하지만 게이트는 거절하는 자리.
+                let r = ask(&pool, a, who, Some(c).filter(|c| !c.is_empty())).await;
+                if r.allows() && !old {
+                    assert_eq!((r.relation.as_str(), who), ("owner", &owner));
+                    assert!(matches!(f.invoke_scope.as_str(), "list" | "channel"));
+                    kept += 1;
                 }
                 // 소유자·대리가 아니면 옛 범위로 얻는 것은 1단계뿐이다.
                 assert!(r.relation != "allowed" || r.stage == 1);
             }
         }
     }
-    assert!(allowed > 0);
-    // 다른 곳은 하나뿐이다: 소유자는 명단·채널 범위에 자기가 없어도 소유자다.
-    assert!(!differ.is_empty());
     assert!(
-        differ
-            .iter()
-            .all(|(s, own, gate)| *own && !gate && (s == "list" || s == "channel")),
-        "{differ:?}"
+        allowed > 0 && refused > 0 && kept > 0,
+        "{allowed} {refused} {kept}"
     );
 
-    // 켜면 게이트의 답 옆에 견준 줄이 남고, 게이트의 답은 그대로다. 같은 물음은 한 번만 묻는다.
-    let list = agents
-        .iter()
-        .find(|a| facts[*a].invoke_scope == "list")
-        .unwrap();
-    harkroom_server::core::measure::enable(pool.clone());
-    let ctx = Ctx {
-        caller_id: &owner,
-        channel_id: &ch,
-        via: Via::Mention,
-        reply_grant_thread_id: None,
-    };
-    let run = async || {
-        may_invoke(&mut pool.acquire().await.unwrap(), &facts[list], &ctx)
-            .await
-            .unwrap()
-    };
-    assert!(!run().await);
-    enable(pool.clone());
-    for _ in 0..3 {
-        assert!(!run().await);
-    }
-    // 묶음 길은 견주지 않는다.
-    let group = Ctx {
-        caller_id: &bob,
-        channel_id: &ch,
-        via: Via::Group,
-        reply_grant_thread_id: None,
-    };
-    assert!(
-        !may_invoke(&mut pool.acquire().await.unwrap(), &facts[list], &group)
-            .await
-            .unwrap()
-    );
-    const ROWS: &str = "select coalesce(jsonb_agg(detail || jsonb_build_object('who', ref_id, 'us', value)), '[]')::text \
-         from measure_event where kind = 'relation.shadow'";
-    let mut rows = json!([]);
-    for _ in 0..50 {
-        rows = serde_json::from_str(&one(&pool, ROWS, &[]).await).unwrap();
-        if rows.as_array().is_some_and(|r| !r.is_empty()) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    let again: Value = serde_json::from_str(&one(&pool, ROWS, &[]).await).unwrap();
-    assert_eq!(rows, again);
-    let r = rows.as_array().unwrap();
-    assert_eq!(r.len(), 1, "{rows}");
-    assert_eq!(
+    // 꺼지거나 지워진 계정은 범위가 맞아도, 열린 회신권이 있어도 못 부른다.
+    let root = one(
+        &pool,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'root', 'user') returning id::text",
+        &[&ch, &owner],
+    )
+    .await;
+    let owned = &facts[&agents[3]];
+    assert_eq!(owned.invoke_scope, "owner");
+    exec(
+        &pool,
+        "insert into invoke_reply_grant(grantee_id, granter_id, thread_root_id, expires_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, now() + interval '1 hour')",
+        &[&bare, &owned.agent_id, &root],
+    )
+    .await;
+    let reply = async || gate_in(&pool, owned, &bare, &ch, Via::Mention, Some(&root)).await;
+    let open = &facts[&agents[0]];
+    assert_eq!(open.invoke_scope, "community");
+    assert!(reply().await);
+    for (set, unset) in [
         (
-            &r[0]["branch"],
-            &r[0]["relation"],
-            &r[0]["scope"],
-            &r[0]["who"]
+            "update account set disabled_at = now() where id = $1::uuid",
+            "update account set disabled_at = null where id = $1::uuid",
         ),
         (
-            &json!("looser"),
-            &json!("owner"),
-            &json!("list"),
-            &json!(owner)
-        )
+            "update account set deleted_at = now() where id = $1::uuid",
+            "update account set deleted_at = null where id = $1::uuid",
+        ),
+    ] {
+        for who in [&bare, &bob, &owner] {
+            exec(&pool, set, &[who]).await;
+        }
+        assert!(!reply().await);
+        for (f, who) in [
+            (open, &bare),
+            (open, &bob),
+            (owned, &owner),
+            (&facts[&listed], &owner),
+        ] {
+            assert!(old_answer(&pool, f, who, &ch).await);
+            assert!(!gate(&pool, f, who, &ch, Via::Mention).await);
+        }
+        for who in [&bare, &bob, &owner] {
+            exec(&pool, unset, &[who]).await;
+        }
+        assert!(reply().await);
+        assert!(gate(&pool, open, &bob, &ch, Via::Mention).await);
+    }
+}
+
+/// 쓰기 풀을 여는 확인 — 읽을 표나 함수가 하나라도 모자라면 이름이 나온다.
+#[tokio::test]
+async fn missing_names_what_the_role_cannot_read() {
+    let Some(pool) = pool().await else { return };
+    assert!(missing(&pool).await.unwrap().is_empty());
+    exec(&pool, "drop function agent_use_items(uuid, jsonb)", &[]).await;
+    assert_eq!(
+        missing(&pool).await.unwrap(),
+        ["agent_use_relation / agent_use_items"]
     );
-    assert!(r[0]["us"].as_i64().unwrap() > 0);
 }

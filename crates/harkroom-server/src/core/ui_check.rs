@@ -350,7 +350,13 @@ impl BeforeCommit for Notify {
             .bind(line_id)
             .execute(&mut **tx)
             .await?;
-            super::wake_write::along_one(tx, line_id, &self.agent).await?;
+            super::wake_write::along_one(
+                tx,
+                line_id,
+                &self.agent,
+                &super::wake_origin::Stamp::unknown(super::wake_origin::WakeOrigin::UiAction),
+            )
+            .await?;
             crate::write::emit_event(
                 tx,
                 &json!({ "type": "inbox.updated", "accountId": self.agent }),

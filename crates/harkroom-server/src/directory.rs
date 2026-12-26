@@ -68,11 +68,29 @@ fn quote(s: &str) -> String {
 }
 
 /// DB 오류 → TS 의 오류 처리기와 같은 500 꼴. 원문은 싣지 않는다(앞단 `auth::layer` 와 같은 원칙).
+/// 잠금을 정해진 시간 안에 못 잡았나(55P03 lock_not_available).
+pub(crate) fn is_lock_timeout(e: &sqlx::Error) -> bool {
+    e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03")
+}
+
+/// DB 오류의 답 — 잠금을 못 잡은 것이면 503 `busy`(`retry-after`), 그 밖은 500.
 pub(crate) fn internal(e: sqlx::Error) -> Response {
     eprintln!(
         "front: directory query failed: {}",
         crate::db_trace::kind(&e)
     );
+    if is_lock_timeout(&e) {
+        let mut r = json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy",
+            "another change is in progress; try again shortly",
+        );
+        r.headers_mut().insert(
+            header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("2"),
+        );
+        return r;
+    }
     json_err(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
@@ -129,22 +147,35 @@ pub async fn accounts(State(pool): State<PgPool>, _: RequireAccount) -> Response
     }
 }
 
-const DMS: &str = concat!(
-    "select json_build_object('dms', coalesce(json_agg(",
-    "json_build_object('id', x.id, 'memberIds', x.member_ids, 'lastMessageAt', x.last_text) ",
-    "order by x.last_text desc nulls last, x.created_at desc), '[]'::json))::text ",
-    "from (select c.id, c.created_at, ",
-    "array_agg(m.account_id order by m.account_id) as member_ids, ",
-    // TS 는 `max(created_at)::text`(세션 시간대의 PG 글자꼴)를 그대로 내고, `order by "lastMessageAt"` 도 그 **글자** 순이다 — 같게 한다.
-    "(select max(msg.created_at)::text from message msg where msg.channel_id = c.id and msg.deleted_at is null) as last_text ",
-    "from channel c join channel_member m on m.channel_id = c.id ",
-    "where c.kind = 'dm' and exists (select 1 from channel_member me where me.channel_id = c.id and me.account_id = $1::uuid) ",
-    "group by c.id) x"
-);
+/// DM 목록에 싣는 마지막 글 앞부분의 글자 상한.
+const DM_PREVIEW_MAX: usize = 300;
+
+/// 마지막 글은 채널마다 `(channel_id, seq)` 색인의 맨 뒤 한 줄만 짚는다 — 시각(`lastMessageAt`)과 앞부분이 **같은 글**에서 나온다.
+/// 전에는 `max(created_at)` 이 DM 의 글을 전부 읽었다(글이 쌓일수록 느려진다).
+fn dms_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        format!(
+            "select json_build_object('dms', coalesce(json_agg(\
+             json_build_object('id', x.id, 'memberIds', x.member_ids, 'lastMessageAt', l.at_text, 'lastMessage', l.msg) \
+             order by l.at_text desc nulls last, x.created_at desc), '[]'::json))::text \
+             from (select c.id, c.created_at, array_agg(cm.account_id order by cm.account_id) as member_ids \
+               from channel c join channel_member cm on cm.channel_id = c.id \
+               where c.kind = 'dm' and exists (select 1 from channel_member me where me.channel_id = c.id and me.account_id = $1::uuid) \
+               group by c.id) x \
+             left join lateral (\
+               select m.created_at::text as at_text, json_build_object('id', m.id, 'authorId', m.author_id, 'kind', m.kind, \
+                 'text', left({body}, {DM_PREVIEW_MAX})) as msg \
+               from message m where m.channel_id = x.id and m.deleted_at is null order by m.seq desc limit 1) l on true",
+            // 시스템 글의 자리표시자까지 푼 본문 — 다른 목록과 같은 조각.
+            body = crate::core::channels::frag("display_body_m"),
+        )
+    })
+}
 
 /// `GET /dms` — 내가 든 DM, 마지막 말 시각 최근순.
 pub async fn dms(State(pool): State<PgPool>, RequireAccount(me, _): RequireAccount) -> Response {
-    match one_json(&pool, DMS, Some(&me.id)).await {
+    match one_json(&pool, dms_sql(), Some(&me.id)).await {
         Ok(b) => json_ok(b),
         Err(r) => r,
     }

@@ -32,7 +32,7 @@ import { ThreadPanel } from './ThreadPanel';
 import { openWindow, popOutChannel } from '../lib/windowActions';
 import { TerminalPanel } from './TerminalPanel';
 import { ArtifactPanel } from './ArtifactPreview';
-import { previewLayout } from '../lib/previewLayout';
+import { previewLayout, terminalInThread } from '../lib/previewLayout';
 import { SearchPalette, type SearchScope } from './SearchPalette';
 import { ChannelSettingsSheet } from './ChannelSettingsSheet';
 import { Profile } from './Profile';
@@ -62,7 +62,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
   const terminalTarget = useActiveStore((s) => s.terminalTarget);
   // 미리보기가 열린 동안 내용 칸은 둘 — 누른 칸 + 미리보기(`lib/previewLayout.ts`, designer 수정 1).
   const previewFrom = useActiveStore((s) => (s.artifactPreview ? s.artifactPreviewFrom ?? 'channel' : null));
-  const { hideMain, hideThread, hideTerminal, fillPreview } = previewLayout(previewFrom, !!threadRootId);
+  const { hideThread, hideTerminal } = previewLayout(previewFrom);
   const history = useActiveStore((s) => s.history);
   const historyIndex = useActiveStore((s) => s.historyIndex);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -354,7 +354,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
       )}
       <Sidebar
         panel={railPanel}
-        onOpenChannelDirectory={() => setChannelDirectoryOpen(true)}
+        onOpenSearch={() => { setSearchInitialScope('all'); setSearchOpen(true); }}
         /* 에이전트 격자의 카드가 여는 곳. 신호는 `#279` 의 `onOpenSettings(section, targetId)`
            를 **재사용**한다 — 프로필의 `에이전트 설정` 버튼과 본문 멘션이 이미 그것으로 같은
            자리를 열고 있으므로, 새 신호를 만들면 같은 문에 손잡이가 셋이 된다. */
@@ -462,7 +462,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
             `ThreadPanel`·`TerminalPanel` 은 **형제로 그대로** 남는다 — 관제탑에서 문을
             열면 그 오른쪽에 서므로, 목록에서 방금 누른 줄이 밀려나지 않는다.
           */}
-          {hideMain ? null : railPanel === 'agents' ? (
+          {railPanel === 'agents' ? (
             <AgentTower
               onOpenThread={(rootId) => {
                 // 칸을 **되돌린 뒤** 연다. 관제탑이 본문을 쥔 채로 스레드를 열면 스레드
@@ -508,12 +508,14 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
           {/* #141: 터미널은 스레드 패널과 **같은 자리**를 쓰고 둘이 나란히 열린다.
               채널 레이아웃 안에 심지 않는다 — `#189`(앱 안 터미널 패널이 어디서 도는가)가
               열려 있어서, 지금 심으면 그 결정이 코드로 먼저 굳는다. */}
-          {terminalTarget && !hideTerminal && <TerminalPanel />}
-          {/* 미리보기(아티팩트) 패널(④) — 오른쪽 줄. 열린 동안 누른 칸 하나만 곁에 남는다(위 hideMain 주석). */}
-          <ArtifactPanel fill={fillPreview} />
+          {terminalTarget && !hideTerminal && !terminalInThread(terminalTarget, threadRootId) && <TerminalPanel />}
+          {/* 채널 카드의 미리보기 패널(④) — 오른쪽 줄. 스레드 카드의 것은 스레드의 옆 칸이 그린다(`ThreadSide`). */}
+          <ArtifactPanel place="channel" />
         </div>
       </div>
-      <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope} />
+      {/* 커뮤니티가 바뀌면 새로 선다 — 앞 커뮤니티의 결과·스레드 id 를 새 서버에 들고 가지 않는다. */}
+      <SearchPalette key={activeEntry?.id} open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope}
+        onOpenChannelDirectory={() => setChannelDirectoryOpen(true)} />
       <ChannelSettingsSheet />
       {profileAccountId && (
         <Profile

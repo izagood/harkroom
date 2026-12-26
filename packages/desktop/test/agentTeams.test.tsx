@@ -434,19 +434,19 @@ describe('팀 설정 화면 (#172)', () => {
    *
    * 되돌려 RED: 두 문구 중 하나를 지우면 그 단언이 빨개진다.
    */
-  it('7c. 팀과 Handle Groups 가 서로를 가리킨다', async () => {
+  it('7c. 팀과 그룹이 서로를 가리킨다', async () => {
     mountTeams();
     await openTeam();
-    // 팀 → 집합
-    expect(screen.getByTestId('team-mention-note').textContent).toContain('Handle Groups');
+    // 팀 → 그룹
+    expect(screen.getByTestId('team-mention-note').textContent).toContain('멤버와 그룹');
     cleanup();
 
-    // 집합 → 팀
+    // 그룹 → 팀
     const api = fakeApi({});
     setController(new Controller(api, fakeWsFactory().makeWs));
-    const { HandleGroupsSettings } = await import('../src/components/settings/HandleGroupsSettings');
-    render(<HandleGroupsSettings />);
-    expect(screen.getByText(/에이전트를 묶으려면 설정 › 에이전트/)).toBeTruthy();
+    const { HandleGroupsPanel } = await import('../src/components/settings/HandleGroupsSettings');
+    render(<HandleGroupsPanel />);
+    expect(screen.getByText(/에이전트를 묶는 것은 「에이전트」의 팀/)).toBeTruthy();
   });
   /**
    * 팀장 지정(046).
@@ -571,8 +571,8 @@ describe('설정 목차에서 Teams 가 사라졌다 (문서 4단계)', () => {
     // 목차 이름은 이제 사전 키다(UX ④) — 줄의 **id** 로 잰다.
     const ids = SETTINGS_GROUPS.flatMap((g) => g.items.map((i) => i.id as string));
     expect(ids).not.toContain('teams');
-    // `handle-groups` 는 **남는다** — 갈라 두기로 한 결정(`sections.ts` 의 근거).
-    expect(ids).toContain('handle-groups');
+    // 사람 묶음(그룹)은 팀과 합치지 않는다 — 「멤버와 그룹」의 탭이다(`sections.ts` 의 근거).
+    expect(ids).toContain('invite');
     // 옛 배선이 들고 오는 `'teams'` 는 섹션이 아니다.
     expect(isSectionId('teams')).toBe(false);
     expect(isSectionId('agents')).toBe(true);
@@ -586,7 +586,7 @@ describe('설정 목차에서 Teams 가 사라졌다 (문서 4단계)', () => {
     setController(new Controller(api, fakeWsFactory().makeWs));
     render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole('button', { name: '목록' }));
+    fireEvent.click(screen.getByRole('button', { name: '에이전트' }));
     // 기본 묶음은 **에이전트**다 — 그것이 이 화면의 오늘 모양이고, 팀이 기본이 되면
     // 에이전트를 보러 온 사람이 매번 탭을 눌러야 한다.
     await waitFor(() => expect(screen.getByTestId('agent-list')).toBeTruthy());
@@ -644,7 +644,7 @@ describe('멤버 패널 팀 추가 (#172)', () => {
 
   const sidebar = () => render(
     <SidebarWithSheet panel="home"
-      onOpenChannelDirectory={vi.fn()} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+      onOpenSearch={vi.fn()} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
       collapsed={false} onToggleCollapse={vi.fn()} />,
   );
 

@@ -1,10 +1,8 @@
 /**
  * 스레드 머리의 모델 줄(결정 1·A, 10). 이 스레드에 나온 에이전트마다 칩 하나다.
  *
- * **지정이 하나도 없으면 줄을 세우지 않는다**(결정 10) — 머리줄의 `모델 · 모두 기본` 칩 하나로
- * 접고, 누르면 이 줄이 열린다. 자격 고정(CR7)도 지정으로 센다 — 첫 턴 뒤 고정된 자격이 접힌 칩 뒤에
- * 숨으면 「이 스레드 내용이 어느 연결로 가나」를 아무도 못 본다(s213). 대부분의 스레드는 기본값으로 돌고, 그 스레드마다 칩 줄이 서면
- * 사람은 그 줄을 읽지 않게 된다.
+ * 머리의 「상세」 안에 선다(시안 6판). 머리에는 두지 않는다 — 대부분의 스레드는 기본값으로 돌고, 스레드마다 칩 줄이 서면
+ * 사람은 그 줄을 읽지 않게 된다. 듣지 않게 된 지정(stale)만 「확인할 것」 줄이 따로 알린다.
  *
  * 누가 나왔나: 스레드 글의 작성자 중 에이전트 + 본문이 부른 에이전트(`<@id>` 토큰) + 지정이
  * 있는 에이전트. 지정이 있는데 스레드에 안 보이는 에이전트도 빼지 않는다 — 값이 걸려 있다.
@@ -29,27 +27,6 @@ export function threadAgentIds(thread: readonly MessageRow[], isAgent: (id: stri
   }
   for (const id of setIds) seen.add(id);
   return [...seen];
-}
-
-/** 머리줄에 접힌 칩. 지정(모델 또는 자격 고정)이 있으면 그리지 않는다(그때는 줄이 늘 서 있다). */
-export function ThreadModelCollapsed({ rootId, expanded, onToggle, credentialPinned = false }: {
-  rootId: string; expanded: boolean; onToggle: () => void; credentialPinned?: boolean;
-}) {
-  const t = useT();
-  const rows = useActiveStore((s) => s.threadAgentModels[rootId]);
-  // 아직 못 받았거나 지정이 있으면 접힌 칩이 없다.
-  if (!rows || rows.length > 0 || credentialPinned) return null;
-  return (
-    <button
-      type="button"
-      data-testid="thread-models-collapsed"
-      aria-expanded={expanded}
-      onClick={onToggle}
-      className="rounded-row border border-dashed border-border px-1.5 py-0.5 text-meta text-fg-subtle hover:bg-surface-sunken"
-    >
-      {t('threadModel.allDefault')}
-    </button>
-  );
 }
 
 /**

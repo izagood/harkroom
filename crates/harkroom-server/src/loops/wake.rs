@@ -60,7 +60,8 @@ pub async fn fire_one_due(pool: &PgPool, skip: &mut Vec<String>) -> Result<bool,
                 .bind(&message_id)
                 .execute(&mut *tx)
                 .await?;
-            crate::core::wake_write::along_one(&mut tx, &message_id, &account_id).await?;
+            let stamp = crate::core::wake_origin::reservation(&mut tx, &id, &message_id).await?;
+            crate::core::wake_write::along_one(&mut tx, &message_id, &account_id, &stamp).await?;
             // W1 — 예약 줄이 가리키는 위임(인자 `delegationId`, 목적 루프 줄이면 그 작업의 위임)을 깨움 행에 찍는다(찍기만).
             crate::core::delegation_thread::stamp_wake_line(&mut tx, &message_id, &account_id).await;
             // s58 — 그 스레드에 이 에이전트의 열린 작업이 없으면 얇은 뿌리 작업을 세운다(스위치 `HARKROOM_LIGHT_WORK`, 기본 꺼짐).

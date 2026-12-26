@@ -851,6 +851,17 @@ pub async fn answer(
     me: &Account,
     args: &Value,
 ) -> Option<String> {
+    answer_for(read, write_pool, me, args, &[]).await
+}
+
+/// [`answer`] — 읽기에서 근거 채널을 `askers` 도 모두 볼 때만 글자를 싣는다. 이 스레드를 보는지는 부르는 쪽이 먼저 본다.
+pub async fn answer_for(
+    read: &PgPool,
+    write_pool: Option<&PgPool>,
+    me: &Account,
+    args: &Value,
+    askers: &[String],
+) -> Option<String> {
     let parsed = match parse(args) {
         Ok(a) => a,
         Err((code, m)) => return Some(err(code, &m)),
@@ -896,7 +907,7 @@ pub async fn answer(
         Args::Read {
             include_superseded, ..
         } => {
-            let v = read_for(read, &me.id, &root, include_superseded).await?;
+            let v = read_seen_by(read, &me.id, askers, &root, include_superseded).await?;
             Some(text_result(&v.to_string()))
         }
     }
@@ -910,11 +921,21 @@ pub async fn read_for(
     root: &str,
     include_superseded: bool,
 ) -> Option<Value> {
-    let own = read_one(read, me_id, root, include_superseded).await?;
+    read_seen_by(read, me_id, &[], root, include_superseded).await
+}
+
+async fn read_seen_by(
+    read: &PgPool,
+    me_id: &str,
+    askers: &[String],
+    root: &str,
+    include_superseded: bool,
+) -> Option<Value> {
+    let own = read_one(read, me_id, askers, root, include_superseded).await?;
     // C7 — 이어 온 스레드면 앞 스레드의 **살아 있는** 줄을 참조로 합친다(뒤집힌 줄은 그 스레드에서 읽는다).
     let mut parents = Vec::new();
     for p in super::thread_chain::ancestors(read, root).await {
-        if let Some(v) = read_one(read, me_id, &p, false).await {
+        if let Some(v) = read_one(read, me_id, askers, &p, false).await {
             parents.push((p, v));
         }
     }
@@ -925,6 +946,7 @@ pub async fn read_for(
 async fn read_one(
     read: &PgPool,
     me_id: &str,
+    askers: &[String],
     root: &str,
     include_superseded: bool,
 ) -> Option<Value> {
@@ -935,7 +957,10 @@ async fn read_one(
         if !seen.contains_key(&r.source_channel) {
             let v = crate::core::msg_read::channel_visible(read, me_id, &r.source_channel)
                 .await
-                .ok()?;
+                .ok()?
+                && crate::core::principal_read::all_see(read, askers, &r.source_channel)
+                    .await
+                    .ok()?;
             seen.insert(r.source_channel.clone(), v);
         }
     }

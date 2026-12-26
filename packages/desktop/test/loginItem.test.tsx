@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { LoginItemHost } from '../src/components/LoginItemHost';
-import { ThisOperatorSettings } from '../src/components/settings/ThisOperatorSettings';
+import { ThisDeviceRows } from '../src/components/settings/ThisDeviceRows';
 import {
   loginItemStorage, loginItemView, resetLoginItemForTest, setLoginItemSurface, shouldAskLoginItem,
   type LoginItemStatus, type LoginItemSurface,
@@ -92,14 +92,14 @@ describe('loginItemView', () => {
       expect(`${String(KO[k])}${String(EN[k])}`).not.toMatch(/데몬|daemon/i);
     }
     expect(en['loginItem.label']).toBe('Start at login');
-    expect(ko['loginItem.label']).toBe('로그인할 때 자동으로 시작');
+    expect(ko['loginItem.label']).toBe('컴퓨터를 켜면 자동으로 시작');
   });
 });
 
-describe('설정 › 이 머신의 오퍼레이터 「시작」 줄', () => {
+describe('설정 › 실행 기기 자동 시작 줄', () => {
   it('macOS 13 미만·데스크톱 밖이면 묶음째 숨긴다', async () => {
     setLoginItemSurface(fakeSurface('unsupported'));
-    render(<ThisOperatorSettings />);
+    render(<ThisDeviceRows />);
     await screen.findByText(en['fda.group']).catch(() => null);
     expect(screen.queryByTestId('login-item-row')).toBeNull();
   });
@@ -107,7 +107,7 @@ describe('설정 › 이 머신의 오퍼레이터 「시작」 줄', () => {
   it('꺼짐 → 스위치를 켜면 켜짐, 이 기기에 「켰음」을 적는다', async () => {
     const s = fakeSurface('off');
     setLoginItemSurface(s);
-    render(<ThisOperatorSettings />);
+    render(<ThisDeviceRows />);
     const row = await screen.findByTestId('login-item-row');
     expect(row.dataset.state).toBe('off');
     expect(screen.queryByTestId('login-item-chip')).toBeNull();
@@ -122,7 +122,7 @@ describe('설정 › 이 머신의 오퍼레이터 「시작」 줄', () => {
     let fail = true;
     const s = fakeSurface('off', (on) => (on && fail ? new Error('Operation not permitted (code 1)') : on ? 'on' : 'off'));
     setLoginItemSurface(s);
-    render(<ThisOperatorSettings />);
+    render(<ThisDeviceRows />);
     await screen.findByTestId('login-item-row');
     fireEvent.click(screen.getByTestId('login-item-switch'));
     await waitFor(() => expect(screen.getByTestId('login-item-row').dataset.state).toBe('failed'));
@@ -136,10 +136,10 @@ describe('설정 › 이 머신의 오퍼레이터 「시작」 줄', () => {
   it('승인 대기 — 스위치는 켜진 채 주의 칩과 [시스템 설정 열기]', async () => {
     const s = fakeSurface('approval');
     setLoginItemSurface(s);
-    render(<ThisOperatorSettings />);
+    render(<ThisDeviceRows />);
     const row = await screen.findByTestId('login-item-row');
     await waitFor(() => expect(row.dataset.state).toBe('approval'));
-    expect(screen.getByTestId('login-item-chip').textContent).toBe(en['loginItem.chip.approval']);
+    expect(screen.getByTestId('login-item-chip').textContent).toContain(en['loginItem.chip.approval']);
     expect((screen.getByTestId('login-item-switch') as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByTestId('login-item-open-system'));
     expect(s.openSettings).toHaveBeenCalledTimes(1);
@@ -148,7 +148,7 @@ describe('설정 › 이 머신의 오퍼레이터 「시작」 줄', () => {
   it('칩·버튼이 있어도 줄 이름·설명을 누르면 스위치가 바뀐다 — [시스템 설정 열기]가 눌리지 않는다', async () => {
     const s = fakeSurface('approval');
     setLoginItemSurface(s);
-    render(<ThisOperatorSettings />);
+    render(<ThisDeviceRows />);
     await waitFor(() => expect(screen.getByTestId('login-item-row').dataset.state).toBe('approval'));
     // 버튼은 label 밖이다.
     expect(screen.getByTestId('login-item-open-system').closest('label')).toBeNull();
@@ -161,7 +161,7 @@ describe('설정 › 이 머신의 오퍼레이터 「시작」 줄', () => {
   it('여기서 켰는데 꺼짐으로 읽히면 「시스템 설정에서 꺼짐」 — 칩 없이 설명만', async () => {
     loginItemStorage.setWanted(true);
     setLoginItemSurface(fakeSurface('off'));
-    render(<ThisOperatorSettings />);
+    render(<ThisDeviceRows />);
     await waitFor(() => expect(screen.getByTestId('login-item-row').dataset.state).toBe('system'));
     expect(screen.queryByTestId('login-item-chip')).toBeNull();
     expect(screen.getByTestId('login-item-row').textContent).toContain(en['loginItem.row.system']);
@@ -172,7 +172,7 @@ describe('설정 › 이 머신의 오퍼레이터 「시작」 줄', () => {
     try {
       loginItemStorage.setWanted(true);
       setLoginItemSurface(fakeSurface('off'));
-      render(<ThisOperatorSettings />);
+      render(<ThisDeviceRows />);
       await waitFor(() => expect(screen.getByTestId('login-item-row').dataset.state).toBe('system'));
       const text = screen.getByTestId('login-item-row').textContent ?? '';
       expect(text).toContain(en['loginItem.row.systemLinux']);

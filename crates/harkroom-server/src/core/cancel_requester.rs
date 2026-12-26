@@ -1,9 +1,11 @@
 //! 턴을 시킨 본인의 멈추기 — `POST /agent-sessions/{id}/cancel` 을 소유자·admin 이 아닌 계정이 불렀을 때의 판정과 정리 범위.
 //!
 //! - 여는 것은 멈추기 하나다. 터미널 열기·붙기의 문([`super::relay_routes::Door::OwnerOnly`])은 이 모듈을 부르지 않는다.
-//! - 시킨 사람은 턴 임대의 `principal_account_id`(서버가 발급 때 적은 값)로만 읽는다. 세션에는 임대 id 가 없으므로 그 에이전트·
-//!   채널·스레드의 살아 있는 임대로 잇는다([`leases_allow`]): 살아 있는 임대가 **전부** 나의 것이고, 그 자리에서 도는 멘션 세션이
-//!   임대보다 많지 않고, 이 세션이 가장 이른 임대가 선 뒤에 시작했을 때만이다(시작 시각을 못 읽으면 거절). 시킨 사람이 빈 임대·남의 임대가 하나라도 섞였거나 임대가 없으면 거절한다.
+//! - 시킨 사람은 턴 임대의 `principal_account_id`(서버가 발급 때 적은 값)로만 읽는다. 세션과 임대는
+//!   러너가 세션에 실은 원인 글 id(`causeMessageId`, 임대를 청할 때 낸 것과 같은 값)로 잇는다: 그 글로 난 살아 있는 임대가 나의 것이어야 한다.
+//!   칸이 없거나(옛 러너) 꼴이 틀리면 거절한다. 세션은 임대보다 먼저 열리므로 시각으로는 잇지 않는다.
+//! - 같은 에이전트·채널·스레드의 살아 있는 임대가 **전부** 나의 것이고 그 자리에서 도는 멘션 세션이 임대보다 많지 않을 때만이다
+//!   ([`leases_allow`]). 시킨 사람이 빈 임대·남의 임대가 하나라도 섞였거나 임대가 없으면 거절한다.
 //! - 멘션 턴만이다. 사람이 연 터미널(`mode` 가 `mention` 이 아닌 세션)과 스레드 없는 세션은 거절한다.
 //! - 정리도 그 사람이 시킨 것만 닫는다: 위임은 위임 글을 쓴 사람(사람 글) 또는 위임 글에 옮겨 적힌 시킨 사람이 나인 것
 //!   ([`DELEGATIONS_SQL`]), 예약은 예약 줄에 옮겨 적힌 시킨 사람이 나인 것([`WAKES_COND`]). 빈 값은 남의 것으로 보고 남긴다.
@@ -12,14 +14,15 @@
 use super::relay::Session;
 use serde_json::Value;
 use sqlx::PgPool;
+use std::collections::HashMap;
 
 /// 감사 줄의 `detail.via` — 이 길로 멈춘 줄. 턴 끝 판정은 이 줄을 멈춘 사람이 시킨 턴에만 취소로 읽는다.
 pub const VIA: &str = "requester";
 
-/// `$1` 에이전트 · `$2` 채널 · `$3` 스레드 · `$4` 나 · `$5` 세션이 시작한 때 —
-/// (살아 있는 임대 수, 그 가운데 내가 시킨 수, 세션이 가장 이른 임대보다 앞서지 않는가).
+/// `$1` 에이전트 · `$2` 채널 · `$3` 스레드 · `$4` 나 · `$5` 세션의 원인 글 —
+/// (살아 있는 임대 수, 그 가운데 내가 시킨 수, 그 원인 글로 난 임대가 내가 시킨 것인가).
 pub const LEASES_SQL: &str = "select count(*)::int8, count(*) filter (where $4::uuid = principal_account_id)::int8, \
-            coalesce(min(created_at) <= $5::timestamptz, false) \
+            coalesce(bool_or(cause_message_id = $5::uuid and $4::uuid = principal_account_id), false) \
        from secret_turn_lease \
       where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid \
         and ended_at is null and expires_at > now()";
@@ -55,30 +58,100 @@ pub fn leases_allow(live: i64, mine: i64, sessions: usize) -> bool {
     live > 0 && live == mine && sessions as i64 <= live
 }
 
-/// `me` 가 이 세션의 턴을 시킨 본인인가. `peers` 는 그 에이전트의 도는 세션 전부(이 세션 포함).
+/// 이 세션과 `me` 의 사이. 멈추기 문과 화면 목록이 같은 판정을 쓴다([`standing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// 내가 시킨 턴인지 알 수 없거나 아니다.
+    No,
+    /// 내가 시킨 턴이 그 자리에서 돌지만 다른 턴과 가를 수 없다 — 멈추기는 거절한다.
+    Mixed,
+    /// 내가 시킨 턴이다 — 멈출 수 있다.
+    Mine,
+}
+
+/// 임대로 하는 판정(순수) — `linked` 는 이 세션의 원인 글로 난 임대가 내가 시킨 것인가.
+pub fn standing_of(live: i64, mine: i64, sessions: usize, linked: bool) -> Standing {
+    if !linked || mine <= 0 {
+        Standing::No
+    } else if leases_allow(live, mine, sessions) {
+        Standing::Mine
+    } else {
+        Standing::Mixed
+    }
+}
+
+/// `peers` 는 그 에이전트의 도는 세션 전부(이 세션 포함).
+pub async fn standing(
+    pool: &PgPool,
+    me: &str,
+    session: &Session,
+    peers: &[Session],
+) -> Result<Standing, sqlx::Error> {
+    let Some(at) = place(session) else {
+        return Ok(Standing::No);
+    };
+    // 러너가 적은 값이다. 없거나 꼴이 틀리면 어느 임대의 세션인지 모른다.
+    let cause = field(session, "causeMessageId");
+    if !super::channels::is_uuid(cause) {
+        return Ok(Standing::No);
+    }
+    let sessions = peers.iter().filter(|s| place(s) == Some(at)).count();
+    let (live, mine, linked): (i64, i64, bool) = sqlx::query_as(LEASES_SQL)
+        .bind(at.0)
+        .bind(at.1)
+        .bind(at.2)
+        .bind(me)
+        .bind(cause)
+        .fetch_one(pool)
+        .await?;
+    Ok(standing_of(live, mine, sessions, linked))
+}
+
+/// `me` 가 이 세션의 턴을 시킨 본인인가.
 pub async fn is_requester(
     pool: &PgPool,
     me: &str,
     session: &Session,
     peers: &[Session],
 ) -> Result<bool, sqlx::Error> {
-    let Some(at) = place(session) else {
-        return Ok(false);
-    };
-    // 러너가 적은 값이다. 없거나 꼴이 틀리면 임대와 앞뒤를 가릴 수 없다.
-    let Some(started) = super::relay_live::iso_instant(field(session, "startedAt")) else {
-        return Ok(false);
-    };
-    let sessions = peers.iter().filter(|s| place(s) == Some(at)).count();
-    let (live, mine, after): (i64, i64, bool) = sqlx::query_as(LEASES_SQL)
-        .bind(at.0)
-        .bind(at.1)
-        .bind(at.2)
-        .bind(me)
-        .bind(started)
-        .fetch_one(pool)
-        .await?;
-    Ok(after && leases_allow(live, mine, sessions))
+    Ok(standing(pool, me, session, peers).await? == Standing::Mine)
+}
+
+/// `$1` 이 시킨 살아 있는 임대의 자리(에이전트, 채널, 스레드) — 목록이 세션마다 묻지 않게 먼저 거른다.
+pub const PLACES_SQL: &str = "select distinct agent_id::text, channel_id::text, thread_root_id::text \
+       from secret_turn_lease \
+      where $1::uuid = principal_account_id and thread_root_id is not null \
+        and ended_at is null and expires_at > now()";
+
+/// `candidates`(남의 에이전트의 보이는 세션) 가운데 내가 시킨 것 — 세션 id → 멈출 수 있는가. `all` 은 도는 세션 전부다.
+pub async fn requested(
+    pool: &PgPool,
+    me: &str,
+    candidates: &[&Session],
+    all: &[Session],
+) -> Result<HashMap<String, bool>, sqlx::Error> {
+    let mut out = HashMap::new();
+    if !candidates.iter().any(|s| place(s).is_some()) {
+        return Ok(out);
+    }
+    let places: Vec<(String, String, String)> =
+        sqlx::query_as(PLACES_SQL).bind(me).fetch_all(pool).await?;
+    for s in candidates {
+        let Some(at) = place(s) else { continue };
+        if !places
+            .iter()
+            .any(|p| (p.0.as_str(), p.1.as_str(), p.2.as_str()) == at)
+        {
+            continue;
+        }
+        match standing(pool, me, s, all).await? {
+            Standing::No => {}
+            v => {
+                out.insert(field(s, "sessionId").to_owned(), v == Standing::Mine);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// 위임 `ids` 가운데 `who` 가 시킨 것만 남긴다(순서 유지).
@@ -111,6 +184,20 @@ mod tests {
         assert!(!leases_allow(1, 0, 1), "남이 시켰거나 빈 임대");
         assert!(!leases_allow(2, 1, 1), "섞이면 어느 세션인지 모른다");
         assert!(!leases_allow(1, 1, 2), "임대를 모르는 세션이 섞였다");
+    }
+
+    #[test]
+    fn the_list_and_the_door_share_one_judgement() {
+        assert_eq!(standing_of(1, 1, 1, true), Standing::Mine);
+        assert_eq!(standing_of(2, 1, 2, true), Standing::Mixed);
+        assert_eq!(standing_of(1, 1, 2, true), Standing::Mixed);
+        assert_eq!(standing_of(1, 0, 1, true), Standing::No);
+        assert_eq!(standing_of(0, 0, 1, true), Standing::No);
+        assert_eq!(
+            standing_of(1, 1, 1, false),
+            Standing::No,
+            "이 세션의 임대가 내가 시킨 것이 아니다"
+        );
     }
 
     #[test]

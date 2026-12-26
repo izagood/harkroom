@@ -827,6 +827,7 @@ async fn patch_native(
     let r: Result<(), sqlx::Error> = async {
         if let Some(names) = &names {
             let mut tx = write.begin().await?;
+            super::use_grant_revoke::lock(&mut tx).await?;
             let detached: Vec<String> = sqlx::query_scalar("delete from agent_mcp_server where agent_id = $1::uuid and not (name = any($2::text[])) returning name")
                 .bind(id)
                 .bind(names)
@@ -1163,6 +1164,7 @@ async fn save_with_owner(
     by: &str,
 ) -> sqlx::Result<()> {
     let mut tx = write.begin().await?;
+    super::use_grant_revoke::lock(&mut tx).await?;
     sqlx::query(super::shared_instructions::LOCK_SQL)
         .execute(&mut *tx)
         .await?;

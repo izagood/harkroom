@@ -61,6 +61,8 @@ struct Sql {
     claim_moved: String,
     end_prior: String,
     insert: String,
+    /// [`Sql::insert`] + `auth_work_id`(마이그레이션 280) — 이을 일을 정확히 알 때만 쓴다.
+    insert_with_work: String,
     end: String,
     renew: String,
     automation_run: String,
@@ -73,6 +75,15 @@ struct Sql {
     inbox_max_age_ms: i64,
     reissue_stale_ms: i64,
     max_reissues: i64,
+}
+
+/// 임대 넣기 문장(골든)에 `auth_work_id` 칸을 더한다. 값은 마지막 자리(`$12`)다.
+fn insert_with_work(golden: &str) -> String {
+    let out = golden
+        .replacen("reissue_of)", "reissue_of, auth_work_id)", 1)
+        .replacen("$11::uuid)", "$11::uuid, $12::uuid)", 1);
+    assert!(out.contains("reissue_of, auth_work_id)") && out.contains("$11::uuid, $12::uuid)"));
+    format!("with x as ({out}) select id::text from x")
 }
 
 fn sql() -> &'static Sql {
@@ -117,6 +128,7 @@ fn sql() -> &'static Sql {
                 "with x as ({}) select id::text from x",
                 frag("turn_lease_insert")
             ),
+            insert_with_work: insert_with_work(&frag("turn_lease_insert")),
             end: frag("turn_lease_end"),
             renew: format!(
                 "with x as ({}) select to_char(x.\"expiresAt\" at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') from x",
@@ -622,7 +634,13 @@ pub async fn issue_gated(
         super::principal_shadow::Apply::for_agent(agent_id),
         principal_id.as_deref(),
     );
-    let lease_id: String = sqlx::query_scalar(s.insert.as_str())
+    // 이 턴이 잇는 일(280, 적기만) — 원인 글의 깨움 행이 모두 같은 일을 가리킬 때만. 모르면 옛 문장 그대로 넣는다(칸은 빈다).
+    let work = super::wake_origin::lease_work(&mut tx, agent_id, cause_message_id).await;
+    let insert = match work {
+        Some(_) => s.insert_with_work.as_str(),
+        None => s.insert.as_str(),
+    };
+    let mut q = sqlx::query_scalar(insert)
         .bind(sha256_hex(&token))
         .bind(agent_id)
         .bind(operator_id)
@@ -633,9 +651,11 @@ pub async fn issue_gated(
         .bind(&expires_at)
         .bind(mandate_id.as_deref())
         .bind(lease_principal.as_deref())
-        .bind(reissue.as_ref().map(|r| r.old_lease_id.as_str()))
-        .fetch_one(&mut *tx)
-        .await?;
+        .bind(reissue.as_ref().map(|r| r.old_lease_id.as_str()));
+    if let Some(w) = work.as_deref() {
+        q = q.bind(w);
+    }
+    let lease_id: String = q.fetch_one(&mut *tx).await?;
     // W1 — 원인 글 깨움 행에 찍힌 위임 id 가 하나뿐이면 임대로 옮긴다(찍기만, 읽는 곳은 W2). 실패해도 임대는 나간다(저장점).
     super::delegation_thread::copy_to_lease(&mut tx, &lease_id, agent_id, cause_message_id).await;
     // 시킨 사람 잇기 — 계산한 값을 옆 칸에 적는다. 실패해도 임대는 나간다(저장점).

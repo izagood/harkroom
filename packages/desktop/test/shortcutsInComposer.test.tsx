@@ -142,13 +142,13 @@ describe('작성창에 커서가 있어도 앱 단축키가 먹는다', () => {
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  it('작성창 밖 입력칸(사이드바 찾기)에서 ⌘K — 검색이 열리고 포커스가 검색어 칸으로 옮겨 간다', () => {
+  it('작성창 밖(사이드바 찾기 줄)에서 ⌘K — 검색이 열리고 포커스가 검색어 칸으로 옮겨 간다', () => {
     mount();
-    const find = screen.getByLabelText('찾기');
+    const find = screen.getByTestId('sidebar-find');
     find.focus();
     expect(document.activeElement).toBe(find);
     fireEvent.keyDown(find, { key: 'k', code: 'KeyK', metaKey: true });
-    const q = screen.getByLabelText('검색어 입력');
+    const q = screen.getByLabelText('찾을 낱말');
     expect(document.activeElement).toBe(q);
   });
 
@@ -160,7 +160,7 @@ describe('작성창에 커서가 있어도 앱 단축키가 먹는다', () => {
   it('작성창의 ⌘K 는 작성창 것(링크)이다 — 검색을 열지 않는다', () => {
     mount();
     fireEvent.keyDown(focusComposer(), { key: 'k', code: 'KeyK', metaKey: true });
-    expect(screen.queryByLabelText('검색어 입력')).toBeNull();
+    expect(screen.queryByLabelText('찾을 낱말')).toBeNull();
   });
 
   it('조합키 없는 글자는 그대로 글자다 — 칸·설정이 바뀌지 않는다', () => {

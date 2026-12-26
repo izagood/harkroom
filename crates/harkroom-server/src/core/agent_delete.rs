@@ -152,6 +152,7 @@ async fn delete_agent_account(
         return Ok(None);
     };
     let mut tx = pool.begin().await?;
+    super::use_grant_revoke::lock(&mut tx).await?;
     // K2c — 목록 잠금은 계정 행 잠금보다 먼저 잡는다(넣기와 같은 순서). 꺼져 있으면 아무것도 안 한다.
     super::exec_key_remove::lock_agent(&mut tx, id).await?;
     let pics: Option<(Option<String>, Option<String>)> = sqlx::query_as(

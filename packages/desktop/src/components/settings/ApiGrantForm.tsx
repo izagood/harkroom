@@ -187,7 +187,7 @@ export function ApiGrantForm({ agentId, connectors, initial, existing = null, al
       )}
       <label className="flex flex-col gap-1">
         {t('apiGrant.connector')}
-        <select aria-label={t('apiGrant.connector')} className="rounded border border-border bg-surface px-2 py-1" value={connectorId} disabled={busy || !!initial || fromExisting}
+        <select aria-label={t('apiGrant.connector')} className="app-select rounded border border-border bg-surface px-2 py-1" value={connectorId} disabled={busy || !!initial || fromExisting}
           onChange={(e) => { setConnectorId(e.target.value); setScope('read'); setHumanOnly(null); }}>
           {connectors.map((x) => <option key={x.id} value={x.id}>{x.name} — {x.baseUrl}</option>)}
         </select>
@@ -220,7 +220,7 @@ export function ApiGrantForm({ agentId, connectors, initial, existing = null, al
         <div className="rounded-row bg-warning-surface px-2 py-1.5 text-warning" data-testid="api-grant-no-expiry-warning">
           <p>⚠ {t('apiGrant.noExpiryWarn', { methods: methods.filter((m) => m !== 'GET').join('·') })}{humanOnly === 'no' ? ` ${t('apiGrant.noExpiryWarnAgentTurns')}` : ''}</p>
           <label className="mt-1 flex items-center gap-1.5 text-fg">
-            <input type="checkbox" checked={noExpiryConfirmed} disabled={busy}
+            <input type="checkbox" className="app-check" checked={noExpiryConfirmed} disabled={busy}
               onChange={(e) => { setNoExpiryConfirmed(e.target.checked); setConfirmedFor(e.target.checked ? confirmKey : null); }} />
             {t('apiGrant.noExpiryConfirm')}
           </label>

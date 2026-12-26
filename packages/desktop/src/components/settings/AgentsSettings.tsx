@@ -53,7 +53,7 @@ import { AgentMemoryCleanup } from './AgentMemoryCleanup';
 import { openWindow } from '../../lib/windowActions';
 import { fallbackState, type AgentFix, type AgentStateView, type AgentThreadRef } from '../../lib/agentStates';
 import { AgentMoreActions } from './AgentMoreActions';
-import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, usePolled } from './AgentStateView';
+import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, useDisableStopsWork, usePolled } from './AgentStateView';
 import { canSeeAgentConfig } from '../../lib/agentConfigGate';
 // 팀 묶음(`docs/desktop-agent-cards.html` 4단계). 카드가 `AgentGrid` 를 재사용하지 않은
 // 근거는 `TeamGrid` 머리 주석에 있다 — 요지는 `AgentGridPlace` 가 못 박은 것이다:
@@ -65,6 +65,7 @@ import { TeamDetail } from './TeamDetail';
 import { AVATAR_ACCEPT, AVATAR_FORMATS } from '../../lib/avatar';
 import { Identity } from '../Identity';
 import { Button, SettingsColumns, SettingsWrap } from './primitives';
+import { HelpMark } from './HelpMark';
 import { AvatarAdjustTrigger, AvatarCropHost, AvatarStatus, useAvatarEdit, type AvatarEditInput } from './avatarEdit';
 import { useAgentPool } from './useAgentPool';
 import { rowUsageOf } from '../../lib/localUsage';
@@ -558,6 +559,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const [errorCommand, setErrorCommand] = useState<{ forError: string; command: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
+  const disableStops = useDisableStopsWork();
   const extraOn = useExtraHarnesses();
   const myId = useActiveStore((s) => s.me?.id);
   // 만들기 문은 역할이 아니라 **능력**을 본다 — 서버(`POST /accounts/agents`·`POST /teams`)가 `requireCap` 이라
@@ -1122,7 +1124,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
         <div className={`flex items-baseline gap-2 px-2 py-1 ${inGroup ? 'pl-6' : ''} ${open ? 'bg-surface-hover' : ''}`}>
           <input
             type="checkbox"
-            className="flex-none self-center"
+            className="app-check flex-none self-center"
             checked={memPicked.includes(m.slug)}
             aria-label={t('agents.memory.pick', { slug: m.slug })}
             onChange={() => setMemPicked((prev) => toggleIn(prev, m.slug))}
@@ -2013,7 +2015,13 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     return (
       <div ref={gridRef} className="relative h-full min-h-0 overflow-y-auto bg-surface-raised">
         <div className="mx-auto w-full max-w-[1000px] space-y-4 px-6 py-5">
-        <h2 className="text-name font-semibold">{t('agents.list.title')}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-name font-semibold">{t('agents.list.title')}</h2>
+          {/* 기본값은 관리자만 읽고 고친다(서버 requireAdmin) — 다른 사람에게는 열 것이 없다. */}
+          {isAdmin && onOpenSection && (
+            <Button testId="agent-defaults-open" onClick={() => onOpenSection('agent-defaults')}>{t('settings.nav.agent-defaults')}</Button>
+          )}
+        </div>
         {groupTabs}
         {error && <p role="alert" className="text-meta text-danger">{error}</p>}
         {createLaneFailure && (
@@ -2132,11 +2140,12 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               )}
             </div>
             {/* 관리자만. 이 자리에는 늘 지금 할 수 있는 조작 하나만 서고(#493), 드문 것은 ⋯ 안에 있다.
-                사용 중지한 에이전트는 아래 안내 줄에서 다시 켠다 — 사용 중지 뒤에도 쉬게 하기는 남긴다. */}
+                사용 중지한 에이전트는 아래 안내 줄에서 다시 켠다. 사용 중지가 하던 일까지 멈추므로 쉬게 하기는
+                숨긴다 — 멈추지 않는 옛 서버에서만 남긴다. */}
             {selected && isAdmin && (
               <div data-testid="agent-header-actions" className="ml-auto flex shrink-0 items-center gap-2">
                 {restartSent && <span className="text-meta text-fg-muted" role="status">{t('agents.restart.sent')}</span>}
-                {(!selected.disabled || !selected.stopRequestedAt) && (
+                {(!selected.disabled || (!disableStops && !selected.stopRequestedAt)) && (
                   <button
                     data-testid="agent-rest-toggle"
                     className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-hover disabled:opacity-50"
@@ -2228,7 +2237,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 onOpenDevices={() => setDetailTab('run')}
               />
             </>)}
-            {/* #171 의 '새 에이전트 기본값' 편집 절은 **설정 › Agent defaults 로 옮겼다**
+            {/* #171 의 '새 에이전트 기본값' 편집 절은 **별도 화면으로 옮겼다**(에이전트 목록에서 연다)
                 (identity 문서 원칙 04). 개별 에이전트를 고치는 이 화면에 워크스페이스 전체에
                 걸리는 값이 앉아 있으면 지금 무엇을 고치고 있는지가 사라진다.
                 읽기는 여기 남는다 — 새 에이전트 초안(`emptyDraft`)을 채우는 서식이기 때문이다. */}
@@ -2287,7 +2296,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 */}
                 {selected && (
                   <div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2 whitespace-nowrap">
                       <AvatarAdjustTrigger edit={avatarEdit} enabled={!!selected.avatarAttachmentId} testId="agent-avatar-adjust-photo">
                         <Identity account={selected} className="h-12 w-12 text-base" variant="avatar" />
                       </AvatarAdjustTrigger>
@@ -2320,15 +2329,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                           <Button onClick={avatarEdit.cancelRemove}>{t('agents.profile.avatarRemoveCancel')}</Button>
                         </>
                       ) : (
-                        <Button variant="danger" disabled={avatarEdit.busy} onClick={avatarEdit.askRemove}>
+                        // 조용한 글자다 — 되돌릴 수 없는 걸음은 다음의 「정말 지우기」이고, 빨강은 거기서만 쓴다.
+                        <button type="button" disabled={avatarEdit.busy} onClick={avatarEdit.askRemove}
+                          className="rounded-row px-2 py-1.5 text-body text-fg-muted hover:bg-surface-hover disabled:opacity-50">
                           {t('agents.profile.avatarRemove')}
-                        </Button>
+                        </button>
                       ))}
                       {/* `AVATAR_FORMATS` 는 형식 목록(`PNG · JPEG · …`)이라 번역하지 않는다 —
                           파일 형식의 이름이고, 사람이 파일 고르개에서 보는 그 말이다. */}
-                      <span className="text-meta text-fg-subtle">
-                        {t('agents.profile.avatarFormats', { formats: AVATAR_FORMATS })}
-                      </span>
+                      <HelpMark testId="agent-avatar-formats" text={t('agents.profile.avatarFormats', { formats: AVATAR_FORMATS })} />
                     </div>
                     <AvatarStatus phase={avatarEdit.phase} />
                     <AvatarCropHost edit={avatarEdit} name={selected.displayName || selected.handle} settingsPx={48} />
@@ -2380,11 +2389,16 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 )}
 
                 <label className={label}>
-                  {t('agents.profile.instructions')}
+                  <span className="flex items-baseline justify-between gap-2">
+                    {t('agents.profile.instructions')}
+                    <span data-testid="agent-instructions-count" className="font-normal text-fg-subtle">
+                      {t('agents.profile.instructionsCount', { count: [...(draft.instructions ?? '')].length.toLocaleString(locale) })}
+                    </span>
+                  </span>
                   <textarea
                     className={`${field} resize-y`}
                     aria-label={t('agents.profile.instructions')}
-                    rows={6}
+                    rows={17}
                     placeholder={t('agents.profile.instructionsPlaceholder')}
                     value={draft.instructions}
                     onChange={(e) => setDraft({ ...draft, instructions: e.target.value })}
@@ -2416,7 +2430,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 <label className={label}>
                   {t('agents.run.harness')}
                   <select
-                    className={field}
+                    className={`${field} app-select`}
                     aria-label={t('agents.run.harness')}
                     value={draft.harness}
                     onChange={(e) => {
@@ -2464,7 +2478,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     <label className={label}>
                       {t('agents.run.model')}
                       <ModelPicker
-                        className={field}
+                        className={`${field} app-select`}
                         value={draft.model}
                         models={modelCaps === null ? null : modelCaps === 'unknown' ? undefined : modelCaps[draft.harness]?.models}
                         onChange={(model) => setDraft({ ...draft, model })}
@@ -2473,7 +2487,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     <label className={label}>
                       {t('agents.run.effort')}
                       <select
-                        className={field}
+                        className={`${field} app-select`}
                         aria-label={t('agents.run.effort')}
                         value={draft.effort}
                         onChange={(e) => setDraft({ ...draft, effort: e.target.value })}
@@ -2658,6 +2672,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   <label className="flex items-start gap-2 text-meta text-fg">
                     <input
                       type="checkbox"
+                      className="app-check"
                       aria-label={t('agents.create.runHere')}
                       checked={runHere && localOperator !== 'error'}
                       disabled={localOperator === 'error' || localOperator === null}
@@ -2752,7 +2767,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       <select
                         aria-label={t('agents.assignment.label')}
-                        className="rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+                        className="app-select rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
                         disabled={assigning || busy}
                         value={selected.assignment?.operatorId ?? ''}
                         onChange={(e) => {
@@ -2843,7 +2858,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 {isAdmin && (
                   <label className={label}>
                     <select
-                      className={field}
+                      className={`${field} app-select`}
                       aria-label={t('agents.permissions.ownerLabel')}
                       value={draft.ownerAccountId ?? ''}
                       onChange={(e) => setDraft({ ...draft, ownerAccountId: e.target.value || null })}
@@ -2892,7 +2907,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   <label className={label}>
                     {t('agents.permissions.mention')}
                     <select
-                      className={field}
+                      className={`${field} app-select`}
                       aria-label={t('agents.permissions.mention')}
                       value={draft.mentionPermission}
                       onChange={(e) => setDraft({ ...draft, mentionPermission: e.target.value as MentionPermission })}
@@ -3194,6 +3209,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                               <label key={sc} className={`flex items-baseline gap-2 text-meta ${n === 0 ? 'text-fg-subtle' : ''}`}>
                                 <input
                                   type="checkbox"
+                                  className="app-check"
                                   data-testid={`memory-cleanup-scope-${sc}`}
                                   disabled={n === 0}
                                   checked={n > 0 && memCleanup.includes(sc)}

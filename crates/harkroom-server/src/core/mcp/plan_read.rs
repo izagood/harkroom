@@ -2,7 +2,7 @@
 //!
 //! - 판정 순서는 TS 와 같다: 루트 글이 없거나 지웠음(`not_found`) → 답글(`not_root`) → 그 채널을 못 봄(`forbidden`) →
 //!   `{ plan: view | null }`. REST `GET /threads/{rootId}/plan` 과 달리 거절을 코드별로 가른다(TS 도구가 그렇다).
-//! - 보기 몸통은 REST 와 같은 [`crate::core::thread_plan_read::plan_view_json`] — 연결 그룹 진행률은 **부른 계정 기준**이다.
+//! - 보기 몸통은 REST 와 같은 [`plan_view_json_for`] — 연결 그룹 진행률은 **부른 계정 기준**이다.
 //! - 쓰기(`plan` 키가 있음 — 객체·null 모두)는 TS 로 넘긴다(`None`). `ifUpdatedAt` 이 실려 와도 zod 검증을 TS 에 맡기려고 넘긴다.
 //!   모르는 키는 zod 처럼 버린다.
 //! - 읽기 풀만 쓰고 새 GRANT 가 없다. 필요한 SELECT 는 `thread_plan_read::THREAD_PLAN_READ_PRIVILEGES` — 없으면 `main.rs` 가
@@ -11,7 +11,7 @@
 use super::respond::text_result;
 use super::tools::{err, uuid_arg};
 use crate::auth::Account;
-use crate::core::thread_plan_read::{ROOT_SQL, plan_view_json};
+use crate::core::thread_plan_read::{ROOT_SQL, plan_view_json_for};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -30,6 +30,16 @@ fn read_root(args: &Value) -> Option<&str> {
 }
 
 pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String> {
+    answer_for(read, me, args, &[]).await
+}
+
+/// [`answer`] — 연결 그룹의 진행률은 `askers` 도 모두 보는 스레드만 싣는다. 이 스레드를 보는지는 부르는 쪽이 먼저 본다.
+pub async fn answer_for(
+    read: &PgPool,
+    me: &Account,
+    args: &Value,
+    askers: &[String],
+) -> Option<String> {
     let root = read_root(args)?;
     let row: Option<(String, bool)> = sqlx::query_as(ROOT_SQL)
         .bind(root)
@@ -49,7 +59,7 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
     }
     // `doc` 는 jsonb 글자 그대로 실린다(`"goal": "…"` 처럼 공백이 있다). TS 는 node-pg 가 읽어 `JSON.stringify` 하니 공백이
     // 없다 — 문자열 밖 공백을 지운다. 정수가 아닌 수가 섞이면 JS 표기와 갈릴 수 있으니 TS 로 넘긴다.
-    let body = plan_view_json(read, &me.id, root).await.ok()?;
+    let body = plan_view_json_for(read, &me.id, askers, root).await.ok()?;
     Some(text_result(&super::reads2::jsonb_as_js(&body)?))
 }
 

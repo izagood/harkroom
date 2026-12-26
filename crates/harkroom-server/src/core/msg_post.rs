@@ -43,6 +43,7 @@ use super::msg_list::read_list_row;
 use super::msg_read::{is_uuid, message_by_id};
 use super::text_mention_wake;
 use super::turn_settle;
+use super::wake_origin::{Stamp, WakeOrigin};
 use super::wake_preempt;
 use crate::auth::{RequireAccount, Via};
 use crate::db_trace::{self, LockSpan};
@@ -463,6 +464,9 @@ pub(crate) struct Origin<'a> {
     /// P3c — 이 글이 카드 답이 될 수 있다(`parseAskPick` 이 Some). tx 안 [`ask_reply_close::close_by_reply`] 를 건너뛴다 —
     /// 부르는 쪽이 커밋 뒤 TS 라우트 순서(카드 답 → `inbox.updated` → `closeAsksByReply`)로 닫는다. 먼저 닫으면 카드가 `replied` 가 돼 답이 안 된다.
     pub(crate) close_asks_after_commit: bool,
+    /// 글쓴이는 사람이지만 그 사람이 지금 쓴 글이 아닌 서버 안쪽 글(계획판 「시작」·예약 글)의 깨움 출처. 비면 [`wake_origin_of`] 가
+    /// 나머지 칸으로 가른다. 라우트 입력에서는 켜지 않는다.
+    pub(crate) wake_origin: Option<WakeOrigin>,
 }
 
 /// TS `beforeCommit` 의 거절 — `{ status, code, message }`.
@@ -1156,12 +1160,24 @@ pub(crate) async fn post_tx(
             .await?;
     }
     let mut notified_set: HashSet<String> = HashSet::new();
+    // 이 글로 깨우는 에이전트의 깨움 행에 적을 출처와 일(280, 적기만). 에이전트 글이면 그 턴의 일을 잇고, 정확히 모르면 비운다.
+    let wake_origin = wake_origin_of(author_is_agent, root, origin);
+    let stamp = Stamp {
+        origin: wake_origin,
+        work: match wake_origin {
+            WakeOrigin::AgentCall => {
+                super::wake_origin::turn_work(&mut tx, author, origin.chain_cause).await
+            }
+            _ => None,
+        },
+    };
     mention_fanout::fan_out_calls(
         &mut tx,
         &Post {
             channel_id: channel,
             author_id: author,
             message_id: &id,
+            stamp: &stamp,
         },
         &calls,
         &mut notified_set,
@@ -1258,6 +1274,7 @@ pub(crate) async fn post_tx(
                 implicit && st.implicit_ok,
                 ask_to,
                 &mut notified_set,
+                &stamp,
             )
             .await?
         }
@@ -1277,6 +1294,7 @@ pub(crate) async fn post_tx(
             implicit && st.implicit_ok,
             ask_to,
             &mut notified_set,
+            &stamp,
         )
         .await?;
     }
@@ -1820,6 +1838,25 @@ async fn notified_in_order(
         .await
 }
 
+/// 이 글이 에이전트를 깨우면 그 깨움의 출처(순수). 서버가 세운 줄이 먼저다 — 글쓴이 칸이 사람·에이전트여도 그 사람이 부른 것이 아니다.
+fn wake_origin_of(author_is_agent: bool, root: Option<&str>, origin: &Origin<'_>) -> WakeOrigin {
+    if let Some(given) = origin.wake_origin {
+        given
+    } else if origin.plan_auto_stamp.is_some() {
+        WakeOrigin::PlanAuto
+    } else if origin.meta.contains_key("automation") {
+        WakeOrigin::Automation
+    } else if origin.system || origin.server_notice {
+        WakeOrigin::SystemLine
+    } else if author_is_agent {
+        WakeOrigin::AgentCall
+    } else if root.is_some() {
+        WakeOrigin::HumanReply
+    } else {
+        WakeOrigin::HumanPost
+    }
+}
+
 /// TS 의 머리 주인 `thread_reply` — 작성자 아닌, 아직 안 받은 머리 주인에게. 에이전트면 직접 멘션과 같은 호출 게이트
 /// (via mention, 호출자 = 작성자, 회신권 스레드 = 머리)를 지나야 하고, 사람은 facts 에 없어 그대로 받는다.
 /// 사람 글은 언제나 답글로 세어지고 시스템 줄이 아니다(`isReply`·`isSystemLine`).
@@ -1838,6 +1875,7 @@ async fn thread_reply(
     call_log: bool,
     ask_to: Option<&str>,
     notified: &mut HashSet<String>,
+    stamp: &Stamp,
 ) -> Result<bool, sqlx::Error> {
     let row: Option<(Option<String>, bool)> = sqlx::query_as(sql().root_author.as_str())
         .bind(root)
@@ -1883,8 +1921,16 @@ async fn thread_reply(
             return Ok(deleted);
         }
     }
-    mention_fanout::insert_inbox_many(conn, &[owner], message_id, "thread_reply", notified, None)
-        .await?;
+    mention_fanout::insert_inbox_many(
+        conn,
+        &[owner],
+        message_id,
+        "thread_reply",
+        notified,
+        None,
+        stamp,
+    )
+    .await?;
     Ok(deleted)
 }
 
@@ -1904,6 +1950,7 @@ async fn dm_notify(
     call_log: bool,
     ask_to: Option<&str>,
     notified: &mut HashSet<String>,
+    stamp: &Stamp,
 ) -> Result<(), sqlx::Error> {
     let peers: Vec<String> = sqlx::query_scalar(sql().dm_peers.as_str())
         .bind(channel)
@@ -1950,7 +1997,7 @@ async fn dm_notify(
         }
         to.push(p);
     }
-    mention_fanout::insert_inbox_many(conn, &to, message_id, "dm", notified, None).await
+    mention_fanout::insert_inbox_many(conn, &to, message_id, "dm", notified, None, stamp).await
 }
 
 /// 미뤄 둔 받은 사람 `inbox.updated`([`Origin::defer_inbox_events`]).
@@ -2294,6 +2341,46 @@ pub fn routes(
 
 #[cfg(test)]
 mod tests {
+    /// 글로 깨우는 길의 출처 — 서버가 세운 줄·자동화·자동 진행은 글쓴이가 사람이어도 사람의 부름으로 적지 않는다.
+    #[test]
+    fn wake_origin_separates_server_lines_from_people() {
+        use super::{Origin, WakeOrigin as O, wake_origin_of as of};
+        let plain = Origin::default();
+        assert_eq!(of(false, None, &plain), O::HumanPost);
+        assert_eq!(of(false, Some("r"), &plain), O::HumanReply);
+        assert_eq!(of(true, None, &plain), O::AgentCall);
+        assert_eq!(of(true, Some("r"), &plain), O::AgentCall);
+        let mut auto = Origin::default();
+        auto.meta
+            .insert("automation".into(), serde_json::json!({ "id": "a" }));
+        let plan = Origin {
+            plan_auto_stamp: Some((None, "x")),
+            system: true,
+            ..Origin::default()
+        };
+        let system = Origin {
+            system: true,
+            ..Origin::default()
+        };
+        let notice = Origin {
+            server_notice: true,
+            ..Origin::default()
+        };
+        for given in [O::PlanStart, O::ScheduledPost] {
+            let o = Origin {
+                wake_origin: Some(given),
+                ..Origin::default()
+            };
+            assert_eq!(of(false, None, &o), given);
+            assert_eq!(of(false, Some("r"), &o), given);
+        }
+        for agent in [false, true] {
+            assert_eq!(of(agent, Some("r"), &auto), O::Automation);
+            assert_eq!(of(agent, Some("r"), &plan), O::PlanAuto);
+            assert_eq!(of(agent, None, &system), O::SystemLine);
+            assert_eq!(of(agent, None, &notice), O::SystemLine);
+        }
+    }
 
     /// 훅이 없는 것이 기본이다 — 기존 호출자(`Origin::default()`·`..`)는 그대로 돈다. 훅은 `&dyn` 으로 실린다.
     #[test]
