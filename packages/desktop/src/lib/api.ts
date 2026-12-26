@@ -204,8 +204,12 @@ export function requestFailureKind(err: unknown): RequestFailureKind | null {
 /** 접속 주소로 받는 꼴 — 이 기계 안(`127.0.0.1`)의 포트와 실행마다 바뀌는 열쇠 한 칸뿐이다. */
 const LOCAL_ACCESS_URL = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/[A-Za-z0-9_-]{16,}$/;
 
+/** 응답 시간 한 번을 기다리는 시한 — 읽기 시한(20초)을 쓰면 닿지 않는 서버가 오래 「재는 중」으로 보인다. */
+export const PROBE_TIMEOUT_MS = 5_000;
+
 export class ApiClient {
   private localAccess: string | null = null;
+  private readonly accessListeners = new Set<() => void>();
 
   /**
    * `baseUrl` 은 이 커뮤니티의 **열쇠**다 — 저장·대조·공유 링크·화면 표시가 모두 이 값을 쓴다. 실제로 요청을 보내는
@@ -227,7 +231,38 @@ export class ApiClient {
       const port = Number(LOCAL_ACCESS_URL.exec(url)?.[1] ?? 0);
       if (port < 1 || port > 65_535) throw new Error('access address must be a local address');
     }
+    if (url === this.localAccess) return;
     this.localAccess = url;
+    for (const cb of [...this.accessListeners]) cb();
+  }
+
+  /** 접속 주소가 바뀔 때마다 부른다. 주소는 넘기지 않는다 — 필요하면 그때 `accessUrl` 을 읽는다. */
+  onAccessChange(cb: () => void): () => void {
+    this.accessListeners.add(cb);
+    return () => { this.accessListeners.delete(cb); };
+  }
+
+  /**
+   * 지금 쓰는 길로 `/healthz` 를 한 번 부르고 답을 다 받기까지 걸린 ms 를 낸다. 답이 없거나 실패 답이면 던진다.
+   *
+   * `req` 를 쓰지 않는다 — 토큰을 실으면 브라우저 엔진이 사전 확인 요청을 하나 더 보내 시간이 는다.
+   */
+  async probeResponseTime(signal: AbortSignal): Promise<number> {
+    const abort = new AbortController();
+    const cancel = (): void => abort.abort();
+    if (signal.aborted) cancel();
+    signal.addEventListener('abort', cancel);
+    const timer = setTimeout(cancel, PROBE_TIMEOUT_MS);
+    try {
+      const startedAt = performance.now();
+      const res = await fetch(`${this.accessUrl}/healthz`, { cache: 'no-store', signal: abort.signal });
+      await res.arrayBuffer();
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return performance.now() - startedAt;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+    }
   }
 
   setToken(token: string | null): void { this.token = token; this.todayOpen = null; }
