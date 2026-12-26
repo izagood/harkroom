@@ -5,6 +5,7 @@
 use harkroom_server::core::mcp::pr_watch::auto_watch_on_queued;
 use harkroom_server::core::msg_post::PostState;
 use harkroom_server::core::pr_watch_status::{Check, Status, report_status};
+use harkroom_server::core::wake_only::INBOX_SHAPE;
 use sqlx::PgPool;
 
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -463,6 +464,28 @@ async fn progress_does_not_pile_up_wakes() {
         open_wakes(&admin, &me, &thread).await,
         [thread.clone(), other.clone(), worse.clone()]
     );
+    // 닫힌 앞 깨움은 끝난 줄이다 — 닫은 시각이 있고, 부름 줄을 읽는 문장(`INBOX_SHAPE`)에 다시 나오지 않아 「답 없음」으로 불리지 않는다.
+    let closed: bool = sqlx::query_scalar(
+        "select closed_at is not null and state = 'canceled' from wake where message_id = $1::uuid",
+    )
+    .bind(&bad)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert!(closed);
+    let shape: &'static str = Box::leak(
+        format!("select count(*) from {INBOX_SHAPE} i where i.account_id = $1::uuid and i.message_id = $2::uuid")
+            .into_boxed_str(),
+    );
+    for (msg, n) in [(&bad, 0i64), (&worse, 1)] {
+        let got: i64 = sqlx::query_scalar(shape)
+            .bind(&me)
+            .bind(msg)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+        assert_eq!(got, n);
+    }
     // 러너가 쥔 깨움(도는 턴의 원인 글)은 끝 줄이 서도 닫지 않는다.
     sqlx::query("update wake set claimed_by = 'r1', claimed_until = now() + interval '1 minute' where message_id = $1::uuid")
         .bind(&worse)
