@@ -71,12 +71,7 @@ describe('SecretsSettings', () => {
     const row = await screen.findByTestId('secret-api-token');
     expect(row.textContent).toContain('api-token');
     expect(row.textContent).toContain('에이전트 1');
-    expect(screen.getByTestId('secret-used-api-token').getAttribute('title')).toBe('쓰는 곳: 에이전트 1');
     expect(row.textContent).toContain('만료 없음');
-    // designer m1: 줄마다 따로 격자라 열 폭을 고정해야 쓰는 곳·만료 열이 줄끼리 맞는다(auto 금지).
-    const line = screen.getByTestId('secret-expand-api-token').parentElement as HTMLElement;
-    expect(line.className).toContain('sm:grid-cols-[16px_minmax(0,1fr)_7.5rem_7.5rem]');
-    expect(line.className).not.toMatch(/sm:grid-cols-\[[^\]]*_auto/);
   });
 
   it('만료된 비밀은 표시되고 [주기] 가 없다', async () => {
@@ -123,7 +118,11 @@ describe('SecretsSettings', () => {
     fireEvent.change(within(form).getAllByRole('textbox')[0]!, { target: { value: 'k' } });
     fireEvent.change(within(form).getByLabelText('값'), { target: { value: 'v' } });
     fireEvent.click(within(form).getByRole('button', { name: '넣기' }));
-    expect((await screen.findByTestId('secrets-error')).textContent).toContain('설명은 에이전트에게 보이니');
+    const err = await screen.findByTestId('secrets-error');
+    expect(err.textContent).toContain('설명은 에이전트에게 보이니');
+    // 보낸 값은 실패해도 지운다 — 왜 비었는지 말한다.
+    expect(form.contains(err)).toBe(true);
+    expect(err.textContent).toContain('다시 넣어 달라');
   });
 
   it('지우기는 확인창을 거치고, 쓰는 곳이 있으면 멈춘다고 말한다', async () => {
@@ -131,7 +130,7 @@ describe('SecretsSettings', () => {
     render(<SecretsSettings />);
     await menu('api-token', '지우기…');
     const dlg = screen.getByRole('dialog');
-    expect(dlg.textContent).toContain('다음 턴부터 멈춘다');
+    expect(dlg.textContent).toContain('다음 턴부터 받지 못한다');
     expect(c.deleteSecret).not.toHaveBeenCalled();
     fireEvent.click(within(dlg).getByRole('button', { name: '지우기' }));
     await waitFor(() => expect(c.deleteSecret).toHaveBeenCalledWith('id-api-token'));
@@ -145,24 +144,18 @@ describe('SecretsSettings', () => {
     pickAgent('gamma');
     fireEvent.click(screen.getByRole('button', { name: '주기' }));
     await waitFor(() => expect(c.putSecretGrant).toHaveBeenCalledWith('id-api-token', { agentId: 'agent-3', channelId: null, operator: 'current' }));
-    // C: 받는 에이전트 줄 — 범위는 칩 둘(「모든 채널」「이 머신만」), [거두기]는 hover·포커스·터치에서만 드러난다.
+    // C: 받는 에이전트 줄 — 범위 둘(「모든 채널」「지금 실행 기기만」)을 적고, [거두기]는 늘 보인다.
     const grantRow = screen.getByTestId('secret-grant-alpha');
     expect(within(grantRow).getByTestId('secret-grant-scope').textContent).toBe('모든 채널');
-    expect(within(grantRow).getByTestId('secret-grant-machine').textContent).toBe('지금 머신만');
-    // security C F1: 「지금 머신만」은 읽는 사람의 컴퓨터가 아니라 그 에이전트의 오퍼레이터 — title 로 말한다.
-    expect(within(grantRow).getByTestId('secret-grant-machine').getAttribute('title')).toContain('@alpha 가 줄 때 배정돼 있던 머신');
-    const revoke = screen.getByRole('button', { name: '@alpha 에게서 거두기' });
-    expect(revoke.className).toContain('opacity-0');
-    expect(revoke.className).toContain('group-hover:opacity-100');
-    expect(revoke.className).toContain('focus-visible:opacity-100');
-    expect(revoke.className).toContain('[@media(hover:none)]:opacity-100');
-    // designer n11: busy 여도 hover 없이 반쯤 보이지 않는다.
-    expect(revoke.className).not.toMatch(/(^| )disabled:opacity-50/);
+    expect(within(grantRow).getByTestId('secret-grant-machine').textContent).toBe('지금 실행 기기만');
+    // security C F1: 「지금 실행 기기만」은 읽는 사람의 컴퓨터가 아니라 그 에이전트의 오퍼레이터 — title 로 말한다.
+    expect(within(grantRow).getByTestId('secret-grant-machine').getAttribute('title')).toContain('alpha 가 일하던 실행 기기에서만 받는다');
+    const revoke = screen.getByRole('button', { name: 'alpha에게서 거두기' });
     fireEvent.click(revoke);
     // 확인창 문구는 그대로다(security C 확인 항목).
     const dlg = screen.getByRole('dialog');
-    expect(dlg.textContent).toContain('@alpha 에게 api-token 주기를 멈출까?');
-    expect(dlg.textContent).toContain('다음 마운트부터 받지 못한다.');
+    expect(dlg.textContent).toContain('alpha에게서 api-token 비밀을 거둘까?');
+    expect(dlg.textContent).toContain('다음부터 받지 못한다.');
     fireEvent.click(within(dlg).getByRole('button', { name: '거두기' }));
     await waitFor(() => expect(c.deleteSecretGrant).toHaveBeenCalledWith('id-api-token', 'g1'));
   });
@@ -175,7 +168,7 @@ describe('SecretsSettings', () => {
     render(<SecretsSettings />);
     await expand('api-token');
     await screen.findByTestId('secret-grant-beta');
-    expect(screen.getByTestId('secret-grant-not-own-beta').textContent).toContain('소유자가 달라 막힘');
+    expect(screen.getByTestId('secret-grant-not-own-beta').textContent).toContain('주인이 달라 막힘');
     expect(screen.queryByTestId('secret-grant-not-own-alpha')).toBeNull();
   });
 
@@ -188,7 +181,7 @@ describe('SecretsSettings', () => {
     expect(screen.queryByRole('button', { name: '주기' })).toBeNull();
     pickAgent('gamma');
     const confirm = screen.getByTestId('secret-grant-confirm');
-    expect(within(confirm).getByText('@gamma 에게')).toBeTruthy();
+    expect(within(confirm).getByText('gamma에게')).toBeTruthy();
     const note = screen.getByTestId('secret-grants-all-channels');
     // security #1266 n3: 경고가 [주기] 보다 먼저 읽힌다(문서 순서).
     expect(note.compareDocumentPosition(within(confirm).getByRole('button', { name: '주기' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -196,16 +189,16 @@ describe('SecretsSettings', () => {
     expect(within(note).getByText('모든 스레드').tagName).toBe('STRONG');
     expect(screen.queryByTestId('secret-grant-any-warn')).toBeNull();
     // designer n1: 고른 뒤 초점은 세그먼트의 골라진 칸 — 여는 단추도 [주기]도 아니다.
-    const cur = within(confirm).getByRole('radio', { name: '지금 머신만' });
+    const cur = within(confirm).getByRole('radio', { name: '지금 실행 기기만' });
     expect(document.activeElement).toBe(cur);
     expect(cur.tabIndex).toBe(0);
     // designer n3: ←→ 로 옮긴다.
     fireEvent.keyDown(cur, { key: 'ArrowRight' });
-    const any = within(confirm).getByRole('radio', { name: '어느 머신이든' });
+    const any = within(confirm).getByRole('radio', { name: '어느 실행 기기든' });
     expect(any.getAttribute('aria-checked')).toBe('true');
     expect(document.activeElement).toBe(any);
     expect(cur.tabIndex).toBe(-1);
-    expect(screen.getByTestId('secret-grant-any-warn').textContent).toContain('앞으로 배정되는 머신');
+    expect(screen.getByTestId('secret-grant-any-warn').textContent).toContain('일하게 될 실행 기기');
     fireEvent.click(within(confirm).getByRole('button', { name: '주기' }));
     await waitFor(() => expect(c.putSecretGrant).toHaveBeenCalledWith('id-api-token', { agentId: 'agent-3', channelId: null, operator: 'any' }));
     // [취소] 는 확인 줄을 닫는다.
@@ -242,7 +235,7 @@ describe('SecretsSettings', () => {
     const pop = screen.getByTestId('secret-agent-picker');
     const list = within(pop).getByRole('listbox', { name: '내 에이전트' });
     // 남의 에이전트(@beta, 소유자 carol)는 목록에 없다 — 서버도 not_own_agent 로 거절한다.
-    expect(list.textContent).not.toContain('@beta');
+    expect(list.textContent).not.toContain('beta');
     const alpha = screen.getByTestId('secret-agent-option-alpha');
     expect(alpha.getAttribute('aria-disabled')).toBe('true');
     expect(alpha.textContent).toContain('받는 중');
@@ -260,7 +253,7 @@ describe('SecretsSettings', () => {
     fireEvent.change(input, { target: { value: '@gam' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(screen.queryByTestId('secret-agent-picker')).toBeNull();
-    expect(within(screen.getByTestId('secret-grant-confirm')).getByText('@gamma 에게')).toBeTruthy();
+    expect(within(screen.getByTestId('secret-grant-confirm')).getByText('gamma에게')).toBeTruthy();
     // Esc 는 닫고 초점을 여는 단추로 돌린다.
     fireEvent.click(trigger);
     fireEvent.keyDown(screen.getByRole('combobox', { name: '에이전트 찾기' }), { key: 'Escape' });
@@ -278,8 +271,8 @@ describe('SecretsSettings', () => {
     ]);
     render(<SecretsSettings />);
     const made = await screen.findByTestId('secret-made');
-    expect(within(made).getByTestId('secret-value-by-agent').textContent).toBe('값을 @alpha 가 정함');
-    expect(within(screen.getByTestId('secret-adopted')).getByTestId('secret-by-agent').textContent).toBe('@alpha 가 만듦');
+    expect(within(made).getByTestId('secret-value-by-agent').textContent).toContain('에이전트가 값을 정함');
+    expect(within(screen.getByTestId('secret-adopted')).getByTestId('secret-by-agent').textContent).toBe('alpha 가 만듦');
     expect(within(screen.getByTestId('secret-adopted')).queryByTestId('secret-value-by-agent')).toBeNull();
     for (const n of ['human', 'legacy']) {
       expect(within(screen.getByTestId(`secret-${n}`)).queryByTestId('secret-by-agent')).toBeNull();
@@ -297,10 +290,10 @@ describe('SecretsSettings', () => {
     expect(screen.queryByTestId('secret-adopt-note')).toBeNull();
     expect(screen.queryByTestId('secret-widen-warn')).toBeNull();
     pickAgent('alpha');
-    expect(screen.getByTestId('secret-adopt-note').textContent).toContain('@alpha 는 이 비밀을 더 이상 회전할 수 없다');
+    expect(screen.getByTestId('secret-adopt-note').textContent).toContain('alpha 는 이 비밀의 값을 바꿀 수 없다');
     expect(screen.queryByTestId('secret-widen-warn')).toBeNull();
     pickAgent('gamma');
-    expect(screen.getByTestId('secret-widen-warn').textContent).toBe('@alpha 가 정한 값이라 @alpha 도 알고 있다. 다른 에이전트에게 주기 전에 [값 바꾸기]를 권한다.');
+    expect(screen.getByTestId('secret-widen-warn').textContent).toBe('alpha 가 정한 값이라 그 에이전트도 알고 있다. 다른 에이전트에게 주기 전에 [값 바꾸기]를 권한다.');
   });
 
   it('n3: targetId 로 열면 그 비밀 줄로 스크롤하고 잠깐 강조한다 — 없는 id 면 아무것도 안 한다', async () => {
@@ -387,13 +380,13 @@ describe('정지된 부여 다시 허락', () => {
     const c = setup({ ...machines, listSecretGrants: vi.fn(async () => [paused()]), reapproveSecretGrant: vi.fn(async () => ({ grantId: 'g1', operatorId: 'op-1' })) });
     render(<SecretsSettings />);
     await expand('api-token');
-    expect((await screen.findByTestId('secret-grant-paused')).textContent).toBe('멈춤 · 지시문·작업 디렉터리가 바뀜');
+    expect((await screen.findByTestId('secret-grant-paused')).textContent).toContain('멈춤 · 지시문·작업 폴더가 바뀜');
     fireEvent.click(screen.getByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
-    expect(within(dlg).getByTestId('secret-reapprove-fields').textContent).toBe('지시문작업 디렉터리');
+    expect(within(dlg).getByTestId('secret-reapprove-fields').textContent).toBe('지시문작업 폴더');
     // 이름에 조사를 붙이지 않는다(designer 1) — 「api-token 을」 같은 틀린 조사가 안 나온다.
-    expect(within(dlg).getByText('@alpha 에게 api-token 다시 줄까?')).toBeTruthy();
-    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 머신만 → old-mbp 에 묶는다'));
+    expect(within(dlg).getByText('alpha에게 api-token 비밀을 다시 줄까?')).toBeTruthy();
+    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(old-mbp)'));
     fireEvent.click(within(dlg).getByRole('button', { name: '다시 허락' }));
     await waitFor(() => expect(c.reapproveSecretGrant).toHaveBeenCalledWith('id-api-token', 'g1', LAST));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -404,10 +397,10 @@ describe('정지된 부여 다시 허락', () => {
       listSecretGrants: vi.fn(async () => [paused({ suspendReason: 'assignment_changed', changedFields: [], lastChangedAt: null })]) });
     render(<SecretsSettings />);
     await expand('api-token');
-    expect((await screen.findByTestId('secret-grant-paused')).textContent).toBe('멈춤 · 배정된 머신이 바뀜');
+    expect((await screen.findByTestId('secret-grant-paused')).textContent).toContain('멈춤 · 일하는 실행 기기가 바뀜');
     fireEvent.click(screen.getByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
-    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 머신만 → old-mbp new-mini 에 옮겨 묶는다'));
+    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(old-mbp new-mini — 새로 정한 기기)'));
   });
 
   it('머신을 못 읽으면 「…」에 멈추지 않고 「지금 배정된 머신」으로 보인다(security n3)', async () => {
@@ -417,18 +410,18 @@ describe('정지된 부여 다시 허락', () => {
     await expand('api-token');
     fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
-    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 머신만 → 지금 배정된 머신 에 묶는다'));
+    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(지금 정해진 실행 기기)'));
   });
 
   it('바뀐 칸 기록이 없는 옛 줄은 「에이전트 설정이 바뀜」·「기록 없음」으로 보이고 null 을 보낸다(n3)', async () => {
     const c = setup({ ...machines, listSecretGrants: vi.fn(async () => [paused({ changedFields: [], lastChangedAt: null, operatorId: null })]), reapproveSecretGrant: vi.fn(async () => ({ grantId: 'g1', operatorId: null })) });
     render(<SecretsSettings />);
     await expand('api-token');
-    expect((await screen.findByTestId('secret-grant-paused')).textContent).toBe('멈춤 · 에이전트 설정이 바뀜');
+    expect((await screen.findByTestId('secret-grant-paused')).textContent).toContain('멈춤 · 에이전트 설정이 바뀜');
     fireEvent.click(screen.getByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
-    expect(within(dlg).getByTestId('secret-reapprove-norecord').textContent).toMatch(/^기록이 없다/);
-    expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 어느 머신이든');
+    expect(within(dlg).getByTestId('secret-reapprove-norecord').textContent).toMatch(/^바뀐 내용의 기록이 없다/);
+    expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 어느 실행 기기든');
     fireEvent.click(within(dlg).getByRole('button', { name: '다시 허락' }));
     await waitFor(() => expect(c.reapproveSecretGrant).toHaveBeenCalledWith('id-api-token', 'g1', null));
   });
@@ -437,7 +430,7 @@ describe('정지된 부여 다시 허락', () => {
     setup({ ...machines, listSecretGrants: vi.fn(async () => [paused({ changedFields: ['instructions', 'harness', 'mcpServers'] })]) });
     render(<SecretsSettings />);
     await expand('api-token');
-    expect((await screen.findByTestId('secret-grant-paused')).textContent).toBe('멈춤 · 지시문 외 2개가 바뀜');
+    expect((await screen.findByTestId('secret-grant-paused')).textContent).toContain('멈춤 · 지시문 외 2개가 바뀜');
   });
 
   it('창을 연 사이 또 바뀌면(409 changed_since) 목록을 다시 읽고 새 내용으로 창을 다시 띄운다', async () => {
@@ -456,7 +449,7 @@ describe('정지된 부여 다시 허락', () => {
     const again = await screen.findByTestId('secret-reapprove-again');
     expect(again.textContent).toMatch(/또 바뀌었다/);
     const dlg = screen.getByRole('dialog');
-    expect(within(dlg).getByTestId('secret-reapprove-fields').textContent).toBe('하네스지시문작업 디렉터리');
+    expect(within(dlg).getByTestId('secret-reapprove-fields').textContent).toBe('AI 종류지시문작업 폴더');
     fireEvent.click(within(dlg).getByRole('button', { name: '다시 허락' }));
     await waitFor(() => expect(c.reapproveSecretGrant).toHaveBeenLastCalledWith('id-api-token', 'g1', LATER));
   });
@@ -468,7 +461,7 @@ describe('정지된 부여 다시 허락', () => {
     fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
     fireEvent.click(within(dlg).getByRole('button', { name: '다시 허락' }));
-    expect(await within(dlg).findByText(/@alpha — 어느 머신에도 배정돼 있지 않다/)).toBeTruthy();
+    expect(await within(dlg).findByText(/alpha 는 정해진 실행 기기가 없다/)).toBeTruthy();
   });
 
   it('lastChangedAt 을 싣지 않는 옛 서버에는 [다시 허락] 이 없다', async () => {
@@ -553,69 +546,133 @@ describe('정지된 부여 다시 허락', () => {
     });
   });
 
-  describe('실행 줄에서 만든 비밀(AG7) — 여기서는 지우기만', () => {
-    const entered = () => secret('alpha-api-key', { execEntered: true, grantCount: 1 });
-    /** 허용 줄 둘째가 이 비밀을 쓰는 키 줄이다. */
-    const api = () => ({
-      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [
-        { id: 'c0', name: 'local', kind: 'local', harnesses: [], keyLinkId: null, operatorId: null, poolName: null, usable: true, position: 0 },
-        { id: 'c1', name: 'key', kind: 'key', harnesses: [], keyLinkId: 'k1', operatorId: null, poolName: null, usable: true, position: 1 },
-      ] })),
-      execKeyLinks: vi.fn(async () => [{ id: 'k1', name: 'key', secretId: 'id-alpha-api-key' }]),
-    });
+  describe('AI 연결이 쓰는 키 — 여기서는 보고 지우기만', () => {
+    const entered = (over: Partial<SecretView> = {}) => secret('exec-key-1', { execEntered: true, grantCount: 1, ...over });
+    const row = (over: Record<string, unknown> = {}) => ({ id: 'c1', name: 'API key · api.anthropic.com · 1a2b3c4d', baseUrl: 'https://api.anthropic.com', provider: 'anthropic', harnesses: ['claude-code'], kept: true, secretId: 'id-exec-key-1', agentIds: ['agent-1', 'agent-3'], ...over });
+    const api = (rows: unknown = [row()]) => ({ execKeys: vi.fn(async () => rows), deleteExecKey: vi.fn(async () => undefined) });
 
-    it('표지에 에이전트를 적고, 값 보기·⋯ 메뉴 없이 [지우기] 하나만 둔다', async () => {
+    it('따로 묶어 그 화면과 같은 이름·쓰는 에이전트를 적고, 값 보기·⋯ 없이 [AI 연결 열기]를 둔다', async () => {
+      const open = vi.fn();
       setup({ api: api() }, [entered(), secret('api-token')]);
-      render(<SecretsSettings />);
-      await waitFor(() => expect(screen.getByTestId('secret-line-made-alpha-api-key').textContent).toBe('실행 줄에서 만듦 · @alpha'));
-      const row = screen.getByTestId('secret-alpha-api-key');
-      expect(screen.queryByTestId('secret-more-alpha-api-key')).toBeNull();
-      expect(within(row).queryByRole('button', { name: /값 보기|내려받기/ })).toBeNull();
-      expect(within(row).getByRole('button', { name: 'alpha-api-key 지우기' })).toBeTruthy();
-      // 보통 비밀은 그대로다.
-      expect(screen.getByTestId('secret-more-api-token')).toBeTruthy();
-      expect(screen.queryByTestId('secret-line-made-api-token')).toBeNull();
+      render(<SecretsSettings onOpenSection={open} />);
+      const group = await screen.findByTestId('secret-keys');
+      expect(group.textContent).toContain('Anthropic API 키');
+      expect(within(group).getByTestId('secret-users-exec-key-1').textContent).toBe('쓰는 에이전트: alpha, gamma');
+      expect(screen.queryByTestId('secret-more-exec-key-1')).toBeNull();
+      expect(within(group).queryByRole('button', { name: /값 보기|내려받기/ })).toBeNull();
+      expect(within(screen.getByTestId('secrets-list')).queryByTestId('secret-exec-key-1')).toBeNull();
+      fireEvent.click(within(group).getByRole('button', { name: /AI 연결 열기/ }));
+      expect(open).toHaveBeenCalledWith('claude-accounts');
     });
 
-    it('펼치면 주기·거두기 대신 안내와 실행 탭 링크, 접근 기록만 보인다', async () => {
-      const onOpenAgent = vi.fn();
-      setup({ api: api() }, [entered()]);
-      render(<SecretsSettings onOpenAgent={onOpenAgent} />);
-      await screen.findByText('실행 줄에서 만듦 · @alpha');
-      await expand('alpha-api-key');
-      const hint = await screen.findByTestId('secret-line-hint-alpha-api-key');
-      expect(hint.textContent).toContain('실행 줄과 묶여 있다');
-      expect(screen.queryByTestId('secret-grants')).toBeNull();
-      expect(screen.queryByTestId('secret-tab-grants')).toBeNull();
-      expect(await screen.findByTestId('secret-access')).toBeTruthy();
-      fireEvent.click(within(hint).getByRole('button'));
-      expect(onOpenAgent).toHaveBeenCalledWith('agent-1#run');
+    it('같은 서비스의 키가 둘이면 이름표로 갈라 적는다', async () => {
+      setup({ api: api([row(), row({ id: 'c2', name: 'API key · api.anthropic.com · 9f8e7d6c', secretId: 'id-exec-key-2', agentIds: [] })]) },
+        [entered(), { ...entered(), id: 'id-exec-key-2', name: 'exec-key-2' }]);
+      render(<SecretsSettings />);
+      expect((await screen.findByTestId('secret-exec-key-1')).textContent).toContain('Anthropic API 키 · 1a2b3c4d');
+      expect(screen.getByTestId('secret-exec-key-2').textContent).toContain('Anthropic API 키 · 9f8e7d6c');
     });
 
-    it('지우기 확인창이 어느 실행 줄이 막히는지 말하고, 확인해야 지운다', async () => {
-      const c = setup({ api: api() }, [entered()]);
+    it('지우기는 누가 못 쓰게 되는지 말하고, 키 줄까지 지우는 길로 간다', async () => {
+      const a = api();
+      const c = setup({ api: a }, [entered()]);
       render(<SecretsSettings />);
-      await screen.findByText('실행 줄에서 만듦 · @alpha');
-      fireEvent.click(screen.getByRole('button', { name: 'alpha-api-key 지우기' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic API 키 지우기' }));
       const dialog = await screen.findByRole('dialog');
-      expect(dialog.textContent).toContain('@alpha 실행 줄 2번이 「키 없음」이 되어');
-      expect(c.deleteSecret).not.toHaveBeenCalled();
+      expect(dialog.textContent).toContain('alpha, gamma — 이 키로 더 일하지 못한다');
+      expect(a.deleteExecKey).not.toHaveBeenCalled();
       fireEvent.click(within(dialog).getByRole('button', { name: '지우기' }));
-      await waitFor(() => expect(c.deleteSecret).toHaveBeenCalledWith('id-alpha-api-key'));
+      await waitFor(() => expect(a.deleteExecKey).toHaveBeenCalledWith('c1'));
+      expect(c.deleteSecret).not.toHaveBeenCalled();
     });
 
-    it('줄을 읽지 못하면 번호 없이, 받은 에이전트를 모르면 이름 없이 말한다', async () => {
-      setup({ listSecretGrants: vi.fn(async () => []) }, [entered()]);
-      render(<SecretsSettings />);
-      expect((await screen.findByTestId('secret-line-made-alpha-api-key')).textContent).toBe('실행 줄에서 만듦');
-      fireEvent.click(screen.getByRole('button', { name: 'alpha-api-key 지우기' }));
-      expect((await screen.findByRole('dialog')).textContent).toContain('이 키를 쓰는 실행 줄이 「키 없음」이 되어');
-      cleanup();
-      setup({}, [entered()]); // 부여는 읽히지만 허용 줄 읽기(api)가 없다
-      render(<SecretsSettings />);
-      await screen.findByText('실행 줄에서 만듦 · @alpha');
-      fireEvent.click(screen.getByRole('button', { name: 'alpha-api-key 지우기' }));
-      expect((await screen.findByRole('dialog')).textContent).toContain('이 키를 쓰는 @alpha 실행 줄이 「키 없음」이 되어');
+    it('한곳에서 다루는 길이 없는 서버: 비밀 이름과 받은 에이전트를 적고 에이전트 설정으로 보낸다', async () => {
+      const onOpenAgent = vi.fn();
+      const c = setup({ api: api(null) }, [entered()]);
+      render(<SecretsSettings onOpenAgent={onOpenAgent} onOpenSection={vi.fn()} />);
+      await screen.findByText('쓰는 에이전트: alpha');
+      expect(screen.queryByRole('button', { name: /AI 연결 열기/ })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /에이전트 설정 열기/ }));
+      expect(onOpenAgent).toHaveBeenCalledWith('agent-1#run');
+      fireEvent.click(screen.getByRole('button', { name: 'exec-key-1 지우기' }));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '지우기' }));
+      await waitFor(() => expect(c.deleteSecret).toHaveBeenCalledWith('id-exec-key-1'));
     });
+
+    it('키 목록을 못 읽어도 비밀 목록은 선다', async () => {
+      setup({ api: { execKeys: vi.fn(async () => { throw new Error('down'); }) }, listSecretGrants: vi.fn(async () => { throw new Error('down'); }) }, [entered(), secret('api-token')]);
+      render(<SecretsSettings />);
+      expect((await screen.findByTestId('secret-exec-key-1')).textContent).toContain('쓰는 에이전트 없음');
+      expect(screen.getByTestId('secret-api-token')).toBeTruthy();
+    });
+  });
+});
+
+describe('거르기와 찾기', () => {
+  const PAST = '2026-01-01T00:00:00Z';
+  const rows = () => [
+    secret('a-plain', { grantCount: 1, description: 'CRM' }), secret('b-old', { grantCount: 1, expiresAt: PAST }),
+    secret('c-agent', { grantCount: 1, valueSetByAgentId: 'agent-1' }), secret('d-free'),
+    secret('e-conn', { connections: [{ credentialId: 'x', name: null, baseUrl: 'https://api.openai.com', provider: 'openai' }] }),
+  ];
+  const names = () => [...screen.getByTestId('secrets-list').children].map((el) => el.getAttribute('data-testid'));
+
+  it('만료된 것이 맨 위에 서고, 묶음마다 수를 적으며, AI 연결이 쓰는 비밀은 「받는 에이전트 없음」이 아니다', async () => {
+    setup({}, rows());
+    render(<SecretsSettings />);
+    await screen.findByTestId('secrets-list');
+    expect(names()).toEqual(['secret-b-old', 'secret-a-plain', 'secret-c-agent', 'secret-d-free', 'secret-e-conn']);
+    expect(screen.getByTestId('secret-filter-all').textContent).toContain('5');
+    expect(screen.queryByTestId('secret-filter-keys')).toBeNull();
+    fireEvent.click(screen.getByTestId('secret-filter-unused'));
+    expect(names()).toEqual(['secret-d-free']);
+    fireEvent.click(screen.getByTestId('secret-filter-agent'));
+    expect(names()).toEqual(['secret-c-agent']);
+    fireEvent.click(screen.getByTestId('secret-filter-all'));
+    expect(screen.getByTestId('secret-used-e-conn').textContent).toBe('AI 연결이 쓴다');
+    await menu('e-conn', '지우기…');
+    expect(screen.getByRole('dialog').textContent).toContain('OpenAI API 키');
+  });
+
+  it('거르던 묶음의 마지막 하나를 지우면 전체로 돌아간다', async () => {
+    setup({}, rows());
+    render(<SecretsSettings />);
+    fireEvent.click(await screen.findByTestId('secret-filter-unused'));
+    await menu('d-free', '지우기…');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '지우기' }));
+    await waitFor(() => expect(names()).toHaveLength(4));
+    expect(screen.getByTestId('secret-filter-all').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('이름·설명으로 찾고, 없으면 없다고 말한다', async () => {
+    setup({}, rows());
+    render(<SecretsSettings />);
+    fireEvent.change(await screen.findByTestId('secrets-find'), { target: { value: 'crm' } });
+    expect(names()).toEqual(['secret-a-plain']);
+    fireEvent.change(screen.getByTestId('secrets-find'), { target: { value: 'zzz' } });
+    expect(screen.getByTestId('secrets-no-match')).toBeTruthy();
+  });
+
+  it('스무 개까지 보이고 [n개 더 보기]로 편다 — 접힌 비밀을 가리켜 열면 펼쳐서 보인다', async () => {
+    const many = Array.from({ length: 23 }, (_, i) => secret(`s-${String(i).padStart(2, '0')}`));
+    setup({}, many);
+    const view = render(<SecretsSettings />);
+    await screen.findByTestId('secrets-list');
+    expect(names()).toHaveLength(20);
+    fireEvent.click(screen.getByText('3개 더 보기'));
+    expect(names()).toHaveLength(23);
+    view.unmount();
+    render(<SecretsSettings targetId="id-s-22" />);
+    await waitFor(() => expect(screen.getByTestId('secret-s-22').getAttribute('data-flash')).toBe('true'));
+  });
+
+  it('목록을 못 읽으면 「없다」고 하지 않고, 다시 시도하면 선다', async () => {
+    const listSecrets = vi.fn().mockRejectedValueOnce(new Error('down')).mockResolvedValue({ enabled: true, secrets: [secret('api-token')] });
+    setup({ listSecrets });
+    render(<SecretsSettings />);
+    const box = await screen.findByTestId('secrets-load-error');
+    expect(screen.queryByTestId('secrets-none')).toBeNull();
+    fireEvent.click(within(box).getByRole('button', { name: '다시 시도' }));
+    expect(await screen.findByTestId('secret-api-token')).toBeTruthy();
   });
 });

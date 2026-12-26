@@ -122,7 +122,7 @@ describe('비밀 소유자 보기', () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     fireEvent.click(screen.getByRole('button', { name: '복사' }));
-    await waitFor(() => expect(screen.getByTestId('secrets-toast').textContent).toContain('비워 주세요'));
+    await waitFor(() => expect(screen.getByTestId('secrets-toast').textContent).toContain('비워 달라'));
     expect(writeText).toHaveBeenCalledWith(VALUE);
     // 클립보드가 막혔으면 「복사함」이라고 말하지 않는다.
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async () => { throw new Error('denied'); }) } });
@@ -164,7 +164,7 @@ describe('비밀 소유자 보기', () => {
     fireEvent.click(screen.getByTestId('secrets-unlock-submit'));
     await screen.findByTestId('secrets-unlocked');
     await waitFor(() => expect(screen.queryByTestId('secrets-unlocked')).toBeNull(), { timeout: 3000 });
-    expect(screen.getByTestId('secrets-autolocked').textContent).toBe('잠금 시간이 끝나 잠갔다');
+    expect(screen.getByTestId('secrets-autolocked').textContent).toBe('잠금 시간이 끝나 잠갔다.');
     expect(c.lockSecrets).toHaveBeenCalledTimes(1);
   });
 
@@ -194,7 +194,7 @@ describe('비밀 소유자 보기', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '접근 기록' }));
     const folded = await screen.findByTestId('secret-access-folded');
     expect(folded.textContent).toContain('×3');
-    expect(folded.textContent).toContain('막힘 (잠금 해제 안 됨)');
+    expect(folded.textContent).toContain('막힘 · 잠금을 풀지 않음');
     expect(screen.getAllByRole('row')).toHaveLength(4);
     // C: 에이전트 막힘 줄도 경고색으로 — 값·해시는 어디에도 없다.
     expect(screen.getByTestId('secret-access-denied').textContent).toContain('막힘');
@@ -208,7 +208,7 @@ describe('비밀 소유자 보기', () => {
     const c = setup(); setServer('0.4.20');
     render(<SecretsSettings />);
     fireEvent.click(await screen.findByRole('button', { name: 'api-token 값 보기' }));
-    expect(screen.getByRole('dialog', { name: '값 보기 잠금 해제' }).getAttribute('aria-modal')).toBe('true');
+    expect(screen.getByRole('dialog', { name: '값 보기 잠금 풀기' }).getAttribute('aria-modal')).toBe('true');
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByTestId('secrets-unlock-dialog')).toBeNull();
     expect(c.unlockSecrets).not.toHaveBeenCalled();
