@@ -518,7 +518,7 @@ describe('위임은 사람의 차례를 닫는다 (050)', () => {
  * 재현 스레드(PAT 칸 검토)는 저자가 전부 에이전트였다 — 사람이 #task 를 거쳐 맡겼다. 그래서
  * 예외 ②가 한 번도 켜지지 않았고, 구간은 진행 줄이 끼는 자리마다 쪼개져 「A ↔ B · 아직
  * 정해진 것 없음」 다섯 줄과 진행 줄 셋이 번갈아 섰다. 루트 질문은 첫 접힌 줄 안에 있었고,
- * security 의 진행 줄은 결과가 남의 글 뒤에 와서 "작업 중 13분째"로 영영 남았다.
+ * security 의 진행 줄은 결과가 남의 글 뒤에 와서 "일하는 중 13분째"로 영영 남았다.
  */
 describe('접힘 최소 수정안 — 재현 스레드 모양', () => {
   const ROOT = 'root';
@@ -658,7 +658,7 @@ describe('접힘 최소 수정안 — 재현 스레드 모양', () => {
     expect(slotsOut[0]).toMatchObject({ kind: 'progress', endedAt: null });
   });
 
-  it('3-c. 같은 저자의 진행이 남의 글 너머에서 다시 시작되면 앞 묶음을 닫는다 — "작업 중"은 하나다', () => {
+  it('3-c. 같은 저자의 진행이 남의 글 너머에서 다시 시작되면 앞 묶음을 닫는다 — "일하는 중"은 하나다', () => {
     const slotsOut = groupProgress([
       say('p1', 0, '하나', SEC, { kind: 'progress' }),
       say('d1', 1, '끼어든 글', DES),
@@ -692,11 +692,11 @@ describe('접힌 줄 — 도는 진행 칩·펼친 진행 줄 (판정 ③)', () 
     { kind: 'message' as const, message: talk[0]! }, ...extra, { kind: 'message' as const, message: talk[1]! },
   ];
 
-  it('도는 진행이 하나면 「handle 작업 중 N분」 칩, 끝난 진행은 흔적이 없다', () => {
+  it('도는 진행이 하나면 「handle 일하는 중 N분」 칩, 끝난 진행은 흔적이 없다', () => {
     render(<AgentExchange messages={talk} items={asItems([progress('p1', CODEX, null)])} />);
     const chip = screen.getByTestId('exchange-running').textContent ?? '';
     expect(chip).toContain('codex');
-    expect(chip).toContain('작업 중');
+    expect(chip).toContain('일하는 중');
     expect(chip).toMatch(/3분/);
     // 횟수는 말만 — 진행은 세지 않는다.
     expect(screen.getByText(/2번 주고받음/)).toBeTruthy();
@@ -706,9 +706,9 @@ describe('접힌 줄 — 도는 진행 칩·펼친 진행 줄 (판정 ③)', () 
     expect(screen.queryByTestId('exchange-running')).toBeNull();
   });
 
-  it('도는 진행이 여럿이면 「작업 중 2」 로 합친다', () => {
+  it('도는 진행이 여럿이면 「일하는 중 2」 로 합친다', () => {
     render(<AgentExchange messages={talk} items={asItems([progress('p1', CODEX, null), progress('p2', FORGE, null)])} />);
-    expect(screen.getByTestId('exchange-running').textContent).toContain('작업 중 2');
+    expect(screen.getByTestId('exchange-running').textContent).toContain('일하는 중 2');
   });
 
   it('펼치면 진행은 원래 자리에 평소의 진행 줄로 선다', () => {
