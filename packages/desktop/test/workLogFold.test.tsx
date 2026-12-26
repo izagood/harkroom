@@ -78,6 +78,101 @@ describe('작업 기록', () => {
     expect(screen.queryByRole('button', { name: '앞 기록 더 보기' })).toBeNull();
   });
 
+  const open = () => fireEvent.click(screen.getByTestId('work-log-toggle'));
+  const rowsSeen = () => screen.queryAllByTestId('lane-log-row').length;
+
+  it('지운 줄은 신호가 오면 바로 빠지고, 늦게 온 옛 답·접었다 편 뒤에도 없다', async () => {
+    let late!: (v: unknown) => void;
+    messages.mockResolvedValueOnce({ messages: [work('w1', 2, '비밀값'), work('w2', 3, '남는 줄')], hasMore: false })
+      .mockImplementationOnce(() => new Promise((r) => { late = r; }))
+      .mockResolvedValue({ messages: [work('w2', 3, '남는 줄')], hasMore: false });
+    const { rerender } = render(<MessageItem message={root()} />);
+    open();
+    expect(await screen.findByText(/비밀값/)).toBeTruthy();
+    rerender(<MessageItem message={root({ activityCount: 4 })} />);
+    act(() => { useAppStore.getState().set({ goneMessageIds: ['w1'] }); });
+    expect(screen.queryByText(/비밀값/)).toBeNull();
+    // 지우기 전에 떠난 읽기가 옛 본문을 달고 온다.
+    await act(async () => { late({ messages: [work('w1', 2, '비밀값'), work('w2', 3, '남는 줄')], hasMore: false }); });
+    expect(screen.queryByText(/비밀값/)).toBeNull();
+    expect(rowsSeen()).toBe(1);
+    open();
+    open();
+    expect(await screen.findByText(/남는 줄/)).toBeTruthy();
+    expect(screen.queryByText(/비밀값/)).toBeNull();
+  });
+
+  it('신호 없이 지워진 줄은 다시 받은 쪽이 덮는 범위에서 빠지고, 이어지는 앞쪽은 남는다', async () => {
+    messages.mockResolvedValueOnce({ messages: [work('w5', 5, '다섯째'), work('w6', 6, '여섯째')], hasMore: true })
+      .mockResolvedValueOnce({ messages: [work('w2', 2, '둘째')], hasMore: false })
+      .mockResolvedValueOnce({ messages: [work('w5', 5, '다섯째'), work('w7', 7, '일곱째')], hasMore: true });
+    const { rerender } = render(<MessageItem message={root()} />);
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: '앞 기록 더 보기' }));
+    expect(await screen.findByText(/둘째/)).toBeTruthy();
+    rerender(<MessageItem message={root({ activityCount: 4 })} />);
+    expect(await screen.findByText(/일곱째/)).toBeTruthy();
+    expect(screen.queryByText(/여섯째/)).toBeNull();
+    expect(screen.getByText(/둘째/)).toBeTruthy();
+    expect(rowsSeen()).toBe(3);
+  });
+
+  it('새 쪽과 앞쪽 사이가 비면 앞쪽을 버리고 [앞 기록 더 보기] 로 잇는다', async () => {
+    messages.mockResolvedValueOnce({ messages: [work('w2', 2, '둘째')], hasMore: false })
+      .mockResolvedValueOnce({ messages: [work('w90', 90, '아흔째')], hasMore: true })
+      .mockResolvedValueOnce({ messages: [work('w2', 2, '둘째'), work('w50', 50, '쉰째')], hasMore: false });
+    const { rerender } = render(<MessageItem message={root()} />);
+    open();
+    expect(await screen.findByText(/둘째/)).toBeTruthy();
+    rerender(<MessageItem message={root({ activityCount: 80 })} />);
+    expect(await screen.findByText(/아흔째/)).toBeTruthy();
+    expect(screen.queryByText(/둘째/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '앞 기록 더 보기' }));
+    expect(await screen.findByText(/쉰째/)).toBeTruthy();
+    expect(messages).toHaveBeenLastCalledWith('c1', { thread: 'r1', lane: 'work', before: 90, limit: 50 });
+    expect(rowsSeen()).toBe(3);
+  });
+
+  it('끊겼다 이어지면 이어 받은 앞쪽까지 버리고 새로 받는다', async () => {
+    act(() => { useAppStore.getState().set({ connected: true }); });
+    messages.mockResolvedValueOnce({ messages: [work('w5', 5, '다섯째')], hasMore: true })
+      .mockResolvedValueOnce({ messages: [work('w2', 2, '끊긴 사이 지운 글')], hasMore: false })
+      .mockResolvedValueOnce({ messages: [work('w5', 5, '다섯째')], hasMore: true });
+    render(<MessageItem message={root()} />);
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: '앞 기록 더 보기' }));
+    expect(await screen.findByText(/끊긴 사이 지운 글/)).toBeTruthy();
+    act(() => { useAppStore.getState().set({ connected: false }); });
+    act(() => { useAppStore.getState().set({ connected: true }); });
+    await waitFor(() => expect(messages).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText(/다섯째/)).toBeTruthy();
+    expect(screen.queryByText(/끊긴 사이 지운 글/)).toBeNull();
+  });
+
+  it('옛 서버의 한 쪽이 모두 사람 글이어도 「없다」고 하지 않고 앞을 더 보게 한다', async () => {
+    const human = { ...msg('h9', 'c1', 9, '사람에게 한 답', 'a1', { threadRootId: 'r1' }), lane: 'human' } as MessageRow;
+    messages.mockResolvedValueOnce({ messages: [human], hasMore: true })
+      .mockResolvedValueOnce({ messages: [work('w2', 2, '둘째')], hasMore: false });
+    render(<MessageItem message={root()} />);
+    open();
+    const more = await screen.findByRole('button', { name: '앞 기록 더 보기' });
+    expect(screen.queryByText('보여 줄 작업 기록이 없다')).toBeNull();
+    fireEvent.click(more);
+    expect(await screen.findByText(/둘째/)).toBeTruthy();
+    // 거른 줄이 아니라 받은 쪽의 첫 줄 앞부터 묻는다.
+    expect(messages).toHaveBeenLastCalledWith('c1', { thread: 'r1', lane: 'work', before: 9, limit: 50 });
+  });
+
+  it('펼쳐 둔 동안 고친 글은 고친 본문으로 바뀐다', async () => {
+    messages.mockResolvedValue({ messages: [work('w1', 2, '처음 글')], hasMore: false });
+    render(<MessageItem message={root()} />);
+    open();
+    expect(await screen.findByText(/처음 글/)).toBeTruthy();
+    act(() => { useAppStore.getState().upsertMessages('c1', [{ ...work('w1', 2, '바뀐 글'), editedAt: '2026-01-05T02:00:00Z' }]); });
+    expect(screen.getByText(/바뀐 글/)).toBeTruthy();
+    expect(screen.queryByText(/처음 글/)).toBeNull();
+  });
+
   it('웹소켓으로 온 행에는 시각이 없어도 앞 값을 지킨다', () => {
     const span = { firstAt: '2026-01-05T01:00:00Z', lastAt: '2026-01-05T01:06:00Z' };
     const st = useAppStore.getState();

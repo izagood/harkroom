@@ -120,6 +120,19 @@ describe('채널 문서 패널', () => {
     ]);
   });
 
+  it('충돌 뒤 덮어쓰기가 연결 문제로 실패해도 단추는 「내 글로 덮어쓰기」다', async () => {
+    const updateChannelDoc = vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'doc_stale', 'x', { doc: doc('남이 먼저 고친 판', '2026-09-02T00:00:00.000Z') }))
+      .mockRejectedValueOnce(new Error('끊김'));
+    mount(fakeApi({ channelDoc: vi.fn(async () => doc('내가 읽은 판', '2026-09-01T00:00:00.000Z')), updateChannelDoc }));
+    fireEvent.click(await screen.findByText('고치기'));
+    fireEvent.click(screen.getByText('저장'));
+    fireEvent.click(await screen.findByText('내 글로 덮어쓰기'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('끊김'));
+    expect(screen.getByText('내 글로 덮어쓰기')).toBeTruthy();
+    expect(screen.queryByText('다시 저장')).toBeNull();
+  });
+
   it('못 읽었으면 [다시 시도] 로 다시 받는다', async () => {
     const channelDoc = vi.fn().mockRejectedValueOnce(new Error('끊김')).mockResolvedValue(doc('다시 받은 문서', '2026-09-01T00:00:00.000Z'));
     mount(fakeApi({ channelDoc }));

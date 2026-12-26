@@ -209,7 +209,7 @@ export function ChannelDocPanel({ channelId, onOpenProfile, onOpenSettings }: Ch
               <span className="mr-auto text-sub text-fg-muted">{t('channel.doc.hint')}</span>
               <ActionButton onClick={cancelEditing} disabled={saving}>{t('channel.doc.cancel')}</ActionButton>
               <ActionButton variant="solid" busy={saving} onClick={() => void save()}>
-                {t(saving ? 'channel.doc.saving' : conflict ? 'channel.doc.overwrite' : saveError !== null ? 'channel.doc.saveAgain' : 'channel.doc.save')}
+                {t(saving ? 'channel.doc.saving' : theirBody !== null ? 'channel.doc.overwrite' : saveError !== null ? 'channel.doc.saveAgain' : 'channel.doc.save')}
               </ActionButton>
             </div>
           )}

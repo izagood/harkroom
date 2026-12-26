@@ -66,10 +66,11 @@ export function FilesPanel({ files, loading, error, moreError = false, hasMore, 
                 type="button"
                 aria-pressed={kind === k}
                 className={`rounded-full border px-2.5 py-0.5 text-sub ${kind === k
-                  ? 'border-fg bg-fg font-semibold text-surface'
+                  ? 'border-link bg-state-active-surface font-semibold text-fg'
                   : 'border-border-strong text-fg-muted hover:bg-surface-hover'}`}
                 onClick={() => setKind(k)}
               >
+                {kind === k && <span aria-hidden="true">✓ </span>}
                 {t(k === null ? 'channel.files.kind.all' : KIND_KEY[k])}
               </button>
             ))}
