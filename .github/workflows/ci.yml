@@ -62,6 +62,9 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      # Rust 빌드 캐시 키 — 앱 버전만 다르면 같고, 의존이 바뀌면 다르다.
+      - run: node --test .github/scripts/cargo-lock-key.test.mjs
+
       # argon2 등 네이티브 모듈 빌드는 pnpm-workspace.yaml 의 allowBuilds 에 걸려 있다.
       - run: pnpm install --frozen-lockfile
 
@@ -185,6 +188,15 @@ jobs:
             libssl-dev libdbus-1-dev pkg-config patchelf file
 
       # 캐시 키·restore-keys 없는 이유는 `macos-build` 의 같은 단계 주석과 같다.
+      - name: Rust 캐시 키를 만든다
+        id: cargo-key
+        run: |
+          hash=$(node .github/scripts/cargo-lock-key.mjs \
+            packages/desktop/src-tauri/Cargo.lock \
+            crates/harkroom-operator/Cargo.lock \
+            crates/harkroom-runner/Cargo.lock)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -193,7 +205,12 @@ jobs:
             packages/desktop/src-tauri/target
             crates/harkroom-operator/target
             crates/harkroom-runner/target
-          key: linux-desktop-cargo-${{ hashFiles('packages/desktop/src-tauri/Cargo.lock', 'crates/harkroom-operator/Cargo.lock', 'crates/harkroom-runner/Cargo.lock') }}
+          key: linux-desktop-cargo-${{ steps.cargo-key.outputs.hash }}
+
+      # 캐시한 target 에는 옛 판의 번들이 들어 있다. deb·AppImage 는 이름에 버전이 박혀 새 것이 덮지 않는다 —
+      # 비우지 않으면 두 판이 나란히 남아 아래 검증·업로드가 옛 것을 집는다.
+      - name: 캐시에 든 옛 번들을 비운다
+        run: rm -rf packages/desktop/src-tauri/target/release/bundle
 
       - run: pnpm install --frozen-lockfile
 
@@ -210,6 +227,7 @@ jobs:
           b=packages/desktop/src-tauri/target/release/bundle
           deb=$(ls "$b"/deb/*.deb)
           appimage=$(ls "$b"/appimage/*.AppImage)
+          want=$(jq -er .version packages/desktop/src-tauri/tauri.conf.json)
           echo "deb      $deb ($(stat -c %s "$deb") B)"
           echo "AppImage $appimage ($(stat -c %s "$appimage") B)"
           rm -rf /tmp/deb-root && dpkg-deb -x "$deb" /tmp/deb-root
@@ -220,7 +238,15 @@ jobs:
             elif ! grep -q '^ELF' <<<"$(file -b "$p")"; then echo "::error::ELF 가 아니다: $p"; missing=1
             else echo "ok  usr/bin/$f ($(file -b "$p" | cut -c1-60))"; fi
           done
+          # 되돌린 캐시의 옛 판이 섞이지 않았는가 — 파일 이름·deb 컨트롤·실행 파일에 박힌 버전이 모두 이 커밋의 것이어야 한다.
+          got=$(dpkg-deb -f "$deb" Version)
+          if [ "$got" != "$want" ]; then echo "::error::deb 버전이 $got 다 — $want 여야 한다"; missing=1; fi
+          if [ "$(basename "$appimage")" != "Harkroom_${want}_amd64.AppImage" ]; then
+            echo "::error::AppImage 이름이 $want 판이 아니다: $appimage"; missing=1; fi
+          if ! grep -aqF "$want" /tmp/deb-root/usr/bin/harkroom-desktop; then
+            echo "::error::실행 파일에 $want 가 없다"; missing=1; fi
           if [ "$missing" -ne 0 ]; then find /tmp/deb-root -maxdepth 4; exit 1; fi
+          echo "ok  버전 $want (deb·AppImage·실행 파일)"
 
       # 이 러너에는 빌드 의존이 다 깔려 있어, 여기서 띄우면 deb 의 Depends 가 모자라도 초록이다. 그래서 빈 ubuntu:24.04
       # 컨테이너에 deb 을 apt 로 깔고(Depends 를 스스로 끌어오는가), webkit 없는 다른 빈 컨테이너에서 AppImage 를
@@ -379,13 +405,27 @@ jobs:
       # 만들어진 target 디렉터리를 끌어와 얹는다 — 그러면 이 잡이 검증한다고 주장하는 의존
       # 버전과 실제로 링크된 것이 갈릴 수 있다. #440 이 정확히 버전 불일치였다. 캐시가
       # 안 맞으면 그냥 처음부터 빌드하는 것이 맞다: 느린 것은 문제지만 틀린 것은 사고다.
+      #
+      # 키에서 빼는 것은 **앱 자신의 버전 한 줄**뿐이다 — 릴리스가 머지마다 그 줄을 올려 의존이 그대로여도 키가
+      # 바뀌었다. 무엇을 세는지는 `.github/scripts/cargo-lock-key.mjs` 머리에 있다. 산출물의 버전은 아래
+      # 「번들 산출물을 검증한다」가 `tauri.conf.json` 과 대조한다.
+      - name: Rust 캐시 키를 만든다
+        id: cargo-key
+        run: |
+          hash=$(node .github/scripts/cargo-lock-key.mjs packages/desktop/src-tauri/Cargo.lock)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             packages/desktop/src-tauri/target
-          key: macos-cargo-${{ hashFiles('packages/desktop/src-tauri/Cargo.lock') }}
+          key: macos-cargo-${{ steps.cargo-key.outputs.hash }}
+
+      # 캐시한 target 에는 옛 판의 `.app` 이 들어 있다 — 아래 검증이 이번에 만든 것만 보게 비운다.
+      - name: 캐시에 든 옛 번들을 비운다
+        run: rm -rf packages/desktop/src-tauri/target/release/bundle
 
       - run: pnpm install --frozen-lockfile
 
@@ -481,6 +521,14 @@ jobs:
             fi
           done
 
+          # 되돌린 캐시의 옛 판이 섞이지 않았는가 — Info.plist 와 실행 파일에 박힌 버전이 이 커밋의 것이어야 한다.
+          want=$(jq -er .version packages/desktop/src-tauri/tauri.conf.json)
+          got=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+          if [ "$got" != "$want" ]; then echo "::error::앱 버전이 $got 다 — $want 여야 한다"; missing=1
+          elif ! grep -aqF "$want" "$app/Contents/MacOS/harkroom-desktop"; then
+            echo "::error::실행 파일에 $want 가 없다"; missing=1
+          else echo "ok  버전 $want (Info.plist·실행 파일)"; fi
+
           # 옛 이름(`-rs`, TS 판과 갈리던 때)의 사이드카와 Node 러너의 node-pty 는 번들에 없어야 한다.
           # (옛 Node 오퍼레이터·러너는 지금 이름과 같았다 — 위에서 그 자리가 Mach-O 실행 파일인지 본다.)
           for gone in \
@@ -548,14 +596,28 @@ jobs:
         with:
           persist-credentials: false
 
-      # macos-build 와 같은 방침: 키는 lock 해시만, restore-keys 없음.
+      # macos-build 와 같은 방침: 앱 버전을 뺀 lock 해시, restore-keys 없음.
+      - name: Rust 캐시 키를 만든다
+        id: cargo-key
+        run: |
+          hash=$(node .github/scripts/cargo-lock-key.mjs \
+            crates/harkroom-proto/Cargo.lock \
+            crates/harkroom-accounts/Cargo.lock \
+            crates/harkroom-roots/Cargo.lock \
+            crates/harkroom-screen/Cargo.lock \
+            crates/harkroom-os/Cargo.lock \
+            crates/harkroom-operator/Cargo.lock \
+            crates/harkroom-runner/Cargo.lock \
+            packages/desktop/src-tauri/Cargo.lock)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target-win
-          key: windows-check-${{ hashFiles('crates/harkroom-proto/Cargo.lock', 'crates/harkroom-accounts/Cargo.lock', 'crates/harkroom-roots/Cargo.lock', 'crates/harkroom-screen/Cargo.lock', 'crates/harkroom-os/Cargo.lock', 'crates/harkroom-operator/Cargo.lock', 'crates/harkroom-runner/Cargo.lock', 'packages/desktop/src-tauri/Cargo.lock') }}
+          key: windows-check-${{ steps.cargo-key.outputs.hash }}
 
       - name: 데스크톱 컴파일용 자리표시 파일
         run: |
