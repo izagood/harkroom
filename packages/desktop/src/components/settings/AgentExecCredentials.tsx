@@ -31,10 +31,14 @@
  *   싣는 서버면 공용 `PoolCard`(접힘)로 그리고, 「이 기기」 파란 테 = **에이전트가 도는 기기**(배정 기기)다. 로그아웃·오류 기기의
  *   까닭은 칩 아래 한 줄로 늘 보인다. 「더할 수 있는 자격」은 종류별 탭(API 키·구독 풀·기기 로그인)이고 기기 로그인은 기기별로
  *   묶는다. 에이전트 하네스로 못 쓰는 줄은 기본으로 숨기고 「n개 숨김 — 보이기」로 연다.
+ * - 거절 까닭(시안 2판): 실패는 **누른 줄 바로 아래**에 짧은 한 줄로 서고 긴 설명은 「자세히」다(`ReasonNote`). 실패하면 먼저 목록을
+ *   다시 읽어, 하려던 것이 이미 돼 있으면 실패를 보이지 않는다. 풀이 다른 기기에만 있다고 **확실히 알 때만** [추가]를 미리 끈다
+ *   (`lib/poolPlace.ts`). 기기 목록을 다시 읽지 못하면 전에 읽은 이름은 두고 켜짐 여부만 모르는 것으로 돌린다.
  */
-import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import type { OperatorView } from '@harkroom/shared';
-import { ExtraDevicesSection } from './ExtraDevicesSection';
+import { ExtraDevicesSection, type AddDevicesMode } from './ExtraDevicesSection';
+import { ReasonNote, type ReasonAction } from './ReasonNote';
 import { AddExecKeyForm, ReplaceExecKeyForm, harnessName } from './ExecKeyForms';
 import { clock } from './AgentPoolChain';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -43,10 +47,11 @@ import type { PoolDevice } from './DeviceChip';
 import { Menu } from '../Menu';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLineStatus, type ExecLinesView } from '../../lib/api';
+import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLineStatus } from '../../lib/api';
 import { operatorNameOf } from '../../lib/operatorName';
 import { useLocale, useT } from '../../i18n/useT';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
+import { poolPlace, saveFailure, type PoolPlace, type SaveFailure } from '../../lib/poolPlace';
 import { deviceLive, rowUse, tierUse, type RowUse, type TierUse } from '../../lib/tierUse';
 import type { LocalUsage } from '../../lib/localUsage';
 
@@ -153,8 +158,13 @@ type Loaded = {
   /** 줄 상태(AG1) — 줄 id → 기기별 판정. 옛 서버·읽을 수 없는 사람·읽기 실패면 null 이고 그 칸은 그리지 않는다. */
   lines: ReadonlyMap<string, ExecLineStatus> | null;
   opNames: ReadonlyMap<string, string>;
-  /** 기기 목록 — 꺼진 기기를 가른다. 못 읽었으면 비어 있고 그 기기는 모르는 것이다. */
+  /** 기기 목록 — 꺼진 기기를 가른다. 다시 읽지 못했으면 전에 읽은 것이다(`opsState`). */
   ops: ReadonlyMap<string, OperatorView>;
+  /** `failed` = 한 번도 못 읽음(이름도 모름) · `stale` = 이름은 `opsAt` 에 읽은 것이고 지금 켜져 있는지는 모름. */
+  opsState: 'ok' | 'failed' | 'stale';
+  opsAt: number;
+  /** 풀을 넣을 때 서버가 견주는 기기 — 옛 서버·못 읽음이면 null(모름). */
+  poolDevices: readonly string[] | null;
   /** 서버가 한도 표지를 읽었나(`limits: true`). 거짓이면 「한도 없음」이 아니라 「모름」이다. */
   limitsKnown: boolean;
   /** 기기마다 쓸 줄이 하나도 없나(AG1 답의 `devices[].newThread.blocked`) — 답이 없으면 null. */
@@ -169,6 +179,46 @@ type Loaded = {
   /** H7 — 서버가 줄마다 그 줄의 하네스로 고른다(`lineHarness`). 참이면 줄이 기본 하네스와 달라도 흐리지 않는다. */
   lineHarness: boolean;
 };
+
+type OpsPart = Pick<Loaded, 'ops' | 'opNames' | 'myOperators' | 'opsState' | 'opsAt'>;
+
+/** 기기 목록을 읽은 결과를 얹는다. 못 읽었으면(null) 전에 읽은 이름을 남긴다. */
+function opsPart(read: readonly OperatorView[] | null, prev: OpsPart | null, myId: string | null): OpsPart {
+  if (read === null) {
+    if (prev && prev.opsState !== 'failed') return { ops: prev.ops, opNames: prev.opNames, myOperators: prev.myOperators, opsAt: prev.opsAt, opsState: 'stale' };
+    return { ops: new Map(), opNames: new Map(), myOperators: new Set(), opsAt: 0, opsState: 'failed' };
+  }
+  const opNames = new Map<string, string>();
+  for (const o of read) { const n = operatorNameOf(o); if (n) opNames.set(o.id, n); }
+  return {
+    ops: new Map(read.map((o) => [o.id, o])), opNames, opsAt: Date.now(), opsState: 'ok',
+    myOperators: new Set(myId ? read.filter((o) => o.ownerAccountId === myId).map((o) => o.id) : []),
+  };
+}
+
+/** 저장하려던 것 — 실패를 어디에 어떻게 적고, 다시 읽은 목록에서 이미 됐는지를 어떻게 보나. */
+interface Saving {
+  /** `add` = 더하기 · `change` = 빼기·순서·단계. */
+  op: 'add' | 'change';
+  /** 누른 줄. 줄이 없는 동작(단계 옮기기 등)이면 null 이고 목록 위에 적는다. */
+  id: string | null;
+  done: (d: Pick<Loaded, 'allowed' | 'groups'>) => boolean;
+  /** 400 이 「그 사이 목록이 바뀜」을 뜻하는 동작인가. */
+  staleOn400?: boolean;
+}
+type Failed = Saving & { why: SaveFailure | 'stale'; retry: () => void };
+
+/** 「다른 기기에만 있음」으로 거절된 풀이 새로 읽은 값에서는 일하는 기기에 있나 — 그러면 그 실패는 풀렸다. */
+function deviceSolved(f: Failed, all: readonly ExecCredentialRow[], poolDevices: readonly string[] | undefined): boolean {
+  if (f.why !== 'otherDevice') return false;
+  const row = all.find((r) => r.id === f.id);
+  return row !== undefined && poolPlace(row, poolDevices ?? null)?.kind === 'on';
+}
+
+const orderedIds = (rows: readonly ExecCredentialRow[]) => [...rows].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)).map((r) => r.id);
+/** 단계끼리의 차례는 견주고, 한 단계 안의 차례는 뜻이 없으니 견주지 않는다. */
+const sameGroups = (a: readonly (readonly string[])[] | null, b: readonly (readonly string[])[]) => !!a
+  && JSON.stringify(a.map((g) => [...g].sort())) === JSON.stringify(b.map((g) => [...g].sort()));
 
 /** 키 줄 → 비밀 표지. 키 연결·비밀 목록은 곁들이는 읽기다 — 못 읽으면 빈 표(모름)로 두고 목록은 그대로 선다. */
 async function readKeyLines(rows: readonly ExecCredentialRow[]): Promise<Loaded['keyLines']> {
@@ -264,11 +314,11 @@ export function execLaneUse(configured: boolean, allowed: readonly ExecCredentia
 
 /**
  * 줄 상태 답의 기기 판정 → 기기 칩. 서버가 `state` 를 실은 때만(presence 기준 판정 서버) 쓴다 — 옛 서버의 ✓/✕ 로 상태 네 가지를
- * 지어내지 않는다. 기기 이름을 모르면 빈 문자열(칩이 「알 수 없는 기기」로 적는다).
+ * 지어내지 않는다. 기기 이름을 모르면 `noName`(왜 모르는지는 부르는 화면이 안다).
  */
-export function poolDevicesOf(status: ExecLineStatus | undefined, opNames: ReadonlyMap<string, string>): PoolDevice[] | null {
+export function poolDevicesOf(status: ExecLineStatus | undefined, opNames: ReadonlyMap<string, string>, noName = ''): PoolDevice[] | null {
   if (!status || status.devices.length === 0 || !status.devices.every((d) => d.state !== undefined)) return null;
-  return status.devices.map((d) => ({ operatorId: d.operatorId, name: opNames.get(d.operatorId) ?? '', state: d.state!, reason: d.why }));
+  return status.devices.map((d) => ({ operatorId: d.operatorId, name: opNames.get(d.operatorId) ?? noName, state: d.state!, reason: d.why }));
 }
 
 /** 줄 상태의 모양 — 색만으로 가르지 않게 기호가 다르다. */
@@ -372,7 +422,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const locale = useLocale();
   const [data, setData] = useState<Loaded | 'error' | null>(null);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<false | 'save' | 'stale'>(false);
+  const [failed, setFailed] = useState<Failed | null>(null);
   /**
    * 키 한 칸 넣기(K1)가 열렸나(0 = 닫힘, 열 때마다 1씩 는다 — 열린 채 또 누르면 칸이 다시 포커스·스크롤된다) ·
    * 방금 넣었나(완료 줄) · 방금 넣은 줄(강조) · 값을 바꾸는 줄 · 빼기 확인을 기다리는 줄.
@@ -391,9 +441,17 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const [addTab, setAddTab] = useState<Kind | null>(null);
   const [showHidden, setShowHidden] = useState(false);
 
+  /** 마우스가 올라온 꺼진 [추가] 의 줄 — 그 줄의 설명을 띄운다. */
+  const [peekAdd, setPeekAdd] = useState<string | null>(null);
+  /** 「도는 기기」 칸이 기기를 더할 수 있다고 하나 · 그 칸을 열어 달라는 부탁. */
+  const [addDevices, setAddDevices] = useState<AddDevicesMode>('unknown');
+  const [deviceRequest, setDeviceRequest] = useState<{ operatorId: string; seq: number } | null>(null);
+  const reasonId = useId();
+
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const loadSeq = useRef(0);
-  const load = useCallback(async () => {
+  /** 목록을 다시 읽는다. `keep` = 못 읽어도 그리던 목록을 둔다(실패를 적은 줄이 사라지지 않게). 읽은 것을 돌려주고, 못 읽었으면 null. */
+  const load = useCallback(async (keep = false): Promise<Pick<Loaded, 'allowed' | 'groups'> | null> => {
     loadSeq.current += 1;
     try {
       const api = getController().api;
@@ -404,41 +462,53 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       const [all, mine, ops, status, groups] = await Promise.all([
         api.execCredentials(),
         api.agentExecCredentials(agentId),
-        api.operators().catch(() => []),
+        api.operators().catch(() => null),
         readLines(),
         readGroups(),
       ]);
-      const myOperators = new Set(myId ? ops.filter((o) => o.ownerAccountId === myId).map((o) => o.id) : []);
-      const opNames = new Map<string, string>();
-      for (const o of ops) { const n = operatorNameOf(o); if (n) opNames.set(o.id, n); }
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
       const deviceBlocked = status ? new Map(status.devices.map((d) => [d.operatorId, !!d.newThread.blocked])) : null;
       const keyLines = await readKeyLines(mine.credentials);
-      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, ops: new Map(ops.map((o) => [o.id, o])), limitsKnown: status?.limits === true, deviceBlocked, keyLines, groups, lineHarness: mine.lineHarness === true });
+      setData((d) => ({ ...opsPart(ops, d === 'error' ? null : d, myId), all, allowed: mine.credentials, configured: mine.configured, lines, poolDevices: status?.poolDevices ?? null, limitsKnown: status?.limits === true, deviceBlocked, keyLines, groups, lineHarness: mine.lineHarness === true }));
+      setEmptyTiers(0);
+      // 됐는지 몰랐던 저장을 새 목록으로 다시 본다 — 됐으면 지우고, 서버 오류였으면 이제 「안 됐다」가 확실하다.
+      const now = { allowed: mine.credentials, groups };
+      setFailed((f) => (f === null || f.done(now) || deviceSolved(f, all, status?.poolDevices) ? null : f.why === 'unknownServer' ? { ...f, why: 'server' } : f));
+      return now;
     } catch {
-      setData('error');
+      setData((d) => (keep && d !== null ? d : 'error'));
+      if (!keep) setEmptyTiers(0);
+      return null;
     }
-    setEmptyTiers(0);
   }, [agentId, myId]);
-  useEffect(() => { setData(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setReplacing(null); setRemoving(null); void load(); }, [load]);
+  useEffect(() => { setData(null); setFailed(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setReplacing(null); setRemoving(null); void load(); }, [load]);
   // 줄 상태·기기 상태만 조용히 다시 읽는다. 목록·단계·고치던 것은 건드리지 않는다. 그 사이 목록을 새로 읽었으면 버린다.
+  const unsure = failed !== null && (failed.why === 'unknown' || failed.why === 'unknownServer');
   useEffect(() => {
     const poll = async () => {
+      // 됐는지 모르는 저장이 있으면 목록째 다시 읽어 답을 낸다.
+      if (unsure) { await load(true); return; }
       const seq = loadSeq.current;
       const api = getController().api;
-      const [mine, ops, status] = await Promise.all([
+      const [all, mine, ops, status] = await Promise.all([
+        api.execCredentials().catch(() => null),
         api.agentExecCredentials(agentId).catch(() => null),
         api.operators().catch(() => null),
         api.agentExecLines(agentId).catch(() => null),
       ]);
       if (seq !== loadSeq.current) return;
+      if (all && status) setFailed((f) => (f !== null && deviceSolved(f, all, status.poolDevices) ? null : f));
       setData((d) => {
         if (d === null || d === 'error') return d;
         const fresh = new Map((mine?.credentials ?? []).map((r) => [r.id, r]));
+        const freshAll = new Map((all ?? []).map((r) => [r.id, r]));
         return {
           ...d,
+          ...opsPart(ops, d, myId),
+          // 풀이 있는 기기도 바뀐다 — [추가]를 옛 자리로 끄지 않게 줄 내용만 새로 고친다(줄을 더하거나 빼지는 않는다).
+          all: d.all.map((r) => freshAll.get(r.id) ?? r),
+          poolDevices: status ? status.poolDevices ?? null : d.poolDevices,
           allowed: d.allowed.map((r) => fresh.get(r.id) ?? r),
-          ops: new Map((ops ?? []).map((o) => [o.id, o])),
           // 못 읽었으면 기기 칩은 두고 한도만 모르는 것으로 돌린다 — 옛 표지로 「지금」을 말하지 않는다.
           lines: status ? new Map(status.lines.map((l) => [l.id, l])) : d.lines,
           limitsKnown: status?.limits === true,
@@ -447,9 +517,11 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     };
     const id = setInterval(() => { if (!document.hidden) void poll(); }, LINE_STATUS_POLL_MS);
     const onVisible = () => { if (!document.hidden) void poll(); };
+    const onOnline = () => { void poll(); };
     document.addEventListener('visibilitychange', onVisible);
-    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
-  }, [agentId]);
+    window.addEventListener('online', onOnline);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); window.removeEventListener('online', onOnline); };
+  }, [agentId, myId, unsure, load]);
   // 방금 넣은 줄은 목록 끝에 선다 — 목록이 길면 화면 밖이라 그 줄을 화면 안으로 들인다(강조는 줄의 테두리가 한다).
   const freshShown = freshId !== null && data !== null && data !== 'error' && data.allowed.some((r) => r.id === freshId);
   useEffect(() => {
@@ -464,13 +536,28 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, harness]);
 
-  const run = async (fn: (api: ReturnType<typeof getController>['api']) => Promise<void>, staleOn400 = false) => {
+  const run = async (saving: Saving, fn: (api: ReturnType<typeof getController>['api']) => Promise<void>) => {
     setBusy(true);
-    setFailed(false);
-    try { await fn(getController().api); } catch (e) { setFailed(staleOn400 && e instanceof ApiError && e.status === 400 ? 'stale' : 'save'); }
-    await load();
+    setFailed(null);
+    let error: unknown;
+    let threw = false;
+    try { await fn(getController().api); } catch (e) { threw = true; error = e; }
+    const fresh = await load(threw);
+    if (threw && !(fresh && saving.done(fresh))) {
+      const why = saving.staleOn400 && error instanceof ApiError && error.status === 400 ? 'stale' : saveFailure(error, fresh !== null);
+      setFailed({ ...saving, why, retry: () => void run(saving, fn) });
+    }
     setBusy(false);
   };
+  const has = (id: string): Saving['done'] => (d) => d.allowed.some((r) => r.id === id);
+  const lacks = (id: string): Saving['done'] => (d) => !d.allowed.some((r) => r.id === id);
+  const addCredential = (id: string) => run({ op: 'add', id, done: has(id) }, (api) => api.allowAgentExecCredential(agentId, id));
+  const removeCredential = (id: string) => run({ op: 'change', id, done: lacks(id) }, (api) => api.disallowAgentExecCredential(agentId, id));
+
+  const loaded = data !== null && data !== 'error' ? data : null;
+  /** 이름을 못 찾은 기기 자리의 글 — 못 읽었나, 읽었는데 목록에 없나. */
+  const noName = loaded?.opsState === 'ok' ? t('agents.assignment.unknownOperator') : t('execCred.dev.name');
+  const reloadAction: ReasonAction = { label: t('execCred.retry'), disabled: busy, onClick: () => { setBusy(true); void load(true).finally(() => setBusy(false)); } };
 
   const kindLabel = (k: Kind) => (k === 'key' ? t('execCred.kind.key') : k === 'pool' ? t('execCred.kind.pool') : t('execCred.kind.local'));
   /** 서버의 까닭 코드 → 문구. 모르는 코드(새 서버가 더한 것)는 뭉뚱그려 적는다 — 코드를 그대로 보이지 않는다. */
@@ -505,13 +592,18 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         )}
       </div>
       {/* 맨 위 띠(P3) — 「어느 기기에서 무엇으로 도나」를 목록보다 먼저 말한다. 「이 기기」 테가 가리키는 기기가 이것이다. */}
-      <div data-testid="exec-run-band" className="rounded-row border border-border bg-surface-sunken px-3 py-2 text-body text-fg [overflow-wrap:anywhere]">
+      {loaded?.opsState === 'failed' ? (
+        <ReasonNote mark="unknown" tone="info" testId="exec-devices-failed" short={t('execCred.dev.failed')}
+          detail={[t('execCred.dev.failed.detail'), t('execCred.dev.poll')]} action={reloadAction} />
+      ) : data !== 'error' && <div data-testid="exec-run-band" className="rounded-row border border-border bg-surface-sunken px-3 py-2 text-body text-fg [overflow-wrap:anywhere]">
         {runsOnOperatorId
-          ? t('execCred.runBand', {
-            device: (data !== null && data !== 'error' ? data.opNames.get(runsOnOperatorId) : undefined) ?? t('execCred.device.unknown'),
-          })
+          ? data === null ? t('execCred.dev.loading') : t('execCred.runBand', { device: loaded?.opNames.get(runsOnOperatorId) ?? noName })
           : t('execCred.runBand.noDevice')}
-      </div>
+      </div>}
+      {loaded?.opsState === 'stale' && (
+        <ReasonNote mark="unknown" tone="info" testId="exec-devices-stale" short={t('execCred.dev.stale')}
+          detail={[t('execCred.dev.stale.detail', { time: clock(loaded.opsAt, locale) }), t('execCred.dev.poll')]} action={reloadAction} />
+      )}
       <p className="text-meta text-fg-subtle">{t(data !== null && data !== 'error' && data.groups ? 'execCred.tier.desc' : 'execCred.desc')}</p>
       {!canEdit && <p className="text-meta text-fg-subtle">{t('execCred.readOnly')}</p>}
       {keyNote && <p role="status" data-testid="exec-key-note" className="text-meta text-success">{t(keyNote === 'added' ? 'execKey.add.done' : 'execKey.replace.done')}</p>}
@@ -519,7 +611,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       {data === 'error' && <p role="note" data-testid="exec-credentials-error" className="text-meta text-fg-muted">{t('execCred.loadFailed')}</p>}
       {/* 목록을 읽는 중·못 읽었을 때도 풀 순서 칸은 선다 — 감추면 「이 앱에 그런 기능이 없다」로 읽힌다. */}
       {(data === null || data === 'error') && localExtra}
-      {failed && <p role="alert" data-testid={failed === 'stale' ? 'exec-credentials-stale' : 'exec-credentials-save-failed'} className="text-meta text-danger">{t(failed === 'stale' ? 'execCred.orderStale' : 'execCred.saveFailed')}</p>}
+      {failed?.why === 'stale' && <p role="alert" data-testid="exec-credentials-stale" className="text-meta text-danger">{t('execCred.orderStale')}</p>}
       {data !== null && data !== 'error' && (() => {
         const allowedById = new Map(data.allowed.map((r) => [r.id, r]));
         // 더할 수 있는 줄 — 서버에서 꺼 둔 하네스로만 도는 줄은 싣지 않는다(이미 넣은 줄은 위 목록에 그대로 남는다). 이 에이전트가 그 하네스면 남긴다.
@@ -540,20 +632,20 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           if (id === undefined) return;
           next.splice(to, 0, id);
           // 400 = 보낸 줄 묶음이 서버의 허용 목록과 다르다(다른 창에서 더하거나 뺌) — 권한 문제와 갈라 적는다.
-          void run((api) => api.setAgentExecCredentialOrder(agentId, next), true);
+          void run({ op: 'change', id, done: (d) => orderedIds(d.allowed).join() === next.join(), staleOn400: true }, (api) => api.setAgentExecCredentialOrder(agentId, next));
         };
         // 단계 그룹(P4) — 서버가 그룹을 답한 때만. 목록에 있는데 그룹 답에 없는 줄(그 사이 더해짐)은 맨 뒤 새 단계로 본다.
         const groups = data.groups ? tierGroupsOf(data.groups, ids) : null;
         const tierCount = groups ? groups.length + emptyTiers : 0;
         const tierName = (i: number) => t('execCred.tier.n', { n: i + 1 });
-        const saveGroups = (next: string[][]) => {
+        const saveGroups = (next: string[][], id: string | null = null) => {
           const kept = next.filter((g) => g.length > 0);
           if (kept.length === 0) return;
           // 400 = 보낸 줄 묶음이 서버의 허용 목록과 다르다 — 순서 바꾸기와 같은 문구로 다시 읽는다.
-          void run((api) => api.setAgentExecCredentialTierGroups(agentId, kept), true);
+          void run({ op: 'change', id, done: (d) => sameGroups(d.groups, kept), staleOn400: true }, (api) => api.setAgentExecCredentialTierGroups(agentId, kept));
         };
         // 빈 단계(화면에만 있음)로 옮기면 그 앞의 빈 단계는 저장에서 빠진다 — 서버가 1..n 으로 다시 매긴다(D2).
-        const moveRow = (id: string, to: number) => { if (groups) saveGroups(moveToTier(groups, id, Math.min(to, groups.length))); };
+        const moveRow = (id: string, to: number) => { if (groups) saveGroups(moveToTier(groups, id, Math.min(to, groups.length)), id); };
         const hasDeviceLogins = data.all.some((r) => r.kind === 'local' && !isLegacyLocal(r));
         // H7 — 줄 하네스 서버면 모든 줄이 자기 하네스로 산다(흐림 없음). 옛 서버·꺼짐이면 에이전트 하네스와 견준다(지금 그대로).
         const fitsRow = (row: ExecCredentialRow) => data.lineHarness || credentialFitsHarness(row, harness);
@@ -600,7 +692,67 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const removingRow = removing ? ordered.find((r) => r.id === removing) : undefined;
         const removingIdx = removingRow ? ordered.indexOf(removingRow) : -1;
         const now = Date.now();
-        const live = (id: string) => deviceLive(data.ops.get(id), now);
+        // 다시 읽지 못했으면 옛 켜짐 여부로 「지금」을 말하지 않는다.
+        const live = (id: string) => (data.opsState === 'ok' ? deviceLive(data.ops.get(id), now) : null);
+        const known = (list: readonly string[]) => list.flatMap((id) => data.opNames.get(id) ?? []);
+        const placeOf = (row: ExecCredentialRow): PoolPlace | null => {
+          // `mine` 이 없는 서버면 줄의 기기 주인으로 가른다 — 남의 풀에는 기기 이야기를 하지 않는다.
+          // 기기 목록을 한 번도 못 읽었으면 누구 것인지도 모른다.
+          const place = poolPlace(row, data.poolDevices);
+          if (place === null || row.mine !== undefined || row.operatorId === null || data.myOperators.has(row.operatorId)) return place;
+          return data.opsState === 'failed' ? { kind: 'unknown' } : null;
+        };
+        /** 「다른 기기에만 있음」의 설명과 버튼 — 꺼진 [추가] 와 그 거절이 같은 말을 한다. */
+        const elsewhere = (where: readonly string[], refused: boolean): { detail: string[]; action?: ReasonAction } => {
+          const names = known(where);
+          const runs = known(data.poolDevices ?? []).join(' · ');
+          const runsLine = runs ? [t('execCred.place.runsOn', { runs })] : [];
+          if (names.length === 0) {
+            return { detail: [t('execCred.place.onlyElsewhere'), ...(data.opsState === 'failed' ? [t('execCred.place.nameNotLoaded')] : []), ...runsLine] };
+          }
+          const target = where.find((id) => data.opNames.has(id))!;
+          const list = { devices: names.join(' · ') };
+          const device = data.opNames.get(target)!;
+          if (!devices?.isAdmin) return { detail: [t('execCred.place.onlyOn', list), t('execCred.place.askAdmin', { device })] };
+          if (addDevices === 'off') {
+            return { detail: [t('execCred.place.onlyOnNoFeature', list),
+              ...(runs ? [t('execCred.place.changeDefault', { runs, device }), t('execCred.place.changeDefaultLoses', { runs })] : [])] };
+          }
+          const first = t(refused ? 'execCred.place.isOn' : 'execCred.place.onlyOn', list);
+          if (addDevices === 'unknown') return { detail: [first, ...runsLine] };
+          return {
+            detail: [first, ...runsLine, t('execCred.place.addDevice', { device })],
+            action: { label: t('agents.devices.add'), disabled: busy, onClick: () => setDeviceRequest((r) => ({ operatorId: target, seq: (r?.seq ?? 0) + 1 })) },
+          };
+        };
+        /** 실패 한 줄. 자리는 누른 줄 아래이고, 그 줄이 없으면 목록 위다. */
+        const failNote = (f: Failed) => {
+          if (f.why === 'stale') return null;
+          const add = f.op === 'add';
+          const retry: ReasonAction = { label: t('execCred.retry'), disabled: busy, onClick: f.retry };
+          const permissions = onOpenPermissions ? { label: t('execCred.openPermissions'), onClick: onOpenPermissions } : undefined;
+          const note = (short: string, detail: string[], more: { action?: ReasonAction; inner?: ReasonAction } = {}) => (
+            <ReasonNote key={f.why} tone="fail" testId="exec-credentials-save-failed" mark={f.why === 'unknown' || f.why === 'unknownServer' ? 'unknown' : 'no'} short={short} detail={detail} {...more} />
+          );
+          switch (f.why) {
+            case 'otherDevice': {
+              const row = data.all.find((r) => r.id === f.id);
+              const place = row ? placeOf(row) : null;
+              const e = elsewhere(place?.kind === 'elsewhere' ? place.devices : [], true);
+              return note(t('execCred.fail.add.otherDevice'), e.detail, { action: e.action });
+            }
+            case 'forbidden': return note(t(add ? 'execCred.fail.add.refused' : 'execCred.fail.change.refused'),
+              add ? [t('execCred.fail.why.addOwner'), t('execCred.fail.why.addDevice')] : [t('execCred.fail.why.changeOwner')], { inner: permissions });
+            case 'refused': return note(t(add ? 'execCred.fail.add.refused' : 'execCred.fail.change.refused'), []);
+            case 'server': return note(t(add ? 'execCred.fail.add.server' : 'execCred.fail.change.server'), [t('execCred.fail.why.server')], { action: retry });
+            case 'unknownServer': return note(t(add ? 'execCred.fail.add.unknownServer' : 'execCred.fail.change.unknownServer'),
+              [t(add ? 'execCred.fail.why.addServerMaybe' : 'execCred.fail.why.changeServerMaybe'), t('execCred.fail.why.later')], { action: retry });
+            default: return note(t(add ? 'execCred.fail.add.unknown' : 'execCred.fail.change.unknown'),
+              [t(add ? 'execCred.fail.why.addMaybe' : 'execCred.fail.why.changeMaybe'), t(add ? 'execCred.fail.why.addReload' : 'execCred.fail.why.changeReload')], { action: retry });
+          }
+        };
+        const failedAt = (id: string) => (failed?.id === id ? failNote(failed) : null);
+        const failedRowShown = failed !== null && failed.id !== null && (allowedById.has(failed.id) || addable.some((r) => r.id === failed.id));
         const factOf = (row: ExecCredentialRow): { mark: LimitMark | null; state: RowState; use: RowUse } => {
           const status = data.lines?.get(row.id);
           const mark = data.limitsKnown ? limitMark(status, now) : null;
@@ -658,7 +810,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           const inUseTag = using?.kind === 'over' && using.only === row.id
             ? <span data-testid={`exec-credential-in-use-${row.id}`} className={inUse}>{t('execCred.using.row')}</span> : null;
           // P3 — 풀 줄은 기기 상태를 싣는 서버면 공용 풀 카드(접힘)로 그린다. 「이 기기」 = 에이전트가 도는 기기.
-          const poolDevices = row.kind === 'pool' ? poolDevicesOf(status, data.opNames) : null;
+          const poolDevices = row.kind === 'pool' ? poolDevicesOf(status, data.opNames, noName) : null;
           /** 줄 아래 늘 보이는 줄들 — 하네스 불일치·못 쓰는 까닭·고정 스레드 수. 풀 카드로 그려도 접힘과 상관없이 남는다. */
           const extraLines = (
             <>
@@ -705,7 +857,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     </>
                   ) : !isDefault && row.usable && fits && (
                     <button type="button" className={linkBtn} disabled={busy} data-testid={`exec-credential-top-${row.id}`}
-                      aria-label={t('execCred.defaultAria', { name })} onClick={() => void run((api) => api.setAgentExecCredentialDefault(agentId, row.id))}>{t('execCred.move.top')}</button>
+                      aria-label={t('execCred.defaultAria', { name })} onClick={() => void run({ op: 'change', id: row.id, done: (d) => d.allowed.some((r) => r.id === row.id && r.isDefault === true) }, (api) => api.setAgentExecCredentialDefault(agentId, row.id))}>{t('execCred.move.top')}</button>
                   ))}
                   {canReplace && (
                     <button type="button" disabled={busy} className={linkBtn} data-testid={`exec-key-replace-open-${row.id}`}
@@ -717,7 +869,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   <button type="button" disabled={busy} className={linkBtn} data-testid={`exec-credential-remove-${row.id}`}
                     aria-label={t('execCred.removeAria', { name })} onClick={() => (row.kind === 'key' && row.keyLinkId
                       ? setRemoving(row.id)
-                      : void run((api) => api.disallowAgentExecCredential(agentId, row.id)))}>
+                      : void removeCredential(row.id))}>
                     {t('execCred.remove')}
                   </button>
                 </div>
@@ -763,7 +915,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   <div data-testid={`exec-credential-devices-${row.id}`} className="flex flex-wrap items-baseline gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
                     <span>{t('execCred.devices')}</span>
                     {status.devices.map((d) => {
-                      const device = data.opNames.get(d.operatorId) ?? t('execCred.device.unknown');
+                      const device = data.opNames.get(d.operatorId) ?? noName;
+                      // 쓸 수 있는 기기인데 이름을 모르면 ✓ 없이 글자만 흐리게 — 못 읽은 것이 잘된 일로 읽히지 않게.
+                      if (d.usable && !data.opNames.has(d.operatorId)) return <span key={d.operatorId} data-usable="true" className="text-fg-subtle">{device}</span>;
                       const say = d.usable ? t('execCred.device.ok', { name: device }) : t('execCred.device.no', { name: device, why: whyText(d.why) });
                       return (
                         <span key={d.operatorId} data-usable={d.usable ? 'true' : 'false'} title={say} className={d.usable ? 'text-fg' : 'text-fg-subtle'}>
@@ -783,6 +937,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 <ReplaceExecKeyForm agentId={agentId} credentialId={row.id} lineNumber={ordered.indexOf(row) + 1}
                   onDone={(done) => { setReplacing(null); if (done) { setKeyNote('replaced'); void load(); } }} />
               )}
+              {failedAt(row.id)}
             </li>
           );
         };
@@ -857,6 +1012,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
 
         return (
           <>
+            {failed && !failedRowShown && failNote(failed)}
             {!data.configured && (
               <div role="note" data-testid="exec-credentials-unset" className="rounded-row border border-border bg-surface-sunken px-3 py-2 text-meta text-fg-muted">
                 <b>{t('execCred.note.unset.title')}</b>
@@ -877,7 +1033,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     disabled={busy}
                     data-testid="exec-credentials-run-local"
                     className="rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50"
-                    onClick={() => void run(async (api) => {
+                    onClick={() => void run({ op: 'add', id: null, done: (d) => d.allowed.some((r) => r.id === local.id && r.isDefault === true) }, async (api) => {
                       await api.allowAgentExecCredential(agentId, local.id);
                       await api.setAgentExecCredentialDefault(agentId, local.id);
                     })}
@@ -942,6 +1098,22 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 const name = rowName(row);
                 const dim = !fits;
                 const hide = hiddenRow(row) && !showHidden;
+                // 다른 까닭으로 이미 못 더하는 줄에는 기기 이야기를 겹쳐 적지 않는다. 실패가 서면 그것이 대신한다.
+                const place = canEdit && fits && row.usable ? placeOf(row) : null;
+                const off = place?.kind === 'elsewhere';
+                const failure = failedAt(row.id);
+                const shortId = `${reasonId}-${row.id}`;
+                const placeNote = () => {
+                  if (!place) return null;
+                  const common = { testId: `exec-credential-place-${row.id}`, shortId };
+                  if (place.kind === 'unknown') return <ReasonNote {...common} mark="unknown" short={t('execCred.place.unknown')} detail={[t('execCred.place.unknown.detail')]} />;
+                  if (place.kind === 'elsewhere') return <ReasonNote {...common} mark="no" short={t('execCred.place.off')} peek={peekAdd === row.id} {...elsewhere(place.devices, false)} />;
+                  const names = known(place.devices);
+                  if (names.length === 0) return <ReasonNote {...common} mark="ok" short={t('execCred.place.onNoName')} />;
+                  return names.length === 1
+                    ? <ReasonNote {...common} mark="ok" short={t('execCred.place.on', { devices: names[0]! })} />
+                    : <ReasonNote {...common} mark="ok" short={t('execCred.place.onMany', { n: names.length })} detail={[names.join(' · ')]} />;
+                };
                 return (
                   <div key={row.id} data-testid={`exec-credential-${row.id}`} data-dim={dim ? 'true' : 'false'} data-hidden={hiddenRow(row) ? 'true' : undefined}
                     hidden={hide || undefined}
@@ -964,9 +1136,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                       <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
                     </div>
                     {canEdit && (
+                      // 다른 기기의 풀이면 `disabled` 대신 `aria-disabled` 다 — 마우스·포커스가 닿아야 까닭을 읽는다.
                       <button type="button" data-testid={`exec-credential-add-${row.id}`} disabled={busy || !fits || !row.usable}
-                        aria-label={t('execCred.addAria', { name })} className="shrink-0 px-1.5 text-meta text-link hover:underline disabled:opacity-40 disabled:no-underline"
-                        onClick={() => void run((api) => api.allowAgentExecCredential(agentId, row.id))}>
+                        aria-disabled={off || undefined} aria-describedby={off && !failure ? shortId : undefined}
+                        aria-label={t('execCred.addAria', { name })}
+                        className={`shrink-0 px-1.5 text-meta disabled:opacity-40 disabled:no-underline ${off ? 'cursor-default rounded-row border border-dashed border-border-strong text-fg-subtle' : 'text-link hover:underline'}`}
+                        onMouseEnter={off ? () => setPeekAdd(row.id) : undefined} onMouseLeave={() => setPeekAdd(null)}
+                        onClick={() => { if (!off) void addCredential(row.id); }}>
                         {t('execCred.add')}
                       </button>
                     )}
@@ -975,6 +1151,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                         {t('execCred.harnessMismatch', { harness })}
                       </div>
                     )}
+                    {failure ?? placeNote()}
                   </div>
                 );
               };
@@ -1006,7 +1183,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                       const key = isLegacyLocal(r) ? '' : (r.operatorId ?? '?');
                       let b = buckets.find((x) => x.key === key);
                       if (!b) {
-                        b = { key, label: key === '' ? t('execCred.deviceGroup.assigned') : (r.operatorId && data.opNames.get(r.operatorId)) || t('execCred.device.unknown'), rows: [] };
+                        b = { key, label: key === '' ? t('execCred.deviceGroup.assigned') : (r.operatorId && data.opNames.get(r.operatorId)) || noName, rows: [] };
                         buckets.push(b);
                       }
                       b.rows.push(r);
@@ -1045,7 +1222,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               <ExtraDevicesSection
                 agentId={agentId}
                 assignedOperatorId={devices.assignedOperatorId}
-                operators={devices.operators}
+                operators={data.opsState === 'failed' ? devices.operators : [...data.ops.values()]}
+                statusUnknown={data.opsState !== 'ok'}
+                onAddMode={setAddDevices}
+                addRequest={deviceRequest}
                 isAdmin={devices.isAdmin}
                 myId={devices.myId}
                 disabled={devices.disabled || busy}
@@ -1072,7 +1252,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   danger
                   busy={busy}
                   onCancel={() => setRemoving(null)}
-                  onConfirm={() => { const id = removingRow.id; void run((api) => api.disallowAgentExecCredential(agentId, id)).then(() => setRemoving(null)); }}
+                  onConfirm={() => { const id = removingRow.id; void removeCredential(id).then(() => setRemoving(null)); }}
                 />
               );
             })()}
@@ -1088,7 +1268,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
  * 편집 칸은 줄 안에서 늘어나기만 한다(`flex-1`·`max-w-sm`) — `w-full` 이면 뒤의 「풀」 태그가 아랫줄로 밀린다.
  * 실패해도 친 글자는 그대로 둔다(테두리는 danger). 409 는 「같은 이름이 있다」, 그 밖(403·405·네트워크)은 한 줄로 알린다.
  */
-function PoolRowName({ row, onSaved, pencilOnly = false }: { row: ExecCredentialRow; onSaved: () => Promise<void>; pencilOnly?: boolean }) {
+function PoolRowName({ row, onSaved, pencilOnly = false }: { row: ExecCredentialRow; onSaved: () => Promise<unknown>; pencilOnly?: boolean }) {
   const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);

@@ -2055,6 +2055,8 @@ export interface ExecLinesView {
   configured: boolean; harness: string; deviceGate: boolean;
   /** 서버가 한도 표지를 읽었나 — false·없음이면 「한도 없음」이 아니라 「모름」이다. */
   limits?: boolean;
+  /** 계정 풀을 넣을 때 서버가 견주는 기기(배정 ∪ 더한 기기). 옛 서버는 없다 — 그때는 모르는 것이다. */
+  poolDevices?: string[];
   lines: ExecLineStatus[];
   devices: { operatorId: string; assigned: boolean; usable: boolean; newThread: { credentialId?: string | null; local?: boolean; blocked?: string } }[];
 }

@@ -19,7 +19,7 @@ export type DeviceState = 'present' | 'absent' | 'loggedOut' | 'error';
 /** 서버 풀 줄의 기기 하나(줄 상태 읽기의 `devices[]`·풀 목록의 `presence[]` 를 화면이 이 꼴로 모은다). */
 export interface PoolDevice {
   operatorId: string;
-  /** 사람이 읽는 기기 이름. 모르면 빈 문자열 — 칩은 「알 수 없는 기기」로 적는다. */
+  /** 사람이 읽는 기기 이름. 모르면 빈 문자열 — 칩은 「알 수 없는 기기」로 적는다(까닭을 아는 화면은 그 문구를 여기에 넣는다). */
   name: string;
   state: DeviceState;
   /** 서버 까닭 코드(`no_pool`·`logged_out`·`device_unusable` …). 없으면 상태만 그린다. */
