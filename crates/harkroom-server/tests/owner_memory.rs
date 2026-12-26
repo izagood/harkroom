@@ -396,6 +396,53 @@ async fn memory_tools_and_poll_follow_who_asked() {
             assert_eq!(r.contains(CODE), closed, "{state}: {r}");
         }
     }
+    // 시킨 사람을 모르는 부름 — 소유자의 다른 에이전트가 세운 카드의 답한 이, 글에 적힌 계산 결과로도 가른다.
+    for (card, asked, closed) in [
+        (Some(&bob), None, true),
+        (Some(&alice), None, false),
+        (None, Some(""), true),
+        (None, Some(bob.as_str()), true),
+        (None, Some(alice.as_str()), false),
+        (None, None, false),
+    ] {
+        let root = env.post(&alice, "x", "").await;
+        if let Some(by) = card {
+            let c = env.post(&peers[0], "card", &root).await;
+            exec(
+                &env.pool,
+                "update message set meta = jsonb_build_object('kind', 'ask', 'ask', jsonb_build_object('answeredBy', $2)) \
+                  where id = $1::uuid",
+                &[&c, by],
+            )
+            .await;
+        }
+        let m = env.post(&peers[0], "x", &root).await;
+        if let Some(who) = asked {
+            exec(
+                &env.pool,
+                "update message set shadow_principal_id = nullif($2, '')::uuid, shadow_principal_branch = 'ask' \
+                  where id = $1::uuid",
+                &[&m, who],
+            )
+            .await;
+        }
+        env.wake(&m, "mention").await;
+        assert_eq!(
+            env.withheld(&m).await.is_some(),
+            closed,
+            "{card:?} {asked:?}"
+        );
+        // 임대가 없을 때와, 시킨 사람이 빈 임대일 때가 같다.
+        for leased in [false, true] {
+            if leased {
+                env.turn(&m, &root, "").await;
+            }
+            let r = env
+                .call(Some(&m), "memory.get", json!({"slug":"mem/a"}))
+                .await;
+            assert_eq!(r.contains(CODE), closed, "{card:?} {asked:?} {leased}: {r}");
+        }
+    }
     // 임대 없는 턴 — 원인 글에서 시킨 사람을 읽는다. 소유자가 시킨 일은 남이 부른 스레드에서도 열린다.
     for (who, root, closed) in [
         (&alice, &theirs, false),
