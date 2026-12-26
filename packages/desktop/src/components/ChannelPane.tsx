@@ -10,6 +10,7 @@ import { MessageRows, OLDER_SKELETON_ROWS } from './MessageRows';
 import { groupProgress } from '../lib/progressGroup';
 import { groupAgentExchanges } from '../lib/agentExchange';
 import { Composer } from './Composer';
+import { DmAvatar } from './DmAvatar';
 import { DmLoginNotice } from './DmLoginNotice';
 import { TypingLine } from './TypingLine';
 import { JumpToLatestPill } from './JumpToLatestPill';
@@ -819,7 +820,15 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             {title} <span aria-hidden="true" className="text-meta text-fg-subtle">⌄</span>
           </button>
         ) : (
-          <span className="shrink-0 whitespace-nowrap text-name font-semibold">{title}</span>
+          <>
+            {/* 이름은 바로 옆에 글자로 서 있다 — 아바타는 읽지 않는다. 상태는 적지 않는다(모르는 때가 있다). */}
+            {dm && (
+              <span aria-hidden="true" data-testid="dm-header-avatar" className="shrink-0">
+                <DmAvatar peers={dm.memberIds.filter((id) => id !== me?.id)} accounts={accounts} me={me} />
+              </span>
+            )}
+            <span className="shrink-0 whitespace-nowrap text-name font-semibold">{title || t('sidebar.dm.justMe')}</span>
+          </>
         )}
         {channel?.topic && <span className="truncate text-meta text-fg-subtle">{channel.topic}</span>}
         {channel?.repo && <span className="rounded-row bg-surface-sunken px-1.5 text-meta text-fg-muted">{channel.repo}</span>}

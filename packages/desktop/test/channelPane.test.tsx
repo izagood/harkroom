@@ -64,6 +64,23 @@ afterEach(() => {
   usePrefsStore.getState().setLocale('system');
 });
 
+describe('DM 머리', () => {
+  const open = (memberIds: string[]) => {
+    fakeController();
+    useAppStore.getState().set({ channels: [], dms: [{ id: 'd1', memberIds, lastMessageAt: null }], activeChannelId: 'd1', messages: { d1: [] } });
+    render(<ChannelPane />);
+    return screen.getByTestId('dm-header-avatar');
+  };
+  it('상대의 아바타가 이름 앞에 서고 낭독기는 이름만 읽는다', () => {
+    const face = open(['u1', 'u2']);
+    expect(face.getAttribute('aria-hidden')).toBe('true');
+    expect(face.nextElementSibling?.textContent).toBe('bot');
+  });
+  it('혼자 쓰는 메모는 머리에 「나」라고 적는다', () => {
+    expect(open(['u1']).nextElementSibling?.textContent).toBe('나');
+  });
+});
+
 describe('ChannelPane', () => {
   /**
    * **문서·파일은 탭이다**(UX ① H1). 곁창이던 때는 채널 열이 좁을 때 곁창이 320px 을 먼저

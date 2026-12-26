@@ -266,7 +266,7 @@ describe('다시 붙은 뒤 DM 목록 (시안 11판)', () => {
       const { last } = dmLast(s.dms[0]!, live);
       return last && ('row' in last ? last.row.body : last.head.text);
     };
-    return { ws, server, dms, leases, come, shown, at };
+    return { c, ws, server, dms, leases, come, shown, at };
   }
 
   it('끊긴 사이 지운 글은 다시 이어지면 목록에 없다 (security 막음 1)', async () => {
@@ -302,6 +302,63 @@ describe('다시 붙은 뒤 DM 목록 (시안 11판)', () => {
     expect(shown()).toBeNull();
     for (let i = 0; i < 201; i++) ws.onEvent({ type: 'message.deleted', channelId: 'c9', messageId: `x${i}`, audience: 'all' } as never);
     expect(shown()).toBeNull();
+  });
+
+  it('첫 연결이 열릴 때도 받는다 — 기동 묶음 뒤, 소켓이 열리기 전에 지운 글이 남지 않는다', async () => {
+    const { makeWs, callbacks } = fakeWsFactory();
+    let text = '지울 글';
+    const dms = async () => [{ id: 'd1', memberIds: ['u1', 'u2'], lastMessageAt: '2026-01-01T00:00:00Z', lastMessage: { id: text, authorId: 'u2', kind: 'user', text } }];
+    const c = new Controller(fakeApi({ dms: dms as never }), makeWs);
+    await c.start();
+    text = '앞의 글';
+    callbacks.current!.onOpen(); await flush();
+    expect(useAppStore.getState().dms[0]?.lastMessage?.text).toBe('앞의 글');
+  });
+
+  it('응답을 기다리는 사이 새 마지막 글이 지워지면 앞의 글을 한 번 더 묻는다', async () => {
+    const { ws, server, dms, shown } = await bootDm();
+    let release!: () => void;
+    server.held = new Promise<void>((r) => { release = r; });
+    server.head = { id: 'm2', authorId: 'u2', kind: 'user', text: 'SECRET' };
+    ws.onDown('network'); ws.onOpen(); await flush();
+    const before = dms.mock.calls.length;
+    ws.onEvent({ type: 'message.deleted', channelId: 'd1', messageId: 'm2', audience: 'all' } as never);
+    expect(dms.mock.calls.length).toBe(before);
+    server.head = { id: 'm1', authorId: 'u2', kind: 'user', text: 'first' };
+    release(); await flush();
+    expect(dms.mock.calls.length).toBe(before + 1);
+    expect(shown()).toBe('first');
+  });
+
+  it('내가 지운 응답이 삭제 신호보다 먼저 와도 앞의 글로 바뀐다', async () => {
+    const { c, server, shown } = await bootDm();
+    useAppStore.getState().set({ activeChannelId: 'd1' });
+    server.head = { id: 'm0', authorId: 'u2', kind: 'user', text: '앞의 글' };
+    await c.deleteMessage('m1'); await flush();
+    expect(shown()).toBe('앞의 글');
+  });
+
+  it('다시 이어진 뒤 못 받으면 5초 뒤 한 번만 더 받고, 끝낸 세션은 받지 않는다', async () => {
+    const { c, ws, server, dms, shown } = await bootDm();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const tick = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); };
+      dms.mockRejectedValueOnce(new Error('503'));
+      server.head.text = '새 값';
+      const before = dms.mock.calls.length;
+      ws.onDown('network'); ws.onOpen(); await tick(4_900);
+      expect(dms.mock.calls.length).toBe(before + 1);
+      expect(shown()).toBe('first');
+      dms.mockRejectedValueOnce(new Error('503'));
+      await tick(200);
+      expect(dms.mock.calls.length).toBe(before + 2);
+      await tick(30_000);
+      expect(dms.mock.calls.length).toBe(before + 2);
+      dms.mockRejectedValueOnce(new Error('503'));
+      ws.onDown('network'); ws.onOpen(); await tick(100);
+      c.stop(); await tick(30_000);
+      expect(dms.mock.calls.length).toBe(before + 3);
+    } finally { vi.useRealTimers(); }
   });
 
   it('다른 맞추기가 실패해도 목록은 다시 받는다', async () => {
