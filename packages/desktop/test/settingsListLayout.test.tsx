@@ -21,7 +21,7 @@ describe('SettingsGrid', () => {
 
 describe('목록 화면들가 넓은 꼴을 쓴다', () => {
   it.each([
-    ['InviteSettings.tsx', 'list', 'members-columns'],
+    ['InviteSettings.tsx', 'page', 'members-list'],
     ['DevicesSettings.tsx', 'page', 'this-device'],
     ['SkillsSettings.tsx', 'page', 'skills-group-'],
     ['AutomationsSettings.tsx', 'page', 'automations-mine'],

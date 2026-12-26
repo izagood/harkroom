@@ -232,7 +232,7 @@ export function DangerZone({ title, testId, children }: {
 
 /**
  * 설정 페이지의 **머리 한 벌**(UX ⑤b) — 제목(목차 줄과 같은 키)과 부제. `SettingsPage` 가 쓰고,
- * `SettingsPage` 를 못 쓰는 두 칸 화면(목록 + 상세: 핸들 그룹)도 이것을 위에 얹는다. 머리가
+ * `SettingsPage` 를 못 쓰는 두 칸 화면(목록 + 상세)도 이것을 위에 얹는다. 머리가
  * 화면마다 달랐다(M2) — 어떤 화면은 17px 제목, 어떤 화면은 15px 칸 제목만 있었다.
  */
 export function SettingsHeader({ section, description, className = '', measure = false, action }: {
