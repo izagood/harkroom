@@ -2,7 +2,8 @@ name: Rust crates
 
 # `crates/*` 는 Rust 전환(S1·S3a…)의 독립 crate 들이다 — 아직 앱·러너에 연결되지 않아 `CI` 의 어느 잡도 이것을 빌드하지 않는다.
 # crate 마다 따로 `cargo test --locked` 를 돈다(작업 공간을 두지 않는 이유: `packages/desktop/src-tauri` 위 디렉터리에
-# `[workspace]` 가 생기면 그 crate 가 「작업 공간 밖」 오류로 깨진다). 정본(TS)이 쓴 골든을 읽는 시험이 여기서 돈다.
+# `[workspace]` 가 생기면 그 crate 가 「작업 공간 밖」 오류로 깨진다). DB 시험이 있는 crate(`DB_TEST_CRATES`)는 `db-tests` 잡이,
+# 나머지는 `crates` 잡이 돈다. 정본(TS)이 쓴 골든을 읽는 시험이 여기서 돈다.
 on:
   pull_request:
   # merge queue 의 임시 브랜치에서도 돈다(`ci.yml` 의 같은 줄 참고).
@@ -22,6 +23,9 @@ permissions:
 env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_INCREMENTAL: "0"
+  # DB 시험이 있는 crate. 시험 바이너리를 `db-tests` 잡 한 곳에서만 짓는다 — `crates` 잡은 여기 적힌 crate 의 `cargo test` 를 건너뛰고
+  # (fmt·clippy 는 시험 파일까지 그대로 본다) `db-tests` 잡이 같은 `cargo test` 를 돈다. 두 잡이 이 한 줄을 같이 읽어 어긋나지 않는다.
+  DB_TEST_CRATES: harkroom-server harkroom-bus
 
 # 캐시를 두지 않는다. target 은 잡마다 압축 5GB 를 넘어 저장소 캐시 한도(10GB)를 둘이 다 채웠고, 데스크톱 잡들의 캐시를 밀어냈다.
 # 맞아도 빨라지지 않았고 저장에만 80~160초가 들었다. 크레이트 내려받기는 캐시 없이 잡마다 5초 안쪽이라 registry 도 담지 않는다.
@@ -31,6 +35,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: cargo fmt · clippy · test (crate 마다)
         run: |
           set -euo pipefail
@@ -38,22 +44,14 @@ jobs:
             echo "::group::$m"
             cargo fmt --manifest-path "$m" --check
             cargo clippy --manifest-path "$m" --locked --all-targets -- -D warnings
-            cargo test --manifest-path "$m" --locked
+            case " $DB_TEST_CRATES " in
+              *" $(basename "$(dirname "$m")") "*) echo "cargo test 는 db-tests 잡이 돈다" ;;
+              *) cargo test --manifest-path "$m" --locked ;;
+            esac
             echo "::endgroup::"
           done
-      - name: 서버 ↔ UI 생성 타입(ts-rs)이 커밋된 것과 같은가
-        # 위 `cargo test` 가 `crates/harkroom-server` 의 `p6_bindings` 시험으로 `packages/shared/src/generated/` 를 다시 쓴다.
-        # 달라졌거나 새 파일이 생겼으면 Rust 타입만 고치고 생성 파일을 안 올린 것이다.
-        run: |
-          set -euo pipefail
-          out=$(git status --porcelain -- packages/shared/src/generated)
-          if [ -n "$out" ]; then
-            echo "::error::packages/shared/src/generated 가 Rust 타입과 다르다 — crates/harkroom-server 에서 cargo test 를 돌려 생성 파일을 커밋하라"
-            echo "$out"
-            git diff -- packages/shared/src/generated
-            exit 1
-          fi
 
+  # `DB_TEST_CRATES` 의 시험 전부. 먼저 DB 없이 `cargo test` 를 돌고(단위 시험·DB 를 안 쓰는 시험 파일), 같은 바이너리로 DB 시험을 돈다.
   # Rust 서버의 DB 시험(`tests/<이름>.rs`)을 TS 없이 돈다 — 틀 DB 는 Rust 마이그레이션 실행기가 만들고, 쓰기 풀을 쓰는 시험은
   # 그 루프의 `*_PRIVILEGES` 만 가진 역할로 돈다(`crates/harkroom-server/scripts/db-tests.sh`). 시험마다 프로세스·DB 가 따로다(cargo-nextest). 옛 `bus-e2e` 잡(TS 서버를 띄워
   # 대조하던 `rustFrontDb`·`eventBusRustE2e`)은 TS 백엔드와 함께 지웠다.
@@ -95,14 +93,43 @@ jobs:
           tar zxf "$tgz" -C "${CARGO_HOME:-$HOME/.cargo}/bin" cargo-nextest
           cargo nextest --version
       - run: cargo build --manifest-path crates/harkroom-server/Cargo.toml --locked --bin harkroom-server
-      # 시험 바이너리를 먼저 지어 둔다 — 아래 스크립트가 시험마다 컴파일을 기다리지 않게.
-      - run: cargo test --manifest-path crates/harkroom-server/Cargo.toml --locked --no-run
+      # 시험 바이너리를 먼저 지어 둔다 — 아래 두 시험 단계가 같이 쓴다.
+      - name: 시험 바이너리 짓기
+        id: build-tests
+        run: |
+          set -euo pipefail
+          for c in $DB_TEST_CRATES; do
+            cargo test --manifest-path "crates/$c/Cargo.toml" --locked --no-run
+          done
       - name: 시험 바이너리 뒤 디스크
         if: always()
         run: |
           df -h /
           du -sh crates/harkroom-server/target
+      - name: cargo test (DB 없이)
+        # `HARKROOM_TEST_DATABASE_URL` 을 주지 않는다 — DB 시험은 여기서 건너뛰고 마지막 단계가 돈다.
+        run: |
+          set -euo pipefail
+          for c in $DB_TEST_CRATES; do
+            echo "::group::$c"
+            cargo test --manifest-path "crates/$c/Cargo.toml" --locked
+            echo "::endgroup::"
+          done
+      - name: 서버 ↔ UI 생성 타입(ts-rs)이 커밋된 것과 같은가
+        # 위 `cargo test` 가 `crates/harkroom-server` 의 `p6_bindings` 시험으로 `packages/shared/src/generated/` 를 다시 쓴다.
+        # 달라졌거나 새 파일이 생겼으면 Rust 타입만 고치고 생성 파일을 안 올린 것이다.
+        run: |
+          set -euo pipefail
+          out=$(git status --porcelain -- packages/shared/src/generated)
+          if [ -n "$out" ]; then
+            echo "::error::packages/shared/src/generated 가 Rust 타입과 다르다 — crates/harkroom-server 에서 cargo test 를 돌려 생성 파일을 커밋하라"
+            echo "$out"
+            git diff -- packages/shared/src/generated
+            exit 1
+          fi
       - name: Rust DB 시험(실제 스키마·좁은 쓰기 역할)
+        # 위 시험이 빨개도 돈다 — 두 결과를 한 번에 본다. 시험 바이너리를 못 지었으면 돌지 않는다.
+        if: ${{ !cancelled() && steps.build-tests.outcome == 'success' }}
         run: crates/harkroom-server/scripts/db-tests.sh
         env:
           PGADMIN_URL: postgres://harkroom:harkroom@127.0.0.1:5432/postgres
