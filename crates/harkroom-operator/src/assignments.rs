@@ -42,6 +42,8 @@ pub struct LocalAgent {
     pub runner: Option<crate::local_agents::RunnerKind>,
     /// 러너 풀(I1b, `runnerPool: true`) — 러너를 상주시키지 않고 깨움·훑기 때만 빌려 띄운다. 기본 꺼짐.
     pub pool: bool,
+    /// 사람이 넣은 칸이 아니라 계정 풀을 보고 자동으로 받은 칸이다(`local_agents::auto_allow`). 배정이 올 때마다 조건을 다시 잰다.
+    pub auto: bool,
 }
 
 /// 빈 훑기(훑어 띄운 러너가 턴을 하나도 잡지 않고 반납)가 `empty` 번 이어진 뒤의 훑기 간격 — 5→10→20→40→60분.
@@ -211,6 +213,17 @@ pub trait AssignmentDeps: Send + Sync {
     }
     /// 이 오퍼레이터의 소유자 id. 모르면 None — personal 배정은 거절한다.
     fn operator_owner_id(&self) -> Option<String>;
+    /// 로컬 설정에 사람이 넣지 않은 에이전트를 계정 풀로 자동으로 받을까. `had` 는 앞서 자동으로 받아 둔 칸.
+    /// 받으면 그 로컬 칸, 아니면 `None`(거절). 기본은 받지 않는다.
+    fn auto_consent(
+        &self,
+        _definition: &AgentDefinition,
+        _had: Option<LocalAgent>,
+    ) -> Option<LocalAgent> {
+        None
+    }
+    /// 배정이 풀렸다 — 자동으로 받아 둔 칸이면 지운다(사람이 넣은 칸은 그대로).
+    fn auto_release(&self, _agent_id: &str) {}
     /// 하네스 MCP 설정 파일을 쓴다. 정의가 없는 이름이 있으면 `Err(missing)`.
     fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, Vec<String>>;
     fn schedule(&self, task: Task, ms: u64) -> Cancel;
@@ -327,6 +340,20 @@ impl AssignmentReconciler {
 
     fn st(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// [`AssignmentDeps::auto_consent`].
+    pub fn auto_consent(
+        &self,
+        definition: &AgentDefinition,
+        had: Option<LocalAgent>,
+    ) -> Option<LocalAgent> {
+        self.deps.auto_consent(definition, had)
+    }
+
+    /// [`AssignmentDeps::auto_release`].
+    pub fn auto_release(&self, agent_id: &str) {
+        self.deps.auto_release(agent_id);
     }
 
     /// 배정이 살아 있을 때만 다시 `on_assign` 하는 예약.
@@ -716,7 +743,11 @@ impl AssignmentReconciler {
                 return "none";
             };
             let (was, was_pool) = (lane_on(entry.local.as_ref()), pool_on(entry.local.as_ref()));
-            entry.local = local;
+            // 서버 풀 표지(MO5)는 로컬 설정이 바뀌어도 남는다 — 지우면 아무 에이전트의 칸 하나만 고쳐도 추가 기기 러너가 전부 다시 뜬다.
+            entry.local = local.map(|mut l| {
+                l.pool |= entry.definition.runner_pool;
+                l
+            });
             let (now_on, now_pool) = (lane_on(entry.local.as_ref()), pool_on(entry.local.as_ref()));
             if was == now_on && was_pool == now_pool {
                 return "updated";
@@ -1359,6 +1390,7 @@ mod tests {
             owner_account_id: owner.map(str::to_string),
             mcp_servers: vec![],
             runner_pool: false,
+            line_pools: vec![],
         }
     }
 
@@ -1579,6 +1611,7 @@ mod tests {
             provider_lane: None,
             runner: Default::default(),
             pool: false,
+            auto: false,
         };
         let out = r
             .on_assign(

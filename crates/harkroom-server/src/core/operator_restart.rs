@@ -117,11 +117,14 @@ pub async fn restart(
     let mut sent_to: Vec<String> = Vec::new();
     for (i, op) in &targets {
         let pushed = match &definition {
-            Some(def) => core.hub.send(
-                op,
-                &json!({ "type": "assign", "agentId": agent_id,
-                         "definition": super::operator_assign::mark_pool(def.clone(), *i > 0) }),
-            ),
+            Some(def) => {
+                let def = super::operator_assign::mark_pool(def.clone(), *i > 0);
+                let def = super::device_allow::with_line_pools(def, &agent_id, op).await;
+                core.hub.send(
+                    op,
+                    &json!({ "type": "assign", "agentId": agent_id, "definition": def }),
+                )
+            }
             None => true,
         };
         core.hub.note_restart(op, &agent_id);

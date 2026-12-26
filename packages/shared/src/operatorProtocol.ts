@@ -41,6 +41,8 @@ export interface AgentDefinition {
   mcpServers: string[];
   /** MO5 — 배정 없이 허용 표로만 이 기기에 온 정의(추가 기기)면 true. 러너를 상주시키지 않고 깨움 때만 빌린다. */
   runnerPool?: boolean;
+  /** 이 기기의 주인이 이 에이전트의 실행 줄에 넣은 계정 풀 가운데 이 기기에 있는 것. 오퍼레이터가 로컬 설정 없이 받을지 스스로 다시 잰다. */
+  linePools?: { harness: string; name: string }[];
 }
 
 export type OperatorToServerFrame =

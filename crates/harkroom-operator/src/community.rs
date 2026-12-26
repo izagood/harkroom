@@ -94,6 +94,7 @@ pub fn local_agent_of(entry: &Value, pool_default: bool) -> LocalAgent {
         provider_lane: entry.get("providerLane").cloned(),
         runner: crate::local_agents::runner_kind_of(Some(entry)),
         pool: crate::local_agents::runner_pool_with_default(Some(entry), pool_default),
+        auto: crate::local_agents::is_auto(entry),
     }
 }
 
@@ -105,6 +106,8 @@ pub struct SystemDeps {
     pub runners: Arc<RunnerTable>,
     pub link: Arc<RunnerLinkServer>,
     pub local: LocalAgents,
+    /// 러너 풀 기본값(뜰 때 읽은 값) — 자동으로 받은 칸을 읽을 때 쓴다.
+    pub pool_default: bool,
     /// 깨움 넘기기 스위치 — 오퍼레이터가 뜰 때 읽은 값(`switches.rs`). 러너에 그대로 넘긴다.
     pub wake_turn: bool,
     /// 지금 안 쓰는 하네스를 여는 플래그 — 위와 같이 읽고 러너에 그대로 넘긴다.
@@ -278,6 +281,52 @@ impl AssignmentDeps for SystemDeps {
         self.owner.wait(OWNER_WAIT)
     }
 
+    fn auto_consent(
+        &self,
+        definition: &AgentDefinition,
+        had: Option<LocalAgent>,
+    ) -> Option<LocalAgent> {
+        let id = definition.agent_id.as_str();
+        if definition.line_pools.is_empty() {
+            self.auto_release(id);
+            return None;
+        }
+        // 주인을 못 읽었으면 새로 받지도, 받아 둔 것을 거두지도 않는다.
+        let Some(owner) = self.operator_owner_id() else {
+            return had;
+        };
+        if !auto_ok(definition, &owner, &|h, n| self.account_pool_known(h, n)) {
+            self.auto_release(id);
+            return None;
+        }
+        match self.local.auto_allow(id) {
+            Ok(true) => eprintln!(
+                "자동으로 받는다: agent={} — 기기 주인이 넣은 계정 풀이 이 기기에 있다",
+                definition.handle
+            ),
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!(
+                    "자동으로 받은 것을 적지 못했다: agent={} — {e:?}",
+                    definition.handle
+                );
+                return None;
+            }
+        }
+        // 사람이 이 기기에서 끈 에이전트면 칸이 없다 → 거절.
+        self.local
+            .agent_entry(id)
+            .map(|e| local_agent_of(&e, self.pool_default))
+    }
+
+    fn auto_release(&self, agent_id: &str) {
+        match self.local.auto_release(agent_id) {
+            Ok(true) => eprintln!("자동으로 받은 것을 푼다: agent={agent_id}"),
+            Ok(false) => {}
+            Err(e) => eprintln!("자동으로 받은 것을 풀지 못했다: agent={agent_id} — {e:?}"),
+        }
+    }
+
     fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, Vec<String>> {
         let definitions =
             match read_local_mcp_definitions(&self.mcp_registry, self.claude_config.as_deref()) {
@@ -378,8 +427,28 @@ pub fn schedule_thread(task: Task, ms: u64) -> Cancel {
     Box::new(move || cancelled.store(true, Ordering::SeqCst))
 }
 
+/// 로컬 설정에 없는 에이전트를 자동으로 받는 조건(순수) — 둘 다 이 기기가 스스로 아는 것과 견준다:
+/// - 에이전트 주인 = 이 기기 주인. 남의 에이전트는 지금처럼 이 기기에서 사람이 넣어야 한다.
+/// - 서버가 실은 계정 풀(이 기기 주인이 그 에이전트의 실행 줄에 넣은 것) 가운데 하나가 **실제로 이 기기에** 있다.
+pub fn auto_ok(
+    definition: &AgentDefinition,
+    operator_owner: &str,
+    pool_here: &dyn Fn(harkroom_accounts::AccountHarness, &str) -> bool,
+) -> bool {
+    !operator_owner.is_empty()
+        && definition.owner_account_id.as_deref() == Some(operator_owner)
+        && definition.line_pools.iter().any(|p| {
+            harkroom_accounts::account_harness_of_server(&p.harness)
+                .is_some_and(|h| pool_here(h, &p.name))
+        })
+}
+
+/// 로컬 동의가 없어 거절한 배정의 사유 코드(`runner.exited.reason`).
+pub const LOCAL_CONSENT_MISSING: &str = "local_consent_missing";
+
 enum Job {
-    Assign(Box<AgentDefinition>, LocalAgent),
+    /// 로컬 칸이 없으면(`None`) 작업 스레드가 자동으로 받을지 잰다(기기 주인을 읽느라 기다릴 수 있어 링크 스레드에서 하지 않는다).
+    Assign(Box<AgentDefinition>, Option<LocalAgent>),
     Unassign(String, bool),
     Restart(String),
     /// 깨움(I1b) — 반납된 풀 에이전트면 러너를 빌려 띄운다.
@@ -484,6 +553,37 @@ impl AssignmentFrames {
                     match job {
                         Job::Assign(def, local) => {
                             let agent_id = def.agent_id.clone();
+                            let had = lock(&worker_set).contains(&agent_id);
+                            let local = match local {
+                                Some(l) if !l.auto => Some(l),
+                                l => worker_rec.auto_consent(&def, l),
+                            };
+                            // 양쪽 동의(스펙 §3): 이 기기가 받지 않으면 서버가 무엇을 내려도 띄우지 않는다.
+                            let Some(mut local) = local else {
+                                eprintln!(
+                                    "배정을 거절한다: agent={agent_id} — 이 머신의 로컬 설정에 없다"
+                                );
+                                lock(&worker_set).remove(&agent_id);
+                                lock(&worker_owners).remove(&agent_id);
+                                if had {
+                                    // 자동으로 받았던 조건이 사라졌다 — 도는 턴을 마치고 내려간다.
+                                    worker_rec.on_unassign(&base_url, &agent_id, true);
+                                }
+                                send(OperatorToServerFrame::RunnerExited {
+                                    runner_id: new_id(),
+                                    code: None,
+                                    reason: Some(LOCAL_CONSENT_MISSING.into()),
+                                    agent_id: Some(agent_id),
+                                });
+                                continue;
+                            };
+                            // MO5: 허용 표로만 온 추가 기기는 풀로 돈다(서버 표지) — 로컬에서 켠 풀은 그대로 둔다(켜기만, 끄지 않는다).
+                            if def.runner_pool {
+                                local.pool = true;
+                            }
+                            lock(&worker_set).insert(agent_id.clone());
+                            lock(&worker_owners)
+                                .insert(agent_id.clone(), def.owner_account_id.clone());
                             match worker_rec.on_assign(&base_url, *def, Some(local)) {
                                 Ok(AssignOutcome::Refused(reason)) => {
                                     // 거절은 조용히 안 뜨는 것이 아니다 — 서버가 사유를 본다. runnerId 는 이 통지만을 위한 새 값.
@@ -502,6 +602,7 @@ impl AssignmentFrames {
                         }
                         Job::Unassign(agent_id, drain) => {
                             worker_rec.on_unassign(&base_url, &agent_id, drain);
+                            worker_rec.auto_release(&agent_id);
                         }
                         Job::Flush(done) => {
                             let _ = done.send(());
@@ -589,17 +690,13 @@ impl AssignmentFrames {
                     );
                     return true;
                 }
-                // 양쪽 동의(스펙 §3): 로컬 설정에 없으면 서버가 무엇을 내려도 띄우지 않는다.
-                let Some(mut l) = local(agent_id) else {
-                    eprintln!("배정을 거절한다: agent={agent_id} — 이 머신의 로컬 설정에 없다");
-                    return true;
-                };
-                // MO5: 허용 표로만 온 추가 기기는 풀로 돈다(서버 표지) — 로컬에서 켠 풀은 그대로 둔다(켜기만, 끄지 않는다).
-                if definition.runner_pool {
-                    l.pool = true;
+                let l = local(agent_id);
+                // 사람이 넣은 칸이면 곧바로 배정 집합에 든다(뒤따르는 깨움을 놓치지 않게). 없거나 자동으로 받은 칸은 작업 스레드가 재고 넣는다.
+                if l.as_ref().is_some_and(|l| !l.auto) {
+                    lock(&self.assigned).insert(agent_id.clone());
+                    lock(&self.owners)
+                        .insert(agent_id.clone(), definition.owner_account_id.clone());
                 }
-                lock(&self.assigned).insert(agent_id.clone());
-                lock(&self.owners).insert(agent_id.clone(), definition.owner_account_id.clone());
                 self.push(Job::Assign(Box::new(definition.clone()), l));
                 true
             }
@@ -632,6 +729,9 @@ impl AssignmentFrames {
                     set.retain(|a| keep.contains(a));
                     gone
                 };
+                for id in &gone {
+                    self.reconciler.auto_release(id);
+                }
                 if !gone.is_empty() {
                     lock(&self.owners).retain(|a, _| keep.contains(a));
                     eprintln!(

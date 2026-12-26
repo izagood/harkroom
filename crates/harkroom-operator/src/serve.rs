@@ -905,6 +905,7 @@ pub fn spawn_server_link(
             runners: std::sync::Arc::clone(&state.runners),
             link: std::sync::Arc::clone(&bridge.runner_link),
             local: assign_cfg.clone(),
+            pool_default: switches.pool_default.on,
             wake_turn: switches.wake_turn.on,
             extra_harnesses: switches.extra_harnesses.on,
             mcp_registry: operator_dir.join("mcp-servers.json"),
