@@ -286,7 +286,7 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/wake_only.rs", 2, 1, 0),
         // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나, 감시의 갈래(`ARM_WATCH_SQL`) 넣기·바꾸기, 한도 대기의 일 비우기
         // (`CLEAR_WAIT_SQL`) 하나. 나머지는 읽기·권한 목록.
-        ("src/core/wake_origin.rs", 33, 3, 2),
+        ("src/core/wake_origin.rs", 30, 3, 2),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
         ("src/core/wake_write.rs", 3, 1, 2),
     ];

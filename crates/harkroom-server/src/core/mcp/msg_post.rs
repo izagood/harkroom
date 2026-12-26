@@ -859,10 +859,10 @@ pub async fn answer_fail(
     // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)을 의무 고르기에만 넘긴다.
     let duty_cause = f.mention_id.clone();
     // 한도 대기 줄에 적을 「시킨 사람」을 찾는 원인 글 — 오퍼레이터를 거친 요청만. 원인 헤더가 있으면 그것뿐이고, 없을 때(러너가
-    // 스스로 올린 실패)만 `mentionId` 다.
+    // 스스로 올린 실패)만 `mentionId` 다. 턴 표지가 있는데 원인이 없는 요청은 부른 글이 없는 턴이다 — 인자로 채우지 않는다.
     let wait_cause = cause
         .map(str::to_owned)
-        .or_else(|| f.mention_id.clone())
+        .or_else(|| f.mention_id.clone().filter(|_| turn.is_none()))
         .filter(|_| operator);
     // s245 W-B — 기다리면 풀리는 실패(키 하루 상한·풀리는 때를 실은 한도)는 의무를 닫지 않고, 글이 선 뒤 대기 줄을 세운다.
     // 스레드 밖 글은 대기 줄을 세울 자리가 없어 지금처럼 닫는다.

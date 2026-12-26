@@ -300,13 +300,12 @@ pub const LEASE_WORK_SQL: &str = "select case when count(*) = count(w.auth_work_
           select 1 from wake e where e.account_id = w.account_id and e.message_id = w.message_id \
              and e.reason = 'delegation_done' and e.state <> 'canceled'))";
 
-/// 에이전트 `$1` 이 원인 글 `$2` 로 받은 턴의 일. 그 턴의 살아 있는 임대가 있고, 그 에이전트의 살아 있는 임대가 **모두 같은 일**을
-/// 가리킬 때만 — 나란히 도는 턴의 일이 갈리거나 하나라도 모르면 비운다.
-pub const TURN_WORK_SQL: &str = "select case when count(*) filter (where l.cause_message_id = $2::uuid) = 1 \
-             and count(*) = count(l.auth_work_id) and count(distinct l.auth_work_id) = 1 \
-            then min(l.auth_work_id::text) end \
+/// 에이전트 `$1` 이 원인 글 `$2` 로 받은 턴의 일 — **그 턴의 살아 있는 임대 하나**만 본다(한 에이전트·원인 글에 많아야 하나, 157).
+/// 같은 에이전트의 다른 턴이 비었거나 다른 일이어도 상관없다. 맞는 임대가 없거나 그 임대가 비었으면 비운다 — 다른 임대로 채우지 않는다.
+/// 원인 글은 오퍼레이터를 거친 값만 넘겨야 한다.
+pub const TURN_WORK_SQL: &str = "select case when count(*) = 1 then min(l.auth_work_id::text) end \
        from secret_turn_lease l \
-      where l.agent_id = $1::uuid and l.ended_at is null and l.expires_at > now()";
+      where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and l.ended_at is null and l.expires_at > now()";
 
 /// 일 `$1` 의 담당이 `$2` 일 때만 그 일.
 pub const OWN_WORK_SQL: &str = "select k.id::text from auth_work k \
@@ -452,16 +451,12 @@ pub const WATCH_LEAD_SQL: &str = "select k.parent_id::text from auth_work k \
       where k.id = $1::uuid and k.assignee_account_id = $2::uuid and (i.outcome is null or i.outcome = 'reported')";
 
 /// 사용 한도로 멈춘 턴(에이전트 `$1`, 원인 글 `$2`, 스레드 `$3`)의 일. 러너는 턴이 끝난 뒤에 실패를 알리기도 해서 끝난 지 10분까지 본다.
-/// 그 에이전트의 살아 있는 임대가 있으면 모두 같은 일일 때만이다. 살아 있는 임대가 없으면 이 견줌은 거르지 않는다 — 원인 글은
-/// 오퍼레이터를 거친 값만 넘겨야 한다.
+/// 그 원인 글로 받은 가장 새 임대만 본다 — 같은 에이전트의 다른 턴은 보지 않는다. 원인 글은 오퍼레이터를 거친 값만 넘겨야 한다.
 pub const STOPPED_WORK_SQL: &str = "select x.work::text \
        from (select l.auth_work_id as work, l.ended_at, l.expires_at from secret_turn_lease l \
               where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and l.thread_root_id = $3::uuid \
               order by l.created_at desc limit 1) x \
-      where least(coalesce(x.ended_at, x.expires_at), x.expires_at) > now() - interval '10 minutes' \
-        and not exists (select 1 from secret_turn_lease o \
-              where o.agent_id = $1::uuid and o.ended_at is null and o.expires_at > now() \
-                and o.auth_work_id is distinct from x.work)";
+      where least(coalesce(x.ended_at, x.expires_at), x.expires_at) > now() - interval '10 minutes'";
 
 /// 에이전트 `$1` 이 스레드 `$2` 에 걸어 둔 한도 대기 예약마다 하나 — 그 일(모름이면 null).
 pub const WAITING_WORKS_SQL: &str = "select k.auth_work_id::text from agent_wake k join message m on m.id = k.message_id \
