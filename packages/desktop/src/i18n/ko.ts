@@ -4000,6 +4000,7 @@ export const ko = {
   'thread.chip.done': '끝남',
   'thread.chip.stopped': '멈춤',
   'thread.chip.unknown': '상태 확인 안 됨',
+  'thread.chip.unknownShort': '확인 안 됨',
   'thread.head.count': { other: '글 {count}개' },
   'thread.menu': '더 보기',
   'thread.close': '스레드 닫기',

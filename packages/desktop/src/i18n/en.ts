@@ -5770,6 +5770,7 @@ export const en = {
   'thread.chip.done': 'Done',
   'thread.chip.stopped': 'Stopped',
   'thread.chip.unknown': 'Status not confirmed',
+  'thread.chip.unknownShort': 'Unconfirmed',
   'thread.head.count': { one: '{count} message', other: '{count} messages' },
   'thread.menu': 'More',
   'thread.close': 'Close thread',

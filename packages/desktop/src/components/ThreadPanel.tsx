@@ -33,7 +33,7 @@ import { threadState } from '../lib/threadState';
 import { WaitChainLine } from './WaitChain';
 import { waitChain } from '../lib/waitChain';
 import { ThreadParticipants, useThreadTerminals } from './ThreadParticipants';
-import { CHIP_LABEL, DETAIL_IN_MENU_BELOW, ThreadExceptions, ThreadHeader } from './ThreadHeader';
+import { CHIP_LABEL, CHIP_LABEL_NARROW, NARROW_HEAD_MAX, ThreadExceptions, ThreadHeader } from './ThreadHeader';
 import { awaitedAccount, headChip, headExceptions } from '../lib/threadHead';
 import { useElementWidth } from '../lib/useElementWidth';
 import { copyText } from '../lib/clipboard';
@@ -331,7 +331,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const side = useThreadSide({ rootId: threadRootId ?? '', progress: planProgress, paneWidth: measured, terminals, latestPreview });
   const covered = side.active !== null && !side.docked;
   const headWidth = measured === null ? null : measured - (side.active !== null && side.docked ? SIDE_WIDTH : 0);
-  const narrowHead = headWidth !== null && headWidth <= DETAIL_IN_MENU_BELOW;
+  const narrowHead = headWidth !== null && headWidth <= NARROW_HEAD_MAX;
   const staleModels = useActiveStore((s) => (threadRootId ? s.threadAgentModels[threadRootId] : undefined))?.filter((m) => m.stale).length ?? 0;
 
   /**
@@ -611,6 +611,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const chipState = loading ? null : headChip({ progress: stripShown ? progress : null, state, unsure: stale, unfetched: unfetchedEmpty,
     planBlocked: planProgress?.blocked ?? 0, noReplies: replies === 0 });
   const awaitedHandle = chipState === 'waiting' && stripShown ? accounts[awaitedAccount(workItems) ?? '']?.handle : undefined;
+  const chipFull = chipState ? (awaitedHandle ? t('thread.chip.awaiting', { handle: awaitedHandle }) : t(CHIP_LABEL[chipState])) : undefined;
   const place = [
     alsoChannel ? `# ${alsoChannel.name}` : alsoDm ? t('thread.alsoDmTarget') : null,
     unfetchedEmpty ? null : t('thread.head.count', { count: thread.length }),
@@ -712,9 +713,10 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         title={<ThreadTitleLine channelId={activeChannelId} rootId={threadRootId} />}
         chip={chipState && {
           state: chipState,
-          // 좁은 칸에서는 이름을 뺀 짧은 낱말이다 — 이름까지 적으면 칩이 줄의 절반을 차지해 제목이 한 글자만 남는다.
-          label: awaitedHandle && !narrowHead ? t('thread.chip.awaiting', { handle: awaitedHandle }) : t(CHIP_LABEL[chipState]),
-          hint: awaitedHandle ? t('thread.chip.awaiting', { handle: awaitedHandle }) : undefined,
+          // 좁은 칸에서는 이름을 뺀 짧은 낱말이다 — 이름까지 적으면 제목이 한 글자만 남고 ✕ 가 화면 밖으로 밀린다.
+          label: narrowHead ? t(CHIP_LABEL_NARROW[chipState]) : chipFull!,
+          hint: chipFull,
+          named: !!awaitedHandle && !narrowHead,
         }}
         place={place}
         faces={<ThreadParticipants messages={thread} live={live} onMore={() => { setDetailOpen(true); setAgentsPanelOpen(true); }} />}

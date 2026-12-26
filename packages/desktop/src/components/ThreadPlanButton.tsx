@@ -29,7 +29,7 @@ export function ThreadPlanButton({ panel, visible, onToggle }: {
       onKeyDown={(e) => { if (e.key === 'Escape' && visible) { e.stopPropagation(); onToggle(); } }}
       className="inline-flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-row border border-border-strong bg-surface-raised px-2.5 text-sub font-semibold text-fg hover:bg-surface-hover aria-expanded:bg-surface-hover"
     >
-      <ListGlyph />
+      <span className="flex @max-[470px]:hidden"><ListGlyph /></span>
       <span className="truncate">{t('plan.chip', { done: counts.done, total: counts.total })}</span>
       <ProgressBar done={counts.done} total={counts.total} />
       {popped

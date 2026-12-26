@@ -109,7 +109,7 @@ export function ThreadTitleLine({ channelId, rootId }: { channelId: string | nul
       tabIndex={0}
       data-testid="thread-title"
       data-auto={title ? title.source !== 'manual' : undefined}
-      className="group flex min-w-[64px] items-center gap-1 rounded-row outline-none focus-visible:bg-surface-sunken"
+      className="group flex min-w-[64px] shrink-[99999] items-center gap-1 rounded-row outline-none focus-visible:bg-surface-sunken"
       onKeyDown={(e) => { if (e.key === 'F2' && channelId) { e.preventDefault(); start(); } }}
     >
       <button
