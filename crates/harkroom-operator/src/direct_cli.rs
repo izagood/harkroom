@@ -33,7 +33,7 @@ const DIRECT_WAIT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const SAMPLE_EVERY: Duration = Duration::from_secs(5);
 /// 경로를 들여다보는 간격 — 릴레이로 바뀐 것을 이만큼 안에 닫는다.
-const LOOK_EVERY: Duration = Duration::from_millis(100);
+pub(crate) const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// 고른 길이 닫힌 뒤 다음 길이 정해질 때까지. 서버 `direct::CHOOSE_WAIT` 와 같다.
 const CHOOSE_WAIT: Duration = Duration::from_secs(1);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -102,7 +102,7 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
 
 // ── 기기 키 파일 ──────────────────────────────────────────────────────
 
-fn key_file(root: &str, base_url: &str) -> PathBuf {
+pub(crate) fn key_file(root: &str, base_url: &str) -> PathBuf {
     Path::new(root)
         .join("operator")
         .join("secrets")
@@ -114,7 +114,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 /// 소문자 hex 64자. 파일이 없으면 `None`, 있는데 읽지 못하거나 틀리면 오류(조용히 새 키로 갈지 않는다).
-fn read_key(file: &Path) -> Result<Option<SecretKey>, String> {
+pub(crate) fn read_key(file: &Path) -> Result<Option<SecretKey>, String> {
     let raw = match std::fs::read_to_string(file) {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -163,10 +163,10 @@ fn signed_message(operator_id: &str, nonce: &str, public_key: &str) -> Vec<u8> {
     format!("harkroom-operator-device-key/v1\n{operator_id}\n{nonce}\n{public_key}").into_bytes()
 }
 
-struct Api<'a> {
-    t: &'a dyn Transport,
-    base: &'a str,
-    token: &'a str,
+pub(crate) struct Api<'a> {
+    pub t: &'a dyn Transport,
+    pub base: &'a str,
+    pub token: &'a str,
 }
 
 impl Api<'_> {
@@ -200,7 +200,7 @@ impl Api<'_> {
         Err(format!("서버가 거절했다({} {code})", r.status))
     }
 
-    fn device_key(&self) -> Result<Value, String> {
+    pub fn device_key(&self) -> Result<Value, String> {
         self.call("GET", "/operators/self/device-key", None)
     }
 }
@@ -229,7 +229,7 @@ fn register(api: &Api<'_>, key: &SecretKey) -> Result<(), String> {
 
 /// 붙는 데 필요한 값. 서버가 직접 연결을 켰고 이 기기의 키가 지금 유효할 때만 나온다.
 /// 릴레이는 하나 이상이다. 옛 서버는 `relayUrl` 하나만 준다.
-fn target(view: &Value, mine: &str) -> Result<(EndpointId, Vec<RelayUrl>), String> {
+pub(crate) fn target(view: &Value, mine: &str) -> Result<(EndpointId, Vec<RelayUrl>), String> {
     if view.get("publicKey").and_then(Value::as_str) != Some(mine) {
         return Err("이 기기 키가 서버에 등록돼 있지 않다(폐기됐거나 다른 키) — `direct register` 로 등록한다".into());
     }
@@ -248,24 +248,37 @@ fn target(view: &Value, mine: &str) -> Result<(EndpointId, Vec<RelayUrl>), Strin
     let relays = raw
         .into_iter()
         .take(RELAYS_MAX)
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .map_err(|_| "릴레이 주소의 꼴이 틀렸다")?;
+        .map(relay_url)
+        .collect::<Result<_, _>>()?;
     Ok((id, relays))
+}
+
+/// 서버가 준 릴레이 주소. https 만, 계정·쿼리·조각이 없는 것만 받는다 — 서버 `direct::parse_relay` 와 같은 규칙이고, 서버를 믿고 건너뛰지
+/// 않는다. 오류 글에 주소를 싣지 않는다.
+fn relay_url(raw: &str) -> Result<RelayUrl, String> {
+    let u: RelayUrl = raw.parse().map_err(|_| "릴레이 주소의 꼴이 틀렸다")?;
+    let plain = u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none();
+    if u.scheme() != "https" || u.host_str().is_none() || raw.contains([',', '@']) || !plain {
+        return Err("릴레이 주소는 계정·쿼리 없는 https 여야 한다".into());
+    }
+    Ok(u)
 }
 
 // ── 직접 연결 ─────────────────────────────────────────────────────────
 
 /// 지금 나가는 길.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Route {
+pub(crate) enum Route {
     Direct,
     /// 고른 길이 없다. 고른 길이 닫히면 iroh 가 다음 길을 고르기 전까지 잠깐 이렇다.
     Choosing,
     NotDirect,
 }
 
-fn route(c: &Connection) -> Route {
+pub(crate) fn route(c: &Connection) -> Route {
     match c.paths().iter().find(|p| p.is_selected()) {
         Some(p) if matches!(p.remote_addr(), TransportAddr::Ip(_)) => Route::Direct,
         Some(_) => Route::NotDirect,
@@ -273,12 +286,12 @@ fn route(c: &Connection) -> Route {
     }
 }
 
-fn is_direct(c: &Connection) -> bool {
+pub(crate) fn is_direct(c: &Connection) -> bool {
     route(c) == Route::Direct
 }
 
 /// 고른 길이 없으면 정해질 때까지 [`CHOOSE_WAIT`] 만 기다린다. 직접 길이 섰는지 돌려준다.
-async fn settled(look: impl Fn() -> Route) -> bool {
+pub(crate) async fn settled(look: impl Fn() -> Route) -> bool {
     let until = Instant::now() + CHOOSE_WAIT;
     loop {
         match look() {
@@ -291,7 +304,7 @@ async fn settled(look: impl Fn() -> Route) -> bool {
 }
 
 /// 서버 `direct::CLOSE_*` 와 같은 코드.
-fn cut_reason(e: &ConnectionError) -> &'static str {
+pub(crate) fn cut_reason(e: &ConnectionError) -> &'static str {
     match e {
         ConnectionError::TimedOut => "timed_out",
         ConnectionError::ApplicationClosed(a) => match a.error_code.into_inner() {
@@ -299,6 +312,7 @@ fn cut_reason(e: &ConnectionError) -> &'static str {
             2 => "server_saw_relay",
             3 => "server_replaced",
             4 => "server_saw_no_direct",
+            5 => "server_heard_nothing",
             _ => "server_closed",
         },
         _ => "closed",
@@ -314,12 +328,13 @@ fn relay_sent(c: &Connection) -> u64 {
         .sum()
 }
 
-fn builder(key: SecretKey, relays: RelayMode) -> iroh::endpoint::Builder {
+pub(crate) fn builder(key: SecretKey, relays: RelayMode) -> iroh::endpoint::Builder {
     let transport = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(0u32.into())
         .max_concurrent_uni_streams(0u32.into())
         .datagram_receive_buffer_size(None)
         .keep_alive_interval(Duration::from_secs(5))
+        .default_path_keep_alive_interval(crate::direct_link::PATH_KEEP_ALIVE)
         .build();
     Endpoint::builder(presets::Minimal)
         .portmapper_config(PortmapperConfig::Disabled)
@@ -336,7 +351,7 @@ async fn endpoint(key: SecretKey, relays: &[RelayUrl]) -> Result<Endpoint, Strin
 }
 
 /// 붙고 직접 경로가 설 때까지 기다린다. 서지 않으면 닫는다. 서버는 릴레이 하나에만 붙어 있고 그것이 바뀔 수 있어 모두로 부른다.
-async fn dial(
+pub(crate) async fn dial(
     ep: &Endpoint,
     id: EndpointId,
     relays: &[RelayUrl],
@@ -771,7 +786,7 @@ pub fn run(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn args(v: &[&str]) -> Result<Args, String> {
@@ -845,6 +860,20 @@ mod tests {
         assert_eq!(many(json!([])).unwrap().1, relays);
         assert!(many(json!(["https://a.example.com", 1])).is_err());
         for bad in [
+            "http://relay.example.com",
+            "http://127.0.0.1:9",
+            "wss://relay.example.com",
+            "https://me@relay.example.com",
+            "https://me:pw@relay.example.com",
+            "https://@relay.example.com",
+            "https://relay.example.com/?token=x",
+            "https://relay.example.com/#x",
+            "https://a.example.com,https://b.example.com",
+        ] {
+            let e = many(json!(["https://a.example.com", bad])).unwrap_err();
+            assert!(!e.contains("relay.example"), "오류 글에 주소가 실렸다: {e}");
+        }
+        for bad in [
             json!({ "publicKey": null, "direct": null }),
             json!({ "publicKey": server, "direct": direct }),
             json!({ "publicKey": mine, "direct": null }),
@@ -872,6 +901,7 @@ mod tests {
             ("RELAYED", 2, "server_saw_relay"),
             ("REPLACED", 3, "server_replaced"),
             ("NO_DIRECT", 4, "server_saw_no_direct"),
+            ("SILENT", 5, "server_heard_nothing"),
         ] {
             assert!(entrance.contains(&format!("CLOSE_{name}: u32 = {code};")));
             let e = ConnectionError::ApplicationClosed(iroh::endpoint::ApplicationClose {
@@ -928,7 +958,7 @@ mod tests {
     }
 
     /// 기기(`[::1]`)와 서버(`127.0.0.1`)를 잇는 UDP 다리. 멈추면 직접 길만 죽고 릴레이는 남는다.
-    async fn bridge(
+    pub(crate) async fn bridge(
         to: std::net::SocketAddr,
     ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
         let front = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();

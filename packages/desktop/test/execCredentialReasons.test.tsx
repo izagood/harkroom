@@ -361,3 +361,85 @@ describe('ReasonNote — 짧은 한 줄 + 자세히', () => {
     expect(screen.getByTestId('reason-pop').textContent).toBe('긴 설명');
   });
 });
+
+describe('기기를 더할 때 고르는 연결 목록', () => {
+  const inList = pool({ id: 'p0', name: 'first', presence: [{ operatorId: 'op-a', usable: 1 }] });
+  const auto = (id: string, hex: string, poolName: string, over: Partial<ExecCredentialRow> = {}) => pool({ id, name: `claude-code pool ${hex}`, poolName, ...over });
+  const login = (id: string, hex: string, operatorId: string) => pool({ id, name: `claude-code login ${hex}`, kind: 'local', operatorId, poolName: null, presence: null, presenceDevices: null });
+  const open = async (rows: ExecCredentialRow[], ops = OPS) => {
+    mount({
+      execCredentials: vi.fn(async () => [inList, ...rows]),
+      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [{ ...inList, position: 0 }] })),
+      operators: vi.fn(async () => ops),
+      addAllowedOperator: vi.fn(async () => { throw new ApiError(409, 'no_credential_on_operator', 'x'); }),
+    });
+    fireEvent.click(within(await screen.findByTestId('agent-extra-devices')).getByText('＋ 기기 더하기'));
+    fireEvent.change(screen.getByLabelText('기기 고르기…'), { target: { value: 'op-b' } });
+  };
+  const box = () => screen.findByTestId('agent-extra-devices-need-line');
+
+  it('풀 이름·기기 이름으로 묶어 보이고, 고른 기기에서 못 쓰는 줄은 뺀다', async () => {
+    await open([
+      auto('p1', 'aaaaaa', 'work'),
+      auto('p2', 'bbbbbb', 'elsewhere', { presence: [{ operatorId: 'op-a', usable: 1 }] }),
+      login('l1', 'cccccc', 'op-b'), login('l2', 'dddddd', 'op-a'),
+      pool({ id: 'k1', kind: 'key', name: 'API key · api.example.com · 0a1b2c3d', poolName: null, operatorId: null }),
+    ]);
+    const el = await box();
+    expect(within(el).getByTestId('agent-extra-devices-lines-pool').textContent).toBe('구독workClaude');
+    expect(within(el).getByTestId('agent-extra-devices-lines-local').textContent).toBe('기기 로그인office-mini에 로그인한 계정Claude');
+    expect(within(el).getByTestId('agent-extra-devices-lines-key').textContent).toBe('API 키api.example.comClaude');
+  });
+
+  it('로그인된 계정이 없는 구독은 남기되 고를 수 없고, 고를 것이 없으면 그렇다고 적는다', async () => {
+    await open([auto('p1', 'aaaaaa', 'work', { presence: [{ operatorId: 'op-b', usable: 0 }] })]);
+    const el = await box();
+    expect(el.textContent).toContain('✗ 로그인 필요');
+    expect((within(el).getByRole('radio') as HTMLInputElement).disabled).toBe(true);
+    expect(el.textContent).toContain('쓸 수 있는 연결이 없다');
+  });
+
+  it('고른 기기가 끊겨 있으면 구독을 거르지 않는다 — 어느 풀이 있는지 모른다', async () => {
+    await open([auto('p2', 'bbbbbb', 'elsewhere', { presence: [{ operatorId: 'op-a', usable: 1 }] })],
+      OPS.map((o) => (o.id === 'op-b' ? { ...o, online: false } : o)));
+    fireEvent.click(screen.getByText('더하기'));
+    expect((await box()).textContent).toContain('elsewhere');
+  });
+});
+
+describe('기기가 붙거나 끊기면 다음 주기를 기다리지 않고 다시 읽는다', () => {
+  const signal = () => act(async () => { useActiveStore.getState().set({ operatorsRevision: useActiveStore.getState().operatorsRevision + 1 }); });
+  const off = OPS.map((o) => (o.id === 'op-b' ? { ...o, online: false } : o));
+  const openList = async (operators: () => Promise<OperatorView[]>) => {
+    const api = mount({ operators: vi.fn(operators) });
+    fireEvent.click(within(await screen.findByTestId('agent-extra-devices')).getByText('＋ 기기 더하기'));
+    return api;
+  };
+  const choices = () => screen.getByLabelText('기기 고르기…').textContent;
+
+  it('다시 붙으면 「끊김」이 바로 사라지고, 못 읽으면 있던 이름을 둔다', async () => {
+    let read = async () => off;
+    await openList(() => read());
+    expect(choices()).toContain('office-mini (끊김)');
+    read = async () => { throw new Error('x'); };
+    await signal();
+    expect(choices()).toContain('office-mini');
+    read = async () => OPS;
+    await signal();
+    expect(choices()).toContain('office-mini');
+    expect(choices()).not.toContain('끊김');
+  });
+
+  it('끊김과 다시 붙음이 잇달아 오면 늦게 닿은 앞 읽기를 버린다', async () => {
+    let read: () => Promise<OperatorView[]> = async () => OPS;
+    await openList(() => read());
+    let late: (rows: OperatorView[]) => void = () => undefined;
+    read = () => new Promise((resolve) => { late = resolve; });
+    await signal();
+    read = async () => OPS;
+    await signal();
+    await act(async () => { late(off); });
+    expect(choices()).toContain('office-mini');
+    expect(choices()).not.toContain('끊김');
+  });
+});

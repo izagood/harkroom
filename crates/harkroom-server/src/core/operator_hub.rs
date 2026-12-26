@@ -192,6 +192,11 @@ pub fn is_machine_digest(v: &Value) -> bool {
 
 const MAX_CREDENTIALS: usize = 64;
 const MAX_STATUS_AGENTS: usize = 256;
+/// 거절 까닭 글자 상한.
+const MAX_REASON: usize = 512;
+/// `missingMcp` 이름 수·글자 상한.
+const MAX_MISSING_MCP: usize = 32;
+const MAX_MCP_NAME: usize = 64;
 /// 한 기기가 알린 에이전트를 한 번에 보는 상한 — 떠 있는 것부터 센다.
 const MAX_ANNOUNCED: usize = 4096;
 pub const MAX_STATUS_MCP: usize = 64;
@@ -609,7 +614,10 @@ struct LiveOperator {
 #[derive(Default)]
 struct State {
     live: HashMap<String, LiveOperator>,
-    refusals: HashMap<String, (String, String)>,
+    /// (오퍼레이터, 에이전트) → 그 기기가 시작을 거절한 까닭·시각. 한 기기의 거절이 다른 기기 것을 덮거나 지우지 않는다.
+    refusals: HashMap<(String, String), (String, String)>,
+    /// (오퍼레이터, 에이전트) → 그 기기에 정의가 없어 **빼고 띄운** MCP 이름들(`runner.started` 의 `missingMcp`). 보이기만 한다.
+    missing_mcp: HashMap<(String, String), Vec<String>>,
     /// `work.*` 프레임 상한 장부 — **오퍼레이터 id** 로 쥔다(다시 붙어도 이어진다). 쉬는 장부는 연결이 바뀔 때 치운다.
     work_caps: HashMap<String, WorkFrameCap>,
     /// 잡기 일꾼의 줄([`OperatorHub::work_frames`]) — `work.*` 만 다닌다. 일꾼이 없으면 `work.*` 는 버린다.
@@ -617,6 +625,53 @@ struct State {
     /// 다시 시작을 보냈고 앞 러너가 아직 물러나지 않은 것 — (오퍼레이터, 에이전트) → 그때 돌던 러너들.
     /// 보이기만 한다(권한·배달 판정에 쓰지 않는다). 서버가 다시 뜨면 잊는다.
     restarts: HashMap<(String, String), PendingRestart>,
+}
+
+/// `runner.started` 의 `missingMcp`(순수) — 이름만, 상한 안의 것만. 없거나 틀린 꼴이면 빈 목록(옛 오퍼레이터).
+fn missing_names(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|n| short_text(Some(n), MAX_MCP_NAME))
+        .take(MAX_MISSING_MCP)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// [`runner_view`] 의 재료.
+struct RunnerFacts<'a> {
+    online: bool,
+    running: bool,
+    /// 부르면 러너를 띄우는 풀 에이전트로 알렸다.
+    pool: bool,
+    refusal: Option<&'a (String, String)>,
+    missing_mcp: &'a [String],
+}
+
+/// 기기 하나에서 러너의 모습(순수) — `{ state, reason?, at?, missingMcp? }`.
+/// `state`: `offline`(기기가 안 붙음) · `running`(러너가 떠 있음) · `refused`(시작을 거절함, `reason`·`at`) ·
+/// `ready`(러너는 내려가 있고 부르면 뜸) · `unknown`(붙어 있으나 아무 말이 없다 — hello 전이거나, 거절을 알리지 않는 옛 오퍼레이터).
+fn runner_view(f: &RunnerFacts) -> Value {
+    let state = if !f.online {
+        "offline"
+    } else if f.running {
+        "running"
+    } else if f.refusal.is_some() {
+        "refused"
+    } else if f.pool {
+        "ready"
+    } else {
+        "unknown"
+    };
+    let mut v = json!({ "state": state });
+    if let ("refused", Some((reason, at))) = (state, f.refusal) {
+        v["reason"] = json!(reason);
+        v["at"] = json!(at);
+    }
+    if matches!(state, "running" | "ready") && !f.missing_mcp.is_empty() {
+        v["missingMcp"] = json!(f.missing_mcp);
+    }
+    v
 }
 
 struct PendingRestart {
@@ -830,6 +885,8 @@ impl OperatorHub {
                 .is_some_and(|e| e.conn == reg.conn)
             {
                 s.live.remove(&reg.operator_id);
+                // 끊긴 기기는 「거절」이 아니라 「꺼짐」이다. 빠진 MCP 는 러너가 살아 다시 붙을 수 있어 hello 때 가린다.
+                s.refusals.retain(|(op, _), _| *op != reg.operator_id);
                 self.cap_event(&reg.operator_id, None);
                 true
             } else {
@@ -862,6 +919,7 @@ impl OperatorHub {
             let State {
                 live,
                 refusals,
+                missing_mcp,
                 work_caps,
                 work_tx,
                 restarts,
@@ -931,6 +989,8 @@ impl OperatorHub {
                         .map(str::to_owned)
                         .collect();
                     entry.runners.clear();
+                    // 새 연결은 배정을 다시 받고 거절도 다시 알린다 — 앞 연결의 거절은 잊는다.
+                    refusals.retain(|(op, _), _| op != id);
                     for r in frame
                         .get("runners")
                         .and_then(Value::as_array)
@@ -942,9 +1002,11 @@ impl OperatorHub {
                             r.get("agentId").and_then(Value::as_str),
                         ) {
                             entry.runners.insert(rid.to_owned(), aid.to_owned());
-                            refusals.remove(aid);
                         }
                     }
+                    // 이어진 러너는 `runner.started` 를 다시 내지 않는다 — 그 러너의 빠진 MCP 는 남기고 나머지만 잊는다.
+                    missing_mcp
+                        .retain(|(op, a), _| op != id || entry.runners.values().any(|x| x == a));
                     // 다시 붙은 기기 — 앞 러너가 목록에 없으면 이미 물러난 것이다.
                     restarts.retain(|(op, _), p| {
                         op != id || p.runners.iter().any(|r| entry.runners.contains_key(r))
@@ -983,7 +1045,14 @@ impl OperatorHub {
                         frame.get("agentId").and_then(Value::as_str),
                     ) {
                         entry.runners.insert(rid.to_owned(), aid.to_owned());
-                        refusals.remove(aid);
+                        let key = (id.clone(), aid.to_owned());
+                        refusals.remove(&key);
+                        let names = missing_names(frame.get("missingMcp"));
+                        if names.is_empty() {
+                            missing_mcp.remove(&key);
+                        } else {
+                            missing_mcp.insert(key, names);
+                        }
                     }
                 }
                 "runner.parked" => {
@@ -991,6 +1060,7 @@ impl OperatorHub {
                         && entry.pool_agents.len() < MAX_STATUS_AGENTS
                     {
                         entry.pool_agents.insert(aid.to_owned());
+                        refusals.remove(&(id.clone(), aid.to_owned()));
                     }
                 }
                 "runner.exited" => {
@@ -1014,7 +1084,10 @@ impl OperatorHub {
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty()),
                     ) {
-                        refusals.insert(aid.to_owned(), (reason.to_owned(), now_iso()));
+                        refusals.insert(
+                            (id.clone(), aid.to_owned()),
+                            (reason.chars().take(MAX_REASON).collect(), now_iso()),
+                        );
                     }
                 }
                 _ => {}
@@ -1159,12 +1232,26 @@ impl OperatorHub {
         }
     }
 
-    /// `{ reason, at }` 또는 None.
-    pub fn refusal_of(&self, agent_id: &str) -> Option<Value> {
+    /// 그 기기가 그 에이전트의 시작을 거절한 까닭 — `{ reason, at }` 또는 None. `operator_id` 가 없으면(배정 없음) None.
+    pub fn refusal_of(&self, operator_id: Option<&str>, agent_id: &str) -> Option<Value> {
         self.lock()
             .refusals
-            .get(agent_id)
+            .get(&(operator_id?.to_owned(), agent_id.to_owned()))
             .map(|(reason, at)| json!({ "reason": reason, "at": at }))
+    }
+
+    /// 그 기기에서 그 에이전트의 러너가 어떤가(화면용 — 권한·배달 판정에 쓰지 않는다). 모양은 [`runner_view`].
+    pub fn runner_on(&self, operator_id: &str, agent_id: &str) -> Value {
+        let s = self.lock();
+        let key = (operator_id.to_owned(), agent_id.to_owned());
+        let e = s.live.get(operator_id);
+        runner_view(&RunnerFacts {
+            online: e.is_some(),
+            running: e.is_some_and(|e| e.runners.values().any(|a| a == agent_id)),
+            pool: e.is_some_and(|e| e.pool_agents.contains(agent_id)),
+            refusal: s.refusals.get(&key),
+            missing_mcp: s.missing_mcp.get(&key).map_or(&[], Vec::as_slice),
+        })
     }
 
     /// 그 기기가 이번 연결에서 스스로 알린 에이전트(uuid 꼴만) — 떠 있는 러너·풀 에이전트·로컬 설정. 권한 근거가 아니다.
@@ -1585,14 +1672,14 @@ mod tests {
             r#"{"type":"runner.exited","runnerId":"r0","code":null,"reason":"mcp_server_missing:x","agentId":"a1"}"#,
         );
         assert_eq!(
-            hub.refusal_of("a1").unwrap()["reason"],
+            hub.refusal_of(Some("op1"), "a1").unwrap()["reason"],
             "mcp_server_missing:x"
         );
         hub.on_operator_message(
             &reg,
             r#"{"type":"hello","protocol":1,"capabilities":{"harnesses":["claude"]},"runners":[{"agentId":"a1","runnerId":"r1","pid":1}],"sessions":[]}"#,
         );
-        assert!(hub.refusal_of("a1").is_none());
+        assert!(hub.refusal_of(Some("op1"), "a1").is_none());
         assert_eq!(hub.runner_of("a1"), Some(("op1".into(), "r1".into())));
         assert_eq!(hub.capabilities("op1").unwrap()["harnesses"][0], "claude");
         hub.on_operator_message(
@@ -1631,6 +1718,96 @@ mod tests {
                 "status",
                 "runner.exited"
             ]
+        );
+    }
+
+    #[test]
+    fn refusals_and_missing_mcp_are_kept_per_device() {
+        let (hub, one, _rx1) = hub_with("op1");
+        let (tx, _rx2) = mpsc::unbounded_channel();
+        let two = hub.add_operator("op2", tx);
+        let refuse = |why: &str| {
+            format!(
+                r#"{{"type":"runner.exited","runnerId":"n","code":null,"reason":"{why}","agentId":"a1"}}"#
+            )
+        };
+        hub.on_operator_message(&one, &refuse("personal_on_foreign_operator"));
+        hub.on_operator_message(&two, &refuse("local_consent_missing"));
+        // 뒤 기기의 거절이 앞 기기 것을 덮지 않는다.
+        assert_eq!(
+            hub.runner_on("op1", "a1")["reason"],
+            "personal_on_foreign_operator"
+        );
+        assert_eq!(
+            hub.runner_on("op2", "a1")["reason"],
+            "local_consent_missing"
+        );
+        assert!(hub.refusal_of(None, "a1").is_none());
+        // 한 기기에서 떠도 다른 기기의 거절은 남는다.
+        hub.on_operator_message(
+            &one,
+            r#"{"type":"runner.started","runnerId":"r1","agentId":"a1","missingMcp":["jira","",7,"slack"]}"#,
+        );
+        assert_eq!(
+            hub.runner_on("op1", "a1"),
+            json!({ "state": "running", "missingMcp": ["jira", "slack"] })
+        );
+        assert_eq!(hub.runner_on("op2", "a1")["state"], "refused");
+        // 다시 붙으면 거절은 잊고, 이어진 러너의 빠진 MCP 는 남는다.
+        let hello = r#"{"type":"hello","protocol":1,"capabilities":{},"runners":[{"agentId":"a1","runnerId":"r1","pid":1}],"sessions":[]}"#;
+        hub.on_operator_message(&one, hello);
+        assert_eq!(
+            hub.runner_on("op1", "a1")["missingMcp"],
+            json!(["jira", "slack"])
+        );
+        hub.detach(&two);
+        assert_eq!(hub.runner_on("op2", "a1"), json!({ "state": "offline" }));
+        assert!(hub.refusal_of(Some("op2"), "a1").is_none());
+        // 다 갖추고 다시 뜨면 지워진다.
+        hub.on_operator_message(
+            &one,
+            r#"{"type":"runner.started","runnerId":"r2","agentId":"a1"}"#,
+        );
+        assert_eq!(hub.runner_on("op1", "a1"), json!({ "state": "running" }));
+    }
+
+    #[test]
+    fn missing_names_are_bounded() {
+        let long = "x".repeat(MAX_MCP_NAME + 1);
+        let mut names: Vec<String> = (0..40).map(|i| format!("m{i}")).collect();
+        names.insert(0, long);
+        let got = missing_names(Some(&json!(names)));
+        assert_eq!(got.len(), MAX_MISSING_MCP);
+        assert_eq!(got[0], "m0");
+        assert!(missing_names(Some(&json!("jira"))).is_empty());
+        assert!(missing_names(None).is_empty());
+    }
+
+    #[test]
+    fn runner_view_names_each_state() {
+        let r = ("why".to_owned(), "t".to_owned());
+        let view = |online, running, pool, refused: bool| {
+            runner_view(&RunnerFacts {
+                online,
+                running,
+                pool,
+                refusal: refused.then_some(&r),
+                missing_mcp: &[],
+            })
+        };
+        assert_eq!(
+            view(false, false, false, true),
+            json!({ "state": "offline" })
+        );
+        assert_eq!(view(true, true, true, true), json!({ "state": "running" }));
+        assert_eq!(
+            view(true, false, true, true),
+            json!({ "state": "refused", "reason": "why", "at": "t" })
+        );
+        assert_eq!(view(true, false, true, false), json!({ "state": "ready" }));
+        assert_eq!(
+            view(true, false, false, false),
+            json!({ "state": "unknown" })
         );
     }
 

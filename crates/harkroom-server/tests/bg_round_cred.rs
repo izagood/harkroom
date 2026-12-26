@@ -181,7 +181,7 @@ async fn round_lease_alone_opens_channel_bound_grant_on_exec_path() {
         n += 1;
         let tok = format!("brc-tok-{n}");
         let l = lease(&pool, &tok, agent, &op, cause).await;
-        let a = tag(&cc::turn_credential(&st, agent, &op, &l, &tok)
+        let a = tag(&cc::turn_credential_as_owner(&st, agent, &op, &l, &tok)
             .await
             .unwrap());
         (l, tok, a)
@@ -312,7 +312,9 @@ async fn round_lease_alone_opens_channel_bound_grant_on_exec_path() {
         )
         .await;
         assert!(!is_round(&pool, &l).await, "{status}");
-        let a = tag(&cc::turn_credential(&st, &bot, &op, &l, &tok).await.unwrap());
+        let a = tag(&cc::turn_credential_as_owner(&st, &bot, &op, &l, &tok)
+            .await
+            .unwrap());
         assert_eq!(a, "secret:wrong_channel", "{status}");
     }
 

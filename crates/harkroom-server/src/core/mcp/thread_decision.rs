@@ -135,8 +135,8 @@ const LOCK_OLD_SQL: &str = "select d.id::text, d.superseded_by is not null, \
 
 const INSERT_SQL: &str = concat!(
     "insert into thread_decision (thread_root_id, kind, source_message_id, span_start, span_end, source_edited_at, \
-       label, step_id, author_id, supersedes, lifespan, asker_side) \
-     values ($1::uuid, $2, $3::uuid, $4, $5, $6::timestamptz, $7, $8, $9::uuid, $10::uuid[], $11, $12) \
+       label, step_id, author_id, supersedes, lifespan, asker_side, step_closed_by) \
+     values ($1::uuid, $2, $3::uuid, $4, $5, $6::timestamptz, $7, $8, $9::uuid, $10::uuid[], $11, $12, $13) \
      returning id::text, ",
     crate::iso!("created_at")
 );
@@ -158,7 +158,8 @@ const SUPERSEDE_SQL: &str = "update thread_decision set superseded_by = $2::uuid
      where id = any($1::uuid[]) and superseded_by is null";
 
 /// 읽기 — 한 스레드의 줄 전부(오래된 것부터). 근거 글 본문·채널은 같이 읽는다.
-/// 끝 두 칸(C3): 수명, 그리고 `answered` 줄에 답이 섰는가 — 근거 글 뒤에 그 줄을 올린 에이전트의 완료 보고가 이 스레드에 있다.
+/// 뒤쪽 칸(C3): 수명, 그리고 `answered` 줄에 답이 섰는가 — 근거 글 뒤에 그 줄을 올린 에이전트의 완료 보고가 이 스레드에 있다.
+/// 맨 끝 두 칸: 그 보고가 **줄의 말한 이가 시킨 일**에서 나온 것도 있는가 · 그 단계를 누구의 일에서 끝냈나(마이그 291).
 const LIST_SQL: &str = concat!(
     "select d.id::text, d.kind, d.source_message_id::text, d.span_start, d.span_end, d.label, d.step_id, \
        d.author_id::text, d.supersedes::text[], d.superseded_by::text, ",
@@ -171,7 +172,13 @@ const LIST_SQL: &str = concat!(
        (m.deleted_at is not null), (m.edited_at is distinct from d.source_edited_at), d.lifespan, \
        (d.lifespan = 'answered' and exists(select 1 from message r \
           where coalesce(r.thread_root_id, r.id) = d.thread_root_id and r.author_id = d.author_id \
-            and r.deleted_at is null and r.meta->>'kind' = 'report' and r.created_at > m.created_at)), d.asker_side \
+            and r.deleted_at is null and r.meta->>'kind' = 'report' and r.created_at > m.created_at)), d.asker_side, \
+       (d.lifespan = 'answered' and exists(select 1 from message r \
+          where coalesce(r.thread_root_id, r.id) = d.thread_root_id and r.author_id = d.author_id \
+            and r.deleted_at is null and r.meta->>'kind' = 'report' and r.created_at > m.created_at \
+            and r.principal_account_id::text = ",
+    source_author!(),
+    ")), d.step_closed_by \
      from thread_decision d join message m on m.id = d.source_message_id \
      where d.thread_root_id = $1::uuid order by d.created_at, d.id"
 );
@@ -184,6 +191,13 @@ const OLD_SPEAKERS_SQL: &str = concat!(
      join account a on a.id = m.author_id \
      where d.thread_root_id = $1::uuid and d.id = any($2::uuid[])"
 );
+
+/// 이 스레드의 줄이 매인 단계들.
+const LINE_STEPS_SQL: &str = "select distinct step_id from thread_decision \
+     where thread_root_id = $1::uuid and step_id is not null";
+
+const STEP_CLOSED_BY_SQL: &str = "update thread_decision set step_closed_by = $3 \
+     where thread_root_id = $1::uuid and step_id = any($2::text[])";
 
 const PLAN_DOC_SQL: &str = "select doc::text from thread_plan where root_id = $1::uuid";
 
@@ -516,6 +530,50 @@ fn step_closed(doc: Option<&Value>, step: &str) -> bool {
     }
 }
 
+/// 단계를 끝내거나 뺀 턴의 표지 — 소유자의 일이면 비운다(예전처럼 줄이 빠진다).
+fn closed_by(side: &Side) -> Option<String> {
+    match side {
+        Side::Off | Side::Owner(_) => None,
+        _ => side
+            .label()
+            .filter(|l| !l.is_empty())
+            .or_else(|| Some(turn_principal::UNKNOWN.to_owned())),
+    }
+}
+
+/// 이 판에서 새로 끝나거나 빠진 단계의 줄에 누구의 일이었는지 적는다. 계획판 쓰기와 같은 거래에서 부른다.
+/// 스레드 잠금을 먼저 잡는다 — 그 사이 올라오는 줄은 [`write`] 가 바뀐 계획판을 보고 표지를 단다.
+pub(super) async fn mark_steps_closed(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    root: &str,
+    before: Option<&Value>,
+    after: &Value,
+    side: &Side,
+) -> sqlx::Result<()> {
+    if matches!(side, Side::Off) {
+        return Ok(());
+    }
+    sqlx::query(THREAD_LOCK_SQL)
+        .bind(root)
+        .execute(&mut **tx)
+        .await?;
+    let mut steps: Vec<String> = sqlx::query_scalar(LINE_STEPS_SQL)
+        .bind(root)
+        .fetch_all(&mut **tx)
+        .await?;
+    steps.retain(|s| step_closed(Some(after), s) && !step_closed(before, s));
+    if steps.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(STEP_CLOSED_BY_SQL)
+        .bind(root)
+        .bind(&steps)
+        .bind(closed_by(side))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 fn step_known(doc: Option<&Value>, step: &str) -> bool {
     let Some(steps) = doc.and_then(|d| d.get("steps")).and_then(Value::as_array) else {
         return false;
@@ -646,10 +704,15 @@ pub(super) async fn write(
         Ok(v) => v,
         Err(c) => return Ok(Err(c)),
     };
+    let mut step_mark = None;
     if let Some(step) = &add.step {
         let doc = plan_doc(&mut *tx, root).await?;
         if !step_known(doc.as_ref(), step) {
             return Ok(Err("unknown_step"));
+        }
+        // 이미 끝난 단계에 올리는 줄 — 누가 끝냈는지 모르니 그 까닭으로 빼지 않는다.
+        if !matches!(side, Side::Off) && step_closed(doc.as_ref(), step) {
+            step_mark = Some(turn_principal::UNKNOWN);
         }
     }
     if !add.supersedes.is_empty() {
@@ -722,6 +785,7 @@ pub(super) async fn write(
         .bind(&add.supersedes)
         .bind(&add.until)
         .bind(mark)
+        .bind(step_mark)
         .fetch_one(&mut *tx)
         .await?;
     if !add.supersedes.is_empty() {
@@ -764,6 +828,19 @@ pub struct Row {
     pub answered: bool,
     /// 시킨 사람을 모르는 턴이 올린 줄의 표지.
     pub asker_side: Option<String>,
+    /// 소유자가 아닌 쪽의 일에서 그 단계를 끝냈으면 그 표지. 가르지 않는 읽기에서는 비운다.
+    pub step_closed_by: Option<String>,
+}
+
+impl Row {
+    /// 단계가 끝나 이 줄을 빼는가 — 말한 이가 아닌 다른 사람의 일에서 끝낸 단계면 줄을 남긴다.
+    fn step_over(&self, doc: Option<&Value>) -> bool {
+        self.step.as_deref().is_some_and(|s| step_closed(doc, s))
+            && self
+                .step_closed_by
+                .as_ref()
+                .is_none_or(|b| *b == self.source_author)
+    }
 }
 
 /// 읽기 결과 — 실을 줄과 빠진 수. `visible` 은 읽는 계정이 근거 채널을 보는지(채널 id → 참/거짓).
@@ -780,7 +857,7 @@ pub fn render(
             superseded += 1;
             continue;
         }
-        if r.step.as_deref().is_some_and(|s| step_closed(doc, s)) && !include_superseded {
+        if r.step_over(doc) && !include_superseded {
             step_done += 1;
             continue;
         }
@@ -853,7 +930,8 @@ pub fn render(
     })
 }
 
-async fn read_rows(read: &PgPool, root: &str) -> sqlx::Result<Vec<Row>> {
+/// `split` 이면 답이 섰는지·단계가 끝났는지를 그 줄의 말한 이가 시킨 일로만 센다.
+async fn read_rows(read: &PgPool, root: &str, split: bool) -> sqlx::Result<Vec<Row>> {
     use sqlx::Row as _;
     // 칸이 튜플 상한(16)을 넘어 자리 번호로 읽는다 — 순서는 [`LIST_SQL`] 의 select 와 같다.
     let rows = sqlx::query(LIST_SQL).bind(root).fetch_all(read).await?;
@@ -876,8 +954,9 @@ async fn read_rows(read: &PgPool, root: &str) -> sqlx::Result<Vec<Row>> {
                 source_deleted: r.try_get(14)?,
                 stale: r.try_get(15)?,
                 until: r.try_get(16)?,
-                answered: r.try_get(17)?,
+                answered: r.try_get(if split { 19 } else { 17 })?,
                 asker_side: r.try_get(18)?,
+                step_closed_by: r.try_get::<Option<String>, _>(20)?.filter(|_| split),
             })
         })
         .collect()
@@ -948,7 +1027,7 @@ pub async fn answer_for(
         Args::Read {
             include_superseded, ..
         } => {
-            let mut v = read_seen_by(read, &me.id, askers, &root, include_superseded).await?;
+            let mut v = read_seen_by(read, &me.id, askers, &root, include_superseded, side).await?;
             mark_reference(&mut v, side);
             Some(text_result(&v.to_string()))
         }
@@ -984,8 +1063,9 @@ pub async fn read_for(
     me_id: &str,
     root: &str,
     include_superseded: bool,
+    side: &Side,
 ) -> Option<Value> {
-    read_seen_by(read, me_id, &[], root, include_superseded).await
+    read_seen_by(read, me_id, &[], root, include_superseded, side).await
 }
 
 async fn read_seen_by(
@@ -994,12 +1074,13 @@ async fn read_seen_by(
     askers: &[String],
     root: &str,
     include_superseded: bool,
+    side: &Side,
 ) -> Option<Value> {
-    let own = read_one(read, me_id, askers, root, include_superseded).await?;
+    let own = read_one(read, me_id, askers, root, include_superseded, side).await?;
     // C7 — 이어 온 스레드면 앞 스레드의 **살아 있는** 줄을 참조로 합친다(뒤집힌 줄은 그 스레드에서 읽는다).
     let mut parents = Vec::new();
     for p in super::thread_chain::ancestors(read, root).await {
-        if let Some(v) = read_one(read, me_id, askers, &p, false).await {
+        if let Some(v) = read_one(read, me_id, askers, &p, false, side).await {
             parents.push((p, v));
         }
     }
@@ -1013,8 +1094,10 @@ async fn read_one(
     askers: &[String],
     root: &str,
     include_superseded: bool,
+    side: &Side,
 ) -> Option<Value> {
-    let rows = read_rows(read, root).await.ok()?;
+    let split = turn_principal::shared(read, me_id, root, side).await.ok()?;
+    let rows = read_rows(read, root, split).await.ok()?;
     let doc = plan_doc(read, root).await.ok()?;
     let mut seen: std::collections::HashMap<String, bool> = Default::default();
     for r in &rows {

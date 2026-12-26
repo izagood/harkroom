@@ -316,7 +316,8 @@ fn note_plan_bg_shapes() {
         Some(ThreadNote {
             body: "b".into(),
             updated_at: "t".into(),
-            flagged: Some("flagged".into())
+            flagged: Some("flagged".into()),
+            reference: false,
         })
     );
     assert_eq!(c.read_thread_note("r", Some("c1")).unwrap(), None);

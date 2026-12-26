@@ -24,6 +24,8 @@ pub const KEY_CAP_CODE: &str = "key_cap";
 pub use crate::lane_sandbox::SANDBOX_MISSING_CODE;
 /// 오퍼레이터의 모델 중계를 쓸 수 없어 띄우지 않았다.
 pub const RELAY_UNAVAILABLE_CODE: &str = "relay_unavailable";
+/// 서버가 소유자가 시키지 않은 턴에 이 기기 로컬 설정의 키를 쓰지 않게 했다.
+pub const DEVICE_KEY_OWNER_ONLY_CODE: &str = "device_key_owner_only";
 /// 작업 폴더(또는 그 위)에 다음 턴의 지시를 바꾸는 이름이 있어 띄우지 않았다 — 키 설정이 아니라 폴더를 봐야 한다. 경로는 싣지 않는다.
 pub const WORKSPACE_PROTECTED_CODE: &str = "workspace_protected";
 
@@ -59,6 +61,11 @@ pub fn provider_lane_notice(code: &str) -> String {
     if code == RELAY_UNAVAILABLE_CODE {
         return "(이 기기의 모델 중계를 쓸 수 없어 API 키 턴을 띄우지 않았습니다 — 오퍼레이터를 다시 띄운 뒤 다시 불러 주세요. \
                 또 멈추면 데스크톱의 에이전트 설정 › 모델 연결에서 API 주소와 키를 확인해 주세요. 까닭: relay_unavailable)"
+            .into();
+    }
+    if code == DEVICE_KEY_OWNER_ONLY_CODE {
+        return "(이 기기에만 설정된 API 키는 다른 사람이 시킨 일에 쓰지 않아 이 턴을 띄우지 않았습니다. 누가 시켰는지 모르는 일도 같습니다 — \
+                에이전트 소유자가 직접 부르거나, 소유자가 에이전트 설정에서 서버에 저장한 키로 바꾼 뒤 다시 불러 주세요. 까닭: device_key_owner_only)"
             .into();
     }
     if code == WORKSPACE_PROTECTED_CODE {

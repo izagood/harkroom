@@ -561,8 +561,190 @@ async fn an_old_note_stays_the_owners_when_nobody_else_called() {
     let n = e.note(Some(&cause)).await;
     assert_eq!(n["body"], "old-note");
     assert!(n.get("reference").is_none(), "{n}");
-    // bob 이 부른 뒤에는 그 표지 없는 메모가 참고가 된다.
+    // 표지 없는 옛 인계: 소유자만 부른 스레드에서는 시킨 사람을 모르는 턴도 고친다.
+    e.switch("off").await;
+    let steps = json!([{"id": "s1", "title": "one", "state": "pending", "links": [], "dependsOn": [], "handoff": "old"},
+        {"id": "s2", "title": "two", "state": "pending", "links": [], "dependsOn": [], "handoff": "old"}]);
+    let r = e
+        .call(
+            Some(&cause),
+            "thread.plan",
+            json!({"threadRootId": e.root, "plan": {"goal": "g", "groups": [], "steps": steps}, "ifUpdatedAt": null}),
+        )
+        .await;
+    assert!(r.get("error").is_none(), "{r}");
+    e.switch("on").await;
+    let edit = |step: &'static str| {
+        let e = &e;
+        async move {
+            let v = e
+                .call(None, "thread.plan", json!({"threadRootId": e.root}))
+                .await;
+            let rev = v["plan"]["rev"].clone();
+            e.call(
+                None,
+                "thread.plan.item",
+                json!({"threadRootId": e.root, "id": step, "handoff": "over", "ifRev": rev}),
+            )
+            .await
+        }
+    };
+    let r = edit("s1").await;
+    assert!(r.get("error").is_none(), "{r}");
+    // bob 이 부른 뒤에는 그 표지 없는 메모가 참고가 되고, 표지 없는 인계는 모르는 턴에게 닫힌다.
     let b = e.say(&bob, "hi").await;
     e.turn(&b, &bob).await;
     assert_eq!(e.note(Some(&cause)).await["reference"], true);
+    let r = edit("s2").await;
+    assert_eq!(r["error"]["code"], CODE, "{r}");
+}
+
+/// 다른 사람의 일에서 나온 보고·단계 끝내기로는 소유자의 장부 줄이 빠지지 않는다. 처분 셈도 모르는 턴의 줄을 세지 않는다.
+#[tokio::test]
+async fn someone_elses_work_does_not_retire_the_owners_lines() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let (e, alice, bob) = setup(&url).await;
+    let a_cause = e.say(&alice, "alice-go").await;
+    let b_cause = e.say(&bob, "bob-go").await;
+    let u_cause = e.say(&alice, "unknown-go").await;
+    e.turn(&a_cause, &alice).await;
+    e.turn(&b_cause, &bob).await;
+    e.turn(&u_cause, "").await;
+    let (a, b, u) = (
+        Some(a_cause.as_str()),
+        Some(b_cause.as_str()),
+        Some(u_cause.as_str()),
+    );
+    e.switch("on").await;
+    let step =
+        |id: &str| json!({"id": id, "title": id, "state": "pending", "links": [], "dependsOn": []});
+    let steps = ["s1", "s2", "s3", "s4"].map(step);
+    let r = e
+        .call(
+            a,
+            "thread.plan",
+            json!({"threadRootId": e.root, "plan": {"goal": "g", "groups": [], "steps": steps}, "ifUpdatedAt": null}),
+        )
+        .await;
+    assert!(r.get("error").is_none(), "{r}");
+
+    let add = |cause: Option<&'static str>, source: String, extra: Value| {
+        let (e, by) = (&e, cause.map_or(a, |_| u));
+        async move {
+            let mut line = json!({"kind": "decision", "sourceMessageId": source, "label": "l"});
+            for (k, v) in extra.as_object().unwrap() {
+                line[k] = v.clone();
+            }
+            let r = e
+                .call(
+                    by,
+                    "thread.decision",
+                    json!({"threadRootId": e.root, "add": line}),
+                )
+                .await;
+            r["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_owned()
+        }
+    };
+    let live = |cause: Option<String>| {
+        let e = &e;
+        async move {
+            let v = e
+                .call(
+                    cause.as_deref(),
+                    "thread.decision",
+                    json!({"threadRootId": e.root}),
+                )
+                .await;
+            v["decisions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    let me = || a.map(str::to_owned);
+    let mut lines = Vec::new();
+    for s in ["s1", "s2", "s3", "s4"] {
+        let m = e.say(&alice, s).await;
+        lines.push(add(None, m, json!({"stepId": s})).await);
+    }
+    let m = e.say(&alice, "until-answered").await;
+    let answered = add(None, m, json!({"until": "answered"})).await;
+
+    // ── 단계: bob 이 끝낸 s1·지운 s3, 모르는 턴이 끝낸 s4 의 줄은 남고, 소유자가 끝낸 s2 의 줄은 빠진다.
+    for (c, args) in [
+        (b, json!({"id": "s1", "state": "done"})),
+        (a, json!({"id": "s2", "state": "done"})),
+        (b, json!({"id": "s3", "remove": true})),
+        (u, json!({"id": "s4", "state": "done"})),
+    ] {
+        let mut args = args;
+        args["threadRootId"] = json!(e.root);
+        let r = e.call(c, "thread.plan.item", args).await;
+        assert!(r.get("error").is_none(), "{r}");
+    }
+    let now = live(me()).await;
+    let kept: Vec<bool> = lines.iter().map(|l| now.contains(l)).collect();
+    assert_eq!(kept, [true, false, true, true]);
+    // 소유자가 다시 열고 끝내면 빠진다.
+    for state in ["active", "done"] {
+        let r = e
+            .call(
+                a,
+                "thread.plan.item",
+                json!({"threadRootId": e.root, "id": "s1", "state": state}),
+            )
+            .await;
+        assert!(r.get("error").is_none(), "{r}");
+    }
+    assert!(!live(me()).await.contains(&lines[0]));
+
+    // ── 답이 서면 닫히는 줄: 말한 이가 시킨 일의 보고만 센다.
+    let report = |principal: String| {
+        let e = &e;
+        async move {
+            let id = e.agent_post(&principal, "report").await;
+            exec(
+                &e.pool,
+                "update message set meta = '{\"kind\":\"report\"}'::jsonb where id = $1::uuid",
+                &[&id],
+            )
+            .await;
+        }
+    };
+    report(bob.clone()).await;
+    report(String::new()).await;
+    assert!(live(me()).await.contains(&answered));
+    e.switch("off").await;
+    assert!(!live(me()).await.contains(&answered));
+    assert!(!live(me()).await.contains(&lines[2]));
+    e.switch("on").await;
+    report(alice.clone()).await;
+    assert!(!live(me()).await.contains(&answered));
+
+    // ── 처분: 모르는 턴이 올린 줄은 소유자 턴에서 처분으로 세지 않는다. 소유자가 올리면 처분된다.
+    let said = e.say(&alice, "please-file-this").await;
+    add(Some("unknown"), said.clone(), json!({})).await;
+    let left = |side: Side| {
+        let (pool, root) = (e.pool.clone(), e.root.clone());
+        async move {
+            harkroom_server::core::mcp::disposal::undisposed_ids(&pool, &root, &side)
+                .await
+                .unwrap()
+        }
+    };
+    let owner = Side::Owner(alice.clone());
+    assert!(left(owner.clone()).await.contains(&said));
+    assert!(!left(Side::Off).await.contains(&said));
+    assert!(
+        !left(Side::Unknown(Some(alice.clone())))
+            .await
+            .contains(&said)
+    );
+    add(None, said.clone(), json!({})).await;
+    assert!(!left(owner).await.contains(&said));
 }

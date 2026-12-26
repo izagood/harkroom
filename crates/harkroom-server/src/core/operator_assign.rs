@@ -133,6 +133,8 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
         let Ok(definition) = serde_json::from_str::<Value>(&definition) else {
             continue;
         };
+        let definition =
+            super::device_allow::with_line_pools(definition, &agent_id, &operator_id).await;
         core.hub.send(
             &operator_id,
             &json!({ "type": "assign", "agentId": agent_id, "definition": definition }),

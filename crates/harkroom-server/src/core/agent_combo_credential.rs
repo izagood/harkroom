@@ -7,7 +7,7 @@
 //!   그 턴의 정본은 임대 발급 tx 가 고른 값이다(X3a, [`super::lease_pick::pick_for_lease`]).
 //! - `POST /agent/exec-combo/credential` `{leaseId, token}` (턴 답) → 풀이면 이름만, 키면 주소와 값. 임대에 값이 있으면
 //!   그 줄을 **읽기만** 한다(다시 고르지 않고 지금 조건으로 다시 판정만 — [`turn_leased`]).
-//!   소유자가 시키지 않은 턴이면 답에 「중계로만」 칸이 붙을 수 있다([`super::relay_others`]).
+//!   소유자가 시키지 않은 턴이면 답에 「중계로만」 칸이 붙거나, 고른 줄이 로컬일 때 거절될 수 있다([`super::relay_others`]).
 //!   인자는 임대뿐이다. 어느 스레드·자격·비밀인지는 **서버가 임대에서** 고른다 — 본문의 다른 칸(`secretId`·`comboId`·
 //!   `threadRootId`·`baseUrl`·`name`)은 읽지 않는다.
 //! - `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool | local: true}` (한도 알림) → `{ok, marked}`.
@@ -214,8 +214,9 @@ pub enum Answer {
     KeyCap,
 }
 
-/// 턴 답 — 임대에서 스레드를 찾고 자격 줄을 고른다. 키 줄이면 값 사슬을 지난다.
-pub async fn turn_credential(
+/// 소유자가 시킨 턴의 답([`turn_credential_for`] 에 `others: false`). 시험이 쓴다 — 요청 길은 누가 시켰는지 보고
+/// [`turn_credential_for`] 를 부른다.
+pub async fn turn_credential_as_owner(
     st: &AgentSecretRevealState,
     agent_id: &str,
     operator_id: &str,
@@ -225,7 +226,8 @@ pub async fn turn_credential(
     turn_credential_for(st, agent_id, operator_id, lease_id, token, false).await
 }
 
-/// [`turn_credential`] 과 같다. `others` 는 소유자가 시키지 않은 턴인가 — 키 하루 상한만 본다([`super::key_budget::Turn`]).
+/// 턴 답 — 임대에서 스레드를 찾고 자격 줄을 고른다. 키 줄이면 값 사슬을 지난다. `others` 는 소유자가 시키지 않은 턴인가 —
+/// 키 하루 상한을 보고([`super::key_budget::Turn`]), 키를 내주기 전에 사용량 줄을 만든다([`super::relay_usage::open`]).
 pub async fn turn_credential_for(
     st: &AgentSecretRevealState,
     agent_id: &str,
@@ -364,6 +366,9 @@ async fn turn_leased(
             version,
             value,
         } => {
+            if others {
+                super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id).await?;
+            }
             super::key_budget::turn_key(super::key_budget::Turn {
                 lease_id: &lease_id,
                 agent_id,
@@ -537,6 +542,10 @@ async fn turn_chosen(
                 version,
                 value,
             } => {
+                if others {
+                    super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id)
+                        .await?;
+                }
                 record_lease_credential(&st.write, agent_id, &lease_id, &credential_id).await;
                 // 상한에 닿은 키 대신 고른 키다(값 사슬을 지났다) — 그 스레드에 한 줄 남긴다. 실패해도 답은 그대로다.
                 if let Some(from) = capped.first() {
@@ -577,7 +586,9 @@ async fn turn_chosen(
 
 /// 두 POST 길의 앞머리 — 몸을 읽고 오퍼레이터를 거친 에이전트인지 본다. 돌려주는 것은 (에이전트, 오퍼레이터, 몸).
 #[allow(clippy::result_large_err)]
-async fn through_operator_json(req: Request) -> Result<(String, String, Value), Response> {
+pub(crate) async fn through_operator_json(
+    req: Request,
+) -> Result<(String, String, Value), Response> {
     let (mut parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, crate::write::BODY_LIMIT).await {
         Ok(b) => b,
@@ -719,6 +730,9 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             d.code(),
             &format!("secret not revealed: {}", d.code()),
         )),
+        Ok(Answer::Chosen(c)) if ro::device_key_refused(&gate, &c) => {
+            denied_code(ro::DEVICE_KEY_CODE)
+        }
         Ok(Answer::Chosen(c)) => no_store(json_ok(ro::mark(&gate, xc::kind_body(&c)))),
         Ok(Answer::Refused(d)) => denied_code(d.code()),
         Ok(Answer::KeyCap) => denied_code(super::key_budget::KEY_CAP_CODE),
@@ -737,12 +751,13 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
     }
 }
 
-/// 세 길 — `agent_secret_reveal::routes` 가 같은 상태·같은 층(auth·cors)으로 붙인다.
+/// 네 길 — `agent_secret_reveal::routes` 가 같은 상태·같은 층(auth·cors)으로 붙인다.
 pub fn table() -> crate::route_table::Table<Arc<AgentSecretRevealState>> {
     crate::route_table::Table::new()
         .get("/agent/exec-combo", startup)
         .post("/agent/exec-combo/credential", credential)
         .post("/agent/exec-combo/credential/limit", limit)
+        .post(super::relay_usage::PATH, super::relay_usage::receive)
 }
 
 #[cfg(test)]

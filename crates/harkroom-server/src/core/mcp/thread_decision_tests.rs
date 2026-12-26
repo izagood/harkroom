@@ -113,6 +113,7 @@ fn row(id: &str) -> Row {
         until: "standing".into(),
         answered: false,
         asker_side: None,
+        step_closed_by: None,
     }
 }
 
@@ -145,6 +146,27 @@ fn render_drops_superseded_closed_and_hides_unseen_channels() {
     );
     let all = render(&rows, Some(&doc), true, &|_| true);
     assert_eq!(all["decisions"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn a_step_someone_else_closed_keeps_the_line() {
+    let doc =
+        json!({ "steps": [ { "id": "s1", "state": "done" }, { "id": "s2", "state": "active" } ] });
+    let line = |step: &str, by: Option<&str>| {
+        let mut r = row("1");
+        r.step = Some(step.into());
+        r.step_closed_by = by.map(str::to_owned);
+        r.step_over(Some(&doc))
+    };
+    assert!(line("s1", None) && line("s1", Some("h")));
+    assert!(!line("s1", Some("other")) && !line("s1", Some("unknown")));
+    assert!(!line("s2", None) && line("s9", None) && !line("s9", Some("other")));
+    assert_eq!(closed_by(&Side::Owner("a".into())), None);
+    assert_eq!(closed_by(&Side::Others(vec![])).as_deref(), Some("unknown"));
+    assert_eq!(
+        closed_by(&Side::Others(vec!["b".into()])).as_deref(),
+        Some("b")
+    );
 }
 
 /// s108 — 읽기 답의 원문 구간은 근거 글 전체에서 비밀 꼴을 찾아 가린 뒤 자른다(경계에 걸린 값 조각도 가림).

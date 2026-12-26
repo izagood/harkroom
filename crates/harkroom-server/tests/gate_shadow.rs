@@ -409,3 +409,60 @@ async fn extra_devices_follow_the_allow_table_and_vanish_without_an_assignment()
         .unwrap();
     assert!(!n.contains(&w.agent));
 }
+
+/// 정의의 `linePools` — 에이전트 주인 = 기기 주인 = 줄 주인 = 줄을 넣은 사람이고, 그 기기에 있는 풀만.
+#[tokio::test]
+async fn line_pools_name_only_the_device_owners_own_pools_on_that_device() {
+    use harkroom_server::core::device_allow::line_pools_with;
+    let Some(pool) = db().await else { return };
+    let w = world(&pool, "lp").await;
+    let pools = |op: String| {
+        let (pool, agent) = (pool.clone(), w.agent.clone());
+        async move { line_pools_with(&pool, &agent, &op).await.unwrap() }
+    };
+    const OWNER: &str = "select owner_account_id::text from operator where id = $1::uuid";
+    let owner = id(&pool, OWNER, &[&w.a]).await;
+    let other = id(&pool, OWNER, &[&w.e]).await;
+    assert!(pools(w.b.clone()).await.is_empty(), "줄이 없다");
+    // 기기 a 에서 처음 보고된 풀이 b 에도 있다(있음 표).
+    let line = id(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name, owner_account_id) \
+         values ('lp-team', 'pool', array['claude-code'], $1::uuid, 'claude-code', 'team', $2::uuid) returning id::text",
+        &[&w.a, &owner],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into credential_presence(credential_id, operator_id, usable, capacity) values ($1::uuid, $2::uuid, 1, 2)",
+        &[&line, &w.b],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into agent_exec_credential_set(agent_id) values ($1::uuid) on conflict do nothing",
+        &[&w.agent],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
+         values ($1::uuid, $2::uuid, true, 0, 1, $3::uuid)",
+        &[&w.agent, &line, &owner],
+    )
+    .await;
+    let want = vec![("claude-code".to_string(), "team".to_string())];
+    assert_eq!(pools(w.a.clone()).await, want);
+    assert_eq!(pools(w.b.clone()).await, want);
+    assert!(pools(w.c.clone()).await.is_empty(), "그 풀이 없는 기기");
+    assert!(pools(w.d.clone()).await.is_empty(), "회수된 기기");
+    assert!(pools(w.e.clone()).await.is_empty(), "남의 기기");
+    // 다른 사람이 넣은 줄이면 동의가 아니다.
+    run(
+        &pool,
+        "update agent_exec_credential set added_by = $2::uuid where agent_id = $1::uuid",
+        &[&w.agent, &other],
+    )
+    .await;
+    assert!(pools(w.b.clone()).await.is_empty());
+}

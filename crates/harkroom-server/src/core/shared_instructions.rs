@@ -277,7 +277,7 @@ pub(crate) async fn audit_in(conn: &mut PgConnection, e: AuditEntry<'_>) -> sqlx
     .bind(e.actor_handle)
     .bind(e.target)
     .bind(e.ip)
-    .bind(e.detail.to_string())
+    .bind(crate::direct::audit_detail(e.detail).to_string())
     .execute(conn)
     .await
     .map(|_| ())

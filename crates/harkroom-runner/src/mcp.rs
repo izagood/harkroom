@@ -68,6 +68,8 @@ pub struct ThreadNote {
     pub body: String,
     pub updated_at: String,
     pub flagged: Option<String>,
+    /// 누구의 일에서 쓴 것인지 모르는 옛 메모(서버 `reference`).
+    pub reference: bool,
 }
 
 /// 서버 턴 맥락 문서(`turn.context`, TC12a)의 층 하나 — `name` 은 `thread-note`·`thread-plan` 같은 표지 이름, `text` 는 그 층 글 전부.
@@ -457,6 +459,7 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
             body: body.into(),
             updated_at: at.into(),
             flagged,
+            reference: n.get("reference").and_then(Value::as_bool) == Some(true),
         }))
     }
 

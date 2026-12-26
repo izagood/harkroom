@@ -86,12 +86,12 @@ impl Side {
         }
     }
 
-    /// 인계 칸을 이 턴이 바꿔도 되는가. `mark` 는 그 칸을 쓴 턴의 표지(없으면 옛 글).
-    pub fn may_edit_handoff(&self, mark: Option<&str>) -> bool {
+    /// 인계 칸을 이 턴이 바꿔도 되는가. `mark` 는 그 칸을 쓴 턴의 표지(없으면 옛 글), `unmarked` 는 [`unmarked_open`].
+    pub fn may_edit_handoff(&self, mark: Option<&str>, unmarked: bool) -> bool {
         match self {
             Side::Off | Side::Owner(_) => true,
             Side::Others(_) => mark.is_some() && mark == self.label().as_deref(),
-            Side::Unknown(_) => mark.is_none_or(|m| m == UNKNOWN),
+            Side::Unknown(_) => mark.map_or(unmarked, |m| m == UNKNOWN),
         }
     }
 }
@@ -127,6 +127,27 @@ pub async fn side(pool: &PgPool, agent: &str, cause: Option<&str>) -> sqlx::Resu
         }
         (_, owner) => Side::Unknown(owner),
     })
+}
+
+/// 소유자 아닌 사람도 이 에이전트에게 일을 시킨 스레드인가. 꺼졌으면 묻지 않고 거짓이다.
+pub async fn shared(pool: &PgPool, agent: &str, root: &str, side: &Side) -> sqlx::Result<bool> {
+    if matches!(side, Side::Off) {
+        return Ok(false);
+    }
+    let roots = [root.to_owned()];
+    Ok(!super::owner_memory::called_by_others(pool, agent, &roots)
+        .await?
+        .is_empty())
+}
+
+/// 표지 없는 옛 인계를 시킨 사람을 모르는 턴이 바꿔도 되는가 — 소유자만 일을 시킨 스레드에서만. 다른 턴은 이 값을 보지 않는다.
+pub async fn unmarked_open(
+    pool: &PgPool,
+    agent: &str,
+    root: &str,
+    side: &Side,
+) -> sqlx::Result<bool> {
+    Ok(!matches!(side, Side::Unknown(_)) || !shared(pool, agent, root, side).await?)
 }
 
 /// 폴 줄에 실을 [`ASKER_FIELD`] 값(순수). 바깥 `None` 은 읽지 못함 — 러너가 서버 문서 없이는 띄우지 않게 남의 일로 적는다.
@@ -319,11 +340,12 @@ mod tests {
     #[test]
     fn handoff_edits_follow_the_mark() {
         let b = others(&["b"]);
-        assert!(b.may_edit_handoff(Some("b")));
-        assert!(!b.may_edit_handoff(Some("a")) && !b.may_edit_handoff(None));
+        assert!(b.may_edit_handoff(Some("b"), true));
+        assert!(!b.may_edit_handoff(Some("a"), true) && !b.may_edit_handoff(None, true));
         let u = Side::Unknown(None);
-        assert!(u.may_edit_handoff(None) && u.may_edit_handoff(Some(UNKNOWN)));
-        assert!(!u.may_edit_handoff(Some("a")));
+        assert!(u.may_edit_handoff(None, true) && !u.may_edit_handoff(None, false));
+        assert!(u.may_edit_handoff(Some(UNKNOWN), false) && !u.may_edit_handoff(Some("a"), true));
+        assert!(Side::Owner("a".into()).may_edit_handoff(None, false));
     }
 
     #[test]

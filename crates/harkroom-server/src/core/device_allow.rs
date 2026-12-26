@@ -87,6 +87,59 @@ pub fn enable_lines() {
     let _ = LINES.set(());
 }
 
+/// 이 기기(`$2`)의 주인이 이 에이전트(`$1`)의 실행 줄에 넣은 계정 풀 가운데 이 기기에 있는 것 — 정의의 `linePools`.
+/// 에이전트 주인 = 기기 주인 = 줄 주인 = 줄을 넣은 사람일 때만 나온다. 오퍼레이터가 자기 값으로 다시 잰다.
+pub const LINE_POOLS_SQL: &str = "select distinct e.pool_harness, e.pool_name \
+       from agent_exec_credential a \
+       join exec_credential e on e.id = a.credential_id and e.kind = 'pool' \
+       join operator o on o.id = $2::uuid and o.revoked_at is null \
+       join agent_config c on c.account_id = a.agent_id \
+      where a.agent_id = $1::uuid \
+        and c.owner_account_id = o.owner_account_id \
+        and e.owner_account_id = o.owner_account_id \
+        and a.added_by = o.owner_account_id \
+        and e.pool_harness is not null and e.pool_name is not null \
+        and (e.operator_id = o.id \
+             or exists (select 1 from credential_presence p where p.credential_id = e.id and p.operator_id = o.id)) \
+      order by 1, 2";
+
+pub async fn line_pools_with(
+    pool: &PgPool,
+    agent: &str,
+    operator: &str,
+) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as(LINE_POOLS_SQL)
+        .bind(agent)
+        .bind(operator)
+        .fetch_all(pool)
+        .await
+}
+
+/// 그 기기로 보낼 정의에 `linePools` 를 단다. 줄 상태 읽기 권한([`enable_lines`])이 없거나 못 읽으면 달지 않는다 —
+/// 그러면 오퍼레이터는 지금처럼 로컬 설정에 있는 것만 받는다.
+pub async fn with_line_pools(mut def: Value, agent: &str, operator: &str) -> Value {
+    let (Some(pool), true) = (POOL.get(), LINES.get().is_some()) else {
+        return def;
+    };
+    match line_pools_with(pool, agent, operator).await {
+        Ok(rows) if rows.is_empty() => {}
+        Ok(rows) => {
+            if let Some(o) = def.as_object_mut() {
+                let v = rows
+                    .into_iter()
+                    .map(|(harness, name)| serde_json::json!({ "harness": harness, "name": name }))
+                    .collect();
+                o.insert("linePools".into(), Value::Array(v));
+            }
+        }
+        Err(e) => eprintln!(
+            "core: line pools read failed ({})",
+            crate::db_trace::kind(&e)
+        ),
+    }
+    def
+}
+
 /// AG4 가 켜졌나 — 더하기·빼기가 켜져 있고([`manage_on`]) 줄 상태 읽기가 될 때.
 pub fn lines_on() -> bool {
     manage_on() && LINES.get().is_some()
@@ -695,7 +748,37 @@ pub async fn add_route(
             audit_key_granted(pool, &me, &agent, cred).await;
         }
     }
+    if matches!(out, Ok(Ok(_))) {
+        // 더한 기기가 이미 붙어 있으면 정의를 바로 보낸다 — 안 보내면 다음에 다시 붙을 때까지 그 기기는 이 에이전트를 모른다.
+        push_to(pool, &operator, &agent).await;
+    }
     manage_answer(out.map(|r| r.map(|_| ())))
+}
+
+/// 문지기 켬일 때 막 더한 기기에 정의를 보낸다. 배정 기기거나 허용이 유효하지 않으면 보내지 않는다. 실패해도 더하기는 그대로다.
+async fn push_to(pool: &PgPool, operator: &str, agent: &str) {
+    let Some(hub) = super::operator_hub::process_hub() else {
+        return;
+    };
+    let extra = match super::gate_shadow::extra_devices(agent).await {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!(
+                "core: allowed-device push read failed ({})",
+                crate::db_trace::kind(&e)
+            );
+            return;
+        }
+    };
+    if !extra.iter().any(|o| o == operator) {
+        return;
+    }
+    if let Err(e) = super::agent_disable::push_extra(pool, &hub, agent, operator).await {
+        eprintln!(
+            "core: allowed-device push failed ({})",
+            crate::db_trace::kind(&e)
+        );
+    }
 }
 
 /// `DELETE /accounts/agents/{id}/allowed-operators/{operatorId}` — 관리자만. 스위치가 꺼져 있으면 404. 없는 줄도 204.

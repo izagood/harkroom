@@ -314,8 +314,8 @@ pub async fn answer(
     // EC6 — 장부·처분 셈은 앞 읽기(가시성)가 다 통과했을 때만. 보조 층이라 못 읽으면 빠진다.
     let mut ec6 = if human.is_ok() && inner(plan.clone()).is_ok() {
         Ec6 {
-            decisions: super::thread_decision::read_for(read, &me.id, &root, false).await,
-            undisposed: super::disposal::undisposed_ids(read, &root).await,
+            decisions: super::thread_decision::read_for(read, &me.id, &root, false, &side).await,
+            undisposed: super::disposal::undisposed_ids(read, &root, &side).await,
             recent: crate::core::turn_context_recent::read_window(read, &me.id, &root).await,
             board: super::thread_fact::read_for(read, &root, false).await,
             split: Split::default(),

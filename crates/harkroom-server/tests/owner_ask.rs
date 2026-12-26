@@ -211,6 +211,47 @@ impl Env {
         self.issued(&m).await
     }
 
+    /// 임대의 원인 글을 `by` 의 켜진 자동화가 `trigger` 로 연 회차로 적는다. 자동화 id 를 준다.
+    async fn run_of(&self, l: &Issued, by: &str, trigger: &str, initiated_by: &str) -> String {
+        let a = one(
+            &self.pool,
+            "insert into automation(owner_id, channel_id, name, body, trigger, approved_at, enabled, mandate_session_at) \
+             values ($1::uuid, $2::uuid, 'n', 'b', '{}'::jsonb, now(), true, now()) returning id::text",
+            &[by, &self.channel],
+        )
+        .await;
+        run(
+            &self.pool,
+            "insert into automation_run(automation_id, event_key, trigger_kind, status, message_id, initiated_by) \
+             select $1::uuid, 'k', $2, 'sent', l.cause_message_id, nullif($3, '')::uuid \
+               from secret_turn_lease l where l.id = $4::uuid",
+            &[&a, trigger, initiated_by, &l.lease_id],
+        )
+        .await;
+        a
+    }
+
+    /// `who` 가 버튼을 누른 줄로 깬 턴 — 서버가 줄에 누른 사람을 적는다.
+    async fn pressed(&self, thread: &str, who: &str, meta: &str) -> Issued {
+        let m = one(
+            &self.pool,
+            "insert into message(channel_id, author_id, thread_root_id, body, kind, meta, principal_account_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, 'x', 'system', $4::jsonb, $2::uuid) returning id::text",
+            &[&self.channel, who, thread, meta],
+        )
+        .await;
+        self.wake_on(&m, "ui_action").await;
+        let l = self.issued(&m).await;
+        let asker = one(
+            &self.pool,
+            "select principal_account_id::text from secret_turn_lease where id = $1::uuid",
+            &[&l.lease_id],
+        )
+        .await;
+        assert_eq!(asker, who);
+        l
+    }
+
     async fn wake_on(&self, message: &str, reason: &str) {
         run(
             &self.pool,
@@ -637,6 +678,8 @@ impl Env {
 }
 
 const AUTOMATION: &str = r#"{"automation":{"id":"a"}}"#;
+const PRESS: &str = r#"{"uiAction":{"messageId":"00000000-0000-4000-8000-000000000000","componentId":"b","label":"Go","value":"go","uiRev":0}}"#;
+const CHECKED: &str = r#"{"uiCheck":{"messageId":"00000000-0000-4000-8000-000000000000","componentId":"c","total":2}}"#;
 const ASK_META: &str =
     r#"{"kind":"ask","ask":{"options":[{"id":"a","label":"a"}],"to":{"kind":"human"}}}"#;
 
@@ -654,11 +697,17 @@ async fn only_work_from_others_is_asked() {
         // 시킨 사람을 모른다 — 소유자의 자동화가 연 턴만 그대로다.
         ("", "{}", &unknown),
         ("", AUTOMATION, &ok),
+        // 버튼을 누른 것은 시킨 말이 아니다 — 누른 이가 소유자여도 막는다.
+        (e.owner.as_str(), PRESS, &unknown),
+        (e.owner.as_str(), CHECKED, &unknown),
         ("", ASK_META, &unknown),
         (e.other.as_str(), "{}", &required),
     ] {
         let t = e.root().await;
         let l = e.lease(&t, asker, meta).await;
+        if meta == AUTOMATION {
+            e.run_of(&l, &e.owner, "schedule", "").await;
+        }
         assert_eq!(&e.secret(&l).await, want, "secret {asker} {meta}");
         assert_eq!(&e.api(&l, "GET", PATH).await, want, "api {asker} {meta}");
         let cards = if *want == required { 2 } else { 0 };
@@ -1181,13 +1230,147 @@ async fn an_automation_in_a_shared_thread_is_not_the_owners_work() {
     let routine = e
         .turn(&e.thread, &e.owner, "user", AUTOMATION, "mention")
         .await;
+    e.run_of(&routine, &e.owner, "schedule", "").await;
     assert_eq!(e.secret(&routine).await.0, 200);
     e.turn(&e.thread, &e.other, "user", "{}", "mention").await;
     let routine = e
         .turn(&e.thread, &e.owner, "user", AUTOMATION, "mention")
         .await;
+    e.run_of(&routine, &e.owner, "schedule", "").await;
     assert_eq!(
         e.secret(&routine).await,
         (403, owner_ask::ASKER_UNKNOWN.to_owned())
     );
+}
+
+/// 자동화 회차는 정한 때에 열렸거나 소유자가 직접 돌린 것만 소유자의 일이다.
+#[tokio::test]
+async fn only_scheduled_or_owner_started_runs_are_the_owners_work() {
+    let Some(e) = setup().await else { return };
+    let unknown = (403, owner_ask::ASKER_UNKNOWN.to_owned());
+    let ok = (200, String::new());
+    let start = async || {
+        let t = e.root().await;
+        e.turn(&t, &e.owner, "user", AUTOMATION, "mention").await
+    };
+    for (by, trigger, initiated_by, want) in [
+        (&e.owner, "schedule", "", &ok),
+        (&e.owner, "manual", e.owner.as_str(), &ok),
+        (&e.owner, "manual", e.other.as_str(), &unknown),
+        (&e.owner, "github", "", &unknown),
+        (&e.owner, "hook", "", &unknown),
+        (&e.other, "schedule", "", &unknown),
+    ] {
+        let l = start().await;
+        e.run_of(&l, by, trigger, initiated_by).await;
+        assert_eq!(&e.secret(&l).await, want, "secret {trigger} {initiated_by}");
+        assert_eq!(
+            &e.api(&l, "GET", PATH).await,
+            want,
+            "api {trigger} {initiated_by}"
+        );
+    }
+    // 회차 기록이 없거나, 꺼졌거나, 승인·사람 세션이 없는 자동화는 아니다.
+    let l = start().await;
+    assert_eq!(e.secret(&l).await, unknown);
+    for off in [
+        "update automation set enabled = false where id = $1::uuid",
+        "update automation set approved_at = null where id = $1::uuid",
+        "update automation set mandate_session_at = null where id = $1::uuid",
+        "update automation set deleted_at = now() where id = $1::uuid",
+    ] {
+        let l = start().await;
+        let a = e.run_of(&l, &e.owner, "schedule", "").await;
+        assert_eq!(e.secret(&l).await, ok);
+        run(&e.pool, off, &[&a]).await;
+        assert_eq!(e.secret(&l).await, unknown, "{off}");
+    }
+}
+
+/// 소유자가 버튼을 눌러 깬 턴도, 그 턴이 부르거나 예약한 턴도 소유자의 일로 읽지 않는다.
+#[tokio::test]
+async fn a_pressed_button_is_not_the_owners_word() {
+    let Some(e) = setup().await else { return };
+    principal_shadow::enable();
+    e.switch_key("HARKROOM_PRINCIPAL_ASK", "on").await;
+    e.switch_key("HARKROOM_PRINCIPAL_WAKE", "on").await;
+    let unknown = (403, owner_ask::ASKER_UNKNOWN.to_owned());
+    for meta in [PRESS, CHECKED] {
+        let t = e.root().await;
+        let pressed = e.pressed(&t, &e.owner, meta).await;
+        let called = e.next_turn(&t, &pressed, "mention").await;
+        let woken = e.next_turn(&t, &pressed, "wake").await;
+        for (name, l) in [
+            ("pressed", &pressed),
+            ("called", &called),
+            ("woken", &woken),
+        ] {
+            assert_eq!(e.secret(l).await, unknown, "secret {name} {meta}");
+            assert_eq!(e.api(l, "GET", PATH).await, unknown, "api {name} {meta}");
+        }
+        assert!(e.cards(&t).await.is_empty());
+    }
+    // 다른 사람이 누르면 그 사람이 시킨 일이다.
+    let t = e.root().await;
+    let l = e.pressed(&t, &e.other, PRESS).await;
+    assert_eq!(e.secret(&l).await, (403, owner_ask::REQUIRED.to_owned()));
+}
+
+/// 소유자 확인 카드의 거울은 원본을 볼 수 있는 채널에서도 안내와 원본 링크뿐이다.
+#[tokio::test]
+async fn a_mirror_of_the_owner_card_shows_no_details() {
+    use harkroom_server::core::mcp::message_ask::answer_plain;
+    let Some(e) = setup().await else { return };
+    let l = e.turn(&e.thread, &e.other, "user", "{}", "mention").await;
+    e.api(&l, "GET", PATH).await;
+    let card = e.cards(&e.thread).await.remove(0);
+    let elsewhere = one(
+        &e.pool,
+        "insert into channel(name, kind, visibility) values ('oa2', 'standard', 'public') returning id::text",
+        &[],
+    )
+    .await;
+    let options = e.meta(&card).await["ask"]["options"].clone();
+    let me = Account {
+        id: e.agent.clone(),
+        handle: "oa_agent".into(),
+        display_name: "builder".into(),
+        kind: "agent".into(),
+        is_admin: false,
+        role: "member".into(),
+        status: "active".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    };
+    let st = PostState {
+        read: e.pool.clone(),
+        write: e.pool.clone(),
+        implicit_ok: true,
+    };
+    for channel in [&e.channel, &elsewhere] {
+        let args = json!({"channelId": channel, "body": "b", "options": options, "mirrorOf": card});
+        let out = answer_plain(&e.pool, Some(&st), &me, &args, None, None, true)
+            .await
+            .expect("mirror not posted");
+        assert!(!out.contains("isError\":true"), "{out}");
+        let row = one(
+            &e.pool,
+            "select m::text from message m where m.meta->'ask'->>'mirrorOf' = $1 and m.channel_id = $2::uuid",
+            &[&card, channel],
+        )
+        .await;
+        let mirror = one(
+            &e.pool,
+            "select id::text from message where meta->'ask'->>'mirrorOf' = $1 and channel_id = $2::uuid",
+            &[&card, channel],
+        )
+        .await;
+        assert_eq!(
+            e.meta(&mirror).await["permissionMirror"],
+            json!({"rootId": card, "neutral": true})
+        );
+        for hidden in [CONN, "example.com", "/v1/invoices", "s3cr3t"] {
+            assert!(!row.contains(hidden), "{hidden}: {row}");
+        }
+    }
 }

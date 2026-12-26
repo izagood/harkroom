@@ -10,6 +10,7 @@ import { MessageRows, OLDER_SKELETON_ROWS } from './MessageRows';
 import { groupProgress } from '../lib/progressGroup';
 import { groupAgentExchanges } from '../lib/agentExchange';
 import { Composer } from './Composer';
+import { DmAvatar } from './DmAvatar';
 import { DmLoginNotice } from './DmLoginNotice';
 import { TypingLine } from './TypingLine';
 import { JumpToLatestPill } from './JumpToLatestPill';
@@ -232,6 +233,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
     : dm
       ? dm.memberIds.filter((id) => id !== me?.id).map((id) => accounts[id]?.handle ?? '…').join(', ')
       : null;
+  const dmName = dm ? title || t('sidebar.dm.justMe') : undefined;
   // DM은 채널이 아니다 — '#'을 붙이면 존재하지 않는 채널 이름을 가리키게 된다.
   const composerTarget = channel ? `#${channel.name}` : (title ?? '');
 
@@ -819,7 +821,17 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             {title} <span aria-hidden="true" className="text-meta text-fg-subtle">⌄</span>
           </button>
         ) : (
-          <span className="shrink-0 whitespace-nowrap text-name font-semibold">{title}</span>
+          <>
+            {/* 이름은 바로 옆에 글자로 서 있다 — 아바타는 읽지 않는다. 상태는 적지 않는다(모르는 때가 있다). */}
+            {dm && (
+              <span aria-hidden="true" data-testid="dm-header-avatar" className="shrink-0">
+                <DmAvatar peers={dm.memberIds.filter((id) => id !== me?.id)} accounts={accounts} me={me} />
+              </span>
+            )}
+            {/* 「나」는 혼자 쓰는 메모일 때만이다 — 목록에 아직 없는 대화(`dm` 없음)는 상대를 모르니 비워 둔다.
+                이름이 길면 이름이 준다: 옆의 [찾기]·⧉ 를 화면 밖으로 밀지 않는다. */}
+            <span data-testid="dm-header-name" title={dmName} className="min-w-0 truncate text-name font-semibold">{dmName}</span>
+          </>
         )}
         {channel?.topic && <span className="truncate text-meta text-fg-subtle">{channel.topic}</span>}
         {channel?.repo && <span className="rounded-row bg-surface-sunken px-1.5 text-meta text-fg-muted">{channel.repo}</span>}

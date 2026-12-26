@@ -975,7 +975,7 @@ pub async fn approve_write(
     sqlx::query(APPROVE_AUDIT)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     if let Some(made) = &created {
@@ -987,7 +987,7 @@ pub async fn approve_write(
         sqlx::query(MANDATE_CREATED_AUDIT)
             .bind(args.actor_id)
             .bind(&made.mandate_id)
-            .bind(detail.to_string())
+            .bind(crate::direct::audit_detail(detail).to_string())
             .execute(&mut *conn)
             .await?;
     }
@@ -997,7 +997,7 @@ pub async fn approve_write(
             .bind(action)
             .bind(args.actor_id)
             .bind(args.agent_id)
-            .bind(detail.to_string())
+            .bind(crate::direct::audit_detail(detail).to_string())
             .execute(&mut *conn)
             .await?;
     }
@@ -1009,7 +1009,7 @@ pub async fn approve_write(
         sqlx::query(GRANT_GIVEN_AUDIT)
             .bind(args.actor_id)
             .bind(args.agent_id)
-            .bind(given.to_string())
+            .bind(crate::direct::audit_detail(given).to_string())
             .execute(&mut *conn)
             .await?;
     }
@@ -1265,7 +1265,7 @@ async fn merge_once_write(
     sqlx::query(m::MERGE_ONCE_AUDIT)
         .bind(args.actor_id)
         .bind(&scope)
-        .bind(once_detail.to_string())
+        .bind(crate::direct::audit_detail(once_detail).to_string())
         .execute(&mut *conn)
         .await?;
     let detail = audit_detail(&AuditDetail {
@@ -1284,7 +1284,7 @@ async fn merge_once_write(
     sqlx::query(APPROVE_AUDIT)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     if let Some(l) = &line {
@@ -1293,7 +1293,7 @@ async fn merge_once_write(
             .bind(action)
             .bind(args.actor_id)
             .bind(args.agent_id)
-            .bind(detail.to_string())
+            .bind(crate::direct::audit_detail(detail).to_string())
             .execute(&mut *conn)
             .await?;
     }

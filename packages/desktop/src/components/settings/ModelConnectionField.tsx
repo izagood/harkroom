@@ -240,7 +240,7 @@ export function CreateModelConnectionField({ harness, runHere, value, onChange, 
                       className={`flex w-full items-center justify-between gap-2 border-b border-border px-2 py-1.5 text-left last:border-b-0 disabled:opacity-60 ${on ? 'ring-1 ring-inset ring-border-strong' : 'hover:bg-surface-hover'}`}
                       onClick={() => onChange({ ...value, secretId: s.id })}>
                       <span className="flex min-w-0 items-center gap-2">
-                        <span aria-hidden className={on ? 'text-accent' : 'text-fg-subtle'}>{on ? '●' : '○'}</span>
+                        <span aria-hidden className={on ? 'text-state-active' : 'text-fg-subtle'}>{on ? '●' : '○'}</span>
                         <span className="min-w-0 truncate font-mono text-body">{s.name}</span>
                       </span>
                       <span className={`shrink-0 rounded-full px-2 text-meta ${s.expired ? 'bg-surface-sunken text-fg-muted' : 'bg-info-surface text-info'}`}>

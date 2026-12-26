@@ -35,4 +35,5 @@
 "key_cap",
 "sandbox_missing",
 "relay_unavailable",
+"device_key_owner_only",
 "unknown"]

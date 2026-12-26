@@ -26,6 +26,17 @@ describe('useOperatorVersions', () => {
     expect(useAppStore.getState().operatorsRevision).toBe(before + 1);
   });
 
+  it('소켓이 끊겼다 다시 붙으면 신호를 올린다 — 끊긴 사이의 `operator.changed` 는 오지 않는다', async () => {
+    const { makeWs, callbacks } = fakeWsFactory();
+    const c = new Controller(fakeApi(), makeWs);
+    await c.start();
+    callbacks.current!.onOpen();
+    const before = useAppStore.getState().operatorsRevision;
+    callbacks.current!.onDown('closed' as never);
+    callbacks.current!.onOpen();
+    expect(useAppStore.getState().operatorsRevision).toBe(before + 1);
+  });
+
   it('목록을 오퍼레이터 id → 버전으로 접고, 신호가 오면 새 버전을 읽는다', async () => {
     let version: string | null = '0.3.45';
     const operators = vi.fn(async () => [op(version)]);

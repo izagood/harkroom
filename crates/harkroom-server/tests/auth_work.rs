@@ -7,7 +7,9 @@ use harkroom_server::core::auth_work_shadow::{self, MergeFacts, Seen};
 use harkroom_server::core::card_work;
 use harkroom_server::core::mcp::message_ask::answer_plain;
 use harkroom_server::core::mcp::msg_post::{answer_call, answer_fail, answer_report};
+use harkroom_server::core::mcp::writes::CLOSE_ITEMS_SQL;
 use harkroom_server::core::msg_post::{PostState, RestState, routes};
+use harkroom_server::core::report_ack;
 use harkroom_server::core::turn_lease::{Issue, issue};
 use harkroom_server::core::turn_settle::settle_canceled_turn;
 use harkroom_server::core::wake_origin::{self, StopVia, Unmarked, turn_work};
@@ -797,21 +799,113 @@ async fn only_the_delegates_own_report_returns_the_work() {
     for (outcome, by, want) in [
         ("reported", Some(&report), true),
         ("failed", Some(&report), true),
+        ("closed", Some(&report), true),
+        ("closed", None, false),
+        ("closed", Some(&hi), false),
         ("canceled", None, false),
+        ("canceled", Some(&report), false),
         ("timeout", None, false),
+        ("timeout", Some(&report), false),
         ("reported", Some(&hi), false),
     ] {
-        sqlx::query("update team_delegation_item set outcome = $2, closed_by_message_id = $3::uuid where delegation_id = $1::uuid")
-            .bind(&d[0])
-            .bind(outcome)
-            .bind(by)
-            .execute(&x.pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "update team_delegation_item set outcome = $2, closed_by_message_id = $3::uuid, \
+                    closed_reason = case when $2 = 'closed' then 'delegator_close' end \
+              where delegation_id = $1::uuid",
+        )
+        .bind(&d[0])
+        .bind(outcome)
+        .bind(by)
+        .execute(&x.pool)
+        .await
+        .unwrap();
         let s = wake_origin::delegation_done(&mut c, &x.bot.id, &d).await;
         assert_eq!(s.work().is_some(), want, "{outcome} {by:?}");
         let s = wake_origin::delegation_done(&mut c, &third.id, &d).await;
         assert_eq!(s.work(), None);
+    }
+}
+
+/// 둘에게 함께 넘긴 일 — 먼저 보고한 몫이 닫힌 뒤 나머지가 보고해도 위임자는 제 일로 돌아간다. 보고 없이 끝난 몫이 섞이면 비운다.
+#[tokio::test]
+async fn a_piece_closed_after_its_report_still_returns_the_work() {
+    let Some(x) = world().await else { return };
+    x.grant(&x.bot).await;
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    for (how, reports, want) in [
+        ("left reported", true, true),
+        ("acked", true, true),
+        ("closed by the delegator", true, true),
+        ("closed by the delegator", false, false),
+        ("canceled", false, false),
+        ("timeout", false, false),
+    ] {
+        let (head, root, l) = x.started(&x.a, None).await;
+        let args = json!({ "channelId": x.ch, "threadRootId": head, "body": "both",
+            "to": ["aw-second", "aw-third"], "expect": "report" });
+        let out = answer_call(&x.st, &x.bot, &args, Some(&head), None, true, true)
+            .await
+            .expect("call not posted");
+        let m = x.last_post(&x.bot, &head, &out).await;
+        x.end(&l).await;
+        let d = x.delegation_of(&m).await;
+        if reports {
+            let l = x.lease_of(&second, &m).await;
+            x.report(&second, &m, &x.ch, &head).await;
+            x.end(&l).await;
+        }
+        match how {
+            "acked" => {
+                let pair = [(d.clone(), second.id.clone())];
+                let closed = report_ack::close(&x.pool, &x.bot.id, &pair).await.unwrap();
+                assert_eq!(closed, pair);
+            }
+            "closed by the delegator" => {
+                x.run(CLOSE_ITEMS_SQL, &[&x.bot.id, &head, &d, &second.id])
+                    .await;
+            }
+            "canceled" => {
+                settle_canceled_turn(&x.pool, &head, &second.id, "").await;
+            }
+            "timeout" => {
+                x.run(
+                    "update team_delegation_item set outcome = 'timeout', closed_at = now() \
+                      where delegation_id = $1::uuid and delegate_account_id = $2::uuid",
+                    &[&d, &second.id],
+                )
+                .await;
+            }
+            _ => {}
+        }
+        let outcome: Option<String> = sqlx::query_scalar(
+            "select outcome from team_delegation_item where delegation_id = $1::uuid and delegate_account_id = $2::uuid",
+        )
+        .bind(&d)
+        .bind(&second.id)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        let expected = match how {
+            "left reported" => "reported",
+            "canceled" | "timeout" => how,
+            _ => "closed",
+        };
+        assert_eq!(outcome.as_deref(), Some(expected), "{how}");
+
+        let l = x.lease_of(&third, &m).await;
+        x.report(&third, &m, &x.ch, &head).await;
+        x.end(&l).await;
+        let got = x.stamped(&m, &x.bot, "delegation_done").await;
+        assert_eq!(got, want.then_some(root), "{how}, reports: {reports}");
+        let l = x.lease(&m).await;
+        let (closed, _) = x.judged(&x.bot, &l).await;
+        x.end(&l).await;
+        assert_eq!(
+            closed,
+            (!want).then_some("no_work"),
+            "{how}, reports: {reports}"
+        );
     }
 }
 

@@ -463,6 +463,12 @@ pub fn settle(
                     "이 기기의 모델 중계를 쓸 수 없어 API 키 턴을 띄우지 않았다",
                     "오퍼레이터를 다시 띄운 뒤 다시 불러야 한다 — 또 멈추면 API 주소·키를 확인한다",
                 )
+            } else if code == crate::fail_text::DEVICE_KEY_OWNER_ONLY_CODE {
+                (
+                    false,
+                    "이 기기에만 설정된 API 키는 다른 사람이 시킨 일에 쓰지 않아 턴을 띄우지 않았다",
+                    "에이전트 소유자가 직접 부르거나, 소유자가 서버에 저장한 키로 바꾼 뒤 다시 불러야 한다",
+                )
             } else if code == crate::fail_text::WORKSPACE_PROTECTED_CODE {
                 // 키·주소 문제가 아니다 — 작업 폴더의 이름을 치워야 풀린다. 치우기 전에는 다시 불러도 같은 자리에서 막힌다.
                 (

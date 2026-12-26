@@ -235,7 +235,7 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
     assert_eq!(marks(a.clone()).await, None);
 
     // ── 2. 턴 답이 풀 줄 alpha 를 줬다 — 그 줄에만 선다. 적은 때는 서버 시각이다.
-    let a1 = cc::turn_credential(&st, &bot, &op, &l1, "lr-tok-1")
+    let a1 = cc::turn_credential_as_owner(&st, &bot, &op, &l1, "lr-tok-1")
         .await
         .unwrap();
     assert_eq!(tag(&a1), "pool:lr-alpha");
@@ -271,7 +271,7 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
 
     // ── 4. 아주 먼 때는 24시간 뒤로 잘린다(표의 검사에 걸리지 않는다).
     let l2 = lease(&pool, "lr-tok-2", &bot, &op, &owner, &ch, &r1).await;
-    let a2 = cc::turn_credential(&st, &bot, &op, &l2, "lr-tok-2")
+    let a2 = cc::turn_credential_as_owner(&st, &bot, &op, &l2, "lr-tok-2")
         .await
         .unwrap();
     assert_eq!(tag(&a2), "pool:lr-beta");

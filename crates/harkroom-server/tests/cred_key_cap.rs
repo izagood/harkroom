@@ -169,7 +169,7 @@ async fn a_capped_key_moves_to_the_next_key_in_the_same_turn() {
             &[tok, &bot, &op, &root, &ch, leased],
         )
         .await;
-        tag(&cc::turn_credential(&st, &bot, &op, &lease, tok)
+        tag(&cc::turn_credential_as_owner(&st, &bot, &op, &lease, tok)
             .await
             .unwrap())
     };

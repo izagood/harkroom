@@ -777,7 +777,8 @@ describe('에이전트 사진 (Task 15-4)', () => {
     const file = new File([new Uint8Array([1])], 'bot.png', { type: 'image/png' });
     await pickAndSave('agent-avatar-file', file);
 
-    expect(await screen.findByTestId('identity-avatar')).toBeTruthy();
+    // 상세 머리와 프로필 칸 둘 다 새 사진이다.
+    await waitFor(() => expect(screen.getAllByTestId('identity-avatar')).toHaveLength(2));
     expect(fetchAvatar).toHaveBeenCalledWith('id-rusalka');
   });
 
@@ -1053,5 +1054,57 @@ describe('저장 바 (A3)', () => {
     await waitFor(() => expect(
       screen.getByTestId('agent-tabpanel-permissions').querySelectorAll('[data-testid="immediate-badge"]').length,
     ).toBeGreaterThan(0));
+  });
+});
+
+describe('상세 머리의 상태와 마지막 활동', () => {
+  const working = { agentId: 'id-rusalka', state: 'working', reason: null, since: null, liveTurns: 1, attention: [] };
+  const never = () => new Promise<never>(() => {});
+  const open = (extra: object, a = agent('rusalka')) => {
+    setController({ ...fakeController([a]), ...extra } as unknown as Controller);
+    useAppStore.getState().set({ connected: true, online: ['id-rusalka'], serverVersion: { version: '0.5.600', commit: null, startedAt: '' } });
+    render(<AgentsSettings />);
+  };
+  const head = () => screen.getByTestId('agent-presence-id-rusalka').textContent;
+
+  it('답이 오기 전에는 목록에서 본 상태를 그대로 보인다', async () => {
+    open({ listAgentStates: async () => ({ agents: [working] }), getAgentActivity: never });
+    await waitFor(() => expect(screen.getByTestId('agent-card-rusalka').getAttribute('data-state')).toBe('working'));
+    fireEvent.click(screen.getByTestId('agent-card-rusalka'));
+    expect(head()).toContain('일하는 중');
+  });
+
+  it('본 적이 없으면 답이 올 때까지 「부를 수 있음」이라고 짐작하지 않고, 못 읽으면 접속으로 말한다', async () => {
+    let fail: (e: Error) => void = () => {};
+    open({ listAgentStates: never, getAgentActivity: () => new Promise((_, no) => { fail = no; }) });
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    expect(head()).toBe('');
+    await act(async () => { fail(new Error('io')); });
+    expect(head()).toContain('부를 수 있음');
+  });
+
+  it('마지막 활동이 최근 일한 스레드보다 옛날이 아니다', async () => {
+    const thread = { channelId: 'c', channelName: 'x', channelKind: 'standard', rootId: 'r', title: '일', excerpt: null };
+    open({
+      listAgentStates: never,
+      getAgentActivity: async () => ({ ...working, working: [], connectionsChecked: true, recentThreads: [{ lastAt: new Date(Date.now() - 60_000).toISOString(), thread }] }),
+    }, agent('rusalka', { lastTurnAt: new Date(Date.now() - 7_200_000).toISOString() }));
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    await waitFor(() => expect(screen.getByTestId('agent-last-turn-id-rusalka').textContent).toContain('1분'));
+  });
+
+  it('쉬게 한 뒤 사용 중지했으면 머리와 띠가 멈추는 중이라고 말한다', async () => {
+    const a = agent('rusalka', { disabled: true, stopRequestedAt: '2026-12-25T00:00:00Z', stopAckedAt: '2026-12-25T00:00:01Z' });
+    open({ listAgentStates: never, getAgentActivity: async () => ({ ...working, state: 'stopping', working: [], recentThreads: [], connectionsChecked: true }) }, a);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    await waitFor(() => expect(head()).toContain('하던 일을 멈추는 중'));
+    expect(screen.getByTestId('agent-halt-band').textContent).toContain(ko('agents.halt.disabled'));
+  });
+
+  it('목록 탭에 에이전트와 팀의 수를 적는다', async () => {
+    useAppStore.getState().set({ teams: [] });
+    open({ listAgentStates: never });
+    await screen.findByTestId('agent-card-rusalka');
+    expect(screen.getByTestId('agent-group-agents').textContent).toBe('에이전트1');
   });
 });

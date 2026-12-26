@@ -59,23 +59,22 @@ export function waitText(t: ReturnType<typeof useT>, sec: number, minutesKey: 's
   return t(minutesKey, { n: String(Math.ceil(sec / 60)) });
 }
 
-/** 머리줄: 잠김 → [잠금 해제…], 풀림 → 「잠금 해제됨 · HH:MM까지」[잠그기], 저절로 잠김 → 한 줄(aria-live 한 번). */
-export function UnlockHeader({ unlock, onLock }: { unlock: UnlockState; onLock: () => void }) {
+/** 값 보기 띠: 잠김 → [잠금 풀기], 풀림 → 「값 보기 열림 · HH:MM까지」[잠그기]. 저절로 잠기면 그 까닭을 한 번 읽어 준다. */
+export function UnlockBar({ unlock, onLock, onUnlock }: { unlock: UnlockState; onLock: () => void; onUnlock: () => void }) {
   const t = useT();
   const locale = useLocale();
-  // 열린 것은 정상 상태다 — 노란 경고 배지 대신 초록 점 칩(designer 시안 v1 #6). 잠긴 상태엔 칩이 없고 [값 보기]가 잠금 창을 연다.
-  if (unlock.until !== null) {
-    const hhmm = new Date(unlock.until).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-border py-0.5 pl-2.5 pr-1 text-meta text-fg-muted"
-        data-testid="secrets-unlocked" title={t('secrets.unlockedTitle')}>
-        <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-success" />
-        {t('secrets.unlockedUntil', { time: hhmm })}
-        <button type="button" onClick={onLock} className="rounded-full px-2 py-px text-fg hover:bg-surface-hover">{t('secrets.lock')}</button>
-      </span>
-    );
-  }
-  return <span aria-live="polite" className="text-meta text-fg-subtle" data-testid="secrets-autolocked">{unlock.autoLocked ? t('secrets.autoLocked') : ''}</span>;
+  const open = unlock.until !== null;
+  const time = open ? new Date(unlock.until!).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : '';
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-border bg-surface-sunken px-3.5 py-2.5" data-testid={open ? 'secrets-unlocked' : 'secrets-locked'}>
+      <div className="min-w-0 flex-[1_1_260px] break-keep">
+        <b className="font-semibold text-fg">{open ? t('secrets.unlockedUntil', { time }) : t('secrets.lockedTitle')}</b>{' '}
+        <span className="text-fg-muted">{t(open ? 'secrets.unlockedTitle' : 'secrets.lockedNote')}</span>{' '}
+        <span aria-live="polite" className="text-fg-muted" data-testid="secrets-autolocked">{!open && unlock.autoLocked ? t('secrets.autoLocked') : ''}</span>
+      </div>
+      <Button onClick={open ? onLock : onUnlock}>{t(open ? 'secrets.lock' : 'secrets.unlockOpen')}</Button>
+    </div>
+  );
 }
 
 /** 비밀번호 확인 창 하나. 성공하면 `onDone(until)` — 누른 행이 있으면 부르는 쪽이 바로 연다. */
@@ -107,15 +106,15 @@ export function UnlockDialog({ thenName, onDone, onCancel }: {
     // 다른 확인 창과 같은 겹창(`Overlay`) — Esc·바깥 클릭은 취소, 포커스는 창 안에 갇힌다(designer #1261 수2).
     // 도는 동안은 닫지 않는다(`ConfirmDialog` 의 busy 와 같은 규칙).
     <Overlay label={t('secrets.unlockTitle')} onClose={busy ? noop : onCancel} align="center" className="w-[min(420px,calc(100vw-32px))]">
-      <div className="p-4" data-testid="secrets-unlock-dialog">
-        <h2 className="text-body font-medium">{t('secrets.unlockTitle')}</h2>
+      <div className="p-5" data-testid="secrets-unlock-dialog">
+        <h2 className="text-title font-semibold text-fg">{t('secrets.unlockTitle')}</h2>
         <p className="mt-1 text-meta text-fg-muted">{t('secrets.unlockBody')}</p>
         {thenName && <p className="mt-1 text-meta text-fg-muted">{t('secrets.unlockThen', { name: thenName })}</p>}
         <form onSubmit={(e) => { e.preventDefault(); void submit(); }} className="mt-3">
           <input ref={input} type="password" autoComplete="current-password" value={password} disabled={limited}
             onChange={(e) => setPassword(e.target.value)} aria-label={t('secrets.unlockPassword')} aria-invalid={error?.kind === 'wrong' || undefined}
             data-testid="secrets-unlock-password"
-            className={`w-full rounded border bg-surface px-2 py-1 text-body ${error?.kind === 'wrong' ? 'border-danger' : 'border-border'}`} />
+            className={`w-full min-h-9 rounded-row border bg-field px-2.5 py-1.5 text-body text-fg ${error?.kind === 'wrong' ? 'border-danger' : 'border-border-strong'}`} />
           {error && (
             <p role="alert" className="mt-1 text-meta text-danger" data-testid="secrets-unlock-error">
               {error.kind === 'wrong' ? t('secrets.unlockWrong') : error.kind === 'limited' ? waitText(t, error.sec, 'secrets.unlockLimited') : t('secrets.unlockFailed')}
@@ -123,8 +122,7 @@ export function UnlockDialog({ thenName, onDone, onCancel }: {
           )}
           <div className="mt-3 flex justify-end gap-2">
             <Button onClick={onCancel}>{t('secrets.cancel')}</Button>
-            <button type="submit" disabled={limited || busy || !password} data-testid="secrets-unlock-submit"
-              className="rounded-row bg-accent px-3 py-1 font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50">{t('secrets.unlockSubmit')}</button>
+            <Button type="submit" variant="solid" disabled={limited || busy || !password} ariaBusy={busy} testId="secrets-unlock-submit">{t('secrets.unlockSubmit')}</Button>
           </div>
         </form>
       </div>
@@ -195,7 +193,7 @@ export function RevealPanel({ secret, ticket, onLocked, onClose, onToast }: {
   };
 
   return (
-    <div className="mt-2 rounded border border-border bg-surface-sunken p-2" data-testid="secret-reveal">
+    <div className="rounded-row bg-surface-sunken px-3 py-2.5" data-testid="secret-reveal">
       {error && <p role="alert" className="text-meta text-danger">{error}</p>}
       {hidden && (
         <div>

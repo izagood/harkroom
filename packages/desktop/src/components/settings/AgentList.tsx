@@ -33,11 +33,13 @@ export const FIX_SHORT: Record<string, MessageKey> = {
   old_version: 'agents.list.fix.oldVersion',
 };
 
+/** 부를 수 있고 고칠 것도 없으면 적을 상태가 없다. */
+const isPlain = (s: AgentStateView | undefined): boolean => !s || (s.state === 'ready' && s.attention.length === 0);
+
 function RowState({ value, disabled }: { value: AgentStateView; disabled: boolean }) {
   const t = useT();
   const disableStops = useDisableStopsWork();
   const fix = orderedFixes(value)[0];
-  if (value.state === 'ready' && !fix) return null;
   const resting = value.state === 'resting';
   const label = value.state === 'working' && value.liveTurns > 1
     ? t('agents.list.workingOn', { count: value.liveTurns })
@@ -52,9 +54,10 @@ function RowState({ value, disabled }: { value: AgentStateView; disabled: boolea
   const look = isBlocked(value) ? { mark: '✗', tone: 'text-warning' }
     : value.state === 'ready' ? { mark: '!', tone: 'text-warning' } : STATE_LOOK[value.state];
   return (
-    <span className={`flex min-w-0 items-center gap-1.5 text-meta font-medium ${look.tone}`}>
+    <span className={`flex min-w-0 items-start gap-1.5 text-meta font-medium ${look.tone}`}>
       <span aria-hidden className="w-3 shrink-0 text-center">{look.mark}</span>
-      <span className="truncate">{parts.join(' · ')}</span>
+      {/* 자르지 않고 접는다 — 잘리면 막힌 까닭의 끝이 사라진다. */}
+      <span className="min-w-0 break-keep [overflow-wrap:anywhere]">{parts.join(' · ')}</span>
     </span>
   );
 }
@@ -98,7 +101,7 @@ export function AgentList({ agents, states, load, selectedId, canCreate, createB
     .filter((g) => g.rows.length > 0);
 
   const create = canCreate
-    ? <Button variant="primary" onClick={onCreate}><span data-testid="agent-create">+ {t('agents.list.create')}</span></Button>
+    ? <Button variant="solid" onClick={onCreate}><span data-testid="agent-create">+ {t('agents.list.create')}</span></Button>
     : null;
 
   if (load === 'error' && agents.length === 0) {
@@ -123,14 +126,14 @@ export function AgentList({ agents, states, load, selectedId, canCreate, createB
 
   const chip = (value: AgentBucket | null, text: string) => (
     <button key={value ?? 'all'} type="button" aria-pressed={only === value} data-testid={`agent-filter-${value ?? 'all'}`}
-      className={`rounded-full border px-3 py-1 text-meta ${only === value ? 'border-accent bg-accent-surface font-semibold text-accent-text' : 'border-border text-fg-muted hover:bg-surface-hover'}`}
+      className={`rounded-full border px-3 py-1 text-meta ${only === value ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border text-fg-muted hover:bg-surface-hover'}`}
       onClick={() => setOnly(value)}>
       {text}
     </button>
   );
 
   return (
-    <div data-testid="agent-list" className="space-y-4">
+    <div data-testid="agent-list" className="@container space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         {agents.length > 0 && (<>
           {chip(null, `${t('agents.list.all')} ${agents.length}`)}
@@ -168,15 +171,19 @@ export function AgentList({ agents, states, load, selectedId, canCreate, createB
             <div className="divide-y divide-border overflow-hidden rounded-row border border-border">
               {visible.map((a) => {
                 const state = states.get(a.id);
+                const plain = isPlain(state);
                 return (
                   <button key={a.id} type="button" data-testid={`agent-card-${a.handle}`} data-state={state?.state}
                     data-selected={a.id === selectedId || undefined}
-                    className={`grid w-full grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_6.5rem] items-center gap-3 px-3 py-2 text-left hover:bg-surface-hover ${a.id === selectedId ? 'bg-accent-surface' : ''}`}
+                    className={`grid w-full grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_6.5rem] items-center gap-x-3 gap-y-0.5 px-3 py-2 text-left hover:bg-surface-hover @max-[860px]:grid-cols-[2.25rem_minmax(0,1fr)_6.5rem] ${a.id === selectedId ? 'bg-state-active-surface' : ''}`}
                     onClick={() => onPick(a)}>
-                    <Identity account={a} className="h-8 w-8" variant="avatar" />
-                    <span className="truncate text-body font-semibold text-fg">{a.displayName || a.handle}</span>
-                    <span className="min-w-0">{state && <RowState value={state} disabled={a.disabled} />}</span>
-                    <span className="flex items-center justify-end gap-2 whitespace-nowrap text-meta text-fg-subtle" title={a.lastTurnAt ? dateTimeText(a.lastTurnAt, locale) : undefined}>
+                    {/* 좁으면 상태를 이름 아래로 내린다(시안 8판). 적을 상태가 없는 줄은 한 줄로 가운데 선다. */}
+                    <span className={plain ? '' : '@max-[860px]:row-span-2'}><Identity account={a} className="h-8 w-8" variant="avatar" /></span>
+                    <span className={`truncate text-body font-semibold text-fg ${plain ? 'col-span-2 @max-[860px]:col-span-1' : ''}`}>{a.displayName || a.handle}</span>
+                    {state && !plain && (
+                      <span data-testid={`agent-row-state-${a.handle}`} className="min-w-0 @max-[860px]:col-start-2 @max-[860px]:row-start-2"><RowState value={state} disabled={a.disabled} /></span>
+                    )}
+                    <span className={`flex items-center justify-end gap-2 whitespace-nowrap text-meta text-fg-subtle ${plain ? '' : '@max-[860px]:col-start-3 @max-[860px]:row-span-2 @max-[860px]:row-start-1'}`} title={a.lastTurnAt ? dateTimeText(a.lastTurnAt, locale) : undefined}>
                       {lastTurnAgo(a.lastTurnAt, now, locale, t)}
                       <span aria-hidden>›</span>
                     </span>
@@ -184,7 +191,7 @@ export function AgentList({ agents, states, load, selectedId, canCreate, createB
                 );
               })}
               {!all && (
-                <button type="button" className="block w-full px-3 py-2 text-center text-meta font-medium text-accent hover:bg-surface-hover"
+                <button type="button" className="block w-full px-3 py-2 text-center text-meta font-medium text-link hover:bg-surface-hover"
                   onClick={() => setOpened((prev) => [...prev, bucket])}>
                   {t('agents.list.more', { count: rows.length - LIST_PREVIEW })}
                 </button>

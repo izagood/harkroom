@@ -198,7 +198,7 @@ async fn turn_records_the_credential_it_used_and_posts_read_it() {
     let r1 = message(&pool, &ch, &owner).await;
     let l1 = lease(&pool, "tu-tok-1", &bot, &op, &owner, &ch, &r1).await;
     assert_eq!(lease_credential(&pool, &l1).await, None);
-    let a1 = cc::turn_credential(&st, &bot, &op, &l1, "tu-tok-1")
+    let a1 = cc::turn_credential_as_owner(&st, &bot, &op, &l1, "tu-tok-1")
         .await
         .unwrap();
     assert_eq!(tag(&a1), "local");
@@ -214,7 +214,7 @@ async fn turn_records_the_credential_it_used_and_posts_read_it() {
     allow(&pool, &bot, &line, true).await;
     let r2 = message(&pool, &ch, &owner).await;
     let l2 = lease(&pool, "tu-tok-2", &bot, &op, &owner, &ch, &r2).await;
-    let a2 = cc::turn_credential(&st, &bot, &op, &l2, "tu-tok-2")
+    let a2 = cc::turn_credential_as_owner(&st, &bot, &op, &l2, "tu-tok-2")
         .await
         .unwrap();
     assert_eq!(tag(&a2), "pool:main");
@@ -385,9 +385,11 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         n += 1;
         let tok = format!("tok-{n}");
         let l = lease(&pool, &tok, agent, operator, &admin, channel, root).await;
-        tag(&cc::turn_credential(&st, agent, operator, &l, &tok)
-            .await
-            .unwrap())
+        tag(
+            &cc::turn_credential_as_owner(&st, agent, operator, &l, &tok)
+                .await
+                .unwrap(),
+        )
     };
 
     // ── 1. 한 번도 설정하지 않은 에이전트 — 로컬로 돈다. 턴은 스레드를 고정하지 않는다.

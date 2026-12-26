@@ -53,7 +53,7 @@ pub async fn principals(
     agent: &str,
     messages: &[String],
 ) -> sqlx::Result<HashMap<String, Option<String>>> {
-    use super::principal_shadow::{Apply, Decided, Decision, effective, ready, resolve};
+    use super::principal_shadow::{Apply, Decided, Decision, effective, ready};
     type Row = (
         String,
         Option<String>,
@@ -87,8 +87,7 @@ pub async fn principals(
             let decided = match (carried, found) {
                 (false, _) => Decided::Off,
                 (true, Some(true)) => {
-                    let (branch, value) = resolve(branch.as_deref(), computed, current);
-                    Decided::Known(Decision { branch, value })
+                    Decided::Known(Decision::read(branch.as_deref(), computed, current))
                 }
                 (true, _) => Decided::Failed,
             };

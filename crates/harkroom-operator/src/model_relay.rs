@@ -13,6 +13,8 @@
 //!   (그때 처음 포트를 연다), 그 밖의 임대는 꺼진 것과 같다. 그런 임대의 요청은 [`crate::relay_rules`] 의 머리·본문 규칙과 사람별
 //!   연결 몫([`PERSON_CONN_MAX`])을 더 지난다. 중계를 못 띄우면 `relay_unavailable` 로 닫는다.
 use crate::relay_rules;
+pub use crate::relay_usage::{Counted, Usage};
+use crate::relay_usage::{Ledger, Row, UsageScan, guess_input};
 use base64::Engine;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -37,7 +39,6 @@ pub const ALLOWED: [&str; 6] = [
 ];
 const HEAD_MAX: usize = 64 * 1024;
 const BODY_MAX: usize = 32 * 1024 * 1024;
-const SCAN_LINE_MAX: usize = 1024 * 1024;
 /// 열쇠를 확인한 연결의 자리. 넘으면 503.
 const CONN_MAX: usize = 64;
 /// 아직 열쇠를 확인하지 않은 연결의 자리 — 위와 따로 센다. 넘으면 가장 오래된 것을 끊고 새 연결을 받는다.
@@ -69,14 +70,6 @@ impl Default for Limits {
     }
 }
 
-/// 중계가 센 사용량(임대 하나).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Usage {
-    pub requests: u64,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-}
-
 struct Entry {
     lease_id: String,
     /// 이 열쇠가 대신하는 비밀의 id(모르면 `None`).
@@ -88,7 +81,8 @@ struct Entry {
     prefix: String,
     real: Vec<u8>,
     dead: AtomicBool,
-    usage: Mutex<Usage>,
+    /// 사용량 장부의 줄 — 열쇠가 죽어도 장부에 남는다.
+    usage: Arc<Row>,
 }
 
 impl Drop for Entry {
@@ -122,6 +116,8 @@ pub struct ModelRelay {
     body_gate: Mutex<()>,
     /// 임대 → 그 임대의 줄에 쓰인 비밀의 id·이름.
     lane_secrets: Mutex<HashMap<String, HashSet<String>>>,
+    /// (임대, 비밀)마다의 누적 사용량.
+    ledger: Ledger,
     stopped: AtomicBool,
     limits: Limits,
     /// `https` 위쪽 — 환경의 프록시 설정을 따른다(CONNECT 터널).
@@ -204,7 +200,7 @@ fn upstream_agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
     )
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -243,6 +239,7 @@ impl ModelRelay {
             asked: Mutex::new(HashMap::new()),
             body_gate: Mutex::new(()),
             lane_secrets: Mutex::new(HashMap::new()),
+            ledger: Ledger::default(),
             stopped: AtomicBool::new(false),
             limits,
             agent: upstream_agent(proxy),
@@ -376,7 +373,7 @@ impl ModelRelay {
             prefix: prefix.clone(),
             real,
             dead: AtomicBool::new(false),
-            usage: Mutex::new(Usage::default()),
+            usage: self.ledger.row(lease_id, secret_id),
         });
         let mut keys = lock(&self.keys);
         if secret_id.is_some() {
@@ -402,33 +399,29 @@ impl ModelRelay {
     pub fn revoke_lease(&self, lease_id: &str) -> usize {
         lock(&self.lane_secrets).remove(lease_id);
         lock(&self.asked).remove(lease_id);
-        let mut gone = Vec::new();
+        let mut gone = 0;
         lock(&self.keys).retain(|_, e| {
-            if e.lease_id == lease_id {
+            let mine = e.lease_id == lease_id;
+            if mine {
                 e.dead.store(true, Ordering::SeqCst);
-                gone.push(Arc::clone(e));
-                false
-            } else {
-                true
+                gone += 1;
             }
+            !mine
         });
-        if !gone.is_empty() {
-            let u = gone.iter().fold(Usage::default(), |mut a, e| {
-                let u = *lock(&e.usage);
-                a.requests += u.requests;
-                a.input_tokens += u.input_tokens;
-                a.output_tokens += u.output_tokens;
-                a
-            });
+        if gone > 0 {
+            let u = self.ledger.of(lease_id);
             eprintln!(
-                "model-relay: lease={lease_id} 임시 열쇠 {}개를 지웠다 — 요청 {} · 입력 {} · 출력 {}",
-                gone.len(),
+                "model-relay: lease={lease_id} 임시 열쇠 {gone}개를 지웠다 — 요청 {}(어림 {}) · 입력 {} · 출력 {} · 캐시 읽기 {} · 캐시 쓰기 {}",
                 u.requests,
+                u.estimated,
                 u.input_tokens,
-                u.output_tokens
+                u.output_tokens,
+                u.cache_read_tokens,
+                u.cache_write_tokens
             );
         }
-        gone.len()
+        self.ledger.close(lease_id);
+        gone
     }
 
     pub fn revoke_all(&self) -> usize {
@@ -443,18 +436,19 @@ impl ModelRelay {
         n
     }
 
-    /// 그 임대의 사용량 합(살아 있는 열쇠만).
+    /// 그 임대의 사용량 합 — 이미 죽은 열쇠가 쓴 것까지.
     pub fn usage_of(&self, lease_id: &str) -> Usage {
-        lock(&self.keys)
-            .values()
-            .filter(|e| e.lease_id == lease_id)
-            .fold(Usage::default(), |mut a, e| {
-                let u = *lock(&e.usage);
-                a.requests += u.requests;
-                a.input_tokens += u.input_tokens;
-                a.output_tokens += u.output_tokens;
-                a
-            })
+        self.ledger.of(lease_id)
+    }
+
+    /// (임대, 비밀)마다의 누적 사용량 전부 — 끝난 임대의 줄도 [`ModelRelay::usage_received`] 까지 남는다.
+    pub fn usage_counted(&self) -> Vec<Counted> {
+        self.ledger.counted()
+    }
+
+    /// 서버가 그 누적값을 받았다 — 더 늘 수 없는 줄이면 지운다.
+    pub fn usage_received(&self, got: &Counted) {
+        self.ledger.settled(got);
     }
 
     fn find(&self, key: &str) -> Option<Arc<Entry>> {
@@ -596,17 +590,29 @@ impl ModelRelay {
             b.header("x-api-key", real.as_ref())
         };
         drop(real);
-        lock(&entry.usage).requests += 1;
+        entry.usage.add(Usage {
+            requests: 1,
+            ..Usage::default()
+        });
+        // 토큰만 세어 주는 길은 모델을 부르지 않는다.
+        let counts = !rest.ends_with("/count_tokens");
+        let sent = if counts { guess_input(&body) } else { 0 };
         let agent = if entry.upstream.starts_with("https://") {
             &self.agent
         } else {
             &self.direct
         };
-        let res = b.body(body).ok().and_then(|r| agent.run(r).ok());
-        let Some(res) = res else {
-            // 위쪽 오류 글에는 주소가 섞일 수 있다 — 싣지 않는다.
-            let _ = reply(conn, 502, "relay_upstream_unreachable");
-            return;
+        let res = match b.body(body).map(|r| agent.run(r)) {
+            Ok(Ok(res)) => res,
+            failed => {
+                // 보낸 뒤에 끊겼으면 위쪽은 받았을 수 있다.
+                if counts && matches!(&failed, Ok(Err(e)) if !never_sent(e)) {
+                    entry.usage.add(UsageScan::default().finish(false, sent));
+                }
+                // 위쪽 오류 글에는 주소가 섞일 수 있다 — 싣지 않는다.
+                let _ = reply(conn, 502, "relay_upstream_unreachable");
+                return;
+            }
         };
         let status = res.status().as_u16();
         let mut head = format!("HTTP/1.1 {status} Relay\r\n");
@@ -617,7 +623,12 @@ impl ModelRelay {
             }
         }
         head.push_str("transfer-encoding: chunked\r\nconnection: close\r\n\r\n");
+        // 거절된 요청(2xx 아님)은 세지 않는다.
+        let counts = counts && (200..300).contains(&status);
         if conn.write_all(head.as_bytes()).is_err() {
+            if counts {
+                entry.usage.add(UsageScan::default().finish(false, sent));
+            }
             return;
         }
         // 스트리밍은 받은 조각 그대로 넘긴다. 사용량은 지나가는 줄에서 읽는다.
@@ -632,10 +643,10 @@ impl ModelRelay {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break false,
             };
+            scan.feed(&buf[..n]);
             if entry.dead.load(Ordering::SeqCst) {
                 break false;
             }
-            scan.feed(&buf[..n]);
             let ok = conn
                 .write_all(format!("{n:x}\r\n").as_bytes())
                 .and_then(|()| conn.write_all(&buf[..n]))
@@ -648,11 +659,23 @@ impl ModelRelay {
         if complete {
             let _ = conn.write_all(b"0\r\n\r\n");
         }
-        let (i, o) = scan.finish();
-        let mut u = lock(&entry.usage);
-        u.input_tokens += i;
-        u.output_tokens += o;
+        if counts {
+            entry.usage.add(scan.finish(complete, sent));
+        }
     }
+}
+
+/// 요청이 위쪽에 닿기 전에 난 오류인가(이름 찾기·연결).
+fn never_sent(e: &ureq::Error) -> bool {
+    use ureq::Timeout::{Connect, Resolve};
+    matches!(
+        e,
+        ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed
+            | ureq::Error::ConnectProxyFailed(_)
+            | ureq::Error::Tls(_)
+            | ureq::Error::Timeout(Connect | Resolve)
+    ) || matches!(e, ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused)
 }
 
 /// 위쪽으로 옮기지 않는 요청 머리(자격·홉·길이 — 길이는 ureq 가 다시 단다. 압축은 사용량을 읽으려고 청하지 않는다).
@@ -816,67 +839,6 @@ fn reply(mut conn: &TcpStream, status: u16, code: &str) -> std::io::Result<()> {
         )
         .as_bytes(),
     )
-}
-
-/// 지나가는 응답에서 사용량을 읽는다 — SSE 의 `data:` 줄이나 한 덩이 JSON 의 `usage`(Anthropic·OpenAI 꼴). 못 읽으면 0.
-#[derive(Default)]
-struct UsageScan {
-    line: Vec<u8>,
-    over: bool,
-    input: u64,
-    output: u64,
-}
-
-impl UsageScan {
-    fn feed(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            if b == b'\n' {
-                self.take_line();
-            } else if self.line.len() < SCAN_LINE_MAX {
-                self.line.push(b);
-            } else {
-                self.over = true;
-            }
-        }
-    }
-
-    fn take_line(&mut self) {
-        let line = std::mem::take(&mut self.line);
-        if std::mem::take(&mut self.over) {
-            return;
-        }
-        let text = String::from_utf8_lossy(&line);
-        let text = text.trim();
-        let json = text.strip_prefix("data:").map(str::trim).unwrap_or(text);
-        if !json.starts_with('{') {
-            return;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(json) else {
-            return;
-        };
-        for u in [
-            v.get("usage"),
-            v.pointer("/message/usage"),
-            v.pointer("/response/usage"),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let n = |a: &str, b: &str| {
-                u.get(a)
-                    .or_else(|| u.get(b))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-            };
-            self.input = self.input.max(n("input_tokens", "prompt_tokens"));
-            self.output = self.output.max(n("output_tokens", "completion_tokens"));
-        }
-    }
-
-    fn finish(mut self) -> (u64, u64) {
-        self.take_line();
-        (self.input, self.output)
-    }
 }
 
 /// 이 프로세스의 중계 상태. 「꺼짐」과 「켰는데 못 띄움」은 다르다 — 앞은 지금 길, 뒤는 닫힘.

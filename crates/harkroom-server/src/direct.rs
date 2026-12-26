@@ -45,13 +45,23 @@ pub const ALPN: &[u8] = b"harkroom/http/1";
 const PENDING_MAX: usize = 64;
 /// 기기 하나의 연결 수. 넘으면 가장 오래된 것을 끊는다 — 망이 바뀐 기기의 새 연결을 막지 않게.
 const CONNS_PER_DEVICE: usize = 2;
-const STREAMS_PER_CONN: u32 = 32;
+/// 오퍼레이터의 긴 폴(`inbox.poll` 25초)이 러너마다 하나씩 걸린다. 차면 오퍼레이터가 https 로 간다.
+const STREAMS_PER_CONN: u32 = 128;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// 답 머리가 나올 때까지. 가장 긴 MCP 긴 폴(25초)보다 길다.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
 /// 고른 길이 닫힌 뒤 다음 길이 정해질 때까지. 넘으면 직접이 아닌 것으로 보고 끊는다.
 const CHOOSE_WAIT: Duration = Duration::from_secs(1);
+/// 직접 길에서 이만큼 아무것도 못 받으면 끊는다. iroh 는 15초에 길을 버리고 보내던 답을 중계로 다시 보내므로 그보다 먼저 닫는다.
+/// 오퍼레이터 `direct_link::CUT_AFTER` 와 같다.
+const CUT_AFTER: Duration = Duration::from_secs(10);
+/// 길마다 살아 있음을 묻는 간격. 오퍼레이터 `direct_link::PATH_KEEP_ALIVE` 와 같다. 옛 오퍼레이터는 5초마다 묻지만 이쪽이 물은 것에 답한다.
+const PATH_KEEP_ALIVE: Duration = Duration::from_secs(2);
+/// iroh 기본값과 같고, 이보다 길게는 둘 수 없다.
+const PATH_IDLE: Duration = Duration::from_secs(15);
+/// 침묵을 재는 간격.
+const LISTEN_EVERY: Duration = Duration::from_millis(500);
 /// 허용 목록을 이만큼 못 읽으면 비우고 모두 끊는다.
 const STALE_MAX: Duration = Duration::from_secs(180);
 
@@ -67,8 +77,10 @@ pub struct Timing {
     /// 연결의 유휴 한계와 살아 있음 신호 간격.
     pub idle: Duration,
     pub keep_alive: Duration,
-    /// 경로 하나의 (유휴 한계, 살아 있음 신호 간격). 비우면 iroh 기본(15초·5초)이다.
-    pub path: Option<(Duration, Duration)>,
+    /// 경로 하나의 (유휴 한계, 살아 있음 신호 간격).
+    pub path: (Duration, Duration),
+    /// 직접 길의 침묵이 이만큼이면 끊는다.
+    pub cut_after: Duration,
 }
 
 impl Default for Timing {
@@ -78,7 +90,8 @@ impl Default for Timing {
             direct_wait: Duration::from_secs(30),
             idle: Duration::from_secs(15),
             keep_alive: Duration::from_secs(5),
-            path: None,
+            path: (PATH_IDLE, PATH_KEEP_ALIVE),
+            cut_after: CUT_AFTER,
         }
     }
 }
@@ -88,6 +101,7 @@ pub const CLOSE_REVOKED: u32 = 1;
 pub const CLOSE_RELAYED: u32 = 2;
 pub const CLOSE_REPLACED: u32 = 3;
 pub const CLOSE_NO_DIRECT: u32 = 4;
+pub const CLOSE_SILENT: u32 = 5;
 
 /// 이 입구로 온 요청의 상대. `ip` 는 직접 경로의 실제 주소이고, 모르면 비운다(가짜 값을 넣지 않는다).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,10 +133,17 @@ where
     }
 }
 
-/// 감사 `detail` 에 기기와 경로를 더한다. 객체가 아닌 값은 그대로 둔다.
+/// 감사 `detail` 에 기기와 경로를 더한다. 객체가 아닌 값은 그대로 둔다. `audit_log` 에 직접 적는 곳도 모두 이것을 거친다.
+///
+/// 승인·위임장 기록은 이미 다른 뜻의 `via`(어느 입구로 승인했나)를 쓴다 — 그 값은 덮지 않고 경로를 `connectionVia` 에 적는다.
 pub fn audit_detail(mut detail: Value) -> Value {
     if let (Some(p), Some(o)) = (current_peer(), detail.as_object_mut()) {
-        o.insert("via".into(), json!("iroh"));
+        let slot = if o.contains_key("via") {
+            "connectionVia"
+        } else {
+            "via"
+        };
+        o.insert(slot.into(), json!("iroh"));
         o.insert("deviceOperatorId".into(), json!(p.operator_id));
     }
     detail
@@ -243,7 +264,8 @@ impl Info {
             relays[..=at].rotate_right(1);
         }
         let relays: Vec<String> = relays.iter().map(ToString::to_string).collect();
-        json!({ "serverPublicKey": self.public_key, "relayUrl": relays[0], "relayUrls": relays })
+        // `requests`: 이 서버는 침묵을 먼저 보고 끊고 모든 감사에 기기를 적는다 — 상주 오퍼레이터는 이것을 보고서야 요청을 옮긴다.
+        json!({ "serverPublicKey": self.public_key, "relayUrl": relays[0], "relayUrls": relays, "requests": true })
     }
 }
 
@@ -452,6 +474,7 @@ struct Shared {
     pending: Arc<Semaphore>,
     rejects: Rejects,
     direct_wait: Duration,
+    cut_after: Duration,
     net: Net,
 }
 
@@ -489,18 +512,16 @@ impl Entrance {
 }
 
 fn transport(t: &Timing) -> QuicTransportConfig {
-    let mut b = QuicTransportConfig::builder()
+    let (path_idle, path_keep_alive) = t.path;
+    QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(STREAMS_PER_CONN.into())
         .max_concurrent_uni_streams(0u32.into())
         .datagram_receive_buffer_size(None)
         .keep_alive_interval(t.keep_alive)
-        .max_idle_timeout(t.idle.try_into().ok());
-    if let Some((idle, keep_alive)) = t.path {
-        b = b
-            .default_path_max_idle_timeout(idle)
-            .default_path_keep_alive_interval(keep_alive);
-    }
-    b.build()
+        .max_idle_timeout(t.idle.try_into().ok())
+        .default_path_max_idle_timeout(path_idle)
+        .default_path_keep_alive_interval(path_keep_alive)
+        .build()
 }
 
 /// `app` 은 https 입구가 쓰는 것과 같은 라우터다. `events` 로 폐기·역할 내림을 바로 따른다([`moves_allow_list`]).
@@ -550,6 +571,7 @@ pub async fn start(
         pending: Arc::new(Semaphore::new(PENDING_MAX)),
         rejects: Rejects::default(),
         direct_wait: timing.direct_wait,
+        cut_after: timing.cut_after,
         net: Net {
             endpoint: endpoint.clone(),
             seen,
@@ -700,6 +722,28 @@ impl Route {
 async fn settled(path: &mut watch::Receiver<Route>) -> Option<SocketAddr> {
     let r = tokio::time::timeout(CHOOSE_WAIT, path.wait_for(|r| *r != Route::Choosing)).await;
     r.ok()?.ok()?.addr()
+}
+
+/// 직접 길에서 `limit` 동안 아무것도 못 받으면 끝난다. 중계로 받은 것은 세지 않는다. 오퍼레이터 `direct_link::Heard` 와 같은 규칙이다.
+async fn silent(c: &Connection, limit: Duration) {
+    let mut seen: HashMap<String, u64> = HashMap::new();
+    let mut at = Instant::now();
+    while at.elapsed() < limit {
+        let now: HashMap<String, u64> = c
+            .paths()
+            .iter()
+            .filter(|p| p.is_ip())
+            .map(|p| (p.id().to_string(), p.stats().udp_rx.datagrams))
+            .collect();
+        if now
+            .iter()
+            .any(|(k, n)| *n > seen.get(k).copied().unwrap_or(0))
+        {
+            at = Instant::now();
+        }
+        seen = now;
+        tokio::time::sleep(LISTEN_EVERY).await;
+    }
 }
 
 /// 경로 종류별로 오간 바이트.
@@ -854,14 +898,22 @@ async fn serve_streams(
     path: &mut watch::Receiver<Route>,
 ) -> &'static str {
     let seen = path.clone();
+    let quiet = silent(conn, sh.cut_after);
+    tokio::pin!(quiet);
     loop {
         tokio::select! {
             biased;
+            () = &mut quiet => {
+                conn.close(CLOSE_SILENT.into(), b"nothing heard on the direct path");
+                return "silent";
+            }
             left = async { path.wait_for(|r| r.addr().is_none()).await.ok().map(|r| *r) } => {
                 if left.is_none() || conn.close_reason().is_some() {
                     return close_reason(conn);
                 }
-                if left == Some(Route::Choosing) && settled(path).await.is_some() {
+                // 열린 IP 길이 없으면 다음 길은 중계뿐이다 — 기다리는 사이 답이 중계로 나가지 않게 바로 끊는다.
+                let another = conn.paths().iter().any(|p| p.is_ip());
+                if left == Some(Route::Choosing) && another && settled(path).await.is_some() {
                     continue;
                 }
                 if conn.close_reason().is_some() {
@@ -921,6 +973,81 @@ mod tests {
         std::fs::write(&p, text).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
         p.to_str().unwrap().to_owned()
+    }
+
+    /// 승인·위임장 기록의 `via` 는 판정(`turn_end_judge`)이 읽는다 — 경로 표시가 덮으면 안 된다.
+    #[tokio::test]
+    async fn audit_mark_is_added_without_replacing_an_existing_via() {
+        let peer = DirectPeer {
+            operator_id: "op-1".into(),
+            ip: None,
+        };
+        let (plain, taken) = (json!({ "a": 1 }), json!({ "via": "requester" }));
+        assert_eq!(audit_detail(plain.clone()), plain);
+        let (x, y) = PEER
+            .scope(peer, async { (audit_detail(plain), audit_detail(taken)) })
+            .await;
+        assert_eq!(
+            x,
+            json!({ "a": 1, "via": "iroh", "deviceOperatorId": "op-1" })
+        );
+        assert_eq!(
+            y,
+            json!({ "via": "requester", "connectionVia": "iroh", "deviceOperatorId": "op-1" })
+        );
+    }
+
+    /// `audit_log` 에 적는 곳은 모두 [`audit_detail`] 을 거친다 — 새로 더한 곳이 빠지면 여기서 드러난다.
+    #[test]
+    fn every_audit_insert_carries_the_device_mark() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push((
+                        p.display().to_string(),
+                        std::fs::read_to_string(&p).unwrap(),
+                    ));
+                }
+            }
+        }
+        let mut files = vec![];
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        let insert = concat!("insert into ", "audit_log");
+        // 문장을 상수로 둔 것의 이름과, 그 자리에 바로 쓴 것.
+        let mut names = vec![];
+        let mut inserts = 0;
+        for (_, s) in &files {
+            for (at, _) in s.match_indices(insert) {
+                inserts += 1;
+                let line = &s[s[..at].rfind('\n').map_or(0, |i| i + 1)..at];
+                if let Some((_, rest)) = line.split_once("const ") {
+                    names.push(rest.split(':').next().unwrap().to_owned());
+                }
+            }
+        }
+        assert!(inserts >= 14 && names.len() >= 11, "{inserts} {names:?}");
+        let mut seen = 0;
+        for (f, s) in &files {
+            for (at, _) in s.match_indices("sqlx::query(") {
+                let call = &s[at..at + s[at..].find(".execute(").unwrap_or(0)];
+                let arg = call.split(')').next().unwrap_or("");
+                let named = arg
+                    .rsplit(['(', ':', ' ', '\n'])
+                    .find(|w| !w.is_empty())
+                    .is_some_and(|w| names.iter().any(|n| n == w));
+                if named || arg.contains(insert) {
+                    seen += 1;
+                    assert!(call.contains("audit_detail("), "{f}: {call}");
+                }
+            }
+        }
+        assert!(seen >= 24, "{seen}");
     }
 
     #[test]
