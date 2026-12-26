@@ -16,7 +16,7 @@ import { RAIL_W_PX, type RailPanel } from './Rail';
 // 찾기가 맨 위로 갔다(#488 A · 찾기가 맨 위로). 별도 파일인 이유: 이 줄은 **칸과 무관**한
 // 공용 껍데기에 사는 유일한 목록이라, 칸별 묶음을 그리는 이 파일의 본문과 섞을 것이 없다.
 import { SidebarFind } from './SidebarFind';
-import { AgentGrid } from './settings/AgentGrid';
+import { AgentPanelList } from './AgentPanelList';
 import { Collab } from './Collab';
 import { DmList } from './DmList';
 import { SavedMessages } from './SavedMessages';
@@ -449,21 +449,6 @@ export function Sidebar({
       setCreateError(errorText(err, t, t('sidebar.channel.createFailed')));
     }
   };
-
-  /**
-   * 에이전트 칸이 세우는 얼굴들(`docs/desktop-rail.html` 3단계). **`useMemo` 인 이유**:
-   * `AgentGrid` 가 이 배열을 의존성으로 두고 가나다 정렬과 검색 필터를 기억한다
-   * (`useMemo([agents, query])`). 렌더마다 새 배열을 넘기면 그 기억이 매번 버려져
-   * 40개 격자에서 정렬이 렌더마다 다시 돈다 — 컴포넌트를 재사용하면서 그 안의 최적화를
-   * 호출부가 무효화하는 모양이다.
-   *
-   * **`dmAgentIds` 로 걸러내지 않는다** — 그것이 3단계가 없애는 비대칭이다(아래 주석).
-   */
-  const panelAgents = useMemo(
-    // 지운 에이전트는 뺀다. 꺼 둔(disabled) 것은 남긴다 — 다시 켤 수 있는 명부의 한 줄이다.
-    () => Object.values(accounts).filter((a) => a.kind === 'agent' && !a.deleted),
-    [accounts],
-  );
 
   /* 협업 칸도 같은 규칙이다 — 보고 있을 때만 묻는다(저장소마다 avcs 를 한 번씩 두드린다). */
   const collab = useCollabProposals(panel === 'collab');
@@ -1767,83 +1752,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
           사실이 한 화면에 두 벌 섰다. 턴과 대기는 본문 한 곳에서 보고, 멈춘다.
         */}
         {panel === 'agents' && (
-          <AgentGrid
-            /*
-              **스토어의 계정 목록을 그대로 넘긴다.** `listAgents()` 를 여기서 다시 부르지
-              않는다 — 같은 에이전트 목록이 두 곳에 유지되기 시작하면 한쪽만 낡는다.
-              그 대가로 `instructions`(역할 설명)가 없어 검색이 이름만 훑는데, 그것은
-              `AgentGrid` 가 옵셔널로 받는다(`AgentCardSubject` 주석).
-
-              `disabled` 를 걸러내지 않는다: `AccountView.disabled` 주석이 *"디렉터리에서
-              빼지 않고 표시만 한다"* 고 정했고, 여기서 빼면 비활성 에이전트가 화면에서
-              통째로 사라져 되살릴 길이 설정뿐이 된다.
-            */
-            agents={panelAgents}
-            /*
-              **고른 것을 표시하지 않는다.** 설정에서 이 값은 "지금 상세를 열어 둔 카드"이고,
-              여기서 카드를 누르면 화면이 **설정으로 넘어가므로**(아래 `onPick`) 이 격자는
-              그 순간 언마운트된다 — 표시할 "열어 둔 카드"가 이 칸에는 남지 않는다.
-              활성 DM 을 여기에 대입하면 강조가 두 곳에서 같은 사실을 말한다 — DM 칸이
-              이미 활성 줄을 면으로 표시한다.
-            */
-            selectedId={null}
-            runnerStates={runnerStates}
-            online={online}
-            connected={connected}
-            /*
-              **카드를 누르면 그 에이전트의 설정이 열린다.**
-
-              전 판본은 `startDm` 이었고 근거로 *"옛 목록이 이미 `startDm` 이었다"* 와
-              문서의 *"인력"* 을 들었다. **그 근거가 뒤집혔다**(소유자, 2026-09-08):
-              *"이미 메시지를 보내는 건 DM 으로 보낼 수 있잖아."*
-
-              이 칸이 DM 을 열면 **같은 것으로 가는 길이 둘**이 된다 — 바로 위 DM 칸이
-              이미 대화 목록이고, 거기에 이 에이전트의 줄이 (없으면 `New` 로) 선다.
-              2단계 주석이 필터를 남길 때 쓴 그 문장이 여기에 되돌아온 것이고, 3단계가
-              그 문장을 비켜 간 근거는 *"두 칸이 답하는 물음이 다르다"* 였다:
-              DM 칸은 *"최근에 누구와 무슨 말을 했나"*, 이 칸은 *"우리 팀에 누가 있고 지금
-              일할 수 있나"*. **누르는 동작도 그 물음을 따라야** 두 칸이 진짜로 갈린다 —
-              인력을 누르는 것은 그 사람의 **자리를 보는 것**이다(하네스·모델·역할·러너).
-
-              레일을 한 번 더 누른 대가는 그대로 남는다: 이 칸은 설정 화면이 못 하는 일을
-              한다 — 격자에서 얼굴로 상태를 훑고, 멈춘 것은 ▶ 로 여기서 바로 켠다.
-            */
-            onPick={(a) => {
-              /*
-                **설정을 볼 수 없는 사람은 프로필로 보낸다.** 판정은 `canSeeAgentConfig`
-                하나가 갖고(그 주석에 근거), 그 문을 못 여는 사람에게 설정을 열면
-                `GET /accounts/agents` 가 403 을 내어 "목록을 받지 못했다"만 남는다 —
-                갈 수 있는데 할 수 있는 것이 없는 곳을 만들지 않는다(design.md §4).
-
-                프로필을 고른 것은 **본문 멘션의 선례와 같게** 두기 위해서다
-                (`MessageBody` 의 `target`): admin·소유자는 설정, 그 외는 프로필. 프로필에는
-                `DM 열기`가 서 있으므로 대화로 가는 길도 여기서 끊기지 않는다.
-              */
-              if (canSeeAgentConfig(a, me)) { onOpenAgentConfig(a.id); return; }
-              onOpenProfile(a.id);
-            }}
-            /*
-              **만들기 문을 이 칸에 두지 않는다.** A2 가 정한 것을 그대로 따른다:
-              *"설정으로 가는 `+ Add or edit agents` 는 nav 에서 사라진다(이동 사이에 설정이
-              끼어 있었다)."* 만들기는 설정의 일이고 그 문은 이미 `+ Create agent` 로 서
-              있다. 여기에 `+` 를 두면 A2 가 없앤 것 — 목록 사이에 낀 설정 진입점 — 이
-              모양만 카드로 바꿔 되돌아온다.
-
-              `onCreate` 는 `canCreate` 가 false 면 불릴 수 없지만 옵셔널이 아니다.
-              **눌러도 아무 일이 없는 함수를 넘기지 않는다**(design.md §4): 두 값이 갈리는
-              날 조용히 죽은 버튼이 생기는 대신 여기서 명시적으로 던진다.
-            */
-            // 던지는 말은 **화면 문자열이 아니다** — 개발자가 스택 트레이스에서 읽는 것이라
-            // 사전에 넣지 않는다(사전이 사람에게 보이지 않는 말을 지고 있게 된다).
-            onCreate={() => { throw new Error('사이드바에서는 에이전트를 만들지 않는다 — 설정의 일이다'); }}
-            canCreate={false}
-            /*
-              앞 판본은 여기 ▶(다시 띄우기)가 있었다. 러너를 띄우는 것은 오퍼레이터의 일이
-              됐으므로(스펙 2026-09-20 §2) 사이드바에서 켤 손잡이가 없다 — 멈춘 에이전트를
-              살리는 길은 설정의 배정이다.
-            */
-            place="sidebar"
-          />
+          <AgentPanelList onOpenAgentConfig={onOpenAgentConfig} onOpenProfile={onOpenProfile} onOpenClaudeReauth={onOpenClaudeReauth} />
         )}
         {/*
           **대기 사슬이 여기 있었다**(#488 A3-b). 인박스로 옮겼다 — 이 `nav` 는

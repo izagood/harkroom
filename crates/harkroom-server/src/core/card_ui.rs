@@ -224,6 +224,10 @@ fn grant_tree(meta: &Value) -> Option<Value> {
     let mut grants: Vec<&str> = Vec::new();
     let mut account = false;
     if let Some(pr) = meta.get("permissionRequest").filter(|v| v.is_object()) {
+        // 일에 더하는 카드는 보는 사람마다 다르다(어느 일인지, 버튼이 있는지) — 투영하지 않고 앱의 카드가 그린다.
+        if pr.get("work").is_some() {
+            return None;
+        }
         if let Some(r) = pr
             .get("reason")
             .and_then(Value::as_str)

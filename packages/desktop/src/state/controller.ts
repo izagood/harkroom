@@ -1,6 +1,6 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from '../lib/memoryCleanupSettings';
 import type { DmView, AccountStatus, AvatarSourceMeta, AddTeamToChannelResult, AgentModelOptions, AgentModelPick, AgentView, ThreadAgentModelView, ThreadPlanView, AgentTeamMemberRow, AgentTeamRow, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, MessageRow, NotifyLevel, SavedMessageRow, WsServerEvent, WorkspaceSkillView } from '@harkroom/shared';
-import { endSession } from '../lib/sessionEnd';
+import { endSession, sessionNumber } from '../lib/sessionEnd';
 import type { HoldFailure } from '../lib/askHold';
 import { clearPlanOpenKeys } from '../lib/threadPlan';
 import { swapAskMention, type PlanAsk } from '../lib/planRef';
@@ -36,7 +36,7 @@ import { detectLocale, isLocale, translator, type MessageKey, type Translate } f
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
-import { noteThreadRoot } from '../lib/agentTurns';
+import { noteThreadRoot, refreshThreadRoots } from '../lib/agentTurns';
 import { clearRefPreviewsForSession, evictRefPreview, retryFailedRefPreviews } from '../lib/refPreviewCache';
 
 /**
@@ -1302,6 +1302,7 @@ export class Controller {
         // 채널을 목록에서 제거한다. 보고 있던 채널이면 선택을 비우고 안내를 보인다.
         {
           const wasActive = store.activeChannelId === e.channelId;
+          refreshThreadRoots(sessionNumber(this), e.channelId);
           store.set({
             channels: store.channels.filter((c) => c.id !== e.channelId),
             // 받아 둔 줄도 버린다(security n5) — 남기면 인박스·링크로 지워진 채널의 본문이 다시 선다.
@@ -1415,6 +1416,7 @@ export class Controller {
   }
 
   private async reconcile(reconnected: boolean): Promise<void> {
+    if (reconnected) refreshThreadRoots(sessionNumber(this));
     const { activeChannelId, messages } = this.store.getState();
     // 끊긴 사이 DM 에 온·고친·지운 글은 소켓으로 오지 않는다 — DM 목록의 마지막 글을 다시 받는다. 아래의 다른
     // 맞추기가 실패해도 받도록 먼저 보낸다. 실패하면 있던 목록을 둔다.
@@ -2098,7 +2100,7 @@ export class Controller {
       }
     }
     if (firstFailure) {
-      this.store.getState().pushNotice(`Could not stop that turn — ${firstFailure}`);
+      this.store.getState().pushNotice(this.t()('notice.stopWorkFailed', { reason: firstFailure }));
     }
     return firstFailure === null;
   }

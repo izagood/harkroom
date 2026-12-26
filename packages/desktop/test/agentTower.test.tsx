@@ -13,15 +13,14 @@
  * 버튼은 **글자로 집지 않는다**(`data-testid`) — 로케일 기본값이 바뀌면 이유 없이 빨개진다.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, waitFor, within } from '@testing-library/react';
 import { fireEvent } from '@testing-library/react';
-import type { AgentSessionView } from '@harkroom/shared';
+import type { AgentActivityView } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { setController, type Controller } from '../src/state/controller';
 import { Workspace } from '../src/components/Workspace';
 import { Sidebar } from '../src/components/Sidebar';
-import { AgentTurns } from '../src/components/AgentTurns';
 import { acc, chan, fakeApi, msg } from './helpers/fakeApi';
 import { threadTitle } from '../src/lib/agentTurns';
 
@@ -29,16 +28,15 @@ import { threadTitle } from '../src/lib/agentTurns';
     이 파일이 재려는 변환 자체가 일어나지 않아 시험이 헛것을 잰다. */
 const AGENT = '11111111-1111-4111-8111-111111111111';
 
-const turn = (over: Partial<AgentSessionView> & { sessionId: string }): AgentSessionView => ({
+const turn = (over: Partial<AgentActivityView> & { sessionId: string }): AgentActivityView => ({
   agentAccountId: AGENT,
   channelId: 'c1',
   threadRootId: 't1',
   harness: 'claude-code',
+  owned: true,
   startedAt: '2026-09-09T00:00:00.000Z',
   ...over,
 });
-
-const NOW = Date.parse('2026-09-09T00:14:00.000Z');
 
 const 판 = () => ({
   me: { ...acc('me', 'alice'), isAdmin: true },
@@ -55,9 +53,9 @@ const 판 = () => ({
 });
 
 /** 관제탑까지 배선을 통째로 띄운다 — props 를 손으로 넘기면 `Workspace` 가 안 물린 판본도 초록이 된다. */
-const 앱 = (turns: AgentSessionView[], root = msg('t1', 'c1', 1, `<@${AGENT}> Agents 탭 개편 이어서 하자`)) => {
+const 앱 = (turns: AgentActivityView[], root = msg('t1', 'c1', 1, `<@${AGENT}> Agents 탭 개편 이어서 하자`)) => {
   const api = fakeApi({
-    agentSessions: vi.fn(async () => turns),
+    visibleTurns: vi.fn(async () => turns),
     message: vi.fn(async () => root),
   });
   setController({
@@ -110,8 +108,8 @@ describe('자리 — 관제탑은 채널 자리에 선다', () => {
     const api = 앱([turn({ sessionId: 's1' })]);
     fireEvent.click(screen.getByTestId('rail-agents'));
     await screen.findByTestId('agent-tower');
-    await waitFor(() => expect(api.agentSessions).toHaveBeenCalled());
-    expect(api.agentSessions).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(api.visibleTurns).toHaveBeenCalled());
+    expect(api.visibleTurns).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -128,9 +126,9 @@ describe('묶음의 이름은 스레드다', () => {
     expect(tower.textContent).toContain('#murmur');
   });
 
-  it('루트를 못 받았으면 채널 이름으로 되돌아간다 — 제목을 지어내지 않는다', async () => {
+  it('루트를 못 받았으면 못 받았다고 적고 채널 이름은 남긴다 — 제목을 지어내지 않는다', async () => {
     const api = fakeApi({
-      agentSessions: vi.fn(async () => [turn({ sessionId: 's1' })]),
+      visibleTurns: vi.fn(async () => [turn({ sessionId: 's1', threadRootId: 't-lost' })]),
       message: vi.fn(async () => { throw new Error('nope'); }),
     });
     setController({
@@ -145,77 +143,22 @@ describe('묶음의 이름은 스레드다', () => {
     fireEvent.click(screen.getByTestId('rail-agents'));
     const tower = await screen.findByTestId('agent-tower');
     await waitFor(() => expect(tower.textContent).toContain('#murmur'));
-  });
-});
-
-describe('본문이 폭으로 더 내는 것 — 그리고 칸이 내지 않는 것', () => {
-  const 관제탑 = (turns: AgentSessionView[], onOpenTerminal = vi.fn()) => {
-    render(
-      <AgentTurns
-        variant="tower"
-        snapshot={{ kind: 'known', turns }}
-        handleOf={(id) => (id === AGENT ? 'murmur' : id)}
-        channelLabel={() => '#murmur'}
-        threadTitleOf={() => 'Agents 탭 개편'}
-        onOpenThread={vi.fn()}
-        onCancelTurns={vi.fn()}
-        onOpenTerminal={onOpenTerminal}
-        now={NOW}
-      />,
-    );
-    return onOpenTerminal;
-  };
-
-  it('하네스가 자기 칸을 갖고, 머리글이 수 · 스레드 수 · 가장 오래된 것을 한 줄로 낸다', () => {
-    관제탑([turn({ sessionId: 's1' }), turn({ sessionId: 's2', threadRootId: 't2', startedAt: '2026-09-09T00:13:00.000Z' })]);
-    expect(screen.getByTestId('agent-turn-harness-s1').textContent).toBe('claude-code');
-    const sub = screen.getByTestId('agent-turns-subline').textContent ?? '';
-    expect(sub).toContain('2');
-    expect(sub).toContain('14');
+    expect(within(tower).getByTestId('agent-turns-open-t-lost').textContent).toContain('제목을 불러오지 못한 스레드');
   });
 
-  it('터미널 문은 스레드를 말한 턴에만 선다', () => {
-    const onOpenTerminal = 관제탑([
-      turn({ sessionId: 's1' }),
-      turn({ sessionId: 's-noroot', threadRootId: null }),
-    ]);
-    fireEvent.click(screen.getByTestId('agent-turn-terminal-s1'));
-    expect(onOpenTerminal).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1' }));
-    // 열 자리가 없는 턴에는 **부재**다 — 비활성이 아니다(design.md §4).
-    expect(screen.queryByTestId('agent-turn-terminal-s-noroot')).toBeNull();
+  it('사람이나 에이전트가 단 제목이 첫 줄보다 먼저다', async () => {
+    앱([turn({ sessionId: 's1', threadRootId: 't-titled' })], { ...msg('t-titled', 'c1', 1, '첫 줄'), threadTitle: { agent: '에이전트가 단 제목', manual: '사람이 단 제목' } });
+    fireEvent.click(screen.getByTestId('rail-agents'));
+    const open = await screen.findByTestId('agent-turns-open-t-titled');
+    await waitFor(() => expect(open.textContent).toContain('사람이 단 제목'));
   });
 
-  it('터미널 문은 열 수 있는 턴에만 선다 — 소유자가 아닌 턴에는 부재다', () => {
-    render(
-      <AgentTurns
-        variant="tower"
-        snapshot={{ kind: 'known', turns: [turn({ sessionId: 's1' }), turn({ sessionId: 's2', agentAccountId: 'theirs', threadRootId: 't2' })] }}
-        handleOf={(id) => id}
-        channelLabel={() => '#murmur'}
-        onOpenThread={vi.fn()}
-        onOpenTerminal={vi.fn()}
-        canOpenTerminal={(t) => t.agentAccountId === AGENT}
-        now={NOW}
-      />,
-    );
-    expect(screen.getByTestId('agent-turn-terminal-s1')).toBeTruthy();
-    expect(screen.queryByTestId('agent-turn-terminal-s2')).toBeNull();
-  });
-
-  it('좁은 칸은 하네스 칸도 터미널 문도 내지 않는다 — 그 폭에서는 에이전트 이름이 잘린다', () => {
-    render(
-      <AgentTurns
-        snapshot={{ kind: 'known', turns: [turn({ sessionId: 's1' })] }}
-        handleOf={() => 'murmur'}
-        channelLabel={() => '#murmur'}
-        onOpenThread={vi.fn()}
-        onOpenTerminal={vi.fn()}
-        now={NOW}
-      />,
-    );
-    expect(screen.queryByTestId('agent-turn-harness-s1')).toBeNull();
-    expect(screen.queryByTestId('agent-turn-terminal-s1')).toBeNull();
-    expect(screen.queryByTestId('agent-turns-subline')).toBeNull();
+  it('[진행 보기] 는 그 일의 터미널을 연다', async () => {
+    앱([turn({ sessionId: 's1' })]);
+    useAppStore.getState().set({ accounts: { me: { ...acc('me', 'alice'), isAdmin: true }, [AGENT]: acc(AGENT, 'murmur', 'agent', false, { ownerAccountId: 'me' }) } });
+    fireEvent.click(screen.getByTestId('rail-agents'));
+    fireEvent.click(await screen.findByTestId('agent-turn-terminal-s1'));
+    expect(useAppStore.getState().terminalTarget).toEqual({ agentAccountId: AGENT, channelId: 'c1', threadRootId: 't1' });
   });
 });
 
@@ -227,7 +170,7 @@ describe('본문이 폭으로 더 내는 것 — 그리고 칸이 내지 않는 
 describe('칸은 요약이다', () => {
   it('칸에는 턴 목록도 중단 버튼도 없다 — 턴은 본문 관제탑 한 곳이다 (UX ⑨a)', async () => {
     const api = fakeApi({
-      agentSessions: vi.fn(async () => [turn({ sessionId: 's1' }), turn({ sessionId: 's2', agentAccountId: 'me' })]),
+      visibleTurns: vi.fn(async () => [turn({ sessionId: 's1' }), turn({ sessionId: 's2', agentAccountId: 'me' })]),
       message: vi.fn(async () => msg('t1', 'c1', 1, '스레드 이름')),
     });
     setController({
@@ -243,11 +186,11 @@ describe('칸은 요약이다', () => {
     );
     // 턴 요약은 관제탑과 같은 목록이라 뺐다 — 칸은 세션을 묻지도 않는다(폴러는 관제탑 하나).
     await new Promise((r) => setTimeout(r, 30));
-    expect(screen.queryByTestId('agent-turns-count')).toBeNull();
-    expect(api.agentSessions).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('agent-turns')).toBeNull();
+    expect(api.visibleTurns).not.toHaveBeenCalled();
     expect(screen.queryByTestId('agent-turns-cancel-all')).toBeNull();
     expect(screen.queryByTestId('agent-turn-cancel-s1')).toBeNull();
-    expect(screen.queryByTestId('agent-turns-cancel-group-c1-t1')).toBeNull();
+    expect(screen.queryByTestId('agent-turns-group-c1-t1')).toBeNull();
   });
 });
 
