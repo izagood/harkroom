@@ -143,8 +143,38 @@ pub struct Status {
     pub checks: Vec<Check>,
     /// 머지 큐에 들어 있는가 — 칸을 보내지 않는 오퍼레이터(옛 판)는 `None` 이고, 그때는 큐 판정을 하지 않는다.
     pub in_queue: Option<bool>,
+    /// GitHub `mergeStateStatus` — 칸을 보내지 않는 오퍼레이터(옛 판)나 모르는 값은 `None` 이고, 그때는 이 칸으로 깨우지 않는다.
+    pub merge_state: Option<String>,
     /// 큐에서 빠진 까닭(GitHub `RemovedFromMergeQueueEvent.reason`) — 오퍼레이터가 읽었을 때만. [`clean_reason`] 을 거친 글자다.
     pub removed: Option<String>,
+}
+
+/// 받는 `mergeStateStatus` 값. `UNKNOWN`(GitHub 이 아직 계산 중)은 받지 않고 앞 값을 잇는다([`keep_merge_state`]).
+const MERGE_STATES: &[&str] = &[
+    "BEHIND",
+    "BLOCKED",
+    "CLEAN",
+    "DIRTY",
+    "DRAFT",
+    "HAS_HOOKS",
+    "UNSTABLE",
+];
+
+/// 필수 체크가 모두 통과해 머지할 수 있는 상태인가(`UNSTABLE` 은 필수가 아닌 체크만 안 끝났거나 실패한 것이다).
+fn mergeable(state: &str) -> bool {
+    matches!(state, "CLEAN" | "HAS_HOOKS" | "UNSTABLE")
+}
+
+/// 이번 보고에 머지 상태가 없으면 앞 보고의 값을 잇는다 — 계산 중(`UNKNOWN`)이 끼었다고 같은 상태를 두 번 알리지 않는다.
+/// head 가 바뀌었으면 잇지 않는다.
+fn keep_merge_state(last: Option<&Value>, sum: &mut Status) {
+    if sum.merge_state.is_some() {
+        return;
+    }
+    let text = |k: &str| last.and_then(|l| l.get(k)).and_then(Value::as_str);
+    if text("head") == Some(sum.head.as_str()) {
+        sum.merge_state = text("mergeState").map(str::to_owned);
+    }
 }
 
 /// 까닭 글자의 상한(글자 수).
@@ -204,6 +234,11 @@ pub fn parse_body(body: Option<&Value>) -> Option<Status> {
     }
     // 큐 칸 둘은 없어도 된다(옛 오퍼레이터). 모양이 틀리면 없는 것으로 본다 — 보고 전체를 거절하지 않는다.
     let in_queue = o.get("inQueue").and_then(Value::as_bool);
+    let merge_state = o
+        .get("mergeState")
+        .and_then(Value::as_str)
+        .filter(|s| MERGE_STATES.contains(s))
+        .map(str::to_owned);
     let removed = o
         .get("queueRemovedReason")
         .and_then(Value::as_str)
@@ -213,6 +248,7 @@ pub fn parse_body(body: Option<&Value>) -> Option<Status> {
         head: head.to_owned(),
         checks,
         in_queue,
+        merge_state,
         removed,
     })
 }
@@ -270,6 +306,7 @@ pub fn summarize(s: &Status) -> Status {
         head: s.head.clone(),
         checks,
         in_queue: s.in_queue,
+        merge_state: s.merge_state.clone(),
         removed: s.removed.clone(),
     }
 }
@@ -283,6 +320,9 @@ fn status_json(s: &Status) -> Value {
     });
     if let Some(q) = s.in_queue {
         v["inQueue"] = json!(q);
+    }
+    if let Some(m) = &s.merge_state {
+        v["mergeState"] = json!(m);
     }
     v
 }
@@ -347,7 +387,7 @@ fn failed(conclusion: &str) -> bool {
 /// 이 보고로 구독자를 깨울까. 거짓이면 줄만 선다.
 ///
 /// 깨우는 것: 감시 끝(머지·닫힘·head 바뀜·큐에서 빠짐이 여기 든다) · PR 상태나 head 가 바뀜 · 큐에 들고 남 · 이름별 실패 수가
-/// 늘어남 · 체크가 모두 끝남. 그 밖(대기 → 도는 중, 하나 더 통과, 다시 돌려 실패가 줄어듦)은 진행일 뿐이다.
+/// 늘어남 · 체크가 모두 끝남 · 충돌이 남 · 머지할 수 있게 됨(필수 체크가 모두 통과). 그 밖(대기 → 도는 중, 하나 더 통과, 다시 돌려 실패가 줄어듦)은 진행일 뿐이다.
 pub fn wakes(last: Option<&Value>, sum: &Status, end: Option<&str>) -> bool {
     if end.is_some() {
         return true;
@@ -362,6 +402,14 @@ pub fn wakes(last: Option<&Value>, sum: &Status, end: Option<&str>) -> bool {
         && a != b
     {
         return true;
+    }
+    if let Some(now) = sum.merge_state.as_deref() {
+        let was = text("mergeState");
+        if (now == "DIRTY" && was != Some("DIRTY"))
+            || (mergeable(now) && !was.is_some_and(mergeable))
+        {
+            return true;
+        }
     }
     let before: Vec<(&str, &str)> = last
         .and_then(|l| l.get("checks"))
@@ -486,7 +534,9 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
     if source != QUEUE_SOURCE && !holds_grant(w, agent, &repo, &channel).await? {
         return Ok(Done::Refused(StatusCode::FORBIDDEN, "not_granted"));
     }
-    let sum = summarize(status);
+    let last_json: Option<Value> = last.as_deref().and_then(|l| serde_json::from_str(l).ok());
+    let mut sum = summarize(status);
+    keep_merge_state(last_json.as_ref(), &mut sum);
     let sum_json = status_json(&sum);
     let sum_text = sum_json.to_string();
     let changed: bool = sqlx::query_scalar::<_, Option<bool>>(CHANGED_SQL)
@@ -496,7 +546,6 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         .await?
         .flatten()
         .unwrap_or(true);
-    let last_json: Option<Value> = last.as_deref().and_then(|l| serde_json::from_str(l).ok());
     // 큐에서 빠졌으면 감시를 끝낸다(`gone`) — 다시 넣으면 래퍼가 새 감시를 건다.
     let dequeued = left_queue(&source, &until, last_json.as_ref(), &sum);
     let end = if dequeued {
@@ -821,6 +870,50 @@ mod tests {
         q_out.in_queue = Some(false);
         assert!(wakes(Some(&was(&q_in)), &q_out, None));
         assert!(!wakes(Some(&was(&queued)), &q_out, None));
+    }
+
+    #[test]
+    fn conflict_and_required_checks_green_wake_once() {
+        let at = |m: Option<&str>| Status {
+            state: "OPEN".into(),
+            head: sha(),
+            checks: vec![Check {
+                name: "optional".into(),
+                conclusion: "IN_PROGRESS".into(),
+            }],
+            merge_state: m.map(str::to_owned),
+            ..Status::default()
+        };
+        let was = |m: Option<&str>| status_json(&at(m));
+        // 필수 체크가 다 통과했다 — 필수가 아닌 체크가 아직 돌아도 깨운다.
+        for ok in ["CLEAN", "UNSTABLE", "HAS_HOOKS"] {
+            assert!(
+                wakes(Some(&was(Some("BLOCKED"))), &at(Some(ok)), None),
+                "{ok}"
+            );
+        }
+        assert!(!wakes(
+            Some(&was(Some("UNSTABLE"))),
+            &at(Some("CLEAN")),
+            None
+        ));
+        // 충돌은 처음 났을 때만.
+        assert!(wakes(Some(&was(Some("BLOCKED"))), &at(Some("DIRTY")), None));
+        assert!(!wakes(Some(&was(Some("DIRTY"))), &at(Some("DIRTY")), None));
+        assert!(!wakes(Some(&was(None)), &at(Some("BLOCKED")), None));
+        // 계산 중(칸 없음)이 끼어도 앞 값을 이어 두 번 알리지 않는다. head 가 바뀌면 잇지 않는다.
+        let mut gap = at(None);
+        keep_merge_state(Some(&was(Some("CLEAN"))), &mut gap);
+        assert_eq!(gap.merge_state.as_deref(), Some("CLEAN"));
+        let mut moved = at(None);
+        moved.head = "b".repeat(40);
+        keep_merge_state(Some(&was(Some("CLEAN"))), &mut moved);
+        assert_eq!(moved.merge_state, None);
+        // 모르는 값·계산 중은 칸이 없는 것으로 받는다.
+        for v in ["UNKNOWN", "clean", ""] {
+            let b = json!({ "state": "OPEN", "headRefOid": sha(), "checks": [], "mergeState": v });
+            assert_eq!(parse_body(Some(&b)).unwrap().merge_state, None, "{v}");
+        }
     }
 
     #[test]
