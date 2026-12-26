@@ -15,7 +15,7 @@
 //! 연결이 여럿 붙는다. 세션의 주인은 그 세션을 알린 연결이고, 멈춤·터미널·입력은 그 연결로만 간다. 한 연결이 나가도 같은
 //! 에이전트의 다른 연결 세션은 남는다(TS 판과 앞 판은 에이전트당 자리 하나여서 서로의 세션을 지웠다).
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -155,6 +155,15 @@ const CANCEL_ACK_TTL: Duration = Duration::from_secs(15 * 60);
 /// cancel 확인응답 칸 상한 — 넘치면 가장 오래된 칸부터 지운다.
 const CANCEL_ACK_CAP: usize = 1024;
 
+/// 멈춤 신호를 보낸 턴 하나 — `message.fail` 의 `canceled` 를 맞춰 볼 근거([`super::stop_record`]).
+struct Stop {
+    agent: String,
+    channel: String,
+    thread: String,
+    /// 보낸 때(epoch ms).
+    at: i64,
+}
+
 /// `cancel_session` 이 연 확인응답 칸. 주인은 cancel 을 보낸 때의 것으로 묶는다(세션이 먼저 끝나도 그 러너의 늦은 ack 는 받는다).
 struct CancelAckSlot {
     agent: String,
@@ -193,6 +202,9 @@ struct State {
     /// 서버가 보낸 `session.cancel` 마다 하나씩 여는 확인응답 칸(F1). 칸이 있고 그 cancel 때의 주인 러너가 보낸
     /// `session.cancel.ack` 만 채운다 — 칸 없는 sid·남의 러너 ack 는 버린다. 만료([`CANCEL_ACK_TTL`])·상한([`CANCEL_ACK_CAP`])으로 줄어든다.
     cancel_acks: HashMap<String, CancelAckSlot>,
+    /// 보낸 멈춤의 기억, 오래된 것부터. 확인응답 칸과 달리 판정이 끝나도 남는다. 만료([`super::stop_record::KEEP_MS`])·상한
+    /// ([`CANCEL_ACK_CAP`])으로 줄어든다.
+    stops: VecDeque<Stop>,
     /// 확인되지 않은 cancel 을 뒤에서 지켜보는 sid → 닫을 범위의 기준 시각(F3). sid 당 지켜보기 하나 — 다시 누르면 시각만 늦춘다.
     late_watch: HashMap<String, String>,
     /// 끊긴 러너(에이전트, 이름표)의 관문 정리 세대. 같은 러너가 다시 붙으면 바뀌어 앞 타이머를 무효로 만든다.
@@ -572,6 +584,16 @@ impl State {
                 opened: now,
             },
         );
+    }
+
+    /// 멈춤을 기억한다. 만료된 것을 치우고, 상한이면 가장 오래된 것을 지운다.
+    fn remember_stop(&mut self, stop: Stop) {
+        let oldest = stop.at - super::stop_record::KEEP_MS;
+        self.stops.retain(|s| s.at >= oldest);
+        while self.stops.len() >= CANCEL_ACK_CAP {
+            self.stops.pop_front();
+        }
+        self.stops.push_back(stop);
     }
 }
 
@@ -1086,9 +1108,28 @@ impl RelayHub {
         }
         let sink = runner.sink.clone();
         let (agent, origin) = (runner.agent.clone(), runner.origin.clone());
+        // 신호를 보내기 전에 적는다 — 러너의 「멈췄습니다」 글이 이 기억보다 먼저 올 수 없다.
+        let place = |k: &str| {
+            let v = runner.sessions.get(sid).and_then(|x| x.get(k));
+            v.and_then(Value::as_str).unwrap_or("").to_owned()
+        };
+        let stop = Stop {
+            agent: agent.clone(),
+            channel: place("channelId"),
+            thread: place("threadRootId"),
+            at: super::msg_post::now_ms(),
+        };
+        s.remember_stop(stop);
         s.open_cancel_ack(sid, agent, origin, Instant::now());
         (sink)(&json!({ "type": "session.cancel", "sessionId": sid, "byHandle": by_handle }));
         CancelOutcome::Ok
+    }
+
+    /// `since`(epoch ms) 뒤로 그 에이전트의 그 스레드 턴에 멈춤 신호를 보냈는가.
+    pub fn stopped_since(&self, agent: &str, channel: &str, thread: &str, since: i64) -> bool {
+        self.lock().stops.iter().any(|s| {
+            s.agent == agent && s.channel == channel && s.thread == thread && s.at >= since
+        })
     }
 
     /// 그 세션에 마지막으로 보낸 cancel 에 러너가 답한 값(F1 `session.cancel.ack`). `None` = 아직 답이 없다(옛 러너 포함).
@@ -1951,6 +1992,47 @@ mod tests {
         assert_eq!(hub.unwatch_late("s1").as_deref(), Some("t2"));
         assert_eq!(hub.late_cutoff("s1"), None);
         assert!(hub.watch_late("s1", "t3"));
+    }
+
+    /// 보낸 멈춤은 확인응답 칸을 닫고 러너가 나가도 기억에 남는다. 못 보낸 멈춤과 다른 자리는 기억하지 않는다.
+    #[tokio::test]
+    async fn sent_stops_are_remembered_by_place() {
+        let hub = RelayHub::new(None);
+        let (r1, to1) = runner_as(&hub, "a1", "op1/r1");
+        announce_of(&hub, &r1, &["cancel"], vec![sess("s1", "a1", "t1")]);
+        assert_eq!(hub.cancel_session("nope", "h"), CancelOutcome::NotFound);
+        assert!(!hub.stopped_since("a1", "c1", "t1", 0));
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        assert_eq!(got(&to1, "session.cancel"), 1);
+        hub.forget_cancel_ack("s1");
+        hub.detach_runner(&r1);
+        assert!(hub.stopped_since("a1", "c1", "t1", 0));
+        assert!(!hub.stopped_since("a2", "c1", "t1", 0));
+        assert!(!hub.stopped_since("a1", "c2", "t1", 0));
+        assert!(!hub.stopped_since("a1", "c1", "t2", 0));
+        assert!(!hub.stopped_since("a1", "c1", "t1", i64::MAX));
+    }
+
+    /// 멈춤의 기억은 만료로 치워지고 상한을 넘지 않는다.
+    #[test]
+    fn remembered_stops_expire_and_are_capped() {
+        let hub = RelayHub::new(None);
+        let mut s = hub.lock();
+        let stop = |thread: &str, at: i64| Stop {
+            agent: "a1".into(),
+            channel: "c1".into(),
+            thread: thread.into(),
+            at,
+        };
+        s.remember_stop(stop("stale", 0));
+        for i in 0..CANCEL_ACK_CAP + 10 {
+            s.remember_stop(stop(
+                &format!("t{i}"),
+                super::super::stop_record::KEEP_MS + 1,
+            ));
+        }
+        assert_eq!(s.stops.len(), CANCEL_ACK_CAP);
+        assert_eq!(s.stops[0].thread, "t10");
     }
 
     /// 칸은 만료로 치워지고 상한을 넘지 않는다.
