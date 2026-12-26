@@ -79,6 +79,18 @@ describe('DM 머리', () => {
   it('혼자 쓰는 메모는 머리에 「나」라고 적는다', () => {
     expect(open(['u1']).nextElementSibling?.textContent).toBe('나');
   });
+  it('목록에 아직 없는 대화는 「나」라고 적지 않고 비워 둔다', () => {
+    fakeController();
+    useAppStore.getState().set({ channels: [], dms: [], activeChannelId: 'd9', messages: { d9: [] } });
+    render(<ChannelPane />);
+    expect(screen.getByTestId('dm-header-name').textContent).toBe('');
+    expect(screen.queryByTestId('dm-header-avatar')).toBeNull();
+  });
+  it('긴 이름은 줄고 전체 이름은 title 로 읽는다', () => {
+    const name = open(['u1', 'u2']).nextElementSibling!;
+    expect(name.className).toContain('truncate');
+    expect(name.getAttribute('title')).toBe('bot');
+  });
 });
 
 describe('ChannelPane', () => {
