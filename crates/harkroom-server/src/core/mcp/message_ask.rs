@@ -1482,12 +1482,16 @@ async fn supersede_ready(st: &crate::core::msg_post::PostState) -> Option<bool> 
     Some(missing.is_empty())
 }
 
-/// TS `supersedeAsk` 의 닫기 문장 그대로 — 열렸거나 글 답으로 닫힌 것만 `superseded` 로 닫는다.
+/// TS `supersedeAsk` 의 닫기 문장 — 열렸거나 글 답으로 닫힌 것만 `superseded` 로 닫는다. 글 답으로 닫힌 카드는 닫은 이를 덮기 전에 답한 이를
+/// `repliedBy` 에 남긴다(모르면 빈 글자).
 pub const SUPERSEDE_ASK_SQL: &str = "update message
         set meta = jsonb_set(
               jsonb_set(
                 jsonb_set(
-                  jsonb_set(meta::jsonb, '{ask,closedAt}', to_jsonb(coalesce(meta->'ask'->>'closedAt', now()::text))),
+                  jsonb_set(case when meta->'ask'->>'closedReason' = 'replied'
+                              then jsonb_set(meta::jsonb, '{ask,repliedBy}', to_jsonb(coalesce(meta->'ask'->>'closedBy', '')))
+                              else meta::jsonb end,
+                    '{ask,closedAt}', to_jsonb(coalesce(meta->'ask'->>'closedAt', now()::text))),
                   '{ask,closedBy}', to_jsonb($3::text)),
                 '{ask,closedReason}', to_jsonb('superseded'::text)),
               '{ask,supersededBy}', to_jsonb($2::text))
@@ -2020,6 +2024,7 @@ mod tests {
             "'{ask,closedReason}', to_jsonb('superseded'::text)",
             "'{ask,supersededBy}', to_jsonb($2::text)",
             "coalesce(meta->'ask'->>'closedAt', now()::text)",
+            "'{ask,repliedBy}', to_jsonb(coalesce(meta->'ask'->>'closedBy', ''))",
             "meta->'ask'->>'closedReason' in ('replied', 'held')",
             "not (meta ? 'permissionRequest')",
         ] {
