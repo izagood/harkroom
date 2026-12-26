@@ -6,6 +6,7 @@ import { ApiError, type AllowedOperatorsView } from '../../lib/api';
 import { useT } from '../../i18n/useT';
 import type { Translate } from '../../i18n';
 import { errorText } from '../../lib/errorText';
+import { refusalNote, type DeviceRunner } from '../../lib/deviceRunner';
 import { operatorNameOf, operatorPickerLabels } from '../../lib/operatorName';
 
 /**
@@ -77,9 +78,12 @@ export function addRefusalText(err: unknown, t: Translate): string {
 }
 
 /** 기기를 더할 때 함께 고를 수 있는 실행 줄 하나. 이름은 글자로만 그린다. */
-export interface DeviceLineChoice { id: string; name: string; kind: string }
+export interface DeviceLineChoice { id: string; name: string; kind: 'pool' | 'local' | 'key'; service?: string; tag?: string | null; needsLogin?: boolean }
 
-export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, noLine, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest }: {
+/** 고르는 목록의 묶음 순서. */
+const CHOICE_KINDS = ['pool', 'local', 'key'] as const;
+
+export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, noLine, runnerOf, whyShownAbove, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest }: {
   agentId: string;
   assignedOperatorId: string | null;
   operators: OperatorView[] | 'error' | null;
@@ -93,6 +97,10 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
    * 그리지 않는다(P4, 시안 v3) — 단계 고르기 결과를 기기별로 다시 보여 주는 것이라 기기가 단계를 정하는 것처럼 읽힌다.
    */
   noLine?: (operatorId: string) => boolean;
+  /** 그 기기에서 러너가 어떤가 — 시작을 거절했거나 꺼진 기기는 「돈다」로 세지 않는다. 모르면(옛 서버) undefined. */
+  runnerOf?: (operatorId: string) => DeviceRunner | undefined;
+  /** 거절 까닭·빠진 MCP 가 위 풀 줄에 이미 서 있는 기기인가 — 그러면 여기서는 칩만 남긴다. 풀 줄이 없는 에이전트는 여기가 유일한 자리다. */
+  whyShownAbove?: (operatorId: string) => boolean;
   /**
    * 아직 더하지 않은 기기에서 지금 목록의 줄을 하나도 못 쓰는 것이 이미 알려져 있나 — 그러면 거절을 한 번 거치지 않고
    * 처음부터 줄 고르기를 보인다(designer n4). 모르면 false 다(서버 거절이 여전히 줄 고르기를 연다).
@@ -169,11 +177,19 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   const rows = deviceRows(view, assignedOperatorId, list, myId);
   const labels = operatorPickerLabels(list);
   const nameOf = (id: string) => labels.get(id) ?? operatorNameOf(list.find((o) => o.id === id)) ?? t(statusUnknown ? 'execCred.dev.name' : 'agents.assignment.unknownOperator');
-  const running = rows.filter((r) => r.effective);
+  const runnerAt = (id: string) => (statusUnknown ? undefined : runnerOf?.(id));
+  // 켜져 있고 시작을 거절한 기기. 다시 시작은 이 기기에도 보낸다 — 고친 뒤 다시 해 보는 길이다.
+  const refusedOf = (id: string) => { const r = runnerAt(id); return r?.state === 'refused' ? r : undefined; };
+  // 상태를 말하지 않는 기기(옛 서버·`unknown`)는 돌지 않는다고 단정하지 않는다 — 전처럼 센다.
+  const notRunning = (id: string) => ['refused', 'offline'].includes(runnerAt(id)?.state ?? '');
+  const allowed = rows.filter((r) => r.effective);
+  const running = allowed.filter((r) => !notRunning(r.operatorId));
   const online = running.filter((r) => r.online).length;
   const addable = list.filter((o) => !o.revokedAt && !rows.some((r) => r.operatorId === o.id));
   const off = busy || !!disabled;
   const choices = pick ? (lineChoices?.(pick) ?? []) : [];
+  const choiceGroups = CHOICE_KINDS.map((kind) => ({ kind, rows: choices.filter((c) => c.kind === kind) })).filter((g) => g.rows.length > 0);
+  const firstChoice = choiceGroups.flatMap((g) => g.rows).find((c) => !c.needsLogin)?.id;
 
   const notAllowed = async (operatorId: string) => {
     setNotice({ tone: 'warn', text: t('agents.devices.notAllowed', { name: nameOf(operatorId) }) });
@@ -189,7 +205,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
         setNotice({ tone: 'ok', text: t('agents.devices.sentOne', { name: nameOf(operatorId) }) });
       } else {
         const sent = res.operatorIds?.length ?? 1;
-        setNotice({ tone: 'ok', text: t('agents.devices.sentAll', { n: String(running.length), sent: String(sent) }) });
+        setNotice({ tone: 'ok', text: t('agents.devices.sentAll', { n: String(allowed.length), sent: String(sent) }) });
       }
     } catch (err) {
       if (operatorId && err instanceof ApiError && err.code === 'not_allowed_device') { await notAllowed(operatorId); return; }
@@ -251,7 +267,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
         <button
           type="button"
           className="ml-auto rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50 max-sm:order-last max-sm:ml-0 max-sm:w-full"
-          disabled={off || running.length === 0}
+          disabled={off || allowed.length === 0}
           onClick={() => void restart()}
         >
           {t('agents.devices.restartAll')}
@@ -271,6 +287,11 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
                 {(statusUnknown || !r.online) && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{statusUnknown ? <><span aria-hidden>? </span>{t('execCred.dev.state')}</> : t('agents.devices.offline')}</span>}
                 {!r.effective && <span className="shrink-0 rounded-full bg-warning-surface px-1.5 text-meta text-warning">{t('agents.devices.notEffective')}</span>}
                 {r.foreign && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{t('agents.devices.notOwner')}</span>}
+                {refusedOf(r.operatorId) && (
+                  <span data-testid="agent-extra-device-refused" title={refusedOf(r.operatorId)?.reason} className="shrink-0 rounded-full border border-warning-border bg-warning-surface px-1.5 text-meta text-warning">
+                    <span aria-hidden>✕ </span>{t('deviceChip.run.refused')}
+                  </span>
+                )}
                 {noLine?.(r.operatorId) && (
                   <span data-testid="agent-extra-device-no-line" title={t('agents.devices.newThreadNone')} className="min-w-0 truncate text-meta text-warning">
                     {t('agents.devices.newThreadNone')}
@@ -289,6 +310,14 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
                 ⋯
               </button>
             </div>
+            {refusedOf(r.operatorId) && !whyShownAbove?.(r.operatorId) && (
+              <p className="px-2 pb-1.5 pl-[26px] text-meta text-warning [overflow-wrap:anywhere]" data-testid="agent-extra-device-refused-why">{refusalNote(refusedOf(r.operatorId)?.reason ?? '', t)}</p>
+            )}
+            {(runnerAt(r.operatorId)?.missingMcp?.length ?? 0) > 0 && !whyShownAbove?.(r.operatorId) && (
+              <p className="px-2 pb-1.5 pl-[26px] text-meta text-warning [overflow-wrap:anywhere]" data-testid="agent-extra-device-missing-mcp">
+                {t('agents.devices.missingMcp', { names: runnerAt(r.operatorId)?.missingMcp?.join(', ') ?? '' })}
+              </p>
+            )}
             {menuFor === r.operatorId && (
               <div role="menu" className="mx-2 mb-2 w-fit min-w-[220px] rounded-row border border-border bg-surface text-meta shadow-md">
                 <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-fg hover:bg-surface-sunken disabled:opacity-50"
@@ -330,14 +359,14 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
           </li>
         ))}
       </ul>
-      {running.length >= 2 && (
+      {allowed.length >= 2 && (
         <p className="mt-1 text-meta text-fg-subtle" data-testid="agent-extra-devices-model-hint">
-          {t('agents.devices.modelHint', { n: String(running.length) })}
+          {t(allowed.some((r) => refusedOf(r.operatorId)) ? 'agents.devices.modelHintRefused' : 'agents.devices.modelHint', { n: String(allowed.length) })}
         </p>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {!adding ? (
-          <button type="button" className="rounded-row px-1 text-meta font-medium text-accent hover:underline disabled:opacity-50"
+          <button type="button" className="rounded-row px-1 text-meta font-medium text-link hover:underline disabled:opacity-50"
             disabled={off || addable.length === 0} onClick={() => setAdding(true)}>
             {t('agents.devices.add')}
           </button>
@@ -370,18 +399,27 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
       {adding && needLine && (
         <fieldset className="mt-2 rounded-row bg-surface-sunken px-3 py-2 text-meta" data-testid="agent-extra-devices-need-line">
           <legend className="sr-only">{t('agents.devices.needLineTitle')}</legend>
-          <p role="status" className="max-w-[68ch] text-fg [overflow-wrap:anywhere]">{t('agents.devices.needLine', { name: nameOf(pick) })}</p>
+          <p role="status" className="max-w-[68ch] text-fg [overflow-wrap:anywhere]">{t(firstChoice ? 'agents.devices.needLine' : 'agents.devices.needLineNone', { name: nameOf(pick) })}</p>
           <div className="mt-1.5 flex flex-col gap-1">
-            {choices.map((c, i) => (
-              <label key={c.id} className="flex min-w-0 items-center gap-2 text-fg">
-                <input ref={i === 0 ? firstLineRef : undefined} type="radio" name={`device-line-${agentId}`} className="app-radio" value={c.id}
-                  checked={line === c.id} disabled={off} onChange={() => setLine(c.id)} />
-                <span className="min-w-0 [overflow-wrap:anywhere]">{c.name}</span>
-              </label>
+            {choiceGroups.map((g) => (
+              <div key={g.kind} role="group" aria-labelledby={`device-line-${agentId}-${g.kind}`} className="mb-1 flex flex-col gap-1" data-testid={`agent-extra-devices-lines-${g.kind}`}>
+                <div id={`device-line-${agentId}-${g.kind}`} className="font-semibold text-fg-muted">
+                  {t(g.kind === 'pool' ? 'execCred.kind.pool' : g.kind === 'local' ? 'agents.devices.lineLogins' : 'execCred.kind.key')}
+                </div>
+                {g.rows.map((c) => (
+                  <label key={c.id} className="flex min-w-0 items-center gap-2 text-fg">
+                    <input ref={c.id === firstChoice ? firstLineRef : undefined} type="radio" name={`device-line-${agentId}`} className="app-radio" value={c.id}
+                      checked={line === c.id} disabled={off || c.needsLogin} onChange={() => setLine(c.id)} />
+                    <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{c.name}{c.tag && <span className="font-normal text-fg-subtle"> · {c.tag}</span>}</span>
+                    {c.service && <span className="shrink-0 rounded-row border border-border px-1.5 text-fg-muted">{c.service}</span>}
+                    {c.needsLogin && <span className="shrink-0 text-danger"><span aria-hidden>✗ </span>{t('agents.devices.needsLogin')}</span>}
+                  </label>
+                ))}
+              </div>
             ))}
             {onAddKey && (
               <button type="button" data-testid="agent-extra-devices-add-key" disabled={off}
-                className="w-fit rounded-row px-1 text-left text-meta font-medium text-accent hover:underline disabled:opacity-50"
+                className="w-fit rounded-row px-1 text-left text-meta font-medium text-link hover:underline disabled:opacity-50"
                 // 키 줄은 목록 끝에 바로 선다 — 줄을 따로 고를 것이 없으니 [더하기]를 다시 연다.
                 onClick={() => { setNeedLine(false); setLine(''); onAddKey(); }}>
                 {t('agents.devices.addKey')}

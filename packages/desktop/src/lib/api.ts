@@ -1,4 +1,5 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from './memoryCleanupSettings';
+import type { DeviceRunner } from './deviceRunner';
 import type { AgentActivityView as VisibleTurn } from '@harkroom/shared';
 import type { AgentActivityView, AgentStateView } from './agentStates';
 import type {
@@ -62,6 +63,8 @@ export interface SecretView {
   createdByAgentId?: string | null; createdCauseMessageId?: string | null; valueSetByAgentId?: string | null;
   /** 실행 탭의 「키 넣기」로 만든 비밀(서버 230). 키 줄 하나와 수명을 같이한다 — 비밀 화면에서는 지우기만 한다. 옛 서버는 칸이 없다. */
   execEntered?: boolean;
+  /** 이 비밀을 키로 쓰는 AI 연결들(서버 0.5.616~). 에이전트에게 준 것(`grantCount`)과 따로 센다. 옛 서버는 칸이 없다. */
+  connections?: { credentialId: string | null; name: string | null; baseUrl: string; provider: string }[];
 }
 /** 비밀을 파일로 받을 수 있는 에이전트(`secret.mount`). channelId null = 모든 채널, operatorId null = 아무 오퍼레이터. */
 export interface SecretGrantView {
@@ -2099,7 +2102,9 @@ export interface ExecLinesView {
   /** 계정 풀을 넣을 때 서버가 견주는 기기(배정 ∪ 더한 기기). 옛 서버는 없다 — 그때는 모르는 것이다. */
   poolDevices?: string[];
   lines: ExecLineStatus[];
-  devices: { operatorId: string; assigned: boolean; usable: boolean; newThread: { credentialId?: string | null; local?: boolean; blocked?: string } }[];
+  devices: { operatorId: string; assigned: boolean; usable: boolean; newThread: { credentialId?: string | null; local?: boolean; blocked?: string };
+    /** 그 기기에서 러너가 어떤가. 옛 서버는 싣지 않는다. */
+    runner?: DeviceRunner }[];
 }
 /** `baseUrl`·`secretId` 는 같은 연결이 이미 있는지 볼 때만 쓴다(s363 R6). */
 export interface ExecKeyLinkRow { id: string; name: string; baseUrl?: string; secretId?: string | null }

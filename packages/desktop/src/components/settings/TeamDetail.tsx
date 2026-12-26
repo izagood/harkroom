@@ -273,7 +273,7 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
             />
             {isAdmin && (
               <Button
-                variant="primary"
+                variant="solid"
                 disabled={busy || editName.trim() === team.name}
                 onClick={() => void submitEdit()}
               >

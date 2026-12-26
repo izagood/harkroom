@@ -366,8 +366,8 @@ describe('커스텀 키(직접 주소·모델·추가 env)', () => {
     fireEvent.click(await screen.findByTestId('exec-key-add-open'));
     const on = screen.getByTestId('exec-key-mode-official');
     expect(on.getAttribute('aria-pressed')).toBe('true');
-    expect(on.className).toContain('bg-accent-surface');
-    expect(on.className).not.toContain(' bg-accent ');
+    expect(on.className).toContain('bg-state-active-surface');
+    expect(on.className).not.toContain(' bg-fg ');
     expect(screen.queryByTestId('exec-key-custom-locked')).toBeNull();
   });
 

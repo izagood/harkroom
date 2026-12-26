@@ -827,11 +827,11 @@ pub async fn approve(
         .bind(actor)
         .bind(&first.agent_id)
         .bind(
-            json!({
+            crate::direct::audit_detail(json!({
                 "requestId": first.request, "kind": first.kind, "channelId": first.channel_id,
                 "asOwner": true, "grantExpiresAt": until_iso, "grantMode": "once",
                 "target": format!("{}:{}", first.kind, first.resource_id),
-            })
+            }))
             .to_string(),
         )
         .execute(&mut *tx)

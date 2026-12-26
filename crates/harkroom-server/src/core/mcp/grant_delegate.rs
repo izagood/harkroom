@@ -658,7 +658,7 @@ async fn write_pending(
     sqlx::query(PENDING_AUDIT_SQL)
         .bind(&me.id)
         .bind(n.target)
-        .bind(pending_detail(&id, a, n, cause).to_string())
+        .bind(crate::direct::audit_detail(pending_detail(&id, a, n, cause)).to_string())
         .execute(&mut *tx)
         .await?;
     crate::write::emit_event(
@@ -682,7 +682,7 @@ async fn deny(
     sqlx::query(AUDIT_SQL)
         .bind(&me.id)
         .bind(&a.connector)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(write)
         .await
         .ok()?;

@@ -234,12 +234,12 @@ async fn collect(
     let mut out = Vec::with_capacity(rows.len());
     for (id, disabled, stop_requested_at, stop_acked, assigned, live_turns, present, tokens) in rows
     {
+        let refusal = core.hub.refusal_of(assigned.as_deref(), &id);
         let devices = assigned
             .into_iter()
             .chain(extra.remove(&id).unwrap_or_default())
             .map(|op| core.hub.agent_on(&op, &id))
             .collect();
-        let refusal = core.hub.refusal_of(&id);
         let verdict = judge(&Facts {
             disabled,
             stop_requested_at,

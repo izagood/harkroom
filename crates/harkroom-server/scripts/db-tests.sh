@@ -24,14 +24,28 @@ admin() { psql "$PGADMIN_URL" -v ON_ERROR_STOP=1 -qAt -c "$1"; }
 
 # 새 DB 시험 파일을 만들고 위 목록에 안 넣으면 CI 는 그 시험을 조용히 건너뛴 채 초록이 된다 — 여기서 막는다.
 # (주석이 아닌 줄에서 `HARKROOM_TEST_DATABASE_URL` 을 읽는 `tests/*.rs` 는 TESTS 나 NOT_LISTED 에 있어야 한다.)
+# `grep -q` 를 쓰지 않는다 — 먼저 끝나면 앞 grep 이 SIGPIPE 로 죽고, pipefail 이 그것을 「없다」로 읽는다.
+reads_test_db() { grep -v '^[[:space:]]*//' "$1" | grep 'HARKROOM_TEST_DATABASE_URL' >/dev/null; }
+crates="$(dirname "$here")"
 unlisted=()
 for f in "$here"/tests/*.rs; do
   n="$(basename "$f" .rs)"
-  grep -v '^[[:space:]]*//' "$f" | grep -q 'HARKROOM_TEST_DATABASE_URL' || continue
+  reads_test_db "$f" || continue
   case " ${TESTS[*]} ${NOT_LISTED[*]} " in *" $n "*) ;; *) unlisted+=("$n") ;; esac
 done
 if [ "${#unlisted[@]}" -gt 0 ]; then
   echo "::error::DB 시험인데 scripts/db-test-grants.sh 의 TESTS 에 없다: ${unlisted[*]}"
+  exit 1
+fi
+# 위 목록이 못 보는 자리(이 crate 의 `src`·`tests/` 아래 폴더, 다른 crate 전부)에 DB 시험이 생겨도 같은 까닭으로 막는다. 아래에서 따로 도는
+# `harkroom-bus/tests/publish.rs` 만 뺀다.
+elsewhere=()
+while IFS= read -r f; do
+  case "$f" in "$here"/tests/*/*) ;; "$here"/tests/*.rs | */harkroom-bus/tests/publish.rs) continue ;; esac
+  if reads_test_db "$f"; then elsewhere+=("${f#"$crates"/}"); fi
+done < <(find "$crates" -name target -prune -o -name '*.rs' -print)
+if [ "${#elsewhere[@]}" -gt 0 ]; then
+  echo "::error::이 스크립트가 돌지 않는 자리에 DB 시험이 있다(여기서 돌게 더하라): ${elsewhere[*]}"
   exit 1
 fi
 

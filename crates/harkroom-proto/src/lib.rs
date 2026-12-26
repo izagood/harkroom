@@ -293,6 +293,18 @@ pub mod p2 {
         /// 옛 서버는 안 실으므로 기본 `false`, 옛 오퍼레이터는 모르는 칸이라 버린다.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub runner_pool: bool,
+        /// 이 기기의 주인이 이 에이전트의 실행 줄에 넣은 **계정 풀**(하네스·이름) 가운데 이 기기에 있는 것. 오퍼레이터는 로컬 설정에
+        /// 없는 에이전트를 이것과 자기가 아는 것(기기 주인·이 기기의 풀)으로 다시 재서 자동으로 받는다 — 서버 말만으로는 받지 않는다.
+        /// 옛 서버는 안 실으므로 기본 빈 목록(= 자동으로 받지 않음), 옛 오퍼레이터는 모르는 칸이라 버린다.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub line_pools: Vec<LinePool>,
+    }
+
+    /// 계정 풀 하나 — 서버 하네스 이름과 풀 이름만.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct LinePool {
+        pub harness: String,
+        pub name: String,
     }
 
     /// `protocol: 1` 만 받는 표지.

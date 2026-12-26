@@ -144,7 +144,7 @@ export function ExecLaneMoveBand({ agentId, harness, lane, canEdit, onMoved, use
       ) : (
         <div className="flex flex-wrap gap-2">
           {canEdit && (
-            <button type="button" className="min-h-7 rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50" disabled={busy || lane.secrets === null} data-testid="exec-lane-move" onClick={() => void move()}>
+            <button type="button" className="min-h-7 rounded-row bg-fg px-3 py-1 text-meta font-medium text-surface hover:opacity-90 disabled:opacity-50" disabled={busy || lane.secrets === null} data-testid="exec-lane-move" onClick={() => void move()}>
               {busy ? t('execCred.lane.moving') : t('execCred.lane.move')}
             </button>
           )}

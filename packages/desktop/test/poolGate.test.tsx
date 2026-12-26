@@ -68,7 +68,7 @@ describe('PoolGateBand', () => {
     expect(el.textContent).toMatch(/어디에도 배정되지 않아/);
     expect(el.className).toMatch(/bg-warning-surface/);
     expect(buttons()).toEqual(['agent-pool-gate-run-here']);
-    expect(screen.getByTestId('agent-pool-gate-run-here').className).toMatch(/bg-accent/);
+    expect(screen.getByTestId('agent-pool-gate-run-here').className).toMatch(/\bbg-fg\b/);
     fireEvent.click(screen.getByTestId('agent-pool-gate-run-here'));
     expect(p.onRunHere).toHaveBeenCalledTimes(1);
   });
@@ -85,7 +85,7 @@ describe('PoolGateBand', () => {
     expect(screen.getByTestId('agent-pool-gate').className).not.toMatch(/bg-warning-surface/);
     expect(screen.getByTestId('agent-pool-gate').className).toMatch(/bg-surface-raised/);
     expect(buttons()).toEqual(['agent-pool-gate-goto']);
-    expect(screen.getByTestId('agent-pool-gate-goto').className).not.toMatch(/bg-accent/);
+    expect(screen.getByTestId('agent-pool-gate-goto').className).not.toMatch(/\bbg-(accent|fg)\b/);
     fireEvent.click(screen.getByTestId('agent-pool-gate-goto'));
     expect(p.onGoToAssignment).toHaveBeenCalledTimes(1);
     // 최근 턴 값이 없으면 그 줄을 생략한다(E4 A).
@@ -111,7 +111,7 @@ describe('PoolGateBand', () => {
     const p = band({ kind: 'half' });
     expect(screen.getByTestId('agent-pool-gate').textContent).toMatch(/오퍼레이터에 켜져 있지 않다/);
     expect(buttons()).toEqual(['agent-pool-gate-enable']);
-    expect(screen.getByTestId('agent-pool-gate-enable').className).toMatch(/bg-accent/);
+    expect(screen.getByTestId('agent-pool-gate-enable').className).toMatch(/\bbg-fg\b/);
     fireEvent.click(screen.getByTestId('agent-pool-gate-enable'));
     expect(p.onEnableHere).toHaveBeenCalledTimes(1);
   });
@@ -129,7 +129,7 @@ describe('PoolGateKept — 잠긴 목록 아래 한 줄(designer s2)', () => {
     expect(screen.getByTestId('agent-pool-gate-kept').textContent).toMatch(/이 순서가 그대로 쓰인다/);
     const clear = screen.getByTestId('agent-pool-gate-clear');
     expect(clear.className).toMatch(/underline/);
-    expect(clear.className).not.toMatch(/bg-accent/);
+    expect(clear.className).not.toMatch(/\bbg-(accent|fg)\b/);
     fireEvent.click(clear);
     expect(onClear).toHaveBeenCalledTimes(1);
   });
