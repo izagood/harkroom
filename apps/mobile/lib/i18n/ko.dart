@@ -347,6 +347,10 @@ class StringsKo implements Strings {
 
   @override
   String get permAskAddLine => '위임장에 줄을 더할까?';
+  @override
+  String get permAskCommand => '허락 요청';
+  @override
+  String get permApproveThisRun => '이번 실행만 허락';
 
   @override
   String get permAskNewMandate => '위임장을 만들고 줄을 더할까?';
@@ -393,11 +397,53 @@ class StringsKo implements Strings {
   @override
   String permResultTurn(String who) => '이번 턴만 허락함 · $who';
   @override
+  String permResultThisRun(String who) => '이번 실행만 허락함 · $who';
+  @override
+  String permResultWeek(String who) => '7일 허락함 · $who';
+  @override
+  String get permApproveWeek => '이 명령만 7일 허락';
+  @override
+  String get permAskerYou => '나';
+  @override
+  String get permAskerOwner => '소유자';
+  @override
+  String get permAskerOther => '다른 사람';
+  @override
+  String get permAskerUnknown => '모름';
+  @override
+  String get permAskerUnseen => '이름을 볼 수 없는 사람';
+  @override
+  String get permUnreadHead => '명령을 다 읽지 못했다';
+  @override
+  String get permUnreadWhy => '무엇이든 바꿀 수 있다고 보고 승인한다';
+  @override
+  String get permWeekHead => '7일 허락하면';
+  @override
+  String get permWeekRunsFileCode => '이 명령은 파일에 적힌 코드를 실행해. 7일 안에 에이전트가 그 파일을 바꾸면 카드 없이 다른 일이 실행될 수 있어. 머지·push·배포도 포함돼.';
+  @override
+  String get permWeekScopeAnyone => '7일 허락은 누가 시킨 일이든 통한다';
+  @override
+  String get permNoWeekHead => '7일 허락 없음';
+  @override
+  String permWeekScopeAsker(String name) => '7일 허락은 ${_iga(name)} 시킨 일에만 통한다';
+  @override
+  String permNoWeekWhy(String code) => switch (code) {
+        'asker_unknown' => '누가 시킨 일인지 알 수 없다',
+        'piped' => '여러 명령을 이은 줄이다',
+        'not_listed' => '승인 뒤에 새 코드를 받아 올 수 있는 명령이다',
+        'reads_files' => '승인이 파일의 지금 내용에 묶인다',
+        _ => '무엇이 들었는지 다 알 수 없다',
+      };
+  @override
   String get permApproveTurn => '이번 턴만';
   @override
   String get permLimitTurn => '이 턴 끝까지';
   @override
   String get permStateTurn => '이번 턴만 허락함';
+  @override
+  String get permStateThisRun => '이번 실행만 허락함';
+  @override
+  String get permStateWeek => '7일 허락함';
 
   @override
   String permResultOnce(String who) => '이번 한 번 허락함 · $who';

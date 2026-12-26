@@ -413,11 +413,12 @@ pub const RELAY_OTHERS: Switch = Switch {
 };
 
 /// 실행 판정기 입구(`judge`). `shadow` 이면 명령 승인을 찾는 길이 답한 뒤 새 판정을 옆에서 내고 다른 수와 걸린 시간만 적는다
-/// (`judge_shadow`) — 답은 그대로다. 새 판정으로 답하는 값은 아직 없고, 뒤에 더해지면 권한을 넓힐 수 있어 등급은 카드다.
+/// (`judge_shadow`) — 답은 그대로다. `on` 이면 그 기록에 더해 명령 승인 카드가 어떤 줄이든 받고 이번 실행·7일 단추를 두며, 파일의
+/// 코드를 실행하는 명령의 앞부분 꼴은 도구 카드로도 청하지 못한다(`approval_line`). 권한을 넓힐 수 있어 등급은 카드다.
 /// 주체는 턴을 도는 에이전트다.
 pub const JUDGE: Switch = Switch {
     key: "HARKROOM_JUDGE",
-    values: &["off", "shadow"],
+    values: &["off", "shadow", "on"],
     default: "off",
     grade: Grade::Card,
 };
@@ -723,7 +724,7 @@ mod tests {
         assert_eq!(GRANT_PRINCIPAL.default, "off");
         assert_eq!(GRANT_PRINCIPAL.grade, Grade::Card);
         assert_eq!(JUDGE.key, "HARKROOM_JUDGE");
-        assert_eq!(JUDGE.values, ["off", "shadow"]);
+        assert_eq!(JUDGE.values, ["off", "shadow", "on"]);
         assert_eq!(JUDGE.default, "off");
         assert_eq!(JUDGE.grade, Grade::Card);
         assert_eq!(PRINCIPAL_ASK.key, "HARKROOM_PRINCIPAL_ASK");

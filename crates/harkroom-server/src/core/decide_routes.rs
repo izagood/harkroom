@@ -534,6 +534,7 @@ pub fn is_approve_option(option: &str) -> bool {
             | "approve_once"
             | "approve_hour"
             | "approve_scope"
+            | super::approval_line::OPTION_WEEK
             | super::card_work::OPTION
     )
 }

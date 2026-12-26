@@ -275,6 +275,7 @@ async fn asking_again_supersedes_expired_and_lapsed_requests() {
             thread: THREAD,
             denial: None,
             mandate: None,
+            asker: None,
             now: AT1,
             expires: AT2,
         },

@@ -72,6 +72,68 @@ describe('W4 mandate line card', () => {
     fireEvent.click(screen.getByTestId('ask-option-approve_once'));
     expect(answerAsk).toHaveBeenCalledWith('m1', 'approve_once', 'c1');
   });
+  describe('command card with this-run and 7-day buttons', () => {
+    const LIMITS = { approve_once: { untilMs: 3_600_000, uses: 1 }, approve_turn: { turn: true }, approve_exact_7d: { untilMs: 7 * 86_400_000 } };
+    const command = (approval: Record<string, unknown>, asker: string | null, pr: Record<string, unknown> = {}, ask: Record<string, unknown> = {}) => card({
+      options: approval.week ? ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny'] : ['approve_once', 'approve_turn', 'deny'], ask,
+      pr: { kind: 'command', mandate: undefined, target: 'npm run build', askerAccountId: asker, approval, line: { cap: 'command', scope: 'npm run build', limits: LIMITS }, ...pr },
+    });
+    const RUNS = { week: true, noWeek: null, runsFileCode: true, byPrincipal: true };
+
+    it('narrowest first, once is primary, no limit chips, and the 7-day warning in full', () => {
+      render(<AskCard message={command(RUNS, ME)} />);
+      const ids = screen.getAllByTestId(/^ask-option-/).map((b) => b.dataset.testid);
+      expect(ids).toEqual(['ask-option-approve_once', 'ask-option-approve_turn', 'ask-option-approve_exact_7d', 'ask-option-deny']);
+      expect(screen.queryByTestId('mandate-line-limits')).toBeNull();
+      expect(document.body.textContent).toContain('허락 요청');
+      expect(document.body.textContent).not.toContain('위임장');
+      expect(screen.getByTestId('week-notes').textContent).toBe('⚠7일 허락하면 — 이 명령은 파일에 적힌 코드를 실행해. 7일 안에 에이전트가 그 파일을 바꾸면 카드 없이 다른 일이 실행될 수 있어. 머지·push·배포도 포함돼.');
+      expect(screen.getByTestId('asker-tag').textContent).toBe('나');
+      fireEvent.click(screen.getByTestId('ask-option-approve_exact_7d'));
+      expect(answerAsk).toHaveBeenCalledWith('m1', 'approve_exact_7d', 'c1');
+    });
+    it('someone else asked: says who, and that 7 days covers only their tasks', () => {
+      render(<AskCard message={command({ ...RUNS, runsFileCode: false }, 'other')} />);
+      expect(screen.getByTestId('asker-row').textContent).toContain('@carol 다른 사람');
+      expect(screen.getByTestId('week-notes').textContent).toContain('시킨 일에만 통한다');
+    });
+    it('no 7-day button: says why', () => {
+      render(<AskCard message={command({ week: false, noWeek: 'unread', runsFileCode: false, byPrincipal: true }, null)} />);
+      expect(screen.queryByTestId('ask-option-approve_exact_7d')).toBeNull();
+      expect(screen.getByTestId('asker-tag').textContent).toBe('모름');
+      expect(screen.getByTestId('week-notes').textContent).toContain('명령을 다 읽지 못했다');
+      expect(screen.getByTestId('week-notes').textContent).toContain('7일 허락 없음');
+    });
+    it('approved for 7 days: the head says until when', () => {
+      const until = new Date(Date.now() + 6 * 86_400_000);
+      render(<AskCard message={command(RUNS, ME, { status: 'granted', grantExpiresAt: until.toISOString() }, { answeredWith: 'approve_exact_7d', answeredBy: ME })} />);
+      const date = `${String(until.getMonth() + 1).padStart(2, '0')}/${String(until.getDate()).padStart(2, '0')}`;
+      expect(document.body.textContent).toContain(date);
+      expect(screen.queryByTestId('ask-option-approve_once')).toBeNull();
+    });
+    describe('mirror', () => {
+      const mirror = { rootId: ROOT, neutral: false, kind: 'command', ownerAccountId: ME, askerAccountId: 'other', approval: RUNS, line: { cap: 'command', scope: 'npm run build', limits: LIMITS } };
+      const options = ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny'];
+      it('a decider sees who asked, the warning and the same buttons', () => {
+        render(<AskCard message={card({ mirror, options })} />);
+        expect(screen.getByTestId('asker-row').textContent).toContain('다른 사람');
+        expect(screen.getByTestId('week-notes').textContent).toContain('7일 허락하면');
+        expect(screen.getAllByTestId(/^ask-option-/).map((b) => b.dataset.testid)).toEqual(options.map((o) => `ask-option-${o}`));
+      });
+      it('someone who cannot decide does not see who asked', () => {
+        useActiveStore.getState().set({ me: acc('other', 'carol') });
+        render(<AskCard message={card({ mirror, options })} />);
+        expect(screen.queryByTestId('asker-row')).toBeNull();
+        expect(screen.queryByTestId('ask-option-approve_exact_7d')).toBeNull();
+      });
+    });
+    it('a card without the new fields is drawn as before', () => {
+      render(<AskCard message={card({ options: ['approve_once', 'deny'], pr: { kind: 'command', line: { cap: 'command', scope: 'x', limits: { approve_once: { uses: 1 } } } } })} />);
+      expect(screen.queryByTestId('asker-row')).toBeNull();
+      expect(screen.queryByTestId('week-notes')).toBeNull();
+      expect(screen.getByTestId('mandate-line-limits')).toBeTruthy();
+    });
+  });
   it('original merge-refusal card: one card — PR/head inside, [이번 한 번] secondary once, account row inside the card', () => {
     setController({ answerAsk, closeAsk: vi.fn(), approvePermissionOnce: vi.fn(), getMergeAccounts: vi.fn(async () => ({ operatorId: null, report: null })) } as unknown as Controller);
     render(<AskCard message={card({ pr: { kind: 'merge', line: LINE, once: { number: 404, headSha: '7b7dd25abc', reason: 'not_granted' } } })} />);

@@ -6,6 +6,7 @@ import { getController } from '../state/controller';
 import { useLocale, useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
 import { isMergeCard, mergePromptText } from '../lib/mergeCardText';
+import { OPTION_WEEK, readApproval } from './CommandApproval';
 import { cardContextText, MandateLineBody, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
 import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
@@ -103,6 +104,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const lineHeadOwnerId = typeof lined?.request?.ownerAccountId === 'string' ? lined.request.ownerAccountId : lined?.mandate?.ownerId ?? null;
   const lineHead = lined?.line && !ciOnce
     ? (() => {
+      // 단추가 셋인 명령 카드는 위임장에 줄을 더하지 않는다.
+      if (readApproval(lined)) return t('speech.ask.permission');
       // r5(designer s1): 소유자 이름을 모르면 「· {owner} 차례」 꼬리 없이(모바일과 같다).
       // designer 시안 v2 ②: 서버 값이 있으면 보는 사람마다 — 정할 수 있으면 「· 네가 정할 수 있다」, 없으면 꼬리 없음.
       // 받기 전·옛 서버는 전처럼 「· {owner} 차례」(소유자면 버튼이 이미 서 있다).
@@ -476,7 +479,9 @@ export function lineResultKey(id: string | null): 'mandateCard.result.denied' | 
  * 허락한 범위를 실제보다 좁게 말한다(#1713 designer nit 1: 기한으로 쓴다, 지났으면 「7일 허락 끝남」).
  */
 export function standingResultOf(request: Record<string, unknown> | null | undefined, answeredWith: string | null): { key: 'mandateCard.result.standingUntil' | 'mandateCard.result.standingEnded'; date: string } | null {
-  if (!grantedWithoutLine(request) || !isStandingAnswer(answeredWith)) return null;
+  // 명령 카드의 7일은 답이 말한다 — 같은 카드의 다른 답은 1회·이번 실행이라 기한을 7일로 읽지 않는다.
+  const week = answeredWith === OPTION_WEEK && request?.status === 'granted' && typeof request.grantExpiresAt === 'string';
+  if (!week && (!grantedWithoutLine(request) || !isStandingAnswer(answeredWith))) return null;
   const until = new Date(String(request!.grantExpiresAt));
   return { key: until.getTime() > Date.now() ? 'mandateCard.result.standingUntil' : 'mandateCard.result.standingEnded', date: mmdd(until) };
 }

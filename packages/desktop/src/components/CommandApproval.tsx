@@ -1,0 +1,106 @@
+import type { ReactNode } from 'react';
+import { useActiveStore } from '../state/communities';
+import { useT } from '../i18n/useT';
+import type { CardSource } from './MandateLineBody';
+
+/**
+ * 명령 승인 카드의 새 칸(designer 시안 v2) — 「시킨 사람」 줄과, 줄 상자 맨 아래에 모은 7일 허락 이야기(경고 · 통하는 범위 · 단추가 없는 까닭).
+ * 서버가 `permissionRequest.askerAccountId`·`approval` 을 실을 때만 선다. 원본을 볼 수 있는 거울에는 `permissionMirror` 로 같은 칸이 온다.
+ */
+
+/** 7일 단추의 선택지 id — 명령 카드의 `approve` 는 [이번 한 번]이라 따로 둔다. */
+export const OPTION_WEEK = 'approve_exact_7d';
+
+const NO_WEEK = ['unread', 'piped', 'not_listed', 'reads_files', 'asker_unknown'] as const;
+type NoWeek = (typeof NO_WEEK)[number];
+
+export interface CommandApproval {
+  week: boolean;
+  noWeek: NoWeek | null;
+  runsFileCode: boolean;
+  byPrincipal: boolean;
+}
+
+export function readApproval(src: CardSource): CommandApproval | null {
+  const from = src.mirror ?? src.request;
+  const a = from?.kind === 'command' ? (from.approval as Record<string, unknown> | undefined) : undefined;
+  if (!a || typeof a !== 'object') return null;
+  return {
+    week: a.week === true,
+    noWeek: NO_WEEK.find((c) => c === a.noWeek) ?? null,
+    runsFileCode: a.runsFileCode === true,
+    byPrincipal: a.byPrincipal === true,
+  };
+}
+
+/** 시킨 사람 id. `undefined` 는 서버가 싣지 않은 카드, `null` 은 모름. */
+export function readAsker(src: CardSource): string | null | undefined {
+  const v = (src.mirror ?? src.request)?.askerAccountId;
+  return v === null || typeof v === 'string' ? v : undefined;
+}
+
+function useAskerName(id: string | null | undefined): { name: string; handle: string | null } | null {
+  const t = useT();
+  const a = useActiveStore((s) => (id && Object.hasOwn(s.accounts, id) ? s.accounts[id] : undefined));
+  if (!id) return null;
+  return { name: a?.displayName || a?.handle || t('commandCard.asker.unseen'), handle: a?.handle ?? null };
+}
+
+function Tag({ strong, children }: { strong: boolean; children: ReactNode }) {
+  return <span className={`rounded-sm border px-1.5 text-meta ${strong ? 'border-fg font-semibold text-fg' : 'border-border text-fg-muted'}`} data-testid="asker-tag">{children}</span>;
+}
+
+export function AskerRow({ src, ownerId }: { src: CardSource; ownerId: string | null }) {
+  const t = useT();
+  const me = useActiveStore((s) => s.me?.id ?? null);
+  const id = readAsker(src);
+  const who = useAskerName(id);
+  if (id === undefined) return null;
+  const tag = !id ? 'unknown' : id === me ? 'you' : id === ownerId ? 'owner' : 'other';
+  return (
+    <div className="mb-1 flex flex-wrap items-baseline gap-x-2 text-meta" data-testid="asker-row" data-asker={tag}>
+      <span className="text-fg-muted">{t('ownerAsk.askedBy')}</span>
+      <span className="text-fg">
+        {who && <>{who.name}{who.handle && <span className="text-fg-muted"> @{who.handle}</span>}{' '}</>}
+        <Tag strong={tag === 'other' || tag === 'unknown'}>{t(`commandCard.asker.${tag}`)}</Tag>
+      </span>
+    </div>
+  );
+}
+
+/** 줄 상자 맨 아래의 줄들. `deciding` 이 거짓이면(정할 수 없는 사람) 7일 이야기는 빼고 못 읽은 명령의 경고만 남긴다. */
+export function WeekNotes({ src, deciding, joined = false }: { src: CardSource; deciding: boolean; /** 위에 경고 목록이 있으면 한 목록으로 잇는다. */ joined?: boolean }) {
+  const t = useT();
+  const a = readApproval(src);
+  const id = readAsker(src);
+  const me = useActiveStore((s) => s.me?.id ?? null);
+  const who = useAskerName(id);
+  if (!a) return null;
+  const rows: ReactNode[] = [];
+  if (a.noWeek === 'unread') {
+    rows.push(<Row key="unread" warn id="unread"><b className="font-semibold">{t('commandCard.unread.head')}</b> — {t('commandCard.unread.why')}</Row>);
+  }
+  if (deciding && a.week && a.runsFileCode) {
+    rows.push(<Row key="code" warn id="runs-file-code"><b className="font-semibold">{t('commandCard.week.head')}</b> — {t('commandCard.week.runsFileCode')}</Row>);
+  }
+  // 내가 시킨 일에만 통하는 것은 당연하게 읽힌다 — 다른 사람이 시켰거나 아예 가르지 않을 때만 범위를 말한다.
+  if (deciding && a.week && a.byPrincipal && who && id !== me) {
+    rows.push(<Row key="scope" id="scope">{t('commandCard.week.scopeAsker', { name: who.name })}</Row>);
+  }
+  if (deciding && a.week && !a.byPrincipal) {
+    rows.push(<Row key="scope" id="scope">{t('commandCard.week.scopeAnyone')}</Row>);
+  }
+  if (deciding && !a.week && a.noWeek) {
+    rows.push(<Row key="none" id="no-week"><b className="font-semibold text-fg">{t('commandCard.noWeek.head')}</b> — {t(`commandCard.noWeek.${a.noWeek}`)}</Row>);
+  }
+  return rows.length > 0 ? <ul className={joined ? '' : 'mt-1.5 border-t border-dashed border-border pt-1.5'} data-testid="week-notes">{rows}</ul> : null;
+}
+
+function Row({ warn = false, id, children }: { warn?: boolean; id: string; children: ReactNode }) {
+  return (
+    <li className={`mt-0.5 flex gap-1.5 text-meta ${warn ? 'text-warning' : 'text-fg-muted'}`} data-note={id}>
+      <span aria-hidden>{warn ? '⚠' : '·'}</span>
+      <span>{children}</span>
+    </li>
+  );
+}
