@@ -176,12 +176,12 @@ describe('McpServersSettings — 이 맥 칸', () => {
       { name: 'github', credentialKind: 'community' }, { name: 'linear', credentialKind: 'personal' },
     ]);
     render(<McpServersSection />);
-    expect((await screen.findByTestId('agent-mcp-auth-start-slack')).textContent).toBe('인증');
-    expect(screen.getByTestId('agent-mcp-auth-slack').textContent).toContain('인증 필요');
-    expect(screen.getByTestId('agent-mcp-auth-start-jira').textContent).toBe('다시 인증');
-    expect(screen.getByTestId('agent-mcp-auth-jira').textContent).toContain('거부됨');
+    expect((await screen.findByTestId('agent-mcp-auth-start-slack')).textContent).toBe('로그인');
+    expect(screen.getByTestId('agent-mcp-auth-slack').textContent).toContain('로그인 필요');
+    expect(screen.getByTestId('agent-mcp-auth-start-jira').textContent).toBe('다시 로그인');
+    expect(screen.getByTestId('agent-mcp-auth-jira').textContent).toContain('다시 로그인 필요');
     expect(screen.getByTestId('mcp-cell-primary-github').textContent).toBe('편집');
-    expect(screen.getByTestId('agent-mcp-auth-github').textContent).toContain('인증됨');
+    expect(screen.getByTestId('agent-mcp-auth-github').textContent).toContain('로그인됨');
     expect(screen.getByTestId('mcp-server-local-linear').textContent).toContain('없음');
     expect(screen.getByTestId('mcp-cell-primary-linear').textContent).toBe('이 맥에 추가');
   });
@@ -193,7 +193,7 @@ describe('McpServersSettings — 이 맥 칸', () => {
     fake([{ name: 'slack', credentialKind: 'personal' }, { name: 'github', credentialKind: 'community' }]);
     render(<McpServersSection />);
     const slack = (await screen.findByTestId('agent-mcp-auth-slack')).textContent ?? '';
-    expect(slack).toMatch(/인증됨 · \S/);
+    expect(slack).toMatch(/로그인됨 · \S/);
     expect(screen.getByTestId('agent-mcp-auth-github').textContent).not.toContain('·');
   });
 
@@ -216,7 +216,7 @@ describe('McpServersSettings — 이 맥 칸', () => {
     fake([{ name: 'github', credentialKind: 'community' }]);
     render(<McpServersSection />);
     fireEvent.click(await screen.findByTestId('mcp-cell-menu-github'));
-    fireEvent.click(await screen.findByRole('menuitem', { name: '인증 해제 (이 맥의 토큰만)' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '로그아웃 (이 맥만)' }));
     await waitFor(() => expect(calls).toContainEqual({ cmd: 'operator_mcp_auth', args: { action: 'forget', name: 'github' } }));
   });
 
@@ -708,7 +708,7 @@ describe('McpServersSettings — 이 맥에 배정된 에이전트', () => {
     const line = await screen.findByTestId('mcp-cell-missing-on-jira');
     expect(line.textContent).toContain('task_manager');
     expect(line.textContent).not.toContain('infra_bot');
-    expect(screen.getByTestId('mcp-cell-primary-jira').className).toContain('bg-accent');
+    expect(screen.getByTestId('mcp-cell-primary-jira').className).toContain('bg-fg');
   });
 
   it('「이 맥에서 지우기」 확인창은 이 맥에서 켠 에이전트만, 「커뮤니티에서 삭제」 는 어디서든 켠 에이전트를 보인다', async () => {

@@ -1,0 +1,905 @@
+//! 오퍼레이터 직접 연결 입구(iroh). https 입구 옆에 선 **두 번째 입구**이고, 같은 라우터를 부른다.
+//!
+//! - **기본은 꺼짐.** [`ENV_RELAY`] 가 비어 있으면 아무것도 열지 않는다. 주소가 있는데 비밀 키 파일이 없거나 열려 있으면 기동을 거절한다.
+//! - 등록된 기기([`super::core::operator_device_key::ALLOWED_SQL`])만 받는다. 중계로 온 시도는 악수 전에 공개키로 거르고,
+//!   IP 로 온 시도는 주소를 확인(retry)한 뒤 악수 끝에서 거른다.
+//! - **데이터는 직접 경로로만 오간다.** 고른 경로가 IP 가 아니면 요청을 받지 않고, 직접이던 연결이 중계로 바뀌면 끊는다.
+//! - 기기 키는 로그인을 대신하지 않는다. 요청마다 지금과 같은 토큰을 본다. 로그인·가입·비밀번호 재설정은 이 입구로 받지 않는다.
+//! - 요청에는 [`DirectPeer`] 가 실린다. 클라이언트 주소·감사·요청 수 제한이 이것을 먼저 본다. 들어온 `X-Forwarded-For` 는 지운다.
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderName, Method, Request, StatusCode};
+use axum::response::{IntoResponse, Response};
+use futures_core::Stream;
+use iroh::endpoint::{
+    AfterHandshakeOutcome, Connection, EndpointHooks, Incoming, IncomingAddr, PathEvent,
+    PortmapperConfig, QuicTransportConfig, RecvStream, SendStream, presets,
+};
+use iroh::{Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+use tokio::sync::{Semaphore, broadcast, watch};
+
+/// 중계 주소. 비어 있으면 이 입구가 없다.
+pub const ENV_RELAY: &str = "HARKROOM_DIRECT_RELAY_URL";
+/// 서버 비밀 키 파일(소문자 hex 64자).
+pub const ENV_KEY_FILE: &str = "HARKROOM_DIRECT_KEY_FILE";
+/// 한 스트림 = HTTP/1.1 연결 하나.
+pub const ALPN: &[u8] = b"harkroom/http/1";
+
+/// 악수가 끝나지 않은 연결의 상한(iroh 기본 65,536).
+const PENDING_MAX: usize = 64;
+/// 기기 하나의 연결 수. 넘으면 가장 오래된 것을 끊는다 — 망이 바뀐 기기의 새 연결을 막지 않게.
+const CONNS_PER_DEVICE: usize = 2;
+const STREAMS_PER_CONN: u32 = 32;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// 답 머리가 나올 때까지. 가장 긴 MCP 긴 폴(25초)보다 길다.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
+/// 이 안에 직접 경로가 서지 않으면 끊는다.
+const DIRECT_WAIT: Duration = Duration::from_secs(30);
+/// 고른 길이 닫힌 뒤 다음 길이 정해질 때까지. 넘으면 직접이 아닌 것으로 보고 끊는다.
+const CHOOSE_WAIT: Duration = Duration::from_secs(1);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+const KEEP_ALIVE: Duration = Duration::from_secs(5);
+pub const RECHECK_EVERY: Duration = Duration::from_secs(60);
+/// 허용 목록을 이만큼 못 읽으면 비우고 모두 끊는다.
+const STALE_MAX: Duration = Duration::from_secs(180);
+
+const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 끊는 까닭(QUIC 닫기 코드).
+pub const CLOSE_REVOKED: u32 = 1;
+pub const CLOSE_RELAYED: u32 = 2;
+pub const CLOSE_REPLACED: u32 = 3;
+pub const CLOSE_NO_DIRECT: u32 = 4;
+
+/// 이 입구로 온 요청의 상대. `ip` 는 직접 경로의 실제 주소이고, 모르면 비운다(가짜 값을 넣지 않는다).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectPeer {
+    pub operator_id: String,
+    pub ip: Option<String>,
+}
+
+tokio::task_local! {
+    static PEER: DirectPeer;
+}
+
+/// 지금 도는 요청이 이 입구로 왔으면 그 상대.
+pub fn current_peer() -> Option<DirectPeer> {
+    PEER.try_with(Clone::clone).ok()
+}
+
+/// 웹소켓으로 올라간 뒤의 일은 요청과 다른 task 에서 돈다 — 요청 안에서 `on_upgrade` 에 넘길 일을 이것으로 감싸 상대를 옮긴다.
+pub fn carry_socket<S, F>(
+    run: impl FnOnce(S) -> F + Send + 'static,
+) -> impl FnOnce(S) -> Pin<Box<dyn Future<Output = F::Output> + Send>> + Send + 'static
+where
+    F: Future + Send + 'static,
+{
+    let peer = current_peer();
+    move |socket| match peer {
+        Some(p) => Box::pin(PEER.scope(p, run(socket))),
+        None => Box::pin(run(socket)),
+    }
+}
+
+/// 감사 `detail` 에 기기와 경로를 더한다. 객체가 아닌 값은 그대로 둔다.
+pub fn audit_detail(mut detail: Value) -> Value {
+    if let (Some(p), Some(o)) = (current_peer(), detail.as_object_mut()) {
+        o.insert("via".into(), json!("iroh"));
+        o.insert("deviceOperatorId".into(), json!(p.operator_id));
+    }
+    detail
+}
+
+// ── 설정 ──────────────────────────────────────────────────────────────
+
+pub struct Config {
+    relay: RelayUrl,
+    key: SecretKey,
+}
+
+fn parse_relay(raw: &str) -> Result<RelayUrl, String> {
+    let u = url::Url::parse(raw).map_err(|_| format!("{ENV_RELAY} is not a URL"))?;
+    let local = u.host_str() == Some("127.0.0.1");
+    if !(u.scheme() == "https" || (u.scheme() == "http" && local)) {
+        return Err(format!("{ENV_RELAY} must be https"));
+    }
+    // 중계 토큰·키를 주소에 싣지 않는다.
+    if !u.username().is_empty() || u.password().is_some() || u.query().is_some() {
+        return Err(format!("{ENV_RELAY} must not carry credentials or a query"));
+    }
+    Ok(RelayUrl::from(u))
+}
+
+/// 소문자 hex 64자(끝 줄바꿈 하나 허용), 다른 사용자가 읽을 수 없는 파일. 오류 글에 내용을 싣지 않는다.
+fn read_key(path: &str) -> Result<SecretKey, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(path).map_err(|e| format!("{ENV_KEY_FILE}: {}", e.kind()))?;
+    if !meta.is_file() || meta.permissions().mode() & 0o007 != 0 {
+        return Err(format!(
+            "{ENV_KEY_FILE} must be a file that other users cannot access"
+        ));
+    }
+    let mut raw = zeroize::Zeroizing::new(
+        std::fs::read_to_string(path).map_err(|e| format!("{ENV_KEY_FILE}: {}", e.kind()))?,
+    );
+    if raw.ends_with('\n') {
+        raw.pop();
+    }
+    let mut key = zeroize::Zeroizing::new([0u8; 32]);
+    let lower = raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !lower || hex::decode_to_slice(raw.as_str(), key.as_mut()).is_err() {
+        return Err(format!("{ENV_KEY_FILE} must hold 64 lowercase hex digits"));
+    }
+    Ok(SecretKey::from_bytes(&key))
+}
+
+impl Config {
+    /// 중계 주소가 비면 `Ok(None)` — 키 파일은 열어 보지도 않는다.
+    pub fn parse(relay: Option<&str>, key_file: Option<&str>) -> Result<Option<Self>, String> {
+        let Some(relay) = relay.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(None);
+        };
+        let relay = parse_relay(relay)?;
+        let path = key_file
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("{ENV_RELAY} is set but {ENV_KEY_FILE} is not"))?;
+        Ok(Some(Self {
+            relay,
+            key: read_key(path)?,
+        }))
+    }
+
+    pub fn from_env() -> Result<Option<Self>, String> {
+        let get = |k: &str| std::env::var(k).ok();
+        Self::parse(get(ENV_RELAY).as_deref(), get(ENV_KEY_FILE).as_deref())
+    }
+}
+
+// ── 이 프로세스의 입구 정보(오퍼레이터에게만 준다) ────────────────────
+
+/// 오퍼레이터가 붙는 데 필요한 값 — 서버 공개키와 중계 주소.
+#[derive(Debug, Clone)]
+pub struct Info {
+    pub public_key: String,
+    pub relay_url: String,
+}
+
+static PROCESS_INFO: OnceLock<Info> = OnceLock::new();
+
+pub fn set_process_info(i: Info) {
+    let _ = PROCESS_INFO.set(i);
+}
+
+pub fn process_info() -> Option<&'static Info> {
+    PROCESS_INFO.get()
+}
+
+// ── 받지 않는 길 ──────────────────────────────────────────────────────
+
+/// 로그인·가입·첫 주인·비밀번호 재설정·오퍼레이터 등록 코드는 이 입구로 받지 않는다. 라우터는 경로 글자를 그대로 견주므로(`%` 를 풀지 않는다)
+/// 여기서도 그대로 견준다. 코드 발급·폐기 길은 `{id}` 자리에 무엇이 와도 막는다.
+pub fn refused(method: &Method, path: &str) -> bool {
+    let _ = method; // 메서드와 상관없이 닫는다.
+    const EXACT: [&str; 6] = [
+        "/auth/login",
+        "/auth/register",
+        "/bootstrap",
+        "/claim",
+        "/auth/password-reset",
+        "/operators/claim",
+    ];
+    EXACT.contains(&path)
+        || (path.starts_with("/accounts/") && path.ends_with("/password-reset-code"))
+}
+
+/// 앞단 프록시가 붙이는 머리 — 이 입구에는 프록시가 없으니 들어온 것은 모두 상대가 지어낸 값이다.
+const FORWARDED: [HeaderName; 5] = [
+    HeaderName::from_static("x-forwarded-for"),
+    HeaderName::from_static("x-forwarded-host"),
+    HeaderName::from_static("x-forwarded-proto"),
+    HeaderName::from_static("x-real-ip"),
+    HeaderName::from_static("forwarded"),
+];
+
+/// 요청 하나를 라우터로 넘긴다. `addr` 은 직접 경로의 실제 주소다.
+pub async fn dispatch(
+    app: Router,
+    mut req: Request<Body>,
+    operator_id: &str,
+    addr: SocketAddr,
+) -> Response {
+    if refused(req.method(), req.uri().path()) {
+        return crate::directory::json_err(
+            StatusCode::FORBIDDEN,
+            "direct_not_allowed",
+            "this route is not served on a direct connection",
+        );
+    }
+    for h in &FORWARDED {
+        req.headers_mut().remove(h);
+    }
+    let peer = DirectPeer {
+        operator_id: operator_id.to_owned(),
+        ip: Some(addr.ip().to_canonical().to_string()),
+    };
+    req.extensions_mut().insert(ConnectInfo(addr));
+    req.extensions_mut().insert(peer.clone());
+    let call = tower_service::Service::call(&mut app.into_service::<Body>(), req);
+    match tokio::time::timeout(RESPONSE_TIMEOUT, PEER.scope(peer, call)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => match e {},
+        Err(_) => StatusCode::GATEWAY_TIMEOUT.into_response(),
+    }
+}
+
+// ── 허용 목록 ─────────────────────────────────────────────────────────
+
+type Allowed = Arc<RwLock<HashMap<EndpointId, String>>>;
+
+/// DB 가 답 없이 멈춰도 [`STALE_MAX`] 판정이 돌도록 시한을 둔다.
+async fn load(pool: &PgPool) -> Result<HashMap<EndpointId, String>, sqlx::Error> {
+    let read = sqlx::query_as(crate::core::operator_device_key::ALLOWED_SQL).fetch_all(pool);
+    let rows: Vec<(String, String)> = tokio::time::timeout(LOAD_TIMEOUT, read)
+        .await
+        .map_err(|_| sqlx::Error::PoolTimedOut)??;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(k, op)| {
+            let mut b = [0u8; 32];
+            hex::decode_to_slice(k, &mut b).ok()?;
+            Some((EndpointId::from_bytes(&b).ok()?, op))
+        })
+        .collect())
+}
+
+fn read<T>(l: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    l.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lock<T>(l: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    l.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Debug)]
+struct Gate(Allowed);
+
+impl EndpointHooks for Gate {
+    async fn after_handshake<'a>(&'a self, conn: &'a Connection) -> AfterHandshakeOutcome {
+        if read(&self.0).contains_key(&conn.remote_id()) {
+            AfterHandshakeOutcome::accept()
+        } else {
+            AfterHandshakeOutcome::Reject {
+                error_code: CLOSE_REVOKED.into(),
+                reason: b"unknown device".to_vec(),
+            }
+        }
+    }
+}
+
+/// 거절은 줄마다 적지 않고 까닭별로 세어 1분에 한 줄로 묶는다.
+#[derive(Default)]
+struct Rejects(Mutex<BTreeMap<&'static str, u64>>);
+
+impl Rejects {
+    fn add(&self, why: &'static str) {
+        *lock(&self.0).entry(why).or_default() += 1;
+    }
+    fn flush(&self) {
+        let m = std::mem::take(&mut *lock(&self.0));
+        if !m.is_empty() {
+            eprintln!("direct: refused in the last period {m:?}");
+        }
+    }
+}
+
+struct Live {
+    seq: u64,
+    operator_id: String,
+    conn: Connection,
+}
+
+struct Shared {
+    app: Router,
+    pool: PgPool,
+    write: PgPool,
+    allowed: Allowed,
+    live: Mutex<HashMap<EndpointId, Vec<Live>>>,
+    seq: AtomicU64,
+    pending: Arc<Semaphore>,
+    rejects: Rejects,
+}
+
+impl Shared {
+    /// 목록에서 빠졌거나 주인이 바뀐 기기의 연결을 끊는다.
+    fn drop_unlisted(&self) {
+        let allowed = read(&self.allowed);
+        for (id, conns) in lock(&self.live).iter() {
+            for l in conns {
+                if allowed.get(id) != Some(&l.operator_id) {
+                    l.conn.close(CLOSE_REVOKED.into(), b"device revoked");
+                }
+            }
+        }
+    }
+
+    fn replace(&self, next: HashMap<EndpointId, String>) {
+        *self.allowed.write().unwrap_or_else(|e| e.into_inner()) = next;
+        self.drop_unlisted();
+    }
+}
+
+// ── 기동 ──────────────────────────────────────────────────────────────
+
+pub struct Entrance {
+    pub endpoint: Endpoint,
+    pub info: Info,
+}
+
+impl Entrance {
+    /// 연결을 정리하고 닫는다. 새 서버가 같은 키로 이미 떠 있을 수 있어 오래 붙잡지 않는다.
+    pub async fn close(&self) {
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.endpoint.close()).await;
+    }
+}
+
+fn transport() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(STREAMS_PER_CONN.into())
+        .max_concurrent_uni_streams(0u32.into())
+        .datagram_receive_buffer_size(None)
+        .keep_alive_interval(KEEP_ALIVE)
+        .max_idle_timeout(IDLE_TIMEOUT.try_into().ok())
+        .build()
+}
+
+/// `app` 은 https 입구가 쓰는 것과 같은 라우터다. `events` 로 폐기·역할 내림을 바로 따른다([`moves_allow_list`]).
+pub async fn start(
+    cfg: Config,
+    app: Router,
+    pool: PgPool,
+    write: PgPool,
+    events: broadcast::Receiver<Arc<Value>>,
+    recheck: Duration,
+) -> Result<Entrance, String> {
+    let allowed: Allowed = Arc::default();
+    match load(&pool).await {
+        Ok(m) => *allowed.write().unwrap_or_else(|e| e.into_inner()) = m,
+        // 표가 아직 없거나 DB 가 늦으면 아무도 받지 않은 채 시작하고 다음 확인에서 채운다.
+        Err(e) => eprintln!(
+            "direct: allow list not loaded ({})",
+            crate::db_trace::kind(&e)
+        ),
+    }
+    let info = Info {
+        public_key: cfg.key.public().to_string(),
+        relay_url: cfg.relay.to_string(),
+    };
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .portmapper_config(PortmapperConfig::Disabled)
+        .relay_mode(RelayMode::custom([cfg.relay]))
+        .secret_key(cfg.key)
+        .alpns(vec![ALPN.to_vec()])
+        .transport_config(transport())
+        .hooks(Gate(allowed.clone()))
+        .bind()
+        .await
+        .map_err(|e| format!("direct: endpoint did not start: {e}"))?;
+    let shared = Arc::new(Shared {
+        app,
+        pool,
+        write,
+        allowed,
+        live: Mutex::default(),
+        seq: AtomicU64::new(0),
+        pending: Arc::new(Semaphore::new(PENDING_MAX)),
+        rejects: Rejects::default(),
+    });
+    tokio::spawn(follow(shared.clone(), events, recheck, endpoint.clone()));
+    let ep = endpoint.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = ep.accept().await {
+            admit(&shared, incoming);
+        }
+    });
+    Ok(Entrance { endpoint, info })
+}
+
+/// 허용 목록이 바뀌었을 수 있는 이벤트. 키·오퍼레이터 폐기는 `operator.changed`, 소유자의 역할 내림은 `grant.changed` 만 낸다.
+fn moves_allow_list(e: &Value) -> bool {
+    matches!(
+        e.get("type").and_then(Value::as_str),
+        Some("operator.changed" | "grant.changed")
+    )
+}
+
+/// 허용 목록을 따라간다 — [`moves_allow_list`] 가 오면 바로, 아니어도 주기마다.
+async fn follow(
+    sh: Arc<Shared>,
+    mut events: broadcast::Receiver<Arc<Value>>,
+    recheck: Duration,
+    ep: Endpoint,
+) {
+    let mut tick = tokio::time::interval(recheck);
+    let mut good = Instant::now();
+    let mut open = true;
+    loop {
+        tokio::select! {
+            _ = ep.closed() => return,
+            _ = tick.tick() => sh.rejects.flush(),
+            e = events.recv(), if open => match e {
+                Ok(e) if moves_allow_list(&e) => {}
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => { open = false; continue }
+            },
+        }
+        match load(&sh.pool).await {
+            Ok(m) => {
+                good = Instant::now();
+                sh.replace(m);
+            }
+            Err(e) => {
+                eprintln!(
+                    "direct: allow list not refreshed ({})",
+                    crate::db_trace::kind(&e)
+                );
+                if good.elapsed() > STALE_MAX {
+                    sh.replace(HashMap::new());
+                }
+            }
+        }
+    }
+}
+
+/// 악수 전에 거른다. 여기서 기다리지 않는다 — 들어온 시도는 곧바로 받거나 버려서 쌓이지 않는다.
+fn admit(sh: &Arc<Shared>, incoming: Incoming) {
+    match incoming.remote_addr() {
+        IncomingAddr::Relay { endpoint_id, .. } => {
+            if !read(&sh.allowed).contains_key(&endpoint_id) {
+                sh.rejects.add("unknown_device");
+                return incoming.ignore();
+            }
+        }
+        IncomingAddr::Ip(_) => {
+            if !incoming.remote_addr_validated() {
+                let _ = incoming.retry();
+                return;
+            }
+        }
+        _ => return incoming.ignore(),
+    }
+    let Ok(slot) = sh.pending.clone().try_acquire_owned() else {
+        sh.rejects.add("too_many_pending");
+        return incoming.ignore();
+    };
+    let sh = sh.clone();
+    tokio::spawn(async move {
+        // `Accepting` 을 끝까지 기다린다 — 0-RTT 로 넘어가지 않는다.
+        let conn = match incoming.accept() {
+            Ok(a) => tokio::time::timeout(HANDSHAKE_TIMEOUT, a).await,
+            Err(_) => return sh.rejects.add("handshake"),
+        };
+        drop(slot);
+        match conn {
+            Ok(Ok(c)) => serve(sh, c).await,
+            _ => sh.rejects.add("handshake"),
+        }
+    });
+}
+
+// ── 연결 하나 ─────────────────────────────────────────────────────────
+
+/// 지금 고른 경로가 직접(IP)이면 그 주소.
+pub fn direct_addr(c: &Connection) -> Option<SocketAddr> {
+    c.paths()
+        .iter()
+        .find(|p| p.is_selected())
+        .and_then(|p| match p.remote_addr() {
+            TransportAddr::Ip(a) => Some(*a),
+            _ => None,
+        })
+}
+
+/// 지금 나가는 길.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Direct(SocketAddr),
+    /// 고른 길이 없다. 고른 길이 닫히면 iroh 가 다음 길을 고르기 전까지 잠깐 이렇다.
+    Choosing,
+    NotDirect,
+}
+
+impl Route {
+    fn of(c: &Connection) -> Self {
+        match c.paths().iter().find(|p| p.is_selected()) {
+            Some(p) => Self::to(p.remote_addr()),
+            None => Self::Choosing,
+        }
+    }
+    fn to(a: &TransportAddr) -> Self {
+        match a {
+            TransportAddr::Ip(a) => Self::Direct(*a),
+            _ => Self::NotDirect,
+        }
+    }
+    fn addr(self) -> Option<SocketAddr> {
+        match self {
+            Self::Direct(a) => Some(a),
+            _ => None,
+        }
+    }
+}
+
+/// 다음 길이 정해질 때까지 [`CHOOSE_WAIT`] 만 기다린다. 직접 길이 아니면 `None`.
+async fn settled(path: &mut watch::Receiver<Route>) -> Option<SocketAddr> {
+    let r = tokio::time::timeout(CHOOSE_WAIT, path.wait_for(|r| *r != Route::Choosing)).await;
+    r.ok()?.ok()?.addr()
+}
+
+/// 경로 종류별로 오간 바이트.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Bytes {
+    pub direct: u64,
+    pub relay: u64,
+}
+
+async fn next<S: Stream + Unpin>(s: &mut S) -> Option<S::Item> {
+    std::future::poll_fn(|cx| Pin::new(&mut *s).poll_next(cx)).await
+}
+
+/// 경로가 바뀔 때마다 `tx` 에 지금 주소를 넣고, 끝나면 경로별 바이트를 돌려준다.
+async fn follow_paths(c: Connection, tx: watch::Sender<Route>) -> Bytes {
+    let mut events = c.path_events();
+    tx.send_replace(Route::of(&c));
+    let weak = c.weak_handle();
+    drop(c);
+    let mut n = Bytes::default();
+    while let Some(e) = next(&mut events).await {
+        match e {
+            PathEvent::Closed {
+                remote_addr,
+                last_stats,
+                ..
+            } => {
+                let b = last_stats.udp_tx.bytes + last_stats.udp_rx.bytes;
+                match remote_addr {
+                    TransportAddr::Relay(_) => n.relay += b,
+                    _ => n.direct += b,
+                }
+            }
+            PathEvent::Selected { remote_addr, .. } => {
+                tx.send_replace(Route::to(&remote_addr));
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(c) = weak.upgrade() {
+            tx.send_replace(Route::of(&c));
+        }
+    }
+    n
+}
+
+async fn audit(sh: &Shared, action: &str, op: &str, ip: Option<String>, detail: Value) {
+    crate::write::record_audit(
+        &sh.write,
+        crate::write::AuditEntry {
+            action,
+            actor_id: None,
+            actor_handle: None,
+            target: Some(op),
+            ip: ip.as_deref(),
+            detail,
+        },
+    )
+    .await;
+}
+
+async fn serve(sh: Arc<Shared>, conn: Connection) {
+    let id = conn.remote_id();
+    let Some(op) = read(&sh.allowed).get(&id).cloned() else {
+        sh.rejects.add("unknown_device");
+        return conn.close(CLOSE_REVOKED.into(), b"unknown device");
+    };
+    let seq = sh.seq.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut live = lock(&sh.live);
+        let mine = live.entry(id).or_default();
+        while mine.len() >= CONNS_PER_DEVICE {
+            mine.remove(0)
+                .conn
+                .close(CLOSE_REPLACED.into(), b"replaced by a newer connection");
+        }
+        mine.push(Live {
+            seq,
+            operator_id: op.clone(),
+            conn: conn.clone(),
+        });
+    }
+    // 목록에 올린 뒤 한 번 더 본다 — 그 사이에 폐기가 지나갔을 수 있다.
+    sh.drop_unlisted();
+    let started = Instant::now();
+    let (tx, mut path) = watch::channel(Route::Choosing);
+    let paths = tokio::spawn(follow_paths(conn.clone(), tx));
+
+    let first = tokio::time::timeout(DIRECT_WAIT, path.wait_for(|r| r.addr().is_some())).await;
+    let addr = first.ok().and_then(Result::ok).and_then(|r| r.addr());
+    let ip = addr.map(|a| a.ip().to_canonical().to_string());
+    let reason = if addr.is_some() {
+        audit(
+            &sh,
+            "operator.direct.connected",
+            &op,
+            ip.clone(),
+            json!({ "path": "direct" }),
+        )
+        .await;
+        serve_streams(&sh, &conn, &op, &mut path).await
+    } else {
+        conn.close(CLOSE_NO_DIRECT.into(), b"no direct path");
+        "no_direct_path"
+    };
+
+    {
+        let mut live = lock(&sh.live);
+        if let Some(mine) = live.get_mut(&id) {
+            mine.retain(|l| l.seq != seq);
+            if mine.is_empty() {
+                live.remove(&id);
+            }
+        }
+    }
+    drop(conn);
+    let bytes = tokio::time::timeout(Duration::from_secs(10), paths)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    audit(
+        &sh,
+        "operator.direct.disconnected",
+        &op,
+        ip,
+        json!({
+            "reason": reason,
+            "seconds": started.elapsed().as_secs(),
+            "directBytes": bytes.direct,
+            "relayBytes": bytes.relay,
+        }),
+    )
+    .await;
+}
+
+fn close_reason(c: &Connection) -> &'static str {
+    use iroh::endpoint::ConnectionError as E;
+    match c.close_reason() {
+        Some(E::LocallyClosed) => "closed_by_server",
+        Some(E::ApplicationClosed(_)) => "closed_by_device",
+        Some(E::TimedOut) => "timed_out",
+        _ => "lost",
+    }
+}
+
+async fn serve_streams(
+    sh: &Arc<Shared>,
+    conn: &Connection,
+    op: &str,
+    path: &mut watch::Receiver<Route>,
+) -> &'static str {
+    let seen = path.clone();
+    loop {
+        tokio::select! {
+            biased;
+            left = async { path.wait_for(|r| r.addr().is_none()).await.ok().map(|r| *r) } => {
+                if left.is_none() || conn.close_reason().is_some() {
+                    return close_reason(conn);
+                }
+                if left == Some(Route::Choosing) && settled(path).await.is_some() {
+                    continue;
+                }
+                if conn.close_reason().is_some() {
+                    return close_reason(conn);
+                }
+                conn.close(CLOSE_RELAYED.into(), b"path is no longer direct");
+                return "left_direct_path";
+            }
+            s = conn.accept_bi() => match s {
+                Ok((send, recv)) => {
+                    let (sh, op, path) = (sh.clone(), op.to_owned(), seen.clone());
+                    tokio::spawn(async move { http(sh, op, path, send, recv).await });
+                }
+                Err(_) => return close_reason(conn),
+            },
+        }
+    }
+}
+
+/// 스트림 하나를 HTTP/1.1 로 받는다(웹소켓 올리기 포함).
+async fn http(
+    sh: Arc<Shared>,
+    op: String,
+    path: watch::Receiver<Route>,
+    send: SendStream,
+    recv: RecvStream,
+) {
+    let service = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+        let (app, op, mut path) = (sh.app.clone(), op.clone(), path.clone());
+        async move {
+            let r = match settled(&mut path).await {
+                Some(a) => dispatch(app, req.map(Body::new), &op, a).await,
+                None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            Ok::<_, std::convert::Infallible>(r)
+        }
+    });
+    let _ = hyper::server::conn::http1::Builder::new()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(HEAD_TIMEOUT)
+        .serve_connection(
+            hyper_util::rt::TokioIo::new(tokio::io::join(recv, send)),
+            service,
+        )
+        .with_upgrades()
+        .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trust_proxy::{parse, rate_key, request_ip};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn key_file(name: &str, text: &str, mode: u32) -> String {
+        let p = std::env::temp_dir().join(format!("hk-direct-{}-{name}", std::process::id()));
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        p.to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn no_relay_means_no_entrance() {
+        for relay in [None, Some(""), Some("  ")] {
+            assert!(Config::parse(relay, None).unwrap().is_none());
+            // 키 파일이 틀려도 열어 보지 않는다.
+            assert!(
+                Config::parse(relay, Some("/nonexistent"))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(process_info().is_none());
+    }
+
+    #[test]
+    fn relay_needs_a_closed_key_file() {
+        let relay = Some("https://relay.example.com");
+        let good = "ab".repeat(32);
+        assert!(Config::parse(relay, None).is_err());
+        assert!(Config::parse(relay, Some("/nonexistent")).is_err());
+        let ok = key_file("ok", &format!("{good}\n"), 0o440);
+        assert!(Config::parse(relay, Some(&ok)).unwrap().is_some());
+        let open = key_file("open", &good, 0o644);
+        assert!(Config::parse(relay, Some(&open)).is_err());
+        for (n, t) in [
+            ("short", "abcd"),
+            ("upper", &good.to_uppercase()),
+            ("empty", ""),
+        ] {
+            let e = Config::parse(relay, Some(&key_file(n, t, 0o400)))
+                .err()
+                .unwrap();
+            assert!(t.is_empty() || !e.contains(t), "오류 글에 값이 실렸다");
+        }
+        for bad in [
+            "http://relay.example.com",
+            "https://user:pw@relay.example.com",
+            "https://relay.example.com/?token=x",
+            "relay",
+        ] {
+            assert!(Config::parse(Some(bad), Some(&ok)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn account_opening_routes_are_refused() {
+        for p in [
+            "/auth/login",
+            "/auth/register",
+            "/bootstrap",
+            "/claim",
+            "/auth/password-reset",
+            "/operators/claim",
+            "/accounts/x/password-reset-code",
+        ] {
+            assert!(refused(&Method::POST, p), "{p}");
+        }
+        assert!(!refused(&Method::GET, "/channels"));
+        // 막는 목록이 라우트 표와 어긋나지 않는다: 가입·로그인 제한 줄은 전부 막혀 있어야 한다.
+        for (_, path, rule, _) in crate::rate_limit::LIMITED_ROUTES {
+            assert_eq!(
+                refused(&Method::POST, path),
+                matches!(*rule, "login" | "signup" | "passwordReset"),
+                "{path}"
+            );
+        }
+    }
+
+    /// 지어낸 `X-Forwarded-For` 는 `TRUST_PROXY` 가 무엇이든 통하지 않는다.
+    #[tokio::test]
+    async fn forged_forwarded_for_never_wins() {
+        for trust in ["1", "3", "127.0.0.0/8,198.51.100.0/24"] {
+            let tp = Arc::new(parse(Some(trust)).unwrap());
+            let app = Router::new().route(
+                "/ip",
+                axum::routing::get(move |req: Request<Body>| {
+                    let tp = tp.clone();
+                    async move {
+                        let (parts, _) = req.into_parts();
+                        assert!(FORWARDED.iter().all(|h| !parts.headers.contains_key(h)));
+                        let peer = current_peer().unwrap();
+                        let d = audit_detail(json!({ "a": 1 }));
+                        assert_eq!(d["deviceOperatorId"], json!(peer.operator_id));
+                        assert_eq!(d["via"], json!("iroh"));
+                        assert_eq!(rate_key(&parts, &tp), request_ip(&parts, &tp).unwrap());
+                        request_ip(&parts, &tp).unwrap()
+                    }
+                }),
+            );
+            let mut req = Request::get("/ip").body(Body::empty()).unwrap();
+            for h in &FORWARDED {
+                req.headers_mut().insert(h, "203.0.113.9".parse().unwrap());
+            }
+            let r = dispatch(app, req, "op-1", "198.51.100.7:4000".parse().unwrap()).await;
+            let b = axum::body::to_bytes(r.into_body(), 1024).await.unwrap();
+            assert_eq!(&b[..], b"198.51.100.7", "{trust}");
+        }
+    }
+
+    /// 웹소켓처럼 다른 task 로 넘어간 일에도 상대가 남는다. 감싸지 않으면 사라진다.
+    #[tokio::test]
+    async fn peer_is_carried_into_a_spawned_task() {
+        let peer = DirectPeer {
+            operator_id: "op-1".into(),
+            ip: None,
+        };
+        let (bare, carried) = PEER
+            .scope(peer.clone(), async {
+                (
+                    tokio::spawn(async { current_peer() }),
+                    tokio::spawn(carry_socket(|()| async { current_peer() })(())),
+                )
+            })
+            .await;
+        assert_eq!(bare.await.unwrap(), None);
+        assert_eq!(carried.await.unwrap(), Some(peer));
+        assert_eq!(carry_socket(|()| async { current_peer() })(()).await, None);
+    }
+
+    #[test]
+    fn unknown_ip_stays_empty_and_is_counted_by_device() {
+        let (mut parts, _) = Request::get("/").body(()).unwrap().into_parts();
+        parts
+            .headers
+            .insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        parts.extensions.insert(DirectPeer {
+            operator_id: "op-1".into(),
+            ip: None,
+        });
+        let tp = parse(Some("1")).unwrap();
+        assert_eq!(request_ip(&parts, &tp), None);
+        assert_eq!(rate_key(&parts, &tp), "device:op-1");
+        // 이 입구가 아니면 감사 칸은 그대로다.
+        assert_eq!(audit_detail(json!({ "a": 1 })), json!({ "a": 1 }));
+    }
+}

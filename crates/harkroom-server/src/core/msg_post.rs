@@ -1170,6 +1170,7 @@ pub(crate) async fn post_tx(
         WakeOrigin::AgentCall => {
             Stamp::of_turn(&mut tx, wake_origin, author, origin.chain_cause).await
         }
+        WakeOrigin::PlanAuto => super::wake_origin::plan_auto(&mut tx, root, author).await,
         _ => Stamp::unknown(wake_origin),
     };
     mention_fanout::fan_out_calls(

@@ -327,8 +327,8 @@ export const en = {
   'devices.lines.removeFailed': "Couldn't delete the connection",
   'devices.lines.confirmTitle': "Delete the {name} connection?",
   'devices.lines.confirmBody': "This only removes the entry in the community. If the accounts are still on that device it comes back shortly, so remove them there first.",
-  'devices.loginHint': "To add an account, run this in that device's terminal. <account> is any name that tells accounts apart.",
-  'devices.loginCommand': "harkroom-operator account login <pool> <account> --base-url {baseUrl}",
+  'devices.loginHint': "To add an account, run this in that device's terminal. <connection> is the name of a connection listed above, and <account> is any name that tells accounts apart.",
+  'devices.loginCommand': "harkroom-operator account login <connection> <account> --base-url {baseUrl}",
   'devices.removeElsewhere': "You can remove this device's registration from Harkroom on another computer.",
   'devices.assignedTitle': "Agents assigned here",
   'devices.agentsMore': "{names} and {n} more",
@@ -924,6 +924,8 @@ export const en = {
   'defaults.effort.low': 'Low',
   'defaults.effort.medium': 'Medium',
   'defaults.effort.high': 'High',
+  'defaults.effort.xhigh': "Very high",
+  'defaults.effort.max': "Maximum",
   'defaults.model.byDefaultNote': 'The model set by the AI connection in use',
   'defaults.model.loading': 'Reading the model list…',
   'defaults.model.unread': 'The model list could not be read',
@@ -1164,7 +1166,7 @@ export const en = {
   'automations.proposal.approveFailed': 'The proposal was not approved',
   'automations.form.kind': 'When',
   'automations.kind.schedule': 'On a schedule',
-  'automations.kind.github': 'When something happens on GitHub',
+  'automations.kind.github': "On GitHub activity",
   'automations.kind.webhook': 'When another service calls',
   'automations.form.repo': 'Repository',
   'automations.form.event': 'What happened',
@@ -1210,7 +1212,7 @@ export const en = {
   'automations.ingress.keyNote': 'A key is shown only once. Getting a new one stops the previous key.',
   'automations.ingress.copy': 'Copy',
   'automations.ingress.copied': 'Copied',
-  'automations.ingress.close': 'I copied it · Close',
+  'automations.ingress.close': "Close",
   'automations.form.scope': 'Scope',
   'automations.form.howToCall': 'How to call',
   'automations.form.githubKeyNote': 'After creating, expand this automation to get a key and add it to the repository’s Webhooks settings on GitHub. It starts working then.',
@@ -1390,7 +1392,6 @@ export const en = {
   // 판단하게 하는 숫자가 그것이다.
   'agentTurns.subline': 'Tasks: {n} · Threads: {threads}',
   'agentTurns.terminal': 'Watch',
-  'agentTurns.waiting': '⌨ waiting',
   'agentTurns.waitingTitle': 'This turn is waiting for you in the terminal — click to open it',
   'gate.title': '{handle} is waiting in the terminal',
   'gate.open': 'Open terminal',
@@ -1410,8 +1411,8 @@ export const en = {
   'authWarn.s2.notifyBody': 'Claude is signed out — sign in again in Settings › Claude accounts',
   'authWarn.hint': 'Signing in again clears this',
   'authWarn.reauth': 'Sign in again',
-  'authWarn.sidebar.reason': 'Stopped · Claude signed out',
-  'authWarn.sidebar.title': 'Exit code 78 · harness login expired — signing in again clears this',
+  'authWarn.sidebar.reason': 'Stopped · Signed out',
+  'authWarn.sidebar.title': 'Sign in again and it picks up where it left off (exit code 78)',
   'authWarn.sidebar.reauthFor': 'Sign {handle} in again',
   'authWarn.s1.titlePool': 'Every Claude account in pool {pool} is signed out',
   'authWarn.s1.linePool': 'Running on another pool',
@@ -1450,7 +1451,7 @@ export const en = {
   'opLink.chip.retry': 'Reconnecting',
   'opLink.chip.long': 'Stopped · Disconnected',
   'opLink.chip.longTitle': 'This Mac lost the server — click to see the card',
-  'opLink.sidebar.long': 'Stopped · Server disconnected',
+  'opLink.sidebar.long': 'Stopped · Lost connection to the server',
   'opLink.sidebar.retry': 'Reconnecting',
   'authWarn.defaultPool': 'default',
   'notice.dismiss': 'Dismiss notice',
@@ -2531,12 +2532,33 @@ export const en = {
   },
   'sidebar.delete.title': 'Delete {name}',
 
-  /**
-   * DM 목록의 `+` 라벨. **`New DM` 이 아니다** — 그 목록에는 이제 사람과 에이전트가
-   * 함께 서고(레일 2단계), 머리글이 없어 문맥이 목록 자신이다. 붙은 `+` 가 무엇을
-   * 새로 만드는지는 그 자리가 말한다.
-   */
+  'sidebar.dm.title': 'Messages',
   'sidebar.dm.new': 'New',
+  'sidebar.dm.close': 'Close',
+  'sidebar.dm.empty': 'No conversations yet',
+  'sidebar.dm.emptyHint': 'Use New to talk to a person or an agent.',
+  'sidebar.dm.pickTitle': 'Who do you want to talk to?',
+  'sidebar.dm.pickFind': 'Find by name',
+  'sidebar.dm.pickNone': 'No person or agent has that name.',
+  'sidebar.dm.pickHint': 'Pick one to open your conversation with them. If you already have one, it opens that.',
+  'sidebar.dm.opening': 'Opening',
+  'sidebar.dm.openFailed': 'Could not open the conversation. Pick again.',
+  'sidebar.dm.tagAgent': 'Agent',
+  'sidebar.dm.tagPerson': 'Person',
+  'sidebar.dm.tagGroup': { one: '{count} person', other: '{count} people' },
+  'sidebar.dm.tagSelf': 'Notes to self',
+  'sidebar.dm.popped': 'In window',
+  'sidebar.dm.previewMine': 'You: {text}',
+  'sidebar.dm.previewFrom': '{who}: {text}',
+  'sidebar.dm.previewWork': 'Work log · {text}',
+  'sidebar.dm.previewFile': 'Sent a file',
+  'sidebar.dm.gate': 'Waiting for your answer in the terminal',
+  'sidebar.dm.gateGo': 'Answer',
+  'sidebar.dm.linkWhy': 'See why',
+  'sidebar.dm.linkWhyTitle': 'Shows the connection status of this device',
+  'dm.loginNotice.title': '{handle} cannot reply right now',
+  'dm.loginNotice.detail': 'The AI connection “{pool}” is signed out. You can still leave a message.',
+  'dm.loginNotice.detailUnknown': 'Its AI connection is signed out. You can still leave a message.',
   /** 상대가 없는 DM(나에게 보내는 메모 칸)의 이름. 사이드바·Inbox·Saved 가 같은 말을 쓴다. */
   'sidebar.dm.justMe': 'just me',
 
@@ -2679,9 +2701,7 @@ export const en = {
    * 하네스·로그인 사유는 이 앞머리를 안 받는다(그것들은 실패가 아니라 준비 부족이고,
    * 화면이 이미 주의색으로 가른다) — 그 분기는 화면이 진다.
    */
-  'sidebar.runner.launchFailed': 'Did not start — {reason}',
-  /** 아바타 한 칸이 실은 상태를 글자로도 낸다(`#443`). */
-  'sidebar.runner.state': 'Runner: {label}',
+  'sidebar.runner.launchFailed': 'Did not start: {reason}',
 
   'sidebar.section.cancel': 'Cancel',
   'sidebar.section.movePlaceholder': 'Section name',
@@ -3210,7 +3230,7 @@ export const en = {
 
   'composer.schedule.cancel': 'Cancel',
   /** 예약 하나를 무르는 `×` 의 접근 이름. 위 `cancel`(겹창을 닫는 것)과 **다른 일이다.** */
-  'composer.schedule.cancelOne': 'Cancel this scheduled message',
+  'composer.schedule.cancelOne': 'Unschedule',
   'composer.schedule.cancelFailed': 'The scheduled message was not cancelled',
   /**
    * 첨부가 붙으면 예약할 수 없다. **막는 사실과 빠져나갈 길을 함께 준다** — 앞만 적으면
@@ -3221,6 +3241,12 @@ export const en = {
   'composer.schedule.failed': 'The message was not scheduled',
   /** 실패한 예약의 사유 앞. **`{reason}` 은 서버 것이라 사전이 안 진다**(위 '안 넣은 것'). */
   'composer.schedule.notSent': 'Not sent: {reason}',
+  'composer.schedule.reason.forbidden': "you can’t post in this channel",
+  'composer.schedule.reason.archived': "the channel is archived",
+  'composer.schedule.reason.deleted': "the channel was deleted",
+  'composer.schedule.reason.badThread': "the thread wasn’t found",
+  'composer.schedule.reason.badAttachment': "the attached file can’t be sent",
+  'composer.schedule.reason.unknown': "unknown reason",
   /** 목록 조회 실패. **빈 목록과 갈라야 한다**(design.md §4) — 그래서 `did not arrive` 다. */
   'composer.schedule.listFailed': 'The scheduled list did not arrive',
   'composer.fmt.toolbar': 'Formatting',
@@ -3244,19 +3270,18 @@ export const en = {
   /** 겹창을 여는 것이 아니라 **거는 것**이다. 눌린 뒤 글자가 바뀐다. */
   'composer.schedule.submit': 'Schedule',
   'composer.schedule.submitting': 'Scheduling…',
-  /** **셀 수 있는 명사가 아니다** — `1 scheduled` 도 `2 scheduled` 도 맞다(위 표). */
-  'composer.schedule.summary': '{count} scheduled',
-  /** 그중 실패한 것. 앞의 요약 뒤에 이어 붙는다. */
-  'composer.schedule.summaryFailed': ' · {count} failed',
   'composer.schedule.timeLabel': 'Send at',
-  'composer.schedule.title': 'Schedule this message',
   'composer.schedule.replyTo': 'Goes out as a reply in this thread · “{title}”',
   'composer.schedule.replyToThis': 'Goes out as a reply in this thread',
   'composer.schedule.replyNote': 'Posted in this thread under your name at the time you pick. It is not posted to the channel. Messages with files cannot be scheduled.',
   'composer.schedule.replyMark': 'Thread reply',
+  'composer.schedule.channelMark': 'This channel',
+  'composer.schedule.channelNote': 'Posted in this channel under your name at the time you pick. Messages with files cannot be scheduled.',
+  'composer.schedule.list': { one: '{count} scheduled message', other: '{count} scheduled messages' },
+  'composer.schedule.at': 'goes out {time}',
+  'composer.schedule.toThread': 'to the thread “{title}”,',
   'composer.schedule.replies': { one: '{count} scheduled reply', other: '{count} scheduled replies' },
   'composer.schedule.replyAt': 'goes to this thread {time}',
-  'composer.schedule.cancelReply': 'Cancel',
 
   /** 첨부만 있고 글이 없을 때 대기 줄이 무엇을 보내는지 말한다. **여기는 복수형이 갈린다.** */
   'composer.send.attachmentsOnly': {
@@ -3587,17 +3612,17 @@ export const en = {
   'settings.updates.aheadNote': '{version} came from Ludicrous. harkroom won’t downgrade: it stays on this build and picks up Stable again once Stable ships something newer than {version}.',
   'settings.updates.restartNote': 'Installing restarts harkroom. Work your agents are doing is not interrupted, and unsent messages are kept. Open threads have to be opened again.',
 
-  'projection.banner.stalled': 'Projection has been stalled for {ago}',
+  'projection.banner.stalled': "New change proposals were last read {ago}",
   /**
    * 폴링을 **한 번도 못 했다.** 모르는 것을 숫자로 꾸미지 않는다 — 위 문장과 조각을
    * 나눠 쓰지 않고 통짜로 둔 이유는 한국어의 `부터`(조사, 뒤에 붙는다)와 영어의
    * `for`(전치사, 앞에 선다)가 **어순이 반대**여서다.
    */
-  'projection.banner.stalledUnknownSince': 'Projection has been stalled for an unknown stretch',
+  'projection.banner.stalledUnknownSince': "New change proposals aren’t being read; it’s unclear since when",
   /** **'없다'가 아니라 '아직 모른다'다.** 첫 응답 전이라 띠로 세우지 않는다(`strip: false`). */
-  'projection.banner.unknown': 'Checking the projection status…',
+  'projection.banner.unknown': "Checking the change proposals connection…",
   /** **결과 상태로 쓴다**(`The X was not Yed` 규율). 사유는 `{detail}` 로 따로 선다. */
-  'projection.banner.unreadable': 'The projection status could not be read',
+  'projection.banner.unreadable': "The change proposals connection could not be checked",
 
   /** 띠 안의 닫기. **사정별로 닫힌다**(그 화면 주석) — 다른 사정이면 다시 선다. */
   'projection.banner.dismiss': 'Later',
@@ -4114,7 +4139,7 @@ export const en = {
   'cardUi.grantErr.other': "Couldn't decide: {code}",
   'cardUi.grantChosen': 'selected',
   'cardUi.hint.chatOnce': 'Replying "approve" in this thread = [Merge just this once]',
-  'cardUi.hint.mandateEnded': "This thread's mandate has ended — [Start a mandate on this thread and add] starts a new one",
+  'cardUi.hint.mandateEnded': "This thread's mandate has ended — [Start a mandate and allow] starts a new one",
   'cardUi.hint.threadClosed': "A mandate can't be started on this thread — only this once can be decided",
   'mergeCard.request': "Permission request · {who}",
   'mergeCard.reason': "Reason: {reason}",
@@ -4666,10 +4691,6 @@ export const en = {
   'thread.result.answered': '✓ answered',
   'thread.result.answeredWith': '✓ answered · {label}',
   'speech.lane.workLog': { one: 'Work log · {count} line', other: 'Work log · {count} lines' },
-  'speech.lane.view.label': 'View',
-  'speech.lane.view.title': 'Chat: work logs stay folded · All: every folded line opens',
-  'speech.lane.view.chat': 'Chat',
-  'speech.lane.view.all': 'All',
   'thread.results.loading': 'Loading results…',
   'thread.results.failed': 'Could not load results',
   'thread.results.unsupported': 'Results need a server update',
@@ -4811,8 +4832,8 @@ export const en = {
    * 409. **세 사실을 다 진다** — 무엇이 일어났나 · 어디를 보나 · 다시 누르면 무엇이 되나.
    * 그 셋이 이 기능의 전부다(내 편집은 편집칸에 그대로 있고 사람이 정한다).
    */
-  'channel.doc.conflict':
-    'Someone else saved first. Read what is there now, below — saving again writes your version over it.',
+  'channel.doc.conflict': 'Someone else saved first',
+  'channel.doc.conflictDetail': 'What you wrote is still in the box below. Compare it with “On the server now”, move over what you need, then save. Saving replaces the server’s version with yours.',
   'channel.doc.edit': 'Edit',
   'channel.doc.editLabel': 'Edit the document',
   /** 서버에 있는 것이 **빈 문자열**이라는 사실이다 — 남의 글이 아니라 그 상태의 이름이다. */
@@ -4820,42 +4841,63 @@ export const en = {
   'channel.doc.heading': 'Document',
   /** **`yet` 이 진다** — 못 읽은 것이 아니라 아무도 아직 안 썼다. 실패는 아래가 말한다. */
   'channel.doc.noneYet': 'No document yet',
-  'channel.doc.loadFailed': 'The document did not arrive: {reason}',
-  'channel.doc.loading': 'Loading…',
-  'channel.doc.placeholder': 'Write down what this channel assumes',
+  'channel.doc.noneYetDetail': 'Write down this channel’s agreements and references, and people and agents read them together.',
+  'channel.doc.write': 'Write a document',
+  'channel.doc.updated': '{who} edited this · {when}',
+  'channel.doc.editing': 'Editing',
+  'channel.doc.hint': 'This channel’s agreements and references',
+  'channel.doc.loadFailed': 'The document did not load',
+  'channel.doc.loading': 'Loading the document',
+  'channel.doc.placeholder': 'Write down this channel’s agreements and references',
   'channel.doc.save': 'Save',
+  'channel.doc.saveAgain': 'Save again',
+  'channel.doc.overwrite': 'Replace with mine',
+  'channel.doc.saveFailedDetail': 'What you wrote is still in the box below. Check your connection and save again.',
   'channel.doc.saveFailed': 'The document was not saved',
   'channel.doc.saving': 'Saving…',
   /** 저장한 사람이 계정 목록에 없을 때. **"없다"가 아니라 "모른다"** 다. */
   'channel.doc.unknownAuthor': 'someone unknown',
   'channel.doc.unknownError': 'unknown error',
   /** 409 뒤에 서는 칸의 제목 — `now` 가 내 편집칸과의 시차를 진다. */
-  'channel.doc.theirs': 'What is on the server now',
+  'channel.doc.theirs': 'On the server now',
 
-  'channel.empty.noMessages': 'No messages yet',
-  'channel.loadingMessages': 'Loading messages…',
-  'channel.empty.noMessagesIn': 'No messages in #{name} yet',
-  /**
-   * **`답한다` 가 아니라 `inbox 로 들어간다`** 다 — 답이 오는지는 러너가 떠 있는가에
-   * 달렸고 이 화면은 그것을 모른다(그 파일 주석).
-   */
-  'channel.empty.tipMention': "Mention an agent like @{handle} and it lands in that agent's inbox.",
-  /**
-   * `"Edit channel"` 은 `sidebar.menu.edit` 의 값과 **같은 글자여야 한다** — 안내가
-   * 가리킨 항목을 사람이 메뉴에서 못 찾으면 그 안내는 없느니만 못하다.
-   */
-  'channel.empty.tipTopic':
-    'Right-click this channel in the sidebar and set a topic with "Edit channel".',
+  'channel.loadingMessages': 'Loading messages',
+  'channel.loadFailed': 'This channel’s messages did not load',
+  'channel.loadFailedDetail': 'Check your connection and try again.',
+  'channel.empty.title': 'No messages yet',
+  'channel.empty.writeOrCall': 'Write the first message below, or call an agent with @.',
+  'channel.empty.write': 'Write the first message below.',
+  'channel.empty.archived': 'This channel is archived, so nothing new can be written.',
+  'channel.workPosts.show': 'Work posts by {names}',
+  'channel.workPosts.showSystem': 'Work posts',
+  'channel.workPosts.hide': 'Hide work posts',
+  'channel.workLog.show': 'Show work log',
+  'channel.workLog.hide': 'Hide work log',
+  'channel.workLog.range': '{from} – {to}',
+  'channel.workLog.loading': 'Loading the work log',
+  'channel.workLog.failed': 'The work log did not load',
+  'channel.workLog.empty': 'There is no work log to show',
+  'channel.workLog.older': 'Show earlier entries',
+  'channel.workLog.olderFailed': 'Earlier entries did not load',
 
-  'channel.files.close': 'Close the file list',
-  'channel.files.empty': 'No files have been shared yet',
-  'channel.files.heading': 'Files',
+  'channel.files.empty': 'No files yet',
+  'channel.files.emptyDetail': 'Files attached to messages gather here.',
+  'channel.files.filter': 'Filter by kind',
+  'channel.files.kind.all': 'All',
+  'channel.files.kind.image': 'Image',
+  'channel.files.kind.doc': 'Doc',
+  'channel.files.kind.data': 'Data',
+  'channel.files.noMatch': 'No files of this kind',
+  'channel.files.noMatchYet': 'None of this kind in the files loaded so far. There may be more further back.',
+  'channel.files.moreFailed': 'More files did not load',
+  'channel.files.openPost': 'Open message',
+  'channel.files.openPostOf': 'Open the message with {name}',
+  'channel.files.unknownAuthor': 'someone unknown',
   'channel.files.label': 'Channel files',
-  'channel.files.loadFailed': 'The file list did not arrive: {reason}',
-  'channel.files.loading': 'Loading…',
+  'channel.files.loadFailed': 'The file list did not load',
+  'channel.files.loading': 'Loading the file list',
   /** 방향이 곧 뜻이다 — 이 목록은 최신순이라 `Load more` 로는 어디로 가는지 모른다. */
-  'channel.files.more': 'Older files',
-  'channel.files.retry': 'Try again',
+  'channel.files.more': 'Show more files',
   'channel.files.unknownError': 'unknown error',
 
   'channel.header.archived': 'Archived',
@@ -4889,10 +4931,10 @@ export const en = {
   'channel.header.messages': 'Messages',
   /** 대화·문서·파일 탭 묶음의 이름(스크린리더가 읽는다). */
   'channel.header.views': 'Channel views',
-  'channel.header.search': 'Search',
-  'channel.header.searchLabel': 'Search this channel',
+  'channel.header.search': 'Find',
+  'channel.header.searchLabel': 'Find in this channel',
   /** 두 진입점의 뜻이 다르므로 `title` 이 그 차이를 적는다(그 자리 주석). */
-  'channel.header.searchTitle': 'Search this channel (⌘K searches everything)',
+  'channel.header.searchTitle': 'Find in this channel (⌘K looks everywhere)',
 
   'channel.pane.archived': 'This channel is archived',
   /** 입력칸의 빈 글. `{target}` 은 `#채널`, `…Dm` 은 상대 이름 — 한국어 조사(에·에게)가 갈려 키가 둘이다. */
@@ -5431,6 +5473,7 @@ export const en = {
   'thread.side.terminal.none': 'No agent here has a terminal you can open',
   'thread.side.preview.none': 'This thread has no preview',
   'thread.side.terminal.pick': 'Pick whose terminal to show above',
+  'thread.side.terminal.left': "The run ended while you were on another tab. Opening starts a new one.",
   'thread.side.cover': 'Opened full width',
   'thread.side.close': 'Close side panel',
   'thread.side.back': 'Close and go back to the conversation',
@@ -6111,7 +6154,7 @@ export const en = {
   'agents.mcp.linkSignInAgain': "Sign in again from External tools →",
   'agents.mcp.linkManage': "Manage in External tools →",
   'agents.mcp.linkView': "View in External tools →",
-  'agents.mcp.authWord.rejected': 'sign-in rejected',
+  'agents.mcp.authWord.rejected': "sign in again",
   'agents.mcp.authWord.expired': 'sign-in expired',
   'agents.mcp.authWord.error': 'sign-in error',
   'agents.mcp.authWord.needed': 'sign-in needed',
@@ -6717,8 +6760,8 @@ export const en = {
   'mcpServers.removeAction': 'Delete {name}',
   'mcpServers.deleteFailed': 'Not removed: {reason}',
   'mcpServers.addOpen': "+ Add tool",
-  'mcpServers.descriptionHere': 'The name and credential type are shared by the community. The definition (URL, command, etc.) and sign-in live only on this Mac, shared by all its agents.',
-  'mcpServers.descriptionOperators': 'The community shares names and credential kinds. Definitions (URL, command, etc.) and sign-ins live on each operator and are shared by that operator\'s agents.',
+  'mcpServers.descriptionHere': "The community shares tool names. Addresses and sign-ins stay on this Mac. Sign in once here and every agent on this Mac uses it.",
+  'mcpServers.descriptionOperators': "The community shares tool names. Each operator has its own addresses and sign-ins. Sign in on one operator and all of its agents use it.",
   'mcpServers.removeCommunity': 'Delete from community',
   'mcpServers.confirmDetailCommunity': 'The name is removed from every member\'s operators. Agents that had it on run without this MCP from their next start.',
   'mcpServers.confirmAlsoLocal': 'Also delete this Mac\'s definition and token',
@@ -6727,8 +6770,9 @@ export const en = {
   'mcpServers.removeHereDetail': 'Deletes this Mac\'s definition (URL · Client ID) and sign-in token. The community name stays. Agents on this Mac that have it on won\'t start until you add it again.',
   'mcpServers.removeHereFailed': 'Couldn\'t remove it from this Mac: {reason}',
   'mcpServers.cell.thisMac': 'This Mac',
-  'mcpServers.cell.defHere': 'On this Mac',
-  'mcpServers.cell.def': 'Definition',
+  'mcpServers.cell.defHere': "Address",
+  'mcpServers.cell.def': "Address",
+  'mcpServers.cell.command': "Command",
   'mcpServers.cell.auth': 'Sign-in',
   'mcpServers.cell.none': 'none',
   'mcpServers.cell.addHere': 'Add to this Mac',
@@ -6741,8 +6785,8 @@ export const en = {
   'mcpServers.cell.headers': 'has headers · can\'t edit here',
   'mcpServers.cell.needed': 'sign-in needed',
   'mcpServers.cell.expired': 'expired — sign in again',
-  'mcpServers.cell.rejected': 'rejected · {time} · {agent}',
-  'mcpServers.cell.rejectedNoAgent': 'rejected · {time}',
+  'mcpServers.cell.rejected': "sign in again · {time} · {agent}",
+  'mcpServers.cell.rejectedNoAgent': "sign in again · {time}",
   'mcpServers.cell.okAt': 'signed in · {time}',
   'mcpServers.remote.viewOnly': 'View only',
   'mcpServers.remote.viewOnlyNote': 'Remote cells show status only. You can\'t change them here yet — edit them on that host for now.',
@@ -7126,12 +7170,12 @@ export const en = {
   'pwreset.notice.unknownAdmin': 'An admin',
   'pwreset.notice.ack': 'Got it',
   'speech.ask.viaChat': "answered in chat",
-  'mandateCard.head': "Add a line to the mandate? · {owner}'s turn",
-  'mandateCard.headNew': "Start a mandate and add this line?",
-  'mandateCard.headNoOwner': "Add a line to the mandate?",
-  'mandateCard.headNewOwner': "Start a mandate and add this line? · {owner}'s turn",
-  'mandateCard.headCanDecide': "Add a line to the mandate? · you can decide",
-  'mandateCard.headNewCanDecide': "Start a mandate and add this line? · you can decide",
+  'mandateCard.head': "Permission request · {owner}'s turn",
+  'mandateCard.headNew': "Permission request",
+  'mandateCard.headNoOwner': "Permission request",
+  'mandateCard.headNewOwner': "Permission request · {owner}'s turn",
+  'mandateCard.headCanDecide': "Permission request · you can decide",
+  'mandateCard.headNewCanDecide': "Permission request · you can decide",
   'decideBy.owner': "Owner @{owner} decides",
   'decideBy.list': "@{owner} or people on the list decide",
   'decideBy.channel': "@{owner} or members of this channel decide",
@@ -7167,10 +7211,22 @@ export const en = {
   'mandateCard.limit.hours': "{n} h",
   'mandateCard.limit.uses': "{n}×",
   'mandateCard.limit.ci': "Ignore CI",
-  'mandateCard.approveMandate': "For this mandate",
-  'mandateCard.approveMandateElsewhere': "For the original thread's mandate",
-  'mandateCard.approveNew': "Start a mandate on this thread and add",
-  'mandateCard.approveNewElsewhere': "Start a mandate on the original thread and add",
+  'mandateCard.approveMandate': "Allow for this mandate",
+  'mandateCard.approveMandateElsewhere': "Allow for the original thread's mandate",
+  'mandateCard.approveNew': "Start a mandate and allow",
+  'mandateCard.approveNewElsewhere': "Start a mandate on the original thread and allow",
+  'mandateCard.allowUpTo': "Allow up to {span}",
+  'mandateCard.allowNewUpTo': "Start a mandate and allow up to {span}",
+  'mandateCard.allowNewUpToElsewhere': "Start a mandate on the original thread and allow up to {span}",
+  'mandateCard.allowUpToElsewhere': "Allow up to {span} on the original thread",
+  'mandateCard.row.what': "What",
+  'mandateCard.row.scope': "Scope",
+  'mandateCard.row.until': "Until",
+  'mandateCard.cap.tool': "Use a command or tool",
+  'mandateCard.cap.merge': "Merge a pull request",
+  'mandateCard.cap.command': "Run a command",
+  'mandateCard.cap.bypass': "Run without asking",
+  'mandateCard.turnUntil': "until this run ends, 1 hour at most",
   'mandateCard.once': "Just this once",
   'mandateCard.onceCi': "Ignore CI failures, just this once",
   'mandateCard.deny': "Deny",
@@ -7205,7 +7261,6 @@ export const en = {
   'mandateCard.result.addedElsewhere': "{who} added this to the original thread's mandate",
   'mandateCard.turn': "Allow this run only",
   'mandateCard.turnTitle': "Asks again when this turn ends (1 hour at most)",
-  'mandateCard.limit.turn': "Until this turn ends",
   'mandateCard.result.turn': "{who} allowed it for this turn",
   'mandateCard.ended.turn': "Allowed for this turn",
   'mandateCard.result.standingUntil': "{who} allowed this until {date}",
@@ -7262,8 +7317,8 @@ export const en = {
   'loginItem.band.failed': "Couldn't turn on start at login — after a restart, agents won't run on this machine until you open the app.",
   'fda.group': "macOS permission",
   'fda.rowLabel': "Full Disk Access",
-  'fda.row.on': "On — programs your agents run can read and change your whole home folder without asking",
-  'fda.row.off': "Off — macOS asks each time another app's data is opened",
+  'fda.row.on': "Programs your agents run can read and change your whole home folder without asking",
+  'fda.row.off': "macOS asks each time another app's data is opened",
   'fda.row.restart': "On, but takes effect after a restart",
   'fda.row.unknown': "Can't be checked in this run",
   'fda.chip.on': "On",

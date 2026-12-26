@@ -5,6 +5,7 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { Controller, setController } from '../src/state/controller';
 import { ChannelFiles } from '../src/components/ChannelFiles';
 import { acc, chan, fakeApi, fakeWsFactory, msg } from './helpers/fakeApi';
+import { fileKind } from '../src/lib/fileKind';
 import { usePrefsStore } from '../src/state/prefsStore';
 
 /**
@@ -35,7 +36,7 @@ function mount(api: ReturnType<typeof fakeApi>) {
     accounts: { u1: acc('u1', 'me'), u2: acc('u2', 'peer') },
     channels: [chan('c1', 'general')],
   });
-  render(<ChannelFiles channelId="c1" onClose={() => {}} />);
+  render(<ChannelFiles channelId="c1" />);
 }
 
 beforeEach(() => {
@@ -55,7 +56,7 @@ describe('채널 파일 패널', () => {
     });
     mount(api);
 
-    fireEvent.click(await screen.findByText('spec.pdf'));
+    fireEvent.click(await screen.findByRole('button', { name: 'spec.pdf 올린 글 보기' }));
 
     // 내려받기가 아니라 이동이다 — 파일을 다시 찾는 사람이 원하는 것은 그 파일이 오간 맥락이다.
     expect(api.message).toHaveBeenCalledWith('m7');
@@ -73,13 +74,50 @@ describe('채널 파일 패널', () => {
     // 실패를 빈 목록으로 삼키면 화면이 "오간 파일이 없다"고 거짓말한다(docs/design.md §4).
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('네트워크가 끊겼다');
-    expect(screen.queryByText('아직 오간 파일이 없다')).toBeNull();
+    expect(screen.queryByText('아직 파일이 없다')).toBeNull();
   });
 
   it('파일이 없으면 "없다"를 보여 준다', async () => {
     mount(fakeApi());
-    expect(await screen.findByText('아직 오간 파일이 없다')).toBeTruthy();
+    expect(await screen.findByText('아직 파일이 없다')).toBeTruthy();
     // 비어 있음은 오류가 아니다 — 여기서 alert 가 뜨면 둘을 구분하지 못한 것이다.
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('종류 거르기는 불러온 줄에만 걸리고, 뒤에 더 있으면 「없다」고 하지 않는다', async () => {
+    mount(fakeApi({
+      channelFiles: vi.fn(async () => ({ files: [file('a1', 'spec.pdf', 'm7', 7), file('a2', 'cost.csv', 'm6', 6)], hasMore: true })),
+    }));
+    await screen.findByText('spec.pdf');
+    fireEvent.click(screen.getByRole('button', { name: '자료' }));
+    expect(screen.queryByText('spec.pdf')).toBeNull();
+    expect(screen.getByText('cost.csv')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '그림' }));
+    expect(screen.getByTestId('files-no-match').textContent).toContain('더 보면 나올 수 있다');
+  });
+
+  it('이어 받기가 실패해도 이미 받은 줄은 남고 그 자리에서 다시 시도한다', async () => {
+    const channelFiles = vi.fn()
+      .mockResolvedValueOnce({ files: [file('a1', 'spec.pdf', 'm7', 7)], hasMore: true })
+      .mockRejectedValueOnce(new Error('끊김'))
+      .mockResolvedValueOnce({ files: [file('a2', 'old.png', 'm3', 3)], hasMore: false });
+    mount(fakeApi({ channelFiles }));
+    fireEvent.click(await screen.findByRole('button', { name: '파일 더 보기' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('더 불러오지 못했다');
+    expect(screen.getByText('spec.pdf')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '다시 시도' }));
+    expect(await screen.findByText('old.png')).toBeTruthy();
+    expect(screen.getByText('spec.pdf')).toBeTruthy();
+    expect(channelFiles.mock.calls[2]![1]).toMatchObject({ before: 7 });
+  });
+});
+
+describe('fileKind', () => {
+  it.each([
+    ['a.png', 'image/png', 'image'], ['shot', 'image/webp', 'image'],
+    ['a.pdf', 'application/pdf', 'doc'], ['a.md', 'text/plain', 'doc'],
+    ['cost.csv', 'text/plain', 'data'], ['run.log', 'text/plain', 'data'], ['a.zip', 'application/zip', 'data'], ['x', 'application/octet-stream', 'data'],
+  ] as const)('%s (%s) → %s', (filename, contentType, kind) => {
+    expect(fileKind({ filename, contentType })).toBe(kind);
   });
 });

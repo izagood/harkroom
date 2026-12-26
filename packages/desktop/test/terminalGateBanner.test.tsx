@@ -65,7 +65,7 @@ async function mount({ gate }: { gate: boolean }) {
   }));
   cancel = vi.fn(async () => true);
   const api = {
-    baseUrl: 'http://localhost:8080',
+    baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
     agentSessions: vi.fn(async () => [session()]),
     attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: session() })),
   };

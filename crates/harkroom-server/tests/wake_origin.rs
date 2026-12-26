@@ -1,4 +1,4 @@
-//! 깨움의 출처와 권한용 일(마이그레이션 280)을 실제 Postgres 로 본다 — 옛 서버의 문장이 막히지 않는지, 모르는 출처를 거절하는지,
+//! 깨움의 출처와 권한용 일(마이그레이션 280)을 실제 Postgres 로 본다 — 출처를 빼먹은 넣기와 모르는 출처를 거절하는지(284), 있던 「안 적힘」 행이 남는지,
 //! 깨움과 같은 트랜잭션에서 적히는지, 일이 하나로 정해질 때만 임대·예약으로 이어지는지.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 use harkroom_server::core::mcp::turn_wake::reserve_sql;
@@ -159,13 +159,23 @@ fn linked(origin: WakeOrigin, work: &str) -> Stamp {
     Stamp::for_test(origin, Some(work))
 }
 
-/// 판올림 중 옛 서버 — 새 칸을 모르는 넣기·고치기가 그대로 통하고 「안 적힘」으로 남는다. null·모르는 출처·출처 없는 일은 거절된다.
+/// 옛 서버(280 앞)의 같이 쓰기 문장 — 출처 칸을 모른다.
+const OLD_ALONG: &str = "insert into wake (account_id, message_id, channel_id, thread_root_id, work_id, reason, inbox_id, created_at, \
+                           wire_id, team_id, via_edit, stale_notified_at) \
+         select i.account_id, i.message_id, m.channel_id, coalesce(m.thread_root_id, m.id), null, i.reason, i.id, i.created_at, \
+                i.id, i.team_id, i.via_edit, i.stale_notified_at \
+           from inbox i join message m on m.id = i.message_id where i.message_id = $1::uuid";
+
+fn code(e: &sqlx::Error) -> String {
+    e.as_database_error().unwrap().code().unwrap().into_owned()
+}
+
+/// 출처를 빼먹은 넣기는 거절된다(284) — 옛 서버의 문장도 같다. 거절된 묶음에서는 inbox 줄도 남지 않는다.
 #[tokio::test]
-async fn old_server_rows_pass_and_bad_origins_are_refused() {
+async fn a_wake_without_an_origin_is_refused() {
     let Some(x) = world().await else { return };
     let m = x.message().await;
-    // 옛 서버의 같이 쓰기 문장 그대로(280 앞의 칸만).
-    let mut tx = x.admin.begin().await.unwrap();
+    let mut tx = x.w.begin().await.unwrap();
     sqlx::query(
         "insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')",
     )
@@ -174,25 +184,67 @@ async fn old_server_rows_pass_and_bad_origins_are_refused() {
     .execute(&mut *tx)
     .await
     .unwrap();
-    let n = sqlx::query(
-        "insert into wake (account_id, message_id, channel_id, thread_root_id, work_id, reason, inbox_id, created_at, \
-                           wire_id, team_id, via_edit, stale_notified_at) \
-         select i.account_id, i.message_id, m.channel_id, coalesce(m.thread_root_id, m.id), null, i.reason, i.id, i.created_at, \
-                i.id, i.team_id, i.via_edit, i.stale_notified_at \
-           from inbox i join message m on m.id = i.message_id where i.message_id = $1::uuid",
+    let e = sqlx::query(OLD_ALONG)
+        .bind(&m)
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), "23502", "{e}");
+    assert!(e.to_string().contains("\"origin\""), "{e}");
+    tx.rollback().await.unwrap();
+    assert!(x.wakes(&m).await.is_empty());
+    let left: i64 = sqlx::query_scalar("select count(*) from inbox where message_id = $1::uuid")
+        .bind(&m)
+        .fetch_one(&x.admin)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// 284 파일을 280 직후 모양의 임시 표에 돌린다 — 280 앞에 있던 행과 옛 서버가 넣은 행이 있어도 통과하고 그대로 남는다. 그 뒤 빼먹은
+/// 넣기는 거절되고, 파일에 적은 되돌리기 문장을 돌리면 다시 받는다. 임시 표라 다른 시험의 `wake` 를 잠그지 않는다.
+#[tokio::test]
+async fn dropping_the_default_keeps_old_rows() {
+    const FILE: &str = include_str!("../migrations/284_wake_origin_required.sql");
+    const UNDO: &str = "alter table wake alter column origin set default 'unrecorded';";
+    assert!(FILE.contains(&format!("--   {UNDO}\n")));
+    let Some(x) = world().await else { return };
+    let mut c = x.admin.acquire().await.unwrap().detach();
+    let put = "insert into wake (n) values (1)";
+    for sql in [
+        "create temp table wake (n int)",
+        put,
+        "alter table wake add column origin text not null default 'unrecorded'",
+        put,
+        FILE,
+    ] {
+        sqlx::raw_sql(sql).execute(&mut c).await.unwrap();
+    }
+    let e = sqlx::raw_sql(put).execute(&mut c).await.unwrap_err();
+    assert_eq!(code(&e), "23502", "{e}");
+    let count = "select count(*) from pg_temp.wake where origin = 'unrecorded'";
+    let kept: i64 = sqlx::query_scalar(count).fetch_one(&mut c).await.unwrap();
+    assert_eq!(kept, 2);
+    sqlx::raw_sql(UNDO).execute(&mut c).await.unwrap();
+    sqlx::raw_sql(put).execute(&mut c).await.unwrap();
+    let again: i64 = sqlx::query_scalar(count).fetch_one(&mut c).await.unwrap();
+    assert_eq!(again, 3);
+}
+
+/// 280 전부터 있던 「안 적힘」 행은 기본값을 걷은 뒤에도 고치고 닫을 수 있다. null·모르는 출처·출처 없는 일은 거절된다.
+#[tokio::test]
+async fn unrecorded_rows_still_close_and_bad_origins_are_refused() {
+    let Some(x) = world().await else { return };
+    let m = x.message().await;
+    sqlx::query(
+        "insert into wake (account_id, message_id, reason, origin) values ($1::uuid, $2::uuid, 'mention', 'unrecorded')",
     )
+    .bind(&x.agent)
     .bind(&m)
-    .execute(&mut *tx)
+    .execute(&x.admin)
     .await
-    .unwrap()
-    .rows_affected();
-    tx.commit().await.unwrap();
-    assert_eq!(n, 1);
-    assert_eq!(
-        x.wakes(&m).await,
-        [("mention".into(), "unrecorded".into(), None)]
-    );
-    // 옛 서버가 하는 고치기(배달·닫기)도 새 제약에 막히지 않는다.
+    .unwrap();
+    // 배달·닫기.
     for sql in [
         "update wake set state = 'delivered' where message_id = $1::uuid",
         "update wake set state = 'done', closed_at = now() where message_id = $1::uuid",
@@ -200,7 +252,7 @@ async fn old_server_rows_pass_and_bad_origins_are_refused() {
         sqlx::query(sql).bind(&m).execute(&x.admin).await.unwrap();
     }
     // 거절 — 제약 이름까지 본다.
-    for (sql, code) in [
+    for (sql, want) in [
         (
             "update wake set origin = null where message_id = $1::uuid",
             "23502",
@@ -223,11 +275,7 @@ async fn old_server_rows_pass_and_bad_origins_are_refused() {
             .execute(&x.admin)
             .await
             .unwrap_err();
-        assert_eq!(
-            e.as_database_error().unwrap().code().unwrap(),
-            code,
-            "{sql}"
-        );
+        assert_eq!(code(&e), want, "{sql}");
     }
     // 코드의 출처는 하나도 빠짐없이 DB 가 받는다.
     for o in WakeOrigin::ALL {
@@ -358,25 +406,17 @@ async fn work_follows_only_when_it_is_one() {
     assert_eq!(x.turn(&one).await, None);
 }
 
-/// 예약 — 스스로 건 예약만 걸 때의 일을 잇는다. 갈래는 줄의 표지로 가른다.
+/// 예약 — 어느 갈래든 걸 때 적어 둔 일을 잇는다. 갈래는 줄의 표지로 가른다.
 #[tokio::test]
 async fn reservations_carry_their_kind_and_work() {
     let Some(x) = world().await else { return };
     wake_origin::enable();
     let a = x.work().await;
-    for (meta, want, keeps) in [
-        (r#"{"wake":{"reason":"x"}}"#, WakeOrigin::Scheduled, true),
-        (
-            r#"{"wake":{"loop":true}}"#,
-            WakeOrigin::ObjectiveLoop,
-            false,
-        ),
-        (r#"{"wake":{"quotaWait":{}}}"#, WakeOrigin::QuotaWait, false),
-        (
-            r#"{"wake":{},"switchTrial":{}}"#,
-            WakeOrigin::SwitchTrial,
-            false,
-        ),
+    for (meta, want) in [
+        (r#"{"wake":{"reason":"x"}}"#, WakeOrigin::Scheduled),
+        (r#"{"wake":{"loop":true}}"#, WakeOrigin::ObjectiveLoop),
+        (r#"{"wake":{"quotaWait":{}}}"#, WakeOrigin::QuotaWait),
+        (r#"{"wake":{},"switchTrial":{}}"#, WakeOrigin::SwitchTrial),
     ] {
         for scoped in [false, true] {
             let line = x.message().await;
@@ -397,11 +437,7 @@ async fn reservations_carry_their_kind_and_work() {
             let id = q.bind(&a).fetch_one(&x.admin).await.unwrap();
             let mut c = x.w.acquire().await.unwrap();
             let got = reservation(&mut c, &id, &line).await.unwrap();
-            assert_eq!(
-                got,
-                Stamp::for_test(want, keeps.then_some(a.as_str())),
-                "{meta}"
-            );
+            assert_eq!(got, Stamp::for_test(want, Some(a.as_str())), "{meta}");
         }
     }
 }

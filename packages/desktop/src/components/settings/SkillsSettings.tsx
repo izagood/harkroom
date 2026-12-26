@@ -7,7 +7,8 @@ import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { Button, SettingsPage } from './primitives';
 import { SkillBody } from './SkillBody';
-import { ConfirmBand, EmptyBox, LoadError, Mark, Skeleton } from './rows';
+import { ConfirmBand, EmptyBox, LoadError, Mark, RowNote, Skeleton } from './rows';
+import { errorText } from '../../lib/errorText';
 import { useAgo, useLocale, useT } from '../../i18n/useT';
 import { ApiError } from '../../lib/api';
 import { dateTimeText } from '../../lib/localeText';
@@ -68,7 +69,8 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   const [confirmingDisable, setConfirmingDisable] = useState<string | null>(null);
   const [only, setOnly] = useState<SkillGroupId | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  /** 실패는 누른 줄에 선다. */
+  const [error, setError] = useState<{ slug: string; text: string } | null>(null);
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
   const accounts = useActiveStore((s) => s.accounts);
   // `skill.*` 이벤트가 올 때마다 올라가는 세는 수(#311 요구 6). 목록을 다시 읽는 신호다.
@@ -138,10 +140,6 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   // 반영되지 않으면, 이미 승인된 것을 또 승인하려다 409 를 보게 된다.
   useEffect(() => { reload(); }, [reload, skillsRevision]);
 
-  /** 서버가 사유를 말해 주면 그것을 보인다 — 우리가 지어낸 한 줄로 덮으면 사유가 사라진다. */
-  const reason = (e: unknown, fallback: string): string =>
-    (e instanceof Error && e.message ? e.message : fallback);
-
   const run = async (slug: string, action: () => Promise<unknown>, fallback: string) => {
     setError(null);
     setBusy(slug);
@@ -158,7 +156,7 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
         reload();
         return;
       }
-      setError(reason(e, fallback));
+      setError({ slug, text: errorText(e, t, fallback) });
     } finally {
       setBusy(null);
     }
@@ -272,6 +270,8 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
           </ConfirmBand>
         )}
 
+        {error?.slug === skill.slug && <RowNote testId={`skill-error-${skill.slug}`}>{error.text}</RowNote>}
+
         {/*
           **본문은 해석하지 않는다.** 스킬 본문은 이 저장소에서 가장 레버리지가 큰 프롬프트 인젝션
           표면이다(#140 의 결정). 마크다운·HTML 로 그리면 `**굵게**` 는 굵은 글자가 되고 `<script>` 는
@@ -303,11 +303,8 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
     >
       {skills === null && <Skeleton label={t('skills.list.loading')} />}
       {skills === 'error' && <LoadError title={t('skills.list.loadFailed')} note={t('skills.list.loadFailedNote')} onRetry={reload} />}
-      {error && (
-        <p role="alert" className="mb-6 rounded-card border border-danger-border bg-danger-surface p-3 text-danger">
-          {error}
-        </p>
-      )}
+      {/* 그 사이 다른 사람이 지워 줄이 없어졌으면 목록 위에라도 말한다. */}
+      {error && Array.isArray(skills) && !rows.some((s) => s.slug === error.slug) && <RowNote className="mb-6">{error.text}</RowNote>}
 
       {Array.isArray(skills) && rows.length === 0 && <EmptyBox testId="skills-empty" title={t('skills.empty.title')} note={t('skills.empty.note')} />}
       {rows.length > 0 && (

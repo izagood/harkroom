@@ -202,8 +202,8 @@ async fn wakes_would_go_to_every_allowed_capable_device() {
     .await;
     let wake = id(
         &pool,
-        "insert into wake(account_id, message_id, channel_id, thread_root_id, reason) \
-         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'mention') returning id::text",
+        "insert into wake(origin, account_id, message_id, channel_id, thread_root_id, reason) \
+         values ('human_post', $1::uuid, $2::uuid, $3::uuid, $4::uuid, 'mention') returning id::text",
         &[&w.agent, &msg, &w.channel, &w.root],
     )
     .await;
@@ -299,8 +299,8 @@ async fn gate_on_sqls_pick_assigned_plus_effective_allowed_devices() {
     .await;
     let wake = id(
         &pool,
-        "insert into wake(account_id, message_id, channel_id, thread_root_id, reason) \
-         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'mention') returning id::text",
+        "insert into wake(origin, account_id, message_id, channel_id, thread_root_id, reason) \
+         values ('human_post', $1::uuid, $2::uuid, $3::uuid, $4::uuid, 'mention') returning id::text",
         &[&w.agent, &msg, &w.channel, &w.root],
     )
     .await;

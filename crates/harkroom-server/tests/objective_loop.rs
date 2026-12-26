@@ -64,7 +64,7 @@ impl Env {
         .await;
         exec(
             &self.admin,
-            "insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+            "insert into wake(origin, account_id, message_id, reason, wire_id, state) values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
             &[&self.agent, &cause],
         )
         .await;
@@ -535,7 +535,7 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
     .await;
     exec(
         &admin,
-        "insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state) values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
         &[&e.agent, &deleg_msg],
     )
     .await;

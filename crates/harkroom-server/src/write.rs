@@ -215,7 +215,7 @@ pub async fn record_audit(pool: &PgPool, e: AuditEntry<'_>) -> bool {
     .bind(e.actor_handle)
     .bind(e.target)
     .bind(e.ip)
-    .bind(e.detail.to_string())
+    .bind(crate::direct::audit_detail(e.detail).to_string())
     .execute(pool)
     .await;
     if let Err(err) = &r {
