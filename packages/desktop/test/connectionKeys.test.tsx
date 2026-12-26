@@ -144,6 +144,19 @@ describe('저장된 키', () => {
     expect(document.body.textContent).not.toContain('••••');
   });
 
+  it('같은 서비스의 키가 둘이면 이름표로 가른다 — 지우기 확인과 단추 이름에도. 하나뿐인 키에는 붙이지 않는다', async () => {
+    const api = setup({ execKeys: vi.fn(async () => [
+      key({ name: 'API key · Anthropic · 1a2b3c4d' }), key({ id: 'k2', name: 'API key · Anthropic · 5e6f7a8b' }), key({ id: 'k3', provider: 'openai', name: 'API key · OpenAI · 99990000' }),
+    ]) });
+    expect((await screen.findByTestId('ai-key-k1')).textContent).toContain('Anthropic API 키 · 1a2b3c4d');
+    expect(screen.getByTestId('ai-key-k3').textContent).not.toContain('99990000');
+    fireEvent.click(screen.getByRole('button', { name: 'Anthropic API 키 · 5e6f7a8b — 지우기' }));
+    const band = screen.getByTestId('ai-key-delete-k2');
+    expect(band.textContent).toContain('5e6f7a8b');
+    fireEvent.click(within(band).getByRole('button', { name: '지우기' }));
+    await waitFor(() => expect(api.deleteExecKey).toHaveBeenCalledWith('k2'));
+  });
+
   it('쓸 에이전트를 고치면 더하기를 먼저, 빼기를 나중에 보낸다', async () => {
     const order: string[] = [];
     setup({
@@ -234,6 +247,17 @@ describe('서버와 사람에 따라', () => {
     fail = false;
     fireEvent.click(within(err).getByRole('button'));
     expect(await screen.findByTestId('ai-key-k1')).toBeTruthy();
+  });
+
+  it('쓸 계정이 하나도 없는 다른 기기의 연결은 「로그인 필요」라고 하고, 한 기기라도 되면 안 되는 기기만 짚는다', async () => {
+    const row = (id: string, presence: NonNullable<ExecCredentialRow['presence']>): ExecCredentialRow => ({ id, name: id, kind: 'pool', harnesses: ['claude-code'], keyLinkId: null, operatorId: 'op-1', poolName: id, usable: true, mine: true, presence });
+    const at = (operatorId: string, usable: number) => ({ operatorId, usable }) as NonNullable<ExecCredentialRow['presence']>[number];
+    setup({ execCredentials: vi.fn(async () => [row('out', [at('op-1', 0)]), row('half', [at('op-1', 0), at('op-2', 1)])]) });
+    const out = await screen.findByTestId('ai-remote-out');
+    expect(within(out).getByText('로그인 필요')).toBeTruthy();
+    const half = screen.getByTestId('ai-remote-half');
+    expect(within(half).queryByText('로그인 필요')).toBeNull();
+    expect(half.textContent).toContain('이름 모르는 기기 (로그인 필요), 이름 모르는 기기');
   });
 
   it('다른 기기에만 있는 연결은 내 것만 서고, 그 기기에서 실행할 명령을 준다', async () => {

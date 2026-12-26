@@ -284,6 +284,8 @@ function RemotePool({ row, devices, onLogin }: { row: ExecCredentialRow; devices
   const [error, setError] = useState<string | null>(null);
   const name = row.poolName ?? row.name;
   const on = devices.devicesOfRow(row);
+  // 가진 기기마다 쓸 계정이 없다 — 이 연결로는 아무도 일하지 못한다.
+  const needsLogin = !!on && on.length > 0 && on.every((d) => d.state === 'loggedOut');
   const remove = async () => {
     setBusy(true); setError(null);
     try { await getController().api.deleteExecCredential(row.id); devices.reload(); }
@@ -305,7 +307,8 @@ function RemotePool({ row, devices, onLogin }: { row: ExecCredentialRow; devices
             {error && <RowNote>{error}</RowNote>}
           </div>
         ) : undefined}>
-        {row.harnesses.includes(REMOTE_LOGIN_HARNESS) && <Button ariaLabel={`${name} — ${t('aiConn.add.device')}`} onClick={onLogin}>{t('aiConn.add.device')}</Button>}
+        {needsLogin && <Mark kind="attention">{t('aiConn.needsLogin')}</Mark>}
+        {row.harnesses.includes(REMOTE_LOGIN_HARNESS) && <Button variant={needsLogin ? 'solid' : 'secondary'} ariaLabel={`${name} — ${t('aiConn.add.device')}`} onClick={onLogin}>{t('aiConn.add.device')}</Button>}
         <Button variant="danger" ariaLabel={t('devices.lines.removeAction', { name })} onClick={() => { setError(null); setAsking(true); }}>{t('aiConn.removeLine')}</Button>
       </SettingRow>
     </div>

@@ -316,8 +316,9 @@ export function HarnessAccountsSection({ spec, page }: {
         return {
           ...cur,
           ...(e.url !== undefined ? { url: e.url } : {}),
-          ...(e.done ? { done: true } : {}),
           ...(e.error !== undefined ? { error: e.error } : {}),
+          // 실패도 `done` 과 `error` 로 온다. 끝났는데 `error` 가 없으면 성공이라 앞서 남은 코드 오류를 지운다.
+          ...(e.done ? { done: true, error: e.error ?? null } : {}),
         };
       });
       // 끝났으면 목록을 다시 읽어 상태가 갱신되게 한다.
@@ -432,7 +433,7 @@ export function HarnessAccountsSection({ spec, page }: {
    * 있는 계정에 다시 로그인한다. 이름을 새로 짓지 않는 것 말고는 추가와 같은 길이다 — 상태를
    * 먼저 세우는 이유도 같다(위 `beginLogin`). 데몬은 그 계정이 없으면 거절한다(`reauth`).
    */
-  const beginReauth = async ({ pool, account, label }: ReauthAsk): Promise<void> => {
+  const beginReauth = async ({ pool, account, label }: Omit<ReauthAsk, 'who'>): Promise<void> => {
     setLogin({ pool, account, reauth: { label }, loginId: null, url: null, error: null, done: false });
     try {
       const { loginId } = await api.loginStart(pool, account, { reauth: true });
@@ -490,7 +491,10 @@ export function HarnessAccountsSection({ spec, page }: {
       onClose={async () => {
         if (login.loginId && !login.done) await api.loginCancel(login.loginId).catch(() => undefined);
         setLogin(null);
-      }} />
+      }}
+      onRetry={() => (login.reauth
+        ? beginReauth({ pool: login.pool, account: login.account, label: login.reauth.label })
+        : beginLogin(login.pool, snap?.pools.find((p) => p.name === login.pool)?.accounts.map((a) => a.name) ?? []))} />
   );
 
   const body = (
@@ -855,18 +859,20 @@ function SkippedTag({ usage, limits }: {
 }
 
 /** 로그인 진행 칸 — 링크를 보여 주고(브라우저를 저절로 열지 않는다) 코드를 받는다. */
-function LoginPanel({ login, waitsForBrowser, testId, onSubmit, onClose }: {
-  login: LoginState; waitsForBrowser: boolean; testId: string; onSubmit(code: string): Promise<void>; onClose(): Promise<void>;
+function LoginPanel({ login, waitsForBrowser, testId, onSubmit, onClose, onRetry }: {
+  login: LoginState; waitsForBrowser: boolean; testId: string; onSubmit(code: string): Promise<void>; onClose(): Promise<void>; onRetry(): Promise<void>;
 }) {
   const t = useT();
   const root = useRef<HTMLElement>(null);
   // 누른 단추는 아래쪽 연결에 있고 이 칸은 화면 위에 선다 — 보이게 옮긴다.
   useEffect(() => { root.current?.scrollIntoView?.({ block: 'nearest' }); }, []);
+  const failed = login.done && login.error !== null;
   const title = login.reauth ? t('claudeAccounts.login.reauthTitle', { label: login.reauth.label }) : t('claudeAccounts.pool.addAccountTo', { pool: login.pool });
   return (
     <section ref={root} aria-label={title} data-testid={`${testId}-login`} className="mb-6 break-keep rounded-card border border-border bg-surface-raised px-3.5 py-3">
       <h3 className="mb-2 font-semibold text-fg">{title}</h3>
-      {login.done ? <p role="status"><Mark kind="ok">{t('aiConn.loginDone')}</Mark></p>
+      {failed ? <p role="alert"><Mark kind="attention">{t('aiConn.loginFailed')}</Mark></p>
+        : login.done ? <p role="status"><Mark kind="ok">{t('aiConn.loginDone')}</Mark></p>
         : login.url ? (
           <>
             <p className="text-meta text-fg-muted">{t(waitsForBrowser ? 'aiConn.openLinkOnly' : 'claudeAccounts.login.openLink')}</p>
@@ -889,8 +895,9 @@ function LoginPanel({ login, waitsForBrowser, testId, onSubmit, onClose }: {
       {login.error && <RowNote className="mt-3">{login.error}</RowNote>}
       {/* `loginId` 가 오기 전에는 거둘 프로세스를 모르니 취소를 두지 않는다. */}
       {login.loginId !== null && (
-        <div className="mt-3 flex justify-end">
+        <div className="mt-3 flex justify-end gap-2">
           <Button onClick={() => void onClose()}>{t(login.done ? 'devices.close' : 'claudeAccounts.cancel')}</Button>
+          {failed && <Button variant="solid" onClick={() => void onRetry()}>{t('common.retry')}</Button>}
         </div>
       )}
     </section>

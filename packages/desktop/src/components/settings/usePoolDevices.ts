@@ -28,9 +28,12 @@ export interface PoolDeviceIndex {
   reload(): void;
 }
 
-/** 기기 이름을 쉼표로. 이 앱이 도는 기기는 「이 기기」, 이름을 모르는 것은 「이름 모르는 기기」. */
+/** 기기 이름을 쉼표로. 이 앱이 도는 기기는 「이 기기」, 이름을 모르는 것은 「이름 모르는 기기」. 쓸 계정이 없는 기기에는 「로그인 필요」를 붙인다. */
 export function deviceNames(devices: readonly PoolDevice[], thisDeviceId: string | null, t: Translate): string {
-  return devices.map((d) => (d.operatorId === thisDeviceId ? t('aiConn.thisDevice') : d.name || t('aiConn.unnamedDevice'))).join(', ');
+  return devices.map((d) => {
+    const name = d.operatorId === thisDeviceId ? t('aiConn.thisDevice') : d.name || t('aiConn.unnamedDevice');
+    return d.state === 'loggedOut' ? t('aiConn.deviceNeedsLogin', { name }) : name;
+  }).join(', ');
 }
 
 /** 서버 풀 줄 하나의 `presence[]` → 기기 칩. 계정 수 0 = 풀은 있는데 로그인된 계정이 없다. 보고 전(null)은 있음으로 친다(고르기와 같다).

@@ -320,6 +320,15 @@ describe('계정 추가', () => {
 
     emitLogin({ loginId: 'lid-1', done: true, status: { loggedIn: false }, error: '로그인이 끝나지 않았다' });
     await waitFor(() => expect(screen.getByText(/끝나지 않았다|did not finish/i)).toBeTruthy());
+    // 실패도 `done` 으로 온다 — 성공 문구가 함께 서면 사람은 로그인된 줄 안다.
+    const panel = screen.getByTestId('claude-login');
+    expect(panel.textContent).toContain('Couldn’t sign in');
+    expect(panel.textContent).not.toContain('Signed in');
+
+    fireEvent.click(within(panel).getByRole('button', { name: /retry|try again/i }));
+    await waitFor(() => expect(calls.filter((c) => c.cmd === 'claude_account_login_start')).toHaveLength(2));
+    expect(calls.filter((c) => c.cmd === 'claude_account_login_start')[1]!.args?.pool).toBe('work');
+    expect(screen.getByTestId('claude-login').textContent).not.toContain('Couldn’t sign in');
   });
 });
 

@@ -51,6 +51,15 @@ export function keyTitle(k: Pick<ExecKeyRow, 'provider' | 'baseUrl' | 'name'>, t
   try { return t('aiKeys.titleHost', { host: new URL(k.baseUrl).host }); } catch { return k.name; }
 }
 
+/** 서버가 지은 이름(`API key · … · 1a2b3c4d`)의 끝 글자 — 비밀 id 에서 온 것이라 키 값과 무관하다. */
+const keyTag = (k: Pick<ExecKeyRow, 'id' | 'name'>): string => / · ([0-9a-f]{8})$/.exec(k.name)?.[1] ?? k.id.slice(0, 8);
+
+/** 목록 안에서 서로 다른 이름. 같은 제목이 둘 이상일 때만 이름표를 붙인다 — 지우기는 되돌릴 수 없어 어느 키인지 갈려야 한다. */
+export function keyTitles(keys: readonly ExecKeyRow[], t: Translate): string[] {
+  const plain = keys.map((k) => keyTitle(k, t));
+  return keys.map((k, i) => (plain.filter((x) => x === plain[i]).length > 1 ? t('aiKeys.titleTagged', { title: plain[i]!, tag: keyTag(k) }) : plain[i]!));
+}
+
 /** 거절 → 까닭. 한곳에서 다루는 길에서만 나오는 것을 먼저 보고 나머지는 있던 말을 쓴다. */
 function centralFail(err: unknown, t: Translate, custom = false): string {
   if (err instanceof ApiError) {
@@ -282,10 +291,9 @@ export function AddKeyPanel({ central, onClose, onAdded }: { central: boolean; o
 }
 
 /** 저장된 키 한 줄. */
-function KeyLine({ k, onChanged }: { k: ExecKeyRow; onChanged(): Promise<void> }) {
+function KeyLine({ k, title, onChanged }: { k: ExecKeyRow; title: string; onChanged(): Promise<void> }) {
   const t = useT();
   const nameOf = useNames();
-  const title = keyTitle(k, t);
   const [open, setOpen] = useState<'agents' | 'replace' | 'delete' | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -397,9 +405,10 @@ function ReplaceValue({ k, title, onClose, onDone }: { k: ExecKeyRow; title: str
 }
 
 export function KeyLines({ keys, onChanged }: { keys: ExecKeyRow[]; onChanged(): Promise<void> }) {
+  const titles = keyTitles(keys, useT());
   return (
     <div data-testid="ai-keys" className="mb-4 divide-y divide-border rounded-card border border-border bg-surface-raised">
-      {keys.map((k) => <KeyLine key={k.id} k={k} onChanged={onChanged} />)}
+      {keys.map((k, i) => <KeyLine key={k.id} k={k} title={titles[i]!} onChanged={onChanged} />)}
     </div>
   );
 }
