@@ -249,6 +249,16 @@ describe('이 기기', () => {
     await waitFor(() => expect(invoke.mock.calls.map((c) => c[0])).toContain('operator_register'));
   });
 
+  it('「이 안에 있을 수 있다」는 목록보다 먼저 서고, 모를 때는 「한 번 누르면」이라고 하지 않는다', async () => {
+    tauri(new Error('socket closed'));
+    fakeController([op('op-7', 'this-mac')]);
+    render(<DevicesSettings />);
+    const row = await screen.findByTestId('device-op-7');
+    const hint = screen.getByTestId('devices-maybe-here');
+    expect(hint.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId('this-device').textContent).not.toContain('한 번 누르면');
+  });
+
   it('목록을 못 읽었으면 이 기기가 빠졌다고 하지 않고 다시 등록을 권하지 않는다', async () => {
     tauri(true);
     const c = fakeController();

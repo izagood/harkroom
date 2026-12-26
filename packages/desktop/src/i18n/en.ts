@@ -256,6 +256,7 @@ export const en = {
   'devices.checking': "Checking registration…",
   'devices.registeredUnknown': "This device is registered",
   'devices.registeredUnknownNote': "It isn't in the current device list.",
+  'devices.registeredNoId': "Can't tell which one in the list is this device.",
   'devices.registeredUnread': "Couldn't read the device list, so details aren't available.",
   'devices.notRegistered': "This device isn't registered yet",
   'devices.unknown': "Couldn't tell whether this device is registered",
@@ -1261,6 +1262,9 @@ export const en = {
   'skills.flagged.label': 'Flagged by the check',
   'skills.changed.label': 'Text changed',
   'skills.changed': 'An agent changed the text and proposed it again. Read the new text below before approving.',
+  'skills.changed.reader': 'An agent changed the text and proposed it again.',
+  'skills.diff': 'Compared with what you saw before: {added} new, {removed} removed (lines). New lines are marked “+”.',
+  'skills.more': 'There is more text below',
   'skills.row.waiting': 'Waiting for an admin',
 
   // ---------------------------------------------------------------------------
@@ -6857,7 +6861,7 @@ export const en = {
 
   'invite.busy': "Creating…",
   'invite.create': "Create an invite code",
-  'invite.createAgain': "Create a new code (the one above disappears)",
+  'invite.createAgain': "Create a new code (the current one disappears)",
   'invite.failed': "The invite code was not created",
   /** 화면 전체가 아니라 **초대 묶음**만 닫힌다(UX ⑥b-5) — 멤버 목록은 모두에게 보인다. */
   'invite.notAdmin': "Only people with the “Invite people” permission can invite. Ask an admin if you need it.",
@@ -6938,6 +6942,7 @@ export const en = {
   'invite.action.revokeLabel': 'Cancel the invite for {who}',
   'invite.action.failed': 'Could not do that: {reason}',
   'invite.action.revoked': "Invite cancelled. Its code can no longer be used to sign up.",
+  'invite.action.resent': "Sent the invite email again.",
   'invite.tokenWarning': "This invite code is on screen only now — leave this view and it is gone",
 
   // ---------------------------------------------------------------------------

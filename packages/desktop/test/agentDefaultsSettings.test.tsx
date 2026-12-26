@@ -116,7 +116,7 @@ describe('AgentDefaultsSettings', () => {
       pick();
       const alert = await screen.findByRole('alert');
       expect(screen.getByTestId('default-model-panel').firstElementChild!.contains(alert)).toBe(true);
-      expect(scrolled).toHaveLength(1);
+      await waitFor(() => expect(scrolled).toHaveLength(1));
       expect(scrolled[0]!.contains(alert)).toBe(true);
       // 다시 눌러 또 실패해도 다시 보인다.
       pick();
@@ -126,6 +126,16 @@ describe('AgentDefaultsSettings', () => {
       expect(screen.queryByTestId('default-model-panel')).toBeNull();
       expect(screen.getAllByRole('alert')).toHaveLength(1);
     } finally { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView; }
+  });
+
+  it('생각 깊이 저장이 실패하면 펼친 모델 칸이 아니라 아래에 말한다', async () => {
+    const c = fakeController();
+    c.updateAgentDefaults.mockRejectedValue(new Error('boom'));
+    render(<AgentDefaultsSettings />);
+    await openModels();
+    fireEvent.change(screen.getByLabelText('생각 깊이'), { target: { value: 'low' } });
+    const alert = await screen.findByRole('alert');
+    expect(screen.getByTestId('default-model-panel').contains(alert)).toBe(false);
   });
 
   it('이 기기가 알려 준 목록에서 고르면 그 서비스와 함께 저장한다', async () => {

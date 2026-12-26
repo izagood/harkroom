@@ -406,6 +406,65 @@ describe('4-b. 읽는 사이 내용이 바뀌면 승인되지 않는다', () => 
     await screen.findByTestId('skill-changed-pending-one');
     expect(screen.queryByTestId('skill-changed-other-one')).toBeNull();
   });
+
+  it('새로 들어온 줄만 짚고, 본문의 글자는 승인될 것과 같다', async () => {
+    signIn(true);
+    const old = skill('pending-one', { body: 'a\nb\nc' });
+    const next = skill('pending-one', { body: 'a\nc\nd' });
+    let list = [old];
+    fakeController({ listSkills: vi.fn(async () => list) });
+    render(<SkillsSettings targetId="pending-one" />);
+    await screen.findByTestId('skill-body-pending-one');
+    list = [next];
+    act(() => useAppStore.getState().set({ skillsRevision: 1 }));
+    expect((await screen.findByTestId('skill-diff-pending-one')).textContent).toContain('새 줄 1개, 빠진 줄 1개');
+    const body = screen.getByTestId('skill-body-pending-one');
+    expect(body.textContent).toBe('a\nc\nd');
+    expect([...body.querySelectorAll('[data-added]')].map((e) => e.textContent)).toEqual(['d']);
+  });
+
+  it('다시 읽는 동안 목록을 비우지 않고, 바뀐 스킬이 있으면 거르기를 전체로 되돌린다', async () => {
+    signIn(true);
+    const using = skill('pending-one', { body: '첫 내용', approvedAt: '2026-09-01T00:00:00.000Z', approvedBy: 'u1' });
+    let answer: (list: WorkspaceSkillView[]) => void = () => {};
+    const listSkills = vi.fn<() => Promise<WorkspaceSkillView[]>>(async () => [using]);
+    fakeController({ listSkills });
+    render(<SkillsSettings targetId="pending-one" />);
+    fireEvent.click(await screen.findByTestId('skill-filter-approved'));
+    listSkills.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    act(() => useAppStore.getState().set({ skillsRevision: 1 }));
+    expect(screen.getByTestId('skill-body-pending-one').textContent).toBe('첫 내용');
+    await act(async () => answer([V2]));
+    expect(screen.getByTestId('skill-filter-all').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('skill-changed-pending-one')).toBeTruthy();
+  });
+
+  it('관리자가 아니면 승인하라고 말하지 않는다', async () => {
+    signIn(false);
+    let list = [V1];
+    fakeController({ listSkills: vi.fn(async () => list) });
+    render(<SkillsSettings targetId="pending-one" />);
+    await screen.findByTestId('skill-body-pending-one');
+    list = [V2];
+    act(() => useAppStore.getState().set({ skillsRevision: 1 }));
+    expect((await screen.findByTestId('skill-changed-pending-one')).textContent).not.toContain('승인');
+  });
+
+  it('본문이 칸보다 길면 아래에 더 있다고 말하고, 끝까지 내리면 거둔다', async () => {
+    signIn(true);
+    const size = (name: 'scrollHeight' | 'clientHeight', value: number) =>
+      vi.spyOn(Element.prototype, name, 'get').mockReturnValue(value);
+    const spies = [size('scrollHeight', 900), size('clientHeight', 384)];
+    try {
+      fakeController({ listSkills: vi.fn(async () => [V1]) });
+      render(<SkillsSettings targetId="pending-one" />);
+      const body = await screen.findByTestId('skill-body-pending-one');
+      expect(screen.getByTestId('skill-more-pending-one').textContent).toContain('아래에 내용이 더 있다');
+      body.scrollTop = 516;
+      fireEvent.scroll(body);
+      expect(screen.queryByTestId('skill-more-pending-one')).toBeNull();
+    } finally { spies.forEach((s) => s.mockRestore()); }
+  });
 });
 
 describe('5. 본문은 해석되지 않는다', () => {

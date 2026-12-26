@@ -109,6 +109,7 @@ export const ko = {
   'devices.checking': "등록됐는지 확인하는 중…",
   'devices.registeredUnknown': "이 기기는 등록돼 있다",
   'devices.registeredUnknownNote': "지금 목록에서는 이 기기를 찾지 못했다.",
+  'devices.registeredNoId': "목록에서 어느 것이 이 기기인지 알 수 없다.",
   'devices.registeredUnread': "기기 목록을 읽지 못해 자세한 것을 보일 수 없다.",
   'devices.notRegistered': "이 기기는 아직 등록되지 않았다",
   'devices.unknown': "이 기기가 등록됐는지 알 수 없다",
@@ -907,6 +908,9 @@ export const ko = {
   'skills.flagged.label': '검사에 걸림',
   'skills.changed.label': '내용이 바뀜',
   'skills.changed': '에이전트가 내용을 바꿔 다시 제안했다. 아래 새 내용을 읽고 승인한다.',
+  'skills.changed.reader': '에이전트가 내용을 바꿔 다시 제안했다.',
+  'skills.diff': '전에 본 내용과 견줘 새 줄 {added}개, 빠진 줄 {removed}개. 새 줄에는 「+」가 붙는다.',
+  'skills.more': '아래에 내용이 더 있다',
   'skills.row.waiting': '관리자의 승인을 기다림',
 
   // ---------------------------------------------------------------------------
@@ -5058,6 +5062,7 @@ export const ko = {
   'invite.action.revokeLabel': '{who} 초대 취소',
   'invite.action.failed': '하지 못했다: {reason}',
   'invite.action.revoked': "초대를 취소했다. 그 코드로는 이제 가입할 수 없다.",
+  'invite.action.resent': "초대 메일을 다시 보냈다.",
   'invite.tokenWarning': "이 초대 코드는 지금만 보인다 — 창을 벗어나면 다시 볼 수 없다",
 
   // ---------------------------------------------------------------------------

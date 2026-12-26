@@ -6,6 +6,7 @@ type SkillRow = WorkspaceSkillView & Partial<SkillUsageView>;
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { Button, SettingsPage } from './primitives';
+import { SkillBody } from './SkillBody';
 import { ConfirmBand, EmptyBox, LoadError, Mark, Skeleton } from './rows';
 import { useAgo, useLocale, useT } from '../../i18n/useT';
 import { ApiError } from '../../lib/api';
@@ -77,8 +78,13 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   const shownBody = useRef(new Map<string, string>());
   /** 읽은 뒤 내용이 바뀐 스킬 — 새 본문을 펼쳐 두고 바뀌었다고 말한다. 접거나 처리하면 빠진다. */
   const [changed, setChanged] = useState<ReadonlySet<string>>(new Set());
+  /** 바뀌기 전에 이 화면이 보여 준 본문 — 어느 줄이 달라졌는지 짚는 데만 쓴다. */
+  const [before, setBefore] = useState<ReadonlyMap<string, string>>(new Map());
+  const changedRow = useRef<HTMLDivElement>(null);
   const markChanged = useCallback((slugs: string[]) => {
     if (slugs.length === 0) return;
+    // 다시 제안된 것은 승인 대기로 옮겨 간다 — 한 묶음만 보던 중이면 말없이 사라지므로 전체로 되돌린다.
+    setOnly(null);
     setChanged((prev) => new Set([...prev, ...slugs]));
     // 열려 있던 확인은 옛 내용을 두고 연 것이다 — 닫아서 새 내용을 읽고 다시 누르게 한다.
     const close = (open: string | null) => (open !== null && slugs.includes(open) ? null : open);
@@ -88,12 +94,14 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   const clearChanged = (slug: string) => setChanged((prev) => new Set([...prev].filter((s) => s !== slug)));
 
   const reload = useCallback(() => {
-    setSkills(null);
+    // 읽는 동안 지금 목록을 그대로 둔다 — 비우면 읽던 자리가 맨 위로 돌아간다.
+    setSkills((prev) => (Array.isArray(prev) ? prev : null));
     void getController().listSkills()
       .then((next) => {
-        markChanged(next
-          .filter((s) => shownBody.current.has(s.slug) && shownBody.current.get(s.slug) !== s.body)
-          .map((s) => s.slug));
+        const moved = next.filter((s) => shownBody.current.has(s.slug) && shownBody.current.get(s.slug) !== s.body);
+        const read = moved.map((s) => [s.slug, shownBody.current.get(s.slug)!] as const);
+        if (read.length > 0) setBefore((prev) => new Map([...prev, ...read]));
+        markChanged(moved.map((s) => s.slug));
         setSkills(next);
       })
       .catch(() => setSkills('error'));
@@ -105,6 +113,9 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
     if (!Array.isArray(skills)) return;
     for (const s of skills) if (isOpen(s.slug)) shownBody.current.set(s.slug, s.body);
   });
+
+  // 바뀐 스킬은 승인 대기 맨 위로 옮겨 간다 — 화면도 그 줄로 따라간다. jsdom 에는 scrollIntoView 가 없다.
+  useEffect(() => { if (changed.size > 0) changedRow.current?.scrollIntoView?.({ block: 'nearest' }); }, [changed, skills]);
 
   // 처음 한 번 + `skill.*` 이벤트가 올 때마다. 남이 승인·제안한 것이 열려 있는 화면에
   // 반영되지 않으면, 이미 승인된 것을 또 승인하려다 409 를 보게 된다.
@@ -149,7 +160,7 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
     const open = isOpen(skill.slug);
     const waiting = busy === skill.slug;
     return (
-      <div key={skill.slug} data-testid={`skill-row-${skill.slug}`} className="space-y-2.5 px-3.5 py-3">
+      <div key={skill.slug} ref={changed.has(skill.slug) ? changedRow : undefined} data-testid={`skill-row-${skill.slug}`} className="space-y-2.5 px-3.5 py-3">
         <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2">
           <div className="min-w-0 flex-[1_1_320px] break-keep [overflow-wrap:anywhere]">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -175,7 +186,7 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
             {group === 'pending' && changed.has(skill.slug) && (
               <div data-testid={`skill-changed-${skill.slug}`} role="alert" className="mt-1 flex flex-wrap items-center gap-x-2 text-meta text-fg">
                 <Mark kind="attention">{t('skills.changed.label')}</Mark>
-                <span>{t('skills.changed')}</span>
+                <span>{t(isAdmin ? 'skills.changed' : 'skills.changed.reader')}</span>
               </div>
             )}
             {/* 쓰기 검사(서버 080)에 걸린 제안 — 승인 전에 본문을 보라고 남긴 표시. */}
@@ -251,12 +262,7 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
           텍스트 노드로만 둔다.
         */}
         {open && (
-          <pre data-testid={`skill-body-${skill.slug}`}
-            /* 등폭 본문단 12px — `test/typeScale.test.ts` 의 `ALLOWED` 가 근거를 적어 뒀다. */
-            className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-row border border-border bg-surface p-3 font-mono text-[12px] text-fg"
-          >
-            {skill.body}
-          </pre>
+          <SkillBody slug={skill.slug} body={skill.body} before={changed.has(skill.slug) ? before.get(skill.slug) : undefined} />
         )}
       </div>
     );

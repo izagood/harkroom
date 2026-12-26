@@ -260,7 +260,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
               <DeviceRow key={here.id} {...rowProps(here)} isHere extraItems={canRegister ? [againItem] : []} />
             ) : local.kind === 'registered' ? (
               // 등록 기록은 있는데 목록에 없다 — 이름을 지어내지 않는다. 목록을 못 읽은 것이면 빠졌다고 말하지도, 다시 등록을 권하지도 않는다.
-              <SettingRow label={t('devices.registeredUnknown')} note={t(operators === null ? 'devices.loading' : operators === 'error' ? 'devices.registeredUnread' : 'devices.registeredUnknownNote')}>
+              <SettingRow label={t('devices.registeredUnknown')} note={t(operators === null ? 'devices.loading' : operators === 'error' ? 'devices.registeredUnread' : hereId === null ? 'devices.registeredNoId' : 'devices.registeredUnknownNote')}>
                 {canRegister && list && <Button testId="device-register-again" disabled={busy} onClick={() => setConfirmingAgain(true)}>{t('devices.again.open')}</Button>}
               </SettingRow>
             ) : local.kind === 'checking' ? <SettingRow label={t('devices.checking')} />
@@ -269,7 +269,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
                   label={t(local.kind === 'none' ? 'devices.notRegistered' : 'devices.unknown')}
                   note={[
                     local.kind === 'unknown' ? local.reason : null,
-                    canRegister ? (startFailed ? null : t('devices.notRegisteredNote')) : me?.role === 'guest' ? t('devices.guestNote') : t('devices.noCapNote'),
+                    canRegister ? (startFailed || registerFailed || local.kind !== 'none' ? null : t('devices.notRegisteredNote')) : me?.role === 'guest' ? t('devices.guestNote') : t('devices.noCapNote'),
                   ].filter(Boolean).join(' · ') || undefined}
                 >
                   {/* 시작·등록이 실패했으면 위 띠의 단추만 둔다 — 같은 일을 하는 단추가 둘이 되지 않게. */}
@@ -293,8 +293,9 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
       {list && !hereChecking && (
         <SettingBox
           title={others.length > 0 ? `${t(hereUnknown ? 'devices.registeredList' : seesAll ? 'devices.others' : 'devices.myOthers')} ${others.length}` : undefined}
-          hint={`${hereUnknown && others.length > 0 ? `${t('devices.maybeHere')} ` : ''}${t('devices.hint')} ${t(seesAll ? 'devices.hintAll' : 'devices.hintMine')}`}
+          hint={`${t('devices.hint')} ${t(seesAll ? 'devices.hintAll' : 'devices.hintMine')}`}
         >
+          {hereUnknown && others.length > 0 && <p data-testid="devices-maybe-here" className="px-3.5 py-3 text-fg"><Mark kind="attention">{t('devices.maybeHere')}</Mark></p>}
           {others.length === 0
             ? <p className="px-3.5 py-3 text-fg-muted" data-testid="devices-none">{t('devices.none')}</p>
             : others.map((op) => <DeviceRow key={op.id} {...rowProps(op)} onRemove={() => askRemove({ op })} />)}
