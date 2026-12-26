@@ -466,6 +466,27 @@ void main() {
     expect(find.byKey(const Key('ask-option-m1-deny')), findsNothing);
   });
 
+  testWidgets('끝난 중립 거울은 상태를 적고, 정하라는 안내는 없다', (tester) async {
+    const closed = '2026-10-21T05:41:00Z';
+    for (final (n, root, ask, want) in [
+      (1, 'root-owner', {'answeredWith': 'deny', 'answeredBy': 'me-1'}, '정해졌다'),
+      (2, 'root-owner', {'closedAt': closed, 'closedReason': 'expired'}, '만료됨 · 에이전트가 다시 청해야 한다'),
+      (3, 'root-owner', {'closedAt': closed, 'closedReason': 'superseded'}, '새 카드로 바뀜'),
+      (4, 'root-owner', {'closedAt': closed, 'closedReason': 'replied'}, '글로 답했다'),
+      (5, 'root1', {'answeredWith': 'deny', 'answeredBy': 'me-1'}, '정해졌다'),
+    ]) {
+      await tester.pumpWidget(wrap(app, card(permMeta(ask: ask, mirror: {'rootId': root, 'neutral': true}), id: 'e$n')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(Key('perm-neutral-ended-e$n'))).data, want);
+      expect(find.byKey(Key('perm-neutral-decide-e$n')), findsNothing);
+      expect(find.byKey(Key('perm-open-original-e$n')), root == 'root-owner' ? findsOneWidget : findsNothing);
+    }
+    await tester.pumpWidget(wrap(app, card(permMeta(mirror: {'rootId': 'root-owner', 'neutral': true}), id: 'e9')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('perm-neutral-ended-e9')), findsNothing);
+    expect(find.byKey(const Key('perm-neutral-decide-e9')), findsOneWidget);
+  });
+
   testWidgets('영어', (tester) async {
     await tester.pumpWidget(wrap(app, card(permMeta()), lang: 'en'));
     expect(find.text('For this mandate'), findsOneWidget);
