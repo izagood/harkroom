@@ -1,7 +1,7 @@
 //! 「내 차례」(`GET /inbox/today/open`)가 인박스 전체를 잇던 옛 질의와 **같은 답**을 내는지 실제 Postgres 로 본다.
 //! 옛 질의의 판정은 [`REFERENCE`] 에 그대로 남긴다 — 빠르게 고친 질의가 줄을 빠뜨리면 여기서 갈린다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
-use harkroom_server::inbox_today::open_body;
+use harkroom_server::inbox_today::{mark_cards_seen, open_body};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -340,4 +340,79 @@ async fn items_carry_the_values_the_list_draws() {
       ('00000000-0000-0000-0000-0000000000b2', '00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0001-000000000002', now() + interval '1 hour');").await;
     let again = open_body(&pool, ME, true, true).await.unwrap();
     assert_eq!(get(&again, "2")["canInvoke"], true);
+}
+
+/// 카드마다의 「봤음」 — 본 카드만 새것이 아니게 되고, 볼 수 없는 글·없는 글은 적히지 않으며, 다시 막힌 스레드는 다시 새것이다.
+#[tokio::test]
+async fn cards_are_seen_one_by_one() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    exec(&pool, "
+      insert into message(id, channel_id, author_id, body, kind, created_at)
+        select ('00000000-0000-0000-0001-00000000000' || g)::uuid,
+               case when g = 3 then '00000000-0000-0000-0000-0000000000c2'::uuid else '00000000-0000-0000-0000-0000000000c1'::uuid end,
+               '00000000-0000-0000-0000-0000000000b1', 'q', 'user', now() - interval '1 hour' from generate_series(1, 3) g;
+      update message set meta = '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}' where id = '00000000-0000-0000-0001-000000000001';
+      insert into inbox(account_id, message_id, reason) select '00000000-0000-0000-0000-0000000000a1', id, 'mention' from message;
+      insert into thread_status(root_id, status, emoji, updated_at) values
+        ('00000000-0000-0000-0001-000000000002', 'stuck', 'x', now() - interval '1 hour');").await;
+    let is_new = |body: &Value| -> Vec<(String, bool)> {
+        let mut v: Vec<(String, bool)> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                let id = i["messageId"].as_str().unwrap();
+                (id[id.len() - 1..].to_owned(), i["isNew"].as_bool().unwrap())
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let id = |n: u8| format!("00000000-0000-0000-0001-00000000000{n}");
+    let fresh = open_body(&pool, ME, true, true).await.unwrap();
+    assert_eq!(is_new(&fresh), [("1".into(), true), ("2".into(), true)]);
+
+    // 볼 수 없는 채널의 글과 없는 글만 보내면 아무것도 적지 않는다.
+    mark_cards_seen(&pool, ME, &[id(3), id(9)]).await.unwrap();
+    let rows: i64 = sqlx::query_scalar("select count(*) from inbox_view_cursor")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    mark_cards_seen(&pool, ME, &[id(1), id(3)]).await.unwrap();
+    let one = open_body(&pool, ME, true, true).await.unwrap();
+    assert_eq!(is_new(&one), [("1".into(), false), ("2".into(), true)]);
+    assert_eq!(one["seenAt"], Value::Null, "목록 전체를 본 것은 아니다");
+    let keys: Vec<String> =
+        sqlx::query_scalar("select jsonb_object_keys(seen_cards) from inbox_view_cursor")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(keys, [id(1)]);
+
+    // 둘째를 더해도 첫째는 남고, 오래된 표지는 쓸 때 버린다.
+    exec(
+        &pool,
+        "update inbox_view_cursor set seen_cards = seen_cards || '{\"old\": 1000}'",
+    )
+    .await;
+    mark_cards_seen(&pool, ME, &[id(2)]).await.unwrap();
+    let both = open_body(&pool, ME, true, true).await.unwrap();
+    assert_eq!(is_new(&both), [("1".into(), false), ("2".into(), false)]);
+    let n: i64 =
+        sqlx::query_scalar("select count(*) from inbox_view_cursor, jsonb_object_keys(seen_cards)")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(n, 2);
+
+    exec(
+        &pool,
+        "update thread_status set updated_at = now() + interval '1 second'",
+    )
+    .await;
+    let again = open_body(&pool, ME, true, true).await.unwrap();
+    assert_eq!(is_new(&again), [("1".into(), false), ("2".into(), true)]);
 }

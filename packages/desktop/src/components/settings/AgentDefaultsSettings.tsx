@@ -28,6 +28,8 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
   const [defaults, setDefaults] = useState<AgentDefaults | 'error' | null>(null);
   const [picking, setPicking] = useState(false);
   const [state, setState] = useState<SaveState>('idle');
+  /** 마지막으로 저장한 것이 모델인가 — 실패를 만진 칸 가까이에 세우려고 가른다. */
+  const [savedModel, setSavedModel] = useState(false);
 
   const load = useCallback(() => {
     setDefaults(null);
@@ -37,6 +39,7 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
 
   /** 바꾸면 바로 저장한다(UX ⑤ M1). 화면은 서버가 돌려준 값만 그린다. */
   const commit = async (patch: Partial<AgentDefaults>): Promise<boolean> => {
+    setSavedModel('model' in patch);
     setState('saving');
     try {
       setDefaults(await getController().updateAgentDefaults(patch));
@@ -51,6 +54,7 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
     void commit({ harness, model }).then((ok) => { if (ok) setPicking(false); });
   };
   const saving = state === 'saving';
+  const modelFailed = state === 'failed' && savedModel;
 
   return (
     <>
@@ -77,7 +81,7 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
               <SettingRow
                 label={t('defaults.field.model')}
                 note={t('defaults.field.modelNote')}
-                below={picking ? <ModelPanel current={defaults} saving={saving} failed={state === 'failed'} onPick={pickModel} /> : undefined}
+                below={picking ? <ModelPanel current={defaults} saving={saving} failed={modelFailed} onPick={pickModel} /> : undefined}
               >
                 <button type="button" data-testid="default-model-open" aria-expanded={picking}
                   aria-label={`${t('defaults.field.model')}: ${modelText(defaults, t('defaults.field.byDefault'))}`}
@@ -96,8 +100,8 @@ export function AgentDefaultsSettings({ onBack }: { onBack?(): void } = {}) {
                 </select>
               </SettingRow>
             </SettingBox>
-            {/* 모델 칸이 펼쳐져 있으면 실패는 그 칸 안에 선다 — 이 자리는 긴 목록에 밀려 화면 밖이다. */}
-            {!(picking && state === 'failed') && <SaveStatus state={state} failedLabel={t('defaults.field.saveFailed')} />}
+            {/* 모델 칸이 펼쳐져 있으면 모델 저장의 실패는 그 칸 안에 선다 — 이 자리는 긴 목록에 밀려 화면 밖이다. */}
+            {!(picking && modelFailed) && <SaveStatus state={state} failedLabel={t('defaults.field.saveFailed')} />}
           </>
         )}
       </SettingsPage>
