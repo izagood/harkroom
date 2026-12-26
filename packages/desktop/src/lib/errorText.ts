@@ -30,6 +30,8 @@ export function errorText(err: unknown, t: Translate, fallback?: string): string
   // 시한 초과는 날 영어(`request timed out`)를 보이지 않고 사전의 일반 문장으로 — 갈래별 문구는 A3 몫.
   if (err instanceof RequestFailure && err.kind === 'timeout') return t('apiError.generic');
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  // 문장 없이 코드만 온 거절(`forbidden`)은 읽을 것이 없다 — 부른 쪽이 준 말이 있으면 그것으로 적는다.
+  if (fallback && err instanceof ApiError && raw === err.code) return fallback;
   if (raw) return raw;
   return fallback ?? t('apiError.generic');
 }

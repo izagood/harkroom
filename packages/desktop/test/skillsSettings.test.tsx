@@ -325,6 +325,8 @@ describe('4. 승인하면 그 항목이 승인됨으로 옮겨간다', () => {
     // 서버가 말해 준 사유를 그대로 보인다 — 우리가 지어낸 한 줄로 덮으면 사유가 사라진다.
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('이미 승인되었다');
+    // 누른 줄 안에 선다 — 목록 맨 위면 긴 목록에서 화면 밖이다.
+    expect(screen.getByTestId('skill-row-pending-one').contains(alert)).toBe(true);
   });
 });
 

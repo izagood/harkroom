@@ -18,7 +18,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { initialOf } from '../CommunitySwitcher';
 import { Menu, type MenuItem } from '../Menu';
 import { Button, SettingsPage } from './primitives';
-import { ChoiceSeg, Mark, SettingBox, SettingRow, Tag } from './rows';
+import { ChevronGlyph, ChoiceSeg, Mark, SettingBox, SettingRow, Tag } from './rows';
 import { navKey, type DevicesTab, type SectionId } from './sections';
 import { ThisDeviceRows } from './ThisDeviceRows';
 import { WorkspaceCleanupPanel, useCleanupWarnCount } from './WorkspaceCleanupSettings';
@@ -448,7 +448,7 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
         className="mt-1.5 size-6 shrink-0 rounded-row text-fg-muted hover:bg-surface-hover"
         onClick={() => setOpen((v) => !v)}
       >
-        <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+        <ChevronGlyph open={open} />
       </button>
       <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-card bg-surface-hover font-semibold text-fg">{initialOf(name)}</span>
       <div className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-2">

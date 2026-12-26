@@ -136,7 +136,7 @@ describe('#141-8 패널을 닫으면 구독이 끊긴다', () => {
       dispose: () => { /* 가짜라 정리할 것이 없다 */ },
     }));
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => sessions),
       attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: sessions[0]! })),
       // 조회가 빈손이면 패널이 스스로 이것을 부른다(2026-09-09) — 없으면 그 경로가
@@ -219,7 +219,7 @@ describe('#337 인터랙티브 열기 — 세션이 없으면 패널이 스스�
 
   it('스토어의 target 세 필드로 REST 를 부르고, 받은 티켓으로 attach 소켓이 열린다', async () => {
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => []),
       attachAgentSession: vi.fn(),
       openInteractiveSession: vi.fn(async () => ({ ticket: 'murt_opened', session: session() })),
@@ -241,7 +241,7 @@ describe('#337 인터랙티브 열기 — 세션이 없으면 패널이 스스�
 
   it('열기 실패(러너 오프라인·구버전·codex 거절)는 서버 문구 그대로 error 화면에 온다', async () => {
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => []),
       openInteractiveSession: vi.fn(async () => {
         throw new Error('codex 인터랙티브 턴은 지원하지 않는다');
@@ -255,12 +255,40 @@ describe('#337 인터랙티브 열기 — 세션이 없으면 패널이 스스�
     expect(FakeSocket.last).toBeNull();
   });
 
+  it('다른 탭에 다녀온 사이 실행이 끝났으면 저절로 새로 띄우지 않는다 — [터미널 열기]를 눌러야 연다', async () => {
+    let live = [session()];
+    const api = {
+      baseUrl: 'http://localhost:8080',
+      agentSessions: vi.fn(async () => live),
+      attachAgentSession: vi.fn(async () => ({ ticket: 'murt_a', session: session() })),
+      openInteractiveSession: vi.fn(async () => ({ ticket: 'murt_new', session: session() })),
+    };
+    const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    await mountNoSession(api);
+    await flush();
+    expect(api.attachAgentSession).toHaveBeenCalledTimes(1);
+    cleanup();
+    // 아직 돌고 있으면 그대로 다시 붙는다.
+    render(<TerminalPanel fill embedded />);
+    await flush();
+    expect(api.attachAgentSession).toHaveBeenCalledTimes(2);
+    cleanup();
+    live = [];
+    render(<TerminalPanel fill embedded />);
+    await flush();
+    expect(screen.getByTestId('terminal-left')).toBeTruthy();
+    expect(api.openInteractiveSession).not.toHaveBeenCalled();
+    await act(async () => { screen.getByText('터미널 열기').click(); });
+    await flush();
+    expect(api.openInteractiveSession).toHaveBeenCalledTimes(1);
+  });
+
   it('실패 화면에는 다시 열기가 남는다 — 러너를 올린 뒤 누를 자리가 없으면 막다른 길이다', async () => {
     // 자동 열기가 지운 것은 「턴이 없다」는 막다른 길 하나다. 실패는 다르다: 사람이
     // 러너를 올리고 다시 누를 수 있어야 하고, 그 두 번째 시도는 같은 열기 경로를 탄다.
     let attempt = 0;
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => []),
       openInteractiveSession: vi.fn(async () => {
         attempt += 1;
@@ -282,7 +310,7 @@ describe('#337 인터랙티브 열기 — 세션이 없으면 패널이 스스�
 
   it('세션이 이미 있으면 곧장 붙는다 — 열기는 턴이 없을 때만이다', async () => {
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => [session()]),
       attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: session() })),
       openInteractiveSession: vi.fn(),
@@ -309,7 +337,7 @@ describe('#315 writer 인 창만 친다 — 차례는 서버가 정한다', () =
       return { write: () => { /* 이 describe 는 출력이 아니라 입력을 본다 */ }, dispose: () => {} };
     });
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => [session()]),
       attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: session() })),
     };
@@ -387,7 +415,7 @@ describe('#335 writer 의 폭이 PTY 폭이 되고, 읽기 전용 창의 폭은 
       return { write: () => { /* 이 describe 는 출력이 아니라 크기를 본다 */ }, refit, dispose: () => {} };
     });
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => [session()]),
       attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: session() })),
     };
@@ -447,7 +475,7 @@ describe('터미널 T2 — 폭을 못 정하는 창은 서버가 알려 준 PTY 
       return { write: () => {}, refit: () => {}, follow, dispose: () => {} };
     });
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       // 두 번째 세션은 갈아타기 시험(security n1)용이다.
       agentSessions: vi.fn(async () => [session(), session({ sessionId: 'sess-2', threadRootId: 'm2' })]),
       attachAgentSession: vi.fn(async (id: string) => ({
@@ -548,7 +576,7 @@ describe('#369 관찰 전용 세션 — 못 치는 이유가 화면에 있다', 
       };
     });
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       // 진행 중인 멘션 턴이다 — 러너가 "이 세션은 입력을 받을 수 없다"로 announce 한 것.
       agentSessions: vi.fn(async () => [session({ acceptsInput: false, mode: 'mention' })]),
       attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: session({ acceptsInput: false }) })),
@@ -737,7 +765,7 @@ describe('#339 칩·패널은 스레드에 스코프된다 — 같은 에이전�
     // target 은 m1 스레드인데 목록에는 m2 세션과 threadRootId 미상 세션뿐이다.
     // 예전처럼 에이전트 일치만 보면 여기서 sess-B 에 붙는다 — 그것이 이 이슈의 결함이다.
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => [
         session({ sessionId: 'sess-B', threadRootId: 'm2' }),
         session({ sessionId: 'sess-N', threadRootId: null }),
@@ -796,7 +824,7 @@ describe('터미널 창의 턴 끝내기', () => {
       dispose: () => {},
     }));
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => [attached]),
       attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: attached })),
       openInteractiveSession: vi.fn(),
