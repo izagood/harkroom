@@ -1517,6 +1517,7 @@ export const ko = {
   'lane.code.key_cap': '이 API 키의 하루 사용 상한에 닿아 턴을 띄우지 않았다 — 설정은 고칠 것이 없다. 상한은 한국 시각 자정에 풀린다',
   'lane.code.sandbox_missing': '이 기기에 bubblewrap(bwrap)이 없어 API 키 턴을 격리할 수 없어 띄우지 않았다 — 이 기기에서 sudo apt-get install -y bubblewrap 을 실행한 뒤 다시 불러라',
   'lane.code.relay_unavailable': '이 기기의 모델 중계를 쓸 수 없어 API 키 턴을 띄우지 않았다 — 오퍼레이터를 다시 띄운 뒤 다시 불러라. 또 멈추면 에이전트 설정에서 API 주소와 키를 확인해라',
+  'lane.code.device_key_owner_only': '이 기기에만 설정된 API 키는 다른 사람이 시킨 일에 쓰지 않아 턴을 띄우지 않았다(누가 시켰는지 모르는 일도 같다) — 에이전트 소유자가 직접 부르거나, 소유자가 에이전트 설정에서 서버에 저장한 키로 바꾼 뒤 다시 불러라',
   'lane.code.combo_refused': '오퍼레이터가 이 스레드의 자격을 받지 않아 턴을 띄우지 않았다 — 스레드의 자격과 에이전트 설정을 확인한 뒤 다시 불러라',
   'lane.code.harness_version.join': '·',
   'lane.code.bad_model': '모델 이름이 비었거나 쓸 수 없는 글자가 있다 — [이 에이전트만 따로]에서 gateway 가 받는 모델 이름을 그대로 넣어라(예: ExampleOrg/example-model)',

@@ -1994,6 +1994,7 @@ export const en = {
   'lane.code.key_cap': 'Didn\'t start the turn: this API key reached its daily usage cap — nothing to fix in settings. The cap resets at midnight Korea time (KST)',
   'lane.code.sandbox_missing': 'Didn\'t start the turn: this device has no bubblewrap (bwrap), so the API key turn can\'t be isolated — run sudo apt-get install -y bubblewrap on this device, then call again',
   'lane.code.relay_unavailable': 'Didn\'t start the turn: the model relay on this device isn\'t available — restart the operator and call again. If it stops again, check the API address and key in agent settings',
+  'lane.code.device_key_owner_only': 'Didn\'t start the turn: an API key set up only on this device isn\'t used for work someone else asked for (or when it\'s unknown who asked) — have the agent\'s owner call it, or have the owner switch to a key saved on the server in agent settings, then call again',
   'lane.code.combo_refused': 'Didn\'t start the turn: the operator refused this thread\'s execution combo — check the thread\'s execution combo and the agent settings, then call again',
   'lane.code.harness_version.join': ' or ',
   'lane.code.bad_model': 'Model name is empty or has characters it can\'t use — under [Customize for this agent], enter the model name exactly as the gateway takes it (e.g. ExampleOrg/example-model)',

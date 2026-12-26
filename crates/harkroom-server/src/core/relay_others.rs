@@ -7,7 +7,10 @@
 //! - 소유자가 시킨 턴이면 아무것도 달라지지 않는다.
 //! - 그 밖(시킨 사람을 모르는 턴 포함)이면 답에 [`ASK_FIELD`] 를 싣는다 — 오퍼레이터는 그 임대의 키를 중계의 임시 열쇠로 바꾼다.
 //!   물음에 [`READY_FIELD`] 가 없는 오퍼레이터는 그렇게 못 하므로 자격을 고르기 전에 [`CODE`] 로 거절한다.
+//! - 그 밖의 턴에서 고른 줄이 로컬이면 [`DEVICE_KEY_CODE`] 로 거절한다([`device_key_refused`]) — 기기 로컬 설정의 키는 소유자가
+//!   시킨 턴만 쓴다. 풀·서버 키 줄의 답은 그대로다.
 //! - 구독(풀)·기기 로그인으로 도는 턴은 이 길로 값을 받지 않는다 — 그대로다.
+use super::agent_exec_credential::Chosen;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -17,6 +20,9 @@ pub const ASK_FIELD: &str = "relay";
 pub const READY_FIELD: &str = "relayReady";
 /// 거절 코드. 중계를 쓸 수 없을 때 오퍼레이터가 내는 것과 같다.
 pub const CODE: &str = "relay_unavailable";
+
+/// 거절 코드 — 기기 로컬 설정의 키를 소유자가 시키지 않은 턴이 쓰려 했다.
+pub const DEVICE_KEY_CODE: &str = "device_key_owner_only";
 
 /// 이 에이전트에게 켜져 있는가. `agent` 는 인증된 계정이다.
 pub fn on(agent: &str) -> bool {
@@ -41,6 +47,11 @@ pub fn judge(principal: Option<&str>, owner: Option<&str>, ready: bool) -> Gate 
         _ if !ready => Gate::Refuse,
         p => Gate::Ask(p.map(str::to_owned)),
     }
+}
+
+/// 고른 줄이 로컬인데 소유자가 시킨 턴이 아닌가(순수). 이 길은 API 키 방식으로 뜬 턴만 지나므로 로컬은 기기 설정의 키다.
+pub fn device_key_refused(gate: &Gate, chosen: &Chosen) -> bool {
+    matches!((gate, chosen), (Gate::Ask(_), Chosen::Local { .. }))
 }
 
 const WHO_SQL: &str = "select l.principal_account_id::text, c.owner_account_id::text \
@@ -96,6 +107,25 @@ mod tests {
         for p in [Some("b"), None] {
             assert_eq!(judge(p, Some("a"), false), Gate::Refuse);
         }
+    }
+
+    #[test]
+    fn only_a_local_line_is_refused_and_only_for_others() {
+        let local = [
+            Chosen::Local { id: None },
+            Chosen::Local {
+                id: Some("l".into()),
+            },
+        ];
+        let pool = Chosen::Pool {
+            id: "p".into(),
+            name: "main".into(),
+        };
+        for gate in [Gate::Ask(None), Gate::Ask(Some("b".into()))] {
+            assert!(local.iter().all(|c| device_key_refused(&gate, c)));
+            assert!(!device_key_refused(&gate, &pool));
+        }
+        assert!(!local.iter().any(|c| device_key_refused(&Gate::Plain, c)));
     }
 
     #[test]
