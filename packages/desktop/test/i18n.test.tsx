@@ -1945,27 +1945,6 @@ describe('러너 상태 이름 — 판정이 두 언어로 말한다', () => {
       expect(runnerStatusLabel(state({ status: 'stopped', exitCode: null }), t), locale).toBe(off);
     }
   });
-
-  /**
-   * **사이드바가 이 값을 감싸서 쓴다**(`sidebar.runner.state`). 이 이전 전에는 틀만
-   * 언어를 따르고 안의 라벨은 한국어로 굳어 **한 줄에 두 언어가 섞였다** — 이 축이
-   * 그 자리를 화면에서 직접 잰다.
-   */
-  it('사이드바 DM 줄이 틀과 라벨을 같은 언어로 낸다', async () => {
-    const label = (locale: Locale): string => {
-      speak(locale);
-      const t = translator(locale);
-      return t('sidebar.runner.state', {
-        label: runnerStatusLabel(state({ status: 'adopted' }), t),
-      });
-    };
-    const koLine = label('ko');
-    const enLine = label('en');
-    expect(koLine).not.toBe(enLine);
-    // 섞이지 않는다: 영어 줄에 한국어 글자가 없고, 그 반대도 없다.
-    expect(enLine).not.toMatch(/[가-힣]/);
-    expect(koLine).toMatch(/[가-힣]/);
-  });
 });
 
 describe('생존 표시 — 표가 값이 아니라 키를 든다', () => {

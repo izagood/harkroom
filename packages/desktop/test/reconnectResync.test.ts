@@ -223,3 +223,23 @@ describe('다시 붙은 뒤 맞추기 — 이미 받아 둔 줄의 반응·답�
     expect(useAppStore.getState().threadRootId).toBeNull();
   });
 });
+
+describe('다시 붙은 뒤 DM 목록 (시안 11판)', () => {
+  it('끊긴 사이 온 마지막 글을 다시 받고, 못 받으면 있던 목록을 둔다', async () => {
+    const { makeWs, callbacks } = fakeWsFactory();
+    const dm = (text: string) => ({ id: 'd1', memberIds: ['u1', 'u2'], lastMessageAt: '2026-01-01T00:00:00Z', lastMessage: { id: text, authorId: 'u2', kind: 'user', text } });
+    let answer = async () => [dm('옛 글')];
+    const c = new Controller(fakeApi({ dms: (() => answer()) as never }), makeWs);
+    await c.start();
+    const ws = callbacks.current!;
+    ws.onOpen(); await flush();
+    const text = () => useAppStore.getState().dms[0]?.lastMessage?.text;
+    expect(text()).toBe('옛 글');
+    answer = async () => [dm('새 글')];
+    ws.onDown('network'); ws.onOpen(); await flush();
+    expect(text()).toBe('새 글');
+    answer = async () => { throw new Error('offline'); };
+    ws.onDown('network'); ws.onOpen(); await flush();
+    expect(text()).toBe('새 글');
+  });
+});

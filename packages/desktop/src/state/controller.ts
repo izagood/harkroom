@@ -1410,6 +1410,8 @@ export class Controller {
       : null;
     await this.refreshUnread();
     this.store.getState().set({ leases: await this.api.leases() });
+    // 끊긴 사이 DM 에 온 글은 소켓으로 오지 않는다 — DM 목록의 마지막 글·차례를 다시 받는다. 실패하면 있던 목록을 둔다.
+    if (reconnected) await this.api.dms().then((dms) => this.store.getState().set({ dms }), () => undefined);
     await thread;
   }
 

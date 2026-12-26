@@ -11,6 +11,7 @@ import { MessageRows, OLDER_SKELETON_ROWS } from './MessageRows';
 import { groupProgress } from '../lib/progressGroup';
 import { groupAgentExchanges } from '../lib/agentExchange';
 import { Composer } from './Composer';
+import { DmLoginNotice } from './DmLoginNotice';
 import { TypingLine } from './TypingLine';
 import { JumpToLatestPill } from './JumpToLatestPill';
 import { ChannelFiles } from './ChannelFiles';
@@ -1040,6 +1041,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
         );
       })()}
       <div className="border-t border-border p-3">
+        {dm && <DmLoginNotice onOpenSettings={onOpenSettings} />}
         {isArchived ? (
           <div className="rounded-row bg-surface-sunken p-2 text-center text-fg-subtle">
             {t('channel.pane.archived')}
