@@ -129,7 +129,7 @@ export function ReasonNote({ mark, short, detail = [], action, inner, tone = 'pl
       ref={wrap}
       data-testid={testId}
       data-mark={mark}
-      className={`flex min-w-0 basis-full flex-wrap items-center gap-x-2.5 gap-y-1 text-meta ${TONE[tone]}`}
+      className={`flex min-w-0 basis-full flex-wrap items-center gap-x-2.5 gap-y-1 break-keep text-meta ${TONE[tone]}`}
       onMouseEnter={hasDetail ? popSoon : undefined}
       onMouseLeave={hasDetail ? unpopSoon : undefined}
       onKeyDown={(e) => {
@@ -177,7 +177,7 @@ export function ReasonNote({ mark, short, detail = [], action, inner, tone = 'pl
             left: Math.max(EDGE_GAP, Math.min(anchor.left, view.innerWidth - Math.min(anchor.width || POP_WIDTH, POP_WIDTH) - EDGE_GAP)),
             width: Math.min(anchor.width || POP_WIDTH, POP_WIDTH),
           }}
-          className="z-50 space-y-0.5 rounded-card border border-border-strong bg-surface-raised px-3 py-2 text-meta text-fg shadow-float [overflow-wrap:anywhere]"
+          className="z-50 space-y-0.5 break-keep rounded-card border border-border-strong bg-surface-raised px-3 py-2 text-meta text-fg shadow-float [overflow-wrap:anywhere]"
           onMouseEnter={clear}
           onMouseLeave={unpopSoon}
         >

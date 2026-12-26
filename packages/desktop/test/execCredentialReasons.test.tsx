@@ -3,7 +3,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
 import type { OperatorView } from '@harkroom/shared';
 import { usePrefsStore } from '../src/state/prefsStore';
-import { Controller, setController } from '../src/state/controller';
+import { useActiveStore } from '../src/state/communities';
+import { Controller, getController, setController } from '../src/state/controller';
 import { AgentExecCredentials, LINE_STATUS_POLL_MS } from '../src/components/settings/AgentExecCredentials';
 import { ReasonNote } from '../src/components/settings/ReasonNote';
 import { ApiError, RequestFailure, type ExecCredentialRow, type ExecLinesView } from '../src/lib/api';
@@ -46,6 +47,7 @@ const openDetail = (el: HTMLElement) => { fireEvent.click(within(el).getByRole('
 beforeEach(() => usePrefsStore.getState().setLocale('ko'));
 afterEach(() => {
   vi.useRealTimers();
+  useActiveStore.getState().set({ me: null } as never);
   usePrefsStore.getState().setLocale('system');
   cleanup();
   setController(null as unknown as Controller);
@@ -159,6 +161,43 @@ describe('실패 문구 — 누른 줄 아래에 진짜 까닭', () => {
     await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledTimes(2));
   });
 
+  it.each(['기기를 더한 뒤 다시 읽기', '60초마다 다시 읽기'])('다른 기기라 거절된 풀이 일하는 기기에 있게 되면 실패가 사라진다 — %s', async (how) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let where = 'op-a';
+    let runs = ['op-a'];
+    const moved = () => pool({ presence: [{ operatorId: where, usable: 1 }] });
+    mount({
+      execCredentials: vi.fn(async () => [moved()]),
+      agentExecLines: vi.fn(async () => lines(runs)),
+      allowAgentExecCredential: vi.fn(async () => { where = 'op-b'; throw new ApiError(403, 'pool_not_on_agent_device', ''); }),
+    });
+    fireEvent.click(await addBtn());
+    const note = await failure();
+    // 아직 다른 기기에 있으면 다시 읽어도 남는다.
+    await act(async () => { await vi.advanceTimersByTimeAsync(LINE_STATUS_POLL_MS); });
+    expect(screen.queryByTestId('exec-credentials-save-failed')).not.toBeNull();
+    if (how === '60초마다 다시 읽기') {
+      runs = ['op-a', 'op-b'];
+      await act(async () => { await vi.advanceTimersByTimeAsync(LINE_STATUS_POLL_MS); });
+    } else {
+      vi.spyOn(getController(), 'addAllowedOperator').mockImplementation((async () => { runs = ['op-a', 'op-b']; }) as never);
+      fireEvent.click(await within(note).findByRole('button', { name: '＋ 기기 더하기' }));
+      await screen.findByLabelText('기기 고르기…');
+      fireEvent.click(screen.getByRole('button', { name: '더하기' }));
+    }
+    await waitFor(() => expect(screen.queryByTestId('exec-credentials-save-failed')).toBeNull());
+    expect((await place()).textContent).toBe('✓office-mini에 있음');
+    expect((await addBtn()).getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('풀이 있는 기기를 모르는 채 거절되면 자세히에 일하는 기기만 적는다', async () => {
+    await tryAdd(new ApiError(403, 'pool_not_on_agent_device', ''), {
+      execCredentials: vi.fn(async () => [pool({ presence: null, presenceDevices: null })]), agentExecLines: vi.fn(async () => lines(['op-a'])),
+    });
+    expect(within(await failure()).queryByRole('button', { name: '＋ 기기 더하기' })).toBeNull();
+    expect(openDetail(await failure())).toBe('이 에이전트가 일하지 않는 기기에만 있어 지금은 더할 수 없다.이 에이전트가 일하는 기기: my-macbook');
+  });
+
   it('실패했어도 다시 읽은 목록에 그 연결이 있으면 실패를 보이지 않는다', async () => {
     let added = false;
     await tryAdd(null, {
@@ -211,6 +250,41 @@ describe('실패 문구 — 누른 줄 아래에 진짜 까닭', () => {
 });
 
 describe('기기 이름', () => {
+  it('쓸 수 있는 기기의 이름을 못 읽었으면 ✓ 없이 글자만 적고, 못 쓰는 기기의 ✕ 와 까닭은 둔다', async () => {
+    const local = { ...pool(), id: 'l', name: 'local', kind: 'local', harnesses: [], operatorId: null, poolName: null, position: 0 } as ExecCredentialRow;
+    mount({
+      operators: fails(new ApiError(500, 'x', '')),
+      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [local] })),
+      agentExecLines: vi.fn(async () => ({ ...lines(['op-a']), lines: [{ id: 'l', kind: 'local', position: 0, isDefault: true, humanPins: 0,
+        devices: [{ operatorId: 'op-a', usable: true }, { operatorId: 'op-b', usable: false, why: 'device_unusable' }] }] })),
+    });
+    const row = await screen.findByTestId('exec-credential-devices-l');
+    expect(row.querySelector('[data-usable="true"]')!.textContent).toBe('이름을 불러오지 못함');
+    expect(row.querySelector('[data-usable="false"]')!.textContent).toContain('✕ 이름을 불러오지 못함');
+  });
+
+  it('주인을 안 주는 서버면 다시 읽기만 실패해도 남의 풀에 기기 안내가 없고, 처음부터 못 읽었으면 모름이다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let down = false;
+    const others = [OPS[0]!, { ...OPS[1]!, ownerAccountId: 'u2' }];
+    const over = {
+      execCredentials: vi.fn(async () => [pool({ mine: undefined, presence: undefined, presenceDevices: undefined, operatorId: 'op-b' })]),
+      operators: vi.fn(async () => { if (down) throw new ApiError(500, 'x', ''); return others; }),
+    };
+    useActiveStore.getState().set({ me: { id: 'u1' } as never });
+    mount(over);
+    await addBtn();
+    expect(screen.queryByTestId('exec-credential-place-p1')).toBeNull();
+    down = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(LINE_STATUS_POLL_MS); });
+    await screen.findByTestId('exec-devices-stale');
+    expect(screen.queryByTestId('exec-credential-place-p1')).toBeNull();
+    cleanup();
+    mount(over);
+    expect((await place()).textContent).toContain('어느 기기에 있는지 확인 못 함');
+    expect((await addBtn()).getAttribute('aria-disabled')).toBeNull();
+  });
+
   it('처음부터 못 읽으면 띠 대신 안내가 서고, [다시 시도]가 다시 읽는다', async () => {
     let down = true;
     mount({ operators: vi.fn(async () => { if (down) throw new ApiError(500, 'x', ''); return OPS; }) });

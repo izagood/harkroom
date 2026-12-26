@@ -208,6 +208,13 @@ interface Saving {
 }
 type Failed = Saving & { why: SaveFailure | 'stale'; retry: () => void };
 
+/** 「다른 기기에만 있음」으로 거절된 풀이 새로 읽은 값에서는 일하는 기기에 있나 — 그러면 그 실패는 풀렸다. */
+function deviceSolved(f: Failed, all: readonly ExecCredentialRow[], poolDevices: readonly string[] | undefined): boolean {
+  if (f.why !== 'otherDevice') return false;
+  const row = all.find((r) => r.id === f.id);
+  return row !== undefined && poolPlace(row, poolDevices ?? null)?.kind === 'on';
+}
+
 const orderedIds = (rows: readonly ExecCredentialRow[]) => [...rows].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)).map((r) => r.id);
 /** 단계끼리의 차례는 견주고, 한 단계 안의 차례는 뜻이 없으니 견주지 않는다. */
 const sameGroups = (a: readonly (readonly string[])[] | null, b: readonly (readonly string[])[]) => !!a
@@ -466,7 +473,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       setEmptyTiers(0);
       // 됐는지 몰랐던 저장을 새 목록으로 다시 본다 — 됐으면 지우고, 서버 오류였으면 이제 「안 됐다」가 확실하다.
       const now = { allowed: mine.credentials, groups };
-      setFailed((f) => (f === null ? null : f.done(now) ? null : f.why === 'unknownServer' ? { ...f, why: 'server' } : f));
+      setFailed((f) => (f === null || f.done(now) || deviceSolved(f, all, status?.poolDevices) ? null : f.why === 'unknownServer' ? { ...f, why: 'server' } : f));
       return now;
     } catch {
       setData((d) => (keep && d !== null ? d : 'error'));
@@ -490,6 +497,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         api.agentExecLines(agentId).catch(() => null),
       ]);
       if (seq !== loadSeq.current) return;
+      if (all && status) setFailed((f) => (f !== null && deviceSolved(f, all, status.poolDevices) ? null : f));
       setData((d) => {
         if (d === null || d === 'error') return d;
         const fresh = new Map((mine?.credentials ?? []).map((r) => [r.id, r]));
@@ -689,20 +697,22 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const known = (list: readonly string[]) => list.flatMap((id) => data.opNames.get(id) ?? []);
         const placeOf = (row: ExecCredentialRow): PoolPlace | null => {
           // `mine` 이 없는 서버면 줄의 기기 주인으로 가른다 — 남의 풀에는 기기 이야기를 하지 않는다.
-          if (row.mine === undefined && data.opsState === 'ok' && row.operatorId !== null && !data.myOperators.has(row.operatorId)) return null;
-          return poolPlace(row, data.poolDevices);
+          // 기기 목록을 한 번도 못 읽었으면 누구 것인지도 모른다.
+          const place = poolPlace(row, data.poolDevices);
+          if (place === null || row.mine !== undefined || row.operatorId === null || data.myOperators.has(row.operatorId)) return place;
+          return data.opsState === 'failed' ? { kind: 'unknown' } : null;
         };
         /** 「다른 기기에만 있음」의 설명과 버튼 — 꺼진 [추가] 와 그 거절이 같은 말을 한다. */
         const elsewhere = (where: readonly string[], refused: boolean): { detail: string[]; action?: ReasonAction } => {
           const names = known(where);
+          const runs = known(data.poolDevices ?? []).join(' · ');
+          const runsLine = runs ? [t('execCred.place.runsOn', { runs })] : [];
           if (names.length === 0) {
-            return { detail: [t('execCred.place.onlyElsewhere'), ...(data.opsState === 'failed' ? [t('execCred.place.nameNotLoaded')] : [])] };
+            return { detail: [t('execCred.place.onlyElsewhere'), ...(data.opsState === 'failed' ? [t('execCred.place.nameNotLoaded')] : []), ...runsLine] };
           }
           const target = where.find((id) => data.opNames.has(id))!;
           const list = { devices: names.join(' · ') };
           const device = data.opNames.get(target)!;
-          const runs = known(data.poolDevices ?? []).join(' · ');
-          const runsLine = runs ? [t('execCred.place.runsOn', { runs })] : [];
           if (!devices?.isAdmin) return { detail: [t('execCred.place.onlyOn', list), t('execCred.place.askAdmin', { device })] };
           if (addDevices === 'off') {
             return { detail: [t('execCred.place.onlyOnNoFeature', list),
@@ -906,6 +916,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     <span>{t('execCred.devices')}</span>
                     {status.devices.map((d) => {
                       const device = data.opNames.get(d.operatorId) ?? noName;
+                      // 쓸 수 있는 기기인데 이름을 모르면 ✓ 없이 글자만 흐리게 — 못 읽은 것이 잘된 일로 읽히지 않게.
+                      if (d.usable && !data.opNames.has(d.operatorId)) return <span key={d.operatorId} data-usable="true" className="text-fg-subtle">{device}</span>;
                       const say = d.usable ? t('execCred.device.ok', { name: device }) : t('execCred.device.no', { name: device, why: whyText(d.why) });
                       return (
                         <span key={d.operatorId} data-usable={d.usable ? 'true' : 'false'} title={say} className={d.usable ? 'text-fg' : 'text-fg-subtle'}>
