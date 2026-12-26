@@ -227,6 +227,41 @@ describe('초대 메일 칸', () => {
     await waitFor(() => expect(c.invites.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
 
+  it('취소가 실패하면 까닭이 누른 줄 안에 선다 — 목록 머리에 두면 긴 목록에서는 화면 밖이다', async () => {
+    const c = fake({ invites: [row({ id: 'a' }), row({ id: 'b' })] });
+    c.revokeInvite.mockRejectedValueOnce(new ApiError(500, 'internal', 'boom'));
+    render(<InviteSettings initialTab="invites" />);
+    const b = await screen.findByTestId('invite-revoke-b');
+    await act(async () => { fireEvent.click(b); });
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByTestId('invite-row-b').contains(screen.getByRole('alert'))).toBe(true);
+  });
+
+  it('취소해서 줄이 없어지면 결과는 그 줄이 있던 자리에 누구 것인지와 함께 선다', async () => {
+    const at = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+    const [a, b, d] = [row({ id: 'a', email: 'a@example.com', createdAt: at(1) }), row({ id: 'b', email: 'b@example.com', createdAt: at(2) }), row({ id: 'd', email: 'd@example.com', createdAt: at(3) })];
+    const c = fake();
+    c.invites.mockImplementation(async () => (c.revokeInvite.mock.calls.length ? [a, d] : [a, b, d]));
+    render(<InviteSettings initialTab="invites" />);
+    const btn = await screen.findByTestId('invite-revoke-b');
+    await act(async () => { fireEvent.click(btn); });
+    const note = screen.getByTestId('invite-row-message');
+    expect(note.textContent).toContain('b@example.com');
+    expect(note.previousElementSibling).toBe(screen.getByTestId('invite-row-a'));
+    expect(note.nextElementSibling).toBe(screen.getByTestId('invite-row-d'));
+  });
+
+  it('초대 코드 상자는 두 단추 뒤에 선다 — 메일을 보낸 결과로 읽히지 않게', async () => {
+    fake();
+    render(<InviteSettings initialTab="invites" />);
+    const only = await screen.findByRole('button', { name: '메일 없이 초대 코드만 만들기' });
+    await act(async () => { fireEvent.click(only); });
+    const code = screen.getByTestId('invite-code');
+    for (const b of [screen.getByTestId('invite-mail-send'), screen.getByTestId('invite-token-only').querySelector('button')!]) {
+      expect(b.compareDocumentPosition(code) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
   it('초대 권한이 없으면 목록을 그리지도 부르지도 않는다(c5)', () => {
     const c = fake();
     const me = baseAcc('u2', 'plain', 'human', false);

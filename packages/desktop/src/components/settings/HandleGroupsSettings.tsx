@@ -6,7 +6,7 @@ import { useActiveStore } from '../../state/communities';
 import { useT } from '../../i18n/useT';
 import { Menu } from '../Menu';
 import { Button, Emphasis } from './primitives';
-import { Chevron, ConfirmBand, SettingBox } from './rows';
+import { Chevron, ConfirmBand, RowNote, SettingBox } from './rows';
 
 /**
  * 설정 › 커뮤니티 › 멤버와 그룹 › **그룹** 탭 — 사람 여럿을 한 이름으로 부른다(#230, #285).
@@ -32,6 +32,8 @@ interface GroupWithMembers {
   members: string[];
 }
 
+type ErrorAt = 'new' | 'open' | 'rename' | 'remove' | 'members';
+
 export function HandleGroupsPanel() {
   const t = useT();
   // 스토어 구독이다 — `getState()` 스냅샷이면 만들기·이름 바꾸기 뒤에 목록이 그대로 남는다.
@@ -40,7 +42,8 @@ export function HandleGroupsPanel() {
   const accounts = useActiveStore((s) => s.accounts);
 
   const [selected, setSelected] = useState<GroupWithMembers | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // 실패는 **누른 자리**에 보인다 — 목록 머리에 하나로 두면 긴 목록에서는 화면 밖이다. `id` 는 그룹, 만들기는 null.
+  const [error, setError] = useState<{ at: ErrorAt; id: string | null; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [creating, setCreating] = useState(false);
@@ -62,7 +65,7 @@ export function HandleGroupsPanel() {
     } catch (e) {
       // 명단을 못 받은 것과 명단이 빈 것은 다른 사실이다 — 상세를 열지 않고 사유를 말한다.
       setSelected(null);
-      setError(reason(e, t('groups.edit.membersFailed')));
+      setError({ at: 'open', id, text: reason(e, t('groups.edit.membersFailed')) });
     }
   };
 
@@ -71,7 +74,7 @@ export function HandleGroupsPanel() {
     // 문법은 서버와 **같은 것**을 본다 — 여기 정규식을 리터럴로 적으면 계정·집합이 쓰는
     // 한 네임스페이스의 문법이 화면과 서버에서 갈린다(`handleGroupRoutes` 의 주석).
     if (!new RegExp(`^${HANDLE_PATTERN}$`).test(newHandle)) {
-      setError(t('groups.new.badHandle'));
+      setError({ at: 'new', id: null, text: t('groups.new.badHandle') });
       return;
     }
     setSaving(true);
@@ -82,7 +85,7 @@ export function HandleGroupsPanel() {
       setNewDisplayName('');
       setCreating(false);
     } catch (e) {
-      setError(reason(e, t('groups.new.createFailed')));
+      setError({ at: 'new', id: null, text: reason(e, t('groups.new.createFailed')) });
     } finally {
       setSaving(false);
     }
@@ -98,7 +101,7 @@ export function HandleGroupsPanel() {
       setEditDisplayName('');
       setSelected((cur) => (cur?.group.id === g.id ? { group: updated, members: cur.members } : cur));
     } catch (e) {
-      setError(reason(e, t('groups.edit.renameFailed')));
+      setError({ at: 'rename', id: g.id, text: reason(e, t('groups.edit.renameFailed')) });
     } finally {
       setSaving(false);
     }
@@ -112,7 +115,7 @@ export function HandleGroupsPanel() {
       setConfirming(null);
       setSelected((cur) => (cur?.group.id === g.id ? null : cur));
     } catch (e) {
-      setError(reason(e, t('groups.remove.failed')));
+      setError({ at: 'remove', id: g.id, text: reason(e, t('groups.remove.failed')) });
     } finally {
       setSaving(false);
     }
@@ -131,7 +134,7 @@ export function HandleGroupsPanel() {
     } catch (e) {
       // 서버는 에이전트를 넣으려 하면 사유를 담아 400 을 준다(#230 결정 1). 그 문장이
       // 사람에게 도달해야 왜 안 들어갔는지 알 수 있다.
-      setError(reason(e, op === 'add' ? t('groups.edit.addMemberFailed') : t('groups.edit.removeMemberFailed')));
+      setError({ at: 'members', id: selected.group.id, text: reason(e, op === 'add' ? t('groups.edit.addMemberFailed') : t('groups.edit.removeMemberFailed')) });
     } finally {
       setSaving(false);
     }
@@ -144,6 +147,9 @@ export function HandleGroupsPanel() {
     setSelected(null);
     void loadGroupMembers(g.id);
   };
+
+  const errorAt = (at: ErrorAt, id: string | null = null, className = 'basis-full') =>
+    error?.at === at && error.id === id && <RowNote className={className}>{error.text}</RowNote>;
 
   const field = 'min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-fg placeholder-fg-subtle';
 
@@ -164,7 +170,6 @@ export function HandleGroupsPanel() {
         </p>
         {isAdmin && <Button variant="solid" onClick={() => { setCreating((v) => !v); setError(null); }}>+ {t('groups.new.heading')}</Button>}
       </div>
-      {error && <p role="alert" className="mb-3 text-danger">{error}</p>}
       {isAdmin && creating && (
         <SettingBox>
           <form className="space-y-3 px-3.5 py-3" onSubmit={(e) => { e.preventDefault(); void createGroup(); }}>
@@ -183,6 +188,7 @@ export function HandleGroupsPanel() {
               <Button onClick={() => { setCreating(false); setError(null); }}>{t('groups.remove.cancel')}</Button>
               <Button type="submit" variant="solid" disabled={saving || !newHandle.trim() || !newDisplayName.trim()}>{t('groups.new.create')}</Button>
             </div>
+            {errorAt('new')}
           </form>
         </SettingBox>
       )}
@@ -207,8 +213,8 @@ export function HandleGroupsPanel() {
                     <div className="relative">
                       <Menu placement="bottom" className="right-0"
                         items={[
-                          { label: t('groups.rename.start'), onSelect: () => { setConfirming(null); setEditingName(g.id); setEditDisplayName(g.displayName); } },
-                          { label: t('groups.remove.start'), tone: 'danger', separatorBefore: true, onSelect: () => { setEditingName(null); setConfirming(g.id); } },
+                          { label: t('groups.rename.start'), onSelect: () => { setError(null); setConfirming(null); setEditingName(g.id); setEditDisplayName(g.displayName); } },
+                          { label: t('groups.remove.start'), tone: 'danger', separatorBefore: true, onSelect: () => { setError(null); setEditingName(null); setConfirming(g.id); } },
                         ]}
                         renderTrigger={(p) => (
                           <button {...p} type="button" data-testid={`group-more-${g.handle}`} aria-label={t('groups.more', { name })}
@@ -217,11 +223,13 @@ export function HandleGroupsPanel() {
                     </div>
                   )}
                 </div>
+                {errorAt('open', g.id, 'px-3.5 pb-3')}
                 {isAdmin && editingName === g.id && (
                   <form className="flex flex-wrap items-center gap-2 border-t border-border bg-surface-sunken px-3.5 py-3" onSubmit={(e) => { e.preventDefault(); void updateGroupName(g); }}>
                     <input autoFocus className={`${field} flex-1`} aria-label={t('groups.edit.newDisplayName')} value={editDisplayName} onChange={(e) => setEditDisplayName(e.target.value)} />
-                    <Button onClick={() => { setEditingName(null); setEditDisplayName(''); }}>{t('groups.remove.cancel')}</Button>
+                    <Button onClick={() => { setError(null); setEditingName(null); setEditDisplayName(''); }}>{t('groups.remove.cancel')}</Button>
                     <Button type="submit" variant="solid" disabled={saving || !editDisplayName.trim()}>{t('groups.rename.save')}</Button>
+                    {errorAt('rename', g.id)}
                   </form>
                 )}
                 {isAdmin && confirming === g.id && (
@@ -229,12 +237,13 @@ export function HandleGroupsPanel() {
                     <ConfirmBand testId="group-delete-confirm" label={t('groups.remove.title', { name })}
                       actions={(
                         <>
-                          <Button onClick={() => setConfirming(null)}>{t('groups.remove.keep')}</Button>
+                          <Button onClick={() => { setError(null); setConfirming(null); }}>{t('groups.remove.keep')}</Button>
                           <Button variant="danger" disabled={saving} onClick={() => void deleteGroup(g)}>{t('groups.remove.confirm')}</Button>
                         </>
                       )}>
                       <b>{t('groups.remove.title', { name })}</b> {g.memberCount > 0 ? t('groups.remove.note', { count: g.memberCount }) : t('groups.remove.noteEmpty')}
                     </ConfirmBand>
+                    {errorAt('remove', g.id, 'mt-2')}
                   </div>
                 )}
                 {isAdmin && open && (
@@ -256,6 +265,7 @@ export function HandleGroupsPanel() {
                         {humanAccounts.filter((a) => !selected.members.includes(a.id)).map((a) => <option key={a.id} value={a.id}>{a.displayName} (@{a.handle})</option>)}
                       </select>
                       <Button disabled={saving || !picked} onClick={() => void changeMembers([picked], 'add')}>{t('groups.member.add')}</Button>
+                      {errorAt('members', g.id)}
                     </div>
                   </div>
                 )}

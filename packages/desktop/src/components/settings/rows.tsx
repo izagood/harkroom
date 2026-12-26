@@ -1,4 +1,4 @@
-import { useId, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { useT } from '../../i18n/useT';
 import { Button, Switch } from './primitives';
 
@@ -170,6 +170,19 @@ export function ConfirmBand({ children, actions, testId, label }: { children: Re
       <div className="min-w-0 flex-[1_1_260px] break-keep text-fg">{children}</div>
       {actions}
     </div>
+  );
+}
+
+/**
+ * 누른 자리에 서는 결과 한 줄 — 실패(alert)나 끝남(status). 화면 맨 아래 줄에서 눌렀으면 글이 화면 밖에 서므로, 설 때 보일
+ * 만큼만 화면을 옮긴다(이미 보이면 그대로다).
+ */
+export function RowNote({ children, ok = false, className = '', testId }: { children: ReactNode; ok?: boolean; className?: string; testId?: string }) {
+  const el = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { el.current?.scrollIntoView?.({ block: 'nearest' }); }, []);
+  return (
+    <p ref={el} role={ok ? 'status' : 'alert'} data-testid={testId}
+      className={`scroll-my-4 text-meta [overflow-wrap:anywhere] ${ok ? 'text-fg' : 'text-danger'} ${className}`}>{children}</p>
   );
 }
 

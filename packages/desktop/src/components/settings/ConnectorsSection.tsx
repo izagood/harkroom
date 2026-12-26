@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { API_METHODS, type ApiAuthKind, type ApiConnectorView, type ApiMethod } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
@@ -6,7 +6,7 @@ import { ApiError, type SecretView } from '../../lib/api';
 import { useT } from '../../i18n/useT';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Button, Field, TextInput } from './primitives';
-import { ChoiceSeg, ConfirmBand, LoadError, Mark, Skeleton, Tag } from './rows';
+import { ChoiceSeg, ConfirmBand, LoadError, Mark, RowNote, Skeleton, Tag } from './rows';
 import { errorText } from '../../lib/errorText';
 
 /**
@@ -75,8 +75,9 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
   const [confirming, setConfirming] = useState<{ id: string; draft: Draft; grants: number } | null>(null);
   const [deleting, setDeleting] = useState<ApiConnectorView | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  // 실패와 안내는 **누른 자리**에 보인다 — 목록 아래 하나로 두면 긴 목록에서는 화면 밖이다. `id` 는 연결, 만들기는 null.
+  const [error, setError] = useState<{ at: 'form' | 'remove'; id: string | null; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ id: string; text: string } | null>(null);
 
   const load = useCallback(async () => {
     try { setRows(await getController().listConnectors()); } catch { setRows('error'); }
@@ -99,9 +100,9 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
     }
     return t('connectors.errFailed', { reason: errorText(err, t) });
   };
-  const run = async (fn: () => Promise<void>): Promise<boolean> => {
+  const run = async (at: 'form' | 'remove', id: string | null, fn: () => Promise<void>): Promise<boolean> => {
     setBusy(true); setError(null); setNotice(null);
-    try { await fn(); await load(); await onChanged(); return true; } catch (e) { setError(explain(e)); return false; } finally { setBusy(false); }
+    try { await fn(); await load(); await onChanged(); return true; } catch (e) { setError({ at, id, text: explain(e) }); return false; } finally { setBusy(false); }
   };
 
   const keyOptions = secrets.filter((s) => s.kind === 'text' && s.ownerAccountId === me?.id);
@@ -119,12 +120,12 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
   });
   const save = async (id: string | null, d: Draft) => {
     if (id === null) {
-      if (await run(async () => { await getController().createConnector({ name: d.name, ...body(d) }); })) setEditing(null);
+      if (await run('form', null, async () => { await getController().createConnector({ name: d.name, ...body(d) }); })) setEditing(null);
       return;
     }
-    if (await run(async () => {
+    if (await run('form', id, async () => {
       const r = await getController().patchConnector(id, body(d));
-      if (r.suspendedGrants > 0) setNotice(t('connectors.suspendedNotice', { n: String(r.suspendedGrants) }));
+      if (r.suspendedGrants > 0) setNotice({ id, text: t('connectors.suspendedNotice', { n: String(r.suspendedGrants) }) });
     })) setEditing(null);
   };
   /** 주소·인증·키·토큰 주소·보내는 값이 바뀌면 그 연결의 권한이 멈춘다(서버와 같은 판정) — 권한이 있는 연결이면 확인창을 먼저 띄운다. */
@@ -140,6 +141,9 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
   };
 
   const list = Array.isArray(rows) ? rows : [];
+  const errorLine = error && <RowNote className="mt-2" testId="connectors-error">{error.text}</RowNote>;
+  const formError = (id: string | null) => error?.at === 'form' && error.id === id && errorLine;
+  const cancelEdit = () => { setEditing(null); setError(null); };
   return (
     <section className="mb-8" data-testid="connectors">
       <div className="mb-1 flex flex-wrap items-center gap-2.5">
@@ -156,7 +160,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
 
       {editing?.id === null && (
         <ConnectorForm draft={editing.draft} creating busy={busy} onOpenSecrets={onOpenSecrets} keyOptions={keyOptions}
-          onChange={(draft) => setEditing({ id: null, draft })} onCancel={() => setEditing(null)} onSubmit={(d) => submit(null, d)} />
+          error={formError(null)} onChange={(draft) => setEditing({ id: null, draft })} onCancel={cancelEdit} onSubmit={(d) => submit(null, d)} />
       )}
 
       <ul className={list.length > 0 ? 'mt-2 divide-y divide-border rounded-card border border-border bg-surface-raised' : ''}>
@@ -187,32 +191,34 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
                 {mine && enabled && (
                   <Button disabled={busy} onClick={() => { setEditing({ id: c.id, draft: fromConnector(c) }); setError(null); }}>{t('connectors.edit')}</Button>
                 )}
-                <Button disabled={busy} ariaLabel={t('connectors.deleteAria', { name: c.name })} onClick={() => setDeleting(c)}>{t('connectors.delete')}</Button>
+                <Button disabled={busy} ariaLabel={t('connectors.deleteAria', { name: c.name })} onClick={() => { setDeleting(c); setError(null); }}>{t('connectors.delete')}</Button>
                 </span>
               </div>
               {deleting?.id === c.id && (
                 <div className="mt-2.5">
                   <ConfirmBand testId="connector-delete-confirm" label={t('connectors.deleteTitle', { name: c.name })} actions={(
                     <>
-                      <Button disabled={busy} onClick={() => setDeleting(null)}>{t('connectors.deleteKeep')}</Button>
-                      <Button variant="danger" testId="connector-delete-ok" disabled={busy} onClick={() => { setDeleting(null); void run(() => getController().deleteConnector(c.id)); }}>{t('connectors.delete')}</Button>
+                      <Button disabled={busy} onClick={() => { setDeleting(null); setError(null); }}>{t('connectors.deleteKeep')}</Button>
+                      <Button variant="danger" testId="connector-delete-ok" disabled={busy} onClick={() => { void run('remove', c.id, () => getController().deleteConnector(c.id)).then((ok) => { if (ok) setDeleting(null); }); }}>{t('connectors.delete')}</Button>
                     </>
                   )}>
                     <b>{t('connectors.deleteTitle', { name: c.name })}</b>{' '}
                     {c.grantCount > 0 && `${t('connectors.deleteDetailUsed', { n: String(c.grantCount) })} `}{t('connectors.deleteDetail')}
                   </ConfirmBand>
+                  {error?.at === 'remove' && error.id === c.id && errorLine}
                 </div>
               )}
+              {notice?.id === c.id && <p role="status" className="mt-2 text-meta text-warning" data-testid="connectors-notice">{notice.text}</p>}
               {editing?.id === c.id && (
                 <ConnectorForm draft={editing.draft} busy={busy} onOpenSecrets={onOpenSecrets} keyOptions={keyOptions}
-                  onChange={(draft) => setEditing({ id: c.id, draft })} onCancel={() => setEditing(null)} onSubmit={(d) => submit(c.id, d)} />
+                  error={formError(c.id)} onChange={(draft) => setEditing({ id: c.id, draft })} onCancel={cancelEdit} onSubmit={(d) => submit(c.id, d)} />
               )}
             </li>
           );
         })}
       </ul>
-      {notice && <p className="mt-2 text-meta text-warning" data-testid="connectors-notice">{notice}</p>}
-      {error && <p role="alert" className="mt-2 text-meta text-danger" data-testid="connectors-error">{error}</p>}
+      {/* 다시 읽는 사이 그 줄이 없어졌으면 둘 자리가 목록 아래뿐이다. */}
+      {error && error.id !== null && !list.some((c) => c.id === error.id) && errorLine}
 
       {confirming && (
         <ConfirmDialog
@@ -230,8 +236,10 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
   );
 }
 
-function ConnectorForm({ draft, creating = false, busy, keyOptions, onOpenSecrets, onChange, onCancel, onSubmit }: {
+function ConnectorForm({ draft, creating = false, busy, error, keyOptions, onOpenSecrets, onChange, onCancel, onSubmit }: {
   onOpenSecrets?: () => void;
+  /** 저장이 실패한 까닭 — 단추 바로 아래에 선다. */
+  error?: ReactNode;
   draft: Draft; creating?: boolean; busy: boolean; keyOptions: SecretView[];
   onChange(d: Draft): void; onCancel(): void; onSubmit(d: Draft): void;
 }) {
@@ -360,6 +368,7 @@ function ConnectorForm({ draft, creating = false, busy, keyOptions, onOpenSecret
         <Button variant="solid" onClick={() => onSubmit(draft)} disabled={busy || !ready}>{creating ? t('connectors.create') : t('connectors.save')}</Button>
         <Button onClick={onCancel} disabled={busy}>{t('secrets.cancel')}</Button>
       </div>
+      {error}
     </div>
   );
 }

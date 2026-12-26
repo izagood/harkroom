@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { compareRelease, type InviteView } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useLocale, useT } from '../../i18n/useT';
@@ -7,7 +7,7 @@ import { errorText } from '../../lib/errorText';
 import { useActiveStore } from '../../state/communities';
 import { copyText, type CopyOutcome } from '../../lib/clipboard';
 import { Button } from './primitives';
-import { LoadError, Mark, SettingBox, SettingRow, Skeleton } from './rows';
+import { LoadError, Mark, RowNote, SettingBox, SettingRow, Skeleton } from './rows';
 
 /**
  * 초대 메일·보낸 초대 목록이 다 든 서버 판(#1612 목록·취소 0.4.276, #1614 메일 0.4.278, #1620 재발송 보강 0.4.280).
@@ -94,10 +94,10 @@ export function TokenInvite({ primary, onMinted }: { primary: boolean; onMinted?
     }
   };
 
-  return (
+  const result = (
     <>
       {token && (
-        <div className="mb-3 rounded-card border border-border-strong bg-surface-raised px-3.5 py-3" data-testid="invite-code">
+        <div className="min-w-0 basis-full rounded-card border border-border-strong bg-surface-raised px-3.5 py-3" data-testid="invite-code">
           <div className="font-semibold text-fg">{t('invite.tokenWarning')}</div>
           <code ref={code} className="mt-1 block break-all rounded-row bg-surface-sunken p-2 text-fg">{token}</code>
           <p className="mt-2 break-keep text-meta text-fg-muted">{t('invite.tokenNextStep')}</p>
@@ -108,14 +108,23 @@ export function TokenInvite({ primary, onMinted }: { primary: boolean; onMinted?
           </div>
         </div>
       )}
-      {error && <p role="alert" className="mb-3 text-meta text-danger">{error}</p>}
+      {error && <p role="alert" className="basis-full text-meta text-danger">{error}</p>}
+    </>
+  );
+
+  // 단추가 다른 단추와 한 줄에 설 때(`primary` 가 아닐 때)는 결과를 그 줄 **아래**에 전체 폭으로 둔다 — 옆에 붙으면 옆 단추의
+  // 결과로 읽힌다. 부르는 쪽 상자가 flex-wrap 이라 `basis-full` 이 줄을 바꾼다.
+  return (
+    <div className={primary ? 'flex flex-wrap gap-3' : 'contents'}>
+      {primary && result}
       {/* 코드가 하나 나왔다고 버튼을 잠그지 않는다 — 초대는 여러 사람에게 하는 일이고, 코드는 한 번 쓰면
           소진되므로 두 번째 사람에게는 새 코드가 필요하다. 다시 누르면 앞 코드는 화면에서 사라지므로
           (다시 볼 수 없다) 그 사실을 라벨로 알린다. */}
       <Button variant={primary ? 'solid' : 'secondary'} disabled={busy} onClick={() => void createInvite()}>
         {busy ? t('invite.busy') : token ? t('invite.createAgain') : primary ? t('invite.create') : t('invite.mail.tokenOnly')}
       </Button>
-    </>
+      {!primary && result}
+    </div>
   );
 }
 
@@ -137,7 +146,7 @@ export function InviteMailPanel({ onTodo }: { onTodo?: (n: number) => void } = {
   const [sending, setSending] = useState<string[]>([]);
   const [result, setResult] = useState<{ sent: number; failed: { email: string; reason: string; stuck?: boolean }[] } | null>(null);
   const [rowBusy, setRowBusy] = useState<string | null>(null);
-  const [rowMessage, setRowMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [rowMessage, setRowMessage] = useState<{ rowId: string; who: string; at: number; kind: 'ok' | 'error'; text: string } | null>(null);
   const [filter, setFilter] = useState<'all' | 'todo' | 'used'>('all');
   const [now, setNow] = useState(() => Date.now());
   const input = useRef<HTMLInputElement>(null);
@@ -233,29 +242,35 @@ export function InviteMailPanel({ onTodo }: { onTodo?: (n: number) => void } = {
     input.current?.focus();
   };
 
-  const act = async (row: InviteView, kind: 'resend' | 'revoke') => {
+  /**
+   * 한 줄에서 한 일의 결과는 **누른 자리**에 보인다 — 목록 머리에 두면 긴 목록에서는 화면 밖이다. 취소·다시 보내기로 그 줄이
+   * 없어지거나 옮겨 가면 있던 자리(`at`)에 누구 것인지와 함께 한 줄로 남긴다.
+   */
+  const act = async (row: InviteView, kind: 'resend' | 'revoke', at: number) => {
+    const say = (tone: 'ok' | 'error', text: string) =>
+      setRowMessage({ rowId: row.id, who: row.email ?? t('invite.list.tokenOnly'), at, kind: tone, text });
     setRowBusy(row.id);
     setRowMessage(null);
     try {
       if (kind === 'resend') {
         const r = await getController().resendInvite(row.id, lang);
         if (r.mail === 'sent') {
-          setRowMessage({ kind: 'ok', text: t('invite.mail.sentToast', { count: '1' }) });
+          say('ok', t('invite.mail.sentToast', { count: '1' }));
         } else {
           // 서버는 앞 초대를 이미 취소하고 새 초대를 만들었다 — 새 것도 거두고 주소를 칩으로 돌린다(위 `withdraw`).
           const stuck = !(await withdraw(r.id));
           if (row.email) setChips((c) => (c.includes(row.email!) ? c : [...c, row.email!]));
-          setRowMessage({ kind: 'error', text: [
+          say('error', [
             t('invite.mail.someFailed', { count: '1' }),
             stuck ? t('invite.mail.withdrawFailed', { count: '1' }) : t('invite.mail.someFailedNext'),
-          ].join(' ') });
+          ].join(' '));
         }
       } else {
         await getController().revokeInvite(row.id);
-        setRowMessage({ kind: 'ok', text: t('invite.action.revoked') });
+        say('ok', t('invite.action.revoked'));
       }
     } catch (e) {
-      setRowMessage({ kind: 'error', text: t('invite.action.failed', { reason: errorText(e, t) }) });
+      say('error', t('invite.action.failed', { reason: errorText(e, t) }));
     } finally {
       setRowBusy(null);
       await reload();
@@ -273,6 +288,20 @@ export function InviteMailPanel({ onTodo }: { onTodo?: (n: number) => void } = {
     used: rows.filter((r) => r.kind === 'used').length,
   };
   const shown = rows.filter((r) => filter === 'all' || (filter === 'todo' ? isTodo(r.kind) : r.kind === 'used'));
+
+  const messageLine = rowMessage && (
+    <RowNote ok={rowMessage.kind === 'ok'} className="basis-full">
+      {rowMessage.kind === 'ok' && <span aria-hidden>✓ </span>}{rowMessage.text}
+    </RowNote>
+  );
+  // 그 줄이 지금 목록에 없으면 있던 자리에 따로 선다.
+  const strayAt = rowMessage && !shown.some((r) => r.invite.id === rowMessage.rowId) ? Math.min(rowMessage.at, shown.length) : null;
+  const strayLine = rowMessage && strayAt !== null && (
+    <li key="row-message" data-testid="invite-row-message" className="px-3.5 py-3">
+      <div className="font-medium text-fg [overflow-wrap:anywhere]">{rowMessage.who}</div>
+      {messageLine}
+    </li>
+  );
 
   const goodCount = chips.filter(isEmail).length + (draft.trim() && isEmail(draft.trim().toLowerCase()) ? 1 : 0);
   const date = (iso: string) => new Date(iso).toLocaleDateString(locale, { month: '2-digit', day: '2-digit' });
@@ -379,7 +408,7 @@ export function InviteMailPanel({ onTodo }: { onTodo?: (n: number) => void } = {
                     ? t('invite.mail.sending')
                     : goodCount > 0 ? t('invite.mail.sendMany', { count: String(goodCount) }) : t('invite.mail.send')}
                 </Button>
-                <div data-testid="invite-token-only" className="min-w-0"><TokenInvite primary={false} onMinted={() => void reload()} /></div>
+                <div data-testid="invite-token-only" className="contents"><TokenInvite primary={false} onMinted={() => void reload()} /></div>
               </div>
               </div>
             </SettingBox>
@@ -389,12 +418,6 @@ export function InviteMailPanel({ onTodo }: { onTodo?: (n: number) => void } = {
       <h3 className="mb-1 text-body font-semibold text-fg">{t('invite.list.title')}{invites && <span className="font-normal text-fg-muted"> {counts.all}</span>}</h3>
       <p className="mb-2 break-keep text-meta text-fg-muted">{t('invite.list.shared')}</p>
       <div data-testid="invite-list">
-          {rowMessage && (
-            <p role={rowMessage.kind === 'ok' ? 'status' : 'alert'}
-              className={`mb-2 text-meta ${rowMessage.kind === 'ok' ? 'text-fg' : 'text-danger'}`}>
-              {rowMessage.kind === 'ok' && <span aria-hidden>✓ </span>}{rowMessage.text}
-            </p>
-          )}
           {listError && <LoadError title={t('invite.list.failed')} note={listError} onRetry={() => void reload()} />}
           {!invites && !listError && <Skeleton label={t('invite.list.loading')} rows={2} />}
           {invites && rows.length === 0 && sending.length === 0 && <p className="text-fg-muted">{t('invite.list.empty')}</p>}
@@ -410,21 +433,23 @@ export function InviteMailPanel({ onTodo }: { onTodo?: (n: number) => void } = {
               ))}
             </div>
           )}
-          <ul className={shown.length + sending.length > 0 ? 'divide-y divide-border rounded-card border border-border bg-surface-raised' : ''}>
+          <ul className={shown.length + sending.length > 0 || strayLine ? 'divide-y divide-border rounded-card border border-border bg-surface-raised' : ''}>
             {sending.map((email) => (
               <li key={`sending-${email}`} className="flex flex-wrap items-center gap-3 px-3.5 py-3">
                 <span className="min-w-0 flex-1 font-medium text-fg [overflow-wrap:anywhere]">{email}</span>
                 <span className="text-meta text-fg-muted">{t('invite.status.sending')}</span>
               </li>
             ))}
-            {shown.map(({ invite: i, kind }) => {
+            {shown.map(({ invite: i, kind }, at) => {
               const who = i.email ?? t('invite.list.tokenOnly');
               const live = kind === 'sent' || kind === 'failed' || kind === 'pending';
               // 메일이 꺼진 서버에서는 다시 보내기를 내지 않는다(누를 수 없는 버튼을 세워 두지 않는다).
               const canResend = !!i.email && kind !== 'used' && mail === 'on';
               const wait = !!i.lastSentAt && now - Date.parse(i.lastSentAt) < RESEND_GAP_MS;
               return (
-                <li key={i.id} data-testid={`invite-row-${i.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3">
+                <Fragment key={i.id}>
+                {strayAt === at && strayLine}
+                <li data-testid={`invite-row-${i.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3">
                   <div className="min-w-0 flex-[1_1_220px] [overflow-wrap:anywhere]">
                     <div className="font-medium text-fg">{who}</div>
                     <div className="text-meta text-fg-muted">{subFor(i, kind)}{kind === 'failed' && ` · ${t('invite.sub.checkAddress')}`}</div>
@@ -439,7 +464,7 @@ export function InviteMailPanel({ onTodo }: { onTodo?: (n: number) => void } = {
                     <button type="button" className={ROW_BTN} data-testid={`invite-resend-${i.id}`}
                       disabled={rowBusy === i.id || wait}
                       title={wait ? t('invite.action.resendWait') : undefined}
-                      onClick={() => void act(i, 'resend')}>
+                      onClick={() => void act(i, 'resend', at)}>
                       {kind === 'expired' || kind === 'failed' ? t('invite.action.sendNew') : t('invite.action.resend')}
                     </button>
                   )}
@@ -447,14 +472,17 @@ export function InviteMailPanel({ onTodo }: { onTodo?: (n: number) => void } = {
                     <button type="button" className={ROW_BTN} data-testid={`invite-revoke-${i.id}`}
                       disabled={rowBusy === i.id}
                       aria-label={t('invite.action.revokeLabel', { who })}
-                      onClick={() => void act(i, 'revoke')}>
+                      onClick={() => void act(i, 'revoke', at)}>
                       {t('invite.action.revoke')}
                     </button>
                   )}
                   </span>}
+                  {rowMessage?.rowId === i.id && messageLine}
                 </li>
+                </Fragment>
               );
             })}
+            {strayAt === shown.length && strayLine}
           </ul>
       </div>
     </>

@@ -156,6 +156,28 @@ describe('그룹 탭 (#285)', () => {
     expect(option!.textContent).not.toContain('On-call');
   });
 
+  it('지우기가 실패하면 확인 띠를 열어 둔 채 까닭이 그 줄 안에 선다', async () => {
+    useAppStore.getState().set({ groups: [grp('g0', 'aaa', 'Aaa', 1), grp('g1', 'oncall', 'On-call', 1)] });
+    mount({ deleteHandleGroup: vi.fn(async () => { throw new Error('nope'); }) });
+    openMenu();
+    fireEvent.click(screen.getByText('그룹 지우기…'));
+    fireEvent.click(screen.getByRole('button', { name: '그룹 지우기' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('nope');
+    expect(screen.getByTestId('group-row-oncall').contains(alert)).toBe(true);
+    expect(screen.getByTestId('group-delete-confirm')).toBeTruthy();
+  });
+
+  it('만들기가 실패하면 까닭이 만들기 칸 안에 선다', async () => {
+    mount({ createHandleGroup: vi.fn(async () => { throw new Error('taken'); }) });
+    fireEvent.click(screen.getByRole('button', { name: '+ 새 그룹' }));
+    fireEvent.change(screen.getByLabelText('부르는 이름'), { target: { value: 'release' } });
+    fireEvent.change(screen.getByLabelText('표시 이름'), { target: { value: 'Release' } });
+    fireEvent.click(screen.getByText('만들기'));
+    const alert = await screen.findByRole('alert');
+    expect(screen.getByLabelText('부르는 이름').closest('form')!.contains(alert)).toBe(true);
+  });
+
   it('명단을 못 받으면 사유가 보이고 상세는 열리지 않는다 — "없다"와 "못 읽었다"는 다르다', async () => {
     mount({ getHandleGroup: vi.fn(async () => { throw new Error('nope'); }) });
 
