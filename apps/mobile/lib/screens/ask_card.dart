@@ -678,6 +678,14 @@ class _AskCardState extends State<AskCard> {
       }
     }
     if (endedText != null && perm.decidedViaChat) endedText = '$endedText · ${t.permViaChat}';
+    final added = workHere && !open && !ended && chose == permOptApproveWork && !perm.lineRevoked;
+    final removeHint = !added
+        ? null
+        : (work?.canRevoke ?? false)
+            ? t.permWorkRemoveOnDesktop
+            : meId != null && perm.decidedBy == meId && perm.ownerId != null && perm.ownerId != meId
+                ? t.permWorkOwnerRemoves
+                : null;
     final askedBy = perm.askerId == null ? null : app.accounts[perm.askerId!];
     final askerName = perm.askerId == null ? null : askedBy == null ? t.permAskerUnseen : (askedBy.displayName.isNotEmpty ? askedBy.displayName : askedBy.handle);
     final ownerAcc = perm.mandate?.ownerId == null ? null : app.accounts[perm.mandate!.ownerId!];
@@ -759,6 +767,11 @@ class _AskCardState extends State<AskCard> {
                 warnings: perm.warnings,
                 notes: weekNotes(t, perm.approval, deciding: owner, askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
               ),
+            ],
+            // 더한 뒤 — 빼는 길. 버튼은 데스크톱에만 있고, 주인이 아니면 더한 사람도 스스로 거둘 수 없다.
+            if (removeHint != null) ...[
+              const SizedBox(height: 8),
+              Text(removeHint, key: Key('perm-work-remove-$id'), style: theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted)),
             ],
             if (revealedContext != null && revealedContext.isNotEmpty) ...[
               const SizedBox(height: 6),

@@ -226,6 +226,12 @@ export function LineBox({ line, show, names, omitPr = false, elsewhere = false, 
   );
 }
 
+/** 월·일·시·분 — 7일짜리 허락이라 며칠 뒤에 봐도 언제인지 읽힌다. */
+export function monthDayTime(iso: string, locale: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
 /** 어느 일에 더하나 — 볼 수 있는 사람에게만 이름과 링크. 볼 수 없으면 볼 수 없다는 말만 한다. `denyOnly` 면 [거절]만 남은 까닭과 다음 길을 적는다. */
 function WorkBox({ card, agent, ended, mine, denyOnly, canDecide }: { card: CardWorkState; agent: string; ended: boolean; mine: boolean; denyOnly: boolean; canDecide: boolean }) {
   const t = useT();
@@ -278,7 +284,7 @@ const WORK_COLUMNS = 'grid-cols-[4.5rem_minmax(0,1fr)]';
  * 줄 상자와 버튼. `canChoose` 는 `AskCard` 가 정한다(내 차례이고 열려 있음).
  * `onceByPanel` — 원본 머지 거절 카드라 [이번 한 번]은 계정을 실어 `approvePermissionOnce` 로 보낸다(선택지 답이 아니다).
  */
-export function MandateLineBody({ message, src, canChoose, optionIds, answeredWith, closedReason, supersededBy, onOpenSettings, headSaysResult = false, decideHere, mirrorRoot = null, decideTarget, contextText, cardWork = null }: {
+export function MandateLineBody({ message, src, canChoose, optionIds, answeredWith, closedReason, supersededBy, onOpenSettings, headSaysResult = false, decideHere, mirrorRoot = null, decideTarget, contextText, cardWork = null, onWorkRevoked }: {
   message: MessageRow; src: CardSource; canChoose: boolean; optionIds: string[];
   answeredWith: string | null; closedReason: string | null; supersededBy: string | null;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
@@ -298,6 +304,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   contextText?: string;
   /** 일에 더하는 **원본** 카드 — `AskCard` 가 물어 준다(머리와 몸이 같은 답을 본다). 거울·묶음 줄에는 없다. */
   cardWork?: CardWorkState | null;
+  /** 일에 더한 허락을 이 화면에서 뺐다 — 머리도 같이 바뀌게 `AskCard` 에 시각을 알린다. */
+  onWorkRevoked?: (at: string) => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -398,6 +406,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const canRevoke = addedWork
     ? workHere && !!requestId && cardWork.work?.canRevoke === true
     : !!lineId && !!src.mandate?.id && !src.mirror && !!me && me.id === ownerOf;
+  // 뺀 허락의 「어느 일」·「적용」·「언제까지」는 그리지 않는다 — 아직 살아 있는 허락으로 읽힌다.
+  const workRevoked = addedWork && !!revokedAt;
   // 더했지만 주인이 아닌 사람 — 스스로 거둘 수 없다는 것을 알린다.
   const ownerRemoves = addedWork && workHere && !!me && src.request?.decidedBy === me.id && !!ownerOf && me.id !== ownerOf;
   const revokedTime = (iso: string) => {
@@ -412,10 +422,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const grantLive = !addedWork && !!grantExpiresAt && src.request?.kind !== 'command' && status === 'granted'
     && !(answeredWith && !STANDING.includes(answeredWith)) && new Date(grantExpiresAt).getTime() > Date.now();
   const grantAgentId = typeof src.request?.agentId === 'string' ? src.request.agentId : null;
-  const grantDate = (iso: string) => {
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  };
+  const grantDate = (iso: string) => monthDayTime(iso, locale);
   const revoke = async () => {
     const api = getController().api;
     const mandateId = src.mandate?.id;
@@ -426,9 +433,10 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
     try {
       const r = await send();
       setRevokedLocal(r.revokedAt);
+      if (addedWork) onWorkRevoked?.(r.revokedAt);
       setConfirmingRevoke(false);
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'already_revoked') { setRevokedLocal(new Date().toISOString()); setConfirmingRevoke(false); }
+      if (err instanceof ApiError && err.code === 'already_revoked') { const at = new Date().toISOString(); setRevokedLocal(at); if (addedWork) onWorkRevoked?.(at); setConfirmingRevoke(false); }
       else setRevokeError(err instanceof ApiError && err.code === 'standing_line' ? t('mandateCard.revokeStanding') : t(addedWork ? 'mandateCard.work.revokeFailed' : 'mandateCard.revokeFailed'));
     } finally {
       setRevokeBusy(false);
@@ -463,8 +471,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       return mandateEnded
         ? <p className="text-fg-subtle" data-testid="mandate-ended" data-state="mandate-ended">{t('mandateCard.ended.mandateEnded')}</p>
         : revokedAt
-          ? <p className="text-fg-subtle" data-testid="mandate-ended" data-state="revoked" data-grant-live={grantLive ? true : undefined}>
-              {t(addedWork ? 'mandateCard.work.revoked' : grantLive ? 'mandateCard.ended.revokedGrantLive' : 'mandateCard.ended.revoked', { time: revokedTime(revokedAt) })}
+          ? workRevoked && headSaysResult ? null : <p className="text-fg-subtle" data-testid="mandate-ended" data-state="revoked" data-grant-live={grantLive ? true : undefined}>
+              {t(addedWork ? 'mandateCard.work.revoked' : grantLive ? 'mandateCard.ended.revokedGrantLive' : 'mandateCard.ended.revoked', { time: addedWork ? monthDayTime(revokedAt, locale) : revokedTime(revokedAt) })}
             </p>
           : (
             headSaysResult && !canRevoke && !ownerRemoves ? null : <p className="text-fg" data-testid="mandate-ended" data-state="added">
@@ -498,12 +506,12 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       {viewerIsOwner && !(byLine && !src.mandate) && !forWork && !src.request?.work && <MandateChip mandate={src.mandate} />}
       {/* 거울에서는 정할 수 있는 사람에게만 — 다른 채널에 시킨 사람을 드러내지 않게(designer 시안 v2). */}
       {(!src.mirror || canDecide) && <AskerRow src={src} ownerId={ownerOf} />}
-      {workHere && (pending || answeredWith === WORK) && <WorkBox card={cardWork} agent={agentHandle ?? t('common.someone')} ended={ended} denyOnly={denyOnly} canDecide={canDecide}
+      {workHere && !workRevoked && (pending || answeredWith === WORK) && <WorkBox card={cardWork} agent={agentHandle ?? t('common.someone')} ended={ended} denyOnly={denyOnly} canDecide={canDecide}
         mine={ended ? !!me && src.request?.decidedBy === me.id : work?.canAdd === true} />}
       {forWork && !workHere && pending && <p className="text-meta text-fg-muted" data-testid="card-work-elsewhere">{t('mandateCard.work.elsewhere')}</p>}
       {pending && !!(src.request?.work as { closed?: unknown } | undefined)?.closed && <p className="text-meta text-fg-muted" data-testid="card-work-none">{t('mandateCard.work.none')}</p>}
       {pending && oldMergeCard && <p className="text-meta text-fg-muted" data-testid="card-old-merge">{t(onceAvailable ? 'mandateCard.oldMerge' : 'mandateCard.oldMergeDenyOnly')}</p>}
-      {line && <LineBox line={line} show={shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} elsewhere={elsewhere} {...(workHere ? { columns: WORK_COLUMNS } : {})} warnings={cardWarnings(src)} notes={<WeekNotes src={src} deciding={canDecide} joined={cardWarnings(src).length > 0} />} />}
+      {line && <LineBox line={line} show={workRevoked ? [] : shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} elsewhere={elsewhere} {...(workHere ? { columns: WORK_COLUMNS } : {})} warnings={cardWarnings(src)} notes={<WeekNotes src={src} deciding={canDecide} joined={cardWarnings(src).length > 0} />} />}
       {contextText && <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-meta text-fg-muted" data-testid="mandate-context">{contextText}</p>}
       {onceByPanel && <OnceCardRows s={once} canAct={canChoose && canPickAccount && once.isOwner} />}
       {onceByPanel && pending && canChoose && canDecide && !canPickAccount && <p className="mt-1 text-meta text-fg-subtle" data-testid="merge-once-operator-picks">{t('mergeOnce.rowAccount')}: {t('mergeOnce.pick')}</p>}

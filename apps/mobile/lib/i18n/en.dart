@@ -588,6 +588,12 @@ class StringsEn implements Strings {
   String get permStateWorkRevoked => 'Permission added with this card removed';
 
   @override
+  String get permWorkRemoveOnDesktop => 'Remove this permission in the desktop app';
+
+  @override
+  String get permWorkOwnerRemoves => "Only the agent's owner can remove it";
+
+  @override
   String permResultAddedWork(String who) => "$who added this to this work's thread";
 
   @override
