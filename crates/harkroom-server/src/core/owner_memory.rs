@@ -91,7 +91,7 @@ pub async fn refuse(pool: &PgPool, agent: &str, cause: Option<&str>, tool: &str)
 }
 
 /// 스레드마다 남의 글(소유자 아닌 사람, 소유자가 다른 에이전트)이 있는가 — `called` 면 남이 부른 적이 있거나, 남이 시킨 것으로 적힌 줄·시킨 사람을 계산했는데 소유자가 아닌 줄(모름 포함)·소유자가
-/// 아닌 계정이 답한 카드가 있는 스레드도 센다.
+/// 아닌 계정이 답한 카드(고른 답·글로 한 답)가 있는 스레드도 센다.
 /// `$1` 에이전트 · `$2` 스레드 머리들.
 fn others_side_sql(called: bool) -> String {
     use super::assign_principal::{others_expr, others_said_expr};
@@ -103,7 +103,8 @@ fn others_side_sql(called: bool) -> String {
                where (op.thread_root_id = t.root or op.id = t.root) \
                  and ((op.principal_account_id is not null and op.principal_account_id is distinct from o.id) \
                    or (op.shadow_principal_branch is not null and op.shadow_principal_id is distinct from o.id) \
-                   or op.meta->'ask'->>'answeredBy' <> coalesce(o.id::text, '')))",
+                   or op.meta->'ask'->>'answeredBy' <> coalesce(o.id::text, '') \
+                   or (op.meta->'ask'->>'closedReason' = 'replied' and op.meta->'ask'->>'closedBy' is distinct from o.id::text)))",
             others_expr(args.0, args.1, args.2)
         );
     }
