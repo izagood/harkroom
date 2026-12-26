@@ -210,7 +210,10 @@ USE_GRANT_WRITE_GRANTS=("${USE_GRANT_REVOKE_GRANTS[@]}"
 )
 
 # 깨움의 출처·일 잇기(280): 깨움 쓰기 + 임대 내기 + 예약 넣기.
-WAKE_ORIGIN_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WAKE_ONLY_ON_GRANTS[@]}" 'insert on agent_wake')
+# 권한용 일 장부(281) — `wake_origin::AUTH_WORK_PRIVILEGES`.
+WAKE_ORIGIN_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WAKE_ONLY_ON_GRANTS[@]}" 'insert on agent_wake'
+  'select, insert on auth_work' 'select, insert on auth_work_card' 'update (meta) on message'
+  'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
 
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
@@ -348,6 +351,7 @@ TESTS=(
   device_allow
   wake_write
   wake_origin
+  auth_work
   work_route
   self_split
   agent_call_team
@@ -466,6 +470,7 @@ TESTS=(
   use_grant_revoke
   use_grant_write
   use_relation
+  skill_approve_db
 )
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env

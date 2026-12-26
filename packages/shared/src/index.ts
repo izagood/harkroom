@@ -2199,14 +2199,30 @@ export interface InboxTodayOpenItem {
   /** permission 의 이유 */
   reason?: string | null;
   /** ask 의 선택지. 옛 머지 거절 카드(`mergeDenial`)는 언제나 빈 배열이다 — 그 결정은 스레드의 카드에서 한다. */
-  options?: { id: string; label: string }[];
+  options?: { id: string; label: string; recommended?: true }[];
   /** ask 일 때만, 옛 머지 거절 카드면 true(아니면 칸이 없다). 권한 결정이라 목록에서 바로 답하지 않는다. */
   mergeDenial?: true;
   createdAt: string;
+  /** 목록 전체를 본 때(`seenAt`)보다 새롭고, 이 카드를 따로 본 적도 없다(`PUT /inbox/today/seen { cards: [messageId] }`). */
   isNew: boolean;
   /** UTC 달력 날짜 차(정수). 버전 태그가 UTC 날짜를 품어 날이 바뀌면 태그도 바뀐다. */
   ageDays: number;
   staleHint: 'thread_done' | 'newer_card' | null;
+  // 아래 칸은 옛 서버의 답에는 없다 — 없으면 「모름」이다.
+  /** 적어 둔 스레드 제목(목록 행의 `threadTitle` 과 같다). 적은 것이 없으면 칸이 없다. */
+  threadTitle?: { agent: string | null; manual: string | null };
+  /** 스레드 첫 글의 앞 120자. 제목이 없을 때 쓴다. 첫 글이 지워졌으면 칸이 없다. */
+  threadExcerpt?: string;
+  /** permission 일 때만 — 권한 카드 글의 `meta.permissionRequest`(붙은 파일의 미리 보기만 뺐다). 카드 글이 없으면 칸이 없다. */
+  permissionRequest?: Record<string, unknown>;
+  /** permission 일 때만 — 그 카드의 선택지. */
+  permissionOptions?: { id: string; label: string; recommended?: true }[];
+  /** blocked 가운데 실패 글일 때만. `code` 는 러너가 붙인 표지, `retryable` 은 다시 부르면 풀릴 수 있나. 적히지 않았으면 null. */
+  failure?: { code: string | null; retryable: boolean | null };
+  /** 실패 글일 때만 — 내가 지금 이 스레드에서 이 에이전트를 부를 수 있나. 까닭은 싣지 않는다. */
+  canInvoke?: boolean;
+  /** 실패 글일 때만 — 그 뒤 내가 이 에이전트를 불렀다가 호출 범위에 막힌 마지막 때. 막힌 적이 없으면 칸이 없다. */
+  callDeniedAt?: string;
 }
 export interface InboxTodayOpen {
   items: InboxTodayOpenItem[];
@@ -3732,7 +3748,7 @@ export interface AgentWakeView {
  *
  * 공개 범위는 **그 채널을 볼 수 있는가** 하나다(소유자 결정 A, 2026-10-02): 메시지가 보이는 사람에게
  * 그 메시지를 쓰고 있는 턴을 감출 이유가 없고, 판정을 메시지와 같은 술어로 두면 "말은 보이는데
- * 턴은 안 보인다"는 어긋남이 없다. **`sessionId` 는 내 에이전트 줄(`owned`)에만 싣는다**(2026-10-29) — 그만두기를
+ * 턴은 안 보인다"는 어긋남이 없다. **`sessionId` 는 내 에이전트 줄(`owned`)과 내가 시켜서 멈출 수 있는 줄(`canStop`)에만 싣는다** — 그만두기를
  * 모바일에서도 누르려면 id 가 있어야 하고, 그 문의 인가는 여전히 소유자 판정(`checkOwnerOrAdmin`)이다.
  */
 export interface AgentActivityView {
@@ -3745,7 +3761,13 @@ export interface AgentActivityView {
   /** 내가 소유한(또는 admin 인) 에이전트인가 — 화면이 "내 에이전트" 를 가를 때 쓴다. */
   owned: boolean;
   /**
-   * 그만두기 문(`POST /agent-sessions/:id/cancel`)이 받는 세션 id(2026-10-29). **`owned` 일 때만** 실린다 — 남의
+   * 남의 에이전트에게 **내가 시킨** 턴이면 참(그 밖에는 칸이 없다). `owned` 와 함께 참이 되지 않는다. 옛 서버는 싣지 않는다.
+   */
+  requested?: true;
+  /** `requested` 일 때만 — 지금 내가 이 턴만 따로 멈출 수 있는가. 누를 때 서버가 다시 판정한다. */
+  canStop?: boolean;
+  /**
+   * 그만두기 문(`POST /agent-sessions/:id/cancel`)이 받는 세션 id(2026-10-29). **`owned` 이거나 `canStop` 일 때만** 실린다 — 그 밖의 남의
    * 에이전트 세션 id 는 attach·그만두기의 손잡이라 보이는 범위로 넓히지 않는다. 옛 서버는 싣지 않는다.
    */
   sessionId?: string;

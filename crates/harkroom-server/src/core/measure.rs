@@ -9,6 +9,11 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::OnceLock;
 
+/// 승인을 찾는 데 걸린 µs(`value`) — `detail.branch` 는 `hit`·`miss`. [`super::judge_shadow`].
+pub const KIND_JUDGE_MATCH: &str = "judge.match";
+/// 새 판정을 지금 답과 견준 한 건 — `value` 는 판정에 걸린 µs, `detail.branch` 는 `same`·`stricter`·`looser`·`uncompared`,
+/// `detail.reason` 은 연 승인의 종류나 닫은 까닭 코드. [`super::judge_shadow`].
+pub const KIND_JUDGE_SHADOW: &str = "judge.shadow";
 /// 멘션이 inbox 에 들어온 뒤 턴 임대가 나기까지 기다린 초(`value`). `turn_lease::issue`.
 pub const KIND_QUEUE_WAIT: &str = "queue.wait";
 /// 머지 권한 거절 한 건 — `detail.code`·`detail.branch`. `merge_checks` 의 거절 세 곳.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { skillGroupOf, type SkillGroupId, type SkillUsageView, type WorkspaceSkillView } from '@harkroom/shared';
 
 /** `GET /skills` 의 한 줄 — 서버 081 부터 사용 기록이 같이 온다(옛 서버는 없다). */
@@ -8,6 +8,7 @@ import { useActiveStore } from '../../state/communities';
 import { Button, SettingsPage } from './primitives';
 import { ConfirmBand, EmptyBox, LoadError, Mark, Skeleton } from './rows';
 import { useAgo, useLocale, useT } from '../../i18n/useT';
+import { ApiError } from '../../lib/api';
 import { dateTimeText } from '../../lib/localeText';
 import type { MessageKey, Translate } from '../../i18n';
 
@@ -72,12 +73,38 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   // `skill.*` 이벤트가 올 때마다 올라가는 세는 수(#311 요구 6). 목록을 다시 읽는 신호다.
   const skillsRevision = useActiveStore((s) => s.skillsRevision);
 
+  /** 이 화면이 펼쳐 보인 본문(slug → 본문). 다시 읽은 목록이 이것과 다르면 사람이 읽은 것이 옛 내용이다. */
+  const shownBody = useRef(new Map<string, string>());
+  /** 읽은 뒤 내용이 바뀐 스킬 — 새 본문을 펼쳐 두고 바뀌었다고 말한다. 접거나 처리하면 빠진다. */
+  const [changed, setChanged] = useState<ReadonlySet<string>>(new Set());
+  const markChanged = useCallback((slugs: string[]) => {
+    if (slugs.length === 0) return;
+    setChanged((prev) => new Set([...prev, ...slugs]));
+    // 열려 있던 확인은 옛 내용을 두고 연 것이다 — 닫아서 새 내용을 읽고 다시 누르게 한다.
+    const close = (open: string | null) => (open !== null && slugs.includes(open) ? null : open);
+    setConfirmingApprove(close);
+    setConfirmingDisable(close);
+  }, []);
+  const clearChanged = (slug: string) => setChanged((prev) => new Set([...prev].filter((s) => s !== slug)));
+
   const reload = useCallback(() => {
     setSkills(null);
     void getController().listSkills()
-      .then(setSkills)
+      .then((next) => {
+        markChanged(next
+          .filter((s) => shownBody.current.has(s.slug) && shownBody.current.get(s.slug) !== s.body)
+          .map((s) => s.slug));
+        setSkills(next);
+      })
       .catch(() => setSkills('error'));
-  }, []);
+  }, [markChanged]);
+
+  // 승인 확인을 열면 본문도 펼친다 — 서버에 보내는 본문은 화면에 보인 그 본문이어야 한다.
+  const isOpen = (slug: string) => expandedSlug === slug || confirmingApprove === slug || changed.has(slug);
+  useLayoutEffect(() => {
+    if (!Array.isArray(skills)) return;
+    for (const s of skills) if (isOpen(s.slug)) shownBody.current.set(s.slug, s.body);
+  });
 
   // 처음 한 번 + `skill.*` 이벤트가 올 때마다. 남이 승인·제안한 것이 열려 있는 화면에
   // 반영되지 않으면, 이미 승인된 것을 또 승인하려다 409 를 보게 된다.
@@ -94,8 +121,15 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
       await action();
       setConfirmingApprove(null);
       setConfirmingDisable(null);
+      clearChanged(slug);
       reload();
     } catch (e) {
+      // 읽는 사이 다시 제안됐다 — 새 내용을 읽어 와 그 줄에서 바뀌었다고 말한다.
+      if (e instanceof ApiError && e.code === 'skill_changed') {
+        markChanged([slug]);
+        reload();
+        return;
+      }
       setError(reason(e, fallback));
     } finally {
       setBusy(null);
@@ -112,7 +146,7 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   const shown = GROUPS.filter((g) => (only === null ? byGroup(g.id).length > 0 : g.id === only));
 
   const row = (skill: SkillRow, group: SkillGroupId) => {
-    const open = expandedSlug === skill.slug;
+    const open = isOpen(skill.slug);
     const waiting = busy === skill.slug;
     return (
       <div key={skill.slug} data-testid={`skill-row-${skill.slug}`} className="space-y-2.5 px-3.5 py-3">
@@ -138,6 +172,12 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
                   : t('skills.usage.never')}</span>
               )}
             </div>
+            {group === 'pending' && changed.has(skill.slug) && (
+              <div data-testid={`skill-changed-${skill.slug}`} role="alert" className="mt-1 flex flex-wrap items-center gap-x-2 text-meta text-fg">
+                <Mark kind="attention">{t('skills.changed.label')}</Mark>
+                <span>{t('skills.changed')}</span>
+              </div>
+            )}
             {/* 쓰기 검사(서버 080)에 걸린 제안 — 승인 전에 본문을 보라고 남긴 표시. */}
             {skill.flaggedAt && (
               <div data-testid={`skill-flagged-${skill.slug}`} role="note" className="mt-1 flex flex-wrap items-center gap-x-2 text-meta text-fg">
@@ -149,7 +189,13 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" aria-expanded={open}
               className="rounded-row border border-border bg-surface-raised px-3 py-1.5 text-body font-medium text-fg hover:bg-surface-hover"
-              onClick={() => setExpandedSlug(open ? null : skill.slug)}>
+              onClick={() => {
+                setExpandedSlug(open ? null : skill.slug);
+                if (!open) return;
+                clearChanged(skill.slug);
+                // 본문을 접은 채로는 승인하지 않는다.
+                if (confirmingApprove === skill.slug) setConfirmingApprove(null);
+              }}>
               {open ? t('skills.row.fold') : t('skills.row.unfold')}
             </button>
             {/*
@@ -178,7 +224,7 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
           <ConfirmBand actions={<>
             <Button disabled={waiting} onClick={() => setConfirmingApprove(null)}>{t('skills.confirm.cancel')}</Button>
             <Button variant="solid" disabled={waiting}
-              onClick={() => void run(skill.slug, () => getController().approveSkill(skill.slug), t('skills.row.approveFailed'))}>
+              onClick={() => void run(skill.slug, () => getController().approveSkill(skill.slug, skill.body), t('skills.row.approveFailed'))}>
               {t('skills.confirm.approveStart')}
             </Button>
           </>}>

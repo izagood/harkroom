@@ -114,23 +114,23 @@ async fn along_inner(
         sqlx::query(MERGE_SQL)
             .bind(message_id)
             .bind(accounts)
-            .bind(stamp.origin.as_str())
-            .bind(stamp.work.as_deref())
+            .bind(stamp.origin().as_str())
+            .bind(stamp.work())
             .execute(&mut *conn)
             .await?;
     }
     sqlx::query(ALONG_SQL)
         .bind(message_id)
         .bind(accounts)
-        .bind(stamp.origin.as_str())
-        .bind(stamp.work.as_deref())
+        .bind(stamp.origin().as_str())
+        .bind(stamp.work())
         .execute(&mut *conn)
         .await?;
     sqlx::query(REASON_SQL)
         .bind(message_id)
         .bind(accounts)
-        .bind(stamp.origin.as_str())
-        .bind(stamp.work.as_deref())
+        .bind(stamp.origin().as_str())
+        .bind(stamp.work())
         .execute(&mut *conn)
         .await?;
     if alone {
@@ -241,8 +241,8 @@ pub async fn write_alone(
         .bind(reason)
         .bind(team_id)
         .bind(via_edit)
-        .bind(stamp.origin.as_str())
-        .bind(stamp.work.as_deref())
+        .bind(stamp.origin().as_str())
+        .bind(stamp.work())
         .fetch_optional(conn)
         .await
 }
@@ -272,8 +272,8 @@ pub async fn along_fresh(
     sqlx::query(ALONG_SQL)
         .bind(message_id)
         .bind(&accounts[..])
-        .bind(stamp.origin.as_str())
-        .bind(stamp.work.as_deref())
+        .bind(stamp.origin().as_str())
+        .bind(stamp.work())
         .execute(&mut *tx)
         .await?;
     sqlx::query(super::wake_only::DETACH_SQL)

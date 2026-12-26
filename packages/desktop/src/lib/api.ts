@@ -1,4 +1,5 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from './memoryCleanupSettings';
+import type { AgentActivityView as VisibleTurn } from '@harkroom/shared';
 import type { AgentActivityView, AgentStateView } from './agentStates';
 import type {
   AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
@@ -719,6 +720,15 @@ export class ApiClient {
   }
 
   /**
+   * 볼 수 있는 채널에서 도는 턴 전부 — 남의 에이전트 것도 온다. 내가 시킨 턴에는 `requested`·`canStop` 이 실린다
+   * (작성창 위 「내가 시킨 일」 줄의 재료). 칸을 모르는 옛 서버면 그 줄이 안 설 뿐이다.
+   */
+  async visibleTurns(): Promise<VisibleTurn[]> {
+    const res = await this.req<{ sessions: VisibleTurn[] }>('GET', '/agent-sessions?scope=visible');
+    return res.sessions;
+  }
+
+  /**
    * **아직 오지 않은 깨움 예약**(Agents 관제 4단계 — 대기). 세션 목록과 달리 이것은
    * 테이블에서 오므로 **릴레이가 끊겨도 답이 온다** — 화면이 "도는 턴은 모른다"와
    * "기다리는 것은 이만큼"을 한 자리에서 함께 말할 수 있는 근거다.
@@ -787,7 +797,7 @@ export class ApiClient {
    * `runner_outdated`) — 사람이 할 일이 다르므로 문구를 뭉치지 않는다.
    */
   cancelAgentSession(sessionId: string): Promise<{ ok: true }> {
-    return this.req('POST', `/agent-sessions/${sessionId}/cancel`);
+    return this.req('POST', `/agent-sessions/${encodeURIComponent(sessionId)}/cancel`);
   }
 
   /**
@@ -1932,9 +1942,12 @@ export class ApiClient {
     return this.req<WorkspaceSkillView>('GET', `/skills/${encodeURIComponent(slug)}`);
   }
 
-  /** 스킬 승인(#311). admin 전용. */
-  approveSkill(slug: string): Promise<WorkspaceSkillView> {
-    return this.req('POST', `/skills/${encodeURIComponent(slug)}/approve`);
+  /**
+   * 스킬 승인(#311). admin 전용. `body` 는 **사람이 화면에서 본 본문**이다 — 서버는 지금 본문이 이것과 다르면
+   * 409 `skill_changed` 로 거절한다. 이 칸을 모르는 옛 서버는 비교하지 않고 승인한다.
+   */
+  approveSkill(slug: string, body: string): Promise<WorkspaceSkillView> {
+    return this.req('POST', `/skills/${encodeURIComponent(slug)}/approve`, { body });
   }
 
   /** 스킬 비활성화/거부(#311). admin 전용. */

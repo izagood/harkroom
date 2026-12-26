@@ -220,37 +220,143 @@ fn server_written_posts_name_their_origin() {
     }
 }
 
-/// 권한용 일 칸을 다루는 파일 — 새 자리가 생기면 검증된 임대·예약에서 온 값인지 보고 여기에 더한다. 옛 `work_id` 를 옮겨 담지 않는다.
-#[test]
-fn only_listed_files_touch_the_work_column() {
+/// 시험 모듈을 뺀 소스 — 파일 끝의 `#[cfg(test)] mod …` 앞까지.
+fn without_tests(text: &str) -> &str {
+    text.find("#[cfg(test)]\nmod ").map_or(text, |i| &text[..i])
+}
+
+fn src_flat() -> BTreeMap<String, String> {
     let mut paths = vec![];
     files(&root().join("src"), "rs", &mut paths);
-    let touching: BTreeSet<String> = paths
+    paths
         .iter()
-        .filter(|p| flat(&std::fs::read_to_string(p).unwrap(), "//").contains("auth_work_id"))
         .map(|p| {
-            p.strip_prefix(root())
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
+            let text = std::fs::read_to_string(p).unwrap();
+            let name = p.strip_prefix(root()).unwrap().to_string_lossy();
+            (name.into_owned(), flat(without_tests(&text), "//"))
+        })
+        .collect()
+}
+
+/// `flat` 글 안에서 일 칸을 **쓰는** 자리 — (고치기 `set … auth_work_id =`, 넣기의 칸 목록).
+/// 읽기는 별칭을 붙여(`w.auth_work_id`) 적으므로 갈린다. 별칭 없는 견줌도 고치기로 센다 — 놓치는 것보다 더 세는 쪽이다.
+fn work_writes(flat: &str) -> (usize, usize) {
+    let (mut set, mut listed) = (0, 0);
+    for (i, _) in flat.match_indices("auth_work_id") {
+        let before = &flat[..i];
+        let after = flat[i + "auth_work_id".len()..].trim_start();
+        if before.ends_with('.') {
+            continue;
+        }
+        if after.starts_with('=') {
+            set += 1;
+        } else if after.starts_with([',', ')']) {
+            listed += 1;
+        }
+    }
+    (set, listed)
+}
+
+/// (파일, 그 글자가 나오는 수, 고치기, 넣기 칸 목록).
+type WorkRow = (&'static str, usize, usize, usize);
+
+/// 권한용 일 칸을 다루는 **자리** — 파일이 이미 목록에 있어도 자리가 하나 늘면 실패한다. 늘릴 때는 값이 `wake_origin` 의 함수(검증된
+/// 임대·예약·카드·사람 글)에서 온 것인지 보고 수를 고친다. 옛 `work_id` 를 옮겨 담지 않는다.
+#[test]
+fn every_place_that_touches_the_work_column_is_counted() {
+    const PLACES: &[WorkRow] = &[
+        // 예약 넣기 문장에 칸을 더한다(+ 그 문장이 맞게 바뀌었는지 보는 단언).
+        ("src/core/mcp/turn_wake.rs", 2, 0, 2),
+        // 임대 넣기 문장에 칸을 더한다(+ 단언).
+        ("src/core/turn_lease.rs", 2, 0, 2),
+        // 같은 글의 깨움에 합칠 때(`MERGE_SQL`) + 권한 목록.
+        ("src/core/wake_only.rs", 2, 1, 0),
+        // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나. 나머지는 읽기·권한 목록.
+        ("src/core/wake_origin.rs", 17, 1, 1),
+        // 같이 넣기·단독 넣기, 사유 바꾸기.
+        ("src/core/wake_write.rs", 3, 1, 2),
+    ];
+    let got: BTreeMap<String, (usize, usize, usize)> = src_flat()
+        .into_iter()
+        .filter_map(|(name, text)| {
+            let n = text.matches("auth_work_id").count();
+            let (set, listed) = work_writes(&text);
+            (n > 0).then_some((name, (n, set, listed)))
         })
         .collect();
-    assert_eq!(
-        touching,
-        set(&[
-            "src/core/mcp/turn_wake.rs",
-            "src/core/turn_lease.rs",
-            "src/core/wake_only.rs",
-            "src/core/wake_origin.rs",
-            "src/core/wake_write.rs",
-        ])
-    );
+    let want: BTreeMap<String, (usize, usize, usize)> = PLACES
+        .iter()
+        .map(|(f, n, s, l)| ((*f).to_owned(), (*n, *s, *l)))
+        .collect();
+    assert_eq!(got, want);
     let golden = std::fs::read_to_string(root().join("golden/sql_fragments.json")).unwrap();
-    assert!(!golden.contains("auth_work_id"));
+    assert!(!golden.contains("auth_work"));
     assert_eq!(
         in_migrations("add column", "auth_work_id"),
         set(&["280_wake_origin.sql"])
     );
+}
+
+/// 일 장부에 넣는 문장은 `wake_origin.rs` 에만 있고, 고치거나 지우는 문장은 없다. 시험용 도장은 `src` 에서 쓰지 않는다.
+#[test]
+fn only_wake_origin_writes_the_work_ledger() {
+    const HOME: &str = "src/core/wake_origin.rs";
+    assert_eq!(in_src("insert into", "auth_work"), table(&[(HOME, 1)]));
+    assert_eq!(in_src("insert into", "auth_work_card"), table(&[(HOME, 1)]));
+    for verb in ["update", "delete from", "merge into", "copy"] {
+        for t in ["auth_work", "auth_work_card"] {
+            assert_eq!(in_src(verb, t), table(&[]), "{verb} {t}");
+        }
+    }
+    for (name, text) in src_flat() {
+        assert!(
+            !text.contains("stamp::for_test"),
+            "{name}: Stamp::for_test is for tests only"
+        );
+    }
+}
+
+/// 뿌리 일은 글 쓰기 라우트가 인증한 사람 세션 글만 세운다 — 다른 길이 그 표지를 켜면 실패한다. 고친 글은 사람의 부름으로 치지 않는다.
+#[test]
+fn only_the_post_route_opens_roots() {
+    let src = src_flat();
+    let places = |needle: &str| -> BTreeMap<String, usize> {
+        src.iter()
+            .filter_map(|(n, t)| {
+                let c = t.matches(needle).count();
+                (c > 0).then(|| (n.clone(), c))
+            })
+            .collect()
+    };
+    let post = "src/core/msg_post.rs";
+    assert_eq!(places("open_roots(&mut"), table(&[(post, 1)]));
+    assert_eq!(places("human_session: true"), table(&[]));
+    // 라우트의 판정 한 번과 그 값을 싣는 자리 한 번.
+    assert_eq!(
+        src[post]
+            .matches("let human_session = me.kind == human && auth.via == some(via::session)")
+            .count(),
+        1
+    );
+    assert_eq!(src[post].matches("human_session, ..origin").count(), 1);
+    assert_eq!(places("human_session, ..origin"), table(&[(post, 1)]));
+    let roots = harkroom_server::core::wake_origin::OPEN_ROOTS_SQL;
+    assert!(roots.contains("w.origin in ('human_post', 'human_reply')"));
+    assert!(!roots.contains("message_edit"));
+}
+
+/// 자리 세는 눈 — 쓰기는 세고 별칭 붙은 읽기는 세지 않는다.
+#[test]
+fn the_work_scan_counts_writes() {
+    for (s, want) in [
+        ("update wake w set auth_work_id = $1", (1, 0)),
+        ("update wake set reason = $2, auth_work_id=$1", (1, 0)),
+        ("insert into wake (a, auth_work_id) values", (0, 1)),
+        ("insert into wake (auth_work_id, a) values", (0, 1)),
+        ("select w.auth_work_id, k.auth_work_id from wake w", (0, 0)),
+    ] {
+        assert_eq!(work_writes(s), want, "{s}");
+    }
 }
 
 /// 마이그레이션 글에서 마지막으로 건 `name` 제약의 `in (…)` 목록.
