@@ -249,6 +249,26 @@ describe('에이전트 절 — 원격 배정은 그 호스트 박동으로', () 
     expect(takeMcpFocus()).toEqual({ name: 'jira', operatorId: 'op-vm' });
   });
 
+  it('로그인까지 확인한 도구만 「준비됨」이다', async () => {
+    const mcp = [
+      { name: 'ok', defined: true, transport: 'http', oauth: true, auth: 'ok' },
+      { name: 'pending', defined: true, transport: 'http', oauth: true, auth: 'pending' },
+      { name: 'none', defined: true, transport: 'http', oauth: false, auth: 'none' },
+      { name: 'old', defined: true, transport: 'http', oauth: true },
+      { name: 'cmd', defined: true, transport: 'stdio' },
+    ] as const;
+    setup({
+      rows: mcp.map((m) => ({ name: m.name, credentialKind: 'community' as const })),
+      operators: [op('op-mac', 'mac'), op('op-vm', 'dev-vm-01', { status: { turns: { running: 0, max: null }, mcp: [...mcp], receivedAt: '' } })],
+    });
+    render(<AgentMcpSection agent={agent({ mcpServers: mcp.map((m) => m.name) })} onUpdated={() => {}} />);
+    expect((await screen.findByTestId('agent-mcp-ready-ok')).textContent).toBe('✓ 준비됨');
+    expect(screen.getByTestId('agent-mcp-signingIn-pending').textContent).toBe('로그인 기다리는 중');
+    expect(screen.getByTestId('agent-mcp-configured-none').textContent).toBe('설정됨');
+    expect(screen.getByTestId('agent-mcp-unknown-old').textContent).toBe('상태 모름');
+    expect(screen.getByTestId('agent-mcp-configured-cmd').textContent).toBe('설정됨');
+  });
+
   it('박동이 없으면 켠 줄은 「상태 모름」', async () => {
     setup({ rows: [{ name: 'jira', credentialKind: 'personal' }], operators: [op('op-mac', 'mac'), op('op-vm', 'dev-vm-01')] });
     render(<AgentMcpSection agent={agent({ mcpServers: ['jira'] })} onUpdated={() => {}} />);

@@ -6469,6 +6469,8 @@ export const en = {
   'agents.mcp.authWord.needed': 'sign-in needed',
   'agents.mcp.stateUnknown': 'status unknown',
   'agents.mcp.stateReady': '✓ Ready',
+  'agents.mcp.stateConfigured': 'configured',
+  'agents.mcp.stateSigningIn': 'waiting for sign-in',
   'agents.mcp.stateOff': 'off',
   'agents.mcp.stateOffline': 'offline — status unknown',
   'agents.mcp.missingOnRemote': 'not defined on {host} — this agent won\'t start',

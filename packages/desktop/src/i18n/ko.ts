@@ -4610,6 +4610,8 @@ export const ko = {
   'agents.mcp.authWord.needed': "로그인 필요",
   'agents.mcp.stateUnknown': '상태 모름',
   'agents.mcp.stateReady': '✓ 준비됨',
+  'agents.mcp.stateConfigured': '설정됨',
+  'agents.mcp.stateSigningIn': '로그인 기다리는 중',
   'agents.mcp.stateOff': '꺼짐',
   'agents.mcp.stateOffline': '오프라인 — 상태 모름',
   'agents.mcp.missingOnRemote': '{host} 에 정의 없음 — 이대로면 뜨지 않는다',

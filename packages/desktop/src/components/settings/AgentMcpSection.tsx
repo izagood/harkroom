@@ -47,6 +47,19 @@ function authNeed(entry: OperatorMcpEntry): 'start' | 'again' | null {
   return null;
 }
 
+type Settled = 'ready' | 'configured' | 'signingIn' | 'unknown';
+
+/**
+ * 정의가 있고 사람 손을 기다리지 않는 줄이 어디까지 확인됐나. 로그인까지 본 것(`ok`)만 `ready` 다 — 로컬 명령과
+ * 로그인이 필요한지 모르는 원격 도구는 정의만 본 것이라 `configured` 다.
+ */
+function settled(transport: string | undefined, oauth: boolean | undefined, auth: string | undefined): Settled {
+  if (transport === 'stdio') return 'configured';
+  if (auth === 'ok') return 'ready';
+  if (auth === 'pending') return 'signingIn';
+  return oauth ? 'unknown' : 'configured';
+}
+
 // 빨간 상태 글 바로 옆에 붙는다 — 강조색이면 둘이 한 덩어리로 읽혀(designer #1455 n4) 흐린 글+밑줄로 낮춘다.
 const LINK = 'text-fg-muted underline underline-offset-2 hover:text-fg disabled:opacity-50';
 
@@ -226,7 +239,14 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     }
     // 기기를 고르기 전에는 어디에서 볼지 정해지지 않았다 — 아래 안내가 그것을 말한다.
     if (where.kind === 'none') return null;
-    return <span className="text-success" data-testid={`agent-mcp-ready-${row.name}`}>{t('agents.mcp.stateReady')}</span>;
+    const here = where.kind === 'here' ? definedHere(row.name) : null;
+    const remote = where.kind === 'remote' ? remoteState(row.name) : null;
+    const found = here ? settled(here.transport, here.oauth, here.auth?.state)
+      : remote?.kind === 'defined' ? settled(remote.entry.transport, remote.entry.oauth, remote.entry.auth) : 'unknown';
+    if (found === 'ready') return <span className="text-success" data-testid={`agent-mcp-ready-${row.name}`}>{t('agents.mcp.stateReady')}</span>;
+    const word = found === 'configured' ? t('agents.mcp.stateConfigured')
+      : found === 'signingIn' ? t('agents.mcp.stateSigningIn') : t('agents.mcp.stateUnknown');
+    return <span className="text-fg-subtle" data-testid={`agent-mcp-${found}-${row.name}`}>{word}</span>;
   };
 
   /** 손이 필요하거나 모르는 것. 없으면 `null`. */
