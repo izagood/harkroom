@@ -383,7 +383,7 @@ export function WorkspaceCleanupPanel({ onGoToThread, onWarnCount, now: nowProp 
                 {t('cleanup.unownedHint', { days: settings.graceDays })}
               </span>
               <label className="flex items-center gap-2 text-fg">
-                <input type="checkbox" className="accent-accent" data-testid="cleanup-unowned-select-all" checked={allPicked}
+                <input type="checkbox" className="accent-state-active" data-testid="cleanup-unowned-select-all" checked={allPicked}
                   ref={(el) => { if (el) el.indeterminate = picked.length > 0 && !allPicked; }}
                   disabled={busy} onChange={() => { setShowAll(true); setSelected(allPicked ? new Set() : new Set(unownedPaths)); }} />
                 {t('cleanup.select.all')}
@@ -395,7 +395,7 @@ export function WorkspaceCleanupPanel({ onGoToThread, onWarnCount, now: nowProp 
           {bucket === 'unowned' && shown(model.unowned).map((u, i) => (
             <div key={u.path} className="flex flex-wrap items-center gap-2 px-3.5 py-3" data-testid="cleanup-unowned" data-anchor-key={u.path}>
               {/* shift 를 누른 채 누르면 앞서 누른 줄부터 여기까지. onChange 는 shift 를 모른다 — onClick 으로 받는다. */}
-              <input type="checkbox" className="shrink-0 accent-accent" data-testid="cleanup-unowned-select" aria-label={t('cleanup.select.row', { path: shortPath(u.path) })}
+              <input type="checkbox" className="shrink-0 accent-state-active" data-testid="cleanup-unowned-select" aria-label={t('cleanup.select.row', { path: shortPath(u.path) })}
                 checked={selected.has(u.path)} disabled={busy} onChange={() => {}} onClick={(e) => pick(i, e.shiftKey)} />
               {/* 이름·설명을 눌러도 고른다 — 체크박스만 노리지 않게. 단추는 따로다. */}
               <span className={`min-w-0 flex-[1_1_240px] select-none [overflow-wrap:anywhere] ${busy ? '' : 'cursor-pointer'}`} data-testid="cleanup-unowned-pick" onClick={(e) => { if (!busy) pick(i, e.shiftKey); }}>

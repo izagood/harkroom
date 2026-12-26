@@ -274,23 +274,21 @@ pub(crate) async fn notify_if_settled(
     };
     fold_wakes_for_delegation(conn, delegation, &lead, &root, &message, out).await?;
     // F1b — 자기 조각이고 열린 형제가 남았으면 깨우지 않는다(마지막 조각이 닫힐 때 표를 실어 한 번). 스위치가 꺼져 있으면 `None`.
-    if let Some(g) = super::split_collect::gate(conn, delegation).await?
-        && g.verdict == super::split_collect::Verdict::Hold
-    {
-        return Ok(None);
+    let mut told = vec![delegation.to_owned()];
+    if let Some(g) = super::split_collect::gate(conn, delegation).await? {
+        if g.verdict == super::split_collect::Verdict::Hold {
+            return Ok(None);
+        }
+        told.extend(g.collected);
     }
+    // 위임할 때 적어 둔 위임자의 일(적기만) — 모아 깨우면 모은 조각까지 모두 같은 일일 때만.
+    let stamp = super::wake_origin::delegation_done(conn, &lead, &told).await;
     sqlx::query(s.inbox.as_str())
         .bind(&lead)
         .bind(&message)
         .execute(&mut *conn)
         .await?;
-    super::wake_write::along_one(
-        conn,
-        &message,
-        &lead,
-        &super::wake_origin::Stamp::unknown(super::wake_origin::WakeOrigin::DelegationDone),
-    )
-    .await?;
+    super::wake_write::along_one(conn, &message, &lead, &stamp).await?;
     // W1 — 결말로 위임자를 깨운 행에 그 위임 id 를 찍는다(찍기만).
     super::delegation_thread::stamp_wake(conn, &message, &lead, delegation).await;
     Ok(Some(lead))

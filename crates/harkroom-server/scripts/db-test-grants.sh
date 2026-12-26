@@ -23,6 +23,11 @@ OPERATOR_GRANTS=(
   'insert on event_outbox'
   'usage on sequence event_outbox_id_seq'
 )
+# 기기 키(286) — `operator_device_key::DEVICE_KEY_PRIVILEGES`.
+OPERATOR_DEVICE_KEY_GRANTS=("${OPERATOR_GRANTS[@]}"
+  'select, insert, update, delete on operator_device_key'
+  'select, insert, update, delete on operator_device_challenge'
+)
 WAKE_GRANTS=(
   'update (fired_at) on agent_wake'
   'insert on inbox'
@@ -212,7 +217,9 @@ USE_GRANT_WRITE_GRANTS=("${USE_GRANT_REVOKE_GRANTS[@]}"
 # 깨움의 출처·일 잇기(280): 깨움 쓰기 + 임대 내기 + 예약 넣기.
 # 권한용 일 장부(281) — `wake_origin::AUTH_WORK_PRIVILEGES`.
 WAKE_ORIGIN_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WAKE_ONLY_ON_GRANTS[@]}" 'insert on agent_wake'
-  'select, insert on auth_work' 'select, insert on auth_work_card' 'update (meta) on message'
+  'select, insert on auth_work' 'select, insert on auth_work_card'
+  'select, insert, update (auth_work_id, armed_at) on pr_watch_work' 'update (auth_work_id) on agent_wake'
+  'update (meta) on message'
   'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
 
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
@@ -224,6 +231,7 @@ BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message'
 grants_for() {
   case "$1" in
     operator|relay_live|turn_settle|turn_cancel|cancel_requester) echo OPERATOR_GRANTS ;;
+    operator_device_key) echo OPERATOR_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
     mandate_idle) echo MANDATE_IDLE_GRANTS ;;
@@ -287,6 +295,7 @@ TESTS=(
   auth
   perm
   operator
+  operator_device_key
   loops
   wake
   outbox_listener

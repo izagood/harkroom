@@ -578,7 +578,7 @@ export class Controller {
     // 앱을 열자마자 쌓여 있던 미읽음이 한꺼번에 터지면 알림이 소음이 된다.
     for (const e of unread) this.announced.add(e.id);
     // 장기 토큰은 ApiClient 가 헤더로만 쓴다 — WS URL 에는 단기 티켓만 실린다.
-    this.ws = this.makeWs(this.api.baseUrl, () => {
+    this.ws = this.makeWs(() => this.api.accessUrl, () => {
       const ticket = earlyTicket;
       earlyTicket = null;
       return ticket ?? this.api.wsTicket();

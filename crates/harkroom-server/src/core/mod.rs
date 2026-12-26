@@ -192,6 +192,7 @@ pub mod objective_stall;
 pub mod operator;
 pub mod operator_assign;
 pub mod operator_capability;
+pub mod operator_device_key;
 pub mod operator_frames;
 pub mod operator_guard;
 pub mod operator_hub;

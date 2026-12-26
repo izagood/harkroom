@@ -178,6 +178,7 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
         &opener,
         &ch,
         &root,
+        None,
     )
     .await
     .unwrap()
@@ -205,7 +206,8 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
             &trial_acc,
             &opener,
             &ch,
-            &root
+            &root,
+            None
         )
         .await
         .unwrap(),
@@ -220,7 +222,8 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
             &human,
             &opener,
             &ch,
-            &root
+            &root,
+            None
         )
         .await
         .unwrap(),
@@ -303,6 +306,7 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
         &opener,
         &ch,
         &root,
+        None,
     )
     .await
     .unwrap()
@@ -340,6 +344,7 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
         &opener,
         &ch,
         &root,
+        None,
     )
     .await
     .unwrap()
@@ -380,6 +385,7 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
         &opener,
         &ch,
         &root,
+        None,
     )
     .await
     .unwrap()
@@ -421,7 +427,8 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
             &trial_acc,
             &opener,
             &ch,
-            &root
+            &root,
+            None
         )
         .await
         .unwrap(),
@@ -438,7 +445,8 @@ async fn a_trial_is_scoped_judged_by_the_server_and_written_only_on_an_auto_pass
             &trial_acc,
             &trial_acc,
             &ch,
-            &root
+            &root,
+            None
         )
         .await
         .unwrap(),
