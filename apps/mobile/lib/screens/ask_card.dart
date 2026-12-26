@@ -97,6 +97,55 @@ class _AskCardState extends State<AskCard> {
   MessageRow? _mirrorRoot;
   String? _mirrorKey;
 
+  /// 일에 더하는 원본 카드 — 어느 일인지. 카드 meta 가 바뀔 때마다 다시 묻는다(일이 멈추면 버튼도 사라져야 한다).
+  /// 다시 묻는 동안은 앞 답을 둔다. 거울·묶음 줄에서는 묻지 않는다.
+  CardWork? _work;
+  CardWorkLoad _workLoad = CardWorkLoad.loading;
+  String? _workFor;
+  Map<String, Object?>? _workRev;
+  int _workAsk = 0;
+
+  void _readWork({bool again = false}) {
+    final perm = PermissionCardInfo.read(widget.message.meta);
+    final agent = perm?.agentId;
+    final request = perm?.requestId;
+    if (perm == null || perm.isMirror || widget.embeddedAnswer != null || agent == null || request == null) return;
+    if (!widget.ask.options.any((o) => o.id == permOptApproveWork)) return;
+    if (!again && identical(_workRev, widget.message.meta)) return;
+    _workRev = widget.message.meta;
+    final key = '${AppScope.read(context).me?.id}:$agent:$request';
+    if (again || key != _workFor) {
+      _work = null;
+      _workLoad = CardWorkLoad.loading;
+    }
+    _workFor = key;
+    final ask = ++_workAsk;
+    AppScope.read(context).cardWork(agent, request).then((w) {
+      if (mounted && ask == _workAsk) {
+        setState(() {
+          _work = w;
+          _workLoad = CardWorkLoad.ready;
+        });
+      }
+    }, onError: (Object _) {
+      if (mounted && ask == _workAsk) {
+        setState(() {
+          _work = null;
+          _workLoad = CardWorkLoad.failed;
+        });
+      }
+    });
+  }
+
+  /// 다시 눌러도 같은 거절의 까닭. 없으면 null — 일반 실패 문구를 쓴다.
+  static String? _refusal(Strings t, ApiError e) => switch (e.code) {
+        'not_requester' => t.permWorkNotMine,
+        'work_closed' => t.permWorkClosed,
+        'old_card' => t.permOldMergeRefused,
+        'mandate_unavailable' => t.permErrMandateUnavailable,
+        _ => e.status == 403 ? t.permErrForbidden : null,
+      };
+
   void _readMirrorRoot() {
     final perm = PermissionCardInfo.read(widget.message.meta);
     final rootId = perm?.mirrorRootId;
@@ -116,12 +165,14 @@ class _AskCardState extends State<AskCard> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _readMirrorRoot();
+    _readWork();
   }
 
   @override
   void didUpdateWidget(AskCard old) {
     super.didUpdateWidget(old);
     _readMirrorRoot();
+    _readWork();
   }
 
   Future<void> _answer(AppState app, String optionId) => widget.embeddedAnswer != null
@@ -147,14 +198,14 @@ class _AskCardState extends State<AskCard> {
       if (widget.embeddedAnswer != null) {
         if (mounted) {
           final t = context.t;
-          setState(() => _inlineError = e.status == 403 ? t.permErrForbidden : e.code == 'mandate_unavailable' ? t.permErrMandateUnavailable : t.askFailed);
+          setState(() => _inlineError = _refusal(t, e) ?? t.askFailed);
         }
         return;
       }
       // 정할 수 없거나(403) 위임장을 세울 수 없으면(409 mandate_unavailable) 그 이유를 쓴다 — 다시 눌러도 같으니 「다시 시도」는 달지 않는다.
       if (mounted) {
         final t = context.t;
-        final why = e.status == 403 ? t.permErrForbidden : e.code == 'mandate_unavailable' ? t.permErrMandateUnavailable : null;
+        final why = _refusal(t, e);
         if (why != null) {
           showFailureToast(context, why);
         } else {
@@ -476,14 +527,32 @@ class _AskCardState extends State<AskCard> {
     // 선택지 — 서버가 실은 순서대로. 머지 거절 카드의 [이번 한 번]은 서버가 선택지에 싣지 않는다(once 칸으로 그린다).
     final ids = [for (final o in ask.options) o.id];
     final hasMandateOpt = ids.contains(permOptApproveMandate) || ids.contains(permOptApproveNewMandate);
+    // 켜기 전에 선, 표지 없는 머지 카드 — 오래 가는 허락은 서버가 거절하므로 버튼도 두지 않는다.
+    final oldMerge = open && hasMandateOpt && (check?.mergeByWork ?? false) && perm.line?.cap == 'merge' && !perm.work;
+    // 일에 더하는 카드 — 원본에서만 묻고 더한다. 어느 일인지 모르는 동안에는 더하기를 잠근 채 첫 자리에 둔다: 답이 온 순간
+    // [이번 한 번]이 있던 자리에 오래 가는 허락이 서면 잘못 누른다. [이번 한 번]은 받기 전에만 잠근다.
+    final forWork = ids.contains(permOptApproveWork);
+    final workHere = forWork && !elsewhere;
+    final work = workHere ? _work : null;
+    final workReady = _workLoad == CardWorkLoad.ready;
+    final offerWork = workHere && (!workReady || (work?.canAdd ?? false));
     final order = <String>[
-      if (ids.contains(permOptApproveMandate)) permOptApproveMandate,
-      if (ids.contains(permOptApproveNewMandate)) permOptApproveNewMandate,
+      if (offerWork) permOptApproveWork,
+      if (!oldMerge && ids.contains(permOptApproveMandate)) permOptApproveMandate,
+      if (!oldMerge && ids.contains(permOptApproveNewMandate)) permOptApproveNewMandate,
       // t1(designer A안): 서버가 실을 때만 보조 버튼 [이번 턴만].
       if (ids.contains(permOptApproveTurn)) permOptApproveTurn,
       if (ids.contains(permOptApproveOnce) || perm.once != null) permOptApproveOnce,
     ];
+    bool lockedOption(String o) => workHere && (o == permOptApproveWork ? !workReady : _workLoad == CardWorkLoad.loading);
+    final denyOnly = open && workHere && workReady && work != null && !work.canAdd && !order.contains(permOptApproveOnce)
+        && work.why != 'not_pending' && work.why != 'cannot_decide';
+    final workMs = perm.line?.limits[permOptApproveWork]?.untilMs;
+    final workSpan = workMs == null
+        ? null
+        : workMs >= 86400000 ? t.permLimitDays((workMs / 86400000).round()) : t.permLimitHours((workMs / 3600000).ceil());
     String label(String o) => switch (o) {
+          permOptApproveWork => workSpan == null ? t.permWorkAdd : t.permWorkAddUpTo(workSpan),
           permOptApproveMandate => elsewhere ? t.permApproveMandateElsewhere : t.permApproveMandate,
           permOptApproveNewMandate => elsewhere ? t.permApproveNewMandateElsewhere : t.permApproveNewMandate,
           permOptApproveTurn => t.permApproveTurn,
@@ -496,7 +565,8 @@ class _AskCardState extends State<AskCard> {
     // PR·head 는 [이번 한 번]의 한도라 그 선택지일 때만 보인다 — 늘 보이면 [이 위임장 동안]이 PR 하나에 묶인 것처럼 읽힌다.
     final primary = order.isEmpty ? null : order.first;
     final shown = open ? primary : (ask.answeredWith ?? (perm.status == 'approved_once' ? permOptApproveOnce : null));
-    final shownLimits = shown == null ? null : perm.line?.limits[shown];
+    // 더하기의 기한은 「어느 일」 칸이 조건까지 적는다 — 줄 상자의 「7일」 칩은 보장된 7일로 읽힌다.
+    final shownLimits = shown == null || shown == permOptApproveWork ? null : perm.line?.limits[shown];
     final shownOnce = shown == permOptApproveOnce ? perm.once : null;
 
     // r3: 머리는 i18n 키뿐 — 서버의 `ask.prompt`(한국어 고정 「권한을 줄까?」)는 줄 카드에 다시 그리지 않는다(데스크톱과 같은 말).
@@ -530,7 +600,11 @@ class _AskCardState extends State<AskCard> {
             'switchOff' => t.permDecideBySwitchOff(ownerHandle),
             _ => t.permDecideByOwner(ownerHandle),
           };
-    final head = open ? '${newMandate ? t.permAskNewMandate : t.permAskAddLine}$turnTail' : null;
+    // 여기서 허락할 길이 하나도 없으면 누구 차례라고도, 네가 정할 수 있다고도 하지 않는다.
+    final noWay = open && (forWork || oldMerge) && !order.any((o) => !(o == permOptApproveWork && !workReady));
+    final head = open
+        ? '${forWork || oldMerge || perm.work ? t.permWorkHead : newMandate ? t.permAskNewMandate : t.permAskAddLine}${noWay ? '' : turnTail}'
+        : null;
 
     String? endedText;
     final s = perm.status;
@@ -539,6 +613,8 @@ class _AskCardState extends State<AskCard> {
       endedText = t.permStateMandateEnded;
     } else if (s == 'denied' || chose == permOptDeny) {
       endedText = t.permStateDenied;
+    } else if (chose == permOptApproveWork) {
+      endedText = perm.lineRevoked ? t.permStateWorkRevoked : t.permStateAddedWork;
     } else if (chose == permOptApproveTurn) {
       endedText = t.permStateTurn;
     } else if (s == 'approved_once' || chose == permOptApproveOnce || (s == 'granted' && perm.kind == 'command')) {
@@ -560,6 +636,7 @@ class _AskCardState extends State<AskCard> {
       final result = switch (chose) {
         permOptDeny => t.permResultDenied(who),
         permOptApproveTurn => t.permResultTurn(who),
+        permOptApproveWork => perm.lineRevoked ? t.permStateWorkRevoked : t.permResultAddedWork(who),
         permOptApproveNewMandate || permOptApproveMandate || 'approve' when perm.grantedWithoutLine => standingResultText(t, who, perm.grantExpiresAt),
         // 거울에는 grant 기한이 없다 — 원본을 읽었으면 원본으로 같은 판정을 한다.
         permOptApproveNewMandate || permOptApproveMandate || 'approve' when mirrorRoot?.grantedWithoutLine ?? false => standingResultText(t, who, mirrorRoot!.grantExpiresAt),
@@ -601,6 +678,32 @@ class _AskCardState extends State<AskCard> {
               const SizedBox(height: 6),
               MandateChip(mandate: perm.mandate!, ownerHandle: ownerAcc?.handle),
             ],
+            if (workHere && (open || (chose == permOptApproveWork && !perm.lineRevoked))) ...[
+              const SizedBox(height: 8),
+              CardWorkBox(
+                load: _workLoad,
+                work: work,
+                ended: !open,
+                mine: open ? (work?.canAdd ?? false) : meId != null && perm.decidedBy == meId,
+                agentHandle: perm.agentId == null ? null : app.accounts[perm.agentId!]?.handle,
+                span: workSpan,
+                denyOnlyText: !denyOnly
+                    ? null
+                    : work.why == 'closed' ? t.permWorkDenyOnlyClosed : owner ? t.permWorkDenyOnly : t.permWorkDenyOnlyRequester,
+                onRetry: () => setState(() => _readWork(again: true)),
+                onOpen: (m) => openMessageLink(context, m),
+              ),
+            ],
+            if (open && (oldMerge || perm.workClosed || (forWork && !workHere))) ...[
+              const SizedBox(height: 6),
+              Text(
+                oldMerge
+                    ? (order.isEmpty ? t.permOldMergeDenyOnly : t.permOldMerge)
+                    : perm.workClosed ? t.permWorkNone : t.permWorkElsewhere,
+                key: Key('perm-merge-note-$id'),
+                style: theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted),
+              ),
+            ],
             if (perm.line != null && s != 'superseded' && !ask.isSuperseded) ...[
               const SizedBox(height: 8),
               PermissionLineBox(
@@ -619,7 +722,7 @@ class _AskCardState extends State<AskCard> {
               Text(isMergeCard(widget.message.meta) ? mergePromptText(ask.prompt!, t) : ask.prompt!, style: theme.textTheme.bodyMedium),
             ],
             const SizedBox(height: 10),
-            if (open && !owner)
+            if (open && !owner && !denyOnly)
               Text(waitLine, key: Key('perm-readonly-$id'), style: theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted)),
             if (ask.isReplied && owner && !_pickAnyway && !ended && (s == null || s == 'pending'))
               TextButton(
@@ -638,13 +741,13 @@ class _AskCardState extends State<AskCard> {
                     child: o == primary
                         ? FilledButton(
                             key: Key('ask-option-$id-$o'),
-                            onPressed: _busy ? null : () => _run(() => _answer(app, o)),
+                            onPressed: _busy || lockedOption(o) ? null : () => _run(() => _answer(app, o)),
                             child: Text(label(o), textAlign: TextAlign.center),
                           )
                         : OutlinedButton(
                             key: Key('ask-option-$id-$o'),
                             style: OutlinedButton.styleFrom(backgroundColor: tok.surface),
-                            onPressed: _busy ? null : () => _run(() => _answer(app, o)),
+                            onPressed: _busy || lockedOption(o) ? null : () => _run(() => _answer(app, o)),
                             child: Text(label(o), textAlign: TextAlign.center),
                           ),
                   ),
