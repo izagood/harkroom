@@ -120,6 +120,10 @@ describe('새 대화 고르기', () => {
     fireEvent.keyDown(screen.getByTestId('dm-picker-find'), { key: 'Enter' });
     expect(c.startDm).toHaveBeenCalledWith('forge');
     expect(screen.getByRole('status').textContent).toBe('여는 중');
+    // 꼬리표 자리에 서고, 이름은 온전한 글을 `title` 로도 말한다.
+    const row = screen.getByRole('button', { name: /forge/ });
+    expect(row.textContent).not.toContain('에이전트');
+    expect(screen.getByTitle('forge')).toBeTruthy();
   });
 
   it('열지 못하면 고르는 칸이 그대로 남고 까닭을 말한다', async () => {

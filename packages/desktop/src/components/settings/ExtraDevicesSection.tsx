@@ -366,7 +366,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
       )}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {!adding ? (
-          <button type="button" className="rounded-row px-1 text-meta font-medium text-accent hover:underline disabled:opacity-50"
+          <button type="button" className="rounded-row px-1 text-meta font-medium text-link hover:underline disabled:opacity-50"
             disabled={off || addable.length === 0} onClick={() => setAdding(true)}>
             {t('agents.devices.add')}
           </button>

@@ -296,7 +296,7 @@ export function ToolAllowForm({ agent, off, run, onCancel }: {
                 const on = picked.includes(c.id);
                 return (
                   <button key={c.id} type="button" aria-pressed={on} disabled={off} data-testid={`tool-allow-chip-${c.id}`}
-                    className={`rounded-row border px-2 py-0.5 text-meta disabled:opacity-50 ${on ? 'border-accent bg-accent-surface text-accent-text' : 'border-border bg-surface text-fg hover:bg-surface-sunken'}`}
+                    className={`rounded-row border px-2 py-0.5 text-meta disabled:opacity-50 ${on ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border bg-surface text-fg hover:bg-surface-sunken'}`}
                     onClick={() => setPicked(on ? picked.filter((x) => x !== c.id) : [...picked, c.id])}>
                     #{c.name ?? c.id.slice(0, 8)}
                   </button>
@@ -320,7 +320,7 @@ export function ToolAllowForm({ agent, off, run, onCancel }: {
       {effective === 'none' && <p className="mt-1 text-meta text-warning" data-testid="tool-allow-none-warning">{t('toolAllow.noneWarning')}</p>}
 
       <div className="mt-2 flex gap-2">
-        <button className="rounded-row border border-border bg-accent px-2 py-1 text-meta font-medium text-accent-fg disabled:opacity-50"
+        <button className="rounded-row border border-border bg-fg px-2 py-1 text-meta font-medium text-surface disabled:opacity-50"
           disabled={off || !ready} onClick={() => (effective === 'none' ? setConfirmNone(true) : void submit())}>
           {effective === 'none' ? t('toolAllow.confirmNoneButton') : t('agents.grants.confirmAdd')}
         </button>

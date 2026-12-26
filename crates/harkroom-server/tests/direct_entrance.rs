@@ -466,18 +466,49 @@ async fn role_drop_event_cuts_without_the_periodic_recheck() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn server_cuts_when_only_the_relay_is_left() {
-    let Some(db) = env().await else {
-        return;
-    };
-    let (_, op) = seed(&db.pool, "de-relay").await;
-    let key = SecretKey::from_bytes(&[45; 32]);
-    allow(&db.pool, &op, &key).await;
-    let (_relay, url) = relay().await;
-    // 경로의 유휴 한계만 줄인다(기본 15초) — 다리가 끊긴 것을 서버가 알아채는 시간이다.
+    // 경로의 유휴 한계만 줄인다(기본 15초) — 침묵을 재는 것보다 먼저 길이 버려진다.
     let timing = Timing {
-        path: Some((Duration::from_secs(4), Duration::from_secs(1))),
+        path: (Duration::from_secs(4), Duration::from_secs(1)),
         ..every(NEVER)
     };
+    cut_after_the_wire_dies(
+        "de-relay",
+        45,
+        timing,
+        Some(CLOSE_RELAYED),
+        "left_direct_path",
+    )
+    .await;
+}
+
+/// 길이 버려지기 전에 침묵을 보고 닫는다 — 보내던 답이 중계로 다시 나갈 틈이 없다.
+#[tokio::test(flavor = "multi_thread")]
+async fn server_cuts_a_silent_direct_path_before_it_is_abandoned() {
+    let timing = Timing {
+        cut_after: Duration::from_secs(5),
+        ..every(NEVER)
+    };
+    let took = cut_after_the_wire_dies("de-silent", 90, timing, None, "silent").await;
+    // iroh 가 길을 버리고 중계로 다시 보내는 것은 15초부터다.
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+/// 다리를 끊고 서버가 `why` 로 닫을 때까지 걸린 시간. `code` 는 기기가 들어야 할 닫음 번호다 —
+/// 죽은 직접 길로 나간 닫음은 기기에 닿지 않으므로, 그때는 비우고 서버 쪽만 본다.
+async fn cut_after_the_wire_dies(
+    name: &str,
+    seed_key: u8,
+    timing: Timing,
+    code: Option<u32>,
+    why: &str,
+) -> Duration {
+    let Some(db) = env().await else {
+        return Duration::ZERO;
+    };
+    let (_, op) = seed(&db.pool, name).await;
+    let key = SecretKey::from_bytes(&[seed_key; 32]);
+    allow(&db.pool, &op, &key).await;
+    let (_relay, url) = relay().await;
     let s = server_with(&db, 5, "one", &url, timing).await;
     online(&s).await;
     let port = s
@@ -500,29 +531,27 @@ async fn server_cuts_when_only_the_relay_is_left() {
     let c = dial(&ep, via(&s, &url).with_ip_addr(at)).await;
     until_direct(&c).await;
     assert_eq!(direct::direct_addr(&c), Some(at), "다리를 거치지 않았다");
-    assert_eq!(which(&c, "de-relay").await, "one");
+    assert_eq!(which(&c, name).await, "one");
 
     let cut = std::time::Instant::now();
     bridge.abort();
-    let e = tokio::time::timeout(Duration::from_secs(40), c.closed())
-        .await
-        .expect("중계만 남았는데 끊기지 않았다");
-    eprintln!("cut after {:?}", cut.elapsed());
-    match e {
-        ConnectionError::ApplicationClosed(a) => assert_eq!(a.error_code, CLOSE_RELAYED.into()),
-        e => panic!("다른 까닭으로 끊겼다: {e:?}"),
-    }
     let mut left = vec![];
-    for _ in 0..150 {
-        left = audit(&db.pool, &op, "operator.direct.disconnected").await;
-        if !left.is_empty() {
-            break;
-        }
+    while left.is_empty() && cut.elapsed() < Duration::from_secs(40) {
         tokio::time::sleep(Duration::from_millis(100)).await;
+        left = audit(&db.pool, &op, "operator.direct.disconnected").await;
     }
-    eprintln!("{}", left[0].2);
-    assert_eq!(left[0].2["reason"], "left_direct_path");
+    let took = cut.elapsed();
+    assert!(!left.is_empty(), "중계만 남았는데 끊기지 않았다");
+    eprintln!("cut after {took:?} {}", left[0].2);
+    assert_eq!(left[0].2["reason"], why);
     assert!(left[0].2["relayBytes"].as_u64().unwrap() > 0);
+    if let Some(code) = code {
+        match tokio::time::timeout(Duration::from_secs(5), c.closed()).await {
+            Ok(ConnectionError::ApplicationClosed(a)) => assert_eq!(a.error_code, code.into()),
+            e => panic!("다른 까닭으로 끊겼다: {e:?}"),
+        }
+    }
+    took
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -650,7 +679,7 @@ async fn a_new_server_with_the_same_key_takes_new_connections_only() {
     let timing = Timing {
         idle,
         keep_alive: Duration::from_secs(1),
-        path: Some((idle, Duration::from_secs(1))),
+        path: (idle, Duration::from_secs(1)),
         ..every(NEVER)
     };
     let old = server_with(&db, 7, "old", &url, timing.clone()).await;

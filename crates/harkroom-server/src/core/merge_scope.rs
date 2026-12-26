@@ -186,7 +186,7 @@ pub async fn revoke_now(
         sqlx::query(REVOKE_AUDIT_SQL)
             .bind(actor)
             .bind(format!("mandate_line:{id}"))
-            .bind(detail.to_string())
+            .bind(crate::direct::audit_detail(detail).to_string())
             .execute(&mut *conn)
             .await?;
     }
