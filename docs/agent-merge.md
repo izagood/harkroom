@@ -267,6 +267,9 @@ GitHub 의 `mergeStateStatus: UNSTABLE` 은 「초록이 아닌 체크가 있지
 - `main`·`master`·원격 기본 브랜치는 `protected_branch`. 기본 브랜치를 못 읽으면 `no_default_branch`(올리지 않는다).
 - force 는 없다 — 인자는 둘뿐이고 refspec 에 `+` 를 붙이지 않는다. 되감긴 브랜치는 `rejected_non_fast_forward`.
 - 출력은 JSON 한 줄(`pushed`·`exit`·`head`·`error.code`).
+- 올린 뒤에는 오퍼레이터가 그 push 를 서버에 적는다(`POST /agent/pushes`, 표 `work_push`): 저장소·브랜치·head 와, 서버가 턴 임대에서 읽은
+  시킨 사람·뿌리 스레드. **기록일 뿐 판정에 쓰지 않는다.** 적었는지는 출력의 `workRecorded` 이고, 못 적어도 push 는 된 것이다. 원격이 이미 그
+  head 면(`upToDate`) 적지 않는다. 래퍼를 거치지 않은 push 는 남지 않는다.
 
 ## 한계
 

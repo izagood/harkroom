@@ -295,6 +295,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/wake_origin.rs", 30, 3, 2),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
         ("src/core/wake_write.rs", 3, 1, 2),
+        // push 기록 — 임대의 일을 읽기만 한다.
+        ("src/core/work_push.rs", 1, 0, 0),
     ];
     let got: BTreeMap<String, (usize, usize, usize)> = src_flat()
         .into_iter()

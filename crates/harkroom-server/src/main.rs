@@ -2568,6 +2568,27 @@ async fn main() {
         }
         _ => None,
     };
+    // `POST /agent/pushes` — push 와 시킨 일의 기록(299). 권한이 모자라면 기록만 꺼진다(push 는 그대로 된다).
+    let work_push_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::work_push as t;
+            match write::missing_in(w, t::WORK_PUSH_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: work push record off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: work push record off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // S5.4 — `GET /link-previews`. 같은 두 겹 잠금(읽기 풀 칸 SELECT). 만료된 행은 TS 로 넘긴다(재가져오기).
     let link_preview_read_on = {
         use harkroom_server::core::link_preview_read as t;
@@ -5049,6 +5070,12 @@ async fn main() {
             core_routes.router = core_routes.router.merge(mc.router);
             core_routes.http.extend(mc.http);
             core_routes.sockets.extend(mc.sockets);
+        }
+        if let Some(w) = work_push_write {
+            let wp = harkroom_server::core::work_push::routes(w, auth.clone(), state.cors.clone());
+            core_routes.router = core_routes.router.merge(wp.router);
+            core_routes.http.extend(wp.http);
+            core_routes.sockets.extend(wp.sockets);
         }
         if let Some(w) = pr_watch_due_write {
             let pd =
