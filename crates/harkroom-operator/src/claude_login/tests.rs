@@ -139,7 +139,7 @@ fn login_success_emits_url_then_done_and_settles_account() {
         json!({ "loginId": id, "url": "https://claude.ai/oauth/x?code=1&s=2" })
     );
     assert_eq!(done["status"]["loggedIn"], json!(true));
-    assert!(done.get("error").is_none());
+    assert!(done.get("error").is_none() && done.get("exitCode").is_none());
     assert_eq!(fs::read_to_string(dir.join("got")).unwrap(), "CODE-1");
     assert!(!dir.join(ATTENTION_FILE).exists() && !dir.join(AUTH_FILE).exists());
     let cfg: Value =
@@ -163,6 +163,7 @@ fn failed_login_removes_only_dir_it_created() {
     let done = wait_done(&events);
     assert_eq!(done["status"], json!({ "loggedIn": false }));
     assert!(done["error"].as_str().unwrap().contains("종료 코드 3"));
+    assert_eq!(done["exitCode"], json!(3));
     assert!(!root.join("p/fresh").exists());
 
     // 이미 있던 계정의 다시 로그인이 실패해도 그 디렉터리(세션·설정)는 남는다.

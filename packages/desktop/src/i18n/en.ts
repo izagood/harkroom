@@ -4434,6 +4434,8 @@ export const en = {
   'aiConn.loadFailedNote': "Agents keep working with the connections they already have.",
   'aiConn.loginDone': "Signed in. Used from the next turn.",
   'aiConn.loginFailed': "Couldn’t sign in",
+  'aiConn.loginUnfinished': "Sign-in didn’t finish. Try again.",
+  'aiConn.loginUnfinishedCode': "Sign-in didn’t finish (exit code {code}). Try again.",
   'aiConn.deviceNeedsLogin': "{name} (needs sign-in)",
   'aiConn.needsLogin': "Needs sign-in",
   'aiConn.openLinkOnly': "Open this link and sign in.",
