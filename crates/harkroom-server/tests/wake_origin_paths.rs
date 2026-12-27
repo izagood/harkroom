@@ -284,6 +284,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/card_work.rs", 1, 0, 0),
         // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정.
         ("src/core/decide_stage.rs", 1, 0, 0),
+        // 끝난 임대의 일을 읽기만 한다 — 시킨 사람을 찾아 다른 사람의 글을 센다(+ 권한 목록).
+        ("src/core/others_spoke.rs", 2, 0, 0),
         // 턴의 일을 시킨 사람을 읽기만 한다 — 7일 도구 허가를 시킨 사람별로 가를 때.
         ("src/core/grant_key.rs", 1, 0, 0),
         // 턴이 사람의 일에서 이어졌는지 읽기만 한다 — 채널 도구 허가를 실을지.

@@ -210,6 +210,7 @@ pub mod operator_pools;
 pub mod operator_rest;
 pub mod operator_restart;
 pub mod operator_stop;
+pub mod others_spoke;
 pub mod owner_ask;
 pub mod owner_memory;
 pub mod password_reset_use;
