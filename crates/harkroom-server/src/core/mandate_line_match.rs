@@ -468,10 +468,12 @@ async fn candidate_lines(
         })
         .collect();
     // C-3: 소유자가 아닌 사람이 준 저장된 줄은 그 사람이 지금도 이 위임장 채널에서 정할 수 있을 때만.
+    let staged = super::decide_stage::on(agent);
     let mut still: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     let mut out = Vec::with_capacity(lines.len());
     for l in lines {
-        if l.read_only || l.granted_by == owner {
+        // 단계로 정하는 에이전트면 7일 허가에서 펼친 상시 줄도 준 사람을 다시 본다.
+        if (l.read_only && !staged) || l.granted_by == owner {
             out.push(l);
             continue;
         }
@@ -484,6 +486,7 @@ async fn candidate_lines(
                     agent,
                     &l.granted_by,
                     Some(&channel),
+                    super::decide_stage::Need::stage(super::decide_stage::STANDING),
                 )
                 .await?
                 .ok

@@ -84,15 +84,26 @@ pub async fn read_lease(
     now_iso: &str,
 ) -> sqlx::Result<Option<LeaseRow>> {
     use sqlx::Row;
-    let Some(r) = sqlx::query(read_lease_sql())
-        .bind(lease_id)
-        .bind(sha256_hex(token))
-        .bind(now_iso)
-        .fetch_optional(pool)
-        .await?
-    else {
+    let read = |sql: &'static str| {
+        sqlx::query(sql)
+            .bind(lease_id.to_owned())
+            .bind(sha256_hex(token))
+            .bind(now_iso.to_owned())
+            .fetch_optional(pool)
+    };
+    let Some(mut r) = read(read_lease_sql()).await? else {
         return Ok(None);
     };
+    // 원인이 답을 받은 카드이고 단계로 정하는 에이전트면 답한 사람을 단계로 다시 본다(에이전트는 임대를 읽어야 안다).
+    let agent: String = r.try_get(1)?;
+    if r.try_get::<Option<String>, _>(11)?.is_some() && super::decide_stage::on(&agent) {
+        let staged =
+            super::decide_stage::pick(&agent, read_lease_sql(), super::decide_stage::Use::Cause);
+        let Some(again) = read(staged).await? else {
+            return Ok(None);
+        };
+        r = again;
+    }
     Ok(Some(LeaseRow {
         id: r.try_get(0)?,
         agent_id: r.try_get(1)?,

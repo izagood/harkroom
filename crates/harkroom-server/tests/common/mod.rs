@@ -15,6 +15,24 @@ pub async fn serve(app: axum::Router) -> SocketAddr {
     a
 }
 
+/// 누군가 이 DB 에서 advisory 잠금을 기다릴 때까지 기다린다. 정한 시간만 자면 부하가 높을 때 잠금이 없어도 통과한다.
+pub async fn someone_waits(pool: &sqlx::PgPool) {
+    for _ in 0..1200 {
+        let n: i64 = sqlx::query_scalar(
+            "select count(*) from pg_locks l join pg_database d on d.oid = l.database \
+              where l.locktype = 'advisory' and not l.granted and d.datname = current_database()",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if n > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("nobody is waiting on the lock");
+}
+
 /// `base` 는 `http://host:port`(끝 `/` 없음).
 pub async fn send(
     base: &str,
