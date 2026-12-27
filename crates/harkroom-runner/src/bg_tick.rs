@@ -84,7 +84,7 @@ pub trait BgHarkroom: Send + Sync {
     fn complete_bg(&self, job_id: &str, outcome: &BgOutcome) -> Result<(), String>;
 }
 
-/// 동시 턴 자리 답(오퍼레이터 `HARKROOM_MAX_TURNS`).
+/// 동시 턴 자리 답(오퍼레이터가 기기 자원으로 계산한 상한).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotGrant {
     Granted,

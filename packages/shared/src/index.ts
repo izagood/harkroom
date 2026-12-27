@@ -4703,7 +4703,7 @@ export interface OperatorUpgradeEvent {
 export interface OperatorStatus {
   startedAt?: string;
   platform?: OperatorPlatform;
-  /** 지금 도는 턴 수와 동시 턴 상한(`HARKROOM_MAX_TURNS`, null = 상한 없음). */
+  /** 지금 도는 턴 수와 동시 턴 상한(오퍼레이터가 기기 자원으로 계산한다. null = 상한 없음 — 옛 오퍼레이터만 보낸다). */
   turns: { running: number; max: number | null };
   memory?: { totalBytes: number; freeBytes: number; turnRssBytes?: number };
   /** 오퍼레이터 데이터 디렉터리가 놓인 디스크. */
