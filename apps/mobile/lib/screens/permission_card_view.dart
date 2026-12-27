@@ -212,6 +212,14 @@ class PermissionLineBox extends StatelessWidget {
       if (l?.uses != null) t.permLimitUses(l!.uses!),
       if (l?.ciOverride == true || (once?.ci ?? false)) t.permLimitCi,
     ];
+    // 모르는 cap 은 지어내지 않고 온 글자 그대로 보인다.
+    final capLabel = switch (line.cap) {
+      'command' => t.permCapCommand,
+      'tool' => t.permCapTool,
+      'merge' => t.permCapMerge,
+      'bypass' => t.permCapBypass,
+      _ => line.cap,
+    };
     return Container(
       key: const Key('perm-line'),
       width: double.infinity,
@@ -233,7 +241,7 @@ class PermissionLineBox extends StatelessWidget {
                 key: const Key('perm-cap'),
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                 decoration: BoxDecoration(color: tok.surfaceInverse, borderRadius: BorderRadius.circular(4)),
-                child: Text(line.cap == 'command' ? t.permCapCommand : line.cap, style: theme.textTheme.labelSmall?.copyWith(color: tok.fgOnInverse, fontWeight: FontWeight.w700)),
+                child: Text(capLabel, style: theme.textTheme.labelSmall?.copyWith(color: tok.fgOnInverse, fontWeight: FontWeight.w700)),
               ),
               Text(line.scope, key: const Key('perm-scope'), style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'Menlo', fontFamilyFallback: const ['Courier'], color: tok.fg)),
             ],

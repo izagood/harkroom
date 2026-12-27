@@ -457,6 +457,12 @@ class StringsKo implements Strings {
   String get permStateWeekEnded => '7일 허락 끝남';
   @override
   String get permCapCommand => '명령 실행';
+  @override
+  String get permCapTool => '명령·도구 쓰기';
+  @override
+  String get permCapMerge => 'PR 머지';
+  @override
+  String get permCapBypass => '묻지 않고 실행';
 
   @override
   String permResultOnce(String who) => '이번 한 번 허락함 · $who';
