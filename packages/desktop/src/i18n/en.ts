@@ -1561,6 +1561,7 @@ export const en = {
   'agents.detail.immediate': "Applies now",
   'agents.detail.pendingCount': "{n} unsaved",
   'agents.detail.leaveTitle': "Leave with {n} unsaved changes?",
+  'settings.leaveDraftTitle': "Leave without saving what you entered?",
   'agents.detail.leaveNote': "Changes you haven't saved will be lost.",
   'agents.detail.leaveDiscard': "Discard and leave",
   'agents.detail.leaveStay': "Keep editing",

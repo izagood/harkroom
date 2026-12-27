@@ -1109,6 +1109,7 @@ export const ko = {
   'agents.detail.immediate': "바로 적용",
   'agents.detail.pendingCount': "{n}개 바뀜",
   'agents.detail.leaveTitle': "저장 안 한 변경 {n}개가 있다. 떠날까?",
+  'settings.leaveDraftTitle': "쓰던 내용을 저장하지 않았다. 떠날까?",
   'agents.detail.leaveNote': "저장하지 않은 변경은 사라진다.",
   'agents.detail.leaveDiscard': "버리고 나가기",
   'agents.detail.leaveStay': "계속 고치기",

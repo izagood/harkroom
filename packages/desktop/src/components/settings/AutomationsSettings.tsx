@@ -3,7 +3,9 @@ import type { AutomationGithubTrigger, AutomationIngressIssued, AutomationLastRu
 import { getController, type Controller } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { copyText } from '../../lib/clipboard';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu } from '../Menu';
+import { setLeaveGuard } from './pendingEdits';
 import { Button, Select, SettingsPage, Switch, TextInput } from './primitives';
 import { ChevronGlyph, ChoiceSeg, ConfirmBand, EmptyBox, LoadError, Mark, RowNote, Skeleton } from './rows';
 import { errorText } from '../../lib/errorText';
@@ -108,6 +110,12 @@ export function AutomationsSettings({ onOpenMessage }: {
 
   const [items, setItems] = useState<AutomationView[] | 'error' | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  /** 폼을 열 때의 값 — 이것과 달라졌을 때만 떠나기 전에 묻는다. */
+  const [opened, setOpened] = useState<Draft | null>(null);
+  const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(opened);
+  const [leaving, setLeaving] = useState<{ go: () => void } | null>(null);
+  useEffect(() => (dirty ? setLeaveGuard((go) => setLeaving({ go })) : undefined), [dirty]);
+  const openForm = (d: Draft) => { setOpened(d); setDraft(d); };
   const [editingId, setEditingId] = useState<string | null>(null);
   /** 펼친 줄의 실행 이력. 없으면 아직 읽는 중이다. */
   const [runs, setRuns] = useState<Record<string, AutomationRunView[] | 'error'>>({});
@@ -387,11 +395,11 @@ export function AutomationsSettings({ onOpenMessage }: {
 
   const rowError = (a: AutomationView) => error?.id === a.id && <RowNote testId="automation-row-error">{error.text}</RowNote>;
 
-  const startNew = () => { setError(null); setEditingId(null); setDraft({ ...emptyDraft(), channelId: targets[0]?.value ?? '' }); };
+  const startNew = () => { setError(null); setEditingId(null); openForm({ ...emptyDraft(), channelId: targets[0]?.value ?? '' }); };
   /** 고치는 칸은 목록 **위**에 선다 — 아래쪽 줄에서 열면 화면 밖이라, 열 때마다 그리로 옮기고 이름 칸에 커서를 둔다. */
   const formRef = useRef<HTMLElement>(null);
   const [editTurn, setEditTurn] = useState(0);
-  const startEdit = (a: AutomationView) => { setError(null); setEditingId(a.id); setDraft(triggerToDraft(a)); setEditTurn((n) => n + 1); };
+  const startEdit = (a: AutomationView) => { setError(null); setEditingId(a.id); openForm(triggerToDraft(a)); setEditTurn((n) => n + 1); };
   useEffect(() => {
     if (editTurn === 0) return;
     formRef.current?.scrollIntoView?.({ block: 'start' });
@@ -736,6 +744,18 @@ export function AutomationsSettings({ onOpenMessage }: {
           <h3 className="mb-2 text-body font-semibold text-fg">{t('automations.list.mine')} <span className="font-normal text-fg-muted">{mine.length}</span></h3>
           <ul className={box}>{mine.map(automationRow)}</ul>
         </section>
+      )}
+      {leaving && (
+        <ConfirmDialog
+          title={t('settings.leaveDraftTitle')}
+          detail={t('agents.detail.leaveNote')}
+          detailKind="note"
+          danger
+          confirmLabel={t('agents.detail.leaveDiscard')}
+          cancelLabel={t('agents.detail.leaveStay')}
+          onConfirm={() => { const go = leaving.go; setLeaving(null); go(); }}
+          onCancel={() => setLeaving(null)}
+        />
       )}
     </SettingsPage>
   );
