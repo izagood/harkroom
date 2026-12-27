@@ -620,6 +620,29 @@ pub async fn load_with_devices(
     multi: bool,
     multi_device: bool,
 ) -> sqlx::Result<Option<Vec<TierRow>>> {
+    load_rows(
+        conn,
+        agent_id,
+        Some(thread_root_id),
+        operator_id,
+        Some(lease_channel),
+        multi,
+        multi_device,
+    )
+    .await
+}
+
+/// [`load_with_devices`] 의 몸통. 스레드 없는 물음([`threadless_guide`])은 스레드·채널을 `None` 으로 준다 — 채널에 묶인 키 부여와
+/// 지난 하네스는 없는 것으로 읽힌다.
+async fn load_rows(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: Option<&str>,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+    multi: bool,
+    multi_device: bool,
+) -> sqlx::Result<Option<Vec<TierRow>>> {
     use sqlx::Row as _;
     let sql = match (multi, multi_device) {
         (false, _) => TIER_SQL,
@@ -1020,6 +1043,47 @@ pub async fn startup_guide(
     }
     Ok(waits_off_device(&rows, &pref, operator_id, Some(&channel))
         .map(|t_star| StartupGuide::WaitOffDevice { t_star }))
+}
+
+/// 에이전트의 기본 하네스 — [`TIER_SQL`] 의 `a.harness` 와 같은 값.
+const BASE_HARNESS_SQL: &str = "select coalesce((select g.harness from agent_config g \
+     where g.account_id = $1::uuid), 'claude-code')";
+
+/// 스레드 없는 물음의 후보(순수) — 기본 하네스로 도는 **구독 줄**(풀·로컬)만. 정리 회차는 기본 하네스로만 돌아 다른 하네스의
+/// 줄을 받으면 실패한다. 키 줄은 후보가 아니다(값은 턴 임대로만 열린다).
+pub fn threadless_rows(rows: Vec<TierRow>, base_harness: &str) -> Vec<TierRow> {
+    rows.into_iter()
+        .filter(|r| r.row.harness == base_harness && r.row.kind.as_deref() != Some("key"))
+        .collect()
+}
+
+/// 스레드 없는 물음(정리 회차·러너 기동)의 고르기 — [`threadless_rows`] 를 스레드 턴과 같은 단계 규칙([`guide_with_harness`])으로
+/// 고른다. 기본 표지(`is_default`)는 보지 않는다. 스위치가 `on` 이 아니거나 이 기기에서 쓸 줄이 없으면 `None` 이다 — 스레드 턴과 달리
+/// 「이 기기에 없는 기다림」을 따로 알리지 않는다: 정리 회차에는 기다림을 낼 임대가 없어, 그 답(로컬)이면 이 기기 로그인으로 돌아 버린다.
+pub async fn threadless_guide(
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    operator_id: &str,
+) -> sqlx::Result<Option<(Chosen, Option<String>)>> {
+    if mode() != Some(Mode::On) {
+        return Ok(None);
+    }
+    let multi = multi_of(mode(), harness_pick_enabled());
+    let mut c = pool.acquire().await?;
+    let device = super::work_claim::multi_device_now();
+    let Some(rows) = load_rows(&mut c, agent_id, None, operator_id, None, multi, device).await?
+    else {
+        return Ok(None);
+    };
+    let base: String = sqlx::query_scalar(BASE_HARNESS_SQL)
+        .bind(agent_id)
+        .fetch_one(&mut *c)
+        .await?;
+    let rows = threadless_rows(rows, &base);
+    Ok(
+        guide_with_harness(&rows, &Pref::default(), operator_id, None)
+            .map(|(c, h)| (c, multi.then_some(h))),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -1364,3 +1364,153 @@ async fn report_does_not_close_own_root_over_open_child() {
         .unwrap();
     assert_eq!(skip, Some(Skip::Closed));
 }
+
+/// 도는 턴에 선 다른 사람의 글만 센다 — 시킨 사람·에이전트의 글과 턴 앞뒤의 글은 빼고, 지운 글은 넣는다.
+#[tokio::test]
+async fn posts_by_other_people_during_a_turn_are_counted_once() {
+    use harkroom_server::core::others_spoke::{IDS_MAX, PRIVILEGES, read};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let missing = harkroom_server::write::missing_in(&w, PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    const HUMAN: &str = "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text";
+    let human = one(&admin, HUMAN, &["tejos_rs_human"]).await;
+    let guest = one(&admin, HUMAN, &["tejos_rs_guest"]).await;
+    let agent = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        &["tejos_rs_agent"],
+    )
+    .await;
+    let op = one(
+        &admin,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5(random()::text)) returning id::text",
+        &[&human, "tejos-rs-op"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["tejos-rs", &human],
+    )
+    .await;
+    let e = Env {
+        admin: admin.clone(),
+        w,
+        human,
+        agent,
+        op,
+        ch,
+        mode: Mode::Shadow,
+    };
+    let post = async |t: &Turn, who: &str| {
+        one(
+            &e.admin,
+            "insert into message(channel_id, author_id, body, kind, thread_root_id) \
+             values ($1::uuid, $2::uuid, 'x', 'user', $3::uuid) returning id::text",
+            &[&e.ch, who, &t.cause],
+        )
+        .await
+    };
+    let asked_by = async |t: &Turn, who: Option<&str>| {
+        sqlx::query(
+            "update secret_turn_lease set shadow_principal_id = $2::uuid where id = $1::uuid",
+        )
+        .bind(&t.lease)
+        .bind(who)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    };
+
+    // 다른 사람의 글이 없으면 0 이다. 도는 중에는 읽지 않는다.
+    let t = e.turn().await;
+    asked_by(&t, Some(&e.human)).await;
+    post(&t, &e.human).await;
+    post(&t, &e.agent).await;
+    assert_eq!(read(&e.w, &t.lease, &e.agent).await.unwrap(), None);
+    e.finish(&t).await;
+    let s = read(&e.w, &t.lease, &e.agent).await.unwrap().unwrap();
+    assert_eq!((s.asker.as_str(), s.posts, s.ids.len()), ("asker", 0, 0));
+    // 남의 임대로는 읽히지 않는다.
+    assert_eq!(read(&e.w, &t.lease, &guest).await.unwrap(), None);
+
+    // 도는 사이의 글은 지운 것까지 세고, 끝난 뒤의 글은 세지 않는다.
+    let t = e.turn().await;
+    asked_by(&t, Some(&e.human)).await;
+    let a = post(&t, &guest).await;
+    let b = post(&t, &guest).await;
+    sqlx::query("update message set deleted_at = now() where id = $1::uuid")
+        .bind(&b)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    e.finish(&t).await;
+    post(&t, &guest).await;
+    let s = read(&e.w, &t.lease, &e.agent).await.unwrap().unwrap();
+    assert_eq!((s.posts, s.authors, s.ids.clone()), (2, 1, vec![a, b]));
+
+    // 같은 원인으로 다시 받은 임대는 앞 임대가 끝난 뒤의 글만 센다 — 사이에 선 글(위의 하나)도 여기 든다.
+    let again = one(
+        &e.admin,
+        "insert into secret_turn_lease select (jsonb_populate_record(l, jsonb_build_object( \
+             'id', gen_random_uuid(), 'created_at', clock_timestamp(), 'ended_at', null, 'token_hash', md5(random()::text)))).* \
+           from secret_turn_lease l where l.id = $1::uuid returning id::text",
+        &[&t.lease],
+    )
+    .await;
+    let t = Turn { lease: again, ..t };
+    post(&t, &guest).await;
+    sqlx::query("update secret_turn_lease set ended_at = clock_timestamp() where id = $1::uuid")
+        .bind(&t.lease)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    let s = read(&e.w, &t.lease, &e.agent).await.unwrap().unwrap();
+    assert_eq!((s.posts, s.authors), (2, 1));
+
+    // 권한용 일이 있으면 그 일을 시킨 사람이 먼저다.
+    let t = e.turn().await;
+    asked_by(&t, Some(&guest)).await;
+    let work = one(
+        &e.admin,
+        "with n as (select gen_random_uuid() as id) \
+         insert into auth_work(id, root_id, requester_account_id, assignee_account_id, channel_id, thread_root_id, source_message_id) \
+         select n.id, n.id, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $4::uuid from n returning id::text",
+        &[&e.human, &e.agent, &e.ch, &t.cause],
+    )
+    .await;
+    sqlx::query("update secret_turn_lease set auth_work_id = $2::uuid where id = $1::uuid")
+        .bind(&t.lease)
+        .bind(&work)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    post(&t, &e.human).await;
+    post(&t, &guest).await;
+    e.finish(&t).await;
+    let s = read(&e.w, &t.lease, &e.agent).await.unwrap().unwrap();
+    assert_eq!((s.asker.as_str(), s.posts), ("work", 1));
+
+    // 시킨 사람을 모르면 사람의 글을 모두 센다. id 는 상한까지만 싣는다.
+    let t = e.turn().await;
+    asked_by(&t, None).await;
+    for _ in 0..=IDS_MAX {
+        post(&t, &e.human).await;
+    }
+    e.finish(&t).await;
+    let s = read(&e.w, &t.lease, &e.agent).await.unwrap().unwrap();
+    assert_eq!(
+        (s.asker.as_str(), s.posts, s.ids.len()),
+        ("unknown", i64::from(IDS_MAX) + 1, IDS_MAX as usize)
+    );
+}

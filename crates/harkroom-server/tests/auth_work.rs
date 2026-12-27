@@ -4178,6 +4178,7 @@ async fn a_merge_is_also_recorded_as_asked_work() {
         (&d["closed"], &d["branch"]),
         (&json!("not_ours"), &json!("both_deny"))
     );
+    assert_eq!(d["branchShared"], false);
     pushed(&l, "feat/x", &old).await;
     x.end(&l).await;
     let (_, _, lb) = x.started(&x.b, Some(&head)).await;
@@ -4189,6 +4190,7 @@ async fn a_merge_is_also_recorded_as_asked_work() {
         (&d["closed"], &d["pushed"], &d["pushedElsewhere"]),
         (&json!("other_head"), &json!(false), &json!(true))
     );
+    assert_eq!(d["branchShared"], true);
     pushed(&l2, "feat/x", HEAD).await;
     x.end(&l2).await;
 
@@ -4213,18 +4215,16 @@ async fn a_merge_is_also_recorded_as_asked_work() {
     );
 
     // 위임장이 7일 쉬었거나 끝났으면 닫지만, 올린 것은 그대로 적는다. 멈춘 일도 닫는다.
-    let mandate = "where root_message_id = $1::uuid and ended_at is null";
-    x.run(&format!("update mandate set last_activity_at = now() - interval '8 days', created_at = now() - interval '9 days' {mandate}"), &[&head]).await;
+    let idle = "update mandate set last_activity_at = now() - interval '8 days', created_at = now() - interval '9 days' \
+                where root_message_id = $1::uuid and ended_at is null";
+    let active = "update mandate set last_activity_at = now() where root_message_id = $1::uuid and ended_at is null";
+    x.run(idle, &[&head]).await;
     let d = ask(&l3, &m3, same.0, same.1).await;
     assert_eq!(
         (&d["closed"], &d["pushed"]),
         (&json!("mandate_idle"), &json!(true))
     );
-    x.run(
-        &format!("update mandate set last_activity_at = now() {mandate}"),
-        &[&head],
-    )
-    .await;
+    x.run(active, &[&head]).await;
     assert_eq!(ask(&l3, &m3, same.0, same.1).await["closed"], Value::Null);
     x.run("update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid", &[&r3, &x.a.0.id]).await;
     assert_eq!(ask(&l3, &m3, same.0, same.1).await["closed"], "canceled");
@@ -4265,4 +4265,237 @@ async fn a_merge_is_also_recorded_as_asked_work() {
         (&d["closed"], &d["automation"]),
         (&json!("no_work"), &json!(true))
     );
+}
+
+/// 채널 도구 허가(`tool.allow`)를 어느 턴에 싣는지 볼 때의 도우미.
+impl World {
+    /// A 가 이 채널에서 `who` 에게 준, 7일 남은 허가.
+    async fn channel_grant(&self, who: &Account) {
+        self.run(
+            "insert into account_grant(account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
+             values ($1::uuid, 'tool.allow', $2, $3::uuid, now() + interval '7 days', false)",
+            &[&who.id, &format!("tool:{}:{RULE}", self.ch), &self.a.0.id],
+        )
+        .await;
+    }
+
+    /// `cause` 로 도는 `who` 의 턴에 채널 허가가 실리나. 모든 채널의 합(`reach`)에는 늘 있다.
+    async fn granted(&self, who: &Account, cause: &str) -> bool {
+        use harkroom_server::auth::{Auth, Operator, RequireAccount};
+        let auth = Auth {
+            account: Some(who.clone()),
+            operator: Some(Operator {
+                id: self.operator.clone(),
+                owner_account_id: self.a.0.id.clone(),
+                name: "aw".into(),
+            }),
+            ..Default::default()
+        };
+        let r = harkroom_server::core::grant_reads::tool_allows(
+            axum::extract::State(std::sync::Arc::new(self.pool.clone())),
+            RequireAccount(who.clone(), auth),
+            axum::extract::RawQuery(Some(format!("channelId={}&cause={cause}", self.ch))),
+        )
+        .await;
+        assert_eq!(r.status().as_u16(), 200);
+        let b = http_body_util::BodyExt::collect(r.into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["reach"], json!([RULE]));
+        v["rules"] == json!([RULE])
+    }
+
+    /// `who` 가 `cause` 로 도는 턴에서 예약을 걸고, 그 예약이 울린다 — 울린 줄.
+    async fn woken_later(&self, who: &Account, cause: &str, root: &str) -> String {
+        let args = json!({ "channelId": self.ch, "threadRootId": root, "notBeforeSec": 60, "reason": "later" });
+        let out = harkroom_server::core::mcp::turn_wake::answer(
+            &self.st,
+            who,
+            &args,
+            Some(cause),
+            None,
+            true,
+        )
+        .await
+        .expect("no reservation");
+        assert!(!out.contains("isError\":true"), "{out}");
+        self.ring(who).await
+    }
+
+    /// `who` 에게 걸린 예약을 지금 울린다 — 울린 줄.
+    async fn ring(&self, who: &Account) -> String {
+        let line: String = sqlx::query_scalar(
+            "update agent_wake set wake_at = now() - interval '1 second' \
+              where account_id = $1::uuid and fired_at is null and canceled_at is null returning message_id::text",
+        )
+        .bind(&who.id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        harkroom_server::loops::wake::sweep(&self.pool)
+            .await
+            .unwrap();
+        line
+    }
+
+    /// `cause` 로 깬 `bot` 의 턴과 거기서 이어지는 턴들에 채널 허가가 실리나 — (이름, 실렸나).
+    async fn along(&self, second: &Account, cause: &str, root: &str) -> Vec<(&'static str, bool)> {
+        let bot = &self.bot;
+        let mut got = vec![];
+        let l = self.lease(cause).await;
+        got.push(("called", self.granted(bot, cause).await));
+        let given = self
+            .call(bot, Some(cause), &self.ch, root, "aw-second", "report")
+            .await;
+        let line = self.woken_later(bot, cause, root).await;
+        let card = self.ask(root, cause).await;
+        let watch = self.watch(bot, 1, root, Some(&l)).await;
+        self.end(&l).await;
+        self.merged(bot, &watch).await;
+        let news: String = sqlx::query_scalar(
+            "select message_id::text from wake where account_id = $1::uuid and origin = 'pr_watch' order by created_at desc limit 1",
+        )
+        .bind(&bot.id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        let l = self.lease(&news).await;
+        got.push(("watched", self.granted(bot, &news).await));
+        self.end(&l).await;
+
+        let l = self.lease_of(second, &given).await;
+        got.push(("delegated", self.granted(second, &given).await));
+        self.report(second, &given, &self.ch, root).await;
+        self.end(&l).await;
+        let l = self.lease(&given).await;
+        got.push(("reported", self.granted(bot, &given).await));
+        self.end(&l).await;
+
+        let l = self.lease(&line).await;
+        got.push(("scheduled", self.granted(bot, &line).await));
+        // 예약으로 깬 턴이 다시 넘긴 일.
+        let again = self
+            .call(bot, Some(&line), &self.ch, root, "aw-second", "report")
+            .await;
+        self.end(&l).await;
+        let l = self.lease_of(second, &again).await;
+        got.push(("delegated later", self.granted(second, &again).await));
+        // 사용 한도로 멈췄다가 다시 깬다.
+        assert!(self.stalled(second, root, &again).await);
+        self.end(&l).await;
+        let wait = self.ring(second).await;
+        let l = self.lease_of(second, &wait).await;
+        got.push(("waited", self.granted(second, &wait).await));
+        self.end(&l).await;
+
+        self.answer(&card, &self.a.0.id).await;
+        let l = self.lease(&card).await;
+        got.push(("answered", self.granted(bot, &card).await));
+        self.end(&l).await;
+        got
+    }
+}
+
+/// 켜면 채널 도구 허가는 사람에게서 이어진 턴에만 실린다. 자동화 글로 깬 턴과 거기서 이어진 턴(넘긴 일·보고·한도 대기·예약·카드 답)에는
+/// 이미 살아 있는 허가도 실리지 않고, 같은 스레드에 소유자가 쓴 답글에는 실린다.
+#[tokio::test]
+async fn channel_grants_reach_only_turns_that_began_with_a_person() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    harkroom_server::core::principal_shadow::enable_watch();
+    let second = x.agent_named("aw-second").await;
+    x.channel_grant(&x.bot).await;
+    x.channel_grant(&second).await;
+
+    // 켜기 전에는 가르지 않는다.
+    let post = x.automation_post("aw-bot").await;
+    let got = x.along(&second, &post, &post).await;
+    assert!(got.iter().all(|(_, on)| *on), "{got:?}");
+
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let post = x.automation_post("aw-bot").await;
+    let got = x.along(&second, &post, &post).await;
+    assert!(got.iter().all(|(_, on)| !*on), "{got:?}");
+    let (reply, _, l) = x.started(&x.a, Some(&post)).await;
+    assert!(x.granted(&x.bot, &reply).await);
+    x.end(&l).await;
+
+    // 자동화가 깨운 턴이 사람의 스레드에 넘긴 일에도 실리지 않는다.
+    let head = x.say(&x.a, None, "a person's thread").await;
+    let post = x.automation_post("aw-bot").await;
+    let l = x.lease(&post).await;
+    let given = x
+        .call(&x.bot, Some(&post), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    let l = x.lease_of(&second, &given).await;
+    assert!(!x.granted(&second, &given).await);
+    x.end(&l).await;
+
+    // 사람이 시킨 일은 이어진 턴까지 모두, 그리고 같은 채널의 다른 스레드에서도 그대로다.
+    for _ in 0..2 {
+        let head = x.say(&x.a, None, "@aw-bot go").await;
+        let got = x.along(&second, &head, &head).await;
+        assert!(got.iter().all(|(_, on)| *on), "{got:?}");
+    }
+}
+
+/// 일이 비어도 임대에 시킨 사람이 적혀 있으면 실린다. 둘 다 없거나, 턴을 모르거나, 임대가 끝났으면 싣지 않는다. 스위치에 따라 뜻이 다른
+/// `principal_account_id` 는 보지 않는다.
+#[tokio::test]
+async fn a_turn_without_work_needs_a_recorded_asker() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    x.channel_grant(&x.bot).await;
+    let (head, _, l) = x.started(&x.a, None).await;
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    assert!(x.granted(&x.bot, &head).await);
+    x.run(
+        "update secret_turn_lease set shadow_principal_id = null, principal_account_id = $2::uuid where id = $1::uuid",
+        &[&l, &x.a.0.id],
+    )
+    .await;
+    assert!(!x.granted(&x.bot, &head).await);
+    let (next, _, l) = x.started(&x.a, None).await;
+    assert!(x.granted(&x.bot, &next).await);
+    x.end(&l).await;
+    assert!(!x.granted(&x.bot, &next).await);
+}
+
+/// `permission.request` 의 「이미 허가됨」은 그 턴에 실리는 허가일 때만이다 — 실리지 않는 턴에는 카드가 선다.
+#[tokio::test]
+async fn an_unused_channel_grant_is_not_answered_as_already_granted() {
+    use harkroom_server::core::mcp::permission_request::accept;
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.channel_grant(&x.bot).await;
+    let ask = async |cause: &str, root: &str| {
+        let args = json!({ "channelId": x.ch, "threadRootId": root, "kind": "tool", "rule": RULE, "reason": "r" });
+        let out = accept(
+            &x.pool,
+            Some(&x.st),
+            &x.bot,
+            &args,
+            (Some(cause), None, Some(&x.operator)),
+            &harkroom_server::core::permission_command::Header::Absent,
+        )
+        .await
+        .expect("no answer");
+        out.contains("alreadyGranted")
+    };
+    let post = x.automation_post("aw-bot").await;
+    let l = x.lease(&post).await;
+    assert!(ask(&post, &post).await);
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    assert!(!ask(&post, &post).await);
+    x.end(&l).await;
+    let (head, _, _) = x.started(&x.a, None).await;
+    assert!(ask(&head, &head).await);
 }

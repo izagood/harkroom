@@ -677,7 +677,7 @@ pub const ALLOW_SEED_LOCAL_SQL: &str = concat!(
     " on conflict (agent_id, credential_id) do nothing"
 );
 
-/// 넣기 뒤 — 기본 줄이 없으면 **맨 앞 줄**을 기본으로 세운다(있으면 아무것도 안 한다). 고르기는 기본 표지를 읽는다 —
+/// 넣기·빼기 뒤 — 기본 줄이 없으면 **맨 앞 줄**을 기본으로 세운다(있으면 아무것도 안 한다). 고르기는 기본 표지를 읽는다 —
 /// 표지 없이 줄만 들어가면 「설정함」인데 기본이 없어 새 스레드가 전부 막힌다. 순서는 [`ALLOW_LIST_SQL`] 과 같다.
 pub const ALLOW_PROMOTE_SQL: &str = concat!(
     "update agent_exec_credential a set is_default = true \
@@ -742,6 +742,10 @@ pub const ALLOW_REMOVE_SQL: &str = concat!(
     "delete from agent_exec_credential where agent_id = $2::uuid and credential_id = $3::uuid and ",
     owns_agent!()
 );
+
+/// 그 자격 줄(`$1`)이 기본인 에이전트 — id 순(잠금 순서).
+const DEFAULT_OF_SQL: &str = "select agent_id::text from agent_exec_credential \
+      where credential_id = $1::uuid and is_default order by agent_id::text";
 
 /// 기본 정하기 ① — 지금 기본을 내린다. 새 기본(`$3`)이 허용 목록에 있을 때만.
 pub const DEFAULT_CLEAR_SQL: &str = concat!(
@@ -893,6 +897,18 @@ pub async fn delete_credential(
 ) -> Result<(), ComboError> {
     let actor = human(account, auth)?;
     uuid(id, "id")?;
+    let mut tx = pool.begin().await?;
+    // 줄이 지워지면 허용 줄도 같이 지워진다(cascade) — 이 줄이 기본이던 에이전트는 남은 맨 앞 줄을 기본으로 세운다.
+    let agents: Vec<String> = sqlx::query_scalar(DEFAULT_OF_SQL)
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+    for a in &agents {
+        sqlx::query(ALLOW_LOCK_SQL)
+            .bind(a)
+            .execute(&mut *tx)
+            .await?;
+    }
     let n = sqlx::query(if tier_on() {
         CREDENTIAL_DELETE_TIER_SQL
     } else {
@@ -901,12 +917,20 @@ pub async fn delete_credential(
     .bind(actor)
     .bind(id)
     .bind(can_manage(account, auth))
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if n > 0 {
+        for a in &agents {
+            sqlx::query(super::device_allow::REMOVE_PROMOTE_SQL)
+                .bind(a)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         return Ok(());
     }
+    tx.rollback().await?;
     let exists: bool = sqlx::query_scalar(CREDENTIAL_EXISTS_SQL)
         .bind(id)
         .fetch_one(pool)
@@ -1203,6 +1227,7 @@ pub async fn allow_add_in_harness(
 }
 
 /// 허용 목록에서 빼기. 없던 줄이거나 소유자가 아니면 `Forbidden`. 표지는 건드리지 않는다 — 다 빼면 막힌 상태가 된다.
+/// 기본 줄을 뺐으면 남은 맨 앞 줄이 기본이 된다([`ALLOW_PROMOTE_SQL`]).
 /// 「키 넣기」로 만든 줄이 어느 목록에도 안 남으면 줄·연결·비밀을 같이 지운다([`allow_remove_drop`]).
 pub async fn allow_remove(
     pool: &PgPool,
@@ -1238,7 +1263,7 @@ pub struct Removed {
     pub grant_revoked: bool,
 }
 
-/// 허용 목록에서 빼기의 본체 — 목록 잠금 → 줄 잠금 → 빼기 → 그 에이전트의 부여 거두기 → 지우기가 한 tx 다.
+/// 허용 목록에서 빼기의 본체 — 목록 잠금 → 줄 잠금 → 빼기 → 기본 세우기 → 그 에이전트의 부여 거두기 → 지우기가 한 tx 다.
 pub async fn allow_remove_full(
     pool: &PgPool,
     account: &Account,
@@ -1271,6 +1296,11 @@ pub async fn allow_remove_full(
     if n == 0 {
         return Err(ComboError::Forbidden);
     }
+    sqlx::query(ALLOW_PROMOTE_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
     let grant_revoked =
         super::exec_key_central::revoke_unlisted(&mut tx, actor, agent_id, credential_id).await?;
     let key_deleted = super::exec_key_remove::drop_if_orphan(&mut tx, actor, credential_id).await?;

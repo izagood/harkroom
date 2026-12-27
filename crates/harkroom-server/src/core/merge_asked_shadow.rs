@@ -39,11 +39,13 @@ pub struct AskedFacts {
 }
 
 /// 뿌리 `$1` 의 스레드에서 그 뿌리를 시킨 사람이 시킨 일들이 `$2` 저장소의 `$3` 브랜치에 `$4` head 를 올렸나 / 다른 head 만 올렸나 /
-/// 그 묶음 밖의 일이 같은 head 를 올렸나.
+/// 그 묶음 밖의 일이 같은 head 를 올렸나 /
+/// 그 묶음 밖의 일이 그 브랜치에 무엇이든 올렸나.
 const PUSHED_SQL: &str = "select \
         coalesce(bool_or(p.ours and p.head_sha = $4), false), \
         coalesce(bool_or(p.ours and p.head_sha <> $4), false), \
-        coalesce(bool_or(not p.ours and p.head_sha = $4), false) \
+        coalesce(bool_or(not p.ours and p.head_sha = $4), false), \
+        coalesce(bool_or(not p.ours), false) \
        from (select w.head_sha, coalesce(w.requester_account_id = r.requester_account_id and w.root_thread_id = r.thread_root_id, false) as ours \
                from auth_work r join work_push w on w.scope = $2 and w.branch = $3 where r.id = $1::uuid) p";
 
@@ -86,6 +88,8 @@ pub struct Asked {
     pub pushed: Option<bool>,
     /// 같은 head 를 이 묶음 밖의 일도 올렸다고 적혔나.
     pub pushed_elsewhere: Option<bool>,
+    /// 같은 브랜치에 이 묶음 밖의 일이 올린 기록이 있나(head 는 가리지 않는다).
+    pub branch_shared: Option<bool>,
     pub named: Option<bool>,
     pub automation: bool,
 }
@@ -140,16 +144,18 @@ pub async fn judge(pool: &PgPool, f: &AskedFacts) -> sqlx::Result<Asked> {
     let (Some(root), Some(scope)) = (a.seen.root.clone(), repo_scope(&m.repo)) else {
         return Ok(a);
     };
-    let (ours, other_head, elsewhere): (bool, bool, bool) = sqlx::query_as(PUSHED_SQL)
-        .bind(&root)
-        .bind(&scope)
-        .bind(f.head_ref.as_deref())
-        .bind(m.head.as_deref())
-        .fetch_one(&mut *conn)
-        .await?;
+    let (ours, other_head, elsewhere, shared): (bool, bool, bool, bool) =
+        sqlx::query_as(PUSHED_SQL)
+            .bind(&root)
+            .bind(&scope)
+            .bind(f.head_ref.as_deref())
+            .bind(m.head.as_deref())
+            .fetch_one(&mut *conn)
+            .await?;
     if f.head_ref.is_some() {
         a.pushed = Some(ours);
         a.pushed_elsewhere = Some(elsewhere);
+        a.branch_shared = Some(shared);
     }
     let texts: Vec<String> = sqlx::query_scalar(SOURCES_SQL)
         .bind(&root)
@@ -190,6 +196,7 @@ fn detail(branch: &str, f: &AskedFacts, a: &Asked, ms: u64) -> Value {
         "closed": a.closed,
         "pushed": a.pushed,
         "pushedElsewhere": a.pushed_elsewhere,
+        "branchShared": a.branch_shared,
         "named": a.named,
         "source": source(f),
         "automation": a.automation,
