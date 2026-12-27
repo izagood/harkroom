@@ -816,6 +816,21 @@ describe('넣기·바꾸기의 결과', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('secrets')));
   });
 
+  it('고친 뒤 줄이 거르기에서 빠지면 포커스를 목록으로 옮긴다', async () => {
+    const PAST = '2026-01-01T00:00:00Z';
+    const listSecrets = vi.fn().mockResolvedValue({ enabled: true, secrets: [secret('old', { expiresAt: PAST }), secret('older', { expiresAt: PAST })] });
+    setup({ listSecrets });
+    render(<SecretsSettings />);
+    fireEvent.click(await screen.findByTestId('secret-filter-expired'));
+    await menu('old', '만료 바꾸기');
+    listSecrets.mockResolvedValue({ enabled: true, secrets: [secret('old'), secret('older', { expiresAt: PAST })] });
+    const form = screen.getByTestId('secret-expiry-form');
+    fireEvent.click(within(form).getByRole('radio', { name: '90일' }));
+    fireEvent.click(within(form).getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(screen.queryByTestId('secret-old')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('secrets')));
+  });
+
   it('표시 이름이 겹치는 에이전트는 @handle 로 갈라 적는다', async () => {
     const accounts = useActiveStore.getState().accounts;
     useActiveStore.getState().set({ accounts: { ...accounts, 'agent-1': { ...accounts['agent-1']!, displayName: 'Bot' }, 'agent-3': { ...accounts['agent-3']!, displayName: 'Bot' } } });

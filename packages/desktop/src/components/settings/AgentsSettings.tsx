@@ -9,6 +9,7 @@ import { copyText } from '../../lib/clipboard';
 import { ApiError } from '../../lib/api';
 import { useActiveStore } from '../../state/communities';
 import { harnessChoices, useExtraHarnesses } from '../../lib/extraHarnesses';
+import { harnessName } from './ExecKeyForms';
 import { staleRunners } from '../../lib/runnerVersions';
 import { useOperatorVersions } from '../../lib/useOperatorVersions';
 // #443: daemon 이 직접 확인한 사실을 사람이 읽는 행으로 바꾸는 판정. 화면이 그것을 제 손으로
@@ -536,6 +537,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const [openGroups, setOpenGroups] = useState<string[]>([]);
   /** 「늘 읽는 기억」을 고치는 중인 에이전트. 카드 머리의 [고치기]가 바로 편집 칸을 연다. */
   const [coreEditing, setCoreEditing] = useState<string | null>(null);
+  const coreEditButton = useRef<HTMLButtonElement>(null);
   const [memQuery, setMemQuery] = useState('');
   const [memSort, setMemSort] = useState<MemorySort>('recent');
   /**
@@ -2687,7 +2689,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     없는 하네스에는 선택 대신 한 줄을 그린다. */}
                 {!selected && agentPool.available && !harnessHasAccountPool(draft.harness) && (
                   <span className="block text-meta text-fg-subtle">
-                    {t('agents.run.poolNotForHarness', { harness: draft.harness })}
+                    {t('agents.run.poolNotForHarness', { harness: harnessName(draft.harness) })}
                   </span>
                 )}
                 {/* 만들기 화면은 「이 맥에서 돌리기」를 끄면 풀 칸을 감춘다 — 이 맥에서 돌지 않을 에이전트의 순서는 아무 데도
@@ -3146,6 +3148,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                           </button>
                           {!(coreEditing === selected.id && openSlugs.includes('core')) && (
                             <button
+                              ref={coreEditButton}
                               data-testid="memory-core-edit"
                               className="flex-none rounded-row border border-border bg-surface px-1.5 text-meta text-fg"
                               onClick={() => { setCoreEditing(selected.id); setOpenSlugs((prev) => (prev.includes('core') ? prev : [...prev, 'core'])); }}
@@ -3180,7 +3183,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                         <div className="mt-1 text-meta text-fg-subtle">{t('agents.memory.coreNote')}</div>
                         {openSlugs.includes(memorySplit.core.slug) && (
                           <div className="mt-1">
-                            <MemoryDetail agentId={selected.id} entry={memorySplit.core} editing={coreEditing === selected.id} onEditing={(on) => setCoreEditing(on ? selected.id : null)} onChanged={() => loadMemories(selected, true)} />
+                            <MemoryDetail agentId={selected.id} entry={memorySplit.core} editing={coreEditing === selected.id} editButton={coreEditButton} onEditing={(on) => setCoreEditing(on ? selected.id : null)} onChanged={() => loadMemories(selected, true)} />
                           </div>
                         )}
                       </div>

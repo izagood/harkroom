@@ -153,7 +153,8 @@ function untilChips(id: string, l: PermissionCardLineLimits | undefined, cap: st
     // 머지 허락은 위임장과 같이 끝나고, 명령·도구 허락은 위임장이 끝나도 남는다.
     const key = id === WORK ? 'mandateCard.work.until' : !MANDATE_STANDING.includes(id) ? null : cap === 'merge' ? 'mandateCard.untilWithMandate' : cap === 'tool' ? 'mandateCard.untilPastMandate' : null;
     // 앞에 「최대 7일 허락」이 붙으면 기간을 되풀이하지 않는다.
-    out.push(named && key === 'mandateCard.untilWithMandate' ? t('mandateCard.untilMandateEnds') : key ? t(key, { span }) : span);
+    const bare = !named ? null : key === 'mandateCard.untilWithMandate' ? 'mandateCard.untilMandateEnds' as const : key === 'mandateCard.untilPastMandate' ? 'mandateCard.untilMandateOutlasts' as const : null;
+    out.push(bare ? t(bare) : key ? t(key, { span }) : span);
   }
   return out;
 }

@@ -85,6 +85,22 @@ describe('AgentScopeSection', () => {
     expect(line({})).toBe('부를 수 있는 에이전트: @bob');
     expect(line({ invokeScope: 'community' })).toBe('부를 수 있는 에이전트: 없음');
     expect(line({ ownerAccountId: 'u-3' })).toBe('부를 수 있는 에이전트: 없음');
+    expect(line({ disabled: true })).toBe('부를 수 있는 에이전트: 없음');
+  });
+
+  it('명단에는 지금 못 부르는 에이전트도 까닭과 함께 남아 뺄 수 있다', () => {
+    setup();
+    const target = agent({ invokeScope: 'owner', trustSiblings: false, ownerAccountId: ME_ID, delegates: ['u-2'] });
+    const row = (other: Partial<AgentView>) => {
+      cleanup();
+      render(<AgentScopeSection agent={target} agents={[target, agent({ id: 'u-2', handle: 'bob', invokeScope: 'owner', ownerAccountId: ME_ID, ...other })]} onUpdated={vi.fn()} />);
+      return screen.getByTestId('agent-delegate-u-2');
+    };
+    expect(row({}).textContent).not.toContain('지금은 못 부름');
+    expect(row({ disabled: true }).textContent).toContain('@bob · 지금은 못 부름(사용 중지됨)');
+    expect(row({ ownerAccountId: 'u-3' }).textContent).toContain('지금은 못 부름(책임자가 다름)');
+    expect(row({ invokeScope: 'community' }).textContent).toContain('지금은 못 부름(책임자만 부를 수 있는 에이전트가 아님)');
+    expect(row({ disabled: true }).querySelector('button')).toBeTruthy();
   });
 
   it('MCP 가 붙어 있으면 요약에 그 수가 붙는다 — 접힌 채로도 보인다', () => {

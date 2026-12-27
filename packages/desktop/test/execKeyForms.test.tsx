@@ -82,7 +82,7 @@ describe('키 한 칸 넣기(K1)', () => {
     expect(input.type).toBe('password');
     expect(input.autocomplete).toBe('off');
     // 넣으면 설 줄 번호를 미리 말한다(지금 3줄 → 4번).
-    expect(screen.getByTestId('exec-key-preview').textContent).toContain('실행 줄 4번(끝)');
+    expect(screen.getByTestId('exec-key-preview').textContent).toContain('연결 목록의 4번(맨 끝)');
     fireEvent.change(input, { target: { value: `  ${KEY}\n` } });
     expect(screen.getByTestId('exec-key-masked').textContent).toContain('•••• a1f3');
     fireEvent.click(screen.getByText('넣기'));
@@ -100,7 +100,7 @@ describe('키 한 칸 넣기(K1)', () => {
     fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
     fireEvent.click(screen.getByText('넣기'));
     const alert = await screen.findByTestId('exec-key-failed');
-    expect(alert.textContent).toBe('넣지 못했다 — 아무것도 바뀌지 않았다 (이 에이전트의 키 줄이 이미 상한이다) — 키를 다시 붙여 넣는다');
+    expect(alert.textContent).toBe('넣지 못했다 — 아무것도 바뀌지 않았다 (이 에이전트에 넣을 수 있는 키가 꽉 찼다) — 키를 다시 붙여 넣는다');
     expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe('');
     expect(document.body.innerHTML).not.toContain(KEY);
     expect(api.enterAgentExecKey).toHaveBeenCalledTimes(1);

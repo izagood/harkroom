@@ -307,7 +307,7 @@ export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: 
 }
 
 /** 저장된 키 한 줄. */
-function KeyLine({ k, title, onChanged }: { k: ExecKeyRow; title: string; onChanged(): Promise<void> }) {
+function KeyLine({ k, title, onChanged, onDeleting }: { k: ExecKeyRow; title: string; onChanged(): Promise<void>; onDeleting(id: string, title: string): void }) {
   const t = useT();
   const nameOf = useNames();
   const [open, setOpen] = useState<'agents' | 'replace' | 'delete' | null>(null);
@@ -320,6 +320,7 @@ function KeyLine({ k, title, onChanged }: { k: ExecKeyRow; title: string; onChan
   const users = k.agentIds.map(nameOf).sort((a, b) => a.localeCompare(b));
   const remove = async () => {
     setBusy(true); setNote(null);
+    onDeleting(k.id, title);
     try { await getController().api.deleteExecKey(k.id); await onChanged(); }
     catch (e) {
       const unknown = unsure(e);
@@ -445,11 +446,11 @@ function ReplaceValue({ k, title, onClose, onDone }: { k: ExecKeyRow; title: str
   );
 }
 
-export function KeyLines({ keys, onChanged }: { keys: ExecKeyRow[]; onChanged(): Promise<void> }) {
+export function KeyLines({ keys, onChanged, onDeleting }: { keys: ExecKeyRow[]; onChanged(): Promise<void>; /** 지우기를 보냈다 — 그 줄이 목록에서 사라지면 부모가 지워졌다고 말한다. */ onDeleting(id: string, title: string): void }) {
   const titles = keyTitles(keys, useT());
   return (
     <div data-testid="ai-keys" className="mb-4 divide-y divide-border rounded-card border border-border bg-surface-raised">
-      {keys.map((k, i) => <KeyLine key={k.id} k={k} title={titles[i]!} onChanged={onChanged} />)}
+      {keys.map((k, i) => <KeyLine key={k.id} k={k} title={titles[i]!} onChanged={onChanged} onDeleting={onDeleting} />)}
     </div>
   );
 }
