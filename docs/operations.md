@@ -1127,3 +1127,95 @@ owner 혼자 잠긴 경우는 이 길로 풀 수 없다 — 아래 운영 도구
    지우며 `deleted=N` 을 남긴다. 로그에는 표 이름과 수만 있다(행 내용 없음).
 
 `session` 을 지우면 그 세션의 `push_device` 행도 cascade 로 지워진다 — 만료된 세션의 기기는 이미 푸시를 받지 않는다.
+
+## 14. 검색 표 켜기 — 복사, 색인, 확인, 작업 켜기
+
+검색용 사본(`message_search`)을 글 저장과 따로 고치는 구조다(마이그레이션 298). 마이그레이션은 표·대기줄·트리거만 만든다.
+옛 글 복사와 큰 색인 둘은 오래 걸려 **사람이 아래 차례로 한다.** 검색은 아직 `message` 의 색인을 읽으므로, 이 절차를 하지 않거나
+도중에 멈춰도 글 저장과 검색은 그대로다.
+
+- 트리거는 마이그레이션이 끝난 때부터 새 글·편집·삭제를 `message_search_queue` 에 적는다. 작업이 꺼져 있으면 줄이 쌓이기만 한다.
+  새 글·본문 편집·삭제 하나에 한 줄이고, 한 줄은 색인까지 약 150바이트다(칸 크기로 셈한 값). 하루 1만 줄이면 약 1.5MB 다.
+  오래 꺼 둘 때 치우는 법은 14-5 에 있다.
+- 뒤쪽 작업은 `HARKROOM_MESSAGE_SEARCH_WORKER=on` 일 때만 돈다. 기본은 꺼짐이다. 켜면 파드마다 쓰기 역할 연결이 1개 더 필요하다.
+- 도구는 서버 이미지를 `HARKROOM_MESSAGE_SEARCH_TOOL=copy|drain|status` 로 한 번 돌리는 Job 이다. `DATABASE_WRITE_URL` 이 필요하고,
+  끝나면 0, 실패하면 1 로 나간다. **서버 Deployment 에는 이 값을 넣지 않는다** — 서버가 뜨지 않고 도구만 돌고 끝난다.
+
+### 14-1. 권한
+
+쓰기 역할에 준다. 없으면 작업과 도구만 뜨지 않고, 글 저장은 영향을 받지 않는다(트리거는 표 주인 권한으로 돈다).
+
+```sql
+grant select, insert, update, delete on message_search to <쓰기 역할>;
+grant select, update, delete on message_search_queue to <쓰기 역할>;
+grant select, insert, update on message_search_copy to <쓰기 역할>;
+```
+
+`message_search` 에는 글 본문의 사본이 있다. `message` 를 읽지 못하는 역할에는 이 표도 주지 않는다.
+
+### 14-2. 옛 글 복사
+
+한가한 때 `HARKROOM_MESSAGE_SEARCH_TOOL=copy` 로 Job 을 돌린다. 묶음 크기는 `HARKROOM_MESSAGE_SEARCH_COPY_BATCH`(기본 50건),
+묶음 사이의 가장 짧은 쉼은 `HARKROOM_MESSAGE_SEARCH_COPY_PAUSE_MS`(기본 200)로 바꾼다. 묶음이 그보다 오래 걸리면 걸린 만큼 쉰다.
+묶음마다 `scanned=<본 글> copied=<넣은 글> ms=<걸린 시간>` 을 남긴다.
+
+**멈출 기준**: `ms` 가 3000 을 넘거나 500 이 직전 10분보다 늘면 Job 을 멈춘다. 진행 위치가 DB 에 남아, 같은 Job 을 다시 돌리면 이어서 한다.
+글 쓰기 멈춤이 겹치면 `message` 의 옛 검색 색인 정리 때문인지 먼저 가린 뒤 이어 간다. 디스크가 느릴 때(평균 응답 30ms 이상)의 안전은
+시험하지 못했으니 지켜보며 돌린다.
+
+이어서 `HARKROOM_MESSAGE_SEARCH_TOOL=drain` 으로 그동안 쌓인 대기줄을 비운다. 색인이 없을 때 하면 훨씬 싸다.
+
+### 14-3. 색인 만들기
+
+DB 주인 역할의 세션에서 **한 문장씩, 트랜잭션 밖에서** 돌린다. 시한을 이 세션에서만 푼다.
+
+```sql
+set statement_timeout = 0;
+set maintenance_work_mem = '256MB';  -- DB 메모리 한도 안에서 정한다
+create index concurrently message_search_body_trgm_idx on message_search using gin (lower(body) gin_trgm_ops) with (fastupdate = off);
+create index concurrently message_search_tsv_idx on message_search using gin (search) with (fastupdate = off);
+```
+
+`fastupdate = off` 를 빼지 않는다 — 빼면 밀린 색인 정리를 글 하나가 떠안는 일이 이 표에서 되풀이된다.
+`if not exists` 를 붙이지 않는다 — 도중에 멈춰 남은 못 쓰는 색인을 「있음」으로 보고 성공한 것처럼 건너뛴다.
+
+만든 뒤 확인한다. 색인 셋(기본 키 포함)이 모두 `t` 여야 한다.
+
+```sql
+select c.relname, i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid
+ where i.indrelid = 'message_search'::regclass;
+```
+
+`f` 인 색인은 `drop index concurrently <이름>;` 으로 지우고 다시 만든다. 첫 색인이 `t` 인 것을 본 뒤 둘째를 만든다.
+
+**멈출 기준**: 500 이 직전 10분보다 늘거나 3초 넘는 글 쓰기가 1분 이어지면 만들기를 취소하고, 남은 색인을 위 문장으로 지운다.
+
+### 14-4. 작업 켜기와 확인
+
+서버 배포 설정에 `HARKROOM_MESSAGE_SEARCH_WORKER=on` 을 넣고 다시 띄운다. 기동 로그에 `loop message.search on` 이 보여야 한다.
+
+1. `HARKROOM_MESSAGE_SEARCH_TOOL=status` 로 `finished=true` 이고 `waiting` 이 0 근처인지 본다.
+2. 빠진 글이 0건인지 본다. 대기줄에 있는 글은 아직 처리 전이므로 뺀다. 표를 모두 읽으므로 한가한 때 한 번만 돌린다.
+
+```sql
+select count(*) from (select id, body from message where deleted_at is null and kind not in ('progress', 'wake')) m
+  full join message_search s on s.message_id = m.id
+ where (m.id is null or s.message_id is null or m.body <> s.body)
+   and not exists (select 1 from message_search_queue q where q.message_id = coalesce(m.id, s.message_id));
+```
+
+서버 로그의 `loop message.search: ALERT` 를 본다. 밀린 줄이 100개를 넘거나 건너뛴 글이 있으면 10분마다 남는다. 한 글이 다섯 번
+실패하면 건너뛰고 뒤의 글로 간다. 원인(`last_error` 의 SQLSTATE)을 고친 뒤 다시 시키려면:
+
+```sql
+update message_search_queue set failed_at = null, attempts = 0, retry_at = now() where failed_at is not null;
+```
+
+### 14-5. 끄기와 되돌리기
+
+- **작업만 끄기**: `HARKROOM_MESSAGE_SEARCH_WORKER` 를 빼고 다시 띄운다. 대기줄은 남아서, 다시 켜면 이어서 처리한다.
+- **서버를 옛 판으로 내리기**: DB 는 그대로 둔다. 옛 판이 쓴 글도 트리거가 대기줄에 넣는다.
+- **오래 꺼 둘 때 대기줄 치우기**: 세 표를 함께 비우고, 다시 쓸 때 14-2 부터 한다. 대기줄만 비우면 그 사이의 편집·삭제가 빠진다.
+  `truncate message_search_queue, message_search_copy, message_search;`
+- **구조째 걷기**: 작업과 도구를 끈 뒤 `298_message_search_table.sql` 머리말의 되돌리기 문장을 한 트랜잭션으로 돌린다. 검색을 새 표로
+  바꾼 뒤에는 검색부터 되돌린다.
