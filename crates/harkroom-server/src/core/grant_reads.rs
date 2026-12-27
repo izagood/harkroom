@@ -273,9 +273,11 @@ async fn tool_allows_for(
         q = q.bind(p.as_deref());
     }
     let rows: Vec<(String,)> = q.fetch_all(pool).await?;
-    Ok(rows
+    let scopes = rows.into_iter().map(|r| r.0).collect();
+    Ok(super::grant_place::still_anywhere(pool, agent, scopes)
+        .await?
         .into_iter()
-        .filter_map(|(scope,)| {
+        .filter_map(|scope| {
             let rule = scope.get(prefix.len()..)?.to_owned();
             canonical_rule(&rule).then_some(rule)
         })
@@ -299,9 +301,11 @@ async fn tool_reach_for(
         q = q.bind(p.as_deref());
     }
     let rows: Vec<(String,)> = q.fetch_all(pool).await?;
-    Ok(rows
+    let scopes = rows.into_iter().map(|r| r.0).collect();
+    Ok(super::grant_place::still_anywhere(pool, agent, scopes)
+        .await?
         .into_iter()
-        .filter_map(|(scope,)| {
+        .filter_map(|scope| {
             let (_, rule) = parse_tool_scope(&scope)?;
             canonical_rule(rule).then(|| rule.to_owned())
         })
@@ -463,6 +467,13 @@ async fn tool_lines_of(
             }
         }
         if !limits_allow(&limits, cause, n.ms) {
+            continue;
+        }
+        // 위치 없이 이미 준 앞부분 꼴의 상시 줄 — 같은 규칙의 채널 허가와 함께 닫는다. 한 턴에 묶인 줄은 그대로다.
+        if limits.get("turnCause").is_none()
+            && super::grant_place::on(agent)
+            && super::grant_place::leftover(&scope) == super::grant_place::Leftover::Close
+        {
             continue;
         }
         if canonical_rule(&scope) {
