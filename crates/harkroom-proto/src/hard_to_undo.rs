@@ -35,6 +35,8 @@ const MAX_MARKS: usize = 8;
 const MAX_NEST: usize = 256;
 /// 이름이 몇 개일지 모르는 인자(`*`·`xargs` 가 붙이는 것)가 있다.
 const MANY: &str = "names:many";
+/// 브랜치 이름일 수 없는, 파일이 분명한 인자가 있다.
+const FILES: &str = "names:files";
 /// 받는 쪽이 다른 기기다(`scp a 기기:b`).
 const REMOTE: &str = "to:remote";
 
@@ -871,8 +873,31 @@ fn env_words(text: &str) -> Vec<Word> {
     out
 }
 
-/// 묶음(괄호·`{ }`·반복문·조건문)이 통째로 받는 표준 입력을, 그 안의 조각마다 적는다. 안쪽 묶음의 것이 먼저다.
-/// `piped` 는 앞 명령의 출력을 받는 조각의 입력이다.
+/// 앞 명령의 출력과 줄에 적은 입력이 함께 있을 때 — 셸에 따라 뒤의 것만 읽거나 둘 다 읽는다.
+fn both(front: Option<Fed>, own: Option<Fed>) -> Option<Fed> {
+    let (front, own) = match (front, own) {
+        (Some(front), Some(own)) => (front, own),
+        (front, own) => return own.or(front),
+    };
+    Some(Fed {
+        text: match (front.text, own.text) {
+            (Some(a), Some(b)) => Some(format!("{a}\n{b}").into()),
+            (a, b) => b.or(a),
+        },
+        unseen: true,
+        open: front.open || own.open,
+    })
+}
+
+/// `front` 의 글이 `fed` 에 이미 들어 있는가.
+fn holds(fed: Option<&Fed>, front: Option<&Fed>) -> bool {
+    let text = |f: Option<&Fed>| f.and_then(|f| f.text.clone());
+    fed.is_some()
+        && text(front).is_none_or(|front| text(fed).is_some_and(|fed| fed.starts_with(&*front)))
+}
+
+/// 조각마다 받는 표준 입력 — 앞 명령의 출력(`piped`)이거나, 그 조각이 든 묶음(괄호·`{ }`·반복문·조건문)이 통째로 받는 것이다.
+/// 안쪽 묶음의 것이 먼저다.
 fn group_inputs(s: &Scan, piped: &[Option<Fed>]) -> Vec<Option<Fed>> {
     struct Open {
         /// 괄호면 그 안쪽 깊이.
@@ -883,7 +908,7 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>]) -> Vec<Option<Fed>> {
         fed: Option<Fed>,
     }
     fn close(open: Open, end: usize, own: Option<Fed>, out: &mut [Option<Fed>]) {
-        if let Some(fed) = own.or(open.fed) {
+        if let Some(fed) = both(open.fed, own) {
             for slot in &mut out[open.start..end] {
                 slot.get_or_insert_with(|| fed.clone());
             }
@@ -891,6 +916,10 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>]) -> Vec<Option<Fed>> {
     }
     let mut out = vec![None; s.pieces.len()];
     let mut stack: Vec<Open> = Vec::new();
+    // 앞 명령의 출력을 명령이 아니라 묶음이 받은 조각들.
+    let mut taken = Vec::new();
+    // zsh 의 `} always` 뒤 — 다음 `{` 는 앞 묶음에 이어진다.
+    let mut again = false;
     for (i, p) in s.pieces.iter().enumerate() {
         let own = || {
             (p.stdin.is_some() || p.stdin_file).then(|| Fed {
@@ -913,7 +942,8 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>]) -> Vec<Option<Fed>> {
             .iter()
             .take_while(|w| !w.quoted && CLOSERS.contains(&w.text.as_str()))
             .count();
-        for w in &p.words[..closers] {
+        let always = p.words.get(closers).is_some_and(|w| w.is("always"));
+        for (at, w) in p.words[..closers].iter().enumerate() {
             // 짝을 찾는다. 그 사이에 남은 것은 zsh 에서 닫는 말 없이 끝난 것이다.
             let inside = stack
                 .iter()
@@ -921,7 +951,12 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>]) -> Vec<Option<Fed>> {
                 .take(MAX_NEST)
                 .take_while(|o| o.paren.is_none());
             if let Some(n) = inside.map(|o| o.end).position(|end| end == w.text) {
-                let n = stack.len() - 1 - n;
+                let mut n = stack.len() - 1 - n;
+                if always && at + 1 == closers && w.is("}") {
+                    // 뒤의 묶음도 앞 묶음과 같은 입력을 받는다.
+                    again = true;
+                    n += 1;
+                }
                 for (k, open) in stack
                     .drain(n..)
                     .enumerate()
@@ -929,7 +964,12 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>]) -> Vec<Option<Fed>> {
                     .into_iter()
                     .rev()
                 {
-                    close(open, i, if k == 0 { own() } else { None }, &mut out);
+                    close(
+                        open,
+                        i,
+                        if k == 0 && !again { own() } else { None },
+                        &mut out,
+                    );
                 }
             }
         }
@@ -954,7 +994,9 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>]) -> Vec<Option<Fed>> {
                 "case" if free => "esac",
                 _ => "",
             };
-            if !end.is_empty() {
+            if end == "}" && again {
+                again = false;
+            } else if !end.is_empty() {
                 stack.push(Open {
                     paren: None,
                     end,
@@ -968,9 +1010,19 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>]) -> Vec<Option<Fed>> {
                     && (LEAD.contains(&text) || (text == "-p" && matches!(before, "time" | "-p"))));
             before = text;
         }
+        if piped[i].is_some() && fed.is_none() {
+            taken.push(i);
+        }
     }
     while let Some(open) = stack.pop() {
         close(open, s.pieces.len(), None, &mut out);
+    }
+    for (i, front) in piped.iter().enumerate().filter(|(_, f)| f.is_some()) {
+        if taken.binary_search(&i).is_err() {
+            out[i].clone_from(front);
+        } else if !holds(out[i].as_ref(), front.as_ref()) {
+            out[i] = both(front.clone(), out[i].take());
+        }
     }
     out
 }
@@ -1192,8 +1244,7 @@ impl<'t> Judge<'t> {
             if moves {
                 inside.cwds = vec![None];
             }
-            let before = piped.get(i).and_then(Option::as_ref);
-            let before = before.or(groups.get(i).and_then(Option::as_ref));
+            let before = groups.get(i).and_then(Option::as_ref);
             inside.fed = self.handed(s.pieces.get(i), before.or(at.fed.as_ref()));
             if self.over {
                 return;
@@ -1244,7 +1295,7 @@ impl<'t> Judge<'t> {
                 here.cwds = vec![None];
                 seen.push(None);
             }
-            let fed = piped[i].as_ref().or(groups[i].as_ref()).or(at.fed.as_ref());
+            let fed = groups[i].as_ref().or(at.fed.as_ref());
             if fed.is_some_and(|f| f.unseen)
                 && argv
                     .first()
@@ -1980,11 +2031,12 @@ impl<'t> Judge<'t> {
                 .collect()
         };
         let methods = methods_in(args);
-        let many = pos
-            .iter()
-            .any(|w| w.text.contains(LATER) || (w.glob && w.text.contains(['*', '?', '['])));
+        let many = pos.iter().any(|w| {
+            w.subst || w.text.contains(LATER) || (w.glob && w.text.contains(['*', '?', '[']))
+        });
         let has = |want: &str| match want {
             MANY => many,
+            FILES => pos.iter().any(|w| names_file(w)),
             REMOTE => sends_away(args, &pos),
             _ => args.iter().any(|a| fit(want, &a.text)) || methods.iter().any(|m| m == want),
         };
@@ -2282,6 +2334,7 @@ impl<'t> Judge<'t> {
         if elsewhere {
             return false;
         }
+        let followed: Vec<Word>;
         let paths: Vec<&Word> = match r.paths {
             // git 은 이름의 뒤쪽만 맞아도 다른 작업 폴더를 고른다.
             Paths::All
@@ -2291,6 +2344,17 @@ impl<'t> Judge<'t> {
                         .all(|w| ["/", "./", "../"].iter().any(|p| w.text.starts_with(p))) =>
             {
                 return false;
+            }
+            // git 은 링크를 따라가 가리킨 쪽을 지운다 — 끝에 `/` 를 붙여야 마지막 이름의 링크까지 푼다.
+            Paths::All if prog == "git" => {
+                followed = rest
+                    .iter()
+                    .map(|w| Word {
+                        text: format!("{}/", w.text),
+                        ..(*w).clone()
+                    })
+                    .collect::<Vec<_>>();
+                followed.iter().collect()
             }
             Paths::All => rest.to_vec(),
             Paths::Leading => args
@@ -2402,6 +2466,16 @@ fn moved(argv: &[Word], cwds: &[Option<String>]) -> Option<Vec<Option<String>>> 
             .map(|c| c.as_ref().map(|c| format!("{c}/{to}")))
             .collect(),
     )
+}
+
+/// git 의 브랜치·커밋 이름일 수 없는 글인가.
+fn names_file(w: &Word) -> bool {
+    let t = w.text.as_str();
+    t == ".."
+        || ["./", "../", "/", "~", FRESH].iter().any(|p| t.starts_with(p))
+        || t.contains(['*', '?', '['])
+        // `{a,b}` 는 셸이 여러 이름으로 펼친다. `@{1}` 은 그대로다.
+        || (w.glob && t.split('{').skip(1).any(|t| t.contains(',') || t.contains("..")))
 }
 
 /// 이 인자가 폴더를 옮기고 시작하게 하는가(`env -C`·`sudo -D`·`sudo -i`).

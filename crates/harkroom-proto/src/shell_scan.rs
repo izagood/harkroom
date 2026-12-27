@@ -13,6 +13,8 @@ pub struct Word {
     pub glob: bool,
     /// 따옴표나 `\\` 로 적은 글자가 들었다 — `'}'` 는 셸의 예약어가 아니다.
     pub quoted: bool,
+    /// 따옴표 밖에 명령 치환(`$( )`·백틱)이 들었다 — 낱말이 여럿으로 나뉠 수 있다.
+    pub subst: bool,
 }
 
 impl Word {
@@ -184,6 +186,7 @@ fn dollar(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> u
     match c.get(i + 1) {
         Some('(') => {
             w.open = true;
+            w.subst |= !quoted;
             match until_close(c, i + 2) {
                 Some((inner, next)) => {
                     w.text.push_str("$(");
@@ -207,6 +210,7 @@ fn dollar(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> u
             }
             // `${x:-$(…)}` 의 안쪽은 따로 가려내지 않는다 — 낱말이 통째로 「못 읽음」이다.
             out.broken |= j >= c.len();
+            w.subst |= !quoted && c[i..j].iter().any(|x| matches!(x, '(' | '`'));
             w.text.push('}');
             j + 1
         }
@@ -368,7 +372,10 @@ fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
             }
         }
         '$' => dollar(c, i, false, w, out),
-        _ => backtick(c, i, w, out),
+        _ => {
+            w.subst = true;
+            backtick(c, i, w, out)
+        }
     }
 }
 
@@ -432,8 +439,8 @@ pub fn scan(line: &str) -> Scan {
             if join == Join::Then && done.join != Join::Then {
                 cur.join = done.join;
             }
-            if done.join == Join::Pipe && depth > done.depth {
-                // `| (` — 묶음이 앞의 출력을 받는다.
+            if done.join == Join::Pipe && depth != done.depth {
+                // `| (` — 묶음이 앞의 출력을 받는다. zsh 의 `| () { … }` 도 그렇다.
                 cur.join = Join::Pipe;
             }
             cur.floor = depth.min(done.floor);
