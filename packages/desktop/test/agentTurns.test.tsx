@@ -252,7 +252,7 @@ describe('누구의 일', () => {
         placeOf={() => '#general'} titleOf={() => '제목'} now={NOW} onOpenThread={vi.fn()} onStop={vi.fn(async () => true)} onOpenTerminal={vi.fn()} onRetry={vi.fn()} />,
     );
     const chip = screen.getByTestId('agent-turn-by-s1');
-    expect(chip.textContent).toMatch(/가나다라마바사아자….*하파타카차자아사바….*시킨 일$/);
+    expect(chip.textContent).toMatch(/가나다라마바….*하파타카차자….*시킨 일$/);
     expect(chip.title).toContain(a);
     expect(chip.title).toContain(b);
   });
