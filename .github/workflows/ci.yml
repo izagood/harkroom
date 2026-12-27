@@ -577,6 +577,17 @@ jobs:
             exit 1
           fi
 
+      # `local_door.rs`(직접 연결의 앱 쪽 입구)는 macOS 에서만 컴파일돼 다른 잡이 시험할 수 없다.
+      # 위 앱 빌드와 같은 프로필·feature 로 돌려 의존 크레이트를 다시 짓지 않는다. 번들 검증 뒤에 두어 산출물에 섞이지 않는다.
+      # 이름 거르기가 아무것도 못 고르면 cargo 는 0개로 성공한다 — 모듈 이름이 바뀌면 여기서 실패하게 통과 수를 본다.
+      - name: 앱 입구(local_door) 시험
+        working-directory: packages/desktop/src-tauri
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/local-door-test.log"
+          cargo test --release --locked --features tauri/custom-protocol local_door::tests:: 2>&1 | tee "$log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log" || { echo "::error::local_door 시험이 하나도 돌지 않았다"; exit 1; }
+
   # ## Windows `cargo check` 측정 (W0 — Windows 이식의 첫 단계)
   #
   # 데스크톱 앱·오퍼레이터·러너를 Windows 11 x64 에서도 내려고 한다. 지금 코드는 Unix 소켓·libc·PTY 를
