@@ -79,6 +79,7 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.merge.queuedCiOverrideGrew': ['repo', 'number', 'head', 'granterId', 'checks'],
   'system.merge.failed': ['repo', 'number', 'head'],
   'system.merge.denied': ['repo', 'number', 'head', 'code'],
+  'system.merge.deniedAutomation': ['repo', 'number', 'head', 'code'],
   'system.apiCall.done': ['connector', 'method', 'path', 'status'],
   'system.apiCall.doneGranted': ['connector', 'method', 'path', 'status', 'granterId'],
   'system.apiCall.unreachable': ['connector', 'method', 'path'],

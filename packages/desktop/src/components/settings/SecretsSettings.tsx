@@ -207,7 +207,9 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
   useEffect(() => {
     const to = focusNext.current;
     if (!to || busy) return;
-    const el = to === 'list' ? listRef.current : rowRefs.current.get(to.id)?.querySelector<HTMLElement>(`[data-testid^="secret-${to.part}-"]`);
+    // 줄이 거르기에서 빠졌으면 목록으로 옮긴다 — 예약을 남기면 나중에 줄이 다시 보일 때 포커스가 튄다.
+    const el = (to === 'list' ? null : rowRefs.current.get(to.id)?.querySelector<HTMLElement>(`[data-testid^="secret-${to.part}-"]`)) ?? listRef.current;
+    // 목록이 아직 그려지지 않았으면 기다린다.
     if (!el) return;
     focusNext.current = null;
     el.focus();

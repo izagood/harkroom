@@ -711,3 +711,85 @@ fn resident_runner_never_retreats_on_empty_polls() {
     assert_eq!(src.polls.get(), 5);
     assert_eq!(sched.asked.get(), 0);
 }
+
+/// 정해진 폴 결과를 차례로 돌려주고, 물러남 판정에 넘어온 상태를 적는다. 판정이 불리면 루프를 멈춘다(실물은 프로세스를 끝낸다).
+fn run_refusals(grace: Duration, polls: Vec<Result<Value, HarkroomError>>) -> (Vec<u16>, usize) {
+    let mut lp = PollLoop::new(me(), START);
+    lp.refusal_grace = grace;
+    let src = FakeSource::new(polls);
+    let sched = FakeScheduler::default();
+    let exits = RefCell::new(vec![]);
+    let note = |_: Option<&str>| {};
+    let exit = |e: &HarkroomError| {
+        if let Some(s @ (401 | 403)) = e.status {
+            exits.borrow_mut().push(s);
+            lp.stop();
+        }
+    };
+    let stopped = |_: &[i64], _: &[i64]| {};
+    lp.run(
+        &src,
+        &sched,
+        &LoopHooks {
+            note_memory_rev: &note,
+            exit_if_unrecoverable: &exit,
+            notify_poll_stopped: &stopped,
+        },
+    );
+    let left = src.polls.borrow().len();
+    (exits.into_inner(), left)
+}
+
+fn refused(status: u16) -> Result<Value, HarkroomError> {
+    Err(HarkroomError::new("no".into(), Some(status)))
+}
+
+fn stop_poll() -> Result<Value, HarkroomError> {
+    Ok(json!({"entries": [], "messages": [], "stopRequestedAt": iso(START + 2_000)}))
+}
+
+/// 403·500 뒤에 폴이 돌아오면 물러나지 않는다 — 도는 턴이 끊기지 않는다.
+#[test]
+fn a_passing_refusal_does_not_end_the_runner() {
+    let (exits, left) = run_refusals(
+        NOT_ASSIGNED_GRACE,
+        vec![refused(403), refused(500), stop_poll()],
+    );
+    assert_eq!(exits, Vec::<u16>::new());
+    assert_eq!(left, 0, "다시 물어 정상 폴까지 갔다");
+}
+
+/// 거절이 이어지면 물러난다. 폐기된 토큰(401)은 기다리지 않는다.
+#[test]
+fn a_lasting_refusal_ends_the_runner_and_a_revoked_token_ends_it_at_once() {
+    let (exits, left) = run_refusals(
+        Duration::from_millis(500),
+        vec![refused(403), refused(403), refused(403), stop_poll()],
+    );
+    assert_eq!((exits, left), (vec![403], 1));
+    let (exits, left) = run_refusals(NOT_ASSIGNED_GRACE, vec![refused(401), stop_poll()]);
+    assert_eq!((exits, left), (vec![401], 1));
+}
+
+#[test]
+fn refusals_need_both_the_grace_and_the_count() {
+    let e = |s| HarkroomError::new("no".into(), Some(s));
+    let t0 = Instant::now();
+    let at = |s: u64| t0 + Duration::from_secs(s);
+    let g = NOT_ASSIGNED_GRACE;
+    // 실제 물러남(1·2·4·8·16·32·60초)대로면 123초의 여덟째 답에서 물러난다.
+    let mut r = Refusals::default();
+    for s in [0, 1, 3, 7, 15, 31, 63] {
+        assert!(!r.settled(&e(403), g, at(s)), "{s}초");
+    }
+    assert!(r.settled(&e(403), g, at(123)));
+    // 시간이 지나도 답이 모자라면 아직이다. 다른 오류는 세지 않는다.
+    let mut r = Refusals::default();
+    assert!(!r.settled(&e(403), g, at(0)));
+    assert!(
+        r.settled(&e(500), g, at(300)),
+        "403 이 아니면 그대로 넘긴다"
+    );
+    assert!(!r.settled(&e(403), g, at(600)));
+    assert!(r.settled(&e(403), g, at(601)));
+}

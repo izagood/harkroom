@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { MAX_CORE_MEMORY_LENGTH, MAX_MEMORY_DESCRIPTION_LENGTH, MAX_MEMORY_VALUE_LENGTH } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
@@ -29,7 +29,7 @@ export function kindLabel(t: Translate, k: Kind): string {
  * `core` 와 목록 줄이 **같은 컴포넌트**를 쓴다 — 두 벌이면 한쪽만 낡는다. core 에는 종류가 없다
  * (매 턴 실리는 자리라 종류로 가르지 않는다).
  */
-export function MemoryDetail({ agentId, entry, onChanged, body, editing: editingProp, onEditing }: {
+export function MemoryDetail({ agentId, entry, onChanged, body, editing: editingProp, onEditing, editButton }: {
   agentId: string;
   entry: MemoryEntry;
   /** 저장·되돌리기 뒤 목록을 다시 읽게 한다. */
@@ -39,6 +39,8 @@ export function MemoryDetail({ agentId, entry, onChanged, body, editing: editing
   /** 편집 칸을 부모가 여닫을 때(`core` 카드 머리의 [고치기]). 없으면 이 부품이 스스로 여닫는다. */
   editing?: boolean;
   onEditing?: (on: boolean) => void;
+  /** 부모가 [고치기]를 들고 있을 때 그 버튼 — 취소하면 포커스를 돌려준다. */
+  editButton?: RefObject<HTMLButtonElement | null>;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -52,6 +54,13 @@ export function MemoryDetail({ agentId, entry, onChanged, body, editing: editing
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [revisions, setRevisions] = useState<MemoryRevision[] | 'error' | null | 'closed'>('closed');
+  const ownEditButton = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (editing || !refocus.current) return;
+    refocus.current = false;
+    (editButton ?? ownEditButton).current?.focus();
+  }, [editing, editButton]);
   const limit = isCore ? MAX_CORE_MEMORY_LENGTH : MAX_MEMORY_VALUE_LENGTH;
 
   const save = (edit: { value: string; description?: string; kind?: Kind }) => {
@@ -173,7 +182,7 @@ export function MemoryDetail({ agentId, entry, onChanged, body, editing: editing
             </button>
             <button
               className="rounded-row border border-border px-2 text-meta text-fg-muted"
-              onClick={() => { setEditing(false); setValue(entry.value); setDescription(entry.description ?? ''); setProblem(null); }}
+              onClick={() => { refocus.current = true; setEditing(false); setValue(entry.value); setDescription(entry.description ?? ''); setProblem(null); }}
             >
               {t('agents.memory.cancelEdit')}
             </button>
@@ -189,6 +198,7 @@ export function MemoryDetail({ agentId, entry, onChanged, body, editing: editing
       {!editing && (
         <div className="flex gap-1">
           {editingProp === undefined && <button
+            ref={ownEditButton}
             data-testid="memory-edit-start"
             className="rounded-row border border-border px-1.5 text-meta text-fg-muted"
             onClick={() => setEditing(true)}

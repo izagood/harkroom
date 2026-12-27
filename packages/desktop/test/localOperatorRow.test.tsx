@@ -35,9 +35,9 @@ describe('LocalOperatorRow', () => {
   it('항목이 있으면 체크된 채 작업 디렉터리를 보이고, 저장은 URL·id·문자열만 넘긴다', async () => {
     const invoke = fakeTauri({ communities: [{ baseUrl: BASE, registered: true, agents: { 'a-1': { workingDir: '~/x' } } }] });
     render(<LocalOperatorRow agentId="a-1" />);
-    const box = await screen.findByLabelText('이 머신의 오퍼레이터가 이 에이전트를 돌릴 수 있게') as HTMLInputElement;
+    const box = await screen.findByLabelText('이 기기에서 이 에이전트를 돌릴 수 있게 하기') as HTMLInputElement;
     expect(box.checked).toBe(true);
-    const dir = screen.getByLabelText('이 머신에서의 작업 디렉터리') as HTMLInputElement;
+    const dir = screen.getByLabelText('이 기기에서의 작업 폴더') as HTMLInputElement;
     expect(dir.value).toBe('~/x');
     expect(screen.queryByTestId('agent-local-unregistered')).toBeNull();
     fireEvent.change(dir, { target: { value: '~/y' } });
@@ -49,7 +49,7 @@ describe('LocalOperatorRow', () => {
   it('체크를 끄면 remove, 켜면 set — 등록 안 된 커뮤니티면 그렇다고 말한다', async () => {
     const invoke = fakeTauri({ communities: [{ baseUrl: BASE, registered: false, agents: {} }] });
     render(<LocalOperatorRow agentId="a-2" />);
-    const box = await screen.findByLabelText('이 머신의 오퍼레이터가 이 에이전트를 돌릴 수 있게') as HTMLInputElement;
+    const box = await screen.findByLabelText('이 기기에서 이 에이전트를 돌릴 수 있게 하기') as HTMLInputElement;
     expect(box.checked).toBe(false);
     expect(screen.getByTestId('agent-local-unregistered')).toBeTruthy();
     fireEvent.click(box);
@@ -59,7 +59,7 @@ describe('LocalOperatorRow', () => {
   it('다른 커뮤니티의 항목은 이 커뮤니티의 것이 아니다', async () => {
     fakeTauri({ communities: [{ baseUrl: 'https://other.example.com', registered: true, agents: { 'a-1': {} } }] });
     render(<LocalOperatorRow agentId="a-1" />);
-    const box = await screen.findByLabelText('이 머신의 오퍼레이터가 이 에이전트를 돌릴 수 있게') as HTMLInputElement;
+    const box = await screen.findByLabelText('이 기기에서 이 에이전트를 돌릴 수 있게 하기') as HTMLInputElement;
     expect(box.checked).toBe(false);
   });
 });

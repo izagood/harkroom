@@ -57,24 +57,24 @@ describe('적용 시점(C1)', () => {
     cleanup();
     render(<ModelConnectionStatus lane={laneState({ lane: null, pending: true })} />);
     // 끈 직후(designer s2): 방향을 밝히고, 지운 연결을 설명하는 줄은 숨긴다.
-    expect(screen.getByTestId('lane-pending').textContent).toContain('계정 풀로 돈다');
-    expect(screen.queryByText(/계정 풀을 쓰지 않는다/)).toBeNull();
+    expect(screen.getByTestId('lane-pending').textContent).toContain('구독 연결로 일한다');
+    expect(screen.queryByText(/구독 연결을 쓰지 않는다/)).toBeNull();
     expect(screen.queryByText(/API 키를 쓴 턴이 아직 없다/)).toBeNull();
     cleanup();
     render(<ModelConnectionStatus lane={laneState({ lane: { baseUrl: 'https://gateway.example', secretName: 'k' }, pending: false })} />);
     expect(screen.queryByTestId('lane-pending')).toBeNull();
   });
 
-  // designer C D1·n1: 풀 없는 하네스는 끈 직후 「이 맥 로그인으로」, 연결 중엔 「계정 풀을 쓰지 않는다」 군말이 없다.
-  it('kilo 는 끈 직후 「이 맥 로그인으로 돈다」, 연결 중 「계정 풀을 쓰지 않는다」 줄이 없다', () => {
+  // designer C D1·n1: 풀 없는 하네스는 끈 직후 「이 맥 로그인으로」, 연결 중엔 「구독 연결을 쓰지 않는다」 군말이 없다.
+  it('kilo 는 끈 직후 「이 맥에 로그인한 계정으로 일한다」, 연결 중 「구독 연결을 쓰지 않는다」 줄이 없다', () => {
     render(<ModelConnectionStatus harness="kilo" lane={laneState({ lane: null, pending: true })} />);
-    expect(screen.getByTestId('lane-pending').textContent).toContain('이 맥 로그인으로 돈다');
+    expect(screen.getByTestId('lane-pending').textContent).toContain('이 맥에 로그인한 계정으로 일한다');
     cleanup();
     render(<ModelConnectionStatus harness="kilo" lane={laneState({ lane: { baseUrl: 'https://gateway.example', secretName: 'k' } })} />);
-    expect(screen.queryByText(/계정 풀을 쓰지 않는다/)).toBeNull();
+    expect(screen.queryByText(/구독 연결을 쓰지 않는다/)).toBeNull();
     cleanup();
     render(<ModelConnectionStatus harness="claude-code" lane={laneState({ lane: { baseUrl: 'https://gateway.example', secretName: 'k' } })} />);
-    expect(screen.getByText(/계정 풀을 쓰지 않는다/)).toBeTruthy();
+    expect(screen.getByText(/구독 연결을 쓰지 않는다/)).toBeTruthy();
   });
 });
 
@@ -91,10 +91,10 @@ describe('상태 칸·stdio 줄(후속)', () => {
     expect(screen.getByTestId('lane-pending')).toBeTruthy();
     expect(screen.queryByTestId('lane-status-ok')).toBeNull();
   });
-  it('대기가 3분을 넘으면 「다시 뜨지 않았다」와 [재시작](n14)', () => {
+  it('대기가 3분을 넘으면 「다시 시작하지 않았다」와 [재시작](n14)', () => {
     const onRestart = vi.fn();
     render(<ModelConnectionStatus lane={laneState({ lane: on, pending: true, pendingSince: 0 })} now={3 * 60_000} onRestart={onRestart} />);
-    expect(screen.getByTestId('lane-pending').textContent).toContain('다시 뜨지 않았다');
+    expect(screen.getByTestId('lane-pending').textContent).toContain('다시 시작하지 않았다');
     fireEvent.click(screen.getByTestId('lane-pending-restart'));
     expect(onRestart).toHaveBeenCalled();
     cleanup();

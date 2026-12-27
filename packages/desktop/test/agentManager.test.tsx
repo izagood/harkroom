@@ -119,7 +119,7 @@ describe('AgentsSettings', () => {
     // Task 15: 그리드가 먼저 뜬다 — 폼은 `+` 를 눌러야 열린다.
     fireEvent.click(await screen.findByTestId('agent-create'));
 
-    const options = [...(await screen.findByLabelText('기본 하네스')).querySelectorAll('option')];
+    const options = [...(await screen.findByLabelText('기본 AI 도구')).querySelectorAll('option')];
     expect(options.map((o) => o.value)).toEqual(['claude-code', 'codex']);
     expect(options.map((o) => o.disabled)).toEqual([false, false]);
     expect(options[1]!.textContent).toBe('codex (기본)');
@@ -131,7 +131,7 @@ describe('AgentsSettings', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-create'));
 
-    const options = [...(await screen.findByLabelText('기본 하네스')).querySelectorAll('option')];
+    const options = [...(await screen.findByLabelText('기본 AI 도구')).querySelectorAll('option')];
     expect(options.map((o) => o.value)).toEqual([...RUNNABLE_HARNESSES]);
     expect(options.some((o) => o.disabled)).toBe(false);
   });
@@ -143,7 +143,7 @@ describe('AgentsSettings', () => {
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
     // 만든 에이전트의 화면에는 하네스를 적지 않는다.
-    expect(screen.queryByLabelText('기본 하네스')).toBeNull();
+    expect(screen.queryByLabelText('기본 AI 도구')).toBeNull();
 
     fireEvent.change(screen.getByLabelText('에이전트 지시문'), { target: { value: '고친 지시문' } });
     fireEvent.click(await screen.findByRole('button', { name: '저장' }));
@@ -564,7 +564,7 @@ describe('새 에이전트 기본값', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain('기본값을 불러오지 못했다');
     // 조용한 기본값이 아니다 — 초안 자체가 없으므로 harness 를 고르는 자리도 없다.
-    expect(screen.queryByLabelText('기본 하네스')).toBeNull();
+    expect(screen.queryByLabelText('기본 AI 도구')).toBeNull();
     expect((screen.getByRole('button', { name: '에이전트 만들기' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -577,7 +577,7 @@ describe('새 에이전트 기본값', () => {
     expect(card.textContent).not.toMatch(/claude-code|하네스/);
     fireEvent.click(card);
     await screen.findByTestId('agent-run-columns');
-    expect(screen.queryByLabelText('기본 하네스')).toBeNull();
+    expect(screen.queryByLabelText('기본 AI 도구')).toBeNull();
   });
 });
 

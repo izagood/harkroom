@@ -236,8 +236,8 @@ pub async fn resolve_with(
             }
             None => {
                 let op_id = auth.operator.as_ref().expect("set above").id.clone();
-                // MO2b 켬: 배정이 없으면 허용 표로 판정한다(읽기 실패는 거절).
-                if crate::core::gate_shadow::admits(agent_id, &op_id).await {
+                // MO2b 켬: 배정이 없으면 허용 표로 판정한다. 읽지 못했으면 「배정 없음」(403)이 아니라 오류(5xx)다 — 받지 않는 것은 같다.
+                if crate::core::gate_shadow::admits(agent_id, &op_id).await? {
                     let a: Option<AccountRow> = sqlx::query_as(concat!(
                         "select ",
                         account_cols!(),
