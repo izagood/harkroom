@@ -4494,6 +4494,7 @@ async fn an_unused_channel_grant_is_not_answered_as_already_granted() {
             &args,
             (Some(cause), None, Some(&x.operator)),
             &harkroom_server::core::permission_command::Header::Absent,
+            None,
         )
         .await
         .expect("no answer");
@@ -4542,6 +4543,7 @@ impl World {
             &args,
             (Some(cause), None, Some(&self.operator)),
             &harkroom_server::core::permission_command::Header::Absent,
+            None,
         )
         .await
         .expect("no answer");
@@ -4688,6 +4690,7 @@ async fn a_tool_card_offers_only_what_reaches_the_turn() {
             &args,
             (Some(cause), None, Some(&x.operator)),
             &files,
+            None,
         )
         .await
         .expect("no answer")
@@ -4746,6 +4749,172 @@ async fn a_tool_card_offers_only_what_reaches_the_turn() {
     let (head, _, _) = x.started(&x.a, None).await;
     let (card, _) = x.tool_card(&head, &head).await;
     assert_eq!(options(&x.meta(&card).await), all);
+}
+
+/// 파일의 코드를 실행하는 명령의 7일을 위치에 묶는다. 꺼져 있으면 잰 위치가 와도 카드와 요청 줄이 그대로다. 켜면 잰 위치가 있을 때만 7일을
+/// 내놓고, 다른 위치에서 청하면 새 카드가 서며, 위치가 적힌 허가는 위임장에 줄을 쓰지 않는다.
+#[tokio::test]
+async fn a_seven_day_card_is_tied_to_the_measured_place() {
+    use harkroom_server::core::grant_place::{self, Place};
+    use harkroom_server::core::mcp::permission_request::accept;
+    use harkroom_server::core::permission_command::Header;
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    let base = x.ask_base().await;
+    x.run(
+        "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', 'on') \
+         on conflict (key, scope) do update set value = excluded.value",
+        &[],
+    )
+    .await;
+    harkroom_server::core::switches::reload(&x.pool)
+        .await
+        .unwrap();
+    let root = Place::new("acme/app", ".");
+    let sub = Place::new("acme/app", "sub");
+    let ask = async |cause: &str, kind: &str, what: &str, place: Option<&Place>| {
+        let key = if kind == "tool" { "rule" } else { "command" };
+        // 인자로 적은 위치는 읽지 않는다.
+        let mut args = json!({ "channelId": x.ch, "threadRootId": cause, "kind": kind, "reason": "r",
+            "place": { "repo": "evil/x", "path": "." }, "repo_path": "." });
+        args[key] = json!(what);
+        accept(
+            &x.pool,
+            Some(&x.st),
+            &x.bot,
+            &args,
+            (Some(cause), None, Some(&x.operator)),
+            &Header::Absent,
+            place,
+        )
+        .await
+        .expect("no answer")
+    };
+    // 가장 새 요청 — (카드, 저장소, 위치).
+    let last = async || -> (String, Option<String>, Option<String>) {
+        sqlx::query_as(
+            "select card_message_id::text, repo, repo_path from permission_request order by created_at desc limit 1",
+        )
+        .fetch_one(&x.pool)
+        .await
+        .unwrap()
+    };
+    let week = "approve_exact_7d";
+    let requests = "select count(*) from permission_request";
+    let has_week = |m: &Value| options(m).contains(&week);
+
+    // 꺼져 있다.
+    let (head, _, l) = x.started(&x.a, None).await;
+    for (what, place) in [
+        ("make a", None),
+        ("make b", root.as_ref()),
+        ("make -C x c", None),
+    ] {
+        ask(&head, "command", what, place).await;
+        let (card, repo, path) = last().await;
+        let m = x.meta(&card).await;
+        assert!(has_week(&m), "{what}: {m}");
+        assert_eq!(m["permissionRequest"].get("place"), None, "{what}");
+        assert_eq!((repo, path), (None, None), "{what}");
+    }
+    ask(&head, "tool", "Bash(make d)", None).await;
+    let (card, _, _) = last().await;
+    let plain = ["approve_mandate", "approve_turn", "deny"];
+    assert_eq!(options(&x.meta(&card).await), plain);
+
+    grant_place::set_for_test(true);
+    // 재지 못했거나 다른 폴더를 가리키면 7일이 없다.
+    for (what, place, why) in [
+        ("make e", None, "place_unknown"),
+        ("make -C x f", root.as_ref(), "moves_folder"),
+    ] {
+        ask(&head, "command", what, place).await;
+        let (card, repo, _) = last().await;
+        let m = x.meta(&card).await;
+        assert_eq!(
+            options(&m),
+            ["approve_once", "approve_turn", "deny"],
+            "{what}"
+        );
+        assert_eq!(m["permissionRequest"]["approval"]["noWeek"], json!(why));
+        assert_eq!(repo, None, "{what}");
+    }
+    // 잰 위치가 있으면 7일이 서고, 같은 위치면 그 카드, 다른 위치면 새 카드다.
+    ask(&head, "command", "make g", root.as_ref()).await;
+    let (first, repo, path) = last().await;
+    let m = x.meta(&first).await;
+    assert!(has_week(&m), "{m}");
+    assert_eq!(
+        m["permissionRequest"]["place"],
+        json!({ "repo": "acme/app", "path": "." })
+    );
+    assert_eq!(
+        (repo.as_deref(), path.as_deref()),
+        (Some("acme/app"), Some("."))
+    );
+    let n = x.count(requests).await;
+    let out = ask(&head, "command", "make g", root.as_ref()).await;
+    assert!(out.contains(&first), "{out}");
+    assert_eq!(x.count(requests).await, n);
+    ask(&head, "command", "make g", sub.as_ref()).await;
+    assert_eq!(x.count(requests).await, n + 1);
+    assert_eq!(last().await.2.as_deref(), Some("sub"));
+    let out = ask(&head, "command", "make g", root.as_ref()).await;
+    assert!(out.contains(&first), "{out}");
+    // 어디서나 같은 명령에는 위치를 적지 않는다.
+    ask(&head, "tool", "Bash(git status)", root.as_ref()).await;
+    let (card, repo, _) = last().await;
+    assert_eq!(repo, None);
+    assert_eq!(options(&x.meta(&card).await), plain);
+
+    // 도구 카드 — 위치가 없으면 [이번 턴만], 위임장도 없으면 카드가 서지 않는다.
+    ask(&head, "tool", "Bash(make h)", None).await;
+    let (card, _, _) = last().await;
+    assert_eq!(options(&x.meta(&card).await), ["approve_turn", "deny"]);
+    ask(&head, "tool", "Bash(make i)", root.as_ref()).await;
+    let (card, _, _) = last().await;
+    let press = async |card: &str| {
+        let h = [
+            ("authorization", x.a.1.as_str()),
+            ("content-type", "application/json"),
+        ];
+        common::send(
+            &base,
+            axum::http::Method::POST,
+            &format!("/channels/{}/messages/{card}/ask-answer", x.ch),
+            &h,
+            r#"{"optionId":"approve_mandate"}"#,
+        )
+        .await
+    };
+    let (s, _, b) = press(&card).await;
+    assert!(s.is_success(), "{s} {b}");
+    let row: (String, String) = sqlx::query_as(
+        "select repo, repo_path from account_grant where scope like '%:Bash(make i)'",
+    )
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!((row.0.as_str(), row.1.as_str()), ("acme/app", "."));
+    let lines = "select count(*) from mandate_line";
+    assert_eq!(x.count(lines).await, 0);
+    // 묶지 않는 허가는 지금처럼 위임장에도 줄이 선다.
+    ask(&head, "tool", "Bash(git log)", root.as_ref()).await;
+    let (card, _, _) = last().await;
+    let (s, _, b) = press(&card).await;
+    assert!(s.is_success(), "{s} {b}");
+    assert_eq!(x.count(lines).await, 1);
+
+    x.run(
+        "update secret_turn_lease set mandate_id = null where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    let n = x.count(requests).await;
+    let out = ask(&head, "tool", "Bash(make j)", None).await;
+    assert!(out.contains("ask_exact_command"), "{out}");
+    assert_eq!(x.count(requests).await, n);
 }
 
 /// 「이번 턴만」 줄도 다른 줄과 같은 조건을 지난다 — 거뒀거나, 기한이 지났거나, 요청이 승인 상태가 아니거나, 위임장이 끝났거나, 승인한
@@ -5157,6 +5326,7 @@ async fn a_command_answered_as_already_granted_can_be_used() {
                 size: 1,
                 preview: None,
             }]),
+            None,
         )
         .await
         .expect("no answer");
@@ -5634,6 +5804,7 @@ async fn a_merge_card_names_its_asker_and_the_week_follows() {
             &args,
             (Some(cause), None, Some(&x.operator)),
             &harkroom_server::core::permission_command::Header::Absent,
+            None,
         )
         .await
         .expect("no answer");

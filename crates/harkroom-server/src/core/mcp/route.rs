@@ -128,6 +128,7 @@ pub async fn handle(
     let runner = super::bg_claim::runner(has_operator, &parts.headers);
     // P6-2c: 오퍼레이터가 잰 「정확한 명령」 파일 해시(TS `req.operator ? parseCommandFilesHeader(...) : null`).
     let command_files = command_files_header(has_operator, &parts.headers);
+    let command_place = crate::core::grant_place::from_headers(has_operator, &parts.headers);
     // 회차 글(R1 — 정리 회차를 보통 턴으로): cause 가 그 에이전트 회차의 뿌리 글이면 이 요청은 회차다 — `bg:<id>` 헤더와 같은 문지기
     // (허용 목록·쓰기 상한·run_id)를 탄다. 찾지 못했으면(DB 오류) 보통 턴으로 열지 않고 닫는다.
     let round_job = match (has_operator, cause.as_deref()) {
@@ -148,13 +149,14 @@ pub async fn handle(
     let tools = |tool: &'static str, args: serde_json::Value| -> AnswerFut {
         let bg_job = bg_job.clone();
         let operator_id = operator_id.clone();
-        let (pool, me, cause, turn, writes, command_files) = (
+        let (pool, me, cause, turn, writes, command_files, command_place) = (
             pool.clone(),
             me.clone(),
             cause.clone(),
             turn.clone(),
             writes.clone(),
             command_files.clone(),
+            command_place.clone(),
         );
         Box::pin(async move {
             // 소유자 쪽 기억 지키기 — 어느 답보다 먼저 본다. 회차는 시킨 사람이 없으니 입력 스레드 읽기만 가린다.
@@ -266,6 +268,7 @@ pub async fn handle(
                     &args,
                     (cause.as_deref(), turn.as_deref(), operator_id.as_deref()),
                     &command_files,
+                    command_place.as_ref(),
                 )
                 .await;
             }

@@ -477,6 +477,19 @@ fn pending_of_principal_sql() -> &'static str {
     S.get_or_init(|| crate::core::grant_key::pending_of_principal(PENDING_SQL, 7))
 }
 
+/// [`PENDING_SQL`] 의 위치 판 — 시킨 사람도 가르면 사람 $7 · 위치 $8·$9, 아니면 위치 $7·$8.
+fn pending_of_place_sql(by_principal: bool) -> &'static str {
+    use crate::core::grant_place::pending_of_place;
+    static S: std::sync::OnceLock<[String; 2]> = std::sync::OnceLock::new();
+    let v = S.get_or_init(|| {
+        [
+            pending_of_place(PENDING_SQL, 7),
+            pending_of_place(pending_of_principal_sql(), 8),
+        ]
+    });
+    &v[usize::from(by_principal)]
+}
+
 /// TS `closeSupersededCards` 의 옛 요청 읽기.
 pub(crate) const SUPERSEDED_OLD_SQL: &str = "select id::text, status, card_message_id::text from permission_request \
      where superseded_by = $1::uuid and card_message_id is not null";
@@ -944,6 +957,10 @@ fn command_request_meta(
 const ASK_EXACT_COMMAND: &str = "a tool rule would not reach this turn: it did not start from a person's message and has no mandate — \
      request kind \"command\" with the exact command line instead. If that is refused too, say in the thread what you need: a turn woken by a person's reply can request the rule";
 
+/// 위치에 묶지 못하는 도구 규칙 요청에 하는 답.
+const ASK_WITHOUT_PLACE: &str = "this command runs code from files in the folder it runs in, and a 7-day rule could not be tied to one folder — \
+     request kind \"command\" with the exact command line instead";
+
 fn refusal(code: &'static str) -> String {
     match code {
         "org_wide" => err(
@@ -967,6 +984,7 @@ pub async fn accept(
     args: &Value,
     (cause, turn, operator_id): (Option<&str>, Option<&str>, Option<&str>),
     command_files: &crate::core::permission_command::Header,
+    place: Option<&crate::core::grant_place::Place>,
 ) -> Option<String> {
     use crate::core::decide_stage::{Use, pick};
     use crate::core::msg_post::{iso_ms, now_ms};
@@ -1011,7 +1029,22 @@ pub async fn accept(
             Err(c) => return Some(refusal(c)),
         }
     };
+    // 7일을 위치에 묶는가 — 꺼져 있으면 `None` 이고 아래 길은 그대로다. `Err` 면 이 요청에는 7일이 없다.
+    let placed = (crate::core::grant_place::on(&me.id)
+        && matches!(a.kind, Kind::Tool | Kind::Command))
+    .then(|| match crate::core::approval_line::week_rule(&target) {
+        _ if a.kind == Kind::Tool => crate::core::grant_place::check(&target, place),
+        Ok(rule) => crate::core::grant_place::check(&rule, place),
+        Err(why) => Err(why),
+    });
+    let at = placed.as_ref().and_then(|p| p.as_ref().ok()?.as_ref());
     let mut read_privs = ACCEPT_READ_PRIVILEGES.to_vec();
+    if placed.is_some() {
+        read_privs.extend([
+            ("permission_request.repo", "SELECT"),
+            ("permission_request.repo_path", "SELECT"),
+        ]);
+    }
     if files.is_some() {
         read_privs.extend_from_slice(COMMAND_READ_PRIVILEGES);
     }
@@ -1036,6 +1069,9 @@ pub async fn accept(
         }
         _ => None,
     };
+    if placed.is_some() {
+        privs.extend_from_slice(crate::core::grant_place::REQUEST_PRIVILEGES);
+    }
     privs.extend_from_slice(pc::LINK_PUSH_PRIVILEGES);
     privs.extend_from_slice(super::message_ask::DENIAL_CARD_PATCH_PRIVILEGES);
     // P6-2b: 대체될 옛 카드가 있는지는 tx 안에서야 알므로 닫기 칸도 미리 본다.
@@ -1181,10 +1217,10 @@ pub async fn accept(
         Kind::Command => "command",
         Kind::Scope => "scope",
     };
-    let mut q = sqlx::query_as(if by_principal {
-        pending_of_principal_sql()
-    } else {
-        PENDING_SQL
+    let mut q = sqlx::query_as(match (by_principal, placed.is_some()) {
+        (true, false) => pending_of_principal_sql(),
+        (false, false) => PENDING_SQL,
+        (p, true) => pending_of_place_sql(p),
     })
     .bind(&me.id)
     .bind(kind)
@@ -1194,6 +1230,9 @@ pub async fn accept(
     .bind(&now_iso);
     if by_principal {
         q = q.bind(principal.as_deref());
+    }
+    if placed.is_some() {
+        q = q.bind(at.map(|p| p.repo())).bind(at.map(|p| p.path()));
     }
     let pending: Option<(String, Option<String>)> = q.fetch_optional(read).await.ok()?;
     // 기다리는 카드의 파일이 지금 잰 것과 다르면 그 카드를 가리키지 않고 새로 묻는다(옛 카드는 새 카드가 대체한다). 견주지 못하면 있던
@@ -1234,12 +1273,25 @@ pub async fn accept(
         return Some(err("work_not_open", crate::core::card_work::NOT_REACHABLE));
     }
     // 사람에게서 이어지지 않은 턴에는 오래 가는 도구 허가가 실리지 않는다 — 카드에는 [이번 턴만]을 두고, 그것을 적을 위임장이 없으면 세우지 않는다.
+    // 위치에 묶지 못하는 도구 규칙도 같다.
     let turn_only = a.kind == Kind::Tool
-        && crate::core::tool_work_judge::starter(&me.id, cause.filter(|_| operator), operator_id)
+        && (matches!(placed, Some(Err(_)))
+            || crate::core::tool_work_judge::starter(
+                &me.id,
+                cause.filter(|_| operator),
+                operator_id,
+            )
             .await
-            .is_some_and(|s| !s.is_person());
+            .is_some_and(|s| !s.is_person()));
     if turn_only && mandate.is_none() {
-        return Some(err("ask_exact_command", ASK_EXACT_COMMAND));
+        return Some(err(
+            "ask_exact_command",
+            if matches!(placed, Some(Err(_))) {
+                ASK_WITHOUT_PLACE
+            } else {
+                ASK_EXACT_COMMAND
+            },
+        ));
     }
     let reason = args.get("reason")?.as_str()?;
     let chip = match mandate.as_deref() {
@@ -1287,6 +1339,13 @@ pub async fn accept(
                         principal.is_some(),
                         &measured,
                     );
+                    let offer = match &placed {
+                        Some(Err(why)) => offer.without_week(*why),
+                        _ => offer,
+                    };
+                    if let Some(p) = at.filter(|_| offer.week.is_ok()) {
+                        pr_meta[crate::core::grant_place::META_KEY] = p.meta();
+                    }
                     pr_meta[crate::core::approval_line::META_KEY] = offer.meta();
                     pr_meta["line"]["limits"] = offer.limits();
                     let body = pcmd::offer_card_body(
@@ -1335,6 +1394,9 @@ pub async fn accept(
                 );
                 if by_principal {
                     pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
+                }
+                if let Some(p) = at {
+                    pr_meta[crate::core::grant_place::META_KEY] = p.meta();
                 }
                 let shown = pr_meta["target"].as_str()?.to_owned();
                 let body = pc::plain_card_body(
@@ -1404,6 +1466,7 @@ pub async fn accept(
         principal_of: cause
             .filter(|_| by_principal && operator)
             .map(|c| (key, me.id.as_str(), c, operator_id)),
+        place: at,
         request_id: std::sync::OnceLock::new(),
         closes_old: std::sync::OnceLock::new(),
     };
@@ -1452,6 +1515,8 @@ struct RequestHook<'a> {
         &'a str,
         Option<&'a str>,
     )>,
+    /// 7일을 묶을 저장소와 위치([`crate::core::grant_place::STAMP_SQL`]).
+    place: Option<&'a crate::core::grant_place::Place>,
     request_id: std::sync::OnceLock<String>,
     /// 이 tx 에서 대체한 옛 요청에 카드가 붙어 있었나 — 커밋 뒤 [`close_superseded_cards`] 를 부를지.
     closes_old: std::sync::OnceLock<bool>,
@@ -1479,6 +1544,14 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
                 sqlx::query(crate::core::approval_line::NOTED_SQL)
                     .bind(&request_id)
                     .bind(d)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            if let Some(p) = self.place {
+                sqlx::query(crate::core::grant_place::STAMP_SQL)
+                    .bind(&request_id)
+                    .bind(p.repo())
+                    .bind(p.path())
                     .execute(&mut **tx)
                     .await?;
             }

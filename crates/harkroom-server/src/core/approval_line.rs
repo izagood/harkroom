@@ -283,6 +283,10 @@ pub enum NoWeek {
     ReadsFiles,
     /// 시킨 사람별로 가르는데 시킨 사람을 모른다.
     AskerUnknown,
+    /// 위치에 묶어야 하는데 위치를 모른다([`super::grant_place`]).
+    PlaceUnknown,
+    /// 지금 폴더가 아닌 곳을 가리킨다([`super::grant_place::moves_folder`]).
+    MovesFolder,
 }
 
 impl NoWeek {
@@ -293,6 +297,8 @@ impl NoWeek {
             NoWeek::NotListed => "not_listed",
             NoWeek::ReadsFiles => "reads_files",
             NoWeek::AskerUnknown => "asker_unknown",
+            NoWeek::PlaceUnknown => "place_unknown",
+            NoWeek::MovesFolder => "moves_folder",
         }
     }
 }
@@ -384,6 +390,13 @@ pub fn offer(command: &str, by_principal: bool, asker_known: bool, measured: &[&
 }
 
 impl Offer {
+    /// 7일을 뺀다. 이미 없으면 앞의 까닭을 남긴다.
+    pub fn without_week(mut self, why: NoWeek) -> Offer {
+        self.week = self.week.and(Err(why));
+        self.runs_file_code = false;
+        self
+    }
+
     pub fn meta(&self) -> Value {
         json!({
             "week": self.week.is_ok(),
