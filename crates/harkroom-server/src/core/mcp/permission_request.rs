@@ -440,16 +440,29 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
 const OWNER_SQL: &str = "select c.owner_account_id::text from account a join agent_config c on c.account_id = a.id \
      where a.id = $1::uuid and a.kind = 'agent'";
 
-/// TS `openPermissionRequest` 의 「이미 있는 grant」 — 위치가 적힌 줄은 뺀다(머지 줄에는 위치가 없다).
+/// 「이미 있는 grant」 — 위치가 적힌 줄은 뺀다(머지 줄에는 위치가 없다). [`live_grant_sql`] 이 준 사람의 조건을 더한다.
 pub(crate) const LIVE_GRANT_SQL: &str = "select (extract(epoch from expires_at) * 1000)::bigint from account_grant \
      where account_id = $1::uuid and capability = $2 and scope = $3 and (expires_at is null or expires_at > $4::timestamptz) \
-     and repo = '' and repo_path = '' \
-     order by account_grant.expires_at desc nulls first limit 1";
+     and repo = '' and repo_path = ''";
 
-/// [`LIVE_GRANT_SQL`] 의 시킨 사람 판($5) — 모르면(null) 맞는 줄이 없다.
+/// [`LIVE_GRANT_SQL`] 에 턴에 싣는 규칙(`grant_tool_allows`)·머지 허가(`repo_grant_for`)와 같은 「준 사람이 지금도 정할 수 있나」를
+/// 더한 것. `$5` 는 채널.
+fn live_grant_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let giver = crate::core::merge_checks::may_decide_sql(
+            "account_grant.account_id",
+            "account_grant.granted_by",
+            "$5::uuid",
+        );
+        format!("{LIVE_GRANT_SQL} and {giver} order by account_grant.expires_at desc nulls first limit 1")
+    })
+}
+
+/// [`live_grant_sql`] 의 시킨 사람 판($6) — 모르면(null) 맞는 줄이 없다.
 fn live_grant_of_principal_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    S.get_or_init(|| crate::core::grant_key::matching(LIVE_GRANT_SQL, 5))
+    S.get_or_init(|| crate::core::grant_key::matching(live_grant_sql(), 6))
 }
 
 /// TS `openPermissionRequest` 의 「이미 기다리는 요청」(거절에서 오지 않은 요청 — `denial` 이 null).
@@ -633,6 +646,7 @@ pub(crate) const ACCEPT_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("account_grant.capability", "SELECT"),
     ("account_grant.scope", "SELECT"),
     ("account_grant.expires_at", "SELECT"),
+    ("account_grant.granted_by", "SELECT"),
     ("account_grant.repo", "SELECT"),
     ("account_grant.repo_path", "SELECT"),
     ("permission_request.id", "SELECT"),
@@ -707,11 +721,25 @@ fn accepted_target(a: &Args<'_>) -> Result<Option<Target>, &'static str> {
 
 // ── P6-2c: kind=command ─────────────────────────────────────────────────────────────────────────────────────────────
 
-/// TS `openCommandRequest` 의 「이미 있는 grant」 — 같은 스레드의 같은 명령, 쓰지 않은 1회짜리이거나 기한 안의 1시간짜리.
+/// 「이미 있는 grant」 — 같은 스레드의 같은 명령·같은 파일(`$6`), 쓰지 않은 1회짜리이거나 기한 안의 1시간짜리.
+/// [`command_live_sql`] 이 준 사람의 조건을 더한다.
 const COMMAND_LIVE_SQL: &str = "select (extract(epoch from expires_at) * 1000)::bigint from command_grant \
      where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and command = $4 \
        and expires_at > $5::timestamptz and (not single_use or used_at is null) and lease_id is null \
-     order by expires_at desc limit 1";
+       and file_digests = $6::jsonb";
+
+/// [`COMMAND_LIVE_SQL`] 에 `grant_match_command` 와 같은 「준 사람이 지금도 정할 수 있나」를 더한 것.
+fn command_live_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let giver = crate::core::merge_checks::may_decide_sql(
+            "command_grant.agent_id",
+            "command_grant.granted_by",
+            "command_grant.channel_id",
+        );
+        format!("{COMMAND_LIVE_SQL} and {giver} order by expires_at desc limit 1")
+    })
+}
 
 /// TS `openCommandRequest` 의 `file_digests` 적기.
 const COMMAND_DIGESTS_SQL: &str =
@@ -777,6 +805,8 @@ const COMMAND_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("command_grant.single_use", "SELECT"),
     ("command_grant.used_at", "SELECT"),
     ("command_grant.lease_id", "SELECT"),
+    ("command_grant.granted_by", "SELECT"),
+    ("command_grant.file_digests", "SELECT"),
 ];
 
 /// kind=command 에 더 쓰는 칸.
@@ -934,6 +964,7 @@ pub async fn accept(
     (cause, turn, operator_id): (Option<&str>, Option<&str>, Option<&str>),
     command_files: &crate::core::permission_command::Header,
 ) -> Option<String> {
+    use crate::core::decide_stage::{Use, pick};
     use crate::core::msg_post::{iso_ms, now_ms};
     use crate::core::permission_card as pc;
     use crate::core::permission_command as pcmd;
@@ -1036,7 +1067,8 @@ pub async fn accept(
     // 보며, 새 요청과 카드에 그 사람을 적는다.
     let by_principal =
         matches!(a.kind, Kind::Tool | Kind::Command) && crate::core::grant_key::on(&me.id);
-    let principal: Option<String> = if by_principal {
+    let staged = crate::core::decide_stage::on(&me.id);
+    let principal: Option<String> = if by_principal || (staged && a.kind == Kind::Command) {
         crate::core::grant_key::turn_principal(
             read,
             &me.id,
@@ -1048,35 +1080,39 @@ pub async fn accept(
     } else {
         None
     };
+    let digests = files.as_deref().map(pcmd::canonical_digests_json);
     let live: Option<Option<i64>> = if scope_ready.is_some() {
         None
     } else if files.is_some() {
-        sqlx::query_scalar(COMMAND_LIVE_SQL)
+        let sql = pick(&me.id, command_live_sql(), Use::CommandAsker);
+        let mut q = sqlx::query_scalar(sql)
             .bind(&me.id)
             .bind(a.channel_id)
             .bind(thread)
             .bind(&target)
             .bind(&now_iso)
-            .fetch_optional(read)
-            .await
-            .ok()?
+            .bind(digests.as_deref());
+        if !std::ptr::eq(sql, command_live_sql()) {
+            q = q.bind(principal.as_deref());
+        }
+        q.fetch_optional(read).await.ok()?
     } else {
         let mut q = sqlx::query_scalar(if by_principal {
-            live_grant_of_principal_sql()
+            pick(&me.id, live_grant_of_principal_sql(), Use::Principal)
         } else {
-            LIVE_GRANT_SQL
+            pick(&me.id, live_grant_sql(), Use::OwnerOnly)
         })
         .bind(&me.id)
         .bind(cap)
         .bind(&scope)
-        .bind(&now_iso);
+        .bind(&now_iso)
+        .bind(a.channel_id);
         if by_principal {
             q = q.bind(principal.as_deref());
         }
         q.fetch_optional(read).await.ok()?
     };
     // 기기를 넘겨받은 턴이면 앞 기기의 임대에 묶인 1회 승인도 이미 있는 것으로 답한다(쓰는 것은 `match` 가 한다).
-    let digests = files.as_deref().map(pcmd::canonical_digests_json);
     let handed = match (bind_turn, operator_id) {
         (Some(c), Some(op)) if live.is_none() => {
             crate::core::lease_handed::of_turn(read, &me.id, c, op).await
