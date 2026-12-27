@@ -1840,7 +1840,10 @@ mod tests {
             !TIER_SQL.contains("agent_harness"),
             "단일 판은 새 표를 안 읽는다"
         );
-        assert!(!TIER_SQL.contains("operator_capability"));
+        assert!(
+            !TIER_SQL.contains("installed") && !TIER_SQL.contains("'harnesses'"),
+            "단일 판은 기기의 하네스 설치 보고를 안 읽는다(붙은 때 `updated_at` 만 읽는다)"
+        );
         assert!(
             !TIER_SQL.contains("x.harness"),
             "단일 판은 줄 하네스 칸을 안 읽는다"
