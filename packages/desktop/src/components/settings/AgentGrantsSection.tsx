@@ -675,7 +675,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
           title={revoking.capability === SECRET_CAP
             ? t('agents.grants.secretCreateRevokeTitle', { handle: agent.handle })
             : revoking.capability === TOOL_CAP
-            ? t('toolAllow.revokeTitle', { rule: revoking.scope.replace(/^tool:[^:]+:/, '') })
+            ? revoking.hidden ? t('toolAllow.revokeHiddenTitle') : t('toolAllow.revokeTitle', { rule: revoking.scope.replace(/^tool:[^:]+:/, '') })
             : revoking.capability === 'api.call'
             ? t('apiGrant.revokeTitle', { name: connectors.find((c) => `connector:${c.id}` === revoking.scope)?.name ?? '' })
             : revoking.capability === READ_CAP
@@ -703,7 +703,9 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
             const g = revoking;
             setRevoking(null);
             void run(async () => {
-              await getController().deleteGrant(agent.id, g.capability, g.scope);
+              // 시킨 사람마다 줄이 따로인 서버에서는 같은 명령의 줄이 여럿이다 — 그 줄 하나만 거둔다.
+              if (g.id && (g.hidden || g.principal)) await getController().deleteGrantById(agent.id, g.id);
+              else await getController().deleteGrant(agent.id, g.capability, g.scope);
               // 만료된 줄이 바뀌었으니 「N개는 남겼다」의 수는 이제 틀리다(다시 주기도 같다).
               if (g.capability === TOOL_CAP) setKeptExpired(0);
             });

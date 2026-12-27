@@ -16,6 +16,18 @@ const shorten = (name: string): string => {
   return chars.length > NAME_MAX ? `${chars.slice(0, NAME_MAX - 1).join('')}…` : name;
 };
 
+/** 이름 둘을 나란히 적을 때 하나의 폭(라틴 글자 수). 한글·한자·가나는 두 칸으로 센다 — 글자 수로 세면 폭 420 에서 「시킨 일」이 밀려난다. */
+const PAIR_WIDTH = 14;
+const widthOf = (c: string): number => (/[\u1100-\u11ff\u2e80-\ud7af\uf900-\ufaff\uff00-\uff60]/.test(c) ? 2 : 1);
+const shortenPair = (name: string): string => {
+  const chars = [...name];
+  if (chars.reduce((n, c) => n + widthOf(c), 0) <= PAIR_WIDTH) return name;
+  let used = 1; // 말줄임표
+  const kept: string[] = [];
+  for (const c of chars) { used += widthOf(c); if (used > PAIR_WIDTH) break; kept.push(c); }
+  return `${kept.join('')}…`;
+};
+
 export function RequesterChip({ by, accounts, meId, testId }: {
   by: AgentTurnRequester | undefined;
   accounts: Record<string, AccountView>;
@@ -39,7 +51,8 @@ export function RequesterChip({ by, accounts, meId, testId }: {
       : t('agentTurns.byMany', { name: name(first), n: others.length - 1 });
   };
   // 긴 이름은 이름만 줄인다 — 통째로 자르면 「시킨 일」이 사라져 무슨 표시인지 모른다. 온 이름은 `title` 에 있다.
-  const label = describe((id) => shorten(nameOf(id)));
+  const pair = !mine && others.length === 2;
+  const label = describe((id) => (accounts[id] ? (pair ? shortenPair : shorten)(nameOf(id)) : nameOf(id)));
   const onlyMe = mine && !first;
   // 얼굴은 둘까지. 나를 앞에 둔다 — 글의 차례와 같다.
   const faces = onlyMe ? [] : [...(mine ? [meId] : []), ...others].slice(0, 2);
