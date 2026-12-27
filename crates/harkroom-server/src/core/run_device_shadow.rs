@@ -8,9 +8,11 @@
 //! | 이름이 `default` 인 codex 풀 | 한 기기에만 묶는다 — 로그인만 해도 생기는 이름이라 기기마다 다른 계정일 수 있다. 지금은 [옛 줄](#옛-줄) 조건 |
 //! | 기기 로그인 | 줄에 적힌 기기 |
 //! | 기기가 안 적힌 옛 로그인 줄 | [옛 줄](#옛-줄) 조건 |
-//! | API 키 | 줄에 적은 기기(`agent_exec_credential_device`). 적은 것이 없으면 모름 |
+//! | 자격을 한 번도 설정하지 않은 에이전트 | 지금은 도는 기기의 로그인으로 돈다 — 기기가 안 적힌 옛 로그인 줄과 같다 |
+//! | API 키 | 줄에 적은 기기(`agent_exec_credential_device`). 적은 것이 없거나 적힌 기기가 모두 폐기됐으면 모름(기기를 다시 등록하면 옛 id 만 남는다) |
 //!
 //! 모든 줄에 같은 조건이 붙는다: 에이전트 주인 = 기기 주인 = 줄을 넣은 사람(풀·기기 로그인은 = 자격 주인), 기기는 폐기되지 않음.
+//! 지금 판정은 키 줄과 옛 로그인 줄을 넣은 사람을 보지 않는다 — 주인이 넣지 않은 그 줄 때문에 멈추는 짝은 `would_stop_not_owner` 로 따로 센다.
 //! 기기가 꺼져 있는 것은 보지 않는다 — 꺼져도 자리는 남는다. 로그인이 모두 풀린 기기(`usable` = 0)는 쉰다.
 //!
 //! # 옛 줄
@@ -42,6 +44,7 @@ pub const RUN_SHADOW_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_operator_allow", "SELECT"),
     ("agent_exec_credential", "SELECT"),
     ("agent_exec_credential_device", "SELECT"),
+    ("agent_exec_credential_set", "SELECT"),
     ("exec_credential", "SELECT"),
     ("credential_presence", "SELECT"),
     ("operator.id", "SELECT"),
@@ -53,9 +56,11 @@ pub const RUN_SHADOW_PRIVILEGES: &[(&str, &str)] = &[
 
 /// (에이전트, 기기)마다 한 줄 — 지금 받거나(`now_runs`) 새 계산의 근거가 있는(`runs`·`rests`) 짝만.
 /// `$1` = 문지기가 더한 기기도 받나(`gate_shadow::gate_on`) · `$2` = 에이전트 하나로 좁히기(null 이면 전부).
-/// `undecided` 는 그 에이전트에 기기를 정할 수 없는 줄이 있나.
+/// `undecided` 는 그 에이전트에 기기를 정할 수 없는 줄이 있나 · `skipped` 는 주인이 넣지 않은(넣은 이가 빈 것 포함) 키·옛 로그인 줄이 있나.
+/// 미설정 에이전트의 줄은 자격 id 가 없다(null) — 그래서 `basis` 와 `is not distinct from` 으로 잇는다.
 pub const PAIRS_SQL: &str = "with ag as ( \
-       select a.id, g.owner_account_id as owner, coalesce(g.credential_scope, 'none') as scope \
+       select a.id, g.owner_account_id as owner, coalesce(g.credential_scope, 'none') as scope, \
+              exists (select 1 from agent_exec_credential_set z where z.agent_id = a.id) as configured \
          from account a left join agent_config g on g.account_id = a.id \
         where a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null \
           and ($2::uuid is null or a.id = $2::uuid) \
@@ -71,6 +76,13 @@ pub const PAIRS_SQL: &str = "with ag as ( \
          join agent_exec_credential x on x.agent_id = ag.id and x.added_by = ag.owner \
          join exec_credential c on c.id = x.credential_id \
         where c.kind = 'key' or (c.kind = 'local' and c.operator_id is null) or c.owner_account_id = ag.owner \
+       union all \
+       select ag.id, ag.owner, null::uuid, null::uuid, 'old', false from ag where not ag.configured \
+     ), skipped as ( \
+       select distinct ag.id as agent_id from ag \
+         join agent_exec_credential x on x.agent_id = ag.id and x.added_by is distinct from ag.owner \
+         join exec_credential c on c.id = x.credential_id \
+        where c.kind = 'key' or (c.kind = 'local' and c.operator_id is null) \
      ), basis as ( \
        select l.agent_id, l.cred_id, p.operator_id, coalesce(p.usable, 1) > 0 as awake \
          from line l join credential_presence p on p.credential_id = l.cred_id \
@@ -96,8 +108,9 @@ pub const PAIRS_SQL: &str = "with ag as ( \
           and exists (select 1 from secret_turn_lease t where t.agent_id = l.agent_id and t.operator_id = o.id) \
      ), undecided as ( \
        select distinct l.agent_id from line l \
-        where (l.how = 'old' and not exists (select 1 from basis b where b.agent_id = l.agent_id and b.cred_id = l.cred_id)) \
+        where (l.how = 'old' and not exists (select 1 from basis b where b.agent_id = l.agent_id and b.cred_id is not distinct from l.cred_id)) \
            or (l.how = 'key' and not exists (select 1 from agent_exec_credential_device d \
+                                               join operator o on o.id = d.operator_id and o.revoked_at is null \
                                               where d.agent_id = l.agent_id and d.credential_id = l.cred_id)) \
      ), now_on as ( \
        select s.agent_id, s.operator_id from agent_assignment s \
@@ -115,6 +128,7 @@ pub const PAIRS_SQL: &str = "with ag as ( \
             exists (select 1 from basis b where b.agent_id = pair.agent_id and b.operator_id = pair.operator_id and b.awake), \
             exists (select 1 from basis b where b.agent_id = pair.agent_id and b.operator_id = pair.operator_id and not b.awake), \
             exists (select 1 from undecided u where u.agent_id = pair.agent_id), \
+            exists (select 1 from skipped k where k.agent_id = pair.agent_id), \
             o.owner_account_id is distinct from ag.owner \
        from pair join ag on ag.id = pair.agent_id join operator o on o.id = pair.operator_id \
       order by 1, 2";
@@ -132,6 +146,8 @@ pub struct Pair {
     pub rests: bool,
     /// 그 에이전트에 기기를 정할 수 없는 줄이 있다.
     pub undecided: bool,
+    /// 주인이 넣지 않은 키·옛 로그인 줄이 있다 — 새 계산은 세지 않는다.
+    pub skipped: bool,
     /// 기기 주인이 에이전트 주인이 아니다.
     pub foreign: bool,
 }
@@ -147,6 +163,8 @@ pub enum Verdict {
     WouldStopForeign,
     /// 로그인이 모두 풀려 쉰다(다시 로그인하면 돌아온다).
     WouldRest,
+    /// 주인이 넣지 않은 키·옛 로그인 줄뿐이라 멈춘다 — 지금은 그 줄로 돌 수 있다.
+    WouldStopNotOwner,
     /// 근거가 없어 멈춘다.
     WouldStop,
     /// 기기를 정할 수 없는 줄이 있어 모른다.
@@ -162,6 +180,7 @@ impl Verdict {
             Self::WouldRun => "would_run",
             Self::WouldStopForeign => "would_stop_foreign",
             Self::WouldRest => "would_rest",
+            Self::WouldStopNotOwner => "would_stop_not_owner",
             Self::WouldStop => "would_stop",
             Self::Unknown => "unknown",
             Self::StaysOff => "stays_off",
@@ -183,6 +202,7 @@ pub fn verdict(p: &Pair) -> Verdict {
         (true, false) if p.foreign => Verdict::WouldStopForeign,
         (true, false) if p.undecided => Verdict::Unknown,
         (true, false) if p.rests => Verdict::WouldRest,
+        (true, false) if p.skipped => Verdict::WouldStopNotOwner,
         (true, false) => Verdict::WouldStop,
     }
 }
@@ -193,7 +213,8 @@ pub async fn pairs(
     allow_counts: bool,
     agent: Option<&str>,
 ) -> Result<Vec<Pair>, sqlx::Error> {
-    let rows: Vec<(String, String, bool, bool, bool, bool, bool)> = sqlx::query_as(PAIRS_SQL)
+    type Row = (String, String, bool, bool, bool, bool, bool, bool);
+    let rows: Vec<Row> = sqlx::query_as(PAIRS_SQL)
         .bind(allow_counts)
         .bind(agent)
         .fetch_all(pool)
@@ -201,13 +222,14 @@ pub async fn pairs(
     Ok(rows
         .into_iter()
         .map(
-            |(agent, device, now_runs, runs, rests, undecided, foreign)| Pair {
+            |(agent, device, now_runs, runs, rests, undecided, skipped, foreign)| Pair {
                 agent,
                 device,
                 now_runs,
                 runs,
                 rests,
                 undecided,
+                skipped,
                 foreign,
             },
         )
@@ -265,6 +287,7 @@ pub fn summary(pairs: &[Pair]) -> String {
         Verdict::Same,
         Verdict::WouldRun,
         Verdict::WouldStop,
+        Verdict::WouldStopNotOwner,
         Verdict::WouldStopForeign,
         Verdict::WouldRest,
         Verdict::Unknown,
@@ -324,6 +347,7 @@ mod tests {
             runs,
             rests: false,
             undecided: false,
+            skipped: false,
             foreign: false,
         }
     }
@@ -346,9 +370,15 @@ mod tests {
         assert_eq!(verdict(&foreign), Verdict::WouldStopForeign);
         let rest = Pair {
             rests: true,
-            ..stop
+            skipped: true,
+            ..stop.clone()
         };
         assert_eq!(verdict(&rest), Verdict::WouldRest);
+        let skipped = Pair {
+            skipped: true,
+            ..stop
+        };
+        assert_eq!(verdict(&skipped), Verdict::WouldStopNotOwner);
     }
 
     #[test]

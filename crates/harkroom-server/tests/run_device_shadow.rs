@@ -97,6 +97,18 @@ async fn put_line(pool: &PgPool, agent: &str, cred: &str, by: &str) {
     .await;
 }
 
+async fn added_by(pool: &PgPool, agent: &str, cred: &str, by: Option<&str>) {
+    sqlx::query(
+        "update agent_exec_credential set added_by = $3::uuid where agent_id = $1::uuid and credential_id = $2::uuid",
+    )
+    .bind(agent)
+    .bind(cred)
+    .bind(by)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn drop_line(pool: &PgPool, agent: &str, cred: &str) {
     run(
         pool,
@@ -177,7 +189,26 @@ async fn each_line_kind_names_its_devices() {
     let all = [a.as_str(), b.as_str(), theirs.as_str()];
     use Verdict::*;
 
-    // 줄이 없으면 배정 기기는 근거가 없다.
+    // 한 번도 설정하지 않은 에이전트: 옛 로그인 줄과 같다 — 배정 기기에서 돈 기록이 있어야 그 기기로 본다.
+    let fresh = agent(&pool, "rds-fresh", &me).await;
+    assign(&pool, &fresh, &a, &me).await;
+    assert_eq!(
+        got(&pool, &fresh, false, &all).await,
+        [Some(Unknown), None, None]
+    );
+    ran(&pool, &fresh, &a, &me, "rds-ran-fresh").await;
+    assert_eq!(
+        got(&pool, &fresh, false, &all).await,
+        [Some(Same), None, None]
+    );
+
+    // 설정했는데 줄이 없으면 배정 기기는 근거가 없다.
+    run(
+        &pool,
+        "insert into agent_exec_credential_set(agent_id) values ($1::uuid)",
+        &[&ag],
+    )
+    .await;
     assign(&pool, &ag, &a, &me).await;
     assert_eq!(
         got(&pool, &ag, false, &all).await,
@@ -259,6 +290,31 @@ async fn each_line_kind_names_its_devices() {
         got(&pool, &ag, false, &all).await,
         [Some(WouldStop), Some(WouldRun), None]
     );
+    // 적힌 기기가 폐기되면 다시 모름이다 — 다시 등록한 기기의 새 id 는 표에 없다.
+    run(
+        &pool,
+        "update operator set revoked_at = now() where id = $1::uuid",
+        &[&b],
+    )
+    .await;
+    assert_eq!(
+        got(&pool, &ag, false, &all).await,
+        [Some(Unknown), None, None]
+    );
+    run(
+        &pool,
+        "update operator set revoked_at = null where id = $1::uuid",
+        &[&b],
+    )
+    .await;
+    // 주인이 넣지 않은 키 줄(넣은 이가 빈 것도)은 까닭을 따로 센다.
+    for by in [Some(other.as_str()), None] {
+        added_by(&pool, &ag, &k, by).await;
+        assert_eq!(
+            got(&pool, &ag, false, &all).await,
+            [Some(WouldStopNotOwner), None, None]
+        );
+    }
     drop_line(&pool, &ag, &k).await;
 
     // 남의 기기에 배정돼 있으면 모르는 줄이 있어도 멈춘다.
@@ -280,6 +336,11 @@ async fn each_line_kind_names_its_devices() {
     assert_eq!(got(&pool, &ag, false, &[&a]).await, [Some(Unknown)]);
     ran(&pool, &ag, &a, &me, "rds-ran-a").await;
     assert_eq!(got(&pool, &ag, false, &all).await, [Some(Same), None, None]);
+    added_by(&pool, &ag, &local, None).await;
+    assert_eq!(
+        got(&pool, &ag, false, &[&a]).await,
+        [Some(WouldStopNotOwner)]
+    );
     drop_line(&pool, &ag, &local).await;
 
     // codex 의 `default` 는 두 기기에 있어도 돌던 배정 기기 하나다.
