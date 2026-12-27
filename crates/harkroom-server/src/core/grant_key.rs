@@ -14,6 +14,7 @@
 //! 머지 줄은 아직 이 열쇠를 쓰지 않는다. API·사람 권한 줄에는 적을 수 없다(293 의 check 가 막는다).
 //!
 //! 스위치를 켜도 [`check`] 가 통과하지 않았으면 꺼진 것과 같다 — 기본 키에 이 칸들이 들어 있어야 두 사람의 줄이 서로 덮지 않는다.
+use super::tool_work_judge::{PRESSER_PRIVILEGES, presser};
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -99,11 +100,12 @@ const TURN_PRINCIPAL_SQL: &str = "select l.principal_account_id::text from secre
       order by l.created_at desc limit 1";
 
 /// 일로 보는 판([`super::tool_work_judge`] 이 켜져 있을 때)의 시킨 사람 — 고르는 임대는 [`TURN_PRINCIPAL_SQL`] 과 같고, 값은 그 임대에 적힌
-/// 일을 시킨 사람이다. 일이 없거나 이 에이전트가 담당이 아니면 비운다(임대의 값으로 채우지 않는다).
+/// 일을 시킨 사람이다. 일이 비었으면 원인 글이 누름 줄일 때 누른 사람이다([`presser`](super::tool_work_judge::presser) — 채널 도구 허가를 실을지와
+/// 같은 판정). 그 밖에 일이 없거나 이 에이전트가 담당이 아니면 비운다(임대의 값으로 채우지 않는다).
 macro_rules! work_asker {
-    ($agent:literal, $cause:literal, $operator:literal, $value:literal) => {
+    ($agent:literal, $cause:literal, $operator:literal, $cast:literal) => {
         concat!(
-            "select ", $value, " from secret_turn_lease l \
+            "select (case when l.auth_work_id is null then ", presser!("l"), " else k.requester_account_id end)", $cast, " from secret_turn_lease l \
                left join auth_work k on k.id = l.auth_work_id and k.assignee_account_id = l.agent_id \
               where l.agent_id = ", $agent, "::uuid and l.cause_message_id = ", $cause, "::uuid \
                 and (", $operator, "::uuid is null or l.operator_id = ", $operator, "::uuid) \
@@ -112,7 +114,20 @@ macro_rules! work_asker {
         )
     };
 }
-const TURN_ASKER_SQL: &str = work_asker!("$1", "$2", "$3", "k.requester_account_id::text");
+const TURN_ASKER_SQL: &str = work_asker!("$1", "$2", "$3", "::text");
+
+/// 일로 보는 판이 더 읽는 칸 — [`turn_principal`] 은 읽기 풀이, [`stamp_request_sql`] 은 쓰기 풀이 쓰므로 켜기 전에 **두 풀 모두**
+/// 이것과 [`GRANT_KEY_PRIVILEGES`] 의 임대 칸을 확인한다.
+pub fn asker_privileges() -> Vec<(&'static str, &'static str)> {
+    let mut v = PRESSER_PRIVILEGES.to_vec();
+    v.extend([
+        ("secret_turn_lease.auth_work_id", "SELECT"),
+        ("auth_work.id", "SELECT"),
+        ("auth_work.assignee_account_id", "SELECT"),
+        ("auth_work.requester_account_id", "SELECT"),
+    ]);
+    v
+}
 
 /// 임대가 없거나 비어 있으면 `None`(모름).
 pub async fn turn_principal(
@@ -148,7 +163,7 @@ const STAMP_REQUEST_SQL: &str = "update permission_request set principal_account
 /// [`STAMP_REQUEST_SQL`] 의 일로 보는 판 — 값은 [`TURN_ASKER_SQL`] 과 같다.
 const STAMP_ASKER_SQL: &str = concat!(
     "update permission_request set principal_account_id = (",
-    work_asker!("$2", "$3", "$4", "k.requester_account_id"),
+    work_asker!("$2", "$3", "$4", ""),
     ") where id = $1::uuid"
 );
 
