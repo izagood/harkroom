@@ -59,7 +59,7 @@ import { getExternalOpener } from '../../lib/openExternal';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu } from '../Menu';
 import { Button, Field, SettingsGroup, SettingsPage, TextInput } from './primitives';
-import { LoadError, Mark, RowNote, SettingBox, SettingRow, Tag } from './rows';
+import { LoadError, Mark, RowActions, RowNote, SettingBox, SettingRow, Tag } from './rows';
 import { serviceName } from './serviceName';
 import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevices';
 import { AccountRowsSkeleton, ProviderUsageBars, ProviderUsageSkeleton, UsageRefreshControl } from './ProviderUsageBars';
@@ -539,26 +539,28 @@ export function HarnessAccountsSection({ spec, page }: {
             )}
             below={errorAt === pool.name && error ? <RowNote testId={`${tid}-error-${pool.name}`}>{error}</RowNote> : undefined}
           >
-            {pool.name && !isDefault && (
-              <Button ariaLabel={t('aiConn.makeDefaultAria', { name: pool.name })} onClick={() => void writeConfig({ defaultPool: pool.name }, pool.name)}>
-                {t('claudeAccounts.pool.makeDefault')}
-              </Button>
-            )}
-            {pool.name && (
-              <Button
-                ariaLabel={t('claudeAccounts.pool.addAccountTo', { pool: pool.name })}
-                onClick={() => void beginLogin(pool.name, pool.accounts.map((a) => a.name))}
-              >
-                {t('claudeAccounts.pool.addAccount')}
-              </Button>
-            )}
-            {/* 지우기는 `⋯` 뒤에 둔다 — 안전은 색이 아니라 확인 단계가 진다. */}
-            {pool.name && (
-              <MoreMenu label={t('claudeAccounts.pool.actionsAria', { pool: pool.name })} items={[
-                ...(hasThresholds && pool.accounts.length > 1 ? [{ label: t('aiConn.limits'), onSelect: () => setLimitsOf(pool.name) }] : []),
-                { label: t('claudeAccounts.pool.remove', { pool: pool.name }), tone: 'danger' as const, onSelect: () => askPending({ kind: 'pool', pool: pool.name }) },
-              ]} />
-            )}
+            <RowActions>
+              {pool.name && !isDefault && (
+                <Button ariaLabel={t('aiConn.makeDefaultAria', { name: pool.name })} onClick={() => void writeConfig({ defaultPool: pool.name }, pool.name)}>
+                  {t('claudeAccounts.pool.makeDefault')}
+                </Button>
+              )}
+              {pool.name && (
+                <Button
+                  ariaLabel={t('claudeAccounts.pool.addAccountTo', { pool: pool.name })}
+                  onClick={() => void beginLogin(pool.name, pool.accounts.map((a) => a.name))}
+                >
+                  {t('claudeAccounts.pool.addAccount')}
+                </Button>
+              )}
+              {/* 지우기는 `⋯` 뒤에 둔다 — 안전은 색이 아니라 확인 단계가 진다. */}
+              {pool.name && (
+                <MoreMenu label={t('claudeAccounts.pool.actionsAria', { pool: pool.name })} items={[
+                  ...(hasThresholds && pool.accounts.length > 1 ? [{ label: t('aiConn.limits'), onSelect: () => setLimitsOf(pool.name) }] : []),
+                  { label: t('claudeAccounts.pool.remove', { pool: pool.name }), tone: 'danger' as const, onSelect: () => askPending({ kind: 'pool', pool: pool.name }) },
+                ]} />
+              )}
+            </RowActions>
           </SettingRow>
           {/* 기준은 `pools.json` 에만 산다 — 평평한 구조(이름 없는 풀)에는 적을 자리가 없다. */}
           {hasThresholds && pool.name && pool.accounts.length > 1 && (
