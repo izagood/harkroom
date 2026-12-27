@@ -4045,6 +4045,93 @@ async fn the_asker_of_tool_grants_comes_from_the_work() {
     assert_eq!(asker().await, None);
 }
 
+/// push 기록(299): 일·시킨 사람·뿌리 스레드는 임대에서 읽는다. 같은 사람이 같은 스레드에서 다시 시키면 뿌리 일은 달라도 묶는 열쇠가 같고,
+/// 다른 사람이면 다르다. 넘겨받은 에이전트의 push 는 뿌리의 것이고, 일이 없는 턴은 비운 채 적는다.
+#[tokio::test]
+async fn a_push_is_tied_to_who_asked_and_the_root_thread() {
+    use harkroom_server::core::work_push::{Noted, PushBody, note};
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    const TOKEN: &str = "aw-push-token";
+    let push = async |who: &Account, lease: &str, token: &str, head: char| {
+        x.run(
+            "update secret_turn_lease set token_hash = $2 where id = $1::uuid",
+            &[lease, &harkroom_server::auth::hash_token(TOKEN)],
+        )
+        .await;
+        let b = PushBody {
+            lease_id: lease.into(),
+            token: token.into(),
+            repo: "O/R".into(),
+            branch: "feat/x".into(),
+            head_sha: head.to_string().repeat(40),
+        };
+        note(&x.pool, &who.id, &x.operator, &b).await.unwrap()
+    };
+    type Row = (Option<String>, Option<String>, Option<String>, String);
+    let row = async |lease: &str| -> Row {
+        sqlx::query_as(
+            "select root_work_id::text, requester_account_id::text, root_thread_id::text, scope from work_push where lease_id = $1::uuid",
+        )
+        .bind(lease)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap()
+    };
+    let linked = Noted::New { linked: true };
+
+    let (head, root, l) = x.started(&x.a, None).await;
+    assert_eq!(push(&x.bot, &l, "wrong", 'a').await, Noted::LeaseInvalid);
+    assert_eq!(push(&second, &l, TOKEN, 'a').await, Noted::LeaseInvalid);
+    assert_eq!(push(&x.bot, &l, TOKEN, 'a').await, linked);
+    assert_eq!(push(&x.bot, &l, TOKEN, 'a').await, Noted::Already);
+    let a = Some(x.a.0.id.clone());
+    let scope = "repo:o/r".to_owned();
+    assert_eq!(
+        row(&l).await,
+        (Some(root.clone()), a.clone(), Some(head.clone()), scope)
+    );
+
+    // 넘겨받은 에이전트 — 뿌리는 그대로다.
+    let given = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+        .await;
+    let l2 = x.lease_of(&second, &given).await;
+    assert_eq!(push(&second, &l2, TOKEN, 'b').await, linked);
+    assert_eq!(row(&l2).await, row(&l).await);
+    x.end(&l).await;
+    assert_eq!(push(&x.bot, &l, TOKEN, 'c').await, Noted::LeaseInvalid);
+
+    // 같은 사람이 이어서 시킨 것 — 새 뿌리, 같은 열쇠. 다른 사람이면 열쇠가 다르다.
+    let (_, again, l3) = x.started(&x.a, Some(&head)).await;
+    assert_eq!(push(&x.bot, &l3, TOKEN, 'd').await, linked);
+    let r = row(&l3).await;
+    assert_ne!(again, root);
+    assert_eq!(
+        (r.0, r.1, r.2),
+        (Some(again), a.clone(), Some(head.clone()))
+    );
+    x.end(&l3).await;
+    let (_, _, l4) = x.started(&x.b, Some(&head)).await;
+    assert_eq!(push(&x.bot, &l4, TOKEN, 'e').await, linked);
+    assert_eq!(row(&l4).await.1.as_ref(), Some(&x.b.0.id));
+    x.end(&l4).await;
+
+    // 일이 없는 턴.
+    let (_, _, l5) = x.started(&x.a, None).await;
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&l5],
+    )
+    .await;
+    assert_eq!(
+        push(&x.bot, &l5, TOKEN, 'f').await,
+        Noted::New { linked: false }
+    );
+    let r = row(&l5).await;
+    assert_eq!((r.0, r.1, r.2), (None, None, None));
+}
+
 /// 채널 도구 허가(`tool.allow`)를 어느 턴에 싣는지 볼 때의 도우미.
 impl World {
     /// A 가 이 채널에서 `who` 에게 준, 7일 남은 허가.

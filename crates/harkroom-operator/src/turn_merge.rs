@@ -74,6 +74,8 @@ fn entry_json(e: Option<&QueueEntry>) -> Value {
 
 type Outcome = Result<Value, Value>;
 
+const PR_SOURCE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid headRefName isCrossRepository}}}";
+
 fn tool_call(payload: &Value) -> Option<&Value> {
     (payload.get("method").and_then(Value::as_str) == Some("tools/call")
         && payload.get("params").is_some_and(Value::is_object))
@@ -304,6 +306,35 @@ impl Call<'_> {
         })
     }
 
+    /// 그 PR 의 (브랜치, 포크에서 왔나). PR 의 head 가 머지할 head 일 때만.
+    fn pr_source(&self) -> Option<(String, bool)> {
+        let (owner, name) = self.repo.split_once('/')?;
+        let tok = self.tm.tokens.token_for(&self.repo).ok()?;
+        let args = [
+            "api".to_string(),
+            "graphql".into(),
+            "-f".into(),
+            format!("query={PR_SOURCE_QUERY}"),
+            "-f".into(),
+            format!("owner={owner}"),
+            "-f".into(),
+            format!("name={name}"),
+            "-F".into(),
+            format!("number={}", self.number),
+        ];
+        let r = (self.tm.gate.gh)(&args, &self.env(&tok.token));
+        if r.code != 0 {
+            return None;
+        }
+        let v: Value = serde_json::from_str(&r.stdout).ok()?;
+        let p = v.pointer("/data/repository/pullRequest")?;
+        if p.get("headRefOid")?.as_str()? != self.head_sha {
+            return None;
+        }
+        let branch = p.get("headRefName")?.as_str()?.to_string();
+        Some((branch, p.get("isCrossRepository")?.as_bool()?))
+    }
+
     fn run(&mut self) -> Outcome {
         let tm = self.tm;
         let unavailable = "the server could not be reached — merge refused (fail-closed)";
@@ -408,6 +439,11 @@ impl Call<'_> {
         let mut cb = json!({"headSha": self.head_sha});
         if let Some((l, _)) = &intended {
             cb["ghUser"] = json!(l);
+        }
+        // 서버의 기록에만 쓰는 사실이다 — 못 읽으면 싣지 않고 판정은 그대로 받는다.
+        if let Some((branch, cross)) = self.pr_source() {
+            cb["headRef"] = json!(branch);
+            cb["crossRepo"] = json!(cross);
         }
         let (status, text) = match (self.post)("/agent/merge-checks", self.body(cb)) {
             Ok((0, _)) | Err(_) => return fail("unavailable", unavailable),
@@ -1174,6 +1210,38 @@ mod tests {
                 .iter()
                 .any(|c| c.contains("--admin") || c.contains("--auto"))
         );
+    }
+
+    /// PR 이 온 곳은 서버 기록용이다 — 읽었을 때만 싣고, 못 읽거나 head 가 다르면 비운 채 같은 판정을 받는다.
+    #[test]
+    fn the_pr_source_is_sent_only_when_read_for_that_head() {
+        let source = |head: &str, cross: Value| {
+            ok(&json!({"data": {"repository": {"pullRequest": {
+                "headRefOid": head, "headRefName": "feat/x", "isCrossRepository": cross}}}})
+            .to_string())
+        };
+        for (reply, want) in [
+            (source(H, json!(false)), json!(["feat/x", false])),
+            (source(H, json!(true)), json!(["feat/x", true])),
+            (source(M, json!(false)), json!([null, null])),
+            (source(H, Value::Null), json!([null, null])),
+            (ok("nope"), json!([null, null])),
+        ] {
+            let (t, _) = tm(
+                vec![
+                    ("auth token -u bot", ok("tok-x")),
+                    ("headRefName isCrossRepository", reply),
+                    ("statusCheckRollup", ok(&pr_json("OPEN", "CLEAN"))),
+                ],
+                Some("bot"),
+            );
+            let s = std_server((403, json!({"error": {"code": "not_granted"}})));
+            let (v, e) = run(&t, &s, &good(), Some(&lease()));
+            assert!(e);
+            assert_eq!(v["error"]["code"], "not_granted");
+            let b = s.body("/agent/merge-checks");
+            assert_eq!(json!([b["headRef"], b["crossRepo"]]), want);
+        }
     }
 
     /// base 가 방금 움직여 GitHub 이 `UNKNOWN` 을 주는 동안은 「머지 실패」를 남기지 않고 다시 읽는다(#2565 꼴).
