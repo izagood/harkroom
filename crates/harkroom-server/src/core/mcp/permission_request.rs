@@ -1073,7 +1073,18 @@ pub async fn accept(
         if by_principal {
             q = q.bind(principal.as_deref());
         }
-        q.fetch_optional(read).await.ok()?
+        let live: Option<Option<i64>> = q.fetch_optional(read).await.ok()?;
+        // 그 턴에 실리지 않는 채널 허가는 「이미 허가됨」이 아니다 — 턴에 싣는 쪽([`crate::core::grant_reads`])과 같은 판정이다.
+        let carried = !matches!(a.kind, Kind::Tool)
+            || live.is_none()
+            || crate::core::tool_work_judge::starter(
+                &me.id,
+                cause.filter(|_| operator),
+                operator_id,
+            )
+            .await
+            .is_none_or(|s| s.is_person());
+        live.filter(|_| carried)
     };
     // 기기를 넘겨받은 턴이면 앞 기기의 임대에 묶인 1회 승인도 이미 있는 것으로 답한다(쓰는 것은 `match` 가 한다).
     let digests = files.as_deref().map(pcmd::canonical_digests_json);
