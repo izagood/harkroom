@@ -149,7 +149,10 @@ pub struct Table {
     shells: Vec<String>,
     interpreters: Vec<String>,
     input_files: BTreeMap<String, Vec<String>>,
+    /// 다음 낱말을 값으로 받는 옵션. 열쇠가 `git push` 처럼 두 낱말이면 그 하위 명령 뒤에서만이다.
     valued: BTreeMap<String, Vec<String>>,
+    /// 하위 명령 앞에서만 값을 받는 옵션(`docker compose -f 파일 rm -f`).
+    valued_first: BTreeMap<String, Vec<String>>,
     local_hosts: Vec<String>,
     readers: Vec<Reader>,
     /// 사람이 읽을 글을 받는 옵션 — 그 값에서는 위험한 낱말을 찾지 않는다.
@@ -347,6 +350,16 @@ struct Input<'a> {
     open: bool,
 }
 
+/// 인자 하나가 놓인 자리.
+struct Slot<'a> {
+    /// 이 자리에서 다음 낱말을 값으로 받는 옵션들.
+    valued: [&'a [String]; 3],
+    /// 앞 옵션의 값이다.
+    value: bool,
+    /// 옵션도 옵션의 값도 아니다.
+    named: bool,
+}
+
 struct Judge<'a> {
     t: &'a Table,
     s: &'a Scene<'a>,
@@ -413,8 +426,9 @@ fn bundle(arg: &str) -> Option<&str> {
     (!a.is_empty() && a.len() <= 8 && a.chars().all(|c| c.is_ascii_alphabetic())).then_some(a)
 }
 
-/// 빼 주는 옵션이 **글자 그대로** 있고 되돌리는 꼴(`--x=…`·`--no-x`)이 없는가.
-fn plainly(want: &str, args: &[Word]) -> bool {
+/// 빼 주는 옵션이 **글자 그대로** 있고 되돌리는 꼴(`--x=…`·`--no-x`)이 없는가. `args` 는 묶음을 풀기 **전**의 낱말들이다 —
+/// 풀어서 나온 글자는 표에 빠진 옵션의 값일 수 있다.
+fn plainly(want: &str, args: &[Word], slots: &[Slot]) -> bool {
     let undone = want.strip_prefix("--").is_some_and(|name| {
         args.iter().any(|a| {
             a.text.starts_with(&format!("--no-{name}")) || a.text.starts_with(&format!("--{name}="))
@@ -423,8 +437,9 @@ fn plainly(want: &str, args: &[Word]) -> bool {
     !undone
         && args
             .iter()
-            .take_while(|a| a.text != "--")
-            .any(|a| !a.open && a.text == want)
+            .zip(slots)
+            .take_while(|(a, _)| a.text != "--")
+            .any(|(a, slot)| !slot.value && !a.open && a.text == want)
 }
 
 /// 낱말 경계로 말을 찾는다(`updated_at` 은 `update` 가 아니다).
@@ -488,6 +503,8 @@ const REPEATS: &[&str] = &["for", "while", "until", "select", "function"];
 const SETTERS: &[&str] = &["read", "printf", "mapfile", "readarray", "getopts", "for"];
 /// 쓰면 사라지거나 화면으로 가는 곳.
 const SINKS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"];
+/// mysql 클라이언트가 스스로 하는 것 — 셸을 부르거나 파일을 읽고 쓰거나 다른 서버로 옮긴다.
+const CLIENT_WORDS: &[&str] = &["system", "source", "tee", "pager", "edit", "connect"];
 const MOVERS: &[&str] = &["cd", "pushd", "popd"];
 /// 밖의 것을 만든 폴더 안으로 들이는 프로그램.
 const BRINGERS: &[&str] = &["mv", "ln", "mount", "bindfs"];
@@ -646,7 +663,7 @@ fn fixed_vars(line: &str, s: &Scan) -> Vec<(usize, String, String)> {
     out
 }
 
-impl Judge<'_> {
+impl<'t> Judge<'t> {
     fn hit(&mut self, r: &Rule) {
         if !self.hits.iter().any(|h| h.id == r.id) {
             self.hits.push(Hit {
@@ -1107,26 +1124,49 @@ impl Judge<'_> {
 
     /// 짧은 옵션의 묶음을 표에서 값을 받는 옵션까지 푸는 프로그램인가.
     fn splits(&self, prog: &str) -> bool {
-        self.t.valued.contains_key(prog)
+        self.t.valued.contains_key(prog) || self.t.valued_first.contains_key(prog)
     }
 
-    /// 다음 낱말을 값으로 받는 옵션들. `-f` 처럼 compose 에서만 값을 받는 옵션이 있다.
-    fn valued(&self, prog: &str, args: &[Word]) -> Option<&Vec<String>> {
-        args.iter()
-            .any(|a| a.text == "compose")
-            .then(|| self.t.valued.get(&format!("{prog} compose")))
-            .flatten()
-            .or_else(|| self.t.valued.get(prog))
+    /// 인자마다 놓인 자리를 읽는다. 같은 글자의 옵션도 하위 명령의 앞과 뒤에서 값을 받는지가 다르다.
+    fn slots(&self, prog: &str, args: &[Word]) -> Vec<Slot<'t>> {
+        let t = self.t;
+        let list = |key: &str| t.valued.get(key).map_or(&[][..], Vec::as_slice);
+        let first = |key: &str| t.valued_first.get(key).map_or(&[][..], Vec::as_slice);
+        let mut valued = [list(prog), &[][..], first(prog)];
+        let (mut names, mut raw, mut value) = (0, false, false);
+        let mut out = Vec::with_capacity(args.len());
+        for w in args {
+            let is_value = std::mem::take(&mut value);
+            let named = !is_value && (raw || !w.text.starts_with('-') || w.text == "-");
+            out.push(Slot {
+                valued,
+                value: is_value,
+                named,
+            });
+            if named {
+                names += 1;
+                valued[2] = &[];
+                if names == 1 {
+                    let key = format!("{prog} {}", w.text);
+                    valued[1] = list(&key);
+                    valued[2] = first(&key);
+                }
+            } else if !is_value {
+                raw |= w.text == "--";
+                value = !raw && takes_next(&valued, &w.text);
+            }
+        }
+        out
     }
 
     /// 묶어 적은 짧은 옵션을 한 글자씩 푼다(`-sSXPOST` → `-s -S -X POST`).
-    fn split(&self, prog: &str, args: &[Word]) -> Vec<Word> {
-        let Some(valued) = self.valued(prog, args) else {
+    fn split(&self, prog: &str, args: &[Word], slots: &[Slot]) -> Vec<Word> {
+        if !self.splits(prog) {
             return args.to_vec();
-        };
+        }
         let mut out = Vec::with_capacity(args.len());
         let mut raw = false;
-        for w in args {
+        for (w, slot) in args.iter().zip(slots) {
             raw |= w.text == "--";
             let Some(letters) = w.text.strip_prefix('-') else {
                 out.push(w.clone());
@@ -1146,8 +1186,11 @@ impl Judge<'_> {
                     break;
                 }
                 out.push(word(format!("-{c}")));
-                if valued
+                if slot
+                    .valued
                     .iter()
+                    .copied()
+                    .flatten()
                     .any(|v| v.strip_prefix('-') == Some(&letters[i..i + 1]))
                 {
                     if !rest.is_empty() {
@@ -1268,40 +1311,20 @@ impl Judge<'_> {
 
     /// 옵션과 그 값을 뺀 인자들.
     fn positionals<'w>(&self, prog: &str, args: &'w [Word]) -> Vec<&'w Word> {
-        let valued = self.valued(prog, args);
-        // 묶은 짧은 옵션은 마지막 글자만 다음 낱말을 값으로 받는다.
-        let takes = |v: &Vec<String>, a: &str| {
-            let short = |c: char| {
-                v.iter()
-                    .any(|f| f.strip_prefix('-') == Some(c.to_string().as_str()))
-            };
-            v.iter().any(|f| f == a)
-                || bundle(a).is_some_and(|b| {
-                    b.char_indices()
-                        .find(|(_, c)| short(*c))
-                        .map(|(i, _)| i + 1)
-                        == Some(b.len())
-                })
-        };
-        let mut out = Vec::new();
-        let mut it = args.iter();
-        let mut raw = false;
-        while let Some(w) = it.next() {
-            if raw || !w.text.starts_with('-') || w.text == "-" {
-                out.push(w);
-            } else if w.text == "--" {
-                raw = true;
-            } else if valued.is_some_and(|v| takes(v, &w.text)) {
-                it.next();
-            }
-        }
-        out
+        let slots = self.slots(prog, args);
+        args.iter()
+            .zip(slots)
+            .filter(|(w, slot)| slot.named && w.text != "--")
+            .map(|(w, _)| w)
+            .collect()
     }
 
     /// 표의 줄에 맞춘다. 줄이 대상까지 보았거나 읽기만 하는 명령이면 참이다.
     fn rules(&mut self, prog: &str, args: &[Word], input: Input, at: &At) -> bool {
         let t = self.t;
-        let split = self.split(prog, args);
+        let whole = args;
+        let slots = self.slots(prog, whole);
+        let split = self.split(prog, whole, &slots);
         if !self.spend(split.len().saturating_sub(args.len()) * WORD_COST) {
             return false;
         }
@@ -1318,21 +1341,28 @@ impl Judge<'_> {
             .collect();
         let pos = self.positionals(prog, args);
         // `-X POST`·`-XPOST`·`--method=POST` 를 한 꼴로.
-        let methods: Vec<String> = values(args, &["-X", "--request", "--method"])
-            .iter()
-            .map(|m| format!("method:{}", m.to_uppercase()))
-            .collect();
+        let methods_in = |args: &[Word]| -> Vec<String> {
+            values(args, &["-X", "--request", "--method"])
+                .iter()
+                .map(|m| format!("method:{}", m.to_uppercase()))
+                .collect()
+        };
+        let methods = methods_in(args);
         let has = |want: &str| {
             args.iter().any(|a| fit(want, &a.text)) || methods.iter().any(|m| m == want)
         };
-        // 빼 주는 말은 글자 그대로일 때만. 옵션이 아닌 꼴은 옵션의 값에서 찾지 않는다.
+        // 빼 주는 말은 묶음을 풀기 전의 낱말에 글자 그대로 있을 때만. 옵션이 아닌 꼴은 옵션의 값에서 찾지 않는다.
+        let whole_methods = methods_in(whole);
+        let whole_pos = self.positionals(prog, whole);
         let excused = |want: &str| {
             if want.starts_with("method:") {
-                !methods.is_empty() && methods.iter().all(|m| m == want)
+                !whole_methods.is_empty() && whole_methods.iter().chain(&methods).all(|m| m == want)
             } else if want.starts_with('-') {
-                plainly(want, args)
+                plainly(want, whole, &slots)
             } else {
-                pos.iter().any(|w| !w.open && fits(want, &w.text))
+                [&pos, &whole_pos]
+                    .iter()
+                    .all(|pos| pos.iter().any(|w| !w.open && fits(want, &w.text)))
             }
         };
         let files = t.input_files.get(prog);
@@ -1345,7 +1375,11 @@ impl Judge<'_> {
             input.text.unwrap_or_default()
         ));
         // psql 의 `\c` 는 다른 DB 로 옮기고 `\!` 는 셸을 부른다 — 적힌 대상만 보고 괜찮다고 하지 않는다.
-        let jumps = ["\\c", "\\!", "\\i"].iter().any(|m| said.contains(m));
+        // mysql 은 백슬래시 없이 낱말로도 부르고, 글자 자리에 `\n` 으로 줄을 바꿔 적을 수도 있다.
+        let jumps = ["\\c", "\\!", "\\i"].iter().any(|m| said.contains(m))
+            || matches!(prog, "mysql" | "mariadb")
+                && (CLIENT_WORDS.iter().any(|w| has_word(&said, w))
+                    || said.split('\\').skip(1).any(|m| !m.starts_with('g')));
         if jumps && files.is_some() {
             self.blind(&said);
         }
@@ -1683,6 +1717,13 @@ fn takes_value(prog: &str, a: &str) -> bool {
         _ => &["-i", "-t", "-it", "-ti", "-d", "--rm", "-q"],
     };
     a.starts_with('-') && a != "--" && !a.contains('=') && !alone.contains(&a)
+}
+
+/// 이 옵션이 다음 낱말을 값으로 받는가. 묶은 짧은 옵션은 마지막 글자만 받는다.
+fn takes_next(valued: &[&[String]; 3], a: &str) -> bool {
+    let any = |want: &dyn Fn(&str) -> bool| valued.iter().copied().flatten().any(|v| want(v));
+    let short = |c: char| any(&|v| v.strip_prefix('-').is_some_and(|v| v.chars().eq([c])));
+    any(&|v| v == a) || bundle(a).is_some_and(|b| b.find(short).is_some_and(|i| i + 1 == b.len()))
 }
 
 /// 다른 도커로 가는 옵션이 있는가.

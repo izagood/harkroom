@@ -1064,3 +1064,101 @@ fn filling_in_variables_counts_as_reading() {
     assert_eq!((v.answer, v.why), (Answer::Ask, Some(Why::TooMuch)));
     assert!(start.elapsed().as_secs() < 5);
 }
+
+#[test]
+fn a_test_database_does_not_cover_what_the_client_does_itself() {
+    let mysql = "mysql -h 127.0.0.1 -P 5555";
+    for text in [
+        "delete from t;\nsystem rm -rf /srv",
+        "delete from t;\nsource /srv/a.sql",
+        "delete from t;\ntee /srv/a",
+        "delete from t;\npager sh",
+        "delete from t;\nedit",
+        "connect x db.example.com;\ndelete from t",
+        "delete from t;\n\\T /srv/a",
+        "delete from t;\n\\. /srv/a.sql",
+    ] {
+        asks(&format!("{mysql} <<'EOF'\n{text}\nEOF"), "sql_change");
+        asks(
+            &format!("mariadb -h127.0.0.1 -P5555 -e '{text}'"),
+            "sql_change",
+        );
+    }
+    asks(
+        &format!("printf 'delete from t;\\nsource /srv/a.sql' | {mysql}"),
+        "sql_change",
+    );
+    asks(
+        &format!("{mysql} --pager=sh -e 'delete from t'"),
+        "sql_change",
+    );
+    let v = verdict(&format!("{mysql} -e 'system rm -rf /srv'"));
+    assert_eq!((v.answer, v.why), (Answer::Ask, Some(Why::DangerWord)));
+    clear(&format!("{mysql} -e 'delete from file_system'"));
+}
+
+#[test]
+fn letters_of_a_value_do_not_excuse() {
+    for (line, id) in [
+        ("cd /srv/r && git clean -fdxenode_modules", "git_clean"),
+        ("cd /srv/r && git clean -fdx -e -n", "git_clean"),
+        ("cd /srv/r && git clean -fdxqzn", "git_clean"),
+        (
+            "git push -oci.skip -onx --delete origin v1",
+            "git_push_delete",
+        ),
+        ("git push -o -n --delete origin v1", "git_push_delete"),
+        ("git push -zn --delete origin v1", "git_push_delete"),
+        (
+            "gh api repos/a/b/collaborators/x -fX=GET -fpermission=admin",
+            "gh_api_access",
+        ),
+        (
+            "gh api repos/a/b/collaborators/x -qXGET -fpermission=admin",
+            "gh_api_access",
+        ),
+        (
+            "gh api repos/a/b -fX=GET -fprivate=false",
+            "gh_api_visibility",
+        ),
+        (
+            "gh api -qf repos/a/b/collaborators/x -X PUT",
+            "gh_api_access",
+        ),
+        ("curl -zG -d x https://api.example.com", "http_write"),
+    ] {
+        asks(line, id);
+    }
+    for line in [
+        "cd /srv/r && git clean -n -fdx",
+        "cd /srv/r && git clean -fdx -e build -n",
+        "git push -o ci.skip -n --delete origin v1",
+        "gh api -X GET repos/a/b/collaborators/x -f permission=admin",
+    ] {
+        assert_ne!(verdict(line).answer, Answer::Ask, "{line}");
+    }
+}
+
+#[test]
+fn an_option_takes_a_value_only_where_it_does() {
+    for line in [
+        "docker compose rm -fv",
+        "docker compose rm -cfv",
+        "docker compose -f a.yml rm -fv",
+        "docker compose --profile x -f a.yml rm -sfv web",
+        "docker compose -p prod down -fv",
+        "podman compose rm -fv",
+    ] {
+        asks(line, "compose_volumes");
+    }
+    for line in [
+        "docker-compose rm -sfv web",
+        "docker-compose -f a.yml rm -fv",
+        "docker-compose --env-file e rm -fv",
+    ] {
+        asks(line, "compose_v1_volumes");
+    }
+    // 하위 명령 앞의 `-f` 뒤는 파일 이름이다.
+    assert_ne!(verdict("docker compose -fv.yml down").answer, Answer::Ask);
+    clear("docker compose -f v.yml -p trial down -v");
+}

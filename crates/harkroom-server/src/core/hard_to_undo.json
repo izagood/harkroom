@@ -96,18 +96,23 @@
     "kubectl": ["-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-l", "--selector", "-c", "--container", "-o", "--output"],
     "helm": ["-n", "--namespace", "--kube-context", "--kubeconfig"],
     "git": ["-C", "-c", "--git-dir", "--work-tree"],
+    "git clean": ["-e", "--exclude"],
+    "git push": ["-o", "--push-option"],
     "gh": ["-R", "--repo", "-H", "--header", "-b", "--body", "-t", "--title", "-F", "--body-file", "-X", "--method"],
-    "docker": ["-H", "--host", "-c", "--context", "--config", "-l", "--log-level"],
-    "docker compose": ["-H", "--host", "-c", "--context", "--config", "-l", "--log-level", "-p", "--project-name", "-f", "--file"],
-    "podman": ["-c", "--connection", "--url"],
-    "podman compose": ["-c", "--connection", "--url", "-p", "--project-name", "-f", "--file"],
+    "gh api": ["-f", "--raw-field", "--field", "-q", "--jq", "-p", "--preview", "--template"],
     "rsync": ["-e", "--rsh", "-f", "--filter", "--exclude", "--include", "--exclude-from", "--include-from", "--files-from", "--backup-dir", "--suffix", "--chmod", "--chown", "--port", "--log-file", "--partial-dir", "-T", "--temp-dir", "--compare-dest", "--copy-dest", "--link-dest", "--bwlimit", "--max-size", "--min-size", "--timeout", "--rsync-path", "-B", "--block-size", "-M", "--remote-option", "--max-delete"],
     "curl": ["-x", "--proxy", "-K", "--config", "-C", "--continue-at", "-E", "-P", "--ftp-port", "-Q", "--quote", "-t", "--telnet-option", "-U", "--proxy-user", "-y", "--speed-time", "-Y", "--speed-limit", "-z", "--time-cond", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "-F", "--form", "--form-string", "-H", "--header", "-X", "--request", "-o", "--output", "-u", "--user", "-A", "--user-agent", "-e", "--referer", "-b", "--cookie", "-c", "--cookie-jar", "-m", "--max-time", "--connect-timeout", "--retry", "--retry-delay", "-w", "--write-out", "-T", "--upload-file", "--url", "--cacert", "--cert", "--key", "-D", "--dump-header", "-r", "--range"],
     "wget": ["-O", "--output-document", "-o", "--output-file", "-P", "--directory-prefix", "--header", "--method", "--body-data", "--body-file", "--post-data", "--post-file", "-T", "--timeout", "-t", "--tries", "-U", "--user-agent"],
     "psql": ["-c", "--command", "-d", "--dbname", "-f", "--file", "-F", "--field-separator", "-h", "--host", "-L", "--log-file", "-o", "--output", "-p", "--port", "-P", "--pset", "-R", "--record-separator", "-T", "--table-attr", "-U", "--username", "-v", "--set", "--variable"],
     "mysql": ["-D", "--database", "-e", "--execute", "-h", "--host", "-P", "--port", "-S", "--socket", "-u", "--user"],
-    "mariadb": ["-D", "--database", "-e", "--execute", "-h", "--host", "-P", "--port", "-S", "--socket", "-u", "--user"],
-    "docker-compose": ["-p", "--project-name", "-f", "--file"]
+    "mariadb": ["-D", "--database", "-e", "--execute", "-h", "--host", "-P", "--port", "-S", "--socket", "-u", "--user"]
+  },
+  "valuedFirst": {
+    "docker": ["-H", "--host", "-c", "--context", "--config", "-l", "--log-level"],
+    "podman": ["-c", "--connection", "--url"],
+    "docker compose": ["-H", "-c", "-l", "-p", "--project-name", "-f", "--file", "--profile", "--env-file", "--project-directory", "--progress", "--ansi", "--parallel"],
+    "podman compose": ["-c", "-p", "--project-name", "-f", "--file", "--profile", "--env-file", "--project-directory", "--progress", "--ansi", "--parallel"],
+    "docker-compose": ["-p", "--project-name", "-f", "--file", "--profile", "--env-file", "--project-directory", "--progress", "--ansi", "--parallel"]
   },
   "localHosts": ["localhost", "127.0.0.1", "::1", "0.0.0.0"],
   "readers": [
