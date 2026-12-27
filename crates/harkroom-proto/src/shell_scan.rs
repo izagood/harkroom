@@ -33,7 +33,9 @@ pub enum Join {
     And,
     /// `|`
     Pipe,
-    /// `||`·`&`·괄호.
+    /// `&`
+    Behind,
+    /// `||`·괄호.
     Other,
 }
 
@@ -56,6 +58,10 @@ pub struct Piece {
     pub depth: usize,
     /// 앞 조각과 이 조각 사이에서 가장 얕았던 깊이. `depth` 보다 얕으면 그만큼 괄호가 새로 열렸다.
     pub floor: usize,
+    /// 앞 조각과 괄호(`(`·zsh 의 `()`)만으로 이어졌다 — 사이에 `||`·`&`·`;` 가 없다.
+    pub glued: bool,
+    /// 바로 앞이 빈 괄호 `()` 다.
+    pub unnamed: bool,
 }
 
 /// 훑은 줄.
@@ -119,6 +125,8 @@ struct Cur {
     writes: Vec<Word>,
     depth: usize,
     floor: usize,
+    glued: bool,
+    unnamed: bool,
 }
 
 impl Cur {
@@ -136,6 +144,8 @@ impl Cur {
             writes: Vec::new(),
             depth,
             floor: depth,
+            glued: false,
+            unnamed: false,
         }
     }
 
@@ -383,6 +393,15 @@ fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
     }
 }
 
+/// 표준 입력에 글을 더한다. 여러 번 적으면 zsh 는 차례로 모두 읽는다 — 앞의 글과 한 줄로 붙지 않는다.
+fn add_input(stdin: &mut Option<String>, text: &str) {
+    let all = stdin.get_or_insert_default();
+    if !all.is_empty() && !all.ends_with('\n') {
+        all.push('\n');
+    }
+    all.push_str(text);
+}
+
 /// 줄 하나를 훑는다.
 pub fn scan(line: &str) -> Scan {
     let c: Vec<char> = line.chars().collect();
@@ -448,6 +467,9 @@ pub fn scan(line: &str) -> Scan {
                 cur.join = Join::Pipe;
             }
             cur.floor = depth.min(done.floor);
+            // 괄호 안팎의 줄바꿈은 빈칸이다.
+            cur.glued = done.glued;
+            cur.unnamed = done.unnamed;
             return;
         }
         out.pieces.push(Piece {
@@ -460,6 +482,8 @@ pub fn scan(line: &str) -> Scan {
             writes: done.writes,
             depth: done.depth,
             floor: done.floor,
+            glued: done.glued,
+            unnamed: done.unnamed,
         });
     }
 
@@ -520,7 +544,7 @@ pub fn scan(line: &str) -> Scan {
                     }
                     out.nested_at[from..].fill(doc.piece);
                     if let Some(p) = out.pieces.get_mut(doc.piece) {
-                        p.stdin.get_or_insert_default().push_str(&body);
+                        add_input(&mut p.stdin, &body);
                         p.stdin_open |= filled;
                     }
                 }
@@ -564,6 +588,7 @@ pub fn scan(line: &str) -> Scan {
                 let twice = c.get(i + 1) == Some(&x);
                 let join = match (x, twice) {
                     ('&', true) => Join::And,
+                    ('&', false) => Join::Behind,
                     ('|', false) => Join::Pipe,
                     _ => Join::Other,
                 };
@@ -582,7 +607,9 @@ pub fn scan(line: &str) -> Scan {
             }
             '(' => {
                 let d = cur.depth + 1;
+                let before = out.pieces.len();
                 end_piece(&mut cur, &mut out, Join::Other, d);
+                cur.glued |= out.pieces.len() > before;
                 i += 1;
             }
             ')' => {
@@ -608,6 +635,8 @@ pub fn scan(line: &str) -> Scan {
                 }
                 let d = cur.depth.saturating_sub(1);
                 end_piece(&mut cur, &mut out, Join::Other, d);
+                let before = c[..i - 1].iter().rfind(|x| !x.is_whitespace());
+                cur.unnamed = before == Some(&'(');
                 while cur.cases.pop_if(|case| case.depth > d).is_some() {
                     out.broken = true;
                 }
@@ -665,7 +694,7 @@ pub fn scan(line: &str) -> Scan {
                         forced(&c, next, &w, quoted, &mut cur.writes);
                     }
                     if x == '<' && run == 3 && !w.open {
-                        cur.stdin.get_or_insert_default().push_str(&w.text);
+                        add_input(&mut cur.stdin, &w.text);
                     } else if x == '<' {
                         cur.stdin_file = true;
                     } else if !(dup
