@@ -33,7 +33,7 @@ import { threadState } from '../lib/threadState';
 import { WaitChainLine } from './WaitChain';
 import { waitChain } from '../lib/waitChain';
 import { ThreadParticipants, useThreadTerminals } from './ThreadParticipants';
-import { CHIP_LABEL, DETAIL_IN_MENU_BELOW, ThreadExceptions, ThreadHeader } from './ThreadHeader';
+import { CHIP_LABEL, CHIP_LABEL_NARROW, NARROW_HEAD_MAX, ThreadExceptions, ThreadHeader } from './ThreadHeader';
 import { awaitedAccount, headChip, headExceptions } from '../lib/threadHead';
 import { useElementWidth } from '../lib/useElementWidth';
 import { copyText } from '../lib/clipboard';
@@ -51,6 +51,7 @@ import { RequestedTurns } from './RequestedTurns';
 import { TypingLine } from './TypingLine';
 import { JumpToLatestPill } from './JumpToLatestPill';
 import { distanceFromBottom, isNearBottom } from '../lib/stickyBottom';
+import { isResyncing, noteScrollWrite, watchScrollResync } from '../lib/scrollResync';
 import { appendedFromHere } from '../lib/ownSends';
 import type { SectionId } from './settings/sections';
 import { isPermissionCardMeta, messagePermalink, type AgentWakeView, type MessageRow } from '@harkroom/shared';
@@ -331,6 +332,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const side = useThreadSide({ rootId: threadRootId ?? '', progress: planProgress, paneWidth: measured, terminals, latestPreview });
   const covered = side.active !== null && !side.docked;
   const headWidth = measured === null ? null : measured - (side.active !== null && side.docked ? SIDE_WIDTH : 0);
+  const narrowHead = headWidth !== null && headWidth <= NARROW_HEAD_MAX;
   const staleModels = useActiveStore((s) => (threadRootId ? s.threadAgentModels[threadRootId] : undefined))?.filter((m) => m.stale).length ?? 0;
 
   /**
@@ -384,6 +386,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     setJumpVisible(false);
     setNewCount(0);
     bottomRef.current?.scrollIntoView?.({ block: 'nearest' });
+    noteScrollWrite(listRef.current, 'scrollToBottom');
     // 방금 **우리가** 옮긴 자리를 직전 위치로 적어 둔다. 이것이 없으면 다음 스크롤을 재는
     // 기준이 0 으로 남아, 사람이 위로 올린 것을 "내용이 자랐다"로 오해한다.
     const el = listRef.current;
@@ -535,6 +538,12 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     return () => ro.disconnect();
     }, [threadRootId]);
 
+  /** 굴리는 중 새 답글을 따라 내려가면 채널과 똑같이 어긋난다(시험용 WKWebView 실측 31/32, `lib/scrollResync.ts`). */
+  useEffect(() => {
+    const el = listRef.current;
+    return el ? watchScrollResync(el, 'thread') : undefined;
+  }, [threadRootId]);
+
   /**
    * 바닥 여부를 ref 에 담는 이유도 채널과 같다: 이 값은 그리는 데 쓰이지 않으므로 상태로
    * 두면 스크롤 한 번에 패널이 프레임마다 다시 그려진다.
@@ -542,6 +551,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const onListScroll = () => {
     const el = listRef.current;
     if (!el) return;
+    // 맞추기가 민 1px 은 사람의 스크롤이 아니다 — 읽으면 바닥 추종이 꺼진다.
+    if (isResyncing(el)) return;
     const prevTop = lastScrollTopRef.current;
     lastScrollTopRef.current = el.scrollTop;
     const near = isNearBottom(el);
@@ -610,6 +621,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const chipState = loading ? null : headChip({ progress: stripShown ? progress : null, state, unsure: stale, unfetched: unfetchedEmpty,
     planBlocked: planProgress?.blocked ?? 0, noReplies: replies === 0 });
   const awaitedHandle = chipState === 'waiting' && stripShown ? accounts[awaitedAccount(workItems) ?? '']?.handle : undefined;
+  const chipFull = chipState ? (awaitedHandle ? t('thread.chip.awaiting', { handle: awaitedHandle }) : t(CHIP_LABEL[chipState])) : undefined;
   const place = [
     alsoChannel ? `# ${alsoChannel.name}` : alsoDm ? t('thread.alsoDmTarget') : null,
     unfetchedEmpty ? null : t('thread.head.count', { count: thread.length }),
@@ -711,12 +723,15 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         title={<ThreadTitleLine channelId={activeChannelId} rootId={threadRootId} />}
         chip={chipState && {
           state: chipState,
-          label: awaitedHandle ? t('thread.chip.awaiting', { handle: awaitedHandle }) : t(CHIP_LABEL[chipState]),
+          // 좁은 칸에서는 이름을 뺀 짧은 낱말이다 — 이름까지 적으면 제목이 한 글자만 남고 ✕ 가 화면 밖으로 밀린다.
+          label: narrowHead ? t(CHIP_LABEL_NARROW[chipState]) : chipFull!,
+          hint: chipFull,
+          named: !!awaitedHandle && !narrowHead,
         }}
         place={place}
         faces={<ThreadParticipants messages={thread} live={live} onMore={() => { setDetailOpen(true); setAgentsPanelOpen(true); }} />}
         detail={{ open: detailOpen, onToggle: () => setDetailOpen((v) => !v) }}
-        detailInMenu={headWidth !== null && headWidth <= DETAIL_IN_MENU_BELOW}
+        detailInMenu={narrowHead}
         // 루트 행에 `planProgress` 가 있을 때만 선다 — 옛 서버·계획 없는 스레드는 아무것도 그리지 않는다.
         plan={<ThreadPlanButton panel={side.plan} visible={side.active === 'plan'} onToggle={side.togglePlan} />}
         menu={menu}

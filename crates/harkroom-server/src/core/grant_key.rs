@@ -1,7 +1,7 @@
 //! 7일 도구 허가를 **시킨 사람**에 묶는 열쇠 — 스위치 `HARKROOM_GRANT_PRINCIPAL`([`super::switches::GRANT_PRINCIPAL`], 기본 꺼짐).
 //!
-//! 칸은 마이그레이션 278 이 더했다(`account_grant.principal_id`·`repo`·`repo_path`). 꺼져 있으면 이 칸들을 읽지도 쓰지도 않는다 —
-//! 같은 규칙이 두 줄이어도(켰다가 끈 뒤) 어느 줄로든 통한다.
+//! 칸은 마이그레이션 278 이 더했고(`account_grant.principal_id`·`repo`·`repo_path`) 293 이 기본 키에 넣었다. 꺼져 있으면 시킨 사람을
+//! 읽지도 쓰지도 않는다 — 같은 규칙이 두 줄이어도(켰다가 끈 뒤) 어느 줄로든 통한다. 위치가 적힌 줄은 꺼져 있어도 맞지 않는다([`anywhere`]).
 //!
 //! 켜면:
 //! - 도구 허가 요청을 낼 때 그 턴을 시킨 사람을 요청 줄에 적고([`STAMP_REQUEST_SQL`]), 승인하면 허가 줄로 옮긴다.
@@ -11,7 +11,7 @@
 //!   카드에는 누가 시킨 일의 허가인지 싣는다([`ASKER_KEY`]).
 //! - 위치가 적힌 줄은 지금 위치를 아는 판정이 붙기 전까지 맞지 않는다.
 //!
-//! 머지·API·사람 권한 줄은 이 열쇠를 쓰지 않는다(278 의 check 가 막는다).
+//! 머지 줄은 아직 이 열쇠를 쓰지 않는다. API·사람 권한 줄에는 적을 수 없다(293 의 check 가 막는다).
 //!
 //! 스위치를 켜도 [`check`] 가 통과하지 않았으면 꺼진 것과 같다 — 기본 키에 이 칸들이 들어 있어야 두 사람의 줄이 서로 덮지 않는다.
 use sqlx::PgPool;
@@ -72,16 +72,24 @@ pub async fn check(pool: &PgPool) -> sqlx::Result<Vec<String>> {
 const MATCH: &str = "principal_id = $N::uuid and principal_id <> '00000000-0000-0000-0000-000000000000' \
      and repo = '' and repo_path = ''";
 
-/// `where account_id = $1::uuid` 로 시작하는 `account_grant` 읽기에 [`MATCH`] 를 끼운다. `n` 은 시킨 사람을 묶을 자리 번호.
-pub fn matching(sql: &str, n: u8) -> String {
+/// 꺼져 있을 때 읽는 문장에 붙는 조건 — 위치에 묶인 허가가 다른 곳에서 통하지 않게 한다.
+const NO_PLACE: &str = "repo = '' and repo_path = ''";
+
+fn narrowed(sql: &str, cond: &str) -> String {
     let head = "where account_id = $1::uuid";
-    let out = sql.replacen(
-        head,
-        &format!("{head} and {}", MATCH.replace("$N", &format!("${n}"))),
-        1,
-    );
+    let out = sql.replacen(head, &format!("{head} and {cond}"), 1);
     assert_ne!(out, sql, "account_grant 읽기 문장의 꼴이 바뀌었다");
     out
+}
+
+/// `where account_id = $1::uuid` 로 시작하는 `account_grant` 읽기에 [`MATCH`] 를 끼운다. `n` 은 시킨 사람을 묶을 자리 번호.
+pub fn matching(sql: &str, n: u8) -> String {
+    narrowed(sql, &MATCH.replace("$N", &format!("${n}")))
+}
+
+/// 스위치가 꺼져 있을 때의 판 — 시킨 사람은 보지 않고 위치가 적힌 줄만 뺀다.
+pub fn anywhere(sql: &str) -> String {
+    narrowed(sql, NO_PLACE)
 }
 
 /// 그 턴을 시킨 사람 — 이 원인으로 난 살아 있는 임대의 값. `$1` 에이전트 · `$2` 원인 글 · `$3` 오퍼레이터(null 이면 안 본다).
@@ -191,6 +199,11 @@ mod tests {
                 q.contains(&format!(
                     "where account_id = $1::uuid and principal_id = ${n}::uuid"
                 )),
+                "{k}"
+            );
+            assert!(
+                anywhere(crate::core::channels::frag(k))
+                    .contains("where account_id = $1::uuid and repo = '' and repo_path = ''"),
                 "{k}"
             );
         }

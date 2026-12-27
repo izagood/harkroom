@@ -41,6 +41,11 @@ export function SettingRow({ label, note, lead, children, below, testId, labelId
   );
 }
 
+/** 줄 오른쪽의 버튼 묶음 — 자리가 모자라면 하나씩 떨어지지 않고 함께 내려간다. */
+export function RowActions({ children }: { children: ReactNode }) {
+  return <div className="ml-auto flex flex-wrap items-center justify-end gap-2">{children}</div>;
+}
+
 /** 켜고 끄는 줄. 글을 눌러도 켜지고, 설명은 스위치에 이어 읽힌다. */
 export function SwitchRow({ label, suffix, note, describedBy = [], checked, disabled, onChange, testId }: {
   testId?: string;

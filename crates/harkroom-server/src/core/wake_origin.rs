@@ -15,6 +15,8 @@
 //!   그 일의 담당이 넘긴 에이전트가 아니어도(글로 불려 남의 일을 이은 턴) 세우지 않는다 — 세우면 사이에 낀 에이전트가 사슬에서 빠진다.
 //! - 위임의 결말([`delegation_done`])·소식([`delegation_news`])·재촉([`delegation_notice`])으로 깬 위임자는 **위임할 때 적어 둔 자기 일**로
 //!   돌아간다. 결말은 담당 자신의 글이 닫았을 때만이다 — 멈춤·기한·넘긴 쪽이 닫음은 비운다. 담당의 글에 적힌 일은 보지 않는다.
+//! - 스레드 머리 주인이 아래 담당의 답글로 깰 때([`Stamp::back_to`]): 머리 주인이 글쓴이 일의 사슬 위쪽 담당이면 그 자기 일로 돌아간다.
+//!   사이의 위임이 모두 열렸거나 보고된 채일 때만이고, 위쪽에 그 담당의 일이 둘 이상이면 고르지 않는다.
 //! - PR 감시([`arm_watch`]·[`watch_stamps`], 283): 감시를 건 턴의 일을 **갈래**([`lane`] — 시킨 사람과 사슬의 소유자들)마다 적고, 소식이 오면
 //!   갈래마다 깨움 하나를 세운다. 일을 모르는 턴이 건 몫은 따로 빈 깨움이다. 큐 감시로 같이 깨는 위임자는 그 일을 낳은 위임의 자기 일로
 //!   돌아간다([`watch_lead`]).
@@ -203,6 +205,27 @@ impl Stamp {
         Stamp { origin, work }
     }
 
+    /// `writer` 가 스레드 `thread` 에 쓴 글의 도장을 머리 주인 `owner` 에게 줄 때 — `owner` 가 그 일의 사슬 위쪽 담당이면 그 자기
+    /// 일로 바꾼다([`ABOVE_WORK_SQL`]). 하나로 정해지지 않으면 도장을 그대로 준다. 에이전트의 글이 아닌 도장은 건드리지 않는다.
+    pub async fn back_to(
+        &self,
+        conn: &mut PgConnection,
+        owner: &str,
+        writer: &str,
+        thread: &str,
+    ) -> Stamp {
+        let above = match (self.origin, self.work()) {
+            (WakeOrigin::AgentCall, Some(w)) => {
+                read(conn, "above", ABOVE_WORK_SQL, &[w, writer, owner, thread]).await
+            }
+            _ => None,
+        };
+        Stamp {
+            origin: self.origin,
+            work: above.or_else(|| self.work.clone()),
+        }
+    }
+
     /// 시험 전용 — 임의의 일을 넣는다. `src` 에서 부르면 `tests/wake_origin_paths.rs` 가 실패한다.
     #[doc(hidden)]
     pub fn for_test(origin: WakeOrigin, work: Option<&str>) -> Stamp {
@@ -378,9 +401,10 @@ pub const OPEN_CHILD_SQL: &str = "insert into auth_work (id, root_id, parent_id,
 
 /// 끝난 위임들 `$2`(쉼표로 이은 id — 모아 깨우는 자기 조각이면 여럿)의 위임자 `$1` 이 돌아갈 일. 담당마다 **자기 글로** 닫았고
 /// (`closed_by_message_id` 의 글쓴이 = 담당) 모든 줄의 부모가 같은 일일 때만.
+/// 보고한 뒤 위임자가 닫은 몫(`closed`)도 담당의 글이 남아 있어 센다 — 보고 없이 닫힌 몫·멈춤·기한은 그 글이 없거나 결말이 달라 비운다.
 pub const DONE_WORK_SQL: &str = "select case when count(*) > 0 and count(*) = count(k.parent_id) and count(distinct k.parent_id) = 1 \
              and count(distinct d.id) = cardinality(string_to_array($2, ',')) \
-             and bool_and(coalesce(i.outcome in ('reported', 'done', 'failed') and m.author_id = i.delegate_account_id, false)) \
+             and bool_and(coalesce(i.outcome in ('reported', 'done', 'failed', 'closed') and m.author_id = i.delegate_account_id, false)) \
             then min(k.parent_id::text) end \
        from team_delegation d \
        join team_delegation_item i on i.delegation_id = d.id \
@@ -403,6 +427,22 @@ pub const NEWS_WORK_SQL: &str = "select k.parent_id::text \
               left join auth_work ok on ok.delegation_id = o.id and ok.assignee_account_id = oi.delegate_account_id \
              where o.lead_account_id = d.lead_account_id and o.thread_root_id = d.thread_root_id and o.id <> d.id \
                and (oi.outcome is null or oi.outcome = 'reported') and ok.parent_id is distinct from k.parent_id)";
+
+/// 일 `$1`(담당 `$2`)의 사슬 위쪽에서 `$3` 이 담당인 일 — 뿌리까지 보아 **하나뿐**이고, 거기서 `$1` 까지의 위임이 모두 열렸거나 보고된
+/// 채이며(멈춘 일이 없고), `$3` 이 건 위임이 스레드 `$4` 의 것일 때만. 닫힌 위임 위쪽도 세려고 끝까지 오른다.
+pub const ABOVE_WORK_SQL: &str = "with recursive up as (\
+       select k.id, k.parent_id, k.delegation_id, k.assignee_account_id, k.canceled_at, true as live, false as here \
+         from auth_work k where k.id = $1::uuid and k.assignee_account_id = $2::uuid \
+       union \
+       select p.id, p.parent_id, p.delegation_id, p.assignee_account_id, p.canceled_at, \
+              up.live and up.canceled_at is null and i.delegation_id is not null and (i.outcome is null or i.outcome = 'reported'), \
+              coalesce(d.lead_account_id = p.assignee_account_id and d.thread_root_id = $4::uuid, false) \
+         from up \
+         join auth_work p on p.id = up.parent_id \
+         left join team_delegation d on d.id = up.delegation_id \
+         left join team_delegation_item i on i.delegation_id = up.delegation_id and i.delegate_account_id = up.assignee_account_id) \
+     select case when count(*) = 1 and bool_and(up.live and up.here) then min(up.id::text) end \
+       from up where up.assignee_account_id = $3::uuid and up.id <> $1::uuid";
 
 /// 서버가 위임 글 `$2` 로 위임자 `$1` 을 재촉할 때(움직임 없음 등) 돌아갈 일 — 그 글이 세운 담당 줄이 모두 같은 일을 가리킬 때만.
 pub const NOTICE_WORK_SQL: &str = "select case when count(*) = count(k.parent_id) and count(distinct k.parent_id) = 1 \

@@ -44,7 +44,7 @@ export function PoolGateBand({
     return <p className="mt-1 text-meta text-fg-subtle" data-testid="agent-pool-gate" data-gate="unknown">{t('agents.run.poolGate.unknown')}</p>;
   }
   // 할 일은 주 버튼(designer s1) — 띠가 말하는 "할 일 하나"가 눈에 서야 한다. ③ 의 이동은 옮기지 않으므로 보조 버튼.
-  const primary = 'rounded-row bg-accent px-2 py-0.5 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50';
+  const primary = 'rounded-row bg-fg px-2 py-0.5 text-meta font-medium text-surface hover:opacity-90 disabled:opacity-50';
   const secondary = 'rounded-row border border-border bg-surface px-2 py-0.5 text-meta font-medium text-fg hover:bg-surface-hover disabled:opacity-50';
   // 턴 줄 칩과 같은 글(designer seq 63800 #1) — 「풀 2 · 계정 1」·「계정 1」·「기본 로그인」.
   const recentChip = gate.kind === 'elsewhere' && recent ? accountChipOf(t, recent.pool, recent.account) : null;

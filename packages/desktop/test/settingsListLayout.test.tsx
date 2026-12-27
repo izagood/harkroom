@@ -25,7 +25,7 @@ describe('목록 화면들가 넓은 꼴을 쓴다', () => {
     ['DevicesSettings.tsx', 'page', 'this-device'],
     ['SkillsSettings.tsx', 'page', 'skills-group-'],
     ['AutomationsSettings.tsx', 'page', 'automations-mine'],
-    ['SecretsSettings.tsx', 'list', 'secrets-list'],
+    ['SecretsSettings.tsx', 'page', 'secrets-list'],
     ['CommunitySettings.tsx', 'page', 'community-add-menu'],
   ])('%s', (file, layout, testId) => {
     const s = read(file);

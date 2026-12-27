@@ -14,6 +14,7 @@ use crate::claude_accounts::{self, ClaudeAccounts};
 use crate::claude_login::{self, ClaudeLogins};
 use crate::codex_accounts::CodexAccounts;
 use crate::codex_login::{self, CodexLogins};
+use crate::direct_link::local_entry::Entry;
 use crate::local_agents::{self, LocalAgents};
 use crate::local_mcp::{self, LocalMcp};
 use crate::local_merge::{self, LocalMerge};
@@ -298,6 +299,8 @@ pub struct ServerState {
     pub runners: Arc<RunnerTable>,
     /// 인증된 접속의 쓰는 쪽 — 이벤트가 여기로 흐른다.
     authed: Mutex<HashMap<u64, Writer>>,
+    /// 앱 입구와 `localAccess` 의 마지막 몸. 새로 붙은 앱에도 준다. 쓰는 동안 쥐어 순서가 뒤집히지 않게 한다.
+    local_access: Mutex<Option<(Arc<Entry>, Value)>>,
     next_conn: AtomicU64,
     /// 로컬 설정의 에이전트 항목(A5a). 뿌리를 잡은 뒤 채운다 — 없으면 `operatorAgent*` 는 거절된다.
     local_agents: OnceLock<LocalAgents>,
@@ -381,6 +384,7 @@ impl ServerState {
                 token_set: Mutex::new((None, 0)),
                 runners,
                 authed: Mutex::new(HashMap::new()),
+                local_access: Mutex::new(None),
                 next_conn: AtomicU64::new(1),
                 local_agents: OnceLock::new(),
                 local_merge: OnceLock::new(),
@@ -805,6 +809,36 @@ impl ServerState {
                 eprintln!("이벤트 쓰기 실패 — 접속을 끊는다: conn={id}");
             }
         }
+    }
+
+    /// 앱 입구(직접 연결)를 쓸 수 있는지 알린다.
+    pub(crate) fn set_local_access(&self, base_url: &str, entry: &Arc<Entry>, up: bool) {
+        let mut now = self.local_access.lock().unwrap_or_else(|p| p.into_inner());
+        let body = json!({ "baseUrl": base_url, "up": up });
+        *now = Some((Arc::clone(entry), body.clone()));
+        self.broadcast_event("localAccess", body);
+    }
+
+    /// 인증된 접속을 명단에 올리고 앱 입구의 지금 값을 준다.
+    fn admit(&self, conn_id: u64, writer: &Writer) {
+        let now = self.local_access.lock().unwrap_or_else(|p| p.into_inner());
+        self.authed().insert(conn_id, Arc::clone(writer));
+        if let Some((_, body)) = &*now {
+            let ev = json!({ "type": "event", "event": "localAccess", "payload": body });
+            let _ = write_value(writer, &ev);
+        }
+    }
+
+    /// 앱이 웹뷰에서 받은 접속 하나를 넘기는 hello(`role: "local"`). 토큰이 맞으면 입구를 돌려준다.
+    #[cfg(unix)]
+    fn local_door(&self, hello: &Value) -> Option<(Arc<Entry>, String, String)> {
+        let text = |k: &str| hello.get(k).and_then(Value::as_str).map(str::to_owned);
+        let mut as_app = hello.clone();
+        as_app["role"] = json!("app");
+        check_hello(&as_app, &self.token()).ok()?;
+        let now = self.local_access.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = Arc::clone(&now.as_ref()?.0);
+        Some((entry, text("host")?, text("key")?))
     }
 
     /// `terminal*` 요청(TS `server.ts::handleTerminal`). 거절은 오류가 아니라 `{ok:false, reason}` 이다 —
@@ -1426,6 +1460,19 @@ fn serve_connection_in(state: &ServerState, mut stream: Stream, slot: Option<Slo
                 link.serve(stream, v, rest, buffered, move || drop(slot));
                 return;
             }
+            // 앱이 웹뷰의 요청 하나를 넘긴다. 답 뒤로는 날바이트다(앱은 답을 받은 뒤에 보낸다).
+            #[cfg(unix)]
+            if !authenticated
+                && let Decoded::Ok(v) = &line
+                && v.get("role").and_then(Value::as_str) == Some("local")
+            {
+                let door = state.local_door(v);
+                let _ = write_value(&writer, &json!({ "type": "hello", "ok": door.is_some() }));
+                if let Some((entry, here, key)) = door {
+                    entry.serve(stream, &here, &key);
+                }
+                return;
+            }
             let reply = match line {
                 Decoded::Err(e) => {
                     let drop = e.code == DaemonErrorCode::LineTooLong;
@@ -1443,7 +1490,7 @@ fn serve_connection_in(state: &ServerState, mut stream: Stream, slot: Option<Slo
                         if write_value(&writer, &ok).is_err() {
                             return;
                         }
-                        state.authed().insert(conn_id, Arc::clone(&writer));
+                        state.admit(conn_id, &writer);
                         continue;
                     }
                     Err(e) => {

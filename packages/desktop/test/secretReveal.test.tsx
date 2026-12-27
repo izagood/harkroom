@@ -4,7 +4,7 @@
  * 서버에서 다시 받고 `writeConcealed` 결과에 따라 문구가 갈린다, 429 는 본문 retryAfterSec 로 「n분 뒤」, 잠그기는 DELETE.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
 import { SecretsSettings, foldAccessRows } from '../src/components/settings/SecretsSettings';
 import { setController, type Controller } from '../src/state/controller';
 import { resetCommunityRegistry, useActiveStore } from '../src/state/communities';
@@ -84,6 +84,48 @@ describe('비밀 소유자 보기', () => {
     expect((screen.getByTestId('secrets-unlock-password') as HTMLInputElement).disabled).toBe(true);
   });
 
+  it.each([
+    ['찾기', () => fireEvent.change(screen.getByTestId('secrets-find'), { target: { value: 'zzz' } }), () => fireEvent.change(screen.getByTestId('secrets-find'), { target: { value: '' } })],
+    ['거르기', () => fireEvent.click(screen.getByTestId('secret-filter-expired')), () => fireEvent.click(screen.getByTestId('secret-filter-all'))],
+  ])('값을 가린 뒤 %s로 줄이 빠졌다 돌아와도 값을 다시 받지 않는다', async (_, away, back) => {
+    const c = setup({ listSecrets: vi.fn(async () => ({ enabled: true, secrets: [secret('api-token'), secret('old', { expiresAt: '2026-01-01T00:00:00Z' })] })) });
+    setServer('0.4.20');
+    render(<SecretsSettings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'api-token 값 보기' }));
+    fireEvent.change(screen.getByTestId('secrets-unlock-password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByTestId('secrets-unlock-submit'));
+    await screen.findByTestId('secret-reveal-value');
+    fireEvent.click(screen.getByRole('button', { name: '가리기' }));
+    away();
+    expect(screen.queryByTestId('secret-api-token')).toBeNull();
+    back();
+    await screen.findByTestId('secret-api-token');
+    await act(async () => {});
+    expect(screen.queryByTestId('secret-reveal')).toBeNull();
+    expect(document.body.textContent).not.toContain(VALUE);
+    expect(c.revealSecret).toHaveBeenCalledTimes(1);
+  });
+
+  it('값을 연 채 목록 읽기가 실패했다 돌아와도 값을 다시 받지 않는다', async () => {
+    const listSecrets = vi.fn(async () => ({ enabled: true, secrets: [secret('api-token'), secret('b')] }));
+    const c = setup({ listSecrets, deleteSecret: vi.fn(async () => undefined) });
+    setServer('0.4.20');
+    render(<SecretsSettings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'api-token 값 보기' }));
+    fireEvent.change(screen.getByTestId('secrets-unlock-password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByTestId('secrets-unlock-submit'));
+    await screen.findByTestId('secret-reveal-value');
+    listSecrets.mockRejectedValueOnce(new Error('down'));
+    fireEvent.click(screen.getByTestId('secret-more-b'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '지우기…' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '지우기' }));
+    fireEvent.click(within(await screen.findByTestId('secrets-load-error')).getByRole('button', { name: '다시 시도' }));
+    await screen.findByTestId('secret-api-token');
+    await act(async () => {});
+    expect(screen.queryByTestId('secret-reveal')).toBeNull();
+    expect(c.revealSecret).toHaveBeenCalledTimes(1);
+  });
+
   it('30초가 지나면 값이 화면에서 사라지고 [다시 보기] 한 줄이 남는다', async () => {
     setup(); setServer('0.4.20');
     render(<SecretsSettings />);
@@ -122,7 +164,7 @@ describe('비밀 소유자 보기', () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     fireEvent.click(screen.getByRole('button', { name: '복사' }));
-    await waitFor(() => expect(screen.getByTestId('secrets-toast').textContent).toContain('비워 주세요'));
+    await waitFor(() => expect(screen.getByTestId('secrets-toast').textContent).toContain('비워 달라'));
     expect(writeText).toHaveBeenCalledWith(VALUE);
     // 클립보드가 막혔으면 「복사함」이라고 말하지 않는다.
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async () => { throw new Error('denied'); }) } });
@@ -164,7 +206,7 @@ describe('비밀 소유자 보기', () => {
     fireEvent.click(screen.getByTestId('secrets-unlock-submit'));
     await screen.findByTestId('secrets-unlocked');
     await waitFor(() => expect(screen.queryByTestId('secrets-unlocked')).toBeNull(), { timeout: 3000 });
-    expect(screen.getByTestId('secrets-autolocked').textContent).toBe('잠금 시간이 끝나 잠갔다');
+    expect(screen.getByTestId('secrets-autolocked').textContent).toBe('잠금 시간이 끝나 잠갔다.');
     expect(c.lockSecrets).toHaveBeenCalledTimes(1);
   });
 
@@ -194,7 +236,7 @@ describe('비밀 소유자 보기', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '접근 기록' }));
     const folded = await screen.findByTestId('secret-access-folded');
     expect(folded.textContent).toContain('×3');
-    expect(folded.textContent).toContain('막힘 (잠금 해제 안 됨)');
+    expect(folded.textContent).toContain('막힘 · 잠금을 풀지 않음');
     expect(screen.getAllByRole('row')).toHaveLength(4);
     // C: 에이전트 막힘 줄도 경고색으로 — 값·해시는 어디에도 없다.
     expect(screen.getByTestId('secret-access-denied').textContent).toContain('막힘');
@@ -208,7 +250,7 @@ describe('비밀 소유자 보기', () => {
     const c = setup(); setServer('0.4.20');
     render(<SecretsSettings />);
     fireEvent.click(await screen.findByRole('button', { name: 'api-token 값 보기' }));
-    expect(screen.getByRole('dialog', { name: '값 보기 잠금 해제' }).getAttribute('aria-modal')).toBe('true');
+    expect(screen.getByRole('dialog', { name: '값 보기 잠금 풀기' }).getAttribute('aria-modal')).toBe('true');
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByTestId('secrets-unlock-dialog')).toBeNull();
     expect(c.unlockSecrets).not.toHaveBeenCalled();

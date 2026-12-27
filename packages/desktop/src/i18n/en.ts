@@ -78,13 +78,11 @@ import type { Message } from './types';
  * 남은 것을 무게순으로 적어 둔다 — 각각이 **한 PR** 이다.
  *
  * **집계를 따옴표로만 세지 마라.** 이 PR 이 받은 예상치는 56 이었고 실제는 71 이었다
- * (1.27배) — 맨몸 JSX 텍스트 노드와 템플릿 리터럴 조각이 안 세어진다. `AgentGrid` 는
- * 아래 표가 99 라고 적어 뒀는데 **이미 0 이었다**(그 사이 다른 PR 이 옮겼다). 옮기기 전에
- * 파서로 한 번 세는 것이 그 두 오차를 다 없앤다.
+ * (1.27배) — 맨몸 JSX 텍스트 노드와 템플릿 리터럴 조각이 안 세어진다. 옮기기 전에
+ * 파서로 한 번 센다.
  *
  * | 남은 것 | 규모 | 먼저 풀어야 할 것 |
  * |---|---|---|
- * | ~~`AgentGrid`~~ | — | **끝났다**(아래 `grid.*`). 그 영역 머리말이 이 표의 *"`agents.*` 에 붙는다"* 를 실측으로 뒤집은 근거를 적어 뒀다 — 두 화면이 공유하는 컴포넌트라 화면 이름으로 영역을 잡으면 사이드바가 남의 키를 부른다 |
  * | `TeamDetail` · `TeamGrid` · `TeamMemberPicker` | 8 · 4 · 5 | **`agents.teams.*` 가 이미 서 있다.** 팀 묶음의 격자 머리와 만들기 폼은 이 PR 이 옮겼고, 상세는 그 파일들에 남아 있다 |
  * | `Profile` | 소수 | `lastTurnLabel` 이 **이미 번역기를 받는다**(이 PR 이 그렇게 바꿨다) — 그 화면이 `useT` 를 이미 들고 있으므로 나머지는 키만 씌우면 된다 |
  * | ~~`runnerLauncher.ts`~~ | — | **끝났다**(아래 `runner.*`). 남은 일곱은 `throw new Error(...)` 라 **사람에게 가는 말이 아니다** — 그 영역 머리말이 안 넣은 이유를 적었다 |
@@ -1446,9 +1444,6 @@ export const en = {
   'opLink.dur.hm': '{h} h {m} min',
   'opLink.dur.h': '{h} h',
   'opLink.retrying': 'Retrying…',
-  'opLink.chip.retry': 'Reconnecting',
-  'opLink.chip.long': 'Stopped · Disconnected',
-  'opLink.chip.longTitle': 'This Mac lost the server — click to see the card',
   'opLink.sidebar.long': 'Stopped · Lost connection to the server',
   'opLink.sidebar.retry': 'Reconnecting',
   'authWarn.defaultPool': 'default',
@@ -1907,8 +1902,6 @@ export const en = {
   'agents.run.modelConnection.thisDevice': 'this device only',
   'agents.run.loginPool': 'Account pool',
   'agents.run.loginApiKey': 'API key',
-  'agents.lane.chip': 'API key',
-  'agents.lane.chipPending': 'API key · pending',
   'agents.lane.baseUrl': 'API URL (Anthropic-compatible base URL)',
   'agents.lane.baseUrl.responses': 'API URL (OpenAI Responses-compatible base URL)',
   'agents.lane.baseUrl.chat': 'API URL (OpenAI chat-completions–compatible base URL)',
@@ -1971,7 +1964,6 @@ export const en = {
   'agents.lane.failTitle': 'Didn\'t start @{handle}\'s turn',
   'agents.lane.failNoFallback': 'It won\'t fall back to an account sign-in.',
   'agents.lane.openSettings': 'Open agent settings',
-  'agents.lane.cantStart': 'Couldn\'t start a turn',
   'agents.lane.terminalBlocked': 'Agents using an API key can\'t open a terminal yet.',
   'lane.code.lane_unset': 'No API URL or key is set',
   'lane.code.not_granted': 'This agent isn\'t allowed to use the key secret',
@@ -2140,8 +2132,7 @@ export const en = {
   // 1. **`agents` 머리말의 *"한 화면 = 한 영역"***. 파일이 셋으로 갈렸어도 그리는
   //    화면은 하나다 — `AgentsSettings` 가 탭으로 격자를 바꾸고, 카드를 누르면 같은
   //    화면 안에서 상세로 바뀐다(그 파일의 `<TeamDetail>`·`<TeamGrid>` 자리). 파일
-  //    개수로 영역을 가르면 `AgentGrid`·`AgentsSettings` 도 갈려야 하는데, 그 둘은
-  //    이미 `agents`·`grid` 로 **다른 근거**(아래 `grid` 머리말)에 따라 갈려 있다.
+  //    개수로 영역을 가르지 않는다.
   // 2. **`waitChain`·`runner` 의 *"그리는 화면이 둘 이상이면 판정 이름"***. 이것은
   //    `lib/` 판정에만 걸리는 예외이고, 팀의 말은 판정이 아니라 화면이 스스로 쓰는
   //    라벨·오류다 — `lib/` 어디에도 이 문구를 내는 함수가 없다. 예외의 조건이 안 선다.
@@ -2176,7 +2167,7 @@ export const en = {
   /** 상세에서 격자로 돌아가는 길. 화살표까지 값에 든다 — `agents.detail.back` 과 같다. */
   'agents.teams.back': '← Teams',
   'agents.teams.cancel': 'Cancel',
-  /** 후보 격자의 검색칸. `AgentGrid.shown` 과 **같은 판정**이라 같은 것을 훑는다고 적는다. */
+  /** 후보 격자의 검색칸. 이름·표시이름·설명을 훑는다. */
   'agents.teams.candidateSearch': 'Search team candidates',
   'agents.teams.candidateSearchPlaceholder': 'Search by name or description',
   'agents.teams.create': 'Create',
@@ -2290,7 +2281,7 @@ export const en = {
   // 위 `agents` 머리말이 *"한 화면 = 한 영역"* 이라 적은 그 규칙의 예외가 `lib/` 판정이고,
   // 그 예외를 세운 것이 `waitChain` 머리말이다: 화면 이름으로 영역을 잡으면 **두 번째
   // 화면이 남의 키를 부르게 된다.** 이 판정은 그 조건에 이미 반쯤 걸려 있다 — daemon 이
-  // 확인한 사실은 카드(`AgentGrid`)에도 팀 상세에도 설 수 있는 값이고, 실제로 회귀선이
+  // 확인한 사실은 카드에도 팀 상세에도 설 수 있는 값이고, 실제로 회귀선이
   // *"격자에는 pid 가 없다"* 를 **문서의 결정으로** 잠가 뒀지 구조로 막아 두지 않았다.
   // 그 결정이 바뀌는 날 `agents.*` 였다면 격자가 `agents.runner.*` 를 부른다.
   //
@@ -2392,7 +2383,7 @@ export const en = {
   // runner — **판정 이름이다**(`lib/runnerLauncher.ts`). 화면 이름이 아니다.
   //
   // 이 말들은 러너 상태(`RunnerState.message`)로 올라가고, 그것을 그리는 화면이 **이미
-  // 넷이다**: `AgentGrid`(카드) · `AgentsSettings`(상세) · `Sidebar`(러너 줄) ·
+  // 넷이다**: `AgentsSettings`(상세) · `Sidebar`(러너 줄) ·
   // `dmMergedList`(DM 목록의 사유 줄). `waitChain` 머리말이 둘로도 충분하다고 한 그
   // 조건을 이 판정은 두 배로 넘긴다 — 화면 이름을 골랐다면 나머지 셋이 남의 키를 부른다.
   //
@@ -3080,7 +3071,9 @@ export const en = {
   'execCred.unusable.pool': "The operator was revoked — the row is kept but not used",
   'execCred.remove': "Remove from list",
   'execCred.harnesses': "Harness {list}",
-  'execCred.poolMeta': "Pool {pool}",
+  'execCred.loginName': "Account signed in on {device}",
+  'execCred.poolHiddenName': "Subscription with a hidden name",
+  'execCred.poolMeta': "Original name {pool}",
   'execCred.presenceDevices': "On {n} device(s)",
   'execCred.poolHidden': "Pool name and device are visible only to the operator owner",
   'execCred.rename.action': "Rename {name}",
@@ -3128,12 +3121,12 @@ export const en = {
   'execCred.addAria': "Add {name}",
   'execCred.runBand': 'Works on {device}',
   'execCred.runBand.noDevice': 'No device is set for it to work on',
-  'execCred.addTabs': "Credential kinds to add",
+  'execCred.addTabs': "Connection kinds to add",
   'execCred.hidden.show': "{n} hidden — show",
   'execCred.hidden.hide': "Hide {n} for other harnesses",
   'execCred.hidden.hint': 'Connections this agent cannot use are hidden',
   'execCred.deviceGroup.assigned': "Assigned device",
-  'execCred.others': "Credentials you can add",
+  'execCred.others': "AI connections you can add",
   'execKey.add.open': "+ API key",
   'execKey.add.title': "Add an API key",
   'execKey.provider.anthropic': "Anthropic",
@@ -3159,7 +3152,7 @@ export const en = {
   'execKey.custom.baseUrlHint': "https only — the harness sends this key here instead of the official address.",
   'execKey.custom.baseUrlBad': "Use an https:// address.",
   'execKey.custom.model': "Model (optional)",
-  'execKey.custom.modelHint': "Used for turns on this key (sets the model env the harness reads). An agent's own default model still wins.",
+  'execKey.custom.modelHint': "The model used when working with this key. If the agent has its own default model, that one is used.",
   'execKey.custom.env': "Extra settings (optional)",
   'execKey.custom.envHint': "One NAME=value per line. Only a fixed set of setting names is accepted (e.g. ANTHROPIC_DEFAULT_HAIKU_MODEL, CLAUDE_CODE_AUTO_COMPACT_WINDOW, MAX_THINKING_TOKENS). Put secrets in the Key field, not here.",
   'execKey.custom.envPlaceholder': "MAX_THINKING_TOKENS=16000\nCLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
@@ -3361,165 +3354,6 @@ export const en = {
   'composer.send.uploadFailed': 'Not sent — {filename} was not uploaded. Retry or remove it, then send again',
   /** 실패한 첨부를 든 채 누른 사람에게. */
   'composer.send.hasFailedUpload': 'Retry or remove {filename} first',
-
-  // ---------------------------------------------------------------------------
-  // grid — **에이전트 격자다.** `settings/AgentGrid.tsx` 가 그리고, 이 컴포넌트는
-  // **두 자리에 선다**(`AgentGridPlace`: 설정의 격자 · 사이드바의 에이전트 칸).
-  //
-  // ## 왜 `agents.grid.*` 에 안 붙였나 — `en.ts` 의 '남은 것' 표가 그렇게 적었는데
-  //
-  // 그 표는 *"`AgentGrid` … **`agents.*` 에 붙는다** — 같은 화면의 격자이고"* 라고
-  // 적어 뒀다. **실측하니 그 전제가 틀렸다**: `AgentGrid` 는 `AgentsSettings` 의 일부가
-  // 아니라 **두 화면이 공유하는 컴포넌트**다(`AgentGridPlace` 주석이 그 계약을 못 박고
-  // 있다 — 사이드바가 같은 카드를 쓴다). `agents` 영역에 넣으면 사이드바가 그리는 카드가
-  // **남의 화면 이름으로 된 키**를 부르게 되고, 그것은 `waitChain` 머리말이 이미 경계한
-  // 그 결함이다(*"같은 판정을 두 화면이 그리면 화면 이름을 쓴 순간 둘 중 하나가 남의
-  // 키를 부른다"*). 그래서 **그리는 것의 이름**으로 영역을 연다 — 격자다.
-  //
-  // 기존 `agents.grid.*` 넷(`heading`·`note`·`tabAgents`·`tabTeams`·`listFailed`)은
-  // **그대로 둔다**: 그것들은 이 컴포넌트가 아니라 `AgentsSettings` 가 격자 **위에**
-  // 그리는 머리띠이고, 사이드바는 그 문구를 안 쓴다.
-  //
-  // | 덩어리 | 그 구획 |
-  // |---|---|
-  // | `card` | 카드 안 정보 세 줄 · 진행 중 상태 글자 |
-  // | `runner` | 격자 아래 러너 사유 줄 셋(실패 · 하네스 없음 · 생사 모름) |
-  // | `search` | 검색줄 · 개수 · 빈 결과 |
-  // | `version` | 러너 버전 칩 3종 |
-  //
-  // ## 영어를 새로 설계한 자리
-  //
-  // | 한국어 | 영어 | 왜 |
-  // |---|---|---|
-  // | 뒤처짐 · 버전 모름 | `Outdated` · `Version unknown` | **`en.ts` 머리말 표가 이미 정했다**(그 표의 아래 셋) — 다음 PR 이 어휘를 다시 정하지 않도록 남겨 둔 그 판단이고, 이 PR 이 그 다음 PR 이다 |
-  // | 멈추는 중 · 러너가 아직 못 봤다 | `Stopping — the runner has not seen it yet` | `Stopping` 도 그 표가 정한 낱말이다. 뒤 절반이 요점이다: 요청이 **실패한 것이 아니라 아직 안 읽힌 것**이라, 그것을 자르면 사람은 다시 누른다 |
-  // | 물러나는 중 · 진행 중인 턴을 끝내고 있다 | `Stepping down — finishing the turn it is on` | `Stopping` 과 **갈려야 한다**: 앞엣것은 요청이 아직 안 닿은 것이고 이것은 러너가 받아들여 물러나는 중이다. `agents.stop.noteFinish` 가 이미 `finishing the turn it is on` 으로 그 사실을 적었으므로 같은 말을 쓴다 |
-  // | 기동 실패 | `Did not start` | `sidebar.runner.launchFailed`·`agents.detail.launchFailed` 가 이미 그 낱말이다 — 같은 사실을 세 화면이 다른 말로 하지 않는다 |
-  // | 새 에이전트 | `New agent` | `+` 칸의 이름이다. `Add agent`(`agents.detail.titleNew`)는 **그 화면의 제목**이라 이 칸의 이름과 뜻이 겹치지 않는다 — 여기는 문을 가리키고 저기는 그 안에 선 화면이다 |
-  // | 서버와 끊겨 … 생사를 알 수 없다 | `Disconnected — …` | `agents.detail.disconnected`·`sidebar.brand.disconnected` 와 같은 규율이다: **`Disconnected` 한 단어로 끝내지 않는다** |
-  //
-  // ## 사전에 **안** 넣은 것
-  //
-  // - **`runnerStates[id].message`** — `lib/runnerLauncher.ts` 가 내는 사유다. **이 파일
-  //   밖이고**, `agents` 머리말이 세운 경계 그대로다(*"이 화면은 그 값을 감싸는 틀만
-  //   사전으로 옮긴다"*). 아래 `runner.harnessMissing` 이 그 값이 **없을 때만** 쓰는
-  //   기본 문구인 이유도 그것이다 — 있으면 러너의 말이 이긴다
-  // - **`↻` · `▶` · `■` · `+` · `⌕`** — 기호다. 접근 이름은 아래 키들이 진다
-  // - **`{handle}` · `{version}`** — 사람이 지은 이름과 러너가 보고한 값이다
-  // ---------------------------------------------------------------------------
-
-  'grid.card.harness': 'Harness',
-  /** 모델이 `null` 일 때. **'모른다'가 아니라 '하네스가 고른다'다**(`AgentConfig.model`). */
-  'grid.card.harnessDefault': 'harness default',
-  'grid.card.harnessDefaultChip': 'default harness',
-  'grid.card.lastTurn': 'Activity',
-  'grid.card.merge': 'Merge',
-  'grid.card.mergeRepos': { one: '{count} repo', other: '{count} repos' },
-  'grid.card.mergeOrgs': { one: '{count} whole org', other: '{count} whole orgs' },
-  /** 카드 왼쪽 라벨. 값은 `VersionChip` 이 낸다. */
-  'grid.card.runner': 'Runner',
-  /**
-   * 러너가 받아들여 물러나는 중. **아래 `stopping` 과 갈린다** — 그쪽은 요청이 아직 안
-   * 닿은 것이고 이것은 닿아서 마무리하는 중이다. 한 문구로 뭉치면 사람은 두 번 누른다.
-   */
-  'grid.card.retiring': 'Stepping down — finishing the turn it is on',
-  /**
-   * 종료를 요청했는데 러너가 아직 못 읽었다. **`Stopped` 가 아니다**(`agents.stop.requested`
-   * 와 같은 규율) — 읽어 가지 않았으면 아무 일도 일어나지 않았다.
-   */
-  'grid.card.stopping': 'Stopping — the runner has not seen it yet',
-
-  /**
-   * 하네스가 없어 물러난 러너(`#476`). **러너가 사유를 주면 그것을 쓴다** — 이 문구는
-   * 그 값이 없을 때만 서는 기본값이다(위 '안 넣은 것').
-   */
-  'grid.runner.harnessMissing': 'The harness could not be found',
-  'grid.runner.launchFailed': 'Did not start',
-  /** 사유가 붙을 때. **사유 문구는 러너 것이라 사전이 안 진다.** */
-  'grid.runner.launchFailedReason': 'Did not start — {reason}',
-  /**
-   * 서버와 끊긴 동안. **한 줄로 묶는다** — 끊기면 남의 러너가 전부 이 상태가 되고,
-   * 40줄이 깔리면 그것이 곧 소음이다(원래 주석이 적어 둔 그 판단이다).
-   *
-   * **`Offline` 이라고 하지 않는다**: 마지막으로 본 상태이지 지금 상태가 아니라는 것이
-   * 이 줄 전체의 요점이다. 복수형이 갈린다.
-   */
-  'grid.runner.presenceUnknown': {
-    one: 'Disconnected — whether {count} agent is alive cannot be known. This is the last state '
-      + 'seen, not the state now. It refreshes when the connection is back.',
-    other: 'Disconnected — whether {count} agents are alive cannot be known. This is the last '
-      + 'state seen, not the state now. It refreshes when the connection is back.',
-  },
-
-  /** `+` 칸. **`Add agent` 와 갈린다** — 이것은 문의 이름이고 그것은 그 안 화면의 제목이다. */
-  'grid.search.create': 'New agent',
-  /** 목록이 비었다 — **못 찾은 것과 다른 사실이다**(아래 `noMatch`). */
-  'grid.search.empty': 'No agents yet',
-  'grid.search.label': 'Search agents',
-  /** 검색으로 못 찾았을 때. 무엇으로 찾았는지를 되비춘다 — 오타가 그 자리에서 보인다. */
-  'grid.search.noMatch': 'No agent matches “{query}”',
-  'grid.search.placeholder': 'Find by name',
-  /**
-   * 검색창 안의 개수. **몇 개를 뒤지고 있는지가 찾기 전에 보여야 한다**(원래 주석).
-   * 한국어는 `{count}개` 로 단위를 붙이지만 영어는 숫자만 선다 — 옆에 `Search agents`
-   * 라는 이름이 이미 있어 무엇을 세는지는 자리가 말한다.
-   */
-  'grid.search.count': '{count}',
-
-  /** 앱과 같은 번들. **회색으로 조용히 적는다** — 값 자체가 글자다. */
-  'grid.version.current': '{version}',
-  /**
-   * 뒤처진 러너. `en.ts` 머리말이 정한 `Outdated` 다. 칩이 눌리는 자리라 **접근 이름이
-   * 따로 있다**(아래) — 색은 스크린리더에 아무 말도 하지 않는다(`#443`).
-   */
-  /**
-   * 재기동을 걸어 둔 러너. **버전을 안 싣는다** — 지금 보고된 값은 나가는 중인 옛 러너의
-   * 것이라, 그것을 적으면 방금 누른 조작이 아무 일도 안 한 것처럼 읽힌다.
-   */
-  'grid.version.restarting': 'Restarting…',
-  'grid.version.stale': '{version} · Outdated',
-  /**
-   * 버전을 모르는 러너. **칩을 안 그리는 것이 아니라 모른다고 적는다** — 안 그리면
-   * "러너가 없다"와 구분되지 않는다(원래 주석이 이 칩을 만든 이유가 그것이다).
-   */
-  'grid.version.unknown': 'Version unknown',
-  /** 칩의 hover — **무엇과 비교했나**. 기준은 보는 앱이 아니라 그 에이전트의 오퍼레이터다. */
-  'grid.version.baseline': 'Compared with operator {version}',
-
-  /** 격자의 `▶`·`↻` 접근 이름. 하는 일이 갈리므로 **두 낱말이 따로 있다.** */
-  'grid.card.relaunch': 'Start {handle}',
-  'grid.card.relaunchFailed': 'Start {handle} again',
-  'grid.card.stop': 'Stop {handle}',
-
-  // ── 상태 칩 (`AgentGrid.StateChip`) ────────────────────────────────────────
-  //
-  // 카드가 도는지 멈췄는지를 **글자로** 말하는 자리다. 이 키들이 생기기 전에는 그 사실이
-  // 얼굴의 회색조에만 실려 있었다 — 색에만 실린 정보는 처음 온 사람도, 색을 못 가르는
-  // 사람도 못 읽는다. 짧아야 하는 이유는 138px 상자에 들어가야 하기 때문이고, 누구의
-  // 상태인지는 **바로 위 이름**이 이미 말한다.
-  //
-  // | 한국어 | 영어 | 판단 |
-  // |---|---|---|
-  // | 도는 중 | `Running` | 러너가 살아 있다. `RunnerStatus` 가 같은 사실에 이미 쓰는 말이다 |
-  // | 멈춤 | `Stopped` | 꺼졌다. `멈추는 중`(`Stopping`)과 **한 글자로 갈린다** — 진행형이 아니다 |
-  // | 실패 | `Failed` | 스스로 죽었다. 사유는 카드의 `agent-runner-failed-*` 줄이 따로 말한다 |
-  // | 모름 | `Unknown` | 릴레이가 끊겨 서버가 모른다. **`멈춤`으로 쓰지 않는다**(`#443`) |
-  // | 물러나는 중 | `Stepping down` | `grid.card.retiring` 의 긴 문장을 칩 길이로 줄인 것 |
-  // | 멈추는 중 | `Stopping` | 종료를 요청했고 러너가 아직 못 봤다 |
-  'grid.chip.ok': 'Running',
-  'grid.chip.stopped': 'Stopped',
-  'grid.chip.failed': 'Failed',
-  'grid.chip.unknown': 'Unknown',
-  'grid.chip.retiring': 'Stepping down',
-  'grid.chip.stopping': 'Stopping',
-  // 칩 **안**의 동작 글자. `grid.card.stop` 과 갈린 이유는 길이다 — 그쪽은 `{handle}` 을
-  // 지고 있어 접근 이름과 툴팁으로 가고, 이쪽은 상자에 들어가야 한다.
-  'grid.chip.stopShort': 'Stop',
-  'grid.chip.startShort': 'Start',
-  // 칩 버튼의 **접근 이름**. 보이는 글자는 쉼(상태) → 호버(동작)로 갈리지만 스크린리더는
-  // 호버가 없으므로 둘을 함께 싣는다. 동작만 실으면 칩이 되살린 상태를 도로 잃고, 상태만
-  // 실으면 눌러서 무슨 일이 나는지를 잃는다.
-  'grid.chip.label': '{state} · {action}',
 
   // ---------------------------------------------------------------------------
   // presence — **판정 이름이다**(`lib/presenceView.ts::presenceView`). 화면 이름이 아니다.
@@ -4175,7 +4009,7 @@ export const en = {
   'cardUi.grant.reapprove': 'Approve again',
   'cardUi.grant.grant_7d': 'Grant for 7 days',
   'cardUi.grant.approve_once': 'Merge just this once',
-  'cardUi.grant.approve_turn': 'This turn only',
+  'cardUi.grant.approve_turn': 'Allow this run only',
   'cardUi.choiceHint': 'Picking one sends it right away',
   'cardUi.status.answered': '✓ {label} {time}',
   'cardUi.grantErr.mandateUnavailable': "A mandate can't be started on this thread — its mandate has ended, or the owner didn't start it. Decide with [Merge just this once].",
@@ -4628,6 +4462,8 @@ export const en = {
   'aiKeys.loadFailed': "Couldn't load API keys",
   'aiKeys.oldServer': "This server can't list API keys here yet. See and change a key in the settings of the agent that uses it.",
   'aiKeys.add.title': "Enter an API key",
+  'aiKeys.add.unsure': "The server didn't answer, so the key may or may not be saved. Enter it again only if it isn't in the list below.",
+  'aiKeys.add.unsureOld': "The server didn't answer, so the key may or may not be saved. Enter it again only if it isn't in the agent's settings.",
   'aiKeys.service': "Service",
   'aiKeys.custom': "Custom address",
   'aiKeys.serviceNote': "The key is only sent to that company's address. For a gateway or proxy key, use Custom address.",
@@ -4640,6 +4476,7 @@ export const en = {
   'aiKeys.agents': "Agents (optional)",
   'aiKeys.agents.loading': "Loading agents…",
   'aiKeys.agents.failed': "Couldn't check what this changes for your agents. Try again before giving the key.",
+  'aiKeys.agents.failedEdit': "Couldn't check what this changes for your agents. You can only take the key away from agents that use it now. Try again to give it to more.",
   'aiKeys.agents.none': "You don't own any agents.",
   'aiKeys.agents.has': "Uses this key",
   'aiKeys.agents.already': "Already works with this service",
@@ -4681,6 +4518,7 @@ export const en = {
   'aiKeys.replace.label': "{name} — new key",
   'aiKeys.replace.note': "The same agents keep using it, with the new key from their next turn. The old value is deleted.",
   'aiKeys.replace.done': "Key replaced. Used from the next turn.",
+  'aiKeys.replace.unsure': "The server didn't answer, so the key may or may not be replaced. Enter the new key once more.",
   'aiKeys.fail.savedFull': "you've saved the maximum number of keys — delete one you don't use",
   'aiKeys.fail.gateOff': "this server can't give keys to agents yet — you can still save the key only",
   'aiKeys.fail.forbidden': "you can only manage your own keys and agents",
@@ -5091,6 +4929,7 @@ export const en = {
   'channel.pane.archived': 'This channel is archived',
   /** 입력칸의 빈 글. `{target}` 은 `#채널`, `…Dm` 은 상대 이름 — 한국어 조사(에·에게)가 갈려 키가 둘이다. */
   'channel.pane.composerPlaceholder': 'Message {target}',
+  'channel.pane.composerPlaceholderMemo': 'Write a note to yourself',
   'channel.pane.composerPlaceholderDm': 'Message {target}',
   'channel.pane.jumpToBottom': 'Latest messages',
   'channel.pane.jumpNew': 'New messages · {count}',
@@ -5182,7 +5021,7 @@ export const en = {
   'search.palette.label': 'Search',
   'search.palette.loading': 'Searching…',
   'search.palette.more': 'Load more messages',
-  'search.palette.placeholderAll': 'Search channels, people, messages',
+  'search.palette.placeholderAll': 'Search everything',
   'search.palette.placeholderThread': 'Search this thread',
   /** **`this channel` 을 안 버린다** — 그 이름이 지금 보는 곳이라는 사실이 빠지면 안 된다. */
   'search.palette.placeholderScoped': 'Search in {name}',
@@ -5273,7 +5112,7 @@ export const en = {
   'myTurn.loading': "Loading your turn",
   'myTurn.loadFailed': "Could not load your turn",
   'myTurn.loadFailedDetail': "Waiting cards are still safe on the server.",
-  'myTurn.loadFailedKept': "Below is the last list received. Cards that arrived later may be missing.",
+  'myTurn.loadFailedKept': "This is the last list received. Cards that arrived later may be missing.",
   'myTurn.rawError': "Raw error",
   'myTurn.retry': "Try again",
   'myTurn.callAgain': "Call again",
@@ -5540,6 +5379,9 @@ export const en = {
   'community.manage.retryingFor': 'Connecting to {label}',
   'community.manage.signedOut': 'Signed out',
   'community.manage.signedOutNote': 'Retrying will not help. Sign in again to pick up where you left off.',
+  'community.manage.responseTime': 'Response time {ms}ms',
+  'community.manage.responseTimeMeasuring': 'Response time: measuring…',
+  'community.manage.responseTimeUnreachable': 'Response time · could not measure, the server is unreachable',
   'community.manage.relogin': 'Sign in again',
   'community.manage.more': 'More for {label}',
   'community.manage.renameLabel': 'Name on this device',
@@ -5767,6 +5609,7 @@ export const en = {
   'thread.chip.done': 'Done',
   'thread.chip.stopped': 'Stopped',
   'thread.chip.unknown': 'Status not confirmed',
+  'thread.chip.unknownShort': 'Unconfirmed',
   'thread.head.count': { one: '{count} message', other: '{count} messages' },
   'thread.menu': 'More',
   'thread.close': 'Close thread',
@@ -6490,36 +6333,67 @@ export const en = {
   'agents.scope.errWidening': 'A scope cannot be widened once narrowed — this agent may already hold personal data.',
   'agents.scope.errUnknownMcp': 'That MCP server is not in the registry.',
   'agents.scope.errFailed': 'Not saved: {reason}',
-  'secrets.description': 'Agents get keys by name only. Only you see values, after unlocking.',
+  'secrets.description': "Agents get secrets by name only. Only you can see values, after unlocking.",
+  'secrets.listFailedNote': "The values are still there, and agents can keep using them.",
+  'secrets.addedListFailed': "The secret was added. You don't need to add it again.",
+  'secrets.keysFailedNote': "Load the list again before deleting these keys. Agents can keep using them.",
+  'secrets.keyUsersUnknown': "Couldn't check which agents use it",
+  'secrets.replaced': "Replaced the value of {name}",
+  'secrets.valueCleared': "The value was cleared from this screen. Enter it again.",
+  'secrets.addTitle': "Add secret",
+  'secrets.noneNote': "Put API keys and passwords here instead of pasting them in chat.",
+  'secrets.usedByConnection': "Used by an AI connection",
+  'secrets.find': "Find by name or description",
+  'secrets.filter': "Filter secrets",
+  'secrets.filter.all': "All",
+  'secrets.filter.expired': "Expired",
+  'secrets.filter.agent': "Value set by an agent",
+  'secrets.filter.unused': "No agents",
+  'secrets.filter.keys': "AI connection keys",
+  'secrets.noMatch': "No secrets match.",
+  'secrets.showMore': "Show {n} more",
+  'secrets.keysHeading': "Keys used by AI connections",
+  'secrets.keysNote': "These keys were entered in AI connections or in an agent's settings. You can't replace, give or revoke them here.",
+  'secrets.openConnections': "Open AI connections",
+  'secrets.keyOwner': "{name}'s key",
+  'secrets.connections': "AI connections that use this secret as their key: {names}",
+  'secrets.keep': "Keep it",
+  'secrets.deleteUsedBy': "Agents that stop getting it from the next turn: {n}.",
+  'secrets.deleteConns': "AI connections can no longer work with this key ({names}).",
+  'secrets.deleteKeyUsed': "{names} — can no longer work with this key. The access log stays. This can't be undone. Revoke the key where it was issued as well.",
+  'secrets.deleteKey': "Any agent working with this key can no longer use it. The access log stays. This can't be undone. Revoke the key where it was issued as well.",
+  'secrets.lockedTitle': "Values are locked.",
+  'secrets.lockedNote': "Enter your password once to view the values on this screen.",
+  'secrets.unlockOpen': "Unlock",
+  'secrets.fileHint': "Up to 64 KB. Hidden once saved. Only you can get it again with [Download].",
+  'secrets.accessTitle': "Access log for {name}",
+  'secrets.accessIntro': "Who used this secret and when. Values are never recorded.",
   'secrets.loading': 'Loading…',
   'secrets.listFailed': 'Could not read the secrets',
-  'secrets.disabled': 'The secret store is off on this server (HARKROOM_SECRET_KEYS_DIR is not set). Ask the server admin to turn it on.',
-  'secrets.heading': 'Secrets',
+  'secrets.disabled': "Secret storage is off on this server. Ask the server admin to turn it on.",
   'secrets.add': '+ Add secret',
-  'secrets.none': 'No secrets yet. Put keys here instead of pasting them in chat.',
-  'secrets.kindText': 'Text',
+  'secrets.none': "No secrets yet",
+  'secrets.kindText': "Value",
   'secrets.kindFile': 'File',
-  'secrets.usedBy': 'Used by: {n} agent grant(s)',
-  'secrets.unused': 'Not used yet',
-  'secrets.expired': 'Expired {when}',
-  'secrets.until': 'Until {when}',
+  'secrets.unused': "No agents",
+  'secrets.expired': "Expired · {when}",
+  'secrets.until': "Until {when}",
   'secrets.noExpiry': 'No expiry',
   'secrets.replace': 'Replace value',
   'secrets.access': 'Access log',
   'secrets.delete': 'Delete',
-  'secrets.deleteTitle': 'Delete secret {name}?',
-  'secrets.deleteDetail': 'The value and its versions are erased here; the access log stays. This does not revoke the key where it was issued — revoke it there too.',
-  'secrets.deleteDetailUsed': '{n} agent grant(s) stop working from the next turn. The access log stays. This does not revoke the key where it was issued.',
+  'secrets.deleteTitle': "Delete {name}?",
+  'secrets.deleteDetail': "Any external tool connection that uses it stops too. The access log stays. This can't be undone. Revoke the key where it was issued as well.",
   'secrets.reveal': "Reveal",
   'secrets.download': "Download",
   'secrets.revealAria': "Reveal the value of {name}",
   'secrets.downloadAria': "Download {name}",
-  'secrets.unlockedUntil': "Values open · until {time}",
+  'secrets.unlockedUntil': "Values open · until {time}.",
   'secrets.lock': "Lock",
-  'secrets.autoLocked': "Locked — the unlock time ran out",
-  'secrets.unlockTitle': "Unlock value viewing",
+  'secrets.autoLocked': "Locked because the time ran out.",
+  'secrets.unlockTitle': "Unlock values",
   'secrets.unlockSubmit': "Unlock",
-  'secrets.unlockBody': "Enter your password once to view every secret on this screen. It stays open for 15 minutes after you last use it (at most 1 hour), and locks right away when you close settings or press Lock.",
+  'secrets.unlockBody': "Enter your password once to view every secret value on this screen. It stays open for 15 minutes after last use, 1 hour at most. Closing settings or pressing [Lock] locks it right away.",
   'secrets.unlockThen': "Once unlocked, {name} opens right away.",
   'secrets.unlockPassword': "Password",
   'secrets.unlockWrong': "That password is not right. Try again.",
@@ -6548,13 +6422,13 @@ export const en = {
   'secrets.copyFailed': "Could not copy the value.",
   'secrets.cancel': 'Cancel',
   'secrets.name': 'Name',
-  'secrets.nameHint': 'Lowercase letters, digits, - and _. Agents refer to the secret by this name.',
+  'secrets.nameHint': "Use lowercase letters, digits, - and _. Agents refer to the secret by this name.",
   'secrets.nameBad': 'Use lowercase letters, digits, - and _ (start with a letter or digit, up to 64).',
   'secrets.kind': 'Kind',
   'secrets.value': 'Value',
   'secrets.file': 'File',
-  'secrets.valueHint': 'Hidden once saved. Only you can view it again with Reveal. To change it, put in a new value.',
-  'secrets.tooBig': 'Larger than 64 KB — the server will refuse it.',
+  'secrets.valueHint': "Hidden once saved. Only you can view it again with [Reveal].",
+  'secrets.tooBig': "Larger than 64 KB. Use a smaller value or file.",
   'secrets.descriptionLabel': 'Description (agents can see it)',
   'secrets.descriptionHint': 'Say what the key is for. Never put the value here.',
   'secrets.expiry': 'Expiry',
@@ -6568,65 +6442,65 @@ export const en = {
   'secrets.confirmExpiry': 'Save expiry',
   'secrets.confirmAdd': 'Add',
   'secrets.newValue': 'New value',
-  'secrets.replaceHint': 'The old value is erased. Agents get the new one from their next mount.',
+  'secrets.replaceHint': "The old value is deleted. Agents get the new one the next time they receive it.",
   'secrets.confirmReplace': 'Replace',
   'secrets.grantsNone': 'No agent receives it yet.',
   'secrets.allChannels': 'All channels',
-  'secrets.boundOperator': 'Its current machine only',
-  'secrets.anyOperator': 'Any machine',
-  'secrets.grantedOn': 'Given {when}',
+  'secrets.boundOperator': "Current device only",
+  'secrets.anyOperator': "Any device",
+  'secrets.grantedOn': "Given {when}",
   'secrets.suspended': 'Paused · {reason}',
   'secrets.pausedFields': '{fields}{josa} changed',
   'secrets.pausedFieldsMore': '{first} and {n} more',
   'secrets.pausedDefinition': 'agent settings changed',
-  'secrets.pausedAssignment': 'assigned machine changed',
+  'secrets.pausedAssignment': "its device changed",
   'secrets.pausedDisabled': 'agent turned off',
   'secrets.pausedAt': 'Paused at {when}',
   'secrets.field.instructions': 'instructions',
-  'secrets.field.harness': 'harness',
+  'secrets.field.harness': "AI type",
   'secrets.field.ownerAccountId': 'owner',
-  'secrets.field.workingDir': 'working directory',
-  'secrets.field.mcpServers': 'MCP servers',
+  'secrets.field.workingDir': "working folder",
+  'secrets.field.mcpServers': "external tools",
   'secrets.reapprove': 'Re-approve',
-  'secrets.reapproveAria': 'Re-approve @{handle}',
+  'secrets.reapproveAria': "Re-approve {name}",
   'secrets.reapproveDisabledHint': 'Turn the agent on to re-approve it.',
   'secrets.openAgentSettings': 'Open agent settings',
-  'secrets.reapproveTitle': 'Give {name} back to @{handle}?',
+  'secrets.reapproveTitle': "Give {name} back to {agent}?",
   'secrets.reapproveChanged': 'Changed since paused',
   'secrets.reapproveChangedAt': 'Changed since paused · {when}',
-  'secrets.reapproveNoRecord': 'No record — this grant was paused before changes were recorded. Check the current instructions, harness and MCP servers in agent settings before approving.',
-  'secrets.reapproveScope': 'Scope — given back as it was',
-  'secrets.reapproveBind': '{channels} · Its current machine only → bound to {machine}',
-  'secrets.reapproveMove': '{channels} · Its current machine only → moved to {machine}',
-  'secrets.reapproveAny': '{channels} · Any machine',
-  'secrets.reapproveMachineUnknown': 'the machine it is assigned to now',
+  'secrets.reapproveNoRecord': "There is no record of what changed. Check the current instructions, external tools and AI type in agent settings before approving.",
+  'secrets.reapproveScope': "Scope · given back as it was",
+  'secrets.reapproveBind': "{channels} · Current device only ({machine})",
+  'secrets.reapproveMove': "{channels} · Current device only, moved to {machine}",
+  'secrets.reapproveAny': "{channels} · Any device",
+  'secrets.reapproveMachineUnknown': "the device it works on now",
   'secrets.reapproveNote': 'Review the changes in agent settings. To change the scope, revoke and give it again.',
   'secrets.reapproveChangedAgain': 'The settings changed again while this was open. Review the changes and try again.',
   'secrets.reapproved': 'Re-approved · just now',
-  'secrets.reapproveErrExpired': 'The secret has expired, so it cannot be re-approved. Replace its value or extend the expiry, then try again.',
-  'secrets.reapproveErrNotAssigned': '@{handle} is not assigned to any machine. Assign it first, or revoke and give it again with "Any machine".',
+  'secrets.reapproveErrExpired': 'The secret has expired, so it cannot be re-approved. Extend the expiry, then try again.',
+  'secrets.reapproveErrNotAssigned': "{name} has no device to work on. Choose one and try again, or revoke and give it again with \"Any device\".",
   'secrets.reapproveErrDisabled': 'The agent is turned off. Turn it on, then try again.',
   'secrets.revoke': 'Revoke',
-  'secrets.revokeAria': 'Revoke from {handle}',
-  'secrets.revokeTitle': 'Stop giving {name} to @{handle}?',
-  'secrets.revokeDetail': 'From the next mount the agent cannot receive it. Files already mounted in a running turn are removed when that turn ends.',
-  'secrets.grantOperator': 'Machine',
-  'secrets.operatorCurrent': 'Its current machine only',
-  'secrets.operatorAny': 'Any machine',
+  'secrets.revokeAria': "Revoke from {name}",
+  'secrets.revokeTitle': "Take {name} back from {agent}?",
+  'secrets.revokeDetail': "The agent can't get it from now on. Files it already received are deleted when its current work ends.",
+  'secrets.grantOperator': "Device",
+  'secrets.operatorCurrent': "Current device only",
+  'secrets.operatorAny': "Any device",
   'secrets.grant': 'Give',
-  'secrets.grantOwnerOnly': 'Only the owner of a secret that has not expired can give it.',
-  'secrets.accessNone': 'No access yet.',
+  'secrets.grantOwnerOnly': "Only the owner of this secret can give it.",
+  'secrets.accessNone': "No access yet.",
   'secrets.accessAt': 'When',
   'secrets.accessWho': 'Who',
   'secrets.accessWhere': 'Where',
   'secrets.accessResult': 'Result',
-  'secrets.accessNote': 'The value and its hash are never recorded. For your own rows, Where is the app version and OS the app reports about itself.',
-  'secrets.multilineHint': 'Multi-line keys (PEM etc.) lose their line breaks here — put them in as a file.',
-  'secrets.byAgent': 'Created by @{handle}',
-  'secrets.valueByAgent': 'Value set by @{handle}',
-  'secrets.valueByAgentTitle': '@{handle} knows this value (it imported or mounted it). Replace the value before widening access to other agents.',
-  'secrets.widenWarn': '@{handle} set this value, so @{handle} knows it. Consider [Replace value] before giving it to another agent.',
-  'secrets.adoptNote': 'Once you grant or widen it yourself, @{handle} can no longer rotate this secret (it becomes owner-managed).',
+  'secrets.accessNote': "For people, Where is what the app reports about itself.",
+  'secrets.multilineHint': "Keys with several lines lose their line breaks here. Add those as a file.",
+  'secrets.byAgent': "Created by {name}",
+  'secrets.valueByAgent': "Value set by an agent",
+  'secrets.valueByAgentTitle': "{name} set this value, so that agent knows it. We recommend replacing the value before giving it to another agent.",
+  'secrets.widenWarn': "{name} set this value, so that agent knows it. We recommend [Replace value] before giving it to another agent.",
+  'secrets.adoptNote': "Once you give it yourself, {name} can no longer change the value.",
   'secrets.notice.open': 'Open secrets',
   'agents.grants.secretCreateOn': 'Allowed',
   'agents.lineSecrets.heading': 'Secrets made from run lines',
@@ -6639,13 +6513,6 @@ export const en = {
   'agents.lineSecrets.openRun': 'View on the Run tab',
   'agents.lineSecrets.fixInRun': 'Fix on the Run tab',
   'agents.lineSecrets.openRunAria': '{name} — view on the Run tab',
-  'secrets.madeByLine': 'Made from a run line · @{handle}',
-  'secrets.madeByLineNoAgent': 'Made from a run line',
-  'secrets.lineBoundHint': 'Replacing the value, granting and revoking are not done here — this secret is tied to a run line.',
-  'secrets.openRunTab': "@{handle}'s Run tab",
-  'secrets.deleteDetailLine': 'Run line {n} of @{handle} becomes "No key", and turns on that line are blocked. The access log stays. This does not revoke the key where it was issued.',
-  'secrets.deleteDetailLineNoNumber': 'The run line of @{handle} that uses this key becomes "No key", and turns on that line are blocked. The access log stays. This does not revoke the key where it was issued.',
-  'secrets.deleteDetailLineNoAgent': 'The run line that uses this key becomes "No key", and turns on that line are blocked. The access log stays. This does not revoke the key where it was issued.',
   'secrets.deleteLineAria': 'Delete {name}',
   'agents.grants.secretCreateHeading': 'Create secrets',
   'agents.grants.secretCreateNote': 'In turns you start, this agent may create secrets (the server generates the value) or register a value it received. You own them, and each is granted only to this agent in that channel. Each creation leaves a notice line in that thread, and the secret is badged in Settings › Secrets & APIs.',
@@ -6714,33 +6581,33 @@ export const en = {
   'secrets.agentReceiving': 'Receiving',
   'secrets.agentNoMatch': 'No matching agent.',
   'secrets.agentNoneMine': 'You have no agents.',
-  'secrets.grantTo': 'To @{handle}',
-  'secrets.allChannelsNote': '@{handle} can use this key in {all} it is called in — other messages in that thread can make it use the key too.',
+  'secrets.grantTo': "To {name}",
+  'secrets.allChannelsNote': "{name} can use this secret in {all} it is called in. Other messages in that thread can make it use the secret too.",
   'secrets.allChannelsEmph': 'every thread',
   'secrets.expandAria': 'Expand {name}',
   'secrets.moreAria': 'More for {name}',
   'secrets.deleteMenu': 'Delete…',
   'secrets.tabGrants': 'Agents {n}',
   'secrets.helpToggle': 'How it’s protected',
-  'secrets.help1': 'Values never enter the model context — agents receive them as a turn-only file (secret.mount).',
-  'secrets.help2': 'Only you see values, and only after unlocking with your password. Viewing, copying, downloading and mounting are all logged.',
-  'secrets.help3': 'Deleting removes it here only. Revoke the key at its issuer separately.',
-  'secrets.unlockedTitle': 'Stays open 15 minutes after last use, at most 1 hour.',
+  'secrets.help1': "Values never enter the conversation the AI reads. Agents get them as a file only while they work.",
+  'secrets.help2': "Viewing, copying, downloading and receiving as a file are all logged.",
+  'secrets.help3': "Deleting it here does not revoke the key where it was issued. Do that separately.",
+  'secrets.unlockedTitle': "Locks again 15 minutes after last use, or after 1 hour at most.",
   'secrets.usedByShort': 'Agents: {n}',
-  'secrets.boundOperatorTitle': 'Bound to the machine (operator) @{handle} was assigned to when given — not necessarily your computer.',
+  'secrets.boundOperatorTitle': "Only the device {name} worked on when you gave it. That may not be your computer.",
   'secrets.agentsMine': 'My agents',
-  'secrets.anyOperatorWarn': 'It will also go to any machine the agent is assigned to later.',
-  'secrets.grantExpiredMine': 'Expired. Replace the value and you can give it again.',
+  'secrets.anyOperatorWarn': "Any device this agent works on later also gets it.",
+  'secrets.grantExpiredMine': "Expired. Extend the expiry to give it again.",
   'secrets.accessApi': 'API call · {what}',
   'secrets.accessMounted': 'Received as a file',
-  'secrets.accessDenied': 'Blocked ({why})',
+  'secrets.accessDenied': "Blocked · {why}",
   'secrets.why.notGranted': 'not given',
   'secrets.why.wrongChannel': 'other channel',
-  'secrets.why.wrongOperator': 'other operator',
-  'secrets.why.suspended': 'grant stopped',
+  'secrets.why.wrongOperator': "another device",
+  'secrets.why.suspended': "approval stopped",
   'secrets.why.expired': 'expired',
   'secrets.why.rateLimited': 'too many',
-  'secrets.why.lease': 'not in a turn',
+  'secrets.why.lease': "not working at the time",
   'secrets.why.ownerInactive': 'owner inactive',
   'connectors.heading': 'API connections',
   'connectors.note': 'Agents use only the connection name and a path. The address and key are attached as set here; agents never see the key.',
@@ -6963,8 +6830,8 @@ export const en = {
   'secrets.errInDescription': 'The description looks like it contains a key. Descriptions are visible to agents — take the value out.',
   'secrets.errBadValue': 'The value was refused (empty or over 64 KB).',
   'secrets.errOwnerOnly': 'Only the secret owner can give it.',
-  'secrets.errExpired': 'The secret has expired. Replace its value first.',
-  'secrets.errNotAssigned': 'That agent is not assigned to an operator. Assign it first, or choose "Any operator".',
+  'secrets.errExpired': "The secret has expired. Extend the expiry first.",
+  'secrets.errNotAssigned': "That agent has no device to work on. Choose one first, or pick \"Any device\".",
   'secrets.errForbidden': 'You cannot do that for this secret.',
   'secrets.errFailed': 'Failed: {reason}',
   'agents.grants.heading': 'API calls, PR merges and commands',
@@ -7193,8 +7060,11 @@ export const en = {
   'agents.devices.addPick': "Pick a device…",
   'agents.devices.addAction': "Add",
   'agents.devices.addCancel': "Cancel",
-  'agents.devices.needLineTitle': "Pick a line for this device",
-  'agents.devices.needLine': "None of the run lines in the list works on {name}. Pick a line for this device and it is added together with the device.",
+  'agents.devices.needLineTitle': "Pick a connection for this device",
+  'agents.devices.lineLogins': "Device logins",
+  'agents.devices.needsLogin': "Sign-in needed",
+  'agents.devices.needLine': "The current AI connections can’t be used on {name}. Pick one connection to add with the device.",
+  'agents.devices.needLineNone': "No connection can be used on {name}. Sign in on that device or add an API key.",
   'agents.devices.newThreadNone': "No usable line on this device",
   'agents.devices.baseNote': "The default device is the assignment — it cannot be removed; move or unassign it instead. Added devices run only while a default device exists.",
   'agents.devices.sentAll': "Restart sent to {sent} of {n} devices — runners finish their turn and start again. Offline devices pick up the new config when they reconnect.",
@@ -7205,9 +7075,11 @@ export const en = {
   'agents.devices.addRefusedAssigned': "Not added: set a default device first.",
   'agents.devices.addRefusedLine': "Not added: only that line's owner can add it to this agent. Pick another line or ask the line's owner.",
   'agents.devices.addKey': "+ Add an API key",
-  'agents.devices.addKeyHint': "The key becomes the last run line — then press [Add] again.",
+  'agents.devices.addKeyHint': "After entering the key, press [Add] again.",
   'agents.devices.failed': "Could not do that: {reason}",
   'agents.devices.modelHint': "Only models and efforts all {n} devices support can be picked.",
+  'agents.devices.modelHintRefused': "Only models and efforts all {n} devices support can be picked, including devices that refused to start.",
+  'agents.devices.missingMcp': "Running without MCP server(s) not defined on this device — {names}",
   'agents.devices.mergeOwner': "This device's gh lines. Change them with [Switch account] on a permission card.",
   'agents.devices.mergeForeign': "Only scopes and reach are shown. Only the device owner can change its gh lines.",
   'agents.devices.mergeNone': "This device has not reported gh lines yet.",
@@ -7228,13 +7100,14 @@ export const en = {
   'agents.assignment.label': 'Device to run on',
   'agents.assignment.none': 'No device to run on — it cannot start work when called.',
   'agents.assignment.current': 'Runs on {name}',
-  'agents.assignment.currentOffline': 'Runs on {name} — currently disconnected, so it cannot start work',
+  'agents.assignment.currentOffline': 'Runs on {name} — currently disconnected, so it cannot start new work',
   'agents.assignment.unknownOperator': 'a device you cannot see',
   'agents.assignment.pick': 'Choose a device…',
   'agents.assignment.unassign': 'Unassign',
   'agents.assignment.noOperators': 'No device is registered yet. Register one under {menu} in Settings first.',
   'agents.assignment.failed': 'The assignment was not saved: {reason}',
   'agents.assignment.refusedPersonal': 'That device refused to start it: it uses personal credentials and the device is not the owner\u2019s.',
+  'agents.assignment.refusedConsent': 'That device refused to start it: the agent is not in its local config, and it does not meet the conditions for automatic consent (same owner, and a subscription pool present on that device).',
   'agents.assignment.refusedMcp': 'That device refused to start it: no definition for MCP server(s) {names} on it (operator/mcp-servers.json or ~/.claude.json).',
   'agents.assignment.refusedOther': 'That device refused to start it: {reason}',
   'agents.assignment.notCapable':
@@ -7700,10 +7573,20 @@ export const en = {
   'deviceChip.state.absent': "Not present",
   'deviceChip.state.loggedOut': "Logged out",
   'deviceChip.state.error': "Error",
+  'deviceChip.run.refused': 'Refused to start',
+  'deviceChip.run.running': 'Running',
+  'deviceChip.run.ready': 'Starts when called',
+  'deviceChip.run.offline': 'Offline',
+  'deviceChip.run.unknown': 'Status unknown',
+  'deviceChip.refused.consent': "Not in this device's local config, and not eligible for automatic start.",
+  'deviceChip.refused.personal': "Uses personal credentials, but this device isn't the owner's.",
+  'deviceChip.refused.mcp': "No MCP definition on this device: {names}",
+  'deviceChip.refused.other': "Reason code: {reason}",
+  'deviceChip.missingMcp': '{name}: running without MCP server(s) not defined on this device — {names}',
   'deviceChip.why.noPool': "Has not reported this pool",
   'deviceChip.why.loggedOut': "Pool is present but no account is signed in",
   'deviceChip.whyLine': "{name}: {why}",
-  'credKind.pool': "Subscription pool",
+  'credKind.pool': "Subscription",
   'credKind.key': "API key",
   'credKind.local': "Device login",
   'poolCard.default': "Default pool",

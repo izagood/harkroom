@@ -81,7 +81,7 @@ class ProgressRow extends StatelessWidget {
       status = '${t.agentWorked} · ${tookLabel(endedAt.difference(run.first.createdAt), t)}';
     }
     final style = TextStyle(fontSize: 12, height: 1.35, color: ended ? k.fgSubtle : k.fgMuted);
-    // 개정판 3.3: 본문 열(아바타 뒤)에 맞춘 회색 한 줄 「◌ designer 작업 중 · 2분째 — 문구」.
+    // 개정판 3.3: 본문 열(아바타 뒤)에 맞춘 회색 한 줄 「◌ designer 일하는 중 · 2분째 — 문구」.
     // 가장 최근 줄이면 목록이 아래부터 쌓이므로 작성칸 바로 위에 선다(따로 고정하지 않는다 —
     // 뒤에 말이 오면 그 말 위, 일이 일어난 순서 자리에 남는다).
     return Padding(

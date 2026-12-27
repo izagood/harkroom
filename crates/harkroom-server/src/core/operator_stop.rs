@@ -176,17 +176,36 @@ pub async fn list_agents(
             None
         }
     };
+    // 지금 도는 러너의 기기와 버전(migration 292). `harnesses` 처럼 못 읽으면 칸을 빼고 목록은 그대로 준다 — 화면은 「버전 모름」이다.
+    let devices = match super::runner_device::current_for(&core.write, &ids).await {
+        Ok(m) => Some(m),
+        Err(e) => {
+            eprintln!("agents list: runner device read failed — {e}");
+            None
+        }
+    };
     let mut out = String::from("{\"agents\":[");
     for (i, (id, view)) in rows.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        let refusal = core.hub.refusal_of(id).unwrap_or(serde_json::Value::Null);
+        // 배정된 기기의 거절만 싣는다 — 더한 기기의 것은 줄 상태 답(`exec_line_status`)이 기기마다 말한다.
+        let assigned = serde_json::from_str::<serde_json::Value>(view)
+            .ok()
+            .and_then(|v| v["assignment"]["operatorId"].as_str().map(str::to_owned));
+        let refusal = core
+            .hub
+            .refusal_of(assigned.as_deref(), id)
+            .unwrap_or(serde_json::Value::Null);
         // json_build_object 는 늘 `}` 로 끝난다 — 그 앞에 마지막 키를 붙인다.
         out.push_str(view.trim_end().strip_suffix('}').unwrap_or(view));
         if let Some(sets) = &sets {
             out.push_str(",\"harnesses\":");
             out.push_str(&harnesses_json(view, sets.get(id)));
+        }
+        if let Some(devices) = &devices {
+            out.push_str(",\"runnerDevices\":");
+            out.push_str(devices.get(id).map_or("[]", String::as_str));
         }
         out.push_str(",\"runnerRefusal\":");
         out.push_str(&refusal.to_string());

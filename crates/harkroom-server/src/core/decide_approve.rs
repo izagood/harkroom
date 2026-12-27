@@ -408,6 +408,7 @@ pub const UPSERT_MERGE_GRANT: &str = "insert into account_grant (account_id, cap
 pub const UPSERT_TOOL_GRANT_BY_USER: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
      select $1::uuid, 'tool.allow', $2, $3::uuid, $4::timestamptz, false \
       where not exists (select 1 from account_grant o where o.account_id = $1::uuid and o.capability = 'tool.allow' and o.scope = $2 \
+        and o.repo = '' and o.repo_path = '' \
         and (o.expires_at is null or o.expires_at > $5::timestamptz)) \
      on conflict on constraint account_grant_pkey do update \
        set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false \
@@ -423,7 +424,7 @@ pub const UPSERT_MERGE_GRANT_BY_USER: &str = "insert into account_grant (account
 /// 덮지 않은 grant 의 기한 — 카드·요청 줄·줄 기한에 그 값을 쓴다(TS 와 같음, 기한 없는 grant 면 새 기한을 그대로 둔다).
 pub const KEPT_GRANT_EXPIRES: &str = "select expires_at::text, \
      to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
-     from account_grant where account_id = $1::uuid and capability = $2 and scope = $3 \
+     from account_grant where account_id = $1::uuid and capability = $2 and scope = $3 and repo = '' and repo_path = '' \
      order by account_grant.expires_at desc nulls first limit 1";
 /// TS `decidePermissionRequest` 의 `agentOwner`(소유자가 아닌 사람이 위임장을 세울 때 그 주인).
 pub const AGENT_OWNER_SQL: &str =
@@ -434,6 +435,8 @@ pub const NON_OWNER_APPROVE_PRIVILEGES: &[(&str, &str)] = &[
     ("account_grant.capability", "SELECT"),
     ("account_grant.scope", "SELECT"),
     ("account_grant.expires_at", "SELECT"),
+    ("account_grant.repo", "SELECT"),
+    ("account_grant.repo_path", "SELECT"),
     ("agent_config.owner_account_id", "SELECT"),
 ];
 /// P3 B4 — 소유자가 아닌 사람의 승인을 Rust 가 쓰는가. B4f(TS 대조 블록)와 함께 켰다 — 알림 칸이 없으면 [`non_owner_approve_on`] 이 거짓(TS).
@@ -975,7 +978,7 @@ pub async fn approve_write(
     sqlx::query(APPROVE_AUDIT)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     if let Some(made) = &created {
@@ -987,7 +990,7 @@ pub async fn approve_write(
         sqlx::query(MANDATE_CREATED_AUDIT)
             .bind(args.actor_id)
             .bind(&made.mandate_id)
-            .bind(detail.to_string())
+            .bind(crate::direct::audit_detail(detail).to_string())
             .execute(&mut *conn)
             .await?;
     }
@@ -997,7 +1000,7 @@ pub async fn approve_write(
             .bind(action)
             .bind(args.actor_id)
             .bind(args.agent_id)
-            .bind(detail.to_string())
+            .bind(crate::direct::audit_detail(detail).to_string())
             .execute(&mut *conn)
             .await?;
     }
@@ -1009,7 +1012,7 @@ pub async fn approve_write(
         sqlx::query(GRANT_GIVEN_AUDIT)
             .bind(args.actor_id)
             .bind(args.agent_id)
-            .bind(given.to_string())
+            .bind(crate::direct::audit_detail(given).to_string())
             .execute(&mut *conn)
             .await?;
     }
@@ -1265,7 +1268,7 @@ async fn merge_once_write(
     sqlx::query(m::MERGE_ONCE_AUDIT)
         .bind(args.actor_id)
         .bind(&scope)
-        .bind(once_detail.to_string())
+        .bind(crate::direct::audit_detail(once_detail).to_string())
         .execute(&mut *conn)
         .await?;
     let detail = audit_detail(&AuditDetail {
@@ -1284,7 +1287,7 @@ async fn merge_once_write(
     sqlx::query(APPROVE_AUDIT)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     if let Some(l) = &line {
@@ -1293,7 +1296,7 @@ async fn merge_once_write(
             .bind(action)
             .bind(args.actor_id)
             .bind(args.agent_id)
-            .bind(detail.to_string())
+            .bind(crate::direct::audit_detail(detail).to_string())
             .execute(&mut *conn)
             .await?;
     }

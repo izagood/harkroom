@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentView } from '@harkroom/shared';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { AgentFixBand, AgentHaltBand, AgentStateText, usePolled } from '../src/components/settings/AgentStateView';
-import { bucketOf, disableStopsWork, fallbackState, minutesSince, type AgentActivityView, type AgentStateView } from '../src/lib/agentStates';
+import { bucketOf, disableStopsWork, fallbackState, lastActivityAt, minutesSince, withDisabled, type AgentActivityView, type AgentStateView } from '../src/lib/agentStates';
 import { AgentList } from '../src/components/settings/AgentList';
 import { useActiveStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -43,6 +43,23 @@ describe('묶음과 옛 서버의 상태', () => {
     expect(fallbackState({ ...a, stopRequestedAt: 'x' }, true).state).toBe('stop_pending');
     expect(fallbackState({ ...a, stopRequestedAt: 'x', stopAckedAt: 'y' }, true).state).toBe('stopping');
     expect(fallbackState({ ...a, stopRequestedAt: 'x', stopAckedAt: 'y' }, false).state).toBe('resting');
+  });
+  it('쉬게 한 뒤 사용 중지했으면 마치기를 기다린다고 하지 않는다 — 옛 서버는 그대로 둔다', () => {
+    const stopping = { ...base, state: 'stopping' as const };
+    expect(withDisabled(stopping, true, true).reason).toBe('disabled');
+    expect(withDisabled(stopping, true, false)).toBe(stopping);
+    expect(withDisabled(stopping, false, true)).toBe(stopping);
+    expect(withDisabled({ ...base, state: 'stop_pending' }, true, true).reason).toBeNull();
+  });
+  it('마지막 활동은 목록 값과 최근 일한 스레드 가운데 늦은 쪽이다', () => {
+    const at = (lastAt: string) => ({ recentThreads: [{ lastAt, thread }] });
+    const [early, late] = ['2026-12-25T00:00:00Z', '2026-12-25T00:09:00Z'];
+    expect(lastActivityAt(early, at(late))).toBe(late);
+    expect(lastActivityAt(late, at(early))).toBe(late);
+    expect(lastActivityAt(null, at(late))).toBe(late);
+    expect(lastActivityAt(early, { recentThreads: [] })).toBe(early);
+    expect(lastActivityAt(early, null)).toBe(early);
+    expect(lastActivityAt(early, at('?'))).toBe(early);
   });
   it('경과는 0 아래로 가지 않는다', () => {
     expect(minutesSince('2026-12-25T00:20:00Z', NOW)).toBe(0);

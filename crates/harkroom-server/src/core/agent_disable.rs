@@ -15,6 +15,7 @@
 //! **새 부름부터** 받는다. 쉬게 하기 표지(`stop_requested_at`)는 어느 쪽도 건드리지 않는다 — 쉬던 에이전트는 켜도 쉰다.
 //!
 //! 어느 것도 던지지 않는다: 켜고 끄는 일은 이미 커밋됐다. 못 한 것은 종류만 로그에 남긴다.
+use super::device_allow::with_line_pools;
 use super::operator_assign::{DEFINITION_SQL, held_back, mark_pool};
 use super::operator_hub::OperatorHub;
 use serde_json::{Value, json};
@@ -126,7 +127,31 @@ pub(super) async fn push(
     agent: &str,
     devices: &[String],
 ) -> sqlx::Result<()> {
-    if devices.is_empty() || held_back(pool, agent).await? {
+    let targets: Vec<(&String, bool)> = devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d, i > 0))
+        .collect();
+    push_targets(pool, hub, agent, &targets).await
+}
+
+/// [`push`] 와 같되 허용으로만 받은 기기 하나에(풀 표지).
+pub(super) async fn push_extra(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    operator: &str,
+) -> sqlx::Result<()> {
+    push_targets(pool, hub, agent, &[(&operator.to_owned(), true)]).await
+}
+
+async fn push_targets(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    targets: &[(&String, bool)],
+) -> sqlx::Result<()> {
+    if targets.is_empty() || held_back(pool, agent).await? {
         return Ok(());
     }
     let def: Option<String> = sqlx::query_scalar(DEFINITION_SQL)
@@ -136,13 +161,15 @@ pub(super) async fn push(
     let Some(def) = def.and_then(|d| serde_json::from_str::<Value>(&d).ok()) else {
         return Ok(());
     };
-    for (i, op) in devices.iter().enumerate() {
+    for (op, extra) in targets {
+        let def = with_line_pools(mark_pool(def.clone(), *extra), agent, op).await;
         hub.send(
             op,
-            &json!({ "type": "assign", "agentId": agent, "definition": mark_pool(def.clone(), i > 0) }),
+            &json!({ "type": "assign", "agentId": agent, "definition": def }),
         );
     }
-    withdraw_if_off(pool, hub, agent, devices).await;
+    let devices: Vec<String> = targets.iter().map(|(d, _)| (*d).clone()).collect();
+    withdraw_if_off(pool, hub, agent, &devices).await;
     Ok(())
 }
 
@@ -150,7 +177,8 @@ pub(super) async fn push(
 pub(super) async fn detached<T: Send + 'static>(
     job: impl Future<Output = T> + Send + 'static,
 ) -> Option<T> {
-    // DB 로그의 작업 이름은 태스크를 넘지 않는다 — 지금 이름을 들고 간다.
+    // DB 로그의 작업 이름과 직접 연결의 상대(감사에 남는 기기)는 태스크를 넘지 않는다 — 지금 것을 들고 간다.
+    let job = crate::direct::carry(job);
     match tokio::spawn(crate::db_trace::scope(crate::db_trace::work_name(), job)).await {
         Ok(v) => Some(v),
         Err(_) => {

@@ -550,7 +550,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
           <p className="text-meta text-fg">{t('agents.grants.secretCreateNote')}</p>
           <div className="mt-2 flex gap-2">
             <button
-              className="rounded-row border border-border bg-accent px-2 py-1 text-meta font-medium text-accent-fg disabled:opacity-50"
+              className="rounded-row border border-border bg-fg px-2 py-1 text-meta font-medium text-surface disabled:opacity-50"
               disabled={off}
               onClick={() => void run(async () => {
                 await getController().putGrant(agent.id, { capability: SECRET_CAP, scope: '', expiresAt: null });
@@ -573,7 +573,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
             {(['read', 'merge'] as const).map((k) => {
               const on = repoKind === k;
               const box = on
-                ? (k === 'merge' ? 'border-warning-border bg-warning-surface' : 'border-accent bg-surface')
+                ? (k === 'merge' ? 'border-warning-border bg-warning-surface' : 'border-state-active bg-surface')
                 : 'border-border bg-surface';
               return (
                 <label key={k} className={`mt-1.5 flex items-start gap-2 rounded-row border px-2 py-1.5 ${box}`} data-testid={`agent-grants-kind-${k}`}>
@@ -629,7 +629,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
           </label>
           <div className="mt-2 flex gap-2">
             <button
-              className="rounded-row border border-border bg-accent px-2 py-1 text-meta font-medium text-accent-fg disabled:opacity-50"
+              className="rounded-row border border-border bg-fg px-2 py-1 text-meta font-medium text-surface disabled:opacity-50"
               disabled={off || toSend.length === 0 || badRepos.length > 0}
               onClick={() => void submit()}
             >

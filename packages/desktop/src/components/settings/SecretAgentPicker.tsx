@@ -86,7 +86,7 @@ export function SecretAgentPicker({ candidates, granted, disabled, onPick, onOpe
         aria-expanded={open}
         disabled={disabled}
         onClick={() => (open ? close(false) : openPicker())}
-        className="rounded-row border border-border px-2.5 py-1 text-meta text-fg hover:bg-surface-hover disabled:opacity-50"
+        className="rounded-row border border-border bg-surface-raised px-3 py-1.5 font-medium text-fg hover:bg-surface-hover disabled:opacity-50"
       >
         {t('secrets.agentAdd')}
       </button>
@@ -137,7 +137,7 @@ export function SecretAgentPicker({ candidates, granted, disabled, onPick, onOpe
                   }`}
                 >
                   <Identity account={a} className="h-5 w-5 text-[10px]" variant="avatar" />
-                  <span className="truncate">@{a.handle}</span>
+                  <span className="truncate">{a.displayName || a.handle}</span>
                   {have && <span className="ml-auto text-meta text-fg-subtle">{t('secrets.agentReceiving')}</span>}
                 </div>
               );

@@ -47,13 +47,16 @@ import type { PoolDevice } from './DeviceChip';
 import { Menu } from '../Menu';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLineStatus } from '../../lib/api';
+import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLinesView, type ExecLineStatus } from '../../lib/api';
+import type { DeviceRunner } from '../../lib/deviceRunner';
 import { operatorNameOf } from '../../lib/operatorName';
 import { useLocale, useT } from '../../i18n/useT';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { poolPlace, saveFailure, type PoolPlace, type SaveFailure } from '../../lib/poolPlace';
 import { deviceLive, rowUse, tierUse, type RowUse, type TierUse } from '../../lib/tierUse';
 import type { LocalUsage } from '../../lib/localUsage';
+import { execLineNames } from '../../lib/execLineName';
+import { serviceName } from './serviceName';
 
 /** 한도 표지로 그릴 것 — 까닭 갈래와 풀리는 때. */
 export interface LimitMark { reason: 'quota' | 'keyCap' | 'other'; until: Date }
@@ -81,7 +84,7 @@ export function limitUntilText(until: Date, now: number, locale: string): string
   return clock(until.getTime(), locale, now);
 }
 
-const KINDS = ['key', 'pool', 'local'] as const;
+const KINDS = ['pool', 'local', 'key'] as const;
 type Kind = (typeof KINDS)[number];
 
 /** 옛 로컬 줄 — 기기·하네스가 없는 로컬 줄(배정 기기 로그인). C4 기기 로그인 줄은 하네스 하나를 갖는다. */
@@ -169,6 +172,8 @@ type Loaded = {
   limitsKnown: boolean;
   /** 기기마다 쓸 줄이 하나도 없나(AG1 답의 `devices[].newThread.blocked`) — 답이 없으면 null. */
   deviceBlocked: ReadonlyMap<string, boolean> | null;
+  /** 기기마다 이 에이전트의 러너 상태(`devices[].runner`). 싣지 않는 옛 서버면 빈 표, 답이 없으면 null. */
+  deviceRunners: ReadonlyMap<string, DeviceRunner> | null;
   /**
    * 키 줄 id → 그 줄의 비밀(RT3). `entered` = 「API 키 넣기」로 만든 줄(빼면 키도 지워지고 값을 바꿀 수 있다) ·
    * false = 옛 키 연결 줄(빼도 비밀은 남는다). 표에 없는 키 줄은 모르는 것이다(키 연결·비밀 목록을 못 읽는 사람).
@@ -312,13 +317,16 @@ export function execLaneUse(configured: boolean, allowed: readonly ExecCredentia
   return allowed.some((r) => r.kind === 'local') ? 'pinned' : 'idle';
 }
 
+const blockedOf = (status: ExecLinesView | null) => (status ? new Map(status.devices.map((d) => [d.operatorId, !!d.newThread.blocked])) : null);
+const runnersOf = (status: ExecLinesView | null) => (status ? new Map(status.devices.flatMap((d) => (d.runner ? [[d.operatorId, d.runner] as const] : []))) : null);
+
 /**
  * 줄 상태 답의 기기 판정 → 기기 칩. 서버가 `state` 를 실은 때만(presence 기준 판정 서버) 쓴다 — 옛 서버의 ✓/✕ 로 상태 네 가지를
  * 지어내지 않는다. 기기 이름을 모르면 `noName`(왜 모르는지는 부르는 화면이 안다).
  */
-export function poolDevicesOf(status: ExecLineStatus | undefined, opNames: ReadonlyMap<string, string>, noName = ''): PoolDevice[] | null {
+export function poolDevicesOf(status: ExecLineStatus | undefined, opNames: ReadonlyMap<string, string>, noName = '', runners: ReadonlyMap<string, DeviceRunner> | null = null): PoolDevice[] | null {
   if (!status || status.devices.length === 0 || !status.devices.every((d) => d.state !== undefined)) return null;
-  return status.devices.map((d) => ({ operatorId: d.operatorId, name: opNames.get(d.operatorId) ?? noName, state: d.state!, reason: d.why }));
+  return status.devices.map((d) => ({ operatorId: d.operatorId, name: opNames.get(d.operatorId) ?? noName, state: d.state!, reason: d.why, runner: runners?.get(d.operatorId) }));
 }
 
 /** 줄 상태의 모양 — 색만으로 가르지 않게 기호가 다르다. */
@@ -467,9 +475,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         readGroups(),
       ]);
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
-      const deviceBlocked = status ? new Map(status.devices.map((d) => [d.operatorId, !!d.newThread.blocked])) : null;
       const keyLines = await readKeyLines(mine.credentials);
-      setData((d) => ({ ...opsPart(ops, d === 'error' ? null : d, myId), all, allowed: mine.credentials, configured: mine.configured, lines, poolDevices: status?.poolDevices ?? null, limitsKnown: status?.limits === true, deviceBlocked, keyLines, groups, lineHarness: mine.lineHarness === true }));
+      setData((d) => ({ ...opsPart(ops, d === 'error' ? null : d, myId), all, allowed: mine.credentials, configured: mine.configured, lines, poolDevices: status?.poolDevices ?? null, limitsKnown: status?.limits === true, deviceBlocked: blockedOf(status), deviceRunners: runnersOf(status), keyLines, groups, lineHarness: mine.lineHarness === true }));
       setEmptyTiers(0);
       // 됐는지 몰랐던 저장을 새 목록으로 다시 본다 — 됐으면 지우고, 서버 오류였으면 이제 「안 됐다」가 확실하다.
       const now = { allowed: mine.credentials, groups };
@@ -484,11 +491,17 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   useEffect(() => { setData(null); setFailed(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setReplacing(null); setRemoving(null); void load(); }, [load]);
   // 줄 상태·기기 상태만 조용히 다시 읽는다. 목록·단계·고치던 것은 건드리지 않는다. 그 사이 목록을 새로 읽었으면 버린다.
   const unsure = failed !== null && (failed.why === 'unknown' || failed.why === 'unknownServer');
+  const operatorsRevision = useActiveStore((s) => s.operatorsRevision);
+  const pollRef = useRef<(() => void) | null>(null);
+  const pollSeq = useRef(0);
   useEffect(() => {
     const poll = async () => {
       // 됐는지 모르는 저장이 있으면 목록째 다시 읽어 답을 낸다.
       if (unsure) { await load(true); return; }
       const seq = loadSeq.current;
+      // 끊김과 다시 붙음이 잇달아 오면 앞 읽기가 늦게 닿을 수 있다 — 마지막에 시작한 읽기만 쓴다.
+      pollSeq.current += 1;
+      const turn = pollSeq.current;
       const api = getController().api;
       const [all, mine, ops, status] = await Promise.all([
         api.execCredentials().catch(() => null),
@@ -496,7 +509,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         api.operators().catch(() => null),
         api.agentExecLines(agentId).catch(() => null),
       ]);
-      if (seq !== loadSeq.current) return;
+      if (seq !== loadSeq.current || turn !== pollSeq.current) return;
       if (all && status) setFailed((f) => (f !== null && deviceSolved(f, all, status.poolDevices) ? null : f));
       setData((d) => {
         if (d === null || d === 'error') return d;
@@ -512,9 +525,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           // 못 읽었으면 기기 칩은 두고 한도만 모르는 것으로 돌린다 — 옛 표지로 「지금」을 말하지 않는다.
           lines: status ? new Map(status.lines.map((l) => [l.id, l])) : d.lines,
           limitsKnown: status?.limits === true,
+          deviceBlocked: status ? blockedOf(status) : d.deviceBlocked,
+          deviceRunners: status ? runnersOf(status) : d.deviceRunners,
         };
       });
     };
+    pollRef.current = () => { void poll(); };
     const id = setInterval(() => { if (!document.hidden) void poll(); }, LINE_STATUS_POLL_MS);
     const onVisible = () => { if (!document.hidden) void poll(); };
     const onOnline = () => { void poll(); };
@@ -522,6 +538,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     window.addEventListener('online', onOnline);
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); window.removeEventListener('online', onOnline); };
   }, [agentId, myId, unsure, load]);
+  // 기기가 붙거나 끊기면 다음 주기를 기다리지 않고 한 번 읽는다 — 위쪽 「돌릴 기기」와 「도는 기기」가 다르게 말하지 않게.
+  const readForRevision = useRef(operatorsRevision);
+  useEffect(() => {
+    if (readForRevision.current === operatorsRevision) return;
+    readForRevision.current = operatorsRevision;
+    pollRef.current?.();
+  }, [operatorsRevision]);
   // 방금 넣은 줄은 목록 끝에 선다 — 목록이 길면 화면 밖이라 그 줄을 화면 안으로 들인다(강조는 줄의 테두리가 한다).
   const freshShown = freshId !== null && data !== null && data !== 'error' && data.allowed.some((r) => r.id === freshId);
   useEffect(() => {
@@ -649,7 +672,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const hasDeviceLogins = data.all.some((r) => r.kind === 'local' && !isLegacyLocal(r));
         // H7 — 줄 하네스 서버면 모든 줄이 자기 하네스로 산다(흐림 없음). 옛 서버·꺼짐이면 에이전트 하네스와 견준다(지금 그대로).
         const fitsRow = (row: ExecCredentialRow) => data.lineHarness || credentialFitsHarness(row, harness);
-        const rowName = (row: ExecCredentialRow) => (isLegacyLocal(row) ? t('execCred.localName') : row.name);
+        const lineNames = execLineNames([...data.all, ...data.allowed.filter((r) => !data.all.some((x) => x.id === r.id))], data.opNames, {
+          login: (device) => t('execCred.loginName', { device }), hiddenPool: t('execCred.poolHiddenName'),
+        });
+        const rowName = (row: ExecCredentialRow) => (isLegacyLocal(row) ? t('execCred.localName') : [lineNames.get(row.id)?.base ?? row.name, lineNames.get(row.id)?.tag].filter(Boolean).join(' · '));
+        /** 이름 뒤의 서비스 꼬리표. 여러 하네스로 도는 줄(대개 API 키)은 하나로 정할 수 없어 달지 않는다. */
+        const rowService = (row: ExecCredentialRow): string | undefined => (row.harnesses.length === 1 ? serviceName(row.harnesses[0]!) : undefined);
         const meta = (row: ExecCredentialRow) => (
           <>
             {isLegacyLocal(row) && <span>{t('execCred.localMeta', { harness })}</span>}
@@ -661,7 +689,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             )}
             {row.kind !== 'local' && row.harnesses.length > 0 && !(data.lineHarness && rowHarness(row)) && <span>{t('execCred.harnesses', { list: row.harnesses.join(' · ') })}</span>}
             {row.kind === 'pool' && (row.poolName
-              ? <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
+              // 제목이 이미 풀 이름이면 되풀이하지 않는다.
+              ? lineNames.get(row.id)?.base !== row.poolName && <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
               : <span>{t('execCred.poolHidden')}</span>)}
             {row.kind === 'pool' && typeof row.presenceDevices === 'number' && (
               <span data-testid={`exec-credential-presence-${row.id}`}>{t('execCred.presenceDevices', { n: row.presenceDevices })}</span>
@@ -679,16 +708,28 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const hasLocalRow = ordered.some((r) => isLegacyLocal(r));
         // 기기를 더할 때 함께 넣을 수 있는 줄: 아직 목록에 없고, 쓸 수 있고, 이 하네스에 맞는 것. 풀 줄은 그 기기의 풀만.
         // 최종 판정은 서버다(`usable_on`) — 여기는 고를 거리를 좁힐 뿐이다.
+        // 그 기기에서 못 쓰는 것이 확실한 줄만 뺀다: 다른 기기의 로그인, 켜져 있는 그 기기가 보고하지 않은 풀.
+        // `presence` 에는 살아 있는 기기만 있다 — 끊긴 기기나 켜졌는지 모르는 기기면 풀을 거르지 않고 서버 판정에 맡긴다.
+        const presenceOn = (r: ExecCredentialRow, operatorId: string) => (r.kind === 'pool' && data.opsState === 'ok' && data.ops.get(operatorId)?.online === true ? r.presence ?? null : null);
+        const maybeOn = (r: ExecCredentialRow, operatorId: string): boolean => {
+          if (r.kind === 'local') return isLegacyLocal(r) || r.operatorId === operatorId;
+          if (r.kind !== 'pool') return true;
+          const on = presenceOn(r, operatorId);
+          return on ? on.some((p) => p.operatorId === operatorId) : poolMaybeOn(r, operatorId);
+        };
         const lineChoices = (operatorId: string) => addable
-          .filter((r) => r.usable && fitsRow(r)
-            && (r.kind !== 'pool' || poolMaybeOn(r, operatorId)))
-          .map((r) => ({ id: r.id, name: `${rowName(r)} · ${kindLabel(r.kind)}`, kind: r.kind }));
+          .filter((r) => r.usable && fitsRow(r) && maybeOn(r, operatorId))
+          .map((r) => ({
+            id: r.id, kind: r.kind, service: rowService(r), tag: lineNames.get(r.id)?.tag,
+            name: isLegacyLocal(r) ? rowName(r) : lineNames.get(r.id)?.base ?? r.name,
+            needsLogin: presenceOn(r, operatorId)?.some((p) => p.operatorId === operatorId && p.usable === 0) === true,
+          }));
         // 그 기기에서 쓸 줄이 하나도 없다(서버 판정) — 그 기기가 일을 못 잡는 설정 실수라 기기 칸에 남긴다(시안 v3 ③-4).
         const noLine = (operatorId: string): boolean => data.deviceBlocked?.get(operatorId) === true;
         // 아직 더하지 않은 기기에서 지금 목록의 줄을 하나라도 쓸 수 있나 — 로컬 줄은 어느 기기든, 풀 줄은 그 기기의 풀만.
         // 키 줄은 기기 주인에 달려 여기서 알 수 없다 → 키 줄이 있으면 「모름」(서버 거절이 줄 고르기를 연다).
         const lineless = (operatorId: string): boolean => ordered.length > 0
-          && !ordered.some((r) => r.kind === 'key' || r.kind === 'local' || (r.kind === 'pool' && poolMaybeOn(r, operatorId)));
+          && !ordered.some((r) => maybeOn(r, operatorId));
         const removingRow = removing ? ordered.find((r) => r.id === removing) : undefined;
         const removingIdx = removingRow ? ordered.indexOf(removingRow) : -1;
         const now = Date.now();
@@ -810,7 +851,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           const inUseTag = using?.kind === 'over' && using.only === row.id
             ? <span data-testid={`exec-credential-in-use-${row.id}`} className={inUse}>{t('execCred.using.row')}</span> : null;
           // P3 — 풀 줄은 기기 상태를 싣는 서버면 공용 풀 카드(접힘)로 그린다. 「이 기기」 = 에이전트가 도는 기기.
-          const poolDevices = row.kind === 'pool' ? poolDevicesOf(status, data.opNames, noName) : null;
+          const poolDevices = row.kind === 'pool' ? poolDevicesOf(status, data.opNames, noName, data.deviceRunners) : null;
           /** 줄 아래 늘 보이는 줄들 — 하네스 불일치·못 쓰는 까닭·고정 스레드 수. 풀 카드로 그려도 접힘과 상관없이 남는다. */
           const extraLines = (
             <>
@@ -893,14 +934,14 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   <PoolCard harness={rowHarness(row) ?? harness} name={name} devices={poolDevices} thisDeviceId={runsOnOperatorId}
                     accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now} nameExtra={inUseTag}
                     // 상태와 버튼은 한 묶음이다 — 이름이 길면 갈라지지 않고 함께 아랫줄로 내려간다.
-                    actions={<div data-testid={`exec-credential-actions-${row.id}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{canRenamePool(row, data.myOperators) && <PoolRowName row={row} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</div>} />
+                    actions={<div data-testid={`exec-credential-actions-${row.id}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{canRenamePool(row, data.myOperators) && <PoolRowName row={row} shown={name} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</div>} />
                   {extraLines}
                 </div>
               ) : (
               <div className="min-w-0 flex-1 basis-48">
                 <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
                   {canRenamePool(row, data.myOperators)
-                    ? <PoolRowName row={row} onSaved={load} />
+                    ? <PoolRowName row={row} shown={name} onSaved={load} />
                     : name}
                   <span className={tag}>{kindLabel(row.kind)}</span>
                   {isLegacyLocal(row) && hasDeviceLogins && (
@@ -1032,7 +1073,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     type="button"
                     disabled={busy}
                     data-testid="exec-credentials-run-local"
-                    className="rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50"
+                    className="rounded-row bg-fg px-3 py-1 text-meta font-medium text-surface hover:opacity-90 disabled:opacity-50"
                     onClick={() => void run({ op: 'add', id: null, done: (d) => d.allowed.some((r) => r.id === local.id && r.isDefault === true) }, async (api) => {
                       await api.allowAgentExecCredential(agentId, local.id);
                       await api.setAgentExecCredentialDefault(agentId, local.id);
@@ -1121,8 +1162,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     <div className={`min-w-0 flex-1 basis-48 ${dim ? 'opacity-50' : ''}`}>
                       <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
                         {canRenamePool(row, data.myOperators)
-                          ? <PoolRowName row={row} onSaved={load} />
+                          ? <PoolRowName row={row} shown={name} onSaved={load} />
                           : name}
+                        {rowService(row) && <span data-testid={`exec-credential-service-${row.id}`} className={tag}>{rowService(row)}</span>}
                         {isLegacyLocal(row) && hasDeviceLogins && (
                           <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
                         )}
@@ -1231,6 +1273,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 disabled={devices.disabled || busy}
                 lineChoices={lineChoices}
                 noLine={noLine}
+                runnerOf={(id) => data.deviceRunners?.get(id)}
+                whyShownAbove={(id) => data.allowed.some((r) => r.kind === 'pool'
+                  && poolDevicesOf(data.lines?.get(r.id), data.opNames)?.some((d) => d.operatorId === id && d.state === 'present'))}
                 lineless={lineless}
                 onAddKey={canEdit ? () => { setKeyNote(null); setFreshId(null); setAddingKey((n) => n + 1); } : undefined}
                 onChanged={() => void load()}
@@ -1268,7 +1313,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
  * 편집 칸은 줄 안에서 늘어나기만 한다(`flex-1`·`max-w-sm`) — `w-full` 이면 뒤의 「풀」 태그가 아랫줄로 밀린다.
  * 실패해도 친 글자는 그대로 둔다(테두리는 danger). 409 는 「같은 이름이 있다」, 그 밖(403·405·네트워크)은 한 줄로 알린다.
  */
-function PoolRowName({ row, onSaved, pencilOnly = false }: { row: ExecCredentialRow; onSaved: () => Promise<unknown>; pencilOnly?: boolean }) {
+/** `shown` = 화면이 부르는 이름(자동 이름이면 풀 이름). 고치기도 그 글자에서 시작한다. */
+function PoolRowName({ row, shown, onSaved, pencilOnly = false }: { row: ExecCredentialRow; shown: string; onSaved: () => Promise<unknown>; pencilOnly?: boolean }) {
   const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1278,7 +1324,7 @@ function PoolRowName({ row, onSaved, pencilOnly = false }: { row: ExecCredential
     if (saving) return;
     const name = raw.trim();
     // 비었거나 바뀐 것이 없으면 요청 없이 닫는다 — 칸 밖을 누를 때마다 감사가 쌓이지 않게.
-    if (name === '' || name === row.name) { cancel(); return; }
+    if (name === '' || name === row.name || name === shown) { cancel(); return; }
     setSaving(true);
     setError(null);
     try {
@@ -1294,14 +1340,14 @@ function PoolRowName({ row, onSaved, pencilOnly = false }: { row: ExecCredential
   if (draft === null) {
     return (
       <span className="group inline-flex min-w-0 items-center gap-1">
-        {!pencilOnly && <span className="min-w-0 truncate">{row.name}</span>}
+        {!pencilOnly && <span className="min-w-0 truncate">{shown}</span>}
         <button
           type="button"
           data-testid={`exec-credential-rename-${row.id}`}
-          aria-label={t('execCred.rename.action', { name: row.name })}
-          title={t('execCred.rename.action', { name: row.name })}
+          aria-label={t('execCred.rename.action', { name: shown })}
+          title={t('execCred.rename.action', { name: shown })}
           className="shrink-0 rounded-row p-0.5 text-fg-subtle opacity-60 hover:bg-surface-sunken hover:opacity-100"
-          onClick={() => { setError(null); setDraft(row.name); }}
+          onClick={() => { setError(null); setDraft(shown); }}
         >
           <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
             <path d="M11.5 2.5l2 2L6 12H4v-2z" />

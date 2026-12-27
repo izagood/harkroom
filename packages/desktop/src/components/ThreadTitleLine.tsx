@@ -109,7 +109,7 @@ export function ThreadTitleLine({ channelId, rootId }: { channelId: string | nul
       tabIndex={0}
       data-testid="thread-title"
       data-auto={title ? title.source !== 'manual' : undefined}
-      className="group flex min-w-[64px] items-center gap-1 rounded-row outline-none focus-visible:bg-surface-sunken"
+      className="group flex min-w-[64px] shrink-[99999] items-center gap-1 rounded-row outline-none focus-visible:bg-surface-sunken"
       onKeyDown={(e) => { if (e.key === 'F2' && channelId) { e.preventDefault(); start(); } }}
     >
       <button
@@ -122,7 +122,8 @@ export function ThreadTitleLine({ channelId, rootId }: { channelId: string | nul
         {title?.text ?? '\u00a0'}
       </button>
       {channelId && (
-        <button className="shrink-0 rounded-row px-1 text-fg-subtle opacity-0 hover:bg-surface-sunken focus:opacity-100 group-hover:opacity-100"
+        // 좁은 칸에서는 자리를 제목에 준다 — 고치기는 제목 클릭과 F2 로 된다.
+        <button className="shrink-0 rounded-row px-1 text-fg-subtle opacity-0 @max-[470px]:hidden hover:bg-surface-sunken focus:opacity-100 group-hover:opacity-100"
           title={t('threadTitle.edit')} aria-label={t('threadTitle.edit')} onClick={start}>
           ✎
         </button>

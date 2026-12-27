@@ -934,6 +934,8 @@ impl DaemonConnection {
                     let _ = tx.send(resp);
                 }
             }
+            // 앱 입구를 바로 거둔다 — 웹뷰가 https 로 돌아간다.
+            on_event(DISCONNECTED, Value::Null);
             // 연결이 끊겼다 — 기다리던 요청들은 채널이 닫히면서 실패로 풀린다.
             if let Ok(mut m) = pending.lock() {
                 m.clear();
@@ -1215,7 +1217,7 @@ pub fn ensure_daemon(
     let launch_app = app.clone();
     let launch_paths = paths.clone();
     let launch_target = target.clone();
-    let (conn, kind) = ensure_at(&paths, &my_entry, &[my_other], runner_exit_emitter(app), move || {
+    let (conn, kind) = ensure_at(&paths, &my_entry, &[my_other], runner_exit_emitter(app, base_url, paths.clone()), move || {
         spawn_daemon(&launch_app, &launch_paths, &launch_target)
     })?;
     guard.insert(slot, conn.clone());
@@ -1268,6 +1270,52 @@ fn community_endpoint_paths(
     Ok(paths)
 }
 
+/// 읽기 스레드가 접속이 끊겼음을 알리는 이름. 오퍼레이터가 보내는 이벤트 이름이 아니다.
+const DISCONNECTED: &str = "(disconnected)";
+
+static LOCAL_ACCESS_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// 커뮤니티 → (알린 접속의 차례, 주소). 화면이 늦게 떠도 지금 값을 읽게 둔다. 메모리에만 있다.
+type LocalAccess = std::collections::BTreeMap<String, (u64, Option<String>)>;
+static LOCAL_ACCESS: Mutex<LocalAccess> = Mutex::new(LocalAccess::new());
+
+/// 앱이 쥔 포트의 주소. 맥에서만 연다. 개발 모드(`tauri dev`)는 웹뷰 출처가 달라 입구가 모두 거절하므로 열지 않는다.
+#[cfg(target_os = "macos")]
+fn open_door(community: &str, paths: &EndpointPaths) -> Option<String> {
+    if tauri::is_dev() {
+        return None;
+    }
+    let to = crate::local_door::Operator {
+        socket: paths.socket.clone(),
+        token: paths.token.clone(),
+    };
+    crate::local_door::open(community, &to)
+        .inspect_err(|e| log_line(&format!("앱 입구를 열지 못했다({e}) — https 로 간다")))
+        .ok()
+}
+#[cfg(not(target_os = "macos"))]
+fn open_door(_: &str, _: &EndpointPaths) -> Option<String> {
+    None
+}
+
+/// 주소를 적거나 거둔다. 새 접속이 말한 뒤에 온 옛 접속의 말이거나 바뀐 것이 없으면 `false`.
+fn note_local_access(community: &str, turn: u64, url: Option<&str>) -> bool {
+    let mut now = LOCAL_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
+    let (last, had) = now.entry(community.to_string()).or_default();
+    if *last > turn {
+        return false;
+    }
+    *last = turn;
+    let changed = had.as_deref() != url;
+    *had = url.map(str::to_owned);
+    changed
+}
+
+/// 지금 알려진 주소. 오퍼레이터를 띄우거나 붙지 않는다.
+pub fn local_access(community: &str) -> Option<String> {
+    let now = LOCAL_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
+    now.get(community.trim_end_matches('/'))?.1.clone()
+}
+
 /// 러너 exit 을 웹뷰로 올리는 **유일한** 콜백.
 ///
 /// 여기서 세대를 가리지 않는다 — daemon 이 말한 사실을 그대로 올리고, `incarnationId` 로
@@ -1275,8 +1323,12 @@ fn community_endpoint_paths(
 /// 소켓 너머로 이어지는 자리).
 fn runner_exit_emitter(
     app: &tauri::AppHandle,
+    community: &str,
+    paths: EndpointPaths,
 ) -> impl Fn(&str, Value) + Send + Clone + 'static {
     let emitter = app.clone();
+    let community = community.trim_end_matches('/').to_string();
+    let turn = LOCAL_ACCESS_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     move |name, payload| {
         use tauri::Emitter;
         match name {
@@ -1301,6 +1353,20 @@ fn runner_exit_emitter(
             // 서버 링크 상태(안 A ①) — 까닭은 오퍼레이터가 이미 낱말로 접어 보낸다. 모양은 화면이 가린다.
             "serverLinkState" => {
                 let _ = emitter.emit(crate::OPERATOR_LINK_EVENT, payload);
+            }
+            // 앱 입구. 주소에는 열쇠가 들어 있으니 로그에 적지 않는다. 다른 커뮤니티의 말이면 버린다.
+            "localAccess" | DISCONNECTED => {
+                let said = payload.get("baseUrl").and_then(Value::as_str);
+                if name != DISCONNECTED && said.map(|b| b.trim_end_matches('/')) != Some(&community) {
+                    return;
+                }
+                let up = payload.get("up").and_then(Value::as_bool) == Some(true);
+                let url = if up { open_door(&community, &paths) } else { None };
+                let url = url.as_deref();
+                if note_local_access(&community, turn, url) {
+                    let body = json!({ "baseUrl": community, "url": url });
+                    let _ = emitter.emit(crate::LOCAL_ACCESS_EVENT, body);
+                }
             }
             // 모르는 이벤트는 버린다 — 데몬이 우리보다 새 판본일 수 있다.
             _ => {}
@@ -4051,5 +4117,20 @@ mod harness_account_request_tests {
         assert!(harness_account_request("List", "Codex", None).is_err());
         assert!(harness_account_request("List", "codex", Some(json!("s"))).is_err());
         assert_eq!(harness_account_request("Harnesses", "", None).unwrap().0, "accountsHarnesses");
+    }
+
+    /// 끊긴 접속은 자기 주소만 거둔다 — 늦게 온 옛 접속의 끊김이 새 주소를 지우지 않는다.
+    #[test]
+    fn a_dropped_connection_withdraws_only_its_own_address() {
+        let c = "https://local-access.example.com";
+        assert!(note_local_access(c, 1, Some("http://127.0.0.1:1/a")));
+        assert_eq!(local_access(&format!("{c}/")).as_deref(), Some("http://127.0.0.1:1/a"));
+        assert!(note_local_access(c, 1, None));
+        assert_eq!(local_access(c), None);
+        assert!(!note_local_access(c, 1, None), "거둘 것이 없으면 알리지 않는다");
+        assert!(note_local_access(c, 2, Some("http://127.0.0.1:2/b")));
+        assert!(!note_local_access(c, 1, None));
+        assert!(!note_local_access(c, 1, Some("http://127.0.0.1:1/a")));
+        assert_eq!(local_access(c).as_deref(), Some("http://127.0.0.1:2/b"));
     }
 }

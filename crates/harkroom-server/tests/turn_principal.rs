@@ -37,6 +37,7 @@ async fn human(pool: &PgPool, handle: &str) -> String {
     .await
 }
 
+#[derive(Clone)]
 struct Env {
     pool: PgPool,
     state: McpState,
@@ -59,6 +60,75 @@ impl Env {
             status_text: None,
             avatar_attachment_id: None,
         }
+    }
+
+    /// 같은 스레드에서 일하는 다른 에이전트(`owner` 의 것)로 바꾼 환경.
+    async fn with_agent(&self, handle: &str, owner: &str) -> Env {
+        let agent = one(
+            &self.pool,
+            "insert into account(handle, display_name, kind) values ($1, 'a', 'agent') returning id::text",
+            &[handle],
+        )
+        .await;
+        exec(
+            &self.pool,
+            "insert into agent_config(account_id, instructions, owner_account_id, harness) values ($1::uuid, '', $2::uuid, 'claude-code')",
+            &[&agent, owner],
+        )
+        .await;
+        Env {
+            agent,
+            ..self.clone()
+        }
+    }
+
+    /// 살아 있는 장부 줄 id 들.
+    async fn live(&self, cause: &str) -> Vec<String> {
+        let v = self
+            .call(
+                Some(cause),
+                "thread.decision",
+                json!({"threadRootId": self.root}),
+            )
+            .await;
+        v["decisions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{v}"))
+            .iter()
+            .map(|d| d["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// 계획판 단계 하나를 고친다.
+    async fn item(&self, cause: &str, id: &str, fields: Value) -> Value {
+        let v = self
+            .call(
+                Some(cause),
+                "thread.plan",
+                json!({"threadRootId": self.root}),
+            )
+            .await;
+        let mut args = json!({"threadRootId": self.root, "id": id, "ifRev": v["plan"]["rev"]});
+        for (k, f) in fields.as_object().unwrap() {
+            args[k] = f.clone();
+        }
+        self.call(Some(cause), "thread.plan.item", args).await
+    }
+
+    /// 단계에 매인 장부 줄을 올리고 id 를 준다.
+    async fn line(&self, cause: &str, extra: Value) -> String {
+        let mut add = json!({"kind": "decision", "sourceMessageId": cause, "label": "l"});
+        for (k, f) in extra.as_object().unwrap() {
+            add[k] = f.clone();
+        }
+        let r = self
+            .call(
+                Some(cause),
+                "thread.decision",
+                json!({"threadRootId": self.root, "add": add}),
+            )
+            .await;
+        r["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_owned()
     }
 
     /// 사람 글 하나 — 스레드 안.
@@ -521,12 +591,20 @@ async fn layers_are_kept_apart_by_who_asked() {
         "{doc}"
     );
 
-    // ── 소유자는 남의 것도 고칠 수 있다.
+    // ── 소유자의 턴도 남의 인계는 고치지 못하고, 제 것은 고친다.
     let r = e
         .call(
             a,
             "thread.plan.item",
             hand("s2", json!("alice-over"), rev().await.0),
+        )
+        .await;
+    assert_eq!(r["error"]["code"], CODE, "{r}");
+    let r = e
+        .call(
+            a,
+            "thread.plan.item",
+            hand("s1", json!("alice-again"), rev().await.0),
         )
         .await;
     assert!(r.get("error").is_none(), "{r}");
@@ -747,4 +825,121 @@ async fn someone_elses_work_does_not_retire_the_owners_lines() {
     );
     add(None, said.clone(), json!({})).await;
     assert!(!left(owner).await.contains(&said));
+}
+
+/// 에이전트가 둘인 스레드. `x` 는 alice 의 것이고 alice 만 부른다. `y` 는 bob 이 부른다 — 소유자가 같은 경우와 다른 경우.
+#[tokio::test]
+async fn two_agents_in_one_thread_keep_each_persons_lines() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let (x, alice, bob) = setup(&url).await;
+    let base = x.root.clone();
+    for (handle, owner) in [("tp_same", &alice), ("tp_other", &bob)] {
+        // 경우마다 새 스레드.
+        let root = one(
+            &x.pool,
+            "insert into message(channel_id, author_id, body, kind) select channel_id, author_id, 'root', 'user' \
+               from message where id = $1::uuid returning id::text",
+            &[&base],
+        )
+        .await;
+        let x = Env { root, ..x.clone() };
+        let y = x.with_agent(handle, owner).await;
+        let a = x.say(&alice, "alice-go").await;
+        x.turn(&a, &alice).await;
+        x.switch("on").await;
+        let steps = ["s1", "s2", "s3"].map(
+            |id| json!({"id": id, "title": id, "state": "pending", "links": [], "dependsOn": []}),
+        );
+        let r = x
+            .call(
+                Some(&a),
+                "thread.plan",
+                json!({"threadRootId": x.root, "plan": {"goal": "g", "groups": [], "steps": steps}, "ifUpdatedAt": null}),
+            )
+            .await;
+        assert!(r.get("error").is_none(), "{r}");
+        let stepped = x.line(&a, json!({"stepId": "s1"})).await;
+        let answered = x
+            .line(&a, json!({"kind": "directive", "until": "answered"}))
+            .await;
+        let r = x.item(&a, "s2", json!({"handoff": "alice-handoff"})).await;
+        assert!(r.get("error").is_none(), "{r}");
+        let report = x.agent_post("", "report").await;
+        exec(
+            &x.pool,
+            "update message set meta = '{\"kind\":\"report\"}'::jsonb where id = $1::uuid",
+            &[&report],
+        )
+        .await;
+        // alice 만 부른 스레드에서는 예전처럼 어느 보고든 답으로 센다.
+        assert_eq!(x.live(&a).await, vec![stepped.clone()], "{handle}");
+
+        // bob 이 y 를 부르면 x 는 불린 적이 없어도 갈라 읽는다.
+        let b = y.say(&bob, "bob-go").await;
+        y.turn(&b, &bob).await;
+        let r = y.item(&b, "s1", json!({"state": "done"})).await;
+        assert!(r.get("error").is_none(), "{r}");
+        assert_eq!(
+            x.live(&a).await,
+            [stepped.clone(), answered.clone()],
+            "{handle}"
+        );
+
+        // bob 의 턴은 y 의 소유자여도 alice 의 줄과 인계를 바꾸지 못한다.
+        let r = y.decide(Some(&b), &b, &[&stepped]).await;
+        assert_eq!(r["error"]["code"], CODE, "{handle}: {r}");
+        let r = y.item(&b, "s2", json!({"handoff": "over"})).await;
+        assert_eq!(r["error"]["code"], CODE, "{handle}: {r}");
+        let src = [
+            x.agent_post(&alice, "alice-report").await,
+            y.agent_post(&bob, "bob-report").await,
+        ];
+        let bob_side = side(&y.pool, &y.agent, Some(&b)).await.unwrap();
+        assert_eq!(matches!(bob_side, Side::Owner(_)), *owner == bob);
+        let fact = |old: Vec<String>| thread_fact::Fact {
+            kind: "state".into(),
+            text: "f".into(),
+            condition: None,
+            supersedes: old,
+        };
+        let own = Side::Owner(alice.clone());
+        let f = thread_fact::write(&x.pool, &x.me(), &x.root, &src[0], &fact(vec![]), &own)
+            .await
+            .unwrap()
+            .unwrap();
+        let r = thread_fact::write(
+            &y.pool,
+            &y.me(),
+            &y.root,
+            &src[1],
+            &fact(vec![f.id]),
+            &bob_side,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.err(), Some(CODE), "{handle}");
+
+        // alice 가 시킨 일이면 어느 에이전트의 턴이든 제 것을 바꾼다.
+        let a2 = y.say(&alice, "alice-again").await;
+        y.turn(&a2, &alice).await;
+        let r = y.item(&a2, "s2", json!({"handoff": "alice-two"})).await;
+        assert!(r.get("error").is_none(), "{handle}: {r}");
+        let r = y.decide(Some(&a2), &a2, &[&answered]).await;
+        assert_eq!(r["ok"], true, "{handle}: {r}");
+        for state in ["active", "done"] {
+            let r = y.item(&a2, "s1", json!({"state": state})).await;
+            assert!(r.get("error").is_none(), "{r}");
+        }
+        assert!(!x.live(&a).await.contains(&stepped), "{handle}");
+
+        // bob 의 줄: alice 가 단계를 끝내면 x(alice 의 것)에게는 빠지고, y 는 제 소유자의 일일 때만 뺀다.
+        let line = y.line(&b, json!({"stepId": "s3"})).await;
+        let r = x.item(&a, "s3", json!({"state": "done"})).await;
+        assert!(r.get("error").is_none(), "{r}");
+        assert!(!x.live(&a).await.contains(&line), "{handle}");
+        assert_eq!(y.live(&b).await.contains(&line), *owner == bob, "{handle}");
+    }
 }

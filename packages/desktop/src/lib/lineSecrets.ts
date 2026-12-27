@@ -54,11 +54,3 @@ export async function loadLineSecrets(agentId: string): Promise<LineSecret[]> {
     .map((r) => ({ ...r, position: positions.get(r.secret.id) ?? null }))
     .sort((a, b) => (a.position ?? Number.MAX_SAFE_INTEGER) - (b.position ?? Number.MAX_SAFE_INTEGER) || a.secret.name.localeCompare(b.secret.name));
 }
-
-/** 비밀 한 개가 묶인 에이전트와 그 줄 자리(비밀 화면용). 받은 에이전트를 모르면 null. */
-export async function lineOfSecret(secretId: string): Promise<{ agentId: string; position: number | null } | null> {
-  const grants = await getController().listSecretGrants(secretId).catch(() => [] as SecretGrantView[]);
-  const agentId = grants[0]?.agentId;
-  if (!agentId) return null;
-  return { agentId, position: (await positionsBySecret(agentId)).get(secretId) ?? null };
-}

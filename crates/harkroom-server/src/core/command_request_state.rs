@@ -7,11 +7,16 @@
 //! - **그 턴만**(mig 252): 처음 묻는 임대가 요청을 차지한다(`origin_lease_id`, 비어 있을 때만). 다른 임대가 물으면 `unknown`.
 //!   승인은 그 칸을 grant 의 `lease_id` 로 옮기고, 다른 임대의 `match`·grant 목록에는 안 보인다.
 //!   예외는 기기를 넘겨받은 임대 하나다([`super::lease_handed`]): 기다리는 카드는 `permission.request` 가 파일 지문을 대조한 뒤
-//!   새 임대로 옮겨 묶고, 이미 허락된 1회 승인은 `match` 가 쓴다. 이 길은 지문을 받지 않으므로 앞 임대의 줄을 바로 열지 않는다.
+//!   새 임대로 옮겨 묶고, 이미 허락된 1회 승인은 `match` 가 쓴다. 이 길은 앞 임대의 줄을 바로 열지 않는다.
 //! - 허락이면 그 자리에서 grant 를 **소모**한다(1회짜리 `used_at`) — hook 의 allow 가 그 한 번이다. 이미 소모됐으면 `used`.
-//! - 답은 상태 낱말 하나(`pending`·`granted`·`used`·`denied`·`expired`·`unknown`)뿐이다. 카드 본문·결정한 사람은 싣지 않는다.
+//! - 소모는 오퍼레이터가 **지금** 잰 명령·파일(`command`·`files`)이 승인 줄과 같을 때만 한다. 다르거나 보내지 않았으면 쓰지 않고
+//!   `changed` 로 답한다(두 칸을 모르는 옛 오퍼레이터는 이 낱말을 `unknown` 으로 읽어 막는다).
+//! - 답은 상태 낱말 하나(`pending`·`granted`·`used`·`changed`·`denied`·`expired`·`unknown`)뿐이다. 카드 본문·결정한 사람은 싣지 않는다.
 //! - 답할 시한(`expires_at`)이 지난 pending 은 `expired` 로 읽는다(쓸기가 아직 안 돈 줄).
-use super::command_match::{FORBIDDEN, LeaseRow, db_now, lease_sql, sha256_hex, str_len_ok};
+use super::command_match::{
+    FORBIDDEN, FileDigest, LeaseRow, canonical_digests, db_now, lease_sql, parse_files, sha256_hex,
+    str_len_ok,
+};
 use super::grant_reads::{ok_no_store, through_operator};
 use super::msg_read::is_uuid;
 use crate::auth::{Account, Auth, RequireAccount};
@@ -45,6 +50,8 @@ pub const STATE_PRIVILEGES: &[(&str, &str)] = &[
     ("command_grant.lease_id", "SELECT"),
     ("command_grant.single_use", "SELECT"),
     ("command_grant.expires_at", "SELECT"),
+    ("command_grant.command", "SELECT"),
+    ("command_grant.file_digests", "SELECT"),
     ("command_grant.used_at", "SELECT"),
     ("command_grant.used_at", "UPDATE"),
     ("command_grant.use_count", "UPDATE"),
@@ -60,18 +67,26 @@ pub const STATE_SQL: &str = "select status, expires_at <= $6::timestamptz from p
      where id = $1::uuid and agent_id = $2::uuid and kind = 'command' \
        and channel_id = $3::uuid and thread_root_id = $4::uuid and origin_lease_id = $5::uuid";
 
-/// 그 요청·그 임대의 살아 있는 grant 를 한 번 쓴다(1회짜리는 `used_at` 이 차면 끝). 줄이 돌아오면 이번이 그 한 번이다.
+/// 그 요청·그 임대의 살아 있는 grant 를 한 번 쓴다(1회짜리는 `used_at` 이 차면 끝). 명령(`$4`)과 지금 잰 파일(`$5`)이 승인 줄과
+/// 같을 때만이다. 줄이 돌아오면 이번이 그 한 번이다.
 pub const CONSUME_SQL: &str = "update command_grant set use_count = use_count + 1, used_at = coalesce(used_at, $3::timestamptz) \
      where id = (select id from command_grant where request_id = $1::uuid and lease_id = $2::uuid \
                    and expires_at > $3::timestamptz and (not single_use or used_at is null) \
+                   and command = $4 and file_digests = $5::jsonb \
                  order by created_at limit 1 for update skip locked) \
        and (not single_use or used_at is null) returning id::text";
+
+/// 그 요청·그 임대에 아직 쓸 수 있는 grant 가 남아 있나 — [`CONSUME_SQL`] 이 0줄일 때 `changed` 와 `used` 를 가른다.
+pub const UNUSED_SQL: &str = "select exists (select 1 from command_grant where request_id = $1::uuid and lease_id = $2::uuid \
+     and expires_at > $3::timestamptz and (not single_use or used_at is null))";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateBody {
     pub lease_id: String,
     pub token: String,
     pub request_id: String,
+    /// 오퍼레이터가 지금 잰 것. 둘 중 하나라도 없으면 허락된 승인을 쓰지 않는다.
+    pub measured: Option<(String, Vec<FileDigest>)>,
 }
 
 pub fn parse_body(body: Option<&Value>) -> Option<StateBody> {
@@ -86,10 +101,19 @@ pub fn parse_body(body: Option<&Value>) -> Option<StateBody> {
         return None;
     }
     let token = str_len_ok(o.get("token")?, 1, 200)?;
+    let command = match o.get("command") {
+        None => None,
+        Some(v) => Some(str_len_ok(v, 1, 2000)?.to_owned()),
+    };
+    let files = match o.get("files") {
+        None => None,
+        Some(v) => Some(parse_files(v)?),
+    };
     Some(StateBody {
         lease_id: lease_id.to_owned(),
         token: token.to_owned(),
         request_id: request_id.to_owned(),
+        measured: command.zip(files),
     })
 }
 
@@ -153,13 +177,32 @@ async fn run(st: &StateState, me: &Account, auth: &Auth, b: &StateBody) -> sqlx:
         None => "unknown",
     };
     let word = if word == "granted" {
-        let used: Option<String> = sqlx::query_scalar(CONSUME_SQL)
+        let used: Option<String> = match &b.measured {
+            Some((command, files)) => {
+                sqlx::query_scalar(CONSUME_SQL)
+                    .bind(&b.request_id)
+                    .bind(&b.lease_id)
+                    .bind(&now)
+                    .bind(command)
+                    .bind(canonical_digests(files).to_string())
+                    .fetch_optional(&mut *tx)
+                    .await?
+            }
+            None => None,
+        };
+        if used.is_some() {
+            "granted"
+        } else if sqlx::query_scalar(UNUSED_SQL)
             .bind(&b.request_id)
             .bind(&b.lease_id)
             .bind(&now)
-            .fetch_optional(&mut *tx)
-            .await?;
-        if used.is_some() { "granted" } else { "used" }
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            "changed"
+        } else {
+            "used"
+        }
     } else {
         word
     };
@@ -233,11 +276,28 @@ mod tests {
             json!({ "leaseId": L, "token": "t", "requestId": "x" }),
             json!({ "leaseId": L, "token": "", "requestId": R }),
             json!({ "leaseId": L, "token": "t".repeat(201), "requestId": R }),
+            json!({ "leaseId": L, "token": "t", "requestId": R, "command": 1 }),
+            json!({ "leaseId": L, "token": "t", "requestId": R, "files": [{ "path": "/a", "sha256": "x" }] }),
             json!([1]),
         ] {
             assert!(parse_body(Some(&bad)).is_none(), "{bad}");
         }
         assert!(parse_body(None).is_none());
+        // 명령과 파일이 둘 다 있어야 잰 것으로 친다(파일이 없는 명령은 빈 목록을 보낸다).
+        let with = |extra: Value| {
+            let mut v = ok.clone();
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            parse_body(Some(&v)).unwrap().measured
+        };
+        assert_eq!(with(json!({})), None);
+        assert_eq!(with(json!({ "command": "c" })), None);
+        assert_eq!(with(json!({ "files": [] })), None);
+        assert_eq!(
+            with(json!({ "command": "c", "files": [] })),
+            Some(("c".into(), vec![]))
+        );
     }
 
     #[test]
