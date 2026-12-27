@@ -245,6 +245,18 @@ describe('누구의 일', () => {
     expect(chip.title).toBe(`${name}이 시킨 일`);
   });
 
+  it('긴 이름이 둘이면 더 짧게 줄여 「시킨 일」을 남긴다', () => {
+    const [a, b] = ['가나다라마바사아자차카타파하', '하파타카차자아사바마라다나가'];
+    render(
+      <AgentTurns snapshot={{ kind: 'known', turns: [turn({ sessionId: 's1', ...by(['p', 'q']) })] }} accounts={{ ...accounts, p: acc('p', a), q: acc('q', b) }} me={me}
+        placeOf={() => '#general'} titleOf={() => '제목'} now={NOW} onOpenThread={vi.fn()} onStop={vi.fn(async () => true)} onOpenTerminal={vi.fn()} onRetry={vi.fn()} />,
+    );
+    const chip = screen.getByTestId('agent-turn-by-s1');
+    expect(chip.textContent).toMatch(/가나다라마바….*하파타카차자….*시킨 일$/);
+    expect(chip.title).toContain(a);
+    expect(chip.title).toContain(b);
+  });
+
   it('모르는 일은 내가 시킨 일로 치지 않고 따로 적는다', () => {
     expect(one(by([], true))).toBeNull();
     expect(screen.getByTestId('agent-turn-by-s1-unknown').textContent).toBe('?누가 시켰는지 모름');
@@ -260,6 +272,14 @@ describe('누구의 일', () => {
     expect(row.textContent).toContain('따로 멈출 수 없다');
     expect(row.textContent).not.toContain('볼 수만 있다');
     expect(within(row).queryByRole('button')).toBeNull();
+  });
+
+  it('따로 멈출 수 있는지 서버가 답하지 않은 줄에는 까닭을 적지 않는다', () => {
+    show([turn({ agentAccountId: 'a2', owned: false, ...by(['me']) })]);
+    const row = screen.getByTestId(/^agent-turn-a2\/t1\/[^/]*$/);
+    expect(row.textContent).toContain('내가 시킨 일');
+    expect(row.textContent).not.toContain('따로 멈출 수 없다');
+    expect(row.textContent).toContain('볼 수만 있다');
   });
 
   it('멈추기를 고르는 줄에는 이름을 적지 않는다', async () => {
