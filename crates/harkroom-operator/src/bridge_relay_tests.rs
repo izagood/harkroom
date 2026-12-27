@@ -61,7 +61,7 @@ impl Transport for Server {
             json!({"kind":"none"})
         };
         if let (true, Some(who)) = (credential, &self.ask) {
-            body["relay"] = json!({ "who": who });
+            body["relay"] = json!({ "who": who, "left": 0 });
         }
         Ok(crate::forward::HttpReply {
             status: 200,
@@ -377,6 +377,14 @@ fn a_turn_the_server_asked_for_only_gets_a_temporary_key() {
             };
             assert!(h.relay.for_lease(Some("L2")).is_off());
             assert_eq!(probe(relay.port(), &key), "HTTP/1.1 404");
+            // 서버가 고른 키만 남은 양을 알고(0 이면 곧바로 다시 묻는다) 그 에이전트 이름으로 이 서버에 알린다.
+            let rows = relay.usage_pending(&h.base_url);
+            assert_eq!(rows.contains_key("a1"), combo);
+            h.report_usage(true);
+            let told = lock(&server.urls)
+                .iter()
+                .any(|u| u.ends_with(crate::relay_report::PATH));
+            assert_eq!(told, combo);
             h.on_notice("r1", "a1", json!({"type":"secret.leaseEnded","cause":"c1"}));
             assert_eq!(probe(relay.port(), &key), "HTTP/1.1 401");
             assert!(h.relay.for_lease(Some("L1")).is_off());

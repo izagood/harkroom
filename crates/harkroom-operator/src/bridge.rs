@@ -446,6 +446,16 @@ impl LinkHandler {
         self.server_post_bytes(agent_id, path, "application/json", body.into_bytes())
     }
 
+    /// 중계가 센 사용량을 이 서버에 알린다. `all` 이 거짓이면 끝난 임대의 줄만. 못 보낸 것이 있으면 거짓.
+    fn report_usage(&self, all: bool) -> bool {
+        let Some(relay) = self.relay.running() else {
+            return true;
+        };
+        crate::relay_report::send(&relay, &self.base_url, all, &|agent, body| {
+            self.server_post(agent, crate::relay_report::PATH, body)
+        })
+    }
+
     /// 에이전트 자격으로 이 커뮤니티 서버에 POST(오퍼레이터 자체 요청 — 러너 REST 허용 목록을 거치지 않는다).
     fn server_post_bytes(
         &self,
@@ -732,14 +742,26 @@ impl RunnerLinkHandler for LinkHandler {
                 }
                 *chosen.borrow_mut() = Some((lease.lease_id.clone(), mode.clone()));
                 *through.borrow_mut() = mode.relay().cloned();
-                Ok(crate::model_relay::relay_answer(
+                let grant = asked
+                    .then(|| crate::model_relay::Grant::read(&r.1))
+                    .flatten();
+                let answer = crate::model_relay::relay_answer(
                     &mode,
                     &swapped,
                     &lease.lease_id,
                     r,
                     &up,
                     &alive,
-                ))
+                );
+                // 러너가 열쇠를 받기 전이다 — 첫 요청부터 남은 양을 본다.
+                if let (Some(g), Some(relay)) = (grant, mode.relay()) {
+                    let to = crate::relay_usage::To {
+                        server: self.base_url.clone(),
+                        agent_id: agent_id.to_string(),
+                    };
+                    relay.granted(&lease.lease_id, &g, to);
+                }
+                Ok(answer)
             };
             crate::turn_secrets::mount_combo(&lease, root, &post, &|l| eprintln!("{l}"))
         };
@@ -1025,6 +1047,27 @@ fn spawn_lease_sweeper(
         });
 }
 
+/// 중계의 사용량 알리기 — 바뀐 것은 [`crate::relay_report::EVERY`] 마다, 끝난 임대의 것은 다음 물음 때. 못 보냈으면 다음 차례까지 쉰다.
+fn spawn_usage_reporter(handler: Weak<LinkHandler>) {
+    let _ = std::thread::Builder::new()
+        .name("relay-usage".into())
+        .spawn(move || {
+            let mut last = std::time::Instant::now();
+            let mut ok = true;
+            loop {
+                std::thread::sleep(crate::relay_report::TICK);
+                let Some(h) = handler.upgrade() else { return };
+                let all = last.elapsed() >= crate::relay_report::EVERY;
+                if all || ok {
+                    ok = h.report_usage(all);
+                }
+                if all {
+                    last = std::time::Instant::now();
+                }
+            }
+        });
+}
+
 // 배선 한 벌의 재료를 serve 한 곳에서만 넘긴다 — 묶음 구조체로 감싸도 읽기가 나아지지 않는다.
 #[allow(clippy::too_many_arguments)]
 pub fn build_bridge(
@@ -1055,6 +1098,7 @@ pub fn build_bridge(
     let work_claims: Arc<OnceLock<WorkClaimsHandle>> = Arc::new(OnceLock::new());
     let leases = Arc::new(Mutex::new(TurnLeases::system()));
     let relay = crate::model_relay::process();
+    let reports = secrets.is_some();
     if let Some(root) = secrets.clone() {
         spawn_lease_sweeper(
             Arc::downgrade(&leases),
@@ -1082,6 +1126,9 @@ pub fn build_bridge(
         lane_gate_log: GateLog::default(),
         relay,
     });
+    if reports {
+        spawn_usage_reporter(Arc::downgrade(&handler));
+    }
     // 약한 참조로 쥔다 — 조정기(deps)가 브릿지를 붙들어 고리를 만들지 않게.
     let boot_handler = Arc::downgrade(&handler);
     let combo_boot: ComboBoot = Arc::new(move |agent_id: &str| {
