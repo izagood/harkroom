@@ -4684,6 +4684,11 @@ export interface OperatorView {
 export type OperatorCredentialState = 'present' | 'expired' | 'missing';
 /** 오퍼레이터가 도는 OS(`process.platform`). 화면이 「macOS 필요」 에이전트를 경고하는 근거다(P2b). */
 export type OperatorPlatform = 'darwin' | 'linux' | 'win32';
+/**
+ * 새 턴이 기다리는 이유. `cpu`·`memory`·`disk` 는 그 자원이 모자라서, `ceiling` 은 자원은 남았지만 전체 메모리로
+ * 정한 동시 턴 천장까지 돌고 있어서다. `other` 는 이 판이 모르는 이유다(더 새 오퍼레이터가 보낸 낱말).
+ */
+export type OperatorWaitReason = 'cpu' | 'memory' | 'disk' | 'ceiling' | 'other';
 /** 업그레이드 단계(P2b·H3). `failed` 는 받기·검증·풀기 실패, `rolled_back` 은 새 판이 박동을 못 내 되돌림. */
 export type OperatorUpgradeStage = 'download' | 'verify' | 'unpack' | 'restart' | 'healthy' | 'failed' | 'rolled_back';
 
@@ -4708,6 +4713,11 @@ export interface OperatorStatus {
   memory?: { totalBytes: number; freeBytes: number; turnRssBytes?: number };
   /** 오퍼레이터 데이터 디렉터리가 놓인 디스크. */
   disk?: { totalBytes: number; freeBytes: number };
+  /**
+   * 자리를 못 받은 턴이 있을 때 그 이유(겹칠 수 있다). **없음 = 모른다**(이 칸을 안 싣는 옛 오퍼레이터), 빈 목록 = 기다리지 않는다.
+   * 도는 턴은 어느 이유로도 끊기지 않는다.
+   */
+  waitReasons?: OperatorWaitReason[];
   /** 에이전트별 러너가 돌리는 턴 수. */
   runners?: { agentId: string; turns: number }[];
   credentials?: { kind: 'claude' | 'codex' | 'mcp' | 'gh'; name: string; state: OperatorCredentialState; agentIds: string[] }[];
