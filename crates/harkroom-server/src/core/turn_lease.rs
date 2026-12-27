@@ -638,11 +638,9 @@ pub async fn issue_gated(
         principal_id.as_deref(),
     )
     .await;
-    let lease_principal = super::principal_shadow::effective(
-        &decided,
-        super::principal_shadow::Apply::for_agent(agent_id),
-        principal_id.as_deref(),
-    );
+    let apply = super::principal_shadow::Apply::for_agent(agent_id);
+    let lease_principal =
+        super::principal_shadow::effective(&decided, apply, principal_id.as_deref());
     // 이 턴이 잇는 일(280, 적기만) — 원인 글의 깨움 행이 모두 같은 일을 가리킬 때만. 모르면 옛 문장 그대로 넣는다(칸은 빈다).
     let work = super::wake_origin::lease_work(&mut tx, agent_id, cause_message_id).await;
     let insert = match work {
@@ -733,6 +731,13 @@ pub async fn issue_gated(
             &lease_id,
             d.branch,
             d.value.as_deref() != principal_id.as_deref(),
+            apply.ruled_by(d).map(|trial| {
+                let change = super::principal_shadow::change(
+                    principal_id.as_deref(),
+                    lease_principal.as_deref(),
+                );
+                (change, trial)
+            }),
         ));
     }
     // V10a 측정 — 이 에이전트의 살아 있는 임대 수(병렬). 커밋 뒤 요청 밖에서 읽고 적는다.

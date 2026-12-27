@@ -696,10 +696,80 @@ no runner for the test agent is running and the device is not set to start one o
 with the number of turn leases issued for that call (`leases`) - the trial passes only on `leases = 1`. Also check by eye that the thread got exactly one turn \
 (one answer, no second run), and stop the trial by hand if a second turn appears. A wake whose thread or agent is already running a turn is treated as queued and is never put back, so do not run anything else for the test agent during the trial.";
 
+/// `HARKROOM_PRINCIPAL_ASK=on` 의 통과 조건 — 시험 계정이 제 카드로 깬 턴의 임대에서 ① 시킨 사람이 단추로 답해 같은 사람이 남고
+/// (`step = ask_kept`) ② 고르지 않고 닫은 카드에서 예전에는 비던 값이 이어진다(`ask_filled`). 다른 이가 답해 비는 것은
+/// 사람이 둘 있어야 해서 조건에 넣지 않고 각본에서 눈으로 본다.
+const PRINCIPAL_ASK_ON: &[Criterion] = &[
+    Criterion {
+        name: "answer_keeps_asker",
+        kind: super::measure::KIND_PRINCIPAL_SHADOW,
+        detail: Some(("step", "ask_kept")),
+        min: 1,
+    },
+    Criterion {
+        name: "closed_card_carries_asker",
+        kind: super::measure::KIND_PRINCIPAL_SHADOW,
+        detail: Some(("step", "ask_filled")),
+        min: 1,
+    },
+];
+
+const PRINCIPAL_ASK_SCRIPT: &str = "Before opening: the server log has no `principal shadow off` line. Needs one person who may call the test agent. \
+1) In a new test thread, have the person call the test agent and ask it for a question card addressed to that person, then press one of the choices - \
+the turn that wakes must keep the person. 2) Have the test agent open a second card in the same thread and have the same person close it without choosing \
+- the turn that wakes must carry the person. (Answering with a post does not count: the post itself wakes the agent, not the card.) \
+3) By eye, when a second person who does not own the test agent is available: have that person answer a third card - the lease of that turn must name nobody.";
+
+/// `HARKROOM_PRINCIPAL_WAKE=on` 의 통과 조건 — 시험 계정이 ① 제 예약 줄로 깬 턴(`wake_filled`)과 ② 목적 다시 알림으로 깬 턴
+/// (`loop_filled`)의 임대에 예전에는 비던 시킨 사람이 적히고 ③ 넘긴 일의 결말로 깬 턴에 같은 사람이 남는다(`followup_kept`).
+const PRINCIPAL_WAKE_ON: &[Criterion] = &[
+    Criterion {
+        name: "wake_carries_asker",
+        kind: super::measure::KIND_PRINCIPAL_SHADOW,
+        detail: Some(("step", "wake_filled")),
+        min: 1,
+    },
+    Criterion {
+        name: "reminder_carries_asker",
+        kind: super::measure::KIND_PRINCIPAL_SHADOW,
+        detail: Some(("step", "loop_filled")),
+        min: 1,
+    },
+    Criterion {
+        name: "handed_work_keeps_asker",
+        kind: super::measure::KIND_PRINCIPAL_SHADOW,
+        detail: Some(("step", "followup_kept")),
+        min: 1,
+    },
+];
+
+const PRINCIPAL_WAKE_SCRIPT: &str = "Before opening: the server log has no `principal shadow off` line and the objective loop is on. \
+Needs one person who may call the test agent, and a second agent the test agent may call. Use a new test thread for each step, each opened by the same person \
+calling the test agent directly - a thread that already holds a turn with no known asker stays empty. \
+1) The test agent schedules a wake for itself one minute ahead and ends its turn; the turn the wake starts must carry the person. \
+2) The test agent hands a one-line task to the second agent (a call that expects a report) straight from the turn the person called, and the second agent reports; \
+the turn the report starts must keep the person. 3) The test agent posts one line and ends its turn without reporting, waiting or scheduling anything, \
+so that the server reminds it of the open task; the reminded turn must carry the person. \
+By eye: the second agent's turn in step 2 names the same person.";
+
 /// 시험할 수 있는 (스위치, 값)의 통과 조건.
 /// 줄을 더할 때는 `key` 가 등록부에 있고 `target` 이 받는 값이고 조건이 하나 이상이어야 한다(시험이 본다) — 그리고 그 스위치를
 /// 읽는 자리가 [`switches::read_traced`] 로 읽어 측정 줄에 [`TRIAL_MARK`] 를 붙여야 한다(안 붙이면 조건이 영영 안 찬다).
 pub const SPECS: &[Spec] = &[
+    Spec {
+        key: switches::PRINCIPAL_ASK.key,
+        target: "on",
+        criteria: PRINCIPAL_ASK_ON,
+        deadline_secs: LOOP_DEADLINE_SECS,
+        script: PRINCIPAL_ASK_SCRIPT,
+    },
+    Spec {
+        key: switches::PRINCIPAL_WAKE.key,
+        target: "on",
+        criteria: PRINCIPAL_WAKE_ON,
+        deadline_secs: LOOP_DEADLINE_SECS,
+        script: PRINCIPAL_WAKE_SCRIPT,
+    },
     Spec {
         key: switches::WAIT_BASIS.key,
         target: "on",
@@ -1560,6 +1630,40 @@ mod tests {
             on: true,
             accounts: vec![ACC.to_owned()],
             openers: vec![OPN.to_owned()],
+        }
+    }
+
+    /// 시킨 사람 잇기의 조건은 측정 줄이 실제로 내는 `step` 글자만 쓴다 — 오타면 시험이 영영 안 찬다.
+    #[test]
+    fn principal_criteria_name_steps_the_lease_can_record() {
+        use crate::core::principal_shadow::{BRANCHES, change};
+        let (a, b) = (Some("a"), Some("b"));
+        let changes = [(None, None), (None, a), (a, None), (a, a), (a, b)];
+        let steps: Vec<String> = BRANCHES
+            .iter()
+            .flat_map(|br| changes.map(|(x, y)| format!("{br}_{}", change(x, y))))
+            .collect();
+        for c in PRINCIPAL_ASK_ON.iter().chain(PRINCIPAL_WAKE_ON) {
+            let (k, v) = c.detail.unwrap();
+            assert_eq!(k, "step");
+            assert!(steps.iter().any(|s| s == v), "{v}");
+        }
+        let place = ("c", "t");
+        let e = crate::core::measure::principal_shadow_event(
+            "a",
+            place,
+            "l",
+            "wake",
+            true,
+            Some(("filled", true)),
+        );
+        let d = e.detail.unwrap();
+        assert_eq!(d["step"], "wake_filled");
+        assert_eq!(d[TRIAL_MARK], true);
+        for ruled in [None, Some(("filled", false))] {
+            let e =
+                crate::core::measure::principal_shadow_event("a", place, "l", "wake", true, ruled);
+            assert!(e.detail.unwrap().get(TRIAL_MARK).is_none());
         }
     }
 
