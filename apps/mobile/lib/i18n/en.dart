@@ -413,6 +413,14 @@ class StringsEn implements Strings {
   @override
   String get permUnreadWhy => 'approve as if it could change anything';
   @override
+  String get permFilesUncheckedHead => 'File contents weren’t checked';
+  @override
+  String get permFilesUncheckedWhy => 'this approval still applies if the file changes after you approve';
+  @override
+  String get permSomeFilesUncheckedHead => 'Some file contents weren’t checked';
+  @override
+  String get permSomeFilesUncheckedWhy => 'this approval still applies if those files change after you approve';
+  @override
   String get permWeekHead => 'If you allow 7 days';
   @override
   String get permWeekRunsFileCode => 'This command runs code written in files. If the agent changes those files within 7 days, something else can run without a card. That includes merges, pushes, and deploys.';
@@ -427,6 +435,7 @@ class StringsEn implements Strings {
         'asker_unknown' => 'it isn’t known who asked for this task',
         'piped' => 'this line joins several commands',
         'not_listed' => 'this command can download new code after you approve',
+        'reads_files_unchecked' => 'what this command does depends on the files it reads',
         'reads_files' => 'approval is tied to the file’s current contents',
         _ => 'some of what it does is unknown',
       };
