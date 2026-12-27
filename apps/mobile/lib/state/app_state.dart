@@ -91,7 +91,14 @@ class FailedSend {
     required this.attachmentIds,
     this.threadRootId,
     this.agentModels = const [],
-  });
+  }) : idempotencyKey = _newKey();
+
+  /// 글 하나에 하나다. **다시 보내도 같은 값**이라, 서버가 이미 받았는데 답만 잃은 글이 두 번 올라가지 않는다.
+  final String idempotencyKey;
+
+  static final _random = Random.secure();
+  static String _newKey() =>
+      [for (var i = 0; i < 16; i++) _random.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
 
   /// 화면이 줄을 집는 열쇠. 서버 id 가 없으니 앱이 짓는다.
   final String localId;
@@ -2499,6 +2506,7 @@ class AppState extends ChangeNotifier {
         threadRootId: item.threadRootId,
         attachmentIds: item.attachmentIds,
         agentModels: item.agentModels,
+        idempotencyKey: item.idempotencyKey,
       );
       // 보내는 사이 세션이 바뀌었으면 이 답은 지금 화면의 것이 아니다 — 아무 데도 적지 않는다.
       if (gen != _generation) return;

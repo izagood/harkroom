@@ -40,9 +40,10 @@ class ApiClient {
 
   /// 한 번의 왕복. 실패의 **두 갈래를 갈라서** 던진다 — 서버가 답했으면 [ApiError],
   /// 닿지도 못했으면 [NetworkError]. 부르는 쪽이 "기다리면 낫는가"를 판정할 수 있어야 한다.
-  Future<Object?> _send(String method, String path, {Object? body}) async {
+  Future<Object?> _send(String method, String path, {Object? body, Map<String, String>? headers}) async {
     final req = http.Request(method, Uri.parse('$baseUrl$path'))
       ..headers.addAll(_headers(json: body != null));
+    if (headers != null) req.headers.addAll(headers);
     if (body != null) req.body = jsonEncode(body);
 
     late final http.StreamedResponse streamed;
@@ -362,14 +363,19 @@ class ApiClient {
   /// 먼저 존재하는 이 순서가 서버의 결정이고, 되돌릴 수 있는 실패를 고른 것이다 —
   /// 올리다 만 파일은 고아로 남아 치울 수 있지만, 가리키는 파일이 없는 메시지는
   /// **깨진 첨부**다.
+  ///
+  /// [idempotencyKey] 가 같은 요청은 서버가 글을 하나만 만들고 먼저 만든 글을 돌려준다.
   Future<MessageRow> postMessage(
     String channelId,
     String body, {
     String? threadRootId,
     List<String> attachmentIds = const [],
     List<Map<String, Object?>> agentModels = const [],
+    String? idempotencyKey,
   }) async {
-    final res = await _send('POST', '/channels/$channelId/messages', body: {
+    final res = await _send('POST', '/channels/$channelId/messages', headers: {
+      'idempotency-key': ?idempotencyKey,
+    }, body: {
       'body': body,
       'threadRootId': ?threadRootId,
       if (attachmentIds.isNotEmpty) 'attachmentIds': attachmentIds,
