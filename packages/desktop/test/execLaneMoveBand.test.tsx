@@ -40,7 +40,7 @@ describe('ExecLaneMoveBand', () => {
     setController(new Controller(fakeApi({})));
     render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="runs" />);
     expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
-    expect(screen.getByTestId('exec-lane-body').textContent).toContain('지금은 이 기기에서만 이 설정으로 돈다');
+    expect(screen.getByTestId('exec-lane-body').textContent).toContain('지금은 이 기기에서만 이 설정으로 일한다');
   });
 
   it('1번이 키 줄·풀 줄이면 쓰이지 않는다고 적는다 — 「지금 씀」·stdio 경고 없음(s363 R6c)', () => {
@@ -52,13 +52,13 @@ describe('ExecLaneMoveBand', () => {
     expect(screen.queryByTestId('exec-lane-stdio-warn')).toBeNull();
   });
 
-  it('로컬 줄이 1번이 아니어도 목록에 남아 있으면 stdio 경고를 그대로 세운다 — 그 줄을 쓰던 스레드는 이 설정으로 돈다', () => {
+  it('로컬 줄이 1번이 아니어도 목록에 남아 있으면 stdio 경고를 그대로 세운다 — 그 줄을 쓰던 스레드는 이 설정으로 일한다', () => {
     setController(new Controller(fakeApi({})));
     render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="pinned" stdioServers={['local-files']} />);
     expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
     const body = screen.getByTestId('exec-lane-body').textContent ?? '';
     expect(body).toContain('새 스레드에는 쓰이지 않는다');
-    expect(body).toContain('계속 이 설정으로 돈다');
+    expect(body).toContain('계속 이 설정으로 일한다');
     expect(screen.getByTestId('exec-lane-band').textContent).toContain('목록 끝에 넣고');
     expect(screen.getByTestId('exec-lane-stdio-warn').textContent).toContain('local-files');
   });
@@ -68,7 +68,7 @@ describe('ExecLaneMoveBand', () => {
     render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="blocked" stdioServers={['local-files']} />);
     expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
     const text = screen.getByTestId('exec-lane-band').textContent ?? '';
-    expect(text).toContain('턴이 막혀 있다');
+    expect(text).toContain('일을 시작하지 못한다');
     expect(text).toContain('목록 1번에 두고');
     expect(text).not.toContain('1번이 먼저다');
     expect(text).not.toContain('목록 끝에');
@@ -81,7 +81,7 @@ describe('ExecLaneMoveBand', () => {
     expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
     const body = screen.getByTestId('exec-lane-body').textContent ?? '';
     expect(body).not.toContain('쓰이지 않는다');
-    expect(body).not.toContain('이 설정으로 돈다');
+    expect(body).not.toContain('이 설정으로 일한다');
     expect(body).toContain(BASE);
   });
 

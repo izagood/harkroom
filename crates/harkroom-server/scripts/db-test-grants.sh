@@ -28,6 +28,13 @@ OPERATOR_DEVICE_KEY_GRANTS=("${OPERATOR_GRANTS[@]}"
   'select, insert, update, delete on operator_device_key'
   'select, insert, update, delete on operator_device_challenge'
 )
+# 폰 기기 키(297) — `session_device_key::SESSION_KEY_PRIVILEGES`. 세션을 끝내는 라우트도 함께 본다.
+SESSION_DEVICE_KEY_GRANTS=("${OPERATOR_DEVICE_KEY_GRANTS[@]}"
+  'select, insert, update, delete on session_device_key'
+  'select, insert, update, delete on session_device_challenge'
+  'delete on session'
+  'update (password_hash) on account'
+)
 WAKE_GRANTS=(
   'update (fired_at) on agent_wake'
   'insert on inbox'
@@ -36,6 +43,10 @@ WAKE_GRANTS=(
   'usage on sequence event_outbox_id_seq'
 )
 RETENTION_GRANTS=('delete on idempotency_key' 'delete on session')
+# 검색 표 작업·복사 도구 — `message_search::{PRIVILEGES, COPY_PRIVILEGES}`. 대기줄 INSERT 는 일부러 없다(트리거가 넣는다).
+# message 의 두 줄은 이 역할로 글을 쓰고 고쳐도 새 표 권한이 필요 없는지 보는 데 쓴다.
+MESSAGE_SEARCH_GRANTS=('select, insert, update, delete on message_search' 'select, update, delete on message_search_queue'
+  'select, insert, update on message_search_copy' 'insert, update (body) on message')
 OUTBOX_PRUNE_GRANTS=('delete on event_outbox')
 MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
 # 「또 적음」 지표 — 조각 권한 + 검수 표(`REDUP_TABLE_*`). 판 표 읽기는 pg_read_all_data 로 이미 있다.
@@ -238,6 +249,7 @@ grants_for() {
     operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
     cancel_requester) echo CANCEL_REQUESTER_GRANTS ;;
     operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
+    session_device_key) echo SESSION_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
     mandate_idle) echo MANDATE_IDLE_GRANTS ;;
@@ -247,6 +259,7 @@ grants_for() {
     bg_write) echo BG_WRITE_GRANTS ;;
     memory_daily) echo MEMORY_DAILY_GRANTS ;;
     outbox_prune) echo OUTBOX_PRUNE_GRANTS ;;
+    message_search) echo MESSAGE_SEARCH_GRANTS ;;
     memory_embed) echo MEMORY_EMBED_GRANTS ;;
     memory_redup) echo MEMORY_REDUP_GRANTS ;;
     measure) echo MEASURE_GRANTS ;;
@@ -303,6 +316,7 @@ TESTS=(
   perm
   operator
   operator_device_key
+  session_device_key
   direct_entrance
   loops
   wake
@@ -316,6 +330,8 @@ TESTS=(
   memory_daily
   outbox_prune
   memory_embed
+  message_search
+  message_search_read
   memory_redup
   push_loop
   work_shadow
@@ -441,6 +457,7 @@ TESTS=(
   mention_calls
   mention_fanout
   gate_shadow
+  gate_read_failure
   secret_device
   root_cascade
   wake_only

@@ -29,6 +29,9 @@ export interface PoolDevice {
   runner?: DeviceRunner;
 }
 
+/** 이 연결이 그 기기의 것이 아니다 — 고장이 아니라서 경고로 그리지 않는다. 다른 기기에만 준 API 키도 여기 든다. */
+export const notOnDevice = (d: PoolDevice): boolean => d.state === 'absent' || d.reason === 'grant_other_device';
+
 /** 풀은 쓸 수 있는데 그 기기가 에이전트 시작을 거절했나 — 풀이 없거나 못 쓰는 기기는 그 까닭이 먼저다. */
 const refusedOn = (d: PoolDevice) => d.state === 'present' && d.runner?.state === 'refused';
 
@@ -88,22 +91,23 @@ export function deviceWhyKey(code: string | undefined): MessageKey {
 export function DeviceChip({ device, isThisDevice = false }: { device: PoolDevice; isThisDevice?: boolean }) {
   const t = useT();
   const name = device.name || t('execCred.device.unknown');
-  const stateLabel = t(STATE_KEY[device.state]);
+  const state = notOnDevice(device) ? 'absent' : device.state;
+  const stateLabel = t(STATE_KEY[state]);
   // 있음·없음은 칩 모양으로 충분하다 — 글자로는 로그아웃·오류만 덧붙인다(시안: 「linux-2 · 로그아웃」).
-  const showState = device.state === 'loggedOut' || device.state === 'error';
+  const showState = state === 'loggedOut' || state === 'error';
   // 모르는 상태 글자(새 서버가 더한 것)는 undefined 라 풀 상태만 그린다.
   const look = device.state === 'present' && device.runner ? RUN[device.runner.state] : undefined;
   const run = look ? t(look.key) : null;
   return (
     <span
       data-testid="device-chip"
-      data-state={device.state}
+      data-state={state}
       data-runner={device.runner?.state}
       data-this-device={isThisDevice ? 'true' : undefined}
       aria-label={`${name} — ${stateLabel}${run ? ` · ${run}` : ''}${isThisDevice ? ` · ${t('deviceChip.thisDevice')}` : ''}`}
-      className={`inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-px text-meta ${look?.cls ?? STATE_CLASS[device.state]}${isThisDevice ? ' ring-2 ring-link ring-offset-1 ring-offset-surface' : ''}`}
+      className={`inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-px text-meta ${look?.cls ?? STATE_CLASS[state]}${isThisDevice ? ' ring-2 ring-link ring-offset-1 ring-offset-surface' : ''}`}
     >
-      <span aria-hidden="true" className="w-3 text-center font-semibold">{look?.mark ?? STATE_MARK[device.state]}</span>
+      <span aria-hidden="true" className="w-3 text-center font-semibold">{look?.mark ?? STATE_MARK[state]}</span>
       <span className="min-w-0 truncate" title={name}>{name}</span>
       {showState && <span aria-hidden="true">· {stateLabel}</span>}
       {run && <span aria-hidden="true">· {run}</span>}
@@ -130,8 +134,8 @@ export function DeviceChipRow({ devices, thisDeviceId, notedAbove, explainThisDe
     if (why) {
       const same = notes.find((n) => n.why === why);
       const name = d.name || t('execCred.device.unknown');
-      if (same) { same.names.push(name); same.quiet = same.quiet && d.state === 'absent'; }
-      else notes.push({ key: why, why, names: [name], quiet: d.state === 'absent' });
+      if (same) { same.names.push(name); same.quiet = same.quiet && notOnDevice(d); }
+      else notes.push({ key: why, why, names: [name], quiet: notOnDevice(d) });
     } else if (hasRunnerNote(d) && !notedAbove?.has(d.operatorId)) notes.push({ key: d.operatorId, names: [], device: d });
   }
   return (
@@ -146,8 +150,8 @@ export function DeviceChipRow({ devices, thisDeviceId, notedAbove, explainThisDe
         <div key={key} data-testid="device-chip-why" className={`text-meta ${quiet ? 'text-fg-muted' : 'text-warning'} [overflow-wrap:anywhere]`}>
           {/* 모든 기기가 같은 까닭이면 칩에 있는 이름을 되풀이하지 않는다. */}
           {devices.length > 1 && names.length === devices.length
-            ? t('deviceChip.whyAll', { why: t(why) })
-            : t('deviceChip.whyLine', { name: names.join(', '), why: t(why) })}
+            ? t(quiet ? 'deviceChip.whyAllQuiet' : 'deviceChip.whyAll', { why: t(why) })
+            : t(quiet ? 'deviceChip.whyLineQuiet' : 'deviceChip.whyLine', { name: names.join(', '), why: t(why) })}
         </div>
       ) : device && <DeviceRunnerNote key={key} device={device} />))}
     </div>

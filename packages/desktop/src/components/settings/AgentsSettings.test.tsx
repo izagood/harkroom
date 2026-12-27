@@ -354,14 +354,14 @@ describe('AgentsSettings — 에이전트별 계정 풀', () => {
   });
 
 
-  /** 「＋ 풀 추가」 select. 목록 칸이 그려졌다는 손잡이이기도 하다. */
-  const addSelect = () => screen.findByLabelText('＋ 풀 추가') as Promise<HTMLSelectElement>;
+  /** 「＋ 연결 추가」 select. 목록 칸이 그려졌다는 손잡이이기도 하다. */
+  const addSelect = () => screen.findByLabelText('＋ 연결 추가') as Promise<HTMLSelectElement>;
 
   it('실행 묶음에 풀 목록이 있고 비었으면 기본 풀을 쓴다고 말한다', async () => {
     await openDetail();
     await addSelect();
     // 목록이 비면 기본 풀(D5). 그 상태가 말로 서지 않으면 사람은 어느 풀로 도는지 모른다.
-    expect(screen.getByTestId('agent-pool-chain-status').textContent).toMatch(/기본 풀 work/);
+    expect(screen.getByTestId('agent-pool-chain-status').textContent).toMatch(/기본 연결 work/);
   });
 
   it('추가할 풀을 계정 스냅샷에서 읽는다 — 지어내지 않는다', async () => {
@@ -518,16 +518,16 @@ describe('AgentsSettings — 만들 때 계정 풀을 고른다', () => {
 
   it('만들기 화면에도 풀 목록이 있다 — 만든 뒤 상세로 다시 들어가게 만들지 않는다', async () => {
     await openCreate();
-    const add = await screen.findByLabelText('＋ 풀 추가') as HTMLSelectElement;
+    const add = await screen.findByLabelText('＋ 연결 추가') as HTMLSelectElement;
     expect([...add.options].map((o) => o.value)).toEqual(['', 'work', 'personal']);
   });
 
   it('고른 순서를 생성 호출에 실어 보낸다 — 러너가 뜨기 전에 쓰여야 첫 러너가 그 풀로 돈다', async () => {
     await openCreate();
     const { fireEvent } = await import('@testing-library/react');
-    fireEvent.change(await screen.findByLabelText('＋ 풀 추가'), { target: { value: 'personal' } });
+    fireEvent.change(await screen.findByLabelText('＋ 연결 추가'), { target: { value: 'personal' } });
     await screen.findByTestId('agent-pool-chain-row-personal');
-    fireEvent.change(screen.getByLabelText('＋ 풀 추가'), { target: { value: 'work' } });
+    fireEvent.change(screen.getByLabelText('＋ 연결 추가'), { target: { value: 'work' } });
     await screen.findByTestId('agent-pool-chain-row-work');
     fireEvent.change(screen.getByLabelText('에이전트 이름'), { target: { value: 'beta' } });
     screen.getByRole('button', { name: '에이전트 만들기' }).click();
@@ -618,7 +618,7 @@ describe('AgentsSettings — 계정 풀 ↔ 이 맥 배정', () => {
           return {
             root: '/r', mode: 'pools', defaultPool: 'work', strays: [],
             agents: { [AGENT_ID]: ['work', 'personal'] },
-            // 「＋ 풀 추가」가 서려면 순서에 없는 풀이 하나 있어야 한다 — 그 select 가 「고칠 수 있다」의 손잡이다.
+            // 「＋ 연결 추가」가 서려면 순서에 없는 풀이 하나 있어야 한다 — 그 select 가 「고칠 수 있다」의 손잡이다.
             pools: [{ name: 'work', accounts: [] }, { name: 'personal', accounts: [] }, { name: 'spare', accounts: [] }],
           };
         }
@@ -682,7 +682,7 @@ describe('AgentsSettings — 계정 풀 ↔ 이 맥 배정', () => {
   it('① 이 맥에서 돌면 띠가 없고 순서를 고칠 수 있다 — 「이 기기에만」 문구가 남는다', async () => {
     present = true;
     await open(makeAgent({ assignment: ASSIGNED_HERE } as Partial<AgentView>));
-    await screen.findByLabelText('＋ 풀 추가');
+    await screen.findByLabelText('＋ 연결 추가');
     await waitFor(() => expect(invoked.some((c) => c.cmd === 'operator_agents_list')).toBe(true));
     expect(screen.queryByTestId('agent-pool-gate')).toBeNull();
     // 「모델 연결 · 이 기기에만」 머리(API 키 연결)와 겹치지 않게 풀 칸의 문구로 찾는다.
@@ -693,13 +693,13 @@ describe('AgentsSettings — 계정 풀 ↔ 이 맥 배정', () => {
     await open(makeAgent());
     expect((await gate()).dataset.gate).toBe('unassigned');
     expect(screen.getByTestId('agent-pool-chain-chip-work').textContent).toBe('쓰이지 않음');
-    expect(screen.queryByLabelText('＋ 풀 추가')).toBeNull();
+    expect(screen.queryByLabelText('＋ 연결 추가')).toBeNull();
     expect(screen.queryByText(/이 기기에만/)).toBeNull();
 
     screen.getByTestId('agent-pool-gate-run-here').click();
     await waitFor(() => expect(assignAgentHere).toHaveBeenCalledWith(AGENT_ID, { baseUrl: BASE, operatorId: 'op-mac' }));
     await waitFor(() => expect(screen.queryByTestId('agent-pool-gate')).toBeNull());
-    expect(await screen.findByLabelText('＋ 풀 추가')).toBeTruthy();
+    expect(await screen.findByLabelText('＋ 연결 추가')).toBeTruthy();
   });
 
   it('③ 다른 머신이면 그 머신 이름과 최근 턴의 순번을 말하고(이름 없이 순번만 온 턴에서도 보인다), 옮기지 않고 배정 칸으로 데려간다', async () => {
@@ -707,7 +707,7 @@ describe('AgentsSettings — 계정 풀 ↔ 이 맥 배정', () => {
     const el = await gate();
     expect(el.dataset.gate).toBe('elsewhere');
     expect(el.textContent).toMatch(/homelab-vm 에서 돈다/);
-    expect((await screen.findByTestId('agent-pool-gate-recent')).textContent).toBe('그 머신에서 최근 턴: ↓ 풀 2 · 계정 1');
+    expect((await screen.findByTestId('agent-pool-gate-recent')).textContent).toBe('그 기기에서 최근에 쓴 연결: ↓ 연결 2 · 계정 1');
     expect(screen.queryByTestId('agent-pool-gate-run-here')).toBeNull();
 
     screen.getByTestId('agent-pool-gate-goto').click();
@@ -728,7 +728,7 @@ describe('AgentsSettings — 계정 풀 ↔ 이 맥 배정', () => {
     listFails = true;
     await open(makeAgent());
     expect((await gate()).dataset.gate).toBe('unknown');
-    expect(await screen.findByLabelText('＋ 풀 추가')).toBeTruthy();
+    expect(await screen.findByLabelText('＋ 연결 추가')).toBeTruthy();
     expect(screen.queryByTestId('agent-pool-gate-clear')).toBeNull();
   });
 
@@ -753,7 +753,7 @@ describe('AgentsSettings — 계정 풀 ↔ 이 맥 배정', () => {
     render(<AgentsSettings />);
     (await screen.findByTestId('agent-create')).click();
     await waitFor(() => expect(screen.queryByTestId('agent-defaults-box')).toBeNull());
-    expect(await screen.findByLabelText('＋ 풀 추가')).toBeTruthy();
+    expect(await screen.findByLabelText('＋ 연결 추가')).toBeTruthy();
     const runHere = await screen.findByLabelText('이 기기에서 돌린다') as HTMLInputElement;
     await waitFor(() => expect(runHere.disabled).toBe(false));
     runHere.click();

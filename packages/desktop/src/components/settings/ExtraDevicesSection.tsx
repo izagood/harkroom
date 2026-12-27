@@ -156,6 +156,10 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
     setNeedLine(next !== '' && !!lineless?.(next) && ((lineChoices?.(next) ?? []).length > 0 || !!onAddKey));
   };
   const pickRef = useRef<HTMLSelectElement>(null);
+  // [취소]로 닫으면 포커스를 [+ 기기 더하기]로 돌려준다.
+  const addRef = useRef<HTMLButtonElement>(null);
+  const cancelled = useRef(false);
+  useEffect(() => { if (!adding && cancelled.current) { cancelled.current = false; addRef.current?.focus(); } }, [adding]);
   const requestSeq = addRequest?.seq ?? 0;
   const seenRequest = useRef(requestSeq);
   useEffect(() => {
@@ -189,6 +193,8 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   const off = busy || !!disabled;
   const choices = pick ? (lineChoices?.(pick) ?? []) : [];
   const choiceGroups = CHOICE_KINDS.map((kind) => ({ kind, rows: choices.filter((c) => c.kind === kind) })).filter((g) => g.rows.length > 0);
+  // 고른 뒤 다시 읽어 그 줄이 빠지거나 로그인이 풀리면 고른 것으로 치지 않는다.
+  const chosen = choices.some((c) => c.id === line && !c.needsLogin) ? line : '';
   const firstChoice = choiceGroups.flatMap((g) => g.rows).find((c) => !c.needsLogin)?.id;
 
   const notAllowed = async (operatorId: string) => {
@@ -225,10 +231,10 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   };
 
   const add = async () => {
-    if (!pick || (needLine && !line)) return;
+    if (!pick || (needLine && !chosen)) return;
     setBusy(true); setNotice(null);
     try {
-      if (needLine) await getController().addAllowedOperator(agentId, pick, line);
+      if (needLine) await getController().addAllowedOperator(agentId, pick, chosen);
       else await getController().addAllowedOperator(agentId, pick);
       setPick(''); setAdding(false); setNeedLine(false); setLine('');
       await reload();
@@ -256,6 +262,20 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   };
 
   const toneClass = { ok: 'text-success', warn: 'text-warning', danger: 'text-danger' } as const;
+
+  // 고를 목록이 열리면 목록 아래에 선다 — 고르기 전에는 꺼져 있는 버튼이 목록보다 먼저 오지 않게.
+  const addButtons = (
+    <>
+      <button type="button" className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"
+        disabled={off || !pick || (needLine && !chosen)} onClick={() => void add()}>
+        {t('agents.devices.addAction')}
+      </button>
+      <button type="button" className="rounded-row px-1 text-meta text-fg-muted hover:underline disabled:opacity-50"
+        disabled={busy} onClick={() => { cancelled.current = true; setAdding(false); setPick(''); setNeedLine(false); setLine(''); setNotice(null); }}>
+        {t('agents.devices.addCancel')}
+      </button>
+    </>
+  );
 
   return (
     <div className="rounded-row border border-border p-3" data-testid="agent-extra-devices">
@@ -366,7 +386,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
       )}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {!adding ? (
-          <button type="button" className="rounded-row px-1 text-meta font-medium text-link hover:underline disabled:opacity-50"
+          <button ref={addRef} type="button" className="rounded-row px-1 text-meta font-medium text-link hover:underline disabled:opacity-50"
             disabled={off || addable.length === 0} onClick={() => setAdding(true)}>
             {t('agents.devices.add')}
           </button>
@@ -385,14 +405,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
                 <option key={o.id} value={o.id}>{labels.get(o.id)}{o.online || statusUnknown ? '' : ` (${t('operators.offline')})`}</option>
               ))}
             </select>
-            <button type="button" className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"
-              disabled={off || !pick || (needLine && !line)} onClick={() => void add()}>
-              {t('agents.devices.addAction')}
-            </button>
-            <button type="button" className="rounded-row px-1 text-meta text-fg-muted hover:underline disabled:opacity-50"
-              disabled={busy} onClick={() => { setAdding(false); setPick(''); setNeedLine(false); setLine(''); setNotice(null); }}>
-              {t('agents.devices.addCancel')}
-            </button>
+            {!needLine && addButtons}
           </>
         )}
       </div>
@@ -409,7 +422,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
                 {g.rows.map((c) => (
                   <label key={c.id} className="flex min-w-0 items-center gap-2 text-fg">
                     <input ref={c.id === firstChoice ? firstLineRef : undefined} type="radio" name={`device-line-${agentId}`} className="app-radio" value={c.id}
-                      checked={line === c.id} disabled={off || c.needsLogin} onChange={() => setLine(c.id)} />
+                      checked={chosen === c.id} disabled={off || c.needsLogin} onChange={() => setLine(c.id)} />
                     <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{c.name}{c.tag && <span className="font-normal text-fg-subtle"> · {c.tag}</span>}</span>
                     {c.service && <span className="shrink-0 rounded-row border border-border px-1.5 text-fg-muted">{c.service}</span>}
                     {c.needsLogin && <span className="shrink-0 text-danger"><span aria-hidden>✗ </span>{t('agents.devices.needsLogin')}</span>}
@@ -429,6 +442,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
           {onAddKey && <p className="mt-1 max-w-[68ch] text-fg-subtle">{t('agents.devices.addKeyHint')}</p>}
         </fieldset>
       )}
+      {adding && needLine && <div className="mt-2 flex flex-wrap items-center gap-2">{addButtons}</div>}
       {notice && (
         <p role={notice.tone === 'danger' ? 'alert' : 'status'} className={`mt-2 max-w-[68ch] text-meta ${toneClass[notice.tone]}`} data-testid="agent-extra-devices-notice">
           {notice.text}

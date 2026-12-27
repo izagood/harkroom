@@ -5,7 +5,7 @@
 //! 그래서 연결이 이미 generic 으로 기운 상태(세션 `plan_cache_mode = force_generic_plan`)를 만들어 두고 실제 검색 길(`fetch_rows`)을
 //! 다섯 번 넘게 돌린 뒤 `pg_prepared_statements` 의 계획 횟수를 센다. 설정을 빼면 generic 횟수가 늘어 여기서 빨개진다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
-use harkroom_server::core::mcp::search::{Binds, fetch_rows, sql};
+use harkroom_server::core::mcp::search::{Binds, Source, fetch_rows, sql};
 use sqlx::Executor;
 use sqlx::postgres::PgPoolOptions;
 
@@ -53,7 +53,7 @@ async fn search_keeps_custom_plan_on_reused_prepared_statement() {
     let (generic, custom): (i64, i64) = sqlx::query_as(
         "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
     )
-    .bind(sql(false))
+    .bind(sql(false, Source::Message))
     .fetch_one(&pool)
     .await
     .unwrap();

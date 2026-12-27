@@ -117,6 +117,11 @@ function watchUnload() {
   // 메인 창의 닫기는 앱을 끝내지 않고 창만 숨기거나 최소화한다 — 위 이벤트가 오지 않는다. 두 신호를 다 듣는다: 윈도우의
   // 웹뷰는 창이 숨어도 자기가 숨은 줄 모르고, 맥의 최소화·앱 숨기기는 닫기 요청을 거치지 않는다.
   void listenTray('tauri://close-requested', () => all(leaveSends)).catch(() => undefined);
+  // 윈도우의 최소화 단추는 위 둘 다 거치지 않는다. 그때 크기 0×0 이 온다. 답은 그대로 센다.
+  void listenTray('tauri://resize', (size) => {
+    const s = size as { width?: number; height?: number } | null;
+    if (s?.width === 0 && s.height === 0) all(cancelPermits);
+  }).catch(() => undefined);
   // 다른 창에 다 가려도 온다. 답은 그대로 세고(돌아와 되돌릴 수 있다) 허락만 거둔다.
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') all(cancelPermits); });
 }

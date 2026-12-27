@@ -112,6 +112,8 @@ interface LoginState {
   loginId: string | null;
   url: string | null;
   error: string | null;
+  /** 실패로 끝났을 때의 종료 코드. 없으면(옛 오퍼레이터) `error` 를 그대로 보인다. */
+  exitCode?: number | null;
   done: boolean;
 }
 
@@ -318,7 +320,7 @@ export function HarnessAccountsSection({ spec, page }: {
           ...(e.url !== undefined ? { url: e.url } : {}),
           ...(e.error !== undefined ? { error: e.error } : {}),
           // 실패도 `done` 과 `error` 로 온다. 끝났는데 `error` 가 없으면 성공이라 앞서 남은 코드 오류를 지운다.
-          ...(e.done ? { done: true, error: e.error ?? null } : {}),
+          ...(e.done ? { done: true, error: e.error ?? null, exitCode: e.exitCode } : {}),
         };
       });
       // 끝났으면 목록을 다시 읽어 상태가 갱신되게 한다.
@@ -870,6 +872,8 @@ function LoginPanel({ login, waitsForBrowser, testId, onSubmit, onClose, onRetry
   // 누른 단추는 아래쪽 연결에 있고 이 칸은 화면 위에 선다 — 보이게 옮긴다.
   useEffect(() => { root.current?.scrollIntoView?.({ block: 'nearest' }); }, []);
   const failed = login.done && login.error !== null;
+  const reason = !failed || login.exitCode === undefined ? login.error
+    : login.exitCode === null ? t('aiConn.loginUnfinished') : t('aiConn.loginUnfinishedCode', { code: login.exitCode });
   const title = login.reauth ? t('claudeAccounts.login.reauthTitle', { label: login.reauth.label }) : t('claudeAccounts.pool.addAccountTo', { pool: login.pool });
   return (
     <section ref={root} aria-label={title} data-testid={`${testId}-login`} className="mb-6 break-keep rounded-card border border-border bg-surface-raised px-3.5 py-3">
@@ -895,7 +899,7 @@ function LoginPanel({ login, waitsForBrowser, testId, onSubmit, onClose, onRetry
             </div>
           </>
         ) : !login.error && <p role="status" className="text-meta text-fg-muted">{t('claudeAccounts.login.starting')}</p>}
-      {login.error && <RowNote className="mt-3">{login.error}</RowNote>}
+      {reason && <RowNote className="mt-3">{reason}</RowNote>}
       {/* `loginId` 가 오기 전에는 거둘 프로세스를 모르니 취소를 두지 않는다. */}
       {login.loginId !== null && (
         <div className="mt-3 flex justify-end gap-2">

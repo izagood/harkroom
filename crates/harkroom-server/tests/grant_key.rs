@@ -137,7 +137,7 @@ impl Env {
         .await;
         exec(
             &self.pool,
-            grant_key::STAMP_REQUEST_SQL,
+            grant_key::stamp_request_sql(),
             &[&req, &self.agent, &cause, &self.op],
         )
         .await
@@ -710,7 +710,7 @@ async fn pending_request_is_split_by_principal() {
         .await;
         exec(
             &e.pool,
-            grant_key::STAMP_REQUEST_SQL,
+            grant_key::stamp_request_sql(),
             &[&req, &e.agent, &cause, &e.op],
         )
         .await

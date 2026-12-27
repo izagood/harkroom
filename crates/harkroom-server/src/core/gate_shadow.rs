@@ -18,7 +18,7 @@
 //!
 //! **MO2b 켬(`HARKROOM_MULTI_DEVICE=on`)** — 네 문지기가 「배정 ∪ 허용 표에 유효」로 판정한다([`gate_on`]).
 //! - 배정 길은 그대로 먼저 읽는다. 배정이 없을 때만 이 파일의 쓰기 풀(권한을 본 풀)로 허용 표를 읽는다([`admits`]) — 읽기가
-//!   실패하면 받지 않는다(좁히는 쪽).
+//!   실패하면 받지 않되 「배정 없음」이라고 답하지도 않는다(인증은 5xx, 중계는 다시 확인).
 //! - 정의 재전송은 배정 뒤에 허용만 된 에이전트를 더 보낸다([`extra_agents`]), 깨움은 [`PENDING_ON_SQL`]·[`ACK_ON_SQL`] 로 보낸다.
 //! - 켜면 그림자 측정은 멈춘다(갈린 것이 곧 판정이다).
 //! - `on` 을 원했는데 권한이 모자라면 `main.rs` 가 켜지 않고 크게 적는다 — 문지기는 배정만 본다(좁히는 쪽).
@@ -214,13 +214,14 @@ pub fn gate_pool() -> Option<&'static PgPool> {
 }
 
 /// MO2b — 배정이 없는 (에이전트, 기기)를 허용 표로 받아들이는가. 켜져 있지 않으면 `false`(배정만 본다).
-/// 읽기가 실패하면 받지 않는다(좁히는 쪽) — 로그 한 줄.
-pub async fn admits(agent: &str, operator: &str) -> bool {
+/// `Err` 는 「읽지 못함」이다 — **받아들이면 안 되고, 「배정 없음」으로 답해도 안 된다.** 러너는 403 을 받으면 도는 턴째로
+/// 끝나므로, DB 연결을 잠깐 못 얻은 것을 거절로 바꾸면 턴이 끊기고 두 번 돈다.
+pub async fn admits(agent: &str, operator: &str) -> sqlx::Result<bool> {
     let Some(pool) = gate_pool() else {
-        return false;
+        return Ok(false);
     };
     if !is_uuid(agent) || !is_uuid(operator) {
-        return false;
+        return Ok(false);
     }
     match sqlx::query_as::<_, (bool, bool, bool)>(PAIR_SQL)
         .bind(agent)
@@ -228,10 +229,10 @@ pub async fn admits(agent: &str, operator: &str) -> bool {
         .fetch_one(pool)
         .await
     {
-        Ok((live, _, allowed)) => live && allowed,
+        Ok((live, _, allowed)) => Ok(live && allowed),
         Err(e) => {
             log_err("gate", &e);
-            false
+            Err(e)
         }
     }
 }
@@ -686,6 +687,7 @@ mod tests {
                 "00000000-0000-0000-0000-000000000002"
             )
             .await
+            .unwrap()
         );
         assert!(
             extra_agents("00000000-0000-0000-0000-000000000002")

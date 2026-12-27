@@ -74,6 +74,8 @@ export interface AccountLoginEvent {
   url?: string;
   done?: boolean;
   error?: string;
+  /** 실패로 끝났을 때 하네스의 종료 코드(신호로 죽었으면 null). 옛 오퍼레이터는 싣지 않는다 — 그때는 `error` 를 그대로 보인다. */
+  exitCode?: number | null;
 }
 
 /** 한 하네스의 계정 풀 요청 묶음. 없는 칸 = 그 하네스에 없는 꽂음(화면이 그 단추를 그리지 않는다). */

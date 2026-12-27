@@ -65,6 +65,7 @@
       "reaction.added",
       "reaction.removed",
       "saved.changed",
+      "session.ended",
       "skill.approved",
       "skill.disabled",
       "skill.proposed",
