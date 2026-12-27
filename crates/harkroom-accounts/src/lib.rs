@@ -1154,7 +1154,105 @@ pub fn known_pool_sizes(
     get: impl Fn(&str) -> Option<String>,
     home: &Path,
 ) -> Vec<(String, PoolSize)> {
-    let root = accounts_root(harness, &get, home);
+    scan_pools(harness, get, home).pools
+}
+
+/// 풀 목록 한 벌과 「끝까지 읽었나」.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoolScan {
+    /// [`known_pool_sizes`] 와 같다.
+    pub pools: Vec<(String, PoolSize)>,
+    /// `pools` 에 없는 이름은 **정말 이 기기에 없는 풀**인가. 하나라도 못 읽었거나 판정하지 못했거나 상한에서 잘렸으면 거짓이다 —
+    /// 그때 빠진 이름은 「없음」이 아니라 「모름」이다.
+    pub complete: bool,
+}
+
+/// [`known_pool_sizes`] 에 「끝까지 읽음」을 붙여 읽는다. 이름·경로를 로그에 적지 않는다.
+pub fn scan_pools(
+    harness: AccountHarness,
+    get: impl Fn(&str) -> Option<String>,
+    home: &Path,
+) -> PoolScan {
+    let mut pools = all_pool_sizes(harness, &get, home);
+    let complete = pools.len() <= MAX_REPORTED_POOLS
+        && rest_is_absent(harness, &get, home, &pools).unwrap_or(false);
+    pools.truncate(MAX_REPORTED_POOLS);
+    PoolScan { pools, complete }
+}
+
+/// 뿌리 아래 디렉터리 이름 — [`load_claude_accounts`] 와 같은 것을 고르되 **못 읽음을 삼키지 않는다**. 뿌리가 없으면 빈 목록이다.
+fn dir_names(root: &Path) -> std::io::Result<Vec<String>> {
+    let rd = match fs::read_dir(root) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for e in rd {
+        // UTF-8 이 아닌 이름은 계정 이름 문법에 맞을 수 없다.
+        let Ok(n) = e?.file_name().into_string() else {
+            continue;
+        };
+        if !is_account_name(&n) {
+            continue;
+        }
+        match fs::metadata(root.join(&n)) {
+            Ok(m) if m.is_dir() => out.push(n),
+            Ok(_) => {}
+            // 끊긴 링크거나 그새 지워졌다.
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+/// JSON 파일을 읽는다 — 없으면 `None`, 못 읽거나 깨졌으면 `Err`.
+fn json_if_present(path: &Path) -> std::io::Result<Option<Value>> {
+    match fs::read(path) {
+        Ok(b) => serde_json::from_str(&String::from_utf8_lossy(&b))
+            .map(Some)
+            .map_err(std::io::Error::other),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `pools` 에 없는 이름이 모두 「풀이 아님」으로 확인되나. 모르면 거짓이나 `Err` 다.
+fn rest_is_absent(
+    harness: AccountHarness,
+    get: &dyn Fn(&str) -> Option<String>,
+    home: &Path,
+    pools: &[(String, PoolSize)],
+) -> std::io::Result<bool> {
+    let known = |n: &str| pools.iter().any(|(p, _)| p == n);
+    let root = accounts_root(harness, get, home);
+    let names = dir_names(&root)?;
+    let path = pools_file_path(harness, &root, get).map_err(std::io::Error::other)?;
+    if json_if_present(&path)?.is_none() {
+        // 풀 설정이 없으면 뿌리 아래 디렉터리는 풀이 아니라 평평한 계정이다. 옛 꼴의 기본 풀만 `active.json` 에서 온다.
+        if harness.spec().legacy == LegacyLayout::FlatActive && !known(CODEX_DEFAULT_POOL) {
+            let active = codex_active_file_path(&root, get).map_err(std::io::Error::other)?;
+            json_if_present(&active)?;
+        }
+        return Ok(true);
+    }
+    for n in names.iter().filter(|n| !known(n)) {
+        // 계정이 없는 풀은 「없음」이다. 계정이 있는데 풀로 풀리지 않았으면 까닭을 모른다.
+        if !dir_names(&root.join(n))?.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// 상한 없이 전부 — [`scan_pools`] 가 상한에서 잘렸는지 알아야 한다.
+fn all_pool_sizes(
+    harness: AccountHarness,
+    get: &dyn Fn(&str) -> Option<String>,
+    home: &Path,
+) -> Vec<(String, PoolSize)> {
+    let root = accounts_root(harness, get, home);
     let mut names: Vec<String> = load_claude_accounts(&root, None)
         .unwrap_or_default()
         .into_iter()
@@ -1167,7 +1265,6 @@ pub fn known_pool_sizes(
     names.dedup();
     names
         .into_iter()
-        .filter_map(|n| named_pool_size(harness, &n, &get, home).map(|s| (n, s)))
-        .take(MAX_REPORTED_POOLS)
+        .filter_map(|n| named_pool_size(harness, &n, get, home).map(|s| (n, s)))
         .collect()
 }

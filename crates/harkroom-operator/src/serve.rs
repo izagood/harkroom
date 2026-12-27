@@ -1288,6 +1288,7 @@ pub fn spawn_server_link(
             pool_agents,
             account_pools,
             account_pool_sizes,
+            account_pools_complete,
             pool_harnesses,
             ..
         } = &mut hello
@@ -1307,6 +1308,7 @@ pub fn spawn_server_link(
             *hello_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
             *account_pools = Some(report.0);
             *account_pool_sizes = Some(report.1);
+            *account_pools_complete = Some(report.2);
         }
         hello
     });
