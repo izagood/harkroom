@@ -452,11 +452,8 @@ async fn tool_lines_of(
         if !limits_allow(&limits, cause, n.ms) {
             continue;
         }
-        // 위치 없이 이미 준 앞부분 꼴의 상시 줄 — 같은 규칙의 채널 허가와 함께 닫는다. 한 턴에 묶인 줄은 그대로다.
-        if limits.get("turnCause").is_none()
-            && super::grant_place::on(agent)
-            && super::grant_place::leftover(&scope) == super::grant_place::Leftover::Close
-        {
+        // 위치 없이 이미 준 상시 줄 — 더는 통하지 않는 규칙은 채널 허가와 함께 닫는다. 한 턴에 묶인 줄은 그대로다.
+        if limits.get("turnCause").is_none() && !super::grant_place::stands(agent, &scope) {
             continue;
         }
         if canonical_rule(&scope) {

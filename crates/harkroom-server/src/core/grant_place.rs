@@ -1,5 +1,6 @@
 //! 파일의 코드를 실행하는 명령(`make`·`npm run` 등)의 7일 허가를 저장소와 그 안의 위치에 묶는다. 스위치를 따로 두지 않는다 — 명령 판정
-//! (`HARKROOM_JUDGE`)이 `on` 이면 함께 켜진다([`on`]). 칸 권한이 모자라면 켜도 꺼진 것과 같다([`prepare`], 기동 로그 `grant place off`).
+//! (`HARKROOM_JUDGE`)이 `on` 이면 함께 켜진다([`on`]). 칸 권한과 기본 키는 따로 확인한다([`prepare`]) — 켜졌는데 확인이 끝나지 않았으면
+//! ([`ready`]) 위치에 묶는 7일은 새로 주지도 않고 이미 준 것도 통하지 않는다. 1회와 이번 실행은 그대로다. 확인은 될 때까지 되풀이한다([`watch`]).
 //!
 //! 켜면:
 //! - 위치는 오퍼레이터가 [`PLACE_HEADER`] 로 보낸 것만 쓴다([`from_headers`]). 도구 인자는 보지 않는다.
@@ -24,9 +25,14 @@ pub const PATH_MAX: usize = 1024;
 
 static READY: AtomicBool = AtomicBool::new(false);
 
-/// 이 에이전트의 7일 허가를 위치에 묶는가.
+/// 이 에이전트의 7일 허가를 위치에 묶는가. 위치 칸을 써도 되는지는 [`ready`] 가 따로 답한다.
 pub fn on(agent: &str) -> bool {
-    READY.load(Ordering::Relaxed) && approval_line::on(agent)
+    approval_line::on(agent)
+}
+
+/// 위치 칸을 읽고 쓸 수 있다고 확인했는가. 아니면 그 칸을 쓰는 문장을 부르지 않는다.
+pub fn ready() -> bool {
+    READY.load(Ordering::Relaxed)
 }
 
 /// 읽기 풀이 드는 칸.
@@ -49,7 +55,7 @@ const WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("account_grant.expires_at", "UPDATE"),
 ];
 
-/// 기동 때 한 번 — 모자란 것들. 비었으면 켤 수 있다.
+/// 한 번 확인한다 — 모자란 것들. 비었으면 [`ready`] 다.
 pub async fn prepare(read: &PgPool, write: &PgPool) -> sqlx::Result<Vec<String>> {
     let mut missing = Vec::new();
     for (who, pool, privs) in [
@@ -68,6 +74,47 @@ pub async fn prepare(read: &PgPool, write: &PgPool) -> sqlx::Result<Vec<String>>
     }
     READY.store(missing.is_empty(), Ordering::Relaxed);
     Ok(missing)
+}
+
+const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`prepare`] 를 한 번 부르고, 모자라거나 실패하면 될 때까지 뒤에서 되풀이한다. 되면 [`spawn_cap`] 을 한 번 띄운다.
+pub async fn watch(read: PgPool, write: PgPool) {
+    watch_every(read, write, CHECK_EVERY).await;
+}
+
+/// [`watch`] 의 간격을 받는 꼴.
+pub async fn watch_every(read: PgPool, write: PgPool, every: std::time::Duration) {
+    let mut said = String::new();
+    if settled(&read, &write, &mut said).await {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(every).await;
+            if settled(&read, &write, &mut said).await {
+                return;
+            }
+        }
+    });
+}
+
+/// 한 번 확인해 기록한다 — 끝났으면 참. 앞과 같은 까닭은 다시 적지 않는다.
+async fn settled(read: &PgPool, write: &PgPool, said: &mut String) -> bool {
+    let why = match prepare(read, write).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: grant place ready");
+            spawn_cap(write.clone());
+            return true;
+        }
+        Ok(m) => format!("missing {m:?}"),
+        Err(e) => format!("check failed ({})", crate::db_trace::kind(&e)),
+    };
+    if why != *said {
+        eprintln!("front: grant place not ready — {why}, checking again every minute");
+        *said = why;
+    }
+    false
 }
 
 /// 저장소와 그 안의 위치. 저장소가 아니면 `repo` 는 비고 `path` 가 절대 경로다.
@@ -232,9 +279,15 @@ const MVN_LONG: &[&str] = &[
     "--global-settings",
     "--toolchains",
     "--global-toolchains",
+    "--project-settings",
+    "--install-settings",
+    "--install-toolchains",
+    "--at-file",
 ];
 /// mvn 의 한 줄기 `-` 옵션 — 값을 붙여 쓸 수 있고 긴 이름도 한 줄기로 통해서 앞머리로 본다.
-const MVN_MOVES: &[&str] = &["f", "s", "t", "gs", "gt", "global-"];
+const MVN_MOVES: &[&str] = &[
+    "f", "s", "t", "gs", "gt", "global-", "ps", "is", "it", "af", "project-", "install-", "at-file",
+];
 /// 위의 앞머리로 시작하지만 파일을 받지 않는 mvn 옵션.
 const MVN_FLAGS: &[&str] = &[
     "ff",
@@ -246,6 +299,7 @@ const MVN_FLAGS: &[&str] = &[
     "show-version",
     "strict-checksums",
     "threads",
+    "itr",
 ];
 
 /// 긴 옵션은 줄여 써도 통하는 프로그램이 있다.
@@ -326,7 +380,8 @@ const PLACE_READABLE_SQL: &str = "select count(*) = 2 from pg_attribute a \
        and has_column_privilege(a.attrelid, a.attnum, 'SELECT')";
 
 /// 승인할 때 — 요청 줄에 적힌 위치로 [`check`] 를 다시 한다. 꺼져 있어도 위치가 적힌 요청이면 그 위치째로만 저장한다 — 카드에 보인
-/// 것보다 넓은 허가가 되지 않는다. 꺼져 있고 위치도 없으면 묶지 않는다.
+/// 것보다 넓은 허가가 되지 않는다. 꺼져 있고 위치도 없으면 묶지 않는다. 켜졌는데 [`ready`] 가 아니면 위치 칸을 읽지 않고, 위치가 있어야
+/// 하는 규칙은 거절한다.
 pub async fn for_grant(
     conn: &mut PgConnection,
     agent: &str,
@@ -334,6 +389,9 @@ pub async fn for_grant(
     rule: &str,
 ) -> sqlx::Result<Result<Option<Place>, NoWeek>> {
     let bound = on(agent);
+    if bound && !ready() {
+        return Ok(check(rule, None));
+    }
     if !bound
         && !sqlx::query_scalar::<_, bool>(PLACE_READABLE_SQL)
             .fetch_one(&mut *conn)
@@ -470,7 +528,7 @@ fn find_sql(by_principal: bool) -> &'static str {
 /// 채널 허가는 사람에게서 이어진 턴에만 통한다([`super::tool_work_judge::starter`]) — 그것은 부르는 쪽이 본다.
 pub async fn find(pool: &PgPool, a: Ask<'_>) -> sqlx::Result<Option<Found>> {
     use super::decide_stage::{Use, pick};
-    if !on(a.agent) {
+    if !on(a.agent) || !ready() {
         return Ok(None);
     }
     let rule = format!("Bash({})", a.command);
@@ -528,6 +586,16 @@ fn scope_leftover(scope: &str) -> Leftover {
     super::mcp::reads4::parse_tool_scope(scope).map_or(Leftover::Keep, |(_, r)| leftover(r))
 }
 
+/// 위치 없이 준 이 규칙이 지금도 통할 수 있는가. 기한을 줄이는 일은 [`ready`] 뒤에야 돌아서, 그 전에는 [`Leftover::Cap`] 도 통하지 않는다.
+pub fn stands(agent: &str, rule: &str) -> bool {
+    !on(agent)
+        || match leftover(rule) {
+            Leftover::Keep => true,
+            Leftover::Cap => ready(),
+            Leftover::Close => false,
+        }
+}
+
 /// 기한이 아직 줄지 않은 줄. $1 에이전트 · $2 scope 들.
 const LONG_SQL: &str = "select scope from account_grant \
      where account_id = $1::uuid and capability = 'tool.allow' and scope = any($2::text[]) and repo = '' and repo_path = '' \
@@ -542,7 +610,8 @@ pub async fn still_anywhere(
     if !on(agent) {
         return Ok(scopes);
     }
-    scopes.retain(|s| scope_leftover(s) != Leftover::Close);
+    scopes
+        .retain(|s| super::mcp::reads4::parse_tool_scope(s).is_none_or(|(_, r)| stands(agent, r)));
     let capped: Vec<String> = scopes
         .iter()
         .filter(|s| scope_leftover(s) == Leftover::Cap)
@@ -621,8 +690,9 @@ mod tests {
     }
 
     #[test]
-    fn off_until_prepared() {
+    fn not_ready_until_prepared() {
         assert!(!on("a"));
+        assert!(!ready());
     }
 
     #[test]
@@ -741,6 +811,13 @@ mod tests {
             "mvn -gsx.xml test",
             "mvn -settings x.xml test",
             "mvn --set x.xml test",
+            "mvn -is/w/x.xml test",
+            "mvn -isx.xml test",
+            "mvn -itx.xml test",
+            "mvn -psx.xml test",
+            "mvn -install-settings x.xml test",
+            "mvn --project-settings=x.xml test",
+            "mvn -af/w/args test",
             "npm run test -prefix sub",
             "npm run test -prefix=sub",
             "pnpm test -dir sub",
@@ -767,6 +844,7 @@ mod tests {
             "gradle build -Pprofile=x",
             "mvn -fae -Dx=y test",
             "mvn -T4 --show-version -q test",
+            "mvn -itr -pl a -am test",
             "npm test -w pkg",
             "pnpm test -r",
         ] {

@@ -4761,7 +4761,7 @@ async fn a_tool_card_offers_only_what_reaches_the_turn() {
     assert_eq!(options(&x.meta(&card).await), all);
 }
 
-/// 파일의 코드를 실행하는 명령의 7일을 위치에 묶는다. 꺼져 있으면 잰 위치가 와도 카드와 요청 줄이 그대로다. 켜면 잰 위치가 있을 때만 7일을
+/// 파일의 코드를 실행하는 명령의 7일을 위치에 묶는다. 꺼져 있으면 잰 위치가 와도 카드와 요청 줄이 그대로다. 켜고 확인되면 잰 위치가 있을 때만 7일을
 /// 내놓고, 다른 위치에서 청하면 새 카드가 서며, 위치가 적힌 허가는 위임장에 줄을 쓰지 않는다.
 #[tokio::test]
 async fn a_seven_day_card_is_tied_to_the_measured_place() {
@@ -4772,15 +4772,6 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
     harkroom_server::core::principal_shadow::enable();
     x.switch_on().await;
     let base = x.ask_base().await;
-    x.run(
-        "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', 'on') \
-         on conflict (key, scope) do update set value = excluded.value",
-        &[],
-    )
-    .await;
-    harkroom_server::core::switches::reload(&x.pool)
-        .await
-        .unwrap();
     let root = Place::new("acme/app", ".");
     let sub = Place::new("acme/app", "sub");
     let ask = async |cause: &str, kind: &str, what: &str, place: Option<&Place>| {
@@ -4816,22 +4807,42 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
 
     // 꺼져 있다.
     let (head, _, l) = x.started(&x.a, None).await;
-    for (what, place) in [
-        ("make a", None),
-        ("make b", root.as_ref()),
-        ("make -C x c", None),
+    let plain = ["approve_mandate", "approve_turn", "deny"];
+    ask(&head, "tool", "Bash(make d)", root.as_ref()).await;
+    let (card, repo, _) = last().await;
+    let m = x.meta(&card).await;
+    assert_eq!(options(&m), plain);
+    assert_eq!(m["permissionRequest"].get("place"), None);
+    assert_eq!(repo, None);
+
+    x.run(
+        "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', 'on') \
+         on conflict (key, scope) do update set value = excluded.value",
+        &[],
+    )
+    .await;
+    harkroom_server::core::switches::reload(&x.pool)
+        .await
+        .unwrap();
+    // 켰는데 아직 확인하지 못했다 — 위치에 묶는 명령만 7일이 없다.
+    assert!(!grant_place::ready());
+    for (what, place, week) in [
+        ("make a", None, false),
+        ("make b", root.as_ref(), false),
+        ("make -C x c", None, false),
+        ("git log", root.as_ref(), true),
     ] {
         ask(&head, "command", what, place).await;
         let (card, repo, path) = last().await;
         let m = x.meta(&card).await;
-        assert!(has_week(&m), "{what}: {m}");
+        assert_eq!(has_week(&m), week, "{what}: {m}");
+        assert!(options(&m).starts_with(&["approve_once", "approve_turn"]));
         assert_eq!(m["permissionRequest"].get("place"), None, "{what}");
         assert_eq!((repo, path), (None, None), "{what}");
     }
-    ask(&head, "tool", "Bash(make d)", None).await;
+    ask(&head, "tool", "Bash(make k)", root.as_ref()).await;
     let (card, _, _) = last().await;
-    let plain = ["approve_mandate", "approve_turn", "deny"];
-    assert_eq!(options(&x.meta(&card).await), plain);
+    assert_eq!(options(&x.meta(&card).await), ["approve_turn", "deny"]);
 
     assert!(
         grant_place::prepare(&x.pool, &x.pool)
@@ -4939,6 +4950,205 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
     let out = ask(&head, "tool", "Bash(make j)", None).await;
     assert!(out.contains("ask_exact_command"), "{out}");
     assert_eq!(x.count(requests).await, n);
+}
+
+/// 위치 칸의 권한이 없는 역할로 도는 서버: 켜면 위치에 묶는 명령에도 1회 카드가 서고 승인되며 7일만 빠진다. 권한이 생기면 다시 띄우지 않아도
+/// 7일이 위치와 함께 선다.
+#[tokio::test]
+async fn place_checks_go_on_until_they_pass() {
+    use harkroom_server::core::decide_approve::{ApproveArgs, ApproveOutcome, decide_approve};
+    use harkroom_server::core::grant_place::{self, Place};
+    use harkroom_server::core::mcp::permission_request::accept;
+    use harkroom_server::core::permission_command::Header;
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    x.run(
+        "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', 'on') \
+         on conflict (key, scope) do update set value = excluded.value",
+        &[],
+    )
+    .await;
+    harkroom_server::core::switches::reload(&x.pool)
+        .await
+        .unwrap();
+    let role = format!("no_place_{}", std::process::id());
+    let run = async |q: String| {
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .execute(&x.pool)
+            .await
+            .unwrap();
+    };
+    let columns: String = sqlx::query_scalar(
+        "select string_agg(quote_ident(attname), ', ') from pg_attribute where attrelid = 'permission_request'::regclass \
+            and attnum > 0 and not attisdropped and attname not in ('repo', 'repo_path')",
+    )
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    for q in [
+        format!("create role {role} login password 'x'"),
+        format!("grant all on all tables in schema public to {role}"),
+        format!("grant all on all sequences in schema public to {role}"),
+        format!("grant execute on all functions in schema public to {role}"),
+        format!("revoke all on permission_request from {role}"),
+        format!(
+            "grant select ({columns}), insert ({columns}), update ({columns}) on permission_request to {role}"
+        ),
+    ] {
+        run(q).await;
+    }
+    let opts = x.pool.connect_options().as_ref().clone();
+    let narrow = PgPool::connect_with(opts.username(&role).password("x"))
+        .await
+        .unwrap();
+    let st = PostState {
+        read: narrow.clone(),
+        write: narrow.clone(),
+        implicit_ok: true,
+    };
+    let every = std::time::Duration::from_millis(100);
+    grant_place::watch_every(narrow.clone(), narrow.clone(), every).await;
+    assert!(!grant_place::ready());
+
+    let root = Place::new("acme/app", ".");
+    let (head, _, _) = x.started(&x.a, None).await;
+    let ask = async |command: &str| -> (Value, String) {
+        let args = json!({ "channelId": x.ch, "threadRootId": head, "kind": "command", "reason": "r", "command": command });
+        let out = accept(
+            &narrow,
+            Some(&st),
+            &x.bot,
+            &args,
+            (Some(&head), None, Some(&x.operator)),
+            &Header::Absent,
+            root.as_ref(),
+        )
+        .await
+        .expect("no answer");
+        let (card, req): (String, String) = sqlx::query_as(
+            "select card_message_id::text, id::text from permission_request order by created_at desc limit 1",
+        )
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        assert!(out.contains(&card), "{out}");
+        (x.meta(&card).await, req)
+    };
+    let press = async |request: &str, option: &str| {
+        let args = ApproveArgs {
+            agent_id: &x.bot.id,
+            request_id: request,
+            actor_id: &x.a.0.id,
+            option,
+            has_once: false,
+            once: None,
+            bundle_message_id: None,
+            mirror_message_id: None,
+            chat: None,
+        };
+        decide_approve(&narrow, args).await.unwrap()
+    };
+    let short = ["approve_once", "approve_turn", "deny"];
+    let week = "approve_exact_7d";
+    let (m, req) = ask("make a").await;
+    assert_eq!(options(&m), short);
+    assert_eq!(m["permissionRequest"].get("place"), None);
+    // 다시 청하면 그 카드를 가리킨다.
+    assert_eq!(ask("make a").await.1, req);
+    let out = press(&req, week).await;
+    assert!(!matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    assert_eq!(x.count("select count(*) from account_grant").await, 0);
+    let out = press(&req, "approve_once").await;
+    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    // 어디서나 같은 명령의 7일은 그대로다.
+    let (m, req) = ask("git status").await;
+    assert!(options(&m).contains(&week), "{m}");
+    let out = press(&req, week).await;
+    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+
+    run(format!(
+        "grant select (repo, repo_path), update (repo, repo_path) on permission_request to {role}"
+    ))
+    .await;
+    for _ in 0..100 {
+        if grant_place::ready() {
+            break;
+        }
+        tokio::time::sleep(every).await;
+    }
+    assert!(grant_place::ready());
+    let (m, req) = ask("make b").await;
+    assert!(options(&m).contains(&week), "{m}");
+    assert_eq!(
+        m["permissionRequest"]["place"],
+        json!({ "repo": "acme/app", "path": "." })
+    );
+    let out = press(&req, week).await;
+    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    let placed = "select count(*) from account_grant where scope like '%:Bash(make b)' and repo = 'acme/app' and repo_path = '.'";
+    assert_eq!(x.count(placed).await, 1);
+    narrow.close().await;
+    run(format!("drop owned by {role}")).await;
+    run(format!("drop role {role}")).await;
+}
+
+/// 위임장의 상시 줄도 채널 허가와 같이 닫힌다. 한 턴에 묶인 줄은 그대로다.
+#[tokio::test]
+async fn mandate_lines_without_a_place_follow_the_same_rule() {
+    use harkroom_server::core::grant_place;
+    let Some(x) = world().await else { return };
+    let (head, _, _) = x.started(&x.a, None).await;
+    let turn = json!({ "turnCause": head }).to_string();
+    for (rule, limits) in [
+        ("Bash(git log:*)", "{}"),
+        ("Bash(make a)", "{}"),
+        ("Bash(make b:*)", "{}"),
+        ("Bash(make c:*)", turn.as_str()),
+    ] {
+        x.run(
+            "insert into mandate_line(mandate_id, cap, scope, limits, granted_by, via) \
+             select id, 'tool', $2, $3::jsonb, $4::uuid, 'button' from mandate where root_message_id = $1::uuid and ended_at is null",
+            &[&head, rule, limits, &x.a.0.id],
+        )
+        .await;
+    }
+    let rules = async || -> Vec<String> {
+        let v = x.allows(&x.bot, &head, &x.ch).await;
+        serde_json::from_value(v["rules"].clone()).unwrap()
+    };
+    let (log, a, b, c) = (
+        "Bash(git log:*)",
+        "Bash(make a)",
+        "Bash(make b:*)",
+        "Bash(make c:*)",
+    );
+    let before = rules().await;
+    assert!(before.iter().any(|r| r == b), "{before:?}");
+    x.run(
+        "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', 'on') \
+         on conflict (key, scope) do update set value = excluded.value",
+        &[],
+    )
+    .await;
+    harkroom_server::core::switches::reload(&x.pool)
+        .await
+        .unwrap();
+    let left = |gone: &[&str]| -> Vec<String> {
+        before
+            .iter()
+            .filter(|r| !gone.contains(&r.as_str()))
+            .cloned()
+            .collect()
+    };
+    assert!([log, a, c].iter().all(|r| before.iter().any(|x| x == r)));
+    assert_eq!(rules().await, left(&[a, b]));
+    assert!(
+        grant_place::prepare(&x.pool, &x.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(rules().await, left(&[b]));
 }
 
 /// 「이번 턴만」 줄도 다른 줄과 같은 조건을 지난다 — 거뒀거나, 기한이 지났거나, 요청이 승인 상태가 아니거나, 위임장이 끝났거나, 승인한

@@ -1029,7 +1029,10 @@ pub async fn accept(
             Err(c) => return Some(refusal(c)),
         }
     };
-    // 7일을 위치에 묶는가 — 꺼져 있으면 `None` 이고 아래 길은 그대로다. `Err` 면 이 요청에는 7일이 없다.
+    // 7일을 위치에 묶는가 — 꺼져 있으면 `None` 이고 아래 길은 그대로다. `Err` 면 이 요청에는 7일이 없다. 위치 칸을 쓸 수 있다고 확인하기 전에는
+    // 위치를 모르는 것으로 보고, 그 칸을 읽거나 쓰는 문장도 부르지 않는다(`by_place`).
+    let place_ready = crate::core::grant_place::ready();
+    let place = place.filter(|_| place_ready);
     let placed = (crate::core::grant_place::on(&me.id)
         && matches!(a.kind, Kind::Tool | Kind::Command))
     .then(|| match crate::core::approval_line::week_rule(&target) {
@@ -1037,9 +1040,10 @@ pub async fn accept(
         Ok(rule) => crate::core::grant_place::check(&rule, place),
         Err(why) => Err(why),
     });
+    let by_place = placed.is_some() && place_ready;
     let at = placed.as_ref().and_then(|p| p.as_ref().ok()?.as_ref());
     let mut read_privs = ACCEPT_READ_PRIVILEGES.to_vec();
-    if placed.is_some() {
+    if by_place {
         read_privs.extend([
             ("permission_request.repo", "SELECT"),
             ("permission_request.repo_path", "SELECT"),
@@ -1069,7 +1073,7 @@ pub async fn accept(
         }
         _ => None,
     };
-    if placed.is_some() {
+    if by_place {
         privs.extend_from_slice(crate::core::grant_place::REQUEST_PRIVILEGES);
     }
     privs.extend_from_slice(pc::LINK_PUSH_PRIVILEGES);
@@ -1254,7 +1258,7 @@ pub async fn accept(
         Kind::Command => "command",
         Kind::Scope => "scope",
     };
-    let mut q = sqlx::query_as(match (by_principal, placed.is_some()) {
+    let mut q = sqlx::query_as(match (by_principal, by_place) {
         (true, false) => pending_of_principal_sql(),
         (false, false) => PENDING_SQL,
         (p, true) => pending_of_place_sql(p),
@@ -1268,7 +1272,7 @@ pub async fn accept(
     if by_principal {
         q = q.bind(principal.as_deref());
     }
-    if placed.is_some() {
+    if by_place {
         q = q.bind(at.map(|p| p.repo())).bind(at.map(|p| p.path()));
     }
     let pending: Option<(String, Option<String>)> = q.fetch_optional(read).await.ok()?;

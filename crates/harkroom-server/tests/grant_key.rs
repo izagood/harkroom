@@ -924,7 +924,7 @@ async fn command_card_turn_and_week() {
     .unwrap();
     switches::reload(&e.pool).await.unwrap();
 
-    let (_, _, out) = decide("npm run build", week).await;
+    let (_, _, out) = decide("git status", week).await;
     assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
     let scope = one(
         &e.pool,
@@ -932,7 +932,7 @@ async fn command_card_turn_and_week() {
         &[&e.agent],
     )
     .await;
-    assert_eq!(scope, format!("tool:{}:Bash(npm run build)", e.ch));
+    assert_eq!(scope, format!("tool:{}:Bash(git status)", e.ch));
     let (_, _, out) = decide("a; b", week).await;
     assert!(!matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
 
@@ -1019,29 +1019,22 @@ async fn command_card_turn_and_week() {
     assert!(hit(&card).await);
 }
 
-/// 위치에 묶는 7일의 저장: 꺼져 있으면 위치 없는 요청은 지금처럼 위치 없는 줄이고, 위치가 적힌 요청은 그 위치째로 적는다. 켜면 위치가 없거나 다른 폴더를 가리키는 명령은
+/// 위치에 묶는 7일의 저장: 꺼져 있으면 위치 없는 요청은 지금처럼 위치 없는 줄이고, 위치가 적힌 요청은 그 위치째로 적는다. 켰는데 확인 전이면
+/// 위치에 묶는 명령은 저장하지 않는다. 확인되면 위치가 없거나 다른 폴더를 가리키는 명령은
 /// 저장하지 않고, 위치마다 줄이 갈리며, 그 줄은 턴에 실리지 않는다. 소유자가 아닌 사람은 같은 위치의 살아 있는 줄을 덮지 않는다.
 #[tokio::test]
 async fn placed_week_is_stored_only_with_a_place() {
     use harkroom_server::core::approval_line::OPTION_WEEK;
     use harkroom_server::core::grant_place::{self, Place};
     let Some(e) = env().await else { return };
-    exec(
-        &e.pool,
-        "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', 'on') \
-         on conflict (key, scope) do update set value = excluded.value",
-        &[],
-    )
-    .await
-    .unwrap();
-    switches::reload(&e.pool).await.unwrap();
-    let week = async |command: &str, repo: &str, path: &str| {
+    // 명령 카드의 7일과 도구 카드의 승인.
+    let press = async |kind: &str, target: &str, option: &str, repo: &str, path: &str| {
         let req = one(
             &e.pool,
             "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, file_digests, expires_at, repo, repo_path) \
-             values ($1::uuid, 'command', $2, 'r', $3::uuid, gen_random_uuid(), '[]'::jsonb, now() + interval '1 hour', \
+             values ($1::uuid, $6, $2, 'r', $3::uuid, gen_random_uuid(), '[]'::jsonb, now() + interval '1 hour', \
                      case when $5 <> '' then $4 end, nullif($5, '')) returning id::text",
-            &[&e.agent, command, &e.ch, repo, path],
+            &[&e.agent, target, &e.ch, repo, path, kind],
         )
         .await;
         decide_approve(
@@ -1050,7 +1043,7 @@ async fn placed_week_is_stored_only_with_a_place() {
                 agent_id: &e.agent,
                 request_id: &req,
                 actor_id: &e.alice,
-                option: OPTION_WEEK,
+                option,
                 has_once: false,
                 once: None,
                 bundle_message_id: None,
@@ -1060,6 +1053,19 @@ async fn placed_week_is_stored_only_with_a_place() {
         )
         .await
         .unwrap()
+    };
+    let week = async |c: &str, r: &str, p: &str| press("command", c, OPTION_WEEK, r, p).await;
+    let tool = async |c: &str, r: &str, p: &str| {
+        press("tool", &format!("Bash({c})"), "approve", r, p).await
+    };
+    let refused = |out: &ApproveOutcome| {
+        matches!(
+            out,
+            ApproveOutcome::Refused {
+                code: "not_grantable",
+                ..
+            }
+        )
     };
     let rows = async || -> Vec<(String, String, String)> {
         sqlx::query_as(
@@ -1077,7 +1083,7 @@ async fn placed_week_is_stored_only_with_a_place() {
         ("make b", "acme/app", "."),
         ("make -C x c", "", ""),
     ] {
-        let out = week(c, r, p).await;
+        let out = tool(c, r, p).await;
         assert!(matches!(out, ApproveOutcome::Granted { .. }), "{c} {out:?}");
     }
     let before = vec![
@@ -1094,6 +1100,23 @@ async fn placed_week_is_stored_only_with_a_place() {
         .await
         .unwrap();
 
+    e.judge("on").await;
+    assert!(!grant_place::ready());
+    for (r, p) in [("", ""), ("acme/app", ".")] {
+        for out in [week("make a", r, p).await, tool("make a", r, p).await] {
+            assert!(refused(&out), "{r} {out:?}");
+        }
+    }
+    assert!(rows().await.is_empty());
+    let out = press("command", "make a", "approve_once", "", "").await;
+    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    let out = week("git log", "", "").await;
+    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    assert_eq!(rows().await, [row("git log", "", "")]);
+    exec(&e.pool, "delete from account_grant", &[])
+        .await
+        .unwrap();
+
     assert!(
         grant_place::prepare(&e.pool, &e.pool)
             .await
@@ -1102,16 +1125,7 @@ async fn placed_week_is_stored_only_with_a_place() {
     );
     for (c, r, p) in [("make a", "", ""), ("make -C x a", "acme/app", ".")] {
         let out = week(c, r, p).await;
-        assert!(
-            matches!(
-                out,
-                ApproveOutcome::Refused {
-                    code: "not_grantable",
-                    ..
-                }
-            ),
-            "{c} {out:?}"
-        );
+        assert!(refused(&out), "{c} {out:?}");
     }
     assert!(rows().await.is_empty());
     for (r, p) in [("acme/app", "."), ("acme/app", "sub"), ("", "/w")] {
@@ -1302,7 +1316,7 @@ async fn a_placed_grant_is_found_only_at_its_place() {
     assert!(!hit(ask).await);
 }
 
-/// 위치 없이 이미 준 것: 켜면 앞부분 꼴은 실리지 않고, 정확 꼴은 7일 안으로 줄인 뒤에 실린다. 껐다가 다시 켜도 기한이 늘지 않는다.
+/// 위치 없이 이미 준 것: 켰는데 확인 전이면 위치에 묶는 규칙은 하나도 실리지 않는다. 확인되면 앞부분 꼴은 실리지 않고, 정확 꼴은 7일 안으로 줄인 뒤에 실린다. 껐다가 다시 켜도 기한이 늘지 않는다.
 /// 설정 화면은 켜져 있을 때만 위치에 묶는 규칙을 받지 않는다.
 #[tokio::test]
 async fn approvals_given_before_places_end_within_a_week() {
@@ -1346,6 +1360,11 @@ async fn approvals_given_before_places_end_within_a_week() {
     };
     let every = sorted(all.to_vec());
     assert_eq!(e.rules(&turn).await, (every.clone(), every.clone()));
+    e.judge("on").await;
+    let anywhere = json!(["Bash(git status:*)"]);
+    assert_eq!(e.rules(&turn).await, (anywhere.clone(), anywhere));
+    assert_eq!(put("Bash(make x)", "3 days").await, 400);
+    e.judge("off").await;
     // 꺼져 있으면 아무것도 줄이지 않는다.
     assert!(
         grant_place::prepare(&e.pool, &e.pool)
