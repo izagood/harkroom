@@ -145,6 +145,52 @@ pub(super) async fn push_extra(
     push_targets(pool, hub, agent, &[(&operator.to_owned(), true)]).await
 }
 
+/// 실행 줄의 계정 풀이 바뀐 뒤 — 정의(`linePools`)를 그 에이전트를 돌릴 수 있는 기기 전부에(`only` 가 있으면 그 기기에만) 다시
+/// 보낸다. 안 보내면 기기는 [다시 시작]이나 재접속 때까지 옛 풀 목록으로 받을지를 정한다. 배정도 유효한 허용도 없는 기기에는 가지 않는다.
+pub async fn push_lines(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    only: Option<&str>,
+) -> sqlx::Result<()> {
+    let assigned: Option<String> = sqlx::query_scalar(
+        "select operator_id::text from agent_assignment where agent_id = $1::uuid",
+    )
+    .bind(agent)
+    .fetch_optional(pool)
+    .await?;
+    let extra = super::gate_shadow::extra_devices(agent).await?;
+    let targets: Vec<(&String, bool)> = assigned
+        .iter()
+        .map(|d| (d, false))
+        .chain(extra.iter().map(|d| (d, true)))
+        .filter(|(d, _)| only.is_none_or(|o| o == d.as_str()))
+        .collect();
+    push_targets(pool, hub, agent, &targets).await
+}
+
+/// 에이전트마다 [`push_lines`] — 기다리지 않는 일로 띄운다. 부르는 쪽은 쓰기를 커밋한 **바로 뒤에**(사이에 기다림 없이) 부른다:
+/// 요청이 끊겨도 보내기는 끝까지 간다. 실패는 로그 한 줄 — 다음 재접속이 다시 보낸다.
+pub(super) fn spawn_push_lines(pool: &PgPool, agents: Vec<String>, only: Option<String>) {
+    let Some(hub) = super::operator_hub::process_hub() else {
+        return;
+    };
+    let pool = pool.clone();
+    tokio::spawn(crate::db_trace::scope(
+        crate::db_trace::work_name(),
+        async move {
+            for a in agents {
+                if let Err(e) = push_lines(&pool, &hub, &a, only.as_deref()).await {
+                    log("line push", &e);
+                }
+            }
+        },
+    ));
+}
+
+/// 풀 목록 읽기와 보내기를 한 번에 하나씩 — 잇단 두 변경에서 먼저 읽은 옛 목록이 새 목록보다 늦게 나가지 않게.
+static PUSH_ORDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn push_targets(
     pool: &PgPool,
     hub: &OperatorHub,
@@ -161,6 +207,7 @@ async fn push_targets(
     let Some(def) = def.and_then(|d| serde_json::from_str::<Value>(&d).ok()) else {
         return Ok(());
     };
+    let order = PUSH_ORDER.lock().await;
     for (op, extra) in targets {
         let def = with_line_pools(mark_pool(def.clone(), *extra), agent, op).await;
         hub.send(
@@ -168,6 +215,7 @@ async fn push_targets(
             &json!({ "type": "assign", "agentId": agent, "definition": def }),
         );
     }
+    drop(order);
     let devices: Vec<String> = targets.iter().map(|(d, _)| (*d).clone()).collect();
     withdraw_if_off(pool, hub, agent, &devices).await;
     Ok(())

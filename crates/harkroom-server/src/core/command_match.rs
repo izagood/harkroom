@@ -244,7 +244,7 @@ async fn match_grant(
     let mut tx = st.write.begin().await?;
     let hit: Option<(String, bool)> = sqlx::query_as(super::decide_stage::pick(
         agent,
-        if super::approval_line::on(agent) {
+        if super::approval_line::turn_on(agent) {
             sql().update_turn.as_str()
         } else {
             sql().update.as_str()

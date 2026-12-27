@@ -9,6 +9,7 @@ import { getCommunityController, useCommunityRegistry } from '../state/communiti
 import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey, Translate } from '../i18n';
 import { ActionButton } from './ui/ActionButton';
+import { WeekNotes } from './CommandApproval';
 import { cardWarnings, LineBox, readCardSource } from './MandateLineBody';
 import { OnceCardRows, onceErrorKey, readPermissionOnce, useOnceApproval } from './PermissionOncePanel';
 
@@ -87,7 +88,7 @@ export function MyTurnPermit({ item, who, place, thread, choose }: {
         <dt>{t('myTurn.permit.at')}</dt><dd>{stampLabel(item.createdAt, locale)}</dd>
       </dl>
       {src?.line
-        ? <LineBox line={src.line} show={permit ? [permit.optionId] : []} omitPr={!!once.d} warnings={cardWarnings(src)} />
+        ? <LineBox line={src.line} show={permit ? [permit.optionId] : []} omitPr={!!once.d} warnings={cardWarnings(src)} notes={<WeekNotes src={src} deciding={false} joined={cardWarnings(src).length > 0} />} />
         : <p className="whitespace-pre-wrap rounded-row bg-surface-sunken px-2.5 py-1.5 font-mono">{plainText(item.question)}</p>}
       {once.d && <OnceCardRows s={once} canAct={canPermit && !!choose} noRelax />}
       {reason && (

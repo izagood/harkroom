@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn offer_body_lines_can_be_lifted_out() {
-        let offer = crate::core::approval_line::offer("npm run build", false, false);
+        let offer = crate::core::approval_line::offer("npm run build", false, false, &[]);
         let b = offer_card_body("@a", "npm run build", &["runs_arbitrary"], &[], &offer, "r");
         let lines: Vec<&str> = b.body.split('\n').collect();
         assert_eq!(lines.len(), 4, "{lines:?}");

@@ -782,7 +782,7 @@ class _AskCardState extends State<AskCard> {
                 line: perm.line!,
                 limits: shownLimits,
                 once: shownOnce,
-                warnings: perm.warnings,
+                warnings: perm.shownWarnings,
                 // 7일 이야기는 아직 고를 수 있거나 7일을 고른 카드에만 — 데스크톱과 같다.
                 notes: weekNotes(t, perm.approval, deciding: owner && (showOptions || chose == permOptApproveWeek), askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
               ),

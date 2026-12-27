@@ -19,6 +19,10 @@ export interface CommandApproval {
   noWeek: NoWeek | null;
   runsFileCode: boolean;
   byPrincipal: boolean;
+  /** 승인이 명령이 읽는 파일의 내용에 묶이지 않는다. */
+  filesUnchecked: boolean;
+  /** 그중 내용에 묶인 파일도 있다 — `reads_file` 경고는 묶은 파일이 있을 때만 온다. */
+  someFilesUnchecked: boolean;
 }
 
 export function readApproval(src: CardSource): CommandApproval | null {
@@ -30,6 +34,8 @@ export function readApproval(src: CardSource): CommandApproval | null {
     noWeek: NO_WEEK.find((c) => c === a.noWeek) ?? null,
     runsFileCode: a.runsFileCode === true,
     byPrincipal: a.byPrincipal === true,
+    filesUnchecked: a.filesUnchecked === true,
+    someFilesUnchecked: a.filesUnchecked === true && Array.isArray(from?.warnings) && from.warnings.includes('reads_file'),
   };
 }
 
@@ -80,6 +86,10 @@ export function WeekNotes({ src, deciding, joined = false }: { src: CardSource; 
   if (a.noWeek === 'unread') {
     rows.push(<Row key="unread" warn id="unread"><b className="font-semibold">{t('commandCard.unread.head')}</b> — {t('commandCard.unread.why')}</Row>);
   }
+  if (a.filesUnchecked) {
+    const which = a.someFilesUnchecked ? 'someFilesUnchecked' : 'filesUnchecked';
+    rows.push(<Row key="files" warn id="files-unchecked"><b className="font-semibold">{t(`commandCard.${which}.head`)}</b> — {t(`commandCard.${which}.why`)}</Row>);
+  }
   if (deciding && a.week && a.runsFileCode) {
     rows.push(<Row key="code" warn id="runs-file-code"><b className="font-semibold">{t('commandCard.week.head')}</b> — {t('commandCard.week.runsFileCode')}</Row>);
   }
@@ -91,7 +101,8 @@ export function WeekNotes({ src, deciding, joined = false }: { src: CardSource; 
     rows.push(<Row key="scope" id="scope">{t('commandCard.week.scopeAnyone')}</Row>);
   }
   if (deciding && !a.week && a.noWeek) {
-    rows.push(<Row key="none" id="no-week"><b className="font-semibold text-fg">{t('commandCard.noWeek.head')}</b> — {t(`commandCard.noWeek.${a.noWeek}`)}</Row>);
+    const why = a.noWeek === 'reads_files' && a.filesUnchecked ? 'reads_files_unchecked' : a.noWeek;
+    rows.push(<Row key="none" id="no-week"><b className="font-semibold text-fg">{t('commandCard.noWeek.head')}</b> — {t(`commandCard.noWeek.${why}`)}</Row>);
   }
   return rows.length > 0 ? <ul className={joined ? '' : 'mt-1.5 border-t border-dashed border-border pt-1.5'} data-testid="week-notes">{rows}</ul> : null;
 }

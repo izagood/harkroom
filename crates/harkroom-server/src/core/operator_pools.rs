@@ -377,8 +377,10 @@ pub fn spawn(write: PgPool, hub: OperatorHub) {
                 continue;
             }
             let sizes = |h: &str, n: &str| reported_presence(&frame, h, n);
+            let before = super::exec_credential_push::present(&write, &operator_id).await;
             match record_sized(&write, &operator_id, &pools, &sizes, MAX_OPERATOR_POOL_ROWS).await {
                 Ok(made) => {
+                    super::exec_credential_push::appeared(&write, &operator_id, before).await;
                     for id in made {
                         record_audit(
                             &write,
