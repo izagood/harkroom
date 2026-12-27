@@ -330,7 +330,7 @@ async fn mandate_tool_rules_for(
     if let Some(mut j) = super::tool_work_judge::judge(turn).await {
         let mut rules = vec![];
         if let Some(m) = &j.mandate {
-            match tool_lines_of(pool, m, agent, channel, cause, n).await {
+            match tool_lines_of(pool, m, agent, operator, channel, cause, n).await {
                 Ok(r) => rules = r,
                 Err(e) => {
                     eprintln!("tool work: lines not read ({})", crate::db_trace::kind(&e));
@@ -352,7 +352,7 @@ async fn mandate_tool_rules_for(
     let Some((Some(mandate),)) = lease else {
         return Ok(vec![]);
     };
-    tool_lines_of(pool, &mandate, agent, channel, cause, n).await
+    tool_lines_of(pool, &mandate, agent, operator, channel, cause, n).await
 }
 
 /// 위임장 `mandate` 의 저장된 tool 줄 가운데 이 턴에 실을 것. 위임장이 유효하고, 턴과 같은 채널이고, 에이전트의 주인이 위임장 주인일 때만.
@@ -360,6 +360,7 @@ async fn tool_lines_of(
     pool: &PgPool,
     mandate: &str,
     agent: &str,
+    operator: &str,
     channel: &str,
     cause: &str,
     n: &Now,
