@@ -146,6 +146,7 @@ class PermissionCardInfo {
     this.requestId,
     this.work = false,
     this.workClosed = false,
+    this.workEveryone = false,
     this.decidedBy,
     this.lineRevoked = false,
   });
@@ -204,6 +205,9 @@ class PermissionCardInfo {
 
   /// 그 표지가 「더할 수 있는 일이 없다」인가.
   final bool workClosed;
+
+  /// 더한 허락을 그 일을 맡은 에이전트 모두가 쓰나(더한 뒤에만 적힌다). 더하기 전의 값은 [CardWork.everyone] 이다.
+  final bool workEveryone;
   final String? decidedBy;
 
   /// 이 카드로 더한 줄을 주인이 뺐나.
@@ -250,6 +254,7 @@ class PermissionCardInfo {
         requestId: pr['requestId'] is String ? pr['requestId'] as String : null,
         work: pr['work'] is Map,
         workClosed: pr['work'] is Map && (pr['work'] as Map)['closed'] == true,
+        workEveryone: pr['work'] is Map && (pr['work'] as Map)['everyone'] == true,
         decidedBy: pr['decidedBy'] is String ? pr['decidedBy'] as String : null,
         lineRevoked: pr['lineRevokedAt'] is String,
       );
@@ -320,10 +325,13 @@ class DecideCheck {
 /// [visible] 이 거짓이면 그 일의 자리를 볼 수 없는 사람이다(이름·링크·버튼 없음). [why] 는 더할 수 없는 까닭
 /// (`closed`·`not_requester`·`not_pending`·`cannot_decide`)이다. 판정은 누를 때 서버가 다시 한다.
 class CardWork {
-  const CardWork({required this.visible, required this.canAdd, this.canRevoke = false, this.why, this.name, this.messageId});
+  const CardWork({required this.visible, required this.canAdd, this.everyone = false, this.canRevoke = false, this.why, this.name, this.messageId});
 
   final bool visible;
   final bool canAdd;
+
+  /// 더하면 그 일을 맡은 에이전트 모두가 쓰나. 거짓이면 청한 에이전트만이다.
+  final bool everyone;
 
   /// 이 카드로 더한 허락을 이 사람이 뺄 수 있나(위임장 주인). 모바일에는 빼는 버튼이 없어 데스크톱으로 안내한다.
   final bool canRevoke;
@@ -334,6 +342,7 @@ class CardWork {
   static CardWork fromJson(Map<String, Object?> j) => CardWork(
         visible: j['visible'] == true,
         canAdd: j['canAdd'] == true,
+        everyone: j['everyone'] == true,
         canRevoke: j['canRevoke'] == true,
         why: j['why'] is String ? j['why'] as String : null,
         name: j['name'] is String ? j['name'] as String : null,

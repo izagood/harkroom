@@ -233,7 +233,7 @@ export function monthDayTime(iso: string, locale: string): string {
 }
 
 /** 어느 일에 더하나 — 볼 수 있는 사람에게만 이름과 링크. 볼 수 없으면 볼 수 없다는 말만 한다. `denyOnly` 면 [거절]만 남은 까닭과 다음 길을 적는다. */
-function WorkBox({ card, agent, ended, mine, denyOnly, canDecide }: { card: CardWorkState; agent: string; ended: boolean; mine: boolean; denyOnly: boolean; canDecide: boolean }) {
+function WorkBox({ card, agent, everyone, ended, mine, denyOnly, canDecide }: { card: CardWorkState; agent: string; everyone: boolean; ended: boolean; mine: boolean; denyOnly: boolean; canDecide: boolean }) {
   const t = useT();
   const { state, work } = card;
   const name = work?.name || t('mandateCard.work.unnamed');
@@ -261,7 +261,9 @@ function WorkBox({ card, agent, ended, mine, denyOnly, canDecide }: { card: Card
         <dd className="min-w-0 break-keep break-words text-fg" data-testid="card-work-applies">
           {!ended && <b className="font-semibold">{t('mandateCard.work.add')}: </b>}
           {t(mine ? 'mandateCard.work.appliesMine' : 'mandateCard.work.appliesTheirs')}
-          <span className="block text-fg-muted">{t('mandateCard.work.appliesAgent', { agent })}</span>
+          {everyone
+            ? <span className="block" data-testid="card-work-everyone">{t('mandateCard.work.appliesEveryone')}</span>
+            : <span className="block text-fg-muted">{t('mandateCard.work.appliesAgent', { agent })}</span>}
         </dd>
         </>}
       </dl>
@@ -510,7 +512,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       {viewerIsOwner && !(byLine && !src.mandate) && !forWork && !src.request?.work && <MandateChip mandate={src.mandate} />}
       {/* 거울에서는 정할 수 있는 사람에게만 — 다른 채널에 시킨 사람을 드러내지 않게(designer 시안 v2). */}
       {(!src.mirror || canDecide) && <AskerRow src={src} ownerId={ownerOf} />}
-      {workHere && !workRevoked && (pending || answeredWith === WORK) && <WorkBox card={cardWork} agent={agentHandle ?? t('common.someone')} ended={ended} denyOnly={denyOnly} canDecide={canDecide}
+      {workHere && !workRevoked && (pending || answeredWith === WORK) && <WorkBox card={cardWork} agent={agentHandle ?? t('common.someone')} ended={ended}
+        everyone={(ended ? (src.request?.work as { everyone?: unknown } | undefined)?.everyone : work?.everyone) === true} denyOnly={denyOnly} canDecide={canDecide}
         mine={ended ? !!me && src.request?.decidedBy === me.id : work?.canAdd === true} />}
       {forWork && !workHere && pending && <p className="text-meta text-fg-muted" data-testid="card-work-elsewhere">{t('mandateCard.work.elsewhere')}</p>}
       {pending && !!(src.request?.work as { closed?: unknown } | undefined)?.closed && <p className="text-meta text-fg-muted" data-testid="card-work-none">{t('mandateCard.work.none')}</p>}

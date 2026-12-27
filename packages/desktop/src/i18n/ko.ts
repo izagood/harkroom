@@ -5585,6 +5585,7 @@ export const ko = {
   'mandateCard.work.denyOnly': "여기서는 허락할 수 없다. 이 일을 시킨 사람이 정하거나, 머지가 막힌 뒤 [이번 한 번]으로 정한다",
   'mandateCard.work.denyOnlyClosed': "여기서는 허락할 수 없다. 머지가 막힌 뒤 [이번 한 번]으로 정할 수도 있다",
   'mandateCard.work.appliesAgent': "{agent} 에이전트가 하는 머지만",
+  'mandateCard.work.appliesEveryone': "이 일을 맡은 에이전트 모두. 다른 스레드로 넘겨받은 에이전트도 쓴다",
   'mandateCard.work.until': "최대 {span}. 그 스레드의 위임장이 끝나면 같이 끝난다",
   'mandateCard.work.denyOnlyRequester': "여기서는 허락할 수 없다. 이 일을 시킨 사람이 정한다",
   'mandateCard.oldMerge': "머지 허락 방식이 바뀌기 전에 선 카드다. 여기서는 [이번 한 번]만 허락할 수 있다",

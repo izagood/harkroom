@@ -757,6 +757,7 @@ class _AskCardState extends State<AskCard> {
                 work: work,
                 ended: !open,
                 mine: open ? (work?.canAdd ?? false) : meId != null && perm.decidedBy == meId,
+                everyone: open ? (work?.everyone ?? false) : perm.workEveryone,
                 agentHandle: perm.agentId == null ? null : app.accounts[perm.agentId!]?.handle,
                 span: workSpan,
                 denyOnlyText: !denyOnly

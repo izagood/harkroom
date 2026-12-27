@@ -535,6 +535,9 @@ class StringsEn implements Strings {
   String permWorkAgent(String agent) => 'Only merges by $agent';
 
   @override
+  String get permWorkEveryone => 'Every agent on this work, including agents it was handed to in other threads';
+
+  @override
   String get permWorkAgentUnnamed => 'Only merges by the agent that raised this card';
 
   @override
