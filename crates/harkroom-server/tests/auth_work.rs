@@ -4757,6 +4757,301 @@ async fn this_turn_only_does_not_revive_a_stopped_work() {
     }
 }
 
+/// 그림 버튼과 체크 목록을 **실제 라우트로** 누를 때의 도우미.
+impl World {
+    /// 누름을 받는 서버.
+    async fn press_base(&self) -> String {
+        // SAFETY: 시험 하나가 프로세스 하나이고(nextest), 서버 코드가 처음 읽기 전에 적는다.
+        unsafe { std::env::set_var("HARKROOM_UI_CHECKLIST", "on") };
+        let app = harkroom_server::routes::router(
+            harkroom_server::routes::AppState {
+                pool: self.pool.clone(),
+                write: Some(self.pool.clone()),
+                trust: Default::default(),
+                cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+                metrics_token: harkroom_server::auth::MetricsToken::from_env_value(None),
+            },
+            &[],
+        );
+        format!("http://{}", common::serve(app).await)
+    }
+
+    /// `root` 스레드에 `bot` 이 그린, 버튼과 체크 목록이 하나씩 있는 그림.
+    async fn picture(&self, root: &str) -> String {
+        let ui = json!([
+            {"version":"v0.9","createSurface":{"surfaceId":"s","catalogId":"x"}},
+            {"version":"v0.9","updateComponents":{"surfaceId":"s","components":[
+                {"id":"root","component":"Column","children":["ok","c"]},
+                {"id":"ok","component":"Button","label":"go","value":"go"},
+                {"id":"c","component":"Checklist","notify":"all_done","items":[{"id":"one","label":"One"}]}
+            ]}}
+        ]);
+        sqlx::query_scalar(
+            "insert into message(channel_id, thread_root_id, author_id, body, kind, ui) \
+             values ($1::uuid, $2::uuid, $3::uuid, 'pic', 'user', $4) returning id::text",
+        )
+        .bind(&self.ch)
+        .bind(root)
+        .bind(&self.bot.id)
+        .bind(&ui)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// `who` 가 새 그림의 버튼(`check` 면 체크 목록)을 누른다 — 에이전트를 깨운 줄.
+    async fn pressed(
+        &self,
+        base: &str,
+        who: &(Account, String),
+        root: &str,
+        check: bool,
+    ) -> String {
+        let pic = self.picture(root).await;
+        let (path, body) = if check {
+            (
+                "ui-check",
+                r#"{"componentId":"c","itemId":"one","checked":true}"#,
+            )
+        } else {
+            ("ui-action", r#"{"componentId":"ok","uiRev":0}"#)
+        };
+        let (s, _, b) = common::send(
+            base,
+            axum::http::Method::POST,
+            &format!("/messages/{pic}/{path}"),
+            &[
+                ("authorization", who.1.as_str()),
+                ("content-type", "application/json"),
+            ],
+            body,
+        )
+        .await;
+        assert!(s.is_success(), "{s} {b}");
+        sqlx::query_scalar(
+            "select m.id::text from message m join wake w on w.message_id = m.id and w.account_id = $2::uuid \
+              where m.kind = 'system' and coalesce(m.meta->'uiAction', m.meta->'uiCheck')->>'messageId' = $1",
+        )
+        .bind(&pic)
+        .bind(&self.bot.id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+/// 사람이 버튼을 누르거나 체크 목록을 다 채워 깬 턴에는 채널 허가가 실린다 — 자동화 턴이 올린 그림이어도, 부를 수 있는 다른 사람이
+/// 눌러도. 같은 스레드의 자동화 턴, 누른 턴이 넘긴 일, 누른 턴이 건 예약에는 실리지 않는다. 켜기 전에는 모두 실린다.
+#[tokio::test]
+async fn channel_grants_reach_the_turn_a_person_pressed() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    let base = x.press_base().await;
+    let second = x.agent_named("aw-second").await;
+    x.channel_grant(&x.bot).await;
+    x.channel_grant(&second).await;
+    for on in [false, true] {
+        if on {
+            harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+        }
+        for (who, check) in [(&x.a, false), (&x.a, true), (&x.b, false), (&x.b, true)] {
+            let what = format!("on={on} who={} check={check}", who.0.handle);
+            let post = x.automation_post("aw-bot").await;
+            let l = x.lease(&post).await;
+            assert_eq!(x.granted(&x.bot, &post).await, !on, "{what}");
+            x.end(&l).await;
+
+            let line = x.pressed(&base, who, &post, check).await;
+            let l = x.lease(&line).await;
+            assert!(x.granted(&x.bot, &line).await, "{what}");
+
+            let given = x
+                .call(&x.bot, Some(&line), &x.ch, &post, "aw-second", "report")
+                .await;
+            let later = x.woken_later(&x.bot, &line, &post).await;
+            x.end(&l).await;
+            if on {
+                assert!(!x.granted(&x.bot, &line).await, "ended {what}");
+            }
+            let l = x.lease_of(&second, &given).await;
+            assert_eq!(x.granted(&second, &given).await, !on, "given {what}");
+            x.end(&l).await;
+            let l = x.lease(&later).await;
+            assert_eq!(x.granted(&x.bot, &later).await, !on, "later {what}");
+            x.end(&l).await;
+        }
+    }
+}
+
+/// 누른 턴은 채널 허가만 얻는다 — 임대의 일과 시킨 사람은 비어 있고, 위임장의 도구 줄은 0개이고, 머지는 닫힌다.
+#[tokio::test]
+async fn a_pressed_turn_gets_nothing_but_channel_grants() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    let base = x.press_base().await;
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    for check in [false, true] {
+        let (head, _, l) = x.started(&x.a, None).await;
+        x.tool_line(&head, "{}", "").await;
+        assert_eq!(x.rules(&x.bot, &head).await, [RULE]);
+        x.end(&l).await;
+        let line = x.pressed(&base, &x.a, &head, check).await;
+        let l = x.lease(&line).await;
+        x.pin(&l, &head).await;
+        assert!(x.rules(&x.bot, &line).await.is_empty(), "check={check}");
+        let blank: (bool, bool) = sqlx::query_as(
+            "select auth_work_id is null, shadow_principal_id is null from secret_turn_lease where id = $1::uuid",
+        )
+        .bind(&l)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        assert_eq!(blank, (true, true), "check={check}");
+        let (s, d) = x.merges(&x.bot, &l).await;
+        assert_eq!(
+            (s, d["code"].as_str()),
+            (403, Some("ui_action_not_authority")),
+            "{d}"
+        );
+        assert!(harkroom_server::core::ui_action::cause_is_ui_action(&x.pool, Some(&line)).await);
+        x.end(&l).await;
+    }
+}
+
+/// 누름 줄이 온전하지 않으면 싣지 않는다 — 누른 사람이 꺼지거나 지워짐, 사람이 아님, 글쓴이와 적힌 시킨 사람이 다름, 다른 에이전트의 그림,
+/// 지운 줄, 사람 글에 같은 meta 가 있음, 읽기 실패.
+#[tokio::test]
+async fn a_press_line_must_be_whole() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    let base = x.press_base().await;
+    let judge = PgPool::connect(&std::env::var("HARKROOM_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    harkroom_server::core::tool_work_judge::enable(judge.clone());
+    x.channel_grant(&x.bot).await;
+    const ACCOUNT_BACK: &str = "update account set disabled_at = null, deleted_at = null, kind = 'human' \
+         where id = (select author_id from message where id = $1::uuid)";
+    for (what, sql) in [
+        (
+            "disabled",
+            "update account set disabled_at = now() where id = (select author_id from message where id = $1::uuid)",
+        ),
+        (
+            "deleted",
+            "update account set deleted_at = now() where id = (select author_id from message where id = $1::uuid)",
+        ),
+        (
+            "other principal",
+            "update message set principal_account_id = (select id from account where handle = 'aw-a') where id = $1::uuid",
+        ),
+        (
+            "no principal",
+            "update message set principal_account_id = null where id = $1::uuid",
+        ),
+        (
+            "an agent's line",
+            "update message set author_id = a.id, principal_account_id = a.id from account a where a.handle = 'aw-second' and message.id = $1::uuid",
+        ),
+        (
+            "other agent",
+            "update message set meta = replace(meta::text, (select id::text from account where handle = 'aw-bot'), \
+               (select id::text from account where handle = 'aw-second'))::jsonb where id = $1::uuid",
+        ),
+        (
+            "no agent",
+            "update message set meta = meta #- '{uiAction,agentId}' #- '{uiCheck,agentId}' where id = $1::uuid",
+        ),
+        (
+            "line deleted",
+            "update message set deleted_at = now() where id = $1::uuid",
+        ),
+        (
+            "a person's post",
+            "update message set kind = 'user' where id = $1::uuid",
+        ),
+    ] {
+        for check in [false, true] {
+            let head = x.say(&x.a, None, "a thread").await;
+            let line = x.pressed(&base, &x.b, &head, check).await;
+            let l = x.lease(&line).await;
+            assert!(x.granted(&x.bot, &line).await, "{what}");
+            x.run(sql, &[&line]).await;
+            assert!(!x.granted(&x.bot, &line).await, "{what} check={check}");
+            if matches!(what, "disabled" | "deleted") {
+                x.run(ACCOUNT_BACK, &[&line]).await;
+            }
+            x.end(&l).await;
+        }
+    }
+    let head = x.say(&x.a, None, "a thread").await;
+    let line = x.pressed(&base, &x.a, &head, false).await;
+    x.lease(&line).await;
+    assert!(x.granted(&x.bot, &line).await);
+    judge.close().await;
+    assert!(!x.granted(&x.bot, &line).await);
+}
+
+/// 허가를 시킨 사람별로 가르면(`HARKROOM_GRANT_PRINCIPAL`) 누른 턴에는 **누른 사람의 줄만** 실린다. 임대에 적힌 다른 사람은 보지 않고,
+/// 누름 줄이 온전하지 않으면 모름이다.
+#[tokio::test]
+async fn a_pressed_turn_carries_only_the_pressers_grants() {
+    use harkroom_server::core::{grant_key, switches};
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    let base = x.press_base().await;
+    assert_eq!(
+        harkroom_server::write::missing_in(&x.pool, &grant_key::asker_privileges(), &[])
+            .await
+            .unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(grant_key::check(&x.pool).await.unwrap().is_empty());
+    x.run(
+        "insert into switch_value (key, scope, value) values ('HARKROOM_GRANT_PRINCIPAL', 'all', 'on')",
+        &[],
+    )
+    .await;
+    switches::reload(&x.pool).await.unwrap();
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    const OF_A: &str = "Bash(git log:*)";
+    const OF_B: &str = "Bash(git show:*)";
+    for (who, rule) in [(&x.a, OF_A), (&x.b, OF_B)] {
+        x.run(
+            "insert into account_grant(account_id, capability, scope, granted_by, expires_at, allow_agent_cause, principal_id) \
+             values ($1::uuid, 'tool.allow', $2, $3::uuid, now() + interval '7 days', false, $4::uuid)",
+            &[
+                &x.bot.id,
+                &format!("tool:{}:{rule}", x.ch),
+                &x.a.0.id,
+                &who.0.id,
+            ],
+        )
+        .await;
+    }
+    for check in [false, true] {
+        for (who, other, rule) in [(&x.a, &x.b, OF_A), (&x.b, &x.a, OF_B)] {
+            let head = x.say(&x.a, None, "a thread").await;
+            let line = x.pressed(&base, who, &head, check).await;
+            let l = x.lease(&line).await;
+            x.run(
+                "update secret_turn_lease set principal_account_id = $2::uuid where id = $1::uuid",
+                &[&l, &other.0.id],
+            )
+            .await;
+            assert_eq!(x.rules(&x.bot, &line).await, [rule], "check={check}");
+            x.run(
+                "update message set principal_account_id = null where id = $1::uuid",
+                &[&line],
+            )
+            .await;
+            assert!(x.rules(&x.bot, &line).await.is_empty(), "check={check}");
+            x.end(&l).await;
+        }
+    }
+}
+
 /// 7일 머지 허가와 시킨 사람(`core::grant_key`) 도우미.
 impl World {
     async fn set(&self, key: &str, v: &str) {
@@ -4841,6 +5136,76 @@ impl World {
         .fetch_all(&self.pool)
         .await
         .unwrap()
+    }
+}
+
+/// 누른 사람은 도구 허가의 시킨 사람일 뿐이다 — 머지 허가를 읽거나 요청·카드에 적을 때는 모름이고, 누른 사람의 7일 머지 허가도 그 턴에
+/// 통하지 않는다. 같은 사람이 글로 시킨 턴은 두 갈래 모두 그 사람이다.
+#[tokio::test]
+async fn a_press_names_no_asker_for_merges() {
+    use harkroom_server::core::grant_key::{Kind, merge_asker, stamp_request_sql, turn_principal};
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    let base = x.press_base().await;
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    x.keyed("on").await;
+    let a = x.a.0.id.clone();
+    x.only_week(&a, &a).await;
+    let askers = async |cause: &str| {
+        let mut got = Vec::new();
+        for (kind, name) in [(Kind::Tool, "tool"), (Kind::Merge, "merge")] {
+            let read = turn_principal(&x.pool, kind, &x.bot.id, Some(cause), Some(&x.operator))
+                .await
+                .unwrap();
+            let req: String = sqlx::query_scalar(
+                "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at) \
+                 values ($1::uuid, $3, 'repo:o/r', 'r', $2::uuid, gen_random_uuid(), now() + interval '1 hour') returning id::text",
+            )
+            .bind(&x.bot.id)
+            .bind(&x.ch)
+            .bind(name)
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+            x.run(
+                stamp_request_sql(kind),
+                &[&req, &x.bot.id, cause, &x.operator],
+            )
+            .await;
+            let wrote: Option<String> = sqlx::query_scalar(
+                "with gone as (delete from permission_request where id = $1::uuid returning principal_account_id) \
+                 select principal_account_id::text from gone",
+            )
+            .bind(&req)
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+            assert_eq!(read, wrote, "{name}");
+            got.push(read);
+        }
+        got
+    };
+    let (head, _, l) = x.started(&x.a, None).await;
+    assert_eq!(askers(&head).await, [Some(a.clone()), Some(a.clone())]);
+    assert_eq!(x.opens(&l).await, (true, true));
+    x.end(&l).await;
+    for check in [false, true] {
+        let line = x.pressed(&base, &x.a, &head, check).await;
+        let l = x.lease(&line).await;
+        assert_eq!(
+            askers(&line).await,
+            [Some(a.clone()), None],
+            "check={check}"
+        );
+        assert_eq!(merge_asker(&x.pool, &l, &x.bot.id).await.unwrap(), None);
+        assert_eq!(x.opens(&l).await, (false, false), "check={check}");
+        let (card, _) = x.refused_card(&x.bot, &x.ch, &head, &line, &l).await;
+        assert_eq!(
+            x.meta(&card).await["permissionRequest"]["askerAccountId"],
+            Value::Null
+        );
+        x.end(&l).await;
     }
 }
 

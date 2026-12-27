@@ -17,6 +17,7 @@
 //! API·사람 권한 줄에는 적을 수 없다(293 의 check 가 막는다).
 //!
 //! 스위치를 켜도 [`check`] 가 통과하지 않았으면 꺼진 것과 같다 — 기본 키에 이 칸들이 들어 있어야 두 사람의 줄이 서로 덮지 않는다.
+use super::tool_work_judge::{PRESSER_PRIVILEGES, presser};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -164,11 +165,11 @@ const TURN_PRINCIPAL_SQL: &str = "select l.principal_account_id::text from secre
       order by l.created_at desc limit 1";
 
 /// 일로 보는 판([`Kind`] 의 판정이 켜져 있을 때)의 시킨 사람 — 고르는 임대는 [`TURN_PRINCIPAL_SQL`] 과 같고, 값은 그 임대에 적힌
-/// 일을 시킨 사람이다. 일이 없거나 이 에이전트가 담당이 아니면 비운다(임대의 값으로 채우지 않는다).
+/// 일을 시킨 사람이다. 일이 없거나 이 에이전트가 담당이 아니면 비운다(임대의 값으로 채우지 않는다). 도구만 하나 더 본다([`by_tool`]).
 macro_rules! work_asker {
-    ($agent:literal, $cause:literal, $operator:literal, $value:literal) => {
+    ($agent:literal, $cause:literal, $operator:literal, $($value:tt)+) => {
         concat!(
-            "select ", $value, " from secret_turn_lease l \
+            "select ", $($value)+, " from secret_turn_lease l \
                left join auth_work k on k.id = l.auth_work_id and k.assignee_account_id = l.agent_id \
               where l.agent_id = ", $agent, "::uuid and l.cause_message_id = ", $cause, "::uuid \
                 and (", $operator, "::uuid is null or l.operator_id = ", $operator, "::uuid) \
@@ -177,7 +178,33 @@ macro_rules! work_asker {
         )
     };
 }
-const TURN_ASKER_SQL: &str = work_asker!("$1", "$2", "$3", "k.requester_account_id::text");
+/// 도구 허가의 시킨 사람 — 일이 비었으면 원인 글이 누름 줄일 때 누른 사람이다([`presser`](super::tool_work_judge::presser) — 채널 도구
+/// 허가를 실을지와 같은 판정). 머지 허가는 누름을 보지 않는다: 쓰는 쪽([`merge_asker`])이 일만 보므로 적는 쪽도 비운다.
+macro_rules! by_tool {
+    ($cast:literal) => {
+        concat!(
+            "(case when l.auth_work_id is null then ",
+            presser!("l"),
+            " else k.requester_account_id end)",
+            $cast
+        )
+    };
+}
+const TURN_TOOL_ASKER_SQL: &str = work_asker!("$1", "$2", "$3", by_tool!("::text"));
+const TURN_MERGE_ASKER_SQL: &str = work_asker!("$1", "$2", "$3", "k.requester_account_id::text");
+
+/// 일로 보는 판이 더 읽는 칸 — [`turn_principal`] 은 읽기 풀이, [`stamp_request_sql`] 은 쓰기 풀이 쓰므로 켜기 전에 **두 풀 모두**
+/// 이것과 [`GRANT_KEY_PRIVILEGES`] 의 임대 칸을 확인한다.
+pub fn asker_privileges() -> Vec<(&'static str, &'static str)> {
+    let mut v = PRESSER_PRIVILEGES.to_vec();
+    v.extend([
+        ("secret_turn_lease.auth_work_id", "SELECT"),
+        ("auth_work.id", "SELECT"),
+        ("auth_work.assignee_account_id", "SELECT"),
+        ("auth_work.requester_account_id", "SELECT"),
+    ]);
+    v
+}
 
 /// 임대가 없거나 비어 있으면 `None`(모름).
 pub async fn turn_principal(
@@ -188,10 +215,10 @@ pub async fn turn_principal(
     operator: Option<&str>,
 ) -> sqlx::Result<Option<String>> {
     let Some(cause) = cause else { return Ok(None) };
-    let sql = if kind.by_work() {
-        TURN_ASKER_SQL
-    } else {
-        TURN_PRINCIPAL_SQL
+    let sql = match (kind.by_work(), kind) {
+        (true, Kind::Tool) => TURN_TOOL_ASKER_SQL,
+        (true, Kind::Merge) => TURN_MERGE_ASKER_SQL,
+        (false, _) => TURN_PRINCIPAL_SQL,
     };
     Ok(sqlx::query_scalar::<_, Option<String>>(sql)
         .bind(agent)
@@ -211,8 +238,13 @@ const STAMP_REQUEST_SQL: &str = "update permission_request set principal_account
         order by l.created_at desc limit 1) \
      where id = $1::uuid";
 
-/// [`STAMP_REQUEST_SQL`] 의 일로 보는 판 — 값은 [`TURN_ASKER_SQL`] 과 같다.
-const STAMP_ASKER_SQL: &str = concat!(
+/// [`STAMP_REQUEST_SQL`] 의 일로 보는 판 — 값은 [`TURN_TOOL_ASKER_SQL`]·[`TURN_MERGE_ASKER_SQL`] 과 같다.
+const STAMP_TOOL_ASKER_SQL: &str = concat!(
+    "update permission_request set principal_account_id = (",
+    work_asker!("$2", "$3", "$4", by_tool!("")),
+    ") where id = $1::uuid"
+);
+const STAMP_MERGE_ASKER_SQL: &str = concat!(
     "update permission_request set principal_account_id = (",
     work_asker!("$2", "$3", "$4", "k.requester_account_id"),
     ") where id = $1::uuid"
@@ -220,10 +252,10 @@ const STAMP_ASKER_SQL: &str = concat!(
 
 /// 요청 줄에 시킨 사람을 적는 문장 — 읽는 쪽([`turn_principal`])과 같은 판을 고른다.
 pub fn stamp_request_sql(kind: Kind) -> &'static str {
-    if kind.by_work() {
-        STAMP_ASKER_SQL
-    } else {
-        STAMP_REQUEST_SQL
+    match (kind.by_work(), kind) {
+        (true, Kind::Tool) => STAMP_TOOL_ASKER_SQL,
+        (true, Kind::Merge) => STAMP_MERGE_ASKER_SQL,
+        (false, _) => STAMP_REQUEST_SQL,
     }
 }
 

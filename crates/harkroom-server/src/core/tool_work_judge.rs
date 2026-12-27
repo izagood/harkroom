@@ -9,13 +9,48 @@
 //! - 읽기만 한다. 줄은 턴을 띄우기 전에 한 번 실려 나가므로, 거둔 허락은 다음 턴부터 빠진다.
 //! - 켜면 7일 도구 허가의 「시킨 사람」([`super::grant_key`], 스위치가 켜져 있을 때)도 그 일을 시킨 사람으로 읽는다.
 //! - 켜면 채널 도구 허가(`tool.allow`)는 **사람에게서 이어진 턴**에만 싣는다([`starter`]): 임대에 권한용 일이 있거나, 임대에 적힌 시킨 사람
-//!   ([`super::principal_shadow`])이 있을 때. 둘 다 없거나 읽지 못하면 싣지 않는다. 누가 시켰는지는 가르지 않는다 — 그것은 [`super::grant_key`] 다.
+//!   ([`super::principal_shadow`])이 있을 때, 또는 원인 글이 사람이 그림 버튼을 누르거나 체크 목록을 다 채운 줄일 때([`presser`]).
+//!   셋 다 아니거나 읽지 못하면 싣지 않는다. 누가 시켰는지는 가르지 않는다 — 그것은 [`super::grant_key`] 다.
+//! - 누름 줄은 채널 도구 허가에만 쓴다. 임대의 일과 시킨 사람은 빈 채로 두므로 위임장 줄·머지·비밀, 그 턴이 넘긴 일과 예약에는 닿지 않는다.
 //! - 정확한 명령 승인은 여기서 다루지 않는다(그 스레드 안에서만 통한다).
 use super::auth_work_shadow::{Closed, LEASE_SQL, SHADOW_PRIVILEGES, Seen, reach, recorded};
 use super::wake_origin::AUTH_WORK_PRIVILEGES;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::OnceLock;
+
+/// 임대 `$lease`(별칭)의 원인 글이 누름 줄(`meta.uiAction`·`meta.uiCheck`)이면 누른 사람(계정 id), 아니면 null. 서버가 만든 지워지지 않은
+/// 시스템 줄이고, 그 그림을 그린 에이전트가 임대의 에이전트이고, 글쓴이와 글에 적힌 시킨 사람이 같은, 지금 살아 있는 사람 계정일 때만.
+/// 임대의 `principal_account_id` 는 보지 않는다. 읽는 칸은 [`PRESSER_PRIVILEGES`].
+macro_rules! presser {
+    ($lease:literal) => {
+        concat!(
+            "(select ph.id from message pm join account ph on ph.id = pm.author_id \
+               where pm.id = ",
+            $lease,
+            ".cause_message_id and pm.kind = 'system' and pm.deleted_at is null \
+                 and coalesce(pm.meta->'uiAction', pm.meta->'uiCheck')->>'agentId' = ",
+            $lease,
+            ".agent_id::text and pm.principal_account_id = pm.author_id \
+                 and ph.kind = 'human' and ph.deleted_at is null and ph.disabled_at is null)"
+        )
+    };
+}
+pub(crate) use presser;
+
+/// [`presser`] 가 읽는 칸.
+pub const PRESSER_PRIVILEGES: &[(&str, &str)] = &[
+    ("message.id", "SELECT"),
+    ("message.author_id", "SELECT"),
+    ("message.kind", "SELECT"),
+    ("message.deleted_at", "SELECT"),
+    ("message.meta", "SELECT"),
+    ("message.principal_account_id", "SELECT"),
+    ("account.id", "SELECT"),
+    ("account.kind", "SELECT"),
+    ("account.deleted_at", "SELECT"),
+    ("account.disabled_at", "SELECT"),
+];
 
 /// 도구 줄 읽기 한 번 — `value` 는 실은 줄 수, `ref_id` 는 임대 id, `detail` 은 [`Judged::detail`]. 켜졌을 때만 적는다.
 pub const KIND_TOOL_WORK: &str = "auth_work.tool_lines";
@@ -37,6 +72,7 @@ pub fn on() -> bool {
 /// 판정이 읽는 권한 — 전부 SELECT 다. 줄 자체는 도구 허가를 읽는 풀이 지금처럼 읽는다.
 pub fn privileges() -> Vec<(&'static str, &'static str)> {
     let mut v = SHADOW_PRIVILEGES.to_vec();
+    v.extend_from_slice(PRESSER_PRIVILEGES);
     v.extend(AUTH_WORK_PRIVILEGES.iter().filter(|(_, p)| *p == "SELECT"));
     v.extend([
         ("secret_turn_lease.operator_id", "SELECT"),
@@ -193,6 +229,8 @@ pub enum Starter {
     Work,
     /// 일은 비었지만 임대에 시킨 사람이 적혀 있다.
     Asker,
+    /// 둘 다 비었지만 원인 글이 사람이 누른 줄이다([`presser`]) — 그 턴에만 통하고, 이어진 턴에는 남지 않는다.
+    Press,
     /// 사람에게 닿지 않는다. 턴을 모르는 것도 여기다.
     Nobody,
     /// 읽지 못했다.
@@ -204,24 +242,30 @@ impl Starter {
         match self {
             Starter::Work => "work",
             Starter::Asker => "asker",
+            Starter::Press => "press",
             Starter::Nobody => "nobody",
             Starter::Unread => "error",
         }
     }
 
     pub const fn is_person(self) -> bool {
-        matches!(self, Starter::Work | Starter::Asker)
+        matches!(self, Starter::Work | Starter::Asker | Starter::Press)
     }
 }
 
-/// 에이전트 `$1` 이 원인 글 `$2` 로 받은 살아 있는 임대(오퍼레이터 `$3`, null 이면 보지 않음)에 일이 있나 · 시킨 사람이 적혀 있나.
+/// 에이전트 `$1` 이 원인 글 `$2` 로 받은 살아 있는 임대(오퍼레이터 `$3`, null 이면 보지 않음)에 일이 있나 · 시킨 사람이 적혀 있나 · 원인 글이
+/// 누름 줄인가.
 /// 시킨 사람은 계산한 칸만 읽는다 — 임대의 `principal_account_id` 는 스위치에 따라 뜻이 달라 쓰지 않는다.
-const STARTER_SQL: &str = "select l.auth_work_id is not null, \
-            l.shadow_principal_branch is not null and l.shadow_principal_id is not null \
+const STARTER_SQL: &str = concat!(
+    "select l.auth_work_id is not null, \
+            l.shadow_principal_branch is not null and l.shadow_principal_id is not null, ",
+    presser!("l"),
+    " is not null \
        from secret_turn_lease l \
       where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and ($3::uuid is null or l.operator_id = $3::uuid) \
         and l.ended_at is null and l.expires_at > now() \
-      order by l.created_at desc limit 1";
+      order by l.created_at desc limit 1"
+);
 
 /// 이 턴이 어디에서 이어졌나. 꺼져 있으면 `None` — 부르는 쪽이 가르지 않는다.
 pub async fn starter(agent: &str, cause: Option<&str>, operator: Option<&str>) -> Option<Starter> {
@@ -229,15 +273,16 @@ pub async fn starter(agent: &str, cause: Option<&str>, operator: Option<&str>) -
     let Some(cause) = cause else {
         return Some(Starter::Nobody);
     };
-    let row: sqlx::Result<Option<(bool, bool)>> = sqlx::query_as(STARTER_SQL)
+    let row: sqlx::Result<Option<(bool, bool, bool)>> = sqlx::query_as(STARTER_SQL)
         .bind(agent)
         .bind(cause)
         .bind(operator)
         .fetch_optional(pool)
         .await;
     Some(match row {
-        Ok(Some((true, _))) => Starter::Work,
-        Ok(Some((false, true))) => Starter::Asker,
+        Ok(Some((true, _, _))) => Starter::Work,
+        Ok(Some((false, true, _))) => Starter::Asker,
+        Ok(Some((false, false, true))) => Starter::Press,
         Ok(_) => Starter::Nobody,
         Err(e) => {
             eprintln!(
