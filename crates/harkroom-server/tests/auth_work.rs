@@ -3391,3 +3391,40 @@ async fn an_automation_turn_merges_only_with_a_one_time_approval() {
     );
     assert_eq!(d["work"]["automation"], true);
 }
+
+/// 자동화 글로 깬 턴은 임대에 어떤 위임장이 적혀 있든 일이 없으면 머지하지 못한다 — 맞는 줄과 상시 허락이 있어도 그렇다.
+#[tokio::test]
+async fn an_automation_turn_is_judged_by_its_work_not_its_mandate() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    x.grant(&x.bot).await;
+    let post = x.say(&x.a, None, "@aw-bot run").await;
+    x.open_line(&post, "{}", "button").await;
+    x.run(
+        "update message set meta = jsonb_build_object('automation', jsonb_build_object('id', gen_random_uuid()::text)) where id = $1::uuid",
+        &[&post],
+    )
+    .await;
+    x.run(
+        "update wake set auth_work_id = null, origin = 'automation' where message_id = $1::uuid",
+        &[&post],
+    )
+    .await;
+    let l = x.lease(&post).await;
+    let plain: i64 = sqlx::query_scalar(
+        "select count(*) from mandate m join secret_turn_lease l on l.mandate_id = m.id \
+          where l.id = $1::uuid and m.automation_id is null and m.ended_at is null",
+    )
+    .bind(&l)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(plain, 1);
+    let (s, d) = x.merges(&x.bot, &l).await;
+    assert_eq!(
+        (s, d["work"]["closed"].as_str()),
+        (403, Some("no_work")),
+        "{d}"
+    );
+    assert_eq!(d["work"]["automation"], true);
+}
