@@ -376,6 +376,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const canDecide = viewerIsOwner || check?.viewerCanDecide === true;
   const pending = answeredWith == null && closedReason == null && (status == null || status === 'pending') && !(onceByPanel && once.done);
   const ended = !pending;
+  // 7일 이야기는 아직 고를 수 있거나 7일을 고른 카드에만 — 한 번·이번 실행·거절로 끝났으면 일어나지 않은 허락의 설명이다.
+  const tellWeek = canDecide && (pending || (canChoose && answeredWith == null) || answeredWith === OPTION_WEEK);
   // 미리 청한 카드에는 [이번 한 번]이 없다 — 더할 수 없으면 [거절]만 남으므로 까닭과 다음 길을 적는다.
   const denyOnly = pending && !!work && !work.canAdd && !onceAvailable && work.why !== 'not_pending' && work.why !== 'cannot_decide';
   // 끝난 카드는 고른 선택지의 한도만, 열린 카드는 서 있는 허락 버튼마다의 한도를 보인다.
@@ -513,7 +515,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       {forWork && !workHere && pending && <p className="text-meta text-fg-muted" data-testid="card-work-elsewhere">{t('mandateCard.work.elsewhere')}</p>}
       {pending && !!(src.request?.work as { closed?: unknown } | undefined)?.closed && <p className="text-meta text-fg-muted" data-testid="card-work-none">{t('mandateCard.work.none')}</p>}
       {pending && oldMergeCard && <p className="text-meta text-fg-muted" data-testid="card-old-merge">{t(onceAvailable ? 'mandateCard.oldMerge' : 'mandateCard.oldMergeDenyOnly')}</p>}
-      {line && <LineBox line={line} show={workRevoked ? [] : shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} elsewhere={elsewhere} {...(workHere ? { columns: WORK_COLUMNS } : {})} warnings={cardWarnings(src)} notes={<WeekNotes src={src} deciding={canDecide} joined={cardWarnings(src).length > 0} />} />}
+      {line && <LineBox line={line} show={workRevoked ? [] : shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} elsewhere={elsewhere} {...(workHere ? { columns: WORK_COLUMNS } : {})} warnings={cardWarnings(src)} notes={<WeekNotes src={src} deciding={tellWeek} joined={cardWarnings(src).length > 0} />} />}
       {contextText && <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-meta text-fg-muted" data-testid="mandate-context">{contextText}</p>}
       {onceByPanel && <OnceCardRows s={once} canAct={canChoose && canPickAccount && once.isOwner} />}
       {onceByPanel && pending && canChoose && canDecide && !canPickAccount && <p className="mt-1 text-meta text-fg-subtle" data-testid="merge-once-operator-picks">{t('mergeOnce.rowAccount')}: {t('mergeOnce.pick')}</p>}

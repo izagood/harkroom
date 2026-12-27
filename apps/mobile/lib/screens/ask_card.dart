@@ -658,7 +658,9 @@ class _AskCardState extends State<AskCard> {
     } else if (chose == permOptApproveTurn) {
       endedText = byLine ? t.permStateThisRun : t.permStateTurn;
     } else if (chose == permOptApproveWeek) {
-      endedText = t.permStateWeek;
+      // 누가 답했는지 몰라도 기한이 지났으면 끝났다고 말한다.
+      final until = DateTime.tryParse(perm.grantExpiresAt ?? mirrorRoot?.grantExpiresAt ?? '');
+      endedText = until != null && !until.isAfter(DateTime.now()) ? t.permStateWeekEnded : t.permStateWeek;
     } else if (s == 'approved_once' || chose == permOptApproveOnce || (s == 'granted' && perm.kind == 'command')) {
       endedText = perm.ghUserUsed != null ? t.permStateOnceGh(perm.ghUserUsed!) : t.permStateOnce;
     } else if (s == 'granted' || chose != null) {
@@ -781,7 +783,8 @@ class _AskCardState extends State<AskCard> {
                 limits: shownLimits,
                 once: shownOnce,
                 warnings: perm.warnings,
-                notes: weekNotes(t, perm.approval, deciding: owner, askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
+                // 7일 이야기는 아직 고를 수 있거나 7일을 고른 카드에만 — 데스크톱과 같다.
+                notes: weekNotes(t, perm.approval, deciding: owner && (showOptions || chose == permOptApproveWeek), askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
               ),
             ],
             // 더한 뒤 — 빼는 길. 버튼은 데스크톱에만 있고, 주인이 아니면 더한 사람도 스스로 거둘 수 없다.
