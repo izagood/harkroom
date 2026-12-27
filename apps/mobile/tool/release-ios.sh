@@ -56,6 +56,8 @@ value() {
 # --- 선행 조건 -------------------------------------------------------------
 # 빌드 도중이 아니라 여기서 죽어야 원인이 분명하다.
 say "선행 조건 확인"
+# 이 스크립트에서 빌드하지 않는다 — 서명 재료가 있는 자리다.
+tool/check-direct.sh native/ios-arm64/libharkroom_phone.dylib || { echo "먼저 tool/build-direct.sh 를 돌린다." >&2; exit 1; }
 
 # 서명 ID 가 유효한지 본다. WWDR 중간 인증서가 없으면 인증서를 키체인에 넣고도
 # "0 valid identities" 가 나오며, 그 상태로 빌드하면 한참 뒤에야 실패한다.
@@ -151,6 +153,8 @@ codesign -dv --verbose=2 "$verify_dir/Payload/Runner.app" 2>&1 \
 codesign -dv --verbose=2 "$verify_dir/Payload/Runner.app" 2>&1 \
   | grep -q "Authority=Apple Root CA" \
   || { echo "서명 체인이 Apple Root CA 까지 닿지 않는다." >&2; rm -rf "$verify_dir"; exit 1; }
+# 라이브러리가 빠지면 https 로만 가는 앱이 조용히 나간다.
+tool/check-direct.sh "$verify_dir/Payload/Runner.app" || { rm -rf "$verify_dir"; exit 1; }
 rm -rf "$verify_dir"
 
 if [ "$no_upload" -eq 1 ]; then
