@@ -2,6 +2,7 @@
 //! 상한(env)·스위치는 프로세스 전역이라 파일을 나눈다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::agent_combo_credential::{self as cc, Answer};
 use harkroom_server::core::agent_secret_reveal as reveal;
+use harkroom_server::core::relay_others::Asker;
 use harkroom_server::core::{cred_limit as cl, cred_tier as ct, key_budget, lease_pick as lp};
 use sqlx::PgPool;
 
@@ -76,6 +77,7 @@ async fn spend(pool: &PgPool, line: &str) {
 fn tag(a: &Answer) -> String {
     match a {
         Answer::KeyCap => "key_cap".into(),
+        Answer::KeyOwnerOnly => "key_owner_only".into(),
         Answer::Secret(d) => format!("secret:{}", d.code()),
         Answer::Refused(d) => d.code().into(),
         Answer::CredentialKey { credential_id, .. } => format!("key:{credential_id}"),
@@ -222,7 +224,7 @@ async fn a_capped_key_moves_to_the_next_key_in_the_same_turn() {
         &[&bot, &b],
     )
     .await;
-    let called = async |tok: &str, leased: Option<&str>, others: bool| {
+    let called = async |tok: &str, leased: Option<&str>, asker: Asker| {
         let root = one(
             p,
             "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
@@ -237,17 +239,40 @@ async fn a_capped_key_moves_to_the_next_key_in_the_same_turn() {
             &[tok, &bot, &op, &root, &ch, leased.unwrap_or("")],
         )
         .await;
-        tag(
-            &cc::turn_credential_for(&st, &bot, &op, &lease, tok, others)
-                .await
-                .unwrap(),
-        )
+        tag(&cc::turn_credential_for(&st, &bot, &op, &lease, tok, asker)
+            .await
+            .unwrap())
     };
     run(p, "delete from exec_credential_limit", &[]).await;
-    assert_eq!(called("ck-4", Some(&a), true).await, "key_cap");
+    assert_eq!(called("ck-4", Some(&a), Asker::Others).await, "key_cap");
     assert_eq!(capped(&a).await, "1", "거절한 턴이 표지를 남겼다");
     // 표지가 선 뒤에도 — 발급이 그 줄을 적어 뒀든, 비워 둬서 여기서 고르든.
-    assert_eq!(called("ck-5", Some(&a), false).await, "secret:no_value");
-    assert_eq!(called("ck-6", None, false).await, "secret:no_value");
-    assert_eq!(called("ck-7", None, true).await, "key_cap");
+    assert_eq!(
+        called("ck-5", Some(&a), Asker::Owner).await,
+        "secret:no_value"
+    );
+    assert_eq!(called("ck-6", None, Asker::Owner).await, "secret:no_value");
+    assert_eq!(called("ck-7", None, Asker::Others).await, "key_cap");
+
+    // ── 5. 키 줄을 내주지 않는 턴 — 상한에 닿은 키에서도 다음 키로 가지 않고, 표지·값 사슬 기록을 남기지 않는다.
+    allow(p, &bot, &b, "1", "1", &owner).await;
+    run(p, "delete from exec_credential_limit", &[]).await;
+    let opened = async || one(p, "select count(*)::text from secret_access_log", &[]).await;
+    let before = opened().await;
+    for (tok, leased) in [
+        ("ck-8", Some(a.as_str())),
+        ("ck-9", Some(b.as_str())),
+        ("ck-10", None),
+    ] {
+        assert_eq!(
+            called(tok, leased, Asker::OthersNoKey).await,
+            "key_owner_only",
+            "{tok}"
+        );
+    }
+    assert_eq!(opened().await, before);
+    assert_eq!(
+        (capped(&a).await, capped(&b).await),
+        ("0".into(), "0".into())
+    );
 }
