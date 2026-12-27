@@ -77,7 +77,7 @@ void main() {
   test('계정을 비운 1회 승인 줄은 「실행 기기가 고름」(designer n3)', () {
     final m = row({'key': 'system.merge.approvalUsedOperatorPick', 'args': {'repo': 'o/r', 'number': 7, 'head': 'abc123456'}});
     expect(systemText(m, accounts, ko), '🔓 o/r#7 1회 승인으로 머지 시도 · head abc123456 · gh (실행 기기가 고름)');
-    expect(systemText(m, accounts, en), "🔓 o/r#7 merge attempted with a one-time approval · head abc123456 · gh (the running device picks)");
+    expect(systemText(m, accounts, en), "🔓 o/r#7 merge attempted with a one-time approval · head abc123456 · gh (the device's pick)");
   });
 
   test('글 답 안내 줄 — ko 는 「선택 카드」, 시키는 끝맺음 없음, 되돌릴 수 없는 카드는 이름·링크(P5 후속)', () {
