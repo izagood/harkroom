@@ -4761,6 +4761,102 @@ async fn a_tool_card_offers_only_what_reaches_the_turn() {
     assert_eq!(options(&x.meta(&card).await), all);
 }
 
+/// [이번 턴만]만 있는 카드는 글로 답해도 그 턴에만 통하고, 카드에 없는 오래 가는 승인은 어느 자리에서 와도 쓰기 없이 거절한다. 오래 가는
+/// 선택지가 있는 카드의 글 답은 그대로다.
+#[tokio::test]
+async fn an_answer_stays_within_what_the_card_offers() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let lasting = "select (select count(*) from account_grant where capability = 'tool.allow') \
+         + (select count(*) from mandate_line where cap = 'tool' and not limits ? 'turnCause')";
+    let turns = "select count(*) from mandate_line where cap = 'tool' and limits ? 'turnCause'";
+    let pending = "select count(*) from permission_request where status = 'pending'";
+    for (n, word) in ["허락", "승인", "approve", "이번만 허락"]
+        .iter()
+        .enumerate()
+    {
+        let post = x.automation_post("aw-bot").await;
+        let l = x.lease(&post).await;
+        let (card, req) = x.tool_card(&post, &post).await;
+        assert_eq!(options(&x.meta(&card).await), ["approve_turn", "deny"]);
+        x.end(&l).await;
+        for from in ["card", "bundle", "mirror", "chat"] {
+            for o in ["approve", "approve_mandate", "approve_new_mandate"] {
+                let got = x.press_from(&x.bot, &req, &x.a.0.id, o, from).await;
+                assert_eq!(got, "bad_decision", "{from} {o}");
+            }
+        }
+        assert_eq!(x.count(pending).await, 1);
+        x.say(&x.a, Some(&post), word).await;
+        assert_eq!(x.count(pending).await, 0, "{word}");
+        assert_eq!(x.count(turns).await, n as i64 + 1, "{word}");
+        assert_eq!(x.count(lasting).await, 0, "{word}");
+        assert_eq!(x.meta(&card).await["ask"]["answeredWith"], "approve_turn");
+        let l = x.lease(&card).await;
+        assert_eq!(x.rules(&x.bot, &card).await, [RULE], "{word}");
+        x.end(&l).await;
+    }
+    assert_eq!(
+        x.count(
+            "select count(*) from message where meta ? 'chatApproval' and body like '%이번 턴만%'"
+        )
+        .await,
+        4
+    );
+
+    let (head, _, l) = x.started(&x.a, None).await;
+    let (card, _) = x.tool_card(&head, &head).await;
+    assert!(options(&x.meta(&card).await).contains(&"approve_mandate"));
+    x.end(&l).await;
+    x.say(&x.a, Some(&head), "승인").await;
+    assert_eq!(x.count(pending).await, 0);
+    assert_eq!(x.count(lasting).await, 2);
+}
+
+/// 켤 때 확인하는 권한만 가진 역할로 판정이 끝까지 돈다.
+#[tokio::test]
+async fn the_checked_privileges_are_enough_to_judge() {
+    use harkroom_server::core::tool_work_judge as judge;
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    let role = format!("judge_ro_{}", std::process::id());
+    let run = async |q: String| {
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .execute(&x.pool)
+            .await
+            .unwrap();
+    };
+    run(format!("create role {role} login password 'x'")).await;
+    for (what, _) in judge::privileges() {
+        run(match what.split_once('.') {
+            Some((t, c)) => format!("grant select ({c}) on {t} to {role}"),
+            None => format!("grant select on {what} to {role}"),
+        })
+        .await;
+    }
+    let opts = x.pool.connect_options().as_ref().clone();
+    let narrow = PgPool::connect_with(opts.username(&role).password("x"))
+        .await
+        .unwrap();
+    judge::enable(narrow.clone());
+    let (head, _, l) = x.started(&x.a, None).await;
+    let (card, _) = x.tool_card(&head, &head).await;
+    x.end(&l).await;
+    x.say(&x.a, Some(&head), "승인").await;
+    // 같은 답이 적은 채널 허가는 이 판정을 거치지 않는다 — 위임장 줄만 남긴다.
+    run("delete from account_grant where capability = 'tool.allow'".into()).await;
+    let l = x.lease(&card).await;
+    let got = x.rules(&x.bot, &card).await;
+    x.end(&l).await;
+    narrow.close().await;
+    run(format!("drop owned by {role}")).await;
+    run(format!("drop role {role}")).await;
+    assert_eq!(got, [RULE]);
+}
+
 /// 파일의 코드를 실행하는 명령의 7일을 위치에 묶는다. 꺼져 있으면 잰 위치가 와도 카드와 요청 줄이 그대로다. 켜면 잰 위치가 있을 때만 7일을
 /// 내놓고, 다른 위치에서 청하면 새 카드가 서며, 위치가 적힌 허가는 위임장에 줄을 쓰지 않는다.
 #[tokio::test]

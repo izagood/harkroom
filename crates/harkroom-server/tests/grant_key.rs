@@ -144,11 +144,18 @@ impl Env {
     /// `principal` 이 시킨 턴이 요청을 내고(시킨 사람은 임대에서 적는다) 소유자가 7일 승인한다.
     async fn approve(&self, principal: &str) {
         let cause = self.turn(principal).await;
+        let card = one(
+            &self.pool,
+            "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'card', 'user', \
+             '{\"ask\":{\"options\":[{\"id\":\"approve_new_mandate\"},{\"id\":\"deny\"}]}}') returning id::text",
+            &[&self.ch, &self.agent],
+        )
+        .await;
         let req = one(
             &self.pool,
-            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at) \
-             values ($1::uuid, 'tool', $2, 'r', $3::uuid, gen_random_uuid(), now() + interval '1 hour') returning id::text",
-            &[&self.agent, RULE, &self.ch],
+            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, card_message_id, expires_at) \
+             values ($1::uuid, 'tool', $2, 'r', $3::uuid, gen_random_uuid(), $4::uuid, now() + interval '1 hour') returning id::text",
+            &[&self.agent, RULE, &self.ch, &card],
         )
         .await;
         exec(
@@ -880,7 +887,8 @@ async fn command_card_turn_and_week() {
     let decide = async |command: &str, option: &str| -> (String, String, ApproveOutcome) {
         let card = one(
             &e.pool,
-            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'card', 'user') returning id::text",
+            "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'card', 'user', \
+             '{\"ask\":{\"options\":[{\"id\":\"approve_once\"},{\"id\":\"approve_turn\"},{\"id\":\"approve_exact_7d\"},{\"id\":\"deny\"}]}}') returning id::text",
             &[&e.ch, &e.agent],
         )
         .await;
@@ -1036,12 +1044,19 @@ async fn placed_week_is_stored_only_with_a_place() {
     .unwrap();
     switches::reload(&e.pool).await.unwrap();
     let week = async |command: &str, repo: &str, path: &str| {
+        let card = one(
+            &e.pool,
+            "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'card', 'user', \
+             '{\"ask\":{\"options\":[{\"id\":\"approve_exact_7d\"},{\"id\":\"deny\"}]}}') returning id::text",
+            &[&e.ch, &e.agent],
+        )
+        .await;
         let req = one(
             &e.pool,
-            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, file_digests, expires_at, repo, repo_path) \
-             values ($1::uuid, 'command', $2, 'r', $3::uuid, gen_random_uuid(), '[]'::jsonb, now() + interval '1 hour', \
+            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, card_message_id, file_digests, expires_at, repo, repo_path) \
+             values ($1::uuid, 'command', $2, 'r', $3::uuid, gen_random_uuid(), $6::uuid, '[]'::jsonb, now() + interval '1 hour', \
                      case when $5 <> '' then $4 end, nullif($5, '')) returning id::text",
-            &[&e.agent, command, &e.ch, repo, path],
+            &[&e.agent, command, &e.ch, repo, path, &card],
         )
         .await;
         decide_approve(

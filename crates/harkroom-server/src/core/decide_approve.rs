@@ -30,6 +30,7 @@ use super::mandate_line_write::{
     LINE_AUDIT, LineArgs, LineKind, add_line_from_request, can_add_line, line_scope,
 };
 use super::msg_read::is_uuid;
+use super::permission_card::{offers, offers_standing};
 use harkroom_proto::tool_rules::{ExactCommandVerdict, validate_exact_command};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -298,6 +299,9 @@ pub const BAD_DECISION_TURN: &str =
     "only a tool request on a mandate thread can be approved for one turn";
 pub const BAD_DECISION_WEEK: &str = "7 days is only for an exact-command request";
 pub const BAD_DECISION_HOUR: &str = "once/hour is only for an exact-command request";
+pub const NOT_OFFERED: &str =
+    "this card does not offer a lasting approval — choose one of the options on the card";
+const CARD_OPTIONS: &str = "select meta->'ask'->'options' from message where id = $1::uuid";
 pub const NOT_ONCE_MESSAGE: &str = "only a card raised from a merge refusal can approve one merge";
 
 pub(super) fn refused(
@@ -540,6 +544,33 @@ fn stop(status: u16, code: &'static str, message: impl Into<String>) -> Step {
     Step::Stop(refused(status, code, message))
 }
 
+/// 도구·명령 카드의 오래 가는 승인은 그 카드에 있는 선택지일 때만 받는다. 카드나 선택지를 못 찾으면 없는 것이다.
+/// 머지 카드는 [`super::card_work::mismatch`] 가 본다.
+async fn not_offered(
+    conn: &mut PgConnection,
+    locked: &LockedRequest,
+    decision: Decision,
+) -> sqlx::Result<Option<ApproveOutcome>> {
+    let week = match (locked.kind.as_str(), decision) {
+        ("tool", Decision::Approve | Decision::ApproveMandate | Decision::ApproveNewMandate) => {
+            false
+        }
+        ("command", Decision::ApproveWeek) => true,
+        _ => return Ok(None),
+    };
+    let options: Option<Value> = sqlx::query_scalar(CARD_OPTIONS)
+        .bind(locked.card_message_id.as_deref())
+        .fetch_optional(conn)
+        .await?
+        .flatten();
+    let offered = if week {
+        offers(options.as_ref(), super::approval_line::OPTION_WEEK)
+    } else {
+        offers_standing(options.as_ref())
+    };
+    Ok((!offered).then(|| refused(409, "bad_decision", NOT_OFFERED)))
+}
+
 /// 쓰기 전 판정 — 누를 때([`approve_write`])와 카드에 단추를 둘지 볼 때([`can_approve`])가 같이 쓴다. 읽기만 한다.
 async fn step(
     conn: &mut PgConnection,
@@ -554,6 +585,9 @@ async fn step(
     }
     // 일에 더하는 카드 — 카드의 선택지와 다른 승인을 먼저 막는다. 켜지지 않았으면 아래 길은 그대로다.
     if let Some(no) = super::card_work::mismatch(conn, locked, decision).await? {
+        return Ok(Step::Stop(no));
+    }
+    if let Some(no) = not_offered(conn, locked, decision).await? {
         return Ok(Step::Stop(no));
     }
     // MG3 — 범위 요청·범위 선택지는 제 갈래에서만 정한다(grant 없이 줄 하나, 소유자의 카드 버튼만).
