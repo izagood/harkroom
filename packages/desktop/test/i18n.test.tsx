@@ -47,7 +47,6 @@ import { AgentsSettings } from '../src/components/settings/AgentsSettings';
 import { GallerySettings } from '../src/components/settings/GallerySettings';
 // 6번 묶음이 여는 화면 넷. **사전이 아니라 화면을 잰다** — 그 이유는 그 묶음 머리말에 있다.
 import { Profile } from '../src/components/Profile';
-import { AgentGrid } from '../src/components/settings/AgentGrid';
 import { Composer } from '../src/components/Composer';
 import { SkillsSettings } from '../src/components/settings/SkillsSettings';
 import { AgentDefaultsSettings } from '../src/components/settings/AgentDefaultsSettings';
@@ -565,7 +564,7 @@ async function sources(): Promise<[path: string, code: string][]> {
  * 예외 문구**가 걸린다 — 그것은 화면 문구가 아니라 로그이고, 언어가 굳어도 사람이 볼
  * 화면이 바뀌지 않는다. 거짓 양성이 섞이면 다음 사람이 이 축을 끄는 법을 배운다.
  *
- * `RunnerStatus::TONE`·`AgentGrid::PLACE` 는 **값이 색·레이아웃이라 자동으로 빠진다**
+ * `RunnerStatus::TONE` 은 **값이 색·레이아웃이라 자동으로 빠진다**
  * (한글이 주석에만 있고, 주석은 `sources()` 가 지운다). 허용 목록에 적을 필요가 없다.
  *
  * ## RED 로 확인한 것 (2026-09-22)
@@ -1568,7 +1567,7 @@ describe('daemon 사실 — 판정이 두 언어로 말한다', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 6. 화면 셋이 두 언어로 뜬다 — `Profile` · `AgentGrid` · `Composer`
+// 6. 화면 둘이 두 언어로 뜬다 — `Profile` · `Composer`
 //
 // **화면을 열어서 잰다.** 위 1번 묶음이 이미 사전을 재고 있으므로 여기서 사전을 또 읽는
 // 것은 아무것도 더 지키지 않는다 — 사전이 갈려 있어도 **화면이 `t()` 를 안 지나면** 그
@@ -1606,20 +1605,6 @@ function seedProfile() {
   });
 }
 
-/** 격자 카드 하나. 정보 세 줄이 서려면 `place` 가 기본값(`settings`)이어야 한다. */
-const gridAgent = (): AgentView => ({
-  ...acc(AGENT, 'mine', 'agent'),
-  harness: 'claude-code',
-  model: null,
-  runnerVersion: null,
-  lastTurnAt: null,
-  instructions: '',
-  workingDir: null,
-  mentionPermission: 'auto',
-  stopRequestedAt: null,
-  stopAckedAt: null,
-} as unknown as AgentView);
-
 describe('프로필 — 두 언어로 뜬다', () => {
   beforeEach(() => { stubController(); seedProfile(); });
 
@@ -1655,74 +1640,6 @@ describe('프로필 — 두 언어로 뜬다', () => {
     speak('ko');
     render(<Profile accountId={ME} onClose={() => {}} />);
     expect((await screen.findByRole('dialog')).textContent).toContain('admin');
-  });
-});
-
-describe('에이전트 격자 — 두 언어로 뜬다', () => {
-  const grid = () => (
-    <AgentGrid
-      agents={[gridAgent()]}
-      selectedId={null}
-      runnerStates={{}}
-      online={[]}
-      connected
-      onPick={() => {}}
-      onCreate={() => {}}
-      canCreate
-    />
-  );
-
-  it('검색줄과 카드 정보가 영어로 뜬다', () => {
-    render(grid());
-    expect(screen.getByLabelText('Search agents')).toBeTruthy();
-    expect(screen.getByTestId('agent-grid').textContent).toContain('Harness');
-    // 모델이 `null` 이면 **'모른다'가 아니라 '하네스가 고른다'** 다.
-    expect(screen.getByTestId('agent-grid').textContent).toContain('harness default');
-    // 버전을 모르는 러너는 **모른다고 적는다** — 칩을 안 그리면 "러너가 없다"와 같아진다.
-    expect(screen.getByTestId('agent-version-mine').textContent).toBe('Version unknown');
-  });
-
-  it('검색줄과 카드 정보가 한국어로 바뀐다', () => {
-    speak('ko');
-    render(grid());
-    expect(screen.getByLabelText('에이전트 검색')).toBeTruthy();
-    expect(screen.getByTestId('agent-grid').textContent).toContain('하네스');
-    expect(screen.getByTestId('agent-version-mine').textContent).toBe('버전 모름');
-  });
-
-  /**
-   * **못 찾은 것과 아무것도 없는 것은 다른 사실이다**(design.md §4). 그 구별이 언어를
-   * 건너 살아남는지 — 뼈대가 뜻을 옮겼지 낱말만 옮긴 것이 아님을 재는 축이다.
-   */
-  it('빈 목록과 못 찾은 것이 두 언어 모두 다른 문장이다', () => {
-    const empty = (
-      <AgentGrid
-        agents={[]}
-        selectedId={null}
-        runnerStates={{}}
-        online={[]}
-        connected
-        onPick={() => {}}
-        onCreate={() => {}}
-        canCreate
-      />
-    );
-    render(empty);
-    expect(screen.getByText('No agents yet')).toBeTruthy();
-    cleanup();
-
-    render(grid());
-    fireEvent.change(screen.getByTestId('agent-search'), { target: { value: 'zzz' } });
-    expect(screen.getByText(/No agent matches/)).toBeTruthy();
-    cleanup();
-
-    speak('ko');
-    render(empty);
-    expect(screen.getByText('아직 에이전트가 없다')).toBeTruthy();
-    cleanup();
-    render(grid());
-    fireEvent.change(screen.getByTestId('agent-search'), { target: { value: 'zzz' } });
-    expect(screen.getByText(/맞는 에이전트가 없다/)).toBeTruthy();
   });
 });
 

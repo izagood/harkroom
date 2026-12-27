@@ -1034,9 +1034,6 @@ export const ko = {
   'opLink.dur.hm': '{h}시간 {m}분',
   'opLink.dur.h': '{h}시간',
   'opLink.retrying': '다시 시도하는 중…',
-  'opLink.chip.retry': '다시 붙는 중',
-  'opLink.chip.long': '멈춤 · 연결 끊김',
-  'opLink.chip.longTitle': '이 맥이 서버와 끊김 — 눌러서 카드 보기',
   'opLink.sidebar.long': '멈춤 · 서버와 연결이 끊겼다',
   'opLink.sidebar.retry': '다시 연결하는 중',
   'authWarn.defaultPool': '기본',
@@ -1430,8 +1427,6 @@ export const ko = {
   'agents.run.modelConnection.thisDevice': '이 기기에만',
   'agents.run.loginPool': '계정 풀',
   'agents.run.loginApiKey': 'API 키',
-  'agents.lane.chip': 'API 키',
-  'agents.lane.chipPending': 'API 키 · 대기',
   'agents.lane.baseUrl': 'API 주소 (Anthropic 호환 base URL)',
   'agents.lane.baseUrl.responses': 'API 주소 (OpenAI Responses 호환 base URL)',
   'agents.lane.baseUrl.chat': 'API 주소 (OpenAI chat-completions 호환 base URL)',
@@ -1494,7 +1489,6 @@ export const ko = {
   'agents.lane.failTitle': '@{handle} 턴을 띄우지 않았다',
   'agents.lane.failNoFallback': '계정 로그인으로 대신 돌지 않는다.',
   'agents.lane.openSettings': '에이전트 설정 열기',
-  'agents.lane.cantStart': '턴 못 띄움',
   'agents.lane.terminalBlocked': 'API 키로 도는 에이전트는 아직 터미널 열기를 지원하지 않는다.',
   'lane.code.lane_unset': 'API 주소·키 설정이 없다',
   'lane.code.not_granted': '이 에이전트에 키 비밀 허락이 없다',
@@ -2395,59 +2389,6 @@ export const ko = {
   'composer.send.waitingUploadsUnknown': '첨부 올리는 중… —',
   'composer.send.uploadFailed': '보내지 않았다 — {filename} 을 올리지 못했다. 다시 올리거나 빼고 보내라',
   'composer.send.hasFailedUpload': '{filename} 을 먼저 다시 올리거나 빼라',
-
-  // ---------------------------------------------------------------------------
-  // grid — 에이전트 격자. 영역을 `agents` 에 안 붙인 근거는 `en.ts` 의 grid 머리말에 있다
-  // (이 컴포넌트는 설정과 사이드바 **둘이 공유한다**).
-  // ---------------------------------------------------------------------------
-
-  'grid.card.harness': '하네스',
-  'grid.card.harnessDefault': '하네스 기본값',
-  'grid.card.harnessDefaultChip': '기본 하네스',
-  'grid.card.lastTurn': '활동',
-  'grid.card.merge': '머지',
-  'grid.card.mergeRepos': { one: '저장소 {count}개', other: '저장소 {count}개' },
-  'grid.card.mergeOrgs': { one: '조직 전체 {count}개', other: '조직 전체 {count}개' },
-  'grid.card.runner': '러너',
-  'grid.card.retiring': '물러나는 중 · 진행 중인 턴을 끝내고 있다',
-  'grid.card.stopping': '멈추는 중 · 러너가 아직 못 봤다',
-
-  'grid.runner.harnessMissing': '하네스를 찾을 수 없다',
-  'grid.runner.launchFailed': '기동 실패',
-  'grid.runner.launchFailedReason': '기동 실패 — {reason}',
-  'grid.runner.presenceUnknown': {
-    other: '서버와 끊겨 {count}개 에이전트의 생사를 알 수 없다 — 마지막으로 본 상태이지 '
-      + '지금 상태가 아니다. 다시 붙으면 갱신된다.',
-  },
-
-  'grid.search.create': '새 에이전트',
-  'grid.search.empty': '아직 에이전트가 없다',
-  'grid.search.label': '에이전트 검색',
-  'grid.search.noMatch': '“{query}” 에 맞는 에이전트가 없다',
-  'grid.search.placeholder': '이름으로 찾기',
-  // 한국어는 단위를 붙인다 — 영어가 숫자만 세우는 이유는 `en.ts` 의 그 키 주석에 있다.
-  'grid.search.count': '{count}개',
-
-  'grid.version.current': '{version}',
-  'grid.version.restarting': '재기동 중…',
-  'grid.version.stale': '{version} · 뒤처짐',
-  'grid.version.unknown': '버전 모름',
-  'grid.version.baseline': '기준: 오퍼레이터 {version}',
-
-  'grid.card.relaunch': '{handle} 실행하기',
-  'grid.card.relaunchFailed': '{handle} 다시 띄우기',
-  'grid.card.stop': '{handle} 멈추기',
-
-  // 상태 칩 — 판단은 `en.ts` 의 표에 있다.
-  'grid.chip.ok': '도는 중',
-  'grid.chip.stopped': '멈춤',
-  'grid.chip.failed': '실패',
-  'grid.chip.unknown': '모름',
-  'grid.chip.retiring': '물러나는 중',
-  'grid.chip.stopping': '멈추는 중',
-  'grid.chip.stopShort': '멈추기',
-  'grid.chip.startShort': '실행하기',
-  'grid.chip.label': '{state} · {action}',
 
   // ---------------------------------------------------------------------------
   // presence — 세 자리(사이드바·디렉터리·격자)가 같은 말을 쓴다. 표는 남기고 값만

@@ -127,15 +127,14 @@ const SCALE_NAME = /(?<![\w-])(?:[a-z-]+:)*text-(xs|sm|base|lg|xl|[2-9]xl)(?![\w
  * 1. **아바타 원 안의 머리글자** — 4단이 아니라 `h-*` 상자에 묶인 글리프다. 크기가 원의
  *    지름에서 따라 나오므로(`h-12`→16px, `h-8`→14px, `h-5`→10px, `h-4`→8px) 단으로
  *    끌어올리면 지름은 그대로인데 글자만 커진다. 근거는 `Identity.tsx` 의 주석에 길게
- *    적어 뒀고, `AgentGrid.tsx` 의 `faceText`·`glyph` 표가 같은 규칙을 표로 갖고 있다.
+ *    적어 뒀다.
  * 2. **등폭 글꼴의 12px** — 본문단 13px 을 *광학적으로* 맞추는 보정이다. 등폭은 같은 pt
  *    에서 산세리프보다 크게 보여, 13px 로 두면 옆의 13px 본문보다 한 단 커 보인다.
  *    단을 어긴 것이 아니라 단을 지키기 위해 한 단 내린 것이다.
  * 3. ~~레일의 이모지 아이콘~~ — **없어졌다.** 그 자리는 이제 선 아이콘(`RailIcons.tsx`)이고
  *    지름을 `width`/`height` 가 정하므로 글자 크기의 예외가 아니다.
  *
- * **1 은 척도 이름 쪽에도 그대로 적용된다**. `AgentGrid.tsx` 의 주석이 그 근거를 이미
- * 적어 뒀다: *"여기만 임의값으로 바꾸면 표 안에서 두 어휘가 섞이고, 다음에 이 표를 고치는
+ * **1 은 척도 이름 쪽에도 그대로 적용된다**. *"여기만 임의값으로 바꾸면 표 안에서 두 어휘가 섞이고, 다음에 이 표를 고치는
  * 사람이 어느 쪽을 따라야 하는지 알 수 없다."* 그래서 상자 글리프는 임의값으로 옮기지도
  * 않고 척도 이름을 그대로 두고 예외로 적는다 — `h-*` 와 짝을 이루는 자리라 Tailwind 의
  * 상대 척도가 오히려 그 짝을 읽기 쉽게 한다.
@@ -235,26 +234,6 @@ const ALLOWED: { file: string; contains: string; why: string }[] = [
     file: 'components/settings/ProfileSettings.tsx',
     contains: '<Identity account={me ?? undefined} className="h-10 w-10 text-base" variant="avatar" />',
     why: '내 프로필의 아바타(h-10) — 40px 원에 묶인 글리프다',
-  },
-  {
-    file: 'components/settings/AgentGrid.tsx',
-    contains: "faceText: 'text-2xl',",
-    why: '설정 그리드의 88px 얼굴 안 머리글자 — 얼굴이 커지면 함께 커져야 한다',
-  },
-  {
-    file: 'components/settings/AgentGrid.tsx',
-    contains: "glyph: 'h-[88px] w-[88px] text-2xl',",
-    why: '같은 88px 상자의 `+` 글리프 — 상자와 한 문자열로 묶여 있다',
-  },
-  {
-    file: 'components/settings/AgentGrid.tsx',
-    contains: "faceText: 'text-sm',",
-    why: '사이드바 그리드의 40px 얼굴 안 머리글자 — 같은 표의 한 단 아래 칸',
-  },
-  {
-    file: 'components/settings/AgentGrid.tsx',
-    contains: "glyph: 'h-10 w-10 text-base',",
-    why: '같은 40px 상자의 `+` 글리프',
   },
   // **레일 칸의 이모지 예외는 사라졌다**(2026-09-08). 네 칸의 그림이 선 아이콘이 되면서
   //   (`RailIcons.tsx`) 크기를 `width`/`height` 속성이 정한다 — 글자 크기가 아니므로 척도의
