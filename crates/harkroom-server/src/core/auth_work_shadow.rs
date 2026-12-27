@@ -323,7 +323,7 @@ pub(crate) fn recorded(origins: &Option<String>) -> bool {
 }
 
 /// 원인 글 `$2` 가 에이전트 `$1` 을 깨운 출처들. [`LEASE_SQL`] 의 둘째 칸과 같은 값이다.
-const ORIGINS_SQL: &str = "select string_agg(distinct w.origin, ',' order by w.origin) from wake w \
+pub(crate) const ORIGINS_SQL: &str = "select string_agg(distinct w.origin, ',' order by w.origin) from wake w \
       where w.account_id = $1::uuid and w.message_id = $2::uuid and w.state <> 'canceled'";
 
 /// `cause` 로 깬 `agent` 의 턴을 판정이 출처 때문에 닫지 않나([`Closed::Unrecorded`]) — 권한 카드가 같은 물음을 한다.
