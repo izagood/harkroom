@@ -21,6 +21,7 @@ export type OperatorKnownState = 'active' | 'revoked' | 'unknown';
  * - **낡은 로컬 기록**(로컬은 등록됨, 서버 전체 목록엔 그 id 가 없음, #1814)은 서버 목록이 비었고 서버가 그 기기를
  *   **모른다**고 답할 때만 다시 세운다(서버 DB 를 새로 만든 경우). 폐기된 기기이거나, 다른 기기가 있거나, 옛 서버라
  *   상태를 답하지 않으면 사람이 정한다(버튼).
+ * - **로컬에 오퍼레이터 id 가 남아 있으면** `registered` 와 상관없이 서버에 상태를 묻고, 서버가 **모른다**고 답할 때만 등록한다.
  * - 판단에 필요한 사실을 못 읽으면 하지 않는다 — 모르는 채로 등록하면 같은 기계가 두 번 선다.
  */
 export interface AutoRegisterDeps {
@@ -79,23 +80,28 @@ export async function autoRegisterFirstOperator(deps: AutoRegisterDeps): Promise
   } catch {
     return 'unknown';
   }
-  const mine = local.communities.find((c) => sameCommunity(c.baseUrl, baseUrl) && c.registered);
+  const here = local.communities.filter((c) => sameCommunity(c.baseUrl, baseUrl));
+  const registered = here.some((c) => c.registered);
+  // `registered` 가 아니어도 id 는 남아 있을 수 있다 — 그때도 아래에서 서버에 상태를 묻는다.
+  const operatorId = here.find((c) => c.registered && c.operatorId)?.operatorId ?? here.find((c) => c.operatorId)?.operatorId;
   // **로컬 기록만 믿지 않는다**(#1814). 같은 주소로 서버 DB 를 새로 만들면(셀프호스팅 첫 시험이 그렇다) 이 기계의
   // `operator.json` 에는 「등록됨」이 남아 있는데 서버는 그 오퍼레이터를 모르고, 옛 토큰은 거절된다. 이 판단은
   // `canManage`(전체 목록)일 때만 서므로 「목록에 없다」가 곧 「서버가 모른다」다. id 를 모르는 옛 기록은 판단할 수
   // 없으니 등록된 것으로 본다.
-  if (mine && (!mine.operatorId || operators.some((o) => idOf(o) === mine.operatorId))) {
+  if (operatorId ? operators.some((o) => idOf(o) === operatorId) : registered) {
     deps.markAutoRegistered(baseUrl);
     return 'already-local';
   }
-  if (mine?.operatorId) {
+  // 로컬 등록이 없고 한 번 자동으로 세운 적이 있다 — 사람이 뺐다. 다시 세우지 않는다.
+  if (!registered && deps.wasAutoRegistered(baseUrl)) return 'done-before';
+  if (operatorId) {
     // 낡은 기록이다 — 이 기계는 한때 여기 섰는데 목록에 없다. 다른 기기가 있으면 사람이 이 기계를 뺐을 수 있으니
     // (P8 표시가 생기기 전에 뺐으면 `wasAutoRegistered` 로도 모른다) **사람이 정한다**(버튼).
-    if (operators.length > 0) return 'community-has-operators';
+    if (registered && operators.length > 0) return 'community-has-operators';
     // 목록이 비었어도 폐기된 것일 수 있다. 서버가 **모른다**고 답할 때만 서버 DB 를 새로 만든 것으로 본다(#1814).
     let state: OperatorKnownState | null;
     try {
-      state = await deps.operatorState(mine.operatorId);
+      state = await deps.operatorState(operatorId);
     } catch {
       return 'unknown';
     }
@@ -105,9 +111,6 @@ export async function autoRegisterFirstOperator(deps: AutoRegisterDeps): Promise
       deps.markAutoRegistered(baseUrl);
       return state === 'revoked' ? 'revoked' : 'already-local';
     }
-  } else if (deps.wasAutoRegistered(baseUrl)) {
-    // 로컬 등록이 없고 한 번 자동으로 세운 적이 있다 — 사람이 뺐다. 다시 세우지 않는다.
-    return 'done-before';
   }
   const { code } = await deps.mintCode();
   await deps.register(baseUrl, code, AUTO_REGISTER_NAME);
