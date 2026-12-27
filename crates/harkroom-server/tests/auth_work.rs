@@ -6056,3 +6056,29 @@ async fn the_merge_card_offers_what_a_press_does() {
         .collect();
     assert_eq!(done, want);
 }
+
+/// 러너는 허락을 읽은 **다음에** 임대를 받는다(`harkroom-runner::mention_body::run_body`). 그 차례 그대로 불러도 채널 허가와 위임장 줄이
+/// 저마다 실린다.
+#[tokio::test]
+async fn rules_are_read_before_the_lease() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+
+    let lined = x.say(&x.a, None, "@aw-bot go").await;
+    x.tool_line(&lined, "{}", "").await;
+    let line = x.rules(&x.bot, &lined).await;
+    let l = x.lease(&lined).await;
+    let line_after = x.rules(&x.bot, &lined).await;
+    x.end(&l).await;
+
+    let plain = x.say(&x.a, None, "@aw-bot go").await;
+    x.channel_grant(&x.bot).await;
+    let grant = x.granted(&x.bot, &plain).await;
+    let l = x.lease(&plain).await;
+    let grant_after = x.granted(&x.bot, &plain).await;
+    x.end(&l).await;
+
+    assert_eq!((line_after, grant_after), (vec![RULE.to_owned()], true));
+    assert_eq!((line, grant), (vec![RULE.to_owned()], true));
+}
