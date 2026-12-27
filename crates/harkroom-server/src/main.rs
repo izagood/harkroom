@@ -6930,6 +6930,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_ledger_mandate(&pool).await;
             enable_auth_work_shadow(&pool).await;
             enable_merge_work(&pool).await;
+            enable_merge_asked_shadow(&pool).await;
             check_use_grant_revoke(&pool).await;
             Some(pool)
         }
@@ -7787,6 +7788,31 @@ async fn enable_auth_work_shadow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: auth work merge shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: auth work merge shadow off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 머지를 「시킨 일」로 본 판정의 기록 — 읽기만 하고 판정은 그대로다. 권한이 모자라면 기록하지 않는다.
+async fn enable_merge_asked_shadow(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{
+        auth_work_shadow, mandate_line_match, merge_asked_shadow, wake_origin,
+    };
+    let need: Vec<(&str, &str)> = [
+        auth_work_shadow::SHADOW_PRIVILEGES,
+        mandate_line_match::MERGE_CHECKS_MANDATE_PRIVILEGES,
+        wake_origin::AUTH_WORK_PRIVILEGES,
+        merge_asked_shadow::ASKED_PRIVILEGES,
+    ]
+    .concat();
+    match write::missing_in(pool, &need, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: merge asked shadow on");
+            merge_asked_shadow::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: merge asked shadow off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: merge asked shadow off — privilege check failed ({})",
             db_trace::kind(&e)
         ),
     }

@@ -412,6 +412,23 @@ fn parse_limits(s: Option<&str>) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// 위임장이 지금 쓸 수 있나(끝나지 않았고 7일 쉬지 않았다) — 줄 찾기([`candidate_lines`])의 첫 관문과 같은 문장이다.
+pub async fn still_valid(
+    conn: &mut sqlx::PgConnection,
+    mandate: &str,
+    now_ms: i64,
+) -> sqlx::Result<bool> {
+    let Some(cutoff) = iso(now_ms - MANDATE_IDLE_MS) else {
+        return Ok(false);
+    };
+    let owner: Option<(String,)> = sqlx::query_as(owner_sql())
+        .bind(mandate)
+        .bind(&cutoff)
+        .fetch_optional(conn)
+        .await?;
+    Ok(owner.is_some())
+}
+
 /// TS `candidateLines` — 맞는 후보 전부(순서 그대로, C-3 까지 거른 것). `used` 는 횟수를 하나 덜 센 것으로 볼 줄(판정은 늘 `None`).
 /// `lease` 는 지금 턴의 임대 — 단계로 정하는 에이전트면 소유자가 아닌 사람이 준 줄은 그 사람이 시킨 턴에만 맞는다.
 async fn candidate_lines(

@@ -122,6 +122,17 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
 - 판정을 가르지 않고 따로 세는 사실: `indirectAnswer`·`mirrorAnswer`(일괄·글·거울 답), `othersSpoke`(턴이 선 뒤 다른 사람의 글이 옴),
   `news`(담당의 소식으로 깬 턴), `olderWatch`(취소된 일보다 먼저 걸린 감시). 앞의 둘은 그 턴을 바로 깨운 답만 본다.
 
+**머지를 「시킨 일」로 본 판정의 기록**(`core/merge_asked_shadow.rs`). 머지 판정이 답할 때마다 요청 밖에서 읽어 측정 `merge.asked_shadow` 에 남긴다. 실제 판정과
+응답은 그대로다. 일·멈춤·시킨 사람·소유자·살아 있는 위임장은 지금 판정과 같은 함수로 보고, 위임장의 머지 줄 대신 `pushed`(같은 사람이 같은 뿌리 스레드에서 시킨
+일이 그 브랜치에 이 head 를 올렸다) 또는 `named`(시킨 사람이 그 스레드에서 일을 시킨 글에 `owner/name#N` 이나 PR 주소를 적었다)가 있으면 허락으로 센다.
+
+- `detail.branch`: `both_allow`·`both_deny`·`new_only`·`old_only` 는 위와 같고, 1회 승인으로 지난 머지는 `card_spared`(새 판정이면 카드가 없었다)·
+  `card_kept`(그래도 물었다)로 가른다. `error` 는 읽지 못한 것이다.
+- `detail.closed` 는 새 판정이 닫은 까닭이다. 이 판정만의 까닭은 `fork`·`source_unknown`(오퍼레이터가 PR 의 출처를 싣지 않음)·`other_head`(그 브랜치에 다른
+  head 만 올림)·`not_ours`(둘 다 없음)·`no_mandate`·`mandate_idle` 이다. 닫혔어도 `pushed`·`named` 는 읽은 만큼 적는다.
+- `detail.automation` 이 참이면 자동화가 시작한 턴이다. `pushedElsewhere` 는 같은 head 를 다른 묶음의 일도 올렸다고 적힌 것이고,
+  `branchShared` 는 head 와 상관없이 그 브랜치에 다른 묶음의 기록이 있는 것이다.
+
 **멈춤과 취소의 견줌.** 측정 `auth_work.cancel_unmarked` 가 0건이어도 모든 멈춤이 적혔다는 뜻은 아니다. `crates/harkroom-server/scripts/auth-work-stops.sql`
 에 기간을 넣어 감사 줄 `agent.turn.canceled` 를 하나씩 견준다. `missing`·`unknown_mode` 가 0이고 `unmarked:not_owner` 밖의 `unmarked:*` 를 하나씩
 설명할 수 있을 때만 빠짐이 없다고 본다. 기간은 감사에 `mode` 를 적는 판이 모두 뜬 뒤부터, 끝은 10분보다 앞선 때로 잡는다. 감사 줄 자체가
