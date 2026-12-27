@@ -458,6 +458,8 @@ UDP 소켓도 열지 않는다.
   UDP 가 막히면 직접 경로가 서지 않고, 서버는 30초 뒤 그 연결을 끊는다. 요청은 릴레이로 오가지 않는다.
 - **데이터베이스**: 쓰기 역할에 `operator_device_key`·`operator_device_challenge` 의 `select, insert, update, delete`.
   폰까지 받으려면 `session_device_key`·`session_device_challenge` 에도 같은 권한을 준다. 없으면 폰의 등록만 503 이고 나머지는 그대로다.
+  읽기 역할에는 `session_device_key` 의 `select` 를 준다(`pg_read_all_data` 가 있으면 따로 줄 것이 없다). 없으면 등록은 되는데 폰의
+  직접 연결만 거절되고, 서버 로그에 `direct: phones are not accepted` 가 한 줄 남는다.
 - **서버를 바꿔 띄울 때**: 새 서버와 옛 서버가 같은 키로 겹쳐도 된다. 이미 붙은 연결은 옛 서버에 남고, 새 연결은 나중에 릴레이에
   붙은 서버로 간다. 옛 서버가 내려가면 그 연결만 끊긴다.
 - **키가 샜으면** 새 파일로 바꾸고 다시 띄운다. **급히 끄려면** 릴레이 주소를 비우고 다시 띄운다. https 길은 그대로다.

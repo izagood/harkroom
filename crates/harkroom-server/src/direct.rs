@@ -25,7 +25,7 @@ use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, broadcast, watch};
@@ -528,11 +528,26 @@ async fn load_phones(pool: &PgPool) -> Result<Vec<(String, String, String)>, sql
         .await
     {
         Err(sqlx::Error::Database(e)) if matches!(e.code().as_deref(), Some("42P01" | "42501")) => {
+            if !PHONES_UNREADABLE.swap(true, Ordering::Relaxed) {
+                eprintln!(
+                    "direct: phones are not accepted, the read role cannot read session_device_key ({})",
+                    e.code().unwrap_or_default()
+                );
+            }
             Ok(Vec::new())
+        }
+        Ok(rows) => {
+            if PHONES_UNREADABLE.swap(false, Ordering::Relaxed) {
+                eprintln!("direct: phones are accepted again");
+            }
+            Ok(rows)
         }
         r => r,
     }
 }
+
+/// 폰 표를 못 읽는 중인가 — 확인할 때마다가 아니라 바뀔 때만 로그에 남긴다.
+static PHONES_UNREADABLE: AtomicBool = AtomicBool::new(false);
 
 fn read<T>(l: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     l.read().unwrap_or_else(|e| e.into_inner())

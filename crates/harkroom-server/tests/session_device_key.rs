@@ -189,7 +189,20 @@ async fn register(s: &Server, token: &str, key: &SecretKey) -> (u16, Value) {
     call(s, Method::PUT, KEY, token, body).await
 }
 
-async fn dial(key: &SecretKey, s: &Server) -> Result<Connection, String> {
+/// 폰이 연 연결. 연결은 `Endpoint` 를 붙들지 않고, `Endpoint` 가 사라지면 연결도 끊긴다 — 쓰는 동안 함께 쥔다.
+struct Dialed {
+    conn: Connection,
+    _endpoint: Endpoint,
+}
+
+impl std::ops::Deref for Dialed {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+async fn dial(key: &SecretKey, s: &Server) -> Result<Dialed, String> {
     let ep = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .secret_key(key.clone())
@@ -205,14 +218,18 @@ async fn dial(key: &SecretKey, s: &Server) -> Result<Connection, String> {
             to = to.with_ip_addr(([127, 0, 0, 1], b.port()).into());
         }
     }
-    tokio::time::timeout(Duration::from_secs(10), ep.connect(to, ALPN))
+    let conn = tokio::time::timeout(Duration::from_secs(10), ep.connect(to, ALPN))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(Dialed {
+        conn,
+        _endpoint: ep,
+    })
 }
 
 /// 등록이 다른 서버의 허용 목록에 닿을 때까지 되풀이해 붙는다. 첫 요청이 답을 받아야 붙은 것이다.
-async fn connect(key: &SecretKey, s: &Server) -> Connection {
+async fn connect(key: &SecretKey, s: &Server) -> Dialed {
     for _ in 0..50 {
         if let Ok(c) = dial(key, s).await
             && let Ok((200, _)) = over(&c, "/open", &[]).await
