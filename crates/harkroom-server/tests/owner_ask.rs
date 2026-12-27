@@ -302,7 +302,17 @@ impl Env {
         .await;
         let mut c = self.pool.acquire().await.unwrap();
         let now = one(&self.pool, "select now()::text", &[]).await;
-        principal_shadow::stamp_post(&mut c, &m, &self.agent, &cause, &now).await;
+        if let Some((value, branch)) =
+            principal_shadow::read_post(&mut c, &self.agent, &cause, &now).await
+        {
+            sqlx::query("update message set shadow_principal_id = $2::uuid, shadow_principal_branch = $3 where id = $1::uuid")
+                .bind(&m)
+                .bind(value)
+                .bind(branch)
+                .execute(&mut *c)
+                .await
+                .unwrap();
+        }
         self.wake_on(&m, reason).await;
         self.issued(&m).await
     }

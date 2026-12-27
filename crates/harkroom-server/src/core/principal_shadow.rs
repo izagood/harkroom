@@ -210,14 +210,12 @@ fn build_shadow_sql() -> String {
 pub const LEASE_STAMP_SQL: &str = "update secret_turn_lease set shadow_principal_id = $2::uuid, shadow_principal_branch = $3 \
       where id = $1::uuid";
 
-/// 에이전트 `$2` 가 원인 `$3` 으로 받은 살아 있는(`$4` 시각) 임대의 새 값과 갈래를 글 `$1` 에 옮겨 적는다. 계산하지 않은 임대는 0줄이고,
-/// 계산했는데 빈 값이면 갈래만 적힌다.
-pub const POST_STAMP_SQL: &str = "update message m set shadow_principal_id = x.id, shadow_principal_branch = x.branch \
-       from (select l.shadow_principal_id as id, l.shadow_principal_branch as branch from secret_turn_lease l \
-              where l.agent_id = $2::uuid and l.cause_message_id = $3::uuid and l.ended_at is null \
-                and l.expires_at > $4::timestamptz and l.shadow_principal_branch is not null \
-              order by l.created_at desc limit 1) x \
-      where m.id = $1::uuid";
+/// 에이전트 `$1` 이 원인 `$2` 로 받은 살아 있는(`$3` 시각) 임대의 새 값과 갈래 — 그 턴이 쓰는 글의 INSERT 에 싣는다. 계산하지 않은
+/// 임대는 0줄이고, 계산했는데 빈 값이면 갈래만 있다.
+pub const POST_VALUE_SQL: &str = "select l.shadow_principal_id::text, l.shadow_principal_branch from secret_turn_lease l \
+      where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and l.ended_at is null \
+        and l.expires_at > $3::timestamptz and l.shadow_principal_branch is not null \
+      order by l.created_at desc limit 1";
 
 /// 서버가 세운 사용 한도 대기 줄 `$1` 에, 한도에 걸린 턴(에이전트 `$2`·원인 글 `$3`)의 가장 새 임대 값을 옮겨 적는다. 실패를 알릴 때는
 /// 그 턴의 임대가 막 끝났을 수 있어서 끝난 지 10분까지 본다. 줄과 같은 채널·스레드의 임대만이다.
@@ -447,34 +445,34 @@ pub async fn stamp_lease(conn: &mut PgConnection, lease_id: &str, d: &Decision) 
     }
 }
 
-/// 에이전트 글 `message_id` 에 그 턴 임대의 새 값을 옮겨 적는다. 꺼져 있으면 아무것도 하지 않는다.
-pub async fn stamp_post(
+/// 에이전트 글에 실을 그 턴 임대의 (새 값, 갈래). 꺼져 있거나 계산하지 않은 임대거나 못 읽으면 `None` — 글 쓰기는 이어진다(저장점).
+pub async fn read_post(
     conn: &mut PgConnection,
-    message_id: &str,
     agent_id: &str,
     cause_message_id: &str,
     now_iso: &str,
-) {
+) -> Option<(Option<String>, String)> {
     use sqlx::Connection;
     if !ready() {
-        return;
+        return None;
     }
     let Ok(mut sp) = conn.begin().await else {
         eprintln!("principal shadow: post skipped (savepoint)");
-        return;
+        return None;
     };
-    let r = sqlx::query(POST_STAMP_SQL)
-        .bind(message_id)
+    let r = sqlx::query_as::<_, (Option<String>, String)>(POST_VALUE_SQL)
         .bind(agent_id)
         .bind(cause_message_id)
         .bind(now_iso)
-        .execute(&mut *sp)
+        .fetch_optional(&mut *sp)
         .await;
     match r {
-        Ok(_) => {
+        Ok(v) => {
             if sp.commit().await.is_err() {
                 eprintln!("principal shadow: post skipped (release)");
+                return None;
             }
+            v
         }
         Err(e) => {
             eprintln!(
@@ -482,6 +480,7 @@ pub async fn stamp_post(
                 e.as_database_error().map_or("io", |_| "db")
             );
             let _ = sp.rollback().await;
+            None
         }
     }
 }
@@ -689,7 +688,6 @@ mod tests {
         let col = concat!("principal_", "account_id");
         for sql in [
             LEASE_STAMP_SQL,
-            POST_STAMP_SQL,
             WAIT_LINE_STAMP_SQL,
             WAIT_LINE_MERGE_SQL,
             WATCH_LINE_STAMP_SQL,
@@ -720,8 +718,8 @@ mod tests {
         // 닫힌 깨움은 세지 않는다.
         assert_eq!(read.matches("state <> 'canceled'").count(), 2);
         // 옮겨 적기는 살아 있는 임대에서만, 계산한 임대에서만.
-        assert!(POST_STAMP_SQL.contains("l.ended_at is null"));
-        assert!(POST_STAMP_SQL.contains("l.shadow_principal_branch is not null"));
+        assert!(POST_VALUE_SQL.contains("l.ended_at is null"));
+        assert!(POST_VALUE_SQL.contains("l.shadow_principal_branch is not null"));
     }
 
     /// 계산한 글은 그 값 그대로 읽는다 — 비었으면 모름이고 지금 칸으로 떨어지지 않는다. 글에서 읽는 자리는 모두 같은 식이다.
@@ -738,8 +736,11 @@ mod tests {
         assert!(!rest.contains("coalesce(b.shadow") && !rest.contains("coalesce(os.shadow"));
         assert!(!rest.contains("os.principal_") && !rest.contains("rm.principal_"));
         // 옮겨 적기는 빈 값도 갈래와 함께 적는다.
-        assert!(POST_STAMP_SQL.contains("shadow_principal_branch = x.branch"));
-        assert!(!POST_STAMP_SQL.contains("x.id is not null"));
+        assert!(
+            POST_VALUE_SQL
+                .starts_with("select l.shadow_principal_id::text, l.shadow_principal_branch ")
+        );
+        assert!(!POST_VALUE_SQL.contains("l.shadow_principal_id is not null"));
     }
 
     /// 갈래를 고르는 순서가 지금 값을 정하는 골든과 같다 — 한쪽만 바뀌면 여기서 깨진다.

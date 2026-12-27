@@ -125,7 +125,6 @@ pub const MESSAGE_POST_SEQUENCE_PRIVILEGES: &[(&str, &str)] = &[("event_outbox_i
 /// TS `planAutoStamp` 의 도장.
 const PLAN_AUTO_STAMP_SQL: &str =
     "update message set mandate_id = $2::uuid, principal_account_id = $3::uuid where id = $1::uuid";
-const SET_PRINCIPAL_SQL: &str = "update message set principal_account_id = $2::uuid, principal_cause_reasons = $3 where id = $1::uuid";
 /// R5 그림 버튼 누름 줄(`ui_action`)의 도장 — principal 은 누른 사람의 세션 계정이고 위임 키는 끊는다(조건 2′).
 /// principal 을 적는 문장은 이 모듈에만 둔다(`ledger_mandate` 가드) — 값은 라우트가 인증한 세션에서만 온다.
 pub(crate) const UI_ACTION_STAMP_SQL: &str =
@@ -170,7 +169,6 @@ struct Sql {
     reply_open: String,
     reply_close: String,
     reply_lock_class: i32,
-    set_mandate: String,
 }
 
 /// C1c-3a 갈래 판정(TS 동작이 아니라 **어느 쪽이 맡을지**) — 이 스레드에 답하면 TS 가 아직 Rust 에 없는 부수효과를 내는가.
@@ -341,7 +339,6 @@ fn sql() -> &'static Sql {
             close_item_v2: frag("close_reply_item_v2"),
             reply_open: frag("reply_grant_open"),
             reply_close: frag("reply_grant_close"),
-            set_mandate: frag("message_set_mandate"),
             reply_lock_class: frag("reply_grant_lock_class")
                 .parse()
                 .expect("reply grant lock class"),
@@ -1066,6 +1063,19 @@ pub(crate) async fn post_tx(
         author,
     )
     .await?;
+    // 에이전트 글의 위임 키와 그림자 값 — 이 원인으로 받은 살아 있는 임대에서 읽어 INSERT 에 싣는다(뒤따르는 UPDATE 없음 — 긴 글의
+    // UPDATE 는 검색 색인을 다시 건드린다). 사람·세션 글은 비운다. principal 은 위에서 같은 임대로 이미 읽었다.
+    let (mandate_key, shadow) = match (author_is_agent, origin.chain_cause) {
+        (true, Some(c)) => (
+            cause_link::mandate_for_agent_post(&mut tx, author, c, now_ms(), iso_ms).await?,
+            super::principal_shadow::read_post(&mut tx, author, c, &iso_ms(now_ms())).await,
+        ),
+        _ => (None, None),
+    };
+    let (shadow_value, shadow_branch) = match shadow {
+        Some((v, b)) => (v, Some(b)),
+        None => (None, None),
+    };
     let id: String = sqlx::query_scalar(s.insert.as_str())
         .bind(channel)
         .bind(root)
@@ -1078,6 +1088,11 @@ pub(crate) async fn post_tx(
         .bind(origin.ui.as_ref().map(Value::to_string))
         .bind(lane.as_str())
         .bind(work_id)
+        .bind(mandate_key)
+        .bind(principal.as_ref().map(|(p, _)| p))
+        .bind(principal.as_ref().map(|(_, reasons)| reasons))
+        .bind(shadow_value)
+        .bind(shadow_branch)
         .fetch_one(&mut *tx)
         .await?;
     if !attachment_ids.is_empty() {
@@ -1187,28 +1202,7 @@ pub(crate) async fn post_tx(
     .await?;
     // 위임은 부름만 본다 — TS 는 `thread_reply` 를 넣기 **앞에서** 판정한다.
     let called = notified_in_order(&mut tx, &id, &notified_set, false).await?;
-    // TS 는 사람·세션 글만 위임을 적는다. 에이전트 글은 원인(살아 있는 임대)이 있을 때만 그 위임과 principal 을 잇는다(C1c-4c).
-    if let (true, Some(c)) = (author_is_agent, origin.chain_cause) {
-        if let Some(m) =
-            cause_link::mandate_for_agent_post(&mut tx, author, c, now_ms(), iso_ms).await?
-        {
-            sqlx::query(s.set_mandate.as_str())
-                .bind(&id)
-                .bind(&m)
-                .execute(&mut *tx)
-                .await?;
-        }
-        if let Some((p, reasons)) = &principal {
-            sqlx::query(SET_PRINCIPAL_SQL)
-                .bind(&id)
-                .bind(p)
-                .bind(reasons)
-                .execute(&mut *tx)
-                .await?;
-        }
-        // 그림자 칸 — 그 턴 임대의 새 값을 옆 칸에 옮겨 적기만 한다(읽는 판정 없음, 실패는 삼킨다).
-        super::principal_shadow::stamp_post(&mut tx, &id, author, c, &iso_ms(now_ms())).await;
-    }
+    // 에이전트 글의 위임 키·principal 은 위 INSERT 가 이미 실었다. 아래는 사람·세션 글만이다.
     // TS `stampHumanMandate` 는 `kind === 'user'` 인 사람 글만 — 시스템 줄은 위임 키를 만들지도 잇지도 않는다.
     let mandate = match (author_is_agent || origin.system, root) {
         (true, _) => None,
@@ -1671,10 +1665,10 @@ pub(crate) async fn post_tx(
             _ => None,
         },
     };
-    // CL-9 N5 — 위임 작업 행을 위임 글과 같은 tx 에서 세우고 글을 그 일에 붙인다. 꺼져 있거나 되돌렸으면 커밋 뒤 예전 길(그림자).
+    // CL-9 N5 — 위임 작업 행을 위임 글과 같은 tx 에서 세운다(글 행은 고치지 않는다). 꺼져 있거나 되돌렸으면 커밋 뒤 예전 길(그림자).
     let mut delegation_work_after_commit = delegation_id.is_some();
     if let Some(d) = &delegation_id
-        && super::message_work::delegation_in_tx(&mut tx, d, &id).await?
+        && super::message_work::delegation_in_tx(&mut tx, d).await?
     {
         delegation_work_after_commit = false;
     }

@@ -1,6 +1,6 @@
 //! CL-9 N5 — 글을 일에 붙이기(`message.work_id`, 240)와 위임 작업 행을 위임 글과 같은 tx 로 세우기를 실제 스키마에서 본다.
 //! ① 꺼져 있으면(권한 확인 전) 위임 글·작업 로그 글 모두 `work_id` 가 빈다 ② 켜면 `agent.call` 이 돌아온 순간 하위 작업 행이
-//! 이미 있고(커밋 뒤 따로 적지 않는다) 위임 글이 그 일에 붙는다 ③ 담당의 작업 로그 글(진행)은 그 하위 작업에 붙는다
+//! 이미 있고(커밋 뒤 따로 적지 않는다) 피드가 위임 글을 그 일로 읽는다(글 행은 고치지 않는다) ③ 담당의 작업 로그 글(진행)은 그 하위 작업에 붙는다
 //! ④ 위임자의 진행 글은 위임자의 일(부모)에 붙는다 ⑤ 사람 글·채팅 칸 글은 비운다 ⑥ 작업 표 읽기가 깨져도 글 쓰기는 되고 칸만 빈다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::auth::Account;
@@ -65,6 +65,19 @@ async fn work_of(pool: &PgPool, message: &str) -> Option<String> {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+/// 피드가 읽는 일(`WORK_OF_SQL`).
+async fn feed_work(pool: &PgPool, root: &str, message: &str) -> Option<String> {
+    let rows: Vec<(String, String, Option<String>, Option<String>)> =
+        sqlx::query_as(harkroom_server::core::msg_list::WORK_OF_SQL)
+            .bind(root)
+            .bind(vec![message.to_owned()])
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert!(rows.len() <= 1, "{rows:?}");
+    rows.into_iter().next().map(|r| r.1)
 }
 
 async fn lane_of(pool: &PgPool, message: &str) -> Option<String> {
@@ -173,6 +186,7 @@ async fn posts_are_attached_to_their_work_in_the_post_tx() {
     let off = call("off").await;
     let (off_msg, off_works) = delegation_works(&pool, &off).await;
     assert_eq!(work_of(&pool, &off_msg).await, None);
+    assert_eq!(feed_work(&pool, &root, &off_msg).await, None);
     assert!(off_works.is_empty(), "{off_works:?}");
 
     work_shadow::enable(pool.clone());
@@ -184,7 +198,10 @@ async fn posts_are_attached_to_their_work_in_the_post_tx() {
     let (on_msg, on_works) = delegation_works(&pool, &on).await;
     assert_eq!(on_works.len(), 1, "{on_works:?}");
     assert_eq!(lane_of(&pool, &on_msg).await.as_deref(), Some("work"));
-    assert_eq!(work_of(&pool, &on_msg).await, Some(on_works[0].clone()));
+    assert_eq!(
+        feed_work(&pool, &root, &on_msg).await,
+        Some(on_works[0].clone())
+    );
     let state: String = sqlx::query_scalar("select state from work where id = $1::uuid")
         .bind(&on_works[0])
         .fetch_one(&pool)
@@ -244,11 +261,7 @@ async fn posts_are_attached_to_their_work_in_the_post_tx() {
             .unwrap(),
         None
     );
-    assert!(
-        !message_work::delegation_in_tx(&mut tx, &on, &on_msg)
-            .await
-            .unwrap()
-    );
+    assert!(!message_work::delegation_in_tx(&mut tx, &on).await.unwrap());
     assert_eq!(message_work::fallbacks(), before + 2);
     let one: i32 = sqlx::query_scalar("select 1")
         .fetch_one(&mut *tx)
@@ -259,13 +272,41 @@ async fn posts_are_attached_to_their_work_in_the_post_tx() {
 
     // 되풀이 — 이미 선 위임에 다시 불러도 새 행이 서지 않고 글의 칸도 그대로다.
     let mut tx = pool.begin().await.unwrap();
-    assert!(
-        message_work::delegation_in_tx(&mut tx, &on, &on_msg)
-            .await
-            .unwrap()
-    );
+    assert!(message_work::delegation_in_tx(&mut tx, &on).await.unwrap());
     tx.commit().await.unwrap();
     let (_, again) = delegation_works(&pool, &on).await;
     assert_eq!(again, on_works);
-    assert_eq!(work_of(&pool, &on_msg).await, Some(on_works[0].clone()));
+    assert_eq!(
+        feed_work(&pool, &root, &on_msg).await,
+        Some(on_works[0].clone())
+    );
+
+    // 옛 판이 쓴 글(칸을 하위 작업으로 고쳐 적음)도 같은 값이다.
+    sqlx::query("update message set work_id = $2::uuid where id = $1::uuid")
+        .bind(&on_msg)
+        .bind(&on_works[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        feed_work(&pool, &root, &on_msg).await,
+        Some(on_works[0].clone())
+    );
+    // 커밋 뒤 따로 선 하위 작업(옛 그림자 길)은 글의 칸을 바꿔 읽지 않는다 — 빈 글은 여전히 비고, 적힌 글은 적힌 값이다.
+    work_shadow::delegation_created_with(&pool, &off)
+        .await
+        .unwrap();
+    let (_, late) = delegation_works(&pool, &off).await;
+    assert_eq!(late.len(), 1);
+    assert_eq!(feed_work(&pool, &root, &off_msg).await, None);
+    sqlx::query("update message set work_id = $2::uuid where id = $1::uuid")
+        .bind(&off_msg)
+        .bind(&lead_work)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        feed_work(&pool, &root, &off_msg).await,
+        Some(lead_work.clone())
+    );
 }
