@@ -13,9 +13,12 @@
 //!   ([`super::principal_shadow`])이 있을 때, 또는 원인 글이 사람이 그림 버튼을 누르거나 체크 목록을 다 채운 줄일 때([`presser`]).
 //!   셋 다 아니거나 읽지 못하면 싣지 않는다. 누가 시켰는지는 가르지 않는다 — 그것은 [`super::grant_key`] 다.
 //! - 누름 줄은 채널 도구 허가에만 쓴다. 임대의 일과 시킨 사람은 빈 채로 두므로 위임장 줄·머지·비밀, 그 턴이 넘긴 일과 예약에는 닿지 않는다.
+//! - 러너는 허락을 읽은 다음에 임대를 받는다. 그래서 [`read`] 는 살아 있는 임대가 있으면 거기 적힌 값을, 없으면 곧 낼 임대에 적힐 값
+//!   ([`super::turn_lease::foresee`])을 쓴다. 요청 하나에서 값은 한 번만 정하고, 7일 허가의 시킨 사람·채널 허가·위임장 줄이 모두 그 값을 쓴다.
+//!   권한 카드·머지·비밀은 지금처럼 살아 있는 임대만 본다.
 //! - 정확한 명령 승인은 여기서 다루지 않는다(그 스레드 안에서만 통한다).
 use super::auth_work_shadow::{
-    BLANK_SQL, Closed, LEASE_SQL, SHADOW_PRIVILEGES, Seen, reach, recorded,
+    BLANK_SQL, Closed, ORIGINS_SQL, SHADOW_PRIVILEGES, Seen, reach, recorded,
 };
 use super::wake_origin::AUTH_WORK_PRIVILEGES;
 use serde_json::{Value, json};
@@ -55,7 +58,7 @@ pub const PRESSER_PRIVILEGES: &[(&str, &str)] = &[
     ("account.disabled_at", "SELECT"),
 ];
 
-/// 도구 줄 읽기 한 번 — `value` 는 실은 줄 수, `ref_id` 는 임대 id, `detail` 은 [`Judged::detail`]. 켜졌을 때만 적는다.
+/// 도구 줄 읽기 한 번 — `value` 는 실은 줄 수, `ref_id` 는 임대 id, `detail` 은 [`Read::detail`]. 켜졌을 때만 적는다.
 pub const KIND_TOOL_WORK: &str = "auth_work.tool_lines";
 
 /// 채널 도구 허가 읽기 한 번 — `value` 는 싣지 않은 규칙 수, `detail.starter` 는 [`Starter::code`]. 켜졌을 때만 적는다.
@@ -72,11 +75,37 @@ pub fn on() -> bool {
     POOL.get().is_some()
 }
 
+/// 곧 낼 임대의 값([`super::turn_lease::foresee`])이 더 읽는 칸 — 임대를 내는 쪽이 이미 읽는 것들이다.
+const FORESEE_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret_turn_lease.id", "SELECT"),
+    ("secret_turn_lease.agent_id", "SELECT"),
+    ("secret_turn_lease.cause_message_id", "SELECT"),
+    ("secret_turn_lease.created_at", "SELECT"),
+    ("secret_turn_lease.expires_at", "SELECT"),
+    ("secret_turn_lease.ended_at", "SELECT"),
+    ("secret_turn_lease.last_renewed_at", "SELECT"),
+    ("agent_config.account_id", "SELECT"),
+    ("agent_config.owner_account_id", "SELECT"),
+    ("agent_wake.message_id", "SELECT"),
+    ("agent_wake.account_id", "SELECT"),
+    ("agent_wake.mandate_id", "SELECT"),
+    ("agent_wake.created_at", "SELECT"),
+    ("mandate.channel_id", "SELECT"),
+    ("mandate.thread_root_id", "SELECT"),
+    ("mandate.last_activity_at", "SELECT"),
+];
+
 /// 판정이 읽는 권한 — 전부 SELECT 다. 줄 자체는 도구 허가를 읽는 풀이 지금처럼 읽는다.
 pub fn privileges() -> Vec<(&'static str, &'static str)> {
     let mut v = SHADOW_PRIVILEGES.to_vec();
     v.extend_from_slice(PRESSER_PRIVILEGES);
     v.extend(AUTH_WORK_PRIVILEGES.iter().filter(|(_, p)| *p == "SELECT"));
+    v.extend(FORESEE_PRIVILEGES);
+    v.extend(
+        super::principal_shadow::SHADOW_PRIVILEGES
+            .iter()
+            .filter(|(_, p)| *p == "SELECT"),
+    );
     v.extend([
         ("secret_turn_lease.operator_id", "SELECT"),
         ("secret_turn_lease.channel_id", "SELECT"),
@@ -97,22 +126,52 @@ pub fn privileges() -> Vec<(&'static str, &'static str)> {
     v
 }
 
-/// 이 턴의 살아 있는 임대 — 에이전트 `$1` · 원인 글 `$2` · 오퍼레이터 `$3` · 채널 `$4`. (에이전트, 원인 글)에 많아야 하나다(157).
-const TURN_SQL: &str = "select l.id::text from secret_turn_lease l \
-      where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and l.operator_id = $3::uuid and l.channel_id = $4::uuid \
-        and l.ended_at is null and l.expires_at > now()";
+/// 에이전트 `$1` · 원인 글 `$2` · 오퍼레이터 `$3` 의 살아 있는 임대 — id · 채널 · 위임장 · 일 · 시킨 사람이 적혀 있나([`STARTER_SQL`] 과 같은 칸).
+/// (에이전트, 원인 글)에 많아야 하나다(157).
+const TURN_SQL: &str = "select l.id::text, l.channel_id::text, l.mandate_id::text, l.auth_work_id::text, \
+            l.shadow_principal_branch is not null and l.shadow_principal_id is not null \
+       from secret_turn_lease l \
+      where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and l.operator_id = $3::uuid \
+        and l.ended_at is null and l.expires_at > now() \
+      order by l.created_at desc limit 1";
 
-/// 임대 `$1` 이 「이번 턴만」 카드의 답으로 깬 턴이면 그 줄 — (위임장, 줄). 원인 글이 이 에이전트가 이 채널에서 낸, 승인된 도구 요청의
-/// 카드이고, 줄이 그 요청에서 나와 이 에이전트와 이 턴에만 걸렸고, 임대의 위임장에 있을 때만. 셋째 칸은 카드를 세운 턴의 일(`auth_work_card`) — 있으면 부르는 쪽이 [`reach`] 로 본다.
+/// 에이전트 `$1` · 원인 글 `$2` · 일 `$3` — 그 일을 시킨 사람(이 에이전트가 담당일 때만) · 원인 글이 누름 줄이면 누른 사람.
+const PEOPLE_SQL: &str = concat!(
+    "select (select k.requester_account_id::text from auth_work k where k.id = $3::uuid and k.assignee_account_id = l.agent_id), ",
+    presser!("l"),
+    "::text from (select $1::uuid as agent_id, $2::uuid as cause_message_id) l"
+);
+
+/// 일이 없는 턴(에이전트 `$1` · 원인 글 `$2` · 채널 `$3` · 위임장 `$4`)이 「이번 턴만」 카드의 답으로 깬 것이면 그 줄 — (위임장, 줄). 원인 글이 이
+/// 에이전트가 이 채널에서 낸, 승인된 도구 요청의 카드이고, 줄이 그 요청에서 나와 이 에이전트와 이 턴에만 걸렸고, 턴의 위임장에 있을 때만.
+/// 셋째 칸은 카드를 세운 턴의 일(`auth_work_card`) — 있으면 부르는 쪽이 [`reach`] 로 본다.
 /// 기한, 위임장의 유효, 승인한 사람이 지금도 정할 수 있는지는 줄을 읽는 쪽([`super::grant_reads`])이 다른 줄과 똑같이 본다.
-const ONCE_SQL: &str = "select l.mandate_id::text, l.id::text, c.auth_work_id::text from secret_turn_lease t \
-       join permission_request r on r.card_message_id = t.cause_message_id and r.agent_id = t.agent_id \
-        and r.channel_id = t.channel_id and r.kind = 'tool' and r.status = 'granted' \
-       join mandate_line l on l.request_id = r.id and l.mandate_id = t.mandate_id and l.cap = 'tool' and l.revoked_at is null \
-        and l.agent_ids = array[t.agent_id] and l.limits->>'turnCause' = t.cause_message_id::text and l.limits ? 'until' \
-       left join auth_work_card c on c.message_id = t.cause_message_id \
-      where t.id = $1::uuid and t.auth_work_id is null \
+const ONCE_SQL: &str = "select l.mandate_id::text, l.id::text, c.auth_work_id::text from permission_request r \
+       join mandate_line l on l.request_id = r.id and l.mandate_id = $4::uuid and l.cap = 'tool' and l.revoked_at is null \
+        and l.agent_ids = array[$1::uuid] and l.limits->>'turnCause' = $2::uuid::text and l.limits ? 'until' \
+       left join auth_work_card c on c.message_id = r.card_message_id \
+      where r.card_message_id = $2::uuid and r.agent_id = $1::uuid and r.channel_id = $3::uuid \
+        and r.kind = 'tool' and r.status = 'granted' \
       limit 1";
+
+/// [`BLANK_SQL`] 을 임대 대신 에이전트 `$1` · 원인 글 `$2` 로 읽는 판.
+fn blank_sql() -> &'static str {
+    static S: OnceLock<String> = OnceLock::new();
+    S.get_or_init(|| {
+        let mut out = BLANK_SQL.to_owned();
+        for (from, to) in [
+            (
+                "from secret_turn_lease l left join",
+                "from (select $1::uuid as agent_id, $2::uuid as cause_message_id) l left join",
+            ),
+            (" where l.id = $1::uuid", ""),
+        ] {
+            assert_eq!(out.matches(from).count(), 1, "{from}");
+            out = out.replacen(from, to, 1);
+        }
+        out
+    })
+}
 
 /// 읽는 턴.
 #[derive(Debug, Clone, Copy)]
@@ -120,7 +179,7 @@ pub struct Turn<'a> {
     pub agent: &'a str,
     pub operator: &'a str,
     pub channel: &'a str,
-    pub cause: &'a str,
+    pub cause: Option<&'a str>,
 }
 
 /// 판정 하나.
@@ -134,89 +193,208 @@ pub struct Judged {
     pub card: Option<&'static str>,
     /// 닫은 까닭([`Closed::code`]). 읽지 못했으면 `error`.
     pub closed: Option<&'static str>,
-    pub lease: Option<String>,
     pub seen: Seen,
 }
 
-impl Judged {
-    /// 측정 줄의 `detail` — id 와 갈래만. 규칙은 싣지 않는다.
-    pub fn detail(&self) -> Value {
+/// 요청 하나에서 읽은 것. 허락을 싣는 갈래마다 임대를 따로 읽지 않는다.
+#[derive(Debug)]
+pub struct Read {
+    pub starter: Starter,
+    /// 7일 도구 허가의 시킨 사람 — 일을 시킨 사람, 일이 비었으면 누른 사람([`super::grant_key`] 의 도구 판과 같은 값).
+    pub asker: Option<String>,
+    pub judged: Judged,
+    /// 값의 출처 — `lease`(살아 있는 임대) · `foreseen`(곧 낼 임대) · 그 밖은 읽을 턴이 없는 까닭.
+    pub basis: &'static str,
+    pub lease: Option<String>,
+}
+
+impl Read {
+    /// 줄 판정의 `detail` — id 와 갈래만. 규칙은 싣지 않는다.
+    pub fn detail(&self, cause: &str) -> Value {
+        let j = &self.judged;
         json!({
-            "closed": self.closed,
-            "work": self.seen.work,
-            "root": self.seen.root,
-            "origins": self.seen.origins,
-            "otherThread": self.seen.other_thread,
-            "mandate": self.mandate,
-            "once": self.only.is_some(),
-            "blank": self.seen.blank,
-            "card": self.card,
+            "closed": j.closed,
+            "work": j.seen.work,
+            "root": j.seen.root,
+            "origins": j.seen.origins,
+            "otherThread": j.seen.other_thread,
+            "mandate": j.mandate,
+            "once": j.only.is_some(),
+            "blank": j.seen.blank,
+            "card": j.card,
+            "basis": self.basis,
+            "cause": cause,
         })
     }
 
-    /// 읽은 뒤 한 번 적는다 — 기다리지 않는다. `lines` 는 실은 줄 수.
-    pub fn record(self, t: Turn<'_>, lines: usize) {
+    /// 채널 허가를 읽은 결과를 적는다 — 기다리지 않는다. `withheld` 는 싣지 않은 규칙 수.
+    pub fn record_grants(&self, t: Turn<'_>, withheld: usize) {
+        self.record(
+            KIND_TOOL_GRANTS,
+            t,
+            withheld,
+            json!({ "starter": self.starter.code(), "basis": self.basis, "cause": t.cause }),
+        );
+    }
+
+    /// 위임장 줄을 읽은 결과를 적는다 — 기다리지 않는다. `lines` 는 실은 줄 수, 줄을 읽지 못했으면 `None`.
+    pub fn record_lines(&self, t: Turn<'_>, lines: Option<usize>) {
+        if let Some(cause) = t.cause {
+            let mut detail = self.detail(cause);
+            if lines.is_none() {
+                detail["closed"] = json!("error");
+            }
+            self.record(KIND_TOOL_WORK, t, lines.unwrap_or_default(), detail);
+        }
+    }
+
+    fn record(&self, kind: &'static str, t: Turn<'_>, value: usize, detail: Value) {
         super::measure::record(super::measure::Event {
-            kind: KIND_TOOL_WORK,
-            value: i64::try_from(lines).ok(),
-            detail: Some(self.detail()),
+            kind,
+            value: i64::try_from(value).ok(),
+            detail: Some(detail),
             account_id: Some(t.agent.to_owned()),
             channel_id: Some(t.channel.to_owned()),
             thread_root_id: None,
-            ref_id: self.lease,
+            ref_id: self.lease.clone(),
         });
     }
 }
 
-/// 이 턴이 도구 줄을 찾을 위임장. 꺼져 있으면 `None` — 부르는 쪽이 임대의 위임장을 본다. 실패도 닫힌 판정으로 돌려준다.
-pub async fn judge(t: Turn<'_>) -> Option<Judged> {
+/// 이 턴의 도구 허락을 정하는 값들. 꺼져 있으면 `None` — 부르는 쪽이 예전 길로 읽는다. 실패도 닫힌 값으로 돌려준다.
+pub async fn read(t: Turn<'_>) -> Option<Read> {
     let pool = POOL.get()?;
-    let mut j = Judged::default();
-    match decide(pool, t, &mut j).await {
-        Ok(Ok(m)) => j.mandate = Some(m),
-        Ok(Err(c)) => j.closed = Some(c.code()),
-        Err(e) => {
-            eprintln!("tool work: not judged ({})", crate::db_trace::kind(&e));
-            j.closed = Some("error");
+    let mut r = Read {
+        starter: Starter::Unread,
+        asker: None,
+        judged: Judged::default(),
+        basis: "error",
+        lease: None,
+    };
+    if let Err(e) = fill(pool, t, &mut r).await {
+        eprintln!("tool work: not judged ({})", crate::db_trace::kind(&e));
+        r.judged.closed = Some("error");
+        r.judged.mandate = None;
+        r.judged.only = None;
+    }
+    Some(r)
+}
+
+/// 턴의 값 — 임대에 적힌 것이거나 적힐 것.
+struct Basis {
+    channel: String,
+    mandate: Option<String>,
+    work: Option<String>,
+    asker: bool,
+}
+
+/// 모든 문장이 같은 때의 DB 를 본다. 읽기만 한다.
+async fn fill(pool: &PgPool, t: Turn<'_>, r: &mut Read) -> sqlx::Result<()> {
+    let mut tx = pool
+        .begin_with("begin isolation level repeatable read read only")
+        .await?;
+    let basis = match t.cause {
+        Some(cause) => basis(&mut tx, t, cause, r).await?,
+        None => {
+            r.basis = "no_cause";
+            None
+        }
+    };
+    let (Some(b), Some(cause)) = (basis, t.cause) else {
+        r.starter = Starter::Nobody;
+        r.judged.closed = Some(Closed::NoWork.code());
+        return Ok(());
+    };
+    let (requester, press): (Option<String>, Option<String>) = sqlx::query_as(PEOPLE_SQL)
+        .bind(t.agent)
+        .bind(cause)
+        .bind(b.work.as_deref())
+        .fetch_one(&mut *tx)
+        .await?;
+    r.starter = Starter::of(b.work.is_some(), b.asker, press.is_some());
+    r.asker = if b.work.is_some() { requester } else { press };
+    if !b.channel.eq_ignore_ascii_case(t.channel) {
+        r.judged.closed = Some(Closed::NoWork.code());
+        return Ok(());
+    }
+    match decide(&mut tx, t.agent, cause, &b, &mut r.judged).await? {
+        Ok(m) => r.judged.mandate = Some(m),
+        Err(c) => r.judged.closed = Some(c.code()),
+    }
+    Ok(())
+}
+
+/// 살아 있는 임대가 있으면 그것만 본다 — 비었거나 채널이 달라도 곧 낼 임대로 이어 보지 않는다. 곧 낼 임대는 채널까지 같아야 한다.
+async fn basis(
+    conn: &mut sqlx::PgConnection,
+    t: Turn<'_>,
+    cause: &str,
+    r: &mut Read,
+) -> sqlx::Result<Option<Basis>> {
+    type Row = (String, String, Option<String>, Option<String>, bool);
+    let live: Option<Row> = sqlx::query_as(TURN_SQL)
+        .bind(t.agent)
+        .bind(cause)
+        .bind(t.operator)
+        .fetch_optional(&mut *conn)
+        .await?;
+    if let Some((id, channel, mandate, work, asker)) = live {
+        r.basis = "lease";
+        r.lease = Some(id);
+        return Ok(Some(Basis {
+            channel,
+            mandate,
+            work,
+            asker,
+        }));
+    }
+    match super::turn_lease::foresee(conn, t.agent, t.operator, cause).await? {
+        Ok(f) if f.channel_id.eq_ignore_ascii_case(t.channel) => {
+            r.basis = "foreseen";
+            Ok(Some(Basis {
+                channel: f.channel_id,
+                mandate: f.mandate_id,
+                work: f.work,
+                asker: f.asker.is_some(),
+            }))
+        }
+        Ok(_) => {
+            r.basis = "other_channel";
+            Ok(None)
+        }
+        Err(why) => {
+            r.basis = why;
+            Ok(None)
         }
     }
-    Some(j)
 }
 
 async fn decide(
-    pool: &PgPool,
-    t: Turn<'_>,
+    conn: &mut sqlx::PgConnection,
+    agent: &str,
+    cause: &str,
+    b: &Basis,
     j: &mut Judged,
 ) -> sqlx::Result<Result<String, Closed>> {
-    let mut conn = pool.acquire().await?;
-    j.lease = sqlx::query_scalar(TURN_SQL)
-        .bind(t.agent)
-        .bind(t.cause)
-        .bind(t.operator)
-        .bind(t.channel)
-        .fetch_optional(&mut *conn)
+    j.seen.origins = sqlx::query_scalar(ORIGINS_SQL)
+        .bind(agent)
+        .bind(cause)
+        .fetch_one(&mut *conn)
         .await?;
-    type Row = (Option<String>, Option<String>, Option<bool>, Option<bool>);
-    let row: Option<Row> = sqlx::query_as(LEASE_SQL)
-        .bind(j.lease.as_deref())
-        .bind(t.agent)
-        .fetch_optional(&mut *conn)
-        .await?;
-    let Some((work, origins, _, _)) = row else {
-        return Ok(Err(Closed::NoWork));
-    };
-    j.seen.origins = origins;
-    let Some(work) = work else {
+    let Some(work) = &b.work else {
         // 출처가 안 적힌 깨움이 섞였으면 예외도 없다.
         if recorded(&j.seen.origins) {
             let once: Option<(String, String, Option<String>)> = sqlx::query_as(ONCE_SQL)
-                .bind(j.lease.as_deref())
+                .bind(agent)
+                .bind(cause)
+                .bind(&b.channel)
+                .bind(b.mandate.as_deref())
                 .fetch_optional(&mut *conn)
                 .await?;
             if let Some((mandate, line, card_work)) = once {
                 let closed = match card_work {
                     // 측정에는 이 턴의 일이 빈 채로 남긴다 — 카드의 일에서 읽은 사실은 섞지 않는다.
-                    Some(w) => reach(&mut conn, &w, t.agent, &mut Seen::default())
+                    Some(w) => reach(&mut *conn, &w, agent, &mut Seen::default())
                         .await?
                         .err(),
                     None => None,
@@ -231,8 +409,9 @@ async fn decide(
             }
         }
         // 까닭은 측정에만 쓴다 — 읽지 못해도 판정은 그대로다.
-        j.seen.blank = sqlx::query_scalar(BLANK_SQL)
-            .bind(j.lease.as_deref())
+        j.seen.blank = sqlx::query_scalar(blank_sql())
+            .bind(agent)
+            .bind(cause)
             .fetch_optional(&mut *conn)
             .await
             .unwrap_or_default();
@@ -242,7 +421,7 @@ async fn decide(
     if !recorded(&j.seen.origins) {
         return Ok(Err(Closed::Unrecorded));
     }
-    Ok(match reach(&mut conn, &work, t.agent, &mut j.seen).await? {
+    Ok(match reach(conn, work, agent, &mut j.seen).await? {
         Ok(r) => r.mandate.ok_or(Closed::NoMandate),
         Err(c) => Err(c),
     })
@@ -264,6 +443,16 @@ pub enum Starter {
 }
 
 impl Starter {
+    /// 임대에 일이 있나 · 시킨 사람이 적혀 있나 · 원인 글이 누름 줄인가.
+    const fn of(work: bool, asker: bool, press: bool) -> Starter {
+        match (work, asker, press) {
+            (true, _, _) => Starter::Work,
+            (_, true, _) => Starter::Asker,
+            (_, _, true) => Starter::Press,
+            _ => Starter::Nobody,
+        }
+    }
+
     pub const fn code(self) -> &'static str {
         match self {
             Starter::Work => "work",
@@ -293,7 +482,7 @@ const STARTER_SQL: &str = concat!(
       order by l.created_at desc limit 1"
 );
 
-/// 이 턴이 어디에서 이어졌나. 꺼져 있으면 `None` — 부르는 쪽이 가르지 않는다.
+/// 살아 있는 임대로만 본, 이 턴이 어디에서 이어졌나 — 권한 카드가 쓴다. 꺼져 있으면 `None` — 부르는 쪽이 가르지 않는다.
 pub async fn starter(agent: &str, cause: Option<&str>, operator: Option<&str>) -> Option<Starter> {
     let pool = POOL.get()?;
     let Some(cause) = cause else {
@@ -306,10 +495,8 @@ pub async fn starter(agent: &str, cause: Option<&str>, operator: Option<&str>) -
         .fetch_optional(pool)
         .await;
     Some(match row {
-        Ok(Some((true, _, _))) => Starter::Work,
-        Ok(Some((false, true, _))) => Starter::Asker,
-        Ok(Some((false, false, true))) => Starter::Press,
-        Ok(_) => Starter::Nobody,
+        Ok(Some((work, asker, press))) => Starter::of(work, asker, press),
+        Ok(None) => Starter::Nobody,
         Err(e) => {
             eprintln!(
                 "tool work: starter not read ({})",
@@ -320,19 +507,6 @@ pub async fn starter(agent: &str, cause: Option<&str>, operator: Option<&str>) -
     })
 }
 
-/// [`starter`] 로 가른 결과를 적는다 — 기다리지 않는다. `withheld` 는 싣지 않은 규칙 수.
-pub fn record_starter(s: Starter, agent: &str, channel: &str, withheld: usize) {
-    super::measure::record(super::measure::Event {
-        kind: KIND_TOOL_GRANTS,
-        value: i64::try_from(withheld).ok(),
-        detail: Some(json!({ "starter": s.code() })),
-        account_id: Some(agent.to_owned()),
-        channel_id: Some(channel.to_owned()),
-        thread_root_id: None,
-        ref_id: None,
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,7 +514,7 @@ mod tests {
     #[test]
     fn only_reads() {
         assert!(privileges().iter().all(|(_, p)| *p == "SELECT"));
-        for sql in [TURN_SQL, ONCE_SQL, STARTER_SQL] {
+        for sql in [TURN_SQL, PEOPLE_SQL, ONCE_SQL, blank_sql(), STARTER_SQL] {
             assert!(sql.starts_with("select ") && !sql.contains("for update"));
         }
     }
