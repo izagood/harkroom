@@ -116,6 +116,29 @@ describe('세 단계', () => {
   });
 });
 
+describe('명령 카드의 머리와 테두리', () => {
+  const cardEl = () => screen.getByTestId('ask-card');
+  it('허락할 수 있을 때만 「네가 정할 수 있다」, 누를 것이 없으면 부르는 테두리를 거둔다', async () => {
+    render(<AskCard message={command()} />);
+    expect(cardEl().getAttribute('data-idle')).toBe('true');
+    await waitFor(() => expect(cardEl().textContent).toContain('네가 정할 수 있다'));
+    expect(cardEl().getAttribute('data-idle')).toBeNull();
+    cleanup();
+    decideCheck.mockResolvedValue(reply(none('stage', 1), false));
+    render(<AskCard message={command(undefined, { requestId: 'r-l1' })} />);
+    await waitFor(() => expect(text('mandate-owner-only')).toContain('너는 1단계'));
+    expect(cardEl().getAttribute('data-idle')).toBe('true');
+    expect(cardEl().textContent).not.toContain('네가 정할 수 있다');
+  });
+  it('옛 서버(칸 없음) — 머리도 테두리도 지금 그대로', async () => {
+    decideCheck.mockResolvedValue(reply(undefined, false));
+    render(<AskCard message={command()} />);
+    await waitFor(() => expect(screen.queryByTestId('mandate-owner-only')).not.toBeNull());
+    expect(cardEl().getAttribute('data-idle')).toBeNull();
+    expect(cardEl().textContent).not.toContain('네가 정할 수 있다');
+  });
+});
+
 describe('값을 못 받았을 때', () => {
   it('옛 서버(칸 없음) — 지금 화면 그대로', async () => {
     decideCheck.mockResolvedValue(reply());

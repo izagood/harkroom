@@ -386,7 +386,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   // t1(designer A안): 서버가 선택지를 실을 때만 [이번 실행만 허락]을 그린다 — 흐린 버튼은 두지 않는다.
   const turnAvailable = optionIds.includes('approve_turn') && d.may('approve_turn');
   // 단추가 셋인 명령 카드(designer 시안 v2) — 좁은 것부터이고 [이번 한 번]이 주 단추다. 한도 칩은 한 단추의 것이라 두지 않는다.
-  const byLine = !!readApproval(src);
+  const approval = readApproval(src);
+  const byLine = !!approval;
   // 켜기 전에 선, 표지 없는 머지 카드 — 오래 가는 허락은 서버가 거절하므로 버튼도 두지 않는다.
   const oldMergeCard = check?.mergeByWork === true && line?.cap === 'merge' && !forWork && !src.request?.work && answeredWith == null
     && optionIds.some((id) => STANDING.includes(id));
@@ -552,7 +553,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       {pending && oldMergeCard && <p className="text-meta text-fg-muted" data-testid="card-old-merge">{t(onceAvailable ? 'mandateCard.oldMerge' : 'mandateCard.oldMergeDenyOnly')}</p>}
       {line && <LineBox line={line} show={workRevoked ? [] : shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} elsewhere={elsewhere} {...(workHere ? { columns: WORK_COLUMNS } : {})} warnings={cardWarnings(src)} notes={<>
         <WeekNotes src={src} deciding={tellWeek} joined={cardWarnings(src).length > 0} />
-        {pending && noWeek && <NoWeekLine card={noWeek} owner={ownerHandle} left={canAllow} />}
+        {pending && noWeek && <NoWeekLine card={noWeek} owner={ownerHandle} left={canAllow} {...(cardWarnings(src).length > 0 || approval?.filesUnchecked ? {} : { className: 'mt-1.5 border-t border-dashed border-border pt-1.5' })} />}
       </>} />}
       {contextText && <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-meta text-fg-muted" data-testid="mandate-context">{contextText}</p>}
       {onceByPanel && <OnceCardRows s={onceRefused && (d.refused || d.locked) ? { ...once, error: null } : once} canAct={canChoose && canPickAccount && once.isOwner} />}
