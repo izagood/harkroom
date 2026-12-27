@@ -652,6 +652,52 @@ impl Env {
     }
 }
 
+/// 카드에 없는 오래 가는 승인은 누구도 못 누르고, `card` 도 그렇게 말한다.
+#[tokio::test]
+async fn a_card_takes_only_the_lasting_options_it_shows() {
+    let Some(e) = env().await else { return };
+    let base = e.ready().await;
+    exec(
+        &e.pool,
+        "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', 'on') \
+         on conflict (key, scope) do update set value = excluded.value",
+        &[],
+    )
+    .await;
+    switches::reload(&e.pool).await.unwrap();
+    let turn: &[&str] = &["approve_turn", "deny"];
+    let once: &[&str] = &["approve_once", "approve_turn", "deny"];
+    let standing: &[&str] = &["approve_mandate", "approve_new_mandate", "approve"];
+    for (kind, offered, not) in [
+        ("tool", turn, standing),
+        ("exact", once, &["approve_exact_7d"][..]),
+    ] {
+        let req = e
+            .card_request(kind, &e.alice, offered, &e.alice, true)
+            .await;
+        let card = e.card(&base, &e.alice, &req).await;
+        assert_eq!(card["options"], json!(offered), "{kind}");
+        assert_eq!(card["upTo"], "once", "{kind}");
+        for o in not {
+            assert!(!e.press(&e.alice, &req, o).await, "{kind} {o}");
+        }
+        assert!(e.press(&e.alice, &req, "approve_turn").await, "{kind}");
+    }
+    // 앱마다 보내는 id 가 달라도 카드에 오래 가는 승인이 하나라도 있으면 받는다.
+    for o in standing {
+        let req = e
+            .card_request(
+                "tool",
+                &e.alice,
+                &["approve_mandate", "deny"],
+                &e.alice,
+                true,
+            )
+            .await;
+        assert!(e.press(&e.alice, &req, o).await, "{o}");
+    }
+}
+
 /// 단계·시킨 사람·카드·스레드를 바꿔 가며, `options` 에 있는 것만 실제로 눌린다.
 async fn options_match_the_press(judge: &str) {
     let Some(e) = env().await else { return };

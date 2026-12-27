@@ -571,7 +571,7 @@ pub struct Shape<'a> {
 pub fn rust_takes(s: Shape<'_>) -> Option<Decision> {
     // S5.5 d — 거울 카드(진짜 거울·원본 채널 보기는 입구가 확인)는 원본 카드 버튼과 같은 허용 목록을 탄다.
     // P3 B6 — 글 승인(`via: chat`)도 같은 허용 목록이다. 글 승인 입구(msg_post)가 선택지를 deny·approve_once·
-    // approve_new_mandate 로 좁혀 들어오고, 결정 쓰기는 버튼과 같은 길(줄 `via` 만 chat)이다.
+    // approve_new_mandate·approve_turn 으로 좁혀 들어오고, 결정 쓰기는 버튼과 같은 길(줄 `via` 만 chat)이다.
     let d = option_decision(s.option)?;
     // MG3 — 범위 요청(kind `scope`)과 범위 선택지는 꼴이 어긋나도 전부 Rust 가 받는다: 승인 쓰기의 범위 갈래
     // ([`super::decide_scope::write`])가 줄을 쓰거나 쓰기 없이 거절한다. 다른 길로 넘기지 않는다(허용 방식).
