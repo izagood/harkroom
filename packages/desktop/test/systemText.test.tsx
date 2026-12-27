@@ -42,11 +42,11 @@ describe('systemText', () => {
 
   it('계정을 비운 1회 승인 줄은 「오퍼레이터가 고름」 — operator-chosen 같은 값을 그리지 않는다(designer n3)', () => {
     const m = sys({ key: 'system.merge.approvalUsedOperatorPick', args: { repo: 'o/r', number: 7, head: 'abc123456' } });
-    expect(systemText(m, accounts, tKo)).toBe('🔓 o/r#7 1회 승인으로 머지 시도 · head abc123456 · gh (오퍼레이터가 고름)');
-    expect(systemText(m, accounts, tEn)).toBe("🔓 o/r#7 merge attempted with a one-time approval · head abc123456 · gh (operator's pick)");
+    expect(systemText(m, accounts, tKo)).toBe('🔓 o/r#7 1회 승인으로 머지 시도 · head abc123456 · gh (실행 기기가 고름)');
+    expect(systemText(m, accounts, tEn)).toBe("🔓 o/r#7 merge attempted with a one-time approval · head abc123456 · gh (the running device picks)");
     const ci = sys({ key: 'system.merge.approvalUsedCiOverrideOperatorPick', args: { repo: 'o/r', number: 7, head: 'abc123456', approverId: 'g1' } });
-    expect(systemText(ci, accounts, tEn)).toBe("🔓 o/r#7 merge attempted with a CI-failure override · approved by alice · head abc123456 · gh (operator's pick)");
-    expect(systemText(ci, accounts, tKo)).toContain('gh (오퍼레이터가 고름)');
+    expect(systemText(ci, accounts, tEn)).toBe("🔓 o/r#7 merge attempted with a CI-failure override · approved by alice · head abc123456 · gh (the running device picks)");
+    expect(systemText(ci, accounts, tKo)).toContain('gh (실행 기기가 고름)');
   });
 
   it('공통 지시문 주인 알림 — 누가 바꿨는지와 멈춘 비밀 허락 수가 두 언어에 다 있다', () => {

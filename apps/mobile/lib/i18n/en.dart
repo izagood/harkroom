@@ -181,13 +181,13 @@ class StringsEn implements Strings {
   String get modelAgentDefault => 'Agent default:';
 
   @override
-  String get modelHarnessDefault => 'harness default';
+  String get modelHarnessDefault => 'tool default';
 
   @override
   String get modelCostNote => 'Stronger models use weekly limits faster; switching mid-thread misses the cache once; a smaller model may not fit a long thread.';
 
   @override
-  String get modelNextTurn => 'Preferred from the next turn. If that harness can\'t be used in the current tier, it runs on a usable one and leaves a ↪ line in the thread.';
+  String get modelNextTurn => 'Preferred from the next turn. If that AI tool can\'t be used in the current tier, it runs on a usable one and leaves a ↪ line in the thread.';
 
   @override
   String get modelReset => 'Reset to default';
@@ -199,7 +199,7 @@ class StringsEn implements Strings {
   String get modelCustom => 'Model name';
 
   @override
-  String get modelStale => 'Not used — the agent\'s harness changed since this preference was set.';
+  String get modelStale => 'Not used — the agent\'s AI tool changed since this preference was set.';
 
   @override
   String get modelSheetTitleThread => "This thread's model for {handle}";
@@ -214,7 +214,7 @@ class StringsEn implements Strings {
   String get modelClearThread => "Clear the thread's preference";
 
   @override
-  String get modelStaleDetail => "Harness changed to {harness} — this thread's preference is not used.";
+  String get modelStaleDetail => "AI tool changed to {harness} — this thread's preference is not used.";
 
   @override
   String get modelRepick => "Choose again";
@@ -367,7 +367,7 @@ class StringsEn implements Strings {
   String get permDeny => 'Deny';
 
   @override
-  String get permOnceOperatorPicks => 'The operator on the running device picks the account';
+  String get permOnceOperatorPicks => 'The running device picks the account';
 
   @override
   String get permStateAdded => 'Added to the mandate';
@@ -2222,9 +2222,9 @@ class StringsEn implements Strings {
         'system.merge.queued': '📥 {repo}#{number} added to the merge queue · head {head} (wrapper report)',
         'system.merge.queuedGranted': '📥 {repo}#{number} added to the merge queue · head {head} · permission: {granterId} (wrapper report)',
         'system.merge.approvalUsedCiOverride': '🔓 {repo}#{number} merge attempted with a CI-failure override · approved by {approverId} · head {head} · gh {ghUser}',
-        'system.merge.approvalUsedOperatorPick': "🔓 {repo}#{number} merge attempted with a one-time approval · head {head} · gh (operator's pick)",
-        'system.merge.approvalUsedRelaxedOperatorPick': "🔓 {repo}#{number} merge attempted with a one-time approval · head {head} · gh (operator's pick) · CI check left to GitHub",
-        'system.merge.approvalUsedCiOverrideOperatorPick': "🔓 {repo}#{number} merge attempted with a CI-failure override · approved by {approverId} · head {head} · gh (operator's pick)",
+        'system.merge.approvalUsedOperatorPick': "🔓 {repo}#{number} merge attempted with a one-time approval · head {head} · gh (the running device picks)",
+        'system.merge.approvalUsedRelaxedOperatorPick': "🔓 {repo}#{number} merge attempted with a one-time approval · head {head} · gh (the running device picks) · CI check left to GitHub",
+        'system.merge.approvalUsedCiOverrideOperatorPick': "🔓 {repo}#{number} merge attempted with a CI-failure override · approved by {approverId} · head {head} · gh (the running device picks)",
         'system.merge.mergedIgnoring': '🔀 {repo}#{number} merged · {sha} · permission: {granterId} · ignored: {checks} (wrapper report)',
         'system.merge.mergedCiOverride': '🔀 {repo}#{number} merged · {sha} · permission: {granterId} · CI-failure override · ignored: {checks} (wrapper report)',
         'system.merge.mergedCiOverrideGrew': '🔀 {repo}#{number} merged · {sha} · permission: {granterId} · CI-failure override · ignored: {checks} (more than when approved) (wrapper report)',
@@ -2249,8 +2249,8 @@ class StringsEn implements Strings {
         'system.secret.rotatedGenerated': '🔑 {agentId} rotated the secret {name} (version {version}) · value made by the server ({type}) · granted only to itself in this channel · Settings › Me › Secrets and APIs · {ownerId}',
         'system.secret.rotatedImported': '🔑 {agentId} rotated the secret {name} (version {version}) · value set by the agent (import) · granted only to itself in this channel · Settings › Me › Secrets and APIs · {ownerId}',
         'system.permission.approvedByUser': '🔓 {actorId} approved a permission request from {agentId} (not the owner) · {kind} {target} · revoke it in Settings › Agents · {ownerId}',
-        'system.operator.outdated': "⬆️ The operator on “{operatorName}” ({version}) is older than this server's minimum ({min}), so it can't take new turns — update the app on that device.",
-        'system.operator.outdatedUnknown': "⬆️ The operator on “{operatorName}” didn't report a version, so it can't take new turns (minimum {min}) — update the app on that device.",
+        'system.operator.outdated': "⬆️ Harkroom on “{operatorName}” ({version}) is older than this server's minimum ({min}), so it can't take new turns — update the app on that device.",
+        'system.operator.outdatedUnknown': "⬆️ Harkroom on “{operatorName}” didn't report a version, so it can't take new turns (minimum {min}) — update the app on that device.",
         'system.sharedInstructions.saved': '{actorId} changed the shared instructions (revision {revision}) · your agents whose text changed: {agents} · secret grants suspended: {suspended} · read the text or stop receiving it in the desktop app: Settings › Agents › Shared instructions',
         'system.sharedInstructions.receiveOff': '{actorId} turned off shared instructions for your agents ({agents}) · secret grants suspended: {suspended} · you can turn shared instructions back on in the desktop app: Settings › Agents › Shared instructions',
         'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
@@ -2290,15 +2290,15 @@ class StringsEn implements Strings {
         'system.chatApproval.mergeNoMandate': '⚠️ Not approved: no mandate can be started on this thread, so a merge is not approved for 7 days. Use "once" on the merge refusal card, or approve with the card link from a thread you started.',
         'system.chatApproval.failed': '⚠️ Not approved: it could not be decided. Try again on the card.',
         'system.runner.blockedByTurn': '{agentId}\'s previous turn is still running in this thread — {agentId} will read the message above when that turn ends. To stop it now, press Stop in the running-turn list or in that turn\'s terminal window.',
-        'system.runner.fenced': 'Another runner of {agentId} took over this thread and folded this turn — the thread lease expired while this runner was disconnected from the server. The runner that took over continues the rest.',
-        'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the harness in the terminal, or press End control in the Agents tab.',
-        'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the harness in the terminal, or press End control in the Agents tab.',
+        'system.runner.fenced': 'Another run of {agentId} took over this thread and folded this turn — its hold on the thread expired while it was disconnected from the server. The run that took over continues the rest.',
+        'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
+        'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
       };
 
   @override
   Map<String, String> get credRouteWhy => const {
         'miss.not_listed': 'the preferred credential is no longer listed',
-        'miss.no_harness': 'the preferred harness is not available',
+        'miss.no_harness': 'the preferred AI tool is not available',
         'miss.limited': 'the preferred credential is out of quota or logged out',
         'miss.not_here': "it can't be used on this device",
         'miss.busy': 'the preferred credential is busy',

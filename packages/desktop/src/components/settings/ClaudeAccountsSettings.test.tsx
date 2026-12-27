@@ -601,7 +601,7 @@ describe('Tauri 표면이 없을 때', () => {
     // 웹·테스트 환경이다. 버튼만 그려 두면 눌리는데 아무 일도 안 나고, 사람은 자기
     // 설정이 깨진 줄 안다.
     render(<ClaudeAccountsSettings />);
-    expect(screen.getByText(/not available in this build/i)).toBeTruthy();
+    expect(screen.getByText(/can't manage accounts here/i)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /new connection/i })).toBeNull();
   });
 });
