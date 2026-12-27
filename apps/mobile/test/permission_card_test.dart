@@ -207,10 +207,55 @@ void main() {
     expect(find.textContaining('7일 허락 없음', findRichText: true), findsOneWidget);
   });
 
+  testWidgets('명령 카드: 승인이 파일 내용에 묶이지 않으면 묶인다고 말하지 않는다', (tester) async {
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', week: false, pr: {
+      'approval': {'week': false, 'noWeek': 'reads_files', 'runsFileCode': false, 'byPrincipal': true, 'filesUnchecked': true},
+    }))));
+    expect(find.textContaining('파일 내용은 확인하지 않았다', findRichText: true), findsOneWidget);
+    expect(find.textContaining('지금 내용에 묶인다', findRichText: true), findsNothing);
+  });
+
+  testWidgets('명령 카드: 일부 파일만 묶이면 다시 묻는다는 줄을 빼고 나머지를 말한다', (tester) async {
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', week: false, pr: {
+      'warnings': ['mutates_remote', 'reads_file'],
+      'approval': {'week': false, 'noWeek': 'reads_files', 'runsFileCode': false, 'byPrincipal': true, 'filesUnchecked': true},
+    }))));
+    expect(find.textContaining('일부 파일은 내용을 확인하지 않았다 — 그 파일은', findRichText: true), findsOneWidget);
+    expect(find.textContaining('읽는 파일에 따라 하는 일이 달라지는', findRichText: true), findsOneWidget);
+    expect(find.byKey(const Key('perm-warning-mutates_remote')), findsOneWidget);
+    expect(find.byKey(const Key('perm-warning-reads_file')), findsNothing);
+  });
+
   testWidgets('명령 카드: 7일로 끝나면 기한을 말한다', (tester) async {
     final until = DateTime.now().add(const Duration(days: 6));
     await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until.toUtc().toIso8601String()}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'}))));
     expect(find.textContaining('까지 허락함'), findsOneWidget);
+    expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('명령 카드: 7일이 아닌 답으로 끝나면 7일 줄이 없고, 못 읽은 명령의 경고는 남는다', (tester) async {
+    for (final (chose, status) in const [('approve_once', 'approved_once'), ('approve_turn', 'granted'), ('deny', 'denied')]) {
+      final ask = {'answeredWith': chose, 'answeredBy': 'me-1'};
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'owner-9', pr: {'status': status}, ask: ask))));
+      expect(find.byKey(const Key('perm-line')), findsOneWidget);
+      expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsNothing, reason: chose);
+      expect(find.textContaining('시킨 일에만 통한다', findRichText: true), findsNothing, reason: chose);
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'owner-9', week: false, noWeek: 'unread', runs: false, pr: {'status': status}, ask: ask))));
+      expect(find.textContaining('명령을 다 읽지 못했다', findRichText: true), findsOneWidget, reason: chose);
+      expect(find.textContaining('7일 허락 없음', findRichText: true), findsNothing, reason: chose);
+    }
+  });
+
+  testWidgets('명령 카드: 무엇을 칸은 사람 말로, 답한 사람을 몰라도 지난 7일 허락은 끝났다고 말한다', (tester) async {
+    Future<void> head(String until, String text, String cap, String lang) async {
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'gone-1'})), lang: lang));
+      expect(tester.widget<Text>(find.byKey(const Key('ask-head-m1'))).data, text);
+      expect(find.descendant(of: find.byKey(const Key('perm-cap')), matching: find.text(cap)), findsOneWidget);
+    }
+
+    await head('2020-11-09T12:00:00.000Z', '7일 허락 끝남', '명령 실행', 'ko');
+    await head('2020-11-09T12:00:00.000Z', '7-day allowance ended', 'Run a command', 'en');
+    await head('2999-11-09T12:00:00.000Z', '7일 허락함', '명령 실행', 'ko');
   });
 
   testWidgets('명령 카드의 거울: 시킨 사람은 정할 수 있는 사람에게만', (tester) async {

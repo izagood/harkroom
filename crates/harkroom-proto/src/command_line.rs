@@ -830,14 +830,50 @@ pub fn longest_approval(line: &str, os: Os) -> Longest {
     }
 }
 
-/// kubectl·helm 의 하위 명령과 그 뒤 낱말들. 다른 프로그램이거나 자리를 못 찾으면 `None`.
-pub fn cluster_subcommand<'a>(words: &[&'a str]) -> Option<(&'a str, Vec<&'a str>)> {
+/// 하위 명령 앞에 와도 뜻을 아는 kubectl·helm 옵션 — 모두 값을 하나 받는다.
+const CLUSTER_GLOBAL_OPTS: &[&str] = &[
+    "-n",
+    "--namespace",
+    "--context",
+    "--kube-context",
+    "--cluster",
+    "--kubeconfig",
+];
+
+/// kubectl·helm 의 하위 명령과 그 앞·뒤 낱말들.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClusterCommand<'w, 'a> {
+    pub globals: &'w [&'a str],
+    pub sub: &'a str,
+    pub rest: &'w [&'a str],
+}
+
+/// 하위 명령의 자리를 확실히 아는 줄만 읽는다. 다른 프로그램이거나 하위 명령 앞에 모르는 옵션이 있으면 `None`.
+pub fn cluster_command<'w, 'a>(words: &'w [&'a str]) -> Option<ClusterCommand<'w, 'a>> {
     if !matches!(words.first(), Some(&("kubectl" | "helm"))) {
         return None;
     }
-    let sub = subcommand_of(words)?;
-    let at = words.iter().position(|w| *w == sub)?;
-    Some((sub, words[at + 1..].to_vec()))
+    let mut at = 1;
+    while let Some(w) = words.get(at) {
+        if !w.starts_with('-') {
+            return Some(ClusterCommand {
+                globals: &words[1..at],
+                sub: w,
+                rest: &words[at + 1..],
+            });
+        }
+        let (name, glued) = w.split_once('=').map_or((*w, None), |(n, v)| (n, Some(v)));
+        if !CLUSTER_GLOBAL_OPTS.contains(&name) {
+            return None;
+        }
+        at += match glued {
+            Some(v) if !v.is_empty() => 1,
+            Some(_) => return None,
+            None if words.get(at + 1).is_some_and(|v| !v.starts_with('-')) => 2,
+            None => return None,
+        };
+    }
+    None
 }
 
 #[cfg(test)]

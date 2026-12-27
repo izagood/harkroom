@@ -14,7 +14,7 @@
 //!   연결 몫([`PERSON_CONN_MAX`])을 더 지난다. 중계를 못 띄우면 `relay_unavailable` 로 닫는다.
 use crate::relay_rules;
 pub use crate::relay_usage::{Counted, Usage};
-use crate::relay_usage::{Ledger, Row, UsageScan, guess_input};
+use crate::relay_usage::{Ledger, Row, To, UsageScan, guess_input};
 use base64::Engine;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -37,6 +37,8 @@ pub const ALLOWED: [&str; 6] = [
     "/responses",
     "/chat/completions",
 ];
+/// 그 키의 오늘 남은 양을 다 써서 거절하는 코드 — 러너가 하네스의 오류 글에서 이 글자를 찾는다(`turn_policy::RELAY_KEY_CAP`).
+pub const KEY_CAP_CODE: &str = "relay_key_cap";
 const HEAD_MAX: usize = 64 * 1024;
 const BODY_MAX: usize = 32 * 1024 * 1024;
 /// 열쇠를 확인한 연결의 자리. 넘으면 503.
@@ -53,6 +55,10 @@ pub const ASK_FIELD: &str = "relay";
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
 /// 거절한 뒤 남은 요청 글을 읽어 버리는 시간 — 받는 쪽이 거절 답을 읽을 수 있게.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 받는 쪽이 먼저 끊은 한 덩이 답을 마저 읽는 한도 — 시간과 크기. 이미 만들어진 답이라 `usage` 를 보려고 읽는다.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(30);
+const FINISH_MAX: usize = 32 * 1024 * 1024;
 
 /// 요청 하나를 받는 시간 한도(읽기 한 번이 아니라 **전체**).
 #[derive(Debug, Clone, Copy)]
@@ -446,9 +452,19 @@ impl ModelRelay {
         self.ledger.counted()
     }
 
-    /// 서버가 그 누적값을 받았다 — 더 늘 수 없는 줄이면 지운다.
-    pub fn usage_received(&self, got: &Counted) {
-        self.ledger.settled(got);
+    /// 그 서버에 보낼 누적값 — 에이전트마다.
+    pub fn usage_pending(&self, server: &str) -> BTreeMap<String, Vec<Counted>> {
+        self.ledger.pending(server)
+    }
+
+    /// 서버의 답 — 받았으면 `left` 는 그 값까지 셈한 그 키의 오늘 남은 양이다. 더 늘 수 없는 줄이면 지운다.
+    pub fn usage_received(&self, got: &Counted, received: bool, left: Option<u64>) {
+        self.ledger.settled(got, received, left);
+    }
+
+    /// 서버가 청한 임대에 키를 내줬다 — 사용량을 알릴 곳과 오늘 남은 양.
+    pub fn granted(&self, lease_id: &str, g: &Grant, to: To) {
+        self.ledger.granted(lease_id, &g.secret_id, to, g.left);
     }
 
     fn find(&self, key: &str) -> Option<Arc<Entry>> {
@@ -564,6 +580,13 @@ impl ModelRelay {
             refuse(conn, 401, "relay_key_invalid");
             return;
         }
+        // 토큰만 세어 주는 길은 모델을 부르지 않는다.
+        let counts = !rest.ends_with("/count_tokens");
+        // 그 키의 오늘 남은 양을 다 썼다. 이미 나간 요청은 끊지 않는다. 하네스가 되풀이하지 않게 429 가 아니라 403 이다.
+        if counts && entry.usage.spent() {
+            refuse(conn, 403, KEY_CAP_CODE);
+            return;
+        }
         let mut url = format!("{}{}", entry.upstream, rest);
         if let Some(q) = query
             .filter(|q| q.bytes().all(|b| b.is_ascii_graphic()))
@@ -594,20 +617,20 @@ impl ModelRelay {
             requests: 1,
             ..Usage::default()
         });
-        // 토큰만 세어 주는 길은 모델을 부르지 않는다.
-        let counts = !rest.ends_with("/count_tokens");
         let sent = if counts { guess_input(&body) } else { 0 };
         let agent = if entry.upstream.starts_with("https://") {
             &self.agent
         } else {
             &self.direct
         };
+        let began = Instant::now();
         let res = match b.body(body).map(|r| agent.run(r)) {
             Ok(Ok(res)) => res,
             failed => {
                 // 보낸 뒤에 끊겼으면 위쪽은 받았을 수 있다.
                 if counts && matches!(&failed, Ok(Err(e)) if !never_sent(e)) {
-                    entry.usage.add(UsageScan::default().finish(false, sent));
+                    let u = UsageScan::default().finish(false, sent, began.elapsed());
+                    entry.usage.add(u);
                 }
                 // 위쪽 오류 글에는 주소가 섞일 수 있다 — 싣지 않는다.
                 let _ = reply(conn, 502, "relay_upstream_unreachable");
@@ -625,18 +648,31 @@ impl ModelRelay {
         head.push_str("transfer-encoding: chunked\r\nconnection: close\r\n\r\n");
         // 거절된 요청(2xx 아님)은 세지 않는다.
         let counts = counts && (200..300).contains(&status);
-        if conn.write_all(head.as_bytes()).is_err() {
-            if counts {
-                entry.usage.add(UsageScan::default().finish(false, sent));
-            }
-            return;
-        }
+        let sse = res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
         // 스트리밍은 받은 조각 그대로 넘긴다. 사용량은 지나가는 줄에서 읽는다.
         let mut scan = UsageScan::default();
         let mut reader = res.into_body().into_reader();
         let mut buf = [0u8; 16 * 1024];
+        // 받는 쪽에 더 보낼 수 없게 된 때부터의 한도(때, 남은 글자). 흘러오는 답은 거기서 그만 읽고, 한 덩이 답은 이 안에서 마저 읽는다.
+        let mut gone: Option<(Instant, usize)> = None;
+        let left = || Some((Instant::now() + FINISH_TIMEOUT, FINISH_MAX));
+        if conn.write_all(head.as_bytes()).is_err() {
+            gone = left();
+        }
         // 끝 조각은 위쪽이 제대로 끝났을 때만 보낸다 — 그 밖에는 그대로 끊어 받는 쪽이 잘린 응답으로 보게 한다.
         let complete = loop {
+            if let Some((until, room)) = gone
+                && (!counts
+                    || scan.streams().unwrap_or(sse)
+                    || room == 0
+                    || Instant::now() >= until)
+            {
+                break false;
+            }
             let n = match reader.read(&mut buf) {
                 Ok(0) => break true,
                 Ok(n) => n,
@@ -644,8 +680,14 @@ impl ModelRelay {
                 Err(_) => break false,
             };
             scan.feed(&buf[..n]);
+            if let Some((_, room)) = gone.as_mut() {
+                *room = room.saturating_sub(n);
+                continue;
+            }
             if entry.dead.load(Ordering::SeqCst) {
-                break false;
+                let _ = conn.shutdown(Shutdown::Both);
+                gone = left();
+                continue;
             }
             let ok = conn
                 .write_all(format!("{n:x}\r\n").as_bytes())
@@ -653,14 +695,15 @@ impl ModelRelay {
                 .and_then(|()| conn.write_all(b"\r\n"))
                 .and_then(|()| conn.flush());
             if ok.is_err() {
-                break false;
+                gone = left();
             }
         };
-        if complete {
+        let took = began.elapsed();
+        if complete && gone.is_none() {
             let _ = conn.write_all(b"0\r\n\r\n");
         }
         if counts {
-            entry.usage.add(scan.finish(complete, sent));
+            entry.usage.add(scan.finish(complete, sent, took));
         }
     }
 }
@@ -851,6 +894,27 @@ pub enum RelayMode {
     Asked(Arc<OnAsk>),
 }
 
+/// 서버의 자격 답에서 사용량에 드는 것 — 어느 비밀인가와 그 키의 오늘 남은 가중 토큰(상한이 없으면 `None`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    pub secret_id: String,
+    pub left: Option<u64>,
+}
+
+impl Grant {
+    /// 답 본문에서 읽는다. 비밀이 없는 답은 `None`.
+    pub fn read(text: &str) -> Option<Self> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        Some(Self {
+            secret_id: v.pointer("/secret/id")?.as_str()?.to_string(),
+            left: v
+                .get(ASK_FIELD)
+                .and_then(|a| a.get("left"))
+                .and_then(Value::as_u64),
+        })
+    }
+}
+
 type Start = Box<dyn Fn() -> std::io::Result<Arc<ModelRelay>> + Send + Sync>;
 
 /// 서버가 청할 때 띄우는 중계와, 청한 임대의 장부.
@@ -892,6 +956,14 @@ impl RelayMode {
         match self {
             Self::On(r) => Some(r),
             _ => None,
+        }
+    }
+
+    /// 떠 있는 중계 — [`RelayMode::Asked`] 면 이미 띄운 것만(여기서 띄우지 않는다).
+    pub fn running(&self) -> Option<Arc<ModelRelay>> {
+        match self {
+            Self::Asked(a) => lock(&a.relay).clone(),
+            m => m.relay().cloned(),
         }
     }
 

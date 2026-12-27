@@ -133,6 +133,12 @@ pub fn body(raw: &[u8], encoding: Option<&str>, path: &str) -> Result<Vec<u8>, &
     {
         return Err(DENIED);
     }
+    // 요청 하나에 답 하나.
+    if o.get("n")
+        .is_some_and(|n| !n.is_null() && n.as_f64() != Some(1.0))
+    {
+        return Err(DENIED);
+    }
     if !tools_ok(o.get("tools")) {
         return Err(DENIED);
     }
@@ -158,10 +164,22 @@ pub fn body(raw: &[u8], encoding: Option<&str>, path: &str) -> Result<Vec<u8>, &
     {
         return Err(DENIED);
     }
-    // 도구는 항목에만 싣는다 — 그 안의 글 조각에는 없다.
+    // `messages` 항목에는 도구를 싣는 칸이 없다.
+    if let Some(Value::Array(items)) = o.get("messages")
+        && items
+            .iter()
+            .any(|i| i.get("tools").is_some_and(|t| !t.is_null()))
+    {
+        return Err(DENIED);
+    }
+    // 도구는 항목에만 싣는다 — 그 안의 글 조각과 도구가 낸 값에는 없다.
     for k in ["messages", "input"] {
         if let Some(Value::Array(items)) = o.get(k)
-            && items.iter().filter_map(|i| i.get("content")).any(has_tools)
+            && items
+                .iter()
+                .flat_map(|i| [i.get("content"), i.get("output")])
+                .flatten()
+                .any(has_tools)
         {
             return Err(DENIED);
         }
@@ -180,6 +198,17 @@ pub fn body(raw: &[u8], encoding: Option<&str>, path: &str) -> Result<Vec<u8>, &
     }
     for k in TOP_DROP {
         o.remove(k);
+    }
+    // 흘려 받는 `/chat/completions` 의 답에는 늘 사용량을 싣게 한다. 다른 길의 답에는 청하지 않아도 있다.
+    let streams = o
+        .get("stream")
+        .is_some_and(|s| !matches!(s, Value::Null | Value::Bool(false)));
+    if streams && path.ends_with("/chat/completions") {
+        let opts = o.entry("stream_options").or_insert(Value::Null);
+        if !opts.is_object() {
+            *opts = serde_json::json!({});
+        }
+        opts["include_usage"] = Value::Bool(true);
     }
     // 저장 칸이 있는 두 길에는 저장하지 않는다고 적고, 다른 길에서는 칸을 뺀다.
     if path.ends_with("/responses") || path.ends_with("/chat/completions") {
@@ -365,6 +394,51 @@ mod tests {
     }
 
     #[test]
+    fn a_streamed_chat_answer_always_carries_its_usage() {
+        let chat = |v: Value| -> Value {
+            let b = body(v.to_string().as_bytes(), None, "/v1/chat/completions").unwrap();
+            serde_json::from_slice(&b).unwrap()
+        };
+        for opts in [
+            Value::Null,
+            json!("x"),
+            json!({}),
+            json!({"include_usage":false}),
+        ] {
+            let got = chat(json!({"stream":true,"stream_options":opts}));
+            assert_eq!(got["stream_options"], json!({"include_usage":true}));
+        }
+        let got = chat(json!({"stream":true,"stream_options":{"a":1}}));
+        assert_eq!(got["stream_options"], json!({"a":1,"include_usage":true}));
+        assert_eq!(
+            chat(json!({"stream":true}))["stream_options"],
+            json!({"include_usage":true})
+        );
+        for v in [json!({}), json!({"stream":false}), json!({"stream":null})] {
+            assert!(chat(v).get("stream_options").is_none());
+        }
+        // 다른 길에는 이 칸이 없다.
+        assert_eq!(
+            responses(json!({"stream":true})),
+            Ok(json!({"stream":true,"store":false}))
+        );
+    }
+
+    #[test]
+    fn one_request_asks_for_one_answer() {
+        let chat = |n: Value| {
+            let v = json!({"model":"m","n":n}).to_string();
+            body(v.as_bytes(), None, "/v1/chat/completions")
+        };
+        for n in [json!(2), json!(8), json!(1.5), json!("2"), json!([2])] {
+            assert_eq!(chat(n.clone()), Err(DENIED), "{n}");
+        }
+        for n in [json!(1), Value::Null] {
+            assert!(chat(n.clone()).is_ok(), "{n}");
+        }
+    }
+
+    #[test]
     fn shell_runs_only_where_the_caller_is() {
         let shell = |env: Value| run(json!({"tools":[{"type":"shell","environment":env}]}));
         assert!(shell(json!({"type":"local"})).is_ok());
@@ -454,6 +528,12 @@ mod tests {
                 assert_eq!(responses(v.clone()), Err(DENIED), "{v}");
             }
         }
+        let out = json!({"type":"function_call_output","output":[{"type":"x","tools":tools}]});
+        assert_eq!(responses(json!({"input":[out]})), Err(DENIED));
+        let out = json!({"type":"function_call_output","call_id":"c","output":"tools"});
+        assert!(responses(json!({"input":[out]})).is_ok());
+        let msg = json!({"role":"user","content":"hi","tools":tools});
+        assert_eq!(run(json!({"messages":[msg]})), Err(DENIED));
         // 모델이 낸 도구 인자는 그냥 글이다.
         let args = json!([{"type":"tool_use","name":"n","input":{"tools":["a"]}}]);
         assert!(run(json!({"messages":[{"role":"assistant","content":args}]})).is_ok());

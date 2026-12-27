@@ -81,6 +81,7 @@ pub mod provider_usage;
 pub mod push;
 pub mod register_cli;
 pub mod relay_mux;
+pub mod relay_report;
 pub mod relay_rules;
 pub mod relay_usage;
 pub mod retiring;

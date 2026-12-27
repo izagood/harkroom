@@ -1,7 +1,7 @@
 //! 서버에 알리는 러너 판(`inbox.poll` 의 `version` → `AgentView.runnerVersion`).
 //!
 //! 오퍼레이터는 러너를 띄울 때 자기 번들 판을 `AGENT_VERSION` 으로 심는다(`harkroom-operator` `assignments.rs`).
-//! 화면의 뒤처짐 판정은 그 값을 **배정된 오퍼레이터의 판**과 견준다(desktop `runnerVersions.ts`). 그래서 러너는
+//! 화면의 뒤처짐 판정은 그 값을 **이 러너를 띄운 오퍼레이터의 판**과 견준다(desktop `runnerVersions.ts`). 그래서 러너는
 //! 컴파일 때 박힌 crate 판(`CARGO_PKG_VERSION`, 늘 `0.1.0`)이 아니라 이 값을 보고해야 한다 — crate 판을 보내면
 //! 모든 러너가 `0.1.0 · 뒤처짐` 으로 그려진다(2026-11-18 실측).
 //!

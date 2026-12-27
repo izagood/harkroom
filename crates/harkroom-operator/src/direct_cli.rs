@@ -1,8 +1,8 @@
 //! `harkroom-operator direct <register|status|test|forget> <baseUrl> [--minutes n] [--home <dir>] [--app-data <dir>]` — 서버와
 //! 바로 이어지는 길(iroh)의 **시험판**. 사람이 터미널에서 칠 때만 돈다. 상주 오퍼레이터·앱의 요청은 지금처럼 https 로 간다.
 //!
-//! - **기기 키 등록은 `register` 를 칠 때만 한다.** `test` 는 등록하지 않는다 — 사람이 서버에서 키를 폐기했으면 다시 `register` 를
-//!   치기 전에는 붙지 못한다(폐기가 저절로 되돌려지지 않는다).
+//! - 여기서 기기 키 등록은 `register` 를 칠 때만 한다. `test` 는 등록하지 않는다. 앱이 띄운 오퍼레이터는 처음 한 번 스스로 등록한다
+//!   (`direct_link.rs`). 사람이 서버에서 폐기한 기기는 어느 쪽으로도 돌아오지 못하고, `forget` 으로 지운 것은 `register` 로 풀린다.
 //! - 비밀 키는 이 커뮤니티의 `operator/secrets/direct-key.<hash16>`(0600). 오퍼레이터 토큰에서 만들어 내지 않는다.
 //! - 서버 공개키·릴레이 주소는 붙을 때마다 https 로 새로 받는다. 공용 안내소·공유기 포트 열기·0-RTT 는 쓰지 않는다.
 //! - **요청은 고른 경로가 직접(IP)일 때만 보낸다.** 릴레이로 바뀌면 바로 닫는다.
@@ -135,7 +135,7 @@ pub(crate) fn read_key(file: &Path) -> Result<Option<SecretKey>, String> {
     Ok(Some(SecretKey::from_bytes(&b)))
 }
 
-fn create_key(file: &Path) -> Result<SecretKey, String> {
+pub(crate) fn create_key(file: &Path) -> Result<SecretKey, String> {
     let mut b = [0u8; 32];
     ring::rand::SystemRandom::new()
         .fill(&mut b)
@@ -205,7 +205,8 @@ impl Api<'_> {
     }
 }
 
-fn register(api: &Api<'_>, key: &SecretKey) -> Result<(), String> {
+/// `auto` 는 앱이 띄운 오퍼레이터가 스스로 하는 등록이다. 서버가 한 번도 키를 둔 적 없는 기기만 받는다.
+pub(crate) fn register(api: &Api<'_>, key: &SecretKey, auto: bool) -> Result<(), String> {
     let me = api.call("GET", "/operators/self", None)?;
     let op = me
         .get("id")
@@ -219,12 +220,13 @@ fn register(api: &Api<'_>, key: &SecretKey) -> Result<(), String> {
         .ok_or("서버 답에 1회용 값이 없다")?;
     let public = key.public().to_string();
     let sig = key.sign(&signed_message(op, nonce, &public));
-    api.call(
-        "PUT",
-        "/operators/self/device-key",
-        Some(json!({ "publicKey": public, "nonce": nonce, "signature": hex(&sig.to_bytes()) })),
-    )
-    .map(|_| ())
+    let mut body =
+        json!({ "publicKey": public, "nonce": nonce, "signature": hex(&sig.to_bytes()) });
+    if auto {
+        body["auto"] = json!(true);
+    }
+    api.call("PUT", "/operators/self/device-key", Some(body))
+        .map(|_| ())
 }
 
 /// 붙는 데 필요한 값. 서버가 직접 연결을 켰고 이 기기의 키가 지금 유효할 때만 나온다.
@@ -733,7 +735,7 @@ pub fn run(
                 Some(k) => k,
                 None => create_key(&file)?,
             };
-            register(&api, &key)?;
+            register(&api, &key, false)?;
             say(json!({ "event": "registered" }));
         }
         Verb::Forget => {

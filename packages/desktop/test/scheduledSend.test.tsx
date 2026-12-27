@@ -105,6 +105,14 @@ describe('예약 발송 컴포저 (#222)', () => {
     expect(await screen.findByText(/채널이 보관됐다|the channel is archived/)).toBeTruthy();
   });
 
+  it('못 보낸 예약이 기다리는 예약보다 위에 선다 — 칸이 작아도 가려지지 않는다', async () => {
+    mount({ scheduledMessages: vi.fn().mockResolvedValue([view('s1'), view('s9', { failedReason: 'channel_archived' })]) });
+    render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
+
+    const failed = await screen.findByTestId('scheduled-fail-reason');
+    expect(failed.compareDocumentPosition(screen.getByTestId('scheduled-when')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('취소 버튼이 취소를 부르고 목록을 다시 읽는다', async () => {
     const api = mount({
       scheduledMessages: vi.fn().mockResolvedValue([view('s2')]),

@@ -21,7 +21,7 @@
 //! - 값을 준 것·막은 것은 `secret_access_log` 한 줄로 남는다(그 길과 같다). 답은 전부 `cache-control: no-store`.
 //! - 오퍼레이터를 거친 에이전트만(403 `forbidden`). 키링이 없으면 턴 답은 409(`secret_store_disabled`·`secret_key_mismatch`).
 //! - 칸 권한은 [`super::agent_exec_credential::AGENT_EXEC_CREDENTIAL_PRIVILEGES`] — 쓰기 풀에 하나라도 없으면 `main.rs` 가
-//!   두 길을 붙이지 않는다(404 — 오퍼레이터는 그것을 로컬로 읽는다).
+//!   두 길을 끈다(404 — 오퍼레이터는 그것을 로컬로 읽는다). 소유자가 시키지 않은 턴에는 404 대신 오류다([`credential_off`]).
 use super::agent_exec_credential as xc;
 use super::agent_secret_reveal::{
     AgentSecretRevealState, Revealed, Sel, no_store, read_lease, reveal_body, reveal_with,
@@ -733,7 +733,7 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
         Ok(Answer::Chosen(c)) if ro::device_key_refused(&gate, &c) => {
             denied_code(ro::DEVICE_KEY_CODE)
         }
-        Ok(Answer::Chosen(c)) => no_store(json_ok(ro::mark(&gate, xc::kind_body(&c)))),
+        Ok(Answer::Chosen(c)) => no_store(json_ok(ro::mark(&gate, None, xc::kind_body(&c)))),
         Ok(Answer::Refused(d)) => denied_code(d.code()),
         Ok(Answer::KeyCap) => denied_code(super::key_budget::KEY_CAP_CODE),
         Ok(Answer::CredentialKey {
@@ -742,13 +742,69 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             model,
             env,
             reveal,
-        }) => no_store(json_ok(ro::mark(
-            &gate,
-            xc::key_body(&credential_id, &base_url, model.as_deref(), &env, &reveal)
-                .as_str()
-                .to_owned(),
-        ))),
+        }) => {
+            // 남은 양을 못 읽으면 값을 내주지 않는다(소유자가 시킨 턴은 읽지 않는다).
+            let left = if others {
+                match super::key_budget::left(&credential_id).await {
+                    Ok(n) => n,
+                    Err(e) => return internal(e),
+                }
+            } else {
+                None
+            };
+            no_store(json_ok(ro::mark(
+                &gate,
+                left,
+                xc::key_body(&credential_id, &base_url, model.as_deref(), &env, &reveal)
+                    .as_str()
+                    .to_owned(),
+            )))
+        }
     }
+}
+
+/// 자격 고르기가 꺼진 서버의 `POST /agent/exec-combo/credential`. 길이 없는 것과 같은 404 다 — 다만
+/// [`super::relay_others`] 가 켜진 에이전트의 턴이 소유자가 시킨 것이 아니면 503 이다(오퍼레이터는 404 만 로컬로 읽는다).
+pub async fn credential_off(
+    State(st): State<Arc<AgentSecretRevealState>>,
+    req: Request,
+) -> Response {
+    use super::relay_others as ro;
+    let gone = || {
+        no_store(json_err(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "exec credential resolve is off",
+        ))
+    };
+    let (me, op, json) = match through_operator_json(req).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if !ro::on(&me) {
+        return gone();
+    }
+    let Some((lease_id, _)) = parse_body(&json) else {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "leaseId and token are required",
+        );
+    };
+    match ro::gate(&st.write, &me, &op, &lease_id, &json).await {
+        Err(e) => internal(e),
+        Ok(ro::Gate::Plain) => gone(),
+        Ok(_) => no_store(json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ro::CODE,
+            "exec credential resolve is off",
+        )),
+    }
+}
+
+/// 자격 고르기가 꺼진 서버가 붙이는 길 하나.
+pub fn table_off() -> crate::route_table::Table<Arc<AgentSecretRevealState>> {
+    crate::route_table::Table::new().post("/agent/exec-combo/credential", credential_off)
 }
 
 /// 네 길 — `agent_secret_reveal::routes` 가 같은 상태·같은 층(auth·cors)으로 붙인다.

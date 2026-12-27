@@ -81,6 +81,8 @@ pub struct Timing {
     pub path: (Duration, Duration),
     /// 직접 길의 침묵이 이만큼이면 끊는다.
     pub cut_after: Duration,
+    /// 묶을 주소 하나. 비우면 iroh 기본(IPv4·IPv6 모든 주소)이다. 시험이 기기와 닿는 길을 하나로 묶을 때만 준다.
+    pub bind: Option<SocketAddr>,
 }
 
 impl Default for Timing {
@@ -92,6 +94,7 @@ impl Default for Timing {
             keep_alive: Duration::from_secs(5),
             path: (PATH_IDLE, PATH_KEEP_ALIVE),
             cut_after: CUT_AFTER,
+            bind: None,
         }
     }
 }
@@ -117,6 +120,17 @@ tokio::task_local! {
 /// 지금 도는 요청이 이 입구로 왔으면 그 상대.
 pub fn current_peer() -> Option<DirectPeer> {
     PEER.try_with(Clone::clone).ok()
+}
+
+/// 요청이 시킨 일을 다른 task 로 띄울 때 상대를 옮긴다 — 감싸지 않으면 그 일이 적는 감사에서 기기·경로가 빠진다.
+pub fn carry<F>(job: F) -> Pin<Box<dyn Future<Output = F::Output> + Send>>
+where
+    F: Future + Send + 'static,
+{
+    match current_peer() {
+        Some(p) => Box::pin(PEER.scope(p, job)),
+        None => Box::pin(job),
+    }
 }
 
 /// 웹소켓으로 올라간 뒤의 일은 요청과 다른 task 에서 돈다 — 요청 안에서 `on_upgrade` 에 넘길 일을 이것으로 감싸 상대를 옮긴다.
@@ -543,13 +557,20 @@ pub async fn start(
         ),
     }
     let public_key = cfg.key.public().to_string();
-    let endpoint = Endpoint::builder(presets::Minimal)
+    let mut builder = Endpoint::builder(presets::Minimal)
         .portmapper_config(PortmapperConfig::Disabled)
         .relay_mode(RelayMode::custom(cfg.relays.clone()))
         .secret_key(cfg.key)
         .alpns(vec![ALPN.to_vec()])
         .transport_config(transport(&timing))
-        .hooks(Gate(allowed.clone()))
+        .hooks(Gate(allowed.clone()));
+    if let Some(a) = timing.bind {
+        builder = builder
+            .clear_ip_transports()
+            .bind_addr(a)
+            .map_err(|e| format!("direct: bad bind address: {e}"))?;
+    }
+    let endpoint = builder
         .bind()
         .await
         .map_err(|e| format!("direct: endpoint did not start: {e}"))?;

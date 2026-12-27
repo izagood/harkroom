@@ -128,6 +128,35 @@ async fn server_with(db: &Env, n: u8, name: &'static str, relay: &str, timing: T
     server_on(db, n, name, relay, None, timing).await
 }
 
+/// 앱이 부르는 에이전트 라우트.
+fn agent_routes(db: &Env) -> axum::Router {
+    use harkroom_server::core::{agent_create, agent_delete};
+    let auth = || AuthPools {
+        read: db.pool.clone(),
+        write: Some(db.pool.clone()),
+    };
+    let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
+    let trust = Arc::new(harkroom_server::trust_proxy::parse(None).unwrap());
+    let create = agent_create::AgentCreateState {
+        pool: db.pool.clone(),
+        write: Some(db.pool.clone()),
+        patch_write: Some(db.pool.clone()),
+        patch_rename: false,
+        patch_disable: true,
+        patch_codex_sandbox: false,
+        trust: trust.clone(),
+    };
+    let delete = agent_delete::AgentDeleteState {
+        write: db.pool.clone(),
+        storage: harkroom_server::core::attachment_store::LocalStorage::new(std::env::temp_dir())
+            .unwrap(),
+        trust,
+    };
+    agent_create::routes(create, auth(), cors.clone())
+        .router
+        .merge(agent_delete::routes(delete, auth(), cors).router)
+}
+
 async fn server_on(
     db: &Env,
     n: u8,
@@ -155,7 +184,8 @@ async fn server_on(
         },
         Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
     )
-    .route("/which", axum::routing::get(move || async move { name }));
+    .route("/which", axum::routing::get(move || async move { name }))
+    .merge(agent_routes(db));
     let path = std::env::temp_dir().join(format!("hk-direct-it-{}-{n}-{name}", std::process::id()));
     std::fs::write(&path, hex::encode([n; 32])).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
@@ -220,6 +250,17 @@ async fn try_request(
     method: &str,
     path: &str,
 ) -> hyper::Result<(u16, String)> {
+    request_as(c, &format!("hkop_{token}"), method, path, "").await
+}
+
+/// 토큰을 그대로 싣고, `body` 가 있으면 JSON 으로 보낸다.
+async fn request_as(
+    c: &Connection,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: &'static str,
+) -> hyper::Result<(u16, String)> {
     let (send, recv) = c.open_bi().await.unwrap();
     let io = hyper_util::rt::TokioIo::new(tokio::io::join(recv, send));
     let (mut tx, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
@@ -228,9 +269,10 @@ async fn try_request(
         .method(method)
         .uri(path)
         .header("host", "x")
-        .header("authorization", format!("Bearer hkop_{token}"))
+        .header("authorization", format!("Bearer {token}"))
         .header("x-forwarded-for", "203.0.113.9")
-        .body(Body::empty())
+        .header("content-type", "application/json")
+        .body(Body::from(body))
         .unwrap();
     let r = tokio::time::timeout(Duration::from_secs(10), tx.send_request(req))
         .await
@@ -424,12 +466,12 @@ async fn which(c: &Connection, token: &str) -> String {
     panic!("답을 받지 못했다");
 }
 
-/// `[::1]` 에서 서버로 가는 UDP 를 나르는 다리. 끊으면(task 를 멈추면) 그 길이 죽는다.
+/// `[::1]` 로 온 UDP 를 `127.0.0.1` 의 서버로 나르는 다리. 끊으면(task 를 멈추면) 그 길이 죽는다.
 async fn udp_bridge(
     to: std::net::SocketAddr,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let front = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
-    let back = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+    let back = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let at = front.local_addr().unwrap();
     let h = tokio::spawn(async move {
         let (mut a, mut b) = (vec![0u8; 65536], vec![0u8; 65536]);
@@ -520,6 +562,12 @@ async fn cut_after_the_wire_dies(
     let key = SecretKey::from_bytes(&[seed_key; 32]);
     allow(&db.pool, &op, &key).await;
     let (_relay, url) = relay().await;
+    // 서버는 IPv4 에만, 기기는 `[::1]` 에만 묶는다. 둘 다 IPv6 에 닿으면 iroh 가 다리를 거치지 않는 직접 길을
+    // 따로 열고(기기가 알린 `[::1]` 주소를 서버가 두드린다), 다리를 끊어도 그 길이 살아 서버가 끊지 않는 게 맞다.
+    let timing = Timing {
+        bind: Some(([127, 0, 0, 1], 0).into()),
+        ..timing
+    };
     let s = server_with(&db, 5, "one", &url, timing).await;
     online(&s).await;
     let port = s
@@ -527,10 +575,12 @@ async fn cut_after_the_wire_dies(
         .endpoint
         .bound_sockets()
         .into_iter()
-        .find(|a| a.is_ipv6())
-        .expect("IPv6 소켓이 없다")
+        .find(|a| a.is_ipv4())
+        .expect("IPv4 소켓이 없다")
         .port();
-    let (at, bridge) = udp_bridge(([0, 0, 0, 0, 0, 0, 0, 1], port).into()).await;
+    let (at, bridge) = udp_bridge(([127, 0, 0, 1], port).into()).await;
+    // 첫 악수에서 중계가 이겨도 나중에 다리로 직접 길을 열게, 서버가 다리 주소를 자기 주소로 알린다.
+    s.entrance.endpoint.add_external_addr(at).await;
     // 기기는 `[::1]` 에만 묶여 다리 말고는 IP 길이 없다.
     let ep = relayed(&key, &url)
         .clear_ip_transports()
@@ -762,4 +812,61 @@ async fn moving_between_direct_paths_keeps_the_connection() {
     }
     let cut: Vec<String> = all.join_all().await.into_iter().flatten().collect();
     assert!(cut.is_empty(), "끊긴 연결 {}개: {cut:?}", cut.len());
+}
+
+/// 에이전트 끄기·켜기·삭제는 요청과 떨어진 task 에서 돈다 — 거기서 적는 감사에도 기기가 남아야 한다.
+#[tokio::test(flavor = "multi_thread")]
+async fn detached_agent_changes_keep_the_device_in_the_audit() {
+    let Some(db) = env().await else {
+        return;
+    };
+    let (owner, op) = seed(&db.pool, "de-agent").await;
+    sqlx::query("insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')")
+        .bind(hash_token("de-agent-sess"))
+        .bind(&owner)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let agent: String = sqlx::query_scalar(
+        "insert into account(handle, display_name, kind) values ('de-bot', 'de-bot', 'agent') returning id::text",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+    )
+    .bind(&agent)
+    .bind(&owner)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let key = SecretKey::from_bytes(&[47; 32]);
+    allow(&db.pool, &op, &key).await;
+    let s = server(&db, 7, NEVER).await;
+    let ep = device(&key).await;
+    let c = connect(&ep, &s).await;
+    let path = format!("/accounts/agents/{agent}");
+    for (method, body) in [
+        ("PATCH", r#"{"disabled":true}"#),
+        ("PATCH", r#"{"disabled":false}"#),
+        ("DELETE", ""),
+    ] {
+        let (code, text) = request_as(&c, "de-agent-sess", method, &path, body)
+            .await
+            .unwrap();
+        assert!((200..300).contains(&code), "{method} {body}: {code} {text}");
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "select action, detail::text from audit_log where target = $1 or detail->>'agentId' = $1 order by id",
+    )
+    .bind(&agent)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(rows.len() >= 3, "{rows:?}");
+    for (action, detail) in &rows {
+        let d: Value = serde_json::from_str(detail).unwrap();
+        assert_eq!(d["deviceOperatorId"], op.as_str(), "{action} {detail}");
+    }
 }

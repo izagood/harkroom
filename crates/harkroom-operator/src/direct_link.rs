@@ -1,7 +1,8 @@
 //! 상주 오퍼레이터의 서버 요청을 직접 연결(iroh)로 보낸다. 직접 길이 없으면 지금처럼 https 로 간다 — 사람이 켜고 끌 것이 없다.
 //!
-//! - **켜지는 조건:** 이 기기의 키가 등록돼 있고(`direct register`) 서버가 요청을 받겠다고 할 때(`direct.requests`)만. 아니면 끝점도
-//!   열지 않는다. **키를 스스로 등록하지 않는다** — 사람이 폐기한 기기가 저절로 돌아오지 않는다.
+//! - **켜지는 조건:** 이 기기의 키가 등록돼 있고 서버가 요청을 받겠다고 할 때(`direct.requests`)만. 아니면 끝점도 열지 않는다.
+//! - **첫 등록:** 앱이 띄운 오퍼레이터는 서버가 허락할 때만(`autoRegister`) 스스로 등록한다. 서버는 키를 둔 적이 없는 owner·admin 의
+//!   기기에만 허락한다 — 폐기되거나 지운 기기는 저절로 돌아오지 않는다. 이 값을 모르는 옛 서버면 등록하지 않는다.
 //! - **새 요청은 고른 길이 직접(IP)일 때만 보낸다.** 릴레이만 남으면 닫고 https 로 돌아가며, 뒤에서 다시 직접 길을 찾는다.
 //! - **침묵을 먼저 본다.** QUIC 은 직접 길을 버린 뒤에(15초) 보내던 것을 릴레이로 다시 보낸다. 그 전에 [`CUT_AFTER`] 에서 닫아
 //!   요청·답이 릴레이로 나갈 틈을 주지 않는다. 서버 `direct.rs` 도 같은 값으로 닫는다.
@@ -9,7 +10,7 @@
 //! - **끊긴 요청:** 보내기 전이면 https 로 보낸다. 보낸 뒤면 읽기(GET·HEAD)만 https 로 다시 하고, 쓰기는 오류로 돌려준다(서버가
 //!   받았는지 모른다 — 두 번 하지 않는다).
 //!
-//! 연결을 맡는 것([`DirectLink`])과 오퍼레이터 요청을 싣는 것([`DirectTransport`])을 나눠 둔다. 앱도 같은 연결을 쓸 자리다.
+//! 연결을 맡는 것([`DirectLink`])과 오퍼레이터 요청을 싣는 것([`DirectTransport`])을 나눠 둔다. 앱은 [`local_entry`] 로 같은 연결을 쓴다.
 use crate::direct_cli::{
     Api, LOOK_EVERY, Route, builder, cut_reason, dial, is_direct, key_file, read_key, route,
     settled, target,
@@ -26,6 +27,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
+
+#[path = "local_entry.rs"]
+pub(crate) mod local_entry;
 
 /// 길마다 살아 있음을 묻는 간격. 서버 `direct::PATH_KEEP_ALIVE` 와 같다.
 pub(crate) const PATH_KEEP_ALIVE: Duration = Duration::from_secs(2);
@@ -160,6 +164,8 @@ pub(crate) struct Settings {
     pub root: PathBuf,
     pub token: SharedToken,
     pub https: Arc<dyn Transport>,
+    /// 앱 입구를 쓸 수 있는지 알릴 곳. 없으면 입구를 두지 않는다.
+    pub announce: Option<local_entry::Announce>,
 }
 
 /// 서버와의 직접 연결 하나. 스레드 하나가 붙이고 지켜본다.
@@ -193,9 +199,22 @@ impl DirectLink {
 /// 등록된 키가 생길 때까지는 런타임도 띄우지 않는다.
 fn supervise(s: &Settings, tx: &watch::Sender<State>, slot: &OnceLock<Handle>) {
     let file = key_file(&s.root.to_string_lossy(), &s.base_url);
+    let mut asked: Option<Instant> = None;
     while !matches!(read_key(&file), Ok(Some(_))) {
         if tx.is_closed() {
             return;
+        }
+        // 파일이 깨진 것(`Err`)은 새로 만들지 않는다.
+        if s.announce.is_some()
+            && matches!(read_key(&file), Ok(None))
+            && asked.is_none_or(|t| t.elapsed() >= REFUSED_RECHECK)
+        {
+            asked = Some(Instant::now());
+            match first_key(s, &file) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(e) => eprintln!("직접 연결: 첫 등록을 하지 못했다({e}) — https 로 간다"),
+            }
         }
         std::thread::sleep(KEY_RECHECK);
     }
@@ -216,6 +235,15 @@ fn supervise(s: &Settings, tx: &watch::Sender<State>, slot: &OnceLock<Handle>) {
     };
     let _ = slot.set(rt.handle().clone());
     rt.block_on(async {
+        if let Some(announce) = &s.announce {
+            let host = host_of(&s.base_url).to_owned();
+            let entry = local_entry::Entry::new(tx.subscribe(), host);
+            tokio::spawn(local_entry::run(
+                entry,
+                local_entry::STEADY,
+                announce.clone(),
+            ));
+        }
         tokio::select! {
             () = keep(s, &file, tx) => {}
             () = tx.closed() => {}
@@ -236,11 +264,34 @@ fn ask(s: &Settings, file: &Path) -> Result<Plan, (String, Duration)> {
         base: &s.base_url,
         token: &token,
     };
-    let view = api.device_key().map_err(|e| (e, RETRY_MAX))?;
+    let mut view = api.device_key().map_err(|e| (e, RETRY_MAX))?;
+    if s.announce.is_some() && may_register(&view) {
+        crate::direct_cli::register(&api, &key, true).map_err(|e| (e, REFUSED_RECHECK))?;
+        view = api.device_key().map_err(|e| (e, RETRY_MAX))?;
+    }
     let (id, relays) = target(&view, &key.public().to_string())
         .and_then(|t| takes_requests(&view).map(|()| t))
         .map_err(|e| (e, REFUSED_RECHECK))?;
     Ok((key, id, relays))
+}
+
+/// 서버가 이 기기의 첫 등록을 허락하나.
+fn may_register(view: &Value) -> bool {
+    view.get("autoRegister") == Some(&Value::Bool(true))
+}
+
+/// 키가 없는 기기 — 서버가 허락하면 키를 만든다. 등록은 [`ask`] 가 한다.
+fn first_key(s: &Settings, file: &Path) -> Result<bool, String> {
+    let token = s.token.get();
+    let api = Api {
+        t: s.https.as_ref(),
+        base: &s.base_url,
+        token: &token,
+    };
+    if !may_register(&api.device_key()?) {
+        return Ok(false);
+    }
+    crate::direct_cli::create_key(file).map(|_| true)
 }
 
 /// 옛 서버는 이 값을 주지 않는다 — 감사에 기기 표시가 빠지고 침묵도 보지 않으니 시험(`direct test`)만 받게 둔다.
@@ -512,6 +563,12 @@ async fn request(
     }
 }
 
+/// 커뮤니티 주소의 `host[:port]`.
+fn host_of(base: &str) -> &str {
+    let rest = base.split_once("://").map_or("", |(_, r)| r);
+    rest.split('/').next().unwrap_or("")
+}
+
 /// 오퍼레이터의 서버 요청. 직접 길이 있으면 그리로, 없으면 https 로.
 pub struct DirectTransport {
     link: DirectLink,
@@ -524,12 +581,7 @@ pub struct DirectTransport {
 impl DirectTransport {
     pub fn new(link: DirectLink, https: Arc<dyn Transport>, base_url: &str) -> Self {
         let base = base_url.trim_end_matches('/').to_owned();
-        let host = base
-            .split("://")
-            .nth(1)
-            .and_then(|r| r.split('/').next())
-            .unwrap_or("")
-            .to_owned();
+        let host = host_of(&base).to_owned();
         Self {
             link,
             https,
@@ -577,4 +629,4 @@ impl Transport for DirectTransport {
 
 #[cfg(test)]
 #[path = "direct_link_tests.rs"]
-mod tests;
+pub(crate) mod tests;

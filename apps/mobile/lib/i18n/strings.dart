@@ -478,6 +478,10 @@ abstract class Strings {
   String get permAskerUnseen;
   String get permUnreadHead;
   String get permUnreadWhy;
+  String get permFilesUncheckedHead;
+  String get permFilesUncheckedWhy;
+  String get permSomeFilesUncheckedHead;
+  String get permSomeFilesUncheckedWhy;
   String get permWeekHead;
   String get permWeekRunsFileCode;
   String get permWeekScopeAnyone;
@@ -489,6 +493,8 @@ abstract class Strings {
   String get permStateTurn;
   String get permStateThisRun;
   String get permStateWeek;
+  String get permStateWeekEnded;
+  String get permCapCommand;
 
   /// 권한 카드(W4 위임장).
   String permResultOnce(String who);
@@ -2077,6 +2083,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'permStateTurn': s.permStateTurn,
       'permStateThisRun': s.permStateThisRun,
       'permStateWeek': s.permStateWeek,
+      'permStateWeekEnded': s.permStateWeekEnded,
+      'permCapCommand': s.permCapCommand,
       'permDeny': s.permDeny,
       'permOnceOperatorPicks': s.permOnceOperatorPicks,
       'permStateAdded': s.permStateAdded,
@@ -2782,6 +2790,10 @@ Map<String, String> stringsToMap(Strings s) => {
       'permAskerUnseen': s.permAskerUnseen,
       'permUnreadHead': s.permUnreadHead,
       'permUnreadWhy': s.permUnreadWhy,
+      'permFilesUncheckedHead': s.permFilesUncheckedHead,
+      'permFilesUncheckedWhy': s.permFilesUncheckedWhy,
+      'permSomeFilesUncheckedHead': s.permSomeFilesUncheckedHead,
+      'permSomeFilesUncheckedWhy': s.permSomeFilesUncheckedWhy,
       'permWeekHead': s.permWeekHead,
       'permWeekRunsFileCode': s.permWeekRunsFileCode,
       'permWeekScopeAnyone': s.permWeekScopeAnyone,

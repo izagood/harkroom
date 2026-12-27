@@ -6,7 +6,9 @@ use harkroom_server::core::ask::answer_with_option;
 use harkroom_server::core::auth_work_shadow::{self, MergeFacts, Seen};
 use harkroom_server::core::card_work;
 use harkroom_server::core::mcp::message_ask::answer_plain;
-use harkroom_server::core::mcp::msg_post::{answer_call, answer_fail, answer_report};
+use harkroom_server::core::mcp::msg_post::{
+    answer as answer_message, answer_call, answer_fail, answer_report,
+};
 use harkroom_server::core::mcp::writes::CLOSE_ITEMS_SQL;
 use harkroom_server::core::msg_post::{PostState, RestState, routes};
 use harkroom_server::core::report_ack;
@@ -2870,4 +2872,280 @@ async fn only_the_owner_takes_back_what_the_card_added() {
     // 이미 뺐다는 말은 주인에게만 한다.
     assert_eq!(x.unadd(&base, &x.a.1, &req).await.0, 409);
     assert_eq!(x.unadd(&base, &x.b.1, &req).await, refusals[0]);
+}
+
+/// 사람 → bot(스레드 머리) → 가운데 담당 → 아래 담당, 그 아래 담당의 보고가 bot 을 깨운다.
+struct Below {
+    /// bot 의 뿌리 일.
+    root: String,
+    /// bot 이 쓴 스레드 머리.
+    head: String,
+    /// bot 이 가운데 담당에게 넘긴 글.
+    given: String,
+    /// 가운데 담당이 넘긴 글.
+    passed: String,
+    /// 아래 담당의 일.
+    leaf: String,
+}
+
+impl World {
+    /// `cause` 로 도는 `who` 의 턴이 쓴 새 글(스레드 머리).
+    async fn head_by(&self, who: &Account, cause: &str) -> String {
+        let args = json!({ "channelId": self.ch, "body": "bundle" });
+        let out = answer_message(&self.st, who, &args, Some(cause), None, true)
+            .await
+            .expect("head not posted");
+        sqlx::query_scalar(
+            "select id::text from message where author_id = $1::uuid and thread_root_id is null order by seq desc limit 1",
+        )
+        .bind(&who.id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or_else(|e| panic!("{e}: {out}"))
+    }
+
+    async fn below(&self, mid: &Account, leaf: &Account) -> Below {
+        let (task, root, l) = self.started(&self.a, None).await;
+        let head = self.head_by(&self.bot, &task).await;
+        let given = self
+            .call(
+                &self.bot,
+                Some(&task),
+                &self.ch,
+                &head,
+                &mid.handle,
+                "report",
+            )
+            .await;
+        self.end(&l).await;
+        let l = self.lease_of(mid, &given).await;
+        let passed = self
+            .call(mid, Some(&given), &self.ch, &head, &leaf.handle, "report")
+            .await;
+        self.end(&l).await;
+        let leaf = self
+            .stamped(&passed, leaf, "team_delegated")
+            .await
+            .expect("piece");
+        Below {
+            root,
+            head,
+            given,
+            passed,
+            leaf,
+        }
+    }
+
+    /// `cause` 로 도는 `who` 의 턴이 스레드 `root` 에 보고한다.
+    async fn reports(&self, who: &Account, cause: &str, root: &str) -> String {
+        let l = self.lease_of(who, cause).await;
+        let r = self.report(who, cause, &self.ch, root).await;
+        self.end(&l).await;
+        r
+    }
+
+    async fn settled(&self, delegation: &str, who: &Account, outcome: &'static str) {
+        self.run(
+            "update team_delegation_item set outcome = $3, closed_at = now() \
+              where delegation_id = $1::uuid and delegate_account_id = $2::uuid",
+            &[delegation, &who.id, outcome],
+        )
+        .await;
+    }
+
+    /// 글 `msg` 로 깬 bot 의 턴 — (직접 머지를 닫은 까닭, 그 턴이 건 감시로 깬 머지를 닫은 까닭, 그 턴이 부른 쪽에 넘긴 일).
+    async fn head_turn(
+        &self,
+        msg: &str,
+        head: &str,
+        pr: i64,
+        to: &Account,
+    ) -> (Option<&'static str>, Option<&'static str>, Option<String>) {
+        let l = self.lease(msg).await;
+        let direct = self.judged(&self.bot, &l).await.0;
+        let w = self.watch(&self.bot, pr, head, Some(&l)).await;
+        let hi = self
+            .call(&self.bot, Some(msg), &self.ch, head, &to.handle, "none")
+            .await;
+        self.end(&l).await;
+        self.merged(&self.bot, &w).await;
+        let line = self.woken_by(&self.bot, "pr_watch").await;
+        let l = self.lease(&line).await;
+        let watched = self.judged(&self.bot, &l).await.0;
+        self.end(&l).await;
+        (direct, watched, self.stamped(&hi, to, "mention").await)
+    }
+}
+
+/// 두 단계 아래 담당의 보고로 깬 스레드 머리 주인은 자기 일로 돌아간다 — 직접 머지도, 그 턴이 건 감시로 깬 머지도, 거기서 부른 일도.
+#[tokio::test]
+async fn a_report_from_further_down_returns_the_head_owner_to_its_own_work() {
+    let Some(x) = world().await else { return };
+    x.grant(&x.bot).await;
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    for (pr, how) in [(301, "open"), (302, "reported")] {
+        let b = x.below(&second, &third).await;
+        if how == "reported" {
+            let d = x.delegation_of(&b.given).await;
+            x.settled(&d, &second, "reported").await;
+        }
+        let r = x.reports(&third, &b.passed, &b.head).await;
+        let own = Some(b.root.clone());
+        assert_eq!(
+            x.head_turn(&r, &b.head, pr, &second).await,
+            (None, None, own.clone()),
+            "{how}"
+        );
+        // 바로 위 담당은 위임의 결말로 제 일에 돌아간다 — 이 길은 그대로다.
+        let mid = x.stamped(&b.given, &second, "team_delegated").await;
+        assert!(mid.is_some());
+        assert_eq!(
+            x.stamped(&b.passed, &second, "delegation_done").await,
+            mid,
+            "{how}"
+        );
+        assert_eq!(x.stamped(&r, &x.bot, "thread_reply").await, own, "{how}");
+    }
+}
+
+/// 하나로 정해지지 않거나 사이가 끊겼으면 돌아가지 않는다 — 머지는 닫히고, 그 턴의 감시와 부름은 일이 빈다.
+#[tokio::test]
+async fn a_broken_or_unclear_way_up_does_not_return_the_head_owner() {
+    let Some(x) = world().await else { return };
+    x.grant(&x.bot).await;
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    for (n, how) in [
+        "middle failed",
+        "middle timeout",
+        "middle closed",
+        "middle stopped",
+        "middle work canceled",
+        "writer stopped",
+        "another thread",
+        "not in the chain",
+        "twice above",
+        "twice above, once past a failed piece",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut b = x.below(&second, &third).await;
+        let d = x.delegation_of(&b.given).await;
+        let mut writer = &third;
+        match how {
+            "middle failed" => x.settled(&d, &second, "failed").await,
+            "middle timeout" => x.settled(&d, &second, "timeout").await,
+            "middle closed" => {
+                x.run(CLOSE_ITEMS_SQL, &[&x.bot.id, &b.head, &d, &second.id])
+                    .await;
+            }
+            "middle stopped" => {
+                settle_canceled_turn(&x.pool, &b.head, &second.id, "").await;
+            }
+            "middle work canceled" => {
+                x.run(
+                    "update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' \
+                      where delegation_id = $1::uuid",
+                    &[&d, &x.a.0.id],
+                )
+                .await;
+            }
+            "writer stopped" => {
+                settle_canceled_turn(&x.pool, &b.head, &third.id, "").await;
+            }
+            "another thread" | "not in the chain" => {
+                let (task, _, l) = x.started(&x.a, None).await;
+                b.head = x.head_by(&x.bot, &task).await;
+                x.end(&l).await;
+                if how == "not in the chain" {
+                    // 사람이 second 에게 바로 시킨 일 — bot 은 사슬에 없다.
+                    let task = x.say(&x.a, None, "@aw-second go").await;
+                    let l = x.lease_of(&second, &task).await;
+                    b.passed = x
+                        .call(&second, Some(&task), &x.ch, &b.head, "aw-third", "report")
+                        .await;
+                    x.end(&l).await;
+                    b.leaf = x
+                        .stamped(&b.passed, &third, "team_delegated")
+                        .await
+                        .unwrap();
+                }
+            }
+            _ => {
+                // 사람 → bot → third → bot → second: bot 의 일이 위에 둘이다.
+                let l = x.lease_of(&third, &b.passed).await;
+                let back = x
+                    .call(&third, Some(&b.passed), &x.ch, &b.head, "aw-bot", "report")
+                    .await;
+                x.end(&l).await;
+                let l = x.lease(&back).await;
+                b.passed = x
+                    .call(&x.bot, Some(&back), &x.ch, &b.head, "aw-second", "report")
+                    .await;
+                x.end(&l).await;
+                b.leaf = x
+                    .stamped(&b.passed, &second, "team_delegated")
+                    .await
+                    .unwrap();
+                writer = &second;
+                if how != "twice above" {
+                    let d = x.delegation_of(&back).await;
+                    x.settled(&d, &x.bot, "failed").await;
+                }
+            }
+        }
+        let r = x.reports(writer, &b.passed, &b.head).await;
+        assert_eq!(
+            x.stamped(&r, &x.bot, "thread_reply").await,
+            Some(b.leaf),
+            "{how}"
+        );
+        assert_eq!(
+            x.head_turn(&r, &b.head, 310 + n as i64, writer).await,
+            (Some("not_assignee"), Some("no_work"), None),
+            "{how}"
+        );
+    }
+}
+
+/// 한 글이 답글과 위임 소식으로 함께 깨워도 두 일이 어긋나지 않는다. 담당의 몫이 실패로 끝난 뒤면 둘을 합쳐도 일이 서지 않는다.
+#[tokio::test]
+async fn a_reply_that_is_also_news_names_one_work() {
+    let Some(x) = world().await else { return };
+    x.grant(&x.bot).await;
+    let second = x.agent_named("aw-second").await;
+    for ended in ["reported", "failed"] {
+        let (task, root, l) = x.started(&x.a, None).await;
+        let head = x.head_by(&x.bot, &task).await;
+        let m = x
+            .call(&x.bot, Some(&task), &x.ch, &head, "aw-second", "report")
+            .await;
+        x.end(&l).await;
+        let d = x.delegation_of(&m).await;
+        x.settled(&d, &second, ended).await;
+        let r = x.reports(&second, &m, &head).await;
+        // 소식 표시는 보고된 몫에만 붙는다. 실패한 몫은 이 글을 소식으로 직접 싣는다.
+        x.run(
+            "update team_delegation_item set update_pending_message_id = $2::uuid, \
+                    update_pending_at = now() - interval '2 minutes' where delegation_id = $1::uuid",
+            &[&d, &r],
+        )
+        .await;
+        sweep(&x.pool, true).await.unwrap();
+        let want = (ended == "reported").then_some(root);
+        assert_eq!(x.stamped(&r, &x.bot, "delegation_update").await, want);
+        let l = x.lease(&r).await;
+        assert_eq!(x.turn(&r).await, want, "{ended}");
+        assert_eq!(
+            x.judged(&x.bot, &l).await.0,
+            want.is_none().then_some("no_work"),
+            "{ended}"
+        );
+        x.end(&l).await;
+        if want.is_some() {
+            assert_eq!(x.stamped(&r, &x.bot, "thread_reply").await, want);
+        }
+    }
 }

@@ -33,6 +33,10 @@ export const FIX_SHORT: Record<string, MessageKey> = {
   old_version: 'agents.list.fix.oldVersion',
 };
 
+/** 상태를 모르는 에이전트는 「부를 수 있음」에 섞지 않고 따로 세운다. */
+type Group = AgentBucket | 'unknown';
+const GROUPS: readonly Group[] = AGENT_BUCKETS.flatMap((b): Group[] => (b === 'ready' ? ['unknown', b] : [b]));
+
 /** 부를 수 있고 고칠 것도 없으면 적을 상태가 없다. */
 const isPlain = (s: AgentStateView | undefined): boolean => !s || (s.state === 'ready' && s.attention.length === 0);
 
@@ -49,7 +53,7 @@ function RowState({ value, disabled }: { value: AgentStateView; disabled: boolea
     // 연결은 되는데 고칠 것이 있으면 고칠 것만 적는다. 일하는 중인데 새 일이 막혔으면 `✗` 가 막힌 까닭에 붙게 그것을 앞에 둔다.
     ...(value.state === 'ready' && fix ? fixText
       : isBlocked(value) && value.state !== 'offline' ? [...fixText, label] : [label, ...fixText]),
-    ...(resting && disabled ? [t('agents.list.disabled')] : []),
+    ...((resting || value.state === 'unknown') && disabled ? [t('agents.list.disabled')] : []),
   ];
   const look = isBlocked(value) ? { mark: '✗', tone: 'text-warning' }
     : value.state === 'ready' ? { mark: '!', tone: 'text-warning' } : STATE_LOOK[value.state];
@@ -62,9 +66,12 @@ function RowState({ value, disabled }: { value: AgentStateView; disabled: boolea
   );
 }
 
-export function AgentList({ agents, states, load, selectedId, canCreate, createBlocked, onPick, onCreate, onRetry }: {
+export function AgentList({ agents, states, checking = false, load, selectedId, canCreate, createBlocked, onPick, onCreate, onRetry }: {
   agents: AgentView[];
+  /** 아직 모르는 에이전트는 없다. */
   states: ReadonlyMap<string, AgentStateView>;
+  /** 상태를 처음 묻는 중인가. */
+  checking?: boolean;
   /** 처음 읽는 중과 못 읽은 것을 「없다」로 그리지 않는다. */
   load: 'loading' | 'error' | 'ok';
   /** 방금 만든 에이전트. 접힌 줄에 있어도 보이게 한다. */
@@ -80,14 +87,14 @@ export function AgentList({ agents, states, load, selectedId, canCreate, createB
   const now = Date.now();
   const [query, setQuery] = useState('');
   const [only, setOnly] = useState<AgentBucket | null>(null);
-  const [opened, setOpened] = useState<AgentBucket[]>([]);
+  const [opened, setOpened] = useState<Group[]>([]);
 
   const groups = useMemo(() => {
-    const by: Record<AgentBucket, AgentView[]> = { fix: [], working: [], ready: [], resting: [] };
+    const by: Record<Group, AgentView[]> = { fix: [], working: [], unknown: [], ready: [], resting: [] };
     const sorted = [...agents].sort((a, b) => (a.displayName || a.handle).localeCompare(b.displayName || b.handle, locale, { numeric: true }));
     for (const a of sorted) {
       const s = states.get(a.id);
-      by[s ? bucketOf(s) : 'ready'].push(a);
+      by[!s || s.state === 'unknown' ? (s && isBlocked(s) ? 'fix' : 'unknown') : bucketOf(s)].push(a);
     }
     const blocked = (a: AgentView) => { const s = states.get(a.id); return !!s && isBlocked(s); };
     by.fix = [...by.fix.filter(blocked), ...by.fix.filter((a) => !blocked(a))];
@@ -96,7 +103,7 @@ export function AgentList({ agents, states, load, selectedId, canCreate, createB
 
   const q = query.trim().replace(/^@/, '').toLowerCase();
   const hit = (a: AgentView) => q === '' || a.handle.toLowerCase().includes(q) || a.displayName.toLowerCase().includes(q);
-  const shown = AGENT_BUCKETS.filter((b) => only === null || only === b)
+  const shown = GROUPS.filter((b) => only === null || only === b)
     .map((bucket) => ({ bucket, rows: groups[bucket].filter(hit) }))
     .filter((g) => g.rows.length > 0);
 
@@ -124,6 +131,7 @@ export function AgentList({ agents, states, load, selectedId, canCreate, createB
     );
   }
 
+  const title = (g: Group) => (g !== 'unknown' ? t(BUCKET_LABEL[g]) : t(checking ? 'agents.list.checking' : 'agents.state.unknown'));
   const chip = (value: AgentBucket | null, text: string) => (
     <button key={value ?? 'all'} type="button" aria-pressed={only === value} data-testid={`agent-filter-${value ?? 'all'}`}
       className={`rounded-full border px-3 py-1 text-meta ${only === value ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border text-fg-muted hover:bg-surface-hover'}`}
@@ -166,8 +174,8 @@ export function AgentList({ agents, states, load, selectedId, canCreate, createB
           || rows.findIndex((a) => a.id === selectedId) >= LIST_PREVIEW || rows.length <= LIST_PREVIEW + 1;
         const visible = all ? rows : rows.slice(0, LIST_PREVIEW);
         return (
-          <section key={bucket} data-testid={`agent-group-${bucket}`} aria-label={t(BUCKET_LABEL[bucket])}>
-            <h3 className="mb-1.5 text-meta text-fg-muted">{t(BUCKET_LABEL[bucket])} {rows.length}</h3>
+          <section key={bucket} data-testid={`agent-group-${bucket}`} aria-label={title(bucket)}>
+            <h3 className="mb-1.5 text-meta text-fg-muted">{title(bucket)} {rows.length}</h3>
             <div className="divide-y divide-border overflow-hidden rounded-row border border-border">
               {visible.map((a) => {
                 const state = states.get(a.id);

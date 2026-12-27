@@ -107,6 +107,8 @@ export const sess = (overrides: Partial<AgentSessionView> = {}): AgentSessionVie
 export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
   const base = {
     baseUrl: 'http://x',
+    probeResponseTime: vi.fn(async () => 48),
+    onAccessChange: vi.fn(() => () => {}),
     setToken: vi.fn(),
     login: vi.fn(), bootstrap: vi.fn(),
     me: vi.fn(async () => acc('u1', 'admin')),

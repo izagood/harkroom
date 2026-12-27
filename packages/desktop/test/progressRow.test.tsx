@@ -167,12 +167,12 @@ describe('runningLabel · tookLabel — 상[aspect]은 언어마다 다른 문�
 });
 
 describe('ProgressRow — 상태 한 줄', () => {
-  it('본문이 아니라 저자 + 작업 중을 그리고, 펼치면 접힌 줄이 보인다', () => {
+  it('본문이 아니라 저자 + 일하는 중을 그리고, 펼치면 접힌 줄이 보인다', () => {
     render(<ProgressRow messages={[prog('p1', '파일을 읽는다'), prog('p2', '테스트를 돌린다')]} />);
 
     expect(screen.getByTestId('progress-row')).toBeTruthy();
     expect(screen.getByText('forge')).toBeTruthy();
-    expect(screen.getByText('작업 중')).toBeTruthy();
+    expect(screen.getByText('일하는 중')).toBeTruthy();
     // **본문은 기본으로 안 보인다** — progress 본문은 요약의 재료이지 발화가 아니다.
     expect(screen.queryByText('파일을 읽는다')).toBeNull();
     expect(screen.queryByTestId('progress-detail')).toBeNull();
@@ -202,12 +202,12 @@ describe('ProgressRow — 상태 한 줄', () => {
 });
 
 /**
- * **끝난 진행은 "작업 중" 이라고 말하지 않는다** (2026-09-07 후속).
+ * **끝난 진행은 "일하는 중" 이라고 말하지 않는다** (2026-09-07 후속).
  *
  * 그날 15:15 에 사용자가 화면을 보고 물은 것이 `죽었나 도나?` 였다. 화면은 이랬다:
  *
  * ```
- * ● mumur  작업 중 · 11분째   2줄 펼치기   터미널 보기
+ * ● mumur  일하는 중 · 11분째   2줄 펼치기   터미널 보기
  * mumur  (답 없이 턴을 끝냈습니다 — 프로세스는 정상 종료, 발화 없음)   오후 03:08
  * ```
  *
@@ -256,7 +256,7 @@ describe('groupProgress — 무엇이 그 진행을 끝내는가', () => {
 });
 
 describe('ProgressRow — 끝난 묶음', () => {
-  it('끝난 묶음은 "작업 중" 이라고 말하지 않고 경과를 고정한다', () => {
+  it('끝난 묶음은 "일하는 중" 이라고 말하지 않고 경과를 고정한다', () => {
     render(
       <ProgressRow
         messages={[prog('p1', '파일을 읽는다', FORGE, AT_P1), prog('p2', '테스트를 돌린다', FORGE, AT_P2)]}
@@ -265,7 +265,7 @@ describe('ProgressRow — 끝난 묶음', () => {
     );
 
     const row = screen.getByTestId('progress-row');
-    expect(row.textContent).not.toContain('작업 중');
+    expect(row.textContent).not.toContain('일하는 중');
     // 첫 progress(06:04)부터 끝(06:08)까지 — `Date.now()` 가 아니라 **끝난 시각**으로 잰다.
     expect(row.textContent).toContain('4분');
     expect(row.textContent).not.toContain('째');
@@ -273,14 +273,14 @@ describe('ProgressRow — 끝난 묶음', () => {
     expect(screen.getByTestId('progress-expand')).toBeTruthy();
   });
 
-  it('도는 묶음은 그대로 "작업 중" 이다 (회귀)', () => {
+  it('도는 묶음은 그대로 "일하는 중" 이다 (회귀)', () => {
     render(
       <ProgressRow
         messages={[prog('p1', '파일을 읽는다', FORGE, AT_P1), prog('p2', '테스트', FORGE, AT_P2)]}
         endedAt={null}
       />,
     );
-    expect(screen.getByTestId('progress-row').textContent).toContain('작업 중');
+    expect(screen.getByTestId('progress-row').textContent).toContain('일하는 중');
   });
 
   /**

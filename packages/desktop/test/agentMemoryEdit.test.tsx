@@ -127,8 +127,16 @@ describe('기억 고치기 (M5)', () => {
 
   it('core 에는 종류 고르기가 없다', async () => {
     fakeController([{ slug: 'core', value: '핵심', updatedAt: UPDATED }]);
-    await openRow('core');
-    fireEvent.click(screen.getByTestId('memory-edit-start'));
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-memory'));
+    // 접힌 카드의 머리에서 바로 고친다 — 펼친 안쪽에 같은 단추를 또 두지 않는다.
+    fireEvent.click(await screen.findByTestId('memory-core-edit'));
+    expect((screen.getByTestId('memory-edit-value') as HTMLTextAreaElement).value).toBe('핵심');
+    expect(screen.queryByTestId('memory-core-edit')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '취소' }));
+    expect(screen.queryByTestId('memory-edit-start')).toBeNull();
+    fireEvent.click(screen.getByTestId('memory-core-edit'));
     expect(screen.queryByTestId('memory-edit-kind')).toBeNull();
   });
 

@@ -582,9 +582,21 @@ async fn no_preview_token_while_working_for_others() {
     )
     .await;
     assert!(!refused(&env.me()).await, "끝난 일은 세지 않는다");
-    for who in [alice.as_str(), ""] {
-        let m = env.post(&open.ch, &bob, "x").await;
+    // 소유자의 일과, 소유자 쪽만 쓴 스레드의 모르는 일은 내준다.
+    for (by, who) in [(&bob, alice.as_str()), (&alice, "")] {
+        let m = env.post(&open.ch, by, "x").await;
         env.turn(&m, &open.ch, who, true).await;
     }
     assert!(!refused(&env.me()).await, "소유자의 일 · 모름");
+    // 남이 부른 스레드의 모르는 일은 내주지 않는다. 끝나면 다시 내준다.
+    let m = env.post(&open.ch, &bob, "x").await;
+    env.turn(&m, &open.ch, "", true).await;
+    assert!(refused(&env.me()).await, "남의 스레드 · 모름");
+    exec(
+        &env.pool,
+        "update secret_turn_lease set ended_at = now() where cause_message_id = $1::uuid",
+        &[&m],
+    )
+    .await;
+    assert!(!refused(&env.me()).await);
 }

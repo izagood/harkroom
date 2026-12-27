@@ -159,21 +159,30 @@ async fn a_local_line_answers_only_the_owners_turn() {
     secret_writes::load_state(pool.clone(), pool.clone(), trust)
         .await
         .unwrap();
-    let app = agent_secret_reveal::routes(
-        agent_secret_reveal::load_state(pool.clone())
-            .await
-            .unwrap()
-            .with_credential(true),
-        AuthPools {
-            read: pool.clone(),
-            write: Some(pool.clone()),
-        },
-        Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
-    );
-    let base = format!("http://{}", common::serve(app.router).await);
+    let server = async |credential: bool| {
+        let app = agent_secret_reveal::routes(
+            agent_secret_reveal::load_state(pool.clone())
+                .await
+                .unwrap()
+                .with_credential(credential),
+            AuthPools {
+                read: pool.clone(),
+                write: Some(pool.clone()),
+            },
+            Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        );
+        format!("http://{}", common::serve(app.router).await)
+    };
+    let base = server(true).await;
+    // 자격 고르기가 꺼진 서버.
+    let bare = server(false).await;
 
-    // 새 스레드의 임대로 묻는다.
-    let ask = async |tok: &str, who: Option<&str>| -> (u16, Value) {
+    // 새 스레드의 임대로 묻는다. `line` 은 임대에 미리 적힌 자격 줄이다.
+    let ask_at = async |base: &str,
+                        tok: &str,
+                        who: Option<&str>,
+                        line: Option<&str>|
+           -> (u16, Value) {
         let root = one(
             p,
             "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
@@ -182,15 +191,15 @@ async fn a_local_line_answers_only_the_owners_turn() {
         .await;
         let lease = one(
             p,
-            "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, principal_account_id, expires_at) \
-             values (encode(sha256(convert_to($1, 'UTF8')), 'hex'), $2::uuid, $3::uuid, $4::uuid, $5::uuid, $4::uuid, $6::uuid, now() + interval '5 minutes') \
+            "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, principal_account_id, credential_id, expires_at) \
+             values (encode(sha256(convert_to($1, 'UTF8')), 'hex'), $2::uuid, $3::uuid, $4::uuid, $5::uuid, $4::uuid, $6::uuid, $7::uuid, now() + interval '5 minutes') \
              returning id::text",
-            &[Some(tok), Some(&bot), Some(&op), Some(&root), Some(&ch), who],
+            &[Some(tok), Some(&bot), Some(&op), Some(&root), Some(&ch), who, line],
         )
         .await;
         let bearer = format!("Bearer {TOKEN}");
         let (s, _, b) = common::send(
-            &base,
+            base,
             Method::POST,
             "/agent/exec-combo/credential",
             &[
@@ -203,10 +212,12 @@ async fn a_local_line_answers_only_the_owners_turn() {
         .await;
         (s.as_u16(), serde_json::from_str(&b).unwrap_or(Value::Null))
     };
+    let ask = async |tok: &str, who: Option<&str>| ask_at(&base, tok, who, None).await;
 
     // 스위치가 꺼져 있으면 누가 시켰든 지금까지의 답이다.
     let (s, b) = ask("off", Some(&other)).await;
     assert_eq!((s, &b["kind"]), (200, &json!("none")), "{b}");
+    assert_eq!(ask_at(&bare, "off-bare", Some(&other), None).await.0, 404);
 
     one(
         p,
@@ -257,5 +268,49 @@ async fn a_local_line_answers_only_the_owners_turn() {
         let (s, b) = ask(tok, who).await;
         assert_eq!((s, &b["kind"]), (200, &json!("pool")), "{b}");
         assert_eq!(b["accountPool"], "main");
+    }
+
+    // 자격 고르기가 꺼진 서버: 소유자 턴만 「길 없음」이고 그 밖은 오류다.
+    let (s, _) = ask_at(&bare, "bare-mine", Some(&owner), None).await;
+    assert_eq!(s, 404);
+    for (tok, who) in [
+        ("bare-theirs", Some(other.as_str())),
+        ("bare-unknown", None),
+    ] {
+        let (s, b) = ask_at(&bare, tok, who, None).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (503, &json!("relay_unavailable")),
+            "{b}"
+        );
+    }
+
+    // 임대에 로컬 줄이 미리 적힌 턴도 같다.
+    let local = one(
+        p,
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
+    )
+    .await;
+    one(
+        p,
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
+         values ($1::uuid, $2::uuid, false, 1, 1, $3::uuid) returning agent_id::text",
+        &[Some(&bot), Some(&local), Some(&owner)],
+    )
+    .await;
+    harkroom_server::core::lease_pick::enable_lease_pick();
+    let (s, b) = ask_at(&base, "leased-mine", Some(&owner), Some(&local)).await;
+    assert_eq!((s, &b["kind"]), (200, &json!("none")), "{b}");
+    for (tok, who) in [
+        ("leased-theirs", Some(other.as_str())),
+        ("leased-unknown", None),
+    ] {
+        let (s, b) = ask_at(&base, tok, who, Some(&local)).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (403, &json!("device_key_owner_only")),
+            "{b}"
+        );
     }
 }

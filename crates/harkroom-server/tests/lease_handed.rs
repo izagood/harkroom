@@ -223,13 +223,29 @@ impl Fx {
         v["allow"].as_bool().unwrap_or_else(|| panic!("{v}"))
     }
 
-    /// 카드의 답을 묻는다(`POST /agent/command-requests/state`).
+    /// 카드의 답을 묻는다(`POST /agent/command-requests/state`) — 지금 잰 지문은 `sha('a')`.
     async fn state(&self, lease: &str, name: &str, op: &str, request: &str) -> String {
+        let now = json!({ "command": CMD, "files": [{ "path": FILE, "sha256": sha('a') }] });
+        self.state_with(lease, name, op, request, now).await
+    }
+
+    async fn state_with(
+        &self,
+        lease: &str,
+        name: &str,
+        op: &str,
+        request: &str,
+        measured: Value,
+    ) -> String {
         let st = Arc::new(StateState {
             read: self.pool.clone(),
             write: self.write.clone(),
         });
-        let b = json!({ "leaseId": lease, "token": format!("tok-{name}"), "requestId": request });
+        let mut b =
+            json!({ "leaseId": lease, "token": format!("tok-{name}"), "requestId": request });
+        b.as_object_mut()
+            .unwrap()
+            .extend(measured.as_object().unwrap().clone());
         let v = body(state_route(State(st), self.who(op), req(b)).await).await;
         v["state"].as_str().unwrap().to_owned()
     }
@@ -435,10 +451,8 @@ async fn waiting_card_moves_to_the_new_device() {
     let a = f.lease("a", &f.op1, None).await;
     let r = f.request(&a, &sha('a')).await;
     let b = f.lease("b", &f.op2, Some(&a)).await;
-    // 다시 청하기 전에는 앞 기기의 카드가 안 보인다. 지문이 다르거나 넘긴 기기가 물으면 옮기지 않는다.
+    // 다시 청하기 전에는 앞 기기의 카드가 안 보인다. 넘긴 기기가 물으면 옮기지 않는다.
     assert_eq!(f.state(&b, "b", &f.op2, &r).await, "unknown");
-    f.ask(&f.op2, &sha('b')).await;
-    assert_eq!(f.state(&b, "b", &f.op2, &r).await, "unknown", "다른 지문");
     f.ask(&f.op1, &sha('a')).await;
     assert_eq!(f.state(&b, "b", &f.op2, &r).await, "unknown", "넘긴 기기");
     let v = f.ask(&f.op2, &sha('a')).await;
@@ -469,6 +483,97 @@ async fn card_approved_before_the_new_device_asks_or_mid_move() {
     let r2 = f.request(&a, &sha('a')).await;
     assert!(adopt(&f.pool, &f.write, &h, &r2, &d).await);
     assert!(!adopt(&f.pool, &f.write, &h, &r2, &d).await, "이미 옮김");
+}
+
+/// 카드를 기다리는 사이 파일·명령이 달라졌으면 허락된 승인을 쓰지 않는다. 잰 것을 안 보내는 옛 오퍼레이터도 못 쓴다.
+#[tokio::test]
+async fn waited_approval_opens_only_the_approved_files() {
+    let Some(f) = fx().await else { return };
+    let a = f.lease("a", &f.op1, None).await;
+    let r = f.request(&a, &sha('a')).await;
+    let files = |c: char| json!([{ "path": FILE, "sha256": sha(c) }]);
+    let cases = [
+        json!({}),
+        json!({ "command": CMD }),
+        json!({ "files": files('a') }),
+        json!({ "command": CMD, "files": [] }),
+        json!({ "command": CMD, "files": files('b') }),
+        json!({ "command": format!("{CMD} -A"), "files": files('a') }),
+    ];
+    // 기다리는 동안에는 잰 것과 상관없이 기다림이다.
+    for m in &cases {
+        let s = f.state_with(&a, "a", &f.op1, &r, m.clone()).await;
+        assert_eq!(s, "pending", "{m}");
+    }
+    let g = f.approve(&r, true).await;
+    for m in &cases {
+        let s = f.state_with(&a, "a", &f.op1, &r, m.clone()).await;
+        assert_eq!(s, "changed", "{m}");
+    }
+    let uses: i32 =
+        sqlx::query_scalar("select use_count::int4 from command_grant where id = $1::uuid")
+            .bind(&g)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(uses, 0, "막힌 물음은 승인을 쓰지 않는다");
+    assert_eq!(f.state(&a, "a", &f.op1, &r).await, "granted");
+    assert_eq!(f.state(&a, "a", &f.op1, &r).await, "used");
+}
+
+/// 파일이 달라진 채 다시 청하면 기다리던 카드를 가리키지 않고 새 카드가 그것을 대체한다. 같으면 카드를 또 세우지 않는다.
+#[tokio::test]
+async fn changed_files_raise_a_new_card() {
+    let Some(f) = fx().await else { return };
+    let a = f.lease("a", &f.op1, None).await;
+    let first = f.ask(&f.op1, &sha('a')).await;
+    let old = first["requestId"].as_str().unwrap();
+    let again = f.ask(&f.op1, &sha('a')).await;
+    assert_eq!(again["requestId"], json!(old), "{again}");
+    let v = f.ask(&f.op1, &sha('b')).await;
+    let new = v["requestId"].as_str().unwrap();
+    assert_ne!(new, old, "{v}");
+    let row: (String, Option<String>) = sqlx::query_as(
+        "select status, superseded_by::text from permission_request where id = $1::uuid",
+    )
+    .bind(old)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("superseded".into(), Some(new.into())));
+    let card: Value = sqlx::query_scalar(
+        "select m.meta from message m join permission_request r on r.card_message_id = m.id where r.id = $1::uuid",
+    )
+    .bind(old)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        card["permissionRequest"]["status"],
+        json!("superseded"),
+        "{card}"
+    );
+    assert_eq!(f.state(&a, "a", &f.op1, old).await, "expired");
+    assert_eq!(f.state(&a, "a", &f.op1, new).await, "pending");
+}
+
+/// 넘긴 기기가 늦게 세운 카드는 새 기기의 임대에 묶이지 않는다.
+#[tokio::test]
+async fn late_card_of_the_old_device_is_not_bound_to_the_new_lease() {
+    let Some(f) = fx().await else { return };
+    let a = f.lease("a", &f.op1, None).await;
+    let b = f.lease("b", &f.op2, Some(&a)).await;
+    let bound = async |v: Value| -> Option<String> {
+        sqlx::query_scalar(
+            "select origin_lease_id::text from permission_request where id = $1::uuid",
+        )
+        .bind(v["requestId"].as_str().unwrap())
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(bound(f.ask(&f.op1, &sha('a')).await).await, None);
+    assert_eq!(bound(f.ask(&f.op2, &sha('b')).await).await, Some(b));
 }
 
 /// 판정기 스위치를 바꿔 가며 같은 물음을 던진다 — 상태·본문·DB 결과가 같고 1회 승인은 한 번만 쓰인다.
@@ -532,10 +637,11 @@ async fn judge_shadow_never_changes_the_answer() {
         assert_eq!((rows[0].0, rows[1].0), (1, 2), "{value}");
         let audits: i64 = sqlx::query_scalar(
             "select count(*)::int8 from audit_log where action = 'permission.command_used' \
-                and detail->>'grantId' in ($1, $2)",
+                and detail->>'grantId' in ($1, $2) and detail->>'leaseId' = $3",
         )
         .bind(&once)
         .bind(&hour)
+        .bind(&lease)
         .fetch_one(&f.pool)
         .await
         .unwrap();

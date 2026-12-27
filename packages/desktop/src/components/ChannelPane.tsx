@@ -20,6 +20,7 @@ import { ChannelEmptyState } from './ChannelEmptyState';
 import { RunnerStatusLine } from './RunnerStatus';
 import { distanceFromBottom, isNearBottom, shouldPrefetchOlder } from '../lib/stickyBottom';
 import { appendedFromHere } from '../lib/ownSends';
+import { isResyncing, noteScrollWrite, watchScrollResync } from '../lib/scrollResync';
 import { anchorShiftedScrollTop, pickAnchor, type ScrollAnchor } from '../lib/scrollAnchor';
 import { useLocale, useT } from '../i18n/useT';
 import { displayBody } from '../lib/mention';
@@ -368,6 +369,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
     setJumpVisible(false);
     setNewCount(0);
     bottomRef.current?.scrollIntoView?.({ block: 'nearest' });
+    noteScrollWrite(listRef.current, 'scrollToBottom');
     // 방금 **우리가** 옮긴 자리를 직전 위치로 적어 둔다. 이 두 줄이 없으면 다음 스크롤을
     // 재는 기준이 0 으로 남아, 사람이 위로 올린 것을 "내용이 자랐다"로 오해한다 —
     // 그러면 읽던 자리를 빼앗는다.
@@ -419,6 +421,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
     const next = anchorShiftedScrollTop(held.anchor, node.offsetTop, el.scrollTop);
     if (next === null) return;
     el.scrollTop = next;
+    noteScrollWrite(el, 'restoreAnchor');
     // 방금 **우리가** 옮긴 자리다 — 적어 두지 않으면 다음 스크롤을 "사람이 올렸다"로 읽는다.
     lastScrollTopRef.current = el.scrollTop;
     held.anchor = { top: node.offsetTop, offset: held.anchor.offset };
@@ -724,9 +727,17 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
    * 스크롤 한 번에 채널 화면이 프레임마다 다시 그려진다(목록이 수백 줄인 자리다).
    * 화면에 나오는 것은 버튼의 유무뿐이고, 그것만 상태로 둔다.
    */
+  /** 굴리는 중 앱이 쓴 위치와 화면이 엇갈린 채 멈추지 않게 한다(`lib/scrollResync.ts` 의 근거). */
+  useEffect(() => {
+    const el = listRef.current;
+    return el ? watchScrollResync(el, 'channel') : undefined;
+  }, [activeChannelId]);
+
   const onListScroll = () => {
     const el = listRef.current;
     if (!el) return;
+    // 맞추기가 민 1px 은 사람의 스크롤이 아니다 — 읽으면 바닥 추종이 꺼진다.
+    if (isResyncing(el)) return;
     // **바닥 판정보다 먼저 본다.** 스크롤이 없는 짧은 상자에서는 위와 아래가 같은 자리라,
     // 바닥 분기의 이른 반환 뒤에 두면 그 채널에서는 영원히 돌지 않는다.
     maybeLoadOlder(el);
@@ -1085,7 +1096,10 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             // 같은 값을 두 번 넘긴다 — 뜻이 둘이라서다(Composer 의 prop 주석): 여기는
             // 채널에 직접 올리는 자리라 예약도 되고 자동 멘션도 그 채널의 것을 본다.
             autoMentionChannelId={activeChannelId}
-            placeholder={t(channel ? 'channel.pane.composerPlaceholder' : 'channel.pane.composerPlaceholderDm', { target: composerTarget })}
+            placeholder={dm && title === ''
+              // 혼자 쓰는 메모는 상대 이름이 없다.
+              ? t('channel.pane.composerPlaceholderMemo')
+              : t(channel ? 'channel.pane.composerPlaceholder' : 'channel.pane.composerPlaceholderDm', { target: composerTarget })}
             // 채널을 **지금 렌더된 것으로 붙여 준다**(#223). 보냄 취소 창이 도는 동안
             // 채널을 옮겨도 이 클로저가 든 채널로 나간다 — 컨트롤러가 스토어를 다시 읽으면
             // 옮긴 채널로 새어 나간다.

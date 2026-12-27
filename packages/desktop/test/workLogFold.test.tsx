@@ -48,6 +48,23 @@ describe('작업 기록', () => {
     expect(screen.queryByTestId('work-log-toggle')).toBeNull();
   });
 
+  it('앞은 다른 날이고 끝이 오늘이면 「오늘」을 붙이고, 하루 안의 기록에는 붙이지 않는다', () => {
+    const at = (daysAgo: number, h: number) => {
+      const d = new Date();
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate() - daysAgo, h, 5).toISOString();
+    };
+    const range = () => screen.getByTestId('work-log-range').textContent ?? '';
+    const { rerender } = render(<MessageItem message={root({ workLog: { firstAt: at(3, 9), lastAt: at(0, 0) } })} />);
+    expect(range()).toMatch(/ – 오늘 /);
+    // 24시간이 안 돼도 날이 바뀌었으면 같다.
+    rerender(<MessageItem message={root({ workLog: { firstAt: at(1, 23), lastAt: at(0, 0) } })} />);
+    expect(range()).toMatch(/ – 오늘 /);
+    rerender(<MessageItem message={root({ workLog: { firstAt: at(0, 0), lastAt: at(0, 1) } })} />);
+    expect(range()).not.toContain('오늘');
+    rerender(<MessageItem message={root({ workLog: { firstAt: at(5, 9), lastAt: at(2, 9) } })} />);
+    expect(range()).not.toContain('오늘');
+  });
+
   it('스레드 안에서는 서지 않는다', () => {
     render(<MessageItem message={root()} inThread />);
     expect(screen.queryByTestId('work-log-toggle')).toBeNull();

@@ -226,7 +226,7 @@ class PermissionLineBox extends StatelessWidget {
                 key: const Key('perm-cap'),
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                 decoration: BoxDecoration(color: tok.surfaceInverse, borderRadius: BorderRadius.circular(4)),
-                child: Text(line.cap, style: theme.textTheme.labelSmall?.copyWith(color: tok.fgOnInverse, fontWeight: FontWeight.w700)),
+                child: Text(line.cap == 'command' ? t.permCapCommand : line.cap, style: theme.textTheme.labelSmall?.copyWith(color: tok.fgOnInverse, fontWeight: FontWeight.w700)),
               ),
               Text(line.scope, key: const Key('perm-scope'), style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'Menlo', fontFamilyFallback: const ['Courier'], color: tok.fg)),
             ],
@@ -309,10 +309,12 @@ List<(bool, String?, String)> weekNotes(Strings t, CommandApproval? a, {required
   if (a == null) return const [];
   return [
     if (a.noWeek == 'unread') (true, t.permUnreadHead, t.permUnreadWhy),
+    if (a.someFilesUnchecked) (true, t.permSomeFilesUncheckedHead, t.permSomeFilesUncheckedWhy)
+    else if (a.filesUnchecked) (true, t.permFilesUncheckedHead, t.permFilesUncheckedWhy),
     if (deciding && a.week && a.runsFileCode) (true, t.permWeekHead, t.permWeekRunsFileCode),
     if (deciding && a.week && a.byPrincipal && !askedByMe && askerName != null) (false, null, t.permWeekScopeAsker(askerName)),
     if (deciding && a.week && !a.byPrincipal) (false, null, t.permWeekScopeAnyone),
-    if (deciding && !a.week && a.noWeek != null) (false, t.permNoWeekHead, t.permNoWeekWhy(a.noWeek!)),
+    if (deciding && !a.week && a.noWeek != null) (false, t.permNoWeekHead, t.permNoWeekWhy(a.noWeek == 'reads_files' && a.filesUnchecked ? 'reads_files_unchecked' : a.noWeek!)),
   ];
 }
 
