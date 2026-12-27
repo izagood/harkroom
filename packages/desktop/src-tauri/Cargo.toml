@@ -1,6 +1,6 @@
 [package]
 name = "harkroom-desktop"
-version = "0.5.677"
+version = "0.5.678"
 edition = "2021"
 
 [build-dependencies]
