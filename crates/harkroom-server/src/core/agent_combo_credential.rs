@@ -126,12 +126,14 @@ pub async fn startup_with_harness(
         ),
         Err(d) => (None, d.code()),
     };
+    let reason = verdict.as_ref().err().map(|d| d.reason());
     super::measure::record(super::measure::startup_pick_event(
         agent_id,
         operator_id,
         root,
         id,
         pick,
+        reason,
     ));
     Ok((Startup::Chosen(verdict), harness))
 }
@@ -166,6 +168,15 @@ async fn choose_line(
     }
     let judged =
         xc::resolve_and_judge(&st.write, agent_id, operator_id, root, lease_channel).await?;
+    // 스레드 없는 물음(정리 회차·러너 기동)은 기본 줄 하나로 끝내지 않는다 — 기본 줄이 다른 기기·다른 하네스의 것이거나 기본 표지가
+    // 없어도 이 기기에서 쓸 구독이 목록에 있으면 그 줄이다. 없으면 기본 줄의 판정(거절 포함) 그대로다. 기본이 키 줄이면 바꾸지 않는다.
+    if root.is_none()
+        && !matches!(judged.verdict, Ok(xc::Chosen::Key { .. }))
+        && let Some((c, h)) =
+            super::cred_tier::threadless_guide(&st.write, agent_id, operator_id).await?
+    {
+        return Ok((Ok(c), h, false));
+    }
     Ok((judged.verdict, None, false))
 }
 
