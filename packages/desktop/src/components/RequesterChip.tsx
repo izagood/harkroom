@@ -11,9 +11,11 @@ import { Identity } from './Identity';
 const CHIP = 'inline-flex max-w-full items-center gap-1 rounded-full border px-2 text-meta font-medium';
 
 const NAME_MAX = 16;
-const shorten = (name: string): string => {
+/** 이름 둘을 나란히 적을 때 하나의 길이. */
+const PAIR_MAX = 10;
+const shorten = (name: string, max: number): string => {
   const chars = [...name];
-  return chars.length > NAME_MAX ? `${chars.slice(0, NAME_MAX - 1).join('')}…` : name;
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : name;
 };
 
 export function RequesterChip({ by, accounts, meId, testId }: {
@@ -39,7 +41,7 @@ export function RequesterChip({ by, accounts, meId, testId }: {
       : t('agentTurns.byMany', { name: name(first), n: others.length - 1 });
   };
   // 긴 이름은 이름만 줄인다 — 통째로 자르면 「시킨 일」이 사라져 무슨 표시인지 모른다. 온 이름은 `title` 에 있다.
-  const label = describe((id) => shorten(nameOf(id)));
+  const label = describe((id) => shorten(nameOf(id), !mine && others.length === 2 ? PAIR_MAX : NAME_MAX));
   const onlyMe = mine && !first;
   // 얼굴은 둘까지. 나를 앞에 둔다 — 글의 차례와 같다.
   const faces = onlyMe ? [] : [...(mine ? [meId] : []), ...others].slice(0, 2);
