@@ -123,6 +123,8 @@ pub struct Candidate {
     pub card_created_ms: i64,
     /// 카드 meta `permissionRequest.once`(머지 거절 카드의 PR·head·까닭).
     pub once: Option<Value>,
+    /// 카드의 선택지(`meta.ask.options`).
+    pub options: Option<Value>,
     /// 글쓴이가 이 카드를 정할 수 있나(TS `withDeciders` → `mayDecideFor`).
     pub can_decide: bool,
 }
@@ -149,6 +151,7 @@ type CandidateRow = (
     i64,
     i64,
     Option<Value>,
+    Option<Value>,
 );
 
 /// TS `CANDIDATE_SQL` 뒤에 조건을 붙인다(정적 문자열 — sqlx `SqlSafeStr`). 소유자 확인 카드(`owner_ask`)는 후보가 아니다 —
@@ -158,7 +161,7 @@ macro_rules! candidate_sql {
         concat!("select p.card_message_id::text, p.id::text, p.agent_id::text, a.handle, \
        p.kind, p.target, p.channel_id::text, ch.name, p.status, p.expires_at <= now(), \
        p.denial_id::text, c.owner_account_id::text, m.seq, floor(extract(epoch from m.created_at) * 1000)::bigint, \
-       m.meta->'permissionRequest'->'once' \
+       m.meta->'permissionRequest'->'once', m.meta->'ask'->'options' \
   from permission_request p \
   join message m on m.id = p.card_message_id and m.deleted_at is null and p.kind not in ('secret', 'api') \
   join account a on a.id = p.agent_id \
@@ -184,6 +187,7 @@ fn to_candidate(r: CandidateRow) -> Candidate {
         card_seq: r.12,
         card_created_ms: r.13,
         once: r.14,
+        options: r.15,
         can_decide: false,
     }
 }

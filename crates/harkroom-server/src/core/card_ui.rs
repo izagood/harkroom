@@ -198,24 +198,18 @@ fn permission_scope(pr: &Value) -> Vec<Value> {
     rows
 }
 
-/// 같은 글의 `meta.ask.options` 에 이 id 의 선택지가 있나.
-fn ask_has_option(meta: &Value, id: &str) -> bool {
-    meta.get("ask")
-        .and_then(|a| a.get("options"))
-        .and_then(Value::as_array)
-        .is_some_and(|os| {
-            os.iter()
-                .any(|o| o.get("id").and_then(Value::as_str) == Some(id))
-        })
+fn ask_options(meta: &Value) -> Option<&Value> {
+    meta.get("ask")?.get("options")
 }
 
-/// [승인]·[다시 승인]이 답할 선택지 id — 데스크톱 `CardUi.permissionOptionFor`·모바일 `card_press._approveOptionIds` 와 같은 목록.
-const STANDING_OPTION_IDS: [&str; 3] = ["approve_mandate", "approve_new_mandate", "approve"];
+/// 같은 글의 `meta.ask.options` 에 이 id 의 선택지가 있나.
+fn ask_has_option(meta: &Value, id: &str) -> bool {
+    super::permission_card::offers(ask_options(meta), id)
+}
 
+/// [승인]·[다시 승인]이 답할 선택지가 있나.
 fn has_standing_option(meta: &Value) -> bool {
-    STANDING_OPTION_IDS
-        .iter()
-        .any(|id| ask_has_option(meta, id))
+    super::permission_card::offers_standing(ask_options(meta))
 }
 
 fn grant_tree(meta: &Value) -> Option<Value> {

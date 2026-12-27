@@ -119,6 +119,7 @@ pub fn privileges() -> Vec<(&'static str, &'static str)> {
         ("secret_turn_lease.mandate_id", "SELECT"),
         ("permission_request", "SELECT"),
         ("mandate_line", "SELECT"),
+        ("agent_config.account_id", "SELECT"),
     ]);
     v.sort_unstable();
     v.dedup();

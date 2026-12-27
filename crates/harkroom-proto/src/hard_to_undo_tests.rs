@@ -1528,6 +1528,14 @@ fn work_not_yet_committed_is_asked() {
         ("cd /srv && git checkout .", "git_checkout_paths"),
         ("cd /srv && git checkout -qf main", "git_checkout_paths"),
         ("cd /srv && git checkout HEAD a.rs", "git_checkout_from"),
+        ("cd /srv && git checkout ./a", "git_checkout_paths"),
+        ("cd /srv && git checkout ../a", "git_checkout_paths"),
+        ("cd /srv && git checkout ..", "git_checkout_paths"),
+        ("cd /srv && git checkout -q /srv/a.rs", "git_checkout_paths"),
+        ("cd /srv && git checkout ~/a.rs", "git_checkout_paths"),
+        ("cd /srv && git checkout '*.rs'", "git_checkout_paths"),
+        ("cd /srv && git checkout *.rs", "git_checkout_paths"),
+        ("cd /srv && git checkout {a,b}.rs", "git_checkout_paths"),
         ("cd /srv && git switch -f main", "git_switch_force"),
         (
             "cd /srv && git switch --discard-changes main",
@@ -1544,6 +1552,11 @@ fn work_not_yet_committed_is_asked() {
         ("git stash drop 'stash@{0}'", "git_stash_drop"),
         ("git worktree remove --force /srv/x", "git_worktree_remove"),
         ("git worktree remove -f x", "git_worktree_remove"),
+        ("git worktree remove -f ./out", "git_worktree_remove"),
+        (
+            "git worktree remove -f /home/work/out",
+            "git_worktree_remove",
+        ),
         ("git -C /srv worktree remove -f ./x", "git_worktree_remove"),
         ("git clean -fd /srv/x", "git_clean"),
     ] {
@@ -1552,9 +1565,11 @@ fn work_not_yet_committed_is_asked() {
     for line in [
         "git reset --hard origin/main",
         "cd sub && git checkout -- a",
+        "git checkout ./a '*.rs'",
         "git restore .",
         "git switch -f main",
         "git worktree remove --force /home/work/x",
+        "git worktree remove --force ./x",
         "git clean -fd build",
     ] {
         clear(line);
@@ -1563,6 +1578,10 @@ fn work_not_yet_committed_is_asked() {
         "cd /srv && git reset HEAD a",
         "cd /srv && git checkout -b new origin/main",
         "cd /srv && git checkout main",
+        "cd /srv && git checkout feat/a",
+        "cd /srv && git checkout README.md",
+        "cd /srv && git checkout @{-1}",
+        "cd /srv && git checkout main...a",
         "cd /srv && git switch -c new",
         "cd /srv && git restore --staged a",
         "cd /srv && git stash push -m clear",
@@ -1578,6 +1597,11 @@ fn many_files_at_once_are_asked() {
         "rm /srv/*",
         "rm -f /srv/*.log",
         "ls | xargs rm",
+        "rm $(ls)",
+        "rm -f `cat list`",
+        "rm a$(ls)",
+        "rm ${X:-$(ls)}",
+        "sh -c \"rm $(ls)\"",
         "ls | xargs -n 1 rm -f",
         "ls | parallel rm",
     ] {
@@ -1587,6 +1611,8 @@ fn many_files_at_once_are_asked() {
     clear("rm -f /home/work/x/*");
     unread("rm /srv/x");
     unread("rm {a,b}");
+    unread("rm \"$(ls)\"");
+    unread("rm \"$X\"");
     unread("rm '/srv/*'");
 }
 
@@ -1730,6 +1756,72 @@ fn every_way_to_open_a_group_is_closed_by_its_own_end() {
     ] {
         asks(line, "sql_change");
     }
+}
+
+#[test]
+fn a_group_reads_both_the_pipe_and_its_own_input() {
+    for line in [
+        "echo in | { psql -h prod; } <<< 'delete from t'",
+        "echo in | (psql -h prod) <<< 'delete from t'",
+        "echo in | { psql -h prod; } <<E\ndelete from t\nE",
+        "echo in | while read x; do psql -h prod; done <<< 'delete from t'",
+        "echo in | { { psql -h prod; } <<< 'delete from t'; }",
+        "echo in | { echo $(psql -h prod); } <<< 'delete from t'",
+        "echo 'delete from t' | { psql -h prod; } <<< in",
+        "echo 'delete from t' | { ls; psql -h prod; } < f",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn zsh_groups_without_a_command_word_receive_the_pipe() {
+    for line in [
+        "echo 'delete from t' | { ls; } always { psql -h prod; }",
+        "echo 'delete from t' | { ls; } always\n{ psql -h prod; }",
+        "echo 'delete from t' | { { ls; }; ls; } always { { ls; }; psql -h prod; }",
+        "{ ls; } always { psql -h prod; } <<< 'delete from t'",
+        "{ psql -h prod; } always { ls; } <<< 'delete from t'",
+        "{ psql -h prod; } always\n{ ls; } <<< 'delete from t'",
+        "echo 'delete from t' | () { psql -h prod; }",
+        "echo 'delete from t' | () { ls; psql -h prod; }",
+        "echo 'delete from t' | () psql -h prod",
+        "echo 'delete from t' | (() { psql -h prod; })",
+        "echo 'delete from t' | function { psql -h prod; }",
+        "() { psql -h prod; } <<< 'delete from t'",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn a_group_receives_what_is_written_before_it() {
+    for line in [
+        "echo 'delete from t' | time ( psql -h prod )",
+        "echo 'delete from t' | time (ls; psql -h prod)",
+        "echo 'delete from t' | time -p ( psql -h prod )",
+        "echo 'delete from t' | time ! ( psql -h prod )",
+        "echo 'delete from t' | time ( ( psql -h prod ) )",
+        "echo 'delete from t' | time ( ! ( psql -h prod ) )",
+        "echo 'delete from t' | { ls; time ( psql -h prod ); }",
+        "echo 'delete from t' | 2>/dev/null ( psql -h prod )",
+        "echo 'delete from t' | 2>/dev/null () { ls; psql -h prod; }",
+        "echo in | time <<< 'delete from t' ( psql -h prod )",
+        "time ( psql -h prod ) <<< 'delete from t'",
+        "<<< 'delete from t' ( ls; psql -h prod )",
+        "<<< 'delete from t' { ls; psql -h prod; }",
+        "<<< 'delete from t' { ls; } always { psql -h prod; }",
+        "<<< 'delete from t' () { ls; psql -h prod; }",
+        "<<< 'delete from t' () psql -h prod",
+        "<<< 'delete from t' if true; then ls; psql -h prod; fi",
+        "time <<< 'delete from t' { ls; psql -h prod; }",
+    ] {
+        asks(line, "sql_change");
+    }
+    asks("echo 'rm -rf /srv' | time ( sh )", "rm_tree");
+    clear("time ( ls )");
+    clear("echo a | time ( cat )");
+    clear("{ ls <<< 'delete from t'; cat; }");
 }
 
 #[test]
